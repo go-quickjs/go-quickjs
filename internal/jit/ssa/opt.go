@@ -207,6 +207,11 @@ rounds:
 			goto rounds
 		}
 	}
+	// A merge of a short-circuit test threaded to its targets
+	// (threadBooleans) once the rounds have made its operands as simple
+	// as they get -- a boolean boxed and tested again folded, a phi of
+	// constants made one -- and its uses exact; the rounds go again over
+	// what it threads, until it threads nothing more.
 	if threadBooleans(f) {
 		dom = dominators(f)
 		f.checkPass("boolean branch threading")

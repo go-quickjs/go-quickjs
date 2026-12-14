@@ -115,6 +115,20 @@ type Asm struct {
 	// often and fast -- the baseline tier's -- is made so: Finish's rounds
 	// of shortening had been a fifth of its compile.
 	Sized bool
+	// PadJCC pads jumps and conditional jumps in Finish so none crosses or
+	// ends on a 32-byte boundary, mitigating the Intel Skylake/Coffee Lake
+	// JCC erratum. MarkPadJCCEnd limits padding to fixups emitted before it
+	// (the hot blocks, excluding cold stubs and routines).
+	PadJCC       bool
+	padJCCLoop   bool
+	padJCCFixups int
+	jccPad       []uint8
+	// out is the code a padded Finish lays the padded code in; where the
+	// buffers are the Go heap's it and buf trade places, each kept for
+	// the next function, and padded is whether the last Finish wrote it.
+	out                []byte
+	padded             bool
+	fuseStart, fuseEnd int32
 	// z is the zone ReserveIn or ReserveInto took the buffers from, which
 	// Ensure grows them within, nil where they are the Go heap's; given is
 	// their capacities as last given, and outgrew latches any growth past
@@ -208,6 +222,9 @@ func (a *Asm) Reset() {
 	a.open, a.openQ, a.sums = a.open[:0], a.openQ[:0], a.sums[:0]
 	a.Steps = 0
 	a.aligned, a.finished = false, false
+	a.padJCCLoop, a.padded = false, false
+	a.padJCCFixups = 0
+	a.fuseStart, a.fuseEnd = 0, -1
 }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
@@ -319,18 +336,27 @@ func (a *Asm) OutgrewRoom() bool {
 // Drop lets go of the assembler's buffers, a zone's memory given back.
 func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.z, a.outgrew = nil, nil, nil, nil, false }
 
-// Bytes is the memory the assembler keeps for the next function.
+// Bytes is the memory the assembler keeps for the next function: the
+// padded code's buffer and table too (out, jccPad), which a padded
+// Finish keeps as it keeps buf.
 func (a *Asm) Bytes() int {
 	return cap(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + cap(a.labels)*int(unsafe.Sizeof(label{})) + cap(a.fixups)*int(unsafe.Sizeof(fixup{})) +
 		cap(a.short) + cap(a.before)*4 +
-		(cap(a.open)+cap(a.openQ)+cap(a.sums))*4
+		(cap(a.open)+cap(a.openQ)+cap(a.sums))*4 +
+		cap(a.out) + cap(a.jccPad)
 }
 
-// Used is what of Bytes the last function used: its tables' lengths.
+// Used is what of Bytes the last function used: its tables' lengths, and
+// where Finish padded it, its code's length again, which the other of buf
+// and out held, and the padding's table.
 func (a *Asm) Used() int {
-	return len(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + len(a.labels)*int(unsafe.Sizeof(label{})) + len(a.fixups)*int(unsafe.Sizeof(fixup{})) +
+	n := len(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + len(a.labels)*int(unsafe.Sizeof(label{})) + len(a.fixups)*int(unsafe.Sizeof(fixup{})) +
 		len(a.short) + len(a.before)*4 +
 		(len(a.open)+len(a.openQ)+len(a.sums))*4
+	if a.padded {
+		n += len(a.buf) + len(a.jccPad)
+	}
+	return n
 }
 
 // NewLabel makes an unbound label.
@@ -358,6 +384,25 @@ func (a *Asm) Bind(l Label) {
 	// The first fixup at or past it is the next one made: fixups are made
 	// in their positions' order, each past the labels bound before it.
 	p.pos, p.first = int32(len(a.buf)), int32(len(a.fixups))
+	a.fuseEnd = -1
+}
+
+// MarkPadJCCEnd marks the end of hot code for PadJCC: fixups emitted after
+// this point (cold stubs and routines) are not padded off 32-byte boundaries.
+// hasLoop reports whether the function has a loop or self-tail-call; large
+// straight-line functions without one skip PadJCC to keep encode time low.
+func (a *Asm) MarkPadJCCEnd(hasLoop bool) {
+	if a.PadJCC {
+		a.padJCCLoop = hasLoop
+		a.padJCCFixups = len(a.fixups) + 1
+		a.fuseEnd = -1
+	}
+}
+
+func (a *Asm) noteFuse(start int) {
+	if a.PadJCC && a.padJCCFixups == 0 {
+		a.fuseStart, a.fuseEnd = int32(start), int32(len(a.buf))
+	}
 }
 
 // Align pads the code to the next multiple of n bytes, n a power of two
@@ -403,6 +448,16 @@ func pad(b []byte) {
 	b[0], b[1] = 0xEB, byte(len(b)-2)
 	for i := 2; i < len(b); i++ {
 		b[i] = 0x90
+	}
+}
+
+// padNops fills b with multi-byte NOPs (no jumps), used by PadJCC so padding
+// never introduces a new branch.
+func padNops(b []byte) {
+	for len(b) > 0 {
+		k := min(len(b), len(nops)-1)
+		copy(b[:k], nops[k])
+		b = b[k:]
 	}
 }
 
@@ -452,6 +507,13 @@ func (a *Asm) Finish() ([]byte, error) {
 	open := a.open[:0]
 	long := a.Long
 	anyShort := false
+	padN := n
+	if a.padJCCFixups > 0 && a.padJCCFixups-1 < n {
+		padN = a.padJCCFixups - 1
+	}
+	// Only run PadJCC on functions with a loop/self-tail-call, small hot
+	// bodies (<= 16 fixups), or when MarkPadJCCEnd was not called (tests).
+	padActive := a.PadJCC && (a.padJCCFixups == 0 || a.padJCCLoop || padN <= 16)
 	for i, f := range fixups {
 		lb := labels[f.label]
 		at := int(lb.pos)
@@ -462,13 +524,17 @@ func (a *Asm) Finish() ([]byte, error) {
 		if uint(k-fixJmp) > 1 || long {
 			continue
 		}
+		shortLo, shortSpan := 128, uint(255)
+		if padActive && i < padN {
+			shortLo, shortSpan = 112, uint(223)
+		}
 		start := int(f.start)
 		d := at - (start + 2)
 		sh := int(k) + 2
 		if at > start {
 			d -= sh
 		}
-		if uint(d+128) <= 255 {
+		if uint(d+shortLo) <= shortSpan {
 			short[i] = true
 			anyShort = true
 			continue
@@ -478,7 +544,7 @@ func (a *Asm) Finish() ([]byte, error) {
 		if dist < 0 {
 			dist, between = -dist, i-past
 		}
-		if dist-4*max(between, 0)-4 <= 127 {
+		if dist-4*max(between, 0)-4 <= shortLo-1 {
 			open = append(open, int32(i))
 		}
 	}
@@ -533,7 +599,11 @@ func (a *Asm) Finish() ([]byte, error) {
 					// A label past it comes nearer by what it loses itself.
 					d -= int(f.kind()) + 2
 				}
-				if uint(d+128) <= 255 {
+				shortLo, shortSpan := 128, uint(255)
+				if padActive && i < padN {
+					shortLo, shortSpan = 112, uint(223)
+				}
+				if uint(d+shortLo) <= shortSpan {
 					short[i], changed = true, true
 				} else {
 					kept = append(kept, q)
@@ -544,6 +614,11 @@ func (a *Asm) Finish() ([]byte, error) {
 		a.openQ = cand[:0]
 	}
 	a.open = open[:0]
+	if padActive {
+		if code, ok, err := a.finishPadJCC(short, false); ok || err != nil {
+			return code, err
+		}
+	}
 	if !anyShort && !a.aligned {
 		// No jump shortened and no padding: no code moves, nothing is
 		// removed (Moved), and each displacement is written where it is.
@@ -655,6 +730,332 @@ func (a *Asm) Finish() ([]byte, error) {
 	}
 	a.buf, a.finished = buf[:w], true
 	return a.buf, nil
+}
+
+// finishPadJCC is Finish with PadJCC enabled: every hot jump and conditional
+// jump that would cross or end on a 32-byte boundary is preceded by a
+// multi-byte NOP so it starts at offset 0 mod 32. It returns ok false,
+// short unchanged, when no hot fixup needs padding, so that Finish takes
+// its own path; force makes the code whatever it finds, for a second
+// pass whose short no longer holds what Finish decided.
+func (a *Asm) finishPadJCC(short []bool, force bool) ([]byte, bool, error) {
+	fixups := a.fixups
+	labels := a.labels
+	n := len(fixups)
+	padN := n
+	if a.padJCCFixups > 0 && a.padJCCFixups-1 < n {
+		padN = a.padJCCFixups - 1
+	}
+	before := growUnclear(a.before, n+1)
+	a.before = before
+	jccPad := growUnclear(a.jccPad, padN)
+	a.jccPad = jccPad
+
+	shortIdx := a.open[:0]
+	first := 0
+	anyPad := false
+	for round := 0; ; round++ {
+		sum := 0
+		if first > 0 {
+			sum = int(before[first])
+		} else {
+			anyPad = false
+		}
+		for i := first; i < padN; i++ {
+			f := fixups[i]
+			before[i] = int32(sum)
+			k := f.kind()
+			if k == fixAlign {
+				jccPad[i] = 0
+				al := int(f.align())
+				cur := int(f.at) - sum
+				sum += al - 1 - (al-cur%al)%al
+				continue
+			}
+			if k == fixLea {
+				jccPad[i] = 0
+				continue
+			}
+			sh := short[i]
+			if round == 0 && sh {
+				shortIdx = append(shortIdx, int32(i))
+			}
+			var blen int
+			if sh || k&^1 == fixJmp8 {
+				blen = 2
+			} else if k == fixJmp || k == fixJmp32 {
+				blen = 5
+			} else {
+				blen = 6
+			}
+			fl := 0
+			if k == fixJcc || k == fixJcc8 || k == fixJcc32 {
+				fl = int(f.align())
+			}
+			pos := int(f.start) - fl - sum
+			end := pos + fl + blen
+			if pos>>5 != (end-1)>>5 || end&31 == 0 {
+				p := 32 - pos&31
+				jccPad[i] = uint8(p)
+				sum -= p
+				anyPad = true
+			} else {
+				jccPad[i] = 0
+			}
+			if sh {
+				sum += int(k) + 2
+			}
+		}
+		before[padN] = int32(sum)
+		if !anyPad && !force {
+			a.open = shortIdx[:0]
+			return nil, false, nil
+		}
+		firstChanged := padN
+		kept := shortIdx[:0]
+		for _, idx := range shortIdx {
+			i := int(idx)
+			f := fixups[i]
+			lb := labels[f.label]
+			if int(lb.first) > padN {
+				// Forward jump into cold code: never padded past padN;
+				// handled once after the hot loop settles.
+				kept = append(kept, idx)
+				continue
+			}
+			from := int(f.start) - int(before[i]) + int(jccPad[i]) + 2
+			to := int(lb.pos) - int(before[lb.first])
+			if uint(to-from+128) > 255 {
+				short[i] = false
+				if i < firstChanged {
+					firstChanged = i
+				}
+			} else {
+				kept = append(kept, idx)
+			}
+		}
+		shortIdx = kept
+		if firstChanged == padN {
+			break
+		}
+		first = firstChanged
+	}
+	// Cold fixups (padN..n-1): no JCC padding, only alignments and shortened jumps.
+	// Interior hot padding or an earlier cold jump losing rel8 shortening can
+	// push a cold jump past rel8 range, so converge short[padN..n-1] here.
+	for {
+		sum := int(before[padN])
+		if !a.aligned {
+			for i := padN; i < n; i++ {
+				before[i] = int32(sum)
+				if short[i] {
+					sum += int(fixups[i].kind()) + 2
+				}
+			}
+		} else {
+			for i := padN; i < n; i++ {
+				before[i] = int32(sum)
+				f := fixups[i]
+				if f.kind() == fixAlign {
+					al := int(f.align())
+					cur := int(f.at) - sum
+					sum += al - 1 - (al-cur%al)%al
+				} else if short[i] {
+					sum += int(f.kind()) + 2
+				}
+			}
+		}
+		before[n] = int32(sum)
+		coldOverflow := false
+		for i := padN; i < n; i++ {
+			if !short[i] {
+				continue
+			}
+			f := fixups[i]
+			lb := labels[f.label]
+			from := int(f.start) - int(before[i]) + 2
+			to := int(lb.pos) - int(before[lb.first])
+			if uint(to-from+128) > 255 {
+				short[i] = false
+				coldOverflow = true
+			}
+		}
+		if !coldOverflow {
+			break
+		}
+	}
+	// Verify any hot short jump whose target is past padN (rare: right at the
+	// hot/cold boundary). If one overflows, un-shorten it and recompute once.
+	overflow := false
+	for _, idx := range shortIdx {
+		i := int(idx)
+		f := fixups[i]
+		lb := labels[f.label]
+		if int(lb.first) <= padN {
+			continue
+		}
+		from := int(f.start) - int(before[i]) + int(jccPad[i]) + 2
+		to := int(lb.pos) - int(before[lb.first])
+		if uint(to-from+128) > 255 {
+			short[i] = false
+			overflow = true
+		}
+	}
+	a.open = shortIdx[:0]
+	if overflow {
+		// Rare boundary case: re-run with padN == n so everything settles.
+		// Jumps were lengthened since Finish shortened them, which its own
+		// path, checking no short jump's reach, cannot take: the second
+		// pass makes the code even where nothing is padded.
+		saved := a.padJCCFixups
+		a.padJCCFixups = 0
+		res, ok, err := a.finishPadJCC(short, true)
+		a.padJCCFixups = saved
+		return res, ok, err
+	}
+
+	outLen := len(a.buf) - int(before[n])
+	out := growUnclear(a.out, outLen)
+	buf, w, last := a.buf, 0, 0
+	for i := 0; i < padN; i++ {
+		f := fixups[i]
+		k := f.kind()
+		p := int(jccPad[i])
+		sh := short[i]
+		if k != fixAlign && p == 0 && !sh {
+			at := int(f.at)
+			lb := labels[f.label]
+			to := int(lb.pos) - int(before[lb.first])
+			from := at - int(before[i])
+			if k&^1 == fixJmp8 {
+				d := to - (from + 1)
+				if uint(d+128) > 255 {
+					return nil, false, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
+				}
+				buf[at] = byte(int8(d))
+			} else {
+				binary.LittleEndian.PutUint32(buf[at:at+4], uint32(int32(to-(from+4))))
+			}
+			continue
+		}
+		start := int(f.start)
+		if k == fixAlign {
+			if last < start {
+				w += copy(out[w:], buf[last:start])
+			}
+			al := int(f.align())
+			ap := (al - w%al) % al
+			if ap > 9 && w&31 >= 30 {
+				// Keep the alignment's short jump off a 32-byte boundary.
+				np := 32 - w&31
+				padNops(out[w : w+np])
+				pad(out[w+np : w+ap])
+			} else {
+				pad(out[w : w+ap])
+			}
+			w, last = w+ap, int(f.at)+al-1
+			continue
+		}
+		fl := 0
+		if k == fixJcc || k == fixJcc8 || k == fixJcc32 {
+			fl = int(f.align())
+		}
+		fstart := start - fl
+		if last < fstart {
+			w += copy(out[w:], buf[last:fstart])
+		}
+		if p != 0 {
+			padNops(out[w : w+p])
+			w += p
+		}
+		if fl != 0 {
+			w += copy(out[w:], buf[fstart:start])
+		}
+		lb := labels[f.label]
+		to := int(lb.pos) - int(before[lb.first])
+		if sh {
+			if k == fixJmp {
+				out[w], out[w+1] = 0xEB, byte(int8(to-(w+2)))
+			} else {
+				cc := buf[start+1] & 0x0F
+				out[w], out[w+1] = 0x70|cc, byte(int8(to-(w+2)))
+			}
+			w, last = w+2, int(f.at)+4
+			continue
+		}
+		at := int(f.at)
+		w += copy(out[w:], buf[start:at])
+		if k&^1 == fixJmp8 {
+			d := to - (w + 1)
+			if uint(d+128) > 255 {
+				return nil, false, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
+			}
+			out[w] = byte(int8(d))
+			w, last = w+1, at+1
+			continue
+		}
+		binary.LittleEndian.PutUint32(out[w:w+4], uint32(int32(to-(w+4))))
+		w, last = w+4, at+4
+	}
+	for i := padN; i < n; i++ {
+		f := fixups[i]
+		k := f.kind()
+		if k != fixAlign && !short[i] {
+			at := int(f.at)
+			lb := labels[f.label]
+			to := int(lb.pos) - int(before[lb.first])
+			from := at - int(before[i])
+			if k&^1 == fixJmp8 {
+				d := to - (from + 1)
+				if uint(d+128) > 255 {
+					return nil, false, fmt.Errorf("amd64: a near jump's label %d bytes away", d)
+				}
+				buf[at] = byte(int8(d))
+			} else {
+				binary.LittleEndian.PutUint32(buf[at:at+4], uint32(int32(to-(from+4))))
+			}
+			continue
+		}
+		start := int(f.start)
+		if last < start {
+			w += copy(out[w:], buf[last:start])
+		}
+		if k == fixAlign {
+			al := int(f.align())
+			ap := (al - w%al) % al
+			pad(out[w : w+ap])
+			w, last = w+ap, int(f.at)+al-1
+			continue
+		}
+		lb := labels[f.label]
+		to := int(lb.pos) - int(before[lb.first])
+		if k == fixJmp {
+			out[w], out[w+1] = 0xEB, byte(int8(to-(w+2)))
+		} else {
+			cc := buf[start+1] & 0x0F
+			out[w], out[w+1] = 0x70|cc, byte(int8(to-(w+2)))
+		}
+		w, last = w+2, int(f.at)+4
+	}
+	if last < len(buf) {
+		w += copy(out[w:], buf[last:])
+	}
+	if a.z == nil {
+		a.buf, a.out = out[:w], buf[:0]
+	} else {
+		a.out = out
+		if w > len(a.buf) {
+			a.Ensure(w-len(a.buf), 0, 0)
+		}
+		if cap(a.buf) < w {
+			a.buf = make([]byte, w)
+		} else {
+			a.buf = a.buf[:w]
+		}
+		copy(a.buf, out[:w])
+	}
+	a.finished, a.padded = true, true
+	return a.buf, true, nil
 }
 
 // finishSized is Finish of Sized code, whose jumps' lengths were chosen as
@@ -993,7 +1394,11 @@ func (a *Asm) Jcc(c Cond, l Label) {
 	b := a.buf[n : n+6]
 	b[0], b[1], b[2], b[3], b[4], b[5] = 0x0F, 0x80|byte(c), 0, 0, 0, 0
 	a.buf = a.buf[:n+6]
-	a.fixAt(l, fixJcc, 0, n+2)
+	var fl uint8
+	if a.PadJCC && int32(n) == a.fuseEnd && a.fuseEnd > a.fuseStart {
+		fl = uint8(a.fuseEnd - a.fuseStart)
+	}
+	a.fixAt(l, fixJcc, fl, n+2)
 }
 
 // MovRR is dst = src, 64 bits.
@@ -1140,13 +1545,17 @@ func (a *Asm) Store32(base Reg, disp int32, src Reg) {
 // CmpMem sets the flags for r - [base + disp], 64 bits if wide: a bound
 // compared where it is, which spares a register.
 func (a *Asm) CmpMem(r, base Reg, disp int32, wide bool) {
+	n := len(a.buf)
 	a.mem1(0, wide, 0x3B, byte(r), base, disp, false)
+	a.noteFuse(n)
 }
 
 // AddMem is r += [base + disp], 64 bits: an address's part added where it
 // is, without a register to load it into.
 func (a *Asm) AddMem(r, base Reg, disp int32) {
+	n := len(a.buf)
 	a.memW(0x03, byte(r), base, disp)
+	a.noteFuse(n)
 }
 
 // Store is [base + disp] = src, 64 bits.
@@ -1162,12 +1571,15 @@ func (a *Asm) StoreImm(base Reg, disp int32, imm int32) {
 // AddMemImm adds imm to the 64 bits at [base + disp], setting the flags
 // by the sum.
 func (a *Asm) AddMemImm(base Reg, disp int32, imm int32) {
+	n := len(a.buf)
 	a.memImm32(0x81, 0, base, disp, imm)
+	a.noteFuse(n)
 }
 
 // TestMem8 sets the flags by the byte at [base + disp] and imm, as TEST
 // does: Z where they have no bit in common.
 func (a *Asm) TestMem8(base Reg, disp int32, imm uint8) {
+	n := len(a.buf)
 	b := a.room()
 	i := 0
 	if base >= 8 {
@@ -1178,11 +1590,14 @@ func (a *Asm) TestMem8(base Reg, disp int32, imm uint8) {
 	i = memAt(b, i+1, 0, base, disp)
 	b[i] = imm
 	a.grown(i + 1)
+	a.noteFuse(n)
 }
 
 // IncMem increments the 64-bit integer at [base + disp].
 func (a *Asm) IncMem(base Reg, disp int32) {
+	n := len(a.buf)
 	a.mem1(0, true, 0xFF, 0, base, disp, false)
+	a.noteFuse(n)
 }
 
 // LockIncMem increments the 64-bit integer at [base + disp] atomically
@@ -1194,7 +1609,9 @@ func (a *Asm) LockIncMem(base Reg, disp int32) {
 
 // DecMem decrements the 64-bit integer at [base + disp], setting the flags.
 func (a *Asm) DecMem(base Reg, disp int32) {
+	n := len(a.buf)
 	a.mem1(0, true, 0xFF, 1, base, disp, false)
+	a.noteFuse(n)
 }
 
 // ALU is a two-register integer operation.
@@ -1268,12 +1685,17 @@ func (a *Asm) Bsr(dst, src Reg, wide bool) {
 }
 
 func (a *Asm) Op(op ALU, dst, src Reg, wide bool) {
+	n := len(a.buf)
 	a.rr1(0, wide, byte(op), byte(src), byte(dst))
+	if a.PadJCC && (op == Add || op == Sub || op == And || op == Cmp || op == Test) {
+		a.fuseStart, a.fuseEnd = int32(n), int32(len(a.buf))
+	}
 }
 
 // OpImm is dst op= imm, sign-extended to 64 bits if wide: in a byte where
 // it fits one, signed, as most do -- an increment, a slot's offset.
 func (a *Asm) OpImm(op ALU, dst Reg, imm int32, wide bool) {
+	n := len(a.buf)
 	b := a.room()
 	i := 0
 	if r := rexOf(wide, 0, byte(dst), false); r != 0 {
@@ -1283,11 +1705,14 @@ func (a *Asm) OpImm(op ALU, dst Reg, imm int32, wide bool) {
 	if imm >= -128 && imm <= 127 {
 		b[i], b[i+1], b[i+2] = 0x83, 0xC0|op.subcode()<<3|byte(dst)&7, byte(int8(imm))
 		a.grown(i + 3)
-		return
+	} else {
+		b[i], b[i+1] = 0x81, 0xC0|op.subcode()<<3|byte(dst)&7
+		binary.LittleEndian.PutUint32(b[i+2:], uint32(imm))
+		a.grown(i + 6)
 	}
-	b[i], b[i+1] = 0x81, 0xC0|op.subcode()<<3|byte(dst)&7
-	binary.LittleEndian.PutUint32(b[i+2:], uint32(imm))
-	a.grown(i + 6)
+	if a.PadJCC && (op == Add || op == Sub || op == And || op == Cmp) {
+		a.fuseStart, a.fuseEnd = int32(n), int32(len(a.buf))
+	}
 }
 
 // Shift is a shift's ModRM extension.

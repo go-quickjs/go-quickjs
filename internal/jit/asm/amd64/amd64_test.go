@@ -3,6 +3,7 @@ package amd64
 import (
 	"bytes"
 	"encoding/binary"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -248,5 +249,257 @@ func TestAlign(t *testing.T) {
 	}
 	if short < 2 {
 		t.Errorf("%d jumps short, want the forward and the back one", short)
+	}
+}
+
+func TestFinishPadJCC(t *testing.T) {
+	t.Parallel()
+	// Exercise every starting offset mod 32 for both short and long jumps,
+	// plus an enclosing short jump pushed past 127 bytes by interior padding.
+	for lead := range 32 {
+		var a Asm
+		a.PadJCC = true
+		for range lead {
+			a.buf = append(a.buf, 0x90)
+		}
+		near, far := a.NewLabel(), a.NewLabel()
+		a.Jcc(CondE, near)
+		for range 120 {
+			a.buf = append(a.buf, 0x90)
+		}
+		a.Jcc(CondNE, far)
+		a.Bind(near)
+		for range 140 {
+			a.buf = append(a.buf, 0x90)
+		}
+		a.Jmp(near)
+		a.Bind(far)
+		code, err := a.Finish()
+		if err != nil {
+			t.Fatalf("lead=%d: Finish: %v", lead, err)
+		}
+		targets, _ := decodeJumps(t, code)
+		want := []int{a.Offset(near), a.Offset(far), a.Offset(near)}
+		if len(targets) != len(want) {
+			t.Fatalf("lead=%d: got %d jumps, want %d", lead, len(targets), len(want))
+		}
+		for i, to := range targets {
+			if to != want[i] {
+				t.Fatalf("lead=%d jump %d: got target %d, want %d", lead, i, to, want[i])
+			}
+		}
+		// Verify no jump crosses or ends on a 32-byte boundary.
+		for i := 0; i < len(code); {
+			b := code[i]
+			var blen int
+			switch {
+			case b == 0xEB || (b >= 0x70 && b <= 0x7F):
+				blen = 2
+			case b == 0xE9:
+				blen = 5
+			case b == 0x0F && i+1 < len(code) && code[i+1] >= 0x80 && code[i+1] <= 0x8F:
+				blen = 6
+			default:
+				i++
+				continue
+			}
+			end := i + blen
+			if i/32 != (end-1)/32 || end%32 == 0 {
+				t.Fatalf("lead=%d: jump at %d..%d crosses or ends on 32B boundary", lead, i, end)
+			}
+			i = end
+		}
+	}
+
+	// Verify a macro-fusable CMP+Jcc pair crossing or ending on a 32-byte
+	// boundary is padded before CMP so the fused pair starts at 0 mod 32.
+	for lead := 26; lead <= 31; lead++ {
+		var a Asm
+		a.PadJCC = true
+		for range lead {
+			a.buf = append(a.buf, 0x90)
+		}
+		target := a.NewLabel()
+		a.OpImm(Cmp, RAX, 1, true) // 4 bytes: 48 83 f8 01
+		a.Jcc(CondE, target)       // 2 bytes: 74 00
+		a.Bind(target)
+		code, err := a.Finish()
+		if err != nil {
+			t.Fatalf("fused lead=%d: Finish: %v", lead, err)
+		}
+		// Total fused pair is 6 bytes, so lead in 26..31 always crosses or
+		// ends on 32 and must be padded to offset 32 (48 83 f8 01 74 00).
+		if len(code) < 38 || code[32] != 0x48 || code[33] != 0x83 || code[36] != 0x74 {
+			t.Fatalf("fused lead=%d: expected CMP+Jcc fused at offset 32, got %x", lead, code[26:])
+		}
+	}
+}
+
+func TestFinishPadJCCColdShortBackJump(t *testing.T) {
+	t.Parallel()
+	// Regression test: a cold backward jump after MarkPadJCCEnd that is within
+	// rel8 range before hot JCC padding can be pushed past -128 bytes once hot
+	// JCC padding inserts NOPs between the hot target and MarkPadJCCEnd.
+	for lead := range 32 {
+		var a Asm
+		a.PadJCC = true
+		for range lead {
+			a.buf = append(a.buf, 0x90)
+		}
+		hot := a.NewLabel()
+		far := a.NewLabel()
+		a.Bind(hot)
+		// Emit 17 dense long hot jumps into far cold code (~119 bytes total) so
+		// none shortens, leaving cold backward jumps at -121..-123 (within rel8
+		// range) until hot jccPad NOPs at 32-byte boundaries push them past -128.
+		for range 17 {
+			a.buf = append(a.buf, 0x90)
+			a.Jcc(CondE, far)
+		}
+		a.MarkPadJCCEnd(true)
+		a.Jcc(CondNE, hot)
+		a.Jmp(hot)
+		for range 200 {
+			a.buf = append(a.buf, 0x90)
+		}
+		a.Bind(far)
+		code, err := a.Finish()
+		if err != nil {
+			t.Fatalf("lead=%d: Finish: %v", lead, err)
+		}
+		targets, _ := decodeJumps(t, code)
+		want := make([]int, 19)
+		for i := range 17 {
+			want[i] = a.Offset(far)
+		}
+		want[17] = a.Offset(hot)
+		want[18] = a.Offset(hot)
+		if len(targets) != len(want) {
+			t.Fatalf("lead=%d: got %d jumps, want %d", lead, len(targets), len(want))
+		}
+		for i, to := range targets {
+			if to != want[i] {
+				t.Fatalf("lead=%d jump %d: got target %d, want %d", lead, i, to, want[i])
+			}
+		}
+	}
+}
+
+// TestFinishPadJCCRandom has Finish lay out random code with PadJCC on:
+// stretches of NOPs, labels bound, jumps and conditional jumps back and
+// forward, conditional jumps fused with the compare before them, small
+// alignments, and the end of the hot code marked anywhere or nowhere,
+// with a loop or without. Every jump reaches its label's offset, and
+// where the hot code is padded (a loop, at most sixteen hot jumps, or no
+// mark), no hot jump crosses or ends on a 32-byte boundary.
+func TestFinishPadJCCRandom(t *testing.T) {
+	t.Parallel()
+	for seed := range uint64(4000) {
+		rng := rand.New(rand.NewPCG(seed, 0x7a6))
+		var a Asm
+		a.PadJCC = true
+		var labels []Label
+		bound := map[Label]bool{}
+		var want []Label // each jump's label, in the order of the code
+		hot, hotFixups, fixups, mark, loop := -1, 0, 0, rng.IntN(3) != 0, rng.IntN(2) == 0
+		steps := 20 + rng.IntN(120)
+		markAt := rng.IntN(steps)
+		pick := func() Label {
+			if len(labels) == 0 || rng.IntN(3) == 0 {
+				l := a.NewLabel()
+				labels = append(labels, l)
+				return l
+			}
+			return labels[rng.IntN(len(labels))]
+		}
+		for step := range steps {
+			if mark && step == markAt {
+				a.MarkPadJCCEnd(loop)
+				hot, hotFixups = len(want), fixups
+			}
+			switch k := rng.IntN(10); {
+			case k < 3:
+				for range rng.IntN(48) {
+					a.buf = append(a.buf, 0x90)
+				}
+			case k < 5:
+				l := pick()
+				if !bound[l] {
+					bound[l] = true
+					a.Bind(l)
+				}
+			case k == 5:
+				l := pick()
+				a.Jmp(l)
+				want, fixups = append(want, l), fixups+1
+			case k < 8:
+				l := pick()
+				a.Jcc(CondNE, l)
+				want, fixups = append(want, l), fixups+1
+			case k == 8:
+				l := pick()
+				a.OpImm(Cmp, RAX, 1, true)
+				a.Jcc(CondE, l)
+				want, fixups = append(want, l), fixups+1
+			default:
+				a.Align(8)
+				fixups++
+			}
+		}
+		for _, l := range labels {
+			if !bound[l] {
+				for range rng.IntN(200) {
+					a.buf = append(a.buf, 0x90)
+				}
+				a.Bind(l)
+			}
+		}
+		if hot < 0 {
+			hot = len(want)
+		}
+		code, err := a.Finish()
+		if err != nil {
+			t.Fatalf("seed %d: Finish: %v", seed, err)
+		}
+		var at, ends []int
+		for i := 0; i < len(code); {
+			switch b := code[i]; {
+			case b == 0x90:
+				i++
+			case b == 0x66 && code[i+1] == 0x90:
+				i += 2
+			case b == 0x0F && code[i+1] == 0x1F || b == 0x66 && code[i+1] == 0x0F && code[i+2] == 0x1F:
+				j := i + 2
+				if b == 0x66 {
+					j++
+				}
+				i = j + map[byte]int{0x00: 1, 0x40: 2, 0x44: 3, 0x80: 5, 0x84: 6}[code[j]]
+			case b == 0x48 && code[i+1] == 0x83 && code[i+2] == 0xF8:
+				i += 4
+			case b == 0xEB || b&0xF0 == 0x70:
+				at, ends = append(at, i+2+int(int8(code[i+1]))), append(ends, i<<8|2)
+				i += 2
+			case b == 0xE9:
+				at, ends = append(at, i+5+int(int32(binary.LittleEndian.Uint32(code[i+1:])))), append(ends, i<<8|5)
+				i += 5
+			case b == 0x0F && code[i+1]&0xF0 == 0x80:
+				at, ends = append(at, i+6+int(int32(binary.LittleEndian.Uint32(code[i+2:])))), append(ends, i<<8|6)
+				i += 6
+			default:
+				t.Fatalf("seed %d: unexpected byte %#x at %d", seed, b, i)
+			}
+		}
+		if len(at) != len(want) {
+			t.Fatalf("seed %d: %d jumps in the code, %d made", seed, len(at), len(want))
+		}
+		padded := !mark || loop || hotFixups <= 16
+		for i, l := range want {
+			if at[i] != a.Offset(l) {
+				t.Fatalf("seed %d: jump %d reaches %d, its label is at %d", seed, i, at[i], a.Offset(l))
+			}
+			if start, end := ends[i]>>8, ends[i]>>8+ends[i]&0xFF; padded && i < hot && (start>>5 != (end-1)>>5 || end&31 == 0) {
+				t.Fatalf("seed %d: hot jump %d at %d..%d crosses or ends on a 32-byte boundary", seed, i, start, end)
+			}
+		}
 	}
 }

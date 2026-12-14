@@ -3637,6 +3637,46 @@ amd64 or arm64 machine code (`CompileWith`, the target's; `CompileAMD64` and
 (`core.go`) and move together: a change to how the JIT compiles lands in
 amd64's and arm64's in the same commit.
 
+**The host's CPU.** What a compile may use of the processor it runs on is
+the encoding's `abi.CPU` (`abi.Encoding`'s `CPU`), which the VM takes from
+`abi.HostCPU`, detected once a process, in one place: `Round`, a double
+rounded to an integer in one instruction (SSE4.1's ROUNDSD on amd64,
+always on arm64); `AVX`, three-operand scalar arithmetic on amd64
+(golang.org/x/sys/cpu's, which checks that the OS saves the registers);
+`JSCVT`, arm64's FJCVTZS for ToInt32 (sysctl on darwin, the HWCAP on
+linux); and `PadJCC`, below. A test makes a runtime whose compiles have
+`Round` and `PadJCC` either way and `AVX` off, whatever the host
+(`jitTestConfig`'s `round`, `padJCC`, `avx`); `TestJITCPUVariants` runs the
+micro suite so, on any amd64 host, against the interpreter's answers.
+
+**Jumps off 32-byte boundaries.** On Intel's Skylake-derived cores --
+Skylake, Cascade Lake, Kaby, Coffee, Whiskey, Amber and Comet Lake, family
+6 of the models `detectJCCErratum` lists -- the microcode that mends the
+Jump Conditional Code erratum keeps a jump, or a compare fused with its
+jump, that crosses or ends on a 32-byte boundary out of the decoded
+instructions' cache, and a loop holding one runs from the legacy
+decoders. `PadJCC` is set on those alone: the vendor must be GenuineIntel,
+so no AMD processor, nor any other, sets it. With it, `amd64.Asm.Finish`
+lays each hot jump -- those made before `MarkPadJCCEnd`, the function's
+blocks, not its cold paths and routines -- off those boundaries, NOPs
+before it or before the compare or ALU instruction it fuses with, which
+stay fused (`finishPadJCC`). It does so only in code with a loop, or of
+at most 16 hot jumps: a long run of straight-line code runs each jump
+once, and padding it had nearly tripled Octane Typescript's encoding. A hot jump is
+shortened only with 16 bytes to spare of a byte's reach, and every short
+jump, hot or cold, is checked again once the padding is laid and made
+long where the padding took its label out of reach, until none is (a
+cold backward jump pushed past -128 so had crashed Web Tooling's
+uglify-js); where a hot jump to a cold label is made long, the code is
+laid again with every jump padded. `TestFinishPadJCC`,
+`TestFinishPadJCCColdShortBackJump` and `TestFinishPadJCCRandom` check
+each jump's target and boundary, and `TestJITCPUVariants` runs the code
+so padded on any host. On a Core i9-9900K (Coffee Lake) the padding took
+the micro-benchmarks' geometric mean 6.3% lower and the V8 suite's score
+8.5% higher than the same code unpadded, whose shorter loops had moved
+jumps onto the boundaries (`array_in`, `string_at_negative`, `tail_self`
+and others 10 to 22% slower than before).
+
 For a numeric read of a receiver's own property at a monomorphic site,
 the number-word load addresses the slot by its offset from the table.
 The shape check and the check that the word is a number keep their

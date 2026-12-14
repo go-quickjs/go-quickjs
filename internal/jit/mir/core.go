@@ -2358,14 +2358,16 @@ func (c *core) scan(sc *scanState) {
 					// block of this value's phi, so a loop back-edge does
 					// not form a parallel-move swap cycle.
 					var avoid uint32
-					if p := phiOf[it.v.ID]; p != nil {
-						for _, op := range p.Block.Values {
-							if op.Op != ssa.OpPhi {
-								break
-							}
-							if op != p && isFloat(op) == float && c.hasLoc[op.ID] {
-								if pr := c.locs[op.ID].reg; pr >= 0 {
-									avoid |= 1 << pr
+					if len(free) > 1 {
+						if p := phiOf[it.v.ID]; p != nil {
+							for _, op := range p.Block.Values {
+								if op.Op != ssa.OpPhi {
+									break
+								}
+								if op != p && isFloat(op) == float && c.hasLoc[op.ID] {
+									if pr := c.locs[op.ID].reg; pr >= 0 {
+										avoid |= 1 << pr
+									}
 								}
 							}
 						}

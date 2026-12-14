@@ -203,8 +203,12 @@ type jitTestConfig struct {
 	marking          *uint8
 	storeRef, callGo uint64
 	// round, where set, is whether the compiles round in one instruction
-	// (Round).
-	round testSwitch
+	// (Round); padJCC whether amd64's code pads its hot jumps off 32-byte
+	// boundaries, as on a CPU with Intel's JCC erratum (PadJCC), whatever
+	// the host is; and avx, set off, has amd64's compiles use SSE2's
+	// two-operand arithmetic on a host with AVX (AVX), which no switch
+	// turns on where the host has none.
+	round, padJCC, avx testSwitch
 	// annotate, checkAllocations and tableExits, where set, are the
 	// compiles' mir.Options.
 	annotate, checkAllocations, tableExits testSwitch
@@ -449,6 +453,8 @@ func (s *jitState) jitSetEncoding() {
 		s.enc.CallGo = t.callGo
 	}
 	s.enc.Round = t.round.or(s.enc.Round)
+	s.enc.PadJCC = t.padJCC.or(s.enc.PadJCC)
+	s.enc.AVX = s.enc.AVX && t.avx.or(true)
 	s.opts = mir.Settings()
 	s.opts.Annotate = t.annotate.or(s.opts.Annotate)
 	s.opts.CheckAllocations = t.checkAllocations.or(s.opts.CheckAllocations)
