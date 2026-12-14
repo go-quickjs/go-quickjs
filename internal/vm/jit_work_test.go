@@ -232,7 +232,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 	// Each micro-benchmark called once, as TestAsmJITMicroKernels calls
 	// them: its kernel linked, and its typed code compiled at the link.
 	var calls []string
-	for _, name := range []string{"adler", "crc32", "copy", "fnv", "dot", "fib", "call_leaf", "switch", "table"} {
+	for _, name := range []string{"adler", "crc32", "copy", "fnv", "fnv8", "dot", "fib", "call_leaf", "switch", "table"} {
 		calls = append(calls, "asm_"+name+"(8192)")
 	}
 	prog := "var global_res;\n" + string(src) + "\nvar asmMicro = extra_asm_kernels();\n" + strings.Join(calls, ";\n")
@@ -240,7 +240,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		t.Fatal(err)
 	}
 	m, _ := r.GetProp(Obj(r.Global()), r.Intern("asmMicro"))
-	for _, name := range []string{"adler", "crc", "copy", "fnv", "dot", "fib", "callLeaf", "table"} {
+	for _, name := range []string{"adler", "crc", "copy", "fnv", "fnv8", "dot", "fib", "callLeaf", "table"} {
 		f, _ := r.GetProp(m, r.Intern(name))
 		if !f.IsObject() || f.Object().fn() == nil {
 			t.Fatalf("asm %s: no function", name)

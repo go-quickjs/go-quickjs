@@ -137,9 +137,9 @@ function numbers(n) {
 // A captured binding's value is what its cell's load read or a write to it
 // stored (ssa's knownFacts), until a write to any captured binding's cell,
 // a call or an entry. four's code for its loop, which inlines f four times
-// a turn, reads sum from its cell once a turn, where it had read it at
-// each call, its sums exact. A call that writes the binding (bump, kept
-// from the inliner by its try statement) is read past again, as is one
+// a turn, carries the sum in a double phi from its incoming stores. A
+// call that writes the binding (bump, kept from the inliner by its try
+// statement) is read past again, as is one
 // that writes a sloppy function's parameter through its mapped arguments
 // object (put); a write of it in place (viaArgs') native code makes only
 // after an exit, its element stores taking no mapped arguments object. An
@@ -186,9 +186,9 @@ func TestJITCapturedBindingsFoundAgain(t *testing.T) {
 		// none to count; code those in the code compiled for fn, or -1.
 		loops, code int
 	}{
-		// sum once a turn, for f's four sum++s, and once at the turn
-		// peeled before the loop and after it, for res.
-		{"four", "four", "four(" + strconv.Itoa(n) + "), res", strconv.Itoa(4 * n), 1, 3},
+		// The peeled turn reads sum once, and res reads it after the
+		// loop. Every later turn takes sum from its incoming edge.
+		{"four", "four", "four(" + strconv.Itoa(n) + "), res", strconv.Itoa(4 * n), 0, 2},
 		// x and f's closure once before bump's call and once after, and
 		// bump's closure once; and so for put's.
 		{"call", "viaBump", "throughBump(" + strconv.Itoa(n) + ")", strconv.Itoa(200 * n * n), 5, -1},

@@ -112,7 +112,7 @@ func origins(f *Func) OriginMap {
 				phis = append(phis, v)
 			case OpLoadSlot:
 				origin[v.ID] = v.Aux
-			case OpLoadCell, OpKept:
+			case OpLoadCell, OpKept, OpBoxObject:
 				origin[v.ID] = OriginHeap
 			default:
 				origin[v.ID] = OriginScalar

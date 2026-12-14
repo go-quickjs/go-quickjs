@@ -5795,6 +5795,27 @@ function ExtraAsmKernels(stdlib, foreign, heap)
         return h | 0;
     }
 
+    // Eight interleaved FNV streams over words. Their hash states live
+    // through the loop beside its index, heap address and length.
+    function fnv8(n)
+    {
+        n = n | 0;
+        var p = 0;
+        var a = -2128831035, b = -2128831035, c = -2128831035, d = -2128831035;
+        var e = -2128831035, f = -2128831035, g = -2128831035, h = -2128831035;
+        for (p = 0; (p | 0) < (n | 0); p = (p + 32) | 0) {
+            a = imul(a ^ (H32[p >> 2] | 0), 16777619) | 0;
+            b = imul(b ^ (H32[(p + 4) >> 2] | 0), 16777619) | 0;
+            c = imul(c ^ (H32[(p + 8) >> 2] | 0), 16777619) | 0;
+            d = imul(d ^ (H32[(p + 12) >> 2] | 0), 16777619) | 0;
+            e = imul(e ^ (H32[(p + 16) >> 2] | 0), 16777619) | 0;
+            f = imul(f ^ (H32[(p + 20) >> 2] | 0), 16777619) | 0;
+            g = imul(g ^ (H32[(p + 24) >> 2] | 0), 16777619) | 0;
+            h = imul(h ^ (H32[(p + 28) >> 2] | 0), 16777619) | 0;
+        }
+        return (a ^ b ^ c ^ d ^ e ^ f ^ g ^ h) | 0;
+    }
+
     function dot(p, q, n)
     {
         p = p | 0;
@@ -5902,7 +5923,7 @@ function ExtraAsmKernels(stdlib, foreign, heap)
 
     var ops = [op0, op1, op2, op3];
 
-    return { fill: fill, fillF: fillF, crcInit: crcInit, adler: adler, crc: crc, copy: copy, fnv: fnv,
+    return { fill: fill, fillF: fillF, crcInit: crcInit, adler: adler, crc: crc, copy: copy, fnv: fnv, fnv8: fnv8,
              dot: dot, fib: fib, callLeaf: callLeaf, sw: sw, table: table };
 }
 
@@ -5957,6 +5978,16 @@ function asm_fnv(n)
     var m = extra_asm_kernels(), j, s = 0;
     for (j = 0; j < n; j += 4096)
         s = (s + m.fnv(0, 4096)) | 0;
+    global_res = s;
+    return n;
+}
+
+/* eight interleaved FNV streams over 4 KiB, timed a word */
+function asm_fnv8(n)
+{
+    var m = extra_asm_kernels(), j, s = 0;
+    for (j = 0; j < n; j += 1024)
+        s = (s + m.fnv8(4096)) | 0;
     global_res = s;
     return n;
 }

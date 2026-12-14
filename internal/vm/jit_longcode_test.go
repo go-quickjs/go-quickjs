@@ -14,13 +14,15 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// longCodeSource is a function of a loop around n statements, whose code
-// is some 160 bytes a statement on amd64: a test of a's at the loop's top
+// longCodeSource is a function of a loop around n statements: a test
+// of a's at the loop's top
 // that leaves it for the end of the function, a read of o.v whose guard's
 // exit is past all the statements -- a string there deoptimizes at the
 // top, a string in o.w at the bottom -- branches over a statement each,
 // and the loop's back edge across all of them.
-func longCodeSource(name string, n int) string {
+func longCodeSource(name string, megabytes int) string {
+	// The shorter arm64 body takes about 111 bytes per statement.
+	n := megabytes << 20 / 112
 	var b strings.Builder
 	fmt.Fprintf(&b, "function %s(a, o, rounds) {\nvar s = 0, t = 0;\nfor (var r = 0; r < rounds; r++) {\n", name)
 	b.WriteString("if (a > 1000) { t = -1; break; }\nvar v = o.v;\n")
@@ -90,9 +92,8 @@ func TestJITLongCode(t *testing.T) {
 		sizes = sizes[:1]
 	}
 	for _, size := range sizes {
-		n := size << 20 / 160
 		name := fmt.Sprintf("long%d", size)
-		src := longCodeSource(name, n)
+		src := longCodeSource(name, size)
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%dMB/marking=%v", size, marking), func(t *testing.T) {
 				if marking {
@@ -176,7 +177,7 @@ func TestJITLongCodeCompilesARM64(t *testing.T) {
 		if size >= 10 {
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.checkAllocations = switchOff })
 		}
-		rts := regNativeRuntimes(t, longCodeSource(name, size<<20/160))
+		rts := regNativeRuntimes(t, longCodeSource(name, size))
 		r := rts[0]
 		r.jitMemoryLimit = 1 << 36
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
@@ -221,7 +222,7 @@ func TestJITLongCodeBudget(t *testing.T) {
 		t.Skip("no SSA backend on this architecture, or short")
 	}
 	const name = "long3"
-	rts := regNativeRuntimes(t, longCodeSource(name, 3<<20/160))
+	rts := regNativeRuntimes(t, longCodeSource(name, 3))
 	r := rts[0]
 	r.jitMemoryLimit = 1 << 36
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))

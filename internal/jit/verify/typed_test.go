@@ -115,6 +115,12 @@ func TestTypedEmitted(t *testing.T) {
 						if err != nil {
 							t.Fatalf("%s: %s, %s, round %v: %v", file, c.Fn.Name, arch, round, err)
 						}
+						if c.Fn.Name == "fnv8" && arch == "amd64" {
+							locs := mc.Locations() + " "
+							if !strings.Contains(locs, ":r2 ") || !strings.Contains(locs, ":r11 ") {
+								t.Fatalf("fnv8: want values in both DX and R11: %s", locs)
+							}
+						}
 						if err := checkCode(arch, mc); err != nil {
 							t.Fatalf("%s: %s, %s, round %v: %v", file, c.Fn.Name, arch, round, err)
 						}

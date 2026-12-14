@@ -38,6 +38,7 @@ func TestIntPhisWhereTheyPay(t *testing.T) {
 		ints    bool
 	}{
 		{`function f(n){var j=0,a=1,b=2,s=0;for(j=0;(j|0)<(n|0);j=(j+1)|0){a=(a*1103+b)|0;b=(b^(a>>>7))|0;s=(s+(a&255)-(b>>29))|0}return s}`, 4, true},
+		{`function f(n){var a=0,b=0,c=0,d=0,e=0;for(var i=0;(i|0)<(n|0);i=(i+1)|0){a=(a+3)|0;b=(b^a)|0;c=(c+b)|0;d=(d^c)|0;e=(e+d)|0}return e}`, 6, true},
 		{`function f(t,w,x,n){var xl=x&0x3fff,xh=x>>14,c=0,i=0,j=0;while(--n>=0){var l=t[i]&0x3fff;var h=t[i++]>>14;var m=xh*l+h*xl;l=xl*l+((m&0x3fff)<<14)+w[j]+c;c=(l>>28)+(m>>14)+xh*h;w[j++]=l&0xfffffff}return c}`, 0, false},
 		{`function f(n){var s=0;for(var i=0;i<n;i=(i+1)|0)s=(s+i)|0;return s}`, 2, true},
 	} {
@@ -186,6 +187,33 @@ func TestIntPhiAtRotatedLoopExit(t *testing.T) {
 					t.Errorf("%s: v%d in the loop's b%d is used only after the loop:\n%s", src, v.ID, b.ID, f)
 				}
 			}
+		}
+	}
+}
+
+// Equality of boxed numbers can compare their integer operands while
+// both are in the same signed or unsigned 32-bit range.
+func TestEqualityOfInt32Numbers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		expr string
+		op   Op
+	}{
+		{"(x & 4) !== 0", OpCmpI32},
+		{"4294967295 === (x >>> 0)", OpCmpI32},
+		{"(x | 0) === (y >>> 0)", OpCmpF64},
+		{"(x | 0) === 4294967295", OpCmpF64},
+	} {
+		f := lowerRegJS(t, "function f(x,y){ return "+tc.expr+" }")
+		Optimize(f)
+		found := false
+		for _, b := range f.Blocks {
+			for _, v := range b.Values {
+				found = found || v.Op == tc.op
+			}
+		}
+		if !found {
+			t.Errorf("%s: want %v\n%s", tc.expr, tc.op, f)
 		}
 	}
 }

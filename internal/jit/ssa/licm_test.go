@@ -85,8 +85,10 @@ func TestLICM(t *testing.T) {
 			if (f.Peel.Loops != 0) != peeled {
 				t.Errorf("%s: %d loops peeled; want peeling %v", c.src, f.Peel.Loops, peeled)
 			}
-			if !peeled && (c.hoisted && (in != 0 || f.Hoisted == 0) || !c.hoisted && (in == 0 || f.Hoisted != 0)) ||
-				peeled && (c.out != (in == 0) || !c.hoisted && f.Hoisted != 0) {
+			// The conditional product must stay on its path. Its loop
+			// may still move the induction variable's constant step.
+			if !peeled && (c.hoisted != (in == 0) || c.hoisted && f.Hoisted == 0) ||
+				peeled && c.out != (in == 0) || c.fb != nil && f.Hoisted != 0 {
 				t.Errorf("%s, peeled %v: %d of a * k in an innermost loop, %d values moved:\n%s", c.src, peeled, in, f.Hoisted, f)
 			}
 		}
@@ -150,6 +152,48 @@ func TestLICMKeepsABranchsComparison(t *testing.T) {
 	for v, in := range invariantProducts(f) {
 		if in {
 			t.Errorf("%v, a * k, left in the loop:\n%s", v, f)
+		}
+	}
+}
+
+// Both the nonzero step and the bound are outside a counted loop. Its
+// header can use them from the first turn, with or without a peeled turn.
+func TestLICMDoubleConstants(t *testing.T) {
+	t.Parallel()
+	p := lowerRegProgram(t, `function f(x) { var s = +x; for (var i = 0; i < 1000; i++) s += i * i; return s }`)
+	for _, peeled := range []bool{false, true} {
+		q := *p
+		if !peeled {
+			q.Bytes = nil
+		}
+		f, err := BuildWith(&q, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		Optimize(f)
+		if err := Check(f); err != nil {
+			t.Fatal(err)
+		}
+		loops := loopsOf(f)
+		if len(loops) != 1 {
+			t.Fatalf("want a counted loop, got %d", len(loops))
+		}
+		var step, bound bool
+		for _, body := range loops {
+			for b := range body {
+				for _, v := range b.Values {
+					for _, a := range v.Args {
+						if a.Op != OpConstF64 || body[a.Block] {
+							continue
+						}
+						step = step || a.Const == ir.Float(1) && v.Op == OpAddF64
+						bound = bound || a.Const == ir.Float(1000) && v.Op == OpCmpF64
+					}
+				}
+			}
+		}
+		if !step || !bound {
+			t.Errorf("peeled %v: step outside loop %v, bound outside loop %v\n%s", peeled, step, bound, f)
 		}
 	}
 }

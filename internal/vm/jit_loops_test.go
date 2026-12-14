@@ -316,8 +316,11 @@ func TestJITRegComparisonValues(t *testing.T) {
 				jitMarkingForTest(t)
 			}
 			listings := map[string]string{}
-			jitTestSwitch(t, func(jc *jitTestConfig) { jc.annotate = switchOn })
 			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.annotate = switchOn
+				// The table reads a source in a block and again at its
+				// edge. Both uses keep its register from the boxed boolean.
+				jc.checkAllocations = switchOn
 				jc.codeHook = func(f JITFunction, _ []byte, c *mir.Code) { listings[f.Name] = c.Listing }
 			})
 			rts := regNativeRuntimes(t, regCompareSrc)

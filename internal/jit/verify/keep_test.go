@@ -87,7 +87,7 @@ func TestMirKeepsCheap(t *testing.T) {
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
 		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
 		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
-	keeps, runs, refs, fused := 0, 0, 0, 0
+	keeps, runs, refs, fused, direct, writes := 0, 0, 0, 0, 0, 0
 	for _, src := range append(append([]string(nil), keepCorpus...), keepSwapCorpus...) {
 		for i, p := range lowered(t, src) {
 			f, err := ssa.BuildWith(p, props{p: p})
@@ -155,6 +155,40 @@ func TestMirKeepsCheap(t *testing.T) {
 					}
 					first = false
 					continue
+				case "propwrite":
+					v := byID[tag[0]]
+					if v.Index == 0 || len(v.Args) != 2 || v.Global || v.Upvalue || v.Const.Bits == 0 || v.Megamorphic() || v.Holders() != nil || len(v.Cases()) != 0 {
+						break
+					}
+					at := int64(v.Index) * int64(enc.ValueSize)
+					var num, ref bool
+					for _, in := range ins {
+						if m, ok := in.Args[0].(x86asm.Mem); ok && in.Op == x86asm.MOV && m.Base == x86asm.RAX {
+							num = num || m.Disp == at+int64(enc.NumOffset)
+							ref = ref || m.Disp == at+int64(enc.RefOffset)
+						}
+					}
+					if !num || !ref {
+						t.Fatalf("%s: missing stores at offset %d: %v", m.Tag, at, ins)
+					}
+					writes++
+				case "loadcell":
+					cell := byID[tag[0]].Args[0]
+					if cell.Op != ssa.OpPropCell || !strings.Contains(" "+mc.Locations(), fmt.Sprintf(" %v:lazy ", cell)) {
+						break
+					}
+					direct++
+					// The guard leaves the table in AX. The keep gets both
+					// words before its write-barrier test.
+					if len(ins) < 2 {
+						t.Fatalf("%s: short paired property read: %v", m.Tag, ins)
+					}
+					for j, off := range []int32{enc.RefOffset, enc.NumOffset} {
+						mem, ok := ins[j].Args[1].(x86asm.Mem)
+						if ins[j].Op != x86asm.MOV || !ok || mem.Base != x86asm.RAX || mem.Disp != int64(int32(cell.Index)*enc.ValueSize+off) {
+							t.Errorf("%s: word %d read by %v", m.Tag, j, ins[j])
+						}
+					}
 				case "keepref":
 					refs++
 					n := 0
@@ -177,6 +211,12 @@ func TestMirKeepsCheap(t *testing.T) {
 				first = true
 			}
 		}
+	}
+	if writes == 0 {
+		t.Fatal("no two-word property store at a nonzero table offset")
+	}
+	if direct == 0 {
+		t.Fatal("no keep read both words directly from a property table")
 	}
 	if keeps == 0 || runs == 0 || fused == 0 || runs == keeps {
 		t.Fatalf("keeps %d in %d runs, %d reading their pointer words, %d keeprefs compiled", keeps, runs, fused, refs)
@@ -342,4 +382,126 @@ func TestSSAKeepsReadTheirPointerWords(t *testing.T) {
 	if keeps, refs := count(keepSwapCorpus); keeps == 0 || refs == 0 {
 		t.Errorf("the swaps: %d keeps, %d refs, where some read a cell another keep writes", keeps, refs)
 	}
+}
+
+// A test of a property's tag needs only the number word through the
+// table, and nothing after the test needs the reference or its address.
+func TestPropertyTagLoad(t *testing.T) {
+	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	for _, expr := range []string{"o.p === null || o.q === null", "o.p === 17 || o.q === 23", "false === o.p || true === o.q"} {
+		t.Run(expr, func(t *testing.T) { checkPropertyTagLoad(t, "function f(o) { return "+expr+" }") })
+	}
+}
+
+func checkPropertyTagLoad(t *testing.T, src string) {
+	for _, p := range lowered(t, src) {
+		f, err := ssa.BuildWith(p, props{p: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		regShape(f, p)
+		ssa.Optimize(f)
+		enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Null: 0xFFF8000000000002, Object: 0xFFF8000000000007, StoreRef: 0x70000}
+		mc, err := mir.CompileAMD64With(f, enc, annotated())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, m := range mc.Marks {
+			if !strings.HasSuffix(m.Tag, " loadcell") {
+				continue
+			}
+			ins := stretch(mc, i)
+			if len(ins) != 1 || ins[0].Op != x86asm.MOV {
+				t.Fatalf("property tag: %v", ins)
+			}
+			mem, ok := ins[0].Args[1].(x86asm.Mem)
+			if !ok || mem.Base != x86asm.RAX || mem.Disp%16 != 0 {
+				t.Fatalf("property word: %v\n%s", ins[0], mc.Listing)
+			}
+			if mem.Disp > 0 {
+				return
+			}
+		}
+	}
+	t.Fatal("no tag read at a nonzero property offset")
+}
+
+// A returned property is loaded from its table into the native result
+// registers. The Go return path alone needs the slot's address.
+func TestPropertyReturnLoads(t *testing.T) {
+	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	const src = "function f(o,which){if(which)return o.p;return o.q}"
+	for _, p := range lowered(t, src) {
+		f, err := ssa.BuildWith(p, props{p: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		regShape(f, p)
+		ssa.Optimize(f)
+		enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Object: 0xFFF8000000000007, StoreRef: 0x70000}
+		mc, err := mir.CompileAMD64With(f, enc, annotated())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, m := range mc.Marks {
+			if !strings.Contains(m.Tag, " end ") {
+				continue
+			}
+			var gotTag, gotRef bool
+			for _, ins := range stretch(mc, i) {
+				disp, ok := ins.Args[1].(x86asm.Mem)
+				if !ok || ins.Op != x86asm.MOV || disp.Base != x86asm.RCX || disp.Disp < 16 {
+					continue
+				}
+				switch ins.Args[0] {
+				case x86asm.RAX:
+					gotTag = disp.Disp%16 == 0
+				case x86asm.RCX:
+					gotRef = disp.Disp%16 == 8
+				}
+			}
+			if gotTag && gotRef {
+				return
+			}
+		}
+	}
+	t.Fatal("no property returned through its nonzero table displacement")
+}
+
+// A local property whose value survives another guard can describe its
+// reference to that guard's exit as a displacement from the saved table.
+func TestPropertyTableGuard(t *testing.T) {
+	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	const src = "function f(o,p){let a=o.a,b=o.b;return p.z+b.z+a.z}"
+	for _, p := range lowered(t, src) {
+		f, err := ssa.BuildWith(p, props{p: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		regShape(f, p)
+		ssa.Optimize(f)
+		enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Object: 0xfff8000000000007, StoreRef: 0x70000}
+		for _, compile := range []func(*ssa.Func, abi.Encoding, mir.Options) (*mir.Code, error){mir.CompileAMD64With, mir.CompileARM64With} {
+			opts := annotated()
+			opts.TableExits = true
+			code, err := compile(f, enc, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, d := range code.Exits {
+				for _, slot := range d.Frame.Slots {
+					s := slot.Shadow
+					if (s.Kind == abi.ExitTableReg || s.Kind == abi.ExitTableSpill) && uint32(s.N)>>16 > 0 {
+						found = true
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("no exit names a nonzero property in its table:\n%s", code.Listing)
+			}
+		}
+		return
+	}
+	t.Fatal("no function compiled")
 }

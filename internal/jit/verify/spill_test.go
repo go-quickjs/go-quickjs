@@ -66,7 +66,7 @@ func floatSlotAccess(mc *mir.Code, in x86asm.Inst) bool {
 // whose slot costs least for what it gives up (mir's allocate): here the
 // parameters, read once after the loop, not the loop's sums and counter,
 // read and written every turn -- each read from its own slot where it is
-// used, stored nowhere (homeParams). Compiled with no feedback, as each lowering
+// used, stored nowhere (homeSpills). Compiled with no feedback, as each lowering
 // makes it, the function's numbers are floats, and the parameters go round
 // the loop as phis of their own, beside the sums, in fourteen registers.
 // Spilling whichever ended last, the allocation had put three of the sums
@@ -106,7 +106,7 @@ func TestMirSpillsWhatTheLoopDoesNotRead(t *testing.T) {
 			locs := " " + mc.Locations()
 			spilled := strings.Count(locs, "spill")
 			// A parameter spilled is read from its own slot again where it
-			// is used (mir's homeParams): an entry's load with no location,
+			// is used (mir's homeSpills): an entry's load with no location,
 			// which an operand reads.
 			read := map[*ssa.Value]bool{}
 			for _, b := range f.Blocks {
@@ -710,4 +710,142 @@ func onlyUnboxedIn(f *ssa.Func, v *ssa.Value, b *ssa.Block) bool {
 		}
 	}
 	return n != 0
+}
+
+// Each operation consumes the preceding result. On SSE the result can
+// stay in the first operand's register across all four instructions.
+func TestMirTwoAddressArithmetic(t *testing.T) {
+	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	const src = "function f(x,y){return (((+x + +y) - +y) * +y) / +y}"
+	enc := abi.Encoding{ValueSize: 16, RefOffset: 8, CanonicalNaN: 0x7ff8000000000000, StoreRef: 0x70000}
+	ps := lowered(t, src)
+	if len(ps) == 0 {
+		t.Fatal("function was not lowered")
+	}
+	for _, p := range ps {
+		f, err := ssa.BuildWith(p, globals{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		regShape(f, p)
+		ssa.Optimize(f)
+		mc, err := mir.CompileAMD64With(f, enc, annotated())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops := map[string]x86asm.Op{"addf": x86asm.ADDSD, "subf": x86asm.SUBSD, "mulf": x86asm.MULSD, "divf": x86asm.DIVSD}
+		for k, m := range mc.Marks {
+			tag := strings.Fields(m.Tag)
+			if len(tag) != 2 {
+				continue
+			}
+			op, ok := ops[tag[1]]
+			if !ok {
+				continue
+			}
+			ins := stretch(mc, k)
+			if len(ins) != 1 || ins[0].Op != op {
+				t.Errorf("%s: want %v alone, got %v", m.Tag, op, ins)
+			}
+			delete(ops, tag[1])
+		}
+		if len(ops) != 0 {
+			t.Fatalf("operations missing from compiled function: %v\n%s", ops, f)
+		}
+	}
+}
+
+// Eight parameters used as objects across two sequences of property reads
+// leave more object pointers live than amd64 has registers. A spilled
+// pointer can be read from the unchanged parameter's reference word; its
+// guard must still check the input where the property was first read.
+func TestMirSpilledObjectGuard(t *testing.T) {
+	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	const src = "function f(a,b,c,d,e,g,h,k){return a.x+b.x+c.x+d.x+e.x+g.x+h.x+k.x+a.y+b.y+c.y+d.y+e.y+g.y+h.y+k.y}"
+	enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Object: 0xfff8000000000007, StoreRef: 0x70000}
+	n := 0
+	for _, p := range lowered(t, src) {
+		f, err := ssa.BuildWith(p, props{p: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		regShape(f, p)
+		ssa.Optimize(f)
+		mc, err := mir.CompileAMD64With(f, enc, annotated())
+		if err != nil {
+			t.Fatal(err)
+		}
+		locs := " " + mc.Locations()
+		for i, m := range mc.Marks {
+			name, op, _ := strings.Cut(m.Tag, " ")
+			if op != "objectof" || !strings.Contains(locs, " "+name+":lazy ") {
+				continue
+			}
+			n++
+			guard := false
+			for _, ins := range stretch(mc, i) {
+				guard = guard || ins.Op == x86asm.JE || ins.Op == x86asm.JNE
+			}
+			if !guard {
+				t.Errorf("%s lacks its exit branch: %v", m.Tag, stretch(mc, i))
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no spilled object guard reread its parameter")
+	}
+}
+
+// Both masks of each input use its int32 conversion. The double is
+// still needed in the final sum. Under pressure a conversion that would
+// spill can run again from its floating-point register at the mask.
+func TestMirRemakesSpilledInt32(t *testing.T) {
+	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	const src = `function f(o,z){
+		let a=+o.a,b=+o.b,c=+o.c,d=+o.d,e=+o.e,g=+o.g;
+		let i=a&3,j=b&3,k=c&3,l=d&3,m=e&3,n=g&3;
+		if(z)return 0;
+		return (a&5)+(b&5)+(c&5)+(d&5)+(e&5)+(g&5)+
+			(i+a)+(j+b)+(k+c)+(l+d)+(m+e)+(n+g)
+	}`
+	enc := abi.Encoding{ValueSize: 16, RefOffset: 8, StoreRef: 0x70000, CanonicalNaN: 0x7ff8000000000000}
+	remade := 0
+	for _, p := range lowered(t, src) {
+		f, err := ssa.BuildWith(p, props{p: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		regShape(f, p)
+		ssa.Optimize(f)
+		mc, err := mir.CompileAMD64With(f, enc, annotated())
+		if err != nil {
+			t.Fatal(err)
+		}
+		locs := " " + mc.Locations()
+		users := map[string]bool{}
+		for _, b := range f.Blocks {
+			for _, v := range b.Values {
+				if v.Op != ssa.OpAndI32 {
+					continue
+				}
+				x := v.Args[0]
+				if x.Op == ssa.OpToInt32 && strings.Contains(locs, fmt.Sprintf(" %v:lazy ", x)) {
+					users[fmt.Sprintf("%v and", v)] = true
+				}
+			}
+		}
+		for i, m := range mc.Marks {
+			if !users[m.Tag] {
+				continue
+			}
+			ins := stretch(mc, i)
+			if len(ins) == 0 || ins[0].Op != x86asm.CVTTSD2SI {
+				t.Errorf("%s does not convert its first operand: %v", m.Tag, ins)
+			}
+			remade++
+		}
+	}
+	if remade == 0 {
+		t.Fatal("no mask remade a spilled int32")
+	}
 }

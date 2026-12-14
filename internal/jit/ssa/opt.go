@@ -207,6 +207,11 @@ rounds:
 			goto rounds
 		}
 	}
+	if threadBooleans(f) {
+		dom = dominators(f)
+		f.checkPass("boolean branch threading")
+		goto rounds
+	}
 	// The int32 marks intPhis and int32Bounds did not take, before value
 	// numbering, which marks would keep apart (dropSpecInt32).
 	dropSpecInt32(f)
@@ -225,6 +230,9 @@ rounds:
 	// The loops' invariant pure values computed before them, once the
 	// facts have found what the loops read again, over the loops the
 	// facts' walk found: nothing since has changed the blocks.
+	if carryBindingNumbers(f, dom, &sc.facts.loops) {
+		removeDead(f)
+	}
 	licm(f, dom, &sc.facts.loops)
 	numberEqualities(f)
 	f.checkPass("numberEqualities")
@@ -237,6 +245,7 @@ rounds:
 	f.checkPass("rematerializeUpvalues")
 	stringBuilders(f)
 	f.checkPass("stringBuilders")
+	returnInitStates(f)
 	shadowMerges(f)
 	f.checkPass("shadowMerges")
 	if kept, stores, live := keepAcrossStores(f); kept && stores != nil {
@@ -267,12 +276,51 @@ rounds:
 	f.shadowed, f.originsKept = true, true
 	f.checkPass("keepAcrossStores")
 	fuseKeepRefs(f)
+	boxLoopObjects(f, dom, &sc.facts.loops)
 	if verifyLiveness {
 		checkKeeps(f)
 	}
 	recount(f)
 	compactValues(f)
 	f.checkPass("fuseKeepRefs")
+}
+
+// returnInitStates specializes the exit of a property's initialization
+// check at a return. On that edge its value is the uninitialized sentinel.
+// The state can name the constant and needs neither the tag nor its source.
+func returnInitStates(f *Func) {
+	work := f.NumValues() + len(f.Blocks)
+	for _, b := range f.Blocks {
+		n := len(b.Values)
+		if b.Kind != BlockReturn || n < 3 {
+			continue
+		}
+		cell, x, check := b.Values[n-3], b.Values[n-2], b.Values[n-1]
+		if cell.Op != OpPropCell || x != b.Control || x.Op != OpLoadCell || x.Args[0] != cell ||
+			check.Op != OpCheckInit || check.Args[0] != x || check.State == nil {
+			continue
+		}
+		s := check.State
+		var sentinel *Value
+		for i, v := range s.All() {
+			if work == 0 {
+				return
+			}
+			work--
+			if v != x {
+				continue
+			}
+			if sentinel == nil {
+				sentinel = f.newValue(b, OpConst, Tagged)
+				sentinel.Const = ir.Value{Kind: ir.Uninitialized}
+				copy(b.Values[n-2:], b.Values[n-3:n])
+				b.Values[n-3] = sentinel
+				check.State = f.newState(*s)
+				f.openEdit()
+			}
+			f.setSlot(check.State, i, sentinel)
+		}
+	}
 }
 
 // compactValues numbers the values f has left 0 to n-1, in the order of
@@ -383,8 +431,11 @@ func simplify(f *Func, v *Value) *Value {
 			v.Op, v.Const, v.Args, v.State = OpConstF64, a.Const, nil, nil
 		}
 	case OpTruth:
-		if a := arg(0); a.Op == OpBoxBool {
+		switch a := arg(0); a.Op {
+		case OpBoxBool:
 			return a.Args[0]
+		case OpBoxF64:
+			v.Op, v.Args[0], v.State, v.Aux = OpTruthF64, a.Args[0], nil, 0
 		}
 	case OpBigUnbox, OpBigUnboxU64, OpBigLow:
 		a := arg(0)
@@ -429,7 +480,8 @@ func simplify(f *Func, v *Value) *Value {
 		}
 	case OpCheckInit:
 		a := arg(0)
-		if a.Op == OpBoxF64 || a.Op == OpBoxBool || a.Op == OpConst && a.Const.Kind != ir.Uninitialized {
+		if a.Op == OpBoxF64 || a.Op == OpBoxBool || a.Op == OpConst && a.Const.Kind != ir.Uninitialized ||
+			a.Op == OpPhi && len(a.Args) == 2 && a.Args[0].Op == OpBoxBool && a.Args[1].Op == OpBoxBool {
 			v.Op, v.Args, v.State = OpInvalid, nil, nil
 		}
 	case OpCheckTrue:
@@ -1155,6 +1207,26 @@ func intConv(v *Value, h *Block) bool {
 	return v.Op == OpI32ToF64 && v.Block == h && v.Args[0].Op == OpPhi && v.Args[0].Block == h && v.Args[0].Type == Int32
 }
 
+// WordConstant returns the operand and primitive constant of a strict
+// word comparison, or of a tagged equality that can compare the tag and number word alone.
+func (v *Value) WordConstant() (*Value, ir.Value, bool) {
+	if v.Op == OpEqWord {
+		return v.Args[0], v.Const, true
+	}
+	x, y := v.Args[0], v.Args[1]
+	if x.Op == OpConst {
+		x, y = y, x
+	}
+	if y.Op != OpConst || x.Op == OpConst {
+		return nil, ir.Value{}, false
+	}
+	switch y.Const.Kind {
+	case ir.Number, ir.Boolean, ir.Null, ir.Undefined:
+		return x, y.Const, true
+	}
+	return nil, ir.Value{}, false
+}
+
 // numberEqualities makes an equality of two numbers (OpEqTagged), each a
 // float64's box or a numeric constant, a comparison of the float64s
 // (OpCmpF64), as V8's typed lowering makes a strict or loose equality of
@@ -1173,24 +1245,58 @@ func numberEqualities(f *Func) {
 	for _, b := range f.Blocks {
 		for i := 0; i < len(b.Values); i++ {
 			v := b.Values[i]
-			if v.Op != OpEqTagged || !number(v.Args[0]) || !number(v.Args[1]) {
+			if v.Op != OpEqTagged {
+				continue
+			}
+			if !number(v.Args[0]) || !number(v.Args[1]) {
+				// Strict equality against a primitive constant reads only
+				// the tag and number word. No conversion can leave here.
+				if v.Index == 1 {
+					if x, k, ok := v.WordConstant(); ok {
+						if x == v.Args[0] {
+							v.Args[1].Uses--
+							v.Args = v.Args[:1]
+						} else {
+							v.Args[0].Uses--
+							v.Args = v.Args[1:]
+						}
+						v.Op, v.Const, v.State, v.Aux, v.Index = OpEqWord, k, nil, 0, 0
+					}
+				}
 				continue
 			}
 			args := f.refsOf(2)
 			for k, a := range v.Args {
 				a.Uses--
+				args[k] = a
 				if a.Op == OpBoxF64 {
 					args[k] = a.Args[0]
-				} else {
-					// A constant's float64, before the comparison.
-					c := f.alloc(Value{Op: OpConstF64, Type: Float64, Const: a.Const, Block: b})
-					insertBefore(f, v, c)
+				}
+			}
+			v.Op, v.Args, v.State, v.Aux, v.Index = OpCmpF64, args, nil, int(ir.Eq), 0
+			unsigned, ints := intCompare(args[0], args[1])
+			if ints {
+				v.Op = OpCmpI32
+				if unsigned {
+					v.Aux |= CmpUnsigned
+				}
+			}
+			for k, a := range args {
+				switch {
+				case ints && (a.Op == OpI32ToF64 || a.Op == OpU32ToF64):
+					args[k] = a.Args[0]
+				case ints, a.Op == OpConst:
+					c := Value{Op: OpConstF64, Type: Float64, Const: a.Const, Block: b}
+					if ints {
+						c.Op, c.Type = OpConstI32, Int32
+						c.Const = ir.Value{Bits: uint64(ir.ToUint32(math.Float64frombits(a.Const.Bits)))}
+					}
+					args[k] = f.alloc(c)
+					insertBefore(f, v, args[k])
 					i++
-					args[k] = c
 				}
 				args[k].Uses++
 			}
-			v.Op, v.Args, v.State, v.Aux, v.Index = OpCmpF64, args, nil, int(ir.Eq), 0
 		}
 	}
 }

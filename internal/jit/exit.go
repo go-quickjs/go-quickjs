@@ -356,6 +356,17 @@ func (f *exitFrame) spill(n int32) *uint64 {
 func (f *exitFrame) word(l abi.ExitLoc) uint64 {
 	enc := f.enc
 	switch l.Kind {
+	case abi.ExitObjectReg, abi.ExitObjectSpill:
+		return enc.Object
+	case abi.ExitTableReg, abi.ExitTableSpill:
+		var at *uint64
+		if l.Kind == abi.ExitTableReg {
+			at = f.reg(l.N & 0xffff)
+		} else {
+			at = f.spill(l.N & 0xffff)
+		}
+		slot := uint32(l.N) >> 16
+		return uint64(uintptr(unsafe.Add(asPointer(at), uintptr(slot)*uintptr(enc.ValueSize))))
 	case abi.ExitReg:
 		return *f.reg(l.N)
 	case abi.ExitSpill:
@@ -429,6 +440,12 @@ func (f *exitFrame) big(l abi.ExitLoc) (uint64, uint64) {
 // pointer words -- or false where nothing is: it holds its value already.
 func (f *exitFrame) value(s *abi.ExitSlot) (at unsafe.Pointer, n uint64, r unsafe.Pointer, ok bool) {
 	at = f.dstSlot(s.Slot)
+	switch s.Value.Kind {
+	case abi.ExitObjectReg:
+		return at, f.enc.Object, asPointer(f.reg(s.Value.N)), true
+	case abi.ExitObjectSpill:
+		return at, f.enc.Object, asPointer(f.spill(s.Value.N)), true
+	}
 	if big, _ := s.Value.IsBig(); big {
 		// Both its words, made of the unboxed BigInt: its pointer word an
 		// address outside Go's heap (abi.Encoding's ShortBigHigh).

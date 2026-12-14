@@ -214,7 +214,7 @@ var microWork = []struct {
 	{"forward_poly", 524288}, {"forward_loop", 131072}, {"forward_construct", 524288},
 	{"forward_array", 524288},
 	{"class_new", 1048576}, {"subclass_new", 524288}, {"subclass_new2", 524288}, {"instanceof_class", 2097152},
-	{"asm_adler", 4194304}, {"asm_crc32", 4194304}, {"asm_copy", 4194304}, {"asm_fnv", 2097152},
+	{"asm_adler", 4194304}, {"asm_crc32", 4194304}, {"asm_copy", 4194304}, {"asm_fnv", 2097152}, {"asm_fnv8", 2097152},
 	{"asm_dot", 2097152}, {"asm_fib", 4194304}, {"asm_call_leaf", 2097152}, {"asm_switch", 4194304},
 	{"asm_table", 2097152},
 	{"string_charcode_local", 2097152}, {"string_charcode_update", 2097152},

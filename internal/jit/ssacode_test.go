@@ -2449,3 +2449,51 @@ func TestSSANativeMegamorphic(t *testing.T) {
 		c.code.Close()
 	}
 }
+
+// A loop's state holds a checked pointer, whose tag an exit restores.
+// The original reference source also remains available to the poll.
+func TestGuardedObjectExitLocations(t *testing.T) {
+	t.Parallel()
+	var locals [1]testValue
+	var stack [3]testValue
+	f := exitFrame{ctx: new(abi.Context), enc: &testEncoding,
+		d:      &abi.ExitFrame{FrameLocals: 1, Locals: 1, SpillBase: 1},
+		locals: unsafe.Pointer(&locals[0]), stack: unsafe.Pointer(&stack[0])}
+	for _, kind := range []uint8{abi.ExitObjectReg, abi.ExitObjectSpill} {
+		object := unsafe.Pointer(&testEncoding)
+		at := f.reg(1)
+		if kind == abi.ExitObjectSpill {
+			at = f.spill(1)
+		}
+		*at = uint64(uintptr(object))
+		loc := abi.ExitLoc{Kind: kind, N: 1}
+		dst, word, ref, ok := f.value(&abi.ExitSlot{Slot: 0, Value: loc})
+		if !ok || dst != f.locals || word != testEncoding.Object || ref != object || f.word(loc) != word {
+			t.Fatalf("kind %d: dst %p, word %#x, ref %p, present %t", kind, dst, word, ref, ok)
+		}
+		*at = 0
+	}
+}
+
+func TestPropertyTableExitLocations(t *testing.T) {
+	t.Parallel()
+	var locals [1]testValue
+	var stack [3]testValue
+	table := [3]testValue{{num: 1}, {num: 2}, {num: testEncoding.Object, ref: unsafe.Pointer(&testEncoding)}}
+	f := exitFrame{ctx: new(abi.Context), enc: &testEncoding,
+		d:      &abi.ExitFrame{FrameLocals: 1, Locals: 1, SpillBase: 1},
+		locals: unsafe.Pointer(&locals[0]), stack: unsafe.Pointer(&stack[0])}
+	for _, kind := range []uint8{abi.ExitTableReg, abi.ExitTableSpill} {
+		at := f.reg(1)
+		if kind == abi.ExitTableSpill {
+			at = f.spill(1)
+		}
+		*at = uint64(uintptr(unsafe.Pointer(&table[0])))
+		dst, tag, ref, ok := f.value(&abi.ExitSlot{Slot: 0,
+			Shadow: abi.ExitLoc{Kind: kind, N: 2<<16 | 1}})
+		if !ok || dst != f.locals || tag != table[2].num || ref != table[2].ref {
+			t.Fatalf("kind %d: dst %p, tag %#x, ref %p, present %t", kind, dst, tag, ref, ok)
+		}
+	}
+	runtime.KeepAlive(&table)
+}

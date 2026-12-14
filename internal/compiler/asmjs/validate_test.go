@@ -75,7 +75,7 @@ func TestValidateMicroKernels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Funcs) != 17 || len(m.Tables) != 1 || len(m.Exports) != 12 {
+	if len(m.Funcs) != 18 || len(m.Tables) != 1 || len(m.Exports) != 13 {
 		t.Fatalf("%d functions, %d tables, %d exports", len(m.Funcs), len(m.Tables), len(m.Exports))
 	}
 	for _, f := range m.Funcs {

@@ -24,6 +24,7 @@ import (
 // peeled loop's first turn, or two comparisons of the same operands, such
 // as x<y and !(x<y), numbered one value.)
 var fuseCorpus = []string{
+	`function f(x,y){if(x===y)return x;return y}`,
 	`function f(a,b,n){let s=0;for(let i=0;i<n;i++){const x=a[i],y=b[i];if(x<y)s++;if(x<=y)s+=2;if(x>y)s+=3;if(x>=y)s+=4;if(x==y)s+=5;if(x!=y)s+=6;if(!(x<y))s+=7}return s}`,
 	`function f(x,y){let n=0;while(y!==null){if(x===null)return n;x=x.next;y=y.next;n++}return -n}`,
 	`function f(o,n){let s=0;for(let i=0;i<n;i++){if(o===undefined)s++;if(o!==undefined)s+=2;if(o==null)s+=3;if(o!=null)s+=4;if((o??1)===1)s+=5}return s}`,
@@ -160,7 +161,7 @@ func TestMirFusedBranches(t *testing.T) {
 	if n < 10 {
 		t.Fatalf("only %d functions compiled", n)
 	}
-	for _, op := range []ssa.Op{ssa.OpCmpF64, ssa.OpCmpI64, ssa.OpStrictNullish, ssa.OpLooseNullish, ssa.OpEqTagged, ssa.OpTypeIs, ssa.OpTruth, ssa.OpNot} {
+	for _, op := range []ssa.Op{ssa.OpCmpF64, ssa.OpCmpI64, ssa.OpStrictNullish, ssa.OpLooseNullish, ssa.OpEqTagged, ssa.OpEqWord, ssa.OpTypeIs, ssa.OpTruth, ssa.OpNot} {
 		if tested[op] == 0 {
 			t.Errorf("no branch on %v compiled", op)
 		}

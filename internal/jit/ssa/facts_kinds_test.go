@@ -66,6 +66,26 @@ func (c kindsCase) known(want map[*Value]bool) {
 // implies is that guard: an Array is an object, and an Array or a typed
 // array; an object is none of them in particular.
 func TestFactsKindsImplied(t *testing.T) {
+	t.Run("a number keeps its unboxed double", func(t *testing.T) {
+		t.Parallel()
+		c := newKindsCase(t, 2, [2]int{0, 1})
+		x := c.param()
+		first := c.guard(0, OpUnboxF64, x, 0)
+		again := c.guard(1, OpUnboxF64, x, 0)
+		c.run(map[*Value]*Value{c.use(1, again): first})
+	})
+	t.Run("an object guard cannot supply a double", func(t *testing.T) {
+		t.Parallel()
+		c := newKindsCase(t, 1)
+		x := c.param()
+		c.guard(0, OpObjectOf, x, 0)
+		first := c.guard(0, OpUnboxF64, x, 0)
+		again := c.guard(0, OpUnboxF64, x, 0)
+		c.run(map[*Value]*Value{c.use(0, first): first, c.use(0, again): again})
+		if again.Op != OpNumberF64 {
+			t.Fatalf("the repeated number guard is %v", again.Op)
+		}
+	})
 	t.Run("an Array is an object", func(t *testing.T) {
 		c := newKindsCase(t, 1)
 		x := c.param()

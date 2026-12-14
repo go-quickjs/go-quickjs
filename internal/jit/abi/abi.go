@@ -1864,6 +1864,21 @@ const (
 	// or a call other than the one described wrote it there.
 	ExitKeepAddr
 	ExitKeepWord
+	// ExitObjectReg and ExitObjectSpill are an object's pointer, guarded,
+	// untagged, in register or spill slot N: the value is the object, its
+	// number word the encoding's Object tag, and the slot's shadow keeps
+	// the source the pointer was read from, for a poll that goes on
+	// natively.
+	ExitObjectReg
+	ExitObjectSpill
+	// ExitTableReg and ExitTableSpill are a source alone (an ExitSlot's
+	// Shadow), never a value: the address of an own property's cell in an
+	// object's property table, whose address is in register or spill slot
+	// N&0xffff, the cell uint32(N)>>16 past it. mir names them only where
+	// no poll's state, edge or call is met (its propTable), so Rehome
+	// never meets one.
+	ExitTableReg
+	ExitTableSpill
 )
 
 // EntryHome is a register an entry Go makes at slot IR PC PC reads from

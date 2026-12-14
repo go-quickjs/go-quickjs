@@ -249,6 +249,8 @@ func apply(op Op, aux int, a, b val) val {
 		case ir.Ne:
 			return val{b: x != y}
 		}
+	case OpTruthF64:
+		return val{b: a.f != 0 && !math.IsNaN(a.f)}
 	case OpNot:
 		return val{b: !a.b}
 	case OpStrictNullish:
@@ -755,6 +757,9 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 				default:
 					return exit(v.State, ir.ExitKind(v.Aux))
 				}
+			case OpEqWord:
+				r, _ := eqTagged(a.t, v.Const, true, nil, nil)
+				vals[v.ID] = val{b: r}
 			case OpEqTagged:
 				r, ok := eqTagged(a.t, b.t, v.Index == 1, heap.Strings, heap.Objects)
 				if !ok {
@@ -1030,6 +1035,8 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 				// A copy, the collector marking or not.
 				keep[v.Index] = a.t
 				vals[v.ID] = val{cell: &keep[v.Index]}
+			case OpBoxObject:
+				vals[v.ID] = val{t: ir.Value{Kind: ir.Opaque, Bits: uint64(b.p)}}
 			case OpKept:
 				vals[v.ID] = b
 			case OpKeepRef:

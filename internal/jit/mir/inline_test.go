@@ -99,7 +99,7 @@ func TestAllocateInlinesItsCalls(t *testing.T) {
 // allocateDecl and scanDecl begin allocate's and its scan's declarations.
 const (
 	allocateDecl = "func (c *core) allocate() error {"
-	scanDecl     = "func (c *core) scan(sc *scanState) (int, error) {"
+	scanDecl     = "func (c *core) scan(sc *scanState) {"
 )
 
 // allocateLines is funcLines of allocate.

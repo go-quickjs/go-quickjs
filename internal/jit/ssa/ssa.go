@@ -752,6 +752,9 @@ const (
 	// exit does (abi.ExitJoinLeft): Go goes on in the interpreter at the
 	// state the call is described by. It never exits otherwise.
 	OpJoinCheck // tagged, (source, tagged)... -> none
+	OpTruthF64  // f64 -> bool: false for either zero and for NaN
+	OpBoxObject // source, guarded pointer -> tagged object in a frame state
+	OpEqWord    // tagged -> bool: strict equality against the primitive in Const
 )
 
 // OpTailSelf's Key bits for register code's call (OpTailSelf): its Args
@@ -799,7 +802,7 @@ const (
 
 var opNames = [...]string{
 	OpInvalid: "invalid", OpLoadSlot: "load", OpConst: "const", OpConstF64: "constf", OpConstSource: "consts", OpPhi: "phi",
-	OpUnboxF64: "unbox", OpTruth: "truth", OpCheckInit: "checkinit", OpBoxF64: "boxf", OpBoxBool: "boxb",
+	OpUnboxF64: "unbox", OpTruth: "truth", OpTruthF64: "truthf", OpBoxObject: "boxobject", OpEqWord: "eqword", OpCheckInit: "checkinit", OpBoxF64: "boxf", OpBoxBool: "boxb",
 	OpArrayOf: "arrayof", OpIndexedOf: "indexedof", OpElemKey: "elemkey", OpElemRead: "elemread", OpBigElemRead: "bigelemread", OpBigElemWrite: "bigelemwrite", OpElemWrite: "elemwrite", OpElemCell: "elemcell", OpElemStore: "elemstore", OpLength: "length",
 	OpObjectOf: "objectof", OpPropRead: "propread", OpPropWrite: "propwrite", OpPropCell: "propcell", OpLoadCell: "loadcell", OpGlobalCell: "globalcell", OpLexCell: "lexcell", OpBindingCell: "bindingcell",
 	OpStringMethod: "stringmethod", OpStringProp: "stringprop", OpStringCode: "stringcode", OpStringChar: "stringchar", OpCodeChar: "codechar", OpSubstringChar: "substringchar", OpLoopMark: "loopmark", OpFreeze: "freeze", OpOddballF64: "oddball",
@@ -1383,7 +1386,7 @@ type Func struct {
 	// ParamsHome says the parameters' slots, from 2 to Params, hold their
 	// values throughout (ir.Program's ParamsHome): a spilled load of one
 	// at an entry is read from its slot again where it is used, stored
-	// nowhere (mir's homeParams).
+	// nowhere (mir's homeSpills).
 	ParamsHome bool
 	// InitEnd, where not 0, ends the locals past Params the code's entry
 	// makes undefined: register code's bindings (bytecode.RegCode's
@@ -2018,7 +2021,7 @@ func (f *Func) String() string {
 			for _, a := range v.Args {
 				fmt.Fprintf(&b, " %v", a)
 			}
-			if v.Op == OpConst || v.Op == OpConstF64 || v.Op == OpConstI32 {
+			if v.Op == OpConst || v.Op == OpConstF64 || v.Op == OpConstI32 || v.Op == OpEqWord {
 				fmt.Fprintf(&b, " [%d:%#x]", v.Const.Kind, v.Const.Bits)
 			}
 			if v.Op == OpLoadSlot || v.Op == OpCmpF64 || v.Op == OpCmpI32 {

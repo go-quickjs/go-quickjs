@@ -297,6 +297,7 @@ func TestAsmMicrobenchmarks(t *testing.T) {
 		{"asm_crc32", "-1170694714"},
 		{"asm_copy", "480901226"},
 		{"asm_fnv", "-792937590"},
+		{"asm_fnv8", "-181127168"},
 		{"asm_dot", "180534272"},
 		{"asm_fib", "2585"},
 		{"asm_call_leaf", "4190208"},

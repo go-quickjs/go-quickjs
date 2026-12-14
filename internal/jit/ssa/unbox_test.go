@@ -2,6 +2,7 @@ package ssa
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -658,6 +659,76 @@ func TestRematerializeUpvaluesAsksTheSweep(t *testing.T) {
 		}
 		if got := rematerializeUpvalues(f); got != c.sweep {
 			t.Errorf("%s: rematerializeUpvalues asks the sweep: %v, want %v", c.src, got, c.sweep)
+		}
+	}
+}
+
+func TestTruthOfBoxedNumber(t *testing.T) {
+	t.Parallel()
+	number := &Value{Type: Float64}
+	box := &Value{Op: OpBoxF64, Type: Tagged, Args: []*Value{number}}
+	v := &Value{Op: OpTruth, Type: Bool, Args: []*Value{box}, State: &FrameState{}}
+	simplify(nil, v)
+	if v.Op != OpTruthF64 || v.Args[0] != number || v.State != nil {
+		t.Fatal("truth of a boxed number retained the box or its guard")
+	}
+	for _, tc := range []struct {
+		x    float64
+		want bool
+	}{
+		{0, false}, {math.Copysign(0, -1), false}, {math.NaN(), false},
+		{math.SmallestNonzeroFloat64, true}, {-2, true}, {math.Inf(1), true},
+	} {
+		if got := apply(v.Op, v.Aux, val{f: tc.x}, val{}).b; got != tc.want {
+			t.Errorf("truth(%g) = %t, want %t", tc.x, got, tc.want)
+		}
+	}
+}
+
+// The failure of the initialization guard restores the sentinel at the
+// return PC. Its success returns the actual reference from the property.
+func TestPropertyReturnInitState(t *testing.T) {
+	t.Parallel()
+	fn := compiledFunctionForTest(t, "function f(o){return o.p}")
+	p, err := jitcompile.LowerRegInline(fn.RegCode(), fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := BuildWith(p, siteFeedback{PropertySite{Shape: 1, Index: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Optimize(f)
+	slot := -1
+	var pc uint32
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == OpCheckInit {
+				for i, x := range v.State.All() {
+					if x.Op == OpConst && x.Const.Kind == ir.Uninitialized {
+						slot, pc = i, v.State.PC
+					}
+				}
+			}
+		}
+	}
+	if slot < 0 {
+		t.Fatalf("no return check with a constant failure state:\n%s", f)
+	}
+	for _, value := range []ir.Value{{Kind: ir.Uninitialized}, {Kind: ir.Opaque, Bits: 1}} {
+		slots := make([]ir.Value, f.Locals+f.StackSize)
+		slots[paramSlot] = ir.Value{Kind: ir.Opaque}
+		heap := Heap{Objects: []Object{{Shape: 1, Props: []ir.Value{{}, value}}, {}}}
+		exit, err := EvaluateHeap(f, 0, slots, heap, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value.Kind == ir.Uninitialized {
+			if exit.Kind != ir.GuardExit || exit.State.PC != pc || slots[slot] != value {
+				t.Fatalf("failed guard: exit %+v, slot %d = %+v", exit, slot, slots[slot])
+			}
+		} else if exit.Kind != ir.Returned || exit.Value != value {
+			t.Fatalf("returned %+v, want %+v", exit, value)
 		}
 	}
 }

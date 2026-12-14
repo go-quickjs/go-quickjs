@@ -30,7 +30,7 @@ package ssa
 // have every state that names it rewritten, its slots' nodes copied.
 func numbered(op Op) bool {
 	switch op {
-	case OpAddF64, OpSubF64, OpMulF64, OpDivF64, OpNegF64, OpCmpF64, OpNot, OpStrictNullish, OpEqTagged,
+	case OpAddF64, OpSubF64, OpMulF64, OpDivF64, OpNegF64, OpTruthF64, OpCmpF64, OpNot, OpStrictNullish, OpEqTagged,
 		OpToInt32, OpAndI32, OpOrI32, OpXorI32, OpShlI32, OpSarI32, OpShrU32, OpNotI32, OpMulI32, OpClz32,
 		OpI32ToF64, OpU32ToF64, OpBoolToF64, OpBoolToI32, OpAddI32, OpSubI32, OpCmpI32,
 		OpDivI32, OpDivU32, OpRemI32, OpRemU32,
@@ -66,7 +66,7 @@ func branchTested(v *Value) bool {
 		return false
 	}
 	switch v.Op {
-	case OpNot, OpCmpF64, OpCmpI64, OpCmpI32, OpStrictNullish:
+	case OpNot, OpTruthF64, OpCmpF64, OpCmpI64, OpCmpI32, OpStrictNullish:
 		return true
 	}
 	return false

@@ -129,6 +129,30 @@ func TestCallStateMetadata(t *testing.T) {
 	}
 }
 
+// A spilled constant cell can supply its address to an exit. A Go call
+// that has no argument description for that address writes its argument,
+// including its reference, at the call site.
+func TestRematerializedCellSource(t *testing.T) {
+	t.Parallel()
+	cell := &ssa.Value{ID: 0, Op: ssa.OpConstCell, Type: ssa.Source}
+	cell.Const.Bits = 0x62000
+	x := &ssa.Value{ID: 1, Op: ssa.OpLoadCell, Type: ssa.Tagged, Args: []*ssa.Value{cell}, Shadow: cell}
+	c := &core{f: &ssa.Func{FrameLocals: 3}, locs: []loc{{reg: -1, spill: 0}, {reg: -1, spill: 1}},
+		hasLoc: []bool{true, true}, lazy: make([]bool, 2)}
+	c.homeSpills([]*ssa.Value{cell}, nil)
+	source, ok := c.exitSource(cell)
+	if !c.isLazy(cell) || !ok || source.Kind != abi.ExitConst || c.exitFrame.Words[source.N] != cell.Const.Bits {
+		t.Fatalf("constant cell source = %+v, lazy %t", source, c.isLazy(cell))
+	}
+	if _, ok := c.goArgOf(x); ok {
+		t.Fatal("Go call describes the constant cell as a primitive's absent source")
+	}
+	cell.Op, cell.Index = ssa.OpLocalCell, 2
+	if src, ok := c.exitSource(cell); !ok || src != (abi.ExitLoc{Kind: abi.ExitSlotAddr, N: 2}) {
+		t.Fatalf("captured local source = %+v, %t", src, ok)
+	}
+}
+
 // TestLazyCallCellNotDropped verifies that a call whose OpCallCell is lazy
 // (not used by a phi) is not marked resultDropped.
 func TestLazyCallCellNotDropped(t *testing.T) {
@@ -152,7 +176,7 @@ func TestLazyCallCellNotDropped(t *testing.T) {
 	}
 	ssa.Optimize(f)
 	enc := abi.Encoding{ValueSize: 16, StoreRef: 1, CallGo: 1}
-	c, err := prepare(nil, f, enc, Settings(), amd64GPRs, amd64XMMs)
+	c, err := prepare(nil, f, enc, Settings(), amd64Regs)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}

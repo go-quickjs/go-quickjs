@@ -51,7 +51,8 @@ const (
 // compiler is amd64's code generator over the shared core.
 type compiler struct {
 	*core
-	a *amd64.Asm
+	a         *amd64.Asm
+	stackLent bool
 	// consts are the words every context holds (abi.Context's Consts).
 	consts [abi.NumConsts]uint64
 	// pool is the code's own constants, placed after its last instruction
@@ -409,6 +410,8 @@ var (
 	}()
 )
 
+var amd64Regs = registerFile{gprs: amd64GPRs, fprs: amd64XMMs, localAMD64: true}
+
 func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (code *Code, err error) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -424,7 +427,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			code, err = nil, recovered(v)
 		}
 	}()
-	k, err := prepare(w, f, enc, opts, amd64GPRs, amd64XMMs)
+	k, err := prepare(w, f, enc, opts, amd64Regs)
 	if err != nil {
 		return nil, err
 	}
@@ -994,9 +997,31 @@ func (c *compiler) slotSource(slot int, dst amd64.Reg) {
 	c.a.Lea(dst, base, disp-c.enc.NumOffset)
 }
 
+// cellWord returns the base and displacement of a word in cell. A local's
+// address is a displacement from the window itself.
+func (c *compiler) cellWord(cell *ssa.Value, off int32, scratch amd64.Reg) (amd64.Reg, int32) {
+	if c.tableCell(cell) {
+		l := c.locAt(cell)
+		if l.reg >= 0 {
+			return amd64.Reg(l.reg), int32(cell.Index)*c.enc.ValueSize + off
+		}
+		c.spillLoad(scratch, l.spill)
+		return scratch, int32(cell.Index)*c.enc.ValueSize + off
+	}
+	if cell.Op == ssa.OpLocalCell {
+		return regLocals, int32(cell.Index)*c.enc.ValueSize + off
+	}
+	return c.gpr(cell, scratch), off
+}
+
 // gpr returns a register holding v's word, loading a spilled or lazy value
 // into scratch.
 func (c *compiler) gpr(v *ssa.Value, scratch amd64.Reg) amd64.Reg {
+	if c.tableCell(v) {
+		base, off := c.cellWord(v, 0, scratch)
+		c.a.Lea(scratch, base, off)
+		return scratch
+	}
 	if c.isLazy(v) {
 		c.materialize(v, scratch)
 		return scratch
@@ -1041,6 +1066,10 @@ func (c *compiler) gdst(v *ssa.Value) amd64.Reg {
 // gprInto puts v's word in dst: moved, loaded from its spill slot, or
 // made there if it is lazy.
 func (c *compiler) gprInto(v *ssa.Value, dst amd64.Reg) {
+	if c.tableCell(v) {
+		c.gpr(v, dst)
+		return
+	}
 	if c.isLazy(v) {
 		c.materialize(v, dst)
 		return
@@ -1067,6 +1096,9 @@ func (c *compiler) setG(v *ssa.Value, src amd64.Reg) {
 		}
 		return
 	}
+	if c.isLazy(v) {
+		return // the guard ran, but its pointer is in its entry slot
+	}
 	c.spillStore(l.spill, src)
 }
 
@@ -1086,31 +1118,39 @@ func (c *compiler) setX(v *ssa.Value, src amd64.XReg) {
 // and its registers' homes, at a displacement from the operands' register
 // (spillDisp).
 
+// spillBase is the operands' register, held in SI through a loan of DX.
+func (c *compiler) spillBase() amd64.Reg {
+	if c.stackLent {
+		return regLocals
+	}
+	return regStack
+}
+
 // spillLoad loads spill slot's word into dst.
 func (c *compiler) spillLoad(dst amd64.Reg, slot int) {
-	c.a.Load(dst, regStack, c.spillDisp(slot))
+	c.a.Load(dst, c.spillBase(), c.spillDisp(slot))
 }
 
 // spillStore stores src to spill slot, its number word, clearing its pointer
 // word as well where clearSpillRefs did not clear the slot at entry.
 func (c *compiler) spillStore(slot int, src amd64.Reg) {
-	c.a.Store(regStack, c.spillDisp(slot), src)
+	c.a.Store(c.spillBase(), c.spillDisp(slot), src)
 	if !c.spillEntryClear(slot) {
-		c.a.StoreImm(regStack, c.spillRefDisp(slot), 0)
+		c.a.StoreImm(c.spillBase(), c.spillRefDisp(slot), 0)
 	}
 }
 
 // spillLoadSD loads spill slot's double into dst.
 func (c *compiler) spillLoadSD(dst amd64.XReg, slot int) {
-	c.a.LoadSD(dst, regStack, c.spillDisp(slot))
+	c.a.LoadSD(dst, c.spillBase(), c.spillDisp(slot))
 }
 
 // spillStoreSD stores src's double to spill slot, its number word, clearing
 // its pointer word as well where clearSpillRefs did not clear it at entry.
 func (c *compiler) spillStoreSD(slot int, src amd64.XReg) {
-	c.a.StoreSD(regStack, c.spillDisp(slot), src)
+	c.a.StoreSD(c.spillBase(), c.spillDisp(slot), src)
 	if !c.spillEntryClear(slot) {
-		c.a.StoreImm(regStack, c.spillRefDisp(slot), 0)
+		c.a.StoreImm(c.spillBase(), c.spillRefDisp(slot), 0)
 	}
 }
 
@@ -1197,6 +1237,13 @@ func (c *compiler) clearSpillRefs(fromCtx bool) {
 // materialize computes a lazy value's word into dst.
 func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 	switch v.Op {
+	case ssa.OpToInt32:
+		c.toInt32(v)
+		if dst != scratchA {
+			c.a.MovRR(dst, scratchA)
+		}
+	case ssa.OpBoxObject:
+		c.movImm(dst, c.enc.Object)
 	case ssa.OpConst:
 		c.movImm(dst, c.constWord(v.Const))
 	case ssa.OpConstSource:
@@ -1205,6 +1252,14 @@ func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 		} else {
 			c.slotSource(v.Aux, dst)
 		}
+	case ssa.OpObjectOf, ssa.OpArrayOf, ssa.OpIndexedOf:
+		base, off := c.slotAddr(v.Args[0].Aux, true, dst)
+		c.a.Load(dst, base, off)
+	case ssa.OpConstCell:
+		c.movImm(dst, v.Const.Bits)
+	case ssa.OpLocalCell:
+		// The captured local's slot in the frame.
+		c.a.Lea(dst, regLocals, int32(v.Index)*c.enc.ValueSize)
 	case ssa.OpCallCell:
 		c.a.Lea(dst, c.kvr(), c.keepDisp(v.Args[0].Index))
 	case ssa.OpBoxF64:
@@ -1439,7 +1494,7 @@ func (c *compiler) runCold(i int) {
 		c.a.Jmp(it.l1)
 	case amd64ColdValueStore:
 		c.a.Bind(it.l0)
-		c.valueStore()
+		c.valueStore(it.i0)
 		c.a.Jmp(it.l1)
 	case amd64ColdPropMissBool:
 		c.a.Bind(it.l0)
@@ -2084,24 +2139,37 @@ func (c *compiler) returnNative() {
 	c.a.Ret()
 }
 
-// returnFast returns x to a native caller, if one called, as returnNative
-// does, from where x is: its words straight into retNum and retRef, on to
-// returnTail, which the code's returns share. Only a return to Go writes
-// the context's Ret, RetFrom and exit fields, which Go reads: a native
-// return had written them all and read Ret and RetFrom back, in fifteen
-// instructions where this takes six or so. Otherwise it goes on, to the
-// return to Go, which makes the words again.
-func (c *compiler) returnFast(x *ssa.Value) {
+// returnFast returns directly to a native caller. On the path to Go it
+// reports whether the result words are already in the context: a property
+// returned straight from its table supplies them here.
+func (c *compiler) returnFast(x *ssa.Value) bool {
 	toGo := c.a.NewLabel()
 	// The words first: making them may use callLink, scratchB.
-	c.gprInto(x, retNum)
-	if c.scalar(x) {
-		c.movImm(retRef, 0)
+	paired := x.Op == ssa.OpLoadCell && c.isLazy(x)
+	var off int32
+	if paired {
+		// The shape guard left the table in A. Both paths need the tag.
+		off = int32(x.Shadow.Index) * c.enc.ValueSize
+		c.a.MovRR(retRef, scratchA)
+		c.a.Load(retNum, retRef, off+c.enc.NumOffset)
+		if tail := x.Block.Values; tail[len(tail)-1].Op == ssa.OpCheckInit {
+			check := tail[len(tail)-1]
+			c.cmpWord(retNum, c.enc.Uninitialized)
+			c.guardFor(check).jump(amd64.CondE)
+		}
 	} else {
-		c.pointerWord(x, retNum)
-		c.a.MovRR(retRef, scratchB)
+		c.gprInto(x, retNum)
+		if c.scalar(x) {
+			c.movImm(retRef, 0)
+		} else {
+			c.pointerWord(x, retNum)
+			c.a.MovRR(retRef, scratchB)
+		}
 	}
 	c.nativeCaller(toGo)
+	if paired {
+		c.a.Load(retRef, retRef, off+c.enc.RefOffset)
+	}
 	if !c.retTailUsed {
 		c.retTail, c.retTailUsed = c.a.NewLabel(), true
 		c.a.Bind(c.retTail)
@@ -2113,6 +2181,15 @@ func (c *compiler) returnFast(x *ssa.Value) {
 		c.a.Jmp(c.retTail)
 	}
 	c.a.Bind(toGo)
+	if paired {
+		// Go reads the reference through RetFrom at its ABI boundary.
+		if off != 0 {
+			c.a.Lea(retRef, retRef, off)
+		}
+		c.a.Store(regCtx, abi.OffRet, retNum)
+		c.a.Store(regCtx, abi.OffRetFrom, retRef)
+	}
+	return paired
 }
 
 // cellsBack gives the cells a native call's frame took (ssa.Func's
@@ -10479,7 +10556,7 @@ func (c *compiler) arrayElements(v *ssa.Value, site *ssa.CallSite, viaGo bool) {
 			c.a.Load(scratchA, scratchC, c.enc.ObjectElems)
 			c.a.OpImm(amd64.Add, scratchA, int32(i)*vs, true)
 			c.a.MovQFromX(scratchC, xScratch1)
-			c.valueStore()
+			c.valueStore(0)
 			continue
 		}
 		c.a.MovQFromX(scratchC, xScratch0)
@@ -11060,9 +11137,9 @@ func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) bool {
 	}
 	switch o, static := c.origin.Of(x); {
 	case x.Shadow != nil && cellSource(x.Shadow):
-		r := c.gpr(x.Shadow, scratchC)
-		c.a.Load(scratchB, r, c.enc.RefOffset)
-		return r == scratchC
+		base, off := c.cellWord(x.Shadow, c.enc.RefOffset, scratchC)
+		c.a.Load(scratchB, base, off)
+		return base == scratchC
 	case x.Shadow != nil:
 		done := c.a.NewLabel()
 		c.movImm(scratchB, 0)
@@ -11795,11 +11872,20 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 			}
 		}
 	}
+	var runs []stackRun
+	if c.stackFirst != nil && c.stackFirst[b.ID] != 0 {
+		runs = c.stackRuns[c.stackFirst[b.ID]-1:]
+	}
 	for _, v := range b.Values {
-		if v.Op == ssa.OpPhi || c.isLazy(v) {
+		if c.skipValue(v) {
 			continue
 		}
 		c.markValue(v)
+		if len(runs) > 0 && v == runs[0].first {
+			c.a.MovQToX(xScratch2, regLocals)
+			c.a.MovRR(regLocals, regStack)
+			c.stackLent = true
+		}
 		c.value(v, b)
 		if reg, slot, split := c.split(v); split {
 			// Its slot, which the frame states read (core's split).
@@ -11808,6 +11894,12 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 			} else {
 				c.spillStore(slot, amd64.Reg(reg))
 			}
+		}
+		if c.stackLent && v == runs[0].last {
+			c.a.MovRR(regStack, regLocals)
+			c.a.MovQFromX(regLocals, xScratch2)
+			c.stackLent = false
+			runs = runs[1:]
 		}
 		c.tagCold()
 	}
@@ -11821,26 +11913,25 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 	case ssa.BlockIf:
 		c.branch(b, next)
 	case ssa.BlockReturn:
-		if !c.f.GenEntry {
-			c.returnFast(b.Control)
-		}
-		r := c.gpr(b.Control, scratchA)
-		c.a.Store(regCtx, abi.OffRet, r)
-		c.movImm(scratchC, 0)
-		c.a.Store(regCtx, abi.OffRetFrom, scratchC)
-		if k, ok := keepCellIndex(b.Control.Shadow); ok {
-			c.a.Lea(scratchC, c.kvr(), c.keepDisp(k))
+		if c.f.GenEntry || !c.returnFast(b.Control) {
+			r := c.gpr(b.Control, scratchA)
+			c.a.Store(regCtx, abi.OffRet, r)
+			c.movImm(scratchC, 0)
 			c.a.Store(regCtx, abi.OffRetFrom, scratchC)
-		} else if s := b.Control.Shadow; s != nil {
-			// RetFrom is the source, 0 for a primitive's; Go checks that
-			// the slot or cell holds a reference.
-			c.a.Store(regCtx, abi.OffRetFrom, c.gpr(s, scratchC))
-		} else if o, ok := c.origin.Of(b.Control); ok && o >= 0 {
-			done := c.a.NewLabel()
-			c.isReference(b.Control, r, o, done)
-			c.slotSource(o, scratchC)
-			c.a.Store(regCtx, abi.OffRetFrom, scratchC)
-			c.a.Bind(done)
+			if k, ok := keepCellIndex(b.Control.Shadow); ok {
+				c.a.Lea(scratchC, c.kvr(), c.keepDisp(k))
+				c.a.Store(regCtx, abi.OffRetFrom, scratchC)
+			} else if s := b.Control.Shadow; s != nil {
+				// RetFrom is the source, 0 for a primitive's; Go checks that
+				// the slot or cell holds a reference.
+				c.a.Store(regCtx, abi.OffRetFrom, c.gpr(s, scratchC))
+			} else if o, ok := c.origin.Of(b.Control); ok && o >= 0 {
+				done := c.a.NewLabel()
+				c.isReference(b.Control, r, o, done)
+				c.slotSource(o, scratchC)
+				c.a.Store(regCtx, abi.OffRetFrom, scratchC)
+				c.a.Bind(done)
+			}
 		}
 		c.storeImm(regCtx, abi.OffExitKind, abi.ExitReturn, scratchA)
 		// Where it returned from, roughly -- its block's PC -- for the work
@@ -12085,6 +12176,10 @@ func (c *compiler) test(v *ssa.Value, t target) {
 	switch v.Op {
 	case ssa.OpNot:
 		c.test(arg(0), t.not())
+	case ssa.OpTruthF64:
+		c.a.SSEOp(amd64.XorPD, xScratch1, xScratch1)
+		c.a.SSEOp(amd64.UcomiSD, c.xmm(arg(0), xScratch0), xScratch1)
+		c.jumpIf(t, amd64.CondNE)
 	case ssa.OpCmpF64:
 		x, y := c.xmm(arg(0), xScratch0), c.xmm(arg(1), xScratch1)
 		switch ir.Operator(v.Aux) {
@@ -12142,7 +12237,7 @@ func (c *compiler) test(v *ssa.Value, t target) {
 		c.jumpIf(t, amd64.CondE)
 	case ssa.OpLooseNullish:
 		c.looseNullish(v, c.guardFor(v), &t)
-	case ssa.OpEqTagged:
+	case ssa.OpEqTagged, ssa.OpEqWord:
 		c.eqTagged(v, c.guardFor(v), &t)
 	case ssa.OpTypeIs:
 		c.typeIs(v, c.guardFor(v), &t)
@@ -12480,13 +12575,17 @@ func (c *compiler) knownReference(v, a *ssa.Value, guard guardTo) bool {
 // that is a slot, or a shadow -- from there into scratchC. A shadow of 0,
 // a primitive's, exits. It uses scratchA and scratchB.
 func (c *compiler) sourceRef(a *ssa.Value, guard guardTo) {
+	if c.pairedCell(a.Shadow) {
+		return // the preceding property load left its reference in C
+	}
 	if k, ok := keepCellIndex(a.Shadow); ok {
 		c.a.Load(scratchC, c.kvr(), c.keepDisp(k)+c.enc.RefOffset)
 		return
 	}
 	o := c.origin.At(a)
 	if s := a.Shadow; s != nil && cellSource(s) {
-		c.a.Load(scratchC, c.gpr(s, scratchC), c.enc.RefOffset)
+		base, off := c.cellWord(s, c.enc.RefOffset, scratchC)
+		c.a.Load(scratchC, base, off)
 	} else if s != nil {
 		// The source is known at run time: a local's, a captured
 		// binding's, the receiver's, an operand's or a heap cell's address
@@ -12608,6 +12707,7 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 			return
 		}
 	}
+	var disp int32
 	if v.Upvalue {
 		// A captured binding's cell, which holds any value.
 		if r := c.gpr(v.Args[0], scratchA); r != scratchA {
@@ -12640,9 +12740,9 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 	} else if v.Type == ssa.Bool {
 		// A megamorphic site's write whose misses Go makes, on the branch
 		// its result, true there, controls (ssa's OpPropWrite).
-		c.property(v, guardLabel(c, miss))
+		disp = c.property(v, guardLabel(c, miss))
 	} else {
-		c.property(v, guard)
+		disp = c.property(v, guard)
 	}
 	for _, s := range v.Args[2:] {
 		// A live value read from this cell keeps its pointer word there:
@@ -12658,11 +12758,11 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 	scalar, viaGo, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	if noRef {
 		c.a.Op(amd64.Xor, scratchC, scratchC, false)
-		c.a.CmpMem(scratchC, scratchA, c.enc.RefOffset, true)
+		c.a.CmpMem(scratchC, scratchA, disp+c.enc.RefOffset, true)
 		c.a.Jcc(amd64.CondE, scalar)
 	} else {
 		c.a.MovQFromX(scratchC, xScratch1)
-		c.a.Load(scratchB, scratchA, c.enc.RefOffset)
+		c.a.Load(scratchB, scratchA, disp+c.enc.RefOffset)
 		c.a.Op(amd64.Or, scratchB, scratchC, true)
 		c.a.Jcc(amd64.CondE, scalar)
 	}
@@ -12673,8 +12773,8 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 	c.markingLoaded(scratchB)
 	c.a.Jcc(amd64.CondNE, viaGo)
 	c.a.Bind(scalar)
-	c.a.Store(scratchA, c.enc.NumOffset, c.gpr(x, scratchB))
-	c.a.Store(scratchA, c.enc.RefOffset, scratchC)
+	c.a.Store(scratchA, disp+c.enc.NumOffset, c.gpr(x, scratchB))
+	c.a.Store(scratchA, disp+c.enc.RefOffset, scratchC)
 	c.a.Bind(done)
 	c.a.Bind(added)
 	if v.Type == ssa.Bool {
@@ -12685,18 +12785,18 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 		c.a.Bind(stored)
 		c.addCold(amd64Cold{kind: amd64ColdPropMissBool, l0: miss, l1: stored, v: v})
 	}
-	c.addCold(amd64Cold{kind: amd64ColdValueStore, l0: viaGo, l1: done})
+	c.addCold(amd64Cold{kind: amd64ColdValueStore, l0: viaGo, l1: done, i0: disp})
 }
 
 // valueStore stores a value into a cell while the collector marks, as
-// V8's code calls its write barrier: the cell's address in scratchA, the
+// V8's code calls its write barrier: the cell at scratchA + disp, the
 // value's words in xScratch0 and scratchC. Its number word is stored as any
 // is, its pointer word with Go's write barrier (refStore). Every
 // allocatable register is saved across it, and none of the scratch ones.
-func (c *compiler) valueStore() {
+func (c *compiler) valueStore(disp int32) {
 	c.a.MovQFromX(scratchB, xScratch0)
-	c.a.Store(scratchA, c.enc.NumOffset, scratchB)
-	c.a.OpImm(amd64.Add, scratchA, c.enc.RefOffset, true)
+	c.a.Store(scratchA, disp+c.enc.NumOffset, scratchB)
+	c.a.OpImm(amd64.Add, scratchA, disp+c.enc.RefOffset, true)
 	c.refStore()
 }
 
@@ -13491,10 +13591,11 @@ func (c *compiler) addAlongMarking(v *ssa.Value, add *ssa.PropertyAdd, done amd6
 // it fails, as V8's map checks deoptimize, the interpreter making the
 // operation and its cache learning the shape. It uses scratchB and
 // scratchC.
-func (c *compiler) property(v *ssa.Value, guard guardTo) {
+// Its result is the displacement of the slot from scratchA.
+func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 	if v.Holders() != nil || len(v.Cases()) != 0 {
 		c.holder(v, guard)
-		return
+		return 0
 	}
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
@@ -13518,11 +13619,17 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) {
 		}
 		p := c.gpr(v.Args[0], scratchA)
 		c.a.Load(scratchA, p, c.enc.ObjectProps)
+		// A write that compares another live cell needs the address.
+		// Other monomorphic accesses carry the slot displacement.
+		if !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v) {
+			c.a.Bind(found)
+			return int32(v.Index) * c.enc.ValueSize
+		}
 		if v.Index != 0 {
 			c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
 		}
 		c.a.Bind(found)
-		return
+		return 0
 	}
 	if !v.Megamorphic() && !v.Scans() {
 		// No shape the site knows, nor a megamorphic cache's: every
@@ -13530,10 +13637,11 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) {
 		c.a.Op(amd64.Cmp, scratchB, scratchB, true)
 		guard.jump(amd64.CondE)
 		c.a.Bind(found)
-		return
+		return 0
 	}
 	c.scan(v, guard, found, 0)
 	c.a.Bind(found)
+	return 0
 }
 
 // scan searches an object's small table for the key a property operation
@@ -14028,14 +14136,20 @@ func (c *compiler) keepStore(v *ssa.Value, marking bool) {
 		// (ssa's fuseKeepRefs): into scratchB, the number word after.
 		x := v.Args[0]
 		w := c.gpr(x, scratchA)
-		c.pointerWord(x, w)
+		ref := scratchC
+		if !c.pairedCell(x.Shadow) {
+			c.pointerWord(x, w)
+			ref = scratchB
+		}
 		c.a.Store(c.kvr(), at+c.enc.NumOffset, w)
 		if marking {
-			c.a.MovRR(scratchC, scratchB)
+			if ref != scratchC {
+				c.a.MovRR(scratchC, ref)
+			}
 			c.a.Lea(scratchA, c.kvr(), at+c.enc.RefOffset)
 			c.refStore()
 		} else {
-			c.a.Store(c.kvr(), at+c.enc.RefOffset, scratchB)
+			c.a.Store(c.kvr(), at+c.enc.RefOffset, ref)
 		}
 		c.cellAddr(v, at)
 		return
@@ -14111,7 +14225,7 @@ func (c *compiler) bigBox(v *ssa.Value) {
 	c.cold = append(c.cold, func() {
 		c.a.Bind(viaGo)
 		c.a.Lea(scratchA, c.kvr(), at)
-		c.valueStore()
+		c.valueStore(0)
 		// The scratch registers are Go's across its write barrier.
 		c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
 		c.a.Jmp(done)
@@ -16335,12 +16449,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.setG(v, d)
 	case ssa.OpConstCell:
 		d := c.gdst(v)
-		c.movImm(d, v.Const.Bits)
-		c.setG(v, d)
-	case ssa.OpLocalCell:
-		// The captured local's slot in the frame.
-		d := c.gdst(v)
-		c.a.Lea(d, regLocals, int32(v.Index)*c.enc.ValueSize)
+		c.materialize(v, d)
 		c.setG(v, d)
 	case ssa.OpUpvalueCell:
 		// The binding's cell, then where its value is now: a captured
@@ -16390,7 +16499,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		}
 	case ssa.OpNumberF64:
 		// A value proven a number (ssa.OpNumberF64): its number word.
-		r := c.gpr(arg(0), scratchB)
+		r := c.gpr(arg(0), scratchC)
 		if l := c.locAt(v); l.reg < 0 {
 			c.spillStore(l.spill, r)
 		} else {
@@ -16624,8 +16733,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		})
 		c.a.Bind(on)
 	case ssa.OpPropRead:
-		c.property(v, c.guardFor(v))
-		c.a.Load(scratchB, scratchA, c.enc.NumOffset)
+		disp := c.property(v, c.guardFor(v))
+		c.a.Load(scratchB, scratchA, disp+c.enc.NumOffset)
 		c.cmpWord(scratchB, abi.NumberLimit)
 		guard.jump(amd64.CondAE)
 		c.a.MovQToX(xScratch0, scratchB)
@@ -16658,7 +16767,9 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		c.property(v, c.guardFor(v))
-		c.setG(v, scratchA)
+		if !c.pairedCell(v) {
+			c.setG(v, scratchA)
+		}
 	case ssa.OpCellNone:
 		r := c.gpr(arg(0), scratchB)
 		c.a.Op(amd64.Test, r, r, true)
@@ -16849,7 +16960,19 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.forInDone(v)
 	case ssa.OpLoadCell:
 		d := c.gdst(v)
-		c.a.Load(d, c.gpr(arg(0), scratchA), c.enc.NumOffset)
+		if cell := arg(0); c.pairedCell(cell) {
+			// The guard left the table in A. Keep the reference in C
+			// across the next tag check or write-barrier test.
+			at := int32(cell.Index) * c.enc.ValueSize
+			if c.useFlags[v.ID]&propNeedsRef != 0 {
+				c.a.Load(scratchC, scratchA, at+c.enc.RefOffset)
+			}
+			c.a.Load(d, scratchA, at+c.enc.NumOffset)
+			c.setG(v, d)
+			break
+		}
+		base, off := c.cellWord(arg(0), c.enc.NumOffset, scratchA)
+		c.a.Load(d, base, off)
 		c.setG(v, d)
 	case ssa.OpPropWrite:
 		c.propStore(v, c.guardFor(v))
@@ -16948,8 +17071,13 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		// or that register is y's, which d's copy of x would overwrite.
 		x, y := c.xmm(arg(0), xScratch0), c.xmm(arg(1), xScratch1)
 		d := xScratch0
-		if l := c.locAt(v); l.reg >= 0 && (amd64.XReg(l.reg) != y || y == x) {
+		if l := c.locAt(v); l.reg >= 0 && (c.enc.AVX || amd64.XReg(l.reg) != y || y == x) {
 			d = amd64.XReg(l.reg)
+		}
+		if c.enc.AVX && x != d {
+			c.a.ArithSD3(sseOp(v.Op), d, x, y)
+			c.setX(v, d)
+			break
 		}
 		if x != d {
 			c.a.SSEOp(amd64.MovAPD, d, x)
@@ -17004,6 +17132,13 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.MovQToX(xScratch1, scratchA)
 		c.a.SSEOp(amd64.AndPD, xScratch0, xScratch1)
 		c.setX(v, xScratch0)
+	case ssa.OpTruthF64:
+		c.a.SSEOp(amd64.XorPD, xScratch1, xScratch1)
+		c.a.SSEOp(amd64.UcomiSD, c.xmm(arg(0), xScratch0), xScratch1)
+		d := c.gdst(v)
+		c.a.Setcc(amd64.CondNE, d)
+		c.a.MovZX8(d, d)
+		c.setG(v, d)
 	case ssa.OpCmpF64:
 		c.compare(v)
 	case ssa.OpStrictNullish:
@@ -17026,7 +17161,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.setG(v, scratchA)
 	case ssa.OpLooseNullish:
 		c.looseNullish(v, c.guardFor(v), nil)
-	case ssa.OpEqTagged:
+	case ssa.OpEqTagged, ssa.OpEqWord:
 		c.eqTagged(v, c.guardFor(v), nil)
 	case ssa.OpNot:
 		c.a.MovRR32(scratchA, c.gpr(arg(0), scratchA))
@@ -17034,6 +17169,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.setG(v, scratchA)
 	case ssa.OpToInt32:
 		c.toInt32(v)
+		c.setG(v, scratchA)
 	case ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpAddI32, ssa.OpSubI32:
 		// A constant operand is the instruction's immediate: the first,
 		// of an operation but a difference, swapped to the second. Operate
@@ -17055,7 +17191,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		xr := c.gpr(x, scratchA)
-		kr := c.gpr(k, scratchB)
+		kr := c.gpr(k, scratchC)
 		if d != scratchA && d == kr && v.Op != ssa.OpSubI32 {
 			xr, kr = kr, xr
 		}
@@ -17153,7 +17289,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		if d != src {
 			c.a.MovRR32(d, src)
 		}
-		c.a.Imul32(d, c.gpr(b, scratchB))
+		c.a.Imul32(d, c.gpr(b, scratchC))
 		c.setG(v, d)
 	case ssa.OpPrimitive:
 		c.primitive(v, c.guardFor(v))
@@ -17251,14 +17387,14 @@ func (c *compiler) looseNullish(v *ssa.Value, guard guardTo, to *target) {
 
 // strictConst is OpEqTagged's x === k where k is a constant whose
 // strict equality is a test of x's word -- a number, a boolean, null or
-// undefined (eqConstOf) -- or an ASCII string constant (strConstOf): x
+// undefined (WordConstant) -- or an ASCII string constant (strConstOf): x
 // is a string of k's length, its bytes k's, compared with k's as
 // immediates, a word at a time, as V8's code compares a string with an
 // internalized constant it cannot compare by address; a rope of that
 // length is Go's (ssa.GoEqual) or exits, as eqTagged's two strings are.
 // It reports false for any other comparison, which eqTagged makes.
 func (c *compiler) strictConst(v *ssa.Value, guard guardTo, to *target) bool {
-	if x, k, ok := eqConstOf(v); ok {
+	if x, k, ok := v.WordConstant(); ok {
 		t := c.tests(to, true)
 		w := c.gpr(x, scratchA)
 		switch {
@@ -17361,7 +17497,7 @@ func (c *compiler) strictConst(v *ssa.Value, guard guardTo, to *target) bool {
 // inline had made the comparison 500 bytes a site, of the code's hottest,
 // whose size decides how much of it the op cache holds.
 func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
-	if v.Index == 1 && c.strictConst(v, guard, to) {
+	if (v.Op == ssa.OpEqWord || v.Index == 1) && c.strictConst(v, guard, to) {
 		return
 	}
 	x, y := v.Args[0], v.Args[1]
@@ -17520,7 +17656,6 @@ func (c *compiler) toInt32(v *ssa.Value) {
 		// An int32's number (ssa.ToInt32Exact): truncated.
 		c.a.Cvttsd2si(scratchA, c.xmm(xv, xScratch0))
 		c.a.MovRR32(scratchA, scratchA)
-		c.setG(v, scratchA)
 		return
 	}
 	slow, back := c.a.NewLabel(), c.a.NewLabel()
@@ -17530,7 +17665,6 @@ func (c *compiler) toInt32(v *ssa.Value) {
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.Bind(back)
 	c.a.MovRR32(scratchA, scratchA)
-	c.setG(v, scratchA)
 	c.addCold(amd64Cold{kind: amd64ColdToInt32, l0: slow, l1: back, v: xv})
 }
 
@@ -17645,15 +17779,15 @@ func (c *compiler) heapAccess(v *ssa.Value) {
 	// (core's memOperand).
 	n := len(v.Args)
 	if off, ok := c.spillOperand(v.Args[n-1]); ok {
-		c.a.CmpMem(scratchA, regStack, off, true)
+		c.a.CmpMem(scratchA, c.spillBase(), off, true)
 	} else {
-		c.a.Op(amd64.Cmp, scratchA, c.gpr(v.Args[n-1], scratchB), true)
+		c.a.Op(amd64.Cmp, scratchA, c.gpr(v.Args[n-1], scratchC), true)
 	}
 	c.a.Jcc(amd64.CondAE, out)
 	if off, ok := c.spillOperand(v.Args[n-2]); ok {
-		c.a.AddMem(scratchA, regStack, off)
+		c.a.AddMem(scratchA, c.spillBase(), off)
 	} else {
-		c.a.Op(amd64.Add, scratchA, c.gpr(v.Args[n-2], scratchB), true)
+		c.a.Op(amd64.Add, scratchA, c.gpr(v.Args[n-2], scratchC), true)
 	}
 	if v.Op == ssa.OpHeapStore {
 		if float {
@@ -17662,11 +17796,11 @@ func (c *compiler) heapAccess(v *ssa.Value) {
 				c.a.StoreSD(scratchA, 0, x)
 			} else {
 				c.a.Cvtsd2ss(xScratch1, x)
-				c.a.MovQFromX(scratchB, xScratch1)
-				c.a.Store32(scratchA, 0, scratchB)
+				c.a.MovQFromX(scratchC, xScratch1)
+				c.a.Store32(scratchA, 0, scratchC)
 			}
 		} else {
-			x := c.gpr(v.Args[1], scratchB)
+			x := c.gpr(v.Args[1], scratchC)
 			switch size {
 			case 1:
 				c.a.Store8(scratchA, 0, x)

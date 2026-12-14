@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
-	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -52,7 +51,7 @@ type rehomePlan struct {
 // calls (rehomeDeadKeeps): a call's result made before the loop and
 // dropped stays in its cell, which nothing writes again, for as long as
 // the loop runs natively, unless its polls empty it.
-func (c *core) findRehomes(liveIn []ir.LiveSet, lb *ir.LiveBuilder, iv []interval) {
+func (c *core) findRehomes(live blockSets, iv []interval) {
 	c.rehomes = nil
 	f := c.f
 	if c.enc.CallGo == 0 || f.Kinds != nil || f.GenEntry {
@@ -130,8 +129,8 @@ func (c *core) findRehomes(liveIn []ir.LiveSet, lb *ir.LiveBuilder, iv []interva
 				break
 			}
 		}
-		if ok && liveIn != nil && lb != nil {
-			lb.Added(lb.Empty(), liveIn[b.ID], func(id int) bool {
+		if ok {
+			live.eachIn(b.ID, func(id int) bool {
 				c.steps++
 				if id < nv && iv[id].v != nil && !follow(iv[id].v) {
 					ok = false
@@ -428,8 +427,12 @@ func collectRehomeSlots(f *abi.ExitFrame, off uint32, frame int32, out []abi.Exi
 				if e.Shadow.Kind == abi.ExitNone && e.Origin < 0 {
 					continue
 				}
-			case e.Value.Kind != abi.ExitReg && e.Value.Kind != abi.ExitSpill && e.Value.Kind != abi.ExitConst:
-				continue
+			default:
+				switch e.Value.Kind {
+				case abi.ExitReg, abi.ExitSpill, abi.ExitConst, abi.ExitObjectReg, abi.ExitObjectSpill:
+				default:
+					continue
+				}
 			}
 			out = append(out, *e)
 		}

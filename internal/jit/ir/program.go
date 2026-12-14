@@ -884,7 +884,7 @@ type Program struct {
 	// no sloppy arguments object aliasing them, no direct eval, no closure
 	// capturing one, no generator's or async function's frame restored
 	// over them. A spilled entry's load of one is read back from its slot
-	// (mir's homeParams), as V8 spills a parameter to its own stack slot.
+	// (mir's homeSpills), as V8 spills a parameter to its own stack slot.
 	ParamsHome bool
 	// FrameArgs marks code that reads its call's arguments from the frame
 	// of the VM's -- a rest parameter's, the arguments object's, a

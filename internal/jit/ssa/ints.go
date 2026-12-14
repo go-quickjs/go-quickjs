@@ -122,7 +122,10 @@ func intCompare(x, y *Value) (unsigned, ok bool) {
 			return true, false
 		case OpU32ToF64:
 			return false, true
-		case OpConstF64:
+		case OpConstF64, OpConst:
+			if a.Op == OpConst && a.Const.Kind != ir.Number {
+				return false, false
+			}
 			c := math.Float64frombits(a.Const.Bits)
 			if math.Trunc(c) != c {
 				return false, false
@@ -131,7 +134,7 @@ func intCompare(x, y *Value) (unsigned, ok bool) {
 		}
 		return false, false
 	}
-	if x.Op == OpConstF64 && y.Op == OpConstF64 {
+	if (x.Op == OpConstF64 || x.Op == OpConst) && (y.Op == OpConstF64 || y.Op == OpConst) {
 		return false, false
 	}
 	xs, xu := kind(x)
@@ -573,9 +576,10 @@ func intPhis(f *Func) bool {
 }
 
 // intPhiBudget is how many general registers a loop's int32 phis, and its
-// header's other phis held in them, may take (intPhiBudgets): amd64's code
-// has seven for values, and a loop's own values want some.
-const intPhiBudget = 5
+// header's other phis held in them, may take. The common SSA budget uses
+// the smaller target's seven long-lived registers. At full pressure
+// short arithmetic temporaries can also use R11 and DX.
+const intPhiBudget = 7
 
 // intPhiBudgets drops the candidates of each loop header past its budget
 // (intPhiBudget), and reports whether it dropped any. An int32 phi holds a

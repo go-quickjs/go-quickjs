@@ -88,15 +88,25 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 			for i := range spans {
 				for j := i + 1; j < len(spans) && spans[j].start <= spans[i].end; j++ {
 					a, b := iv[spans[i].id].v, iv[spans[j].id].v
-					if liveAt(a, b) || liveAt(b, a) {
+					if liveAt(a, b, false) || liveAt(b, a, false) {
 						fail("v%d (%d..%d) and v%d (%d..%d) share location %v, live at once", a.ID, spans[i].start, spans[i].end, b.ID, spans[j].start, spans[j].end, key)
 					}
 				}
 			}
 			continue
 		}
-		for i := 1; i < len(spans); i++ {
-			if a, b := spans[i-1], spans[i]; b.start <= a.end && !(b.start == a.end && key[0] == 0 && takesOperand(iv[b.id].v) && reads(iv[b.id].v, iv[a.id].v)) {
+		for i, a := range spans {
+			for _, b := range spans[i+1:] {
+				if b.start > a.end {
+					break
+				}
+				if b.start == a.end && slices.Contains(reusableOperands(iv[b.id].v), iv[a.id].v) {
+					continue
+				}
+				if c.localPhi != nil && (c.localPhi[a.id] || c.localPhi[b.id]) && a.id < nf && b.id < nf &&
+					!liveAt(iv[a.id].v, iv[b.id].v, true) && !liveAt(iv[b.id].v, iv[a.id].v, true) {
+					continue
+				}
 				fail("v%d (%d..%d) and v%d (%d..%d) share location %v", a.id, a.start, a.end, b.id, b.start, b.end, key)
 			}
 		}
@@ -222,7 +232,7 @@ func (c *core) valueOf(iv, ref []interval, id int) string {
 // block that saves the registers (savingCall), or by a call that may read
 // it again (callsAgain), or whether its own instruction's state reads it
 // (far): what a split value must not be.
-func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value) bool) {
+func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, inclusive bool) bool) {
 	nv, nb := c.f.NumValues(), numBlocks(c.f)
 	pos := make([]int, nv)
 	for i := range pos {
@@ -526,7 +536,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value) bool
 			usesOf[u.v.ID] = append(usesOf[u.v.ID], u.pos)
 		}
 	}
-	liveAt := func(a, b *ssa.Value) bool {
+	liveAt := func(a, b *ssa.Value, inclusive bool) bool {
 		bb := defBlock[b.ID]
 		into := func(blk *ssa.Block) bool {
 			g := gid[a.ID]
@@ -549,7 +559,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value) bool
 			}
 		}
 		for _, q := range usesOf[a.ID] {
-			if at[q] == bb && q > p {
+			if at[q] == bb && (q > p || inclusive && q == p) {
 				return true
 			}
 		}

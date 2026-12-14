@@ -31,6 +31,7 @@ type Workspace struct {
 	intervals   arena.Arena[interval]
 	recs        arena.Arena[useRec]
 	gms         arena.Arena[gmember]
+	regEdges    arena.Arena[registerEdge]
 	ivRefs      arena.Arena[*interval]
 	locs        arena.Arena[loc]
 	saved       arena.Arena[saved]
@@ -200,6 +201,7 @@ func (w *Workspace) init() {
 	w.intervals.KeepBig()
 	w.recs.KeepBig()
 	w.gms.KeepBig()
+	w.regEdges.KeepBig()
 	w.ivRefs.KeepBig()
 	w.locs.KeepBig()
 	w.saved.KeepBig()
@@ -215,7 +217,7 @@ func (w *Workspace) init() {
 // and tables.
 func (w *Workspace) Bytes() int {
 	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
-		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
+		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.regEdges.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
 		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.live.Bytes()
 	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees) + capBytes(w.calls.ranges)
 	n += capBytes(w.sched.moves) + capBytes(w.sched.steps) + capBytes(w.sched.readers) + capBytes(w.sched.writers) + capBytes(w.sched.reading) + capBytes(w.sched.ahead) + capBytes(w.sched.behind) + capBytes(w.xuses) + capBytes(w.states) + capBytes(w.kv) + capBytes(w.gpool)
@@ -257,6 +259,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.intervals.RewindAt(cycle)
 	w.recs.RewindAt(cycle)
 	w.gms.RewindAt(cycle)
+	w.regEdges.RewindAt(cycle)
 	w.ivRefs.RewindAt(cycle)
 	w.locs.RewindAt(cycle)
 	w.saved.RewindAt(cycle)
@@ -331,7 +334,7 @@ func (w *Workspace) scratchUsed() int {
 // arenaBytes is what the workspace's arenas keep.
 func (w *Workspace) arenaBytes() int {
 	return w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
-		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
+		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.regEdges.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
 		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes()
 }
 
@@ -495,22 +498,6 @@ func (c *core) xuseList() []xuse {
 		return c.ws.xuses[:0]
 	}
 	return nil
-}
-
-// stateList is an empty list for findLazy's states: the workspace's, if
-// there is one, which keepStates gives back, emptied.
-func (c *core) stateList() []*ssa.FrameState {
-	if c.ws != nil {
-		return c.ws.states[:0]
-	}
-	return nil
-}
-
-func (c *core) keepStates(s []*ssa.FrameState) {
-	if c.ws != nil {
-		clear(s)
-		c.ws.states = s[:0]
-	}
 }
 
 // keepList is an empty list for allocate's values of keeps and calls

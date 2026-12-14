@@ -293,18 +293,18 @@ const (
 	factTagged
 	factNumbers
 	factKinds
-	factPtrs
+	factGuards
 	factIdents
 	factNumbered
 )
 
 // valueFacts is what the walk knows of a value: of its object, the shape
-// (objFact); the kinds it is known not to be; and a guard that found its
-// object's pointer, which dominates the walk's block.
+// (objFact); the kinds it is known not to be; and a dominating guard
+// that extracted its object pointer or unboxed its number.
 type valueFacts struct {
 	shape objFact
 	not   uint16
-	ptr   *Value
+	guard *Value
 	// is is the object the value is known to be, at its address, by a
 	// guard of its identity (OpSameObject), or 0.
 	is uint64
@@ -712,11 +712,11 @@ func (k *factScratch) notOf(id int) uint16 {
 	return 0
 }
 
-// ptrOf is the guard that found the object of the value of ID id, which
-// dominates the walk's block, or nil.
-func (k *factScratch) ptrOf(id int) *Value {
+// guardOf is the dominating guard that extracted the pointer or double
+// from the tagged value of ID id, or nil.
+func (k *factScratch) guardOf(id int) *Value {
 	if i := k.vidx[id]; i != 0 {
-		return k.vals[i-1].ptr
+		return k.vals[i-1].guard
 	}
 	return nil
 }
@@ -763,12 +763,11 @@ func (k *factScratch) setKindsAt(i int32, not uint16) {
 	k.vals[i].not = not
 }
 
-// setPtr makes p the guard that found the object of the value of ID x,
-// logged for the walk to undo.
-func (k *factScratch) setPtr(x int, p *Value) {
+// setGuard records the guard that extracted x's pointer or double.
+func (k *factScratch) setGuard(x int, p *Value) {
 	i := k.slot(x)
-	k.undo = append(k.undo, factUndo{at: i, table: factPtrs, old: fact{v: k.vals[i].ptr}})
-	k.vals[i].ptr = p
+	k.undo = append(k.undo, factUndo{at: i, table: factGuards, old: fact{v: k.vals[i].guard}})
+	k.vals[i].guard = p
 }
 
 // bump gives class c a new version: whatever was found at the old one no
@@ -798,8 +797,8 @@ func (k *factScratch) undoTo(mark int) {
 			k.vals[u.at].not = uint16(u.old.cls)
 		case factIdents:
 			k.vals[u.at].is = u.old.shape
-		case factPtrs:
-			k.vals[u.at].ptr = u.old.v
+		case factGuards:
+			k.vals[u.at].guard = u.old.v
 		case factNumbered:
 			k.numbered[u.at] = nil
 			k.numberedN--
@@ -2353,28 +2352,28 @@ func (k *factScratch) stored(v *Value) {
 func (k *factScratch) kindGuard(v *Value) {
 	x := v.Args[0].ID
 	takes, not := guardKinds(v), k.notOf(x)
-	ptr := v.Op != OpUnboxF64 && v.Op != OpCheckInit
+	g := k.guardOf(x)
 	if (kindAll&^not)&^takes == 0 {
 		k.counts.Kinds++
 		if not&kindMet != 0 {
 			k.counts.KindsMet++
 		}
 		switch {
-		case v.Op == OpUnboxF64:
-			v.Op, v.State, v.Aux = OpNumberF64, nil, 0
 		case v.Op == OpCheckInit:
 			v.Op, v.Args, v.State = OpInvalid, nil, nil
-		case k.ptrOf(x) != nil:
-			k.subst[v.ID] = k.ptrOf(x)
+		case g != nil && g.Type == v.Type:
+			k.subst[v.ID] = g
 			return
+		case v.Op == OpUnboxF64:
+			v.Op, v.State, v.Aux = OpNumberF64, nil, 0
 		default:
 			v.Known = true
 		}
 	} else {
 		k.setKinds(x, not|kindAll&^takes)
 	}
-	if ptr && k.ptrOf(x) == nil {
-		k.setPtr(x, v)
+	if (v.Type == Ptr || v.Type == Float64) && g == nil {
+		k.setGuard(x, v)
 	}
 }
 

@@ -381,7 +381,7 @@ func (c *compiler) bigRebox(v *ssa.Value) amd64.Reg {
 	c.a.Jmp(done)
 	c.a.Bind(slow)
 	c.a.Lea(scratchA, c.kvr(), at)
-	c.valueStore()
+	c.valueStore(0)
 	c.a.Load(scratchA, c.kvr(), at+c.enc.NumOffset)
 	c.a.Bind(done)
 	return scratchA

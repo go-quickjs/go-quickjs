@@ -1399,6 +1399,21 @@ func (a *Asm) SSEOp(op SSE, dst, src XReg) {
 	a.rr2(pfx, false, byte(op), byte(dst), byte(src))
 }
 
+// ArithSD3 computes x op y in dst with scalar AVX. The two-byte VEX
+// prefix encodes the low eight registers as the final operand.
+func (a *Asm) ArithSD3(op SSE, dst, x, y XReg) {
+	r := byte(^dst&8) << 4
+	args := byte(^x&15)<<3 | 3 // scalar double (F2), 128-bit vector
+	if y < 8 {
+		a.emit(0xc5)
+		a.emit(r | args)
+	} else {
+		a.emit3(0xc4, r|0x41, args) // X inverted, B clear, 0F opcode map
+	}
+	a.emit(byte(op))
+	a.modrmRR(byte(dst), byte(y))
+}
+
 // Rounding modes of RoundSD: to the nearest, ties to even, and down, up
 // and toward zero.
 const (

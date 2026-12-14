@@ -15,8 +15,8 @@ package ssa
 // kept across each call, in a register the call saves or a slot, where
 // computing it again costs less. Guards stay where they are, since an exit
 // needs the loop's state at its instruction, and so do reads of memory,
-// boxes (sinkLoopBoxes sinks them), constants themselves, which are
-// immediates or made again where used, and cells (rematerializeUpvalues
+// boxes (sinkLoopBoxes sinks them), constants other than up to two nonzero
+// doubles per innermost loop, and cells (rematerializeUpvalues
 // reads them again near each use): the guards and reads of the loop's
 // invariants leave it by the peeled iteration's (peel.go). A value moved
 // changes no state: it is the same value, defined earlier, and every state
@@ -48,7 +48,7 @@ func hoistable(v *Value) bool {
 		return false
 	}
 	switch v.Op {
-	case OpAddF64, OpSubF64, OpMulF64, OpDivF64, OpNegF64, OpCmpF64,
+	case OpAddF64, OpSubF64, OpMulF64, OpDivF64, OpNegF64, OpTruthF64, OpCmpF64,
 		OpSqrtF64, OpAbsF64, OpMaxF64, OpMinF64, OpFloorF64, OpCeilF64, OpTruncF64, OpRoundF64, OpSignF64, OpFroundF64,
 		OpNot, OpToInt32, OpAndI32, OpOrI32, OpXorI32, OpShlI32, OpSarI32, OpShrU32, OpNotI32, OpMulI32, OpClz32,
 		OpAddI32, OpSubI32, OpCmpI32, OpI32ToF64, OpU32ToF64, OpBoolToF64, OpBoolToI32,
@@ -186,6 +186,10 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 			continue
 		}
 		target, exits := f.Blocks[up], f.Blocks[near[l]]
+		constants := 0
+		if size[l] == 1 {
+			constants = loopConstantRoom(f.Blocks[lf.header[l]])
+		}
 		// What moves to target, where the loop around this one has it,
 		// that loop's walk meets in target's values, after this one's.
 		for _, b := range blocks[start[l]:start[l+1]] {
@@ -195,7 +199,15 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 			keep := b.Values[:0]
 			f.LicmSteps += len(b.Values)
 			for _, v := range b.Values {
-				if hoistable(v) && !control[v.ID] && invariantIn(v, l, inLoop) {
+				// Nonzero double constants need a load on amd64. Keep a
+				// pair (the step and bound of a counted loop) before the
+				// loop. Hoisting at each level of a deep nest would keep
+				// every outer loop's constants live across the inner loops.
+				constant := constants > 0 && v.Op == OpConstF64 && v.Const.Bits != 0
+				if constant || hoistable(v) && !control[v.ID] && invariantIn(v, l, inLoop) {
+					if constant {
+						constants--
+					}
 					for i, a := range v.Args {
 						if inLoop(a.Block, l) {
 							// A constant of the loop's: one of its own
@@ -217,6 +229,22 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 			b.Values = keep
 		}
 	}
+}
+
+// loopConstantRoom leaves room for the floating-point phis already
+// carried around the loop. The smaller target has thirteen registers
+// for doubles. A constant costs nothing to keep at its original use.
+func loopConstantRoom(header *Block) int {
+	room := 13
+	for _, v := range header.Values {
+		if v.Op != OpPhi || room == 0 {
+			break
+		}
+		if v.Type == Float64 {
+			room--
+		}
+	}
+	return min(room, 2)
 }
 
 // invariantIn reports whether every operand of v is defined outside loop

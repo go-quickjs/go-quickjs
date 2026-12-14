@@ -510,7 +510,7 @@ func TestAsmJITMicroKernels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "asm_adler:961802452 asm_crc32:-1170694714 asm_copy:480901226 asm_fnv:-792937590 " +
+	want := "asm_adler:961802452 asm_crc32:-1170694714 asm_copy:480901226 asm_fnv:-792937590 asm_fnv8:-181127168 " +
 		"asm_dot:180534272 asm_fib:2585 asm_call_leaf:4190208 asm_switch:-516120 asm_table:1550913536 call_cross:33550336"
 	var calls []string
 	for _, w := range strings.Fields(want) {
@@ -539,7 +539,7 @@ func TestAsmJITMicroKernels(t *testing.T) {
 			if n := len(inlined["callLeaf"]); n != 1 {
 				t.Errorf("callLeaf inlined %d callees, want 1 (add2)", n)
 			}
-			for name, how := range asmJITNative(r, "asmMicro", []string{"adler", "crc", "copy", "fnv", "dot", "fib", "callLeaf", "table"}) {
+			for name, how := range asmJITNative(r, "asmMicro", []string{"adler", "crc", "copy", "fnv", "fnv8", "dot", "fib", "callLeaf", "table"}) {
 				if how != "native" {
 					t.Errorf("%s: %s", name, how)
 				}

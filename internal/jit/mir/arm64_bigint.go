@@ -337,7 +337,7 @@ func (c *a64Compiler) bigRebox(v *ssa.Value) arm64.Reg {
 	c.a.B(done)
 	c.a.Bind(slow)
 	c.a.AddImm(a64A, c.kvr(), int64(at), true)
-	c.valueStore()
+	c.valueStore(0)
 	c.a.Load(a64A, c.kvr(), at+c.enc.NumOffset)
 	c.a.Bind(done)
 	return a64A

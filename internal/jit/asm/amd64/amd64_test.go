@@ -21,6 +21,28 @@ func TestMovAddrFixedLength(t *testing.T) {
 	}
 }
 
+// The second source chooses the VEX prefix's length. The destination
+// and the first source have independent inverted register fields.
+func TestArithSD3(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		op        SSE
+		dst, x, y XReg
+		want      []byte
+	}{
+		{AddSD, 1, 2, 3, []byte{0xc5, 0xeb, 0x58, 0xcb}},
+		{SubSD, 9, 10, 3, []byte{0xc5, 0x2b, 0x5c, 0xcb}},
+		{MulSD, 1, 10, 11, []byte{0xc4, 0xc1, 0x2b, 0x59, 0xcb}},
+		{DivSD, 9, 2, 11, []byte{0xc4, 0x41, 0x6b, 0x5e, 0xcb}},
+	} {
+		var a Asm
+		a.ArithSD3(tc.op, tc.dst, tc.x, tc.y)
+		if !bytes.Equal(a.buf, tc.want) {
+			t.Errorf("%d, X%d, X%d, X%d: % x, want % x", tc.op, tc.dst, tc.x, tc.y, a.buf, tc.want)
+		}
+	}
+}
+
 // A memory operand's displacement takes a byte where it fits, four where
 // it does not; RSP and R12 as a base take a SIB byte, and RBP and R13 a
 // displacement even of 0.

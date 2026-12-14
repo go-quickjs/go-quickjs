@@ -2031,9 +2031,11 @@ loop header's, `keep.go`) copies its path. A state's slots count as their
 values' uses once for each value and block naming the state: `recount`
 weighs each node by the states and nodes that have it, from the roots
 down (`slotWeights`), and the builder counts no state's uses before it.
-The backend does the same: `findLazy` counts a state's references into its
-values through its nodes (`ssa.SlotWalk`), and `allocate` puts a block's
-states off to its end and meets each node once, every value at the last
+In the backend, `findLazy` counts ordinary uses exactly. A value needed
+at any exit cannot be folded into its ordinary uses alone, so the first
+visit to a slot node records one extra use per leaf entry. Shared nodes
+are skipped thereafter. `allocate` puts a block's states off to its end
+and meets each node once (`ssa.SlotWalk`), every value at the last
 position, the last Go does not refuse and the first instruction's own of
 the states naming it. An exit's description is its state's nodes too
 (Exits and deoptimization).
@@ -2221,9 +2223,10 @@ where an int32's conversion or a step reaches it, its uses want an int32
 -- a ToInt32, a comparison, an element's key (`intKeyed`'s accesses),
 truncated arithmetic, its own step -- and none in its loop wants a
 double (`intPhiUses`), and its
-loop's budget of five general registers holds it, a phi read after its loop
+loop's budget of seven general registers holds it, a phi read after its loop
 counting two, its interval having no holes (`intPhiBudgets`): amd64's code
-has seven general registers for values against thirteen SSE ones. A phi of
+can hold seven values through a loop and lend two further registers to
+short arithmetic temporaries. It has thirteen SSE registers for values. A phi of
 no loop's header whose arguments are all int32s -- conversions, constants,
 others of its group, no entry's number -- is one whatever its uses: as an
 int32 it is converted once after the merge, not in each predecessor --
@@ -2336,7 +2339,11 @@ scheduler.cc 1700-1717), a value moves only from a block that dominates
 every block of the loop that leaves it, tested against their nearest
 common dominator, so that no path out of the loop computes what it would
 not have; and a loop that calls keeps its values, which would live
-across each call. A branch's condition stays with its branch. The
+across each call. An innermost loop can also keep up to two nonzero double
+constants from those blocks in registers when its floating-point header
+phis leave room, enough for the step and bound
+of a counted loop. Zero takes no load on amd64. A branch's condition
+stays with its branch. The
 backend makes a branch on a comparison one comparison of the branch's
 own operands and a jump (mir's compare-and-branch fusion), and the
 operands of an invariant comparison are live across the loop anyway;
@@ -2574,8 +2581,10 @@ with [[IsHTMLDDA]] answering undefined, a proxy left to Go. The
 implications are the kinds' sets': an Array is an object and an Array or
 a typed array, as Maglev's `NodeType` lattice has `JSArray` within
 `JSReceiver` (maglev-node-type.h 51 and 86-87). A guard all of whose
-operand's kinds it takes checks nothing: an unboxing is the number's word
-(`OpNumberF64`), an initialization check goes, and a guard of a pointer is
+operand's kinds it takes checks nothing: an unboxing uses the double
+a dominating guard of the same value extracted or reads the number's
+word (`OpNumberF64`) if no such guard dominates it. An initialization
+check goes, and a guard of a pointer is
 the pointer a dominating guard of the same value found -- of any of the
 three, all finding the one object -- or, where none dominates it, finds
 the pointer alone (`Known`: no word compared, no class). A merge knows a
@@ -2600,12 +2609,16 @@ takes a loop's checks from its entry edge (384-391). A check's value
 there is its input's word, a tagged pointer, and the check is replaced
 by its input when lowered (`simplified-lowering.cc` 3968-3978), so one
 value stays live; here the pointer is a value of its own, and the
-states, which name tagged values alone, keep the tagged one. Making the
-body's guard `Known` instead -- the pointer found again from the tagged
-value at each guard -- keeps one value live at the cost of that read; a
-state that held the pointer itself, re-tagged where the code exits,
-would keep one without it, a change of the states' representation, not
-of the redundancy, left to the allocator's work.
+states usually keep the tagged one. A spilled guard of a stable entry
+slot can read its pointer from the slot. For a kept value, a cell load
+or a phi, an innermost loop can instead name the checked pointer in one
+header slot. The guard must dominate the header from outside, its pointer
+must be used in the body, and the tagged word must have had its last
+ordinary use before the header. Each matching state in the loop names
+the pointer and its original reference source. The exit reads the pointer
+from its register or spill and supplies the object tag. A keep remains a
+collector-visible root until the pointer's last use. An entry past the
+guard keeps its original state.
 
 **Primitive cases.** A method read whose receivers have been strings, BigInts,
 numbers or booleans reads the method off the prototype the realm fixed for
@@ -3316,6 +3329,13 @@ it uses that same environment. Native calls and generator entries read
 the environment through the template and the realm from the closure
 when checking their target.
 
+A loop can carry a captured number in a double phi. Its first numeric
+read must be on the straight-line path from its header, and both
+incoming edges must have stored a boxed double into the same binding.
+The proof stops at calls, writes to other bindings that could alias it,
+and paths with another entry. The stores still update the cell at their
+original instructions, including before a poll or guard can exit.
+
 Code whose locals an inner closure captures keeps them in cells of its own
 (`ir.Program`'s `Cells`), as V8 allocates a function's context: the
 context's `Cells`, each an upvalue holding its value, which native code
@@ -3585,20 +3605,75 @@ runtime's next loop takes that cursor rather than making one (the VM's
 
 ## The backend
 
+At a two-way merge whose only work is testing its tagged phi, an
+incoming edge with known truth goes straight to the selected successor.
+A plain predecessor bringing a boxed boolean can test its unboxed
+operand there. The other incoming edge retains its own test and guard.
+The branch can also be in the merge's sole successor, as when an
+inlined callee returns a boolean its caller tests. The merge stays
+where a later use or exit needs its definition.
+
+A truth test of a boxed double uses the unboxed operand. Its comparison
+with zero is false for both signs of zero and for NaN. A branch that
+alone uses the result emits the comparison itself. Equality of boxed
+numbers compares their integer operands when both fit the same signed
+or unsigned int32 range, including an immediate integer constant.
+On amd64 with AVX, an arithmetic result in a different register from
+its first operand uses a three-operand scalar instruction. The SSE2
+path copies the first operand where needed.
+Strict equality of a tagged value with a number, boolean, null or
+undefined compares its word with the constant. It has no exit state,
+and a branch can use its flags. Either zero compares equal to zero and
+NaN compares unequal to everything.
+
 `mir` selects instructions, allocates registers by linear scan and encodes
 amd64 or arm64 machine code (`CompileWith`, the target's; `CompileAMD64` and
 `CompileARM64` make either on any machine). The two backends share one core
 (`core.go`) and move together: a change to how the JIT compiles lands in
 amd64's and arm64's in the same commit.
 
+For a numeric read of a receiver's own property at a monomorphic site,
+the number-word load addresses the slot by its offset from the table.
+The shape check and the check that the word is a number keep their
+respective exits. For a tagged read whose immediate guard or keep alone
+consumes the two words, the shape guard leaves the table in a scratch
+register. The load reads both words at their displacements. The next
+tag check or keep's write-barrier test preserves the reference word.
+If every use reads only the tag or number word, the load reads just
+that word from the table. A return loads the tag and, for a native
+caller, the reference through the table. Only a return to Go forms
+the source address its ABI requires. The initialization check on the
+return still exits at its original PC, with the uninitialized sentinel
+in every state slot that held the checked value. When an unpaired
+source stays within its defining block after the last call, its location
+can hold the property table. Both reads carry the fixed slot displacement.
+An exit describes the table's register or spill slot and the property
+index. A record that takes the full address forms it at that use. Sources
+published across an edge or call keep their ordinary address.
+A monomorphic write with no other live cell to compare
+stores both words at their table displacements. The marking path takes
+the address of the reference word for the write barrier.
+
+Spill slots of the same register class can share a frame slot. After
+the scan, its spill lists supply the definitions by register class.
+Each slot has a 64-bit row of positions, rounded outwards to a power
+of two positions per bit. With dense block liveness, the row marks
+local ranges, blocks entered up to their last use and blocks crossed
+from entry to exit. The last use includes exit states and phi edges.
+For a large function with persistent live sets, the row holds each
+member's whole scan interval, leaving the holes between members.
+The most recent sixteen colours are candidates for a disjoint slot
+of the same class. Call-save slots follow the packed slots.
+
 **Register allocation.** `mir`'s scan (`allocate`) gives each value an
 interval from its definition to its last use, stretched over every block it
 is live in or out of. Which blocks those are is a backward dataflow over the
 blocks of the values used in another block than their own (`blockLiveness`),
-each block's set an `ir.LiveBuilder` persistent set, as the slot liveness's
-are, and an interval's ends are read along the layout, each block's sets
-against the one before: what the sets change from block to block, not what
-they hold. A walk of each value's blocks back from its uses had taken as
+64 cross-block values per word. Dense rows are bounded by the size of
+the use tables and by two MiB for the four matrices. Larger sparse
+functions use the persistent sets of `ir.LiveBuilder`. Both forms find
+an interval's ends along the layout and answer the spill classes' and
+loop polls' liveness queries. A walk of each value's blocks back from its uses had taken as
 many steps as values are live in each block, summed over the blocks -- n
 values live across a loop of 2n blocks 2n² steps, 40 s of a compile of
 16,000. A frame state's slot is a use, which keeps the value
@@ -3650,29 +3725,18 @@ phi's
 edge move to a slot its phi or argument already holds, and may share, costs
 nothing, and so is taken off the cost of that value in a slot (`inSlot`):
 spilled together, the two share the slot and the edge moves nothing.
-Beyond that hint, a group's spilled members share one slot (`gslot`): its
-first spilled member takes a slot for the group, which every later one
-spilled takes too -- the members' intervals meet none of each other's, so
-the slot holds each in turn. Freed at a member's end while the group has
-members to come, the slot is held for them, until the group's last member
-ends. Another value takes it only where no slot of the free list may hold
-it, only if its interval ends before the group's next member begins (the
-slot's gap) -- so that the group keeps it (`lends`) -- and not if it is a
-member of another group, which is to keep the slot it takes. The held
-slots are in a heap by gap, the greatest first: where its gap is too
-short, every other one's is; found by a walk of every held slot, each
-checked against its group's members, they had taken zlib's compiles ten
-times as long to allocate. An edge's move between
-two spilled members is then none. Given only a register's coalescing and
-the hint, a large function's spilled phis had each been a slot of its own
-and its edges copied them slot to slot: Octane zlib's largest asm.js
-function had 2.4 MB of its 3 MB of code at its edges. Given to any value
-where the free list had none, the groups lost their slots where most
-values were spilled, and zlib's edges moved nearly as much as without the
-sharing. A function takes more slots so where many values are live at
-once and few slots are free between a group's members -- 199 to 269 in
-one of `TestSSANativeHighPressure`'s random programs -- each a slot of
-the frame (below). Spilled, an interval is in its slot whole:
+The scan records which intervals spilled. Once the registers are
+settled, a second pass gives physical slots to just those intervals.
+A phi and an input which both spilled can share a class even when their
+linear intervals overlap, provided their live ranges are disjoint. A
+class gets one slot. The other intervals are met in order of start,
+including an interval evicted after it began. A heap for each register
+class gives the next interval the slot whose occupant ended earliest
+if it has expired. Slot colouring can subsequently pack holes in those
+slots. An eviction in the register scan needs only to mark the value
+as spilled and record it.
+
+Spilled, an interval is in its slot whole:
 stored where it is made, loaded at each use. But for an entry's load of a
 parameter, in code whose parameters' slots hold their values for its
 whole run -- none assigned, no sloppy arguments object aliasing them, no
@@ -3680,13 +3744,29 @@ closure capturing one, no generator's or async function's frame restored
 over them (`ir.Program`'s `ParamsHome`) -- which no frame state names at
 another slot and no phi takes: spilled, it is read from the parameter's
 own slot where it is used, as an entry's load the frame states alone name
-is (`homeParams`, `materialize`), and stored nowhere, as V8's allocator
+is (`homeSpills`, `materialize`), and stored nowhere, as V8's allocator
 spills a parameter to its incoming stack slot. Octane's compiles had
-stored 1,634 parameters at their entries so.
+stored 1,634 parameters at their entries so. A constant cell can keep a
+register across repeated reads. If spilled whole, its uses take its
+address from the code and an exit takes it from the description's
+constants. A captured local's cell is always at a fixed displacement
+from the window. Its word loads address the window directly. An object,
+array or indexed-object guard of an unchanged tagged entry slot still
+checks its operand at the guard. If its pointer spills for its whole
+interval, later uses load the slot's reference word directly. A guard
+that can return a null pointer on failure needs its own result.
+
+A spilled int32 conversion can use the original double when it stays
+in one floating-point register past all uses of the integer. The
+allocator checks that every use reads it as the first operand of a
+bitwise operation, sum or difference, where both backends have their
+conversion scratch registers free. Those uses run the full conversion,
+including its out-of-range path. A double at the end of its interval
+may be restored only on a call's refusal and cannot supply a later use.
 
 A slot asks less of its values than a register does: only that no two
 are live at once, where an interval spans every position from a value's
-first to its last. So a phi and its arguments are also joined into spill
+first to its last. Spilled phis and their spilled inputs are joined into
 classes (`spillClasses`) of every pair whose values are never live at once,
 their intervals meeting or not, as V8's allocator merges the spill ranges
 of a phi and its inputs where their use intervals, holes and all, do not
@@ -3696,8 +3776,12 @@ and an interfering pair cannot become disjoint as its classes grow. The
 member's pool offset holds the last phi paired with it until the groups
 are filled, so recognizing repeats needs no additional table.
 A value of a class of more than one is spilled to the class's own
-slot, which no other value takes, and the group's slot and the free list
-are for the rest. Two values of strict SSA are live at once only if one's
+slot before the remaining intervals are assigned. For up to 64
+spilled pairs a bounded walk checks the members of two classes
+directly. In distinct blocks a value live where the other is defined
+must enter its block. In one block the definitions' order decides
+which live range to test. Larger sets of pairs, or a walk that runs
+out of probes, use the dominator order. Two values of strict SSA are live at once only if one's
 definition dominates the other's and it is live there (Budimlić et al.):
 two classes are joined where, their values merged in the order of the
 dominator tree's walk (`ssa.Func`'s `DomOrder`) and walked with a stack of
@@ -3728,9 +3812,9 @@ to six times as long in Octane's Mandreel and zlib; made so, hints and the
 scan take 10 to 23% longer than with no classes, the price of zlib's
 code, which runs in 38% less time with them.
 
-**Spill slots.** Nothing bounds how many a function takes: the free slots'
-lists grow, doubling, as the slots taken pass them, and the code says how
-many it uses (`Code`'s `Spills`). They are the frame's: slot n is the
+**Spill slots.** The number of spilled intervals bounds the slot heap.
+The code records the number of physical slots it uses (`Code`'s
+`Spills`). They are the frame's: slot n is the
 number word of the VM stack's slot `spillBase()+n` past the frame's
 operands' first, past its values and its registers' homes (`spillDisp`,
 `Code.SpillBase`), a displacement from the operands' register, as V8's
@@ -3915,8 +3999,30 @@ none through its loop for a parameter only the loop's test unboxes, first
 in the block after the entry's, where the test is copied before the loop.
 
 An int32 operation's result takes the register of an operand whose interval
-ends at it (`takesOperand`): each backend reads the operands before it
-writes the result.
+ends at it (`reusableOperands`): each backend reads the operands before it
+writes the result. A double's sum, difference, product or quotient can
+take its first operand's register at its last use. On amd64 the SSE
+instruction then writes its result there without a copy.
+
+After the scan, a phi and its input in different registers may still be
+coalesced. For the two registers, overlapping intervals form components.
+Exchanging their names throughout one component preserves its allocation,
+including any two-address operation and every live register at a call.
+The allocator selects up to six disjoint register pairs per class,
+starting with the largest weight moved inside a loop. One walk over
+the intervals in scan order finds the components of all selected pairs.
+It exchanges a component only if its edges to
+other components cost less, accounting for each exchange before choosing
+the next (`coalesceRegs`).
+
+A general-register phi whose input is computed in its predecessor can
+also receive that input directly in its register, even where a value on
+another path has an interval spanning the predecessor. Block liveness
+and the last use of each register must leave it free from the input's
+definition to the edge. The definition must follow the last call and
+all phis taking the input must agree on its register. A loop budget's
+register is reserved. The allocation checker independently checks real
+liveness at the definitions that share these intervals.
 
 What lives across a native call in a register is saved to a slot of its own
 and restored after (a split value is never live there in its register). A
@@ -3938,6 +4044,18 @@ frame state's.
 | Fixed | DI the context, SI the frame's first slot (`Locals`), DX its first operand (`Stack`) | R0 the context, R1 `Locals`, R2 `Stack` |
 | Scratch | AX, CX (shift counts), R11; X0, X1, X15 | R15, R16, R17, R26; F0 to F2; R27 the encoder's |
 | Clobbered | the rest, X15 included | the rest, R19 to R25 included |
+
+At full pressure the amd64 scan also lends R11 to a block-local value
+whose uses and the instructions between them leave R11 available. It
+checks up to 24 instructions. The register is free again before any
+edge, exit or call. An operand that may run a conversion's slow path
+ends the stretch. The scan can lend DX to another such value. After
+allocation, a stretch of integer arithmetic uses CX instead if it takes
+only immediate shifts and its binary operations can read the second
+operand without a scratch register. Across consecutive loans of DX
+with only eligible arithmetic between them the code holds the operand base in SI, saving the locals base in X15. Spills use
+SI directly. Both frame bases are restored before an instruction that
+can read a frame home, a call or the end of the block.
 
 ABI0 callers expect clobbering: on amd64, Go restores X15 and R14 after any
 ABI0 call. A native call passes where it returns to, the callee's closure

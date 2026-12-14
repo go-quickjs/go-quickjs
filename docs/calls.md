@@ -353,6 +353,11 @@ runs them, where `jitRegUnwind` ran each in a native loop of its own
 still unwinds so. `JITUnwoundLevels` counts the levels, `-jitreport`
 prints them.
 
+An optimized callee returning a monomorphic own property reads its
+number and reference words from the property table into the return
+registers. On a return to Go it writes the number word to `Ret` and
+the source slot's address to `RetFrom`. Go reads the reference there.
+
 ## The lazy exit
 
 Optimized code that makes a native call ends in a routine, the lazy
