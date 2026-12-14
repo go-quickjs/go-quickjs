@@ -1263,7 +1263,6 @@ internal/vm/jit_step_test.go TestJITRegStepLoopTiersUp
 internal/vm/jit_stepcall_test.go TestJITRegStepCall
 internal/vm/jit_stepcall_test.go TestJITRegStepDeadRegister
 internal/vm/jit_storewords_test.go TestJITStoreWords
-internal/vm/jit_strappend_test.go TestJITStrAppend
 internal/vm/jit_strappend_test.go TestJITStrAppendAllocations
 internal/vm/jit_strappend_test.go TestJITStrAppendDeclaration
 internal/vm/jit_strappend_test.go TestJITStrAppendTailGrowth

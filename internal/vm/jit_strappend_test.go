@@ -15,6 +15,7 @@ import (
 // to stop a program that grows a string without bound, and a metered
 // runtime's appends are ordinary (strAppend).
 func TestJITStrAppend(t *testing.T) {
+	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -29,6 +30,7 @@ func TestJITStrAppend(t *testing.T) {
 			{threshold: true, budget: 3, deopt: 7},
 		} {
 			t.Run(fmt.Sprintf("marking %v, %+v", marking, c), func(t *testing.T) {
+				t.Parallel()
 				if marking {
 					jitMarkingForTest(t)
 				}
