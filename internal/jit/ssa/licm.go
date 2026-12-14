@@ -180,6 +180,7 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 			}
 		}
 	}
+	var subst []*Value
 	for l := range nl {
 		up := dom.idom[lf.header[l]]
 		if calls[l] || open[l] || up < 0 || near[l] < 0 {
@@ -190,6 +191,8 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 		if size[l] == 1 {
 			constants = loopConstantRoom(f.Blocks[lf.header[l]])
 		}
+		var hoistedConsts [2]*Value
+		nHoisted := 0
 		// What moves to target, where the loop around this one has it,
 		// that loop's walk meets in target's values, after this one's.
 		for _, b := range blocks[start[l]:start[l+1]] {
@@ -201,13 +204,36 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 			for _, v := range b.Values {
 				// Nonzero double constants need a load on amd64. Keep a
 				// pair (the step and bound of a counted loop) before the
-				// loop. Hoisting at each level of a deep nest would keep
-				// every outer loop's constants live across the inner loops.
-				constant := constants > 0 && v.Op == OpConstF64 && v.Const.Bits != 0
-				if constant || hoistable(v) && !control[v.ID] && invariantIn(v, l, inLoop) {
-					if constant {
-						constants--
+				// loop, deduplicating equal constants so repeated uses
+				// share one register. Hoisting at each level of a deep nest
+				// would keep every outer loop's constants live across the
+				// inner loops.
+				if constants > 0 && v.Op == OpConstF64 && v.Const.Bits != 0 {
+					var match *Value
+					for i := range nHoisted {
+						if hoistedConsts[i].Const.Bits == v.Const.Bits {
+							match = hoistedConsts[i]
+							break
+						}
 					}
+					if match != nil {
+						if subst == nil {
+							subst = idTable(f.scr().subst, f.nextID)
+							f.scr().subst = subst
+						}
+						subst[v.ID] = match
+						continue
+					}
+					if nHoisted < constants {
+						hoistedConsts[nHoisted] = v
+						nHoisted++
+						v.Block = target
+						target.Values = f.appendValue(target.Values, v)
+						f.Hoisted++
+						continue
+					}
+				}
+				if hoistable(v) && !control[v.ID] && invariantIn(v, l, inLoop) {
 					for i, a := range v.Args {
 						if inLoop(a.Block, l) {
 							// A constant of the loop's: one of its own
@@ -228,6 +254,9 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 			}
 			b.Values = keep
 		}
+	}
+	if subst != nil {
+		rewriteChain(f, subst)
 	}
 }
 

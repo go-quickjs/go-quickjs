@@ -1935,10 +1935,11 @@ func (c *core) leaves(b, to, other *ssa.Block) bool {
 	return m[b.ID]&^m[to.ID]&m[other.ID] != 0
 }
 
-// activeRange carries the assigned register and spill cost beside the interval.
+// activeRange carries the assigned register, spill cost and active register end
+// beside the interval (for a pre-split interval, end is its last real use).
 type activeRange struct {
 	*interval
-	reg, cost int
+	reg, cost, end int
 }
 
 // scanState is what allocate's hints and its scan (scan) share: the phi
@@ -2158,7 +2159,7 @@ func (c *core) scan(sc *scanState) {
 			}
 			best := -1
 			for i, a := range active {
-				if a.v.ID >= nf || readBy[a.v.ID]&(1<<k) != 0 {
+				if a.v.ID >= nf || c.locs[a.v.ID].spill >= 0 || readBy[a.v.ID]&(1<<k) != 0 {
 					continue
 				}
 				if best < 0 || active[i].cost < active[best].cost || active[i].cost == active[best].cost && active[i].end > active[best].end {
@@ -2312,9 +2313,36 @@ func (c *core) scan(sc *scanState) {
 				// calls, had been stored and loaded back at each, as a
 				// parameter's load in int_to_string_uncached, which
 				// spilled whole costs nothing in its own slot
-				// (homeSpills). Spilled whole, as an interval live across
-				// a call is spilled there where every register is the
-				// call's, and reloaded where it is next read.
+				// (homeSpills). If all real uses are local and before the
+				// first saving call, split it now: keep a free register
+				// through its last real use and write its slot once for
+				// frame states, avoiding immediate store-reload pairs.
+				ur := &rec[it.v.ID]
+				if it.v.Op != ssa.OpLoadSlot && it.v.Op != ssa.OpConstCell && int(ur.real) > it.start && (saves.next >= len(saves.pos) || int(saves.pos[saves.next]) >= int(ur.real)) {
+					if _, ok := splitCost(it.v, int(ur.real)+1); ok {
+						i := len(free) - 1
+						for j := len(free) - 1; j >= 0; j-- {
+							reg := free[j]
+							n := sc.waiting[k][reg]
+							if r >= 0 && gm[r].end == int32(reg)+1 && gm[r].room > 0 {
+								n--
+							}
+							if n <= 0 {
+								i = j
+								break
+							}
+						}
+						reg := free[i]
+						c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: 0}, true
+						c.used[k] |= 1 << reg
+						sc.placed(k, reg, r)
+						active = append(active, activeRange{it, reg, itSlot, int(ur.real)})
+						free = append(free[:i], free[i+1:]...)
+						minEnd = min(minEnd, int(ur.real))
+						spilled = append(spilled, it)
+						continue
+					}
+				}
 				c.setLoc(it.v, loc{reg: -1, spill: 0})
 				sc.placed(k, -1, r)
 				spilled = append(spilled, it)
@@ -2326,10 +2354,27 @@ func (c *core) scan(sc *scanState) {
 					i = sc.hinted(it, k, r, free)
 				}
 				if i < 0 {
+					// Avoid registers held by other phis in the target
+					// block of this value's phi, so a loop back-edge does
+					// not form a parallel-move swap cycle.
+					var avoid uint32
+					if p := phiOf[it.v.ID]; p != nil {
+						for _, op := range p.Block.Values {
+							if op.Op != ssa.OpPhi {
+								break
+							}
+							if op != p && isFloat(op) == float && c.hasLoc[op.ID] {
+								if pr := c.locs[op.ID].reg; pr >= 0 {
+									avoid |= 1 << pr
+								}
+							}
+						}
+					}
 					// The last freed, but one spoken for (spoken, for a
 					// value with no hint): waited for by a group but its
 					// own, whose register it is.
 					i = len(free) - 1
+					fallback := -1
 					for j := len(free) - 1; j >= 0; j-- {
 						reg := free[j]
 						n := sc.waiting[k][reg]
@@ -2337,16 +2382,25 @@ func (c *core) scan(sc *scanState) {
 							n--
 						}
 						if n <= 0 {
-							i = j
-							break
+							if avoid&(1<<reg) == 0 {
+								i = j
+								fallback = -1
+								break
+							}
+							if fallback < 0 {
+								fallback = j
+							}
 						}
+					}
+					if fallback >= 0 {
+						i = fallback
 					}
 				}
 				reg := free[i]
 				c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: -1}, true
 				c.used[k] |= 1 << reg
 				sc.placed(k, reg, r)
-				active = append(active, activeRange{it, reg, itSlot})
+				active = append(active, activeRange{it, reg, itSlot, it.end})
 				if it.v.ID >= nf {
 					budgetEnd = max(budgetEnd, it.end)
 				}
@@ -2430,7 +2484,7 @@ func (c *core) scan(sc *scanState) {
 			}
 			for i, cur := range active {
 				e := cur.end
-				if made(cur.interval) {
+				if made(cur.interval) || (cur.v.ID < nf && c.locs[cur.v.ID].spill >= 0) {
 					continue
 				}
 				ac, ar := float64(cur.cost), float64(run[e+1]-run[it.start])
@@ -2484,7 +2538,7 @@ func (c *core) scan(sc *scanState) {
 				} else {
 					c.setLoc(victim.v, loc{reg: -1, spill: s})
 				}
-				active[vi] = activeRange{it, reg, itSlot}
+				active[vi] = activeRange{it, reg, itSlot, it.end}
 				if it.v.ID >= nf {
 					budgetEnd = max(budgetEnd, it.end)
 				}

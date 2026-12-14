@@ -236,6 +236,8 @@ rounds:
 	licm(f, dom, &sc.facts.loops)
 	numberEqualities(f)
 	f.checkPass("numberEqualities")
+	sinkBranchControls(f)
+	f.checkPass("sinkBranchControls")
 	sinkLoopBoxes(f, false)
 	sinkLoopBoxes(f, true)
 	f.checkPass("sinkLoopBoxes")

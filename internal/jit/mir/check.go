@@ -103,9 +103,12 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 				if b.start == a.end && slices.Contains(c.reusableOperands(iv[b.id].v), iv[a.id].v) {
 					continue
 				}
-				if c.localPhi != nil && (c.localPhi[a.id] || c.localPhi[b.id]) && a.id < nf && b.id < nf &&
-					!liveAt(iv[a.id].v, iv[b.id].v, true) && !liveAt(iv[b.id].v, iv[a.id].v, true) {
-					continue
+				if c.localPhi != nil && (c.localPhi[a.id] || c.localPhi[b.id]) && a.id < nf && b.id < nf {
+					va, vb := iv[a.id].v, iv[b.id].v
+					if !liveAt(va, vb, !slices.Contains(c.reusableOperands(vb), va)) &&
+						!liveAt(vb, va, !slices.Contains(c.reusableOperands(va), vb)) {
+						continue
+					}
 				}
 				fail("v%d (%d..%d) and v%d (%d..%d) share location %v", a.id, a.start, a.end, b.id, b.start, b.end, key)
 			}

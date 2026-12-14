@@ -1,12 +1,67 @@
 package mir
 
-import "github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+import (
+	"slices"
 
-// coalesceLocalPhis puts a predecessor's last local computation directly
-// in the register its successor expects, where that register is dead for
-// the rest of the block. A linear interval spanning the block may be
-// live on another path alone.
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+)
+
+// coalesceLocalPhis puts a predecessor's last local computation (or local
+// phi feeding a successor phi) directly in the register its successor
+// expects, where that register is dead for the rest of the block. A linear
+// interval spanning the block may be live on another path alone.
 func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses []xuse) {
+	var budgetRegs uint32
+	for i := range c.budgets {
+		if r := c.budgetReg(i); r >= 0 {
+			budgetRegs |= 1 << r
+		}
+	}
+
+	// First pass: re-home a single-block phi (e.g. a switch/diamond merge
+	// phi feeding a loop header phi) into its successor phi's register when
+	// that register is unused throughout the merge block.
+	for _, b := range c.order {
+		for _, p := range b.Values {
+			if p.Op != ssa.OpPhi {
+				break
+			}
+			if !c.hasLoc[p.ID] {
+				continue
+			}
+			pl := c.locs[p.ID]
+			if pl.reg < 0 || pl.spill >= 0 {
+				continue
+			}
+			pf := isFloat(p)
+			k := b2i(pf)
+			if k == 0 && budgetRegs&(1<<pl.reg) != 0 {
+				continue
+			}
+			for i, v := range p.Args {
+				pred := b.Preds[i]
+				if !sc.inOrder[pred.ID] || v.Block != pred || v.Op != ssa.OpPhi || isFloat(v) != pf || !c.hasLoc[v.ID] || sc.rec[v.ID].xhead != 0 {
+					continue
+				}
+				l := c.locs[v.ID]
+				if l.reg < 0 || l.spill >= 0 || l.reg == pl.reg {
+					continue
+				}
+				// Check whether pl.reg is completely free in pred.
+				if c.regUsedInBlock(pred, pl.reg, pf, sc, live, end[pred.ID]) {
+					continue
+				}
+				c.setLoc(v, loc{reg: pl.reg, spill: -1})
+				if c.opts.CheckAllocations {
+					if c.localPhi == nil {
+						c.localPhi = c.bools(len(c.locs))
+					}
+					c.localPhi[v.ID] = true
+				}
+			}
+		}
+	}
+
 	var want []byte
 	var blocks []bool
 	const mixed = 255
@@ -15,13 +70,14 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 			if p.Op != ssa.OpPhi {
 				break
 			}
-			if isFloat(p) || !c.hasLoc[p.ID] {
+			if !c.hasLoc[p.ID] {
 				continue
 			}
 			pl := c.locs[p.ID]
+			pf := isFloat(p)
 			for i, v := range p.Args {
 				pred := b.Preds[i]
-				if !sc.inOrder[pred.ID] || v.Block != pred || v.Op == ssa.OpPhi || isFloat(v) || !c.hasLoc[v.ID] || sc.rec[v.ID].xhead != 0 {
+				if !sc.inOrder[pred.ID] || v.Block != pred || v.Op == ssa.OpPhi || isFloat(v) != pf || !c.hasLoc[v.ID] || sc.rec[v.ID].xhead != 0 {
 					continue
 				}
 				l := c.locs[v.ID]
@@ -48,19 +104,14 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 	if blocks == nil {
 		return
 	}
-	var budgetRegs uint32
-	for i := range c.budgets {
-		if r := c.budgetReg(i); r >= 0 {
-			budgetRegs |= 1 << r
-		}
-	}
 	work := 4 * len(sc.rec)
 	calls := sc.saves.pos
 	for _, b := range c.order {
 		if !blocks[b.ID] {
 			continue
 		}
-		var busy [32]int
+		var busy [2][32]int
+		var busyID [2][32]int32
 		last := end[b.ID]
 		lastCall := -1
 		for len(calls) > 0 && int(calls[0]) <= last {
@@ -69,19 +120,28 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 		}
 		live.eachIn(b.ID, func(id int) bool {
 			work--
-			if r := c.locs[id].reg; c.hasLoc[id] && r >= 0 && sc.rec[id].slot&slotFloat == 0 {
+			if r := c.locs[id].reg; c.hasLoc[id] && r >= 0 {
+				k := b2i(sc.rec[id].slot&slotFloat != 0)
 				if live.has(b.ID, id, true) {
-					busy[r] = last
+					busy[k][r] = last
+					busyID[k][r] = -1
 				} else {
 					// Phi uses at predecessor ends and uses in the block
 					// can be in separate records for the same block.
-					for h := sc.rec[id].xhead; h != 0 && work > 0 && busy[r] < last; {
+					at := 0
+					for h := sc.rec[id].xhead; h != 0 && work > 0 && at < last; {
 						u := xuses[h-1]
 						work--
 						if u.bid == int32(b.ID) {
-							busy[r] = max(busy[r], int(u.at))
+							at = max(at, int(u.at))
 						}
 						h = u.next
+					}
+					if at > busy[k][r] {
+						busy[k][r] = at
+						busyID[k][r] = int32(id)
+					} else if at == busy[k][r] && at > 0 {
+						busyID[k][r] = -1
 					}
 				}
 			}
@@ -92,14 +152,18 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 		}
 		for _, v := range b.Values {
 			r := c.locs[v.ID].reg
-			if !c.hasLoc[v.ID] || r < 0 || isFloat(v) {
+			if !c.hasLoc[v.ID] || r < 0 {
 				continue
 			}
+			k := b2i(isFloat(v))
 			to := min(last, int(sc.rec[v.ID].end))
 			if live.has(b.ID, v.ID, true) {
 				to = last
 			}
-			busy[r] = max(busy[r], to)
+			if to >= busy[k][r] {
+				busy[k][r] = to
+				busyID[k][r] = -1
+			}
 		}
 		for _, v := range b.Values {
 			w := want[v.ID]
@@ -107,8 +171,19 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 				continue
 			}
 			r := int(w) - 1
-			if budgetRegs&(1<<r) != 0 || max(busy[r], lastCall) >= int(sc.rec[v.ID].start) || c.locs[v.ID].reg == r {
+			k := b2i(isFloat(v))
+			if (k == 0 && budgetRegs&(1<<r) != 0) || lastCall >= int(sc.rec[v.ID].start) || c.locs[v.ID].reg == r {
 				continue
+			}
+			start := int(sc.rec[v.ID].start)
+			if busy[k][r] > start {
+				continue
+			}
+			if busy[k][r] == start {
+				id := busyID[k][r]
+				if id < 0 || !slices.ContainsFunc(c.reusableOperands(v), func(a *ssa.Value) bool { return int32(a.ID) == id }) {
+					continue
+				}
 			}
 			c.setLoc(v, loc{reg: r, spill: -1})
 			if c.opts.CheckAllocations {
@@ -117,8 +192,41 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 				}
 				c.localPhi[v.ID] = true
 			}
-			busy[r] = last
+			busy[k][r] = last
+			busyID[k][r] = -1
 		}
 	}
 	c.steps += 4*len(sc.rec) - work
+}
+
+// regUsedInBlock reports whether register reg (of class float) is live-in,
+// defined in, or crossed by a saving call in block b.
+func (c *core) regUsedInBlock(b *ssa.Block, reg int, float bool, sc *scanState, live blockSets, blockEnd int) bool {
+	k := b2i(float)
+	used := false
+	live.eachIn(b.ID, func(id int) bool {
+		if c.hasLoc[id] && c.locs[id].reg == reg && b2i(sc.rec[id].slot&slotFloat != 0) == k {
+			used = true
+			return false
+		}
+		return true
+	})
+	if used {
+		return true
+	}
+	for _, v := range b.Values {
+		if c.hasLoc[v.ID] && c.locs[v.ID].reg == reg && isFloat(v) == float {
+			return true
+		}
+	}
+	// Avoid moving a phi into a register across a saving call in b.
+	if len(b.Values) > 0 {
+		bStart := int(sc.rec[b.Values[0].ID].start)
+		for _, pos := range sc.saves.pos {
+			if int(pos) >= bStart && int(pos) <= blockEnd {
+				return true
+			}
+		}
+	}
+	return false
 }

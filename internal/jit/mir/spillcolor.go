@@ -1,22 +1,40 @@
 package mir
 
 import (
-	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	"math/bits"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// The row of a slot is its live positions. Each bit represents a power
-// of two positions. Rounding outwards can only keep two slots apart.
+// colorSpills gives spill slots, slots of them numbered as assigned, to
+// the values spilled (spilled, general and float) so that two values share
+// a slot only where they are never live at once, and returns how many
+// slots are left. Each slot's row is the positions its values are live
+// at, 128 buckets in two words, each bucket count's positions a power of
+// two: a value used only in its block its interval, one used across
+// blocks from its definition and to each use in another block and every
+// block it is live through. A bucket is rounded outwards, which can only
+// keep two slots apart. A slot takes the first colour of the last 24 whose
+// row it does not meet, of its class, else a colour of its own.
 func (c *core) colorSpills(slots int, spilled [2][]*interval, rec []useRec, xuses []xuse, live blockSets, start, end []int, count int) int {
 	if slots < 2 {
 		return slots
 	}
-	shift := max(0, bits.Len(uint(count-1))-6)
-	mask := func(a, b int) uint64 {
-		return (^uint64(0) << (a >> shift)) & (^uint64(0) >> (63 - (b >> shift)))
+	shift := max(0, bits.Len(uint(count-1))-7)
+	setRange := func(occ []uint64, s, a, b int) {
+		lo, hi := a>>shift, b>>shift
+		if lo < 64 {
+			h := min(hi, 63)
+			occ[2*s] |= (^uint64(0) << lo) & (^uint64(0) >> (63 - h))
+		}
+		if hi >= 64 {
+			l := max(lo-64, 0)
+			h := min(hi-64, 63)
+			occ[2*s+1] |= (^uint64(0) << l) & (^uint64(0) >> (63 - h))
+		}
 	}
 	c.steps += len(spilled[0]) + len(spilled[1])
-	occupied := c.words(slots)
+	occupied := c.words(2 * slots)
 	floating := c.bools(slots)
 	// Persistent live sets are used for large functions. Bound their
 	// colouring by the intervals already found for the scan. A slot
@@ -32,21 +50,21 @@ func (c *core) colorSpills(slots int, spilled [2][]*interval, rec []useRec, xuse
 			floating[s] = class != 0
 			r := &rec[v.ID]
 			if r.xhead == 0 {
-				occupied[s] |= mask(int(r.start), int(r.end))
+				setRange(occupied, s, int(r.start), int(r.end))
 			} else if across != nil {
 				last := min(end[v.Block.ID], int(r.end))
 				if live.has(v.Block.ID, v.ID, true) {
 					last = end[v.Block.ID]
 				}
-				occupied[s] |= mask(int(r.start), last)
+				setRange(occupied, s, int(r.start), last)
 				for h := r.xhead; h != 0; {
 					c.steps++
 					u := xuses[h-1]
-					occupied[s] |= mask(start[u.bid], int(u.at))
+					setRange(occupied, s, start[u.bid], int(u.at))
 					h = u.next
 				}
 			} else {
-				occupied[s] |= mask(it.start, it.end)
+				setRange(occupied, s, it.start, it.end)
 			}
 		}
 	}
@@ -59,13 +77,25 @@ func (c *core) colorSpills(slots int, spilled [2][]*interval, rec []useRec, xuse
 		}
 		for _, b := range c.order {
 			row := live.rows[2*b.ID*live.words:]
-			m := mask(start[b.ID], end[b.ID])
+			lo, hi := start[b.ID]>>shift, end[b.ID]>>shift
+			var m0, m1 uint64
+			if lo < 64 {
+				h := min(hi, 63)
+				m0 = (^uint64(0) << lo) & (^uint64(0) >> (63 - h))
+			}
+			if hi >= 64 {
+				l := max(lo-64, 0)
+				h := min(hi-64, 63)
+				m1 = (^uint64(0) << l) & (^uint64(0) >> (63 - h))
+			}
 			c.steps += len(across)
 			for i, a := range across {
 				for w := a & row[i] & row[live.words+i]; w != 0; w &= w - 1 {
 					c.steps++
 					id := live.ids[i*64+bits.TrailingZeros64(w)]
-					occupied[c.locs[id].spill] |= m
+					s := c.locs[id].spill
+					occupied[2*s] |= m0
+					occupied[2*s+1] |= m1
 				}
 			}
 		}
@@ -73,17 +103,19 @@ func (c *core) colorSpills(slots int, spilled [2][]*interval, rec []useRec, xuse
 	// Bound the probes per slot. A colour too far back is left alone.
 	colors := c.ints(slots)
 	used := 0
-	for slot, row := range occupied {
-		color := max(0, used-16)
+	for slot := range slots {
+		r0, r1 := occupied[2*slot], occupied[2*slot+1]
+		color := max(0, used-24)
 		for ; color < used; color++ {
 			c.steps++
-			if floating[color] == floating[slot] && occupied[color]&row == 0 {
-				occupied[color] |= row
+			if floating[color] == floating[slot] && occupied[2*color]&r0 == 0 && occupied[2*color+1]&r1 == 0 {
+				occupied[2*color] |= r0
+				occupied[2*color+1] |= r1
 				break
 			}
 		}
 		if color == used {
-			occupied[color] = row
+			occupied[2*color], occupied[2*color+1] = r0, r1
 			floating[color] = floating[slot]
 			used++
 		}

@@ -1063,6 +1063,15 @@ func (c *compiler) gdst(v *ssa.Value) amd64.Reg {
 	return scratchA
 }
 
+// xdst is the XMM register v's double is made in: its own, or xScratch0
+// if it is spilled, which setX then stores.
+func (c *compiler) xdst(v *ssa.Value) amd64.XReg {
+	if l := c.locAt(v); l.reg >= 0 {
+		return amd64.XReg(l.reg)
+	}
+	return xScratch0
+}
+
 // gprInto puts v's word in dst: moved, loaded from its spill slot, or
 // made there if it is lazy.
 func (c *compiler) gprInto(v *ssa.Value, dst amd64.Reg) {
@@ -1525,11 +1534,15 @@ func (c *compiler) runCold(i int) {
 		c.typedWriteGeneric(it.v, it.l1, it.l2, it.l3, it.flags != 0)
 	case amd64ColdElemReadTyped:
 		c.a.Bind(it.l0)
-		c.typedRead(it.v, it.l1, false)
+		fromTyped := c.a.NewLabel()
+		c.typedRead(it.v, fromTyped, false)
+		c.a.Bind(fromTyped)
+		c.setX(it.v, xScratch0)
+		c.a.Jmp(it.l1)
 	case amd64ColdElemReadArray:
 		guard := c.guardFor(it.v)
 		c.a.Bind(it.l0)
-		c.index(it.v.Args[1], guard)
+		c.indexBounded(it.v.Args[1], guard)
 		c.element(it.v.Args[0], guard)
 		c.a.MovQToX(xScratch0, scratchB)
 		c.a.Jmp(it.l1)
@@ -1562,7 +1575,7 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdElemWriteArray:
 		fail := guardLabel(c, it.l2)
 		c.a.Bind(it.l0)
-		c.index(it.v.Args[1], fail)
+		c.indexBounded(it.v.Args[1], fail)
 		c.a.TestMem8(c.gpr(it.v.Args[0], scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
 		fail.jump(amd64.CondNE)
 		c.element(it.v.Args[0], fail)
@@ -15593,6 +15606,24 @@ func (c *compiler) stringUnitGo(done amd64.Label) guardTo {
 // is the index itself (constIndex), with nothing to check. It uses scratchB
 // and xScratch1.
 func (c *compiler) index(key *ssa.Value, fail guardTo) {
+	c.indexChecked(key, fail, true)
+}
+
+// indexBounded is index for callers that immediately compare the result
+// unsigned against a dense array length (< 2^32): negative and >= 2^32
+// integers fail that comparison without a separate high-word check. The
+// comparison must be of all 64 bits: of the low 32 alone, an index of
+// 2^32+5 would be element 5.
+func (c *compiler) indexBounded(key *ssa.Value, fail guardTo) {
+	c.indexChecked(key, fail, false)
+}
+
+// indexChecked puts key, an element access's key, in scratchA as a 64-bit
+// integer, failing to fail where it is none; and, if checkHigh, where a
+// double's is 2^32 or past (index). A negative key, and without checkHigh
+// a large one, is left to the caller's unsigned 64-bit comparison with a
+// length (indexBounded).
+func (c *compiler) indexChecked(key *ssa.Value, fail guardTo, checkHigh bool) {
 	if key.Type == ssa.Int32 {
 		// An int32 (ssa's truncInts): an index unless negative.
 		c.intIndex(key)
@@ -15608,9 +15639,11 @@ func (c *compiler) index(key *ssa.Value, fail guardTo) {
 	c.a.SSEOp(amd64.UcomiSD, xScratch1, k)
 	fail.jump(amd64.CondNE)
 	fail.jump(amd64.CondP)
-	c.a.MovRR(scratchB, scratchA)
-	c.a.ShiftImm(amd64.Shr, scratchB, 32, true)
-	fail.jump(amd64.CondNE)
+	if checkHigh {
+		c.a.MovRR(scratchB, scratchA)
+		c.a.ShiftImm(amd64.Shr, scratchB, 32, true)
+		fail.jump(amd64.CondNE)
+	}
 }
 
 // intIndex is index's for an int32 key: sign-extended into scratchA, so
@@ -15903,7 +15936,7 @@ func (c *compiler) elemStore(v *ssa.Value) {
 		c.a.MovQToX(xScratch2, scratchB)
 	}
 	// The element's cell, in scratchA.
-	c.index(v.Args[1], fail)
+	c.indexBounded(v.Args[1], fail)
 	found := c.a.NewLabel()
 	if fresh {
 		c.freshCell(v.Args[0], fail)
@@ -16737,8 +16770,9 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.Load(scratchB, scratchA, disp+c.enc.NumOffset)
 		c.cmpWord(scratchB, abi.NumberLimit)
 		guard.jump(amd64.CondAE)
-		c.a.MovQToX(xScratch0, scratchB)
-		c.setX(v, xScratch0)
+		d := c.xdst(v)
+		c.a.MovQToX(d, scratchB)
+		c.setX(v, d)
 	case ssa.OpPropCell:
 		if v.Tries() {
 			// A megamorphic read's cell: none where it finds no
@@ -16994,12 +17028,13 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		c.typedArray(arg(0), typed)
-		c.index(arg(1), c.guardFor(v))
+		c.indexBounded(arg(1), c.guardFor(v))
 		c.element(arg(0), c.guardFor(v))
-		c.a.MovQToX(xScratch0, scratchB)
+		d := c.xdst(v)
+		c.a.MovQToX(d, scratchB)
+		c.setX(v, d)
 		c.a.Bind(done)
 		c.addCold(amd64Cold{kind: amd64ColdElemReadTyped, l0: typed, l1: done, v: v})
-		c.setX(v, xScratch0)
 	case ssa.OpElemCell:
 		fail, done := c.guardFor(v), c.a.NewLabel()
 		if c.enc.CallGo != 0 && c.enc.UndefinedCell != 0 && v.Index != ssa.ElemPresent {
@@ -17010,7 +17045,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			fail = guardLabel(c, slow)
 			c.addCold(amd64Cold{kind: amd64ColdElemCellSlow, l0: slow, l1: done, l2: stub, v: v})
 		}
-		c.index(arg(1), fail)
+		c.indexBounded(arg(1), fail)
 		c.elementCell(arg(0), fail)
 		c.a.Bind(done)
 		c.setG(v, scratchA)
@@ -17047,7 +17082,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(amd64Cold{kind: amd64ColdElemWriteTyped, l0: typed, l1: done, l2: slow, v: v})
 			c.typedArray(arg(0), typed)
 		}
-		c.index(arg(1), fail)
+		c.indexBounded(arg(1), fail)
 		// Shared elements (FlagShared) are Go's to copy before the store.
 		c.a.TestMem8(c.gpr(arg(0), scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
 		fail.jump(amd64.CondNE)

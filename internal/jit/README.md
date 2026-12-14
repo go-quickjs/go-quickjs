@@ -3659,16 +3659,18 @@ A monomorphic write with no other live cell to compare
 stores both words at their table displacements. The marking path takes
 the address of the reference word for the write barrier.
 
-Spill slots of the same register class can share a frame slot. After
-the scan, its spill lists supply the definitions by register class.
-Each slot has a 64-bit row of positions, rounded outwards to a power
-of two positions per bit. With dense block liveness, the row marks
+Spill slots of the same register class can share a frame slot
+(`colorSpills`). After the scan, its spill lists supply the definitions
+by register class. Each slot has a row of 128 buckets of positions, in
+two words, each bucket a power of two positions, rounded outwards, which
+can only keep two slots apart. With dense block liveness, the row marks
 local ranges, blocks entered up to their last use and blocks crossed
 from entry to exit. The last use includes exit states and phi edges.
 For a large function with persistent live sets, the row holds each
-member's whole scan interval, leaving the holes between members.
-The most recent sixteen colours are candidates for a disjoint slot
-of the same class. Call-save slots follow the packed slots.
+member's whole scan interval, leaving the holes between members. A
+slot takes the first of the last 24 colours of its class whose row it
+does not meet, else a colour of its own. Call-save slots follow the
+packed slots.
 
 **Register allocation.** `mir`'s scan (`allocate`) gives each value an
 interval from its definition to its last use, stretched over every block it

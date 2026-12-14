@@ -1869,11 +1869,15 @@ func (c *a64Compiler) runCold(i int) {
 		c.typedWriteGeneric(it.v, it.l1, it.l2, it.l3, it.flags != 0)
 	case a64ColdElemReadTyped:
 		c.a.Bind(it.l0)
-		c.typedRead(it.v, it.l1, false)
+		fromTyped := c.a.NewLabel()
+		c.typedRead(it.v, fromTyped, false)
+		c.a.Bind(fromTyped)
+		c.setF(it.v, a64F0)
+		c.a.B(it.l1)
 	case a64ColdElemReadArray:
 		guard := c.guardFor(it.v)
 		c.a.Bind(it.l0)
-		c.index(it.v.Args[1], guard)
+		c.indexBounded(it.v.Args[1], guard)
 		c.element(it.v.Args[0], guard)
 		c.a.FMovToF(a64F0, a64B)
 		c.a.B(it.l1)
@@ -3221,7 +3225,7 @@ func (c *a64Compiler) looseNullish(v *ssa.Value, guard a64Guard, to *a64Target) 
 	c.movImm(a64A, c.enc.Object)
 	c.a.Cmp(w, a64A, true)
 	c.a.BCond(arm64.NE, t.no)
-	if c.reference(v, a, c.enc.Object, guard) {
+	if c.knownReference(v, a, guard) {
 		c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
 		c.movImm(a64B, uint64(c.enc.FlagHTMLDDA))
 		c.a.Tst(a64A, a64B, false)
@@ -3359,9 +3363,9 @@ func (c *a64Compiler) eqTagged(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.movImm(a64C, c.enc.Object)
 	c.a.Cmp(wx, a64C, true)
 	c.a.BCond(arm64.NE, exit)
-	if c.reference(v, x, c.enc.Object, guard) {
+	if c.knownReference(v, x, guard) {
 		c.a.FMovToF(a64F1, a64C)
-		if c.reference(v, y, c.enc.Object, guard) {
+		if c.knownReference(v, y, guard) {
 			c.a.FMovFromF(a64A, a64F1)
 			c.a.Cmp(a64A, a64C, true)
 			c.a.BCond(arm64.EQ, yes)
@@ -3369,9 +3373,9 @@ func (c *a64Compiler) eqTagged(v *ssa.Value, guard a64Guard, to *a64Target) {
 		}
 	}
 	c.a.Bind(strings)
-	if c.reference(v, x, c.enc.String, guard) {
+	if c.knownReference(v, x, guard) {
 		c.a.FMovToF(a64F1, a64C)
-		if c.reference(v, y, c.enc.String, guard) {
+		if c.knownReference(v, y, guard) {
 			c.a.FMovFromF(a64A, a64F1)
 			c.a.Cmp(a64A, a64C, true)
 			c.a.BCond(arm64.EQ, yes)
@@ -3430,7 +3434,7 @@ func (c *a64Compiler) eqTagged(v *ssa.Value, guard a64Guard, to *a64Target) {
 			c.movImm(a64C, c.enc.Object)
 			c.a.Cmp(k.w, a64C, true)
 			c.a.BCond(arm64.NE, no)
-			if c.reference(v, k.other, c.enc.Object, guard) {
+			if c.knownReference(v, k.other, guard) {
 				c.a.LoadU8(a64C, a64C, c.enc.ObjectFlags)
 				c.movImm(a64A, uint64(c.enc.FlagHTMLDDA))
 				c.a.Tst(a64C, a64A, false)
@@ -3638,6 +3642,20 @@ func (c *a64Compiler) objectOf(v *ssa.Value, guard a64Guard) bool {
 // C, as amd64's does. It uses A and B.
 func (c *a64Compiler) reference(v, a *ssa.Value, word uint64, guard a64Guard) bool {
 	return c.referenceTo(v, a, word, guard, c.stubLabel(v.State, exitKind(v.Aux)))
+}
+
+// knownReference is reference of a value whose tag word was just compared
+// with the expected kind, so no second compare is needed.
+func (c *a64Compiler) knownReference(v, a *ssa.Value, guard a64Guard) bool {
+	fail := c.stubLabel(v.State, exitKind(v.Aux))
+	o := c.origin.At(a)
+	if a.Shadow == nil && o < 0 {
+		c.a.B(fail)
+		return false
+	}
+	c.sourceRef(a, guard)
+	c.a.Cbz(a64C, fail, true)
+	return true
 }
 
 // referenceTo is reference failing at fail, as guard does.
@@ -13456,6 +13474,21 @@ func (c *a64Compiler) substringChar(v *ssa.Value) {
 // integer in [0, 2**32). FCVTZS saturates, so a key of 2**63 or more gives
 // 2**63-1, whose top half is not clear. It uses B and F1.
 func (c *a64Compiler) index(key *ssa.Value, guard a64Guard) {
+	c.indexChecked(key, guard, true)
+}
+
+// indexBounded is index for callers that immediately compare the result
+// unsigned against a dense array length (< 2^32): negative and >= 2^32
+// integers fail that comparison without a separate high-word check. The
+// comparison must be of all 64 bits (amd64's indexBounded).
+func (c *a64Compiler) indexBounded(key *ssa.Value, guard a64Guard) {
+	c.indexChecked(key, guard, false)
+}
+
+// indexChecked is amd64's indexChecked: key as a 64-bit integer, failing
+// to guard where it is none, and, if checkHigh, where a double's is 2^32
+// or past.
+func (c *a64Compiler) indexChecked(key *ssa.Value, guard a64Guard, checkHigh bool) {
 	if key.Type == ssa.Int32 {
 		// As amd64's: an int32 sign-extended, a negative one past any
 		// length (element's unsigned comparison).
@@ -13472,9 +13505,11 @@ func (c *a64Compiler) index(key *ssa.Value, guard a64Guard) {
 	c.a.Scvtf(a64F1, a64A, true)
 	c.a.FCmp(a64F1, k)
 	guard.jump(arm64.NE)
-	c.a.ShiftImm(arm64.Lsr, a64B, a64A, 32, true)
-	c.a.CmpImm(a64B, 0, true)
-	guard.jump(arm64.NE)
+	if checkHigh {
+		c.a.ShiftImm(arm64.Lsr, a64B, a64A, 32, true)
+		c.a.CmpImm(a64B, 0, true)
+		guard.jump(arm64.NE)
+	}
 }
 
 // keyBits is amd64's: the key's double's bits in A. It uses F0.
@@ -13700,7 +13735,7 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 		c.elemStoreWords(x)
 		c.a.MovRR(a64D, a64B)
 	}
-	c.index(v.Args[1], fail)
+	c.indexBounded(v.Args[1], fail)
 	found := c.a.NewLabel()
 	if fresh {
 		c.freshCell(v.Args[0], fail)
@@ -14235,9 +14270,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.setF(v, d)
 	case ssa.OpUnboxF64:
 		r := c.gpr(arg(0), a64B)
-		c.a.ShiftImm(arm64.Lsr, a64A, r, 51, true)
-		c.a.CmpImm(a64A, 0x1FFF, false)
-		guard.jump(arm64.EQ)
+		c.movImm(a64A, abi.NumberLimit)
+		c.a.Cmp(r, a64A, true)
+		guard.jump(arm64.HS)
 		d := c.fdst(v)
 		c.a.FMovToF(d, r)
 		c.setF(v, d)
@@ -14424,8 +14459,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		// table.
 		c.protoChain(v.Holders().List(), guard, false)
 		c.a.Load(a64A, a64A, c.enc.ObjectProps)
-		c.a.AddImm(a64A, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
-		c.setG(v, a64A)
+		d := c.gdst(v)
+		c.a.AddImm(d, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
+		c.setG(v, d)
 	case ssa.OpChainCheck:
 		var chainBuf [8]ssa.Holder
 		c.protoChain(v.Add().ChainInto(chainBuf[:0]), guard, true)
@@ -14469,8 +14505,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpPropRead:
 		disp := c.property(v, c.guardFor(v))
 		c.numberCell(guard, disp)
-		c.a.FMovToF(a64F0, a64B)
-		c.setF(v, a64F0)
+		d := c.fdst(v)
+		c.a.FMovToF(d, a64B)
+		c.setF(v, d)
 	case ssa.OpPropCell:
 		if v.Tries() {
 			// As amd64's: none where it finds no property.
@@ -14535,8 +14572,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Cmp(a64A, a64B, true)
 			guard.jump(arm64.NE)
 			c.a.Load(a64A, a64A, c.enc.ObjectProps)
-			c.a.AddImm(a64A, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
-			c.setG(v, a64A)
+			d := c.gdst(v)
+			c.a.AddImm(d, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
+			c.setG(v, d)
 			break
 		}
 		// As amd64's: unshadowed, then the binding in the scope's object
@@ -14711,12 +14749,13 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		c.typedArray(arg(0), typed)
-		c.index(arg(1), c.guardFor(v))
+		c.indexBounded(arg(1), c.guardFor(v))
 		c.element(arg(0), c.guardFor(v))
-		c.a.FMovToF(a64F0, a64B)
+		d := c.fdst(v)
+		c.a.FMovToF(d, a64B)
+		c.setF(v, d)
 		c.a.Bind(done)
 		c.addCold(a64Cold{kind: a64ColdElemReadTyped, l0: typed, l1: done, v: v})
-		c.setF(v, a64F0)
 	case ssa.OpElemCell:
 		fail, done := c.guardFor(v), c.a.NewLabel()
 		if c.enc.CallGo != 0 && c.enc.UndefinedCell != 0 && v.Index != ssa.ElemPresent {
@@ -14726,7 +14765,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			fail = a64GuardLabel(c, slow)
 			c.addCold(a64Cold{kind: a64ColdElemCellSlow, l0: slow, l1: done, l2: stub, v: v})
 		}
-		c.index(arg(1), fail)
+		c.indexBounded(arg(1), fail)
 		c.elementCell(arg(0), fail)
 		c.a.Bind(done)
 		c.setG(v, a64A)
@@ -14759,7 +14798,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(a64Cold{kind: a64ColdElemWriteTyped, l0: typed, l1: done, l2: slow, v: v})
 			c.typedArray(arg(0), typed)
 		}
-		c.index(arg(1), fail)
+		c.indexBounded(arg(1), fail)
 		// Shared elements (FlagShared) are Go's to copy before the store.
 		c.a.LoadU8(a64B, c.gpr(arg(0), a64C), c.enc.ObjectFlags)
 		c.movImm(a64C, uint64(c.enc.FlagShared))
@@ -14996,9 +15035,9 @@ func (c *a64Compiler) truth(v *ssa.Value, guard a64Guard, to *a64Target) {
 	r := c.gpr(v.Args[0], a64B)
 	t := c.tests(to, false)
 	number, yes, no := c.a.NewLabel(), t.yes, t.no
-	c.a.ShiftImm(arm64.Lsr, a64A, r, 51, true)
-	c.a.CmpImm(a64A, 0x1FFF, false)
-	c.a.BCond(arm64.NE, number)
+	c.movImm(a64A, abi.NumberLimit)
+	c.a.Cmp(r, a64A, true)
+	c.a.BCond(arm64.LO, number)
 	for _, w := range [4]struct {
 		word uint64
 		to   arm64.Label
@@ -15013,7 +15052,7 @@ func (c *a64Compiler) truth(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.movImm(a64A, c.enc.Object)
 	c.a.Cmp(r, a64A, true)
 	c.a.BCond(arm64.NE, notObject)
-	if c.reference(v, v.Args[0], c.enc.Object, guard) {
+	if c.knownReference(v, v.Args[0], guard) {
 		c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
 		c.movImm(a64D, uint64(c.enc.FlagHTMLDDA))
 		c.a.Tst(a64A, a64D, false)
@@ -15033,7 +15072,7 @@ func (c *a64Compiler) truth(v *ssa.Value, guard a64Guard, to *a64Target) {
 		c.movImm(a64A, c.enc.ShortBigTag)
 		c.a.Cmp(r, a64A, true)
 		c.a.BCond(arm64.NE, yes)
-		if c.reference(v, v.Args[0], c.enc.ShortBigTag, guard) {
+		if c.knownReference(v, v.Args[0], guard) {
 			c.movImm(a64A, c.enc.ShortBigHigh)
 			c.a.Cmp(a64C, a64A, true)
 			c.a.BCond(arm64.EQ, no)
@@ -15044,7 +15083,7 @@ func (c *a64Compiler) truth(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.movImm(a64A, c.enc.String)
 	c.a.Cmp(r, a64A, true)
 	guard.jump(arm64.NE)
-	if c.reference(v, v.Args[0], c.enc.String, guard) {
+	if c.knownReference(v, v.Args[0], guard) {
 		c.a.Load(a64A, a64C, c.enc.StringLength)
 		c.a.Cbnz(a64A, yes, true)
 		c.a.B(no)

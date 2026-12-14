@@ -26,7 +26,7 @@ func (c *core) coalesceRegs(all []*interval, inOrder []bool, most int) {
 	pairs := [2][]int{small[0][:0], small[1][:0]}
 	var edges []registerEdge
 	masks := c.loopMasks()
-	if !c.hasLoopRegisterMove(inOrder, masks) {
+	if !c.hasRegisterMove(inOrder, masks) {
 		return
 	}
 	if c.ws != nil {
@@ -51,7 +51,7 @@ func (c *core) coalesceRegs(all []*interval, inOrder []bool, most int) {
 				y := c.locs[a.ID].reg
 				w := int32(edgeWeights[min(3, bits.OnesCount64(masks[b.ID]&masks[b.Preds[i].ID]))])
 				edges = append(edges, registerEdge{phi: int32(p.ID), input: int32(a.ID), weight: w})
-				if x != y && w > 1 {
+				if x != y {
 					key := min(x, y)*32 + max(x, y)
 					if costs[k] == nil {
 						costs[k] = c.int32s(32 * 32)
@@ -96,12 +96,13 @@ func (c *core) coalesceRegs(all []*interval, inOrder []bool, most int) {
 	c.exchangeRegisterPairs(all, edges, &chosen, &xor)
 }
 
-func (c *core) hasLoopRegisterMove(inOrder []bool, masks []uint64) bool {
+// hasRegisterMove reports whether a phi's edge moves a value from one
+// register to another that coalesceRegs may spare: one in a loop (an edge
+// whose ends share a loop, by masks), or two anywhere else.
+func (c *core) hasRegisterMove(inOrder []bool, masks []uint64) bool {
+	nonLoop := 0
 	for _, b := range c.order {
 		c.steps++
-		if masks[b.ID] == 0 {
-			continue
-		}
 		for _, p := range b.Values {
 			if p.Op != ssa.OpPhi {
 				break
@@ -112,11 +113,17 @@ func (c *core) hasLoopRegisterMove(inOrder []bool, masks []uint64) bool {
 			}
 			for i, a := range p.Args {
 				pred := b.Preds[i].ID
-				if !inOrder[pred] || masks[b.ID]&masks[pred] == 0 || !c.hasLoc[a.ID] {
+				if !inOrder[pred] || !c.hasLoc[a.ID] {
 					continue
 				}
 				if y := c.locs[a.ID].reg; y >= 0 && y != x && isFloat(a) == isFloat(p) {
-					return true
+					if masks[b.ID]&masks[pred] != 0 {
+						return true
+					}
+					nonLoop++
+					if nonLoop >= 2 {
+						return true
+					}
 				}
 			}
 		}

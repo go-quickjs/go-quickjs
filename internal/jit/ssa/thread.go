@@ -118,3 +118,55 @@ func threadBooleans(f *Func) bool {
 	}
 	return changed
 }
+
+// sinkBranchControls moves a single-use branch condition from the end of a
+// plain predecessor chain across empty pass-through blocks into its BlockIf
+// block so the backend can fuse the comparison with the branch.
+func sinkBranchControls(f *Func) {
+	counted := false
+	for _, b := range f.Blocks {
+		if b.Kind != BlockIf || b.Control == nil || len(b.Values) != 0 || b.LoopHeader || b.Header != nil || b.State != nil {
+			continue
+		}
+		v := b.Control
+		if v.Block == b || v.Op == OpPhi || v.Shadow != nil {
+			continue
+		}
+		cur := b
+		var src *Block
+		for len(cur.Preds) == 1 && !cur.Backedge[0] {
+			p := cur.Preds[0]
+			if p.Kind != BlockPlain || p.ID >= cur.ID {
+				break
+			}
+			if p == v.Block {
+				src = p
+				break
+			}
+			if len(p.Values) != 0 || p.LoopHeader || p.Header != nil || p.State != nil {
+				break
+			}
+			cur = p
+		}
+		if src == nil || len(src.Values) == 0 || src.Values[len(src.Values)-1] != v {
+			continue
+		}
+		if !counted {
+			recount(f)
+			counted = true
+		}
+		if v.Uses != 1 {
+			continue
+		}
+		src.Values = src.Values[:len(src.Values)-1]
+		if v.Op == OpNot && len(src.Values) > 0 {
+			if u := v.Args[0]; src.Values[len(src.Values)-1] == u && u.Op != OpPhi && u.Shadow == nil && u.Uses == 1 {
+				src.Values = src.Values[:len(src.Values)-1]
+				u.Block = b
+				b.Values = f.appendValue(b.Values, u)
+			}
+		}
+		v.Block = b
+		b.Values = f.appendValue(b.Values, v)
+	}
+}
