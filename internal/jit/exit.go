@@ -133,6 +133,7 @@ func (s *ExitScratch) Apply(ctx *abi.Context, notes *ExitNotes) (refs int) {
 	if d.Root != 0 {
 		writes = f.readNode(d.Root, writes)
 	}
+	clearCompact(d.Frame, f.locals, f.stack, f.dst)
 	for _, x := range writes {
 		refs += f.write(x.at, x.num, x.ref)
 		switch {
@@ -464,7 +465,7 @@ func (f *exitFrame) value(s *abi.ExitSlot) (at unsafe.Pointer, n uint64, r unsaf
 		// own value is unchanged; a source's reference is copied.
 		fw := f.word(s.Shadow)
 		from := asPointer(&fw)
-		if from == at {
+		if from == at && f.dst == f.stack {
 			return nil, 0, nil, false
 		}
 		if from != nil {
@@ -476,7 +477,7 @@ func (f *exitFrame) value(s *abi.ExitSlot) (at unsafe.Pointer, n uint64, r unsaf
 		// The reference a slot held on entry, if it holds it still.
 		o := f.slot(s.Origin)
 		if p := f.ref(o); p != nil && (s.Load || w == f.num(o)) {
-			if o == at {
+			if o == at && f.dst == f.stack {
 				return nil, 0, nil, false
 			}
 			n, r = f.num(o), p
@@ -534,10 +535,41 @@ func ExpandCall(ctx *abi.Context) {
 	n := uint64(len(st.Records))
 	ctx.Records, ctx.RecordHigh = n, max(ctx.RecordHigh, n)
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = abi.ExitHost, uint64(st.PC), uint64(st.Depth), uint64(int64(st.Site))
+	dst := dstStack(st.Frame, ctx.Locals, ctx.Stack)
+	clearCompact(st.Frame, ctx.Locals, ctx.Stack, dst)
 	// A call made from an inlined frame: the frames it is in, as an exit
 	// inside them has them described, the innermost left at the call
 	// (abi.ExitCalled).
-	setInlines(ctx, st.Frame, st.InlineAt, st.InlineN, dstStack(st.Frame, ctx.Locals, ctx.Stack))
+	setInlines(ctx, st.Frame, st.InlineAt, st.InlineN, dst)
+}
+
+// clearCompact clears the slots between a compact frame's stack pointer and
+// its expanded frame (and through d.SnapAt past stack) before Go writes the
+// live frame slots, so stale spill/keep/header/record words (e.g. a header
+// holding an *Object pointer beside a stale template tag) never remain in dead
+// register or operand slots of the expanded frame.
+func clearCompact(d *abi.ExitFrame, locals, stack, dst unsafe.Pointer) {
+	if dst == stack {
+		return
+	}
+	size := uintptr(d.Enc.ValueSize)
+	from := stack
+	if d.Header[abi.LevelArgc] < 0 && d.Scratch > 0 && d.CallRegs < d.FrameLocals {
+		from = unsafe.Add(locals, int(uintptr(d.CallRegs)*size))
+	}
+	end := unsafe.Add(stack, int(uintptr(d.SnapAt)*size))
+	if uintptr(dst) > uintptr(end) {
+		end = dst
+	}
+	if uintptr(end) <= uintptr(from) {
+		return
+	}
+	n := int((uintptr(end) - uintptr(from)) / size)
+	for i := range n {
+		p := unsafe.Add(from, i*int(size))
+		*(*uint64)(unsafe.Add(p, int(d.Enc.NumOffset))) = d.Enc.Undefined
+		*(*unsafe.Pointer)(unsafe.Add(p, int(d.Enc.RefOffset))) = nil
+	}
 }
 
 // setInlines says in ctx which inlined frames the exit or the call

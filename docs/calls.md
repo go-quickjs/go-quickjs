@@ -353,6 +353,18 @@ runs them, where `jitRegUnwind` ran each in a native loop of its own
 still unwinds so. `JITUnwoundLevels` counts the levels, `-jitreport`
 prints them.
 
+Go writes a level's frame from a call's state (`jit.ExpandCall`) or an
+exit's (`jit.ApplyExit`) over the slots the native code used. Where the
+frame was entered with its parameters alone (`jitLevelCompact`), its
+code kept operands, spills, keep cells, its header and its records past
+them, over slots that are registers and operands in Go's frame: both
+clear those slots first -- from past the parameters, or past the stack
+where a frame of arguments lies there, up to the expanded frame's
+operands or the snapshot, whichever is further (`clearCompact`) --
+after reading every value and before writing any, so that no stale word
+is read as a register (a header's pointer word beside a stale
+template's tag had been read as a template).
+
 An optimized callee returning a monomorphic own property reads its
 number and reference words from the property table into the return
 registers. On a return to Go it writes the number word to `Ret` and

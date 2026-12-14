@@ -2497,3 +2497,201 @@ func TestPropertyTableExitLocations(t *testing.T) {
 	}
 	runtime.KeepAlive(&table)
 }
+
+func TestCompactExitClearsDeadSlots(t *testing.T) {
+	t.Parallel()
+	newHeader := func() [abi.NumLevelWords]int32 {
+		var h [abi.NumLevelWords]int32
+		for i := range h {
+			h[i] = -1
+		}
+		return h
+	}
+	var dummy int64
+	stale := testValue{num: testTagBase | 0x207, ref: unsafe.Pointer(&dummy)}
+	undef := testValue{num: testEncoding.Undefined}
+
+	t.Run("ApplyExit", func(t *testing.T) {
+		t.Parallel()
+		var slots [12]testValue
+		for i := 2; i < 9; i++ {
+			slots[i] = stale
+		}
+		fr := &abi.ExitFrame{
+			FrameLocals: 6, Locals: 7,
+			CallRegs: 2, Scratch: 1, SnapAt: 6,
+			Header: newHeader(),
+			Enc:    &testEncoding,
+			Slots:  []abi.ExitSlot{{Slot: 3, Value: abi.ExitLoc{Kind: abi.ExitReg, N: 3}}},
+			Tree:   []uint32{0, 1<<1 | 1, 0},
+		}
+		desc := &abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7}
+		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
+		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
+		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[3])))
+		ctx.Regs[3] = 0x4024000000000000
+		ApplyExit(ctx)
+		if want := (testValue{num: 0x4024000000000000}); slots[3] != want {
+			t.Fatalf("live slot[3] = %+v, want %+v", slots[3], want)
+		}
+		for _, i := range []int{2, 4, 5, 6, 7, 8} {
+			if slots[i] != undef {
+				t.Fatalf("dead slot[%d] = %+v, want %+v", i, slots[i], undef)
+			}
+		}
+		runtime.KeepAlive(desc)
+		runtime.KeepAlive(&dummy)
+	})
+
+	t.Run("ExpandCall", func(t *testing.T) {
+		t.Parallel()
+		var slots [12]testValue
+		for i := 2; i < 6; i++ {
+			slots[i] = stale
+		}
+		fr := &abi.ExitFrame{
+			FrameLocals: 5, Locals: 5,
+			CallRegs: 2, Scratch: 0, SnapAt: 4,
+			Header: newHeader(),
+			Enc:    &testEncoding,
+		}
+		st := &abi.CallState{
+			Frame:      fr,
+			RecordSlot: abi.NoRecordSlot,
+			PC:         9,
+			Records: []abi.CallRecord{{
+				Slot: 3,
+				Num:  abi.ExitLoc{Kind: abi.ExitSpill, N: -2},
+			}},
+		}
+		// SpillBase=2 so Num at slots[2] (stack+0): verify record is read before clearing.
+		fr.SpillBase = 2
+		ctx := &abi.Context{
+			Locals:    unsafe.Pointer(&slots[0]),
+			Stack:     unsafe.Pointer(&slots[2]),
+			CallState: uintptr(unsafe.Pointer(st)),
+		}
+		ExpandCall(ctx)
+		if ctx.Records != 1 || ctx.Record[0].Word != stale.num {
+			t.Fatalf("record[0] = (%d, %#x), want (1, %#x)", ctx.Records, ctx.Record[0].Word, stale.num)
+		}
+		for i := 2; i < 6; i++ {
+			if slots[i] != undef {
+				t.Fatalf("dead slot[%d] = %+v, want %+v", i, slots[i], undef)
+			}
+		}
+		runtime.KeepAlive(st)
+		runtime.KeepAlive(&dummy)
+	})
+
+	t.Run("FrameArgs", func(t *testing.T) {
+		t.Parallel()
+		var slots [12]testValue
+		arg0 := testValue{num: 0x3ff0000000000000}
+		arg1 := testValue{num: 0x4000000000000000}
+		slots[2], slots[3] = arg0, arg1
+		slots[4], slots[5] = stale, stale
+		hdr := newHeader()
+		hdr[abi.LevelArgc], hdr[abi.LevelArgcRef] = 1, 1
+		fr := &abi.ExitFrame{
+			FrameLocals: 6, Locals: 6,
+			CallRegs: 2, Scratch: 0, SnapAt: 2,
+			Header: hdr,
+			Enc:    &testEncoding,
+		}
+		slots[5].num = 2 // argc=2 at header slot stack+1
+		slots[5].ref = nil
+		desc := &abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Kind: uint32(abi.ExitDeopt), PC: 3}
+		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
+		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
+		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[4])))
+		ApplyExit(ctx)
+		if slots[2] != arg0 || slots[3] != arg1 {
+			t.Fatalf("arg area modified: slots[2..3] = %+v, want %+v", slots[2:4], []testValue{arg0, arg1})
+		}
+		if slots[4] != undef || slots[5] != undef {
+			t.Fatalf("compact dead slots[4..5] = %+v, want %+v", slots[4:6], []testValue{undef, undef})
+		}
+		runtime.KeepAlive(desc)
+		runtime.KeepAlive(&dummy)
+	})
+
+	t.Run("ApplyExitShadowSameAddr", func(t *testing.T) {
+		t.Parallel()
+		var slots [12]testValue
+		var liveObj int64
+		live := testValue{num: testEncoding.Object, ref: unsafe.Pointer(&liveObj)}
+		for _, i := range []int{2, 4, 5} {
+			slots[i] = stale
+		}
+		slots[3] = live
+		fr := &abi.ExitFrame{
+			FrameLocals: 5, Locals: 5,
+			CallRegs: 2, Scratch: 0, SnapAt: 4,
+			Header: newHeader(),
+			Enc:    &testEncoding,
+			Slots: []abi.ExitSlot{{
+				Slot:   3,
+				Origin: -1,
+				Shadow: abi.ExitLoc{Kind: abi.ExitKeepAddr, N: 1},
+			}},
+			Tree: []uint32{0, 1<<1 | 1, 0},
+		}
+		desc := &abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7}
+		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
+		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
+		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[2])))
+		ApplyExit(ctx)
+		if slots[3] != live {
+			t.Fatalf("live slot[3] = %+v, want %+v", slots[3], live)
+		}
+		for _, i := range []int{2, 4, 5} {
+			if slots[i] != undef {
+				t.Fatalf("dead slot[%d] = %+v, want %+v", i, slots[i], undef)
+			}
+		}
+		runtime.KeepAlive(desc)
+		runtime.KeepAlive(&liveObj)
+		runtime.KeepAlive(&dummy)
+	})
+
+	t.Run("ApplyExitOriginSameAddr", func(t *testing.T) {
+		t.Parallel()
+		var slots [12]testValue
+		var liveObj int64
+		live := testValue{num: testEncoding.Object, ref: unsafe.Pointer(&liveObj)}
+		for _, i := range []int{2, 4, 5} {
+			slots[i] = stale
+		}
+		slots[3] = live
+		fr := &abi.ExitFrame{
+			FrameLocals: 5, Locals: 5,
+			CallRegs: 2, Scratch: 0, SnapAt: 4,
+			RegHomes: []int32{-1, -1, -1, 1, -1},
+			Header:   newHeader(),
+			Enc:      &testEncoding,
+			Slots: []abi.ExitSlot{{
+				Slot:   3,
+				Origin: 3,
+				Load:   true,
+			}},
+			Tree: []uint32{0, 1<<1 | 1, 0},
+		}
+		desc := &abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7}
+		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
+		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
+		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[2])))
+		ApplyExit(ctx)
+		if slots[3] != live {
+			t.Fatalf("live slot[3] = %+v, want %+v", slots[3], live)
+		}
+		for _, i := range []int{2, 4, 5} {
+			if slots[i] != undef {
+				t.Fatalf("dead slot[%d] = %+v, want %+v", i, slots[i], undef)
+			}
+		}
+		runtime.KeepAlive(desc)
+		runtime.KeepAlive(&liveObj)
+		runtime.KeepAlive(&dummy)
+	})
+}

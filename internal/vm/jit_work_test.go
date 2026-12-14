@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -369,6 +370,9 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 	}
 	opts := mir.Settings()
 	opts.CheckAllocations = false
+	// Use a fixed CPU feature set so emit byte counts stay uniform across hosts.
+	enc := jitEncoding
+	enc.CPU = abi.CPU{Round: true}
 	for _, arch := range []string{"amd64", "arm64"} {
 		a0 := alloc()
 		f := it.build(nil)
@@ -391,9 +395,9 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 		tm.Start()
 		var err error
 		if arch == "amd64" {
-			_, err = mir.CompileAMD64With(f, jitEncoding, o)
+			_, err = mir.CompileAMD64With(f, enc, o)
 		} else {
-			_, err = mir.CompileARM64With(f, jitEncoding, o)
+			_, err = mir.CompileARM64With(f, enc, o)
 		}
 		if err != nil {
 			t.Fatalf("%s %s: %v", it.name, arch, err)
@@ -420,9 +424,9 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 			tm.Start()
 			var err error
 			if arch == "amd64" {
-				_, err = mir.CompileAMD64In(&mw, f, jitEncoding, o)
+				_, err = mir.CompileAMD64In(&mw, f, enc, o)
 			} else {
-				_, err = mir.CompileARM64In(&mw, f, jitEncoding, o)
+				_, err = mir.CompileARM64In(&mw, f, enc, o)
 			}
 			if err != nil {
 				t.Fatalf("%s %s, in a workspace: %v", it.name, arch, err)

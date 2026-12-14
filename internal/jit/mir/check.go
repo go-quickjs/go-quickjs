@@ -297,7 +297,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 					add(x)
 					continue
 				}
-				for _, a := range v.Args {
+				for _, a := range stateOperands(v) {
 					add(a)
 				}
 				continue
@@ -311,7 +311,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 	for _, b := range c.order {
 		first := 0
 		for i, v := range b.Values {
-			if v.Op == ssa.OpPhi {
+			if v.Op == ssa.OpPhi || v.Op == ssa.OpBoxObject {
 				continue
 			}
 			p, fused := pos[v.ID], c.isFused(v)
@@ -349,6 +349,9 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 			at := p
 			if again {
 				at++
+			}
+			if lo := v.LeftOut(); lo != nil {
+				useState(lo, p, nil)
 			}
 			if !fused && i+1 < len(b.Values) && b.Values[i+1].State == v.State {
 				continue

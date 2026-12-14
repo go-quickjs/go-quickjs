@@ -6089,6 +6089,22 @@ code's id unmarked, so that a copy that outlived its level would answer
 for no level, not even for the next call made at the same window to code
 of the same id.
 
+**A compact frame's dead slots.** Where a native call entered the frame
+with its parameters alone, its code keeps its operands, spills, keep cells,
+header and records past those parameters, over slots that in Go's frame
+are registers and operands. Before `jit.ApplyExit` or `jit.ExpandCall`
+writes the interpreter's frame from it -- every value read first --
+it clears the slots from past the parameters (past the stack, for a frame
+of arguments laid by `argsEntry`, which it leaves as they are) up to the
+expanded frame's operands or the snapshot, whichever is further
+(`clearCompact`): a number word undefined and a nil pointer word in each,
+then the live values written over them. A slot the description does not
+name is dead, but Go's frame is a stack of values the collector and the
+memory meter walk, and a word the code left there -- a header's pointer
+beside a stale tag -- had read as an object template, which checkptr
+caught (`TestCompactExitClearsDeadSlots`). Nothing goes on from what was
+cleared: native code entered again reads the frame Go wrote.
+
 **Exits** (`abi`'s exit kinds, in `Context.ExitKind`):
 
 | Kind | What happened | What Go does on a register frame (`jitRegRun`) |
