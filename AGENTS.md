@@ -754,7 +754,15 @@ count allocations or exits hold off: a hold lasts until the last holder
 lets go, and no memory-heavy test (`heavy`) runs while one does, nor one
 begins while a heavy test runs), the Go handler tables `runReg`'s loop indexes directly
 (`regTable`, which the operation-mix tests wrap), the write-barrier flag
-and the CPU's features.
+and the CPU's features. How many heavy tests run at once, and the
+package's memory limit, come from the machine: one heavy test for two
+CPUs, no more than its available memory holds, and the limit within
+three quarters of that memory (`heavySlotsFor`, `heavyMemoryLimitFor`;
+`QUICKJS_VM_HEAVY` sets the count, `QUICKJS_VM_MEMORY` the memory, to
+see a smaller machine's sizes). What a parallel test's cleanups hold
+lives until the package's tests end -- the testing package keeps a
+finished parallel test and its cleanups -- so every runtime they close
+stays, less what `ReleaseClosed` lets go of.
 
 So a new test runs in parallel by default. A test, and each of its
 subtests whose cases are independent, calls `t.Parallel()` first,
