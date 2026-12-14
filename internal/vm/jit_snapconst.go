@@ -38,6 +38,19 @@ func (f *jitRegFeedback) constSrc() jitConstSrc {
 	return c
 }
 
+// allocCell returns a fresh Value cell owned by k, carved from slabs of 16
+// to avoid per-constant heap allocations while keeping each cell distinct
+// from the closure's constant slice.
+func (k *jitFeedback) allocCell(v Value) *Value {
+	if len(k.cellSlab) == cap(k.cellSlab) {
+		k.cellSlab = make([]Value, 0, 16)
+	}
+	k.cellSlab = append(k.cellSlab, v)
+	cell := &k.cellSlab[len(k.cellSlab)-1]
+	k.cells = append(k.cells, cell)
+	return cell
+}
+
 // constant is the constant of op the program's instruction pc reads, as
 // the register instruction it is lowered of loads it.
 func (c *jitConstSrc) constant(pc int, op ir.Op) (Value, bool) {
@@ -66,10 +79,7 @@ func jitStringCellOf(c *jitConstSrc, pc int, k *jitFeedback) (uintptr, bool) {
 	if !ok {
 		return 0, false
 	}
-	cell := new(Value)
-	*cell = v
-	k.cells = append(k.cells, cell)
-	return uintptr(unsafe.Pointer(cell)), true
+	return uintptr(unsafe.Pointer(k.allocCell(v))), true
 }
 
 // jitStringContentOf is StringContent's answer at pc of c.
@@ -91,9 +101,7 @@ func jitBigIntCellOf(c *jitConstSrc, pc int, k *jitFeedback) (uintptr, uint64, i
 	if !ok {
 		return 0, 0, ssa.BigConstHeap, false
 	}
-	cell := new(Value)
-	*cell = v
-	k.cells = append(k.cells, cell)
+	cell := k.allocCell(v)
 	if cell.isInt64Big() {
 		return uintptr(unsafe.Pointer(cell)), uint64(cell.int64Big()), ssa.BigConstInt64, true
 	}

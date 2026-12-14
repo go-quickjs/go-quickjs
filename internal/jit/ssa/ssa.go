@@ -1014,7 +1014,8 @@ type InlineCache struct {
 	// Str, for a string constant's cell (OpConstCell), is the string, as
 	// StringContentFeedback says it: what native code compares a string
 	// with by its length and its bytes.
-	Str *string
+	Str    string
+	HasStr bool
 }
 
 // SharedElem is one constant element of a shared array literal (RNewArrayK):
@@ -1055,10 +1056,10 @@ func (f *Func) SharedElems(v *Value) []SharedElem {
 // ConstString is the string v, a string constant's cell (OpConstCell), holds
 // (InlineCache's Str), if it is known.
 func (v *Value) ConstString() (string, bool) {
-	if v.Op != OpConstCell || v.IC == nil || v.IC.Str == nil {
+	if v.Op != OpConstCell || v.IC == nil || !v.IC.HasStr {
 		return "", false
 	}
-	return *v.IC.Str, true
+	return v.IC.Str, true
 }
 
 // Tries reports whether v, a property's cell, is none where it finds no
@@ -1627,7 +1628,8 @@ type Func struct {
 	// nil: none is left unmade. VirtualAsked are the pools whose answers
 	// escape analysis took, as often and in the order it took them, which
 	// the VM keeps alive with the code.
-	virtual      map[uintptr]virtualRoot
+	virtual      []virtualRootEntry
+	virtualBuf   [4]virtualRootEntry
 	VirtualAsked []uintptr
 	// HasCache is the address of the VM's cache of the in operator's
 	// answers (abi.HasCacheBits), which native code looks a key string in

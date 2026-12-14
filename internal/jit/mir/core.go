@@ -935,8 +935,9 @@ func (c *core) domOrder() ([]int, []int) {
 type everyTurn struct {
 	pre, post []int
 	// headers are the loops' headers, by their bits in loopMasks.
-	headers []*ssa.Block
-	made    bool
+	headers  [64]*ssa.Block
+	nheaders int
+	made     bool
 }
 
 // runs reports whether b runs on every turn of the innermost loop holding
@@ -947,8 +948,9 @@ func (t *everyTurn) runs(c *core, b *ssa.Block) bool {
 		t.made = true
 		t.pre, t.post = c.domOrder()
 		for _, h := range c.f.Blocks {
-			if h.LoopHeader && len(t.headers) < 64 {
-				t.headers = append(t.headers, h)
+			if h.LoopHeader && t.nheaders < len(t.headers) {
+				t.headers[t.nheaders] = h
+				t.nheaders++
 			}
 		}
 	}
@@ -2880,9 +2882,31 @@ func (c *core) allocate() error {
 	}
 	useLeaf := func(nd *ssa.SlotNode, a *stateAsk) {
 		c.steps++
+		aEnd, aHot, aOwn := a.end, a.hot, a.own
+		bid := int32(cur.ID)
 		for _, v := range nd.Vals() {
-			if sl := rec[v.ID].slot & (slotMade | slotShadow); sl == 0 {
-				useAsk(v, a)
+			r := &rec[v.ID]
+			if sl := r.slot & (slotMade | slotShadow); sl == 0 {
+				if r.def > 0 {
+					if aEnd > r.end {
+						r.end = aEnd
+					}
+					if aHot > r.hot {
+						r.hot = aHot
+					}
+					if r.def == curDef {
+						if aOwn != math.MaxInt32 && r.start >= aOwn {
+							r.slot |= slotFar
+						}
+					} else if h := r.xhead; h == 0 || xuses[h-1].bid != bid {
+						xuses = append(xuses, xuse{bid: bid, next: h, at: aEnd})
+						r.xhead = int32(len(xuses))
+					} else if aEnd > xuses[h-1].at {
+						xuses[h-1].at = aEnd
+					}
+				} else if r.def == 0 && need(v) {
+					panicOutsideUse(v)
+				}
 				continue
 			} else if sl == slotShadow {
 				useAsk(v, a)
@@ -2921,11 +2945,11 @@ func (c *core) allocate() error {
 		mark++
 		curDef = int32(cur.ID) + 1
 		uniqNodes = uniqNodes[:0]
-		tall := false
+		maxH := 0
 		for _, u := range later {
 			root, h := u.s.Tree()
-			if h != 0 {
-				tall = true
+			if h > maxH {
+				maxH = h
 			}
 			hot, own := u.at, u.own
 			if u.refused {
@@ -2942,7 +2966,7 @@ func (c *core) allocate() error {
 				a.end, a.hot, a.own = max(a.end, u.at), max(a.hot, hot), min(a.own, own)
 			}
 		}
-		if !tall {
+		if maxH == 0 {
 			later = later[:0]
 			for _, nd := range uniqNodes {
 				useLeaf(nd, &asks[nd.ID()])
@@ -7266,7 +7290,7 @@ func (c *core) finishCalls() {
 // a list of the core's (goWritten) that the next goState reuses.
 func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*abi.GoCallState, []bool) {
 	if len(c.goSlab) == cap(c.goSlab) {
-		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 8), 2))
+		c.goSlab = make([]abi.GoCallState, 0, max(min(2*cap(c.goSlab), 16), 4))
 	}
 	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]

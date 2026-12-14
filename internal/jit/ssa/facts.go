@@ -464,13 +464,19 @@ type factScratch struct {
 // addressing, its slots twice as many as the keys it is sized for, which a
 // compile clears in a time of its own size, where a map's clear takes the
 // time of the most it ever held.
+type keyEntry struct {
+	_     [0]func()
+	key   [2]uint64
+	val   int32
+	stamp uint32
+}
+
 type keyTable struct {
-	keys [][2]uint64
-	vals []int32
-	used []bool
-	n    int
-	mask uint64
-	_    [0]func() // never compared: no equality function
+	entries []keyEntry
+	n       int
+	mask    uint64
+	stamp   uint32
+	_       [0]func() // never compared: no equality function
 }
 
 // reset empties t, sized for about n keys.
@@ -480,25 +486,32 @@ func (t *keyTable) reset(n int) {
 		size <<= 1
 	}
 	t.n, t.mask = 0, uint64(size-1)
-	if cap(t.used) < size {
-		t.keys, t.vals, t.used = make([][2]uint64, size), make([]int32, size), make([]bool, size)
+	if cap(t.entries) < size {
+		t.entries = make([]keyEntry, size)
+		t.stamp = 1
 		return
 	}
-	t.keys, t.vals, t.used = t.keys[:size], t.vals[:size], t.used[:size]
-	clear(t.used)
+	t.entries = t.entries[:size]
+	t.stamp++
+	if t.stamp == 0 {
+		// Every entry, past this size's too, holds a stamp of before.
+		clear(t.entries[:cap(t.entries)])
+		t.stamp = 1
+	}
 }
 
 // find is the slot of key in t, and whether t has it there; or the slot
 // it goes in.
 func (t *keyTable) find(key [2]uint64) (int, bool) {
-	h := (key[0]*0x9e3779b97f4a7c15 ^ key[1]*0xc2b2ae3d27d4eb4f)
+	h := key[0]*0x9e3779b97f4a7c15 ^ key[1]*0xc2b2ae3d27d4eb4f
 	h ^= h >> 29
-	used, keys, mask := t.used, t.keys, t.mask
+	entries, mask, stamp := t.entries, t.mask, t.stamp
 	for i := h & mask; ; i = (i + 1) & mask {
-		if !used[i] {
+		e := &entries[i]
+		if e.stamp != stamp {
 			return int(i), false
 		}
-		if keys[i] == key {
+		if e.key == key {
 			return int(i), true
 		}
 	}
@@ -507,24 +520,24 @@ func (t *keyTable) find(key [2]uint64) (int, bool) {
 // put sets key's number, at slot at, which find gave for it, growing t
 // past half full.
 func (t *keyTable) put(at int, key [2]uint64, v int32) {
-	t.keys[at], t.vals[at], t.used[at] = key, v, true
+	t.entries[at] = keyEntry{key: key, val: v, stamp: t.stamp}
 	t.n++
-	if 2*t.n <= len(t.used) {
+	if 2*t.n <= len(t.entries) {
 		return
 	}
-	keys, vals, used := t.keys, t.vals, t.used
-	size := 2 * len(used)
-	t.keys, t.vals, t.used, t.mask = make([][2]uint64, size), make([]int32, size), make([]bool, size), uint64(size-1)
-	for i, u := range used {
-		if u {
-			j, _ := t.find(keys[i])
-			t.keys[j], t.vals[j], t.used[j] = keys[i], vals[i], true
+	old, oldStamp := t.entries, t.stamp
+	size := 2 * len(old)
+	t.entries, t.mask, t.stamp = make([]keyEntry, size), uint64(size-1), 1
+	for i := range old {
+		if e := &old[i]; e.stamp == oldStamp {
+			j, _ := t.find(e.key)
+			t.entries[j] = keyEntry{key: e.key, val: e.val, stamp: 1}
 		}
 	}
 }
 
 // bytes is what t keeps.
-func (t *keyTable) bytes() int { return capBytes(t.keys) + capBytes(t.vals) + capBytes(t.used) }
+func (t *keyTable) bytes() int { return capBytes(t.entries) }
 
 // class is the class of the objects of shape, interned.
 func (k *factScratch) class(shape uint64) int32 {
@@ -541,7 +554,7 @@ func (k *factScratch) cellClass(shape uint64, index int) int32 {
 func (k *factScratch) intern(key [2]uint64) int32 {
 	at, ok := k.classes.find(key)
 	if ok {
-		return k.classes.vals[at]
+		return k.classes.entries[at].val
 	}
 	c := int32(firstClass + k.classes.n)
 	k.classes.put(at, key, c)
@@ -563,7 +576,7 @@ func (k *factScratch) placeAt(pk [2]uint64, in placeInfo) int32 {
 	at, ok := k.places.find(pk)
 	p := int32(len(k.info))
 	if ok {
-		p = k.places.vals[at]
+		p = k.places.entries[at].val
 	} else {
 		k.places.put(at, pk, p)
 		k.cells = append(k.cells, fact{})
@@ -1041,12 +1054,12 @@ func (k *factScratch) snapshotPrefix(v *Value, buf *[8]addedPrefix) int {
 		if !ok {
 			continue
 		}
-		ccls := k.classes.vals[at]
+		ccls := k.classes.entries[at].val
 		pat, ok := k.places.find([2]uint64{uint64(obj)<<32 | uint64(uint32(ccls)), 0})
 		if !ok {
 			continue
 		}
-		p := k.places.vals[pat]
+		p := k.places.entries[pat].val
 		var tv, nv *Value
 		if x := k.tagged[p]; k.holds(p, x) {
 			tv = x.v
@@ -1958,7 +1971,7 @@ func (k *factScratch) polyOf(v *Value, make bool) int {
 	key := [2]uint64{tagElements, h}
 	at, ok := k.polyKeys.find(key)
 	if ok {
-		id := int(k.polyKeys.vals[at])
+		id := int(k.polyKeys.entries[at].val)
 		pi := &k.polys[id]
 		if 1+len(pi.rest) != n {
 			return -1

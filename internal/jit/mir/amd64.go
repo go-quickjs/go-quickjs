@@ -292,6 +292,7 @@ const (
 	amd64ColdStoreByFlag
 	amd64ColdPoolShade
 	amd64ColdLinkTo
+	amd64ColdFrameRecord
 )
 
 // amd64Cold is a cold path as data, added (addCold) in place of a closure,
@@ -488,7 +489,10 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.labels = make([]amd64.Label, numBlocks(f))
 	}
 	c.a.PadJCC = c.enc.PadJCC
-	entries := make(map[int]int, len(f.Entries))
+	var entries map[int]int
+	if len(f.Entries) > 0 {
+		entries = make(map[int]int, len(f.Entries))
+	}
 	for _, b := range c.order {
 		c.labels[b.ID] = c.a.NewLabel()
 	}
@@ -2138,6 +2142,12 @@ func (c *compiler) runCold(i int) {
 		c.movImm(scratchC, it.op)
 		c.movImm(scratchB, c.enc.LinkInRoutine)
 		c.a.JmpReg(scratchB)
+	case amd64ColdFrameRecord:
+		c.a.Bind(it.l0)
+		c.a.Lea(scratchA, it.r, it.i0)
+		c.a.MovRR(scratchC, amd64.Reg(it.flags))
+		c.refStore()
+		c.a.Jmp(it.l1)
 	}
 }
 
@@ -2693,7 +2703,8 @@ func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool, reload 
 	c.a.TestMem8(scratchB, 0, 0xFF)
 	c.a.Jcc(amd64.CondNE, marking)
 	c.a.Store(w, at, win)
-	slow := func() {
+	if inline {
+		c.a.Jmp(done)
 		c.a.Bind(marking)
 		c.a.Lea(scratchA, w, at)
 		c.a.MovRR(scratchC, win)
@@ -2702,12 +2713,24 @@ func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool, reload 
 			reload()
 		}
 		c.a.Jmp(done)
-	}
-	if inline {
-		c.a.Jmp(done)
-		slow()
+	} else if reload == nil {
+		c.addCold(amd64Cold{
+			kind:  amd64ColdFrameRecord,
+			l0:    marking,
+			l1:    done,
+			r:     w,
+			flags: uint8(win),
+			i0:    at,
+		})
 	} else {
-		c.cold = append(c.cold, slow)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(marking)
+			c.a.Lea(scratchA, w, at)
+			c.a.MovRR(scratchC, win)
+			c.refStore()
+			reload()
+			c.a.Jmp(done)
+		})
 	}
 	c.a.Bind(done)
 }
@@ -3685,12 +3708,12 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// (linkTo), which makes the call natively by the register
 	// interpreter's handlers on the level's native loop, else the call of
 	// Go it was.
-	noEntry := goCall
+	var lk amd64LinkIn
+	var lkp *amd64LinkIn
 	if win && generic && linkInSite(site, c.enc) && c.callSkip == 0 && leftOut == nil {
-		lk := &amd64LinkIn{v: v, site: site, callees: callees, back: cs.back}
-		noEntry = func() amd64.Label { return c.linkTo(lk, nil, goCall) }
-		cs.link = lk
-		c.linkCont(lk)
+		lk = amd64LinkIn{v: v, site: site, callees: callees, back: cs.back}
+		lkp = &lk
+		c.linkCont(lkp)
 	}
 	// Which one the checks found (abi.Context's CallTarget).
 	for i, t := range sites {
@@ -3714,8 +3737,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.a.Load(scratchA, callLink, c.enc.LinkEntry)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		if generic {
-			if cs.link != nil {
-				c.a.Jcc(amd64.CondE, c.linkTo(cs.link, t, goCall))
+			if lkp != nil {
+				c.a.Jcc(amd64.CondE, c.linkTo(lkp, t, goCall))
 			} else {
 				c.a.Jcc(amd64.CondE, goCall())
 			}
@@ -3765,7 +3788,13 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// callee with none is register code's -- no entry from Go of
 			// its own, which nothing would jump to -- or the handlers'
 			// linkIn's first.
-			c.a.Jcc(amd64.CondE, noEntry())
+			var noEntryLabel amd64.Label
+			if lkp != nil {
+				noEntryLabel = c.linkTo(lkp, nil, goCall)
+			} else {
+				noEntryLabel = goCall()
+			}
+			c.a.Jcc(amd64.CondE, noEntryLabel)
 			c.callSetupGen(&cs)
 			c.calleeDepth()
 			c.a.JmpMem(callLink, c.enc.LinkEntry)
@@ -3859,9 +3888,6 @@ type amd64CallSetup struct {
 	receiver   bool
 	frameInX   bool
 	inPlace    bool
-	// link, where not nil, is the call's way to the handlers' linkIn
-	// where its callee has no call entry (linkTo).
-	link *amd64LinkIn
 }
 
 // amd64LinkIn is a native call's way to the VM's linkIn (linkTo): the call

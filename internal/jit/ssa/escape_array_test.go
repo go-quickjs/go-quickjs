@@ -12,7 +12,7 @@ func newArrayEscapeFunc(t *testing.T, noElems bool) (*Func, *Block, *FrameState)
 		ThisSlot: -1,
 		Keeps:    1,
 		HomesEnd: 4,
-		virtual:  map[uintptr]virtualRoot{0x1000: {shape: 0x5000, proto: 0x2000, ok: true}},
+		virtual:  []virtualRootEntry{{pool: 0x1000, root: virtualRoot{shape: 0x5000, proto: 0x2000, ok: true}}},
 	}
 	if noElems {
 		f.ArrayProtos = [2]Holder{{Object: 0x2000, Shape: 0x3000}}

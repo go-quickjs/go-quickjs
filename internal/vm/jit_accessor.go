@@ -193,15 +193,22 @@ func jitAccessorLive(a *jitAccessorCase, write bool) bool {
 // its cases, its function, and the closure the code may call it as, of the
 // realm's and called with the receiver as its this; nil where Go calls it.
 func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (ssa.AccessorSite, *Object, *closure, bool) {
+	if !c.getter && c.shape != nil && c.shape != noShape && c.idx >= 0 {
+		// Fast path: cache already holds a data property, so jitCacheAccessor
+		// is false and dataSeen is true.
+		return ssa.AccessorSite{}, nil, nil, false
+	}
+	var p *jitPolySite
 	if fb.e != nil && (fb.root == nil || fb.e.reg) {
-		if p := jitPolyAt(fb.e.poly, pc); p != nil && p.mega {
+		p = jitPolyAt(fb.e.poly, pc)
+		if p != nil && p.mega {
 			return ssa.AccessorSite{}, nil, nil, false
 		}
 	}
-	if _, ok := jitCacheAccessor(c, write); !ok && fb.dataSeen(pc, c) {
-		// Data its cache holds now, or the code met at its exits: a read
-		// or a write of data first, whose accessors' receivers leave for
-		// Go, as before.
+	cacheAcc, hasCacheAcc := jitCacheAccessor(c, write)
+	if !hasCacheAcc && p != nil && (len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0) {
+		// Data the code met at its exits: a read or a write of data first,
+		// whose accessors' receivers leave for Go, as before.
 		return ssa.AccessorSite{}, nil, nil, false
 	}
 	var cases []jitAccessorCase
@@ -211,8 +218,8 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 			cases = append(cases, a)
 		}
 	}
-	if a, ok := jitCacheAccessor(c, write); ok {
-		add(a)
+	if hasCacheAcc {
+		add(cacheAcc)
 	}
 	if seen := c.seenOf(); seen != nil {
 		for i := range seen.entries[:seen.n] {
@@ -221,11 +228,9 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 			}
 		}
 	}
-	if fb.e != nil && (fb.root == nil || fb.e.reg) {
-		if p := jitPolyAt(fb.e.poly, pc); p != nil {
-			for _, a := range p.accessors {
-				add(a)
-			}
+	if p != nil {
+		for _, a := range p.accessors {
+			add(a)
 		}
 	}
 	if len(cases) == 0 {

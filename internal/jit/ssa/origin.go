@@ -236,7 +236,8 @@ func shadowMerges(f *Func) {
 		return
 	}
 	// In block order, so that values are numbered the same every time.
-	var shadows []*Value
+	var shadowsBuf [16]*Value
+	shadows := shadowsBuf[:0]
 	fresh := f.bools(f.nextID)
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {

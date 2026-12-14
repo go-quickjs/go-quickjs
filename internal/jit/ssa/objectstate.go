@@ -1,23 +1,73 @@
 package ssa
 
-// objectStatePlan replaces one tagged header slot in the states of a loop.
+// objectStatePlan replaces one tagged header slot, old, in the states of
+// a loop by box.
 type objectStatePlan struct {
+	loop     int
 	slot     int
 	old, box *Value
-	states   map[*FrameState]*FrameState
 }
 
-func (p *objectStatePlan) state(f *Func, s *FrameState) *FrameState {
-	if s == nil || p.slot >= s.Len() || s.Slot(p.slot) != p.old {
+// objectStates are boxLoopObjects' plans, by their index, and the copies
+// of states they made (made), each made once for each state a plan meets
+// and taken wherever the plan meets the state again: at is, by a state's
+// ID, the index plus one in made of the copy last made of it.
+type objectStates struct {
+	at    []int32
+	made  []objectStatePair
+	plans []objectStatePlan
+}
+
+// objectStatePair is a state, old, and the copy, nw, plan made of it.
+type objectStatePair struct {
+	_       [0]func()
+	old, nw *FrameState
+	plan    int32
+}
+
+// loopGuard is a guard, a, of a loop's header value x, which dominates the
+// header; next is the index past the next guard of x's, in another loop,
+// plus one.
+type loopGuard struct {
+	_    [0]func()
+	loop int
+	x, a *Value
+	next int32
+}
+
+// guardBox is the box made of guard g's pointer.
+type guardBox struct {
+	_      [0]func()
+	g, box *Value
+}
+
+// state is s, or the copy plan p of ost makes of it with p's slot boxed,
+// made once for each state p meets.
+func (ost *objectStates) state(f *Func, p int, s *FrameState) *FrameState {
+	pl := &ost.plans[p]
+	if s == nil || pl.slot >= s.Len() || s.Slot(pl.slot) != pl.old {
 		return s
 	}
-	if out := p.states[s]; out != nil {
-		return out
+	if s.id < len(ost.at) {
+		if k := ost.at[s.id]; k != 0 {
+			if m := ost.made[k-1]; m.old == s && int(m.plan) == p {
+				return m.nw
+			}
+			// A state another loop's plan met too: rare.
+			for _, m := range ost.made {
+				if m.old == s && int(m.plan) == p {
+					return m.nw
+				}
+			}
+		}
 	}
 	out := f.newState(*s)
 	f.openEdit()
-	f.setSlot(out, p.slot, p.box)
-	p.states[s] = out
+	f.setSlot(out, pl.slot, pl.box)
+	ost.made = append(ost.made, objectStatePair{old: s, nw: out, plan: int32(p)})
+	if s.id < len(ost.at) {
+		ost.at[s.id] = int32(len(ost.made))
+	}
 	return out
 }
 
@@ -66,7 +116,12 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 	for i := range lastUse {
 		lastUse[i] = -1
 	}
-	var guards map[int]map[*Value]*Value
+	var guardsBuf [16]loopGuard
+	guards := guardsBuf[:0]
+	// The guards of each header value, by its ID: the index past its last
+	// one's, plus one, each with the next's (loopGuard's next).
+	guardAt := f.int32s(nv)
+	hasGuard := f.bools(nl)
 	for _, b := range f.Blocks {
 		l := loops.loopOf(b.ID)
 		inner := l >= 0 && !outer[l] && !loops.irreducible[l]
@@ -99,13 +154,19 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 				if !inHeader[x.ID] || a.Block == h || !dom.dominates(a.Block, h) {
 					continue
 				}
-				if guards == nil {
-					guards = make(map[int]map[*Value]*Value)
+				hasGuard[l] = true
+				found := false
+				for k := guardAt[x.ID]; k != 0; k = guards[k-1].next {
+					if guards[k-1].loop == l {
+						guards[k-1].a = a
+						found = true
+						break
+					}
 				}
-				if guards[l] == nil {
-					guards[l] = make(map[*Value]*Value)
+				if !found {
+					guards = append(guards, loopGuard{loop: l, x: x, a: a, next: guardAt[x.ID]})
+					guardAt[x.ID] = int32(len(guards))
 				}
-				guards[l][x] = a
 			}
 		}
 		if b.Control != nil && inHeader[b.Control.ID] {
@@ -115,13 +176,19 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 	if len(guards) == 0 {
 		return
 	}
-	var plans map[int]*objectStatePlan
-	var boxes map[*Value]*Value
+	var plansBuf [8]objectStatePlan
+	var madeBuf [8]objectStatePair
+	ost := objectStates{at: f.int32s(f.nextState), made: madeBuf[:0], plans: plansBuf[:0]}
+	// Each loop's plan, by the loop, and each guard's box, by the guard's
+	// ID: the index past it, plus one.
+	planAt, boxAt := f.int32s(nl), f.int32s(nv)
+	var boxesBuf [8]guardBox
+	boxes := boxesBuf[:0]
 	work := nv + len(f.Blocks)
 	// Walk in block order so value and state IDs are deterministic.
 	for _, b := range f.Blocks {
 		l := loops.loopOf(b.ID)
-		if guards[l] == nil {
+		if l < 0 || !hasGuard[l] {
 			continue
 		}
 		if b.Header != nil && b.ID == int(loops.header[l]) && work > 0 {
@@ -130,32 +197,40 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 				if work < 0 {
 					break
 				}
-				g := guards[l][x]
+				var g *Value
+				if x != nil && x.ID < nv {
+					for k := guardAt[x.ID]; k != 0; k = guards[k-1].next {
+						if guards[k-1].loop == l {
+							g = guards[k-1].a
+							break
+						}
+					}
+				}
 				if g == nil || lastUse[x.ID] >= b.ID {
 					continue
 				}
-				if plans == nil {
-					plans = make(map[int]*objectStatePlan)
+				var box *Value
+				if k := boxAt[g.ID]; k != 0 {
+					box = boxes[k-1].box
 				}
-				box := boxes[g]
 				if box == nil {
-					if boxes == nil {
-						boxes = make(map[*Value]*Value)
-					}
 					box = f.newValue(g.Block, OpBoxObject, Tagged, x.Shadow, g)
 					box.Shadow = x.Shadow
-					boxes[g] = box
+					boxes = append(boxes, guardBox{g: g, box: box})
+					boxAt[g.ID] = int32(len(boxes))
 				}
 				// A second pointer extends another root through the loop.
 				// Limit the exchange to one slot at this pressure.
-				plans[l] = &objectStatePlan{i, x, box, make(map[*FrameState]*FrameState)}
+				ost.plans = append(ost.plans, objectStatePlan{loop: l, slot: i, old: x, box: box})
+				planAt[l] = int32(len(ost.plans))
 				break
 			}
 		}
-		if p := plans[l]; p != nil {
-			b.Header, b.State = p.state(f, b.Header), p.state(f, b.State)
+		if k := planAt[l]; k != 0 {
+			p := int(k) - 1
+			b.Header, b.State = ost.state(f, p, b.Header), ost.state(f, p, b.State)
 			for _, v := range b.Values {
-				v.State = p.state(f, v.State)
+				v.State = ost.state(f, p, v.State)
 			}
 		}
 	}
@@ -166,8 +241,8 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 		for i := len(old); i < len(of); i++ {
 			of[i] = originAbsent
 		}
-		for _, box := range boxes {
-			of[box.ID] = OriginHeap
+		for _, gb := range boxes {
+			of[gb.box.ID] = OriginHeap
 		}
 		f.origins = OriginMap{of}
 	}

@@ -1833,8 +1833,9 @@ type jitFeedback struct {
 	shapes []*shape
 	// holders are the prototypes the code compares receivers' with
 	// (ssa.Holder), held by address, which the entry keeps alive.
-	holders []*Object
-	cells   []*Value
+	cellSlab []Value
+	holders  []*Object
+	cells    []*Value
 	// chainCells are the validity cells of the prototype chains the code
 	// takes as they were (ssa.Holder's Cell), held by address.
 	chainCells []*protoCell
@@ -5731,6 +5732,10 @@ func (fb *jitFeedback) lexGlobal(name Atom, env *Object, write bool) (ssa.Global
 // object's maps.
 func (fb *jitFeedback) stringPropertyOf(pc int, c *propCache, key Atom, big bool) (ssa.PropertySite, bool) {
 	e := fb.e
+	if !big && len(e.strSites) == 0 && len(e.bigSites) == 0 && len(e.numSites) == 0 && len(e.boolSites) == 0 &&
+		(c.shape != nil && c.shape != noShape || c.fills != 0) {
+		return ssa.PropertySite{}, false
+	}
 	at := uint32(pc)
 	// By kind, in ssa.Primitive's order.
 	learned := [...]bool{

@@ -125,6 +125,25 @@ func liveEach(nodes []uint32, leaves []uint64, h int, s uint64, base int, yield 
 	return true
 }
 
+// SlotsMask returns the single-word bitmask of live slots at pc when
+// liveness fits in one 64-bit word (the common case), avoiding iter.Seq
+// closure overhead.
+func (l *Liveness) SlotsMask(pc int) (uint64, bool) {
+	if l.rows != nil && l.words == 1 {
+		return l.rows[pc], true
+	}
+	return 0, false
+}
+
+// ChangedMask returns the single-word XOR mask of slots whose liveness
+// differs between pc0 and pc1 when liveness fits in one 64-bit word.
+func (l *Liveness) ChangedMask(pc0, pc1 int) (uint64, bool) {
+	if l.rows != nil && l.words == 1 {
+		return l.rows[pc0] ^ l.rows[pc1], true
+	}
+	return 0, false
+}
+
 // Changed is the slots in one of pc0's and pc1's sets and not the other's,
 // in order: found where the two sets' trees differ, which they share
 // where nothing changed between them.

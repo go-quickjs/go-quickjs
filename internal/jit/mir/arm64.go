@@ -218,6 +218,7 @@ const (
 	a64ColdStoreByFlag
 	a64ColdPoolShade
 	a64ColdLinkTo
+	a64ColdFrameRecord
 )
 
 // a64Cold is amd64's amd64Cold: a kind's fields are those of amd64's of
@@ -358,7 +359,10 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.a, c.stubs = &arm64.Asm{}, map[stubKey]arm64.Label{}
 		c.labels = make([]arm64.Label, numBlocks(f))
 	}
-	entries := make(map[int]int, len(f.Entries))
+	var entries map[int]int
+	if len(f.Entries) > 0 {
+		entries = make(map[int]int, len(f.Entries))
+	}
 	for _, b := range c.order {
 		c.labels[b.ID] = c.a.NewLabel()
 	}
@@ -2329,6 +2333,12 @@ func (c *a64Compiler) runCold(i int) {
 		c.movImm(a64C, it.op)
 		c.movImm(a64D, c.enc.LinkInRoutine)
 		c.a.Br(a64D)
+	case a64ColdFrameRecord:
+		c.a.Bind(it.l0)
+		c.a.AddImm(a64A, it.r, int64(it.i0), true)
+		c.a.MovRR(a64C, arm64.Reg(it.flags))
+		c.refStore()
+		c.a.B(it.l1)
 	}
 }
 
@@ -6326,12 +6336,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	// As amd64's: a callee with no call entry, the handlers' linkIn first
 	// (linkTo).
-	noEntry := goCall
+	var lk a64LinkIn
+	var lkp *a64LinkIn
 	if win && generic && linkInSite(site, c.enc) && c.callSkip == 0 && leftOut == nil {
-		lk := &a64LinkIn{v: v, site: site, callees: callees, back: cs.back}
-		noEntry = func() arm64.Label { return c.linkTo(lk, nil, goCall) }
-		cs.link = lk
-		c.linkCont(lk)
+		lk = a64LinkIn{v: v, site: site, callees: callees, back: cs.back}
+		lkp = &lk
+		c.linkCont(lkp)
 	}
 	for i, t := range sites {
 		if genOnly {
@@ -6353,8 +6363,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkEntry))
 		c.a.Load(a64D, a64CallLink, c.enc.LinkEntry)
 		if generic {
-			if cs.link != nil {
-				c.a.Cbz(a64D, c.linkTo(cs.link, t, goCall), true)
+			if lkp != nil {
+				c.a.Cbz(a64D, c.linkTo(lkp, t, goCall), true)
 			} else {
 				c.a.Cbz(a64D, goCall(), true)
 			}
@@ -6399,7 +6409,13 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if win {
 			// As amd64's: no code, Go's call, with no entry from Go of its
 			// own, or the handlers' linkIn's first.
-			c.a.Cbz(a64D, noEntry(), true)
+			var noEntryLabel arm64.Label
+			if lkp != nil {
+				noEntryLabel = c.linkTo(lkp, nil, goCall)
+			} else {
+				noEntryLabel = goCall()
+			}
+			c.a.Cbz(a64D, noEntryLabel, true)
 		} else {
 			c.a.Cbz(a64D, none, true)
 		}
@@ -6478,8 +6494,6 @@ type a64CallSetup struct {
 	direct     bool
 	receiver   bool
 	inPlace    bool
-	// link is amd64's.
-	link *a64LinkIn
 }
 
 // a64LinkIn is amd64's amd64LinkIn.
@@ -15346,7 +15360,8 @@ func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg, inline bool, relo
 	c.a.LoadU8(a64B, a64B, 0)
 	c.a.Cbnz(a64B, marking, false)
 	c.a.Store(w, at, win)
-	slow := func() {
+	if inline {
+		c.a.B(done)
 		c.a.Bind(marking)
 		c.a.AddImm(a64A, w, int64(at), true)
 		c.a.MovRR(a64C, win)
@@ -15355,12 +15370,24 @@ func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg, inline bool, relo
 			reload()
 		}
 		c.a.B(done)
-	}
-	if inline {
-		c.a.B(done)
-		slow()
+	} else if reload == nil {
+		c.addCold(a64Cold{
+			kind:  a64ColdFrameRecord,
+			l0:    marking,
+			l1:    done,
+			r:     w,
+			flags: uint8(win),
+			i0:    at,
+		})
 	} else {
-		c.cold = append(c.cold, slow)
+		c.cold = append(c.cold, func() {
+			c.a.Bind(marking)
+			c.a.AddImm(a64A, w, int64(at), true)
+			c.a.MovRR(a64C, win)
+			c.refStore()
+			reload()
+			c.a.B(done)
+		})
 	}
 	c.a.Bind(done)
 }

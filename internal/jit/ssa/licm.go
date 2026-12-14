@@ -256,7 +256,7 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 		}
 	}
 	if subst != nil {
-		rewriteChain(f, subst)
+		rewriteChain(f, subst, true)
 	}
 }
 

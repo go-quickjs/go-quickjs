@@ -478,6 +478,49 @@ func (f *Func) slotWeights(states []*FrameState, weights []int) {
 		}
 		return
 	}
+	if f.maxSlotHeight == 1 {
+		sc := f.scr()
+		order := sc.slotOrder[:0]
+		for _, s := range states {
+			if nd := s.slots; nd != nil {
+				w[nd.id] += weights[s.id]
+			}
+		}
+		for _, s := range states {
+			nd := s.slots
+			if nd == nil || s.height == 0 || seen[nd.id] {
+				continue
+			}
+			seen[nd.id] = true
+			if x := w[nd.id]; x != 0 {
+				for _, kid := range nd.kids {
+					w[kid.id] += x
+					if !seen[kid.id] {
+						seen[kid.id] = true
+						order = append(order, slotAt{nd: kid})
+					}
+				}
+			}
+		}
+		for _, s := range states {
+			nd := s.slots
+			if nd == nil || s.height != 0 || seen[nd.id] {
+				continue
+			}
+			seen[nd.id] = true
+			order = append(order, slotAt{nd: nd})
+		}
+		for _, at := range order {
+			if x := w[at.nd.id]; x != 0 {
+				for _, v := range at.nd.vals {
+					v.Uses += x
+				}
+			}
+		}
+		clear(order)
+		sc.slotOrder = order[:0]
+		return
+	}
 	sc := f.scr()
 	// The nodes in the order a walk from the roots finished them: each
 	// after every node it has.

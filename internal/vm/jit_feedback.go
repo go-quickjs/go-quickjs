@@ -574,6 +574,9 @@ func jitPrivateCases(c *propCache, write bool) ([]propCache, Atom, bool) {
 // the code met at its exits -- read off that prototype (jitFeedback's
 // stringPropertyOf).
 func (f *jitRegFeedback) StringProperty(pc int) (ssa.PropertySite, bool) {
+	if f.fb.e == nil {
+		return ssa.PropertySite{}, false
+	}
 	rpc, key, cache, _, method, _, ok := f.propertyAt(pc)
 	if !ok || !method || cache == nil {
 		return ssa.PropertySite{}, false

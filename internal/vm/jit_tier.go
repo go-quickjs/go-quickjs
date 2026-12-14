@@ -1570,6 +1570,19 @@ func (r *Runtime) jitRegSeenFeedback(cl *closure, c *regCode) {
 // snapshot's copy of them -- the additions along chains deeper than a
 // cache holds made by deep as jitDeepAddFrom does.
 func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, names []Atom, deep func(from, next *shape, proto *Object, key Atom) (jitDeepAdd, bool)) {
+	if len(ic) == 0 {
+		return
+	}
+	hasPoly := false
+	for i := range ic {
+		if ic[i].poly != nil {
+			hasPoly = true
+			break
+		}
+	}
+	if !hasPoly {
+		return
+	}
 	for rpc, w := range rc.Code {
 		write := false
 		switch w.Op() {
@@ -1581,7 +1594,7 @@ func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, name
 			continue
 		}
 		site := int(w.C())
-		if site >= len(ic) || site >= len(rc.SiteName) || int(rc.SiteName[site]) >= len(names) {
+		if site >= len(ic) || ic[site].poly == nil || site >= len(rc.SiteName) || int(rc.SiteName[site]) >= len(names) {
 			continue
 		}
 		jitSeenSite(l, rpc, &ic[site], write, names[rc.SiteName[site]], true, deep)

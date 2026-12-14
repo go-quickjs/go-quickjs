@@ -31,14 +31,12 @@ func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 	}
 	fr.asked[pc] = 1
 	var a *AccessorSite
-	if _, str := b.stringPropertyAt(pc); str {
-		// Receivers that have been strings, whose method is read where
-		// String.prototype has it: the VM's word, which a string's read
-		// takes before an accessor's.
-	} else if af := b.accessorFB(); af != nil {
+	if af := b.accessorFB(); af != nil {
 		if s, ok := af.Accessor(pc); ok && s.Function != 0 && s.Property.Shape != 0 &&
 			s.Setter == (in.Op == ir.PropertyWrite) && !(!s.Setter && b.megamorphicByGo(pc)) {
-			a = b.f.accessorSite(s)
+			if _, str := b.stringPropertyAt(pc); !str {
+				a = b.f.accessorSite(s)
+			}
 		}
 	}
 	if a == nil {

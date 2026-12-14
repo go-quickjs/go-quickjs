@@ -80,6 +80,21 @@ type virtualRoot struct {
 	ok           bool
 }
 
+type virtualRootEntry struct {
+	_    [0]func()
+	pool uintptr
+	root virtualRoot
+}
+
+func (f *Func) virtualRootOf(pool uintptr) (virtualRoot, bool) {
+	for i := range f.virtual {
+		if f.virtual[i].pool == pool {
+			return f.virtual[i].root, true
+		}
+	}
+	return virtualRoot{}, false
+}
+
 // askVirtualRoots asks fb, if it is VirtualFeedback, how Go makes the
 // objects of every pool whose take f's escape analysis may leave unmade.
 func askVirtualRoots(f *Func, fb Feedback) {
@@ -93,14 +108,14 @@ func askVirtualRoots(f *Func, fb Feedback) {
 			if site == nil {
 				continue
 			}
-			if _, asked := f.virtual[site.Pool]; asked {
+			if _, asked := f.virtualRootOf(site.Pool); asked {
 				continue
 			}
 			if f.virtual == nil {
-				f.virtual = map[uintptr]virtualRoot{}
+				f.virtual = f.virtualBuf[:0]
 			}
 			shape, proto, ok := vf.VirtualRoot(site.Pool)
-			f.virtual[site.Pool] = virtualRoot{shape: shape, proto: proto, ok: ok}
+			f.virtual = append(f.virtual, virtualRootEntry{pool: site.Pool, root: virtualRoot{shape: shape, proto: proto, ok: ok}})
 		}
 	}
 }
@@ -409,8 +424,9 @@ type nodeObjSpan struct {
 
 // escaper is escape analysis's work on a function.
 type escaper struct {
-	f    *Func
-	objs []*virtual
+	f       *Func
+	objs    []*virtual
+	objsBuf [8]*virtual
 	// objSlab is the objects' slab for a Func built without a workspace
 	// (newVirtual).
 	objSlab []virtual
@@ -489,7 +505,7 @@ type escaper struct {
 // The scratch's lists it uses (escPlans and the rest) are given back at
 // its end, cleared where they hold pointers.
 func scalarReplace(f *Func, dom *domTree) (bool, *domTree) {
-	if f.virtual == nil || f.Locals+f.StackSize > abi.MaxRecords {
+	if len(f.virtual) == 0 || f.Locals+f.StackSize > abi.MaxRecords {
 		// A function of more slots than an exit's records name has room
 		// for no home past them (homes): every object escapes, which the
 		// rounds below found one object a round, the analysis of a
@@ -679,6 +695,9 @@ func (e *escaper) candidates() bool {
 				e.planIdx = f.int32List(f.nextID)
 			}
 			o := e.newVirtual(virtual{id: len(e.objs), call: v, site: site, isArray: isArray, arrayLen: arrLen})
+			if e.objs == nil {
+				e.objs = e.objsBuf[:0]
+			}
 			e.objs = append(e.objs, o)
 			e.set(v, roleCall, o)
 		}
@@ -1289,7 +1308,7 @@ func (e *escaper) propagate() {
 					}
 				}
 			} else if !o.escaped && o.shape == 0 {
-				a := e.f.virtual[o.site.Pool]
+				a, _ := e.f.virtualRootOf(o.site.Pool)
 				shape, proto, ok := a.shape, a.proto, a.ok
 				if ok {
 					// Kept alive with the code by the VM, as its answer
@@ -2063,17 +2082,32 @@ func (e *escaper) pruneMade() {
 		return
 	}
 	f := e.f
-	made := make([][]bool, len(e.objs))
+	nb := len(f.Blocks)
+	nObj := len(e.objs)
+	hasMade := f.bools(nObj)
+	nMade := 0
+	for _, objs := range e.mats {
+		for _, o := range objs {
+			if !hasMade[o.id] {
+				hasMade[o.id] = true
+				nMade++
+			}
+		}
+	}
+	madeFlat := f.bools(nMade * nb)
+	made := make([][]bool, nObj)
+	off := 0
 	for v, objs := range e.mats {
 		for _, o := range objs {
 			if made[o.id] == nil {
-				made[o.id] = make([]bool, len(f.Blocks))
+				made[o.id] = madeFlat[off : off+nb]
+				off += nb
 			}
 			made[o.id][v.Block.ID] = true
 		}
 	}
-	seen := make([]bool, len(f.Blocks))
-	needed := make([]bool, len(e.objs))
+	seen := f.bools(nb)
+	needed := f.bools(nObj)
 	for changed := true; changed; {
 		changed = false
 		clear(needed)
@@ -3173,7 +3207,7 @@ func (e *escaper) transform() {
 			}
 		}
 	}
-	rewriteChain(f, subst)
+	rewriteChain(f, subst, true)
 	if hasChecks {
 		chainChecks(f)
 	}
