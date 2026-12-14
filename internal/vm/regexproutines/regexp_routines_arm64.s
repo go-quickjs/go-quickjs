@@ -6,6 +6,7 @@
 
 // code is the RegExp glue routines, 32260 bytes of position-independent machine code.
 TEXT ·code(SB), NOSPLIT|NOFRAME, $0-0
+	PCALIGN $64
 	WORD $0xd2800006; WORD $0x14000002; WORD $0xd2800026; WORD $0xd280002a
 	WORD $0x6a0a00df; WORD $0x540000c1; WORD $0x39413a30; WORD $0x6a10021f
 	WORD $0x54000060; WORD $0xd280004a; WORD $0x2a0a00c6; WORD $0xf94ebc01

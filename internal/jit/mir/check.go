@@ -100,7 +100,7 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 				if b.start > a.end {
 					break
 				}
-				if b.start == a.end && slices.Contains(reusableOperands(iv[b.id].v), iv[a.id].v) {
+				if b.start == a.end && slices.Contains(c.reusableOperands(iv[b.id].v), iv[a.id].v) {
 					continue
 				}
 				if c.localPhi != nil && (c.localPhi[a.id] || c.localPhi[b.id]) && a.id < nf && b.id < nf &&

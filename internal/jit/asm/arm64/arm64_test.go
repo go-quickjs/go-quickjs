@@ -365,3 +365,13 @@ func TestMovImm32(t *testing.T) {
 		}
 	}
 }
+
+// clang -march=armv8.3-a assembles fjcvtzs w3, d4 to this word.
+func TestFjcvtzs(t *testing.T) {
+	t.Parallel()
+	var a Asm
+	a.Fjcvtzs(3, 4)
+	if len(a.buf) != 1 || a.buf[0] != 0x1e7e0083 {
+		t.Fatalf("fjcvtzs w3, d4: got %08x", a.buf)
+	}
+}

@@ -1658,3 +1658,7 @@ func (a *Asm) Adr(dst Reg, l Label) { a.branch(0x10000000|uint32(dst), l, fixAdr
 // AdrJump is dst = an address that goes on at l when jumped to (Br): l's
 // own, or in code longer than an ADR reaches, a veneer's, a B to l.
 func (a *Asm) AdrJump(dst Reg, l Label) { a.branch(0x10000000|uint32(dst), l, fixAdrJump) }
+
+// Fjcvtzs converts a double to the low 32 bits of its truncated integer
+// as JavaScript's ToInt32, including zero for nonfinite inputs (FEAT_JSCVT).
+func (a *Asm) Fjcvtzs(dst Reg, n FReg) { a.emit(0x1E7E0000 | uint32(n)<<5 | uint32(dst)) }

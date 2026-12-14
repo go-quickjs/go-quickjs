@@ -885,6 +885,10 @@ func (c *a64Compiler) clearSpillRefs(fromCtx bool) {
 func (c *a64Compiler) materialize(v *ssa.Value, dst arm64.Reg) {
 	switch v.Op {
 	case ssa.OpToInt32:
+		if c.enc.JSCVT {
+			c.jsToInt32(v, dst, false)
+			return
+		}
 		c.toInt32(v)
 		if dst != a64A {
 			c.a.MovRR(dst, a64A)
@@ -14876,6 +14880,12 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.Cset(d, arm64.EQ)
 		c.setG(v, d)
 	case ssa.OpToInt32:
+		if c.enc.JSCVT {
+			d := c.gdst(v)
+			c.jsToInt32(v, d, b.LoopHeader)
+			c.setG(v, d)
+			break
+		}
 		c.toInt32(v)
 		c.setG(v, a64A)
 	case ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32:

@@ -21,19 +21,25 @@ import (
 // top, a string in o.w at the bottom -- branches over a statement each,
 // and the loop's back edge across all of them.
 func longCodeSource(name string, megabytes int) string {
-	// The shorter arm64 body takes about 111 bytes per statement.
-	n := megabytes << 20 / 112
+	// Dense array element reads/writes emit bounds, shape, elements and
+	// write-barrier code plus cold stubs so arm64 reaches the target code
+	// size with far fewer statements and SSA blocks even with FJCVTZS.
+	bytesPerStatement := 540
+	if jitEncoding.JSCVT {
+		bytesPerStatement = 500
+	}
+	n := megabytes << 20 / bytesPerStatement
 	var b strings.Builder
-	fmt.Fprintf(&b, "function %s(a, o, rounds) {\nvar s = 0, t = 0;\nfor (var r = 0; r < rounds; r++) {\n", name)
+	fmt.Fprintf(&b, "function %s(a, o, rounds) {\nvar s = 0, t = 0, buf = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];\nfor (var r = 0; r < rounds; r++) {\n", name)
 	b.WriteString("if (a > 1000) { t = -1; break; }\nvar v = o.v;\n")
 	for i := range n {
 		switch i % 3 {
 		case 0:
-			fmt.Fprintf(&b, "s = (s * 31 + v + %d) | 0;\n", i)
+			fmt.Fprintf(&b, "s = (s * 31 + v + %d) | 0; buf[s & 15] = s;\n", i)
 		case 1:
 			fmt.Fprintf(&b, "if (s & %d) { s = (s + a) | 0; } else { s = (s ^ %d) | 0; }\n", 1<<(i%7), i)
 		default:
-			fmt.Fprintf(&b, "t = (t + (s >> %d)) | 0;\n", i%5)
+			fmt.Fprintf(&b, "t = (t + buf[(s >> %d) & 15]) | 0;\n", i%5)
 		}
 	}
 	b.WriteString("t = (t + o.w) | 0;\n}\nreturn s + ':' + t;\n}\n")

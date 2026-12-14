@@ -295,3 +295,35 @@ func TestJITInt32Phis(t *testing.T) {
 		want.ReleaseClosed()
 	}
 }
+
+// The doubles just below 2**84 still have one low bit. A loop that
+// predicts zero for a wider arithmetic result must keep that bit.
+func TestJITWideLoopToInt32(t *testing.T) {
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	jitDefaultsForTest(r)
+	got, err := r.Run(compileForTest(t, `
+		function checkWide(xs, expected, bias) {
+			for (var j = 0; j < 4000; j++) {
+				var i = j & 7;
+				var word = (xs[i] + bias) | 0;
+				if (word !== expected[i]) return i;
+			}
+			return -1;
+		}
+		var edge = 2 ** 84, below = edge - 2 ** 31;
+		var xs = [below, edge, -below, -edge, NaN, Infinity, -Infinity, 3.75];
+		var expected = [-2147483648, 0, -2147483648, 0, 0, 0, 0, 3];
+		checkWide(xs, expected, 0.125);
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Number() != -1 {
+		t.Fatalf("incorrect ToInt32 at input %v", got.Number())
+	}
+	cl := r.global.getOwn(r.atoms.intern("checkWide")).value().Object().fn().closure
+	if _, ok := jitViewByFnForTest(r, cl); !ok {
+		t.Fatal("checkWide did not run natively")
+	}
+}

@@ -309,7 +309,7 @@ anchor O  0x00e20 @0x140969e20 github.com/go-quickjs/go-quickjs/internal/vm.newE
 anchor R  0x00420 @0x140927420 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regExpReplaceIn
 anchor S  0x004e0 @0x14093c4e0 github.com/go-quickjs/go-quickjs/internal/vm.(*partsBuilder).WriteString
 anchor Z  0x00ae0 @0x140980ae0 github.com/go-quickjs/go-quickjs/internal/vm.init.func1
-anchor X  0x00f20 @0x140313f20 github.com/go-quickjs/go-quickjs/internal/regexp.(*matcherASCII).run
+anchor X  0x00f20 @0x140314f20 github.com/go-quickjs/go-quickjs/internal/regexp.(*matcherASCII).run
 anchor XN 0x00720 @0x140250720 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x00280 @0x1405bb280 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00200 @0x1406c8200 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0

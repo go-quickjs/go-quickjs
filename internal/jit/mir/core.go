@@ -2227,7 +2227,15 @@ func (c *core) scan(sc *scanState) {
 		saves.next = 0
 		scratchEnd, stackEnd, budgetEnd := -1, -1, -1
 		for j, it := range cls {
-			operands := reusableOperands(it.v)
+			operands := c.reusableOperands(it.v)
+			if float && !c.localAMD64 && len(operands) == 2 && len(free) != 0 {
+				// Give successive operations on a local temporary distinct
+				// destinations when there is room. A phi can keep its
+				// register across a turn of its loop.
+				if left := operands[0]; left.Block == it.v.Block && left.Op != ssa.OpPhi {
+					operands = operands[1:]
+				}
+			}
 			if minEnd < it.start || minEnd == it.start && len(operands) != 0 {
 				var dying [2]int
 				nDying := 0
@@ -5104,13 +5112,16 @@ func argumentsOf(array *ssa.Value) bool {
 
 // reusableOperands are the operands whose register the result may take at
 // their last use. Integer operations read both before writing the result.
-// SSE scalar arithmetic writes the first operand, which arm64 can also
-// use as the destination of its three-register instruction.
-func reusableOperands(v *ssa.Value) []*ssa.Value {
+// SSE scalar arithmetic writes its first operand. The three-register
+// arm64 instruction can overwrite either source, even for a quotient.
+func (c *core) reusableOperands(v *ssa.Value) []*ssa.Value {
 	switch v.Op {
 	case ssa.OpAddI32, ssa.OpSubI32, ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32, ssa.OpMulI32, ssa.OpNotI32:
 		return v.Args
 	case ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64:
+		if !c.localAMD64 {
+			return v.Args
+		}
 		return v.Args[:1]
 	}
 	return nil
