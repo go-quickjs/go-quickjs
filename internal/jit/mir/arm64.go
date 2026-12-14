@@ -217,6 +217,7 @@ const (
 	a64ColdMegaProbe
 	a64ColdStoreByFlag
 	a64ColdPoolShade
+	a64ColdLinkTo
 )
 
 // a64Cold is amd64's amd64Cold: a kind's fields are those of amd64's of
@@ -332,7 +333,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.a, c.stubs, c.budgetStubs, c.budgetReal, c.stubFor, c.cold = &g.a, g.stubs, g.budgetStubs, g.budgetReal, g.stubFor[:0], g.cold[:0]
 		c.coldItems, c.coldKeeps, c.keeping = g.coldItems[:0], g.coldKeeps[:0], g.keeping[:0]
 		c.coldBudget = g.coldBudget[:0]
-		c.goFails, c.exits = g.goFails[:0], g.exits[:0]
+		c.goFails, c.exits, c.conts = g.goFails[:0], g.exits[:0], g.conts[:0]
 		c.labels = slices.Grow(g.labels[:0], numBlocks(f))[:numBlocks(f)]
 		defer func() {
 			g.labels, g.stubFor, g.cold, g.coldBudget = c.labels[:0], c.stubFor[:0], clearFuncs(c.cold), c.coldBudget[:0]
@@ -341,7 +342,8 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			clear(c.coldItems)
 			clear(c.coldKeeps)
 			clear(c.keeping[:cap(c.keeping)])
-			g.coldItems, g.coldKeeps, g.keeping = c.coldItems[:0], c.coldKeeps[:0], c.keeping[:0]
+			clear(c.conts)
+			g.coldItems, g.coldKeeps, g.keeping, g.conts = c.coldItems[:0], c.coldKeeps[:0], c.keeping[:0], c.conts[:0]
 			if g.budgetStubs == nil {
 				g.budgetStubs, g.budgetReal = c.budgetStubs, c.budgetReal
 			}
@@ -2301,6 +2303,32 @@ func (c *a64Compiler) runCold(i int) {
 		c.refStore()
 		c.a.Bind(empty)
 		c.a.B(it.l1)
+	case a64ColdLinkTo:
+		c.a.Bind(it.l0)
+		c.a.Load(a64A, a64Ctx, abi.OffRegion)
+		c.a.Cbz(a64A, it.l1, true)
+		if it.flags != 0 {
+			c.a.Load(a64C, a64Ctx, abi.OffStackTop)
+			c.a.Load(a64C, a64C, 0)
+			c.a.Load(a64A, a64Ctx, abi.OffStackBase)
+			c.a.AddLsl(a64C, a64A, a64C, 4)
+			if it.site == nil || it.site.ByCode != 0 {
+				c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+			} else {
+				c.movImm(a64A, uint64(it.site.Callee))
+			}
+			c.a.Store(a64C, c.enc.RefOffset, a64A)
+			c.movImm(a64A, c.enc.Object)
+			c.a.Store(a64C, c.enc.NumOffset, a64A)
+		}
+		c.frameOut()
+		c.a.Load(a64B, a64Ctx, abi.OffIn)
+		c.a.AdrJump(a64A, it.l1)
+		c.a.Store(a64B, abi.OffInLinkFail, a64A)
+		c.a.Adr(a64A, it.l2)
+		c.movImm(a64C, it.op)
+		c.movImm(a64D, c.enc.LinkInRoutine)
+		c.a.Br(a64D)
 	}
 }
 
@@ -6481,33 +6509,18 @@ func (c *a64Compiler) linkCont(lk *a64LinkIn) {
 // alone.
 func (c *a64Compiler) linkTo(lk *a64LinkIn, t *ssa.CallSite, goCall func() arm64.Label) arm64.Label {
 	l := c.a.NewLabel()
-	gs, back, gc := lk.gs, lk.back, goCall()
-	c.cold = append(c.cold, func() {
-		c.a.Bind(l)
-		c.a.Load(a64A, a64Ctx, abi.OffRegion)
-		c.a.Cbz(a64A, gc, true)
-		if lk.callees != nil {
-			c.a.Load(a64C, a64Ctx, abi.OffStackTop)
-			c.a.Load(a64C, a64C, 0)
-			c.a.Load(a64A, a64Ctx, abi.OffStackBase)
-			c.a.AddLsl(a64C, a64A, a64C, 4)
-			if t == nil || t.ByCode != 0 {
-				c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
-			} else {
-				c.movImm(a64A, uint64(t.Callee))
-			}
-			c.a.Store(a64C, c.enc.RefOffset, a64A)
-			c.movImm(a64A, c.enc.Object)
-			c.a.Store(a64C, c.enc.NumOffset, a64A)
-		}
-		c.frameOut()
-		c.a.Load(a64B, a64Ctx, abi.OffIn)
-		c.a.AdrJump(a64A, gc)
-		c.a.Store(a64B, abi.OffInLinkFail, a64A)
-		c.a.Adr(a64A, back)
-		c.movImm(a64C, uint64(uintptr(unsafe.Pointer(gs))))
-		c.movImm(a64D, c.enc.LinkInRoutine)
-		c.a.Br(a64D)
+	var fl uint8
+	if lk.callees != nil {
+		fl = 1
+	}
+	c.addCold(a64Cold{
+		kind:  a64ColdLinkTo,
+		flags: fl,
+		l0:    l,
+		l1:    goCall(),
+		l2:    lk.back,
+		op:    uint64(uintptr(unsafe.Pointer(lk.gs))),
+		site:  t,
 	})
 	return l
 }

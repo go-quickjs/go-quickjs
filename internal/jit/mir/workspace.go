@@ -133,6 +133,7 @@ type Workspace struct {
 		poolTab     []int32
 		goFails     []goFail
 		exits       []*abi.ExitDescriptor
+		conts       []amd64Cont
 	}
 	arm64 struct {
 		c           a64Compiler
@@ -150,6 +151,7 @@ type Workspace struct {
 		coldBudget  []int
 		goFails     []a64GoFail
 		exits       []*abi.ExitDescriptor
+		conts       []a64Cont
 	}
 	// findBudgets' tables, kept from compile to compile: innerLoops'
 	// searches' stack and path, the blocks of the components with a header
@@ -223,7 +225,7 @@ func (w *Workspace) Bytes() int {
 	n += capBytes(w.sched.moves) + capBytes(w.sched.steps) + capBytes(w.sched.readers) + capBytes(w.sched.writers) + capBytes(w.sched.reading) + capBytes(w.sched.ahead) + capBytes(w.sched.behind) + capBytes(w.xuses) + capBytes(w.states) + capBytes(w.kv) + capBytes(w.gpool)
 	n += w.amd64.a.Bytes() + capBytes(w.amd64.labels) + capBytes(w.amd64.stubFor) + capBytes(w.amd64.cold) + capBytes(w.amd64.coldItems) + capBytes(w.amd64.coldKeeps) + capBytes(w.amd64.keeping) + capBytes(w.amd64.pool) + capBytes(w.amd64.poolTab)
 	n += w.arm64.a.Bytes() + capBytes(w.arm64.code) + capBytes(w.arm64.labels) + capBytes(w.arm64.stubFor) + capBytes(w.arm64.cold) + capBytes(w.arm64.coldItems) + capBytes(w.arm64.coldKeeps) + capBytes(w.arm64.keeping)
-	n += capBytes(w.arm64.goFails) + capBytes(w.amd64.goFails) + capBytes(w.amd64.exits) + capBytes(w.arm64.exits)
+	n += capBytes(w.arm64.goFails) + capBytes(w.amd64.goFails) + capBytes(w.amd64.exits) + capBytes(w.arm64.exits) + capBytes(w.amd64.conts) + capBytes(w.arm64.conts)
 	// A map's entries, as their keys and values, at least.
 	n += (len(w.amd64.stubs) + len(w.arm64.stubs)) * int(unsafe.Sizeof(stubKey{})+unsafe.Sizeof(amd64.Label(0)))
 	n += len(w.exitWords) * 12
@@ -313,8 +315,8 @@ func (w *Workspace) RewindAt(cycle uint64) {
 		w.amd64.a, w.amd64.labels, w.amd64.stubs, w.amd64.budgetStubs, w.amd64.budgetReal, w.amd64.stubFor, w.amd64.cold, w.amd64.coldItems, w.amd64.coldKeeps, w.amd64.keeping, w.amd64.pool, w.amd64.poolTab = amd64.Asm{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 		w.arm64.a, w.arm64.labels, w.arm64.stubs, w.arm64.budgetStubs, w.arm64.budgetReal, w.arm64.stubFor, w.arm64.cold, w.arm64.coldItems, w.arm64.coldKeeps, w.arm64.keeping = arm64.Asm{}, nil, nil, nil, nil, nil, nil, nil, nil, nil
 		w.arm64.code = nil
-		w.arm64.goFails, w.arm64.exits = nil, nil
-		w.amd64.goFails, w.amd64.exits = nil, nil
+		w.arm64.goFails, w.arm64.exits, w.arm64.conts = nil, nil, nil
+		w.amd64.goFails, w.amd64.exits, w.amd64.conts = nil, nil, nil
 	}
 }
 

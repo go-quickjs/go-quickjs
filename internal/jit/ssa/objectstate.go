@@ -26,41 +26,77 @@ func (p *objectStatePlan) state(f *Func, s *FrameState) *FrameState {
 // header can supply its state. An OSR entry past that guard gives the
 // header another dominator and keeps its original state.
 func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
-	if len(loops.header) == 0 {
+	nl := len(loops.header)
+	if nl == 0 {
 		return
 	}
-	// Candidates are pointers already read inside the loop. Extending
-	// a guard used only before the loop would trade one live word for
-	// another, and could add a new spill.
-	outer := f.bools(len(loops.header))
+	outer := f.bools(nl)
 	for _, p := range loops.parent {
 		if p > 0 {
 			outer[p-1] = true
 		}
 	}
-	var guards map[int]map[*Value]*Value
-	for _, b := range f.Blocks {
-		l := loops.loopOf(b.ID)
-		if l < 0 || outer[l] || loops.irreducible[l] {
+	// Quick check: only innermost non-irreducible loops whose header carries
+	// at least one non-load shadowed value can benefit. Mark those header
+	// values in a flat bitset so we never allocate maps on the common path.
+	nv := f.NumValues()
+	inHeader := f.bools(nv)
+	anyCand := false
+	for l := range nl {
+		if outer[l] || loops.irreducible[l] {
 			continue
 		}
 		h := f.Blocks[loops.header[l]]
-		for _, v := range b.Values {
-			if v.Op == OpPhi {
-				continue
+		if h.Header == nil {
+			continue
+		}
+		for _, x := range h.Header.All() {
+			if x != nil && x.Shadow != nil && x.Op != OpLoadSlot {
+				inHeader[x.ID] = true
+				anyCand = true
 			}
-			for _, g := range v.Args {
-				switch g.Op {
+		}
+	}
+	if !anyCand {
+		return
+	}
+	// Single pass over f.Blocks: record each candidate value's last use block
+	// and find dominating pointer guards read inside innermost loops.
+	lastUse := f.ints(nv)
+	for i := range lastUse {
+		lastUse[i] = -1
+	}
+	var guards map[int]map[*Value]*Value
+	for _, b := range f.Blocks {
+		l := loops.loopOf(b.ID)
+		inner := l >= 0 && !outer[l] && !loops.irreducible[l]
+		var h *Block
+		if inner {
+			h = f.Blocks[loops.header[l]]
+			if h.Header == nil {
+				inner = false
+			}
+		}
+		for _, v := range b.Values {
+			isPhi := v.Op == OpPhi
+			for _, a := range v.Args {
+				if inHeader[a.ID] {
+					lastUse[a.ID] = b.ID
+				}
+				if !inner || isPhi {
+					continue
+				}
+				switch a.Op {
 				case OpObjectOf:
-					if g.Index == ObjectOfTry {
+					if a.Index == ObjectOfTry {
 						continue
 					}
 				case OpArrayOf, OpIndexedOf:
 				default:
 					continue
 				}
-				x := g.Args[0]
-				if x.Shadow == nil || x.Op == OpLoadSlot || g.Block == h || !dom.dominates(g.Block, h) {
+				x := a.Args[0]
+				if !inHeader[x.ID] || a.Block == h || !dom.dominates(a.Block, h) {
 					continue
 				}
 				if guards == nil {
@@ -69,36 +105,19 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 				if guards[l] == nil {
 					guards[l] = make(map[*Value]*Value)
 				}
-				guards[l][x] = g
+				guards[l][x] = a
 			}
+		}
+		if b.Control != nil && inHeader[b.Control.ID] {
+			lastUse[b.Control.ID] = b.ID
 		}
 	}
 	if len(guards) == 0 {
 		return
 	}
-	// A tagged input still read by the body or after it stays live
-	// through the loop even when its header's state uses the pointer.
-	lastUse := make(map[*Value]int)
-	for _, group := range guards {
-		for x := range group {
-			lastUse[x] = -1
-		}
-	}
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			for _, x := range v.Args {
-				if _, ok := lastUse[x]; ok {
-					lastUse[x] = b.ID
-				}
-			}
-		}
-		if _, ok := lastUse[b.Control]; ok {
-			lastUse[b.Control] = b.ID
-		}
-	}
 	var plans map[int]*objectStatePlan
 	var boxes map[*Value]*Value
-	work := f.NumValues() + len(f.Blocks)
+	work := nv + len(f.Blocks)
 	// Walk in block order so value and state IDs are deterministic.
 	for _, b := range f.Blocks {
 		l := loops.loopOf(b.ID)
@@ -112,7 +131,7 @@ func boxLoopObjects(f *Func, dom *domTree, loops *loopForest) {
 					break
 				}
 				g := guards[l][x]
-				if g == nil || lastUse[x] >= b.ID {
+				if g == nil || lastUse[x.ID] >= b.ID {
 					continue
 				}
 				if plans == nil {

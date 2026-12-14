@@ -129,7 +129,7 @@ func sinkBranchControls(f *Func) {
 			continue
 		}
 		v := b.Control
-		if v.Block == b || v.Op == OpPhi || v.Shadow != nil {
+		if v.Block == b || v.Shadow != nil || !fusableBranchOp(v.Op) {
 			continue
 		}
 		cur := b
@@ -169,4 +169,13 @@ func sinkBranchControls(f *Func) {
 		v.Block = b
 		b.Values = f.appendValue(b.Values, v)
 	}
+}
+
+func fusableBranchOp(op Op) bool {
+	switch op {
+	case OpNot, OpTruthF64, OpCmpF64, OpCmpI64, OpCmpI32, OpEqWord, OpStrictNullish, OpCellNone, OpObjectIs, OpTailShallow,
+		OpLooseNullish, OpEqTagged, OpTypeIs, OpInstanceOf, OpTruth, OpKeyIs, OpCodeIs:
+		return true
+	}
+	return false
 }

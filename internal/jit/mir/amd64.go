@@ -291,6 +291,7 @@ const (
 	amd64ColdMegaProbe
 	amd64ColdStoreByFlag
 	amd64ColdPoolShade
+	amd64ColdLinkTo
 )
 
 // amd64Cold is a cold path as data, added (addCold) in place of a closure,
@@ -455,7 +456,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 		c.a, c.stubs, c.budgetStubs, c.budgetReal, c.stubFor, c.cold, c.pool, c.poolTab = &g.a, g.stubs, g.budgetStubs, g.budgetReal, g.stubFor[:0], g.cold[:0], g.pool[:0], g.poolTab[:0]
 		c.coldItems, c.coldKeeps, c.keeping = g.coldItems[:0], g.coldKeeps[:0], g.keeping[:0]
 		c.coldBudget = g.coldBudget[:0]
-		c.goFails, c.exits = g.goFails[:0], g.exits[:0]
+		c.goFails, c.exits, c.conts = g.goFails[:0], g.exits[:0], g.conts[:0]
 		c.labels = slices.Grow(g.labels[:0], numBlocks(f))[:numBlocks(f)]
 		defer func() {
 			g.labels, g.stubFor, g.cold, g.pool, g.poolTab, g.coldBudget = c.labels[:0], c.stubFor[:0], clearFuncs(c.cold), c.pool[:0], c.poolTab[:0], c.coldBudget[:0]
@@ -466,7 +467,8 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (co
 			clear(c.coldItems)
 			clear(c.coldKeeps)
 			clear(c.keeping[:cap(c.keeping)])
-			g.coldItems, g.coldKeeps, g.keeping = c.coldItems[:0], c.coldKeeps[:0], c.keeping[:0]
+			clear(c.conts)
+			g.coldItems, g.coldKeeps, g.keeping, g.conts = c.coldItems[:0], c.coldKeeps[:0], c.keeping[:0], c.conts[:0]
 			if g.budgetStubs == nil {
 				g.budgetStubs, g.budgetReal = c.budgetStubs, c.budgetReal
 			}
@@ -2109,6 +2111,28 @@ func (c *compiler) runCold(i int) {
 		c.refStore()
 		c.a.Bind(empty)
 		c.a.Jmp(it.l1)
+	case amd64ColdLinkTo:
+		c.a.Bind(it.l0)
+		c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
+		c.a.Jcc(amd64.CondE, it.l1)
+		if it.flags != 0 {
+			c.a.MovQFromX(scratchC, xScratch2)
+			if it.site == nil || it.site.ByCode != 0 {
+				c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+			} else {
+				c.movImm(scratchA, uint64(it.site.Callee))
+			}
+			c.a.Store(scratchC, c.enc.RefOffset, scratchA)
+			c.storeImm(scratchC, c.enc.NumOffset, c.enc.Object, scratchA)
+		}
+		c.frameOut()
+		c.a.Load(scratchB, regCtx, abi.OffIn)
+		c.a.LeaLabel(scratchA, it.l1)
+		c.a.Store(scratchB, abi.OffInLinkFail, scratchA)
+		c.a.LeaLabel(scratchA, it.l2)
+		c.movImm(scratchC, it.op)
+		c.movImm(scratchB, c.enc.LinkInRoutine)
+		c.a.JmpReg(scratchB)
 	}
 }
 
@@ -3871,29 +3895,18 @@ func (c *compiler) linkCont(lk *amd64LinkIn) {
 // Go, which linkIn goes on to with them where it does not make the call.
 func (c *compiler) linkTo(lk *amd64LinkIn, t *ssa.CallSite, goCall func() amd64.Label) amd64.Label {
 	l := c.a.NewLabel()
-	gs, back, gc := lk.gs, lk.back, goCall()
-	c.cold = append(c.cold, func() {
-		c.a.Bind(l)
-		c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
-		c.a.Jcc(amd64.CondE, gc)
-		if lk.callees != nil {
-			c.a.MovQFromX(scratchC, xScratch2)
-			if t == nil || t.ByCode != 0 {
-				c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
-			} else {
-				c.movImm(scratchA, uint64(t.Callee))
-			}
-			c.a.Store(scratchC, c.enc.RefOffset, scratchA)
-			c.storeImm(scratchC, c.enc.NumOffset, c.enc.Object, scratchA)
-		}
-		c.frameOut()
-		c.a.Load(scratchB, regCtx, abi.OffIn)
-		c.a.LeaLabel(scratchA, gc)
-		c.a.Store(scratchB, abi.OffInLinkFail, scratchA)
-		c.a.LeaLabel(scratchA, back)
-		c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(gs))))
-		c.movImm(scratchB, c.enc.LinkInRoutine)
-		c.a.JmpReg(scratchB)
+	var fl uint8
+	if lk.callees != nil {
+		fl = 1
+	}
+	c.addCold(amd64Cold{
+		kind:  amd64ColdLinkTo,
+		flags: fl,
+		l0:    l,
+		l1:    goCall(),
+		l2:    lk.back,
+		op:    uint64(uintptr(unsafe.Pointer(lk.gs))),
+		site:  t,
 	})
 	return l
 }
