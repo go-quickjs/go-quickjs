@@ -327,3 +327,51 @@ func TestJITWideLoopToInt32(t *testing.T) {
 		t.Fatal("checkWide did not run natively")
 	}
 }
+
+// TestJITLazyInt32AcrossHole runs a ToInt32 of a double, (p | 0), spilled
+// whole and made from its double at each use (mir's homeSpills), whose
+// double is live before a branch and in its other arm but dead -- a hole
+// in its live ranges -- across the arm that makes calls and then reads
+// the ToInt32: the double's register was another value's there, and the
+// calls saved nothing of it, so the ToInt32 read what the calls left. Each
+// answer, of both arms and both orders of them, is the interpreter's, and
+// both functions run natively.
+func TestJITLazyInt32AcrossHole(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitAgreesForTest(t, `
+		function f(n) { return n <= 0 ? 0 : f(n - 1) + 1 }
+		function g(p, c) {
+			var a = (p | 0) ^ 1
+			if (c) {
+				f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1)
+				return ((p | 0) ^ 2) + a
+			}
+			var s = 0
+			for (var i = 0; i < 3; i++) s = s * 0.5 + p * i + p / (i + 1)
+			return s + a
+		}
+		function h(p, c) {
+			var a = (p | 0) ^ 1
+			if (!c) {
+				var s = 0
+				for (var i = 0; i < 3; i++) s = s * 0.5 + p * i + p / (i + 1)
+				return s + a
+			}
+			f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1); f(1)
+			return ((p | 0) ^ 2) + a
+		}
+		function run(n) {
+			var s = 0, last = ""
+			for (var k = 0; k < n; k++) {
+				var p = 1.5 + (k % 7), c = (k & 1) === 0, x = g(p, c), y = h(p, c)
+				s += x * (k % 13 + 1) + y * (k % 11 + 1)
+				if (k >= n - 14) last += x + "," + y + ";"
+			}
+			return s + " " + last
+		}`, `run(3000)`, `run(3000)`)
+	jitNativeForTest(t, r, "g")
+	jitNativeForTest(t, r, "h")
+}

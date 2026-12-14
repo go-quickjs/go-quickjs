@@ -385,6 +385,32 @@ func TestFinishPadJCCColdShortBackJump(t *testing.T) {
 	}
 }
 
+func TestLea32(t *testing.T) {
+	t.Parallel()
+	var a Asm
+	// lea eax, [rcx + 5] -> 8d 41 05
+	a.Lea32(RAX, RCX, 5)
+	// lea r8d, [r9 + 1] -> 45 8d 41 01
+	a.Lea32(R8, R9, 1)
+	// lea edx, [rax + rcx*1] -> 8d 14 08
+	a.LeaIdx32(RDX, RAX, RCX, 1, 0)
+	// lea r10d, [r8 + r9*1] -> 47 8d 14 08
+	a.LeaIdx32(R10, R8, R9, 1, 0)
+	code, err := a.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	want := []byte{
+		0x8d, 0x41, 0x05,
+		0x45, 0x8d, 0x41, 0x01,
+		0x8d, 0x14, 0x08,
+		0x47, 0x8d, 0x14, 0x08,
+	}
+	if !bytes.Equal(code, want) {
+		t.Fatalf("got %x, want %x", code, want)
+	}
+}
+
 // TestFinishPadJCCRandom has Finish lay out random code with PadJCC on:
 // stretches of NOPs, labels bound, jumps and conditional jumps back and
 // forward, conditional jumps fused with the compare before them, small

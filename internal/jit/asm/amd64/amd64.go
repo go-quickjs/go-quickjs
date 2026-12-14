@@ -1456,6 +1456,11 @@ func (a *Asm) Lea(dst, base Reg, disp int32) {
 	a.memW(0x8D, byte(dst), base, disp)
 }
 
+// Lea32 is dst = base + disp, 32 bits, zero-extended.
+func (a *Asm) Lea32(dst, base Reg, disp int32) {
+	a.mem1(0, false, 0x8D, byte(dst), base, disp, false)
+}
+
 // LoadU32 is dst = [base + disp], 32 bits, zero-extended.
 func (a *Asm) LoadU32(dst, base Reg, disp int32) {
 	a.mem1(0, false, 0x8B, byte(dst), base, disp, false)

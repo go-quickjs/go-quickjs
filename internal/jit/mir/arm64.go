@@ -14955,8 +14955,15 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.toInt32(v)
 		c.setG(v, a64A)
 	case ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32:
+		x, k := arg(0), arg(1)
+		if x.Op == ssa.OpConstI32 && k.Op != ssa.OpConstI32 {
+			x, k = k, x
+		}
 		d := c.gdst(v)
-		c.a.Op(a64ALU(v.Op), d, c.gpr(arg(0), a64A), c.gpr(arg(1), a64B), false)
+		xr := c.gpr(x, a64A)
+		if k.Op != ssa.OpConstI32 || !c.a.LogicImm(a64ALU(v.Op), d, xr, k.Const.Bits, false) {
+			c.a.Op(a64ALU(v.Op), d, xr, c.gpr(k, a64B), false)
+		}
 		c.setG(v, d)
 	case ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32:
 		// The W forms take the count modulo 32, as JavaScript does; a
@@ -14970,18 +14977,21 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.setG(v, d)
 	case ssa.OpAddI32, ssa.OpSubI32:
 		// As amd64's: the low 32 bits, a constant operand the immediate.
+		x, k := arg(0), arg(1)
+		if x.Op == ssa.OpConstI32 && k.Op != ssa.OpConstI32 && v.Op == ssa.OpAddI32 {
+			x, k = k, x
+		}
 		d := c.gdst(v)
-		x := c.gpr(arg(0), a64A)
-		k := arg(1)
+		xr := c.gpr(x, a64A)
 		switch {
 		case k.Op == ssa.OpConstI32 && v.Op == ssa.OpAddI32:
-			c.a.AddImm(d, x, int64(int32(uint32(k.Const.Bits))), false)
+			c.a.AddImm(d, xr, int64(int32(uint32(k.Const.Bits))), false)
 		case k.Op == ssa.OpConstI32:
-			c.a.AddImm(d, x, -int64(int32(uint32(k.Const.Bits))), false)
+			c.a.AddImm(d, xr, -int64(int32(uint32(k.Const.Bits))), false)
 		case v.Op == ssa.OpAddI32:
-			c.a.Op(arm64.Add, d, x, c.gpr(k, a64B), false)
+			c.a.Op(arm64.Add, d, xr, c.gpr(k, a64B), false)
 		default:
-			c.a.Op(arm64.Sub, d, x, c.gpr(k, a64B), false)
+			c.a.Op(arm64.Sub, d, xr, c.gpr(k, a64B), false)
 		}
 		c.setG(v, d)
 	case ssa.OpConstI32:
@@ -15301,8 +15311,10 @@ func (c *a64Compiler) divide32(v *ssa.Value) {
 		case d&(d-1) == 0:
 			x := c.gpr(v.Args[0], a64C)
 			if rem {
-				c.movImm(a64B, uint64(d-1))
-				c.a.Op(arm64.And, a64A, x, a64B, false)
+				if !c.a.LogicImm(arm64.And, a64A, x, uint64(d-1), false) {
+					c.movImm(a64B, uint64(d-1))
+					c.a.Op(arm64.And, a64A, x, a64B, false)
+				}
 			} else {
 				c.a.ShiftImm(arm64.Lsr, a64A, x, uint8(bits.TrailingZeros32(d)), false)
 			}

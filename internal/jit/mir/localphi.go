@@ -40,7 +40,7 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 			}
 			for i, v := range p.Args {
 				pred := b.Preds[i]
-				if !sc.inOrder[pred.ID] || v.Block != pred || v.Op != ssa.OpPhi || isFloat(v) != pf || !c.hasLoc[v.ID] || sc.rec[v.ID].xhead != 0 {
+				if !sc.inOrder[pred.ID] || v.Block != pred || v.Op != ssa.OpPhi || sc.phiOf[v.ID] != p || isFloat(v) != pf || !c.hasLoc[v.ID] || sc.rec[v.ID].xhead != 0 {
 					continue
 				}
 				l := c.locs[v.ID]

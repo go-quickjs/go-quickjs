@@ -92,6 +92,11 @@ func (a *Asm) LeaIdx(dst, base, index Reg, scale uint8, disp int32) {
 	a.idx1(true, 0x8D, byte(dst), base, index, scale, disp)
 }
 
+// LeaIdx32 is dst = base + index*scale + disp, 32 bits, zero-extended.
+func (a *Asm) LeaIdx32(dst, base, index Reg, scale uint8, disp int32) {
+	a.idx1(false, 0x8D, byte(dst), base, index, scale, disp)
+}
+
 // JmpIdx jumps to the address at [base + index*scale + disp].
 func (a *Asm) JmpIdx(base, index Reg, scale uint8, disp int32) {
 	a.idx1(false, 0xFF, 4, base, index, scale, disp)

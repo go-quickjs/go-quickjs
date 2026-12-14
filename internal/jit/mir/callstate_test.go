@@ -139,7 +139,7 @@ func TestRematerializedCellSource(t *testing.T) {
 	x := &ssa.Value{ID: 1, Op: ssa.OpLoadCell, Type: ssa.Tagged, Args: []*ssa.Value{cell}, Shadow: cell}
 	c := &core{f: &ssa.Func{FrameLocals: 3}, locs: []loc{{reg: -1, spill: 0}, {reg: -1, spill: 1}},
 		hasLoc: []bool{true, true}, lazy: make([]bool, 2)}
-	c.homeSpills([]*ssa.Value{cell}, nil)
+	c.homeSpills([]*ssa.Value{cell}, nil, nil)
 	source, ok := c.exitSource(cell)
 	if !c.isLazy(cell) || !ok || source.Kind != abi.ExitConst || c.exitFrame.Words[source.N] != cell.Const.Bits {
 		t.Fatalf("constant cell source = %+v, lazy %t", source, c.isLazy(cell))

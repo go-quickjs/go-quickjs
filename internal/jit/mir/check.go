@@ -33,7 +33,7 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 	fail := func(format string, args ...any) {
 		panic(&AllocationError{fmt.Sprintf(format, args...)})
 	}
-	ref, real, liveAt := c.refIntervals()
+	ref, real, liveAt, liveInSpan := c.refIntervals()
 	nf := c.f.NumValues()
 	for id := range nf {
 		a, b := iv[id], ref[id]
@@ -103,10 +103,19 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 				if b.start == a.end && slices.Contains(c.reusableOperands(iv[b.id].v), iv[a.id].v) {
 					continue
 				}
-				if c.localPhi != nil && (c.localPhi[a.id] || c.localPhi[b.id]) && a.id < nf && b.id < nf {
+				if (c.scanSt.hasHoles || c.localPhi != nil && (c.localPhi[a.id] || c.localPhi[b.id])) && a.id < nf && b.id < nf {
 					va, vb := iv[a.id].v, iv[b.id].v
 					if !liveAt(va, vb, !slices.Contains(c.reusableOperands(vb), va)) &&
 						!liveAt(vb, va, !slices.Contains(c.reusableOperands(va), vb)) {
+						continue
+					}
+				}
+				if c.scanSt.hasHoles && (a.id < nf) != (b.id < nf) {
+					vid, lo, hi := a.id, b.start, b.end
+					if b.id < nf {
+						vid, lo, hi = b.id, a.start, a.end
+					}
+					if !liveInSpan(vid, lo, hi) {
 						continue
 					}
 				}
@@ -235,7 +244,7 @@ func (c *core) valueOf(iv, ref []interval, id int) string {
 // block that saves the registers (savingCall), or by a call that may read
 // it again (callsAgain), or whether its own instruction's state reads it
 // (far): what a split value must not be.
-func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, inclusive bool) bool) {
+func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, inclusive bool) bool, func(id, lo, hi int) bool) {
 	nv, nb := c.f.NumValues(), numBlocks(c.f)
 	pos := make([]int, nv)
 	for i := range pos {
@@ -568,7 +577,22 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 		}
 		return false
 	}
-	return iv, real, liveAt
+	liveInSpan := func(id, lo, hi int) bool {
+		g := gid[id]
+		for _, blk := range c.order {
+			if end[blk.ID] < lo || start[blk.ID] > hi {
+				continue
+			}
+			if defBlock[id] == blk {
+				return true
+			}
+			if g != 0 && liveIn[blk.ID] != nil && liveIn[blk.ID].has(g-1) {
+				return true
+			}
+		}
+		return false
+	}
+	return iv, real, liveAt, liveInSpan
 }
 
 // realUse is what refIntervals finds of a value's uses but frame states':

@@ -199,6 +199,8 @@ type blockSets struct {
 	rows       valueSet
 	words      int
 	ids, index []int32
+	holeMask   valueSet
+	hasHoles   bool
 }
 
 // has reports whether value id is live into block b, or out of it if out.
@@ -300,25 +302,43 @@ func (c *core) denseLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 	// backwards the first of either end of a block supplies hi.
 	for j := range words {
 		var seenLo, seenHi uint64
+		var open, closed, hadHole uint64
 		ids := sets.ids[j*64:]
 		for i, b := range c.order {
 			in := sets.rows[2*b.ID*words+j]
+			out := sets.rows[(2*b.ID+1)*words+j]
+			def := kill[b.ID*words+j]
+			liveInOrDef := in | def
+			if open|liveInOrDef != 0 {
+				hadHole |= liveInOrDef & closed
+				closed |= open &^ liveInOrDef
+				open = (open & liveInOrDef) | liveInOrDef
+				closed |= open &^ out
+				open &= out
+			}
 			for w := in &^ seenLo; w != 0; w &= w - 1 {
 				lo[ids[bits.TrailingZeros64(w)]] = start[b.ID]
 			}
 			seenLo |= in
 			back := c.order[len(c.order)-1-i]
 			at := 2*back.ID*words + j
-			out := sets.rows[at+words]
-			for w := out &^ seenHi; w != 0; w &= w - 1 {
+			bout := sets.rows[at+words]
+			for w := bout &^ seenHi; w != 0; w &= w - 1 {
 				hi[ids[bits.TrailingZeros64(w)]] = end[back.ID]
 			}
-			seenHi |= out
-			in = sets.rows[at]
-			for w := in &^ seenHi; w != 0; w &= w - 1 {
+			seenHi |= bout
+			bin := sets.rows[at]
+			for w := bin &^ seenHi; w != 0; w &= w - 1 {
 				hi[ids[bits.TrailingZeros64(w)]] = start[back.ID]
 			}
-			seenHi |= in
+			seenHi |= bin
+		}
+		if hadHole != 0 {
+			if sets.holeMask == nil {
+				sets.holeMask = c.words(words)
+			}
+			sets.holeMask[j] = hadHole
+			sets.hasHoles = true
 		}
 	}
 	return sets

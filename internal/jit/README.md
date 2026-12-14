@@ -3864,6 +3864,54 @@ to six times as long in Octane's Mandreel and zlib; made so, hints and the
 scan take 10 to 23% longer than with no classes, the price of zlib's
 code, which runs in 38% less time with them.
 
+**Live-range holes.** A value used across blocks is live in the blocks
+its block liveness names and not in the others between them along the
+layout: its interval, from its first position to its last, has holes.
+Where dense block liveness finds any (a block whose row has a value live
+neither in nor out where it is live before and after, `holeMask`) and its
+rows are small (words times blocks at most 4,096), `buildLiveRanges`
+gives each such value its live ranges, at most eight, the last taking in
+the rest; every other value is its interval, one range. The scan then
+treats an interval in a hole as inactive, as linear scan with lifetime
+holes does (Wimmer and Mössenböck): its register is free to another
+interval whose ranges do not meet it (`intervalsOverlap`), and a phi
+group whose members have holes joins only members whose ranges are
+disjoint. A call that saves the registers saves no value in a hole at
+the call (`inHoleAt`). Whatever reads a value at a position its ranges leave
+out reads it nowhere else: so the lazy ToInt32 below is lazy only where
+its double's ranges hold each of its own. `checkAllocation` checks
+registers that values with holes share against the liveness it computes
+anew, value by value, rather than against their intervals, and checks
+each lazy ToInt32 against the calls and the values in its double's
+register (`checkLazyInt32`).
+
+**Coalescing.** The hints join a phi and its arguments in one group where
+their ranges are disjoint, the deepest loops' edges first (by loop depth,
+a counting sort), so that a back edge's phi takes its group before an
+entry's. After the scan, three passes take moves off the phi edges.
+`coalesceRegs` (`exchangeRegisterPairs`) exchanges two registers of a
+class wherever the edges' moves between them, weighed by their blocks,
+cost more than the exchange saves elsewhere: every interval in either
+register that meets another in the pair -- a component -- exchanges, or
+none does, so no two values live at once share a register; it runs
+where an edge in a loop, or two elsewhere, moves a value between
+registers. `coalesceLocalPhis` gives a predecessor's last computation, or
+a local phi that feeds its successor's phi, the register that phi
+expects, where the register is free for the rest of the block (no value
+in it, live in or made there, and no call that saves the registers).
+And an interval whose real uses all lie in its block before the first
+call that saves the registers, which the scan would send to its slot
+whole for the calls it lives across, is split there instead: a free
+register to its last real use, its slot written once for the frame
+states, rather than a store and a load straight after it.
+
+On amd64, short runs of integer arithmetic whose operands are in
+registers may borrow R11 and DX, which the code otherwise keeps for
+scratch and the stack's address, for their own values: the run keeps the
+stack's address in SI and the locals' in X15 for its length
+(`amd64_arithmetic.go`'s stack runs, `lendStack`); the operations a run
+may hold never touch those registers, take no exit and add no cold path.
+
 **Spill slots.** The number of spilled intervals bounds the slot heap.
 The code records the number of physical slots it uses (`Code`'s
 `Spills`). They are the frame's: slot n is the
