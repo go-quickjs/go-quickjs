@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
@@ -147,6 +148,43 @@ func TestReleasedStacksClearPastWindows(t *testing.T) {
 				}
 				releaseChecked(t, r, &seen)
 			})
+		}
+	}
+}
+
+// TestReleasedRuntimeHoldsNoStack pins that a closed runtime, once
+// released, keeps no pointer into the stack it gave back: the states and
+// callbacks it kept for its next frames had their windows there, so that
+// a runtime something still held -- a finished parallel test's cleanup,
+// which the testing package keeps until the package's tests end -- held
+// its stack too, pooled or not: some 1,600 stacks, 9.6 GB, in this
+// package's tests under the JIT's stress.
+func TestReleasedRuntimeHoldsNoStack(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	if _, err := r.Run(compileForTest(t, `
+		function f(n) { return n ? f(n - 1) + 1 : 0 }
+		[1, 2, 3].map(x => f(x)).reduce((a, b) => a + b)`)); err != nil {
+		t.Fatal(err)
+	}
+	if r.regFree == nil {
+		t.Fatal("the script left no frame state to keep")
+	}
+	lo := uintptr(unsafe.Pointer(unsafe.SliceData(r.stack)))
+	hi := lo + uintptr(cap(r.stack))*unsafe.Sizeof(Value{})
+	in := func(p unsafe.Pointer) bool { return lo <= uintptr(p) && uintptr(p) < hi }
+	r.Close()
+	r.ReleaseClosed()
+	for _, list := range []*regState{r.regFree, r.regFreeTyped} {
+		for st := list; st != nil; st = st.next {
+			if in(unsafe.Pointer(st.regs)) {
+				t.Fatal("a kept frame state's window is in the released stack")
+			}
+		}
+	}
+	for cb := r.cbFree; cb != nil; cb = cb.next {
+		if cb.st != nil && in(unsafe.Pointer(cb.st.regs)) {
+			t.Fatal("a kept callback's window is in the released stack")
 		}
 	}
 }

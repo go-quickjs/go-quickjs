@@ -1558,6 +1558,12 @@ func (r *Runtime) ReleaseClosed() {
 		r.test.released(s)
 	}
 	r.stack, r.stackTop, r.stackHigh = nil, 0, 0
+	// The states and callbacks kept for the next frames point into the
+	// stack -- a state's window, its native context's -- so that a closed
+	// runtime something still holds held its stack too, pooled or not: a
+	// test package's finished tests, whose cleanups the testing package
+	// keeps, held some 1,600 of them, 9.6 GB.
+	r.regFree, r.regFreeTyped, r.cbFree = nil, nil, nil
 	stackPool(len(s)).Put(&s)
 }
 
