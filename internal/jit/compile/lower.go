@@ -90,6 +90,9 @@ func HostOnly(err error) bool {
 // Go found. Go had made each at an exit: s += o, d - o of a Date, o * 2,
 // x == EOF of a token and a sentinel object, their loops left native code
 // at every turn until the code was entered no more.
+//
+// Each list is sorted, ascending, with no PC twice: a lowering finds a PC
+// in it by a binary search (regHinted), and the VM keeps them so.
 type Hints struct {
 	StringAdds, ElementReads, StringReads, WholeOps []int32
 	// KeepParams keeps parameter values in frame states for legacy

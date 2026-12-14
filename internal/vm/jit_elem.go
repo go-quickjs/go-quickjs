@@ -108,8 +108,10 @@ func (r *Runtime) regKeepLoweredAt(cl *closure, rc *bytecode.RegCode, h *jitcomp
 // lowered with now -- what jitRegLowering would take, KeepParams among
 // them, taken by the same code (jitHintsTake) -- in a copy of their own,
 // its lists the learned ones' headers where nothing is taken past them,
-// which no write changes (they are only appended to), the function's key, and its lowering's programs (cached) where they were
-// lowered with those hints, nil where not: nothing of the runtime's
+// which no write changes (an entry is appended past a list's length, and
+// a list sorted or inserted into anew is a copy: jitHintInsert,
+// jitHintSortIfGrown), the function's key, and its lowering's programs
+// (cached) where they were lowered with those hints, nil where not: nothing of the runtime's
 // written -- no state made for the function, nothing lowered again or
 // anew -- for a snapshot's gather to hand a worker.
 func (r *Runtime) jitRegHintsCopy(cl *closure, rc *bytecode.RegCode) (key jitKey, h jitcompile.Hints, cached *jitLowered) {
@@ -120,10 +122,10 @@ func (r *Runtime) jitRegHintsCopy(cl *closure, rc *bytecode.RegCode) (key jitKey
 	}
 	key = r.jitRegKeyOf(cl)
 	if e := s.regLearned[key]; e != nil {
-		// The learned lists' headers, cut to their lengths: the lists are
-		// only appended to, never written within a header's length, so the
-		// copy shares what they hold, and an append of jitHintsTake's makes
-		// a list of the copy's own.
+		// The learned lists' headers, cut to their lengths: existing elements are
+		// never overwritten in place (appends write past the clipped length, and
+		// out-of-order inserts/sorts allocate a fresh slice), so the copy shares
+		// what they hold safely.
 		x := &e.regHints
 		h.StringAdds, h.ElementReads = slices.Clip(x.StringAdds), slices.Clip(x.ElementReads)
 		h.StringReads, h.WholeOps = slices.Clip(x.StringReads), slices.Clip(x.WholeOps)
@@ -139,22 +141,97 @@ func (r *Runtime) jitRegHintsCopy(cl *closure, rc *bytecode.RegCode) (key jitKey
 	return key, h, cached
 }
 
+// jitHintAppend appends pc to *dst unless it is there, of a register code
+// of n instructions: past 32 entries it keeps which are in a bitset,
+// *seen, made then, so that a large function's hints take no time
+// quadratic in them. It appends, past the list's length, and writes no
+// element in place; jitHintsTake sorts what it appended.
+func jitHintAppend(dst *[]int32, seen *[]uint64, n int, pc int32) {
+	if *seen == nil {
+		if len(*dst) < 32 {
+			if !slices.Contains(*dst, pc) {
+				*dst = append(*dst, pc)
+			}
+			return
+		}
+		bits := make([]uint64, (n+63)/64)
+		for _, x := range *dst {
+			if x >= 0 && int(x) < n {
+				bits[x>>6] |= 1 << (uint(x) & 63)
+			}
+		}
+		*seen = bits
+	}
+	if pc >= 0 && int(pc) < n {
+		w := &(*seen)[pc>>6]
+		mask := uint64(1) << (uint(pc) & 63)
+		if *w&mask != 0 {
+			return
+		}
+		*w |= mask
+		*dst = append(*dst, pc)
+		return
+	}
+	if !slices.Contains(*dst, pc) {
+		*dst = append(*dst, pc)
+	}
+}
+
+// jitHintHas reports whether pc is in s, a hint list, sorted
+// (jitcompile.Hints).
+func jitHintHas(s []int32, pc int32) bool {
+	_, ok := slices.BinarySearch(s, pc)
+	return ok
+}
+
+// jitHintInsert inserts pc into the sorted slice *dst without modifying any
+// existing element in place, so clipped copies (jitRegHintsCopy) that share
+// the backing array remain immutable.
+func jitHintInsert(dst *[]int32, pc int32) {
+	s := *dst
+	if len(s) == 0 || pc > s[len(s)-1] {
+		*dst = append(s, pc)
+		return
+	}
+	i, ok := slices.BinarySearch(s, pc)
+	if ok {
+		return
+	}
+	next := make([]int32, len(s)+1)
+	copy(next, s[:i])
+	next[i] = pc
+	copy(next[i+1:], s[i:])
+	*dst = next
+}
+
+// jitHintSortIfGrown sorts *dst, its first prev entries sorted, where what
+// was appended past them leaves it unsorted: into a copy, so that a list
+// a copy shares (jitRegHintsCopy) is never written in place.
+func jitHintSortIfGrown(dst *[]int32, prev int) {
+	s := *dst
+	if len(s) > prev && len(s) >= 2 && !slices.IsSorted(s) {
+		sorted := slices.Clone(s)
+		slices.Sort(sorted)
+		*dst = sorted
+	}
+}
+
 // jitHintsTake takes into h what the interpreter has met since of cl's
 // function's register code rc: the additions that met a string, its marks
 // (regStringAddOf), and what its operand lattice met (jitLatticeHints),
-// each pc appended once, in order: into what the function learned
-// (jitRegLowering), or into a copy (jitRegHintsCopy).
+// each pc once, each list left sorted (jitcompile.Hints): into what the
+// function learned (jitRegLowering), or into a copy (jitRegHintsCopy).
 func jitHintsTake(h *jitcompile.Hints, cl *closure, rc *bytecode.RegCode) {
 	if cl.reg == nil || cl.reg.rc != rc {
 		return
 	}
+	nAdds, nElem, nStr, nWhole := len(h.StringAdds), len(h.ElementReads), len(h.StringReads), len(h.WholeOps)
 	if marks := cl.reg.stringAdds.Load(); marks != nil {
+		var seenAdds []uint64
+		n := len(rc.Code)
 		for i := range *marks {
 			for word := (*marks)[i].Load(); word != 0; word &= word - 1 {
-				pc := int32(i*32 + bits.TrailingZeros32(word))
-				if !slices.Contains(h.StringAdds, pc) {
-					h.StringAdds = append(h.StringAdds, pc)
-				}
+				jitHintAppend(&h.StringAdds, &seenAdds, n, int32(i*32+bits.TrailingZeros32(word)))
 			}
 		}
 	}
@@ -164,6 +241,10 @@ func jitHintsTake(h *jitcompile.Hints, cl *closure, rc *bytecode.RegCode) {
 		// run whole, from the first lowering on.
 		jitLatticeHints(h, rc, cl.jitRegOps)
 	}
+	jitHintSortIfGrown(&h.StringAdds, nAdds)
+	jitHintSortIfGrown(&h.ElementReads, nElem)
+	jitHintSortIfGrown(&h.StringReads, nStr)
+	jitHintSortIfGrown(&h.WholeOps, nWhole)
 }
 
 // jitHintsTaken reports whether jitHintsTake has anything of cl's to take
@@ -202,9 +283,7 @@ func (r *Runtime) jitRegLowering(cl *closure, rc *bytecode.RegCode) (jitKey, *ji
 		for rpc, in := range rc.Code {
 			switch in.Op() {
 			case bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe:
-				if !slices.Contains(h.WholeOps, int32(rpc)) {
-					h.WholeOps = append(h.WholeOps, int32(rpc))
-				}
+				jitHintInsert(&h.WholeOps, int32(rpc))
 			}
 		}
 	}
@@ -493,7 +572,7 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		case o.IsObject() && k.IsNumber():
 			// An array's element that is a string: read as it is, its
 			// additions Go's (stringConcats).
-			if v, ok := r.jitKeyedRead(o, k); !ok || !v.IsString() || slices.Contains(h.StringReads, pc) {
+			if v, ok := r.jitKeyedRead(o, k); !ok || !v.IsString() || jitHintHas(h.StringReads, pc) {
 				return false
 			}
 		case !chars:
@@ -503,9 +582,7 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		if !keyed && big == 0 {
 			hint = &h.StringReads
 		}
-		if !slices.Contains(*hint, pc) {
-			*hint = append(*hint, pc)
-		}
+		jitHintInsert(hint, pc)
 		switch {
 		case big != 0:
 			l.typedReads = append(l.typedReads, pc|big)
@@ -581,7 +658,7 @@ func (r *Runtime) jitKeyedGetter(o *Object, k Value) bool {
 // string, which every lowering from here makes Go's (Hints' StringAdds),
 // its operands read as they are. It reports whether it learned one.
 func (r *Runtime) jitRegStringAddSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
-	if rpc < 0 || rpc >= len(c.rc.Code) || slices.Contains(l.regHints.StringAdds, int32(rpc)) {
+	if rpc < 0 || rpc >= len(c.rc.Code) || jitHintHas(l.regHints.StringAdds, int32(rpc)) {
 		return false
 	}
 	w := c.rc.Code[rpc]
@@ -610,7 +687,7 @@ func (r *Runtime) jitRegStringAddSeen(l *jitEntry, c *regCode, wb, rpc int) bool
 	default:
 		return false
 	}
-	l.regHints.StringAdds = append(l.regHints.StringAdds, int32(rpc))
+	jitHintInsert(&l.regHints.StringAdds, int32(rpc))
 	return true
 }
 
@@ -622,7 +699,7 @@ func (r *Runtime) jitRegStringAddSeen(l *jitEntry, c *regCode, wb, rpc int) bool
 // has Go run it whole on the register frame (Hints' WholeOps), native code
 // going on after it. It reports whether it learned one.
 func (r *Runtime) jitRegObjectArithSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
-	if rpc < 0 || rpc >= len(c.rc.Code) || slices.Contains(l.regHints.WholeOps, int32(rpc)) {
+	if rpc < 0 || rpc >= len(c.rc.Code) || jitHintHas(l.regHints.WholeOps, int32(rpc)) {
 		return false
 	}
 	w := c.rc.Code[rpc]
@@ -646,7 +723,7 @@ func (r *Runtime) jitRegObjectArithSeen(l *jitEntry, c *regCode, wb, rpc int) bo
 	default:
 		return false
 	}
-	l.regHints.WholeOps = append(l.regHints.WholeOps, int32(rpc))
+	jitHintInsert(&l.regHints.WholeOps, int32(rpc))
 	return true
 }
 
@@ -669,7 +746,7 @@ func (r *Runtime) jitRegObjectArithSeen(l *jitEntry, c *regCode, wb, rpc int) bo
 // judged slow, and its native callers called it through Go. It reports
 // whether it learned one.
 func (r *Runtime) jitRegCompareSeen(l *jitEntry, cl *closure, c *regCode, wb, rpc int) bool {
-	if rpc < 0 || rpc >= len(c.rc.Code) || slices.Contains(l.regHints.WholeOps, int32(rpc)) {
+	if rpc < 0 || rpc >= len(c.rc.Code) || jitHintHas(l.regHints.WholeOps, int32(rpc)) {
 		return false
 	}
 	w := c.rc.Code[rpc]
@@ -690,13 +767,13 @@ func (r *Runtime) jitRegCompareSeen(l *jitEntry, cl *closure, c *regCode, wb, rp
 		if y, ok = regCompareRight(w, r.stack[wb:], cl); !ok || !x.IsObject() && !y.IsObject() {
 			return false
 		}
-		l.regHints.WholeOps = append(l.regHints.WholeOps, int32(rpc))
+		jitHintInsert(&l.regHints.WholeOps, int32(rpc))
 		return true
 	case bytecode.RJLtI, bytecode.RJNLtI, bytecode.RJLeI, bytecode.RJNLeI, bytecode.RJGtI, bytecode.RJNGtI, bytecode.RJGeI, bytecode.RJNGeI:
 		if !x.IsObject() {
 			return false
 		}
-		l.regHints.WholeOps = append(l.regHints.WholeOps, int32(rpc))
+		jitHintInsert(&l.regHints.WholeOps, int32(rpc))
 		return true
 	case bytecode.RJEq, bytecode.RJNe:
 		if y, ok = at(w.B()); !ok {
@@ -710,7 +787,7 @@ func (r *Runtime) jitRegCompareSeen(l *jitEntry, cl *closure, c *regCode, wb, rp
 	if x.IsObject() == y.IsObject() || x.IsNullish() || y.IsNullish() {
 		return false
 	}
-	l.regHints.WholeOps = append(l.regHints.WholeOps, int32(rpc))
+	jitHintInsert(&l.regHints.WholeOps, int32(rpc))
 	return true
 }
 

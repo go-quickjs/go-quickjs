@@ -1,6 +1,8 @@
 package ssa
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
@@ -215,5 +217,36 @@ func TestEqualityOfInt32Numbers(t *testing.T) {
 		if !found {
 			t.Errorf("%s: want %v\n%s", tc.expr, tc.op, f)
 		}
+	}
+}
+
+// intPhiUses only needs loop-membership sets for loop headers: a
+// non-header phi's block has no back edges, so checking membership in
+// it must not allocate a block-set slice per diamond merge block.
+func TestIntPhiUsesNoNonHeaderLoopSets(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	b.WriteString("function f(a, rounds) {\nvar s = a | 0, t = 0;\nfor (var r = 0; r < rounds; r++) {\n")
+	for i := range 2500 {
+		fmt.Fprintf(&b, "if (s & 1) { s = (s + 1) | 0; } else { s = (s ^ %d) | 0; }\n", i)
+		b.WriteString("t = (t + s * s) | 0;\n")
+	}
+	b.WriteString("}\nreturn s + ':' + t;\n}\n")
+	fn := compiledFunctionForTest(t, b.String())
+	p, err := jitcompile.LowerReg(fn.RegCode(), fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ws Workspace
+	f, err := BuildIn(&ws, p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Optimize(f)
+	if err := Check(f); err != nil {
+		t.Fatal(err)
+	}
+	if got := ws.bools.Bytes(); got > 4<<20 {
+		t.Fatalf("ws.bools.Bytes() = %d (%d blocks), want <= 4 MiB", got, len(f.Blocks))
 	}
 }

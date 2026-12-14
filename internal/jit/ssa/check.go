@@ -1,6 +1,9 @@
 package ssa
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Check verifies f's structural invariants, which every pass must keep:
 // phis lead their blocks with one argument per predecessor; every guard has a
@@ -138,7 +141,12 @@ func checkDominance(f *Func) error {
 	// Each value's place in its block, by ID, from the scratch: a check
 	// between Optimize's passes (checkPass) makes no garbage, and names
 	// what it found wrong only when it finds it.
-	at := f.ints(f.nextID)
+	sc := f.scr()
+	if cap(sc.checkAt) < f.nextID {
+		sc.checkAt = slices.Grow(sc.checkAt[:0], f.nextID)
+	}
+	at := sc.checkAt[:f.nextID]
+	clear(at)
 	for _, b := range f.Blocks {
 		for i, v := range b.Values {
 			at[v.ID] = i
@@ -239,7 +247,10 @@ func checkDominance(f *Func) error {
 // leads its block. Its table is the scratch's, and it names what it found
 // wrong only when it finds it.
 func checkDefined(f *Func) error {
-	defined := f.bools(f.nextID)
+	sc := f.scr()
+	sc.checkDefined = growFlags(sc.checkDefined, f.nextID)
+	defined := sc.checkDefined[:f.nextID]
+	clear(defined)
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			if v.Block != b {

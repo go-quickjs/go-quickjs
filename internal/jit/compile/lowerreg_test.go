@@ -333,3 +333,25 @@ func TestLowerRegStoredValues(t *testing.T) {
 		})
 	}
 }
+
+func TestHintSetLarge(t *testing.T) {
+	t.Parallel()
+	unsorted := []int32{10, 2, 14, 6}
+	for i := range uint32(16) {
+		want := i == 2 || i == 6 || i == 10 || i == 14
+		if got := regHinted(unsorted, i); got != want {
+			t.Fatalf("small regHinted(%d) = %v, want %v", i, got, want)
+		}
+	}
+	var pcs []int32
+	for i := 0; i < 80; i += 2 {
+		pcs = append(pcs, int32(i))
+	}
+	pcs = append(pcs, 120)
+	for i := range uint32(130) {
+		want := (i < 80 && i%2 == 0) || i == 120
+		if got := regHinted(pcs, i); got != want {
+			t.Fatalf("regHinted(%d) = %v, want %v", i, got, want)
+		}
+	}
+}

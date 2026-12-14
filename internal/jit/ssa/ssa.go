@@ -1782,8 +1782,10 @@ type scratch struct {
 	// named is the builder's list of the slots a state names (builder's
 	// named), and sbUses stringBuilders' uses of each value, cleared at
 	// its end.
-	named  []int32
-	sbUses []sbUse
+	named        []int32
+	sbUses       []sbUse
+	checkAt      []int
+	checkDefined []bool
 	// inlineAsked, entryPCs, stale and heapKills are the builder's lists
 	// of those names; inlinedMap and peeledMap its inlined and peeled
 	// (allocInlinedMap, allocPeeledMap); frameMapPool and frameCallPool

@@ -4,7 +4,6 @@ package vm
 
 import (
 	"math"
-	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -204,29 +203,27 @@ func (f *jitRegFeedback) Operands(pc int) (ssa.Operands, bool) {
 // learns at a host exit). The hints only grow, and a lowering made before
 // they grew is made again (regLowering).
 func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8) {
+	var seenStrReads, seenElemReads, seenAdds, seenWhole []uint64
+	n := len(rc.Code)
 	for rpc, k := range ops {
-		if k != 0 && rpc < len(rc.Code) {
+		if k != 0 && rpc < n {
 			// An element read the element lattice says met strings, read
 			// as their characters, or properties by their keys, read as
 			// they are: as jitRegIndexSeen hints each at an exit.
-			var hint *[]int32
 			switch jitElemReadOf(rc.Code[rpc].Op(), abi.ElemSeen(k)) {
 			case jitElemString:
-				hint = &h.StringReads
+				jitHintAppend(&h.StringReads, &seenStrReads, n, int32(rpc))
 			case jitElemKeyed:
-				hint = &h.ElementReads
-			}
-			if hint != nil && !slices.Contains(*hint, int32(rpc)) {
-				*hint = append(*hint, int32(rpc))
+				jitHintAppend(&h.ElementReads, &seenElemReads, n, int32(rpc))
 			}
 		}
-		if k&uint8(abi.OperandString|abi.OperandOther) == 0 || rpc >= len(rc.Code) {
+		if k&uint8(abi.OperandString|abi.OperandOther) == 0 || rpc >= n {
 			continue
 		}
 		switch rc.Code[rpc].Op() {
 		case bytecode.RAdd, bytecode.RAddI, bytecode.RAddI32, bytecode.RAddII32:
-			if k&uint8(abi.OperandString) != 0 && !slices.Contains(h.StringAdds, int32(rpc)) {
-				h.StringAdds = append(h.StringAdds, int32(rpc))
+			if k&uint8(abi.OperandString) != 0 {
+				jitHintAppend(&h.StringAdds, &seenAdds, n, int32(rpc))
 			}
 		}
 		switch rc.Code[rpc].Op() {
@@ -234,8 +231,8 @@ func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8) {
 			bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr,
 			bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
 			bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
-			if k&uint8(abi.OperandOther) != 0 && !slices.Contains(h.WholeOps, int32(rpc)) {
-				h.WholeOps = append(h.WholeOps, int32(rpc))
+			if k&uint8(abi.OperandOther) != 0 {
+				jitHintAppend(&h.WholeOps, &seenWhole, n, int32(rpc))
 			}
 		}
 	}

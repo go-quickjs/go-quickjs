@@ -879,6 +879,9 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 	var index []int
 	var sets map[*Block][]bool
 	inLoop := func(h, b *Block) bool {
+		if !h.LoopHeader {
+			return b == h
+		}
 		if index == nil {
 			ids := 0
 			for _, blk := range f.Blocks {

@@ -80,8 +80,19 @@ func LowerRegInlineWith(rc *bytecode.RegCode, fn *bytecode.Function, h Hints) (*
 }
 
 // regHinted reports whether the program's instruction of register pc rpc
-// is one of pcs, a hint's register pcs.
-func regHinted(pcs []int32, rpc uint32) bool { return slices.Contains(pcs, int32(rpc)) }
+// is one of pcs, a hint's register pcs (sorted ascending when len >= 32).
+func regHinted(pcs []int32, rpc uint32) bool {
+	return len(pcs) != 0 && regHintedSlow(pcs, rpc)
+}
+
+//go:noinline
+func regHintedSlow(pcs []int32, rpc uint32) bool {
+	if len(pcs) < 32 {
+		return slices.Contains(pcs, int32(rpc))
+	}
+	_, ok := slices.BinarySearch(pcs, int32(rpc))
+	return ok
+}
 
 // regSoleOrigin reports whether p's instruction pc is the only one its
 // register instruction was lowered to (ir.Program's Origin).
