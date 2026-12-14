@@ -8,7 +8,6 @@ import (
 	"iter"
 	"math"
 	"math/bits"
-	"runtime"
 	"runtime/metrics"
 	"slices"
 	"strings"
@@ -23,7 +22,6 @@ import (
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
-	"golang.org/x/sys/cpu"
 )
 
 // jitSSABackend reports whether this architecture has the new pipeline.
@@ -77,7 +75,7 @@ var jitEncoding = abi.Encoding{
 	LinkTailRoutine:  jitLinkTailAddr(),
 	GoStubs:          jitGoStubs(),
 	StoreRef:         jit.StoreRef(),
-	Round:            runtime.GOARCH == "arm64" || cpu.X86.HasSSE41,
+	CPU:              abi.HostCPU(),
 	ShapeKeys:        int32(unsafe.Offsetof(shape{}.keys)),
 	ShapeNext:        int32(unsafe.Offsetof(shape{}.next)),
 	ShapeNextKey:     int32(unsafe.Offsetof(shape{}.nextKey)),
