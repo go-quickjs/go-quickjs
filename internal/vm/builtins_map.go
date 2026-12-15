@@ -255,7 +255,15 @@ func (m *jsMap) add(k, v Value, h, slot uint32) {
 	}
 	j := len(m.entries)
 	m.seq++
-	m.entries = append(m.entries, mapEntry{key: k, value: v, seq: m.seq})
+	// Write into the room rebuild or the constructor reserved. Appending
+	// a populated mapEntry copies the whole entry through a temporary.
+	if j < cap(m.entries) {
+		m.entries = m.entries[:j+1]
+	} else {
+		m.entries = append(m.entries, mapEntry{})
+	}
+	e := &m.entries[j]
+	e.key, e.value, e.seq = k, v, m.seq
 	m.index[slot] = mapSlot{hash: h, at: int32(j + 1)}
 	m.size++
 }
