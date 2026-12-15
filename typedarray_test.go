@@ -146,6 +146,11 @@ func TestTypedArrayCallbackReceivesView(t *testing.T) {
 		// Indices and values are the view's own.
 		{`var out = []; new Uint8Array([9, 8]).forEach((v, i) => out.push(i + ":" + v));
 		  out.join(",")`, "0:9,1:8"},
+		// A callback with one parameter can still read the index and view.
+		{`var a = new Uint8Array([7, 8, 9])
+		  a.filter(function (v) {
+		    return arguments[2] === a && arguments[1] === 1 ? 1n : 0n
+		  }).join()`, "8"},
 		{`new Uint8Array([1, 2, 3]).findLast(x => x < 3) + ""`, "2"},
 		{`new Uint8Array([1, 2, 3]).findLastIndex(x => x < 3) + ""`, "1"},
 		{`String(new Uint8Array([]).reduce((a, b) => a, 5))`, "5"},

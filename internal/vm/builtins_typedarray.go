@@ -521,6 +521,9 @@ func (rt *Runtime) typedArrayCallback(this Value, args []Value, kind int, method
 	var argv [3]Value
 	ready := rt.regCallbackOf(cb, thisArg)
 	if ready != nil {
+		// A kept callback copies its arguments to its own window.
+		// The view is the same on every call.
+		argv[2] = this
 		defer ready.end()
 	}
 	for k := 0; k < n; k++ {
@@ -529,44 +532,49 @@ func (rt *Runtime) typedArrayCallback(this Value, args []Value, kind int, method
 			i = n - 1 - k
 		}
 		el := t.getElem(i)
-		argv[0], argv[1], argv[2] = el, Int(i), this
 		var res Value
 		var err error
 		if ready != nil {
+			argv[0] = el
+			if ready.c.params > 1 {
+				argv[1] = Int(i)
+			}
 			res, err = ready.call(argv[:])
 		} else {
+			argv[0], argv[1], argv[2] = el, Int(i), this
 			res, err = rt.callDirect(cb, thisArg, argv[:])
 		}
 		if err != nil {
 			return Undefined, err
 		}
 		switch kind {
+		case tcForEach:
+			continue
 		case tcMap:
 			// A write past the end of a result that has since shrunk
 			// is dropped, as any such write is.
 			if err := rt.setElem(mappedArr, i, res); err != nil {
 				return Undefined, err
 			}
-		case tcFilter:
-			if res.Truthy() {
-				kept = append(kept, el)
-			}
-		case tcFind, tcFindLast:
-			if res.Truthy() {
-				return el, nil
-			}
-		case tcFindIndex, tcFindLastIndex:
-			if res.Truthy() {
-				return Int(i), nil
-			}
-		case tcSome:
-			if res.Truthy() {
-				return True, nil
-			}
-		case tcEvery:
-			if !res.Truthy() {
+			continue
+		}
+		// Only every stops at a false result. The other predicates
+		// have nothing to do for this element.
+		if !truthy(res) {
+			if kind == tcEvery {
 				return False, nil
 			}
+			continue
+		}
+		switch kind {
+		case tcFilter:
+			kept = append(kept, el)
+		case tcFind, tcFindLast:
+			return el, nil
+		case tcFindIndex, tcFindLastIndex:
+			return Int(i), nil
+		case tcSome:
+			return True, nil
 		}
 	}
 	switch kind {
