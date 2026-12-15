@@ -987,13 +987,23 @@ compile's growth with a function's size, not a constant factor.
 `TestJITCompileWork` (internal/vm/jit_work_test.go, skipped under
 `-short`) holds the compiler's work to a record, so that a jump of it
 fails in CI without anyone timing it. Its corpus is a function of each of
-`TestJITCompileLinear`'s shapes at 400 values and the micro-benchmarks'
-asm.js kernels, each compiled for amd64 and arm64 on any host from the
-same SSA. Its measures are work, not time: the bytes the SSA's build and
-Optimize allocate, the values and blocks Optimize leaves and the steps
-of its holder sets (`ssa.Func`'s `HolderSteps`), and each
-backend phase's steps (`mir.Times`' Steps, the loops whose length is not
-the item's own) and bytes, with the collector off. A count of steps,
+`TestJITCompileLinear`'s shapes at 400 values (2,000 diamonds), the
+heavy compile tests' functions (`TestJITLongCode`'s shorter, of 6,000
+statements, and `TestJITManySlots`' of 1,000 locals) and the
+micro-benchmarks' asm.js kernels, each compiled on any host from the
+same SSA for every CPU of `jitCPUVariants` -- amd64 with SSE2 alone, with
+SSE4.1, with AVX, and with AVX and the JCC erratum's padding; arm64
+without and with FJCVTZS -- whatever the host has: a test whose work
+followed the host's CPU had compiled 4.5 times the statements on arm64
+machines with FJCVTZS, and met two quadratic costs there that no other
+machine did. Its measures are work, not time: the steps of the hints'
+lists as the lowering asks them (`ir.Program`'s `HintSteps`) and as the
+VM records them and the element lists, and of the feedback's answers
+to the build; the bytes the SSA's build and Optimize allocate, the
+values and blocks Optimize leaves and the steps of its holder sets
+(`ssa.Func`'s `HolderSteps`); and each backend phase's steps
+(`mir.Times`' Steps, the loops whose length is not the item's own) and
+bytes, with the collector off. A count of steps,
 values or blocks must be within 10% of the record either way, and one of
 bytes no more than 25% above it, in the build the record is made in: one
 with the verifier's tag, the race detector or checkptr's `-gcflags`

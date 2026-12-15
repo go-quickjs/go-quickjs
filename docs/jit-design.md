@@ -5481,6 +5481,16 @@ and may go before it; the projection counts it after.
     - arm64's compiles are not the same from run to run with
       `-jitheld` (the calls' markers laid elsewhere), as at e71f19553:
       `compilediff native` compares amd64's code alone.
+    - A question of the code's, not of the compile's cost: in a loop of
+      2n calls of Go a turn (`TestJITCompileLinear`'s hints shape, n
+      string additions of two calls each), the loop's phis are in their
+      slots across the calls at n = 1,000 and in registers at n =
+      8,000, each then saved and restored at every call -- 3 saves a
+      call on amd64 and 5 on arm64 of 5 and 12 in all, 1.3 at 1,000.
+      Whether the saves' weighing (`callSaves`) should send a phi live
+      across so many calls a turn to its slot, as V8's allocator spills a
+      range at each call it spans, is open; the compile's work is linear
+      in the calls, bounded by the registers (the test holds it so).
 
 ### Stage 8: allocation and final shapes
 

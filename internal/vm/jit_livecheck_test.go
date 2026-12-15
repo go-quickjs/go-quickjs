@@ -38,11 +38,13 @@ func TestJITLiveCheckLinear(t *testing.T) {
 	var cs [2]linearCompile
 	for k, n := range []int{1000, 8000} {
 		name := fmt.Sprintf("livecheck%d", n)
-		cs[k] = linearCompileOf(t, liveCheckSource(name, n), name, plain)
+		cs[k] = linearCompileOf(t, liveCheckSource(name, n), name, plain, false)
 	}
-	s, b := cs[0], cs[1]
-	t.Logf("build %.1f MB -> %.1f MB", float64(s.build)/(1<<20), float64(b.build)/(1<<20))
-	if b.build > 16*s.build {
-		t.Errorf("the build with its liveness checked: eight times the statements took %.1f times the memory", float64(b.build)/float64(s.build))
+	// The build and Optimize, whose passes the check runs between
+	// (linearCompile's build and optimize).
+	s, b := cs[0].build+cs[0].optimize, cs[1].build+cs[1].optimize
+	t.Logf("build %.1f MB -> %.1f MB", float64(s)/(1<<20), float64(b)/(1<<20))
+	if b > 16*s {
+		t.Errorf("the build with its liveness checked: eight times the statements took %.1f times the memory", float64(b)/float64(s))
 	}
 }

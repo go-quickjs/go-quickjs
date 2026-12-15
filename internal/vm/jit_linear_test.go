@@ -225,18 +225,18 @@ func linearGuardsSource(name string, n int) string {
 }
 
 // linearCompile is what compiling function name of src, from its register
-// code, takes: the bytes allocated and the time of its lowering, its build
-// and Optimize, and its compile for the host, the allocation check off, as
+// code, takes: the bytes allocated and the time of its lowering, its build,
+// its Optimize, and its compile for the host, the allocation check off, as
 // production's compiles are, and that compile's time alone, the least of
 // three (backend); with what the program keeps of its liveness and the
 // code of its exits' descriptions.
 type linearCompile struct {
-	lower, build, code uint64
-	took, backend      time.Duration
-	live, exits        int
-	// steps and bytes are each phase's of the compile for the host
-	// (mir.Times' Steps, and its Ticks read from the heap's allocation),
-	// made in no workspace: every table the phase asks for is made on the
+	lower, build, optimize, code uint64
+	took, backend                time.Duration
+	live, exits                  int
+	// steps and bytes are each phase's of the compile for each CPU of
+	// jitCPUVariants, by its index there (mir.Times' Steps, and its Ticks
+	// read from the heap's allocation), made in no workspace: every table the phase asks for is made on the
 	// heap as it asks, so its bytes are what it asks for. In a workspace a
 	// phase is charged for the chunk its first ask past the arena's last
 	// opens, half again the last's size, whatever later phases then cut
@@ -244,21 +244,28 @@ type linearCompile struct {
 	// tables cut from the chunk the scan had opened, and 549 KB at 8,000.
 	// What a compile costs a workspace grown by the compiles before it is
 	// TestJITCompileWork's warm figures.
-	steps, bytes [mir.NumPhases]int64
+	steps, bytes [][mir.NumPhases]int64
 	// licm is the steps of Optimize's licm (ssa.Func's LicmSteps).
 	licm int
+	// values is how many values Optimize leaves (ssa.Func's NumValues).
+	values int
+	// lowerHints, recordHints and feedback are the steps of the lowering's
+	// hints (ir.Program's HintSteps), of the VM's recording of them and of
+	// its element lists (jitEntry's hintSteps), and of the feedback's
+	// answers to the build (jitNativeData's steps).
+	lowerHints, recordHints, feedback int
 }
 
-func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value) linearCompile {
+func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value, feed bool) linearCompile {
 	t.Helper()
-	rts := regNativeRuntimes(t, src)
-	r := rts[0]
+	r := linearRuntime(t, src)
 	r.jitMemoryLimit = 1 << 36
 	spillMoreCollect(r)
+	linearFirstCall(r, name, args(r), feed)
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-	r.RegNativeCall(fn, args(r), false)
 	cl := fn.Object().fn().closure
-	e := r.jit.regCache[r.jitRegKeyOf(cl)]
+	key := r.jitRegKeyOf(cl)
+	e := r.jit.regCache[key]
 	if e == nil || e.p == nil {
 		t.Fatalf("%s: not lowered", name)
 	}
@@ -280,6 +287,10 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	// sets off, whose allocations the process's count (TotalAlloc) adds
 	// to the lowering's.
 	var c linearCompile
+	c.lowerHints = e.p.HintSteps
+	if l := r.jit.regLearned[key]; l != nil {
+		c.recordHints = l.hintSteps
+	}
 	var p *ir.Program
 	runtime.GC()
 	start := time.Now()
@@ -298,13 +309,19 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 		}
 	}()
 	a1 := alloc()
-	f, err := ssa.BuildWith(e.p, r.jitRegFeedbackFor(cl, e.p))
+	fb := r.jitRegFeedbackFor(cl, e.p)
+	f, err := ssa.BuildWith(e.p, fb)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if fb.nat != nil {
+		c.feedback = fb.nat.steps
+	}
 	jitRegShape(f, e.p, cl, cl.reg)
+	ab := alloc()
 	ssa.Optimize(f)
 	c.licm = f.LicmSteps
+	c.values = f.NumValues()
 	a2 := alloc()
 	opts := mir.Settings()
 	opts.CheckAllocations = false
@@ -314,7 +331,7 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	}
 	a3 := alloc()
 	c.took = time.Since(start)
-	c.build, c.code = a2-a1, a3-a2
+	c.build, c.optimize, c.code = ab-a1, a2-ab, a3-a2
 	// The compiles for the host timed with no collection running either,
 	// as the lowerings are: a collection marks the whole heap, the
 	// program's n values' code among it, and the compile's allocation,
@@ -332,20 +349,18 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 				c.backend = d
 			}
 		}
-		// Its work: each phase's steps and what it allocated, in no
-		// workspace (linearCompile's bytes).
-		tm := &mir.Times{Clock: func() int64 { return int64(alloc()) }}
-		wopts := opts
-		wopts.Timing = tm
-		tm.Start()
-		compile := mir.CompileAMD64With
-		if runtime.GOARCH == "arm64" {
-			compile = mir.CompileARM64With
+		// Its work for each CPU, whatever the host's: each phase's steps
+		// and what it allocated, in no workspace (linearCompile's bytes).
+		for _, v := range jitCPUVariants {
+			tm := &mir.Times{Clock: func() int64 { return int64(alloc()) }}
+			wopts := opts
+			wopts.Timing = tm
+			tm.Start()
+			if _, err := v.compile(f, jitEncoding, wopts); err != nil {
+				t.Fatalf("%s: %v", v.name, err)
+			}
+			c.steps, c.bytes = append(c.steps, tm.Steps), append(c.bytes, tm.Ticks)
 		}
-		if _, err := compile(f, jitEncoding, wopts); err != nil {
-			t.Fatal(err)
-		}
-		c.steps, c.bytes = tm.Steps, tm.Ticks
 	}()
 	c.live = p.Live.Size()
 	if len(mc.Exits) > 0 && mc.Exits[0].Frame != nil {
@@ -354,6 +369,27 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	}
 	return c
 }
+
+// linearStepsBound is how many times the steps of the compile's phase p
+// TestJITCompileLinear holds eight times the values to: 24, and 32 for the
+// encoding, whose steps are its rounds of shortening jumps, each a walk of
+// the jumps shortened and open (the assemblers' Finish), how many rounds a
+// compile takes its code's layout's: the hints' encoding on amd64 takes 52
+// steps a statement up to 4,000 statements and 171 from 8,000 on, at
+// 16,000 too -- one round, then three, past a code's size, and no more --
+// 26.3 times the steps for eight times the statements. TestJITCompileWork
+// holds their count to its record.
+func linearStepsBound(p mir.Phase) int64 {
+	if p == mir.PhaseEncode {
+		return 32
+	}
+	return 24
+}
+
+// linearRegs are the registers an architecture's allocation gives values,
+// general and floating-point: amd64's 16 and 16, arm64's 32 and 32, a few
+// of each kept by the code.
+var linearRegs = map[string]int{"amd64": 32, "arm64": 64}
 
 // linearLicmExits are the shapes whose licm walk is held to the sum over
 // their exits of the loops each leaves, by that sum (TestJITCompileLinear).
@@ -401,6 +437,15 @@ var linearLicmExits = map[string]func(int) int{"breaks": linearBreaksExits}
 // nor where the machine is busy, where the ratio had been 29 to 39 times.
 // The allocation check is off (mir.CheckAllocations), whose liveness
 // computed again is the dense sets' still.
+//
+// The compile's work is measured for every CPU of jitCPUVariants on any
+// host, the backend's phases of each held so; Optimize's bytes apart from
+// the build's, where n diamonds' int phis (diamonds) had each made a set
+// of every block (ssa's intPhiUses), 19 times the bytes for eight times
+// the diamonds; and the steps of the hints' lists (hints), as the VM
+// records them and the lowering asks them (ir.Program's HintSteps), which
+// searched from their start took 64 times the steps, and of the
+// feedback's answers to the build.
 func TestJITCompileLinear(t *testing.T) {
 	if !jitSSABackend || testing.Short() {
 		t.Skip("no SSA backend on this architecture, or short")
@@ -410,21 +455,26 @@ func TestJITCompileLinear(t *testing.T) {
 		name string
 		src  func(string, int) string
 		args func(r *Runtime) []Value
+		// feed has the interpreter run the function before its compile,
+		// for the hints its lattice gives (linearFirstCall).
+		feed bool
 	}{
-		{"blocks", linearBlocksSource, plain},
-		{"guards", linearGuardsSource, plain},
+		{"blocks", linearBlocksSource, plain, false},
+		{"guards", linearGuardsSource, plain, false},
 		{"spill", func(name string, n int) string { return spillMoreHelpers + spillMoreSource(name, n, 150) }, func(r *Runtime) []Value {
 			return []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(NewString("pp")), Float(2)}
-		}},
-		{"loops", linearLoopsSource, plain},
-		{"deep", linearDeepSource(false), plain},
-		{"deepdo", linearDeepSource(true), plain},
-		{"breaks", linearBreaksSource, plain},
-		{"nests", linearNestsSource, plain},
-		{"groups", linearGroupsSource, plain},
-		{"stores", linearStoresSource, plain},
-		{"rotate", linearRotateSource(false), plain},
-		{"rotateback", linearRotateSource(true), plain},
+		}, false},
+		{"loops", linearLoopsSource, plain, false},
+		{"deep", linearDeepSource(false), plain, false},
+		{"deepdo", linearDeepSource(true), plain, false},
+		{"breaks", linearBreaksSource, plain, false},
+		{"nests", linearNestsSource, plain, false},
+		{"groups", linearGroupsSource, plain, false},
+		{"stores", linearStoresSource, plain, false},
+		{"rotate", linearRotateSource(false), plain, false},
+		{"rotateback", linearRotateSource(true), plain, false},
+		{"diamonds", linearDiamondsSource, plain, false},
+		{"hints", linearHintsSource, plain, true},
 	}
 	const small, big = 1000, 8000
 	for _, sh := range shapes {
@@ -432,23 +482,28 @@ func TestJITCompileLinear(t *testing.T) {
 			var cs [2]linearCompile
 			for k, n := range []int{small, big} {
 				name := fmt.Sprintf("%s%d", sh.name, n)
-				cs[k] = linearCompileOf(t, sh.src(name, n), name, sh.args)
+				cs[k] = linearCompileOf(t, sh.src(name, n), name, sh.args, sh.feed)
 			}
 			s, b := cs[0], cs[1]
-			t.Logf("%d values: lower %.1f MB, build %.1f MB, code %.1f MB, %v (backend %v), liveness %d bytes, exits %d bytes",
-				small, float64(s.lower)/(1<<20), float64(s.build)/(1<<20), float64(s.code)/(1<<20), s.took.Round(time.Millisecond), s.backend.Round(time.Millisecond), s.live, s.exits)
-			for p := mir.Phase(0); p < mir.NumPhases; p++ {
-				t.Logf("%-9s steps %9d -> %9d (%5.2fx), bytes %10d -> %10d (%5.2fx)", p, s.steps[p], b.steps[p], float64(b.steps[p])/float64(max(s.steps[p], 1)), s.bytes[p], b.bytes[p], float64(b.bytes[p])/float64(max(s.bytes[p], 1)))
+			t.Logf("%d values: lower %.1f MB, build %.1f MB, Optimize %.1f MB, code %.1f MB, %v (backend %v), liveness %d bytes, exits %d bytes",
+				small, float64(s.lower)/(1<<20), float64(s.build)/(1<<20), float64(s.optimize)/(1<<20), float64(s.code)/(1<<20), s.took.Round(time.Millisecond), s.backend.Round(time.Millisecond), s.live, s.exits)
+			for i, v := range jitCPUVariants {
+				for p := mir.Phase(0); p < mir.NumPhases; p++ {
+					t.Logf("%-16s %-9s steps %9d -> %9d (%5.2fx), bytes %10d -> %10d (%5.2fx)", v.name, p, s.steps[i][p], b.steps[i][p], float64(b.steps[i][p])/float64(max(s.steps[i][p], 1)),
+						s.bytes[i][p], b.bytes[i][p], float64(b.bytes[i][p])/float64(max(s.bytes[i][p], 1)))
+				}
 			}
 			t.Logf("licm      steps %9d -> %9d (%5.2fx)", s.licm, b.licm, float64(b.licm)/float64(max(s.licm, 1)))
-			t.Logf("%d values: lower %.1f MB, build %.1f MB, code %.1f MB, %v (backend %v), liveness %d bytes, exits %d bytes",
-				big, float64(b.lower)/(1<<20), float64(b.build)/(1<<20), float64(b.code)/(1<<20), b.took.Round(time.Millisecond), b.backend.Round(time.Millisecond), b.live, b.exits)
+			t.Logf("hints     steps %9d -> %9d lowering, %9d -> %9d recording; feedback %9d -> %9d", s.lowerHints, b.lowerHints, s.recordHints, b.recordHints, s.feedback, b.feedback)
+			t.Logf("%d values: lower %.1f MB, build %.1f MB, Optimize %.1f MB, code %.1f MB, %v (backend %v), liveness %d bytes, exits %d bytes",
+				big, float64(b.lower)/(1<<20), float64(b.build)/(1<<20), float64(b.optimize)/(1<<20), float64(b.code)/(1<<20), b.took.Round(time.Millisecond), b.backend.Round(time.Millisecond), b.live, b.exits)
 			for _, c := range []struct {
 				what       string
 				small, big uint64
 			}{
 				{"the lowering", s.lower, b.lower},
 				{"the build", s.build, b.build},
+				{"Optimize", s.optimize, b.optimize},
 				{"the compile", s.code, b.code},
 				{"the liveness", uint64(s.live), uint64(b.live)},
 				{"the exits' descriptions", uint64(s.exits), uint64(b.exits)},
@@ -469,12 +524,49 @@ func TestJITCompileLinear(t *testing.T) {
 			} else if b.licm > 24*max(s.licm, 1) {
 				t.Errorf("licm: eight times the values took %.1f times the steps", float64(b.licm)/float64(max(s.licm, 1)))
 			}
-			for p := mir.Phase(0); p < mir.NumPhases; p++ {
-				if b.steps[p] > 24*max(s.steps[p], 1) {
-					t.Errorf("the compile's %s: eight times the values took %.1f times the steps", p, float64(b.steps[p])/float64(max(s.steps[p], 1)))
+			// The hints' lists, as the VM records them and the lowering
+			// asks of each PC, and the feedback's lists, as the build asks.
+			for _, c := range []struct {
+				what       string
+				small, big int
+			}{
+				{"the lowering's hints", s.lowerHints, b.lowerHints},
+				{"the recording of the hints and element lists", s.recordHints, b.recordHints},
+				{"the feedback's answers", s.feedback, b.feedback},
+			} {
+				if c.big > 24*max(c.small, 64) {
+					t.Errorf("%s: eight times the values took %.1f times the steps", c.what, float64(c.big)/float64(max(c.small, 1)))
 				}
-				if b.bytes[p] > 16*max(s.bytes[p], 1<<10) {
-					t.Errorf("the compile's %s: eight times the values allocated %.1f times the bytes", p, float64(b.bytes[p])/float64(max(s.bytes[p], 1)))
+			}
+			// A phase's steps at the smaller size are taken as two a value
+			// at least: a pass that runs only past a size -- the budgets'
+			// pass of the intervals, once a loop's counter has a register,
+			// none at 1,000 diamonds, 24,007 steps at 8,000 -- does no work
+			// at the smaller to hold the larger's to.
+			//
+			// The scan's and the saves' work is bounded by the registers,
+			// not by the smaller compile's: the scan looks at the intervals
+			// active in registers at each interval it meets, and the saves
+			// are the values live in registers across each call, each
+			// saved. How many a call has is the allocation's: in the
+			// hints' loop of 2n string additions the loop's phis are in
+			// their slots across the calls at 1,000 statements and in
+			// registers at 8,000 -- 1.3 saves a call, then 5 on amd64 and
+			// 12 on arm64 -- 30 and 72 times the steps for eight times the
+			// calls, every one of them saved. So each is held at the larger
+			// size to linearRegs a value, and its bytes to 64 a register a
+			// value -- a save's record of 48 bytes and its call's tables
+			// -- where the ratio does not hold.
+			for i, v := range jitCPUVariants {
+				for p := mir.Phase(0); p < mir.NumPhases; p++ {
+					regBound := p == mir.PhaseScan || p == mir.PhaseSaves
+					regs := int64(linearRegs[v.arch] * b.values)
+					if b.steps[i][p] > linearStepsBound(p)*max(s.steps[i][p], 2*small) && !(regBound && b.steps[i][p] <= regs) {
+						t.Errorf("%s, the compile's %s: eight times the values took %.1f times the steps", v.name, p, float64(b.steps[i][p])/float64(max(s.steps[i][p], 1)))
+					}
+					if b.bytes[i][p] > 16*max(s.bytes[i][p], 1<<10) && !(regBound && b.bytes[i][p] <= 64*regs) {
+						t.Errorf("%s, the compile's %s: eight times the values allocated %.1f times the bytes", v.name, p, float64(b.bytes[i][p])/float64(max(s.bytes[i][p], 1)))
+					}
 				}
 			}
 		})

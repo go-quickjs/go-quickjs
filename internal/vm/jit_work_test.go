@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -27,21 +26,30 @@ const jitWorkRecord = "testdata/jit_work.txt"
 const jitWorkUpdate = "QUICKJS_JIT_WORK"
 
 // A compile's work, by measure, for a fixed corpus -- a function of each
-// of TestJITCompileLinear's shapes at a few hundred values, and the
-// micro-benchmarks' asm.js kernels -- holds to the figures recorded
+// of TestJITCompileLinear's shapes at a few hundred values, the heavy
+// compile tests' functions (TestJITLongCode's, TestJITManySlots'), and
+// the micro-benchmarks' asm.js kernels -- holds to the figures recorded
 // (testdata/jit_work.txt), so that a change that makes the compiler do
 // much more work fails here without anyone timing it: the spill classes
 // had made the allocator's hints four to six times as long on Octane's
-// asm.js suites, which only a run of -jitcompile showed.
+// asm.js suites, which only a run of -jitcompile showed; the int phis'
+// sets of every block (ssa's intPhiUses) had made 2,000 diamonds'
+// Optimize allocate 1.57 times what it does, and the hints' lists,
+// searched from their start, a function of 400 statements' lowering ask
+// 59 times the entries and its recording 239 times.
 //
-// The measures are work, not time, the same on every machine: of the SSA,
+// The measures are work, not time, the same on every machine: the steps
+// of the lowering's hints (ir.Program's HintSteps), of the VM's recording
+// of them and of the element lists (jitEntry's hintSteps), and of the
+// feedback's answers to the build (jitNativeData's steps); of the SSA,
 // the bytes its build and Optimize allocate, how many values and blocks
 // Optimize leaves and the holder sets' steps (ssa.Func's HolderSteps); of
-// the backend, for amd64 and for arm64 both, each
-// compiled on any host from the same SSA, each phase's steps in the loops
-// whose length is not the item's own (mir.Times' Steps) and the bytes it
-// allocates; and the bytes each phase allocates in workspaces the same
-// compile has grown (warm), which hold the workspaces' discipline -- a
+// the backend, for each CPU of jitCPUVariants, each compiled on any host
+// from the same SSA, each phase's steps in the loops whose length is not
+// the item's own (mir.Times' Steps) and the bytes it allocates; and the
+// bytes each phase allocates in workspaces the same compile has grown
+// (warm), for each architecture's CPU of every feature, which hold the
+// workspaces' discipline -- a
 // table a compile no longer cuts from them, or that they no longer keep,
 // shows there, where a compile outside them allocates its tables
 // whatever it does. The collector is off while they are counted. A count of
@@ -175,15 +183,20 @@ func readJITWorkRecord(t *testing.T) map[string]int64 {
 
 // jitWorkItem is a function of the corpus, by name: build makes its SSA,
 // from its lowered program and its feedback as a compile of it would, in
-// the workspace it is given, or in none.
+// the workspace it is given, or in none, with the steps its feedback's
+// answers took (jitNativeData's steps); lower is the steps its lowering's
+// hints took (ir.Program's HintSteps), and record those the VM's
+// recording of its hints and element lists took (jitEntry's hintSteps).
 type jitWorkItem struct {
-	name  string
-	build func(*ssa.Workspace) *ssa.Func
+	name          string
+	build         func(*ssa.Workspace) (*ssa.Func, int)
+	lower, record int
 }
 
 // jitWorkCorpus is TestJITCompileWork's functions: one of each of
 // TestJITCompileLinear's shapes at 400 values, run once in a runtime with
-// the JIT; a loop whose callee, inlined, is peeled with it
+// the JIT (after a run of the interpreter's, where the shape's hints come
+// from the lattice); a loop whose callee, inlined, is peeled with it
 // (jitWorkPeelSource); and the micro-benchmarks' asm.js kernels, compiled
 // at their module's link.
 func jitWorkCorpus(t *testing.T) []jitWorkItem {
@@ -193,37 +206,65 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		name string
 		src  func(string, int) string
 		args func(r *Runtime) []Value
+		feed bool
 	}{
-		{"blocks", linearBlocksSource, plain},
-		{"guards", linearGuardsSource, plain},
+		{"blocks", linearBlocksSource, plain, false},
+		{"guards", linearGuardsSource, plain, false},
 		{"spill", func(name string, n int) string { return spillMoreHelpers + spillMoreSource(name, n, 150) }, func(r *Runtime) []Value {
 			return []Value{Float(1.25), Float(0.5), Float(7), spillMoreObject(r, 0), Str(NewString("pp")), Float(2)}
-		}},
-		{"loops", linearLoopsSource, plain},
-		{"groups", linearGroupsSource, plain},
-		{"peel", jitWorkPeelSource, plain},
-		{"holders", jitWorkHoldersSource, jitWorkHoldersArgs},
-		{"branches", jitWorkBranchesSource, plain},
+		}, false},
+		{"loops", linearLoopsSource, plain, false},
+		{"groups", linearGroupsSource, plain, false},
+		{"peel", jitWorkPeelSource, plain, false},
+		{"holders", jitWorkHoldersSource, jitWorkHoldersArgs, false},
+		{"branches", jitWorkBranchesSource, plain, false},
+		{"diamonds", linearDiamondsSource, plain, false},
+		{"hints", linearHintsSource, plain, true},
+		// The heavy compile tests' functions: TestJITLongCode's shorter,
+		// some 3 MB of code, and TestJITManySlots' of 1,000 locals.
+		{"long", longCodeSource, func(r *Runtime) []Value {
+			return []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}
+		}, false},
+		{"slots", func(name string, n int) string { return manySlotsHelpers + manySlotsSource(name, n) }, func(r *Runtime) []Value {
+			return []Value{Float(2), Float(1)}
+		}, false},
 	}
+	// Each at 400 values but those whose cost is past the record's
+	// margins only at a larger size: 2,000 diamonds, whose int phis' sets
+	// of every block (intPhiUses) had been half again Optimize's bytes
+	// there and a tenth at 400.
+	sizes := map[string]int{"diamonds": 2000, "long": longCodeSizes[0], "slots": 1000}
 	var items []jitWorkItem
 	for _, sh := range shapes {
-		name := sh.name + "400"
-		rts := regNativeRuntimes(t, sh.src(name, 400))
-		r := rts[0]
+		n := 400
+		if m, ok := sizes[sh.name]; ok {
+			n = m
+		}
+		name := fmt.Sprintf("%s%d", sh.name, n)
+		r := linearRuntime(t, sh.src(name, n))
 		r.jitMemoryLimit = 1 << 36
 		spillMoreCollect(r)
+		linearFirstCall(r, name, sh.args(r), sh.feed)
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		r.RegNativeCall(fn, sh.args(r), false)
 		cl := fn.Object().fn().closure
-		e := r.jit.regCache[r.jitRegKeyOf(cl)]
+		key := r.jitRegKeyOf(cl)
+		e := r.jit.regCache[key]
 		if e == nil || e.p == nil {
 			t.Fatalf("%s: not lowered", name)
 		}
 		build := jitWorkBuild(t, r, e.p, cl, cl.reg)
-		if f := build(nil); sh.name == "peel" && (f.Peel.Loops == 0 || len(f.Inlined) == 0) {
+		if f, _ := build(nil); sh.name == "peel" && (f.Peel.Loops == 0 || len(f.Inlined) == 0) {
 			t.Fatalf("%s: %d loops peeled, %d callees inlined: its callee's frame is not copied", name, f.Peel.Loops, len(f.Inlined))
 		}
-		items = append(items, jitWorkItem{name, build})
+		l := r.jit.regLearned[key]
+		if sh.feed && (l == nil || len(l.regHints.StringAdds) < 400 || len(l.regHints.StringReads) < 400 || len(l.regHints.ElementReads) < 400) {
+			t.Fatalf("%s: not hinted from the lattice", name)
+		}
+		it := jitWorkItem{name: name, build: build, lower: e.p.HintSteps}
+		if l != nil {
+			it.record = l.hintSteps
+		}
+		items = append(items, it)
 	}
 	src, err := os.ReadFile("../v8bench/microbench_extra.js")
 	if err != nil {
@@ -252,39 +293,46 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 			t.Fatalf("asm %s: no typed code", name)
 		}
 		tw := tc.typedExt().twin
-		e := r.jit.regCache[r.jitRegKeyOf(tw)]
+		key := r.jitRegKeyOf(tw)
+		e := r.jit.regCache[key]
 		if e == nil || e.p == nil {
 			t.Fatalf("asm %s: not lowered", name)
 		}
-		items = append(items, jitWorkItem{"asm_" + name, jitWorkBuild(t, r, e.p, tw, tc)})
+		it := jitWorkItem{name: "asm_" + name, build: jitWorkBuild(t, r, e.p, tw, tc), lower: e.p.HintSteps}
+		if l := r.jit.regLearned[key]; l != nil {
+			it.record = l.hintSteps
+		}
+		items = append(items, it)
 	}
 	return items
 }
 
 // jitWorkBuild is a build of p, cl's register code c lowered, as the JIT
 // builds it: its feedback asked anew at each; in w, or, w nil, in no
-// workspace.
-func jitWorkBuild(t *testing.T, r *Runtime, p *ir.Program, cl *closure, c *regCode) func(*ssa.Workspace) *ssa.Func {
-	return func(w *ssa.Workspace) *ssa.Func {
+// workspace; with the steps its feedback's answers took (jitNativeData's
+// steps).
+func jitWorkBuild(t *testing.T, r *Runtime, p *ir.Program, cl *closure, c *regCode) func(*ssa.Workspace) (*ssa.Func, int) {
+	return func(w *ssa.Workspace) (*ssa.Func, int) {
 		var f *ssa.Func
 		var err error
+		fb := r.jitRegFeedbackFor(cl, p)
 		if w != nil {
-			f, err = ssa.BuildIn(w, p, r.jitRegFeedbackFor(cl, p))
+			f, err = ssa.BuildIn(w, p, fb)
 		} else {
-			f, err = ssa.BuildWith(p, r.jitRegFeedbackFor(cl, p))
+			f, err = ssa.BuildWith(p, fb)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		jitRegShape(f, p, cl, c)
-		return f
+		steps := 0
+		if fb != nil && fb.nat != nil {
+			steps = fb.nat.steps
+		}
+		return f, steps
 	}
 }
 
-// jitWorkPeelSource is a function named name whose loop calls n callees,
-// each reading three properties of its argument, two shapes of which it
-// has met: each callee is inlined, and its frame copied for the loop's
-// peeled turn (peel.go's cloneOne), whose build asks of the same
 // jitWorkBranchesSource is n small branches in a loop, each a compare
 // and a jump over a block of a few instructions, and an else's jump past
 // it, with the loop's guards' jumps to their stubs past them all: most of
@@ -340,6 +388,10 @@ func jitWorkHoldersArgs(r *Runtime) []Value {
 	return []Value{o, inner("ef"), Str(NewString("gh,ij")), Float(2)}
 }
 
+// jitWorkPeelSource is a function named name whose loop calls n callees,
+// each reading three properties of its argument, two shapes of which it
+// has met: each callee is inlined, and its frame copied for the loop's
+// peeled turn (peel.go's cloneOne), whose build asks of the same
 // property sites what the callee's asks.
 func jitWorkPeelSource(name string, n int) string {
 	var b strings.Builder
@@ -357,10 +409,15 @@ func jitWorkPeelSource(name string, n int) string {
 }
 
 // jitWorkOf measures it's compile work (TestJITCompileWork), each figure
-// given to put by measure: in no workspace, what the compile's tables
-// cost, and in a workspace the same compile has grown, what the compile
-// allocates once its tables are kept (warm) -- its code and what describes
-// it, its feedback's answers, and what the workspaces do not yet hold.
+// given to put by measure: the steps of its lowering's hints, of the VM's
+// recording of them, and of its feedback's answers to the build; the
+// SSA's build and Optimize; the backend's, for each CPU of
+// jitCPUVariants, in no workspace, what the compile's tables cost; and in
+// a workspace the same compile has grown, what the compile allocates once
+// its tables are kept (warm) -- its code and what describes it, its
+// feedback's answers, and what the workspaces do not yet hold -- for the
+// CPU of each architecture that has every feature, which keeps the
+// workspaces as any other does.
 func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64)) {
 	t.Helper()
 	var ms runtime.MemStats
@@ -370,16 +427,15 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 	}
 	opts := mir.Settings()
 	opts.CheckAllocations = false
-	// Use a fixed CPU feature set so emit byte counts stay uniform across hosts.
-	enc := jitEncoding
-	enc.CPU = abi.CPU{Round: true}
-	for _, arch := range []string{"amd64", "arm64"} {
+	put(it.name, "lowering hint steps", int64(it.lower))
+	put(it.name, "recording hint steps", int64(it.record))
+	for i, v := range jitCPUVariants {
 		a0 := alloc()
-		f := it.build(nil)
+		f, fbSteps := it.build(nil)
 		a1 := alloc()
 		ssa.Optimize(f)
 		a2 := alloc()
-		if arch == "amd64" {
+		if i == 0 {
 			put(it.name, "ssa build bytes", a1-a0)
 			put(it.name, "ssa optimize bytes", a2-a1)
 			put(it.name, "ssa values", int64(f.NumValues()))
@@ -388,33 +444,31 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 			// cell and phi of cells a round, which its per-query walk
 			// had been superlinear in: zlib's compiles 50 times as long.
 			put(it.name, "ssa holder steps", int64(f.HolderSteps))
+			put(it.name, "ssa feedback steps", int64(fbSteps))
 		}
 		tm := &mir.Times{Clock: alloc}
 		o := opts
 		o.Timing = tm
 		tm.Start()
-		var err error
-		if arch == "amd64" {
-			_, err = mir.CompileAMD64With(f, enc, o)
-		} else {
-			_, err = mir.CompileARM64With(f, enc, o)
-		}
-		if err != nil {
-			t.Fatalf("%s %s: %v", it.name, arch, err)
+		if _, err := v.compile(f, jitEncoding, o); err != nil {
+			t.Fatalf("%s %s: %v", it.name, v.name, err)
 		}
 		for p := mir.PhasePrepare; p < mir.NumPhases; p++ {
-			put(it.name, fmt.Sprintf("%s %s steps", arch, p), tm.Steps[p])
-			put(it.name, fmt.Sprintf("%s %s bytes", arch, p), tm.Ticks[p])
+			put(it.name, fmt.Sprintf("%s %s steps", v.name, p), tm.Steps[p])
+			put(it.name, fmt.Sprintf("%s %s bytes", v.name, p), tm.Ticks[p])
 		}
 	}
 	// Warm: each compiled twice in the same workspaces, rewound between as
 	// a pooled workspace is (jit.PutWorkspace), the second measured.
 	var sw ssa.Workspace
-	for _, arch := range []string{"amd64", "arm64"} {
+	for _, v := range jitCPUVariants {
+		if v.name != "amd64-avx-padjcc" && v.name != "arm64-jscvt" {
+			continue
+		}
 		var mw mir.Workspace
 		for round := range 2 {
 			a0 := alloc()
-			f := it.build(&sw)
+			f, _ := it.build(&sw)
 			a1 := alloc()
 			ssa.Optimize(f)
 			a2 := alloc()
@@ -422,26 +476,20 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 			o := opts
 			o.Timing = tm
 			tm.Start()
-			var err error
-			if arch == "amd64" {
-				_, err = mir.CompileAMD64In(&mw, f, enc, o)
-			} else {
-				_, err = mir.CompileARM64In(&mw, f, enc, o)
-			}
-			if err != nil {
-				t.Fatalf("%s %s, in a workspace: %v", it.name, arch, err)
+			if _, err := v.compileIn(&mw, f, jitEncoding, o); err != nil {
+				t.Fatalf("%s %s, in a workspace: %v", it.name, v.name, err)
 			}
 			sw.RewindAt(0)
 			mw.RewindAt(0)
 			if round == 0 {
 				continue
 			}
-			if arch == "amd64" {
+			if v.arch == "amd64" {
 				put(it.name, "warm ssa build bytes", a1-a0)
 				put(it.name, "warm ssa optimize bytes", a2-a1)
 			}
 			for p := mir.PhasePrepare; p < mir.NumPhases; p++ {
-				put(it.name, fmt.Sprintf("warm %s %s bytes", arch, p), tm.Ticks[p])
+				put(it.name, fmt.Sprintf("warm %s %s bytes", v.name, p), tm.Ticks[p])
 			}
 		}
 	}
