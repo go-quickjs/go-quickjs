@@ -6080,10 +6080,23 @@ func (r *Runtime) jitRegLevelsFit(idx int, e *jitRegEntry) bool {
 
 // jitRegContextFor writes what context ctx, at idx, needs of f's frame,
 // running c with its window at wb, in e's code -- or, resume not 0, going
-// on where a native call it made returns to -- for the code to run there:
-// the run's entry (jitRegStretch), and a frame Go entered given to another
-// function's code by a call in tail position (jitRegTailTo).
+// on where a native call it made returns to -- for the code to run there,
+// the run's entry (jitRegStretch): the context's words (jitRegContextWords)
+// and the level's header in its frame (jitRegHeaderFor). Its operands'
+// first, where the header is laid from.
 func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCode, e *jitRegEntry, wb int, resume uintptr) int {
+	si := r.jitRegContextWords(ctx, idx, f, c, e, wb, resume)
+	r.jitRegHeaderFor(ctx, si, f, e, resume)
+	return si
+}
+
+// jitRegContextWords writes the context's words jitRegContextFor writes:
+// those a frame Go entered given to another function's code by a call in
+// tail position (jitRegTailTo) needs too, whose callee's tail entry lays
+// its own header (mir's tailEntry), past its call's registers, where this
+// would have laid it past all of them, words no code read. Its operands'
+// first, by the code's whole frame.
+func (r *Runtime) jitRegContextWords(ctx *abi.Context, idx int, f *frame, c *regCode, e *jitRegEntry, wb int, resume uintptr) int {
 	r.jitShareContexts(idx, f)
 	p := e.p
 	// The window's base, which a call in tail position checks the room
@@ -6101,21 +6114,51 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 	} else {
 		si = r.jitStackAt(jitLevelOf(ctx).Stack())
 	}
-	// The level's header (abi.LevelWord), in its frame, where its code
-	// lays it: its closure, its captured bindings, no cells and no
-	// built-in's loop where it starts, what closures captured of its
-	// locals.
 	fr := e.code.Frame()
 	// The code the level runs, which Go reads its header through
 	// (jitCodeOf), as a call in tail position names the code it gives
 	// the frame to (mir's tailEntry).
 	// Its header in its frame again, if the copy is this code's, the
-	// words the entry makes written over it below.
+	// words the entry makes written over it after (jitRegHeaderFor).
 	code := jitLevelOf(ctx).Code()
 	jitLevelOf(ctx).SetCode(uint64(e.self) | code&abi.CodeKept)
 	if code&abi.CodeKept != 0 || (ctx.In != nil && ctx.In.Kept.Valid != 0) {
 		jitHeaderBack(ctx, fr)
 	}
+	if f.cl.fn.HasTailCall {
+		// Its calls of itself in tail position, deep in the stack, give
+		// the frame to the call in place natively where the interpreter
+		// would (ssa.OpTailSelf, regTailTo): its closure, and whether it
+		// would -- a call's frame, or regEnterW's of no construction, that
+		// shares no derived constructor's this and keeps no arguments --
+		// and its receiver's home, which a call with another rewrites.
+		ctx.TailFrame, ctx.FrameThis = 0, unsafe.Pointer(&f.this)
+		if (f.regKind == regFrameCall || f.regKind == regFrameEnter && f.newTarget.IsUndefined()) && f.thisRef == nil &&
+			f.args == nil && f.withScopes == nil && f.evalVars == nil && !c.suspends {
+			ctx.TailFrame = 1
+		}
+	}
+	if e.p.This && resume != 0 {
+		// A derived constructor's: code going on where a native call
+		// returns to finds the binding a super() it made natively bound in
+		// the context, which the frame is given first.
+		r.jitBindThis(f, ctx)
+	}
+	if e.p.Forwards {
+		// Its f.apply(x, arguments) hands the frame's arguments on natively
+		// (ssa.CallSite's Forward), from its context (jitForwardEntry).
+		jitForwardEntry(ctx, f.args)
+	}
+	return si
+}
+
+// jitRegHeaderFor lays, for jitRegContextFor, the level's header in f's
+// frame, its operands' first at si, where e's code lays it: its closure,
+// its captured bindings, no cells and no built-in's loop where it starts,
+// what closures captured of its locals, its depth, and what its entry
+// would take from the context (jitRegContextWords).
+func (r *Runtime) jitRegHeaderFor(ctx *abi.Context, si int, f *frame, e *jitRegEntry, resume uintptr) {
+	fr := e.code.Frame()
 	st := r.stack
 	st[si+int(fr.Header[abi.LevelClosure])].ref = unsafe.Pointer(f.cl)
 	st[si+int(fr.Header[abi.LevelUpvalues])].ref = unsafe.Pointer(unsafe.SliceData(f.cl.upvalues))
@@ -6150,18 +6193,9 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 		}
 	}
 	if f.cl.fn.HasTailCall {
-		// Its calls of itself in tail position, deep in the stack, give
-		// the frame to the call in place natively where the interpreter
-		// would (ssa.OpTailSelf, regTailTo): its closure, and whether it
-		// would -- a call's frame, or regEnterW's of no construction, that
-		// shares no derived constructor's this and keeps no arguments --
-		// and its receiver's home, which a call with another rewrites.
-		ctx.TailFrame, ctx.FrameThis = 0, unsafe.Pointer(&f.this)
-		if (f.regKind == regFrameCall || f.regKind == regFrameEnter && f.newTarget.IsUndefined()) && f.thisRef == nil &&
-			f.args == nil && f.withScopes == nil && f.evalVars == nil && !c.suspends {
-			ctx.TailFrame = 1
-		}
-		// In its header, where its code keeps them (abi.LevelTailFrame).
+		// Whether its calls of itself in tail position give the frame up,
+		// and its receiver's home, in its header, where its code keeps them
+		// (abi.LevelTailFrame).
 		if slot := fr.Header[abi.LevelTailFrame]; slot >= 0 {
 			if k := si + int(slot); uint(k) < uint(len(st)) {
 				st[k].num = math.Float64frombits(ctx.TailFrame)
@@ -6173,15 +6207,10 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 			}
 		}
 	}
-	if p.This {
+	if e.p.This {
 		// A derived constructor's: its this binding -- its this slot --
 		// and what its super() natively needs, as a native construction's
-		// context has them (ssa.CallSite's Super). Code going on where a
-		// native call returns to finds the binding a super() it made
-		// natively bound in the context, which the frame is given first.
-		if resume != 0 {
-			r.jitBindThis(f, ctx)
-		}
+		// context has them (ssa.CallSite's Super).
 		jitRegDerivedContext(r, si, fr, f)
 	}
 	if slot := fr.Header[abi.LevelArgc]; slot >= 0 {
@@ -6197,12 +6226,6 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 			}
 		}
 	}
-	if p.Forwards {
-		// Its f.apply(x, arguments) hands the frame's arguments on natively
-		// (ssa.CallSite's Forward), from its context (jitForwardEntry).
-		jitForwardEntry(ctx, f.args)
-	}
-	return si
 }
 
 // jitRegTailTo is ssa.GoTailTo: a call in tail position, deep in the
@@ -6318,7 +6341,7 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	// calls by the handlers on it for the rest of the stretch (jitIn).
 	s.inNC = 0
 	s.regPending = jitGoPending{}
-	si := r.jitRegContextFor(ctx, idx, f, rc, e, wb, 0)
+	si := r.jitRegContextWords(ctx, idx, f, rc, e, wb, 0)
 	if fr := e.code.Frame(); fr != nil {
 		// tailEntry lays the callee's frame at CallRegs + scratch (plus its
 		// argument area for FrameArgs callees), not at full Regs.
