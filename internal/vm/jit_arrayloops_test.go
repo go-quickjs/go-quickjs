@@ -175,24 +175,33 @@ func TestJITMapDefinesPastSetters(t *testing.T) {
 		for (let i = 0; i < 40; i++) big.push(i)
 		function mapped() { const r = big.map((x) => ({ x })); return r.length + ':' + Object.hasOwn(r, 2) + ':' + r[2].x }
 		function kept() { const r = big.filter((x) => x % 2 === 0); return r.length + ':' + Object.hasOwn(r, 2) + ':' + r[2] }
-		function drive(n) { let r; for (let i = 0; i < n; i++) r = mapped() + ' ' + kept(); return r }`
+		function numbers() { const r = big.map(x => x * 2); return r.length + ':' + Object.hasOwn(r, 2) + ':' + r[2] }
+		// The private Array that holds these numbers must grow past
+		// its inline storage before the typed result is made.
+		var src = new Int32Array(big)
+		function filtered() { const r = src.filter(x => x % 2 === 0); return r.length + ':' + r[19] }
+		function drive(n) {
+			let r
+			for (let i = 0; i < n; i++) r = mapped() + ' ' + kept() + ' ' + numbers() + ' ' + filtered()
+			return r
+		}`
 	r := jitAgreesForTest(t, setup, `drive(30)`, `drive(30)`, `drive(30)`,
 		`(Object.defineProperty(Array.prototype, 2, { set(v) { hits++ }, get() { return 'p' }, configurable: true }), 'set')`)
 	loops := 0
-	for _, name := range []string{"mapped", "kept"} {
+	for _, name := range []string{"mapped", "kept", "numbers", "filtered"} {
 		if regMakesLoopsForTest(r, regEntryNamedForTest(r, name)) {
 			loops++
 		}
 	}
-	if loops != 2 {
-		t.Fatalf("%d of mapped and kept make loops", loops)
+	if loops != 4 {
+		t.Fatalf("%d of mapped, kept, numbers and filtered make loops", loops)
 	}
 	before := r.jit.loopsFinished
 	v, err := r.Run(compileForTest(t, `drive(30) + ':' + hits`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := v.String().Go(), "40:true:2 20:true:4:0"; got != want {
+	if got, want := v.String().Go(), "40:true:2 20:true:4 40:true:4 20:38:0"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 	// The first calls' code compiled before the setter, whose prototypes'

@@ -3301,7 +3301,10 @@ made a loop of the code's own, as V8's JSCallReducer reduces it
 (`ssa.ForEachSite`): the array checked and its length read once, then each
 element given to the callback, called natively. `map`'s and `filter`'s
 arrays Go makes (`ssa.GoNewArray`, where the array's species is `Array`),
-and the code appends to them; a typed array's `map`'s is a typed array of
+and the code appends to them. A numeric store keeps the append
+(`ssa.StoreFresh`) when unboxed: the loop defines the element regardless of
+a setter on the prototype, where an ordinary numeric store would have to
+leave the loop. A typed array's `map`'s is a typed array of
 its type and length, where its species is its type's own constructor, which
 the code stores each result in as a number, and its `filter`'s an `Array`
 the code appends the elements it keeps to, of which Go makes the typed array

@@ -441,9 +441,11 @@ func simplify(f *Func, v *Value) *Value {
 		// A number stored as one: its element's number word alone. Its
 		// checks are made after (storeChecks), as an element write's:
 		// what it leaves to Go may write over a reference's cell.
+		// Keep StoreFresh: a loop defines its result's elements even
+		// past a setter on the prototype.
 		if x := arg(2); x.Op == OpBoxF64 {
 			array, key := arg(0), arg(1)
-			v.Op, v.Args, v.Index = OpElemWrite, f.refsOf(3), 0
+			v.Op, v.Args = OpElemWrite, f.refsOf(3)
 			v.Args[0], v.Args[1], v.Args[2] = array, key, x.Args[0]
 		}
 		return nil

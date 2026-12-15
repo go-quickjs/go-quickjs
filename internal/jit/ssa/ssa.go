@@ -842,12 +842,13 @@ func (o Op) String() string {
 // forEach or a reduce, whose callback a hole skips.
 const ElemPresent = 1
 
-// StoreFresh is OpElemStore's Index for a store into an array a loop made
+// StoreFresh marks OpElemStore and OpElemWrite into an array a loop made
 // (forEachCall's map and filter), at its length: an Array of the realm's,
 // extensible, dense, its length writable, that no code but the loop's
 // has, so that the element is defined at its length as CreateDataProperty
 // defines it, whatever the prototypes hold -- natively where the array has
-// room, nothing else checked; by Go otherwise, which grows it (GoElemStore).
+// room, nothing else checked; by Go otherwise, which grows it (GoElemStore
+// or GoElemWrite).
 const StoreFresh = 1
 
 // OpSubstringChar's Aux: SubstrLength for String.prototype.substr, whose

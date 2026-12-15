@@ -1704,10 +1704,10 @@ func (c *compiler) runCold(i int) {
 		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
 		c.a.MovQFromX(scratchA, c.xmm(it.v.Args[2], xScratch0))
 		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset, scratchA)
-		if c.f.ArrayProtos[0].Object != 0 && c.enc.ValueSize == 16 {
+		if it.v.Index != ssa.StoreFresh && c.f.ArrayProtos[0].Object != 0 && c.enc.ValueSize == 16 {
 			c.goAppending(&stub)
 		} else {
-			c.goSaving(uint64(ssa.GoElemWrite), &stub)
+			c.goSaving(uint64(ssa.GoElemWrite)|uint64(it.v.Index&ssa.StoreFresh)<<abi.GoOpIndexShift, &stub)
 		}
 		c.a.Jmp(it.l1)
 	case amd64ColdElemWriteArray:
@@ -17411,15 +17411,22 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Bind(done)
 			break
 		}
-		if !argumentsOf(arg(0)) {
+		fresh := v.Index == ssa.StoreFresh && c.enc.ValueSize == 16
+		if !fresh && !argumentsOf(arg(0)) {
 			c.addCold(amd64Cold{kind: amd64ColdElemWriteTyped, l0: typed, l1: done, l2: slow, v: v})
 			c.typedArray(arg(0), typed)
 		}
 		c.indexBounded(arg(1), fail)
-		// Shared elements (FlagShared) are Go's to copy before the store.
-		c.a.TestMem8(c.gpr(arg(0), scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
-		fail.jump(amd64.CondNE)
-		c.element(arg(0), fail)
+		if fresh {
+			// The new cell has no reference. Only its number word
+			// needs writing, as for an existing numeric element.
+			c.freshCell(arg(0), fail)
+		} else {
+			// Shared elements (FlagShared) are Go's to copy before the store.
+			c.a.TestMem8(c.gpr(arg(0), scratchC), c.enc.ObjectFlags, c.enc.FlagShared)
+			fail.jump(amd64.CondNE)
+			c.element(arg(0), fail)
+		}
 		c.boxF64(c.xmm(arg(2), xScratch0), scratchB)
 		c.a.Store(scratchA, c.enc.NumOffset, scratchB)
 		c.a.Bind(done)

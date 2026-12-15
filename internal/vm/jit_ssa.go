@@ -2554,6 +2554,9 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoElemWrite:
 		o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
 		k, v := math.Float64frombits(ctx.GoArgs[1].Num), Float(math.Float64frombits(ctx.GoArgs[2].Num))
+		if ctx.GoOp>>abi.GoOpIndexShift&ssa.StoreFresh != 0 {
+			return o != nil && jitAppendFresh(o, k, v)
+		}
 		return o != nil && jitStoreElem(o, k, v)
 	case ssa.GoElemStore:
 		// Any value, by its words, which its source keeps alive.

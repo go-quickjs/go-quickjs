@@ -2796,7 +2796,7 @@ type GoOp uint8
 // site's cell (TypedCellOf), or 0, in which Go sets the bit of a BigInt
 // typed array's element type it stores in, as GoTypedSeen sets a number's,
 // for the code to be compiled again to store it natively
-// (OpBigElemWrite). One into an array a loop made (StoreFresh, the
+// (OpBigElemWrite). Either store into an array a loop made (StoreFresh, the
 // operation's index 1) Go appends at the array's length as
 // CreateDataProperty defines it, whatever the prototypes hold.
 //
