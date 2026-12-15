@@ -297,6 +297,7 @@ func TestJITMegaChainPrototypeSlot(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, `
 				var mid = Object.create({x: 1}), child = Object.create(mid);
 				var other = Object.create(Object.create({x: 2}));
+				var changed = Object.create(Object.create({y: 4, x: 5}));
 			`)); err != nil {
 				t.Fatal(err)
 			}
@@ -313,8 +314,11 @@ func TestJITMegaChainPrototypeSlot(t *testing.T) {
 				t.Fatal("filling a short chain changed its prototype's layout or lost the absence")
 			}
 			for _, key := range []Atom{x, y} {
-				if !r.jit.megaAnswers(child, key) || r.jit.megaAnswers(other, key) {
-					t.Fatal("a chain must match only its own prototypes")
+				if !r.jit.megaAnswers(child, key) || !r.jit.megaAnswers(other, key) {
+					t.Fatal("identical layouts should share a chain")
+				}
+				if r.jit.megaAnswers(globalObject(r, "changed"), key) {
+					t.Fatal("a different layout beyond a shared link matched")
 				}
 			}
 			v, err := r.Run(compileForTest(t, `
@@ -326,6 +330,18 @@ func TestJITMegaChainPrototypeSlot(t *testing.T) {
 			}
 			if r.jit.megaAnswers(child, x) || r.jit.megaAnswers(child, y) {
 				t.Fatal("a chain still answered through a replaced prototype")
+			}
+			if _, err := r.Run(compileForTest(t, `
+				var left = Object.create(Object.create({x: 1}));
+				var right = Object.create(Object.create({x: 2}));
+				function read(o) { return o.x + (o.y || 0) }
+				for (let i = 0; i < 10000; i++) {
+					if (read(i & 1 ? left : right) !== (i & 1 ? 1 : 2))
+						throw Error("wrong holder");
+				}
+				if (read(changed) !== 9) throw Error("stale layout");
+			`)); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

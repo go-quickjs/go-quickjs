@@ -14220,7 +14220,7 @@ func (c *compiler) megaProbe(write bool) {
 			c.a.Jcc(amd64.CondNE, add)
 		}
 	} else {
-		// A prototype's: the chain's objects, each of its shape, from the
+		// A prototype's: the live chain, checked by shape from the
 		// receiver's prototype on, the last the holder; or, absent, all of
 		// them, the last's prototype none; or, with abi.MegaCell set, the
 		// chain's validity cell (OffMegaChain) and the holder (OffMegaNext).
@@ -14237,12 +14237,12 @@ func (c *compiler) megaProbe(write bool) {
 		c.a.OpImm(amd64.Cmp, scratchC, abi.MegaAbsent, false)
 		c.a.Jcc(amd64.CondAE, absent)
 		c.a.Bind(loop)
-		c.a.CmpMem(scratchB, scratchA, abi.OffLinkObject, true)
-		c.a.Jcc(amd64.CondNE, fail)
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Jcc(amd64.CondE, fail)
 		c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
 		c.a.CmpMem(scratchC, scratchA, abi.OffLinkShape, true)
 		c.a.Jcc(amd64.CondNE, fail)
-		c.a.Load(scratchC, scratchA, abi.MegaLinkSize+abi.OffLinkObject)
+		c.a.Load(scratchC, scratchA, abi.MegaLinkSize+abi.OffLinkShape)
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		c.a.Jcc(amd64.CondE, holder)
 		c.a.OpImm(amd64.Add, scratchA, abi.MegaLinkSize, true)
@@ -14255,13 +14255,12 @@ func (c *compiler) megaProbe(write bool) {
 		c.a.Op(amd64.Add, scratchA, scratchC, true)
 		c.a.JmpMem(regCtx, abi.OffProbeBack)
 		c.a.Bind(absent)
-		c.a.Load(scratchC, scratchA, abi.OffLinkObject)
+		c.a.Load(scratchC, scratchA, abi.OffLinkShape)
 		c.a.Op(amd64.Test, scratchC, scratchC, true)
 		c.a.Jcc(amd64.CondE, end)
-		c.a.Op(amd64.Cmp, scratchB, scratchC, true)
-		c.a.Jcc(amd64.CondNE, fail)
-		c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
-		c.a.CmpMem(scratchC, scratchA, abi.OffLinkShape, true)
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Jcc(amd64.CondE, fail)
+		c.a.CmpMem(scratchC, scratchB, c.enc.ObjectShape, true)
 		c.a.Jcc(amd64.CondNE, fail)
 		c.loadProto(scratchB, scratchB)
 		c.a.OpImm(amd64.Add, scratchA, abi.MegaLinkSize, true)
@@ -14308,8 +14307,8 @@ func (c *compiler) megaProbe(write bool) {
 // receiver in xScratch2 -- the entry's address waits in the context's
 // GoArgs, an integer the collector does not read, xScratch1 holding the
 // value's pointer word: where none of the receiver's prototypes has the
-// key -- the entry's chain, all of them, each the object it names with its
-// shape, the last's prototype none -- and the receiver is extensible, with
+// key -- all of them of the shapes the entry names, the last's
+// prototype none -- and the receiver is extensible, with
 // room in its table, the property is added as addAlong adds one: the
 // length one more, the shape the entry's Next, which has the key, and back
 // with the address of the entry past the old length in scratchA, for the
@@ -14326,13 +14325,12 @@ func (c *compiler) megaAdd(fail amd64.Label) {
 	c.a.MovQFromX(scratchB, xScratch2)
 	c.loadProto(scratchB, scratchB)
 	c.a.Bind(absent)
-	c.a.Load(scratchC, scratchA, abi.OffLinkObject)
+	c.a.Load(scratchC, scratchA, abi.OffLinkShape)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, end)
-	c.a.Op(amd64.Cmp, scratchB, scratchC, true)
-	c.a.Jcc(amd64.CondNE, fail)
-	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
-	c.a.CmpMem(scratchC, scratchA, abi.OffLinkShape, true)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, fail)
+	c.a.CmpMem(scratchC, scratchB, c.enc.ObjectShape, true)
 	c.a.Jcc(amd64.CondNE, fail)
 	c.loadProto(scratchB, scratchB)
 	c.a.OpImm(amd64.Add, scratchA, abi.MegaLinkSize, true)

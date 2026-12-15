@@ -447,7 +447,7 @@ var testMegas = func() [3]*abi.MegaCache {
 		set[0] = n
 	}
 	link := func(i int, stale bool) abi.MegaLink {
-		l := abi.MegaLink{Object: unsafe.Pointer(&testHolders[i]), Shape: unsafe.Pointer(testHolders[i].shape)}
+		l := abi.MegaLink{Shape: unsafe.Pointer(testHolders[i].shape)}
 		if stale {
 			l.Shape = unsafe.Pointer(&testStaleShape)
 		}
@@ -2379,7 +2379,7 @@ func TestSSANativeMegamorphic(t *testing.T) {
 		if shape == nil {
 			shape = unsafe.Pointer(testHolders[i].shape)
 		}
-		return abi.MegaLink{Object: unsafe.Pointer(&testHolders[i]), Shape: shape}
+		return abi.MegaLink{Shape: shape}
 	}
 	m := new(abi.MegaCache)
 	for _, e := range []abi.MegaEntry{

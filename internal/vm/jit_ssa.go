@@ -785,8 +785,8 @@ func (s *jitState) megaClear() {
 
 // megaAnswers reports whether the megamorphic cache answers a read of key
 // from o as native code reads it (mir's mega): an entry of o's shape and
-// key, o's own property, or along a chain whose every prototype is still
-// o's chain's, of the shape it names -- the last's prototype none, for a
+// key, o's own property, or along a chain whose prototypes still
+// have the shapes it names -- the last's prototype none, for a
 // property none of them has.
 func (s *jitState) megaAnswers(o *Object, key Atom) bool {
 	sh := o.shape
@@ -805,11 +805,11 @@ func (s *jitState) megaAnswers(o *Object, key Atom) bool {
 		}
 		p := o
 		for _, l := range (*abi.MegaChain)(e.Chain) {
-			if l.Object == nil {
+			if l.Shape == nil {
 				break
 			}
 			next := p.proto()
-			if next == nil || unsafe.Pointer(next) != l.Object || unsafe.Pointer(next.shape) != l.Shape {
+			if next == nil || unsafe.Pointer(next.shape) != l.Shape {
 				return false
 			}
 			p = next
@@ -863,7 +863,7 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 	var holder *Object
 	foundIdx := int32(-1)
 	for p := o.proto(); p != nil; p = p.proto() {
-		// A MegaChain checks each link's identity and shape and loads
+		// A MegaChain checks each link's shape and loads
 		// its prototype from the object. Keep a prototype in its slot
 		// until a longer chain needs a cell (chainCell).
 		if p.flags&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
@@ -871,7 +871,7 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 			return nil, false
 		}
 		if n < abi.MegaDepth {
-			chain[n] = abi.MegaLink{Object: unsafe.Pointer(p), Shape: unsafe.Pointer(p.shape)}
+			chain[n] = abi.MegaLink{Shape: unsafe.Pointer(p.shape)}
 		}
 		n++
 		i := p.findOwn(key)
@@ -1057,7 +1057,7 @@ func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
 			p.findOwn(key) >= 0 {
 			return
 		}
-		chain[n] = abi.MegaLink{Object: unsafe.Pointer(p), Shape: unsafe.Pointer(p.shape)}
+		chain[n] = abi.MegaLink{Shape: unsafe.Pointer(p.shape)}
 		n++
 	}
 	remember(from)

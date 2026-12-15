@@ -537,7 +537,7 @@ func (h *Heap) search(o *Object, v *Value) (*Object, int) {
 // mega is the property a megamorphic cache entry names for o's shape and
 // the operation's key, as mir's mega finds it: o's own, writable for a
 // write; or, for a read, the last of the prototypes along the entry's
-// chain, each the one it names with the shape it names. Or -1.
+// chain, each of the shape it names. Or -1.
 func (h *Heap) mega(o *Object, v *Value) (*Object, int) {
 	if h.Mega == nil || o.Shape == 0 {
 		return nil, -1
@@ -571,11 +571,11 @@ func (h *Heap) mega(o *Object, v *Value) (*Object, int) {
 		}
 		p := o
 		for _, l := range (*abi.MegaChain)(e.Chain) {
-			if l.Object == nil {
+			if l.Shape == nil {
 				break
 			}
-			next := h.Holders[uintptr(l.Object)]
-			if p.Proto != uintptr(l.Object) || next == nil || next.Shape != uintptr(l.Shape) {
+			next := h.Holders[p.Proto]
+			if p.Proto == 0 || next == nil || next.Shape != uintptr(l.Shape) {
 				return nil, -1
 			}
 			p = next

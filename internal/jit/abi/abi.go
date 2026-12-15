@@ -391,8 +391,8 @@ type HintTable struct {
 type MegaCache [MegaEntries]MegaEntry
 
 // MegaEntry is an entry of a MegaCache. Chain, for a property a prototype
-// has, is either *MegaChain (the prototypes from the receiver's on to the
-// one that has it, each with the shape it must have) or, with MegaCell set
+// has, is either *MegaChain (the shapes from the receiver's first
+// prototype through the holder) or, with MegaCell set
 // in Index, *protoCell (the validity cell of the receiver's prototype
 // chain, valid while its byte at Encoding.CellValid is non-zero, with Next
 // holding the holder *Object or nil when MegaAbsent is set); nil for the
@@ -416,15 +416,13 @@ type MegaEntry struct {
 	Next unsafe.Pointer
 }
 
-// MegaChain is a prototype chain a MegaEntry was found along: the objects
-// from the receiver's prototype on, each with its shape, up to the one
-// that has the property, after which an Object of nil ends it. The VM
-// keeps one for each entry and writes it in place with its entry, as it
-// does the entry: native code reads both only between Go's fills.
+// MegaChain records the shapes from the receiver's first prototype
+// through the holder, or to the end for an absent property. A nil shape
+// ends the list. Native code follows the live objects between Go's fills.
 type MegaChain [MegaDepth + 1]MegaLink
 
-// MegaLink is a prototype of a MegaChain, with its shape.
-type MegaLink struct{ Object, Shape unsafe.Pointer }
+// MegaLink is the expected shape of one prototype.
+type MegaLink struct{ Shape unsafe.Pointer }
 
 // MegaEntries is how many entries a MegaCache has, MegaWays to a set, both
 // powers of two: one entry for each hash, as the shapes of a few dozen
@@ -445,15 +443,14 @@ const (
 
 // Offsets of MegaEntry's fields, and its size; of MegaLink's, and its.
 const (
-	OffMegaShape  = int32(unsafe.Offsetof(MegaEntry{}.Shape))
-	OffMegaChain  = int32(unsafe.Offsetof(MegaEntry{}.Chain))
-	OffMegaKey    = int32(unsafe.Offsetof(MegaEntry{}.Key))
-	OffMegaIndex  = int32(unsafe.Offsetof(MegaEntry{}.Index))
-	OffMegaNext   = int32(unsafe.Offsetof(MegaEntry{}.Next))
-	MegaSize      = int32(unsafe.Sizeof(MegaEntry{}))
-	OffLinkObject = int32(unsafe.Offsetof(MegaLink{}.Object))
-	OffLinkShape  = int32(unsafe.Offsetof(MegaLink{}.Shape))
-	MegaLinkSize  = int32(unsafe.Sizeof(MegaLink{}))
+	OffMegaShape = int32(unsafe.Offsetof(MegaEntry{}.Shape))
+	OffMegaChain = int32(unsafe.Offsetof(MegaEntry{}.Chain))
+	OffMegaKey   = int32(unsafe.Offsetof(MegaEntry{}.Key))
+	OffMegaIndex = int32(unsafe.Offsetof(MegaEntry{}.Index))
+	OffMegaNext  = int32(unsafe.Offsetof(MegaEntry{}.Next))
+	MegaSize     = int32(unsafe.Sizeof(MegaEntry{}))
+	OffLinkShape = int32(unsafe.Offsetof(MegaLink{}.Shape))
+	MegaLinkSize = int32(unsafe.Sizeof(MegaLink{}))
 )
 
 // A set is MegaWays entries, 1<<MegaSetShift bytes: native code finds one
