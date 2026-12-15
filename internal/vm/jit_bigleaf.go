@@ -144,14 +144,24 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 	}
 	a := *(*Value)(unsafe.Pointer(&ctx.GoArgs[0]))
 	b := *(*Value)(unsafe.Pointer(&ctx.GoArgs[1]))
-	var aw, bw uint
-	an, x, lx, ok := jitLeafParts(a, &aw)
-	if !ok {
+	// At least one operand must have a block. Decode its header here,
+	// leaving only a short operand to unpack into a scratch word.
+	var an, bn bool
+	var x, y unsafe.Pointer
+	var lx, ly uintptr
+	var scratch uint
+	if a.isHeapBig() {
+		an, x, lx = jitLeafHeapParts(a)
+	} else if a.isShortBig() && b.isHeapBig() {
+		an, x, lx = jitLeafShortParts(a, &scratch)
+	} else {
 		return 0
 	}
-	bn, y, ly, ok := jitLeafParts(b, &bw)
-	if !ok || !a.isHeapBig() && !b.isHeapBig() {
-		// Of two held in their values: native code's, or Go's.
+	if b.isHeapBig() {
+		bn, y, ly = jitLeafHeapParts(b)
+	} else if b.isShortBig() {
+		bn, y, ly = jitLeafShortParts(b, &scratch)
+	} else {
 		return 0
 	}
 	if limit := uintptr(maxBigIntBits / bits.UintSize); mul && lx+ly > limit || !mul && max(lx, ly) >= limit {
@@ -332,35 +342,15 @@ made:
 	return ctx.GoResume
 }
 
-// jitLeafParts is v's sign and magnitude, its digits and their count, v a
-// BigInt: one held in its value spelled in *w; false for any other value.
-func jitLeafParts(v Value, w *uint) (bool, unsafe.Pointer, uintptr, bool) {
-	bits64 := math.Float64bits(v.num)
-	switch {
-	case bits64 == heapBigBits:
-		h := (*BigInt)(v.ref).hdr
-		return h&bigNegBit != 0, unsafe.Add(v.ref, bigWordSize), uintptr(h & bigLenMask), true
-	case bits64 >= shortIntBase:
-		x := int64(uint64(uintptr(v.ref)-uintptr(unsafe.Pointer(&shortBigHigh)))<<shortBigLowBits | bits64&shortBigLowMask)
-		neg := x < 0
-		*w = uint(x)
-		if neg {
-			*w = uint(-x)
-		}
-		return neg, unsafe.Pointer(w), uintptr(min(*w, 1)), true
-	case bits64 >= shortBigBase:
-		// Past the int64 range, held in its value: 65 bits' two's
-		// complement.
-		off := uint64(uintptr(v.ref) - uintptr(unsafe.Pointer(&shortBigHighX)))
-		lo := off<<shortBigLowBits | bits64&shortBigLowMask
-		neg := off>>(64-shortBigLowBits) != 0
-		*w = uint(lo)
-		if neg {
-			*w = uint(-lo)
-		}
-		return neg, unsafe.Pointer(w), 1, true
-	}
-	return false, nil, 0, false
+func jitLeafHeapParts(v Value) (bool, unsafe.Pointer, uintptr) {
+	h := (*BigInt)(v.ref).hdr
+	return h&bigNegBit != 0, unsafe.Add(v.ref, bigWordSize), uintptr(h & bigLenMask)
+}
+
+func jitLeafShortParts(v Value, w *uint) (bool, unsafe.Pointer, uintptr) {
+	neg, mag := v.shortBigParts()
+	*w = uint(mag)
+	return neg, unsafe.Pointer(w), uintptr(min(mag, 1))
 }
 
 // jitLeafWord is the i'th word at p.
