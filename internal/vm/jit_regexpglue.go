@@ -33,7 +33,7 @@ const jitRegExpStackLen = 256
 // to jitRxSpansLimit and shrink back when exceeding jitRxSpansShrink.
 const (
 	jitRxSpansMax    = 512
-	jitRxSpansShrink = 16384
+	jitRxSpansShrink = literalSpanLimit
 	jitRxSpansLimit  = 1 << 22
 	jitRxArrMax      = 1 << 20
 )

@@ -100,6 +100,12 @@ func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Fla
 		}
 		return deadReplaced[struct{}](r, rx, s, tv, caps, len(caps)), true, nil
 	}
+	if s.length > literalSpanLimit/2 {
+		if lit := plainReplaceLiteral[struct{}](rx.Object().dataOf().(*regexpData).re, s, tv); lit != "" {
+			v, err := replaceLiteral[struct{}](r, rx, s, tv, lit, true, false)
+			return v, true, err
+		}
+	}
 	if err := r.setLastIndex(rx.Object(), Int(0)); err != nil {
 		return Undefined, true, err
 	}

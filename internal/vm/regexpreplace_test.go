@@ -456,3 +456,73 @@ func TestRegExpReplacePieceBoundaries(t *testing.T) {
 		t.Fatalf("piece boundaries: %v, %v", v, err)
 	}
 }
+
+// Dense literal matches need only their count and the final match, even
+// when the replacement is empty, identical or longer than the match.
+func TestRegExpReplaceLiteral(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+	function check(s, re, text, want, last, left) {
+		for (const method of ["replace", "replaceAll"]) {
+			re.lastIndex = 27;
+			const out = s[method](re, text);
+			if (out !== want || re.lastIndex !== 0 || RegExp.lastMatch !== last ||
+			    RegExp.leftContext.length !== left || RegExp.$1 !== "")
+				throw Error(method + " " + re + " " + text);
+		}
+	}
+	const a = "a".repeat(32768);
+	for (const n of [7, 8, 9, 10]) {
+		check("xa".repeat(n) + "!", /a/g, "bb", "xbb".repeat(n) + "!", "a", 2*n-1);
+	}
+	check(a, /aa/g, "", "", "aa", 32766);
+	check(a, /aa/g, "aa", a, "aa", 32766);
+	check(a + "a", /aa/gu, "x", "x".repeat(16384) + "a", "aa", 32766);
+	check("ab.".repeat(16384), /ab\./g, "1234", "1234".repeat(16384), "ab.", 49149);
+	check("xabab".repeat(16384), /ab/g, "yz", "xyzyz".repeat(16384), "ab", 81918);
+	check(a + "x" + a + "x!", /x/g, "yz", a + "yz" + a + "yz!", "x", 65537);
+	check(a + "x", /a/gy, "b", "b".repeat(32768) + "x", "a", 32767);
+	check(a, /A/gi, "b", "b".repeat(32768), "a", 32767);
+	check(a, /a/g, "[$&]", "[a]".repeat(32768), "a", 32767);
+	let re = /a/g;
+	let error;
+	try { a.replace(re, "b".repeat(131072)); } catch (e) { error = e.name; }
+	error + "/" + re.lastIndex + "/" + RegExp.leftContext.length
+	`))
+	if err != nil || v.String().Go() != "RangeError/0/32767" {
+		t.Fatalf("overflow: %v, %v", v, err)
+	}
+}
+
+// A tick follows even the last match. Stopping there leaves lastIndex
+// past that match, before the failed search would have reset it to zero.
+func TestRegExpReplaceLiteralInterrupt(t *testing.T) {
+	t.Parallel()
+	stopped := make(chan struct{})
+	close(stopped)
+	for _, tick := range []int{1, literalSpanLimit / 2, literalSpanLimit/2 + 1, 16384} {
+		r := newTestRuntime(t, Config{})
+		rx, err := r.Run(compileForTest(t, "var re = /ab/g; re"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := NewString(strings.Repeat("xab", 16384))
+		fl, _ := r.replaceDirect(rx)
+		r.abort, r.interruptCounter = stopped, tick+1 // the exec frame ticks first
+		_, err = replaceFlat[struct{}](r, rx, s, NewString("y"), fl)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("tick %d: %v", tick, err)
+		}
+		r.abort, r.stopped = nil, nil
+		v, err := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("%d/ab/%d", 3*tick, 3*tick-2); v.String().Go() != want {
+			t.Fatalf("tick %d: got %q, want %s", tick, v.String().Go(), want)
+		}
+		r.Close()
+	}
+}

@@ -7,25 +7,19 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 )
 
-// A replace by a template without a $, of an ASCII string, made in one
-// pass. String.prototype.replace given a RegExp whose replace is the
-// built-in's (replaceDirect) went the whole way of RegExp.prototype's
-// Symbol.replace for it: the subject and the template converted, the
-// flags read again, the matches collected, and the result written through
-// a builder that asks, before each piece, whether it has grown too long
-// for a string. Where the subject and the template are ASCII and the
-// template has no $, the result is the subject's pieces between the
-// matches, each match replaced by the template: its length is known once
-// the matches are, and it is made in one allocation and written with a
-// copy for each piece (replacedFlat), as replacedShort writes one of up to
-// 72 bytes -- V8 replaces so, in StringReplaceGlobalRegExpWithString. A
-// global pattern's matches are collected with the matcher borrowed once
-// for them all (execMatchAllASCII), and one of nothing but characters is
-// looked for with strings.Index from one match to the next, where each had
-// been a match of the pattern's, three calls deep. Each replace of a long string by Octane's
-// RegExp, /d1/g's in a script of 4 KB with 38 matches, went from 3.8 to
-// 2.1 us, and a short one's, the replace micro-benchmark's, from 420 to
-// 315 ns.
+// Replaces and global matches by a RegExp whose methods are the built-ins'
+// (replaceDirect), where no script can see the steps between. They skip
+// what RegExp.prototype[Symbol.replace] does for a script's sake: the
+// flags read again, a result array for each match, and a builder that asks
+// before each piece whether the string has grown too long.
+//
+// By a template without a $ the result is the subject's pieces between the
+// matches, each match replaced by the template. Its length is known once
+// the matches are, so it is made in one allocation and written with a copy
+// for each piece (replacedFlat). A global pattern's matches are collected
+// with the matcher borrowed once for them all (execMatchAllASCII), and a
+// literal's are looked for in the subject's bytes and counted, a few of
+// their offsets kept (replaceLiteral).
 
 // replaceFlat is regExpReplace's replace of s by rx, whose flags are fl,
 // with the template tv, called directly (replaceDirect), where s and tv are
@@ -34,6 +28,11 @@ import (
 func replaceFlat[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Flags) (Value, error) {
 	o := rx.Object()
 	re := o.dataOf().(*regexpData).re
+	if fl&regexp.FlagGlobal != 0 {
+		if lit := re.LiteralASCII(); lit != "" {
+			return replaceLiteral[struct{}](r, rx, s, tv, lit, false, false)
+		}
+	}
 	spans := r.takeSpans()
 	var err error
 	if fl&regexp.FlagGlobal != 0 {
@@ -149,4 +148,121 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int) ([]i
 	r.argStack[i] = Undefined
 	r.argStack = r.argStack[:i]
 	return spans, err
+}
+
+// literalSpanLimit is the most capture slots the native matcher keeps
+// between calls. A global literal needs two per match. When even the
+// tightest packing fits, the leaf can keep using its ordinary loop.
+const literalSpanLimit = 16384
+
+// plainReplaceLiteral reports the literal for which replaceLiteral can
+// count matches without saving them. Each match would take two slots.
+// The caller has checked the global flag and the built-in methods.
+func plainReplaceLiteral[_ any](re *regexp.Regexp, s, tv *String) string {
+	if s.ascii && tv.ascii {
+		if lit := re.LiteralASCII(); lit != "" && s.length/len(lit) > literalSpanLimit/2 && strings.IndexByte(tv.Go(), '$') < 0 {
+			return lit
+		}
+	}
+	return ""
+}
+
+// replaceLiteral replaces a global literal by plain text on an ASCII
+// subject. Keep a few matches on the stack so a sparse replace needs
+// only one search. Beyond that the count gives the exact output length
+// and the last match gives the statics. The leaf has no exec frame and
+// has ruled out overflow.
+func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead, leaf bool) (Value, error) {
+	o := rx.Object()
+	if err := r.setLastIndex(o, Int(0)); err != nil {
+		return Undefined, err
+	}
+	i := len(r.argStack)
+	if !leaf {
+		r.argStack = append(r.argStack, Str(s))
+		if err := r.pushNativeFrame(r.regexpExecFn, rx, r.argStack[i:i+1:i+1], Undefined); err != nil {
+			r.argStack[i] = Undefined
+			r.argStack = r.argStack[:i]
+			return Undefined, err
+		}
+	}
+	src := s.Go()
+	var small [16]int
+	last, count := -1, 0
+	err := r.regexpLoopStop(false)
+	for pos := 0; err == nil; {
+		if !strings.HasPrefix(src[pos:], lit) {
+			k := strings.Index(src[pos:], lit)
+			if k < 0 {
+				break
+			}
+			pos += k
+		}
+		last = pos
+		if count < len(small)/2 {
+			small[2*count], small[2*count+1] = last, last+len(lit)
+		}
+		count++
+		pos = last + len(lit)
+		err = r.tick()
+	}
+	if count > 0 {
+		if err != nil {
+			if e := r.setLastIndex(o, Int(last+len(lit))); e != nil {
+				err = e
+			}
+		}
+		r.recordLegacyMatch(o.dataOf().(*regexpData).legacy(), s, []int{last, last + len(lit)})
+	}
+	if !leaf {
+		r.frameDepth--
+		r.argStack[i] = Undefined
+		r.argStack = r.argStack[:i]
+	}
+	if err != nil {
+		return Undefined, err
+	}
+	if count == 0 {
+		return Str(s), nil
+	}
+	if !dead && count <= len(small)/2 {
+		return replacedFlat[struct{}](r, s, tv, small[:2*count], 2, count)
+	}
+	n := int64(len(src)) + int64(count)*int64(tv.length-len(lit))
+	if n > maxStringLength {
+		return Undefined, r.throwStringLength()
+	}
+	if n == 0 {
+		return Str(emptyString), nil
+	}
+	t := tv.Go()
+	if dead || t == lit {
+		return Str(s), nil
+	}
+	// Where the matches cover the subject, there are no gaps.
+	out, b := newFlatBytes(int(n))
+	if count*len(lit) == len(src) {
+		fillRepeat(b, t)
+	} else {
+		// Copy the matches already found, then search only up to the
+		// last match, whose position we know.
+		pos, w := 0, 0
+		for k := 0; k < len(small); k += 2 {
+			w += copy(b[w:], src[pos:small[k]])
+			w += copy(b[w:], t)
+			pos = small[k+1]
+		}
+		for k := len(small) / 2; k < count-1; k++ {
+			at := pos + strings.Index(src[pos:last], lit)
+			w += copy(b[w:], src[pos:at])
+			w += copy(b[w:], t)
+			pos = at + len(lit)
+		}
+		w += copy(b[w:], src[pos:last])
+		w += copy(b[w:], t)
+		copy(b[w:], src[last+len(lit):])
+	}
+	out.setBytes(b)
+	out.length, out.ascii = int(n), true
+	return Str(out), nil
 }

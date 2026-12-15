@@ -5,6 +5,15 @@ import (
 	"unsafe"
 )
 
+// LiteralASCII returns the nonempty text a search for re matches on an
+// ASCII subject, or "" if a search for that text would not suffice.
+func (re *Regexp) LiteralASCII() string {
+	if lit := re.prog.litOnly; lit != nil && lit.isASCII && re.flags&FlagSticky == 0 && !re.prog.classOnly {
+		return lit.ascii
+	}
+	return ""
+}
+
 // MatchAllASCIIInto is generic, instantiated by its caller with struct{}
 // alone, so that its code is the caller's package's, laid out after its
 // functions, and the package's own code is where it was: the engine's
@@ -31,26 +40,22 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 		lent bool
 	)
 	first := len(spans)
-	if lit := prog.litOnly; lit != nil && lit.isASCII && !sticky && !prog.classOnly {
+	if t := re.LiteralASCII(); t != "" {
 		// Where the literal is next, from where the last ended.
-		t := lit.ascii
 		for pos := 0; pos <= len(s); {
 			if len(spans) > first {
 				if err := tick(); err != nil {
 					return spans, pos, err
 				}
 			}
-			at := -1
-			if pos <= len(s)-len(t) {
-				if s[pos:pos+len(t)] == t {
-					at = pos
-				} else if k := strings.Index(s[pos+1:], t); k >= 0 {
-					at = pos + 1 + k
+			if !strings.HasPrefix(s[pos:], t) {
+				k := strings.Index(s[pos:], t)
+				if k < 0 {
+					break
 				}
+				pos += k
 			}
-			if at < 0 {
-				break
-			}
+			at := pos
 			pos = at + len(t)
 			spans = append(spans, at, pos)
 		}

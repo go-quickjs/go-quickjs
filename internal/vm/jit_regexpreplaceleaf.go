@@ -76,6 +76,11 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 	if r.stopped != nil {
 		return Undefined, r.jitRxStopped(o, d, s)
 	}
+	if s.length > literalSpanLimit/2 && re.Flags()&regexp.FlagGlobal != 0 && r.meter == nil {
+		if lit := plainReplaceLiteral[struct{}](re, s, tv); lit != "" {
+			return replaceLiteral[struct{}](r, rx, s, tv, lit, l.dead, true)
+		}
+	}
 	var check func() error
 	if (r.abort != nil || r.ctx != nil && r.ctx.Done() != nil) && !re.NeverFails(s.ascii) {
 		check = r.checkInterruptNow

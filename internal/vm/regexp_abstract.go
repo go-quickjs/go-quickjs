@@ -639,6 +639,11 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 		fullUnicode = strings.ContainsAny(flags, "uv")
 	}
 	if global {
+		if direct && size > literalSpanLimit/2 && !functional && r.meter == nil {
+			if lit := plainReplaceLiteral[struct{}](rx.Object().dataOf().(*regexpData).re, s, tv); lit != "" {
+				return replaceLiteral[struct{}](r, rx, s, tv, lit, false, false)
+			}
+		}
 		if builtin {
 			err = r.setLastIndex(rx.Object(), Int(0))
 		} else {
