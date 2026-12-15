@@ -7863,7 +7863,7 @@ than to Go. Then it writes `lastIndex` and the realm's legacy statics
 captures; more, one allocation each) and its groups objects (a layout
 shared by up to eight names, `groupsLayout`), match's and split's
 arrays from pools of plain arrays (one to eight elements), replace's
-string from pooled blocks of 32, 80, 256 or 1024 bytes or one
+string from pooled blocks of 32, 80, 144, 272, 520 or 1024 bytes or one
 allocation, the pieces a template's `$$`, `$&`, `` $` ``, `$'`, `$n`,
 `$nn` and `$<name>` name; and the substrings of a UTF-16 subject as
 canonical WTF-8, a cursor walking its code units and its bytes together.

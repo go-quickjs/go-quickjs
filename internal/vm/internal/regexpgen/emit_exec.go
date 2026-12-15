@@ -1,6 +1,9 @@
 package regexpgen
 
-import "math"
+import (
+	"math"
+	"strconv"
+)
 
 // Bit flags stored in jitRegExpScratch.saveFlag.
 const (
@@ -286,10 +289,10 @@ type emitter struct {
 	spansMax           int32
 	spansShrink        int32
 	piecesMax          int32
-	strRoom0           int32
-	strRoom1           int32
-	strRoom2           int32
-	strRoom3           int32
+	strRooms           []int32
+	sizeStrPool        int32
+	offStrPoolCount    int32
+	offStrPoolObjects  int32
 	refillStr0         int32
 	arrPoolMax         int32
 	refillArr0         int32
@@ -554,10 +557,13 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.spansMax = int32(r.konst("spansMax"))
 	e.spansShrink = int32(r.konst("spansShrink"))
 	e.piecesMax = int32(r.konst("piecesMax"))
-	e.strRoom0 = int32(r.konst("strRoom0"))
-	e.strRoom1 = int32(r.konst("strRoom1"))
-	e.strRoom2 = int32(r.konst("strRoom2"))
-	e.strRoom3 = int32(r.konst("strRoom3"))
+	e.sizeStrPool = r.size("jitRxStrPool")
+	e.offStrPoolCount = r.off("jitRxStrPool.count")
+	e.offStrPoolObjects = r.off("jitRxStrPool.objects")
+	e.strRooms = make([]int32, r.konst("strClasses"))
+	for i := range e.strRooms {
+		e.strRooms[i] = int32(r.konst("strRoom" + strconv.Itoa(i)))
+	}
 	e.refillStr0 = int32(r.konst("refillStr0"))
 	e.arrPoolMax = int32(r.konst("arrPoolMax"))
 	e.refillArr0 = int32(r.konst("refillArr0"))

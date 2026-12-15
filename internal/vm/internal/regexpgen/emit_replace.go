@@ -1712,35 +1712,30 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jmp(e.giveAndReturn)
 
 	// ------------------------------------------------------------------
-	// Live non-empty ASCII result: obtain output *String from strPools[0..3]
-	// (32, 80, 256, 1024 bytes) or single-alloc via jitRegExpRefillStub.
-	// ------------------------------------------------------------------
+	// Select the smallest block holding the result's bytes, or have
+	// the refill stub allocate an exact fit above the largest class.
 	m.Bind(liveResult)
-	// r2 = outLen (> 0). Select pool class 0..3 or > strRoom3.
 	allocLarge := m.NewLabel()
 	popPool := m.NewLabel()
-	m.MovImm(r3, 0) // class = 0
-	m.OpImm(aluCmp, r2, e.strRoom0, true)
-	m.Jcc(condBE, popPool)
-	m.MovImm(r3, 1)
-	m.OpImm(aluCmp, r2, e.strRoom1, true)
-	m.Jcc(condBE, popPool)
-	m.MovImm(r3, 2)
-	m.OpImm(aluCmp, r2, e.strRoom2, true)
-	m.Jcc(condBE, popPool)
-	m.MovImm(r3, 3)
-	m.OpImm(aluCmp, r2, e.strRoom3, true)
-	m.Jcc(condA, allocLarge)
+	for i, room := range e.strRooms {
+		m.MovImm(r3, uint64(i))
+		m.OpImm(aluCmp, r2, room, true)
+		if i+1 == len(e.strRooms) {
+			m.Jcc(condA, allocLarge)
+		} else {
+			m.Jcc(condBE, popPool)
+		}
+	}
 
 	haveOutStr := m.NewLabel()
 
 	// Pop from rx.strPools[r3], refilling via jitRegExpRefillStub(rRX, refillStr0+r3).
 	m.Bind(popPool)
 	m.Store(rRX, e.offRxSaveStt, r3) // save class across refill/storePtr
-	m.ImulImm(r4, r3, e.sizePool)
+	m.ImulImm(r4, r3, e.sizeStrPool)
 	m.Lea(r5, rRX, e.offRxStrPools)
 	m.Op(aluAdd, r5, r4, true) // r5 = &rx.strPools[class]
-	m.Load(r6, r5, e.offPoolCount)
+	m.Load(r6, r5, e.offStrPoolCount)
 	poolHas := m.NewLabel()
 	m.Op(aluTest, r6, r6, true)
 	m.Jcc(condNE, poolHas)
@@ -1754,28 +1749,28 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 
 	m.Bind(afterStrRefill)
 	m.Load(r3, rRX, e.offRxSaveStt)
-	m.ImulImm(r4, r3, e.sizePool)
+	m.ImulImm(r4, r3, e.sizeStrPool)
 	m.Lea(r5, rRX, e.offRxStrPools)
 	m.Op(aluAdd, r5, r4, true)
-	m.Load(r6, r5, e.offPoolCount)
+	m.Load(r6, r5, e.offStrPoolCount)
 	m.Op(aluTest, r6, r6, true)
 	m.Jcc(condE, e.bail) // should not happen (meter == nil)
 
 	m.Bind(poolHas)
 	m.OpImm(aluSub, r6, 1, true)
-	m.Store(r5, e.offPoolCount, r6)
-	m.Lea(r7, r5, e.offPoolObjects)
+	m.Store(r5, e.offStrPoolCount, r6)
+	m.Lea(r7, r5, e.offStrPoolObjects)
 	m.LoadIdx64(r9, r7, r6) // r9 = out (*String)
 	m.Store(rRX, e.offRxSaveArr, r9)
-	// Root out in the call's keep cell BEFORE clearing pool.Objects[cnt].
+	// Root out in the call's keep cell BEFORE clearing pool.objects[cnt].
 	e.emitStoreKeepStr(r9)
 	m.Load(r3, rRX, e.offRxSaveStt)
-	m.ImulImm(r4, r3, e.sizePool)
+	m.ImulImm(r4, r3, e.sizeStrPool)
 	m.Lea(r5, rRX, e.offRxStrPools)
 	m.Op(aluAdd, r5, r4, true)
-	m.Load(r6, r5, e.offPoolCount)
+	m.Load(r6, r5, e.offStrPoolCount)
 	m.ShiftImm(shiftLeft, r6, 3, true)
-	m.Lea(r0, r5, e.offPoolObjects)
+	m.Lea(r0, r5, e.offStrPoolObjects)
 	m.Op(aluAdd, r0, r6, true)
 	m.MovImm(r1, 0)
 	e.emitStorePtr(r0, r1)

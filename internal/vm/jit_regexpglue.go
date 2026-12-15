@@ -42,16 +42,18 @@ const (
 // in jitRegExpScratch.pieces for a native replace.
 const jitRxPiecesMax = 32
 
-// Pooled ASCII string block classes for native replace output strings, plus
+// Pooled string block classes for native replace output strings, plus
 // pooled plain Array blocks for native match/split result arrays and
 // jitRegExpRefillStub action codes.
 const (
-	jitRxStrClasses         = 4
+	jitRxStrClasses         = 6
 	jitRxStrRoom0           = 32
 	jitRxStrRoom1           = 80
-	jitRxStrRoom2           = 256
-	jitRxStrRoom3           = 1024
-	jitRxRefillStr0         = 10 // jitRegExpRefillStub code for strPools[0..3] (10..13)
+	jitRxStrRoom2           = 144
+	jitRxStrRoom3           = 272
+	jitRxStrRoom4           = 520
+	jitRxStrRoom5           = 1024
+	jitRxRefillStr0         = 10 // jitRegExpRefillStub codes 10..15
 	jitRxArrPoolMax         = 8  // pooled plain arrays of 1..8 elements
 	jitRxRefillArr0         = 20 // jitRegExpRefillStub code for arrPools[0..7] (20..27)
 	jitRxRefillPrepSubj     = 30 // flatten saveSubj (and cache UTF-16 units if non-ASCII)
@@ -67,7 +69,7 @@ const (
 	jitRxGroupsPoolMax      = 8  // pooled null-prototype groups objects for 1..8 named groups
 	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
 	jitRxRefillTick         = 48 // interrupt check when r.interruptCounter expires in a global loop
-	jitRxRefillAlloc0       = jitRxStrRoom3 + 1
+	jitRxRefillAlloc0       = jitRxStrRoom5 + 1
 	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort != nil or cancellable r.ctx
 	jitRxFlagStopped        = 1 << 7 // saveFlag bit: a global loop found the runtime stopped (jitRxStopped)
 )
@@ -112,28 +114,20 @@ type jitRxPiece struct {
 	_    [0]func()
 }
 
-// Pooled ASCII string blocks whose String.s data pointer is pre-wired to &b[0]
-// with ascii=true so native code populates bytes and lengths without any
-// pointer writes on the string itself.
-type jitRxStr32 struct {
-	String
-	b [jitRxStrRoom0]byte
+// A replacement's String and its bytes share one allocation. Keep the
+// zero-size field first: at the end it adds a word, putting 32 and 80
+// bytes of text with their 48-byte String in the next size class.
+type jitRxStrBlock[B any] struct {
 	_ [0]func()
+	String
+	b B
 }
-type jitRxStr80 struct {
-	String
-	b [jitRxStrRoom1]byte
-	_ [0]func()
-}
-type jitRxStr256 struct {
-	String
-	b [jitRxStrRoom2]byte
-	_ [0]func()
-}
-type jitRxStr1024 struct {
-	String
-	b [jitRxStrRoom3]byte
-	_ [0]func()
+
+// A refill makes at most 16 strings, far fewer than an ObjectPool holds.
+type jitRxStrPool struct {
+	_           [0]func()
+	objects     [16]*String
+	count, size uint64
 }
 
 // jitRegExpScratch is a runtime's scratch workspace for native RegExp glue
@@ -209,7 +203,7 @@ type jitRegExpScratch struct {
 	spansCap int64
 	spansBuf []int64
 
-	// Large scratch arrays and pooled ASCII string blocks at the end.
+	// Large scratch arrays and pooled string blocks at the end.
 	counters [32]int64
 	marks    [32]int64
 	curCaps  [jitRegExpCapMax]int64
@@ -217,7 +211,7 @@ type jitRegExpScratch struct {
 	stack    [jitRegExpStackLen]uint64
 	spans    [jitRxSpansMax]int64
 	pieces   [jitRxPiecesMax]jitRxPiece
-	strPools [jitRxStrClasses]abi.ObjectPool
+	strPools [jitRxStrClasses]jitRxStrPool
 
 	// polls counts the routines' polls (jitRxRefillPoll), and stops the
 	// stops their global loops found (jitRxStopped), for the tests.
@@ -587,47 +581,41 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 	if n >= jitRxRefillStr0 && n < jitRxRefillStr0+jitRxStrClasses {
 		cls := int(n - jitRxRefillStr0)
 		pool := &rx.strPools[cls]
-		if pool.Count != 0 {
+		if pool.count != 0 {
 			return
 		}
-		var maxCap uint64
-		switch cls {
-		case 0, 1:
-			maxCap = 16
-		case 2:
-			maxCap = 8
-		default:
-			maxCap = 4
-		}
-		sz := min(2*max(pool.Size, 4), maxCap)
-		pool.Size = sz
+		// Bound the bytes held idle by halving the refill limit every two classes.
+		maxCap := uint64(len(pool.objects)) >> (cls / 2)
+		sz := min(2*max(pool.size, 4), maxCap)
+		pool.size = sz
 		for i := range int(sz) {
 			var s *String
+			var buf []byte
 			switch cls {
 			case 0:
-				x := new(jitRxStr32)
-				x.s = unsafe.String(&x.b[0], len(x.b))
-				x.ascii = true
-				s = &x.String
+				x := new(jitRxStrBlock[[jitRxStrRoom0]byte])
+				s, buf = &x.String, x.b[:]
 			case 1:
-				x := new(jitRxStr80)
-				x.s = unsafe.String(&x.b[0], len(x.b))
-				x.ascii = true
-				s = &x.String
+				x := new(jitRxStrBlock[[jitRxStrRoom1]byte])
+				s, buf = &x.String, x.b[:]
 			case 2:
-				x := new(jitRxStr256)
-				x.s = unsafe.String(&x.b[0], len(x.b))
-				x.ascii = true
-				s = &x.String
-			default:
-				x := new(jitRxStr1024)
-				x.s = unsafe.String(&x.b[0], len(x.b))
-				x.ascii = true
-				s = &x.String
+				x := new(jitRxStrBlock[[jitRxStrRoom2]byte])
+				s, buf = &x.String, x.b[:]
+			case 3:
+				x := new(jitRxStrBlock[[jitRxStrRoom3]byte])
+				s, buf = &x.String, x.b[:]
+			case 4:
+				x := new(jitRxStrBlock[[jitRxStrRoom4]byte])
+				s, buf = &x.String, x.b[:]
+			case 5:
+				x := new(jitRxStrBlock[[jitRxStrRoom5]byte])
+				s, buf = &x.String, x.b[:]
 			}
-			pool.Objects[i] = unsafe.Pointer(s)
+			s.s = unsafe.String(&buf[0], len(buf))
+			s.ascii = true
+			pool.objects[i] = s
 		}
-		pool.Count = sz
+		pool.count = sz
 		return
 	}
 	if n < 1 || n > jitRegExpPoolMax || r.Realm.rx == nil {
