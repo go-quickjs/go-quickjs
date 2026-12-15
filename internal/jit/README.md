@@ -333,7 +333,11 @@ window, of its own code's constants -- its operands' address, the VM's
 stack's top and high water -- and its bindings past its parameters
 undefined, as its call entry does, then goes on at its start, returning
 where this frame would have: two functions calling each other in tail
-position run as deep as they like in one frame, natively. A call of the
+position run as deep as they like in one frame, natively. A learned
+function whose link has no body -- not compiled yet, or let go of by the
+cache -- is made by the handlers in the frame's place (`linkTail`, as a
+callee no site learned is; docs/calls.md), where it had left at the
+jump's guard. A call of the
 function itself writes its bindings and leaves its temporaries so too. A
 register callee that keeps its arguments (`ssa.CallSite`'s `FrameArgs`) is
 given all of them and their count in the context, now its own, as a native

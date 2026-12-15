@@ -11662,7 +11662,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 			c.a.BCond(arm64.NE, next)
 		}
 		if window {
-			c.windowTailJump(v, t, len(args), fnDirect, thisUndef, guard)
+			c.windowTailJump(v, t, len(args), fnDirect, thisUndef, guard, lt)
 		} else {
 			c.tailJump(t, len(args), this != nil, guard)
 		}
@@ -11789,13 +11789,14 @@ func (c *a64Compiler) tailEntry() {
 
 // windowTailJump is tailSelf's call of t, register code's callee, as
 // amd64's.
-func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this bool, guard a64Guard) {
+func (c *a64Compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this bool, guard a64Guard, noBody arm64.Label) {
 	vs, size := int32(c.enc.ValueSize), int32(unsafe.Sizeof(abi.GoArg{}))
 	link := uint64(t.Entry) - uint64(c.enc.LinkEntry)
 	c.movImm(a64A, link)
 	c.a.Load(a64B, a64A, c.enc.LinkBody)
 	c.a.CmpImm(a64B, 0, true)
-	guard.jump(arm64.EQ)
+	// A callee with no body to jump to: linkTail's, as amd64's.
+	c.a.BCond(arm64.EQ, noBody)
 	// As amd64's: the room for its window, a constant.
 	c.baseIndex(a64B)
 	c.a.AddImm(a64B, a64B, int64(t.LocalCount), true)

@@ -9250,8 +9250,10 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 			}
 		}
 	}
-	// A callee with no code the frame's checks jump to: the VM's linkTail
-	// first, in a native callee's level.
+	// A callee with no code the frame's checks jump to -- one no site
+	// learned, or one a site learned whose link has no body
+	// (windowTailJump's noBody): the VM's linkTail first, in a native
+	// callee's level.
 	lt := c.tailLink(v, len(args), fnDirect, thisUndef, miss)
 	if len(sites) == 0 && gen == nil {
 		c.a.Jmp(lt)
@@ -9293,7 +9295,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 			c.a.Jcc(amd64.CondNE, next)
 		}
 		if window {
-			c.windowTailJump(v, t, len(args), fnDirect, thisUndef, guard)
+			c.windowTailJump(v, t, len(args), fnDirect, thisUndef, guard, lt)
 		} else {
 			c.tailJump(t, len(args), this != nil, guard)
 		}
@@ -9519,19 +9521,25 @@ func (c *compiler) startLabel() amd64.Label {
 // Its function, where fn, is the callee the context's CallCallee keeps,
 // and its receiver, where this, undefined: neither staged (tailUnstaged).
 //
+// A callee whose link has no body to jump to -- no code yet, or code the
+// cache let go of -- goes to noBody, the call's way to linkTail (tailLink),
+// as a callee no site learned does: it had left at the guard, never
+// reaching it, every deep call in tail position of a learned callee with
+// no code an exit -- 140,000 a run of Web Tooling's tools.
+//
 // In a frame Go entered the code with (the context's ReturnTo 0), the
 // frame is Go's record too -- its function, receiver and code, which Go
 // reads at every call of Go the code makes and at its exits -- so that Go
 // gives it to the callee first, as the interpreter's tail call does
 // (ssa.GoTailTo), and refuses where the interpreter would make the call,
 // the call then leaving for Go at v's exit, as it did before.
-func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this bool, guard guardTo) {
+func (c *compiler) windowTailJump(v *ssa.Value, t *ssa.CallSite, n int, fn, this bool, guard guardTo, noBody amd64.Label) {
 	vs, size := int32(c.enc.ValueSize), int32(unsafe.Sizeof(abi.GoArg{}))
 	link := uint64(t.Entry) - uint64(c.enc.LinkEntry)
 	c.movImm(scratchA, link)
 	c.a.Load(scratchB, scratchA, c.enc.LinkBody)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	guard.jump(amd64.CondE)
+	c.a.Jcc(amd64.CondE, noBody)
 	c.baseIndex(scratchB)
 	c.a.OpImm(amd64.Add, scratchB, int32(t.LocalCount), true)
 	c.a.Load(scratchA, regCtx, abi.OffStackEnd)

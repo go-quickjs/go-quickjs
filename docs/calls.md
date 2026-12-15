@@ -736,9 +736,12 @@ as before, whether to compile it for them now.
 stack, where the interpreter gives a frame up at a call in tail position
 (`regTail`, past `tailCallDepth` frames), optimized code jumps to its
 callee's code in the frame (mir's `tailDeep`); a callee it cannot jump
-to -- one with no code, a link with no body -- had been the call's exit.
-In a native callee's level whose context names the region, the call goes
-instead (mir's `tailLink`) to the feedback block's `linkTail`
+to -- one with no code, a link with no body, whether the call's site
+learned it or not -- had been the call's exit. In a native callee's
+level whose context names the region, the call goes instead (mir's
+`tailLink`; from a learned callee's jump, `windowTailJump`, where its
+link has no body: it had left at the jump's guard, never reaching it,
+some 140,000 times a run of Web Tooling's tools) to the feedback block's `linkTail`
 (`abi.Encoding`'s `LinkTailRoutine`), its operands staged in the
 context's `GoArgs` (the function, the receiver, the arguments), the
 level's words in the context (`frameOut`), the call's kind and argument
