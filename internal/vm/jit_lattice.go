@@ -27,7 +27,8 @@ import (
 // The lattice is made with the template's first run in the runtime, so
 // that every run the feedback dispatcher makes of the function is
 // recorded: a site whose byte is none never ran, and the builder leaves it
-// to Go, as V8's code deoptimizes softly at a site with no feedback. It is
+// to Go, or deoptimizes at it in a callee inlined, as V8's code
+// deoptimizes at a site with no feedback (ssa.OperandFeedback). It is
 // the runtime's own, as the call counts are, and only its goroutine writes
 // it: the builder reads it there, or from the snapshot a background
 // compile is given.
@@ -152,6 +153,19 @@ func (r *Runtime) jitLatticeWiden(cl *closure, c *regCode, wb, rpc int) bool {
 	old := ops[rpc]
 	ops[rpc] = old | uint8(k)
 	return ops[rpc] != old
+}
+
+// jitLatticeUnseen reports whether the instruction at register pc rpc of
+// c, cl's register code, is an operator whose operands met nothing, by a
+// lattice that says so (jitLatticeRan): one the builder leaves to Go, or
+// deoptimizes at, for want of feedback (ssa's unseen). Asked before what
+// a deoptimization there meets is learned (jitRegSiteDeopted).
+func jitLatticeUnseen(cl *closure, c *regCode, rpc int) bool {
+	if cl == nil || cl.closureCode == nil || c == nil || cl.reg != c || !jitLatticeRan(cl) {
+		return false
+	}
+	k, ok := jitLatticeAt(cl, c.rc, rpc)
+	return ok && k == 0
 }
 
 // jitLatticeAt is what cl's lattice holds of register pc rpc of rc, cl's

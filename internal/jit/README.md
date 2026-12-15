@@ -696,12 +696,22 @@ V8's optimizer does on its BinaryOperation and CompareOperation hints:
 
 - **nothing** -- the site never ran: its block ends at it with a host
   exit (`unseen`, which `unfed` takes in), Go making the instruction whole
-  and the interpreter going on to the next loop header, as V8's code
-  deoptimizes softly for insufficient feedback, with no invalidation;
-  the host exit ORs what Go meets there into the lattice
-  (`jitLatticeWiden`) and marks the code to be compiled again
-  (`jitRegReopt`), an inlined callee's its owner's. Only the first
-  instruction of its register instruction, and none after a commit;
+  and native code going on after it, with no invalidation; the host exit
+  ORs what Go meets there into the lattice (`jitLatticeWiden`) and marks
+  the code to be compiled again (`jitRegReopt`). In a callee inlined it
+  deoptimizes instead, as V8's code does for insufficient feedback (its
+  type hint lowering's unconditional `Deoptimize`, an eager
+  deoptimization, which invalidates the code): an exit there has no entry
+  to go on at, Go finishing the inlined frames and the caller's
+  invocation in the interpreter, so that a host exit ended the run at
+  every arrival until the code was compiled again on the learning's
+  budget -- source-map's comparator, inlined in its quicksort, at the
+  subtractions of fields that run only where the fields before them are
+  equal, 541 runs a process. The deoptimization's site learns in its
+  lattice what the interpreter meets there (`jitRegSiteDeopted`), not
+  built generic for it (`jitLatticeUnseen`), and the code invalidated is
+  compiled again for it. Only the first instruction of its register
+  instruction, and none after a commit;
 - **numbers** -- numbers, guarded, as before;
 - **numbers and oddballs** -- a number or an oddball, each converted
   natively (`OpOddballF64`, the builder's `oddballSite`), anything else a
@@ -798,7 +808,9 @@ function whose feedback the interpreter has had a budget to fill.
 `TestJITLatticeSpeculates` compiles functions whose operators met
 strings and objects, which run with no deoptimization, and one whose
 arithmetic met nothing, whose first run is a host exit that
-invalidates nothing and teaches the lattice.
+invalidates nothing and teaches the lattice; and the same inlined,
+whose first run deoptimizes the code inlining it, which is compiled again
+for what the lattice learned.
 
 **The element lattice.** An element read's byte of the same lattice
 (bytecode's `ElemLattice`: `get_index`, `get_index_imm`, `get_index_pre`,

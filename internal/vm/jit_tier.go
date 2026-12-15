@@ -1625,6 +1625,14 @@ func (r *Runtime) jitRegSeenInlined(k *jitFeedback, cl *closure) {
 // -- and any other guard's failure as a register pc the next compiles build
 // generic.
 func (r *Runtime) jitRegDeoptSeen(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) {
+	r.jitRegDeoptLearn(f, c, e, wb, rpc, true)
+}
+
+// jitRegDeoptLearn is jitRegDeoptSeen, the failure of a guard that is no
+// property site's built generic where generic says: not for an operator
+// whose operands met nothing (jitLatticeUnseen), whose deoptimization
+// was for want of feedback, which its lattice learns.
+func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc int, generic bool) {
 	if r.jit.siteStale {
 		// Code compiled no later than the site's last deoptimization
 		// (jitRegSiteDeopted): what it met, that taught already. A
@@ -1654,7 +1662,9 @@ func (r *Runtime) jitRegDeoptSeen(f *frame, c *regCode, e *jitRegEntry, wb, rpc 
 		// generic (jitArgsRead).
 		return
 	}
-	jitHintInsert(&l.failed, int32(rpc), &l.hintSteps)
+	if generic {
+		jitHintInsert(&l.failed, int32(rpc), &l.hintSteps)
+	}
 }
 
 // jitRegEntrySeen learns that an entry's speculation of f's function's code

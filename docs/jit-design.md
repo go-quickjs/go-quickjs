@@ -4571,9 +4571,9 @@ Left open from this step, besides the handlers' entry above:
 - the site's questions asked again at every call, about 2 ns a per-site
   answer in the call's description would save;
 - the operands copied to the VM's stack and cleared for each call;
-- source-map's `doQuickSort`, whose inlined comparator's `sub` of
-  non-numbers leaves native code at every call in some runs, at the base
-  too.
+- source-map's `doQuickSort`, whose inlined comparator's `sub` leaves
+  native code at every call in some runs, at the base too: landed, below
+  ("Operators inlined that met nothing").
 
 #### Timed together at 02b9b8ae8 and d59451634
 
@@ -4807,6 +4807,36 @@ Babel's `finishNodeAt` and `getOuterBindingIdentifiers` and uglify-js's
 `warn` end no stretch at a call in tail position: bodies of a few
 instructions Go enters, or the bridge's levels Go takes over at each
 call, judged slow by their own work.
+
+#### Operators inlined that met nothing
+
+An operator whose operands met nothing in the interpreter (ssa's
+`unseen`) is a host exit at which Go makes it and native code goes on
+after it. In a callee inlined there is no entry to go on at: Go
+finishes the inlined frames and the caller's invocation in the
+interpreter. Code compiled before the site ran thus ended its run there at
+every arrival until it was compiled again on the learning's budget:
+source-map's `compareByOriginalPositions`, inlined in `doQuickSort`,
+subtracts later fields only where the earlier are equal, and its
+subtractions of int32s left 847 times in a run of the tool, 843 runs
+finished in the interpreter. V8 14.6 deoptimizes eagerly for
+insufficient feedback (js-type-hint-lowering.cc's
+`BuildDeoptIfFeedbackIsInsufficient`), and an eager deoptimization
+invalidates the code (deoptimizer.cc). Such a site in a callee inlined
+now deoptimizes; its lattice learns what the interpreter meets there and
+the site is not built generic for it (`jitLatticeUnseen`); the code is
+compiled again for it. At the root the host exit stays, native code
+going on after it.
+
+What `-jitreport` counted (`jitdiff`, every suite, `-jitheld`, on the
+stretches' change above): source-map's `sub` exits 847 to 2, runs
+finished in the interpreter 1,933 to 1,089, one deoptimization more
+(`inlined/sub`), and `compareByOriginalPositions` and `strcmp` no longer
+compiled alone, being inlined in code compiled again; Are We Fast Yet's
+CD one deoptimization more where it had a host exit, `forEach`'s calls
+of Go of the callbacks 189 to 588 while the code that deoptimized runs
+in the interpreter for its budget; Octane's Crypto's `bnCompareTo`, the
+control's.
 
 #### A comparison that runs script from optimized code
 

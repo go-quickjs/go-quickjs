@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -386,6 +387,86 @@ func TestJITLatticeSpeculates(t *testing.T) {
 	}
 	if got := abi.Operands(cl.jitRegOps[mul]); got != abi.OperandInt32 {
 		t.Errorf("rare's multiplication learned %#x at its host exit, want an int32's", got)
+	}
+}
+
+// latticeUnseenSrc's cmp, which sorted inlines, subtracts its second
+// fields only where the first are equal, which they never were in the
+// runs before its compile: that subtraction met nothing.
+const latticeUnseenSrc = `
+function cmp(a, b) { let ax = a.x, bx = b.x, ay = a.y, by = b.y, c = ax - bx; if (c !== 0) return c; return ay - by }
+function sorted(n, k) { let s = 0; for (let i = 0; i < n; i++) s += cmp({ x: i & k, y: i }, { x: 1, y: 2 }) < 0 ? 1 : 0; return s }
+`
+
+// TestJITLatticeUnseenInlined checks an operator that met nothing, in a
+// callee inlined (ssa's unseen), deoptimizes the code that inlined it, as
+// V8's code does for insufficient feedback: an exit there has no entry to
+// go on at, and the caller's run ended in the interpreter at every arrival
+// while it was a host exit, until the code was compiled again on the
+// learning's budget. The site's lattice learns what it met, and is not
+// built generic for it; the code compiled again makes it natively.
+func TestJITLatticeUnseenInlined(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+	jitDefaultsForTest(r)
+	if !regNativeDefault {
+		t.Skip("no lattice: the Go table records none")
+	}
+	run := func(src, want string) {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(v.Number()); got != want {
+			t.Fatalf("%s = %s, want %s", src, got, want)
+		}
+	}
+	// k 0: every x 0, never equal to 1, the second subtraction never run.
+	if _, err := r.Run(compileForTest(t, latticeUnseenSrc)); err != nil {
+		t.Fatal(err)
+	}
+	run(`for (let q = 0; q < 20; q++) cmp({ x: 0, y: 0 }, { x: 1, y: 2 }); let t = 0; for (let q = 0; q < 40; q++) t += sorted(400, 0); t`, "16000")
+	e := jitCodeForTest(r, "sorted")
+	if e == nil || e.invalid {
+		t.Fatal("sorted has no code")
+	}
+	cl := r.global.getOwn(r.atoms.intern("cmp")).value().Object().fn().closure
+	sub := -1
+	for pc, w := range cl.reg.rc.Code {
+		if w.Op() == bytecode.RSub {
+			sub = pc
+		}
+	}
+	if sub < 0 || cl.jitRegOps[sub] != 0 {
+		t.Fatalf("cmp's second subtraction at %d, its lattice %v: want one that met nothing", sub, cl.jitRegOps)
+	}
+	// k 1: x 1 on every other turn, the second subtraction run there.
+	run(`sorted(400, 1)`, "201")
+	if !e.invalid {
+		t.Error("sorted not invalidated at a site inlined that met nothing: want it deoptimized there")
+	}
+	if got := abi.Operands(cl.jitRegOps[sub]); got != abi.OperandInt32 {
+		t.Errorf("cmp's subtraction learned %#x, want an int32's", got)
+	}
+	if l := r.jit.regLearnedOf(r.jitRegKeyOf(cl)); slices.Contains(l.failed, int32(sub)) {
+		t.Errorf("cmp's subtraction built generic for its deoptimization (failed %v)", l.failed)
+	}
+	// Compiled again, for what the lattice learned: the subtraction native,
+	// no deoptimization at it.
+	run(`let u = 0; for (let q = 0; q < 40; q++) u += sorted(400, 1); u`, "8040")
+	e = jitCodeForTest(r, "sorted")
+	if e == nil || e.invalid {
+		t.Fatal("sorted not compiled again")
+	}
+	hosts, deopts := e.ssaStats.hosts, e.deopts
+	run(`sorted(400, 1)`, "201")
+	if e.invalid || e.deopts != deopts || e.ssaStats.hosts != hosts {
+		t.Errorf("sorted compiled again: invalid %v, %d deoptimizations, %d host exits", e.invalid, e.deopts-deopts, e.ssaStats.hosts-hosts)
 	}
 }
 

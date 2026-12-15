@@ -443,9 +443,13 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 			r.jitRegSiteDeopted(f, c, owner, x.wb, pc, jitSiteEntry)
 			r.jitRegEntrySeen(f, pc)
 		} else {
+			// An operator whose operands met nothing, which deoptimizes for
+			// it (ssa's unseen): what it meets the lattice learns
+			// (jitRegSiteDeopted), the site not built generic for it.
+			unseen := jitLatticeUnseen(x.cl, c, pc)
 			r.jitRegSiteDeopted(f, c, owner, x.wb, pc, jitSiteGuard)
 			if !r.jitRegInlinePolyMissed(f, c, x.wb, pc) {
-				r.jitRegDeoptSeen(f, c, owner, x.wb, pc)
+				r.jitRegDeoptLearn(f, c, owner, x.wb, pc, !unseen)
 			}
 		}
 		learned = true

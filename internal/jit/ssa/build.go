@@ -11641,11 +11641,25 @@ func (b *builder) instruction(blk *Block, pc int) {
 		return
 	}
 	if b.unseen(pc) {
-		// A site whose operands met nothing, as V8's code deoptimizes
-		// softly for insufficient feedback: Go makes the instruction at a
-		// host exit, which invalidates nothing, and the lattice learns
-		// what it met there (OperandFeedback).
+		// A site whose operands met nothing: Go makes the instruction at a
+		// host exit, which invalidates nothing, native code going on after
+		// it, and the lattice learns what it met there (OperandFeedback).
+		// In a callee inlined, whose frames an exit leaves to the
+		// interpreter to finish -- no entry inside them to go on at, the
+		// caller's run ending there -- it deoptimizes, as V8's code does
+		// for insufficient feedback (its type hint lowering's
+		// unconditional Deoptimize, an eager deoptimization, which
+		// invalidates the code): the interpreter makes it, the lattice
+		// learning what it met, and the code compiled again makes it of
+		// that. Left to Go at a host exit there, it ended the run at every
+		// arrival until the code was compiled again on the learning's
+		// budget: source-map's comparator, inlined in its quicksort, at
+		// sites of a field's subtraction that run only where the fields
+		// before are equal, 541 runs a process.
 		blk.ExitKind = ir.HostExit
+		if b.cur != b.root {
+			blk.ExitKind = ir.GuardExit
+		}
 		blk.State = state()
 		blk.State.addUse()
 		return

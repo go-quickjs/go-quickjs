@@ -17,10 +17,12 @@ import (
 // optimizer does:
 //
 //   - nothing: the site never ran, and its block ends at it with a host
-//     exit, Go making the instruction whole and the interpreter going on
-//     to the next loop header, with no invalidation (V8's soft
-//     deoptimization for insufficient feedback) -- what Go meets there
-//     the lattice learns, and the code is compiled again for it;
+//     exit, Go making the instruction whole and native code going on
+//     after it, with no invalidation -- what Go meets there the lattice
+//     learns, and the code is compiled again for it; in a callee
+//     inlined, which has no entry to go on at, a deoptimization, as V8's
+//     code deoptimizes eagerly for insufficient feedback, the lattice
+//     learning what the interpreter meets there;
 //   - numbers alone: numbers, as before;
 //   - numbers and oddballs: a number or an oddball, each converted
 //     natively (OpOddballF64, oddballSite), anything else a guard's
