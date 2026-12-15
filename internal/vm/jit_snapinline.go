@@ -445,6 +445,20 @@ func jitInlinePolyOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre, t *jitRe
 // jitInlineSiteOf is the InlineSite of the target pre decided
 // (jitInlineTarget): its program lowered, what it reads by address kept,
 // its feedback made where the build inlines it (jitLateCallee).
+// jitTailRanDeep reports whether the call in tail position at register pc
+// rpc of q's function ran where the stack was deep (jitFeedDeep): false for
+// any other instruction.
+func jitTailRanDeep(q *jitCallCtx, rpc int) bool {
+	if rpc < 0 || rpc >= len(q.rc.Code) {
+		return false
+	}
+	w := q.rc.Code[rpc]
+	if op := w.Op(); op != bytecode.RCallWT && op != bytecode.RCallMWT {
+		return false
+	}
+	return q.src.callFeed(int(w.C())).flags&jitFeedDeep != 0
+}
+
 func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.InlineSite, bool) {
 	rpc, argc, method, construct := pre.rpc, pre.argc, pre.method, pre.construct
 	site, o, cl, kind, reads, forwards := pre.site, pre.o, pre.cl, pre.kind, pre.reads, pre.forwards
@@ -483,6 +497,7 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 		Argc: argc, Method: method, Params: 2 + int(reg.params), ThisSlot: -1, Window: true,
 		Coerce: site.Coerce, Upvalues: jitUpvalueCells(cl), ReadsArguments: reads, Arguments: forwards,
 		Inlineability: src.inlineability(cl),
+		TailDeep:      jitTailRanDeep(q, int(rpc)),
 	}
 	var stand *closure
 	if site.ByCode != 0 {

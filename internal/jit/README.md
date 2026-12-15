@@ -5916,7 +5916,19 @@ call in tail position is: the frame Go makes of the callee's level has
 the function and the receiver the native call wrote to its window, and
 asks of the frame's own call only whether it constructs -- makes the call
 natively with itself left out (`frameCallTail`,
-`InlineCache`'s `CallState`, `Value.LeftOut`). A call of several
+`InlineCache`'s `CallState`, `Value.LeftOut`) -- where a run has made
+the call deep in the stack, as V8's code speculates on its feedback: the
+call's site notes it when the interpreter gives the frame up there, in
+every tier (`regTailRan` and the site's `jitFeedDeep`; the native
+handlers' note on the site's call count, `jitCountDeep`; read as
+`ssa.InlineSite`'s `TailDeep`).
+A call no run has made deep has no path left out, its code nothing of the
+join's below: deeper, the code deoptimizes in the frame's state at the
+call (the frame's `tailUnmarked`, `OpTailRoom` with `ir.GuardExit` in an
+inlined frame too), the interpreter giving the frame up, the site noted,
+and the code compiled again plans the path. Code that never goes deep had paid
+for the path at its joins: Octane's Gameboy, its opcode functions' calls
+in tail position, 1.5%. A call of several
 functions all inlined behind checks of the function (the builder's
 `poly`) branches on the depth before the checks, the call made natively
 with the frame left out past it (`planInlined`); one whose other

@@ -2158,8 +2158,27 @@ func (g *nativeGen) tailTo() {
 	a.MovRR(R8, R9)
 	a.Bind(argc)
 	a.Store(RDI, scr(sArgc), R8)
+	if g.owned {
+		// Baseline code's call (the owned variant's), which counts its
+		// calls itself, past the feedback dispatcher's note: the site
+		// noted as one that ran deep (countDeepAMD64), as the
+		// dispatcher's own part notes it (feedbackDeepAMD64).
+		noSite := a.NewLabel()
+		counts := feedbackCounts()
+		a.MovRR(RCX, RAX)
+		a.ShiftImm(Shr, RCX, 48, true)
+		a.OpImm(Add, RCX, 1, true)
+		a.Load(R9, RDI, ncCC)
+		a.CmpMem(RCX, R9, counts+8, true)
+		a.Jcc(CondAE, noSite)
+		a.Load(R8, R9, counts)
+		a.LeaIdx(R8, R8, RCX, 8, 0)
+		countDeepAMD64(a, R8)
+		a.Bind(noSite)
+	}
 
-	// Nothing is written before here.
+	// Nothing is written before here but that note, which holds of the
+	// call whatever it goes on to.
 	//
 	// The run the frame ends here counted, where the context counts
 	// runs, as regTickTail counts it: its counts' runs, and the budget's,

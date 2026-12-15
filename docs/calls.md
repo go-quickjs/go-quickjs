@@ -786,6 +786,21 @@ refuses at once, the call leaving at its exit. A call in tail position
 of a frame that keeps its arguments, which the code does not jump from
 (`ssa.OpTailRoom`), makes that call of Go the same way.
 
+A call in tail position in an inlined frame is made natively with the
+frame left out deep in the stack (internal/jit/README.md, the frame's
+`tailDeep`) only where a run has made the call deep, which every tier
+notes alike: Go's giving the frame up (`regTailRan`, `regTailCallW`) on
+the site's feedback, and the native handlers on the site's call count,
+its top bit (the VM's `jitCountDeep`) -- the feedback dispatcher's own
+part of the call at any arrival deep, before plain's handler gives the
+frame up or leaves it to Go, and the owned variant's `tailTo`, baseline
+code's, which counts its calls itself -- so that the plain handlers are
+the same in a build without the JIT. Code compiled before any
+run went deep there deoptimizes at the call's first arrival deep, in the
+frame's state at the call, which notes the site and invalidates the
+code; the interpreter gives the frame up, and the code compiled again
+plans the path.
+
 **The native context: the loop's.** Every level that makes calls by the
 handlers runs in a native loop -- a run Go enters is the base frame of a
 run of the handlers' own (`jitRegRunLoop`) where its code makes a call a

@@ -3230,6 +3230,13 @@ type InlineSite struct {
 	// build has admitted the callee by its size and is about to inline it
 	// (resolve): a callee the budget turns away has none made.
 	Late LateSite
+	// TailDeep, of a call in tail position, says a run made the call
+	// where the stack was deep, where the interpreter gives the caller's
+	// frame up: only such a call, inlined in an inlined frame, is planned
+	// with that frame left out deeper (frame's tailDeep); one no run made
+	// deep deoptimizes there (frame's tailUnmarked), as V8's code does
+	// at what its feedback never saw.
+	TailDeep bool
 	// Inlineability is what the callee's register code alone decides of
 	// its inlining (the compile package's InlineabilityOf), which the
 	// build checks first, before its size is admitted and its feedback
@@ -5378,6 +5385,16 @@ type frame struct {
 	// natively from the caller's frame (frameCall) with that frame left
 	// out (planInlined's through, InlineCache's CallState).
 	tailDeep bool
+	// tailUnmarked says the call is such a call in tail position, planned
+	// with its frame left out deeper but for its site's feedback, which no
+	// run made deep (InlineSite's TailDeep): deeper, the code deoptimizes
+	// in the frame's state at the call (OpTailRoom, GuardExit), the
+	// interpreter giving the frame up and noting the site, and the code
+	// compiled again plans the frame left out. Planned for every such
+	// call, the path left out had cost code that never goes deep --
+	// Octane's Gameboy, its opcode functions' calls in tail position --
+	// its join's phis and keep cells.
+	tailUnmarked bool
 	// parent is the frame of the call, the function's own or a callee's;
 	// depth how many inlined frames this is inside, itself included; and
 	// inlined the callees inlined in it, by the PC of their call; and
@@ -6973,7 +6990,11 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				fr.inlined = b.allocFrameMap()
 			}
 			fr.inlined[at] = child
-			if in := &q.Code[at]; in.Tail && in.Window && (child.poly == nil || !child.through) && b.leavesOut(fr) && !b.inLoop(fr, at) && b.frameCallTail(fr, at) {
+			if in := &q.Code[at]; in.Tail && in.Window && (child.poly == nil || !child.through) && b.leavesOut(fr) && !b.inLoop(fr, at) && !child.site.TailDeep {
+				// No run made it deep: deeper, a deoptimization
+				// (tailUnmarked), not a path left out.
+				child.tailUnmarked = true
+			} else if in.Tail && in.Window && (child.poly == nil || !child.through) && b.leavesOut(fr) && !b.inLoop(fr, at) && b.frameCallTail(fr, at) {
 				// A call in tail position: the callee inlined where the
 				// stack is shallow, where the interpreter makes the call as
 				// any call; deeper, where it gives fr up to the callee, the
@@ -7104,6 +7125,17 @@ func (b *builder) tailLeftOut(blk *Block, pc int) bool {
 	}
 	fr := b.inlinedAt(blk, pc)
 	return fr != nil && fr.tailDeep
+}
+
+// tailUnmarked reports whether register code's call in tail position at
+// pc, in blk, in an inlined frame, deoptimizes where the stack is deep, no
+// run having made it there (frame's tailUnmarked).
+func (b *builder) tailUnmarked(blk *Block, pc int) bool {
+	if b.cur == b.root {
+		return false
+	}
+	fr := b.inlinedAt(blk, pc)
+	return fr != nil && fr.tailUnmarked
 }
 
 // goCall reports whether every one of sites is a call of Go of a function
@@ -11534,10 +11566,24 @@ func (g *guarder) state() *FrameState {
 // Go, inside an inlined callee, where Go does the operation in the
 // callee's frame and native code goes on where it can.
 func (g *guarder) guard(op Op, t Type, kind ir.ExitKind, args ...*Value) *Value {
-	b := g.b
-	if b.cur != b.root {
+	if g.b.cur != g.b.root {
 		kind = ir.HostExit
 	}
+	return g.exitAs(op, t, kind, args...)
+}
+
+// deopt is a value of op, of type t, of args, that deoptimizes in every
+// frame, an inlined callee's too (ir.GuardExit): a check of what the
+// code's feedback never saw, whose failure the function's next compile is
+// made for (frame's tailUnmarked), where Go doing the operation would
+// leave native code at each.
+func (g *guarder) deopt(op Op, t Type, args ...*Value) *Value {
+	return g.exitAs(op, t, ir.GuardExit, args...)
+}
+
+// exitAs is guard's and deopt's value, which exits as kind.
+func (g *guarder) exitAs(op Op, t Type, kind ir.ExitKind, args ...*Value) *Value {
+	b := g.b
 	v := b.f.newValue(g.blk, op, t, args...)
 	v.Aux = int(kind)
 	v.State = g.state()
@@ -13144,6 +13190,8 @@ func (b *builder) instruction(blk *Block, pc int) {
 					// 24,700 times a run.
 					room = gd.guard(OpTailRoom, None, ir.HostExit, b.read(b.cur.base+in.Left.Slot, blk))
 					room.Key |= TailGo
+				} else if b.tailUnmarked(blk, pc) {
+					room = gd.deopt(OpTailRoom, None)
 				} else {
 					room = gd.guard(OpTailRoom, None, ir.HostExit)
 				}

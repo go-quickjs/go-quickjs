@@ -61,6 +61,13 @@ const (
 	// one, so that the site is fed (jitCallCtx's unfed) though its cache
 	// holds no constructor.
 	jitFeedNew
+	// jitFeedDeep says a call in tail position at the site ran where the
+	// stack was deep, where the interpreter gives the caller's frame up
+	// (regTailRan; the native handlers' jitCountDeep, read into it): such
+	// a call, inlined in an inlined frame, is planned with that frame left
+	// out deeper (ssa.InlineSite's TailDeep), and one no run made deep
+	// deoptimizes there.
+	jitFeedDeep
 )
 
 // jitCallTarget is a script function a call site's handlers met, held
@@ -234,6 +241,37 @@ func (r *Runtime) regNewRan(caller *closure, c *regCode, site uint16) {
 	}
 }
 
+// regTailRan notes that the call in tail position w, at a call site of
+// caller's register code c, ran where the stack was deep, where the
+// interpreter gives the caller's frame up (regTailCallW), or arrived there
+// in code that inlined the caller and deoptimized for it
+// (jitRegInlineLeft), on the template's feedback (jitFeedDeep). The native
+// handlers note it on the site's call count (jitCountDeep), which
+// jitCallFeedOf reads as the same.
+func (r *Runtime) regTailRan(caller *closure, c *regCode, w bytecode.RInstr) {
+	site := w.C()
+	if !r.jitEnabled || caller == nil || c == nil || c.typed || int(site) >= c.rc.CallSites {
+		return
+	}
+	cc := caller.closureCode
+	if cc.jitCallFB == nil {
+		cc.jitCallFB = make([]jitCallFeed, c.rc.CallSites)
+	}
+	if int(site) < len(cc.jitCallFB) {
+		cc.jitCallFB[site].flags |= jitFeedDeep
+	}
+}
+
+// jitRegTailCallAt reports whether register pc pc of c is a call in tail
+// position, tail_call_w's or tail_call_method_w's.
+func jitRegTailCallAt(c *regCode, pc int) bool {
+	if pc < 0 || pc >= len(c.rc.Code) {
+		return false
+	}
+	op := regAt(c.code, pc).Op()
+	return op == bytecode.RCallWT || op == bytecode.RCallMWT
+}
+
 // jitNoteCallFeed records a callee met by a call's miss (jitNoteCallMet,
 // jitNoteCallKind, jitNoteCallThrough) at call site site of caller's register
 // code c, before prev (if non-nil), the site's cache, is overwritten.
@@ -261,7 +299,7 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 	slot := &cc.jitCallFB[site]
 	// Seed from the cache entry about to be overwritten when the slot has
 	// recorded nothing yet.
-	if len(slot.targets) == 0 && slot.flags&^jitFeedNew == 0 && prev != nil && prev.callee != nil && prev.callee != o {
+	if len(slot.targets) == 0 && slot.flags&^(jitFeedNew|jitFeedDeep) == 0 && prev != nil && prev.callee != nil && prev.callee != o {
 		switch {
 		case jitRegCallKind(prev):
 			slot.addTarget(caller, prev.callee, prev.cl, false)
@@ -342,13 +380,13 @@ func jitCallFBCopy(cl *closure) []jitCallFeedView {
 	if cl == nil {
 		return nil
 	}
-	if !slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return len(s.targets) != 0 || s.flags != 0 }) && !jitCallsDied(cl) {
+	if !slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return len(s.targets) != 0 || s.flags != 0 }) && !jitCallsDied(cl) && !jitCountsDeep(cl) {
 		// Slots made for jitIn's learned functions alone (seen), which no
 		// compile reads, or none, and no site whose function died:
 		// nothing to copy.
 		return nil
 	}
-	out := make([]jitCallFeedView, max(len(cl.jitCallFB), len(cl.regCalls)))
+	out := make([]jitCallFeedView, max(len(cl.jitCallFB), len(cl.regCalls), len(cl.jitRegCounts)-1))
 	for i := range out {
 		out[i] = jitCallFeedOf(cl, i)
 	}
@@ -394,7 +432,22 @@ func jitCallFeedOf(cl *closure, site int) jitCallFeedView {
 	if cl.regSeen != nil && jitCallDied(cl, site) {
 		v.flags |= jitFeedRan
 	}
+	if c := cl.jitRegCounts; 1+site < len(c) && c[1+site]&jitCountDeep != 0 {
+		// A call in tail position the native handlers met deep.
+		v.flags |= jitFeedDeep
+	}
 	return v
+}
+
+// jitCountsDeep reports whether a site of cl's counts notes a call in tail
+// position the native handlers met deep in the stack (jitCountDeep).
+func jitCountsDeep(cl *closure) bool {
+	for _, n := range cl.jitRegCounts[min(1, len(cl.jitRegCounts)):] {
+		if n&jitCountDeep != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // jitWireInSeen wires each function-call GoCallState in code to its call

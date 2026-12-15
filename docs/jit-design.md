@@ -4490,7 +4490,15 @@ Left open, in order:
 - *A left-out path planned only where the frame can go deep:* the deep
   path of an inlined frame's call in tail position, its join with the
   shallow path, changes the register allocation of code that never goes
-  deep -- Octane's Gameboy 1.5% slower (below).
+  deep -- Octane's Gameboy 1.5% slower (below). Landed: the path is
+  planned only at a call a run has made deep (the site's `jitFeedDeep`,
+  `ssa.InlineSite`'s `TailDeep`); elsewhere the code deoptimizes at the
+  first deep arrival and is compiled again with the path. Measured:
+  Gameboy's compiles 6.3% fewer saves, 5.1% less scan, 3.0% fewer uses
+  (steps, `-jitcompile 10`), the other four Octane programs the same;
+  over every suite, one deoptimization a site that went deep, in Web
+  Tooling's prepack (1), typescript (3) and uglify-js (1), and no
+  change in the host exits at calls in tail position.
 - *Item 8's rows still open:* the megamorphic stores to layouts no other
   object has (`object_create_fresh`, `scope_chain`), an object's
   arithmetic (`stale_site_objects`), a throw from a callee jitIn entered

@@ -1780,8 +1780,25 @@ func (g *armGen) tailTo() {
 	a.MovRR(r8, r9)
 	a.Bind(argc)
 	a.Store(rCtx, scr(sArgc), r8)
+	if g.owned {
+		// Baseline code's call, the site noted as one that ran deep, as
+		// amd64's.
+		noSite := a.NewLabel()
+		counts := feedbackCounts()
+		a.ShiftImm(Lsr, rC, rW, 48, true)
+		a.AddImm(rC, rC, 1, true)
+		a.Load(r9, rCtx, ncCC)
+		a.Load(rD, r9, counts+8)
+		a.Cmp(rC, rD, true)
+		a.BCond(HS, noSite)
+		a.Load(r8, r9, counts)
+		a.AddLsl(r8, r8, rC, 3)
+		countDeepARM64(a, r8)
+		a.Bind(noSite)
+	}
 
-	// Nothing is written before here. The run the frame ends here
+	// Nothing is written before here but that note, as amd64's. The run
+	// the frame ends here
 	// counted, where the context counts runs, and the baseline budget's
 	// work, as amd64's.
 	noTick, noCount, blCount := a.NewLabel(), a.NewLabel(), a.NewLabel()

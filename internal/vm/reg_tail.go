@@ -127,10 +127,12 @@ func (r *Runtime) regTailCallW(f *frame, c *regCode, pc int, w bytecode.RInstr, 
 	r.regTailRecordCall(f.cl, c, w, wb)
 	if r.regTailInPlace(f, c, w, wb) {
 		r.regTickTail(cc)
+		r.regTailRan(f.cl, c, w)
 		return errRegRestart, true
 	}
 	if r.regTail(f, w, wb) {
 		r.regTickTail(cc)
+		r.regTailRan(f.cl, c, w)
 		return errTailCall, true
 	}
 	return nil, false

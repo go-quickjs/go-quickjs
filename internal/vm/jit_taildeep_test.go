@@ -108,6 +108,11 @@ func TestJITTailDeepKeepsShallowPlan(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
 			t.Fatal(err)
 		}
+		if strings.HasPrefix(tail, "return ") {
+			// As a run deep in the stack notes it: the frame left out
+			// there is planned only then.
+			tailDeepMarkForTest(t, r, "M.prototype.g")
+		}
 		if _, err := r.Run(compileForTest(t, "run(3000)")); err != nil {
 			t.Fatal(err)
 		}

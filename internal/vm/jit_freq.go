@@ -46,6 +46,19 @@ func (r *Runtime) newRegCallsCounted(cc *closureCode, n int) []regCallCache {
 	return calls
 }
 
+// jitCountDeep, the top bit of a call site's count (jitRegCounts), says a
+// call in tail position there arrived where the stack was deep, where the
+// interpreter gives the caller's frame up: set by the native handlers --
+// the feedback dispatcher's own part of tail_call_w and tail_call_method_w
+// (nativegen's feedbackDeep), and the owned variant's giving up, baseline
+// code's (tailTo) -- and read as the site's feedback (jitCallFeedOf's
+// jitFeedDeep), which Go's own giving up sets itself (regTailRan). Every
+// reader of a site's count of calls takes it off (jitCallFrequency,
+// jitRegUncount). No count reaches it: each tier adds one a call and Go
+// takes one back only from a count above none, and 2^63 calls at one site
+// are some 290 years at a billion a second.
+const jitCountDeep = 1 << 63
+
 // jitRegCountsMake makes cc's counts for its register code's calls sites
 // sites calls, where the runtime runs the JIT: from its call sites' first
 // caches on, both its calls and its runs.
@@ -62,7 +75,7 @@ func (r *Runtime) jitRegCountsMake(cc *closureCode, sites int) {
 // counts it again. A count made before cc had its counts is none to take
 // back.
 func (cc *closureCode) jitRegUncount(site int) {
-	if c := cc.jitRegCounts; 1+site < len(c) && c[1+site] != 0 {
+	if c := cc.jitRegCounts; 1+site < len(c) && c[1+site]&^jitCountDeep != 0 {
 		c[1+site]--
 	}
 }
@@ -114,7 +127,7 @@ func jitCallFrequency(counts []uint64, rc *bytecode.RegCode, rpc int) (float64, 
 	if 1+int(w.C()) >= len(counts) {
 		return 0, false
 	}
-	return float64(counts[1+int(w.C())]) / float64(counts[0]), true
+	return float64(counts[1+int(w.C())]&^jitCountDeep) / float64(counts[0]), true
 }
 
 // jitFramed reports whether the interpreter counts every call of x's

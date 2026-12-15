@@ -189,6 +189,9 @@ func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) boo
 		a.Load(R8, R9, counts)
 		a.LeaIdx(R8, R8, RCX, 8, 0)
 		a.IncMem(R8, 0)
+		if op == bytecode.RCallWT || op == bytecode.RCallMWT {
+			feedbackDeepAMD64(a)
+		}
 		if !h.stencil {
 			// The callee's tier, where the site's cache holds it.
 			a.Bind(skip)
@@ -207,6 +210,29 @@ func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) boo
 // Another callee, or a call the handler leaves to Go, goes on through the
 // resume stub, which finds the frame's tier whatever the table. It uses
 // RCX, R8 and R9, and goes on at skip, which its caller binds after it.
+// feedbackDeepAMD64 notes, on the count of a call in tail position at R8,
+// that the call arrived where the stack is deep, where plain's handler
+// gives the frame up (tailTo): the count's top bit (vm's jitCountDeep),
+// which the JIT reads as the site's feedback. It uses RCX and R9.
+func feedbackDeepAMD64(a *Asm) {
+	shallow := a.NewLabel()
+	a.Load(RCX, RDI, ncRT)
+	a.Load(RCX, RCX, offRtFrameDepth)
+	a.OpImm(Cmp, RCX, tailCallDepth, true)
+	a.Jcc(CondL, shallow)
+	countDeepAMD64(a, R8)
+	a.Bind(shallow)
+}
+
+// countDeepAMD64 sets the top bit (vm's jitCountDeep) of the count at p,
+// using RCX and R9.
+func countDeepAMD64(a *Asm, p Reg) {
+	a.Load(RCX, p, 0)
+	a.MovImm(R9, lay.konst("jitCountDeep"))
+	a.Op(Or, RCX, R9, true)
+	a.Store(p, 0, RCX)
+}
+
 func blCalleeAMD64(a *Asm, skip Label) {
 	a.MovRR(RCX, RAX)
 	a.ShiftImm(Shr, RCX, 48, true)

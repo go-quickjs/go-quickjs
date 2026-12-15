@@ -87,7 +87,7 @@ func TestJITJoinCheck(t *testing.T) {
 						}
 					}
 				})
-				r := jitAgreesForTest(t, setup, warm...)
+				r := tailDeepAgreesForTest(t, setup, []string{"g"}, warm...)
 				if checks == 0 {
 					t.Fatalf("f's deep call's path has no check that joins")
 				}

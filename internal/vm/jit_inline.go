@@ -447,9 +447,16 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 			// it (ssa's unseen): what it meets the lattice learns
 			// (jitRegSiteDeopted), the site not built generic for it.
 			unseen := jitLatticeUnseen(x.cl, c, pc)
+			// A call in tail position no run had made deep, arrived at
+			// deep (ssa's tailUnmarked): noted, the code compiled again
+			// with the frame left out there, the call inlined as before.
+			deep := r.frameDepth >= tailCallDepth && jitRegTailCallAt(c, pc)
+			if deep {
+				r.regTailRan(x.cl, c, regAt(c.code, pc))
+			}
 			r.jitRegSiteDeopted(f, c, owner, x.wb, pc, jitSiteGuard)
 			if !r.jitRegInlinePolyMissed(f, c, x.wb, pc) {
-				r.jitRegDeoptLearn(f, c, owner, x.wb, pc, !unseen)
+				r.jitRegDeoptLearn(f, c, owner, x.wb, pc, !unseen && !deep)
 			}
 		}
 		learned = true

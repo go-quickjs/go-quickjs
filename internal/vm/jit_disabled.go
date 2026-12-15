@@ -184,6 +184,9 @@ func (*Runtime) regTickTail(*closureCode) {}
 // regNewRan notes nothing: there is no call feedback.
 func (*Runtime) regNewRan(*closure, *regCode, uint16) {}
 
+// regTailRan notes nothing: there is no call feedback.
+func (*Runtime) regTailRan(*closure, *regCode, bytecode.RInstr) {}
+
 // regEdgeTick counts nothing: there is no budget.
 func regEdgeTick(*regState, int32) {}
 

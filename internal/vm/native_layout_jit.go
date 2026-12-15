@@ -26,5 +26,8 @@ func init() {
 		// The native Call's count of a slow code's calls toward its
 		// retry (jitRegRetrySlow).
 		"jitNativeRetry": jitNativeRetry,
+		// A call site's count's note of a call in tail position met deep
+		// in the stack (jit_freq.go).
+		"jitCountDeep": jitCountDeep,
 	}
 }

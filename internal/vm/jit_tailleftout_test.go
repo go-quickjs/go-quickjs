@@ -5,9 +5,11 @@ package vm
 import (
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // tailLeftOutSetup's functions end in calls in tail position, as the
@@ -53,7 +55,7 @@ func TestJITTailCallLeavesInlinedFrameOut(t *testing.T) {
 			rounds = append(rounds, `deep(`+strconv.Itoa(n)+`)`)
 		}
 	}
-	r := jitAgreesForTest(t, tailLeftOutSetup, warm...)
+	r := tailDeepAgreesForTest(t, tailLeftOutSetup, []string{"top", "mid"}, warm...)
 	before := r.jit.regHostOps[bytecode.RCallWT]
 	jitRunRoundsLikeInterpForTest(t, r, tailLeftOutSetup, rounds...)
 	if n := r.jit.regHostOps[bytecode.RCallWT] - before; n != 0 {
@@ -92,6 +94,42 @@ func jitRunRoundsLikeInterpForTest(t *testing.T, r *Runtime, setup string, round
 		}
 		if got, want := gv.String().Go(), wv.String().Go(); got != want {
 			t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, got, want)
+		}
+	}
+}
+
+// tailDeepAgreesForTest is jitAgreesForTest's runtime, which ran setup,
+// with the calls in tail position of the functions names evaluate to noted
+// as made deep in the stack (regTailRan), as runs that went deep before
+// the code was compiled note them, then rounds run on it as on the
+// interpreter: a test of what code that leaves an inlined frame out makes
+// of it, which code compiled before any run went deep plans none of
+// (TestJITTailLeftOutOnlyWhereRunDeep).
+func tailDeepAgreesForTest(t *testing.T, setup string, names []string, rounds ...string) *Runtime {
+	t.Helper()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	tailDeepMarkForTest(t, r, names...)
+	jitRunRoundsLikeInterpForTest(t, r, setup, rounds...)
+	return r
+}
+
+// tailDeepMarkForTest notes the calls in tail position of the functions
+// names evaluate to on r, if any, as made deep in the stack (regTailRan).
+func tailDeepMarkForTest(t *testing.T, r *Runtime, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		cl := jitClassForTest(t, r, name)
+		c := cl.reg
+		if c == nil {
+			c = r.regOf(cl)
+		}
+		for pc := range c.rc.Code {
+			if jitRegTailCallAt(c, pc) {
+				r.regTailRan(cl, c, regAt(c.code, pc))
+			}
 		}
 	}
 }
@@ -168,7 +206,7 @@ func TestJITTailCallLeftOutCalleeCalls(t *testing.T) {
 			}
 		}
 	}
-	r := jitAgreesForTest(t, tailLeftOutCallsSetup, rounds...)
+	r := tailDeepAgreesForTest(t, tailLeftOutCallsSetup, []string{"plainTail", "methodTail"}, rounds...)
 	if r.jit.lazyExits == 0 {
 		t.Error("no native call returned to a lazy exit")
 	}
@@ -261,7 +299,7 @@ func TestJITTailCallLeftOutAtRunLevel(t *testing.T) {
 			rounds = append(rounds, `deep(`+strconv.Itoa(n)+`)`)
 		}
 	}
-	r := jitAgreesForTest(t, tailLeftOutRunSetup, rounds...)
+	r := tailDeepAgreesForTest(t, tailLeftOutRunSetup, []string{"g"}, rounds...)
 	if r.jit.lazyExits == 0 {
 		t.Error("no native call returned to a lazy exit")
 	}
@@ -294,7 +332,7 @@ func tailLeftOutRoundsForTest(t *testing.T, setup, call, warm string) {
 			rounds = append(rounds, `deep(`+strconv.Itoa(n)+`)`)
 		}
 	}
-	r := jitAgreesForTest(t, setup, warms...)
+	r := tailDeepAgreesForTest(t, setup, []string{strings.TrimSuffix(call, "(k)")}, warms...)
 	before := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT]
 	jitRunRoundsLikeInterpForTest(t, r, setup, rounds...)
 	if n := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT] - before; n != 0 {
@@ -459,5 +497,186 @@ func TestJITTailCallOfBuiltinGivesFrameUp(t *testing.T) {
 	jitAgreesForTest(t, setup, all...)
 	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}} {
 		jitAgreesForTestWith(t, c, setup, all...)
+	}
+}
+
+// tailRanDeepForTest reports whether the call in tail position of name's
+// register code has been noted as made where the stack was deep
+// (jitFeedDeep).
+func tailRanDeepForTest(t *testing.T, r *Runtime, name string) bool {
+	t.Helper()
+	cl := jitClassForTest(t, r, name)
+	c := cl.reg
+	for pc := range c.rc.Code {
+		if jitRegTailCallAt(c, pc) {
+			site := int(regAt(c.code, pc).C())
+			return site < len(cl.jitCallFB) && cl.jitCallFB[site].flags&jitFeedDeep != 0
+		}
+	}
+	t.Fatalf("%s has no call in tail position", name)
+	return false
+}
+
+// A call in tail position in an inlined frame gets the path that leaves
+// the frame out deep in the stack only once a run has made it deep there
+// (ssa.InlineSite's TailDeep): down, compiled while every call of top's
+// was shallow, has no such path, which code that never goes deep pays for
+// at its join (Octane's Gameboy); its first arrival deep deoptimizes,
+// notes top's call, and down compiled again has the path, inlining top
+// still, the deep rounds then leaving native code at no call in tail
+// position. Every answer is the interpreter's.
+func TestJITTailLeftOutOnlyWhereRunDeep(t *testing.T) {
+	t.Parallel()
+	built := jitBuiltIfRegForTest(t)
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var mu sync.Mutex
+	var paths []int
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		// After the hook that records what built knows.
+		prev := jc.ssaOptimized
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			if prev != nil {
+				prev(fn, f)
+			}
+			if fn.Name != "down" {
+				return
+			}
+			n := 0
+			for _, b := range f.Blocks {
+				for _, v := range b.Values {
+					if v.Op == ssa.OpTailShallow {
+						n++
+					}
+				}
+			}
+			mu.Lock()
+			paths = append(paths, n)
+			mu.Unlock()
+		}
+	})
+	last := func() (int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(paths) == 0 {
+			return 0, -1
+		}
+		return len(paths), paths[len(paths)-1]
+	}
+	warm := []string{`(() => { const o = { y: 3 }; let r = 0; for (let i = 0; i < 400; i++) r += top(o, i) + mid(o, i) + leaf(o, i); return r })()`}
+	for n := 0; n <= 8; n += 4 {
+		warm = append(warm, `deep(`+strconv.Itoa(n)+`)`)
+	}
+	r := jitAgreesForTest(t, tailLeftOutSetup, warm...)
+	if tailRanDeepForTest(t, r, "top") {
+		t.Fatal("top's call noted deep after shallow runs alone")
+	}
+	compiles, shallow := last()
+	if compiles == 0 {
+		t.Fatal("down never compiled while shallow")
+	}
+	if shallow != 0 {
+		t.Errorf("down compiled before any deep run with %d paths left out", shallow)
+	}
+	var rounds []string
+	for range 20 {
+		for n := 36; n <= 44; n += 4 {
+			rounds = append(rounds, `deep(`+strconv.Itoa(n)+`)`)
+		}
+	}
+	before := r.jit.regHostOps[bytecode.RCallWT]
+	jitRunRoundsLikeInterpForTest(t, r, tailLeftOutSetup, rounds...)
+	if !tailRanDeepForTest(t, r, "top") {
+		t.Error("top's call not noted deep after the deep rounds")
+	}
+	if n, deep := last(); n <= compiles || deep == 0 {
+		t.Errorf("down not compiled again with the path left out: %d compiles, the last with %d", n, deep)
+	}
+	if n := r.jit.regHostOps[bytecode.RCallWT] - before; n != 0 {
+		t.Errorf("the deep rounds left native code %d times at a call in tail position", n)
+	}
+	if inlinedAt, _, ok := jitInlinedAtForTest(r, built, "down"); !ok || inlinedAt == 0 {
+		t.Errorf("down no longer inlines top: %+v", jitCodeEntryNamedForTest(r, "down"))
+	}
+}
+
+// tailRanDeepViewForTest reports whether name's call in tail position
+// reads as made deep in the stack to the JIT (jitCallFeedOf's
+// jitFeedDeep), whichever tier noted it.
+func tailRanDeepViewForTest(t *testing.T, r *Runtime, name string) bool {
+	t.Helper()
+	cl := jitClassForTest(t, r, name)
+	c := cl.reg
+	if c == nil {
+		t.Fatalf("%s never ran", name)
+	}
+	for pc := range c.rc.Code {
+		if jitRegTailCallAt(c, pc) {
+			return jitCallFeedOf(cl, int(regAt(c.code, pc).C())).flags&jitFeedDeep != 0
+		}
+	}
+	t.Fatalf("%s has no call in tail position", name)
+	return false
+}
+
+// Every tier that gives a frame up at a call in tail position deep in the
+// stack notes the site for the JIT alike: the Go table's handler
+// (regTailRan), the native handlers' -- the feedback dispatcher's own part
+// of the call (nativegen's feedbackDeep) -- and baseline code's, the owned
+// variant's (tailTo); and none notes a call made only shallow.
+func TestJITTailRanDeepNotedByEveryTier(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, c := range []struct {
+		name             string
+		native, baseline bool
+	}{{"go-table", false, false}, {"native", true, false}, {"baseline", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if c.baseline {
+				setTestSwitch(t, func(tc *testConfig) {
+					tc.jit.baselineTier, tc.jit.baselineOnly, tc.jit.baselineFirst = true, true, true
+				})
+			}
+			r := jitRuntimeForTest(t, Config{JIT: true}.withNative(c.native))
+			if _, err := r.Run(compileForTest(t, tailLeftOutSetup)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Run(compileForTest(t, "deep(4)")); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"top", "mid"} {
+				if tailRanDeepViewForTest(t, r, name) {
+					t.Errorf("%s's call noted deep after shallow runs alone", name)
+				}
+			}
+			if _, err := r.Run(compileForTest(t, "deep(40)")); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"top", "mid"} {
+				if !tailRanDeepViewForTest(t, r, name) {
+					t.Errorf("%s's call not noted deep after a deep run", name)
+				}
+			}
+			if c.baseline && jitClassForTest(t, r, "top").jitBLEntry == 0 {
+				t.Error("top has no baseline code")
+			}
+			if c.native && !c.baseline {
+				// Noted by the feedback dispatcher, on the count, whoever
+				// then gave the frame up.
+				cl := jitClassForTest(t, r, "top")
+				for pc := range cl.reg.rc.Code {
+					if jitRegTailCallAt(cl.reg, pc) {
+						site := 1 + int(regAt(cl.reg.code, pc).C())
+						if site >= len(cl.jitRegCounts) || cl.jitRegCounts[site]&jitCountDeep == 0 {
+							t.Errorf("top's count of its call in tail position not noted deep: %v", cl.jitRegCounts)
+						}
+					}
+				}
+			}
+		})
 	}
 }

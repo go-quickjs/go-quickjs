@@ -104,6 +104,9 @@ func feedbackARM64(v *variant) (*block, error) {
 		a.Load(rS, r8, 0)
 		a.AddImm(rS, rS, 1, true)
 		a.Store(r8, 0, rS)
+		if op == bytecode.RCallWT || op == bytecode.RCallMWT {
+			feedbackDeepARM64(a)
+		}
 		a.Bind(skip)
 		if !feedbackCountsReturn(op) {
 			// The callee's tier, where the site's cache holds it.
@@ -166,6 +169,27 @@ func feedbackARM64(v *variant) (*block, error) {
 // the baseline table where the callee call site C's cache holds has
 // baseline code. It uses rC, rD, r8 and r9, and goes on at skip, which its
 // caller binds after it.
+// feedbackDeepARM64 is amd64's feedbackDeepAMD64: the count at r8 of a
+// call in tail position noted where the stack is deep. It uses rC and rD.
+func feedbackDeepARM64(a *Asm) {
+	shallow := a.NewLabel()
+	a.Load(rD, rCtx, ncRT)
+	a.Load(rD, rD, offRtFrameDepth)
+	a.CmpImm(rD, int64(tailCallDepth), true)
+	a.BCond(LT, shallow)
+	countDeepARM64(a, r8)
+	a.Bind(shallow)
+}
+
+// countDeepARM64 sets the top bit (vm's jitCountDeep) of the count at p,
+// using rC and rD.
+func countDeepARM64(a *Asm, p Reg) {
+	a.Load(rC, p, 0)
+	a.MovImm(rD, lay.konst("jitCountDeep"))
+	a.Op(Orr, rC, rC, rD, true)
+	a.Store(p, 0, rC)
+}
+
 func blCalleeARM64(a *Asm, skip Label) {
 	a.ShiftImm(Lsr, rC, rW, 48, true)
 	a.Load(r9, rCtx, ncCC)
