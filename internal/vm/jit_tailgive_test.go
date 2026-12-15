@@ -619,3 +619,62 @@ func TestJITTailGiveKeepsCallee(t *testing.T) {
 		regBothMarkingParallel(t, test)
 	})
 }
+
+// tailJudgeSrc gives the frames Go enters with deep in the stack, as
+// tailGiveSrc does, past tailCallDepth at every call: wrap, of a few
+// instructions, gives its frame to work's code, which loops, on seven of
+// eight calls, and returns at once on the eighth.
+const tailJudgeSrc = `
+function work(n) { "use strict"; var s = 0; for (var i = 0; i < 40; i++) s = (s + i * n) | 0; return s }
+function wrap(n) { "use strict"; return n < 0 ? -1 : work(n) }
+function deepW(d, n) { with ({}) { if (d === 0) return wrap(n) } var v = deepW(d - 1, n); return v }
+function runW(k) { var s = 0; for (var j = 0; j < k; j++) s = (s + deepW(40, j & 7 ? j : -1)) | 0; return s }
+`
+
+// TestJITTailGiveJudgedByItsEntry checks that a stretch native code gave
+// the frame of to another function's code by a call in tail position
+// (jitRegTailTo) is judged as the stretch of the code whose entry began
+// it, by all the work it did: wrap's entries, three instructions in its
+// own code and work's loop in the code it gives the frame to, pay, and
+// wrap is not judged slow -- judged by its own instructions alone, it
+// was, at its first judgment. The work done in work's code is work's
+// still, toward its next compile and its own judgment (ssaStats' work).
+func TestJITTailGiveJudgedByItsEntry(t *testing.T) {
+	t.Parallel()
+	life := func(r *Runtime, name string) *jitEntry {
+		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+		e := fn.Object().fn().closure.closureCode.jitReg
+		if e == nil || e.code == nil || e.life == nil {
+			t.Fatalf("%s not compiled", name)
+		}
+		return e.life
+	}
+	test := func(t *testing.T) {
+		regNoInline(t)
+		rts := regNativeRuntimes(t, tailJudgeSrc)
+		var given uint64
+		for range 60 {
+			_, g := tailGiveRun(t, rts, "runW", Float(16))
+			given += g
+		}
+		if given == 0 {
+			t.Fatal("no frame given natively: the test makes no call it is about")
+		}
+		w, k := life(rts[0], "wrap"), life(rts[0], "work")
+		if w.slowJudged != 0 {
+			t.Errorf("wrap judged slow %d times; want never: its stretches' work %d over %d entries", w.slowJudged, w.judgedWork(), w.ssaStats.entries)
+		}
+		if w.gaveWork == 0 || k.gaveWork != 0 || k.ssaStats.work < w.gaveWork {
+			t.Errorf("wrap's stretches did %d of work in the code they gave the frame to, work's %d, and work's code %d: want wrap's all done in work's code, counted there too", w.gaveWork, k.gaveWork, k.ssaStats.work)
+		}
+	}
+	t.Run("native", func(t *testing.T) {
+		t.Parallel()
+		regBothMarkingParallel(t, test)
+	})
+	t.Run("nonative", func(t *testing.T) {
+		t.Parallel()
+		nativeForTest(t, false)
+		regBothMarkingParallel(t, test)
+	})
+}

@@ -256,7 +256,7 @@ func TestJITReturnWorkIsItsSite(t *testing.T) {
 	}
 	e := &jitRegEntry{life: &jitEntry{}, at: at}
 	ctx := &abi.Context{ExitKind: abi.ExitReturn, ExitPC: 60, ExitSite: 9}
-	r.jitRegStretchWork(e, ctx, 2, r.backEdges-r.jitState().pollCredit, false)
+	r.jitRegStretchWork(e, e, ctx, 2, r.backEdges-r.jitState().pollCredit, false)
 	if got := e.life.ssaStats.work; got != 7 {
 		t.Fatalf("a return at instruction 9 of a stretch begun at 2 counted %d instructions of work, want 7", got)
 	}

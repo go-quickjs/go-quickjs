@@ -1360,6 +1360,19 @@ type jitEntry struct {
 	// times its code was judged slow (entrySlow); the report shows both
 	// (JITFunction's Takes and SlowJudged).
 	takes, slowJudged uint64
+	// gaveWork is the work the stretches Go began at the code's entries did
+	// in the code they gave the frame to by calls in tail position
+	// (jitRegTailTo), which the stretches' one crossing bought too: the
+	// code is judged by it beside the work done in its own (judgedWork).
+	// Laid last, past the fields the native handlers read (NativeLayout).
+	gaveWork uint64
+}
+
+// judgedWork is the work l's code is judged by (jitRegStretchWork): the
+// work done in its own code, and what the stretches its entries began did
+// in the code they gave the frame to (gaveWork).
+func (l *jitEntry) judgedWork() uint64 {
+	return l.ssaStats.work + l.gaveWork
 }
 
 // jitLink is where native callers call a function's code, as V8's code

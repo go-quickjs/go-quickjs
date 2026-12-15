@@ -4765,6 +4765,49 @@ warm-up 0.4% to 0.7%; Octane and Are We Fast Yet level (-0.1%, +0.3%);
 the micro-benchmarks 1.000 by the geometric mean, none 3% slower at four
 placements.
 
+#### Stretches that give their frame away
+
+Since native code gives the frame Go entered it with to another
+function's code at a call in tail position deep in the stack
+(`jitRegTailTo`), a stretch Go began at one function's entry can end in
+another's code. Its work was split by where it was done: the giver had
+the few instructions before its call, the code it gave the frame to the
+rest -- and the giver was judged only at a stretch that ended in its own
+code, by its own instructions over all its entries. Counted at
+`a7e053458` over Web Tooling, one process a tool, `-jitheld`: 1,648
+judgments of slow code, 301 of them of functions that give their frame
+away. prepack's `isReservedWord`, 10 instructions to its call of the
+reserved words' test, gave its frame 361 times in 362 entries and was
+judged slow at the one host exit that ended a stretch in its own code;
+at `e71f19553`, where no stretch ended there, it was never judged at all.
+
+The stretch now judges the code whose entry began it by everything it
+did (`jitRegStretchWork`, the run's `by`, `jitEntry`'s `gaveWork`): the
+one crossing its entry cost bought it all, and only declining that entry
+declines the stretch -- the code given the frame is given it whether Go
+enters it or not. The code given the frame is judged as before, by the
+work done in its own code. Not taken: charging the stretch's calls of Go
+to the giver too and taking the given work from the receiver's judgment,
+which turned 51 functions newly slow (a receiver's own entries doing two
+instructions, Flex's `normalize`, a giver charged its callee's call of Go).
+
+What `-jitreport` counted (`jitdiff`, every suite, `-jitheld`): no flag
+outside Web Tooling but Octane's Crypto's `bnCompareTo`, the control's.
+Web Tooling's judgments of slow code by stretches 1,649 to 1,462;
+prepack's `isReservedWord` and `is`, espree's two functions at
+`cli.js:59402` and `:137362` and prettier's at `:488539` native where
+they had been judged slow; 110 judgments of givers remain, each of a
+stretch whose whole work is under the charge. Newly slow: functions that
+give their frame away judged for the first time, with their callee's
+work still under it (prepack's `isKeyword$$1`, 3 instructions before its
+call), and functions that code now running natively calls by Go where
+the interpreter had called them (Flex's `normalize`, `return 'flex'`, in
+every tool). Of the rows once taken for this, typescript's `emitList`,
+Babel's `finishNodeAt` and `getOuterBindingIdentifiers` and uglify-js's
+`warn` end no stretch at a call in tail position: bodies of a few
+instructions Go enters, or the bridge's levels Go takes over at each
+call, judged slow by their own work.
+
 #### A comparison that runs script from optimized code
 
 What V8 does: TurboFan compiles `<` whose feedback is any as a call of

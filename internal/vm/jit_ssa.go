@@ -6271,9 +6271,10 @@ type jitSSAStats struct {
 	// judged is how many stretches, calls of Go included, there had been
 	// when jitRegStretchWork last judged the code.
 	judged uint64
-	// workBase and stretchBase are work and the stretches when Go last
-	// began entering the code again (jitRegRetrySlow): it is judged by what
-	// it has done since.
+	// workBase and stretchBase are the work the code is judged by
+	// (jitEntry's judgedWork) and the stretches when Go last began
+	// entering the code again (jitRegRetrySlow): it is judged by what it
+	// has done since.
 	workBase, stretchBase uint64
 }
 

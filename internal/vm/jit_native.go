@@ -479,7 +479,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		// args_read, 1,048,576 turns at a call, ran 996,348 of them so.
 		st := &life.ssaStats
 		st.judged = life.judgedStretches()
-		st.workBase, st.stretchBase = st.work, st.judged
+		st.workBase, st.stretchBase = life.judgedWork(), st.judged
 		st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
 		life.loopSlow = false
 		// Its calls of Go as a native callee too, against its native
@@ -3535,7 +3535,13 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		s.ssaRecords += uint64(s.exitScratch.Apply(ctx, &s.exitNotes))
 	}
 	if err == nil {
-		r.jitRegStretchWork(e, ctx, ipc, edges, osr)
+		// The code whose entry began the stretch, where the frame was
+		// given to e's since (jitRegTailTo).
+		by := e
+		if run := &s.regRuns[idx]; run.given && run.by != nil {
+			by = run.by
+		}
+		r.jitRegStretchWork(by, e, ctx, ipc, edges, osr)
 		r.jitRegApplyRecords(f, p, e.kinds, wb, ctx)
 		if ctx.ExitKind == abi.ExitReturn {
 			ret = Value{num: math.Float64frombits(ctx.Ret)}
@@ -3600,7 +3606,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	s.goRuns[idx] = jitGoRun{}
 	// Indexed again: a run past it may have grown the slice.
 	ended := &s.regRuns[idx]
-	ended.f, ended.c, ended.e, ended.win = nil, nil, nil, 0
+	ended.f, ended.c, ended.e, ended.by, ended.win = nil, nil, nil, nil, 0
 	s.ctxTop = top
 	if top == 0 && s.calleeFrame.cl != nil {
 		// No native code runs now, nor a call of Go it made: the stand-in
@@ -3676,14 +3682,26 @@ func (e *jitRegEntry) isLoop(rpc int) bool {
 // nothing between its function's calls, and was compiled again only at the
 // next one.
 //
-// The stretch judges the code: each stretch -- an entry, a call of Go --
-// costs what an exit and an entry would (jitSSAMinWork); every jitSSAProbe
-// of them, code whose work does not make up for them Go no longer enters
-// (entrySlow), at its start nor at its loops' headers, its native callers
-// calling it still, until it is retried (jitRegRetrySlow); and stretches
-// begun by on-stack replacement are judged apart (loopSlow), Go no longer
-// entering the code at its loops.
-func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges int, osr bool) {
+// The stretch judges the code (jitRegJudge): each stretch -- an entry, a
+// call of Go -- costs what an exit and an entry would (jitSSAMinWork);
+// every jitSSAProbe of them, code whose work does not make up for them Go
+// no longer enters (entrySlow), at its start nor at its loops' headers,
+// its native callers calling it still, until it is retried
+// (jitRegRetrySlow); and stretches begun by on-stack replacement are
+// judged apart (loopSlow), Go no longer entering the code at its loops.
+//
+// A stretch Go began at an entry of other code, by, which gave e's code
+// the frame by a call in tail position (jitRegTailTo), judges by too, by
+// the work it did in e's code (gaveWork) beside by's own: the one crossing
+// by's entry cost bought it all, and only declining by's entry declines
+// it -- e's judgment does not, its code given the frame whether Go enters
+// it or not. Judged by the instructions before the call alone, a body of a
+// few that ends in such a call was judged slow at the first stretch that
+// ended in its own code, if one did: prepack's isReservedWord, 10
+// instructions to its call of the reserved words' test, at its one host
+// exit in 362 entries. e's judgment is as before: the work in its code,
+// its own stretches and calls of Go.
+func (r *Runtime) jitRegStretchWork(by, e *jitRegEntry, ctx *abi.Context, ipc, edges int, osr bool) {
 	life := e.life
 	if life.typed {
 		return
@@ -3691,6 +3709,10 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 	st := &life.ssaStats
 	work := r.jitRegStretchDid(e, ctx, ipc, edges)
 	st.work += work
+	gave := by != e && !by.life.typed
+	if gave {
+		by.life.gaveWork += work
+	}
 	if ctx.ExitKind == abi.ExitPoll {
 		// The interrupt budget's poll, which the code goes on after at
 		// once: its work is the stretch's that goes on, and it judges
@@ -3713,15 +3735,26 @@ func (r *Runtime) jitRegStretchWork(e *jitRegEntry, ctx *abi.Context, ipc, edges
 			r.jit.jitBridgeWordOf(life)
 		}
 	}
-	stretches := life.judgedStretches()
+	r.jitRegJudge(life)
+	if gave {
+		r.jitRegJudge(by.life)
+	}
+}
+
+// jitRegJudge judges l's code by its stretches (jitRegStretchWork), every
+// jitSSAProbe of them: code whose work (judgedWork) does not make up for
+// what they cost Go no longer enters (entrySlow).
+func (r *Runtime) jitRegJudge(l *jitEntry) {
+	st := &l.ssaStats
+	stretches := l.judgedStretches()
 	if stretches-st.judged < jitSSAProbe {
 		return
 	}
 	st.judged = stretches
-	if st.work-st.workBase < (stretches-st.stretchBase)*jitSSAMinWork {
-		r.jit.jitNoteSlow(life, 0)
-		life.entrySlow = true
-		r.jit.jitBridgeWordOf(life)
+	if l.judgedWork()-st.workBase < (stretches-st.stretchBase)*jitSSAMinWork {
+		r.jit.jitNoteSlow(l, 0)
+		l.entrySlow = true
+		r.jit.jitBridgeWordOf(l)
 	}
 }
 
@@ -3922,7 +3955,7 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 	r.jit.jitBridgeWordOf(life)
 	life.slowSince, life.slowBackoff = life.slowCalls, min(life.slowBackoff+1, jitNativeBackoffs)
 	st.judged = life.judgedStretches()
-	st.workBase, st.stretchBase = st.work, st.judged
+	st.workBase, st.stretchBase = life.judgedWork(), st.judged
 	st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
 }
 
@@ -3971,10 +4004,14 @@ func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
 type jitRegRun struct {
 	// Nothing compares them: comparable, with padding holes, the type had a
 	// compiler-made equality function among the package's code.
-	_   [0]func()
-	f   *frame
-	c   *regCode
-	e   *jitRegEntry
+	_ [0]func()
+	f *frame
+	c *regCode
+	e *jitRegEntry
+	// by is the code whose entry began the run's stretch, where the frame
+	// was given to e's (given): the code the stretch judges beside e's
+	// (jitRegStretchWork).
+	by  *jitRegEntry
 	wb  int
 	win uintptr
 	// osr marks a run begun at a loop's header; edges is the back-edge
@@ -6308,11 +6345,21 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	// The work to the call, its code's, as at an exit there: no stretch of
 	// its own, nor of the callee's, as no exit and no entry ends or begins
 	// one -- the run's stretch goes on in the callee's code, and its end
-	// counts the callee's work from the call (jitRegStretchWork).
+	// counts the callee's work from the call (jitRegStretchWork). The
+	// code whose entry began the stretch (by) is judged by it too, where
+	// the frame was given to from's code before (gaveWork).
+	by := from
+	if run.given && run.by != nil {
+		by = run.by
+	}
 	kind, pc := ctx.ExitKind, ctx.ExitPC
 	ctx.ExitKind, ctx.ExitPC = abi.ExitHost, ctx.GoOp>>(abi.GoOpIndexShift+1)
 	if !from.life.typed {
-		from.life.ssaStats.work += r.jitRegStretchDid(from, ctx, run.ipc, run.stretch)
+		w := r.jitRegStretchDid(from, ctx, run.ipc, run.stretch)
+		from.life.ssaStats.work += w
+		if by != from && !by.life.typed {
+			by.life.gaveWork += w
+		}
 	}
 	ctx.ExitKind, ctx.ExitPC = kind, pc
 	if len(f.openUpvalues) != 0 {
@@ -6336,7 +6383,7 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	e.runs++
 	wb := run.wb
 	edges := r.backEdges - s.pollCredit
-	*run = jitRegRun{f: f, c: rc, e: e, wb: wb, win: uintptr(unsafe.Pointer(&r.stack[wb])), edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
+	*run = jitRegRun{f: f, c: rc, e: e, by: by, wb: wb, win: uintptr(unsafe.Pointer(&r.stack[wb])), edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
 	// The loop's top frame's state is the code given away from's: no
 	// calls by the handlers on it for the rest of the stretch (jitIn).
 	s.inNC = 0

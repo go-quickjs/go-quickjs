@@ -624,6 +624,14 @@ code's stretches:
   (`jitEntry.bridgeWork`, in `jitRegSpent`), as a stretch's work does,
   so that the code is compiled again when it would have been.
 
+A stretch Go began at an entry of one function's code, whose frame native
+code then gave to another function's code by a call in tail position
+(`jitRegTailTo`), judges the code it began at by all its work, in its own
+code and in the code it gave the frame to (`jitEntry.gaveWork`): the one
+crossing bought it all, and only declining that entry declines the
+stretch. The code given the frame is judged by its own code's work, as
+any.
+
 ## Optimized code's calls by the handlers
 
 The bridge's other way: optimized code's call of a function that has no
