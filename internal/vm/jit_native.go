@@ -1072,8 +1072,10 @@ func (r *Runtime) jitRegPlace(e *jitRegEntry, c *regCode, rf *jitRegFeedback, f 
 // (jitRegShapeOf): made where the code is placed, on its worker for a
 // compile in the background (jitRegJob's shaped), and taken into the entry
 // as it is installed (jitRegPlaceWith). need is the code's footprint,
-// hostsLeft the register pcs of the calls it leaves to Go (ssa.Func's
-// HostsLeft), and e an entry holding the rest (takeShape).
+// hostsLeft the register pcs of the calls it leaves -- to Go (ssa.Func's
+// HostsLeft), or, a construction, to the interpreter by a deoptimization
+// for want of feedback (its UnfedGuards') -- and e an entry
+// holding the rest (takeShape).
 type jitRegShaped struct {
 	e         jitRegEntry
 	need      int
@@ -1163,7 +1165,18 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 		e.unfedGuards = make([]int32, 0, len(f.UnfedGuards))
 		for _, pc := range f.UnfedGuards {
 			if pc >= 0 && pc < len(p.Origin) {
-				e.unfedGuards = append(e.unfedGuards, int32(p.Origin[pc]))
+				rpc := int32(p.Origin[pc])
+				e.unfedGuards = append(e.unfedGuards, rpc)
+				if int(rpc) < len(c.rc.Code) && regAt(c.code, int(rpc)).Op() == bytecode.RNewW {
+					// A construction no run has made, which the code leaves
+					// by a deoptimization as it had left it to Go: seldom
+					// made where inlined too (InlineExit), as before it
+					// came under the check. Left out, a callee's
+					// construction on a path that throws -- prepack's
+					// invariant's new Error -- had kept the callee from
+					// being inlined at all, its call there not made.
+					sh.hostsLeft = append(sh.hostsLeft, rpc)
+				}
 			}
 		}
 	}

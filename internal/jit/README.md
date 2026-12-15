@@ -5080,10 +5080,13 @@ not a deoptimization at each. A site whose function a turn's end kept
 weakly and the collector took since ran all the same (`jitFeedRan`, from
 the site's tag `regSeenDied`): what the code is compiled with does not
 depend on when the collector ran. An inlined callee's copy of such a call
-makes the call of Go still; and a construction is no such call, since the
+makes the call of Go still. A construction is such a call too: the
 interpreter fills `new_w`'s cache only for a base constructor of its own
-register code and a derived one, and a construction of a built-in that ran
-would look unfed. A callee that keeps its arguments -- reads
+register code and a derived one, and notes any other construction it
+makes -- a built-in's, a class's with fields -- on the site's shared
+feedback (`regNewRan`, `jitFeedNew`), so that one that ran is fed and only
+one no run has made deoptimizes; without the note, every first compile of
+code that constructs a `Map` or an `Array` had deoptimized at it. A callee that keeps its arguments -- reads
 `arguments`, has a rest parameter -- is given them and their count in its
 context (`ssa.CallSite`'s `FrameArgs`, `mir`'s `windowArgs`), which its
 entry copies to its frame's argument area past its registers (`argsEntry`,

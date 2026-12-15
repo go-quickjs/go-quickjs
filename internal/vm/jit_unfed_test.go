@@ -297,3 +297,140 @@ func TestJITConstructionRanNoted(t *testing.T) {
 	})
 }
 
+// jitUnfedNewScript is TestJITUnfedConstructionDeoptimizes': f's
+// construction of a built-in, behind a branch the warm-up never takes,
+// which no run has made when f is compiled; k's, made at every turn,
+// which the interpreter made before k's compile and filled no cache for.
+const jitUnfedNewScript = `
+	function f(n, take) {
+		var s = 0;
+		for (var i = 0; i < n; i++) {
+			s = (s + i) | 0;
+			if (take && (i & 7) == 0) s = (s + new Map([[i, 1]]).size) | 0;
+		}
+		return s;
+	}
+	function k(n) {
+		var s = 0;
+		for (var i = 0; i < n; i++) s = (s + new Map([[i, 1]]).size + i) | 0;
+		return s;
+	}`
+
+// TestJITUnfedConstructionDeoptimizes checks that a construction no run
+// has made deoptimizes the code at its first arrival, as a call does
+// (TestJITUnfedCallDeoptimizes), and that one the interpreter made of a
+// built-in -- which fills no cache of new_w's, but notes the construction
+// on the site's feedback (regNewRan, jitFeedNew) -- does not: such a site
+// is fed, and its code makes the construction from its first run.
+func TestJITUnfedConstructionDeoptimizes(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitAgreesForTest(t, jitUnfedNewScript, "f(4000, false)", "f(4000, false)", "f(4000, false)", "f(4000, false)",
+		"k(4000)", "k(4000)", "k(4000)", "k(4000)")
+	want := newTestRuntime(t, Config{})
+	defer func() { want.Close(); want.ReleaseClosed() }()
+	if _, err := want.Run(compileForTest(t, jitUnfedNewScript)); err != nil {
+		t.Fatal(err)
+	}
+	if g, h, _ := jitUnfedRuns(t, r, want, "k(4000)", 4, "new_w"); g != 0 || h != 0 {
+		t.Errorf("k, its construction made before its compile: %d deoptimizations, %d host exits at new_w; want neither", g, h)
+	}
+	if g, h, _ := jitUnfedRuns(t, r, want, "f(4000, true)", 1, "new_w"); g == 0 || h != 0 {
+		t.Errorf("f's first run past the unfed construction: %d deoptimizations, %d host exits at new_w; want a deoptimization and no exit", g, h)
+	}
+	jitUnfedRuns(t, r, want, "f(4000, true)", 4, "new_w")
+	if g, h, _ := jitUnfedRuns(t, r, want, "f(4000, true)", 4, "new_w"); g != 0 || h != 0 {
+		t.Errorf("f compiled again: %d deoptimizations, %d host exits at new_w; want none", g, h)
+	}
+}
+
+// jitUnfedNewAfterLoopScript is TestJITUnfedConstructionAfterLoop's,
+// Octane NavierStokes's queryUI: code entered at its loop's header, the
+// construction after the loop of a closure's constructor no run has made,
+// its function a closure's binding too.
+const jitUnfedNewAfterLoopScript = `
+	function FluidField() {
+		var size = 130 * 130, rowSize = 130;
+		var dens = new Array(size), u = new Array(size), v = new Array(size);
+		var uiCallback = function (d, u, v) {};
+		function Field(dens, u, v) {
+			this.setDensity = function (x, y, d) { dens[(x + 1) + (y + 1) * rowSize] = d; };
+			this.getDensity = function (x, y) { return dens[(x + 1) + (y + 1) * rowSize]; };
+		}
+		function queryUI(d, u, v) {
+			for (var i = 0; i < size; i++)
+				u[i] = v[i] = d[i] = 0.0;
+			uiCallback(new Field(d, u, v));
+		}
+		this.update = function () { queryUI(dens, u, v); };
+		this.setUICallback = function (c) { uiCallback = c; };
+	}
+	function run() {
+		var f = new FluidField(), n = 0;
+		f.setUICallback(function (field) { n += field.getDensity(1, 1) + 1; });
+		for (var k = 0; k < 20; k++) f.update();
+		return n;
+	}`
+
+// TestJITUnfedConstructionAfterLoop checks that the code of a loop
+// entered at its header, compiled with the construction after the loop as
+// a deoptimization no run has made, gives the interpreter's answer, in
+// native handlers and the Go table. The block before the deoptimization
+// reads the closure's cells through the frame's header, and a keep no
+// value writes (one the construction's call would have written) had been
+// given cell 0, which a poll's rehome emptied as dead: the frame's
+// header's word, the cells' load then a nil one (mir's colorKeeps).
+func TestJITUnfedConstructionAfterLoop(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, native := range []bool{true, false} {
+		r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
+		if _, err := r.Run(compileForTest(t, jitUnfedNewAfterLoopScript)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 3 {
+			if v, err := r.Run(compileForTest(t, "run()")); err != nil || v.Number() != 20 {
+				t.Fatalf("native %v, run %d: %v, %v; want 20", native, i, v, err)
+			}
+		}
+		if st := r.RegNativeStats(); st.Entries == 0 || st.Guards == 0 {
+			t.Errorf("native %v: %d native runs, %d deoptimizations; want both", native, st.Entries, st.Guards)
+		}
+	}
+}
+
+// jitUnfedInlineScript is TestJITUnfedConstructionCalleeInlined's: inv,
+// an assertion whose error's construction, followed by a write before its
+// throw, no run makes; f, which calls it first, as prepack's
+// OrdinaryDefineOwnProperty calls its invariant.
+const jitUnfedInlineScript = `
+	function inv(c, m) { if (!c) { var e = new Error(m); e.framesToPop = 1; throw e; } }
+	function f(o) { inv(o !== null, "o"); return (o.x * 3 + 1) | 0; }
+	function warmInv(n) { var s = 0; for (var i = 0; i < n; i++) { inv(i >= 0, "i"); s = (s + i) | 0; } return s; }
+	function warmF(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + f({ x: i })) | 0; return s; }`
+
+// TestJITUnfedConstructionCalleeInlined checks that a callee whose own code
+// compiles a construction no run has made as a deoptimization (unfed) is
+// inlined still, that construction left to an exit in its frame, seldom
+// taken (InlineExit), as one its own code leaves to Go is: taken for a
+// call the inlined frame cannot make, it had kept the callee from being
+// inlined at all, and its caller's stretches judged by less work.
+func TestJITUnfedConstructionCalleeInlined(t *testing.T) {
+	t.Parallel()
+	built := jitBuiltIfRegForTest(t)
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitAgreesForTest(t, jitUnfedInlineScript, "warmInv(5000)", "warmInv(5000)", "warmInv(5000)",
+		"warmF(2000)", "warmF(2000)", "warmF(2000)", "warmF(2000)")
+	if l := jitLearnedForTest(r, "inv"); l == nil || len(l.ssaHostsLeft) == 0 {
+		t.Fatalf("inv's own code leaves nothing: %+v", l)
+	}
+	if inlinedAt, _, ok := jitInlinedAtForTest(r, built, "f"); !ok || inlinedAt == 0 {
+		t.Errorf("f does not inline inv: %+v", jitCodeEntryNamedForTest(r, "f"))
+	}
+}

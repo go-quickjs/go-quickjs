@@ -317,13 +317,18 @@ func TestJITRegArrayPooled(t *testing.T) {
 						t.Fatalf("round %d, %s(%v): natively %q (%s), called %q, want %q", round, c.name, c.n, got, res.Skipped, want, c.want)
 					}
 					made := st.GoCallOps["new_w->Array"] - b.GoCallOps["new_w->Array"]
+					// Not a run that deoptimized: a construction no run had
+					// made before the code's first compile deoptimizes it
+					// there (ssa.CallSite's Unfed), the interpreter making
+					// the rest, which no call of Go counts.
+					deopted := st.Guards != b.Guards
 					switch c.name {
 					case "sparse":
 						native = made == uint64(c.n) && st.Hosts == b.Hosts && round > 0
 					case "grows":
-						native = made == 0
+						native = made == 0 && !deopted
 					default:
-						native = made == 0 && st.Hosts == b.Hosts
+						native = made == 0 && st.Hosts == b.Hosts && !deopted
 					}
 				}
 				if !native {

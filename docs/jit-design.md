@@ -4336,16 +4336,9 @@ Parked, with why:
   again an IC change's budget after (V8's `NotifyICChanged`,
   tiering-manager.cc) rather than a whole budget; it removed a mechanism
   that measures well for one that trades it for deoptimizations. Its
-  first step, a construction the interpreter made noted on the site's
-  feedback so that constructions come under the deoptimization at a call
-  no run has made, is open: built, it crashed Octane's NavierStokes in
-  native code, deterministically, and was taken out. The crash is the
-  step's own, not a latent one it reached: the code without it never
-  compiles a construction as that deoptimization, and the shape alone --
-  a loop entered by on-stack replacement and, after it, a construction
-  of a closure's constructor no run has made, NavierStokes's `queryUI`
-  and its `uiCallback(new Field(d, u, v))` -- crashes with the step and
-  answers right without it. Tried twice,
+  first step, a construction that ran noted on the site's feedback so
+  that constructions come under the deoptimization at a call no run has
+  made, landed ("Constructions no run has made", below). Tried twice,
   counted with `-jitreport` over every suite against a control of the
   base against itself, and stopped. Removing the recompile alone -- a
   call of Go learning its target for the next compile, a host exit that
@@ -4852,6 +4845,64 @@ CD one deoptimization more where it had a host exit, `forEach`'s calls
 of Go of the callbacks 189 to 588 while the code that deoptimized runs
 in the interpreter for its budget; Octane's Crypto's `bnCompareTo`, the
 control's.
+
+#### Constructions no run has made
+
+The soft deoptimization at a call no run has made (item 1) left
+constructions out: the interpreter fills `new_w`'s cache only for a base
+constructor of its own register code and a derived one, so that a
+construction of a built-in or of a class with fields that ran looked as
+unfed as one that never had -- taken in, every first compile of code that
+constructs a `Map` deoptimized at it. Such a construction is now noted on
+the site's shared feedback wherever it is made (`regNewRan`,
+`jitFeedNew`): on the construction's slow path, where the Go table, the
+native handlers and the baseline tier's owned `new_w` make every
+construction that fills no cache, and in Go's construction for optimized
+code, its own and an inlined callee's. A construction no run has made
+deoptimizes as such a call does (`jitRegUnfedCallAt`), the interpreter
+making it and noting it, and the function is compiled again on its own
+budget, as V8 deoptimizes at a construction of insufficient feedback
+(`kInsufficientTypeFeedbackForConstruct`, js-call-reducer.cc and
+maglev-graph-builder.cc).
+
+Its first build crashed Octane's NavierStokes in native code: `queryUI`'s
+code, entered at its loop's header, reads its closure's cells after the
+loop through the frame's header, and the header's word was 0. The fault
+was mir's, and on main before the step: a keep no value writes -- here
+the construction's, compiled as the deoptimization -- was given cell 0
+(`colorKeeps`), which a poll's rehome then emptied as a dead keep's
+cell, and with no cells given cell 0 is the header's word. 95 to 158 of
+each Web Tooling tool's compiles and 9 of Octane's had such a keep and a
+rehome; none had crashed, their header's word not read after the poll.
+A keep no value writes is now given no cell and empties none
+(`TestColorKeepsUnwrittenKeepHasNoCell`,
+`TestJITUnfedConstructionAfterLoop`).
+
+A construction no run has made in a callee's own code is a
+deoptimization there, no host operation, and so had fallen out of what
+its code leaves (the entry's `hostsLeft`), which tells the inliner that
+a call in the callee's frame is seldom made and may be left to an exit
+there (`InlineExit`): prepack's `invariant`, whose `new Error` on its
+throwing path no run makes, was no longer inlined, its caller's stretches
+counted the less work and `OrdinaryDefineOwnProperty` was judged slow.
+The code's unfed constructions are among what it leaves, as they were
+as Go's (`jitRegShapeOf`, `TestJITUnfedConstructionCalleeInlined`). A
+call of a function no run has made has deoptimized since before and is
+not: counted as left too, it moved the inlining across Web Tooling, which
+is a change of its own to weigh.
+
+What `-jitreport` counted (`jitdiff`, every suite, `-jitheld`, against
+the code before the step): no failed run; deoptimizations at a
+construction in five functions, each at a construction no run had made
+when the code was compiled, one each: NavierStokes's `queryUI` (in the V8
+suite and in Octane), Gameboy's `getTypedArray` at a typed array's
+construction of a case not yet met, CD's one, and DeltaBlue's
+`Vector.append` at its storage's growth and `chainTest` twice, at the
+first construction past each loop its code was entered at -- each
+compiled at a loop's header before the constructions after it ran.
+DeltaBlue compiled 91 times for 87, the functions a native caller's
+construction by Go had compiled as callees now compiled on their own
+budgets.
 
 #### A comparison that runs script from optimized code
 

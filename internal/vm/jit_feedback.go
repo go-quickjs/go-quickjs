@@ -1288,10 +1288,10 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 			q.genMakeSite(rpc, &site)
 		}
 	}
-	if (w.Op() == bytecode.RCallW || w.Op() == bytecode.RCallMW) && site.Give == 0 && site.Pool == 0 && site.GenMake == 0 && !q.rc.Typed && q.unfed(rpc, w) {
-		// A call neither the interpreter nor native code has made -- its
-		// site's cache empty, its feedback none, nothing learned of it --
-		// deoptimizes the code in the function's own frame
+	if (w.Op() == bytecode.RCallW || w.Op() == bytecode.RCallMW || w.Op() == bytecode.RNewW) && site.Give == 0 && site.Pool == 0 && site.GenMake == 0 && !q.rc.Typed && q.unfed(rpc, w) {
+		// A call or a construction neither the interpreter nor native code
+		// has made -- its site's cache empty, its feedback none, nothing
+		// learned of it -- deoptimizes the code in the function's own frame
 		// (ssa.CallSite's Unfed, jitRegUnfedSeen): the interpreter makes
 		// it and learns its target, which the function's next compile, on
 		// its own budget, calls -- V8's deoptimization at a call of

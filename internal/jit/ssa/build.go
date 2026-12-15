@@ -2406,9 +2406,9 @@ type CallSite struct {
 	// runtime function: what Go does with the call's operands, which
 	// native code passes as their words (abi.Context's GoOp).
 	Go GoOp
-	// Unfed, on a call of Go of a function (GoCall), says the call has fed
-	// nothing the code may be compiled from: neither the interpreter nor
-	// native code has made it. In the function's own frame the code
+	// Unfed, on a call of Go of a function or a construction (GoCall), says
+	// the call has fed nothing the code may be compiled from: neither the
+	// interpreter nor native code has made it. In the function's own frame the code
 	// deoptimizes there (unfedCall), as V8's code does at a call of
 	// insufficient feedback, the interpreter making the call and learning
 	// its target; an inlined callee's copy makes the call of Go.

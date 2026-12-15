@@ -1356,7 +1356,7 @@ func (r *Runtime) jitRegUnfedCallAt(c *regCode, e *jitRegEntry, rpc int) bool {
 		return false
 	}
 	op := regAt(c.code, rpc).Op()
-	return op == bytecode.RCallW || op == bytecode.RCallMW
+	return op == bytecode.RCallW || op == bytecode.RCallMW || op == bytecode.RNewW
 }
 
 // jitRegUnfedSeen notes the deoptimization of e's code at register pc rpc
