@@ -390,24 +390,6 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	return c
 }
 
-// linearStepsBound is how many times the steps of the compile's phase p
-// TestJITCompileLinear holds eight times the values to: 24, and 48 for the
-// encoding, whose steps are its rounds of shortening jumps, each a walk of
-// the jumps shortened and open (the assemblers' Finish), how many rounds a
-// compile takes its code's layout's: the hints' encoding on amd64 takes 52
-// steps a statement up to 4,000 statements and 243 from 8,000 on, at
-// 16,000 too -- one round, then some five, past a code's size, and no
-// more -- 37.3 times the steps for eight times the statements (171 a
-// statement and 26.3 times while the loop's phis were in registers from
-// 8,000 on, mir's everyTurn). A count growing with the code's size would
-// pass 64 times. TestJITCompileWork holds their count to its record.
-func linearStepsBound(p mir.Phase) int64 {
-	if p == mir.PhaseEncode {
-		return 48
-	}
-	return 24
-}
-
 // linearLicmExits are the shapes whose licm walk is held to the sum over
 // their exits of the loops each leaves, by that sum (TestJITCompileLinear).
 var linearLicmExits = map[string]func(int) int{"breaks": linearBreaksExits}
@@ -593,7 +575,7 @@ func TestJITCompileLinear(t *testing.T) {
 			// 16.6 KB at 4,000, 8,000 and 16,000, had been 17.4 times.
 			for i, v := range jitCPUVariants {
 				for p := mir.Phase(0); p < mir.NumPhases; p++ {
-					if b.steps[i][p] > linearStepsBound(p)*max(s.steps[i][p], 2*small) {
+					if b.steps[i][p] > 24*max(s.steps[i][p], 2*small) {
 						t.Errorf("%s, the compile's %s: eight times the values took %.1f times the steps", v.name, p, float64(b.steps[i][p])/float64(max(s.steps[i][p], 1)))
 					}
 					bytesBound := int64(16)
