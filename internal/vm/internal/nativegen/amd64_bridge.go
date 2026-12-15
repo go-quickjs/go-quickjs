@@ -730,6 +730,24 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.Bind(done)
 }
 
+// jitInNC is jitIn's finding of the native context jitLevel takes for the
+// level whose context RDI is, R10, before it weighs the level: a level the
+// bridge entered's own (its Native), else the native loop's that runs the
+// run (jitState's inNC, through the context's Region), failEarly where
+// there is none. It uses R10 alone.
+func (g *nativeGen) jitInNC(failEarly Label) {
+	a := g.a
+	own := a.NewLabel()
+	a.Load(R10, RDI, abi.OffNative)
+	a.Op(Test, R10, R10, true)
+	a.Jcc(CondNE, own)
+	a.Load(R10, RDI, abi.OffRegion)
+	a.Load(R10, R10, off("jitState.inNC"))
+	a.Op(Test, R10, R10, true)
+	a.Jcc(CondE, failEarly)
+	a.Bind(own)
+}
+
 // ownWindow sets the flags for whether the level on top of the run whose
 // context is RDI is the run's own, which CondE then says: the window its
 // call of Go's routine wrote (the context's Locals) the context's Base's.
@@ -1125,14 +1143,19 @@ func (g *nativeGen) jitIn() {
 	// end, its link word under the top (levelEndAt).
 	a.StoreImm(R11, abi.OffInSnap, 1)
 	a.Bind(body)
-	g.jitInFailL = fail
-	g.jitLevel(failEarly)
+	// The call and its callee are checked before the level is weighed
+	// (jitLevel): most calls of Go jitIn does not make are of a built-in,
+	// which had cost the level's taking and its putting back, about 3 ns a
+	// call. Their checks write the scratch of the native context jitLevel
+	// takes alone, which jitInNC finds as it does.
+	g.jitInFailL = failEarly
+	g.jitInNC(failEarly)
 	// The call's description: a call of a function, plain or a method's,
 	// of no more operands than the context holds.
 	a.Load(R8, RDI, abi.OffGoState)
 	// A call whose code wrote GoOp itself has none (jit's ExpandGoCall).
 	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, fail)
+	a.Jcc(CondE, failEarly)
 	a.Load(R9, R8, int32(unsafe.Offsetof(abi.GoCallState{}.Op)))
 	// Of the level's own code, or of a callee it inlined, whose frames --
 	// the scratch's sSaved of them -- the callee's frame is made past,
@@ -1145,12 +1168,12 @@ func (g *nativeGen) jitIn() {
 	a.Bind(g.jitInlineBackL)
 	a.MovZX8(RAX, R9)
 	a.OpImm(Cmp, RAX, int32(ssa.GoCall), false)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.MovRR(RAX, R9)
 	a.ShiftImm(Shr, RAX, uint8(abi.GoOpKindShift), true)
 	a.MovZX8(RAX, RAX)
 	a.OpImm(Cmp, RAX, abi.GoCallMethod, false)
-	a.Jcc(CondA, fail)
+	a.Jcc(CondA, failEarly)
 	a.Store(R10, scr(sKind), RAX)
 	a.MovRR(RDX, R9)
 	a.ShiftImm(Shr, RDX, uint8(abi.GoOpArgcShift), true)
@@ -1158,7 +1181,7 @@ func (g *nativeGen) jitIn() {
 	a.Store(R10, scr(sArgc), RDX)
 	a.Lea(RCX, RDX, 2)
 	a.OpImm(Cmp, RCX, abi.MaxGoArgs, true)
-	a.Jcc(CondA, fail)
+	a.Jcc(CondA, failEarly)
 	// The callee, the operand after a method's receiver: a function of a
 	// closure, not bound, not an arrow, of this realm, whose register code
 	// the handlers may enter so (jitIn), and the JIT does not take.
@@ -1169,49 +1192,49 @@ func (g *nativeGen) jitIn() {
 	a.Store(R10, scr(sV1), RCX)
 	a.Load(R9, RCX, 0)
 	a.CmpMem(R9, R10, ncObjBits, true)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.Load(RSI, RCX, 8)
 	a.LoadU16(RDX, RSI, offObjFlags)
 	a.OpImm(And, RDX, int32(objHasData), false)
-	a.Jcc(CondE, fail)
+	a.Jcc(CondE, failEarly)
 	a.Load(RDX, RSI, sizeObj+offExtData)
 	a.CmpMem(RDX, R10, ncFuncT, true)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.Load(RDX, RSI, sizeObj+offExtData+8)
 	a.LoadU8(R8, RDX, offFDBound)
 	a.Op(Test, R8, R8, false)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.CmpMemImm8(RDX, off("funcData.extra"), 0)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.Load(RCX, RDX, offFdClosure)
 	a.Op(Test, RCX, RCX, true)
-	a.Jcc(CondE, fail)
+	a.Jcc(CondE, failEarly)
 	a.Store(R10, scr(sV0), RCX)
 	a.Load(RSI, R10, ncRT)
 	a.Load(R8, RCX, offClRealm)
 	a.CmpMem(R8, RSI, rtRel(off("Runtime.Realm")), true)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.Load(R8, RCX, offClCode)
 	a.AddMem(R8, R10, ncCCBase)
 	a.LoadU8(RDX, R8, offCCJITEnters)
 	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.Load(R9, R8, offCCReg)
 	a.Op(Test, R9, R9, true)
-	a.Jcc(CondE, fail)
+	a.Jcc(CondE, failEarly)
 	a.LoadU8(RDX, R9, off("regCode.jitIn"))
 	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, fail)
+	a.Jcc(CondE, failEarly)
 	a.CmpMemImm8(R8, ccRel(off("closureCode.regTyped")), 0)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.LoadU8(RDX, R8, ccRel(off("closureCode.asmTried")))
 	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, fail)
+	a.Jcc(CondE, failEarly)
 	// Learned by Go as its native callers' callee (closureCode's
 	// jitInKnown): until then its calls are Go's, which learns them.
 	a.LoadU8(RDX, R8, ccRel(off("closureCode.jitInKnown")))
 	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, fail)
+	a.Jcc(CondE, failEarly)
 	// A function Go has made the call of here (GoCallState's JITInSeen):
 	// any other's call Go's, which learns its target (vm's jitInLearn).
 	seen := a.NewLabel()
@@ -1219,7 +1242,7 @@ func (g *nativeGen) jitIn() {
 	a.Load(R11, RDI, abi.OffGoState)
 	a.Load(R11, R11, int32(unsafe.Offsetof(abi.GoCallState{}.JITInSeen)))
 	a.Op(Test, R11, R11, true)
-	a.Jcc(CondE, fail)
+	a.Jcc(CondE, failEarly)
 	n := int32(len(abi.JITInSeen{}))
 	for k := range n {
 		a.CmpMem(RDX, R11, 8*k, true)
@@ -1227,7 +1250,7 @@ func (g *nativeGen) jitIn() {
 	}
 	// abi.JITInAny, all ones.
 	a.CmpMemImm8(R11, 8*(n-1), -1)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.Bind(seen)
 	a.Store(R10, scr(sRC), R9)
 	// A method's call of a function that coerces its this, of an object
@@ -1238,11 +1261,14 @@ func (g *nativeGen) jitIn() {
 	a.LoadU8(RDX, R9, off("regCode.coerceThis"))
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, thisOK)
-	a.Load(RDX, R10, off("nativeCtx.jitL"))
-	a.Load(RDX, RDX, abi.OffGoArgs)
+	a.Load(RDX, RDI, abi.OffGoArgs)
 	a.CmpMem(RDX, R10, ncObjBits, true)
-	a.Jcc(CondNE, fail)
+	a.Jcc(CondNE, failEarly)
 	a.Bind(thisOK)
+	g.jitLevel(failEarly)
+	// The runtime, RSI, and the callee's register code, R9, again.
+	a.Load(RSI, R10, ncRT)
+	a.Load(R9, R10, scr(sRC))
 	// Room for the callee's registers past the record's two at the
 	// stack's top; a frame past the depth in the block at hand; no
 	// interrupt due: what enter would leave to Go.

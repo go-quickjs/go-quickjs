@@ -3956,9 +3956,11 @@ the bridge's own cost, below).
    still costs some 25 ns more, and a loop's instructions save 1 to 2 ns
    each there -- a charge of 11, tried, ran loops of some ten
    instructions a call in optimized code at 1.4 to 1.6 times the
-   baseline tier's time. Left: the rest of that glue -- jitIn's checks
-   before a built-in, the site's questions asked again at each call, the
-   operands copied to the VM's stack.
+   baseline tier's time. jitIn now checks a call and its callee before it
+   weighs the level, so that a call of a built-in, most of those it does
+   not make, no longer takes a level and puts it back, about 3 ns.
+   Left: the rest of that glue -- the site's questions asked again at
+   each call, the operands copied to the VM's stack.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

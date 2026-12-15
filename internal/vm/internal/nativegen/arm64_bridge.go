@@ -581,6 +581,20 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.Bind(done)
 }
 
+// jitInNC is amd64's: x0 the level's context, which rK holds after it,
+// rCtx the native context jitLevel takes. It uses rK and rCtx alone.
+func (g *armGen) jitInNC(failEarly Label) {
+	a := g.a
+	own := a.NewLabel()
+	a.MovRR(rK, Reg(0))
+	a.Load(rCtx, rK, abi.OffNative)
+	a.Cbnz(rCtx, own, true)
+	a.Load(rCtx, rK, abi.OffRegion)
+	a.Load(rCtx, rCtx, off("jitState.inNC"))
+	a.Cbz(rCtx, failEarly, true)
+	a.Bind(own)
+}
+
 // ownWindow is amd64's: the flags for whether the level on top of the run
 // whose context is rK is the run's own, which EQ then says. It uses r and
 // t.
@@ -874,6 +888,7 @@ func (g *armGen) jitFail() {
 func (g *armGen) jitIn() {
 	a := g.a
 	fail, failEarly, failN, body := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	failC := a.NewLabel()
 	g.farBarrier = true
 	defer func() { g.farBarrier = false }()
 	a.Bind(g.jitInFastL)
@@ -890,12 +905,14 @@ func (g *armGen) jitIn() {
 	// From savingCall, as amd64's (levelEndAt).
 	g.storeImm(r8, abi.OffInSnap, 1)
 	a.Bind(body)
-	g.jitInFailL = fail
-	g.jitLevel(failEarly)
+	// The call and its callee checked before the level is weighed, as
+	// amd64's.
+	g.jitInFailL = failC
+	g.jitInNC(failEarly)
 	// The call's description: a call of a function, plain or a method's,
 	// of the level's own code, of no more operands than the context holds.
 	a.Load(r8, rK, abi.OffGoState)
-	a.Cbz(r8, fail, true)
+	a.Cbz(r8, failC, true)
 	// Of the level's own code, or of a callee it inlined, as amd64's.
 	g.jitInlineL, g.jitInlineBackL = a.NewLabel(), a.NewLabel()
 	a.Store(rCtx, scr(sSaved), ZR)
@@ -905,63 +922,63 @@ func (g *armGen) jitIn() {
 	a.Load(r9, r8, int32(unsafe.Offsetof(abi.GoCallState{}.Op)))
 	a.Ubfx(rW, r9, 0, 8)
 	a.CmpImm(rW, int64(ssa.GoCall), false)
-	a.BCond(NE, fail)
+	a.BCond(NE, failC)
 	a.Ubfx(rW, r9, uint8(abi.GoOpKindShift), 8)
 	a.CmpImm(rW, abi.GoCallMethod, true)
-	a.BCond(HI, fail)
+	a.BCond(HI, failC)
 	a.Store(rCtx, scr(sKind), rW)
 	a.Ubfx(rD, r9, uint8(abi.GoOpArgcShift), 8)
 	a.Store(rCtx, scr(sArgc), rD)
 	a.AddImm(rC, rD, 2, true)
 	a.CmpImm(rC, abi.MaxGoArgs, true)
-	a.BCond(HI, fail)
+	a.BCond(HI, failC)
 	// The callee, as amd64's.
 	a.AddLsl(rC, rK, rW, 4)
 	a.AddImm(rC, rC, int64(abi.OffGoArgs), true)
 	a.Store(rCtx, scr(sV1), rC)
 	a.Load(r9, rC, 0)
 	g.cmpMem(r9, rCtx, ncObjBits)
-	a.BCond(NE, fail)
+	a.BCond(NE, failC)
 	a.Load(rS, rC, 8)
 	a.LoadU16(rD, rS, offObjFlags)
 	a.TstImm(rD, uint64(objHasData), false)
-	a.BCond(EQ, fail)
+	a.BCond(EQ, failC)
 	a.Load(rD, rS, sizeObj+offExtData)
 	g.cmpMem(rD, rCtx, ncFuncT)
-	a.BCond(NE, fail)
+	a.BCond(NE, failC)
 	a.Load(rD, rS, sizeObj+offExtData+8)
 	a.LoadU8(r8, rD, offFDBound)
-	a.Cbnz(r8, fail, false)
+	a.Cbnz(r8, failC, false)
 	a.Load(rT, rD, off("funcData.extra"))
-	a.Cbnz(rT, fail, true)
+	a.Cbnz(rT, failC, true)
 	a.Load(rC, rD, offFdClosure)
-	a.Cbz(rC, fail, true)
+	a.Cbz(rC, failC, true)
 	a.Store(rCtx, scr(sV0), rC)
 	a.Load(rS, rCtx, ncRT)
 	a.Load(r8, rC, offClRealm)
 	g.cmpMem(r8, rS, rtRel(off("Runtime.Realm")))
-	a.BCond(NE, fail)
+	a.BCond(NE, failC)
 	a.Load(r8, rC, offClCode)
 	g.addMem(r8, rCtx, ncCCBase)
 	a.LoadU8(rD, r8, offCCJITEnters)
-	a.Cbnz(rD, fail, false)
+	a.Cbnz(rD, failC, false)
 	a.Load(r9, r8, offCCReg)
-	a.Cbz(r9, fail, true)
+	a.Cbz(r9, failC, true)
 	a.LoadU8(rD, r9, off("regCode.jitIn"))
-	a.Cbz(rD, fail, false)
+	a.Cbz(rD, failC, false)
 	a.Load(rT, r8, ccRel(off("closureCode.regTyped")))
-	a.Cbnz(rT, fail, true)
+	a.Cbnz(rT, failC, true)
 	a.LoadU8(rD, r8, ccRel(off("closureCode.asmTried")))
-	a.Cbz(rD, fail, false)
+	a.Cbz(rD, failC, false)
 	// Learned by Go as its native callers' callee, as amd64's.
 	a.LoadU8(rD, r8, ccRel(off("closureCode.jitInKnown")))
-	a.Cbz(rD, fail, false)
+	a.Cbz(rD, failC, false)
 	// A function Go has made the call of here, as amd64's.
 	seen := a.NewLabel()
 	a.Load(rD, rC, off("closure.fn"))
 	a.Load(rJ, rK, abi.OffGoState)
 	a.Load(rJ, rJ, int32(unsafe.Offsetof(abi.GoCallState{}.JITInSeen)))
-	a.Cbz(rJ, fail, true)
+	a.Cbz(rJ, failC, true)
 	n := int32(len(abi.JITInSeen{}))
 	for k := range n {
 		g.cmpMem(rD, rJ, 8*k)
@@ -970,7 +987,7 @@ func (g *armGen) jitIn() {
 	// abi.JITInAny, all ones.
 	a.Load(rT, rJ, 8*(n-1))
 	a.CmpImm(rT, -1, true)
-	a.BCond(NE, fail)
+	a.BCond(NE, failC)
 	a.Bind(seen)
 	a.Store(rCtx, scr(sRC), r9)
 	// A method's call of a function that coerces its this, of an object
@@ -982,8 +999,13 @@ func (g *armGen) jitIn() {
 	a.Cbz(rD, thisOK, false)
 	a.Load(rD, rK, abi.OffGoArgs)
 	g.cmpMem(rD, rCtx, ncObjBits)
-	a.BCond(NE, fail)
+	a.BCond(NE, failC)
 	a.Bind(thisOK)
+	a.MovRR(Reg(0), rK)
+	g.jitLevel(failEarly)
+	// The runtime, rS, and the callee's register code, r9, again.
+	a.Load(rS, rCtx, ncRT)
+	a.Load(r9, rCtx, scr(sRC))
 	// Room, a frame, no interrupt due, as amd64's.
 	a.Load(rD, rS, offRtStackTop)
 	a.AddImm(rD, rD, 2, true)
@@ -1101,6 +1123,11 @@ func (g *armGen) jitIn() {
 	g.jitUnlevel()
 	a.Bind(failEarly)
 	g.jitFail()
+	// A refusal of the call's checks before jitLevel: x0 the level's
+	// context again.
+	a.Bind(failC)
+	a.MovRR(Reg(0), rK)
+	a.B(failEarly)
 }
 
 // jitSetUp is amd64's: rCtx the native context, rK the level's context
