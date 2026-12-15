@@ -2,7 +2,11 @@
 
 package vm
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
 
 // TestJITCallbackEntersCode checks that a function a built-in calls back
 // from Go (regCallback: sort's comparator, replace's function) is compiled
@@ -88,4 +92,55 @@ func TestJITCallbackLeafWindow(t *testing.T) {
 	if cb.c.leaf != regLeafCode {
 		t.Fatalf("got leaf %d, want regLeafCode", cb.c.leaf)
 	}
+}
+
+// A kept callback's return counts one run, just as a call from a script
+// does. The native return handler already counts it in the feedback table.
+func TestJITCallbackCountsOnce(t *testing.T) {
+	t.Parallel()
+	regBothMarking(t, func(t *testing.T) {
+		for _, baseline := range []bool{false, true} {
+			r := jitRuntimeForTest(t, Config{JIT: true}.withNative(true))
+			r.jitCallThreshold, r.jitICThreshold = 60000, 60000
+			r.jitState().blFirst = baseline
+			if _, err := r.Run(compileForTest(t, `
+			  var sign = (x) => x < 0 ? -1 : x > 0 ? 1 : 0
+			  sign(1)
+			`)); err != nil {
+				t.Fatal(err)
+			}
+			cb := r.regCallbackOf(regGlobalFn(t, r, "sign"), Undefined)
+			if cb == nil {
+				t.Fatal("sign has no kept callback")
+			}
+			if _, err := cb.call([]Value{Float(2)}); err != nil {
+				t.Fatal(err)
+			}
+			cc := cb.cl.closureCode
+			if baseline && blArch() && cc.jitBL == nil {
+				t.Fatal("sign did not enter the baseline tier")
+			}
+			before, left := cc.jitRegTick, cc.blLeft
+			// A negative argument takes the first return. Its work ends
+			// there, even though the other arms have code after it.
+			var work int64
+			for _, ins := range cb.c.rc.Code {
+				work++
+				if ins.Op() == bytecode.RRet {
+					break
+				}
+			}
+			v, err := cb.call([]Value{Float(-2)})
+			cb.end()
+			if err != nil || v.Number() != -1 {
+				t.Fatalf("sign(-2) = %v, %v", v, err)
+			}
+			if got := before - cc.jitRegTick; got != 1 {
+				t.Errorf("baseline %v: counted %d runs for one callback", baseline, got)
+			}
+			if got := cc.blLeft - left; got != work {
+				t.Errorf("baseline %v: charged %d units of work, want %d", baseline, got, work)
+			}
+		}
+	})
 }

@@ -204,16 +204,9 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 		v, err = r.jitRegEnter(f, cb.cl, c, cb.base, 0)
 		r.jitNoteDone()
 	case cb.st != nil:
+		// The feedback dispatcher counts the return for both tiers,
+		// including returns from baseline code.
 		v, err = r.nativeCallbackRun(cb, f, w)
-		if jitBuilt {
-			// The run counted toward its function's budget, as a return
-			// the Go table or the feedback dispatcher runs counts it
-			// (regTickRet): the kept callback's handlers count none.
-			regTickRet(cb.cl.closureCode)
-			if c := cb.cl.reg; c != nil {
-				r.blTick(cb.cl.closureCode, int64(len(c.rc.Code)))
-			}
-		}
 	default:
 		v, err = r.runReg(f, c, 0)
 	}

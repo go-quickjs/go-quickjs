@@ -287,6 +287,12 @@ compile's install sets it, the flush and a template's code let go of
 clear it. Nothing is asked at the call, as V8's Call builtin jumps to
 the code its function's entry names.
 
+A callback a built-in keeps across calls (`regCallback`) uses the same
+return handlers as an ordinary call. The feedback dispatcher counts the
+run toward the optimizing tier and its work toward the baseline tier,
+including when baseline code returns through those handlers. Resuming
+the built-in in Go spends neither budget again.
+
 ## Code a record returns into
 
 A record's continuation may be an address in a template's baseline code

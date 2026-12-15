@@ -351,7 +351,7 @@ func blArm(cc *closureCode, c *regCode) {
 }
 
 // blTick counts work of cc's baseline budget in the Go table (and where Go
-// ends a run the handlers do not, regTickTail and the kept callbacks'), as
+// ends a run the handlers do not, in regTickTail), as
 // the feedback dispatcher's returns and back edges count it (nativegen's
 // feedback.go): the add that overflows notes the template as due.
 func (r *Runtime) blTick(cc *closureCode, work int64) {

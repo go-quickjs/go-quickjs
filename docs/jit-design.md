@@ -5345,6 +5345,47 @@ Neither waits for the other.
   grows faster than its function no longer shows only in time. Each
   shape of the test takes a constant number an instruction, 0 to 1.33,
   at both sizes.
+- *A function whose loops are a built-in's compiles late* (*open, a
+  regression to be fixed*). A callback a built-in keeps counts each call
+  once towards its budget, where it had counted two. With the JIT, Web
+  Tooling's source-map takes 12% longer over runs 61 to 80 of 80 than
+  with two: 143.0 ms (142.2 to 144.6) against 127.4 (126.9 to 128.6), one
+  placement, medians of 4 processes a side, Ryzen 9 9950X3D2; runs 6 to
+  10 are level, 142.9 against 143.6. `eachMapping`, called 8 times a run,
+  is not compiled then. Its `map` and `forEach` are loops in Go that
+  enter the callbacks' optimized code once for each element, about
+  107,000 times a run. At run 101 the callback it runs under, which is
+  given each of source-map's files, is compiled and takes it along as a
+  callee, and the loops are native; counted twice, that came at about run
+  50, and hid it. It does not compile on its own for two reasons:
+  - a change of feedback is looked at only once the first budget is
+    spent, and gives 500 calls more from there, however early it came
+    (`jitRegWarmUp`);
+  - a function of host operations alone is refused, and a call of `map`
+    or `forEach`, which the compiler makes a native loop, is not counted
+    as a loop (`regHostOnly`).
+
+  With both lifted in a trial, `eachMapping` compiled at run 63 and those
+  entries ended there; either alone changed nothing. The trial was
+  counted, not timed: that the entries are the whole 12% is not shown.
+  16 of Web Tooling's 18 tools give each input to such a callback; only
+  source-map is timed for it.
+
+  It is fixed next, by two changes:
+  1. The budget is raised when the feedback changes, not when the first
+     budget is spent, and `jitRegWarmUp`'s comment, which claims that
+     already, is corrected with it. This moves when many functions
+     compile, so it is checked with jitdiff and timed over every suite.
+  2. The host-only rule counts a call of a built-in that the compiler
+     makes a native loop (`map`, `forEach` and the like) as a loop.
+     Dropping the rule whole is not the fix: `ArraySet.toArray`, compiled
+     without it, is judged slow.
+- *A function's baseline code waits for its batch* (*open*). A function due
+  its baseline code waits until its batch holds 1,024 instructions, 4 to
+  12 runs in source-map. Beside the optimizing tier it counts towards the
+  batch again only at that tier's checks, 400 to 500 calls apart. Open:
+  whether the wait is to be shortened, and how, is decided from counts of
+  the batches, their sizes and the waits over every suite.
 
 #### The baseline tier and calls
 
