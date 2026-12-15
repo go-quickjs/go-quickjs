@@ -986,3 +986,25 @@ func TestNativeLongCode(t *testing.T) {
 		}
 	}
 }
+
+// With no choices or groups, only the attempt's failure address is on
+// the stack. Its start is a unit index, including after a failed attempt
+// starting on a supplementary character.
+func TestNativeWholeMatchBounds(t *testing.T) {
+	t.Parallel()
+	_, re, ok := compileBoth(t, `.[23]`, "u")
+	if !ok {
+		t.Fatal("compile")
+	}
+	re.nativeTick(true)
+	m := re.newMatcher()
+	m.ready(re.prog, nil)
+	m.input = input{units: wtf8ToUnits("🙂1😀2"), unicode: true}
+	got, err := m.search(re, nil, 0, false)
+	if err != nil || !slices.Equal(got, []int{3, 6}) {
+		t.Fatalf("search: %v, %v", got, err)
+	}
+	if m.native == nil || m.native.ctx.top != 8 {
+		t.Fatal("expected one word on the native backtracking stack")
+	}
+}

@@ -7783,12 +7783,14 @@ rules.
 **The code** (`internal/regexp/native_gen.go`) is the whole search, not one
 attempt: it resets the captures, counters and marks, passes over the
 positions no match can begin at -- the pattern's first units a word at a
-time, a class's a unit at a time -- and under each attempt pushes the
-position and the address of the attempt's failure. Each of the program's
+time, a class's a unit at a time -- and under each attempt pushes its
+failure address. The first instruction saves the start in capture slot
+zero, where failure reads it to advance to the next position. Neither
+bound of the whole match needs resetting or undoing. Each of the program's
 instructions is made as the matcher's run does it, in registers: the
 position a pointer into the subject, a backtracking stack of its own whose
 choice points are the addresses of the code that resumes them, and whose
-capture, counter and mark writes push the code that undoes them, as V8's
+group, counter and mark writes push the code that undoes them, as V8's
 code does, rather than a trail. A required literal is still found by Go
 (`strings.Index`): the code returns when the search has passed where it was,
 and Go finds the next and enters where the code left off. What a character

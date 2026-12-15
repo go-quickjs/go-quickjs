@@ -148,7 +148,7 @@ func (m *matcherASCII) search(re *Regexp, dst []int, start int, sticky bool) ([]
 }
 
 func (m *matcherASCII) reset() {
-	for i := range m.caps {
+	for i := 2; i < len(m.caps); i++ {
 		m.caps[i] = -1
 	}
 	for i := range m.counters {
@@ -268,7 +268,11 @@ func (m *matcherASCII) run(code []instr, pos int) (bool, error) {
 		case opJmp:
 			pc = in.arg
 		case opSave:
-			m.setCap(in.arg, pos)
+			if in.arg < 2 {
+				m.caps[in.arg] = pos
+			} else {
+				m.setCap(in.arg, pos)
+			}
 			pc++
 		case opMatch:
 			return true, nil

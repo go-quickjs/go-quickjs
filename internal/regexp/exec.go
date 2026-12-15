@@ -407,10 +407,8 @@ func (m *matcher) search(re *Regexp, dst []int, start int, sticky bool) ([]int, 
 		if ok {
 			return append(dst[:0], m.caps...), nil
 		}
-		// A failed attempt has put back everything it changed but the
-		// captures it wrote before its first choice point, which are taken
-		// back here: the next position starts from the state this one did,
-		// with no reset to pay for.
+		// Undo any groups written before the first choice point. The
+		// next attempt writes its own start in slot zero.
 		if len(m.trail) != 0 {
 			m.undoCaps(0)
 		}
@@ -435,7 +433,8 @@ func (m *matcher) search(re *Regexp, dst []int, start int, sticky bool) ([]int, 
 }
 
 func (m *matcher) reset() {
-	for i := range m.caps {
+	// A successful attempt always writes both bounds of the whole match.
+	for i := 2; i < len(m.caps); i++ {
 		m.caps[i] = -1
 	}
 	for i := range m.counters {
@@ -575,7 +574,14 @@ func (m *matcher) run(code []instr, pos int) (bool, error) {
 			pc = in.arg
 
 		case opSave:
-			m.setCap(in.arg, pos)
+			// The whole match begins before any choice and ends only
+			// on success. A new attempt overwrites the start, and no
+			// backreference can read either slot.
+			if in.arg < 2 {
+				m.caps[in.arg] = pos
+			} else {
+				m.setCap(in.arg, pos)
+			}
 			pc++
 
 		case opMatch:

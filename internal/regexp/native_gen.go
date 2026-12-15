@@ -19,7 +19,7 @@ import (
 //   - backtracking has a stack of its own, of words: what a choice point
 //     goes on with is the address of the code that resumes it, under what it
 //     needs -- a position, a greedy run's bounds, as offsets in bytes -- and
-//     a write of a capture, a counter or an empty-check mark pushes the code
+//     a group, counter or empty-check mark write pushes the code
 //     that puts the old value back under it, as V8's code does, rather than
 //     a trail. To backtrack is to pop an address and jump there; the stack's
 //     bottom is the address of the attempt's failure;
@@ -131,7 +131,7 @@ func isUnit(op opcode) bool {
 // instruction pushes; it notes each's.
 func (g *nativeGen) check() (int, bool) {
 	code := g.code
-	if len(code) == 0 || len(code) > 1<<14 || g.ncaps > 1<<20 {
+	if len(code) == 0 || len(code) > 1<<14 || g.ncaps > 1<<20 || code[0].op != opSave || code[0].arg != 0 {
 		return 0, false
 	}
 	g.push = make([]int, len(code))
@@ -163,7 +163,9 @@ func (g *nativeGen) check() (int, bool) {
 			if in.arg < 0 || in.arg >= g.ncaps {
 				return 0, false
 			}
-			push = 2
+			if in.arg >= 2 {
+				push = 2
+			}
 		case opBackref, opBackrefFold:
 			if in.op == opBackrefFold && g.wide {
 				// Past ASCII, characters are the same up to case as canonical
@@ -297,15 +299,14 @@ func (g *nativeGen) emit() {
 // Go finds (nativeLit), and with a unit the pattern can begin with -- tried
 // in turn, the next tried where an attempt fails, a character on, until one
 // matches or none is left; a sticky search tries its start alone. An
-// attempt begins with its position pushed under the address of its
-// failure, which is where backtracking ends once every write the attempt
-// made is undone.
+// attempt pushes its failure address. Backtracking there has undone
+// the groups' writes and left the attempt's start in capture slot zero.
 func (g *nativeGen) search() {
 	a := g.m
 	prog := g.prog
-	g.fill(rCaps, -1, g.ncaps, -1)
-	g.fill(rC, offCounters, prog.counters, 0)
-	g.fill(rC, offMarks, prog.emptyChecks, -1)
+	g.fill(rCaps, -1, 2, g.ncaps, -1)
+	g.fill(rC, offCounters, 0, prog.counters, 0)
+	g.fill(rC, offMarks, 0, prog.emptyChecks, -1)
 
 	// firstSet is the units a match can begin with where the program
 	// knows them (prog.first), which may be none.
@@ -405,13 +406,18 @@ func (g *nativeGen) search() {
 	}
 
 	a.Bind(attempt)
-	g.pushPos(attemptFail)
+	// Slot zero holds the attempt's start throughout backtracking.
+	a.LeaLabel(rA, attemptFail)
+	a.Store(rTop, 0, rA)
+	a.OpImm(aluAdd, rTop, 8, true)
 	// The attempt's instructions follow.
 
 	g.later(func() {
 		a.Bind(attemptFail)
-		a.OpImm(aluSub, rTop, 8, true)
-		a.Load(rCur, rTop, 0)
+		a.Load(rCur, rCaps, 0)
+		if g.shift != 0 {
+			a.ShiftImm(shiftLeft, rCur, g.shift, true)
+		}
 		a.Op(aluAdd, rCur, rSubj, true)
 		a.Load(rA, rCtx, offSticky)
 		a.Op(aluTest, rA, rA, true)
@@ -494,25 +500,25 @@ func (g *nativeGen) nextChar() {
 	a.Op(aluAdd, rCur, rW, true)
 }
 
-// fill sets the n words of an array to v: the captures' at rCaps where off
+// fill sets words [start, n) of an array to v: the captures' at rCaps where off
 // is negative, else those at the address at off in the context, loaded into
 // base.
-func (g *nativeGen) fill(base vreg, off int32, n int, v int32) {
+func (g *nativeGen) fill(base vreg, off int32, start, n int, v int32) {
 	a := g.m
-	if n == 0 {
+	if n <= start {
 		return
 	}
 	if off >= 0 {
 		a.Load(base, rCtx, off)
 	}
 	if n <= 16 {
-		for i := 0; i < n; i++ {
+		for i := start; i < n; i++ {
 			a.StoreImm(base, int32(8*i), v)
 		}
 		return
 	}
 	loop := a.NewLabel()
-	a.MovRR(rA, base)
+	a.Lea(rA, base, int32(8*start))
 	a.Lea(rB, base, int32(8*n))
 	a.Bind(loop)
 	a.StoreImm(rA, 0, v)
@@ -971,7 +977,10 @@ func (g *nativeGen) instr(pc int) {
 		a.Jmp(g.at[in.arg])
 
 	case opSave:
-		g.saveOld(rCaps, in.arg, g.undo(g.undoCaps, in.arg, -1))
+		// The whole match's bounds need no undo, as in matcher.run.
+		if in.arg >= 2 {
+			g.saveOld(rCaps, in.arg, g.undo(g.undoCaps, in.arg, -1))
+		}
 		g.curIndex()
 		a.Store(rCaps, int32(in.arg*8), rA)
 
