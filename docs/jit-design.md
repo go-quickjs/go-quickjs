@@ -5568,7 +5568,17 @@ and may go before it; the projection counts it after.
       process's first large compile less, the pooled workspaces keeping
       them for every compile after (`TestJITCompileLinear`, which
       measures without a workspace, holds those two phases' bytes to 20
-      times for eight times the values, not 16).
+      times for eight times the values, not 16). Measured and left as
+      they are: room made by doubling every 16 values -- 4 KB of code
+      and 256 of each list -- had the first compile of 233,000 to
+      240,000 values in a fresh workspace 2 to 9% faster and 24 to 90 MB
+      lighter, but doubled a small function's emission bytes outside a
+      workspace and inside one; 64 bytes and one of each list a value
+      kept the memory (70 to 90 MB less in three of four) and lost the
+      time (1 to 4%, within the runs' spread), while the emission of
+      Octane's five compile-heavy programs, workspaces pooled, ran 0.8
+      to 2% longer in all five: the count each value pays costs every
+      compile what a process's first large one saves.
 
 ### Stage 8: allocation and final shapes
 
