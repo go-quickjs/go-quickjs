@@ -263,8 +263,8 @@ func (e *emitter) emitScanFoldWide() {
 }
 
 // emitUTF16UnitToByte emits utf16UnitToByteSub: maps a UTF-16 code-unit index
-// in canonical WTF-8 subject bytes to its byte offset, advancing the monotonic
-// cursor (rx.curUnit, rx.curByte) and resetting to (0, 0) if target < curUnit.
+// in canonical WTF-8 subject bytes to its byte offset, using the cursor
+// (rx.curUnit, rx.curByte) or the start, whichever is closer.
 // Inputs:  r0=targetUnit, r1=subjBytesPtr, r8=return addr.
 // Outputs: r0=byteOff (valid when r1==0), r1=0 (clean) or 1 (split 4-byte pair).
 // Clobbers: r0, r1, r2, r3, r4. Preserves: rRX, r5..r11.
@@ -274,12 +274,9 @@ func (e *emitter) emitUTF16UnitToByte() {
 	e.pin("utf16UnitToByteSub", e.utf16UnitToByteSub)
 	m.Load(r2, rRX, e.offRxCurUnit)
 	m.Load(r3, rRX, e.offRxCurByte)
-	noReset := m.NewLabel()
+	back := m.NewLabel()
 	m.Op(aluCmp, r0, r2, true)
-	m.Jcc(condAE, noReset)
-	m.MovImm(r2, 0)
-	m.MovImm(r3, 0)
-	m.Bind(noReset)
+	m.Jcc(condB, back)
 
 	loop := m.NewLabel()
 	done := m.NewLabel()
@@ -332,8 +329,46 @@ func (e *emitter) emitUTF16UnitToByte() {
 	m.OpImm(aluSub, r2, 2, true)
 	m.Store(rRX, e.offRxCurUnit, r2)
 	m.Store(rRX, e.offRxCurByte, r3)
+	splitBack := m.NewLabel()
+	m.Bind(splitBack)
 	m.MovImm(r1, 1)
 	m.JmpReg(r8)
+
+	// Each match's end precedes its groups in the offsets to convert.
+	// Starting over for each group would rescan the entire prefix once
+	// per match. Walk back to the preceding leading byte instead.
+	e.cold = append(e.cold, func() {
+		m.Bind(back)
+		m.MovRR(r4, r2)
+		m.Op(aluSub, r4, r0, true)
+		rewind := m.NewLabel()
+		m.Op(aluCmp, r4, r0, true)
+		m.Jcc(condA, rewind)
+		prev := m.NewLabel()
+		head := m.NewLabel()
+		m.Bind(prev)
+		m.OpImm(aluSub, r3, 1, true)
+		m.LoadIdx8(r4, r1, r3)
+		m.OpImm(aluCmp, r4, 0x80, false)
+		m.Jcc(condB, head)
+		m.OpImm(aluCmp, r4, 0xC0, false)
+		m.Jcc(condB, prev)
+		m.OpImm(aluCmp, r4, 0xF0, false)
+		m.Jcc(condB, head)
+		m.OpImm(aluSub, r2, 1, true)
+		m.Bind(head)
+		m.OpImm(aluSub, r2, 1, true)
+		m.Op(aluCmp, r2, r0, true)
+		m.Jcc(condA, prev)
+		m.Jcc(condE, done)
+		// A split leaves the old cursor on a valid boundary.
+		m.Jmp(splitBack)
+
+		m.Bind(rewind)
+		m.MovImm(r2, 0)
+		m.MovImm(r3, 0)
+		m.Jmp(loop)
+	})
 }
 
 // emitCountUTF16Units emits countUTF16UnitsSub: counts UTF-16 code units in

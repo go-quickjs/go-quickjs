@@ -49,7 +49,7 @@ type emitter struct {
 	scanFoldSub        label            // shared ASCII fold-literal search
 	scanFoldWideSub    label            // shared UTF-16 ASCII fold-literal search
 	copyBytesSub       label            // shared byte copy (r0=dst, r1=src, r2=n, r8=ret)
-	utf16UnitToByteSub label            // shared monotonic UTF-16 unit -> WTF-8 byte converter
+	utf16UnitToByteSub label            // shared UTF-16 unit -> WTF-8 byte converter
 	countUTF16UnitsSub label            // shared WTF-8 byte slice -> UTF-16 unit counter
 	checkSegUTF16Sub   label            // shared UTF-16 replace segment validator & meta accumulator
 	fillArrAndReturn   label            // shared match/split result Array builder from spansPtr[0..2*K)

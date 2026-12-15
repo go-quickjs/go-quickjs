@@ -196,8 +196,8 @@ type jitRegExpScratch struct {
 	pollLeft int64
 	pollRegs [13]uint64
 
-	curUnit  int64  // monotonic UTF-16 code-unit cursor for WTF-8 slicing
-	curByte  int64  // monotonic WTF-8 byte offset cursor matching curUnit
+	curUnit  int64  // UTF-16 code-unit cursor for WTF-8 slicing
+	curByte  int64  // WTF-8 byte offset cursor matching curUnit
 	sliceLo  int64  // UTF-16 slice start / saved byte offset
 	sliceHi  int64  // UTF-16 slice end
 	outUnits int64  // UTF-16 code-unit length of replace output

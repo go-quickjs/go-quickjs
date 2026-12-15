@@ -7871,6 +7871,10 @@ string from pooled blocks of 32, 80, 144, 272, 520 or 1024 bytes or one
 allocation, the pieces a template's `$$`, `$&`, `` $` ``, `$'`, `$n`,
 `$nn` and `$<name>` name; and the substrings of a UTF-16 subject as
 canonical WTF-8, a cursor walking its code units and its bytes together.
+When an offset precedes the cursor, the routine walks back by whole
+code points or starts over if the beginning is closer. In particular
+the first capture after each whole match no longer costs a scan of
+the prefix. A cut inside a pair leaves the cursor on a boundary.
 A global call's matches are kept as their spans in a buffer of the
 runtime's (`jitRegExpScratch.spans`, 512 inline, doubled through Go,
 given back past 16,384) until the last is found, so that nothing is

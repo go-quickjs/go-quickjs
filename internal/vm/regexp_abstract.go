@@ -74,14 +74,11 @@ func (r *Runtime) regExpFlagsOf(rx Value) (string, error) {
 type subject struct {
 	s     *String
 	ascii bool
-	// bytes is an ASCII subject's text, and units any other's code units.
-	bytes string
-	units []uint16
-	// text is a subject's own text, WTF-8, once slice has read it, and
-	// at and atByte a code unit's index in it and the byte its text
-	// starts at, where the last piece slice cut began or ended: the
-	// pieces a replace or a split cuts go on from one another.
-	text       string
+	// bytes holds the subject's own WTF-8. For a non-ASCII subject
+	// units holds its code units, and at and atByte are the code unit
+	// and byte offsets of the last cut.
+	bytes      string
+	units      []uint16
 	at, atByte int
 }
 
@@ -90,7 +87,9 @@ func subjectOf(s *String) subject {
 	if s.ascii {
 		return subject{s: s, ascii: true, bytes: s.Go()}
 	}
-	return subject{s: s, units: s.codeUnits()}
+	// Making the code units also flattens the string.
+	units := s.codeUnits()
+	return subject{s: s, units: units, bytes: s.s}
 }
 
 // len is the subject's length in code units.
@@ -161,22 +160,28 @@ func (j *subject) sliceUnits(i, k int) string {
 
 // sliceWhole cuts a non-ASCII subject at two code point boundaries.
 func (j *subject) sliceWhole(i, k int) string {
-	if j.text == "" {
-		j.text = j.s.Go()
+	from := j.atByte
+	if i != j.at {
+		from = j.byteAt(i)
 	}
-	from := j.byteAt(i)
-	return j.text[from:j.byteAt(k)]
+	if k == len(j.units) {
+		return j.bytes[from:]
+	}
+	return j.bytes[from:j.byteAt(k)]
 }
 
-// byteAt is where in the subject's text the code unit at index i, which is
-// not the second half of a pair, begins: walked to from the last place
-// asked for.
+// byteAt is where code unit i begins in the subject's text. Start at
+// the last cut or at either end, whichever is closest. A capture near
+// the end need not scan a long unchanged prefix. Neither i nor the
+// cursor splits a surrogate pair.
 func (j *subject) byteAt(i int) int {
 	u, b := j.at, j.atByte
+	units := j.units
 	if i < u-i {
 		u, b = 0, 0
+	} else if i-u > len(units)-i {
+		u, b = len(units), len(j.bytes)
 	}
-	units := j.units
 	for u < i {
 		c := units[u]
 		switch {
