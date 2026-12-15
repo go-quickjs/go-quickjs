@@ -20,8 +20,8 @@ import (
 // First, a string is stored as UTF-8 with a flag recording whether it is pure
 // ASCII. JavaScript strings are sequences of UTF-16 code units, so indexing and
 // length must be in code units; for ASCII, byte offsets and code-unit offsets
-// coincide and both are O(1). Only a string containing non-ASCII pays for a
-// UTF-16 side table, which is built on first indexed access and cached.
+// coincide. Three-byte units also have a fixed stride. Indexing a variable-
+// width string builds a UTF-16 side table on first access and caches it.
 //
 // Second, concatenation builds a rope rather than copying. Repeated `s += x` is
 // the single most common way a script builds a large string, and copying on
@@ -871,6 +871,19 @@ func (s *String) edgeUnit(first bool) uint16 {
 	return uint16(lo)
 }
 
+// threeByteUnits reports whether each code unit of a nonempty flat
+// string occupies three bytes. This is the most any one unit takes:
+// even a surrogate pair takes only four bytes for its two units.
+// A lone surrogate takes three, just like any other unit above 0x7ff.
+func (s *String) threeByteUnits() bool {
+	return s.left == nil && len(s.s) == 3*s.length
+}
+
+func (s *String) threeByteUnit(i int) int {
+	b := s.s[3*i : 3*i+3]
+	return int(b[0]&15)<<12 | int(b[1]&63)<<6 | int(b[2]&63)
+}
+
 // CharCodeAt returns the UTF-16 code unit at i, or -1 if i is out of range.
 func (s *String) CharCodeAt(i int) int {
 	if i < 0 || i >= s.length {
@@ -883,6 +896,9 @@ func (s *String) CharCodeAt(i int) int {
 	// Flatten a rope: the handlers and compiled code read the units after
 	// this one themselves, but only in a flat string.
 	s.flatten()
+	if s.threeByteUnits() {
+		return s.threeByteUnit(i)
+	}
 	return int(s.cachedUnits()[i])
 }
 
@@ -892,9 +908,12 @@ func (s *String) CodePointAt(i int) rune {
 	if i < 0 || i >= s.length {
 		return -1
 	}
+	s.flatten()
 	if s.ascii {
-		s.flatten()
 		return rune(s.s[i])
+	}
+	if s.threeByteUnits() {
+		return rune(s.threeByteUnit(i))
 	}
 	u := s.units()
 	c := rune(u[i])
@@ -926,6 +945,16 @@ func (s *String) Substring(start, end int) *String {
 	}
 	if from, to, ascii, ok := s.sharedSubstring(start, end); ok {
 		return s.cut(new(String), from, to, end-start, ascii)
+	}
+	if s.threeByteUnits() {
+		// Keep a distant cut independent of the original allocation,
+		// as fromUnits does for a variable-width string.
+		out, b := newFlatBytes(3 * (end - start))
+		copy(b, s.s[3*start:3*end])
+		out.setBytes(b)
+		out.length = end - start
+		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
+		return out
 	}
 	// Slicing UTF-16 can split a surrogate pair, which is legal in JavaScript
 	// and produces a lone surrogate. utf16.Decode maps those to U+FFFD, so the
@@ -978,6 +1007,9 @@ func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) 
 		return 0, 0, false, false
 	}
 	s.flatten()
+	if s.threeByteUnits() {
+		return 3 * start, 3 * end, false, true
+	}
 	return substringBounds(s.s, 0, 0, start, end)
 }
 

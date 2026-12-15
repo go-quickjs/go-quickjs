@@ -12,6 +12,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/jit/stringunit"
 )
 
 // arm64's fixed registers. SP, X18 (the platform's), X28 (Go's g), X29 (the
@@ -209,6 +210,7 @@ const (
 	a64ColdLengthArgs
 	a64ColdLengthStale
 	a64ColdEqGo
+	a64ColdThreeByteUnit
 	a64ColdStringUnitGo
 	a64ColdPopMarked
 	a64ColdPushGrow
@@ -2290,6 +2292,10 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Load(a64A, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
 		c.a.Cbnz(a64A, it.l2, true)
 		c.a.B(it.l3)
+	case a64ColdThreeByteUnit:
+		c.a.Bind(it.l0)
+		stringunit.ARM64(c.a, a64C, a64A, a64B, c.enc.StringData, c.enc.StringLength, it.l2)
+		c.a.B(it.l1)
 	case a64ColdStringUnitGo:
 		saved := c.budget
 		c.budget = int(it.i0)
@@ -13162,7 +13168,11 @@ func (c *a64Compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none arm64.La
 	c.a.LoadU8(a64B, a64C, c.enc.StringASCII)
 	c.a.Cbnz(a64B, ascii, false)
 	c.a.Load(a64B, a64C, c.enc.StringU16)
-	c.a.Cbz(a64B, none, true)
+	direct := none
+	if units {
+		direct = c.a.NewLabel()
+	}
+	c.a.Cbz(a64B, direct, true)
 	if units {
 		c.a.Load(a64C, a64C, c.enc.StringLength)
 		c.a.Op(arm64.Sub, a64C, a64C, a64A, true)
@@ -13176,6 +13186,10 @@ func (c *a64Compiler) stringKeyUnit(v *ssa.Value, rel, units bool, none arm64.La
 	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
 	c.a.LoadU8(a64A, a64B, 0)
 	if units {
+		one := c.a.NewLabel()
+		c.addCold(a64Cold{kind: a64ColdThreeByteUnit, l0: direct, l1: one, l2: none})
+		c.a.Bind(one)
+		// Neither an ASCII nor a three-byte unit can begin a pair.
 		c.movImm(a64C, 1)
 	}
 	c.a.Bind(done)
@@ -13634,10 +13648,12 @@ func (c *a64Compiler) stringUnitPast(key *ssa.Value, guard, past a64Guard, fail 
 	c.a.B(done)
 	c.a.Bind(units)
 	c.a.Load(a64B, a64C, c.enc.StringU16)
-	c.a.Cbz(a64B, fail, true)
+	direct := c.a.NewLabel()
+	c.a.Cbz(a64B, direct, true)
 	c.a.Op(arm64.Add, a64A, a64A, a64A, true)
 	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
 	c.a.LoadU16(a64A, a64B, 0)
+	c.addCold(a64Cold{kind: a64ColdThreeByteUnit, l0: direct, l1: done, l2: fail})
 	c.a.Bind(done)
 }
 

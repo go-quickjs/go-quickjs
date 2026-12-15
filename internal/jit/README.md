@@ -3087,9 +3087,12 @@ Octane's Typescript's two scanners, 211 exits a run.
 `substring`, `slice`, `substr` and `charAt` read the unit at an index below
 the string's length wherever the string is (mir's `stringUnit`): a byte of
 a flat ASCII string's text, or one of the UTF-16 units a flat string keeps
-once something has made them, inline; of a rope, or of a flat string whose
-units are not made -- text that is not ASCII, which a join or a slice has
-just made -- by a plain call of Go out of line (`ssa.GoCharCode`), which
+once something has made them. A flat string with three bytes per UTF-16
+unit also admits a direct read. Three is the maximum, so every unit has
+that width and none belongs to a pair. The interpreter and both JIT tiers
+share the decoder in `internal/jit/stringunit`. It also gives `codePointAt`
+its answer with no need to read a second unit. A rope or an uncached
+variable-width string goes to Go out of line (`ssa.GoCharCode`), which
 flattens the string or makes its units, as the interpreter's `charCodeAt`
 does, and gives the unit back: no exit, nothing learned, nothing counted,
 so the reads after it are native code's own, as V8's optimized code reads

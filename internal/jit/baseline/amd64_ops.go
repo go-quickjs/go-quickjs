@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
+	"github.com/go-quickjs/go-quickjs/internal/jit/stringunit"
 )
 
 // The amd64 compiler's templates: each operation the compiler owns in
@@ -2863,9 +2864,13 @@ func (c *Compiler) layCharCodeWide(k *coldItem) {
 	a.Bind(wide)
 	a.Load(RDX, RSI, l.StrAux)
 	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondE, miss)
+	direct := a.NewLabel()
+	a.Jcc(CondE, direct)
 	a.LeaIdx(RDX, RDX, RCX, 2, 0)
 	a.LoadU16(RCX, RDX, 0)
+	a.Jmp(have)
+	a.Bind(direct)
+	stringunit.AMD64(a, RSI, RCX, RDX, l.StrS, l.StrLen, miss)
 	a.Jmp(have)
 	a.Bind(nan)
 	a.LoadSD(0, RDI, l.CtxNaN)

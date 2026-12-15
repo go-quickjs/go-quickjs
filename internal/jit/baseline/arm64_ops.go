@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	a64 "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+	"github.com/go-quickjs/go-quickjs/internal/jit/stringunit"
 )
 
 // The arm64 compiler's templates: each operation the compiler owns in
@@ -1357,9 +1358,13 @@ func (c *Compiler) layCharCodeWide(k *coldItem) {
 	wide, miss, have, nan, done := k.lab(0), k.lab(1), k.lab(2), k.lab(3), k.lab(4)
 	a.Bind(wide)
 	a.Load(x2, x3, l.StrAux)
-	a.Cbz(x2, miss, true)
+	direct := a.NewLabel()
+	a.Cbz(x2, direct, true)
 	a.AddLsl(x2, x2, x1, 1)
 	a.LoadU16(x1, x2, 0)
+	a.B(have)
+	a.Bind(direct)
+	stringunit.ARM64(a, x3, x1, x2, l.StrS, l.StrLen, miss)
 	a.B(have)
 	a.Bind(nan)
 	a.LoadF(0, ctx, l.CtxNaN)

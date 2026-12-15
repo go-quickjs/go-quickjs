@@ -5,7 +5,7 @@ package vm
 import "testing"
 
 // A string native code cannot read by its code units -- a rope, a flat
-// string not of ASCII whose units Go has not made yet -- is flattened or
+// variable-width string whose units Go has not made yet -- is flattened or
 // given its units by Go from native code, which hands the unit back
 // (ssa.GoCharCode), as V8's runtime flattens a string its code reads:
 // charCodeAt and s[i] of a string a loop builds, and of a string made
@@ -73,6 +73,31 @@ function run(n) {
 		st := r.RegNativeStats()
 		if n := st.HostOps["char_code_at"]; n != 0 {
 			t.Errorf("%d exits at char_code_at: %v", n, st.HostOps)
+		}
+	})
+}
+
+// The first and last units exercise the bounds of the native three-byte
+// read. The high surrogate before 界 stands alone, even for codePointAt.
+func TestJITStringThreeByteUnits(t *testing.T) {
+	t.Parallel()
+	const src = `
+function run(n) {
+	var s = "\u0800\ud800界\uffff", sum = 0;
+	for (var i = 0; i < n; i++) {
+		sum += s.charCodeAt(i & 3) + s.codePointAt(i & 3);
+	}
+	return sum;
+}
+`
+	regBothMarking(t, func(t *testing.T) {
+		rts := regNativeRuntimes(t, src)
+		r := rts[0]
+		r.jitStress = jitStressConfig{}
+		r.SetJITReport(true)
+		regProfitRun(t, rts, "run", 6, "305814000", Float(4000))
+		if r.jit.goStubCharCode != 0 {
+			t.Errorf("fixed-width reads called Go %d times", r.jit.goStubCharCode)
 		}
 	})
 }

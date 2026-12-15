@@ -875,7 +875,7 @@ func TestBaselineCharCodeAt(t *testing.T) {
 	src := `var orig = String.prototype.charCodeAt;
 	function codes(s, from, n) { var r = []; for (var i = from; i < from + n; i += 0.75) r.push(s.charCodeAt(i)); return r.join(" ") }
 	function at(s, i) { var j = i; return s.charCodeAt(j) }
-	var strs = ["hello", "héllo wörld 中", "", "x"];
+	var strs = ["hello", "héllo wörld 中", "界\ud800語\udfff", "", "x"];
 	var idx = [0, 1.9, -1, 4, 5, 100, NaN, "2", null, undefined, {valueOf() { return 1 }}, -0.5];
 	var out = [];
 	for (var k = 0; k < 40; k++) {

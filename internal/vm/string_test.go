@@ -935,3 +935,33 @@ func TestStringRopeSearch(t *testing.T) {
 		t.Fatal("missed a match spanning the join")
 	}
 }
+
+func TestStringThreeByteUnits(t *testing.T) {
+	t.Parallel()
+	u := slices.Repeat([]uint16{0x800, 0xdfff, '界', 0xd800, 0xffff}, 100)
+	s := fromUnits(u)
+	for i, want := range u {
+		if s.CharCodeAt(i) != int(want) || s.CodePointAt(i) != rune(want) {
+			t.Fatalf("unit %d: want %04x", i, want)
+		}
+		cut := s.Substring(i, i+1)
+		ref := fromUnits(u[i : i+1])
+		if !cut.Equals(ref) || cut.endsHigh != ref.endsHigh || cut.startsLow != ref.startsLow {
+			t.Fatalf("unit %d: bad cut %q", i, cut.Go())
+		}
+		if !shareableStart(i, i+1) && strWithin(cut.s, s.s) {
+			t.Fatalf("unit %d retained the source", i)
+		}
+	}
+	if s.units16() != nil {
+		t.Fatal("fixed-width reads made a UTF-16 copy")
+	}
+	for _, x := range []string{"界A", "語é", "界😀語"} {
+		s := NewString(x)
+		for i, want := range utf16.Encode([]rune(x)) {
+			if s.CharCodeAt(i) != int(want) {
+				t.Fatalf("%q unit %d: want %04x", x, i, want)
+			}
+		}
+	}
+}

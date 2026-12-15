@@ -1,6 +1,9 @@
 package nativegen
 
-import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+import (
+	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+	"github.com/go-quickjs/go-quickjs/internal/jit/stringunit"
+)
 
 // strIntrinsic is amd64's (amd64_intrinsic.go): call_method_w's call of
 // a String.prototype method its site cached, known by its elemOp and
@@ -835,6 +838,20 @@ func (g *armGen) regexpLitTest() {
 	g.regexpMatchASCII(g.exit)
 }
 
+// directUnit reads a flat string with three bytes per unit when
+// it has no cached UTF-16. The one-character string tables stop at
+// Latin-1, so only numeric results can use this path.
+func (g *armGen) directUnit(miss, have Label) {
+	a := g.a
+	direct := a.NewLabel()
+	a.Cbz(rD, direct, true)
+	g.final = append(g.final, func() {
+		a.Bind(direct)
+		stringunit.ARM64(a, rS, rC, rD, offStrS, offStrLen, miss)
+		a.B(have)
+	})
+}
+
 // charCodeUnit is amd64's: the code unit of the flat string in the
 // scratch's sV0 at the position the number in D0 gives, stored by store,
 // or NaN; anything else goes to miss.
@@ -859,7 +876,7 @@ func (g *armGen) charCodeUnit(miss Label, store func(FReg)) {
 	a.B(have)
 	a.Bind(wide)
 	a.Load(rD, rS, offStrAux)
-	a.Cbz(rD, miss, true)
+	g.directUnit(miss, have)
 	a.AddLsl(rD, rD, rC, 1)
 	a.LoadU16(rC, rD, 0)
 	a.Bind(have)
@@ -903,7 +920,11 @@ func (g *armGen) strUnitCall(op int32, miss Label) {
 	a.B(have)
 	a.Bind(wide)
 	a.Load(rD, rS, offStrAux)
-	a.Cbz(rD, miss, true)
+	if op == elemStrCodePointAt {
+		g.directUnit(miss, have)
+	} else {
+		a.Cbz(rD, miss, true)
+	}
 	a.AddLsl(rD, rD, rC, 1)
 	if op == elemStrCodePointAt {
 		// A high surrogate and a low one after it are a pair's code

@@ -1,6 +1,9 @@
 package nativegen
 
-import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
+import (
+	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
+	"github.com/go-quickjs/go-quickjs/internal/jit/stringunit"
+)
 
 // strIntrinsic is call_method_w's call, of one argument, of a built-in
 // its site cached that is one of String.prototype's methods the handlers
@@ -980,6 +983,20 @@ func strIntrinsicOps() {
 	}
 }
 
+// directUnit reads a flat string with three bytes per unit when
+// it has no cached UTF-16. The one-character string tables stop at
+// Latin-1, so only numeric results can use this path.
+func (g *nativeGen) directUnit(miss, have Label) {
+	a := g.a
+	direct := a.NewLabel()
+	a.Jcc(CondE, direct)
+	g.final = append(g.final, func() {
+		a.Bind(direct)
+		stringunit.AMD64(a, RSI, RCX, RDX, offStrS, offStrLen, miss)
+		a.Jmp(have)
+	})
+}
+
 // charCodeUnit is charCodeAt's kernel: the code unit of the flat string
 // in the scratch's sV0 at the position the number in X0 gives, NaN as 0,
 // truncated, stored by store as a number, or NaN past the string's
@@ -1008,7 +1025,7 @@ func (g *nativeGen) charCodeUnit(miss Label, store func(XReg)) {
 	a.Bind(wide)
 	a.Load(RDX, RSI, offStrAux)
 	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondE, miss)
+	g.directUnit(miss, have)
 	a.LeaIdx(RDX, RDX, RCX, 2, 0)
 	a.LoadU16(RCX, RDX, 0)
 	a.Bind(have)
@@ -1061,7 +1078,11 @@ func (g *nativeGen) strUnitCall(op int32, miss Label) {
 	a.Bind(wide)
 	a.Load(RDX, RSI, offStrAux)
 	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondE, miss)
+	if op == elemStrCodePointAt {
+		g.directUnit(miss, have)
+	} else {
+		a.Jcc(CondE, miss)
+	}
 	if op == elemStrCodePointAt {
 		// A high surrogate and a low one after it are a pair's code
 		// point.

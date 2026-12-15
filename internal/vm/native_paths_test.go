@@ -173,7 +173,7 @@ func TestRegNativeCharCodeAt(t *testing.T) {
 		var out = []
 		function codes(s, ps) { var r = []; for (var p of ps) r.push(s.charCodeAt(p)); return r.join() }
 		var ps = [0, 1, 2.9, -0.5, -1, 3, 4, 100, NaN, Infinity, -Infinity, "1", null, undefined, true, 1e300, -0, 2 ** 53]
-		out.push(codes("abcd", ps), codes("añ€😀", ps), codes("", ps))
+		out.push(codes("abcd", ps), codes("añ€😀", ps), codes("界\ud800語\udfff", ps), codes("", ps))
 		var rope = "ab"; for (var i = 0; i < 20; i++) rope += String.fromCharCode(65 + i)
 		out.push(codes(rope, [0, 5, 21]), codes(rope, [21, 22]))
 		var wide = "é"; for (var i = 0; i < 5; i++) wide += "ü"
