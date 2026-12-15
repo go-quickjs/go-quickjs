@@ -709,7 +709,7 @@ type Realm struct {
 	leafFns []*Object
 	// argsLayouts are the layouts of an unmapped and a mapped arguments
 	// object, from the first of each made.
-	argsLayouts [2]*argsLayout
+	argsLayouts [2]*shape
 	// matchLayout is the layout of a match result made by a regexp without
 	// the d flag, from the first one made.
 	matchLayout *argsLayout

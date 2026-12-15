@@ -29,11 +29,6 @@ type jitMadePool struct {
 	pool *abi.ObjectPool
 }
 
-// jitMadeRoom is the first room of a site's objects: a rest parameter's
-// arrays', as `new Array(n)`'s small ones, or arguments objects', one of
-// the rooms their allocation has (newArgumentsStorage).
-const jitMadeRoom = 4
-
 // FrameMade is ssa.FrameMadeFeedback's: the rest parameter's array or the
 // arguments object at the program's instruction pc, made natively from a
 // pool of the site's, where the function's own code keeps its arguments
@@ -81,7 +76,9 @@ func (f *jitRegFeedback) frameMadeAt(rpc int, w bytecode.RInstr) (ssa.FrameMadeS
 		}
 	}
 	if pool == nil {
-		pool = &abi.ObjectPool{Size: abi.PoolSize, Room: jitMadeRoom}
+		// Start with the smallest allocation the site can use. A call
+		// with more arguments raises the room on its first refill.
+		pool = &abi.ObjectPool{Size: abi.PoolSize, Room: uint64(jitMadeRoomOf(made, 0))}
 		pool.Source = unsafe.Pointer(&jitPoolSource{made: made, realm: fb.cl.realm})
 		fb.r.jitFillMade(pool)
 		fb.e.madePools = append(fb.e.madePools, jitMadePool{pc: int32(rpc), pool: pool})
@@ -154,23 +151,21 @@ func (r *Runtime) jitFillMade(pool *abi.ObjectPool) {
 		pool.Count, pool.Proto = uint64(n), unsafe.Pointer(realm.proto.array)
 		return
 	}
-	if t := realm.argsLayouts[0]; t == nil || t.shape.proto != realm.proto.object {
-		// The realm's first, whose layout the rest copy.
+	if t := realm.argsLayouts[0]; t == nil || t.proto != realm.proto.object {
+		// The realm's first, whose shape the rest share.
 		prev := r.Realm
 		r.Realm = realm
 		r.newArgumentsObject(&frame{})
 		r.Realm = prev
 	}
 	t := realm.argsLayouts[0]
-	if t == nil || t.shape.proto != realm.proto.object || room > 7 {
+	if t == nil || t.proto != realm.proto.object || room > 7 {
 		return
 	}
 	for i := range n {
-		o := newArgumentsStorage(realm.proto.object, room)
-		o.setVals(append(o.vals(), t.vals[:]...))
-		o.shape = t.shape
-		o.vals()[0] = Int(0)
-		pool.Objects[i] = unsafe.Pointer(o)
+		ao := newArgumentsStorage(t, room)
+		ao.setProperties(0, realm.throwTypeErrorPair, realm.arrayValuesFn)
+		pool.Objects[i] = unsafe.Pointer(&ao.Object)
 	}
 	pool.Count, pool.Proto = uint64(n), unsafe.Pointer(realm.proto.object)
 }

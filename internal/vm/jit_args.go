@@ -563,7 +563,7 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 		shape := obj.shape
 		known := false
 		for _, t := range r.argsLayouts {
-			known = known || t != nil && t.shape == shape && jitArgsLengthAt(shape) >= 0
+			known = known || t != nil && t == shape && jitArgsLengthAt(shape) >= 0
 		}
 		if !known {
 			return false
@@ -612,7 +612,7 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 // a data property, in its table: -1 where s is an object's own (unique),
 // which it changes in place, or has its length elsewhere, or as an
 // accessor. An arguments object's shape is loose, no cache's to remember,
-// but the realm's layout of them (argsLayout) is a template its objects
+// but the realm's layout of them (argsLayouts) is a template its objects
 // share, which none changes in place: an object whose keys or their
 // attributes change is given a copy of its own first (appendProp,
 // layoutChanged), so that an object of the template's shape has its keys.
@@ -675,14 +675,14 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 		return site, site.Shapes != [4]uintptr{}
 	}
 	for i, t := range f.fb.r.argsLayouts {
-		if t == nil || jitArgsLengthAt(t.shape) < 0 {
+		if t == nil || jitArgsLengthAt(t) < 0 {
 			continue
 		}
 		// Kept for as long as the code is, which compares its address;
 		// not remembered, as a cache's shape is: a template is never
 		// changed in place.
-		k.shapes = append(k.shapes, t.shape)
-		site.Shapes[i] = uintptr(unsafe.Pointer(t.shape))
+		k.shapes = append(k.shapes, t)
+		site.Shapes[i] = uintptr(unsafe.Pointer(t))
 	}
 	return site, site.Shapes != [4]uintptr{}
 }

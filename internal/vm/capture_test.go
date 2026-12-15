@@ -161,8 +161,7 @@ func TestArgumentsRoomAllocs(t *testing.T) {
 
 // TestArgumentsCalleePerRealm pins that an unmapped arguments object's
 // callee is its own realm's %ThrowTypeError%, once the runtime has made an
-// arguments object and copies the rest from its layout: the layout is the
-// runtime's, shared by its realms, and the function is the realm's.
+// arguments object and shares its shape with the rest of the realm's.
 func TestArgumentsCalleePerRealm(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})

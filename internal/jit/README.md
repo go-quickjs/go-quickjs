@@ -5356,9 +5356,11 @@ the next of a pool of the site's (`jitRegFeedback`'s `FrameMade`) --
 `new Array(n)`'s arrays of its room, or arguments objects of their
 allocation's room for 2, 4 or 7 elements, each with the realm's unmapped
 arguments objects' properties -- the arguments written into it and their
-count its length; a count past the pool's room has Go fill it with objects
-of room for it and the take made again, as `new Array(n)`'s is, and the
-elements' pointer words go through `storeRef` while the collector marks.
+count its length. The pool starts with the smallest room of its kind,
+four for arrays and two for arguments objects. When a call needs more
+room, Go refills the pool with larger objects and native code retries
+the take, as for `new Array(n)`. The elements' pointer words go through
+`storeRef` while the collector marks.
 An arguments object read as a value -- a callee's returned, one kept in
 a local -- has its reads learned as V8's keyed loads and loads of length
 learn their receivers (`jitArgsRead`, `ssa.ArgumentsFeedback`): an element

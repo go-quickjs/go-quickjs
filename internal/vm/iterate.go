@@ -960,37 +960,33 @@ func (r *Runtime) newArgumentsObject(f *frame) *Object {
 	// Its length, callee and Symbol.iterator are carried in the object's own
 	// allocation, rather than in a table grown as each is added, and so are
 	// its first few elements.
-	o := newArgumentsStorage(r.proto.object, len(f.args))
-	o.extOf().elems = append(o.elemsOf(), f.args...)
 	mapped := f.cl != nil && f.cl.fn.MappedArguments
 	kind := 0
 	if mapped {
 		kind = 1
 	}
-	if t := r.argsLayouts[kind]; t != nil && t.shape.proto == o.proto() && (!mapped || f.callee != nil) {
-		// Every arguments object of the kind has the same three properties
-		// in the same layout as the first, so they are copied from it, with
-		// the values that are this one's own.
-		o.setVals(append(o.vals(), t.vals[:]...))
-		o.shape = t.shape
-		o.vals()[0] = Int(len(f.args))
-		// An unmapped one's callee is its realm's accessor pair, shared:
-		// it can never be changed, being non-configurable, and nothing
-		// writes an accessor pair in place but the definitions of an object
-		// or class literal.
+	if s := r.argsLayouts[kind]; s != nil && s.proto == r.proto.object && (!mapped || f.callee != nil) {
+		// Only the shape is shared. In particular the realm must not
+		// keep the first mapped callee or its captured bindings.
+		callee := r.throwTypeErrorPair
 		if mapped {
-			o.vals()[1] = Obj(f.callee)
-			r.mapArguments(o, f)
-		} else {
-			o.vals()[1] = r.throwTypeErrorPair
+			callee = Obj(f.callee)
 		}
-		return o
+		ao := newArgumentsStorage(s, len(f.args))
+		ao.side.elems = append(ao.side.elems, f.args...)
+		ao.setProperties(len(f.args), callee, r.arrayValuesFn)
+		if mapped {
+			r.mapArguments(&ao.Object, f)
+		}
+		return &ao.Object
 	}
+	ao := newArgumentsStorage(rootFor(ClassArguments, r.proto.object), len(f.args))
+	ao.side.elems = append(ao.side.elems, f.args...)
+	o := &ao.Object
 	o.setOwnRaw(atomLength, Int(len(f.args)), propWritable|propConfigurable)
 	if mapped {
 		r.mapArguments(o, f)
 	}
-	defer r.keepArgsLayout(kind, o)
 	switch {
 	case !mapped:
 		// An unmapped arguments object refuses to say what called it: the
@@ -1004,6 +1000,7 @@ func (r *Runtime) newArgumentsObject(f *frame) *Object {
 	// is, which a script can check.
 	o.setOwnRaw(r.atoms.internSymbol(r.wellKnown.iterator),
 		Obj(r.arrayValuesFn), propWritable|propConfigurable)
+	r.argsLayouts[kind] = layoutShapeOf(o)
 	return o
 }
 
@@ -1023,51 +1020,54 @@ type argumentsObject0 struct {
 	inline [3]Value
 }
 
-func newArgumentsObject0(proto *Object) *Object {
-	ao := &argumentsObject0{Object: Object{shape: rootFor(ClassArguments, proto), class: ClassArguments, flags: objExtensible | objInlineProps}}
-	ao.setRoom(&ao.inline[0], len(ao.inline))
-	ao.embedExt(&ao.side)
-	return &ao.Object
+// setProperties fills the three slots in the order of the shared shape.
+func (ao *argumentsObject0) setProperties(length int, callee Value, iterator *Object) {
+	ao.inline = [3]Value{Int(length), callee, Obj(iterator)}
+	ao.valn = uint32(len(ao.inline))
 }
 
-func newArgumentsObjectOf[A [2]Value | [4]Value | [7]Value](proto *Object) *Object {
+func newArgumentsObject0(s *shape) *argumentsObject0 {
+	ao := &argumentsObject0{Object: Object{shape: s, class: ClassArguments, flags: objExtensible | objInlineProps}}
+	ao.setRoom(&ao.inline[0], len(ao.inline))
+	ao.embedExt(&ao.side)
+	return ao
+}
+
+func newArgumentsObjectOf[A [2]Value | [4]Value | [7]Value](s *shape) *argumentsObject0 {
 	ao := &argumentsObject[A]{}
-	ao.Object = Object{shape: rootFor(ClassArguments, proto), class: ClassArguments, flags: objExtensible | objInlineProps}
+	ao.Object = Object{shape: s, class: ClassArguments, flags: objExtensible | objInlineProps}
 	ao.setRoom(&ao.inline[0], len(ao.inline))
 	ao.embedExt(&ao.side)
 	ao.side.elems = unsafe.Slice(&ao.room[0], len(ao.room))[:0]
-	return &ao.Object
+	return &ao.argumentsObject0
 }
 
 // newArgumentsStorage returns an arguments object about to be given its
 // three properties and n elements: one allocation, for up to seven.
-func newArgumentsStorage(proto *Object, n int) *Object {
+func newArgumentsStorage(s *shape, n int) *argumentsObject0 {
 	switch {
 	case n == 0:
-		return newArgumentsObject0(proto)
+		return newArgumentsObject0(s)
 	case n <= 2:
-		return newArgumentsObjectOf[[2]Value](proto)
+		return newArgumentsObjectOf[[2]Value](s)
 	case n <= 4:
-		return newArgumentsObjectOf[[4]Value](proto)
+		return newArgumentsObjectOf[[4]Value](s)
 	case n <= 7:
-		return newArgumentsObjectOf[[7]Value](proto)
+		return newArgumentsObjectOf[[7]Value](s)
 	}
-	return newArgumentsObject0(proto)
+	return newArgumentsObject0(s)
 }
 
-// argsLayout is the layout of the three properties every object of a kind
-// is made with -- an arguments object's length, callee and Symbol.iterator, a
-// match result's index, input and groups -- and their shape, and values,
-// kept from the first one made, for the rest to copy.
+// argsLayout keeps the shape and initial values of a match result's
+// three properties: index, input and groups.
 type argsLayout struct {
 	shape *shape
 	vals  [3]Value
 }
 
-// layoutOf is the layout of an object just made, if it is one the rest of its
-// kind can share: three properties, of a shape of the tree, or a loose one --
-// whose keys the rest share, as a template, until one of them changes them.
-func layoutOf(o *Object) *argsLayout {
+// layoutShapeOf is the shared shape of a freshly made arguments object
+// or match result. A loose shape shares a copy of its keys until changed.
+func layoutShapeOf(o *Object) *shape {
 	s := o.shape
 	if int(o.valn) != 3 || s.n != 3 || s.unique && !s.loose || s.index != nil {
 		return nil
@@ -1075,14 +1075,17 @@ func layoutOf(o *Object) *argsLayout {
 	if s.loose {
 		s = &shape{proto: s.proto, loose: true, n: 3, keys: slices.Clone(s.keys[:3])}
 	}
+	return s
+}
+
+func layoutOf(o *Object) *argsLayout {
+	s := layoutShapeOf(o)
+	if s == nil {
+		return nil
+	}
 	t := &argsLayout{shape: s}
 	copy(t.vals[:], o.vals())
 	return t
-}
-
-// keepArgsLayout keeps the layout of a first arguments object of a kind.
-func (r *Runtime) keepArgsLayout(kind int, o *Object) {
-	r.argsLayouts[kind] = layoutOf(o)
 }
 
 // mapArguments aliases each index to the parameter it was passed to.
