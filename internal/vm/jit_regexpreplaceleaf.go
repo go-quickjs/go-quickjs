@@ -234,6 +234,11 @@ func jitReplacedTemplate[_ any](r *Runtime, re *regexp.Regexp, s, tv *String, sp
 	if strings.IndexByte(template, '$') >= 0 {
 		pieces = r.templatePieces(pieceRoom[:0], template, width/2-1, gl)
 	}
+	if pieces != nil && r.meter == nil {
+		if out := replacedPieces(&j, spans, width, pieces, template, gl); out != nil {
+			return Str(out), nil
+		}
+	}
 	sb := r.newParts()
 	if err := sb.Grow(len(s.Go())); err != nil {
 		return Undefined, err

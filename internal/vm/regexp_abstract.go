@@ -156,6 +156,11 @@ func (j *subject) sliceUnits(i, k int) string {
 	if j.inPair(i) || j.inPair(k) {
 		return wtf8.FromUTF16(j.units[i:k])
 	}
+	return j.sliceWhole(i, k)
+}
+
+// sliceWhole cuts a non-ASCII subject at two code point boundaries.
+func (j *subject) sliceWhole(i, k int) string {
 	if j.text == "" {
 		j.text = j.s.Go()
 	}
@@ -755,6 +760,11 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	if fast && !functional && !plain {
 		pieces = r.templatePieces(pieceRoom[:0], template, width/2-1, gl)
 	}
+	if pieces != nil && r.meter == nil {
+		if out := replacedPieces(&j, spans, width, pieces, template, gl); out != nil {
+			return Str(out), nil
+		}
+	}
 	if plain || pieces != nil {
 		if err := sb.Grow(len(s.Go())); err != nil {
 			return Undefined, err
@@ -1070,28 +1080,118 @@ func appendText(pieces []templatePiece, lo, hi int) []templatePiece {
 // makes.
 func writeTemplate(sb *partsBuilder, j *subject, caps []int, pieces []templatePiece, template string, gl *groupsLayout) {
 	for _, p := range pieces {
-		switch p.kind {
-		case pieceText:
+		if p.kind == pieceText {
 			sb.WriteString(template[p.lo:p.hi])
-		case pieceGroup:
-			// A group that took no part is undefined, which is nothing.
-			if lo, hi := caps[2*p.lo], caps[2*p.lo+1]; lo >= 0 && hi >= 0 {
-				sb.WriteString(j.slice(lo, hi))
-			}
-		case pieceBefore:
-			sb.WriteString(j.slice(0, caps[0]))
-		case pieceAfter:
-			sb.WriteString(j.slice(min(caps[1], j.len()), j.len()))
-		case pieceNamed:
-			// The first of the groups the name is that took part.
-			for _, g := range gl.groups[p.lo] {
-				if lo, hi := caps[2*g], caps[2*g+1]; lo >= 0 && hi >= 0 {
-					sb.WriteString(j.slice(lo, hi))
-					break
-				}
+		} else if lo, hi := p.span(caps, j.len(), gl); lo < hi {
+			sb.WriteString(j.slice(lo, hi))
+		}
+	}
+}
+
+// span is the range of the subject a substitution names. A capture
+// that took no part contributes nothing.
+func (p templatePiece) span(caps []int, size int, gl *groupsLayout) (int, int) {
+	switch p.kind {
+	case pieceGroup:
+		return caps[2*p.lo], caps[2*p.lo+1]
+	case pieceBefore:
+		return 0, caps[0]
+	case pieceAfter:
+		return caps[1], size
+	case pieceNamed:
+		for _, g := range gl.groups[p.lo] {
+			if lo, hi := caps[2*g], caps[2*g+1]; lo >= 0 && hi >= 0 {
+				return lo, hi
 			}
 		}
 	}
+	return 0, 0
+}
+
+// replacedPieces keeps the slices of the subject and template on the
+// stack until their byte count is known. The captures already give the
+// lengths in code units. Leave a cut through a surrogate pair, which
+// needs encoding afresh, and larger lists to the streaming builder.
+func replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, template string, gl *groupsLayout) *String {
+	var parts [32]string
+	count := len(spans) / width
+	if count > (len(parts)-1)/(1+len(pieces)) {
+		return nil
+	}
+	var units int64
+	for _, p := range pieces {
+		if p.kind == pieceText {
+			units += int64(wtf8.Count(template[p.lo:p.hi]))
+		}
+	}
+	units *= int64(count)
+	// Each match contributes at most one gap and one slice per piece.
+	// The final slot is for the tail after the last match.
+	n := 0
+	addSubject := func(lo, hi int) bool {
+		if lo >= hi {
+			return true
+		}
+		if j.ascii {
+			parts[n] = j.bytes[lo:hi]
+		} else {
+			if j.inPair(lo) || j.inPair(hi) {
+				return false
+			}
+			parts[n] = j.sliceWhole(lo, hi)
+		}
+		units += int64(hi - lo)
+		n++
+		return true
+	}
+	next := 0
+	for len(spans) != 0 {
+		caps := spans[:width]
+		if !addSubject(next, caps[0]) {
+			return nil
+		}
+		for _, p := range pieces {
+			if p.kind == pieceText {
+				parts[n] = template[p.lo:p.hi]
+				n++
+			} else if !addSubject(p.span(caps, j.len(), gl)) {
+				return nil
+			}
+		}
+		next = caps[1]
+		spans = spans[width:]
+	}
+	if !addSubject(next, j.len()) {
+		return nil
+	}
+	var size int64
+	for _, t := range parts[:n] {
+		size += int64(len(t))
+	}
+	if size > maxStringLength {
+		return nil
+	}
+	if size == 0 {
+		return emptyString
+	}
+	out, buf := newFlatBytes(int(size))
+	// A low surrogate starts with ED in WTF-8. Only such a piece
+	// can join a high surrogate at the end of the preceding text.
+	w := 0
+	for _, t := range parts[:n] {
+		if len(t) >= 3 && t[0] == 0xED {
+			w = len(wtf8.AppendJoin(buf[:w], t))
+		} else {
+			w += copyJoinPart(buf[w:], t)
+		}
+	}
+	buf = buf[:w]
+	out.setBytes(buf)
+	out.length, out.ascii = int(units), units == int64(len(buf))
+	if !out.ascii {
+		out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
+	}
+	return out
 }
 
 // getSubstitution expands the $ forms in a replacement template.

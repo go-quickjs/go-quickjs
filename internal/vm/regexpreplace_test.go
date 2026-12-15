@@ -428,3 +428,31 @@ func TestReplaceAllDirect(t *testing.T) {
 		t.Fatalf("replaceAll: %s, want %s", got, want)
 	}
 }
+
+// A low surrogate may come from the template, a capture or the gap
+// following a match. Each join shortens the result by two bytes.
+func TestRegExpReplacePieceBoundaries(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const hi = "\ud83d", lo = "\ude00";
+		function check(result, want) {
+			if (result !== want || result.length !== want.length)
+				throw Error(JSON.stringify(result));
+		}
+		for (const n of [1, 2, 8, 64, 512]) {
+			const pad = "界".repeat(n);
+			check((pad + hi).replace(/(.)$/, "$1" + lo), pad + "😀");
+			check((lo + pad).replace(/^(.)/, hi + "$1"), "😀" + pad);
+			check(("x" + lo + pad).replace(/x()/, hi + "$1"), "😀" + pad);
+			check((lo + hi + "!" + lo + hi).replace(/([^!])([^!])/g, "$2$1"), "😀!😀");
+			check(("한" + pad).replace(/(.)(.+)/, "$2$1"), pad + "한");
+			check(("😀" + pad).replace(/(.)(.)/, "$2$1"), lo + hi + pad);
+		}
+		true
+	`))
+	if err != nil || !v.SameValue(True) {
+		t.Fatalf("piece boundaries: %v, %v", v, err)
+	}
+}

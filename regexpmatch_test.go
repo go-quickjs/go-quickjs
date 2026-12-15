@@ -251,3 +251,20 @@ func TestRegExpLazyRunsAgreeWithNode(t *testing.T) {
 	r.push("日本語テキスト".match(/\p{L}+?ト/u)[0], "x😀y".replace(/.*?(?=y)/u, "_"), "ab😀".match(/[^😀]+?😀/u)[0])
 	r.join("|")`, `<p>,</p>,<b>,</b>,<i>,</i>|onetwo |["<p>one</p>","p","one"]|"hi"|"bye"|a|0|aaab|[1][2]z|a,b,c|a.b.|bc;|5|abc,123|😀a😀b|4|5|2|日本語テキスト|_y|ab😀`)
 }
+
+// A replacement can bring two lone surrogates together. The resulting
+// string has one spelling, even where an unmatched group separates the
+// halves in the template. Exercise both short and long lists of pieces.
+func TestRegExpReplacementPieces(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `
+		var results = [];
+		for (var n of [1, 3, 31, 100]) {
+			var s = "a\uDE00".repeat(n);
+			var out = s.replace(/a(?<opt>b)?(\uDE00)/g, "\uD83D$<opt>$2");
+			results.push(out === "😀".repeat(n) && out.length === 2*n);
+		}
+		var text = "東京=12、大阪=34".replace(/(\D{2})=(\d+)/g, "【$2→$1】");
+		results.push(text, text.length, "😀".replace(/(.)(.)/, "$1$2") === "😀");
+		results.join("|")`, "true|true|true|true|【12→東京】、【34→大阪】|15|true")
+}
