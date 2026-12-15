@@ -298,6 +298,7 @@ type emitter struct {
 	refillPrepSubj     int32
 	refillPrepTv       int32
 	refillGrowSpans    int32
+	refillGrowReplace  int32
 	refillShrinkSpans  int32
 	refillMatchAlloc   int32
 	refillEmptyArr     int32
@@ -567,6 +568,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.refillPrepSubj = int32(r.konst("refillPrepSubj"))
 	e.refillPrepTv = int32(r.konst("refillPrepTv"))
 	e.refillGrowSpans = int32(r.konst("refillGrowSpans"))
+	e.refillGrowReplace = int32(r.konst("refillGrowReplace"))
 	e.refillShrinkSpans = int32(r.konst("refillShrinkSpans"))
 	e.refillMatchAlloc = int32(r.konst("refillMatchAlloc"))
 	e.refillEmptyArr = int32(r.konst("refillEmptyArr"))

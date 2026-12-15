@@ -69,6 +69,7 @@ const (
 	jitRxGroupsPoolMax      = 8  // pooled null-prototype groups objects for 1..8 named groups
 	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
 	jitRxRefillTick         = 48 // interrupt check when r.interruptCounter expires in a global loop
+	jitRxRefillGrowReplace  = 49 // compact a plain replacement or grow its offsets
 	jitRxRefillAlloc0       = jitRxStrRoom5 + 1
 	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort != nil or cancellable r.ctx
 	jitRxFlagStopped        = 1 << 7 // saveFlag bit: a global loop found the runtime stopped (jitRxStopped)
@@ -373,6 +374,28 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 			tv.flatten()
 		}
 		return
+	case jitRxRefillGrowReplace:
+		// A plain template needs just the bounds of each hit. Leave
+		// the last hit complete for the legacy statics. Compact only
+		// when the hits would otherwise need a larger allocation.
+		if rx.savePieces == 0 && rx.saveN > 2 && rx.saveCount > 1 {
+			spans := rx.spans[:]
+			if len(rx.spansBuf) != 0 {
+				spans = rx.spansBuf
+			}
+			width := rx.saveWidth
+			last := rx.saveIdx - width
+			w := int64(0)
+			for i := int64(0); i < last; i += width {
+				spans[w], spans[w+1] = spans[i], spans[i+1]
+				w += 2
+			}
+			copy(spans[w:], spans[last:rx.saveIdx])
+			rx.saveN = 2
+			rx.saveIdx = w + width
+			rx.saveNeed = rx.saveIdx + width
+		}
+		fallthrough
 	case jitRxRefillGrowSpans:
 		need := rx.saveNeed
 		if need <= rx.spansCap {
@@ -813,7 +836,7 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 			return v, err
 		}
 	}
-	spans, err := jitReplaceMatches[struct{}](r, o, d, s, r.takeSpans(), check)
+	spans, err := jitReplaceMatches[struct{}](r, o, d, s, r.takeSpans(), check, true)
 	if err != nil {
 		r.giveSpans(spans)
 		if r.stopped != nil {
@@ -825,7 +848,7 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		r.giveSpans(spans)
 		return Null, nil
 	}
-	width := 2 * (re.GroupCount() + 1)
+	const width = 2
 	arr := newArrayObject(r.proto.array, len(spans)/width)
 	elems := arr.elemsOf()
 	strs := newPieces(s, spans, width)

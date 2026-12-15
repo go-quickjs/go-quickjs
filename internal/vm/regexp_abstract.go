@@ -312,9 +312,9 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 		// them, the matcher borrowed once for them all.
 		var spans []int
 		if s.ascii {
-			spans, err = execMatchAllASCII[struct{}](r, rx, s, r.takeSpans())
+			spans, err = execMatchAllASCII[struct{}](r, rx, s, r.takeSpans(), true)
 		} else {
-			spans, err = r.execMatchAll(rx, s, fullUnicode, r.takeSpans())
+			spans, err = r.execMatchAll(rx, s, fullUnicode, r.takeSpans(), true)
 		}
 		// Nothing below runs a script, which could match: the room is
 		// given back at once, and read until the array is made.
@@ -326,7 +326,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 			return Null, nil
 		}
 		// The matched substrings are the array's elements, written there.
-		width := 2 * (rx.Object().dataOf().(*regexpData).re.GroupCount() + 1)
+		const width = 2
 		arr := newArrayObject(r.proto.array, len(spans)/width)
 		elems := arr.elemsOf()
 		strs := newPieces(s, spans, width)
@@ -670,9 +670,12 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	var results []Value
 	spans := *room
 	fast := direct || builtin && r.builtinExecOf(rx)
+	// A miss need not scan a long template. Bound the early check for
+	// compact offsets by the subject and defer the rest until a hit.
+	plain := fast && !functional && tv.length <= size && strings.IndexByte(template, '$') < 0
 	if fast && global {
 		var err error
-		spans, err = r.execMatchAll(rx, s, fullUnicode, spans)
+		spans, err = r.execMatchAll(rx, s, fullUnicode, spans, plain)
 		*room = spans
 		if err != nil {
 			return Undefined, err
@@ -743,9 +746,13 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	var gl *groupsLayout
 	if fast {
 		re := rx.Object().dataOf().(*regexpData).re
-		width = 2 * (re.GroupCount() + 1)
+		if plain && global {
+			width = 2
+		} else {
+			width = 2 * (re.GroupCount() + 1)
+			gl = r.groupsLayoutOf(re)
+		}
 		count = len(spans) / width
-		gl = r.groupsLayoutOf(re)
 	}
 	// Nothing matched: the result is the subject, whole, which is the string
 	// itself rather than a copy of it.
@@ -755,7 +762,9 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	// A template without a $ is the replacement whatever matched, so the
 	// built-in exec's matches are not made into strings at all: only where
 	// they are is read. The result is about as long as the subject.
-	plain := fast && !functional && !strings.ContainsRune(template, '$')
+	if fast && !functional && tv.length > size {
+		plain = strings.IndexByte(template, '$') < 0
+	}
 	if plain && s.ascii && tv.ascii {
 		if out := replacedShort(s, tv, spans, width, count); out != nil {
 			return Str(out), nil

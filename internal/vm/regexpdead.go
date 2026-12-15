@@ -109,15 +109,20 @@ func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Fla
 		return Undefined, true, err
 	}
 	room := r.takeSpans()
+	width := 2 * (rx.Object().dataOf().(*regexpData).re.GroupCount() + 1)
+	whole := width > 2 && strings.IndexByte(tv.Go(), '$') < 0
+	if whole {
+		width = 2
+	}
 	var err error
 	if s.ascii {
-		room, err = execMatchAllASCII[struct{}](r, rx, s, room)
+		room, err = execMatchAllASCII[struct{}](r, rx, s, room, whole)
 	} else {
-		room, err = r.execMatchAll(rx, s, fl&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0, room)
+		room, err = r.execMatchAll(rx, s, fl&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0, room, whole)
 	}
 	v := Str(s)
 	if err == nil {
-		v = deadReplaced[struct{}](r, rx, s, tv, room, 2*(rx.Object().dataOf().(*regexpData).re.GroupCount()+1))
+		v = deadReplaced[struct{}](r, rx, s, tv, room, width)
 	}
 	r.giveSpans(room)
 	return v, true, err

@@ -7882,6 +7882,16 @@ cut a supplementary code point, goes to Go before anything is written.
 Every pointer the routines store goes through the barrier's routine
 while the collector marks (`TestJITSameWorkWhileMarking`).
 
+A global match and a global replacement by plain text need each whole
+match's bounds but only the final hit's groups, for the legacy statics.
+The Go matcher writes a new hit over the previous hit's groups only on
+success. The native replacement routine searches past them, since even a
+failed attempt can write capture slots. Its output stride (`saveN`) starts
+at the full capture width (`saveWidth`). When the offsets would need a
+larger buffer, a plain replacement packs the hits in place, reduces the
+stride to two slots and slides each subsequent hit over the preceding
+one's groups. Templates with substitutions keep every capture.
+
 For a global match longer than the routine's retained offset buffer
 can hold at one hit per unit, the Go leaf counts an ASCII literal's
 matches and fills the array with one string. For a single class on ASCII

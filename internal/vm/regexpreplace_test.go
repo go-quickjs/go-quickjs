@@ -173,9 +173,9 @@ func TestRegExpMatchAllASCII(t *testing.T) {
 				s := NewString(c.s)
 				var spans []int
 				if i == 0 {
-					spans, err = execMatchAllASCII[struct{}](r, rx, s, nil)
+					spans, err = execMatchAllASCII[struct{}](r, rx, s, nil, false)
 				} else {
-					spans, err = r.execMatchAll(rx, s, false, nil)
+					spans, err = r.execMatchAll(rx, s, false, nil, false)
 				}
 				r.abort, r.stopped = nil, nil
 				st, serr := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length + '/' + RegExp['$1']"))
@@ -208,6 +208,7 @@ var regexpStopCases = []struct {
 	{"split", `x.split(re)`, true, true},
 	{"exec", `re.exec(x)`, false, false},
 	{"test", `re.test(x)`, false, false},
+	{"replacePlain", `x.replace(re, "-")`, true, false},
 }
 
 // regexpStopSrc is a stop test's script for a case: re and the subject s,

@@ -696,7 +696,7 @@ func (r *Runtime) builtinExecOf(rx Value) bool {
 // run between the calls, so they are made as one: in one frame of exec,
 // with lastIndex written at the end, and the legacy statics for the last
 // match. Where one fails, lastIndex is left where that call found it.
-func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []int) ([]int, error) {
+func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []int, whole bool) ([]int, error) {
 	// The frame is pushed and popped here, and the loop is a function of
 	// its own, rather than the two undone by deferred closures, which are
 	// laid out where the layout lock holds nothing (stringFromCharCode).
@@ -704,7 +704,7 @@ func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []in
 	r.argStack = append(r.argStack, Str(s))
 	err := r.pushNativeFrame(r.regexpExecFn, rx, r.argStack[i:i+1:i+1], Undefined)
 	if err == nil {
-		spans, err = r.execMatchAllFrom(rx.Object(), s, fullUnicode, spans)
+		spans, err = r.execMatchAllFrom(rx.Object(), s, fullUnicode, spans, whole)
 		r.frameDepth--
 	}
 	r.argStack[i] = Undefined
@@ -714,7 +714,7 @@ func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []in
 
 // execMatchAllFrom is execMatchAll's loop, in exec's frame, of o, the
 // regexp.
-func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans []int) ([]int, error) {
+func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans []int, whole bool) ([]int, error) {
 	d := o.dataOf().(*regexpData)
 	re := d.re
 	var check func() error
@@ -725,9 +725,9 @@ func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans
 	err := r.regexpLoopStop(false)
 	if err == nil {
 		if s.ascii {
-			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick)
+			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick, whole)
 		} else {
-			spans, next, err = regexp.MatchAllInto[struct{}](re, spans, s.codeUnits(), fullUnicode, check, r.tick)
+			spans, next, err = regexp.MatchAllInto[struct{}](re, spans, s.codeUnits(), fullUnicode, check, r.tick, whole)
 		}
 	}
 	if errors.Is(err, regexp.ErrComplexity) {
@@ -737,10 +737,21 @@ func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans
 		return spans, serr
 	}
 	if len(spans) > first {
-		width := 2 * (re.GroupCount() + 1)
-		r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-width:])
+		spans = finishMatches[struct{}](r, d, s, spans, whole)
 	}
 	return spans, err
+}
+
+// finishMatches saves the last successful match, including its groups.
+// When only whole matches were requested those groups are the only ones
+// in spans. Remove them to leave a pair of offsets for each match.
+func finishMatches[_ any](r *Runtime, d *regexpData, s *String, spans []int, whole bool) []int {
+	start := len(spans) - 2*(d.re.GroupCount()+1)
+	r.recordLegacyMatch(d.legacy(), s, spans[start:])
+	if whole {
+		return spans[:start+2]
+	}
+	return spans
 }
 
 // splitBuiltin is RegExp.prototype[Symbol.split]'s loop for a splitter whose

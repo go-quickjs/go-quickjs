@@ -251,9 +251,9 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.OpImm(aluAdd, r8, 1, true)
 	m.OpImm(aluCmp, r8, e.capMax/2, true)
 	m.Jcc(condA, e.bail)
-	m.Store(rRX, e.offRxSaveN, r8)
 	m.ShiftImm(shiftLeft, r8, 1, true) // width = 2 * n
 	m.Store(rRX, e.offRxSaveWid, r8)
+	m.Store(rRX, e.offRxSaveN, r8) // output stride, reduced on refill for plain text
 
 	m.LoadU32(r8, r10, e.offFastCounters)
 	m.OpImm(aluCmp, r8, 32, false)
@@ -730,7 +730,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Op(aluCmp, r5, r6, true)
 	m.Jcc(condBE, repSpansOK)
 	m.Store(rRX, e.offRxSaveNeed, r5)
-	m.MovImm(r1, uint64(e.refillGrowSpans))
+	m.MovImm(r1, uint64(e.refillGrowReplace))
 	afterRepGrow := m.NewLabel()
 	m.LeaLabel(r0, afterRepGrow)
 	m.Load(r6, rRX, e.offRxRefill)
@@ -1156,6 +1156,13 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Bind(matchGot)
 	m.Load(r0, rRX, e.offRxSaveIdx)
 	m.Load(r1, rRX, e.offRxSaveWid)
+	// Only a refill can have reduced the stride. Until then the
+	// matcher has already written the hit in its final position.
+	m.Load(r2, rRX, e.offRxSaveN)
+	compactHit, hitReady := m.NewLabel(), m.NewLabel()
+	m.Op(aluCmp, r1, r2, true)
+	m.Jcc(condNE, compactHit)
+	m.Bind(hitReady)
 	m.Op(aluAdd, r0, r1, true)
 	m.Store(rRX, e.offRxSaveIdx, r0)
 	m.Load(r2, rRX, e.offRxSaveCnt)
@@ -1219,7 +1226,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r4, rRX, e.offRxSaveSubj)
 	m.Load(r3, r4, e.offStrLen)        // r3 = subjLen
 	m.Load(r6, rRX, e.offRxSaveCnt)    // r6 = count
-	m.Load(r7, rRX, e.offRxSaveWid)    // r7 = width
+	m.Load(r7, rRX, e.offRxSaveN)      // r7 = width
 	m.ShiftImm(shiftLeft, r7, 3, true) // r7 = widthBytes = width * 8
 	m.Load(r5, rRX, e.offRxSpansPtr)   // r5 = &spans[0]
 	m.Load(r9, rRX, e.offRxSavePcs)    // r9 = numPieces (0 if plain)
@@ -1457,7 +1464,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	//   r5 = &spans[k*width], r6 = next (unit), r7 = widthBytes, r9 = remaining matches.
 	m.Load(r5, rRX, e.offRxSpansPtr)
 	m.MovImm(r6, 0)
-	m.Load(r7, rRX, e.offRxSaveWid)
+	m.Load(r7, rRX, e.offRxSaveN)
 	m.ShiftImm(shiftLeft, r7, 3, true)
 	m.Load(r9, rRX, e.offRxSaveCnt)
 
@@ -1896,7 +1903,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r4, r4, e.offStrS)
 	m.Load(r5, rRX, e.offRxSpansPtr)
 	m.MovImm(r6, 0)
-	m.Load(r7, rRX, e.offRxSaveWid)
+	m.Load(r7, rRX, e.offRxSaveN)
 	m.ShiftImm(shiftLeft, r7, 3, true)
 	m.Load(r9, rRX, e.offRxSaveCnt)
 	m.Load(r10, rRX, e.offRxSaveTv)
@@ -2056,7 +2063,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 
 	m.Bind(ctPieceDone)
 	m.Load(r6, r5, 8) // next = caps[1]
-	m.Load(r7, rRX, e.offRxSaveWid)
+	m.Load(r7, rRX, e.offRxSaveN)
 	m.ShiftImm(shiftLeft, r7, 3, true)
 	m.Op(aluAdd, r5, r7, true)
 	m.Load(r9, rRX, e.offRxSaveCnt)
@@ -2079,6 +2086,32 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jmp(e.giveAndReturn)
 
 	e.cold = append(e.cold, func() {
+		// A failed search may have written captures. Only on success
+		// can the new hit slide over the preceding hit's groups. Leave
+		// the final full hit at the end for the statics and interrupts.
+		m.Bind(compactHit)
+		m.Op(aluSub, r0, r1, true)
+		m.OpImm(aluAdd, r0, 2, true)
+		m.Load(r3, rRX, e.offRxSaveCaps)
+		m.Load(r4, rRX, e.offRxSpansPtr)
+		m.MovRR(r5, r0)
+		m.ShiftImm(shiftLeft, r5, 3, true)
+		m.Op(aluAdd, r4, r5, true)
+		m.Store(rRX, e.offRxSaveCaps, r4)
+		m.MovRR(r5, r1)
+		slide := m.NewLabel()
+		m.Bind(slide)
+		m.Load(r6, r3, 0)
+		m.Store(r4, 0, r6)
+		m.Load(r6, r3, 8)
+		m.Store(r4, 8, r6)
+		m.OpImm(aluAdd, r3, 16, true)
+		m.OpImm(aluAdd, r4, 16, true)
+		m.OpImm(aluSub, r5, 2, true)
+		m.OpImm(aluCmp, r5, 0, true)
+		m.Jcc(condNE, slide)
+
+		m.Jmp(hitReady)
 		m.Bind(replaceStopped)
 		e.emitStopped(true)
 	})

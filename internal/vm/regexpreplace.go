@@ -43,18 +43,17 @@ func replaceFlat[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Flags) (V
 	var err error
 	if fl&regexp.FlagGlobal != 0 {
 		if err = r.setLastIndex(o, Int(0)); err == nil {
-			spans, err = execMatchAllASCII[struct{}](r, rx, s, spans)
+			spans, err = execMatchAllASCII[struct{}](r, rx, s, spans, true)
 		}
 	} else if err = r.tick(); err == nil {
 		var caps []int
-		if caps, err = r.execMatch(rx, s); err == nil {
-			spans = append(spans, caps...)
+		if caps, err = r.execMatch(rx, s); err == nil && caps != nil {
+			spans = append(spans, caps[:2]...)
 		}
 	}
 	v := Undefined
 	if err == nil {
-		width := 2 * (re.GroupCount() + 1)
-		v, err = replacedFlat[struct{}](r, s, tv, spans, width, len(spans)/width)
+		v, err = replacedFlat[struct{}](r, s, tv, spans, 2, len(spans)/2)
 	}
 	r.giveSpans(spans)
 	return v, err
@@ -119,7 +118,7 @@ func replacedFlat[_ any](r *Runtime, s, tv *String, spans []int, width, count in
 // each -- in exec's frame, ticking before each match after the first, the
 // step budget's error a SyntaxError, and lastIndex and the legacy statics
 // written as execMatchAll writes them.
-func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int) ([]int, error) {
+func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int, whole bool) ([]int, error) {
 	o := rx.Object()
 	d := o.dataOf().(*regexpData)
 	re := d.re
@@ -134,7 +133,7 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int) ([]i
 		first := len(spans)
 		var next int
 		if err = r.regexpLoopStop(false); err == nil {
-			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick)
+			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick, whole)
 		}
 		if errors.Is(err, regexp.ErrComplexity) {
 			err = r.throwError(errSyntax, "%s", err.Error())
@@ -146,8 +145,7 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int) ([]i
 		if serr := r.setLastIndex(o, Int(next)); serr != nil {
 			err = serr
 		} else if len(spans) > first {
-			width := 2 * (re.GroupCount() + 1)
-			r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-width:])
+			spans = finishMatches[struct{}](r, d, s, spans, whole)
 		}
 		r.frameDepth--
 	}

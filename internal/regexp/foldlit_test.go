@@ -71,8 +71,8 @@ func TestFoldLiteralAgrees(t *testing.T) {
 			}
 			if ascii && p.flags != "iy" {
 				nop := func() error { return nil }
-				got, _, err1 := MatchAllASCIIInto[struct{}](re, nil, str, nop, nop)
-				want, _, err2 := MatchAllASCIIInto[struct{}](plain, nil, str, nop, nop)
+				got, _, err1 := MatchAllASCIIInto[struct{}](re, nil, str, nop, nop, false)
+				want, _, err2 := MatchAllASCIIInto[struct{}](plain, nil, str, nop, nop, false)
 				if err1 != nil || err2 != nil || !slices.Equal(got, want) {
 					t.Fatalf("/%s/%s every match in %q: %v; the matcher's %v", p.src, p.flags, str, got, want)
 				}

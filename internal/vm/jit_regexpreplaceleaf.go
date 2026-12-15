@@ -86,9 +86,14 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 		check = r.checkInterruptNow
 	}
 	spans := r.takeSpans()
+	width := 2 * (re.GroupCount() + 1)
 	var err error
 	if re.Flags()&regexp.FlagGlobal != 0 {
-		spans, err = jitReplaceMatches[struct{}](r, o, d, s, spans, check)
+		whole := width > 2 && tv.length <= s.length && strings.IndexByte(tv.Go(), '$') < 0
+		if whole {
+			width = 2
+		}
+		spans, err = jitReplaceMatches[struct{}](r, o, d, s, spans, check, whole)
 	} else {
 		spans, err = jitReplaceMatch[struct{}](r, o, d, s, spans, check)
 	}
@@ -99,7 +104,6 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 		}
 		return Undefined, r.leafAgain()
 	}
-	width := 2 * (re.GroupCount() + 1)
 	var v Value
 	switch {
 	case l.dead:
@@ -123,7 +127,7 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 // stopped -- by a tick, or by a match's check -- lastIndex and the statics
 // are left as execMatchAll leaves them, those of the last match made, and
 // the stop given back.
-func jitReplaceMatches[_ any](r *Runtime, o *Object, d *regexpData, s *String, spans []int, check func() error) ([]int, error) {
+func jitReplaceMatches[_ any](r *Runtime, o *Object, d *regexpData, s *String, spans []int, check func() error, whole bool) ([]int, error) {
 	re := d.re
 	if err := r.setLastIndex(o, Int(0)); err != nil {
 		return spans, err
@@ -131,27 +135,23 @@ func jitReplaceMatches[_ any](r *Runtime, o *Object, d *regexpData, s *String, s
 	first, next := len(spans), 0
 	err := r.regexpLoopStop(false)
 	if err == nil && s.ascii {
-		spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick)
+		spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick, whole)
 	} else if err == nil {
 		unicode := re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
-		spans, next, err = regexp.MatchAllInto[struct{}](re, spans, s.codeUnits(), unicode, check, r.tick)
+		spans, next, err = regexp.MatchAllInto[struct{}](re, spans, s.codeUnits(), unicode, check, r.tick, whole)
 	}
-	width := 2 * (re.GroupCount() + 1)
 	if err != nil {
-		if r.stopped != nil {
-			if serr := r.setLastIndex(o, Int(next)); serr != nil {
-				return spans, serr
-			}
-			if len(spans) > first {
-				r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-width:])
-			}
+		if r.stopped == nil {
+			return spans, err
 		}
-		return spans, err
+		if serr := r.setLastIndex(o, Int(next)); serr != nil {
+			return spans, serr
+		}
 	}
 	if len(spans) > first {
-		r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-width:])
+		spans = finishMatches[struct{}](r, d, s, spans, whole)
 	}
-	return spans, nil
+	return spans, err
 }
 
 // jitReplaceMatch appends to spans the match of s by o, not global, d its

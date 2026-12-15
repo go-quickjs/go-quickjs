@@ -562,6 +562,10 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 	}
 	calls := []string{
 		`repPlain("foo bar foo", /foo/g, "baz")`,
+		`repPlain("ab2cab22".repeat(300), /(a)(b)([0-9]+)(c)?/g, "-")`,
+		`repPlain("東a2c東a22".repeat(300), /(東)(a)([0-9]+)(c)?/gu, "🙂")`,
+		`repPlain("aaab".repeat(150), /(a)?(b)?/g, "")`,
+		`repPlain("ab2cab22".repeat(300), /(a)(b)([0-9]+)(c)?/g, "$4$3")`,
 		`repPlain("foo bar foo", /foo/, "baz")`,
 		`repPlain("foo bar foo", /zzz/g, "baz")`,
 		`repPlain("aaa", /a/g, "")`,
@@ -2030,6 +2034,10 @@ func TestJITRegExpStopState(t *testing.T) {
 				for si, subject := range regexpStopSubjects {
 					pattern := `/([a-z])(\d)/g`
 					ks := []int{0, 1, 37}
+					if c.name == "replacePlain" {
+						// Past the first compaction, then past a buffer growth.
+						ks = append(ks, 100, 300)
+					}
 					if !c.global {
 						pattern, subject, ks = `/(a+)+b/`, `"a".repeat(40) + "c"`, []int{-1}
 						if si > 0 {

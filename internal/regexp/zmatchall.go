@@ -39,8 +39,10 @@ func (re *Regexp) ClassASCII() *[2]uint64 {
 // it is. tick is called before each match after the first, as the caller's
 // loop counts its turns. A match's error or tick's ends the matches: next
 // is then where the match it ended at would have begun, and -1 where the
-// matches ran out.
-func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick func() error) (out []int, next int, err error) {
+// matches ran out. With whole, retain just the whole match's two offsets
+// per hit, followed by the final hit's group offsets for the legacy statics.
+// A failed search or interrupt must leave that last successful hit intact.
+func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick func() error, whole bool) (out []int, next int, err error) {
 	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	sticky := re.flags&FlagSticky != 0
 	prog := re.prog
@@ -71,6 +73,13 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 		}
 		return spans, -1, nil
 	}
+	// A search writes its destination only on success. With whole,
+	// write the next hit over the previous one's groups, keeping them
+	// intact on a miss or an error.
+	at, drop := first, 0
+	if whole {
+		drop = 2 * re.groupCount
+	}
 	// A pattern of an alternative anchored at the start and one of a run
 	// of a class to the end has its matches past the start found where the
 	// run begins (trimTail).
@@ -86,7 +95,7 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 			}
 		}
 		// Each match is written where it is appended.
-		buf := spans[len(spans):]
+		buf := spans[at:at]
 		var caps []int
 		// At the start, where the tail's pattern has its anchored
 		// alternative, the start alone is tried.
@@ -150,10 +159,11 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 		if caps == nil {
 			break
 		}
-		spans = append(spans, caps...)
 		if pos = caps[1]; caps[0] == caps[1] {
 			pos++
 		}
+		spans = append(spans[:at], caps...)
+		at = len(spans) - drop
 	}
 	if a != nil {
 		re.giveBackASCII(m, a, lent)
@@ -280,7 +290,7 @@ func (t trimTail[_]) match(dst []int, b []byte, pos, runAt, groups int) []int {
 // MatchAllInto is MatchAllASCIIInto over UTF-16 code units. The pattern
 // determines where a match can start. The caller's fullUnicode, from
 // the flags property, determines how far to advance past an empty match.
-func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bool, check, tick func() error) ([]int, int, error) {
+func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bool, check, tick func() error, whole bool) ([]int, int, error) {
 	sticky := re.flags&FlagSticky != 0
 	unicode := re.flags&(FlagUnicode|FlagUnicodeSets) != 0
 	var m *matcher
@@ -292,6 +302,11 @@ func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bo
 		m.ready(re.prog, check)
 	}
 	first := len(spans)
+	// As on ASCII, only another successful match overwrites the groups.
+	at, drop := first, 0
+	if whole {
+		drop = 2 * re.groupCount
+	}
 	for pos := 0; pos <= len(units); {
 		if len(spans) > first {
 			if err := tick(); err != nil {
@@ -306,7 +321,7 @@ func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bo
 		var err error
 		if m == nil {
 			// Keep the literal, single class and native searches.
-			caps, err = re.MatchCheckedInto(spans[len(spans):], units, start, check)
+			caps, err = re.MatchCheckedInto(spans[at:at], units, start, check)
 		} else {
 			// Each match has its own step budget. Read its captures
 			// before the next search resets them.
@@ -319,13 +334,14 @@ func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bo
 		if caps == nil {
 			break
 		}
-		spans = append(spans, caps...)
 		if pos = caps[1]; pos == caps[0] {
 			if fullUnicode && pos+1 < len(units) && units[pos]&0xfc00 == 0xd800 && units[pos+1]&0xfc00 == 0xdc00 {
 				pos++
 			}
 			pos++
 		}
+		spans = append(spans[:at], caps...)
+		at = len(spans) - drop
 	}
 	return spans, -1, nil
 }

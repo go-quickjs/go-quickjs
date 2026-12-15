@@ -12,8 +12,12 @@ import (
 // matchAllOneByOne is MatchAllASCIIInto's matches made as a global replace had made
 // it: a match of MatchASCIICheckedInto's at each start, the tick before each
 // after the first.
-func matchAllOneByOne(re *Regexp, spans []int, s string, check, tick func() error) ([]int, int, error) {
+func matchAllOneByOne(re *Regexp, spans []int, s string, check, tick func() error, whole bool) ([]int, int, error) {
 	first := len(spans)
+	if whole {
+		all, next, err := matchAllOneByOne(re, nil, s, check, tick, false)
+		return append(spans, wholeSpans(re, all)...), next, err
+	}
 	var buf []int
 	for pos := 0; pos <= len(s); {
 		if len(spans) > first {
@@ -35,6 +39,18 @@ func matchAllOneByOne(re *Regexp, spans []int, s string, check, tick func() erro
 		}
 	}
 	return spans, -1, nil
+}
+
+// wholeSpans projects the ordinary capture list onto all the whole
+// matches and the last one's groups, independently of the search loop.
+func wholeSpans(re *Regexp, all []int) []int {
+	var out []int
+	width := 2 * (re.GroupCount() + 1)
+	for len(all) > width {
+		out = append(out, all[:2]...)
+		all = all[width:]
+	}
+	return append(out, all...)
 }
 
 // MatchAllASCIIInto, which borrows the matcher once for all its matches and
@@ -74,27 +90,29 @@ func TestMatchAllASCIIAgrees(t *testing.T) {
 		}
 		for _, s := range subjects {
 			for stop := 0; stop <= 6; stop++ {
-				var got, want string
-				for i, all := range []func(*Regexp, []int, string, func() error, func() error) ([]int, int, error){
-					MatchAllASCIIInto[struct{}], matchAllOneByOne,
-				} {
-					ticks := 0
-					tick := func() error {
-						if ticks++; stop > 0 && ticks >= stop {
-							return errTick
+				for _, whole := range []bool{false, true} {
+					var got, want string
+					for i, all := range []func(*Regexp, []int, string, func() error, func() error, bool) ([]int, int, error){
+						MatchAllASCIIInto[struct{}], matchAllOneByOne,
+					} {
+						ticks := 0
+						tick := func() error {
+							if ticks++; stop > 0 && ticks >= stop {
+								return errTick
+							}
+							return nil
 						}
-						return nil
+						spans, next, err := all(re, []int{7, 7}, s, nil, tick, whole)
+						out := fmt.Sprint(spans, next, err, ticks)
+						if i == 0 {
+							got = out
+						} else {
+							want = out
+						}
 					}
-					spans, next, err := all(re, []int{7, 7}, s, nil, tick)
-					out := fmt.Sprint(spans, next, err, ticks)
-					if i == 0 {
-						got = out
-					} else {
-						want = out
+					if got != want {
+						t.Errorf("/%s/%s on %q, whole=%t, tick failing at %d: got %s, want %s", p.src, p.flags, s, whole, stop, got, want)
 					}
-				}
-				if got != want {
-					t.Errorf("/%s/%s on %q, tick failing at %d: got %s, want %s", p.src, p.flags, s, stop, got, want)
 				}
 			}
 		}
@@ -105,8 +123,8 @@ func TestMatchAllASCIIAgrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"ab" + strings.Repeat("a", 40) + "c", strings.Repeat("ab", 100)} {
-		spans, next, err := MatchAllASCIIInto[struct{}](re, nil, s, nil, func() error { return nil })
-		wspans, wnext, werr := matchAllOneByOne(re, nil, s, nil, func() error { return nil })
+		spans, next, err := MatchAllASCIIInto[struct{}](re, nil, s, nil, func() error { return nil }, false)
+		wspans, wnext, werr := matchAllOneByOne(re, nil, s, nil, func() error { return nil }, false)
 		if !slices.Equal(spans, wspans) || next != wnext || err != werr {
 			t.Errorf("%.10q...: got %v %d %v, want %v %d %v", s, spans, next, err, wspans, wnext, werr)
 		}
@@ -144,7 +162,7 @@ func TestMatchAllUTF16(t *testing.T) {
 				}
 				return nil
 			}
-			got, next, err := MatchAllInto[struct{}](re, []int{-1}, units, tc.full, func() error { return nil }, tick)
+			got, next, err := MatchAllInto[struct{}](re, []int{-1}, units, tc.full, func() error { return nil }, tick, false)
 			want, at, failure := tc.want, -1, error(nil)
 			if stop {
 				want, at, failure = want[:2*(re.GroupCount()+1)], want[1], halt
@@ -154,6 +172,13 @@ func TestMatchAllUTF16(t *testing.T) {
 			}
 			if !slices.Equal(got, append([]int{-1}, want...)) || next != at || err != failure {
 				t.Errorf("/%s/%s full=%t: got %v, %d, %v; want prefix followed by %v, %d, %v", tc.src, tc.flags, tc.full, got, next, err, want, at, failure)
+			}
+			// Leave enough room for the matcher to write into spans directly.
+			dst := make([]int, 1, 64)
+			dst[0] = -1
+			got, next, err = MatchAllInto[struct{}](re, dst, units, tc.full, func() error { return nil }, tick, true)
+			if !slices.Equal(got, append([]int{-1}, wholeSpans(re, want)...)) || next != at || err != failure {
+				t.Errorf("/%s/%s full=%t: whole matches %v, %d, %v; complete captures %v", tc.src, tc.flags, tc.full, got, next, err, want)
 			}
 			for _, m := range []*matcher{re.lent, re.scratch} {
 				if m != nil && (m.busy || m.input.units != nil || m.check != nil) {
