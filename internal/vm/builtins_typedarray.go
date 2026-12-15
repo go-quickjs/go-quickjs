@@ -2395,6 +2395,12 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 					return Undefined, err
 				}
 			}
+			// A collected list in one slice can use the same element
+			// conversions as a dense array. Keep longer lists in chunks:
+			// joining them would need room for the whole list twice.
+			if !mapped && len(items.chunks) == 0 {
+				return rt.typedArrayFromValues(this, items.current, typedSnapshot)
+			}
 			res, t, err := rt.typedArrayResultFor(this, items.n)
 			if err != nil {
 				return Undefined, err

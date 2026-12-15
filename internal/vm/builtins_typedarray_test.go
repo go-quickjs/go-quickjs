@@ -397,3 +397,34 @@ func TestTypedArrayDenseSourcePolls(t *testing.T) {
 		t.Fatalf("poll in dense source: got %v, want cancellation", err)
 	}
 }
+
+func TestTypedArrayFromIterableStore(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function* numbers(n) {
+			for (let i = 0; i < n; i++) yield i + 0.5;
+		}
+		const a = Float64Array.from(numbers(3));
+		const b = new Uint32Array(65539).fill(99);
+		function View(n) { return b.subarray(1, n + 1); }
+		const c = Uint32Array.from.call(View, numbers(65537));
+		function* big() { yield -1n; yield (1n << 70n) + 7n; }
+		const d = BigInt64Array.from(big());
+		let seen;
+		function* mixed() {
+			yield { valueOf() { seen = b[1]; return 42; } };
+			yield 11;
+		}
+		const edges = [a.join(), b[0], c[65535], c[65536], b[65538], d.join()];
+		const e = Uint32Array.from.call(View, mixed());
+		edges.concat(seen, e[0], e[1]).join('|')
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "0.5,1.5,2.5|99|65535|65536|99|-1,7|0|42|11" {
+		t.Fatalf("typed array from iterable: %s", got)
+	}
+}
