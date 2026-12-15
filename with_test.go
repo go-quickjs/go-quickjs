@@ -424,6 +424,25 @@ func TestWithRechecksTheBinding(t *testing.T) {
 		  var out
 		  with (env) { out = String(binding) }
 		  out`, "undefined"},
+		// GetBindingValue asks HasProperty again once the getter has
+		// run, and answers undefined without a Get where it says no.
+		{"proxy installed while looking", `var log = [], env = {x: 1}
+		  Object.defineProperty(env, Symbol.unscopables, {get() {
+		    delete env.x
+		    Object.setPrototypeOf(env, new Proxy({}, {
+		      has(t, k) { log.push("has:" + k); return false },
+		      get(t, k) { log.push("get:" + k); return 42 }
+		    }))
+		  }})
+		  function read() { with (env) { return x } }
+		  String(read()) + "|" + log.join()`, "undefined|has:x"},
+		{"inherited getter installed while looking", `var env = {x: 1, y: 2}
+		  Object.defineProperty(env, Symbol.unscopables, {get() {
+		    delete env.x
+		    Object.setPrototypeOf(env, {get x() { return this.y + 1 }})
+		  }})
+		  function read() { with (env) { return x } }
+		  String(read())`, "3"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) { checkEval(t, tc.src, tc.want) })
@@ -585,4 +604,48 @@ func TestWithScopeOutlivesFrame(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A remembered miss must stop at a proxy, and must cease to be a miss
+// when a prototype gains the name or is replaced.
+func TestWithMissingName(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `
+		var parent = {}, obj = Object.create(parent), calls = 0;
+		for (var i = 0; i < 32; i++) parent["p" + i] = i;
+		function read(o, x) { with (o) { return x } }
+		var a = [read(obj, 1), read(obj, 2)];
+		parent.x = 3;
+		a.push(read(obj, 4));
+		delete parent.x;
+		a.push(read(obj, 5));
+		Object.setPrototypeOf(parent, new Proxy({x: 6}, {
+			has(t, k) { calls++; return Reflect.has(t, k) }
+		}));
+		a.push(read(obj, 7), calls);
+		a.join()`, "1,2,3,5,6,2")
+}
+
+// Both the binding and its visibility can come from prototypes. Reading
+// the visibility flag can change the binding before the call takes it.
+func TestWithInheritedVisibility(t *testing.T) {
+	t.Parallel()
+	checkEval(t, `
+		var flags = { f: false }, mask = Object.create(flags);
+		var parent = { f() { return this.x }, [Symbol.unscopables]: mask };
+		var scope = Object.create(parent);
+		scope.x = 7;
+		function f() { return "outer" }
+		function read() { with (scope) { return f() } }
+		var values = [read()];
+		flags.f = true;
+		values.push(read());
+		var calls = 0;
+		Object.defineProperty(flags, "f", { get() {
+			calls++;
+			scope.f = function () { return this.x + 1 };
+			return false;
+		}});
+		values.push(read(), calls);
+		values.join() `, "7,outer,8,1")
 }

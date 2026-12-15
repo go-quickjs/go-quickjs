@@ -35,6 +35,9 @@ func (r *Runtime) withFound(scopes []*Object, name Atom, limit int) (*Object, bo
 	}
 	for i := len(scopes) - 1; i >= 0; i-- {
 		o := scopes[i]
+		if withAbsent(o, name) {
+			continue
+		}
 		has, err := r.hasPropErr(o, name)
 		if err != nil {
 			return nil, false, err
@@ -69,12 +72,24 @@ func chainHasProxy(o *Object) bool {
 
 // withRead reads a binding through a `with` object.
 //
-// It asks again whether the property is there, because deciding that the object
-// answers for the name runs user code -- the unscopables getter, or a proxy's
+// It checks the binding anew because deciding that the object answers for
+// the name runs user code -- the unscopables getter, or a proxy's
 // traps -- and the property may be gone by the time the read happens. A binding
 // that vanished reads as undefined in sloppy code and is a ReferenceError in
 // strict code, which is what an environment record does with one.
 func (r *Runtime) withRead(o *Object, name Atom, strict bool) (Value, error) {
+	// On an ordinary chain Get itself gives undefined for a missing
+	// binding in sloppy code. Check the chain after unscopables: a
+	// getter may have installed a proxy, whose has trap must run.
+	if !strict {
+		p := o
+		for p != nil && p.class == ClassObject {
+			p = p.proto()
+		}
+		if p == nil {
+			return r.getProp(o, name, Obj(o))
+		}
+	}
 	has, err := r.hasPropErr(o, name)
 	if err != nil {
 		return Undefined, err
@@ -117,4 +132,72 @@ func (r *Runtime) unscopable(o *Object, name Atom) (bool, error) {
 		return false, err
 	}
 	return blocked.Truthy(), nil
+}
+
+// withAbsent recognizes a name missing all the way up an ordinary
+// object's chain. An empty table needs no lookup and a larger one's
+// index remembers misses until the next insertion of that name.
+func withAbsent(o *Object, name Atom) bool {
+	if name.IsIndex() {
+		return false
+	}
+	for ; o != nil; o = o.proto() {
+		if o.class != ClassObject {
+			return false
+		}
+		if o.valn != 0 {
+			x := o.shapeIndex()
+			if x == nil {
+				return false
+			}
+			if e := &x.recent[name&15]; e.key != name || e.idx >= 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// withData resolves a name and reads it together where neither the
+// binding nor the check of Symbol.unscopables can run script. Otherwise
+// start the ordinary probe at the scope object, with no observable work
+// done yet.
+func (r *Runtime) withData(o *Object, name Atom) (ownProp, bool) {
+	if name.IsIndex() {
+		return ownProp{}, false
+	}
+	prop, ok := withPlainProperty(o, name)
+	if !ok || !prop.ok() {
+		return prop, ok
+	}
+	u, ok := withPlainProperty(o, r.atoms.internSymbol(r.wellKnown.unscopables))
+	if !ok {
+		return ownProp{}, false
+	}
+	if u.ok() && u.value().IsObject() {
+		blocked, ok := withPlainProperty(u.value().Object(), name)
+		if !ok {
+			return ownProp{}, false
+		}
+		if blocked.ok() && blocked.value().Truthy() {
+			return ownProp{i: -1}, true
+		}
+	}
+	return prop, true
+}
+
+// withPlainProperty finds a named data property or its absence on an
+// ordinary chain. An accessor or exotic object needs the full lookup.
+func withPlainProperty(o *Object, key Atom) (ownProp, bool) {
+	for ; o != nil; o = o.proto() {
+		if o.class != ClassObject {
+			return ownProp{}, false
+		}
+		if o.valn != 0 {
+			if p := o.getOwnVisible(key); p.ok() {
+				return p, !p.isAccessor()
+			}
+		}
+	}
+	return ownProp{i: -1}, true
 }

@@ -137,12 +137,13 @@ func (r *Runtime) regWithPush(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 		// The body's eval bindings live inside the parameters' scope.
 		o = &Object{class: ClassObject, flags: objExtensible | objEvalVars}
 		f.evalVars = o
+	} else if v := regs[w.A()]; v.IsObject() {
+		o = v.Object()
 	} else {
-		v := regs[w.A()]
-		var err error
 		if v.IsNullish() {
 			return r.throwTypeError("cannot use %s as a with scope", v.Kind())
 		}
+		var err error
 		o, err = r.toObject(v)
 		if err != nil {
 			return err
@@ -199,6 +200,22 @@ func (r *Runtime) regWithFind(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 
 // regWithGet is with_get and with_get_this.
 func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
+	if len(f.withScopes) == 1 && w.C() != 0 {
+		o := f.withScopes[0]
+		name := regName(f.cl, c, pc, w.B())
+		if o.valn == 0 {
+			if withAbsent(o, name) {
+				regs[regAuxAt(c, pc)] = False
+				return nil
+			}
+		} else if p, ok := r.withData(o, name); ok {
+			regs[regAuxAt(c, pc)] = Bool(p.ok())
+			if p.ok() {
+				regWithResult(w, regs, o, p.value())
+			}
+			return nil
+		}
+	}
 	o, name, found, err := r.regWithFind(f, c, pc, w, regs)
 	if err != nil || !found {
 		return err
@@ -207,6 +224,13 @@ func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 	if err != nil {
 		return err
 	}
+	regWithResult(w, regs, o, v)
+	return nil
+}
+
+// regWithResult gives a call the scope object as its receiver even
+// when the property came from a prototype.
+func regWithResult(w bytecode.RInstr, regs *[1 << 16]Value, o *Object, v Value) {
 	regs[w.A()] = v
 	if w.Op() == bytecode.RWithGetThis {
 		// The bindings a direct eval declared are no object a script
@@ -216,7 +240,6 @@ func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 			regs[w.A()+1] = Undefined
 		}
 	}
-	return nil
 }
 
 // regWithDelete is with_delete.
