@@ -109,7 +109,7 @@ func codeStaysReplace(t *testing.T, r *Runtime, name string, osr bool, setEpoch 
 		// Learned since the code for the loop was compiled, which the
 		// install of the function's code compiled again lets go of
 		// (regOSRAtInstall): a call not to inline, at no call there is.
-		fe.life.notInline = append(fe.life.notInline, -1)
+		jitHintInsert(&fe.life.notInline, -1, &fe.life.hintSteps)
 	}
 	r.jitRegReopt(cl, fe)
 	ne := r.jitRegReoptimize(cl, cl.reg, fe, -1)

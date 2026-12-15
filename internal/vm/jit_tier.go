@@ -1654,9 +1654,7 @@ func (r *Runtime) jitRegDeoptSeen(f *frame, c *regCode, e *jitRegEntry, wb, rpc 
 		// generic (jitArgsRead).
 		return
 	}
-	if !slices.Contains(l.failed, int32(rpc)) {
-		l.failed = append(l.failed, int32(rpc))
-	}
+	jitHintInsert(&l.failed, int32(rpc), &l.hintSteps)
 }
 
 // jitRegEntrySeen learns that an entry's speculation of f's function's code
@@ -1797,9 +1795,7 @@ func (r *Runtime) jitRegSiteTop(f *frame, c *regCode, l *jitEntry, wb, rpc, kind
 	case jitSiteCall:
 		return
 	}
-	if !slices.Contains(l.failed, int32(rpc)) {
-		l.failed = append(l.failed, int32(rpc))
-	}
+	jitHintInsert(&l.failed, int32(rpc), &l.hintSteps)
 	if _, ok := r.jitRegPropOp(f, c, wb, rpc); ok {
 		jitPolySiteAt(l, rpc).mega = true
 	}
@@ -2022,7 +2018,7 @@ func (r *Runtime) jitRegPrivateSeen(f *frame, c *regCode, e *jitRegEntry, wb, rp
 		return
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
-	if slices.Contains(l.failed, int32(rpc)) {
+	if jitHintHas(l.failed, int32(rpc), &l.hintSteps) {
 		return
 	}
 	jitNumberMissed(l, rpc)

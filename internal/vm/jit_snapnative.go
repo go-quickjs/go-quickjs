@@ -46,7 +46,8 @@ type jitNativeData struct {
 	big, wide, heap []uint32
 	marked          bool
 	// unknown are the register pcs whose operand met nothing before the
-	// function ran to its end (jitNativeGather), of cl; markUnknown marks
+	// function ran to its end (jitNativeGather), of cl, in order, searched
+	// by halves at each PC of the program that asks; markUnknown marks
 	// the lattice to be marked taken for nothing at the finish, and
 	// unknownUnasked one no PC of the program asks Operands at an unknown
 	// of (jitNativeBind).
@@ -195,7 +196,7 @@ func jitNativeGather(s *jitSnapshot, fb *jitRegFeedback) {
 // to be marked of it.
 func jitNativeMark(d *jitNativeData, p *ir.Program) {
 	for pc := range p.Code {
-		if jitSnapAsks[p.Code[pc].Op]&(1<<snapOperands) != 0 && slices.Contains(d.unknown, int32(p.Origin[pc])) {
+		if jitSnapAsks[p.Code[pc].Op]&(1<<snapOperands) != 0 && jitHintHas(d.unknown, int32(p.Origin[pc]), &d.steps) {
 			jitLatticeUnknown(d.cl)
 			d.unknown = nil
 			return
@@ -217,7 +218,7 @@ func jitNativeBind(s *jitSnapshot) {
 		return
 	}
 	for pc, op := range s.ops {
-		if jitSnapAsks[op]&(1<<snapOperands) != 0 && slices.Contains(d.unknown, int32(s.p.Origin[pc])) {
+		if jitSnapAsks[op]&(1<<snapOperands) != 0 && jitHintHas(d.unknown, int32(s.p.Origin[pc]), &d.steps) {
 			d.markUnknown = true
 			break
 		}
@@ -400,7 +401,7 @@ func (d *jitNativeData) generic(pc int) bool {
 		// would commit before (regLitFed): fed no more instead.
 		return false
 	}
-	if slices.Contains(d.failed, int32(rpc)) {
+	if jitHintHas(d.failed, int32(rpc), &d.steps) {
 		return true
 	}
 	// Arithmetic the interpreter saw meet or make a BigInt on the heap,
@@ -415,7 +416,7 @@ func (d *jitNativeData) bigInt(pc int) bool {
 	if !ok {
 		return false
 	}
-	if d.learned && slices.Contains(d.bigints, int32(rpc)) {
+	if d.learned && jitHintHas(d.bigints, int32(rpc), &d.steps) {
 		return true
 	}
 	big, _, _ := d.bigSeen(rpc)
@@ -428,7 +429,7 @@ func (d *jitNativeData) bigIntWide(pc int) bool {
 	if !ok {
 		return false
 	}
-	if d.learned && slices.Contains(d.bigwide, int32(rpc)) {
+	if d.learned && jitHintHas(d.bigwide, int32(rpc), &d.steps) {
 		return true
 	}
 	_, wide, _ := d.bigSeen(rpc)
@@ -438,7 +439,7 @@ func (d *jitNativeData) bigIntWide(pc int) bool {
 // bigIntFailed is BigIntFailed's answer.
 func (d *jitNativeData) bigIntFailed(pc int) bool {
 	rpc, ok := d.rpc(pc)
-	return d.learned && ok && slices.Contains(d.failed, int32(rpc))
+	return d.learned && ok && jitHintHas(d.failed, int32(rpc), &d.steps)
 }
 
 // elemPC is the register pc of the program's instruction pc, an op, where
@@ -507,7 +508,7 @@ func (d *jitNativeData) callShape(pc int) (int, bool, bool) {
 	if rpc < len(d.rc.Marks) && d.rc.Marks[rpc]&bytecode.RMarkTail != 0 {
 		return 0, false, false
 	}
-	if !d.root && d.learned && slices.Contains(d.notInline, int32(rpc)) {
+	if !d.root && d.learned && jitHintHas(d.notInline, int32(rpc), &d.steps) {
 		// Its inlining left native code too often (jitInlineLeft).
 		return 0, false, false
 	}

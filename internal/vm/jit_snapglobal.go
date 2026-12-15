@@ -3,8 +3,6 @@
 package vm
 
 import (
-	"slices"
-
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -73,7 +71,7 @@ func (f *jitRegFeedback) globalAt(rpc int, w bytecode.RInstr) (ssa.GlobalSite, b
 		return ssa.GlobalSite{}, false
 	}
 	s, ok := f.fb.globalSite(name, site, write, check)
-	if ok && s.Epoch != 0 && f.fb.e != nil && slices.Contains(f.fb.e.failed, int32(rpc)) {
+	if ok && s.Epoch != 0 && f.fb.e != nil && jitListHas(f.fb.e.failed, int32(rpc)) {
 		// A read whose guard has failed is generic, Go's where it fails
 		// again (ssa's Generic), which goes on in the code after it: it
 		// checks its own binding from then on, which a change to another

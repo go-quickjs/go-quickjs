@@ -60,14 +60,15 @@ func (f *jitRegFeedback) leafSrc() jitLeafSrc {
 
 // leafMissed reports whether the call at register pc rpc met another
 // built-in than its leaf (jitRegLeafMissed): in missed, live, or in a
-// snapshot's failed as ^rpc (jitLeafData's failed).
+// snapshot's failed as ^rpc (jitLeafData's failed), which is sorted, as
+// the live one is (jitHintInsert).
 func (s *jitLeafSrc) leafMissed(rpc int32) bool {
-	return slices.Contains(s.missed, rpc) || slices.Contains(s.failed, ^rpc)
+	return slices.Contains(s.missed, rpc) || jitListHas(s.failed, ^rpc)
 }
 
 // litFed is regLitFed's of register pc rpc.
 func (s *jitLeafSrc) litFed(rpc int) bool {
-	return !s.learned || !slices.Contains(s.failed, int32(rpc))
+	return !s.learned || !jitListHas(s.failed, int32(rpc))
 }
 
 // jitLeafOf is Leaf's answer at the program's instruction pc of src's
@@ -171,9 +172,9 @@ type jitLeafData struct {
 	execFn     *Object
 	lit        [2]*Object
 	learned    bool
-	// failed is the failed sites' list, and past them, as ^rpc, the calls
-	// whose leaf met another built-in (jitEntry's leafMissed), copied into
-	// one list where there are any: a list of their own had grown every
+	// failed is the failed sites' list and, as ^rpc, the calls whose leaf
+	// met another built-in (jitEntry's leafMissed), copied into one list
+	// where there are any, sorted: a list of their own had grown every
 	// snapshot's node.
 	failed  []int32
 	creates []jitLeafCreate
@@ -225,6 +226,7 @@ func gatherLeaf(s *jitSnapshot, fb *jitRegFeedback) {
 			for _, rpc := range e.leafMissed {
 				d.failed = append(d.failed, ^rpc)
 			}
+			slices.Sort(d.failed)
 		}
 	}
 	cl := fb.fb.cl

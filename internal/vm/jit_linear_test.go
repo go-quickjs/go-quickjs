@@ -476,6 +476,7 @@ func TestJITCompileLinear(t *testing.T) {
 		{"diamonds", linearDiamondsSource, plain, false},
 		{"hints", linearHintsSource, plain, true},
 		{"elemlists", linearElemListsSource, linearElemListsArgs, false},
+		{"deoptlists", linearElemListsSource, linearElemListsArgs, false},
 	}
 	const small, big = 1000, 8000
 	for _, sh := range shapes {

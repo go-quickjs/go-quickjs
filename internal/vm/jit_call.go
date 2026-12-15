@@ -1424,9 +1424,7 @@ func (r *Runtime) jitRegPolyMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	case met:
 		// A function it learned that the code still did not inline: the
 		// call made natively from now on.
-		if !slices.Contains(l.notInline, at) {
-			l.notInline = append(l.notInline, at)
-		}
+		jitHintInsert(&l.notInline, at, &l.hintSteps)
 	case same >= 0:
 		// Another closure of a function it learned, of its template: called
 		// by its code from now on (jitRegSameTemplate), not a target more.
@@ -1434,18 +1432,18 @@ func (r *Runtime) jitRegPolyMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	case cl != nil && cl.reg != nil && r.jitRegCallable(o, cl, cl.reg, int(w.X())):
 		if jitCountAt(l.nativeCalls, rpc) < jitCallTargets {
 			l.nativeCalls = append(l.nativeCalls, jitLearn(at, cl, o))
-		} else if !slices.Contains(l.notInline, at) {
+		} else {
 			// Past jitCallTargets script targets: megamorphic, made natively
 			// from now on (with Generic: true), not inlined.
-			l.notInline = append(l.notInline, at)
+			jitHintInsert(&l.notInline, at, &l.hintSteps)
 		}
 	case !slices.Contains(l.genericCalls, at):
 		// A function native callers never call -- a built-in, one refused
 		// -- at a call of several: its functions inlined still, the miss
 		// made a call through the link (polyThrough's generic call).
 		l.genericCalls = append(l.genericCalls, at)
-	case !slices.Contains(l.notInline, at):
-		l.notInline = append(l.notInline, at)
+	case !jitHintHas(l.notInline, at, &l.hintSteps):
+		jitHintInsert(&l.notInline, at, &l.hintSteps)
 	}
 	return true
 }

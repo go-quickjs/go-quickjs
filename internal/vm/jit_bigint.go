@@ -4,7 +4,6 @@ package vm
 
 import (
 	"math/bits"
-	"slices"
 	"sync/atomic"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -159,12 +158,12 @@ func (r *Runtime) jitRegBigIntExit(f *frame, e *jitRegEntry, wb, site int) bool 
 	l := r.jitRegLearnedFor(f, e)
 	key := int32(p.Origin[site])
 	if in.Left.Slot < 0 || right.Slot < 0 || !r.jitRegOperand(p, wb, in.Left).IsBigInt() || !r.jitRegOperand(p, wb, right).IsBigInt() ||
-		!slices.Contains(l.failed, key) || slices.Contains(l.bigints, key) {
+		!jitHintHas(l.failed, key, &l.hintSteps) || jitHintHas(l.bigints, key, &l.hintSteps) {
 		return false
 	}
 	jitBigIntNote(l, key, in, func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, false, false)
 	r.jit.jitBridgeWordOf(l)
-	return slices.Contains(l.bigints, key)
+	return jitHintHas(l.bigints, key, &l.hintSteps)
 }
 
 // jitRegOperand is operand o of p's instruction, register code's run in

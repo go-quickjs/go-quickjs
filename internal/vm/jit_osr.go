@@ -27,6 +27,11 @@ type jitLearned struct {
 	regLink   *jitLink
 	// failed and failedEntries are the sites, by slot IR PC, and the
 	// entries, by PC, whose speculation failed in the code (jitRegDeoptSeen).
+	// failed is sorted, inserted into by jitHintInsert and searched by
+	// halves, as bigints, bigwide and notInline are: each grows by a site
+	// at a deoptimization, each followed by a compile that asks of every
+	// site, and searched from its start each had cost a function that
+	// learned n sites n² steps.
 	failed        []int32
 	failedEntries []uint32
 	// siteDeopts counts the deoptimizations of the function's code at each
@@ -39,6 +44,7 @@ type jitLearned struct {
 	// speculation fails, and the site is generic (failed). bigwide are
 	// those of them whose guard failed at BigInts from 0 to 2^64-1, some
 	// past the int64 range: made natively as those (ssa's BigIntWide).
+	// Both sorted (failed).
 	bigints, bigwide []int32
 	// resumed are the PCs after calls Go has gone on at (jitRegGoOn), which
 	// the next compile has entries at (ssa.ResumeFeedback).
@@ -154,7 +160,7 @@ type jitLearned struct {
 	// inlines are the calls the code inlines, or will when compiled again,
 	// each with the function it was seen to call (jitRegCallSeen); notInline
 	// are those that stopped being: what the callee does kept leaving
-	// native code.
+	// native code, sorted (failed).
 	inlines   []jitInline
 	notInline []int32
 	// callSites is what jitRegCallSettling knows of each call, by PC: how

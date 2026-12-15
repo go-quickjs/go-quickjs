@@ -221,6 +221,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"diamonds", linearDiamondsSource, plain, false},
 		{"hints", linearHintsSource, plain, true},
 		{"elemlists", linearElemListsSource, linearElemListsArgs, false},
+		{"deoptlists", linearElemListsSource, linearElemListsArgs, false},
 		// The heavy compile tests' functions: TestJITLongCode's shorter,
 		// some 3 MB of code, and TestJITManySlots' of 1,000 locals.
 		{"long", longCodeSource, func(r *Runtime) []Value {
@@ -263,6 +264,9 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		}
 		if sh.name == "elemlists" && (l == nil || len(l.stringReads) < n) {
 			t.Fatalf("%s: its reads not learned as strings' at native code's calls of Go", name)
+		}
+		if sh.name == "deoptlists" && (l == nil || len(l.failed) < 2*n) {
+			t.Fatalf("%s: its reads and additions not learned as sites that failed", name)
 		}
 		it := jitWorkItem{name: name, build: build, lower: e.p.HintSteps}
 		if l != nil {

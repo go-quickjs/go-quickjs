@@ -1056,12 +1056,9 @@ func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
 // value not a number reads it tagged once optimized again; its uses that
 // want a number unbox it, each with its own guard.
 func jitNumberMissed(e *jitEntry, pc int) {
-	if slices.Contains(e.failed, int32(pc)) {
-		return
-	}
 	if e.reg {
 		// A register instruction's: its every instruction built generic.
-		e.failed = append(e.failed, int32(pc))
+		jitHintInsert(&e.failed, int32(pc), &e.hintSteps)
 	}
 }
 
@@ -3800,13 +3797,13 @@ func (r *Runtime) jitInlineLeft(e *jitEntry, pc int) {
 	}
 	own = false
 	for i := range e.inlines {
-		if x := &e.inlines[i]; int(x.pc) == pc && !slices.Contains(e.notInline, x.pc) {
+		if x := &e.inlines[i]; int(x.pc) == pc && !jitHintHas(e.notInline, x.pc, &e.hintSteps) {
 			if !own {
 				e.inlines, own = slices.Clone(e.inlines), true
 				x = &e.inlines[i]
 			}
 			if x.exits++; x.exits >= jitInlineExits {
-				e.notInline = append(e.notInline, x.pc)
+				jitHintInsert(&e.notInline, x.pc, &e.hintSteps)
 				if e.callSites != nil {
 					e.callSites[pc] = jitCallDone
 					if cl := x.closure(); (x.object() != nil || x.byCode) && cl != nil && cl.reg != nil {
@@ -5362,7 +5359,7 @@ func (l *jitLowering) footprint() int {
 // operands read by operand, treeBig and treeWide what the interpreter saw
 // of it (bigSeenMarks).
 func jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Operand) Value, treeBig, treeWide bool) bool {
-	generic := slices.Contains(e.failed, key)
+	generic := jitHintHas(e.failed, key, &e.hintSteps)
 	native := false
 	switch {
 	case in.Op == ir.Binary && (in.Operator == ir.Add || in.Operator == ir.Sub || in.Operator == ir.Mul),
@@ -5392,19 +5389,19 @@ func jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Op
 	if !a.IsBigInt() || !b.IsBigInt() {
 		return false
 	}
-	learned := slices.Contains(e.bigints, key)
+	learned := jitHintHas(e.bigints, key, &e.hintSteps)
 	if learned || treeBig {
 		// Its speculation, learned or the interpreter's, failed: made as one
 		// of BigInts from 0 to 2^64-1 where they are, once.
-		if !native || slices.Contains(e.bigwide, key) || treeWide || !jitBigUnsigned(a) || !jitBigUnsigned(b) {
+		if !native || jitHintHas(e.bigwide, key, &e.hintSteps) || treeWide || !jitBigUnsigned(a) || !jitBigUnsigned(b) {
 			return false
 		}
-		e.bigwide = append(e.bigwide, key)
+		jitHintInsert(&e.bigwide, key, &e.hintSteps)
 		e.reopt = true
 		e.reoptAsks++
 		return true
 	}
-	e.bigints = append(e.bigints, key)
+	jitHintInsert(&e.bigints, key, &e.hintSteps)
 	e.reopt = true
 	e.reoptAsks++
 	if !native {
@@ -5412,7 +5409,7 @@ func jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Op
 	}
 	if !a.isInt64Big() || !b.isInt64Big() {
 		if jitBigUnsigned(a) && jitBigUnsigned(b) {
-			e.bigwide = append(e.bigwide, key)
+			jitHintInsert(&e.bigwide, key, &e.hintSteps)
 			return true
 		}
 		return false

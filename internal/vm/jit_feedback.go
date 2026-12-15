@@ -782,7 +782,7 @@ func (f *jitRegFeedback) regLitFed(pc int) bool {
 
 // regLitFedAt is regLitFed's of register pc rpc.
 func (f *jitRegFeedback) regLitFedAt(rpc int) bool {
-	return f.fb.e == nil || !slices.Contains(f.fb.e.failed, int32(rpc))
+	return f.fb.e == nil || !jitListHas(f.fb.e.failed, int32(rpc))
 }
 
 // Resumed is ssa.ResumeFeedback's: Go has gone on at register pc rpc, after
@@ -1146,7 +1146,7 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		// receiver the literal's RegExp from its pool (regLitPool), which
 		// the leaf gives back to it (ssa.CallSite's Give,
 		// jitRegExpLeafGive).
-		if l := q.src.learned(); l != nil && slices.Contains(l.failed, int32(rpc)) {
+		if l := q.src.learned(); l != nil && jitListHas(l.failed, int32(rpc)) {
 			// Fed no more (regLitFed).
 			return nil
 		}

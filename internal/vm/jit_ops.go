@@ -159,7 +159,7 @@ func (r *Runtime) jitRegCallMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 		return
 	}
 	l := r.jitRegLearnedFor(f, e)
-	if slices.Contains(l.failed, int32(rpc)) {
+	if jitHintHas(l.failed, int32(rpc), &l.hintSteps) {
 		return
 	}
 	jitNumberMissed(l, rpc)

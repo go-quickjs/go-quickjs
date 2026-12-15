@@ -192,6 +192,13 @@ func jitHintHas(s []int32, pc int32, steps *int) bool {
 	return ok
 }
 
+// jitListHas reports whether pc is in s, a list kept sorted
+// (jitHintInsert), searched by halves where no count of the steps is kept.
+func jitListHas(s []int32, pc int32) bool {
+	_, ok := slices.BinarySearch(s, pc)
+	return ok
+}
+
 // jitHintInsert inserts pc into the sorted slice *dst without modifying any
 // existing element in place, so clipped copies (jitRegHintsCopy) that share
 // the backing array remain immutable. It adds to *steps the entries it

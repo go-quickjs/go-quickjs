@@ -253,7 +253,7 @@ func jitInlineCall(q *jitCallCtx, pc int, src jitInlineSrc) (pre jitInlinePre, t
 	if !construct {
 		flags = q.src.callFeed(int(w.C())).flags
 	}
-	if l != nil && slices.Contains(l.notInline, rpc) {
+	if l != nil && jitListHas(l.notInline, rpc) {
 		// Do not inline a call that left inlining too often (notInline):
 		// compiled as a native call with Generic: true. A call whose
 		// feedback is megamorphic (jitFeedMega) is inlined still, of the

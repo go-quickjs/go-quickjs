@@ -324,7 +324,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 				t.seed(fb, rpc, w)
 			}
 		case bytecode.RLit:
-			if w.X()&bytecode.RLitCall != 0 && !slices.Contains(l.failed, int32(rpc)) {
+			if w.X()&bytecode.RLitCall != 0 && !jitListHas(l.failed, int32(rpc)) {
 				t.lits = append(t.lits, jitTargetLit{rpc: int32(rpc), pool: live.literal(rpc, w)})
 			}
 		case bytecode.RCopyDataProps:
@@ -447,7 +447,7 @@ func (t *jitTargetsData) seed(fb *jitRegFeedback, rpc int, w bytecode.RInstr) {
 	argc := int(w.X())
 	generic := slices.Contains(l.genericCalls, int32(rpc))
 	tail := rpc < len(rc.Marks) && rc.Marks[rpc]&bytecode.RMarkTail != 0
-	inline := !tail && !slices.Contains(l.notInline, int32(rpc)) && !generic
+	inline := !tail && !jitListHas(l.notInline, int32(rpc)) && !generic
 	if !inline && (tail || generic && argc+1 <= abi.MaxGoArgs) {
 		// Neither question learns it: a tail call's is no construction's,
 		// and a generic one is Go's before NativeCalls' regCallTargets.

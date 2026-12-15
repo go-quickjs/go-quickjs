@@ -192,6 +192,7 @@ func linearFirstCall(r *Runtime, name string, args []Value, feed bool) {
 	}
 	r.RegNativeCall(fn, args, false)
 	linearLearnElems(r, name)
+	linearLearnDeopts(r, name)
 }
 
 // linearElemListsSource is n statements in a loop, each reading a
@@ -215,6 +216,31 @@ func linearElemListsSource(name string, n int) string {
 // linearElemListsArgs are linearElemListsSource's arguments: x a string.
 func linearElemListsArgs(*Runtime) []Value {
 	return []Value{Float(3), Float(2), Str(NewString("abcdefgh"))}
+}
+
+// linearLearnDeopts has r's function name learn each of its element reads
+// and additions as a site whose guard failed (jitEntry's failed), in the
+// order of their PCs, as a deoptimization at each teaches it
+// (jitNumberMissed): what a function whose code deoptimized at every one
+// would know, each deoptimization then a compile of its own, which a test
+// cannot run so many of. The compiles after ask of each site whether it
+// failed (jitNativeData's generic). It is the shape deoptlists' alone,
+// linearElemListsSource's statements. The lists of the sites that failed
+// and of the BigInt sites and calls not inlined had been searched from
+// their start: n² steps to learn them, and n² to ask.
+func linearLearnDeopts(r *Runtime, name string) {
+	if !strings.HasPrefix(name, "deoptlists") {
+		return
+	}
+	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+	cl := fn.Object().fn().closure
+	l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
+	for rpc, w := range cl.reg.rc.Code {
+		switch w.Op() {
+		case bytecode.RGetIndex, bytecode.RGetIndexPost, bytecode.RGetIndexI, bytecode.RGetIndexPre, bytecode.RAdd:
+			jitNumberMissed(l, rpc)
+		}
+	}
 }
 
 // linearLearnElems has r's function name learn each of its element reads
