@@ -7416,7 +7416,13 @@ option, marking or not.
 the micro-benchmarks is run with native code seeing the collector idle and
 marking, and must make as many calls of Go, leave as often, have the
 interpreter finish as many runs and have Go apply as many records in both.
-Its list of known breaches only shrinks.
+Its list of known breaches only shrinks. The collector is held off so that
+only the flag differs, a few tests in each hold. The process's memory
+limit still makes it collect once the heap reaches the limit, and a
+collection in one run and not the other empties the megamorphic cache and
+clears weak maps' entries in that run alone. So runs that a collection
+entered are not compared; they are made again
+(`TestJITSameWorkWhileMarkingSeesCollections`).
 
 ## Regular expressions
 

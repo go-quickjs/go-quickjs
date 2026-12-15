@@ -6,6 +6,8 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -39,16 +41,102 @@ func TestJITSameWorkWhileMarking(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	src, names := jitMarkingCorpus(t)
-	// Each run holds the collector's count and the cache's clocks, in a
-	// JIT memory that holds all it compiles (jitMarkingHeldForTest,
-	// jitMarkingBudget), so that its cache keeps, flushes and reclaims
-	// alike whether native code sees the collector marking or not.
-	plain, plainCache := jitMarkingRun(t, src, names, false)
-	marking, markingCache := jitMarkingRun(t, src, names, true)
-	// And each run by native code made from its register code
-	// (jitRegRun), named "reg:" and the test's name.
-	regPlain, regPlainCache := jitMarkingRegRun(t, src, names, false)
-	regMarking, regMarkingCache := jitMarkingRegRun(t, src, names, true)
+	jitMarkingCompare(t, src, names, nil)
+}
+
+// TestJITSameWorkWhileMarkingSeesCollections has a collection come into
+// the first attempt's idle run of the stack form, before each test's
+// counted run, as the process's memory limit put them into a macOS
+// runner's (jitMarkingCompare): the tests whose work a collection changes
+// there -- the megamorphic cache emptied, weak maps' entries cleared --
+// must not be taken for breaches of the marking rule, and the runs are
+// made again.
+func TestJITSameWorkWhileMarkingSeesCollections(t *testing.T) {
+	// Serial: holds the collector off (jitMarkingHeldForTest) and forces
+	// collections.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	src, _ := jitMarkingCorpus(t)
+	names := []string{"string_indexOf", "string_prepend_read", "subclass_new", "subclass_new2", "upvalue_string_append", "weak_map_delete", "weak_map_set"}
+	attempt := jitMarkingCompare(t, src, names, func(attempt int, form string, marking bool) {
+		if attempt == 1 && form == "stack form" && !marking {
+			for epoch := jitGCEpoch.Load(); jitGCEpoch.Load() == epoch; {
+				runtime.GC()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	})
+	if attempt != 2 {
+		t.Errorf("compared the runs of attempt %d, not of the second, after the first's collections", attempt)
+	}
+}
+
+// jitMarkingAttempts is how many times jitMarkingCompare makes its four
+// runs before it gives up on runs that no collection entered.
+const jitMarkingAttempts = 3
+
+// jitMarkingGroup is how many tests a hold of jitMarkingCompare's runs
+// holds. A hold costs a collection and a wait for its count, a few
+// milliseconds: one a test made the comparison take three times as long.
+const jitMarkingGroup = 16
+
+// jitMarkingCompare runs the tests names of src as TestJITSameWorkWhileMarking
+// does, in its four runs -- the stack form and register code, each with
+// native code seeing the collector idle and marking -- and compares what
+// each test did in them. disturb, if not nil, is called in each run between
+// a test's warm-ups and its counted run, with the attempt (from 1), the
+// run's form and whether it is the marking run: a test's way of putting a
+// collection where the process's memory limit may. It returns the attempt
+// whose runs were compared.
+//
+// The runs hold the collector's count and the cache's clocks, in a JIT
+// memory that holds all they compile (jitMarkingHeldForTest,
+// jitMarkingBudget), so that the cache keeps, flushes and reclaims alike
+// whether native code sees the collector marking or not: each group of
+// jitMarkingGroup tests in a hold of its own (jitMarkingHeld), so that
+// what a hold lets the heap grow by is a few tests' allocations, not the
+// corpus'. The process's memory limit (heavyMemoryLimitFor) still has the
+// collector run where the heap reaches it, held or not, and a collection
+// in one run and not the other moves the collector's count (jitGCEpoch),
+// which empties the megamorphic cache, and clears weak maps' entries,
+// there alone. When each run held the collector over the whole corpus,
+// about 1 GB of allocations, a macOS runner of 7 GB -- whose memory
+// available, as vm_stat counts it, is small while the checkptr lane runs
+// beside this one -- had subclass_new make 771 calls of Go in one run and
+// 259 in the other, and weak_map_set none and 256,526; at a limit of 1.5
+// GB (QUICKJS_VM_MEMORY=2GiB) any machine does the same, with native code
+// seeing the collector idle in both runs. So runs into whose holds a
+// collection came are not compared: the four are made again, and a
+// collection in every attempt fails the test for what it is, not as a
+// breach of the rule.
+func jitMarkingCompare(t *testing.T, src string, names []string, disturb func(attempt int, form string, marking bool)) int {
+	t.Helper()
+	var plain, marking, regPlain, regMarking map[string]jitMarkingWork
+	var plainCache, markingCache, regPlainCache, regMarkingCache jitMarkingCache
+	attempt := 1
+	for ; ; attempt++ {
+		hook := func(form string, marking bool) func() {
+			if disturb == nil {
+				return nil
+			}
+			return func() { disturb(attempt, form, marking) }
+		}
+		var c [4]int
+		plain, plainCache, c[0] = jitMarkingRun(t, src, names, false, hook("stack form", false))
+		marking, markingCache, c[1] = jitMarkingRun(t, src, names, true, hook("stack form", true))
+		// And each run by native code made from its register code
+		// (jitRegRun), named "reg:" and the test's name.
+		regPlain, regPlainCache, c[2] = jitMarkingRegRun(t, src, names, false, hook("register code", false))
+		regMarking, regMarkingCache, c[3] = jitMarkingRegRun(t, src, names, true, hook("register code", true))
+		if c == [4]int{} {
+			break
+		}
+		if attempt == jitMarkingAttempts {
+			t.Fatalf("collections came into the runs' holds in each of %d attempts, the memory limit %d MB (stack form, idle and marking; register code, idle and marking: %v holds): their work cannot be compared", attempt, debug.SetMemoryLimit(-1)>>20, c)
+		}
+		t.Logf("attempt %d: collections came into the runs' holds (stack form, idle and marking; register code, idle and marking: %v holds), the memory limit %d MB; running them again", attempt, c, debug.SetMemoryLimit(-1)>>20)
+	}
 	for _, c := range [][2]jitMarkingCache{{plainCache, markingCache}, {regPlainCache, regMarkingCache}} {
 		switch p, m := c[0], c[1]; {
 		case p.evicted != m.evicted || p.refused != m.refused || p.flushed != m.flushed:
@@ -59,7 +147,7 @@ func TestJITSameWorkWhileMarking(t *testing.T) {
 			t.Logf("the JIT's cache, %s: %+v, and while marking %+v", p.form, p, m)
 		}
 	}
-	all := names
+	all := append([]string(nil), names...)
 	for _, name := range names {
 		all = append(all, "reg:"+name)
 		plain["reg:"+name], marking["reg:"+name] = regPlain[name], regMarking[name]
@@ -81,6 +169,7 @@ func TestJITSameWorkWhileMarking(t *testing.T) {
 		}
 	}
 	t.Logf("%d tests of the micro-benchmarks, in both forms, %d differ while marking, %d of them known", len(names), differ, len(jitMarkingBreaches))
+	return attempt
 }
 
 // jitMarkingBreaches are the tests of the micro-benchmarks whose paths still
@@ -126,22 +215,27 @@ func jitMarkingCorpus(t *testing.T) (string, []string) {
 }
 
 // jitMarkingRun warms each test up and counts what its next run does, in a
-// fresh runtime, native code seeing the collector marking if marking.
-// Under checkptr (CI's native boundary) it runs each test as long as
-// jitMarkingRegRun does, as two runs of 32 and one of 96 rather than
+// fresh runtime, native code seeing the collector marking if marking,
+// calling disturb, if not nil, between the two. It returns the work and the
+// cache, and in how many of its holds a collection ran all the same
+// (jitMarkingHeld): the runtime's making and the corpus' run, and each
+// group of jitMarkingGroup tests'. Under checkptr (CI's native boundary) it runs each test as long
+// as jitMarkingRegRun does, as two runs of 32 and one of 96 rather than
 // three of 64 and one of 256: the code is compiled at its first call
 // either way, and runs through the same paths, marking and not, for
 // fewer turns of its loops, which took 18 s of the lane there.
-func jitMarkingRun(t *testing.T, src string, names []string, marking bool) (map[string]jitMarkingWork, jitMarkingCache) {
+func jitMarkingRun(t *testing.T, src string, names []string, marking bool, disturb func()) (map[string]jitMarkingWork, jitMarkingCache, int) {
 	t.Helper()
-	defer jitMarkingHeldForTest()()
 	if marking {
 		jitMarkingForTest(t)
 	}
-	r := jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff})
-	if _, err := r.Run(compileForTest(t, src)); err != nil {
-		t.Fatal(err)
-	}
+	var r *Runtime
+	collected := jitMarkingHeld(func() {
+		r = jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff})
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	})
 	calls := uint64(0)
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
 	defer jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
@@ -152,80 +246,110 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool) (map[
 	if !allocsOrdinary() {
 		warms, warm, counted = 2, "(32)", "(96)"
 	}
-	for _, name := range names {
-		for range warms {
-			if _, err := r.Run(compileForTest(t, name+warm)); err != nil {
-				t.Fatalf("%s: %v", name, err)
+	for group := range slices.Chunk(names, jitMarkingGroup) {
+		collected += jitMarkingHeld(func() {
+			for _, name := range group {
+				for range warms {
+					if _, err := r.Run(compileForTest(t, name+warm)); err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+				}
+				if disturb != nil {
+					disturb()
+				}
+				calls0, hosts0, interpreted0, records0 := calls, uint64(0), uint64(0), uint64(0)
+				if r.jit != nil {
+					hosts0, interpreted0, records0 = r.jit.hosts, r.jit.interpreted, r.jit.ssaRecords
+				}
+				if _, err := r.Run(compileForTest(t, name+counted)); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				w := jitMarkingWork{calls: calls - calls0}
+				if r.jit != nil {
+					w.hosts, w.interpreted, w.records = r.jit.hosts-hosts0, r.jit.interpreted-interpreted0, r.jit.ssaRecords-records0
+				}
+				work[name] = w
 			}
-		}
-		calls0, hosts0, interpreted0, records0 := calls, uint64(0), uint64(0), uint64(0)
-		if r.jit != nil {
-			hosts0, interpreted0, records0 = r.jit.hosts, r.jit.interpreted, r.jit.ssaRecords
-		}
-		if _, err := r.Run(compileForTest(t, name+counted)); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		w := jitMarkingWork{calls: calls - calls0}
-		if r.jit != nil {
-			w.hosts, w.interpreted, w.records = r.jit.hosts-hosts0, r.jit.interpreted-interpreted0, r.jit.ssaRecords-records0
-		}
-		work[name] = w
+		})
 	}
-	// Nothing is collected here, so what the tests allocate is what the
-	// process takes: a test whose n is not a count of operations, each of
-	// which takes little, had this at 24 GB, and a runner of CI's has 16.
+	// What the tests allocate is what their holds let the heap grow by: a
+	// test whose n is not a count of operations, each of which takes
+	// little, had the corpus at 24 GB, and a runner of CI's has 16.
 	runtime.ReadMemStats(&after)
 	if n := after.TotalAlloc - before.TotalAlloc; n > jitMarkingAllocLimit {
-		t.Errorf("the micro-benchmarks allocated %d MB with the collector off: a test's n should be small work", n>>20)
+		t.Errorf("the micro-benchmarks allocated %d MB: a test's n should be small work", n>>20)
 	}
-	return work, jitMarkingCacheOf(r, "stack form")
+	return work, jitMarkingCacheOf(r, "stack form"), collected
 }
 
 // jitMarkingRegRun is jitMarkingRun for native code made from register
 // code: the corpus compiled in register form, each test's function called
 // natively (RegNativeCall) three times from its first call, from its start,
 // and then once more counted.
-func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool) (map[string]jitMarkingWork, jitMarkingCache) {
+func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, disturb func()) (map[string]jitMarkingWork, jitMarkingCache, int) {
 	t.Helper()
-	defer jitMarkingHeldForTest()()
 	if marking {
 		jitMarkingForTest(t)
 	}
-	prog := compileForTest(t, src)
-	r := jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff})
-	if _, err := r.Run(prog); err != nil {
-		t.Fatal(err)
-	}
+	var r *Runtime
+	collected := jitMarkingHeld(func() {
+		prog := compileForTest(t, src)
+		r = jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff})
+		if _, err := r.Run(prog); err != nil {
+			t.Fatal(err)
+		}
+	})
 	calls := uint64(0)
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
 	defer jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
 	work := map[string]jitMarkingWork{}
-	for _, name := range names {
-		fn, err := r.GetProp(Obj(r.Global()), r.Intern(name))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		// Less work than the full runs: runs marking and not, under
-		// checkptr, take CI's job past its time.
-		for range 2 {
-			if res := r.RegNativeCall(fn, []Value{Float(32)}, false); res.Err != nil {
-				t.Fatalf("%s: %v", name, res.Err)
+	for group := range slices.Chunk(names, jitMarkingGroup) {
+		collected += jitMarkingHeld(func() {
+			for _, name := range group {
+				fn, err := r.GetProp(Obj(r.Global()), r.Intern(name))
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				// Less work than the full runs: runs marking and not, under
+				// checkptr, take CI's job past its time.
+				for range 2 {
+					if res := r.RegNativeCall(fn, []Value{Float(32)}, false); res.Err != nil {
+						t.Fatalf("%s: %v", name, res.Err)
+					}
+				}
+				if disturb != nil {
+					disturb()
+				}
+				calls0, st0 := calls, r.RegNativeStats()
+				if res := r.RegNativeCall(fn, []Value{Float(96)}, false); res.Err != nil {
+					t.Fatalf("%s: %v", name, res.Err)
+				}
+				st := r.RegNativeStats()
+				work[name] = jitMarkingWork{calls: calls - calls0, hosts: st.Hosts - st0.Hosts + st.Guards - st0.Guards,
+					interpreted: st.Interpreted - st0.Interpreted, records: st.Records - st0.Records}
 			}
-		}
-		calls0, st0 := calls, r.RegNativeStats()
-		if res := r.RegNativeCall(fn, []Value{Float(96)}, false); res.Err != nil {
-			t.Fatalf("%s: %v", name, res.Err)
-		}
-		st := r.RegNativeStats()
-		work[name] = jitMarkingWork{calls: calls - calls0, hosts: st.Hosts - st0.Hosts + st.Guards - st0.Guards,
-			interpreted: st.Interpreted - st0.Interpreted, records: st.Records - st0.Records}
+		})
 	}
 	if st := r.RegNativeStats(); st.Entries == 0 {
 		t.Error("no test ran natively from its register code")
 	} else {
 		t.Logf("register code, marking %v: %d entries, %d host exits, %d deoptimizations, %d polls", marking, st.Entries, st.Hosts, st.Guards, st.Polls)
 	}
-	return work, jitMarkingCacheOf(r, "register code")
+	return work, jitMarkingCacheOf(r, "register code"), collected
+}
+
+// jitMarkingHeld runs f in a hold of jitMarkingHeldForTest's and returns 1
+// if a collection ran in it all the same -- the process's memory limit
+// (heavyMemoryLimitFor) has the collector run where the heap reaches it,
+// held off or not -- and 0 if none did.
+func jitMarkingHeld(f func()) int {
+	defer jitMarkingHeldForTest()()
+	n := jitGCCycles()
+	f()
+	if jitGCCycles() != n {
+		return 1
+	}
+	return 0
 }
 
 // jitMarkingAllocLimit is how much jitMarkingRun's tests may allocate: about
