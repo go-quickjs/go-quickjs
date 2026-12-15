@@ -123,6 +123,29 @@ func TestColorKeepsJoinCheckReadsState(t *testing.T) {
 	}
 }
 
+// TestColorKeepsUnwrittenKeepHasNoCell colors the keep cells of a function
+// one of whose keeps no value writes or reads -- a call built, then dropped
+// with its block -- where a loop's polls have a rehome plan: the keep is
+// given no cell, and the plan empties none. Taken for cell 0, it had been
+// listed as a dead keep's, and with no cell given, cell 0 was the level's
+// header's first word, which each rehome then emptied: a construction's
+// unfed deoptimization after an on-stack replacement's loop had native
+// code read its captured bindings' array as nil.
+func TestColorKeepsUnwrittenKeepHasNoCell(t *testing.T) {
+	t.Parallel()
+	c := keepColorCore(t)
+	f := c.f
+	f.Keeps = 1
+	plan := &rehomePlan{}
+	c.rehomes = []*rehomePlan{plan}
+	if err := c.colorKeeps(nil, nil, make([]int, f.NumValues()), nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.Keeps != 0 || len(plan.dead) != 0 {
+		t.Errorf("%d cells given, a rehome's dead keeps %v; want none of either", f.Keeps, plan.dead)
+	}
+}
+
 // keepColorCore is a core prepared for a small function, whose values
 // number past what TestColorKeepsHolderListedLater's hand-made values need.
 func keepColorCore(t *testing.T) *core {

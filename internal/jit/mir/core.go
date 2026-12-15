@@ -4703,7 +4703,17 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	// Each cell taken is the first free: the cells live are a heap of
 	// their ends, shifted 32 bits, and numbers, those that end before a
 	// keep begins freed (free, a set of cells) as it is met.
+	// A keep no value writes or reads -- its call built, then dropped as
+	// the passes found its block unreachable -- is given no cell
+	// (abi.MaxKeeps, as rehomeDeadKeeps reads it): left at 0, it had been
+	// taken for cell 0, which a poll's rehome then emptied as a dead
+	// keep's (jit.Rehome) -- with no cell at all given, the slot past the
+	// spill slots, the level's header's first word, its captured bindings'
+	// array (layHeader), which the code read next as nil.
 	phys := c.int32s(nk)
+	for k := range phys {
+		phys[k] = abi.MaxKeeps
+	}
 	live := c.words(min(nk, abi.MaxKeeps))[:0]
 	var free [(abi.MaxKeeps + 63) / 64]uint64
 	n := 0

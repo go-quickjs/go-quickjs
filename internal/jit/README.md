@@ -4490,8 +4490,10 @@ state that names that value in its own register again (`p = a`) takes
 the slot for unchanged and writes nothing there, as an exit does for a
 slot's own value. The same polls empty the keep cells no value
 live there reads (`abi.Rehome`'s `DeadKeeps`, mir's `rehomeDeadKeeps`):
-of the cells the allocation gave (`colorKeeps`), those that no value the
-state does not name is followed back to -- the follow above, which
+of the cells the allocation gave (`colorKeeps`; a keep no value writes or
+reads, its call dropped with its block by the passes, is given none, and
+names none), those that no value the state does not name is followed back
+to -- the follow above, which
 reaches every such value's sources or leaves no plan -- and, at run time
 (`jit.Rehome`), that no slot of the state takes its reference from: a
 loop-carried result not made yet may name, through its shadow phi, a
