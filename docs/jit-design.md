@@ -4568,9 +4568,24 @@ Left open from this step, besides the handlers' entry above:
 
 - `jitIn` weighs the level before it finds a built-in callee it then
   refuses, about 3 ns of each such call;
-- the site's questions asked again at every call, about 2 ns a per-site
-  answer in the call's description would save;
-- the operands copied to the VM's stack and cleared for each call;
+- the site's questions asked again at every call, and the operands
+  copied to the VM's stack and cleared for each call: the work to remove
+  from a call of a built-in from optimized code (`jitCallGo`,
+  `jitCallOwn`, `jitRegBuiltinMade`), as V8's code calls a builtin with
+  its descriptor fixed at compile time and its operands in registers and
+  frame slots the collector's maps cover. Measured by a CPU profile of
+  `json_stringify_built` (a Threadripper PRO 9985WX, 52 million calls of
+  394 ns): the glue between the call's routine and the built-in 48 ns a
+  call; `jitCallOwn`'s questions 9.5 ns, of which about 3 ns are answers
+  fixed for the site -- the instruction's kind, its marks, its argument
+  count, decoded again in `jitCallBuiltin` -- which belong in the
+  compiled site or its stub, the rest per call (the level and the run,
+  the callee, the site's learning, the cache's callee); the operands'
+  copy to the VM's stack and their clear about 5 ns, there because a
+  context's `GoArgs` are words the collector does not scan while the
+  built-in may allocate and run script, which operands handed over in
+  memory the collector scans would remove. Calls of script functions
+  are native calls and do not take this path;
 - source-map's `doQuickSort`, whose inlined comparator's `sub` leaves
   native code at every call in some runs, at the base too: landed, below
   ("Operators inlined that met nothing").
