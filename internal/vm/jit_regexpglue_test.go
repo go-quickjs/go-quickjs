@@ -616,6 +616,16 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 		`repProtoOverride("ababa")`,
 	}
 
+	// Exercise every short copy and every remainder after one or
+	// more full words. Distinct bytes expose a misplaced overlapping
+	// store in a gap, a capture or the tail.
+	for n := 0; n <= 32; n++ {
+		calls = append(calls, fmt.Sprintf(`repDollarAll("%s#%s!%s", /#([a-z]*)!/g, "[$1]")`,
+			"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"[:n],
+			"abcdefghijklmnopqrstuvwxyzabcdef"[:n],
+			"0123456789ABCDEFGHIJKLMNOPQRSTUV"[:n]))
+	}
+
 	// Exactly full and one byte into the next class, including the
 	// transition from the largest pool to a single allocation.
 	for _, room := range []int{jitRxStrRoom0, jitRxStrRoom1, jitRxStrRoom2, jitRxStrRoom3, jitRxStrRoom4, jitRxStrRoom5} {
