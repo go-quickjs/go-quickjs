@@ -6998,7 +6998,7 @@ func (sc *jitCompileScratch) growAsked(cur []jitRegAsked) []jitRegAsked {
 		if &cur[:cap(cur)][cap(cur)-1] == &chunk[sc.askedPos-1] && sc.askedPos+(n-cap(cur)) <= len(chunk) {
 			start := sc.askedPos - cap(cur)
 			sc.askedPos = start + n
-			return chunk[start : len(cur) : start+n]
+			return chunk[start : start+len(cur) : start+n]
 		}
 	}
 	next := sc.allocAsked(n)
