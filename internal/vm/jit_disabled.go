@@ -178,6 +178,8 @@ func (*Runtime) blTick(*closureCode, int64) {}
 // jitBLDrainDue asks for nothing: there is no baseline tier.
 func (*Runtime) jitBLDrainDue() {}
 
+func (cb *regCallback) poll() error { return cb.r.checkInterruptNow() }
+
 // regTickTail counts nothing: there is no budget.
 func (*Runtime) regTickTail(*closureCode) {}
 

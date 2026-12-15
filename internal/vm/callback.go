@@ -138,7 +138,7 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 	}
 	// The call counted, as callDirect counts it.
 	if r.interruptCounter--; r.interruptCounter <= 0 {
-		if err := r.checkInterruptNow(); err != nil {
+		if err := cb.poll(); err != nil {
 			return Undefined, err
 		}
 	}

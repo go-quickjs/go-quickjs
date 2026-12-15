@@ -1054,6 +1054,8 @@ kept too. Each call writes the window's registers and the frame record and
 enters the code (`nativeCallbackRun`): where the last call returned with no
 exit, the state and the context's top frame are still the frame's, and
 only the first instruction and the budget are given before the entry.
+With the JIT an interrupt poll also calls for making the top frame
+again, since the callback may now have baseline code.
 Anything else -- an exit, a throw, a frame given to a callee in place --
 goes on as the native loop does (`nativeDrive`), and the next call makes
 the state and the top frame again. The frame record is pushed for the call

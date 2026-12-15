@@ -291,7 +291,9 @@ A callback a built-in keeps across calls (`regCallback`) uses the same
 return handlers as an ordinary call. The feedback dispatcher counts the
 run toward the optimizing tier and its work toward the baseline tier,
 including when baseline code returns through those handlers. Resuming
-the built-in in Go spends neither budget again.
+the built-in in Go spends neither budget again. At an interrupt poll
+the callback resolves its dispatch table anew on the next native entry,
+so code installed during the poll can run in the same callback window.
 
 ## Code a record returns into
 

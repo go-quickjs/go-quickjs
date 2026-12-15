@@ -8105,7 +8105,11 @@ interrupt budget is cut at a due (`blDuePoll`), so that the next poll
 asks, and a template waiting for its batch comes due again after as much
 work again, which counts towards the batch once more; beside the
 optimizing tier, whose checks ask again for a template that waits, its
-code's polls stay as they were. A full ring leaves the template to come
+code's polls stay as they were. A kept callback whose optimized entry
+was judged slow bypasses those checks. Its ordinary interrupt poll
+counts a waiting template towards the batch again and lets the next
+entry use the code the poll installed (`regCallback.poll`).
+A full ring leaves the template to come
 due again after a little more work. The Go table counts the budget at
 returns only (`blTick`): a runtime the Go table runs has no baseline
 code. The optimizing tier's checks are armed as without the baseline

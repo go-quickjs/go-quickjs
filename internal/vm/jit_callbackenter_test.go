@@ -144,3 +144,46 @@ func TestJITCallbackCountsOnce(t *testing.T) {
 		}
 	})
 }
+
+// A kept callback bypasses the optimizing tier's checks once that tier
+// has judged its entry slow. Its polls must still advance a waiting
+// baseline batch and start using the code in the same callback window.
+func TestJITCallbackBaselinePoll(t *testing.T) {
+	t.Parallel()
+	regBothMarking(t, func(t *testing.T) {
+		setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier = true })
+		r := jitRuntimeForTest(t, Config{JIT: true}.withNative(true))
+		r.SetJITBackground(false)
+		r.jitCallThreshold, r.jitICThreshold = 60000, 60000
+		if _, err := r.Run(compileForTest(t, `
+			var sign = (x) => x < 0 ? -1 : x > 0 ? 1 : 0
+			sign(1)
+		`)); err != nil {
+			t.Fatal(err)
+		}
+		cb := r.regCallbackOf(regGlobalFn(t, r, "sign"), Undefined)
+		if cb == nil || cb.st == nil {
+			t.Fatal("no native callback")
+		}
+		defer cb.end()
+		cc := cb.cl.closureCode
+		cc.jitReg = &jitRegEntry{life: &jitEntry{entrySlow: true}}
+		cc.jitEnters = true
+		cc.blLeft = -100
+		r.jitTest.blBatch = r.jit.blQueued + 2*len(cb.c.rc.Code)
+		r.blDueOf(cc)
+		r.interruptCounter = 2
+		for _, x := range []int{1, -1} {
+			v, err := cb.call([]Value{Int(x)})
+			if err != nil || !v.IsNumber() || v.Number() != float64(x) {
+				t.Fatalf("sign(%d) = %v, %v", x, v, err)
+			}
+			if x == 1 && (cb.set == nil || cc.jitBL != nil) {
+				t.Fatal("first call did not leave a kept frame waiting for baseline code")
+			}
+		}
+		if cc.jitBL == nil || cb.ctx.table != nativeBaselineTable {
+			t.Fatal("callback did not enter its baseline code after the poll")
+		}
+	})
+}

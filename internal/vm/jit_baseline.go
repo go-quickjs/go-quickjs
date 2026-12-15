@@ -406,6 +406,24 @@ func (r *Runtime) jitBLDrainDue() {
 	}
 }
 
+// poll checks for an interrupt and for a kept callback's baseline code.
+// A callback whose optimized entry was too slow runs in the handlers
+// without the optimizing tier's checks. Count the waiting template
+// towards its batch here instead. The poll may have installed code,
+// so resolve the callback's dispatch table again on its next entry.
+func (cb *regCallback) poll() error {
+	r := cb.r
+	if err := r.checkInterruptNow(); err != nil || cb.st == nil {
+		return err
+	}
+	cc := cb.cl.closureCode
+	if cc.blLeft < 0 && cc.jitBL == nil && jitRegSlowEntered(cb.cl) {
+		r.blDueOf(cc)
+	}
+	cb.set = nil
+	return nil
+}
+
 // blDueOf is the baseline tier's ask for cc's code, its budget spent: the
 // function's code where the runtime has it (blAdopt), else the template
 // queued for its batch (jitBLEnqueue). With the tier alone, a template
