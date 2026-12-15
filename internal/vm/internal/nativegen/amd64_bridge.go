@@ -603,9 +603,13 @@ func (g *nativeGen) levelEnd() {
 // callee's level of it, on top, its window the one the call of Go's
 // routine wrote (the context's Locals), with no generator function's
 // level from it down to the run's (jitLevelGens), of a closure whose
-// register code is not typed and whose function has no calls in tail
-// position, and the
-// loop's top frame's Go frame made. Its frame's depth in the context's
+// register code is not typed, and the loop's top frame's Go frame made. A
+// level whose function makes calls in tail position is taken as any other:
+// its frame given to another function's code natively has that function's
+// header (mir's tailEntry lays it, its closure the one the call's checks
+// found), which the closure is read from, and a run's own frame Go gives
+// to another function's code (vm's jitRegTailTo) has no native context
+// for the rest of its stretch (inNC 0), nor after (jitInNCFor). Its frame's depth in the context's
 // InDepth: the runtime's for the run's own level, and for a native
 // callee's its depth word's (abi.LevelDepth), past the run's frame, the
 // frames of the calls inlined below it and a built-in loop's frame. Then
@@ -640,8 +644,7 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.Jcc(CondE, root)
 	// A native callee's level on top: no generator's resumption among the
 	// levels from it down to the run's (jitLevelGens), its closure's
-	// register code not typed, its function's calls in tail position
-	// none.
+	// register code not typed.
 	g.jitLevelGens(failEarly)
 	// Its closure, its frame's core's (abi.CoreAt): the level runs on top,
 	// its frame ending at the stack's top. R8 the runtime again.
@@ -655,10 +658,6 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.Load(R11, R11, coreRef)
 	a.Op(Test, R11, R11, true)
 	a.Jcc(CondE, failEarly)
-	a.Load(RSI, R11, off("closure.fn"))
-	a.LoadU8(RSI, RSI, off("Function.HasTailCall"))
-	a.Op(Test, RSI, RSI, false)
-	a.Jcc(CondNE, failEarly)
 	a.Load(RSI, R11, offClCode)
 	a.AddMem(RSI, R10, ncCCBase)
 	a.Load(RSI, RSI, offCCReg)
@@ -668,14 +667,8 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.Op(Test, RSI, RSI, false)
 	a.Jcc(CondNE, failEarly)
 	a.Jmp(depth)
-	// The run's own level: its function's calls in tail position none, the
-	// loop's top frame's closure's.
+	// The run's own level.
 	a.Bind(root)
-	a.Load(R11, R10, ncCl)
-	a.Load(R11, R11, off("closure.fn"))
-	a.LoadU8(R11, R11, off("Function.HasTailCall"))
-	a.Op(Test, R11, R11, false)
-	a.Jcc(CondNE, failEarly)
 	a.Bind(depth)
 	a.Bind(depthDone)
 	// The level's In words, R11.

@@ -85,8 +85,7 @@ func (r *Runtime) jitInCallee(callee Value) bool {
 const (
 	// jitInNoLoop: no native loop runs the run (jitState's inNC 0): Go's
 	// loop runs it -- the Go table's, typed code, a level Go unwound -- or
-	// its code is not the frame's own (a frame given away, code with
-	// calls in tail position).
+	// its code is not the frame's own (a frame given away).
 	jitInNoLoop = iota
 	// jitInBridged: the level is a native callee of a level the bridge
 	// entered from the handlers which Go has not taken over
@@ -98,9 +97,6 @@ const (
 	jitInNested
 	// jitInTyped: a native callee's level runs typed code.
 	jitInTyped
-	// jitInTail: the level's function has calls in tail position, which
-	// may give its frame away natively.
-	jitInTail
 	// jitInFramed: the loop's top frame's Go frame not made.
 	jitInFramed
 	// jitInGens: a native callee's level among whose levels from the
@@ -139,7 +135,7 @@ const (
 var jitInMissedNames = [jitInMissedReasons]string{"missed: inlined frame"}
 
 // jitInReasonNames are JITInRefusals' names of the reasons.
-var jitInReasonNames = [jitInReasons]string{"no loop", "bridged", "nested", "typed", "tail", "frame not made", "generators",
+var jitInReasonNames = [jitInReasons]string{"no loop", "bridged", "nested", "typed", "frame not made", "generators",
 	"left: operands", "left: receiver", "left: frames", "left: interrupt", "left: frame block", "left: room", "left: learning", "left: kept arguments", "left: other"}
 
 // jitInLoopBelow is 1 where the native callee's level in context idx is
@@ -230,9 +226,6 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 		return jitInBridged
 	}
 	root := s.regRunAt - 1
-	if nc := (*nativeCtx)(nativePtr(&s.inNC)); idx == root && (*closure)(nativePtr(&nc.cl)).fn.HasTailCall {
-		return jitInTail
-	}
 	if idx != root {
 		cl := r.jitCtxClosure(ctx)
 		switch {
@@ -242,8 +235,6 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 			return jitInGens
 		case cl == nil || cl.closureCode.reg == nil || cl.closureCode.reg.typed:
 			return jitInTyped
-		case cl.fn.HasTailCall:
-			return jitInTail
 		}
 	}
 	if nc := (*nativeCtx)(nativePtr(&s.inNC)); nc.framed != nc.depth {

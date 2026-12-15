@@ -518,9 +518,6 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.ShiftImm(Lsr, rD, rD, abi.DepthShift, true)
 	a.Load(rS, rS, coreRef)
 	a.Cbz(rS, failEarly, true)
-	a.Load(rT, rS, off("closure.fn"))
-	a.LoadU8(rT, rT, off("Function.HasTailCall"))
-	a.Cbnz(rT, failEarly, false)
 	a.Load(rS, rS, offClCode)
 	g.addMem(rS, rCtx, ncCCBase)
 	a.Load(rS, rS, offCCReg)
@@ -530,10 +527,6 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.B(depth)
 	// The run's own level, as amd64's.
 	a.Bind(root)
-	a.Load(rT, rCtx, ncCl)
-	a.Load(rT, rT, off("closure.fn"))
-	a.LoadU8(rT, rT, off("Function.HasTailCall"))
-	a.Cbnz(rT, failEarly, false)
 	a.Bind(depth)
 	a.Bind(depthDone)
 	// The level's In words, rS.

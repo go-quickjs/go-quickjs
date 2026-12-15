@@ -800,9 +800,8 @@ the run's context's `Base`'s -- or a native callee's level of it on top,
 its window the one its call of Go's routine wrote in the run's context
 (`Locals`), with no generator function's level from it down to the run's
 (`jitLevelGens`, by the levels' frame records, where a link has had a
-generator entry), of a closure whose register code is not typed and whose
-function has no calls in tail position; and the loop's top frame's Go
-frame made (the
+generator entry), of a closure whose register code is not typed; and the
+loop's top frame's Go frame made (the
 callee's is then the first past what Go has made, `nativeMake`). A level
 the bridge entered calls on the native context of the handlers that
 entered it (its context's `Native`), whose top frame its frame is, as
@@ -815,8 +814,18 @@ stack trace, `Function.caller`. `jitUnlevel`, `jitBack` and Go's end of
 the call put the count back. Before, each such call of Go took the level
 over (`jitBridgeTake`), a run of Go's from there on; a frame of the
 callee's that Go ends (`jitInEnd`) still does. A run whose frame
-was given to another function's code, or of a function with calls in
-tail position, names no native context (`jitInNCFor`). The level's
+was given to another function's code names no native context
+(`jitInNCFor`; `jitRegTailTo` sets none for the rest of the stretch in
+which Go gives it). A level whose function makes calls in tail position
+is taken as any other: a native callee's frame given to another
+function's code natively has that function's header, which its tail
+entry lays (mir's `tailEntry`, of the closure the call's checks found),
+the core `jitLevel` reads the closure from, and a run's own frame is
+given to another function's code only by Go, as above. Before, `jitLevel`
+refused such levels -- in Web Tooling's recursive descents nearly every
+caller -- 54,800 of their calls of Go a run of the tools left to Go, and
+`linkTail` refused a call in tail position whose caller's function was
+one (51,900 with the step before). The level's
 frame's depth is the runtime's frame depth for the run's own level, and
 for a native callee's its depth word's (`abi.LevelDepth`): past the run's
 frame, the frames of the calls inlined below it, and one for a level a
@@ -830,7 +839,7 @@ past the views Go may make, by the frames from the run's to the
 level's. A call of Go `jitIn` does not make is
 counted by why (`JITInRefusals`, `-jitreport`): `no loop`, `bridged` (a
 native callee of a level the bridge entered),
-`nested`, `generators`, `typed`, `tail`, `frame not made`, or, where it
+`nested`, `generators`, `typed`, `frame not made`, or, where it
 may, what it found (`left: ...`).
 
 One native context serves the calls of every level of its loop's runs,

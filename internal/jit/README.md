@@ -7993,11 +7993,13 @@ views Go may make, by the frames from the run's to the level's; or a level the
 bridge entered, which calls on the native context that entered it, its
 frame that context's top frame, whose Go frame is counted made while the
 call is under way and made only where Go reads one (`In`'s
-`InFramed`). It is not typed code, a function with calls in tail
-position, a native callee of a level the bridge entered that Go has not
-taken over, or a native callee's with a generator function's level from
+`InFramed`). It is not typed code, a native callee of a level the bridge
+entered that Go has not taken over, or a native callee's with a generator function's level from
 it down to the run's, found by the levels' frame records where a link has
-had a generator entry (`jitLevelGens`). A callee's runs count toward its compile as any call's do
+had a generator entry (`jitLevelGens`). A level whose function makes
+calls in tail position may call so too: a frame given to another
+function's code natively has that function's header, which `jitLevel`
+reads its closure from (docs/calls.md). A callee's runs count toward its compile as any call's do
 (its returns), and leave its next call to Go once its budget is spent;
 whether to compile it for its native callers at once is decided as Go
 learns it, by its caller's site's call frequency (vm's

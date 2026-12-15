@@ -4454,9 +4454,18 @@ Left open, in order:
   "Deep calls in tail position: inlined frames' and built-ins'" below,
   which took 52% to 78% of them, and what it leaves): 8,600 to 35,900 a
   Web Tooling tool, most of them a native callee's own calls of
-  functions with no code that `linkTail` does not take; and
-  `linkTail`'s refusal of a level whose
-  function makes calls in tail position (`jitLevel`'s "tail").
+  functions with no code that `linkTail` does not take. The largest
+  part, 140,000 of the 18 tools' 226,000, never reached `linkTail`: a
+  callee the call's site learned whose link has no body left at the
+  jump's guard (mir's `windowTailJump`); and `jitLevel` refused a level
+  whose function makes calls in tail position -- linkTail's caller, and
+  jitIn's and linkIn's level (54,800 calls left to Go a run). Both taken
+  (see "Calls in tail position of learned callees with no code" below):
+  the native callees' own exits there 229,900 to 99,600 (`-jitheld`).
+  What is left of them: a caller's call no description serves (made
+  from a left-out path, through `call` or `apply`, a construction),
+  21,000; a level the bridge entered, 11,000; jitLevel's other refusals,
+  6,200; the inlined frames' calls, 88,000.
 - *A left-out path planned only where the frame can go deep:* the deep
   path of an inlined frame's call in tail position, its join with the
   shallow path, changes the register allocation of code that never goes
@@ -4691,6 +4700,42 @@ callback at `cli.js:399345` in every tool), typescript's `tryScan`,
 alone, and the control's compile-order kinds. Web Tooling's answers are
 the interpreter's in 20 processes with both tiers and 20 with the
 optimizing tier alone.
+
+#### Calls in tail position of learned callees with no code
+
+Counted at `e71f19553`, one process a Web Tooling tool with the JIT: the
+native callees' own exits at calls in tail position deep in the stack
+were 226,000 in the 18 tools, 140,000 of them calls of functions with no
+code, which linkTail did not make; with the clocks held (`-jitheld`),
+229,900. Two causes, two steps:
+
+- *A learned callee whose link has no body goes to linkTail* (mir's
+  `windowTailJump`): where the site learned the callee, the jump to it
+  had left at its guard when the callee's link had no body -- not
+  compiled yet, or let go of by the cache -- never reaching `tailLink`.
+  Exits 229,900 to 167,100, linkTail's calls in tail position 1,900 to
+  18,500; its refusals of what it now met were the callers jitLevel
+  refused, 65,800.
+- *jitLevel takes a level whose function makes calls in tail position*
+  (nativegen's `jitLevel`, the VM's `jitInWhyNot`): its frame given to
+  another function's code natively has that function's header, which
+  the closure is read from, and a run's own frame Go gives away has no
+  native context after (docs/calls.md). Exits 167,100 to 99,600,
+  linkTail's calls 48,900; jitIn's refusals "tail", 54,800 calls of Go a
+  run, gone (typescript: jitIn's calls 21,000 to 24,500, linkIn's 30,700
+  to 41,200, its "nested" refusals 6,600 to 21).
+
+Linking every native call's marker for linkTail, not the generic calls'
+alone, was tried and dropped: its "caller's call not linked" refusals
+stayed at 21,100 against 21,400. Web Tooling's answers are the
+interpreter's in 20 processes with both tiers and 20 with the optimizing
+tier alone. Timed together with jitIn's checks of a call made before it
+weighs the level, on an AMD Ryzen 9 9950X3D2 at two placements and its
+movers at four: Web Tooling's one run in a process 4.0% shorter in all
+(typescript's 9.8%, terser's 5.4%, prettier's 4.2%), its runs after the
+warm-up 0.4% to 0.7%; Octane and Are We Fast Yet level (-0.1%, +0.3%);
+the micro-benchmarks 1.000 by the geometric mean, none 3% slower at four
+placements.
 
 #### A comparison that runs script from optimized code
 
