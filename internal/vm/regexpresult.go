@@ -109,7 +109,7 @@ func matchResultOf[_ any](r *Runtime, re *regexp.Regexp, caps []int, input *Stri
 	n := len(caps) / 2
 	t := r.matchLayout
 	// Under a memory limit buildMatchResult cuts by its rule (kept).
-	if t == nil || t.shape.proto != r.proto.array || n > matchBlockMax || re.Flags()&regexp.FlagHasIndices != 0 || r.meter != nil {
+	if t == nil || t.proto != r.proto.array || n > matchBlockMax || re.Flags()&regexp.FlagHasIndices != 0 || r.meter != nil {
 		return r.buildMatchResult(re, caps, input)
 	}
 	k := 0
@@ -136,7 +136,7 @@ func matchResultOf[_ any](r *Runtime, re *regexp.Regexp, caps []int, input *Stri
 	}
 	groups := r.groupsObject(r.groupsLayoutOf(re), elems)
 	arr.setVals(arr.vals()[:3])
-	arr.shape = t.shape
+	arr.shape = t
 	arr.vals()[0] = Int(caps[0])
 	arr.vals()[1] = Str(input)
 	arr.vals()[2] = groups

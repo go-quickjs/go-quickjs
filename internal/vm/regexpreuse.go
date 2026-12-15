@@ -252,7 +252,7 @@ func execReuseAt[_ any](tb *execReuseTable, site *execReuseSite, n int) *execReu
 func matchResultReused[_ any](r *Runtime, tbp **execReuseTable, rc execReuseCall, re *regexp.Regexp, caps []int, input *String) *Object {
 	n := len(caps) / 2
 	t, site := r.matchLayout, rc.site
-	if t == nil || t.shape.proto != r.proto.array || n > matchBlockMax || re.Flags()&regexp.FlagHasIndices != 0 || site.l >= len(rc.locals) || site.s >= len(rc.locals) ||
+	if t == nil || t.proto != r.proto.array || n > matchBlockMax || re.Flags()&regexp.FlagHasIndices != 0 || site.l >= len(rc.locals) || site.s >= len(rc.locals) ||
 		!site.strs && n <= 4 {
 		return matchResultOf[struct{}](r, re, caps, input)
 	}
@@ -320,7 +320,7 @@ func matchResultReused[_ any](r *Runtime, tbp **execReuseTable, rc execReuseCall
 	}
 	groups := r.groupsObject(r.groupsLayoutOf(re), elems)
 	arr.setVals(arr.vals()[:3])
-	arr.shape = t.shape
+	arr.shape = t
 	arr.vals()[0] = Int(caps[0])
 	arr.vals()[1] = Str(input)
 	arr.vals()[2] = groups

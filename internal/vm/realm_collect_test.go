@@ -358,7 +358,7 @@ func TestRealmCachesAreItsOwn(t *testing.T) {
 	if re.has == nil || re.deep == nil || re.matchLayout == nil || re.iterResultShape == nil || re.argsLayouts[1] == nil {
 		t.Errorf("the realm has no caches of its code: %v %v %v %v %v", re.has != nil, re.deep != nil, re.matchLayout != nil, re.iterResultShape != nil, re.argsLayouts[1] != nil)
 	}
-	if re.matchLayout.shape.proto == r.proto.array {
+	if re.matchLayout.proto == r.proto.array {
 		t.Error("the realm's match layout is the first's")
 	}
 	// A read whose site has given up asks the realm's shared cache.
@@ -461,5 +461,30 @@ func TestShapeBudgetRealms(t *testing.T) {
 	// which the tree holds until the next (liveShapes).
 	if n := liveShapes(r); n > sweepSlack {
 		t.Errorf("%d shapes left of %d realms'", n, realms)
+	}
+}
+
+// The first exec result supplies the realm's match layout. After a later
+// match replaces the legacy statics it must no longer hold the first input.
+func TestMatchLayoutReleasesInput(t *testing.T) {
+	// Serial: forces collections to check that the input is released.
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `/(?<part>a)/.exec("a".repeat(1024 * 1024)).input`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := weak.Make(v.String())
+	if r.matchLayout == nil {
+		t.Fatal("no match layout")
+	}
+	if _, err := r.Run(compileForTest(t, `/b/.exec("b"); 0`)); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		runtime.GC()
+	}
+	if ref.Value() != nil {
+		t.Fatal("first match input still reachable")
 	}
 }

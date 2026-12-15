@@ -1058,13 +1058,6 @@ func newArgumentsStorage(s *shape, n int) *argumentsObject0 {
 	return newArgumentsObject0(s)
 }
 
-// argsLayout keeps the shape and initial values of a match result's
-// three properties: index, input and groups.
-type argsLayout struct {
-	shape *shape
-	vals  [3]Value
-}
-
 // layoutShapeOf is the shared shape of a freshly made arguments object
 // or match result. A loose shape shares a copy of its keys until changed.
 func layoutShapeOf(o *Object) *shape {
@@ -1076,16 +1069,6 @@ func layoutShapeOf(o *Object) *shape {
 		s = &shape{proto: s.proto, loose: true, n: 3, keys: slices.Clone(s.keys[:3])}
 	}
 	return s
-}
-
-func layoutOf(o *Object) *argsLayout {
-	s := layoutShapeOf(o)
-	if s == nil {
-		return nil
-	}
-	t := &argsLayout{shape: s}
-	copy(t.vals[:], o.vals())
-	return t
 }
 
 // mapArguments aliases each index to the parameter it was passed to.

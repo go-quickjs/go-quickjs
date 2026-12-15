@@ -915,13 +915,13 @@ func (r *Runtime) buildMatchResult(re *regexp.Regexp, caps []int, input *String)
 
 	// index, input and groups, and where the d flag asks for them the indices
 	// as well, go in the room the array was made with. Without the d flag,
-	// every result has the first's three properties, which are copied from
-	// it with values of its own.
+	// share only the shape. Keeping the first result's values would keep
+	// its input and named captures alive for the life of the realm.
 	gl := r.groupsLayoutOf(re)
 	groups := r.groupsObject(gl, elems)
-	if t := r.matchLayout; t != nil && !hasIndices && t.shape.proto == arr.proto() {
-		arr.setVals(append(arr.vals(), t.vals[:]...))
-		arr.shape = t.shape
+	if t := r.matchLayout; t != nil && !hasIndices && t.proto == arr.proto() {
+		arr.setVals(arr.vals()[:3])
+		arr.shape = t
 		arr.vals()[0] = Int(caps[0])
 		arr.vals()[1] = Str(input)
 		arr.vals()[2] = groups
@@ -931,7 +931,7 @@ func (r *Runtime) buildMatchResult(re *regexp.Regexp, caps []int, input *String)
 	arr.setOwnRaw(atomInput, Str(input), propDefault)
 	arr.setOwnRaw(atomGroups, groups, propDefault)
 	if !hasIndices && r.matchLayout == nil {
-		r.matchLayout = layoutOf(arr)
+		r.matchLayout = layoutShapeOf(arr)
 	}
 
 	// The d flag asks for where each group matched as well as what it matched,

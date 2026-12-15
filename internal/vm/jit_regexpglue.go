@@ -309,15 +309,15 @@ func (r *Runtime) jitRegExpEnsure() {
 
 // jitRegExpEnsureMatchLayout initializes r.matchLayout for the active realm
 // if no match result has populated it yet.
-func (r *Runtime) jitRegExpEnsureMatchLayout() *argsLayout {
-	if t := r.matchLayout; t != nil && t.shape.proto == r.proto.array {
+func (r *Runtime) jitRegExpEnsureMatchLayout() *shape {
+	if t := r.matchLayout; t != nil && t.proto == r.proto.array {
 		return t
 	}
 	arr := r.newArrayFrom(nil)
 	arr.setOwnRaw(atomIndex, Int(0), propDefault)
 	arr.setOwnRaw(atomInput, Str(emptyString), propDefault)
 	arr.setOwnRaw(atomGroups, Undefined, propDefault)
-	t := layoutOf(arr)
+	t := layoutShapeOf(arr)
 	r.matchLayout = t
 	return t
 }
@@ -429,7 +429,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 			return
 		}
 		t := r.jitRegExpEnsureMatchLayout()
-		if t == nil || t.shape == nil || t.shape.proto != r.proto.array {
+		if t == nil || t.proto != r.proto.array {
 			return
 		}
 		var arr *Object
@@ -441,7 +441,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 			strs = make([]String, k)
 		}
 		arr.setVals(arr.vals()[:3])
-		arr.shape = t.shape
+		arr.shape = t
 		arr.vals()[2] = Undefined
 		for i := range strs {
 			strs[i].ascii = true
@@ -626,12 +626,11 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		return
 	}
 	t := r.jitRegExpEnsureMatchLayout()
-	if t == nil || t.shape == nil || t.shape.proto != r.proto.array {
+	if t == nil || t.proto != r.proto.array {
 		return
 	}
 	sz := min(2*max(pool.Size, abi.PoolSize), jitRegExpPoolCap)
 	pool.Size = sz
-	sh := t.shape
 	proto := r.proto.array
 	for i := range int(sz) {
 		var arr *Object
@@ -647,7 +646,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 			arr, strs = newMatchBlock[[4]Value, [4]String](proto, 4, 4)
 		}
 		arr.setVals(arr.vals()[:3])
-		arr.shape = sh
+		arr.shape = t
 		arr.vals()[2] = Undefined
 		for k := range strs {
 			strs[k].ascii = true

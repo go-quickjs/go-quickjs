@@ -712,7 +712,7 @@ type Realm struct {
 	argsLayouts [2]*shape
 	// matchLayout is the layout of a match result made by a regexp without
 	// the d flag, from the first one made.
-	matchLayout *argsLayout
+	matchLayout *shape
 	// iterResultShape is the shape of a { value, done } result, from the
 	// first one made.
 	iterResultShape *shape

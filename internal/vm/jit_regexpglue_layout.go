@@ -46,7 +46,6 @@ func RegExpLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[String](),
 		reflect.TypeFor[Value](),
 		reflect.TypeFor[legacyRegExpStatics](),
-		reflect.TypeFor[argsLayout](),
 		reflect.TypeFor[execReuseTable](),
 		reflect.TypeFor[execReuseEntry](),
 		reflect.TypeFor[execReuseSite](),

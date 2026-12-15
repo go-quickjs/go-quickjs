@@ -126,7 +126,6 @@ type emitter struct {
 	offStrASCII       int32
 	offStrEndsH       int32
 	offStrStartsL     int32
-	offMLShape        int32
 	offPoolObjects    int32
 	offPoolCount      int32
 	offPoolSize       int32
@@ -395,8 +394,6 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offStrASCII = r.off("String.ascii")
 	e.offStrEndsH = r.off("String.endsHigh")
 	e.offStrStartsL = r.off("String.startsLow")
-
-	e.offMLShape = r.off("argsLayout.shape")
 
 	e.offPoolObjects = r.off("ObjectPool.Objects")
 	e.offPoolCount = r.off("ObjectPool.Count")
@@ -1705,7 +1702,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.OpImm(aluCmp, r6, e.matchBlockMax, true)
 	m.Jcc(condA, e.bail)
 
-	// Load reuseTable, clean cell, matchLayout.shape.
+	// Load reuseTable, clean cell and match result shape.
 	m.Load(r8, r2, e.offRTRealm) // r8 = *Realm
 	m.Load(r9, r8, e.offRealmRx) // r9 = *jitRegExpRealm
 	m.Load(r10, r9, e.offRxRealmRTbl)
@@ -1718,9 +1715,6 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Op(aluTest, r0, r0, false)
 	m.Jcc(condE, e.bail)
 	m.Load(r8, r8, e.offRealmML) // r8 = matchLayout
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condE, e.bail)
-	m.Load(r8, r8, e.offMLShape) // r8 = matchLayout.shape
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, e.bail)
 
