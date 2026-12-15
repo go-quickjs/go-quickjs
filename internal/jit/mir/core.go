@@ -934,19 +934,39 @@ func (c *core) domOrder() ([]int, []int) {
 }
 
 // everyTurn tells the blocks that run on every turn of the innermost loop
-// holding them: each dominates every back edge's source of that loop, so
-// that no turn goes round without passing it. A loop inside another is
-// weighed as running on each of the outer's turns, as the allocation
-// weighs every block it holds (run); whether it runs at all on one is
-// that weighing's, not the call's. Found where callSavesOf first asks, of
-// the function's dominator tree (ssa.Func's DomOrder) and its loops
-// (loopMasks).
+// holding them: each dominates every latch of that loop -- a block of the
+// loop that goes to its entry -- so that no turn goes round without
+// passing it. A loop inside another is weighed as running on each of the
+// outer's turns, as the allocation weighs every block it holds (run);
+// whether it runs at all on one is that weighing's, not the call's. Found
+// where callSavesOf first asks, of the function's dominator tree
+// (ssa.Func's DomOrder) and its loops (loopMasks).
+//
+// A loop's entry is its header where the header dominates the loop's
+// blocks, and its latches the sources of its back edges. The builder
+// marks a loop's header by the register code's PCs (ssa's
+// markBackedges), the first block of its body, which need not dominate
+// the loop: a loop entered at a test laid after its body -- a condition
+// the step-and-branch does not take, a body past its reach, which jumps
+// back through a jump of its own -- and a loop of a compile entered in
+// its middle as well as at its start (an on-stack entry at an inner
+// loop, a generator's resumption) are entered elsewhere. Its entry is
+// then the loop's block first in the dominator tree's walk, which
+// dominates the rest, and its latches the entry's predecessors in the
+// loop: taken by the marked header, no block of the body ran on every
+// turn, and a loop of thousands of calls had weighed none of them
+// (callSaves), its phis kept in registers saved and restored at every
+// call.
 type everyTurn struct {
 	pre, post []int
 	// headers are the loops' headers, by their bits in loopMasks.
 	headers  [64]*ssa.Block
 	nheaders int
 	made     bool
+	// entries are, by bit, the loops' entries: the header where it
+	// dominates the loop, the loop's block first in the dominator tree's
+	// walk where it does not, found in one walk of the blocks laid out.
+	entries [64]*ssa.Block
 }
 
 // runs reports whether b runs on every turn of the innermost loop holding
@@ -959,25 +979,49 @@ func (t *everyTurn) runs(c *core, b *ssa.Block) bool {
 		for _, h := range c.f.Blocks {
 			if h.LoopHeader && t.nheaders < len(t.headers) {
 				t.headers[t.nheaders] = h
+				t.entries[t.nheaders] = h
 				t.nheaders++
+			}
+		}
+		c.steps += len(c.order)
+		for _, x := range c.order {
+			for m := masks[x.ID]; m != 0; m &= m - 1 {
+				if k := bits.TrailingZeros64(m); t.pre[x.ID] < t.pre[t.entries[k].ID] {
+					t.entries[k] = x
+				}
 			}
 		}
 	}
 	var inner *ssa.Block
+	k := 0
 	for m := masks[b.ID]; m != 0; m &= m - 1 {
-		if h := t.headers[bits.TrailingZeros64(m)]; inner == nil || bits.OnesCount64(masks[h.ID]) > bits.OnesCount64(masks[inner.ID]) {
-			inner = h
+		if i := bits.TrailingZeros64(m); inner == nil || bits.OnesCount64(masks[t.headers[i].ID]) > bits.OnesCount64(masks[inner.ID]) {
+			inner, k = t.headers[i], i
 		}
 	}
 	if inner == nil {
 		return true
 	}
+	if e := t.entries[k]; e != inner {
+		// The loop's latches: its entry's predecessors in the loop.
+		for _, p := range e.Preds {
+			if masks[p.ID]&(1<<k) != 0 && !t.dominates(b, p) {
+				return false
+			}
+		}
+		return true
+	}
 	for i, p := range inner.Preds {
-		if inner.Backedge[i] && !(t.pre[b.ID] <= t.pre[p.ID] && t.post[p.ID] <= t.post[b.ID]) {
+		if inner.Backedge[i] && !t.dominates(b, p) {
 			return false
 		}
 	}
 	return true
+}
+
+// dominates reports whether a dominates b.
+func (t *everyTurn) dominates(a, b *ssa.Block) bool {
+	return t.pre[a.ID] <= t.pre[b.ID] && t.post[b.ID] <= t.post[a.ID]
 }
 
 // across is what it costs in a register at the calls it lives across,

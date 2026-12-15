@@ -371,25 +371,22 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 }
 
 // linearStepsBound is how many times the steps of the compile's phase p
-// TestJITCompileLinear holds eight times the values to: 24, and 32 for the
+// TestJITCompileLinear holds eight times the values to: 24, and 48 for the
 // encoding, whose steps are its rounds of shortening jumps, each a walk of
 // the jumps shortened and open (the assemblers' Finish), how many rounds a
 // compile takes its code's layout's: the hints' encoding on amd64 takes 52
-// steps a statement up to 4,000 statements and 171 from 8,000 on, at
-// 16,000 too -- one round, then three, past a code's size, and no more --
-// 26.3 times the steps for eight times the statements. TestJITCompileWork
-// holds their count to its record.
+// steps a statement up to 4,000 statements and 243 from 8,000 on, at
+// 16,000 too -- one round, then some five, past a code's size, and no
+// more -- 37.3 times the steps for eight times the statements (171 a
+// statement and 26.3 times while the loop's phis were in registers from
+// 8,000 on, mir's everyTurn). A count growing with the code's size would
+// pass 64 times. TestJITCompileWork holds their count to its record.
 func linearStepsBound(p mir.Phase) int64 {
 	if p == mir.PhaseEncode {
-		return 32
+		return 48
 	}
 	return 24
 }
-
-// linearRegs are the registers an architecture's allocation gives values,
-// general and floating-point: amd64's 16 and 16, arm64's 32 and 32, a few
-// of each kept by the code.
-var linearRegs = map[string]int{"amd64": 32, "arm64": 64}
 
 // linearLicmExits are the shapes whose licm walk is held to the sum over
 // their exits of the loops each leaves, by that sum (TestJITCompileLinear).
@@ -546,19 +543,17 @@ func TestJITCompileLinear(t *testing.T) {
 			// none at 1,000 diamonds, 24,007 steps at 8,000 -- does no work
 			// at the smaller to hold the larger's to.
 			//
-			// The scan's and the saves' work is bounded by the registers,
-			// not by the smaller compile's: the scan looks at the intervals
-			// active in registers at each interval it meets, and the saves
-			// are the values live in registers across each call, each
-			// saved. How many a call has is the allocation's: in the
-			// hints' loop of 2n string additions the loop's phis are in
-			// their slots across the calls at 1,000 statements and in
-			// registers at 8,000 -- 1.3 saves a call, then 5 on amd64 and
-			// 12 on arm64 -- 30 and 72 times the steps for eight times the
-			// calls, every one of them saved. So each is held at the larger
-			// size to linearRegs a value, and its bytes to 64 a register a
-			// value -- a save's record of 48 bytes and its call's tables
-			// -- where the ratio does not hold.
+			// The saves' work is the values live in registers across each
+			// call, each saved: in the hints' loop of 2n string additions
+			// the loop's phis had been in their slots across the calls at
+			// 1,000 statements and in registers at 8,000 -- 1.3 saves a
+			// call, then 5 on amd64 and 12 on arm64, 30 and 72 times the
+			// steps for eight times the calls -- where the loop, past its
+			// step-and-branch's reach, has its body's first block marked
+			// its header and the calls had been weighed as running on no
+			// turn (mir's everyTurn). They are in their slots at both
+			// sizes, and the scan and the saves are held to the ratio as
+			// every phase is.
 			//
 			// The code's emission and encoding grow their lists by append
 			// -- the cold paths, the fixups, the labels, the code -- in no
@@ -573,16 +568,14 @@ func TestJITCompileLinear(t *testing.T) {
 			// 16.6 KB at 4,000, 8,000 and 16,000, had been 17.4 times.
 			for i, v := range jitCPUVariants {
 				for p := mir.Phase(0); p < mir.NumPhases; p++ {
-					regBound := p == mir.PhaseScan || p == mir.PhaseSaves
-					regs := int64(linearRegs[v.arch] * b.values)
-					if b.steps[i][p] > linearStepsBound(p)*max(s.steps[i][p], 2*small) && !(regBound && b.steps[i][p] <= regs) {
+					if b.steps[i][p] > linearStepsBound(p)*max(s.steps[i][p], 2*small) {
 						t.Errorf("%s, the compile's %s: eight times the values took %.1f times the steps", v.name, p, float64(b.steps[i][p])/float64(max(s.steps[i][p], 1)))
 					}
 					bytesBound := int64(16)
 					if p == mir.PhaseEmit || p == mir.PhaseEncode {
 						bytesBound = 20
 					}
-					if b.bytes[i][p] > bytesBound*max(s.bytes[i][p], 1<<10) && !(regBound && b.bytes[i][p] <= 64*regs) {
+					if b.bytes[i][p] > bytesBound*max(s.bytes[i][p], 1<<10) {
 						t.Errorf("%s, the compile's %s: eight times the values allocated %.1f times the bytes", v.name, p, float64(b.bytes[i][p])/float64(max(s.bytes[i][p], 1)))
 					}
 				}

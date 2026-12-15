@@ -5504,16 +5504,46 @@ and may go before it; the projection counts it after.
     - arm64's compiles are not the same from run to run with
       `-jitheld` (the calls' markers laid elsewhere), as at e71f19553:
       `compilediff native` compares amd64's code alone.
-    - A question of the code's, not of the compile's cost: in a loop of
-      2n calls of Go a turn (`TestJITCompileLinear`'s hints shape, n
-      string additions of two calls each), the loop's phis are in their
-      slots across the calls at n = 1,000 and in registers at n =
-      8,000, each then saved and restored at every call -- 3 saves a
-      call on amd64 and 5 on arm64 of 5 and 12 in all, 1.3 at 1,000.
-      Whether the saves' weighing (`callSaves`) should send a phi live
-      across so many calls a turn to its slot, as V8's allocator spills a
-      range at each call it spans, is open; the compile's work is linear
-      in the calls, bounded by the registers (the test holds it so).
+    - A question of the code's, answered: in a loop of 3n calls of Go a
+      turn (`TestJITCompileLinear`'s hints shape, n statements of two
+      string additions each), the loop's phis had been in their slots
+      across the calls at n = 1,000 and in registers at n = 8,000, each
+      then saved and restored at every call. Not the number of calls:
+      the loop's shape. At 8,000 the register compiler's step-and-branch
+      cannot reach the body's start, so the body falls into the loop's
+      test, which jumps back through a jump of its own and is entered
+      from before the loop; the builder, marking headers by PC
+      (`markBackedges`), marks the body's first block, which the test
+      dominates, and the saves' weighing (`everyTurn`) found no call of
+      the body running on every turn, weighing all 24,000 at nothing.
+      `everyTurn` now takes such a loop's entry by dominance, the loop's
+      block first in the dominator tree's walk, and its latches as the
+      entry's predecessors in the loop: the phis are in their slots at
+      both sizes, as V8's allocator keeps in its slot any value live
+      across a call (a call clobbers every allocatable register, its
+      range split and spilled, the spill hoisted to the loop's header:
+      register-allocator.cc's `FindOptimalSplitPos`,
+      `FindOptimalSpillingPos`). The same entry is taken for every loop
+      its marked header does not dominate: a loop entered at a test laid
+      after its body -- a condition the step-and-branch does not take,
+      as well as a body past its reach -- and the loops of a compile
+      entered in their middle as well as at their start (an on-stack
+      entry at an inner loop, a generator's resumption), whose calls had
+      been weighed at nothing too. The code of 2 of the V8 suite's 100
+      compiles, 23 of the micro-benchmarks' 978 and some 60 of Octane's
+      1,240 changed with it (43 of those 60 compiles of more than one
+      entry), Are We Fast Yet's 297 the same.
+    - The builder's loop headers for loops entered elsewhere: a header
+      marked by PC that does not dominate its loop (above) leaves the
+      passes that take a header as the loop's entry with the wrong block
+      -- LICM, whose preheader is the header's predecessor off the back
+      edges (a marked header entered from its test alone has none, and
+      nothing is hoisted from its loop), OSR's entries at the header's
+      PC, the back edge's poll (on the edge into the body, still once a
+      turn), and the phis, which sit in the test and not in the marked
+      header. Marking the dominating entry as the header would answer
+      them all, but moves OSR entries, polls and phi placement: a change
+      of its own, with its own gates.
     - The emission's and the encoding's lists -- mir's cold paths, the
       assemblers' fixups, labels and code -- grow by append, some five
       times a list's final length allocated once it grows by a quarter:

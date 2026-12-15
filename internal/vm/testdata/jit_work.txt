@@ -318,7 +318,7 @@ spill400 amd64-sse2 intervals steps 0
 spill400 amd64-sse2 intervals bytes 27264
 spill400 amd64-sse2 hints steps 0
 spill400 amd64-sse2 hints bytes 64512
-spill400 amd64-sse2 scan steps 55780
+spill400 amd64-sse2 scan steps 55965
 spill400 amd64-sse2 scan bytes 158960
 spill400 amd64-sse2 saves steps 28
 spill400 amd64-sse2 saves bytes 103800
@@ -338,7 +338,7 @@ spill400 amd64-sse41 intervals steps 0
 spill400 amd64-sse41 intervals bytes 27264
 spill400 amd64-sse41 hints steps 0
 spill400 amd64-sse41 hints bytes 64512
-spill400 amd64-sse41 scan steps 55780
+spill400 amd64-sse41 scan steps 55965
 spill400 amd64-sse41 scan bytes 158960
 spill400 amd64-sse41 saves steps 28
 spill400 amd64-sse41 saves bytes 103800
@@ -358,7 +358,7 @@ spill400 amd64-avx intervals steps 0
 spill400 amd64-avx intervals bytes 27264
 spill400 amd64-avx hints steps 0
 spill400 amd64-avx hints bytes 64512
-spill400 amd64-avx scan steps 55780
+spill400 amd64-avx scan steps 55965
 spill400 amd64-avx scan bytes 158960
 spill400 amd64-avx saves steps 28
 spill400 amd64-avx saves bytes 103800
@@ -378,7 +378,7 @@ spill400 amd64-avx-padjcc intervals steps 0
 spill400 amd64-avx-padjcc intervals bytes 27264
 spill400 amd64-avx-padjcc hints steps 0
 spill400 amd64-avx-padjcc hints bytes 64512
-spill400 amd64-avx-padjcc scan steps 55780
+spill400 amd64-avx-padjcc scan steps 55965
 spill400 amd64-avx-padjcc scan bytes 158960
 spill400 amd64-avx-padjcc saves steps 28
 spill400 amd64-avx-padjcc saves bytes 103800
@@ -398,7 +398,7 @@ spill400 arm64 intervals steps 0
 spill400 arm64 intervals bytes 27264
 spill400 arm64 hints steps 0
 spill400 arm64 hints bytes 64512
-spill400 arm64 scan steps 79909
+spill400 arm64 scan steps 80094
 spill400 arm64 scan bytes 192784
 spill400 arm64 saves steps 72
 spill400 arm64 saves bytes 108664
@@ -418,7 +418,7 @@ spill400 arm64-jscvt intervals steps 0
 spill400 arm64-jscvt intervals bytes 27264
 spill400 arm64-jscvt hints steps 0
 spill400 arm64-jscvt hints bytes 64512
-spill400 arm64-jscvt scan steps 79909
+spill400 arm64-jscvt scan steps 80094
 spill400 arm64-jscvt scan bytes 192784
 spill400 arm64-jscvt saves steps 72
 spill400 arm64-jscvt saves bytes 108664
@@ -918,7 +918,7 @@ holders400 amd64-sse2 intervals steps 0
 holders400 amd64-sse2 intervals bytes 12288
 holders400 amd64-sse2 hints steps 0
 holders400 amd64-sse2 hints bytes 19504
-holders400 amd64-sse2 scan steps 3366
+holders400 amd64-sse2 scan steps 3370
 holders400 amd64-sse2 scan bytes 39712
 holders400 amd64-sse2 saves steps 852
 holders400 amd64-sse2 saves bytes 94600
@@ -938,7 +938,7 @@ holders400 amd64-sse41 intervals steps 0
 holders400 amd64-sse41 intervals bytes 12288
 holders400 amd64-sse41 hints steps 0
 holders400 amd64-sse41 hints bytes 19504
-holders400 amd64-sse41 scan steps 3366
+holders400 amd64-sse41 scan steps 3370
 holders400 amd64-sse41 scan bytes 39712
 holders400 amd64-sse41 saves steps 852
 holders400 amd64-sse41 saves bytes 94600
@@ -958,7 +958,7 @@ holders400 amd64-avx intervals steps 0
 holders400 amd64-avx intervals bytes 12288
 holders400 amd64-avx hints steps 0
 holders400 amd64-avx hints bytes 19504
-holders400 amd64-avx scan steps 3366
+holders400 amd64-avx scan steps 3370
 holders400 amd64-avx scan bytes 39712
 holders400 amd64-avx saves steps 852
 holders400 amd64-avx saves bytes 94600
@@ -978,7 +978,7 @@ holders400 amd64-avx-padjcc intervals steps 0
 holders400 amd64-avx-padjcc intervals bytes 12288
 holders400 amd64-avx-padjcc hints steps 0
 holders400 amd64-avx-padjcc hints bytes 19504
-holders400 amd64-avx-padjcc scan steps 3366
+holders400 amd64-avx-padjcc scan steps 3370
 holders400 amd64-avx-padjcc scan bytes 39712
 holders400 amd64-avx-padjcc saves steps 852
 holders400 amd64-avx-padjcc saves bytes 94600
@@ -998,7 +998,7 @@ holders400 arm64 intervals steps 0
 holders400 arm64 intervals bytes 12288
 holders400 arm64 hints steps 0
 holders400 arm64 hints bytes 19504
-holders400 arm64 scan steps 3990
+holders400 arm64 scan steps 3994
 holders400 arm64 scan bytes 39888
 holders400 arm64 saves steps 1114
 holders400 arm64 saves bytes 94600
@@ -1018,7 +1018,7 @@ holders400 arm64-jscvt intervals steps 0
 holders400 arm64-jscvt intervals bytes 12288
 holders400 arm64-jscvt hints steps 0
 holders400 arm64-jscvt hints bytes 19504
-holders400 arm64-jscvt scan steps 3990
+holders400 arm64-jscvt scan steps 3994
 holders400 arm64-jscvt scan bytes 39888
 holders400 arm64-jscvt saves steps 1114
 holders400 arm64-jscvt saves bytes 94600
@@ -1368,7 +1368,7 @@ hints400 amd64-sse2 intervals steps 0
 hints400 amd64-sse2 intervals bytes 57344
 hints400 amd64-sse2 hints steps 0
 hints400 amd64-sse2 hints bytes 83280
-hints400 amd64-sse2 scan steps 11759
+hints400 amd64-sse2 scan steps 11766
 hints400 amd64-sse2 scan bytes 193328
 hints400 amd64-sse2 saves steps 3201
 hints400 amd64-sse2 saves bytes 540664
@@ -1388,7 +1388,7 @@ hints400 amd64-sse41 intervals steps 0
 hints400 amd64-sse41 intervals bytes 57344
 hints400 amd64-sse41 hints steps 0
 hints400 amd64-sse41 hints bytes 83280
-hints400 amd64-sse41 scan steps 11759
+hints400 amd64-sse41 scan steps 11766
 hints400 amd64-sse41 scan bytes 193328
 hints400 amd64-sse41 saves steps 3201
 hints400 amd64-sse41 saves bytes 540664
@@ -1408,7 +1408,7 @@ hints400 amd64-avx intervals steps 0
 hints400 amd64-avx intervals bytes 57344
 hints400 amd64-avx hints steps 0
 hints400 amd64-avx hints bytes 83280
-hints400 amd64-avx scan steps 11759
+hints400 amd64-avx scan steps 11766
 hints400 amd64-avx scan bytes 193328
 hints400 amd64-avx saves steps 3201
 hints400 amd64-avx saves bytes 540664
@@ -1428,7 +1428,7 @@ hints400 amd64-avx-padjcc intervals steps 0
 hints400 amd64-avx-padjcc intervals bytes 57344
 hints400 amd64-avx-padjcc hints steps 0
 hints400 amd64-avx-padjcc hints bytes 83280
-hints400 amd64-avx-padjcc scan steps 11759
+hints400 amd64-avx-padjcc scan steps 11766
 hints400 amd64-avx-padjcc scan bytes 193328
 hints400 amd64-avx-padjcc saves steps 3201
 hints400 amd64-avx-padjcc saves bytes 540664
@@ -1448,7 +1448,7 @@ hints400 arm64 intervals steps 0
 hints400 arm64 intervals bytes 57344
 hints400 arm64 hints steps 0
 hints400 arm64 hints bytes 83280
-hints400 arm64 scan steps 11759
+hints400 arm64 scan steps 11766
 hints400 arm64 scan bytes 193552
 hints400 arm64 saves steps 3201
 hints400 arm64 saves bytes 540664
@@ -1468,7 +1468,7 @@ hints400 arm64-jscvt intervals steps 0
 hints400 arm64-jscvt intervals bytes 57344
 hints400 arm64-jscvt hints steps 0
 hints400 arm64-jscvt hints bytes 83280
-hints400 arm64-jscvt scan steps 11759
+hints400 arm64-jscvt scan steps 11766
 hints400 arm64-jscvt scan bytes 193552
 hints400 arm64-jscvt saves steps 3201
 hints400 arm64-jscvt saves bytes 540664
@@ -1668,7 +1668,7 @@ deoptlists400 amd64-sse2 intervals steps 0
 deoptlists400 amd64-sse2 intervals bytes 57344
 deoptlists400 amd64-sse2 hints steps 0
 deoptlists400 amd64-sse2 hints bytes 143104
-deoptlists400 amd64-sse2 scan steps 22879
+deoptlists400 amd64-sse2 scan steps 24083
 deoptlists400 amd64-sse2 scan bytes 242192
 deoptlists400 amd64-sse2 saves steps 1600
 deoptlists400 amd64-sse2 saves bytes 307672
@@ -1688,7 +1688,7 @@ deoptlists400 amd64-sse41 intervals steps 0
 deoptlists400 amd64-sse41 intervals bytes 57344
 deoptlists400 amd64-sse41 hints steps 0
 deoptlists400 amd64-sse41 hints bytes 143104
-deoptlists400 amd64-sse41 scan steps 22879
+deoptlists400 amd64-sse41 scan steps 24083
 deoptlists400 amd64-sse41 scan bytes 242192
 deoptlists400 amd64-sse41 saves steps 1600
 deoptlists400 amd64-sse41 saves bytes 307672
@@ -1708,7 +1708,7 @@ deoptlists400 amd64-avx intervals steps 0
 deoptlists400 amd64-avx intervals bytes 57344
 deoptlists400 amd64-avx hints steps 0
 deoptlists400 amd64-avx hints bytes 143104
-deoptlists400 amd64-avx scan steps 22879
+deoptlists400 amd64-avx scan steps 24083
 deoptlists400 amd64-avx scan bytes 242192
 deoptlists400 amd64-avx saves steps 1600
 deoptlists400 amd64-avx saves bytes 307672
@@ -1728,7 +1728,7 @@ deoptlists400 amd64-avx-padjcc intervals steps 0
 deoptlists400 amd64-avx-padjcc intervals bytes 57344
 deoptlists400 amd64-avx-padjcc hints steps 0
 deoptlists400 amd64-avx-padjcc hints bytes 143104
-deoptlists400 amd64-avx-padjcc scan steps 22879
+deoptlists400 amd64-avx-padjcc scan steps 24083
 deoptlists400 amd64-avx-padjcc scan bytes 242192
 deoptlists400 amd64-avx-padjcc saves steps 1600
 deoptlists400 amd64-avx-padjcc saves bytes 307672
@@ -1748,7 +1748,7 @@ deoptlists400 arm64 intervals steps 0
 deoptlists400 arm64 intervals bytes 57344
 deoptlists400 arm64 hints steps 0
 deoptlists400 arm64 hints bytes 143104
-deoptlists400 arm64 scan steps 22879
+deoptlists400 arm64 scan steps 24083
 deoptlists400 arm64 scan bytes 242416
 deoptlists400 arm64 saves steps 1600
 deoptlists400 arm64 saves bytes 307672
@@ -1768,7 +1768,7 @@ deoptlists400 arm64-jscvt intervals steps 0
 deoptlists400 arm64-jscvt intervals bytes 57344
 deoptlists400 arm64-jscvt hints steps 0
 deoptlists400 arm64-jscvt hints bytes 143104
-deoptlists400 arm64-jscvt scan steps 22879
+deoptlists400 arm64-jscvt scan steps 24083
 deoptlists400 arm64-jscvt scan bytes 242416
 deoptlists400 arm64-jscvt saves steps 1600
 deoptlists400 arm64-jscvt saves bytes 307672

@@ -3761,10 +3761,25 @@ definition read and write the slot: each such call a store and a load,
 weighed as the call's block, or a load alone where a native call reads
 back what the frame holds (`callSaves`, `frameSaves`) -- a call only where
 its block runs on every turn of the innermost loop holding it, dominating
-that loop's back edges (`everyTurn`): one some turns make and others not,
+that loop's latches (`everyTurn`): one some turns make and others not,
 a cache's miss that Go reads on a branch of its own, runs how often is
 not known, and counted at the loop's weight four of them had sent
-`mega_late`'s values, read every turn, to their slots. A value read
+`mega_late`'s values, read every turn, to their slots. A loop's latches
+are the sources of its back edges where its header dominates its
+blocks; where it does not, they are the predecessors in the loop of its
+entry, the block of it first in the dominator tree's walk. The builder
+marks headers by the register code's PCs, the first block of a body,
+which a loop entered elsewhere does not dominate: one entered at a test
+laid after its body -- a condition the step-and-branch does not take, a
+body past its reach, which jumps back through a jump of its own -- and
+one of a compile entered in its middle as well as at its start (an
+on-stack entry at an inner loop, a generator's resumption). Weighed by
+the marked header, every call of such a loop had counted for nothing: a
+loop of 24,000 calls a turn kept its phis in registers, each saved and
+restored at every call, where at 3,000 calls, its loop rotated, it kept
+them in their slots, as V8's allocator does with any value live across
+a call (a call clobbers every register, so a range crossing one is
+split and spilled, the spill hoisted to the loop's header). A value read
 before a loop and after it, held in a free register through the loop's
 calls, had been stored and loaded back at each turn's call, as
 `int_to_string_uncached`'s parameter, which in its slot is read from the
