@@ -282,6 +282,90 @@ func TestJITWalkScans(t *testing.T) {
 	})
 }
 
+// TestJITWalkScansPastABridgedLevel has a run's native callee (mid) call
+// a function the JIT does not take (interp) by the handlers (jitIn),
+// which calls optimized code (leaf) that the handlers' bridge enters, in
+// the next free context: the one past the context of mid's level, by
+// mid's index in its run. A level the bridge entered is marked a native
+// call's too (bridgeIn), and the walk took it for the callee of the level
+// before it, so that the run's levels had no top to be walked from: a
+// scan made under leaf -- here regCalledFns, by which the code cache's
+// room keeps what runs (regVictims) -- missed mid. Every scan must
+// be the contexts' (scanCheck), find mid and leaf, and the answers be the
+// interpreter's; idle and while the collector marks.
+func TestJITWalkScansPastABridgedLevel(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+function work(x) { var s = x; for (var k = 0; k < 64; k++) s = (s * 7 + k) % 1009; return s }
+function inner(x) { with ({}) { return scan() + x } }
+function leaf(x) { var t = work(x); for (var k = 0; k < 1; k++) t += inner(x); return t }
+function interp(x) { with ({}) { return leaf(x) + 1 } }
+function mid(x) { var s = work(x); for (var i = 0; i < 2; i++) s += interp(x + i); return s }
+function outer(n) { var s = 0; for (var i = 0; i < n; i++) s += mid(i) + work(i); return s }`
+	run := func(t *testing.T, jitOn bool) (v float64, bridged, found int) {
+		r := newTestRuntime(t, Config{JIT: jitOn}.withNative(jitOn))
+		defer r.Close()
+		if jitOn {
+			r.SetJITWarmUp(1, 1)
+			// The JIT's own budget, not QJS_JIT_STRESS's, whose polls
+			// every few back edges end each run in the interpreter
+			// before mid's level calls interp by the handlers: no scan
+			// would be made under a level the bridge entered.
+			r.jitStress = jitStressConfig{}
+		}
+		scan := r.NewFunction("scan", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+			if !jitOn || !slices.ContainsFunc(rt.jit.ssaCtxs, func(c *abi.Context) bool { return c.Native != 0 }) {
+				return Int(0), nil
+			}
+			bridged++
+			names := map[string]bool{}
+			for fn := range rt.jit.regCalledFns() {
+				names[fn.Name] = true
+			}
+			if names["mid"] && names["leaf"] {
+				found++
+			}
+			return Int(0), nil
+		})
+		if err := r.SetProp(Obj(r.Global()), r.Intern("scan"), scan); err != nil {
+			t.Fatal(err)
+		}
+		// leaf compiled, and its call of inner learned (jitInLearn), by
+		// runs of its own first: the bridge's level calls by the handlers
+		// only where its site has learned its callee.
+		for _, src := range []string{setup, "for (var j = 0; j < 20; j++) leaf(j)"} {
+			if _, err := r.Run(compileForTest(t, src)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 4 {
+			x, err := r.Run(compileForTest(t, "outer(30)"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			v = x.Number()
+		}
+		return v, bridged, found
+	}
+	want, _, _ := run(t, false)
+	regBothMarking(t, func(t *testing.T) {
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "mid" || fn.Name == "leaf" }
+		})
+		got, bridged, found := run(t, true)
+		if got != want {
+			t.Errorf("got %v, want %v", got, want)
+		}
+		if bridged == 0 || found == 0 {
+			t.Errorf("scans under a level the bridge entered: %d, %d of them finding mid and leaf", bridged, found)
+		}
+		t.Logf("scans under a level the bridge entered: %d, %d finding mid and leaf", bridged, found)
+	})
+}
+
 // TestJITWalkScansThroughGenerators holds the walk to a generator's level
 // that a loop's step resumed natively: its registers are the generator's
 // own values, its frame record below the room past the step's frame (mir's

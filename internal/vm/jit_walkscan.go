@@ -73,7 +73,7 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 			// frame's: the word read there as a closure's address had been
 			// any value, which checkptr rejected as a misaligned pointer
 			// (TestJITSameWorkWhileMarking under the race detector).
-			if callee := s.ssaCtxs[k]; jitLevelOf(callee).Live() == abi.LiveCall && r.jitCtxClosure(callee) != nil {
+			if callee := s.ssaCtxs[k]; s.nativeCalleeIn(k) && r.jitCtxClosure(callee) != nil {
 				continue
 			}
 		}
@@ -81,6 +81,23 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 			return
 		}
 	}
+}
+
+// nativeCalleeIn says whether context k holds a native call's level
+// made by the level in the context before it: a level marked a native
+// call's (abi.LiveCall) that the handlers' bridge did not enter. A level
+// the bridge entered is marked so too (bridgeIn) and takes the next free
+// context, which is the one past the top level's view of a run whose top
+// level called by the handlers (jitIn) once Go has made the run's views
+// (jitLevelViews): its caller is the handlers' frame, and the level the
+// root of a stretch of its own. Taken for the top's callee, it had the
+// run's stretch walked from no top, its levels missing from every scan.
+func (s *jitState) nativeCalleeIn(k int) bool {
+	if k < 0 || k >= len(s.ssaCtxs) {
+		return false
+	}
+	c := s.ssaCtxs[k]
+	return jitLevelOf(c).Live() == abi.LiveCall && c.Native == 0
 }
 
 // jitScanLevel is a level of a native call, or a run's own (root), as the

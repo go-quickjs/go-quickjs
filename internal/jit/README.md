@@ -7335,6 +7335,17 @@ unwinding or a trace, which checks them whole first, so every level is
 checked before Go uses it, and the check's work grows with an
 unwinding's depth, not with its square (TestJITWalkCheckLinearInUnwinding),
 nor with the number of runs a recursion through the interpreter stacks.
+Go's scans of every level (the VM's jitScanLevels: the functions native
+calls run, the code a cache's room keeps, the returns sent to lazy
+prefixes) walk down from the top of each stretch of levels: a level
+whose next context holds no native call it made (jitRegLevelTops). A
+level the handlers' bridge entered is marked a native call's too
+(`LiveCall`) and takes the next free context, which is the one past a
+run's top level where that level called by the handlers (jitIn) and Go
+has made its view: it is the root of a stretch of its own (its
+context's `Native`), never the callee of the level before it
+(nativeCalleeIn). Taken for one, it left the run's levels with no top,
+and every scan missed them.
 The window is a pointer word the
 collector reads: stored where the word there differs, with Go's write
 barrier (refStore) while the collector marks, as the handlers' ptrTo

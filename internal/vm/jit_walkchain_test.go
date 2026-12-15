@@ -12,11 +12,13 @@ import (
 
 // jitRegChainCtx is jitRegChain by the contexts: the native calls'
 // levels past context root's, each its callee's next context (calleeCtxOf)
-// while that is a native call's.
+// while that is a native call's -- not a level the handlers' bridge
+// entered, marked a native call's too, which is a run of its own
+// (nativeCalleeIn).
 func (r *Runtime) jitRegChainCtx(root int) []jitChainLevel {
 	s := r.jit
 	var chain []jitChainLevel
-	for i := s.calleeCtxOf(root); i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveCall; i = s.calleeCtxOf(i) {
+	for i := s.calleeCtxOf(root); i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveCall && s.ssaCtxs[i].Native == 0; i = s.calleeCtxOf(i) {
 		c := s.ssaCtxs[i]
 		x := jitChainLevel{ctx: i, window: uintptr(c.Locals), stack: uintptr(c.Stack)}
 		if x.e = r.jitRegCodeNamed(c); x.e == nil {

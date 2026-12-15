@@ -118,7 +118,7 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 		c := s.ssaCtxs[root]
 		lv := jitLevelOf(c)
 		if lv.Live() == 0 && root < len(s.regRuns) && s.regRuns[root].f != nil {
-			if k := s.calleeCtxOf(root); k >= len(s.ssaCtxs) || jitLevelOf(s.ssaCtxs[k]).Live() != abi.LiveCall {
+			if !s.nativeCalleeIn(s.calleeCtxOf(root)) {
 				win := uintptr(lv.Locals())
 				if win == rootWin {
 					found = true
