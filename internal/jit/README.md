@@ -7919,11 +7919,18 @@ joins halves that become adjacent. Callbacks and custom exec results
 still follow the ordinary replace loop.
 
 For a global match longer than the routine's retained offset buffer
-can hold at one hit per unit, the Go leaf counts an ASCII literal's
-matches and fills the array with one string. For a single class on ASCII
-it keeps ranges of nearby matches and fills the array with the runtime's
-character strings. Both share replace's scan and leave a sticky pattern
-to the ordinary loop.
+can hold at one hit per unit, the Go leaf counts a literal's matches
+and fills the array with one string. For a wide subject, match and
+replace check before preparing its UTF-16 units whether the leaf can
+search its bytes instead. Exact literals contain no surrogate, so a
+byte match cannot cut a pair. For a non-ASCII literal this path applies
+when the maximum number of hits exceeds the retained buffer. The
+leaf uses the literal's byte length to copy gaps and its code unit
+length to compute the result length and the final match's offsets.
+
+For a single class on ASCII the leaf keeps ranges of nearby matches
+and fills the array with the runtime's character strings. Both paths
+share replace's scan and leave a sticky pattern to the ordinary loop.
 
 **The routines' poll.** A routine's entry gives it `nativePoll` steps,
 and every entry of the pattern's code in its loops spends from them, one

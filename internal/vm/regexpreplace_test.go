@@ -487,11 +487,16 @@ func TestRegExpReplaceLiteral(t *testing.T) {
 	check(a + "x", /a/gy, "b", "b".repeat(32768) + "x", "a", 32767);
 	check(a, /A/gi, "b", "b".repeat(32768), "a", 32767);
 	check(a, /a/g, "[$&]", "[a]".repeat(32768), "a", 32767);
-	for (const lit of ["a", "ab", "abc", "abcd", "abcde"]) {
+	for (const lit of ["a", "ab", "abc", "abcd", "abcde", "é", "東京", "éab東"]) {
 		const part = "界" + lit.slice(0, -1) + "!" + lit;
 		check(part.repeat(16384), new RegExp(lit, "g"), "😀",
 			("界" + lit.slice(0, -1) + "!😀").repeat(16384), lit, part.length*16384-lit.length);
 	}
+	check("😀é" + a, /\u00e9/g, "東", "😀東" + a, "é", 2);
+	check("東京".repeat(10000), /東京/g, "\ude00\ud83d", "\ude00" + "😀".repeat(9999) + "\ud83d", "東京", 19998);
+	check("\ud83d界\ude00".repeat(10000), /界/g, "", "😀".repeat(10000), "界", 29998);
+	check("界".repeat(10000), /界/g, "a", "a".repeat(10000), "界", 9999);
+	check("éß".repeat(10000), /é/gy, "a", "aß" + "éß".repeat(9999), "é", 0);
 	const wide = "界😀".repeat(16384);
 	check(wide + "x", /x/g, "🍊", wide + "🍊", "x", wide.length);
 	check("😀x" + wide, /x/g, "!", "😀!" + wide, "x", 2);
@@ -570,7 +575,7 @@ func TestRegExpMatchFixedInterrupt(t *testing.T) {
 func testFixedInterrupt(t *testing.T, match bool) {
 	stopped := make(chan struct{})
 	close(stopped)
-	for _, pattern := range []string{"/ab/g", "/[bc]/g", "/(a)b/g"} {
+	for _, pattern := range []string{"/ab/g", "/[bc]/g", "/(a)b/g", "/東京/g"} {
 		for _, tick := range []int{1, literalSpanLimit / 2, literalSpanLimit/2 + 1, 16384} {
 			r := newTestRuntime(t, Config{})
 			rx, err := r.Run(compileForTest(t, "var re = "+pattern+"; re"))
@@ -578,10 +583,15 @@ func testFixedInterrupt(t *testing.T, match bool) {
 				t.Fatal(err)
 			}
 			s := NewString(strings.Repeat("xab", 16384))
+			if pattern == "/東京/g" {
+				s = NewString(strings.Repeat("😀東京", 16384))
+			}
 			fl, _ := r.replaceDirect(rx)
 			r.abort, r.interruptCounter = stopped, tick+1 // the exec frame ticks first
 			if match {
 				_, err = r.regExpSymbolMatch(rx, []Value{Str(s)})
+			} else if !s.ascii {
+				_, err = replaceLong[struct{}](r, rx, s, NewString("y"), nil, false, false)
 			} else {
 				_, err = replaceFlat[struct{}](r, rx, s, NewString("y"), fl)
 			}
@@ -594,6 +604,9 @@ func testFixedInterrupt(t *testing.T, match bool) {
 				t.Fatal(err)
 			}
 			want := fmt.Sprintf("%d/ab/%d", 3*tick, 3*tick-2)
+			if pattern == "/東京/g" {
+				want = fmt.Sprintf("%d/東京/%d", 4*tick, 4*tick-2)
+			}
 			if pattern == "/[bc]/g" {
 				want = fmt.Sprintf("%d/b/%d", 3*tick, 3*tick-1)
 			}
@@ -646,6 +659,8 @@ func TestRegExpMatchFixed(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	for _, tc := range []struct{ pattern, text, want string }{
+		{"/東京/g", strings.Repeat("😀東京", 10000) + "!", strings.Repeat("東京", 10000)},
+		{"/é/g", strings.Repeat("😀é", 10000), strings.Repeat("é", 10000)},
 		{"/ab/g", strings.Repeat("😀ab", 10000) + "!", strings.Repeat("ab", 10000)},
 		{"/aa/g", strings.Repeat("a", 20001), strings.Repeat("aa", 10000)},
 		{"/[0-9]/g", strings.Repeat("a012", 5000) + strings.Repeat("x", 128) + "7", strings.Repeat("012", 5000) + "7"},

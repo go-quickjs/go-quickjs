@@ -157,7 +157,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condNE, repSubjFlat)
 	m.Bind(repSubjNeedPrep)
-	m.MovImm(r1, uint64(e.refillPrepSubj))
+	m.MovImm(r1, uint64(e.refillPrepReplace))
 	afterPrepRepSubj := m.NewLabel()
 	m.LeaLabel(r0, afterPrepRepSubj)
 	m.Load(r8, rRX, e.offRxRefill)

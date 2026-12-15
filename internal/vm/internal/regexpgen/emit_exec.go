@@ -295,6 +295,8 @@ type emitter struct {
 	refillStr0         int32
 	arrPoolMax         int32
 	refillArr0         int32
+	refillPrepReplace  int32
+	refillPrepMatch    int32
 	refillPrepSubj     int32
 	refillPrepTv       int32
 	refillGrowSpans    int32
@@ -565,6 +567,8 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.refillStr0 = int32(r.konst("refillStr0"))
 	e.arrPoolMax = int32(r.konst("arrPoolMax"))
 	e.refillArr0 = int32(r.konst("refillArr0"))
+	e.refillPrepReplace = int32(r.konst("refillPrepReplace"))
+	e.refillPrepMatch = int32(r.konst("refillPrepMatch"))
 	e.refillPrepSubj = int32(r.konst("refillPrepSubj"))
 	e.refillPrepTv = int32(r.konst("refillPrepTv"))
 	e.refillGrowSpans = int32(r.konst("refillGrowSpans"))

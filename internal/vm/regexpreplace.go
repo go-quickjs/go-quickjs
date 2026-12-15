@@ -32,7 +32,7 @@ func replaceFlat[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Flags) (V
 	re := o.dataOf().(*regexpData).re
 	if fl&regexp.FlagGlobal != 0 {
 		if lit := re.LiteralASCII(); lit != "" {
-			return replaceLiteral[struct{}](r, rx, s, tv, lit, false, false)
+			return replaceLiteral[struct{}](r, rx, s, tv, lit, nil, false, false)
 		}
 		if s.length > literalSpanLimit/2 {
 			if class := re.ClassASCII(); class != nil {
@@ -161,12 +161,41 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int, whol
 // tightest packing fits, the leaf can keep using its ordinary loop.
 const literalSpanLimit = 16384
 
+// longLiteral selects a byte search for a global match (tv nil) or a
+// plain replacement. Keep the compiled literal in its original form so
+// the JIT can ask before preparing the subject without encoding it.
+func longLiteral[_ any](re *regexp.Regexp, s, tv *String) (string, []uint16) {
+	lit := re.LiteralASCII()
+	var units []uint16
+	if lit != "" {
+		if tv != nil && s.length/len(lit) <= literalSpanLimit/2 {
+			return "", nil
+		}
+	} else {
+		if s.ascii {
+			return "", nil
+		}
+		units = re.WideLiteral()
+		if len(units) == 0 || s.length/len(units) <= literalSpanLimit/2 {
+			return "", nil
+		}
+		// On a miss, don't scan a template longer than the subject.
+		if tv != nil && tv.length > s.length {
+			return "", nil
+		}
+	}
+	if tv != nil && strings.IndexByte(tv.Go(), '$') >= 0 {
+		return "", nil
+	}
+	return lit, units
+}
+
 // replaceLong handles global replacements that could exhaust
 // the native matcher's retained room for offsets.
 func replaceLong[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
 	re := rx.Object().dataOf().(*regexpData).re
-	if lit := re.LiteralASCII(); lit != "" && s.length/len(lit) > literalSpanLimit/2 && strings.IndexByte(tv.Go(), '$') < 0 {
-		return replaceLiteral[struct{}](r, rx, s, tv, lit, dead, leaf)
+	if lit, u := longLiteral[struct{}](re, s, tv); lit != "" || u != nil {
+		return replaceLiteral[struct{}](r, rx, s, tv, lit, u, dead, leaf)
 	}
 	if s.ascii && tv.ascii {
 		if class := re.ClassASCII(); class != nil && strings.IndexByte(tv.Go(), '$') < 0 {
@@ -185,8 +214,8 @@ func replaceLong[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, 
 // Both use replace's scan, with a nil template to request the matches.
 func matchFixed[_ any](r *Runtime, rx Value, s *String, leaf bool) (Value, bool, error) {
 	re := rx.Object().dataOf().(*regexpData).re
-	if lit := re.LiteralASCII(); lit != "" {
-		v, err := replaceLiteral[struct{}](r, rx, s, nil, lit, false, leaf)
+	if lit, u := longLiteral[struct{}](re, s, nil); lit != "" || u != nil {
+		v, err := replaceLiteral[struct{}](r, rx, s, nil, lit, u, false, leaf)
 		return v, true, err
 	}
 	if s.ascii {
@@ -198,14 +227,18 @@ func matchFixed[_ any](r *Runtime, rx Value, s *String, leaf bool) (Value, bool,
 	return Undefined, false, nil
 }
 
-// replaceLiteral collects a global ASCII literal for match (tv nil) or
-// replaces it by plain text. Its bytes cannot occur inside a multibyte
-// character, even on a WTF-8 subject.
+// replaceLiteral collects a global literal for match (tv nil) or
+// replaces it by plain text. Search by byte, counting the literal's
+// width in code units for the result length and the last match.
 // Keep a few matches on the stack so a sparse replace needs only one
 // search. Beyond that the count gives the exact output length
 // and the last match gives the statics. The leaf has no exec frame and
 // has ruled out overflow.
-func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead, leaf bool) (Value, error) {
+func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, units []uint16, dead, leaf bool) (Value, error) {
+	width := len(lit)
+	if units != nil {
+		lit, width = wtf8.FromUTF16(units), len(units)
+	}
 	o := rx.Object()
 	if err := r.setLastIndex(o, Int(0)); err != nil {
 		return Undefined, err
@@ -223,9 +256,9 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 	var small [16]int
 	last, count := -1, 0
 	err := r.regexpLoopStop(false)
-	// Each code unit takes at most three bytes. Every ASCII unit in
-	// the literal would use two fewer, bounding how many can fit.
-	if !s.ascii && 3*s.length-len(src) < 2*len(lit) {
+	// Each code unit takes at most three bytes. The difference
+	// from that bound must cover at least the literal's own difference.
+	if !s.ascii && 3*s.length-len(src) < 3*width-len(lit) {
 		src = ""
 	}
 	for pos := 0; err == nil && pos <= len(src)-len(lit); {
@@ -253,15 +286,15 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 				_, index = scanString(src[:last])
 			} else {
 				_, tail := scanString(src[last+len(lit):])
-				index = s.length - tail - len(lit)
+				index = s.length - tail - width
 			}
 		}
 		if err != nil {
-			if e := r.setLastIndex(o, Int(index+len(lit))); e != nil {
+			if e := r.setLastIndex(o, Int(index+width)); e != nil {
 				err = e
 			}
 		}
-		r.recordLegacyMatch(o.dataOf().(*regexpData).legacy(), s, []int{index, index + len(lit)})
+		r.recordLegacyMatch(o.dataOf().(*regexpData).legacy(), s, []int{index, index + width})
 	}
 	if !leaf {
 		r.frameDepth--
@@ -282,8 +315,8 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 		} else if len(lit) == len(src) {
 			piece = s
 		} else {
-			// The compiled literal owns exactly these bytes.
-			piece = &String{s: lit, length: len(lit), ascii: true}
+			// The literal owns exactly these bytes.
+			piece = &String{s: lit, length: width, ascii: len(lit) == width}
 		}
 		elems := arr.elemsOf()
 		v := Str(piece)
@@ -295,7 +328,7 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 	if count == 0 {
 		return Str(s), nil
 	}
-	n := int64(s.length) + int64(count)*int64(tv.length-len(lit))
+	n := int64(s.length) + int64(count)*int64(tv.length-width)
 	if n > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
@@ -306,36 +339,35 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 	if dead || t == lit {
 		return Str(s), nil
 	}
+	// With no gaps, repeat also joins surrogate pairs across copies.
+	if count*len(lit) == len(src) {
+		return Str(repeatFlatString(tv, t, count)), nil
+	}
 	if !s.ascii || !tv.ascii {
 		return Str(replacedWideLiteral[struct{}](src, lit, t, small[:], count, last, int(n))), nil
 	}
-	// Where the matches cover the subject, there are no gaps.
 	out, b := newFlatBytes(int(n))
-	if count*len(lit) == len(src) {
-		fillRepeat(b, t)
-	} else {
-		// Copy the matches already found, then search only up to the
-		// last match, whose position we know.
-		pos, w := 0, 0
-		known := min(count, len(small)/2)
-		for k := 0; k < 2*known; k += 2 {
-			w += copy(b[w:], src[pos:small[k]])
-			w += copy(b[w:], t)
-			pos = small[k+1]
-		}
-		for k := len(small) / 2; k < count-1; k++ {
-			at := pos + strings.Index(src[pos:last], lit)
-			w += copy(b[w:], src[pos:at])
-			w += copy(b[w:], t)
-			pos = at + len(lit)
-		}
-		if count > known {
-			w += copy(b[w:], src[pos:last])
-			w += copy(b[w:], t)
-			pos = last + len(lit)
-		}
-		copy(b[w:], src[pos:])
+	// Copy the matches already found, then search only up to the
+	// last match, whose position we know.
+	pos, w := 0, 0
+	known := min(count, len(small)/2)
+	for k := 0; k < 2*known; k += 2 {
+		w += copy(b[w:], src[pos:small[k]])
+		w += copy(b[w:], t)
+		pos = small[k+1]
 	}
+	for k := len(small) / 2; k < count-1; k++ {
+		at := pos + strings.Index(src[pos:last], lit)
+		w += copy(b[w:], src[pos:at])
+		w += copy(b[w:], t)
+		pos = at + len(lit)
+	}
+	if count > known {
+		w += copy(b[w:], src[pos:last])
+		w += copy(b[w:], t)
+		pos = last + len(lit)
+	}
+	copy(b[w:], src[pos:])
 	out.setBytes(b)
 	out.length, out.ascii = int(n), true
 	return Str(out), nil

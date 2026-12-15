@@ -782,7 +782,7 @@ func (e *emitter) emitMatch(lMatch label) {
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condNE, matchSubjFlat)
 	m.Bind(matchNeedPrep)
-	m.MovImm(r1, uint64(e.refillPrepSubj))
+	m.MovImm(r1, uint64(e.refillPrepMatch))
 	afterPrepMatch := m.NewLabel()
 	m.LeaLabel(r0, afterPrepMatch)
 	m.Load(r8, rRX, e.offRxRefill)

@@ -42,3 +42,54 @@ func TestJITRegExpReplaceFlat(t *testing.T) {
 		release()
 	}
 }
+
+// The native routines prepare the subject before matching. A global
+// literal can search its bytes without caching a second copy in UTF-16.
+func TestJITRegExpWideLiteral(t *testing.T) {
+	t.Parallel()
+	const src = `
+function replace(s, re, n) {
+	var sum = 0;
+	for (var i = 0; i < n; i++) sum += s.replace(re, "X").length;
+	return sum;
+}
+function match(s, re, n) {
+	var sum = 0;
+	for (var i = 0; i < n; i++) sum += s.match(re).length;
+	return sum;
+}`
+	regBothMarkingParallel(t, func(t *testing.T) {
+		r := regNativeRuntimes(t, src)[0]
+		r.SetJITReport(true)
+		for _, name := range []string{"match", "replace"} {
+			f, err := r.GetProp(Obj(r.Global()), r.Intern(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, lit := range []string{"東京", "ab"} {
+				re, err := r.newRegExp(lit, "g")
+				if err != nil {
+					t.Fatal(err)
+				}
+				run := func(s *String, count, n int) {
+					t.Helper()
+					want := count * n
+					if name == "replace" {
+						want *= 3
+					}
+					v, err := r.Call(f, Undefined, []Value{Str(s), re, Int(n)})
+					if err != nil || !v.IsNumber() || v.Number() != float64(want) {
+						t.Fatalf("%s /%s/g: got %v, %v, want %d", name, lit, v, err, want)
+					}
+				}
+				run(NewString("😀"+lit), 1, 2000)
+				jitNativeForTest(t, r, name)
+				s := NewString(strings.Repeat("😀"+lit, 10000))
+				run(s, 10000, 2)
+				if s.units16() != nil {
+					t.Fatalf("%s /%s/g cached the subject's UTF-16 units", name, lit)
+				}
+			}
+		}
+	})
+}

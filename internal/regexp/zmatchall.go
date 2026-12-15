@@ -14,6 +14,16 @@ func (re *Regexp) LiteralASCII() string {
 	return ""
 }
 
+// WideLiteral returns the read-only units of an exact non-ASCII literal
+// searched anywhere, or nil. literalOnly excludes surrogates, so neither
+// end of its encoding can cut a pair in WTF-8.
+func (re *Regexp) WideLiteral() []uint16 {
+	if lit := re.prog.litOnly; lit != nil && !lit.isASCII && re.flags&FlagSticky == 0 {
+		return lit.units
+	}
+	return nil
+}
+
 // ClassASCII returns the read-only bitmap of a single character class
 // searched anywhere on an ASCII subject. A sticky search stops at the
 // first gap and cannot use the bitmap alone.

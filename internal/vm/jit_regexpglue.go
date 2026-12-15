@@ -70,6 +70,8 @@ const (
 	jitRxRefillGrp0         = 40 // jitRegExpRefillStub code for groupsPools[0..7] (40..47)
 	jitRxRefillTick         = 48 // interrupt check when r.interruptCounter expires in a global loop
 	jitRxRefillGrowReplace  = 49 // compact a plain replacement or grow its offsets
+	jitRxRefillPrepMatch    = 50 // match may search a wide string by byte
+	jitRxRefillPrepReplace  = 51 // likewise for a plain replacement
 	jitRxRefillAlloc0       = jitRxStrRoom5 + 1
 	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort != nil or cancellable r.ctx
 	jitRxFlagStopped        = 1 << 7 // saveFlag bit: a global loop found the runtime stopped (jitRxStopped)
@@ -236,6 +238,27 @@ type jitRegExpRealm struct {
 	_           [0]func()
 }
 
+// jitRxLiteral reads the arguments of match or replace before the
+// routine has checked their tags. A missing UTF-16 cache sends it to
+// the leaf, which checks the receiver and the built-ins as usual.
+func jitRxLiteral[_ any](rx *jitRegExpScratch, s *String, action int64) bool {
+	ctx := *(**abi.Context)(unsafe.Pointer(&rx.saveCtx))
+	arg := *(*Value)(unsafe.Pointer(&ctx.GoArgs[2]))
+	if fl, ok := rx.rt.builtinFlagBits(arg); !ok || fl&regexp.FlagGlobal == 0 {
+		return false
+	}
+	var tv *String
+	if action == jitRxRefillPrepReplace {
+		v := *(*Value)(unsafe.Pointer(&ctx.GoArgs[3]))
+		if !v.IsString() {
+			return false
+		}
+		tv = v.String()
+	}
+	lit, u := longLiteral[struct{}](arg.Object().dataOf().(*regexpData).re, s, tv)
+	return lit != "" || u != nil
+}
+
 // jitRegExpRefillStub is the assembly thunk (jit_leaffast_*.s) that calls
 // jitRegExpRefillGo from native RegExp glue code when a match pool is empty.
 func jitRegExpRefillStub()
@@ -359,11 +382,16 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		return
 	}
 	switch n {
-	case jitRxRefillPrepSubj:
+	case jitRxRefillPrepSubj, jitRxRefillPrepMatch, jitRxRefillPrepReplace:
 		if rx.saveSubj != 0 {
 			s := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSubj)))
 			s.flatten()
 			if !s.ascii && s.length > 0 && s.aux == nil {
+				// The routine checks for missing units on return. Leave
+				// them missing when its leaf can scan the original bytes.
+				if n != jitRxRefillPrepSubj && s.length > literalSpanLimit/2 && jitRxLiteral[struct{}](rx, s, n) {
+					return
+				}
 				s.cachedUnits()
 			}
 		}
