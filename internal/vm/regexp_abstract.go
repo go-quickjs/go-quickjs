@@ -607,8 +607,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	if err != nil {
 		return Undefined, err
 	}
-	j := subjectOf(s)
-	size := j.len()
+	size := s.Len()
 
 	replValue := arg(args, 1)
 	functional := isCallable(replValue)
@@ -656,6 +655,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 		fullUnicode = false
 	}
 
+	j := subjectOf(s)
 	// Every match is collected before any replacement runs, because a
 	// replacement function may itself use the pattern.
 	//

@@ -26,6 +26,7 @@ import (
 // by diffing -gcflags=-m's "can inline" lines between builds.
 var intendedInlining = []string{
 	"asciiHead",
+	"literalPrefix",
 	"(*strPrefix).putPrefix",
 	// What the register interpreter's handlers, callObject and runFD call
 	// for every property, element and call.

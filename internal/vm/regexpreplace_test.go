@@ -486,6 +486,18 @@ func TestRegExpReplaceLiteral(t *testing.T) {
 	check(a + "x", /a/gy, "b", "b".repeat(32768) + "x", "a", 32767);
 	check(a, /A/gi, "b", "b".repeat(32768), "a", 32767);
 	check(a, /a/g, "[$&]", "[a]".repeat(32768), "a", 32767);
+	for (const lit of ["a", "ab", "abc", "abcd", "abcde"]) {
+		const part = "界" + lit.slice(0, -1) + "!" + lit;
+		check(part.repeat(16384), new RegExp(lit, "g"), "😀",
+			("界" + lit.slice(0, -1) + "!😀").repeat(16384), lit, part.length*16384-lit.length);
+	}
+	const wide = "界😀".repeat(16384);
+	check(wide + "x", /x/g, "🍊", wide + "🍊", "x", wide.length);
+	check("😀x" + wide, /x/g, "!", "😀!" + wide, "x", 2);
+	check("a".repeat(16384), /a/g, "界", "界".repeat(16384), "a", 16383);
+	check("\ud83dxx\ude00".repeat(16384), /x/g, "", "😀".repeat(16384), "x", 65534);
+	check(wide + "\ud83dx", /x/g, "\ude00", wide + "😀", "x", wide.length + 1);
+	check("x\ude00" + wide, /x/g, "\ud83d", "😀" + wide, "x", 0);
 	let re = /a/g;
 	let error;
 	try { a.replace(re, "b".repeat(131072)); } catch (e) { error = e.name; }
@@ -524,5 +536,38 @@ func TestRegExpReplaceLiteralInterrupt(t *testing.T) {
 			t.Fatalf("tick %d: got %q, want %s", tick, v.String().Go(), want)
 		}
 		r.Close()
+	}
+}
+
+// A global ASCII literal can be found in the original text. Even a hit
+// needs no copy of the subject as UTF-16.
+func TestRegExpReplaceLiteralWide(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	rx, err := r.Run(compileForTest(t, "var re = /ab/g; re"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl, _ := r.replaceDirect(rx)
+	for _, text := range []string{strings.Repeat("界", 32768), strings.Repeat("😀ab", 16384), strings.Repeat("界", 32768) + "a"} {
+		s := NewString(text)
+		got, err := r.regExpReplace(rx, []Value{Str(s), Str(NewString("!"))}, fl, true)
+		if err != nil || got.String().Go() != strings.ReplaceAll(text, "ab", "!") || s.units16() != nil {
+			t.Fatalf("replace of %d units: %v, cached units %v", s.Len(), err, s.units16() != nil)
+		}
+	}
+	stopped := make(chan struct{})
+	close(stopped)
+	r.abort, r.interruptCounter = stopped, 10
+	s := NewString(strings.Repeat("😀ab", 16384))
+	_, err = r.regExpReplace(rx, []Value{Str(s), Str(emptyString)}, fl, true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	r.abort, r.stopped = nil, nil
+	v, err := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length"))
+	if err != nil || v.String().Go() != "36/ab/34" {
+		t.Fatalf("interrupted: %v, %v", v, err)
 	}
 }
