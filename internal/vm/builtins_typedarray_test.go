@@ -140,7 +140,7 @@ func TestTypedArrayFromUnmappedInterrupt(t *testing.T) {
 	}
 	for _, budget := range []int{6, 7, 8} {
 		r.interruptCounter = budget
-		list, ok := typedFromList[struct{}](r, src, Obj(r.arrayValuesFn), r.typedArrayCtors[elemInt32], false)
+		list, checked, ok := typedFromList[struct{}](r, src, Obj(r.arrayValuesFn), r.typedArrayCtors[elemInt32], false)
 		if budget == 6 {
 			if ok || r.interruptCounter != budget {
 				t.Fatal("iterator crossed a due interrupt")
@@ -149,6 +149,9 @@ func TestTypedArrayFromUnmappedInterrupt(t *testing.T) {
 		}
 		if !ok || len(list) != 2 || r.interruptCounter != budget-6 {
 			t.Fatalf("budget %d: wrong list or charge", budget)
+		}
+		if (checked == elemInt32) != (budget == 8) {
+			t.Fatalf("budget %d: checked kind %d", budget, checked)
 		}
 		if borrowed := &list[0] == &src.Object().elemsOf()[0]; borrowed != (budget == 8) {
 			t.Fatalf("budget %d: borrowed %v", budget, borrowed)

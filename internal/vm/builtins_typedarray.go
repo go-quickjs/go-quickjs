@@ -1332,10 +1332,17 @@ func (r *Runtime) denseTypedSource(kind elemType, src, method Value) ([]Value, b
 // acceptsPrimitives reports whether all the values can be stored as
 // Numbers or BigInts without coercion. A hole is neither.
 func (kind elemType) acceptsPrimitives(vals []Value) bool {
-	big := kind >= elemBigInt64
-	for _, v := range vals {
-		if big && !v.IsBigInt() || !big && !v.IsNumber() {
-			return false
+	if kind >= elemBigInt64 {
+		for _, v := range vals {
+			if !v.IsBigInt() {
+				return false
+			}
+		}
+	} else {
+		for _, v := range vals {
+			if !v.IsNumber() {
+				return false
+			}
 		}
 	}
 	return true
@@ -2280,7 +2287,7 @@ func (r *Runtime) typedArrayProtoFor(kind elemType) *Object {
 // constructors inherit.
 func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 	r.defMethod(abstract, "of", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		return rt.typedArrayFromValues(this, args)
+		return rt.typedArrayFromValues(this, args, typedSnapshot)
 	})
 
 	r.defMethod(abstract, "from", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -2319,9 +2326,9 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 				return Undefined, rt.throwTypeError("Symbol.iterator is not a function")
 			}
 			items := rt.newTypedSource()
-			if values, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped); ok {
+			if values, checked, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped); ok {
 				if !mapped {
-					return rt.typedArrayFromValues(this, values)
+					return rt.typedArrayFromValues(this, values, checked)
 				}
 				items.current = values
 				items.n = int64(len(values))
@@ -2379,9 +2386,11 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 // conversion cannot run script. The intrinsic's prototype property
 // is fixed, and denseTypedSource checks every primitive against its
 // element kind. Otherwise capture the list before calling user code.
-func typedFromList[_ any](r *Runtime, src, method Value, ctor *Object, mapped bool) ([]Value, bool) {
+// The second result is the kind the list was checked for, or
+// typedSnapshot when the result still needs its elements checked.
+func typedFromList[_ any](r *Runtime, src, method Value, ctor *Object, mapped bool) ([]Value, elemType, bool) {
 	if method.Object() != r.arrayValuesFn {
-		return nil, false
+		return nil, typedSnapshot, false
 	}
 	var elems []Value
 	var ok bool
@@ -2394,7 +2403,7 @@ func typedFromList[_ any](r *Runtime, src, method Value, ctor *Object, mapped bo
 			// Leave room for the constructor's call. A due interrupt
 			// must see an already collected list.
 			if ok && r.interruptCounter > 1 {
-				return elems, true
+				return elems, elemType(kind), true
 			}
 			break
 		}
@@ -2403,11 +2412,11 @@ func typedFromList[_ any](r *Runtime, src, method Value, ctor *Object, mapped bo
 		elems, ok = r.denseTypedSource(typedSnapshot, src, method)
 	}
 	if !ok {
-		return nil, false
+		return nil, typedSnapshot, false
 	}
 	values := make([]Value, len(elems))
 	copy(values, elems)
-	return values, true
+	return values, typedSnapshot, true
 }
 
 // typedArrayFromValues builds a view of the given length with the constructor
@@ -2415,12 +2424,12 @@ func typedFromList[_ any](r *Runtime, src, method Value, ctor *Object, mapped bo
 //
 // The constructor is the receiver, so a subclass gets one of its own -- and
 // whatever it returns has to be a typed array long enough to hold them.
-func (r *Runtime) typedArrayFromValues(ctor Value, vals []Value) (Value, error) {
+func (r *Runtime) typedArrayFromValues(ctor Value, vals []Value, checked elemType) (Value, error) {
 	res, t, err := r.typedArrayResultFor(ctor, int64(len(vals)))
 	if err != nil {
 		return Undefined, err
 	}
-	if t.kind.acceptsPrimitives(vals) {
+	if t.kind == checked || t.kind.acceptsPrimitives(vals) {
 		t.storePrimitives(vals)
 		return res, nil
 	}
