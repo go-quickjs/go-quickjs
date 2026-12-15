@@ -1521,17 +1521,17 @@ func TestSSANativeMatchesEvaluator(t *testing.T) {
 // A compile in warm workspaces allocates little beyond what the code keeps
 // (its exits' descriptions): a runtime compiles at run time, and what a
 // compile leaves the collector is paid by the program. The budget is a
-// little over what random programs take with the oldest Go the module
+// little over what random programs take with the Go versions the module
 // supports, so that a pass allocating per value or per loop again shows
-// here: 51.2 a compile with Go 1.27, 59.6 with Go 1.24, whose escape
-// analysis keeps fewer of the closures on the stack. What is left is per
-// site, not per value: a quarter of the programs' property sites are
-// accessors' and megamorphic, each inlined getter or setter a frame of its
-// own and each site's out-of-line paths a closure (mir's cold). Their
-// sites' feedback, their guards' operands (accessorSite, guardOf) and the
-// back-edge budgets' tables (findBudgets) come from the workspace: a
-// budget's table and a closure for each cold path, made for each loop, had
-// taken Go 1.24 past the budget (62.4).
+// here: 12.2 a compile with Go 1.25 and 12.3 with Go 1.27 on amd64, 12.1
+// on arm64. What is left is per site, not per value: a quarter of the
+// programs' property sites are accessors' and megamorphic, each inlined
+// getter or setter a frame of its own and each site's out-of-line paths a
+// closure (mir's cold). Their sites' feedback, their guards' operands
+// (accessorSite, guardOf) and the back-edge budgets' tables (findBudgets)
+// come from the workspace: a budget's table and a closure for each cold
+// path, made for each loop, had taken Go 1.24 to 62.4 a compile, when the
+// budget was 62 and a compile took 51 to 60.
 func TestWorkspaceCompileAllocations(t *testing.T) {
 	r := rand.New(rand.NewPCG(41, 42))
 	var ws ssa.Workspace
@@ -1571,7 +1571,7 @@ func TestWorkspaceCompileAllocations(t *testing.T) {
 		}
 	}) / float64(len(jobs))
 	t.Logf("%.1f allocations a compile", allocs)
-	if allocs > 62 {
+	if allocs > 14 {
 		t.Fatalf("%.1f allocations a compile", allocs)
 	}
 }
