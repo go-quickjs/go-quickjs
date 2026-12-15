@@ -386,13 +386,16 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	// Registers: r5 = tvPtr, r6 = tvLen, r2 = i, r3 = numPieces,
 	// r4 = &rx.pieces[0], r11 = groupCount (fast.GroupCount).
 	m.Bind(hasDollar)
+	// During parsing saveRunAt holds the last closing '>', or -1
+	// once we know the rest of the template contains none.
+	m.StoreImm(rRX, e.offRxSaveRunAt, 0)
 	m.MovImm(r2, 0)
 	m.MovImm(r3, 0)
 	m.Lea(r4, rRX, e.offRxPieces)
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.LoadU32(r11, r10, e.offFastGrpCnt)
 
-	// Helper label to append literal byte at [r2, r2+1) coalescing with
+	// Append the next run of literal text, coalescing with
 	// previous rxPieceText if prev.hi == r2.
 	pLoop := m.NewLabel()
 	pDone := m.NewLabel()
@@ -419,7 +422,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	notDD := m.NewLabel()
 	m.OpImm(aluCmp, r8, '$', false)
 	m.Jcc(condNE, notDD)
-	// Append text [r2, r2+1) then advance r2 by 2 (1 here + 1 at pNext).
+	// Append text [r2, r2+1) then advance r2 by 2.
 	// Inline appendText(r2, r2+1) with extra r2++:
 	ddNew := m.NewLabel()
 	m.Op(aluTest, r3, r3, true)
@@ -492,15 +495,22 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	// Scan forward from i+2 for '>'. Without '>', '$' is literal text.
 	scanGt := m.NewLabel()
 	foundGt := m.NewLabel()
+	noGt := m.NewLabel()
+	m.Load(r7, rRX, e.offRxSaveRunAt)
+	m.OpImm(aluCmp, r7, -1, true)
+	m.Jcc(condE, pTextByte)
 	m.Lea(r7, r2, 2)
 	m.Bind(scanGt)
 	m.Op(aluCmp, r7, r6, true)
-	m.Jcc(condAE, pTextByte)
+	m.Jcc(condAE, noGt)
 	m.LoadIdx8(r0, r5, r7)
 	m.OpImm(aluCmp, r0, '>', false)
 	m.Jcc(condE, foundGt)
 	m.OpImm(aluAdd, r7, 1, true)
 	m.Jmp(scanGt)
+	m.Bind(noGt)
+	m.StoreImm(rRX, e.offRxSaveRunAt, -1)
+	m.Jmp(pTextByte)
 
 	// Found '>' at r7; name is tv[r2+2 : r7]. Preserve parser regs across refill.
 	m.Bind(foundGt)
@@ -648,8 +658,19 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Op(aluAdd, r2, r9, true)
 	m.Jmp(pLoop)
 
-	// Append single literal byte tv[r2:r2+1).
+	// Find the end of the literal run before appending it. The
+	// initial byte can itself be a '$' that named no substitution.
 	m.Bind(pTextByte)
+	textScan, textEnd := m.NewLabel(), m.NewLabel()
+	m.MovRR(r7, r2)
+	m.Bind(textScan)
+	m.OpImm(aluAdd, r7, 1, true)
+	m.Op(aluCmp, r7, r6, true)
+	m.Jcc(condAE, textEnd)
+	m.LoadIdx8(r0, r5, r7)
+	m.OpImm(aluCmp, r0, '$', false)
+	m.Jcc(condNE, textScan)
+	m.Bind(textEnd)
 	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, pTextNew)
 	m.Lea(r0, r3, -1)
@@ -661,8 +682,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r1, r0, e.offPieceHi)
 	m.Op(aluCmp, r1, r2, true)
 	m.Jcc(condNE, pTextNew)
-	m.OpImm(aluAdd, r1, 1, true)
-	m.Store(r0, e.offPieceHi, r1)
+	m.Store(r0, e.offPieceHi, r7)
 	m.Jmp(pNext)
 
 	m.Bind(pTextNew)
@@ -673,12 +693,11 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.MovImm(r1, rxPieceText)
 	m.Store8(r0, e.offPieceKind, r1)
 	m.Store(r0, e.offPieceLo, r2)
-	m.Lea(r1, r2, 1)
-	m.Store(r0, e.offPieceHi, r1)
+	m.Store(r0, e.offPieceHi, r7)
 	m.OpImm(aluAdd, r3, 1, true)
 
 	m.Bind(pNext)
-	m.OpImm(aluAdd, r2, 1, true)
+	m.MovRR(r2, r7)
 	m.Jmp(pLoop)
 
 	m.Bind(pDone)

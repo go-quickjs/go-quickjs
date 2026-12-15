@@ -585,6 +585,8 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 		`repDollarAll("hello world", /(\w+)/, "[$` + "`" + `|$&|$'|$$]")`,
 		`repDollarMany("xabcdefghijklz")`,
 		`repDollarFallback("axbxc")`,
+		`repDollarAll("ab ab", /(?<key>a)(b)/g, "$<key>text$$more$<oops$<bad$2$&")`,
+		`repDollarAll("ab ab", /(?<key>a)(b)/g, "$<missing>xx$<key>yy$<key>")`,
 		`repNamed("foo-bar foo-42-baz")`,
 		`repTrim("")`,
 		`repTrim(" ")`,

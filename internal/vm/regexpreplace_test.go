@@ -753,3 +753,33 @@ func TestRegExpGlobalMatchCuts(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A missing name is text supplied by the caller. Interning it would
+// retain the template's backing bytes for the life of the runtime.
+func TestRegExpReplaceTemplateNames(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+ const name="absent"+"Capture9281";
+ const prefix="x".repeat(65536);
+ const re=/(?<key>a)(?<val>b)/g;
+ const t=prefix+"$<"+name+">$<val>-$<key>-$<key>";
+ const open="$<".repeat(1024);
+ const custom=/a/;
+ let reads=[];
+ custom.exec=()=>({0:"a",length:1,index:0,groups:new Proxy({},{
+   get(_,key){reads.push(key);return reads.length}
+ })});
+ "a".replace(custom,"$<x>-$<x>"+open+"$&")==="1-2"+open+"a" &&
+ reads.join()==="x,x" &&
+ "ab".replace(re,open+"$2$$$&")===open+"b$ab" &&
+ "ab".replace(re,t)===prefix+"b-a-a" && "ab".replaceAll(re,"$<"+name+">")===""
+ `))
+	if err != nil || !v.BoolValue() {
+		t.Fatalf("replace: %v, %v", v, err)
+	}
+	if _, ok := r.atoms.lookup("absentCapture9281"); ok {
+		t.Fatal("replacement interned a missing capture name")
+	}
+}

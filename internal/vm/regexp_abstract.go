@@ -1014,7 +1014,11 @@ const (
 func (r *Runtime) templatePieces(pieces []templatePiece, template string, groups int, gl *groupsLayout) []templatePiece {
 	for i := 0; i < len(template); i++ {
 		if template[i] != '$' || i+1 >= len(template) {
-			pieces = appendText(pieces, i, i+1)
+			start := i
+			for i+1 < len(template) && template[i+1] != '$' {
+				i++
+			}
+			pieces = appendText(pieces, start, i+1)
 			continue
 		}
 		switch c := template[i+1]; {
@@ -1051,15 +1055,25 @@ func (r *Runtime) templatePieces(pieces []templatePiece, template string, groups
 			// undefined there, which is nothing. Without a > it is text.
 			end := strings.IndexByte(template[i+2:], '>')
 			if end < 0 {
+				// No later $< can close either. Other substitutions
+				// still have their ordinary meaning.
+				gl = nil
 				pieces = appendText(pieces, i, i+1)
 				continue
 			}
-			name := r.atoms.intern(template[i+2 : i+2+end])
-			for k, a := range gl.names {
-				if a == name {
-					pieces = append(pieces, templatePiece{kind: pieceNamed, lo: k})
-					break
+			// The groups are known. Never intern a slice of the
+			// template for a name the pattern doesn't have.
+			name := template[i+2 : i+2+end]
+			for k, raw := range gl.rawNames {
+				if raw != name {
+					continue
 				}
+				if gs := gl.groups[k]; len(gs) == 1 {
+					pieces = append(pieces, templatePiece{kind: pieceGroup, lo: gs[0]})
+				} else {
+					pieces = append(pieces, templatePiece{kind: pieceNamed, lo: k})
+				}
+				break
 			}
 			i += 2 + end
 		default:
@@ -1242,11 +1256,12 @@ func (r *Runtime) getSubstitution(matched *String, j *subject, position int,
 			}
 			end := strings.IndexByte(template[i+2:], '>')
 			if end < 0 {
+				named = Undefined // no later $< can close
 				buf = append(buf, '$')
 				continue
 			}
 			name := template[i+2 : i+2+end]
-			v, err := r.getValueProp(named, r.atoms.intern(name))
+			v, err := r.getValueProp(named, r.atoms.internCopy(name))
 			if err != nil {
 				return "", err
 			}

@@ -7882,6 +7882,12 @@ cut a supplementary code point, goes to Go before anything is written.
 Every pointer the routines store goes through the barrier's routine
 while the collector marks (`TestJITSameWorkWhileMarking`).
 
+The replacement parser scans literal text up to the next `$` in one
+run. While parsing, `saveRunAt` records the closing `>` of a named
+reference. A failed search sets it to -1 so that later `$<` sequences
+stay literal without rescanning the suffix. Other substitutions still
+apply. Match collection reuses the slot after parsing.
+
 A global match and a global replacement by plain text need each whole
 match's bounds but only the final hit's groups, for the legacy statics.
 The Go matcher writes a new hit over the previous hit's groups only on
