@@ -433,11 +433,20 @@ func jitLeafGive(f *bigFreeList, b *BigInt) {
 	}
 }
 
-// jitLeafAdd writes x+y, of lx and ly words, lx at least ly, to z's lx
-// words, and returns the carry.
+// jitLeafAdd writes the low lx words of x+y and returns the carry.
+// lx is at least ly, and z has room for lx+1 words, including the
+// carry that AddTwoWord may already have written.
 func jitLeafAdd(z, x unsafe.Pointer, lx uintptr, y unsafe.Pointer, ly uintptr) uint {
 	var c uint
+	if lx == 2 && ly == 1 {
+		words := bignum.AddTwoWord((*[3]uint)(z)[:], (*[2]uint)(x)[:], jitLeafWord(y, 0))
+		return uint(len(words) - 2)
+	}
 	i := uintptr(0)
+	for ; i+4 <= ly; i += 4 {
+		off := i * bigWordSize
+		c = bignum.AddFour((*[4]uint)(unsafe.Add(z, off)), (*[4]uint)(unsafe.Add(x, off)), (*[4]uint)(unsafe.Add(y, off)), c)
+	}
 	for ; i < ly; i++ {
 		*(*uint)(unsafe.Add(z, i*bigWordSize)), c = bits.Add(jitLeafWord(x, i), jitLeafWord(y, i), c)
 	}

@@ -320,3 +320,15 @@ func TestMulSubRow(t *testing.T) {
 		}
 	}
 }
+
+// A carry from a preceding block can run through all four words,
+// including when the sum overwrites the second operand.
+func TestAddFourCarry(t *testing.T) {
+	t.Parallel()
+	top := ^uint(0)
+	x := [4]uint{top, 0, top, 0}
+	y := [4]uint{0, top, 0, top}
+	if carry := AddFour(&y, &x, &y, 1); carry != 1 || y != [4]uint{} {
+		t.Fatalf("sum = %v, carry = %d", y, carry)
+	}
+}

@@ -64,6 +64,8 @@ func Add(z, x, y []uint) []uint {
 		for i := range y {
 			z[i], c = bits.Add(x[i], y[i], c)
 		}
+	} else if len(y) == 4 {
+		c = AddFour((*[4]uint)(z), (*[4]uint)(x), (*[4]uint)(y), 0)
 	} else {
 		c = addVV(z[:len(y)], x[:len(y)], y)
 	}
@@ -80,6 +82,16 @@ func Add(z, x, y []uint) []uint {
 		return z[:i+1]
 	}
 	return z[:i]
+}
+
+// AddFour writes the four low words of x+y+c to z and returns the carry.
+// Keep the carry in the flags through the whole sum. Either input may be z.
+func AddFour(z, x, y *[4]uint, c uint) uint {
+	z[0], c = bits.Add(x[0], y[0], c)
+	z[1], c = bits.Add(x[1], y[1], c)
+	z[2], c = bits.Add(x[2], y[2], c)
+	z[3], c = bits.Add(x[3], y[3], c)
+	return c
 }
 
 // AddTwoWord adds w to a two-word magnitude x in the three words of z.
