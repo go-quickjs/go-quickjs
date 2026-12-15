@@ -338,7 +338,7 @@ func (m *jsMap) get(r *Runtime, k Value) (Value, bool) {
 	return Undefined, false
 }
 
-func (m *jsMap) set(r *Runtime, k, v Value) {
+func (m *jsMap) set(_ *Runtime, k, v Value) {
 	k = canonicalKey(k)
 	h := keyHash(k)
 	j, slot := m.find(k, h)
@@ -999,18 +999,6 @@ func (r *Runtime) mapIterOf(this Value, tag string) (*mapIterData, error) {
 	return nil, r.throwTypeError("%s.prototype.next called on an incompatible receiver", tag)
 }
 
-// iterateOptional walks an iterable, treating undefined and null as empty.
-//
-// Every collection constructor takes its contents this way: `new Set()` and
-// `new Set(undefined)` both mean an empty one, and anything else has to be
-// iterable.
-func (r *Runtime) iterateOptional(v Value, visit func(Value) error) error {
-	if v.IsNullish() {
-		return nil
-	}
-	return r.iterate(v, visit)
-}
-
 // protoFromNewTargetErr resolves the prototype a constructed object should
 // have, which is GetPrototypeFromConstructor: new.target's prototype, or the
 // fallback's counterpart in new.target's realm.
@@ -1084,24 +1072,7 @@ func seedSet[_ any](r *Runtime, o *Object, src Value, adder *Object) error {
 			_, err := r.call1(adder, Obj(o), v)
 			return err
 		}
-		// A present element costs two ticks for next and the read,
-		// one for add. Stop before a hole or interrupt and resume
-		// the same iterator, with next captured before any getter.
-		if a := r.plainArray(src); a != nil && r.debug == nil && r.frameDepth < r.maxFrames &&
-			r.interruptCounter > 4 && r.usesIntrinsicArrayIterator(a) {
-			it, err := r.call(Obj(r.arrayValuesFn), src, nil)
-			if err != nil {
-				return err
-			}
-			d := it.Object().dataOf().(*arrayIterData)
-			elems := a.elemsOf()
-			count := min(len(elems), (r.interruptCounter-1)/3)
-			used := seedSetPrefix[struct{}](m, elems[:count])
-			r.interruptCounter -= 3 * used
-			d.i = int64(used)
-			return iterateArraySteps[struct{}](r, it, Obj(r.arrayIterNextFn), add)
-		}
-		return r.iterate(src, add)
+		return seedArray[struct{}](r, src, m, add, seedSetPrefix[struct{}])
 	}
 	return r.iterate(src, func(v Value) error {
 		_, err := r.call1(adder, Obj(o), v)
@@ -1128,7 +1099,23 @@ func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 		hashes[i] = h
 		occupied[h>>6&3] |= 1 << (h & 63)
 	}
-	if len(m.index) == 0 && n > 0 {
+	reservePrefix[struct{}](m, occupied)
+	for i, v := range elems[:n] {
+		v = canonicalKey(v)
+		if j, slot := m.find(v, hashes[i]); j < 0 {
+			m.add(v, v, hashes[i], slot)
+		}
+	}
+	for n < len(elems) && !isHole(elems[n]) {
+		m.addValue(elems[n])
+		n++
+	}
+	return n
+}
+
+// reservePrefix sizes the first table from a lower bound on distinct keys.
+func reservePrefix[_ any](m *jsMap, occupied [4]uint64) {
+	if len(m.index) == 0 && occupied != [4]uint64{} {
 		distinct := 0
 		for _, w := range occupied {
 			distinct += bits.OnesCount64(w)
@@ -1146,14 +1133,54 @@ func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 		}
 		m.entries = make([]mapEntry, 0, room)
 	}
-	for i, v := range elems[:n] {
-		v = canonicalKey(v)
-		if j, slot := m.find(v, hashes[i]); j < 0 {
-			m.add(v, v, hashes[i], slot)
+}
+
+// Only present own data elements can be inspected ahead of insertion.
+// Leave the first other entry to the iterator, which may call a getter
+// or close on an abrupt completion.
+func denseEntry(item Value) []Value {
+	if item.IsObject() {
+		if o := item.Object(); o.class == ClassArray && o.flags&objHasSparseElements == 0 {
+			if e := o.elemsOf(); len(e) >= 2 && !holeAt(&e[0]) && !holeAt(&e[1]) {
+				return e
+			}
 		}
 	}
-	for n < len(elems) && !isHole(elems[n]) {
-		m.addValue(elems[n])
+	return nil
+}
+
+// seedMapPrefix hashes a bounded batch as seedSetPrefix does. A repeated
+// key changes the value at its original position.
+func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
+	var hashes [128]uint32
+	var occupied [4]uint64
+	n := min(len(elems), len(hashes))
+	for i, item := range elems[:n] {
+		e := denseEntry(item)
+		if e == nil {
+			n = i
+			break
+		}
+		h := keyHash(canonicalKey(e[0]))
+		hashes[i] = h
+		occupied[h>>6&3] |= 1 << (h & 63)
+	}
+	reservePrefix[struct{}](m, occupied)
+	for i, item := range elems[:n] {
+		e := item.Object().elemsOf()
+		k := canonicalKey(e[0])
+		if j, slot := m.find(k, hashes[i]); j >= 0 {
+			m.entries[j].value = e[1]
+		} else {
+			m.add(k, e[1], hashes[i], slot)
+		}
+	}
+	for n < len(elems) {
+		e := denseEntry(elems[n])
+		if e == nil {
+			break
+		}
+		m.set(nil, e[0], e[1])
 		n++
 	}
 	return n
@@ -1169,17 +1196,18 @@ func (r *Runtime) seedFromEntries(o *Object, src Value, name string) error {
 	if err != nil {
 		return err
 	}
-	return r.eachEntry(src, mapEntryAdder[struct{}](r, o, adder))
+	m, visit := mapEntryAdder[struct{}](r, o, adder)
+	return r.eachEntry(src, m, visit)
 }
 
 // mapEntryAdder elides the native frame for this realm's intrinsic setter
 // on a Map. A due interrupt, a frame limit or metering takes the
 // ordinary call path at the point the setter would have been called.
-func mapEntryAdder[_ any](r *Runtime, o *Object, adder Value) func(Value, Value) error {
+func mapEntryAdder[_ any](r *Runtime, o *Object, adder Value) (*jsMap, func(Value, Value) error) {
 	if fd := adder.Object().fn(); o.class == ClassMap && fd != nil && fd.elemOp == elemMapSet &&
 		fd.native != nil && !fd.bound && fd.realm == r.Realm && r.meter == nil {
 		m := o.dataOf().(*jsMap)
-		return func(k, v Value) error {
+		return m, func(k, v Value) error {
 			if r.frameDepth < r.maxFrames && r.meter == nil && r.interruptCounter > 1 {
 				r.interruptCounter--
 				m.set(r, k, v)
@@ -1189,7 +1217,7 @@ func mapEntryAdder[_ any](r *Runtime, o *Object, adder Value) func(Value, Value)
 			return err
 		}
 	}
-	return func(k, v Value) error {
+	return nil, func(k, v Value) error {
 		_, err := r.call2(adder, Obj(o), k, v)
 		return err
 	}
@@ -1208,15 +1236,13 @@ func (r *Runtime) aliasMethod(p *Object, key Atom, from string) {
 
 // eachEntry walks an iterable of two-element entries, which is the shape Map
 // and WeakMap take.
-func (r *Runtime) eachEntry(v Value, visit func(k, value Value) error) error {
-	return r.iterateOptional(v, func(item Value) error {
+func (r *Runtime) eachEntry(v Value, m *jsMap, visit func(k, value Value) error) error {
+	step := func(item Value) error {
 		if !item.IsObject() {
 			return r.throwTypeError("a collection entry must be an object")
 		}
-		if o := item.Object(); o.class == ClassArray && o.flags&objHasSparseElements == 0 {
-			if elems := o.elemsOf(); len(elems) >= 2 && !holeAt(&elems[0]) && !holeAt(&elems[1]) {
-				return visit(elems[0], elems[1])
-			}
+		if e := denseEntry(item); e != nil {
+			return visit(e[0], e[1])
 		}
 		k, err := r.getValueProp(item, r.atoms.indexAtom(0))
 		if err != nil {
@@ -1227,5 +1253,32 @@ func (r *Runtime) eachEntry(v Value, visit func(k, value Value) error) error {
 			return err
 		}
 		return visit(k, val)
-	})
+	}
+	if m != nil {
+		return seedArray[struct{}](r, v, m, step, seedMapPrefix[struct{}])
+	}
+	return r.iterate(v, step)
+}
+
+// seedArray lets the intrinsic Map and Set constructors consume a prefix
+// before continuing with the iterator at the first unconsumed element.
+func seedArray[_ any](r *Runtime, src Value, m *jsMap, visit func(Value) error, prefix func(*jsMap, []Value) int) error {
+	// A present element costs two ticks for next and the read,
+	// one for the adder. Stop before a hole or interrupt and resume
+	// the same iterator, with next captured before any getter.
+	if a := r.plainArray(src); a != nil && r.debug == nil && r.frameDepth < r.maxFrames &&
+		r.interruptCounter > 4 && r.usesIntrinsicArrayIterator(a) {
+		it, err := r.call(Obj(r.arrayValuesFn), src, nil)
+		if err != nil {
+			return err
+		}
+		d := it.Object().dataOf().(*arrayIterData)
+		elems := a.elemsOf()
+		count := min(len(elems), (r.interruptCounter-1)/3)
+		used := prefix(m, elems[:count])
+		r.interruptCounter -= 3 * used
+		d.i = int64(used)
+		return iterateArraySteps[struct{}](r, it, Obj(r.arrayIterNextFn), visit)
+	}
+	return r.iterate(src, visit)
 }

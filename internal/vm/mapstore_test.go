@@ -227,3 +227,29 @@ func TestSetPrefixResumesAtHole(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMapPrefixResumesAtGetter(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+ const k={}, a=[[k,1],[-0,2],[NaN,3],[k,4],["s",5],[0,6]];
+ const p=Object.getPrototypeOf(a.values()), next=p.next;
+ Object.defineProperty(a[4], 0, {get(){
+   p.next=()=>{throw "next read twice"};
+   a[5][1]=7;
+   a.push([NaN,8]);
+   return "s";
+ }});
+ const m=new Map(a);
+ p.next=next;
+ const keys=[...m.keys()];
+ [keys[0]===k,Object.is(keys[1],0),Number.isNaN(keys[2]),keys[3],...m.values()].join("|")
+ `))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "true|true|true|s|4|7|8|5" {
+		t.Fatal(got)
+	}
+}
