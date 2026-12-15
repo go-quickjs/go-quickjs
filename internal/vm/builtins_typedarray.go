@@ -2002,32 +2002,13 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 	// had left them, which handed a replacement the engine's working array --
 	// and a hole put in it reached places no hole may.
 	sortValues := func(rt *Runtime, vals []Value, cmp Value) error {
-		var argv [2]Value
-		// A comparator of register code is called kept ready
-		// (regCallback).
-		cb := rt.regCallbackOf(cmp, Undefined)
-		if cb != nil {
-			defer cb.end()
+		if !cmp.IsUndefined() {
+			return rt.sortValues(vals, cmp)
 		}
+		// A typed array sorts numerically by default, where an
+		// ordinary array sorts by string: [10, 9] is [9, 10] here.
 		return stableSort(vals, func(x, y Value) (bool, error) {
-			if cmp.IsUndefined() {
-				// A typed array sorts numerically by default, where an
-				// ordinary array sorts by string: [10, 9] is [9, 10] here.
-				return compareNumeric(x, y) < 0, nil
-			}
-			argv[0], argv[1] = x, y
-			var res Value
-			var err error
-			if cb != nil {
-				res, err = cb.call(argv[:])
-			} else {
-				res, err = rt.callDirect(cmp, Undefined, argv[:])
-			}
-			if err != nil {
-				return false, err
-			}
-			n, err := rt.toNumber(res)
-			return n < 0, err
+			return compareNumeric(x, y) < 0, nil
 		})
 	}
 	// comparator is sort's argument, which must be undefined or callable:

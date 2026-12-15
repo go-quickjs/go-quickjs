@@ -355,6 +355,18 @@ func TestArraySort(t *testing.T) {
 		{`var seen = 0; [undefined, 1].sort((x, y) => { seen++; return 0; });
 		  String(seen)`, "0"},
 
+		// Coercing the result may itself call script or throw.
+		{`[undefined, 3, 1, 2].sort((a, b) => {
+		    if (a === undefined || b === undefined) throw 1;
+		    return {valueOf() { return a - b }};
+		  }).join()`, "1,2,3,"},
+		{`var hits = 0, marker = {};
+		  try {
+		    new BigInt64Array([3n, 2n, 1n]).sort((a, b) => ({
+		      valueOf() { hits++; throw marker }
+		    }));
+		  } catch (e) { [e === marker, hits].join() }`, "true,1"},
+
 		// It works on an array-like.
 		{`var o = {0: "b", 1: "a", length: 2};
 		  Array.prototype.sort.call(o); [o[0], o[1]].join(",")`, "a,b"},

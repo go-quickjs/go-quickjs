@@ -14,10 +14,14 @@ package vm
 // A comparator that is not consistent -- one answering at random -- still
 // leaves a permutation of the values, which is all the specification asks.
 func stableSort(vals []Value, less func(a, b Value) (bool, error)) error {
+	return (&sorter{less: less}).run(vals)
+}
+
+func (s *sorter) run(vals []Value) error {
 	if len(vals) < 2 {
 		return nil
 	}
-	s := sorter{vals: vals, less: less}
+	s.vals = vals
 	s.buf = make([]Value, len(vals)/2+1)
 	s.sort(0, len(vals))
 	clear(s.buf)
@@ -27,15 +31,36 @@ func stableSort(vals []Value, less func(a, b Value) (bool, error)) error {
 type sorter struct {
 	vals []Value
 	buf  []Value
+	cb   *regCallback // The kept comparator, or nil when less does the comparison.
 	less func(a, b Value) (bool, error)
 	err  error
 }
 
-// lessThan is less, which after an error answers false without asking, so
-// that a failed sort ends quickly with what it had.
+// lessThan calls a kept comparator directly, saving a method value per sort.
+// After the first error it answers false without calling again.
 func (s *sorter) lessThan(a, b Value) bool {
 	if s.err != nil {
 		return false
+	}
+	if cb := s.cb; cb != nil {
+		// Array sorts undefined last without calling the comparator.
+		if a.IsUndefined() || b.IsUndefined() {
+			return !a.IsUndefined()
+		}
+		v, err := cb.call([]Value{a, b})
+		if err != nil {
+			s.err = err
+			return false
+		}
+		if v.IsNumber() {
+			return v.Number() < 0
+		}
+		n, err := cb.r.toNumber(v)
+		if err != nil {
+			s.err = err
+			return false
+		}
+		return n < 0
 	}
 	lt, err := s.less(a, b)
 	if err != nil {

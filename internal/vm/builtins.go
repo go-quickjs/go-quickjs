@@ -3365,17 +3365,15 @@ func (r *Runtime) sortIndexed(a *arrayLike, cmp Value) ([]Value, error) {
 // is undefined, by their string forms. The list must be one the comparator
 // cannot reach.
 func (r *Runtime) sortValues(items []Value, cmp Value) error {
-	// The comparator is called O(n log n) times with two arguments each time,
-	// so the list they go in is made once for the whole sort. A comparator that
-	// sorts something else of its own gets its own, being another call to this.
-	var argv [2]Value
-	// A comparator of register code is called kept ready (regCallback).
-	cb := r.regCallbackOf(cmp, Undefined)
-	if cb != nil {
+	// A comparator of register code uses its own window. Only a call
+	// through callDirect needs an argument list kept across comparisons.
+	if cb := r.regCallbackOf(cmp, Undefined); cb != nil {
 		defer cb.end()
+		return (&sorter{cb: cb}).run(items)
 	}
+	var argv [2]Value
 	return stableSort(items, func(x, y Value) (bool, error) {
-		return r.compareForSort(x, y, cmp, &argv, cb)
+		return r.compareForSort(x, y, cmp, &argv)
 	})
 }
 
@@ -3598,9 +3596,9 @@ func (r *Runtime) fillArray(o *Object, start, end int64, v Value) (int64, error)
 	return start, nil
 }
 
-// compareForSort reports whether x sorts before y, the comparator called
-// kept ready where cb is not nil.
-func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value, cb *regCallback) (bool, error) {
+// compareForSort reports whether x sorts before y by the default
+// comparison or a comparator called through callDirect.
+func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value) (bool, error) {
 	// undefined sorts after everything, and the comparator is not consulted
 	// about it -- which is what lets a comparator assume its arguments are
 	// values it put there.
@@ -3612,13 +3610,7 @@ func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value, cb *regCallbac
 	}
 	if isCallable(cmp) {
 		argv[0], argv[1] = x, y
-		var res Value
-		var err error
-		if cb != nil {
-			res, err = cb.call(argv[:])
-		} else {
-			res, err = r.callDirect(cmp, Undefined, argv[:])
-		}
+		res, err := r.callDirect(cmp, Undefined, argv[:])
 		if err != nil {
 			return false, err
 		}
