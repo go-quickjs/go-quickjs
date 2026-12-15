@@ -47,9 +47,9 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 }
 
 // MatchAllASCIIIntoBatches is MatchAllASCIIInto with an optional consumer of
-// completed pairs. A non-nil consumer implies whole. The last hit stays
+// completed hits, with groups unless whole is set. The last hit stays
 // in the returned slice with its groups, even after a miss or interrupt.
-// The consumer must finish reading the pairs before returning.
+// The consumer must finish reading the hits before returning.
 func MatchAllASCIIIntoBatches[_ any](re *Regexp, spans []int, s string, check, tick func() error, whole bool, batch func([]int)) (out []int, next int, err error) {
 	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	sticky := re.flags&FlagSticky != 0
@@ -62,7 +62,7 @@ func MatchAllASCIIIntoBatches[_ any](re *Regexp, spans []int, s string, check, t
 	first := len(spans)
 	flush := 0
 	if batch != nil {
-		flush = first + batchSlots + 2
+		flush = batchEnd(first, re.groupCount, whole)
 	}
 	if t := re.LiteralASCII(); t != "" {
 		// Where the literal is next, from where the last ended.
@@ -93,7 +93,7 @@ func MatchAllASCIIIntoBatches[_ any](re *Regexp, spans []int, s string, check, t
 	// write the next hit over the previous one's groups, keeping them
 	// intact on a miss or an error.
 	at, drop := first, 0
-	if whole || batch != nil {
+	if whole {
 		drop = 2 * re.groupCount
 	}
 	// A pattern of an alternative anchored at the start and one of a run
@@ -189,8 +189,8 @@ func MatchAllASCIIIntoBatches[_ any](re *Regexp, spans []int, s string, check, t
 		}
 		at = len(spans) - drop
 		if at == flush {
-			spans = flushMatches[struct{}](spans, first, batch)
-			at = first + 2
+			spans = flushMatches[struct{}](spans, first, len(spans)-len(caps), batch)
+			at = len(spans) - drop
 		}
 	}
 	if a != nil {
@@ -323,9 +323,9 @@ func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bo
 }
 
 // MatchAllIntoBatches is MatchAllInto with an optional consumer of
-// completed pairs. A non-nil consumer implies whole. The last hit stays
+// completed hits, with groups unless whole is set. The last hit stays
 // in the returned slice with its groups, even after a miss or interrupt.
-// The consumer must finish reading the pairs before returning.
+// The consumer must finish reading the hits before returning.
 func MatchAllIntoBatches[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bool, check, tick func() error, whole bool, batch func([]int)) ([]int, int, error) {
 	sticky := re.flags&FlagSticky != 0
 	unicode := re.flags&(FlagUnicode|FlagUnicodeSets) != 0
@@ -340,11 +340,11 @@ func MatchAllIntoBatches[_ any](re *Regexp, spans []int, units []uint16, fullUni
 	first := len(spans)
 	flush := 0
 	if batch != nil {
-		flush = first + batchSlots + 2
+		flush = batchEnd(first, re.groupCount, whole)
 	}
 	// As on ASCII, only another successful match overwrites the groups.
 	at, drop := first, 0
-	if whole || batch != nil {
+	if whole {
 		drop = 2 * re.groupCount
 	}
 	for pos := 0; pos <= len(units); {
@@ -383,21 +383,29 @@ func MatchAllIntoBatches[_ any](re *Regexp, spans []int, units []uint16, fullUni
 		spans = append(spans[:at], caps...)
 		at = len(spans) - drop
 		if at == flush {
-			spans = flushMatches[struct{}](spans, first, batch)
-			at = first + 2
+			spans = flushMatches[struct{}](spans, first, len(spans)-len(caps), batch)
+			at = len(spans) - drop
 		}
 	}
 	return spans, -1, nil
 }
 
 // batchSlots bounds the working set of a replace that consumes hits
-// as they arrive. Two slots per match, plus the last hit and its groups.
+// as they arrive. Keep complete records, even for one very wide match.
 const batchSlots = 16384
+
+func batchEnd(first, groups int, whole bool) int {
+	width := 2
+	if !whole {
+		width += 2 * groups
+	}
+	return first + (max(1, batchSlots/width)+1)*width
+}
 
 // flushMatches leaves one complete hit for the legacy statics and for
 // the tick before the next search. A zero flush position is unreachable
 // after a hit, so callers without a consumer never enter this path.
-func flushMatches[_ any](spans []int, first int, batch func([]int)) []int {
-	batch(spans[first : first+batchSlots])
-	return append(spans[:first], spans[first+batchSlots:]...)
+func flushMatches[_ any](spans []int, first, last int, batch func([]int)) []int {
+	batch(spans[first:last])
+	return append(spans[:first], spans[last:]...)
 }

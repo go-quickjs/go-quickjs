@@ -7896,17 +7896,27 @@ failed attempt can write capture slots. Its output stride (`saveN`) starts
 at the full capture width (`saveWidth`). When the offsets would need a
 larger buffer, a plain replacement packs the hits in place, reduces the
 stride to two slots and slides each subsequent hit over the preceding
-one's groups. Templates with substitutions keep every capture.
+one's groups. Templates with substitutions keep each hit's captures.
 
-For a global replacement by plain text whose subject could exhaust even
+For a global replacement whose subject could exhaust even
 the largest native offset buffer, the routine gives the call to the leaf
 when the retained buffer fills. On long subjects the leaf and interpreter
-consume completed batches of matches. They store the gap before each run
-of adjacent hits, the run's length and its number of replacements as
+consume completed batches of matches. For plain text they store the gap
+before each run of adjacent hits, its length and its replacement count as
 unsigned varints in blocks. This keeps the offsets for only one batch,
 even when match lengths vary. The last hit stays with the matcher until
 the legacy statics have been written. The output length in code units is
 known before any text is copied.
+
+For substitutions the matcher ends a batch on a complete hit. The
+consumer measures the gaps and the referenced groups in code units and
+bytes, storing differences between successive offsets as signed varints.
+A single batch needs no encoding. After the last hit has supplied the
+statics the consumer reuses its space to decode one hit at a time. It
+checks the result length before reserving the output. Cuts through a
+surrogate pair count each exposed half separately, and the string builder
+joins halves that become adjacent. Callbacks and custom exec results
+still follow the ordinary replace loop.
 
 For a global match longer than the routine's retained offset buffer
 can hold at one hit per unit, the Go leaf counts an ASCII literal's

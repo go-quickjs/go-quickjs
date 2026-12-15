@@ -188,3 +188,59 @@ func TestMatchAllUTF16(t *testing.T) {
 		}
 	}
 }
+
+// A batch ends on a complete hit even if the capture width does not
+// divide batchSlots. An interrupt just after the flush leaves one full
+// hit for the statics and preserves the caller's prefix.
+func TestMatchAllCaptureBatches(t *testing.T) {
+	t.Parallel()
+	re, err := Compile("(a)(b)?", "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hits = batchSlots/6 + 1
+	s := strings.Repeat("aba", hits)
+	units := make([]uint16, len(s))
+	for i := range s {
+		units[i] = uint16(s[i])
+	}
+	stop := errors.New("stop")
+	for _, ascii := range []bool{true, false} {
+		var got []int
+		calls := 0
+		tick := func() error {
+			calls++
+			if calls == hits {
+				return stop
+			}
+			return nil
+		}
+		batch := func(spans []int) { got = append(got, spans...) }
+		prefix := []int{91, 92, 93}
+		var out []int
+		var next int
+		if ascii {
+			out, next, err = MatchAllASCIIIntoBatches[struct{}](re, prefix, s, nil, tick, false, batch)
+		} else {
+			out, next, err = MatchAllIntoBatches[struct{}](re, prefix, units, false, nil, tick, false, batch)
+		}
+		if err != stop || len(got) != (hits-1)*6 || len(out) != len(prefix)+6 || !slices.Equal(out[:len(prefix)], prefix) {
+			t.Fatalf("ascii=%v: %v, %d flushed, %d left", ascii, err, len(got), len(out))
+		}
+		got = append(got, out[len(prefix):]...)
+		at := 0
+		for i := 0; i < hits; i++ {
+			want := []int{at, at + 1, at, at + 1, -1, -1}
+			if i%2 == 0 {
+				want[1], want[4], want[5] = at+2, at+1, at+2
+			}
+			if !slices.Equal(got[i*6:i*6+6], want) {
+				t.Fatalf("ascii=%v hit %d: got %v want %v", ascii, i, got[i*6:i*6+6], want)
+			}
+			at = want[1]
+		}
+		if next != at {
+			t.Fatalf("ascii=%v: next %d want %d", ascii, next, at)
+		}
+	}
+}

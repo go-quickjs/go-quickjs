@@ -378,7 +378,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		// A dense global replacement can exceed even the largest
 		// native buffer. Let the leaf collect batches before growing
 		// beyond the retained buffer, once we know it is not sparse.
-		if rx.savePieces == 0 && rx.spansCap >= jitRxSpansShrink && rx.saveSubj != 0 {
+		if rx.spansCap >= jitRxSpansShrink && rx.saveSubj != 0 {
 			s := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSubj)))
 			if s.length >= jitRxSpansLimit/2 {
 				return

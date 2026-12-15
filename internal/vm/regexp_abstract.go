@@ -630,9 +630,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	}
 	if global {
 		if direct && size > literalSpanLimit/2 && !functional && r.meter == nil {
-			if v, ok, err := plainReplaceLong[struct{}](r, rx, s, tv, room, false, false); ok {
-				return v, err
-			}
+			return replaceLong[struct{}](r, rx, s, tv, room, false, false)
 		}
 		if builtin {
 			err = r.setLastIndex(rx.Object(), Int(0))

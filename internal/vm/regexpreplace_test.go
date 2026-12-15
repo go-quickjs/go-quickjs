@@ -711,6 +711,12 @@ func TestRegExpReplaceBatches(t *testing.T) {
  }
  for (const n of [8192,8193,16385,40000]) {
    const gap=".".repeat(70000);
+   check("東京=100、大阪=2、".repeat(n),/(?<city>[東京大阪]+)=(\d+)/gu,"【$<city>→$2】","【東京→100】、【大阪→2】、".repeat(n),"大阪=2","大阪");
+   check("aba.".repeat(n),/(a)(b)?/g,"$2$1","baa.".repeat(n),"a","a");
+   check("abc".repeat(n),/(?<=(a))b(?=(c))/g,"$2$1","acac".repeat(n),"b","a");
+   check("😀".repeat(n),/(.)/g,"$1","😀".repeat(n),"\ude00","\ude00");
+   check("a".repeat(n),/(?<x>a)/g,"$<missing>","","a","a");
+   check("ab".repeat(n),/(ab)/gy,"$1$&","abab".repeat(n),"ab","ab");
    check("aaab.".repeat(n)+gap+"a",/(a+|b)/g,"XY","XYXY.".repeat(n)+gap+"XY","a","a");
    check("ab".repeat(n),/(ab)/gy,"","","ab","ab");
    check("😀".repeat(n),/()/gu,"|","|😀".repeat(n)+"|","","");
@@ -781,5 +787,25 @@ func TestRegExpReplaceTemplateNames(t *testing.T) {
 	}
 	if _, ok := r.atoms.lookup("absentCapture9281"); ok {
 		t.Fatal("replacement interned a missing capture name")
+	}
+}
+
+// Once the output is too long we can stop recording offsets, but exec
+// must still reach the last hit before the RangeError is reported.
+func TestRegExpReplaceCaptureOverflow(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+ const re=/(a|b)/g;
+ let name="";
+ try { ("a".repeat(65536)+"b").replace(re,"$'") } catch(e){name=e.name}
+ name+"/"+re.lastIndex+"/"+RegExp.$1+"/"+RegExp.leftContext.length
+ `))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "RangeError/0/b/65536" {
+		t.Fatal(got)
 	}
 }

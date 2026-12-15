@@ -161,25 +161,22 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int, whol
 // tightest packing fits, the leaf can keep using its ordinary loop.
 const literalSpanLimit = 16384
 
-// plainReplaceLong handles plain global replacements that could exhaust
+// replaceLong handles global replacements that could exhaust
 // the native matcher's retained room for offsets.
-func plainReplaceLong[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, bool, error) {
+func replaceLong[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
 	re := rx.Object().dataOf().(*regexpData).re
 	if lit := re.LiteralASCII(); lit != "" && s.length/len(lit) > literalSpanLimit/2 && strings.IndexByte(tv.Go(), '$') < 0 {
-		v, err := replaceLiteral[struct{}](r, rx, s, tv, lit, dead, leaf)
-		return v, true, err
+		return replaceLiteral[struct{}](r, rx, s, tv, lit, dead, leaf)
 	}
 	if s.ascii && tv.ascii {
 		if class := re.ClassASCII(); class != nil && strings.IndexByte(tv.Go(), '$') < 0 {
-			v, err := replaceClass[struct{}](r, rx, s, tv, class, room, dead, leaf)
-			return v, true, err
+			return replaceClass[struct{}](r, rx, s, tv, class, room, dead, leaf)
 		}
 	}
 	if tv.length <= s.length && strings.IndexByte(tv.Go(), '$') < 0 {
-		v, err := replaceMany[struct{}](r, rx, s, tv, room, dead, leaf)
-		return v, true, err
+		return replaceMany[struct{}](r, rx, s, tv, room, dead, leaf)
 	}
-	return Undefined, false, nil
+	return replaceCaptures[struct{}](r, rx, s, tv, room, dead, leaf)
 }
 
 // matchFixed collects a global match whose offsets could exceed the
@@ -573,13 +570,13 @@ func (b *replacementRuns) add(pairs []int) {
 	}
 }
 
-// replaceMany collects the matches in exec's frame, or the leaf's own,
-// keeping only a batch of offsets. The last hit and its groups remain
-// with exec until it has written the legacy statics.
-func replaceMany[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
+// Collect matches in exec's frame or the leaf's own. The last hit
+// stays with exec until it has written the legacy statics. The caller
+// may read the returned offsets until the next use of the span buffer.
+func replacementBatches[_ any](r *Runtime, rx Value, s *String, room *[]int, whole, leaf bool, add func([]int)) ([]int, error) {
 	o := rx.Object()
 	if err := r.setLastIndex(o, Int(0)); err != nil {
-		return Undefined, err
+		return nil, err
 	}
 	var spans []int
 	if room != nil {
@@ -587,19 +584,25 @@ func replaceMany[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, 
 	} else {
 		spans = r.takeSpans()
 	}
-	runs := replacementRuns{dead: dead}
+
 	unicode := o.dataOf().(*regexpData).re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
 	var err error
 	if leaf {
-		spans, err = r.execMatchAllFrom(o, s, unicode, spans, true, runs.add, true)
+		spans, err = r.execMatchAllFrom(o, s, unicode, spans, whole, add, true)
 	} else {
-		spans, err = r.execMatchAll(rx, s, unicode, spans, true, runs.add)
+		spans, err = r.execMatchAll(rx, s, unicode, spans, whole, add)
 	}
 	if room != nil {
 		*room = spans
 	} else {
 		r.giveSpans(spans)
 	}
+	return spans, err
+}
+
+func replaceMany[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
+	runs := replacementRuns{dead: dead}
+	spans, err := replacementBatches[struct{}](r, rx, s, room, true, leaf, runs.add)
 	if err != nil {
 		return Undefined, err
 	}
@@ -676,4 +679,177 @@ func (b *replacementRuns) result(r *Runtime, s, tv *String, n int) (Value, error
 	}
 	sb.WriteString(j.slice(pos, s.length))
 	return r.builtString(sb.String())
+}
+
+// captureReplacement counts the output while the matcher still has the
+// captures. Store differences between consecutive offsets in blocks so
+// that neither the offsets nor the output have to grow by copying.
+type captureReplacement struct {
+	j                                  subject
+	gl                                 *groupsLayout
+	width, end, offset                 int
+	units, bytes, textUnits, textBytes int64
+	blocks                             [][]byte
+	dead                               bool
+}
+
+func (b *captureReplacement) measure(lo, hi int) {
+	if lo >= hi {
+		return
+	}
+	b.units += int64(hi - lo)
+	if b.dead || b.units > maxStringLength {
+		return
+	}
+	if b.j.ascii {
+		b.bytes += int64(hi - lo)
+		return
+	}
+	// A cut through a pair leaves a three-byte unpaired surrogate.
+	if b.j.inPair(lo) {
+		lo++
+		b.bytes += 3
+	}
+	if b.j.inPair(hi) {
+		hi--
+		b.bytes += 3
+	}
+	if lo < hi {
+		start := b.j.byteAt(lo)
+		b.bytes += int64(b.j.byteAt(hi) - start)
+	}
+}
+
+func (b *captureReplacement) measureHits(spans []int, pieces []templatePiece) {
+	for hit := spans; len(hit) > 0; hit = hit[b.width:] {
+		if b.units > maxStringLength {
+			return
+		}
+		b.measure(b.end, hit[0])
+		b.end = hit[1]
+		b.units += b.textUnits
+		b.bytes += b.textBytes
+		for _, p := range pieces {
+			if p.kind != pieceText {
+				b.measure(p.span(hit, b.j.len(), b.gl))
+			}
+		}
+	}
+}
+
+func (b *captureReplacement) add(spans []int, pieces []templatePiece) {
+	b.measureHits(spans, pieces)
+	if b.dead || b.units > maxStringLength {
+		return
+	}
+	var block []byte
+	if n := len(b.blocks); n != 0 {
+		block = b.blocks[n-1]
+	}
+	for i, pos := range spans {
+		if cap(block)-len(block) < binary.MaxVarintLen32 {
+			if n := len(b.blocks); n != 0 {
+				b.blocks[n-1] = block
+			}
+			block = make([]byte, 0, min(32<<10, (len(spans)-i)*binary.MaxVarintLen32))
+			b.blocks = append(b.blocks, block)
+		}
+		block = binary.AppendVarint(block, int64(pos-b.offset))
+		b.offset = pos
+	}
+	b.blocks[len(b.blocks)-1] = block
+}
+
+func (b *captureReplacement) result(r *Runtime, s, tv *String, spans []int, pieces []templatePiece) (Value, error) {
+	if len(b.blocks) == 0 && !b.dead && b.units == 0 {
+		if out := replacedPieces(&b.j, spans, b.width, pieces, tv.Go(), b.gl); out != nil {
+			return Str(out), nil
+		}
+	}
+	if len(b.blocks) == 0 {
+		b.measureHits(spans, pieces)
+	} else {
+		b.add(spans, pieces)
+	}
+	b.measure(b.end, s.length)
+	if b.units > maxStringLength {
+		return Undefined, r.throwStringLength()
+	}
+	if b.units == 0 {
+		return Str(emptyString), nil
+	}
+	if b.dead {
+		return Str(s), nil
+	}
+	sb := r.newParts()
+	if err := sb.Grow(int(b.bytes)); err != nil {
+		return Undefined, err
+	}
+	// The matcher has saved the statics. Reuse its last batch to decode
+	// one hit at a time, including hits that straddle a block boundary.
+	next := 0
+	template := tv.Go()
+	if len(b.blocks) == 0 {
+		for len(spans) > 0 {
+			sb.WriteString(b.j.slice(next, spans[0]))
+			writeTemplate(&sb, &b.j, spans[:b.width], pieces, template, b.gl)
+			next = spans[1]
+			spans = spans[b.width:]
+		}
+	} else {
+		caps := spans[:b.width]
+		i, pos := 0, 0
+		for _, block := range b.blocks {
+			for len(block) > 0 {
+				d, n := binary.Varint(block)
+				block = block[n:]
+				pos += int(d)
+				caps[i] = pos
+				i++
+				if i == len(caps) {
+					sb.WriteString(b.j.slice(next, caps[0]))
+					writeTemplate(&sb, &b.j, caps, pieces, template, b.gl)
+					next = caps[1]
+					i = 0
+				}
+			}
+		}
+	}
+	sb.WriteString(b.j.slice(next, s.length))
+	return r.builtString(sb.String())
+}
+
+func replaceCaptures[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
+	re := rx.Object().dataOf().(*regexpData).re
+	var pieces []templatePiece
+	pieceRoom := make([]templatePiece, 0, 16)
+	b := captureReplacement{width: 2 * (re.GroupCount() + 1), dead: dead}
+	// A miss need not parse the template or make a groups layout.
+	add := func(hits []int) {
+		if pieces == nil {
+			b.j = subjectOf(s)
+			b.gl = r.groupsLayoutOf(re)
+			pieces = r.templatePieces(pieceRoom, tv.Go(), re.GroupCount(), b.gl)
+			for _, p := range pieces {
+				if p.kind == pieceText {
+					b.textBytes += int64(p.hi - p.lo)
+					b.textUnits += int64(wtf8.Count(tv.Go()[p.lo:p.hi]))
+				}
+			}
+		}
+		if hits != nil {
+			b.add(hits, pieces)
+		}
+	}
+	spans, err := replacementBatches[struct{}](r, rx, s, room, false, leaf, add)
+	if err != nil {
+		return Undefined, err
+	}
+	if len(spans) == 0 {
+		return Str(s), nil
+	}
+	if pieces == nil {
+		add(nil)
+	}
+	return b.result(r, s, tv, spans, pieces)
 }
