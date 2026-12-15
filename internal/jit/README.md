@@ -8271,7 +8271,9 @@ is the call of Go it was. The callee's frames are the loop's: an exit in
 them is the loop's, and a frame Go ends whose continuation is `jitBack`
 ends the call as a call of Go ends (vm's `jitInEnd`): the result in the
 keep cell, a throw the frame's handler's or the call's exit's, and the
-code entered again by the loop at `GoResume`.
+code entered again by the loop at `GoResume`. Here `ResumeGoCall` reads
+only the call description's header. `ExpandGoCall` reads the operands
+as well when Go still has to make the call.
 
 A native call of register code's of a function, plain or a method's,
 made from the level's own code, whose link has no entry, makes no call of

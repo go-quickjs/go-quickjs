@@ -1003,6 +1003,25 @@ func CalledFunctionOf(st *abi.CallState, stack unsafe.Pointer) unsafe.Pointer {
 	return *(*unsafe.Pointer)(unsafe.Pointer(abi.HeaderWord(stack, st.Frame, abi.LevelCallCallee)))
 }
 
+// ResumeGoCall restores the call site and result location from GoState
+// and returns its description, or nil for a call without one. A callee
+// that has already run needs no reconstruction of its operands.
+func ResumeGoCall(ctx *abi.Context) *abi.GoCallState {
+	if ctx.GoState == 0 {
+		ctx.GoLast = 0
+		return nil
+	}
+	// The description, which the code keeps alive (Code.GoCalls), by its
+	// address.
+	st := (*abi.GoCallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.GoState))))
+	ctx.GoLast, ctx.GoState = ctx.GoState, 0
+	ctx.GoOp, ctx.GoKeep = st.Op, st.Keep
+	if st.SetsPC {
+		ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
+	}
+	return st
+}
+
 // ExpandGoCall reads into ctx the call of Go its code is making, if it
 // described it (abi.Context's GoState), as the call's code had written it
 // -- GoOp, GoKeep, a call's exit PC and depth, the operands -- from where
@@ -1013,17 +1032,9 @@ func CalledFunctionOf(st *abi.CallState, stack unsafe.Pointer) unsafe.Pointer {
 // or 0. It reads what the description's operands say, offsets into ctx and
 // the frame, and no more: every call of Go from native code makes it.
 func ExpandGoCall(ctx *abi.Context) int32 {
-	if ctx.GoState == 0 {
-		ctx.GoLast = 0
+	st := ResumeGoCall(ctx)
+	if st == nil {
 		return 0
-	}
-	// The description, which the code keeps alive (Code.GoCalls), by its
-	// address.
-	st := (*abi.GoCallState)(asPointer((*uint64)(unsafe.Pointer(&ctx.GoState))))
-	ctx.GoLast, ctx.GoState = ctx.GoState, 0
-	ctx.GoOp, ctx.GoKeep = st.Op, st.Keep
-	if st.SetsPC {
-		ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
 	}
 	// The encoding, read once: a field of st, read at each use, would be
 	// a load more for every operand, the call's state having been kept

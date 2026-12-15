@@ -645,15 +645,20 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	// the comparison goes on in Go with its answer, on the level's frame.
 	stage := ctx.In.InCmpStage
 	ctx.In.InCmpStage = 0
-	var cmp jitInCompare
-	crun := *run
+	var cmp *jitInCompare
+	var crun *jitRegRun
 	if stage != 0 {
+		// Keep the run across the comparison, which can call script.
+		// Ordinary returns need neither this copy nor the result.
+		saved := *run
+		crun = &saved
 		if idx != root && nest.f == nil {
 			// The level's frame not made (jitRegNestedBegin): the
 			// comparison made on none, of the code its context names.
-			crun = jitRegRun{c: r.jitCtxClosure(lv).reg, e: e}
+			saved = jitRegRun{c: r.jitCtxClosure(lv).reg, e: e}
 		}
-		cmp = r.jitInCompared(lv, crun, idx, int(stage-1), v, err)
+		result := r.jitInCompared(lv, saved, idx, int(stage-1), v, err)
+		cmp = &result
 	}
 	if nest.f != nil {
 		r.jitRegNestedEnd(&nest, nest.root)
@@ -664,13 +669,18 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	}
 	live := ctx.In.InLive != 0
 	lv.ExitKind = 0
-	fail := jit.ExpandGoCall(lv)
+	// The callee has returned or thrown. Only the continuation needs
+	// the call description, and none of it reads the arguments.
+	var fail int32
+	if st := jit.ResumeGoCall(lv); st != nil {
+		fail = st.Fail
+	}
 	lv.GoStatus = 1
 	rpc := int(lv.ExitPC)
 	ok := false
 	switch {
 	case stage != 0:
-		ok = r.jitRegCompareDone(lv, idx, crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
+		ok = r.jitRegCompareDone(lv, idx, *crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
 	case err != nil && !inline && r.jitRegCaught(lv, run, idx, rpc, err):
 	case err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx):
 		js.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, inline: inline}

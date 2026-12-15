@@ -963,7 +963,9 @@ result in the call's keep cell, a throw its frame's handler's where the
 code catches it at the call (`jitRegCaught`) or the call's to finish at
 the exit its refusal goes to (`regPending`), and the level's code entered
 again by the loop where the call of Go goes on (`jitLevelEnter`, the
-loop's level's context's `LevelAt`). For a native callee's level Go makes
+loop's level's context's `LevelAt`). Since the callee has already run,
+`jit.ResumeGoCall` restores the call's location and keep cell without
+reading its operands again. For a native callee's level Go makes
 first what its call of Go made of the levels below it -- their depths,
 the level's frame (`jitRegNestedBegin`, which `jitRegGoCallNested`
 shares), the level itself made in the call's record (`jitNestedCall`),
