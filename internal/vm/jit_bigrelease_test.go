@@ -307,7 +307,7 @@ r.join(',')`, ""})
 		if p.want == "" {
 			// The interpreter's answer.
 			want := newTestRuntime(t, Config{})
-			t.Cleanup(want.Close)
+			t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 			v, err := want.Run(regBigCompile(t, p.src))
 			if err != nil {
 				t.Fatal(err)
@@ -449,7 +449,7 @@ function h(n) {
 	whole, stale := 0, 0
 	for k, jit := range []bool{false, true} {
 		r := newTestRuntime(t, Config{JIT: jit})
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if jit {
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(false)

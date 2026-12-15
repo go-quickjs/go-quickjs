@@ -57,7 +57,7 @@ func TestJITKeyedReadTablesAndPrimitives(t *testing.T) {
 			t.Parallel()
 			want := c.want
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			jitDefaultsForTest(r)
 			if _, err := r.Run(compileForTest(t, c.src)); err != nil {
 				t.Fatal(err)

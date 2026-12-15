@@ -108,7 +108,7 @@ func TestRegOwnedLocalsInitialized(t *testing.T) {
 		t.Run(map[bool]string{false: "table", true: "native"}[native], func(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, Config{}.withNative(native))
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			if _, err := r.Run(compileForTest(t, src)); err != nil {
 				t.Fatal(err)
 			}

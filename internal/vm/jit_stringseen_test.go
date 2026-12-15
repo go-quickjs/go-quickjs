@@ -113,7 +113,7 @@ f`)
 
 func TestInterpreterStringAddsWithoutJIT(t *testing.T) {
 	r := newTestRuntime(t, Config{})
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	fn, err := r.Run(compileForTest(t, `function f(a,b){return a+b} f("a","b"); f`))
 	if err != nil {
 		t.Fatal(err)

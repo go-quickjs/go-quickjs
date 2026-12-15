@@ -41,7 +41,7 @@ func TestJITRegNativeHonoursLimits(t *testing.T) {
 			}
 			prog := compileForTest(t, regPollSrc)
 			r := newTestRuntime(t, Config{JIT: true, MemoryLimit: 16 << 20})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.jitStress = jitStressConfig{}
 			r.SetJITWarmUp(1, 1)
 			if _, err := r.Run(prog); err != nil {

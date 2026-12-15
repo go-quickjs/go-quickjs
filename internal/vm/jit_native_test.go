@@ -47,7 +47,7 @@ func regNativeRuntimes(t *testing.T, src string) [2]*Runtime {
 	var rts [2]*Runtime
 	for i := range rts {
 		rts[i] = newTestRuntime(t, Config{JIT: i == 0})
-		t.Cleanup(rts[i].Close)
+		t.Cleanup(func() { rts[i].Close(); rts[i].ReleaseClosed() })
 		// The JIT's own thresholds, without QJS_JIT_STRESS's budgets and
 		// deoptimizations, whose exits the tests' counts of native calls,
 		// exits and compiles are not written for, as jitRuntimeForTest's:

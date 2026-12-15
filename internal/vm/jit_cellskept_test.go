@@ -207,7 +207,7 @@ func TestJITCellsHeldByGo(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	if _, err := r.Run(compileForTest(t, cellsKeptSrc)); err != nil {
 		t.Fatal(err)
 	}

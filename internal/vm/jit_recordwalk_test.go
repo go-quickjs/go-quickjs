@@ -82,7 +82,7 @@ func TestJITRecordSlotsReadAsValues(t *testing.T) {
 			}
 		})
 		r := newTestRuntime(t, Config{JIT: true, MemoryLimit: 1 << 30}.withNative(true))
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		r.SetJITWarmUp(1, 1)
 		r.SetJITBackground(false)
 		walks, bad := 0, ""
@@ -213,7 +213,7 @@ func TestJITRawWordsReadAsValues(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	want := newTestRuntime(t, Config{})
-	t.Cleanup(want.Close)
+	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 	nop := want.NewFunction("walk", 0, func(r *Runtime, this Value, args []Value) (Value, error) { return Int(1), nil })
 	if err := want.SetProp(Obj(want.Global()), want.Intern("walk"), nop); err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestJITRawWordsReadAsValues(t *testing.T) {
 	}
 	run := func(t *testing.T) {
 		r := newTestRuntime(t, Config{JIT: true, MemoryLimit: 1 << 30}.withNative(true))
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		r.SetJITWarmUp(1, 1)
 		r.SetJITBackground(false)
 		raw := Obj(r.Global())

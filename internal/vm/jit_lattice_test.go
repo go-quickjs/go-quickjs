@@ -47,7 +47,7 @@ func TestJITLattice(t *testing.T) {
 			}
 			prog := compileForTest(t, latticeSrc)
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.jitStress = jitStressConfig{}
 			r.SetJITWarmUp(1<<16, 1<<16)
 			if _, err := r.Run(prog); err != nil {
@@ -201,7 +201,7 @@ func TestJITLatticeBigMarks(t *testing.T) {
 				jitMarkingForTest(t)
 			}
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.jitStress = jitStressConfig{}
 			r.SetJITWarmUp(1<<16, 1<<16)
 			if _, err := r.Run(compileForTest(t, latticeSrc)); err != nil {
@@ -286,7 +286,7 @@ func TestJITLatticeSpeculates(t *testing.T) {
 	}
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true})
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	// The JIT's own budgets, not QJS_JIT_STRESS's, at which a function is
 	// compiled before the lattice has seen it run (jitLatticeRan).
 	jitDefaultsForTest(r)
@@ -418,7 +418,7 @@ func TestJITLatticeOddballs(t *testing.T) {
 	}
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true})
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	jitDefaultsForTest(r)
 	if !regNativeDefault {
 		t.Skip("no lattice without the native handlers")
@@ -499,7 +499,7 @@ func TestJITLatticeStepPartner(t *testing.T) {
 				jitMarkingForTest(t)
 			}
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.jitStress = jitStressConfig{}
 			r.SetJITWarmUp(1<<16, 1<<16)
 			if _, err := r.Run(compileForTest(t, latticeStepSrc)); err != nil {
@@ -624,7 +624,7 @@ func TestJITLatticeStepPartnerCompiles(t *testing.T) {
 				jitMarkingForTest(t)
 			}
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			jitDefaultsForTest(r)
 			run := func(src string) Value {
 				t.Helper()

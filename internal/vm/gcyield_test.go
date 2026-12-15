@@ -52,7 +52,7 @@ func gcYieldRun(t *testing.T, r *Runtime, procs int) (string, int, int) {
 func gcYieldRuntime(t *testing.T, cfg Config) *Runtime {
 	t.Helper()
 	r := newTestRuntime(t, cfg)
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	if _, err := r.Run(compileForTest(t, gcYieldSrc)); err != nil {
 		t.Fatal(err)
 	}

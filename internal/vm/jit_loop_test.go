@@ -314,7 +314,7 @@ func TestJITGoStartedRunsLoopWhereTheirCodeCalls(t *testing.T) {
 	// answers and, with the JIT, the census after each phase.
 	run := func(t *testing.T, cfg Config) (string, *Runtime, [2]phase) {
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		r.global.setOwnRaw(r.atoms.intern("hostCall"), r.NewFunction("hostCall", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
 			return r.Call(args[0], Undefined, args[1:])
 		}), propDefault)
@@ -430,7 +430,7 @@ func TestJITUnwoundLevelsAreLoopFrames(t *testing.T) {
 		"mode = 3; caller(300) + notes.join(';')", "mode = 4; caller(300)", "mode = 5; caller(300)", "mode = 6; caller(300)", "mode = 0; caller(300)"}
 	run := func(t *testing.T, cfg Config) ([]string, *Runtime) {
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if cfg.JIT {
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(false)

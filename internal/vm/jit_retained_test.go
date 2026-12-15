@@ -46,7 +46,7 @@ function tree(d) { return f({ big: mk(2000 * d) }); }`,
 	}
 	measure := func(t *testing.T, src string, jit bool) (int64, RegNativeStats) {
 		r := newTestRuntime(t, Config{JIT: jit, MemoryLimit: 1 << 30})
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		var most int64
 		r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			if err := r.measureMemory(0); err != nil {
@@ -124,7 +124,7 @@ function drive(n) { return f({ big: mk(n) }, n); }
 					jitMarkingForTest(t)
 				}
 				r := newTestRuntime(t, Config{JIT: jit, MemoryLimit: 16 << 20})
-				t.Cleanup(r.Close)
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 				if jit {
 					r.jitStress = jitStressConfig{}
 					r.SetJITWarmUp(1, 1)

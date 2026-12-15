@@ -29,7 +29,7 @@ func TestJITBackgroundSamePrograms(t *testing.T) {
 			want := ""
 			{
 				r := newTestRuntime(t, Config{})
-				t.Cleanup(r.Close)
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 				if _, err := r.Run(prog); err != nil {
 					t.Fatal(err)
 				}
@@ -51,7 +51,7 @@ func TestJITBackgroundSamePrograms(t *testing.T) {
 				}
 			})
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(true)
 			r.jitStress.background, r.jitStress.checks = true, 1
@@ -133,7 +133,7 @@ func TestJITReplayLinksHeldAtHandOver(t *testing.T) {
 	want := ""
 	{
 		r := newTestRuntime(t, Config{})
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if _, err := r.Run(prog); err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +159,7 @@ func TestJITReplayLinksHeldAtHandOver(t *testing.T) {
 		}
 	})
 	r := newTestRuntime(t, Config{JIT: true})
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.SetJITWarmUp(1, 1)
 	r.SetJITBackground(true)
 	r.jitStress.background, r.jitStress.checks = true, 1
@@ -193,7 +193,7 @@ func TestJITReplayLinksHeldAtHandOver(t *testing.T) {
 func TestJITKeepLoweredAt(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true})
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	// Called once, made its register code, and compiled never.
 	r.SetJITWarmUp(60000, 60000)
 	if _, err := r.Run(compileForTest(t, `function loop(n){let s=0;for(let i=0;i<n;i++)s=(s+i)|0;return s}; loop(1)`)); err != nil {

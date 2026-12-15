@@ -44,7 +44,7 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 			regBothMarkingNative(t, func(t *testing.T) {
 				nativeCounting(t)
 				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-				t.Cleanup(r.Close)
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 				jitDefaultsForTest(r)
 				r.jitStress.background = false
 				if _, err := r.Run(compileForTest(t, c.f+caller)); err != nil {

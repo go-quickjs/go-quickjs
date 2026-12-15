@@ -51,7 +51,7 @@ func TestJITExitScalars(t *testing.T) {
 	}
 	run := func(t *testing.T, cfg Config, c jitStressConfig) string {
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if cfg.JIT {
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(false)

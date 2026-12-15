@@ -111,7 +111,7 @@ func TestJITArgumentsMadeReads(t *testing.T) {
 func TestJITArgumentMadeAnswers(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	cases := []struct {
 		name, src string
 		// key is the index read, or -1 for the length; answered, whether

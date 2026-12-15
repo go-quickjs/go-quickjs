@@ -101,7 +101,7 @@ func TestJITTailDeepKeepsShallowPlan(t *testing.T) {
 			}
 		})
 		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		r.SetJITWarmUp(1, 1)
 		r.SetJITBackground(false)
 		src := strings.Replace(strings.Replace(tailDeepSrc, "TAIL", tail, 1), "BODY", body, 1)

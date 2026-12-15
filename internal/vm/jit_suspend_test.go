@@ -63,7 +63,7 @@ func TestJITRegSuspendedAndTopLevel(t *testing.T) {
 			var rts [2]*Runtime
 			for i := range rts {
 				r := newTestRuntime(t, Config{JIT: i == 0})
-				t.Cleanup(r.Close)
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 				rts[i] = r
 				r.SetJITWarmUp(1, 1)
 				if _, err := r.Run(prog); err != nil {

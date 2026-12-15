@@ -1719,7 +1719,7 @@ func TestJITRegExpGlueExact(t *testing.T) {
 				var r *Runtime
 				if mode == "interpreter" {
 					r = newTestRuntime(t, Config{})
-					t.Cleanup(r.Close)
+					t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 				} else {
 					r = jitRuntimeForTest(t, Config{JIT: true})
 					r.SetJITWarmUp(1, 1)

@@ -39,7 +39,7 @@ func TestJITRangeErrorAtInterpretersDepth(t *testing.T) {
 	}
 	run := func(t *testing.T, cfg Config, c jitStressConfig) string {
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if cfg.JIT {
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(false)
@@ -101,7 +101,7 @@ func TestJITSlotBoundRecursionDepth(t *testing.T) {
 	depth := func(t *testing.T, cfg Config, size int, stride *int) (int, string) {
 		cfg.StackSize = size
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if cfg.JIT {
 			// The JIT's own thresholds, without QJS_JIT_STRESS's budgets
 			// and deoptimizations, which leave native code where the
@@ -216,7 +216,7 @@ func slotDepthArgs(t *testing.T, setup string, argc int) {
 	depth := func(t *testing.T, cfg Config, size int, stride *int) int {
 		cfg.StackSize = size
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if cfg.JIT {
 			jitDefaultsForTest(r)
 			r.jitStress.background = false
@@ -284,7 +284,7 @@ func TestJITFrameLimitDepth(t *testing.T) {
 	}
 	depth := func(t *testing.T, cfg Config) (int, *Runtime) {
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if cfg.JIT {
 			jitDefaultsForTest(r)
 			r.jitStress.background = false
@@ -353,7 +353,7 @@ func TestJITCompactFrameExpandedAtStackEnd(t *testing.T) {
 				regBothMarking(t, func(t *testing.T) {
 					cfg := Config{JIT: true, StackSize: 20000}.withNative(native)
 					r := newTestRuntime(t, cfg)
-					t.Cleanup(r.Close)
+					t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 					r.jitStress = stress
 					r.jitStress.background = false
 					if _, err := r.Run(compileForTest(t, slotDepthSetup)); err != nil {

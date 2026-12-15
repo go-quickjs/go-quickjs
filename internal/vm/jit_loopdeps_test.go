@@ -102,7 +102,7 @@ func TestJITLoopCodeDependencies(t *testing.T) {
 func loopDepsRuntime(t *testing.T) (*Runtime, *closure, *jitRegEntry) {
 	t.Helper()
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	jitDefaultsForTest(r)
 	if _, err := r.Run(compileForTest(t, loopDepsSrc+loopDepsWarm)); err != nil {
 		t.Fatal(err)

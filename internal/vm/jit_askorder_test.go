@@ -40,7 +40,7 @@ func TestJITFeedbackAnswersInAnyOrder(t *testing.T) {
 	`
 	answers := func(reverse bool) []string {
 		r := newTestRuntime(t, Config{})
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
 			t.Fatal(err)
 		}

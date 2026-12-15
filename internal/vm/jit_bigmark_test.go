@@ -68,7 +68,7 @@ func TestJITRegNativeBigIntMarks(t *testing.T) {
 			// A runtime without the JIT, of register code of its own: the
 			// marks are the code's, which runtimes running it share.
 			plainRT := newTestRuntime(t, Config{})
-			t.Cleanup(plainRT.Close)
+			t.Cleanup(func() { plainRT.Close(); plainRT.ReleaseClosed() })
 			prog := compileForTest(t, regBigMarkSrc)
 			if _, err := plainRT.Run(prog); err != nil {
 				t.Fatal(err)

@@ -29,7 +29,7 @@ func entryWordWant(n int) string { return fmt.Sprint(13*n*(n-1)/2 + n) }
 func entryWordRuntime(t *testing.T, cfg Config, baseline bool) *Runtime {
 	t.Helper()
 	r := newTestRuntime(t, cfg)
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.SetJITWarmUp(1, 1)
 	r.SetJITBackground(false)
 	r.jitState().blFirst = baseline
@@ -199,7 +199,7 @@ func TestJITEntryWordInFlight(t *testing.T) {
 				t.Parallel()
 				nativeMarking(t, marking)
 				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-				t.Cleanup(r.Close)
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 				r.SetJITWarmUp(1, 1)
 				r.SetJITBackground(false)
 				r.jitStress = jitStressConfig{}
@@ -342,7 +342,7 @@ func TestJITBridgeBoundsKept(t *testing.T) {
 			t.Parallel()
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(false)
 			r.jitStress = jitStressConfig{}
@@ -399,7 +399,7 @@ func TestJITEntryWordLeafInPlace(t *testing.T) {
 	var h = (function () { var g = ""; return { push: function (a) { null !== a && (g += a); return !0 }, len: function () { return g.length } } })()
 	function caller(n) { var s = 0; for (var i = 0; i < n; i++) if (h.push(i & 1 ? "x" : null)) s++; return s + ":" + h.len() }`
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.SetJITWarmUp(1, 1)
 	r.SetJITBackground(false)
 	r.jitStress = jitStressConfig{}
@@ -499,7 +499,7 @@ func TestJITBridgeSharedRealm(t *testing.T) {
 			// and fails on it).
 			nativeMarking(t, marking)
 			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(false)
 			r.jitStress = jitStressConfig{}

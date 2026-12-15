@@ -9,7 +9,7 @@ func regGoTableRuntime(t *testing.T, src string, native bool) (*Runtime, string)
 	t.Helper()
 	fn := compileForTest(t, src)
 	r := newTestRuntime(t, nativeConfig(native))
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	v, err := r.Run(fn)
 	if err != nil {
 		t.Fatalf("native %v: %v", native, err)

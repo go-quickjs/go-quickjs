@@ -7,7 +7,7 @@ import "testing"
 func TestNativeCtorPrototypeSlot(t *testing.T) {
 	nativeCounting(t)
 	r := newTestRuntime(t, Config{})
-	t.Cleanup(func() { r.Close() })
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	v, err := r.Run(compileForTest(t, `
 function Pair(a, b) { this.a = a; this.b = b }
 Pair.extra = 1;

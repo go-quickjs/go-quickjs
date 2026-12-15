@@ -54,7 +54,7 @@ func TestGlobalLexicalDeclarationKeepsGlobalSites(t *testing.T) {
 	for _, native := range []bool{true, false} {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
 			r := newTestRuntime(t, nativeConfig(native))
-			t.Cleanup(func() { r.Close() })
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			run := func(src string) string {
 				t.Helper()
 				v, err := r.Run(compileForTest(t, src))

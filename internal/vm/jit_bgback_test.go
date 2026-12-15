@@ -22,7 +22,7 @@ func TestJITRegWorkspaceBackAfterPlace(t *testing.T) {
 	want := ""
 	{
 		r := newTestRuntime(t, Config{})
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if _, err := r.Run(prog); err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +68,7 @@ func TestJITRegWorkspaceBackAfterPlace(t *testing.T) {
 				}
 			})
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(true)
 			r.jitStress.background, r.jitStress.checks = true, 1

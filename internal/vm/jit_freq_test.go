@@ -39,7 +39,7 @@ func TestJITRegFrequency(t *testing.T) {
 			}
 			prog := compileForTest(t, regFreqSrc)
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.jitStress = jitStressConfig{}
 			r.SetJITWarmUp(1<<16, 1<<16)
 			if _, err := r.Run(prog); err != nil {

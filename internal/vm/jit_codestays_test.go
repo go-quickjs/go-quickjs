@@ -48,7 +48,7 @@ func codeStays(t *testing.T, stress jitStressConfig, hook func(r *Runtime, b int
 	var rts [2]*Runtime
 	for k, jit := range []bool{false, true} {
 		r := newTestRuntime(t, Config{JIT: jit})
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if jit {
 			jitDefaultsForTest(r)
 			r.jitStress = stress

@@ -41,7 +41,7 @@ const o = {m(x) { return x * 2 }}
 	prog := compileForTest(t, src.String())
 	run := func(background bool) (string, *Runtime) {
 		r := newTestRuntime(t, Config{JIT: true})
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		r.SetJITWarmUp(1, 1)
 		r.SetJITBackground(background)
 		r.jitStress.background = false

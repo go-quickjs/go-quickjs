@@ -340,7 +340,7 @@ func TestJITCompareTakesItsStateWhole(t *testing.T) {
 				jitMarkingForTest(t)
 			}
 			want := newTestRuntime(t, Config{})
-			t.Cleanup(want.Close)
+			t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 			r := jitRuntimeForTest(t, Config{JIT: true})
 			for _, rt := range []*Runtime{want, r} {
 				if _, err := rt.Run(compileForTest(t, compareFramedSetup)); err != nil {

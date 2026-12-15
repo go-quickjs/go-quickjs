@@ -73,7 +73,7 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + callee(i % 
 func frameStaysRuntime(t *testing.T, jit bool, hook func(r *Runtime, b int)) *Runtime {
 	t.Helper()
 	r := newTestRuntime(t, Config{JIT: jit})
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	jitDefaultsForTest(r)
 	r.jitStress.background = false
 	r.SetJITWarmUp(10, 10)

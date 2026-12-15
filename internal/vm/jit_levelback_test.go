@@ -41,7 +41,7 @@ function caller(n) { var s = 0; for (var j = 0; j < n; j++) { var o = obj(j); s 
 // many levels Go unwound as the native loop's frames.
 func levelBackRun(t *testing.T, cfg Config, c jitStressConfig) ([]string, int) {
 	r := newTestRuntime(t, cfg)
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	if cfg.JIT {
 		r.SetJITWarmUp(1, 1)
 		r.SetJITBackground(false)

@@ -39,7 +39,7 @@ func TestRecordCheckFindsOptimizedRecords(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
-	t.Cleanup(r.Close)
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.SetJITWarmUp(1, 1)
 	r.SetJITBackground(false)
 	cl := jitClosureOfForTest(t, r, "function sq(x) { return x * x }; for (var i = 0; i < 5000; i++) sq(i); sq")

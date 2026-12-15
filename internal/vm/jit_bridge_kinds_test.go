@@ -251,7 +251,7 @@ func TestBridgeConstructQueuedMakesOneObject(t *testing.T) {
 	}
 	run := func(t *testing.T, cfg Config) (string, *Runtime) {
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if cfg.JIT {
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(true)
@@ -355,7 +355,7 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 	}
 	run := func(t *testing.T, cfg Config) ([]string, counts) {
 		r := newTestRuntime(t, cfg)
-		t.Cleanup(r.Close)
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if cfg.JIT {
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(false)

@@ -68,7 +68,7 @@ function main(d) { var r; for (var i = 0; i < 5; i++) r = sum(d); return r }`,
 			t.Run(fmt.Sprintf("%s/native=%v", c.name, native), func(t *testing.T) {
 				t.Parallel()
 				r := newTestRuntime(t, Config{JIT: true}.withNative(native))
-				t.Cleanup(r.Close)
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 				jitDefaultsForTest(r)
 				r.jitStress.background = false
 				if c.stress {

@@ -40,7 +40,7 @@ func TestJITRegBackground(t *testing.T) {
 			var rts [2]*Runtime
 			for i := range rts {
 				r := newTestRuntime(t, Config{JIT: true})
-				t.Cleanup(r.Close)
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 				rts[i] = r
 				r.SetJITWarmUp(1, 1)
 				r.SetJITBackground(i == 0)

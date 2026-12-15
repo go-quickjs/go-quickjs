@@ -28,7 +28,7 @@ func TestJITGoroutineTimes(t *testing.T) {
 				}
 			})
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(background)
 			r.jitStress.background, r.jitStress.checks = background, 1
@@ -83,7 +83,7 @@ func TestJITGoroutineTimesLeaveOutHooks(t *testing.T) {
 				}
 			})
 			r := newTestRuntime(t, Config{JIT: true})
-			t.Cleanup(r.Close)
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.SetJITWarmUp(1, 1)
 			r.SetJITBackground(background)
 			r.jitStress.background, r.jitStress.checks = background, 1
