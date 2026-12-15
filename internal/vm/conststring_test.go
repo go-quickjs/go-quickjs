@@ -34,18 +34,21 @@ func TestConstStringShared(t *testing.T) {
 }
 
 // TestConstStringEmpty pins the empty string's constant, the runtime's
-// one empty string (emptyString), static data: it is never held weakly --
-// Go 1.24's weak.Make faults on a pointer to no heap object ("getWeakHandle
-// on invalid pointer") -- and a script's empty literals are it.
+// one empty string (emptyString), static data, held weakly as any other
+// constant's string -- Go 1.24's weak.Make faulted on a pointer to no
+// heap object ("getWeakHandle on invalid pointer"), and the empty string
+// was kept out of the table -- and a script's empty literals are it.
 func TestConstStringEmpty(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	if s := r.constString(""); s != emptyString {
-		t.Fatal("the empty constant is not the runtime's empty string")
+	for range 2 {
+		if s := r.constString(""); s != emptyString {
+			t.Fatal("the empty constant is not the runtime's empty string")
+		}
 	}
-	if _, ok := r.strConsts[""]; ok {
-		t.Error("the empty string is held in the constants' table")
+	if p, ok := r.strConsts[""]; !ok || p.Value() != emptyString {
+		t.Error("the empty string's weak pointer in the constants' table is not the runtime's empty string")
 	}
 	fn := compileForTest(t, `var a = "", b = ""; function f() { return "" } [a === b, f() === a, typeof f(), ("" + "x").length].join()`)
 	v, err := r.Run(fn)

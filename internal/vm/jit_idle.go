@@ -234,12 +234,13 @@ type jitParkSlot struct {
 	w  weak.Pointer[byte]
 }
 
-// hold clears the pointer slot at, keeping a weak pointer to what it held;
-// a slot holding one of the package's static objects (jitParkStatic) stays
-// as it is.
+// hold clears the pointer slot at, keeping a weak pointer to what it held
+// -- one of the package's static objects too, the caches' sentinels and
+// the holder of what is found nowhere, in the binary's data, whose weak
+// pointer never goes nil.
 func (p *jitParked) hold(at *unsafe.Pointer) {
 	x := *at
-	if x == nil || jitParkStatic(x) {
+	if x == nil {
 		return
 	}
 	w, ok := p.weaks[x]
@@ -253,22 +254,9 @@ func (p *jitParked) hold(at *unsafe.Pointer) {
 	*at = nil
 }
 
-// jitParkStatic reports whether x is one of the objects of jitParkWeak's
-// types that the package makes as its variables' literals: the caches'
-// sentinels, and the holder of what is found nowhere. The linker puts such
-// an object in the binary's data, not the heap, and a weak pointer cannot
-// be made to it -- Go 1.24's weak.Make throws -- nor is one needed, since
-// it never dies: a slot holding one is held strongly, as it is.
-// TestJITParkStaticsListed holds the list to the package's literals.
-func jitParkStatic(x unsafe.Pointer) bool {
-	return x == unsafe.Pointer(noShape) || x == unsafe.Pointer(dictShape) || x == unsafe.Pointer(setterNext) ||
-		x == unsafe.Pointer(absentHolder) || x == unsafe.Pointer(absentHolder.shape)
-}
-
 // The types whose pointers a parked entry holds weakly: what holds a
-// program's objects, allocated in the heap but for the package's own
-// statics (jitParkStatic) -- a pointer to any other type may name a
-// package's variable, which a weak pointer cannot be made to.
+// program's objects -- the package's own statics among them, whose weak
+// pointers never go nil.
 var (
 	jitParkWeak = map[reflect.Type]bool{
 		reflect.TypeFor[*Object]():  true,

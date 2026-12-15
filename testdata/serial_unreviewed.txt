@@ -970,7 +970,6 @@ internal/vm/jit_idle_test.go TestJITLastTurnParked
 internal/vm/jit_idle_test.go TestJITParkCostMeasured
 internal/vm/jit_idle_test.go TestJITParkPlanMatchesWalk
 internal/vm/jit_idle_test.go TestJITParkSomeOldestFirst
-internal/vm/jit_idle_test.go TestJITParkStaticsListed
 internal/vm/jit_idle_test.go TestJITParkedCodeKeepsStatics
 internal/vm/jit_idle_test.go TestJITParkedCodeLetsGoOfDeadObjects
 internal/vm/jit_idle_test.go TestJITParkedCodeRestored
