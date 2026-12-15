@@ -518,10 +518,15 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 				}
 				// Only one native callers may call: any other -- a
 				// built-in, a bound function -- Go calls, as the root's
-				// call's (jitRegGenericSeen).
+				// call's (jitRegGenericSeen). A non-object -- a number, a
+				// string, null -- is none either: Go's call throws its
+				// TypeError.
 				if miss {
+					var fd *funcData
 					o := t.Object()
-					fd := o.fn()
+					if o != nil {
+						fd = o.fn()
+					}
 					miss = fd != nil && fd.closure != nil && fd.closure.reg != nil && r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X()))
 				}
 				x.callMiss = miss
