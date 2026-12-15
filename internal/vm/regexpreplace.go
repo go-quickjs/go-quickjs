@@ -33,6 +33,11 @@ func replaceFlat[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Flags) (V
 		if lit := re.LiteralASCII(); lit != "" {
 			return replaceLiteral[struct{}](r, rx, s, tv, lit, false, false)
 		}
+		if s.length > literalSpanLimit/2 {
+			if class := re.ClassASCII(); class != nil {
+				return replaceClass[struct{}](r, rx, s, tv, class, nil, false, false)
+			}
+		}
 	}
 	spans := r.takeSpans()
 	var err error
@@ -156,14 +161,21 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int) ([]i
 // tightest packing fits, the leaf can keep using its ordinary loop.
 const literalSpanLimit = 16384
 
-// plainReplaceLiteral reports the literal for which replaceLiteral can
-// count matches without saving them. Each match would take two slots.
-// The caller has checked the global flag and the built-in methods.
-func plainReplaceLiteral[_ any](re *regexp.Regexp, s, tv *String) string {
+// plainReplaceFixed tries a global replace whose matches have fixed
+// width and can exhaust the native matcher's room for offsets.
+func plainReplaceFixed[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, bool, error) {
+	re := rx.Object().dataOf().(*regexpData).re
 	if lit := re.LiteralASCII(); lit != "" && s.length/len(lit) > literalSpanLimit/2 && strings.IndexByte(tv.Go(), '$') < 0 {
-		return lit
+		v, err := replaceLiteral[struct{}](r, rx, s, tv, lit, dead, leaf)
+		return v, true, err
 	}
-	return ""
+	if s.ascii && tv.ascii {
+		if class := re.ClassASCII(); class != nil && strings.IndexByte(tv.Go(), '$') < 0 {
+			v, err := replaceClass[struct{}](r, rx, s, tv, class, room, dead, leaf)
+			return v, true, err
+		}
+	}
+	return Undefined, false, nil
 }
 
 // replaceLiteral replaces a global ASCII literal by plain text. Its bytes
@@ -326,4 +338,128 @@ func literalPrefix(src, lit string) bool {
 	default:
 		return strings.HasPrefix(src, lit)
 	}
+}
+
+// replaceClass replaces a single non-sticky character class on ASCII
+// input by plain ASCII text. Each match consumes one byte. Keep a range
+// for each group of nearby matches, so long gaps are searched only once
+// and adjacent hits need no more space than one hit.
+func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, room *[]int, dead, leaf bool) (Value, error) {
+	o := rx.Object()
+	if err := r.setLastIndex(o, Int(0)); err != nil {
+		return Undefined, err
+	}
+	i := len(r.argStack)
+	if !leaf {
+		r.argStack = append(r.argStack, Str(s))
+		if err := r.pushNativeFrame(r.regexpExecFn, rx, r.argStack[i:i+1:i+1], Undefined); err != nil {
+			r.argStack[i] = Undefined
+			r.argStack = r.argStack[:i]
+			return Undefined, err
+		}
+	}
+	src := s.Go()
+	d := o.dataOf().(*regexpData)
+	// regExpReplaceIn already has the runtime's scratch space.
+	var spans []int
+	if room != nil {
+		spans = *room
+	} else {
+		spans = r.takeSpans()
+	}
+	last, count := -1, 0
+	err := r.regexpLoopStop(false)
+	for pos := 0; err == nil && pos < len(src); {
+		// The ordinary search skips a long gap. A single class cannot
+		// backtrack or run out of steps.
+		var caps []int
+		caps, err = d.re.MatchASCIICheckedInto(spans[len(spans):], src, pos, nil)
+		if caps == nil {
+			break
+		}
+		// Count adjacent matches directly. Keep the last range open
+		// across short gaps, so each further pair of offsets accounts
+		// for at least a cache line of input.
+		start := caps[0]
+		spans = append(spans, caps...)
+		if len(spans) > 2 && start-last <= 64 {
+			spans = spans[:len(spans)-2]
+		}
+		pos = start
+		for {
+			last = pos
+			count++
+			pos++
+			err = r.tick()
+			if err != nil || pos == len(src) {
+				break
+			}
+			if u := src[pos]; class[u>>6]&(1<<(u&63)) == 0 {
+				break
+			}
+		}
+		spans[len(spans)-1] = pos
+	}
+	if count != 0 {
+		if err != nil {
+			if e := r.setLastIndex(o, Int(last+1)); e != nil {
+				err = e
+			}
+		}
+		r.recordLegacyMatch(d.legacy(), s, []int{last, last + 1})
+	}
+	if !leaf {
+		r.frameDepth--
+		r.argStack[i] = Undefined
+		r.argStack = r.argStack[:i]
+	}
+	if room != nil {
+		*room = spans
+	} else {
+		defer r.giveSpans(spans)
+	}
+	if err != nil {
+		return Undefined, err
+	}
+	if count == 0 {
+		return Str(s), nil
+	}
+	n := int64(len(src)) + int64(count)*int64(tv.length-1)
+	if n > maxStringLength {
+		return Undefined, r.throwStringLength()
+	}
+	if n == 0 {
+		return Str(emptyString), nil
+	}
+	if dead {
+		return Str(s), nil
+	}
+	if len(spans) == count*2 {
+		return replacedFlat[struct{}](r, s, tv, spans, 2, count)
+	}
+	t := tv.Go()
+	out, b := newFlatBytes(int(n))
+	if count == len(src) {
+		fillRepeat(b, t)
+	} else {
+		w, pos := 0, 0
+		for k := 0; k < len(spans); k += 2 {
+			start, end := spans[k], spans[k+1]
+			w += copy(b[w:], src[pos:start])
+			for j := start; j < end; j++ {
+				u := src[j]
+				if class[u>>6]&(1<<(u&63)) != 0 {
+					w += copy(b[w:], t)
+				} else {
+					b[w] = u
+					w++
+				}
+			}
+			pos = end
+		}
+		copy(b[w:], src[pos:])
+	}
+	out.setBytes(b)
+	out.length, out.ascii = int(n), true
+	return Str(out), nil
 }

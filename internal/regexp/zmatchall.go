@@ -14,6 +14,16 @@ func (re *Regexp) LiteralASCII() string {
 	return ""
 }
 
+// ClassASCII returns the read-only bitmap of a single character class
+// searched anywhere on an ASCII subject. A sticky search stops at the
+// first gap and cannot use the bitmap alone.
+func (re *Regexp) ClassASCII() *[2]uint64 {
+	if re.prog.classOnly && re.flags&FlagSticky == 0 {
+		return &re.prog.asciiClasses[0]
+	}
+	return nil
+}
+
 // MatchAllASCIIInto is generic, instantiated by its caller with struct{}
 // alone, so that its code is the caller's package's, laid out after its
 // functions, and the package's own code is where it was: the engine's

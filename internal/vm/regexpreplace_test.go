@@ -508,34 +508,86 @@ func TestRegExpReplaceLiteral(t *testing.T) {
 	}
 }
 
+// Sparse and dense class matches have the same result and legacy
+// statics on either side of a range boundary. A sticky class stops at
+// the first gap, and a template may ask for the matched byte itself.
+func TestRegExpReplaceClass(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+	function check(s, re, text, want, last, at) {
+		for (const method of ["replace", "replaceAll"]) {
+			/(seed)/.exec("seed");
+			re.lastIndex = 1;
+			const out = s[method](re, text);
+			if (out !== want || re.lastIndex !== 0 || RegExp.lastMatch !== last ||
+				RegExp.leftContext.length !== at || RegExp.$1 !== (last === "seed" ? "seed" : ""))
+				throw Error(method + " " + re + " " + s.length);
+		}
+	}
+	const a = "a".repeat(32768);
+	for (const n of [0, 1, 8192]) {
+		const s = a + "B-".repeat(n) + "!";
+		check(s, /[b-d]/gi, "xy", a + "xy-".repeat(n) + "!", n ? "B" : "seed", n ? a.length+2*n-2 : 0);
+	}
+	for (const n of [1, 63, 64, 65, 1024]) {
+		const gap = "-".repeat(n);
+		const s = a + ("12" + gap + "3").repeat(300) + "!";
+		check(s, /[0-9]/g, "", a + gap.repeat(300) + "!", "3", s.length-2);
+		check(s, /[0-9]/g, "xy", a + ("xyxy" + gap + "xy").repeat(300) + "!", "3", s.length-2);
+	}
+	if (a.replace(/[ab]/g, "") || !a.replace(/[ab]/g, "x")) throw Error("truth");
+	check("ab".repeat(16384), /[ab]/gu, "", "", "b", 32767);
+	check("ab".repeat(16384), /[ab]/g, "x", "x".repeat(32768), "b", 32767);
+	check("1a2".repeat(8192), /[^a-z]/g, "", "a".repeat(8192), "2", 24575);
+	check("a!" + a, /[ab]/gy, "x", "x!" + a, "a", 0);
+	check(a + "b", /[ab]/g, "[$&]", "[a]".repeat(32768) + "[b]", "b", 32768);
+	check(a + "b", /[ab]/g, "界", "界".repeat(32769), "b", 32768);
+	let re = /[ab]/g;
+	let error;
+	try { a.replace(re, "b".repeat(131072)); } catch (e) { error = e.name; }
+	error + "/" + re.lastIndex + "/" + RegExp.leftContext.length
+	`))
+	if err != nil || v.String().Go() != "RangeError/0/32767" {
+		t.Fatalf("class replace: %v, %v", v, err)
+	}
+}
+
 // A tick follows even the last match. Stopping there leaves lastIndex
 // past that match, before the failed search would have reset it to zero.
 func TestRegExpReplaceLiteralInterrupt(t *testing.T) {
 	t.Parallel()
 	stopped := make(chan struct{})
 	close(stopped)
-	for _, tick := range []int{1, literalSpanLimit / 2, literalSpanLimit/2 + 1, 16384} {
-		r := newTestRuntime(t, Config{})
-		rx, err := r.Run(compileForTest(t, "var re = /ab/g; re"))
-		if err != nil {
-			t.Fatal(err)
+	for _, pattern := range []string{"/ab/g", "/[bc]/g"} {
+		for _, tick := range []int{1, literalSpanLimit / 2, literalSpanLimit/2 + 1, 16384} {
+			r := newTestRuntime(t, Config{})
+			rx, err := r.Run(compileForTest(t, "var re = "+pattern+"; re"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := NewString(strings.Repeat("xab", 16384))
+			fl, _ := r.replaceDirect(rx)
+			r.abort, r.interruptCounter = stopped, tick+1 // the exec frame ticks first
+			_, err = replaceFlat[struct{}](r, rx, s, NewString("y"), fl)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("tick %d: %v", tick, err)
+			}
+			r.abort, r.stopped = nil, nil
+			v, err := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("%d/ab/%d", 3*tick, 3*tick-2)
+			if pattern == "/[bc]/g" {
+				want = fmt.Sprintf("%d/b/%d", 3*tick, 3*tick-1)
+			}
+			if v.String().Go() != want {
+				t.Fatalf("tick %d: got %q, want %s", tick, v.String().Go(), want)
+			}
+			r.Close()
 		}
-		s := NewString(strings.Repeat("xab", 16384))
-		fl, _ := r.replaceDirect(rx)
-		r.abort, r.interruptCounter = stopped, tick+1 // the exec frame ticks first
-		_, err = replaceFlat[struct{}](r, rx, s, NewString("y"), fl)
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("tick %d: %v", tick, err)
-		}
-		r.abort, r.stopped = nil, nil
-		v, err := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := fmt.Sprintf("%d/ab/%d", 3*tick, 3*tick-2); v.String().Go() != want {
-			t.Fatalf("tick %d: got %q, want %s", tick, v.String().Go(), want)
-		}
-		r.Close()
 	}
 }
 

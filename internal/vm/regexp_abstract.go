@@ -639,8 +639,8 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	}
 	if global {
 		if direct && size > literalSpanLimit/2 && !functional && r.meter == nil {
-			if lit := plainReplaceLiteral[struct{}](rx.Object().dataOf().(*regexpData).re, s, tv); lit != "" {
-				return replaceLiteral[struct{}](r, rx, s, tv, lit, false, false)
+			if v, ok, err := plainReplaceFixed[struct{}](r, rx, s, tv, room, false, false); ok {
+				return v, err
 			}
 		}
 		if builtin {
