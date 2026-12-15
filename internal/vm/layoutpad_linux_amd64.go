@@ -44,7 +44,7 @@ const (
 	layoutPadND   = 735
 	layoutPadNGD  = -1
 	layoutPadNMD  = -1
-	layoutPadNF   = 466
+	layoutPadNF   = 484
 	layoutPadNGF  = -1
 	layoutPadNMF  = -1
 	layoutPadNIN  = 543
