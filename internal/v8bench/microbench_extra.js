@@ -6542,3 +6542,42 @@ function escape_array_rare(n)
     global_res = s + box.kept[0];
     return n;
 }
+
+/* A call of a built-in from optimized code that the JIT makes neither
+   natively nor as a leaf, its operands constants but for the receiver:
+   the call's way through Go (the VM's jitCallGo, jitCallOwn) and the
+   operands' copy for it, of one argument and of three, the built-in's own
+   work the same -- one element copied. Each turn mixes a number first,
+   so that its code is not judged too slow for its calls of Go and left to
+   the interpreter, whose handlers call the built-in their own way. */
+var extra_builtin_arr = [1, 2, 3, 1];
+
+function builtin_call_args1(n)
+{
+    var j, t, s = 0, a = extra_builtin_arr;
+    for (j = 0; j < n; j++) {
+        t = j;
+        t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0;
+        t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0;
+        t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0;
+        t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0;
+        s = (s + t + a.copyWithin(3).length) | 0;
+    }
+    global_res = s;
+    return n;
+}
+
+function builtin_call_args3(n)
+{
+    var j, t, s = 0, a = extra_builtin_arr;
+    for (j = 0; j < n; j++) {
+        t = j;
+        t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0;
+        t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0;
+        t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0;
+        t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0;
+        s = (s + t + a.copyWithin(3, 0, 1).length) | 0;
+    }
+    global_res = s;
+    return n;
+}

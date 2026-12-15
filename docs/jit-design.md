@@ -4578,7 +4578,14 @@ Left open from this step, besides the handlers' entry above:
   context's `GoArgs` are words the collector does not scan while the
   built-in may allocate and run script, which operands handed over in
   memory the collector scans would remove. Calls of script functions
-  are native calls and do not take this path;
+  are native calls and do not take this path. The micro-benchmarks
+  `builtin_call_args1` and `builtin_call_args3` measure the path alone:
+  `Array.prototype.copyWithin` of one argument and of three, its own work
+  one element copied, from a loop optimized code runs, every call through
+  `jitCallGo` and `jitCallBuiltin` (a CPU profile on a Threadripper PRO
+  9985WX: 56 and 69 ns a turn, the path between the call's routine and
+  the built-in's frame about 23 and 27 ns of it, `jitRegBuiltinMade`'s
+  own time, the copy and the clear among it, 6 and 8 ns);
 - source-map's `doQuickSort`, whose inlined comparator's `sub` leaves
   native code at every call in some runs, at the base too: landed, below
   ("Operators inlined that met nothing").
