@@ -1285,15 +1285,22 @@ func seedArray[_ any](r *Runtime, src Value, m *jsMap, visit func(Value) error, 
 	// the same iterator, with next captured before any getter.
 	if a := r.plainArray(src); a != nil && r.debug == nil && r.frameDepth < r.maxFrames &&
 		r.interruptCounter > 4 && r.usesIntrinsicArrayIterator(a) {
+		// The prefix runs no script. Leave a tick for values and only
+		// make its iterator if the walk can be observed, including at
+		// an interrupt on the final next.
+		elems := a.elemsOf()
+		count := min(len(elems), (r.interruptCounter-2)/3)
+		used := prefix(m, elems[:count])
+		r.interruptCounter -= 3 * used
+		if used == len(elems) && r.interruptCounter > 2 {
+			r.interruptCounter -= 2 // values and the final next
+			return nil
+		}
 		it, err := r.call(Obj(r.arrayValuesFn), src, nil)
 		if err != nil {
 			return err
 		}
 		d := it.Object().dataOf().(*arrayIterData)
-		elems := a.elemsOf()
-		count := min(len(elems), (r.interruptCounter-1)/3)
-		used := prefix(m, elems[:count])
-		r.interruptCounter -= 3 * used
 		d.i = int64(used)
 		return iterateArraySteps[struct{}](r, it, Obj(r.arrayIterNextFn), visit)
 	}

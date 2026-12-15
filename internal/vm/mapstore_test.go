@@ -253,3 +253,65 @@ func TestMapPrefixResumesAtGetter(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Reaching an interrupt on the final next must still poll, even when
+// the constructor has read every element without making an iterator.
+func TestSetPrefixBudget(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	for n := 0; n <= 5; n++ {
+		src := Obj(r.newArrayFrom([]Value{Int(0), Int(1), Int(2), Int(3), Int(4)}[:n]))
+		for budget := 1; budget <= 3*n+4; budget++ {
+			r.interruptCounter = budget
+			var m jsMap
+			add := func(v Value) error {
+				if err := r.tick(); err != nil {
+					return err
+				}
+				m.addValue(v)
+				return nil
+			}
+			if err := seedArray[struct{}](r, src, &m, add, seedSetPrefix[struct{}]); err != nil {
+				t.Fatal(err)
+			}
+			got := r.interruptCounter
+			if m.size != n {
+				t.Fatalf("length %d, budget %d: size %d", n, budget, m.size)
+			}
+			r.interruptCounter = budget
+			for i := 0; i < 3*n+2; i++ {
+				if err := r.tick(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got != r.interruptCounter {
+				t.Fatalf("length %d, budget %d: %d ticks left, want %d", n, budget, got, r.interruptCounter)
+			}
+		}
+	}
+}
+
+func TestMapPrefixClosesAtInvalidEntry(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const a = [[0, 1], [2, 3], null, [4, 5]];
+		let closed = 0, key;
+		Object.getPrototypeOf(a.values()).return = function() {
+			closed++;
+			key = this.next().value[0];
+			return {};
+		};
+		try { new Map(a) } catch (e) {
+			[e instanceof TypeError, closed, key].join("|")
+		}
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "true|1|4" {
+		t.Fatal(got)
+	}
+}
