@@ -197,3 +197,70 @@ func TestTypedArraySetSameType(t *testing.T) {
 		t.Fatalf("set: %s, want %s", got, want)
 	}
 }
+
+// A typed source must fit before set checks its content type. Even an
+// empty source has a content type. A conversion that changes the width
+// must see the original elements wherever the views overlap.
+func TestTypedArraySetConversions(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const out = []
+		for (const [Dst, Src] of [[Int8Array, BigUint64Array], [BigInt64Array, Uint8Array]]) {
+			for (const n of [0, 1, 3]) {
+				try { new Dst(2).set(new Src(n)); out.push("accepted") }
+				catch (e) { out.push(e.constructor.name) }
+			}
+		}
+		const buf = new ArrayBuffer(32)
+		const bytes = new Int8Array(buf, 2, 4), wide = new Int16Array(buf, 2, 4)
+		bytes.set([-1, 2, -3, 4])
+		wide.set(bytes)
+		out.push(wide.join())
+		const narrow = new Uint8ClampedArray(buf, 5, 4)
+		narrow.set(wide)
+		out.push(narrow.join())
+		// Narrow toward the start, then expand across both ends.
+		wide.set([-1, 2, -3, 4])
+		const left = new Int8Array(buf, 0, 4)
+		left.set(wide)
+		out.push(left.join())
+		bytes.set([-4, 3, -2, 1])
+		const outer = new Int16Array(buf, 0, 4)
+		outer.set(bytes)
+		out.push(outer.join())
+		const a = new Uint8Array(buf, 0, 5)
+		a.set([1, 255, 128, 3, 4])
+		new Int8Array(buf, 1, 4).set(a.subarray(0, 4))
+		out.push(a.join())
+		const big = new BigUint64Array(2)
+		big.set(new BigInt64Array([-1n, -2n]))
+		out.push(big.join())
+		out.join("|")`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const errors = "TypeError|TypeError|RangeError|"
+	if got, want := v.String().Go(), errors+errors+"-1,2,-3,4|0,2,0,4|-1,2,-3,4|-4,3,-2,1|1,1,255,128,3|18446744073709551615,18446744073709551614"; got != want {
+		t.Fatalf("set: %s, want %s", got, want)
+	}
+}
+
+// Distinct ArrayBuffers made over host memory can overlap too.
+func TestTypedArraySetExternalOverlap(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	b := []byte{1, 2, 3, 4, 0, 0, 0, 0}
+	from := &typedArrayData{buffer: r.NewArrayBufferOf(b[:4], true, false).Object(), kind: elemUint8, fixedLength: 4}
+	to := &typedArrayData{buffer: r.NewArrayBufferOf(b, true, false).Object(), kind: elemUint16, fixedLength: 4}
+	if err := r.setFromTypedArray(to, 4, 0, from); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		if to.getElem(i).Number() != float64(i+1) {
+			t.Fatalf("set changed its own source: %v", b)
+		}
+	}
+}

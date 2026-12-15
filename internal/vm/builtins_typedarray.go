@@ -1448,6 +1448,85 @@ func (r *Runtime) allocTypedArray(o *Object, kind elemType, length int) *typedAr
 	return t
 }
 
+// copiesBits reports whether converting a source element to dst leaves
+// its bytes alone. Signed and unsigned integers of one width wrap to the
+// same bits. Clamping a negative Int8 instead gives zero.
+func (dst elemType) copiesBits(src elemType) bool {
+	if dst == src {
+		return true
+	}
+	if dst == elemUint8Clamped {
+		return src == elemUint8
+	}
+	return dst <= elemUint32 && src <= elemUint32 && elemShifts[dst] == elemShifts[src] ||
+		dst >= elemBigInt64 && src >= elemBigInt64
+}
+
+// setFromTypedArray copies between validated views. Check the range before
+// the content types, even when there are no elements to convert.
+func (r *Runtime) setFromTypedArray(t *typedArrayData, length int, offset int64, from *typedArrayData) error {
+	src := from.storage()
+	n := from.countIn(src)
+	if offset+int64(n) > int64(length) {
+		return r.throwRangeError("the source is too long for this typed array")
+	}
+	dst := t.storage()
+	start := t.byteOffset + int(offset)*t.info().size
+	end := start + n*t.info().size
+	first := from.byteOffset
+	last := first + n*from.info().size
+	if t.kind.copiesBits(from.kind) {
+		// copy handles overlap and preserves even a signalling NaN.
+		copy(dst.bytes[start:end], src.bytes[first:last])
+		return nil
+	}
+	if t.info().big != from.info().big {
+		if t.info().big {
+			return r.throwTypeError("cannot convert a number to a BigInt")
+		}
+		return r.throwTypeError("cannot convert a BigInt to a number")
+	}
+	// Reading a typed element and converting the number runs no script.
+	// Only a write that may change a later read needs a snapshot. Two
+	// distinct buffers can share storage supplied by the host or an agent.
+	alias := dst.shared || src.shared || dst.external || src.external || dst.host != nil || src.host != nil
+	if src == dst {
+		alias = start < last && first < end
+		if alias && !src.shared {
+			// If both ends move right, a backward copy cannot reach
+			// an earlier source element. The reverse holds going left.
+			// If one range encloses the other neither order is assured.
+			if start >= first && end >= last {
+				for i := n - 1; i >= 0; i-- {
+					if err := r.setElem(t, int(offset)+i, from.getElem(i)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			alias = start > first || end > last
+		}
+	}
+	if alias {
+		items := make([]Value, n)
+		for i := range items {
+			items[i] = from.getElem(i)
+		}
+		for i, v := range items {
+			if err := r.setElem(t, int(offset)+i, v); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for i := range n {
+		if err := r.setElem(t, int(offset)+i, from.getElem(i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Runtime) defineTypedArrayMethods(p *Object) {
 	// The three size getters answer zero for a detached view rather than
 	// throwing. A view over a buffer that has gone is empty, not broken, and a
@@ -1510,40 +1589,11 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 		if src.IsObject() && src.Object().class == ClassTypedArray {
 			// The source is looked at only now, for the same reason: coercing
 			// the offset may have detached it.
-			if _, err := rt.typedArrayOf(src, "TypedArray.prototype.set"); err != nil {
+			from, err := rt.typedArrayOf(src, "TypedArray.prototype.set")
+			if err != nil {
 				return Undefined, err
 			}
-			// A typed array source may share the buffer, so every element is
-			// read before any is written: interleaving would let an early
-			// write change a later read. Its length is the view's own rather
-			// than a length property, which a script may have defined over it.
-			srcData := src.Object().dataOf().(*typedArrayData)
-			if srcData.kind == t.kind {
-				// Of the same type, the elements' bytes are copied as they
-				// are, NaNs' payloads too, as if from a copy of the source
-				// taken first, which a copy of overlapping bytes is.
-				n := srcData.count()
-				if off+int64(n) > int64(tlen) {
-					return Undefined, rt.throwRangeError("the source is too long for this typed array")
-				}
-				size := t.info().size
-				dst := t.byteOffset + int(off)*size
-				copy(t.storage().bytes[dst:dst+n*size], srcData.storage().bytes[srcData.byteOffset:srcData.byteOffset+n*size])
-				return Undefined, nil
-			}
-			items := make([]Value, srcData.count())
-			for i := range items {
-				items[i] = srcData.getElem(i)
-			}
-			if int(off)+len(items) > tlen {
-				return Undefined, rt.throwRangeError("the source is too long for this typed array")
-			}
-			for i, v := range items {
-				if err := rt.setElem(t, int(off)+i, v); err != nil {
-					return Undefined, err
-				}
-			}
-			return Undefined, nil
+			return Undefined, rt.setFromTypedArray(t, tlen, off, from)
 		}
 
 		a, err := rt.viewArrayLike(src)

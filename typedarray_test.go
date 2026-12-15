@@ -692,6 +692,10 @@ func TestTypedArraySetOrder(t *testing.T) {
 		  try { a.set(src) } catch (e) { e.constructor.name + "," + read }`,
 			"RangeError,false"},
 
+		// Even an empty typed source must have the target's content type.
+		{`try { new Uint8Array(4).set(new BigInt64Array(0)); }
+		  catch (e) { e.constructor.name }`, "TypeError"},
+
 		// A typed array source sharing the buffer is read before it is written.
 		{`var buf = new ArrayBuffer(4)
 		  var a = new Int8Array(buf)
