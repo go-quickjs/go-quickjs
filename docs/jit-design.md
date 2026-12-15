@@ -5533,6 +5533,23 @@ and may go before it; the projection counts it after.
       compiles, 23 of the micro-benchmarks' 978 and some 60 of Octane's
       1,240 changed with it (43 of those 60 compiles of more than one
       entry), Are We Fast Yet's 297 the same.
+    - A phi split from its partner, charged: in for_in_break's compile,
+      entered at two blocks of its outer loop, the loop's object had its
+      phi at the marked header in its slot for the calls by a margin of
+      one (63 against 64) and its partner around the back edge in a
+      register, the back edge going through an edge's stub at every
+      turn, 3.7% slower than the base at both placements. The weighing
+      now charges a phi or a phi's argument the calls would send to its
+      slot the jump of each stub its edges in a loop to a partner
+      already in a register take (mir's edgeStubs), and the pair stays
+      in registers. Deciding a phi group's slot as a whole, the members'
+      costs less their shared edges' moves against their saves summed --
+      V8's shared spill range -- sent for_in_break's loop counters to
+      memory too, 20 spills where there had been 4, and ran 6% slower: a
+      counter carried in its slot pays the store's forward to the next
+      turn's load on the turn's chain, which the saves at calls, off
+      that chain, do not. Charging a loop-carried phi in its slot that
+      forward, as a budget's register is weighed, is open.
     - The builder's loop headers for loops entered elsewhere: a header
       marked by PC that does not dominate its loop (above) leaves the
       passes that take a header as the loop's entry with the wrong block

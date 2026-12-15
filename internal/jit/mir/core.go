@@ -2369,6 +2369,44 @@ func (c *core) scan(sc *scanState) {
 			}
 			return w
 		}
+		// edgeStubs is what x, a phi or a phi's argument, adds in a slot
+		// to the edges in loops between it and a partner already in a
+		// register -- the phi it is an argument of, or an argument of it --
+		// from a block of two successors: the move, counted in x's cost
+		// as a slot's access, is made in a stub of the edge's own, which
+		// the branch jumps to and which jumps on, a jump a turn its cost
+		// had not counted. A loop phi in its slot for the calls it lives
+		// across, its partner around the back edge in a register, had
+		// the back edge go through such a stub at every turn
+		// (for_in_break, its outer loop entered at two blocks, 3.7%
+		// slower than with both in registers).
+		edgeStubs := func(x *ssa.Value) int {
+			inReg := func(y *ssa.Value) bool {
+				return y != x && c.hasLoc[y.ID] && c.locAt(y).reg >= 0
+			}
+			stub := func(b *ssa.Block, i int) int {
+				if pr := b.Preds[i]; inOrder[pr.ID] && len(pr.Succs) > 1 && masks[b.ID]&masks[pr.ID] != 0 {
+					return sc.weight(b, i)
+				}
+				return 0
+			}
+			w := 0
+			if x.Op == ssa.OpPhi && x.ID < nf {
+				for i, a := range x.Args {
+					if inReg(a) {
+						w += stub(x.Block, i)
+					}
+				}
+			}
+			if p := phiOf[x.ID]; p != nil && inReg(p) {
+				for i, a := range p.Args {
+					if a == x {
+						w += stub(p.Block, i)
+					}
+				}
+			}
+			return w
+		}
 		// splitCost is what splitting x at position at costs (below): its
 		// slot's store where it is made, weighed as its block; and whether
 		// it may be split there -- a value that is no phi, nor a call's
@@ -2550,6 +2588,9 @@ func (c *core) scan(sc *scanState) {
 			if len(free) > 0 && it.v.ID < nf {
 				if w := saves.across(it); w != 0 {
 					spill = int64(itSlot) < w
+					if spill && (it.v.Op == ssa.OpPhi || phiOf[it.v.ID] != nil) {
+						spill = int64(itSlot+edgeStubs(it.v)) < w
+					}
 				}
 			}
 			if spill {

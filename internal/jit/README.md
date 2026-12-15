@@ -3779,7 +3779,15 @@ loop of 24,000 calls a turn kept its phis in registers, each saved and
 restored at every call, where at 3,000 calls, its loop rotated, it kept
 them in their slots, as V8's allocator does with any value live across
 a call (a call clobbers every register, so a range crossing one is
-split and spilled, the spill hoisted to the loop's header). A value read
+split and spilled, the spill hoisted to the loop's header). A phi or a
+phi's argument that the calls would send to its slot is charged too,
+beyond its cost, the jump of each stub its edges to a partner already
+in a register would take: an edge in a loop from a block of two
+successors makes its moves in a stub of its own, which the branch jumps
+to and which jumps on (`edgeStubs`). A loop's phi in its slot and its
+partner around the back edge in a register, which a margin of one in
+the weighing had chosen, sent the back edge through a stub at every
+turn (`for_in_break`, its outer loop entered at two blocks). A value read
 before a loop and after it, held in a free register through the loop's
 calls, had been stored and loaded back at each turn's call, as
 `int_to_string_uncached`'s parameter, which in its slot is read from the
