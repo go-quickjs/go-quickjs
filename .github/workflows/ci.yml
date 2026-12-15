@@ -138,13 +138,19 @@ jobs:
       # it was handed over (QJS_JIT_STRESS's background). It runs here
       # rather than beside the JIT's test262, whose job it made the
       # longest of the run: the jobs are as many as before, each shorter.
+      # This and every other command of the VM's tests run through
+      # internal/cmd/testslow, which prints their output as go test does
+      # and puts in the step's summary the ten slowest tests and the peak
+      # memory of the command's processes (on Linux and macOS, as
+      # /usr/bin/time gives it), so that where a job's time and memory go
+      # shows without its log read through.
       - name: Run the VM's tests, compiling in the background
         shell: bash
         env:
           CGO_ENABLED: "0"
           QUICKJS_REQUIRE_JIT: "1"
           QJS_JIT_STRESS: threshold,budget=3,deopt=7,background=3
-        run: go test -tags quickjs_jit -count=1 -timeout 30m ./internal/vm .
+        run: go run ./internal/cmd/testslow -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 30m ./internal/vm .
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
@@ -350,9 +356,9 @@ jobs:
           }
           # Cancelled at the job's timeout, the lanes' output so far.
           trap 'show; exit 1' INT TERM
-          [ "$lifetimes" = skipped ] || go test -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=40m ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked' > "$RUNNER_TEMP/checkptr.log" 2>&1 &
+          [ "$lifetimes" = skipped ] || go run ./internal/cmd/testslow -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=40m ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked' > "$RUNNER_TEMP/checkptr.log" 2>&1 &
           checkptr=$!
-          if [ "$native" = skipped ]; then :; elif { (go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit && go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native && go test -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native') && go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } > "$RUNNER_TEMP/native.log" 2>&1; then native=0; else native=$?; fi
+          if [ "$native" = skipped ]; then :; elif { (go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit && go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native && go run ./internal/cmd/testslow -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native') && go run ./internal/cmd/testslow -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } > "$RUNNER_TEMP/native.log" 2>&1; then native=0; else native=$?; fi
           if [ "$lifetimes" = skipped ]; then :; elif wait $checkptr; then lifetimes=0; else lifetimes=$?; fi
           trap - INT TERM
           show
@@ -467,7 +473,7 @@ jobs:
           # (QJS_TEST_VIEWCHECKS): elsewhere they run calls of Go as
           # production does, the walk checked by the frame records alone.
           bash .github/lanes.sh \
-            "the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 go test -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
+            "the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 go run ./internal/cmd/testslow -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
             "test262 under stress, then the spec scripts" "
           $stress go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
           go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'
@@ -485,18 +491,45 @@ jobs:
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_wasm ./wasm/wasmjs -count=1
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_jit,quickjs_wasm ./wasm/wasmjs -count=1
 
-  # Code the runners' CPUs would not choose: the JIT's jumps padded off
-  # 32-byte boundaries as on Intel cores with the JCC erratum, which no
-  # runner has (QJS_JIT_PADJCC=1), its short vm and JIT tests and the
-  # encodings.
+  # Code the runners' CPUs would not choose, on runners that would: the
+  # JIT's jumps padded off 32-byte boundaries as on Intel cores with the
+  # JCC erratum, which no runner has (QJS_JIT_PADJCC=1), with the
+  # encodings; amd64 without AVX, SSE4.1, SSE4.2, POPCNT and FMA, whose
+  # roundings and vectors run in Go, the optimizing tiers leaving what
+  # needs them to Go or to the baseline; and arm64 without FEAT_JSCVT,
+  # whose FJCVTZS every arm64 runner has. The tests expect what the CPU
+  # they run on does. A feature is turned off by GODEBUG, which
+  # golang.org/x/sys/cpu reads, given to the test binaries alone (-exec
+  # env): the runtime warns of cpu.jscvt, a feature it does not know, in
+  # every process GODEBUG reaches. Each a job of its own, of the short
+  # tests, some 12 to 15 minutes, beside the run's longer jobs.
   cpu-variants:
-    name: CPU variants (padded jumps)
-    runs-on: ubuntu-latest
+    name: CPU variants (${{ matrix.variant }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            variant: padded jumps
+            padjcc: "1"
+            godebug: ""
+            packages: ./internal/vm ./internal/jit/...
+          - os: ubuntu-latest
+            variant: no AVX, SSE4.1 or SSE4.2
+            padjcc: ""
+            godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off
+            packages: ./internal/vm ./internal/jit/... ./wasm/...
+          - os: ubuntu-24.04-arm
+            variant: no FJCVTZS
+            padjcc: ""
+            godebug: cpu.jscvt=off
+            packages: ./internal/vm ./internal/jit/... ./wasm/...
     env:
       CGO_ENABLED: "0"
       QUICKJS_REQUIRE_JIT: "1"
-      QJS_JIT_PADJCC: "1"
+      QJS_JIT_PADJCC: ${{ matrix.padjcc }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -507,10 +540,12 @@ jobs:
           go-version: "1.27"
           cache: true
 
-      - name: Test padded code
-        run: go test -tags quickjs_jit -short -count=1 -timeout 25m ./internal/vm ./internal/jit/...
+      - name: Test the short tests
+        shell: bash
+        run: go run ./internal/cmd/testslow -title "short tests, ${{ matrix.variant }}" -- go test -json -exec "env GODEBUG=${{ matrix.godebug }}" -tags quickjs_jit -short -count=1 -timeout 25m ${{ matrix.packages }}
 
       - name: Check padded encodings
+        if: matrix.padjcc == '1'
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
 
