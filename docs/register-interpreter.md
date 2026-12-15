@@ -1684,7 +1684,13 @@ it resumes the typed table (internal/jit/README.md, "Typed code").
   through descriptors that name their registers (`LocalReg`).
 - **A `with` body** resolves its names dynamically: `with_get`, `with_set`,
   `with_resolve` and the rest look the objects of the frame's with scopes
-  up first, then the binding the record resolved.
+  up first, then the binding the record resolved. For a single scope on
+  a frame Go has made, the native handlers of `with_get` and
+  `with_get_this` can establish a miss. They walk the ordinary objects
+  up the prototype chain, each empty of named properties or with a
+  cached miss for the name in its shape's index. They write only the
+  found flag. A possible hit leaves the whole lookup to Go, including
+  the check of `Symbol.unscopables` and the call's receiver.
 
 ## Code layout
 

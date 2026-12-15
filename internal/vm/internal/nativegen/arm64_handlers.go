@@ -1382,6 +1382,13 @@ func armEmitWith(g *armGen) (*block, error) {
 		g.storeImm(rCtx, scr(15), int64(n))
 		a.B(g.exit)
 	}
+	// Keep the calls and their out-of-line code at their offsets too.
+	withMiss := a.NewLabel()
+	h(bytecode.RWithGetThis, func() { a.B(withMiss) })
+	h(bytecode.RWithGet, func() {
+		a.Bind(withMiss)
+		g.withAbsent()
+	})
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}
@@ -1427,4 +1434,68 @@ func armEmitWith(g *armGen) (*block, error) {
 		}
 	}
 	return b, nil
+}
+
+// withAbsent is the single-scope miss of with_get and with_get_this,
+// as on amd64.
+func (g *armGen) withAbsent() {
+	a := g.a
+	a.ShiftImm(Lsr, rC, rW, 48, true)
+	a.Cbz(rC, g.exit, false)
+	a.Load(r8, rCtx, ncDepth)
+	g.cmpMem(r8, rCtx, ncFramed)
+	a.BCond(GT, g.exit)
+	a.Load(rS, rCtx, ncNF)
+	g.cmpMemImm(rS, offFWith+8, 1)
+	a.BCond(NE, g.exit)
+	a.Load(rS, rS, offFWith)
+	a.Load(rS, rS, 0)
+	a.Ubfx(rC, rW, 32, 16)
+	a.CmpImm(rC, bytecode.RNameFar, false)
+	a.BCond(EQ, g.exit)
+	a.Load(r9, rCtx, ncCC)
+	a.Load(r9, r9, offCCNames)
+	a.AddLsl(r9, r9, rC, 2)
+	a.LoadU32(rC, r9, 0)
+	a.TstImm(rC, uint64(atomIndexTag), false)
+	a.BCond(NE, g.exit)
+
+	loop, next, absent := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(loop)
+	a.LoadU8(rD, rS, offObjClass)
+	a.CmpImm(rD, int64(ClassObject), false)
+	a.BCond(NE, g.exit)
+	a.LoadU16(rD, rS, offObjFlags)
+	a.TstImm(rD, uint64(objPolyProto), false)
+	a.BCond(NE, g.exit)
+	a.Load(r8, rS, offObjShape)
+	a.LoadU32(rD, rS, off("Object.valn"))
+	a.Cbz(rD, next, false)
+	a.Cbz(r8, g.exit, true)
+	a.Load(r9, r8, offShapeIndex)
+	a.Cbz(r9, g.exit, true)
+	a.AndImm(rD, rC, 15, false)
+	a.AddLsl(r9, r9, rD, 3)
+	a.LoadU32(rD, r9, off("propIndex.recent")+off("recentKey.key"))
+	a.Cmp(rD, rC, false)
+	a.BCond(NE, g.exit)
+	a.LoadU32(rD, r9, off("propIndex.recent")+off("recentKey.idx"))
+	a.CmpImm(rD, 0, false)
+	a.BCond(GE, g.exit)
+	a.Bind(next)
+	a.Cbz(r8, absent, true)
+	a.Load(rS, r8, offShapeProto)
+	a.Cbnz(rS, loop, true)
+
+	a.Bind(absent)
+	a.Load(r8, rCtx, ncRC)
+	a.Load(r8, r8, offRCAux)
+	a.Load(r9, rCtx, ncCodeBase)
+	a.Op(Sub, rC, rIP, r9, true)
+	a.ShiftImm(Lsr, rC, rC, 1, true)
+	a.Op(Add, r8, r8, rC, true)
+	a.LoadU32(rW, r8, 0)
+	a.ShiftImm(Lsl, rW, rW, 16, true)
+	a.LoadF(0, rCtx, ncFalse)
+	g.storeA(0)
 }

@@ -194,7 +194,7 @@ func withPlainProperty(o *Object, key Atom) (ownProp, bool) {
 			return ownProp{}, false
 		}
 		if o.valn != 0 {
-			if p := o.getOwnVisible(key); p.ok() {
+			if p := o.getOwn(key); p.ok() && p.flags()&propPrivate == 0 {
 				return p, !p.isAccessor()
 			}
 		}

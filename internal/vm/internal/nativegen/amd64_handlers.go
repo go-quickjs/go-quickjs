@@ -1608,6 +1608,24 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.StoreImm(RDI, scr(15), int32(n))
 		a.Jmp(g.exit)
 	}
+	// Keep the calls and their out-of-line code at their offsets too.
+	// with_get and with_get_this give the same answer for an absent name.
+	withMiss := a.NewLabel()
+	h(bytecode.RWithGetThis, func() {
+		if g.s != nil {
+			a.Jmp(g.exit)
+			return
+		}
+		a.Jmp(withMiss)
+	})
+	h(bytecode.RWithGet, func() {
+		if g.s != nil {
+			a.Jmp(g.exit)
+			return
+		}
+		a.Bind(withMiss)
+		g.withAbsent()
+	})
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}
@@ -1658,4 +1676,77 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		b.at[op] = a.Offset(labels[op])
 	}
 	return b, nil
+}
+
+// withAbsent is withAbsent's walk for a single scope. Only a made
+// frame has the scope to read. A property, an uncertain lookup or a
+// name in FarNames leaves the whole probe to Go.
+func (g *nativeGen) withAbsent() {
+	a := g.a
+	a.MovRR(RCX, RAX)
+	a.ShiftImm(Shr, RCX, 48, true)
+	a.Jcc(CondE, g.exit)
+	a.Load(RSI, RDI, ncDepth)
+	a.CmpMem(RSI, RDI, ncFramed, true)
+	a.Jcc(CondG, g.exit)
+	a.Load(RSI, RDI, ncNF)
+	a.CmpMemImm8(RSI, offFWith+8, 1)
+	a.Jcc(CondNE, g.exit)
+	a.Load(RSI, RSI, offFWith)
+	a.Load(RSI, RSI, 0)
+	a.LoadU16(RCX, RBX, 4)
+	a.OpImm(Cmp, RCX, bytecode.RNameFar, false)
+	a.Jcc(CondE, g.exit)
+	a.Load(R9, RDI, ncCC)
+	a.Load(R9, R9, offCCNames)
+	a.LeaIdx(R9, R9, RCX, 4, 0)
+	a.LoadU32(RCX, R9, 0)
+	a.Op(Test, RCX, RCX, false)
+	a.Jcc(CondS, g.exit)
+
+	loop, next, absent := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Bind(loop)
+	a.LoadU8(RDX, RSI, offObjClass)
+	a.OpImm(Cmp, RDX, int32(ClassObject), false)
+	a.Jcc(CondNE, g.exit)
+	a.LoadU16(RDX, RSI, offObjFlags)
+	a.OpImm(And, RDX, int32(objPolyProto), false)
+	a.Jcc(CondNE, g.exit)
+	a.Load(R8, RSI, offObjShape)
+	a.LoadU32(RDX, RSI, off("Object.valn"))
+	a.Op(Test, RDX, RDX, false)
+	a.Jcc(CondE, next)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, g.exit)
+	a.Load(R9, R8, offShapeIndex)
+	a.Op(Test, R9, R9, true)
+	a.Jcc(CondE, g.exit)
+	a.MovRR32(RDX, RCX)
+	a.OpImm(And, RDX, 15, false)
+	a.LeaIdx(R9, R9, RDX, 8, off("propIndex.recent"))
+	a.CmpMem(RCX, R9, off("recentKey.key"), false)
+	a.Jcc(CondNE, g.exit)
+	a.LoadU32(RDX, R9, off("recentKey.idx"))
+	a.Op(Test, RDX, RDX, false)
+	a.Jcc(CondNS, g.exit)
+	a.Bind(next)
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, absent)
+	a.Load(RSI, R8, offShapeProto)
+	a.Op(Test, RSI, RSI, true)
+	a.Jcc(CondNE, loop)
+
+	// The found flag's register is Aux[pc]. Give storeA that register
+	// in place of A, leaving the value and receiver alone.
+	a.Bind(absent)
+	a.Load(R8, RDI, ncRC)
+	a.Load(R8, R8, offRCAux)
+	a.MovRR(RCX, RBX)
+	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
+	a.ShiftImm(Shr, RCX, 1, true)
+	a.Op(Add, R8, RCX, true)
+	a.LoadU32(RAX, R8, 0)
+	a.ShiftImm(Shl, RAX, 16, true)
+	a.LoadSD(0, RDI, ncFalse)
+	g.storeA(0)
 }

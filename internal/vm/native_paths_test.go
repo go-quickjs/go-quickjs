@@ -1629,3 +1629,36 @@ func TestRegNativeAppend(t *testing.T) {
 	 "é", "日", "😀"].map(build).join("|")`
 	nativeCheck(t, boundaries, fast, bytecode.RAppend)
 }
+
+// A missing binding leaves both the value and the receiver to the
+// following code. The scope and its prototypes must still be checked
+// each time, including after changing a previously absent property.
+func TestRegNativeWithAbsent(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
+	const reads = `
+		function read(o, x, f) { with (o) { return x + f() } }
+		function fallback() { return 2 }
+		var o = {}, sum = 0
+		for (var i = 0; i < 300; i++) sum += read(o, 1, fallback)
+	`
+	const changes = `
+		var p = {x: 4, f() { return this.n }}
+		o.n = 8
+		Object.setPrototypeOf(o, p)
+		var a = read(o, 1, fallback)
+		o[Symbol.unscopables] = {x: true}
+		var b = read(o, 1, fallback)
+		delete p.x
+		delete p.f
+		var c = read(o, 1, fallback)
+		o.x = 10
+		delete o[Symbol.unscopables]
+		var d = read(o, 1, fallback)
+		var hits = 0
+		Object.setPrototypeOf(o, new Proxy({}, {has(t, k) { hits++; return false }}))
+		var e = read(o, 1, fallback);
+		[sum, a, b, c, d, e, hits].join()
+	`
+	nativeCheck(t, reads+changes, reads+"String(sum)", bytecode.RWithGet, bytecode.RWithGetThis)
+}
