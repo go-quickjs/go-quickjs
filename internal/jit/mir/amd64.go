@@ -1648,14 +1648,22 @@ func (c *compiler) runCold(i int) {
 		c.budget = saved
 	case amd64ColdTypedReadGeneric:
 		c.a.Bind(it.l0)
-		c.typedReadGeneric(it.v, it.l1, it.l2, it.l3, it.l4)
+		c.typedReadGeneric(it.v, it.l1, it.l2, it.l3, it.l4, xScratch0)
 	case amd64ColdTypedWriteGeneric:
 		c.a.Bind(it.l0)
 		c.typedWriteGeneric(it.v, it.l1, it.l2, it.l3, it.flags != 0)
 	case amd64ColdElemReadTyped:
+		// Each of the typed read's cases ends at the inline read's join
+		// with the double in v's register, as the inline read leaves it;
+		// a spilled v's is stored from xScratch0 first.
 		c.a.Bind(it.l0)
+		d := c.xdst(it.v)
+		if d != xScratch0 {
+			c.typedRead(it.v, it.l1, false, d)
+			break
+		}
 		fromTyped := c.a.NewLabel()
-		c.typedRead(it.v, fromTyped, false)
+		c.typedRead(it.v, fromTyped, false, xScratch0)
 		c.a.Bind(fromTyped)
 		c.setX(it.v, xScratch0)
 		c.a.Jmp(it.l1)
@@ -16141,8 +16149,8 @@ func (c *compiler) elemStore(v *ssa.Value) {
 }
 
 // typedReadElem reads the element of type kind whose address is in
-// scratchA into xScratch0, as a double. It uses scratchA.
-func (c *compiler) typedReadElem(kind int32) {
+// scratchA into d, as a double. It uses scratchA.
+func (c *compiler) typedReadElem(kind int32, d amd64.XReg) {
 	switch kind {
 	case abi.ElemInt8:
 		c.a.LoadS8(scratchA, scratchA, 0)
@@ -16157,14 +16165,14 @@ func (c *compiler) typedReadElem(kind int32) {
 	case abi.ElemUint32:
 		c.a.LoadU32(scratchA, scratchA, 0)
 	case abi.ElemFloat32:
-		c.a.LoadSS(xScratch0, scratchA, 0)
-		c.a.Cvtss2sd(xScratch0, xScratch0)
+		c.a.LoadSS(d, scratchA, 0)
+		c.a.Cvtss2sd(d, d)
 		return
 	case abi.ElemFloat64:
-		c.a.LoadSD(xScratch0, scratchA, 0)
+		c.a.LoadSD(d, scratchA, 0)
 		return
 	}
-	c.a.Cvtsi2sd(xScratch0, scratchA, true)
+	c.a.Cvtsi2sd(d, scratchA, true)
 }
 
 // typedReadGeneric is typedRead's read of any element type, after
@@ -16175,7 +16183,7 @@ func (c *compiler) typedReadElem(kind int32) {
 // (typedReadElem) and goes on at done; another type goes to slow, where
 // Go reads it (ssa.GoTypedRead), exiting to stub if it refuses. Without
 // calls of Go, slow is the stub and nothing follows the cases.
-func (c *compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub amd64.Label) {
+func (c *compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub amd64.Label, d amd64.XReg) {
 	c.typedSeen(v, again)
 	for _, t := range typedKinds {
 		next := c.a.NewLabel()
@@ -16185,7 +16193,7 @@ func (c *compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub amd64.
 			c.a.ShiftImm(amd64.Shl, scratchA, t.shift, true)
 		}
 		c.a.Op(amd64.Add, scratchA, scratchB, true)
-		c.typedReadElem(t.kind)
+		c.typedReadElem(t.kind, d)
 		c.a.Jmp(done)
 		c.a.Bind(next)
 	}
@@ -16199,18 +16207,19 @@ func (c *compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub amd64.
 	c.keyBits(v.Args[1])
 	c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
 	c.goSaving(uint64(ssa.GoTypedRead), &stub)
-	c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+c.enc.NumOffset)
+	c.a.LoadSD(d, regCtx, abi.OffGoArgs+c.enc.NumOffset)
 	c.a.Jmp(done)
 }
 
-// typedRead reads a typed array's element (OpElemRead) into xScratch0,
-// then goes on at done; Go reads one native code does not (ssa.GoTypedRead),
+// typedRead reads a typed array's element (OpElemRead) into d -- xScratch0,
+// or v's own register where nothing follows done but its uses -- then
+// goes on at done; Go reads one native code does not (ssa.GoTypedRead),
 // which, if it refuses, exits to v's state. A site compiled for one
 // element type (ssa.TypedKindOf) reads it with no other's case, the type
 // checked; any other type it reads as one that met none or several does,
 // the type's case found, out of line if hot -- a read made where the code
 // goes on, which falls through to done -- and after it otherwise.
-func (c *compiler) typedRead(v *ssa.Value, done amd64.Label, hot bool) {
+func (c *compiler) typedRead(v *ssa.Value, done amd64.Label, hot bool, d amd64.XReg) {
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	slow := stub
 	if c.enc.CallGo != 0 {
@@ -16221,21 +16230,22 @@ func (c *compiler) typedRead(v *ssa.Value, done amd64.Label, hot bool) {
 	c.typedElement(v.Args[0], v.Args[1], false, guardLabel(c, slow), &again)
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
-		c.typedReadGeneric(v, done, slow, again, stub)
+		c.typedReadGeneric(v, done, slow, again, stub, d)
 		return
 	}
 	other := c.a.NewLabel()
 	c.a.OpImm(amd64.Cmp, scratchC, kind, false)
 	c.a.Jcc(amd64.CondNE, other)
 	c.typedAt(kind)
-	c.typedReadElem(kind)
+	c.typedReadElem(kind, d)
 	if hot {
+		// The out-of-line cases read into xScratch0 (runCold).
 		c.addCold(amd64Cold{kind: amd64ColdTypedReadGeneric, l0: other, l1: done, l2: slow, l3: again, l4: stub, v: v})
 		return
 	}
 	c.a.Jmp(done)
 	c.a.Bind(other)
-	c.typedReadGeneric(v, done, slow, again, stub)
+	c.typedReadGeneric(v, done, slow, again, stub, d)
 }
 
 // typedWriteElem stores the double of typedWrite's value -- xScratch2 if
@@ -17180,7 +17190,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// A site that met typed arrays of one element type: theirs
 			// inline, an Array's out of line.
 			c.arrayClass(arg(0), typed)
-			c.typedRead(v, done, true)
+			c.typedRead(v, done, true, xScratch0)
 			c.a.Bind(done)
 			c.addCold(amd64Cold{kind: amd64ColdElemReadArray, l0: typed, l1: done, v: v})
 			c.setX(v, xScratch0)

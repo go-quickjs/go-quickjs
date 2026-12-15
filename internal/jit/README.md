@@ -3063,7 +3063,11 @@ before the element's, none of the buffer's.
 A site that has met none, or several, tells them apart as it runs, a case
 for each type, out of line; so does a site compiled for one type that meets
 another, which keeps native code that only native callers run from leaving
-for Go at every access until it is compiled again. The interpreter keeps
+for Go at every access until it is compiled again. Where a read takes an
+Array's element inline, its typed array's cases out of line, and Go's read
+after them, each leave the double in the read's own register and jump to
+where the inline read goes on, with no block of their own between (a spilled
+read's is stored from the scratch register first). The interpreter keeps
 nothing of a site's types, so native code learns them, as V8's baseline code
 fills a feedback vector: each site has a cell, its function's lowering's
 (the VM's `typedCells`), with a bit for each type it met, which code reads

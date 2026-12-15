@@ -1928,14 +1928,21 @@ func (c *a64Compiler) runCold(i int) {
 		c.budget = saved
 	case a64ColdTypedReadGeneric:
 		c.a.Bind(it.l0)
-		c.typedReadGeneric(it.v, it.l1, it.l2, it.l3, it.l4)
+		c.typedReadGeneric(it.v, it.l1, it.l2, it.l3, it.l4, a64F0)
 	case a64ColdTypedWriteGeneric:
 		c.a.Bind(it.l0)
 		c.typedWriteGeneric(it.v, it.l1, it.l2, it.l3, it.flags != 0)
 	case a64ColdElemReadTyped:
+		// As amd64's: the cases end at the join with the double in v's
+		// register; a spilled v's is stored from F0 first.
 		c.a.Bind(it.l0)
+		d := c.fdst(it.v)
+		if d != a64F0 {
+			c.typedRead(it.v, it.l1, false, d)
+			break
+		}
 		fromTyped := c.a.NewLabel()
-		c.typedRead(it.v, fromTyped, false)
+		c.typedRead(it.v, fromTyped, false, a64F0)
 		c.a.Bind(fromTyped)
 		c.setF(it.v, a64F0)
 		c.a.B(it.l1)
@@ -13872,8 +13879,8 @@ func (c *a64Compiler) elemStore(v *ssa.Value) {
 }
 
 // typedReadElem is amd64's: the element of type kind at A's address read
-// into F0, as a double. It uses A.
-func (c *a64Compiler) typedReadElem(kind int32) {
+// into d, as a double. It uses A.
+func (c *a64Compiler) typedReadElem(kind int32, d arm64.FReg) {
 	switch kind {
 	case abi.ElemInt8:
 		c.a.LoadS8(a64A, a64A, 0)
@@ -13888,21 +13895,21 @@ func (c *a64Compiler) typedReadElem(kind int32) {
 	case abi.ElemUint32:
 		c.a.LoadU32(a64A, a64A, 0)
 	case abi.ElemFloat32:
-		c.a.LoadS(a64F0, a64A, 0)
-		c.a.FCvtFromSingle(a64F0, a64F0)
+		c.a.LoadS(d, a64A, 0)
+		c.a.FCvtFromSingle(d, d)
 		return
 	case abi.ElemFloat64:
-		c.a.LoadF(a64F0, a64A, 0)
+		c.a.LoadF(d, a64A, 0)
 		return
 	}
-	c.a.Scvtf(a64F0, a64A, true)
+	c.a.Scvtf(d, a64A, true)
 }
 
 // typedReadGeneric is amd64's: the type learned (typedSeen), a case of
 // each element type native code makes, the type in C, the element's
 // address into A, read, on to done; another type to slow, where Go reads
 // it (ssa.GoTypedRead), exiting to stub if it refuses.
-func (c *a64Compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub arm64.Label) {
+func (c *a64Compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub arm64.Label, d arm64.FReg) {
 	c.typedSeen(v, again)
 	for _, t := range typedKinds {
 		next := c.a.NewLabel()
@@ -13912,7 +13919,7 @@ func (c *a64Compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub arm
 			c.a.ShiftImm(arm64.Lsl, a64A, a64A, t.shift, true)
 		}
 		c.a.Op(arm64.Add, a64A, a64A, a64B, true)
-		c.typedReadElem(t.kind)
+		c.typedReadElem(t.kind, d)
 		c.a.B(done)
 		c.a.Bind(next)
 	}
@@ -13926,13 +13933,13 @@ func (c *a64Compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub arm
 	c.keyBits(v.Args[1])
 	c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, a64A)
 	c.goSaving(uint64(ssa.GoTypedRead), &stub)
-	c.a.LoadF(a64F0, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
+	c.a.LoadF(d, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
 	c.a.B(done)
 }
 
-// typedRead reads a typed array's element into F0, as amd64's: inline
+// typedRead reads a typed array's element into d, as amd64's: inline
 // for the one element type its site met, if hot.
-func (c *a64Compiler) typedRead(v *ssa.Value, done arm64.Label, hot bool) {
+func (c *a64Compiler) typedRead(v *ssa.Value, done arm64.Label, hot bool, d arm64.FReg) {
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	slow := stub
 	if c.enc.CallGo != 0 {
@@ -13943,21 +13950,22 @@ func (c *a64Compiler) typedRead(v *ssa.Value, done arm64.Label, hot bool) {
 	c.typedElement(v.Args[0], v.Args[1], false, a64GuardLabel(c, slow), &again)
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
-		c.typedReadGeneric(v, done, slow, again, stub)
+		c.typedReadGeneric(v, done, slow, again, stub, d)
 		return
 	}
 	other := c.a.NewLabel()
 	c.a.CmpImm(a64C, int64(kind), false)
 	c.a.BCond(arm64.NE, other)
 	c.typedAt(kind)
-	c.typedReadElem(kind)
+	c.typedReadElem(kind, d)
 	if hot {
+		// The out-of-line cases read into F0 (runCold).
 		c.addCold(a64Cold{kind: a64ColdTypedReadGeneric, l0: other, l1: done, l2: slow, l3: again, l4: stub, v: v})
 		return
 	}
 	c.a.B(done)
 	c.a.Bind(other)
-	c.typedReadGeneric(v, done, slow, again, stub)
+	c.typedReadGeneric(v, done, slow, again, stub, d)
 }
 
 // typedWriteElem is amd64's: the double of typedWrite's value -- F2 if
@@ -14826,7 +14834,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			// A site that met typed arrays of one element type: theirs
 			// inline, an Array's out of line.
 			c.arrayClass(arg(0), typed)
-			c.typedRead(v, done, true)
+			c.typedRead(v, done, true, a64F0)
 			c.a.Bind(done)
 			c.addCold(a64Cold{kind: a64ColdElemReadArray, l0: typed, l1: done, v: v})
 			c.setF(v, a64F0)
