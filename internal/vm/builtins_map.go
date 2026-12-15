@@ -332,7 +332,16 @@ func (m *jsMap) compact() {
 }
 
 func (m *jsMap) get(r *Runtime, k Value) (Value, bool) {
-	if j := m.lookup(k); j >= 0 {
+	// Mix keys held entirely in the value without calling keyHash.
+	// A reference key cannot be a number, so it is already canonical.
+	var j int
+	if k.ref == nil {
+		k = canonicalKey(k)
+		j, _ = m.find(k, mixHash(math.Float64bits(k.num)))
+	} else {
+		j, _ = m.find(k, keyHash(k))
+	}
+	if j >= 0 {
 		return m.entries[j].value, true
 	}
 	return Undefined, false
