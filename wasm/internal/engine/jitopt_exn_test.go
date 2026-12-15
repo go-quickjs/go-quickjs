@@ -245,7 +245,9 @@ func TestOptExceptionsV128(t *testing.T) {
 				if mode != "idle" {
 					jitMarkingForTest(t, true)
 				}
-				sameAsInterpreterIn(t, tierInstance(t, src, 0), src, calls, optimized)
+				// f has v128 values: the baseline's on a CPU without the
+				// SIMD (optimizedV128).
+				sameAsInterpreterIn(t, tierInstance(t, src, 0), src, calls, optimizedV128)
 			})
 		}
 	}

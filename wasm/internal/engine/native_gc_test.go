@@ -181,13 +181,17 @@ func TestNativeGC(t *testing.T) {
 	// The loops run natively, their allocations too, arrays of v128s
 	// among them: a call of n turns leaves to Go for the room a fresh exec
 	// makes as it first needs it (logNativeExits), which is not counted.
+	// On a CPU without what the SIMD handlers use (nativeSIMDOn), the
+	// structs' and the arrays' turns leave to Go at their two SIMD
+	// instructions, an i64x2.splat and an i64x2.extract_lane, each turn:
+	// noSIMD exits, no fewer.
 	inst := instantiateReg(t, nativeGCSrc)
 	for _, c := range []struct {
-		name  string
-		args  []uint64
-		exits int64
-	}{{"structs", []uint64{200, 5}, 0}, {"arrays", []uint64{200, 5}, 0}, {"casts", []uint64{200, 0}, 1},
-		{"casts", []uint64{200, 1}, 1}, {"casts", []uint64{200, 2}, 1}, {"callref", []uint64{200, 0}, 1}} {
+		name          string
+		args          []uint64
+		exits, noSIMD int64
+	}{{"structs", []uint64{200, 5}, 0, 400}, {"arrays", []uint64{200, 5}, 0, 400}, {"casts", []uint64{200, 0}, 1, 1},
+		{"casts", []uint64{200, 1}, 1, 1}, {"casts", []uint64{200, 2}, 1, 1}, {"callref", []uint64{200, 0}, 1, 1}} {
 		withNative(inst, true, func() {
 			if _, err := call(t, inst, c.name, c.args...); err != nil {
 				t.Fatal(err)
@@ -201,7 +205,9 @@ func TestNativeGC(t *testing.T) {
 				}
 			})
 		})
-		if n, all := exitsBut(exits, exitRoom); int64(n) > c.exits {
+		if n, all := exitsBut(exits, exitRoom); !nativeSIMDOn && c.noSIMD != c.exits && int64(n) != c.noSIMD {
+			t.Errorf("%s%v left native code %d times without the SIMD handlers, want %d:%s", c.name, c.args, n, c.noSIMD, all)
+		} else if int64(n) > c.exits && (nativeSIMDOn || c.noSIMD == c.exits) {
 			t.Errorf("%s%v left native code %d times, want at most %d:%s", c.name, c.args, n, c.exits, all)
 		}
 	}

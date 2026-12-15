@@ -249,7 +249,13 @@ func TestJITNewOps(t *testing.T) {
 					t.Fatalf("%d arrays from segments or of v128s made by Go", n)
 				}
 				for _, name := range []string{"data", "elems", "fixed", "vecs", "keep"} {
-					if opt && !optimized(inst, name) || !opt && !nativeRan(inst, name) {
+					// vecs, of v128s, is the baseline's on a CPU without
+					// the SIMD (optimizedV128).
+					isOpt := optimized
+					if name == "vecs" {
+						isOpt = optimizedV128
+					}
+					if opt && !isOpt(inst, name) || !opt && !nativeRan(inst, name) {
 						t.Errorf("%s is not %s code", name, tier)
 					}
 				}

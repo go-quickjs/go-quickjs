@@ -4,8 +4,11 @@ package opt
 
 import (
 	"bytes"
+	"strings"
 	"sync"
 	"testing"
+
+	wjit "github.com/go-quickjs/go-quickjs/wasm/internal/jit"
 )
 
 // TestWorkspaceReuse compiles a module's functions one after another and
@@ -53,9 +56,14 @@ func TestWorkspaceReuse(t *testing.T) {
   (func $refused (result i32) (i31.get_s (ref.i31 (i32.const 1)))))`)
 	n := uint32(len(m.Functions))
 	// What a compile makes in a workspace of its own; the last function
-	// is refused.
+	// is refused, and on a CPU without the SIMD its vectors take
+	// (wjit.CPU), $vec too, for its v128 parameters.
+	refused := func(fn uint32) bool { return fn == n-1 || fn == n-2 && !wjit.CPU.SIMD }
 	want := make([][]byte, n)
 	for fn := range n - 1 {
+		if refused(fn) {
+			continue
+		}
 		ws := new(workspace)
 		f := build(ws, m, fn, 0)
 		Optimize(f, nil)
@@ -63,9 +71,11 @@ func TestWorkspaceReuse(t *testing.T) {
 	}
 	check := func(fn uint32) {
 		code, err := Compile(testRequest(m, fn))
-		if fn == n-1 {
+		if refused(fn) {
 			if err == nil {
 				t.Errorf("function %d compiled, not refused", fn)
+			} else if fn == n-2 && !strings.Contains(err.Error(), "without the CPU's SIMD") {
+				t.Errorf("function %d: %v, want a refusal of its v128s without the CPU's SIMD", fn, err)
 			}
 			return
 		}

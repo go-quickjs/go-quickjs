@@ -772,8 +772,9 @@ func nativeMayExit(name string) bool {
 	if strings.HasPrefix(name, "v.") {
 		// Of the SIMD operators, the accesses out of bounds and the loads
 		// that extend leave to Go, and on amd64 the operators only arm64
-		// has native handlers of.
-		return strings.HasPrefix(name, "v.mem.") || strings.HasPrefix(name, "v.x.") && runtime.GOARCH != "arm64"
+		// has native handlers of; on a CPU without what the SIMD handlers
+		// use (nativeSIMDOn), every one.
+		return !nativeSIMDOn || strings.HasPrefix(name, "v.mem.") || strings.HasPrefix(name, "v.x.") && runtime.GOARCH != "arm64"
 	}
 	if strings.Contains(name, "div") || strings.Contains(name, "rem") || name == "count" || strings.Contains(name, "trunc_") || strings.Contains(name, "convert_i64_u") {
 		return true

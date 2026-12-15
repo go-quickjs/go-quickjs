@@ -7,6 +7,10 @@ import "unsafe"
 // nativeBuilt says the native handlers are built for this architecture.
 const nativeBuilt = false
 
+// nativeSIMDOn says the CPU has what the SIMD handlers use: no handlers
+// here.
+const nativeSIMDOn = false
+
 var nativeStoreRefAddr, nativeAllocAddr uintptr
 
 func nativeRun(f *frame, rc *regCode, pc int32) { panic("wasm: no native handlers") }

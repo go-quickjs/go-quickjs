@@ -35,7 +35,7 @@ func TestJITRelaxedChoices(t *testing.T) {
 			relaxedFused, relaxedDotSigned, relaxedDotVNNI = c.fused, c.signed, c.vnni
 			wjit.CPU.RelaxedFused, wjit.CPU.RelaxedDotSigned, wjit.CPU.RelaxedDotVNNI = c.fused, c.signed, c.vnni
 			for _, opt := range []bool{false, true} {
-				_, calls, exits := simdBits(t, func(f simdFunc) bool {
+				_, calls, exits, _ := simdBits(t, func(f simdFunc) bool {
 					return strings.Contains(f.name, "relaxed") || strings.Contains(f.name, "qfm") ||
 						strings.Contains(f.name, "i7x16")
 				}, opt)

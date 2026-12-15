@@ -192,8 +192,16 @@ func testJITIndirectBaseline(t *testing.T) {
 	if n := countExits(t, func() { call(t, inst, "fast", 100000) }); n > 100 {
 		t.Fatalf("%d exits in 200,000 calls through a table and references", n)
 	}
-	if n := countExits(t, func() { call(t, inst, "vec", 7) }); n > 0 {
-		t.Fatalf("%d exits in a call of v128s through a table", n)
+	// The call is native; on a CPU without the SIMD (testCPU) its
+	// vectors' three instructions -- the callee's i32x4.splat and
+	// i32x4.add, the caller's i64x2.extract_lane -- run in Go, an exit
+	// each.
+	vecExits := int64(0)
+	if !testCPU().SIMD {
+		vecExits = 3
+	}
+	if n := countExits(t, func() { call(t, inst, "vec", 7) }); n != vecExits {
+		t.Fatalf("%d exits in a call of v128s through a table, want %d", n, vecExits)
 	}
 	same("deep", 1000)
 	same("deep", 1_000_000)

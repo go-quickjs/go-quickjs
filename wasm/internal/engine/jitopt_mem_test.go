@@ -191,13 +191,19 @@ func sameAsInterpreterTraps(t *testing.T, src string, calls []jitCall) {
 	t.Helper()
 	nat := tierInstance(t, src, 0)
 	in := interpretedInstance(t, src)
+	// A module of v128s has its functions with them the baseline's on a
+	// CPU without the SIMD (optimizedV128).
+	isOpt := optimized
+	if strings.Contains(src, "v128") {
+		isOpt = optimizedV128
+	}
 	for _, cl := range calls {
 		rn, en := call(t, nat, cl.name, cl.args...)
 		ri, ei := call(t, in, cl.name, cl.args...)
 		if !sameJITOutcome(rn, en, ri, ei) {
 			t.Fatalf("%s%#x: optimized %v %v, interpreted %v %v\n%s", cl.name, cl.args, rn, en, ri, ei, src)
 		}
-		if !optimized(nat, cl.name) {
+		if !isOpt(nat, cl.name) {
 			t.Fatalf("%s not optimized", cl.name)
 		}
 		for i := range in.Memories {

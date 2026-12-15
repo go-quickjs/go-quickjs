@@ -516,12 +516,17 @@ func TestJITSIMDBits(t *testing.T) {
 			if opt && !wopt.Available {
 				t.Skip("no optimizing tier here")
 			}
-			n, calls, exits := simdBits(t, func(simdFunc) bool { return true }, opt)
+			n, calls, exits, all := simdBits(t, func(simdFunc) bool { return true }, opt)
 			t.Logf("%d functions, %d calls compared; %d instructions run in Go: %s", n, calls, len(exits), strings.Join(exits, " "))
 			// Only the fused relaxed_madd and relaxed_nmadd on amd64, which
-			// the code does without VEX encodings.
+			// the code does without VEX encodings; on a CPU without the
+			// SIMD (testCPU), every instruction, in the baseline's code,
+			// the optimizing tier leaving each function to it.
 			var want []string
-			if runtime.GOARCH == "amd64" && wjit.CPU.RelaxedFused {
+			switch {
+			case !testCPU().SIMD:
+				want = all
+			case runtime.GOARCH == "amd64" && wjit.CPU.RelaxedFused:
 				want = []string{"f32x4.qfma", "f32x4.qfms", "f64x2.qfma", "f64x2.qfms"}
 			}
 			if !slices.Equal(exits, want) {
@@ -535,8 +540,9 @@ func TestJITSIMDBits(t *testing.T) {
 // interpreted and natively -- in the baseline code, or, opt, in the
 // optimizing tier's -- returning how many there were, the calls compared,
 // and the names of the instructions native code left to Go.
-func simdBits(t *testing.T, keep func(simdFunc) bool, opt bool) (n, calls int, exits []string) {
+func simdBits(t *testing.T, keep func(simdFunc) bool, opt bool) (n, calls int, exits, all []string) {
 	t.Helper()
+	ops := map[string]bool{}
 	var fns []simdFunc
 	for _, f := range simdTestFuncs() {
 		if keep(f) {
@@ -600,9 +606,12 @@ func simdBits(t *testing.T, keep func(simdFunc) bool, opt bool) (n, calls int, e
 		if !nativeRan(native, f.name) {
 			t.Fatalf("%s has no native code", f.name)
 		}
-		if opt && !optimized(native, f.name) {
+		// Each has v128 values: the baseline's on a CPU without the SIMD
+		// (optimizedV128).
+		if opt && !optimizedV128(native, f.name) {
 			t.Fatalf("%s is not optimized", f.name)
 		}
+		ops[f.op.Name()] = true
 	}
 	if fails > 0 {
 		t.Fatalf("%d differences", fails)
@@ -624,7 +633,11 @@ func simdBits(t *testing.T, keep func(simdFunc) bool, opt bool) (n, calls int, e
 		exits = append(exits, n)
 	}
 	sort.Strings(exits)
-	return len(fns), calls, exits
+	for n := range ops {
+		all = append(all, n)
+	}
+	sort.Strings(all)
+	return len(fns), calls, exits, all
 }
 
 func showVals(args []Val) string {
@@ -781,7 +794,9 @@ func simdValues(t *testing.T, src string, opt bool) {
 		if !nativeRan(native, name) {
 			t.Fatalf("%s has no native code", name)
 		}
-		if opt && !optimized(native, name) {
+		// Each has v128 values: the baseline's on a CPU without the SIMD
+		// (optimizedV128).
+		if opt && !optimizedV128(native, name) {
 			t.Fatalf("%s is not optimized", name)
 		}
 	}

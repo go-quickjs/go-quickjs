@@ -42,6 +42,31 @@ func baseCPU() *wjit.Features {
 	return &f
 }
 
+// testCPU is what a test's code is compiled for where the test gives no
+// features of its own (codeJITTest's features): WASM_JIT_CPU's
+// (jitFeatures), or the process's CPU's (wjit.CPU), which a CPU without
+// SSE4.1 or SSE4.2 -- or GODEBUG's cpu.sse41=off -- leaves without the
+// roundings and the SIMD. A test expects what that CPU does: on one
+// without them, those instructions run in Go, and the optimizing tier
+// leaves a function with v128 values to the baseline.
+func testCPU() wjit.Features {
+	if jitFeatures != nil {
+		return *jitFeatures
+	}
+	return wjit.CPU
+}
+
+// optimizedV128 reports whether function name, which has v128 values,
+// runs the code the test's CPU gives it at the optimizing tier's
+// threshold: the optimizing tier's own where the CPU has the SIMD its
+// vectors take, and the baseline's where not (testCPU).
+func optimizedV128(inst *Instance, name string) bool {
+	if testCPU().SIMD {
+		return optimized(inst, name)
+	}
+	return nativeRan(inst, name) && !optimized(inst, name)
+}
+
 // sameOutcome calls name with args on want and got and requires the same
 // results, or the same trap at the same frames.
 func sameOutcome(t *testing.T, want, got *Instance, name string, args ...uint64) {
@@ -112,7 +137,13 @@ func TestJITInstrExitTraps(t *testing.T) {
 				if !nativeRan(inst, "f") {
 					t.Fatal("f has no native code")
 				}
-				if m.opt && !optimized(inst, "f") {
+				// A function with v128 values is the baseline's on a CPU
+				// without the SIMD (optimizedV128).
+				isOpt := optimized
+				if strings.Contains(c.src, "v128") {
+					isOpt = optimizedV128
+				}
+				if m.opt && !isOpt(inst, "f") {
 					t.Fatal("f is not optimized")
 				}
 			})
@@ -202,8 +233,13 @@ func TestJITInstrExitResults(t *testing.T) {
 				}
 			})
 			// The v128 accesses are native; on the base CPU the vectors'
-			// instructions, popcnt and the roundings run in Go.
-			if base := m.feat != nil; base != (n > 0) && !(m.opt && !base) {
+			// instructions, popcnt and the roundings run in Go, as on a
+			// CPU without them where the test gives none (testCPU).
+			feat := testCPU()
+			if m.feat != nil {
+				feat = *m.feat
+			}
+			if base := !feat.Popcnt || !feat.Round || !feat.SIMD; base != (n > 0) && !(m.opt && !base) {
 				t.Fatalf("%d instructions ran in Go", n)
 			}
 			for _, name := range names {
@@ -213,7 +249,7 @@ func TestJITInstrExitResults(t *testing.T) {
 				// The optimizing tier leaves a function with v128 values
 				// on a CPU without its SIMD to the baseline.
 				v128 := name == "fields" || name == "elems" || name == "vectors"
-				if m.opt && optimized(inst, name) != !(m.feat != nil && v128) {
+				if m.opt && optimized(inst, name) != !(!feat.SIMD && v128) {
 					t.Fatalf("%s optimized: %v", name, optimized(inst, name))
 				}
 			}
@@ -272,7 +308,9 @@ func TestJITLargeFunction(t *testing.T) {
 		}
 		ext, _ := inst.Export("f")
 		nat := inst.Code.get(ext.Func.Index).native.Load()
-		if nat == nil || nat.opt != opt {
+		// f has a v128 local: on a CPU without the SIMD the optimizing
+		// tier leaves it to the baseline (testCPU).
+		if nat == nil || nat.opt != (opt && testCPU().SIMD) {
 			t.Fatalf("opt %v: f's native code %v", opt, nat)
 		}
 		size := nat.end - nat.base
