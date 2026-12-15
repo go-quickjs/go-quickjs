@@ -3671,11 +3671,16 @@ uglify-js); where a hot jump to a cold label is made long, the code is
 laid again with every jump padded. `TestFinishPadJCC`,
 `TestFinishPadJCCColdShortBackJump` and `TestFinishPadJCCRandom` check
 each jump's target and boundary, and `TestJITCPUVariants` runs the code
-so padded on any host. On a Core i9-9900K (Coffee Lake) the padding took
-the micro-benchmarks' geometric mean 6.3% lower and the V8 suite's score
-8.5% higher than the same code unpadded, whose shorter loops had moved
-jumps onto the boundaries (`array_in`, `string_at_negative`, `tail_self`
-and others 10 to 22% slower than before).
+so padded on any host, as `QJS_JIT_PADJCC=1` has a whole process's
+compiles (the vm tests, test262, v8bench's `-jitpadjcc`). On a Core
+i9-9900K (06_9EH stepping C, which detection counts with stepping D),
+two placements of the same build with `QJS_JIT_PADJCC=1` against
+`QJS_JIT_PADJCC=0` had the micro-benchmarks' geometric mean 0.6% lower:
+the loops whose jumps had come onto the boundaries 5 to 19% faster
+(`string_charcode_override`, `string_at_negative`, `try_finally`,
+`global_write_strict`, `array_forEach_user`), a few others up to 6.5%
+slower (`forward_array`, `regexp_match_g`); the V8 suite, Octane and Are
+We Fast Yet were level with the padding off (+0.2, +0.8 and +0.1%).
 
 For a numeric read of a receiver's own property at a monomorphic site,
 the number-word load addresses the slot by its offset from the table.
@@ -8227,6 +8232,13 @@ TEST262_DIR=/path/to/test262 go test -tags quickjs_jit ./conformance \
 
 - `QUICKJS_REQUIRE_JIT=1` fails a native test job that would otherwise pass
   by falling back.
+- `QJS_JIT_PADJCC=1` (v8bench's `-jitpadjcc`) has every amd64 compile pad
+  its hot jumps off 32-byte boundaries (abi.CPU's `PadJCC`), as only the
+  Intel cores with the JCC erratum do otherwise: the padded layout run and
+  checked on any machine, AMD's and CI's included; `QJS_JIT_PADJCC=0` has
+  none pad, on those Intel cores too, for timing the padding against the
+  same code unpadded. A test sets its own runtimes' `jitTestConfig.padJCC`
+  instead (`TestJITCPUVariants`).
 - The VM's JIT tests force promotion and assert native entry, so they can't
   pass in the interpreter.
 - The JIT's tests run under `-d=checkptr=2` (CI's native-boundary job) and

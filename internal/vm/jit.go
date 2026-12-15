@@ -453,7 +453,7 @@ func (s *jitState) jitSetEncoding() {
 		s.enc.CallGo = t.callGo
 	}
 	s.enc.Round = t.round.or(s.enc.Round)
-	s.enc.PadJCC = t.padJCC.or(s.enc.PadJCC)
+	s.enc.PadJCC = t.padJCC.or(jitPadJCCDefault.or(s.enc.PadJCC))
 	s.enc.AVX = s.enc.AVX && t.avx.or(true)
 	s.opts = mir.Settings()
 	s.opts.Annotate = t.annotate.or(s.opts.Annotate)
@@ -557,6 +557,16 @@ type jitStressConfig struct {
 }
 
 var jitStressDefault = parseJITStress(os.Getenv("QJS_JIT_STRESS"))
+
+// jitPadJCCDefault is QJS_JIT_PADJCC's, read once, or a tool's
+// (JITPadJCC). With 1 every runtime's amd64 compiles pad their hot jumps
+// off 32-byte boundaries (abi.CPU's PadJCC), as on the cores with Intel's
+// JCC erratum, whatever the host, so that the padded code is checked on
+// any machine; with 0 none do, on those cores too, so that what the
+// padding is worth there is measured against the same code unpadded.
+// Unset, the host decides (abi.HostCPU). A test that wants either sets
+// its runtimes' jitTestConfig.padJCC.
+var jitPadJCCDefault = map[string]testSwitch{"1": switchOn, "0": switchOff}[os.Getenv("QJS_JIT_PADJCC")]
 
 func parseJITStress(spec string) jitStressConfig {
 	var c jitStressConfig

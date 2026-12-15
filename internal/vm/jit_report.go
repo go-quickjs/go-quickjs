@@ -68,6 +68,12 @@ func JITHoldClocks() (restore func()) {
 	return func() { jitClocksHeld.Store(was) }
 }
 
+// JITPadJCC has the amd64 compiles of every runtime made from now on pad
+// their hot jumps off 32-byte boundaries, as QJS_JIT_PADJCC=1 has them
+// (abi.CPU's PadJCC): for a tool's runs of padded code on any host
+// (v8bench's -jitpadjcc). Call it before any runtime compiles.
+func JITPadJCC() { jitPadJCCDefault = switchOn }
+
 // SetJITReport has the JIT note why its runs ended in the interpreter and
 // what its calls of Go made (RegNativeStats). What it compiles or refuses,
 // which JITReport lists, it keeps anyway.

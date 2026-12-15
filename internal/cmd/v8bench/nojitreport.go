@@ -12,8 +12,8 @@ import (
 // reportStart refuses -jitreport, -jitcode, -jittier and -jitcompile: a
 // build without the JIT has nothing to report.
 func reportStart(runtimeOf) {
-	if *jitReportFlag || *jitCodeFlag != "" || *jitTierFlag != "" || *jitTimeFlag != 0 || *blFlag || *blOnlyFlag || *blTierFlag || *blCountFlag || *noOptFlag || *blCodeFlag != "" {
-		fmt.Fprintln(os.Stderr, "v8bench: -jitreport, -jitcode, -jittier, -jitcompile and -jitbaseline* require a supported build with -tags quickjs_jit")
+	if *jitReportFlag || *jitPadFlag || *jitCodeFlag != "" || *jitTierFlag != "" || *jitTimeFlag != 0 || *blFlag || *blOnlyFlag || *blTierFlag || *blCountFlag || *noOptFlag || *blCodeFlag != "" {
+		fmt.Fprintln(os.Stderr, "v8bench: -jitreport, -jitpadjcc, -jitcode, -jittier, -jitcompile and -jitbaseline* require a supported build with -tags quickjs_jit")
 		os.Exit(1)
 	}
 }

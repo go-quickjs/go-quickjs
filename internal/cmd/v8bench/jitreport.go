@@ -137,6 +137,11 @@ var codeDump *os.File
 // (mir.Settings) -- made before the code dump set mir.Annotate, its code
 // had had no marks and no listings.
 func reportStart(r runtimeOf) {
+	if *jitPadFlag {
+		// Before the runtime's JIT state is made, which takes its
+		// encoding then.
+		vm.JITPadJCC()
+	}
 	if *jitCodeFlag != "" && vm.JITCodeHook == nil {
 		codeDump = startCodeDump(*jitCodeFlag)
 	}

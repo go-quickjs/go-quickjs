@@ -56,7 +56,7 @@ const (
 	layoutPadNB   = 430
 	layoutPadNGB  = -1
 	layoutPadNMB  = -1
-	layoutPadNJB  = 802
+	layoutPadNJB  = 797
 	layoutPadNGJB = -1
 	layoutPadNMJB = -1
 	layoutPadNJU  = 445
@@ -143,7 +143,7 @@ const (
 	layoutPadNZ   = 433
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
-	layoutPadNCZ  = 389
+	layoutPadNCZ  = 352
 	layoutPadNHJ  = 9054
 	layoutPadNH   = 170
 	layoutPadNHT  = 145
@@ -151,7 +151,7 @@ const (
 	layoutPadNDW  = 0
 	layoutPadNDG  = 0
 	layoutPadNDD  = 0
-	layoutPadNDF  = 0
+	layoutPadNDF  = 60
 )
 
 // layoutPadHJ is an assembly pad, in

@@ -721,8 +721,8 @@ package) fails on any other call of `debug.SetGCPercent` in a test.
 
 How a test picks a mode: it makes its runtimes in it, never sets a
 package variable, which every other runtime in the process would see.
-`QJS_NONATIVE`, `QJS_NOTYPED`, `QJS_JIT_STRESS` and the like are the
-process's defaults, read once; a runtime's modes and the JIT's switches
+`QJS_NONATIVE`, `QJS_NOTYPED`, `QJS_JIT_STRESS`, `QJS_JIT_PADJCC` and
+the like are the process's defaults, read once; a runtime's modes and the JIT's switches
 are fixed when it is made, from `vm.Config`'s unexported `test`
 (`testConfig`, the JIT's `jitTestConfig`). In internal/vm's tests every
 runtime is made by `newTestRuntime(t, cfg)`, which gives it what `cfg`
@@ -853,6 +853,15 @@ change. A compiler change runs test262 a second time with
 a debugger has an instruction at each statement no other code has, and must
 do exactly what other code does. A passing Go test command is not enough if
 its log reports newly introduced conformance failures.
+
+`QJS_JIT_PADJCC=1` has every amd64 compile pad its hot jumps off 32-byte
+boundaries, as on the Intel cores with the JCC erratum, whatever the host
+(v8bench's `-jitpadjcc`): a change to the amd64 assembler's `Finish`, to
+how mir marks its hot code or to what it emits runs the vm tests, test262's
+JIT mode under stress and Web Tooling's `-want` runs so too, since no CI
+machine pads otherwise. `QJS_JIT_PADJCC=0` has no compile pad, on those
+Intel cores too: what the padding is worth there is timed against it
+(`placements compare` with a label `tip@QJS_JIT_PADJCC=0`).
 
 `-conformance.jit -conformance.baseline` gives every function baseline
 code at its first run, the optimizing tier off: a change to the baseline
