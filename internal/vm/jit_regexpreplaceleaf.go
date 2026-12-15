@@ -77,7 +77,7 @@ func (l *jitReplaceLeaf[_]) native(r *Runtime, this Value, args []Value) (Value,
 		return Undefined, r.jitRxStopped(o, d, s)
 	}
 	if s.length > literalSpanLimit/2 && re.Flags()&regexp.FlagGlobal != 0 && r.meter == nil {
-		if v, ok, err := plainReplaceFixed[struct{}](r, rx, s, tv, nil, l.dead, true); ok {
+		if v, ok, err := plainReplaceLong[struct{}](r, rx, s, tv, nil, l.dead, true); ok {
 			return v, err
 		}
 	}

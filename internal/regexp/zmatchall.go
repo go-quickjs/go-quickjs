@@ -43,6 +43,14 @@ func (re *Regexp) ClassASCII() *[2]uint64 {
 // per hit, followed by the final hit's group offsets for the legacy statics.
 // A failed search or interrupt must leave that last successful hit intact.
 func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick func() error, whole bool) (out []int, next int, err error) {
+	return MatchAllASCIIIntoBatches[struct{}](re, spans, s, check, tick, whole, nil)
+}
+
+// MatchAllASCIIIntoBatches is MatchAllASCIIInto with an optional consumer of
+// completed pairs. A non-nil consumer implies whole. The last hit stays
+// in the returned slice with its groups, even after a miss or interrupt.
+// The consumer must finish reading the pairs before returning.
+func MatchAllASCIIIntoBatches[_ any](re *Regexp, spans []int, s string, check, tick func() error, whole bool, batch func([]int)) (out []int, next int, err error) {
 	b := unsafe.Slice(unsafe.StringData(s), len(s))
 	sticky := re.flags&FlagSticky != 0
 	prog := re.prog
@@ -52,6 +60,10 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 		lent bool
 	)
 	first := len(spans)
+	flush := 0
+	if batch != nil {
+		flush = first + batchSlots + 2
+	}
 	if t := re.LiteralASCII(); t != "" {
 		// Where the literal is next, from where the last ended.
 		for pos := 0; pos <= len(s); {
@@ -70,6 +82,10 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 			at := pos
 			pos = at + len(t)
 			spans = append(spans, at, pos)
+			if len(spans) == flush {
+				batch(spans[first : len(spans)-2])
+				spans = append(spans[:first], at, pos)
+			}
 		}
 		return spans, -1, nil
 	}
@@ -77,7 +93,7 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 	// write the next hit over the previous one's groups, keeping them
 	// intact on a miss or an error.
 	at, drop := first, 0
-	if whole {
+	if whole || batch != nil {
 		drop = 2 * re.groupCount
 	}
 	// A pattern of an alternative anchored at the start and one of a run
@@ -162,8 +178,20 @@ func MatchAllASCIIInto[_ any](re *Regexp, spans []int, s string, check, tick fun
 		if pos = caps[1]; caps[0] == caps[1] {
 			pos++
 		}
-		spans = append(spans[:at], caps...)
+		// Each search appends to buf. A hit that fit is already in
+		// place. Only a search that outgrew buf needs a copy.
+		if len(caps) <= cap(buf) {
+			spans = spans[:at+len(caps)]
+		} else if at == 0 {
+			spans = caps
+		} else {
+			spans = append(spans[:at], caps...)
+		}
 		at = len(spans) - drop
+		if at == flush {
+			spans = flushMatches[struct{}](spans, first, batch)
+			at = first + 2
+		}
 	}
 	if a != nil {
 		re.giveBackASCII(m, a, lent)
@@ -291,6 +319,14 @@ func (t trimTail[_]) match(dst []int, b []byte, pos, runAt, groups int) []int {
 // determines where a match can start. The caller's fullUnicode, from
 // the flags property, determines how far to advance past an empty match.
 func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bool, check, tick func() error, whole bool) ([]int, int, error) {
+	return MatchAllIntoBatches[struct{}](re, spans, units, fullUnicode, check, tick, whole, nil)
+}
+
+// MatchAllIntoBatches is MatchAllInto with an optional consumer of
+// completed pairs. A non-nil consumer implies whole. The last hit stays
+// in the returned slice with its groups, even after a miss or interrupt.
+// The consumer must finish reading the pairs before returning.
+func MatchAllIntoBatches[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bool, check, tick func() error, whole bool, batch func([]int)) ([]int, int, error) {
 	sticky := re.flags&FlagSticky != 0
 	unicode := re.flags&(FlagUnicode|FlagUnicodeSets) != 0
 	var m *matcher
@@ -302,9 +338,13 @@ func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bo
 		m.ready(re.prog, check)
 	}
 	first := len(spans)
+	flush := 0
+	if batch != nil {
+		flush = first + batchSlots + 2
+	}
 	// As on ASCII, only another successful match overwrites the groups.
 	at, drop := first, 0
-	if whole {
+	if whole || batch != nil {
 		drop = 2 * re.groupCount
 	}
 	for pos := 0; pos <= len(units); {
@@ -342,6 +382,22 @@ func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bo
 		}
 		spans = append(spans[:at], caps...)
 		at = len(spans) - drop
+		if at == flush {
+			spans = flushMatches[struct{}](spans, first, batch)
+			at = first + 2
+		}
 	}
 	return spans, -1, nil
+}
+
+// batchSlots bounds the working set of a replace that consumes hits
+// as they arrive. Two slots per match, plus the last hit and its groups.
+const batchSlots = 16384
+
+// flushMatches leaves one complete hit for the legacy statics and for
+// the tick before the next search. A zero flush position is unreachable
+// after a hit, so callers without a consumer never enter this path.
+func flushMatches[_ any](spans []int, first int, batch func([]int)) []int {
+	batch(spans[first : first+batchSlots])
+	return append(spans[:first], spans[first+batchSlots:]...)
 }

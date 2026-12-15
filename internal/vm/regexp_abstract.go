@@ -314,7 +314,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 		if s.ascii {
 			spans, err = execMatchAllASCII[struct{}](r, rx, s, r.takeSpans(), true)
 		} else {
-			spans, err = r.execMatchAll(rx, s, fullUnicode, r.takeSpans(), true)
+			spans, err = r.execMatchAll(rx, s, fullUnicode, r.takeSpans(), true, nil)
 		}
 		// Nothing below runs a script, which could match: the room is
 		// given back at once, and read until the array is made.
@@ -325,21 +325,7 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 		if len(spans) == 0 {
 			return Null, nil
 		}
-		// The matched substrings are the array's elements, written there.
-		const width = 2
-		arr := newArrayObject(r.proto.array, len(spans)/width)
-		elems := arr.elemsOf()
-		strs := newPieces(s, spans, width)
-		for i := range elems {
-			lo, hi := spans[i*width], spans[i*width+1]
-			if strs != nil && ownPiece(s, lo, hi) {
-				elems[i] = Str(r.kept(s, s.substringInto(&strs[0], lo, hi)))
-				strs = strs[1:]
-				continue
-			}
-			elems[i] = Str(r.kept(s, s.Substring(lo, hi)))
-		}
-		return Obj(arr), nil
+		return globalMatches[struct{}](r, s, spans), nil
 	}
 	j := subjectOf(s)
 	for {
@@ -644,7 +630,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	}
 	if global {
 		if direct && size > literalSpanLimit/2 && !functional && r.meter == nil {
-			if v, ok, err := plainReplaceFixed[struct{}](r, rx, s, tv, room, false, false); ok {
+			if v, ok, err := plainReplaceLong[struct{}](r, rx, s, tv, room, false, false); ok {
 				return v, err
 			}
 		}
@@ -675,7 +661,7 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	plain := fast && !functional && tv.length <= size && strings.IndexByte(template, '$') < 0
 	if fast && global {
 		var err error
-		spans, err = r.execMatchAll(rx, s, fullUnicode, spans, plain)
+		spans, err = r.execMatchAll(rx, s, fullUnicode, spans, plain, nil)
 		*room = spans
 		if err != nil {
 			return Undefined, err
@@ -1422,4 +1408,66 @@ func clampFloatIndex(f float64, size int) int {
 		return size
 	}
 	return int(f)
+}
+
+// globalMatches cuts the whole hits of a built-in global match into the
+// result array. The offsets are ordered. On a wide string keep the byte
+// position between cuts, instead of walking from the start for each one.
+func globalMatches[_ any](r *Runtime, s *String, spans []int) Value {
+	arr := newArrayObject(r.proto.array, len(spans)/2)
+	elems := arr.elemsOf()
+	// With two or more nonempty hits no hit can be the entire
+	// subject. Allocate all their strings together.
+	count := 0
+	for i := range elems {
+		if spans[2*i] != spans[2*i+1] {
+			count++
+		}
+	}
+	if count < 2 {
+		for i := range elems {
+			elems[i] = Str(r.kept(s, s.Substring(spans[2*i], spans[2*i+1])))
+		}
+		return Obj(arr)
+	}
+	strs := make([]String, count)
+	if s.ascii {
+		// The matcher has already read the flat bytes. Each slot in
+		// strs is new, so only its nonzero fields need to be set.
+		text := s.s
+		for i := range elems {
+			lo, hi := spans[2*i], spans[2*i+1]
+			if lo == hi {
+				elems[i] = Str(emptyString)
+				continue
+			}
+			dst := &strs[0]
+			strs = strs[1:]
+			dst.s, dst.length, dst.ascii = text[lo:hi], hi-lo, true
+			elems[i] = Str(r.kept(s, dst))
+		}
+		return Obj(arr)
+	}
+	text := s.Go()
+	at, unit := 0, 0
+	for i := range elems {
+		lo, hi := spans[2*i], spans[2*i+1]
+		if lo == hi {
+			elems[i] = Str(emptyString)
+			continue
+		}
+		dst := &strs[0]
+		strs = strs[1:]
+		// Share exactly the cuts sharedSubstring would. A distant
+		// short match must not start retaining the entire subject.
+		if shareableStart(lo, hi) {
+			if from, to, ascii, ok := substringBounds(text, at, unit, lo, hi); ok {
+				elems[i] = Str(r.kept(s, s.cut(dst, from, to, hi-lo, ascii)))
+				at, unit = to, hi
+				continue
+			}
+		}
+		elems[i] = Str(fromUnits(s.codeUnits()[lo:hi]))
+	}
+	return Obj(arr)
 }

@@ -562,6 +562,7 @@ func TestJITRegExpGlueReplaceSemantics(t *testing.T) {
 	}
 	calls := []string{
 		`repPlain("foo bar foo", /foo/g, "baz")`,
+		`repPlain("a".repeat(16385) + ".".repeat(1 << 21), /(a)/g, "")`,
 		`repPlain("ab2cab22".repeat(300), /(a)(b)([0-9]+)(c)?/g, "-")`,
 		`repPlain("東a2c東a22".repeat(300), /(東)(a)([0-9]+)(c)?/gu, "🙂")`,
 		`repPlain("aaab".repeat(150), /(a)?(b)?/g, "")`,

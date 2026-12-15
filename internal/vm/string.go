@@ -925,6 +925,9 @@ func (s *String) cut(dst *String, from, to, length int, ascii bool) *String {
 	return dst
 }
 
+// shareableStart bounds how far a cut walks to its first byte.
+func shareableStart(start, end int) bool { return start <= 4*(end-start)+64 }
+
 // sharedSubstring finds where in the bytes of a string that is not all ASCII
 // code units [start, end) are, so that Substring can cut them from its bytes
 // as it does an ASCII one's rather than encode them again from its code
@@ -935,15 +938,20 @@ func (s *String) cut(dst *String, from, to, length int, ascii bool) *String {
 // On failure to is zero unless only the end splits a pair, in which
 // case [from, to) includes the whole pair.
 func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) {
-	if start > 4*(end-start)+64 {
+	if !shareableStart(start, end) {
 		return 0, 0, false, false
 	}
 	s.flatten()
-	b := s.s
+	return substringBounds(s.s, 0, 0, start, end)
+}
+
+// substringBounds locates a cut in flat text, starting at a known
+// character boundary, byte i and code unit u. Success leaves the next
+// boundary at byte to and code unit end.
+func substringBounds(b string, i, u, start, end int) (from, to int, ascii, ok bool) {
 	// i walks the bytes and u the code units they spell: a lead byte below
 	// 0xF0 begins one unit -- a lone surrogate too, which WTF-8 writes in
 	// three bytes -- and one from 0xF0 two.
-	i, u := 0, 0
 	for u < start {
 		c := b[i]
 		switch {

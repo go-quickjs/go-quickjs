@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"encoding/binary"
 	"errors"
 	"strings"
 
@@ -37,6 +38,7 @@ func replaceFlat[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Flags) (V
 			if class := re.ClassASCII(); class != nil {
 				return replaceClass[struct{}](r, rx, s, tv, class, nil, false, false)
 			}
+			return replaceMany[struct{}](r, rx, s, tv, nil, false, false)
 		}
 	}
 	spans := r.takeSpans()
@@ -159,9 +161,9 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int, whol
 // tightest packing fits, the leaf can keep using its ordinary loop.
 const literalSpanLimit = 16384
 
-// plainReplaceFixed tries a global replace whose matches have fixed
-// width and can exhaust the native matcher's room for offsets.
-func plainReplaceFixed[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, bool, error) {
+// plainReplaceLong handles plain global replacements that could exhaust
+// the native matcher's retained room for offsets.
+func plainReplaceLong[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, bool, error) {
 	re := rx.Object().dataOf().(*regexpData).re
 	if lit := re.LiteralASCII(); lit != "" && s.length/len(lit) > literalSpanLimit/2 && strings.IndexByte(tv.Go(), '$') < 0 {
 		v, err := replaceLiteral[struct{}](r, rx, s, tv, lit, dead, leaf)
@@ -172,6 +174,10 @@ func plainReplaceFixed[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, 
 			v, err := replaceClass[struct{}](r, rx, s, tv, class, room, dead, leaf)
 			return v, true, err
 		}
+	}
+	if tv.length <= s.length && strings.IndexByte(tv.Go(), '$') < 0 {
+		v, err := replaceMany[struct{}](r, rx, s, tv, room, dead, leaf)
+		return v, true, err
 	}
 	return Undefined, false, nil
 }
@@ -292,9 +298,6 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 	if count == 0 {
 		return Str(s), nil
 	}
-	if !dead && s.ascii && tv.ascii && count <= len(small)/2 {
-		return replacedFlat[struct{}](r, s, tv, small[:2*count], 2, count)
-	}
 	n := int64(s.length) + int64(count)*int64(tv.length-len(lit))
 	if n > maxStringLength {
 		return Undefined, r.throwStringLength()
@@ -317,7 +320,8 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 		// Copy the matches already found, then search only up to the
 		// last match, whose position we know.
 		pos, w := 0, 0
-		for k := 0; k < len(small); k += 2 {
+		known := min(count, len(small)/2)
+		for k := 0; k < 2*known; k += 2 {
 			w += copy(b[w:], src[pos:small[k]])
 			w += copy(b[w:], t)
 			pos = small[k+1]
@@ -328,9 +332,12 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 			w += copy(b[w:], t)
 			pos = at + len(lit)
 		}
-		w += copy(b[w:], src[pos:last])
-		w += copy(b[w:], t)
-		copy(b[w:], src[last+len(lit):])
+		if count > known {
+			w += copy(b[w:], src[pos:last])
+			w += copy(b[w:], t)
+			pos = last + len(lit)
+		}
+		copy(b[w:], src[pos:])
 	}
 	out.setBytes(b)
 	out.length, out.ascii = int(n), true
@@ -519,4 +526,154 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 	out.setBytes(b)
 	out.length, out.ascii = int(n), true
 	return Str(out), nil
+}
+
+// A plain replacement needs the gaps between matches and how many copies
+// of the template go in each run of adjacent hits. Keep those numbers in
+// blocks so growing a long replacement never copies the preceding blocks.
+// Each run records its gap, its length and its count as unsigned varints.
+type replacementRuns struct {
+	blocks              [][]byte
+	end, matched, count int
+	dead                bool
+}
+
+func (b *replacementRuns) add(pairs []int) {
+	b.count += len(pairs) / 2
+	var block []byte
+	if n := len(b.blocks); n != 0 {
+		block = b.blocks[n-1]
+	}
+	for len(pairs) > 0 {
+		start, end := pairs[0], pairs[1]
+		i := 2
+		for i < len(pairs) && pairs[i] == end {
+			end = pairs[i+1]
+			i += 2
+		}
+		b.matched += end - start
+		if !b.dead {
+			if cap(block)-len(block) < 3*binary.MaxVarintLen32 {
+				if len(b.blocks) != 0 {
+					b.blocks[len(b.blocks)-1] = block
+				}
+				// A sparse last batch can have just one hit.
+				block = make([]byte, 0, min(32<<10, len(pairs)/2*(3*binary.MaxVarintLen32)))
+				b.blocks = append(b.blocks, block)
+			}
+			block = binary.AppendUvarint(block, uint64(start-b.end))
+			block = binary.AppendUvarint(block, uint64(end-start))
+			block = binary.AppendUvarint(block, uint64(i/2))
+		}
+		b.end = end
+		pairs = pairs[i:]
+	}
+	if !b.dead {
+		b.blocks[len(b.blocks)-1] = block
+	}
+}
+
+// replaceMany collects the matches in exec's frame, or the leaf's own,
+// keeping only a batch of offsets. The last hit and its groups remain
+// with exec until it has written the legacy statics.
+func replaceMany[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, dead, leaf bool) (Value, error) {
+	o := rx.Object()
+	if err := r.setLastIndex(o, Int(0)); err != nil {
+		return Undefined, err
+	}
+	var spans []int
+	if room != nil {
+		spans = *room
+	} else {
+		spans = r.takeSpans()
+	}
+	runs := replacementRuns{dead: dead}
+	unicode := o.dataOf().(*regexpData).re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
+	var err error
+	if leaf {
+		spans, err = r.execMatchAllFrom(o, s, unicode, spans, true, runs.add, true)
+	} else {
+		spans, err = r.execMatchAll(rx, s, unicode, spans, true, runs.add)
+	}
+	if room != nil {
+		*room = spans
+	} else {
+		r.giveSpans(spans)
+	}
+	if err != nil {
+		return Undefined, err
+	}
+	if len(spans) == 0 {
+		return Str(s), nil
+	}
+	if runs.count == 0 && !dead && s.ascii && tv.ascii {
+		return replacedFlat[struct{}](r, s, tv, spans, 2, len(spans)/2)
+	}
+	runs.add(spans)
+	n := int64(s.length-runs.matched) + int64(runs.count)*int64(tv.length)
+	if n > maxStringLength {
+		return Undefined, r.throwStringLength()
+	}
+	if n == 0 {
+		return Str(emptyString), nil
+	}
+	if dead {
+		return Str(s), nil
+	}
+	return runs.result(r, s, tv, int(n))
+}
+
+func (b *replacementRuns) result(r *Runtime, s, tv *String, n int) (Value, error) {
+	flat := s.ascii && tv.ascii
+	var out *String
+	var buf []byte
+	var j subject
+	sb := r.newParts()
+	if flat {
+		out, buf = newFlatBytes(n)
+	} else {
+		j = subjectOf(s)
+		// A gap takes at most three bytes per unit. For sparse
+		// matches allow for all the original bytes but one per
+		// matched unit. A cut splitting a pair can still grow.
+		gaps := min(3*(s.length-b.matched), len(s.Go())-b.matched)
+		if err := sb.Grow(gaps + b.count*len(tv.Go())); err != nil {
+			return Undefined, err
+		}
+	}
+	src, t := s.Go(), tv.Go()
+	pos, w := 0, 0
+	for _, block := range b.blocks {
+		for len(block) > 0 {
+			gap, i := binary.Uvarint(block)
+			length, k := binary.Uvarint(block[i:])
+			count, l := binary.Uvarint(block[i+k:])
+			block = block[i+k+l:]
+			start := pos + int(gap)
+			if flat {
+				w += copy(buf[w:], src[pos:start])
+				if count == 1 {
+					w += copy(buf[w:], t)
+				} else if len(t) != 0 {
+					end := w + int(count)*len(t)
+					fillRepeat(buf[w:end], t)
+					w = end
+				}
+			} else {
+				sb.WriteString(j.slice(pos, start))
+				for ; count != 0; count-- {
+					sb.WriteStr(tv)
+				}
+			}
+			pos = start + int(length)
+		}
+	}
+	if flat {
+		copy(buf[w:], src[pos:])
+		out.setBytes(buf)
+		out.length, out.ascii = n, true
+		return Str(out), nil
+	}
+	sb.WriteString(j.slice(pos, s.length))
+	return r.builtString(sb.String())
 }

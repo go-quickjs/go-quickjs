@@ -696,7 +696,7 @@ func (r *Runtime) builtinExecOf(rx Value) bool {
 // run between the calls, so they are made as one: in one frame of exec,
 // with lastIndex written at the end, and the legacy statics for the last
 // match. Where one fails, lastIndex is left where that call found it.
-func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []int, whole bool) ([]int, error) {
+func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []int, whole bool, batch func([]int)) ([]int, error) {
 	// The frame is pushed and popped here, and the loop is a function of
 	// its own, rather than the two undone by deferred closures, which are
 	// laid out where the layout lock holds nothing (stringFromCharCode).
@@ -704,7 +704,7 @@ func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []in
 	r.argStack = append(r.argStack, Str(s))
 	err := r.pushNativeFrame(r.regexpExecFn, rx, r.argStack[i:i+1:i+1], Undefined)
 	if err == nil {
-		spans, err = r.execMatchAllFrom(rx.Object(), s, fullUnicode, spans, whole)
+		spans, err = r.execMatchAllFrom(rx.Object(), s, fullUnicode, spans, whole, batch, false)
 		r.frameDepth--
 	}
 	r.argStack[i] = Undefined
@@ -712,9 +712,10 @@ func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []in
 	return spans, err
 }
 
-// execMatchAllFrom is execMatchAll's loop, in exec's frame, of o, the
-// regexp.
-func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans []int, whole bool) ([]int, error) {
+// execMatchAllFrom runs the loop in exec's frame or for a JIT leaf.
+// A leaf retries a failed search with a frame to throw its error. An
+// interrupt still commits the last successful match before returning.
+func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans []int, whole bool, batch func([]int), leaf bool) ([]int, error) {
 	d := o.dataOf().(*regexpData)
 	re := d.re
 	var check func() error
@@ -725,10 +726,13 @@ func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans
 	err := r.regexpLoopStop(false)
 	if err == nil {
 		if s.ascii {
-			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick, whole)
+			spans, next, err = regexp.MatchAllASCIIIntoBatches[struct{}](re, spans, s.Go(), check, r.tick, whole, batch)
 		} else {
-			spans, next, err = regexp.MatchAllInto[struct{}](re, spans, s.codeUnits(), fullUnicode, check, r.tick, whole)
+			spans, next, err = regexp.MatchAllIntoBatches[struct{}](re, spans, s.codeUnits(), fullUnicode, check, r.tick, whole, batch)
 		}
+	}
+	if leaf && err != nil && r.stopped == nil {
+		return spans, r.leafAgain()
 	}
 	if errors.Is(err, regexp.ErrComplexity) {
 		err = r.throwError(errSyntax, "%s", err.Error())

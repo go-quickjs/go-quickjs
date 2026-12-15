@@ -101,7 +101,7 @@ func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Fla
 		return deadReplaced[struct{}](r, rx, s, tv, caps, len(caps)), true, nil
 	}
 	if s.length > literalSpanLimit/2 {
-		if v, ok, err := plainReplaceFixed[struct{}](r, rx, s, tv, nil, true, false); ok {
+		if v, ok, err := plainReplaceLong[struct{}](r, rx, s, tv, nil, true, false); ok {
 			return v, true, err
 		}
 	}
@@ -118,7 +118,7 @@ func regexpReplaceDead[_ any](r *Runtime, rx Value, s, tv *String, fl regexp.Fla
 	if s.ascii {
 		room, err = execMatchAllASCII[struct{}](r, rx, s, room, whole)
 	} else {
-		room, err = r.execMatchAll(rx, s, fl&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0, room, whole)
+		room, err = r.execMatchAll(rx, s, fl&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0, room, whole, nil)
 	}
 	v := Str(s)
 	if err == nil {

@@ -375,6 +375,15 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 		}
 		return
 	case jitRxRefillGrowReplace:
+		// A dense global replacement can exceed even the largest
+		// native buffer. Let the leaf collect batches before growing
+		// beyond the retained buffer, once we know it is not sparse.
+		if rx.savePieces == 0 && rx.spansCap >= jitRxSpansShrink && rx.saveSubj != 0 {
+			s := (*String)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSubj)))
+			if s.length >= jitRxSpansLimit/2 {
+				return
+			}
+		}
 		// A plain template needs just the bounds of each hit. Leave
 		// the last hit complete for the legacy statics. Compact only
 		// when the hits would otherwise need a larger allocation.
@@ -848,21 +857,9 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		r.giveSpans(spans)
 		return Null, nil
 	}
-	const width = 2
-	arr := newArrayObject(r.proto.array, len(spans)/width)
-	elems := arr.elemsOf()
-	strs := newPieces(s, spans, width)
-	for i := range elems {
-		lo, hi := spans[i*width], spans[i*width+1]
-		if strs != nil && ownPiece(s, lo, hi) {
-			elems[i] = Str(r.kept(s, s.substringInto(&strs[0], lo, hi)))
-			strs = strs[1:]
-			continue
-		}
-		elems[i] = Str(r.kept(s, s.Substring(lo, hi)))
-	}
+	v := globalMatches[struct{}](r, s, spans)
 	r.giveSpans(spans)
-	return Obj(arr), nil
+	return v, nil
 }
 
 func (jitSplitLeaf[_]) check(r *Runtime, this Value, args []Value) bool {

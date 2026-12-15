@@ -175,7 +175,7 @@ func TestRegExpMatchAllASCII(t *testing.T) {
 				if i == 0 {
 					spans, err = execMatchAllASCII[struct{}](r, rx, s, nil, false)
 				} else {
-					spans, err = r.execMatchAll(rx, s, false, nil, false)
+					spans, err = r.execMatchAll(rx, s, false, nil, false, nil)
 				}
 				r.abort, r.stopped = nil, nil
 				st, serr := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length + '/' + RegExp['$1']"))
@@ -570,7 +570,7 @@ func TestRegExpMatchFixedInterrupt(t *testing.T) {
 func testFixedInterrupt(t *testing.T, match bool) {
 	stopped := make(chan struct{})
 	close(stopped)
-	for _, pattern := range []string{"/ab/g", "/[bc]/g"} {
+	for _, pattern := range []string{"/ab/g", "/[bc]/g", "/(a)b/g"} {
 		for _, tick := range []int{1, literalSpanLimit / 2, literalSpanLimit/2 + 1, 16384} {
 			r := newTestRuntime(t, Config{})
 			rx, err := r.Run(compileForTest(t, "var re = "+pattern+"; re"))
@@ -691,5 +691,65 @@ func TestRegExpMatchFixed(t *testing.T) {
 		if err != nil || last.String().Go() != elems[len(elems)-1].String().Go() {
 			t.Fatalf("%s: last match %v, %v", tc.pattern, last, err)
 		}
+	}
+}
+
+// The batch boundaries can fall in a run, on a zero-width hit or
+// immediately before the last hit. Gaps and matches vary independently.
+func TestRegExpReplaceBatches(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+ function check(s, re, text, want, last, group) {
+   for (const method of ["replace","replaceAll"]) {
+     re.lastIndex=9;
+     const out=s[method](re,text);
+     if(out!==want || re.lastIndex!==0 || RegExp.lastMatch!==last || RegExp.$1!==group)
+       throw Error(method+" "+re+" "+out.length+" "+RegExp.lastMatch);
+   }
+ }
+ for (const n of [8192,8193,16385,40000]) {
+   const gap=".".repeat(70000);
+   check("aaab.".repeat(n)+gap+"a",/(a+|b)/g,"XY","XYXY.".repeat(n)+gap+"XY","a","a");
+   check("ab".repeat(n),/(ab)/gy,"","","ab","ab");
+   check("😀".repeat(n),/()/gu,"|","|😀".repeat(n)+"|","","");
+   check("\ud800x\udc00".repeat(n),/(x)/g,"","𐀀".repeat(n),"x","x");
+   check("東a2東a33".repeat(n),/東a([0-9]+)/gu,"🦉","🦉".repeat(2*n),"東a33","33");
+ }
+ let re=/(a)/g;
+ let name="";
+ try {"a".repeat(65536).replace(re,"z".repeat(16384))} catch(e){name=e.name}
+ name+"/"+re.lastIndex+"/"+RegExp.$1+"/"+RegExp.leftContext.length
+ `))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "RangeError/0/a/65535" {
+		t.Fatal(got)
+	}
+}
+
+// The byte cursor can resume after a shared cut. A hit that splits a
+// surrogate pair or is too far to share leaves that cursor where it was.
+func TestRegExpGlobalMatchCuts(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+ const gap=".".repeat(140);
+ const s="東.😀.xy."+gap+"z."+"語".repeat(100);
+ const a=s.match(/東|.|xy/g);
+ const b=s.match(/東|😀|xy|z|語+/gu);
+ const c=s.match(/東|[\ud800-\udbff]|xy|z|語+/g);
+ [a.join("")===s, a[2]==="\ud83d", a[3]==="\ude00",
+  b.join("")==="東😀xyz"+"語".repeat(100),
+  c.join("")==="東\ud83dxyz"+"語".repeat(100)].join("/")
+ `))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "true/true/true/true/true" {
+		t.Fatal(got)
 	}
 }

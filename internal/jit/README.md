@@ -7892,6 +7892,16 @@ larger buffer, a plain replacement packs the hits in place, reduces the
 stride to two slots and slides each subsequent hit over the preceding
 one's groups. Templates with substitutions keep every capture.
 
+For a global replacement by plain text whose subject could exhaust even
+the largest native offset buffer, the routine gives the call to the leaf
+when the retained buffer fills. On long subjects the leaf and interpreter
+consume completed batches of matches. They store the gap before each run
+of adjacent hits, the run's length and its number of replacements as
+unsigned varints in blocks. This keeps the offsets for only one batch,
+even when match lengths vary. The last hit stays with the matcher until
+the legacy statics have been written. The output length in code units is
+known before any text is copied.
+
 For a global match longer than the routine's retained offset buffer
 can hold at one hit per unit, the Go leaf counts an ASCII literal's
 matches and fills the array with one string. For a single class on ASCII

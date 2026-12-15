@@ -6133,6 +6133,22 @@ routines.
   autoprefixer's calls are native now (a sort's comparator and a callback
   native, `up` and `checker` judged slow); and whether the stage is done
   is the owner's call.
+- **Open, a regression to be fixed:** the walk that finds a cut's bytes
+  in wide text (`substringBounds`) takes a character at a time, in a loop
+  that is slower where the function begins 32 bytes into a 64-byte line.
+  Web Tooling's source-map cuts a long text to pieces from its front and
+  walks what is left at each cut: with the JIT it takes 143 to 144 ms
+  there and 130 to 131 where the function begins a line, whichever walk
+  it is, the one before it was a function of its own or this one (four
+  placements, medians of 8 processes a side, Ryzen 9 9950X3D2). The
+  layout lock's amd64 builds have it at 32 now and had it at 0 before, so
+  source-map is expected to take about 10% longer in them; they are not
+  timed themselves. Two ways of passing the text a word at a time were
+  timed through: source-map took 97 and 107 ms at every placement, but
+  the first made text that alternates ASCII and other characters slower
+  to cut, the second cuts of one to eight units, 2 to 4% in the median,
+  and four string micro-benchmarks by 3 to 7%. Such cutting is quadratic
+  besides.
 
 ### Stage 10: the engine heap, a spike and a decision
 
