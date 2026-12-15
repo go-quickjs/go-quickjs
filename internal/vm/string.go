@@ -363,14 +363,25 @@ func (s *String) firstLeaf() *String {
 	return s
 }
 
+// trimSurrogate drops a lone surrogate from a flat leaf, from the start
+// when from is 3 and otherwise from the end. Its three bytes account for
+// one code unit, so neither the length nor the ASCII test needs a scan.
+func (s *String) trimSurrogate(from int) *String {
+	if s.length == 1 {
+		return emptyString
+	}
+	n := len(s.s) - 3
+	return s.cut(new(String), from, from+n, s.length-1, n == s.length-1)
+}
+
 // withoutLast is s without the lone high surrogate it ends with.
 func (s *String) withoutLast() *String {
 	var spine []*String
-	for n := s; n.left != nil; n = n.rightSide() {
-		spine = append(spine, n)
+	for s.left != nil {
+		spine = append(spine, s)
+		s = s.rightSide()
 	}
-	leaf := s.lastLeaf().s
-	out := NewString(leaf[:len(leaf)-3])
+	out := s.trimSurrogate(0)
 	for i := len(spine) - 1; i >= 0; i-- {
 		out = spine[i].left.Concat(out)
 	}
@@ -380,10 +391,11 @@ func (s *String) withoutLast() *String {
 // withoutFirst is s without the lone low surrogate it starts with.
 func (s *String) withoutFirst() *String {
 	var spine []*String
-	for n := s; n.left != nil; n = n.left {
-		spine = append(spine, n)
+	for s.left != nil {
+		spine = append(spine, s)
+		s = s.left
 	}
-	out := NewString(s.firstLeaf().s[3:])
+	out := s.trimSurrogate(3)
 	for i := len(spine) - 1; i >= 0; i-- {
 		out = out.Concat(spine[i].rightSide())
 	}

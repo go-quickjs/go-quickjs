@@ -567,6 +567,26 @@ func TestSearchUnitsMatchesNaive(t *testing.T) {
 	}
 }
 
+// A lone surrogate cut off either end of a flat string leaves what the
+// other units make: their bytes, their count and what the ends are.
+func TestTrimSurrogateEnds(t *testing.T) {
+	t.Parallel()
+	for _, u := range [][]uint16{
+		{}, {'x'}, {'é'}, {0xd800}, {0xdc00}, {0xd83d, 0xde00},
+		{0xdc00, 'a', 0xd800}, utf16.Encode([]rune(strings.Repeat("界😀", 512))),
+	} {
+		want := fromUnits(u)
+		hi := fromUnits(append(slices.Clone(u), 0xd800))
+		lo := fromUnits(append([]uint16{0xdc00}, u...))
+		for _, got := range []*String{hi.withoutLast(), lo.withoutFirst()} {
+			if got.Go() != want.Go() || got.length != want.length || got.ascii != want.ascii ||
+				got.startsLow != want.startsLow || got.endsHigh != want.endsHigh {
+				t.Fatalf("trimming around %x gave %+v, want %+v", u, got, want)
+			}
+		}
+	}
+}
+
 // TestConcatAcrossSurrogatesAgreesWithUnits pins that joining strings whose
 // ends are the halves of a pair -- which takes the halves off the ends of
 // the ropes rather than flattening them -- gives the code units of the
