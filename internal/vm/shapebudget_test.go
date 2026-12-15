@@ -522,3 +522,34 @@ func TestOptimizeAsPrototype(t *testing.T) {
 		t.Error("mutating base did not invalidate mid's validity cell")
 	}
 }
+
+// A prototype's first constructor can have a different number and order
+// of properties from later constructors using the same new.target.
+func TestReflectConstructSharedPrototype(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function A(x) { this.x = x; }
+		function B(x) { this.y = x; this.x = x + 1; this.target = new.target; }
+		function C() {}
+		function D() {}
+		const p = C.prototype, q = D.prototype;
+		let calls = 0;
+		for (let i = 0; i < 2000; i++) {
+			if (i === 500) C.prototype = q;
+			if (i === 1000) C.prototype = p;
+			if (i === 1500) D.prototype = Object.create(p);
+			const nt = i & 1 ? C : D;
+			const a = Reflect.construct(A, [i], nt);
+			const b = Reflect.construct(B, [i], nt);
+			if (Object.getPrototypeOf(a) !== nt.prototype || Object.getPrototypeOf(b) !== nt.prototype ||
+			    a.x !== i || b.y !== i || b.x !== i + 1 || b.target !== nt) throw i;
+			calls++;
+		}
+		calls
+	`))
+	if err != nil || !v.IsNumber() || v.Number() != 2000 {
+		t.Fatalf("constructions returned %v, %v", v, err)
+	}
+}

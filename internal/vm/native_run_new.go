@@ -264,8 +264,8 @@ func regNextFrameClear(r *Runtime) {
 // of arguments with no holes, and a new.target, F where none is given, a
 // function whose own prototype is a data property holding an object --
 // its object made as constructWithTarget makes it, of new.target's
-// prototype and of F's root, its
-// window made at the stack's top, a derived class's frame given its this
+// prototype and of the root that prototype keeps or F's own,
+// its window made at the stack's top, a derived class's frame given its this
 // binding. It reports 1 for the handler to enter F, the context's super
 // the entry, its new.target the scratch's sNewTgt; 2 where F is a body
 // that only stores its parameters in this, which leafCall has done, R[B]
@@ -318,16 +318,27 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 		return 0
 	}
 	proto := p.value().Object()
-	// Its root's room, settled or not: one construction of several
-	// new.targets has a root made for each prototype in turn, which no
-	// count of objects built would settle; the room is the body's count.
-	root := r.shapes.ctorRoot(fd, proto)
+	// A distinct new.target can alternate with others at the same
+	// constructor. Start at the root its prototype already keeps
+	// (keptCtorRoot), without replacing the constructor's own root.
+	// Its slack may be another constructor's: size by this body.
+	var root *shape
+	room := int(cl.fn.ThisProps)
+	if ps := proto.shape; nt != o && ps != nil && ps.unique {
+		if k := ps.protoRoot(); k != nil && k.rootClass == ctorRootClass && k.tree == r.shapes && k.proto == proto {
+			root = k
+		}
+	}
+	if root == nil {
+		root = r.shapes.ctorRoot(fd, proto)
+		room = root.roomFor(room)
+	}
 	// Past the frame record's two registers (nativeRecord).
 	wb := r.stackTop + bytecode.RFrameRecRegs
 	if wb+2+len(args) > len(r.stack) {
 		return 0
 	}
-	obj := newOrdinary[struct{}](fd, root, proto, root.roomFor(int(cl.fn.ThisProps)))
+	obj := newOrdinary[struct{}](fd, root, proto, room)
 	if leaf := leafKind(cl); fd.ctorKind != ctorDerived && leaf != bytecode.LeafNone && leaf != bytecode.LeafPure && leaf != bytecode.LeafForward {
 		if _, done := r.leafCall(cl, obj, args); done {
 			regs[w.B()] = Obj(obj)
