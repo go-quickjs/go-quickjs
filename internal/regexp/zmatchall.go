@@ -261,3 +261,56 @@ func (t trimTail[_]) match(dst []int, b []byte, pos, runAt, groups int) []int {
 	}
 	return dst
 }
+
+// MatchAllInto is MatchAllASCIIInto over UTF-16 code units. The pattern
+// determines where a match can start. The caller's fullUnicode, from
+// the flags property, determines how far to advance past an empty match.
+func MatchAllInto[_ any](re *Regexp, spans []int, units []uint16, fullUnicode bool, check, tick func() error) ([]int, int, error) {
+	sticky := re.flags&FlagSticky != 0
+	unicode := re.flags&(FlagUnicode|FlagUnicodeSets) != 0
+	var m *matcher
+	if !re.NeverFails(false) && !(nativeBuilt && re.native != nil) {
+		var lent bool
+		m, lent = re.borrow()
+		defer re.giveBack(m, lent)
+		m.input = input{units: units, unicode: re.flags&FlagUnicode != 0}
+		m.ready(re.prog, check)
+	}
+	first := len(spans)
+	for pos := 0; pos <= len(units); {
+		if len(spans) > first {
+			if err := tick(); err != nil {
+				return spans, pos, err
+			}
+		}
+		start := pos
+		if unicode && start > 0 && start < len(units) && units[start]&0xfc00 == 0xdc00 && units[start-1]&0xfc00 == 0xd800 {
+			start--
+		}
+		var caps []int
+		var err error
+		if m == nil {
+			// Keep the literal, single class and native searches.
+			caps, err = re.MatchCheckedInto(spans[len(spans):], units, start, check)
+		} else {
+			// Each match has its own step budget. Read its captures
+			// before the next search resets them.
+			m.steps, m.checkAt = 0, checkInterval
+			caps, err = m.search(re, m.caps[:0], start, sticky)
+		}
+		if err != nil {
+			return spans, pos, err
+		}
+		if caps == nil {
+			break
+		}
+		spans = append(spans, caps...)
+		if pos = caps[1]; pos == caps[0] {
+			if fullUnicode && pos+1 < len(units) && units[pos]&0xfc00 == 0xd800 && units[pos+1]&0xfc00 == 0xdc00 {
+				pos++
+			}
+			pos++
+		}
+	}
+	return spans, -1, nil
+}

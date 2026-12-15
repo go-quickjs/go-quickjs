@@ -128,32 +128,8 @@ func jitReplaceMatches[_ any](r *Runtime, o *Object, d *regexpData, s *String, s
 	if err == nil && s.ascii {
 		spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick)
 	} else if err == nil {
-		j := subjectOf(s)
 		unicode := re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
-		for next <= j.len() {
-			if len(spans) > first {
-				if err = r.tick(); err != nil {
-					break
-				}
-			}
-			start := next
-			if unicode && j.inPair(start) {
-				start--
-			}
-			var caps []int
-			caps, err = j.match(re, r.capsBuf, start, check)
-			if caps != nil {
-				r.capsBuf = caps
-			}
-			if err != nil || caps == nil {
-				break
-			}
-			spans = append(spans, caps...)
-			next = caps[1]
-			if caps[0] == caps[1] {
-				next = j.advance(next, unicode)
-			}
-		}
+		spans, next, err = regexp.MatchAllInto[struct{}](re, spans, s.codeUnits(), unicode, check, r.tick)
 	}
 	width := 2 * (re.GroupCount() + 1)
 	if err != nil {

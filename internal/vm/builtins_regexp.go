@@ -717,65 +717,30 @@ func (r *Runtime) execMatchAll(rx Value, s *String, fullUnicode bool, spans []in
 func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans []int) ([]int, error) {
 	d := o.dataOf().(*regexpData)
 	re := d.re
-	j := subjectOf(s)
 	var check func() error
 	if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
 		check = r.checkInterruptNow
 	}
-	unicode := re.Flags()&(regexp.FlagUnicode|regexp.FlagUnicodeSets) != 0
-	first := len(spans)
-	pos := 0
-	fail := func(err error) ([]int, error) {
-		if serr := r.setLastIndex(o, Int(pos)); serr != nil {
-			return spans, serr
-		}
-		if len(spans) > first {
-			r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-len(r.capsBuf):])
-		}
-		return spans, err
-	}
-	if err := r.regexpLoopStop(false); err != nil {
-		return fail(err)
-	}
-	for pos <= j.len() {
-		if len(spans) > first {
-			// Each call after the first is a turn of the caller's loop, which
-			// counts it.
-			if err := r.tick(); err != nil {
-				return fail(err)
-			}
-		}
-		start := pos
-		if unicode && j.inPair(start) {
-			start--
-		}
-		caps, err := j.match(re, r.capsBuf, start, check)
-		if caps != nil {
-			r.capsBuf = caps
-		}
-		if errors.Is(err, regexp.ErrComplexity) {
-			return fail(r.throwError(errSyntax, "%s", err.Error()))
-		}
-		if err != nil {
-			return fail(err)
-		}
-		if caps == nil {
-			break
-		}
-		spans = append(spans, caps...)
-		pos = caps[1]
-		if caps[0] == caps[1] {
-			pos = j.advance(pos, fullUnicode)
+	first, next := len(spans), 0
+	err := r.regexpLoopStop(false)
+	if err == nil {
+		if s.ascii {
+			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, s.Go(), check, r.tick)
+		} else {
+			spans, next, err = regexp.MatchAllInto[struct{}](re, spans, s.codeUnits(), fullUnicode, check, r.tick)
 		}
 	}
-	// The call that found nothing left lastIndex at 0.
-	if err := r.setLastIndex(o, Int(0)); err != nil {
-		return spans, err
+	if errors.Is(err, regexp.ErrComplexity) {
+		err = r.throwError(errSyntax, "%s", err.Error())
+	}
+	if serr := r.setLastIndex(o, Int(max(next, 0))); serr != nil {
+		return spans, serr
 	}
 	if len(spans) > first {
-		r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-len(r.capsBuf):])
+		width := 2 * (re.GroupCount() + 1)
+		r.recordLegacyMatch(d.legacy(), s, spans[len(spans)-width:])
 	}
-	return spans, nil
+	return spans, err
 }
 
 // splitBuiltin is RegExp.prototype[Symbol.split]'s loop for a splitter whose

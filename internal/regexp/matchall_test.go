@@ -112,3 +112,54 @@ func TestMatchAllASCIIAgrees(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchAllUTF16(t *testing.T) {
+	t.Parallel()
+	// é😀é, with the pair at offsets 1 and 2.
+	units := []uint16{'é', 0xd83d, 0xde00, 'é'}
+	for _, tc := range []struct {
+		src, flags string
+		full       bool
+		want       []int
+	}{
+		{"é", "g", false, []int{0, 1, 3, 4}},
+		{"É", "gi", false, []int{0, 1, 3, 4}},
+		{"[é]", "gy", false, []int{0, 1}},
+		{"(é)(😀)?", "gu", true, []int{0, 3, 0, 1, 1, 3, 3, 4, 3, 4, -1, -1}},
+		{"^é", "g", false, []int{0, 1}},
+		{"(.)", "gv", true, []int{0, 1, 0, 1, 1, 3, 1, 3, 3, 4, 3, 4}},
+		{"(?:)", "g", false, []int{0, 0, 1, 1, 2, 2, 3, 3, 4, 4}},
+		{"(?:)", "gu", true, []int{0, 0, 1, 1, 3, 3, 4, 4}},
+		{"(?:)", "g", true, []int{0, 0, 1, 1, 3, 3, 4, 4}},
+	} {
+		re, err := Compile(tc.src, tc.flags)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stop := range []bool{true, false} {
+			halt := errors.New("stop")
+			tick := func() error {
+				if stop {
+					return halt
+				}
+				return nil
+			}
+			got, next, err := MatchAllInto[struct{}](re, []int{-1}, units, tc.full, func() error { return nil }, tick)
+			want, at, failure := tc.want, -1, error(nil)
+			if stop {
+				want, at, failure = want[:2*(re.GroupCount()+1)], want[1], halt
+				if at == want[0] {
+					at++
+				}
+			}
+			if !slices.Equal(got, append([]int{-1}, want...)) || next != at || err != failure {
+				t.Errorf("/%s/%s full=%t: got %v, %d, %v; want prefix followed by %v, %d, %v", tc.src, tc.flags, tc.full, got, next, err, want, at, failure)
+			}
+			for _, m := range []*matcher{re.lent, re.scratch} {
+				if m != nil && (m.busy || m.input.units != nil || m.check != nil) {
+					t.Fatal("matcher still busy or retaining input or check")
+				}
+			}
+		}
+	}
+}
