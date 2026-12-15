@@ -852,7 +852,11 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 	var holder *Object
 	foundIdx := int32(-1)
 	for p := o.proto(); p != nil; p = p.proto() {
-		if r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
+		// A MegaChain checks each link's identity and shape and loads
+		// its prototype from the object. Keep a prototype in its slot
+		// until a longer chain needs a cell (chainCell).
+		if p.flags&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
+			p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
 			return false
 		}
 		if n < abi.MegaDepth {
@@ -1030,7 +1034,12 @@ func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
 	var chain abi.MegaChain
 	n := 0
 	for p := o.proto(); p != nil; p = p.proto() {
-		if n == abi.MegaDepth || r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) ||
+		if n == abi.MegaDepth {
+			return
+		}
+		// As in jitMegaFillProto, a slot needs no layout of its own.
+		if p.flags&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
+			p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) ||
 			p.findOwn(key) >= 0 {
 			return
 		}

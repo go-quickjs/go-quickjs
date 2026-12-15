@@ -2851,8 +2851,13 @@ V8's megamorphic loads probe its stub cache: an entry, by the receiver's
 shape and the key, names the receiver's own data property, or a prototype's
 along a chain the code checks object by object and shape by shape
 (`abi.MegaChain`, up to `abi.MegaDepth` of them), or that none of the
-prototypes has it, the read's value undefined (`abi.MegaAbsent`). Past
-`abi.MegaDepth` prototypes, an entry (`abi.MegaCell` in its `Index`) names
+prototypes has it, the read's value undefined (`abi.MegaAbsent`).
+For a short chain each link loads the next prototype from the object
+itself, including from its first slot when it keeps the prototype there.
+A read or an addition can therefore record the shared shape of such a
+link without giving the object a shape of its own. A slot still needs
+a cacheable shape. The other links take `ensureProtoShape` as usual.
+Past `abi.MegaDepth` prototypes, an entry (`abi.MegaCell` in its `Index`) names
 the validity cell of the receiver's chain (`protoCell`) in its `Chain` and
 the holder in its `Next`, nil where none has the property: one load of
 the cell's byte checks every prototype, as a prototype's change of layout

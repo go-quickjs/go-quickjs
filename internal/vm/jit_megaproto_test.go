@@ -240,15 +240,9 @@ func chainAddrs(chains []abi.MegaChain) []*abi.MegaChain {
 }
 
 // Scopes made as objects, each on a fresh parent, as an interpreter
-// written in JavaScript makes them: a prototype used once is given no
-// layout of its own, under the JIT as without it. A megamorphic write that
-// adds a property fills the cache's entry by the receiver's prototypes'
-// layouts (jitMegaFillAdd), which gives the first object made on a
-// prototype, keeping it in its table, a layout (depoly); that had given
-// its prototype, used once, a layout of its own too (optimizeAsPrototype)
-// at every turn, two allocations a turn more in the micro-benchmark
-// scope_chain, 14% slower. A prototype used a second time is given one
-// (newCreated). Each answer the interpreter's.
+// written in JavaScript makes them. Neither the read nor the addition
+// should give a prototype used once a layout of its own. A second
+// object on the same prototype still does (newCreated).
 func TestJITPrototypesUsedOnceKeepTheirLayout(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -278,8 +272,61 @@ func TestJITPrototypesUsedOnceKeepTheirLayout(t *testing.T) {
 	if v, err := r.Run(compileForTest(t, `''+scopes(500)`)); err != nil || v.String().Go() != "250000" {
 		t.Fatalf("scopes(500) = %v, %v; want 250000", v, err)
 	}
-	p := globalObject(r, "last").proto()
+	a := globalObject(r, "last")
+	if a.flags&objPolyProto == 0 || a.shape == nil || a.shape.unique {
+		t.Fatal("the middle object lost its shared layout")
+	}
+	p := a.proto()
 	if p == nil || p.shape == nil || p.shape.unique {
 		t.Fatalf("the last turn's parent, used once as a prototype, has a layout of its own: %+v", p)
+	}
+}
+
+// A short chain may have two objects of the same shape with different
+// prototypes. Its entry must check each link, including the one loaded
+// from a slot, before it can answer a read or an absence.
+func TestJITMegaChainPrototypeSlot(t *testing.T) {
+	t.Parallel()
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			if _, err := r.Run(compileForTest(t, `
+				var mid = Object.create({x: 1}), child = Object.create(mid);
+				var other = Object.create(Object.create({x: 2}));
+			`)); err != nil {
+				t.Fatal(err)
+			}
+			r.jitState()
+			r.jit.mega = new(abi.MegaCache)
+			mid, child, other := globalObject(r, "mid"), globalObject(r, "child"), globalObject(r, "other")
+			if mid.flags&objPolyProto == 0 || mid.shape != other.proto().shape || child.shape != other.shape {
+				t.Fatal("expected shared shapes with distinct prototypes")
+			}
+			shape := mid.shape
+			x, y := r.atoms.intern("x"), r.atoms.intern("y")
+			r.jitMegaFillProto(child, x)
+			if !r.jitMegaFillProto(child, y) || mid.shape != shape || mid.flags&objPolyProto == 0 {
+				t.Fatal("filling a short chain changed its prototype's layout or lost the absence")
+			}
+			for _, key := range []Atom{x, y} {
+				if !r.jit.megaAnswers(child, key) || r.jit.megaAnswers(other, key) {
+					t.Fatal("a chain must match only its own prototypes")
+				}
+			}
+			v, err := r.Run(compileForTest(t, `
+				Object.setPrototypeOf(mid, {x: 3, y: 4});
+				[child.x, child.y, other.x].join("|")
+			`))
+			if err != nil || v.String().Go() != "3|4|2" {
+				t.Fatalf("reads after changing the prototype: %v, %v", v, err)
+			}
+			if r.jit.megaAnswers(child, x) || r.jit.megaAnswers(child, y) {
+				t.Fatal("a chain still answered through a replaced prototype")
+			}
+		})
 	}
 }
