@@ -486,6 +486,23 @@ func TestTypedArrayDetachDuringUse(t *testing.T) {
 		{`var a = new Uint8Array(8); a.buffer.transfer(); String(a[0])`, "undefined"},
 		{`var a = new Uint8Array(8); a.buffer.transfer(); String(0 in a)`, "false"},
 
+		// A fixed view must fit in full, even where the next element
+		// alone still fits. Both views can read the regrown buffer.
+		{`function read(tracking) {
+		    var b = new ArrayBuffer(10, {maxByteLength: 20})
+		    var a = tracking ? new Uint16Array(b, 2) : new Uint16Array(b, 2, 4)
+		    a.set([1, 2, 3, 4])
+		    var seen = []
+		    a.forEach(function (v, i) {
+		      seen.push(String(v))
+		      if (i === 0) b.resize(6)
+		      if (i === 1) { b.resize(20); a[2] = 30 }
+		      if (i === 2) b.transfer()
+		    })
+		    return seen.join()
+		  }
+		  read(false) + "|" + read(true)`, "1,undefined,30,undefined|1,2,30,undefined"},
+
 		// Detaching part-way through an operation stops it rather than
 		// crashing it. fill checks the view again once its arguments are
 		// coerced, so the detachment is reported rather than ignored.

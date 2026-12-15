@@ -337,43 +337,47 @@ func (r *Runtime) typedArraySlot(this Value, name string) (*typedArrayData, erro
 
 // getElem reads one element as a JavaScript value.
 func (t *typedArrayData) getElem(i int) Value {
-	st, _ := t.buffer.dataOf().(*arrayBufferData)
-	shift := elemShifts[t.kind&15] & 7
-	var off int
-	if st != nil && !t.tracking && uint(i) < uint(t.fixedLength) && t.byteOffset+t.fixedLength<<shift <= len(st.bytes) {
-		// A view of a fixed length is in its buffer whole or not at all,
-		// and a detached buffer's bytes are nil: this is countIn's answer
-		// for the common view, without its divisions and lookups.
-		off = t.byteOffset + i<<shift
-	} else if i < 0 || i >= t.countIn(st) {
-		return Undefined
+	// A fixed view keeps its storage and end, as for typedRead. A
+	// callback can resize or detach the buffer, so check that the
+	// whole view still fits and take its bytes anew on every read.
+	var b []byte
+	if st := t.st; st != nil {
+		if uint(i) >= uint(t.fixedLength) || t.end > len(st.bytes) {
+			return Undefined
+		}
+		b = st.bytes[t.byteOffset:t.end]
 	} else {
-		off = t.byteOffset + i*elemInfos[t.kind].size
+		// A length-tracking view, or a fixed view whose storage has
+		// not been cached, as one made by the host may be.
+		st, _ := t.buffer.dataOf().(*arrayBufferData)
+		if uint(i) >= uint(t.countIn(st)) {
+			return Undefined
+		}
+		b = st.bytes[t.byteOffset:]
 	}
-	b := st.bytes
 	switch t.kind {
 	case elemInt8:
-		return Int(int(int8(b[off])))
+		return Int(int(int8(b[i])))
 	case elemUint8, elemUint8Clamped:
-		return Int(int(b[off]))
+		return Int(int(b[i]))
 	case elemInt16:
-		return Int(int(int16(binary.LittleEndian.Uint16(b[off:]))))
+		return Int(int(int16(binary.LittleEndian.Uint16(b[i<<1:]))))
 	case elemUint16:
-		return Int(int(binary.LittleEndian.Uint16(b[off:])))
+		return Int(int(binary.LittleEndian.Uint16(b[i<<1:])))
 	case elemInt32:
-		return Int32(int32(binary.LittleEndian.Uint32(b[off:])))
+		return Int32(int32(binary.LittleEndian.Uint32(b[i<<2:])))
 	case elemUint32:
-		return Uint32(binary.LittleEndian.Uint32(b[off:]))
+		return Uint32(binary.LittleEndian.Uint32(b[i<<2:]))
 	case elemFloat16:
-		return Float(float16frombits(binary.LittleEndian.Uint16(b[off:])))
+		return Float(float16frombits(binary.LittleEndian.Uint16(b[i<<1:])))
 	case elemFloat32:
-		return Float(float64(math.Float32frombits(binary.LittleEndian.Uint32(b[off:]))))
+		return Float(float64(math.Float32frombits(binary.LittleEndian.Uint32(b[i<<2:]))))
 	case elemFloat64:
-		return Float(math.Float64frombits(binary.LittleEndian.Uint64(b[off:])))
+		return Float(math.Float64frombits(binary.LittleEndian.Uint64(b[i<<3:])))
 	case elemBigInt64:
-		return shortBig(int64(binary.LittleEndian.Uint64(b[off:])))
+		return shortBig(int64(binary.LittleEndian.Uint64(b[i<<3:])))
 	case elemBigUint64:
-		return bigFromUint64(binary.LittleEndian.Uint64(b[off:]))
+		return bigFromUint64(binary.LittleEndian.Uint64(b[i<<3:]))
 	}
 	return Undefined
 }
