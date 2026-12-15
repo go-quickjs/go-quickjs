@@ -44,6 +44,9 @@ func (r *Runtime) toPrimitive(v Value, h hint) (Value, error) {
 
 	// A Symbol.toPrimitive method overrides the whole algorithm.
 	symKey := r.atoms.internSymbol(r.wellKnown.toPrimitive)
+	if method, ok := plainConversion[struct{}](o, symKey, h); ok {
+		return r.convertMethods(v, h, method, true)
+	}
 	exotic, err := r.getProp(o, symKey, v)
 	if err != nil {
 		return Undefined, err
@@ -65,21 +68,75 @@ func (r *Runtime) toPrimitive(v Value, h hint) (Value, error) {
 	return r.ordinaryToPrimitive(v, h)
 }
 
+// plainConversion reads an ordinary object's first conversion method
+// while checking that no Symbol.toPrimitive overrides it. Even after
+// finding the method the symbol must be absent up to the end of the
+// chain. An accessor or an exotic object leaves both reads to getProp.
+func plainConversion[_ any](o *Object, sym Atom, h hint) (Value, bool) {
+	name := atomValueOf
+	if h == hintString {
+		name = atomToString
+	}
+	for ; o != nil; o = o.proto() {
+		if o.class != ClassObject {
+			return Undefined, false
+		}
+		i := int32(-1)
+		if o.shapeIndex() == nil {
+			for j, p := range o.keys() {
+				if p.key == sym {
+					return Undefined, false
+				}
+				if p.key == name && p.flags&propDeleted == 0 {
+					i = int32(j)
+				}
+			}
+		} else {
+			if o.findOwn(sym) >= 0 {
+				return Undefined, false
+			}
+			i = o.findOwn(name)
+		}
+		if i < 0 {
+			continue
+		}
+		if o.shape.keys[i].flags&(propAccessor|propPrivate|propUninit) != 0 {
+			return Undefined, false
+		}
+		for p := o.proto(); p != nil; p = p.proto() {
+			if p.class != ClassObject || p.findOwn(sym) >= 0 {
+				return Undefined, false
+			}
+		}
+		return o.vals()[i], true
+	}
+	return Undefined, false
+}
+
 // ordinaryToPrimitive is the fallback conversion: try valueOf and toString in
 // the order the hint implies, taking the first that returns a primitive.
 //
 // Date's Symbol.toPrimitive calls it directly, because Date differs only in
 // treating the default hint as string rather than as number.
 func (r *Runtime) ordinaryToPrimitive(v Value, h hint) (Value, error) {
+	return r.convertMethods(v, h, Undefined, false)
+}
+
+// Only the first lookup can be shared with the symbol check. Its call
+// may replace the second method or change the prototype.
+func (r *Runtime) convertMethods(v Value, h hint, method Value, known bool) (Value, error) {
 	o := v.Object()
 	order := [2]Atom{atomValueOf, atomToString}
 	if h == hintString {
 		order = [2]Atom{atomToString, atomValueOf}
 	}
-	for _, name := range order {
-		method, err := r.getProp(o, name, v)
-		if err != nil {
-			return Undefined, err
+	for i, name := range order {
+		if i != 0 || !known {
+			var err error
+			method, err = r.getProp(o, name, v)
+			if err != nil {
+				return Undefined, err
+			}
 		}
 		if !isCallable(method) {
 			continue
