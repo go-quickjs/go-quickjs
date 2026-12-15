@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -190,6 +191,52 @@ func linearFirstCall(r *Runtime, name string, args []Value, feed bool) {
 		r.Call(fn, Undefined, args)
 	}
 	r.RegNativeCall(fn, args, false)
+	linearLearnElems(r, name)
+}
+
+// linearElemListsSource is n statements in a loop, each reading a
+// character of x, a string, at a PC of its own (linearElemListsArgs);
+// what a function learns of such reads -- each a string's, at a call of Go
+// from native code or a deoptimization (jitRegIndexSeen) -- the test has
+// it learn of all of them at once (linearLearnElems), and the compiles
+// after ask of each read whether it learned so (jitNativeData's elemIn).
+// The element lists had been searched from their start at each: n² steps
+// to learn them, and n² to ask.
+func linearElemListsSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %s(a, rounds, x) {\nvar t = 0;\nfor (var r = 0; r < rounds; r++) {\n", name)
+	for i := range n {
+		fmt.Fprintf(&b, "t = t + (x[(r + %d) & 7] === 'c' ? a : 1);\n", i)
+	}
+	b.WriteString("}\nreturn t;\n}\n")
+	return b.String()
+}
+
+// linearElemListsArgs are linearElemListsSource's arguments: x a string.
+func linearElemListsArgs(*Runtime) []Value {
+	return []Value{Float(3), Float(2), Str(NewString("abcdefgh"))}
+}
+
+// linearLearnElems has r's function name learn each of its element reads
+// as a string's character, in the order of their PCs, as a call of Go at
+// each from native code learns it (jitRegHostSeen): what a function whose
+// runs had met every read so would know, which a test cannot have it
+// learn a read at a time, each a compile of its own. It is the shape's
+// (linearElemListsSource) alone.
+func linearLearnElems(r *Runtime, name string) {
+	if !strings.HasPrefix(name, "elemlists") {
+		return
+	}
+	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+	cl := fn.Object().fn().closure
+	l := r.jit.regLearnedOf(r.jitRegKeyOf(cl))
+	x := Str(NewString("abcdefgh"))
+	for rpc, w := range cl.reg.rc.Code {
+		switch w.Op() {
+		case bytecode.RGetIndex, bytecode.RGetIndexPost, bytecode.RGetIndexI, bytecode.RGetIndexPre:
+			r.jitRegIndexSeen(l, rpc, x, Float(0), true)
+		}
+	}
 }
 
 // jitFixedAddresses moves every address of the binary's own past 4 GB and

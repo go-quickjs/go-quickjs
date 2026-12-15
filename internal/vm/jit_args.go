@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"slices"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -530,11 +529,10 @@ func jitArgsElemReadable(o, k Value) bool {
 // marked so already. It reports whether it learned it.
 func jitRegArgsElemSeen(l *jitEntry, rpc int, o, k Value) bool {
 	pc := int32(rpc) | jitArgsRead
-	l.hintSteps += len(l.typedReads)
-	if !jitArgsElemReadable(o, k) || slices.Contains(l.typedReads, pc) {
+	if !jitArgsElemReadable(o, k) || jitHintHas(l.typedReads, pc, &l.hintSteps) {
 		return false
 	}
-	l.typedReads = append(l.typedReads, pc)
+	jitHintInsert(&l.typedReads, pc, &l.hintSteps)
 	return true
 }
 
@@ -558,9 +556,8 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 	}
 	pc := int32(rpc) | jitArgsRead
 	obj := o.Object()
-	l.hintSteps += len(l.typedReads)
 	if obj.class == ClassArguments {
-		if slices.Contains(l.typedReads, pc) {
+		if jitHintHas(l.typedReads, pc, &l.hintSteps) {
 			return false
 		}
 		shape := obj.shape
@@ -571,13 +568,13 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 		if !known {
 			return false
 		}
-		l.typedReads = append(l.typedReads, pc)
+		jitHintInsert(&l.typedReads, pc, &l.hintSteps)
 		return true
 	}
 	if obj.class == ClassObject {
 		// If already marked for ClassArguments (no poly site at rpc), fall back
 		// to generic rather than mixing arguments and ClassObject shapes.
-		hasArg := slices.Contains(l.typedReads, pc)
+		hasArg := jitHintHas(l.typedReads, pc, &l.hintSteps)
 		existing := jitPolyAt(l.poly, rpc)
 		if hasArg && (existing == nil || len(existing.cases) == 0) {
 			return false
@@ -604,7 +601,7 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 		remember(sh)
 		p.cases = append(p.cases, propCache{shape: sh, idx: idx})
 		if !hasArg {
-			l.typedReads = append(l.typedReads, pc)
+			jitHintInsert(&l.typedReads, pc, &l.hintSteps)
 		}
 		return true
 	}
@@ -657,8 +654,7 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 	if l == nil {
 		return ssa.ArgumentsSite{}, false
 	}
-	l.hintSteps += len(l.typedReads)
-	if !slices.Contains(l.typedReads, int32(rpc)|jitArgsRead) {
+	if !jitHintHas(l.typedReads, int32(rpc)|jitArgsRead, &l.hintSteps) {
 		return ssa.ArgumentsSite{}, false
 	}
 	if f.rc.Code[rpc].Op() != bytecode.RGetLength {

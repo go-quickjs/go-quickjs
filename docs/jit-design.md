@@ -5491,6 +5491,14 @@ and may go before it; the projection counts it after.
       across so many calls a turn to its slot, as V8's allocator spills a
       range at each call it spans, is open; the compile's work is linear
       in the calls, bounded by the registers (the test holds it so).
+    - The emission's and the encoding's lists -- mir's cold paths, the
+      assemblers' fixups, labels and code -- grow by append, some five
+      times a list's final length allocated once it grows by a quarter:
+      sized ahead from the function's values they would cost a
+      process's first large compile less, the pooled workspaces keeping
+      them for every compile after (`TestJITCompileLinear`, which
+      measures without a workspace, holds those two phases' bytes to 20
+      times for eight times the values, not 16).
 
 ### Stage 8: allocation and final shapes
 

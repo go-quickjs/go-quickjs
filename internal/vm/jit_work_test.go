@@ -220,6 +220,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"branches", jitWorkBranchesSource, plain, false},
 		{"diamonds", linearDiamondsSource, plain, false},
 		{"hints", linearHintsSource, plain, true},
+		{"elemlists", linearElemListsSource, linearElemListsArgs, false},
 		// The heavy compile tests' functions: TestJITLongCode's shorter,
 		// some 3 MB of code, and TestJITManySlots' of 1,000 locals.
 		{"long", longCodeSource, func(r *Runtime) []Value {
@@ -259,6 +260,9 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		l := r.jit.regLearned[key]
 		if sh.feed && (l == nil || len(l.regHints.StringAdds) < 400 || len(l.regHints.StringReads) < 400 || len(l.regHints.ElementReads) < 400) {
 			t.Fatalf("%s: not hinted from the lattice", name)
+		}
+		if sh.name == "elemlists" && (l == nil || len(l.stringReads) < n) {
+			t.Fatalf("%s: its reads not learned as strings' at native code's calls of Go", name)
 		}
 		it := jitWorkItem{name: name, build: build, lower: e.p.HintSteps}
 		if l != nil {

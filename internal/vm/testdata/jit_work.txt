@@ -1500,6 +1500,156 @@ hints400 warm arm64-jscvt saves bytes 16
 hints400 warm arm64-jscvt records bytes 0
 hints400 warm arm64-jscvt emit bytes 624720
 hints400 warm arm64-jscvt encode bytes 70224
+elemlists400 lowering hint steps 0
+elemlists400 recording hint steps 3490
+elemlists400 ssa build bytes 3160408
+elemlists400 ssa optimize bytes 2736320
+elemlists400 ssa values 6023
+elemlists400 ssa blocks 1204
+elemlists400 ssa holder steps 0
+elemlists400 ssa feedback steps 3600
+elemlists400 amd64-sse2 prepare steps 13617
+elemlists400 amd64-sse2 prepare bytes 335448
+elemlists400 amd64-sse2 uses steps 810
+elemlists400 amd64-sse2 uses bytes 754904
+elemlists400 amd64-sse2 liveness steps 7240
+elemlists400 amd64-sse2 liveness bytes 264672
+elemlists400 amd64-sse2 intervals steps 0
+elemlists400 amd64-sse2 intervals bytes 49152
+elemlists400 amd64-sse2 hints steps 0
+elemlists400 amd64-sse2 hints bytes 126720
+elemlists400 amd64-sse2 scan steps 21256
+elemlists400 amd64-sse2 scan bytes 240304
+elemlists400 amd64-sse2 saves steps 0
+elemlists400 amd64-sse2 saves bytes 0
+elemlists400 amd64-sse2 records steps 0
+elemlists400 amd64-sse2 records bytes 0
+elemlists400 amd64-sse2 emit steps 401
+elemlists400 amd64-sse2 emit bytes 3021064
+elemlists400 amd64-sse2 encode steps 0
+elemlists400 amd64-sse2 encode bytes 119280
+elemlists400 amd64-sse41 prepare steps 13617
+elemlists400 amd64-sse41 prepare bytes 335448
+elemlists400 amd64-sse41 uses steps 810
+elemlists400 amd64-sse41 uses bytes 754904
+elemlists400 amd64-sse41 liveness steps 7240
+elemlists400 amd64-sse41 liveness bytes 264672
+elemlists400 amd64-sse41 intervals steps 0
+elemlists400 amd64-sse41 intervals bytes 49152
+elemlists400 amd64-sse41 hints steps 0
+elemlists400 amd64-sse41 hints bytes 126720
+elemlists400 amd64-sse41 scan steps 21256
+elemlists400 amd64-sse41 scan bytes 240304
+elemlists400 amd64-sse41 saves steps 0
+elemlists400 amd64-sse41 saves bytes 0
+elemlists400 amd64-sse41 records steps 0
+elemlists400 amd64-sse41 records bytes 0
+elemlists400 amd64-sse41 emit steps 401
+elemlists400 amd64-sse41 emit bytes 3021064
+elemlists400 amd64-sse41 encode steps 0
+elemlists400 amd64-sse41 encode bytes 119280
+elemlists400 amd64-avx prepare steps 13617
+elemlists400 amd64-avx prepare bytes 335448
+elemlists400 amd64-avx uses steps 810
+elemlists400 amd64-avx uses bytes 754904
+elemlists400 amd64-avx liveness steps 7240
+elemlists400 amd64-avx liveness bytes 264672
+elemlists400 amd64-avx intervals steps 0
+elemlists400 amd64-avx intervals bytes 49152
+elemlists400 amd64-avx hints steps 0
+elemlists400 amd64-avx hints bytes 126720
+elemlists400 amd64-avx scan steps 21256
+elemlists400 amd64-avx scan bytes 240304
+elemlists400 amd64-avx saves steps 0
+elemlists400 amd64-avx saves bytes 0
+elemlists400 amd64-avx records steps 0
+elemlists400 amd64-avx records bytes 0
+elemlists400 amd64-avx emit steps 401
+elemlists400 amd64-avx emit bytes 3021064
+elemlists400 amd64-avx encode steps 0
+elemlists400 amd64-avx encode bytes 119280
+elemlists400 amd64-avx-padjcc prepare steps 13617
+elemlists400 amd64-avx-padjcc prepare bytes 335448
+elemlists400 amd64-avx-padjcc uses steps 810
+elemlists400 amd64-avx-padjcc uses bytes 754904
+elemlists400 amd64-avx-padjcc liveness steps 7240
+elemlists400 amd64-avx-padjcc liveness bytes 264672
+elemlists400 amd64-avx-padjcc intervals steps 0
+elemlists400 amd64-avx-padjcc intervals bytes 49152
+elemlists400 amd64-avx-padjcc hints steps 0
+elemlists400 amd64-avx-padjcc hints bytes 126720
+elemlists400 amd64-avx-padjcc scan steps 21256
+elemlists400 amd64-avx-padjcc scan bytes 240304
+elemlists400 amd64-avx-padjcc saves steps 0
+elemlists400 amd64-avx-padjcc saves bytes 0
+elemlists400 amd64-avx-padjcc records steps 0
+elemlists400 amd64-avx-padjcc records bytes 0
+elemlists400 amd64-avx-padjcc emit steps 401
+elemlists400 amd64-avx-padjcc emit bytes 3021064
+elemlists400 amd64-avx-padjcc encode steps 30504
+elemlists400 amd64-avx-padjcc encode bytes 528096
+elemlists400 arm64 prepare steps 13617
+elemlists400 arm64 prepare bytes 335448
+elemlists400 arm64 uses steps 810
+elemlists400 arm64 uses bytes 754904
+elemlists400 arm64 liveness steps 7240
+elemlists400 arm64 liveness bytes 264672
+elemlists400 arm64 intervals steps 0
+elemlists400 arm64 intervals bytes 49152
+elemlists400 arm64 hints steps 0
+elemlists400 arm64 hints bytes 126720
+elemlists400 arm64 scan steps 19655
+elemlists400 arm64 scan bytes 236432
+elemlists400 arm64 saves steps 0
+elemlists400 arm64 saves bytes 0
+elemlists400 arm64 records steps 0
+elemlists400 arm64 records bytes 0
+elemlists400 arm64 emit steps 400
+elemlists400 arm64 emit bytes 2852768
+elemlists400 arm64 encode steps 0
+elemlists400 arm64 encode bytes 213520
+elemlists400 arm64-jscvt prepare steps 13617
+elemlists400 arm64-jscvt prepare bytes 335448
+elemlists400 arm64-jscvt uses steps 810
+elemlists400 arm64-jscvt uses bytes 754904
+elemlists400 arm64-jscvt liveness steps 7240
+elemlists400 arm64-jscvt liveness bytes 264672
+elemlists400 arm64-jscvt intervals steps 0
+elemlists400 arm64-jscvt intervals bytes 49152
+elemlists400 arm64-jscvt hints steps 0
+elemlists400 arm64-jscvt hints bytes 126720
+elemlists400 arm64-jscvt scan steps 19655
+elemlists400 arm64-jscvt scan bytes 236432
+elemlists400 arm64-jscvt saves steps 0
+elemlists400 arm64-jscvt saves bytes 0
+elemlists400 arm64-jscvt records steps 0
+elemlists400 arm64-jscvt records bytes 0
+elemlists400 arm64-jscvt emit steps 400
+elemlists400 arm64-jscvt emit bytes 2852768
+elemlists400 arm64-jscvt encode steps 0
+elemlists400 arm64-jscvt encode bytes 213520
+elemlists400 warm ssa build bytes 31496
+elemlists400 warm ssa optimize bytes 0
+elemlists400 warm amd64-avx-padjcc prepare bytes 11208
+elemlists400 warm amd64-avx-padjcc uses bytes 18176
+elemlists400 warm amd64-avx-padjcc liveness bytes 0
+elemlists400 warm amd64-avx-padjcc intervals bytes 0
+elemlists400 warm amd64-avx-padjcc hints bytes 0
+elemlists400 warm amd64-avx-padjcc scan bytes 0
+elemlists400 warm amd64-avx-padjcc saves bytes 0
+elemlists400 warm amd64-avx-padjcc records bytes 0
+elemlists400 warm amd64-avx-padjcc emit bytes 221792
+elemlists400 warm amd64-avx-padjcc encode bytes 23408
+elemlists400 warm arm64-jscvt prepare bytes 11208
+elemlists400 warm arm64-jscvt uses bytes 18176
+elemlists400 warm arm64-jscvt liveness bytes 0
+elemlists400 warm arm64-jscvt intervals bytes 0
+elemlists400 warm arm64-jscvt hints bytes 0
+elemlists400 warm arm64-jscvt scan bytes 0
+elemlists400 warm arm64-jscvt saves bytes 0
+elemlists400 warm arm64-jscvt records bytes 0
+elemlists400 warm arm64-jscvt emit bytes 221792
+elemlists400 warm arm64-jscvt encode bytes 23440
 long6000 lowering hint steps 0
 long6000 recording hint steps 0
 long6000 ssa build bytes 37422184

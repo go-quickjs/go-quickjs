@@ -70,6 +70,13 @@ type jitLearned struct {
 	// whose receivers have been objects read by a name (ssa.KeyedFeedback);
 	// keyedWrites are the element writes Go makes, whose receivers have
 	// been objects native code does not store to (ssa.KeyedWriteFeedback).
+	// Each list, keyedGetters too, is sorted, with no entry twice -- an
+	// entry is its PC with its marks above it (jitBigRead, jitArgsRead),
+	// looked for as it is, each mark's -- written as the hints' lists are
+	// (jitHintInsert: none written in place, the copies a snapshot shares
+	// kept) and searched by halves (jitHintHas): a function's lookups at
+	// its exits and its build's at each element access had been searches
+	// from the start, quadratic in a large function's accesses.
 	typedReads  []int32
 	stringReads []int32
 	keyedReads  []int32

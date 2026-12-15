@@ -550,10 +550,9 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 		// Stored natively from here, by its cell (jitArgsRead).
 		learned = true
 	}
-	l.hintSteps += len(l.keyedWrites)
-	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && !slices.Contains(l.keyedWrites, int32(rpc)) &&
+	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && !jitHintHas(l.keyedWrites, int32(rpc), &l.hintSteps) &&
 		o.IsObject() && (o.Object().class != ClassArray && o.Object().class != ClassTypedArray || jitSparseStoreAt(o.Object(), k)) && r.jitKeyedWrite(o, k, v, false) {
-		l.keyedWrites = append(l.keyedWrites, int32(rpc))
+		jitHintInsert(&l.keyedWrites, int32(rpc), &l.hintSteps)
 		learned = true
 	}
 	return learned
@@ -563,8 +562,8 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 // at key k, in l.
 func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bool) bool {
 	pc := int32(rpc)
-	l.hintSteps += 2*len(l.typedReads) + len(l.stringReads) + len(l.keyedReads)
-	if slices.Contains(l.typedReads, pc) || jitBigReadAt(l.typedReads, rpc) != 0 || slices.Contains(l.stringReads, pc) || slices.Contains(l.keyedReads, pc) {
+	steps := &l.hintSteps
+	if jitHintHas(l.typedReads, pc, steps) || jitBigReadAt(l.typedReads, rpc, steps) != 0 || jitHintHas(l.stringReads, pc, steps) || jitHintHas(l.keyedReads, pc, steps) {
 		return false
 	}
 	if jitRegArgsElemSeen(l, rpc, o, k) {
@@ -603,39 +602,38 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		jitHintInsert(hint, pc, &l.hintSteps)
 		switch {
 		case big != 0:
-			l.typedReads = append(l.typedReads, pc|big)
+			jitHintInsert(&l.typedReads, pc|big, steps)
 		case keyed:
-			l.keyedReads = append(l.keyedReads, pc)
+			jitHintInsert(&l.keyedReads, pc, steps)
 		case chars:
-			l.stringReads = append(l.stringReads, pc)
+			jitHintInsert(&l.stringReads, pc, steps)
 		}
 		return true
 	}
 	switch {
 	case o.IsString() && k.IsNumber():
-		l.stringReads = append(l.stringReads, pc)
+		jitHintInsert(&l.stringReads, pc, steps)
 	case k.IsNumber() && jitBigTyped(o) != 0:
-		l.typedReads = append(l.typedReads, pc|jitBigTyped(o))
+		jitHintInsert(&l.typedReads, pc|jitBigTyped(o), steps)
 	case o.IsObject() && o.Object().class == ClassTypedArray:
-		l.typedReads = append(l.typedReads, pc)
+		jitHintInsert(&l.typedReads, pc, steps)
 	case o.IsObject() && (k.IsString() || k.IsNumber() && jitKeyedClass(o.Object())):
 		if _, ok := r.jitKeyedRead(o, k); !ok {
-			l.hintSteps += len(l.keyedGetters)
-			if !slices.Contains(l.keyedGetters, pc) && r.jitKeyedGetter(o.Object(), k) {
+			if !jitHintHas(l.keyedGetters, pc, steps) && r.jitKeyedGetter(o.Object(), k) {
 				// A getter's: the function is inlined no more where it is
 				// (jitMegaGetter).
-				l.keyedGetters = append(l.keyedGetters, pc)
+				jitHintInsert(&l.keyedGetters, pc, steps)
 				return true
 			}
 			return false
 		}
-		l.keyedReads = append(l.keyedReads, pc)
+		jitHintInsert(&l.keyedReads, pc, steps)
 	case !o.IsObject() && k.IsString():
 		// A primitive's property by a name (jitPrimitiveKeyedRead).
 		if _, ok := r.jitKeyedRead(o, k); !ok {
 			return false
 		}
-		l.keyedReads = append(l.keyedReads, pc)
+		jitHintInsert(&l.keyedReads, pc, steps)
 	default:
 		return false
 	}

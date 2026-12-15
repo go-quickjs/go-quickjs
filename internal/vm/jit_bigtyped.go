@@ -47,11 +47,13 @@ func jitBigTyped(o Value) int32 {
 }
 
 // jitBigReadAt is the mark the element read at pc has in reads, an
-// entry's typedReads (jitBigRead, with jitBigReadUnsigned), or 0.
-func jitBigReadAt(reads []int32, pc int) int32 {
-	for _, x := range reads {
-		if x&jitBigRead != 0 && x&^(jitBigRead|jitBigReadUnsigned) == int32(pc) {
-			return x &^ int32(pc)
+// entry's typedReads (jitBigRead, with jitBigReadUnsigned), or 0: a search
+// of the list, sorted, for each mark (jitHintHas), which adds to *steps
+// the entries it looks at.
+func jitBigReadAt(reads []int32, pc int, steps *int) int32 {
+	for _, m := range [2]int32{jitBigRead, jitBigRead | jitBigReadUnsigned} {
+		if jitHintHas(reads, int32(pc)|m, steps) {
+			return m
 		}
 	}
 	return 0
