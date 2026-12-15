@@ -927,18 +927,36 @@ func (r *Runtime) initStringIteratorProto() {
 		Str(NewString("String Iterator")), propConfigurable)
 }
 
+func asciiTrimSpace(c byte) bool {
+	return c == ' ' || c-'\t' <= '\r'-'\t'
+}
+
 // trimString is s without the whitespace at its start, where left, and at
 // its end, where right: s itself where there is none, and otherwise the
 // bytes between, which are s's, in one allocation.
 func (r *Runtime) trimString(s *String, left, right bool) *String {
 	g := s.Go()
 	t := g
-	if left {
-		t = jsnum.TrimLeftSpace(t)
-	}
-	from := len(g) - len(t)
-	if right {
-		t = jsnum.TrimRightSpace(t)
+	from := 0
+	if s.ascii {
+		if left {
+			for len(t) > 0 && asciiTrimSpace(t[0]) {
+				t = t[1:]
+			}
+		}
+		if right {
+			for len(t) > 0 && asciiTrimSpace(t[len(t)-1]) {
+				t = t[:len(t)-1]
+			}
+		}
+	} else {
+		if left {
+			t = jsnum.TrimLeftSpace(t)
+			from = len(g) - len(t)
+		}
+		if right {
+			t = jsnum.TrimRightSpace(t)
+		}
 	}
 	switch {
 	case len(t) == len(g):
