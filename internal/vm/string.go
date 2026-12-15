@@ -817,7 +817,7 @@ func (s *String) units() []uint16 {
 // they are asked for and kept. The string is not empty.
 func (s *String) cachedUnits() []uint16 {
 	if s.units16() == nil {
-		u := wtf8.ToUTF16(s.Go())
+		u := wtf8.DecodeUTF16(s.Go(), s.length)
 		s.aux = unsafe.Pointer(unsafe.SliceData(u))
 	}
 	return unsafe.Slice(s.units16(), s.length)
@@ -838,6 +838,39 @@ func (s *String) codeUnits() []uint16 {
 	return s.cachedUnits()
 }
 
+// edgeUnit reads either end without making a UTF-16 copy of the
+// string. The last character begins at most four bytes from the end.
+func (s *String) edgeUnit(first bool) uint16 {
+	// Read just the child at the requested end. Flatten it once rather
+	// than walking the spine again on every read.
+	if s.left != nil {
+		edge := s.left
+		if !first {
+			edge = s.rightSide()
+		}
+		if edge.length != 0 {
+			s = edge
+		}
+	}
+	text := s.Go()
+	if !first {
+		i := len(text) - 1
+		for !utf8.RuneStart(text[i]) {
+			i--
+		}
+		text = text[i:]
+	}
+	c, _ := wtf8.DecodeRune(text)
+	if c <= 0xffff {
+		return uint16(c)
+	}
+	hi, lo := utf16.EncodeRune(c)
+	if first {
+		return uint16(hi)
+	}
+	return uint16(lo)
+}
+
 // CharCodeAt returns the UTF-16 code unit at i, or -1 if i is out of range.
 func (s *String) CharCodeAt(i int) int {
 	if i < 0 || i >= s.length {
@@ -847,7 +880,10 @@ func (s *String) CharCodeAt(i int) int {
 		s.flatten()
 		return int(s.s[i])
 	}
-	return int(s.units()[i])
+	// Flatten a rope: the handlers and compiled code read the units after
+	// this one themselves, but only in a flat string.
+	s.flatten()
+	return int(s.cachedUnits()[i])
 }
 
 // CodePointAt returns the code point beginning at i, combining a surrogate pair
@@ -1117,6 +1153,125 @@ func (s *String) forCompare() []uint16 {
 	return u
 }
 
+// A match of canonical WTF-8 is a match of code units. The converse
+// holds unless a low half at the start or a high half at the end of
+// the needle could match inside a supplementary character.
+func (t *String) byteSearchable() bool {
+	return !t.startsLow && !t.endsHigh
+}
+
+// lastByte skips words without the byte and leaves the last word
+// that contains it to the byte loop. Subtracting one from each lane
+// sets a high bit in a zero lane whose high bit was clear.
+func lastByte(text string, c byte) int {
+	const ones = 0x0101010101010101
+	pattern := uint64(c) * ones
+	for len(text) >= 8 {
+		w := wtf8.Load64(text, len(text)-8) ^ pattern
+		if (w-ones)&^w&(ones<<7) != 0 {
+			break
+		}
+		text = text[:len(text)-8]
+	}
+	return strings.LastIndexByte(text, c)
+}
+
+// A single code unit cannot cross the join. Search the children
+// in order, flattening each child before searching it so a chain of
+// appends never recurses down the spine.
+func (s *String) searchUnit(t *String, back bool) int {
+	l, r := s.left, s.rightSide()
+	if back {
+		r.flatten()
+		if i := r.LastIndexOf(t, r.length); i >= 0 {
+			return l.length + i
+		}
+		l.flatten()
+		return l.LastIndexOf(t, l.length)
+	}
+	l.flatten()
+	if i := l.IndexOf(t, 0); i >= 0 {
+		return i
+	}
+	r.flatten()
+	if i := r.IndexOf(t, 0); i >= 0 {
+		return l.length + i
+	}
+	return -1
+}
+
+// A match must end in the needle's last byte. Leading bytes repeat
+// often in text written in one script. If the last byte is common too,
+// hand the search back to the linear code-unit matcher.
+func (s *String) searchText(t *String, back bool) (int, bool) {
+	text, needle := s.Go(), t.Go()
+	if len(needle) > len(text) {
+		return -1, true
+	}
+	if !back && t.ascii {
+		return strings.Index(text, needle), true
+	}
+	last := len(needle) - 1
+	start, end := 0, len(text)-last
+	for tries := 0; tries < 2 && start < end; tries++ {
+		candidates := text[start+last : end+last]
+		var i int
+		if back {
+			i = lastByte(candidates, needle[last])
+		} else {
+			i = strings.IndexByte(candidates, needle[last])
+		}
+		if i < 0 {
+			return -1, true
+		}
+		i += start
+		if text[i:i+len(needle)] == needle {
+			return i, true
+		}
+		if back {
+			end = i
+		} else {
+			start = i + 1
+		}
+	}
+	return -1, start >= end
+}
+
+// textUnits counts code units in canonical WTF-8. Each leading byte
+// contributes one, with one more for a four-byte sequence. Count the
+// bytes starting with 10 and 1111 in parallel.
+func textUnits(text string) int {
+	n := len(text)
+	const high = 0x8080808080808080
+	for len(text) >= 8 {
+		w := wtf8.Load64(text, 0)
+		n -= bits.OnesCount64(w &^ (w << 1) & high)
+		n += bits.OnesCount64(w & (w << 1) & (w << 2) & (w << 3) & high)
+		text = text[8:]
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i]&0xc0 == 0x80 {
+			n--
+		} else if text[i] >= 0xf0 {
+			n++
+		}
+	}
+	return n
+}
+
+// searchPosition converts a byte match to a code unit position by
+// counting the shorter side. The needle's own length is already known.
+func (s *String) searchPosition(t *String, at int) int {
+	if at <= 0 {
+		return at
+	}
+	end := at + len(t.s)
+	if at <= len(s.s)-end {
+		return textUnits(s.s[:at])
+	}
+	return s.length - t.length - textUnits(s.s[end:])
+}
+
 // IndexOf returns the code-unit index of the first occurrence of t at or after
 // from, or -1.
 func (s *String) IndexOf(t *String, from int) int {
@@ -1140,6 +1295,17 @@ func (s *String) IndexOf(t *String, from int) int {
 		}
 		return from + i
 	}
+	if s.ascii || t.length > s.length-from {
+		return -1
+	}
+	if from == 0 && t.length == 1 && s.left != nil {
+		return s.searchUnit(t, false)
+	}
+	if from == 0 && t.byteSearchable() {
+		if at, ok := s.searchText(t, false); ok {
+			return s.searchPosition(t, at)
+		}
+	}
 	return indexUnits(s.unitsOrCompare(), t.unitsOrCompare(), from)
 }
 
@@ -1152,6 +1318,20 @@ func (s *String) LastIndexOf(t *String, end int) int {
 	}
 	if s.ascii && t.ascii {
 		return strings.LastIndex(s.Go()[:end+t.length], t.Go())
+	}
+	if s.ascii {
+		return -1
+	}
+	if t.length == 0 {
+		return end
+	}
+	if end == s.length-1 && t.length == 1 && s.left != nil {
+		return s.searchUnit(t, true)
+	}
+	if end == s.length-t.length && t.byteSearchable() {
+		if at, ok := s.searchText(t, true); ok {
+			return s.searchPosition(t, at)
+		}
 	}
 	return lastIndexUnits(s.unitsOrCompare(), t.unitsOrCompare(), end)
 }

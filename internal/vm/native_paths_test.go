@@ -192,6 +192,8 @@ func TestRegNativeCharCodeAt(t *testing.T) {
 		function sum(s) { var t = 0; for (var i = 0; i < s.length; i++) t = (t * 31 + s.charCodeAt(i)) | 0; return t }
 		var s = "the quick brown fox jumps over the lazy dog", u = "ünïcödé ünïcödé", t = 0
 		for (var j = 0; j < 30; j++) t += sum(s) + sum(u)
+		// One exit flattens a rope; the rest of its units are read here.
+		t += sum("é".repeat(80) + "中b".repeat(80))
 		String(t)`, bytecode.RCharCodeAt)
 }
 

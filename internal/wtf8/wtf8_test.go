@@ -2,6 +2,7 @@ package wtf8
 
 import (
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -430,6 +431,22 @@ func TestCanonical(t *testing.T) {
 		out := Canonical(string(b))
 		if m, ok := Scan(out); !ok || m != n {
 			t.Fatalf("Canonical(%q) = %q: Scan gives %d, %v; want %d, true", b, out, m, ok, n)
+		}
+	}
+}
+
+func TestDecodeUTF16(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewSource(9))
+	for i := 0; i < 2000; i++ {
+		u := make([]uint16, rng.Intn(128))
+		for k := range u {
+			u[k] = uint16(rng.Intn(65536))
+		}
+		text := FromUTF16(u)
+		got := DecodeUTF16(text, len(u))
+		if cap(got) != len(u) || !slices.Equal(got, u) {
+			t.Fatalf("%x decoded to %x, want %x", text, got, u)
 		}
 	}
 }

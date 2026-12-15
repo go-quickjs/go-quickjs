@@ -272,6 +272,15 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		if from == 0 && !s.ascii && needle.length > 0 && needle.length <= s.length && needle.byteSearchable() {
+			if needle.length == 1 && s.left != nil {
+				return Bool(s.searchUnit(needle, false) >= 0), nil
+			}
+			if at, ok := s.searchText(needle, false); ok {
+				return Bool(at >= 0), nil
+			}
+			return Bool(indexUnits(s.unitsOrCompare(), needle.unitsOrCompare(), 0) >= 0), nil
+		}
 		return Bool(s.IndexOf(needle, from) >= 0), nil
 	})
 

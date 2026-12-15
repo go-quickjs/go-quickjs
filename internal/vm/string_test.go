@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"slices"
@@ -798,5 +799,139 @@ func TestTrimStringEncoding(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Positions returned by byte searches are UTF-16 indices. Include
+// boundaries inside a pair, which must go to the code-unit matcher.
+func TestStringSearchWide(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewSource(7))
+	alphabet := []uint16{'a', 'b', 0, 0x80, 0x7ff, 0x800, 0xd800, 0xdc00, 0xdbff, 0xdfff, 0xffff, '東', '京', '語'}
+	gen := func(n int) []uint16 {
+		u := make([]uint16, n)
+		for i := range u {
+			u[i] = alphabet[rng.Intn(len(alphabet))]
+		}
+		return u
+	}
+	for round := 0; round < 10000; round++ {
+		a, b := gen(rng.Intn(100)+1), gen(rng.Intn(12))
+		if round%2 == 0 {
+			lo := rng.Intn(len(a))
+			b = a[lo:min(len(a), lo+len(b))]
+		}
+		s, needle := fromUnits(a), fromUnits(b)
+		if n := textUnits(s.Go()); n != len(a) {
+			t.Fatalf("count %x: %d, want %d", a, n, len(a))
+		}
+		for _, i := range []int{0, len(a) - 1} {
+			if got := s.edgeUnit(i == 0); got != a[i] {
+				t.Fatalf("edge %x at %d: %x", a, i, got)
+			}
+		}
+		if len(a) < len(b) {
+			if s.IndexOf(needle, 0) != -1 || s.LastIndexOf(needle, len(a)) != -1 {
+				t.Fatal("longer needle matched")
+			}
+			continue
+		}
+		for _, start := range []int{0, rng.Intn(len(a) - len(b) + 1)} {
+			end := len(a) - len(b) - start
+			if got, want := s.IndexOf(needle, start), indexUnits(a, b, start); got != want {
+				t.Fatalf("index %x in %x from %d: %d, want %d", b, a, start, got, want)
+			}
+			if got, want := s.LastIndexOf(needle, end), lastIndexUnits(a, b, end); got != want {
+				t.Fatalf("last index %x in %x at %d: %d, want %d", b, a, end, got, want)
+			}
+		}
+	}
+}
+
+func TestStringSearchWithoutUnits(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	s := NewString("😀" + strings.Repeat("中", 8192)).Concat(NewString("!尾😀"))
+	if s.IndexOf(NewString("!"), 0) != 8194 || s.IndexOf(NewString("missing"), 0) != -1 || s.LastIndexOf(NewString("尾"), s.Len()) != 8195 {
+		t.Fatal("wide search")
+	}
+	if r.unitString(s, 0).CharCodeAt(0) != 0xd83d || r.unitString(s, s.Len()-1).CharCodeAt(0) != 0xde00 {
+		t.Fatal("surrogate edge")
+	}
+	if s.units16() != nil {
+		t.Fatal("a search or end read built the full code unit cache")
+	}
+	if s.IndexOf(newStringFromUnits(0xde00), 0) != 1 || s.LastIndexOf(newStringFromUnits(0xd83d), s.Len()) != s.Len()-2 {
+		t.Fatal("search inside a pair")
+	}
+}
+
+// The first charCodeAt of a rope past ASCII leaves it flat, in either
+// half of it and at either end, whoever runs it: the handlers and compiled
+// code read the units after it in place, in a flat string alone.
+func TestCharCodeAtLeavesRopeFlat(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, jitBuilt} {
+		r := newTestRuntime(t, Config{JIT: jit})
+		defer r.Close()
+		if _, err := r.Run(compileForTest(t, `
+			function at(s, i) { return s.charCodeAt(i) }
+			for (let i = 0; i < 20000; i++) at("h\u00e9llo", i % 5);
+			var rope`)); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range []struct{ i, want int }{{0, 0xe9}, {7, 0xe9}, {100, 0x4e2d}, {219, 'b'}} {
+			v, err := r.Run(compileForTest(t, `rope = "\u00e9".repeat(100) + "\u4e2db".repeat(60)`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := v.String()
+			if s.left == nil {
+				t.Fatal("the subject is no rope")
+			}
+			v, err = r.Run(compileForTest(t, fmt.Sprintf("at(rope, %d)", u.i)))
+			if err != nil || v.Number() != float64(u.want) {
+				t.Fatalf("jit %v, unit %d: %v, %v, want %d", jit, u.i, v, err, u.want)
+			}
+			if s.left != nil {
+				t.Errorf("jit %v: still a rope after a read of unit %d", jit, u.i)
+			}
+		}
+	}
+}
+
+// A one-unit search cannot straddle the join. A longer needle can.
+// Include a nested child and an index inside a supplementary character.
+func TestStringRopeSearch(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	a := NewString(strings.Repeat("界", 200)).Concat(NewString("😀甲"))
+	b := NewString("乙😀").Concat(NewString(strings.Repeat("界", 200)))
+	s := a.Concat(b)
+	for _, tt := range []struct {
+		needle      *String
+		first, last int
+	}{
+		{NewString("界"), 0, 405},
+		{NewString("甲"), 202, 202},
+		{NewString("乙"), 203, 203},
+		{newStringFromUnits(0xd83d), 200, 204},
+		{newStringFromUnits(0xde00), 201, 205},
+		{NewString("!"), -1, -1},
+	} {
+		if i, k := s.IndexOf(tt.needle, 0), s.LastIndexOf(tt.needle, s.Len()); i != tt.first || k != tt.last {
+			t.Fatalf("%q at %d and %d, want %d and %d", tt.needle.Go(), i, k, tt.first, tt.last)
+		}
+	}
+	if r.unitString(s, 0).Go() != "界" || r.unitString(s, s.Len()-1).Go() != "界" {
+		t.Fatal("wrong character at an end")
+	}
+	if s.left == nil {
+		t.Fatal("a search for one unit or a read of an end flattened the rope")
+	}
+	if s.IndexOf(NewString("甲乙"), 0) != 202 || s.LastIndexOf(NewString("甲乙"), s.Len()) != 202 {
+		t.Fatal("missed a match spanning the join")
 	}
 }

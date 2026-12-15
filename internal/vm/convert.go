@@ -425,6 +425,16 @@ func (r *Runtime) wordString(i int) *String {
 // asked for -- s[i], charAt and split("") make them over and over -- and a
 // substring otherwise.
 func (r *Runtime) unitString(s *String, i int) *String {
+	if !s.ascii && s.length > 1 && (i == 0 || i == s.length-1) && s.units16() == nil {
+		u := s.edgeUnit(i == 0)
+		if u < 128 {
+			return r.asciiCharString(byte(u))
+		}
+		if u < 256 {
+			return r.latin1CharString(byte(u))
+		}
+		return fromUnits([]uint16{u})
+	}
 	switch u := s.CharCodeAt(i); {
 	case u < 128:
 		return r.asciiCharString(byte(u))
