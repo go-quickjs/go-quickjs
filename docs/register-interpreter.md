@@ -1062,9 +1062,11 @@ the frameless evaluators answer (`pureCallAt`) is cheaper entered so with a
 frame (`array_some` 50.9 to 42.5 ns); a short straight body of numbers and
 upvalues still runs frameless in the window (`regLeafRun`), and one that
 returns a parameter or a constant is answered from the arguments
-(`callDirect`). A runtime that runs the JIT keeps its leaves on
-`callDirect`, which counts them for tier-up, and so does the Go table,
-whose loop entered for each call is slower than the frameless evaluators.
+(`callDirect`). A runtime that runs the JIT keeps its other leaves on
+`callDirect`, which counts them for tier-up; a short straight body is run
+by `regLeafRun` either way, so it is kept ready there too. The Go table,
+whose loop entered for each call is slower than the frameless evaluators,
+keeps every leaf on `callDirect`.
 A function with calls in tail position is entered so too, directly
 (`regDirectTail`) or kept ready: its frame may end given to a callee in
 place or in a call given up, which the entry finishes once the frame is

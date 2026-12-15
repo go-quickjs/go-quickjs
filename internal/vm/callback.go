@@ -44,8 +44,9 @@ type regCallback struct {
 // answered from its window or its code (regLeafArg, regLeafConst), a body
 // that keeps its arguments, a generator's or an async function's, a sloppy one of a primitive this -- or one of
 // a runtime of Node's quirks or a debugger, a stack with no room for its
-// window. A leaf is callDirect's as before in a runtime that runs the JIT,
-// which counts it there, and where the Go table runs register frames
+// window. The JIT keeps a regLeafCode callback too: regDirect and the kept
+// callback run the same code without a frame. Other leaves stay on
+// callDirect with the JIT, as do leaves where the Go table runs frames
 // (QJS_NONATIVE), whose loop is slower than the frameless evaluators --
 // until they have given up on its body (pureMiss), as a BigInt sum makes
 // them, from when the callback enters it with a frame. The caller ends it
@@ -79,8 +80,8 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 		// Answered with no frame and no evaluator (regDirect).
 		return nil
 	default:
-		if jitBuilt && r.jitOn() {
-			// The JIT's runtime counts its leaves in callDirect.
+		if jitBuilt && r.jitOn() && c.leaf != regLeafCode {
+			// Only regLeafCode shares regDirect's frameless run here.
 			return nil
 		}
 		if !(regNativeBuilt && r.runNative) && fd.closure.pureMiss < pureMissLimit {

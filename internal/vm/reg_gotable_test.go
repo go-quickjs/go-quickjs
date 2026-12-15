@@ -44,9 +44,6 @@ func TestRegGoTableLeafCallbackKept(t *testing.T) {
 	if got != "14300" {
 		t.Fatalf("got %s, want 14300", got)
 	}
-	if jitBuilt && r.jitOn() {
-		t.Skip("a runtime with the JIT keeps its leaves on callDirect, which counts them")
-	}
 	fv := regGlobalFn(t, r, "f")
 	if m := fv.Object().fn().closure.pureMiss; m < pureMissLimit {
 		t.Fatalf("pureMiss %d: the evaluator has not given up on the body", m)

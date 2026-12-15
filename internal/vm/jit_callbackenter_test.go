@@ -58,3 +58,34 @@ function eached(n) { for (var j = 0; j < n; j++) data.forEach(each); return acc 
 		regBothMarking(t, test)
 	})
 }
+
+// A numeric leaf runs in the kept window until it needs a frame. A
+// conversion in that frame may itself call a built-in or throw.
+func TestJITCallbackLeafWindow(t *testing.T) {
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	const src = `
+		var sub = (a, b) => a - b, calls = 0
+		var x = {valueOf() { calls++; return [1, 2].reduce(sub, 8) }}
+		var bad = {valueOf() { calls++; throw 17 }}
+		var a = [12, 2, x, 1].reduce(sub)
+		var caught
+		try { [2, bad].reduce(sub) } catch (e) { caught = e }
+		[a, caught, calls, [8, 3].reduce(sub)].join()
+	`
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil || v.String().Go() != "4,17,2,5" {
+		t.Fatalf("got %v, %v", v, err)
+	}
+	if !r.runNative {
+		return
+	}
+	cb := r.regCallbackOf(regGlobalFn(t, r, "sub"), Undefined)
+	if cb == nil {
+		t.Fatal("numeric leaf has no kept window")
+	}
+	defer cb.end()
+	if cb.c.leaf != regLeafCode {
+		t.Fatalf("got leaf %d, want regLeafCode", cb.c.leaf)
+	}
+}
