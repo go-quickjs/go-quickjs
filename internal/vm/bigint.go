@@ -189,6 +189,11 @@ func bigDone(b *BigInt, neg bool, mag []uint) Value {
 	if b == nil || len(mag) <= 64/bits.UintSize {
 		return bigOf(neg, mag)
 	}
+	return bigFinish(b, neg, mag)
+}
+
+// bigFinish sets the sign and length of a result known to need a block.
+func bigFinish(b *BigInt, neg bool, mag []uint) Value {
 	b.hdr = uint(len(mag)) | b.hdr&^(bigNegBit|bigLenMask)
 	if neg {
 		b.hdr |= bigNegBit
@@ -245,7 +250,7 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 		}
 		if bits.UintSize == 64 && len(x) == 2 && len(y) == 1 && an == bn {
 			blk, z := r.bigInPlace(3)
-			return bigDone(blk, an, bignum.AddTwoWord(z, x, y[0])), nil
+			return bigFinish(blk, an, bignum.AddTwoWord(z, x, y[0])), nil
 		}
 		if max(len(x), len(y)) >= bigWordsNear && max(bignum.BitLen(x), bignum.BitLen(y))+1 > maxBigIntBits {
 			// The one case where a sum could exceed the limit.
@@ -256,6 +261,11 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 			return bigOf(neg, z), nil
 		}
 		blk, z := r.bigInPlace(max(len(x), len(y)) + 1)
+		// Like signs can only increase the longer magnitude, so a
+		// sum made in a block stays there.
+		if an == bn && blk != nil {
+			return bigFinish(blk, an, bignum.Add(z, x, y)), nil
+		}
 		neg, s := bigSum(z, an, x, bn, y)
 		return bigDone(blk, neg, s), nil
 	case bytecode.OpMul:
@@ -282,7 +292,11 @@ func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
 		default:
 			z = bignum.Mul(z, x, y)
 		}
-		return bigDone(blk, an != bn, z), nil
+		// A nonzero product needs at least len(x)+len(y)-1 words.
+		if blk != nil {
+			return bigFinish(blk, an != bn, z), nil
+		}
+		return bigOf(an != bn, z), nil
 	case bytecode.OpDiv, bytecode.OpMod:
 		if len(y) == 0 {
 			return Undefined, r.throwRangeError("division by zero")
