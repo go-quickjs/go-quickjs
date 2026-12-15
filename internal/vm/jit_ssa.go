@@ -4444,23 +4444,14 @@ func (r *Runtime) jitNewTypedResult(form int, recv, n Value) (Value, bool) {
 			return Undefined, false
 		}
 		els := kept.elemsOf()
-		big := t.info().big
-		for _, v := range els {
-			if big && !v.IsBigInt() || !big && !v.IsNumber() {
-				return Undefined, false
-			}
+		if !t.kind.acceptsPrimitives(els) {
+			return Undefined, false
 		}
 		o, nt, ok := made(len(els))
 		if !ok {
 			return Undefined, false
 		}
-		for i, v := range els {
-			// Numbers, or a BigInt type's BigInts, which convert running
-			// nothing.
-			if err := r.setElem(nt, i, v); err != nil {
-				return Undefined, false
-			}
-		}
+		nt.storePrimitives(els)
 		return Obj(o), true
 	case form&ssa.NewArrayRoom != 0:
 		if !n.IsNumber() || n.Number() != float64(t.count()) {

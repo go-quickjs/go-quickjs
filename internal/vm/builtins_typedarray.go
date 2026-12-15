@@ -1232,7 +1232,12 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		}
 		if isCallable(method) {
 			if elems, ok := r.denseTypedSource(kind, first, method); ok {
-				items = typedSource{n: int64(len(elems)), current: elems}
+				t, err := r.allocTypedArrayChecked(o, kind, int64(len(elems)))
+				if err != nil {
+					return Undefined, err
+				}
+				t.storePrimitives(elems)
+				return Obj(o), nil
 			} else {
 				collected := r.newTypedSource()
 				if err := r.iterateWith(first, method, collected.add); err != nil {
@@ -1317,16 +1322,64 @@ func (r *Runtime) denseTypedSource(kind elemType, src, method Value) ([]Value, b
 				return nil, false
 			}
 		}
-	} else {
-		big := kind >= elemBigInt64
-		for _, v := range elems {
-			if big && !v.IsBigInt() || !big && !v.IsNumber() {
-				return nil, false
-			}
-		}
+	} else if !kind.acceptsPrimitives(elems) {
+		return nil, false
 	}
 	r.interruptCounter -= 2*len(elems) + 2
 	return elems, true
+}
+
+// acceptsPrimitives reports whether all the values can be stored as
+// Numbers or BigInts without coercion. A hole is neither.
+func (kind elemType) acceptsPrimitives(vals []Value) bool {
+	big := kind >= elemBigInt64
+	for _, v := range vals {
+		if big && !v.IsBigInt() || !big && !v.IsNumber() {
+			return false
+		}
+	}
+	return true
+}
+
+// storePrimitives fills a validated view with room for vals. Once
+// acceptsPrimitives has checked the list, no conversion can run script
+// and take the buffer away. Choose the conversion once for the list.
+func (t *typedArrayData) storePrimitives(vals []Value) {
+	b := t.storage().bytes[t.byteOffset:]
+	switch t.kind {
+	case elemInt8, elemUint8:
+		for i, v := range vals {
+			b[i] = byte(toInt32Wrap(v.num))
+		}
+	case elemUint8Clamped:
+		for i, v := range vals {
+			b[i] = clampUint8(v.num)
+		}
+	case elemInt16, elemUint16:
+		for i, v := range vals {
+			binary.LittleEndian.PutUint16(b[i*2:], uint16(toInt32Wrap(v.num)))
+		}
+	case elemInt32, elemUint32:
+		for i, v := range vals {
+			binary.LittleEndian.PutUint32(b[i*4:], uint32(toInt32Wrap(v.num)))
+		}
+	case elemFloat16:
+		for i, v := range vals {
+			binary.LittleEndian.PutUint16(b[i*2:], float16bits(v.num))
+		}
+	case elemFloat32:
+		for i, v := range vals {
+			binary.LittleEndian.PutUint32(b[i*4:], math.Float32bits(float32(v.num)))
+		}
+	case elemFloat64:
+		for i, v := range vals {
+			binary.LittleEndian.PutUint64(b[i*8:], math.Float64bits(v.num))
+		}
+	case elemBigInt64, elemBigUint64:
+		for i, v := range vals {
+			binary.LittleEndian.PutUint64(b[i*8:], bigLow64(v))
+		}
+	}
 }
 
 // typedSource collects the values an iterable gives a typed array before
@@ -2366,6 +2419,10 @@ func (r *Runtime) typedArrayFromValues(ctor Value, vals []Value) (Value, error) 
 	res, t, err := r.typedArrayResultFor(ctor, int64(len(vals)))
 	if err != nil {
 		return Undefined, err
+	}
+	if t.kind.acceptsPrimitives(vals) {
+		t.storePrimitives(vals)
+		return res, nil
 	}
 	for i, el := range vals {
 		if err := r.setElem(t, i, el); err != nil {

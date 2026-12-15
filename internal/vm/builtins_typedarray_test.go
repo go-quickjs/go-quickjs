@@ -299,3 +299,44 @@ func TestTypedArrayConstructorCopiesView(t *testing.T) {
 		t.Fatalf("typed array copy: %s, want %s", got, want)
 	}
 }
+
+// TestTypedArrayPrimitiveStores compares a list stored in one pass with
+// individual indexed assignments, including the bytes outside a result
+// view supplied by a constructor.
+func TestTypedArrayPrimitiveStores(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const numbers = [-Infinity, -1e30, -257.75, -0, 0.5, 1.5, 2.5,
+			254.5, 255.5, 65537, 2**32 + 1, 1e40, Infinity, NaN]
+		const bigs = [-(2n**80n)-1n, -1n, 0n, 2n**63n, 2n**100n+3n]
+		for (const T of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array,
+			Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array,
+			Float64Array, BigInt64Array, BigUint64Array]) {
+			const a = T === BigInt64Array || T === BigUint64Array ? bigs : numbers
+			const expected = new T(a.length)
+			for (let i = 0; i < a.length; i++) expected[i] = a[i]
+			const bytes = x => new Uint8Array(x.buffer, x.byteOffset, x.byteLength).join()
+			const storage = new T(a.length + 2)
+			const guard = typeof a[0] === "bigint" ? 17n : 17
+			storage.fill(guard)
+			function View(n) { return storage.subarray(1, n + 1) }
+			for (const result of [new T(a), T.from(a), T.of(...a),
+				T.from.call(View, a), expected.filter(() => true)]) {
+				if (bytes(result) !== bytes(expected)) throw Error(T.name)
+			}
+			if (storage[0] !== guard || storage[a.length + 1] !== guard) throw Error(T.name)
+		}
+		const dst = new Uint8Array(3)
+		const item = {valueOf() { return dst[0] + 1 }}
+		Uint8Array.of.call(function () { return dst }, 41, item, 43)
+		dst.join()
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "41,42,43" {
+		t.Fatalf("conversion observed the wrong prefix: %s", got)
+	}
+}

@@ -70,6 +70,10 @@ func (r *Runtime) fillTypedArrayLike(this Value, t *typedArrayData, vals []Value
 	if err != nil {
 		return Undefined, err
 	}
+	if nt.kind.acceptsPrimitives(vals) {
+		nt.storePrimitives(vals)
+		return res, nil
+	}
 	for i, v := range vals {
 		if i >= nt.count() {
 			break
