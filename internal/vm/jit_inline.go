@@ -920,6 +920,8 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 	var err error
 	if op == bytecode.RNewW {
 		v, err = r.regConstruct(nil, 0, r.stack[top], top, argc)
+		// Ran, for every compile of the callee's code (regNewRan).
+		r.regNewRan(f.cl, c, w.C())
 	} else {
 		v, err = r.regCallSlow(f, c, w, top, ipc)
 		if err == errRegRestart {

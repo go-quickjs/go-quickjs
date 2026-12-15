@@ -4432,6 +4432,8 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 	}
 	if op == bytecode.RNewW {
 		v, err = r.regConstruct(nil, 0, r.stack[top], top, argc)
+		// Ran, for every compile of the function's code (regNewRan).
+		r.regNewRan(f.cl, c, w.C())
 	} else if op == bytecode.RLit {
 		// As regLit calls it: the RegExp given back where the built-in
 		// called keeps nothing of it (RMarkLitRecv).

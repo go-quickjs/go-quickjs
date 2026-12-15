@@ -55,6 +55,12 @@ const (
 	// as V8's call feedback, its target cleared, is no insufficient
 	// feedback.
 	jitFeedRan
+	// jitFeedNew says a construction ran at the site that filled its
+	// cache with nothing (regNewRan): the interpreter fills new_w's cache
+	// only for a base constructor of its own register code and a derived
+	// one, so that the site is fed (jitCallCtx's unfed) though its cache
+	// holds no constructor.
+	jitFeedNew
 )
 
 // jitCallTarget is a script function a call site's handlers met, held
@@ -197,6 +203,37 @@ func (cc *closureCode) jitCallSeenSlot(sites, site int) *abi.JITInSeen {
 	return &cc.jitCallFB[site].seen
 }
 
+// regNewRan notes that the construction at call site site of caller's
+// register code c ran and filled the site's cache with nothing -- a
+// built-in's, a class's with fields, a proxy's, a bound function's
+// (regConstruct) -- on the template's feedback (jitFeedNew): such a site
+// is fed, as V8's construction feedback of a target it does not inline
+// is, and only a construction no run has made is compiled as a
+// deoptimization for insufficient feedback (jitCallCtx's unfed). Noted on
+// every path that makes a construction and fills no cache: the
+// construction's slow path (rsNewW), where the Go table, the native
+// handlers' new_w and the baseline tier's owned new_w make all such
+// constructions, and Go's for native code (jitRegGoCall,
+// jitRegGoCallInlined), whose learning of the site (jitRegGenericNew) is
+// the one entry's, where this is every compile's of the template; and a
+// construction whose cache a turn's end let go of, which the JIT's read of
+// the caches does not fill again (regCallsRestored).
+func (r *Runtime) regNewRan(caller *closure, c *regCode, site uint16) {
+	if !r.jitEnabled || caller == nil || c == nil || c.typed || int(site) >= c.rc.CallSites {
+		return
+	}
+	if uint(site) < uint(len(caller.regCalls)) && caller.regCalls[site].callee != nil {
+		return
+	}
+	cc := caller.closureCode
+	if cc.jitCallFB == nil {
+		cc.jitCallFB = make([]jitCallFeed, c.rc.CallSites)
+	}
+	if int(site) < len(cc.jitCallFB) {
+		cc.jitCallFB[site].flags |= jitFeedNew
+	}
+}
+
 // jitNoteCallFeed records a callee met by a call's miss (jitNoteCallMet,
 // jitNoteCallKind, jitNoteCallThrough) at call site site of caller's register
 // code c, before prev (if non-nil), the site's cache, is overwritten.
@@ -224,7 +261,7 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 	slot := &cc.jitCallFB[site]
 	// Seed from the cache entry about to be overwritten when the slot has
 	// recorded nothing yet.
-	if len(slot.targets) == 0 && slot.flags == 0 && prev != nil && prev.callee != nil && prev.callee != o {
+	if len(slot.targets) == 0 && slot.flags&^jitFeedNew == 0 && prev != nil && prev.callee != nil && prev.callee != o {
 		switch {
 		case jitRegCallKind(prev):
 			slot.addTarget(caller, prev.callee, prev.cl, false)

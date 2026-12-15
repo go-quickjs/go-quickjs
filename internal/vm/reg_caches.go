@@ -232,6 +232,12 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 			if ecl, rc, kind, this, enter := r.regCallKind(fd, x.kind != regCallThis, nil); kind != 0 && enter {
 				regCacheCallee(&calls[j], o, ecl, rc, this, kind, nil)
 			}
+		case regCallConstruct:
+			// A construction's entry is the construction's to fill again
+			// (regConstruct); that it ran is kept on the site's feedback
+			// (regNewRan), so that a construction a turn's end let go of
+			// does not look to the JIT as if no run had made it.
+			r.regNewRan(cl, cl.reg, uint16(j))
 		}
 	}
 	if died {

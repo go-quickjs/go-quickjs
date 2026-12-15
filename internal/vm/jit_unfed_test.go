@@ -5,6 +5,8 @@ package vm
 import (
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // jitUnfedScript is TestJITUnfedCallDeoptimizes': a loop whose method
@@ -141,3 +143,157 @@ func TestJITDeoptedFrameJudgedAsItsRun(t *testing.T) {
 		}
 	}
 }
+
+// jitNewRanScript is TestJITConstructionRanNoted's: mk's construction of
+// a built-in and mkp's of a class with fields, neither of which fills
+// new_w's cache; mkb's of a derived class, which fills it; direct's
+// constructions of a built-in in its own loop, at one turn in 16, so that
+// its code is not judged slow for its calls of Go.
+const jitNewRanScript = `
+	class P { x = 1 }
+	class B { constructor(i) { this.a = i } }
+	class D extends B { constructor(i) { super(i); this.b = 1 } }
+	function mk(i) { return new Map([[i, 1]]).size }
+	function mkp() { return new P().x }
+	function mkb(i) { return new D(i).a }
+	function direct(n) {
+		var s = 0;
+		for (var i = 0; i < n; i++) {
+			s = (s * 31 + i) | 0;
+			if ((i & 15) == 0) s = (s + new Map([[i, 1]]).size) | 0;
+		}
+		return s;
+	}`
+
+// jitNewSitesForTest returns the call sites of cl's new_w instructions.
+func jitNewSitesForTest(t *testing.T, cl *closure) []uint16 {
+	t.Helper()
+	c := cl.reg
+	if c == nil {
+		t.Fatal("no register code")
+	}
+	var sites []uint16
+	for pc := range c.rc.Code {
+		if w := regAt(c.code, pc); w.Op() == bytecode.RNewW {
+			sites = append(sites, w.C())
+		}
+	}
+	if len(sites) == 0 {
+		t.Fatal("no new_w")
+	}
+	return sites
+}
+
+// jitNewRanForTest reports, for each of cl's new_w sites, whether the
+// site's feedback notes a construction that ran (jitFeedNew).
+func jitNewRanForTest(t *testing.T, cl *closure) []bool {
+	t.Helper()
+	var out []bool
+	for _, site := range jitNewSitesForTest(t, cl) {
+		out = append(out, int(site) < len(cl.jitCallFB) && cl.jitCallFB[site].flags&jitFeedNew != 0)
+	}
+	return out
+}
+
+// jitNewRanClearForTest takes the note of a construction that ran off
+// each of cl's new_w sites.
+func jitNewRanClearForTest(t *testing.T, cl *closure) {
+	t.Helper()
+	for _, site := range jitNewSitesForTest(t, cl) {
+		if int(site) < len(cl.jitCallFB) {
+			cl.jitCallFB[site].flags &^= jitFeedNew
+		}
+	}
+}
+
+// TestJITConstructionRanNoted checks that every way a construction that
+// fills no cache of new_w's is made notes it on the site's feedback
+// (regNewRan, jitFeedNew): the Go table's, the native handlers', the
+// baseline tier's owned new_w, and Go's for optimized code -- and that a
+// construction whose cache a turn's end let go of is noted as the JIT reads
+// the caches (regCallsRestored), which fill no construction's again. A
+// construction the note missed would look as if no run had made it, and
+// its code would deoptimize there for nothing.
+func TestJITConstructionRanNoted(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	allRan := func(t *testing.T, cl *closure, what string) {
+		t.Helper()
+		for i, ran := range jitNewRanForTest(t, cl) {
+			if !ran {
+				t.Errorf("%s: construction %d not noted as made", what, i)
+			}
+		}
+	}
+	once := func(t *testing.T, native, baseline bool) {
+		r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
+		if _, err := r.Run(compileForTest(t, jitNewRanScript)); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"mk", "mkp"} {
+			cl := jitClassForTest(t, r, name)
+			if v, err := r.Run(compileForTest(t, name+"(1)")); err != nil || v.Number() != 1 {
+				t.Fatalf("%s(1) = %v, %v; want 1", name, v, err)
+			}
+			allRan(t, cl, name+" run once")
+			if baseline && cl.jitBLEntry == 0 {
+				t.Errorf("%s: no baseline code at its first call", name)
+			}
+		}
+	}
+	t.Run("go-table", func(t *testing.T) {
+		t.Parallel()
+		once(t, false, false)
+	})
+	t.Run("native", func(t *testing.T) {
+		t.Parallel()
+		once(t, true, false)
+	})
+	t.Run("baseline", func(t *testing.T) {
+		t.Parallel()
+		setTestSwitch(t, func(c *testConfig) {
+			c.jit.baselineTier, c.jit.baselineOnly, c.jit.baselineFirst = true, true, true
+		})
+		once(t, true, true)
+	})
+	t.Run("turn-end", func(t *testing.T) {
+		t.Parallel()
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		if _, err := r.Run(compileForTest(t, jitNewRanScript)); err != nil {
+			t.Fatal(err)
+		}
+		cl := jitClassForTest(t, r, "mkb")
+		if v, err := r.Run(compileForTest(t, "var s = 0; for (var i = 0; i < 20; i++) s += mkb(i); s")); err != nil || v.Number() != 190 {
+			t.Fatalf("mkb: %v, %v; want 190", v, err)
+		}
+		site := jitNewSitesForTest(t, cl)[0]
+		if int(site) >= len(cl.regSeen) || cl.regSeen[site].kind != regCallConstruct || len(cl.regCalls) <= int(site) || cl.regCalls[site].callee != nil {
+			t.Fatalf("the turn's end kept no construction of mkb's site %d: seen %+v, calls %+v", site, cl.regSeen, cl.regCalls)
+		}
+		// What its first constructions noted, before the cache was
+		// filled, taken off.
+		jitNewRanClearForTest(t, cl)
+		r.regCallsRestored(cl, -1)
+		allRan(t, cl, "mkb's, its cache let go of")
+	})
+	t.Run("optimized", func(t *testing.T) {
+		t.Parallel()
+		r := jitAgreesForTest(t, jitNewRanScript, "direct(4000)", "direct(4000)", "direct(4000)", "direct(4000)")
+		jitNativeForTest(t, r, "direct")
+		// The calls of Go counted by what they call (GoCallOps).
+		r.jitState().reporting = true
+		cl := jitClassForTest(t, r, "direct")
+		jitNewRanClearForTest(t, cl)
+		before := r.RegNativeStats()
+		if _, err := r.Run(compileForTest(t, "direct(4000)")); err != nil {
+			t.Fatal(err)
+		}
+		if st := r.RegNativeStats(); st.GoCallOps["new_w->Map"] == before.GoCallOps["new_w->Map"] {
+			t.Fatalf("no construction Go made for native code: %d native runs, calls of Go %v", st.Entries-before.Entries, st.GoCallOps)
+		}
+		allRan(t, cl, "direct's, by Go for native code")
+	})
+}
+

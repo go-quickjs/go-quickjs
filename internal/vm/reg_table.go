@@ -2131,6 +2131,7 @@ func rsNewW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 		}
 	}
 	v, err := st.r.regConstruct(st.cl.regCalls, w.C(), regs[w.A()], st.wb+int(w.A()), int(w.X()))
+	st.r.regNewRan(st.cl, st.c, w.C())
 	if err != nil {
 		return st.fail(err)
 	}
