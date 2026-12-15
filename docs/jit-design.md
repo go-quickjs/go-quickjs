@@ -5280,7 +5280,144 @@ and may go before it; the projection counts it after.
   spill cost, edge cost and slots no worse than mir's on any of
   Typescript, zlib, Mandreel, PdfJS and Gameboy, and the edge cost
   approaching lsra's, before anything is timed.
-- **Status:** not started.
+- **Status:** landed, W5 to W8 (internal/jit/README.md, "The backend":
+  live-range holes, coalescing, spill slots, the host's CPU, jumps off
+  32-byte boundaries).
+  - **W5.** A merge that only tests its boolean phi is threaded to its
+    targets; a branch tests an unboxed double, or takes the flags of the
+    comparison that made its boolean; a single-use branch condition sinks
+    into its branch; a loop's header keeps two double constants, shared
+    by their bits; floating-point arithmetic reuses a dying operand's
+    register, three-operand on AVX hosts, either operand's on arm64.
+  - **W6.** On amd64 short runs of integer arithmetic borrow R11 and DX;
+    arm64 converts to int32 in its allocated register, by FJCVTZS where
+    FEAT_JSCVT is (Richards' `schedule` 24,860 to 23,460 bytes on an
+    Apple M5 Max).
+  - **W7.** Monomorphic own properties are read and written at their
+    displacement from the property table; an exit names the table and
+    the slot.
+  - **W8.** Dense block liveness; registers first and spill slots after
+    the scan, spill classes for phi pairs that both spill, slot colouring
+    of disjoint ranges; register-pair exchange and local phi coalescing
+    after the scan; live-range holes in the scan and the calls' saves;
+    call-crossing intervals split before their first saving call. Held
+    compiles (`jitquality`), base against now: Octane's edge moves 6,858
+    to 3,272 and its spilled values 31,611 to 29,370 over 2,482 compiles,
+    its code 57.2 to 55.5 MB; Are We Fast Yet's edge moves 448 to 265.
+    Each of W8's later passes taken out alone (two placements, Ryzen 9
+    9950X3D2): the holes buy Are We Fast Yet 0.8%, Octane 0.3% and the V8
+    suite 0.2% (Octane's edge moves 5,242 to 3,272), the exchange and the
+    local phis each a few hundred of Octane's moves, the colouring 0.6%
+    of its code; none moves a suite by more than its spread.
+  - **Measured against the projection** (1.02 to 1.07 on the composite).
+    Two placements with the JIT, Ryzen 9 9950X3D2, base e71f19553 against
+    the stage: the V8 suite's fixed work 2.4% less (Richards 10%, Crypto
+    5%, NavierStokes 11%), Octane 0.4%, Are We Fast Yet 3.1%, Web
+    Tooling's steady runs 4.1%; the micro-benchmarks' geometric mean 1.6%
+    lower. Four placements on a Ryzen 5 3600: the V8 suite 4.1% less
+    (NavierStokes 18%, Richards 10%, Crypto 8%), Octane 0.3%, Are We
+    Fast Yet 2.1%, the micro-benchmarks' geometric mean 1.6% lower, Web
+    Tooling's steady runs 2.2% and 7.7% less in two runs of the whole
+    suite, whose single-process rows changed sign from one run to the
+    next (typescript +18% and -10%) and were level each in a process of
+    its own. The low end of the projection.
+    Rows slower at every placement are explained. On Zen 5, 2-cycle
+    float loops whose constant operand is now held in a register rather
+    than reloaded (`empty_do_loop`, `forward_call2`, `array_fresh_pair`:
+    5 to 10%, the same loops in isolation 11%, at any alignment). On
+    Zen 2, with each loop moved by 0 to 56 bytes: `asm_switch` and
+    `array_in` follow where their loops fall (the stage faster at half
+    the offsets, level best against best); `typed_read_mixed`'s
+    out-of-line typed reads joined through a block of their own, a
+    second taken jump on every read, which the stage's last commit of
+    code removes (the row then 3% below the base); `private_method`'s
+    loop, three instructions shorter, takes 0.75 cycles a turn more
+    (4.7%), all of them dispatch waiting on retire tokens, the retire
+    queue full (PMCx0AF's RetireTokenStall: 12.7 cycles a turn against
+    11.4 with one NOP more; no scheduler, ALU, AGU, load or store queue
+    token short), the front end ruled out -- every op from the op cache,
+    no BTB correction or redirect, the same store forwarding, the same
+    time at 16 offsets -- while one more op of any kind, a 1-byte NOP
+    that no scheduler sees included, takes it back: why retirement
+    falls behind at that op count is not resolved (level on Zen 5;
+    under the 10% a new tier may carry). And the JIT's Go-call path
+    moved with no anchor of the layout lock: `stale_site_objects` 15 to
+    18% on Zen 5, the same instructions (5% faster on Zen 2), and Are We
+    Fast Yet's `Bounce` 7% on Zen 2, its native code as fast and the
+    time in the unchanged Go of the for-of's start and the object pools
+    (10% faster on Zen 5).
+  - **Compile time** (`-jitcompile 10`, five runs each alternated on one
+    pinned core, medians, Threadripper PRO 9985WX), base against the
+    stage, ms a run:
+
+    | Phase | Typescript | Mandreel | zlib | PdfJS | Gameboy |
+    | --- | ---: | ---: | ---: | ---: | ---: |
+    | build | 107.3 → 106.3 (-1%) | 14.20 → 13.83 (-3%) | 17.42 → 17.25 (-1%) | 11.86 → 11.34 (-4%) | 17.97 → 17.46 (-3%) |
+    | optimize | 67.7 → 71.0 (+5%) | 10.72 → 10.95 (+2%) | 12.68 → 12.47 (-2%) | 9.97 → 10.22 (+3%) | 11.39 → 11.65 (+2%) |
+    | uses | 13.98 → 15.40 (+10%) | 2.11 → 2.23 (+6%) | 1.89 → 2.03 (+7%) | 1.78 → 1.93 (+8%) | 2.52 → 2.75 (+9%) |
+    | liveness | 8.32 → 4.51 (-46%) | 1.05 → 0.64 (-39%) | 1.83 → 1.65 (-10%) | 1.08 → 0.59 (-45%) | 1.17 → 0.74 (-37%) |
+    | hints | 1.25 → 3.02 (+142%) | 0.14 → 0.31 (+121%) | 0.21 → 0.34 (+62%) | 0.24 → 0.46 (+92%) | 0.21 → 0.43 (+105%) |
+    | scan | 11.07 → 15.34 (+39%) | 1.41 → 2.10 (+49%) | 1.88 → 2.07 (+10%) | 1.70 → 2.23 (+31%) | 1.64 → 2.23 (+36%) |
+    | saves | 3.72 → 3.96 (+6%) | 0.20 → 0.22 (+10%) | 0.12 → 0.13 (+8%) | 0.60 → 0.63 (+5%) | 0.49 → 0.48 (-2%) |
+    | records | 1.97 → 2.14 (+9%) | 0.14 → 0.16 (+14%) | 0.28 → 0.29 (+4%) | 0.24 → 0.26 (+8%) | 0.14 → 0.16 (+14%) |
+    | emit | 45.0 → 46.5 (+3%) | 8.26 → 8.46 (+2%) | 2.43 → 2.45 (+1%) | 7.05 → 7.14 (+1%) | 10.15 → 10.64 (+5%) |
+    | total | 280.5 → 288.8 (+3%) | 41.7 → 42.6 (+2%) | 40.1 → 40.0 (-0%) | 37.4 → 37.6 (+0%) | 50.1 → 51.1 (+2%) |
+
+    The build, optimize and emit phases stay within 5%; zlib's build,
+    12% slower in the median of three runs taken beside other work, is
+    level here and in a profile of its compiles (`ssa.build` the same
+    share). The uses phase grows 6 to 10% (Typescript's 10.2%): the
+    walk's new records of each use's heat, reach and real position,
+    which the holes and the scan read. The records grow 4 to 14% (a
+    hundredth of a millisecond on the small programs). Typescript's
+    compiles' objects fell from 35,291 to 15,155.
+
+    Each of W8's later passes taken out alone -- its cost on Typescript,
+    ms a run and against the base's phase above -- and
+    what it buys (held compiles, `jitquality`; two placements with the
+    JIT, Ryzen 9 9950X3D2, the stage against the stage without it):
+
+    | Pass | Its cost | Octane's edge moves | Are We Fast Yet | Octane | V8 suite |
+    | --- | ---: | ---: | ---: | ---: | ---: |
+    | live-range holes | hints 1.66 (+133%) | 5,242 → 3,272; spilled values 30,482 → 29,370 | -0.8% | -0.3% | -0.2% |
+    | spill-slot colouring | scan 2.10 (+19%) | level; code 55.8 → 55.5 MB | -0.2% | +0.3% | -0.1% |
+    | register-pair exchange | scan 1.75 (+16%) | 3,579 → 3,272 | -0.4% | +0.5% | -0.5% |
+    | local phi coalescing | scan 1.56 (+14%) | 3,590 → 3,272 | -0.3% | -0.5% | +0.1% |
+
+    The liveness' fall is the dense sets. The hints', the scan's and the
+    uses walk's growth, past AGENTS.md's tenth, is these four passes' and
+    the bookkeeping they read, which the owner accepted for what they
+    buy, with their cost to be cut (Open).
+  - **Intel's JCC erratum.** On Intel's Skylake-derived cores, hot jumps
+    are laid off 32-byte boundaries (`abi.CPU`'s `PadJCC`). Intel's table
+    of the affected cores lists 06_9EH (Kaby and Coffee Lake H and S) at
+    steppings 9, A, B and D; detection adds stepping C, the Core i9-9900K's
+    P0, which Red Hat's table of Intel's November 2019 microcode lists
+    with the JCC erratum among its fixes (microcode 0xC6 on). On that
+    Core i9-9900K, padded against the same code unpadded: the
+    micro-benchmarks' geometric mean 0.6% lower, the rows whose jumps had
+    come onto the boundaries 5 to 19% faster, the suites level. No AMD or
+    arm64 host pads; `QJS_JIT_PADJCC=1` runs padded code anywhere.
+  - **Open.**
+    - The hints', the scan's and the uses walk's new work made cheaper:
+      the holes' ranges, the colouring, the exchange, the local phis and
+      the uses' bookkeeping, their added cost removed rather than kept
+      under a bound.
+    - A layout-lock anchor for the JIT's Go-call path
+      (`jitRegGoCallFromRun`, `jitRegPinLevel`, `jitRegRunTopAt`,
+      `jitRegNestedCaller`, `jitRegNestedBeginRunAt`, `addMark`): the
+      compile path's allocations moved them 224 bytes with no change to
+      their code, and `stale_site_objects` ran 15 to 18% slower on Zen 5
+      (5% faster on Zen 2), its native code the same.
+    - On Zen 5 a 2-cycle floating-point loop whose constant operand is
+      held in a register runs about 11% slower than one that reloads it
+      or copies it each turn (hand-made loops, any alignment): the cause
+      of `empty_do_loop`'s, `forward_call2`'s and `array_fresh_pair`'s
+      5 to 10%.
+    - The edge cost against lsra's; W6's int32 phis wait on stage 7.
+    - arm64's compiles are not the same from run to run with
+      `-jitheld` (the calls' markers laid elsewhere), as at e71f19553:
+      `compilediff native` compares amd64's code alone.
 
 ### Stage 8: allocation and final shapes
 
