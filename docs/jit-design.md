@@ -4317,7 +4317,23 @@ Parked, with why:
   compiler faster is the compile-speed work instead.
 - *The learned recompile and the callee compiles at a native caller's
   call of Go gone* (item 1's F4, its third step's second half; the soft
-  deoptimization at a call no run has made landed, item 1). Tried twice,
+  deoptimization at a call no run has made landed, item 1). Considered a
+  third time and not taken, by the project owner's decision: the learned
+  recompile stays, as do the callee compiles. The third design kept the
+  callee compiles and deoptimized at a learned target, the code compiled
+  again an IC change's budget after (V8's `NotifyICChanged`,
+  tiering-manager.cc) rather than a whole budget; it removed a mechanism
+  that measures well for one that trades it for deoptimizations. Its
+  first step, a construction the interpreter made noted on the site's
+  feedback so that constructions come under the deoptimization at a call
+  no run has made, is open: built, it crashed Octane's NavierStokes in
+  native code, deterministically, and was taken out. The crash is the
+  step's own, not a latent one it reached: the code without it never
+  compiles a construction as that deoptimization, and the shape alone --
+  a loop entered by on-stack replacement and, after it, a construction
+  of a closure's constructor no run has made, NavierStokes's `queryUI`
+  and its `uiCallback(new Field(d, u, v))` -- crashes with the step and
+  answers right without it. Tried twice,
   counted with `-jitreport` over every suite against a control of the
   base against itself, and stopped. Removing the recompile alone -- a
   call of Go learning its target for the next compile, a host exit that
