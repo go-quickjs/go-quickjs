@@ -2,6 +2,7 @@ package vm
 
 import (
 	"cmp"
+	"context"
 	"encoding/binary"
 	"math"
 	"slices"
@@ -1295,12 +1296,12 @@ const typedSnapshot elemType = 255 // from collects before the result kind is kn
 // denseTypedSource is src's elements as the list its iteration by method
 // would give, where that can be read in place: src a plain array, method
 // this realm's values with its array iterator's next, no meter, the frame
-// limit not reached and no interrupt due within the iterator's calls and
-// reads, which it charges. For a view of kind, every element must be a
-// Number, or a BigInt for a BigInt view, so that converting it runs no
-// script; for typedSnapshot, every element must be present and the array
-// at most a chunk long, and from copies the list before the constructor or
-// a mapper can change the array (typedFromList).
+// limit not reached and no interrupt that can run user code within the
+// iterator's calls and reads, which it charges. For a view of kind,
+// every element must be a Number, or a BigInt for a BigInt view, so
+// that converting it runs no script. For typedSnapshot, every element
+// must be present and the array at most a chunk long. Then from copies
+// the list before a constructor or mapper can change it (typedFromList).
 func (r *Runtime) denseTypedSource(kind elemType, src, method Value) ([]Value, bool) {
 	a := r.plainArray(src)
 	if a == nil || method.Object() != r.arrayValuesFn || r.meter != nil || r.frameDepth >= r.maxFrames ||
@@ -1309,9 +1310,13 @@ func (r *Runtime) denseTypedSource(kind elemType, src, method Value) ([]Value, b
 	}
 	elems := a.elemsOf()
 	// One call to values, next and an indexed read per element, then
-	// the final next. Leave due interrupts to the ordinary iterator.
-	if int64(len(elems)) > maxTypedSourceLength || r.interruptCounter <= 2 || len(elems) > (r.interruptCounter-3)/2 {
+	// the final next. A snapshot may be used with an arbitrary mapper
+	// or constructor. Keep its existing limit of one uninterrupted walk.
+	if int64(len(elems)) > maxTypedSourceLength || r.interruptCounter <= 2 {
 		return nil, false
+	}
+	if len(elems) > (r.interruptCounter-3)/2 {
+		return checkTypedSource[struct{}](r, kind, elems)
 	}
 	if kind == typedSnapshot {
 		if len(elems) > typedSourceChunk {
@@ -1327,6 +1332,40 @@ func (r *Runtime) denseTypedSource(kind elemType, src, method Value) ([]Value, b
 	}
 	r.interruptCounter -= 2*len(elems) + 2
 	return elems, true
+}
+
+// checkTypedSource checks a list spanning polls. A debugger or a host's
+// Context.Done can change the array at a poll, so leave those walks to
+// the iterator. The abort channel and the collector still get their polls.
+//
+// Keep the budget local until the whole list is known to be dense. A
+// hole or a value requiring conversion sends the original list through
+// the iterator, which charges its own calls and reads from the start.
+// The type parameter lays the walk out with typedFromList.
+func checkTypedSource[_ any](r *Runtime, kind elemType, list []Value) ([]Value, bool) {
+	elems := list
+	if kind == typedSnapshot || r.debug != nil || r.ctx != nil && r.ctx != context.Background() {
+		return nil, false
+	}
+	budget := r.interruptCounter
+	left := budget
+	for 2*len(elems)+2 >= left {
+		// One tick for values, then two per element for next and the read.
+		n := (left - 1) / 2
+		if !kind.acceptsPrimitives(elems[:n]) || r.checkInterruptNow() != nil {
+			// A stop leaves the counter at zero, so the iterator's
+			// first call returns the interrupt.
+			return nil, false
+		}
+		r.interruptCounter = budget
+		elems = elems[n:]
+		left += interruptCheckInterval - 2*n
+	}
+	if !kind.acceptsPrimitives(elems) {
+		return nil, false
+	}
+	r.interruptCounter = left - 2*len(elems) - 2
+	return list, true
 }
 
 // acceptsPrimitives reports whether all the values can be stored as
@@ -1384,7 +1423,15 @@ func (t *typedArrayData) storePrimitives(vals []Value) {
 		}
 	case elemBigInt64, elemBigUint64:
 		for i, v := range vals {
-			binary.LittleEndian.PutUint64(b[i*8:], bigLow64(v))
+			// Unpack a short BigInt in the loop. Only a larger one
+			// needs its words read.
+			var bits uint64
+			if v.isShortBig() {
+				bits = v.shortBigLow()
+			} else {
+				bits = bigLow64(v)
+			}
+			binary.LittleEndian.PutUint64(b[i*8:], bits)
 		}
 	}
 }

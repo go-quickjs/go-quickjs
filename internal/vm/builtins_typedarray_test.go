@@ -1,6 +1,9 @@
 package vm
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // TestElemTablesAgree pins what the element fast paths derive from elemInfos
 // to elemInfos itself: elemShifts gives each type's size as a power of two,
@@ -138,6 +141,10 @@ func TestTypedArrayFromUnmappedInterrupt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A host context can run code when polled.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.SetContext(ctx)
 	for _, budget := range []int{6, 7, 8} {
 		r.interruptCounter = budget
 		list, checked, ok := typedFromList[struct{}](r, src, Obj(r.arrayValuesFn), r.typedArrayCtors[elemInt32], false)
@@ -341,5 +348,52 @@ func TestTypedArrayPrimitiveStores(t *testing.T) {
 	}
 	if got := v.String().Go(); got != "41,42,43" {
 		t.Fatalf("conversion observed the wrong prefix: %s", got)
+	}
+}
+
+func TestTypedArrayDenseSourcePolls(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	src, err := r.Run(compileForTest(t, `Int32Array.from([0]); new Array(8200).fill(42)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetContext(context.Background())
+	method := Obj(r.arrayValuesFn)
+	elems := src.Object().elemsOf()
+	for _, budget := range []int{3, 4, 17, 18, 19, interruptCheckInterval - 1, interruptCheckInterval} {
+		r.interruptCounter = budget
+		list, ok := r.denseTypedSource(elemInt32, src, method)
+		if !ok || len(list) != len(elems) || &list[0] != &elems[0] {
+			t.Fatalf("budget %d: dense source was not borrowed", budget)
+		}
+		want := interruptCheckInterval - (2*len(elems)+2-budget)%interruptCheckInterval
+		if r.interruptCounter != want {
+			t.Fatalf("budget %d: have %d ticks, want %d", budget, r.interruptCounter, want)
+		}
+	}
+	// A late conversion leaves the whole walk to the ordinary iterator.
+	elems[len(elems)-1] = True
+	r.interruptCounter = 17
+	if _, ok := r.denseTypedSource(elemInt32, src, method); ok || r.interruptCounter != 17 {
+		t.Fatal("charged a list requiring conversion")
+	}
+	converted, err := r.constructTypedArray(elemInt32, r.typedArrayProtoFor(elemInt32), []Value{src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := converted.Object().dataOf().(*typedArrayData)
+	if got := dst.getElem(len(elems) - 1); !got.StrictEquals(Int(1)) {
+		t.Fatalf("last element: %v", got)
+	}
+
+	elems[len(elems)-1] = Int(42)
+	done := make(chan struct{})
+	close(done)
+	r.SetAbort(done)
+	r.interruptCounter = 17
+	if _, err := r.constructTypedArray(elemInt32, r.typedArrayProtoFor(elemInt32), []Value{src}); err != context.Canceled {
+		t.Fatalf("poll in dense source: got %v, want cancellation", err)
 	}
 }
