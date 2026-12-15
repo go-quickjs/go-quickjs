@@ -1188,18 +1188,26 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		return Obj(o), nil
 
 	case first.IsObject() && first.Object().class == ClassTypedArray:
-		// From another view, element by element, so the conversion between the
-		// two element types happens once per value rather than by
-		// reinterpreting the bytes.
+		// Take the source length once, even for a view another agent
+		// can grow. The new buffer is exactly that many target elements.
 		src, err := r.typedArrayOf(first, "the TypedArray constructor")
 		if err != nil {
 			return Undefined, err
 		}
-		n := src.count()
+		st := src.storage()
+		n := src.countIn(st)
 		// Its elements may be wider than the source's.
 		t, err := r.allocTypedArrayChecked(o, kind, int64(n))
 		if err != nil {
 			return Undefined, err
+		}
+		if kind.copiesBits(src.kind) {
+			// A copy of the same type must keep even a NaN's payload.
+			copy(t.st.bytes, st.bytes[src.byteOffset:])
+			return Obj(o), nil
+		}
+		if info.big != src.info().big {
+			return Undefined, r.typedArrayContentError(kind)
 		}
 		for i := 0; i < n; i++ {
 			if err := r.setElem(t, i, src.getElem(i)); err != nil {
@@ -1462,6 +1470,15 @@ func (dst elemType) copiesBits(src elemType) bool {
 		dst >= elemBigInt64 && src >= elemBigInt64
 }
 
+// typedArrayContentError is the conversion error for a source and a
+// destination of different content types, even for an empty source.
+func (r *Runtime) typedArrayContentError(dst elemType) error {
+	if elemInfos[dst].big {
+		return r.throwTypeError("cannot convert a number to a BigInt")
+	}
+	return r.throwTypeError("cannot convert a BigInt to a number")
+}
+
 // setFromTypedArray copies between validated views. Check the range before
 // the content types, even when there are no elements to convert.
 func (r *Runtime) setFromTypedArray(t *typedArrayData, length int, offset int64, from *typedArrayData) error {
@@ -1481,10 +1498,7 @@ func (r *Runtime) setFromTypedArray(t *typedArrayData, length int, offset int64,
 		return nil
 	}
 	if t.info().big != from.info().big {
-		if t.info().big {
-			return r.throwTypeError("cannot convert a number to a BigInt")
-		}
-		return r.throwTypeError("cannot convert a BigInt to a number")
+		return r.typedArrayContentError(t.kind)
 	}
 	// Reading a typed element and converting the number runs no script.
 	// Only a write that may change a later read needs a snapshot. Two

@@ -264,3 +264,38 @@ func TestTypedArraySetExternalOverlap(t *testing.T) {
 		}
 	}
 }
+
+// A typed array constructed from a view of its own type clones the view's
+// bytes, including the payload of a signalling NaN. Neither the prefix nor
+// the suffix of the source buffer belongs to the result.
+func TestTypedArrayConstructorCopiesView(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const out = []
+		for (const [F, U, bits] of [
+			[Float16Array, Uint16Array, 0x7c35],
+			[Float32Array, Uint32Array, 0x7f800035],
+			[Float64Array, BigUint64Array, 0x7ff0000000000035n],
+		]) {
+			const words = new U(3)
+			words[1] = bits
+			const src = new F(words.buffer, F.BYTES_PER_ELEMENT, 1)
+			const dst = new F(src)
+			src[0] = 0
+			const copy = new U(dst.buffer)
+			out.push(copy.length, copy[0].toString(16))
+		}
+		for (const [T, S] of [[Uint32Array, BigInt64Array], [BigUint64Array, Float32Array]]) {
+			try { new T(new S(0)); out.push("accepted") }
+			catch (e) { out.push(e.constructor.name) }
+		}
+		out.join("|")`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String().Go(), "1|7c35|1|7f800035|1|7ff0000000000035|TypeError|TypeError"; got != want {
+		t.Fatalf("typed array copy: %s, want %s", got, want)
+	}
+}
