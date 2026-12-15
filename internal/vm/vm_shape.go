@@ -2070,6 +2070,12 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 			o.vals()[i] = v
 			return nil
 		}
+		if o.flags&objPolyProto != 0 {
+			// A prototype kept in the object is not part of its shape.
+			// fillDeepStore keeps no transition for such a receiver.
+			_, err := r.setProp(o, key, v, Obj(o), strict)
+			return err
+		}
 	}
 	if gaveUp && !key.IsIndex() && r.deepStore(o, key, v) {
 		return nil
