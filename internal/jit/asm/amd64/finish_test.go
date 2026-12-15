@@ -174,6 +174,150 @@ func TestFinishRandomCode(t *testing.T) {
 	}
 }
 
+// Finish shortens exactly the jumps the rounds' definition does: those
+// that fit a byte's displacement once every jump shortened before them is,
+// starting from none, until no more fit -- here found the slow way, every
+// jump's distance summed afresh in each pass -- over code made of what
+// makes jumps shorten in chains: conditional jumps to one label a few
+// bytes apart, each fitting once the nearer are shortened, as an
+// addition's tests of its operands make them; jumps each reaching just
+// past the next one's start, overlapping all the way along the code; runs
+// of jumps back to a loop's head; and alignments and loads of labels
+// between, which no shortening changes.
+func TestFinishShortensAsTheRounds(t *testing.T) {
+	t.Parallel()
+	deepest := 0
+	for seed := range uint64(2000) {
+		rng := rand.New(rand.NewPCG(seed, 11))
+		var a Asm
+		bytes := func(n int) {
+			for range n {
+				a.emit(0x41)
+			}
+		}
+		var open []Label
+		for range 1 + rng.IntN(12) {
+			switch rng.IntN(5) {
+			case 0:
+				// Conditional jumps to one label, the last some 100 to 140
+				// bytes before it.
+				l := a.NewLabel()
+				for range 2 + rng.IntN(30) {
+					a.Jcc(Cond(rng.IntN(16)), l)
+					bytes(rng.IntN(24))
+				}
+				bytes(80 + rng.IntN(60))
+				a.Bind(l)
+			case 1:
+				// Each jump to a label just past the next jump, which it
+				// reaches in a byte once that one is shortened.
+				var ls []Label
+				for range 2 + rng.IntN(30) {
+					l := a.NewLabel()
+					a.Jmp(l)
+					if len(ls) > 0 {
+						a.Bind(ls[len(ls)-1])
+					}
+					ls = append(ls, l)
+					bytes(118 + rng.IntN(9))
+				}
+				a.Bind(ls[len(ls)-1])
+			case 2:
+				// Jumps back to a head, the first some 100 to 140 bytes
+				// from it.
+				l := a.NewLabel()
+				a.Bind(l)
+				bytes(80 + rng.IntN(60))
+				for range 2 + rng.IntN(30) {
+					if rng.IntN(2) == 0 {
+						a.Jmp(l)
+					} else {
+						a.Jcc(Cond(rng.IntN(16)), l)
+					}
+					bytes(rng.IntN(24))
+				}
+			case 3:
+				// Jumps to labels bound later, anywhere.
+				for range 1 + rng.IntN(8) {
+					l := a.NewLabel()
+					a.Jcc(Cond(rng.IntN(16)), l)
+					open = append(open, l)
+					bytes(rng.IntN(40))
+				}
+			default:
+				if rng.IntN(3) == 0 {
+					a.Align(1 << (1 + rng.IntN(5)))
+				}
+				if len(open) > 0 && rng.IntN(2) == 0 {
+					a.LeaLabel(RAX, open[0])
+				}
+				for len(open) > 0 && rng.IntN(2) == 0 {
+					a.Bind(open[0])
+					open = open[1:]
+					bytes(rng.IntN(30))
+				}
+			}
+		}
+		for _, l := range open {
+			a.Bind(l)
+		}
+		want, passes := slowShortened(&a)
+		deepest = max(deepest, passes)
+		if _, err := a.Finish(); err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		for i := range a.fixups {
+			if got := i < len(a.short) && a.short[i]; got != want[i] {
+				t.Fatalf("seed %d: fixup %d of %d shortened %v, the rounds' definition says %v", seed, i, len(a.fixups), got, want[i])
+			}
+		}
+	}
+	if deepest < 6 {
+		t.Fatalf("the deepest chain took %d passes: the code is made of too few", deepest)
+	}
+}
+
+// slowShortened is which of a's fixups Finish shortens, by the rounds'
+// definition, before Finish: passes over every jump, each summing what the
+// jumps the passes before shortened remove between the jump and its label,
+// until a pass shortens none; and how many passes that took.
+func slowShortened(a *Asm) ([]bool, int) {
+	short := make([]bool, len(a.fixups))
+	was := make([]bool, len(a.fixups))
+	passes := 0
+	for changed := true; changed; {
+		changed = false
+		passes++
+		copy(was, short)
+		for i, f := range a.fixups {
+			if short[i] || (f.kind() != fixJmp && f.kind() != fixJcc) {
+				continue
+			}
+			lb := a.labels[f.label]
+			to, start := int(lb.pos), int(f.start)
+			d := to - (start + 2)
+			if to > start {
+				d -= int(f.kind()) + 2
+				for j := i + 1; j < int(lb.first); j++ {
+					if was[j] {
+						d -= int(a.fixups[j].kind()) + 2
+					}
+				}
+			} else {
+				for j := int(lb.first); j < i; j++ {
+					if was[j] {
+						d += int(a.fixups[j].kind()) + 2
+					}
+				}
+			}
+			if d >= -128 && d <= 127 {
+				short[i], changed = true, true
+			}
+		}
+	}
+	return short, passes
+}
+
 // A near jump back over code whose jumps Finish shortens reaches its label
 // where the label went, in its two bytes; one whose label is out of a
 // byte's reach fails Finish.

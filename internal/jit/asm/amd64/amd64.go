@@ -84,19 +84,21 @@ type Asm struct {
 	// none; its rounds count in it first (Finish).
 	short  []bool
 	before []int32
-	// open, openQ and sums are Finish's tables, their memory kept for the
-	// next function's. open is the jumps that do not fit a byte's
+	// open, openQ, sums and dists are Finish's tables, their memory kept
+	// for the next function's. open is the jumps that do not fit a byte's
 	// displacement as they are but may once others are shortened, by
 	// fixup and then, for its rounds, by place in openQ's list; openQ that
-	// list, the jumps shortened and those open, by fixup, in order; and
-	// sums, by place, what those before each remove.
-	open, openQ, sums []int32
+	// list, the jumps shortened and those open, by fixup, in order; sums,
+	// by place, what those before each remove; and dists the open jumps'
+	// displacements and the lists of the jumps each round shortens.
+	open, openQ, sums, dists []int32
 	// Steps counts Finish's steps in the loops whose length is not the
-	// fixups': its rounds' walks of the jumps shortened and open, each
-	// round's as long as the list, and PadJCC's rounds (finishPadJCC),
-	// each the fixups it walks again and the jumps shortened it checks. A
-	// caller that times its compiles adds them to the encoding's (mir's
-	// Times).
+	// fixups': its rounds' walks -- the first's of the jumps shortened and
+	// open, each after it of the jumps open and those the round before
+	// shortened, and of each of those between an open jump and its label
+	// -- and PadJCC's rounds (finishPadJCC), each the fixups it walks
+	// again and the jumps shortened it checks. A caller that times its
+	// compiles adds them to the encoding's (mir's Times).
 	Steps int
 	// aligned says the code has alignments (Align).
 	aligned bool
@@ -221,7 +223,7 @@ func (a *Asm) Counts() (labels, fixups int) { return len(a.labels), len(a.fixups
 func (a *Asm) Reset() {
 	a.buf, a.labels, a.fixups = a.buf[:0], a.labels[:0], a.fixups[:0]
 	a.short, a.before = a.short[:0], a.before[:0]
-	a.open, a.openQ, a.sums = a.open[:0], a.openQ[:0], a.sums[:0]
+	a.open, a.openQ, a.sums, a.dists = a.open[:0], a.openQ[:0], a.sums[:0], a.dists[:0]
 	a.Steps = 0
 	a.aligned, a.finished = false, false
 	a.padJCCLoop, a.padded = false, false
@@ -344,7 +346,7 @@ func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.z, a.outgrew = nil, nil, nil
 func (a *Asm) Bytes() int {
 	return cap(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + cap(a.labels)*int(unsafe.Sizeof(label{})) + cap(a.fixups)*int(unsafe.Sizeof(fixup{})) +
 		cap(a.short) + cap(a.before)*4 +
-		(cap(a.open)+cap(a.openQ)+cap(a.sums))*4 +
+		(cap(a.open)+cap(a.openQ)+cap(a.sums)+cap(a.dists))*4 +
 		cap(a.out) + cap(a.jccPad)
 }
 
@@ -354,7 +356,7 @@ func (a *Asm) Bytes() int {
 func (a *Asm) Used() int {
 	n := len(a.buf)*int(unsafe.Sizeof(a.buf[:1][0])) + len(a.labels)*int(unsafe.Sizeof(label{})) + len(a.fixups)*int(unsafe.Sizeof(fixup{})) +
 		len(a.short) + len(a.before)*4 +
-		(len(a.open)+len(a.openQ)+len(a.sums))*4
+		(len(a.open)+len(a.openQ)+len(a.sums)+len(a.dists))*4
 	if a.padded {
 		n += len(a.buf) + len(a.jccPad)
 	}
@@ -556,10 +558,23 @@ func (a *Asm) Finish() ([]byte, error) {
 		// open holds from here by place in cand, each until it is
 		// shortened. Only they remove bytes: what is removed before a
 		// fixup is what those before it remove, a sum over them alone
-		// (sums, by place in cand, made again each round), and before is,
-		// for each fixup, how many of them are before it, a label's by its
-		// first fixup. A round shortens what fits as the round before left
-		// them; the last shortens none.
+		// (sums, by place in cand), and before is, for each fixup, how
+		// many of them are before it, a label's by its first fixup. A
+		// round shortens what fits as the round before left them; the
+		// last shortens none.
+		//
+		// The first round takes each open jump's displacement from the
+		// sums, made once; each round after takes off it only what the
+		// jumps the round before shortened between the jump and its label
+		// remove (dists), and so walks the jumps open and those just
+		// shortened, not every jump shortened again: the sums made anew
+		// at each round had made a round as long as cand, and code whose
+		// jumps shorten in chains -- an addition's tests of its operands,
+		// each a conditional jump to the one call, the farther fitting
+		// only once the nearer are shortened -- took three of them, three
+		// times the encoding's work of code that takes one. Each round
+		// decides what the rounds as they had been decided, in the same
+		// order: the code is the same.
 		cand := a.openQ[:0]
 		before := growUnclear(a.before, n+1)
 		a.before = before
@@ -578,40 +593,93 @@ func (a *Asm) Finish() ([]byte, error) {
 		before[n] = int32(m)
 		sums := growUnclear(a.sums, m+1)
 		a.sums = sums
-		for changed := true; changed && len(open) > 0; {
-			changed = false
-			a.Steps += m + len(open)
-			sum := int32(0)
-			for q, j := range cand {
-				sums[q] = sum
-				if short[j] {
-					sum += int32(fixups[j].kind()) + 2
-				}
+		a.Steps += m + len(open)
+		sum := int32(0)
+		for q, j := range cand {
+			sums[q] = sum
+			if short[j] {
+				sum += int32(fixups[j].kind()) + 2
 			}
-			sums[m] = sum
+		}
+		sums[m] = sum
+		// dists holds each open jump's displacement, by its place in open,
+		// and past them the jumps the last round shortened, by place in
+		// cand, in order, and after those the ones this round shortens:
+		// no jump is shortened twice, so both lists fit in open's length.
+		dists := growUnclear(a.dists, 2*len(open))
+		a.dists = dists
+		news := dists[len(open):]
+		last := 0
+		kept := open[:0]
+		for _, q := range open {
+			i := int(cand[q])
+			f := fixups[i]
+			start := int(f.start)
+			from := start + 2 - int(sums[q])
+			to := int(labels[f.label].pos)
+			d := to - int(sums[before[labels[f.label].first]]) - from
+			if to > start {
+				// A label past it comes nearer by what it loses itself.
+				d -= int(f.kind()) + 2
+			}
+			shortLo, shortSpan := 128, uint(255)
+			if padActive && i < padN {
+				shortLo, shortSpan = 112, uint(223)
+			}
+			if uint(d+shortLo) <= shortSpan {
+				short[i] = true
+				news[last] = q
+				last++
+			} else {
+				dists[len(kept)] = int32(d)
+				kept = append(kept, q)
+			}
+		}
+		open = kept
+		for last > 0 && len(open) > 0 {
+			// The jumps the last round shortened, by place in cand: k is
+			// the first past the open jump's place q. A jump's label past
+			// it (a place in cand past q) comes nearer by what those
+			// between q and it remove, one before it by what those
+			// between it and q remove.
+			was := news[:last]
+			made := last
+			a.Steps += len(open) + last
 			kept := open[:0]
-			for _, q := range open {
+			k := 0
+			for x, q := range open {
+				for k < len(was) && was[k] < q {
+					k++
+				}
 				i := int(cand[q])
 				f := fixups[i]
-				start := int(f.start)
-				from := start + 2 - int(sums[q])
-				to := int(labels[f.label].pos)
-				d := to - int(sums[before[labels[f.label].first]]) - from
-				if to > start {
-					// A label past it comes nearer by what it loses itself.
-					d -= int(f.kind()) + 2
+				d := int(dists[x])
+				if to := before[labels[f.label].first]; to > q {
+					for j := k; j < len(was) && was[j] < to; j++ {
+						d -= int(fixups[cand[was[j]]].kind()) + 2
+						a.Steps++
+					}
+				} else {
+					for j := k - 1; j >= 0 && was[j] >= to; j-- {
+						d += int(fixups[cand[was[j]]].kind()) + 2
+						a.Steps++
+					}
 				}
 				shortLo, shortSpan := 128, uint(255)
 				if padActive && i < padN {
 					shortLo, shortSpan = 112, uint(223)
 				}
 				if uint(d+shortLo) <= shortSpan {
-					short[i], changed = true, true
+					short[i] = true
+					news[made] = q
+					made++
 				} else {
+					dists[len(kept)] = int32(d)
 					kept = append(kept, q)
 				}
 			}
 			open = kept
+			last = copy(news, news[last:made])
 		}
 		a.openQ = cand[:0]
 	}

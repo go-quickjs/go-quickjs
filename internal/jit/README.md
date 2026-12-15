@@ -7039,6 +7039,28 @@ line; growth, out of line, records that the buffer outgrew its room.
 an instruction's bytes through one bounds check of a fixed window; its
 `Finish` takes a direct pass where no jump was shortened and builds the
 shortening rounds' tables only where a jump is still open after the first.
+Its first walk shortens each jump that fits a byte with every other jump
+long -- all that V8's x64 assembler shortens, which assembles a function
+twice and shortens in the second what fit in the first
+(`FinalizeJumpOptimizationInfo`, `is_optimizable_farjmp`) -- and keeps
+open those that may fit once others are; its rounds then shorten those,
+each round what fits as the rounds before left the code, until one
+shortens none (Go's assembler goes the other way: every forward branch
+short at first, the function assembled again while one overflows). A
+chain takes a round a link: an addition's tests of its operands
+(`stringAddCall`), conditional jumps a few bytes apart to its one call,
+the farther fitting only once the nearer are shortened, take three
+rounds where code without them takes one, and 5 is the most a compile
+of the V8 suite, Octane, Are We Fast Yet or the micro-benchmarks takes.
+The first round takes each open jump's displacement from one sum over
+the jumps shortened and open; each after it takes off it only what the
+jumps the last round shortened between the jump and its label remove,
+walking the jumps still open and those just shortened, not every jump
+again. Made anew each round, the sums had made the encoding of
+`TestJITCompileLinear`'s hints shape at 8,000 statements, whose
+additions are those chains, 37 times the steps at 1,000, whose
+additions a string builder makes and which take one round; it is 15
+times now, for 12 times the jumps, the code the same.
 arm64's loads and stores of a scaled offset, a 48-bit `MovImm` and a
 branch in code without pools take a direct path, and `FinishInto` copies
 the words at once on a little-endian host; `ReserveInto` makes the code in

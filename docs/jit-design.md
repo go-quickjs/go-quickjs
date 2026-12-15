@@ -5570,7 +5570,11 @@ and may go before it; the projection counts it after.
       nothing is hoisted from its loop), OSR's entries at the header's
       PC, the back edge's poll (on the edge into the body, still once a
       turn), and the phis, which sit in the test and not in the marked
-      header. Marking the dominating entry as the header would answer
+      header -- and the string builders (`stringBuilders`), which look
+      for a web's phi at a marked header: the hints shape's 16,000
+      additions at 8,000 statements stay calls of Go, each with
+      `stringAddCall`'s tests of its operands, where at 1,000 statements
+      its 2,000 are a builder's appends. Marking the dominating entry as the header would answer
       them all, but moves OSR entries, polls and phi placement: a change
       of its own, with its own gates.
     - The emission's and the encoding's lists -- mir's cold paths, the
@@ -5591,6 +5595,30 @@ and may go before it; the projection counts it after.
       Octane's five compile-heavy programs, workspaces pooled, ran 0.8
       to 2% longer in all five: the count each value pays costs every
       compile what a process's first large one saves.
+    - The encoding's rounds, answered: `TestJITCompileLinear` had held
+      the encoding to 48 times the steps for eight times the values,
+      every other phase to 24, its hints shape's encoding at 8,000
+      statements 37.3 times that at 1,000. Not the code's size: its
+      shape. At 8,000 the string builders miss the loop (above), and
+      each of its 16,000 additions tests its operands with conditional
+      jumps a few bytes apart to its one call (`stringAddCall`), the
+      farther fitting a byte only once the nearer are shortened: three
+      of amd64 `Finish`'s rounds, each a walk of all 616,080 jumps
+      shortened and open, where 1,000 statements take one. The rounds
+      after the first now walk only the jumps still open and those the
+      round before shortened, each open jump's displacement kept: 15.2
+      times the steps for 12.1 times the jumps, the code the same
+      (`compilediff native`, held: amd64's 297 compiles of Are We Fast
+      Yet, the V8 suite's 100, the micro-benchmarks' 978 and every
+      compile of Octane's programs that two runs of one build make
+      alike), and every phase is held to 24 times. Octane's five
+      compile-heavy programs' encoding takes 45 to 57% fewer steps,
+      its time within the runs' spread (`-jitcompile 10`, Threadripper
+      PRO 9985WX). No compile of the suites, Web Tooling's included,
+      takes more than 5 rounds. V8's x64 assembler takes none: it
+      assembles twice and shortens what fit a byte with every jump
+      long (`FinalizeJumpOptimizationInfo`), and leaves the chains'
+      farther jumps long.
 
 ### Stage 8: allocation and final shapes
 
