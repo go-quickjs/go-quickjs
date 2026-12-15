@@ -229,3 +229,42 @@ func TestStackEndInsideAllocation(t *testing.T) {
 		r.ReleaseClosed()
 	}
 }
+
+// TestSweepLeavesTheHighWater pins that a sweep of the stale slots
+// (sweepStaleSlots), made while frames run, clears past the running
+// frame's top but leaves the stack's high water: a caller's registers past
+// its callee's frame -- a window of more arguments than the callee has
+// parameters, the callee's frame starting at the window -- are written
+// again once the callee returns and the caller's top is put back, with no
+// raise of the high water, and the turn's end must clear them. A sweep had
+// lowered the high water to the callee's top, below them, and what they
+// held then stayed past what endTurn and ReleaseClosed clear:
+// TestJITManySlots' 40-argument call left six arguments so, in a few runs
+// in a hundred.
+func TestSweepLeavesTheHighWater(t *testing.T) {
+	t.Parallel()
+	var seen bool
+	r := newTestRuntime(t, Config{}.withReleaseCheck(t, &seen))
+	// A caller's frame to 60, its callee's to 40, which runs: a slot of the
+	// caller's past the callee's top holds what its window held.
+	r.stackTop, r.stackHigh = 40, 60
+	r.stack[50] = Obj(r.newArrayFrom([]Value{Int(1)}))
+	r.sweptEpoch = gcEpoch.Load() - 1
+	r.sweepStaleSlots(r.stackTop)
+	if r.stack[50] != (Value{}) {
+		t.Fatalf("the sweep left slot 50 past the top: %v", r.stack[50])
+	}
+	if r.stackHigh != 60 {
+		t.Fatalf("the sweep moved the high water to %d, below the caller's frame", r.stackHigh)
+	}
+	// The callee returns: the caller's top put back, its window written
+	// again for its next call, and the turn ends.
+	r.stackTop = 60
+	r.stack[50] = Obj(r.newArrayFrom([]Value{Int(1)}))
+	r.stackTop = 0
+	r.endTurn()
+	if r.stack[50] != (Value{}) {
+		t.Fatalf("the turn's end left slot 50, past the high water %d", r.stackHigh)
+	}
+	releaseChecked(t, r, &seen)
+}

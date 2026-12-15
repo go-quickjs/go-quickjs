@@ -45,6 +45,17 @@ func newGCSentinel() {
 // stack's stale slots when the collector has run since it last did: those above sp, the running frame's operand stack
 // pointer, whose window ends at stackTop, and the windows of the frames that
 // have returned, up to the highest the stack has reached.
+//
+// It leaves the high water where it is. The frames below the running one
+// go on past its top: a caller's registers past a callee's frame -- a
+// call's window of more arguments than its callee has parameters, whose
+// frame starts at the window -- which it writes again once the callee
+// returns and its top is put back, with no raise of the high water, as
+// what is below its top. Lowered to the running frame's top, the high
+// water had been below them, and what they held then stayed past what the
+// turn's end clears, and went back to the pool with a closed runtime's
+// stack: TestJITManySlots' 40-argument call left six arguments so. Only
+// endTurn, where nothing runs, lowers it.
 func (r *Runtime) sweepStaleSlots(sp int) {
 	// The WeakMaps the collector has found gone are reported a little after
 	// it has run, and are released as soon as they are.
@@ -65,10 +76,6 @@ func (r *Runtime) sweepStaleSlots(sp int) {
 	}
 	if r.stackHigh > r.stackTop {
 		clear(r.stack[r.stackTop:r.stackHigh])
-		r.stackHigh = r.stackTop
-		if jitStackHighLowered != nil {
-			jitStackHighLowered(r)
-		}
 	}
 	r.clearReturnedFrames()
 }

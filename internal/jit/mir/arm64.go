@@ -247,6 +247,7 @@ const (
 	a64ColdStringAbsent
 	a64ColdNumberGo
 	a64ColdIterClose
+	a64ColdWindowHighWater
 )
 
 // a64Cold is amd64's amd64Cold: a kind's fields are those of amd64's of
@@ -262,6 +263,7 @@ const (
 //	ModStub            l1 done; op stub; r, flags the F registers of x and y
 //	ModGo              l1 done, l2 stub; r, flags the F registers of x and y
 //	NumberGo           v; l1 done; r the F register of the result
+//	WindowHighWater    amd64's; i1 a second scratch register
 //
 // Of amd64's Eq... kinds it has EqGo alone, and no TruthOther.
 type a64Cold struct {
@@ -2092,6 +2094,23 @@ func (c *a64Compiler) runCold(i int) {
 		}
 		c.a.Load(a64RetNum, c.kvr(), at+c.enc.NumOffset)
 		c.a.B(it.l1)
+	case a64ColdWindowHighWater:
+		// As amd64's: a generic call's window past its callee's
+		// parameters, the high water raised past it.
+		locals, t, u := arm64.Reg(it.op), it.r, arm64.Reg(it.i1)
+		c.a.Bind(it.l0)
+		c.a.Load(t, a64Ctx, abi.OffStackBase)
+		c.a.Op(arm64.Sub, a64A, locals, t, true)
+		c.a.ShiftImm(arm64.Lsr, a64A, a64A, 4, true)
+		c.a.AddImm(a64A, a64A, int64(it.i0), true)
+		kept := c.a.NewLabel()
+		c.a.Load(t, a64Ctx, abi.OffStackHigh)
+		c.a.Load(u, t, 0)
+		c.a.Cmp(a64A, u, true)
+		c.a.BCond(arm64.LS, kept)
+		c.a.Store(t, 0, a64A)
+		c.a.Bind(kept)
+		c.a.B(it.l1)
 	case a64ColdCallEntryRaise:
 		const at, top = arm64.Reg(5), arm64.Reg(6)
 		c.a.Bind(it.l0)
@@ -3074,6 +3093,22 @@ func (c *a64Compiler) joinCheck(v *ssa.Value) {
 	}
 	c.a.B(c.joinLeft)
 	c.a.Bind(joined)
+}
+
+// windowHighWater is amd64's: the VM's stack's high water raised past the
+// n slots of the window at D. It uses A, B and C.
+func (c *a64Compiler) windowHighWater(n int) {
+	c.a.Load(a64A, a64Ctx, abi.OffStackBase)
+	c.a.Op(arm64.Sub, a64A, a64D, a64A, true)
+	c.a.ShiftImm(arm64.Lsr, a64A, a64A, 4, true)
+	c.a.AddImm(a64A, a64A, int64(n), true)
+	kept := c.a.NewLabel()
+	c.a.Load(a64B, a64Ctx, abi.OffStackHigh)
+	c.a.Load(a64C, a64B, 0)
+	c.a.Cmp(a64A, a64C, true)
+	c.a.BCond(arm64.LS, kept)
+	c.a.Store(a64B, 0, a64A)
+	c.a.Bind(kept)
 }
 
 // callEntry is the function's call entry, as amd64's. It uses every
@@ -6575,6 +6610,9 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 				c.directOperand(v, v.Args[m+1+i], a64D, int32(2+i)*vs)
 			}
 		}
+		if n := windowSlots(site); windowPastCallee(sites, n) {
+			c.windowHighWater(n)
+		}
 	}
 	if direct {
 		// The callee's frame's address, in D, which pointerWord does not
@@ -7831,13 +7869,23 @@ func (c *a64Compiler) windowArgsTo(argc int, locals, ctx, a arm64.Reg) {
 }
 
 // genWindowSetup is amd64's: a generic call's of register code, its
-// callee's window at locals, its link in a64CallLink. It leaves the
+// callee's window at locals, its link in a64CallLink, a window past the
+// callee's parameters raising the high water out of line. It leaves the
 // callee's context in ctx; it uses a, b and u.
 func (c *a64Compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b, u arm64.Reg) {
 	vs := int32(c.enc.ValueSize)
-	loop, filled := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(a64A, uint64(2+windowArgc(site)))
+	loop, filled, past := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	n := 2 + windowArgc(site)
+	c.movImm(a64A, uint64(n))
+	// Undefined in u before the check: past it, a plain call's receiver is
+	// written of it; the cold path uses a, which is read again past it.
 	c.movImm(u, c.enc.Undefined)
+	if n > 2 {
+		c.a.Load(b, a64CallLink, c.enc.LinkParams)
+		c.a.Cmp(a64A, b, true)
+		c.a.BCond(arm64.HI, past)
+		c.addCold(a64Cold{kind: a64ColdWindowHighWater, l0: past, l1: filled, i0: int32(n), i1: int32(a), op: uint64(locals), r: b})
+	}
 	c.a.Bind(loop)
 	c.a.Load(b, a64CallLink, c.enc.LinkParams)
 	c.a.Cmp(a64A, b, true)
@@ -12244,6 +12292,8 @@ func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64) {
 	for i, x := range v.Args {
 		c.directOperand(v, x, a64D, windowGoDisp(i, method, vs))
 	}
+	// As amd64's: the high water past the window.
+	c.windowHighWater(int(room))
 	c.goCatch = c.catchStub(v)
 	c.goCalling(st, &stub)
 	c.goCatch = 0

@@ -58,8 +58,17 @@ alone, its operands, its registers' homes and its record past them
 callee's window past the record: the stack's top while it runs is that
 frame's end, where a window Go makes for a call from it starts, the
 callee's record in the frame's last two slots, which are its record's
-and hold nothing live of its own. Where a recursion is bound by the
-stack's slots rather than the frame count, its depth is what each tier's
+and hold nothing live of its own. The callee's entry raises the stack's
+high water past the frame it makes; a call that gives more arguments
+than its callee has parameters, whose window may reach past that frame,
+raises it past the window itself (mir's `windowHighWater`), as does a
+call of Go of more operands than the context holds, so that the turn's
+end clears what the window held (`TestJITCallWindowRaisesHighWater`).
+A sweep of the stale slots while frames run leaves the high water where
+it is: a caller's registers past its callee's frame are written again
+once the callee returns (`TestSweepLeavesTheHighWater`). Where a
+recursion is bound by the stack's slots rather than the frame count, its
+depth is what each tier's
 frames' sizes give, an optimized frame's its own
 (`TestJITSlotBoundRecursionDepth`).
 Go finds an optimized caller's level from its callee's record: the

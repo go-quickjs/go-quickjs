@@ -5371,6 +5371,37 @@ func (c *core) frameSize() int { return c.f.FrameLocals + c.f.Scratch + c.pastSt
 // pastStack.
 func (c *core) callFrameSize() int { return c.callRegs() + c.f.Scratch + c.pastStack() }
 
+// windowSlots is how many slots register code's native call of site
+// (ssa.CallSite's Window) writes to its callee's window, past the VM's
+// stack's top: the function and the receiver, and from 2 the arguments
+// the call gives there -- none of f.apply(x, arguments)'s, whose callee's
+// parameters are written of the frame's arguments (windowForward).
+func windowSlots(site *ssa.CallSite) int {
+	switch {
+	case site.Forward:
+		return 2
+	case site.Accessor != ssa.AccessorNone:
+		return 2 + site.Argc
+	}
+	return 2 + windowArgc(site)
+}
+
+// windowPastCallee reports whether a native call's window of n slots
+// (windowSlots) may reach past what its callee's call entry raises the
+// VM's stack's high water to: never past a site's callee's parameters
+// (ssa.CallSite's Params), nor past those of a callee that keeps its
+// arguments (FrameArgs), whose argument area holds as many as its context
+// does (abi.MaxGoArgs). A callee none of the sites is (generic) is
+// weighed at run time, by its link's parameters (genWindowSetup).
+func windowPastCallee(sites []*ssa.CallSite, n int) bool {
+	for _, t := range sites {
+		if n > t.Params && !(t.FrameArgs && n-2 <= abi.MaxGoArgs) {
+			return true
+		}
+	}
+	return false
+}
+
 // capturedPastParams reports whether a register a call entry's cells take
 // (cellsTake) is past the parameters of a frame a native call entered
 // with them alone (ssa.Func's ParamsOnly): undefined at the start, which a

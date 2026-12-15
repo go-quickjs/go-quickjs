@@ -321,6 +321,7 @@ const (
 	amd64ColdStringAbsent
 	amd64ColdNumberGo
 	amd64ColdIterClose
+	amd64ColdWindowHighWater
 )
 
 // amd64Cold is a cold path as data, added (addCold) in place of a closure,
@@ -426,6 +427,8 @@ const (
 //	StringAbsent       l1 done, l2 stub
 //	NumberGo           v; l1 done
 //	IterClose          v; l1 closed, l2 stub
+//	WindowHighWater    l1 back; i0 the window's slots; op its address's
+//	                   register; r a scratch register
 //
 // "The budget" is the budget loop the path was added in (setBudget),
 // which it runs with. The zero-length func field makes the type not
@@ -1808,6 +1811,23 @@ func (c *compiler) runCold(i int) {
 		c.a.MovQToX(xScratch0, scratchA)
 		c.arrayGuards(c.gpr(it.v.Args[0], scratchC), c.f.ArrayProtos, fail)
 		c.a.MovQFromX(scratchA, xScratch0)
+		c.a.Jmp(it.l1)
+	case amd64ColdWindowHighWater:
+		// A generic call's window past its callee's parameters
+		// (genWindowSetup): the high water raised past it.
+		locals, t := amd64.Reg(it.op), it.r
+		c.a.Bind(it.l0)
+		c.a.Load(t, regCtx, abi.OffStackBase)
+		c.a.MovRR(scratchA, locals)
+		c.a.Op(amd64.Sub, scratchA, t, true)
+		c.a.ShiftImm(amd64.Shr, scratchA, 4, true)
+		c.a.OpImm(amd64.Add, scratchA, it.i0, true)
+		kept := c.a.NewLabel()
+		c.a.Load(t, regCtx, abi.OffStackHigh)
+		c.a.CmpMem(scratchA, t, 0, true)
+		c.a.Jcc(amd64.CondBE, kept)
+		c.a.Store(t, 0, scratchA)
+		c.a.Bind(kept)
 		c.a.Jmp(it.l1)
 	case amd64ColdCallEntryRaise:
 		const at, top = amd64.R9, amd64.R10
@@ -3986,6 +4006,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			for i := range site.Argc {
 				c.directOperand(v, v.Args[m+1+i], true, int32(2+i)*vs, &inC)
 			}
+		}
+		if n := windowSlots(site); windowPastCallee(sites, n) {
+			c.windowHighWater(n)
 		}
 	}
 	if direct {
@@ -8938,6 +8961,9 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo) {
 	for i, x := range v.Args {
 		c.directOperand(v, x, true, windowGoDisp(i, method, vs), &inC)
 	}
+	// Past what the frame Go makes there raises the high water to: the
+	// callee's own, of fewer parameters than the call has arguments.
+	c.windowHighWater(int(room))
 	c.goCatch = c.catchStub(v)
 	c.goCalling(st, &stub)
 	c.goCatch = 0
@@ -11170,6 +11196,30 @@ func (c *compiler) windowAccessor(v *ssa.Value, site *ssa.CallSite, fn bool, inC
 	}
 }
 
+// windowHighWater raises the VM's stack's high water past the n slots of
+// a call's window, at the address in xScratch2, which the call wrote past
+// the stack's top: a native call's, where they reach past what the
+// callee's call entry raises it to (windowPastCallee) -- more arguments
+// than its parameters -- and a call of Go's of more operands than the
+// context holds (goCallWindow), whose callee's frame Go makes there to
+// its own size. Past it, a sweep that had lowered the high water to the
+// top would leave them uncleared, holding what they held, and a closed
+// runtime's stack would go back to the pool with them. It uses scratchA
+// and scratchB.
+func (c *compiler) windowHighWater(n int) {
+	c.a.MovQFromX(scratchA, xScratch2)
+	c.a.Load(scratchB, regCtx, abi.OffStackBase)
+	c.a.Op(amd64.Sub, scratchA, scratchB, true)
+	c.a.ShiftImm(amd64.Shr, scratchA, 4, true)
+	c.a.OpImm(amd64.Add, scratchA, int32(n), true)
+	kept := c.a.NewLabel()
+	c.a.Load(scratchB, regCtx, abi.OffStackHigh)
+	c.a.CmpMem(scratchA, scratchB, 0, true)
+	c.a.Jcc(amd64.CondBE, kept)
+	c.a.Store(scratchB, 0, scratchA)
+	c.a.Bind(kept)
+}
+
 // windowArgc is how many arguments register code's native call of t
 // writes to its callee's window: the call's, but for one through
 // Function.prototype.call (ssa.CallSite's Via), whose first is the
@@ -11275,12 +11325,21 @@ func (c *compiler) windowArgsTo(argc int, locals, ctx, a amd64.Reg) {
 // (CallThis, which genericCheck found), or, for a plain call, undefined in
 // its receiver's register (genericCheck leaves a function that coerces it
 // to Go); and whether its calls in tail position may give its frame up
-// (abi.LinkTail, Context's TailFrame). It leaves the callee's context in
-// ctx; it uses a and b.
+// (abi.LinkTail, Context's TailFrame). A window past the callee's
+// parameters, which its call entry's frame may not reach, raises the high
+// water past it, out of line (windowHighWater's). It leaves the callee's
+// context in ctx; it uses a and b.
 func (c *compiler) genWindowSetup(site *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	vs := int32(c.enc.ValueSize)
-	loop, filled := c.a.NewLabel(), c.a.NewLabel()
-	c.movImm(scratchA, uint64(2+windowArgc(site)))
+	loop, filled, past := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	n := 2 + windowArgc(site)
+	c.movImm(scratchA, uint64(n))
+	if n > 2 {
+		c.a.Load(b, callLink, c.enc.LinkParams)
+		c.a.Op(amd64.Cmp, scratchA, b, true)
+		c.a.Jcc(amd64.CondA, past)
+		c.addCold(amd64Cold{kind: amd64ColdWindowHighWater, l0: past, l1: filled, i0: int32(n), op: uint64(locals), r: b})
+	}
 	c.a.Bind(loop)
 	c.a.Load(b, callLink, c.enc.LinkParams)
 	c.a.Op(amd64.Cmp, scratchA, b, true)

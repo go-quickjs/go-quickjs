@@ -4893,7 +4893,11 @@ zeroes wherever it lowers the high water): a call writes only what it knows
 -- the function, the receiver, the arguments -- and jumps there with where
 it returns to, the callee's closure and its link in registers, and the
 callee's return hands the result back in registers, to where the call's
-frame record says ("The frame record"). The call's state is a static description (`abi.CallState`),
+frame record says ("The frame record"). A call that gives more arguments
+than its callee's parameters, or than the argument area of a callee that
+keeps them holds (`abi.MaxGoArgs`), writes a window that may reach past
+that frame, and raises the high water past it itself (`windowHighWater`).
+The call's state is a static description (`abi.CallState`),
 every register the window does not hold as it is, which Go expands only
 where it needs the caller's frame (`jit.ExpandCall`). Its
 description names where each value's words are after the call, as V8's
