@@ -530,6 +530,7 @@ func jitArgsElemReadable(o, k Value) bool {
 // marked so already. It reports whether it learned it.
 func jitRegArgsElemSeen(l *jitEntry, rpc int, o, k Value) bool {
 	pc := int32(rpc) | jitArgsRead
+	l.hintSteps += len(l.typedReads)
 	if !jitArgsElemReadable(o, k) || slices.Contains(l.typedReads, pc) {
 		return false
 	}
@@ -557,6 +558,7 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 	}
 	pc := int32(rpc) | jitArgsRead
 	obj := o.Object()
+	l.hintSteps += len(l.typedReads)
 	if obj.class == ClassArguments {
 		if slices.Contains(l.typedReads, pc) {
 			return false
@@ -652,7 +654,11 @@ func (f *jitRegFeedback) ArgumentsRead(pc int) (ssa.ArgumentsSite, bool) {
 // first has (jitArgsLengthAt), kept with the code.
 func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 	l := f.fb.e
-	if l == nil || !slices.Contains(l.typedReads, int32(rpc)|jitArgsRead) {
+	if l == nil {
+		return ssa.ArgumentsSite{}, false
+	}
+	l.hintSteps += len(l.typedReads)
+	if !slices.Contains(l.typedReads, int32(rpc)|jitArgsRead) {
 		return ssa.ArgumentsSite{}, false
 	}
 	if f.rc.Code[rpc].Op() != bytecode.RGetLength {

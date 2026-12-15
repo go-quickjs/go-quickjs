@@ -947,6 +947,11 @@ type Program struct {
 	// it (the compile package's InlineSize); ssa's inlineSize counts a
 	// slot program's instructions instead.
 	Size int
+	// HintSteps are, for register code's program, the entries of the
+	// hints' lists (the compile package's Hints) its lowering looked at:
+	// a count of work, as ssa.Func's HolderSteps, for the tests that hold
+	// a compile's work linear in a function's size.
+	HintSteps int
 }
 
 // PrologueAt reports whether a frame at pc, its operands depth deep, has

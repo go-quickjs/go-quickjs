@@ -202,7 +202,7 @@ func (f *jitRegFeedback) Operands(pc int) (ssa.Operands, bool) {
 // that met an object, run whole by Go (WholeOps, as jitRegObjectArithSeen
 // learns at a host exit). The hints only grow, and a lowering made before
 // they grew is made again (regLowering).
-func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8) {
+func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8, steps *int) {
 	var seenStrReads, seenElemReads, seenAdds, seenWhole []uint64
 	n := len(rc.Code)
 	for rpc, k := range ops {
@@ -212,9 +212,9 @@ func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8) {
 			// they are: as jitRegIndexSeen hints each at an exit.
 			switch jitElemReadOf(rc.Code[rpc].Op(), abi.ElemSeen(k)) {
 			case jitElemString:
-				jitHintAppend(&h.StringReads, &seenStrReads, n, int32(rpc))
+				jitHintAppend(&h.StringReads, &seenStrReads, n, int32(rpc), steps)
 			case jitElemKeyed:
-				jitHintAppend(&h.ElementReads, &seenElemReads, n, int32(rpc))
+				jitHintAppend(&h.ElementReads, &seenElemReads, n, int32(rpc), steps)
 			}
 		}
 		if k&uint8(abi.OperandString|abi.OperandOther) == 0 || rpc >= n {
@@ -223,7 +223,7 @@ func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8) {
 		switch rc.Code[rpc].Op() {
 		case bytecode.RAdd, bytecode.RAddI, bytecode.RAddI32, bytecode.RAddII32:
 			if k&uint8(abi.OperandString) != 0 {
-				jitHintAppend(&h.StringAdds, &seenAdds, n, int32(rpc))
+				jitHintAppend(&h.StringAdds, &seenAdds, n, int32(rpc), steps)
 			}
 		}
 		switch rc.Code[rpc].Op() {
@@ -232,7 +232,7 @@ func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8) {
 			bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
 			bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
 			if k&uint8(abi.OperandOther) != 0 {
-				jitHintAppend(&h.WholeOps, &seenWhole, n, int32(rpc))
+				jitHintAppend(&h.WholeOps, &seenWhole, n, int32(rpc), steps)
 			}
 		}
 	}

@@ -334,13 +334,18 @@ func TestLowerRegStoredValues(t *testing.T) {
 	}
 }
 
+// regHinted finds a PC in a short list by a look at each entry, and in a
+// long one, sorted, by a binary search, its steps (ir.Program's
+// HintSteps) the entries looked at: a short list's length, a long one's
+// logarithm.
 func TestHintSetLarge(t *testing.T) {
 	t.Parallel()
 	unsorted := []int32{10, 2, 14, 6}
 	for i := range uint32(16) {
 		want := i == 2 || i == 6 || i == 10 || i == 14
-		if got := regHinted(unsorted, i); got != want {
-			t.Fatalf("small regHinted(%d) = %v, want %v", i, got, want)
+		steps := 0
+		if got := regHinted(unsorted, i, &steps); got != want || steps != len(unsorted) {
+			t.Fatalf("small regHinted(%d) = %v in %d steps, want %v in %d", i, got, steps, want, len(unsorted))
 		}
 	}
 	var pcs []int32
@@ -350,8 +355,13 @@ func TestHintSetLarge(t *testing.T) {
 	pcs = append(pcs, 120)
 	for i := range uint32(130) {
 		want := (i < 80 && i%2 == 0) || i == 120
-		if got := regHinted(pcs, i); got != want {
-			t.Fatalf("regHinted(%d) = %v, want %v", i, got, want)
+		steps := 0
+		if got := regHinted(pcs, i, &steps); got != want || steps != 6 {
+			t.Fatalf("regHinted(%d) = %v in %d steps, want %v in 6", i, got, steps, want)
 		}
+	}
+	steps := 0
+	if regHinted(nil, 3, &steps) || steps != 0 {
+		t.Fatalf("regHinted of no hints: %d steps", steps)
 	}
 }

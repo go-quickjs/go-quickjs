@@ -84,6 +84,12 @@ type jitLearned struct {
 	// and the element reads made as numbers that met what is none
 	// (jitRegElemSeen, jitRegStringAddSeen).
 	regHints jitcompile.Hints
+	// hintSteps are the entries the recording of regHints and of the
+	// element lists above looked at (jitHintAppend, jitHintInsert,
+	// jitHintHas, jitRegIndexSeen): a count of work, as ssa.Func's
+	// HolderSteps, which TestJITCompileWork and TestJITCompileLinear hold
+	// linear in a function's size.
+	hintSteps int
 	// genSteps are the loops' steps that have met generators the code may
 	// resume natively (ssa.GenStepFeedback), with the generators' closures,
 	// which keep alive what the code compares their closures with.

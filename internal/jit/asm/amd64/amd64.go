@@ -93,8 +93,10 @@ type Asm struct {
 	open, openQ, sums []int32
 	// Steps counts Finish's steps in the loops whose length is not the
 	// fixups': its rounds' walks of the jumps shortened and open, each
-	// round's as long as the list. A caller that times its compiles adds
-	// them to the encoding's (mir's Times).
+	// round's as long as the list, and PadJCC's rounds (finishPadJCC),
+	// each the fixups it walks again and the jumps shortened it checks. A
+	// caller that times its compiles adds them to the encoding's (mir's
+	// Times).
 	Steps int
 	// aligned says the code has alignments (Align).
 	aligned bool
@@ -807,6 +809,7 @@ func (a *Asm) finishPadJCC(short []bool, force bool) ([]byte, bool, error) {
 			}
 		}
 		before[padN] = int32(sum)
+		a.Steps += padN - first + len(shortIdx)
 		if !anyPad && !force {
 			a.open = shortIdx[:0]
 			return nil, false, nil
@@ -844,6 +847,7 @@ func (a *Asm) finishPadJCC(short []bool, force bool) ([]byte, bool, error) {
 	// Interior hot padding or an earlier cold jump losing rel8 shortening can
 	// push a cold jump past rel8 range, so converge short[padN..n-1] here.
 	for {
+		a.Steps += 2 * (n - padN)
 		sum := int(before[padN])
 		if !a.aligned {
 			for i := padN; i < n; i++ {

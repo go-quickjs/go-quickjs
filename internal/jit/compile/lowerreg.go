@@ -3,6 +3,7 @@ package compile
 import (
 	"fmt"
 	"maps"
+	"math/bits"
 	"slices"
 	"sync"
 
@@ -80,16 +81,19 @@ func LowerRegInlineWith(rc *bytecode.RegCode, fn *bytecode.Function, h Hints) (*
 }
 
 // regHinted reports whether the program's instruction of register pc rpc
-// is one of pcs, a hint's register pcs (sorted ascending when len >= 32).
-func regHinted(pcs []int32, rpc uint32) bool {
-	return len(pcs) != 0 && regHintedSlow(pcs, rpc)
+// is one of pcs, a hint's register pcs (sorted ascending when len >= 32),
+// adding to *steps the entries it looked at (ir.Program's HintSteps).
+func regHinted(pcs []int32, rpc uint32, steps *int) bool {
+	return len(pcs) != 0 && regHintedSlow(pcs, rpc, steps)
 }
 
 //go:noinline
-func regHintedSlow(pcs []int32, rpc uint32) bool {
+func regHintedSlow(pcs []int32, rpc uint32, steps *int) bool {
 	if len(pcs) < 32 {
+		*steps += len(pcs)
 		return slices.Contains(pcs, int32(rpc))
 	}
+	*steps += bits.Len(uint(len(pcs)))
 	_, ok := slices.BinarySearch(pcs, int32(rpc))
 	return ok
 }
@@ -112,6 +116,7 @@ func regSoleOrigin(p *ir.Program, pc int) bool {
 // unmarked, a closure's s += x had made a new string at each call.
 func regHints(rc *bytecode.RegCode, p *ir.Program, h Hints, after bool) []int32 {
 	var strs []int32
+	steps := &p.HintSteps
 	for pc := range p.Code {
 		in := &p.Code[pc]
 		if p.Maps[pc].Depth < 0 {
@@ -119,26 +124,26 @@ func regHints(rc *bytecode.RegCode, p *ir.Program, h Hints, after bool) []int32 
 		}
 		rpc := p.Origin[pc]
 		switch {
-		case !after && (in.Op == ir.Binary || in.Op == ir.StringAdd) && regHinted(h.WholeOps, rpc) && regSoleOrigin(p, pc):
+		case !after && (in.Op == ir.Binary || in.Op == ir.StringAdd) && regHinted(h.WholeOps, rpc, steps) && regSoleOrigin(p, pc):
 			// An operator that met an object (Hints' WholeOps): run whole,
 			// a string's addition among them -- append's too.
 			if host := regHostAt(rc, int(rpc)); host.Whole {
 				*in = host
 			}
-		case !after && in.Op == ir.Branch && regHinted(h.WholeOps, rpc) &&
+		case !after && in.Op == ir.Branch && regHinted(h.WholeOps, rpc, steps) &&
 			(in.Operator == ir.Eq && !in.Strict && regLooseEq(rc.Code[rpc].Op()) && regSoleOrigin(p, pc) || regRelational(rc.Code[rpc].Op()) && regWholeBranch(p, pc)):
 			// A loose equality that compared an object with a primitive, a
 			// relational comparison that met an object: compared whole by
 			// Go, which may run the object's conversion, the branch taken
 			// on its answer.
 			in.Whole = true
-		case !after && in.Op == ir.Binary && in.Operator == ir.Add && regHinted(h.StringAdds, rpc):
+		case !after && in.Op == ir.Binary && in.Operator == ir.Add && regHinted(h.StringAdds, rpc, steps):
 			w := rc.Code[rpc]
 			*in = ir.Instruction{Op: ir.StringAdd, Left: in.Left, Right: in.Right, Dest: in.Dest, Generic: in.Generic,
 				Owned: w.Op() == bytecode.RAdd && w.X()&bytecode.RAddAppend != 0}
-		case after && in.Op == ir.ArrayRead && (regHinted(h.ElementReads, rpc) || regHinted(h.StringReads, rpc)):
+		case after && in.Op == ir.ArrayRead && (regHinted(h.ElementReads, rpc, steps) || regHinted(h.StringReads, rpc, steps)):
 			in.Reference = true
-			if regHinted(h.StringReads, rpc) {
+			if regHinted(h.StringReads, rpc, steps) {
 				strs = append(strs, int32(pc))
 			}
 		}
@@ -232,6 +237,9 @@ type regLowering struct {
 	// past is the register pc after the loads of the boolean boolBranch
 	// lowered last: those before it are Nops.
 	past int
+	// hintSteps are the hints' entries the lowering looked at so far
+	// (ir.Program's HintSteps).
+	hintSteps int
 }
 
 // regScratch is what a lowering grows its program's instructions and analysis
@@ -492,7 +500,7 @@ func (l *regLowering) boolBranch(pc int, reach []bool) bool {
 		return false
 	}
 	w := rc.Code[pc]
-	if regLooseEq(w.Op()) && regHinted(l.m.hints.WholeOps, uint32(pc)) {
+	if regLooseEq(w.Op()) && regHinted(l.m.hints.WholeOps, uint32(pc), &l.hintSteps) {
 		// A loose equality Go compares whole (Hints' WholeOps): the
 		// branch it goes on from (regHints).
 		return false
@@ -973,6 +981,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	}
 	p.Bytes = RegBytes(rc)
 	p.Size = int(p.Bytes[len(p.Bytes)-1])
+	p.HintSteps = l.hintSteps
 	l.handlers(p, start, reach)
 	for pc := range n {
 		w := rc.Code[pc]

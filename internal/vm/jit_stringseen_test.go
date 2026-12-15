@@ -162,6 +162,7 @@ function f(o,a,n){for(let i=0;i<n;i++)o.t+=a;return o.t}`)
 
 func TestJITHintAppendLarge(t *testing.T) {
 	t.Parallel()
+	steps := 0
 	var dst []int32
 	var seen []uint64
 	want := make([]int32, 0, 70)
@@ -170,24 +171,24 @@ func TestJITHintAppendLarge(t *testing.T) {
 		if !slices.Contains(want, pc) {
 			want = append(want, pc)
 		}
-		jitHintAppend(&dst, &seen, 100, pc)
+		jitHintAppend(&dst, &seen, 100, pc, &steps)
 	}
-	jitHintAppend(&dst, &seen, 100, 125)
-	jitHintAppend(&dst, &seen, 100, 125)
+	jitHintAppend(&dst, &seen, 100, 125, &steps)
+	jitHintAppend(&dst, &seen, 100, 125, &steps)
 	want = append(want, 125)
 	if !slices.Equal(dst, want) {
 		t.Fatalf("dst = %v, want %v", dst, want)
 	}
 	var sorted []int32
 	for _, x := range []int32{50, 10, 30, 10, 40, 20, 30} {
-		jitHintInsert(&sorted, x)
+		jitHintInsert(&sorted, x, &steps)
 	}
 	wantSorted := []int32{10, 20, 30, 40, 50}
-	if !slices.Equal(sorted, wantSorted) || !jitHintHas(sorted, 30) || jitHintHas(sorted, 25) {
+	if !slices.Equal(sorted, wantSorted) || !jitHintHas(sorted, 30, &steps) || jitHintHas(sorted, 25, &steps) {
 		t.Fatalf("sorted = %v, want %v", sorted, wantSorted)
 	}
 	snap := slices.Clip(sorted)
-	jitHintInsert(&sorted, 5)
+	jitHintInsert(&sorted, 5, &steps)
 	if !slices.Equal(snap, wantSorted) {
 		t.Fatalf("out-of-order jitHintInsert mutated clipped snapshot: got %v, want %v", snap, wantSorted)
 	}
@@ -196,7 +197,7 @@ func TestJITHintAppendLarge(t *testing.T) {
 	}
 	sorted = append(sorted, 1)
 	snap2 := slices.Clip(sorted)
-	jitHintSortIfGrown(&sorted, len(sorted)-1)
+	jitHintSortIfGrown(&sorted, len(sorted)-1, &steps)
 	if !slices.Equal(snap2, []int32{5, 10, 20, 30, 40, 50, 1}) {
 		t.Fatalf("jitHintSortIfGrown mutated clipped snapshot: got %v", snap2)
 	}

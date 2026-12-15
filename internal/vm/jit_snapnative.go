@@ -59,6 +59,11 @@ type jitNativeData struct {
 	ops     []uint8
 	lattice bool
 	counts  []uint64
+	// steps are the entries of the lists above the answers looked at
+	// (elemIn, typedBigRead): a count of work, as ssa.Func's HolderSteps,
+	// for the tests that hold a compile's work linear in a function's
+	// size.
+	steps int
 }
 
 // jitNativeMethods are the methods answered from a jitNativeData.
@@ -479,6 +484,7 @@ func (d *jitNativeData) keyedRead(pc int) bool {
 // pc, an op, is among list, what the code learned of such accesses.
 func (d *jitNativeData) elemIn(pc int, op ir.Op, list []int32) bool {
 	rpc, ok := d.elemPC(pc, op)
+	d.steps += len(list)
 	return ok && slices.Contains(list, rpc)
 }
 
@@ -488,6 +494,7 @@ func (d *jitNativeData) typedBigRead(pc int) (unsigned, ok bool) {
 	if !ok {
 		return false, false
 	}
+	d.steps += len(d.typedReads)
 	m := jitBigReadAt(d.typedReads, int(rpc))
 	return m&jitBigReadUnsigned != 0, m != 0
 }
