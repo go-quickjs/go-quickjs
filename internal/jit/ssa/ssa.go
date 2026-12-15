@@ -1509,6 +1509,10 @@ type Func struct {
 	// (newHolderSets): each cell or phi of cells looked at, each holder
 	// added, in each round, for the test that a compile's work is linear.
 	HolderSteps int
+	// EscapeRounds are the walks escape analysis made (scalarReplace's
+	// flow), for the test that their count does not grow with the objects
+	// a function leaves unmade.
+	EscapeRounds int
 	// InlinePlans are the frames the build planned to inline (inlineFrame),
 	// taken or refused, for the test that what a build plans is bounded
 	// by what it may inline: a refused one asked again at no fewer slots,

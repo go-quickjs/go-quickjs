@@ -589,6 +589,7 @@ func scalarReplace(f *Func, dom *domTree) (bool, *domTree) {
 		}
 		e.syncEntries()
 		e.flow()
+		f.EscapeRounds++
 		if e.again {
 			e.propagate()
 			continue
@@ -2952,8 +2953,12 @@ func addFrom(v *Value, shape uintptr) *PropertyAdd {
 
 // homes gives each object left unmade its home, past every slot the
 // function's states have, and reports whether they fit the slots an exit
-// may write (abi.MaxRecords); the object with the most properties escapes
-// where they do not.
+// may write (abi.MaxRecords). Where they do not, the objects with the most
+// properties escape, the first of those with as many first, until the rest
+// fit, all in this round. One a round, a function of a few hundred objects
+// alive at once (TestJITKeepsBuiltAgainHoldLinks' 276 arrays, where its
+// slots left room for about 15) had the analysis run again once for each
+// object it made: about 260 rounds of the walk, 19 s of one compile.
 func (e *escaper) homes() bool {
 	f := e.f
 	at := f.slotCount
@@ -2971,23 +2976,36 @@ func (e *escaper) homes() bool {
 		}
 	}
 	at = max(at, f.Locals+f.StackSize)
-	var big *virtual
 	for _, o := range e.objs {
 		if o.escaped {
 			continue
 		}
 		o.home = at
 		at += abi.VirtualFields + o.fields
-		if big == nil || o.fields > big.fields {
-			big = o
+	}
+	if at <= abi.MaxRecords {
+		e.homeAt = at
+		return true
+	}
+	// The objects left unmade, the most properties first and the first of
+	// equals first (a stable sort), escape until the rest fit. Escaping is
+	// a mark here: what an escaped object holds escapes with it at the
+	// next round's propagation, which can only leave more room.
+	big := make([]*virtual, 0, len(e.objs))
+	for _, o := range e.objs {
+		if !o.escaped {
+			big = append(big, o)
 		}
 	}
-	if at > abi.MaxRecords {
-		e.escape(big)
-		return false
+	slices.SortStableFunc(big, func(a, b *virtual) int { return b.fields - a.fields })
+	for _, o := range big {
+		if at <= abi.MaxRecords {
+			break
+		}
+		e.escape(o)
+		at -= abi.VirtualFields + o.fields
 	}
-	e.homeAt = at
-	return true
+	return false
 }
 
 // word is the constant word w, which o's states name, made at o's take.

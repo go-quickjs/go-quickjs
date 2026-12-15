@@ -16,6 +16,25 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
+// linearObjectsSource is a function of n arrays alive at once, each made
+// by a literal of its own and read after a call -- objects escape analysis
+// may leave unmade (ssa's scalarReplace), more than an exit's records have
+// room for at a few hundred, below the slots (abi.MaxRecords) past which
+// it makes them all at once.
+func linearObjectsSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %sCall(x) { return x + 1; }\nfunction %s(a, b) {\nvar c = a;\n", name, name)
+	for i := range n {
+		fmt.Fprintf(&b, "let o%d = [%d];\n", i, i)
+	}
+	fmt.Fprintf(&b, "c = %sCall(c)", name)
+	for i := range n {
+		fmt.Fprintf(&b, " + o%d[0]", i)
+	}
+	b.WriteString(";\nreturn c + b;\n}\n")
+	return b.String()
+}
+
 // linearBlocksSource is a loop of n values, each written in a block of
 // its own, an if's, and all of them live across every block: n values
 // live across 2n ends of branches.
@@ -245,8 +264,9 @@ type linearCompile struct {
 	// What a compile costs a workspace grown by the compiles before it is
 	// TestJITCompileWork's warm figures.
 	steps, bytes [][mir.NumPhases]int64
-	// licm is the steps of Optimize's licm (ssa.Func's LicmSteps).
-	licm int
+	// licm is the steps of Optimize's licm (ssa.Func's LicmSteps), and
+	// escapeRounds its escape analysis' walks (EscapeRounds).
+	licm, escapeRounds int
 	// values is how many values Optimize leaves (ssa.Func's NumValues).
 	values int
 	// lowerHints, recordHints and feedback are the steps of the lowering's
@@ -320,7 +340,7 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	jitRegShape(f, e.p, cl, cl.reg)
 	ab := alloc()
 	ssa.Optimize(f)
-	c.licm = f.LicmSteps
+	c.licm, c.escapeRounds = f.LicmSteps, f.EscapeRounds
 	c.values = f.NumValues()
 	a2 := alloc()
 	opts := mir.Settings()
@@ -443,6 +463,11 @@ var linearLicmExits = map[string]func(int) int{"breaks": linearBreaksExits}
 // records them and the lowering asks them (ir.Program's HintSteps), which
 // searched from their start took 64 times the steps, and of the
 // feedback's answers to the build.
+//
+// And escape analysis walks a function as many times however many objects
+// it leaves unmade: those past what an exit's records have room for had
+// escaped one a walk (ssa's homes), 260 walks and 19 s for a function of
+// 276 arrays alive at once (objects).
 func TestJITCompileLinear(t *testing.T) {
 	if !jitSSABackend || testing.Short() {
 		t.Skip("no SSA backend on this architecture, or short")
@@ -582,6 +607,24 @@ func TestJITCompileLinear(t *testing.T) {
 			}
 		})
 	}
+	// Objects alive at once, more than an exit's records have room for:
+	// their analysis walks as many times at 200 as at 25. Its sizes are
+	// its own, under the slots past which every object is made at once
+	// (abi.MaxRecords) and the keep cells a compile has (abi.MaxKeeps),
+	// and its measure the walks alone: each walk names every object left
+	// unmade at every state that names it, which in this shape is the
+	// objects times the states.
+	t.Run("objects", func(t *testing.T) {
+		var rounds [2]int
+		for k, n := range []int{25, 200} {
+			name := fmt.Sprintf("objects%d", n)
+			rounds[k] = linearCompileOf(t, linearObjectsSource(name, n), name, plain, false).escapeRounds
+		}
+		t.Logf("escape analysis' walks: %d at 25 objects, %d at 200", rounds[0], rounds[1])
+		if rounds[1] > rounds[0]+2 {
+			t.Errorf("escape analysis walked %d times for 200 objects alive at once, %d for 25: the objects past an exit's records escape one a walk", rounds[1], rounds[0])
+		}
+	})
 }
 
 // A function is compiled at the default budget whatever its size, up to

@@ -43,13 +43,14 @@ const jitWorkUpdate = "QUICKJS_JIT_WORK"
 // of them and of the element lists (jitEntry's hintSteps), and of the
 // feedback's answers to the build (jitNativeData's steps); of the SSA,
 // the bytes its build and Optimize allocate, how many values and blocks
-// Optimize leaves and the holder sets' steps (ssa.Func's HolderSteps); of
-// the backend, for each CPU of jitCPUVariants, each compiled on any host
-// from the same SSA, each phase's steps in the loops whose length is not
-// the item's own (mir.Times' Steps) and the bytes it allocates; and the
-// bytes each phase allocates in workspaces the same compile has grown
-// (warm), for each architecture's CPU of every feature, which hold the
-// workspaces' discipline -- a
+// Optimize leaves, the holder sets' steps (ssa.Func's HolderSteps) and
+// escape analysis' walks (EscapeRounds); of the backend, for each CPU of
+// jitCPUVariants, each compiled on any host from the same SSA, each
+// phase's steps in the loops whose length is not the item's own
+// (mir.Times' Steps) and the bytes it allocates; and the bytes each phase
+// allocates in workspaces the same compile has grown (warm), for each
+// architecture's CPU of every feature, which hold the workspaces'
+// discipline -- a
 // table a compile no longer cuts from them, or that they no longer keep,
 // shows there, where a compile outside them allocates its tables
 // whatever it does. The collector is off while they are counted. A count of
@@ -194,9 +195,10 @@ type jitWorkItem struct {
 }
 
 // jitWorkCorpus is TestJITCompileWork's functions: one of each of
-// TestJITCompileLinear's shapes at 400 values, run once in a runtime with
-// the JIT (after a run of the interpreter's, where the shape's hints come
-// from the lattice); a loop whose callee, inlined, is peeled with it
+// TestJITCompileLinear's shapes at 400 values, its objects at 200, run
+// once in a runtime with the JIT (after a run of the interpreter's, where
+// the shape's hints come from the lattice); a loop whose callee, inlined,
+// is peeled with it
 // (jitWorkPeelSource); and the micro-benchmarks' asm.js kernels, compiled
 // at their module's link.
 func jitWorkCorpus(t *testing.T) []jitWorkItem {
@@ -222,6 +224,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"hints", linearHintsSource, plain, true},
 		{"elemlists", linearElemListsSource, linearElemListsArgs, false},
 		{"deoptlists", linearElemListsSource, linearElemListsArgs, false},
+		{"objects", linearObjectsSource, plain, false},
 		// The heavy compile tests' functions: TestJITLongCode's shorter,
 		// some 3 MB of code, and TestJITManySlots' of 1,000 locals.
 		{"long", longCodeSource, func(r *Runtime) []Value {
@@ -234,8 +237,11 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 	// Each at 400 values but those whose cost is past the record's
 	// margins only at a larger size: 2,000 diamonds, whose int phis' sets
 	// of every block (intPhiUses) had been half again Optimize's bytes
-	// there and a tenth at 400.
-	sizes := map[string]int{"diamonds": 2000, "long": longCodeSizes[0], "slots": 1000}
+	// there and a tenth at 400; and the objects alive at once at 200,
+	// below the slots past which every object is made without escape
+	// analysis' walk (abi.MaxRecords) and the keep cells a compile has
+	// (abi.MaxKeeps).
+	sizes := map[string]int{"diamonds": 2000, "long": longCodeSizes[0], "slots": 1000, "objects": 200}
 	var items []jitWorkItem
 	for _, sh := range shapes {
 		n := 400
@@ -453,6 +459,9 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 			// had been superlinear in: zlib's compiles 50 times as long.
 			put(it.name, "ssa holder steps", int64(f.HolderSteps))
 			put(it.name, "ssa feedback steps", int64(fbSteps))
+			// Escape analysis' walks, which had been one for each
+			// object past what an exit's records have room for.
+			put(it.name, "ssa escape rounds", int64(f.EscapeRounds))
 		}
 		tm := &mir.Times{Clock: alloc}
 		o := opts

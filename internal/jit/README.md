@@ -3274,7 +3274,11 @@ deoptimizer materializes them (on a register frame, `jitRegMaterialize`).
 The frame takes the homes as it takes its loops' slots (`ssa.Func`'s
 `HomesEnd`), its callees' frames starting past them, and the VM keeps the
 room for them wherever the code is entered (the VM's `regRoom`), so that
-the code checks none where it does not make the object.
+the code checks none where it does not make the object. The homes fit the
+slots an exit's records name (`abi.MaxRecords`) or some objects escape:
+those of the most properties, the first of equals first, as many as the
+rest need, all in one round (`homes`), where one a round had a function of
+276 arrays alive at once walked some 260 times, 19 s of one compile.
 
 **Closures the code only calls.** A closure the code makes that nothing uses
 but the code's own calls of it -- `const sq = (x) => x * x + n` called in a
