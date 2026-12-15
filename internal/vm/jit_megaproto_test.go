@@ -330,3 +330,42 @@ func TestJITMegaChainPrototypeSlot(t *testing.T) {
 		})
 	}
 }
+
+// A miss may use the data slot its fill found, but only for that read.
+// Changing a prototype to an accessor must send the next read to script.
+func TestJITMegaFillRead(t *testing.T) {
+	t.Parallel()
+	regBothMarkingParallel(t, func(t *testing.T) {
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		run := func(src string) Value {
+			t.Helper()
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		run(fmt.Sprintf(`var parent = { x: 42 }, near = Object.create(parent), far = near, hits = 0;
+			for (var i = 0; i < %d; i++) far = Object.create(far)`, abi.MegaDepth))
+		r.jitState().mega = new(abi.MegaCache)
+		x, missing := r.atoms.intern("x"), r.atoms.intern("missing")
+		for _, name := range []string{"near", "far"} {
+			o := globalObject(r, name)
+			if slot, ok := r.jitMegaFillRead(Obj(o), x); !ok || slot == nil || !slot.IsNumber() || slot.Number() != 42 {
+				t.Fatalf("%s.x: got %v, %v", name, slot, ok)
+			}
+			if slot, ok := r.jitMegaFillRead(Obj(o), missing); !ok || slot == nil || !slot.IsUndefined() {
+				t.Fatalf("%s.missing: got %v, %v", name, slot, ok)
+			}
+		}
+		run(`Object.defineProperty(parent, "x", { get() { hits++; return this === near ? 1 : 2 } })`)
+		for _, name := range []string{"near", "far"} {
+			if slot, ok := r.jitMegaFillRead(Obj(globalObject(r, name)), x); ok || slot != nil {
+				t.Fatalf("%s.x: fill answered an accessor", name)
+			}
+		}
+		if got := run(`[hits, near.x, far.x, hits].join()`).String().Go(); got != "0,1,2,2" {
+			t.Fatalf("getter calls: got %s", got)
+		}
+	})
+}

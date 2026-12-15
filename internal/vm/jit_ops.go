@@ -804,7 +804,12 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 		return false
 	}
 	recv, key := jitGoArg(ctx, 0), Atom(ctx.GoOp>>abi.GoOpIndexShift)
-	if !r.jitMegaFilled(recv, key) {
+	slot, ok := r.jitMegaFillRead(recv, key)
+	if slot != nil {
+		*jitGoKept(ctx) = *slot
+		return true
+	}
+	if !ok {
 		// A non-index, non-length property absent on a ClassArray and its
 		// prototype chain runs no script and teaches jitRegReadSeen /
 		// jitPolySeenOp nothing; return undefined without building a frame.
@@ -835,24 +840,36 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 // for. An entry along a chain whose prototype has since changed -- an
 // accessor defined on it -- answers nothing.
 func (r *Runtime) jitMegaFilled(recv Value, key Atom) bool {
+	_, ok := r.jitMegaFillRead(recv, key)
+	return ok
+}
+
+// jitMegaFillRead also returns the slot found while filling a prototype
+// entry. No script runs between the walk and the load, so the caller can
+// read it without checking the chain again and looking the key up anew.
+func (r *Runtime) jitMegaFillRead(recv Value, key Atom) (*Value, bool) {
 	if r.jit.mega == nil {
-		return false
+		return nil, false
 	}
 	if !recv.IsObject() {
 		proto := r.jitPrimProto(recv, key)
 		if proto == nil {
-			return false
+			return nil, false
 		}
 		r.jitMegaFillPrim(recv, key)
-		return r.jit.megaAnswers(proto, key)
+		return nil, r.jit.megaAnswers(proto, key)
 	}
 	o := recv.Object()
 	if o.class != ClassObject && o.class != ClassFunction {
-		return false
+		return nil, false
 	}
 	r.jit.megaFill(o, key)
-	r.jitMegaFillProto(o, key)
-	return r.jit.megaAnswers(o, key)
+	if slot, absent := r.jitMegaProtoSlot(o, key); slot != nil {
+		return slot, true
+	} else if absent {
+		return &Undefined, true
+	}
+	return nil, r.jit.megaAnswers(o, key)
 }
 
 // jitRegSitePrimitives reports whether the property site at rpc has already
