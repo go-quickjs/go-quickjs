@@ -25,7 +25,12 @@ func TestExchangeRegisterComponents(t *testing.T) {
 	chosen[0][1], chosen[0][2] = 1, 1
 	var xor [32]int
 	xor[1] = 1 ^ 2
-	c.exchangeRegisterPairs(all, edges, &chosen, &xor)
+	// The scan's lists of the intervals it gave each register, in order.
+	sc := &scanState{ord: all, n: len(all), gave: make([]uint8, len(all))}
+	for i, it := range all {
+		sc.gave[i] = uint8(c.locs[it.v.ID].reg) + 1
+	}
+	c.exchangeRegisterPairs(sc, all, edges, &chosen, &xor, [2]uint32{1<<1 | 1<<2})
 	for id, want := range []int{2, 1, 2, 2, 3} {
 		if got := c.locs[id].reg; got != want {
 			t.Errorf("v%d in register %d, want %d", id, got, want)

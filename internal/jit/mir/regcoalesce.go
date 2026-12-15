@@ -17,7 +17,7 @@ type registerEdge struct {
 // coalesceRegs picks disjoint register pairs with moves inside loops.
 // A linear pass can exchange the names in all these pairs together.
 // Edges elsewhere still count towards the gain of each exchange.
-func (c *core) coalesceRegs(all []*interval, inOrder []bool, most int) {
+func (c *core) coalesceRegs(sc *scanState, all []*interval, inOrder []bool, most int) {
 	if most == 0 || most > 1<<18 {
 		return
 	}
@@ -34,7 +34,7 @@ func (c *core) coalesceRegs(all []*interval, inOrder []bool, most int) {
 	} else {
 		edges = make([]registerEdge, 0, most)
 	}
-	for _, b := range c.order {
+	for _, b := range c.phiBlocks {
 		for _, p := range b.Values {
 			if p.Op != ssa.OpPhi {
 				break
@@ -71,14 +71,16 @@ func (c *core) coalesceRegs(all []*interval, inOrder []bool, most int) {
 	var chosen [2][32]byte
 	// XOR with the two register numbers sends each to its partner.
 	var xor [32]int
+	// used is, by class, the registers of its pairs chosen.
+	var used [2]uint32
 	np := 0
 	for k, pool := range pairs {
-		var used uint32
+		u := &used[k]
 		for range min(6, len(pool)) {
 			best := -1
 			c.steps += len(pool)
 			for i, p := range pool {
-				if used&(1<<(p/32)|1<<(p%32)) == 0 && (best < 0 || costs[k][p] > costs[k][pool[best]]) {
+				if *u&(1<<(p/32)|1<<(p%32)) == 0 && (best < 0 || costs[k][p] > costs[k][pool[best]]) {
 					best = i
 				}
 			}
@@ -87,13 +89,13 @@ func (c *core) coalesceRegs(all []*interval, inOrder []bool, most int) {
 			}
 			p := pool[best]
 			x, y := p/32, p%32
-			used |= 1<<x | 1<<y
+			*u |= 1<<x | 1<<y
 			np++
 			chosen[k][x], chosen[k][y] = byte(np), byte(np)
 			xor[np] = x ^ y
 		}
 	}
-	c.exchangeRegisterPairs(all, edges, &chosen, &xor)
+	c.exchangeRegisterPairs(sc, all, edges, &chosen, &xor, used)
 }
 
 // hasRegisterMove reports whether a phi's edge moves a value from one
@@ -101,7 +103,7 @@ func (c *core) coalesceRegs(all []*interval, inOrder []bool, most int) {
 // whose ends share a loop, by masks), or two anywhere else.
 func (c *core) hasRegisterMove(inOrder []bool, masks []uint64) bool {
 	nonLoop := 0
-	for _, b := range c.order {
+	for _, b := range c.phiBlocks {
 		c.steps++
 		for _, p := range b.Values {
 			if p.Op != ssa.OpPhi {
@@ -136,34 +138,53 @@ func (c *core) hasRegisterMove(inOrder []bool, masks []uint64) bool {
 // (edges' weights): the intervals in a pair's registers that overlap form
 // a component, and either all its members exchange names or none do, so
 // that no two values that live at once share a register. Components of
-// disjoint pairs are independent, so one pass over the intervals finds
-// them all.
-func (c *core) exchangeRegisterPairs(all []*interval, edges []registerEdge, chosen *[2][32]byte, xor *[32]int) {
+// disjoint pairs are independent, so one pass over the intervals of each
+// class, in order of start, finds them all: those the scan gave a chosen
+// register (scanState's gave) and still in it. A walk of every interval
+// had looked at each's value for its register, most of them in another.
+func (c *core) exchangeRegisterPairs(sc *scanState, all []*interval, edges []registerEdge, chosen *[2][32]byte, xor *[32]int, used [2]uint32) {
 	groups := c.int32s(len(c.locs))
 	heads, gains := c.int32s(len(all)+1), c.int32s(len(all)+1)
+	pairOf := c.bytes(len(all) + 1)
+	// members are the intervals in a chosen pair's registers, each its
+	// value ID twice and its class, which alone the exchange renames.
+	members := c.int32s(len(all))[:0]
 	var last [32]int
 	var group [32]int32
-	pairOf := c.bytes(len(all) + 1)
 	var ng int32
-	for _, it := range all {
-		id := it.v.ID
-		r := c.locs[id].reg
-		if r < 0 {
+	met := 0
+	for k, want := range used {
+		lo, hi := 0, sc.n-sc.floats
+		if k != 0 {
+			lo, hi = hi, sc.n
+		}
+		if want == 0 {
 			continue
 		}
-		p := chosen[b2i(isFloat(it.v))][r]
-		if p == 0 {
-			continue
+		for j, g := range sc.gave[lo:hi] {
+			r := int(g) - 1
+			if r < 0 || want&(1<<r) == 0 {
+				continue
+			}
+			met++
+			it := sc.ord[lo+j]
+			id := it.v.ID
+			if c.locs[id].reg != r {
+				// Spilled after the scan gave it the register.
+				continue
+			}
+			p := chosen[k][r]
+			if group[p] == 0 || last[p] < it.start {
+				ng++
+				group[p] = ng
+				pairOf[ng] = p
+			}
+			last[p] = max(last[p], it.end)
+			groups[id] = group[p]
+			members = append(members, int32(2*id+k))
 		}
-		if group[p] == 0 || last[p] < it.start {
-			ng++
-			group[p] = ng
-			pairOf[ng] = p
-		}
-		last[p] = max(last[p], it.end)
-		groups[id] = group[p]
 	}
-	c.steps += 2*len(all) + len(edges) + int(ng)
+	c.steps += sc.n + met + len(members) + len(edges) + int(ng)
 	for i := range edges {
 		e := &edges[i]
 		a, b := groups[e.phi], groups[e.input]
@@ -206,11 +227,10 @@ func (c *core) exchangeRegisterPairs(all []*interval, edges []registerEdge, chos
 			gains[other] -= w
 		}
 	}
-	for _, it := range all {
-		id := it.v.ID
-		if g := groups[id]; g != 0 && gains[g] > 0 {
+	for _, m := range members {
+		if id := m >> 1; gains[groups[id]] > 0 {
 			l := &c.locs[id]
-			l.reg ^= xor[chosen[b2i(isFloat(it.v))][l.reg]]
+			l.reg ^= xor[chosen[m&1][l.reg]]
 		}
 	}
 }

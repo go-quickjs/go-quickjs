@@ -18,6 +18,19 @@ type rangeRef struct{ off, n int32 }
 // cross-block values when dense liveness has detected holes (live.hasHoles).
 // Single-range values keep rangeRef.n == 0 so the scan and coalescer stay on
 // their O(1) fast paths.
+//
+// A value's ranges follow the layout's runs of blocks it is live into or
+// made in, each run's last block taken to its end: a range ends at the end
+// of the last block of a run, and the next begins at the start of the
+// first block after the run's gap that the value is live into. A run that
+// begins with the value's definition, after a gap -- a block laid out
+// before the definition's that it is live into, round a loop -- joins the
+// range before it, the gap included, as does a run past the eighth range,
+// the last. The first range begins at the value's interval's start and
+// the last ends at its end. So the walk reads each block's live-in and
+// made sets alone, and looks at a value only where its run ends or a range
+// begins: the values whose holes the dense liveness found (holeMask), each
+// with two ranges or more.
 func (c *core) buildLiveRanges(live blockSets, rec []useRec, iv []interval, start, end []int, nf int) ([]liveRange, []rangeRef, bool) {
 	if !live.hasHoles || live.words == 0 || len(c.order) <= 1 || live.words*len(c.order) > 4096 {
 		return nil, nil, false
@@ -31,29 +44,30 @@ func (c *core) buildLiveRanges(live blockSets, rec []useRec, iv []interval, star
 	hasHoles := false
 
 	var segLen [64]uint8
-	var openFrom [64]int32
+	// gapFrom is, of a value in a gap, the end of the last block of the
+	// run before it.
+	var gapFrom [64]int32
 	var touched [64]int32
 
 	rows := live.rows
 	order := c.order
 	for j := range words {
-		hadHole := live.holeMask[j]
-		if hadHole == 0 {
+		mask := live.holeMask[j]
+		if mask == 0 {
 			continue
 		}
 		base := j * 64
 		nTouched := 0
-		var mask uint64
-		for w := hadHole; w != 0; w &= w - 1 {
+		for w := mask; w != 0; w &= w - 1 {
 			k := bits.TrailingZeros64(w)
 			id := int(live.ids[base+k])
 			if id >= nf || iv[id].v == nil {
+				mask &^= 1 << k
 				continue
 			}
 			if defRow == nil {
 				defRow = c.words(nb)
 			}
-			mask |= 1 << k
 			segLen[k] = 0
 			if d := rec[id].def - 1; d >= 0 {
 				if defRow[d] == 0 {
@@ -76,75 +90,40 @@ func (c *core) buildLiveRanges(live blockSets, rec []useRec, iv []interval, star
 			}
 		}
 
-		appendSeg := func(k int, from, to int32) {
-			s := &segBuf[k]
-			n := segLen[k]
-			if n > 0 && from <= s[n-1].to+1 {
-				if to > s[n-1].to {
-					s[n-1].to = to
-				}
-				return
-			}
-			if n < 8 {
-				s[n] = liveRange{from, to}
-				segLen[k] = n + 1
-			} else {
-				// Cap at 8 segments per value by merging the tail into the last
-				// segment (conservative, zero heap allocation).
-				s[7].to = to
-			}
-		}
-
-		var open uint64
-		prevEnd := int32(0)
+		// prev is the values live into or made in the block before b,
+		// whose ID is prevID, and gap those in a gap after a run.
+		var prev, gap uint64
+		prevID := 0
 		for _, b := range order {
 			bid := b.ID
-			at := 2*bid*words + j
-			in := rows[at] & mask
-			out := rows[at+words] & mask
-			def := defRow[bid] & mask
-			liveInOrDef := in | def
-			if open|liveInOrDef == 0 {
-				prevEnd = int32(end[bid])
-				continue
-			}
-			bStart, bEnd := int32(start[bid]), int32(end[bid])
-
-			// Close any open range that entered a hole before block b.
-			for w := open &^ liveInOrDef; w != 0; w &= w - 1 {
-				k := bits.TrailingZeros64(w)
-				appendSeg(k, openFrom[k], prevEnd)
-			}
-			open &= liveInOrDef
-
-			// Open ranges newly live in block b.
-			for w := liveInOrDef &^ open; w != 0; w &= w - 1 {
-				k := bits.TrailingZeros64(w)
-				if in&(1<<k) != 0 {
-					openFrom[k] = bStart
-				} else {
-					id := int(live.ids[base+k])
-					openFrom[k] = int32(iv[id].start)
+			l := (rows[2*bid*words+j] | defRow[bid]) & mask
+			if w := prev &^ l; w != 0 {
+				// A run ends with the block before b.
+				prevEnd := int32(end[prevID])
+				for ; w != 0; w &= w - 1 {
+					gapFrom[bits.TrailingZeros64(w)] = prevEnd
 				}
 			}
-			open |= liveInOrDef
-
-			// Close ranges that end inside block b (not live-out of b).
-			for w := open &^ out; w != 0; w &= w - 1 {
-				k := bits.TrailingZeros64(w)
-				id := int(live.ids[base+k])
-				to := min(bEnd, int32(iv[id].end))
-				if to < openFrom[k] {
-					to = openFrom[k]
+			if w := rows[2*bid*words+j] & gap; w != 0 {
+				// A range begins at b's start.
+				bStart := int32(start[bid])
+				for ; w != 0; w &= w - 1 {
+					k := bits.TrailingZeros64(w)
+					s := &segBuf[k]
+					switch n := segLen[k]; {
+					case n == 0:
+						s[0] = liveRange{int32(iv[live.ids[base+k]].start), gapFrom[k]}
+						s[1].from = bStart
+						segLen[k] = 2
+					case n < 8:
+						s[n-1].to = gapFrom[k]
+						s[n].from = bStart
+						segLen[k] = n + 1
+					}
 				}
-				appendSeg(k, openFrom[k], to)
 			}
-			open &= out
-			prevEnd = bEnd
-		}
-		for w := open; w != 0; w &= w - 1 {
-			k := bits.TrailingZeros64(w)
-			appendSeg(k, openFrom[k], prevEnd)
+			gap = (gap | prev) &^ l
+			prev, prevID = l, bid
 		}
 
 		for i := range nTouched {
@@ -159,12 +138,7 @@ func (c *core) buildLiveRanges(live blockSets, rec []useRec, iv []interval, star
 			}
 			s := segBuf[k][:n]
 			id := int(live.ids[base+k])
-			if s[0].from > int32(iv[id].start) {
-				s[0].from = int32(iv[id].start)
-			}
-			if s[n-1].to < int32(iv[id].end) {
-				s[n-1].to = int32(iv[id].end)
-			}
+			s[n-1].to = int32(iv[id].end)
 			off := int32(len(ranges))
 			ranges = append(ranges, s...)
 			rref[id] = rangeRef{off: off, n: int32(n)}

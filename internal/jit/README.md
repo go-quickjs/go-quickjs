@@ -3719,6 +3719,11 @@ two words, each bucket a power of two positions, rounded outwards, which
 can only keep two slots apart. With dense block liveness, the row marks
 local ranges, blocks entered up to their last use and blocks crossed
 from entry to exit. The last use includes exit states and phi edges.
+The blocks crossed are found in one walk of the layout between the first
+start and the last end of the spilled values' intervals, and a value's
+run of them, one block after another, is marked at once as the run ends,
+from its first block's start to its last's end: the buckets its blocks'
+own would set.
 For a large function with persistent live sets, the row holds each
 member's whole scan interval, leaving the holes between members. A
 slot takes the first of the last 24 colours of its class whose row it
@@ -3875,11 +3880,20 @@ code, which runs in 38% less time with them.
 **Live-range holes.** A value used across blocks is live in the blocks
 its block liveness names and not in the others between them along the
 layout: its interval, from its first position to its last, has holes.
-Where dense block liveness finds any (a block whose row has a value live
-neither in nor out where it is live before and after, `holeMask`) and its
-rows are small (words times blocks at most 4,096), `buildLiveRanges`
-gives each such value its live ranges, at most eight, the last taking in
-the rest; every other value is its interval, one range. The scan then
+Where dense block liveness finds any (`holeMask`: a value live into a
+block laid out after one it is neither live into nor made in, itself
+after one it is live into or made in) and its rows are small (words times
+blocks at most 4,096), `buildLiveRanges` gives each such value its live
+ranges, at most eight, the last taking in the rest; every other value is
+its interval, one range. A value's ranges are its runs of blocks along
+the layout, each run's last block taken to its end: a range ends with a
+run and the next begins at the first block after the run's gap that the
+value is live into. A run its definition begins, after a gap -- a block
+laid out before the definition's that the value is live into, round a
+loop -- joins the range before it, the gap included; the first range
+begins at the interval's start and the last ends at its end. So the walk
+reads each block's live-in and made rows alone and looks at a value only
+where a run ends or a range begins. The scan then
 treats an interval in a hole as inactive, as linear scan with lifetime
 holes does (Wimmer and Mössenböck): its register is free to another
 interval whose ranges do not meet it (`intervalsOverlap`), and a phi
@@ -3903,7 +3917,11 @@ cost more than the exchange saves elsewhere: every interval in either
 register that meets another in the pair -- a component -- exchanges, or
 none does, so no two values live at once share a register; it runs
 where an edge in a loop, or two elsewhere, moves a value between
-registers. `coalesceLocalPhis` gives a predecessor's last computation, or
+registers. The components are found from the register the scan gave each
+interval, by its place in the scan's order (`scanState`'s `gave`), each
+interval in a chosen register still looked at, the others passed over;
+the passes over the phis and their edges walk the blocks that begin with
+phis (`phiBlocks`), not every block. `coalesceLocalPhis` gives a predecessor's last computation, or
 a local phi that feeds its successor's phi, the register that phi
 expects, where the register is free for the rest of the block (no value
 in it, live in or made there, and no call that saves the registers).

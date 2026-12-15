@@ -38,6 +38,11 @@ type core struct {
 	// Cells.
 	cells []uintptr
 	order []*ssa.Block
+	// phiBlocks are the blocks of order that begin with phis, in order,
+	// found once after allocate's scan: the passes after it that look at
+	// the phis and their edges (coalesceRegs, coalesceLocalPhis) walk them
+	// alone, rather than each walking every block.
+	phiBlocks []*ssa.Block
 	// The block graph stays fixed throughout a compile.
 	domPre, domPost []int
 	// lazy values have no location: constants used only by frame states,
@@ -2086,6 +2091,10 @@ type scanState struct {
 	rref        []rangeRef
 	hasHoles    bool
 	inactiveBuf [32]activeRange
+	// gave is, by place in ord, 1 plus the register the scan gave the
+	// interval there, or 0. One the scan spills later keeps it: a reader
+	// takes each in the register still (coalesceRegs).
+	gave []uint8
 }
 
 // members is root r's members, in order of start.
@@ -2238,15 +2247,16 @@ func (c *core) scan(sc *scanState) {
 	c.used, c.usedList = [2]uint64{}, [2][]int{}
 	c.locs, c.hasLoc = c.locList(nv), c.bools(nv)
 	saves := sc.saves
+	sc.gave = c.bytes(n)
 	for k, float := range [2]bool{false, true} {
 		regs := c.gprs
 		if float {
 			regs = c.fprs
 		}
 		free := append(c.ints(len(regs))[:0], regs...)
-		cls, roots := ord[:n-floats], rootIn[:n-floats]
+		cls, roots, gave := ord[:n-floats], rootIn[:n-floats], sc.gave[:n-floats]
 		if float {
-			cls, roots = ord[n-floats:], rootIn[n-floats:]
+			cls, roots, gave = ord[n-floats:], rootIn[n-floats:], sc.gave[n-floats:]
 		}
 		var entries [32]activeRange
 		active := entries[:0]
@@ -2473,12 +2483,14 @@ func (c *core) scan(sc *scanState) {
 			if c.localAMD64 && !float && len(free) == 0 && r < 0 {
 				if it.start > scratchEnd && sc.localArithmetic(it, false) != nil {
 					c.setLoc(it.v, loc{reg: int(scratchB), spill: -1})
+					gave[j] = uint8(scratchB) + 1
 					scratchEnd = it.end
 					continue
 				}
 				if it.start > stackEnd {
 					if last := sc.localArithmetic(it, true); last != nil {
 						c.setLoc(it.v, loc{reg: int(regStack), spill: -1})
+						gave[j] = uint8(regStack) + 1
 						sc.lendStack(it, last, stackEnd)
 						stackEnd = it.end
 						continue
@@ -2533,6 +2545,7 @@ func (c *core) scan(sc *scanState) {
 						if i >= 0 {
 							reg := free[i]
 							c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: 0}, true
+							gave[j] = uint8(reg) + 1
 							c.used[k] |= 1 << reg
 							sc.placed(k, reg, r)
 							active = append(active, activeRange{it, reg, itSlot, int(ur.real), -1, int32(ur.real)})
@@ -2626,6 +2639,7 @@ func (c *core) scan(sc *scanState) {
 				if i >= 0 {
 					reg := free[i]
 					c.locs[it.v.ID], c.hasLoc[it.v.ID] = loc{reg: reg, spill: -1}, true
+					gave[j] = uint8(reg) + 1
 					c.used[k] |= 1 << reg
 					sc.placed(k, reg, r)
 					endPos, curIdx := sc.rangeInit(it, it.v)
@@ -2763,6 +2777,7 @@ func (c *core) scan(sc *scanState) {
 			} else {
 				reg = c.locAt(victim.v).reg
 				c.setLoc(it.v, loc{reg: reg, spill: -1})
+				gave[j] = uint8(reg) + 1
 				if split {
 					c.setLoc(victim.v, loc{reg: reg, spill: s})
 				} else {
@@ -2906,7 +2921,7 @@ func (c *core) allocate() error {
 			if v.Op == ssa.OpPhi {
 				most += 1 + len(v.Args)
 				p = start[v.Block.ID]
-			} else if v.Op == ssa.OpConstCell || c.entryPointer(v) || v.Op == ssa.OpToInt32 && c.intOther[v.ID] == 0 {
+			} else if v.Op == ssa.OpConstCell || pointerGuard(v.Op) && c.entryPointer(v) || v.Op == ssa.OpToInt32 && c.intOther[v.ID] == 0 {
 				spillHomes = append(spillHomes, v)
 			} else if wantHome && v.Op == ssa.OpLoadSlot && v.Aux >= 2 && v.Aux < c.f.Params && !c.captured(v.Aux) && !c.isLazy(v) && c.useFlags[v.ID]&otherSlot == 0 && !isFloat(v) {
 				spillHomes = append(spillHomes, v)
@@ -3836,7 +3851,13 @@ func (c *core) allocate() error {
 	sc.saves = c.callSavesOf(kv, pos, run)
 	c.scan(sc)
 	spills := c.assignSpillSlots(sc, all)
-	c.coalesceRegs(all, inOrder, most)
+	c.phiBlocks = c.blockList(len(c.order))[:0]
+	for _, b := range c.order {
+		if len(b.Values) != 0 && b.Values[0].Op == ssa.OpPhi {
+			c.phiBlocks = append(c.phiBlocks, b)
+		}
+	}
+	c.coalesceRegs(sc, all, inOrder, most)
 	if len(c.stackRuns) != 0 {
 		sc.useCountRegister(pos)
 	}

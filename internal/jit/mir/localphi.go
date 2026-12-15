@@ -21,7 +21,7 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 	// First pass: re-home a single-block phi (e.g. a switch/diamond merge
 	// phi feeding a loop header phi) into its successor phi's register when
 	// that register is unused throughout the merge block.
-	for _, b := range c.order {
+	for _, b := range c.phiBlocks {
 		for _, p := range b.Values {
 			if p.Op != ssa.OpPhi {
 				break
@@ -65,7 +65,7 @@ func (c *core) coalesceLocalPhis(sc *scanState, live blockSets, end []int, xuses
 	var want []byte
 	var blocks []bool
 	const mixed = 255
-	for _, b := range c.order {
+	for _, b := range c.phiBlocks {
 		for _, p := range b.Values {
 			if p.Op != ssa.OpPhi {
 				break

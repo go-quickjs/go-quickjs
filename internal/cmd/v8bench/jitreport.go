@@ -225,6 +225,16 @@ func reportTimes() {
 		total += t.Ticks[p]
 	}
 	fmt.Printf(" total %.2f\n", float64(total)/runs/1e6)
+	// The steps are the work the times are for (mir.Times' Steps), apart
+	// from the machine: a phase whose time moves with its steps does more,
+	// one whose time moves alone does the same more slowly.
+	fmt.Printf("  jit compile, steps per run:")
+	for p := range mir.NumPhases {
+		if s := t.Steps[p]; s != 0 {
+			fmt.Printf(" %s %.0f", p, float64(s)/runs)
+		}
+	}
+	fmt.Println()
 	if n := runs - 1; n > 0 {
 		fmt.Printf("  jit compile, heap per run: %.2f MB, %.0f objects\n", float64(t.Bytes)/n/(1<<20), float64(t.Objects)/n)
 	}

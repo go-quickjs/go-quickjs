@@ -1,7 +1,9 @@
 package mir
 
 import (
+	"math"
 	"math/bits"
+	"sort"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -39,9 +41,16 @@ func (c *core) colorSpills(slots int, spilled [2][]*interval, rec []useRec, xuse
 	// Persistent live sets are used for large functions. Bound their
 	// colouring by the intervals already found for the scan. A slot
 	// retains the holes between its successive intervals.
+	//
+	// across marks the spilled values the dense rows number, met in the
+	// walk of the spills below, each's slot by its number (slotOf), and
+	// span is the first start and the last end of their intervals: no
+	// block outside it has one of them live through it.
 	var across valueSet
+	var slotOf []int32
+	spanLo, spanHi := math.MaxInt, -1
 	if live.words != 0 {
-		across = c.words(live.words)
+		across, slotOf = c.words(live.words), c.int32s(len(live.ids))
 	}
 	for class, members := range spilled {
 		for _, it := range members {
@@ -57,6 +66,10 @@ func (c *core) colorSpills(slots int, spilled [2][]*interval, rec []useRec, xuse
 					last = end[v.Block.ID]
 				}
 				setRange(occupied, s, int(r.start), last)
+				k := live.index[v.ID] - 1
+				across.add(int(k))
+				slotOf[k] = int32(s)
+				spanLo, spanHi = min(spanLo, it.start), max(spanHi, it.end)
 				for h := r.xhead; h != 0; {
 					c.steps++
 					u := xuses[h-1]
@@ -68,35 +81,41 @@ func (c *core) colorSpills(slots int, spilled [2][]*interval, rec []useRec, xuse
 			}
 		}
 	}
-	if across != nil {
-		c.steps += len(live.ids)
-		for i, id := range live.ids {
-			if c.hasLoc[id] && c.locs[id].spill >= 0 {
-				across.add(i)
-			}
-		}
-		for _, b := range c.order {
+	if spanHi >= 0 {
+		// The blocks laid out from the first ending at the span's start
+		// to the last starting at its end, their positions rising along
+		// the layout. A value is live through runs of blocks one after
+		// another, each run the positions from its first block's start to
+		// its last's end, marked at once as the run ends -- the buckets
+		// its blocks' own would set. runFrom is, by number in across, the
+		// start of a value's run; was, the values of across live through
+		// the block before.
+		order := c.order
+		i0 := sort.Search(len(order), func(i int) bool { return end[order[i].ID] >= spanLo })
+		i1 := sort.Search(len(order), func(i int) bool { return start[order[i].ID] > spanHi })
+		runFrom, was := c.int32s(len(live.ids)), c.words(live.words)
+		prevEnd := 0
+		for _, b := range order[i0:max(i0, i1)] {
 			row := live.rows[2*b.ID*live.words:]
-			lo, hi := start[b.ID]>>shift, end[b.ID]>>shift
-			var m0, m1 uint64
-			if lo < 64 {
-				h := min(hi, 63)
-				m0 = (^uint64(0) << lo) & (^uint64(0) >> (63 - h))
-			}
-			if hi >= 64 {
-				l := max(lo-64, 0)
-				h := min(hi-64, 63)
-				m1 = (^uint64(0) << l) & (^uint64(0) >> (63 - h))
-			}
 			c.steps += len(across)
 			for i, a := range across {
-				for w := a & row[i] & row[live.words+i]; w != 0; w &= w - 1 {
+				w := a & row[i] & row[live.words+i]
+				for x := w &^ was[i]; x != 0; x &= x - 1 {
 					c.steps++
-					id := live.ids[i*64+bits.TrailingZeros64(w)]
-					s := c.locs[id].spill
-					occupied[2*s] |= m0
-					occupied[2*s+1] |= m1
+					runFrom[i*64+bits.TrailingZeros64(x)] = int32(start[b.ID])
 				}
+				for x := was[i] &^ w; x != 0; x &= x - 1 {
+					k := i*64 + bits.TrailingZeros64(x)
+					setRange(occupied, int(slotOf[k]), int(runFrom[k]), prevEnd)
+				}
+				was[i] = w
+			}
+			prevEnd = end[b.ID]
+		}
+		for i, w := range was {
+			for ; w != 0; w &= w - 1 {
+				k := i*64 + bits.TrailingZeros64(w)
+				setRange(occupied, int(slotOf[k]), int(runFrom[k]), prevEnd)
 			}
 		}
 	}

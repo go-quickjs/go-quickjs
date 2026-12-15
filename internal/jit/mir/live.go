@@ -302,20 +302,23 @@ func (c *core) denseLiveness(rec []useRec, xuses []xuse, inOrder []bool, start, 
 	// backwards the first of either end of a block supplies hi.
 	for j := range words {
 		var seenLo, seenHi uint64
-		var open, closed, hadHole uint64
+		// A value has a hole (holeMask) where it is live into a block laid
+		// out after one it is neither live into nor made in, itself after
+		// one it is live into or made in: seen are the values met live or
+		// made, gap those in such a run of blocks since. Its live ranges
+		// (buildLiveRanges) are then two or more. One made again after a
+		// gap -- a block laid out before its definition's that it is live
+		// into, round a loop -- has one range across it, nor does one
+		// that is not live out of a block but live into the next.
+		var seen, gap, hadHole uint64
 		ids := sets.ids[j*64:]
 		for i, b := range c.order {
 			in := sets.rows[2*b.ID*words+j]
-			out := sets.rows[(2*b.ID+1)*words+j]
 			def := kill[b.ID*words+j]
 			liveInOrDef := in | def
-			if open|liveInOrDef != 0 {
-				hadHole |= liveInOrDef & closed
-				closed |= open &^ liveInOrDef
-				open = (open & liveInOrDef) | liveInOrDef
-				closed |= open &^ out
-				open &= out
-			}
+			hadHole |= in & gap
+			gap = (gap | seen) &^ liveInOrDef
+			seen |= liveInOrDef
 			for w := in &^ seenLo; w != 0; w &= w - 1 {
 				lo[ids[bits.TrailingZeros64(w)]] = start[b.ID]
 			}

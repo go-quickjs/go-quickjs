@@ -5429,9 +5429,8 @@ and may go before it; the projection counts it after.
     The build, optimize and emit phases stay within 5%; zlib's build,
     12% slower in the median of three runs taken beside other work, is
     level here and in a profile of its compiles (`ssa.build` the same
-    share). The uses phase grows 6 to 10% (Typescript's 10.2%): the
-    walk's new records of each use's heat, reach and real position,
-    which the holes and the scan read. The records grow 4 to 14% (a
+    share). The uses phase grows 6 to 10% (Typescript's 10.2%) for the
+    same work as the base's (Open, below). The records grow 4 to 14% (a
     hundredth of a millisecond on the small programs). Typescript's
     compiles' objects fell from 35,291 to 15,155.
 
@@ -5447,10 +5446,9 @@ and may go before it; the projection counts it after.
     | register-pair exchange | scan 1.75 (+16%) | 3,579 → 3,272 | -0.4% | +0.5% | -0.5% |
     | local phi coalescing | scan 1.56 (+14%) | 3,590 → 3,272 | -0.3% | -0.5% | +0.1% |
 
-    The liveness' fall is the dense sets. The hints', the scan's and the
-    uses walk's growth, past AGENTS.md's tenth, is these four passes' and
-    the bookkeeping they read, which the owner accepted for what they
-    buy, with their cost to be cut (Open).
+    The liveness' fall is the dense sets. The hints' and the scan's
+    growth, past AGENTS.md's tenth, is these four passes', which the
+    owner accepted for what they buy, with their cost to be cut (Open).
   - **Intel's JCC erratum.** On Intel's Skylake-derived cores, hot jumps
     are laid off 32-byte boundaries (`abi.CPU`'s `PadJCC`). Intel's table
     of the affected cores lists 06_9EH (Kaby and Coffee Lake H and S) at
@@ -5462,10 +5460,35 @@ and may go before it; the projection counts it after.
     come onto the boundaries 5 to 19% faster, the suites level. No AMD or
     arm64 host pads; `QJS_JIT_PADJCC=1` runs padded code anywhere.
   - **Open.**
-    - The hints', the scan's and the uses walk's new work made cheaper:
-      the holes' ranges, the colouring, the exchange, the local phis and
-      the uses' bookkeeping, their added cost removed rather than kept
-      under a bound.
+    - The hints' and the scan's new work, made cheaper with the code the
+      same (`compilediff native` with `-jitheld`: amd64's code of Are We
+      Fast Yet's 297 compiles, the V8 suite's 100 and the
+      micro-benchmarks' 978 the same, arm64's spills the same): the
+      holes' ranges read each block's live-in and made rows alone, a
+      range ending or beginning only where a value's run of blocks does,
+      and the dense liveness marks only the values with two ranges or
+      more; the exchange looks only at the intervals the scan gave a
+      chosen register; the colouring marks a value's run of blocks
+      crossed at once, as the run ends; the passes over the phis walk the
+      blocks that have them. `-jitcompile 10`, five runs alternated,
+      medians, Threadripper PRO 9985WX, the stage against now, ms a run:
+      hints Typescript 3.06 → 2.56, Mandreel 0.31 → 0.27, zlib 0.35 →
+      0.32, PdfJS 0.46 → 0.41, Gameboy 0.43 → 0.36; scan 14.97 → 14.02,
+      2.12 → 1.97, 2.10 → 2.02, 2.14 → 2.04, 2.16 → 2.04; the scan's
+      steps 18 to 23% fewer (11% on zlib). What remains against the base
+      before the stage is the passes' own work. Typescript's hints, 1.24
+      → 2.53: the ranges about 0.8 ms of it, the groups' joins that check
+      them about 0.5. Its scan, 11.04 → 13.85: the colouring about 1.9
+      ms, the exchange with its edges 1.3, the local phis 0.7, the scan
+      and the slots' assignment together 0.9 below the scan that had
+      assigned them. The dense rows took its liveness 8.17 → 4.39, so
+      that the allocator's phases from the liveness to the scan take
+      20.45 → 20.77 ms (+1.6%), and 2 to 7% more on the other four. The
+      uses walk does the same work as before the stage -- the same calls
+      of its closures, over the same values -- and takes 2 to 8% longer
+      for each: about half the spill homes' checks of each value (W6),
+      their call now behind `pointerGuard`, the rest within what code
+      layout moves the walk, ±3% between builds of the same walk.
     - A layout-lock anchor for the JIT's Go-call path
       (`jitRegGoCallFromRun`, `jitRegPinLevel`, `jitRegRunTopAt`,
       `jitRegNestedCaller`, `jitRegNestedBeginRunAt`, `addMark`): the
