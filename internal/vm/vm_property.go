@@ -82,7 +82,7 @@ func (r *Runtime) getProp(obj *Object, key Atom, receiver Value) (Value, error) 
 				// An accessor with no getter reads as undefined.
 				return Undefined, nil
 			}
-			return r.call(Obj(a.getter), receiver, nil)
+			return r.callAccessor(Obj(a.getter), receiver, nil)
 		}
 		if p := o.getOwnVisible(key); p.ok() {
 			if p.isAccessor() {
@@ -91,7 +91,7 @@ func (r *Runtime) getProp(obj *Object, key Atom, receiver Value) (Value, error) 
 					// An accessor with no getter reads as undefined.
 					return Undefined, nil
 				}
-				return r.call(Obj(a.getter), receiver, nil)
+				return r.callAccessor(Obj(a.getter), receiver, nil)
 			}
 			if u := mappedArgument(o, key); u != nil {
 				// The index still names a parameter even though the property
@@ -525,7 +525,7 @@ func (r *Runtime) setProp(obj *Object, key Atom, val Value, receiver Value, stri
 				return false, r.assignFailed(key, strict,
 					"cannot assign to %q, which has only a getter")
 			}
-			_, err := r.call(Obj(a.setter), receiver, []Value{val})
+			_, err := r.callAccessor(Obj(a.setter), receiver, []Value{val})
 			return err == nil, err
 		}
 		if p.flags()&propWritable == 0 {
@@ -1121,4 +1121,16 @@ func plainOwn(o *Object, key Atom) (Value, bool) {
 		}
 	}
 	return Undefined, false
+}
+
+// callAccessor uses the same direct callback path as a cached access
+// for script functions. Keep the framed call at the depth limit and
+// when metering.
+func (r *Runtime) callAccessor(method, receiver Value, args []Value) (Value, error) {
+	if r.frameDepth < r.maxFrames && r.meter == nil {
+		if fd := method.Object().fn(); fd != nil && fd.closure != nil {
+			return r.callDirect(method, receiver, args)
+		}
+	}
+	return r.call(method, receiver, args)
 }
