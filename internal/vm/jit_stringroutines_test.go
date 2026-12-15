@@ -772,3 +772,19 @@ func TestJITBuilderInlineTail(t *testing.T) {
 		t.Fatal("builder still marked building after jitFreezeBuilders")
 	}
 }
+
+// A pool entry is its String followed by its bytes, with no padding
+// after them to take the allocation into the next size class.
+func TestJITStringPoolSizes(t *testing.T) {
+	t.Parallel()
+	sizes := [...]uintptr{
+		unsafe.Sizeof(jitStr16{}), unsafe.Sizeof(jitStr32{}),
+		unsafe.Sizeof(jitStr48{}), unsafe.Sizeof(jitStr64{}),
+		unsafe.Sizeof(jitStr80{}), unsafe.Sizeof(jitStr128{}),
+	}
+	for i, room := range [...]int{jitStrRoom0, jitStrRoom1, jitStrRoom2, jitStrRoom3, jitStrRoom4, jitStrRoom5} {
+		if want := unsafe.Sizeof(String{}) + uintptr(room); sizes[i] != want {
+			t.Errorf("pool %d: block is %d bytes, want %d", i, sizes[i], want)
+		}
+	}
+}

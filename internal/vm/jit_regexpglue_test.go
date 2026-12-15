@@ -2108,3 +2108,25 @@ func TestJITIntrinsicLoopsStop(t *testing.T) {
 		}
 	}
 }
+
+// A pooled match or split result ends with its last string. Even one
+// word past it costs a larger allocation for results of up to seven.
+func TestJITRegExpArrayPoolSizes(t *testing.T) {
+	t.Parallel()
+	sizes := [jitRxArrPoolMax]uintptr{
+		unsafe.Sizeof(rxArrBlock[[1]Value, [1]rxStrSlot]{}),
+		unsafe.Sizeof(rxArrBlock[[2]Value, [2]rxStrSlot]{}),
+		unsafe.Sizeof(rxArrBlock[[3]Value, [3]rxStrSlot]{}),
+		unsafe.Sizeof(rxArrBlock[[4]Value, [4]rxStrSlot]{}),
+		unsafe.Sizeof(rxArrBlock[[5]Value, [5]rxStrSlot]{}),
+		unsafe.Sizeof(rxArrBlock[[6]Value, [6]rxStrSlot]{}),
+		unsafe.Sizeof(rxArrBlock[[7]Value, [7]rxStrSlot]{}),
+		unsafe.Sizeof(rxArrBlock[[8]Value, [8]rxStrSlot]{}),
+	}
+	for i, size := range sizes {
+		want := unsafe.Sizeof(Object{}) + unsafe.Sizeof(arrayExt{}) + uintptr(i+1)*(unsafe.Sizeof(Value{})+unsafe.Sizeof(String{}))
+		if size != want {
+			t.Errorf("%d elements: block is %d bytes, want %d", i+1, size, want)
+		}
+	}
+}

@@ -86,13 +86,14 @@ type rxStrSlot struct {
 }
 
 // rxArrBlock is a plain result Array for native match/split routines with
-// inline element storage and String structs in one allocation.
+// inline element storage and String structs in one allocation. The
+// rxStrSlots already keep the block non-comparable. A zero-sized
+// field after them would add a word of padding.
 type rxArrBlock[E, S any] struct {
 	Object
 	side   arrayExt
 	inline E
 	strs   S
-	_      [0]func()
 }
 
 func newRxArrBlock[E, S any](proto *Object, n int) *Object {

@@ -38,35 +38,37 @@ const (
 	jitIndexOfMaxSubject = 128
 )
 
+// Keep the zero-sized field before the bytes. At the end Go gives
+// it padding, pushing the block into the next size class.
 type jitStr16 struct {
 	String
-	b [jitStrRoom0]byte
 	_ [0]func()
+	b [jitStrRoom0]byte
 }
 type jitStr32 struct {
 	String
-	b [jitStrRoom1]byte
 	_ [0]func()
+	b [jitStrRoom1]byte
 }
 type jitStr48 struct {
 	String
-	b [jitStrRoom2]byte
 	_ [0]func()
+	b [jitStrRoom2]byte
 }
 type jitStr64 struct {
 	String
-	b [jitStrRoom3]byte
 	_ [0]func()
+	b [jitStrRoom3]byte
 }
 type jitStr80 struct {
 	String
-	b [jitStrRoom4]byte
 	_ [0]func()
+	b [jitStrRoom4]byte
 }
 type jitStr128 struct {
 	String
-	b [jitStrRoom5]byte
 	_ [0]func()
+	b [jitStrRoom5]byte
 }
 
 // jitStringScratch is a runtime's scratch workspace and flat/rope string pools
