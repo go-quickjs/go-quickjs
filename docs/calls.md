@@ -994,6 +994,14 @@ a callback the call runs may grow and move. A throw never enters
 the level at its record's second address: Go meets every throw of the
 frame `jitIn` made.
 
+When a native callee asks Go to run arithmetic whole, a read-only
+conversion can finish before Go makes any of these frames
+(`jitNestedArith`). The run's stack top can still be below the callee.
+Go gives a pure `valueOf` its registers above both that top and the end
+of the callee's frame, including its record room (`jitLevelTop`), and
+restores the top even where the conversion gives up. The depth in the
+callee's header decides whether there is room for the call.
+
 **The frames below the callee's, where Go reads them.** A run's own level
 has its frame, Go's; a native callee's level has none, nor have the
 levels between it and its run's, whose room holds what earlier frames

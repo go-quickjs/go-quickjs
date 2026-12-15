@@ -121,3 +121,48 @@ func TestJITArithmeticOnObjectsThrows(t *testing.T) {
 		})
 	}
 }
+
+// A native callee can convert a plain object by a read-only valueOf
+// without making the frames below it. Replacing either method or its
+// receiver must still have the effect it has on the interpreter.
+func TestJITNestedArithmeticConversion(t *testing.T) {
+	t.Parallel()
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r, run := jitTierRuntimeForTest(t, 1, `
+				let hits = 0, log = ""
+				const proto = { valueOf() { return this.x } }
+				const a = Object.create(proto), b = { valueOf() { return 5 } }
+				a.x = 3
+				function sum(x,y) { return x + y }
+				function loop(x,y,n) {
+					let s = 0
+					for (let i = 0; i < n; i++) s += sum(x,y)
+					return s
+				}
+				function calc(x,y) { return [x-y, x*y, x/y, x%y, x**y, x|y, x<<y, x+4, x-2, x*7, x>>>1].join(",") }
+				function ops(x,y) { let v; for(let i=0;i<200;i++) v=calc(x,y); return v }
+			`)
+			for range 5 {
+				run("loop(a,b,2000)")
+			}
+			before := r.RegNativeStats()
+			run("loop(a,b,4000)")
+			after := r.RegNativeStats()
+			if after.NestedGoCalls-before.NestedGoCalls >= 2000 {
+				t.Fatalf("made %d nested calls for read-only conversions", after.NestedGoCalls-before.NestedGoCalls)
+			}
+			run("ops(a,b)")
+			run("(a.x = -7, loop(b,a,500))")
+			run("(b.valueOf = function(){ hits++; return 4 }, [loop(a,b,500),hits])")
+			run("(Object.defineProperty(proto, 'valueOf', {get(){log+='g';return function(){log+='v';return 6}}}), [loop(a,b,8),log,hits])")
+			run("(a[Symbol.toPrimitive] = function(h){log+=h;return 'x'}, [loop(a,b,2),log,hits])")
+			run("loop(new Proxy(b, {get(t,k){hits++;return t[k]}}),1,20)+':'+hits")
+			run("(()=>{try{loop(b,{valueOf(){throw new RangeError()}},1)}catch(e){return e.name+':'+hits}})()")
+		})
+	}
+}

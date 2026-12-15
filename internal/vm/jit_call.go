@@ -4562,7 +4562,7 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	if !ok {
 		return false, false
 	}
-	if kind == abi.GoCallWhole && r.jitRegPlainWhole(run, n.l.cl, n.l.c) {
+	if kind == abi.GoCallWhole && (r.jitRegPlainWhole(run, n.l.cl, n.l.c) || r.jitNestedArith(run, &n.l, depth)) {
 		// An instruction run whole that runs no script: made frameless from
 		// the level's header closure already read above.
 		return true, true
@@ -5114,4 +5114,96 @@ func (r *Runtime) jitRegNoGensBelow(wb int, root uintptr, k int) bool {
 		}
 	}
 	return false
+}
+
+// jitNestedArith answers a native callee's arithmetic without making its
+// frame when converting its operands can neither call out nor store.
+// The registers of a pure valueOf go past the native level's frame, not
+// at stackTop, which may still be the caller's.
+func (r *Runtime) jitNestedArith(ctx *abi.Context, l *jitRegLevel, depth uint64) bool {
+	pc := int(ctx.ExitPC)
+	if pc >= len(l.c.rc.Code) || r.meter != nil || int(abi.DepthOf(depth)) >= r.maxFrames || r.interruptCounter <= 2 {
+		return false
+	}
+	w := regAt(l.c.code, pc)
+	op := regStackOp[w.Op()]
+	n := int(ctx.GoOp >> abi.GoOpArgcShift & 0xff)
+	var b Value
+	switch w.Op() {
+	case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin,
+		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr:
+		if n != 2 {
+			return false
+		}
+		if w.Op() == bytecode.RBin {
+			op = bytecode.Op(w.X())
+			if op != bytecode.OpDiv && op != bytecode.OpMod && op != bytecode.OpPow {
+				return false
+			}
+		}
+		b = jitGoArg(ctx, 1)
+	case bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
+		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
+		if n != 1 {
+			return false
+		}
+		switch w.Op() {
+		case bytecode.RAddI:
+			op = bytecode.OpAdd
+		case bytecode.RSubI:
+			op = bytecode.OpSub
+		}
+		b = Int32(w.SC())
+	default:
+		return false
+	}
+	a := jitGoArg(ctx, 0)
+	calls := 0
+	for _, v := range []*Value{&a, &b} {
+		if v.IsNumber() {
+			continue
+		}
+		if !v.IsObject() {
+			return false
+		}
+		o := v.Object()
+		symKey := r.atoms.internSymbol(r.wellKnown.toPrimitive)
+		m, ok := plainConversion[struct{}](o, symKey, hintNumber)
+		if !ok {
+			// A nullish symbol or a built-in prototype can still leave
+			// valueOf a plain data property.
+			sym, safe := r.jitTableRead(o, symKey)
+			if !safe || !sym.IsNullish() {
+				return false
+			}
+			m, ok = r.jitTableRead(o, atomValueOf)
+		}
+		if !ok || !m.IsObject() {
+			return false
+		}
+		fd := m.Object().fn()
+		if fd == nil || fd.closure == nil || fd.closure.reg == nil || fd.closure.reg.rc.PureCalls {
+			return false
+		}
+		top, refused := r.stackTop, r.pureRefused
+		r.stackTop = max(top, r.jitLevelTop(ctx, l.e))
+		x, ok := r.pureInvoke(m, *v, nil, 0, false)
+		r.stackTop, r.pureRefused = top, refused
+		if !ok || !x.IsNumber() {
+			return false
+		}
+		*v = x
+		calls++
+	}
+	var res Value
+	if w.Op() == bytecode.RBin {
+		res, _ = r.regBinary(op, a, b) // Two numbers.
+	} else {
+		res, _ = pureArith(op, a, b)
+	}
+	// Charge the calls only on success. On a miss the ordinary path
+	// repeats the conversions, including their interrupt checks.
+	r.interruptCounter -= calls
+	*jitGoKept(ctx) = res
+	return true
 }
