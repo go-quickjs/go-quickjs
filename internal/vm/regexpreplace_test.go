@@ -558,6 +558,15 @@ func TestRegExpReplaceClass(t *testing.T) {
 // past that match, before the failed search would have reset it to zero.
 func TestRegExpReplaceLiteralInterrupt(t *testing.T) {
 	t.Parallel()
+	testFixedInterrupt(t, false)
+}
+
+func TestRegExpMatchFixedInterrupt(t *testing.T) {
+	t.Parallel()
+	testFixedInterrupt(t, true)
+}
+
+func testFixedInterrupt(t *testing.T, match bool) {
 	stopped := make(chan struct{})
 	close(stopped)
 	for _, pattern := range []string{"/ab/g", "/[bc]/g"} {
@@ -570,7 +579,11 @@ func TestRegExpReplaceLiteralInterrupt(t *testing.T) {
 			s := NewString(strings.Repeat("xab", 16384))
 			fl, _ := r.replaceDirect(rx)
 			r.abort, r.interruptCounter = stopped, tick+1 // the exec frame ticks first
-			_, err = replaceFlat[struct{}](r, rx, s, NewString("y"), fl)
+			if match {
+				_, err = r.regExpSymbolMatch(rx, []Value{Str(s)})
+			} else {
+				_, err = replaceFlat[struct{}](r, rx, s, NewString("y"), fl)
+			}
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("tick %d: %v", tick, err)
 			}
@@ -621,5 +634,61 @@ func TestRegExpReplaceLiteralWide(t *testing.T) {
 	v, err := r.Run(compileForTest(t, "re.lastIndex + '/' + RegExp.lastMatch + '/' + RegExp.leftContext.length"))
 	if err != nil || v.String().Go() != "36/ab/34" {
 		t.Fatalf("interrupted: %v, %v", v, err)
+	}
+}
+
+// A global match of a literal or one ASCII class can share its strings
+// across the array. Check the result and last match across long gaps,
+// adjacent hits, a wide subject and a miss.
+func TestRegExpMatchFixed(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	for _, tc := range []struct{ pattern, text, want string }{
+		{"/ab/g", strings.Repeat("😀ab", 10000) + "!", strings.Repeat("ab", 10000)},
+		{"/aa/g", strings.Repeat("a", 20001), strings.Repeat("aa", 10000)},
+		{"/[0-9]/g", strings.Repeat("a012", 5000) + strings.Repeat("x", 128) + "7", strings.Repeat("012", 5000) + "7"},
+		{"/[az]/gi", strings.Repeat("aZ", 5000), strings.Repeat("aZ", 5000)},
+		{"/Q/g", strings.Repeat("x", 10000), ""},
+		{"/[yz]/g", strings.Repeat("x", 10000), ""},
+	} {
+		rx, err := r.Run(compileForTest(t, "var re = "+tc.pattern+"; re.lastIndex=7; re"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := NewString(tc.text)
+		v, err := r.regExpSymbolMatch(rx, []Value{Str(s)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rx.Object().vals()[0] != Int(0) {
+			t.Fatal("lastIndex was not reset")
+		}
+		if tc.want == "" {
+			if !v.IsNull() {
+				t.Fatalf("%s: expected null", tc.pattern)
+			}
+			continue
+		}
+		elems := v.Object().elemsOf()
+		want := tc.want
+		seen := map[string]*String{}
+		var got strings.Builder
+		for _, elem := range elems {
+			piece := elem.String()
+			text := piece.Go()
+			if prev := seen[text]; prev != nil && prev != piece {
+				t.Fatalf("%s: repeated %q was copied", tc.pattern, text)
+			}
+			seen[text] = piece
+			got.WriteString(text)
+		}
+		if got.String() != want || s.units16() != nil {
+			t.Fatalf("%s: got %d bytes, want %d, cached UTF-16 %v", tc.pattern, got.Len(), len(want), s.units16() != nil)
+		}
+		last, err := r.Run(compileForTest(t, "RegExp.lastMatch"))
+		if err != nil || last.String().Go() != elems[len(elems)-1].String().Go() {
+			t.Fatalf("%s: last match %v, %v", tc.pattern, last, err)
+		}
 	}
 }

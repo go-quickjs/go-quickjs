@@ -808,6 +808,11 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		r.takeLegacyMatch(d.legacy(), s, caps)
 		return Obj(matchResultOf[struct{}](r, re, caps, s)), nil
 	}
+	if s.length > literalSpanLimit/2 && r.meter == nil {
+		if v, ok, err := matchFixed[struct{}](r, rx, s, true); ok {
+			return v, err
+		}
+	}
 	spans, err := jitReplaceMatches[struct{}](r, o, d, s, r.takeSpans(), check)
 	if err != nil {
 		r.giveSpans(spans)

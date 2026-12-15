@@ -863,6 +863,25 @@ func (e *emitter) emitMatch(lMatch label) {
 
 	m.Bind(matchGlobal)
 
+	// Before collecting offsets, leave a long literal search or a single
+	// class on ASCII to matchFixed. Its matches share their strings.
+	ordinary := m.NewLabel()
+	m.Load(r4, rRX, e.offRxSaveSubj)
+	m.Load(r8, r4, e.offStrLen)
+	m.OpImm(aluCmp, r8, e.spansShrink/2, true)
+	m.Jcc(condBE, ordinary)
+	m.OpImm(aluTest, r9, e.flagSticky, false)
+	m.Jcc(condNE, ordinary)
+	m.LoadU8(r8, r10, e.offFastKind)
+	m.OpImm(aluCmp, r8, e.kindLitASCII, false)
+	m.Jcc(condE, e.bail)
+	m.OpImm(aluCmp, r8, e.kindClassA, false)
+	m.Jcc(condNE, ordinary)
+	m.LoadU8(r8, r4, e.offStrASCII)
+	m.Op(aluTest, r8, r8, false)
+	m.Jcc(condNE, e.bail)
+	m.Bind(ordinary)
+
 	// Interrupt check: tick between global matches.
 	e.emitInterruptSetup(false, loopAfterFirst, "")
 	matchStopped := m.NewLabel()

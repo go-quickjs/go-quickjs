@@ -178,8 +178,28 @@ func plainReplaceFixed[_ any](r *Runtime, rx Value, s, tv *String, room *[]int, 
 	return Undefined, false, nil
 }
 
-// replaceLiteral replaces a global ASCII literal by plain text. Its bytes
-// cannot occur inside a multibyte character, even on a WTF-8 subject.
+// matchFixed collects a global match whose offsets could exceed the
+// native routine's scratch space. A literal gives the same string every
+// time. A single class on ASCII needs only the runtime's character strings.
+// Both use replace's scan, with a nil template to request the matches.
+func matchFixed[_ any](r *Runtime, rx Value, s *String, leaf bool) (Value, bool, error) {
+	re := rx.Object().dataOf().(*regexpData).re
+	if lit := re.LiteralASCII(); lit != "" {
+		v, err := replaceLiteral[struct{}](r, rx, s, nil, lit, false, leaf)
+		return v, true, err
+	}
+	if s.ascii {
+		if class := re.ClassASCII(); class != nil {
+			v, err := replaceClass[struct{}](r, rx, s, nil, class, nil, false, leaf)
+			return v, true, err
+		}
+	}
+	return Undefined, false, nil
+}
+
+// replaceLiteral collects a global ASCII literal for match (tv nil) or
+// replaces it by plain text. Its bytes cannot occur inside a multibyte
+// character, even on a WTF-8 subject.
 // Keep a few matches on the stack so a sparse replace needs only one
 // search. Beyond that the count gives the exact output length
 // and the last match gives the statics. The leaf has no exec frame and
@@ -249,6 +269,27 @@ func replaceLiteral[_ any](r *Runtime, rx Value, s, tv *String, lit string, dead
 	}
 	if err != nil {
 		return Undefined, err
+	}
+	if tv == nil {
+		if count == 0 {
+			return Null, nil
+		}
+		arr := newArrayObject(r.proto.array, count)
+		var piece *String
+		if len(lit) == 1 {
+			piece = r.asciiCharString(lit[0])
+		} else if len(lit) == len(src) {
+			piece = s
+		} else {
+			// The compiled literal owns exactly these bytes.
+			piece = &String{s: lit, length: len(lit), ascii: true}
+		}
+		elems := arr.elemsOf()
+		v := Str(piece)
+		for i := range elems {
+			elems[i] = v
+		}
+		return Obj(arr), nil
 	}
 	if count == 0 {
 		return Str(s), nil
@@ -340,10 +381,10 @@ func literalPrefix(src, lit string) bool {
 	}
 }
 
-// replaceClass replaces a single non-sticky character class on ASCII
-// input by plain ASCII text. Each match consumes one byte. Keep a range
-// for each group of nearby matches, so long gaps are searched only once
-// and adjacent hits need no more space than one hit.
+// replaceClass collects a single non-sticky class on ASCII for match
+// (tv nil) or replaces it by plain ASCII text. Each match consumes one
+// byte. Keep a range for each group of nearby matches, so long gaps are
+// searched only once and adjacent hits need no more space than one hit.
 func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, room *[]int, dead, leaf bool) (Value, error) {
 	o := rx.Object()
 	if err := r.setLastIndex(o, Int(0)); err != nil {
@@ -420,6 +461,24 @@ func replaceClass[_ any](r *Runtime, rx Value, s, tv *String, class *[2]uint64, 
 	}
 	if err != nil {
 		return Undefined, err
+	}
+	if tv == nil {
+		if count == 0 {
+			return Null, nil
+		}
+		arr := newArrayObject(r.proto.array, count)
+		elems := arr.elemsOf()
+		w := 0
+		for k := 0; k < len(spans); k += 2 {
+			for j := spans[k]; j < spans[k+1]; j++ {
+				u := src[j]
+				if class[u>>6]&(1<<(u&63)) != 0 {
+					elems[w] = Str(r.asciiCharString(u))
+					w++
+				}
+			}
+		}
+		return Obj(arr), nil
 	}
 	if count == 0 {
 		return Str(s), nil

@@ -7882,6 +7882,13 @@ cut a supplementary code point, goes to Go before anything is written.
 Every pointer the routines store goes through the barrier's routine
 while the collector marks (`TestJITSameWorkWhileMarking`).
 
+For a global match longer than the routine's retained offset buffer
+can hold at one hit per unit, the Go leaf counts an ASCII literal's
+matches and fills the array with one string. For a single class on ASCII
+it keeps ranges of nearby matches and fills the array with the runtime's
+character strings. Both share replace's scan and leave a sticky pattern
+to the ordinary loop.
+
 **The routines' poll.** A routine's entry gives it `nativePoll` steps,
 and every entry of the pattern's code in its loops spends from them, one
 step for the entry and the code's own: a global match, replace or split

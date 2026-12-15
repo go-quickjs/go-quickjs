@@ -303,6 +303,11 @@ func (r *Runtime) regExpSymbolMatch(rx Value, args []Value) (Value, error) {
 	// them, without the arrays exec would make of them for this to read
 	// element 0 of.
 	if builtin && r.builtinExecOf(rx) {
+		if s.length > literalSpanLimit/2 && r.meter == nil {
+			if v, ok, err := matchFixed[struct{}](r, rx, s, false); ok {
+				return v, err
+			}
+		}
 		// An ASCII subject's matches are collected as replace collects
 		// them, the matcher borrowed once for them all.
 		var spans []int
