@@ -321,6 +321,10 @@ func microRan(o []byte) bool {
 	return false
 }
 
+// shapeCounters are the counts of objects given a layout of their own that
+// -jitreport's shapes line gives, by why (vm.ShapeStats).
+var shapeCounters = []string{"layouts of their own: full tree", "layouts of their own: too deep", "layouts of their own: past a fanout", "layouts of their own: dictionaries"}
+
 // A report is what one run's output and tier trace say.
 type report struct {
 	missing   bool     // no run was made
@@ -360,6 +364,7 @@ var (
 	reLoops   = regexp.MustCompile(`^  jit: runs in a native loop of their own, by kind: (.*)$`)
 	reUnloop  = regexp.MustCompile(`^  jit: runs Go entered with no loop: (\d+)`)
 	reUnwound = regexp.MustCompile(`^  jit: levels Go unwound run as frames of the native loop: (\d+) finished, (\d+) resumed`)
+	reShapes  = regexp.MustCompile(`^  shapes: (\d+) objects given a layout of their own by a full tree; by their own: (\d+) too deep, (\d+) past a fanout, (\d+) dictionaries`)
 	reJudged  = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
 	reGather  = regexp.MustCompile(`^  jit tier: (\d+) callees not inlined: not gathered`)
 	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
@@ -438,6 +443,12 @@ func parseFile(b bench, path string) *report {
 			}
 			if w := reWentOn.FindStringSubmatch(l); w != nil {
 				r.counters["went on natively at their loop"] += num(w[1])
+			}
+			continue
+		}
+		if m := reShapes.FindStringSubmatch(l); m != nil {
+			for j, k := range shapeCounters {
+				r.counters[k] += num(m[j+1])
 			}
 			continue
 		}
@@ -874,6 +885,14 @@ func flags(b bench, base, tip *report) []flagRow {
 	for _, c := range []string{"finished in the interpreter", "calls of Go from native callees", "exits to Go", "guard failures"} {
 		if grew(base.counters[c], tip.counters[c]) {
 			add("total", c, strconv.FormatUint(base.counters[c], 10), fmt.Sprintf("%d (%s)", tip.counters[c], ratio(base.counters[c], tip.counters[c])))
+		}
+	}
+	// Objects given a layout of their own: any more of them than the base
+	// had, for the tree being full above all, which every object the
+	// runtime makes after it falls to.
+	for _, c := range shapeCounters {
+		if tip.counters[c] > base.counters[c] {
+			add("shapes", c, strconv.FormatUint(base.counters[c], 10), strconv.FormatUint(tip.counters[c], 10))
 		}
 	}
 	// Slow functions' entries the interpreter made without them.

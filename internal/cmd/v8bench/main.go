@@ -26,6 +26,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"strconv"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 	"github.com/go-quickjs/go-quickjs/internal/v8bench"
@@ -200,6 +202,14 @@ func (r runtimeOf) Program(name, src string) (run func() (string, error), err er
 		}
 		return v.String(), nil
 	}, nil
+}
+
+// ShapeReport is what the runtime's tree of object layouts did over the
+// run (vm.ShapeStats).
+func (r runtimeOf) ShapeReport() string {
+	v := hostaccess.VM(r.rt)
+	held, layouts := v.ShapeModel()
+	return fmt.Sprintf("%v; held %d of %d layouts by prototype and named keys", v.ShapeStats(), held, layouts)
 }
 
 func (r runtimeOf) EvalString(src string) (string, error) {

@@ -407,6 +407,11 @@ type shapeTree struct {
 	// sweeps is how many sweeps the tree has had, and sweepAt the count
 	// the next is due at (shapeRoom).
 	sweeps, sweepAt int
+	// stats is what the tree has had to refuse and how full it has been,
+	// which a host reads (ShapeStats): apart from the tree, so that a test
+	// may hold it to no object given a layout of its own by a full tree
+	// without holding the runtime.
+	stats *ShapeStats
 }
 
 const (
@@ -983,8 +988,15 @@ func (s *shape) child(e shapeEdge) *shape {
 			return c
 		}
 	}
-	if s.n >= maxShapeDepth || t.count >= t.sweepAt && !shapeRoom[struct{}](t) ||
-		len(s.more) >= maxShapeFanout && (s.parent != nil || len(s.more) >= maxRootFanout) {
+	if s.n >= maxShapeDepth {
+		t.stats.Depth++
+		return nil
+	}
+	if t.count >= t.sweepAt && !shapeRoom[struct{}](t) {
+		return nil
+	}
+	if len(s.more) >= maxShapeFanout && (s.parent != nil || len(s.more) >= maxRootFanout) {
+		t.stats.Fanout++
 		return nil
 	}
 	if s.next == nil && s.parent == nil && !s.unique {
@@ -1115,6 +1127,7 @@ func (o *Object) shapeAdded(k propKey) {
 		// A keyed store's past the soft limit: a dictionary, as V8's
 		// TooManyFastProperties has it, rather than a chain of layouts
 		// for each set of keys a program makes up.
+		s.tree.stats.Dictionary++
 		o.shape = newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil)
 		o.buildIndex()
 		return

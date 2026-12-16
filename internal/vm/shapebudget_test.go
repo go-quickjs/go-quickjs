@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // liveShapes is how many shapes r's tree holds that something but the tree
@@ -455,7 +457,9 @@ func TestShapeSweepAfterCollectionWhileAsking(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	tr := r.shapes
-	// A sweep of its own, then no collection since as far as it knows.
+	// Full on purpose, then a sweep of its own: no collection since as far
+	// as it knows.
+	fillTreeForTest(t, r)
 	sweepShapes[struct{}](tr)
 	before := tr.sweeps
 	for i := 0; i < 20 && tr.sweeps == before; i++ {
@@ -478,6 +482,110 @@ func TestShapeSweepAfterCollectionWhileAsking(t *testing.T) {
 	}
 	if tr.sweeps == before {
 		t.Fatalf("no sweep after 20 collections the tree asked through: its count %d", tr.count)
+	}
+}
+
+// The four ways programs have filled the tree, each found long after by a
+// benchmark, give no object a layout of its own for the tree being full
+// (ShapeStats' Full): prototypes made and dropped and a constructor
+// alternating between them, as Babel's _createSuper and a class factory
+// do; a script's literals on every run, as a Program and as fresh code an
+// eval compiles; and many programs in one process, each with layouts of its
+// own that it drops. Each makes many more layouts than the tree holds,
+// where the tree had filled (KI-66, Web Tooling's esprima).
+func TestShapeTreeNeverFull(t *testing.T) {
+	// Serial: forces collections (runtime.GC) between the programs, each
+	// a cycle over the process's heap.
+	run := func(t *testing.T, r *Runtime, src string) Value {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	check := func(t *testing.T, r *Runtime) {
+		t.Helper()
+		if st := r.ShapeStats(); st.Full != 0 {
+			t.Errorf("%d objects given a layout of their own by a full tree (%v)", st.Full, st)
+		}
+	}
+	t.Run("prototypes", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		defer r.Close()
+		run(t, r, `
+			function _createSuper(Derived) {
+				return function () { return Reflect.construct(Object.getPrototypeOf(Derived), arguments, this.constructor) }
+			}
+			function A(v) { this.a = v; this.b = v }
+			function B() { return _super.apply(this, arguments) }
+			B.prototype = Object.create(A.prototype); B.prototype.constructor = B
+			Object.setPrototypeOf(B, A)
+			var _super = _createSuper(B)
+			class Base { constructor() { this.base = 1 } }
+			function factory() { return class extends Base { constructor() { super(); this.own = 2 } } }
+			var sum = 0
+			for (var i = 0; i < 30000; i++) {
+				var p = {m: i}, o = Object.create(p); o.x = i; o.y = i
+				var q = {}; Object.setPrototypeOf(q, {n: i}); q.z = 1
+				var b = new B(i), c = new (factory())()
+				sum += o.x + q.z + b.b + c.own
+			}
+			sum`)
+		check(t, r)
+	})
+	t.Run("literals", func(t *testing.T) {
+		t.Parallel()
+		r := newTestRuntime(t, Config{})
+		defer r.Close()
+		fn := compileForTest(t, `var o = {a: 1, b: {c: 2}}, e = {}; e.f = o.b.c; o.a + e.f`)
+		for range 12000 {
+			runProgramForTest(t, r, fn)
+			if _, err := r.Run(fn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.SetEvaluator(func(source string, _ EvalRequest) (*bytecode.Function, error) {
+			return compileForTest(t, source), nil
+		})
+		run(t, r, `for (var i = 0; i < 12000; i++) (0, eval)("var o = {a: " + i + ", b: {c: 1}}, e = {}; e.f = o.a")`)
+		check(t, r)
+	})
+	t.Run("programs", func(t *testing.T) {
+		// Serial: forces collections (runtime.GC), each a cycle over the
+		// process's heap.
+		r := newTestRuntime(t, Config{})
+		defer r.Close()
+		run(t, r, `function Node() { this.type = 0 }`)
+		for k := range 40 {
+			run(t, r, shapeProgramsSrc(k))
+			runtime.GC()
+		}
+		if st := r.ShapeStats(); st.High < maxShapes/2 {
+			t.Fatalf("the programs made %d shapes at most; the test is to make many", st.High)
+		}
+		check(t, r)
+	})
+}
+
+// ShapeModel counts a layout once by its prototype and named keys: index
+// keys name none, and the same keys from two roots are one.
+func TestShapeModel(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	held0, layouts0 := r.ShapeModel()
+	if _, err := r.Run(compileForTest(t, `
+		function N() {}
+		var a = new N(); a[1] = 1; a[2] = 2; a[3] = 3
+		var b = new N(); b.x = 1; b.y = 2`)); err != nil {
+		t.Fatal(err)
+	}
+	held, layouts := r.ShapeModel()
+	// N's root, its three index shapes and its two named ones.
+	if held-held0 < 6 || layouts-layouts0 != held-held0-3 {
+		t.Errorf("held %d (from %d), layouts %d (from %d); want the three index shapes held and named no layout", held, held0, layouts, layouts0)
 	}
 }
 

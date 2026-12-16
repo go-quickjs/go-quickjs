@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -149,6 +150,7 @@ func setRoot[_ any](ps *shape, at int, s *shape) {
 func chargeShape[_ any](t *shapeTree, p *Object) {
 	t.count++
 	t.settled++
+	t.stats.High = max(t.stats.High, t.count)
 	if p != nil {
 		p.flags |= objProtoMet
 	}
@@ -258,7 +260,13 @@ func shapeRoom[_ any](t *shapeTree) bool {
 	if c := t.swept; c == nil || c.Load() {
 		sweepShapes[struct{}](t)
 	}
-	return t.count < maxShapes
+	if t.count < maxShapes {
+		return true
+	}
+	// An object that will have a layout of its own for no reason of its
+	// own: the tree is full.
+	t.stats.Full++
+	return false
 }
 
 // sweepShapes makes t's transitions weak and counts its shapes anew: those
@@ -276,6 +284,7 @@ func shapeRoom[_ any](t *shapeTree) bool {
 //
 //go:noinline
 func sweepShapes[_ any](t *shapeTree) {
+	t.stats.High = max(t.stats.High, t.count)
 	var stack []*shape
 	for k, w := range t.weakEdges {
 		if c := w.Value(); c != nil {
@@ -320,6 +329,8 @@ func sweepShapes[_ any](t *shapeTree) {
 		s.more = nil
 	}
 	t.count, t.settled = n, n
+	t.stats.Sweeps++
+	t.stats.Live = n
 	// The next sweep is due halfway from what lives to the cap: a tree
 	// whose shapes live is swept less often as it fills.
 	t.sweepAt = min(n+(maxShapes-n)/2, maxShapes)
@@ -507,4 +518,114 @@ func newProtoInfo[_ any](s *shape) *protoInfo {
 func passSide[_ any](ns, s *shape) {
 	ns.parent, ns.budget = s.protoRoot(), s.budget
 	ns.side, s.side = s.side, nil
+}
+
+// ShapeStats is what a runtime's tree of object layouts has done: the
+// objects it gave a layout of their own, by why, and its sweeps and
+// counts. An object given a layout of its own shares none with the
+// objects made alike, so that every cache that meets them misses: one
+// whose own keys or their order called for it -- a chain of keys past
+// what a layout holds, a layout with too many ways out, a table of keys
+// stored by a program's own names -- is the program's; but one
+// given its own because the tree was full is every object the runtime
+// makes from then on, whatever it is.
+type ShapeStats struct {
+	// Full is the objects given a layout of their own because the tree
+	// was full.
+	Full int
+	// Depth is those given one for having more properties than a shared
+	// layout holds (maxShapeDepth), Fanout those that would have taken
+	// a transition out of a layout that has the most it may (maxShapeFanout,
+	// maxRootFanout), and Dictionary those a keyed store made a table of
+	// keys (fastPropertiesSoftLimit).
+	Depth, Fanout, Dictionary int
+	// Sweeps is the tree's sweeps (sweepShapes), Live what the last found
+	// alive, and High the most shapes the tree has counted.
+	Sweeps, Live, High int
+}
+
+// ShapeStats is what r's tree of object layouts has done (ShapeStats).
+func (r *Runtime) ShapeStats() ShapeStats {
+	if r.shapes == nil {
+		return ShapeStats{}
+	}
+	st := *r.shapes.stats
+	st.High = max(st.High, r.shapes.count)
+	return st
+}
+
+// String is s as the benchmark runners print it.
+func (s ShapeStats) String() string {
+	return fmt.Sprintf("%d objects given a layout of their own by a full tree; by their own: %d too deep, %d past a fanout, %d dictionaries; %d sweeps, %d live at the last, %d at most",
+		s.Full, s.Depth, s.Fanout, s.Dictionary, s.Sweeps, s.Live, s.High)
+}
+
+// ShapeModel is what r's tree holds against what it would hold were its
+// layouts shared by what they are: held is the shapes a walk from the tree's
+// roots finds, along its transitions and the weak ones whose shapes live,
+// and layouts how many of them differ by their prototype and their named
+// keys, with their attributes, in order -- an index key named no layout. A
+// tree held several times its layouts repeats them -- the same keys from
+// roots of their own, index keys in layouts -- which no answer shows and
+// every sweep walks: Web Tooling's tools in one runtime held 49,400 shapes
+// after loading, of 27,900 layouts, 16,000 named. It walks the whole tree:
+// for a host's report or a test, not a program's path.
+func (r *Runtime) ShapeModel() (held, layouts int) {
+	t := r.shapes
+	if t == nil {
+		return 0, 0
+	}
+	weakKids := map[uintptr][]*shape{}
+	for k, w := range t.weakEdges {
+		if c := w.Value(); c != nil {
+			weakKids[k.from] = append(weakKids[k.from], c)
+		}
+	}
+	type item struct {
+		s *shape
+		h uint64
+	}
+	seen := map[*shape]bool{}
+	named := map[uint64]bool{}
+	var stack []item
+	push := func(s *shape) {
+		if s != nil && !seen[s] {
+			seen[s] = true
+			stack = append(stack, item{s, uint64(uintptr(unsafe.Pointer(s.proto)))*0x9e3779b97f4a7c15 + 1})
+		}
+	}
+	for _, s := range t.roots {
+		push(s)
+	}
+	push(t.poly)
+	for _, w := range t.rootsAt {
+		push(w.Value())
+	}
+	for len(stack) != 0 {
+		it := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		held++
+		named[it.h] = true
+		child := func(c *shape) {
+			if seen[c] || c.parent != it.s {
+				return
+			}
+			seen[c] = true
+			h := it.h
+			if !c.key.IsIndex() {
+				h = (h^uint64(c.key)<<8^uint64(c.flags))*0x100000001b3 + 0x9e3779b97f4a7c15
+			}
+			stack = append(stack, item{c, h})
+		}
+		if c := it.s.next; c != nil {
+			child(c)
+		}
+		for _, c := range it.s.more {
+			child(c)
+		}
+		for _, c := range weakKids[uintptr(unsafe.Pointer(it.s))] {
+			child(c)
+		}
+	}
+	return held, len(named)
 }

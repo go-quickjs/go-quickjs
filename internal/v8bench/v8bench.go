@@ -97,6 +97,14 @@ type Runtime interface {
 // own clock there lacks. Commands time their own measurements by it.
 func Clock() time.Duration { return clock() }
 
+// A ShapeReporter is a Runtime that says what its tree of object layouts did
+// over the run: above all, how many objects were given a layout of their own
+// because the tree was full, which every run of a fitting program has none
+// of. The runner prints it after the live heap.
+type ShapeReporter interface {
+	ShapeReport() string
+}
+
 // A Reporter is a Runtime with something to say of each benchmark the fixed
 // mode runs, after its line: go-quickjs's what its JIT did (-jitreport).
 type Reporter interface {
@@ -231,6 +239,9 @@ func Main(name string, e Engine) {
 	runtime.ReadMemStats(&settled)
 	fmt.Printf("peak heap %.1f MB, live after GC %.1f MB\n",
 		float64(after.HeapSys)/(1<<20), float64(settled.HeapAlloc)/(1<<20))
+	if s, ok := rt.(ShapeReporter); ok {
+		fmt.Printf("shapes: %s\n", s.ShapeReport())
+	}
 	// The collector's work over the run, the settling collection's
 	// included, and the most the process has had resident: what a change
 	// that keeps memory longer moves, which neither the time nor the live

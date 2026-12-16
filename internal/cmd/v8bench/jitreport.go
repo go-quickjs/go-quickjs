@@ -82,6 +82,7 @@ type jitReportState struct {
 	exits              map[string]int64
 	rt                 weak.Pointer[vm.Runtime]
 	stats              vm.JITStats
+	shapes             vm.ShapeStats
 	flushed            uint64
 	funcs              map[string]vm.JITFunction
 	hostOps            map[string]uint64
@@ -531,6 +532,14 @@ func (r runtimeOf) Report(name string) {
 	jitReport.newToGo = newToGo
 	fmt.Printf("  jit: parked %d times as the runtime returned to its host, %d functions' code, %d put back as it was\n",
 		st.Parkings-was.Parkings, st.Parked-was.Parked, st.Unparked-was.Unparked)
+	// What the tree of object layouts did over the benchmark: an object
+	// given a layout of its own because the tree was full is a cliff
+	// every later object falls off too, which jitdiff flags.
+	sh := v.ShapeStats()
+	ws := jitReport.shapes
+	fmt.Printf("  shapes: %d objects given a layout of their own by a full tree; by their own: %d too deep, %d past a fanout, %d dictionaries; %d sweeps, %d live at the last, %d at most\n",
+		sh.Full-ws.Full, sh.Depth-ws.Depth, sh.Fanout-ws.Fanout, sh.Dictionary-ws.Dictionary, sh.Sweeps-ws.Sweeps, sh.Live, sh.High)
+	jitReport.shapes = sh
 	jitReport.stats, jitReport.flushed = st, flushed
 	jitReport.bridge = [3]uint64{ins, noCtx, goNoCtx}
 	jIns, jFall, jAtt, jReg := v.JITInCounts()
