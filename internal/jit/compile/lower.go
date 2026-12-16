@@ -412,6 +412,21 @@ func stringConcats(p *ir.Program, reads []int32) {
 		case ir.ArrayRead:
 			set(in.Dest, in.Reference && slices.Contains(reads, int32(pc)))
 		case ir.Host, ir.Call:
+			if in.Op == ir.Host {
+				if in.Window || in.Frame || in.Whole || in.Await {
+					// Register code's call, a value of the frame, an
+					// instruction Go runs whole or an await writes its
+					// result to the register at Dest, which holds what
+					// Go made from then on: s = h(), s a string before,
+					// had kept its fact, and `${s}`'s conversion was
+					// dropped for a number.
+					set(in.Dest, false)
+				} else {
+					// One that names no register it writes may write any.
+					clear(str[:min(len(str), p.Locals)])
+					clear(sure[:min(len(sure), p.Locals)])
+				}
+			}
 			// Its results, past what it leaves below them.
 			if pc+1 < len(p.Maps) && p.Maps[pc+1].Depth > 0 {
 				clear(str[min(len(str), p.Locals+p.Maps[pc+1].Depth-1):])
