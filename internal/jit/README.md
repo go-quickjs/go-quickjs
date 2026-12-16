@@ -625,7 +625,14 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   `new_object_lit`'s, `new_array`'s, `new_array_k`'s and `new_regexp`'s,
   made by `jitObjectLiteral`, `jitArrayLiteral`, `jitRegSharedLiteral` and
   `jitRegExpLiteral`), and `new_object_lit`'s fields defined along their
-  shapes' transitions (`Define`). `new_array_k`'s arrays share its
+  shapes' transitions (`Define`). An object literal's pool is kept
+  across its function's compiles, but a compile plans it from the root its
+  site's cache holds then (`literalRootMoved`), as V8's compile reads a
+  literal's boilerplate from its feedback slot: once a sweep of the shape
+  tree has made the kept root's first transition weak and the realm's
+  roots for literals' keys were made anew, the interpreter's objects start
+  from another root, and a literal planned from the kept one left native
+  code at its fields at every run. `new_array_k`'s arrays share its
   constants, made as the interpreter makes them, where its site does
   still, and are written from the constants loaded to scratch slots where
   it has given sharing up;

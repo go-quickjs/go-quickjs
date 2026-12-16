@@ -3826,7 +3826,10 @@ the bridge's own cost, below).
      left to Go -- a compile order -jitheld's held clocks give, not the
      default run's, where babylon's exits are the base's. LinkIn's tail
      form would make the tail calls of it natively; the literal's exits
-     are its own.
+     are its own. (Found since: its code planned the literal from the
+     root its first compile had kept, which the site had left after a
+     sweep of the shape tree; a compile now plans it from the site's
+     root, `literalRootMoved`, and Web Tooling has no such exit left.)
    Measured, the two steps (a Ryzen 9 9950X3D2, with the JIT, steady
    runs, two placements, the layout lock's pads regenerated): Web
    Tooling -6.9%, esprima -42.8%, acorn -26.2%, lebab -23.9%, espree
@@ -4119,7 +4122,8 @@ the bridge's own cost, below).
    block" 20 to 0. Left, as follow-ups: an object literal made natively
    inside a construction the code now runs natively, which leaves for Go
    at its `new_object_lit` (Web Tooling's babylon, 14,611 such exits a run
-   to 29,214); and host-only callees -- lodash's createCtor and
+   to 29,214; since none, the literal planned from its site's root --
+   `literalRootMoved`); and host-only callees -- lodash's createCtor and
    createHybrid (`Vr`, `Jr`, 190 and 126 entries a run), Babel's
    `reference`, lebab's `leave`, terser's `push_uniq` -- which native
    callers now reach through jitIn rather than by a call of Go that

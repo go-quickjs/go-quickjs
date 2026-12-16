@@ -1832,17 +1832,50 @@ func (f *jitRegFeedback) literalAt(pc int) *jitLiteral {
 	return f.literalOf(int(f.p.Origin[pc]), w)
 }
 
+// literalRootMoved reports whether l, the object literal of the register
+// instruction w at register pc rpc kept from an earlier compile, starts
+// its objects from a root its site's cache no longer holds: the
+// interpreter's objects start from the cache's, and a literal of keys
+// takes the realm's root for them where its root has lost its first
+// transition (regLiteralKeyedRoot) -- a sweep of the tree made it weak
+// (sweepShapes) -- which the interpreter's next object, and this, do: a
+// new root, where the realm's roots for literals' keys were made anew past
+// their budget since (rootOfKeys). Kept, the literal had the code make
+// objects of a layout the interpreter's no longer have, and plan no
+// definition of a field along its root's transition lost: babylon's
+// parseSubscripts, compiled again after both, left native code at its
+// `{stop: false}` at every call.
+func (f *jitRegFeedback) literalRootMoved(l *jitLiteral, rpc int, w bytecode.RInstr) bool {
+	cl := f.fb.cl
+	op := w.Op()
+	if l.root == nil || op != bytecode.RNewObject && op != bytecode.RNewObjectLit || int(w.C()) >= len(cl.ic) {
+		return false
+	}
+	ic := &cl.ic[w.C()]
+	if op == bytecode.RNewObjectLit && cl.reg != nil {
+		f.fb.r.regLiteralKeyedRoot(cl.reg, rpc, ic)
+	}
+	return ic.shape != l.root
+}
+
 // literalOf is literalAt's literal of the register instruction w at
 // register pc rpc, of the register code alone: the snapshot asks it so
-// (jit_snapliteral.go).
+// (jit_snapliteral.go). An object literal is kept across compiles with
+// its pool, but a compile plans it from the root its site's cache holds
+// now (literalRootMoved), as the interpreter's next object starts from.
 func (f *jitRegFeedback) literalOf(rpc int, w bytecode.RInstr) *jitLiteral {
 	e, cl, r := f.fb.e, f.fb.cl, f.fb.r
 	if e == nil || cl == nil || rpc >= len(f.rc.Code) {
 		return nil
 	}
+	stale := -1
 	for i := range e.literals {
-		if int(e.literals[i].pc) == rpc && e.literals[i].fn == cl.fn {
-			return &e.literals[i]
+		if l := &e.literals[i]; int(l.pc) == rpc && l.fn == cl.fn {
+			if f.literalRootMoved(l, rpc, w) {
+				stale = i
+				break
+			}
+			return l
 		}
 	}
 	switch w.Op() {
@@ -1860,7 +1893,16 @@ func (f *jitRegFeedback) literalOf(rpc int, w bytecode.RInstr) *jitLiteral {
 			// where the code makes the site's first.
 			r.regLiteralKeyedRoot(cl.reg, rpc, &cl.ic[w.C()])
 		}
-		return r.jitObjectLiteral(e, cl, rpc, uint32(w.C()), n)
+		l := r.jitObjectLiteral(e, cl, rpc, uint32(w.C()), n)
+		if l == nil || stale < 0 {
+			return l
+		}
+		// In the place of the literal whose root the site left, which
+		// code compiled before keeps by its pool (its keep's pools).
+		last := len(e.literals) - 1
+		e.literals[stale] = e.literals[last]
+		e.literals = e.literals[:last]
+		return &e.literals[stale]
 	case bytecode.RNewArray:
 		if int(w.C()) > ir.MaxArrayLiteral {
 			return nil
