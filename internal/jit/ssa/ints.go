@@ -750,14 +750,22 @@ func intPhiBudgets(f *Func, phis []*Value, cand []bool) bool {
 // comparison, an element's key, a sum or difference truncInts makes an
 // int32 one -- and none as a double but those, a box or a phi: Crypto's
 // am3 carries x & 0x3fff and x >> 14 through its loop for products with
-// its digits, and had converted both at every digit. So is a group that
-// costs nothing as int32s and no use takes as a double where it runs: no
-// loop's header among its phis, whose int32 would hold a register through
-// the loop, and no entry's number among their arguments, which an int32
-// phi speculates on -- every argument an int32's conversion, an int32
-// constant or one of the group. Converted after the merge, such a phi
-// converts once where it runs, where its arguments' conversions had run in
-// each of its predecessors: register code's loop tests at its end
+// its digits, and had converted both at every digit. So is, whatever its
+// uses, a group whose type is an int32's: no entry's number or step among
+// its phis' arguments, which an int32 phi speculates on -- every argument
+// an int32's conversion, an int32 constant or one of the group -- a loop's
+// header's phis too, each use of it as a double then converting it
+// (intPhiBudgets bounds the registers a header's int32 phis hold). The
+// type is read from the arguments' forms, not from a range of values: a
+// phi of a step or an entry's number is left to its uses.
+// Mandreel's sortMinDown and sortMaxDown carry a pointer, r = (r - 4) | 0,
+// round a while (true) loop that reads heapU8[r - 6] as a double and
+// shifts r + k at five places: once the loop had its header, dropped for
+// the one double use, the phi made each of those a double's ToInt32 at
+// every turn, sortMinDown's ToInt32s 19 to 24, Mandreel 1.8% slower on a
+// Ryzen 5 3600. Not at a loop's header, converted after the merge, such a
+// phi converts once where it runs, where its arguments' conversions had
+// run in each of its predecessors: register code's loop tests at its end
 // (compile's loopTest), so a loop's int32 read after it reaches the exit
 // through a phi of the turn's value and the one before the first turn,
 // whose conversion had been made in the test's block at every turn.
@@ -913,10 +921,8 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 			continue
 		}
 		g := find(v.ID)
-		if v.Block.LoopHeader {
-			costly[g] = true
-			continue
-		}
+		// A loop's header's phi too: its type is the arguments', and
+		// intPhiBudgets bounds the registers its int32 holds.
 		for _, a := range v.Args {
 			if a.Op != OpI32ToF64 && !isCand(a) && !(a.Op == OpConstF64 && int32Const(math.Float64frombits(a.Const.Bits))) {
 				// An entry's number, speculated an int32.

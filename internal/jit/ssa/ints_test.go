@@ -53,6 +53,30 @@ func TestIntPhisWhereTheyPay(t *testing.T) {
 	}
 }
 
+// A loop's header's phi whose arguments are all int32s -- conversions of
+// int32 results, int32 constants -- is an int32 phi whatever its uses
+// (intPhiUses): Mandreel's pointer
+// r = (r - 4) | 0, read as h[r - 6] once at each turn and shifted as
+// (r - 2) >> 1, had been a phi of doubles for its one double use, each
+// shift a double's ToInt32. A phi with a double among its arguments, a
+// product by 0.5, stays one of doubles.
+func TestIntPhiOfInt32sAtAHeader(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		src           string
+		ints, doubles int
+	}{
+		{`function f(h,r0,e){var r=r0|0,s=0;do{s=(s+(h[r-6]|0)+((r-2)>>1))|0;r=(r-4)|0}while((r|0)>(e|0));return s}`, 2, 0},
+		{`function f(n){var x=n*0.5,s=0;do{x=x+1.5;s=(s+(x|0))|0}while((s|0)<1000);return x}`, 1, 1},
+	} {
+		f := lowerJS(t, c.src)
+		Optimize(f)
+		if ints, doubles := int32Phis(f); ints != c.ints || doubles != c.doubles {
+			t.Errorf("%s: %d int32 phis and %d of doubles at its loop's header, want %d and %d:\n%s", c.src, ints, doubles, c.ints, c.doubles, f)
+		}
+	}
+}
+
 // An int32 phi's number that a value after its loop takes as a value -- a
 // sum stored, or returned -- is boxed there, not in the loop's header at
 // every turn: the header keeps only the box its state names, which exits
