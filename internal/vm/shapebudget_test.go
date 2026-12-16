@@ -3,8 +3,8 @@ package vm
 import (
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"testing"
-	"weak"
 )
 
 // liveShapes is how many shapes r's tree holds that something but the tree
@@ -23,12 +23,11 @@ func liveShapes(r *Runtime) int {
 	return t.count
 }
 
-// fillTreeForTest has r's tree full, unswept until the test ends: no
-// collection frees what a sweep would find.
-func fillTreeForTest(t testing.TB, r *Runtime) {
-	mark := new(sweepMark)
-	r.shapes.count, r.shapes.settled, r.shapes.swept = maxShapes, maxShapes, weak.Make(mark)
-	t.Cleanup(func() { runtime.KeepAlive(mark) })
+// fillTreeForTest has r's tree full, unswept until the test ends: as far as
+// the tree knows, no collection has run since its last sweep (swept), so
+// none frees what a sweep would find.
+func fillTreeForTest(_ testing.TB, r *Runtime) {
+	r.shapes.count, r.shapes.settled, r.shapes.swept = maxShapes, maxShapes, new(atomic.Bool)
 }
 
 // sweepSlack is how many shapes more than its first a tree swept exactly
@@ -417,8 +416,7 @@ func TestShapeSiteRootAfterFull(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
-	mark := new(sweepMark)
-	r.shapes.count, r.shapes.settled, r.shapes.swept = maxShapes, maxShapes, weak.Make(mark)
+	fillTreeForTest(t, r)
 	src := `function make(k, v) { return {[k]: v, w: 2} }
 		var full1 = make("a", 1), full2 = make("a", 2)`
 	if _, err := r.Run(compileForTest(t, src)); err != nil {
@@ -427,9 +425,8 @@ func TestShapeSiteRootAfterFull(t *testing.T) {
 	if a := globalObject(r, "full1").shape; !a.unique {
 		t.Fatalf("a literal's object made while the tree is full has a shared layout")
 	}
-	runtime.KeepAlive(mark)
 	// A collection since the last sweep: the next one may run.
-	r.shapes.swept = weak.Pointer[sweepMark]{}
+	r.shapes.swept.Store(true)
 	// The next shape made sweeps the tree, and the site has its root at
 	// its next run.
 	if _, err := r.Run(compileForTest(t, `var other = {}; other.zz = 1; var room1 = make("a", 3), room2 = make("a", 4)`)); err != nil {
@@ -442,6 +439,45 @@ func TestShapeSiteRootAfterFull(t *testing.T) {
 	if a != b || a.unique || a.root().generic {
 		t.Errorf("the literal's objects after the sweep: layouts %p and %p, unique %v, of a class's root %v; want one shared of the site's",
 			a, b, a.unique, a.root().generic)
+	}
+}
+
+// A tree whose count is at its sweep is swept once a collection has run,
+// however often it asks while the collector marks. It had asked a weak
+// pointer to its last sweep's mark whether a collection had cleared it, and
+// a weak pointer asked while the collector marks keeps what it gives alive
+// through that cycle: a full tree asks at every object it makes, and was
+// never swept again -- each object after it had a layout of its own, which
+// no cache kept.
+func TestShapeSweepAfterCollectionWhileAsking(t *testing.T) {
+	// Serial: forces collections (runtime.GC), each a cycle over the
+	// process's heap.
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	tr := r.shapes
+	// A sweep of its own, then no collection since as far as it knows.
+	sweepShapes[struct{}](tr)
+	before := tr.sweeps
+	for i := 0; i < 20 && tr.sweeps == before; i++ {
+		// The tree asks all the while a collection marks, as a program
+		// making objects does.
+		done := make(chan struct{})
+		go func() {
+			runtime.GC()
+			close(done)
+		}()
+		for asking := true; asking; {
+			select {
+			case <-done:
+				asking = false
+			default:
+				tr.count = maxShapes
+				shapeRoom[struct{}](tr)
+			}
+		}
+	}
+	if tr.sweeps == before {
+		t.Fatalf("no sweep after 20 collections the tree asked through: its count %d", tr.count)
 	}
 }
 

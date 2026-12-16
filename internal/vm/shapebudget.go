@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"runtime"
+	"sync/atomic"
 	"unsafe"
 	"weak"
 )
@@ -36,7 +38,10 @@ import (
 // leaves the sweep's map. A sweep needs a collection to have run since the
 // last, or it would find nothing new to free: a tree that reaches its cap
 // before one has gives objects layouts of their own until it does, as it
-// did.
+// did. The tree learns of the collection from a cleanup the collector runs
+// (sweepMark, shapeTree.swept), not by asking a weak pointer, which keeps
+// what it gives alive through a cycle it is asked in while the collector
+// marks.
 //
 // The walk starts from the roots: the tree's own (shapeTree.root, its poly
 // root) and those it was told of as they grew their first transition
@@ -83,9 +88,18 @@ type shapeEdgeKey struct {
 	edge uint64
 }
 
-// sweepMark is what a sweep leaves a weak pointer to (shapeTree.swept) and
-// drops: a collection since clears the pointer. It is larger than the
-// allocator's tiny objects, which share a block with others.
+// sweepMark is what a sweep makes and drops, with a cleanup that sets the
+// tree's swept once a collection has found it unreachable. It is larger
+// than the allocator's tiny objects, which share a block with others, and
+// whose cleanups wait for them. It had been held by a weak pointer, asked
+// at each shape made past sweepAt whether a collection had cleared it; but
+// a weak pointer asked while the collector marks shades what it gives, so
+// that it lives through that cycle. A full tree asks at every object it
+// makes, in every cycle's marking: the mark lived through each, the tree
+// was never swept again, and every object after it had a layout of its
+// own, which no cache kept -- Web Tooling's esprima, its Scanner's and its
+// tokens' caches missing at each, ran four times as long in two whole-suite
+// processes out of three.
 type sweepMark [3]*byte
 
 // lentKey is, in nextKey with no next, a shape whose first transition was
@@ -236,12 +250,12 @@ func takeShape[_ any](t *shapeTree, p *Object) bool {
 
 // shapeRoom reports whether t, its count at the one its next sweep is due
 // at, has room for another shape: it is swept first if a collection has run
-// since it last was (sweepShapes), as one that ran none would find nothing
-// the last did not.
+// since it last was (sweepShapes, swept), as one that ran none would find
+// nothing the last did not.
 //
 //go:noinline
 func shapeRoom[_ any](t *shapeTree) bool {
-	if t.swept.Value() == nil {
+	if c := t.swept; c == nil || c.Load() {
 		sweepShapes[struct{}](t)
 	}
 	return t.count < maxShapes
@@ -310,7 +324,9 @@ func sweepShapes[_ any](t *shapeTree) {
 	// whose shapes live is swept less often as it fills.
 	t.sweepAt = min(n+(maxShapes-n)/2, maxShapes)
 	t.sweeps++
-	t.swept = weak.Make(new(sweepMark))
+	swept := new(atomic.Bool)
+	runtime.AddCleanup(new(sweepMark), func(b *atomic.Bool) { b.Store(true) }, swept)
+	t.swept = swept
 }
 
 // weakChild is the shape the weak transition of s by e gives, nil for none,

@@ -548,7 +548,12 @@ Paths are relative to this repository; `go-intl:` paths are in
     a heap so large that it allocates a quarter of the tree's shapes between
     two collections, running new code for each request, finds the tree full
     until the next one. New code's literals that name their keys, and `{}`,
-    make none.
+    make none. The tree learns of a collection from a cleanup the collector
+    runs (`runtime.AddCleanup`); it had asked a weak pointer, and Go's
+    `weak.Pointer.Value` keeps what it gives alive through a cycle it is
+    called in while the collector marks, so that a full tree, asking at
+    every object it made, kept its mark alive through every cycle and was
+    never swept again.
   - A sweep is a pause, and only a program whose tree passes three quarters
     of its cap, 49,152 shapes, has one. On a Ryzen 5 3600 the first, which
     makes every transition weak, took 19 to 27 ms for 49,152 shapes; while

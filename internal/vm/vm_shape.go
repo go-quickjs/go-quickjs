@@ -2,6 +2,7 @@ package vm
 
 import (
 	"slices"
+	"sync/atomic"
 	"unsafe"
 	"weak"
 )
@@ -373,10 +374,11 @@ type shapeTree struct {
 	keyed *Object
 	// The room of the realm's has, which was the tree's.
 	_ uintptr
-	// swept is a weak pointer to what the last sweep dropped, which a
-	// collection since has cleared (shapeRoom); the zero pointer before
-	// the first.
-	swept weak.Pointer[sweepMark]
+	// swept is set once a collection has run since the last sweep, by a
+	// cleanup of what that sweep dropped (sweepMark), which nothing
+	// asks for and so nothing keeps; nil before the first sweep
+	// (shapeRoom).
+	swept *atomic.Bool
 	// The room of the budgets' chunk and the slots of it given, which were
 	// the tree's, so that no field the interpreter reads moves.
 	_ uintptr

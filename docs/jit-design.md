@@ -4413,6 +4413,18 @@ the bridge's own cost, below).
     made of them -- an int32 checked once at the entry -- so that the
     phi is an int32's, or the merge found to change nothing. Which, and
     V8's mechanism for an OSR entry's values, is to be decided.
+18. **Shapes the caches and code hold strongly:** a property cache, the
+    code compiled for a shape and a megamorphic entry hold their shapes
+    for as long as their functions live, where V8's feedback holds its
+    maps weakly. A sweep of the shape tree (`sweepShapes`) so finds most
+    of a long-lived program's shapes alive: in a whole-suite Web Tooling
+    process, where every tool's code lives in one bundle, 54,000 to
+    61,000 of the tree's 65,536 shapes after each sweep, so that the tree
+    runs near its cap all the while, and full between two collections --
+    uglify-js, at the suite's end, made some 262,000 objects with
+    layouts of their own before the next collection let a sweep run.
+    What a cache or code held weakly would cost at each read of it, and
+    what the collector would have to clear, is to be measured first.
 
 Parked, with why:
 
