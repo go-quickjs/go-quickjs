@@ -187,7 +187,8 @@ func TestPropertyCreationAgreesWithNode(t *testing.T) {
 
 // A literal's objects outgrow the room they were made with once, not at
 // each doubling: the root of its keys notes the room they came to need
-// (outgrowProps), and the next objects are made with it, from the third on.
+// (outgrowProps), and the next objects are made with it, from the third on:
+// ten names and the key of the record of their ten indices (ordelems.go).
 // A keyed store's objects -- a table of names, a dictionary past the soft
 // limit -- teach their site nothing, and objects with no site teach their
 // class's root no more than the room an object carries in its own
@@ -218,7 +219,7 @@ func TestObjectRoomLearnedFromGrowth(t *testing.T) {
 		function first() {
 			var o = {a0: 1};
 			o.b = 2; o.c = 3; o.d = 4; o.e = 5; o.f = 6; o.g = 7; o.h = 8; o.i = 9; o.j = 10;
-			for (var i = 0; i < 10; i++) o[i] = i;
+			o.k = 11; o.l = 12; o.m = 13; o.n = 14; o.o = 15; o.p = 16; o.q = 17; o.r = 18; o.s = 19; o.t = 20;
 			return o;
 		}
 		function empty() {
@@ -234,11 +235,11 @@ func TestObjectRoomLearnedFromGrowth(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := globalObject(r, "rec")
-	if n, c := int(rec.valn), int(rec.valc); n != 20 || c != 20 {
-		t.Errorf("a record's table: %d properties in room for %d, want 20 in 20", n, c)
+	if n, c := int(rec.valn), int(rec.valc); n != 11 || c != 11 {
+		t.Errorf("a record's table: %d properties in room for %d, want 11 in 11", n, c)
 	}
-	if root := rec.shape.root(); root.slack != 20 {
-		t.Errorf("the record literal's root notes room for %d, want 20", root.slack)
+	if root := rec.shape.root(); root.slack != 11 {
+		t.Errorf("the record literal's root notes room for %d, want 11", root.slack)
 	}
 	// The second object grows once, to what the first came to have along
 	// the transitions it follows; the third is made with it.

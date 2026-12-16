@@ -404,7 +404,12 @@ func (r *Runtime) setProp(obj *Object, key Atom, val Value, receiver Value, stri
 	// what this settles once: no proxy, no exotic own property, no receiver in
 	// between, and a plain writable data property to write to.
 	if rcv == obj && obj.class == ClassObject {
-		if i := obj.findOwn(key); i >= 0 {
+		if key.IsIndex() && recordable(obj) {
+			// An index of an ordinary object's record (ordelems.go).
+			if setRecordOrdinary(obj, key, val) {
+				return true, nil
+			}
+		} else if i := obj.findOwn(key); i >= 0 {
 			// Read-only, an accessor or a binding not yet initialized is
 			// not written here: the walk says what to do, with the message
 			// it has for it.
@@ -960,6 +965,10 @@ func (r *Runtime) deleteProp(o *Object, key Atom, strict bool) (bool, error) {
 			o.extOf().elems[i] = elemHole
 			// A deleted index no longer names a parameter.
 			o.unmapArgument(i)
+			return true, nil
+		}
+		if o.flags&objElemRecord != 0 && o.recordDelete(i) {
+			// A plain index of an ordinary object's record, configurable.
 			return true, nil
 		}
 	}

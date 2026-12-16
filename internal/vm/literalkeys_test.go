@@ -232,15 +232,16 @@ func TestLiteralKeysTable(t *testing.T) {
 		t.Fatalf("%s: no literal", src)
 		return 0
 	}
-	// A literal with a method, an accessor or a key twice is made a
-	// property at a time (new_object), the method given its home object:
-	// new_object_lit is of values alone. It says its keys all the same,
-	// each once, in the order its objects are given them.
+	// A literal with a method, an accessor, a key twice or an index is made
+	// a property at a time (new_object), the method given its home object:
+	// new_object_lit is of values alone. It says its names all the same,
+	// each once, in the order its objects are given them, and no index.
 	says := []string{`({x: 1, y: {z: 2}})`, `({"n-1": 2, n: 4})`, `({"x": 3, y: 4})`, `({y: 1, x: 2})`,
 		`({ab: 1, c: 2})`, `({a: 1, bc: 2})`, `({z: 2})`,
-		`({x: 1, y() {}})`, `({get x() { return 1 }, y: 2})`, `({x: 1, y: 2, x: 3})`, `({q: 1, q: 2})`, `({q: 3})`}
+		`({x: 1, y() {}})`, `({get x() { return 1 }, y: 2})`, `({x: 1, y: 2, x: 3})`, `({q: 1, q: 2})`, `({q: 3})`,
+		`({1: 2, n: 3})`, `({"7": 2, n: 3, 8: 4})`, `({n: 5})`}
 	none := []string{`var a = {}; ({...a})`, `var k = "k"; ({[k]: 1})`, `({__proto__: null})`,
-		`var a = {}; ({r: 1, ...a})`, `({1: 2, n: 3})`}
+		`var a = {}; ({r: 1, ...a})`, `({1.5: 2, n: 3})`}
 	got := map[string]uint64{}
 	for _, src := range says {
 		if got[src] = keys(src); got[src] == 0 {
@@ -266,6 +267,11 @@ func TestLiteralKeysTable(t *testing.T) {
 	}
 	if got[says[10]] != got[says[11]] {
 		t.Error("{q, q} and {q} are told apart")
+	}
+	// An index is no name of a layout (ordelems.go), a number's or a
+	// string's.
+	if got[says[12]] != got[says[14]] || got[says[13]] != got[says[14]] {
+		t.Error("a literal of names and indices told apart from one of its names")
 	}
 	if got[says[0]] == got[says[3]] || got[says[4]] == got[says[5]] || got[says[0]] == got[says[6]] {
 		t.Errorf("different keys told alike: %x", got)

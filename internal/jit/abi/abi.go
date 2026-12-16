@@ -2293,7 +2293,10 @@ type Encoding struct {
 	// that object's shape when the keys are its layout's at ForInShape (nil
 	// otherwise), and at ForInIndexKeys the int count of the array indices
 	// walked before them, which IterIdx counts too (0 where native code does
-	// not step one).
+	// not step one). Of an ordinary object with a record of its index keys,
+	// the first ForInRecKeys keys, an int, are the record's indices, the
+	// record at ForInRec, whose dense values are the slice at RecordDense,
+	// holes where it has no index, and nil once it is a dictionary.
 	ObjectData                                  int32
 	IterState                                   int32
 	ClassCursor                                 uint8
@@ -2301,6 +2304,7 @@ type Encoding struct {
 	IterForIn                                   int32
 	ForInState, ForInKeys, ForInObj, ForInShape int32
 	ForInIndexKeys                              int32
+	ForInRec, ForInRecKeys, RecordDense         int32
 	// A for...in's start (ssa.CallSite's ForIn) finds the keys it hands
 	// out where the VM keeps them for an ordinary object's layout, as V8's
 	// enum cache is its map's: the layout's side at ShapeSide, nil on most,

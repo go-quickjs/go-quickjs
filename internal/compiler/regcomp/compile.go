@@ -4502,10 +4502,12 @@ func (g *gen) object(n *ast.ObjectLit, dst int) int {
 // (bytecode.HashLiteralKeys): its names, each once, in the order its
 // objects are given them -- a method's, an accessor's or a value's, the
 // layout's keys, whatever their kinds -- or 0 where it says no list of
-// them: a spread, a computed key, a number's, __proto__ given a value, or
-// more than bytecode.MaxLiteralKeys. A literal of a method, an accessor
-// or a key twice was made from a root of its site's own, of which each
-// closure made anew, in each run, had its own.
+// them: a spread, a computed key, a number's that is no index, __proto__
+// given a value, or more than bytecode.MaxLiteralKeys. An index, a number's
+// or a string's, is no name of the layout: an ordinary object keeps its
+// index keys apart (the VM's ordelems.go). A literal of a method, an
+// accessor or a key twice was made from a root of its site's own, of which
+// each closure made anew, in each run, had its own.
 func objectKeys(n *ast.ObjectLit) uint64 {
 	if len(n.Props) == 0 {
 		return 0
@@ -4522,8 +4524,16 @@ func objectKeys(n *ast.ObjectLit) uint64 {
 			key = k.Name
 		case *ast.StringLit:
 			key = k.Value
+		case *ast.NumberLit:
+			if i := uint32(k.Value); float64(i) == k.Value && i < maxIndexKey && !(k.Value == 0 && math.Signbit(k.Value)) {
+				continue
+			}
+			return 0
 		default:
 			return 0
+		}
+		if indexName(key) {
+			continue
 		}
 		if key == "__proto__" && p.Kind == ast.PropInit && !p.Shorthand && !p.Method {
 			return 0
@@ -4537,6 +4547,27 @@ func objectKeys(n *ast.ObjectLit) uint64 {
 		return 0
 	}
 	return bytecode.HashLiteralKeys(keys)
+}
+
+// maxIndexKey is one past the largest index a key the VM keeps as an index
+// names: its atoms carry an index below 2^31 (the VM's atomIndexTag).
+const maxIndexKey = 1 << 31
+
+// indexName reports whether a key's name is the canonical decimal of an
+// index below maxIndexKey: "0", "42", not "042" or "-1".
+func indexName(key string) bool {
+	if key == "" || len(key) > 10 || key[0] == '0' && len(key) > 1 {
+		return false
+	}
+	n := uint64(0)
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n*10 + uint64(c-'0')
+	}
+	return n < maxIndexKey
 }
 
 // objectAtOnce compiles a literal of plain keys and values, none twice and
@@ -4562,7 +4593,9 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 		default:
 			return -1
 		}
-		if key == "__proto__" || seen[key] {
+		if key == "__proto__" || seen[key] || indexName(key) {
+			// An index, which an ordinary object keeps apart from its
+			// layout (the VM's ordelems.go), is defined as a property.
 			return -1
 		}
 		seen[key] = true

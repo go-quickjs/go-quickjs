@@ -694,7 +694,10 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   far past its end, which Go stores as the interpreter does where nothing
   runs or throws, a plain index of its table written over or a new one
   added (`jitStoreSparse`), as V8's keyed store of a dictionary's elements
-  calls its stub: native code's store leaves to Go (`GoElemStore`) what
+  calls its stub -- and an ordinary object's plain index, which it keeps in
+  a record of its own rather than its table, its layout saying none of its
+  indices (the VM's ordelems.go), Go reads and writes so too (`jitTableRead`,
+  `jitKeyedWrite`): native code's store leaves to Go (`GoElemStore`) what
   its dense storage does not hold, a call that changes no shape, and an
   array filled from its end down had left native code at each of its
   first 3,072 stores -- the code to be
@@ -3709,7 +3712,11 @@ delegate, are Go's. Native code steps an array's for...of in place, a Map's
 or a Set's entries (mir's `mapStep`), and a for...in over the keys of its
 object's layout or over an array's indices -- each the VM's string of its
 index, which an element read by it finds again (mir's `forInIndex`,
-`keyedRead`); any other step is a call of Go, which answers the next value
+`keyedRead`) -- and over an ordinary object's record's indices and then
+its names, keys Go made for the loop (the VM's `recordForIn`), an index
+handed out while the record has it among its dense values, as V8's
+`ForInNext` asks `ForInFilter` of an object with elements, but in place;
+any other step is a call of Go, which answers the next value
 or, done, the uninitialized value native code branches on. A step's iterator
 is closed however the loop is left, as the interpreter closes it.
 
@@ -3726,7 +3733,8 @@ taken again as the VM's `newForInObject` takes it: not done, at its first
 key, walking the object's keys, its object and its layout, written to the
 call's keep cell; its pointer words go through Go's write barrier while the
 collector marks. Anything else -- another object, a cursor still in use, a
-layout no loop has walked -- is the call of Go it had been
+layout no loop has walked, an object with a record of its index keys,
+whose layout keeps none of them -- is the call of Go it had been
 (`jitForInPlain`), which makes the keys a layout keeps. The start had been
 that call at every loop, a native call's round trip of Go: for_in_break
 took 18 ns a loop with the JIT, 15.5 without, 4.6 with it now.

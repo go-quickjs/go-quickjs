@@ -93,7 +93,7 @@ func (e *jsonEncoder) encodeProps(buf []byte, v Value, o *Object) ([]byte, error
 	// the snapshot even for getters: one may change the keys still to come.
 	var localKeys [8]Atom
 	var keys []Atom
-	plain := o.class == ClassObject && o.flags&objHasExt == 0 && int(o.valn) <= len(localKeys)
+	plain := o.class == ClassObject && o.flags&(objHasExt|objElemRecord) == 0 && int(o.valn) <= len(localKeys)
 	if plain {
 		keys = localKeys[:0]
 		for _, p := range o.keys() {
@@ -246,10 +246,11 @@ type jsonLayoutKey struct {
 }
 
 // jsonLayoutOf is the jsonLayout of o, an ordinary object or an array, or nil
-// for a layout only o has, which may change under it.
+// for a layout only o has, which may change under it, or for an object with
+// a record of its index keys (ordelems.go), which its layout does not say.
 func (r *Runtime) jsonLayoutOf(o *Object) *jsonLayout {
 	s := o.shape
-	if s == nil || s.unique || s.loose || o.flags&objPolyProto != 0 {
+	if s == nil || s.unique || s.loose || o.flags&(objPolyProto|objElemRecord) != 0 {
 		return nil
 	}
 	if sd := s.side; sd != nil && sd.json != nil {

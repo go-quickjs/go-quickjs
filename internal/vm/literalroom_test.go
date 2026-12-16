@@ -38,9 +38,10 @@ const propCreateBody = `function mk() {
 `
 
 // A {} site learns the room its own objects come to hold: prop_create's
-// objects, given twenty properties, are made from the site's third on with
-// a table of twenty, where the fixed room of the realm's root had had each
-// leave its room of four and grow its table to 9, 18 and 39. Another
+// objects, given ten names and ten indices, are made from the site's third
+// on with a table of eleven, the names and the key of the record of the
+// indices (ordelems.go), where the fixed room of the realm's root had had
+// each leave its room of four and grow its table. Another
 // site's {} is made with the room of four still, and the realm's root keeps
 // its room.
 func TestEmptySiteLearnsItsRoom(t *testing.T) {
@@ -58,12 +59,12 @@ func TestEmptySiteLearnsItsRoom(t *testing.T) {
 			objs := globalObject(r, "objs").elemsOf()
 			for _, k := range []int{2, 3, 8, 199} {
 				o := objs[k].Object()
-				if o.valn != 20 || o.valc != 20 || o.shape.unique || o.shape.loose || o.shape.root().rootClass != emptyRootClass {
+				if o.valn != 11 || o.valc != 11 || o.shape.unique || o.shape.loose || o.shape.root().rootClass != emptyRootClass {
 					t.Errorf("object %d: %d properties in room for %d (unique %v)", k, o.valn, o.valc, o.shape.unique)
 				}
 			}
-			if ic := emptySiteOf(t, r, "mk"); ic.idx != 20 || ic.fills != 0 {
-				t.Errorf("the site's record: room %d, %d samples left, want 20 and settled", ic.idx, ic.fills)
+			if ic := emptySiteOf(t, r, "mk"); ic.idx != 11 || ic.fills != 0 {
+				t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", ic.idx, ic.fills)
 			}
 			if o := globalObject(r, "other"); o.valc != emptyLiteralRoom {
 				t.Errorf("another site's {} made with room for %d, want %d", o.valc, emptyLiteralRoom)
@@ -78,9 +79,10 @@ func TestEmptySiteLearnsItsRoom(t *testing.T) {
 	}
 }
 
-// prop_create's objects take two allocations each, the object and its table
-// of twenty, as they did with a root of the site's own, where with the
-// realm's root's fixed room they took four.
+// prop_create's objects take three allocations each: the object, its table
+// of eleven and the record of its indices, made with the room of its first
+// sixteen (ordelems.go). With the indices in the table, it took two, a table
+// of twenty.
 func TestEmptySiteAllocations(t *testing.T) {
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
@@ -98,8 +100,8 @@ func TestEmptySiteAllocations(t *testing.T) {
 					t.Fatalf("got %v, %v", v, err)
 				}
 			}) / n
-			if per > 2.05 {
-				t.Errorf("%.3f allocations an object, want 2", per)
+			if per > 3.05 {
+				t.Errorf("%.3f allocations an object, want 3", per)
 			}
 		})
 	}
@@ -415,21 +417,21 @@ func TestEmptySiteProgramRerun(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	fn := compileForTest(t, propCreateBody+`var a = mk(), b = mk(), c = mk(); a`)
-	if o := runProgramForTest(t, r, fn).Object(); o.valc == 20 {
-		t.Fatalf("a first run's first object made with room for 20")
+	if o := runProgramForTest(t, r, fn).Object(); o.valc == 11 {
+		t.Fatalf("a first run's first object made with room for 11")
 	}
 	for run := 1; run < 4; run++ {
-		if o := runProgramForTest(t, r, fn).Object(); o.valn != 20 || o.valc != 20 {
-			t.Errorf("run %d's first object: %d properties in room for %d, want 20 in 20", run, o.valn, o.valc)
+		if o := runProgramForTest(t, r, fn).Object(); o.valn != 11 || o.valc != 11 {
+			t.Errorf("run %d's first object: %d properties in room for %d, want 11 in 11", run, o.valn, o.valc)
 		}
 	}
 	re := r.NewRealm()
 	var o *Object
 	r.InRealm(re, func() { o = runProgramForTest(t, r, fn).Object() })
-	if o.valc == 20 {
+	if o.valc == 11 {
 		t.Errorf("another realm's first run took this realm's room")
 	}
-	if v, err := r.Run(compileForTest(t, propCreateBody+`mk()`)); err != nil || v.Object().valc == 20 {
+	if v, err := r.Run(compileForTest(t, propCreateBody+`mk()`)); err != nil || v.Object().valc == 11 {
 		t.Errorf("code run anew took a Program's room: %v", err)
 	}
 }

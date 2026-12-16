@@ -146,6 +146,10 @@ type shape struct {
 	// (sweepShapes, weakChild): with next and more, the transitions it has
 	// (transitions).
 	weakOut int32
+	// recSlot is, on a layout with the key of a record of its objects'
+	// index keys (atomElemsSlot, ordelems.go), one past the key's place,
+	// or 0 until it is asked (heldElemRecord), and on a loose one.
+	recSlot int32
 }
 
 // untaken reports whether no object has taken a transition out of s: none

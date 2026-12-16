@@ -549,7 +549,36 @@ func (m *memoryMeter) object(o *Object) {
 	if refs := o.weakMapRefsOf(); refs != nil {
 		m.weakMapRefs(refs)
 	}
+	if e := o.elemRecord(); e != nil {
+		m.elemRecord(e)
+	}
 	m.data(o)
+}
+
+// elemRecord visits an ordinary object's record of its index keys
+// (ordelems.go): the record, its dense values, or its dictionary's entries,
+// each an index and a value, as the record's value in the object's table
+// says nothing a walk of its values follows.
+//
+//go:noinline
+func (m *memoryMeter) elemRecord(e *ordElems) {
+	// Made with the room of its first dense values (ordElemsFirst).
+	m.total += int64(unsafe.Sizeof(ordElemsFirst{}))
+	if first := &(*ordElemsFirst)(unsafe.Pointer(e)).room; unsafe.SliceData(e.dense) != &first[0] {
+		m.valueSlice(e.dense, true)
+	} else {
+		for _, v := range e.dense {
+			if v.ref != nil {
+				m.value(v)
+			}
+		}
+	}
+	m.total += int64(len(e.dict)) * (valueSize + 8)
+	for _, v := range e.dict {
+		if v.ref != nil {
+			m.value(v)
+		}
+	}
 }
 
 // data visits o's internal slots: its data, or what a cursor or a

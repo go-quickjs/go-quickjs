@@ -13,8 +13,10 @@ import (
 // (forInState.indexKeys), whose element is still in its dense storage
 // and whose string the runtime keeps (intStrings), handed out as keyString
 // hands it out -- remembered in keyAtoms, where stringKeyRead finds it --
-// or the snapshot's next key while its object keeps the shape the keys
-// came from; past both, the cursor done and the loop left. Anything else
+// or the snapshot's next key: one of an ordinary object's record's
+// indices (forInState.rec) while the record has it among its dense
+// values, a name while its object keeps the shape the keys came from;
+// past both, the cursor done and the loop left. Anything else
 // -- an element gone, a key to look up again, an index of no string yet
 // -- exits before anything is written.
 func (g *nativeGen) forInStep() {
@@ -92,7 +94,26 @@ func (g *nativeGen) forInStep() {
 	a.Bind(keys)
 	a.CmpMem(RCX, RSI, offFiKeys+8, true)
 	a.Jcc(CondGE, end)
-	have := a.NewLabel()
+	have, names := a.NewLabel(), a.NewLabel()
+	// An index of an ordinary object's record, walked before its names:
+	// its key, while the record has it among its dense values, no hole.
+	a.CmpMem(RCX, RSI, offFiRecKeys, true)
+	a.Jcc(CondGE, names)
+	a.MovRR(R9, RCX)
+	a.ShiftImm(Shl, R9, 2, true)
+	a.AddMem(R9, RSI, offFiAtoms)
+	a.LoadU32(R9, R9, 0)
+	a.OpImm(And, R9, 1<<31-1, false)
+	a.Load(R8, RSI, offFiRec)
+	a.CmpMem(R9, R8, offRecDense+8, true)
+	a.Jcc(CondAE, g.exit)
+	a.ShiftImm(Shl, R9, 4, true)
+	a.AddMem(R9, R8, offRecDense)
+	a.Load(RDX, R9, 0)
+	a.CmpMem(RDX, RDI, ncHole, true)
+	a.Jcc(CondE, g.exit)
+	a.Jmp(have)
+	a.Bind(names)
 	a.Load(R8, RSI, offFiObj)
 	a.Op(Test, R8, R8, true)
 	a.Jcc(CondE, have)

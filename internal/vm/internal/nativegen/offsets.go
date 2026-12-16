@@ -267,6 +267,10 @@ var (
 	offFiObj       int32
 	offFiShape     int32
 	offFiIndexKeys int32
+	offFiAtoms     int32
+	offFiRec       int32
+	offFiRecKeys   int32
+	offRecDense    int32
 	offRtKeyAtoms  int32
 	offRtIntStrs   int32
 	offKAS         int32
@@ -574,6 +578,10 @@ func loadOffsets() {
 	offFiObj = off("forInObject.in") + off("forInState.obj")
 	offFiShape = off("forInObject.in") + off("forInState.shape")
 	offFiIndexKeys = off("forInObject.in") + off("forInState.indexKeys")
+	offFiAtoms = off("forInObject.in") + off("forInState.keyAtoms")
+	offFiRec = off("forInObject.in") + off("forInState.rec")
+	offFiRecKeys = off("forInObject.in") + off("forInState.recKeys")
+	offRecDense = off("ordElems.dense")
 	offRtKeyAtoms = rtRel(off("Runtime.keyAtoms"))
 	offRtIntStrs = rtRel(off("Runtime.intStrings"))
 	offRtCharStrs = rtRel(off("Runtime.charStrings"))

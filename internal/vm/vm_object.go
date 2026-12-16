@@ -219,6 +219,10 @@ const (
 	// that add an element without asking (appendElem, createIndexed)
 	// refuse an object it marks, and leave the store to setElem.
 	objElemsWatched
+	// objElemRecord marks an ordinary object that keeps its plain index
+	// keys in a record of its own, under its private key atomElemsSlot,
+	// rather than in its table (ordelems.go).
+	objElemRecord
 )
 
 // linearScanLimit is the property count below which lookup scans the keys
@@ -1344,15 +1348,21 @@ func (t *slotTable) all(f func(Atom, int32)) {
 func (x *propIndex) add(key Atom, i int32) {
 	x.slots.set(key, i)
 	x.recent[key&15] = recentKey{key, i}
-	if key.IsIndex() {
+	if key.IsIndex() || key == atomElemsSlot {
+		// A record of index keys (ordelems.go) is index keys to what asks
+		// the index, native code among them.
 		x.indexKeys = true
 	}
 }
 
 // noIndexKeys reports whether the object's table certainly has no key that is
 // an array index short enough for an atom to carry, which a large table's
-// index knows and a small one is scanned for.
+// index knows and a small one is scanned for, nor a record of such keys
+// (objElemRecord), whose key the index counts as one (propIndex.add).
 func (o *Object) noIndexKeys() bool {
+	if o.flags&objElemRecord != 0 {
+		return false
+	}
 	if x := o.shapeIndex(); x != nil {
 		return !x.indexKeys
 	}
@@ -1494,8 +1504,12 @@ func (o *Object) reserveProps(n int) {
 }
 
 // setOwnRaw installs a property, replacing any existing one, without consulting
-// the prototype chain or any setter.
+// the prototype chain or any setter. An ordinary object's plain index goes
+// to its record, and one given other attributes leaves it (setOwnRecord).
 func (o *Object) setOwnRaw(key Atom, value Value, flags propFlags) {
+	if key.IsIndex() && recordable(o) && o.setOwnRecord(key.Index(), value, flags) {
+		return
+	}
 	if i := o.findOwn(key); i >= 0 {
 		o.setFlagsAt(i, flags)
 		o.vals()[i] = value
@@ -1713,6 +1727,12 @@ func (o *Object) ownKeys(includeSymbols bool, atoms *atomTable) []Atom {
 		}
 		keys = append(keys, atoms.indexAtom(uint32(i)))
 	}
+	// An ordinary object's record's, in order too (ordelems.go).
+	if e := o.elemRecord(); e != nil {
+		for _, i := range e.indices(nil) {
+			keys = append(keys, Atom(atomIndexTag|i))
+		}
+	}
 
 	// Index-valued keys stored in the property table must be merged in
 	// ascending order ahead of the string keys. The largest indices are
@@ -1828,9 +1848,13 @@ func isHole(v Value) bool { return math.Float64bits(v.num) == holeBits }
 // holeBits is elemHole's bits: an uninitialized value of payload 0.
 const holeBits = tagBase | uint64(KindUninitialized)
 
-// getElem returns a dense element and whether the slot is present.
+// getElem returns a dense element and whether the slot is present: an
+// ordinary object's in its record (ordelems.go).
 func (o *Object) getElem(i uint32) (Value, bool) {
 	if uint(i) >= uint(len(o.elemsOf())) {
+		if o.flags&objElemRecord != 0 {
+			return o.recordGet(i)
+		}
 		return Undefined, false
 	}
 	v := o.elemsOf()[i]

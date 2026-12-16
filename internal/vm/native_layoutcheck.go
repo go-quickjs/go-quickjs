@@ -97,8 +97,11 @@ func init() {
 		unsafe.Offsetof((*deepAdd)(nil).up) != 24 ||
 		unsafe.Offsetof((*forInObject)(nil).in) != 88 ||
 		unsafe.Offsetof((*forInState)(nil).indexKeys) != 64 ||
+		unsafe.Offsetof((*forInState)(nil).keyAtoms) != 24 ||
 		unsafe.Offsetof((*forInState)(nil).keys) != 0 ||
 		unsafe.Offsetof((*forInState)(nil).obj) != 48 ||
+		unsafe.Offsetof((*forInState)(nil).rec) != 72 ||
+		unsafe.Offsetof((*forInState)(nil).recKeys) != 80 ||
 		unsafe.Offsetof((*forInState)(nil).shape) != 56 ||
 		unsafe.Offsetof((*frame)(nil).args) != 88 ||
 		unsafe.Offsetof((*frame)(nil).base) != 32 ||
@@ -269,6 +272,7 @@ func init() {
 		unsafe.Offsetof((*nativeTypedCtx)(nil).heapBase) != 1736 ||
 		unsafe.Offsetof((*nativeTypedCtx)(nil).heapLen) != 1744 ||
 		unsafe.Offsetof((*objectExt)(nil).data) != 24 ||
+		unsafe.Offsetof((*ordElems)(nil).dense) != 0 ||
 		unsafe.Offsetof((*primEntry)(nil).idx) != 4 ||
 		unsafe.Offsetof((*primEntry)(nil).key) != 0 ||
 		unsafe.Offsetof((*primEntry)(nil).proto) != 8 ||

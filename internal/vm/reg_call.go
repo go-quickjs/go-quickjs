@@ -1703,7 +1703,8 @@ func (r *Runtime) regDefineField(cl *closure, name Atom, obj, v Value) error {
 	if !obj.IsObject() {
 		return nil
 	}
-	if o := obj.Object(); o.class == ClassObject && o.flags&objExtensible != 0 {
+	// An index is the record's (ordelems.go), which defineOwnProp gives it.
+	if o := obj.Object(); o.class == ClassObject && o.flags&objExtensible != 0 && !name.IsIndex() {
 		if next := o.transition(name, propDefault); next != nil {
 			o.appendTransition(v, next)
 			return nil

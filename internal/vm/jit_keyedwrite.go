@@ -52,6 +52,13 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 			}
 			return true
 		}
+		if e := obj.elemRecord(); e != nil && e.has(key.Index()) {
+			// A plain index of its record (ordelems.go).
+			if store {
+				e.put(key.Index(), v)
+			}
+			return true
+		}
 	}
 	return r.jitStoreProp(obj, key, v, store, true)
 }
@@ -119,6 +126,11 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 	// limit making it a dictionary (shapeAdded), as setIndexed's does --
 	// appended, the object having been found not to have it.
 	if key.IsIndex() && len(obj.elemsOf()) > 0 && uint(key.Index()) <= uint(len(obj.elemsOf())) && obj.setElem(key.Index(), v) {
+		return true
+	}
+	if key.IsIndex() && recordable(obj) {
+		// Its record's, which has none (jitKeyedWrite).
+		obj.recordPut(key.Index(), v)
 		return true
 	}
 	if t := r.shapes; t != nil && !key.IsIndex() && keyed {

@@ -7136,7 +7136,9 @@ func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 // copied into the call's keep cell, both words, and the walk advanced, as
 // V8's ForInNext loads a key from the enum cache where the receiver's map
 // is still the cache's. One walking an array's indices hands out the next
-// while it is one of the array's elements still (forInIndex). Anything
+// while it is one of the array's elements still (forInIndex), and one
+// walking an ordinary object's record's indices before its names the next
+// while the record has it among its dense values. Anything
 // else goes to slow, where Go steps it. It goes on at done. The key goes
 // to the context, the walk's index and the done byte to the cursor, an
 // int and a byte, and an index's string to the VM's table of key strings,
@@ -7167,7 +7169,29 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInKeys+8)
 	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 	c.a.Jcc(amd64.CondGE, end)
+	// An index of an ordinary object's record, walked before its names:
+	// its key, made already, while the record has it among its dense
+	// values, whatever the object's shape (the VM's recordForIn).
+	names, key := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(scratchC, scratchB, in+c.enc.ForInRecKeys)
+	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+	c.a.Jcc(amd64.CondGE, names)
+	c.a.MovRR(scratchC, scratchA)
+	c.a.ShiftImm(amd64.Shl, scratchC, 2, true)
+	c.a.AddMem(scratchC, scratchB, in+c.enc.ForInAtoms)
+	c.a.LoadU32(scratchC, scratchC, 0)
+	c.a.OpImm(amd64.And, scratchC, 1<<31-1, false)
+	c.a.Load(scratchA, scratchB, in+c.enc.ForInRec)
+	c.a.CmpMem(scratchC, scratchA, c.enc.RecordDense+8, true)
+	fail.jump(amd64.CondAE)
+	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+	c.a.AddMem(scratchC, scratchA, c.enc.RecordDense)
+	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
+	c.cmpWord(scratchC, c.enc.Uninitialized)
+	fail.jump(amd64.CondE)
+	c.a.Jmp(key)
 	// The object of the keys' layout still: nothing deleted from it.
+	c.a.Bind(names)
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInShape)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondE)
@@ -7175,6 +7199,7 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.Load(scratchA, scratchA, c.enc.ObjectShape)
 	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
 	fail.jump(amd64.CondNE)
+	c.a.Bind(key)
 	c.a.Load(scratchA, scratchB, c.enc.IterIdx)
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInKeys)
 	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
@@ -7288,6 +7313,7 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	c.a.Store8(scratchA, c.enc.IterState+c.enc.IterDone, scratchC)
 	c.a.StoreImm(scratchA, c.enc.IterState+c.enc.IterIdx, 0)
 	c.a.StoreImm(scratchA, in+c.enc.ForInIndexKeys, 0)
+	c.a.StoreImm(scratchA, in+c.enc.ForInRecKeys, 0)
 	c.a.MovQFromX(scratchB, xScratch0)
 	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
 		for _, word := range []int32{8, 16} {

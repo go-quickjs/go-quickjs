@@ -193,9 +193,13 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		// The key's atom, which the call's word has in place of its name's
 		// index (the VM's NativeCalls).
 		key := Atom(in.A)
-		if next := o.transition(key, propDefault); next != nil {
-			o.appendTransition(val, next)
-			return obj, true
+		if !key.IsIndex() {
+			// An index is the record's (ordelems.go), which defineOwnProp
+			// gives it.
+			if next := o.transition(key, propDefault); next != nil {
+				o.appendTransition(val, next)
+				return obj, true
+			}
 		}
 		return obj, r.defineOwnProp(o, key, val, propDefault) == nil
 	case bytecode.OpToPropertyKey:

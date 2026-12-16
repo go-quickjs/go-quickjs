@@ -9382,7 +9382,8 @@ func (c *a64Compiler) iterStep(v *ssa.Value, slow arm64.Label) {
 }
 
 // forInStep is amd64's: a for...in's step over the keys of its object's
-// layout or over an array's indices (forInIndex), the cursor's state in D,
+// layout, over an array's indices (forInIndex) or over an ordinary
+// object's record's indices before its names, the cursor's state in D,
 // or on to notForIn for another cursor. It uses A, B, C and D, and F0.
 func (c *a64Compiler) forInStep(v *ssa.Value, notForIn, slow, done arm64.Label) {
 	fail := a64GuardLabel(c, slow)
@@ -9408,13 +9409,38 @@ func (c *a64Compiler) forInStep(v *ssa.Value, notForIn, slow, done arm64.Label) 
 	c.a.Load(a64C, a64D, in+c.enc.ForInKeys+8)
 	c.a.Cmp(a64A, a64C, true)
 	c.a.BCond(arm64.GE, end)
+	// An index of an ordinary object's record, walked before its names:
+	// its key, made already, while the record has it among its dense
+	// values, whatever the object's shape (the VM's recordForIn).
+	names, key := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(a64C, a64D, in+c.enc.ForInRecKeys)
+	c.a.Cmp(a64A, a64C, true)
+	c.a.BCond(arm64.GE, names)
+	c.a.Load(a64C, a64D, in+c.enc.ForInAtoms)
+	c.a.AddLsl(a64C, a64C, a64A, 2)
+	c.a.LoadU32(a64C, a64C, 0)
+	c.a.AndImm(a64C, a64C, 1<<31-1, false)
+	c.a.Load(a64B, a64D, in+c.enc.ForInRec)
+	c.a.Load(a64A, a64B, c.enc.RecordDense+8)
+	c.a.Cmp(a64C, a64A, true)
+	fail.jump(arm64.HS)
+	c.a.Load(a64A, a64B, c.enc.RecordDense)
+	c.a.AddLsl(a64A, a64A, a64C, 4)
+	c.a.Load(a64B, a64A, c.enc.NumOffset)
+	c.movImm(a64C, c.enc.Uninitialized)
+	c.a.Cmp(a64B, a64C, true)
+	fail.jump(arm64.EQ)
+	c.a.Load(a64A, a64D, c.enc.IterIdx)
+	c.a.B(key)
 	// The object of the keys' layout still: nothing deleted from it.
+	c.a.Bind(names)
 	c.a.Load(a64C, a64D, in+c.enc.ForInShape)
 	c.a.Cbz(a64C, slow, true)
 	c.a.Load(a64B, a64D, in+c.enc.ForInObj)
 	c.a.Load(a64B, a64B, c.enc.ObjectShape)
 	c.a.Cmp(a64B, a64C, true)
 	fail.jump(arm64.NE)
+	c.a.Bind(key)
 	c.a.Load(a64C, a64D, in+c.enc.ForInKeys)
 	c.a.AddLsl(a64A, a64C, a64A, 4)
 	c.a.Load(a64B, a64A, c.enc.NumOffset)
@@ -9498,6 +9524,7 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.a.Store8(a64A, c.enc.IterState+c.enc.IterDone, arm64.ZR)
 	c.a.Store(a64A, c.enc.IterState+c.enc.IterIdx, arm64.ZR)
 	c.a.Store(a64A, in+c.enc.ForInIndexKeys, arm64.ZR)
+	c.a.Store(a64A, in+c.enc.ForInRecKeys, arm64.ZR)
 	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
 		for _, word := range []int32{8, 16} {
 			c.a.Load(a64C, a64D, f[0]+word)

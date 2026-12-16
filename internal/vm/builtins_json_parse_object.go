@@ -101,13 +101,17 @@ func (p *jsonParser) parseObject() (Value, error) {
 }
 
 // nextShape is the shape of an object of shape s given key as its next
-// property, or nil if the walk cannot go there: s has the key, or the tree
-// will not hold the shape.
+// property, or nil if the walk cannot go there: s has the key, the tree
+// will not hold the shape, or the key is an index, which an ordinary
+// object keeps in its record (ordelems.go), not in its layout.
 func (p *jsonParser) nextShape(s *shape, key string) *shape {
-	if s.next != nil && s.nextFlags == propDefault && p.rt.atoms.names(s.nextKey, key) {
+	if s.next != nil && s.nextFlags == propDefault && !s.nextKey.IsIndex() && p.rt.atoms.names(s.nextKey, key) {
 		return s.next
 	}
 	a := p.internKey(key)
+	if a.IsIndex() {
+		return nil
+	}
 	e := shapeEdge{a, propDefault}
 	if s.next != nil {
 		if s.nextEdge() == e {

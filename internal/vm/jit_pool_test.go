@@ -176,8 +176,9 @@ s + ""
 // interpreter's executions do: each fill reads the sample before it and
 // samples the object it gives last, so that a loop compiled from its first
 // turns, whose objects come from pools from then on, has its objects made
-// with the room of the twenty properties they are given, where the realm's
-// root's fixed room had each grow its table to 9, 18 and 39.
+// with the room of the properties they are given -- ten names, and the key
+// of the record of their ten indices (ordelems.go) -- where the realm's
+// root's fixed room had each grow its table.
 func TestJITEmptySitePoolLearns(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -204,11 +205,11 @@ s + ""
 		t.Fatalf("no native entry: %+v", st)
 	}
 	x := globalObject(r, "x")
-	if x.valn != 20 || x.valc != 20 || x.shape.unique || x.shape.root().rootClass != emptyRootClass {
+	if x.valn != 11 || x.valc != 11 || x.shape.unique || x.shape.root().rootClass != emptyRootClass {
 		t.Errorf("the last object: %d properties in room for %d (unique %v)", x.valn, x.valc, x.shape.unique)
 	}
-	if ic := emptySiteOf(t, r, "mk"); ic.idx != 20 || ic.fills != 0 {
-		t.Errorf("the site's record: room %d, %d samples left, want 20 and settled", ic.idx, ic.fills)
+	if ic := emptySiteOf(t, r, "mk"); ic.idx != 11 || ic.fills != 0 {
+		t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", ic.idx, ic.fills)
 	}
 	if r.emptySamples != nil {
 		t.Errorf("the turn's end left %d samples", len(r.emptySamples))
@@ -233,10 +234,10 @@ n + ""
 		t.Fatalf("got %q", got)
 	}
 	y := globalObject(r, "y")
-	if y.valn != 20 || y.valc != 20 {
+	if y.valn != 11 || y.valc != 11 {
 		t.Errorf("the last object of a site native code ran first: %d properties in room for %d", y.valn, y.valc)
 	}
-	if ic := emptySiteOf(t, r, "mk2"); ic.idx != 20 || ic.fills != 0 {
-		t.Errorf("the site native code ran first: room %d, %d samples left, want 20 and settled", ic.idx, ic.fills)
+	if ic := emptySiteOf(t, r, "mk2"); ic.idx != 11 || ic.fills != 0 {
+		t.Errorf("the site native code ran first: room %d, %d samples left, want 11 and settled", ic.idx, ic.fills)
 	}
 }

@@ -69,12 +69,19 @@ type forInState struct {
 	keyAtoms []Atom
 	obj      *Object
 	// shape is obj's shape when the keys are its own and came from its
-	// shape's cache: while obj keeps it, nothing has been deleted from it.
+	// shape's cache, or are its names after a record's indices (rec):
+	// while obj keeps it, nothing has been deleted from it.
 	shape *shape
 	// indexKeys is, for an array whose keys were its elements 0 to
 	// indexKeys-1 and nothing else, how many there were: they are walked
 	// by index rather than snapshot (see startForIn).
 	indexKeys int
+	// rec is obj's record of its index keys where the first recKeys keys
+	// are its indices (ordelems.go): one is still obj's while rec has it,
+	// whatever shape obj has, and the keys after them are its layout's
+	// names, still its own while obj keeps shape.
+	rec     *ordElems
+	recKeys int
 }
 
 // newIterObject wraps a cursor so that it can live on the operand stack. The
@@ -180,6 +187,16 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 			st.indexKeys = n
 			return r.newForInObject(st, false), nil
 		}
+		// An ordinary object with a record of its index keys: those, then
+		// its names, each made a key once for the loop, and walked as a
+		// layout's keys are while the record has each index.
+		if e := o.elemRecord(); e != nil {
+			if c, s := r.recordForIn(o, e); c != nil {
+				st.keys, st.keyAtoms, st.shape = c.keys, c.atoms, s
+				st.rec, st.recKeys = e, e.n
+				return r.newForInObject(st, false), nil
+			}
+		}
 		// A plain object of no layout objects share -- a dictionary, used
 		// as a map -- whose keys are all strings: its enumerable keys are
 		// its table's, in order, each asked of its flags where it is,
@@ -237,6 +254,10 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 // from its table: or false where one of its keys is an index, which comes
 // first, in order of its value, and the list must be sorted.
 func (r *Runtime) tableKeys(o *Object) (forInKeys, bool) {
+	if o.flags&objElemRecord != 0 {
+		// Index keys, in its record (ordelems.go).
+		return forInKeys{}, false
+	}
 	ks := o.keys()
 	out := forInKeys{keys: make([]Value, 0, len(ks)), atoms: make([]Atom, 0, len(ks))}
 	for _, p := range ks {
@@ -258,10 +279,12 @@ func (r *Runtime) tableKeys(o *Object) (forInKeys, bool) {
 // objects share, as strings and as atoms, or nil for any other object. They
 // are its layout's -- its keys, their order and which are enumerable -- so
 // they are made the first time they are asked for and kept with the layout.
-// An object with elements has keys of those as well, and is not one.
+// An object with elements has keys of those as well, and is not one, nor
+// one with a record of its index keys (ordelems.go), which its layout does
+// not say.
 func (r *Runtime) shapeKeys(o *Object) *forInKeys {
 	s := o.shape
-	if o.class != ClassObject || len(o.elemsOf()) != 0 || s == nil || s.unique {
+	if o.class != ClassObject || len(o.elemsOf()) != 0 || o.flags&objElemRecord != 0 || s == nil || s.unique {
 		return nil
 	}
 	if sd := s.side; sd == nil || sd.forIn == nil {
@@ -311,7 +334,7 @@ func elemKeysOnly(o *Object) (int, bool) {
 // without being asked: one whose keys are synthesized, or a proxy, which would
 // see itself asked, are not looked at.
 func noEnumerableKeys(o *Object) bool {
-	if o.class != ClassObject && o.class != ClassArray || len(o.elemsOf()) != 0 || proxyOf(o) != nil {
+	if o.class != ClassObject && o.class != ClassArray || len(o.elemsOf()) != 0 || o.flags&objElemRecord != 0 || proxyOf(o) != nil {
 		return false
 	}
 	for _, p := range o.keys() {
@@ -422,8 +445,12 @@ func (r *Runtime) iterNext(cursor Value) (Value, bool, error) {
 		// may have removed it, and what is gone is not visited.
 		for st.idx < len(in.keys) {
 			k, key := in.keys[st.idx], in.keyAtoms[st.idx]
+			rec := st.idx < in.recKeys
 			st.idx++
-			if in.obj != nil && (in.shape == nil || in.obj.shape != in.shape) {
+			if rec && in.rec.has(key.Index()) {
+				return k, true, nil
+			}
+			if in.obj != nil && (rec || in.shape == nil || in.obj.shape != in.shape) {
 				has, err := r.hasPropErr(in.obj, key)
 				if err != nil {
 					st.done = true

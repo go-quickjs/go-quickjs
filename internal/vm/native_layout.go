@@ -71,6 +71,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[iterState](),
 		reflect.TypeFor[forInObject](),
 		reflect.TypeFor[forInState](),
+		reflect.TypeFor[ordElems](),
 		reflect.TypeFor[keyAtom](),
 		reflect.TypeFor[Symbol](),
 		reflect.TypeFor[propKey](),

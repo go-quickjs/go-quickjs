@@ -110,12 +110,21 @@ func TestWebtoolingUnpack(t *testing.T) {
 	}
 }
 
+// webtoolingShapesOver bounds the shapes the tree holds after each Web
+// Tooling tool past its layouts by prototype and named keys
+// (vm.ShapeModel): a quarter more at most. It holds 1.10 to 1.16 times
+// them; a layout for each index key of an ordinary object and a chain for
+// each copy of a literal had taken it to 1.7 and past.
+const webtoolingShapesOver = 4
+
 // The suite runs to its end, every benchmark once, without and with the
 // JIT, in a directory internal/cmd/v8bench/webtooling built cli.js into,
 // and in one runtime, as the fixed mode runs it: no object is given a
 // layout of its own for the runtime's tree of layouts being full
 // (vm.ShapeStats), as every object after esprima's first had been once the
-// tools before it had filled it.
+// tools before it had filled it; and the shapes the tree holds are close
+// to the layouts that differ by prototype and named keys
+// (webtoolingShapesOver).
 func TestWebtoolingRuns(t *testing.T) {
 	t.Parallel()
 	dir := os.Getenv("V8BENCH_WEBTOOLING_DIR")
@@ -155,6 +164,11 @@ func TestWebtoolingRuns(t *testing.T) {
 			}
 			if st := hostaccess.VM(rt).ShapeStats(); st.Full != 0 {
 				t.Errorf("%s (options %d): %d objects given a layout of their own by a full tree so far (%v)", name, len(opts), st.Full, st)
+			}
+			held, layouts := hostaccess.VM(rt).ShapeModel()
+			t.Logf("%s (options %d): the tree holds %d shapes of %d layouts by prototype and named keys", name, len(opts), held, layouts)
+			if held > layouts+layouts/webtoolingShapesOver {
+				t.Errorf("%s (options %d): the tree holds %d shapes of %d layouts, more than a %dth more", name, len(opts), held, layouts, webtoolingShapesOver)
 			}
 		}
 		rt.Close()

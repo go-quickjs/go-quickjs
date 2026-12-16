@@ -576,7 +576,10 @@ func TestShapeTreeNeverFull(t *testing.T) {
 }
 
 // ShapeModel counts a layout once by its prototype and named keys: index
-// keys name none, and the same keys from two roots are one.
+// keys name none, and the same keys from two roots are one. An array's
+// indices too sparse for its elements are in its table and its layout; an
+// ordinary object's are in neither, its layout gaining one key for the
+// record of them (ordelems.go).
 func TestShapeModel(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -584,13 +587,15 @@ func TestShapeModel(t *testing.T) {
 	held0, layouts0 := r.ShapeModel()
 	if _, err := r.Run(compileForTest(t, `
 		function N() {}
-		var a = new N(); a[1] = 1; a[2] = 2; a[3] = 3
-		var b = new N(); b.x = 1; b.y = 2`)); err != nil {
+		var a = []; a[5000] = 1; a[10000] = 2; a[15000] = 3
+		var b = new N(); b.x = 1; b.y = 2
+		var c = new N(); c[1] = 1; c[2] = 2; c[3] = 3`)); err != nil {
 		t.Fatal(err)
 	}
 	held, layouts := r.ShapeModel()
-	// N's root, its three index shapes and its two named ones.
-	if held-held0 < 6 || layouts-layouts0 != held-held0-3 {
+	// The array's three index shapes; N's root, its two named ones and the
+	// one of c's record.
+	if held-held0 < 7 || layouts-layouts0 != held-held0-3 {
 		t.Errorf("held %d (from %d), layouts %d (from %d); want the three index shapes held and named no layout", held, held0, layouts, layouts0)
 	}
 }

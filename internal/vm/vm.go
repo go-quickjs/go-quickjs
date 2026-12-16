@@ -635,6 +635,12 @@ func (r *Runtime) getIndexed(obj, key Value) (Value, error) {
 				return v, nil
 			}
 		}
+		if o.flags&objElemRecord != 0 {
+			// An ordinary object's record (ordelems.go).
+			if v, ok := recordRead(o, key.num); ok {
+				return v, nil
+			}
+		}
 		if v, ok := typedRead(obj, key.num); ok {
 			return v, nil
 		}
@@ -762,6 +768,12 @@ func setOrdinaryIndex(o *Object, n float64, v Value) bool {
 	// The atom of an index short enough for one to carry, as
 	// numberToAtom makes it; -0 is 0's.
 	key := Atom(atomIndexTag | i)
+	if recordable(o) {
+		// Its record's (ordelems.go), or the table's where it is there.
+		if setRecordOrdinary(o, key, v) {
+			return true
+		}
+	}
 	if j := o.findOwn(key); j >= 0 {
 		if o.shape.keys[j].flags&(propPrivate|propAccessor|propUninit|propWritable) != propWritable {
 			return false
@@ -769,7 +781,7 @@ func setOrdinaryIndex(o *Object, n float64, v Value) bool {
 		o.vals()[j] = v
 		return true
 	}
-	if o.flags&objExtensible == 0 || !noneIndexed(o.proto()) {
+	if recordable(o) || o.flags&objExtensible == 0 || !noneIndexed(o.proto()) {
 		return false
 	}
 	o.appendProp(Property{key: key, flags: propDefault, value: v})

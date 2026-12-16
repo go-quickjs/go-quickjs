@@ -540,14 +540,24 @@ func (r *Runtime) initObjectExtras() {
 			if err != nil {
 				return err
 			}
-			group := out.getOwn(key)
-			if !group.ok() {
+			// An index's group is in the object's record of them
+			// (ordelems.go), any other in its table.
+			gv, has := Undefined, false
+			if key.IsIndex() {
+				gv, has = out.getElem(key.Index())
+			}
+			if !has {
+				if group := out.getOwn(key); group.ok() {
+					gv, has = group.value(), true
+				}
+			}
+			if !has {
 				arr := rt.newArrayFrom([]Value{v})
 				out.setOwnRaw(key, Obj(arr), propDefault)
 				return nil
 			}
-			if group.value().IsObject() {
-				g := group.value().Object()
+			if gv.IsObject() {
+				g := gv.Object()
 				g.extOf().elems = append(g.elemsOf(), v)
 			}
 			return nil

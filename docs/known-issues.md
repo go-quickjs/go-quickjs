@@ -615,6 +615,23 @@ Paths are relative to this repository; `go-intl:` paths are in
     Go weak pointer to it, a span special the runtime adds
     (`getOrAddWeakHandle`, some 0.3 us a shape), each transition it made
     weak then a lookup in the tree's `weakEdges`.
+  - An ordinary object's plain index keys are in a record of its own, not
+    in its layout (`ordelems.go`), V8-like, as an array's elements are:
+    kept as names, they had made a table of character codes or a map of
+    numbers a layout for each key, 21,000 of the 49,400 shapes Web
+    Tooling's bundle held after loading. `TestWebtoolingRuns` holds the
+    tree to a quarter more shapes than layouts by prototype and named keys
+    after each tool (`TestOrdinaryIndexRecord`).
+  - Open, regressions to be fixed: what that record costs, against the keys
+    in the layout. Making it is an allocation more: `prop_create`, +20% with
+    the JIT and +14% without on a Ryzen 9 9950X3D2, three allocations an
+    object rather than two. Stores at indices a third dense grow a dense
+    record with holes, from 16 values to 40 to 76, some 2.2 KB an object:
+    `index_write`, about twice the time.
+    What takes an object's keys from its layout goes the long way for an
+    object with a record: `prop_clone`, `prop_delete`,
+    `json_parse_index_keys` and `json_stringify_index_keys`, two to eight
+    times as slow.
 
 ### KI-68 Code run once stays for what it left in a realm's tables
 - **Where:** `internal/vm/vm.go` (`templateObject`), `vm_shape.go` (`chainCell`)

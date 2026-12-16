@@ -102,7 +102,8 @@ type forInChain struct {
 // realm, while its validity cell (chainCell) is valid: a key added to an
 // object of it, deleted or redefined, or a prototype changed, invalidates
 // it. What a cell does not see, an element added to a prototype, is
-// looked at each time: the objects' elements, no more than a few words.
+// looked at each time: the objects' elements, or records of their index
+// keys (ordelems.go), no more than a few words.
 //
 //go:noinline
 func protosNoEnum[_ any](r *Runtime, o *Object) bool {
@@ -114,7 +115,7 @@ func protosNoEnum[_ any](r *Runtime, o *Object) bool {
 	for i := range re.forInChains {
 		if e := &re.forInChains[i]; e.proto == p && e.cell.valid {
 			for cur := p; cur != nil; cur = cur.proto() {
-				if len(cur.elemsOf()) != 0 {
+				if len(cur.elemsOf()) != 0 || cur.flags&objElemRecord != 0 {
 					return false
 				}
 			}
@@ -138,6 +139,10 @@ func protosNoEnum[_ any](r *Runtime, o *Object) bool {
 type dictKeys struct {
 	shape *shape
 	keys  *forInKeys
+	// rec and ver are, for an ordinary object's record's keys and its
+	// names (recordForIn), the record and its version they were made of.
+	rec *ordElems
+	ver uint32
 }
 
 // dictForIn is the keys a for...in visits on o, a plain object with no
@@ -158,7 +163,7 @@ func dictForIn[_ any](r *Runtime, o *Object) (*forInKeys, *shape) {
 	if s == nil || !s.unique || s.loose {
 		return nil, nil
 	}
-	if d := &r.dictKeys; d.shape == s && s.seen {
+	if d := &r.dictKeys; d.shape == s && s.seen && d.rec == nil {
 		return d.keys, s
 	}
 	ks, ok := r.tableKeys(o)

@@ -128,6 +128,9 @@ var jitEncoding = abi.Encoding{
 	ForInObj:           int32(unsafe.Offsetof(forInState{}.obj)),
 	ForInShape:         int32(unsafe.Offsetof(forInState{}.shape)),
 	ForInIndexKeys:     int32(unsafe.Offsetof(forInState{}.indexKeys)),
+	ForInRec:           int32(unsafe.Offsetof(forInState{}.rec)),
+	ForInRecKeys:       int32(unsafe.Offsetof(forInState{}.recKeys)),
+	RecordDense:        int32(unsafe.Offsetof(ordElems{}.dense)),
 	ShapeUnique:        int32(unsafe.Offsetof(shape{}.unique)),
 	ShapeSide:          int32(unsafe.Offsetof(shape{}.side)),
 	SideForIn:          int32(unsafe.Offsetof(shapeSide{}.forIn)),
@@ -4097,6 +4100,12 @@ func (r *Runtime) jitTableRead(o *Object, a Atom) (Value, bool) {
 			}
 			if i := a.Index(); uint(i) < uint(len(h.elemsOf())) && !isHole(h.elemsOf()[i]) {
 				return h.elemsOf()[i], true
+			}
+			if h.flags&objElemRecord != 0 {
+				// Its record's (ordelems.go).
+				if v, ok := h.heldElemRecord().get(a.Index()); ok {
+					return v, true
+				}
 			}
 		} else if synthesized(h.class, a) {
 			return Undefined, false

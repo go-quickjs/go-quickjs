@@ -558,6 +558,11 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 		if c := r.shapeKeys(o); c != nil {
 			return Obj(r.newArrayFrom(c.keys)), nil
 		}
+		if e := o.elemRecord(); e != nil {
+			if c, _ := r.recordForIn(o, e); c != nil {
+				return Obj(r.newArrayFrom(c.keys)), nil
+			}
+		}
 	}
 	keys, err := r.ownKeysOf(o, false)
 	if err != nil {
