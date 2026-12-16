@@ -4371,6 +4371,48 @@ the bridge's own cost, below).
     to be fixed: those passes' work per value back to the base's, about 5
     points of the optimization's time, the rest being the code the rotated
     loops add.
+15. **A loop's counter typed from its start, step and bound:** an
+    int32 step (`OpAddI32Ov`, `OpSubI32Ov`) exits where it overflows
+    even where the loop's test proves it cannot -- `for (i = n1; i >= 0;
+    i -= 1)` keeps i in [-1, n1]. TurboFan types such a phi from its
+    initial type, its increment and the bounds the loop's conditions
+    give (`Typer::TypeInductionVariablePhi`, turbofan-typer.cc, with
+    `LoopVariableOptimizer`), and a phi of a Signed32 range then needs
+    no overflow check. Ours types the phi from its arguments' forms
+    (`intPhis`) and keeps the check. To be done after the fused steps of
+    a literal took their feedback (a step's partner compare's byte),
+    which made those counters int32 phis at all.
+16. **A loop's accumulator moved at its back edge:** the allocator's
+    pairs of a phi and an input (`allocate`'s join) are checked with
+    closed intervals, so a header's phi and the value computed from it
+    at its last use always overlap (the value starts where the phi
+    ends) and never group. Where the value also feeds a loop's exit
+    phi -- a rotated loop's sum, asm_dot's -- it joins the exit phi's
+    group instead, and the back edge carries a move (`movapd` and the
+    three-operand `vaddsd` in asm_dot's loop; its time unchanged on
+    average over the JIT's code placements). V8 bundles a phi with the
+    inputs whose half-open use intervals do not meet
+    (`BundleBuilder::BuildBundles`, `LiveRangeBundle::TryAddRange`,
+    register-allocator.cc), an input used at start ending where the
+    instruction's output begins; x64's AVX float operations do not mark
+    their left input used at start (`VisitFloatBinop`), so V8 would
+    not bundle this case either. Before an at-start rule for such pairs,
+    each emitter is to be checked for a result written before every
+    operand is read (lowerings of more than one instruction), which
+    must keep the closed rule.
+17. **A loop's invariants loaded at an entry into the loop:** a loop
+    entered at more than its header -- a function compiled with an
+    entry after a call in the loop's body -- merges each value it does
+    not change with the entry's load of its slot, a tagged phi, and
+    unboxes it at every use: Permute's n1, an element's key at each
+    swap, 1.8% of its time after its counter became an int32 (478.7 ms
+    with the copy of the first turn peeling had made, 497.6 without, on
+    a Threadripper PRO 9985WX), and the unboxings of the loaded
+    invariants that made peeling Mandreel's loops cost compile time.
+    The entry's loads could be speculated on as the values the code
+    made of them -- an int32 checked once at the entry -- so that the
+    phi is an int32's, or the merge found to change nothing. Which, and
+    V8's mechanism for an OSR entry's values, is to be decided.
 
 Parked, with why:
 
