@@ -628,10 +628,13 @@ Paths are relative to this repository; `go-intl:` paths are in
     object rather than two. Stores at indices a third dense grow a dense
     record with holes, from 16 values to 40 to 76, some 2.2 KB an object:
     `index_write`, about twice the time.
-    What takes an object's keys from its layout goes the long way for an
-    object with a record: `prop_clone`, `prop_delete`,
-    `json_parse_index_keys` and `json_stringify_index_keys`, two to eight
-    times as slow.
+    A parsed object of index keys is two allocations, the object and its
+    record, rather than one: `json_parse_index_keys`, 103 to 109 ns to 136
+    to 172 on a Threadripper PRO 9985WX. JSON.stringify writes each index's
+    key for each object, where it wrote a layout's text made once:
+    `json_stringify_index_keys`, 49 to 61 to 78 ns. An object spread copies
+    the record for each object: `prop_clone`, 6.6 to 10.5 ns, and
+    `prop_delete`, 33 to 35.
 
 ### KI-68 Code run once stays for what it left in a realm's tables
 - **Where:** `internal/vm/vm.go` (`templateObject`), `vm_shape.go` (`chainCell`)

@@ -223,6 +223,10 @@ type shapeSide struct {
 	// Object.prototype while they are watched (objElemsWatched), the
 	// realm's no-elements protector, which elemsBroken breaks.
 	elems *elemsWatch
+	// recNames is, on the layout of objects with a record of their index
+	// keys, the enumerable names of its table, as forIn is a plain
+	// layout's keys (recordNames).
+	recNames *forInKeys
 }
 
 // protoCell is a prototype chain's validity cell, as V8's: valid while no

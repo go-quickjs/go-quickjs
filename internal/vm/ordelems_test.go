@@ -45,6 +45,16 @@ func TestOrdinaryIndexKeys(t *testing.T) {
 		{`var o = {}; o[0] = 0; o[5000] = 1; o.b = 2; var r = []; for (var k in o) { r.push(k); delete o[5000] } JSON.stringify(r)`, `["0","b"]`},
 		{`var o = {1: 1}; var a = Object.keys(o); o[0] = 0; var b = Object.keys(o); delete o[1]; var c = Object.keys(o); JSON.stringify([a, b, c])`, `[["1"],["0","1"],["0"]]`},
 		{`var o = {0: 0, 1: 1, b: 2}; var r = []; for (var k in o) { r.push(k); if (k === "0") delete o.b } JSON.stringify(r)`, `["0","1"]`},
+		{`var o = {b: 1, 2: "x", a: 2, 0: "y"}; var c = {...o}; c[5] = 5; JSON.stringify([Object.keys(c), c[0], c[2], Object.keys(o)])`, `[["0","2","5","b","a"],"y","x",["0","2","b","a"]]`},
+		{`var o = {a: 1}; o[3] = 3; var t = {9: 9}; var c = {...t, ...o}; JSON.stringify([Object.keys(c), Object.values(c)])`, `[["3","9","a"],[3,9,1]]`},
+		{`var o = {a: 1, 1: "one", 0: "zero"}; var log = []; var t = {set 0(v) { log.push("s0:" + v); delete o[1] }}; Object.assign(t, o); JSON.stringify([log, Object.keys(t), t[1], t.a])`, `[["s0:zero"],["0","a"],null,1]`},
+		{`var o = {z: 1, 10: "ten", 2: "two"}; JSON.stringify([Object.values(o), Object.entries(o)])`, `[["two","ten",1],[["2","two"],["10","ten"],["z",1]]]`},
+		{`var o = {a: 1, 0: "x", 1: "y", b: 2}; var {1: one, a, ...rest} = o; JSON.stringify([one, a, rest, Object.keys(rest)])`, `["y",1,{"0":"x","b":2},["0","b"]]`},
+		{`var o = {name: "n", 1: 1, 0: [0], 2: undefined}; o[3] = function () {}; JSON.stringify([JSON.stringify(o), JSON.stringify(o, null, 1)])`, `["{\"0\":[0],\"1\":1,\"name\":\"n\"}","{\n \"0\": [\n  0\n ],\n \"1\": 1,\n \"name\": \"n\"\n}"]`},
+		{`var o = {a: 1, 0: {toJSON() { delete o[1]; return "t" }}, 1: "gone"}; Object.prototype[1] = "proto"; var s = JSON.stringify(o); delete Object.prototype[1]; s`, `{"0":"t","1":"proto","a":1}`},
+		{`var v = JSON.parse('{"a":1,"2":"two","0":"zero","b":[{"1":1,"x":2}],"1000":3}'); JSON.stringify([Object.keys(v), v[2], v[0], v[1000], Object.keys(v.b[0]), JSON.stringify(v)])`, `[["0","2","1000","a","b"],"two","zero",3,["1","x"],"{\"0\":\"zero\",\"2\":\"two\",\"1000\":3,\"a\":1,\"b\":[{\"1\":1,\"x\":2}]}"]`},
+		{`var v = JSON.parse('{"0":1,"0":2,"5000":3,"a":4}'); JSON.stringify([Object.keys(v), v[0], v[5000]])`, `[["0","5000","a"],2,3]`},
+		{`var v = JSON.parse('{"01":1,"1":2,"4294967295":3,"2147483648":4}'); JSON.stringify(Object.keys(v))`, `["1","2147483648","01","4294967295"]`},
 		{`var o = {1: 1}; o.__proto__ = null; o[2] = 2; JSON.stringify([Object.keys(o), o[1]])`, `[["1","2"],1]`},
 		{`var o = {get 0() { return "g" }, 1: "v"}; JSON.stringify([o[0], o[1], Object.keys(o), Object.getOwnPropertyDescriptor(o, 0).get !== undefined])`, `["g","v",["0","1"],true]`},
 		{`var o = {0: 1, 0: 2, "0": 3}; JSON.stringify([o[0], Object.keys(o)])`, `[3,["0"]]`},
@@ -101,5 +111,37 @@ func TestOrdinaryIndexRecord(t *testing.T) {
 	}
 	if e := d.elemRecord(); e == nil || e.n != 1 || d.findOwn(Atom(atomIndexTag|3)) < 0 {
 		t.Errorf("d's index of other attributes is not in its table")
+	}
+}
+
+// A record whose values are known as it is made is made to their size: a
+// parsed object's (putIndices) and a spread's copy (copyRecord), in the
+// record's own allocation where they are few, as a first store's record
+// has the room of sixteen.
+func TestOrdinaryIndexRecordSized(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `
+		var small = JSON.parse('{"1":1,"2":2,"3":3,"a":4}')
+		var copy = {...small}
+		var big = JSON.parse(JSON.stringify(Object.fromEntries(Array.from({length: 100}, (_, i) => [i, i]))))
+		var stored = {}; stored[0] = 0`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name      string
+		n, cap    int
+		room, len int
+	}{
+		{"small", 3, 4, 4, 4},
+		{"copy", 3, 4, 4, 4},
+		{"big", 100, 100, 0, 100},
+		{"stored", 1, recordFirstRoom, recordFirstRoom, 1},
+	} {
+		e := globalObject(r, c.name).elemRecord()
+		if e == nil || e.dict != nil || int(e.n) != c.n || cap(e.dense) != c.cap || int(e.room) != c.room || len(e.dense) != c.len {
+			t.Errorf("%s's record: %+v, want %d values in a dense of %d, room %d, cap %d", c.name, e, c.n, c.len, c.room, c.cap)
+		}
 	}
 }

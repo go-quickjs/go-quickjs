@@ -193,7 +193,7 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 		if e := o.elemRecord(); e != nil {
 			if c, s := r.recordForIn(o, e); c != nil {
 				st.keys, st.keyAtoms, st.shape = c.keys, c.atoms, s
-				st.rec, st.recKeys = e, e.n
+				st.rec, st.recKeys = e, int(e.n)
 				return r.newForInObject(st, false), nil
 			}
 		}
@@ -839,6 +839,26 @@ func (r *Runtime) copyDataProps(target *Object, src Value) error {
 		}
 		return nil
 	}
+	if e := o.elemRecord(); e != nil {
+		// An object with a record of its index keys: its names as a
+		// plain object's, by the layout a spread makes of them, then its
+		// indices, the record copied where the target has none. That the
+		// names are defined before the indices no ordinary target sees.
+		if c := r.recordNames(o); c != nil && c.copyable {
+			if target.class == ClassObject && target.flags&objElemRecord == 0 {
+				// Room for the names and the record's key.
+				target.reserveProps(int(target.valn) + len(c.atoms) + 1)
+			}
+			if !spreadShaped[struct{}](r, target, o, c) {
+				for i, k := range c.atoms {
+					if err := r.defineOwnProp(target, k, o.vals()[c.slots[i]], propDefault); err != nil {
+						return err
+					}
+				}
+			}
+			return r.copyRecord(target, e)
+		}
+	}
 	if r.dictObject(o) && o.noIndexKeys() && r.dictCopyable(o) {
 		// A dictionary object's table, in order: with no index keys and no
 		// symbols, its order is the keys' order, and with no accessors
@@ -943,6 +963,12 @@ func (r *Runtime) objectRest(src Value, excluded []Value) (Value, error) {
 // none asked whether it is enumerable -- or false, for objectRest to make.
 func (r *Runtime) restShaped(o *Object, excluded []Value) (*Object, bool) {
 	c := r.shapeKeys(o)
+	e := o.elemRecord()
+	if e != nil {
+		// Its names so, and its record's indices copied, less those
+		// excluded.
+		c = r.recordNames(o)
+	}
 	if c == nil || !c.copyable || len(excluded) > 8 {
 		return nil, false
 	}
@@ -960,6 +986,16 @@ func (r *Runtime) restShaped(o *Object, excluded []Value) (*Object, bool) {
 		}
 		// A key of its own, none before it the same.
 		out.appendProp(Property{key: k, flags: propDefault, value: o.vals()[c.slots[i]]})
+	}
+	if e != nil {
+		if err := r.copyRecord(out, e); err != nil {
+			return nil, false
+		}
+		for _, k := range skip[:len(excluded)] {
+			if k.IsIndex() {
+				out.recordDelete(k.Index())
+			}
+		}
 	}
 	return out, true
 }

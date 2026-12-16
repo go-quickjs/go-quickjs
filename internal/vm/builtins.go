@@ -182,8 +182,19 @@ func (r *Runtime) initObjectBuiltins() {
 			// the layout: a setter on the target may change it, and the keys
 			// left are then taken the long way, from the same list.
 			var keys []Atom
-			if c := rt.shapeKeys(so); c != nil && c.copyable {
-				s, i := so.shape, 0
+			c := rt.shapeKeys(so)
+			s := so.shape
+			if e := so.elemRecord(); e != nil {
+				// Its record's indices first, as its keys come, then its
+				// names so, from the layout they were taken from.
+				if c = rt.recordNames(so); c != nil && c.copyable {
+					if err := rt.assignRecord(target, so, e); err != nil {
+						return Undefined, err
+					}
+				}
+			}
+			if c != nil && c.copyable {
+				i := 0
 				for ; i < len(c.atoms) && so.shape == s; i++ {
 					if _, err := rt.setProp(target, c.atoms[i], so.vals()[c.slots[i]], Obj(target), true); err != nil {
 						return Undefined, err
@@ -563,6 +574,8 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 				return Obj(r.newArrayFrom(c.keys)), nil
 			}
 		}
+	} else if a := r.recordValues(o, mode != valuesOnly); a != nil {
+		return Obj(a), nil
 	}
 	keys, err := r.ownKeysOf(o, false)
 	if err != nil {

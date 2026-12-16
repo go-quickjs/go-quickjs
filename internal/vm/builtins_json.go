@@ -526,6 +526,8 @@ func (r *Runtime) reviveJSONAt(holder *Object, k Atom, key Value, reviver *jsonR
 			var keys []Atom
 			if c := r.shapeKeys(o); c != nil {
 				keys = c.atoms
+			} else if c := r.reviveRecordKeys(o); c != nil {
+				keys = c.atoms
 			} else {
 				pks, err := r.ownKeysOf(o, false)
 				if err != nil {

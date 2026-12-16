@@ -2,6 +2,7 @@ package vm
 
 import (
 	"slices"
+	"strconv"
 	"unsafe"
 )
 
@@ -70,12 +71,15 @@ type ordElems struct {
 	dict map[uint32]Value
 	// n is how many indices the record has, and top, of a dictionary, one
 	// past the largest it has had since it was made one.
-	n   int
-	top uint64
+	n   int32
+	top uint32
 	// ver changes whenever an index is added or deleted, so that keys
 	// made of the record's indices hold while it is the same
 	// (recordForIn).
 	ver uint32
+	// room is how many dense values the record's own allocation has room
+	// for, right after it (newElemRecordRoom).
+	room int32
 }
 
 // recordable reports whether o keeps its plain index keys in a record: an
@@ -123,13 +127,42 @@ func (o *Object) findElemRecord() *ordElems {
 }
 
 // newElemRecord gives o, recordable and with none, an empty record, in its
-// private property atomElemsSlot.
+// private property atomElemsSlot, with the room of a first store's
+// (recordFirstRoom).
+func (o *Object) newElemRecord() *ordElems { return o.newElemRecordRoom(recordFirstRoom) }
+
+// newElemRecordRoom is newElemRecord with room for n dense values, in the
+// record's own allocation where n is small: a record whose values are known
+// as it is made -- a copy's, a parsed object's -- is made to their size.
 //
 //go:noinline
-func (o *Object) newElemRecord() *ordElems {
-	f := &ordElemsFirst{}
-	e := &f.ordElems
-	e.dense = f.room[:0]
+func (o *Object) newElemRecordRoom(n int) *ordElems {
+	var e *ordElems
+	switch {
+	case n <= 4:
+		f := &struct {
+			ordElems
+			room [4]Value
+		}{}
+		e = &f.ordElems
+		e.dense = f.room[:0]
+	case n <= 8:
+		f := &struct {
+			ordElems
+			room [8]Value
+		}{}
+		e = &f.ordElems
+		e.dense = f.room[:0]
+	case n <= recordFirstRoom:
+		f := &ordElemsFirst{}
+		e = &f.ordElems
+		e.dense = f.room[:0]
+	default:
+		e = &ordElems{dense: make([]Value, 0, n)}
+	}
+	if n <= recordFirstRoom {
+		e.room = int32(cap(e.dense))
+	}
 	v := Value{num: mkTag(KindUninitialized, elemsRecordSlot), ref: unsafe.Pointer(e)}
 	o.appendProp(Property{key: atomElemsSlot, flags: propPrivate, value: v})
 	o.flags |= objElemRecord
@@ -180,7 +213,7 @@ func (e *ordElems) put(i uint32, v Value) {
 		e.dict[i] = v
 		e.n++
 		e.ver++
-		e.top = max(e.top, uint64(i)+1)
+		e.top = max(e.top, i+1)
 		return
 	}
 	if uint(i) >= uint(cap(e.dense)) {
@@ -199,21 +232,21 @@ func (e *ordElems) put(i uint32, v Value) {
 
 // toDict makes the record a dictionary of the indices it has.
 func (e *ordElems) toDict() {
-	d := make(map[uint32]Value, e.n+1)
+	d := make(map[uint32]Value, int(e.n)+1)
 	for i, v := range e.dense {
 		if !isHole(v) {
 			d[uint32(i)] = v
 		}
 	}
-	e.dict, e.dense, e.top = d, nil, uint64(len(e.dense))
+	e.dict, e.dense, e.top = d, nil, uint32(len(e.dense))
 }
 
 // maybeDense makes a dictionary record dense again where its indices, i the
 // last added, would fill a dense record at least as well as it holds them
 // (recordDenseFactor).
 func (e *ordElems) maybeDense(i uint32) {
-	e.top = max(e.top, uint64(i)+1)
-	if e.top > uint64(recordDenseFactor*e.n) {
+	e.top = max(e.top, i+1)
+	if uint64(e.top) > uint64(recordDenseFactor)*uint64(e.n) {
 		return
 	}
 	top := uint64(0)
@@ -277,7 +310,7 @@ func (e *ordElems) indices(dst []uint32) []uint32 {
 // It is false where the table has an index key too, given attributes or
 // past 2^31, which goes among e's, for the long way to sort.
 func (r *Runtime) recordKeyCount(o *Object, e *ordElems) (int, bool) {
-	n := e.n
+	n := int(e.n)
 	for _, p := range o.keys() {
 		if p.flags&propDeleted != 0 {
 			continue
@@ -314,7 +347,7 @@ func (r *Runtime) recordKeys(o *Object, e *ordElems, keys []Value, atoms []Atom)
 			}
 		}
 	} else {
-		for _, i := range e.indices(make([]uint32, 0, e.n)) {
+		for _, i := range e.indices(make([]uint32, 0, int(e.n))) {
 			a := indexAtomOf(i)
 			keys[j] = Str(r.keyString(a))
 			if atoms != nil {
@@ -361,6 +394,310 @@ func (r *Runtime) recordForIn(o *Object, e *ordElems) (*forInKeys, *shape) {
 	}
 	r.dictKeys = dictKeys{shape: remember(s), keys: c, rec: e, ver: e.ver}
 	return c, s
+}
+
+// noRecordNames is what a layout keeps for recordNames where its table has
+// an index key, which goes among the record's: none to take.
+var noRecordNames = &forInKeys{}
+
+// recordNames is the enumerable own string keys of o's table -- o an
+// ordinary object with a record of its index keys, of a layout objects
+// share -- with each one's place and whether every enumerable property of
+// the table is data under a string key (copyable), as shapeKeys has a plain
+// object's: made once for the layout and kept with it (shapeSide.recNames).
+// With the record's indices before them they are o's keys, as ownKeys lists
+// them. It is nil for a layout of o's own or a loose one, and where the
+// table has an index key -- given attributes, or past 2^31 -- which goes
+// among the record's.
+func (r *Runtime) recordNames(o *Object) *forInKeys {
+	s := o.shape
+	if o.class != ClassObject || s == nil || s.unique || s.loose {
+		return nil
+	}
+	if sd := s.side; sd == nil || sd.recNames == nil {
+		keepRecordNames[struct{}](s, r.makeRecordNames(o))
+	}
+	if c := s.side.recNames; c != noRecordNames {
+		return c
+	}
+	return nil
+}
+
+// makeRecordNames makes recordNames's keys of o's layout.
+//
+//go:noinline
+func (r *Runtime) makeRecordNames(o *Object) *forInKeys {
+	c := &forInKeys{copyable: true}
+	for i, p := range o.keys() {
+		if p.flags&propDeleted != 0 {
+			continue
+		}
+		if p.key.IsIndex() {
+			return noRecordNames
+		}
+		if p.flags&propPrivate != 0 {
+			continue
+		}
+		if r.atoms.IsSymbol(p.key) {
+			if p.flags&propEnumerable != 0 {
+				c.copyable = false
+			}
+			continue
+		}
+		if _, ok := r.atoms.arrayIndex(p.key); ok {
+			return noRecordNames
+		}
+		if p.flags&propEnumerable == 0 {
+			continue
+		}
+		if p.flags&propAccessor != 0 {
+			c.copyable = false
+		}
+		c.keys = append(c.keys, Str(r.keyString(p.key)))
+		c.atoms = append(c.atoms, p.key)
+		c.slots = append(c.slots, int32(i))
+	}
+	return c
+}
+
+// keepRecordNames keeps c, recordNames's keys of layout s, on s's side.
+//
+//go:noinline
+func keepRecordNames[_ any](s *shape, c *forInKeys) {
+	sideOf[struct{}](s).recNames = c
+}
+
+// copyFrom makes e, a record with no index, a copy of f.
+func (e *ordElems) copyFrom(f *ordElems) {
+	if f.dict != nil {
+		e.dict = make(map[uint32]Value, len(f.dict))
+		for k, v := range f.dict {
+			e.dict[k] = v
+		}
+		e.dense = nil
+	} else if len(f.dense) <= cap(e.dense) {
+		e.dense = append(e.dense[:0], f.dense...)
+	} else {
+		e.dense = slices.Clone(f.dense)
+	}
+	e.n, e.top = f.n, f.top
+	e.ver++
+}
+
+// copyRecord defines on t, as CopyDataProperties does, the indices of e,
+// another object's record, each a plain data property: e copied whole where
+// t, an ordinary extensible object, has no index key yet -- a spread's
+// object -- else each index defined in turn.
+func (r *Runtime) copyRecord(t *Object, e *ordElems) error {
+	if e.n == 0 {
+		return nil
+	}
+	if recordable(t) && t.flags&(objExtensible|objElemRecord|objElemsWatched) == objExtensible && !tableHasIndex(t) {
+		t.newElemRecordRoom(len(e.dense)).copyFrom(e)
+		return nil
+	}
+	var buf [16]uint32
+	for _, i := range e.indices(buf[:0]) {
+		if v, ok := e.get(i); ok {
+			if err := r.defineOwnProp(t, indexAtomOf(i), v, propDefault); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// tableHasIndex reports whether o's table has an index key an atom carries,
+// which noIndexKeys answers at once where its index has never had one.
+func tableHasIndex(o *Object) bool {
+	if o.noIndexKeys() {
+		return false
+	}
+	for _, p := range o.keys() {
+		if p.key.IsIndex() && p.flags&propDeleted == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// assignRecord is Object.assign's [[Set]] on t of the indices of so's
+// record e, ascending, each as so has it when it comes to it: one a setter
+// of t's has taken out of the record, or deleted, is asked the long way.
+func (r *Runtime) assignRecord(t, so *Object, e *ordElems) error {
+	var buf [16]uint32
+	for _, i := range e.indices(buf[:0]) {
+		k := indexAtomOf(i)
+		v, ok := e.get(i)
+		if !ok {
+			en, err := r.isEnumerable(so, k)
+			if err != nil {
+				return err
+			}
+			if !en {
+				continue
+			}
+			if v, err = r.getProp(so, k, Obj(so)); err != nil {
+				return err
+			}
+		}
+		if _, err := r.setProp(t, k, v, Obj(t), true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordValues is Object.values(o), or Object.entries(o) where entries, of
+// o with a record of its index keys whose table's enumerable properties
+// are all data (recordNames): the record's indices', then the names', read
+// where they are, as nothing a getter could see runs. It is nil for the
+// long way.
+//
+//go:noinline
+func (r *Runtime) recordValues(o *Object, entries bool) *Object {
+	e := o.elemRecord()
+	if e == nil {
+		return nil
+	}
+	c := r.recordNames(o)
+	if c == nil || !c.copyable {
+		return nil
+	}
+	a := newArrayObject(r.proto.array, int(e.n)+len(c.atoms))
+	out := a.elemsOf()
+	j := 0
+	var buf [16]uint32
+	for _, i := range e.indices(buf[:0]) {
+		v, _ := e.get(i)
+		if entries {
+			v = Obj(r.newArrayFrom([]Value{Str(r.keyString(indexAtomOf(i))), v}))
+		}
+		out[j] = v
+		j++
+	}
+	vals := o.vals()
+	for i := range c.atoms {
+		v := vals[c.slots[i]]
+		if entries {
+			v = Obj(r.newArrayFrom([]Value{c.keys[i], v}))
+		}
+		out[j] = v
+		j++
+	}
+	return a
+}
+
+// reviveRecordKeys is the keys a reviver's walk visits on o, an object with
+// a record of its index keys, or nil for the long way (recordForIn).
+func (r *Runtime) reviveRecordKeys(o *Object) *forInKeys {
+	if e := o.elemRecord(); e != nil {
+		c, _ := r.recordForIn(o, e)
+		return c
+	}
+	return nil
+}
+
+// writeRecord is writeLayout's start of o, with a record of its index
+// keys: each index of the record, ascending, with its value as o has it
+// when it comes to it -- one a toJSON took out of the record, or deleted,
+// read the long way, as Get reads it -- and whether it wrote any.
+func (e *jsonEncoder) writeRecord(buf []byte, v Value, o *Object, inner []byte) ([]byte, bool, error) {
+	rec := o.elemRecord()
+	written := false
+	var ibuf [16]uint32
+	for _, i := range rec.indices(ibuf[:0]) {
+		if err := e.rt.tick(); err != nil {
+			return buf, written, err
+		}
+		if len(buf) >= e.limit {
+			if err := e.charged(len(buf)); err != nil {
+				return buf, written, err
+			}
+		}
+		k := indexAtomOf(i)
+		val, ok := rec.get(i)
+		var err error
+		if !ok {
+			if val, err = e.rt.getProp(o, k, v); err != nil {
+				return buf, written, err
+			}
+		}
+		if e.needsApply(val) {
+			if val, err = e.apply(v, k, val); err != nil {
+				return buf, written, err
+			}
+		}
+		// As in writeLayout, a value with no JSON form takes its key back.
+		mark := len(buf)
+		if written {
+			buf = append(buf, ',')
+			buf = append(buf, inner...)
+		}
+		if i < 10 {
+			buf = append(buf, '"', byte('0'+i), '"', ':')
+		} else {
+			buf = append(buf, '"')
+			buf = strconv.AppendUint(buf, uint64(i), 10)
+			buf = append(buf, '"', ':')
+		}
+		if inner != nil {
+			buf = append(buf, ' ')
+		}
+		if buf, ok, err = e.encode(buf, val); err != nil {
+			return buf, written, err
+		}
+		if !ok {
+			buf = buf[:mark]
+			continue
+		}
+		written = true
+	}
+	return buf, written, nil
+}
+
+// jsonIndexed is an index key of an object JSON.parse is making, and its
+// value (jsonParser.indices).
+type jsonIndexed struct {
+	index uint32
+	// Never compared: no equality function made for it (layouteq.txt).
+	_ [0]func()
+	v Value
+}
+
+// jsonIndexKey is the index key names, where it is an index short enough for
+// an atom to carry, which an ordinary object keeps in its record.
+func jsonIndexKey(key string) (uint32, bool) {
+	if len(key) == 0 || key[0] > '9' {
+		return 0, false
+	}
+	i, ok := arrayIndexOf(key)
+	return i, ok && i < atomIndexTag
+}
+
+// putIndices gives o, an object JSON.parse has just made, the index keys
+// parsed for it, from mark up, in its record, and takes them off: the
+// record made dense at once, in one allocation, where they fill it at
+// least as well as a dictionary would hold them.
+func (p *jsonParser) putIndices(o *Object, mark int) {
+	ix := p.indices[mark:]
+	if len(ix) == 0 {
+		return
+	}
+	top := uint32(0)
+	for _, x := range ix {
+		top = max(top, x.index)
+	}
+	room := recordFirstRoom
+	if need := int(top) + 1; need <= recordDenseFactor*len(ix) {
+		room = need
+	}
+	e := o.newElemRecordRoom(room)
+	for _, x := range ix {
+		e.put(x.index, x.v)
+	}
+	clear(ix)
+	p.indices = p.indices[:mark]
 }
 
 // recordGet is the value of o's index i in its record, if it has one with

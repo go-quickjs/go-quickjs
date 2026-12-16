@@ -562,9 +562,14 @@ func (m *memoryMeter) object(o *Object) {
 //
 //go:noinline
 func (m *memoryMeter) elemRecord(e *ordElems) {
-	// Made with the room of its first dense values (ordElemsFirst).
-	m.total += int64(unsafe.Sizeof(ordElemsFirst{}))
-	if first := &(*ordElemsFirst)(unsafe.Pointer(e)).room; unsafe.SliceData(e.dense) != &first[0] {
+	// Made with the room of its first dense values (newElemRecordRoom).
+	m.total += int64(unsafe.Sizeof(ordElems{})) + int64(e.room)*valueSize
+	inline := false
+	if e.room != 0 {
+		// The room follows the record in its allocation.
+		inline = unsafe.Pointer(unsafe.SliceData(e.dense)) == unsafe.Add(unsafe.Pointer(e), unsafe.Sizeof(ordElems{}))
+	}
+	if !inline {
 		m.valueSlice(e.dense, true)
 	} else {
 		for _, v := range e.dense {

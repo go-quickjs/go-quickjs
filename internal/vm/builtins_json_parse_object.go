@@ -32,7 +32,7 @@ func (p *jsonParser) parseObject() (Value, error) {
 	slot := &p.hints[ctx>>(32-jsonHintBits)]
 	hint := *slot
 	cur := root
-	mark := len(p.scratch)
+	mark, imark := len(p.scratch), len(p.indices)
 	n := int32(0)
 	for {
 		p.skipSpace()
@@ -54,14 +54,22 @@ func (p *jsonParser) parseObject() (Value, error) {
 			cur = hint.ancestorAt(n)
 			hint = nil
 		}
+		// An index key, which no hint has, is the object's record's: its
+		// value is kept apart, and the walk stands still.
+		index, isIndex := uint32(0), false
 		if hint == nil {
-			c := p.nextShape(cur, key)
-			if c == nil {
-				// The key is still to come, and any after it: such an object
-				// is given room, or the first of them would move it.
-				return p.parseEntries(p.objectOf(cur, mark, jsonRoomLeft), nil, key)
+			if index, isIndex = jsonIndexKey(key); !isIndex {
+				c := p.nextShape(cur, key)
+				if c == nil {
+					// The key is still to come, and any after it: such an
+					// object is given room, or the first of them would move
+					// it.
+					o := p.objectOf(cur, mark, jsonRoomLeft)
+					p.putIndices(o, imark)
+					return p.parseEntries(o, nil, key)
+				}
+				cur = c
 			}
-			cur = c
 		}
 		p.skipSpace()
 		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
@@ -69,13 +77,19 @@ func (p *jsonParser) parseObject() (Value, error) {
 		}
 		p.pos++
 		p.skipSpace()
-		n++
-		p.ctx = (ctx + uint32(n)) * 0x9E3779B1
+		if !isIndex {
+			n++
+			p.ctx = (ctx + uint32(n)) * 0x9E3779B1
+		}
 		v, err := p.parseValueAt()
 		if err != nil {
 			return Undefined, err
 		}
-		p.scratch = append(p.scratch, v)
+		if isIndex {
+			p.indices = append(p.indices, jsonIndexed{index: index, v: v})
+		} else {
+			p.scratch = append(p.scratch, v)
+		}
 		p.skipSpace()
 		if p.pos >= len(p.src) {
 			return Undefined, p.rt.throwSyntaxError("unexpected end of JSON input")
@@ -91,6 +105,11 @@ func (p *jsonParser) parseObject() (Value, error) {
 			}
 			if s != *slot {
 				*slot = remember(s)
+			}
+			if len(p.indices) != imark {
+				o := p.objectOf(s, mark, 1)
+				p.putIndices(o, imark)
+				return Obj(o), nil
 			}
 			return Obj(p.objectPair(s, mark)), nil
 		default:

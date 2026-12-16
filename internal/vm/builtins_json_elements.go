@@ -246,11 +246,15 @@ type jsonLayoutKey struct {
 }
 
 // jsonLayoutOf is the jsonLayout of o, an ordinary object or an array, or nil
-// for a layout only o has, which may change under it, or for an object with
-// a record of its index keys (ordelems.go), which its layout does not say.
+// for a layout only o has, which may change under it. Of an object with a
+// record of its index keys (ordelems.go) it is its names', which follow the
+// record's indices (writeRecord), or nil where its table has an index too.
 func (r *Runtime) jsonLayoutOf(o *Object) *jsonLayout {
 	s := o.shape
-	if s == nil || s.unique || s.loose || o.flags&(objPolyProto|objElemRecord) != 0 {
+	if s == nil || s.unique || s.loose || o.flags&objPolyProto != 0 {
+		return nil
+	}
+	if o.flags&objElemRecord != 0 && r.recordNames(o) == nil {
 		return nil
 	}
 	if sd := s.side; sd != nil && sd.json != nil {
@@ -376,6 +380,12 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o *Object, l *jsonLayout)
 	buf = append(buf, '{')
 	buf = append(buf, inner...)
 	written := false
+	if o.flags&objElemRecord != 0 {
+		var err error
+		if buf, written, err = e.writeRecord(buf, v, o, inner); err != nil {
+			return buf, err
+		}
+	}
 	from := 0
 	for i := range l.keys {
 		k := &l.keys[i]
