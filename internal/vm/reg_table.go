@@ -2084,7 +2084,7 @@ func rsDefineField(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 
 func rsNewObject(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.at(pc)
-	regs[w.A()] = Obj(st.r.regNewObject(st.cl, w))
+	regs[w.A()] = Obj(st.r.regNewObject(st.cl, w, pc))
 	return pc + 1
 }
 

@@ -232,12 +232,15 @@ func TestLiteralKeysTable(t *testing.T) {
 		t.Fatalf("%s: no literal", src)
 		return 0
 	}
+	// A literal with a method, an accessor or a key twice is made a
+	// property at a time (new_object), the method given its home object:
+	// new_object_lit is of values alone. It says its keys all the same,
+	// each once, in the order its objects are given them.
 	says := []string{`({x: 1, y: {z: 2}})`, `({"n-1": 2, n: 4})`, `({"x": 3, y: 4})`, `({y: 1, x: 2})`,
-		`({ab: 1, c: 2})`, `({a: 1, bc: 2})`, `({z: 2})`}
-	// A literal with a method is made a property at a time, the method
-	// given its home object: new_object_lit is of values alone.
-	none := []string{`var a = {}; ({...a})`, `({q: 1, q: 2})`, `var k = "k"; ({[k]: 1})`,
-		`({get g() { return 1 }})`, `({__proto__: null})`, `var a = {}; ({r: 1, ...a})`, `({m() {}, n: 2})`}
+		`({ab: 1, c: 2})`, `({a: 1, bc: 2})`, `({z: 2})`,
+		`({x: 1, y() {}})`, `({get x() { return 1 }, y: 2})`, `({x: 1, y: 2, x: 3})`, `({q: 1, q: 2})`, `({q: 3})`}
+	none := []string{`var a = {}; ({...a})`, `var k = "k"; ({[k]: 1})`, `({__proto__: null})`,
+		`var a = {}; ({r: 1, ...a})`, `({1: 2, n: 3})`}
 	got := map[string]uint64{}
 	for _, src := range says {
 		if got[src] = keys(src); got[src] == 0 {
@@ -255,6 +258,14 @@ func TestLiteralKeysTable(t *testing.T) {
 	}
 	if got[says[0]] != got[says[2]] {
 		t.Error("{x, y} and {\"x\", y} are told apart")
+	}
+	for _, i := range []int{7, 8, 9} {
+		if got[says[i]] != got[says[0]] {
+			t.Errorf("%s and %s are told apart", says[i], says[0])
+		}
+	}
+	if got[says[10]] != got[says[11]] {
+		t.Error("{q, q} and {q} are told apart")
 	}
 	if got[says[0]] == got[says[3]] || got[says[4]] == got[says[5]] || got[says[0]] == got[says[6]] {
 		t.Errorf("different keys told alike: %x", got)
@@ -440,5 +451,60 @@ func TestLiteralSiteKeyedAfterSweep(t *testing.T) {
 	}
 	if s := site("later").shape; s == nil || s == noShape || s.untaken() {
 		t.Errorf("a site first run after the sweep has not made its object along a root: %+v", s)
+	}
+}
+
+// A literal of names alone that new_object makes -- with a method, an
+// accessor, a key twice -- starts from the realm's root for its keys, as a
+// literal made at once does (keyObjectSite): its objects share their layout
+// with those of the same keys in other functions, in closures made anew and
+// in code run anew, and with a literal of those keys made at once. Each had
+// grown from a root of its site's own, each closure's. One with a spread or
+// a computed key says no keys, and has its own.
+func TestObjectLiteralOfNamesSharesRoot(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `function f1() { return {a: 1, m() { return 1 }} }
+		function f2() { return {a: 2, m() { return 2 }} }
+		function mk() { return function () { return {a: 3, m() { return 3 }} } }
+		function twice() { return {a: 4, m: 5, a: 6} }
+		function plain() { return {a: 7, m: 8} }
+		function getter() { return {get a() { return 9 }, m: 10} }
+		function spread(o) { return {...o, a: 11, m: 12} }
+		var got = [f1(), f2(), mk()(), mk()(), twice(), plain()]`)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Run(compileForTest(t, `got`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := got.Object().elemsOf()
+	want := objs[0].Object().shape
+	if want == nil || want.unique || want.n != 2 {
+		t.Fatalf("{a, m()}: no shared layout of two keys: %+v", want)
+	}
+	for i, v := range objs {
+		if s := v.Object().shape; s != want {
+			t.Errorf("object %d has another layout", i)
+		}
+	}
+	for _, src := range []string{`({a: 13, m() {}})`, `(function () { return {a: 14, m() {}} })()`} {
+		if s := shapeOfNew(t, r, src); s != want {
+			t.Errorf("%s, code run anew: another layout", src)
+		}
+	}
+	if s := shapeOfNew(t, r, `getter()`); s == nil || s.unique || s.root() != want.root() {
+		t.Errorf("an accessor's literal of the same names grew from another root")
+	}
+	if s := shapeOfNew(t, r, `spread({})`); s == nil || s.root() == want.root() {
+		t.Errorf("a literal with a spread took the root of the keys after it")
+	}
+	v, err := r.Run(compileForTest(t, `[f1().m(), got[2].m(), twice().a, getter().a, plain().m].join()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := v.String().Go(); s != "1,3,6,9,8" {
+		t.Errorf("got %s, want 1,3,6,9,8", s)
 	}
 }

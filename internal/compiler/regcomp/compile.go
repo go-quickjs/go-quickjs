@@ -4473,8 +4473,19 @@ func (g *gen) object(n *ast.ObjectLit, dst int) int {
 	}
 	d := g.dest(dst)
 	g.at(n.Start)
-	// B is the room the literal asks for, a hint.
-	g.emit(bytecode.MakeR(bytecode.RNewObject, 0, r16(d), uint16(min(len(n.Props), limit16-1)), g.site16(siteKey{kind: "new_object"})))
+	// B is the room the literal asks for, a hint. X says the literal's keys
+	// are names alone, whose hash Aux has (objectKeys).
+	var says uint8
+	h := objectKeys(n)
+	if h != 0 {
+		says = 1
+	}
+	at := g.emit(bytecode.MakeR(bytecode.RNewObject, says, r16(d), uint16(min(len(n.Props), limit16-1)), g.site16(siteKey{kind: "new_object"})))
+	if h != 0 {
+		g.objKeys = append(g.objKeys, nil)
+		g.objKeysHash = append(g.objKeysHash, h)
+		g.aux(at, uint32(len(g.objKeys)-1))
+	}
 	for _, p := range n.Props {
 		if g.err != "" {
 			return d
@@ -4484,6 +4495,48 @@ func (g *gen) object(n *ast.ObjectLit, dst int) int {
 		g.top = mark
 	}
 	return d
+}
+
+// objectKeys is the hash of the keys of n, a literal new_object makes, by
+// which the realm's root for its objects is found, as new_object_lit's
+// (bytecode.HashLiteralKeys): its names, each once, in the order its
+// objects are given them -- a method's, an accessor's or a value's, the
+// layout's keys, whatever their kinds -- or 0 where it says no list of
+// them: a spread, a computed key, a number's, __proto__ given a value, or
+// more than bytecode.MaxLiteralKeys. A literal of a method, an accessor
+// or a key twice was made from a root of its site's own, of which each
+// closure made anew, in each run, had its own.
+func objectKeys(n *ast.ObjectLit) uint64 {
+	if len(n.Props) == 0 {
+		return 0
+	}
+	keys := make([]string, 0, len(n.Props))
+	seen := map[string]bool{}
+	for _, p := range n.Props {
+		if p.Kind == ast.PropSpread || p.Computed {
+			return 0
+		}
+		var key string
+		switch k := p.Key.(type) {
+		case *ast.Ident:
+			key = k.Name
+		case *ast.StringLit:
+			key = k.Value
+		default:
+			return 0
+		}
+		if key == "__proto__" && p.Kind == ast.PropInit && !p.Shorthand && !p.Method {
+			return 0
+		}
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) > bytecode.MaxLiteralKeys {
+		return 0
+	}
+	return bytecode.HashLiteralKeys(keys)
 }
 
 // objectAtOnce compiles a literal of plain keys and values, none twice and

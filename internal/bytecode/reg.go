@@ -165,7 +165,9 @@ const (
 	RSetIndex
 	// RDefineField: defines R[A].Names[C] = R[B], as define_field.
 	RDefineField
-	// RNewObject: R[A] = a new object literal of B properties, site C.
+	// RNewObject: R[A] = a new object literal of B properties, site C;
+	// X 1 where its keys are names alone, the index of their hash in
+	// ObjKeysHash then Aux (its entry of ObjKeys nil).
 	RNewObject
 	// RNewArray: R[A] = an array of the C values from R[B].
 	RNewArray
@@ -968,7 +970,8 @@ type RegCode struct {
 	// (RNewObjectLit), each an index of the function's names, and
 	// ObjKeysHash each one's hash (HashLiteralKeys), 0 for more than
 	// MaxLiteralKeys: what the VM finds the realm's root for literals of
-	// those keys by.
+	// those keys by. A literal new_object makes of names alone (RNewObject's
+	// X) has its hash here too, and no keys.
 	ObjKeys     [][]uint32
 	ObjKeysHash []uint64
 	// FarNames is, for an instruction whose name operand is RNameFar,

@@ -93,14 +93,18 @@ type literalRoots struct {
 const literalRootsAt = 64
 
 // keysOf is the hash of the keys of rc's object literal at pc, a
-// new_object_lit's (bytecode.RegCode.ObjKeysHash) or {}'s, a new_object of
-// no properties, which has none (noKeysHash), 0 if it does not say them: a
-// new_object of properties is a literal with a spread, an accessor, a
+// new_object_lit's (bytecode.RegCode.ObjKeysHash), a new_object's of names
+// alone (its X), or {}'s, a new_object of no properties, which has none
+// (noKeysHash); 0 if it does not say them: a new_object of a spread, a
 // computed key or __proto__, which say no list of keys.
 func keysOf[_ any](rc *bytecode.RegCode, pc int) uint64 {
 	if rc != nil && pc >= 0 && pc < len(rc.Code) && rc.Code[pc].Op() == bytecode.RNewObject {
-		if rc.Code[pc].B() == 0 {
+		w := rc.Code[pc]
+		switch {
+		case w.B() == 0:
 			return noKeysHash
+		case w.X() != 0 && pc < len(rc.Aux) && int(rc.Aux[pc]) < len(rc.ObjKeysHash):
+			return rc.ObjKeysHash[rc.Aux[pc]]
 		}
 		return 0
 	}
@@ -147,6 +151,20 @@ func prepareRun[_ any](r *Runtime, fn *bytecode.Function) *closure {
 //go:noinline
 func keyEmptySite[_ any](r *Runtime, ic *propCache) {
 	keyedRoot[struct{}](r, noKeysHash, ic)
+}
+
+// keyObjectSite is regLiteralKeyedRoot for the site of a new_object of
+// names alone, at pc of cl's register code, whose cache is as the code was
+// prepared (noShape): started from the realm's root for its keys, as a
+// new_object_lit's of the same keys is -- a literal with a method, an
+// accessor or a key twice had grown from a root of its site's own, each
+// closure's, in each run.
+//
+//go:noinline
+func keyObjectSite[_ any](r *Runtime, cl *closure, pc int, ic *propCache) {
+	if keys := keysOf[struct{}](cl.fn.RegCompiled(), pc); keys != 0 {
+		keyedRoot[struct{}](r, keys, ic)
+	}
 }
 
 // keyedRoot starts ic from the realm's root for the literal's keys, of that

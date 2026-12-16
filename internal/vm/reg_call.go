@@ -1712,8 +1712,8 @@ func (r *Runtime) regDefineField(cl *closure, name Atom, obj, v Value) error {
 	return r.defineOwnProp(obj.Object(), name, v, propDefault)
 }
 
-// regNewObject is new_object.
-func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr) *Object {
+// regNewObject is new_object, at pc of cl's register code.
+func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
 	// With the room the site's objects came to need (outgrowProps learns
 	// it on a site's own root), where the literal says less: of the
 	// realm's root for {}, the room the site learned (literalkeys.go).
@@ -1721,8 +1721,12 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr) *Object {
 		return literalOwnTable[struct{}](r, int(w.B()))
 	}
 	ic := &cl.ic[w.C()]
-	if ic.shape == noShape && w.B() == 0 {
-		keyEmptySite[struct{}](r, ic)
+	if ic.shape == noShape {
+		if w.B() == 0 {
+			keyEmptySite[struct{}](r, ic)
+		} else if w.X() != 0 {
+			keyObjectSite[struct{}](r, cl, pc, ic)
+		}
 	}
 	root := r.shapes.siteRoot(ic, r.proto.object)
 	m := int(w.B())

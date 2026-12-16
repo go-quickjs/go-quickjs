@@ -121,7 +121,7 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 			bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
 			ok = reg(a) && reg(b)
 		case bytecode.RNewObject:
-			ok = reg(a) && site(c)
+			ok = reg(a) && site(c) && (w.X() == 0 || w.X() == 1 && pc < len(rc.Aux) && int(rc.Aux[pc]) < len(rc.ObjKeysHash))
 		case bytecode.RNewObjectLit:
 			ok = reg(a) && site(c) && w.X() > 0 && int(b)+int(w.X()) <= n && pc < len(rc.Aux) && int(rc.Aux[pc]) < len(rc.ObjKeys) &&
 				len(rc.ObjKeys[rc.Aux[pc]]) == int(w.X())
