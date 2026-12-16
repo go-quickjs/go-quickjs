@@ -466,6 +466,84 @@ func TestJITPeeledStringBuilderStart(t *testing.T) {
 	}
 }
 
+// An unpeeled loop's string builder that starts from ” is made at the
+// loop's second append, not its first: ” + p is p (jitAppend), so a loop
+// that appends once makes none, and one that appends n times makes one,
+// with n-2 appends in place. A loop of s += p alone guards nothing
+// defined outside it and is not peeled (ssa's decidePeel), so its first
+// append is the builder's, as a peeled loop's first turn's addition is not
+// (the builder's emptyAdd). Each had made a builder at every entry, frozen
+// unused where the loop appended once.
+func TestJITStringBuilderFromEmpty(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `function build(p, n) { let s = ''; for (let i = 0; i < n; i++) s += p; return s }`
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			t.Parallel()
+			peeled, made := 0, 0
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+					if fn.Name == "build" {
+						peeled += f.Peel.Loops
+					}
+				}
+				jc.builderMade = func() { made++ }
+			})
+			want := newTestRuntime(t, Config{}.withNative(native))
+			t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
+			r := newTestRuntime(t, Config{JIT: true}.withNative(native))
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+			if r.jitCallThreshold <= 1 {
+				t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
+			}
+			r.jitCallThreshold, r.jitICThreshold = 10, 10
+			for _, rt := range []*Runtime{want, r} {
+				if _, err := rt.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 20 {
+				if _, err := r.Run(compileForTest(t, `build('chunk', 3)`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			jitNativeForTest(t, r, "build")
+			if peeled != 0 {
+				t.Fatalf("build's loop peeled")
+			}
+			for _, c := range []struct {
+				n                 int
+				builders, inPlace int
+			}{{0, 0, 0}, {1, 0, 0}, {2, 1, 0}, {3, 1, 1}, {16, 1, 14}} {
+				call := fmt.Sprintf("build(String.fromCharCode(97, 98), %d)", c.n)
+				wv, err := want.Run(compileForTest(t, call))
+				if err != nil {
+					t.Fatal(err)
+				}
+				made0, appended := made, r.jit.appended
+				for range 10 {
+					v, err := r.Run(compileForTest(t, call))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, want := v.String().Go(), wv.String().Go(); got != want {
+						t.Fatalf("%s = %q, interpreter's %q", call, got, want)
+					}
+				}
+				if got := made - made0; got != 10*c.builders {
+					t.Errorf("%s: %d builders made in 10 calls, want %d", call, got, 10*c.builders)
+				}
+				if got := int(r.jit.appended - appended); got != 10*c.inPlace {
+					t.Errorf("%s: %d appends in place in 10 calls, want %d", call, got, 10*c.inPlace)
+				}
+			}
+		})
+	}
+}
+
 // A warmed append site only needs Go to start a builder and grow its buffer:
 // the append routine (RoutineAppend) makes every other append.
 func TestJITAppendStub(t *testing.T) {

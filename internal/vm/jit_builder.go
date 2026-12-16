@@ -94,8 +94,20 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 		// Not one of this runtime's loop builders (e.g. from strAppend): as if frozen.
 		s.building = false
 	}
+	if s.length == 0 && !x.building {
+		// '' + x is x: no builder before a second append needs one. A loop
+		// that starts from '' and appends once -- most of Buble's, in
+		// Web Tooling -- had made a builder at each entry, frozen unused,
+		// where a copy of its first turn made by peeling had added the
+		// two as Go does. A building x, another loop's, is no string to
+		// share: its buffer grows in place.
+		return x, true
+	}
 	if s.endsHigh && x.startsLow {
 		return nil, false
+	}
+	if h := r.jitTest.builderMade; h != nil {
+		h()
 	}
 	xs := x.Go()
 	head := ""

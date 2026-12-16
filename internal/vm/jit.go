@@ -441,6 +441,10 @@ type jitTestConfig struct {
 	// procs, if not 0, stands in for GOMAXPROCS where the runtime's mode
 	// asks it (jitBackgroundNow).
 	procs int
+	// builderMade, if set, is called at each loop string builder jitAppend
+	// makes. Last, past the fields native routines read (rxStop), so that
+	// it moves none of their offsets.
+	builderMade func()
 }
 
 // jitSetEncoding sets s's encoding and options as its runtime's test
