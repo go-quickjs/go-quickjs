@@ -219,6 +219,69 @@ func TestJITStringTableReadsSettle(t *testing.T) {
 	}
 }
 
+// An element read that has read strings (jitcompile.Hints' StringReads)
+// is taken for a string, but what it reads next may be none: a template's
+// or a string conversion's ToString of it stays, and gives a string past a
+// string's end -- undefined read, "undefined" made -- or of an array's
+// element that is a number now.
+func TestJITStringReadConversionKept(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+	if r.jitCallThreshold <= 1 {
+		t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
+	}
+	const setup = `
+		function tmpl(s, i) { return ` + "`${s[i]}`" + ` }
+		function conv(s, i) { const v = s[i]; return String(v) + '' }
+		function show(v) { return typeof v + ':' + v }`
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	warm := compileForTest(t, `(() => {
+		let n = 0
+		for (let k = 0; k < 2000; k++) n += tmpl('abc', k % 3).length + conv('abc', k % 3).length
+		return n
+	})()`)
+	for range 20 {
+		if v, err := r.Run(warm); err != nil || v.Number() != 4000 {
+			t.Fatalf("= %v, %v", v, err)
+		}
+	}
+	jitNativeForTest(t, r, "tmpl")
+	for _, c := range []struct{ src, want string }{
+		{"show(tmpl('abc', 1))", "string:b"},
+		{"show(tmpl('abc', 5))", "string:undefined"},
+		{"show(tmpl([1, 2], 1))", "string:2"},
+		{"show(tmpl([null], 0))", "string:null"},
+		{"show(conv('abc', 9))", "string:undefined"},
+		{"show(conv([7], 0))", "string:7"},
+	} {
+		v, err := r.Run(compileForTest(t, c.src))
+		if err != nil {
+			t.Fatalf("%s: %v", c.src, err)
+		}
+		if !v.IsString() {
+			t.Fatalf("%s = %v, not a string", c.src, v)
+		}
+		if got := v.String().Go(); got != c.want {
+			t.Errorf("%s = %q, want %q", c.src, got, c.want)
+		}
+	}
+	jitDifferential(t, `
+		function tmpl(s, i) { return `+"`${s[i]}`"+` }
+		const out = []
+		for (let k = 0; k < 300; k++) out.push(tmpl('abc', k % 3))
+		for (const [s, i] of [['abc', 5], [[1, 2], 1], [[undefined], 0], ['abc', 0]]) {
+			const v = tmpl(s, i)
+			out.push(typeof v + ':' + v)
+		}
+		out.slice(-4).join(',')`)
+}
+
 // Operators whose guards have failed, made generic -- an oddball's number
 // natively (ssa.OpOddballF64), a relational comparison by Go
 // (ssa.GoCompare), anything else Go's at a host exit -- answer as the

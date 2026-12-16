@@ -410,7 +410,14 @@ func stringConcats(p *ir.Program, reads []int32) {
 				set(i, false)
 			}
 		case ir.ArrayRead:
-			set(in.Dest, in.Reference && slices.Contains(reads, int32(pc)))
+			// A read that has read strings is taken for one, its additions
+			// Go's, but it proves nothing: it reads whatever the element
+			// is -- a number, or undefined past a string's end -- so a
+			// conversion of what it read stays.
+			set(in.Dest, false)
+			if in.Reference && slices.Contains(reads, int32(pc)) && in.Dest >= 0 && in.Dest < len(str) {
+				str[in.Dest] = true
+			}
 		case ir.Host, ir.Call:
 			if in.Op == ir.Host {
 				if in.Window || in.Frame || in.Whole || in.Await {
