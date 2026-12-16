@@ -327,8 +327,8 @@ func systemTar() (string, error) {
 }
 
 // wtHashes and wtWant are -hashes and -want: the file each run's result
-// hash is written to, a line a tool, and a file of such lines a run's
-// hashes must equal.
+// hash is written to, a line a tool, and a file of such lines, of as many
+// runs or more, each run's hash must equal the same run's of.
 var wtHashes, wtWant string
 
 // webtoolingHashing opens -hashes' file, or a discarded one where only
@@ -372,10 +372,11 @@ func webtoolingParseHashes(s string) map[string][]string {
 }
 
 // webtoolingCheckHashes reports where a tool's runs' result hashes, got,
-// differ from the reference's, want's line for it: every run's must equal
-// the reference's first, the tools' answers not depending on the run. A
-// tool the reference has no line for fails too. With no reference, nothing
-// is checked.
+// differ from the reference's, want's line for it: each run's must equal
+// the same run's of the reference, as babel's answer grows with each run
+// in a runtime. A tool the reference has no line for fails too, and so
+// does one of more runs than the reference holds. With no reference,
+// nothing is checked.
 func webtoolingCheckHashes(name string, got []string, want map[string][]string) error {
 	if want == nil {
 		return nil
@@ -385,8 +386,11 @@ func webtoolingCheckHashes(name string, got []string, want map[string][]string) 
 		return fmt.Errorf("%s: no reference hash in -want's file", name)
 	}
 	for i, h := range got {
-		if h != w[0] {
-			return fmt.Errorf("%s: run %d's result hash %s, the reference's %s", name, i+1, h, w[0])
+		if i == len(w) {
+			return fmt.Errorf("%s: -want's file holds %d of this process's %d runs: make it with -hashes and -n %d", name, len(w), len(got), len(got))
+		}
+		if h != w[i] {
+			return fmt.Errorf("%s: run %d's result hash %s, the reference's %s", name, i+1, h, w[i])
 		}
 	}
 	return nil

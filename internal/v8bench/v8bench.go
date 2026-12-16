@@ -124,7 +124,7 @@ func Main(name string, e Engine) {
 	mem := flag.String("memprofile", "", "write an allocation profile to this file")
 	flag.BoolVar(&perRun, "perrun", false, "fixed mode: after each benchmark's line, print each of its runs' time, \"NAME runs ms: T1 T2 ...\"")
 	flag.StringVar(&wtHashes, "hashes", "", "fixed mode, -bench webtooling: write each run's result hash, a line a tool, \"NAME H1 H2 ...\", to this file")
-	flag.StringVar(&wtWant, "want", "", "fixed mode, -bench webtooling: fail where a run's result hash differs from this file's (-hashes of a reference run)")
+	flag.StringVar(&wtWant, "want", "", "fixed mode, -bench webtooling: fail where a run's result hash differs from the same run's in this file (-hashes of a reference process of as many runs or more)")
 	flag.Parse()
 	s := suiteNamed(*which)
 	src := map[string]string{}

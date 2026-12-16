@@ -84,8 +84,10 @@ go run -tags quickjs_jit ./internal/cmd/v8bench -jit -jitreport -bench awfy -dir
 ```
 
 `-hashes FILE` writes each run's result hash, a line a tool; `-want FILE`
-fails a process whose tool answered otherwise than the file says. AGENTS.md
-("Validation") gives the Web Tooling runs that use them.
+fails a process one of whose runs answered otherwise than the same run in
+the file, or that makes more runs than the file holds: babel's answer grows
+with each run in a runtime. A file of one run serves processes of one run.
+AGENTS.md ("Validation") gives the Web Tooling runs that use them.
 
 ### Building Web Tooling
 

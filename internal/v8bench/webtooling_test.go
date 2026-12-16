@@ -180,13 +180,23 @@ func TestWebtoolingRuns(t *testing.T) {
 // tool the reference has no line for fails as well.
 func TestWebtoolingCheckHashes(t *testing.T) {
 	t.Parallel()
-	want := webtoolingParseHashes("acorn 1a2b/10 1a2b/10\nbabel 9f9f/400\n")
-	if err := webtoolingCheckHashes("acorn", []string{"1a2b/10", "1a2b/10", "1a2b/10"}, want); err != nil {
+	want := webtoolingParseHashes("acorn 1a2b/10 1a2b/10\nbabel 9f9f/400 8e8e/410 7d7d/420\n")
+	if err := webtoolingCheckHashes("acorn", []string{"1a2b/10", "1a2b/10"}, want); err != nil {
 		t.Errorf("the same results: %v", err)
 	}
-	err := webtoolingCheckHashes("babel", []string{"9f9f/400", "9f9e/400"}, want)
-	if err == nil || !strings.Contains(err.Error(), "run 2's result hash 9f9e/400, the reference's 9f9f/400") {
-		t.Errorf("a different result: %v", err)
+	// babel's answer is another at each run.
+	for n := 1; n <= 3; n++ {
+		if err := webtoolingCheckHashes("babel", []string{"9f9f/400", "8e8e/410", "7d7d/420"}[:n], want); err != nil {
+			t.Errorf("the same results, run by run, of %d runs: %v", n, err)
+		}
+	}
+	err := webtoolingCheckHashes("babel", []string{"9f9f/400", "9f9f/400"}, want)
+	if err == nil || err.Error() != "babel: run 2's result hash 9f9f/400, the reference's 8e8e/410" {
+		t.Errorf("a result of another run's: %v", err)
+	}
+	err = webtoolingCheckHashes("acorn", []string{"1a2b/10", "1a2b/10", "1a2b/10"}, want)
+	if err == nil || err.Error() != "acorn: -want's file holds 2 of this process's 3 runs: make it with -hashes and -n 3" {
+		t.Errorf("more runs than the reference's: %v", err)
 	}
 	if err := webtoolingCheckHashes("prepack", []string{"1/1"}, want); err == nil {
 		t.Error("a tool with no reference: no error")
