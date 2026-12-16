@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -329,12 +330,12 @@ func TestArenaGoneWhileFilling(t *testing.T) {
 	}
 }
 
-// faultFor fails the first n calls of a's of kind call, n as it is when
-// each call is asked about; the arena's calls of the system are made as
-// usual otherwise. It is set before a places anything.
-func faultFor(a *Arena, call sysCall, n *atomic.Int32) {
+// faultFor fails the first n calls of a's of the kinds calls, n as it is
+// when each call is asked about; the arena's calls of the system are made
+// as usual otherwise. It is set before a places anything.
+func faultFor(a *Arena, n *atomic.Int32, calls ...sysCall) {
 	a.mem.fault = func(c sysCall, _ []byte) error {
-		for c == call {
+		for slices.Contains(calls, c) {
 			k := n.Load()
 			if k <= 0 {
 				break
@@ -376,7 +377,8 @@ func TestArenaSpareDecommitFails(t *testing.T) {
 	}
 	a := NewArena()
 	var failing atomic.Int32
-	faultFor(a, sysDiscard, &failing)
+	// A decommit's first step, whichever it is, fails it.
+	faultFor(a, &failing, sysNoAccess, sysDiscard)
 	a.Prefill()
 	waitFill(t, a)
 	check := func(when string, spares int) {
@@ -398,4 +400,49 @@ func TestArenaSpareDecommitFails(t *testing.T) {
 	check("one decommit failed", spareChunks-1)
 	a.DropIdleSpares()
 	check("none failed", 0)
+}
+
+// A chunk whose decommit fails is as it was -- in use, its code as placed,
+// which CodeWord reads -- and goes at the next try; or, where the system
+// made its pages inaccessible before a later step of the decommit
+// failed, it is given back all the same: never in use with its pages
+// given back. Their contents discarded before a failed mprotect, a chunk
+// had been left in use, CodeWord reading zeros where its code was.
+func TestArenaDecommitFailsIntact(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	for _, call := range []sysCall{sysNoAccess, sysDiscard} {
+		a := NewArena()
+		var failing atomic.Int32
+		faultFor(a, &failing, call)
+		// Longer than a chunk: chunks of its own, decommitted as the code
+		// goes, never kept as a spare.
+		code := make([]byte, chunkBytes+64)
+		for i := range code {
+			code[i] = 0x5a
+		}
+		r := placeRaw(t, a, code)
+		at := r.Base() + 16
+		const want = 0x5a5a5a5a5a5a5a5a
+		if got, ok := a.CodeWord(at); !ok || got != want {
+			t.Fatalf("call %d: placed code read as %#x, %v", call, got, ok)
+		}
+		failing.Store(1)
+		if err := r.Close(); err != nil {
+			if got, ok := a.CodeWord(at); !ok || got != want {
+				t.Fatalf("call %d: a chunk kept after a failed decommit (%v) read as %#x, %v, want %#x", call, err, got, ok, uint64(want))
+			}
+			if err := r.Close(); err != nil {
+				t.Fatalf("call %d: a second close: %v", call, err)
+			}
+		}
+		if _, ok := a.CodeWord(at); ok {
+			t.Fatalf("call %d: a chunk given back read as code", call)
+		}
+		if got := committedOf(a); got != 0 {
+			t.Fatalf("call %d: %d bytes committed after the code went", call, got)
+		}
+	}
 }
