@@ -458,6 +458,32 @@ of the jump's, and `ir.Program.Starts` maps a register pc to its own
 lowering, not the copy (`At`). A test that suspends, steps an iterator or is
 in another handler than the jump is not copied.
 
+The test is what the jump reaches up to the last instruction that goes
+back to the body (`lastBackOf`), each instruction going on only forward
+-- or to the body, as an `||` in the test does, which had been copied to
+its first branch to the body only, the copy going on into the test's
+rest, a second way into the loop. It ends in one of three ways into the
+body: a branch back to it, made the other way in the copy; a far branch,
+where the body is past a branch's 16 bits of offset -- taken to a jmp of
+32 bits to the body, past a jmp to the loop's end -- made the other way
+to that jmp to the end; or a jmp to the body that the test goes on to,
+where a loop has no test (`for (;;)`) or its test ends in a branch out of
+the loop, which the copy goes on into the body as the test did. A jump of
+the copy's to that jmp goes to the body. Typed code's loops are rotated
+alike (`LowerTyped`). So the builder's mark of a loop's header, a
+backward branch's target, as V8's `BytecodeAnalysis` takes a `JumpLoop`'s
+target, names a header that every way into the loop from the code before
+it passes, as V8's bytecode generator lays every loop
+(`LoopBuilder::LoopHeader`: "The only entry into a loop must be the loop
+header"); an entry block inside a loop's body -- where Go goes on after
+an instruction it ran, a handler's, a generator's -- is a way in of its
+own, which V8's code has no counterpart of. Before the far branch and
+the other two were taken, a loop of 8,000 statements, its body past the
+branch's reach, had been entered at its test after its body and at its
+body by the back edge, neither on every way into the other: no loop pass
+saw it, and its 16,000 string additions were calls of Go, not a string
+builder's appends.
+
 **Comparisons' booleans.** Register code makes a comparison's value a
 compare-and-branch to two loads of the booleans, which the interpreter
 runs as one branch; lowered so, the value was a phi of two constants that a

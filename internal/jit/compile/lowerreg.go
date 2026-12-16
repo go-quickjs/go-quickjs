@@ -234,6 +234,12 @@ type regLowering struct {
 	// ins counts, by register pc, the jumps and handlers that reach it,
 	// not the instruction before falling to it (regJumpIns).
 	ins []int
+	// lastBack is, by register pc, the last reachable instruction that
+	// jumps back to it, -1 for none (lastBackOf).
+	lastBack []int
+	// typed says the code is typed code (LowerTyped), whose branches its
+	// own successors name (typedSuccessors).
+	typed bool
 	// past is the register pc after the loads of the boolean boolBranch
 	// lowered last: those before it are Nops.
 	past int
@@ -255,6 +261,7 @@ type regScratch struct {
 	reach      []bool
 	queue      []int
 	ins        []int
+	lastBack   []int
 	start      []int
 	lb         ir.LiveBuilder
 	ops        []ir.LiveOp
@@ -372,75 +379,168 @@ func (l *regLowering) emit(in ir.Instruction, jump bool) {
 // instruction is then the header of a loop with one way in, the entry's
 // and the copy's.
 //
-// t is the test's first register pc, b its branch back to pc+1. Every
-// instruction from t to b is reachable, in the jump's handler, goes on to
-// the next and jumps only forward, and none suspends or is a step Go may
-// take elsewhere (an iterator's).
-func (l *regLowering) loopTest(pc int, reach []bool) (t, b int, ok bool) {
+// The test is what the jump reaches before the body: its instructions
+// from t to the last that goes back to the body (lastBackOf), each going on
+// only forward -- to the next, past it within the test or out of the
+// loop, or to the body, as an || in the test does -- and ending in one of
+// three ways into the body:
+//
+//   - a branch back to the body, b, made the other way in the copy, to
+//     b+1, the loop's end (back is pc+1);
+//   - a far branch, the body past its 16 bits of offset (regcomp's
+//     gen.jump): b taken to a jmp of 32 bits to the body at b+2, past a
+//     jmp to the loop's end at b+1 -- made the other way to b+1 too (back
+//     is b+2);
+//   - a jmp to the body, which the instruction before it, b, goes on to:
+//     a loop with no test, for (;;), or a test that ends in a branch out
+//     of the loop. The copy goes on into the body as b did (back is that
+//     jmp, b+1; b is t-1 for a test of none).
+//
+// Left as they were, the last two had their bodies entered by the entry
+// and their tests by the jump, neither block on every way into the other,
+// and no loop pass saw the loop: the 16,000 string additions of a loop
+// of 8,000 statements were made one by one, not by a builder. And a test
+// with an || had been copied to its first branch to the body only, the
+// copy going on into the test's rest, which the loop's turns run too.
+//
+// t is the test's first register pc, b its last, and back the
+// instruction it jumps to the body by: a jump of the copy's to back goes
+// to the body. invert says the copy's last branch is made the other way.
+// Every instruction from t to b is reachable, in the jump's handler, and
+// none suspends or is a step Go may take elsewhere (an iterator's).
+func (l *regLowering) loopTest(pc int, reach []bool) (t, b, back int, invert, ok bool) {
 	rc := l.rc
 	w := rc.Code[pc]
 	if w.Op() != bytecode.RJmp {
-		return 0, 0, false
+		return 0, 0, 0, false, false
 	}
 	t = regTarget(pc, int32(w.BC()))
-	if t <= pc+1 || t >= len(rc.Code) {
-		return 0, 0, false
+	e := l.lastBack[pc+1]
+	if t <= pc+1 || t >= len(rc.Code) || e < t {
+		return 0, 0, 0, false, false
 	}
 	h := rc.HandlerAt(pc)
 	var sbuf [4]int
-	for k := t; k < len(rc.Code); k++ {
+	succ := l.successors(e, sbuf[:0])
+	switch {
+	case len(succ) == 2 && succ[0] == e+1 && succ[1] == pc+1:
+		b, back, invert = e, pc+1, true
+	case rc.Code[e].Op() != bytecode.RJmp:
+		return 0, 0, 0, false, false
+	case e-2 >= t && rc.Code[e-1].Op() == bytecode.RJmp && slices.Equal(l.successors(e-2, sbuf[:0]), []int{e - 1, e}):
+		b, back, invert = e-2, e, true
+	case e == t || slices.Contains(l.successors(e-1, sbuf[:0]), e):
+		b, back = e-1, e
+	default:
+		return 0, 0, 0, false, false
+	}
+	if rc.HandlerAt(e) != h {
+		return 0, 0, 0, false, false
+	}
+	for k := t; k <= b; k++ {
 		x := rc.Code[k]
 		if !reach[k] || rc.HandlerAt(k) != h || regGoBranches(x) {
-			return 0, 0, false
+			return 0, 0, 0, false, false
 		}
 		switch x.Op() {
 		case bytecode.RIterNext, bytecode.RAwait, bytecode.RYield, bytecode.RYieldStar, bytecode.REndParams, bytecode.RGenEntry, bytecode.RIterResume:
-			return 0, 0, false
+			return 0, 0, 0, false, false
 		}
-		succ := regSuccessorsInto(rc, k, x, sbuf[:0])
-		if len(succ) == 2 && succ[0] == k+1 && succ[1] == pc+1 {
-			return t, k, true
-		}
-		if !slices.Contains(succ, k+1) {
-			return 0, 0, false
+		succ := l.successors(k, sbuf[:0])
+		if len(succ) == 0 {
+			return 0, 0, 0, false, false
 		}
 		for _, s := range succ {
-			if s <= k {
-				return 0, 0, false
+			if s <= k && s != pc+1 {
+				return 0, 0, 0, false, false
 			}
 		}
 	}
-	return 0, 0, false
+	return t, b, back, invert, true
+}
+
+// successors is where the instruction at pc goes on to, as register
+// code's or as typed code's (typedSuccessors).
+func (l *regLowering) successors(pc int, buf []int) []int {
+	if l.typed {
+		return append(buf, typedSuccessors(l.rc, pc)...)
+	}
+	return regSuccessorsInto(l.rc, pc, l.rc.Code[pc], buf)
+}
+
+// lastBackOf is, by register pc, the last reachable instruction of l's
+// code that jumps back to it -- to it or before itself -- -1 for none.
+func (l *regLowering) lastBackOf(reach []bool, buf *[]int) []int {
+	last := growInts(buf, len(l.rc.Code)+1, false)
+	for i := range last {
+		last[i] = -1
+	}
+	var sbuf [4]int
+	for pc := range l.rc.Code {
+		if !reach[pc] {
+			continue
+		}
+		for _, t := range l.successors(pc, sbuf[:0]) {
+			if t >= 0 && t <= pc {
+				last[t] = pc
+			}
+		}
+	}
+	return last
 }
 
 // lowerLoopTest lowers the jump at pc into the loop whose test is t to b
 // (loopTest) as a copy of the test: a Nop of the jump's, then the test's
-// instructions, of their own origins, their jumps inside it to the copy's,
-// and its branch back to the body made the other way, to the loop's end,
-// past b, so that it goes on into the body, which is next. Where the
-// branch's lowering does not end in a branch to the body, nothing is
-// copied and it reports false.
-func (l *regLowering) lowerLoopTest(pc, t, b int) bool {
+// instructions, of their own origins, their jumps inside it to the copy's
+// and their jumps to back to the body, and where invert says, its branch
+// back to the body made the other way, to the loop's end, past b, so that
+// it goes on into the body, which is next. Where the lowering of the
+// test's last instruction does not end in that branch, or, not inverted,
+// does not go on to the next, nothing is copied and it reports false.
+func (l *regLowering) lowerLoopTest(pc, t, b, back int, invert bool, lower func(int) bool) bool {
 	mark, lits := len(l.code), len(l.lits)
 	l.emit(ir.Instruction{Op: ir.Nop}, false)
-	at := make([]int, b-t+1)
-	for k := t; k <= b; k++ {
-		at[k-t] = len(l.code)
-		l.pc, l.used = k, 0
-		l.lower(k)
-	}
-	l.pc, l.used = pc, 0
-	last := len(l.code) - 1
-	if in := &l.code[last]; in.Op != ir.Branch || !l.patch[last] || in.Target != pc+1 || l.origin[last] != uint32(b) {
+	at := make([]int, max(b-t+1, 0))
+	undo := func() bool {
+		l.pc, l.used = pc, 0
 		l.code, l.origin, l.patch, l.lits = l.code[:mark], l.origin[:mark], l.patch[:mark], l.lits[:lits]
 		return false
 	}
-	l.code[last].When, l.code[last].Target = !l.code[last].When, b+1
-	for i := mark; i < len(l.code); i++ {
-		if x := l.code[i].Target; l.patch[i] && x > t && x <= b {
-			l.code[i].Target, l.patch[i] = at[x-t], false
+	for k := t; k <= b; k++ {
+		at[k-t] = len(l.code)
+		l.pc, l.used = k, 0
+		if !lower(k) {
+			return undo()
 		}
 	}
+	l.pc, l.used = pc, 0
+	last := len(l.code) - 1
+	if in := &l.code[last]; invert {
+		if in.Op != ir.Branch || !l.patch[last] || in.Target != back || l.origin[last] != uint32(b) {
+			return undo()
+		}
+		in.When, in.Target = !in.When, b+1
+	} else if b >= t && (l.origin[last] != uint32(b) || in.Op == ir.Jump || in.Op == ir.Return) {
+		return undo()
+	}
+	for i := mark; i < len(l.code); i++ {
+		if !l.patch[i] {
+			continue
+		}
+		switch x := l.code[i].Target; {
+		case x > t && x <= b:
+			l.code[i].Target, l.patch[i] = at[x-t], false
+		case x == back:
+			l.code[i].Target = pc + 1
+		}
+	}
+	return true
+}
+
+// lowerOne lowers register code's instruction at pc (lower), for a
+// copy of a loop's test.
+func (l *regLowering) lowerOne(pc int) bool {
+	l.lower(pc)
 	return true
 }
 
@@ -923,6 +1023,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	}
 	l = regLowering{rc: rc, fn: fn, m: m, scratch: rc.NumRegs + len(fn.Upvalues), this: -1, litHosts: litHosts,
 		ins: regJumpIns(rc, reach, &ls.ins), code: ls.code[:0], origin: ls.origin[:0], patch: ls.patch[:0]}
+	l.lastBack = l.lastBackOf(reach, &ls.lastBack)
 	derived := fn.Kind == bytecode.KindDerivedConstructor
 	if derived {
 		// A derived constructor's this binding, past the captured
@@ -939,7 +1040,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 			l.emit(ir.Instruction{Op: ir.Nop}, false)
 			continue
 		}
-		if t, b, ok := l.loopTest(pc, reach); ok && l.lowerLoopTest(pc, t, b) {
+		if t, b, back, invert, ok := l.loopTest(pc, reach); ok && l.lowerLoopTest(pc, t, b, back, invert, l.lowerOne) {
 			continue
 		}
 		if l.boolBranch(pc, reach) {

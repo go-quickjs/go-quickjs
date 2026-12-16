@@ -162,7 +162,10 @@ func lowerTyped(rc *bytecode.RegCode, fn *bytecode.Function) (*ir.Program, error
 	if err != nil {
 		return nil, err
 	}
-	l := &typedLowering{regLowering: &regLowering{rc: rc, fn: fn, m: lowering{ssa: true}, scratch: rc.NumRegs + len(fn.Upvalues), this: -1}}
+	l := &typedLowering{regLowering: &regLowering{rc: rc, fn: fn, m: lowering{ssa: true}, scratch: rc.NumRegs + len(fn.Upvalues), this: -1, typed: true}}
+	var lastBuf []int
+	l.lastBack = l.lastBackOf(reach, &lastBuf)
+	lowerOne := func(pc int) bool { return l.lowerTyped(pc) == "" }
 	l.kinds = make([]uint8, l.scratch)
 	for r, k := range rc.Kinds {
 		switch k {
@@ -178,6 +181,11 @@ func lowerTyped(rc *bytecode.RegCode, fn *bytecode.Function) (*ir.Program, error
 		l.pc, l.used = pc, 0
 		if !reach[pc] {
 			l.emit(ir.Instruction{Op: ir.Nop}, false)
+			continue
+		}
+		if t, b, back, invert, ok := l.loopTest(pc, reach); ok && l.lowerLoopTest(pc, t, b, back, invert, lowerOne) {
+			// The loop's test copied before its body, as register code's
+			// (loopTest).
 			continue
 		}
 		if why := l.lowerTyped(pc); why != "" {

@@ -5754,21 +5754,45 @@ and may go before it; the projection counts it after.
       turn's load on the turn's chain, which the saves at calls, off
       that chain, do not. Charging a loop-carried phi in its slot that
       forward, as a budget's register is weighed, is open.
-    - The builder's loop headers for loops entered elsewhere: a header
-      marked by PC that does not dominate its loop (above) leaves the
-      passes that take a header as the loop's entry with the wrong block
-      -- LICM, whose preheader is the header's predecessor off the back
-      edges (a marked header entered from its test alone has none, and
-      nothing is hoisted from its loop), OSR's entries at the header's
-      PC, the back edge's poll (on the edge into the body, still once a
-      turn), and the phis, which sit in the test and not in the marked
-      header -- and the string builders (`stringBuilders`), which look
-      for a web's phi at a marked header: the hints shape's 16,000
-      additions at 8,000 statements stay calls of Go, each with
-      `stringAddCall`'s tests of its operands, where at 1,000 statements
-      its 2,000 are a builder's appends. Marking the dominating entry as the header would answer
-      them all, but moves OSR entries, polls and phi placement: a change
-      of its own, with its own gates.
+    - The builder's loop headers for loops entered elsewhere, answered
+      for loops entered at their test. A header marked by PC that does
+      not dominate its loop (above) left every pass that takes a header
+      as the loop's entry with the wrong block -- LICM, the string
+      builders (`stringBuilders`), `everyTurn`, peeling, escape
+      analysis -- and loopForest, which finds loops by dominance, saw
+      none. The mark is V8's rule (`BytecodeAnalysis` takes a
+      `JumpLoop`'s target as the header); what differed is the loop:
+      V8's bytecode generator lays every loop with its header the only
+      way in (`LoopBuilder::LoopHeader`), and ours tests at the end,
+      entered by a jump to the test. The lowering already copied the
+      test in place of that jump (`compile`'s `loopTest`), but only for
+      a test ending in a branch back to the body: not a far branch (a
+      body past 16 bits of offset, as the hints shape's at 8,000
+      statements), a loop with no test (`while (true)`, `for (;;)`), a
+      test with an `||`, whose copy had stopped at its first branch to
+      the body, nor typed code's loops. It now takes all of them, and
+      no loop of the V8 suite, Octane, Are We Fast Yet, the
+      micro-benchmarks, ssr or Web Tooling is entered at its test (the
+      builder's headers checked against the dominator tree in every
+      compile of a run: some 130 of Octane's compiled loops had been,
+      240 to 250 of Web Tooling's, 13 of the micro-benchmarks', 5 of the
+      V8 suite's and 2 of Are We Fast Yet's). At 8,000 statements the hints shape's 16,000
+      additions are a string builder's appends, as at 1,000, and every
+      phase of its compile grows eight times for eight times the
+      statements (its encoding 7.99 times, 15.2 before).
+    - Loops entered in their middle by an entry block. A resume entry,
+      where Go goes on after an instruction it ran, a handler's and a
+      generator's, inside a loop's body, enter it past its header, which
+      then dominates none of the loop: in a run's compiles, 431 of Web
+      Tooling's loops, 78 of Octane's, 62 of the micro-benchmarks', 19
+      of Are We Fast Yet's, 4 of the V8 suite's and 4 of ssr's, no loop
+      pass seeing any. V8's
+      code has no such entries: it deoptimizes, routes a generator's
+      resumption through its loops' headers
+      (`ResumeJumpTarget::AtLoopHeader`) and enters code for on-stack
+      replacement at a loop's header, the outer loops peeled
+      (`AdvanceToOsrEntryAndPeelLoops`), as ours does for a frame
+      waiting at a loop (Func's FrameAt). Open: a design of its own.
     - The emission's and the encoding's lists -- mir's cold paths, the
       assemblers' fixups, labels and code -- grow by append, some five
       times a list's final length allocated once it grows by a quarter:
@@ -5791,8 +5815,8 @@ and may go before it; the projection counts it after.
       the encoding to 48 times the steps for eight times the values,
       every other phase to 24, its hints shape's encoding at 8,000
       statements 37.3 times that at 1,000. Not the code's size: its
-      shape. At 8,000 the string builders miss the loop (above), and
-      each of its 16,000 additions tests its operands with conditional
+      shape. At 8,000 the string builders missed the loop (above), and
+      each of its 16,000 additions tested its operands with conditional
       jumps a few bytes apart to its one call (`stringAddCall`), the
       farther fitting a byte only once the nearer are shortened: three
       of amd64 `Finish`'s rounds, each a walk of all 616,080 jumps
