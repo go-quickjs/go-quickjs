@@ -2622,6 +2622,13 @@ type CallSite struct {
 	// stack, the call of Go is made there too (OpTailSelf's TailGo), Go
 	// giving the frame up.
 	TailBuiltin bool
+	// GoWindow, of a call of Go of a function, plain or a method's (Go's
+	// GoCall), says the call learned a built-in it calls directly: its
+	// operands go to the callee's window past the VM's stack's top, in
+	// memory the collector scans, where Go calls the built-in on them in
+	// place (abi.GoOpWindow), not to the context's GoArgs, which Go would
+	// copy there.
+	GoWindow bool
 	// Unused, of a leaf's call (GoLeaf), says that nothing reads its result
 	// but, at most, whether it is truthy (resultUnused): the instruction
 	// after the call drops it, branches on it -- keeping it only where it

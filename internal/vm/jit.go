@@ -2355,6 +2355,10 @@ type jitState struct {
 	// (jitRegBuiltinPutOff). Last, so that no offset native code reads
 	// moves.
 	tailGiven uint64
+	// goWindow counts the built-ins' calls Go made on the callee's window
+	// native code wrote their operands to (abi.GoOpWindow,
+	// jitRegBuiltinMade). Last, as tailGiven.
+	goWindow uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

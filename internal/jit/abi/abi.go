@@ -2735,7 +2735,18 @@ const (
 	// result may be grown in place (ssa.CallSite's Owned).
 	GoOpOwned = 1 << GoOpIndexShift
 	// GoOpPrefix selects the right operand of an owned addition.
-	GoOpPrefix       = 2 << GoOpIndexShift
+	GoOpPrefix = 2 << GoOpIndexShift
+	// GoOpWindow is the bit in a call's word, of a function, plain or a
+	// method's, or of a construction, that says its operands are not in
+	// GoArgs but in the callee's window past the VM's stack's top, where
+	// the stack's top is while Go runs: the function in its register 0, a
+	// method call's receiver in 1, the arguments from 2, as the frame Go
+	// makes for the call has them (mir's goCallWindow). A call of more
+	// operands than GoArgs holds has it, and a call of a built-in its site
+	// learned (ssa.CallSite's GoWindow), which Go calls on the window in
+	// place, as V8's code calls a C++ builtin on its arguments on the
+	// stack.
+	GoOpWindow       = 1 << 24
 	GoCallMethod     = 1
 	GoCallNew        = 2
 	GoCallStep       = 3

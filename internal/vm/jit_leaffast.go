@@ -62,6 +62,12 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	// (jitViewBack) -- after the status, at each return: not a deferred
 	// call, whose record had doubled the frame on every call of Go.
 	var view *abi.Context
+	if r != nil && ctx.GoOp&abi.GoOpWindow != 0 {
+		// A built-in's call whose operands native code wrote to the
+		// callee's window, made here other than on it in place: read back
+		// to the context first, where every way of calling reads them.
+		r.jitGoWindowArgs(ctx)
+	}
 	if r != nil && r.jit != nil {
 		// The level that called, whose words the run's context holds: no
 		// view of it is made here. A call that makes frames makes what it

@@ -4624,7 +4624,7 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 	w := regAt(c.code, rpc)
 	op := w.Op()
 	tail := op == bytecode.RCallWT || op == bytecode.RCallMWT
-	if op != bytecode.RCallW && op != bytecode.RCallMW && !tail || op.MethodCall() != method || jitRegWideCall(w) ||
+	if op != bytecode.RCallW && op != bytecode.RCallMW && !tail || op.MethodCall() != method || jitRegWideCall(run.GoOp) ||
 		int(run.GoOp>>abi.GoOpArgcShift&0xff) != int(w.X()) || jitRegCallUnsettled(l.e, rpc, op) {
 		return false, false
 	}
@@ -4743,7 +4743,10 @@ func (r *Runtime) jitRegGivesUp(root int, rootWin uintptr, l *jitRegLevel) bool 
 // body, fd (jitRegBuiltin), at a site whose learning is done: as
 // jitRegGoCallMadeOf makes such a call, the window past the VM's stack's
 // top, the built-in called directly (jitRegNativeMade), without the
-// questions of every other kind of call. What the call throws, or a call
+// questions of every other kind of call. Where native code wrote the
+// operands to that window (abi.GoOpWindow), the built-in is called on
+// them in place; otherwise they are copied there from the context's
+// GoArgs, and cleared after the call. What the call throws, or a call
 // after which the runtime stopped or the code is invalid or due to be
 // compiled again, Go finishes at the exit native code then takes
 // (regPending).
@@ -4755,16 +4758,33 @@ func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, c
 	if end > len(r.stack) {
 		return false
 	}
-	at := 0
 	this := Undefined
-	if method {
-		this, at = jitGoArg(ctx, 0), 1
-	}
-	callee := jitGoArg(ctx, at)
-	r.stack[top] = callee
-	r.stack[top+1] = this
-	for i := range argc {
-		r.stack[top+2+i] = jitGoArg(ctx, at+1+i)
+	var callee Value
+	window := ctx.GoOp&abi.GoOpWindow != 0
+	if window {
+		// Native code wrote the operands to the callee's window here, in
+		// memory the collector scans, the room checked first and the high
+		// water raised past it (mir's goCallWindow): the built-in is called
+		// on them in place, and the turn's end clears them, as it clears a
+		// native callee's window.
+		if method {
+			this = r.stack[top+1]
+		} else {
+			r.stack[top+1] = this
+		}
+		callee = r.stack[top]
+		s.goWindow++
+	} else {
+		at := 0
+		if method {
+			this, at = jitGoArg(ctx, 0), 1
+		}
+		callee = jitGoArg(ctx, at)
+		r.stack[top] = callee
+		r.stack[top+1] = this
+		for i := range argc {
+			r.stack[top+2+i] = jitGoArg(ctx, at+1+i)
+		}
 	}
 	r.noteRegGoCall(w, false, callee)
 	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
@@ -4776,7 +4796,9 @@ func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, c
 	s.regGoCallee, s.regGoEntered = nil, nil
 	v, err := r.jitRegNativeMade(o, fd, this, r.stack[top+2:end])
 	s.regGoCallee, s.regGoEntered = goCallee, goEntered
-	jitClearArgs(r.stack, top, end)
+	if !window {
+		jitClearArgs(r.stack, top, end)
+	}
 	r.stackTop = top
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared || run.f == nil && run.e != nil && run.e.life != nil && run.e.life.reopt {

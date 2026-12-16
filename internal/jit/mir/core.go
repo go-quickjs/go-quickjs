@@ -8403,10 +8403,12 @@ func goCallWord(site *ssa.CallSite) uint64 {
 // jitInOp reports whether op, a call of Go's word (goOpWord), is a call of
 // a function, a plain one or a method's, whose operands the context holds
 // with room for a receiver: one the VM's JITIn and JITInFast may make by
-// the handlers (abi.Encoding's).
+// the handlers (abi.Encoding's). One whose operands are in the callee's
+// window (abi.GoOpWindow) is not.
 func jitInOp(op uint64) bool {
 	kind := op >> abi.GoOpKindShift & 0xff
-	return ssa.GoOp(op&0xff) == ssa.GoCall && (kind == 0 || kind == abi.GoCallMethod) && int(op>>abi.GoOpArgcShift&0xff)+2 <= abi.MaxGoArgs
+	return ssa.GoOp(op&0xff) == ssa.GoCall && (kind == 0 || kind == abi.GoCallMethod) && op&abi.GoOpWindow == 0 &&
+		int(op>>abi.GoOpArgcShift&0xff)+2 <= abi.MaxGoArgs
 }
 
 // linkInSite reports whether register code's native call of site, where
@@ -8430,10 +8432,27 @@ func linkInSite(site *ssa.CallSite, enc abi.Encoding) bool {
 // writes them to the callee's window past the VM's stack's top -- the
 // function in its register 0, a method call's receiver in 1, the
 // arguments from 2 -- where Go reads them (the VM's jitRegGoCallOn),
-// as the window's layout is the frame Go makes for the call. Register code,
-// whose window holds the operands, makes such a call as it makes any other.
+// as the window's layout is the frame Go makes for the call, its word
+// saying so (abi.GoOpWindow, goCallWindow). Register code, whose window
+// holds the operands, makes such a call as it makes any other. A call of
+// Go of a built-in its site learned (ssa.CallSite's GoWindow) writes them
+// there too, at any count (goWindowSite).
+
 func windowGoCall(v *ssa.Value, site *ssa.CallSite) bool {
 	return len(v.Args) > abi.MaxGoArgs && site.Window != 0 && !site.Super && !site.Forward && site.Accessor == ssa.AccessorNone
+}
+
+// goWindowSite reports whether v, a call of Go (ssa.CallSite's Go), is a
+// built-in's call its site learned (ssa.CallSite's GoWindow), a plain or
+// a method call of its function's operands: it writes them to the
+// callee's window past the VM's stack's top, as windowGoCall's call
+// does, where Go calls the built-in on them in place (the VM's
+// jitRegBuiltinMade), as V8's code calls a C++ builtin on its arguments
+// on the stack -- not to the context's GoArgs, which Go would copy there.
+func goWindowSite(v *ssa.Value, site *ssa.CallSite) bool {
+	return site.GoWindow && site.Go == ssa.GoCall && !site.New && !site.Super && !site.Forward && site.Accessor == ssa.AccessorNone &&
+		site.Via == 0 && site.Pool == 0 && site.Give == 0 && site.GenMake == 0 && len(site.Gens) == 0 && !site.Unfed &&
+		len(v.Args) == site.Argc+1+b2i(site.Method)
 }
 
 // windowGoDisp is where in the callee's window a wide call of Go
@@ -8542,8 +8561,10 @@ func (c *core) goStub(st *abi.GoCallState) uint64 {
 			return c.enc.GoStubs[abi.GoStubCompare]
 		case 0, abi.GoCallMethod:
 			// A call of a function: its routine makes a built-in's call at
-			// the run's own level, and goes the way GoFast goes otherwise.
-			if jitInOp(st.Op) {
+			// the run's own level, on the callee's window in place where
+			// the call wrote its operands there (abi.GoOpWindow), and goes
+			// the way GoFast goes otherwise.
+			if jitInOp(st.Op) || st.Op&abi.GoOpWindow != 0 {
 				return c.enc.GoStubs[abi.GoStubCall]
 			}
 		}

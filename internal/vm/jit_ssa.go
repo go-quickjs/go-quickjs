@@ -2156,6 +2156,11 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
+	if ctx.GoOp&abi.GoOpWindow != 0 {
+		// Operands native code wrote to the callee's window, read back to
+		// the context where they fit (jitGoWindowArgs).
+		r.jitGoWindowArgs(ctx)
+	}
 	op := ssa.GoOp(ctx.GoOp & 0xff)
 	if r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil && (r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
 		switch op {

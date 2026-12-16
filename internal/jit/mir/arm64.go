@@ -2074,7 +2074,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		c.frameCallOut(it.v)
 		if it.flags != 0 {
-			c.goCallWindow(it.v, it.op)
+			c.goCallWindow(it.v, it.op, true)
 		} else {
 			c.goCallOp(it.v, it.op, true)
 		}
@@ -8302,6 +8302,12 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 		c.leafCall(v, site)
 		return
 	}
+	if goWindowSite(v, site) {
+		// As amd64's: a built-in's call its site learned, its operands to
+		// the callee's window.
+		c.goCallWindow(v, goOpWord(site), false)
+		return
+	}
 	c.goCallOp(v, goOpWord(site), false)
 }
 
@@ -12269,10 +12275,14 @@ func (c *a64Compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
 }
 
 // goCallWindow is amd64's: a call of Go of more operands than the context
-// has room for (windowGoCall), written to the callee's window past the
-// VM's stack's top, in D, the room checked first.
-func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64) {
+// has room for (windowGoCall), or of a built-in its site learned
+// (goWindowSite), written to the callee's window past the VM's stack's
+// top, in D, the room checked first, past the register snapshot where
+// saving says the call goes through the saving routine, its word saying
+// so (abi.GoOpWindow).
+func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64, saving bool) {
 	vs := int32(c.enc.ValueSize)
+	op |= abi.GoOpWindow
 	method := op>>abi.GoOpKindShift&0xff == abi.GoCallMethod
 	st, _ := c.goState(op, v.Index, v, nil)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
@@ -12280,10 +12290,11 @@ func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64) {
 	if method {
 		room--
 	}
+	snap := int32(c.snapshotSlots(saving))
 	c.a.Load(a64D, a64Ctx, abi.OffStackTop)
 	c.a.Load(a64D, a64D, 0)
 	// Past the register snapshot, as amd64's.
-	c.a.AddImm(a64D, a64D, int64(c.snapshotSlots(true)), true)
+	c.a.AddImm(a64D, a64D, int64(snap), true)
 	c.a.AddImm(a64B, a64D, room, true)
 	c.a.Load(a64A, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64B, a64A, true)
@@ -12293,13 +12304,51 @@ func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64) {
 	for i, x := range v.Args {
 		c.directOperand(v, x, a64D, windowGoDisp(i, method, vs))
 	}
-	// As amd64's: the high water past the window.
+	// As amd64's: the high water past the window, then its pointer words
+	// stored again while the collector marks.
 	c.windowHighWater(int(room))
+	c.windowShade(v, method, snap)
 	c.goCatch = c.catchStub(v)
-	c.goCalling(st, &stub)
+	if saving {
+		c.goCalling(st, &stub)
+	} else {
+		c.goCallingLive(v, st, stub)
+	}
 	c.goCatch = 0
 	c.a.Load(a64A, c.kvr(), c.keepDisp(v.Index)+c.enc.NumOffset)
 	c.setG(v, a64A)
+}
+
+// windowShade is amd64's: the pointer words goCallWindow wrote of call
+// v's operands to the window snap slots past the stack's top stored again
+// through storeRef while the collector marks, out of line. It uses A, B
+// and C; every register the code allocates is kept (refStore).
+func (c *a64Compiler) windowShade(v *ssa.Value, method bool, snap int32) {
+	if c.enc.WriteBarrier == 0 {
+		return
+	}
+	vs := int32(c.enc.ValueSize)
+	marked, done := c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(a64A, c.enc.WriteBarrier)
+	c.a.LoadU8(a64A, a64A, 0)
+	c.a.Cbnz(a64A, marked, false)
+	c.cold = append(c.cold, func() {
+		c.a.Bind(marked)
+		for i, x := range v.Args {
+			if c.scalar(x) {
+				continue
+			}
+			c.a.Load(a64A, a64Ctx, abi.OffStackTop)
+			c.a.Load(a64A, a64A, 0)
+			c.a.Load(a64B, a64Ctx, abi.OffStackBase)
+			c.a.AddLsl(a64A, a64B, a64A, 4)
+			c.a.AddImm(a64A, a64A, int64(snap*vs+windowGoDisp(i, method, vs)+c.enc.RefOffset), true)
+			c.a.Load(a64C, a64A, 0)
+			c.refStore()
+		}
+		c.a.B(done)
+	})
+	c.a.Bind(done)
 }
 
 // callGo is a call of Go, as amd64's is.

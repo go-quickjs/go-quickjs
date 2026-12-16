@@ -62,8 +62,13 @@ and hold nothing live of its own. The callee's entry raises the stack's
 high water past the frame it makes; a call that gives more arguments
 than its callee has parameters, whose window may reach past that frame,
 raises it past the window itself (mir's `windowHighWater`), as does a
-call of Go of more operands than the context holds, so that the turn's
-end clears what the window held (`TestJITCallWindowRaisesHighWater`).
+call of Go whose operands the code writes to its callee's window rather
+than to the context (`abi.GoOpWindow`) -- one of more operands than the
+context holds, or a built-in's its site learned, which Go calls on the
+window in place, its stack's top past the window while the built-in
+runs (`jitRegBuiltinMade`; internal/jit/README.md, "Calls of Go") -- so
+that the turn's end clears what the window held
+(`TestJITCallWindowRaisesHighWater`, `TestJITBuiltinCallWindow`).
 A sweep of the stale slots while frames run leaves the high water where
 it is: a caller's registers past its callee's frame are written again
 once the callee returns (`TestSweepLeavesTheHighWater`). Where a
@@ -646,7 +651,10 @@ saves every register). mir sends either, where the level's context names
 the runtime's word for such calls (`abi.Context`'s `Region`), to the
 feedback block's `jitIn` (`abi.Encoding`'s `JITIn` and `JITInFast`), one
 compare of the context's word at each; where it is 0 -- the Go table, no
-native handlers -- it goes to Go as before.
+native handlers -- it goes to Go as before. A site that learned a
+built-in, whose operands the code writes to the callee's window
+(`abi.GoOpWindow`), goes to its routine alone, which reads them back
+to the context for any other call.
 
 `jitIn` takes the call where a call handler would make it the same way:
 

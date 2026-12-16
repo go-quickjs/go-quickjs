@@ -2154,8 +2154,8 @@ callee with no code, one past those it calls, a context past the deepest
 -- a call of Go whose operands it writes to the callee's window past the
 VM's stack's top rather than to the context, the room checked first, the
 window's layout the frame Go makes the call of (`mir`'s `windowGoCall`,
-the VM's `jitRegWideCall`). Such a call with no native callee is left to an
-exit.
+the VM's `jitRegWideCall`), the call's word saying so (`abi.GoOpWindow`).
+Such a call with no native callee is left to an exit.
 
 **Steps.** A loop's step (`iter_next`) writes its register only where the
 loop goes on: the builder assigns the step's value in the block after it
@@ -4694,6 +4694,30 @@ test's work -- goes on to `jitGoDirect`, as through `GoFast`. A
 loop's call of String.prototype.slice had cost native code 52 to 57 ns
 through `GoFast`; through its routine, 46 (the interpreter's, 29; a
 Threadripper PRO 9985WX).
+
+A site that learned a built-in it calls directly (`ssa.CallSite`'s
+`GoWindow`, set by the VM where the site's cache holds a built-in,
+`regCallNative`) hands it its operands as V8's code hands a C++ builtin
+its arguments, on the stack (`ArgvMode::kStack`), not through the
+context: the code writes them to the callee's window past the VM's
+stack's top -- the function in its register 0, a method call's receiver
+in 1, the arguments from 2, at any count -- the room checked before any
+store, the call leaving without it, and the stack's high water raised
+past them (`mir`'s `goWindowSite`, `goCallWindow`), and the call's word
+says so (`abi.GoOpWindow`), not its count; its routine is `GoStubCall`
+at every count, never `JITInFast`. Go calls the built-in on the window in
+place (`jitRegBuiltinMade`), the stack's top past the window while it
+runs, so that what it calls back into script lies above its operands: no
+copy from `GoArgs`, whose words the collector does not scan, and no
+clear after, the turn's end clearing the window up to the high water as
+it clears a native callee's. While the collector marks, the window's
+pointer words are stored again through the barrier's routine
+(`windowShade`), as every pointer native code stores then. Any other way
+Go makes the call -- the function not the built-in, a frame inlined, the
+bridge's levels, views, a wait while the collector marks -- reads the
+operands back to `GoArgs` first and clears the word's bit
+(`jitGoWindowArgs`, from `jitGoDirect` and `jitHostCall`), so that every
+other path reads them where it always has.
 **The string routines.** On amd64 and arm64 the routines of a string's
 `+`, of Array.prototype.join and of a string's search are machine code of
 their own, laid from

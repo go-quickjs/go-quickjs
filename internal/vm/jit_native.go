@@ -4132,7 +4132,7 @@ func (r *Runtime) jitRegGoSettled(ctx *abi.Context, c *regCode, rpc int) bool {
 			at = 1
 		}
 		var callee Value
-		if jitRegWideCall(w) {
+		if jitRegWideCall(ctx.GoOp) {
 			// In the callee's window (jitRegGoCallOn).
 			callee = r.stack[r.stackTop]
 		} else {
@@ -4160,21 +4160,51 @@ func (r *Runtime) jitRegGoSettled(ctx *abi.Context, c *regCode, rpc int) bool {
 	return true
 }
 
-// jitRegWideCall reports whether the call of Go native code makes of
-// register call w has its operands in the callee's window past the VM's
-// stack's top (mir's windowGoCall), not in the context's: more than it
-// holds (abi.MaxGoArgs).
-func jitRegWideCall(w bytecode.RInstr) bool {
-	switch w.Op() {
-	case bytecode.RCallW, bytecode.RCallMW, bytecode.RNewW, bytecode.RCallWT, bytecode.RCallMWT:
-	default:
-		return false
-	}
-	n := int(w.X()) + 1
-	if w.Op().MethodCall() {
+// jitRegWideCall reports whether the call of Go native code makes, of
+// word op (abi.Context's GoOp), has its operands in the callee's window
+// past the VM's stack's top (abi.GoOpWindow, mir's goCallWindow), not in
+// the context's: more than it holds (abi.MaxGoArgs), or a built-in's call
+// Go makes otherwise than on the window in place, whose operands it read
+// back to the context first (jitGoWindowArgs). Native code and Go agree
+// by the word's bit, not by the count.
+func jitRegWideCall(op uint64) bool {
+	return op&abi.GoOpWindow != 0
+}
+
+// jitGoWindowArgs reads back to the context's GoArgs the operands of the
+// call of Go ctx makes that native code wrote to the callee's window past
+// the VM's stack's top (abi.GoOpWindow), where GoArgs holds them, and
+// clears the word's bit: a built-in's call (ssa.CallSite's GoWindow) Go
+// makes other than on the window in place -- its function not the
+// built-in, an inlined frame's, a level of views, the collector marking
+// -- which every other way of calling reads from the context, as it
+// would have had the call written them there. A call of more operands
+// than GoArgs holds keeps its window and its bit (jitRegWideCall).
+func (r *Runtime) jitGoWindowArgs(ctx *abi.Context) {
+	op := ctx.GoOp
+	kind := op >> abi.GoOpKindShift & 0xff
+	argc := int(op >> abi.GoOpArgcShift & 0xff)
+	n := argc + 1
+	if kind == abi.GoCallMethod {
 		n++
 	}
-	return n > abi.MaxGoArgs
+	top := r.stackTop
+	if n > abi.MaxGoArgs || top+2+argc > len(r.stack) {
+		return
+	}
+	// As words, the context's being words the collector does not scan
+	// (jitGoArgsView): the window still holds each operand.
+	win := r.stack[top : top+2+argc]
+	at := 0
+	if kind == abi.GoCallMethod {
+		ctx.GoArgs[0] = *(*abi.GoArg)(unsafe.Pointer(&win[1]))
+		at = 1
+	}
+	ctx.GoArgs[at] = *(*abi.GoArg)(unsafe.Pointer(&win[0]))
+	for i := range argc {
+		ctx.GoArgs[at+1+i] = *(*abi.GoArg)(unsafe.Pointer(&win[2+i]))
+	}
+	ctx.GoOp = op &^ abi.GoOpWindow
 }
 
 // jitRegGoCallOn is jitRegGoCall on run's frame, the run's own or a level's
@@ -4374,16 +4404,23 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		// fourth level.
 		r.jitGrowContexts()
 	}
-	if (op == bytecode.RCallW || op == bytecode.RCallMW || op == bytecode.RCallWT || op == bytecode.RCallMWT) && !jitRegWideCall(w) &&
+	if (op == bytecode.RCallW || op == bytecode.RCallMW || op == bytecode.RCallWT || op == bytecode.RCallMWT) &&
 		(rpc >= len(c.rc.Marks) || c.rc.Marks[rpc] == 0) && !jitRegCallUnsettled(run.e, rpc, op) {
 		// A built-in's call at a site that learns nothing more: made
-		// directly (jitRegBuiltinMade).
-		if o, fd := r.jitRegBuiltin(f.cl, c, w, rpc, jitGoArg(ctx, int(kind))); fd != nil {
+		// directly (jitRegBuiltinMade), on the callee's window in place
+		// where the operands are there.
+		var fn Value
+		if jitRegWideCall(ctx.GoOp) {
+			fn = r.stack[r.stackTop]
+		} else {
+			fn = jitGoArg(ctx, int(kind))
+		}
+		if o, fd := r.jitRegBuiltin(f.cl, c, w, rpc, fn); fd != nil {
 			f.pc = uint32(rpc) + 1
 			return r.jitRegBuiltinMade(ctx, idx, run, f.cl, rpc, w, kind == abi.GoCallMethod, o, fd)
 		}
 	}
-	if (op == bytecode.RCallW || op == bytecode.RCallMW) && !jitRegWideCall(w) && jitInClosure(jitGoArg(ctx, int(kind))) {
+	if (op == bytecode.RCallW || op == bytecode.RCallMW) && !jitRegWideCall(ctx.GoOp) && jitInClosure(jitGoArg(ctx, int(kind))) {
 		// The calls of the callee after it the handlers' (jitIn), its
 		// level given a native context for them.
 		r.jitInGoCall(ctx, idx, run, jitGoArg(ctx, int(kind)))
@@ -4403,7 +4440,7 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 	// leaf's -- RegExp.prototype's exec or test replaced, or the leaf
 	// refused -- called the RegExp, a TypeError.
 	method := kind == abi.GoCallMethod
-	if jitRegWideCall(w) {
+	if jitRegWideCall(ctx.GoOp) {
 		// More operands than the context holds: native code wrote them to
 		// the callee's window past the stack's top (mir's windowGoCall),
 		// the frame the call is made of.
@@ -6483,7 +6520,7 @@ func (r *Runtime) jitRegGoLearned(e *jitRegEntry, c *regCode, ctx *abi.Context, 
 			at = 1
 		}
 		fn := jitGoArg(ctx, at)
-		if jitRegWideCall(w) {
+		if jitRegWideCall(ctx.GoOp) {
 			fn = r.stack[r.stackTop]
 		}
 		if !fn.IsObject() || e.learnedCalls >= len(l.nativeCalls) {

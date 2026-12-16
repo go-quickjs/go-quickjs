@@ -1951,7 +1951,7 @@ func (c *compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		c.frameCallOut(it.v)
 		if windowGoCall(it.v, it.site) {
-			c.goCallWindow(it.v, it.op, guard)
+			c.goCallWindow(it.v, it.op, guard, true)
 		} else {
 			c.goCallOp(it.v, it.op, guard, true)
 		}
@@ -5274,6 +5274,12 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 	}
 	if leafFast(site, c.enc) {
 		c.leafCall(v, site)
+		return
+	}
+	if goWindowSite(v, site) {
+		// A built-in's call its site learned: its operands to the callee's
+		// window, where Go calls it on them in place.
+		c.goCallWindow(v, goOpWord(site), guard, false)
 		return
 	}
 	c.goCallOp(v, goOpWord(site), guard, false)
@@ -8933,11 +8939,17 @@ func (c *compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
 }
 
 // goCallWindow is goCallOp for a call of Go of more operands than the
-// context has room for (windowGoCall): they are written to the callee's
-// window past the VM's stack's top, where Go reads them, the room checked
-// first, as a native call's -- without it, the call leaves.
-func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo) {
+// context has room for (windowGoCall), or of a built-in its site learned
+// (goWindowSite): they are written to the callee's window past the VM's
+// stack's top, where Go reads them, the room checked first, as a native
+// call's -- without it, the call leaves -- and the call's word says so
+// (abi.GoOpWindow). The window starts where the top is while Go runs:
+// past the register snapshot the saving routine pushes at the frame's
+// end (savingCall), where saving says the call goes through it, at the
+// frame's end otherwise (goCallingLive).
+func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving bool) {
 	vs := int32(c.enc.ValueSize)
+	op |= abi.GoOpWindow
 	method := op>>abi.GoOpKindShift&0xff == abi.GoCallMethod
 	st, _ := c.goState(op, v.Index, v, nil)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
@@ -8945,12 +8957,10 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo) {
 	if method {
 		room--
 	}
+	snap := int32(c.snapshotSlots(saving))
 	c.a.Load(scratchC, regCtx, abi.OffStackTop)
 	c.a.Load(scratchC, scratchC, 0)
-	// Past the register snapshot the call's routine pushes at the frame's
-	// end (savingCall), where the top is while Go runs: Go reads the
-	// window there.
-	c.a.Lea(scratchC, scratchC, int32(c.snapshotSlots(true)))
+	c.a.Lea(scratchC, scratchC, snap)
 	c.a.Lea(scratchB, scratchC, room)
 	c.a.CmpMem(scratchB, regCtx, abi.OffStackEnd, true)
 	c.a.Jcc(amd64.CondA, stub)
@@ -8964,11 +8974,56 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo) {
 	// Past what the frame Go makes there raises the high water to: the
 	// callee's own, of fewer parameters than the call has arguments.
 	c.windowHighWater(int(room))
-	c.goCatch = c.catchStub(v)
-	c.goCalling(st, &stub)
-	c.goCatch = 0
+	c.windowShade(v, method, snap)
+	if saving {
+		c.goCatch = c.catchStub(v)
+		c.goCalling(st, &stub)
+		c.goCatch = 0
+	} else {
+		c.goCatch = c.catchStub(v)
+		c.goCallingLive(v, st, stub)
+		c.goCatch = 0
+	}
 	c.a.Load(scratchA, c.kvr(), c.keepDisp(v.Index)+c.enc.NumOffset)
 	c.setG(v, scratchA)
+}
+
+// windowShade stores again, through storeRef while the collector marks,
+// the pointer words goCallWindow wrote of call v's operands to the
+// callee's window snap slots past the VM's stack's top, as every pointer
+// native code stores while it marks: the window is memory the collector
+// scans and may have scanned already, and an operand's other holders need
+// not keep it until the mark ends. Idle, the flag's test alone; the
+// stores out of line. It uses the scratch registers; every register the
+// code allocates is kept (refStore).
+func (c *compiler) windowShade(v *ssa.Value, method bool, snap int32) {
+	if c.enc.WriteBarrier == 0 {
+		return
+	}
+	vs := int32(c.enc.ValueSize)
+	marked, done := c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(scratchA, c.enc.WriteBarrier)
+	c.a.TestMem8(scratchA, 0, 0xFF)
+	c.a.Jcc(amd64.CondNE, marked)
+	c.cold = append(c.cold, func() {
+		c.a.Bind(marked)
+		for i, x := range v.Args {
+			if c.scalar(x) {
+				continue
+			}
+			// The window's address again at each: refStore keeps no
+			// scratch register.
+			c.a.Load(scratchA, regCtx, abi.OffStackTop)
+			c.a.Load(scratchA, scratchA, 0)
+			c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+			c.a.AddMem(scratchA, regCtx, abi.OffStackBase)
+			c.a.Lea(scratchA, scratchA, snap*vs+windowGoDisp(i, method, vs)+c.enc.RefOffset)
+			c.a.Load(scratchC, scratchA, 0)
+			c.refStore()
+		}
+		c.a.Jmp(done)
+	})
+	c.a.Bind(done)
 }
 
 // goArg writes x's words to the context's operand at at (abi.GoArg): its

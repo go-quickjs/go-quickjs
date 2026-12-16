@@ -465,12 +465,20 @@ func jitCallGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		return jitGoDirect(ctx, st, back)
 	}
 	kind := int(st.Op >> abi.GoOpKindShift & 0xff)
-	if !r.jitCallBuiltinFn(jitGoArg(ctx, kind)) {
+	// The function, in the callee's window where the call wrote its
+	// operands there (abi.GoOpWindow), its register 0 at the stack's top.
+	var callee Value
+	if st.Op&abi.GoOpWindow != 0 {
+		callee = r.stack[r.stackTop]
+	} else {
+		callee = jitGoArg(ctx, kind)
+	}
+	if !r.jitCallBuiltinFn(callee) {
 		// A script function's, a leaf's -- which jitGoDirect makes without a
 		// frame (jitGoCallPlain) -- and the rest, told first.
 		return jitGoDirect(ctx, st, back)
 	}
-	idx, o, fd := r.jitCallOwn(ctx, st, kind)
+	idx, o, fd := r.jitCallOwn(ctx, st, kind, callee)
 	if fd == nil {
 		return jitGoDirect(ctx, st, back)
 	}
@@ -501,7 +509,8 @@ func (r *Runtime) jitCallBuiltinFn(callee Value) bool {
 
 // jitCallQuick reports whether the call of Go st describes is one
 // jitCallGo makes, not jitGoDirect: a call of a function, plain or a
-// method's, of operands the context holds, from the level's own code (no
+// method's, of operands the context holds or the callee's window past the
+// stack's top (abi.GoOpWindow), from the level's own code (no
 // inlined callee's), with a keep cell -- where the runtime has no levels
 // of the handlers' bridge to take, no views of levels standing, does not
 // wait while the collector marks and runs no test's work at each call of
@@ -510,19 +519,19 @@ func (r *Runtime) jitCallQuick(st *abi.GoCallState) bool {
 	s := r.jit
 	kind := int(st.Op >> abi.GoOpKindShift & 0xff)
 	return st.Inline == 0 && st.SetsPC && st.Keep != abi.NoKeep && ssa.GoOp(st.Op&0xff) == ssa.GoCall &&
-		(kind == 0 || kind == abi.GoCallMethod) && kind+1+int(st.Op>>abi.GoOpArgcShift&0xff) <= abi.MaxGoArgs &&
+		(kind == 0 || kind == abi.GoCallMethod) && (st.Op&abi.GoOpWindow != 0 || kind+1+int(st.Op>>abi.GoOpArgcShift&0xff) <= abi.MaxGoArgs) &&
 		s.bridged == 0 && s.viewRunsUp == 0 && r.jitTest.goCallWork == nil && !r.jitStubMarking()
 }
 
 // jitCallOwn is, where the call of Go st describes, of kind kind, from
-// ctx, is one jitCallBuiltin makes, the run's context's index and the
-// built-in it calls, its function data; fd nil where it is not: a call at
-// the run's own level with no view of it standing (jitGoCall's first
-// case), of a built-in of the realm with a native body (jitRegBuiltin), by
-// register code's call_w or call_method_w -- or its form in tail position
-// where the stack is shallow -- of no marks, whose learning is done
-// (jitRegCallUnsettled).
-func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int) (idx int, o *Object, fd *funcData) {
+// ctx, of function callee, is one jitCallBuiltin makes, the run's
+// context's index and the built-in it calls, its function data; fd nil
+// where it is not: a call at the run's own level with no view of it
+// standing (jitGoCall's first case), of a built-in of the realm with a
+// native body (jitRegBuiltin), by register code's call_w or
+// call_method_w -- or its form in tail position where the stack is
+// shallow -- of no marks, whose learning is done (jitRegCallUnsettled).
+func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int, callee Value) (idx int, o *Object, fd *funcData) {
 	s := r.jit
 	lv := jitLevelOf(ctx)
 	idx = int(lv.Index())
@@ -553,7 +562,7 @@ func (r *Runtime) jitCallOwn(ctx *abi.Context, st *abi.GoCallState, kind int) (i
 	if op := w.Op(); op.MethodCall() != (kind == abi.GoCallMethod) || int(w.X()) != int(st.Op>>abi.GoOpArgcShift&0xff) || jitRegCallUnsettled(run.e, rpc, op) {
 		return 0, nil, nil
 	}
-	o, fd = r.jitRegBuiltin(f.cl, c, w, rpc, jitGoArg(ctx, kind))
+	o, fd = r.jitRegBuiltin(f.cl, c, w, rpc, callee)
 	return idx, o, fd
 }
 

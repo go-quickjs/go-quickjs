@@ -883,7 +883,7 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 	default:
 		return false
 	}
-	if jitRegWideCall(w) || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc {
+	if jitRegWideCall(ctx.GoOp) || int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc {
 		return false
 	}
 	if (op == bytecode.RCallW || op == bytecode.RCallMW) && jitInClosure(jitGoArg(ctx, int(kind))) {

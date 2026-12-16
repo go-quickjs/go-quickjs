@@ -1301,6 +1301,15 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		// again for it.
 		site.Unfed = true
 	}
+	if w.Op() != bytecode.RNewW && site.Give == 0 && site.Pool == 0 && site.GenMake == 0 && !site.Unfed && q.tailBuiltinAt(w) {
+		// A call that learned a built-in it calls directly: its operands
+		// written to the callee's window past the stack's top, where Go
+		// calls the built-in on them in place (ssa.CallSite's GoWindow,
+		// jitRegBuiltinMade), as V8's code calls a C++ builtin on its
+		// arguments on the stack; a miss's call reads them back
+		// (jitGoWindowArgs).
+		site.GoWindow = true
+	}
 	return q.singleCallSite(site)
 }
 
