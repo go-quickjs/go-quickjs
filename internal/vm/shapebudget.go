@@ -78,13 +78,6 @@ import (
 // (shapeSide.roots), which a prototype's layout has only once a second is
 // kept.
 
-// shapeBudget is how many shapes have grown from the roots that hold it: a
-// realm's roots for literals' keys (literalRoots) or a program's
-// (programSites), which are let go and made anew past literalShapes and
-// programShapes, so that what keys a program makes up under them is
-// bounded. The tree's count is the tree's own (sweepShapes).
-type shapeBudget struct{ n int }
-
 // shapeEdgeKey is an entry of a tree's weak transitions (weakEdges): the
 // address of the shape the transition leaves and the edge's word. The
 // address is no pointer, so that the entry does not hold the shape; the
@@ -151,7 +144,7 @@ func setRoot[_ any](ps *shape, at int, s *shape) {
 }
 
 // chargeShape counts a shape just made in t with prototype p, which it marks
-// as met. One grown from a literal's root is chargeChild's.
+// as met.
 //
 //go:noinline
 func chargeShape[_ any](t *shapeTree, p *Object) {
@@ -161,21 +154,6 @@ func chargeShape[_ any](t *shapeTree, p *Object) {
 	if p != nil {
 		p.flags |= objProtoMet
 	}
-}
-
-// chargeChild is chargeShape for c, a shape just grown from s, which counts
-// it too against the budget s has of its root (shapeBudget), as each shape
-// grown from such a root takes it from its parent: asked of the root, by a
-// walk up the chain, each of a literal's shapes would pay for its depth, up
-// to maxShapeDepth, and the shapes of one object the square of it.
-//
-//go:noinline
-func chargeChild[_ any](s, c *shape) {
-	if b := s.budget; b != nil {
-		c.budget = b
-		b.n++
-	}
-	chargeShape[struct{}](s.tree, s.proto)
 }
 
 // noteRoot tells t of s, a root about to grow its first transition -- or
@@ -541,14 +519,14 @@ func newProtoInfo[_ any](s *shape) *protoInfo {
 
 // passSide gives ns, a new identity for the layout of a prototype whose
 // layout was s, what goes with the layout: the roots of the objects it is
-// the prototype of, their budget, and its side, which holds the rest of
-// the roots and the prototype's cell and users. s is no object's layout
-// after it, and its side is ns's alone: what a cache keeps of s is only
-// compared, never asked for its side.
+// the prototype of, and its side, which holds the rest of the roots and the
+// prototype's cell and users. s is no object's layout after it, and its side
+// is ns's alone: what a cache keeps of s is only compared, never asked for
+// its side.
 //
 //go:noinline
 func passSide[_ any](ns, s *shape) {
-	ns.parent, ns.budget = s.protoRoot(), s.budget
+	ns.parent = s.protoRoot()
 	ns.side, s.side = s.side, nil
 }
 

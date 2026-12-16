@@ -1834,28 +1834,25 @@ func (f *jitRegFeedback) literalAt(pc int) *jitLiteral {
 
 // literalRootMoved reports whether l, the object literal of the register
 // instruction w at register pc rpc kept from an earlier compile, starts
-// its objects from a root its site's cache no longer holds: the
-// interpreter's objects start from the cache's, and a literal of keys
-// takes the realm's root for them where its root has lost its first
-// transition (regLiteralKeyedRoot) -- a sweep of the tree made it weak
-// (sweepShapes) -- which the interpreter's next object, and this, do: a
-// new root, where the realm's roots for literals' keys were made anew past
-// their budget since (rootOfKeys). Kept, the literal had the code make
-// objects of a layout the interpreter's no longer have, and plan no
-// definition of a field along its root's transition lost: babylon's
-// parseSubscripts, compiled again after both, left native code at its
-// `{stop: false}` at every call.
+// its objects from another root than its site's cache holds, which the
+// interpreter's objects start from. One whose keys are known does not: the
+// cache holds the realm's root for them, which is never made anew while it
+// lives, a sweep of the tree or none (rootOfKeys), and a site that has made
+// no object is given that root here (keySite), as its first object would
+// be. One that names no list of keys -- a computed key, a spread -- starts
+// from a root of its site's own, and a program run again has new sites,
+// where what its functions' code learned, its literals among it, is kept
+// for the next run's (jitState's regLearned). Kept, the literal had the code
+// compiled in the next run make objects of a layout the interpreter's do
+// not have, which what reads them both had met.
 func (f *jitRegFeedback) literalRootMoved(l *jitLiteral, rpc int, w bytecode.RInstr) bool {
 	cl := f.fb.cl
 	op := w.Op()
 	if l.root == nil || op != bytecode.RNewObject && op != bytecode.RNewObjectLit || int(w.C()) >= len(cl.ic) {
 		return false
 	}
-	ic := &cl.ic[w.C()]
-	if op == bytecode.RNewObjectLit && cl.reg != nil {
-		f.fb.r.regLiteralKeyedRoot(cl.reg, rpc, ic)
-	}
-	return ic.shape != l.root
+	keySite[struct{}](f.fb.r, cl, rpc, uint32(w.C()))
+	return cl.ic[w.C()].shape != l.root
 }
 
 // literalOf is literalAt's literal of the register instruction w at

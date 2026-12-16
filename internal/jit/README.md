@@ -659,11 +659,12 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   ones among them (`takenTransition`). An object literal's pool is kept
   across its function's compiles, but a compile plans it from the root its
   site's cache holds then (`literalRootMoved`), as V8's compile reads a
-  literal's boilerplate from its feedback slot: once a sweep of the shape
-  tree has made the kept root's first transition weak and the realm's
-  roots for literals' keys were made anew, the interpreter's objects start
-  from another root, and a literal planned from the kept one left native
-  code at its fields at every run. `new_array_k`'s arrays share its
+  literal's boilerplate from its feedback slot: a literal whose keys are
+  known keeps its root while it lives, but one that names no list of keys
+  -- a computed key, a spread -- has a root of its site's own, and a
+  program run again has new sites, where what its functions' code learned
+  is kept; planned from the kept root, the code made objects of a layout
+  the interpreter's no longer had. `new_array_k`'s arrays share its
   constants, made as the interpreter makes them, where its site does
   still, and are written from the constants loaded to scratch slots where
   it has given sharing up;

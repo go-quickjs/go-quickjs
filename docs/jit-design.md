@@ -4419,12 +4419,13 @@ the bridge's own cost, below).
     maps weakly. A sweep of the shape tree (`sweepShapes`) so finds most
     of a long-lived program's shapes alive: in a whole-suite Web Tooling
     process, where every tool's code lives in one bundle, 54,000 to
-    61,000 of the tree's 65,536 shapes after each sweep, so that the tree
-    runs near its cap all the while, and full between two collections --
-    uglify-js, at the suite's end, made some 262,000 objects with
-    layouts of their own before the next collection let a sweep run.
-    What a cache or code held weakly would cost at each read of it, and
-    what the collector would have to clear, is to be measured first.
+    61,000 shapes after each sweep. With the tree's cap a runaway's guard
+    and its sweeps paced by what the last found alive, that no longer
+    fills it -- under a cap of 65,536, uglify-js, at the suite's end, had
+    made some 262,000 objects with layouts of their own before the next
+    collection let a sweep run -- but each sweep walks them all, and they
+    stay. What a cache or code held weakly would cost at each read of it,
+    and what the collector would have to clear, is to be measured first.
 
 Parked, with why:
 

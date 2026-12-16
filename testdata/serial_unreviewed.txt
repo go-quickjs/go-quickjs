@@ -1468,7 +1468,6 @@ internal/vm/keyset_test.go TestKeySetStrides
 internal/vm/literalempty_test.go TestEmptyLiteralsShareAcrossCode
 internal/vm/literalempty_test.go TestFreshRunsOfTwoLiteralsStayBounded
 internal/vm/literalempty_test.go TestNoKeysHash
-internal/vm/literalkeys_test.go TestLiteralKeysMadeUp
 internal/vm/literalroom_test.go TestEmptySampleLetGo
 internal/vm/literalroom_test.go TestEmptySamplesBounded
 internal/vm/literalroom_test.go TestEmptySiteAllocations
@@ -1629,7 +1628,6 @@ internal/vm/regexpreuse_test.go TestRegExpReuse
 internal/vm/regexptrim_test.go TestRegExpTrimReplace
 internal/vm/rerun_test.go TestProgramRerunsMakeNoShapes
 internal/vm/rerun_test.go TestShapeAfterReruns
-internal/vm/rerun_test.go TestShapeChargedFromItsParent
 internal/vm/reuse_test.go TestReusedClosureAnswers
 internal/vm/sharedmem_test.go TestNotifyDeliversUnlocked
 internal/vm/shortop_test.go TestShortOps

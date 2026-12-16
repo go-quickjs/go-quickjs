@@ -514,10 +514,10 @@ Paths are relative to this repository; `go-intl:` paths are in
   one that calls `Eval` for each, with new bytecode each time; a realm for each
   request does not, its `Object.prototype` giving its shapes back (KI-65).
 - **Status:** fixed. A literal's root and the shapes grown from it hold one
-  another, and are garbage together, so they are counted against a budget the
-  root holds (`chargeChild`), not against their prototype, and a root is out
-  of the count once the code that made it stops running (`settleSites`):
-  there is one for each literal of the code that lives, which is no growth
+  another, and are garbage together, so they are the tree's to count, not
+  their prototype's: a sweep counts what lives anew (`sweepShapes`), and a
+  root is out of the count once the code that made it stops running
+  (`settleSites`): there is one for each literal of the code that lives, which is no growth
   the count is there to stop. So the two-literal script holds 32 shapes at
   2,000 runs, where it held 12,000, and at any number after. On top of that a
   `Program` makes no shape for a run after its first: a realm keeps a root for
@@ -531,8 +531,8 @@ Paths are relative to this repository; `go-intl:` paths are in
   `TestProgramRerunsLetGo` and `TestJITProgramRerunsKeepLayouts` pin it. A
   literal that names its keys goes further, in any code: a realm keeps a root
   for those keys, and new code makes none of its shapes
-  (`literalkeys.go`), past a quarter of the tree starting again
-  (`TestFreshCodeMakesNoLiteralShapes`, `TestLiteralKeysMadeUp`). So does `{}`,
+  (`literalkeys.go`), each root held for as long as code or an object has
+  it (`TestFreshCodeMakesNoLiteralShapes`, `TestLiteralKeysMadeUp`). So does `{}`,
   whose root is the realm's for no keys, of a fixed room of four, as V8's
   empty literals are made of the Object function's initial map: objects built
   alike from `{}` at any site of any code share their layouts
@@ -544,24 +544,29 @@ Paths are relative to this repository; `go-intl:` paths are in
   map shared (`TestEmptySiteLearnsItsRoom`, `TestJITEmptySitePoolLearns`,
   `TestEmptySiteProgramRerun`). What remains:
   - Shapes are taken back by a sweep of the tree (`sweepShapes`), which counts
-    what lives and needs a collection to have run since the last. A host with
-    a heap so large that it allocates a quarter of the tree's shapes between
-    two collections, running new code for each request, finds the tree full
-    until the next one. New code's literals that name their keys, and `{}`,
-    make none. The tree learns of a collection from a cleanup the collector
+    what lives and needs a collection to have run since the last. Until one
+    has, the tree grows on, its count bounded only by `maxShapes`, 4,194,304
+    shapes, a guard against a runaway; no object is given a layout of its
+    own for the tree's count short of it. New code's literals that name their
+    keys, and `{}`, make none. The tree learns of a collection from a cleanup the collector
     runs (`runtime.AddCleanup`); it had asked a weak pointer, and Go's
     `weak.Pointer.Value` keeps what it gives alive through a cycle it is
     called in while the collector marks, so that a full tree, asking at
     every object it made, kept its mark alive through every cycle and was
     never swept again.
-  - A sweep is a pause, and only a program whose tree passes three quarters
-    of its cap, 49,152 shapes, has one. On a Ryzen 5 3600 the first, which
-    makes every transition weak, took 19 to 27 ms for 49,152 shapes; while
-    a program goes on making layouts and dropping them, a sweep of 5 to 18
-    ms followed every 20,000 to 25,000 new shapes (`TestShapesReclaimed`).
-  - A realm's roots for literals' keys stay for as long as the realm, up to a
-    quarter of the tree; what grew from them goes at a sweep once no object,
-    cache or code holds it.
+  - A sweep is a pause, and only a program whose tree passes 49,152 shapes
+    (`firstSweep`) has one; the next is due at twice what the last found
+    alive, so that a sweep's cost over the shapes made since is constant.
+    On a Ryzen 5 3600 the first, which makes every transition weak, took 19
+    to 27 ms for 49,152 shapes; while a program goes on making layouts and
+    dropping them, a sweep of 5 to 18 ms followed every 20,000 to 25,000 new
+    shapes (`TestShapesReclaimed`). On a Threadripper PRO 9985WX a tree of
+    1,082,403 shapes alive took 324 ms at its first sweep and 150 to 173 ms
+    at each after, some 0.15 us a shape (`TestShapeSweepPause`).
+  - A realm's roots for literals' keys, and a `Program`'s, stay for as long
+    as code or an object has them, and are never made anew while they live;
+    what grew from them goes at a sweep once no object, cache or code holds
+    it.
   - Objects that live, of literals of new code that say no list of keys -- a
     spread, an accessor, a computed key, `__proto__` -- hold their sites'
     roots and what grew from them. `{}` had too, until it took the realm's
@@ -573,14 +578,12 @@ Paths are relative to this repository; `go-intl:` paths are in
     With the JIT, the objects a native construction's pool held then shared
     one such layout, each adding its keys to the others' table, until each
     was given its own (`jitPoolRoot`, `TestJITPoolObjectsTreeFull`).
-  - A tree full of layouts that live -- 65,536 of them, which objects, caches
-    or code hold -- still gives each object made after it a layout of its
-    own. Layouts that no longer live go: the tree's transitions are V8-like,
-    weak as its count nears `maxShapes` (`shapebudget.go`). A sweep, first
-    at three quarters of the cap and then halfway from what lived at the
-    last to the cap, makes every transition it walks weak, an entry of the
-    tree's `weakEdges` by the shape it leaves and its edge, and counts what
-    it finds; a transition followed again holds its shape again. V8's
+  - Layouts that no longer live go: the tree's transitions are V8-like, weak
+    once a sweep has walked them (`shapebudget.go`). A sweep, first at
+    49,152 shapes and then at twice what lived at the last, makes every
+    transition it walks weak, an entry of the tree's `weakEdges` by the
+    shape it leaves and its edge, and counts what it finds; a transition
+    followed again holds its shape again. V8's
     transitions are weak always, the collector clearing a transition to a
     map nothing else reaches (`src/objects/transitions.h:67-74`;
     `MarkCompactCollector::ClearPotentialSimpleMapTransition` and

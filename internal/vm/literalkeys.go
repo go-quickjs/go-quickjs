@@ -1,6 +1,11 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"maps"
+	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
 
 // Literals with the same keys, in any code of a realm, have one root.
 //
@@ -46,17 +51,18 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // A literal with a spread, an accessor, a computed key or __proto__, which
 // says no list of keys, has a root of its own, as before.
 //
-// A root and what grows from it is the realm's, for as long as it lives. So
-// they are counted against a budget of their own, and past literalShapes
-// of them the realm starts again with new roots: the code that has the old ones
-// keeps them for as long as it runs, and what no code has goes. What the keys
-// made up by a program at run time add to a literal's objects is at most
-// maxShapeFanout transitions out of its last layout: past them each object has
-// a layout of its own, where code that is new for each run had shapes of its
-// own for each.
-
-// literalShapes is the most shapes a realm's roots may have grown.
-const literalShapes = 1 << 14
+// A root is the realm's for as long as something has it -- a literal's
+// cache, a Program's sites, an object of a layout grown from it -- and the
+// realm's table holds it weakly, so that code a host evaluates once, with
+// keys of its own, leaves no root behind when it and its objects have gone.
+// What
+// grows from a root is held by the objects of its layouts, and by its
+// transitions until a sweep makes them weak (sweepShapes): what keys a
+// program makes up for a literal's objects goes with them. A root is never
+// let go while it lives. The realm had started again with new roots once
+// 16,384 shapes had grown from them, while the code made before went on with
+// the old: a second chain for each literal that code shared, 12,100 of the
+// 49,400 shapes Web Tooling's tools held after loading.
 
 // noKeysHash is the hash of no keys (bytecode.HashLiteralKeys), {}'s, which
 // keysOf says for a new_object.
@@ -74,12 +80,17 @@ const emptyLiteralRoom = 4
 
 // literalRoots is the roots of a realm's literals.
 type literalRoots struct {
-	// byKeys is by the hash of the keys (RegCode.ObjKeysHash).
-	byKeys map[uint64]*shape
-	// budget is how many shapes have grown from the roots, which all hold
-	// it (chargeChild).
-	budget *shapeBudget
+	// byKeys is by the hash of the keys (RegCode.ObjKeysHash), each root
+	// held weakly.
+	byKeys map[uint64]weak.Pointer[shape]
+	// at is how many entries byKeys is to have before those of roots
+	// collected are dropped, each time twice those left.
+	at int
 }
+
+// literalRootsAt is the fewest entries literalRoots' table is let have
+// before it drops those of roots collected.
+const literalRootsAt = 64
 
 // keysOf is the hash of the keys of rc's object literal at pc, a
 // new_object_lit's (bytecode.RegCode.ObjKeysHash) or {}'s, a new_object of
@@ -274,23 +285,27 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 		side.programs = ps
 	}
 	l := ps.roots
-	if l == nil || l.budget.n >= literalShapes {
+	if l == nil {
 		p.flags |= objProtoMet
-		l = &literalRoots{byKeys: map[uint64]*shape{}, budget: &shapeBudget{}}
+		l = &literalRoots{byKeys: map[uint64]weak.Pointer[shape]{}, at: literalRootsAt}
 		ps.roots = l
 	}
-	root := l.byKeys[keys]
-	if root == nil {
-		if !takeShape[struct{}](t, nil) {
-			return nil
+	if w, ok := l.byKeys[keys]; ok {
+		if root := w.Value(); root != nil {
+			return root
 		}
-		l.budget.n++
-		root = &shape{tree: t, proto: p, budget: l.budget}
-		if keys == noKeysHash {
-			root.rootClass, root.slack = emptyRootClass, emptyLiteralRoom
-		}
-		l.byKeys[keys] = root
+	} else if len(l.byKeys) >= l.at {
+		maps.DeleteFunc(l.byKeys, func(_ uint64, w weak.Pointer[shape]) bool { return w.Value() == nil })
+		l.at = max(literalRootsAt, 2*len(l.byKeys))
 	}
+	if !takeShape[struct{}](t, nil) {
+		return nil
+	}
+	root := &shape{tree: t, proto: p}
+	if keys == noKeysHash {
+		root.rootClass, root.slack = emptyRootClass, emptyLiteralRoom
+	}
+	l.byKeys[keys] = weak.Make(root)
 	return root
 }
 

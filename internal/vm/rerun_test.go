@@ -386,9 +386,10 @@ func TestProgramRerunsLetGo(t *testing.T) {
 	})
 }
 
-// A program whose literals' objects are given keys it makes up grows what
-// its roots hold at each run, which nothing gives back while they are kept:
-// past programShapes they are let go, and go, and the tree has room.
+// A program whose literals' objects are given keys it makes up grows shapes
+// from its roots at each run, which go with the objects given them: the
+// roots are kept for as long as the program is, made once, and the tree
+// holds no more than what its last run's objects have.
 func TestProgramRerunsMakingUpKeys(t *testing.T) {
 	// Serial: forces collections (liveShapes), each of every running
 	// test's heap: beside the parallel tests it took ten to twenty times
@@ -404,7 +405,9 @@ func TestProgramRerunsMakingUpKeys(t *testing.T) {
 			o["k" + (x >> 8) % 60] = i
 		}
 		this.x = x`)
-	var kept *programSites
+	runProgramForTest(t, r, fn)
+	base := liveShapes(r)
+	kept := programsForTest(r).byCode[weak.Make(fn)]
 	lets := 0
 	for run := 0; run < 60000; run++ {
 		runProgramForTest(t, r, fn)
@@ -413,30 +416,28 @@ func TestProgramRerunsMakingUpKeys(t *testing.T) {
 			lets++
 		}
 	}
-	t.Logf("roots made %d times; %d shapes of the last; count %d", lets, kept.budget.n, r.shapes.count)
-	if lets < 2 {
-		t.Errorf("roots made %d times; the program's were not let go", lets)
+	n := liveShapes(r)
+	t.Logf("roots made again %d times; %d shapes live, %d after the first run; %d sweeps", lets, n, base, r.shapes.stats.Sweeps)
+	if lets != 0 {
+		t.Errorf("the program's roots made again %d times", lets)
 	}
-	if n := liveShapes(r); n > programShapes+1024 {
-		t.Errorf("the tree holds %d shapes of a program that made up its keys", n)
+	if n > base+16 {
+		t.Errorf("the tree holds %d shapes of a program that made up its keys, %d after its first run", n, base)
 	}
 	if r.shapes.count >= maxShapes {
 		t.Error("the tree is full")
 	}
 }
 
-// A shape takes its budget from its parent: nothing it costs grows with its
-// depth. Asked of the root, the shapes of an object of a thousand properties
-// had walked half a million parents, and each new shape of any kind paid
-// for its own. An object given a thousand keys one at a time from {} grows
-// from the realm's root for {}, whose budget bounds what the realm's
-// literals' roots grow (literalShapes). A literal of a thousand keys grows
-// no chain at all: it has a layout of its own (literalOwnTable).
-func TestShapeChargedFromItsParent(t *testing.T) {
+// An object given a thousand keys one at a time from {} has a shared
+// layout of a thousand keys, grown from the realm's root for {}. A literal
+// of a thousand keys grows no chain at all: it has a layout of its own
+// (literalOwnTable).
+func TestShapeOfAThousandKeys(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name   string
-		budget bool
+		shared bool
 		key    func(b *strings.Builder, i int)
 		start  string
 		end    string
@@ -445,6 +446,7 @@ func TestShapeChargedFromItsParent(t *testing.T) {
 		{"additions", true, func(b *strings.Builder, i int) { fmt.Fprintf(b, "o.k%d = %d;", i, i) }, "var o = {};", "o"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r := newTestRuntime(t, Config{})
 			var b strings.Builder
 			b.WriteString(c.start)
@@ -457,7 +459,7 @@ func TestShapeChargedFromItsParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := v.Object().shape
-			if !c.budget {
+			if !c.shared {
 				if s == nil || !s.unique || s.n != 1000 {
 					t.Fatalf("a literal of a thousand keys: unique %v, %d keys; want a layout of its own of 1000", s != nil && s.unique, s.n)
 				}
@@ -466,14 +468,8 @@ func TestShapeChargedFromItsParent(t *testing.T) {
 			if s == nil || s.unique || s.n != 1000 {
 				t.Fatalf("no shared layout of a thousand keys: %+v", s)
 			}
-			root := s.root()
-			if (root.budget != nil) != c.budget {
-				t.Fatalf("the root has a budget %v, want %v", root.budget != nil, c.budget)
-			}
-			for sh := s; sh != root; sh = sh.parent {
-				if sh.budget != root.budget {
-					t.Fatalf("the shape of %d keys has not its root's budget", sh.n)
-				}
+			if root := s.root(); root.rootClass != emptyRootClass {
+				t.Fatalf("the layout grew from a root of class %d, not the realm's for {}", root.rootClass)
 			}
 		})
 	}

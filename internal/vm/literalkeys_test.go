@@ -147,23 +147,27 @@ func TestLiteralKeysRoom(t *testing.T) {
 	}
 }
 
-// Code that makes up its literals' keys, new for each run, grows what the realm
-// holds for as long as it lives: past literalShapes it starts again, and what
-// no code has goes, so that the tree has room for what comes after.
+// Code that makes up its literals' keys, new for each run, leaves no root
+// behind: the realm holds the root of each literal's keys weakly, for as
+// long as code or an object has it, and drops the entries of those
+// collected. It never starts again with new roots, so the root that code
+// and objects kept is the one a literal of its keys takes after, with no
+// second chain beside the first.
 func TestLiteralKeysMadeUp(t *testing.T) {
+	// Serial: forces collections (runtime.GC, liveShapes), each of every
+	// running test's heap.
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	roots := func() *literalRoots { return r.proto.object.shape.side.programs.roots }
-	if _, err := r.Run(compileForTest(t, `({first: 1})`)); err != nil {
-		t.Fatal(err)
-	}
-	first := roots()
-	const runs = literalShapes * 3 / 4
+	kept := shapeOfNew(t, r, `var kept = {first: 1}; kept`)
+	first, base := roots(), liveShapes(r)
+	const runs, each = 24000, 500
 	var src strings.Builder
+	most := 0
 	for i := 0; i < runs; {
 		src.Reset()
 		src.WriteString("[")
-		for range 500 {
+		for range each {
 			fmt.Fprintf(&src, "{key%d: 1, other%d: 2},", i, i)
 			i++
 		}
@@ -171,16 +175,23 @@ func TestLiteralKeysMadeUp(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, src.String())); err != nil {
 			t.Fatal(err)
 		}
+		most = max(most, len(roots().byKeys))
+		runtime.GC()
 	}
-	if roots() == first {
-		t.Fatal("the realm's roots grew past their budget and were kept")
+	t.Logf("the realm's table had %d entries at most", most)
+	if roots() != first {
+		t.Fatal("the realm started again with new roots")
 	}
-	first = nil
-	if n := liveShapes(r); n > literalShapes+1024 {
-		t.Errorf("the tree holds %d shapes", n)
+	if most > 4*each {
+		t.Errorf("the realm's table had %d entries, of literals of %d keys made up at a time", most, each)
 	}
-	if r.shapes.count >= maxShapes {
-		t.Error("the tree is full")
+	if s := shapeOfNew(t, r, `({first: 2})`); s != kept {
+		t.Errorf("a literal of the keys an object kept has a layout of its own: %p, want %p", s, kept)
+	}
+	n := liveShapes(r)
+	t.Logf("%d shapes live, %d before", n, base)
+	if n > base+64 {
+		t.Errorf("the tree holds %d shapes, %d before", n, base)
 	}
 	if s := shapeOfNew(t, r, `({after: 1, all: 2})`); s == nil || s.unique || s.n != 2 {
 		t.Errorf("a literal after them has no shared layout: %+v", s)

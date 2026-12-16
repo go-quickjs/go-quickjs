@@ -15,17 +15,16 @@ function lit(n) { var state = {stop: false}; var k = 0; do { k++; if (k >= n) st
 `
 
 // TestJITLiteralRootMovedIsPlannedAnew: a function's object literal is
-// kept with its pool across its compiles (jitEntry's literals), but a
-// sweep of the shape tree makes its root's first transition weak, and
-// where the realm's roots for literals' keys have been made anew past
-// their budget, the interpreter's next object starts from a new root for
-// its keys (regLiteralKeyedRoot). Compiled again, the code plans the
-// literal from the root its site holds now, its field's definition along
-// that root's transition, and runs natively: planned from the root kept,
-// whose transition the sweep had taken, the field was Go's, and the code
-// left at the literal at every call -- babylon's parseSubscripts, 49,261
-// host exits at new_object_lit and 10,863 runs finished in the
-// interpreter.
+// kept with its pool across its compiles (jitEntry's literals), and its
+// site keeps its root while its code lives, though a sweep of the shape
+// tree makes the root's first transition weak: the interpreter's next
+// object starts from the same root, and the code compiled again plans the
+// literal from it, its field's definition along the transition the sweep
+// made weak, and runs natively. Where the realm made its roots for
+// literals' keys anew past a budget, the site's moved, and code planned
+// from the root kept left at the literal at every call -- babylon's
+// parseSubscripts, 49,261 host exits at new_object_lit and 10,863 runs
+// finished in the interpreter.
 func TestJITLiteralRootMovedIsPlannedAnew(t *testing.T) {
 	t.Parallel()
 	test := func(t *testing.T) {
@@ -72,19 +71,10 @@ func TestJITLiteralRootMovedIsPlannedAnew(t *testing.T) {
 		if old.next != nil {
 			t.Fatal("the sweep left the literal's root its transition: the test's premise")
 		}
-		// The realm's roots for literals' keys past their budget, as a
-		// program that made up enough keys leaves them (rootOfKeys): the
-		// interpreter's next object starts from a new root for the
-		// literal's keys.
-		ps := sideOf[struct{}](r.proto.object.ownLayout()).programs
-		if ps == nil || ps.roots == nil {
-			t.Fatal("no realm roots for literals' keys: the test's premise")
-		}
-		ps.roots.budget.n = literalShapes
 		r.jitRegInvalidate(cl, e, "test", jitTierSite{cl, -1, -1})
 		call(1)
-		if ic.shape == old {
-			t.Fatal("the interpreter's object kept the swept root: the test's premise")
+		if ic.shape != old {
+			t.Fatalf("after the sweep the interpreter's object started from root %p, its site's was %p", ic.shape, old)
 		}
 		e = compiled(e)
 		for _, l := range e.life.literals {
@@ -111,4 +101,102 @@ func TestJITLiteralRootMovedIsPlannedAnew(t *testing.T) {
 		nativeForTest(t, false)
 		regBothMarkingParallel(t, test)
 	})
+}
+
+// TestJITLiteralOfNoKeysPlannedAnewInARerun: a literal that names no list
+// of keys has a root of its site's own, and a program run again in a realm
+// has new sites, while what its functions' code learned, its literals with
+// their roots among it, is kept for the next run's. Code compiled again in
+// the second run makes its objects from the root the site has now
+// (literalRootMoved): planned from the one kept, native code's objects had
+// the first run's layout and the interpreter's the second's.
+func TestJITLiteralOfNoKeysPlannedAnewInARerun(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, literal string }{
+		{"computed", `{[k]: i, y: 1}`},
+		{"spread", `{...base, x: i}`},
+		{"proto", `{__proto__: base, x: i}`},
+	} {
+		for _, background := range []bool{false, true} {
+			name := c.name
+			if background {
+				name += "/background"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				r := regNativeRuntimes(t, ``)[0]
+				if background {
+					r.jitStress = jitStressConfig{background: true, checks: 1}
+				}
+				prog := compileForTest(t, `var base = {z: 2}
+					function mk(k, n) { var s = 0; for (var i = 0; i < n; i++) s += (`+c.literal+`).x; return s }`)
+				// mk is the function of the program's last run, compiled
+				// calls it until it has code other than not, and siteRoot is
+				// the root its literal's site holds.
+				mk := func() (Value, *closure) {
+					fn, err := r.GetProp(Obj(r.Global()), r.Intern("mk"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return fn, fn.Object().fn().closure
+				}
+				args := []Value{Str(NewString("x")), Float(100)}
+				compiled := func(not *jitRegEntry) *jitRegEntry {
+					t.Helper()
+					fn, cl := mk()
+					for range 5000 {
+						if e := cl.closureCode.jitReg; e != nil && e != not && e.code != nil && !e.invalid {
+							return e
+						}
+						v, err := r.Call(fn, Undefined, args)
+						if got := regNativeShow(r, v, err); got != "4950" {
+							t.Fatalf("mk('x', 100) gave %q, want 4950", got)
+						}
+					}
+					t.Fatal("mk not compiled")
+					return nil
+				}
+				siteRoot := func() *shape {
+					t.Helper()
+					_, cl := mk()
+					for _, w := range cl.reg.rc.Code {
+						if w.Op() == bytecode.RNewObject {
+							return cl.ic[w.C()].shape
+						}
+					}
+					t.Fatal("no new_object in mk's register code")
+					return nil
+				}
+				if _, err := r.Run(prog); err != nil {
+					t.Fatal(err)
+				}
+				compiled(nil)
+				first := siteRoot()
+				if _, err := r.Run(prog); err != nil {
+					t.Fatal(err)
+				}
+				_, cl := mk()
+				e := compiled(nil)
+				r.jitRegInvalidate(cl, e, "test", jitTierSite{cl, -1, -1})
+				e = compiled(e)
+				now := siteRoot()
+				if now == first || now == noShape {
+					t.Fatalf("the second run's site has root %p, the first's %p: the test's premise", now, first)
+				}
+				planned := 0
+				for _, l := range e.life.literals {
+					if l.fn != cl.fn || l.root == nil {
+						continue
+					}
+					planned++
+					if l.root != now {
+						t.Errorf("the code compiled in the second run makes its literal from root %p, its site's is %p, the first run's %p", l.root, now, first)
+					}
+				}
+				if planned != 1 {
+					t.Errorf("%d literals planned of mk's, want 1", planned)
+				}
+			})
+		}
+	}
 }

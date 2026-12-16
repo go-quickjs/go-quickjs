@@ -33,7 +33,7 @@ import (
 //
 // Code compiled for one run -- Eval, a direct eval, new Function -- has nothing
 // to keep. The shapes of its literals that say no list of keys -- a spread, a
-// computed key -- go with it (chargeChild).
+// computed key -- go with it.
 //
 // What keeps the roots is the layout of the realm's Object.prototype, which
 // keeps the roots of the objects made on it, as any prototype's does
@@ -41,14 +41,13 @@ import (
 // that a program a host has let go goes too. A function of a program is reached
 // through its constants, as a run's closures are, so that nothing here holds
 // one.
-
-// programShapes is the most shapes a program's literals may have grown for
-// their roots to go on being kept. Objects given keys the program makes up
-// grow them at each run, and what is grown from a kept root is the tree's for
-// as long as the program is, where a run's own went with the run: past this
-// the roots are let go, with what they grew, which goes once the code that
-// ran with them has, and the program starts again.
-const programShapes = 1 << 14
+//
+// The roots are kept for as long as the program is. What grows from them is
+// held by the objects of its layouts, and by the roots' transitions until a
+// sweep makes them weak (sweepShapes), so that what keys a program makes up
+// for its objects at each run go with the objects. The roots had been let go
+// once 16,384 shapes had grown from them, and the program started again
+// with new ones, while the code compiled before went on with the old.
 
 // programTable is the Programs a realm runs, and at how many of them there
 // are to be before it looks for those collected, each time twice those left.
@@ -70,7 +69,8 @@ type programSites struct {
 	at    []uint32
 	roots []*shape
 	// keys is the hash of each literal's keys, 0 where it says none
-	// (keysOf).
+	// (keysOf); one that says them has the realm's root for them
+	// (rootOfKeys).
 	keys []uint64
 	// rooms is, for each {} (keys noKeysHash), its site's record of the
 	// room its objects are made with (literalkeys.go) as the last run left
@@ -78,20 +78,9 @@ type programSites struct {
 	// first goes on from what the runs before learned rather than learning
 	// it anew; nil where the program has no {}.
 	rooms []siteRoom
-	// from is the realm's roots they are of, nil for none: those the realm
-	// has let go, which would otherwise be kept, are not asked for again,
-	// nor those grown past literalShapes, which asking for again lets go.
-	// The shapes its {} and its literals of keys grow are theirs, not the
-	// program's (budget): a program giving its {} objects keys it makes up
-	// had kept them for good, its own budget never spent, until the tree
-	// was full.
-	from *literalRoots
 	// fns is the functions with literals, or making functions that do, each
 	// before the functions it makes: the program's, then, the first.
 	fns []programFn
-	// budget is how many shapes have grown from the roots, which all hold
-	// it (chargeChild).
-	budget *shapeBudget
 	// listed says the sites are listed of the code the program's first run
 	// compiled (relistSites): a function's register code is compiled at its
 	// first call, so a program listed before its first run lists the sites
@@ -144,7 +133,7 @@ func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
 // objects starting from a root of the run's own, as before.
 func relistSites[_ any](r *Runtime, p *programSites, cl *closure) *programSites {
 	p.listed = true
-	n := &programSites{budget: p.budget, listed: true}
+	n := &programSites{listed: true}
 	listSites[struct{}](n, cl.fn, 0)
 	if len(n.at) == len(p.at) {
 		return p
@@ -161,7 +150,6 @@ func relistSites[_ any](r *Runtime, p *programSites, cl *closure) *programSites 
 		})
 	}
 	n.roots = make([]*shape, len(n.at))
-	keyed := false
 	var at, fn int
 	eachSite[struct{}](n, cl.fn, &at, &fn, func(f *bytecode.Function, i int) {
 		if root, ok := kept[site{f, n.at[i]}]; ok {
@@ -169,16 +157,10 @@ func relistSites[_ any](r *Runtime, p *programSites, cl *closure) *programSites 
 		} else if keys := n.keys[i]; keys != 0 {
 			n.roots[i] = rootOfKeys[struct{}](r, keys)
 		}
-		if n.roots[i] != nil && n.keys[i] != 0 {
-			keyed = true
-		}
 		if n.keys[i] == noKeysHash && n.rooms == nil {
 			n.rooms = make([]siteRoom, len(n.at))
 		}
 	})
-	if keyed {
-		n.from = sideOf[struct{}](r.proto.object.ownLayout()).programs.roots
-	}
 	ps := sideOf[struct{}](r.proto.object.ownLayout()).programs
 	ps.byCode[weak.Make(cl.fn)] = n
 	return n
@@ -217,7 +199,7 @@ func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
 		maps.DeleteFunc(ps.byCode, func(k weak.Pointer[bytecode.Function], _ *programSites) bool { return k.Value() == nil })
 		ps.at = max(32, 2*len(ps.byCode))
 	}
-	if p == nil || p.budget.n >= programShapes || p.from != nil && (p.from != ps.roots || p.from.budget.n >= literalShapes) {
+	if p == nil {
 		p = newProgramSites[struct{}](r, cl)
 		ps.byCode[key] = p
 	}
@@ -233,7 +215,7 @@ func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
 func newProgramSites[_ any](r *Runtime, cl *closure) *programSites {
 	t := r.shapes
 	r.proto.object.flags |= objProtoMet
-	p := &programSites{budget: &shapeBudget{}}
+	p := &programSites{}
 	listSites[struct{}](p, cl.fn, 0)
 	p.roots = make([]*shape, len(p.at))
 	for _, keys := range p.keys {
@@ -252,14 +234,11 @@ func newProgramSites[_ any](r *Runtime, cl *closure) *programSites {
 			own++
 		}
 	}
-	if own != len(p.roots) {
-		p.from = sideOf[struct{}](r.proto.object.ownLayout()).programs.roots
-	}
 	roots := make([]shape, own)
 	for i, s := range p.roots {
 		if s == nil {
 			own--
-			roots[own] = shape{tree: t, proto: r.proto.object, budget: p.budget}
+			roots[own] = shape{tree: t, proto: r.proto.object}
 			p.roots[i] = &roots[own]
 		}
 	}

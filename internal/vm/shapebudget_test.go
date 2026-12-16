@@ -78,8 +78,10 @@ func TestShapeBudgetChurn(t *testing.T) {
 	// prototype is in their table, the first made on each
 	// prototype (polyproto.go) -- which, past the first, are all a class
 	// made by a factory makes. No literal's root is among them (settleSites)
-	// but the realm's for a literal's keys and for {}, and the shapes grown
-	// from those; a {} given a prototype grows none from the root for {},
+	// but the realm's for a literal's keys and for {} that an object or code
+	// still has -- not those of P1, P2 and scope once each is a prototype,
+	// its layout then its own -- and the shapes grown from those; a {}
+	// given a prototype grows none from the root for {},
 	// taking the tree's layouts of objects whose prototype is in their
 	// table (polySetProto).
 	patterns := []struct {
@@ -90,9 +92,9 @@ func TestShapeBudgetChurn(t *testing.T) {
 		{"Object.create twice", `var q = {x: i}, p = Object.create(q), p2 = Object.create(q); p.y = 1; p2.y = 2`, 25},
 		{"__proto__ literal", `var o = {__proto__: {z: i}, w: 1}`, 18},
 		{"setPrototypeOf", `var o = Object.setPrototypeOf({}, {k: i}); o.v = 1`, 17},
-		{"scope chain", `var a = frame(scope, i); var b = frame(a, i)`, 17},
+		{"scope chain", `var a = frame(scope, i); var b = frame(a, i)`, 16},
 		{"Reflect.construct alternating", `var o = Reflect.construct(F, [], i & 1 ? G : H)`, 21},
-		{"prototype reassigned", `R.prototype = i & 1 ? P1 : P2; var o = new R()`, 18},
+		{"prototype reassigned", `R.prototype = i & 1 ? P1 : P2; var o = new R()`, 17},
 		{"Babel _createSuper", `var o = i & 1 ? Reflect.construct(A, [i], B) : new A(i)`, 21},
 		{"subclasses alternating", `var o = i & 1 ? new Sub1() : new Sub2()`, 20},
 		{"class factory", `var K = class { constructor() { this.q = i; this.t = 1 } }; var o = new K()`, 19},

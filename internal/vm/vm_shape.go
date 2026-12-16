@@ -75,10 +75,6 @@ type shape struct {
 	// more is the transitions out of the shape past the first (next), by
 	// their edges' words (shapeEdge.word).
 	more map[uint64]*shape
-	// budget is, on a root of a realm's literals or a program's and on the
-	// shapes grown from it, how many shapes have grown from such roots
-	// (shapeBudget).
-	budget *shapeBudget
 	// side is what few layouts have, nil on the rest (shapeSide).
 	side   *shapeSide
 	keys   []propKey
@@ -1042,7 +1038,7 @@ func (s *shape) child(e shapeEdge) *shape {
 		c.index = s.index
 		c.index.add(e.key, s.n)
 	}
-	chargeChild[struct{}](s, c)
+	chargeShape[struct{}](t, s.proto)
 	if s.next == nil {
 		s.setNext(c, e)
 	} else {
@@ -1135,7 +1131,7 @@ func (o *Object) shapeAdded(k propKey) {
 			// A new identity, so that what was cached of the old one misses.
 			ns := newUniqueShape(s.tree, s.proto, s.keys[:s.n], s.index)
 			// The prototype's roots and side go with its layout (passSide).
-			ns.borrowed, ns.parent, ns.budget = s.borrowed, s.protoRoot(), s.budget
+			ns.borrowed, ns.parent = s.borrowed, s.protoRoot()
 			ns.side, s.side = s.side, nil
 			s = ns
 			o.shape = s
@@ -2285,7 +2281,7 @@ func (r *Runtime) ensureProtoShape(o *Object) *shape {
 		ns.borrowed = s.borrowed || !s.unique && s.index != nil
 		if s.unique {
 			// As passSide; s, loose, is in no cache, and is garbage.
-			ns.parent, ns.budget, ns.side = s.protoRoot(), s.budget, s.side
+			ns.parent, ns.side = s.protoRoot(), s.side
 		}
 		o.shape = ns
 		return ns

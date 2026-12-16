@@ -343,7 +343,7 @@ What each lever cannot move:
   `spreadShaped` in the round the lock was made for), and the generics
   package-level variables' initializers or other types' methods meet first
   are groups no lever reaches (shape budgets' `setRoot` and `firstRoot`,
-  `newPolyObject`, `appendGrown`, the constructors' `chargeChild`). CZ,
+  `newPolyObject`, `appendGrown`, the constructors' `chargeShape`). CZ,
   whose pad is among the generics' closures, which come first, moves
   every generic after it, and holds them against the native handlers'
   block before them, whose growth had moved them: the fused branches'
