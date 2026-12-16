@@ -117,6 +117,8 @@ var microWork = []struct {
 	{"private_field", 4194304}, {"private_method", 2097152}, {"math_random", 4194304},
 	{"random_shuffle", 2097152}, {"prop_in", 1048576}, {"prop_in_keyed", 4194304},
 	{"array_in", 2097152}, {"prop_delete_last", 1048576},
+	{"index_table_read", 4194304}, {"index_proto_read", 4194304}, {"index_write", 1048576},
+	{"index_write_dense", 1048576}, {"index_for_in", 524288}, {"index_keys", 1048576},
 	{"object_spread", 262144}, {"object_spread_plain", 262144}, {"object_spread_class", 262144},
 	{"object_spread_large", 65536}, {"object_getter_spread", 262144}, {"object_rest", 262144},
 	{"object_computed", 1048576}, {"array_spread", 262144}, {"spread_call", 262144}, {"spread_call_64", 262144}, {"spread_call_64_helper", 262144}, {"apply_call_64", 262144},

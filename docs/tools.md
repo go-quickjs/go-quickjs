@@ -125,6 +125,9 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
   interpreter's dispatch (the Go table's with `QJS_NONATIVE=1`);
 - private class members, Math.random, the `in` operator, a delete of an
   object's last property;
+- an ordinary object's index keys: a table of character codes read, a read
+  of its prototype's, keyed stores sparse and dense, for-in and
+  `Object.keys`;
 - object and array spread, object rest, computed keys and spread calls;
 - Array.prototype.forEach, reduce, map, filter and some, with their
   callbacks varied: made once or anew, a function expression or an arrow,

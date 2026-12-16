@@ -132,9 +132,9 @@ octane excused missed crypto.js:1477:pkcs1pad2, the loop at 38
 octane inlined-argument missed deltablue.js:834:projectionTest, the loop at 18
 octane address missed pdfjs.js:16752:decodeCharString, the loop at 31
 octane memory missed typescript-compiler.js:4989:(anonymous), the loop at 11
-micro phi peeled micro.js:6586:extra_carried_loops, the loop at 104
-micro phi peeled micro.js:6586:extra_carried_loops, the loop at 127
-micro phi peeled micro.js:6586:extra_carried_loops, the loop at 81
-micro made-before peeled micro.js:7970:array_const_index, the loop at 11
-micro memory missed micro.js:5026:typed_i64_read_bounded, the loop at 27
+micro phi peeled micro.js:6672:extra_carried_loops, the loop at 104
+micro phi peeled micro.js:6672:extra_carried_loops, the loop at 127
+micro phi peeled micro.js:6672:extra_carried_loops, the loop at 81
+micro made-before peeled micro.js:8056:array_const_index, the loop at 11
+micro memory missed micro.js:5112:typed_i64_read_bounded, the loop at 27
 micro memory missed micro.js:997:string_length, the loop at 5

@@ -1917,6 +1917,92 @@ function array_in(n)
     return n * 2;
 }
 
+/* an ordinary object's index keys: a table of character codes, as a
+   lexer keeps one, read by code unit -- its digits, letters and spaces,
+   and the codes it has none of */
+var extra_char_table = { 9: 1, 10: 1, 13: 1, 32: 1,
+    48: 2, 49: 2, 50: 2, 51: 2, 52: 2, 53: 2, 54: 2, 55: 2, 56: 2, 57: 2,
+    65: 3, 66: 3, 67: 3, 68: 3, 69: 3, 70: 3, 71: 3, 72: 3, 73: 3, 74: 3,
+    75: 3, 76: 3, 77: 3, 78: 3, 79: 3, 80: 3, 81: 3, 82: 3, 83: 3, 84: 3,
+    85: 3, 86: 3, 87: 3, 88: 3, 89: 3, 90: 3, 95: 3,
+    97: 3, 98: 3, 99: 3, 100: 3, 101: 3, 102: 3, 103: 3, 104: 3, 105: 3,
+    106: 3, 107: 3, 108: 3, 109: 3, 110: 3, 111: 3, 112: 3, 113: 3, 114: 3,
+    115: 3, 116: 3, 117: 3, 118: 3, 119: 3, 120: 3, 121: 3, 122: 3 };
+var extra_char_text = "var x_1 = (y + 42) * z;\n\tif (x_1 > 9) return Q;";
+
+function index_table_read(n)
+{
+    var t = extra_char_table, text = extra_char_text, len = text.length;
+    var j, c, s = 0;
+    for (j = 0; j < n; j++) {
+        c = t[text.charCodeAt(j % len)];
+        if (c !== undefined) s += c;
+    }
+    global_res = s;
+    return n;
+}
+
+/* an index key read where the object has none, its prototype the table */
+function index_proto_read(n)
+{
+    var o = Object.create(extra_char_table), j, s = 0;
+    o.name = "kind";
+    for (j = 0; j < n; j++)
+        s += o[48 + (j & 7)];
+    global_res = s;
+    return n;
+}
+
+/* objects given index keys by keyed stores, as a map of numbers is */
+function index_write(n)
+{
+    var j, k, o, s = 0;
+    for (j = 0; j < n; j += 16) {
+        o = {};
+        for (k = 0; k < 16; k++)
+            o[k * 3] = k;
+        s += o[45];
+    }
+    global_res = s;
+    return n;
+}
+
+/* objects given the indices 0 to 15 by keyed stores, as an array-like
+   object is filled */
+function index_write_dense(n)
+{
+    var j, k, o, s = 0;
+    for (j = 0; j < n; j += 16) {
+        o = {};
+        for (k = 0; k < 16; k++)
+            o[k] = k;
+        s += o[15];
+    }
+    global_res = s;
+    return n;
+}
+
+/* for-in and Object.keys over an object of index keys and names */
+function index_for_in(n)
+{
+    var o = { b: 1, 3: 2, 1: 3, a: 4, 20: 5, 7: 6, 2: 7, c: 8 }, j, k, c = 0;
+    for (j = 0; j < n; j++) {
+        for (k in o)
+            c++;
+    }
+    global_res = c;
+    return n * 8;
+}
+
+function index_keys(n)
+{
+    var o = { b: 1, 3: 2, 1: 3, a: 4, 20: 5, 7: 6, 2: 7, c: 8 }, j, s = 0;
+    for (j = 0; j < n; j++)
+        s += Object.keys(o).length;
+    global_res = s;
+    return n;
+}
+
 /* a property added to an object and deleted again, its last: back and
    forth along one transition */
 function prop_delete_last(n)
