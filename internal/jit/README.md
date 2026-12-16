@@ -190,7 +190,11 @@ There is no operand stack: every state's `Depth` is 0 and `StackSize` 0. An
 exit's records write registers, and its PC is a register pc. `Live` is a
 backward liveness over the registers -- each Host's by its register
 instruction, a register a closure captures live throughout, a handler's live
-registers live at every instruction it guards, a loop's step's register not
+registers live at every instruction it guards but the register a throw gives
+what it throws (the handler's `Reg`, which `regCatch` writes on the way, as
+V8's liveness kills the accumulator, the exception's register, on a handler's
+edge -- a catch's binding counted live had been merged at its try's loop's
+header for the states alone and boxed there at every turn), a loop's step's register not
 written at the loop's end, and every instruction of a register instruction's
 lowering live as its first, where an exit inside it runs it again -- so an
 exit writes only the registers the interpreter may read. Each instruction's
@@ -2376,7 +2380,13 @@ prototype, the global binding `Math` and its `min`. Or a property's
 cell (`OpPropCell`), a guard that reads memory, of such an object, whose
 shapes and cell the loop kills nothing of (`shapeGuard`): in the copy
 the walk finds the object of its shape and the cell, which the loop's
-then is. What the loop kills is load elimination's own account
+then is. Or a `new Array(...)` escape analysis may leave unmade, of an
+invariant constructor (`takeChecked`): left unmade, the take becomes a
+check of its constructor (an `objectof` and its identity, escaper's
+`take`), guards that read no memory, which the copy's take out, as the
+global `Array` escape_array_new's `new Array(4)` reads at every turn. Not
+a construction's receiver, whose take checks its constructor's prototype
+too, a guard that reads memory, which stays in the loop peeled or not. What the loop kills is load elimination's own account
 (facts.go's `cellKills`, which the walk's `kills` calls, and
 `cellReads`, the classes a cell's facts are held by): a store to an
 object's property of one shape kills that shape's cell, not a method's
@@ -2421,7 +2431,14 @@ sealed: a constant there, an object made before, or a phi of numbers
 whose unboxing `unboxPhis` folds (`numberPhi`), is no guard to peel
 for, and a guard of that value before the outer loop, or of the outer
 loop's phi in its body, repeats the inner loop's (`guardedBefore`, past
-the headers). With one,
+the headers). A loop
+entered past its header -- by a call's resume entry, a handler's -- is
+not peeled, as the copy dominates none of its blocks; but for the resume
+entry after a take escape analysis may leave unmade (`resumeOfTake`),
+which it drops with the object (escaper's `syncEntries`): a construction
+had kept the loops that construct, escape_array_new's, from the peel its
+constructor's check needs. Where the object escapes after all, the entry
+stays and the copy takes nothing out. With one,
 the copy is built after the loop, and the copy's guard takes the loop's
 out (`repeated`). With none, the copy is dropped before any of it is
 filled (`unpeel`): the edges from outside go to the header again, and the
@@ -2494,6 +2511,16 @@ keys by an instruction's PC has one of each copy: the closures only
 called are checked at each call's own state (`calledClosures`), and
 Object.create's pool gives up by its own count (its `Retargets`),
 whichever of the site's calls fills it.
+
+What the loops cost to compile: rotated loops, the peeling decision and
+the boxes sunk past a loop's header made Mandreel's compiles' optimization
+9.4 to 11% longer and their build 8%, for 4.8% more values Optimize
+leaves and 6.0% more blocks. About half is that code; the rest is passes
+that walk frame states and blocks rather than values -- rewriteChain,
+sinkLoopBoxes' classing of its candidates' uses and `markedLoops`' walks,
+shadowMerges, compactValues -- grown faster than the values
+(docs/jit-design.md, "The loop passes' cost per
+value").
 
 **Loop-invariant code motion.** Once Optimize's rounds, escape analysis
 and the facts' walk are done, before the boxes are sunk, a loop's pure

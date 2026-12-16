@@ -45,9 +45,7 @@
 #                    without a copy and that stays: one of a constant,
 #                    which Optimize does not fold (the truth of false), or
 #                    of an object made before the loop, which what it
-#                    escapes to keeps made: open (docs/jit-design.md);
-#                    or the check of its constructor that escape analysis
-#                    makes of a construction's call in the loop.
+#                    escapes to keeps made: open (docs/jit-design.md).
 webtooling phi peeled cli.js:358673:walkBody, the loop at 42
 webtooling phi peeled cli.js:370523:scanComments, the loop at 88
 webtooling kind-known peeled cli.js:393755:unique_eq, the loop at 7
@@ -132,5 +130,4 @@ micro phi peeled micro.js:6586:extra_carried_loops, the loop at 127
 micro phi peeled micro.js:6586:extra_carried_loops, the loop at 81
 micro made-before peeled micro.js:7970:array_const_index, the loop at 11
 micro memory missed micro.js:5026:typed_i64_read_bounded, the loop at 27
-micro excused missed micro.js:8094:escape_array_new, the loop at 4
 micro memory missed micro.js:997:string_length, the loop at 5

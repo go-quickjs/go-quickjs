@@ -2604,7 +2604,21 @@ func liveTransfer(ls *regScratch, p *ir.Program, always ir.LiveSet, m, k int, ro
 		} else {
 			cur = lb.Apply(cur, ops[opAt[i]:opAt[i+1]])
 		}
-		cur = lb.Union(cur, at(far[2*i+1]))
+		if j := far[2*i+1]; j >= 0 {
+			// The handler in force: what it reads, but for the register
+			// it is given what was thrown in, which a throw writes on its
+			// way there (the VM's regCatch). Counted live, a catch's
+			// binding was live wherever its try is, the try's loop's
+			// header among them, which merged it there for the states
+			// alone and boxed it at every turn.
+			h := at(j)
+			if r := int(p.Handlers[p.HandlerAt[i]-1].Reg); lb.Has(h, r) && !lb.Has(always, r) {
+				var one [1]ir.LiveOp
+				one[0] = ir.LiveOp{Slot: int32(r), Clear: true}
+				h = lb.Apply(h, one[:])
+			}
+			cur = lb.Union(cur, h)
+		}
 		if roots != nil {
 			roots[i] = cur
 		}

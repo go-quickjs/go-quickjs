@@ -988,10 +988,17 @@ func (b *builder) peelGuard(h, first *Block, mark int32, blocks []*Block) (g, be
 	}
 	// An entry inside the loop -- a call's resume entry, a handler's --
 	// comes to the header past the copy, which then dominates none of the
-	// loop's blocks: no guard of them leaves with the copy's.
+	// loop's blocks: no guard of them leaves with the copy's. But for the
+	// resume entry after an object or array escape analysis may leave
+	// unmade, which it drops with the object (escaper's syncEntries): the
+	// copy then dominates the loop, as it does where the construction is
+	// no call at all.
 	for i := 1; i < len(order); i++ {
 		for _, p := range order[i].Preds {
 			if p.ID >= len(pos) || pos[p.ID] <= 0 || b.peelOf(p) != mark {
+				if b.resumeOfTake(p, blocks) {
+					continue
+				}
 				return nil, nil, false, false
 			}
 		}
@@ -1008,6 +1015,16 @@ func (b *builder) peelGuard(h, first *Block, mark int32, blocks []*Block) (g, be
 		for _, v := range order[i].Values {
 			if q.made = false; q.shapeGuard(v) {
 				return v, q.valueBefore(v.Args[0]), false, false
+			}
+			if a := b.takeChecked(v); a != nil {
+				// A take escape analysis may leave unmade, which then
+				// checks its constructor (escaper's take): of an
+				// invariant constructor, a guard the copy's takes out.
+				q.made = false
+				if !constantValue(a) && q.invariant(a, 4) && !q.made && (q.outside == nil || !constantValue(q.before)) {
+					return v, q.valueBefore(a), false, false
+				}
+				continue
 			}
 			if len(v.Args) != 1 || v.Known || v.State == nil || !v.Op.isGuard() || v.Op.readsMemory() {
 				continue
@@ -1252,6 +1269,77 @@ func madeBefore(o *Value) bool {
 	}
 	site := poolTake(o)
 	return site != nil && objectCandidate(o, site)
+}
+
+// takeChecked is, of v, a new Array(...) escape analysis may leave unmade
+// (poolTake, arrayCandidateLen), the constructor its take checks when it
+// is left unmade -- an objectof of it and its identity (escaper's take),
+// guards that read no memory -- or nil. Before escape analysis it is a
+// call, which reads and writes what any call does; after it, a guard of
+// one operand the copy's check takes out of the loop, as the repeated
+// takes out an objectof. Not a construction's receiver: its take checks
+// its constructor's prototype too (OpProtoIs), a guard that reads memory,
+// which stays in the loop peeled or not -- extra_carried_short's loop was
+// peeled for it, its code in the loop the same.
+func (b *builder) takeChecked(v *Value) *Value {
+	if v.Op != OpCall || v.State == nil || len(v.Args) == 0 {
+		return nil
+	}
+	site := poolTake(v)
+	if site == nil || !site.Array || !site.Alloc || site.Literal {
+		return nil
+	}
+	if _, ok := arrayCandidateLen(b.f, v, site); ok {
+		return v.Args[0]
+	}
+	return nil
+}
+
+// resumeOfTake reports whether p is the root's resume entry (Entry's
+// Resume) after a call in blocks, the loop's own, that takes an object or
+// an array from its pool escape analysis may leave unmade (poolTake, with
+// objectCandidate or arrayCandidateLen, its candidates): escape analysis
+// drops such an entry where the object is left unmade (escaper's
+// syncEntries), and the loop's blocks are then the copy's to dominate.
+// The call is the last of the register instruction before the entry's
+// PC, by the slot IR's Origin. Where the object escapes after all, the
+// entry stays and the copy takes nothing out: TestJITPeelsWhereAGuardLeaves
+// names such a loop.
+func (b *builder) resumeOfTake(p *Block, blocks []*Block) bool {
+	if len(p.Preds) != 0 || p.PC >= 0 {
+		return false
+	}
+	pc := -1
+	for _, en := range b.f.Entries {
+		if en.Block == p {
+			if en.Resume {
+				pc = en.PC
+			}
+			break
+		}
+	}
+	prog := b.root.p
+	if pc <= 0 || pc > len(prog.Origin) {
+		return false
+	}
+	origin := prog.Origin[pc-1]
+	for _, blk := range blocks {
+		for _, v := range blk.Values {
+			if v.Op != OpCall || v.State == nil || v.State.Inline != nil {
+				continue
+			}
+			if s := v.State.Site; s < 0 || s >= pc || prog.Origin[s] != origin {
+				continue
+			}
+			site := poolTake(v)
+			if site == nil {
+				return false
+			}
+			_, array := arrayCandidateLen(b.f, v, site)
+			return array || objectCandidate(v, site)
+		}
+	}
+	return false
 }
 
 // holderStays reports whether c, a property's cell of an object made before

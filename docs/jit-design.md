@@ -5868,7 +5868,7 @@ and may go before it; the projection counts it after.
       `TestJITPeelsWhereAGuardLeaves` holds it to a build of each loop
       peeled against one of none, with the loops that differ listed by
       cause (internal/vm's `testdata/jit_peel_residue.txt`, which only
-      shrinks): 7 of the micro-benchmarks' 515 loops, 29 of Octane's 674
+      shrinks): 6 of the micro-benchmarks' 515 loops, 29 of Octane's 674
       and 17 of Web Tooling's 1,395, most of them an unboxing of a phi
       of numbers that Optimize finds once the loops around are built. An
       outer loop's phi whose slot
@@ -5895,8 +5895,44 @@ and may go before it; the projection counts it after.
       before the loop makes, in a block every way to the loop comes
       through, past the joins between, a header's phi compared by its
       value before the loop.
-      A loop entered past its header, by a resume entry
-      or a handler's, is never peeled.
+      A new Array(...) escape analysis may leave
+      unmade, of an invariant constructor, is one too (ssa's
+      takeChecked): left unmade it is a check of its constructor's
+      identity, as escape_array_new's global Array (not a
+      construction's receiver, whose prototype's check reads memory and
+      stays in the loop peeled or not). A
+      loop entered past its header, by a resume entry or a handler's, is
+      not peeled, but for the resume entry after such a take, which
+      escape analysis drops with the object (resumeOfTake):
+      escape_array_new's loop had been missed for both, and kept its
+      global Array's load and check at every turn. A try in a loop had
+      its catch's binding live at the loop's header, the register
+      liveness counting a handler's register live where the throw that
+      writes it guards (compile's liveTransfer; V8's kills the
+      accumulator, the exception's register, on a handler's edge): the
+      loop unpeeled merged the binding there for the frame states alone
+      and boxed it at every turn, try_throw 11% slower than its peeled
+      build; the throw's register is now dead on the handler's edge.
+      Open, to be fixed: four micro-benchmarks slower with the JIT than
+      at a7e053458 on a Ryzen 5 3600, cause unexplained, to be measured
+      again on a Ryzen 9 9950X3D2. method_call_leaf, 6 to 8% at every
+      placement, has the same code in both builds and every commit
+      between, instruction for instruction, at the same offset in its
+      4 KB page (the JIT's arena lies elsewhere above those 12 bits),
+      and is level without the JIT. append_pair_read (10%),
+      append_read_each (6%) and append_keep_each (3%) have the same code
+      in one of their two compiles; in the other the outer loop's number
+      is boxed after that loop's exit rather than at each of its turns,
+      four instructions fewer, the inner loop the same at the same
+      offsets.
+      Open: a keyed store's receiver is not in the interpreter's
+      feedback, whose element lattice has the kinds a read met and, of a
+      write, the typed arrays alone (`ElemLattice`, `ElemWriteLattice`).
+      A store to an ordinary object no native code has run yet is so
+      compiled as an array's, and its array check fails at every turn
+      until the first exit teaches the site (`jitRegElemSeen`'s
+      `keyedWrites`): the 10-turn loops filling prop_clone's and
+      prop_delete's object are peeled for that check.
       Open, to be fixed: the guards a loop keeps at every turn that its
       copy took out while every leaf loop had one, each a regression of
       this decision. A guard that reads memory and is no property's

@@ -105,7 +105,18 @@ func denseLiveRegs(p *ir.Program, rc *bytecode.RegCode) (live []uint64, words in
 				}
 			}
 			if p.HandlerAt != nil && p.HandlerAt[i] != 0 {
-				succ(int(p.Handlers[p.HandlerAt[i]-1].PC))
+				// The handler's set but for the register a throw writes
+				// what it throws to on its way there.
+				h := p.Handlers[p.HandlerAt[i]-1]
+				if j := int(h.PC); j >= 0 && j < len(p.Code) {
+					r := int(h.Reg)
+					for k, x := range at(j) {
+						if r >= 0 && r < n && r/64 == k {
+							x &^= 1 << (r % 64)
+						}
+						in[k] |= x
+					}
+				}
 			}
 			for k, x := range always {
 				in[k] |= x
@@ -357,6 +368,65 @@ func TestLiveRegsConstructionReceiver(t *testing.T) {
 	for pc := range p.Code {
 		if slices.Contains(slices.Collect(p.Live.Slots(pc)), recv) {
 			t.Errorf("pc %d: the construction's receiver register %d is live", pc, recv)
+		}
+	}
+	if !liveRegsMatch(t, fn, p) {
+		t.Error("liveness is not the dense dataflow's")
+	}
+}
+
+// A catch's binding, the register a throw writes what it throws to on its
+// way to the handler (ir.Handler's Reg), is not live where the try is for
+// the handler's read of it: a try in a loop had made it live at the loop's
+// header, where the code merged it for the states alone and boxed it at
+// every turn (the micro-benchmark try_throw). It is live where the code
+// writes it itself before the handler reads it -- the throw a register
+// instruction lowers to a move and a jump -- and nowhere else.
+func TestLiveRegsCatchBindingDeadInTry(t *testing.T) {
+	t.Parallel()
+	text := `function f(n) { var i, s = 0; for (i = 0; i < n; i++) { try { throw i } catch (e) { s = (s + e) | 0 } } return s }`
+	prog, err := parser.Parse(text, parser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := compiler.Compile(prog, compiler.Options{Source: "catch.js", Text: text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fn *bytecode.Function
+	for _, c := range top.Constants {
+		if c.Kind == bytecode.ConstFunction && c.Fn != nil && c.Fn.Name == "f" {
+			fn = c.Fn
+		}
+	}
+	if fn == nil || fn.RegCode() == nil {
+		t.Fatal("f has no register code")
+	}
+	rc := fn.RegCode()
+	if len(rc.Handlers) != 1 {
+		t.Fatalf("f has %d handlers, want 1", len(rc.Handlers))
+	}
+	reg := int(rc.Handlers[0].Reg)
+	p, err := LowerReg(rc, fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The instruction that writes the binding before the handler, and the
+	// handler's first: the binding is live past the one up to the other
+	// alone.
+	hpc := int(p.Handlers[0].PC)
+	write := -1
+	for pc := range hpc {
+		if a, b := p.Code[pc].Writes(); a == reg || b == reg {
+			write = pc
+		}
+	}
+	if write < 0 {
+		t.Fatal("no instruction before the handler writes the catch's binding")
+	}
+	for pc := range p.Code {
+		if slices.Contains(slices.Collect(p.Live.Slots(pc)), reg) && (pc <= write || p.Origin[pc] > p.Origin[hpc]) {
+			t.Errorf("pc %d (register pc %d): the catch's binding r%d is live", pc, p.Origin[pc], reg)
 		}
 	}
 	if !liveRegsMatch(t, fn, p) {
