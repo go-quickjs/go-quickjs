@@ -39,6 +39,23 @@ type WebSockets struct {
 	HandshakeTimeout time.Duration
 	// TLS is the configuration for a wss connection. Nil uses the defaults.
 	TLS *tls.Config
+	// DialContext, if set, makes the connection a socket runs over, in place
+	// of a net.Dialer. It is given "tcp" and the URL's host and port, once
+	// Allow has passed the URL, so it is where a host decides on the address
+	// it actually reaches. For wss the TLS handshake is made over what it
+	// returns, with TLS. It is called on a goroutine of its own, with a
+	// context that ends at HandshakeTimeout or when the loop stops.
+	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	// HandshakeHeader, if set, gives headers for the request that opens a
+	// socket, beside the ones the protocol needs: a credential or a cookie the
+	// host keeps out of the script's reach. It is asked once Allow has passed
+	// the URL, which it is given, on the goroutine DialContext is called on and
+	// with the same context. The protocol's own headers -- Host, Upgrade,
+	// Connection, and those that begin Sec-WebSocket- -- stay the library's,
+	// as do Content-Length and Transfer-Encoding: a header of theirs, a name
+	// that is not a token or a value holding a line break or a NUL fails the
+	// open, as an error it returns does.
+	HandshakeHeader func(ctx context.Context, target *url.URL) (http.Header, error)
 }
 
 // Sockets installs WebSocket, and upgradeWebSocket where there is a server to
@@ -177,14 +194,19 @@ func (h *wsHost) connect(rawURL string, protocols quickjs.Value) (quickjs.Value,
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
-	tlsCfg := h.cfg.TLS
-	limit := h.limit()
+	opts := wsDial{
+		timeout: timeout,
+		tls:     h.cfg.TLS,
+		limit:   h.limit(),
+		dial:    h.cfg.DialContext,
+		header:  h.cfg.HandshakeHeader,
+	}
 
 	loop := h.cfg.Loop
 	loop.Begin()
 	go func() {
 		defer loop.Done()
-		conn, protocol, err := dialWebSocket(loop.Context(), target, names, timeout, tlsCfg, limit)
+		conn, protocol, err := dialWebSocket(loop.Context(), target, names, opts)
 		loop.Post(func() {
 			if err != nil {
 				s.opened.RejectError(err)
@@ -459,9 +481,18 @@ func (s *socket) releaseLoop() {
 	s.loop.Done()
 }
 
+// wsDial is what opening a socket needs of the host's configuration.
+type wsDial struct {
+	timeout time.Duration
+	tls     *tls.Config
+	limit   int
+	dial    func(ctx context.Context, network, address string) (net.Conn, error)
+	header  func(ctx context.Context, target *url.URL) (http.Header, error)
+}
+
 // dialWebSocket opens the connection and does the handshake. It touches no
 // JavaScript value, which is what lets it run on another goroutine.
-func dialWebSocket(ctx context.Context, target *url.URL, protocols []string, timeout time.Duration, tlsCfg *tls.Config, limit int) (*wsproto.Conn, string, error) {
+func dialWebSocket(ctx context.Context, target *url.URL, protocols []string, opts wsDial) (*wsproto.Conn, string, error) {
 	host := target.Host
 	if target.Port() == "" {
 		if target.Scheme == "wss" {
@@ -471,18 +502,26 @@ func dialWebSocket(ctx context.Context, target *url.URL, protocols []string, tim
 		}
 	}
 
-	dialer := &net.Dialer{Timeout: timeout}
-	var conn net.Conn
-	var err error
-	if target.Scheme == "wss" {
-		conn, err = (&tls.Dialer{NetDialer: dialer, Config: tlsCfg}).DialContext(ctx, "tcp", host)
-	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", host)
+	// The host's headers, the connection and its TLS handshake share one
+	// bound, the way a net.Dialer's timeout covers a tls.Dialer's handshake.
+	openCtx, cancel := context.WithTimeout(ctx, opts.timeout)
+	defer cancel()
+	var extra http.Header
+	if opts.header != nil {
+		h, err := opts.header(openCtx, target)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := checkHandshakeHeader(h); err != nil {
+			return nil, "", err
+		}
+		extra = h
 	}
+	conn, err := dialConn(openCtx, target, host, opts)
 	if err != nil {
 		return nil, "", err
 	}
-	conn.SetDeadline(time.Now().Add(timeout))
+	conn.SetDeadline(time.Now().Add(opts.timeout))
 
 	key, err := wsproto.Key()
 	if err != nil {
@@ -501,6 +540,11 @@ func dialWebSocket(ctx context.Context, target *url.URL, protocols []string, tim
 	req.WriteString("Sec-WebSocket-Version: 13\r\n")
 	if len(protocols) > 0 {
 		fmt.Fprintf(&req, "Sec-WebSocket-Protocol: %s\r\n", strings.Join(protocols, ", "))
+	}
+	if extra != nil {
+		// Write sorts the names, so a request is the same from one open to
+		// the next; the values were checked for line breaks above.
+		extra.Write(&req)
 	}
 	req.WriteString("\r\n")
 	if _, err := conn.Write([]byte(req.String())); err != nil {
@@ -527,7 +571,87 @@ func dialWebSocket(ctx context.Context, target *url.URL, protocols []string, tim
 	// The deadline was for the handshake; what follows has no time limit of
 	// its own, since a socket is meant to stay open.
 	conn.SetDeadline(time.Time{})
-	return wsproto.NewConn(conn, br, true, limit), res.Header.Get("Sec-WebSocket-Protocol"), nil
+	return wsproto.NewConn(conn, br, true, opts.limit), res.Header.Get("Sec-WebSocket-Protocol"), nil
+}
+
+// dialConn makes the connection a socket runs over: the host's, if it gave a
+// way to make one, or a net.Dialer's; and for wss, TLS over it.
+func dialConn(ctx context.Context, target *url.URL, address string, opts wsDial) (net.Conn, error) {
+	if opts.dial == nil {
+		dialer := &net.Dialer{}
+		if target.Scheme == "wss" {
+			return (&tls.Dialer{NetDialer: dialer, Config: opts.tls}).DialContext(ctx, "tcp", address)
+		}
+		return dialer.DialContext(ctx, "tcp", address)
+	}
+	raw, err := opts.dial(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return nil, errors.New("stdlib: DialContext returned no connection")
+	}
+	if target.Scheme != "wss" {
+		return raw, nil
+	}
+	// The name the certificate is checked against is the URL's, as a
+	// tls.Dialer takes it from the address, whatever the host connected to.
+	var cfg *tls.Config
+	if opts.tls != nil {
+		cfg = opts.tls.Clone()
+	} else {
+		cfg = &tls.Config{}
+	}
+	if cfg.ServerName == "" {
+		cfg.ServerName = target.Hostname()
+	}
+	conn := tls.Client(raw, cfg)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// checkHandshakeHeader refuses what a host's headers may not say in the
+// request that opens a socket: the headers the protocol's handshake is made
+// of, which are the library's, and anything that would not be one header line.
+func checkHandshakeHeader(h http.Header) error {
+	for name, values := range h {
+		if !isHeaderToken(name) {
+			return fmt.Errorf("stdlib: %q is not a header name", name)
+		}
+		switch canon := http.CanonicalHeaderKey(name); {
+		case canon == "Host", canon == "Upgrade", canon == "Connection",
+			canon == "Content-Length", canon == "Transfer-Encoding",
+			strings.HasPrefix(canon, "Sec-Websocket-"):
+			return fmt.Errorf("stdlib: the %s header of a socket's handshake is the library's to set", canon)
+		}
+		for _, v := range values {
+			if strings.ContainsAny(v, "\r\n\x00") {
+				return fmt.Errorf("stdlib: the %s header's value holds a line break or a NUL", name)
+			}
+		}
+	}
+	return nil
+}
+
+// isHeaderToken says whether s is a token, the form RFC 9110 gives a field
+// name.
+func isHeaderToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // webSocketJS is the interface a program written for a browser expects.

@@ -70,9 +70,18 @@ Workers: &stdlib.Workers{
 A root is a boundary: a path that climbs out of it, or a symbolic link that
 points out of it, is refused rather than followed. `Fetch.Allow` sees every
 request before it is made, each a redirect leads to included, `Serve.Allow` every address before it is listened on,
-`DNS.Allow` every name before it is looked up, and `Run.Allow` every program
-before it is started. What is not installed cannot
-be reached.
+`DNS.Allow` every name before it is looked up, `Sockets.Allow` every URL a
+socket would open, and `Run.Allow` every program before it is started. What is
+not installed cannot be reached.
+
+A socket's connection and handshake can be the host's too, while the script
+keeps the standard `new WebSocket(url)`. `WebSockets.DialContext` makes the
+connection, after `Allow` has passed the URL, so a host decides on the address
+it actually reaches; TLS is still made over it, checked against the URL's name.
+`WebSockets.HandshakeHeader` adds headers to the request that opens the socket
+-- an `Authorization` or a session `Cookie` for an approved endpoint -- which
+the script never sees. The protocol's own headers stay the library's: one of
+them, or a header that is not one line, fails the open.
 
 Names are answered by `DNS.Resolver`: the system's by default, or anything
 with `net.Resolver`'s methods -- a cache, DNS over HTTPS, a fixed table. Node's
