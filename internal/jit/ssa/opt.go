@@ -261,8 +261,7 @@ rounds:
 	f.checkPass("numberEqualities")
 	sinkBranchControls(f)
 	f.checkPass("sinkBranchControls")
-	sinkLoopBoxes(f, false)
-	sinkLoopBoxes(f, true)
+	sinkLoopBoxes(f)
 	f.checkPass("sinkLoopBoxes")
 	if rematerializeUpvalues(f) {
 		removeDead(f)
@@ -1040,31 +1039,58 @@ func unboxPhis(f *Func) bool {
 // in code for on-stack replacement entered at the header, the sum had been
 // boxed at every turn. A box only frame states name is made at an
 // exit alone (mir's lazy), which the one in the header becomes; one inside
-// the loop, or a phi's, stays where it is. So does the box of an int32
-// phi's conversion (intPhis) in its header: a sum stored to a global once
-// its loop is done had been converted and boxed at every turn.
+// the loop, or a phi's, stays where it is. So does the box of an int32's
+// conversion (intPhis) in its header: a sum stored to a global once its
+// loop is done had been converted and boxed at every turn.
 //
-// With ints, it sinks the conversions of a loop's int32s so: one made in
-// the header for a use after the loop -- a sum returned, or boxed there by
-// the pass without ints -- had been made at every turn, and held a
-// register there. Their boxes in the header, which exits make of the int32
-// (mir's exitValue), are not uses: the header's conversion is then only
-// theirs, which mir makes nowhere.
-func sinkLoopBoxes(f *Func, ints bool) {
+// The same holds of a number made, and boxed, in a block of the loop past
+// its header, and not used in the loop: a phi where a turn's ways meet, or
+// what the last block makes, where the loop goes out of it -- a loop not
+// peeled, whose exit is its last block's alone. A try in a loop makes
+// every turn meet its handler's entry past the header: try_catch's sum,
+// stored to its global after the loop, was converted and boxed at every
+// turn, the loop a half slower than its peeled build, whose exit met the
+// copy's there. Such a box's loop is the innermost the builder marked
+// that holds its block (markedLoops); the dominator tree's loops have
+// none entered past the header.
+//
+// It sinks the conversions of a loop's int32s so too: one made in the
+// loop for a use after it -- a sum returned, or a box sunk there -- had
+// been made at every turn, and held a register there. Their boxes in their
+// block, which exits make of the int32 (mir's exitValue), are not uses:
+// the conversion is then only theirs, which mir makes nowhere. A box's
+// copy after the loop takes its conversion's copy there.
+func sinkLoopBoxes(f *Func) {
 	// Linear in the function, from the workspace's tables: every compile
 	// runs this, and a function of hundreds of loop numbers -- Octane's
 	// Game Boy emulator's -- had each looked through all its values, the
-	// compiles a tenth slower in their optimizations.
+	// compiles a tenth slower in their optimizations. The boxes and the
+	// conversions are found, and their uses looked through, in one pass.
 	sc := f.scr()
+	ids, loops, past := 0, false, false
+	for _, b := range f.Blocks {
+		ids = max(ids, b.ID+1)
+		loops = loops || b.LoopHeader
+	}
+	if !loops {
+		return
+	}
+	// The loops of the blocks past their headers, by the builder's marks:
+	// a loop entered past its header too -- at a handler's entry, by a
+	// call's resume entry -- is no loop of the dominator tree's
+	// (loopForest), and a try in a loop makes one.
+	inner, parent := markedLoops(f, ids)
+	// The candidates, in their blocks' order: a box of a number made in
+	// its block, and a conversion of an int32 made in its block (conv).
 	boxes := sc.boxes[:0]
 	for _, h := range f.Blocks {
-		if !h.LoopHeader {
+		if !h.LoopHeader && inner[h.ID] == 0 {
 			continue
 		}
 		for _, v := range h.Values {
-			if a := v.Args; !ints && v.Op == OpBoxF64 && len(a) == 1 && (a[0].Block == h && a[0].Type == Float64 || intConv(a[0], h)) ||
-				ints && intConv(v, h) {
+			if a := v.Args; v.Op == OpBoxF64 && len(a) == 1 && (a[0].Block == h && a[0].Type == Float64 || intConv(a[0], h)) || intConv(v, h) {
 				boxes = append(boxes, v)
+				past = past || !h.LoopHeader
 			}
 		}
 	}
@@ -1072,9 +1098,19 @@ func sinkLoopBoxes(f *Func, ints bool) {
 	if len(boxes) == 0 {
 		return
 	}
-	// Each box's index, by value ID, and what uses it: nothing but frame
-	// states (0), values outside its loop (1), or a phi or a value inside
-	// it (2), where it stays.
+	// holds reports whether loop l, one past its index, holds block id,
+	// in it or in a loop inside it.
+	holds := func(l, id int) bool {
+		for j := inner[id]; j != 0; j = parent[j-1] {
+			if j == l {
+				return true
+			}
+		}
+		return false
+	}
+	// Each candidate's index, by value ID, and what uses it: nothing but
+	// frame states (0), values outside its loop (1), or a phi or a value
+	// inside it (2), where it stays.
 	n := f.nextID
 	at := f.ints(n)
 	for k, v := range boxes {
@@ -1086,44 +1122,55 @@ func sinkLoopBoxes(f *Func, ints bool) {
 		}
 		return at[a.ID] - 1
 	}
+	conv := func(k int) bool { return boxes[k].Op == OpI32ToF64 }
 	use := f.bytes(len(boxes))
-	// skip is a use that does not count: a conversion's box in its header,
-	// which only frame states name. A box the first pass made where a
-	// value outside the loop uses it is a use there.
+	// skip is a use that does not count: a conversion's box in its block,
+	// which only frame states name, or which sinks itself, its copies the
+	// conversion's uses where they are.
 	skip := func(u *Value) bool {
-		return ints && u.Op == OpBoxF64 && u.Block.LoopHeader && box(u.Args[0]) >= 0 && u.Args[0].Block == u.Block
+		k := box(u.Args[0])
+		return u.Op == OpBoxF64 && k >= 0 && conv(k) && u.Args[0].Block == u.Block
+	}
+	// A candidate past its loop's header is used inside the loop where the
+	// block of the use is in the candidate's innermost loop (holds); a
+	// header's, by the walk below.
+	usedIn := func(k int, b *Block) uint8 {
+		if x := boxes[k].Block; !x.LoopHeader && holds(inner[x.ID], b.ID) {
+			return 2
+		}
+		return 1
 	}
 	for _, b := range f.Blocks {
 		for _, u := range b.Values {
-			if skip(u) {
+			if len(u.Args) == 0 || skip(u) {
 				continue
 			}
 			for _, a := range u.Args {
-				if k := box(a); k >= 0 && (u.Op == OpPhi || use[k] == 0) {
-					use[k] = 1 + b2u8(u.Op == OpPhi)
+				if k := box(a); k >= 0 && use[k] != 2 {
+					if u.Op == OpPhi {
+						use[k] = 2
+					} else {
+						use[k] = usedIn(k, b)
+					}
 				}
 			}
 		}
-		if k := box(b.Control); k >= 0 && use[k] == 0 {
-			use[k] = 1
+		if k := box(b.Control); k >= 0 && use[k] != 2 {
+			use[k] = usedIn(k, b)
 		}
 	}
-	// Each header's loop, where one of its boxes is used: the blocks that
-	// reach a back edge to it without passing it, whose uses keep the box.
-	ids := 0
-	for _, b := range f.Blocks {
-		ids = max(ids, b.ID+1)
-	}
+	// Each header's loop, where one of its candidates is used: the blocks
+	// that reach a back edge to it without passing it, whose uses keep the
+	// candidate.
 	var in []bool
 	var work []*Block
-	sinks := false
 	for k := 0; k < len(boxes); {
 		h, end, any := boxes[k].Block, k, false
 		for end < len(boxes) && boxes[end].Block == h {
 			any = any || use[end] == 1
 			end++
 		}
-		if any {
+		if any && h.LoopHeader {
 			if in == nil {
 				in, work = f.bools(ids), f.blockList(ids)[:0]
 			}
@@ -1152,7 +1199,7 @@ func sinkLoopBoxes(f *Func, ints bool) {
 					continue
 				}
 				for _, u := range b.Values {
-					if skip(u) {
+					if len(u.Args) == 0 || skip(u) {
 						continue
 					}
 					for _, a := range u.Args {
@@ -1165,31 +1212,47 @@ func sinkLoopBoxes(f *Func, ints bool) {
 					use[j] = 2
 				}
 			}
-			for j := k; j < end; j++ {
-				sinks = sinks || use[j] == 1
-			}
 		}
 		k = end
+	}
+	// A box that sinks is, where its copies are, a use of its conversion
+	// outside the loop.
+	sinks := false
+	for k, v := range boxes {
+		if use[k] == 1 && !conv(k) {
+			if c := box(v.Args[0]); c >= 0 && use[c] == 0 {
+				use[c] = 1
+			}
+		}
+	}
+	for k := range boxes {
+		sinks = sinks || use[k] == 1
 	}
 	if !sinks {
 		return
 	}
-	// One box in each block that uses it, before its first use there, or
-	// last, where the block ends at it -- a return of it.
+	// One copy in each block that uses it, before its first use there, or
+	// last, where the block ends at it -- a return of it; a box's copy
+	// takes its conversion's copy, made before it, where that sinks too.
 	made, touched := f.refsOf(len(boxes)), f.ints(len(boxes))[:0]
 	for _, b := range f.Blocks {
 		for _, k := range touched {
 			made[k] = nil
 		}
 		touched = touched[:0]
-		boxIn := func(k int, before *Value) *Value {
+		var copyIn func(k int, before *Value) *Value
+		copyIn = func(k int, before *Value) *Value {
 			if w := made[k]; w != nil {
 				return w
 			}
 			v := boxes[k]
 			w := f.alloc(Value{Op: v.Op, Type: v.Type, Args: f.refsOf(1), Block: b})
-			w.Args[0] = v.Args[0]
-			v.Args[0].Uses++
+			a := v.Args[0]
+			if c := box(a); c >= 0 && !conv(k) && use[c] == 1 {
+				a = copyIn(c, before)
+			}
+			w.Args[0] = a
+			a.Uses++
 			if before != nil {
 				insertBefore(f, before, w)
 			} else {
@@ -1201,15 +1264,16 @@ func sinkLoopBoxes(f *Func, ints bool) {
 		}
 		for i := 0; i < len(b.Values); i++ {
 			u := b.Values[i]
-			if skip(u) {
+			if len(u.Args) == 0 || skip(u) {
 				continue
 			}
 			for x, a := range u.Args {
 				if k := box(a); k >= 0 && use[k] == 1 {
 					w := made[k]
 					if w == nil {
-						w = boxIn(k, u)
-						i++
+						l := len(b.Values)
+						w = copyIn(k, u)
+						i += len(b.Values) - l
 					}
 					u.Args[x] = w
 					a.Uses--
@@ -1218,7 +1282,7 @@ func sinkLoopBoxes(f *Func, ints bool) {
 			}
 		}
 		if k := box(b.Control); k >= 0 && use[k] == 1 {
-			w := boxIn(k, nil)
+			w := copyIn(k, nil)
 			b.Control = w
 			boxes[k].Uses--
 			w.Uses++
@@ -1226,10 +1290,83 @@ func sinkLoopBoxes(f *Func, ints bool) {
 	}
 }
 
-// intConv reports whether v is the conversion of an int32 phi of the
-// loop header h (intPhis), in h.
-func intConv(v *Value, h *Block) bool {
-	return v.Op == OpI32ToF64 && v.Block == h && v.Args[0].Op == OpPhi && v.Args[0].Block == h && v.Args[0].Type == Int32
+// intConv reports whether v is the conversion of an int32 made in b, a
+// phi of its (intPhis) or a value, in b.
+func intConv(v *Value, b *Block) bool {
+	return v.Op == OpI32ToF64 && v.Block == b && v.Args[0].Block == b && v.Args[0].Type == Int32
+}
+
+// markedLoops are f's loops as the builder marked them (Block's LoopHeader
+// and Backedge), f's block IDs below ids: a header and the blocks that
+// reach a back edge into it without passing it. inner is, by block ID,
+// one past the index of the innermost loop that holds the block, 0 for
+// none, and parent, by loop, one past the index of the innermost loop
+// around it. The loops are found by the walk sinkLoopBoxes makes for a
+// header's, each loop's twice: once for its size, then, smallest first,
+// for the blocks no smaller loop holds and the headers of the loops
+// inside it.
+func markedLoops(f *Func, ids int) (inner, parent []int) {
+	heads := f.blockList(len(f.Blocks))[:0]
+	head := f.ints(ids)
+	for _, b := range f.Blocks {
+		if b.LoopHeader && slices.Contains(b.Backedge, true) {
+			heads = append(heads, b)
+			head[b.ID] = len(heads)
+		}
+	}
+	inner, parent = f.ints(ids), f.ints(len(heads))
+	stamp, size, order, rank := f.ints(ids), f.ints(len(heads)), f.ints(len(heads)), f.ints(len(heads))
+	work := f.blockList(ids)[:0]
+	// walk visits loop k's blocks, the header first, stamped tag; it
+	// counts them, or, where sized, claims them for the loop.
+	walk := func(k, tag int, sized bool) {
+		h := heads[k]
+		work = f.appendBlock(work[:0], h)
+		for len(work) != 0 {
+			x := work[len(work)-1]
+			work = work[:len(work)-1]
+			if stamp[x.ID] == tag {
+				continue
+			}
+			stamp[x.ID] = tag
+			switch {
+			case !sized:
+				size[k]++
+			case inner[x.ID] == 0:
+				inner[x.ID] = k + 1
+			}
+			// A loop walked before this one is inside it: the walks go
+			// from the smallest, and a parent is always walked after its
+			// loop, so that no chain of parents comes back to a loop -- a
+			// walk past an entry may meet a header no larger loop holds.
+			if j := head[x.ID] - 1; sized && j >= 0 && j != k && parent[j] == 0 && rank[j] < rank[k] {
+				parent[j] = k + 1
+			}
+			if x == h {
+				for i, p := range h.Preds {
+					if i < len(h.Backedge) && h.Backedge[i] {
+						work = f.appendBlock(work, p)
+					}
+				}
+				continue
+			}
+			for _, p := range x.Preds {
+				work = f.appendBlock(work, p)
+			}
+		}
+	}
+	for k := range heads {
+		order[k] = k
+		walk(k, k+1, false)
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return size[a] - size[b] })
+	for i, k := range order {
+		rank[k] = i
+	}
+	for _, k := range order {
+		walk(k, len(heads)+k+1, true)
+	}
+	return inner, parent
 }
 
 // WordConstant returns the operand and primitive constant of a strict

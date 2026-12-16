@@ -2285,9 +2285,15 @@ an int32's conversion, which a loop header's state names before the
 conversion is made, is made of the int32: an exit reads the int32 and makes
 its number (`abi.ExitI32Reg`, `ExitI32Spill`), and liveness keeps the int32
 live wherever such a box is used (mir's `i32Boxed`). A conversion only such
-boxes use is made by none, and one in a loop's header that only uses after
+boxes use is made by none, and one in a loop's block that only uses after
 the loop read is made after it, as a phi's box is, and so is the box of one
 a value after the loop takes -- a sum stored or returned (`sinkLoopBoxes`).
+That block is the header, or one past it: a phi where a turn's ways meet,
+or the last block, where code entered at the header for on-stack
+replacement leaves the loop from it alone; a try in a loop makes its test's
+block meet the handler's entry. Such a block's loop is the innermost the
+builder marked (`markedLoops`, by Block's LoopHeader and Backedge): a loop
+entered at a handler is none of the dominator tree's.
 
 **Loop peeling.** The builder builds each leaf loop it peels twice, the
 first time as the loop's first turn; the file is ssa's `peel.go`. Its

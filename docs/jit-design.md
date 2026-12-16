@@ -4348,6 +4348,29 @@ the bridge's own cost, below).
     `QUICKJS_JIT_CORPUS`) -- and the compile is built on the runtime's
     goroutine, as it had been before item 4's walk was bounded; why the
     gather leaves that question unasked is to be found.
+14. **The loop passes' cost per value:** the loops' changes (rotation, the
+    peeling decision, the boxes sunk past a loop's header) made
+    Mandreel's compiles' optimization 9.4 to 11% longer than at
+    a7e053458, its build 8% (`-jitcompile 10` on a Ryzen 5 3600, two
+    sessions), against 4.8% more values Optimize leaves, 6.0% more
+    blocks, 5.5% more values over its rounds (2.35 rounds a compile
+    either way), and of mir's steps liveness 12.8% and the saves 26%
+    more. By commit, on a Threadripper PRO 9985WX: rotation took
+    Optimize 15% longer for 13% more values over its rounds, in step
+    with its code; the peeling decision left it 8.6% over the base for
+    5.5% more values, some 3 points past the work; the boxes sunk past
+    the header 2.3% more with no value more. A CPU profile of a
+    thousand repeats of each compile (`pprof -focus=jitRegCompileRepeat`)
+    puts the rest where a pass walks frame states and blocks rather
+    than values: rewriteChain 38% longer, Optimize's own walk 33%,
+    sinkLoopBoxes twice as long (its uses' classing and markedLoops'
+    walks), keepAcrossStores' liveAcross 13%, shadowMerges 31%,
+    compactValues 37%; knownFacts, intPhis and removeDead in step with
+    the values. Testing a value's op before sinkLoopBoxes' candidate
+    lookup changed nothing measurable. Open, a regression
+    to be fixed: those passes' work per value back to the base's, about 5
+    points of the optimization's time, the rest being the code the rotated
+    loops add.
 
 Parked, with why:
 

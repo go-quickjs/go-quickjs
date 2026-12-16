@@ -217,6 +217,111 @@ func TestIntPhiAtRotatedLoopExit(t *testing.T) {
 	}
 }
 
+// A number made in a loop's block past its header and used only after the
+// loop -- a try's sum, which every turn's way and its handler's entry
+// meet at the loop's test, a sum of an if's two ways, a value the last
+// block makes where the loop goes out of it -- is converted and boxed
+// where it is used, not at every turn (sinkLoopBoxes): the box in the
+// loop is its frame states' alone, which exits make. Unpeeled, the
+// micro-benchmark try_catch's loop converted and boxed its sum at every
+// turn, a half slower than its peeled build, whose exit met the copy's:
+// it was the code entered at the loop's header, whose exit only the
+// loop's last block reaches.
+func TestLoopBoxesSunkPastTheHeader(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		`function f(n){var i,s=0;for(i=0;i<n;i++){try{s=(s+i)|0}catch(e){s=0}}return s}`,
+		`function f(n){var i,s=0;for(i=0;i<n;i++){try{throw i}catch(e){s=(s+e)|0}}return s}`,
+		`function f(a,n){var s=0,i;for(i=0;i<n;i++){if(a[i]>0)s=(s+a[i])|0;else s=(s-1)|0}return s}`,
+	} {
+		p := lowerRegProgram(t, src)
+		f, err := Build(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The function's code, whose loop's exit meets the test before
+		// its first turn, and the code entered at the loop's header (on-
+		// stack replacement), whose exit is the loop's last block's alone.
+		builds := append(osrBuilds(t, p, nil), f)
+		if len(builds) < 2 {
+			t.Fatalf("%s: no code for the loop", src)
+		}
+		for _, f := range builds {
+			loopBoxesSunk(t, src, f)
+		}
+	}
+}
+
+// loopBoxesSunk is TestLoopBoxesSunkPastTheHeader's check of f, the code
+// of src.
+func loopBoxesSunk(t *testing.T, src string, f *Func) {
+	t.Helper()
+	Optimize(f)
+	if err := Check(f); err != nil {
+		t.Fatal(err)
+	}
+	ids := 0
+	for _, b := range f.Blocks {
+		ids = max(ids, b.ID+1)
+	}
+	index := make([]int, ids)
+	for i, b := range f.Blocks {
+		index[b.ID] = i
+	}
+	in := make([]bool, len(f.Blocks))
+	loops := 0
+	for _, h := range f.Blocks {
+		if h.LoopHeader {
+			loopBlocks(h, in, index)
+			loops++
+		}
+	}
+	if loops == 0 {
+		t.Fatalf("%s: no loop:\n%s", src, f)
+	}
+	// By value: whether a value of the loop's blocks, or a phi's
+	// edge from one, uses it (inside), and whether one after the
+	// loop does (after).
+	inside, after := map[*Value]bool{}, map[*Value]bool{}
+	for _, b := range f.Blocks {
+		for _, u := range b.Values {
+			for i, a := range u.Args {
+				at := b
+				if u.Op == OpPhi {
+					at = b.Preds[i]
+				}
+				if in[index[at.ID]] {
+					inside[a] = true
+				} else {
+					after[a] = true
+				}
+			}
+		}
+		if c := b.Control; c != nil {
+			if in[index[b.ID]] {
+				inside[c] = true
+			} else {
+				after[c] = true
+			}
+		}
+	}
+	sunk := false
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != OpBoxF64 && v.Op != OpI32ToF64 {
+				continue
+			}
+			if in[index[b.ID]] && after[v] && !inside[v] {
+				t.Errorf("%s: v%d in the loop's b%d is used only after the loop:\n%s", src, v.ID, b.ID, f)
+			}
+			sunk = sunk || !in[index[b.ID]] && after[v]
+		}
+	}
+	if !sunk {
+		t.Errorf("%s: no number boxed after the loop:\n%s", src, f)
+	}
+}
+
 // Equality of boxed numbers can compare their integer operands while
 // both are in the same signed or unsigned 32-bit range.
 func TestEqualityOfInt32Numbers(t *testing.T) {
