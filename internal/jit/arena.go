@@ -314,11 +314,15 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 	a.batches++
 	page := os.Getpagesize()
 	// A segment is the run of the batch's codes in one chunk, written
-	// through its pages at once.
+	// through its pages at once: from used, what the chunk had handed out
+	// before it, which a failed batch gives back.
 	type segment struct {
 		c        *chunk
 		from, to int
 		first    int
+		used     int
+		pages    []byte
+		sealed   bool
 	}
 	var segs []segment
 	// apart is where a batch may begin past a chunk's code at used: the
@@ -332,21 +336,37 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		return alignUp(used, page)
 	}
 	out := make([][]byte, len(list))
+	// undo gives the batch's space back. Each chunk hands out from where it
+	// did before the batch, its segments taken last to first, so that a
+	// chunk two segments share ends where it was before its first; and a
+	// chunk that then holds nothing is unmapped. An arena that writes the
+	// pages past its code as mapped, unopened (neither reusing nor
+	// writeWindows), has the pages a seal was tried on made writable again
+	// first: where that fails, the chunk keeps handing out past them.
 	undo := func() error {
-		var errs []error
 		for i, code := range out {
-			if code == nil {
+			if code != nil {
+				a.chunkOf(code).live -= len(code)
+				out[i] = nil
+			}
+		}
+		var sealed []*chunk
+		for k := len(segs) - 1; k >= 0; k-- {
+			s := segs[k]
+			if slices.Contains(sealed, s.c) {
 				continue
 			}
-			c := a.chunkOf(code)
-			c.live -= len(code)
-			if c.live == 0 && c.reserved == 0 {
-				errs = append(errs, a.unmap(c))
-			} else if a.reuse {
-				base := uintptr(unsafe.Pointer(unsafe.SliceData(c.mem)))
-				c.release(int(uintptr(unsafe.Pointer(unsafe.SliceData(code)))-base), len(code))
+			if s.sealed && !a.reuse && !writeWindows && a.mem.protect(s.pages, false) != nil {
+				sealed = append(sealed, s.c)
+				continue
 			}
-			out[i] = nil
+			s.c.used = s.used
+		}
+		var errs []error
+		for k, s := range segs {
+			if c := s.c; c.live == 0 && c.reserved == 0 && !slices.ContainsFunc(segs[:k], func(p segment) bool { return p.c == c }) {
+				errs = append(errs, a.unmap(c))
+			}
 		}
 		return errors.Join(errs...)
 	}
@@ -362,11 +382,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			c = o
 			start = apart(c.used)
 			start += a.apartPad(n, len(c.mem)-start)
-			if a.reuse && start > c.used {
-				// The rest of the page before, for code placed later.
-				c.release(c.used, start-c.used)
-			}
-			segs = append(segs, segment{c: c, from: start, first: i})
+			segs = append(segs, segment{c: c, from: start, first: i, used: c.used})
 		} else {
 			mem, err := a.takeChunks(alignUp(n, chunkBytes))
 			if err != nil {
@@ -383,7 +399,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 				a.open = c
 			}
 			start = c.used
-			segs = append(segs, segment{c: c, from: start, first: i})
+			segs = append(segs, segment{c: c, from: start, first: i, used: c.used})
 		}
 		out[i] = c.mem[start+shift : start+shift+size : start+shift+size]
 		c.used = start + n
@@ -396,6 +412,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			last = segs[k+1].first
 		}
 		pages := s.c.mem[s.from/page*page : min(alignUp(s.to, page), len(s.c.mem))]
+		segs[k].pages = pages
 		if a.reuse || writeWindows {
 			// Pages a reusing arena hands out again may have been sealed.
 			// Any other arena's are as mapped, writable: a segment begins
@@ -409,6 +426,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		for i := s.first; i < last; i++ {
 			copy(out[i], list[i])
 		}
+		segs[k].sealed = true
 		if err := a.mem.protect(pages, true); err != nil {
 			return nil, errors.Join(fmt.Errorf("seal code: %w", err), undo())
 		}
@@ -416,6 +434,14 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		// instruction fetch at once.
 		if err := flushCode(s.c.mem[s.from:s.to]); err != nil {
 			return nil, errors.Join(fmt.Errorf("flush instruction cache: %w", err), undo())
+		}
+	}
+	if a.reuse {
+		for _, s := range segs {
+			if s.from > s.used {
+				// The rest of the page before, for code placed later.
+				s.c.release(s.used, s.from-s.used)
+			}
 		}
 	}
 	return out, nil

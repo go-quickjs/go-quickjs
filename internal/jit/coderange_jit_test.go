@@ -3,8 +3,10 @@
 package jit
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"os"
 	"runtime"
 	"slices"
 	"sync/atomic"
@@ -443,6 +445,75 @@ func TestArenaDecommitFailsIntact(t *testing.T) {
 		}
 		if got := committedOf(a); got != 0 {
 			t.Fatalf("call %d: %d bytes committed after the code went", call, got)
+		}
+	}
+}
+
+// A batch placed apart whose seal fails gives its chunks' space back:
+// each chunk hands out from where it did before the batch, the chunk two
+// of its segments share included, a chunk mapped for it goes, and the
+// next batch is placed where the failed one was, its pages written as the
+// failed seal left them. Rolled back by the codes' bytes alone, a chunk
+// had kept handing out past the failed batch's codes, space that no code
+// owned and nothing gave back until the chunk went.
+func TestArenaApartRollback(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	for _, reuse := range []bool{false, true} {
+		a := NewArena()
+		if reuse {
+			a = NewReusingArena()
+		}
+		// The batch's segments: the chunk code is packed into, a chunk of
+		// the long code's own, and the first chunk again. A segment's
+		// seal is its last call of protectCode: the third segment's fails
+		// (a seal fails made, as after a failed flush).
+		perSegment := int32(1)
+		if reuse || writeWindows {
+			perSegment = 2
+		}
+		var calls, failAt atomic.Int32
+		a.mem.fault = func(c sysCall, _ []byte) error {
+			if c == sysProtect && calls.Add(1) == failAt.Load() {
+				return errFaulted
+			}
+			return nil
+		}
+		first := placeRaw(t, a, make([]byte, 100))
+		a.mem.mu.Lock()
+		open, used, free := a.open, a.open.used, slices.Clone(a.open.free)
+		chunks := len(a.chunks)
+		a.mem.mu.Unlock()
+		_, live := a.Mapped()
+		small := bytes.Repeat([]byte{0x3c}, 256)
+		calls.Store(0)
+		failAt.Store(3 * perSegment)
+		if _, err := PlaceRawApart(a, small, make([]byte, chunkBytes+64), small); !errors.Is(err, errFaulted) {
+			t.Fatalf("reuse %v: the batch placed: %v", reuse, err)
+		}
+		a.mem.mu.Lock()
+		gotUsed, gotFree, gotChunks := open.used, slices.Clone(open.free), len(a.chunks)
+		a.mem.mu.Unlock()
+		if _, gotLive := a.Mapped(); gotUsed != used || !slices.Equal(gotFree, free) || gotChunks != chunks || gotLive != live {
+			t.Fatalf("reuse %v: after the failed batch the chunk hands out from %d (free %v), %d chunks, %d bytes live; before it %d (free %v), %d, %d",
+				reuse, gotUsed, gotFree, gotChunks, gotLive, used, free, chunks, live)
+		}
+		failAt.Store(0)
+		again, err := PlaceRawApart(a, small)
+		if err != nil {
+			t.Fatalf("reuse %v: %v", reuse, err)
+		}
+		want := first.Base() + 128
+		if !writeWindows {
+			want = uintptr(alignUp(int(want), os.Getpagesize()))
+		}
+		if got := again[0].Base(); got != want {
+			t.Fatalf("reuse %v: the next batch at %#x, want %#x", reuse, got, want)
+		}
+		if w, ok := a.CodeWord(again[0].Base() + 8); !ok || w != 0x3c3c3c3c3c3c3c3c {
+			t.Fatalf("reuse %v: the next batch read as %#x, %v", reuse, w, ok)
 		}
 	}
 }
