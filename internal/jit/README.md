@@ -5720,7 +5720,17 @@ code now (`jitRegCodeNow`):
   Where a native loop runs the run's stretch, the levels are frames of
   that loop instead, finished and resumed as its frames end (vm's
   `jitUnwindBegin`; [Native code in the VM's
-  loop](#native-code-in-the-vms-loop), "Unwound levels"). A
+  loop](#native-code-in-the-vms-loop), "Unwound levels"). A view names
+  its run (`abi.Context`'s `ViewOf`) as long as its level is Go's to
+  finish: it is cleared where the level goes on natively in its own
+  context (`jitResumeIn`, `jitRegTopFree`), where it ends
+  (`jitViewEnded`), and with the run's other views where native code
+  goes on or the run ends (`jitViewsGone`). Neither a context native
+  code runs in nor the next free one names any: Go gives the words of a
+  call of Go made in a view to the run it names. The package's tests
+  check it wherever Go reads the levels, as Go begins a run and as it
+  takes a level the bridge entered (`jitRunsNotViews`, `jitNextNoView`).
+  A
   frame given to a callee by a call in tail position (`errRegRestart`,
   `errTailCall`) is finished as `regEnterW` finishes one, in the callee's
   native code where it has some (`regRestartRun`). A derived
@@ -7554,7 +7564,7 @@ those words as values only through `jitGoArgsView` and `jitArgsView`, and
 no callee given such a view writes through it;
 TestNoValueStoresIntoContextWords fails on any other conversion of them
 to `Value` in the package, and a view's words are cleared when the view
-goes (`jitViewsGone`).
+goes (`jitViewEnded`): with its run's others, or as its level ends.
 
 **The frame record.** A level's call entry writes the interpreter's frame
 record (docs/calls.md, "The frame record") below its window, as V8's

@@ -536,6 +536,95 @@ func jitWalkCheckRecords(r *Runtime, limit int, all bool) (n jitWalkStats, err e
 	return n, nil
 }
 
+// jitNextNoView checks, as Go begins a run, that the next free context,
+// which the run is entered in or, a level going on in its own, code it
+// calls is, is no view (jitRunsNotViews): the level it was a view of has
+// ended (jitViewEnded).
+func jitNextNoView(r *Runtime) error {
+	s := r.jit
+	if s.ctxTop >= len(s.ssaCtxs) {
+		return nil
+	}
+	if run := (*abi.Context)(s.ssaCtxs[s.ctxTop].ViewOf); run != nil {
+		return fmt.Errorf("context %d, the next free one, is a view of a level of the run in context %d", s.ctxTop, jitLevelOf(run).Index())
+	}
+	return nil
+}
+
+// jitRunsNotViews checks that no context native code runs in is a view of
+// another run's level (abi.Context's ViewOf), from the newest run Go or the
+// handlers' bridge entered down to the first that is none: what a call of
+// Go from such a run writes goes to the run the view is of (jitViewBack),
+// which goes on with it.
+func jitRunsNotViews(r *Runtime) error {
+	s := r.jit
+	if s == nil {
+		return nil
+	}
+	for i := min(s.ctxTop, len(s.ssaCtxs)) - 1; i >= 0; i-- {
+		c := s.ssaCtxs[i]
+		if c.Native == 0 && (i >= len(s.regRuns) || s.regRuns[i].f == nil) {
+			continue
+		}
+		run := (*abi.Context)(c.ViewOf)
+		if run == nil {
+			return nil
+		}
+		return fmt.Errorf("context %d, which native code runs in (bridged %v), is a view of a level of the run in context %d",
+			i, c.Native != 0, jitLevelOf(run).Index())
+	}
+	return nil
+}
+
+// jitResumesInFrame checks that run, the context a level goes on natively
+// in after its native callee, whose frame began at base, ended, names the
+// level's operands' first in its own frame: past its window's first slot,
+// where its window is on the VM's stack (a generator's is its values), and
+// before its callee's frame. Its code reads its spill slots from there.
+func jitResumesInFrame(r *Runtime, run *abi.Context, base int) error {
+	at, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Stack()))
+	if !ok {
+		return fmt.Errorf("context %d goes on with its operands' first off the stack", run.Level)
+	}
+	from, ok := r.jitStackIndex(uintptr(jitLevelOf(run).Locals()))
+	if !ok {
+		from = 0
+	}
+	if at < from || at >= base {
+		return fmt.Errorf("context %d goes on with its operands' first at %d, its window at %d and its callee's frame at %d", run.Level, at, from, base)
+	}
+	return nil
+}
+
+// jitLeftNoView checks that c, the context of a level Go finished, is left
+// no view and holds none of the level's argument words, which the collector
+// does not scan and may free the objects of (jitViewEnded).
+func jitLeftNoView(c *abi.Context) error {
+	switch {
+	case c.ViewOf != nil:
+		return fmt.Errorf("context %d, whose level ended, is left a view", c.Level)
+	case c.Argc != 0 || c.Args != [len(c.Args)]abi.GoArg{}:
+		return fmt.Errorf("context %d, whose level ended, holds its arguments, %d of them", c.Level, c.Argc)
+	case c.GoArgs != [len(c.GoArgs)]abi.GoArg{}:
+		return fmt.Errorf("context %d, whose level ended, holds its call of Go's operands", c.Level)
+	}
+	return nil
+}
+
+func init() {
+	testDefaults = append(testDefaults, func(c *testConfig) {
+		c.jit.resumeCheck = func(r *Runtime, run, callee *abi.Context) {
+			err := jitResumesInFrame(r, run, int(jitLevelOf(callee).Base()))
+			if err == nil {
+				err = jitLeftNoView(callee)
+			}
+			if err != nil {
+				panic("vm: " + err.Error())
+			}
+		}
+	})
+}
+
 // jitWalkTraced is the stack trace whose put-off frames the records'
 // check (jitWalkCheckRecords) last checked every run's levels at. A trace
 // makes each put-off call of Go's frames in turn (jitMakeLazyFrames,
@@ -579,6 +668,14 @@ func init() {
 			// levels at (jitWalkTraced).
 			var traced jitWalkTraced
 			c.jit.walkCheck = func(r *Runtime, at int) {
+				if err := jitRunsNotViews(r); err != nil {
+					panic("vm: " + err.Error())
+				}
+				if at == jitWalkEnter {
+					if err := jitNextNoView(r); err != nil {
+						panic("vm: " + err.Error())
+					}
+				}
 				// As the contexts' check: the whole walk at an exit, a run
 				// entered, a throw, a trace, a patch and an unwinding's
 				// start; the top level alone at a call of Go and while an
@@ -605,6 +702,14 @@ func init() {
 			return
 		}
 		c.jit.walkCheck = func(r *Runtime, at int) {
+			if err := jitRunsNotViews(r); err != nil {
+				panic("vm: " + err.Error())
+			}
+			if at == jitWalkEnter {
+				if err := jitNextNoView(r); err != nil {
+					panic("vm: " + err.Error())
+				}
+			}
 			var err error
 			if k := r.jit.walkLevel; k == 0 && (len(r.jit.unwinds) != 0 || at == jitWalkGoCall) {
 				// The native loop's unwinding of a run's levels, each ended

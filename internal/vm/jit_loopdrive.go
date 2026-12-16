@@ -757,8 +757,9 @@ func (r *Runtime) jitLevelEnded(n *nativeCtx, v Value, err error) (Value, bool) 
 	}
 	f.regKind = 0
 	r.stackTop = l.wb
-	// Ended: its kept header with it.
+	// Ended: its kept header with it, and its view (jitViewEnded).
 	jitHeaderGone(s.ssaCtxs[l.ctx])
+	jitViewEnded(s.ssaCtxs[l.ctx])
 	if u.loopFrames[k] {
 		// Its callee finished: the built-in's frame goes.
 		r.frameDepth--

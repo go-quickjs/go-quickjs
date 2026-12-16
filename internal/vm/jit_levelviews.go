@@ -544,18 +544,31 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 	}
 	for i := vr.from; i <= vr.top && i < len(s.ssaCtxs); i++ {
 		if v := s.ssaCtxs[i]; i > idx && v.ViewOf == unsafe.Pointer(run) {
-			jitLevelOf(v).SetLive(0)
-			v.ViewOf = nil
-			// Its arguments and its call's operands, copies of the level's
-			// words the collector does not scan (abi.GoArg's Ref): cleared,
-			// so that no word left in a context names what the collector
-			// frees later (jitGoArgsView).
-			clear(v.Args[:])
-			v.Argc = 0
-			clear(v.GoArgs[:])
+			jitViewEnded(v)
 		}
 	}
 	s.setViewTop(vr, idx, 0, 0, jitViewSiteGone)
+}
+
+// jitViewEnded makes v, a view or a context a view's level went on in, the
+// view of no level: where the levels are native code's again (jitViewsGone),
+// and where a level Go finished has ended (jitRegUnwind, jitLevelEnded,
+// jitRegTopExit). There its context is free again while the levels below it
+// are still to be finished: one of them, going on natively in its own
+// context, calls code that runs in the next one, a stretch Go begins or a
+// level the handlers' bridge enters. Left a view, the code that ran in it
+// next gave the words of its first call of Go to the outer run
+// (jitViewBack), which went on with another level's operands' first.
+func jitViewEnded(v *abi.Context) {
+	jitLevelOf(v).SetLive(0)
+	v.ViewOf = nil
+	// Its arguments and its call's operands, copies of the level's words
+	// the collector does not scan (abi.GoArg's Ref): cleared, so that no
+	// word left in a context names what the collector frees later
+	// (jitGoArgsView).
+	clear(v.Args[:])
+	v.Argc = 0
+	clear(v.GoArgs[:])
 }
 
 // jitViewIn copies into the top level's view v the transit words native
@@ -771,6 +784,9 @@ func (r *Runtime) jitResumeIn(run, callee *abi.Context) *abi.Context {
 		if i, ok := r.jitStackIndex(uintptr(math.Float64bits(rec.num))); ok {
 			jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[i]))
 		}
+	}
+	if h := r.jitTest.resumeCheck; h != nil {
+		h(r, run, callee)
 	}
 	// Native code goes on: the levels past the caller's are gone, and its
 	// own are native code's again.

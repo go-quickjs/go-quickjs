@@ -4009,8 +4009,9 @@ func (r *Runtime) jitRegUnwindFrom(idx int, top *jitTopAnswer) (_ Value, _ error
 			v, err = r.jitRegGenDone(f, l, v, err)
 		}
 		r.jitRegPopLevel(f, l.wb, l.gen != nil)
-		// Ended: its kept header with it.
+		// Ended: its kept header with it, and its view (jitViewEnded).
 		jitHeaderGone(s.ssaCtxs[l.ctx])
+		jitViewEnded(s.ssaCtxs[l.ctx])
 		if loopFrames[k] {
 			// Its callee finished: the built-in's frame goes.
 			r.frameDepth--
@@ -4097,6 +4098,7 @@ func (r *Runtime) jitRegTopExit(idx, k int) (handled, resumed bool, rerr error, 
 	// Its frame ended (jitRegUnwind's level's end).
 	r.jitRegPopLevel(f, l.wb, false)
 	jitHeaderGone(t)
+	jitViewEnded(t)
 	l.e.levels--
 	s.regClose(l.e)
 	if l.e.life != nil && l.e.life.reopt && l.cl.reg == l.c && r.jitRegLearnedDue(l.cl, l.e) {

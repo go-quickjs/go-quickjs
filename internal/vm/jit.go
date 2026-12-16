@@ -306,6 +306,12 @@ type jitTestConfig struct {
 	// the stack's top, where the handlers find its core: the package's
 	// tests' runtimes'.
 	topCheck func(r *Runtime, ctx *abi.Context)
+	// resumeCheck, if set, is called as a level goes on natively in its
+	// run's context after its native callee, whose context was callee,
+	// ended (jitResumeIn): to check that the operands' first it goes on
+	// with lies in its own frame, and that callee is left no view: the
+	// package's tests' runtimes'.
+	resumeCheck func(r *Runtime, run, callee *abi.Context)
 	// scanCheck, if set, is given each answer of the scans of the levels
 	// of native calls the walk makes (regCalledBelow, regCalledFns,
 	// jitLazyFrames: jit_walkscan.go), before it is acted on, to check it

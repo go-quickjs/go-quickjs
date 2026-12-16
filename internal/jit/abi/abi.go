@@ -669,7 +669,9 @@ type Context struct {
 	// level (no native code runs in it since every level runs in the
 	// context it was entered with), the context native code runs the level
 	// in, whose transit words Go copied into the view and copies back
-	// (the VM's jitLevelViews); nil in any other.
+	// (the VM's jitLevelViews); nil in any other: in one native code runs
+	// in, and in one whose level has ended, which native code may be
+	// entered in next (the VM's jitViewEnded).
 	ViewOf unsafe.Pointer
 	// ResumeBase is where the frame of a native callee Go finished began
 	// (its window's index), which the resume routine (mir's resumeCall)

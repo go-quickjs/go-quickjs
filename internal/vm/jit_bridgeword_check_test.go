@@ -58,6 +58,14 @@ func (r *Runtime) jitBridgeWordsForTest() {
 // panics where it is found.
 func init() {
 	jitBoundsCheck = func(r *Runtime) {
+		// And the level's context no view: the bridge's entry, native
+		// code, writes no ViewOf, and Go takes each of its levels
+		// (jitBridgeTake) before it reads or writes a word of it.
+		if r.jitTest.walkCheck != nil {
+			if err := jitRunsNotViews(r); err != nil {
+				panic("vm: " + err.Error())
+			}
+		}
 		s := r.jit
 		if s == nil || s.boundsKey[0] < 0 {
 			return
