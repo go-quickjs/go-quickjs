@@ -49,12 +49,14 @@ func (c *core) arithmeticWindow(window []*ssa.Value, stack bool) bool {
 		}
 		if stack {
 			// The frame bases serve other purposes through this stretch.
-			// A rematerialized load or guard can read a frame home.
+			// A rematerialized load or guard can read a frame home, and a
+			// keep cell with no location is an address from Stack's
+			// register (gpr's kvr), lent here.
 			if x.Op == ssa.OpLoadSlot {
 				return false
 			}
 			for _, a := range x.Args {
-				if a.Op == ssa.OpLoadSlot || pointerGuard(a.Op) {
+				if _, keep := keepCellIndex(a); keep || a.Op == ssa.OpLoadSlot || pointerGuard(a.Op) {
 					return false
 				}
 			}
