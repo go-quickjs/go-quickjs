@@ -137,16 +137,24 @@ func TestJITInt32CounterOverflow(t *testing.T) {
 // i++ < n -- and checks the loop's step reads its int32 phi itself: no
 // check of the phi's conversion (OpCheckI32 of OpI32ToF64), which had put
 // a conversion each way and a compare on the loop's chain every turn,
-// the loop five times as slow as with doubles.
+// the loop five times as slow as with doubles. So do steps of a literal,
+// i -= 1 down to a constant (step_jge_imm) and i += 2 up to a register
+// (step_jlt), fused with their compares as the binary form (RStepAdd):
+// their feedback, their partner's byte, had never been read, and each
+// counter was a phi of doubles (Permute's).
 func TestJITInt32CounterStepReadsPhi(t *testing.T) {
 	t.Parallel()
 	const src = `
 function down(n) { var j; for (j = n; j-- > 0;) {} return n }
 function up(n) { var s = 0; for (var i = 0; i < n; i++) s += i & 3; return s }
+function down1(n) { var s = 0; for (var i = n; i >= 0; i -= 1) s += i & 3; return s }
+function up2(n) { var s = 0; for (var i = 0; i < n; i += 2) s += i & 3; return s }
 ''`
 	for _, c := range []struct{ fn, op, run string }{
 		{"down", "subiov", "down(200)"},
 		{"up", "addiov", "up(200)"},
+		{"down1", "subiov", "down1(200)"},
+		{"up2", "addiov", "up2(200)"},
 	} {
 		t.Run(c.fn, func(t *testing.T) {
 			t.Parallel()

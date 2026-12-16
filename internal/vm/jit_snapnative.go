@@ -547,7 +547,7 @@ func (d *jitNativeData) operands(pc int) (k ssa.Operands, ok, unknown bool) {
 	if !in {
 		return 0, false, false
 	}
-	if op := d.p.Code[pc].Op; (op == ir.Update || op == ir.Branch) && rpc+1 < len(d.rc.Code) {
+	if op := d.p.Code[pc].Op; (op == ir.Update || op == ir.Binary || op == ir.Branch) && rpc+1 < len(d.rc.Code) {
 		if partner, step := d.rc.Code[rpc].Op().StepPartner(); step && d.rc.Code[rpc+1].Op() == partner {
 			// A step-and-branch's step (step_jlt and its kin) and its
 			// compare, whose own operands have no byte: its partner's, the
@@ -556,7 +556,12 @@ func (d *jitNativeData) operands(pc int) (k ssa.Operands, ok, unknown bool) {
 			// bound's (nativegen's latticeStepPartner), where that says
 			// int32s alone -- the builder may take the step for an int32's
 			// (specInt32) and its bound (specInt32Bound) -- and nothing
-			// known otherwise, as before.
+			// known otherwise, as before. The step is an update, ++ or --,
+			// or a binary, += k or -= k of a literal (RStepAdd), as the
+			// lowering makes it; the binary's had been asked of its own
+			// byte, which it has none of, and so never taken: i -= 1's
+			// counter was a phi of doubles, a float subtraction at every
+			// turn (Permute).
 			if k, ok, _ := d.operandsAt(rpc + 1); ok && k == abi.OperandInt32 {
 				return k, true, false
 			}
