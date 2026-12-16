@@ -297,7 +297,7 @@ fixed` (`-bench` another suite, `-mode micro` or `score`, `-jit` with
 `-tags quickjs_jit`); `internal/cmd/v8bench/external -engine qjs -cmd
 /path/to/qjs`, or `-engine node`, `-arg --jitless` passing Node an
 argument; and `go run . -dir /tmp/v8-v7 -mode score` in
-`internal/cmd/v8bench/goja`. AGENTS.md describes them all.
+`internal/cmd/v8bench/goja`. [tools.md](tools.md) describes them all.
 
 [goja]: https://github.com/dop251/goja
 [v8-v7]: https://github.com/mozilla/arewefastyet/tree/master/benchmarks/v8-v7

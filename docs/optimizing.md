@@ -10,8 +10,9 @@ code and data, from the Go runtime, and from the JIT's feedback meeting a
 new kind of object. Each rule below is one of them, written down so that
 the next change finds it in hours, not days.
 
-AGENTS.md's Validation section describes the tools. This document says
-when to use which and what their results mean.
+[tools.md](tools.md) describes the tools, and AGENTS.md's Validation
+section which a change must run. This document says when to use which
+and what their results mean.
 
 ## What a change must show
 
@@ -55,8 +56,9 @@ when to use which and what their results mean.
    `-n 3`. It tells the direction, not the verdict: a single build swings
    5 to 25% from code placement alone.
 4. **Judge over placements.** `placements compare -parallel -k 4 -micro`,
-   plain and `-jit`, then the suites the same way. Confirm a finished
-   batch with all eight placements before it lands.
+   plain and `-jit`, then the suites the same way. The final figures
+   before a batch lands are four placements too, `-parallel -cpus auto
+   -k 4`, with Web Tooling one label at a time.
 5. **Fix, then measure only what the fix touches.** A full run after
    every fix costs hours; a full run at the end of a round is enough.
 
@@ -76,11 +78,15 @@ about the code, the rest about where it and its data are.
   grows a small function past it, or grows what it inlines, turns a few
   instructions into a call in every caller. No test fails, and the
   benchmarks show it as a few per cent scattered across unrelated tests.
-  `TestIntendedInlining` guards the hot helpers; add what a new hot path
-  relies on. To see what a change lost, diff the sorted `can inline` lines
-  of `-gcflags=<pkg>=-m` between the two builds. Keep a growth path (the
-  call that grows a table) out of an inlined fast path: split it into an
-  out-of-line "make room" and an inlined store.
+  Moving the prototype into the shape made `Object.proto` bigger, and
+  `plainArray`, `chainHasProxy`, `protoValue` and `ctorRoot` went over;
+  the side fields moving after the object did it to `arrayLike.dense`
+  (array_reduce up to 1.5x main's). `TestIntendedInlining` guards the hot
+  helpers; add what a new hot path relies on. To see what a change lost,
+  diff the sorted `can inline` lines of `-gcflags=<pkg>=-m` between the
+  two builds. Keep a growth path (the call that grows a table) out of an
+  inlined fast path: split it into an out-of-line "make room" and an
+  inlined store.
 - **The hot functions.** `hotdiff` and `go tool nm` on the register
   interpreter's hot set: the loop, `runReg`; the calls, `rhCallW`,
   `regEnterW`, `regCallSlow`, `regRunFD` and `callObject`; the native
@@ -516,6 +522,58 @@ The lock and the placements: a placement build adds its own pads to the
 locked tree and so varies what it varies around the locked layout, both
 labels by the same amounts as long as both are locked or one is the base
 the targets were recorded at.
+
+**Files whose names matter.** The layout lock, not file order, keeps the
+hot code in place, so package vm's files are named by topic. Names still
+decide four things, which AGENTS.md ("Working rules") states as rules:
+
+- Each pad sorts right before its anchor: `bigi_layoutpad.go` before
+  `bigint.go`, `builtin_layoutpad.go` before `builtins.go`,
+  `builtins_j_layoutpad.go` before `builtins_json.go`,
+  `builtins_json_e_layoutpad.go` before `builtins_json_elements.go`,
+  `builtins_json_p_layoutpad.go` before `builtins_json_parse.go`,
+  `builtins_json_parse_o_layoutpad.go` before
+  `builtins_json_parse_object.go`, `builtins_ma_layoutpad.go` before
+  `builtins_map.go`, `builtins_ty_layoutpad.go` before
+  `builtins_typedarray.go`, `callb_layoutpad.go` before `callback.go`,
+  `calls_layoutpad.go` before `callsite.go`, `generato_layoutpad.go`
+  before `generator.go`, `regexp_a_layoutpad.go` before
+  `regexp_abstract.go`, `strh_layoutpad.go` before `string.go`,
+  `jit_bi_layoutpad.go` before `jit_bigint.go`, `jit_bu_layoutpad.go`
+  before `jit_builder.go`, `jit_layoutpad.go` before `jit_leaffast.go`,
+  `jit_leafg_layoutpad.go` before `jit_leafgo.go`, `jit_na_layoutpad.go`
+  before `jit_native.go`, `jit_ss_layoutpad.go` before `jit_ssa.go`,
+  `keyo_layoutpad.go` before `keyorder.go` (the first file after the
+  JIT's), `mem_layoutpad.go` before `memory.go`, `native_r_layoutpad.go`
+  before `native_run.go`, `native_run_b_layoutpad.go` before
+  `native_run_builtin.go`, `native_run_n_layoutpad.go` before
+  `native_run_new.go`, `reg_cal_layoutpad.go` before `reg_call.go`,
+  `reg_gene_layoutpad.go` before `reg_generator.go`,
+  `reg_ru_layoutpad.go` and `reg_run_a_layoutpad.go` around `reg_run.go`,
+  `reg_run_call_e_layoutpad.go` before `reg_run_call_enter.go`,
+  `reg_runr_layoutpad.go` before `reg_runs.go`, `reg_sw_layoutpad.go`
+  before `reg_switch.go`, `reg_tab_layoutpad.go` before `reg_table.go`,
+  `reg_table_c_layoutpad.go` before `reg_table_cold.go`,
+  `valu_layoutpad.go` before `value.go`, `vl_layoutpad.go` before
+  `vm.go`, `vm_b_layoutpad.go` before `vm_call.go`, `vm_o_layoutpad.go`
+  before `vm_object.go`, `vm_p_layoutpad.go` before `vm_property.go`,
+  `vm_s_layoutpad.go` before `vm_shape.go`, and `z_layoutpad.go` after
+  every file. The assembly pads: `jit_l_layoutpad_*.s` before
+  `jit_leaffast_<arch>.s`; `native_a_layoutpad_*.s` after the JIT's
+  assembly and before `native_<arch>.s`, the first of the native
+  handlers' block; `native_ta_layoutpad_*.s` before
+  `native_typed_<arch>.s`.
+- The linker lays out the packages linked before vm in the order vm's
+  files first import them, which `aa_imports.go` and `aa_imports_jit.go`,
+  sorted first, hold.
+- Go runs a package's inits in file-name order. The Go handler tables are
+  written by `reg_table.go` and each `reg_table_<name>.go`, then copied by
+  `reg_tables.go`'s init into the native exit table, then by
+  `reg_typed.go`'s into the typed tables (`TestHandlerTables` pins every
+  table's entries).
+- go generate runs in file-name order: snapgen (`generate.go`), nativegen
+  (`native_run.go`), baselinegen, regexpgen and stringgen
+  (`native_run.go`'s next three), then layoutpad (`z_layoutpad.go`).
 
 **Adding a position.** The rule: no function with 0.2% or more of a
 configuration's CPU samples over the micro-benchmarks lies more than

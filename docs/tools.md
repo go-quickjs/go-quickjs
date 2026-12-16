@@ -1,0 +1,520 @@
+# Measuring and inspecting tools
+
+How the benchmark runners and the inspection tools work. AGENTS.md says
+which of them a change must run and when; this document says what each
+does and what its flags are. [optimizing.md](optimizing.md) says how to
+read their results.
+
+## v8bench
+
+`internal/cmd/v8bench` runs the V8 v7 suite. `-mode fixed` does the same
+work on every run, which is what compares two builds (build each to a
+binary and alternate them); `-mode compile` is the parser and compiler
+alone; `-mode score` runs the suite's own Benchmark.js harness, its runs a
+second and its geometric mean. `-cpuprofile` and `-memprofile` write
+profiles.
+
+```sh
+go run ./internal/cmd/v8bench -dir /tmp/v8-v7 -fetch -mode fixed -n 5
+```
+
+`-bench` picks another suite, fetched the same way into a directory of
+its own:
+
+- `octane`: Octane 2.0, the V8 suite's benchmarks revised, and larger
+  programs: TypeScript, pdf.js, a Game Boy emulator, Box2D, zlib,
+  Mandreel.
+- `awfy`: Are We Fast Yet's fourteen benchmarks, written to compare
+  language implementations alike.
+- `ssr`: a shop's page React 18 renders on the server
+  (`internal/v8bench/ssr.js`, React's UMD builds fetched, pinned by
+  SHA-256). `FirstRender` is a fresh runtime's load and first render, what
+  a host making a runtime for each request pays; `Render` is the steady
+  state.
+- `fresh`: the same files as code run on a kept runtime
+  (`internal/v8bench/fresh.go`): a bundle run again as a Program and
+  evaluated anew, a request's data as a script of literals over code the
+  runtime keeps, and a small script run thousands of times, each new and as
+  one Program.
+- `webtooling`: V8's Web Tooling Benchmark. Babel, Prettier, TypeScript,
+  acorn, terser, postcss and twelve more tools, each run once over inputs of
+  its own: code that is warm and seldom hot, which no other suite measures.
+
+A run of a benchmark is one call of its tool's function. The goja and
+external runners take `-bench` too; an external engine runs `Render`
+alone, and `fresh` needs a runtime kept from Go. These suites reach far
+more of the JIT than the V8 suite does.
+
+The fixed mode prints, beside each benchmark's time, the CPU time the
+process spent on it (`cpu`), the collector's on other threads included;
+the external runner prints its engine's whole CPU time. On a machine with
+cores to spare, the time does not show what collecting costs, which an
+embedder running a runtime on each core pays. At `GOMAXPROCS=1` the
+collector shares the thread, a cycle marks about eight times as long, and
+the script runs under the write barrier for much of it. QuickJS has no
+helper threads, so one thread is the fair comparison with it.
+
+Each Go runner ends with the live heap after a collection, the runtime
+still alive: one that grows with `-n` is a leak.
+
+### The JIT's flags
+
+With `-jit` (a build with `-tags quickjs_jit`):
+
+- `-jitreport` prints after each benchmark what the JIT did: what it
+  compiled, how much of each function ran natively, and what it refused
+  or never tried, with why.
+- `-jitmem N` sets the JIT's memory budget in MiB. By default the runner
+  gives it the runtime's default, 64 MiB, what an embedder gets.
+- `-jitbackground` compiles in the background, as `qjs --jit` does where
+  GOMAXPROCS is more than 1 (`WithJITBackground(true)`, whatever
+  GOMAXPROCS is). Without it the runners compile on the spot.
+- `-jitnobaseline` turns the baseline tier off, leaving the optimizing
+  tier alone.
+- `-jitpadjcc` is `QJS_JIT_PADJCC`: amd64 compiles pad their hot jumps off
+  32-byte boundaries.
+- `-jitheld` makes a program's compiles the same from one build to the
+  next (see compilediff native below).
+- `-jitcode FILE` writes every function's code as it is compiled (see
+  jitprof below).
+- `-jitcompile N` measures the compiles (see below).
+
+```sh
+go run -tags quickjs_jit ./internal/cmd/v8bench -jit -jitreport -bench awfy -dir /tmp/awfy -fetch -mode fixed -n 1
+```
+
+`-hashes FILE` writes each run's result hash, a line a tool; `-want FILE`
+fails a process whose tool answered otherwise than the file says. AGENTS.md
+("Validation") gives the Web Tooling runs that use them.
+
+### Building Web Tooling
+
+Web Tooling's `cli.js` is a webpack bundle no release publishes.
+`go run ./internal/cmd/v8bench/webtooling -dir DIR` builds it, as a
+command of its own so that v8bench links nothing of the build: it installs
+the v0.5.3 commit's lockfile with `npm ci` of the Node its `.nvmrc` names
+(10, downloaded and checked against Node's SHA-256), whose npm reads that
+lockfile as written, then checks the bundle against its pinned SHA-256. It
+needs git, tar and the network.
+
+### Micro-benchmarks
+
+`-mode micro` runs QuickJS's micro-benchmarks,
+`internal/v8bench/microbench.js` (QuickJS's `tests/microbench.js`, kept as
+it is there), and ours, `microbench_extra.js`, written the same way. Each
+test is given the same work every run -- what QuickJS takes about 150 ms
+for, the work the comparison with QuickJS in benchmarks.md is made with --
+`-n` times, and the fastest time of one operation is printed. It needs no
+`-dir`; `-suite` names tests by the start of their names. Every runner has
+it, so the four engines run the same driver.
+
+```sh
+go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
+```
+
+`microbench_extra.js` covers what QuickJS's file does not:
+
+- generators, async functions, try statements, iterators, using
+  declarations;
+- closures made and called anew; arguments a callee reads in a loop, its
+  rest parameter's array and a strict arguments object; a function
+  capturing ten locals that makes its closure on one call in eight;
+  closures of seven captured locals kept until their pools run out;
+- calls in tail position; method calls with a frame and without;
+- loops of a few simple instructions, which time the register
+  interpreter's dispatch (the Go table's with `QJS_NONATIVE=1`);
+- private class members, Math.random, the `in` operator, a delete of an
+  object's last property;
+- object and array spread, object rest, computed keys and spread calls;
+- Array.prototype.forEach, reduce, map, filter and some, with their
+  callbacks varied: made once or anew, a function expression or an arrow,
+  reading `this`, writing what they captured, called by a loop of the
+  script's own;
+- a closure's appends to a string it captures and the worst cases of
+  growing one in place: reads between them, reads that keep the string, a
+  few to a new binding;
+- a template's render into a local, with escaping and numbers;
+- for-in loops the last cursor cannot serve; arrays past 16,384 elements;
+- a typed array's callback methods and its element reads and writes over
+  every element type; reads whose sites meet two element types; a
+  DataView's getters and setters;
+- Map's and Set's forEach; String.prototype.indexOf and
+  Array.prototype.indexOf;
+- String's methods that run no script: at, codePointAt, toUpperCase, trim,
+  startsWith, padStart, repeat, slice, concat, String.fromCodePoint;
+- Math.imul, clz32, pow, atan2 and hypot; a template and a chain of calls
+  joined;
+- BigInts' division, shifts, hashing, comparisons, powers, modular
+  exponentiation, digits of pi and decimal strings;
+- regular expressions as programs use them: validating, tokenizing with a
+  global and a sticky pattern, replacing by a template and by a function,
+  splitting, matching every number, named groups, the u and i flags, a
+  subject made just before;
+- objects a loop carries from turn to turn and what keeping them out of
+  the heap may cost: functions run once, loops left early or on most
+  turns;
+- JSON.parse and JSON.stringify over records, numbers, strings,
+  dictionaries and layouts that vary, with a reviver, a replacer and
+  toJSON;
+- arrays made at each turn and an array given, read and written in one
+  loop, and an Array's elements at constant indexes stored at others.
+
+### Profiling native code: jitprof
+
+pprof cannot say what native code spends its time on: its samples there
+have no symbol. `-jitcode FILE` writes every function's code as it is
+compiled, with what the backend emitted each stretch for (a value and its
+operation, a block's end, an edge, a cold path, an exit). `jitprof`, in
+the encoder verifier's module, joins it with a CPU profile: the native
+samples by operation, by function, and the hottest functions'
+instructions, disassembled (`-full` for all of them, `-listing` for their
+SSA). It decodes amd64 and arm64; operation marks are amd64's only. It
+needs a profile that keeps native PCs: Go on darwin/arm64 collapses them to
+`runtime._ExternalCode`. Profile runs of ten seconds or more: the profiler
+takes a hundred samples a second.
+
+```sh
+go run -tags quickjs_jit ./internal/cmd/v8bench -jit -bench awfy -dir /tmp/awfy -suite List -mode fixed -n 40 \
+  -jitcode /tmp/list.jsonl -cpuprofile /tmp/list.cpu
+(cd internal/jit/verify && go run ./cmd/jitprof -code /tmp/list.jsonl /tmp/list.cpu)
+```
+
+### Compile cost: -jitcompile and TestJITCompileWork
+
+`-jitcompile N` runs every compile a run makes N times, each as the
+program made it, and throws away all but the first. After each benchmark
+the runner prints each phase's time per run of them all -- the SSA's build
+and optimization, the backend's analyses, its allocation's uses,
+liveness, intervals, hints and scan, the calls' saves and records, the
+instruction selection and the encoding (`mir.Times`) -- and what the
+repeated compiles allocated. That is the compiler's own CPU and garbage,
+apart from the program's. With `-cpuprofile` or `-memprofile` the profile
+is mostly the compiler's, and `pprof -focus=jitRegCompileRepeat` is
+nothing else.
+
+```sh
+go run -tags quickjs_jit ./internal/cmd/v8bench -jit -bench octane -dir /tmp/octane -suite Typescript -mode fixed -n 1 -jitcompile 10
+```
+
+`TestJITCompileWork` (internal/vm/jit_work_test.go) holds the compiler's
+work to a record, internal/vm/testdata/jit_work.txt. Its corpus is a
+function of each of `TestJITCompileLinear`'s shapes at 400 values (2,000
+diamonds), the heavy compile tests' functions (`TestJITLongCode`'s
+shorter, of 6,000 statements, and `TestJITManySlots`' of 1,000 locals) and
+the micro-benchmarks' asm.js kernels. Each is compiled on any host from
+the same SSA for every CPU of `jitCPUVariants` -- amd64 with SSE2 alone,
+with SSE4.1, with AVX, and with AVX and the JCC erratum's padding; arm64
+without and with FJCVTZS -- whatever the host has. Its measures are work,
+not time: the steps of the hints' lists as the lowering asks them
+(`ir.Program`'s `HintSteps`), as the VM records them and the element
+lists, and of the feedback's answers to the build; the bytes the SSA's
+build and Optimize allocate, the values and blocks Optimize leaves and
+the steps of its holder sets (`ssa.Func`'s `HolderSteps`); and each
+backend phase's steps (`mir.Times`' Steps, the loops whose length is not
+the item's own) and bytes, with the collector off. A phase whose loops
+count no steps shows its growth only in its bytes.
+
+## placements
+
+`internal/cmd/v8bench/placements` compares two builds. One build of each
+side compares where the linker put package vm's hot code as much as the
+code.
+
+- `build -label NAME` makes eight builds of the working tree, each placing
+  `callObject`, the JIT's leaf calls, `runReg`, `rhCallW`, `nativeDrive`
+  and the assembly (the native handlers and the JIT's leaf stubs)
+  differently in a balanced design, and checks each with `go tool nm`.
+  `-tags quickjs_jit` builds them with the JIT; `-k N` makes only the
+  placements a `-k N` compare runs. It builds as the layout lock
+  measures, with `CGO_ENABLED=0` and `-buildvcs=false`.
+- `compare A B` runs two labels' placements in turn and reports each
+  side's mean: of a benchmark under a second, its steady time a run, the
+  warm-up runs left out; of a longer one, its one run. `-steady` runs a
+  long one again too and adds each benchmark's one run, first+steady,
+  beside (optimizing.md, "Builds and the machine"). `-v` prints each
+  placement's figure.
+- On windows/amd64, `build` clears DYNAMICBASE in each build's PE header
+  and checks it loads at its image base, and `compare` runs each process
+  from a fresh copy of its build (`-fixedbase`, `-freshcopy`, on by
+  default there, as in the matrix): Windows otherwise loads each file
+  where it chooses, in steps of 64 KB the layout lock does not hold.
+- `-parallel` runs both labels at once, each on a group of CPUs of its own
+  -- the fastest cores', a level 3 cache's, one NUMA node's, found by
+  `-cpus auto` or given as `-cpus "0-5;6-11"` -- the groups swapped from
+  one run to the next. `-k 4` takes four of the eight placements.
+- `-micro` compares the micro-benchmarks, in parallel too: each
+  placement's binary in micro mode, each test's best round, beside each
+  test at how many placements the second label is more than 2% slower,
+  then the tests 3% or more slower at every placement.
+- `-jit`, with builds made with `-tags quickjs_jit`, also moves the JIT's
+  code at each placement: where its first code goes in its arena
+  (`V8BENCH_JITPAD`), where its later chunks and functions go
+  (`V8BENCH_JITSEED`), both by whole 64-byte lines, and how far into its
+  line each function's code starts (`V8BENCH_JITLINE`, 0 to 56 bytes by 8;
+  `-k 4` takes 0, 16, 32 and 48). That moves its loops, which the backend
+  starts at a line, and its branches within their lines and 32-byte fetch
+  windows. Each is 0, and production code unchanged, outside the tool.
+- A label `NAME@VAR=VALUE` runs a label's builds with an environment
+  variable set, as `tip@QJS_JIT_PADJCC=0`.
+
+```sh
+git checkout base   && go run ./internal/cmd/v8bench/placements build -label base
+git checkout change && go run ./internal/cmd/v8bench/placements build -label change
+go run ./internal/cmd/v8bench/placements compare -dir /tmp/v8-v7 base change
+go run ./internal/cmd/v8bench/placements compare -parallel -k 4 -bench octane -dir /tmp/octane base change
+go run ./internal/cmd/v8bench/placements compare -parallel -k 4 -micro base change
+```
+
+## Other engines: goja, external, matrix
+
+`internal/cmd/v8bench/goja` runs the same suites the same way on goja. It
+is a module of its own, run from its directory, so that go-quickjs never
+depends on goja (`TestNoGojaDependency` fails if goja reaches go-quickjs's
+`go.mod` or `go.sum`).
+
+```sh
+(cd internal/cmd/v8bench/goja && go run . -dir /tmp/v8-v7 -mode fixed -n 5)
+```
+
+`internal/cmd/v8bench/external` runs them on an engine that is a program
+of its own -- QuickJS's `qjs`, or `node` -- from a driver script that does
+the same work, and reports the same times without Go's allocation counts.
+`-arg` passes the program an argument, once for each: `-engine node -arg
+--jitless` runs Node with its JIT compilers off.
+
+```sh
+go run ./internal/cmd/v8bench/external -engine qjs -cmd /path/to/qjs -dir /tmp/v8-v7 -mode fixed -n 5
+```
+
+`internal/cmd/v8bench/matrix` makes the tables comparing the engines --
+go-quickjs without and with the JIT, QuickJS, Node without and with its
+JIT, goja -- from every runner above, built from the checkout: the V8
+suite, Octane and Are We Fast Yet as milliseconds for the fixed work, each
+the median of three fresh-process runs, with go-quickjs's time over
+QuickJS's; the V8 suite's own scores; the micro-benchmarks' largest gaps.
+Where the OS gives a process CPUs of its own it runs two at once, on
+groups as `placements -parallel` finds them (`-parallel=false` one at a
+time). It keeps every run's output, what the machine and the engines
+were, and the tables, which `-report DIR` prints again without running
+anything. benchmarks.md ("How these were measured") gives the full
+command.
+
+```sh
+go run ./internal/cmd/v8bench/matrix -qjs /path/to/qjs -v8 /tmp/v8-v7 -octane /tmp/octane -awfy /tmp/awfy -fetch
+```
+
+## Reading the compiled code
+
+`internal/cmd/disasm` prints the bytecode a script or module compiles to,
+each function's register code under the source lines it comes from.
+`-func` picks functions by name; `-jit` says whether the JIT lowers each
+function. When a micro-benchmark moves, look here first: it shows which
+instructions a loop runs as.
+
+```sh
+go run ./internal/cmd/disasm -func global_read bench.js
+```
+
+`internal/cmd/regcount` counts, over directories of code, the register
+code's patterns the fused instructions take and those they leave -- a
+step before a compare-and-branch, `x * k`, `(x ± y) | 0` -- the evidence
+an operation's value is spent on. `internal/cmd/regrefusals` counts the
+register backend's refusals by reason.
+
+`internal/cmd/hotdiff` compares the register interpreter's hot functions
+in two builds, instruction by instruction, the native handlers' block
+included; its package comment gives its use.
+
+## compilediff
+
+`internal/cmd/compilediff` compares what the front end makes at two
+revisions, for every `.js` file of the directories it is given, as a
+script, strict, a module, for a debugger, with Node's quirks and as an
+eval's code: every field of every function, its constants, its register
+code an instruction a line with each instruction's position, the line
+table's answers, and a rejected program's exact error. It prints the
+first difference by file, mode, function and line.
+
+- `-mutants N` adds N mutations of each file.
+- `-reg` compares the register code alone, each operand as what it names
+  (a name, a constant, a site by its kind and name), so that a change that
+  numbers a function's tables anew compares by its code; `-nopos` without
+  positions, `-noleaf` without leaf kinds.
+
+```sh
+go run ./internal/cmd/compilediff -base origin/main -mutants 8 /tmp/octane /tmp/test262/test
+```
+
+The same output means the change alters nothing a program that compiles
+does, nor what the JIT is given. It says nothing of programs that must be
+rejected and that its directories lack, of what is made lazily (the line
+table), of concurrency, of what the output keeps alive, or of time.
+
+### compilediff native
+
+`compilediff native` does the same for the JIT, over two builds' runs of
+a suite with `-jitheld`. `-jitheld` holds the clocks the JIT's cache ages
+code by and turns the collector off, so that a program's compiles are the
+same from one build to the next; it runs at a memory limit of 3 GiB,
+where the collector does run, unless `GOMEMLIMIT` gives one. Each
+compile's code is compared but for addresses, with its marks, SSA
+listing, spills and the descriptions of its calls and exits, and what
+arm64's backend makes of each compile (on any machine, not run).
+Math.random is seeded anew for each run and a program's clock is the
+machine's, so a program they steer -- Octane's Crypto and Typescript, the
+micro-benchmarks -- needs `native -any`, which compares function by
+function in no order, and a control of the base against itself.
+
+```sh
+go build -tags quickjs_jit -o /tmp/base ./internal/cmd/v8bench    # at the base
+go build -tags quickjs_jit -o /tmp/change ./internal/cmd/v8bench  # at the change
+/tmp/base -jit -jitheld -jitcode /tmp/base.jsonl -bench awfy -dir /tmp/awfy -mode fixed -n 1
+/tmp/change -jit -jitheld -jitcode /tmp/change.jsonl -bench awfy -dir /tmp/awfy -mode fixed -n 1
+go run ./internal/cmd/compilediff native /tmp/base.jsonl /tmp/change.jsonl
+```
+
+The same code means the change alters nothing a program does with the
+JIT. It says nothing of what the compile keeps alive, of the compile's
+own time, or of compiling in the background.
+
+## jitdiff
+
+`go run ./internal/cmd/v8bench/jitdiff -base REV -tip REV -out DIR` runs
+`-jitreport` over every suite -- the V8 suite, Octane, Are We Fast Yet,
+the micro-benchmarks and ssr, each benchmark in a process of its own -- at
+both revisions, and lists each difference AGENTS.md ("Validation") says a
+JIT change accounts for.
+
+## Package vm's generators
+
+`go generate ./internal/vm` runs them in file-name order: snapgen
+(`generate.go`), nativegen (`native_run.go`), baselinegen, regexpgen and
+stringgen (`native_run.go`'s next three), then layoutpad
+(`z_layoutpad.go`). AGENTS.md ("Generated files") says when to run them.
+
+- **snapgen** (`internal/vm/internal/snapgen`) writes
+  `jit_snapshot_gen.go`, the JIT's snapshot of a build's feedback: its
+  answer to and its asker of each of `jitRegFeedback`'s methods, which it
+  reads from the package's `jit.go` and `jit_*.go` files only.
+- **nativegen** (`internal/vm/internal/nativegen`) writes the register
+  interpreter's native handlers on each architecture with their plain
+  table (`native_handlers_<arch>.s`), the typed code's table
+  (`native_typed_<arch>.s`), and the feedback dispatcher's table and own
+  handlers (`native_handlers_feedback_<arch>.s`, built with the JIT alone,
+  sorted after the plain handlers so that a build with the JIT has the
+  stubs before them where a build without does): machine code made with
+  the JIT's assemblers (register-interpreter.md, "Native handlers"). It
+  reads package vm's private layout -- the context, a frame, the Runtime
+  fields and the constants the handlers use -- as plain numbers from
+  `NativeLayout` (`native_layout.go`), which only its helper's build tag,
+  `quickjs_nativelayout`, builds. It reads the layout of a build without
+  tags and with `quickjs_jit`, one per variant, from the host's own
+  build: any 64-bit host gives amd64's and arm64's layout, but only one
+  whose build has the JIT gives the JIT's. On a host with no JIT (darwin
+  amd64, say) `TestRegNativeGenerated` checks every file but the feedback
+  dispatchers'. With them it writes `native_layoutcheck.go` and
+  `native_layoutcheck_jit.go`, the offsets and sizes the handlers of a
+  build without and with the JIT were made for: a binary built after a
+  layout change but before the handlers were made again panics at its
+  start ("native handlers generated for an older layout") rather than run
+  handlers that read fields where they no longer are.
+- **baselinegen** (`internal/vm/internal/baselinegen`) writes
+  `baselineroutines/baseline_routines_{amd64,arm64}.{go,s}`, the baseline
+  tier's routines built into the binary (V8's embedded builtins): machine
+  code that `internal/jit/baseline`'s `BuildRoutines` lays from package
+  vm's layout, read through its helper (`baselinegen/cmd/routines`, the
+  `quickjs_nativelayout` tag), a file for each of the JIT's tag sets whose
+  routines differ, one where they are the same. Any 64-bit host whose
+  build has the JIT writes both architectures' files: the helper is built
+  for the host with the other architecture's compiler by its tag
+  (`quickjs_blgen_arm64` or `quickjs_blgen_amd64`; the compiler's files
+  are `amd64*.go` and `arm64*.go`, the architecture first as nativegen's
+  are, so that the tag, not the file name, picks them).
+  `TestBaselineRoutinesLinked` fails where the binary's routines are not
+  what its layout lays, and `TestBaselineRoutinesGenerated` (skipped under
+  `-short`) while either architecture's files are out of date.
+- **regexpgen and stringgen** (`internal/vm/internal/regexpgen`,
+  `stringgen`) write the JIT's routines of RegExp's built-ins -- exec and
+  test, and String.prototype's replace, replaceAll, match, split and
+  search of a RegExp (internal/jit/README.md, "Regular expressions") --
+  and of strings ("The string routines"), in
+  `regexproutines/regexp_routines_{amd64,arm64}.{go,s}` and
+  `stringroutines/string_routines_*`: machine code laid from package vm's
+  layout, read through their helpers (`regexpgen/cmd/layout`,
+  `stringgen/cmd/layout`, the `quickjs_nativelayout` tag; `RegExpLayout`,
+  `StringLayout`), a file of each of the JIT's tag sets whose routines
+  differ. Any host whose build has the JIT writes both architectures'
+  files; one without cannot build the helpers, so `go generate
+  ./internal/vm` stops there, as at baselinegen.
+  `TestRegExpRoutinesLinked` and `TestStringRoutinesLinked` fail where the
+  binary's routines are not what its own layout lays, and
+  `TestRegExpRoutinesGenerated` and `TestStringRoutinesGenerated` (skipped
+  under `-short`) while a file is out of date.
+- **layoutpad** (`internal/cmd/layoutpad`) writes the layout lock's pads
+  and the constants that size them for each configuration -- plain, with
+  the JIT, with the WebAssembly engine and with both, on Windows and Linux
+  amd64 -- from `layoutlock.txt`'s targets: in `internal/vm`,
+  `*_layoutpad.go`, `layoutpad_*.go`, `native_a_layoutpad_*.s`,
+  `native_ta_layoutpad_*.s` and `jit_l_layoutpad_*.s`; and
+  `aa_layoutpad.go` and `layoutpad_*.go` in `internal/regexp`,
+  `internal/bignum`, `internal/jit`, `internal/vm/baselineroutines`,
+  `internal/vm/regexproutines` and `internal/vm/stringroutines`.
+  optimizing.md ("The layout lock") describes it.
+
+## The test harness
+
+AGENTS.md ("Writing tests") gives the rules; this is the machinery they
+use.
+
+**The collector gate** (internal/vm's `collector_test.go`).
+`holdCollector(t)` holds the collector off until the test's cleanups,
+`defer holdCollectorNow(t)()` for a function's run, and
+`paceCollector(t, 1)` runs it at a percent while nothing holds it. The gate
+counts its holds: the first turns the collector off, the last gives it back
+the percent the first found. (Tests that each saved and restored the
+percent on their own could leave it off for every test after them.)
+`nativeCounting`, `jitCollectorHeldForTest` and the tests that count
+allocations or exits hold it.
+
+**Modes and switches.** `QJS_NONATIVE`, `QJS_NOTYPED`, `QJS_JIT_STRESS`,
+`QJS_JIT_PADJCC` and the like are the process's defaults, read once. A
+runtime's modes and the JIT's switches are fixed when it is made, from
+`vm.Config`'s unexported `test` (`testConfig`, the JIT's
+`jitTestConfig`). In internal/vm's tests every runtime is made by
+`newTestRuntime(t, cfg)`, which gives it what `cfg` says
+(`cfg.withNative(on)`, `cfg.withTyped(on)`) over what the test has set for
+the rest of it: `nativeForTest`, `typedForTest`, `nativeMarking`,
+`nativeCounting`, and `jitTestSwitch` for the JIT's -- `jitMarkingForTest`,
+the clobber routines, the hooks (`goCallWork`, `ssaOptimized`,
+`noInline`, `codeHook`, ...), mir's options and the cache's clocks. A
+test's switches reach its runtimes and its subtests' and no other test's
+(`TestTestSwitchesAreTheTests`); `jitTestSwitch` also changes the JIT of
+the runtimes the test and its parents made before, and gives them back
+what they had when the test ends. The WebAssembly engine's tests do the
+same for an instance (`withNative`, `countNativeExits`) and a Code
+(`testCode`, which every Code a test makes goes through, and
+`codeSwitch`). Elsewhere a switch is an option of what the test makes:
+mir's `CompileWith` and `CompileAMD64With`, a regexp's `compileOpts`,
+`compiler.Options`' `TypedProto`, an arena's or an assembler's own fields.
+Tools (internal/cmd) set the process's defaults for their runs
+(`JITCodeHook`, `JITCompileRepeat`, `JITHoldClocks`, `mir.Timing`,
+`jit.LayoutSeed`).
+
+**Heavy tests.** No memory-heavy test (`heavy`) runs while a collector
+hold lasts, nor does one begin while a heavy test runs. How many heavy
+tests run at once, and the package's memory limit, come from the machine:
+one heavy test for two CPUs, no more than its available memory holds, and
+the limit within three quarters of that memory (`heavySlotsFor`,
+`heavyMemoryLimitFor`; `QUICKJS_VM_HEAVY` sets the count and
+`QUICKJS_VM_MEMORY` the memory, to see a smaller machine's sizes). The
+testing package keeps a finished parallel test and its cleanups until the
+package's tests end, so every runtime they close stays, less what
+`ReleaseClosed` lets go of.
+
+**The JIT's clocks.** The JIT's time-based flush lets code go after about
+a second of program time without use, which a slow build (checkptr, qemu)
+reaches, so the vm tests hold every runtime's JIT clocks by default, each
+its own (`jit_clocks_test.go`). A test about aging or flushing sets its
+runtimes' clocks itself (`jitTestSwitch`'s `epochNow`, `flushNow`) or
+lets a runtime's run (`jitRunClocksForTest`). `QUICKJS_TEST_FAST_CLOCKS=1`
+runs the clocks it lets run fast.

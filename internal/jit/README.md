@@ -8510,7 +8510,7 @@ TEST262_DIR=/path/to/test262 go test -tags quickjs_jit ./conformance \
   under `-race` (`-run 'Background|Differential'`).
 - `compilediff native` compares two builds' compiles, and `jitprof` (in
   `verify`'s module) joins a CPU profile with the code, both from `v8bench
-  -jitcode`'s file (AGENTS.md, "Validation"). The file is written by
+  -jitcode`'s file (docs/tools.md). The file is written by
   `vm.JITCodeHook`, which every compile calls.
 - `v8bench -jittier FILE` writes the tier trace, V8's `--trace-opt` and
   `--trace-deopt`: a line for each compile placed, with what it was for

@@ -1697,10 +1697,10 @@ out so that what changes moves as little of the rest as it can.
   code added in one file moves every function after it; the lock's pads
   put the anchors back (`runReg`, `rhCallW`, `regNativeHandlers` below),
   and file names are chosen by topic, not by where they sort. What still
-  depends on names is listed in AGENTS.md: the pads' files, the
-  assembly pad before the handlers' files, and the inits that read the
-  handler tables (`reg_tables.go`, `reg_typed.go`) after the files that
-  write them.
+  depends on names is listed in optimizing.md ("Files whose names
+  matter"): the pads' files, the assembly pad before the handlers' files,
+  and the inits that read the handler tables (`reg_tables.go`,
+  `reg_typed.go`) after the files that write them.
 - **No case lock.** `runReg` is a fixed loop with no cases, so there is no
   golden file of case offsets and no lever inside it, as the switch it
   replaced needed; an operation added changes no instruction of it.

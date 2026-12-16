@@ -36,7 +36,7 @@ takes it up, and is not to be taken up apart from it.
   code at one offset in every 4 KB in one set of eight: hot code that
   lands on the same sets is decoded again on every pass. A change is
   compared with its parent by `internal/cmd/v8bench/placements` (see
-  AGENTS.md): eight builds of each side, placing `callObject`, the JIT's
+  docs/tools.md): eight builds of each side, placing `callObject`, the JIT's
   leaf calls (`jitLeafGo`), the Go table's loop (`runReg`), the register
   calls (`rhCallW`), the native dispatcher (`nativeDrive`) and the native
   handlers' block (`regNativeHandlers`) differently in a balanced design,

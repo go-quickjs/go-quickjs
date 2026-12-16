@@ -863,6 +863,16 @@ The environment names them:
 | `WASI_TESTSUITE_DIR` | wasi-testsuite's `tests` directory |
 
 ```sh
+# The packages' tests, with and without the JIT, and vet on 386 and arm64
+go test ./wasm/...
+go test -tags quickjs_jit ./wasm/...
+GOARCH=386 go vet ./wasm/...
+GOOS=darwin GOARCH=arm64 go vet -tags quickjs_jit ./wasm/...
+GOOS=linux GOARCH=arm64 go vet -tags quickjs_jit ./wasm/...
+
+# The JIT's encoders, amd64 and arm64
+(cd internal/jit/verify && go test -tags quickjs_jit -run 'TestAMD64|TestARM64' .)
+
 # The spec scripts, interpreted, and the script parser over every module
 WASM_SPEC_DIR=/tmp/wasm-spec WASM_THREADS_DIR=/tmp/wasm-threads \
   go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v
@@ -892,6 +902,28 @@ QUICKJS_COMPARE_NODE_WASM=1 WASM_SPEC_DIR=/tmp/wasm-spec WASM_THREADS_DIR=/tmp/w
 # wasi-testsuite
 WASI_TESTSUITE_DIR=/tmp/wasi-testsuite/tests go test ./wasm/wasi -run TestWASITestsuite -count=1 -v
 ```
+
+arm64's backend runs in CI's `wasm-spec` job on `ubuntu-24.04-arm` and
+`macos-15`. Before that, run it on Linux under QEMU's user-mode emulation
+-- in WSL, with the Go there, the package unpacked where `sudo` is not at
+hand:
+
+```sh
+(cd /tmp && apt-get download qemu-user && dpkg-deb -x qemu-user_*.deb /tmp/qemu)
+GOOS=linux GOARCH=arm64 go test -c -tags quickjs_jit -o /tmp/spectest.test ./wasm/internal/spectest
+WASM_JIT=eager WASM_SPEC_DIR=/tmp/wasm-spec WASM_THREADS_DIR=/tmp/wasm-threads \
+  /tmp/qemu/usr/bin/qemu-aarch64 /tmp/spectest.test -test.run 'TestSpec$' -test.v
+WASM_SPEC_DIR=/tmp/wasm-spec /tmp/qemu/usr/bin/qemu-aarch64 /tmp/spectest.test -test.run TestJITDifferential -test.v
+GOOS=linux GOARCH=arm64 go test -c -tags quickjs_jit -o /tmp/engine.test ./wasm/internal/engine
+(cd wasm/internal/engine && WASM_JIT=eager /tmp/qemu/usr/bin/qemu-aarch64 /tmp/engine.test -test.short)
+```
+
+The decoder's comparison with Node runs a corpus of 24,437 modules;
+`QUICKJS_WASM_MUTATIONS=15000 QUICKJS_WASM_SEED=2` makes it 120,437
+(about a minute and a half). `TestHandCases` checks the hand-written
+cases' verdicts without Node, from `testdata/hand.golden`, which the
+comparison rewrites from Node's verdicts with
+`QUICKJS_WASM_UPDATE_GOLDEN=1`.
 
 `TestSpec` logs `spec: N of M assertions passed`, and under `WASM_JIT` how
 many functions were compiled and refused, by reason. `TestJITDifferential`

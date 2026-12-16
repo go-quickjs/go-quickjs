@@ -5523,7 +5523,7 @@ stage 1's lattice.
 - **Gate:** the interpreter's property and array micro-benchmarks at two
   placements, none slower; test262 whole, for the transitions; the fuzzer
   under kind transitions; `TestIntendedInlining`, since a larger object is
-  how inlining was lost before (AGENTS.md).
+  how inlining was lost before (optimizing.md, "Inlining").
 - **Status:** not started.
 
 ### Stage 7b: the backend
