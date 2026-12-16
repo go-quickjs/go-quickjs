@@ -186,3 +186,29 @@ func TestWorkspaceReturnedUnrewound(t *testing.T) {
 		t.Fatalf("%d workspaces, %d bytes kept idle", workIdle.Load(), PooledWorkspaceBytes())
 	}
 }
+
+// A workspace given back workspaceAge of the pool's cycles ago goes at an
+// aging wherever it lies in the pool. Stamped with its cycle before it
+// takes the pool's lock, one may lie after a younger one another
+// goroutine gave back meanwhile: the aging let go of the oldest only up to
+// the first workspace too young to go, and kept the older one behind it.
+func TestWorkspaceAgedOutOfOrder(t *testing.T) {
+	// Serial: the pool and its cycles are the process's.
+	cycle := workClock()
+	young, old := &Workspace{cycle: cycle + 1}, &Workspace{cycle: cycle}
+	t.Cleanup(func() {
+		workPool.Lock()
+		defer workPool.Unlock()
+		workPoolDrop(func(w *Workspace) bool { return w == young || w == old })
+	})
+	// Given back in the order two compiles' givers took the lock in.
+	workGiveBack(young)
+	workGiveBack(old)
+	workAge(cycle + workspaceAge)
+	if pooled(old) {
+		t.Errorf("kept %d cycles after it was given back, behind a younger one", workspaceAge)
+	}
+	if !pooled(young) {
+		t.Errorf("let go %d cycles after it was given back", workspaceAge-1)
+	}
+}

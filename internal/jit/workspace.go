@@ -193,13 +193,9 @@ func DropIdleWorkspaces() {
 	}
 	workPool.Lock()
 	defer workPool.Unlock()
-	n := 0
-	for n < len(workPool.free) && workPool.free[n].turn < workTurn {
-		workPooled.Add(-int64(workPool.free[n].bytes))
-		n++
-	}
+	turn := workTurn
 	workTurn++
-	workPoolCut(n)
+	workPoolDrop(func(w *Workspace) bool { return w.turn < turn })
 }
 
 // PooledWorkspaceBytes is what the process's pooled workspaces keep: the
@@ -224,27 +220,29 @@ func workArm() {
 }
 
 // workAge lets go the pooled workspaces given back workspaceAge of the
-// pool's cycles before cycle or earlier: the oldest, at the pool's start.
+// pool's cycles before cycle or earlier, wherever they are in the pool: a
+// workspace is stamped with its cycle before it takes the pool's lock
+// (workStamp), so one given back by another goroutine meanwhile may lie
+// before it in the pool and be younger.
 func workAge(cycle uint64) {
 	workPool.Lock()
 	defer workPool.Unlock()
-	n := 0
-	for n < len(workPool.free) && workPool.free[n].cycle+workspaceAge <= cycle {
-		workPooled.Add(-int64(workPool.free[n].bytes))
-		n++
-	}
-	workPoolCut(n)
+	workPoolDrop(func(w *Workspace) bool { return w.cycle+workspaceAge <= cycle })
 }
 
-// workPoolCut takes the first n workspaces, the oldest, out of the pool,
-// whose bytes the caller has taken off workPooled. The caller holds the
-// pool's lock.
-func workPoolCut(n int) {
-	if n == 0 {
-		return
+// workPoolDrop lets go of the pooled workspaces gone says to, the others
+// kept in their order. The caller holds the pool's lock.
+func workPoolDrop(gone func(*Workspace) bool) {
+	kept := 0
+	for _, w := range workPool.free {
+		if gone(w) {
+			workPooled.Add(-int64(w.bytes))
+			continue
+		}
+		workPool.free[kept] = w
+		kept++
 	}
-	workIdle.Add(-int64(n))
-	rest := copy(workPool.free, workPool.free[n:])
-	clear(workPool.free[rest:])
-	workPool.free = workPool.free[:rest]
+	workIdle.Add(-int64(len(workPool.free) - kept))
+	clear(workPool.free[kept:])
+	workPool.free = workPool.free[:kept]
 }
