@@ -116,7 +116,7 @@ func keysOf[_ any](rc *bytecode.RegCode, pc int) uint64 {
 // the site's for good: what the interpreter then asks for is that root.
 func keySite[_ any](r *Runtime, cl *closure, pc int, site uint32) {
 	ic := &cl.ic[site]
-	if s := ic.shape; s != nil && s.next == nil && (s == noShape || s.proto == r.proto.object) {
+	if s := ic.shape; s != nil && s.untaken() && (s == noShape || s.proto == r.proto.object) {
 		if keys := keysOf[struct{}](cl.fn.RegCompiled(), pc); keys != 0 {
 			keyedRoot[struct{}](r, keys, ic)
 		}

@@ -391,3 +391,54 @@ func TestLiteralOfManyKeysHasOneLayout(t *testing.T) {
 		})
 	}
 }
+
+// A literal's site that has made its objects is no new site after a sweep
+// of the tree, which makes every transition weak and clears its root's
+// first (shape.untaken): each object an interpreted site made after a sweep
+// had asked the realm again for the root it had. A site that has made none
+// is new, and takes the realm's root as it first runs.
+func TestLiteralSiteKeyedAfterSweep(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `function mk(x) { return {a: x, b: 2} }
+		function later(x) { return {c: x, d: 2} }
+		var kept = mk(1)`)); err != nil {
+		t.Fatal(err)
+	}
+	site := func(name string) *propCache {
+		t.Helper()
+		cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+		rc := cl.fn.RegCompiled()
+		for pc, w := range rc.Code {
+			if w.Op() == bytecode.RNewObjectLit {
+				if pc < len(rc.Aux) && int(w.C()) < len(cl.ic) {
+					return &cl.ic[w.C()]
+				}
+			}
+		}
+		t.Fatalf("%s: no literal", name)
+		return nil
+	}
+	ic := site("mk")
+	root := ic.shape
+	if root == nil || root == noShape || root.untaken() {
+		t.Fatalf("mk's site has not made its object along a root: %+v", root)
+	}
+	sweepShapes[struct{}](r.shapes)
+	if root.next != nil {
+		t.Fatalf("the sweep left the root's first transition strong")
+	}
+	if root.untaken() {
+		t.Error("after a sweep, the root of a site that made objects is untaken")
+	}
+	if _, err := r.Run(compileForTest(t, `mk(2).a + later(3).c`)); err != nil {
+		t.Fatal(err)
+	}
+	if ic.shape != root {
+		t.Errorf("mk's site has another root after the sweep")
+	}
+	if s := site("later").shape; s == nil || s == noShape || s.untaken() {
+		t.Errorf("a site first run after the sweep has not made its object along a root: %+v", s)
+	}
+}

@@ -148,6 +148,16 @@ type shape struct {
 	weakOut int32
 }
 
+// untaken reports whether no object has taken a transition out of s: none
+// it holds (next, which it has before any other), and none a sweep made
+// weak that lived then (weakOut). A sweep clears next, and had made every
+// literal's root look untaken, so that each object an interpreted site made
+// after it asked the realm for the root it had, until an object made in Go
+// took the root's first transition again.
+func (s *shape) untaken() bool {
+	return s.next == nil && s.weakOut == 0
+}
+
 // transitions is how many transitions out of s live: those it holds, next
 // and more, and those a sweep made weak that lived then and no object has
 // taken since (weakOut). A sweep had cleared next and more and started the
