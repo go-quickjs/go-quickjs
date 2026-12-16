@@ -418,6 +418,7 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 		return 3
 	}
 	if r.jitOn() && b.IsBigInt() {
+		// A comparison's, of the operands, as rsCompare marks it.
 		r.regBigOf(st.c, pc, a, b, a)
 	}
 	if res == k.not {
