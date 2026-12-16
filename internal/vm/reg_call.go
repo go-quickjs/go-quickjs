@@ -1717,6 +1717,9 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr) *Object {
 	// With the room the site's objects came to need (outgrowProps learns
 	// it on a site's own root), where the literal says less: of the
 	// realm's root for {}, the room the site learned (literalkeys.go).
+	if int(w.B()) >= literalMapCacheSize {
+		return literalOwnTable[struct{}](r, int(w.B()))
+	}
 	ic := &cl.ic[w.C()]
 	if ic.shape == noShape && w.B() == 0 {
 		keyEmptySite[struct{}](r, ic)

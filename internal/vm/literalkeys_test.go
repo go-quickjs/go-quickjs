@@ -318,3 +318,65 @@ func testLiteralKeysCollision(t *testing.T, r *Runtime) {
 		t.Error("two lists of keys have one layout")
 	}
 }
+
+// A literal of literalMapCacheSize keys or more has one layout of its site's
+// own, which every object the site makes shares -- or, past what
+// new_object_lit takes, each object one of its own: the tree grows by one
+// shape for it at most, not one a key, and the objects answer, list, grow,
+// lose and freeze their keys as any other's.
+func TestLiteralOfManyKeysHasOneLayout(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{literalMapCacheSize - 1, literalMapCacheSize, 300} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{})
+			defer r.Close()
+			var b strings.Builder
+			b.WriteString("function make(v) { return {")
+			for i := range n {
+				fmt.Fprintf(&b, "k%d: v + %d, ", i, i)
+			}
+			b.WriteString("} }\n\"\"")
+			run := func(src string) string {
+				t.Helper()
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v.String().Go()
+			}
+			run(b.String())
+			before := r.shapes.count
+			got := run(`var a = make(0), b = make(100), c = make(7)
+				var keys = Object.keys(b)
+				String([keys.length, keys[0], keys[keys.length - 1], b.k5, a["k" + (keys.length - 1)], JSON.stringify(c).length > 0])`)
+			if want := fmt.Sprintf("%d,k0,k%d,105,%d,true", n, n-1, n-1); got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+			a, bo := globalObject(r, "a"), globalObject(r, "b")
+			switch {
+			case n > 255:
+				// Past what new_object_lit takes: each object a layout
+				// of its own (literalOwnTable).
+				if a.shape == bo.shape || !a.shape.unique {
+					t.Fatalf("two objects of the site: layouts %p and %p, unique %v; want one each of its own", a.shape, bo.shape, a.shape.unique)
+				}
+			case a.shape != bo.shape || a.shape.unique:
+				t.Fatalf("two objects of the site: layouts %p and %p, unique %v; want one shared", a.shape, bo.shape, a.shape.unique)
+			}
+			grew := r.shapes.count - before
+			if n >= literalMapCacheSize && grew > 2 || n < literalMapCacheSize && grew < n {
+				t.Errorf("the tree grew by %d shapes for %d keys", grew, n)
+			}
+			// Grown, shrunk, reconfigured and frozen, each object alone.
+			got = run(`b.extra = 1; delete c.k3; Object.defineProperty(a, "k2", {enumerable: false}); Object.freeze(c)
+				var d = make(1)
+				String([b.extra, Object.keys(b).length, "k3" in c, Object.keys(c).length, Object.keys(a).length, a.k2,
+					Object.isFrozen(c), Object.isFrozen(d), d.k3, Object.keys(d).length])`)
+			want := fmt.Sprintf("1,%d,false,%d,%d,2,true,false,4,%d", n+1, n-1, n-1, n)
+			if got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+		})
+	}
+}

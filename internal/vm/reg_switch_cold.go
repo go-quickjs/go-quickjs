@@ -106,9 +106,15 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 		regs[w.A()] = Obj(o)
 		return
 	}
+	keys := c.rc.ObjKeys[c.rc.Aux[pc]]
+	if n >= literalMapCacheSize && root != nil {
+		// A literal of many keys: a layout of the site's own, not a chain
+		// of one shape a key (literalLayout).
+		regs[w.A()] = Obj(literalLayout[struct{}](r, cl, ic, root, keys, vals))
+		return
+	}
 	o := newShapedLiteral(root.orRoot(ClassObject, r.proto.object), ClassObject, m)
 	along := root != nil
-	keys := c.rc.ObjKeys[c.rc.Aux[pc]]
 	for i, key := range keys {
 		name := cl.names[key]
 		if next := o.transition(name, propDefault); next != nil {

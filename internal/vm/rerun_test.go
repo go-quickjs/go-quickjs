@@ -428,12 +428,10 @@ func TestProgramRerunsMakingUpKeys(t *testing.T) {
 // A shape takes its budget from its parent: nothing it costs grows with its
 // depth. Asked of the root, the shapes of an object of a thousand properties
 // had walked half a million parents, and each new shape of any kind paid
-// for its own. A literal of a thousand keys grows from a root of its site's
-// own (siteRoot), which has no budget -- the tree's sweeps count its shapes,
-// where a budget of the root's had counted them to give them back with it --
-// and an object given a thousand keys one at a time from {} grows from the
-// realm's root for {}, whose budget bounds what the realm's literals' roots
-// grow (literalShapes).
+// for its own. An object given a thousand keys one at a time from {} grows
+// from the realm's root for {}, whose budget bounds what the realm's
+// literals' roots grow (literalShapes). A literal of a thousand keys grows
+// no chain at all: it has a layout of its own (literalOwnTable).
 func TestShapeChargedFromItsParent(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -459,6 +457,12 @@ func TestShapeChargedFromItsParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := v.Object().shape
+			if !c.budget {
+				if s == nil || !s.unique || s.n != 1000 {
+					t.Fatalf("a literal of a thousand keys: unique %v, %d keys; want a layout of its own of 1000", s != nil && s.unique, s.n)
+				}
+				return
+			}
 			if s == nil || s.unique || s.n != 1000 {
 				t.Fatalf("no shared layout of a thousand keys: %+v", s)
 			}

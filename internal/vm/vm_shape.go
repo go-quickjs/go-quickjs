@@ -859,7 +859,10 @@ const maxRoom = 252
 // its objects' room is what they used, V8's kSlackTrackingCounterStart.
 const slackTracking = 7
 
-// ancestorAt is the shape, of those s grew from or s itself, of n properties.
+// ancestorAt is the shape, of those s grew from or s itself, of n
+// properties. s is a shape JSON.parse made, all of whose ancestors are
+// shapes of fewer keys; a literal's layout of many keys (literalLayout) has
+// none.
 func (s *shape) ancestorAt(n int32) *shape {
 	for s.n > n {
 		s = s.parent
@@ -1066,6 +1069,11 @@ func (s *shape) reconfigured(i int32, flags propFlags) *shape {
 	}
 	a := s
 	for a.n > i {
+		if a.parent == nil {
+			// A layout that grew from no root, a literal's of many keys
+			// (literalLayout): no ancestor to replay from.
+			return nil
+		}
 		a = a.parent
 	}
 	c := a.child(shapeEdge{key: s.keys[i].key, flags: flags})
@@ -2391,6 +2399,11 @@ func checkShape(o *Object) {
 	for i := int(o.valn) - 1; i >= 0; i-- {
 		if s == nil || s.keys[i] != (propKey{s.key, s.flags}) {
 			panic("shape disagrees with table")
+		}
+		if s.parent == nil && int(s.n) == i+1 {
+			// A literal's layout of many keys, grown from no root
+			// (literalLayout): the keys before its last are its own.
+			return
 		}
 		s = s.parent
 	}

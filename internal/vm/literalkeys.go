@@ -293,3 +293,50 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 	}
 	return root
 }
+
+// literalMapCacheSize is the most keys a literal's objects take one shape a
+// key for: a literal of as many or more has one layout of its site's own,
+// which every object the site makes has (literalLayout).
+const literalMapCacheSize = 128
+
+// literalLayout is new_object_lit's object for a literal of
+// literalMapCacheSize keys or more, made at a site that has none yet: a
+// layout of the site's own, with every key, which the site keeps (its
+// cache's next, from root) for the objects it makes after. Grown one shape a
+// key, as a literal of fewer is, the module tables of bundled code -- a
+// compiler's diagnostic messages, 988 keys; a list of a browser's globals;
+// an HTML entity table in each tool that has one -- had held 7,800 shapes of
+// Web Tooling's 49,400 after loading, in 22 literals. The layout grows from
+// no root: its parent is nil, its keys its own, and a transition out of it
+// makes it a root the tree's sweeps walk from (noteRoot), as any root.
+//
+//go:noinline
+func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, keys []uint32, vals []Value) *Object {
+	t, proto := r.shapes, r.proto.object
+	n := len(keys)
+	ks := make([]propKey, n)
+	for i, key := range keys {
+		ks[i] = propKey{cl.names[key], propDefault}
+	}
+	s := &shape{tree: t, proto: proto, n: int32(n), keys: ks, key: ks[n-1].key, flags: propDefault}
+	chargeShape[struct{}](t, proto)
+	o := newShapedLiteral(s, ClassObject, n)
+	copy(o.vals()[:n], vals)
+	o.valn = uint32(n)
+	o.buildIndex()
+	ic.next, ic.s1 = s, root
+	return o
+}
+
+// literalOwnTable is new_object's object for a literal of
+// literalMapCacheSize properties or more that new_object_lit does not make
+// -- of more keys than it takes, or of computed keys, methods, accessors
+// or spreads -- with room for n: a layout of its own, which its
+// properties' definitions append to in place, as to a dictionary. Each
+// object the site makes has its own, such literals being, nearly always, a
+// module's tables, made once.
+//
+//go:noinline
+func literalOwnTable[_ any](r *Runtime, n int) *Object {
+	return newShapedLiteral(newUniqueShape(r.shapes, r.proto.object, nil, nil), ClassObject, n)
+}
