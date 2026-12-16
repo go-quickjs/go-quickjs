@@ -1309,8 +1309,41 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 		// arguments on the stack; a miss's call reads them back
 		// (jitGoWindowArgs).
 		site.GoWindow = true
+		site.Builtin = q.builtinTarget(rpc, w)
 	}
 	return q.singleCallSite(site)
+}
+
+// builtinTarget is the built-in the call w at register pc rpc learned
+// (tailBuiltinAt), where Go may make its call without asking anything of
+// the site or the built-in at each call (ssa.CallSite's Builtin, the
+// VM's jitCallBuiltinGo): a function of the code's realm with a native
+// body, none of Math's, which mathCall answers, not bound, nor
+// Function.prototype.call, nor a leaf jitGoDirect makes without a frame
+// (jitCallBuiltinFn), at a call of no marks (jitRegBuiltin). The code
+// holds it. 0 otherwise.
+func (q *jitCallCtx) builtinTarget(rpc int, w bytecode.RInstr) uintptr {
+	src := q.src
+	if rpc < len(q.rc.Marks) && q.rc.Marks[rpc] != 0 {
+		return 0
+	}
+	calls := src.calls(int(w.C()))
+	if uint(w.C()) >= uint(len(calls)) {
+		return 0
+	}
+	o := calls[w.C()].callee
+	if o == nil {
+		return 0
+	}
+	realm := src.realm()
+	fd := o.fn()
+	if fd == nil || fd.native == nil || fd.mathOp != 0 || fd.bound || o == realm.callFn || fd.realm != nil && fd.realm != realm.realm ||
+		jitLeafOp(fd.elemOp) || fd.elemOp == elemPush {
+		return 0
+	}
+	k := src.keep()
+	k.holders = append(k.holders, o)
+	return uintptr(unsafe.Pointer(o))
 }
 
 // unfed reports whether the call w at register pc rpc has fed nothing the

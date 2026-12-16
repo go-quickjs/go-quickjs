@@ -2357,8 +2357,10 @@ type jitState struct {
 	tailGiven uint64
 	// goWindow counts the built-ins' calls Go made on the callee's window
 	// native code wrote their operands to (abi.GoOpWindow,
-	// jitRegBuiltinMade). Last, as tailGiven.
-	goWindow uint64
+	// jitRegBuiltinMade), and goTarget those of them of the built-in the
+	// code compiled in (ssa.CallSite's Builtin, jitCallBuiltinGo). Last,
+	// as tailGiven.
+	goWindow, goTarget uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

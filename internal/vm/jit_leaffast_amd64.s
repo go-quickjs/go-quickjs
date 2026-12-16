@@ -130,6 +130,7 @@ GO_STUB(·jitForInStub, ·jitForInGo)
 GO_STUB(·jitCompareGoStub, ·jitCompareGo)
 GO_STUB(·jitCompareRestStub, ·jitCompareRestGo)
 GO_STUB(·jitCallStub, ·jitCallGo)
+GO_STUB(·jitCallBuiltinStub, ·jitCallBuiltinGo)
 
 // jitCompareStub is a branch's comparison Go makes whole (abi.GoStubCompare):
 // where the runs may call by the handlers (abi.Context's Region, the
@@ -173,6 +174,7 @@ STUB_ADDR(·jitForInStubAddr, ·jitForInStub)
 STUB_ADDR(·jitCompareStubAddr, ·jitCompareStub)
 STUB_ADDR(·jitCompareRestStubAddr, ·jitCompareRestStub)
 STUB_ADDR(·jitCallStubAddr, ·jitCallStub)
+STUB_ADDR(·jitCallBuiltinStubAddr, ·jitCallBuiltinStub)
 
 // jitRegExpRefillStub refills the active realm's matchBlock pool for n
 // captures (1..4) from native RegExp glue code: DI holds *jitRegExpScratch,

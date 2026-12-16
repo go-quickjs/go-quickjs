@@ -125,3 +125,107 @@ function loop(n) {
 		t.Errorf("%d calls on the window while the collector marks, %d stores through the barrier: want two at each", window, calls)
 	}
 }
+
+// builtinTargetSetup's loop calls T.cw, Array.prototype.copyWithin, which
+// the code compiles in as its site's built-in (ssa.CallSite's Builtin)
+// once the site has learned it: its function compared with it, the same
+// called by the routine that asks nothing of the site
+// (jitCallBuiltinGo). swap gives the property another function -- another
+// built-in, a script function, a bound function, another realm's
+// copyWithin -- which the compare misses, the call going the way it went
+// before.
+const builtinTargetSetup = `
+var T = [1, 2, 3, 1]
+T.cw = Array.prototype.copyWithin
+function loop(n) {
+	let s = 0, last
+	for (let i = 0; i < n; i++) {
+		s = (s * 31 + i) | 0; s ^= s >>> 5; s = (s * 31 + 7) | 0; s ^= s >>> 3
+		last = T.cw(3, i & 1)
+		s = (s + last.length + T[3]) | 0
+	}
+	return s + ':' + T.join() + ':' + (last === T)
+}
+function swap(f) { T.cw = f }
+var others = {
+	fill: Array.prototype.fill,
+	script: function (k, j) { return [this.length, k, j] },
+	bound: Array.prototype.copyWithin.bind([9, 8, 7, 6]),
+	back: Array.prototype.copyWithin,
+}
+`
+
+// A call of the built-in its site learned is made by the routine that
+// asks nothing of the site where the code finds its function to be the
+// built-in it compiled in, and gives the interpreter's results; a call of
+// any other function -- another built-in, a script function, a bound
+// function, another realm's copy of the same built-in -- misses the
+// compare and goes the way it went before, with the interpreter's results
+// too. Idle, and while the collector marks.
+func TestJITBuiltinCallTarget(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+				jitClobberCallsForTest(t)
+			}
+			want := newTestRuntime(t, Config{})
+			t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			rts := []*Runtime{want, r}
+			for _, rt := range rts {
+				if _, err := rt.Run(compileForTest(t, builtinTargetSetup)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := func(src string) {
+				t.Helper()
+				var got [2]string
+				for i, rt := range rts {
+					v, err := rt.Run(compileForTest(t, "''+("+src+")"))
+					if err != nil {
+						t.Fatalf("%s: %v", src, err)
+					}
+					got[i] = v.String().Go()
+				}
+				if got[0] != got[1] {
+					t.Fatalf("%s: the JIT's %q, the interpreter's %q", src, got[1], got[0])
+				}
+			}
+			for range 4 {
+				run("loop(500)")
+			}
+			jitNativeForTest(t, r, "loop")
+			target := r.jit.goTarget
+			run("loop(500)")
+			if got := r.jit.goTarget - target; got < 500 {
+				t.Errorf("%d calls of the built-in compiled in, in 500 turns, want 500", got)
+			}
+			// Another realm's copyWithin, which the swap gives T.
+			for _, rt := range rts {
+				re := rt.NewRealm()
+				v, err := rt.RunIn(re, compileForTest(t, "Array.prototype.copyWithin"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				others, err := rt.GetProp(Obj(rt.Global()), rt.Intern("others"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := rt.SetProp(others, rt.Intern("realm"), v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, k := range []string{"fill", "script", "bound", "realm", "back"} {
+				run("swap(others." + k + "), loop(200)")
+				run("loop(300)")
+			}
+		})
+	}
+}

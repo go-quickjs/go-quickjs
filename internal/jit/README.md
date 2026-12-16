@@ -4718,6 +4718,30 @@ bridge's levels, views, a wait while the collector marks -- reads the
 operands back to `GoArgs` first and clears the word's bit
 (`jitGoWindowArgs`, from `jitGoDirect` and `jitHostCall`), so that every
 other path reads them where it always has.
+
+What such a call's site and its built-in fix is decided when the code is
+compiled, as V8's code calls a C++ builtin its feedback settled on
+through its entry fixed at compile time, its target guarded first
+(js-typed-lowering.cc's ReduceBuiltin; js-call-reducer.cc's CheckIf
+`kWrongCallTarget`). The VM gives the site the built-in it learned
+(`ssa.CallSite`'s `Builtin`, the code holding it) where the call may be
+made of it without a question of the site -- a register call of no
+marks, a built-in of the code's realm with a native body, none of
+Math's, not bound, nor `Function.prototype.call`, nor a leaf `jitGoDirect`
+makes without a frame -- and the code, a call from its own level, not an
+inlined callee's, compares the window's function with it (one compare of
+its pointer word): the same, it goes to a routine of its own
+(`GoStubBuiltin`, the VM's `jitCallBuiltinGo`), the built-in in the
+call's description (`GoCallState`'s `Leaf`), which asks only what each
+call's state says -- the runtime's bridge, views, a wait while the
+collector marks, the level and its run (`jitCallLevel`), the realm, a
+call in tail position's depth, the site's learning -- and not what
+`jitCallQuick`, `jitCallOwn` and `jitRegBuiltin` asked of the site and
+the built-in at every call: the call's kind and count, its marks, its
+instruction decoded and switched on, the built-in's kind. Any other
+function goes to `GoStubCall` and the way it went before; a site whose
+learning is not settled, or whose call is deep in tail position, goes on
+there from the routine too.
 **The string routines.** On amd64 and arm64 the routines of a string's
 `+`, of Array.prototype.join and of a string's search are machine code of
 their own, laid from

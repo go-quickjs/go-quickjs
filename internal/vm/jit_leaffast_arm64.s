@@ -131,6 +131,7 @@ GO_STUB(·jitForInStub, ·jitForInGo)
 GO_STUB(·jitCompareGoStub, ·jitCompareGo)
 GO_STUB(·jitCompareRestStub, ·jitCompareRestGo)
 GO_STUB(·jitCallStub, ·jitCallGo)
+GO_STUB(·jitCallBuiltinStub, ·jitCallBuiltinGo)
 
 // jitCompareStub is amd64's: the feedback block's routine where the runs
 // may call by the handlers, R30 as native code left it; else Go's.
@@ -170,6 +171,7 @@ STUB_ADDR(·jitForInStubAddr, ·jitForInStub)
 STUB_ADDR(·jitCompareStubAddr, ·jitCompareStub)
 STUB_ADDR(·jitCompareRestStubAddr, ·jitCompareRestStub)
 STUB_ADDR(·jitCallStubAddr, ·jitCallStub)
+STUB_ADDR(·jitCallBuiltinStubAddr, ·jitCallBuiltinStub)
 
 // jitRegExpRefillStub is amd64's: R0 holds *jitRegExpScratch, R17 holds n,
 // R15 holds the return address. Preserves R0 and R30.

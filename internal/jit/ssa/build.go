@@ -2629,6 +2629,17 @@ type CallSite struct {
 	// place (abi.GoOpWindow), not to the context's GoArgs, which Go would
 	// copy there.
 	GoWindow bool
+	// Builtin, of such a call (GoWindow), is the address of the built-in
+	// the site learned, which the VM keeps alive with the code and found
+	// fit for the call to make it so -- of the code's realm, with a native
+	// body, none of Math's, not bound, at a register call of no marks --
+	// as V8's code calls a C++ builtin its feedback settled on through its
+	// entry fixed at compile time, guarded by the target's compare
+	// (js-call-reducer.cc's CheckIf kWrongCallTarget): the code compares
+	// the call's function with it and, the same, calls Go's routine that
+	// asks nothing of the site (abi.GoStubBuiltin); any other function, the
+	// way a call of Go of a function goes. 0 for none.
+	Builtin uintptr
 	// Unused, of a leaf's call (GoLeaf), says that nothing reads its result
 	// but, at most, whether it is truthy (resultUnused): the instruction
 	// after the call drops it, branches on it -- keeping it only where it

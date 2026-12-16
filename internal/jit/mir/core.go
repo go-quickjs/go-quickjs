@@ -8442,6 +8442,21 @@ func windowGoCall(v *ssa.Value, site *ssa.CallSite) bool {
 	return len(v.Args) > abi.MaxGoArgs && site.Window != 0 && !site.Super && !site.Forward && site.Accessor == ssa.AccessorNone
 }
 
+// goBuiltinOf is the built-in builtin a call of Go of the built-in its
+// site learned (ssa.CallSite's Builtin, goWindowSite) compares its
+// function with, for its description st, which names it (Leaf): where Go
+// may make the call by the encoding's routine that asks nothing of the
+// site (abi.GoStubBuiltin) -- from the level's own code, not an inlined
+// callee's, setting the frame's pc, with a keep cell, through
+// goCallingLive's routines; 0 otherwise, the call going GoStubCall's way.
+func goBuiltinOf(st *abi.GoCallState, saving bool, builtin uintptr, enc abi.Encoding) uintptr {
+	if builtin == 0 || saving || enc.GoStubs[abi.GoStubBuiltin] == 0 || enc.CallGo == 0 || st.Inline != 0 || !st.SetsPC || st.Keep == abi.NoKeep || len(st.Args) != 0 {
+		return 0
+	}
+	st.Leaf = builtin
+	return builtin
+}
+
 // goWindowSite reports whether v, a call of Go (ssa.CallSite's Go), is a
 // built-in's call its site learned (ssa.CallSite's GoWindow), a plain or
 // a method call of its function's operands: it writes them to the

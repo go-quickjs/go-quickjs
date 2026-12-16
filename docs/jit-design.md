@@ -3971,8 +3971,39 @@ the bridge's own cost, below).
    baseline tier's time. jitIn now checks a call and its callee before it
    weighs the level, so that a call of a built-in, most of those it does
    not make, no longer takes a level and puts it back, about 3 ns.
-   Left: the rest of that glue -- the site's questions asked again at
-   each call, the operands copied to the VM's stack.
+   Done too, the rest of that glue V8's code does not have: a built-in's
+   call from optimized code hands its operands over in the callee's
+   window past the VM's stack's top, memory the collector scans, and Go
+   calls the built-in on them in place, with no copy to the stack and no
+   clear (`abi.GoOpWindow`); and a site whose cache learned a built-in
+   compares the call's function with it and goes to a routine of its own
+   (`abi.GoStubBuiltin`, the VM's `jitCallBuiltinGo`), which asks only
+   what each call's state says, not what the code fixed when it was
+   compiled (internal/jit/README.md, "Calls of Go"). Measured on a
+   Ryzen 9 9950X3D2 (the micro-benchmarks with the JIT, four placements
+   a side, the layout lock regenerated in each build):
+   `builtin_call_args1` 52.6 to 45.1 ns a turn and `builtin_call_args3`
+   55.9 to 47.0, the window 7.2% and 9.2% of it and the compiled target
+   7.6% and 6.8%, against the 6 to 8 ns a call projected;
+   `json_stringify_built` 226 to 204 ns; the micro-benchmarks 0.998 by
+   the geometric mean, none 3% or more slower at every placement; Octane
+   +0.7%, Are We Fast Yet +0.5% and Web Tooling's steady runs +0.1% (two
+   placements a side), and no difference in what the JIT did over any
+   suite (`jitdiff`). Left: what Go still asks and does at each call,
+   about 29 ns of `builtin_call_args1`'s 45 between the call's routine
+   and the built-in's body (a CPU profile on a Threadripper PRO 9985WX):
+   `jitRegBuiltinMade`'s own work -- the frame's pc and bookkeeping, the
+   stack's top and high water -- about 7 ns, the built-in's frame
+   (`nativeFrame`) 4, `jitCallBuiltin`'s judgment of the run and its
+   checks after the call 3, the routine's own 3, the level and its run
+   (`jitCallLevel`) 2, the call's end (`jitStubDoneViews`) 2, the site
+   cache's write (`jitRegBuiltinLearn`), the interrupt's tick and the
+   compile due about 1.3 each; V8's code makes only the builtin's exit
+   frame at each call. A call at a site whose cache learned no built-in
+   still writes its operands to the context's `GoArgs` and goes
+   `jitCallGo`'s way, and one from an inlined callee's frame
+   `jitGoDirect`'s, which reads a window's operands back to `GoArgs`
+   first (`jitGoWindowArgs`).
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers
@@ -4593,7 +4624,10 @@ Left open from this step, besides the handlers' entry above:
   `jitCallGo` and `jitCallBuiltin` (a CPU profile on a Threadripper PRO
   9985WX: 56 and 69 ns a turn, the path between the call's routine and
   the built-in's frame about 23 and 27 ns of it, `jitRegBuiltinMade`'s
-  own time, the copy and the clear among it, 6 and 8 ns);
+  own time, the copy and the clear among it, 6 and 8 ns). Done since:
+  the operands handed over in the callee's window and the built-in
+  compiled in as the call's target, with what they measured and what is
+  left (item 1 of "What is left after the one loop");
 - source-map's `doQuickSort`, whose inlined comparator's `sub` leaves
   native code at every call in some runs, at the base too: landed, below
   ("Operators inlined that met nothing").

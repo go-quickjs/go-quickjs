@@ -4667,6 +4667,14 @@ func (r *Runtime) jitRegBuiltin(cl *closure, c *regCode, w bytecode.RInstr, rpc 
 			return nil, nil
 		}
 	}
+	jitRegBuiltinLearn(r, cl, w, o)
+	return o, fd
+}
+
+// jitRegBuiltinLearn has the cache of the site of register call w, closure
+// cl's, learn the built-in o it calls, as regCallSlow has it learn one
+// (regCallNative), for the interpreter's calls.
+func jitRegBuiltinLearn(r *Runtime, cl *closure, w bytecode.RInstr, o *Object) {
 	if calls := cl.regCalls; uint(w.C()) < uint(len(calls)) {
 		if e := &calls[w.C()]; e.callee != o || e.kind != regCallNative {
 			if !cl.regCallsHeld {
@@ -4675,7 +4683,6 @@ func (r *Runtime) jitRegBuiltin(cl *closure, c *regCode, w bytecode.RInstr, rpc 
 			*e = regCallCache{callee: o, kind: regCallNative}
 		}
 	}
-	return o, fd
 }
 
 // jitRegNativeMade calls fd, o's native body, on this with args: in a frame

@@ -653,8 +653,10 @@ feedback block's `jitIn` (`abi.Encoding`'s `JITIn` and `JITInFast`), one
 compare of the context's word at each; where it is 0 -- the Go table, no
 native handlers -- it goes to Go as before. A site that learned a
 built-in, whose operands the code writes to the callee's window
-(`abi.GoOpWindow`), goes to its routine alone, which reads them back
-to the context for any other call.
+(`abi.GoOpWindow`), goes to its own routines alone -- `GoStubBuiltin`
+where its function is the built-in the code compiled in (`ssa.CallSite`'s
+`Builtin`), `GoStubCall` otherwise -- which read them back to the
+context for any call they do not make on the window.
 
 `jitIn` takes the call where a call handler would make it the same way:
 

@@ -123,6 +123,7 @@ type a64Compiler struct {
 	goCatch     arm64.Label
 	goCatches   []a64GoFail
 	catches     []a64CatchStub
+	goBuiltin   uintptr
 	live        arm64.Label
 	liveUsed    bool
 	// bigLive, bigLiveUsed and goCallBig are amd64's.
@@ -2074,7 +2075,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		c.frameCallOut(it.v)
 		if it.flags != 0 {
-			c.goCallWindow(it.v, it.op, true)
+			c.goCallWindow(it.v, it.op, true, 0)
 		} else {
 			c.goCallOp(it.v, it.op, true)
 		}
@@ -4483,6 +4484,22 @@ func (c *a64Compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub arm6
 			c.a.Bind(jump)
 		} else {
 			c.movImm(a64B, target)
+		}
+		if b := c.goBuiltin; b != 0 {
+			// As amd64's: the window's function compared with the built-in
+			// compiled in, the same to GoStubBuiltin.
+			other := c.a.NewLabel()
+			c.a.Load(a64D, a64Ctx, abi.OffStackTop)
+			c.a.Load(a64D, a64D, 0)
+			c.a.Load(a64C, a64Ctx, abi.OffStackBase)
+			c.a.AddLsl(a64D, a64C, a64D, 4)
+			c.a.Load(a64D, a64D, c.enc.RefOffset)
+			c.movImm(a64C, uint64(b))
+			c.a.Cmp(a64D, a64C, true)
+			c.a.BCond(arm64.NE, other)
+			c.movImm(a64B, c.enc.GoStubs[abi.GoStubBuiltin])
+			c.a.Bind(other)
+			c.movImm(a64C, uint64(uintptr(unsafe.Pointer(st))))
 		}
 		c.a.Br(a64B)
 	} else {
@@ -8305,7 +8322,7 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 	if goWindowSite(v, site) {
 		// As amd64's: a built-in's call its site learned, its operands to
 		// the callee's window.
-		c.goCallWindow(v, goOpWord(site), false)
+		c.goCallWindow(v, goOpWord(site), false, site.Builtin)
 		return
 	}
 	c.goCallOp(v, goOpWord(site), false)
@@ -12280,11 +12297,12 @@ func (c *a64Compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
 // top, in D, the room checked first, past the register snapshot where
 // saving says the call goes through the saving routine, its word saying
 // so (abi.GoOpWindow).
-func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64, saving bool) {
+func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64, saving bool, builtin uintptr) {
 	vs := int32(c.enc.ValueSize)
 	op |= abi.GoOpWindow
 	method := op>>abi.GoOpKindShift&0xff == abi.GoCallMethod
 	st, _ := c.goState(op, v.Index, v, nil)
+	builtin = goBuiltinOf(st, saving, builtin, c.enc)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	room := int64(len(v.Args) + 1)
 	if method {
@@ -12308,13 +12326,13 @@ func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64, saving bool) {
 	// stored again while the collector marks.
 	c.windowHighWater(int(room))
 	c.windowShade(v, method, snap)
-	c.goCatch = c.catchStub(v)
+	c.goCatch, c.goBuiltin = c.catchStub(v), builtin
 	if saving {
 		c.goCalling(st, &stub)
 	} else {
 		c.goCallingLive(v, st, stub)
 	}
-	c.goCatch = 0
+	c.goCatch, c.goBuiltin = 0, 0
 	c.a.Load(a64A, c.kvr(), c.keepDisp(v.Index)+c.enc.NumOffset)
 	c.setG(v, a64A)
 }

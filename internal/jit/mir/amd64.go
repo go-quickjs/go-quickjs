@@ -154,6 +154,10 @@ type compiler struct {
 	goCatch   amd64.Label
 	goCatches []goFail
 	catches   []catchStub
+	// goBuiltin is, while a call of Go of the built-in its site learned is
+	// emitted (ssa.CallSite's Builtin), the built-in's address, which
+	// goCallingLive compares the call's function with; 0 otherwise.
+	goBuiltin uintptr
 	// probe is the megamorphic probe of the code's reads, and of its
 	// writes, which its sites share (megaProbe), if any uses one.
 	probe     [2]amd64.Label
@@ -1951,7 +1955,7 @@ func (c *compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		c.frameCallOut(it.v)
 		if windowGoCall(it.v, it.site) {
-			c.goCallWindow(it.v, it.op, guard, true)
+			c.goCallWindow(it.v, it.op, guard, true, 0)
 		} else {
 			c.goCallOp(it.v, it.op, guard, true)
 		}
@@ -5279,7 +5283,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 	if goWindowSite(v, site) {
 		// A built-in's call its site learned: its operands to the callee's
 		// window, where Go calls it on them in place.
-		c.goCallWindow(v, goOpWord(site), guard, false)
+		c.goCallWindow(v, goOpWord(site), guard, false, site.Builtin)
 		return
 	}
 	c.goCallOp(v, goOpWord(site), guard, false)
@@ -8947,11 +8951,12 @@ func (c *compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
 // past the register snapshot the saving routine pushes at the frame's
 // end (savingCall), where saving says the call goes through it, at the
 // frame's end otherwise (goCallingLive).
-func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving bool) {
+func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving bool, builtin uintptr) {
 	vs := int32(c.enc.ValueSize)
 	op |= abi.GoOpWindow
 	method := op>>abi.GoOpKindShift&0xff == abi.GoCallMethod
 	st, _ := c.goState(op, v.Index, v, nil)
+	builtin = goBuiltinOf(st, saving, builtin, c.enc)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	room := int32(len(v.Args) + 1)
 	if method {
@@ -8980,9 +8985,9 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving b
 		c.goCalling(st, &stub)
 		c.goCatch = 0
 	} else {
-		c.goCatch = c.catchStub(v)
+		c.goCatch, c.goBuiltin = c.catchStub(v), builtin
 		c.goCallingLive(v, st, stub)
-		c.goCatch = 0
+		c.goCatch, c.goBuiltin = 0, 0
 	}
 	c.a.Load(scratchA, c.kvr(), c.keepDisp(v.Index)+c.enc.NumOffset)
 	c.setG(v, scratchA)
@@ -13477,6 +13482,26 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 			c.a.Jcc(amd64.CondE, goOn)
 			c.movImm(scratchB, c.enc.JITInFast)
 			c.a.Bind(goOn)
+		}
+		if b := c.goBuiltin; b != 0 {
+			// The built-in the site learned, compiled in (ssa.CallSite's
+			// Builtin): the window's function, its pointer word, compared
+			// with it, and the same, to the routine that asks nothing of
+			// the site (GoStubBuiltin), as V8's code guards a call's target
+			// before it calls the builtin directly; any other, GoStubCall.
+			other := c.a.NewLabel()
+			c.a.Load(scratchA, regCtx, abi.OffStackTop)
+			c.a.Load(scratchA, scratchA, 0)
+			c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+			c.a.AddMem(scratchA, regCtx, abi.OffStackBase)
+			c.a.Load(scratchA, scratchA, c.enc.RefOffset)
+			c.movImm(scratchC, uint64(b))
+			c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+			c.a.Jcc(amd64.CondNE, other)
+			c.movImm(scratchB, c.enc.GoStubs[abi.GoStubBuiltin])
+			c.a.Bind(other)
+			c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
+			c.a.LeaLabel(scratchA, back)
 		}
 		c.a.JmpReg(scratchB)
 	} else {

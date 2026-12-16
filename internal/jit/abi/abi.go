@@ -2837,8 +2837,15 @@ const (
 	GoStubCharCode
 	// GoStubCall is a call of a function, a plain one's or a method's
 	// (ssa.GoCall of kind 0 or GoCallMethod), of no more operands than
-	// GoArgs holds: what GoFast takes, and goes where GoFast would go.
+	// GoArgs holds, or of its operands in the callee's window (GoOpWindow):
+	// what GoFast takes, and goes where GoFast would go.
 	GoStubCall
+	// GoStubBuiltin is such a call, of its operands in the callee's window,
+	// of the built-in its site learned, which the code compiled in
+	// (ssa.CallSite's Builtin, GoCallState's Leaf) and found the call's
+	// function to be: what GoStubCall takes, Go asking nothing of the site
+	// nor of the built-in, and going where GoStubCall goes otherwise.
+	GoStubBuiltin
 	// NumGoStubs is how many there are.
 	NumGoStubs
 )
