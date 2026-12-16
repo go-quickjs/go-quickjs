@@ -3,12 +3,14 @@
 package verify
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
 	"golang.org/x/arch/x86/x86asm"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -35,14 +37,14 @@ func TestMirAnnotated(t *testing.T) {
 			ssa.Optimize(f)
 			plain, err := mir.CompileAMD64With(f, enc, mir.Settings())
 			if err != nil {
-				t.Fatalf("%s (%d): %v", src, i, err)
+				failCompile(t, src, i, "plain", err)
 			}
 			if plain.Marks != nil || plain.Listing != "" {
 				t.Fatalf("%s (%d): marks without Annotate", src, i)
 			}
 			mc, err := mir.CompileAMD64With(f, enc, annotated())
 			if err != nil {
-				t.Fatalf("%s (%d): %v", src, i, err)
+				failCompile(t, src, i, "annotated", err)
 			}
 			// The same instructions: not the same bytes, which hold the
 			// addresses of what each compile makes (its exits').
@@ -60,7 +62,16 @@ func TestMirAnnotated(t *testing.T) {
 	}
 }
 
-// ops is c's instructions' operations, in order.
+// A recovered compiler panic keeps its stack separately from its message.
+func failCompile(t *testing.T, src string, i int, mode string, err error) {
+	t.Helper()
+	var ce *crash.Error
+	if errors.As(err, &ce) {
+		t.Fatalf("%s (%d, %s): %v\n%s", src, i, mode, err, ce.Stack)
+	}
+	t.Fatalf("%s (%d, %s): %v", src, i, mode, err)
+}
+
 // annotated is the package's switches (mir.Settings) with Annotate set,
 // for a test's compiles of its own.
 func annotated() mir.Options {
@@ -69,6 +80,7 @@ func annotated() mir.Options {
 	return o
 }
 
+// ops is c's instructions' operations, in order.
 func ops(c *mir.Code) string {
 	var out []byte
 	for off := 0; off < c.Text; {
