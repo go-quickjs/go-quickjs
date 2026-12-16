@@ -141,6 +141,23 @@ type shape struct {
 	// extend its array in place (extendKeys): the next child's are a copy.
 	next  *shape
 	index *propIndex
+	// weakOut is how many of the transitions out of the shape a sweep made
+	// weak are not taken again, of those that lived at the sweep
+	// (sweepShapes, weakChild): with next and more, the transitions it has
+	// (transitions).
+	weakOut int32
+}
+
+// transitions is how many transitions out of s live: those it holds, next
+// and more, and those a sweep made weak that lived then and no object has
+// taken since (weakOut). A sweep had cleared next and more and started the
+// count again from none.
+func (s *shape) transitions() int {
+	n := len(s.more) + int(s.weakOut)
+	if s.next != nil {
+		n++
+	}
+	return n
 }
 
 // protoRoot is the first root kept on ps, the own layout of an object that
@@ -420,18 +437,17 @@ const (
 	// 215 of Octane's Gameboy emulator -- had a shape of its own each time,
 	// and every cache met a new shape with each.
 	maxShapeDepth = 1020
-	// maxShapeFanout is the most transitions out of a shape past its root.
-	// More means keys chosen at run time, which a cache would not keep up
-	// with.
-	maxShapeFanout = 64
-	// maxRootFanout is the most out of a root, V8's for any map
-	// (kMaxNumberOfTransitions). Objects of many kinds start from one root,
-	// JSON.parse's and new Object()'s from the same one, so that its first
-	// keys are the kinds of object a program has met: at 64 a program that
-	// had met 65 made no shared layout for any new one. Further along, the
-	// same limit kept the shapes of objects that are tables of keys, and
-	// the collector marked them: 650 ns to parse a new key where 64 took 586.
-	maxRootFanout = 1536
+	// maxShapeFanout is the most transitions out of a layout that live: past
+	// it an object's next layout is its own (shape.transitions). Objects of
+	// many kinds start from one root, JSON.parse's and new Object()'s from
+	// the same one, so that its first keys are the kinds of object a program
+	// has met, and a layout of one key -- {constructor}, a function's
+	// prototype given its methods; {__esModule}, a module's exports given
+	// its names -- is the start of as many. A limit of 64 past a root had
+	// given 252 such objects of a Web Tooling bundle layouts of their own as
+	// it loaded, and a root's limit of 64 had made no shared layout for a
+	// program's 65th kind of object.
+	maxShapeFanout = 1536
 	// maxShapes is the most shapes a tree holds: a guard against a
 	// runaway, some 450 MB of layouts, which no program whose live layouts
 	// fit comes near. The tree is no bound on what a program's layouts
@@ -441,7 +457,7 @@ const (
 	// program's own keys call for it, one object, or the next objects of
 	// one layout, have a layout of their own: too many properties
 	// (maxShapeDepth), too many transitions out of a layout
-	// (maxShapeFanout, maxRootFanout), a table of keys a keyed store makes
+	// (maxShapeFanout), a table of keys a keyed store makes
 	// (fastPropertiesSoftLimit), as in V8. At 1<<16 the cap had been a
 	// bound every object in the runtime met: a program whose caches and
 	// code held most of it -- Web Tooling's tools, one after another in a
@@ -1014,7 +1030,7 @@ func (s *shape) child(e shapeEdge) *shape {
 	if t.count >= t.sweepAt && !shapeRoom[struct{}](t) {
 		return nil
 	}
-	if len(s.more) >= maxShapeFanout && (s.parent != nil || len(s.more) >= maxRootFanout) {
+	if s.transitions() >= maxShapeFanout {
 		t.stats.Fanout++
 		return nil
 	}

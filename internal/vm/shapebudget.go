@@ -41,15 +41,15 @@ import (
 // is asked in while the collector marks.
 //
 // The tree refuses no shape for its count short of the runaway's cap: one
-// object, or the next objects of one layout, have a layout of their own
-// only where their own keys call for it (maxShapeDepth, maxShapeFanout,
-// maxRootFanout, fastPropertiesSoftLimit), as in V8, and ShapeStats counts
-// each. Its cap had been 65,536 shapes and a bound every object met: once
-// full, every object the runtime made had a layout of its own, which no
-// cache kept, until a collection and a sweep made room -- for good where
-// the check of the collection kept itself alive (sweepMark), and between
-// two collections where caches and code held most of the tree, as Web
-// Tooling's tools in one runtime held 54,000 to 62,000 shapes.
+// object, or the next objects of one layout, have a layout of their own only
+// where their own keys call for it (maxShapeDepth, maxShapeFanout,
+// fastPropertiesSoftLimit), and ShapeStats counts each. Its cap had been
+// 65,536 shapes and a bound every object met: once full, every object the
+// runtime made had a layout of its own, which no cache kept, until a
+// collection and a sweep made room -- for good where the check of the
+// collection kept itself alive (sweepMark), and between two collections
+// where caches and code held most of the tree, as Web Tooling's tools in one
+// runtime held 54,000 to 62,000 shapes.
 //
 // The walk starts from the roots: the tree's own (shapeTree.root, its poly
 // root) and those it was told of as they grew their first transition
@@ -299,6 +299,7 @@ func sweepShapes[_ any](t *shapeTree) {
 		s := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		n++
+		s.weakOut = 0
 		from := uintptr(unsafe.Pointer(s))
 		if c := s.next; c != nil {
 			if c.parent == s {
@@ -312,6 +313,15 @@ func sweepShapes[_ any](t *shapeTree) {
 			stack = append(stack, c)
 		}
 		s.more = nil
+	}
+	// Each shape's weak transitions that live, counted anew against the
+	// transitions it may have (transitions): the walk set the count of
+	// every shape that lives to none, a shape's parent, the shape its
+	// transition leaves, among them.
+	for _, w := range t.weakEdges {
+		if c := w.Value(); c != nil && c.parent != nil {
+			c.parent.weakOut++
+		}
 	}
 	t.count, t.settled = n, n
 	t.stats.Sweeps++
@@ -362,6 +372,9 @@ func weakChild[_ any](s *shape, e shapeEdge) *shape {
 		return nil
 	}
 	delete(t.weakEdges, k)
+	if s.weakOut > 0 {
+		s.weakOut--
+	}
 	c := w.Value()
 	if c == nil {
 		return nil
@@ -545,8 +558,8 @@ type ShapeStats struct {
 	Full int
 	// Depth is those given one for having more properties than a shared
 	// layout holds (maxShapeDepth), Fanout those that would have taken
-	// a transition out of a layout that has the most it may (maxShapeFanout,
-	// maxRootFanout), and Dictionary those a keyed store made a table of
+	// a transition out of a layout that has the most it may
+	// (maxShapeFanout), and Dictionary those a keyed store made a table of
 	// keys (fastPropertiesSoftLimit).
 	Depth, Fanout, Dictionary int
 	// Sweeps is the tree's sweeps (sweepShapes), Live what the last found

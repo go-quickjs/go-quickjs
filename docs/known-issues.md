@@ -513,8 +513,9 @@ Paths are relative to this repository; `go-intl:` paths are in
   that runs one `Program` for each request in one realm gets there, and so does
   one that calls `Eval` for each, with new bytecode each time; a realm for each
   request does not, its `Object.prototype` giving its shapes back (KI-65).
-- **Status:** fixed. A literal's root and the shapes grown from it hold one
-  another, and are garbage together, so they are the tree's to count, not
+- **Status:** the growth is fixed; what the fixes cost is not, and the
+  regressions marked open below are to be fixed. A literal's root and the
+  shapes grown from it hold one another, and are garbage together, so they are the tree's to count, not
   their prototype's: a sweep counts what lives anew (`sweepShapes`), and a
   root is out of the count once the code that made it stops running
   (`settleSites`): there is one for each literal of the code that lives, which is no growth
@@ -589,7 +590,12 @@ Paths are relative to this repository; `go-intl:` paths are in
     `MarkCompactCollector::ClearPotentialSimpleMapTransition` and
     `ClearFullMapTransitions`, `src/heap/mark-compact.cc:3527`, `:3841`),
     and a map's transitions are bounded only by `kMaxNumberOfTransitions`
-    (`transitions.h:150`). Here they are strong until a sweep: a Go weak
+    (`transitions.h:150`), 1,536, as a layout's are here (`maxShapeFanout`),
+    counting those that live, a sweep's weak ones among them. A layout past
+    its root had been bounded at 64, and each sweep had begun its count
+    again, so that which objects had layouts of their own was the sweeps'
+    timing (`TestShapeFanoutCountsWhatLives`). Here transitions are strong
+    until a sweep: a Go weak
     pointer costs some 0.3 us to make and 7 ns to follow, and
     `shape.next`, which native handlers and the JIT read directly, stays a
     pointer. Before, a sequence of programs, each with layouts of its own
@@ -599,6 +605,16 @@ Paths are relative to this repository; `go-intl:` paths are in
     full for esprima, every object of which had a layout of its own
     (`TestShapesReclaimed`, `TestShapeSweepKeepsIdentity`,
     `TestShapeSiteRootAfterFull`, `TestJITShapeSweep`).
+  - Open, a regression to be fixed: what a sweep costs a shape. The
+    micro-benchmarks `json_parse_new_layout` and
+    `json_stringify_new_layout` take about twice as long as with a layout
+    bounded at 64 transitions (+69% and +135% with the JIT on a Ryzen 9
+    9950X3D2), past which such objects had layouts of their own: each of
+    their objects is given a key no other has, and so a shape in the tree.
+    Some 40% of it is the sweep's, which learns that a shape died only by a
+    Go weak pointer to it, a span special the runtime adds
+    (`getOrAddWeakHandle`, some 0.3 us a shape), each transition it made
+    weak then a lookup in the tree's `weakEdges`.
 
 ### KI-68 Code run once stays for what it left in a realm's tables
 - **Where:** `internal/vm/vm.go` (`templateObject`), `vm_shape.go` (`chainCell`)
