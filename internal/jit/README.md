@@ -2322,7 +2322,7 @@ replace each guard of one operand in the loop -- `indexedof`, `arrayof`,
 `objectof`, an unboxing -- with the copy's, which dominates it
 (`repeated`): NavierStokes' `lin_solve` makes no guard of its arrays or
 its factor at an inner turn, Crypto's `am3` none of its arrays. Which
-loops: TurboFan's (`PeelInnerLoops`, loop-peeling.cc 218-236), a leaf
+loops are planned peeled: TurboFan's (`PeelInnerLoops`, loop-peeling.cc 218-236), a leaf
 loop of the function with its callees inlined -- no loop inside it of
 its frame's own code, of a callee inlined in it or that callee's
 callees, each of the functions a call of several inlines at once among
@@ -2349,7 +2349,123 @@ the inlined frames around it, and no total for the compile bounds the
 copies. A loop the lowering left entered at
 its test is not peeled, as its copy would be the test alone. A loop not
 peeled is built as before, and peeling refuses nothing (`Func`'s `Peel`
-counts both by reason). A loop the builder makes of a built-in's call --
+counts both by reason).
+
+Which loops planned peeled are built peeled is decided once the loop's
+own blocks are built (`decidePeel`), not as the blocks are planned, when
+nothing is known of what a value is before the loop. translate meets a
+peeled loop's copy before the loop and fills the loop's own blocks first
+-- its header and those that reach a back edge without passing it, the
+callees inlined in it among them -- its header unsealed while the copy's
+back edges into it are not filled. It then looks in the blocks every
+turn runs, those dominating each of the loop's back edges, for a guard
+of one operand that reads no memory, whose operand is invariant: defined
+outside the loop, a phi of the header's whose slot every back edge
+leaves as it found it (`peekVar`, readVar's walk without making a phi),
+a hoistable value of such operands, a guard of one operand of such (an
+`objectof`, which takes no depth: an object's property is two values
+on), or a load of a cell of such operands that the loop kills nothing of
+(`loadsAgain`) -- a method a loop's `this.at(i)` reads from `this`'s
+prototype, the global binding `Math` and its `min`. Or a property's
+cell (`OpPropCell`), a guard that reads memory, of such an object, whose
+shapes and cell the loop kills nothing of (`shapeGuard`): in the copy
+the walk finds the object of its shape and the cell, which the loop's
+then is. What the loop kills is load elimination's own account
+(facts.go's `cellKills`, which the walk's `kills` calls, and
+`cellReads`, the classes a cell's facts are held by): a store to an
+object's property of one shape kills that shape's cell, not a method's
+on a prototype; a call that may run code, everything. Not a constant,
+which Optimize folds; not a value a guard of the same op checks in a
+block every way to the loop comes through (`guardedBefore`): the
+lowering's copy of the loop's test, or any above it past the joins
+between (`dominatorOf`), since a guard reads no memory and nothing on the
+way takes it back; nor a load such a guard checks, or a shape so checked,
+with nothing on any way between that kills it (`loadGuardedBefore`,
+`shapeCheckedBefore`, `eachBefore`; a constructor's adding write counts
+as a check of the shape it adds to). A header's phi is compared by its
+value before the loop. These take the loop's guard out peeled or not.
+Each look ends at a loop before this one, so that of loops one after
+another each looks at the code since the last: looking back to the
+function's start, a compile's time would grow with their square. And not
+the guard that an object escape analysis takes up
+(`madeBefore`, its own test: `poolTake`, `objectCandidate`) is an
+object, nor of its shape and prototype's cells, which its allocation
+answers either way. What is loaded of such an object is judged as any
+load: its allocation says nothing of what its properties hold, and a
+loop that calls a literal's own method loads the function and checks it
+at every turn unless it is peeled. But for
+a load of a prototype's cell of an object left unmade (`holderStays`:
+nothing in the blocks before the loop or in it needs the object made):
+escape analysis makes it a holder's cell, which load elimination gives
+no place, so that the load and its checks are in the loop peeled or not:
+method_call_leaf's loop, which calls `o.same` of its prototype, stays
+unpeeled. All of this is of code compiled from a function's start. Code
+entered at a loop for on-stack replacement loads the object from its
+slot, which was not made before in the code's own blocks, and each guard
+of it is a guard like any other. A value an outer
+loop's header carries is a phi that header made while it waited for its
+back edges, which the inner loop is built before: where no instruction
+of the outer loop's register code may write its slot (`unwrittenIn`:
+each instruction's results, a call's destination, window and receiver,
+a handler's register; not a captured binding, assigned in its cell, nor
+a loop entered past its header), the phi is the slot's value on the
+one way into the outer loop, and a phi of one value but itself is that
+value (`beforeLoops`), as Optimize finds them once the headers are
+sealed: a constant there, an object made before, or a phi of numbers
+whose unboxing `unboxPhis` folds (`numberPhi`), is no guard to peel
+for, and a guard of that value before the outer loop, or of the outer
+loop's phi in its body, repeats the inner loop's (`guardedBefore`, past
+the headers). With one,
+the copy is built after the loop, and the copy's guard takes the loop's
+out (`repeated`). With none, the copy is dropped before any of it is
+filled (`unpeel`): the edges from outside go to the header again, and the
+blocks only the copy reached are dropped with the callees planned again
+for it (`cloneFrame`, the frame's `copyInlined`), so the loop is built
+as a build that planned no copy builds it, LICM hoisting its arithmetic of
+invariants as there (`Peel`'s `Unguarded` counts these). A copy with no
+guard to take out had bought nothing and cost a second build of the
+loop's body, its values and its exits: more than half of the loops planned
+peeled in the micro-benchmarks and Octane, two in five of Web Tooling's.
+This is
+V8-like, not V8's rule: TurboFan's `LoopPeeler` peels every innermost
+loop of up to `kMaxPeeledNodes` nodes, whatever it holds, and its later
+passes fold what the copy did not need; ours peels the loops whose copy
+has a guard to take out, and LICM hoists the rest. The builder decides on
+what it knows as it builds, which is not all Optimize learns after.
+`TestJITPeelsWhereAGuardLeaves` holds the choice to the truth -- each
+function a corpus compiled built with every loop peeled and with none,
+optimized, and the guards of invariants one has that the other does not
+-- with a list of the loops that differ (internal/vm's
+`testdata/jit_peel_residue.txt`), which only shrinks, each by its cause
+as the builder's verdict has it (`PeelVerdict`). Peeled for nothing: for
+a guard one repeats that is made before, past where the builder looks;
+for a kind a guard of another op proves; for a guard of an object made
+before the loop; for an unboxing of a phi of numbers, which only Optimize
+sees once the loops around are built. Missed: a guard that reads memory
+(a length, an element, a property's cell of a site of many shapes); a
+property's cell whose object's shape is known at the loop either way,
+where the finding of the cell leaves and no check; a guard in a callee
+inlined of a value passed to it; a comparison of two invariants; and a
+guard the builder takes to go without a copy that stays, of a constant or
+of an object kept made. The last two are open (docs/jit-design.md). Every
+run judges the same functions: the test's runtime asks for a function by
+its own count alone and refuses each compile once noted (`noteOnly`), its
+scripts read a clock that steps at each look, and it collects between
+scripts and never in one.
+DeltaBlue's Plan.execute and addConstraintsConsumingTo had been missed,
+listed as a callee's argument: their loops store an element's
+value, which a write counted as killing every cell had made their
+methods' loads variant, and each turn loaded and checked them, DeltaBlue
+6.8% slower.
+The test names the loops its builds do not come to, which it cannot
+judge. Nine loops that call a literal's method or index its arrays, left
+unpeeled because the object was made before them, had gone unseen so:
+a sweep of the shape tree in the test's run left the literals of the
+functions compiled after it unplanned, and a build ends there.
+Deciding on Optimize's own facts, as a pass over the built SSA, is open
+(docs/jit-design.md).
+
+A loop the builder makes of a built-in's call --
 forEach, some, every, find, findIndex, map, filter, reduce -- its callback
 inlined (`inlineCallback`), is peeled as it is made (`peelForEach`), by the
 same rule: its first turn, at the index it starts from where that is below

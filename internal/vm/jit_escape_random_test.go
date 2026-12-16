@@ -511,7 +511,10 @@ func TestJITEscapeTakeOperand(t *testing.T) {
 					// sees: built again as it was.
 					code, n = regRebuiltVirtualsForTest(t, r, "held")
 				}
-				// Its two, in its loop and in the loop's peeled iteration.
+				// Its two in its loop and two in the loop's copy: the loop
+				// loads Holder and Inner from their global bindings and
+				// checks each is the constructor it was, which the copy
+				// takes out (ssa's decidePeel).
 				if code && n != 4 {
 					t.Errorf("%+v: held leaves %d objects unmade, want 4", c, n)
 				}

@@ -28,6 +28,9 @@ type Workspace struct {
 	// RecordRefusals has the builds made in it record the calls they do
 	// not inline and why (Func's InlineRefusals), as a report asks.
 	RecordRefusals bool
+	// Peel, for a test, says which loops the builds made in it peel
+	// (PeelMode): those peelable takes unless it says otherwise.
+	Peel           PeelMode
 	values         arena.Arena[Value]
 	refs           arena.Arena[*Value]
 	states         arena.Arena[FrameState]

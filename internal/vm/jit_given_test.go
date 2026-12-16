@@ -4,7 +4,11 @@ package vm
 
 import (
 	"runtime"
+	"sync"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // givenSetup's functions each give a closure they make to a method with a
@@ -150,6 +154,53 @@ func TestJITGivenClosures(t *testing.T) {
 	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
 		r := jitAgreesForTestWith(t, c, givenSetup, givenRounds(true)...)
 		t.Logf("%+v: %d materialized", c, r.jit.materialized)
+	}
+}
+
+// A closure given to a method's loop is inlined there where the loop's
+// planned peeled iteration is dropped: hasIndex's loop guards nothing
+// defined outside it -- its receiver's check and its bound's load and
+// unboxing are its test's, made before the loop -- so the builder drops
+// its copy (ssa's unpeel), and the callee frames planned for the copy go
+// with it. One left planned had the second build, which inlines the
+// closure, find a frame of it never built and refuse itself (ssa's
+// unmadeAlone): has, whose hasSome's loop was so, was compiled with
+// nothing inlined. hasSome's loop is peeled now: it loads this.storage
+// and checks its kind at every turn, which its copy takes out.
+func TestJITGivenClosureInADroppedCopy(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var mu sync.Mutex
+	unguarded := 0
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			if fn.Name == "hasAt" {
+				mu.Lock()
+				unguarded = max(unguarded, f.Peel.Unguarded)
+				mu.Unlock()
+			}
+		}
+	})
+	built := jitBuiltIfRegForTest(t)
+	var rounds []string
+	for range 6 {
+		rounds = append(rounds, "(() => { let r; for (let i = 0; i < 30; i++) r = hasAt(vec, 3) + hasAt(vec, 99); return r })()")
+	}
+	const setup = givenSetup + `
+	Vec.prototype.hasIndex = function (fn) { for (let i = this.firstIdx; i < this.lastIdx; i += 1) { if (fn(i)) { return true } } return false }
+	function hasAt(v, k) { const r = v.hasIndex((x) => x === k); return r ? 'yes' : 'no' }`
+	r := jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	mu.Lock()
+	defer mu.Unlock()
+	inlined, called, ok := jitInlinedAtForTest(r, built, "hasAt")
+	if !ok || inlined != 1 || called != 1 {
+		t.Errorf("hasAt compiled %v, inlines %d calls, %d closures not made; want 1, 1", ok, inlined, called)
+	}
+	// hasIndex's loop, inlined in hasAt, built with its copy dropped.
+	if unguarded == 0 {
+		t.Error("hasAt: no loop's copy dropped")
 	}
 }
 

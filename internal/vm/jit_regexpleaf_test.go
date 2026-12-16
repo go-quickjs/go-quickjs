@@ -105,9 +105,10 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 			leaves++
 		}
 	}
-	// In find's loop and the loop's peeled iteration.
-	if leaves != 2 {
-		t.Fatalf("find's code has %d leaves' calls of exec, want 2", leaves)
+	// In find's loop, which reads re from a global at every turn, a load,
+	// and is not peeled (ssa's decidePeel).
+	if leaves != 1 {
+		t.Fatalf("find's code has %d leaves' calls of exec, want 1", leaves)
 	}
 	fast, rx := r.jit.leafFast, r.jit.rxNative
 	v, err := r.Run(compileForTest(t, `''+find(200) + ' ' + booms(100)`))
@@ -131,8 +132,8 @@ function booms(n) { var out = []; for (var i = 0; i < n; i++) out.push(boom(i ==
 			leaves++
 		}
 	}
-	if leaves != 2 || r.jit.compiled != 1 {
-		t.Errorf("find compiled %d times, its code with %d leaves' calls of exec; want once, with 2", r.jit.compiled, leaves)
+	if leaves != 1 || r.jit.compiled != 1 {
+		t.Errorf("find compiled %d times, its code with %d leaves' calls of exec; want once, with 1", r.jit.compiled, leaves)
 	}
 }
 

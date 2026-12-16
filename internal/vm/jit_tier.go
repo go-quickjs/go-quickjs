@@ -1153,7 +1153,7 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 	if life.tierBudget -= work; life.tierBudget > 0 {
 		return false
 	}
-	if m := jitFeedbackMark(cl); jitRegMarkMoved(cl, life, m) {
+	if m := jitFeedbackMark(cl); jitRegMarkMoved(cl, life, m) && !r.jitTest.noteOnly {
 		life.tierBudget, life.tierMark = max(life.tierBudget, jitRegBudget(r.jitICThreshold, c)), m
 		return false
 	}

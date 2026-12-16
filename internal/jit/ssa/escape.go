@@ -690,6 +690,16 @@ func (e *escaper) getPlan(v *Value) (escPlan, bool) {
 }
 
 // candidates finds the pools' takes the code may not make.
+// objectCandidate reports whether v, a call poolTake gives site of, makes
+// an object escape analysis takes up, not an array: an object literal's
+// with no operands, or a constructor's receiver (candidates; the peeling
+// decision's madeBefore).
+func objectCandidate(v *Value, site *CallSite) bool {
+	literal := site.Literal && site.Alloc && !site.Array && site.Argc == 0 && !site.Shared && len(v.Args) == 0
+	receiver := site.Receiver && !site.Derived && site.Parent == 0 && site.Via == 0 && len(v.Args) >= 1
+	return literal || receiver
+}
+
 func (e *escaper) candidates() bool {
 	f := e.f
 	for _, b := range f.Blocks {
@@ -698,10 +708,8 @@ func (e *escaper) candidates() bool {
 			if site == nil {
 				continue
 			}
-			literal := site.Literal && site.Alloc && !site.Array && site.Argc == 0 && !site.Shared && len(v.Args) == 0
-			receiver := site.Receiver && !site.Derived && site.Parent == 0 && site.Via == 0 && len(v.Args) >= 1
 			arrLen, isArray := arrayCandidateLen(f, v, site)
-			if !literal && !receiver && !isArray {
+			if !objectCandidate(v, site) && !isArray {
 				continue
 			}
 			if e.role == nil {

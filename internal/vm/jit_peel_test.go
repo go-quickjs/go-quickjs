@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -97,14 +98,14 @@ const peelSetup = `
 		for (var j = 0; j < n; j++) for (var i = 0; i < a.length; i++) s += a[i] + j
 		return s
 	}
-	function keys(o) {
+	function keys(o, m) {
 		var s = ''
-		for (var k in o) s += k + o[k]
+		for (var k in o) s += k + o[k] * m
 		return s
 	}
-	function values(a) {
+	function values(a, m) {
 		var s = 0
-		for (var v of a) s += v
+		for (var v of a) s += v * m
 		return s
 	}
 	function P(v) { this.v = v }
@@ -132,7 +133,7 @@ const peelSetup = `
 		return a.length
 	}
 	function* gen(n) { for (var i = 0; i < n; i++) { var s = 0; for (var j = 0; j < 3; j++) s += j; yield s + i } }
-	function genSum(n) { var s = 0; for (var v of gen(n)) s += v; return s }
+	function genSum(n, m) { var s = 0; for (var v of gen(n)) s += v * m; return s }
 	var nums = [], strs = [], ps = [], as = [], objs = []
 	for (var i = 0; i < 200; i++) { nums.push(i); ps.push(new P(i)); objs.push({v: i}) }
 	for (var i = 0; i < 10; i++) as.push(nums.slice(0, i * 7))
@@ -143,9 +144,15 @@ const peelSetup = `
 // A peeled loop does what the interpreter does: of no turn, one or many,
 // left in its peeled iteration and in a later turn by a guard (a string
 // where numbers were), by a return and by a throw, for-in's and for-of's
-// steps, a callee inlined in it and a loop of an inlined callee, a try in
-// it, a generator's loop, which suspends and is not peeled, and the
-// non-suspending loop inside it, which is.
+// steps, a callee inlined in it and a loop of an inlined callee, and a
+// generator's loop, which suspends and is not peeled. Each loop peeled
+// guards a value defined outside it -- a parameter it unboxes, an array it
+// reads -- which its peeled iteration takes out of it (ssa's decidePeel).
+// A loop with a try in it is not: Go goes on at its handler inside the
+// loop with every slot loaded again, so that no value the loop reads is
+// the same on every way into it, and its copy would take nothing out; nor
+// is gen's inner loop, of its own counter alone. Each answer is the
+// interpreter's, peeled or not.
 func TestJITPeeledLoops(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -153,7 +160,7 @@ func TestJITPeeledLoops(t *testing.T) {
 	rounds := []string{}
 	for range 30 {
 		rounds = append(rounds, `sum(nums, 2)`, `scale(x, nums, 3, 150)`, `find(nums, 77)`, `nested(nums, 3)`,
-			`keys({a: 1, b: 2, c: 3})`, `values(nums)`, `inlined(ps)`, `outer(as)`, `thrower(objs)`, `genSum(20)`)
+			`keys({a: 1, b: 2, c: 3}, 2)`, `values(nums, 2)`, `inlined(ps)`, `outer(as)`, `thrower(objs)`, `genSum(20, 2)`)
 	}
 	rounds = append(rounds,
 		// No turn, one, and the first turn's guards failing.
@@ -167,7 +174,7 @@ func TestJITPeeledLoops(t *testing.T) {
 		`thrower([null])`, `thrower([objs[0], null, objs[1]])`,
 		`(function () { try { return throwsOut([null]) } catch (e) { return e.constructor.name } })()`,
 		`(function () { try { return throwsOut([{}, {}, null]) } catch (e) { return e.constructor.name } })()`,
-		`genSum(0)`, `genSum(1)`,
+		`genSum(0, 2)`, `genSum(1, 2)`, `values(nums, 'k')`, `keys({a: 1}, 'k')`, `genSum(3, 'k')`,
 		`sum(nums, 2)`, `inlined(ps)`, `outer(as)`)
 	for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}, {budget: 1}, {threshold: true, budget: 2, deopt: 2}} {
 		t.Run(fmt.Sprintf("%+v", c), func(t *testing.T) {
@@ -180,12 +187,15 @@ func TestJITPeeledLoops(t *testing.T) {
 				return
 			}
 			// Each function's loop peeled, and run natively; genSum's,
-			// whose loop steps the generator, and gen's inner loop, which
-			// does not suspend.
-			for _, name := range []string{"sum", "scale", "find", "nested", "keys", "values", "inlined", "inner", "outer", "thrower", "genSum"} {
+			// whose loop steps the generator.
+			for _, name := range []string{"sum", "scale", "find", "nested", "keys", "values", "inlined", "inner", "outer", "genSum"} {
 				if e := regEntryNamedForTest(r, name); peeled[name] == 0 || e == nil || e.code == nil {
 					t.Errorf("%s: %d loops peeled, code %v", name, peeled[name], e != nil && e.code != nil)
 				}
+			}
+			// thrower's, with its try, run natively and not peeled.
+			if e := regEntryNamedForTest(r, "thrower"); peeled["thrower"] != 0 || e == nil || e.code == nil {
+				t.Errorf("thrower: %d loops peeled, code %v; want none peeled", peeled["thrower"], e != nil && e.code != nil)
 			}
 			// inner's, inlined in outer's loop, which holds it and is not
 			// peeled.
@@ -235,6 +245,8 @@ func TestJITOSRIntoAPeeledLoop(t *testing.T) {
 // cell of its own. Kept in the cell planning took by the instruction, the
 // loop's call overwrote the first character with each it read, and a
 // lexer's strings began with their second character ("ss." for "ts.").
+// str's loop reads s.b, whose check that s is an object its peeled
+// iteration takes out of the loop, so that it is peeled.
 func TestJITPeeledCallsKeepApart(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -250,7 +262,7 @@ func TestJITPeeledCallsKeepApart(t *testing.T) {
 			var out = '', ch
 			do {
 				ch = getc(s)
-				if (ch === ')' || ch === null) break
+				if (ch === ')' || ch === null || s.b === null) break
 				out += ch
 			} while (true)
 			return out
@@ -282,13 +294,316 @@ func TestJITPeeledCallsKeepApart(t *testing.T) {
 	}
 }
 
+// A loop of Math.min(i, 500) reads Math and its min at every turn, a load
+// of the global binding's cell and of the property's, and guards each is
+// the object and the function it was: no operand defined outside the
+// loop, but loads of cells of such, which load elimination finds again in
+// the peeled iteration where the loop writes nothing (ssa's loadsAgain).
+// mins' inner loop is peeled, and its guards leave it; minsStored's,
+// which writes a global binding at every turn, is not, its copy dropped.
+// So is fills' loop, which stores to a global typed array it read before
+// the loop too: its check of the array is the one before the loop, peeled
+// or not (ssa's loadGuardedBefore), as Mandreel's heap's were, whose loops
+// had been peeled for nothing. fillsFresh's, which reads it in the loop
+// alone, is peeled.
+// Unpeeled, mins' loop made its five loads and checks at every turn, half
+// as fast as peeled. Each answer is the interpreter's, Math.min replaced
+// between runs too.
+func TestJITPeelsALoopOfAGlobalsLoad(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		var global_res = 0
+		function mins(n) {
+			var r = 0
+			for (var j = 0; j < n; j++) {
+				for (var i = 0; i < 1000; i++) r = Math.min(i, 500)
+				global_res = r
+			}
+			return r
+		}
+		function minsStored(n) {
+			var r = 0
+			for (var j = 0; j < n; j++) {
+				for (var i = 0; i < 1000; i++) { r = Math.min(i, 500); global_res = r }
+			}
+			return r + global_res
+		}
+		var heap = new Int32Array(64)
+		function fills(n) {
+			var s = heap[0]
+			for (var i = 1; i < n; i++) heap[i] = s + i
+			return heap[n - 1]
+		}
+		function fillsFresh(n) {
+			for (var i = 1; i < n; i++) heap[i] = i * 3
+			return heap[n - 1]
+		}
+	`
+	var mu sync.Mutex
+	type peel struct {
+		loops, unguarded int
+		guards           []ssa.Op
+	}
+	got := map[string]*peel{}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			mu.Lock()
+			defer mu.Unlock()
+			if f.FrameAt != 0 && fn.Name == "fills" {
+				// Code entered at the loop's header reads the array in the
+				// loop alone, and is peeled.
+				return
+			}
+			p := got[fn.Name]
+			if p == nil {
+				p = &peel{}
+				got[fn.Name] = p
+			}
+			p.loops, p.unguarded = max(p.loops, f.Peel.Loops), max(p.unguarded, f.Peel.Unguarded)
+			for _, c := range f.PeelGuards() {
+				p.guards = append(p.guards, c.Guard.Op)
+			}
+		}
+	})
+	var rounds []string
+	for range 20 {
+		rounds = append(rounds, `mins(20)`, `minsStored(20)`, `fills(64)`, `fillsFresh(64)`)
+	}
+	rounds = append(rounds, `(Math.min = Math.max, mins(3) + minsStored(3))`, `mins(3) + minsStored(3)`,
+		`(heap = new Float64Array(8), fills(8) + fillsFresh(8))`, `fills(8) + fillsFresh(8)`)
+	r := jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	mu.Lock()
+	defer mu.Unlock()
+	m, s := got["mins"], got["minsStored"]
+	if e := regEntryNamedForTest(r, "mins"); m == nil || e == nil || e.code == nil {
+		t.Fatalf("mins: not compiled")
+	}
+	if m.loops == 0 || slices.Contains(m.guards, ssa.OpObjectOf) || slices.Contains(m.guards, ssa.OpSameObject) {
+		t.Errorf("mins: %d loops peeled, guards of invariants left in a loop %v; want its inner loop peeled, none left", m.loops, m.guards)
+	}
+	if s == nil || s.loops != 0 || s.unguarded == 0 {
+		t.Errorf("minsStored: %+v; want no loop peeled, its inner loop's copy dropped", s)
+	}
+	if f := got["fills"]; f == nil || f.loops != 0 || f.unguarded == 0 {
+		t.Errorf("fills: %+v; want its function's code's loop's copy dropped", f)
+	}
+	if f := got["fillsFresh"]; f == nil || f.loops == 0 {
+		t.Errorf("fillsFresh: %+v; want its loop peeled", f)
+	}
+}
+
+// A loop of DeltaBlue's Plan.execute reads this.at, a method of this's
+// prototype, and this.v.at, one of the collection's, at every turn, and
+// checks each is the function it was, while it writes each element's
+// value, a property of another shape: the write kills that shape's cell
+// alone (ssa's cellKills, load elimination's own account), and the
+// methods' loads are the copy's again, their checks with them. run's loop
+// is peeled, and none of those checks is left in it; runGlobal's, which
+// writes a global binding at every turn, a property of the global
+// object's that kills every property's cell, is not, its copy dropped:
+// this's check is the one before the loop, whose test reads this.size.
+// Unpeeled, run's loop loaded and checked both methods at
+// every turn, DeltaBlue 6.8% slower. Each answer is the interpreter's,
+// the method replaced between runs too.
+func TestJITPeelsALoopOfAMethodsLoad(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		function Coll() { this.elms = [] }
+		Coll.prototype.at = function (i) { return this.elms[i] }
+		Coll.prototype.size = function () { return this.elms.length }
+		function Box(v) { this.value = v }
+		function Plan(n) { this.v = new Coll(); for (var i = 0; i < n; i++) this.v.elms.push(new Box(i)) }
+		Plan.prototype.at = function (i) { return this.v.at(i) }
+		Plan.prototype.size = function () { return this.v.size() }
+		Plan.prototype.run = function run() {
+			for (var i = 0; i < this.size(); i++) { var b = this.at(i); b.value = b.value + 1 }
+			return this.at(0).value
+		}
+		var last = null
+		Plan.prototype.runGlobal = function runGlobal() {
+			for (var i = 0; i < this.size(); i++) { var b = this.at(i); b.value = b.value + 1; last = b }
+			return this.at(0).value
+		}
+		var plan = new Plan(50)
+	`
+	var mu sync.Mutex
+	type peel struct {
+		loops, unguarded int
+		guards           []ssa.Op
+	}
+	got := map[string]*peel{}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			mu.Lock()
+			defer mu.Unlock()
+			if f.FrameAt != 0 {
+				return
+			}
+			p := got[fn.Name]
+			if p == nil {
+				p = &peel{}
+				got[fn.Name] = p
+			}
+			p.loops, p.unguarded = max(p.loops, f.Peel.Loops), max(p.unguarded, f.Peel.Unguarded)
+			for _, c := range f.PeelGuards() {
+				p.guards = append(p.guards, c.Guard.Op)
+			}
+		}
+	})
+	var rounds []string
+	for range 30 {
+		rounds = append(rounds, `plan.run()`, `plan.runGlobal()`)
+	}
+	rounds = append(rounds, `(Coll.prototype.at = function (i) { return this.elms[i + 1] || this.elms[0] }, plan.run() + plan.runGlobal())`,
+		`plan.run() + plan.runGlobal()`)
+	jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	mu.Lock()
+	defer mu.Unlock()
+	if p := got["run"]; p == nil || p.loops == 0 || slices.Contains(p.guards, ssa.OpSameObject) {
+		t.Errorf("run: %+v; want its loop peeled, no check of a method left in it", p)
+	}
+	if p := got["runGlobal"]; p == nil || p.loops != 0 || p.unguarded == 0 {
+		t.Errorf("runGlobal: %+v; want no loop peeled, its copy dropped", p)
+	}
+}
+
+// A loop reading properties a read before it has checked, a join between
+// them, is not peeled for the checks: the read before comes before the loop
+// on every way, and load elimination and Optimize take the loop's out
+// without a copy. Where one of the ways calls what may run any code, the
+// object's shape is checked and its property loaded anew at every turn
+// unless the loop is peeled, and it is. Each answer is the interpreter's.
+func TestJITPeelsByWhatIsCheckedPastAJoin(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		var last = 0, o = {a: {x: 1.5}, b: 2}
+		function past(o, n, k) {
+			var s = o.a.x
+			if (k) s += k
+			for (var i = 0; i < n; i++) s += o.a.x
+			return s
+		}
+		function killed(o, n, k) {
+			var s = o.a.x
+			if (k) last = Object.keys(o).length
+			for (var i = 0; i < n; i++) s += o.a.x
+			return s
+		}
+	`
+	var mu sync.Mutex
+	got := map[string]*ssa.PeelCounts{}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			mu.Lock()
+			defer mu.Unlock()
+			if f.FrameAt != 0 {
+				return
+			}
+			if got[fn.Name] == nil {
+				got[fn.Name] = new(ssa.PeelCounts)
+			}
+			c := got[fn.Name]
+			c.Loops, c.Unguarded = max(c.Loops, f.Peel.Loops), max(c.Unguarded, f.Peel.Unguarded)
+		}
+	})
+	var rounds []string
+	for range 30 {
+		rounds = append(rounds, `past(o, 50, 0) + past(o, 50, 3)`, `killed(o, 50, 4) + killed(o, 50, 0) + last`)
+	}
+	rounds = append(rounds, `(o.a = {x: 2}, past(o, 50, 3) + killed(o, 50, 5) + last)`)
+	jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	mu.Lock()
+	defer mu.Unlock()
+	if c := got["past"]; c == nil || c.Loops != 0 || c.Unguarded == 0 {
+		t.Errorf("past: %+v; want no loop peeled, its copy dropped", c)
+	}
+	if c := got["killed"]; c == nil || c.Loops == 0 {
+		t.Errorf("killed: %+v; want its loop peeled", c)
+	}
+}
+
+// An inner loop's unboxing of a value its outer loop carries is a guard of
+// an invariant the copy takes out only where the outer loop writes it:
+// one the outer loop leaves alone is, once the outer header is sealed, the
+// constant it was before the loop, whose unboxing Optimize folds, and the
+// builder decides so of the outer phi from the outer loop's register code
+// (ssa's beforeLoops), not peeling the inner loop. The nests of Octane's
+// zlib and Mandreel, compiled from C, had been peeled for nothing.
+func TestJITPeelsAnOuterPhiOnlyWhereWritten(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		function unwritten(n) {
+			var step = 3, s = 0
+			for (var i = 0; i < n; i++) {
+				for (var j = 0; j < 10; j++) s = (s + step) | 0
+			}
+			return s
+		}
+		function written(n, a) {
+			var step = 3, s = 0
+			for (var i = 0; i < n; i++) {
+				for (var j = 0; j < 10; j++) s = (s + step) | 0
+				step = a[i & 3]
+			}
+			return s
+		}
+		var arr = [1, 2.5, 4, 8]
+	`
+	var mu sync.Mutex
+	type peel struct{ loops, unguarded int }
+	got := map[string]*peel{}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			mu.Lock()
+			defer mu.Unlock()
+			if f.FrameAt != 0 {
+				return
+			}
+			p := got[fn.Name]
+			if p == nil {
+				p = &peel{}
+				got[fn.Name] = p
+			}
+			p.loops, p.unguarded = max(p.loops, f.Peel.Loops), max(p.unguarded, f.Peel.Unguarded)
+		}
+	})
+	var rounds []string
+	for range 30 {
+		rounds = append(rounds, `unwritten(20)`, `written(20, arr)`)
+	}
+	jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	mu.Lock()
+	defer mu.Unlock()
+	if p := got["unwritten"]; p == nil || p.loops != 0 || p.unguarded == 0 {
+		t.Errorf("unwritten: %+v; want its inner loop not peeled, its copy dropped", p)
+	}
+	if p := got["written"]; p == nil || p.loops == 0 {
+		t.Errorf("written: %+v; want its inner loop peeled", p)
+	}
+}
+
 // peelPolySetup's loops, each innermost and peeled, hold calls of several
 // functions inlined at once: two, every one inlined (two); three, far not
 // inlined -- a loop of its own -- and made natively past the checks of
 // those that are (three, chars, whose peeled turn calls far first); and
 // the same, each inlined function calling far from its frame (framed), and
 // one function inlined calling it so (mids). Each result the loop's first
-// turn makes is a string the later turns append to (chars, mids).
+// turn makes is a string the later turns append to (chars, mids). Each
+// loop guards a value defined outside it, which its peeled iteration takes
+// out of it (ssa's decidePeel): fs's kind, read at every turn, and mids'
+// o, whose a it reads.
 const peelPolySetup = `
 	function inc(o, x) { return o.a + x }
 	function dbl(o, x) { return o.a * x }
@@ -305,7 +620,7 @@ const peelPolySetup = `
 	function polyThree(fs, o, n) { let s = ''; for (let i = 0; i < n; i++) s = s + fs[i % fs.length](o, i); return s.length + s }
 	function chars(fs, o, n) { let s = ''; for (let i = 0; i < n; i++) s += fs[i % fs.length](o, i); return s }
 	function framed(fs, o, n) { let s = ''; for (let i = 0; i < n; i++) s += fs[i % fs.length](o, i); return s }
-	function mids(o, n) { let s = ''; for (let i = 0; i < n; i++) s += mid(o, i); return s }
+	function mids(o, n) { let s = ''; for (let i = 0; i < n; i++) s += mid(o, i + o.a); return s }
 	var o = {a: 3}
 `
 
@@ -323,6 +638,11 @@ func TestJITPeeledPolymorphicCalls(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	// Run by the native handlers. Run by the Go table's loop, the loops'
+	// feedback has Go go on after an instruction of their turn, at an
+	// entry inside the loop that loads every slot, so that no value the
+	// loop reads is the same on every way into it: none is peeled.
+	nativeForTest(t, true)
 	rounds := []string{}
 	for range 40 {
 		rounds = append(rounds, `polyTwo(two, o, 50)`, `polyThree(three, o, 50)`, `chars(first, o, 40)`,

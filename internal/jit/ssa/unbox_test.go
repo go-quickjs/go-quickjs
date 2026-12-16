@@ -568,7 +568,9 @@ func TestBuildNoEntriesAfterCallsOfGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := BuildWith(p, goCallsFeedback{})
+	// Its loop peeled, though no guard leaves it (PeelAll): the calls
+	// are in the copy as in the loop.
+	f, err := BuildIn(&Workspace{Peel: PeelAll}, p, goCallsFeedback{})
 	if err != nil {
 		t.Fatal(err)
 	}

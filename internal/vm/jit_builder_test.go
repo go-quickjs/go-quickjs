@@ -290,18 +290,22 @@ func TestJITStringBuilderAppendsInPlace(t *testing.T) {
 // the rope's left, copied nowhere. Each append after the loop's first is in
 // place, n-2 of a call's n; where the start is no empty string, the peeled
 // iteration's addition begins the builder (ssa's stringBuilders' starts),
-// and every append of the loop is, n-1.
+// and every append of the loop is, n-1. Each loop steps by d, which its
+// turn unboxes: a guard of a value defined outside the loop, which the
+// peeled iteration takes out, so that the loop is peeled (ssa's
+// decidePeel); a loop of s += p alone guards nothing defined outside it
+// and is not.
 func TestJITPeeledStringBuilderFlat(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	setup := `
 		const e = String.fromCharCode(0xe9), high = String.fromCharCode(0xd83d), low = String.fromCharCode(0xde00)
-		function empty(p, n) { let s = ''; for (let i = 0; i < n; i++) s += p; return s }
-		function bracket(p, n) { let s = '['; for (let i = 0; i < n; i++) s += p; return s }
-		function accent(p, n) { let s = e; for (let i = 0; i < n; i++) s += p; return s }
-		function long(p, n) { let s = '` + strings.Repeat("0123456789", 7) + `'; for (let i = 0; i < n; i++) s += p; return s }
-		function pair(p, n) { let s = high; for (let i = 0; i < n; i++) s += p; return s }`
+		function empty(p, n, d) { let s = ''; for (let i = 0; i < n; i += d) s += p; return s }
+		function bracket(p, n, d) { let s = '['; for (let i = 0; i < n; i += d) s += p; return s }
+		function accent(p, n, d) { let s = e; for (let i = 0; i < n; i += d) s += p; return s }
+		function long(p, n, d) { let s = '` + strings.Repeat("0123456789", 7) + `'; for (let i = 0; i < n; i += d) s += p; return s }
+		function pair(p, n, d) { let s = high; for (let i = 0; i < n; i += d) s += p; return s }`
 	cases := []struct {
 		name, piece string
 		flat        bool
@@ -339,7 +343,7 @@ func TestJITPeeledStringBuilderFlat(t *testing.T) {
 				}
 				const n = 16
 				for _, c := range cases {
-					call := fmt.Sprintf("%s(%s, %d)", c.name, c.piece, n)
+					call := fmt.Sprintf("%s(%s, %d, 1)", c.name, c.piece, n)
 					for range 20 {
 						if _, err := r.Run(compileForTest(t, call)); err != nil {
 							t.Fatal(err)
@@ -391,15 +395,16 @@ func TestJITPeeledStringBuilderFlat(t *testing.T) {
 // copied into a builder: a call of Go and a string more at every entry. A
 // start whose string the code keeps besides -- the first turn's, which
 // the loop's appends would grow under it -- is frozen where it is kept,
-// and the loop makes a builder of its own.
+// and the loop makes a builder of its own. Each loop steps by d, peeled
+// for its guard, as TestJITPeeledStringBuilderFlat's are.
 func TestJITPeeledStringBuilderStart(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	setup := `
-		function start(p, x, n) { let s = p; for (let i = 0; i < n; i++) s += x; return s }
-		function after(p, x, n) { let s = p; for (let i = 0; i < n; i++) s += x; return p + "|" + s }
-		function first(p, x, n) { let s = p, f = ""; for (let i = 0; i < n; i++) { s += x; if (i === 0) f = s } return f + "|" + s }`
+		function start(p, x, n, d) { let s = p; for (let i = 0; i < n; i += d) s += x; return s }
+		function after(p, x, n, d) { let s = p; for (let i = 0; i < n; i += d) s += x; return p + "|" + s }
+		function first(p, x, n, d) { let s = p, f = ""; for (let i = 0; i < n; i += d) { s += x; if (i === 0) f = s } return f + "|" + s }`
 	cases := []struct {
 		name    string
 		inPlace uint64
@@ -428,7 +433,7 @@ func TestJITPeeledStringBuilderStart(t *testing.T) {
 					}
 				}
 				for _, c := range cases {
-					call := fmt.Sprintf("%s(String.fromCharCode(97, 98, 99), 'chunk', 16)", c.name)
+					call := fmt.Sprintf("%s(String.fromCharCode(97, 98, 99), 'chunk', 16, 1)", c.name)
 					for range 20 {
 						if _, err := r.Run(compileForTest(t, call)); err != nil {
 							t.Fatal(err)

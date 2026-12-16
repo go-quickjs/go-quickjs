@@ -1505,6 +1505,10 @@ type Func struct {
 	Peel      PeelCounts
 	Hoisted   int
 	LicmSteps int
+	// PeelVerdicts are, in a build whose workspace peels every loop it
+	// may (PeelAll), what decidePeel found of each of those loops: whether
+	// it has a guard of a value defined outside it to take out.
+	PeelVerdicts []PeelVerdict
 	// HolderSteps are the steps of the holder sets' dataflow
 	// (newHolderSets): each cell or phi of cells looked at, each holder
 	// added, in each round, for the test that a compile's work is linear.
@@ -1790,7 +1794,9 @@ type scratch struct {
 	checkDefined []bool
 	// inlineAsked, entryPCs, stale and heapKills are the builder's lists
 	// of those names; inlinedMap and peeledMap its inlined and peeled
-	// (allocInlinedMap, allocPeeledMap); frameMapPool and frameCallPool
+	// (allocInlinedMap, allocPeeledMap), peelMemo decidePeel's memo of
+	// a slot's value by block (peekVar) and peels to peelOuter its
+	// loops, tables and lists (builder's of those names); frameMapPool and frameCallPool
 	// the frames' maps (allocFrameMap, allocFrameCallMap), the first
 	// frameMapUsed and frameCallUsed of them taken by the build under
 	// way. A build takes them at its start (buildCalls) and scratchUsed
@@ -1804,6 +1810,21 @@ type scratch struct {
 	heapKills     []*Block
 	inlinedMap    map[int]*frame
 	peeledMap     map[int]*Block
+	peelMemo      map[*Block]*Value
+	peels         []peeledLoop
+	peelIn        []int32
+	peelFirst     []int32
+	peelPos       []int32
+	peelIdom      []int32
+	peelStack     []int32
+	peelKeys      [][2]uint64
+	peelDom       []peelDominator
+	peelSeen      []int32
+	peelDropped   []bool
+	peelOrder     []*Block
+	peelWork      []*Block
+	peelLatches   []*Block
+	peelOuter     []peelOuter
 	frameMapPool  []map[int]*frame
 	frameMapUsed  int
 	frameCallPool []map[int]frameCall

@@ -710,6 +710,10 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	}
 	if n := r.jitTest.compileNote; n != nil {
 		n(r, cl, osrAt)
+		if r.jitTest.noteOnly {
+			e.refusal = "noted alone, by a test"
+			return e
+		}
 	}
 	r.jitRegSeenFeedback(cl, c)
 	rf := r.jitRegFeedbackFor(cl, p)

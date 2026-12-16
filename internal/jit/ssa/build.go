@@ -4421,6 +4421,23 @@ func (b *builder) scratchUsed() {
 		clear(b.peeled)
 		sc.peeledMap = b.peeled
 	}
+	clear(sc.peelMemo)
+	if b.peels != nil {
+		clear(b.peels[:cap(b.peels)])
+		sc.peels = b.peels[:0]
+	}
+	if len(b.peels) != 0 {
+		sc.peelIn, sc.peelFirst, sc.peelPos, sc.peelIdom = b.peelIn[:0], b.peelFirst[:0], b.peelPos[:0], b.peelIdom[:0]
+		sc.peelStack, sc.peelDropped, sc.peelKeys = b.peelStack[:0], b.dropped[:0], b.peelKeys[:0]
+		clear(b.peelDom[:cap(b.peelDom)])
+		sc.peelDom, sc.peelSeen = b.peelDom[:0], b.peelSeen[:0]
+		clear(b.peelOuter[:cap(b.peelOuter)])
+		sc.peelOuter = b.peelOuter[:0]
+		clear(b.peelOrder[:cap(b.peelOrder)])
+		clear(b.peelWork[:cap(b.peelWork)])
+		clear(b.peelLatches[:cap(b.peelLatches)])
+		sc.peelOrder, sc.peelWork, sc.peelLatches = b.peelOrder[:0], b.peelWork[:0], b.peelLatches[:0]
+	}
 	for i := range sc.frameMapUsed {
 		clear(sc.frameMapPool[i])
 	}
@@ -4504,6 +4521,29 @@ func makesClosure(p *ir.Program) bool {
 }
 
 type builder struct {
+	// peels are the loops planned peeled (peel), and peelIn, peelFirst and
+	// dropped, by block ID, their own blocks, their copies' first blocks
+	// and the blocks of copies dropped (decidePeel); peelPos,
+	// peelOrder and peelIdom decidePeel's lists, kept for the next.
+	peels                      []peeledLoop
+	peelIn, peelFirst, peelPos []int32
+	peelIdom                   []int32
+	dropped                    []bool
+	peelOrder                  []*Block
+	// peelWork, peelStack and peelLatches are the walks' lists
+	// (peelRegions, peelGuard), peelKeys the classes a loop's writes
+	// kill (loopKills), and peelOuter what unwrittenIn found of the loops
+	// around them; all of these the compile's scratch's.
+	peelWork, peelLatches []*Block
+	peelStack             []int32
+	peelKeys              [][2]uint64
+	// peelDom and peelSeen are, by block ID, the walks back from a loop's:
+	// each block's immediate dominator once found (dominatorOf) and the
+	// walk that came to it last, by its number, peelStamp (eachBefore).
+	peelDom   []peelDominator
+	peelSeen  []int32
+	peelStamp int32
+	peelOuter []peelOuter
 	// refusals, where the workspace records them (Workspace's
 	// RecordRefusals), is the calls asked to be inlined and not, by the
 	// frame and PC they are made at, with why: an answer given later at the
@@ -10367,33 +10407,70 @@ func (b *builder) translate() {
 		blk.Preds, blk.Backedge = preds, backedge
 	}
 
-	for _, blk := range order {
-		b.trySeal(blk)
-		b.enter(b.frameAt(blk))
-		b.fill(blk)
-		b.enter(b.root)
-		b.filled[blk.ID] = true
-		for _, s := range blk.Succs {
-			b.trySeal(s)
+	// A loop planned peeled has its own blocks filled before its copy's,
+	// which translate meets first, and its copy dropped if they have no
+	// guard for it to take out (decidePeel).
+	b.peelRegions(seen)
+	for i, blk := range order {
+		if b.filled[blk.ID] || b.peelDropped(blk) {
+			continue
 		}
-		for _, s := range b.splits {
-			b.filled[s.ID] = true
-			for _, t := range s.Succs {
-				b.trySeal(t)
+		if blk.ID < len(b.peelFirst) && b.peelFirst[blk.ID] != 0 {
+			b.decidePeel(int(b.peelFirst[blk.ID])-1, order[i+1:])
+			if b.peelDropped(blk) {
+				continue
 			}
 		}
+		b.fillOne(blk)
 		b.splits = b.splits[:0]
 	}
 	for _, blk := range order {
-		if !b.sealed[blk.ID] {
+		if !b.sealed[blk.ID] && !b.peelDropped(blk) {
 			b.seal(blk)
 		}
+	}
+	if len(b.dropped) != 0 {
+		kept := b.f.Blocks[:0]
+		for _, blk := range b.f.Blocks {
+			if !b.peelDropped(blk) {
+				kept = append(kept, blk)
+			}
+		}
+		clear(b.f.Blocks[len(kept):])
+		b.f.Blocks = kept
 	}
 	// Each block's frame and role are planning's, by the number the block
 	// has until the blocks are numbered in their order, next.
 	b.keepsApart()
 	for i, blk := range b.f.Blocks {
 		blk.ID = i
+	}
+}
+
+// fillOne fills blk and seals what its filling and its splits' let be
+// sealed; the splits stay listed (builder's splits) for the caller.
+func (b *builder) fillOne(blk *Block) {
+	b.trySeal(blk)
+	b.enter(b.frameAt(blk))
+	b.fill(blk)
+	b.enter(b.root)
+	b.filled[blk.ID] = true
+	for _, s := range blk.Succs {
+		b.trySeal(s)
+	}
+	mark := b.peelOf(blk)
+	for _, s := range b.splits {
+		b.filled[s.ID] = true
+		if mark != 0 {
+			// Of a loop planned peeled, as the block split.
+			b.peelIn = growInt32At(b.peelIn, s.ID)
+			b.peelIn[s.ID] = mark
+			pl := &b.peels[mark-1]
+			pl.blocks = b.f.appendBlock(pl.blocks, s)
+		}
+		for _, t := range s.Succs {
+			b.trySeal(t)
+		}
 	}
 }
 

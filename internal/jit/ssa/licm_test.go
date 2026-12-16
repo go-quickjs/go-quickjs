@@ -69,7 +69,10 @@ func TestLICM(t *testing.T) {
 				q.Bytes = nil
 			}
 			var err error
-			if f, err = BuildWith(&q, c.fb); err != nil {
+			// Peeled where it has no guard for a copy to take out too
+			// (PeelAll), as licm runs on a peeled loop's.
+			ws := &Workspace{Peel: PeelAll}
+			if f, err = BuildIn(ws, &q, c.fb); err != nil {
 				t.Fatal(err)
 			}
 			Optimize(f)

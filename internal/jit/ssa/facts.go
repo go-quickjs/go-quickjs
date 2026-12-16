@@ -541,15 +541,20 @@ func (t *keyTable) bytes() int { return capBytes(t.entries) }
 
 // class is the class of the objects of shape, interned.
 func (k *factScratch) class(shape uint64) int32 {
-	return k.intern([2]uint64{shape, 0})
+	return k.intern(shapeKey(shape))
 }
 
 // cellClass is the class of the cells at index of the objects of shape,
 // interned: two objects that may be one, of one shape at once, have the
 // same cells.
 func (k *factScratch) cellClass(shape uint64, index int) int32 {
-	return k.intern([2]uint64{shape, uint64(index) + 1})
+	return k.intern(cellKey(shape, index))
 }
+
+// shapeKey is the key class interns for the objects of shape, and
+// cellKey cellClass's for their cells at index.
+func shapeKey(shape uint64) [2]uint64           { return [2]uint64{shape, 0} }
+func cellKey(shape uint64, index int) [2]uint64 { return [2]uint64{shape, uint64(index) + 1} }
 
 func (k *factScratch) intern(key [2]uint64) int32 {
 	at, ok := k.classes.find(key)
@@ -907,25 +912,23 @@ func (k *factScratch) kill(c int32, bump bool) {
 	}
 }
 
-// kills applies each class v kills (see the file's comment) via k.kill.
+// kills applies each class v kills (see the file's comment) via k.kill:
+// cellKills', and the elements' and the lengths' an element's store or a
+// call that pushes, pops or sorts kills.
 func (k *factScratch) kills(v *Value, bump bool) {
+	cellKills(v, func(c int32) { k.kill(c, bump) }, func(key [2]uint64) { k.kill(k.intern(key), bump) })
 	switch v.Op {
 	case OpCall:
-		if allocates(v) {
-			return
-		}
-		if pushOrPop(v) {
+		switch {
+		case allocates(v):
+		case pushOrPop(v):
 			if len(v.Args) > 0 {
 				k.elementKills(k.group(root(v.Args[0])), indexAny, true, bump)
 			} else {
 				k.kill(elementsClass, bump)
 				k.kill(lengthsClass, bump)
 			}
-			return
-		}
-		if changesShapes(v) {
-			k.kill(memoryClass, bump)
-		} else if writesElements(v) {
+		case !changesShapes(v) && writesElements(v):
 			k.kill(elementsClass, bump)
 		}
 	case OpElemWrite, OpElemStore, OpBigElemWrite:
@@ -943,47 +946,140 @@ func (k *factScratch) kills(v *Value, bump bool) {
 	case OpHeapStore:
 		// A typed code's heap, which typed arrays may view.
 		k.kill(elementsClass, bump)
+	}
+}
+
+// cellKills calls fixed with each fixed class (memoryClass to
+// anyPropWriteClass) and keyed with each interned class's key (shapeKey,
+// cellKey) v kills of what a property's or a binding's facts are held by:
+// a call that may change a shape, everything; a write to a property or a
+// binding, its cell's class and what its kind of write may reach. An
+// element's store, a push, a pop or a sort kill elements and lengths
+// alone, which kills adds. It is the one account of those kills: the
+// walk's (kills) and the peeling decision's of what a loop writes
+// (loopKills).
+func cellKills(v *Value, fixed func(c int32), keyed func(key [2]uint64)) {
+	switch v.Op {
+	case OpCall:
+		if !allocates(v) && !pushOrPop(v) && changesShapes(v) {
+			fixed(memoryClass)
+		}
 	case OpCellNumStore:
 		// A module's binding, in a cell no property's walk tells apart, and
 		// a captured binding, which any other's cell may be.
-		k.kill(fieldsClass, bump)
-		k.kill(bindingsClass, bump)
+		fixed(fieldsClass)
+		fixed(bindingsClass)
 	case OpPropWrite:
 		if v.Upvalue {
 			// A captured binding's cell, no object's, which any other
 			// captured binding's may be: closures share their cells.
-			k.kill(bindingsClass, bump)
+			fixed(bindingsClass)
 			return
 		}
-		k.kill(anyPropWriteClass, bump)
+		fixed(anyPropWriteClass)
 		if v.Global {
 			// A global binding is a property of the global object's.
-			k.kill(fieldsClass, bump)
+			fixed(fieldsClass)
 			return
 		}
 		if v.Const.Bits == 0 && v.Add() == nil && len(v.Cases()) == 0 || v.Megamorphic() || v.Scans() {
 			// By a key, which may be an array's length.
-			k.kill(lengthsClass, bump)
+			fixed(lengthsClass)
 		}
 		if v.Megamorphic() || v.Scans() || v.Type == Bool || v.Const.Bits == 0 && v.Add() == nil && len(v.Cases()) == 0 {
 			// By the key, in any object's table or along a cache's entry,
 			// which may add the property.
-			k.kill(shapesClass, bump)
-			k.kill(fieldsClass, bump)
+			fixed(shapesClass)
+			fixed(fieldsClass)
 		}
 		if v.Const.Bits != 0 {
-			k.kill(k.cellClass(v.Const.Bits, v.Index), bump)
+			keyed(cellKey(v.Const.Bits, v.Index))
 		}
 		for _, c := range v.Cases() {
-			k.kill(k.cellClass(uint64(c.Shape), int(c.Index)), bump)
+			keyed(cellKey(uint64(c.Shape), int(c.Index)))
 		}
 		if add := v.Add(); add != nil {
-			k.kill(k.class(uint64(add.From)), bump)
+			keyed(shapeKey(uint64(add.From)))
 		}
 		for _, add := range v.Adds() {
-			k.kill(k.class(uint64(add.From)), bump)
+			keyed(shapeKey(uint64(add.From)))
 		}
 	}
+}
+
+// cellReads calls fixed and keyed (cellKills') with each class whose kill
+// ends what the walk knows of a cell the property or binding operation v
+// finds -- the cell itself, and its object's and holders' shapes, which
+// find it -- and reports whether the walk gives v's cell a place at all:
+// a read of one shape (checksShape, property), with holders (readsHolders,
+// holderRead) or of cases (readsCases, casesRead), a megamorphic one
+// (readsMega, megaRead), a global or a lexical binding's (globalCell) or
+// a captured binding's (bindingPlace). An element's cell is not one: the
+// walk's element classes need its groups. Each is held by memoryClass,
+// which a call that may run code kills.
+func cellReads(v *Value, fixed func(c int32), keyed func(key [2]uint64)) bool {
+	fixed(memoryClass)
+	switch v.Op {
+	case OpUpvalueCell:
+		if v.Index < 0 || v.Index >= 1<<30 || v.Aux < 0 || v.Aux > 2 {
+			return false
+		}
+		fixed(bindingsClass)
+		return true
+	case OpLexCell:
+		fixed(fieldsClass)
+		return true
+	case OpGlobalCell:
+		if v.Epoch == 0 || v.Holders() == nil {
+			return false
+		}
+		shape := uint64(v.Holders().Holders[0].Shape)
+		fixed(fieldsClass)
+		fixed(shapesClass)
+		keyed(shapeKey(shape))
+		keyed(cellKey(shape, v.Index))
+		return true
+	case OpPropCell, OpPropRead:
+	default:
+		return false
+	}
+	switch {
+	case readsMega(v):
+		fixed(anyPropWriteClass)
+		fixed(fieldsClass)
+		fixed(shapesClass)
+		return true
+	case checksShape(v):
+		fixed(fieldsClass)
+		fixed(shapesClass)
+		keyed(shapeKey(v.Const.Bits))
+		keyed(cellKey(v.Const.Bits, v.Index))
+		return true
+	case readsHolders(v), readsCases(v):
+		fixed(fieldsClass)
+		fixed(shapesClass)
+		n := 1
+		if readsCases(v) {
+			n += len(v.IC.Cases)
+		}
+		for i := range n {
+			c := caseOf(v, i)
+			keyed(shapeKey(uint64(c.Shape)))
+			last := Holder{Shape: c.Shape}
+			h := HolderChain{Holders: c.Holders, More: c.More}
+			for j := 0; ; j++ {
+				x, ok := h.At(j)
+				if !ok {
+					break
+				}
+				keyed(shapeKey(uint64(x.Shape)))
+				last = x
+			}
+			keyed(cellKey(uint64(last.Shape), int(c.Index)))
+		}
+		return true
+	}
+	return false
 }
 
 // writesElements reports whether a call of Go that changes no shape

@@ -58,8 +58,10 @@ func TestScanSpillsValueIdleAcrossLoopCalls(t *testing.T) {
 			}
 		}
 	}
-	if idle == nil || phis != 2 || calls != 2 {
-		t.Fatalf("a's number %v, %d loop phis, %d calls; want one, 2, 2:\n%s", idle, phis, calls, f)
+	// One call: the loop is not peeled, no guard of an invariant on its
+	// turn for a peeled iteration to take out.
+	if idle == nil || phis != 2 || calls != 1 {
+		t.Fatalf("a's number %v, %d loop phis, %d calls; want one, 2, 1:\n%s", idle, phis, calls, f)
 	}
 	if l, ok := c.loc(idle); !ok || l.reg >= 0 || l.spill < 0 {
 		t.Fatalf("a's number %v is at %+v, want its slot alone:\n%s", idle, l, f)

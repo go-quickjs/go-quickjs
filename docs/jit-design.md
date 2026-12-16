@@ -5793,6 +5793,83 @@ and may go before it; the projection counts it after.
       replacement at a loop's header, the outer loops peeled
       (`AdvanceToOsrEntryAndPeelLoops`), as ours does for a frame
       waiting at a loop (Func's FrameAt). Open: a design of its own.
+    - Which loops are peeled, decided on Optimize's facts. A loop is
+      built peeled only where a guard of an invariant is on its every
+      turn for the peeled iteration to take out, decided once the
+      loop's own blocks are built (ssa's `decidePeel`; V8-like:
+      TurboFan's `LoopPeeler` peels every innermost loop up to
+      `kMaxPeeledNodes`, ours only where a guard leaves, LICM hoisting
+      the rest). The builder decides on what it knows as it builds, and
+      `TestJITPeelsWhereAGuardLeaves` holds it to a build of each loop
+      peeled against one of none, with the loops that differ listed by
+      cause (internal/vm's `testdata/jit_peel_residue.txt`, which only
+      shrinks): 7 of the micro-benchmarks' 515 loops, 29 of Octane's 674
+      and 17 of Web Tooling's 1,395, most of them an unboxing of a phi
+      of numbers that Optimize finds once the loops around are built. An
+      outer loop's phi whose slot
+      no instruction of the outer loop may write is decided as the
+      value on the way into that loop (ssa's `beforeLoops`), a phi of
+      one value but itself as that value, an unboxing of a phi of
+      numbers as one Optimize folds. What a loop kills is load
+      elimination's own account (facts.go's cellKills, cellReads): a
+      store to an object's property of one shape kills that cell alone,
+      and DeltaBlue's Plan.execute and addConstraintsConsumingTo, whose
+      loops store an element's value and read methods of an invariant
+      receiver, are peeled, their methods' loads and checks out of the
+      loop (they had been, as a write counted as killing every cell,
+      DeltaBlue 6.8% slower). A guard of a load of a cell of invariant
+      operands, in a loop that kills nothing of it, is one (the
+      micro-benchmark math_min's Math and min), through guards of one
+      operand (an objectof of a property's load); so is a property's
+      cell of an invariant object whose shapes the loop kills nothing
+      of; not the guard that an object escape analysis takes up is one,
+      nor of its shape (madeBefore, its own poolTake and
+      objectCandidate) -- what its properties hold is judged as any
+      load, but for a prototype's cell of an object left unmade, which
+      stays in the loop either way (holderStays) --, nor one a check
+      before the loop makes, in a block every way to the loop comes
+      through, past the joins between, a header's phi compared by its
+      value before the loop.
+      A loop entered past its header, by a resume entry
+      or a handler's, is never peeled.
+      Open, to be fixed: the guards a loop keeps at every turn that its
+      copy took out while every leaf loop had one, each a regression of
+      this decision. A guard that reads memory and is no property's
+      cell, none of which the builder peels for: a string's length (the
+      micro-benchmark string_length), elements' reads
+      (typed_i64_read_bounded), a number property's read (Typescript's
+      getIndent), and a property's cell at a site that has met many
+      shapes (Box2D's function at line 257). A guard of a constant,
+      which the builder takes to fold: Optimize folds no truth of false
+      (in Web Tooling, uglify-js's read_name and jshint's
+      scanNumericLiteral). The fix is a pass that cuts a branch on a
+      constant: its dead edge, the phi arguments that came by it, the
+      blocks nothing then reaches, and the loops whose header or back
+      edge is among them. To fold the guard alone is not enough: the
+      truth of a number in its place takes the guard out of read_name's
+      loop and leaves it, the condition staying with its branch (licm),
+      a constant to compare and a branch at every turn, where the copy
+      had left a boolean worked out before the loop to test. A guard of
+      an object made before the loop that a call keeps made (Crypto's
+      pkcs1pad2). A guard in a callee inlined of an argument
+      (DeltaBlue's projectionTest). And, the check gone, the finding of
+      a property's cell whose object's shape is known at the loop
+      (PdfJS's decodeCharString; in Web Tooling skipLineComment, three
+      copies, jshint's Lexer and an anonymous function at line 170346).
+      Open too, of loops peeled in no build before: the comparison of
+      two invariants, x === y being a guard of two operands where the
+      builder looks for those of one (Box2D's FindMaxSeparation), and
+      the same reads of memory (Mandreel's addCollisionObject, the
+      isType of Web Tooling). The list judges guards alone: a loop that
+      does more at a turn than its copy left it to do, but for no guard,
+      is not on it.
+      A pass over the built SSA, after
+      Optimize's first rounds, would decide on the facts the residue
+      lacks -- an allocation escape analysis makes free, an outer
+      header's constant, a kind a guard of another op proves, what
+      load elimination makes invariant, a callee's argument -- but
+      peels after the build, copying values rather than instructions:
+      a design of its own.
     - The emission's and the encoding's lists -- mir's cold paths, the
       assemblers' fixups, labels and code -- grow by append, some five
       times a list's final length allocated once it grows by a quarter:

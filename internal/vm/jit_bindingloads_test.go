@@ -194,9 +194,10 @@ func TestJITCapturedBindingsFoundAgain(t *testing.T) {
 		{"call", "viaBump", "throughBump(" + strconv.Itoa(n) + ")", strconv.Itoa(200 * n * n), 5, -1},
 		{"mapped through a call", "viaPut", "throughCall(" + strconv.Itoa(n) + ")", strconv.Itoa(twice), 5, -1},
 		{"mapped in place", "viaArgs", "inPlace(" + strconv.Itoa(n) + ")", strconv.Itoa(twice), -1, -1},
-		// At its start, its loop's header and its resumption, rd's closure
-		// and x once each: the second rd() of each pair reads neither.
-		{"async", "reader", "interleaved(" + strconv.Itoa(n) + ")", strconv.Itoa(twice), -1, 6},
+		// At its loop's header and its resumption, rd's closure and x once
+		// each: the second rd() of each pair reads neither. The loop, whose
+		// guards are of what it loads, is not peeled (ssa's decidePeel).
+		{"async", "reader", "interleaved(" + strconv.Itoa(n) + ")", strconv.Itoa(twice), -1, 4},
 		{"generator", "gen", "resumed(" + strconv.Itoa(n) + ")", strconv.Itoa(resumedWant), -1, -1},
 		// a, b and c once a turn each, read back after each store as the
 		// number it stored: an int32's, a fraction, a signed zero.

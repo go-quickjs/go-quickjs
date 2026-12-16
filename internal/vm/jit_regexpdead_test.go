@@ -17,11 +17,16 @@ import (
 // &&'s, a ternary's -- and a literal's call of Go by the instruction after
 // it. Each answer is the interpreter's and Node's, with the collector idle
 // and while it marks, and the calls, made natively, gave back exec's dummy
-// for the array. Each exec in a loop is in its code twice, the loop's and
-// its peeled iteration's (ssa's peel.go), both marked; kWhile's, its
-// loop's test, three times: the lowering puts a copy of a loop's test in
-// place of the jump to it, as compilers rotate a loop (jitcompile's
-// loopTest).
+// for the array. Each exec in a loop that guards a RegExp defined outside
+// it -- a parameter, a captured binding's, a property of a parameter -- is
+// in its code twice, the loop's and its peeled iteration's (ssa's
+// peel.go), both marked. kGlobal's loop reads its RegExp from a global at
+// every turn, a load, and is not peeled (ssa's decidePeel): its exec is
+// there once. kWhile's, its loop's test, is there twice: the lowering puts
+// a copy of a loop's test in place of the jump to it, as compilers rotate
+// a loop (jitcompile's loopTest), and that copy's check of re before the
+// loop is the loop's, which leaves no guard for a peeled iteration to take
+// out.
 func TestJITRegExpDeadExec(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -34,11 +39,11 @@ func TestJITRegExpDeadExec(t *testing.T) {
 		copies int
 	}{
 		{"kUp", "kUp('xab'), RegExp.lastMatch + RegExp.$2", "abb", true, 2},
-		{"kGlobal", "kgre.lastIndex = 0, kGlobal('bxbb'), kgre.lastIndex + RegExp.leftContext", "4bxb", true, 2},
+		{"kGlobal", "kgre.lastIndex = 0, kGlobal('bxbb'), kgre.lastIndex + RegExp.leftContext", "4bxb", true, 1},
 		{"kLocal", "kLocal('qab', /(q)(a)/), RegExp.$1 + RegExp.$2", "qa", true, 2},
 		{"kProp", "kProp('cab', { re: /(c)/ }), RegExp.$1", "c", true, 2},
 		{"kIf", "kIf('ab', /a/) + RegExp.lastMatch", "3a", true, 2},
-		{"kWhile", "kWhile('a1a2a3', /a(.)/g) + RegExp.$1", "33", true, 3},
+		{"kWhile", "kWhile('a1a2a3', /a(.)/g) + RegExp.$1", "33", true, 2},
 		{"kNot", "kNot('ab', /b/) + ',' + kNot('ab', /c/)", "0,3", true, 2},
 		{"kAnd", "kAnd('ab', /b/) + ',' + kAnd('ab', /c/)", "3,0", true, 2},
 		{"kTernary", "kTernary('ab', /b/) + ',' + kTernary('ab', /c/)", "6,3", true, 2},

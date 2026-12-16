@@ -375,6 +375,12 @@ type jitTestConfig struct {
 	// code for the loop whose header is osrAt or, where it is 0, of the
 	// function's code.
 	compileNote func(r *Runtime, cl *closure, osrAt int)
+	// noteOnly has the runtime refuse each compile it asks once compileNote
+	// has been called, and ask for one once a function's budget is spent,
+	// whatever its caches learned meanwhile (jitRegWarmUp): it runs in the
+	// interpreter alone, and asks for the same functions in every run, which
+	// neither native code decides nor what a cache by address let go of.
+	noteOnly bool
 	// typedViewMade, if set, is called at each view's copy jitTypedView
 	// makes.
 	typedViewMade func()

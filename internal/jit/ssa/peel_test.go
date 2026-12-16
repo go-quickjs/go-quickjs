@@ -307,6 +307,178 @@ func TestPeelGuardsLeaveTheLoop(t *testing.T) {
 	}
 }
 
+// A loop planned peeled is built peeled only where a guard of an
+// invariant is on its every turn for the peeled iteration to take out
+// (decidePeel): an array's indexedof in the first, whose loop then runs
+// without it. The second's turn is arithmetic of invariants, no guard of
+// any: its copy is dropped, and it is built as a build that peels no loop
+// builds it, LICM hoisting the invariants as there.
+func TestPeelOnlyWhereAGuardLeaves(t *testing.T) {
+	t.Parallel()
+	p := lowerRegProgram(t, `function f(x, a, n) { var s = 0; for (var i = 0; i < n; i++) s += x[i]; return s }`)
+	f, err := Build(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Optimize(f)
+	if f.Peel.Loops != 1 || f.Peel.Unguarded != 0 || len(invariantGuards(f)) != 0 {
+		t.Errorf("x[i]: %+v, guards of invariants in the loop %v:\n%s", f.Peel, invariantGuards(f), f)
+	}
+	p = lowerRegProgram(t, `function f(a, n) { a = a | 0; n = n | 0; var s = 0; for (var i = 0; i < n; i = i + 1 | 0) s = s + (a * 3 + 7 | 0) | 0; return s }`)
+	f, err = Build(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(f); err != nil {
+		t.Fatal(err)
+	}
+	none, err := BuildIn(&Workspace{Peel: PeelNone}, p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Optimize(f)
+	Optimize(none)
+	if f.Peel != (PeelCounts{Unguarded: 1}) {
+		t.Errorf("arithmetic: %+v, want the loop's copy dropped:\n%s", f.Peel, f)
+	}
+	if f.Hoisted == 0 || f.Hoisted != none.Hoisted || len(f.Blocks) != len(none.Blocks) {
+		t.Errorf("arithmetic: %d hoisted in %d blocks, %d in %d with no loop peeled:\n%s\n%s", f.Hoisted, len(f.Blocks), none.Hoisted, len(none.Blocks), f, none)
+	}
+}
+
+// peelMadeFeedback has every object literal made from a pool, and every
+// property's operation met one shape, found where site says.
+type peelMadeFeedback struct {
+	knowsNothing
+	site PropertySite
+}
+
+func (f *peelMadeFeedback) Literal(int) (LiteralSite, bool)         { return LiteralSite{Pool: 0x1000}, true }
+func (f *peelMadeFeedback) Define(int) (*PropertyAdd, bool)         { return nil, false }
+func (f *peelMadeFeedback) Property(int) (PropertySite, bool)       { return f.site, true }
+func (f *peelMadeFeedback) StringProperty(int) (PropertySite, bool) { return PropertySite{}, false }
+
+// A loop's guard of an object made before the loop is no reason to peel
+// it: the object's allocation answers it. A guard of what is loaded of
+// such an object is one: its allocation says nothing of the value's kind,
+// and the copy takes the guard out -- unless the same guard is made before
+// the loop on every way to it, past a join too, or the load is of a
+// prototype's cell and the object is left unmade, where the load and its
+// guard stay in the loop, peeled or not.
+func TestPeelGuardOfAMadeObject(t *testing.T) {
+	t.Parallel()
+	own := PropertySite{Shape: 0x10000, Index: 1}
+	inherited := PropertySite{Shape: 0x10000, Index: 1, Holders: [2]Holder{{Object: 0x20000, Shape: 0x30000}}}
+	for _, c := range []struct {
+		name, src string
+		site      PropertySite
+		peeled    bool
+	}{
+		{"the object itself", `function f(x, n) { var o = {}, s = 0; for (var i = 0; i < n; i++) s += o.a; return s }`, own, false},
+		{"its property's value", `function f(x, n) { var o = {}, s = 0; for (var i = 0; i < n; i++) s += o.a[i]; return s }`, own, true},
+		{"its property's value, guarded before a join", `function f(x, n) { var o = {}, s = o.a[0]; if (n > 5) s += 1; for (var i = 0; i < n; i++) s += o.a[i]; return s }`, own, false},
+		{"its property's value, guarded on one way", `function f(x, n) { var o = {}, s = 0; if (n > 5) s += o.a[0]; for (var i = 0; i < n; i++) s += o.a[i]; return s }`, own, true},
+		{"a prototype's property's value", `function f(x, n) { var o = {}, s = 0; for (var i = 0; i < n; i++) s += o.a[i]; return s }`, inherited, false},
+		{"a prototype's property's value, the object stored", `function f(x, n) { var o = {}, s = 0; x[0] = o; for (var i = 0; i < n; i++) s += o.a[i]; return s }`, inherited, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := lowerRegProgram(t, c.src)
+			built := map[PeelMode]*Func{}
+			for _, mode := range []PeelMode{PeelPlanned, PeelNone, PeelAll} {
+				f, err := BuildIn(&Workspace{Peel: mode}, p, &peelMadeFeedback{site: c.site})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := Check(f); err != nil {
+					t.Fatal(err)
+				}
+				Optimize(f)
+				built[mode] = f
+			}
+			if got := built[PeelPlanned].Peel; (got.Loops == 1) != c.peeled || got.Loops+got.Unguarded != 1 {
+				t.Errorf("%+v, want the loop peeled %v:\n%s", got, c.peeled, built[PeelPlanned])
+			}
+			// The copy takes the guard of the value loaded (indexedof) out of
+			// the loop, of one block, where it is peeled for it.
+			guards := func(mode PeelMode) (n int) {
+				for _, b := range built[mode].Blocks {
+					for _, v := range b.Values {
+						if b.LoopHeader && v.Op == OpIndexedOf {
+							n++
+						}
+					}
+				}
+				return n
+			}
+			if none, all := guards(PeelNone), guards(PeelAll); c.peeled && (none != 1 || all != 0) {
+				t.Errorf("the value's guard is in the loop %d times not peeled and %d peeled, want 1 and 0:\n%s\n%s", none, all, built[PeelNone], built[PeelAll])
+			}
+		})
+	}
+}
+
+// A loop is not peeled for a guard that a guard before it repeats, in a
+// block every way to the loop comes through, joins between or none:
+// Optimize merges the loop's with that one either way. A guard made on one
+// way to the loop alone is no such guard. Each loop is built not peeled and peeled, and
+// the guards of invariants the first has and the second has not
+// (PeelGuards) are what the builder's choice is held to.
+func TestPeelGuardBeforeAJoin(t *testing.T) {
+	t.Parallel()
+	own := PropertySite{Shape: 0x10000, Index: 1}
+	for _, c := range []struct {
+		name, src string
+		loops     int
+		peeled    bool
+	}{
+		{"no guard before", `function f(x, n) { var s = 0; for (var i = 0; i < n; i++) s += x[i]; return s }`, 1, true},
+		{"past a join", `function f(x, n) { var s = x[0]; if (n > 5) s += 1; for (var i = 0; i < n; i++) s += x[i]; return s }`, 1, false},
+		{"past three joins", `function f(x, n) { var s = x[0]; if (n > 5) s += 1; if (n > 6) { if (n > 7) s += 2; s += 3 } for (var i = 0; i < n; i++) s += x[i]; return s }`, 1, false},
+		{"on one way", `function f(x, n) { var s = 0; if (n > 5) s += x[0]; for (var i = 0; i < n; i++) s += x[i]; return s }`, 1, true},
+		{"in the body of a loop around it", `function f(x, n) { var s = 0; for (; n > 0; n--) { s += x[0]; if (n > 5) for (var j = 0; j < n; j++) s += j; for (var i = 0; i < n; i++) s += x[i] } return s }`, 2, false},
+		{"on one way in a loop around it", `function f(x, n) { var s = 0; for (; n > 0; n--) { if (n > 5) { s += x[0]; for (var j = 0; j < n; j++) s += j } for (var i = 0; i < n; i++) s += x[i] } return s }`, 2, true},
+		{"a shape's check past a join", `function f(o, n) { var s = o.a; if (n > 5) s += 1; for (var i = 0; i < n; i++) s += o.a; return s }`, 1, false},
+		{"a shape's check on one way", `function f(o, n) { var s = 0; if (n > 5) s += o.a; for (var i = 0; i < n; i++) s += o.a; return s }`, 1, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := lowerRegProgram(t, c.src)
+			built := map[PeelMode]*Func{}
+			type loopGuard struct {
+				loop  PeelLoop
+				guard PeelGuard
+			}
+			guards := map[PeelMode]map[loopGuard]int{}
+			for _, mode := range []PeelMode{PeelPlanned, PeelNone, PeelAll} {
+				f, err := BuildIn(&Workspace{Peel: mode}, p, &peelMadeFeedback{site: own})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := Check(f); err != nil {
+					t.Fatal(err)
+				}
+				Optimize(f)
+				built[mode] = f
+				guards[mode] = map[loopGuard]int{}
+				for _, g := range f.PeelGuards() {
+					guards[mode][loopGuard{g.Loop, g.Guard}] += g.N
+				}
+			}
+			if got := built[PeelPlanned].Peel; (got.Loops == 1) != c.peeled || got.Loops+got.Unguarded != c.loops {
+				t.Errorf("%+v, want the last loop alone peeled %v:\n%s", got, c.peeled, built[PeelPlanned])
+			}
+			leaves := false
+			for g, n := range guards[PeelNone] {
+				leaves = leaves || n > guards[PeelAll][g]
+			}
+			if leaves != c.peeled {
+				t.Errorf("guards of invariants in the loop not peeled %v, peeled %v; want some to leave %v:\n%s\n%s", guards[PeelNone], guards[PeelAll], c.peeled, built[PeelNone], built[PeelAll])
+			}
+		})
+	}
+}
+
 // lowered is p built at frame (BuildInAt) and optimized with no loop
 // peeled: without the register code's sizes (ir.Program's Bytes), which
 // peeling bounds a loop by.

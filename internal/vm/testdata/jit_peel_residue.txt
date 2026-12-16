@@ -1,0 +1,136 @@
+# Rebuild: QUICKJS_JIT_PEEL_RESIDUE=update, with the corpora's directories
+# in QUICKJS_JIT_CORPUS (Octane's) and QUICKJS_JIT_CORPUS_WEBTOOLING, and
+# go test -tags quickjs_jit ./internal/vm -run TestJITPeelsWhereAGuardLeaves
+# New line: its class is the builder's verdict (ssa.PeelVerdict). Check it
+# by the value: take the guard the failure names in the function built with
+# no loop peeled, follow its operand back to what made it before the loops,
+# and read there why Optimize needs no copy, or why the builder saw none.
+# A line no class explains is the builder's fault, not a new class.
+#
+# The loops whose peeling the builder decides otherwise than a build of
+# each way shows (TestJITPeelsWhereAGuardLeaves): corpus, class, way and
+# loop, a line each. The builder chooses as it builds, once a loop's own
+# blocks are; these are what only Optimize knows then. The list only
+# shrinks: a loop that no longer differs fails the test until its line is
+# taken off. It judges guards alone: what else a loop does at a turn that
+# its copy would do once is not seen here. The classes:
+#
+# peeled, a guard of an invariant on every turn, which the copy's does not
+# take out, by what Optimize takes it out for:
+#   repeated      a guard it repeats, of the same value or of a load of the
+#                 same cell, is made before, in a block every way to the
+#                 loop comes through, but before another loop or a write,
+#                 at which the builder's look back ends;
+#   kind-known    a guard of another op of the same value is made in such a
+#                 block (an arrayof, of an indexedof), and proves its kind;
+#   made-before   its operand was made before the loop, an object literal
+#                 or a construction, whose kind its allocation says;
+#   phi           its operand is a phi before the loop, an outer loop's or
+#                 a join's, each of whose values is of the kind, as
+#                 Optimize finds once the loops around are built.
+# missed, no such guard found, and the copy takes one out:
+#   memory           a guard that reads memory, which the builder peels
+#                    for none of: a length, an element's or a number
+#                    property's read, or a property's cell of a site that
+#                    has met many shapes; load elimination finds the
+#                    copy's;
+#   address          a property's cell whose object's shape is known at
+#                    the loop, peeled or not: no check leaves, but the
+#                    finding of its cell;
+#   inlined-argument a guard in a callee inlined, of a value passed to it;
+#   comparison       x === y of two values from before the loop, which the
+#                    builder, looking at guards of one operand, does not
+#                    see: open (docs/jit-design.md);
+#   excused          a guard of one operand that the builder takes to leave
+#                    without a copy and that stays: one of a constant,
+#                    which Optimize does not fold (the truth of false), or
+#                    of an object made before the loop, which what it
+#                    escapes to keeps made: open (docs/jit-design.md);
+#                    or the check of its constructor that escape analysis
+#                    makes of a construction's call in the loop.
+webtooling phi peeled cli.js:358673:walkBody, the loop at 42
+webtooling phi peeled cli.js:370523:scanComments, the loop at 88
+webtooling kind-known peeled cli.js:393755:unique_eq, the loop at 7
+webtooling kind-known peeled cli.js:524981:collapse, the loop at 143
+webtooling phi peeled cli.js:583712:skipOuterExpressions, the loop at 3
+webtooling phi peeled cli.js:640239:next_mangled_name, the loop at 65
+webtooling kind-known peeled cli.js:642586:collapse, the loop at 159
+webtooling kind-known peeled cli.js:642586:collapse, the loop at 191
+webtooling address missed cli.js:116518:skipLineComment, the loop at 34
+webtooling address missed cli.js:157445:skipLineComment, the loop at 27
+webtooling address missed cli.js:170346:(anonymous), the loop at 38
+webtooling memory missed cli.js:213012:isType, the loop at 35
+webtooling address missed cli.js:370233:Lexer, the loop at 82
+webtooling excused missed cli.js:370860:scanNumericLiteral, the loop at 139
+webtooling excused missed cli.js:638763:read_name, the loop at 7
+webtooling excused missed cli.js:639327:switch_body_, the loop at 13
+webtooling address missed cli.js:68346:skipLineComment, the loop at 34
+octane/zlib phi peeled <eval>:1:a1, the loop at 4325
+octane/zlib phi peeled <eval>:1:a1, the loop at 4691
+octane/zlib phi peeled <eval>:1:a1, the loop at 6001
+octane/zlib phi peeled <eval>:1:a1, the loop at 6281
+octane/zlib phi peeled <eval>:1:a2, the loop at 102
+octane/zlib phi peeled <eval>:1:bd, the loop at 76
+octane/zlib phi peeled <eval>:1:be, the loop at 44
+octane/zlib phi peeled <eval>:1:bj, the loop at 356
+octane/zlib phi peeled <eval>:1:bk, the loop at 1699
+octane/typescript phi peeled typescript-compiler.js:12966:(anonymous), the loop at 45
+octane/typescript phi peeled typescript-compiler.js:13187:(anonymous), the loop at 29
+octane/typescript phi peeled typescript-compiler.js:13230:(anonymous), the loop at 43
+octane/typescript phi peeled typescript-compiler.js:14395:(anonymous), the loop at 12
+octane/typescript memory missed typescript-compiler.js:4989:(anonymous), the loop at 11
+octane/pdfjs phi peeled pdfjs.js:17069:getToken, the loop at 13
+octane/pdfjs kind-known peeled pdfjs.js:17486:cffWrapPrivate, the loop at 54
+octane/pdfjs address missed pdfjs.js:16752:decodeCharString, the loop at 31
+octane/mandreel repeated peeled mandreel.js:107293:strcmp, the loop at 41
+octane/mandreel repeated peeled mandreel.js:113112:__v_printf, the loop at 494
+octane/mandreel repeated peeled mandreel.js:113112:__v_printf, the loop at 775
+octane/mandreel repeated peeled mandreel.js:113112:__v_printf, the loop at 879
+octane/mandreel repeated peeled mandreel.js:113112:__v_printf, the loop at 949
+octane/mandreel repeated peeled mandreel.js:113112:__v_printf, the loop at 964
+octane/mandreel phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 1519
+octane/mandreel phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 3948
+octane/mandreel phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 957
+octane/mandreel repeated peeled mandreel.js:24813:_ZN28btHashedOverlappingPairCache10growTablesEv, the loop at 294
+octane/mandreel repeated peeled mandreel.js:24813:_ZN28btHashedOverlappingPairCache10growTablesEv, the loop at 312
+octane/mandreel memory missed mandreel.js:39090:_ZN16btCollisionWorld18addCollisionObjectEP17btCollisionObjectss, the loop at 22
+octane/crypto phi peeled crypto.js:1098:bnModPow, the loop at 174
+octane/crypto excused missed crypto.js:1477:pkcs1pad2, the loop at 38
+octane/box2d memory missed box2d.js:257:(anonymous), the loop at 412
+octane/box2d comparison missed box2d.js:59:(anonymous), the loop at 155
+octane phi peeled <eval>:1:a1, the loop at 4325
+octane phi peeled <eval>:1:a1, the loop at 4691
+octane phi peeled <eval>:1:a1, the loop at 6001
+octane phi peeled <eval>:1:a1, the loop at 6281
+octane phi peeled <eval>:1:a2, the loop at 102
+octane phi peeled <eval>:1:bd, the loop at 76
+octane phi peeled <eval>:1:be, the loop at 44
+octane phi peeled <eval>:1:bj, the loop at 356
+octane phi peeled <eval>:1:bk, the loop at 1699
+octane phi peeled crypto.js:1098:bnModPow, the loop at 174
+octane phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 1519
+octane phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 3948
+octane phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 957
+octane phi peeled mandreel.js:24813:_ZN28btHashedOverlappingPairCache10growTablesEv, the loop at 123
+octane phi peeled mandreel.js:24813:_ZN28btHashedOverlappingPairCache10growTablesEv, the loop at 255
+octane phi peeled mandreel.js:93680:_ZN23btDiscreteDynamicsWorld16solveConstraintsER19btContactSolverInfo, the loop at 528
+octane phi peeled mandreel.js:93680:_ZN23btDiscreteDynamicsWorld16solveConstraintsER19btContactSolverInfo, the loop at 574
+octane phi peeled pdfjs.js:17069:getToken, the loop at 13
+octane kind-known peeled pdfjs.js:17486:cffWrapPrivate, the loop at 54
+octane phi peeled typescript-compiler.js:12966:(anonymous), the loop at 45
+octane phi peeled typescript-compiler.js:13187:(anonymous), the loop at 29
+octane phi peeled typescript-compiler.js:13230:(anonymous), the loop at 43
+octane phi peeled typescript-compiler.js:14395:(anonymous), the loop at 12
+octane memory missed box2d.js:257:(anonymous), the loop at 412
+octane comparison missed box2d.js:59:(anonymous), the loop at 155
+octane excused missed crypto.js:1477:pkcs1pad2, the loop at 38
+octane inlined-argument missed deltablue.js:834:projectionTest, the loop at 18
+octane address missed pdfjs.js:16752:decodeCharString, the loop at 31
+octane memory missed typescript-compiler.js:4989:(anonymous), the loop at 11
+micro phi peeled micro.js:6586:extra_carried_loops, the loop at 104
+micro phi peeled micro.js:6586:extra_carried_loops, the loop at 127
+micro phi peeled micro.js:6586:extra_carried_loops, the loop at 81
+micro made-before peeled micro.js:7970:array_const_index, the loop at 11
+micro memory missed micro.js:5026:typed_i64_read_bounded, the loop at 27
+micro excused missed micro.js:8094:escape_array_new, the loop at 4
+micro memory missed micro.js:997:string_length, the loop at 5
