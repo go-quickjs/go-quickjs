@@ -4508,7 +4508,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 |---|---|
 | `Locals`, `Stack`, `Upvalues`, `This`, `Consts` | The frame: its first slot, its first operand past the window, its captured bindings' cells, its receiver, and constants native code compares and loads. |
 | `ExitKind`, `ExitPC`, `ExitDepth`, `ExitSite`, `ExitDesc`, `Ret`, `RetFrom`, `RetValue` | How the code left: the exit's kind and state, or a return's result. |
-| `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, room for `abi.MaxRecords` (256). |
+| `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, room for `abi.MaxRecords` (320). |
 | `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barrier's slow path (`refStoringCall`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
@@ -6281,7 +6281,7 @@ captured bindings and its scratch slots -- but what names a slot by its
 number: a record's or a run-time source's word below the code's slots is a
 slot, and one past them an address, and an unmade object's home is 16 bits
 of a word (`abi.MaxSlot`, 65,536). The context has room for `abi.MaxRecords`
-records (256), which every state of a function of up to that many slots
+records (320), which every state of a function of up to that many slots
 fits: inlined callees' frames, native loops' slots and the homes of objects
 escape analysis leaves unmade all stay below it. A function of more takes
 none of those, and each of its exits and native calls is counted where its
