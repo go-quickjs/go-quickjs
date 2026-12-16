@@ -23,9 +23,10 @@ import (
 //
 // MAP_JIT needs no entitlement in a process without the hardened runtime,
 // which an unsigned or ad-hoc-signed binary is (Go's linker signs darwin
-// arm64 binaries ad hoc). A hardened-runtime app needs the
-// com.apple.security.cs.allow-jit entitlement; executablePolicy refuses a
-// hardened process (policy_darwin.go).
+// arm64 binaries ad hoc). A hardened-runtime app with the
+// com.apple.security.cs.allow-jit entitlement may map one MAP_JIT region
+// alone, and each arena maps its own (reserveCode), so executablePolicy
+// refuses a hardened process, entitled or not (policy_darwin.go).
 
 // writeWindows says code is written in a thread's window (protectCode with
 // executable false opens it), pages as mapped included.

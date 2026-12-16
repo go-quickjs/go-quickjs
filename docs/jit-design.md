@@ -275,8 +275,8 @@ the evidence.
   budget pass that drops code by epochs. What differs is that a JS compile
   reads feedback from the runtime's heap, which the snapshot answers.
 - **The debugger, `with` and direct eval** stay interpreted, as now.
-  Hardened darwin processes, with no executable memory, run no baseline
-  code, as they run no JIT.
+  Hardened darwin processes, refused the JIT's executable memory, run no
+  baseline code, as they run no JIT.
 
 **Why.** A baseline starts code natively and cheaply, and gives deopts and
 code not yet optimized somewhere to run other than the interpreter. What
@@ -1310,6 +1310,18 @@ What the work found that the architecture above does not yet place.
   marking, should a program reach one: its records' flag
   (`abi.RecordVirtual` in the immediate the exit's code stores) and
   `exitDeferred` refusing a VirtualWord constant, so that it is a record.
+- **Hardened darwin processes.** Refused (internal/jit/README.md,
+  "Darwin policy"): with `com.apple.security.cs.allow-jit` a hardened
+  process may map one `MAP_JIT` region, and the tier maps one for each
+  arena. Running them natively would take one process-wide `MAP_JIT`
+  reservation that every arena's chunks come from: reserved once, at the
+  first arena's placing and for every runtime's budget together, with no
+  range added as one fills, its chunks taken and given back by arenas
+  under a lock of the process's, and `CodeWord` finding a chunk's arena
+  by the chunk. It needs a Mac to test: a test binary signed with the
+  hardened runtime and the entitlement (`codesign --options runtime
+  --entitlements`), as `TestDarwinHardenedRuntimeRefused` signs one
+  without it.
 
 ## The stages
 

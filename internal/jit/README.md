@@ -104,7 +104,7 @@ it ([Native code in the VM's loop](#native-code-in-the-vms-loop)).
 | `memory_unix.go`, `memory_windows.go`, `memory_windows_amd64.s` | Executable memory: `mmap` and `mprotect`, `VirtualAlloc` and `VirtualProtect`. |
 | `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance (darwin's by `sys_icache_invalidate`, `memory_darwin.go`). |
 | `coderange.go` | An arena's code ranges: reserved for its budget, committed and decommitted a chunk at a time, the chunks' liveness words the walk reads (`CodeWord`), the spare chunks. |
-| `memory_darwin.go`, `libsystem_darwin_arm64.s` | darwin's code in MAP_JIT memory, written in a thread's window (`pthread_jit_write_protect_np`), reached without cgo; a megabyte a chunk. An ad-hoc-signed binary needs no entitlement; a hardened-runtime app needs `com.apple.security.cs.allow-jit`. |
+| `memory_darwin.go`, `libsystem_darwin_arm64.s` | darwin's code in MAP_JIT memory, written in a thread's window (`pthread_jit_write_protect_np`), reached without cgo; a megabyte a chunk. An ad-hoc-signed binary needs no entitlement; a hardened-runtime process is refused, entitled or not (`policy_darwin.go`). |
 | `policy_darwin.go`, `policy_linux_arm64.go` | Each OS's policy for executable memory. |
 | `jit_disabled.go` | The stubs for builds and targets without the tier. |
 | `internal/vm/jit_tier.go` | Tier-up from the register interpreter: sampling, entry at calls and by on-stack replacement, invalidation, what exits teach. |
@@ -6658,9 +6658,12 @@ executable memory, the runtime marks the JIT unavailable for good.
   fails on hardware (an emulator such as qemu sees writes to code without
   one).
 
-**Darwin policy.** Darwin refuses executable memory to hardened or
-code-signing-enforced processes (`ErrUnavailable`, `policy_darwin.go`): the
-tier has no `MAP_JIT` path. Linux has no policy of its own to ask
+**Darwin policy.** The tier refuses hardened or code-signing-enforced
+processes (`ErrUnavailable`, `policy_darwin.go`), entitled or not: under
+the hardened runtime, `com.apple.security.cs.allow-jit` lets a process map
+one `MAP_JIT` region, and the tier maps one for each arena (each runtime's,
+each reusing arena's, and more as a range fills; `memory_darwin.go`'s
+`reserveCode`). Linux has no policy of its own to ask
 (`policy_linux_arm64.go`).
 
 **Not the script's memory.** The memory meter never counts the JIT, so a
