@@ -8,41 +8,48 @@ import (
 	"weak"
 )
 
-// The tree's count (shapeTree.count, maxShapes) bounds the shapes the tree
-// holds: past it, an object that would have needed a new shape is given one
-// of its own, so that a program making objects with keys of its own invention
-// cannot grow the tree without end. Each transition out of a shape holds the
-// shape it leads to (shape.next, shape.more), and each shape its parent, so
-// that a tree whose root lives long -- the root a prototype's own layout
-// keeps for the objects made on it, a literal's in code that lives, the
-// realm's for a literal's keys -- holds every shape ever grown from it, live
-// objects of it or none: a sequence of programs, each with layouts of its
-// own, filled the tree with the layouts of objects long gone, and each
-// object of the programs after them had a layout of its own, which no cache
-// held.
+// The tree's count (shapeTree.count) paces its sweeps, as a collector's
+// heap paces its cycles; its cap (maxShapes) is a guard against a runaway
+// that no program whose live layouts fit comes near. Each transition out of
+// a shape holds the shape it leads to (shape.next, shape.more), and each
+// shape its parent, so that a tree whose root lives long -- the root a
+// prototype's own layout keeps for the objects made on it, a literal's in
+// code that lives, the realm's for a literal's keys -- holds every shape
+// ever grown from it, live objects of it or none: a sequence of programs,
+// each with layouts of its own, filled the tree with the layouts of objects
+// long gone.
 //
-// So the tree's transitions are V8-like: weak as the count nears the cap. A
+// So the tree's transitions are V8-like: weak once the tree has grown. A
 // shape's objects, the caches that remember it, the code compiled for it and
 // the shapes grown from it hold it; a transition to it, once the tree has
 // been swept, does not. V8's transitions are weak always, the collector
 // clearing a transition to a map nothing else reaches; here they are strong
-// while the tree has room -- a weak pointer costs some 0.3 us to make and 7
-// ns to follow, where a pointer costs a load, and a program that never nears
-// the cap pays nothing -- and made weak by a sweep (sweepShapes), first at
-// three quarters of the cap (firstSweep), then halfway from what the last
-// sweep found alive to the cap. Each transition becomes an entry of the
-// tree's weakEdges, by its shape's address and its edge, which holds the
-// shape it leads to weakly, and the count becomes the shapes the walk found.
-// A shape no object, cache or code holds is then the collector's, and is out
-// of the count at the next sweep. A transition followed again (child) holds
-// its shape strongly again, so that a layout in use keeps its identity and
-// leaves the sweep's map. A sweep needs a collection to have run since the
-// last, or it would find nothing new to free: a tree that reaches its cap
-// before one has gives objects layouts of their own until it does, as it
-// did. The tree learns of the collection from a cleanup the collector runs
-// (sweepMark, shapeTree.swept), not by asking a weak pointer, which keeps
-// what it gives alive through a cycle it is asked in while the collector
-// marks.
+// until the tree has grown -- a weak pointer costs some 0.3 us to make and 7
+// ns to follow, where a pointer costs a load, and a program of few layouts
+// pays nothing -- and made weak by a sweep (sweepShapes), first at
+// firstSweep, then at twice what the last sweep found alive. Each transition
+// becomes an entry of the tree's weakEdges, by its shape's address and its
+// edge, which holds the shape it leads to weakly, and the count becomes the
+// shapes the walk found. A shape no object, cache or code holds is then the
+// collector's, and is out of the count at the next sweep. A transition
+// followed again (child) holds its shape strongly again, so that a layout in
+// use keeps its identity and leaves the sweep's map. A sweep needs a
+// collection to have run since the last, or it would find nothing new to
+// free: until one has, the tree grows on. The tree learns of the collection
+// from a cleanup the collector runs (sweepMark, shapeTree.swept), not by
+// asking a weak pointer, which keeps what it gives alive through a cycle it
+// is asked in while the collector marks.
+//
+// The tree refuses no shape for its count short of the runaway's cap: one
+// object, or the next objects of one layout, have a layout of their own
+// only where their own keys call for it (maxShapeDepth, maxShapeFanout,
+// maxRootFanout, fastPropertiesSoftLimit), as in V8, and ShapeStats counts
+// each. Its cap had been 65,536 shapes and a bound every object met: once
+// full, every object the runtime made had a layout of its own, which no
+// cache kept, until a collection and a sweep made room -- for good where
+// the check of the collection kept itself alive (sweepMark), and between
+// two collections where caches and code held most of the tree, as Web
+// Tooling's tools in one runtime held 54,000 to 62,000 shapes.
 //
 // The walk starts from the roots: the tree's own (shapeTree.root, its poly
 // root) and those it was told of as they grew their first transition
@@ -331,13 +338,38 @@ func sweepShapes[_ any](t *shapeTree) {
 	t.count, t.settled = n, n
 	t.stats.Sweeps++
 	t.stats.Live = n
-	// The next sweep is due halfway from what lives to the cap: a tree
-	// whose shapes live is swept less often as it fills.
-	t.sweepAt = min(n+(maxShapes-n)/2, maxShapes)
+	// The next sweep is due at twice what lives: a tree whose shapes live
+	// is swept as often for each shape made, however many there are.
+	t.sweepAt = min(max(2*n, firstSweep), maxShapes)
+	// The realm's caches of the sites that gave up their own hold a
+	// bounded number of shapes, as many as their entries: emptied once the
+	// interpreter is between instructions (sweepStaleSlots), so that the
+	// shapes only they held go at the next collection.
+	t.cachesStale = true
 	t.sweeps++
 	swept := new(atomic.Bool)
 	runtime.AddCleanup(new(sweepMark), func(b *atomic.Bool) { b.Store(true) }, swept)
 	t.swept = swept
+}
+
+// shapeCachesLetGo empties, after a sweep, the realm's caches of the sites
+// that gave up their own -- its shared reads, its deep additions and the in
+// operator's answers -- so that the shapes only their entries hold, as many
+// as the entries, go at the next collection. They are emptied in place: code
+// compiled for the in operator keeps the address of the realm's has cache.
+//
+//go:noinline
+func shapeCachesLetGo[_ any](r *Runtime) {
+	r.shapes.cachesStale = false
+	if c := r.shared; c != nil {
+		clear(c[:])
+	}
+	if c := r.deep; c != nil {
+		clear(c[:])
+	}
+	if c := r.has; c != nil {
+		clear(c[:])
+	}
 }
 
 // weakChild is the shape the weak transition of s by e gives, nil for none,

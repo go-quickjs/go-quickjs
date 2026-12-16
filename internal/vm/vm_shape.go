@@ -407,6 +407,9 @@ type shapeTree struct {
 	// sweeps is how many sweeps the tree has had, and sweepAt the count
 	// the next is due at (shapeRoom).
 	sweeps, sweepAt int
+	// cachesStale says a sweep has run since the realm's caches of the
+	// sites that gave up their own were last emptied (sweepStaleSlots).
+	cachesStale bool
 	// stats is what the tree has had to refuse and how full it has been,
 	// which a host reads (ShapeStats): apart from the tree, so that a test
 	// may hold it to no object given a layout of its own by a full tree
@@ -433,13 +436,30 @@ const (
 	// same limit kept the shapes of objects that are tables of keys, and
 	// the collector marked them: 650 ns to parse a new key where 64 took 586.
 	maxRootFanout = 1536
-	// maxShapes is the most shapes a tree holds.
-	maxShapes = 1 << 16
+	// maxShapes is the most shapes a tree holds: a guard against a
+	// runaway, some 450 MB of layouts, which no program whose live layouts
+	// fit comes near. The tree is no bound on what a program's layouts
+	// are: those no object, cache or code holds are the collector's once a
+	// sweep has made the transitions to them weak (sweepShapes), and a
+	// sweep is due as the tree grows. Where a
+	// program's own keys call for it, one object, or the next objects of
+	// one layout, have a layout of their own: too many properties
+	// (maxShapeDepth), too many transitions out of a layout
+	// (maxShapeFanout, maxRootFanout), a table of keys a keyed store makes
+	// (fastPropertiesSoftLimit), as in V8. At 1<<16 the cap had been a
+	// bound every object in the runtime met: a program whose caches and
+	// code held most of it -- Web Tooling's tools, one after another in a
+	// runtime, kept 54,000 to 62,000 shapes alive -- filled it again
+	// between two collections, and each object made until the next had a
+	// layout of its own, which no cache kept (ShapeStats' Full).
+	maxShapes = 1 << 22
 	// firstSweep is the count a tree's first sweep is due at
-	// (sweepShapes): three quarters of its cap, so that what the sweep
-	// made weak has been through a collection by the time the count
-	// reaches the cap.
-	firstSweep = maxShapes / 4 * 3
+	// (sweepShapes); the next is due at twice what the last found alive,
+	// or at firstSweep if that is more, as a collector paces its cycles by
+	// what the last left: a sweep walks what lives, so that its cost over
+	// the shapes made since is constant. It needs a collection to have run
+	// since the last (shapeRoom); until one has, the tree grows on.
+	firstSweep = 49152
 	// fastPropertiesSoftLimit is how many properties a keyed store adds
 	// to an object beyond its layout's room before the object is a
 	// dictionary, V8's fast_properties_soft_limit (Map's

@@ -2,9 +2,12 @@ package vm
 
 import (
 	"fmt"
+	"os"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -30,6 +33,7 @@ func liveShapes(r *Runtime) int {
 // none frees what a sweep would find.
 func fillTreeForTest(_ testing.TB, r *Runtime) {
 	r.shapes.count, r.shapes.settled, r.shapes.swept = maxShapes, maxShapes, new(atomic.Bool)
+	treesFilledForTest.Store(r.shapes.stats, true)
 }
 
 // sweepSlack is how many shapes more than its first a tree swept exactly
@@ -562,7 +566,7 @@ func TestShapeTreeNeverFull(t *testing.T) {
 			run(t, r, shapeProgramsSrc(k))
 			runtime.GC()
 		}
-		if st := r.ShapeStats(); st.High < maxShapes/2 {
+		if st := r.ShapeStats(); st.High < 1<<15 {
 			t.Fatalf("the programs made %d shapes at most; the test is to make many", st.High)
 		}
 		check(t, r)
@@ -586,6 +590,121 @@ func TestShapeModel(t *testing.T) {
 	// N's root, its three index shapes and its two named ones.
 	if held-held0 < 6 || layouts-layouts0 != held-held0-3 {
 		t.Errorf("held %d (from %d), layouts %d (from %d); want the three index shapes held and named no layout", held, held0, layouts, layouts0)
+	}
+}
+
+// A program whose live objects have more layouts than the tree's old cap
+// gives each its shared layout: 100,000 objects, kept, of as many layouts,
+// and two more built alike share one. At a cap of 65,536 every object past
+// it had had a layout of its own -- and every object of any program run
+// after it in the runtime -- which no cache kept.
+func TestShapeTreeHoldsWhatLives(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function N() {}
+		var keep = []
+		for (var i = 0; i < 100000; i++) {
+			var o = new N()
+			o["a" + i % 40] = 1; o["b" + (i / 40 | 0) % 50] = 2; o["c" + (i / 2000 | 0)] = 3
+			keep.push(o)
+		}
+		var x = new N(); x.a3 = 1; x.b4 = 2; x.c49 = 3
+		var y = new N(); y.a3 = 5; y.b4 = 6; y.c49 = 7
+		String(keep.length + x.c49 + y.a3)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "100008" {
+		t.Fatalf("got %s, want 100008", got)
+	}
+	x, y := globalObject(r, "x"), globalObject(r, "y")
+	if x.shape != y.shape || x.shape.unique {
+		t.Errorf("two objects built alike: layouts %p and %p, unique %v; want one shared", x.shape, y.shape, x.shape.unique)
+	}
+	if st := r.ShapeStats(); st.Full != 0 || st.High < 100000 {
+		t.Errorf("%v; want no object given a layout of its own by a full tree, and the tree past 100,000", st)
+	}
+}
+
+// A program that makes up keys, round after round, its objects dropped at
+// each round's end, keeps the tree, and the heap, to what lives: the
+// shapes of a round's objects are the collector's after it, a sweep having
+// made the transitions to them weak, and no object is given a layout of its
+// own by a full tree.
+func TestShapeTreeMadeUpKeysStayLive(t *testing.T) {
+	// Serial: forces collections (runtime.GC, liveShapes), each a cycle
+	// over the process's heap, and reads the process's heap.
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `
+		function N() {}
+		function round(k) {
+			var keep = []
+			for (var i = 0; i < 60000; i++) {
+				var o = new N()
+				o["x" + i % 1000] = 1; o["y" + k + "_" + (i / 1000 | 0)] = 2
+				keep.push(o)
+			}
+			return keep.length
+		}`)); err != nil {
+		t.Fatal(err)
+	}
+	rounds := 12
+	if testing.Short() {
+		rounds = 6
+	}
+	var first, firstHeap int
+	for k := range rounds {
+		if _, err := r.Run(compileForTest(t, fmt.Sprintf("round(%d)", k))); err != nil {
+			t.Fatal(err)
+		}
+		n := liveShapes(r)
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		heap := int(ms.HeapAlloc)
+		if k == 0 {
+			first, firstHeap = n, heap
+		}
+		t.Logf("round %d: %d shapes live, heap %.1f MB", k, n, float64(heap)/(1<<20))
+		if n > first+sweepSlack || heap > firstHeap+firstHeap/2+(8<<20) {
+			t.Fatalf("round %d: %d shapes live, heap %d bytes; after the first, %d and %d", k, n, heap, first, firstHeap)
+		}
+	}
+	if st := r.ShapeStats(); st.Full != 0 || st.High < 60000 {
+		t.Errorf("%v; want no object given a layout of its own by a full tree, and the tree grown past a round's 60,000", st)
+	}
+}
+
+// QUICKJS_SHAPE_SWEEP_LIVE=n times a sweep of a tree of n live layouts,
+// its first, which makes every transition weak, and one after it: the
+// pause a sweep is, which the commits that pace the sweeps state.
+func TestShapeSweepPause(t *testing.T) {
+	// Serial: times the sweep, and forces collections (runtime.GC).
+	n, _ := strconv.Atoi(os.Getenv("QUICKJS_SHAPE_SWEEP_LIVE"))
+	if n == 0 {
+		t.Skip("set QUICKJS_SHAPE_SWEEP_LIVE to the live layouts to time a sweep of")
+	}
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, fmt.Sprintf(`
+		function N() {}
+		var keep = []
+		for (var i = 0; i < %d; i++) {
+			var o = new N()
+			o["a" + i %% 32] = 1; o["b" + (i >> 5) %% 32] = 2; o["c" + (i >> 10) %% 32] = 3; o["d" + (i >> 15)] = 4
+			keep.push(o)
+		}`, n))); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	tr := r.shapes
+	for i := range 3 {
+		start := time.Now()
+		sweepShapes[struct{}](tr)
+		t.Logf("sweep %d: %d live, %v", i+1, tr.count, time.Since(start))
+		runtime.GC()
 	}
 }
 

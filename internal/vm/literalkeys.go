@@ -47,8 +47,8 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // says no list of keys, has a root of its own, as before.
 //
 // A root and what grows from it is the realm's, for as long as it lives. So
-// they are counted against a budget of their own, and past a quarter of the
-// tree the realm starts again with new roots: the code that has the old ones
+// they are counted against a budget of their own, and past literalShapes
+// of them the realm starts again with new roots: the code that has the old ones
 // keeps them for as long as it runs, and what no code has goes. What the keys
 // made up by a program at run time add to a literal's objects is at most
 // maxShapeFanout transitions out of its last layout: past them each object has
@@ -56,7 +56,7 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // own for each.
 
 // literalShapes is the most shapes a realm's roots may have grown.
-const literalShapes = maxShapes / 4
+const literalShapes = 1 << 14
 
 // noKeysHash is the hash of no keys (bytecode.HashLiteralKeys), {}'s, which
 // keysOf says for a new_object.

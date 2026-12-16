@@ -48,7 +48,7 @@ import (
 // as long as the program is, where a run's own went with the run: past this
 // the roots are let go, with what they grew, which goes once the code that
 // ran with them has, and the program starts again.
-const programShapes = maxShapes / 4
+const programShapes = 1 << 14
 
 // programTable is the Programs a realm runs, and at how many of them there
 // are to be before it looks for those collected, each time twice those left.

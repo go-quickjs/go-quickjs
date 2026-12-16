@@ -237,6 +237,10 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 	r.SetEvaluator(captureEvaluator)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	r.SetClock(func() time.Time { now = now.Add(time.Millisecond); return now })
+	// No sweep of the shape tree in the run: an object literal compiled after
+	// one may be left unplanned, at which a build ends, and the loops past it
+	// would not be judged.
+	r.shapes.sweepAt = maxShapes
 	for _, s := range scripts {
 		if _, err := r.Run(jitPeelScriptForTest(t, s[0], s[1])); err != nil {
 			t.Fatalf("%s: %v", s[0], err)

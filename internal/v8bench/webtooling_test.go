@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // The fixed mode keeps cli.js's suite rather than run it: the one line
@@ -110,7 +111,11 @@ func TestWebtoolingUnpack(t *testing.T) {
 }
 
 // The suite runs to its end, every benchmark once, without and with the
-// JIT, in a directory internal/cmd/v8bench/webtooling built cli.js into.
+// JIT, in a directory internal/cmd/v8bench/webtooling built cli.js into,
+// and in one runtime, as the fixed mode runs it: no object is given a
+// layout of its own for the runtime's tree of layouts being full
+// (vm.ShapeStats), as every object after esprima's first had been once the
+// tools before it had filled it.
 func TestWebtoolingRuns(t *testing.T) {
 	t.Parallel()
 	dir := os.Getenv("V8BENCH_WEBTOOLING_DIR")
@@ -147,6 +152,9 @@ func TestWebtoolingRuns(t *testing.T) {
 		for _, name := range list {
 			if _, err := rt.Eval(webtoolingScript(name, 1, true)); err != nil {
 				t.Errorf("%s (options %d): %v", name, len(opts), err)
+			}
+			if st := hostaccess.VM(rt).ShapeStats(); st.Full != 0 {
+				t.Errorf("%s (options %d): %d objects given a layout of their own by a full tree so far (%v)", name, len(opts), st.Full, st)
 			}
 		}
 		rt.Close()

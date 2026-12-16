@@ -68,6 +68,9 @@ func (r *Runtime) sweepStaleSlots(sp int) {
 	// The constructors instanceof remembers keep their realms; they are
 	// remembered again when next met.
 	clear(r.ctorsKnown[:])
+	if r.shapes.cachesStale {
+		shapeCachesLetGo[struct{}](r)
+	}
 	if jitBuilt {
 		r.jitSweepNote(sp)
 	}

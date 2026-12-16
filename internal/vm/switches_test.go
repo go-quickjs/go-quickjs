@@ -38,8 +38,31 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 	e.mu.Lock()
 	e.runtimes = append(e.runtimes, weak.Make(r))
 	e.mu.Unlock()
+	checkNoFullTree(tb, r)
 	return r
 }
+
+// checkNoFullTree fails tb, as it ends, where r gave an object a layout of
+// its own because its tree was full (ShapeStats' Full): every object a
+// runtime makes after that has one, and no cache keeps up with them, which
+// no answer shows and every benchmark pays for. The tree has filled four
+// times, each found long after by a benchmark: prototypes made and
+// dropped, a literal's shapes on every run of fresh code, a Program's run
+// again, and Web Tooling's tools one after another. A test that fills the
+// tree on purpose says so (fillTreeForTest). The check holds the tree's
+// counts alone, not the runtime.
+func checkNoFullTree(tb testing.TB, r *Runtime) {
+	st := r.shapes.stats
+	tb.Cleanup(func() {
+		if _, ok := treesFilledForTest.Load(st); !ok && st.Full != 0 {
+			tb.Errorf("%d objects given a layout of their own by a full tree (%v)", st.Full, *st)
+		}
+	})
+}
+
+// treesFilledForTest is the trees' counts (shapeTree.stats) of the
+// runtimes a test filled on purpose (fillTreeForTest).
+var treesFilledForTest sync.Map
 
 // testRuntimesOf is the runtimes tb and the tests it is a subtest of have
 // made so far.

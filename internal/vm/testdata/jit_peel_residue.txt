@@ -48,12 +48,20 @@
 #                    escapes to keeps made: open (docs/jit-design.md).
 webtooling phi peeled cli.js:358673:walkBody, the loop at 42
 webtooling phi peeled cli.js:370523:scanComments, the loop at 88
+webtooling kind-known peeled cli.js:392021:decl, the loop at 79
+webtooling phi peeled cli.js:393147:combinator, the loop at 45
 webtooling kind-known peeled cli.js:393755:unique_eq, the loop at 7
+webtooling phi peeled cli.js:398762:(anonymous), the loop at 220
+webtooling phi peeled cli.js:398762:(anonymous), the loop at 23
+webtooling phi peeled cli.js:398762:(anonymous), the loop at 388
+webtooling kind-known peeled cli.js:482425:printDocToString$2, the loop at 593
+webtooling phi peeled cli.js:487663:printJSXElement, the loop at 406
 webtooling kind-known peeled cli.js:524981:collapse, the loop at 143
 webtooling phi peeled cli.js:583712:skipOuterExpressions, the loop at 3
 webtooling phi peeled cli.js:640239:next_mangled_name, the loop at 65
 webtooling kind-known peeled cli.js:642586:collapse, the loop at 159
 webtooling kind-known peeled cli.js:642586:collapse, the loop at 191
+webtooling phi peeled cli.js:83865:_getTarget, the loop at 327
 webtooling address missed cli.js:116518:skipLineComment, the loop at 34
 webtooling address missed cli.js:157445:skipLineComment, the loop at 27
 webtooling address missed cli.js:170346:(anonymous), the loop at 38
@@ -61,7 +69,6 @@ webtooling memory missed cli.js:213012:isType, the loop at 35
 webtooling address missed cli.js:370233:Lexer, the loop at 82
 webtooling excused missed cli.js:370860:scanNumericLiteral, the loop at 139
 webtooling excused missed cli.js:638763:read_name, the loop at 7
-webtooling excused missed cli.js:639327:switch_body_, the loop at 13
 webtooling address missed cli.js:68346:skipLineComment, the loop at 34
 octane/zlib phi peeled <eval>:1:a1, the loop at 4325
 octane/zlib phi peeled <eval>:1:a1, the loop at 4691

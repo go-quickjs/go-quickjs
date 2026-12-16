@@ -5921,8 +5921,8 @@ and may go before it; the projection counts it after.
       `TestJITPeelsWhereAGuardLeaves` holds it to a build of each loop
       peeled against one of none, with the loops that differ listed by
       cause (internal/vm's `testdata/jit_peel_residue.txt`, which only
-      shrinks): 6 of the micro-benchmarks' 515 loops, 29 of Octane's 674
-      and 17 of Web Tooling's 1,395, most of them an unboxing of a phi
+      shrinks): 6 of the micro-benchmarks' 564 loops, 29 of Octane's 674
+      and 24 of Web Tooling's 1,513, most of them an unboxing of a phi
       of numbers that Optimize finds once the loops around are built. An
       outer loop's phi whose slot
       no instruction of the outer loop may write is decided as the
