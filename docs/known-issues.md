@@ -633,8 +633,8 @@ Paths are relative to this repository; `go-intl:` paths are in
     to 172 on a Threadripper PRO 9985WX. JSON.stringify writes each index's
     key for each object, where it wrote a layout's text made once:
     `json_stringify_index_keys`, 49 to 61 to 78 ns. An object spread copies
-    the record for each object: `prop_clone`, 6.6 to 10.5 ns, and
-    `prop_delete`, 33 to 35.
+    the record for each object, natively: `prop_clone`, 6.9 to 7.3 ns to 8.7
+    to 8.9, and `prop_delete`, 34 to 40 ns against 33.
 
 ### KI-68 Code run once stays for what it left in a realm's tables
 - **Where:** `internal/vm/vm.go` (`templateObject`), `vm_shape.go` (`chainCell`)

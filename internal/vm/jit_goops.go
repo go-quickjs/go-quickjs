@@ -303,10 +303,17 @@ const jitCopyEntries = 1 << abi.CopyBits
 // CloneObjectIC remembers a source's map and the result's: a source of
 // layout src copied into a target of layout from, which the copy took to
 // to, appending the source's values at slots, in order -- its enumerable
-// own keys' (shapeKeys), none of which the target had.
+// own keys' (shapeKeys), none of which the target had. A source with a
+// record of its index keys (ordelems.go) has its names' values at slots
+// (recordNames) and its record at rec less one: the target is given a copy
+// of the record after them, in a record taken from pool, made with the
+// room of the source's record.
 type jitCopyEntry struct {
 	src, from, to *shape
 	slots         []int32
+	rec           int32
+	_             int32
+	pool          *abi.ObjectPool
 }
 
 // The table's layout is what native code reads (abi.CopyEntrySize).
@@ -316,6 +323,8 @@ var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.src) - abi.CopySrc]struct{}{
 var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.from) - abi.CopyFrom]struct{}{}
 var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.to) - abi.CopyTo]struct{}{}
 var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.slots) - abi.CopySlots]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.rec) - abi.CopyRec]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.pool) - abi.CopyPool]struct{}{}
 
 // jitCopySlot is where an object spread of a source of layout src into a
 // target of layout from is remembered (jitState's copies), as native code
@@ -340,12 +349,36 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 	if e.src != s || e.from != from || int(t.valn) != int(from.n) || int(o.valn) != int(s.n) {
 		return false
 	}
+	var rec *ordElems
+	if e.rec != 0 {
+		if rec = (*ordElems)(o.vals()[e.rec-1].ref); rec.dict != nil || len(rec.dense) > int(e.pool.Room) ||
+			t.flags&(objElemRecord|objElemsWatched) != 0 {
+			return false
+		}
+	}
 	n := int(t.valn) + len(e.slots)
+	if rec != nil {
+		n++
+	}
 	if int(t.valc) < n {
 		t.reserveProps(n)
 	}
 	for _, i := range e.slots {
 		t.appendVal(o.vals()[i])
+	}
+	if rec != nil {
+		// A record from the pool, which native code takes from too; Go
+		// fills it where it is empty.
+		if e.pool.Count == 0 {
+			jitFillRecords(e.pool)
+		}
+		e.pool.Count--
+		d := (*ordElems)(e.pool.Objects[e.pool.Count])
+		e.pool.Objects[e.pool.Count] = nil
+		d.dense = append(d.dense[:0], rec.dense...)
+		d.n = rec.n
+		t.appendVal(Value{num: mkTag(KindUninitialized, elemsRecordSlot), ref: unsafe.Pointer(d)})
+		t.flags |= objElemRecord
 	}
 	t.shape = e.to
 	if e.to.index == nil && int(t.valn) > linearScanLimit {
@@ -366,9 +399,22 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
 	c := r.shapeKeys(o)
 	to := t.shape
+	var rec int32
+	room, extra := 0, 0
+	if e := o.elemRecord(); e != nil {
+		// Its names, then a copy of its record after them, as the spread
+		// of it makes them (copyDataProps), where the record is dense and
+		// fits a pool's record.
+		if c = r.recordNames(o); c == nil || e.dict != nil || len(e.dense) > recordFirstRoom ||
+			t.flags&objElemRecord == 0 || to == nil || to.key != atomElemsSlot || to.flags != propPrivate || to.unique || to.loose {
+			return
+		}
+		rec, room, extra = o.findOwn(atomElemsSlot)+1, len(e.dense), 1
+		to = to.parent
+	}
 	if c == nil || !c.copyable || from == nil || to == nil || from.unique || from.loose || to.unique || to.loose ||
-		n != int(from.n) || int(t.valn) != n+len(c.slots) || int(o.valn) != int(o.shape.n) ||
-		to.index == nil && int(to.n) > linearScanLimit {
+		n != int(from.n) || int(t.valn) != n+len(c.slots)+extra || int(o.valn) != int(o.shape.n) ||
+		t.shape.index == nil && int(t.shape.n) > linearScanLimit {
 		// Native code makes it as remembered (abi.CopyBits), and builds no
 		// index: one the layout needs it has, made by this copy.
 		return
@@ -386,7 +432,27 @@ func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
 	if r.jit.copies == nil {
 		r.jit.copies = new([jitCopyEntries]jitCopyEntry)
 	}
-	r.jit.copies[jitCopySlot(o.shape, from)] = jitCopyEntry{src: o.shape, from: from, to: to, slots: c.slots}
+	e := jitCopyEntry{src: o.shape, from: from, to: t.shape, slots: c.slots, rec: rec}
+	if rec != 0 {
+		e.pool = &abi.ObjectPool{Room: uint64(recordRoomFor(room))}
+		jitFillRecords(e.pool)
+	}
+	r.jit.copies[jitCopySlot(o.shape, from)] = e
+}
+
+// jitFillRecords fills pool, a copy's of objects with records of their index
+// keys (jitCopyEntry), with records of its room: twice as many each time it
+// runs out, up to abi.PoolCapacity, as an object pool is filled.
+func jitFillRecords(pool *abi.ObjectPool) {
+	if pool.Size == 0 {
+		pool.Size = abi.PoolSize
+	} else {
+		pool.Size = min(2*pool.Size, abi.PoolCapacity)
+	}
+	for i := range int(pool.Size) {
+		pool.Objects[i] = unsafe.Pointer(newRecordRoom(int(pool.Room)))
+	}
+	pool.Count = pool.Size
 }
 
 // jitLeafApply applies fd, a leaf's function of this realm (jitLeafOp),

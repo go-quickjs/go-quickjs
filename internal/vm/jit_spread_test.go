@@ -374,7 +374,9 @@ func TestJITSpreadFramedAtLoops(t *testing.T) {
 // Native code makes the common spreads itself, without a call of Go: an
 // object spread of a plain object by the layouts Go made it by before
 // (copyProps), the fields after it along their shapes' first transitions
-// (defineNext), an array spread of a dense array that iterates as
+// (defineNext) -- of one with a record of its index keys too, the record
+// copied into one native code takes from its entry's pool (copyRecord) --
+// an array spread of a dense array that iterates as
 // Array.prototype does, into room its literal's arrays learned to be made
 // with (spreadElems, jitFillLiteral's room), and an element appended
 // (appendElem). A loop of a thousand of each calls Go only to fill its
@@ -388,10 +390,11 @@ func TestJITSpreadNative(t *testing.T) {
 		function arrays(n, a) { let s = 0, x; for (let i = 0; i < n; i++) { x = [i, ...a, 7]; s += x.length + x[1] + (2 in x ? 1 : 0) } return s + JSON.stringify(x) }
 		function args(n, a) { let s = 0; for (let i = 0; i < n; i++) s += Math.max(...a, i); return s }`
 	want := map[string]string{
-		`objects(1000, {a: 1, b: 2, c: 3})`: `501500{"a":1,"b":2,"c":3,"k":999,"l":1}`,
-		`arrays(1000, [5, 6, 7, 8])`:        `12000[999,5,6,7,8,7]`,
+		`objects(1000, {a: 1, b: 2, c: 3})`:                 `501500{"a":1,"b":2,"c":3,"k":999,"l":1}`,
+		`objects(1000, {a: 1, 2: "x", b: 2, 0: "y", c: 3})`: `501500{"0":"y","2":"x","a":1,"b":2,"c":3,"k":999,"l":1}`,
+		`arrays(1000, [5, 6, 7, 8])`:                        `12000[999,5,6,7,8,7]`,
 	}
-	r := jitAgreesForTest(t, setup, `objects(1000, {a: 1, b: 2, c: 3})`, `arrays(1000, [5, 6, 7, 8])`, `args(100, [1, 2])`,
+	r := jitAgreesForTest(t, setup, `objects(1000, {a: 1, b: 2, c: 3})`, `objects(1000, {a: 1, 2: "x", b: 2, 0: "y", c: 3})`, `arrays(1000, [5, 6, 7, 8])`, `args(100, [1, 2])`,
 		`objects(10, {a: 1, b: 2, c: 3}) + objects(10, {b: 2, a: 1})`, `arrays(10, [1, , 3]) + arrays(10, new Set([1, 2]))`)
 	for src, w := range want {
 		for range 2 {
@@ -441,7 +444,7 @@ func TestJITSpreadNative(t *testing.T) {
 	// barrier's rule).
 	t.Run("marking", func(t *testing.T) {
 		flag := jitMarkingForTest(t)
-		r := jitAgreesForTest(t, setup, `objects(1000, {a: 1, b: 2, c: 3})`, `arrays(1000, [5, 6, 7, 8])`, `arrays(10, [1, , 3])`)
+		r := jitAgreesForTest(t, setup, `objects(1000, {a: 1, b: 2, c: 3})`, `objects(1000, {a: 1, 2: "x", b: 2, 0: "y", c: 3})`, `arrays(1000, [5, 6, 7, 8])`, `arrays(10, [1, , 3])`)
 		for src, w := range want {
 			for range 2 {
 				r.Run(compileForTest(t, src))
@@ -459,7 +462,7 @@ func TestJITSpreadNative(t *testing.T) {
 	// With the collector itself marking as the loops run, every object
 	// they made reached from what holds it.
 	t.Run("collecting", func(t *testing.T) {
-		r := jitAgreesForTest(t, setup, `objects(1000, {a: 1, b: 2, c: 3})`, `arrays(1000, [5, 6, 7, 8])`)
+		r := jitAgreesForTest(t, setup, `objects(1000, {a: 1, b: 2, c: 3})`, `objects(1000, {a: 1, 2: "x", b: 2, 0: "y", c: 3})`, `arrays(1000, [5, 6, 7, 8])`)
 		stop := jitCollectingForTest(t)
 		defer stop()
 		for range 20 {

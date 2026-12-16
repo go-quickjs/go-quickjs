@@ -5045,8 +5045,12 @@ or the exception to the frame's handlers, never the call made again.
 **What native code makes first.** Of an instruction run whole, native code
 makes what its site's feedback has it make itself
 (`jitRegFeedback`'s `NativeCalls` for a whole Host, `regWholeSite`): an
-object's spread by the layouts Go has copied (`ssa.CallSite`'s `Copies`),
-an array's spread by a dense array's elements (`ArrayIter`), an element
+object's spread by the layouts Go has copied (`ssa.CallSite`'s `Copies`)
+-- of a source with a record of its index keys too, its names by the
+layouts and a copy of its record, dense, in a record taken from the
+entry's pool, which Go fills (mir's `copyRecord`, the VM's
+`jitFillRecords`), as V8's CloneObjectIC copies the elements' backing
+store -- an array's spread by a dense array's elements (`ArrayIter`), an element
 appended (`Append`), a literal's field along its shape's transition
 (`DefineNext`), a computed key that is a string its own (`StringSelf`,
 the builder's `wholeStringSelf`), a for...of's cursor from a generator's
@@ -7742,7 +7746,8 @@ words the collector does not see, into its read's keep cell (mir's
 the pointer words of the calls of Go native code makes itself, made alike
 whether the collector marks or not (mir's `byMarking`): an object spread by
 layout and a literal's field along its shape's transition -- the values,
-the shape, the result -- an array spread and an element appended -- the
+the shape, the result, a record's values and the record, the pool's place
+of it cleared -- an array spread and an element appended -- the
 elements, the result -- an array's length written shorter, whose elements
 past it are cleared so, which shades what they held, and a for...in's
 cursor taken again -- the keys, their atoms, the object, its layout, the

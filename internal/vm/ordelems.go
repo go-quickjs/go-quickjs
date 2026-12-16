@@ -137,6 +137,36 @@ func (o *Object) newElemRecord() *ordElems { return o.newElemRecordRoom(recordFi
 //
 //go:noinline
 func (o *Object) newElemRecordRoom(n int) *ordElems {
+	e := newRecordRoom(n)
+	o.holdRecord(e)
+	return e
+}
+
+// holdRecord gives o, recordable and with none, the record e, in its private
+// property atomElemsSlot.
+func (o *Object) holdRecord(e *ordElems) {
+	v := Value{num: mkTag(KindUninitialized, elemsRecordSlot), ref: unsafe.Pointer(e)}
+	o.appendProp(Property{key: atomElemsSlot, flags: propPrivate, value: v})
+	o.flags |= objElemRecord
+}
+
+// recordRoomFor is the room newRecordRoom makes a record of n dense values,
+// no more than recordFirstRoom, with in its own allocation.
+func recordRoomFor(n int) int {
+	switch {
+	case n <= 4:
+		return 4
+	case n <= 8:
+		return 8
+	case n <= 12:
+		return 12
+	}
+	return recordFirstRoom
+}
+
+// newRecordRoom is an empty record with room for n dense values, in its own
+// allocation where n is no more than recordFirstRoom (ordElems.room).
+func newRecordRoom(n int) *ordElems {
 	var e *ordElems
 	switch {
 	case n <= 4:
@@ -153,6 +183,13 @@ func (o *Object) newElemRecordRoom(n int) *ordElems {
 		}{}
 		e = &f.ordElems
 		e.dense = f.room[:0]
+	case n <= 12:
+		f := &struct {
+			ordElems
+			room [12]Value
+		}{}
+		e = &f.ordElems
+		e.dense = f.room[:0]
 	case n <= recordFirstRoom:
 		f := &ordElemsFirst{}
 		e = &f.ordElems
@@ -163,9 +200,6 @@ func (o *Object) newElemRecordRoom(n int) *ordElems {
 	if n <= recordFirstRoom {
 		e.room = int32(cap(e.dense))
 	}
-	v := Value{num: mkTag(KindUninitialized, elemsRecordSlot), ref: unsafe.Pointer(e)}
-	o.appendProp(Property{key: atomElemsSlot, flags: propPrivate, value: v})
-	o.flags |= objElemRecord
 	return e
 }
 

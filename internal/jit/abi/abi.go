@@ -2305,6 +2305,16 @@ type Encoding struct {
 	ForInState, ForInKeys, ForInObj, ForInShape int32
 	ForInIndexKeys                              int32
 	ForInRec, ForInRecKeys, RecordDense         int32
+	// A record's dictionary, nil while it is dense, is the pointer at
+	// RecordDict, its count of indices the uint32 at RecordN, and the room
+	// its own allocation has for its dense values starts RecordRoom bytes
+	// into it. An object keeps its record in a table slot whose value's
+	// number word is RecordTag; the object's flags' second byte has
+	// FlagRecord set where it has one, FlagWatched where it is a watched
+	// prototype (the VM's objElemRecord, objElemsWatched).
+	RecordDict, RecordN, RecordRoom int32
+	RecordTag                       uint64
+	FlagRecord, FlagWatched         uint8
 	// A for...in's start (ssa.CallSite's ForIn) finds the keys it hands
 	// out where the VM keeps them for an ordinary object's layout, as V8's
 	// enum cache is its map's: the layout's side at ShapeSide, nil on most,
@@ -2866,15 +2876,20 @@ var _ [MaxGoStubs - NumGoStubs]struct{}
 // CopyBits), which makes it where the pointers at CopySrc and CopyFrom are
 // s and f: the source's values at the uint32 positions of the slice at
 // CopySlots appended to the target's, in order, and the target given the
-// shape at CopyTo, as the VM makes it.
+// shape at CopyTo, as the VM makes it. Where the int32 at CopyRec is not 0,
+// the source keeps a record of its index keys at that position less one,
+// which the target is given a copy of in a record taken from the pool at
+// CopyPool, after its values, as the VM's jitCopyFast makes it.
 const (
 	CopyBits      = 8
 	CopyMul       = 0x9E3779B97F4A7C15
-	CopyEntrySize = 48
+	CopyEntrySize = 64
 	CopySrc       = 0
 	CopyFrom      = 8
 	CopyTo        = 16
 	CopySlots     = 24
+	CopyRec       = 48
+	CopyPool      = 56
 )
 
 // Where an array of the realm's prototype with no property of its own
