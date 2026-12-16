@@ -84,6 +84,9 @@ type arenaMem struct {
 	done     atomic.Bool
 	// fillGate, a test's, holds the goroutine before it commits a chunk.
 	fillGate chan struct{}
+	// fault, a test's, fails the arena's calls of the system at will. It
+	// is set before the arena places anything, and read without the lock.
+	fault sysFault
 	// taken counts the spares taken, and looked is what it was at the
 	// last DropIdleSpares.
 	taken, looked uint64
@@ -233,7 +236,7 @@ func (a *Arena) takeChunks(n int) ([]byte, error) {
 		at = 0
 	}
 	mem := r.chunk(at, k)
-	if err := commitCode(mem); err != nil {
+	if err := a.mem.commit(mem); err != nil {
 		return nil, err
 	}
 	a.mem.committed += int64(len(mem))
@@ -291,14 +294,14 @@ func (a *Arena) giveChunks(mem []byte) error {
 	}
 	m := a.mem
 	if k == 1 && prefaults && len(m.spares) < spareChunks {
-		if err := readySpare(mem); err == nil {
+		if err := m.readySpare(mem); err == nil {
 			r.state[at] = chunkSpare
 			m.spares = append(m.spares, chunkRef{r, at})
 			sparesHeld.Add(1)
 			return nil
 		}
 	}
-	if err := decommitCode(mem); err != nil {
+	if err := m.decommit(mem); err != nil {
 		for i := at; i < at+k; i++ {
 			r.live[i].Store(1)
 		}
@@ -378,9 +381,9 @@ func (m *arenaMem) fill() {
 		mem := c.r.chunk(c.i, 1)
 		var err error
 		if !gone {
-			if err = commitCode(mem); err == nil {
-				if err = readySpare(mem); err != nil {
-					_ = decommitCode(mem)
+			if err = m.commit(mem); err == nil {
+				if err = m.readySpare(mem); err != nil {
+					_ = m.decommit(mem)
 				}
 			}
 		}
@@ -421,9 +424,14 @@ func (a *Arena) DropIdleSpares() {
 	defer a.mem.mu.Unlock()
 	m := a.mem
 	if m.taken == m.looked {
+		// A spare the system did not decommit stays one, committed and
+		// counted, for the next flush to try again.
+		kept := 0
 		for _, c := range m.spares {
 			mem := c.r.chunk(c.i, 1)
-			if err := decommitCode(mem); err != nil {
+			if err := m.decommit(mem); err != nil {
+				m.spares[kept] = c
+				kept++
 				continue
 			}
 			c.r.state[c.i] = chunkFree
@@ -431,7 +439,7 @@ func (a *Arena) DropIdleSpares() {
 			chunksMapped.Add(-int64(len(mem)))
 			sparesHeld.Add(-1)
 		}
-		m.spares = m.spares[:0]
+		m.spares = m.spares[:kept]
 	}
 	m.looked = m.taken
 }
@@ -503,13 +511,13 @@ const MaxSpareBytes = spareChunks * chunkBytes
 // readySpare makes mem a spare: writable as a chunk an arena places in
 // is, filled with traps. Where code is written in a thread's window
 // (darwin), the window is opened for the filling and closed again.
-func readySpare(mem []byte) error {
-	if err := protectCode(mem, false); err != nil {
+func (m *arenaMem) readySpare(mem []byte) error {
+	if err := m.protect(mem, false); err != nil {
 		return err
 	}
 	trapFill(mem)
 	if writeWindows {
-		return protectCode(mem, true)
+		return m.protect(mem, true)
 	}
 	return nil
 }

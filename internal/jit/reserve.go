@@ -168,7 +168,7 @@ func (r *Reservation) Place(codes [][]byte) ([]*RawCode, error) {
 		c.live += size
 	}
 	pages := c.mem[r.from/page*page : min(alignUp(end, page), len(c.mem))]
-	err := protectCode(pages, true)
+	err := a.mem.protect(pages, true)
 	if err == nil {
 		err = flushCode(c.mem[r.from:end])
 	}

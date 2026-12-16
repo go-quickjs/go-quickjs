@@ -31,7 +31,11 @@ func commitCode(mem []byte) error {
 
 // decommitCode gives a chunk's pages back, reserved still: a read of them
 // faults, which the walk never makes (CodeWord reads only chunks in use).
-func decommitCode(mem []byte) error {
+// fault is a test's (sysFault).
+func decommitCode(mem []byte, fault sysFault) error {
+	if err := fault.at(sysDiscard, mem); err != nil {
+		return err
+	}
 	return windows.VirtualFree(uintptr(unsafe.Pointer(&mem[0])), uintptr(len(mem)), windows.MEM_DECOMMIT)
 }
 

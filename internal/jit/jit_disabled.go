@@ -10,7 +10,7 @@ func reserveCode(int) ([]byte, error) { return nil, ErrUnavailable }
 
 func commitCode([]byte) error { return ErrUnavailable }
 
-func decommitCode([]byte) error { return nil }
+func decommitCode([]byte, sysFault) error { return nil }
 
 func protectCode([]byte, bool) error { return ErrUnavailable }
 

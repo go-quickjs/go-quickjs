@@ -402,14 +402,14 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			// at a page past everything placed in its chunk. Where code is
 			// written by a thread's window (writeWindows), the window is
 			// opened.
-			if err := protectCode(pages, false); err != nil {
+			if err := a.mem.protect(pages, false); err != nil {
 				return nil, errors.Join(fmt.Errorf("open code: %w", err), undo())
 			}
 		}
 		for i := s.first; i < last; i++ {
 			copy(out[i], list[i])
 		}
-		if err := protectCode(pages, true); err != nil {
+		if err := a.mem.protect(pages, true); err != nil {
 			return nil, errors.Join(fmt.Errorf("seal code: %w", err), undo())
 		}
 		// The segment's codes lie one after another: published to
@@ -535,11 +535,11 @@ func (c *chunk) release(off, n int) {
 // write copies instructions into code, through its pages made writable for
 // the copy, then seals the pages and publishes them to instruction fetch.
 func (a *Arena) write(c *chunk, pages, code, instructions []byte) error {
-	if err := protectCode(pages, false); err != nil {
+	if err := a.mem.protect(pages, false); err != nil {
 		return fmt.Errorf("open code: %w", err)
 	}
 	copy(code, instructions)
-	if err := protectCode(pages, true); err != nil {
+	if err := a.mem.protect(pages, true); err != nil {
 		return fmt.Errorf("seal code: %w", err)
 	}
 	if err := flushCode(code); err != nil {

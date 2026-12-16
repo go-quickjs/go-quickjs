@@ -50,8 +50,13 @@ func commitCode(mem []byte) error { return unix.Madvise(mem, unix.MADV_FREE_REUS
 
 // decommitCode lets the system take a chunk's pages back
 // (MADV_FREE_REUSABLE). They stay mapped, readable: the walk reads only
-// chunks in use all the same (CodeWord).
-func decommitCode(mem []byte) error { return unix.Madvise(mem, unix.MADV_FREE_REUSABLE) }
+// chunks in use all the same (CodeWord). fault is a test's (sysFault).
+func decommitCode(mem []byte, fault sysFault) error {
+	if err := fault.at(sysDiscard, mem); err != nil {
+		return err
+	}
+	return unix.Madvise(mem, unix.MADV_FREE_REUSABLE)
+}
 
 // releaseCode gives a code range back.
 func releaseCode(mem []byte) error { return unix.Munmap(mem) }

@@ -19,9 +19,15 @@ func commitCode(mem []byte) error {
 
 // decommitCode gives a chunk's pages back to the system and makes them
 // inaccessible again: a read of them faults, which the walk never makes
-// (CodeWord reads only chunks in use).
-func decommitCode(mem []byte) error {
+// (CodeWord reads only chunks in use). fault is a test's (sysFault).
+func decommitCode(mem []byte, fault sysFault) error {
+	if err := fault.at(sysDiscard, mem); err != nil {
+		return err
+	}
 	if err := unix.Madvise(mem, unix.MADV_DONTNEED); err != nil {
+		return err
+	}
+	if err := fault.at(sysNoAccess, mem); err != nil {
 		return err
 	}
 	return unix.Mprotect(mem, unix.PROT_NONE)

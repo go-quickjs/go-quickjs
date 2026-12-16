@@ -4,7 +4,9 @@ package jit
 
 import (
 	"encoding/binary"
+	"errors"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -325,4 +327,75 @@ func TestArenaGoneWhileFilling(t *testing.T) {
 	if filling, _ := state(); filling {
 		t.Fatal("the goroutine still fills after giving the ranges back")
 	}
+}
+
+// faultFor fails the first n calls of a's of kind call, n as it is when
+// each call is asked about; the arena's calls of the system are made as
+// usual otherwise. It is set before a places anything.
+func faultFor(a *Arena, call sysCall, n *atomic.Int32) {
+	a.mem.fault = func(c sysCall, _ []byte) error {
+		for c == call {
+			k := n.Load()
+			if k <= 0 {
+				break
+			}
+			if n.CompareAndSwap(k, k-1) {
+				return errFaulted
+			}
+		}
+		return nil
+	}
+}
+
+// errFaulted is a call of the system a test failed (sysFault).
+var errFaulted = errors.New("a test's failed call")
+
+// sparesOf is how many spare chunks a lists, and how many of its ranges'
+// chunks are spares.
+func sparesOf(a *Arena) (listed, states int) {
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
+	for _, r := range a.mem.rangesOf() {
+		for _, s := range r.state {
+			if s == chunkSpare {
+				states++
+			}
+		}
+	}
+	return len(a.mem.spares), states
+}
+
+// A spare chunk the system does not decommit at an idle flush stays a
+// spare, committed and counted, and a later flush decommits it: dropped
+// from the spares all the same, it had been neither taken again nor
+// decommitted, a chunk the arena counted as committed for good.
+func TestArenaSpareDecommitFails(t *testing.T) {
+	t.Parallel()
+	if !Supported() || !prefaults {
+		t.Skip("no spare chunks")
+	}
+	a := NewArena()
+	var failing atomic.Int32
+	faultFor(a, sysDiscard, &failing)
+	a.Prefill()
+	waitFill(t, a)
+	check := func(when string, spares int) {
+		t.Helper()
+		listed, states := sparesOf(a)
+		if listed != spares || states != spares {
+			t.Fatalf("%s: %d spares listed, %d chunks spare, want %d", when, listed, states, spares)
+		}
+		if got := committedOf(a); got != int64(spares*chunkBytes) {
+			t.Fatalf("%s: %d bytes committed, want %d", when, got, spares*chunkBytes)
+		}
+	}
+	check("filled", spareChunks)
+	failing.Store(spareChunks)
+	a.DropIdleSpares()
+	check("every decommit failed", spareChunks)
+	failing.Store(1)
+	a.DropIdleSpares()
+	check("one decommit failed", spareChunks-1)
+	a.DropIdleSpares()
+	check("none failed", 0)
 }
