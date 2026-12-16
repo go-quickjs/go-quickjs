@@ -2033,11 +2033,10 @@ func (f *jitRegFeedback) defineAt(rpc int, w bytecode.RInstr, i int) (*ssa.Prope
 		return nil, false
 	}
 	keys := f.rc.ObjKeys[f.rc.Aux[rpc]]
-	s, key, ok := regLiteralField(cl, keys, l.root, i)
+	s, next, key, ok := regLiteralField(cl, keys, l.root, i)
 	if !ok {
 		return nil, false
 	}
-	next := s.next
 	k := f.fb.keep()
 	k.shapes = append(k.shapes, remember(s), remember(next))
 	return f.newDefineAdd(s, next, key), true
@@ -2045,34 +2044,57 @@ func (f *jitRegFeedback) defineAt(rpc int, w bytecode.RInstr, i int) (*ssa.Prope
 
 // regLiteralField is the shape from which field i of an object literal of
 // cl's keys, its objects of root, adds its key -- the fields before it, in
-// the literal's order, each a step along the shapes' first transitions --
-// and that key, which Define plans the field's definition along: ok only
-// where an object has taken every transition to the field's, the field's
-// own among them.
-func regLiteralField(cl *closure, keys []uint32, root *shape, i int) (s *shape, key Atom, ok bool) {
+// the literal's order, each a step along the transitions objects have taken
+// (takenTransition) -- the shape it adds it to and that key, which Define
+// plans the field's definition along: ok only where an object has taken
+// every transition to the field's, the field's own among them.
+func regLiteralField(cl *closure, keys []uint32, root *shape, i int) (s, next *shape, key Atom, ok bool) {
 	if root == nil || i < 0 || i >= len(keys) {
-		return nil, 0, false
+		return nil, nil, 0, false
 	}
 	for _, k := range keys[:i+1] {
 		if int(k) >= len(cl.names) {
-			return nil, 0, false
+			return nil, nil, 0, false
 		}
 	}
 	s = root
 	for _, k := range keys[:i] {
-		if s.next == nil || s.nextEdge() != (shapeEdge{cl.names[k], propDefault}) {
-			return nil, 0, false
+		if s = takenTransition(s, shapeEdge{cl.names[k], propDefault}); s == nil {
+			return nil, nil, 0, false
 		}
-		s = s.next
 	}
 	key = cl.names[keys[i]]
-	if s.next == nil || s.nextEdge() != (shapeEdge{key, propDefault}) {
-		return nil, 0, false
+	next = takenTransition(s, shapeEdge{key, propDefault})
+	if next == nil || next.index == nil && int(next.n) > linearScanLimit {
+		return nil, nil, 0, false
 	}
-	if next := s.next; next.index == nil && int(next.n) > linearScanLimit {
-		return nil, 0, false
+	return s, next, key, true
+}
+
+// takenTransition is the shape an object of s takes by e where one has
+// taken it before -- a transition of s, first or not, or one a sweep made
+// weak (sweepShapes) whose shape lives -- read without making one: nil where
+// none has. A sweep had hidden every literal's fields from the code compiled
+// after it, an interpreted site making its objects with the layout it kept
+// (regNewObjectLit), until Go, defining a field at an exit of that code,
+// took the field's transition again: of a sweep in the middle of a Web
+// Tooling tool's run, prepack's code left native code at a literal 894
+// times, prettier's 602.
+func takenTransition(s *shape, e shapeEdge) *shape {
+	if s.next != nil {
+		if s.nextEdge() == e {
+			return s.next
+		}
+		if c := s.more[e.word()]; c != nil {
+			return c
+		}
 	}
-	return s, key, true
+	if t := s.tree; t != nil && len(t.weakEdges) != 0 {
+		if w, ok := t.weakEdges[shapeEdgeKey{uintptr(unsafe.Pointer(s)), e.word()}]; ok {
+			return w.Value()
+		}
+	}
+	return nil
 }
 
 // jitRegLiteralSeen learns, at a host exit of e's code at site of its
@@ -2100,7 +2122,7 @@ func (r *Runtime) jitRegLiteralSeen(f *frame, e *jitRegEntry, site int) bool {
 	}
 	for i := range e.life.literals {
 		if l := &e.life.literals[i]; int(l.pc) == rpc && l.fn == f.cl.fn {
-			_, _, ok := regLiteralField(f.cl, rc.ObjKeys[rc.Aux[rpc]], l.root, site-first-1)
+			_, _, _, ok := regLiteralField(f.cl, rc.ObjKeys[rc.Aux[rpc]], l.root, site-first-1)
 			return ok
 		}
 	}
