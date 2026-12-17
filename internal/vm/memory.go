@@ -549,8 +549,13 @@ func (m *memoryMeter) object(o *Object) {
 	if refs := o.weakMapRefsOf(); refs != nil {
 		m.weakMapRefs(refs)
 	}
-	if e := o.elemRecord(); e != nil {
-		m.elemRecord(e)
+	if o.hasRecord() {
+		if _, vals, ok := o.recWordOf(); ok {
+			// A record of one word: its values, in their own room.
+			m.valueSlice(vals, true)
+		} else {
+			m.elemRecord((*ordElems)(o.recordSlot().ref))
+		}
 	}
 	m.data(o)
 }
@@ -562,7 +567,7 @@ func (m *memoryMeter) object(o *Object) {
 //
 //go:noinline
 func (m *memoryMeter) elemRecord(e *ordElems) {
-	// Made with the room of its first dense values (newElemRecordRoom).
+	// Made with the room of its first dense values (newRecordRoom).
 	m.total += int64(unsafe.Sizeof(ordElems{})) + int64(e.room)*valueSize
 	inline := false
 	if e.room != 0 {

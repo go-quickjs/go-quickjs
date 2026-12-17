@@ -74,3 +74,73 @@ func TestJITOrdinaryIndexKeys(t *testing.T) {
 		}
 	}
 }
+
+// Native code walks and copies a record of one word (ordelems_word.go) as
+// it does an ordElems, with the collector idle and marking: a for...in loop
+// steps by the word's bits, an index deleted ahead of the walk and the
+// record made an ordElems in the middle of one going to Go, and an object
+// spread copies the word and its values into values of the target's own.
+// Each answer is the interpreter's.
+func TestJITRecordOfOneWord(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := `
+		var kept = {b: 1, 3: 2, 1: 3, a: 4, 20: 5, 7: 6, 62: 7}
+		function walkKept(n) { var c = 0, s = ""; for (var i = 0; i < n; i++) for (var k in kept) { c += k.length + kept[k]; s = k } return c + s }
+		function walkGrow(n) { var s = ""; for (var i = 0; i < n; i++) { var o = {x: 1, 2: 2, 5: 3, 9: 4}; for (var k in o) { s += k; if (k === "2") o[63 + i % 3] = 1; if (k === "5") delete o[9] } } return s.length + s.slice(0, 30) }
+		var src = {a: 1, 0: "z", 4: "f", 61: "e"}
+		function spread(n) { var o, s = 0; for (var i = 0; i < n; i++) { o = {...src}; o[i % 7] = i; s += Object.keys(o).length } return s + JSON.stringify(o) }`
+	regBothMarkingParallel(t, func(t *testing.T) {
+		want := newTestRuntime(t, Config{})
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.SetJITWarmUp(1, 1)
+		for _, rt := range []*Runtime{want, r} {
+			if _, err := rt.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 4 {
+			src := `[walkKept(300), walkGrow(300), spread(300)].join()`
+			wv, err := want.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gv, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
+			}
+		}
+		if b, _, ok := globalObject(r, "kept").recWordOf(); !ok || b == 0 {
+			t.Fatalf("kept's record is not one word")
+		}
+		steps := func() uint64 { return r.RegNativeStats().GoCallOps["whole iter_next"] }
+		r.jit.reporting = true
+		before := steps()
+		if _, err := r.Run(compileForTest(t, `walkKept(300)`)); err != nil {
+			t.Fatal(err)
+		}
+		if n := steps() - before; n != 0 {
+			t.Errorf("walkKept's steps called Go %d times: want every step native", n)
+		}
+		learned := false
+		if c := r.jit.copies; c != nil {
+			for i := range c {
+				learned = learned || c[i].to != nil && c[i].pool != nil && c[i].rec > 0
+			}
+		}
+		if !learned {
+			t.Errorf("no spread of a record was learned for native code")
+		}
+		for _, name := range []string{"walkKept", "walkGrow", "spread"} {
+			cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
+			if jitPortLife(r, cl) == nil {
+				t.Errorf("%s never compiled", name)
+			}
+		}
+	})
+}

@@ -349,9 +349,10 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 	if e.src != s || e.from != from || int(t.valn) != int(from.n) || int(o.valn) != int(s.n) {
 		return false
 	}
-	var rec *ordElems
+	var rec *Value
 	if e.rec != 0 {
-		if rec = (*ordElems)(o.vals()[e.rec-1].ref); rec.dict != nil || len(rec.dense) > int(e.pool.Room) ||
+		// A record of one word, of no more room than the pool's.
+		if rec = &o.vals()[e.rec-1]; !recordWord(rec) || int(o.recRoom) > int(e.pool.Room) ||
 			t.flags&(objElemRecord|objElemsWatched) != 0 {
 			return false
 		}
@@ -367,17 +368,19 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 		t.appendVal(o.vals()[i])
 	}
 	if rec != nil {
-		// A record from the pool, which native code takes from too; Go
-		// fills it where it is empty.
+		// Values from the pool, which native code takes from too; Go fills
+		// it where it is empty.
 		if e.pool.Count == 0 {
 			jitFillRecords(e.pool)
 		}
 		e.pool.Count--
-		d := (*ordElems)(e.pool.Objects[e.pool.Count])
+		d := (*Value)(e.pool.Objects[e.pool.Count])
 		e.pool.Objects[e.pool.Count] = nil
-		d.dense = append(d.dense[:0], rec.dense...)
-		d.n = rec.n
-		t.appendVal(Value{num: mkTag(KindUninitialized, elemsRecordSlot), ref: unsafe.Pointer(d)})
+		room := uint8(e.pool.Room)
+		w := wordValue(wordBits(rec), d)
+		copy(wordValues(&w, room), wordValues(rec, o.recRoom))
+		t.recRoom = room
+		t.appendVal(w)
 		t.flags |= objElemRecord
 	}
 	t.shape = e.to
@@ -401,15 +404,15 @@ func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
 	to := t.shape
 	var rec int32
 	room, extra := 0, 0
-	if e := o.elemRecord(); e != nil {
+	if o.hasRecord() {
 		// Its names, then a copy of its record after them, as the spread
-		// of it makes them (copyDataProps), where the record is dense and
-		// fits a pool's record.
-		if c = r.recordNames(o); c == nil || e.dict != nil || len(e.dense) > recordFirstRoom ||
+		// of it makes them (copyDataProps), where the record is of one
+		// word: values of its room taken from a pool.
+		if c = r.recordNames(o); c == nil || !recordWord(o.recordSlot()) ||
 			t.flags&objElemRecord == 0 || to == nil || to.key != atomElemsSlot || to.flags != propPrivate || to.unique || to.loose {
 			return
 		}
-		rec, room, extra = o.findOwn(atomElemsSlot)+1, len(e.dense), 1
+		rec, room, extra = o.findOwn(atomElemsSlot)+1, max(int(o.recRoom), 1), 1
 		to = to.parent
 	}
 	if c == nil || !c.copyable || from == nil || to == nil || from.unique || from.loose || to.unique || to.loose ||
@@ -434,15 +437,16 @@ func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
 	}
 	e := jitCopyEntry{src: o.shape, from: from, to: t.shape, slots: c.slots, rec: rec}
 	if rec != 0 {
-		e.pool = &abi.ObjectPool{Room: uint64(recordRoomFor(room))}
+		e.pool = &abi.ObjectPool{Room: uint64(room)}
 		jitFillRecords(e.pool)
 	}
 	r.jit.copies[jitCopySlot(o.shape, from)] = e
 }
 
 // jitFillRecords fills pool, a copy's of objects with records of their index
-// keys (jitCopyEntry), with records of its room: twice as many each time it
-// runs out, up to abi.PoolCapacity, as an object pool is filled.
+// keys of one word (jitCopyEntry), with values of its room: twice as many
+// each time it runs out, up to abi.PoolCapacity, as an object pool is
+// filled.
 func jitFillRecords(pool *abi.ObjectPool) {
 	if pool.Size == 0 {
 		pool.Size = abi.PoolSize
@@ -450,7 +454,7 @@ func jitFillRecords(pool *abi.ObjectPool) {
 		pool.Size = min(2*pool.Size, abi.PoolCapacity)
 	}
 	for i := range int(pool.Size) {
-		pool.Objects[i] = unsafe.Pointer(newRecordRoom(int(pool.Room)))
+		pool.Objects[i] = unsafe.Pointer(&make([]Value, pool.Room)[0])
 	}
 	pool.Count = pool.Size
 }

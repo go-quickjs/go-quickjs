@@ -112,6 +112,7 @@ var jitEncoding = abi.Encoding{
 
 	ObjectClass:        int32(unsafe.Offsetof(Object{}.class)),
 	ObjectFlags:        int32(unsafe.Offsetof(Object{}.flags)),
+	ObjectRecRoom:      int32(unsafe.Offsetof(Object{}.recRoom)),
 	ObjectExt:          int32(unsafe.Sizeof(Object{})),
 	ObjectArrayLen:     int32(unsafe.Sizeof(Object{}) + unsafe.Offsetof(arrayExt{}.arrayLen)),
 	ObjectElems:        int32(unsafe.Sizeof(Object{}) + unsafe.Offsetof(objectExt{}.elems)),
@@ -130,6 +131,7 @@ var jitEncoding = abi.Encoding{
 	ForInIndexKeys:     int32(unsafe.Offsetof(forInState{}.indexKeys)),
 	ForInRec:           int32(unsafe.Offsetof(forInState{}.rec)),
 	ForInRecKeys:       int32(unsafe.Offsetof(forInState{}.recKeys)),
+	ForInRecAt:         int32(unsafe.Offsetof(forInState{}.recAt)),
 	RecordDense:        int32(unsafe.Offsetof(ordElems{}.dense)),
 	RecordDict:         int32(unsafe.Offsetof(ordElems{}.dict)),
 	RecordN:            int32(unsafe.Offsetof(ordElems{}.n)),
@@ -4109,7 +4111,7 @@ func (r *Runtime) jitTableRead(o *Object, a Atom) (Value, bool) {
 			}
 			if h.flags&objElemRecord != 0 {
 				// Its record's (ordelems.go).
-				if v, ok := h.heldElemRecord().get(a.Index()); ok {
+				if v, ok := h.recGet(a.Index()); ok {
 					return v, true
 				}
 			}

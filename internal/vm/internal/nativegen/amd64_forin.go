@@ -96,7 +96,10 @@ func (g *nativeGen) forInStep() {
 	a.Jcc(CondGE, end)
 	have, names := a.NewLabel(), a.NewLabel()
 	// An index of an ordinary object's record, walked before its names:
-	// its key, while the record has it among its dense values, no hole.
+	// its key, while the record has it among its dense values, no hole --
+	// or, of a record of one word (no record here), while the object keeps
+	// the shape the keys came from and the word at recAt in its table has
+	// the index's bit.
 	a.CmpMem(RCX, RSI, offFiRecKeys, true)
 	a.Jcc(CondGE, names)
 	a.MovRR(R9, RCX)
@@ -105,6 +108,9 @@ func (g *nativeGen) forInStep() {
 	a.LoadU32(R9, R9, 0)
 	a.OpImm(And, R9, 1<<31-1, false)
 	a.Load(R8, RSI, offFiRec)
+	word := a.NewLabel()
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, word)
 	a.CmpMem(R9, R8, offRecDense+8, true)
 	a.Jcc(CondAE, g.exit)
 	a.ShiftImm(Shl, R9, 4, true)
@@ -112,6 +118,22 @@ func (g *nativeGen) forInStep() {
 	a.Load(RDX, R9, 0)
 	a.CmpMem(RDX, RDI, ncHole, true)
 	a.Jcc(CondE, g.exit)
+	a.Jmp(have)
+	a.Bind(word)
+	a.Load(R8, RSI, offFiObj)
+	a.Load(RDX, RSI, offFiShape)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, g.exit)
+	a.CmpMem(RDX, R8, offObjShape, true)
+	a.Jcc(CondNE, g.exit)
+	a.Load(R8, R8, offObjValp)
+	a.AddMem(R8, RSI, offFiRecAt)
+	a.Load(R8, R8, 0)
+	// Still of one word: an ordElems's tag has the sign bit set.
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondS, g.exit)
+	a.Bt(R8, R9)
+	a.Jcc(CondAE, g.exit)
 	a.Jmp(have)
 	a.Bind(names)
 	a.Load(R8, RSI, offFiObj)

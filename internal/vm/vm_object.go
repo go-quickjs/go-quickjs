@@ -246,7 +246,11 @@ const linearScanLimit = 8
 // and the shape must not be at it.
 type Object struct {
 	class Class
-	flags objFlags
+	// recRoom is, on an object with a record of its index keys of one
+	// word (ordelems_word.go), the room its values have; it fills what
+	// would be padding.
+	recRoom uint8
+	flags   objFlags
 	// mark is the memory meter's, which it sets on an object it has counted;
 	// it fills what would be padding.
 	mark uint16
@@ -1728,8 +1732,8 @@ func (o *Object) ownKeys(includeSymbols bool, atoms *atomTable) []Atom {
 		keys = append(keys, atoms.indexAtom(uint32(i)))
 	}
 	// An ordinary object's record's, in order too (ordelems.go).
-	if e := o.elemRecord(); e != nil {
-		for _, i := range e.indices(nil) {
+	if o.hasRecord() {
+		for _, i := range o.recIndices(nil) {
 			keys = append(keys, Atom(atomIndexTag|i))
 		}
 	}

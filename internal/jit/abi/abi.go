@@ -2268,8 +2268,12 @@ type Encoding struct {
 	// none, and its length past the elements' slice, ObjectArrayLen, an
 	// offset from the array through them, as ObjectElems is.
 	ObjectClass, ObjectFlags, ObjectArrayLen, ObjectElems int32
-	ObjectExt, ExtElems                                   int32
-	ClassArray, FlagSparse, FlagExt, FlagData             uint8
+	// ObjectRecRoom is the byte of an object's room for the values of its
+	// record of one word, whose slot's number word has a bit for each
+	// index it has and whose ref points at the values, packed.
+	ObjectRecRoom                             int32
+	ObjectExt, ExtElems                       int32
+	ClassArray, FlagSparse, FlagExt, FlagData uint8
 	// FlagPoly is the bit, in the byte after the flags byte, of an object
 	// whose prototype is not its shape's but the pointer word of its first
 	// property's value: the first ordinary object made on a prototype (the
@@ -2298,7 +2302,10 @@ type Encoding struct {
 	// not step one). Of an ordinary object with a record of its index keys,
 	// the first ForInRecKeys keys, an int, are the record's indices, the
 	// record at ForInRec, whose dense values are the slice at RecordDense,
-	// holes where it has no index, and nil once it is a dictionary.
+	// holes where it has no index, and nil once it is a dictionary -- or,
+	// for a record of one word, ForInRec nil and the int at ForInRecAt the
+	// offset in the object's table of the value whose number word has a bit
+	// for each index, while the object keeps the shape at ForInShape.
 	ObjectData                                  int32
 	IterState                                   int32
 	ClassCursor                                 uint8
@@ -2307,6 +2314,7 @@ type Encoding struct {
 	ForInState, ForInKeys, ForInObj, ForInShape int32
 	ForInIndexKeys                              int32
 	ForInRec, ForInRecKeys, RecordDense         int32
+	ForInRecAt                                  int32
 	// A record's dictionary, nil while it is dense, is the pointer at
 	// RecordDict, its count of indices the uint32 at RecordN, and the room
 	// its own allocation has for its dense values starts RecordRoom bytes

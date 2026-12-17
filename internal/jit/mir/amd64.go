@@ -6329,10 +6329,11 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	// length after.
 	at := func(i int32) int32 { return abi.OffGoArgs + 2*size + i*8 }
 	entry, left, next, dst, vals, length := at(0), at(1), at(2), at(3), at(4), at(5)
-	// A source's record of its index keys, the pool of records the entry
-	// takes its copy from, 1 for the record's place in the target's table
-	// or 0, and the record taken.
-	rec, recPool, extra, taken := at(6), at(7), at(8), at(9)
+	// A source's record of its index keys, of one word: its values, the
+	// pool of values the entry takes its copy's from, 1 for the record's
+	// place in the target's table or 0, the values taken, the record's word
+	// and the source's room for its values.
+	rec, recPool, extra, taken, recBits, recRoom := at(6), at(7), at(8), at(9), at(10), at(11)
 	for _, o := range []int32{tgt, src} {
 		c.a.Load(scratchA, regCtx, o+c.enc.NumOffset)
 		c.cmpWord(scratchA, c.enc.Object)
@@ -6380,17 +6381,20 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	c.a.Load(scratchB, regCtx, src+c.enc.RefOffset)
 	c.a.Load(scratchB, scratchB, c.enc.ObjectProps)
 	c.a.Op(amd64.Add, scratchB, scratchC, true)
-	c.a.Load(scratchC, scratchB, c.enc.RefOffset-16)
+	// A record of one word: its number word's sign bit clear (an ordElems
+	// has a tag's).
+	c.a.Load(scratchC, scratchB, c.enc.NumOffset-16)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, slow)
-	c.a.Load(scratchB, scratchC, c.enc.RecordDict)
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondNE, slow)
+	c.a.Jcc(amd64.CondS, slow)
+	c.a.Store(regCtx, recBits, scratchC)
+	c.a.Load(scratchC, scratchB, c.enc.RefOffset-16)
 	c.a.Store(regCtx, rec, scratchC)
 	c.a.Load(scratchB, regCtx, entry)
 	c.a.Load(scratchB, scratchB, abi.CopyPool)
 	c.a.Store(regCtx, recPool, scratchB)
-	c.a.Load(scratchA, scratchC, c.enc.RecordDense+8)
+	c.a.Load(scratchA, regCtx, src+c.enc.RefOffset)
+	c.a.LoadU8(scratchA, scratchA, c.enc.ObjectRecRoom)
+	c.a.Store(regCtx, recRoom, scratchA)
 	c.a.CmpMem(scratchA, scratchB, abi.OffPoolRoom, true)
 	c.a.Jcc(amd64.CondA, slow)
 	c.a.Load(scratchA, scratchB, abi.OffPoolCount)
@@ -6445,7 +6449,7 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	c.a.DecMem(regCtx, left)
 	c.a.Jcc(amd64.CondNE, loop)
 	c.a.Bind(done)
-	c.copyRecord(rec, recPool, taken, left, next, dst, vals, tgt, marking)
+	c.copyRecord(rec, recPool, extra, taken, recBits, recRoom, left, next, dst, vals, tgt, marking)
 	// The length, then the shape, which has the keys.
 	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
 	c.a.Load(scratchC, regCtx, length)
@@ -6458,17 +6462,17 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 }
 
 // copyRecord is copyProps's copy of the source's record of its index keys,
-// where it has one (the context's rec not 0): a record taken from the pool
-// at recPool, its place cleared; the source record's dense values copied
-// to its room, both words each; its length and count the source's; and the
-// target's table given it at dst, after the values, and the flag that it
-// has one -- as the VM's jitCopyFast makes it. Each pointer word goes
-// through Go's write barrier while the collector marks (ptrStore); left,
-// next and vals are its own between its steps. It uses every scratch
-// register.
-func (c *compiler) copyRecord(rec, recPool, taken, left, next, dst, vals, tgt int32, marking bool) {
+// a record of one word, where it has one (the context's extra 1): values
+// taken from the pool at recPool, its place cleared; the source's values,
+// as many as its room, copied to them, both words each; and the target's
+// table given at dst the record's word and the values, its room the pool's
+// and the flag that it has one -- as the VM's jitCopyFast makes it. Each
+// pointer word goes through Go's write barrier while the collector marks
+// (ptrStore); left, next and vals are its own between its steps. It uses
+// every scratch register.
+func (c *compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, left, next, dst, vals, tgt int32, marking bool) {
 	none := c.a.NewLabel()
-	c.a.Load(scratchC, regCtx, rec)
+	c.a.Load(scratchC, regCtx, extra)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, none)
 	c.a.Load(scratchB, regCtx, recPool)
@@ -6482,14 +6486,12 @@ func (c *compiler) copyRecord(rec, recPool, taken, left, next, dst, vals, tgt in
 	c.a.Store(regCtx, taken, scratchC)
 	c.movImm(scratchC, 0)
 	c.ptrStore(marking)
-	// The source record's values to the record's room.
-	c.a.Load(scratchB, regCtx, rec)
-	c.a.Load(scratchC, scratchB, c.enc.RecordDense+8)
+	// The source's values to the ones taken.
+	c.a.Load(scratchC, regCtx, recRoom)
 	c.a.Store(regCtx, left, scratchC)
-	c.a.Load(scratchC, scratchB, c.enc.RecordDense)
+	c.a.Load(scratchC, regCtx, rec)
 	c.a.Store(regCtx, vals, scratchC)
 	c.a.Load(scratchA, regCtx, taken)
-	c.a.Lea(scratchA, scratchA, c.enc.RecordRoom)
 	c.a.Store(regCtx, next, scratchA)
 	loop, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Load(scratchC, regCtx, left)
@@ -6511,22 +6513,18 @@ func (c *compiler) copyRecord(rec, recPool, taken, left, next, dst, vals, tgt in
 	c.a.DecMem(regCtx, left)
 	c.a.Jcc(amd64.CondNE, loop)
 	c.a.Bind(done)
-	// Its length and count, the slice's start and room as the pool made
-	// it.
-	c.a.Load(scratchA, regCtx, taken)
-	c.a.Load(scratchB, regCtx, rec)
-	c.a.Load(scratchC, scratchB, c.enc.RecordDense+8)
-	c.a.Store(scratchA, c.enc.RecordDense+8, scratchC)
-	c.a.LoadU32(scratchC, scratchB, c.enc.RecordN)
-	c.a.Store32(scratchA, c.enc.RecordN, scratchC)
-	// The target's place of it, its tag and the record, and its flag.
+	// The target's place of it, the record's word and the values, its
+	// room the pool's, and its flag.
 	c.a.Load(scratchB, regCtx, dst)
-	c.movImm(scratchC, c.enc.RecordTag)
+	c.a.Load(scratchC, regCtx, recBits)
 	c.a.Store(scratchB, c.enc.NumOffset, scratchC)
 	c.a.Lea(scratchA, scratchB, c.enc.RefOffset)
 	c.a.Load(scratchC, regCtx, taken)
 	c.ptrStore(marking)
 	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
+	c.a.Load(scratchB, regCtx, recPool)
+	c.a.Load(scratchC, scratchB, abi.OffPoolRoom)
+	c.a.Store8(scratchA, c.enc.ObjectRecRoom, scratchC)
 	c.a.LoadU8(scratchC, scratchA, c.enc.ObjectFlags+1)
 	c.a.OpImm(amd64.Or, scratchC, int32(c.enc.FlagRecord), false)
 	c.a.Store8(scratchA, c.enc.ObjectFlags+1, scratchC)
@@ -7301,6 +7299,9 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.LoadU32(scratchC, scratchC, 0)
 	c.a.OpImm(amd64.And, scratchC, 1<<31-1, false)
 	c.a.Load(scratchA, scratchB, in+c.enc.ForInRec)
+	word := c.a.NewLabel()
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, word)
 	c.a.CmpMem(scratchC, scratchA, c.enc.RecordDense+8, true)
 	fail.jump(amd64.CondAE)
 	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
@@ -7308,6 +7309,30 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
 	c.cmpWord(scratchC, c.enc.Uninitialized)
 	fail.jump(amd64.CondE)
+	c.a.Jmp(key)
+	// A record of one word (no record in the cursor): while the object
+	// keeps the shape the keys came from, the word at the cursor's
+	// ForInRecAt in its table has the index's bit.
+	c.a.Bind(word)
+	c.a.Load(scratchA, scratchB, in+c.enc.ForInShape)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	fail.jump(amd64.CondE)
+	c.a.Load(scratchC, scratchB, in+c.enc.ForInObj)
+	c.a.CmpMem(scratchA, scratchC, c.enc.ObjectShape, true)
+	fail.jump(amd64.CondNE)
+	c.a.Load(scratchC, scratchC, c.enc.ObjectProps)
+	c.a.AddMem(scratchC, scratchB, in+c.enc.ForInRecAt)
+	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
+	// Still of one word: an ordElems's tag has the sign bit set.
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	fail.jump(amd64.CondS)
+	c.a.Load(scratchA, scratchB, c.enc.IterIdx)
+	c.a.ShiftImm(amd64.Shl, scratchA, 2, true)
+	c.a.AddMem(scratchA, scratchB, in+c.enc.ForInAtoms)
+	c.a.LoadU32(scratchA, scratchA, 0)
+	c.a.OpImm(amd64.And, scratchA, 1<<31-1, false)
+	c.a.Bt(scratchC, scratchA)
+	fail.jump(amd64.CondAE)
 	c.a.Jmp(key)
 	// The object of the keys' layout still: nothing deleted from it.
 	c.a.Bind(names)

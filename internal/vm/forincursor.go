@@ -137,12 +137,18 @@ func protosNoEnum[_ any](r *Runtime, o *Object) bool {
 // dictKeys is a dictionary's keys for a for...in, by the layout they are
 // of (Runtime.dictKeys).
 type dictKeys struct {
+	// Nothing compares two: a hole past word would give the type an
+	// equality function of its own among vm's code (layouteq.txt).
+	_     [0]func()
 	shape *shape
 	keys  *forInKeys
 	// rec and ver are, for an ordinary object's record's keys and its
-	// names (recordForIn), the record and its version they were made of.
-	rec *ordElems
-	ver uint32
+	// names (recordForIn), the record and its version they were made of;
+	// word and bits, for a record of one word, its indices.
+	rec  *ordElems
+	ver  uint32
+	word bool
+	bits uint64
 }
 
 // dictForIn is the keys a for...in visits on o, a plain object with no

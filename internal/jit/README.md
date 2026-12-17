@@ -3715,8 +3715,11 @@ object's layout or over an array's indices -- each the VM's string of its
 index, which an element read by it finds again (mir's `forInIndex`,
 `keyedRead`) -- and over an ordinary object's record's indices and then
 its names, keys Go made for the loop (the VM's `recordForIn`), an index
-handed out while the record has it among its dense values, as V8's
-`ForInNext` asks `ForInFilter` of an object with elements, but in place;
+handed out while the record has it among its dense values -- of a record
+of one word, while the object keeps the loop's layout and its record's
+word, still one, has the index's bit (`abi.Encoding`'s `ForInRecAt`) --
+as V8's `ForInNext` asks `ForInFilter` of an object with elements, but in
+place;
 any other step is a call of Go, which answers the next value
 or, done, the uninitialized value native code branches on. A step's iterator
 is closed however the loop is left, as the interpreter closes it.
@@ -5046,11 +5049,12 @@ or the exception to the frame's handlers, never the call made again.
 makes what its site's feedback has it make itself
 (`jitRegFeedback`'s `NativeCalls` for a whole Host, `regWholeSite`): an
 object's spread by the layouts Go has copied (`ssa.CallSite`'s `Copies`)
--- of a source with a record of its index keys too, its names by the
-layouts and a copy of its record, dense, in a record taken from the
-entry's pool, which Go fills (mir's `copyRecord`, the VM's
-`jitFillRecords`), as V8's CloneObjectIC copies the elements' backing
-store -- an array's spread by a dense array's elements (`ArrayIter`), an element
+-- of a source with a record of its index keys of one word too, its names
+by the layouts and a copy of its record: the word, and its values in
+values of the pool's room taken from the entry's pool, which Go fills
+(mir's `copyRecord`, the VM's `jitFillRecords`), the room in the object's
+`recRoom` byte (`abi.Encoding`'s `ObjectRecRoom`), as V8's CloneObjectIC
+copies the elements' backing store -- an array's spread by a dense array's elements (`ArrayIter`), an element
 appended (`Append`), a literal's field along its shape's transition
 (`DefineNext`), a computed key that is a string its own (`StringSelf`,
 the builder's `wholeStringSelf`), a for...of's cursor from a generator's

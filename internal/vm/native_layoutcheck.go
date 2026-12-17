@@ -101,6 +101,7 @@ func init() {
 		unsafe.Offsetof((*forInState)(nil).keys) != 0 ||
 		unsafe.Offsetof((*forInState)(nil).obj) != 48 ||
 		unsafe.Offsetof((*forInState)(nil).rec) != 72 ||
+		unsafe.Offsetof((*forInState)(nil).recAt) != 88 ||
 		unsafe.Offsetof((*forInState)(nil).recKeys) != 80 ||
 		unsafe.Offsetof((*forInState)(nil).shape) != 56 ||
 		unsafe.Offsetof((*frame)(nil).args) != 88 ||

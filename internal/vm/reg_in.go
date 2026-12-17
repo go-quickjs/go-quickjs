@@ -165,7 +165,7 @@ func init() {
 				if j := p.findOwn(Atom(atomIndexTag | i)); j >= 0 && p.shape.keys[j].flags&propPrivate == 0 {
 					return true, true
 				}
-				if e := p.elemRecord(); e != nil && e.has(i) {
+				if p.hasRecord() && p.recHas(i) {
 					// An ordinary object's record (ordelems.go).
 					return true, true
 				}

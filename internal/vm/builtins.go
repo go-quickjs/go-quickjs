@@ -184,11 +184,11 @@ func (r *Runtime) initObjectBuiltins() {
 			var keys []Atom
 			c := rt.shapeKeys(so)
 			s := so.shape
-			if e := so.elemRecord(); e != nil {
+			if so.hasRecord() {
 				// Its record's indices first, as its keys come, then its
 				// names so, from the layout they were taken from.
 				if c = rt.recordNames(so); c != nil && c.copyable {
-					if err := rt.assignRecord(target, so, e); err != nil {
+					if err := rt.assignRecord(target, so); err != nil {
 						return Undefined, err
 					}
 				}
@@ -569,8 +569,8 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 		if c := r.shapeKeys(o); c != nil {
 			return Obj(r.newArrayFrom(c.keys)), nil
 		}
-		if e := o.elemRecord(); e != nil {
-			if c, _ := r.recordForIn(o, e); c != nil {
+		if o.hasRecord() {
+			if c, _ := r.recordForIn(o); c != nil {
 				return Obj(r.newArrayFrom(c.keys)), nil
 			}
 		}

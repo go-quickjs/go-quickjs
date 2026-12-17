@@ -102,24 +102,45 @@ func TestOrdinaryIndexRecord(t *testing.T) {
 	if a.shape != b.shape || a.shape != c.shape || d.shape.parent != a.shape || a.shape.unique || a.shape.n != 2 {
 		t.Fatalf("objects of one name and other indices have other layouts")
 	}
-	if e := a.elemRecord(); e == nil || e.dict != nil || e.n != 2 {
-		t.Errorf("a's record: %+v, want dense of 2", e)
+	if i := recordInfoOf(a); !i.word || i.n != 2 {
+		t.Errorf("a's record: %+v, want one word of 2", i)
 	}
-	if e := b.elemRecord(); e == nil || e.dict == nil || e.n != 3 {
-		t.Errorf("b's record: %+v, want a dictionary of 3", e)
+	if i := recordInfoOf(b); i.word || !i.dict || i.n != 3 {
+		t.Errorf("b's record: %+v, want a dictionary of 3", i)
 	}
-	if e := c.elemRecord(); e == nil || e.dict != nil || e.n != 1001 {
-		t.Errorf("c's record: %+v, want dense again, of 1001", e)
+	if i := recordInfoOf(c); i.word || i.dict || i.n != 1001 {
+		t.Errorf("c's record: %+v, want dense again, of 1001", i)
 	}
-	if e := d.elemRecord(); e == nil || e.n != 1 || d.findOwn(Atom(atomIndexTag|3)) < 0 {
+	if i := recordInfoOf(d); !i.word || i.n != 1 || d.findOwn(Atom(atomIndexTag|3)) < 0 {
 		t.Errorf("d's index of other attributes is not in its table")
 	}
 }
 
+// recordInfo is what a test asks of an object's record of its index keys.
+type recordInfo struct {
+	has, word, dict bool
+	n, room         int
+}
+
+// recordInfoOf is o's record's recordInfo.
+func recordInfoOf(o *Object) recordInfo {
+	if !o.hasRecord() {
+		return recordInfo{}
+	}
+	i := recordInfo{has: true, n: o.recCount()}
+	if v := o.recordSlot(); recordWord(v) {
+		i.word, i.room = true, int(o.recRoom)
+	} else {
+		e := (*ordElems)(v.ref)
+		i.dict, i.room = e.dict != nil, cap(e.dense)
+	}
+	return i
+}
+
 // A record whose values are known as it is made is made to their size: a
-// parsed object's (putIndices) and a spread's copy (copyRecord), in the
-// record's own allocation where they are few, as a first store's record
-// has the room of sixteen.
+// parsed object's (putIndices) and a spread's copy (copyRecord), a record
+// of one word of room for as many as it has, as a first store's record has
+// the room of sixteen; one of an index past the word's, dense.
 func TestOrdinaryIndexRecordSized(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -132,18 +153,17 @@ func TestOrdinaryIndexRecordSized(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		name      string
-		n, cap    int
-		room, len int
+		name    string
+		word    bool
+		n, room int
 	}{
-		{"small", 3, 4, 4, 4},
-		{"copy", 3, 4, 4, 4},
-		{"big", 100, 100, 0, 100},
-		{"stored", 1, recordFirstRoom, recordFirstRoom, 1},
+		{"small", true, 3, 3},
+		{"copy", true, 3, 3},
+		{"big", false, 100, 100},
+		{"stored", true, 1, recordFirstRoom},
 	} {
-		e := globalObject(r, c.name).elemRecord()
-		if e == nil || e.dict != nil || int(e.n) != c.n || cap(e.dense) != c.cap || int(e.room) != c.room || len(e.dense) != c.len {
-			t.Errorf("%s's record: %+v, want %d values in a dense of %d, room %d, cap %d", c.name, e, c.n, c.len, c.room, c.cap)
+		if i := recordInfoOf(globalObject(r, c.name)); !i.has || i.word != c.word || i.dict || i.n != c.n || i.room != c.room {
+			t.Errorf("%s's record: %+v, want of one word %v, %d values, room %d", c.name, i, c.word, c.n, c.room)
 		}
 	}
 }
@@ -215,7 +235,7 @@ func TestParsedIndexKeysLayout(t *testing.T) {
 	}
 	for _, name := range []string{"only", "a", "b", "c"} {
 		o := globalObject(r, name)
-		if e := o.elemRecord(); e == nil || e.n == 0 || slices.ContainsFunc(o.shape.keys[:o.shape.n], func(k propKey) bool { return k.key.IsIndex() }) {
+		if i := recordInfoOf(o); !i.has || i.n == 0 || slices.ContainsFunc(o.shape.keys[:o.shape.n], func(k propKey) bool { return k.key.IsIndex() }) {
 			t.Errorf("%s: an index is in its layout", name)
 		}
 	}

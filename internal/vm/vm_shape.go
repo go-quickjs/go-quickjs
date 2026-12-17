@@ -146,7 +146,7 @@ type shape struct {
 	weakOut int32
 	// recSlot is, on a layout with the key of a record of its objects'
 	// index keys (atomElemsSlot, ordelems.go), one past the key's place,
-	// or 0 until it is asked (heldElemRecord), and on a loose one.
+	// or 0 until it is asked (recordSlot), and on a loose one.
 	recSlot int32
 }
 

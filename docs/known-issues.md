@@ -633,12 +633,18 @@ Paths are relative to this repository; `go-intl:` paths are in
     the layout (Ryzen 9 9950X3D2, two placements, earlier figures in
     brackets). Making it is an allocation more: `prop_create`,
     +16 to 17% with the JIT and without [+20% and +14%], three allocations an
-    object rather than two. Stores at indices a third dense grow a dense
-    record with holes, from 16 values to 40 to 76, some 2.2 KB an object:
-    `index_write`, about twice the time.
+    object rather than two. A record of indices below 63 is its slot's
+    word, a bit for each index, and their values packed
+    (`ordelems_word.go`), so stores at indices a third dense make one
+    allocation of the values they store, where a dense record with holes
+    grew from 16 values to 40 to 76, some 2.2 KB an object: `index_write`
+    makes 2 allocations and 355 B an object, against 4 and 2,403 before
+    and main's 1 and 291.
     A parsed object of index keys is two allocations, the object and its
-    record, rather than one: `json_parse_index_keys`, +50% with the JIT and
-    without [103 to 109 ns to 136 to 172 on a Threadripper PRO 9985WX].
+    record's values, rather than one: `json_parse_index_keys`, +50% with
+    the JIT and without [103 to 109 ns to 136 to 172 on a Threadripper PRO
+    9985WX] before the word, 16,434 B a document of 100 objects against
+    22,834 before and main's 14,834.
     JSON.stringify writes each index's key for each object, where it wrote a
     layout's text made once: `json_stringify_index_keys`, +18 to 23% [49 to
     61 to 78 ns there]. An object spread copies the record for each object,

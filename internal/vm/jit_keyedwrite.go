@@ -52,13 +52,13 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 			}
 			return true
 		}
-		if e := obj.elemRecord(); e != nil {
+		if obj.hasRecord() {
 			// A plain index of its record (ordelems.go).
 			if store {
-				if e.set(key.Index(), v) {
+				if obj.recSet(key.Index(), v) {
 					return true
 				}
-			} else if e.has(key.Index()) {
+			} else if obj.recHas(key.Index()) {
 				return true
 			}
 		}

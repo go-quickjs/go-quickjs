@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"math/bits"
 	"slices"
 	"unsafe"
 
@@ -79,9 +80,13 @@ type forInState struct {
 	// rec is obj's record of its index keys where the first recKeys keys
 	// are its indices (ordelems.go): one is still obj's while rec has it,
 	// whatever shape obj has, and the keys after them are its layout's
-	// names, still its own while obj keeps shape.
+	// names, still its own while obj keeps shape. Where obj's record is of
+	// one word (ordelems_word.go), rec is nil, and recAt is the offset in
+	// obj's table of the value the record is in while obj keeps shape: an
+	// index is still obj's while that word has its bit.
 	rec     *ordElems
 	recKeys int
+	recAt   int
 }
 
 // newIterObject wraps a cursor so that it can live on the operand stack. The
@@ -190,10 +195,17 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 		// An ordinary object with a record of its index keys: those, then
 		// its names, each made a key once for the loop, and walked as a
 		// layout's keys are while the record has each index.
-		if e := o.elemRecord(); e != nil {
-			if c, s := r.recordForIn(o, e); c != nil {
+		if o.hasRecord() {
+			v := o.recordSlot()
+			if c, s := r.recordForInAt(o, v); c != nil {
 				st.keys, st.keyAtoms, st.shape = c.keys, c.atoms, s
-				st.rec, st.recKeys = e, int(e.n)
+				if !recordWord(v) {
+					st.rec = (*ordElems)(v.ref)
+					st.recKeys = int(st.rec.n)
+				} else {
+					st.recKeys = bits.OnesCount64(wordBits(v))
+					st.recAt = int(uintptr(unsafe.Pointer(v)) - uintptr(unsafe.Pointer(o.valp)))
+				}
 				return r.newForInObject(st, false), nil
 			}
 		}
@@ -447,7 +459,8 @@ func (r *Runtime) iterNext(cursor Value) (Value, bool, error) {
 			k, key := in.keys[st.idx], in.keyAtoms[st.idx]
 			rec := st.idx < in.recKeys
 			st.idx++
-			if rec && in.rec.has(key.Index()) {
+			if rec && (in.rec != nil && in.rec.has(key.Index()) ||
+				in.rec == nil && in.obj.hasRecord() && in.obj.recHas(key.Index())) {
 				return k, true, nil
 			}
 			if in.obj != nil && (rec || in.shape == nil || in.obj.shape != in.shape) {
@@ -839,7 +852,7 @@ func (r *Runtime) copyDataProps(target *Object, src Value) error {
 		}
 		return nil
 	}
-	if e := o.elemRecord(); e != nil {
+	if o.hasRecord() {
 		// An object with a record of its index keys: its names as a
 		// plain object's, by the layout a spread makes of them, then its
 		// indices, the record copied where the target has none. That the
@@ -856,7 +869,7 @@ func (r *Runtime) copyDataProps(target *Object, src Value) error {
 					}
 				}
 			}
-			return r.copyRecord(target, e)
+			return r.copyRecord(target, o)
 		}
 	}
 	if r.dictObject(o) && o.noIndexKeys() && r.dictCopyable(o) {
@@ -963,8 +976,8 @@ func (r *Runtime) objectRest(src Value, excluded []Value) (Value, error) {
 // none asked whether it is enumerable -- or false, for objectRest to make.
 func (r *Runtime) restShaped(o *Object, excluded []Value) (*Object, bool) {
 	c := r.shapeKeys(o)
-	e := o.elemRecord()
-	if e != nil {
+	rec := o.hasRecord()
+	if rec {
 		// Its names so, and its record's indices copied, less those
 		// excluded.
 		c = r.recordNames(o)
@@ -987,8 +1000,8 @@ func (r *Runtime) restShaped(o *Object, excluded []Value) (*Object, bool) {
 		// A key of its own, none before it the same.
 		out.appendProp(Property{key: k, flags: propDefault, value: o.vals()[c.slots[i]]})
 	}
-	if e != nil {
-		if err := r.copyRecord(out, e); err != nil {
+	if rec {
+		if err := r.copyRecord(out, o); err != nil {
 			return nil, false
 		}
 		for _, k := range skip[:len(excluded)] {
