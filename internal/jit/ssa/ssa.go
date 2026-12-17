@@ -959,7 +959,16 @@ type Value struct {
 	Uses int
 }
 
-func (v *Value) String() string { return fmt.Sprintf("v%d", v.ID) }
+// String is v's name, or "<nil>" for none -- what fmt printed of a nil
+// value as it recovered the nil dereference, a hardware fault that
+// corrupts memory where it meets a small stack on Windows
+// (golang/go#81238).
+func (v *Value) String() string {
+	if v == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("v%d", v.ID)
+}
 
 // InlineCache is what a property access's or a call's inline cache saw,
 // apart from Value, which most values -- arithmetic, guards, phis -- need

@@ -6,14 +6,16 @@ import (
 	"testing"
 )
 
+// crashes is a crash recovered: a panic of the test's, not a nil
+// dereference, since a hardware fault recovered on a small stack corrupts
+// memory on Windows (golang/go#81238).
 func crashes() (err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = Of(v)
 		}
 	}()
-	var m map[string]*int
-	return errors.New(string(rune(*m["x"])))
+	panic(errors.New("a crash, a test's"))
 }
 
 // TestOfKeepsThePanicsFrames: a crash recovered is ErrCompilerCrash, its
@@ -26,7 +28,7 @@ func TestOfKeepsThePanicsFrames(t *testing.T) {
 	if !errors.As(err, &e) || !errors.Is(err, ErrCompilerCrash) {
 		t.Fatalf("%v: not a crash", err)
 	}
-	if !strings.Contains(err.Error(), "nil pointer dereference") {
+	if !strings.Contains(err.Error(), "a crash, a test's") {
 		t.Errorf("message %q", err.Error())
 	}
 	if first := strings.SplitN(e.Stack, "\n", 2)[0]; !strings.Contains(first, "crash.crashes") {

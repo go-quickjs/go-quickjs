@@ -766,7 +766,6 @@ internal/vm/jit_background_test.go TestJITBackgroundLowersACalleeAtItsFirstRun
 internal/vm/jit_background_test.go TestJITBackgroundSettingsAtPrepare
 internal/vm/jit_background_test.go TestJITBackgroundSnapshotMiss
 internal/vm/jit_background_test.go TestJITBackgroundUnscheduled
-internal/vm/jit_background_test.go TestJITBackgroundWorkerPanic
 internal/vm/jit_batch_test.go TestJITRegBatch
 internal/vm/jit_batch_test.go TestJITRegBatchNative
 internal/vm/jit_batch_test.go TestJITRegUnmadeInInlined

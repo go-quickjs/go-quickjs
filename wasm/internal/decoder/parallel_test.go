@@ -10,6 +10,17 @@ import (
 	"github.com/go-quickjs/go-quickjs/wasm/wat"
 )
 
+// errText is e's message, or "<nil>" for none: not formatted with fmt,
+// whose call of a nil *Error's method is a nil dereference it recovers,
+// a hardware fault that corrupts memory where it meets a small stack on
+// Windows (golang/go#81238).
+func errText(e *Error) string {
+	if e == nil {
+		return "<nil>"
+	}
+	return e.Error()
+}
+
 // parallelModule is a module of n functions, each a chain of adds of some
 // 900 bytes -- enough bodies to be validated in parallel -- but those of
 // odd, whose bodies are odd's.
@@ -67,8 +78,8 @@ func TestValidateInParallel(t *testing.T) {
 		}
 		m2, _ := Decode(b, l)
 		got, want := ValidateFunctions(m1, l), validateInOrder(m2, l)
-		if fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Errorf("%s: in parallel %v, in order %v", tc.name, got, want)
+		if errText(got) != errText(want) {
+			t.Errorf("%s: in parallel %s, in order %s", tc.name, errText(got), errText(want))
 		}
 		if tc.odd == nil && want != nil {
 			t.Errorf("%s: %v", tc.name, want)

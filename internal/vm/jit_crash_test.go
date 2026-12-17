@@ -33,20 +33,22 @@ func TestJITNoteCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	fn := jitGlobalClosureForTest(r, "f").fn
+	// A panic of the test's, not a nil dereference: a hardware fault
+	// recovered on a small stack corrupts memory on Windows
+	// (golang/go#81238).
 	crashed := func() (err error) {
 		defer func() {
 			if v := recover(); v != nil {
 				err = crash.Of(v)
 			}
 		}()
-		var p *jitRegEntry
-		return errors.New(p.refusal)
+		panic(errors.New("a crash of the compile, a test's"))
 	}()
 	r.jitNoteCrash("optimizing", fn, errors.New("a refusal"))
 	if n, _ := r.JITCrashes(); n != 0 {
 		t.Fatalf("a refusal counted as a crash: %d", n)
 	}
-	if got := r.jitRefusalOf(fn, crashed); !strings.Contains(got, "nil pointer dereference") {
+	if got := r.jitRefusalOf(fn, crashed); !strings.Contains(got, "a crash of the compile, a test's") {
 		t.Errorf("refusal %q", got)
 	}
 	// Each function's, tier's and message's crash once, counted.
