@@ -3567,12 +3567,11 @@ func lastElem(e []Value, target Value) int64 {
 // -- and returns where it stopped, or an interrupt, for fill to write the
 // rest through the protocol: past a dense array's elements, which a valueOf may have
 // shortened, or anywhere in one that is not such an array. A hole becomes
-// the element, as the protocol makes it. An array sparse only for its
-// length -- new Array(5000), past the holes a dense one holds -- whose
-// table has no index, holds nothing past its elements: they are appended,
-// and once they reach its length it is dense again. Through setProp, one
-// element at a time, AWFY's Sieve spent half its time filling a new
-// Array(5000).
+// the element, as the protocol makes it: those of a new Array(5000), which
+// AWFY's Sieve fills at each run. An array sparse only for its length -- a
+// new Array(100000), past the holes a dense one holds -- whose table has no
+// index, holds nothing past its elements: they are appended, and once they
+// reach its length it is dense again.
 func (r *Runtime) fillArray(o *Object, start, end int64, v Value) (int64, error) {
 	if o.class != ClassArray || o.proto() != r.proto.array || !r.noInheritedIndices(o) || o.flags&objExtensible == 0 {
 		return start, nil
@@ -3583,35 +3582,73 @@ func (r *Runtime) fillArray(o *Object, start, end int64, v Value) (int64, error)
 		// not look for.
 		return start, nil
 	}
-	o.ownElems()
-	elems := o.elemsOf()
-	for ; start < end && start < int64(len(elems)); start++ {
-		if err := r.tick(); err != nil {
-			return start, err
-		}
-		elems[start] = v
+	start, err := r.fillElems(o, start, min(end, int64(len(o.elemsOf()))), v)
+	if err != nil || !sparse || start != int64(len(o.elemsOf())) {
+		return start, err
 	}
-	if !sparse || start != int64(len(elems)) {
+	if end = min(end, int64(o.arrayExt().arrayLen)); start >= end {
 		return start, nil
 	}
 	// Grown once, to what is filled: appended one at a time, a slice grows
 	// and is copied a dozen times on its way to thousands of elements. As
 	// many as the script's end says, which are reserved first.
-	grow := min(end, int64(o.arrayExt().arrayLen)) - start
-	if err := r.reserveElems(grow); err != nil {
+	if err := r.reserveElems(end - start); err != nil {
 		return start, err
 	}
-	o.extOf().elems = slices.Grow(elems, int(grow))
-	for ; start < end && start < int64(o.arrayExt().arrayLen); start++ {
-		if err := r.tick(); err != nil {
-			return start, err
-		}
-		o.extOf().elems = append(o.elemsOf(), v)
+	o.ownElems()
+	o.extOf().elems = slices.Grow(o.elemsOf(), int(end-start))
+	if start, err = r.fillElems(o, start, end, v); err != nil {
+		return start, err
 	}
-	if uint32(len(o.elemsOf())) == o.arrayExt().arrayLen {
+	if uint32(len(o.elemsOf())) >= o.arrayExt().arrayLen {
 		o.flags &^= objHasSparseElements
 	}
 	return start, nil
+}
+
+// fillElems writes v to the elements of o, an array, from start up to end,
+// which are in its storage or are added to it, in the room it has, as they
+// are written, and returns where it stopped. It writes as many at once as
+// are left to the next check for an interrupt, which each element counts
+// towards, and reads the storage anew after a check, where a debugger may
+// have changed it: one that has not even the elements before start, or no
+// room for a batch, ends the fill.
+func (r *Runtime) fillElems(o *Object, start, end int64, v Value) (int64, error) {
+	side := o.arrayExt()
+	for start < end {
+		o.ownElems()
+		e := side.elems
+		k := min(end-start, int64(max(r.interruptCounter, 1)))
+		if start > int64(len(e)) || start+k > int64(cap(e)) {
+			return start, nil
+		}
+		if start+k > int64(len(e)) {
+			// The room past the length is of zero Values or of elements
+			// there were, either of which the collector may read.
+			e = e[:start+k]
+			side.elems = e
+		}
+		fillValues(e[start:start+k], v)
+		start += k
+		if r.interruptCounter -= int(k); r.interruptCounter <= 0 {
+			if err := r.checkInterruptNow(); err != nil {
+				return start, err
+			}
+		}
+	}
+	return start, nil
+}
+
+// fillValues sets each of e to v. It is a function of its own so that the
+// loop is compiled the same whatever is around its callers: within
+// fillArray, a change elsewhere in the function had moved it to where its
+// every turn ran padding, and Array.prototype.fill took 1.3 times as long.
+//
+//go:noinline
+func fillValues(e []Value, v Value) {
+	for i := range e {
+		e[i] = v
+	}
 }
 
 // compareForSort reports whether x sorts before y by the default
