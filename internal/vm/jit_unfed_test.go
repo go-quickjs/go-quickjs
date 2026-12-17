@@ -144,6 +144,64 @@ func TestJITDeoptedFrameJudgedAsItsRun(t *testing.T) {
 	}
 }
 
+// TestJITConstructionRanNotedMidTurn: a construction whose cache a
+// collector's cycle let go of mid-turn, at a loop's back edge
+// (releaseRegCallsAtCycle), is noted as the JIT reads the caches before the
+// turn ends (regCallsRestored), as one a turn's end let go of is: the
+// release keeps the site's kind (regSeen), and the read, which fills no
+// construction's cache again, notes it from that. The runtime compiles on
+// its own schedule, not under QJS_JIT_STRESS, so that mkb's twenty calls
+// run in the interpreter and fill the cache.
+func TestJITConstructionRanNotedMidTurn(t *testing.T) {
+	// Serial: runs the collector (collect).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitStress = jitStressConfig{}
+	callReleaseHooks(r)
+	if _, err := r.Run(compileForTest(t, jitNewRanScript)); err != nil {
+		t.Fatal(err)
+	}
+	cl := jitClassForTest(t, r, "mkb")
+	probed := false
+	r.global.setOwnRaw(r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(*Runtime, Value, []Value) (Value, error) {
+		probed = true
+		// mkb's register code is made at its first call.
+		site, calls := jitNewSitesForTest(t, cl)[0], cl.regCalls
+		if int(site) >= len(cl.regSeen) || cl.regSeen[site].kind != regCallConstruct || len(calls) <= int(site) || calls[site].callee != nil {
+			t.Errorf("the cycle let mkb's site %d go by no release mid-turn: seen %+v, calls %+v", site, cl.regSeen, calls)
+			return Undefined, nil
+		}
+		// What its constructions noted as they ran, taken off: the JIT's
+		// read alone notes it now.
+		jitNewRanClearForTest(t, cl)
+		r.regCallsRestored(cl, -1)
+		allRan := true
+		for _, ran := range jitNewRanForTest(t, cl) {
+			allRan = allRan && ran
+		}
+		if !allRan || cl.regSeen != nil {
+			t.Errorf("the JIT's read mid-turn noted mkb's construction %v, left seen %+v", allRan, cl.regSeen)
+		}
+		return Undefined, nil
+	})), propDefault)
+	v, err := r.Run(compileForTest(t, `
+		function spin(n) { var s = 0; for (var i = 0; i < n; i++) s += i; return s; }
+		var s = 0;
+		for (var i = 0; i < 20; i++) s += mkb(i);
+		collect();
+		spin(5000);
+		probe();
+		s`))
+	if err != nil || v.Number() != 190 {
+		t.Fatalf("mkb: %v, %v; want 190", v, err)
+	}
+	if !probed {
+		t.Fatal("probe did not run")
+	}
+}
+
 // jitNewRanScript is TestJITConstructionRanNoted's: mk's construction of
 // a built-in and mkp's of a class with fields, neither of which fills
 // new_w's cache; mkb's of a derived class, which fills it; direct's
@@ -210,8 +268,8 @@ func jitNewRanClearForTest(t *testing.T, cl *closure) {
 // fills no cache of new_w's is made notes it on the site's feedback
 // (regNewRan, jitFeedNew): the Go table's, the native handlers', the
 // baseline tier's owned new_w, and Go's for optimized code -- and that a
-// construction whose cache a turn's end let go of is noted as the JIT reads
-// the caches (regCallsRestored), which fill no construction's again. A
+// construction whose cache was let go of is noted as the JIT reads the
+// caches (regCallsRestored), which fill no construction's again. A
 // construction the note missed would look as if no run had made it, and
 // its code would deoptimize there for nothing.
 func TestJITConstructionRanNoted(t *testing.T) {
@@ -268,15 +326,30 @@ func TestJITConstructionRanNoted(t *testing.T) {
 		if v, err := r.Run(compileForTest(t, "var s = 0; for (var i = 0; i < 20; i++) s += mkb(i); s")); err != nil || v.Number() != 190 {
 			t.Fatalf("mkb: %v, %v; want 190", v, err)
 		}
+		// The caches are let go of at the turn's end and, mid-turn, at a
+		// back edge after each of the collector's cycles
+		// (releaseRegCallsAtCycle). Where a cycle came into the loop and
+		// the JIT then read mkb's caches -- compiling it at its first call,
+		// under QJS_JIT_STRESS -- that read noted the construction and
+		// took what the release kept (regSeen), and the rest of the loop,
+		// native, filled the cache no more: the turn's end kept nothing.
+		// The note is the outcome either way; the mid-turn path is pinned
+		// by TestJITConstructionRanNotedMidTurn, which makes its cycle.
 		site := jitNewSitesForTest(t, cl)[0]
-		if int(site) >= len(cl.regSeen) || cl.regSeen[site].kind != regCallConstruct || len(cl.regCalls) <= int(site) || cl.regCalls[site].callee != nil {
-			t.Fatalf("the turn's end kept no construction of mkb's site %d: seen %+v, calls %+v", site, cl.regSeen, cl.regCalls)
+		switch {
+		case int(site) < len(cl.regSeen) && cl.regSeen[site].kind == regCallConstruct && len(cl.regCalls) > int(site) && cl.regCalls[site].callee == nil:
+			t.Log("the turn's end let mkb's construction go")
+			// What its first constructions noted, before the cache was
+			// filled, taken off.
+			jitNewRanClearForTest(t, cl)
+			r.regCallsRestored(cl, -1)
+			allRan(t, cl, "mkb's, its cache let go of at the turn's end")
+		case len(cl.regSeen) == 0 && len(cl.regCalls) > int(site) && cl.regCalls[site].callee == nil:
+			t.Log("a collector's cycle let mkb's construction go mid-turn, and the JIT read the caches after")
+			allRan(t, cl, "mkb's, its cache let go of mid-turn")
+		default:
+			t.Fatalf("mkb's site %d was let go of by neither the turn's end nor a cycle: seen %+v, calls %+v", site, cl.regSeen, cl.regCalls)
 		}
-		// What its first constructions noted, before the cache was
-		// filled, taken off.
-		jitNewRanClearForTest(t, cl)
-		r.regCallsRestored(cl, -1)
-		allRan(t, cl, "mkb's, its cache let go of")
 	})
 	t.Run("optimized", func(t *testing.T) {
 		t.Parallel()
