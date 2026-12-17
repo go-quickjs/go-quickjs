@@ -325,28 +325,6 @@ func (t *atomTable) name(a Atom) string {
 	return e.name
 }
 
-// names reports whether a is the atom of the string key name.
-func (t *atomTable) names(a Atom, name string) bool {
-	if a.IsIndex() {
-		idx, ok := arrayIndexOf(name)
-		return ok && idx == a.Index()
-	}
-	e := t.entry(a)
-	return e.sym == nil && e.name == name
-}
-
-// isName reports whether a is the atom of the string key name, and no
-// index's.
-//
-//go:noinline
-func (t *atomTable) isName(a Atom, name string) bool {
-	if a.IsIndex() {
-		return false
-	}
-	e := t.entry(a)
-	return e.sym == nil && e.name == name
-}
-
 // symbol returns the symbol an atom denotes, or nil for a string key.
 func (t *atomTable) symbol(a Atom) *Symbol {
 	if a.IsIndex() {
