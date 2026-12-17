@@ -631,7 +631,10 @@ func reportWeakMapDeath(d weakMapDeath) {
 // map is given an entry.
 func (r *Runtime) weakMapRegistry() *weakMapRegistry {
 	if r.weakMaps == nil {
-		r.weakMaps = &weakMapRegistry{live: map[*weakMapState]struct{}{}}
+		// The call caches are let go of at the collector's cycles from
+		// now on (releaseRegCallsAtCycle), not at the first look, which
+		// had found the cycle the process had counted before as new.
+		r.weakMaps = &weakMapRegistry{live: map[*weakMapState]struct{}{}, calls: regCallKeep{epoch: gcEpoch.Load()}}
 	}
 	return r.weakMaps
 }

@@ -86,16 +86,19 @@ func RegCacheDigest(r *Runtime) string {
 }
 
 // regCallKeep is what the register code's call caches (closureCode's
-// regCalls) are let go of by at each turn's end (releaseRegCalls): the
-// templates whose caches the running turn filled, each once
-// (regCallsHeld). Only those: a turn's end that went through every
+// regCalls) are let go of by at each turn's end and each of the
+// collector's cycles (releaseRegCalls, releaseRegCallsAtCycle): the
+// templates whose caches were filled since, each once (regCallsHeld),
+// and the cycle the caches were last let go of in (epoch). Only those: a
+// turn's end that went through every
 // template the runtime had made caches for had cost each turn as much as
 // the program had templates, and as many again collected but not yet
 // found gone -- a host running a script a turn, each its own template,
 // spent most of its time there, its turns' ends quadratic in their
 // number until the collector came.
 type regCallKeep struct {
-	held []*closureCode
+	held  []*closureCode
+	epoch uint32
 }
 
 // regCallSeen is a call site's cache as a turn's end let it go of: the
@@ -167,12 +170,48 @@ func (r *Runtime) releaseRegCalls() {
 			// A function kept anew: what regCallsRestored left, the
 			// sites whose functions died, is restored from again.
 			cc.regSeen = cc.regSeen[:len(cc.regCalls)]
-			cc.regSeen[i] = regCallSeen{callee: weak.Make(e.callee), kind: e.kind &^ regCallMarks}
+			// The weak pointer the last let-go made, where the site called
+			// the same function since: a site that runs on calls the same
+			// one, cycle after cycle, and making one again costs Go's
+			// lookup of the object's weak handle under its lock.
+			w := cc.regSeen[i].callee
+			if w.Value() != e.callee {
+				w = weak.Make(e.callee)
+			}
+			cc.regSeen[i] = regCallSeen{callee: w, kind: e.kind &^ regCallMarks}
 		}
 		clear(cc.regCalls)
 	}
 	clear(k.held)
 	k.held = k.held[:0]
+}
+
+// releaseRegCallsAtCycle is releaseRegCalls once each of the collector's
+// cycles (gcEpoch), mid-turn: an entry holds the function its site called
+// last, its closure and its this, and a turn may last as long as the
+// program -- a benchmark's runs, a server's loop -- where a site the
+// interpreter no longer runs, its calls made by native code, kept what it
+// called many runs before: coffeescript run 70 times in one turn with the
+// JIT kept 675 MB of earlier runs' graphs through these entries alone at
+// its 21st collection. It is asked where a loop's back-edge budget runs
+// out, in the interpreter (sweepStaleSlots) and in native code
+// (jitState's backEdgeBudget), and not where a compile is asked for (the
+// JIT's flush, at age): there a handler's Go reads the entry again after
+// the compile (nativeJITCall). Every reader of an entry reads it before
+// its callee runs and, after, compares its callee again or reads nothing
+// of it, so an entry emptied while its site's call runs is a miss the
+// next time, which fills it again. A turn that runs no loop -- recursion
+// alone -- reaches neither, and keeps its entries to its end, which lets
+// them go (endTurn).
+func (r *Runtime) releaseRegCallsAtCycle() {
+	if r.weakMaps == nil {
+		return
+	}
+	k := &r.weakMaps.calls
+	if e := gcEpoch.Load(); e != k.epoch {
+		k.epoch = e
+		r.releaseRegCalls()
+	}
 }
 
 // regCallsRestored is cl's call caches for the JIT to read as its call
@@ -200,6 +239,12 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 	cl.regSeen = nil
 	if !cl.regCallsHeld {
 		r.regCallsHold(cl.closureCode)
+	}
+	// The code whose sites these are: a template's typed code where it has
+	// some (regTyped), which runs its sites, else its own.
+	caller := cl.reg
+	if cl.regTyped != nil {
+		caller = cl.regTyped
 	}
 	died := false
 	for j := range seen {
@@ -229,8 +274,13 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 			if fd == nil || fd.closure == nil || fd.bound {
 				continue
 			}
-			if ecl, rc, kind, this, enter := r.regCallKind(fd, x.kind != regCallThis, nil); kind != 0 && enter {
-				regCacheCallee(&calls[j], o, ecl, rc, this, kind, nil)
+			// As the site's own code fills it (regCallSlow): of a typed
+			// function's site, typed code's, its callee's typed code and
+			// its crossing marked as that code's calls are -- made as no
+			// code's, a typed site's entry had been an ordinary call's,
+			// whose code its next call ran in the typed table.
+			if ecl, rc, kind, this, enter := r.regCallKind(fd, x.kind != regCallThis, caller); kind != 0 && enter {
+				regCacheCallee(&calls[j], o, ecl, rc, this, kind, caller)
 			}
 		case regCallConstruct:
 			// A construction's entry is the construction's to fill again

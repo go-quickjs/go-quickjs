@@ -1,7 +1,9 @@
 package vm
 
 import (
+	"runtime"
 	"testing"
+	"time"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -168,5 +170,122 @@ func TestRegCallsReleaseTheTurnsOwn(t *testing.T) {
 	}
 	if v, err := r.Run(last); err != nil || v != Float(2) {
 		t.Fatalf("got %v, %v, want 2: the turn held one template, its own", v, err)
+	}
+}
+
+// callReleaseHooks gives r's script collect(), which runs the collector,
+// and track(o) and alive(), which hold o weakly from Go and say whether
+// it lives: what a script cannot ask within one turn, where a WeakRef's
+// target lives to the turn's end.
+func callReleaseHooks(r *Runtime) {
+	var ref weak.Pointer[Object]
+	set := func(name string, n int, fn func(rt *Runtime, this Value, args []Value) (Value, error)) {
+		r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, n, fn)), propDefault)
+	}
+	set("collect", 0, func(*Runtime, Value, []Value) (Value, error) {
+		// A cycle, and its count (gcEpoch), which a finalizer the cycle
+		// queues makes, on a goroutine of its own.
+		e := gcEpoch.Load()
+		runtime.GC()
+		for i := 0; i < 1000 && gcEpoch.Load() == e; i++ {
+			time.Sleep(time.Millisecond)
+		}
+		runtime.GC()
+		return Undefined, nil
+	})
+	set("track", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+		ref = weak.Make(args[0].Object())
+		return Undefined, nil
+	})
+	set("alive", 0, func(*Runtime, Value, []Value) (Value, error) {
+		return Bool(ref.Value() != nil), nil
+	})
+}
+
+// callReleaseScript makes, in one turn, an object that only the closure
+// each's call site called last captures, runs the collector, runs a loop
+// past a back-edge budget, and asks whether the object survived another
+// collection. use runs a frame deeper than spin, so that the frame that
+// made the closure is one the sweep finds returned, not one spin's reuses.
+const callReleaseScript = `
+	function each(f) { return f(); }
+	function use() { var o = { graph: [1, 2, 3] }; track(o); return each(() => o).graph.length; }
+	function deeper() { return use(); }
+	function spin(n) { var s = 0; for (var i = 0; i < n; i++) s += i; return s; }
+	deeper();
+	collect();
+	spin(5000);
+	collect();
+	alive()`
+
+// TestRegCallCachesReleasedAtCollection: a call site's cache lets go of
+// the closure it called last once the collector has run, within the turn
+// that filled it, at the next back-edge budget's check
+// (releaseRegCallsAtCycle): a turn may last as long as the program, and
+// coffeescript run 70 times in one turn kept 675 MB of earlier runs'
+// graphs through these entries. What the closure captured is then
+// collected at the next cycle, before the turn ends.
+func TestRegCallCachesReleasedAtCollection(t *testing.T) {
+	// Serial: runs the collector (collect).
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	callReleaseHooks(r)
+	v, err := r.Run(compileForTest(t, callReleaseScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.IsBool() || v.BoolValue() {
+		t.Errorf("alive() = %v: the object only a call site's cache held survived two collections and a back-edge check in its turn", v)
+	}
+}
+
+// TestRegCallsRestoredAsTheSiteFillsThem: an entry made again from what a
+// release kept (regCallsRestored) is the one the site's own code makes
+// (regCallSlow): of typed code's site calling typed code, its callee's
+// closure, code and kind, crossing marks included. Made as no code's, it
+// had been an ordinary call's entry at the typed site, whose next call ran
+// the callee's code in the typed table and stopped at its first ordinary
+// instruction; releases at the collector's cycles, mid-turn, had the JIT's
+// reading make it while typed code ran.
+func TestRegCallsRestoredAsTheSiteFillsThem(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	var cl *closure
+	var filled []regCallCache
+	r.global.setOwnRaw(r.atoms.intern("snap"), Obj(r.newNativeFunc("snap", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+		cl = args[0].Object().fn().closure
+		filled = append([]regCallCache(nil), cl.regCalls...)
+		return Undefined, nil
+	})), propDefault)
+	if _, err := r.Run(compileForTest(t, `
+		function M(stdlib, foreign, heap) {
+			"use asm";
+			function f(a) { a = a | 0; return (a + 1) | 0; }
+			function g(a) { a = a | 0; return f(a) | 0; }
+			return { g: g };
+		}
+		var m = M(globalThis, {}, new ArrayBuffer(65536));
+		for (var i = 0; i < 10; i++) m.g(i);
+		snap(m.g);`)); err != nil {
+		t.Fatal(err)
+	}
+	if cl == nil || cl.regTyped == nil && (cl.reg == nil || !cl.reg.typed) {
+		t.Fatal("g has no typed code")
+	}
+	site := -1
+	for i, e := range filled {
+		if e.callee != nil {
+			site = i
+		}
+	}
+	if site < 0 {
+		t.Fatal("g's call site was never filled")
+	}
+	want := filled[site]
+	got := r.regCallsRestored(cl, site)[site]
+	if got.callee != want.callee || got.cl != want.cl || got.rc != want.rc || got.kind != want.kind {
+		t.Errorf("g's site restored as callee %p closure %p code %p kind %#x; filled as %p %p %p %#x",
+			got.callee, got.cl, got.rc, got.kind, want.callee, want.cl, want.rc, want.kind)
 	}
 }

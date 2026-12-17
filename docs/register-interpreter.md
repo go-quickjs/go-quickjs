@@ -1422,21 +1422,26 @@ beside it for the globals, `regCalls` for calls.
 - **A call** compares the callee with the function the site called last
   and enters it as the cache's kind says.
 
-**Call caches and the turn's end.** A call site's entry holds its callee
-strongly, and with it the closure's captures: an entry in a template a
-whole program shares -- a library's forEach -- had kept a finished
-program's graph alive through every collection after it. V8 holds call
-feedback weakly; here the handlers read the entries as they are, so the
-turn's end lets them go instead. The paths that fill a call cache -- the
-misses, all of them -- put the template on the turn's list once
-(`regCallsHold`); a turn's end, with no frame running, empties those
-templates' caches and keeps each site's callee as a weak pointer on the
-template (`releaseRegCalls`, `regSeen`). The next call at a site fills its
-entry again. The JIT, which reads the entries as call feedback, refills
-them from the weak pointers where the callee is still alive
-(`regCallsRestored`), so that a function warmed in one turn and compiled in
-the next is compiled for its targets. The calls that read a cache pay
-nothing for any of it.
+**Call caches, the turn's end and the collector's cycles.** A call site's
+entry holds its callee strongly, and with it the closure's captures: an
+entry in a template a whole program shares -- a library's forEach -- had
+kept a finished program's graph alive through every collection after it. V8
+holds call feedback weakly; here the handlers read the entries as they are,
+so the entries are let go of instead. The paths that fill a call cache --
+the misses, all of them -- put the template on a list once (`regCallsHold`);
+a turn's end, with no frame running, empties those templates' caches and
+keeps each site's callee as a weak pointer on the template
+(`releaseRegCalls`, `regSeen`). So does the first back-edge check after each
+of the collector's cycles (`releaseRegCallsAtCycle`, by `gcEpoch`), in the
+interpreter (`sweepStaleSlots`) and in native code (`backEdgeBudget`), for a
+turn that lasts as long as its program: every reader of an entry reads it
+before its callee runs, or compares the callee again after, so an entry
+emptied while its call runs is only a miss at the next call. A turn that
+runs no loop keeps its entries to its end. The next call at a site fills its
+entry again. The JIT, which reads the entries as call feedback, refills them
+from the weak pointers where the callee is still alive (`regCallsRestored`),
+so that a function warmed in one turn and compiled in the next is compiled
+for its targets. The calls that read a cache pay nothing for any of it.
 
 **Feedback for the JIT.** The JIT reads the caches above as its feedback,
 by register pc, and what its own code learns at its exits. What no cache

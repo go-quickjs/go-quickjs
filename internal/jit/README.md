@@ -600,16 +600,17 @@ from the cache and what the code learned (`megamorphicOf`, `deepCasesOf`,
 `accessorOf`, `stringPropertyOf`). A call's site answers its callee from its
 first compile, a leaf's (`Leaf`) included.
 
-**Call caches across turns.** A call site's cache holds its callee
-strongly, and so a turn's end empties the call caches of the templates the
-turn filled (`releaseRegCalls`; the paths that fill one put its template
-on the turn's list, `regCallsHold`), keeping each site's callee as a weak
-pointer on its template (`regSeen`), as V8 holds call feedback weakly
-(docs/register-interpreter.md, "Inline caches and feedback"). The JIT
-reads a template's call sites through `regCallsRestored`, which fills an
-empty entry again, once, from a callee still alive, and puts the template
-back on the turn's list: a function warmed in one turn and compiled in the
-next is compiled for the targets it called.
+**Call caches across turns.** A call site's cache holds its callee strongly,
+and so a turn's end, and the first back-edge check after each of the
+collector's cycles (`releaseRegCallsAtCycle`), empties the call caches of
+the templates filled since (`releaseRegCalls`; the paths that fill one put
+its template on the list, `regCallsHold`), keeping each site's callee as a
+weak pointer on its template (`regSeen`), as V8 holds call feedback weakly
+(docs/register-interpreter.md, "Inline caches and feedback"). The JIT reads
+a template's call sites through `regCallsRestored`, which fills an empty
+entry again, once, from a callee still alive, and puts the template back on
+the turn's list: a function warmed in one turn and compiled in the next is
+compiled for the targets it called.
 
 **What native code learns at its exits.** What a function's code learned is
 kept by register pc across its compiles, in an entry of its own

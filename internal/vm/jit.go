@@ -3176,6 +3176,10 @@ func (s *jitState) backEdgeBudget() int {
 	if s == nil {
 		return backEdgeCheckInterval
 	}
+	// The call caches, once each of the collector's cycles, for the loops
+	// native code runs, which do not come to sweepStaleSlots
+	// (releaseRegCallsAtCycle).
+	s.rt.releaseRegCallsAtCycle()
 	s.flush()
 	if s.stressBudget != 0 {
 		return s.stressBudget
