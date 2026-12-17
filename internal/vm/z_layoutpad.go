@@ -711,6 +711,9 @@ func init() {
 		if layoutPadNJE >= 0 {
 			layoutPadJE()
 		}
+		if layoutPadNJW >= 0 {
+			layoutPadJW()
+		}
 		if layoutPadNJQ >= 0 {
 			layoutPadJQ()
 		}

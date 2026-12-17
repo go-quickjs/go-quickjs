@@ -26,6 +26,9 @@ const (
 	layoutPadNJE  = 594
 	layoutPadNGJE = -1
 	layoutPadNMJE = -1
+	layoutPadNJW  = 36
+	layoutPadNGJW = -1
+	layoutPadNMJW = -1
 	layoutPadNJQ  = 571
 	layoutPadNGJQ = -1
 	layoutPadNMJQ = -1

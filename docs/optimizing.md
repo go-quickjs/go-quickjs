@@ -87,6 +87,48 @@ about the code, the rest about where it and its data are.
   two builds. Keep a growth path (the call that grows a table) out of an
   inlined fast path: split it into an out-of-line "make room" and an
   inlined store.
+- **A hot path's rare calls and its place.** Neither shows in a count
+  of instructions or at any placement; the share of macro-ops from the
+  legacy decoder rather than the op cache shows both. On a Ryzen 9
+  9950X3D2 the decoder kept up to some 250 to 300 macro-ops per 1,000
+  instructions, and past that each cost time. Count it on both sides
+  before calling a gap with level instructions a placement's. Two
+  things raised it, each alone part of the way:
+  - *A rare case's call inline.* Values the call needs kept are spilled
+    where the compiler finds room, which may be ahead of the rare case's
+    test and so on every pass, and the caller's frame holds spill space
+    for its largest callee's register arguments, so a call of ten or
+    eleven words grows a frame whose other callees take six, moving
+    every stack slot. A rare call goes in a function of its own, with
+    few arguments, marked `//go:noinline`, out of the hot function's
+    body.
+  - *A hot function left free between anchors.* The placements shift
+    whole groups of code, so a function between two anchors that a
+    change moves against the anchored functions it runs with keeps its
+    new offset at every placement. A hot path's functions are anchored
+    together.
+
+  `json_stringify_unique` has no index keys; its macro-ops from the
+  decoder per 1,000 instructions (two counts each) and cycles per 1,000:
+
+  | Build | Decoder | Cycles |
+  |---|---|---|
+  | `00630fc4d`, before the index keys' record | 28 | 319 |
+  | `842e9288d`, the record's cases inline in `jsonLayoutOf` and `writeLayout`, pads made again | 255, 258 | 331 |
+  | the same, `jsonLayoutOf`'s case out of line | 211, 220 | |
+  | the same, `writeLayout`'s case out of line | 251, 261 | |
+  | the same, `writeLayout` alone moved 384 bytes, no instruction changed | 200, 204 | 337 |
+  | the same, both cases out of line, which moves `writeLayout` those 384 bytes | 34, 35 | 335 |
+  | `ecef0aad7`, a third case grown in `writeLayout` | 343, 347 | 355-358 |
+  | the same, both cases out of line | 247, 243 | 335-342 |
+  | the same, and `writeLayout` 256 bytes on, where JW holds it | 32, 31 | 335-337 |
+
+  The out-of-line cases' frames are what the change shows: `jsonLayoutOf`
+  ran 32 instructions a call with its case inline and 26 without, and
+  `writeLayout`'s frame was 0x118, then 0x120, against 0x100. To find
+  such a function, trace the test's run (qemu's exec log) and compare,
+  per hot function, its frame (`SUBQ $n, SP`), its executed 64-byte lines
+  and its offset modulo 4 KB on both sides.
 - **The hot functions.** `hotdiff` and `go tool nm` on the register
   interpreter's hot set: the loop, `runReg`; the calls, `rhCallW`,
   `regEnterW`, `regCallSlow`, `regRunFD` and `callObject`; the native
@@ -228,6 +270,7 @@ byte stores, 7 bytes of code each, so that it fills any whole number of
 | A I E T JP C D F L B J JL N P | `layoutPadX`, a function in a file sorted where the gap opens | every function after it in file order, then the closures and the generics | `joinSize` (the built-ins), `bigParts` (`bigint.go`, the BigInts' arithmetic), `firstElem` (`builtins*.go`), the JSON encoder's `encode` (`builtins_json.go`, T), JSON.parse's parser, `parseJSON` (`builtins_json_parse.go`, JP), `asciiCaseMemo` (`callsite.go` and `casetables.go`), `descriptorObject` (`define.go` on), `iterResult` (`generator.go`), `add` (`vm.go`'s arithmetic, `arith`), `callObject` (with `callDirect` and `runFD` after it), with the JIT the calls of Go, `jitGoDirect` (J), and the leaf calls, `jitLeafGo` (JL, `jit_leafgo.go`), `nativeRun` (`native_run.go`: `nativeApply`, `nativeNew`, `nativeBuiltin`), and `regCall` (P: the register calls' entries, `regCallSlow` and `regRunFD`) |
 | BM TA CB JB JU JG JN JS VT VA PR SH | the same, positions the hot-function rule (below) asked for | every function after it to the next position | a Map's and a Set's lookups, `(*jsMap).find` (`builtins_map.go`, BM), a typed array's element reads, `(*typedArrayData).getElem` (`builtins_typedarray.go`, TA), the array methods' calls of their callbacks, `(*regCallback).call` (`callback.go`, CB), with the JIT its BigInt leaves, `jitBigLeafMake` (`jit_bigint.go` on, JB), a string builder's appends, `jitAppend` (`jit_builder.go`, JU), native code's calls of Go by their stubs, `jitAppendGo` (`jit_gostub.go`, JG), native code's entries and its framed calls of Go, `jitRegWhole` and `jitRegGoCall` (`jit_native.go`, JN), and its calls of host functions, `jitHostCall` (`jit_ssa.go`, JS), the register handlers in Go, `rsAdd` (`reg_table.go`, VT), a value's tests and accessors where they are not inlined (`value.go`, VA), a property's read, `getProp` (`vm_property.go`, PR), and a shape's root, `rootFor` (`vm_shape.go`, SH) |
 | JE JO | `layoutPadX`, the same, after a JSON function that changes grow or shrink | every function after it to the next position | the JSON encoder after `encodeObject`, `(*jsonEncoder).encodeElements` first, with `encodeProps`, `writeKeys` and the layouts after it (`builtins_json_elements.go`, JE), and the parser after `parseValueAt`, `(*jsonParser).parseObject` first, with `parseArray` after it (`builtins_json_parse_object.go`, JO), at `c906a894`'s layout: a first form of KI-89's nesting count, 96 bytes more of `parseValueAt` and 64 less of `encodeObject`, moved the code after them, and a build that moved only that code was 10% slower on `json_stringify_unicode` and 4% on `json_parse_decimals` at every placement |
+| JW | `layoutPadJW`, the same, before `builtins_json_elements_w.go`, a file of its own for its place | every function after it to JQ | JSON.stringify's writing of an object by its layout's text, `(*jsonEncoder).writeLayout`, `lacksToJSON` before it, against `encode`, `encodeObject` and `jsonLayoutOf`, which T and JE hold: with no instruction changed, `writeLayout` 256 bytes from here had 245 of `json_stringify_unique`'s macro-ops per 1,000 come from the legacy decoder, against 32 here (see "A hot path's rare calls and its place" above) |
 | PV PS PN AN JQ | `layoutPadX`, the same, before the JSON parser's and encoder's hot functions, each moved to a file of its own for its place | every function after it to the next position | JSON.parse's values, `(*jsonParser).parseValueAt` (`builtins_json_parse_at.go`, PV), its strings, `jsonPlainEnd` first (`builtins_json_parse_str.go`, PS), its numbers, `parseNumber` (`builtins_json_parse_tnum.go`, PN), a key's test against a name, `(*atomTable).names` (`atom_names.go`, AN), and JSON.stringify's quoting, `appendJSONString` first, with `growJSON` and the escapers `jsonEscapeASCII` and `jsonEscapeWide` after it (`builtins_json_escape.go`, JQ), at `59758bb37`'s layout. JSON.parse's object loop, rewritten so that it asks nothing about index keys, moved the parser's functions 64 to 352 bytes, and the index keys' record grew the encoder's layouts and moved its quoting 96, the code of both the same: on a Ryzen 5 3600 at four placements, `json_parse_dict` was 20.5% slower without the JIT and 20.3% with it, `json_stringify_unicode` 25.4% and 27.6%, and `json_stringify_escapes` 9.4% and 5.8%, all within 2% of `59758bb37` with the functions held |
 | KO CC BU CN WE | `layoutPadX`, the same, after the JIT's files (`keyo_layoutpad.go`, before `keyorder.go`), before `memory.go` (`mem_layoutpad.go`), and in the files the native dispatcher's Go side and the call path were split into for them (`native_run_b_layoutpad.go` before `native_run_builtin.go`, `native_run_n_layoutpad.go` before `native_run_new.go`, `reg_run_call_e_layoutpad.go` before `reg_run_call_enter.go`) | every function after it to the next position | what follows the JIT's files, `reserveFunctionProtoKeys` first; a string's concatenation, `concat`, past the memory meter's walk of the frames; the native dispatcher's calls of built-ins, `nativeBuiltin`, and its constructions and applies, `nativeNew` and `nativeApply`; the frames `rhCallW` enters, `regEnterW` and `regLeafRun`: at the offsets of a build without the JIT in every configuration, so that the JIT's files and the code its hooks add before them move none of it (docs/jit-design.md, "The JIT built in and off: parity held by test") |
 | Q W U V | `layoutPadX`, the same, in the register interpreter's files | every function after it to the next position | the register interpreter's loop, `runReg` (Q), the call path after it, `rhCallW` (W), its operations in Go, `regBinImm` and `regBinary` (`reg_runs.go`, U), and its handlers, `newRegSwitchTable` (`reg_switch.go` and `reg_table*.go`, V, at `2f05d3fc`'s layout) |

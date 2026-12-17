@@ -186,6 +186,7 @@ var positions = []position{
 	{"E", "builtin_layoutpad.go", "after bigown.go, before builtins.go: the built-ins' hot loops, firstElem"},
 	{"T", "builtins_j_layoutpad.go", "after builtins_iterzip.go, before builtins_json.go: the JSON codec, its encoder's encode"},
 	{"JE", "builtins_json_e_layoutpad.go", "after builtins_json.go, before builtins_json_elements.go: the JSON encoder after encodeObject, encodeElements first"},
+	{"JW", "builtins_json_elements_l_layoutpad.go", "after builtins_json_elements.go, before builtins_json_elements_w.go: JSON.stringify's writing of an object by its jsonLayout, lacksToJSON first, writeLayout"},
 	{"JQ", "builtins_json_em_layoutpad.go", "after builtins_json_elements.go, before builtins_json_escape.go: JSON.stringify's strings' quoting, appendJSONString, with growJSON and the escapers after it"},
 	{"JP", "builtins_json_p_layoutpad.go", "after builtins_json_escape.go, before builtins_json_parse.go: JSON.parse's parser, parseJSON first, up to PV"},
 	{"PV", "builtins_json_parse_a_layoutpad.go", "after builtins_json_parse.go, before builtins_json_parse_at.go: JSON.parse's values, parseValueAt"},
