@@ -245,6 +245,10 @@ const linearScanLimit = 8
 // encoding does not have (abi.Encoding), and the property values' pointer
 // and the shape must not be at it.
 type Object struct {
+	// Nothing compares two objects' headers, and a type that holds one
+	// would otherwise have an equality function of its own laid out among
+	// vm's code (layouteq.txt).
+	_     [0]func()
 	class Class
 	// recRoom is, on an object with a record of its index keys of one
 	// word (ordelems_word.go), the room its values have; it fills what
@@ -254,6 +258,12 @@ type Object struct {
 	// mark is the memory meter's, which it sets on an object it has counted;
 	// it fills what would be padding.
 	mark uint16
+	// recAt and recBlock are, on an object made with room for a record of
+	// its index keys in its own allocation (newRecordBlock), where that
+	// room starts, past recAt values' room from the first, and how many
+	// values it holds; recBlock is 0 on any other. They fill what would be
+	// padding.
+	recAt, recBlock uint8
 
 	// valp holds the values of the named and symbol-keyed properties in
 	// insertion order, which is the order enumeration must report them in:
@@ -636,6 +646,91 @@ func newLargeLiteralObject[A [4]Value | [5]Value | [6]Value | [7]Value | [8]Valu
 	lo.class, lo.flags, lo.valc = class, objExtensible|objInlineProps, uint32(len(lo.inline))
 	lo.shape, lo.valp = s, &lo.inline[0]
 	return &lo.Object
+}
+
+// recordBlockArrays are the rooms an object made with its record's room in
+// its own allocation has (recordBlock): its names' room, then its record's,
+// together a size class's, from 128 bytes to 1,280.
+type recordBlockArrays interface {
+	[6]Value | [8]Value | [10]Value | [12]Value | [14]Value | [16]Value |
+		[18]Value | [20]Value | [22]Value | [24]Value | [26]Value | [28]Value |
+		[30]Value | [34]Value | [38]Value | [46]Value | [54]Value | [62]Value |
+		[78]Value
+}
+
+// recordBlock is an ordinary object with room for n names' values and,
+// after them, for the values of a record of its index keys of one word
+// (ordelems_word.go): what is left of the size class past the names' room.
+// Its first index store puts its record there, with no allocation; names
+// that outgrow the room leave it, and the record stays.
+type recordBlock[A recordBlockArrays] struct {
+	_ [0]func()
+	Object
+	vals A
+}
+
+func newRecordBlock[A recordBlockArrays](s *shape, class Class, n int) *Object {
+	b := new(recordBlock[A])
+	b.class, b.flags, b.valc = class, objExtensible|objInlineProps, uint32(n)
+	b.recAt, b.recBlock = uint8(n), uint8(min(len(b.vals)-n, recordWordRoom))
+	b.shape, b.valp = s, &b.vals[0]
+	return &b.Object
+}
+
+// newShapedRecord is newShapedLiteral for an object of layout s that is
+// about to be given n properties and rec index keys in a record of one
+// word, rec learned where the object is made (emptySiteObserve): one
+// allocation holds both, as a size class past their room. Where they take
+// more than the largest, the record is made apart at its first store.
+func newShapedRecord(s *shape, class Class, n, rec int) *Object {
+	n = max(n, 1)
+	switch need := n + rec; {
+	case rec == 0 || need > 78:
+		return newShapedLiteral(s, class, n)
+	case need <= 6:
+		return newRecordBlock[[6]Value](s, class, n)
+	case need <= 8:
+		return newRecordBlock[[8]Value](s, class, n)
+	case need <= 10:
+		return newRecordBlock[[10]Value](s, class, n)
+	case need <= 12:
+		return newRecordBlock[[12]Value](s, class, n)
+	case need <= 14:
+		return newRecordBlock[[14]Value](s, class, n)
+	case need <= 16:
+		return newRecordBlock[[16]Value](s, class, n)
+	case need <= 18:
+		return newRecordBlock[[18]Value](s, class, n)
+	case need <= 20:
+		return newRecordBlock[[20]Value](s, class, n)
+	case need <= 22:
+		return newRecordBlock[[22]Value](s, class, n)
+	case need <= 24:
+		return newRecordBlock[[24]Value](s, class, n)
+	case need <= 26:
+		return newRecordBlock[[26]Value](s, class, n)
+	case need <= 28:
+		return newRecordBlock[[28]Value](s, class, n)
+	case need <= 30:
+		return newRecordBlock[[30]Value](s, class, n)
+	case need <= 34:
+		return newRecordBlock[[34]Value](s, class, n)
+	case need <= 38:
+		return newRecordBlock[[38]Value](s, class, n)
+	case need <= 46:
+		return newRecordBlock[[46]Value](s, class, n)
+	case need <= 54:
+		return newRecordBlock[[54]Value](s, class, n)
+	case need <= 62:
+		return newRecordBlock[[62]Value](s, class, n)
+	}
+	return newRecordBlock[[78]Value](s, class, n)
+}
+
+// recordBlockAt is the room o's own allocation has for its record's
+// values (recBlock), where it has any.
+func (o *Object) recordBlockAt() unsafe.Pointer {
+	return unsafe.Add(unsafe.Pointer(o), unsafe.Sizeof(Object{})+uintptr(o.recAt)*unsafe.Sizeof(Value{}))
 }
 
 // newLiteralObject returns an object that is about to be given n properties.

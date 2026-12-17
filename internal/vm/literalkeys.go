@@ -2,6 +2,7 @@ package vm
 
 import (
 	"maps"
+	"math/bits"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -211,6 +212,14 @@ func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 // its child's {} before its own is filled -- can only teach too little,
 // never too much.
 //
+// A site learns its objects' index keys alike: the room for a record of
+// one word (ordelems_word.go), in the same allocation as the object
+// (newShapedRecord), is the most indices a sample's record held, and none
+// once a sample has no record of one word -- most {} sites' objects have
+// no index, and a record's room is no object's to carry unless every
+// sample had one. It is kept in idx past the names' room, which is at
+// most maxRoom (emptySiteNames, emptySiteRecord).
+//
 // The first execution takes no sample, so that code run once holds
 // nothing. The sample is the Runtime's (emptySamples), one for a site at
 // most, by its entry: no object points at its site. A sweep after a
@@ -221,6 +230,27 @@ func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 // the same record: each fill reads the sample and samples the object the
 // pool gives last (jitFillLiteral). A Program keeps its {} sites' records
 // from run to run (programSites' rooms).
+
+// siteRecShift is where a {} site's idx keeps its record room, past its
+// names' room (emptySiteRecord); siteRecNone, past that, says a sample had
+// no record of one word, so that the site's objects carry no room for one.
+const (
+	siteRecShift = 16
+	siteRecNone  = 1 << 23
+)
+
+// emptySiteNames is the room for names the {} site ic's objects are made
+// with.
+func emptySiteNames(ic *propCache) int { return int(ic.idx & (1<<siteRecShift - 1)) }
+
+// emptySiteRecord is the room for a record of one word the {} site ic's
+// objects are made with, none until a sample has one.
+func emptySiteRecord(ic *propCache) int {
+	if ic.idx&siteRecNone != 0 {
+		return 0
+	}
+	return int(ic.idx>>siteRecShift) & (1<<7 - 1)
+}
 
 // emptySiteStart starts the record of the {} site ic, before its first
 // object.
@@ -235,7 +265,7 @@ func emptySiteStart[_ any](ic *propCache) {
 //go:noinline
 func emptySiteMake[_ any](r *Runtime, ic *propCache, root *shape) *Object {
 	sample := emptySiteLearn[struct{}](r, ic)
-	o := newShapedLiteral(root, ClassObject, int(ic.idx))
+	o := newShapedRecord(root, ClassObject, emptySiteNames(ic), emptySiteRecord(ic))
 	if sample {
 		emptySiteSample[struct{}](r, ic, o)
 	}
@@ -268,10 +298,16 @@ func emptySiteSample[_ any](r *Runtime, ic *propCache, o *Object) {
 }
 
 // emptySiteObserve counts o as a sample of the {} site ic: the room is the
-// most a sample of a layout of the tree's held, up to maxRoom.
+// most a sample of a layout of the tree's held, up to maxRoom, and the
+// record's the most indices a sample's record of one word held.
 func emptySiteObserve[_ any](ic *propCache, o *Object) {
 	if s := o.shape; s != nil && !s.unique && !s.loose {
-		ic.idx = int32(max(int(ic.idx), min(int(o.valn), maxRoom)))
+		ic.idx = ic.idx&^(1<<siteRecShift-1) | int32(max(emptySiteNames(ic), min(int(o.valn), maxRoom)))
+	}
+	if b, ok := o.recordWordIf(); ok {
+		ic.idx = ic.idx&^((1<<7-1)<<siteRecShift) | int32(max(emptySiteRecord(ic), bits.OnesCount64(b)))<<siteRecShift
+	} else {
+		ic.idx |= siteRecNone
 	}
 	if ic.fills != 0 {
 		ic.fills--

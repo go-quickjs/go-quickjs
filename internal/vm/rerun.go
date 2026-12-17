@@ -88,11 +88,13 @@ type programSites struct {
 	listed bool
 }
 
-// siteRoom is a {} site's record, its cache entry's idx and fills
+// siteRoom is a {} site's record, its cache entry's idx -- its names'
+// room and its record's (emptySiteNames, emptySiteRecord) -- and fills
 // (literalkeys.go), a run's to the next; zero before a run has started
 // it.
 type siteRoom struct {
-	room, fills uint8
+	idx   int32
+	fills uint8
 }
 
 // programFn is a function of a program in its programSites.
@@ -315,8 +317,8 @@ func seedSites[_ any](p *programSites, cl *closure, at, fn *int) {
 		}
 		cl.ic[site].shape = p.roots[*at]
 		if p.rooms != nil && p.keys[*at] == noKeysHash {
-			if room := p.rooms[*at]; room.room != 0 {
-				cl.ic[site].idx, cl.ic[site].fills = int32(room.room), room.fills
+			if room := p.rooms[*at]; room.idx != 0 {
+				cl.ic[site].idx, cl.ic[site].fills = room.idx, room.fills
 			} else {
 				emptySiteStart[struct{}](&cl.ic[site])
 			}
@@ -338,7 +340,7 @@ func keepRooms[_ any](p *programSites, cl *closure, at, fn *int) {
 	for range f.sites {
 		if site := int(p.at[*at]); p.keys[*at] == noKeysHash && site < len(cl.ic) {
 			if c := &cl.ic[site]; c.shape == p.roots[*at] && c.idx != 0 {
-				p.rooms[*at] = siteRoom{room: uint8(c.idx), fills: c.fills}
+				p.rooms[*at] = siteRoom{idx: c.idx, fills: c.fills}
 			}
 		}
 		*at++

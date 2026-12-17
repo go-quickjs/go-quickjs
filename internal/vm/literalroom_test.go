@@ -63,8 +63,8 @@ func TestEmptySiteLearnsItsRoom(t *testing.T) {
 					t.Errorf("object %d: %d properties in room for %d (unique %v)", k, o.valn, o.valc, o.shape.unique)
 				}
 			}
-			if ic := emptySiteOf(t, r, "mk"); ic.idx != 11 || ic.fills != 0 {
-				t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", ic.idx, ic.fills)
+			if ic := emptySiteOf(t, r, "mk"); emptySiteNames(ic) != 11 || ic.fills != 0 {
+				t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", emptySiteNames(ic), ic.fills)
 			}
 			if o := globalObject(r, "other"); o.valc != emptyLiteralRoom {
 				t.Errorf("another site's {} made with room for %d, want %d", o.valc, emptyLiteralRoom)
@@ -122,8 +122,8 @@ func TestEmptySiteTableTeachesNothing(t *testing.T) {
 	if o := globalObject(r, "last"); !o.shape.unique && !o.shape.loose {
 		t.Fatalf("a table of 100 names is no dictionary")
 	}
-	if ic := emptySiteOf(t, r, "table"); ic.idx != emptyLiteralRoom || ic.fills != 0 {
-		t.Errorf("a table's site: room %d, %d samples left, want %d and settled", ic.idx, ic.fills, emptyLiteralRoom)
+	if ic := emptySiteOf(t, r, "table"); emptySiteNames(ic) != emptyLiteralRoom || ic.fills != 0 {
+		t.Errorf("a table's site: room %d, %d samples left, want %d and settled", emptySiteNames(ic), ic.fills, emptyLiteralRoom)
 	}
 }
 
@@ -146,8 +146,8 @@ func TestEmptySiteRecursiveBuilder(t *testing.T) {
 		var t; for (var j = 0; j < 4; j++) t = tree(5);`)); err != nil {
 		t.Fatal(err)
 	}
-	if ic := emptySiteOf(t, r, "tree"); ic.idx != 6 || ic.fills != 0 {
-		t.Errorf("the builder's site: room %d, %d samples left, want 6 and settled", ic.idx, ic.fills)
+	if ic := emptySiteOf(t, r, "tree"); emptySiteNames(ic) != 6 || ic.fills != 0 {
+		t.Errorf("the builder's site: room %d, %d samples left, want 6 and settled", emptySiteNames(ic), ic.fills)
 	}
 	if o := globalObject(r, "t"); o.valn != 8 {
 		t.Errorf("the root node: %d properties, want 8", o.valn)
@@ -189,8 +189,8 @@ func TestEmptySiteSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	ic := emptySiteOf(t, r, "vary")
-	if ic.idx != 30 || ic.fills != 0 {
-		t.Errorf("a site of 3 and 30: room %d, %d samples left, want 30 and settled", ic.idx, ic.fills)
+	if emptySiteNames(ic) != 30 || ic.fills != 0 {
+		t.Errorf("a site of 3 and 30: room %d, %d samples left, want 30 and settled", emptySiteNames(ic), ic.fills)
 	}
 	if o := globalObject(r, "after"); o.valn != 3 || o.valc != 30 {
 		t.Errorf("an object of three after settling: room %d, want 30", o.valc)
@@ -198,8 +198,8 @@ func TestEmptySiteSettles(t *testing.T) {
 	if o := globalObject(r, "later"); o.valn != 40 {
 		t.Errorf("an object of forty after settling: %d properties", o.valn)
 	}
-	if ic := emptySiteOf(t, r, "huge"); ic.idx != maxRoom || ic.fills != 0 {
-		t.Errorf("a site of 300: room %d, %d samples left, want %d and settled", ic.idx, ic.fills, maxRoom)
+	if ic := emptySiteOf(t, r, "huge"); emptySiteNames(ic) != maxRoom || ic.fills != 0 {
+		t.Errorf("a site of 300: room %d, %d samples left, want %d and settled", emptySiteNames(ic), ic.fills, maxRoom)
 	}
 	if o := globalObject(r, "h"); o.valn != 300 {
 		t.Errorf("an object of 300: %d properties", o.valn)
@@ -276,8 +276,8 @@ func TestEmptySampleLetGo(t *testing.T) {
 	if !collected {
 		t.Errorf("a sample let go at a sweep was not collected")
 	}
-	if ic := emptySiteOf(t, r, "mk"); ic.idx != 6 || ic.fills != slackTracking-1 {
-		t.Errorf("the sweep's read: room %d, %d samples left, want 6 and %d", ic.idx, ic.fills, slackTracking-1)
+	if ic := emptySiteOf(t, r, "mk"); emptySiteNames(ic) != 6 || ic.fills != slackTracking-1 {
+		t.Errorf("the sweep's read: room %d, %d samples left, want 6 and %d", emptySiteNames(ic), ic.fills, slackTracking-1)
 	}
 	// At a turn's end.
 	if _, err := r.Run(compileForTest(t, `note(mk(2)); 0`)); err != nil {
@@ -404,7 +404,7 @@ func TestEmptySiteRealms(t *testing.T) {
 			}
 		}
 	}
-	if len(sites) != 2 || sites[0] == sites[1] || sites[0].idx != 5 || sites[1].idx != 12 {
+	if len(sites) != 2 || sites[0] == sites[1] || emptySiteNames(sites[0]) != 5 || emptySiteNames(sites[1]) != 12 {
 		t.Errorf("the realms' sites did not learn apart")
 	}
 }

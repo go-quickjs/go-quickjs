@@ -208,8 +208,8 @@ s + ""
 	if x.valn != 11 || x.valc != 11 || x.shape.unique || x.shape.root().rootClass != emptyRootClass {
 		t.Errorf("the last object: %d properties in room for %d (unique %v)", x.valn, x.valc, x.shape.unique)
 	}
-	if ic := emptySiteOf(t, r, "mk"); ic.idx != 11 || ic.fills != 0 {
-		t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", ic.idx, ic.fills)
+	if ic := emptySiteOf(t, r, "mk"); emptySiteNames(ic) != 11 || ic.fills != 0 {
+		t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", emptySiteNames(ic), ic.fills)
 	}
 	if r.emptySamples != nil {
 		t.Errorf("the turn's end left %d samples", len(r.emptySamples))
@@ -237,7 +237,7 @@ n + ""
 	if y.valn != 11 || y.valc != 11 {
 		t.Errorf("the last object of a site native code ran first: %d properties in room for %d", y.valn, y.valc)
 	}
-	if ic := emptySiteOf(t, r, "mk2"); ic.idx != 11 || ic.fills != 0 {
-		t.Errorf("the site native code ran first: room %d, %d samples left, want 11 and settled", ic.idx, ic.fills)
+	if ic := emptySiteOf(t, r, "mk2"); emptySiteNames(ic) != 11 || ic.fills != 0 {
+		t.Errorf("the site native code ran first: room %d, %d samples left, want 11 and settled", emptySiteNames(ic), ic.fills)
 	}
 }

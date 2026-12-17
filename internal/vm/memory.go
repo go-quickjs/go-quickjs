@@ -509,7 +509,9 @@ func (m *memoryMeter) addString(s *String) {
 
 // object counts an object and what it refers to.
 func (m *memoryMeter) object(o *Object) {
-	m.total += objectSize + int64(int(o.valc))*valueSize
+	// An object made with room for its record (newRecordBlock) has it in
+	// its allocation, used or not.
+	m.total += objectSize + int64(int(o.valc)+int(o.recBlock))*valueSize
 	switch {
 	case o.flags&objHasData != 0:
 		m.total += extSize
@@ -551,8 +553,18 @@ func (m *memoryMeter) object(o *Object) {
 	}
 	if o.hasRecord() {
 		if _, vals, ok := o.recWordOf(); ok {
-			// A record of one word: its values, in their own room.
-			m.valueSlice(vals, true)
+			// A record of one word: its values, in their own room, or in
+			// the object's, counted with it.
+			at, p := uintptr(o.recordBlockAt()), uintptr(unsafe.Pointer(unsafe.SliceData(vals)))
+			if o.recBlock != 0 && p >= at && p < at+uintptr(o.recBlock)*uintptr(valueSize) {
+				for _, v := range vals {
+					if v.ref != nil {
+						m.value(v)
+					}
+				}
+			} else {
+				m.valueSlice(vals, true)
+			}
 		} else {
 			m.elemRecord((*ordElems)(o.recordSlot().ref))
 		}

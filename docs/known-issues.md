@@ -631,15 +631,17 @@ Paths are relative to this repository; `go-intl:` paths are in
     after each tool (`TestOrdinaryIndexRecord`).
   - Open, regressions to be fixed: what that record costs, against the keys in
     the layout (Ryzen 9 9950X3D2, two placements, earlier figures in
-    brackets). Making it is an allocation more: `prop_create`,
-    +16 to 17% with the JIT and without [+20% and +14%], three allocations an
-    object rather than two. A record of indices below 63 is its slot's
-    word, a bit for each index, and their values packed
-    (`ordelems_word.go`), so stores at indices a third dense make one
-    allocation of the values they store, where a dense record with holes
-    grew from 16 values to 40 to 76, some 2.2 KB an object: `index_write`
-    makes 2 allocations and 355 B an object, against 4 and 2,403 before
-    and main's 1 and 291.
+    brackets). Making it had been an allocation more: `prop_create`,
+    +16 to 17% with the JIT and without [+20% and +14%]. A record of
+    indices below 63 is its slot's word, a bit for each index, and their
+    values packed (`ordelems_word.go`), and an object of a {} site that
+    learned its objects' indices is made with room for them in its own
+    allocation (`newShapedRecord`): `index_write`'s objects, given 16
+    indices a third dense, make one allocation of 352 B, where a dense
+    record with holes grew from 16 values to 40 to 76, 4 allocations and
+    2,403 B, against main's 1 and 291; `prop_create`'s one of 384 B
+    against 2 and 544, main's 1 and 352. What is left is the record's slot
+    and the room of four names every {} site's objects start from.
     A parsed object of index keys is two allocations, the object and its
     record's values, rather than one: `json_parse_index_keys`, +50% with
     the JIT and without [103 to 109 ns to 136 to 172 on a Threadripper PRO

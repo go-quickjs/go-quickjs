@@ -38,6 +38,8 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 	}
 	for _, c := range []struct{ name, build string }{
 		{"objects", `for (let i = 0; i < 1e5; i++) keep.push({i, a: [1, 2, 3]})`},
+		{"objects with index keys", `for (let i = 0; i < 1e5; i++) { let o = {i}; for (let k = 0; k < 12; k++) o[k] = k; keep.push(o) }`},
+		{"objects with index keys in their own allocations", `function mk() { let o = {}; o.a = 1; for (let k = 0; k < 12; k++) o[k] = k; return o } for (let i = 0; i < 1e5; i++) keep.push(mk())`},
 		{"objects of 20 properties", `for (let i = 0; i < 1e4; i++) { let o = {}; for (let k = 0; k < 20; k++) o["p" + k] = k; keep.push(o) }`},
 		{"class instances", `class P { constructor(x, y) { this.x = x; this.y = y } } for (let i = 0; i < 1e5; i++) keep.push(new P(i, i))`},
 		{"an array of numbers", `keep.push(new Array(1e6).fill(1.5))`},

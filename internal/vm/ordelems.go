@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"cmp"
 	"math"
 	"math/bits"
 	"slices"
@@ -51,8 +52,8 @@ const maxRecordGap = 1024
 const recordDenseFactor = 6
 
 // recordFirstRoom is the room a record's dense values are made with, in the
-// record's own allocation, and a record of one word's values. A record
-// grows its values by half again and 16.
+// record's own allocation, and a record of one word's made apart from its
+// object (newRecordFor). A record grows its values by half again and 16.
 const recordFirstRoom = 16
 
 // elemsRecordSlot is the payload of the value an object keeps its record
@@ -107,12 +108,13 @@ func (o *Object) recordSlotOf() *Value {
 }
 
 // newRecordFor gives o, recordable and with none, an empty record for a
-// first index i, and the place it is in: of one word, with the room of a
-// first store's (recordFirstRoom), where i is below recordWordLimit, and a
-// dense ordElems otherwise.
+// first index i, and the place it is in: of one word where i is below
+// recordWordLimit, in the room o's allocation has for it (newRecordBlock)
+// or, where it has none, with the room of a first store's
+// (recordFirstRoom); a dense ordElems otherwise.
 func (o *Object) newRecordFor(i uint32) *Value {
 	if i < recordWordLimit {
-		o.newWordRecord(recordFirstRoom)
+		o.newWordRecord(cmp.Or(int(o.recBlock), recordFirstRoom))
 	} else {
 		o.holdRecord(newRecordRoom(recordFirstRoom))
 	}

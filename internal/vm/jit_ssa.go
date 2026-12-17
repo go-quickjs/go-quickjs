@@ -1623,7 +1623,17 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 		// and the object the pool gives last the next sample, as the
 		// interpreter's site's next execution reads its last (emptySiteMake).
 		sample := src.site.fills != 0 && emptySiteLearn[struct{}](r, src.site)
-		jitFillObjectPool(pool, r.proto.object, l.root, max(n, int(src.site.idx)))
+		if rec := emptySiteRecord(src.site); rec != 0 {
+			// With the room for a record its site learned, in each
+			// object's allocation (newShapedRecord).
+			root := l.root.orRoot(ClassObject, r.proto.object)
+			for i := range int(pool.Size) {
+				pool.Objects[i] = unsafe.Pointer(newShapedRecord(jitPoolRoot(root, r.proto.object, i), ClassObject, max(n, emptySiteNames(src.site)), rec))
+			}
+			pool.Count, pool.Proto = pool.Size, unsafe.Pointer(r.proto.object)
+		} else {
+			jitFillObjectPool(pool, r.proto.object, l.root, max(n, emptySiteNames(src.site)))
+		}
 		if sample {
 			emptySiteSample[struct{}](r, src.site, (*Object)(pool.Objects[0]))
 		}

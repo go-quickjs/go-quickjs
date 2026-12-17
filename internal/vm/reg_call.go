@@ -1739,7 +1739,7 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
 		if ic.fills != 0 {
 			return emptySiteMake[struct{}](r, ic, root)
 		}
-		m = max(m, int(ic.idx))
+		return newShapedRecord(root, ClassObject, max(m, emptySiteNames(ic)), emptySiteRecord(ic))
 	}
 	return newShapedLiteral(root.orRoot(ClassObject, r.proto.object), ClassObject, m)
 }

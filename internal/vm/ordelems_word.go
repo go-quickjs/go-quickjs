@@ -220,6 +220,9 @@ func (o *Object) recPutAt(v *Value, i uint32, val Value) {
 		copy(grown, vals[:j])
 		copy(grown[j+1:], vals[j:n])
 		grown[j] = val
+		// The values left are cleared: in the object's own allocation
+		// (recBlock), the room a record made later takes.
+		clear(vals)
 		o.recRoom = uint8(room)
 		*v = wordValue(b|1<<i, &grown[0])
 		return
@@ -280,21 +283,37 @@ func (o *Object) recordToElems(v *Value) *ordElems {
 		e.put(uint32(bits.TrailingZeros64(b2)), vals[j])
 	}
 	*v = Value{num: mkTag(KindUninitialized, elemsRecordSlot), ref: unsafe.Pointer(e)}
+	clear(vals)
 	o.recRoom = 0
 	return e
 }
 
 // newWordRecord gives o, recordable and with none, an empty record of one
-// word with room for room values, no more than recordWordRoom.
+// word with room for room values, no more than recordWordRoom: the room its
+// own allocation has for them (newRecordBlock), where that is as much, and
+// otherwise room of its own.
 func (o *Object) newWordRecord(room int) {
 	var v Value
-	if room > 0 {
+	if b := int(o.recBlock); b != 0 && b >= room {
+		v, room = wordValue(0, (*Value)(o.recordBlockAt())), b
+	} else if room > 0 {
 		vals := make([]Value, room)
 		v = wordValue(0, &vals[0])
 	}
 	o.recRoom = uint8(room)
 	o.appendProp(Property{key: atomElemsSlot, flags: propPrivate, value: v})
 	o.flags |= objElemRecord
+}
+
+// recordWordIf is the word of o's record where o has one of one word.
+func (o *Object) recordWordIf() (uint64, bool) {
+	if o.flags&objElemRecord == 0 {
+		return 0, false
+	}
+	if v := o.recordSlot(); recordWord(v) {
+		return wordBits(v), true
+	}
+	return 0, false
 }
 
 // recWordOf is the record of one word of o, o having a record, with its
