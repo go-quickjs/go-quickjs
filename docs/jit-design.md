@@ -5437,12 +5437,27 @@ Neither waits for the other.
   Go 1.27.5 throws at once ("exception dispatched below goroutine stack
   bottom"); before, the heap was corrupted, found later as a pointer to a
   free object. CI's `TestJITBackgroundWorkerPanic` met it on a Xeon 8573C:
-  the test dereferences nil on purpose. Two things to do:
-  - tests that recover a deliberate hardware fault panic explicitly
-    instead, found by reading them;
-  - decide which of the engine's recovers, the compile workers' and
-    jit/crash's, can meet a real fault on Windows in production, and
-    whether running them with more stack in hand is cheap.
+  the test dereferences nil on purpose. Two Go changes: CL 824724 throws
+  where the frame would land below the stack, in 1.27.5 by the backport;
+  CL 828724 sizes the stack's reserve by the host, the fix, not released.
+  - The tests that recovered a deliberate fault panic explicitly, and
+    `ssa.(*Value).String` checks for nil, which `fmt` had recovered about
+    18,700 times in a run of the tests with the JIT. `faultcheck`
+    (docs/tools.md) runs the tests under a runtime that reports each fault
+    it makes a panic, and fails for one: none is left.
+  - Considered, and not done: running the recovers that can meet a real
+    fault with more stack in hand. Twelve of the engine's recovers can
+    swallow one: the compile worker's, jit/crash's build and optimization,
+    the lowerings', the backend's, the baseline's, the public guard
+    (`Runtime.guard`), and in the WebAssembly engine a host function's
+    call, the streaming decoder's and both tiers' compiles. A helper that
+    grows a compile's stack by some 64 KB at its start would cost a clear
+    per compile and still leave a compile deeper than that, or one whose
+    stack a collection shrinks, exposed; it would guard only a compiler
+    bug, on Windows, with AMX and the JIT on. The public guard runs on the
+    host's goroutine, at every `Eval` and `RunJobs`, below frames of any
+    depth: no headroom covers it cheaply. With Go 1.27.5 such a fault ends
+    the process instead of corrupting it, and the cure is the runtime's.
 - *Open, to be fixed next: the marking rule's test on arm64*.
   `TestJITSameWorkWhileMarking` failed once in CI's arm64 job of native
   code, at this round's tip. Under qemu it failed in 1 run of 8 at
