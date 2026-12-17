@@ -606,15 +606,22 @@ Paths are relative to this repository; `go-intl:` paths are in
     (`TestShapesReclaimed`, `TestShapeSweepKeepsIdentity`,
     `TestShapeSiteRootAfterFull`, `TestJITShapeSweep`).
   - Open, a regression to be fixed: what a sweep costs a shape. The
-    micro-benchmarks `json_parse_new_layout` and
-    `json_stringify_new_layout` take about twice as long as with a layout
-    bounded at 64 transitions (+69% and +135% with the JIT on a Ryzen 9
-    9950X3D2), past which such objects had layouts of their own: each of
-    their objects is given a key no other has, and so a shape in the tree.
-    Some 40% of it is the sweep's, which learns that a shape died only by a
-    Go weak pointer to it, a span special the runtime adds
-    (`getOrAddWeakHandle`, some 0.3 us a shape), each transition it made
-    weak then a lookup in the tree's `weakEdges`.
+    micro-benchmarks `json_parse_new_layout` and `json_stringify_new_layout`
+    take about twice as long as with a layout bounded at 64 transitions (+73%
+    and +117% with the JIT, +75% and +105% without, on a Ryzen 9 9950X3D2
+    [+69% and +135% with the JIT at the commit]; +72% and +114% with the JIT
+    and +65% and +94% without on a Ryzen 5 3600, four placements), past
+    which such objects had layouts of their own: each of their objects is
+    given a key no other has, and so a shape in the tree. Some 40% of it is
+    the sweep's, which learns that a shape died only by a Go weak pointer to
+    it, a span special the runtime adds (`getOrAddWeakHandle`, some 0.3 us a
+    shape), each transition it made weak then a lookup in the tree's
+    `weakEdges`.
+  - `forward_call0` with the JIT, level alone at eight places of the JIT's
+    code, takes 4 to 12% longer in its first pass after
+    `json_parse_new_layout` and `json_stringify_new_layout` in the same
+    process, the collector off as well: the sweep's layouts above, kept
+    (a live heap of 62 MB against 43).
   - An ordinary object's plain index keys are in a record of its own, not
     in its layout (`ordelems.go`), V8-like, as an array's elements are:
     kept as names, they had made a table of character codes or a map of
@@ -622,19 +629,85 @@ Paths are relative to this repository; `go-intl:` paths are in
     Tooling's bundle held after loading. `TestWebtoolingRuns` holds the
     tree to a quarter more shapes than layouts by prototype and named keys
     after each tool (`TestOrdinaryIndexRecord`).
-  - Open, regressions to be fixed: what that record costs, against the keys
-    in the layout. Making it is an allocation more: `prop_create`, +20% with
-    the JIT and +14% without on a Ryzen 9 9950X3D2, three allocations an
+  - Open, regressions to be fixed: what that record costs, against the keys in
+    the layout (Ryzen 9 9950X3D2, two placements, earlier figures in
+    brackets). Making it is an allocation more: `prop_create`,
+    +16 to 17% with the JIT and without [+20% and +14%], three allocations an
     object rather than two. Stores at indices a third dense grow a dense
     record with holes, from 16 values to 40 to 76, some 2.2 KB an object:
     `index_write`, about twice the time.
     A parsed object of index keys is two allocations, the object and its
-    record, rather than one: `json_parse_index_keys`, 103 to 109 ns to 136
-    to 172 on a Threadripper PRO 9985WX. JSON.stringify writes each index's
-    key for each object, where it wrote a layout's text made once:
-    `json_stringify_index_keys`, 49 to 61 to 78 ns. An object spread copies
-    the record for each object, natively: `prop_clone`, 6.9 to 7.3 ns to 8.7
-    to 8.9, and `prop_delete`, 34 to 40 ns against 33.
+    record, rather than one: `json_parse_index_keys`, +50% with the JIT and
+    without [103 to 109 ns to 136 to 172 on a Threadripper PRO 9985WX].
+    JSON.stringify writes each index's key for each object, where it wrote a
+    layout's text made once: `json_stringify_index_keys`, +18 to 23% [49 to
+    61 to 78 ns there]. An object spread copies the record for each object,
+    natively: `prop_clone`, +15 to 21% with the JIT, +32% without [6.9 to 7.3
+    ns to 8.7 to 8.9 there], and `prop_delete`, level to +3% [34 to 40 ns
+    against 33 there]. On a Ryzen 5 3600 at four placements, with the JIT
+    and without: `prop_create` +13.9% and +20.3%, `prop_clone` +22.0% and
+    +36.9%, `json_parse_index_keys` +60.5% and +61.9%,
+    `json_stringify_index_keys` +24.4% and +24.0%, and `prop_delete` -2.7%
+    and -2.1%.
+  - `JSON.parse` asks about index keys only of an object that may have one.
+    `parseObject`'s loop is the same as before the record. An object leaves
+    it at a key the walk cannot take:
+    - a key that begins with a digit goes to `parseObjectFrom`, which keeps
+      index keys apart and takes their scratch at the first one;
+    - any other key, one the object has twice for one, goes straight to
+      `parseEntries` (`TestHotCodeIsPlain`).
+
+    When every key was asked, the questions cost 3.5 to 8% more instructions
+    on the rows of objects without index keys. Without the JIT they cost 13
+    to 19% more time on `json_parse_unique`, `json_parse_varied` and
+    `json_parse_duplicates`. Hardware counters on a Ryzen 9 9950X3D2 showed
+    the branch predictor misled in the parser's own functions:
+    - the decoder corrected predicted branches about seven times as often
+      (72 million in a run against 11);
+    - the cycles in which the decoder handed on nothing rose by half.
+
+    The rows are back at the base's counts since, within 0.4% under qemu.
+    `json_parse_duplicates` is too, with the JIT and without: -0.5% and
+    -3.1% on average over eight placements (Ryzen 9 9950X3D2), and +1.6%
+    and +0.3% over four on a Ryzen 5 3600, slower at no more than two.
+  - Open, regressions to be fixed with those:
+    - Objects whose keys begin with a digit but are not indices, dates for
+      one, where the hint misses: 5.8% more instructions than without the
+      record, since each such key is asked whether it is an index.
+    - `json_parse_index_keys`: 25.9% more instructions, and 51% more time
+      with the JIT and 48% without (eight placements, Ryzen 9 9950X3D2),
+      60.5% and 61.9% (four placements, Ryzen 5 3600).
+  - The place of the parser's and encoder's code. The changes above moved
+    hot functions with their code the same:
+    - the parser's by 64 to 352 bytes;
+    - JSON.stringify's quoting by 96, the record having grown the
+      encoder's layouts.
+
+    The rows that ran them took the base's instructions to within 0.4%
+    under qemu, but were slower:
+    - On a Ryzen 5 3600, at four placements, without and with the JIT:
+      `json_parse_dict` 20.5% and 20.3%, `json_stringify_unicode` 25.4%
+      and 27.6%, and `json_stringify_escapes` 9.4% and 5.8%.
+    - On a Ryzen 9 9950X3D2, at eight placements: `json_parse_records`
+      +3.0% with the JIT on average (+4.9% at worst) and +2.0% without;
+      `json_parse_unique` +2.3% with the JIT (+6.4% at worst), level
+      without. Hardware counters show cycles within 2% of the base's and
+      retired instructions within 1%. But 10 to 21% more of their ops came
+      from the decoder rather than the op cache, for example 3,834 million
+      against 3,165 for `json_parse_records` with the JIT at one placement.
+      The counters were taken at four placements for `json_parse_records`,
+      two with the JIT and two without, and at one for `json_parse_unique`.
+
+    The layout lock holds both at `59758bb37`'s offsets since (PV, PS, PN,
+    AN and JQ, docs/optimizing.md). On the Ryzen 5 3600, without and with
+    the JIT: `json_parse_dict` -1.9% and +1.4%, `json_stringify_unicode`
+    -0.7% and +1.1%, `json_stringify_escapes` -1.0% and -2.0%,
+    `json_parse_records` +1.0% and +1.0%.
+  - `json_stringify_proto_changes` with the JIT, +4 to 5% at two
+    placements, is the place of the JIT's code: alone in its process it is
+    level, and moving only the JIT's code (`V8BENCH_JITPAD`, ten offsets)
+    moves both builds by 6 to 12%, the tip about 3% faster on average.
+
 
 ### KI-68 Code run once stays for what it left in a realm's tables
 - **Where:** `internal/vm/vm.go` (`templateObject`), `vm_shape.go` (`chainCell`)

@@ -4352,14 +4352,16 @@ the bridge's own cost, below).
     peeling decision, the boxes sunk past a loop's header) made
     Mandreel's compiles' optimization 9.4 to 11% longer than at
     a7e053458, its build 8% (`-jitcompile 10` on a Ryzen 5 3600, two
-    sessions), against 4.8% more values Optimize leaves, 6.0% more
-    blocks, 5.5% more values over its rounds (2.35 rounds a compile
-    either way), and of mir's steps liveness 12.8% and the saves 26%
-    more. By commit, on a Threadripper PRO 9985WX: rotation took
-    Optimize 15% longer for 13% more values over its rounds, in step
-    with its code; the peeling decision left it 8.6% over the base for
-    5.5% more values, some 3 points past the work; the boxes sunk past
-    the header 2.3% more with no value more. A CPU profile of a
+    sessions; at the round's end, on a Ryzen 9 9950X3D2, 9.7% and 7.1%,
+    the whole compile 6.5%), against 4.8% more
+    values Optimize leaves, 6.0% more blocks, 5.5% more values over its
+    rounds (2.35 rounds a compile either way), and of mir's steps
+    liveness 12.8% and the saves 26% more. By commit, on a Threadripper
+    PRO 9985WX: rotation took Optimize 15% longer for 13% more values
+    over its rounds, in step with its code; the peeling decision left it
+    8.6% over the base for 5.5% more values, some 3 points past the
+    work; the boxes sunk past the header 2.3% more with no value more.
+    A CPU profile of a
     thousand repeats of each compile (`pprof -focus=jitRegCompileRepeat`)
     puts the rest where a pass walks frame states and blocks rather
     than values: rewriteChain 38% longer, Optimize's own walk 33%,
@@ -5399,6 +5401,108 @@ Neither waits for the other.
   batch again only at that tier's checks, 400 to 500 calls apart. Open:
   whether the wait is to be shortened, and how, is decided from counts of
   the batches, their sizes and the waits over every suite.
+- *A row that goes with placement*: `regexp_named` without the JIT, over eight
+  placements -5 to +4% and +1.8% on average on a Ryzen 9 9950X3D2 and -2.4%
+  over four on a Ryzen 5 3600, its instructions and allocations those of
+  before and its hardware
+  counters the same as the base's at two of them, within 3%. `forward_call0`:
+  docs/known-issues.md, KI-66.
+- *Open: `regexp_replace` with the JIT*, 16% slower on a Ryzen 5 3600. The
+  round rewrote the code it runs: a global literal is now replaced in the
+  string's own bytes, and captures and matches are collected in batches. Its
+  time is to be taken apart by instruction counts, by function and by
+  routine block, against `59758bb37`.
+- *Open, not yet taken apart*: the rows at least 3% slower than at
+  `59758bb37` at every one of four placements on a Ryzen 5 3600,
+  besides those KI-66 and the items above account for (the rows of new
+  layouts and of index keys, `prop_create`, `prop_clone`,
+  `regexp_replace`):
+  - with the JIT: `json_stringify_instances` +6.8%,
+    `json_stringify_unique` +6.7%, `closure_many_locals` +4.9%,
+    `string_code_point_at` +4.8%, `json_stringify_indent` +4.3%;
+  - without it: `typed_i64_map` +7.9%, `json_stringify_indent` +4.6%;
+  - and Web Tooling's chai with the JIT, steady, +4.7% over the four
+    placements together (438.8 to 459.6 ms; +0.9% without).
+
+  Rows of 3 to 9% move between runs on that machine: `array_fresh_pair`
+  with the JIT read +6.4%, -0.5% and +9.1% in three runs of the same code
+  (its code is the same but for one load's displacement). And
+  `json_parse_last_differs`, `rest_param`, `float_toString` and
+  `for_in_nested` were on earlier runs' lists and are not on this one.
+- *Open, next: recovered hardware faults on Windows* (golang/go#81238, a
+  Go 1.27 backport in golang/go#82978). Windows puts a hardware
+  exception's frame on the faulting goroutine's own stack: about 11.7 KB
+  on a CPU with AMX, where Go keeps 4 KB in reserve. A nil dereference
+  recovered on a small stack therefore writes below the stack's bottom.
+  Go 1.27.5 throws at once ("exception dispatched below goroutine stack
+  bottom"); before, the heap was corrupted, found later as a pointer to a
+  free object. CI's `TestJITBackgroundWorkerPanic` met it on a Xeon 8573C:
+  the test dereferences nil on purpose. Two things to do:
+  - tests that recover a deliberate hardware fault panic explicitly
+    instead, found by reading them;
+  - decide which of the engine's recovers, the compile workers' and
+    jit/crash's, can meet a real fault on Windows in production, and
+    whether running them with more stack in hand is cheap.
+- *Open, to be fixed next: the marking rule's test on arm64*.
+  `TestJITSameWorkWhileMarking` failed once in CI's arm64 job of native
+  code, at this round's tip. Under qemu it failed in 1 run of 8 at
+  `59758bb37` and in none of 8 at the tip; on amd64 it failed in none of 60
+  at either, its polls always the same.
+  - The idle runtime's and the marking one's register code ran the same
+    entries (9,668), host exits and deoptimizations.
+  - They made 24,230 polls against 24,228.
+  - Three tests' calls of Go differed by one or two: `prop_create` 962
+    against 963, `random_shuffle` 27 against 26, `regexp_replace` 96,095
+    against 96,093.
+  - Their caches held 15,205,040 bytes of code against 15,205,104. arm64's
+    code is as long as the heap addresses it builds need: one MOVZ, and a
+    MOVK for each other 16-bit chunk that is not zero.
+
+  The suspicion, not yet shown, is that a compile decides by such a byte
+  count. 64 runs under qemu, each compile logged, did not fail. The fix
+  comes with a test that a compile decides the same for two placements of
+  the heap.
+- *What the round came to*, against `59758bb37` with the two changes of
+  Web Tooling's runner that came with it (the loop that runs a tool hands
+  each answer to one function, where it named the hashing itself), so
+  that both sides run one loop. The tip's time over the base's, JIT and no
+  JIT: on a Ryzen 9 9950X3D2 at two placements, before the round's two
+  last fixes (`fillArray`'s loop and `JSON.parse`'s questions about index
+  keys) and the JSON functions' anchors; on a Ryzen 5 3600 at four
+  placements, at the tip.
+
+  | Suite | Ryzen 9 9950X3D2, JIT | no JIT | Ryzen 5 3600, JIT | no JIT |
+  |---|---|---|---|---|
+  | V8 | 1.001 | 0.999 | 0.996 | 0.996 |
+  | Octane | 1.002 | 0.989 | 0.992 | 1.004 |
+  | Are We Fast Yet | 1.006 | 0.997 | 0.987 | 1.003 |
+  | ssr | 1.009 | 0.989 | 1.017 | 1.016 |
+  | Web Tooling, steady | 0.898 | 1.000 | 0.750 | 0.954 |
+  | Web Tooling, first and steady | 0.840 | 0.894 | 0.768 | 0.847 |
+  | 488 micro-benchmarks, geometric mean | 0.965 | 0.981 | 0.964 | 0.979 |
+
+  On the Ryzen 5 3600, no benchmark of the suites is 3% slower. With the
+  JIT, PdfJS is 4.6% faster, DeltaBlue 3.5%, Sieve 7.8% and Bounce 4.0%;
+  without it, Sieve is 4.2% faster. With the two last fixes, at two
+  placements on the Ryzen 9 9950X3D2 against the same base:
+
+  | Suite | JIT | no JIT |
+  |---|---|---|
+  | Octane | 0.985 | 0.996 |
+  | Are We Fast Yet | 1.002 | 0.995 |
+  | Micro-benchmarks, geometric mean | 0.966 | 0.980 |
+
+  Web Tooling's gain with the JIT is partly the base's slow mode, which
+  the tip did not show: babel-minify took 212 ms at one placement of the
+  base and 485 at the other, 207 at both of the tip's. On the Ryzen 5 3600
+  much of it is that mode, met at two of the base's four placements: esprima
+  took 260.7, 286.5, 2,219 and 2,213 ms there against the tip's 265 to 271,
+  and espree 746, 759, 1,947 and 1,929 against 691 to 744; jshint, lebab,
+  prepack, prettier, uglify-js and typescript went so too. In its steady
+  runs only two tools are 3% slower there: source-map, below, and chai
+  with the JIT. amd64's code over all suites is 3.7% smaller, nearly all by
+  the loops' changes; Mandreel's is 4.3% larger and EarleyBoyer's 2.4%,
+  their times level.
 
 #### The baseline tier and calls
 
@@ -5967,18 +6071,22 @@ and may go before it; the projection counts it after.
       loop unpeeled merged the binding there for the frame states alone
       and boxed it at every turn, try_throw 11% slower than its peeled
       build; the throw's register is now dead on the handler's edge.
-      Open, to be fixed: four micro-benchmarks slower with the JIT than
-      at a7e053458 on a Ryzen 5 3600, cause unexplained, to be measured
-      again on a Ryzen 9 9950X3D2. method_call_leaf, 6 to 8% at every
-      placement, has the same code in both builds and every commit
-      between, instruction for instruction, at the same offset in its
-      4 KB page (the JIT's arena lies elsewhere above those 12 bits),
-      and is level without the JIT. append_pair_read (10%),
-      append_read_each (6%) and append_keep_each (3%) have the same code
-      in one of their two compiles; in the other the outer loop's number
-      is boxed after that loop's exit rather than at each of its turns,
-      four instructions fewer, the inner loop the same at the same
-      offsets.
+      Four micro-benchmarks that had been slower with the JIT on a Ryzen
+      5 3600, method_call_leaf with the same code, are not on a Ryzen 9
+      9950X3D2 at two placements: method_call_leaf and append_read_each
+      are level, append_pair_read is faster, append_keep_each goes both
+      ways. On the Ryzen 5 3600 at the round's end, four placements, none
+      is slower at every placement: -4.5 to +0.5% with the JIT.
+      Are We Fast Yet's Sieve had taken 3 to 5% longer with the JIT, at
+      every place of the JIT's code: in Go, not in native code. Its
+      `Array.prototype.fill` of a new Array(5000) took 3,180 ms of 300 runs
+      in `fillArray` against 2,470, the loop within it moved where three
+      NOPs padded each turn. The loop is a function of its own now
+      (`fillValues`, `TestHotCodeIsPlain`), its interrupt ticks counted a
+      batch at a time: 9 instructions an element where it took 24, and
+      Sieve 5.5% faster than at `59758bb37` with the JIT, 1.3% without (eight
+      placements, Ryzen 9 9950X3D2), and 7.8% and 4.2% on a Ryzen 5 3600
+      (four placements).
       Open: a keyed store's receiver is not in the interpreter's
       feedback, whose element lattice has the kinds a read met and, of a
       write, the typed arrays alone (`ElemLattice`, `ElemWriteLattice`).
@@ -5991,10 +6099,10 @@ and may go before it; the projection counts it after.
       copy took out while every leaf loop had one, each a regression of
       this decision. A guard that reads memory and is no property's
       cell, none of which the builder peels for: a string's length (the
-      micro-benchmark string_length), elements' reads
-      (typed_i64_read_bounded), a number property's read (Typescript's
-      getIndent), and a property's cell at a site that has met many
-      shapes (Box2D's function at line 257). A guard of a constant,
+      micro-benchmark string_length, its time level), elements' reads
+      (typed_i64_read_bounded, +2 to 5%), a number property's read
+      (Typescript's getIndent), and a property's cell at a site that has
+      met many shapes (Box2D's function at line 257). A guard of a constant,
       which the builder takes to fold: Optimize folds no truth of false
       (in Web Tooling, uglify-js's read_name and jshint's
       scanNumericLiteral). The fix is a pass that cuts a branch on a
@@ -6195,14 +6303,22 @@ routines.
   there and 130 to 131 where the function begins a line, whichever walk
   it is, the one before it was a function of its own or this one (four
   placements, medians of 8 processes a side, Ryzen 9 9950X3D2). The
-  layout lock's amd64 builds have it at 32 now and had it at 0 before, so
-  source-map is expected to take about 10% longer in them; they are not
-  timed themselves. Two ways of passing the text a word at a time were
-  timed through: source-map took 97 and 107 ms at every placement, but
-  the first made text that alternates ASCII and other characters slower
-  to cut, the second cuts of one to eight units, 2 to 4% in the median,
-  and four string micro-benchmarks by 3 to 7%. Such cutting is quadratic
-  besides.
+  layout lock's amd64 builds have it at 32 now and had it at 0 before.
+  Built with placements' pads, where it is at 32 too, source-map takes longer
+  than at `59758bb37`: 9 to 11% with the JIT, 130 to 142 ms, and 5 to 7%
+  without, 209 to 225 (two placements, Ryzen 9 9950X3D2); 4.3% with the
+  JIT, 289.6 to 302.1 ms, and 3.4% without, 481.4 to 497.7, at four
+  placements on a Ryzen 5 3600. The walk is Go's code in both; how much of
+  either is its place was not taken apart. `regexp_utf16` takes 5 to 8%
+  longer without the JIT on the same machine and 3% on a Ryzen 5 3600 (at
+  two placements of four, 3.2% with the JIT), for the same walk: cutting a
+  match out of wide text takes `substringBounds` 250 instructions an
+  operation where `sharedSubstring` took 180, 4.8% more of the whole. Two
+  ways of passing the text a word at a time were timed through: source-map
+  took 97 and 107 ms at every placement, but the first made text that
+  alternates ASCII and other characters slower to cut, the second cuts of
+  one to eight units, 2 to 4% in the median, and four string
+  micro-benchmarks by 3 to 7%. Such cutting is quadratic besides.
 
 ### Stage 10: the engine heap, a spike and a decision
 

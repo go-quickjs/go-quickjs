@@ -115,6 +115,12 @@ the processes missed this one, so that the loop calls one function and
 nothing else (`webtoolingScript`); with a collection forced between two
 runs all did, so force none.
 
+That loop changed in all of Web Tooling's fixed runs, checked or not.
+Comparing a build from before the change with one after it, in time or by
+`compilediff`, put both runner commits (`-want` run by run, and the loop)
+on the older side too: the script names one name fewer, and each name made
+after it has another number in the code.
+
 What it takes, on a Threadripper PRO 9985WX, each process of 4 processors
 (`-cpus`): 9 to 50 s a process of 70 runs, 14 minutes one after another
 for one process of each tool and tier, 19 of CPU time. A process peaks at
