@@ -1533,6 +1533,14 @@ func TestSSANativeMatchesEvaluator(t *testing.T) {
 // path, made for each loop, had taken Go 1.24 to 62.4 a compile, when the
 // budget was 62 and a compile took 51 to 60.
 func TestWorkspaceCompileAllocations(t *testing.T) {
+	if verifyTag {
+		// The quickjs_verify build checks every compile against references
+		// it makes afresh (ssa's liveAcrossRef and checkKeeps after each
+		// pass, mir's budgetsRef), which allocate as the compile does not:
+		// some 18 allocations a compile in all. The bound is the compile's
+		// own, which the build without the tag holds.
+		t.Skip("the quickjs_verify build's cross-checks allocate")
+	}
 	r := rand.New(rand.NewPCG(41, 42))
 	var ws ssa.Workspace
 	var mws mir.Workspace
