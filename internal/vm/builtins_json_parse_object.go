@@ -1,6 +1,9 @@
 package vm
 
 import (
+	"math/bits"
+	"unsafe"
+
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
 
@@ -191,6 +194,59 @@ func (p *jsonParser) objectOf(s *shape, mark, more int) *Object {
 	}
 	clear(vals)
 	p.scratch = p.scratch[:mark]
+	if verifyShapes {
+		checkShape(o)
+	}
+	return o
+}
+
+// objectWithIndices is objectOf for an object whose index keys are those
+// on p.indices from imark up, its record's, which it takes off. Where each
+// is below recordWordLimit the object is made with room for the record's
+// values past its names and the record's slot, in one allocation
+// (newShapedRecord), and the record is filled there; else it is made as
+// objectOf makes it, and its record apart (putIndices).
+func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) *Object {
+	var b uint64
+	for _, x := range p.indices[imark:] {
+		if x.index >= recordWordLimit {
+			o := p.objectOf(s, mark, 1)
+			p.putIndices(o, imark)
+			return o
+		}
+		b |= 1 << x.index
+	}
+	vals := p.scratch[mark:]
+	n := len(vals)
+	o := newShapedRecord(s, ClassObject, n+1, bits.OnesCount64(b))
+	copy(o.vals()[:n], vals)
+	o.valn = uint32(n)
+	if n > linearScanLimit && s.index == nil {
+		o.buildIndex()
+	}
+	clear(vals)
+	p.scratch = p.scratch[:mark]
+	k := bits.OnesCount64(b)
+	if c := o.transition(atomElemsSlot, propPrivate); c != nil && int(o.recBlock) >= k && n < linearScanLimit {
+		// The layout's last transition is to its record's key, as the
+		// objects before this one took it: the record's slot and layout
+		// set here, its values placed by rank in the object's room for
+		// them, as fillWordRecord places them.
+		at := (*Value)(o.recordBlockAt())
+		o.recRoom = o.recBlock
+		o.putVal(wordValue(b, at))
+		o.shape = c
+		o.flags |= objElemRecord
+		vals := unsafe.Slice(at, int(o.recRoom))
+		ix := p.indices[imark:]
+		for _, x := range ix {
+			vals[wordRank(b, x.index)] = x.v
+		}
+		clear(ix)
+		p.indices = p.indices[:imark]
+	} else {
+		p.fillWordRecord(o, b, imark)
+	}
 	if verifyShapes {
 		checkShape(o)
 	}

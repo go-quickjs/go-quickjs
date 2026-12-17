@@ -839,9 +839,7 @@ func (p *jsonParser) parseObjectFrom(cur *shape, mark int, ctx uint32, key strin
 			if len(p.indices) == imark {
 				return Obj(p.objectPair(cur, mark)), nil
 			}
-			o := p.objectOf(cur, mark, 1)
-			p.putIndices(o, imark)
-			return Obj(o), nil
+			return Obj(p.objectWithIndices(cur, mark, imark)), nil
 		default:
 			return Undefined, p.rt.throwSyntaxError(
 				"expected ',' or '}' in JSON at position %d", p.pos)
@@ -872,21 +870,11 @@ func (p *jsonParser) putIndices(o *Object, mark int) {
 		top = max(top, x.index)
 	}
 	if top < recordWordLimit {
-		// Its values in index order, placed by rank at once, the last of
-		// an index given twice its value.
 		var b uint64
 		for _, x := range ix {
 			b |= 1 << x.index
 		}
-		o.newWordRecord(bits.OnesCount64(b))
-		v := &o.vals()[o.valn-1]
-		vals := wordValues(v, o.recRoom)
-		for _, x := range ix {
-			vals[wordRank(b, x.index)] = x.v
-		}
-		v.num = math.Float64frombits(b)
-		clear(ix)
-		p.indices = p.indices[:mark]
+		p.fillWordRecord(o, b, mark)
 		return
 	}
 	room := recordFirstRoom
@@ -898,6 +886,24 @@ func (p *jsonParser) putIndices(o *Object, mark int) {
 	for _, x := range ix {
 		o.recPutAt(v, x.index, x.v)
 	}
+	clear(ix)
+	p.indices = p.indices[:mark]
+}
+
+// fillWordRecord gives o a record of one word of the indices b, those
+// parsed for it from mark up, and takes them off: their values in index
+// order, placed by rank at once, the last of an index given twice its
+// value. The record's values go in the room o's allocation has for them,
+// where it has enough (newWordRecord).
+func (p *jsonParser) fillWordRecord(o *Object, b uint64, mark int) {
+	ix := p.indices[mark:]
+	o.newWordRecord(bits.OnesCount64(b))
+	v := &o.vals()[o.valn-1]
+	vals := wordValues(v, o.recRoom)
+	for _, x := range ix {
+		vals[wordRank(b, x.index)] = x.v
+	}
+	v.num = math.Float64frombits(b)
 	clear(ix)
 	p.indices = p.indices[:mark]
 }

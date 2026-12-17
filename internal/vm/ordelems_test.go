@@ -138,9 +138,12 @@ func recordInfoOf(o *Object) recordInfo {
 }
 
 // A record whose values are known as it is made is made to their size: a
-// parsed object's (putIndices) and a spread's copy (copyRecord), a record
-// of one word of room for as many as it has, as a first store's record has
-// the room of sixteen; one of an index past the word's, dense.
+// spread's copy (copyRecord), a record of one word of room for as many as
+// it has, as a first store's record has the room of sixteen; one of an
+// index past the word's, dense. A parsed object's record of one word is in
+// the object's own allocation (objectWithIndices), of the room the size
+// class leaves past its names: small's, of a name and the record's slot,
+// is a block of six values, four of them the record's.
 func TestOrdinaryIndexRecordSized(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -157,7 +160,7 @@ func TestOrdinaryIndexRecordSized(t *testing.T) {
 		word    bool
 		n, room int
 	}{
-		{"small", true, 3, 3},
+		{"small", true, 3, 4},
 		{"copy", true, 3, 3},
 		{"big", false, 100, 100},
 		{"stored", true, 1, recordFirstRoom},

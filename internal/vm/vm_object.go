@@ -650,9 +650,9 @@ func newLargeLiteralObject[A [4]Value | [5]Value | [6]Value | [7]Value | [8]Valu
 
 // recordBlockArrays are the rooms an object made with its record's room in
 // its own allocation has (recordBlock): its names' room, then its record's,
-// together a size class's, from 128 bytes to 1,280.
+// together a size class's, from 64 bytes to 1,280.
 type recordBlockArrays interface {
-	[6]Value | [8]Value | [10]Value | [12]Value | [14]Value | [16]Value |
+	[2]Value | [4]Value | [6]Value | [8]Value | [10]Value | [12]Value | [14]Value | [16]Value |
 		[18]Value | [20]Value | [22]Value | [24]Value | [26]Value | [28]Value |
 		[30]Value | [34]Value | [38]Value | [46]Value | [54]Value | [62]Value |
 		[78]Value
@@ -687,6 +687,10 @@ func newShapedRecord(s *shape, class Class, n, rec int) *Object {
 	switch need := n + rec; {
 	case rec == 0 || need > 78:
 		return newShapedLiteral(s, class, n)
+	case need <= 2:
+		return newRecordBlock[[2]Value](s, class, n)
+	case need <= 4:
+		return newRecordBlock[[4]Value](s, class, n)
 	case need <= 6:
 		return newRecordBlock[[6]Value](s, class, n)
 	case need <= 8:
