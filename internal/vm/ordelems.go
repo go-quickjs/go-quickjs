@@ -221,6 +221,23 @@ func (e *ordElems) has(i uint32) bool {
 	return ok
 }
 
+// set gives index i the value v where the record has it, reporting whether
+// it does: a write of an index the record has, which finds it once.
+func (e *ordElems) set(i uint32, v Value) bool {
+	if e.dict != nil {
+		if _, ok := e.dict[i]; ok {
+			e.dict[i] = v
+			return true
+		}
+		return false
+	}
+	if uint(i) >= uint(len(e.dense)) || isHole(e.dense[i]) {
+		return false
+	}
+	e.dense[i] = v
+	return true
+}
+
 // put gives index i the value v, adding it where the record has none.
 func (e *ordElems) put(i uint32, v Value) {
 	if e.dict != nil {
@@ -846,7 +863,12 @@ func (o *Object) recordGet(i uint32) (Value, bool) {
 //
 //go:noinline
 func (o *Object) recordPut(i uint32, v Value) {
-	e := o.elemRecord()
+	o.recordAdd(o.elemRecord(), i, v)
+}
+
+// recordAdd is recordPut with o's record e, nil where it has none, found
+// already: a store finds it once.
+func (o *Object) recordAdd(e *ordElems, i uint32, v Value) {
 	if e == nil {
 		e = o.newElemRecord()
 	}
@@ -893,14 +915,14 @@ func plainIndex(o *Object, key Atom) bool {
 //go:noinline
 func (o *Object) setOwnRecord(i uint32, v Value, flags propFlags) bool {
 	if flags == propDefault {
-		if o.flags&objElemRecord != 0 && o.elemRecord().has(i) {
-			o.elemRecord().put(i, v)
+		e := o.elemRecord()
+		if e != nil && e.set(i, v) {
 			return true
 		}
 		if o.findOwn(indexAtomOf(i)) >= 0 {
 			return false
 		}
-		o.recordPut(i, v)
+		o.recordAdd(e, i, v)
 		return true
 	}
 	o.recordTake(i)
@@ -915,19 +937,22 @@ func indexAtomOf(i uint32) Atom { return Atom(atomIndexTag | i) }
 // record has is written, and one nothing has -- not o's table, nor any
 // object up its chain, all ordinary objects or arrays with no index
 // (noneIndexed) -- is added to its record, if it may be extended. It
-// reports whether it wrote it; the long way does whatever else.
+// reports whether it wrote it; the long way does whatever else. The record
+// is found once, and the index looked for in it once: a store had found the
+// record three times (elemRecord, then recordPut's), and the index twice
+// (has, then put).
 //
 //go:noinline
 func setRecordOrdinary(o *Object, key Atom, v Value) bool {
 	i := key.Index()
-	if e := o.elemRecord(); e != nil && e.has(i) {
-		e.put(i, v)
+	e := o.elemRecord()
+	if e != nil && e.set(i, v) {
 		return true
 	}
 	if o.flags&objExtensible == 0 || o.findOwn(key) >= 0 || !noneIndexed(o.proto()) {
 		return false
 	}
-	o.recordPut(i, v)
+	o.recordAdd(e, i, v)
 	return true
 }
 
