@@ -741,6 +741,9 @@ func init() {
 		if layoutPadNTA >= 0 {
 			layoutPadTA()
 		}
+		if layoutPadNTR >= 0 {
+			layoutPadTR()
+		}
 		if layoutPadNCB >= 0 {
 			layoutPadCB()
 		}

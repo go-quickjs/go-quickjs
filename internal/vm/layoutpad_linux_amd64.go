@@ -56,6 +56,9 @@ const (
 	layoutPadNTA  = 530
 	layoutPadNGTA = -1
 	layoutPadNMTA = -1
+	layoutPadNTR  = 498
+	layoutPadNGTR = -1
+	layoutPadNMTR = -1
 	layoutPadNCB  = 621
 	layoutPadNGCB = -1
 	layoutPadNMCB = -1

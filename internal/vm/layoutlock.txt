@@ -259,6 +259,10 @@ toolchain go1.27.3
 # 579529682 had them, DF at its gcphase, plain and jit at the jit
 # configuration's offsets, the wasm configurations at their own.
 
+# TR holds typedArrayReduce, which reduce and reduceRight loop in, at
+# 1376c0a4a's offset: the callback methods' loops before it were split in
+# two, and 32 bytes more before it had made every reduce row 4.2 to 6.4%
+# slower in the interpreter at 4 of 4 placements.
 config windows/amd64 plain
 anchor A  0x00cc0 @0x1402edcc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor AN 0x00c00 @0x1402f1c00 github.com/go-quickjs/go-quickjs/internal/vm.(*atomTable).names
@@ -304,6 +308,7 @@ anchor H  0x00a40 @0x1404cca40 github.com/go-quickjs/go-quickjs/internal/vm.regN
 anchor CZ 0x00c80 @0x1404fec80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
 anchor BM 0x006e0 @0x1403316e0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsMap).find
 anchor TA 0x00b00 @0x14034db00 github.com/go-quickjs/go-quickjs/internal/vm.(*typedArrayData).getElem
+anchor TR 0x00600 @0x140350600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).typedArrayReduce
 anchor CB 0x00fc0 @0x140355fc0 github.com/go-quickjs/go-quickjs/internal/vm.(*regCallback).call
 anchor VT 0x00720 @0x1403da720 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x009e0 @0x14042d9e0 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
@@ -370,6 +375,7 @@ anchor H  0x00a40 @0x140a62a40 github.com/go-quickjs/go-quickjs/internal/vm.regN
 anchor CZ 0x00c80 @0x140adbc80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
 anchor BM 0x006e0 @0x1407476e0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsMap).find
 anchor TA 0x00b00 @0x140763b00 github.com/go-quickjs/go-quickjs/internal/vm.(*typedArrayData).getElem
+anchor TR 0x00600 @0x140766600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).typedArrayReduce
 anchor CB 0x00fc0 @0x14076bfc0 github.com/go-quickjs/go-quickjs/internal/vm.(*regCallback).call
 anchor VT 0x00720 @0x140935720 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x009e0 @0x14098a9e0 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
@@ -439,6 +445,7 @@ anchor H  0x00c80 @0x8c3c80 github.com/go-quickjs/go-quickjs/internal/vm.regNati
 anchor CZ 0x00ec0 @0x8f5ec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
 anchor BM 0x00920 @0x728920 github.com/go-quickjs/go-quickjs/internal/vm.(*jsMap).find
 anchor TA 0x00d40 @0x744d40 github.com/go-quickjs/go-quickjs/internal/vm.(*typedArrayData).getElem
+anchor TR 0x00840 @0x747840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).typedArrayReduce
 anchor CB 0x00200 @0x74d200 github.com/go-quickjs/go-quickjs/internal/vm.(*regCallback).call
 anchor VT 0x00960 @0x7d1960 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x00c20 @0x824c20 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
@@ -505,6 +512,7 @@ anchor H  0x00c80 @0xe47c80 github.com/go-quickjs/go-quickjs/internal/vm.regNati
 anchor CZ 0x00ec0 @0xec0ec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
 anchor BM 0x00920 @0xb11920 github.com/go-quickjs/go-quickjs/internal/vm.(*jsMap).find
 anchor TA 0x00d40 @0xb2dd40 github.com/go-quickjs/go-quickjs/internal/vm.(*typedArrayData).getElem
+anchor TR 0x00840 @0xb30840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).typedArrayReduce
 anchor CB 0x00200 @0xb36200 github.com/go-quickjs/go-quickjs/internal/vm.(*regCallback).call
 anchor VT 0x00960 @0xcff960 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x00c20 @0xd54c20 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
@@ -574,6 +582,7 @@ anchor H  0x00a40 @0x1404cca40 github.com/go-quickjs/go-quickjs/internal/vm.regN
 anchor CZ 0x00c80 @0x1404fec80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
 anchor BM 0x006e0 @0x1403316e0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsMap).find
 anchor TA 0x00b00 @0x14034db00 github.com/go-quickjs/go-quickjs/internal/vm.(*typedArrayData).getElem
+anchor TR 0x00600 @0x140350600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).typedArrayReduce
 anchor CB 0x00fc0 @0x140355fc0 github.com/go-quickjs/go-quickjs/internal/vm.(*regCallback).call
 anchor VT 0x00720 @0x1403da720 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x009e0 @0x14042d9e0 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
@@ -640,6 +649,7 @@ anchor H  0x00a40 @0x140a67a40 github.com/go-quickjs/go-quickjs/internal/vm.regN
 anchor CZ 0x00c80 @0x140ae0c80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
 anchor BM 0x006e0 @0x14074c6e0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsMap).find
 anchor TA 0x00b00 @0x140768b00 github.com/go-quickjs/go-quickjs/internal/vm.(*typedArrayData).getElem
+anchor TR 0x00600 @0x14076b600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).typedArrayReduce
 anchor CB 0x00fc0 @0x140770fc0 github.com/go-quickjs/go-quickjs/internal/vm.(*regCallback).call
 anchor VT 0x00720 @0x14093a720 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x009e0 @0x14098f9e0 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
@@ -709,6 +719,7 @@ anchor H  0x00c80 @0x8c2c80 github.com/go-quickjs/go-quickjs/internal/vm.regNati
 anchor CZ 0x00ec0 @0x8f4ec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
 anchor BM 0x00920 @0x727920 github.com/go-quickjs/go-quickjs/internal/vm.(*jsMap).find
 anchor TA 0x00d40 @0x743d40 github.com/go-quickjs/go-quickjs/internal/vm.(*typedArrayData).getElem
+anchor TR 0x00840 @0x746840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).typedArrayReduce
 anchor CB 0x00200 @0x74c200 github.com/go-quickjs/go-quickjs/internal/vm.(*regCallback).call
 anchor VT 0x00960 @0x7d0960 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x00c20 @0x823c20 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
@@ -775,6 +786,7 @@ anchor H  0x00c80 @0xe42c80 github.com/go-quickjs/go-quickjs/internal/vm.regNati
 anchor CZ 0x00ec0 @0xebbec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
 anchor BM 0x00920 @0xb18920 github.com/go-quickjs/go-quickjs/internal/vm.(*jsMap).find
 anchor TA 0x00d40 @0xb34d40 github.com/go-quickjs/go-quickjs/internal/vm.(*typedArrayData).getElem
+anchor TR 0x00840 @0xb37840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).typedArrayReduce
 anchor CB 0x00200 @0xb3d200 github.com/go-quickjs/go-quickjs/internal/vm.(*regCallback).call
 anchor VT 0x00960 @0xd06960 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x00c20 @0xd5bc20 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber

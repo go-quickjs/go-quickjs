@@ -196,6 +196,7 @@ var positions = []position{
 	{"PN", "builtins_json_parse_t_layoutpad.go", "after builtins_json_parse_str.go, before builtins_json_parse_tnum.go: JSON.parse's numbers, parseNumber, and the built-ins after it up to BM"},
 	{"BM", "builtins_ma_layoutpad.go", "after builtins_json_parse_tnum.go, before builtins_map.go: a Map's and a Set's lookups, (*jsMap).find"},
 	{"TA", "builtins_ty_layoutpad.go", "after builtins_string.go, before builtins_typedarray.go: a typed array's element reads and writes, (*typedArrayData).getElem"},
+	{"TR", "builtins_typedarray_r_layoutpad.go", "after builtins_typedarray.go, before builtins_typedarray_s.go: a typed array's reduce, typedArrayReduce, and the built-ins after it"},
 	{"CB", "callb_layoutpad.go", "after byvalue.go, before callback.go: the array methods' calls of their callbacks, (*regCallback).call"},
 	{"C", "calls_layoutpad.go", "after callbound.go, before callsite.go: the case conversion's memo, asciiCaseMemo"},
 	{"D", "defg_layoutpad.go", "after deferred.go, before define.go: the files after the built-ins"},
