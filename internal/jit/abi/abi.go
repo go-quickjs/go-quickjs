@@ -2352,10 +2352,20 @@ type Encoding struct {
 	// validity cell at ChainCell, valid while its byte at CellValid is not
 	// 0. The runtime's last for...in cursor, which the next loop takes once
 	// it is done, is at HostForInLast (0 where native code makes none).
+	// An ordinary object with a record of its index keys of one word, of a
+	// shared layout, has its keys where the runtime keeps the last such
+	// keys a loop asked for (the VM's dictKeys, at HostDictKeys): the
+	// layout at DictShape, the keys at DictKeys (EnumKeys and EnumAtoms
+	// within), of a record of one word where the byte at DictWord is not 0,
+	// whose bits are the uint64 at DictBits, its place in an object's table
+	// the int at DictAt (-1 where the layout's places may move) and its
+	// count of indices the int at DictN.
 	ShapeUnique, ShapeSide, SideForIn, EnumKeys, EnumAtoms int32
 	ForInAtoms, HostForInLast, HostRealm                   int32
 	ForInChains, ChainSize, ChainProto, ChainCell          int32
 	CellValid                                              int32
+	HostDictKeys, DictShape, DictKeys, DictWord, DictBits  int32
+	DictAt, DictN                                          int32
 	// Primitive prototypes on Realm (from HostRealm), for megamorphic reads
 	// on string, number, and boolean receivers (0 where native code does
 	// not probe the megamorphic cache for primitives).

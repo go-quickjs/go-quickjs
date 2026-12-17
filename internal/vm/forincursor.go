@@ -149,6 +149,11 @@ type dictKeys struct {
 	ver  uint32
 	word bool
 	bits uint64
+	// at and n are, of a record of one word, the offset in an object's
+	// table of the value the record is in, -1 where the layout's places
+	// may move (a loose one's), and how many indices bits has: the JIT's
+	// forInStart reads them (abi.Encoding's DictAt, DictN).
+	at, n int
 }
 
 // dictForIn is the keys a for...in visits on o, a plain object with no

@@ -7452,44 +7452,19 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	c.a.LoadU8(scratchA, scratchC, c.enc.ShapeUnique)
 	c.a.Op(amd64.Test, scratchA, scratchA, false)
 	c.a.Jcc(amd64.CondNE, slow)
+	// A layout with no keys of its own made for a loop: one with a record
+	// of its index keys may have the runtime's last record keys' instead
+	// (forInStartRecord).
+	record := c.a.NewLabel()
 	c.a.Load(scratchA, scratchC, c.enc.ShapeSide)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, slow)
+	c.a.Jcc(amd64.CondE, record)
 	c.a.Load(scratchA, scratchA, c.enc.SideForIn)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, slow)
+	c.a.Jcc(amd64.CondE, record)
 	c.a.MovQToX(xScratch0, scratchA)
 	c.a.MovQToX(xScratch1, scratchB)
-	// Its prototypes: none, or a chain the realm found no enumerable key
-	// on, each with no elements.
-	protos, walk := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchA, scratchC, c.enc.ShapeProto)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, protos)
-	c.a.Load(scratchB, regCtx, abi.OffHost)
-	c.a.Load(scratchB, scratchB, c.enc.HostRealm)
-	for i := range int32(2) {
-		next := c.a.NewLabel()
-		at := c.enc.ForInChains + i*c.enc.ChainSize
-		c.a.Load(scratchC, scratchB, at+c.enc.ChainProto)
-		c.a.Op(amd64.Cmp, scratchA, scratchC, true)
-		c.a.Jcc(amd64.CondNE, next)
-		c.a.Load(scratchC, scratchB, at+c.enc.ChainCell)
-		c.a.LoadU8(scratchC, scratchC, c.enc.CellValid)
-		c.a.Op(amd64.Test, scratchC, scratchC, false)
-		c.a.Jcc(amd64.CondNE, walk)
-		c.a.Bind(next)
-	}
-	c.a.Jmp(slow)
-	c.a.Bind(walk)
-	c.forInPlain(scratchA, slow)
-	c.a.Load(scratchC, scratchA, c.enc.ObjectShape)
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	c.a.Jcc(amd64.CondE, protos)
-	c.a.Load(scratchA, scratchC, c.enc.ShapeProto)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondNE, walk)
-	c.a.Bind(protos)
+	c.forInProtos(slow)
 	// The runtime's last cursor, done.
 	c.a.Load(scratchA, regCtx, abi.OffHost)
 	c.a.Load(scratchA, scratchA, c.enc.HostForInLast)
@@ -7565,6 +7540,163 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 		c.refStore()
 		c.a.Jmp(join)
 	})
+	c.cold = append(c.cold, func() { c.forInStartRecord(v, record, slow, join) })
+}
+
+// forInStartRecord is forInStart's start over an ordinary object of a
+// shared layout with a record of its index keys of one word (the VM's
+// recordForIn), at record with the object in scratchB and its shape in
+// scratchC: where the runtime's last record keys (the VM's dictKeys, at
+// abi.Encoding's HostDictKeys) are of that layout and of the word the
+// object's record still is, at their place in its table (DictAt, -1
+// where the layout's places may move), with an index at least, the
+// cursor walks them as the VM's startForIn has it walk them: the record's
+// indices (DictN of them), then the layout's names, the record's place
+// and word for each step to ask (ForInRecAt, ForInRecWord), no ordElems,
+// and layoutEnd -1. Its prototypes, the cursor it takes and the pointer
+// words it writes are forInStart's, the same work marking or not. Any
+// other goes to slow.
+func (c *compiler) forInStartRecord(v *ssa.Value, record, slow, join amd64.Label) {
+	x := v.Args[0]
+	in := c.enc.IterState + c.enc.ForInState
+	keep := c.keepDisp(v.Index)
+	dk := c.enc.HostDictKeys
+	c.a.Bind(record)
+	c.a.LoadU8(scratchA, scratchB, c.enc.ObjectFlags+1)
+	c.a.OpImm(amd64.And, scratchA, int32(c.enc.FlagRecord), false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Load(scratchA, regCtx, abi.OffHost)
+	c.a.CmpMem(scratchC, scratchA, dk+c.enc.DictShape, true)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.LoadU8(scratchC, scratchA, dk+c.enc.DictWord)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Load(scratchC, scratchA, dk+c.enc.DictAt)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondS, slow)
+	c.a.AddMem(scratchC, scratchB, c.enc.ObjectProps)
+	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.CmpMem(scratchC, scratchA, dk+c.enc.DictBits, true)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.Load(scratchA, scratchA, dk+c.enc.DictKeys)
+	c.a.MovQToX(xScratch0, scratchA)
+	c.a.MovQToX(xScratch1, scratchB)
+	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+	c.forInProtos(slow)
+	// The runtime's last cursor, done, used again: not done, at its first
+	// key, of no array index; the record's count, place and word; the
+	// keys' length and capacity, layoutEnd -1; then the pointer words, the
+	// record's (ordElems) nil.
+	c.a.Load(scratchA, regCtx, abi.OffHost)
+	c.a.Load(scratchA, scratchA, c.enc.HostForInLast)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.LoadU8(scratchC, scratchA, c.enc.IterState+c.enc.IterDone)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.MovImm(scratchC, 0)
+	c.a.Store8(scratchA, c.enc.IterState+c.enc.IterDone, scratchC)
+	c.a.StoreImm(scratchA, c.enc.IterState+c.enc.IterIdx, 0)
+	c.a.StoreImm(scratchA, in+c.enc.ForInIndexKeys, 0)
+	c.a.StoreImm(scratchA, in+c.enc.ForInLayoutEnd, -1)
+	c.a.Load(scratchB, regCtx, abi.OffHost)
+	for _, f := range [][2]int32{{c.enc.DictN, c.enc.ForInRecKeys}, {c.enc.DictAt, c.enc.ForInRecAt}, {c.enc.DictBits, c.enc.ForInRecWord}} {
+		c.a.Load(scratchC, scratchB, dk+f[0])
+		c.a.Store(scratchA, in+f[1], scratchC)
+	}
+	c.a.MovQFromX(scratchB, xScratch0)
+	for _, word := range []int32{8, 16} {
+		c.a.Load(scratchC, scratchB, c.enc.EnumKeys+word)
+		c.a.Store(scratchA, in+c.enc.ForInKeys+word, scratchC)
+	}
+	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Object, scratchC)
+	marked := c.a.NewLabel()
+	c.movImm(scratchC, c.enc.WriteBarrier)
+	c.markingLoaded(scratchC)
+	c.a.Jcc(amd64.CondNE, marked)
+	c.a.Load(scratchC, scratchB, c.enc.EnumKeys)
+	c.a.Store(scratchA, in+c.enc.ForInKeys, scratchC)
+	c.a.Load(scratchC, scratchB, c.enc.EnumAtoms)
+	c.a.Store(scratchA, in+c.enc.ForInAtoms, scratchC)
+	c.a.StoreImm(scratchA, in+c.enc.ForInRec, 0)
+	c.a.MovQFromX(scratchB, xScratch1)
+	c.a.Store(scratchA, in+c.enc.ForInObj, scratchB)
+	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+	c.a.Store(scratchA, in+c.enc.ForInShape, scratchC)
+	c.a.Store(c.kvr(), keep+c.enc.RefOffset, scratchA)
+	c.a.Jmp(join)
+	// While the collector marks: each pointer word through storeRef,
+	// which keeps no scratch register, what it stores found again -- the
+	// keys from the runtime's record keys, which nothing between changes.
+	c.a.Bind(marked)
+	cursor := func(field int32) {
+		c.a.Load(scratchA, regCtx, abi.OffHost)
+		c.a.Load(scratchA, scratchA, c.enc.HostForInLast)
+		c.a.Lea(scratchA, scratchA, in+field)
+	}
+	object := func() {
+		c.pointerWord(x, c.gpr(x, scratchA))
+	}
+	object()
+	c.a.MovRR(scratchC, scratchB)
+	cursor(c.enc.ForInObj)
+	c.refStore()
+	object()
+	c.a.Load(scratchC, scratchB, c.enc.ObjectShape)
+	cursor(c.enc.ForInShape)
+	c.refStore()
+	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
+		c.a.Load(scratchC, regCtx, abi.OffHost)
+		c.a.Load(scratchC, scratchC, dk+c.enc.DictKeys)
+		c.a.Load(scratchC, scratchC, f[0])
+		cursor(f[1])
+		c.refStore()
+	}
+	c.a.MovImm(scratchC, 0)
+	cursor(c.enc.ForInRec)
+	c.refStore()
+	c.a.Load(scratchC, regCtx, abi.OffHost)
+	c.a.Load(scratchC, scratchC, c.enc.HostForInLast)
+	c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
+	c.refStore()
+	c.a.Jmp(join)
+}
+
+// forInProtos goes to slow unless the prototypes of the object whose shape
+// is in scratchC are none, or a chain the realm found no enumerable key
+// on, each with no elements, as forInStart asks. It uses every scratch
+// register.
+func (c *compiler) forInProtos(slow amd64.Label) {
+	protos, walk := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(scratchA, scratchC, c.enc.ShapeProto)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, protos)
+	c.a.Load(scratchB, regCtx, abi.OffHost)
+	c.a.Load(scratchB, scratchB, c.enc.HostRealm)
+	for i := range int32(2) {
+		next := c.a.NewLabel()
+		at := c.enc.ForInChains + i*c.enc.ChainSize
+		c.a.Load(scratchC, scratchB, at+c.enc.ChainProto)
+		c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+		c.a.Jcc(amd64.CondNE, next)
+		c.a.Load(scratchC, scratchB, at+c.enc.ChainCell)
+		c.a.LoadU8(scratchC, scratchC, c.enc.CellValid)
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
+		c.a.Jcc(amd64.CondNE, walk)
+		c.a.Bind(next)
+	}
+	c.a.Jmp(slow)
+	c.a.Bind(walk)
+	c.forInPlain(scratchA, slow)
+	c.a.Load(scratchC, scratchA, c.enc.ObjectShape)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, protos)
+	c.a.Load(scratchA, scratchC, c.enc.ShapeProto)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondNE, walk)
+	c.a.Bind(protos)
 }
 
 // forInPlain goes to slow unless the object at o has no elements and its

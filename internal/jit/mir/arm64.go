@@ -9522,36 +9522,15 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.a.LoadU8(a64A, a64C, c.enc.ShapeUnique)
 	c.a.Cbnz(a64A, slow, false)
 	c.a.Load(a64A, a64C, c.enc.ShapeSide)
-	c.a.Cbz(a64A, slow, true)
+	// A layout with no keys of its own made for a loop: one with a record
+	// of its index keys may have the runtime's last record keys instead
+	// (forInStartRecord).
+	record := c.a.NewLabel()
+	c.a.Cbz(a64A, record, true)
 	c.a.Load(a64D, a64A, c.enc.SideForIn)
-	c.a.Cbz(a64D, slow, true)
+	c.a.Cbz(a64D, record, true)
 	c.a.FMovToF(a64F0, a64B)
-	// As amd64's: its prototypes, none or a chain the realm found no
-	// enumerable key on, each with no elements.
-	protos, walk := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(a64A, a64C, c.enc.ShapeProto)
-	c.a.Cbz(a64A, protos, true)
-	c.a.Load(a64B, a64Ctx, abi.OffHost)
-	c.a.Load(a64B, a64B, c.enc.HostRealm)
-	for i := range int32(2) {
-		next := c.a.NewLabel()
-		at := c.enc.ForInChains + i*c.enc.ChainSize
-		c.a.Load(a64C, a64B, at+c.enc.ChainProto)
-		c.a.Cmp(a64A, a64C, true)
-		c.a.BCond(arm64.NE, next)
-		c.a.Load(a64C, a64B, at+c.enc.ChainCell)
-		c.a.LoadU8(a64C, a64C, c.enc.CellValid)
-		c.a.Cbnz(a64C, walk, false)
-		c.a.Bind(next)
-	}
-	c.a.B(slow)
-	c.a.Bind(walk)
-	c.forInPlain(a64A, slow)
-	c.a.Load(a64C, a64A, c.enc.ObjectShape)
-	c.a.Cbz(a64C, protos, true)
-	c.a.Load(a64A, a64C, c.enc.ShapeProto)
-	c.a.Cbnz(a64A, walk, true)
-	c.a.Bind(protos)
+	c.forInProtos(slow)
 	// As amd64's: the runtime's last cursor, done, used again.
 	c.a.Load(a64A, a64Ctx, abi.OffHost)
 	c.a.Load(a64A, a64A, c.enc.HostForInLast)
@@ -9620,6 +9599,145 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 		c.refStore()
 		c.a.B(join)
 	})
+	c.cold = append(c.cold, func() { c.forInStartRecord(v, record, slow, join) })
+}
+
+// forInStartRecord is amd64's: a for...in's start over an ordinary object
+// of a shared layout with a record of its index keys of one word, the
+// object in B and its shape in C, walking the runtime's last record keys
+// where they are of its layout and of the word its record still is. It
+// uses A, B, C and D, and F0.
+func (c *a64Compiler) forInStartRecord(v *ssa.Value, record, slow, join arm64.Label) {
+	x := v.Args[0]
+	in := c.enc.IterState + c.enc.ForInState
+	keep := c.keepDisp(v.Index)
+	dk := c.enc.HostDictKeys
+	c.a.Bind(record)
+	c.a.LoadU8(a64A, a64B, c.enc.ObjectFlags+1)
+	c.a.TstImm(a64A, uint64(c.enc.FlagRecord), false)
+	c.a.BCond(arm64.EQ, slow)
+	c.a.Load(a64A, a64Ctx, abi.OffHost)
+	c.a.Load(a64D, a64A, dk+c.enc.DictShape)
+	c.a.Cmp(a64C, a64D, true)
+	c.a.BCond(arm64.NE, slow)
+	c.a.LoadU8(a64D, a64A, dk+c.enc.DictWord)
+	c.a.Cbz(a64D, slow, false)
+	c.a.Load(a64D, a64A, dk+c.enc.DictAt)
+	c.a.Cmp(a64D, arm64.ZR, true)
+	c.a.BCond(arm64.LT, slow)
+	c.a.Load(a64C, a64B, c.enc.ObjectProps)
+	c.a.Op(arm64.Add, a64C, a64C, a64D, true)
+	c.a.Load(a64C, a64C, c.enc.NumOffset)
+	c.a.Cbz(a64C, slow, true)
+	c.a.Load(a64D, a64A, dk+c.enc.DictBits)
+	c.a.Cmp(a64C, a64D, true)
+	c.a.BCond(arm64.NE, slow)
+	c.a.Load(a64D, a64A, dk+c.enc.DictKeys)
+	c.a.FMovToF(a64F0, a64B)
+	c.a.Load(a64C, a64B, c.enc.ObjectShape)
+	c.forInProtos(slow)
+	// As amd64's: the runtime's last cursor, done, used again, of the
+	// record's count, place and word, layoutEnd -1 and no ordElems.
+	c.a.Load(a64A, a64Ctx, abi.OffHost)
+	c.a.Load(a64A, a64A, c.enc.HostForInLast)
+	c.a.Cbz(a64A, slow, true)
+	c.a.LoadU8(a64C, a64A, c.enc.IterState+c.enc.IterDone)
+	c.a.Cbz(a64C, slow, false)
+	c.a.Store8(a64A, c.enc.IterState+c.enc.IterDone, arm64.ZR)
+	c.a.Store(a64A, c.enc.IterState+c.enc.IterIdx, arm64.ZR)
+	c.a.Store(a64A, in+c.enc.ForInIndexKeys, arm64.ZR)
+	c.movImm(a64C, ^uint64(0))
+	c.a.Store(a64A, in+c.enc.ForInLayoutEnd, a64C)
+	c.a.Load(a64B, a64Ctx, abi.OffHost)
+	for _, f := range [][2]int32{{c.enc.DictN, c.enc.ForInRecKeys}, {c.enc.DictAt, c.enc.ForInRecAt}, {c.enc.DictBits, c.enc.ForInRecWord}} {
+		c.a.Load(a64C, a64B, dk+f[0])
+		c.a.Store(a64A, in+f[1], a64C)
+	}
+	for _, word := range []int32{8, 16} {
+		c.a.Load(a64C, a64D, c.enc.EnumKeys+word)
+		c.a.Store(a64A, in+c.enc.ForInKeys+word, a64C)
+	}
+	c.movImm(a64C, c.enc.Object)
+	c.a.Store(c.kvr(), keep+c.enc.NumOffset, a64C)
+	marked := c.a.NewLabel()
+	c.movImm(a64C, c.enc.WriteBarrier)
+	c.a.LoadU8(a64C, a64C, 0)
+	c.a.Cbnz(a64C, marked, false)
+	c.a.Load(a64C, a64D, c.enc.EnumKeys)
+	c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
+	c.a.Load(a64C, a64D, c.enc.EnumAtoms)
+	c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
+	c.a.Store(a64A, in+c.enc.ForInRec, arm64.ZR)
+	c.a.FMovFromF(a64B, a64F0)
+	c.a.Store(a64A, in+c.enc.ForInObj, a64B)
+	c.a.Load(a64C, a64B, c.enc.ObjectShape)
+	c.a.Store(a64A, in+c.enc.ForInShape, a64C)
+	c.a.Store(c.kvr(), keep+c.enc.RefOffset, a64A)
+	c.a.B(join)
+	// As amd64's: each pointer word through storeRef, what it stores found
+	// again, the keys from the runtime's record keys.
+	c.a.Bind(marked)
+	cursor := func(field int32) {
+		c.a.Load(a64A, a64Ctx, abi.OffHost)
+		c.a.Load(a64A, a64A, c.enc.HostForInLast)
+		c.a.AddImm(a64A, a64A, int64(in+field), true)
+	}
+	object := func() {
+		c.pointerWord(x, c.gpr(x, a64A))
+	}
+	object()
+	c.a.MovRR(a64C, a64B)
+	cursor(c.enc.ForInObj)
+	c.refStore()
+	object()
+	c.a.Load(a64C, a64B, c.enc.ObjectShape)
+	cursor(c.enc.ForInShape)
+	c.refStore()
+	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
+		c.a.Load(a64C, a64Ctx, abi.OffHost)
+		c.a.Load(a64C, a64C, dk+c.enc.DictKeys)
+		c.a.Load(a64C, a64C, f[0])
+		cursor(f[1])
+		c.refStore()
+	}
+	c.movImm(a64C, 0)
+	cursor(c.enc.ForInRec)
+	c.refStore()
+	c.a.Load(a64C, a64Ctx, abi.OffHost)
+	c.a.Load(a64C, a64C, c.enc.HostForInLast)
+	c.a.AddImm(a64A, c.kvr(), int64(keep+c.enc.RefOffset), true)
+	c.refStore()
+	c.a.B(join)
+}
+
+// forInProtos is amd64's: slow unless the prototypes of the object whose
+// shape is in C are none, or a chain the realm found no enumerable key on,
+// each with no elements. It uses A, B and C.
+func (c *a64Compiler) forInProtos(slow arm64.Label) {
+	protos, walk := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(a64A, a64C, c.enc.ShapeProto)
+	c.a.Cbz(a64A, protos, true)
+	c.a.Load(a64B, a64Ctx, abi.OffHost)
+	c.a.Load(a64B, a64B, c.enc.HostRealm)
+	for i := range int32(2) {
+		next := c.a.NewLabel()
+		at := c.enc.ForInChains + i*c.enc.ChainSize
+		c.a.Load(a64C, a64B, at+c.enc.ChainProto)
+		c.a.Cmp(a64A, a64C, true)
+		c.a.BCond(arm64.NE, next)
+		c.a.Load(a64C, a64B, at+c.enc.ChainCell)
+		c.a.LoadU8(a64C, a64C, c.enc.CellValid)
+		c.a.Cbnz(a64C, walk, false)
+		c.a.Bind(next)
+	}
+	c.a.B(slow)
+	c.a.Bind(walk)
+	c.forInPlain(a64A, slow)
+	c.a.Load(a64C, a64A, c.enc.ObjectShape)
+	c.a.Cbz(a64C, protos, true)
+	c.a.Load(a64A, a64C, c.enc.ShapeProto)
+	c.a.Cbnz(a64A, walk, true)
+	c.a.Bind(protos)
 }
 
 // forInPlain is amd64's: slow unless the object at o has no elements and

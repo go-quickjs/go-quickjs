@@ -3739,9 +3739,16 @@ the cell does not see. The cursor is the runtime's last (`forInLast`), done,
 taken again as the VM's `newForInObject` takes it: not done, at its first
 key, walking the object's keys, its object and its layout, written to the
 call's keep cell; its pointer words go through Go's write barrier while the
-collector marks. Anything else -- another object, a cursor still in use, a
-layout no loop has walked, an object with a record of its index keys,
-whose layout keeps none of them -- is the call of Go it had been
+collector marks. So is a start over an ordinary object with a record of
+its index keys of one word, of a shared layout, whose keys the runtime
+kept from the last such loop (the VM's `dictKeys`, `abi.Encoding`'s
+`HostDictKeys`) for that layout and the word its record still is, at the
+place in its table the cache names (mir's `forInStartRecord`): the cursor
+walks the record's indices, then the layout's names, the record's place
+and word for each step to ask, as the VM's `startForIn` has it walk them.
+Anything else -- another object, a cursor still in use, a layout no loop
+has walked, a record kept for another layout or word, an ordElems record,
+a loose layout -- is the call of Go it had been
 (`jitForInPlain`), which makes the keys a layout keeps. The start had been
 that call at every loop, a native call's round trip of Go: for_in_break
 took 18 ns a loop with the JIT, 15.5 without, 4.6 with it now.

@@ -125,3 +125,75 @@ func TestJITForInNoKeys(t *testing.T) {
 		})
 	}
 }
+
+// forInRecordSetup's loops start over ordinary objects with a record of
+// their index keys of one word: two of one layout and the same indices,
+// one of that layout and other indices, one whose record is an ordElems
+// (an index of 63 or more), an index and a name deleted as a loop walks,
+// an index added, and a loop inside a loop over one object.
+const forInRecordSetup = `
+var o = { b: 1, 3: 2, 1: 3, a: 4, 20: 5, 7: 6, 2: 7, c: 8 }
+var p = { b: 9, 3: 9, 1: 9, a: 9, 20: 9, 7: 9, 2: 9, c: 9 }
+var q = { b: 1, 3: 2, 1: 3, a: 4, 20: 5, 7: 6, 2: 7, c: 8 }; delete q[7]
+var big = { x: 1, 5: 1 }; big[100] = 2
+function keys(x) { var s = ''; for (var k in x) s += k + ','; return s }
+function count(x, n) { var c = 0; for (var j = 0; j < n; j++) for (var k in x) c += k.length; return c }
+function del(x) { var s = ''; for (var k in x) { s += k + ','; delete x[7]; delete x.c } return s }
+function add(x) { var s = ''; for (var k in x) { s += k + ','; x[5] = 1 } return s }
+function nested(x) { var s = ''; for (var k in x) { for (var l in x) s += l; s += ';' } return s }
+function all() {
+	return [keys(o), keys(p), keys(q), keys(big), del({ b: 1, 3: 2, 1: 3, a: 4, 20: 5, 7: 6, 2: 7, c: 8 }),
+		add({ b: 1, 3: 2, 1: 3, a: 4 }), keys(o), keys(q), count(o, 3), nested({ 2: 1, z: 1 })].join('|')
+}
+`
+
+// forInRecordWant is all()'s answer, Node's (v22.22.1).
+const forInRecordWant = "1,2,3,7,20,b,a,c,|1,2,3,7,20,b,a,c,|1,2,3,20,b,a,c,|5,100,x,|1,2,3,20,b,a,|1,3,b,a,|1,2,3,7,20,b,a,c,|1,2,3,20,b,a,c,|27|2z;2z;"
+
+// A for...in's start over an ordinary object with a record of its index
+// keys of one word, of a shared layout, whose keys the runtime keeps from
+// the last such loop (dictKeys) for that layout and word, takes the
+// runtime's last cursor natively (mir's forInStartRecord), as one over a
+// layout's own keys does: a loop over such an object makes no call of Go
+// once its keys are kept. Every answer is Node's and the interpreter's,
+// idle and while the collector marks.
+func TestJITForInStartRecord(t *testing.T) {
+	// Serial: the write-barrier flag (jitMarkingForTest).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			var rounds []string
+			for range 30 {
+				rounds = append(rounds, "all()", "count(o, 200)", "count(p, 200)")
+			}
+			r := jitAgreesForTest(t, forInRecordSetup, rounds...)
+			v, err := r.Run(compileForTest(t, "all()"))
+			if err != nil || v.String().Go() != forInRecordWant {
+				t.Fatalf("all() = %v, %v; want Node's %s", v, err, forInRecordWant)
+			}
+			for _, c := range []struct {
+				src, want string
+			}{
+				{`''+count(o, 1000)`, "9000"},
+				{`''+count(p, 1000)`, "9000"},
+			} {
+				v, calls := jitCountGoCalls(t, r, c.src)
+				if v.String().Go() != c.want {
+					t.Fatalf("%s = %v, want %s", c.src, v, c.want)
+				}
+				// A thousand loops, the first making the keys, each
+				// started and stepped natively after: at most a loop's
+				// polls are calls of Go.
+				if calls > 10 {
+					t.Errorf("%s made %d calls of Go; want none a loop", c.src, calls)
+				}
+			}
+		})
+	}
+}

@@ -434,7 +434,15 @@ func (r *Runtime) recordForInAt(o *Object, v *Value) (*forInKeys, *shape) {
 		return c, nil
 	}
 	if word {
-		r.dictKeys = dictKeys{shape: remember(s), keys: c, word: true, bits: b}
+		// Where the record is in the table, while the layout's places
+		// stay where they are (not a loose one's), and its count of
+		// indices: what the JIT's forInStart gives a cursor over an
+		// object of the layout whose record is still b.
+		at := -1
+		if !s.loose {
+			at = int(uintptr(unsafe.Pointer(v)) - uintptr(unsafe.Pointer(o.valp)))
+		}
+		r.dictKeys = dictKeys{shape: remember(s), keys: c, word: true, bits: b, at: at, n: bits.OnesCount64(b)}
 	} else {
 		r.dictKeys = dictKeys{shape: remember(s), keys: c, rec: e, ver: e.ver}
 	}
