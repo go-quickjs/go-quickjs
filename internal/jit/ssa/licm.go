@@ -18,7 +18,8 @@ package ssa
 // boxes (sinkLoopBoxes sinks them), constants other than up to two nonzero
 // doubles per innermost loop, and cells (rematerializeUpvalues
 // reads them again near each use): the guards and reads of the loop's
-// invariants leave it by the peeled iteration's (peel.go). A value moved
+// invariants leave it by the peeled iteration's (peel.go), but a loop's
+// cursor's guard, which goes onto the edges into the loop (entryGuards). A value moved
 // changes no state: it is the same value, defined earlier, and every state
 // that names it is after it.
 //
@@ -292,4 +293,136 @@ func invariantIn(v *Value, l int, inLoop func(*Block, int) bool) bool {
 // an int64 word.
 func numberConst(v *Value) bool {
 	return v.Op == OpConstF64 || v.Op == OpConstI32 || v.Op == OpConstI64
+}
+
+// entryGuards moves each loop's guard of its cursor (OpCursorOf) out of
+// the loop, onto every edge into its header from outside it: the block
+// before the loop, an entry block for code compiled for the loop or for a
+// generator resumed at it. The guard is its step's, the header's first
+// value but its phis, so that an exit there resumes the interpreter at the
+// step with nothing of the turn done; on an edge into the header, the
+// exit is the same with the slots of that edge: each of the header's phis
+// in the state is its value on the edge. The cursor is the same value on
+// every turn where only the loop's start writes its register: defined
+// before the loop, not a phi of the header's, which then dominates the
+// loop's every step with a guard on every way in, and the step relies on
+// it (mir's iterStep reads the cursor's pointer word unchecked). A phi
+// of the header's of the cursor that every back edge brings back as it
+// found it -- a loop entered at its start and by code compiled for it --
+// is one of the values the edges in bring, each checked on its edge.
+// Where the phi takes another value on a back edge -- an entry inside the
+// loop, a generator resumed there -- or an edge in is not the only way
+// out of its block, or the state names a value of the loop's but the
+// header's phis, the guard stays where it is, checking every turn. A copy of the loop's
+// body peeled for it (peel.go) had cost the code a turn's size, which the
+// guard on the way in does not.
+func entryGuards(f *Func, dom *domTree, lf *loopForest) {
+	for _, hid := range lf.header {
+		h := f.Blocks[hid]
+		for i, g := range h.Values {
+			if g.Op == OpPhi || entryRemade(g) {
+				continue
+			}
+			if g.Op == OpCursorOf && g.State != nil && g.State.Inline == nil {
+				entryGuard(f, dom, h, i, g)
+			}
+			break
+		}
+	}
+}
+
+// entryRemade reports whether v, of a header before its cursor's guard,
+// is one an edge into the header makes again for the guard's state there:
+// a box of a number or a boolean, a constant or a pure value (hoistable),
+// none of which can exit.
+func entryRemade(v *Value) bool {
+	if v.State != nil {
+		return false
+	}
+	switch v.Op {
+	case OpBoxF64, OpBoxBool, OpConst, OpConstF64, OpConstI32:
+		return true
+	}
+	return hoistable(v)
+}
+
+// entryGuard moves g, the cursor's guard at h.Values[i], onto the edges
+// into header h from outside its loop, where it can (entryGuards).
+func entryGuard(f *Func, dom *domTree, h *Block, i int, g *Value) {
+	// The cursor: defined before the loop, or a phi of the header's that
+	// every back edge brings back as it found it, of what each edge in
+	// brings, which that edge's guard checks.
+	x := g.Args[0]
+	if x.Block == h {
+		if x.Op != OpPhi {
+			return
+		}
+		for k := range h.Preds {
+			if backEdge(dom, h, k) && x.Args[k] != x {
+				return
+			}
+		}
+	}
+	for k, p := range h.Preds {
+		if !backEdge(dom, h, k) && (p.Kind != BlockPlain || len(p.Succs) != 1) {
+			return
+		}
+	}
+	// The state's values of the header's are its phis and what it makes
+	// of them before the guard (entryRemade), which each edge makes again.
+	for _, v := range g.State.All() {
+		if v != nil && v.Block == h && v.Op != OpPhi && !entryRemade(v) {
+			return
+		}
+	}
+	for k, p := range h.Preds {
+		if backEdge(dom, h, k) {
+			continue
+		}
+		// at is v as edge k brings it: a phi's value on it, a value the
+		// header makes made again at its end, of what the edge brings.
+		var made []*Value
+		var at func(v *Value) *Value
+		at = func(v *Value) *Value {
+			if v == nil || v.Block != h {
+				return v
+			}
+			if v.Op == OpPhi {
+				return v.Args[k]
+			}
+			for j := 0; j+1 < len(made); j += 2 {
+				if made[j] == v {
+					return made[j+1]
+				}
+			}
+			args := make([]*Value, len(v.Args))
+			for j, a := range v.Args {
+				args[j] = at(a)
+			}
+			if v.Op == OpBoxF64 || v.Op == OpBoxBool {
+				// The edge's block's own box of the value, where it has one.
+				for _, u := range p.Values {
+					if u.Op == v.Op && len(u.Args) == 1 && u.Args[0] == args[0] {
+						made = append(made, v, u)
+						return u
+					}
+				}
+			}
+			w := f.newValue(p, v.Op, v.Type, args...)
+			w.Aux, w.Const, w.Index, w.Key, w.Epoch, w.Known = v.Aux, v.Const, v.Index, v.Key, v.Epoch, v.Known
+			made = append(made, v, w)
+			return w
+		}
+		st := f.newState(*g.State)
+		f.openEdit()
+		for j, v := range g.State.All() {
+			if v != nil && v.Block == h {
+				f.setSlot(st, j, at(v))
+			}
+		}
+		w := f.newValue(p, OpCursorOf, g.Type, at(x))
+		w.Aux, w.State = g.Aux, st
+	}
+	x.Uses--
+	h.Values = append(h.Values[:i], h.Values[i+1:]...)
 }

@@ -7224,7 +7224,8 @@ func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 	if v.Calls()[0].Cursor {
 		// A cursor, which a guard found (cursorOf): its pointer word in
 		// scratchB still where the guard's code ended right before, in
-		// the block, a loop's first turn's; read again otherwise.
+		// the block, a guard left in its loop's header; read again
+		// otherwise, past a guard on the way into the loop.
 		if g := c.cursorGuard; g == nil || g.Args[0] != x || g.Block != v.Block || c.cursorEnd != c.a.Len() {
 			c.refWord(x)
 		}

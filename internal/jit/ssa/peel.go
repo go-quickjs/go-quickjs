@@ -1029,6 +1029,11 @@ func (b *builder) peelGuard(h, first *Block, mark int32, blocks []*Block) (g, be
 			if len(v.Args) != 1 || v.Known || v.State == nil || !v.Op.isGuard() || v.Op.readsMemory() {
 				continue
 			}
+			if v.Op == OpCursorOf {
+				// The loop's cursor's, which Optimize moves onto the edges
+				// into the loop (entryGuards): no copy is made for it.
+				continue
+			}
 			// Not an object made before the loop found to be one
 			// (madeBefore), which its allocation answers, peeled or not:
 			// any other guard of it is a guard still, and so is every

@@ -8693,8 +8693,9 @@ func (b *builder) iterStep(blk *Block, pc int, in ir.Instruction, operand func(i
 	}
 	x := operand(in.Left)
 	// A loop's step: its operand a cursor, which only the loop's start
-	// writes (OpCursorOf), checked by a guard of its own, which a loop
-	// peeled for it checks once, before the loop, rather than every step.
+	// writes (OpCursorOf), checked by a guard of its own, which Optimize
+	// moves onto the edges into the loop (entryGuards), so that it checks
+	// once, before the loop, rather than every step.
 	cursor := !in.When && !in.Rest && b.f.Keeps < b.f.keepLimit()
 	if cursor {
 		gd.guard(OpCursorOf, None, ir.HostExit, x)

@@ -257,6 +257,7 @@ rounds:
 		removeDead(f)
 	}
 	licm(f, dom, &sc.facts.loops)
+	entryGuards(f, dom, &sc.facts.loops)
 	numberEqualities(f)
 	f.checkPass("numberEqualities")
 	sinkBranchControls(f)
