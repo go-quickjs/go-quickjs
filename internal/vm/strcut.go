@@ -74,6 +74,9 @@ func keptCut[_ any](s, v *String) *String {
 	if int64(n) >= root-root/2 {
 		out = new(String)
 		*out = *v
+		// v was just made: code units it has are its parent's
+		// (withUnitsOf), which nothing counts and which it does not keep.
+		out.aux = nil
 		out.ropes = mark
 	} else {
 		var b []byte

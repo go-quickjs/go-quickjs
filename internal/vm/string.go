@@ -35,9 +35,11 @@ type String struct {
 	left *String
 	// aux is a rope's right side, *String, or a flat string's code units,
 	// *uint16, once units or codeUnits has made them, length of them
-	// (units16): one word for the two, which no string has both of. Kept
-	// apart, a String took 56 bytes, Go's size class of 64; one word, 48,
-	// the class below -- every string, and the node every += makes.
+	// (units16): its own, or, for a cut by Substring, those of the string
+	// it was cut from, from where it begins (withUnitsOf). One word for the
+	// two, which no string has both of. Kept apart, a String took 56 bytes,
+	// Go's size class of 64; one word, 48, the class below -- every string,
+	// and the node every += makes.
 	aux unsafe.Pointer
 	// length is the length in UTF-16 code units, and is always valid, rope or
 	// not, so that .length never forces a flatten.
@@ -956,7 +958,7 @@ func (s *String) Substring(start, end int) *String {
 		return &String{s: s.s[start:end], length: end - start, ascii: true}
 	}
 	if from, to, ascii, ok := s.sharedSubstring(start, end); ok {
-		return s.cut(new(String), from, to, end-start, ascii)
+		return s.cut(new(String), from, to, end-start, ascii).withUnitsOf(s, start)
 	}
 	if s.threeByteUnits() {
 		// Keep a distant cut independent of the original allocation,
@@ -976,7 +978,11 @@ func (s *String) Substring(start, end int) *String {
 
 // substringInto is Substring written into dst where it would make a String
 // of its own, which is then dst; a caller with room for one in an allocation
-// it makes anyway saves the String one.
+// it makes anyway saves the String one. A cut so, a piece of a match's
+// result, does not take s's code units (withUnitsOf): pieces are short and
+// many to a match, and each pointer would keep all of s's units alive for
+// its few and be one more for the collector to mark -- a split of text not
+// ASCII into its pieces ran 6% slower so, for no copy saved in any suite.
 func (s *String) substringInto(dst *String, start, end int) *String {
 	if start < 0 || end > s.length || start >= end || start == 0 && end == s.length {
 		return s.Substring(start, end)
@@ -990,6 +996,19 @@ func (s *String) substringInto(dst *String, start, end int) *String {
 		return s.cut(dst, from, to, end-start, ascii)
 	}
 	return s.Substring(start, end)
+}
+
+// withUnitsOf has c, a cut of s not ASCII that begins at s's code unit
+// start, share s's code units, where s has made them: a pointer into them,
+// which every reader of c's units, native code's too, reads as c's own
+// length of them. A lexer's chunk = code.slice(i), matched by a pattern,
+// takes the source's so, rather than make a copy of all of the rest of the
+// source for each token. They keep s's alive, as c's bytes keep s's bytes.
+func (c *String) withUnitsOf(s *String, start int) *String {
+	if u := s.units16(); u != nil && !c.ascii {
+		c.aux = unsafe.Pointer(&unsafe.Slice(u, s.length)[start])
+	}
+	return c
 }
 
 // cut makes dst bytes [from, to) of s, length code units long, as
