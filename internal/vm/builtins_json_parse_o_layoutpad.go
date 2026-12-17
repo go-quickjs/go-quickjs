@@ -2,7 +2,7 @@
 
 package vm
 
-// layoutPadJO is the layout lock's pad JO, after builtins_json_parse.go, before builtins_json_parse_object.go: the JSON parser after parseValueAt, parseObject first, its arrays, strings and numbers, and the built-ins after it up to BM.
+// layoutPadJO is the layout lock's pad JO, after builtins_json_parse_at.go, before builtins_json_parse_object.go: JSON.parse's objects and arrays, parseObject first.
 // It is never called: see internal/cmd/layoutpad.
 //
 //go:noinline

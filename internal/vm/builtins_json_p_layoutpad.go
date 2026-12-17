@@ -2,7 +2,7 @@
 
 package vm
 
-// layoutPadJP is the layout lock's pad JP, after builtins_json_elements.go, before builtins_json_parse.go: JSON.parse's parser, parseJSON first, up to parseValueAt.
+// layoutPadJP is the layout lock's pad JP, after builtins_json_escape.go, before builtins_json_parse.go: JSON.parse's parser, parseJSON first, up to PV.
 // It is never called: see internal/cmd/layoutpad.
 //
 //go:noinline

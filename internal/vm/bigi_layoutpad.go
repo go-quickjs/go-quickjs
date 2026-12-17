@@ -2,7 +2,7 @@
 
 package vm
 
-// layoutPadI is the layout lock's pad I, after atom.go, before bigint.go: the BigInts' arithmetic, bigParts and bigOp.
+// layoutPadI is the layout lock's pad I, after atom_names.go, before bigint.go: the BigInts' arithmetic, bigParts and bigOp.
 // It is never called: see internal/cmd/layoutpad.
 //
 //go:noinline

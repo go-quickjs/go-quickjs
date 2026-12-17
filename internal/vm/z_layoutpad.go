@@ -690,6 +690,9 @@ func init() {
 		if layoutPadNA >= 0 {
 			layoutPadA()
 		}
+		if layoutPadNAN >= 0 {
+			layoutPadAN()
+		}
 		if layoutPadNI >= 0 {
 			layoutPadI()
 		}
@@ -708,11 +711,23 @@ func init() {
 		if layoutPadNJE >= 0 {
 			layoutPadJE()
 		}
+		if layoutPadNJQ >= 0 {
+			layoutPadJQ()
+		}
 		if layoutPadNJP >= 0 {
 			layoutPadJP()
 		}
+		if layoutPadNPV >= 0 {
+			layoutPadPV()
+		}
 		if layoutPadNJO >= 0 {
 			layoutPadJO()
+		}
+		if layoutPadNPS >= 0 {
+			layoutPadPS()
+		}
+		if layoutPadNPN >= 0 {
+			layoutPadPN()
 		}
 		if layoutPadNBM >= 0 {
 			layoutPadBM()

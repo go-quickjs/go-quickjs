@@ -2,7 +2,7 @@
 
 package vm
 
-// layoutPadJE is the layout lock's pad JE, after builtins_json.go, before builtins_json_elements.go: the JSON encoder after encodeObject, encodeElements first, and its strings' escaping, jsonEscapeWide.
+// layoutPadJE is the layout lock's pad JE, after builtins_json.go, before builtins_json_elements.go: the JSON encoder after encodeObject, encodeElements first.
 // It is never called: see internal/cmd/layoutpad.
 //
 //go:noinline
