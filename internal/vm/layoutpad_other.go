@@ -40,6 +40,9 @@ const (
 	layoutPadNJO  = -1
 	layoutPadNGJO = -1
 	layoutPadNMJO = -1
+	layoutPadNPE  = -1
+	layoutPadNGPE = -1
+	layoutPadNMPE = -1
 	layoutPadNPS  = -1
 	layoutPadNGPS = -1
 	layoutPadNMPS = -1

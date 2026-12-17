@@ -156,6 +156,13 @@
 # json_stringify_unique ran as many instructions with writeLayout 256
 # bytes on as with it here, and 245 of its macro-ops per 1,000 came from
 # the legacy decoder there against 32 here, on a Ryzen 9 9950X3D2.
+# PE holds parseEntries, and parseArray after it
+# (builtins_json_parse_object_e.go), at 59758bb37's offsets against
+# parseObject (JO) and jsonPlainEnd (PS): the parse of objects with index
+# keys grew the code between JO and PS by up to 1,856 bytes, the hot
+# functions' code the same, and json_parse_unicode's macro-ops from the
+# legacy decoder went from 37 per 1,000 instructions with the JIT, on a
+# Ryzen 9 9950X3D2, to 302 at ecef0aad7.
 # JQ holds JSON.stringify's quoting there too, appendJSONString first,
 # with growJSON and the escapers after it (builtins_json_escape.go):
 # the index keys' record grew jsonLayoutOf and writeLayout before them
@@ -257,6 +264,7 @@ anchor JQ 0x00f00 @0x140326f00 github.com/go-quickjs/go-quickjs/internal/vm.appe
 anchor JP 0x00de0 @0x140327de0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).parseJSON
 anchor PV 0x004e0 @0x1403294e0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseValueAt
 anchor JO 0x007c0 @0x14032a7c0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseObject
+anchor PE 0x00820 @0x14032b820 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseEntries
 anchor PS 0x005a0 @0x14032d5a0 github.com/go-quickjs/go-quickjs/internal/vm.jsonPlainEnd
 anchor PN 0x00b40 @0x14032fb40 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseNumber
 anchor C  0x00800 @0x140358800 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
@@ -317,6 +325,7 @@ anchor JQ 0x00f00 @0x14073cf00 github.com/go-quickjs/go-quickjs/internal/vm.appe
 anchor JP 0x00de0 @0x14073dde0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).parseJSON
 anchor PV 0x004e0 @0x14073f4e0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseValueAt
 anchor JO 0x007c0 @0x1407407c0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseObject
+anchor PE 0x00820 @0x140745820 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseEntries
 anchor PS 0x005a0 @0x1407435a0 github.com/go-quickjs/go-quickjs/internal/vm.jsonPlainEnd
 anchor PN 0x00b40 @0x140745b40 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseNumber
 anchor C  0x00800 @0x14076e800 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
@@ -389,6 +398,7 @@ anchor JQ 0x00140 @0x71e140 github.com/go-quickjs/go-quickjs/internal/vm.appendJ
 anchor JP 0x00020 @0x71f020 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).parseJSON
 anchor PV 0x00720 @0x720720 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseValueAt
 anchor JO 0x00a00 @0x721a00 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseObject
+anchor PE 0x00a60 @0x722a60 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseEntries
 anchor PS 0x007e0 @0x7247e0 github.com/go-quickjs/go-quickjs/internal/vm.jsonPlainEnd
 anchor PN 0x00d80 @0x726d80 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseNumber
 anchor C  0x00a40 @0x74fa40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
@@ -449,6 +459,7 @@ anchor JQ 0x00140 @0xb07140 github.com/go-quickjs/go-quickjs/internal/vm.appendJ
 anchor JP 0x00020 @0xb08020 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).parseJSON
 anchor PV 0x00720 @0xb09720 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseValueAt
 anchor JO 0x00a00 @0xb0aa00 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseObject
+anchor PE 0x00a60 @0xb0ea60 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseEntries
 anchor PS 0x007e0 @0xb0d7e0 github.com/go-quickjs/go-quickjs/internal/vm.jsonPlainEnd
 anchor PN 0x00d80 @0xb0fd80 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseNumber
 anchor C  0x00a40 @0xb38a40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
@@ -521,6 +532,7 @@ anchor JQ 0x00f00 @0x140326f00 github.com/go-quickjs/go-quickjs/internal/vm.appe
 anchor JP 0x00de0 @0x140327de0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).parseJSON
 anchor PV 0x004e0 @0x1403294e0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseValueAt
 anchor JO 0x007c0 @0x14032a7c0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseObject
+anchor PE 0x00820 @0x14032b820 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseEntries
 anchor PS 0x005a0 @0x14032d5a0 github.com/go-quickjs/go-quickjs/internal/vm.jsonPlainEnd
 anchor PN 0x00b40 @0x14032fb40 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseNumber
 anchor C  0x00800 @0x140358800 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
@@ -581,6 +593,7 @@ anchor JQ 0x00f00 @0x140741f00 github.com/go-quickjs/go-quickjs/internal/vm.appe
 anchor JP 0x00de0 @0x140742de0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).parseJSON
 anchor PV 0x004e0 @0x1407444e0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseValueAt
 anchor JO 0x007c0 @0x1407457c0 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseObject
+anchor PE 0x00820 @0x14074a820 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseEntries
 anchor PS 0x005a0 @0x1407485a0 github.com/go-quickjs/go-quickjs/internal/vm.jsonPlainEnd
 anchor PN 0x00b40 @0x14074ab40 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseNumber
 anchor C  0x00800 @0x140773800 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
@@ -653,6 +666,7 @@ anchor JQ 0x00140 @0x71d140 github.com/go-quickjs/go-quickjs/internal/vm.appendJ
 anchor JP 0x00020 @0x71e020 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).parseJSON
 anchor PV 0x00720 @0x71f720 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseValueAt
 anchor JO 0x00a00 @0x720a00 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseObject
+anchor PE 0x00a60 @0x721a60 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseEntries
 anchor PS 0x007e0 @0x7237e0 github.com/go-quickjs/go-quickjs/internal/vm.jsonPlainEnd
 anchor PN 0x00d80 @0x725d80 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseNumber
 anchor C  0x00a40 @0x74ea40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
@@ -713,6 +727,7 @@ anchor JQ 0x00140 @0xb0e140 github.com/go-quickjs/go-quickjs/internal/vm.appendJ
 anchor JP 0x00020 @0xb0f020 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).parseJSON
 anchor PV 0x00720 @0xb10720 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseValueAt
 anchor JO 0x00a00 @0xb11a00 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseObject
+anchor PE 0x00a60 @0xb15a60 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseEntries
 anchor PS 0x007e0 @0xb147e0 github.com/go-quickjs/go-quickjs/internal/vm.jsonPlainEnd
 anchor PN 0x00d80 @0xb16d80 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonParser).parseNumber
 anchor C  0x00a40 @0xb3fa40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo

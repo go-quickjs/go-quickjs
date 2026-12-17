@@ -726,6 +726,9 @@ func init() {
 		if layoutPadNJO >= 0 {
 			layoutPadJO()
 		}
+		if layoutPadNPE >= 0 {
+			layoutPadPE()
+		}
 		if layoutPadNPS >= 0 {
 			layoutPadPS()
 		}

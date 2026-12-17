@@ -191,6 +191,7 @@ var positions = []position{
 	{"JP", "builtins_json_p_layoutpad.go", "after builtins_json_escape.go, before builtins_json_parse.go: JSON.parse's parser, parseJSON first, up to PV"},
 	{"PV", "builtins_json_parse_a_layoutpad.go", "after builtins_json_parse.go, before builtins_json_parse_at.go: JSON.parse's values, parseValueAt"},
 	{"JO", "builtins_json_parse_o_layoutpad.go", "after builtins_json_parse_at.go, before builtins_json_parse_object.go: JSON.parse's objects and arrays, parseObject first"},
+	{"PE", "builtins_json_parse_object_a_layoutpad.go", "after builtins_json_parse_object.go, before builtins_json_parse_object_e.go: JSON.parse's objects past their layouts and its arrays, parseEntries first, parseArray"},
 	{"PS", "builtins_json_parse_s_layoutpad.go", "after builtins_json_parse_object.go, before builtins_json_parse_str.go: JSON.parse's strings, jsonPlainEnd"},
 	{"PN", "builtins_json_parse_t_layoutpad.go", "after builtins_json_parse_str.go, before builtins_json_parse_tnum.go: JSON.parse's numbers, parseNumber, and the built-ins after it up to BM"},
 	{"BM", "builtins_ma_layoutpad.go", "after builtins_json_parse_tnum.go, before builtins_map.go: a Map's and a Set's lookups, (*jsMap).find"},

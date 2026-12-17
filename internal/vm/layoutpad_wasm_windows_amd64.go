@@ -41,6 +41,9 @@ const (
 	layoutPadNJO  = 577
 	layoutPadNGJO = -1
 	layoutPadNMJO = -1
+	layoutPadNPE  = 64
+	layoutPadNGPE = -1
+	layoutPadNMPE = -1
 	layoutPadNPS  = 532
 	layoutPadNGPS = -1
 	layoutPadNMPS = -1
