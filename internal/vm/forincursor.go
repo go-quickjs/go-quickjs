@@ -163,7 +163,7 @@ func dictForIn[_ any](r *Runtime, o *Object) (*forInKeys, *shape) {
 	if s == nil || !s.unique || s.loose {
 		return nil, nil
 	}
-	if d := &r.dictKeys; d.shape == s && s.seen && d.rec == nil {
+	if d := &r.dictKeys; d.shape == s && s.seen() && d.rec == nil {
 		return d.keys, s
 	}
 	ks, ok := r.tableKeys(o)

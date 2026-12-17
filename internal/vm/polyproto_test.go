@@ -206,8 +206,8 @@ func TestPolyProtoLayout(t *testing.T) {
 	if got := v.String().Go(); got != "460" {
 		t.Fatalf("sum %s, want 460", got)
 	}
-	if !a.shape.seen || a.flags&objPolyProto == 0 {
-		t.Errorf("a: seen %v, poly %v; want its layout remembered for its own property", a.shape.seen, a.flags&objPolyProto != 0)
+	if !a.shape.seen() || a.flags&objPolyProto == 0 {
+		t.Errorf("a: seen %v, poly %v; want its layout remembered for its own property", a.shape.seen(), a.flags&objPolyProto != 0)
 	}
 	for _, fn := range []string{"own", "up"} {
 		for i, c := range globalObject(r, fn).fn().closure.ic {

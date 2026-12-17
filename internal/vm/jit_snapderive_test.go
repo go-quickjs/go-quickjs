@@ -239,7 +239,7 @@ func TestJITSnapshotDerivesFromItsCopy(t *testing.T) {
 				}
 				for _, l := range []jitSnapLists{own, kept} {
 					for _, sh := range l.shapes {
-						if sh != nil && sh.unique && !sh.seen {
+						if sh != nil && sh.unique && !sh.seen() {
 							t.Errorf("%s, %d callees deep: %s(%d) keeps a unique shape no cache remembered", cl.fn.Name, q.s.depth, jitSnapNames[q.m], q.arg)
 						}
 					}

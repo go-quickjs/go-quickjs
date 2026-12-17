@@ -191,9 +191,9 @@ func TestRegExpPristineRealms(t *testing.T) {
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	p, ctor := r.proto.regexp, r.proto.regexpCtor
-	if !p.shape.pristine || !ctor.shape.pristine || !p.shape.seen || !p.shape.unique {
+	if !p.shape.pristine || !ctor.shape.pristine || !p.shape.seen() || !p.shape.unique {
 		t.Fatalf("RegExp.prototype pristine %v (seen %v, unique %v), RegExp pristine %v",
-			p.shape.pristine, p.shape.seen, p.shape.unique, ctor.shape.pristine)
+			p.shape.pristine, p.shape.seen(), p.shape.unique, ctor.shape.pristine)
 	}
 	if int(p.valn) <= pristineMinProps || int(ctor.valn) <= pristineMinProps {
 		t.Fatalf("RegExp.prototype has %d properties, RegExp %d: no more than native code searches", int(p.valn), int(ctor.valn))

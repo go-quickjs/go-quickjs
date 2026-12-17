@@ -91,10 +91,8 @@ type shape struct {
 	// nextFlags and nextKey are the edge of next (nextEdge), kept apart from
 	// it where they leave no padding.
 	nextFlags propFlags
-	// seen says a cache has remembered the shape: a unique shape that is
-	// seen is replaced, rather than changed, when its object's layout
-	// changes. Each place that keeps a shape sets it, by remember.
-	seen bool
+	// marks is what is known of the shape's use, a bit each (shapeMarks).
+	marks shapeMarks
 	// slack is, on a root, how many properties its objects have come to
 	// need: the most an object of it has had when it outgrew the room it
 	// was made with, or, on a constructor's once its first objects are
@@ -971,10 +969,27 @@ func (s *shape) written() {
 // remember is s, marked as kept by a cache, for the cache to keep.
 func remember(s *shape) *shape {
 	if s != nil {
-		s.seen = true
+		s.marks |= shapeSeen
 	}
 	return s
 }
+
+// shapeMarks is what is known of a shape's use, a bit each.
+type shapeMarks uint8
+
+const (
+	// shapeSeen says a cache has remembered the shape: a unique shape that
+	// is seen is replaced, rather than changed, when its object's layout
+	// changes. Each place that keeps a shape sets it, by remember.
+	shapeSeen shapeMarks = 1 << iota
+	// shapeJSONMet says, on a shared shape with no jsonLayout, that
+	// JSON.stringify has met an object of it (jsonLayoutOf): the next
+	// object of it it meets has one made.
+	shapeJSONMet
+)
+
+// seen reports whether a cache has remembered s (shapeSeen).
+func (s *shape) seen() bool { return s.marks&shapeSeen != 0 }
 
 // newUniqueShape makes a shape of its own for an object of the given keys,
 // keeping its index.
@@ -1161,7 +1176,7 @@ func (o *Object) shapeAdded(k propKey) {
 	}
 	if s.unique {
 		s.protoChanged()
-		if s.seen && (s.tree == nil || !s.tree.building) {
+		if s.seen() && (s.tree == nil || !s.tree.building) {
 			// A new identity, so that what was cached of the old one misses.
 			ns := newUniqueShape(s.tree, s.proto, s.keys[:s.n], s.index)
 			// The prototype's roots and side go with its layout (passSide).
@@ -1253,7 +1268,7 @@ func (o *Object) layoutChanged() {
 		}
 		return
 	}
-	if s.unique && !s.seen {
+	if s.unique && !s.seen() {
 		// No cache has remembered the layout, so none can take it for what
 		// it was: it changes in place.
 		if s.index == nil && int(o.valn) > linearScanLimit {

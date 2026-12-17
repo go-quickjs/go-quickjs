@@ -50,9 +50,9 @@ func armObject[_ any](r *Runtime, o *Object, lists ...[]builtinProp) {
 	}
 	// A layout of its own that no cache has seen: the old one remembered,
 	// the change is to a new one.
-	s.seen = true
+	s.marks |= shapeSeen
 	o.layoutChanged()
 	ns := o.shape
-	ns.seen = true
+	ns.marks |= shapeSeen
 	ns.pristine = true
 }

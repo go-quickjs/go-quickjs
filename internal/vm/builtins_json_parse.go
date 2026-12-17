@@ -74,7 +74,6 @@ type jsonParser struct {
 const (
 	jsonHintBits = 7
 	jsonKeyBits  = 8
-	jsonMetBits  = 12
 )
 
 // jsonState is what JSON keeps from one call to the next, made at its first
@@ -85,10 +84,9 @@ type jsonState struct {
 	keys [1 << jsonKeyBits]Atom
 	// values is a parser's scratch between calls, empty.
 	values []Value
-	// met is the layouts met once, as bits (metBefore), and metCount how
-	// many are set.
-	met      [1 << (jsonMetBits - 6)]uint64
-	metCount int
+	// metOn is the address of the object whose layout metBefore noted
+	// last, which holds no object.
+	metOn uintptr
 	// enc is an encoder between calls: a call made from a toJSON, a
 	// replacer or a getter, while another is out, makes its own.
 	enc *jsonEncoder

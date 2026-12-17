@@ -98,7 +98,7 @@ func TestJITSnapshotPropertyUniqueShape(t *testing.T) {
 	if sh == nil || !sh.unique {
 		t.Skipf("the prototype's shape is not unique: %+v", sh)
 	}
-	sh.seen = false
+	sh.marks &^= shapeSeen
 	var write int
 	for rpc, w := range c.rc.Code {
 		if w.Op() == bytecode.RSetProp || w.Op() == bytecode.RAddProp {
@@ -109,7 +109,7 @@ func TestJITSnapshotPropertyUniqueShape(t *testing.T) {
 	pSite := jitPolySiteAt(fb.fb.e, write)
 	pSite.adds = append(pSite.adds, jitDeepAdd{from: from, next: from, up: [jitAddDepth]*Object{proto}, shapes: [jitAddDepth]*shape{sh}, n: 1})
 	snap := jitRegSnapshotOf(fb, p)
-	if !sh.seen {
+	if !sh.seen() {
 		t.Fatal("the gather left the chain's unique shape unremembered")
 	}
 	// Changed after: another shape, not the one remembered changed in place.

@@ -522,7 +522,7 @@ func TestJITMegamorphicCacheFills(t *testing.T) {
 	if _, ok := find(small, "a"); ok {
 		t.Error("a small object's property in the cache")
 	}
-	if !big.shape.seen {
+	if !big.shape.seen() {
 		t.Error("a shape the cache names not remembered")
 	}
 }

@@ -255,29 +255,31 @@ func (r *Runtime) jsonLayoutOf(o *Object) *jsonLayout {
 	if sd := s.side; sd != nil && sd.json != nil {
 		return sd.json
 	}
-	if !r.jsonCaches().metBefore(s) {
+	if !r.jsonCaches().metBefore(s, o) {
 		return nil
 	}
 	return r.newJSONLayout(o)
 }
 
 // metBefore reports whether a layout with no jsonLayout has been met before,
-// and notes that it has: most are, and those made for one object -- with keys
-// of its own, or of a document written once -- are spared what a jsonLayout
-// costs to make and to keep. Layouts are told apart by a hash of their address
-// and each one's bit stands till the bits are cleared, so that one may be
-// taken for another, which only makes its record sooner.
-func (st *jsonState) metBefore(s *shape) bool {
-	h := uint64(uintptr(unsafe.Pointer(s))) * 0x9E3779B97F4A7C15 >> (64 - jsonMetBits)
-	word, bit := &st.met[h/64], uint64(1)<<(h%64)
-	if *word&bit != 0 {
-		return true
+// on an object other than o, and notes that it has been met on o: most
+// layouts are met again, and those made for one object -- with keys of its
+// own, or of a document written once -- are spared what a jsonLayout costs
+// to make and to keep. The walk asks about each object twice, as it looks
+// for its toJSON (lacksToJSON) and as it writes it (encodeObject), one
+// question right after the other: the object whose question noted the
+// layout last is remembered, by its address, so that its second question
+// is not taken for another object's. Asked twice and answered yes, each
+// layout of an object's own keys had a jsonLayout made, its keys and their
+// text, which nothing read again. An address reused for another object
+// after a collection only makes a layout's jsonLayout one object later.
+func (st *jsonState) metBefore(s *shape, o *Object) bool {
+	at := uintptr(unsafe.Pointer(o))
+	if s.marks&shapeJSONMet != 0 {
+		return st.metOn != at
 	}
-	*word |= bit
-	if st.metCount++; st.metCount >= 1<<(jsonMetBits-1) {
-		clear(st.met[:])
-		st.metCount = 0
-	}
+	s.marks |= shapeJSONMet
+	st.metOn = at
 	return false
 }
 

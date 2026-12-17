@@ -255,8 +255,8 @@ func TestShapeSingletonOnOwnPrototype(t *testing.T) {
 	}
 	for _, n := range []string{"c", "l", "s"} {
 		o := globalObject(r, n)
-		if o.shape.loose || !o.shape.seen {
-			t.Errorf("%s: loose %v, seen %v; want a layout a cache remembers", n, o.shape.loose, o.shape.seen)
+		if o.shape.loose || !o.shape.seen() {
+			t.Errorf("%s: loose %v, seen %v; want a layout a cache remembers", n, o.shape.loose, o.shape.seen())
 		}
 	}
 }

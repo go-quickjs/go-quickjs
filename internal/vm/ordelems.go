@@ -414,7 +414,7 @@ func (r *Runtime) recordKeys(o *Object, e *ordElems, keys []Value, atoms []Atom)
 func (r *Runtime) recordForIn(o *Object, e *ordElems) (*forInKeys, *shape) {
 	s := o.shape
 	held := !s.unique || !s.loose
-	if d := &r.dictKeys; held && d.rec == e && d.ver == e.ver && d.shape == s && (!s.unique || s.seen) {
+	if d := &r.dictKeys; held && d.rec == e && d.ver == e.ver && d.shape == s && (!s.unique || s.seen()) {
 		return d.keys, s
 	}
 	n, ok := r.recordKeyCount(o, e)
