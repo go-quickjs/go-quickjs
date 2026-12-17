@@ -296,7 +296,7 @@ func (r *Runtime) tableKeys(o *Object) (forInKeys, bool) {
 // not say.
 func (r *Runtime) shapeKeys(o *Object) *forInKeys {
 	s := o.shape
-	if o.class != ClassObject || len(o.elemsOf()) != 0 || o.flags&objElemRecord != 0 || s == nil || s.unique {
+	if o.class != ClassObject || o.hasIndexed() || s == nil || s.unique {
 		return nil
 	}
 	if sd := s.side; sd == nil || sd.forIn == nil {
@@ -346,7 +346,7 @@ func elemKeysOnly(o *Object) (int, bool) {
 // without being asked: one whose keys are synthesized, or a proxy, which would
 // see itself asked, are not looked at.
 func noEnumerableKeys(o *Object) bool {
-	if o.class != ClassObject && o.class != ClassArray || len(o.elemsOf()) != 0 || o.flags&objElemRecord != 0 || proxyOf(o) != nil {
+	if o.class != ClassObject && o.class != ClassArray || o.hasIndexed() || proxyOf(o) != nil {
 		return false
 	}
 	for _, p := range o.keys() {

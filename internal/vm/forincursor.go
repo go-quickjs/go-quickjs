@@ -115,7 +115,7 @@ func protosNoEnum[_ any](r *Runtime, o *Object) bool {
 	for i := range re.forInChains {
 		if e := &re.forInChains[i]; e.proto == p && e.cell.valid {
 			for cur := p; cur != nil; cur = cur.proto() {
-				if len(cur.elemsOf()) != 0 || cur.flags&objElemRecord != 0 {
+				if cur.hasIndexed() {
 					return false
 				}
 			}

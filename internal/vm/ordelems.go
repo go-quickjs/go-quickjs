@@ -96,6 +96,12 @@ func recordable(o *Object) bool {
 	return o.class == ClassObject && o.flags&objHasExt == 0
 }
 
+// hasIndexed reports whether o has elements or a record of its index keys:
+// one test of its flags where it has neither, as most objects have.
+func (o *Object) hasIndexed() bool {
+	return o.flags&(objHasExt|objElemRecord) != 0 && (o.flags&objElemRecord != 0 || len(o.extAt().elems) != 0)
+}
+
 // hasRecord reports whether o keeps its index keys in a record.
 func (o *Object) hasRecord() bool { return o.flags&objElemRecord != 0 }
 
