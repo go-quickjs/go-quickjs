@@ -189,6 +189,40 @@ func (s *shape) setNext(c *shape, e shapeEdge) {
 	s.next, s.nextKey, s.nextFlags = c, e.key, e.flags
 }
 
+// addMore adds c, the transition out of s by e, to s's transitions past
+// its first (more), and keeps the one by a record's key on s's side too
+// (shapeSide's rec).
+func (s *shape) addMore(c *shape, e shapeEdge) {
+	if s.more == nil {
+		s.more = map[uint64]*shape{}
+	}
+	s.more[e.word()] = c
+	if e == recordEdge {
+		sideOf[struct{}](s).rec = c
+	}
+}
+
+// recordEdge is the edge of the key of an object's record of its index
+// keys (atomElemsSlot, ordelems.go).
+var recordEdge = shapeEdge{atomElemsSlot, propPrivate}
+
+// recordChild is the transition out of s by its objects' record's key
+// (recordEdge), first or not, or nil: of a root, the first transition is
+// most often by a name, the one the program first gave an object of its
+// prototype.
+func (s *shape) recordChild() *shape {
+	if s.next == nil {
+		return nil
+	}
+	if s.nextEdge() == recordEdge {
+		return s.next
+	}
+	if s.side != nil {
+		return s.side.rec
+	}
+	return nil
+}
+
 // shapeSide is what a shape keeps that few shapes have, read off the paths
 // that read a layout: a prototype's roots past the first and its cell, a
 // for-in loop's keys. A shape that has none of them has no side, and is 112
@@ -225,6 +259,12 @@ type shapeSide struct {
 	// keys, the enumerable names of its table, as forIn is a plain
 	// layout's keys (recordNames).
 	recNames *forInKeys
+	// rec is, on a shared layout whose first transition is by another key,
+	// its transition by its objects' record's key (recordEdge), which more
+	// holds too: found without asking the map (recordChild). It holds
+	// nothing more holds not, and a sweep, which makes more's transitions
+	// weak, clears it with them; one taken again sets it again (addMore).
+	rec *shape
 }
 
 // protoCell is a prototype chain's validity cell, as V8's: valid while no
@@ -1047,7 +1087,11 @@ func (s *shape) child(e shapeEdge) *shape {
 		if s.nextEdge() == e {
 			return s.next
 		}
-		if c := s.more[e.word()]; c != nil {
+		if e == recordEdge {
+			if c := s.recordChild(); c != nil {
+				return c
+			}
+		} else if c := s.more[e.word()]; c != nil {
 			return c
 		}
 	}
@@ -1097,10 +1141,7 @@ func (s *shape) child(e shapeEdge) *shape {
 	if s.next == nil {
 		s.setNext(c, e)
 	} else {
-		if s.more == nil {
-			s.more = map[uint64]*shape{}
-		}
-		s.more[e.word()] = c
+		s.addMore(c, e)
 	}
 	return c
 }

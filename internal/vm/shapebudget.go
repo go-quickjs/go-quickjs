@@ -313,6 +313,9 @@ func sweepShapes[_ any](t *shapeTree) {
 			stack = append(stack, c)
 		}
 		s.more = nil
+		if s.side != nil {
+			s.side.rec = nil
+		}
 	}
 	// Each shape's weak transitions that live, counted anew against the
 	// transitions it may have (transitions): the walk set the count of
@@ -382,10 +385,7 @@ func weakChild[_ any](s *shape, e shapeEdge) *shape {
 	if s.next == nil {
 		s.setNext(c, e)
 	} else {
-		if s.more == nil {
-			s.more = map[uint64]*shape{}
-		}
-		s.more[e.word()] = c
+		s.addMore(c, e)
 	}
 	return c
 }

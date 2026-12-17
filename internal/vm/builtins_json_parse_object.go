@@ -240,11 +240,11 @@ func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) *Object {
 	}
 	clear(vals)
 	p.scratch = p.scratch[:mark]
-	if c := o.transition(atomElemsSlot, propPrivate); c != nil && int(o.recBlock) >= k && n < linearScanLimit {
-		// The layout's last transition is to its record's key, as the
-		// objects before this one took it: the record's slot and layout
-		// set here, its values placed by rank in the object's room for
-		// them, as fillWordRecord places them.
+	if c := s.recordChild(); c != nil && int(o.recBlock) >= k && n < linearScanLimit {
+		// The layout has a transition to its record's key, as the objects
+		// before this one took it -- of a root, seldom its first: the
+		// record's slot and layout set here, its values placed by rank in
+		// the object's room for them, as fillWordRecord places them.
 		at := (*Value)(o.recordBlockAt())
 		o.recRoom = o.recBlock
 		o.putVal(wordValue(b, at))
