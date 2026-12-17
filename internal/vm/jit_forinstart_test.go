@@ -99,3 +99,29 @@ func TestJITForInStart(t *testing.T) {
 		})
 	}
 }
+
+// TestJITForInNoKeys is forInNoKeysSetup's loops compiled, idle and while
+// the collector marks: each answer the interpreter's and Node's.
+func TestJITForInNoKeys(t *testing.T) {
+	// Serial: the write-barrier flag (jitMarkingForTest).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			var rounds []string
+			for range 30 {
+				rounds = append(rounds, "run()")
+			}
+			r := jitAgreesForTest(t, forInNoKeysSetup, rounds...)
+			v, err := r.Run(compileForTest(t, "run()"))
+			if err != nil || v.String().Go() != forInNoKeysWant {
+				t.Fatalf("run() = %v, %v; want Node's %s", v, err, forInNoKeysWant)
+			}
+		})
+	}
+}

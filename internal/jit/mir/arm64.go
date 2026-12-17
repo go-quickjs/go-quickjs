@@ -9403,65 +9403,14 @@ func (c *a64Compiler) forInStep(v *ssa.Value, notForIn, slow, done arm64.Label) 
 		}()
 	}
 	c.a.BCond(arm64.LT, indices)
-	// Past the last key, done, whatever the object.
+	// Before layoutEnd, where no key is a record's index, the object of the
+	// keys' layout still; past it, the end or a record's keys, out of line
+	// (other), as amd64's.
 	keep := c.keepDisp(v.Index)
-	end := c.a.NewLabel()
-	c.a.Load(a64C, a64D, in+c.enc.ForInKeys+8)
+	end, other, key := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(a64C, a64D, in+c.enc.ForInLayoutEnd)
 	c.a.Cmp(a64A, a64C, true)
-	c.a.BCond(arm64.GE, end)
-	// An index of an ordinary object's record, walked before its names:
-	// its key, made already, while the record has it among its dense
-	// values, whatever the object's shape (the VM's recordForIn).
-	names, key := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(a64C, a64D, in+c.enc.ForInRecKeys)
-	c.a.Cmp(a64A, a64C, true)
-	c.a.BCond(arm64.GE, names)
-	c.a.Load(a64C, a64D, in+c.enc.ForInAtoms)
-	c.a.AddLsl(a64C, a64C, a64A, 2)
-	c.a.LoadU32(a64C, a64C, 0)
-	c.a.AndImm(a64C, a64C, 1<<31-1, false)
-	c.a.Load(a64B, a64D, in+c.enc.ForInRec)
-	word := c.a.NewLabel()
-	c.a.Cbz(a64B, word, true)
-	c.a.Load(a64A, a64B, c.enc.RecordDense+8)
-	c.a.Cmp(a64C, a64A, true)
-	fail.jump(arm64.HS)
-	c.a.Load(a64A, a64B, c.enc.RecordDense)
-	c.a.AddLsl(a64A, a64A, a64C, 4)
-	c.a.Load(a64B, a64A, c.enc.NumOffset)
-	c.movImm(a64C, c.enc.Uninitialized)
-	c.a.Cmp(a64B, a64C, true)
-	fail.jump(arm64.EQ)
-	c.a.Load(a64A, a64D, c.enc.IterIdx)
-	c.a.B(key)
-	// A record of one word (no record in the cursor): while the object
-	// keeps the shape the keys came from, the word at the cursor's
-	// ForInRecAt in its table has the index's bit.
-	c.a.Bind(word)
-	c.a.Load(a64C, a64D, in+c.enc.ForInShape)
-	c.a.Cbz(a64C, slow, true)
-	c.a.Load(a64A, a64D, in+c.enc.ForInObj)
-	c.a.Load(a64B, a64A, c.enc.ObjectShape)
-	c.a.Cmp(a64B, a64C, true)
-	fail.jump(arm64.NE)
-	c.a.Load(a64A, a64A, c.enc.ObjectProps)
-	c.a.Load(a64C, a64D, in+c.enc.ForInRecAt)
-	c.a.Op(arm64.Add, a64A, a64A, a64C, true)
-	c.a.Load(a64B, a64A, c.enc.NumOffset)
-	// Still of one word: an ordElems's tag has the sign bit set.
-	c.a.Cmp(a64B, arm64.ZR, true)
-	fail.jump(arm64.LT)
-	c.a.Load(a64A, a64D, c.enc.IterIdx)
-	c.a.Load(a64C, a64D, in+c.enc.ForInAtoms)
-	c.a.AddLsl(a64C, a64C, a64A, 2)
-	c.a.LoadU32(a64C, a64C, 0)
-	c.a.AndImm(a64C, a64C, 1<<31-1, false)
-	c.a.ShiftReg(arm64.Lsr, a64B, a64B, a64C, true)
-	c.a.AndImm(a64B, a64B, 1, true)
-	c.a.Cbz(a64B, slow, true)
-	c.a.B(key)
-	// The object of the keys' layout still: nothing deleted from it.
-	c.a.Bind(names)
+	c.a.BCond(arm64.GE, other)
 	c.a.Load(a64C, a64D, in+c.enc.ForInShape)
 	c.a.Cbz(a64C, slow, true)
 	c.a.Load(a64B, a64D, in+c.enc.ForInObj)
@@ -9488,6 +9437,66 @@ func (c *a64Compiler) forInStep(v *ssa.Value, notForIn, slow, done arm64.Label) 
 	c.movImm(a64A, 0)
 	c.a.Store(c.kvr(), keep+c.enc.RefOffset, a64A)
 	c.a.B(done)
+	// Past layoutEnd: past the last key, done, whatever the object; or an
+	// ordinary object's record's keys (the VM's recordForIn), whose shape
+	// is never nil -- a name while the object keeps it, or one of the
+	// record's indices, walked before the names.
+	c.a.Bind(other)
+	// At layoutEnd, the flags still its compare's: the end, as amd64's.
+	c.a.BCond(arm64.EQ, end)
+	rec, ord := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(a64C, a64D, in+c.enc.ForInRecKeys)
+	c.a.Cmp(a64A, a64C, true)
+	c.a.BCond(arm64.LT, rec)
+	c.a.Load(a64C, a64D, in+c.enc.ForInKeys+8)
+	c.a.Cmp(a64A, a64C, true)
+	c.a.BCond(arm64.GE, end)
+	c.a.Load(a64C, a64D, in+c.enc.ForInShape)
+	c.a.Load(a64B, a64D, in+c.enc.ForInObj)
+	c.a.Load(a64B, a64B, c.enc.ObjectShape)
+	c.a.Cmp(a64B, a64C, true)
+	fail.jump(arm64.NE)
+	c.a.B(key)
+	// A record of one word (no record in the cursor): its index's key while
+	// the object keeps the shape and the word at the cursor's ForInRecAt in
+	// its table is the word the keys were made of (ForInRecWord).
+	c.a.Bind(rec)
+	c.a.Load(a64B, a64D, in+c.enc.ForInRec)
+	c.a.Cbnz(a64B, ord, true)
+	c.a.Load(a64C, a64D, in+c.enc.ForInShape)
+	c.a.Load(a64A, a64D, in+c.enc.ForInObj)
+	c.a.Load(a64B, a64A, c.enc.ObjectShape)
+	c.a.Cmp(a64B, a64C, true)
+	fail.jump(arm64.NE)
+	c.a.Load(a64A, a64A, c.enc.ObjectProps)
+	c.a.Load(a64C, a64D, in+c.enc.ForInRecAt)
+	c.a.Op(arm64.Add, a64A, a64A, a64C, true)
+	c.a.Load(a64B, a64A, c.enc.NumOffset)
+	c.a.Load(a64C, a64D, in+c.enc.ForInRecWord)
+	c.a.Cmp(a64B, a64C, true)
+	fail.jump(arm64.NE)
+	c.a.Load(a64A, a64D, c.enc.IterIdx)
+	c.a.B(key)
+	// An ordElems record, in B: its index's key, made already, while the
+	// record has it among its dense values, whatever the object's shape.
+	c.a.Bind(ord)
+	// The step's only read of the keys' atoms: below recKeys, so the walk
+	// has keys, and the atoms are theirs (none is read at no keys).
+	c.a.Load(a64C, a64D, in+c.enc.ForInAtoms)
+	c.a.AddLsl(a64C, a64C, a64A, 2)
+	c.a.LoadU32(a64C, a64C, 0)
+	c.a.AndImm(a64C, a64C, 1<<31-1, false)
+	c.a.Load(a64A, a64B, c.enc.RecordDense+8)
+	c.a.Cmp(a64C, a64A, true)
+	fail.jump(arm64.HS)
+	c.a.Load(a64A, a64B, c.enc.RecordDense)
+	c.a.AddLsl(a64A, a64A, a64C, 4)
+	c.a.Load(a64B, a64A, c.enc.NumOffset)
+	c.movImm(a64C, c.enc.Uninitialized)
+	c.a.Cmp(a64B, a64C, true)
+	fail.jump(arm64.EQ)
+	c.a.Load(a64A, a64D, c.enc.IterIdx)
+	c.a.B(key)
 }
 
 // forInStart is amd64's: a for...in's cursor of its operand taken from the
@@ -9553,10 +9562,11 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.a.Store(a64A, c.enc.IterState+c.enc.IterIdx, arm64.ZR)
 	c.a.Store(a64A, in+c.enc.ForInIndexKeys, arm64.ZR)
 	c.a.Store(a64A, in+c.enc.ForInRecKeys, arm64.ZR)
-	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
-		for _, word := range []int32{8, 16} {
-			c.a.Load(a64C, a64D, f[0]+word)
-			c.a.Store(a64A, in+f[1]+word, a64C)
+	for _, word := range []int32{8, 16} {
+		c.a.Load(a64C, a64D, c.enc.EnumKeys+word)
+		c.a.Store(a64A, in+c.enc.ForInKeys+word, a64C)
+		if word == 8 {
+			c.a.Store(a64A, in+c.enc.ForInLayoutEnd, a64C)
 		}
 	}
 	c.movImm(a64C, c.enc.Object)

@@ -2311,7 +2311,14 @@ type Encoding struct {
 	// holes where it has no index, and nil once it is a dictionary -- or,
 	// for a record of one word, ForInRec nil and the int at ForInRecAt the
 	// offset in the object's table of the value whose number word has a bit
-	// for each index, while the object keeps the shape at ForInShape.
+	// for each index, while the object keeps the shape at ForInShape, and
+	// the uint64 at ForInRecWord that word as the keys were made: each of
+	// its indices is still the object's while the word is still it. The
+	// int at ForInLayoutEnd is where the keys walked as a layout's names
+	// alone end: the keys' count where none is a record's index (an array's
+	// indices' count where it walks those), so that a step there is the
+	// end, and -1 where some are. The shape of a cursor over a record's
+	// keys is never nil.
 	ObjectData                                  int32
 	IterState                                   int32
 	ClassCursor                                 uint8
@@ -2320,7 +2327,7 @@ type Encoding struct {
 	ForInState, ForInKeys, ForInObj, ForInShape int32
 	ForInIndexKeys                              int32
 	ForInRec, ForInRecKeys, RecordDense         int32
-	ForInRecAt                                  int32
+	ForInRecAt, ForInRecWord, ForInLayoutEnd    int32
 	// A record's dictionary, nil while it is dense, is the pointer at
 	// RecordDict, its count of indices the uint32 at RecordN, and the room
 	// its own allocation has for its dense values starts RecordRoom bytes
@@ -2336,8 +2343,9 @@ type Encoding struct {
 	// enum cache is its map's: the layout's side at ShapeSide, nil on most,
 	// a shared layout's (the byte at ShapeUnique 0), and on it, at
 	// SideForIn, the keys, two slices, values at EnumKeys and atoms at
-	// EnumAtoms, nil until a loop has asked for them. The atoms' slice of a
-	// cursor's walk is at ForInAtoms. A prototype chain a loop found no
+	// EnumAtoms, nil until a loop has asked for them. The pointer to the
+	// first atom of a cursor's walk, one a key, is at ForInAtoms, read only
+	// for a key the walk has. A prototype chain a loop found no
 	// enumerable key on is one of the realm's (HostRealm, the runtime's
 	// pointer to it, abi.Context's Host the runtime) ForInChains entries,
 	// ChainSize bytes each: the chain's first object at ChainProto and its

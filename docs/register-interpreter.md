@@ -1267,7 +1267,11 @@ out natively as a shared layout's (`dict_for_in` 71 to 11 ns). So are an
 ordinary object's keys with a record of its index keys (`recordForIn`):
 its indices, then its names, kept for the record as it is and its
 layout; a step hands out an index natively while the record has it among
-its dense values, and a name while the object keeps its layout.
+its dense values, or, of a record of one word, while the object keeps its
+layout and the word is the one the keys were made of, and a name while
+the object keeps its layout. A cursor whose keys hold no record's index
+walks them before `layoutEnd`, asking only the layout; a record's keys
+are told apart past it, out of line.
 
 Cursors are reused rather than made at each loop. A for-in cursor needs no
 closing, but a loop left early marks it done all the same, so that the next

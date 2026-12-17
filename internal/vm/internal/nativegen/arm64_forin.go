@@ -68,51 +68,13 @@ func (g *armGen) forInStep() {
 	g.regA(rW)
 	g.storeValue()
 
-	// The snapshot's next key, while its object keeps the shape the keys
-	// came from.
+	// The snapshot's next key: before layoutEnd a name of its object's
+	// layout while the object keeps the shape the keys came from, as
+	// amd64's.
 	a.Bind(keys)
-	g.cmpMem(rC, rS, offFiKeys+8)
-	a.BCond(GE, end)
-	// An index of an ordinary object's record, walked before its names,
-	// while the record has it among its dense values.
-	names := a.NewLabel()
-	g.cmpMem(rC, rS, offFiRecKeys)
-	a.BCond(GE, names)
-	a.Load(r8, rS, offFiAtoms)
-	a.AddLsl(r9, r8, rC, 2)
-	a.LoadU32(r9, r9, 0)
-	a.AndImm(r9, r9, 1<<31-1, false)
-	a.Load(r8, rS, offFiRec)
-	word := a.NewLabel()
-	a.Cbz(r8, word, true)
-	g.cmpMem(r9, r8, offRecDense+8)
-	a.BCond(HS, g.exit)
-	a.Load(r8, r8, offRecDense)
-	a.AddLsl(r8, r8, r9, 4)
-	a.Load(rD, r8, 0)
-	g.cmpMem(rD, rCtx, ncHole)
-	a.BCond(EQ, g.exit)
-	a.B(have)
-	// A record of one word (no record here): while the object keeps the
-	// shape the keys came from and the word at recAt in its table has the
-	// index's bit.
-	a.Bind(word)
-	a.Load(r8, rS, offFiObj)
-	a.Load(rD, rS, offFiShape)
-	a.Cbz(rD, g.exit, true)
-	g.cmpMem(rD, r8, offObjShape)
-	a.BCond(NE, g.exit)
-	a.Load(r8, r8, offObjValp)
-	g.addMem(r8, rS, offFiRecAt)
-	a.Load(r8, r8, 0)
-	// Still of one word: an ordElems's tag has the sign bit set.
-	a.Cmp(r8, ZR, true)
-	a.BCond(LT, g.exit)
-	a.ShiftReg(Lsr, r8, r8, r9, true)
-	a.AndImm(r8, r8, 1, true)
-	a.Cbz(r8, g.exit, true)
-	a.B(have)
-	a.Bind(names)
+	other := a.NewLabel()
+	g.cmpMem(rC, rS, offFiLayoutEnd)
+	a.BCond(GE, other)
 	a.Load(r8, rS, offFiObj)
 	a.Cbz(r8, have, true)
 	a.Load(r9, rS, offFiShape)
@@ -133,6 +95,54 @@ func (g *armGen) forInStep() {
 	a.Store8(rS, offItDone, rC)
 	g.immSC(rC)
 	g.taken(rC)
+
+	// Past layoutEnd: the end, a name of an ordinary object's record's
+	// keys, or one of its record's indices, as amd64's.
+	a.Bind(other)
+	// At layoutEnd, the flags still its compare's: the end, as amd64's.
+	a.BCond(EQ, end)
+	rec, ord := a.NewLabel(), a.NewLabel()
+	g.cmpMem(rC, rS, offFiRecKeys)
+	a.BCond(LT, rec)
+	g.cmpMem(rC, rS, offFiKeys+8)
+	a.BCond(GE, end)
+	a.Load(r8, rS, offFiObj)
+	a.Load(r9, rS, offFiShape)
+	g.cmpMem(r9, r8, offObjShape)
+	a.BCond(NE, g.exit)
+	a.B(have)
+	// An index of a record of one word (no record here), while the object
+	// keeps the shape and the word at recAt is recWord.
+	a.Bind(rec)
+	a.Load(r8, rS, offFiRec)
+	a.Cbnz(r8, ord, true)
+	a.Load(r8, rS, offFiObj)
+	a.Load(rD, rS, offFiShape)
+	g.cmpMem(rD, r8, offObjShape)
+	a.BCond(NE, g.exit)
+	a.Load(r8, r8, offObjValp)
+	g.addMem(r8, rS, offFiRecAt)
+	a.Load(r8, r8, 0)
+	g.cmpMem(r8, rS, offFiRecWord)
+	a.BCond(NE, g.exit)
+	a.B(have)
+	// An index of an ordElems record, while the record has it among its
+	// dense values.
+	a.Bind(ord)
+	// The step's only read of the keys' atoms: below recKeys, so the walk
+	// has keys, and the atoms are theirs (none is read at no keys).
+	a.Load(r9, rS, offFiAtoms)
+	a.AddLsl(r9, r9, rC, 2)
+	a.LoadU32(r9, r9, 0)
+	a.AndImm(r9, r9, 1<<31-1, false)
+	g.cmpMem(r9, r8, offRecDense+8)
+	a.BCond(HS, g.exit)
+	a.Load(r8, r8, offRecDense)
+	a.AddLsl(r8, r8, r9, 4)
+	a.Load(rD, r8, 0)
+	g.cmpMem(rD, rCtx, ncHole)
+	a.BCond(EQ, g.exit)
+	a.B(have)
 }
 
 // keySet puts in dst the address of the first entry of the set of the

@@ -7296,7 +7296,8 @@ func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 // is still the cache's. One walking an array's indices hands out the next
 // while it is one of the array's elements still (forInIndex), and one
 // walking an ordinary object's record's indices before its names the next
-// while the record has it among its dense values. Anything
+// while the record has it among its dense values, or, of a record of one
+// word, while the word is the one the keys were made of. Anything
 // else goes to slow, where Go steps it. It goes on at done. The key goes
 // to the context, the walk's index and the done byte to the cursor, an
 // int and a byte, and an index's string to the VM's table of key strings,
@@ -7321,62 +7322,14 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 		}()
 	}
 	c.a.Jcc(amd64.CondL, indices)
-	// Past the last key, done, whatever the object: no key is looked up.
+	// Before layoutEnd, where no key is a record's index, the object of the
+	// keys' layout still: nothing deleted from it. Past it, the end or a
+	// record's keys, out of line (other).
 	keep := c.keepDisp(v.Index)
-	end := c.a.NewLabel()
-	c.a.Load(scratchC, scratchB, in+c.enc.ForInKeys+8)
+	end, other, key := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(scratchC, scratchB, in+c.enc.ForInLayoutEnd)
 	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
-	c.a.Jcc(amd64.CondGE, end)
-	// An index of an ordinary object's record, walked before its names:
-	// its key, made already, while the record has it among its dense
-	// values, whatever the object's shape (the VM's recordForIn).
-	names, key := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(scratchC, scratchB, in+c.enc.ForInRecKeys)
-	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
-	c.a.Jcc(amd64.CondGE, names)
-	c.a.MovRR(scratchC, scratchA)
-	c.a.ShiftImm(amd64.Shl, scratchC, 2, true)
-	c.a.AddMem(scratchC, scratchB, in+c.enc.ForInAtoms)
-	c.a.LoadU32(scratchC, scratchC, 0)
-	c.a.OpImm(amd64.And, scratchC, 1<<31-1, false)
-	c.a.Load(scratchA, scratchB, in+c.enc.ForInRec)
-	word := c.a.NewLabel()
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	c.a.Jcc(amd64.CondE, word)
-	c.a.CmpMem(scratchC, scratchA, c.enc.RecordDense+8, true)
-	fail.jump(amd64.CondAE)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.AddMem(scratchC, scratchA, c.enc.RecordDense)
-	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
-	c.cmpWord(scratchC, c.enc.Uninitialized)
-	fail.jump(amd64.CondE)
-	c.a.Jmp(key)
-	// A record of one word (no record in the cursor): while the object
-	// keeps the shape the keys came from, the word at the cursor's
-	// ForInRecAt in its table has the index's bit.
-	c.a.Bind(word)
-	c.a.Load(scratchA, scratchB, in+c.enc.ForInShape)
-	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	fail.jump(amd64.CondE)
-	c.a.Load(scratchC, scratchB, in+c.enc.ForInObj)
-	c.a.CmpMem(scratchA, scratchC, c.enc.ObjectShape, true)
-	fail.jump(amd64.CondNE)
-	c.a.Load(scratchC, scratchC, c.enc.ObjectProps)
-	c.a.AddMem(scratchC, scratchB, in+c.enc.ForInRecAt)
-	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
-	// Still of one word: an ordElems's tag has the sign bit set.
-	c.a.Op(amd64.Test, scratchC, scratchC, true)
-	fail.jump(amd64.CondS)
-	c.a.Load(scratchA, scratchB, c.enc.IterIdx)
-	c.a.ShiftImm(amd64.Shl, scratchA, 2, true)
-	c.a.AddMem(scratchA, scratchB, in+c.enc.ForInAtoms)
-	c.a.LoadU32(scratchA, scratchA, 0)
-	c.a.OpImm(amd64.And, scratchA, 1<<31-1, false)
-	c.a.Bt(scratchC, scratchA)
-	fail.jump(amd64.CondAE)
-	c.a.Jmp(key)
-	// The object of the keys' layout still: nothing deleted from it.
-	c.a.Bind(names)
+	c.a.Jcc(amd64.CondGE, other)
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInShape)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondE)
@@ -7405,6 +7358,59 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.Store(c.kvr(), keep+c.enc.NumOffset, scratchA)
 	c.a.StoreImm(c.kvr(), keep+c.enc.RefOffset, 0)
 	c.a.Jmp(done)
+	// Past layoutEnd: past the last key, done, whatever the object; or an
+	// ordinary object's record's keys (the VM's recordForIn), whose shape
+	// is never nil -- a name while the object keeps it, or one of the
+	// record's indices, walked before the names.
+	c.a.Bind(other)
+	// At layoutEnd, the flags still its compare's: the end of a cursor of no
+	// record's index (a record's cursor's layoutEnd, -1, is no index).
+	c.a.Jcc(amd64.CondE, end)
+	rec, ord := c.a.NewLabel(), c.a.NewLabel()
+	c.a.CmpMem(scratchA, scratchB, in+c.enc.ForInRecKeys, true)
+	c.a.Jcc(amd64.CondL, rec)
+	c.a.CmpMem(scratchA, scratchB, in+c.enc.ForInKeys+8, true)
+	c.a.Jcc(amd64.CondGE, end)
+	c.a.Load(scratchC, scratchB, in+c.enc.ForInShape)
+	c.a.Load(scratchA, scratchB, in+c.enc.ForInObj)
+	c.a.CmpMem(scratchC, scratchA, c.enc.ObjectShape, true)
+	fail.jump(amd64.CondNE)
+	c.a.Jmp(key)
+	// A record of one word (no record in the cursor): its index's key while
+	// the object keeps the shape and the word at the cursor's ForInRecAt in
+	// its table is the word the keys were made of (ForInRecWord).
+	c.a.Bind(rec)
+	c.a.CmpMemImm8(scratchB, in+c.enc.ForInRec, 0)
+	c.a.Jcc(amd64.CondNE, ord)
+	c.a.Load(scratchC, scratchB, in+c.enc.ForInShape)
+	c.a.Load(scratchA, scratchB, in+c.enc.ForInObj)
+	c.a.CmpMem(scratchC, scratchA, c.enc.ObjectShape, true)
+	fail.jump(amd64.CondNE)
+	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+	c.a.AddMem(scratchA, scratchB, in+c.enc.ForInRecAt)
+	c.a.Load(scratchA, scratchA, c.enc.NumOffset)
+	c.a.CmpMem(scratchA, scratchB, in+c.enc.ForInRecWord, true)
+	fail.jump(amd64.CondNE)
+	c.a.Jmp(key)
+	// An ordElems record: its index's key, made already, while the record
+	// has it among its dense values, whatever the object's shape.
+	c.a.Bind(ord)
+	// The step's only read of the keys' atoms: below recKeys, so the walk
+	// has keys, and the atoms are theirs (none is read at no keys).
+	c.a.MovRR(scratchC, scratchA)
+	c.a.ShiftImm(amd64.Shl, scratchC, 2, true)
+	c.a.AddMem(scratchC, scratchB, in+c.enc.ForInAtoms)
+	c.a.LoadU32(scratchC, scratchC, 0)
+	c.a.OpImm(amd64.And, scratchC, 1<<31-1, false)
+	c.a.Load(scratchA, scratchB, in+c.enc.ForInRec)
+	c.a.CmpMem(scratchC, scratchA, c.enc.RecordDense+8, true)
+	fail.jump(amd64.CondAE)
+	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+	c.a.AddMem(scratchC, scratchA, c.enc.RecordDense)
+	c.a.Load(scratchC, scratchC, c.enc.NumOffset)
+	c.cmpWord(scratchC, c.enc.Uninitialized)
+	fail.jump(amd64.CondE)
+	c.a.Jmp(key)
 }
 
 // forInStart makes call v, a for...in's cursor of its operand (ssa.CallSite's
@@ -7493,17 +7499,20 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondE, slow)
 	// Used again: not done, at its first key, of no index, the keys'
-	// lengths; then their pointer words.
+	// length and capacity, its length again where the names walked alone end
+	// (layoutEnd); then the pointer words (the atoms', one a key, have no
+	// length of their own).
 	c.a.MovImm(scratchC, 0)
 	c.a.Store8(scratchA, c.enc.IterState+c.enc.IterDone, scratchC)
 	c.a.StoreImm(scratchA, c.enc.IterState+c.enc.IterIdx, 0)
 	c.a.StoreImm(scratchA, in+c.enc.ForInIndexKeys, 0)
 	c.a.StoreImm(scratchA, in+c.enc.ForInRecKeys, 0)
 	c.a.MovQFromX(scratchB, xScratch0)
-	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
-		for _, word := range []int32{8, 16} {
-			c.a.Load(scratchC, scratchB, f[0]+word)
-			c.a.Store(scratchA, in+f[1]+word, scratchC)
+	for _, word := range []int32{8, 16} {
+		c.a.Load(scratchC, scratchB, c.enc.EnumKeys+word)
+		c.a.Store(scratchA, in+c.enc.ForInKeys+word, scratchC)
+		if word == 8 {
+			c.a.Store(scratchA, in+c.enc.ForInLayoutEnd, scratchC)
 		}
 	}
 	c.storeImm(c.kvr(), keep+c.enc.NumOffset, c.enc.Object, scratchC)

@@ -3717,7 +3717,10 @@ index, which an element read by it finds again (mir's `forInIndex`,
 its names, keys Go made for the loop (the VM's `recordForIn`), an index
 handed out while the record has it among its dense values -- of a record
 of one word, while the object keeps the loop's layout and its record's
-word, still one, has the index's bit (`abi.Encoding`'s `ForInRecAt`) --
+word is still the one the keys were made of (`abi.Encoding`'s
+`ForInRecAt`, `ForInRecWord`); a loop over keys of which none is a
+record's index walks them all before `ForInLayoutEnd`, asking only its shape,
+and a record's are told apart past it, out of line --
 as V8's `ForInNext` asks `ForInFilter` of an object with elements, but in
 place;
 any other step is a call of Go, which answers the next value

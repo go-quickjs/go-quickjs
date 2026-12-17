@@ -616,7 +616,13 @@ func (m *memoryMeter) data(o *Object) {
 		st := &(*iterObject)(unsafe.Pointer(o)).st
 		m.values = append(m.values, reflect.ValueOf(st))
 		if st.forIn {
-			m.values = append(m.values, reflect.ValueOf(st.forInOf()))
+			// The snapshot, and what it points at: its atoms as the slice
+			// of one a key they are (keyAtoms), none where there are no
+			// keys, whose atoms' address is not the cursor's own.
+			in := st.forInOf()
+			m.total += int64(unsafe.Sizeof(*in))
+			m.values = append(m.values, reflect.ValueOf(&in.keys).Elem(), reflect.ValueOf(in.keyAtoms()),
+				reflect.ValueOf(in.obj), reflect.ValueOf(in.shape), reflect.ValueOf(in.rec))
 		}
 	case ClassArray:
 	default:

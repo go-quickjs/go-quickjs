@@ -15,8 +15,11 @@ import (
 // hands it out -- remembered in keyAtoms, where stringKeyRead finds it --
 // or the snapshot's next key: one of an ordinary object's record's
 // indices (forInState.rec) while the record has it among its dense
-// values, a name while its object keeps the shape the keys came from;
-// past both, the cursor done and the loop left. Anything else
+// values, or while a record of one word is still the word the keys were
+// made of, a name while its object keeps the shape the keys came from;
+// past both, the cursor done and the loop left. A cursor whose keys hold
+// no record's index walks them all before layoutEnd (forInState); a
+// record's keys are told apart past it, out of line. Anything else
 // -- an element gone, a key to look up again, an index of no string yet
 // -- exits before anything is written.
 func (g *nativeGen) forInStep() {
@@ -89,53 +92,14 @@ func (g *nativeGen) forInStep() {
 	a.LeaIdx(RAX, R12, RDX, 1, 0)
 	g.storeValue()
 
-	// The snapshot's next key, while its object keeps the shape the keys
-	// came from, where they are its own: nothing deleted from it.
+	// The snapshot's next key. Before layoutEnd, where no key is a record's
+	// index, a name of its object's layout, while the object keeps the
+	// shape the keys came from, where they are its own: nothing deleted
+	// from it.
 	a.Bind(keys)
-	a.CmpMem(RCX, RSI, offFiKeys+8, true)
-	a.Jcc(CondGE, end)
-	have, names := a.NewLabel(), a.NewLabel()
-	// An index of an ordinary object's record, walked before its names:
-	// its key, while the record has it among its dense values, no hole --
-	// or, of a record of one word (no record here), while the object keeps
-	// the shape the keys came from and the word at recAt in its table has
-	// the index's bit.
-	a.CmpMem(RCX, RSI, offFiRecKeys, true)
-	a.Jcc(CondGE, names)
-	a.MovRR(R9, RCX)
-	a.ShiftImm(Shl, R9, 2, true)
-	a.AddMem(R9, RSI, offFiAtoms)
-	a.LoadU32(R9, R9, 0)
-	a.OpImm(And, R9, 1<<31-1, false)
-	a.Load(R8, RSI, offFiRec)
-	word := a.NewLabel()
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, word)
-	a.CmpMem(R9, R8, offRecDense+8, true)
-	a.Jcc(CondAE, g.exit)
-	a.ShiftImm(Shl, R9, 4, true)
-	a.AddMem(R9, R8, offRecDense)
-	a.Load(RDX, R9, 0)
-	a.CmpMem(RDX, RDI, ncHole, true)
-	a.Jcc(CondE, g.exit)
-	a.Jmp(have)
-	a.Bind(word)
-	a.Load(R8, RSI, offFiObj)
-	a.Load(RDX, RSI, offFiShape)
-	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondE, g.exit)
-	a.CmpMem(RDX, R8, offObjShape, true)
-	a.Jcc(CondNE, g.exit)
-	a.Load(R8, R8, offObjValp)
-	a.AddMem(R8, RSI, offFiRecAt)
-	a.Load(R8, R8, 0)
-	// Still of one word: an ordElems's tag has the sign bit set.
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondS, g.exit)
-	a.Bt(R8, R9)
-	a.Jcc(CondAE, g.exit)
-	a.Jmp(have)
-	a.Bind(names)
+	other, have := a.NewLabel(), a.NewLabel()
+	a.CmpMem(RCX, RSI, offFiLayoutEnd, true)
+	a.Jcc(CondGE, other)
 	a.Load(R8, RSI, offFiObj)
 	a.Op(Test, R8, R8, true)
 	a.Jcc(CondE, have)
@@ -159,6 +123,59 @@ func (g *nativeGen) forInStep() {
 	a.Store8(RSI, offItDone, RCX)
 	g.immSC(RCX)
 	g.taken(RCX)
+
+	// Past layoutEnd: the end, or a key of an ordinary object's record's
+	// keys, whose shape is never nil -- one of its names, while it keeps
+	// the shape, or one of its record's indices, walked before them.
+	a.Bind(other)
+	// At layoutEnd, the flags still its compare's: the end of a cursor of no
+	// record's index (a record's cursor's layoutEnd, -1, is no index).
+	a.Jcc(CondE, end)
+	rec, ord := a.NewLabel(), a.NewLabel()
+	a.CmpMem(RCX, RSI, offFiRecKeys, true)
+	a.Jcc(CondL, rec)
+	a.CmpMem(RCX, RSI, offFiKeys+8, true)
+	a.Jcc(CondGE, end)
+	a.Load(R8, RSI, offFiObj)
+	a.Load(R9, RSI, offFiShape)
+	a.CmpMem(R9, R8, offObjShape, true)
+	a.Jcc(CondNE, g.exit)
+	a.Jmp(have)
+	// An index of a record of one word (no record here): its key while the
+	// object keeps the shape and the word at recAt in its table is the
+	// word the keys were made of (recWord).
+	a.Bind(rec)
+	a.CmpMemImm8(RSI, offFiRec, 0)
+	a.Jcc(CondNE, ord)
+	a.Load(R8, RSI, offFiObj)
+	a.Load(RDX, RSI, offFiShape)
+	a.CmpMem(RDX, R8, offObjShape, true)
+	a.Jcc(CondNE, g.exit)
+	a.Load(R8, R8, offObjValp)
+	a.AddMem(R8, RSI, offFiRecAt)
+	a.Load(R8, R8, 0)
+	a.CmpMem(R8, RSI, offFiRecWord, true)
+	a.Jcc(CondNE, g.exit)
+	a.Jmp(have)
+	// An index of an ordElems record: its key while the record has it
+	// among its dense values, no hole, whatever the object's shape.
+	a.Bind(ord)
+	// The step's only read of the keys' atoms: below recKeys, so the walk
+	// has keys, and the atoms are theirs (none is read at no keys).
+	a.MovRR(R9, RCX)
+	a.ShiftImm(Shl, R9, 2, true)
+	a.AddMem(R9, RSI, offFiAtoms)
+	a.LoadU32(R9, R9, 0)
+	a.OpImm(And, R9, 1<<31-1, false)
+	a.Load(R8, RSI, offFiRec)
+	a.CmpMem(R9, R8, offRecDense+8, true)
+	a.Jcc(CondAE, g.exit)
+	a.ShiftImm(Shl, R9, 4, true)
+	a.AddMem(R9, R8, offRecDense)
+	a.Load(RDX, R9, 0)
+	a.CmpMem(RDX, RDI, ncHole, true)
+	a.Jcc(CondE, g.exit)
+	a.Jmp(have)
 }
 
 // keySet puts in dst the address of the first entry of the set of the

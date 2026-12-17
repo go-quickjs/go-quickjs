@@ -14,7 +14,8 @@ var regTableUnchecked [256]regHandler
 // The package's tests run every Go handler of regTable after
 // checkStackTop: the native handlers' exits to Go, and the Go table's
 // instructions, each with the runtime's stack top past the top frame's
-// registers, or the test fails there. This file's name sorts after
+// registers, or the test fails there; and each for-in's start and step
+// check its cursor's atoms (checkForInAtoms). This file's name sorts after
 // reg_tables.go's and reg_typed.go's, whose inits copy the table as it
 // was.
 func init() {
@@ -26,7 +27,42 @@ func init() {
 		regTable[op] = func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 			checkStackTop(st, w)
 			checkTailToInvariants(st, w)
+			switch w.Op() {
+			case bytecode.RIterNext:
+				checkForInAtoms(st, regs[w.B()], false)
+			case bytecode.RForInStart:
+				next := h(regs, w, pc, st)
+				checkForInAtoms(st, regs[w.A()], true)
+				return next
+			}
 			return h(regs, w, pc, st)
+		}
+	}
+}
+
+// checkForInAtoms panics where a for-in cursor's atoms are not its keys',
+// one a key (forInState.keyAtoms): every key from the walk's first where
+// all, at the loop's start, and the one the next step hands out otherwise.
+// A cursor of no keys has none to check, and its atoms' address is not
+// read.
+func checkForInAtoms(st *regState, v Value, all bool) {
+	cur := cursorOf(v)
+	if st == nil || st.r == nil || cur == nil || !cur.forIn || cur.done {
+		return
+	}
+	in := cur.forInOf()
+	from, to := cur.idx, cur.idx+1
+	if all {
+		from, to = 0, len(in.keys)
+	}
+	to = min(to, len(in.keys))
+	if from >= to {
+		return
+	}
+	atoms := in.keyAtoms()
+	for i := from; i < to; i++ {
+		if k := in.keys[i]; !k.IsString() || !k.String().Equals(st.r.keyString(atoms[i])) {
+			panic(fmt.Sprintf("vm: a for-in cursor's key %d is not its atom %d's", i, atoms[i]))
 		}
 	}
 }

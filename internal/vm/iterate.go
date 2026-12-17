@@ -66,9 +66,11 @@ type forInState struct {
 	// keys is the snapshot for-in walks, with the atoms it was built from:
 	// a key is looked up again before it is visited, since the loop body may
 	// have deleted it in the meantime.
-	keys     []Value
-	keyAtoms []Atom
-	obj      *Object
+	keys []Value
+	// atoms is the first of the atoms the keys were made from, one a key
+	// (keyAtoms): their count is the keys', which it need not repeat.
+	atoms *Atom
+	obj   *Object
 	// shape is obj's shape when the keys are its own and came from its
 	// shape's cache, or are its names after a record's indices (rec):
 	// while obj keeps it, nothing has been deleted from it.
@@ -87,7 +89,25 @@ type forInState struct {
 	rec     *ordElems
 	recKeys int
 	recAt   int
+	// recWord is, of a record of one word, the word it was when the keys
+	// were made: while obj keeps shape and the word at recAt is still it,
+	// every index of the record is still obj's.
+	recWord uint64
+	// layoutEnd is where the keys a step walks as a layout's names, with
+	// nothing more asked of each, end: len(keys) where none is a record's
+	// index (indexKeys for an array's), so that a step there is the end;
+	// -1 where some are, whose step asks which kind each key is, and is
+	// never there (startForIn).
+	layoutEnd int
 }
+
+// keyAtoms is the atoms of in's keys, one a key. Every place that sets the
+// keys sets atoms with them: startForIn's branches, each of a cache's keys
+// and atoms or of a snapshot it builds; the JIT's forInStart, from a
+// layout's cache; and a copy of the whole state (forInAgain, forInCursor).
+// Where there are no keys, atoms may be an address that is not the
+// cursor's own -- an empty slice's -- and nothing reads through it.
+func (in *forInState) keyAtoms() []Atom { return unsafe.Slice(in.atoms, len(in.keys)) }
 
 // newIterObject wraps a cursor so that it can live on the operand stack. The
 // object and the cursor are one allocation: every for-of, spread and array
@@ -180,7 +200,8 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 	// of that layout.
 	if last == o {
 		if c := r.shapeKeys(o); c != nil {
-			st.keys, st.keyAtoms, st.shape = c.keys, c.atoms, o.shape
+			st.keys, st.atoms, st.shape = c.keys, unsafe.SliceData(c.atoms), o.shape
+			st.layoutEnd = len(c.keys)
 			return r.newForInObject(st, false), nil
 		}
 		// An array whose keys are its elements and nothing else -- dense,
@@ -190,6 +211,9 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 		// there, as a snapshot's would be.
 		if n, ok := elemKeysOnly(o); ok {
 			st.indexKeys = n
+			// The walk's end is past them, where a step after the last
+			// index ends it (layoutEnd).
+			st.layoutEnd = n
 			return r.newForInObject(st, false), nil
 		}
 		// An ordinary object with a record of its index keys: those, then
@@ -198,13 +222,24 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 		if o.hasRecord() {
 			v := o.recordSlot()
 			if c, s := r.recordForInAt(o, v); c != nil {
-				st.keys, st.keyAtoms, st.shape = c.keys, c.atoms, s
+				// Of no layout kept, a shape no object has: each key's
+				// step compares it without asking whether there is one.
+				if s == nil {
+					s = noShape
+				}
+				st.keys, st.atoms, st.shape = c.keys, unsafe.SliceData(c.atoms), s
 				if !recordWord(v) {
 					st.rec = (*ordElems)(v.ref)
 					st.recKeys = int(st.rec.n)
 				} else {
-					st.recKeys = bits.OnesCount64(wordBits(v))
+					st.recWord = wordBits(v)
+					st.recKeys = bits.OnesCount64(st.recWord)
 					st.recAt = int(uintptr(unsafe.Pointer(v)) - uintptr(unsafe.Pointer(o.valp)))
+				}
+				// Each step past layoutEnd asks which kind its key is.
+				st.layoutEnd = -1
+				if st.recKeys == 0 {
+					st.layoutEnd = len(c.keys)
 				}
 				return r.newForInObject(st, false), nil
 			}
@@ -215,16 +250,19 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 		// rather than listed, then each looked up again.
 		if o.class == ClassObject && len(o.elemsOf()) == 0 && proxyOf(o) == nil {
 			if c, s := dictForIn[struct{}](r, o); c != nil {
-				st.keys, st.keyAtoms, st.shape = c.keys, c.atoms, s
+				st.keys, st.atoms, st.shape = c.keys, unsafe.SliceData(c.atoms), s
+				st.layoutEnd = len(c.keys)
 				return r.newForInObject(st, false), nil
 			}
 			if ks, ok := r.tableKeys(o); ok {
-				st.keys, st.keyAtoms = ks.keys, ks.atoms
+				st.keys, st.atoms = ks.keys, unsafe.SliceData(ks.atoms)
+				st.layoutEnd = len(ks.keys)
 				return r.newForInObject(st, false), nil
 			}
-			st.keys, st.keyAtoms = nil, nil
+			st.keys, st.atoms = nil, nil
 		}
 	}
+	var atoms []Atom
 	var seen map[Atom]bool
 	if last != o {
 		seen = make(map[Atom]bool)
@@ -234,7 +272,7 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 		if err != nil {
 			return Undefined, err
 		}
-		st.keys, st.keyAtoms = slices.Grow(st.keys, len(keys)), slices.Grow(st.keyAtoms, len(keys))
+		st.keys, atoms = slices.Grow(st.keys, len(keys)), slices.Grow(atoms, len(keys))
 		for _, k := range keys {
 			if seen != nil {
 				if seen[k] {
@@ -253,12 +291,14 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 				continue
 			}
 			st.keys = append(st.keys, Str(r.keyString(k)))
-			st.keyAtoms = append(st.keyAtoms, k)
+			atoms = append(atoms, k)
 		}
 		if cur == last {
 			break
 		}
 	}
+	st.atoms = unsafe.SliceData(atoms)
+	st.layoutEnd = len(st.keys)
 	return r.newForInObject(st, false), nil
 }
 
@@ -456,7 +496,7 @@ func (r *Runtime) iterNext(cursor Value) (Value, bool, error) {
 		// A key deleted since the snapshot was taken is skipped: the loop body
 		// may have removed it, and what is gone is not visited.
 		for st.idx < len(in.keys) {
-			k, key := in.keys[st.idx], in.keyAtoms[st.idx]
+			k, key := in.keys[st.idx], in.keyAtoms()[st.idx]
 			rec := st.idx < in.recKeys
 			st.idx++
 			if rec && (in.rec != nil && in.rec.has(key.Index()) ||
