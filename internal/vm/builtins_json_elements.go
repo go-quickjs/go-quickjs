@@ -257,11 +257,13 @@ func (r *Runtime) jsonLayoutOf(o *Object) *jsonLayout {
 	if s == nil || s.unique || s.loose || o.flags&objPolyProto != 0 {
 		return nil
 	}
+	if sd := s.side; sd != nil && sd.json != nil {
+		// Made below, past the record's check, for this layout, which
+		// decides that check alone (recordNames).
+		return sd.json
+	}
 	if o.flags&objElemRecord != 0 && r.recordNames(o) == nil {
 		return nil
-	}
-	if sd := s.side; sd != nil && sd.json != nil {
-		return sd.json
 	}
 	if !r.jsonCaches().metBefore(s, o) {
 		return nil
@@ -387,7 +389,19 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o *Object, l *jsonLayout)
 	written := false
 	if o.flags&objElemRecord != 0 {
 		var err error
-		if buf, written, err = e.writeRecord(buf, v, o, inner, l); err != nil {
+		if rs := s.recSlot; rs > 0 && inner == nil {
+			// The record's place as its layout knows it: a record of one
+			// word written from the layout's text at once.
+			rv := &o.vals()[rs-1]
+			if b := math.Float64bits(rv.num); b>>63 == 0 {
+				buf, written, err = e.writeWordRecord(buf, v, o, b, rv.ref, l)
+			} else {
+				buf, written, err = e.writeRecord(buf, v, o, inner, l)
+			}
+		} else {
+			buf, written, err = e.writeRecord(buf, v, o, inner, l)
+		}
+		if err != nil {
 			return buf, err
 		}
 	}
