@@ -88,12 +88,15 @@ const webtoolingQuiet = `globalThis.console = { log() {}, info() {}, warn() {}, 
 const webtoolingNames = `Array.prototype.map.call(__webtoolingSuite, b => b.name).join()`
 
 // webtoolingScript runs the benchmark name's function n times, each run
-// timed by now where timed says so: its runs' times, in milliseconds.
+// timed by now where timed says so: its runs' times, in milliseconds. Each
+// run's answer goes to __wtRan, where webtoolingHashJS has been run: one
+// call, whatever it does, so that the loop is the same code for the JIT
+// with the answers checked as without, and goes the same ways.
 func webtoolingScript(name string, n int, timed bool) string {
 	if !timed {
 		return fmt.Sprintf(`(() => {
 			const b = Array.prototype.find.call(__webtoolingSuite, b => b.name === %q);
-			for (let i = 0; i < %d; i++) { const r = b.fn(); if (globalThis.__wtHashes) __wtHashes.push(__wtHash(r)); }
+			for (let i = 0; i < %d; i++) { const r = b.fn(); if (globalThis.__wtRan) __wtRan(r); }
 			return "";
 		})()`, name, n)
 	}
@@ -104,7 +107,7 @@ func webtoolingScript(name string, n int, timed bool) string {
 			const t0 = now();
 			const r = b.fn();
 			t.push(now() - t0);
-			if (globalThis.__wtHashes) __wtHashes.push(__wtHash(r));
+			if (globalThis.__wtRan) __wtRan(r);
 		}
 		return t.join(" ");
 	})()`, name, n)
@@ -401,6 +404,7 @@ func webtoolingCheckHashes(name string, got []string, want map[string][]string) 
 // enumerable keys and values, in order, cycles by their first visit's
 // number, FNV-1a over their text, and the count of values visited.
 const webtoolingHashJS = `globalThis.__wtHashes = [];
+globalThis.__wtRan = r => { __wtHashes.push(__wtHash(r)) };
 globalThis.__wtHash = function (v) {
 	let h = 2166136261, n = 0;
 	const seen = new Map();
