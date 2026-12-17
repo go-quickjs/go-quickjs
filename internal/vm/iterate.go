@@ -204,6 +204,19 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 			st.layoutEnd = len(c.keys)
 			return r.newForInObject(st, false), nil
 		}
+		// An ordinary object of a shared layout with a record of its index
+		// keys of one word, whose keys the runtime kept from the last such
+		// loop for its layout and the word its record still is (dictKeys,
+		// recordForInAt), at the place the cache says: those keys, with
+		// nothing more asked, as the JIT's forInStart takes them.
+		if o.flags&objElemRecord != 0 {
+			if d := &r.dictKeys; d.word && d.n > 0 && d.at >= 0 && d.shape == o.shape && !o.shape.unique &&
+				wordBits((*Value)(unsafe.Add(unsafe.Pointer(o.valp), d.at))) == d.bits {
+				st.keys, st.atoms, st.shape = d.keys.keys, unsafe.SliceData(d.keys.atoms), o.shape
+				st.recWord, st.recKeys, st.recAt, st.layoutEnd = d.bits, d.n, d.at, -1
+				return r.newForInObject(st, false), nil
+			}
+		}
 		// An array whose keys are its elements and nothing else -- dense,
 		// with no holes and no enumerable property of its own besides --
 		// has the keys 0 to its length less one, which need no snapshot:
