@@ -144,3 +144,18 @@ func TestJITRecordOfOneWord(t *testing.T) {
 		}
 	})
 }
+
+// TestTableIndexKeysAsked's cases with the stores compiled at their first
+// calls, with the collector idle and marking: native code's keyed stores
+// ask the layout as Go's do (jitStoreProp).
+func TestJITTableIndexKeysAsked(t *testing.T) {
+	t.Parallel()
+	regBothMarkingParallel(t, func(t *testing.T) {
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.SetJITWarmUp(1, 1)
+		tableIndexCases(t, r)
+		if st := r.JITStats(); st.Compiled == 0 || st.Entries == 0 {
+			t.Fatalf("nothing ran natively: %+v", st)
+		}
+	})
+}

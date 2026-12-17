@@ -986,6 +986,12 @@ const (
 	// JSON.stringify has met an object of it (jsonLayoutOf): the next
 	// object of it it meets has one made.
 	shapeJSONMet
+	// shapeKeysRead says, on a shared shape, that its keys have been read
+	// for an index (tableMayHaveIndex), and shapeIndexKey that one of them
+	// is one. A shared shape's keys are its own for good: a change to a
+	// layout's keys is another layout.
+	shapeKeysRead
+	shapeIndexKey
 )
 
 // seen reports whether a cache has remembered s (shapeSeen).

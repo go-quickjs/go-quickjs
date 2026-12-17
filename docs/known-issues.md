@@ -641,7 +641,12 @@ Paths are relative to this repository; `go-intl:` paths are in
     record with holes grew from 16 values to 40 to 76, 4 allocations and
     2,403 B, against main's 1 and 291; `prop_create`'s one of 384 B
     against 2 and 544, main's 1 and 352. What is left is the record's slot
-    and the room of four names every {} site's objects start from.
+    and the room of four names every {} site's objects start from. A
+    store of an index the record lacks looks for it in the table only
+    where the layout may have an index there (`tableMayHaveIndex`, a
+    shared layout's keys read once): `index_write`'s stores take 943
+    instructions without the JIT, main's 943, and `prop_create`'s
+    objects 9,951 against main's 9,602.
     A parsed object of index keys is two allocations, the object and its
     record's values, rather than one: `json_parse_index_keys`, +50% with
     the JIT and without [103 to 109 ns to 136 to 172 on a Threadripper PRO

@@ -773,6 +773,9 @@ func setOrdinaryIndex(o *Object, n float64, v Value) bool {
 		if setRecordOrdinary(o, key, v) {
 			return true
 		}
+		if !tableMayHaveIndex(o) {
+			return false
+		}
 	}
 	if j := o.findOwn(key); j >= 0 {
 		if o.shape.keys[j].flags&(propPrivate|propAccessor|propUninit|propWritable) != propWritable {

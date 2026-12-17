@@ -86,7 +86,12 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 		// in it after a call without one (jitGoCallPlain).
 		return false
 	}
-	if i := obj.findOwn(key); i >= 0 {
+	i := int32(-1)
+	if !key.IsIndex() || tableMayHaveIndex(obj) {
+		// An index is looked for in a table that may have one.
+		i = obj.findOwn(key)
+	}
+	if i >= 0 {
 		if obj.shape.keys[i].flags&plain != propWritable {
 			return false
 		}

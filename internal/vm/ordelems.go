@@ -983,6 +983,44 @@ func (o *Object) setOwnRecord(i uint32, v Value, flags propFlags) bool {
 	return false
 }
 
+// tableMayHaveIndex reports whether o's table may have an index key: an
+// index given other attributes or an accessor, or one too large for an atom
+// to carry, is in the table, not in its record. A shared layout's keys are
+// read once and the answer kept on it (shapeKeysRead); a layout of o's own,
+// or a loose one, whose keys change in place, or none, may have one. A
+// store of an index the record lacks asks it before it looks for the key in
+// the table (findOwn), which an object filled in as a table of indices,
+// whose table has none, had done at each.
+func tableMayHaveIndex(o *Object) bool {
+	// Small enough to inline: a layout read and found to have none says
+	// so in one test, as only a shared one is marked read, for good.
+	if s := o.shape; s != nil && s.marks&(shapeKeysRead|shapeIndexKey) == shapeKeysRead {
+		return false
+	}
+	return tableMayHaveIndexRead(o)
+}
+
+// tableMayHaveIndexRead is tableMayHaveIndex where the layout has not been
+// read, or has an index, or is not shared.
+//
+//go:noinline
+func tableMayHaveIndexRead(o *Object) bool {
+	s := o.shape
+	if s == nil || s.unique || s.loose {
+		return true
+	}
+	if s.marks&shapeKeysRead == 0 {
+		s.marks |= shapeKeysRead
+		for _, k := range s.keys[:s.n] {
+			if k.key.IsIndex() {
+				s.marks |= shapeIndexKey
+				break
+			}
+		}
+	}
+	return s.marks&shapeIndexKey != 0
+}
+
 // indexAtomOf is the atom of index i, one an atom carries.
 func indexAtomOf(i uint32) Atom { return Atom(atomIndexTag | i) }
 
@@ -1012,7 +1050,7 @@ func setRecordOrdinary(o *Object, key Atom, v Value) bool {
 			return true
 		}
 	}
-	if o.flags&objExtensible == 0 || o.findOwn(key) >= 0 || !noneIndexed(o.proto()) {
+	if o.flags&objExtensible == 0 || tableMayHaveIndex(o) && o.findOwn(key) >= 0 || !noneIndexed(o.proto()) {
 		return false
 	}
 	o.recordAdd(slot, i, v)
