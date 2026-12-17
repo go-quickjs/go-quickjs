@@ -85,6 +85,38 @@ func TestJITFeedbackMarkLeavesSiteRecords(t *testing.T) {
 	}
 }
 
+// A spread's site whose function is compiled at its first call learns its
+// record from what its native code's pool gives out (jitFillLiteral), as
+// the interpreter's site learns from what it makes: the pool's objects it
+// still holds, empty, are no samples (siteSamplesLetGo), and the site
+// settles with the record of the objects the spread filled.
+func TestJITSiteRecordLearnedCompiledFirst(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	defer r.Close()
+	r.jitStress = jitStressConfig{threshold: true}
+	run := func(src string) {
+		t.Helper()
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`var src = {a: 1, 0: 2, 1: 3}; function f(s) { return {...s} } f(src)`)
+	if ic := newObjectSiteOf(t, r, "f"); siteRecord(ic) != 0 || ic.fills == 0 {
+		t.Fatalf("after f's first call, its site: record %d, %d samples left; want none, learning", siteRecord(ic), ic.fills)
+	}
+	run(`for (var i = 0; i < 20; i++) f(src)`)
+	if st := r.JITStats(); st.Compiled == 0 || st.Entries == 0 {
+		t.Fatalf("f did not run native code: %+v", st)
+	}
+	if ic := newObjectSiteOf(t, r, "f"); siteRecord(ic) != 2 || ic.fills != 0 {
+		t.Fatalf("f's site: record %d, %d samples left; want 2, settled", siteRecord(ic), ic.fills)
+	}
+}
+
 // A spread's target made with the room for its record in its own
 // allocation, as its site learned (siteRecord), is given the source's
 // record there by native code (copyProps) and by Go's copy for native code

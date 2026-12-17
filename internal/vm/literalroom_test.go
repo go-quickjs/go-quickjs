@@ -318,7 +318,7 @@ func TestEmptySamplesBounded(t *testing.T) {
 			cl := f.Object().fn().closure
 			for _, w := range cl.fn.RegCompiled().Code {
 				if w.Op() == bytecode.RNewObject {
-					if o := r.siteSamples[&cl.ic[w.C()]]; o != lasts[i].Object() {
+					if s := r.siteSamples[&cl.ic[w.C()]]; s.o != lasts[i].Object() {
 						bad = append(bad, fmt.Sprintf("site %d holds no sample of its last object", i))
 					}
 				}

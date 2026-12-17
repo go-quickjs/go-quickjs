@@ -240,8 +240,14 @@ func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 // last time, as a sample, and let it go (siteSamplesLetGo), so that a
 // sample is held until its site's next execution, the next sweep or the
 // turn's end, whichever is first. Native code's pools of a literal learn
-// into the same record: each fill reads the sample and samples the object
-// the pool gives last (jitFillLiteral). A Program keeps its {} sites'
+// into the same record: each fill reads the sample and samples as many of
+// the objects the pool is to give as the site has samples left to take,
+// past the first it gives out at the site's first fill (jitFillLiteral).
+// Native code keeps no object it has given out, and one the pool still
+// holds shows nothing of what the site's code puts in its objects: such a
+// sample is read once given out, by the next fill, a sweep or the turn's
+// end, and one the pool still holds is kept till then, or dropped where
+// the site's next object is the interpreter's (siteRead). A Program keeps its {} sites'
 // records from run to run (programSites' rooms); its other sites learn in
 // each run.
 
@@ -326,8 +332,8 @@ func siteLearn[_ any](r *Runtime, ic *propCache) bool {
 		ic.fills = slackTracking
 		return false
 	}
-	if o := r.siteSamples[ic]; o != nil {
-		siteObserve[struct{}](ic, o)
+	if s, ok := r.siteSamples[ic]; ok {
+		siteRead[struct{}](ic, s.given())
 		if ic.fills == 0 {
 			delete(r.siteSamples, ic)
 		}
@@ -335,12 +341,60 @@ func siteLearn[_ any](r *Runtime, ic *propCache) bool {
 	return ic.fills != 0
 }
 
+// siteSampleOf is a new_object site's sample: the interpreter's object, or
+// objects of native code's pool (jitFillLiteral), lo its index in the
+// pool's of the first, in the order of their indices, which the pool gives
+// out from the highest, and held the pool's count of those it holds.
+type siteSampleOf struct {
+	o    *Object
+	pool []*Object
+	lo   int
+	held *uint64
+}
+
+// given is the objects of s given out: the interpreter's, or those of a
+// pool's at or past the count it holds.
+func (s siteSampleOf) given() []*Object {
+	if s.pool == nil {
+		return []*Object{s.o}
+	}
+	return s.pool[s.unused():]
+}
+
+// unused is how many of a pool's sample's objects the pool holds still.
+func (s siteSampleOf) unused() int {
+	if s.pool == nil {
+		return 0
+	}
+	return min(max(int(*s.held)-s.lo, 0), len(s.pool))
+}
+
+// siteRead counts each of objs as a sample of the new_object site ic, till
+// it has taken all it takes.
+func siteRead[_ any](ic *propCache, objs []*Object) {
+	for _, o := range objs {
+		siteObserve[struct{}](ic, o)
+		if ic.fills == 0 {
+			return
+		}
+	}
+}
+
 // siteSample keeps o as the new_object site ic's sample.
 func siteSample[_ any](r *Runtime, ic *propCache, o *Object) {
 	if r.siteSamples == nil {
-		r.siteSamples = map[*propCache]*Object{}
+		r.siteSamples = map[*propCache]siteSampleOf{}
 	}
-	r.siteSamples[ic] = o
+	r.siteSamples[ic] = siteSampleOf{o: o}
+}
+
+// sitePoolSample keeps objs, the objects of a pool from index lo, held the
+// pool's count of those it holds, as the new_object site ic's sample.
+func sitePoolSample[_ any](r *Runtime, ic *propCache, objs []*Object, lo int, held *uint64) {
+	if r.siteSamples == nil {
+		r.siteSamples = map[*propCache]siteSampleOf{}
+	}
+	r.siteSamples[ic] = siteSampleOf{pool: objs, lo: lo, held: held}
 }
 
 // siteObserve counts o as a sample of the new_object site ic: the names'
@@ -370,10 +424,26 @@ func siteObserve[_ any](ic *propCache, o *Object) {
 //
 //go:noinline
 func siteSamplesLetGo[_ any](r *Runtime) {
-	for ic, o := range r.siteSamples {
-		siteObserve[struct{}](ic, o)
+	for ic, s := range r.siteSamples {
+		if n := s.unused(); n != 0 {
+			// Objects of a pool's that it holds still: those it gave out
+			// read, the rest kept for when it has, till the site has
+			// taken all it takes.
+			siteRead[struct{}](ic, s.pool[n:])
+			if ic.fills != 0 {
+				s.pool = s.pool[:n]
+				r.siteSamples[ic] = s
+				continue
+			}
+			delete(r.siteSamples, ic)
+			continue
+		}
+		siteRead[struct{}](ic, s.given())
+		delete(r.siteSamples, ic)
 	}
-	r.siteSamples = nil
+	if len(r.siteSamples) == 0 {
+		r.siteSamples = nil
+	}
 }
 
 // rootOfKeys is the realm's root for the keys of that hash, or nil where there

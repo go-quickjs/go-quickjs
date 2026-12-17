@@ -1629,9 +1629,12 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 			return
 		}
 		// A literal's, of the room its site learned, the sample before
-		// read, and the object the pool gives last the next sample, as the
-		// interpreter's site's next execution reads its last (siteMake).
-		sample := siteLearns(src.site) && siteLearn[struct{}](r, src.site)
+		// read, and as many of the objects the pool gives as the site has
+		// samples left the next sample, read once given out, as the
+		// interpreter's site's next execution reads its last (siteMake):
+		// at the site's first fill, those after the first it gives.
+		first := src.site.idx == 0 || src.site.fills > slackTracking
+		sample := siteLearns(src.site) && (siteLearn[struct{}](r, src.site) || first)
 		n = siteNames(src.site, l.root, n)
 		if rec := siteRecord(src.site); rec != 0 {
 			// With the room for a record its site learned, in each
@@ -1643,8 +1646,19 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 		} else {
 			jitFillObjectPool(pool, r.proto.object, l.root, n)
 		}
-		if sample {
-			siteSample[struct{}](r, src.site, (*Object)(pool.Objects[0]))
+		if k := min(int(src.site.fills), int(pool.Size)-1); sample && k > 0 {
+			// The pool gives out from its highest index; the first, past
+			// it, at the site's first fill, is the first object.
+			hi := int(pool.Size)
+			if first {
+				hi--
+			}
+			lo := max(hi-k, 0)
+			objs := make([]*Object, hi-lo)
+			for i := range objs {
+				objs[i] = (*Object)(pool.Objects[lo+i])
+			}
+			sitePoolSample[struct{}](r, src.site, objs, lo, &pool.Count)
 		}
 		return
 	}
