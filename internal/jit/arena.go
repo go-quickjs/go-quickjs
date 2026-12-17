@@ -30,7 +30,11 @@ import (
 // while no code in those pages runs, and a runtime's native code never does
 // while Go runs it: native code returns to Go before Go does anything, and
 // an arena belongs to one runtime, which is not used concurrently. A chunk
-// is given back to the range when the last function in it is released.
+// is given back to the range when the last function in it is released;
+// before that, each of its pages below its last placing that releases
+// leave with no code is given back to the system at its owner's next look
+// (DiscardFreed), so that the memory a chunk holds follows the code it
+// holds.
 //
 // Code is released by its owner, or by its finalizer on another goroutine,
 // so the arena locks (its mem's mu).
@@ -70,6 +74,15 @@ type chunk struct {
 	// free is the space released code left below used, in a reusing
 	// arena: by offset, none adjacent to another.
 	free []span
+	// pages counts the bytes of owned code in each of the chunk's pages,
+	// and discarded marks the pages given back to the system once
+	// releases left them none (discardFreed): made at the chunk's first
+	// code, in a chunk that is not a function's own, of an arena that does
+	// not reuse released space. freed says a release left code's pages
+	// since the last look (DiscardFreed).
+	pages     []int32
+	discarded []bool
+	freed     bool
 }
 
 // span is a run of a chunk's bytes, from off.
@@ -280,6 +293,7 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 	}
 	c.used = start + n
 	c.live += len(code)
+	a.ownPages(c, start+shift, len(code), 1)
 	return code, nil
 }
 
@@ -346,7 +360,9 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 	undo := func() error {
 		for i, code := range out {
 			if code != nil {
-				a.chunkOf(code).live -= len(code)
+				c := a.chunkOf(code)
+				c.live -= len(code)
+				a.ownPages(c, a.offsetIn(c, code), len(code), -1)
 				out[i] = nil
 			}
 		}
@@ -404,6 +420,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		out[i] = c.mem[start+shift : start+shift+size : start+shift+size]
 		c.used = start + n
 		c.live += size
+		a.ownPages(c, start+shift, size, 1)
 		segs[len(segs)-1].to = c.used
 	}
 	for k, s := range segs {
@@ -576,6 +593,20 @@ func (a *Arena) write(c *chunk, pages, code, instructions []byte) error {
 
 // unmap gives c back to the arena's range and drops it.
 func (a *Arena) unmap(c *chunk) error {
+	// Its pages a release gave back are the process's again before the
+	// chunk is made a spare and written (undiscardCode).
+	page := os.Getpagesize()
+	for p := 0; p < len(c.discarded); p++ {
+		if c.discarded[p] {
+			q := p + 1
+			for q < len(c.discarded) && c.discarded[q] {
+				q++
+			}
+			undiscardCode(c.mem[p*page : q*page])
+			clear(c.discarded[p:q])
+			p = q
+		}
+	}
 	if err := a.giveChunks(c.mem); err != nil {
 		return err
 	}
@@ -613,6 +644,9 @@ func (a *Arena) release(code []byte) error {
 			c.live -= len(code)
 			if a.reuse {
 				c.release(int(at-base), len(code))
+			} else {
+				a.ownPages(c, int(at-base), len(code), -1)
+				c.freed = c.pages != nil
 			}
 			return nil
 		}
@@ -623,4 +657,105 @@ func (a *Arena) release(code []byte) error {
 		return nil
 	}
 	return errors.New("jit: code is not in its arena")
+}
+
+// offsetIn is where code lies in c.
+func (a *Arena) offsetIn(c *chunk, code []byte) int {
+	return int(uintptr(unsafe.Pointer(unsafe.SliceData(code))) - uintptr(unsafe.Pointer(unsafe.SliceData(c.mem))))
+}
+
+// ownPages counts the n bytes of code from off in c, page by page, as
+// owned (sign 1) or released (sign -1), where c keeps the count (chunk's
+// pages). a.mem.mu is held.
+func (a *Arena) ownPages(c *chunk, off, n int, sign int32) {
+	if a.reuse || c.own || n <= 0 {
+		return
+	}
+	page := os.Getpagesize()
+	if c.pages == nil {
+		c.pages = make([]int32, len(c.mem)/page)
+		c.discarded = make([]bool, len(c.mem)/page)
+	}
+	for at := off; at < off+n; {
+		p := at / page
+		end := min((p+1)*page, off+n)
+		c.pages[p] += sign * int32(end-at)
+		at = end
+	}
+}
+
+// DiscardFreed gives back to the system the pages of the chunks in use that
+// releases since its last call left with no owned code, below everything
+// their chunk handed out (used): pages no code is placed in again while
+// the chunk is in use, since place and placeApart write only from the page
+// used lies in on. Its owner calls it at the look its JIT's flush takes, a
+// flush age of the program's running time apart, rather than at each
+// release, which would call the system once a release, some 6,500 times a
+// run of the Web Tooling Benchmark. So the pages released between two looks
+// stay resident until the second, their code released -- while the
+// program does not run, until it has run a flush age more -- and a chunk
+// given back before it (unmap) is given back whole, its pages never
+// discarded one by one. Each run of such pages, however many releases
+// emptied it, is given back in one call. A chunk with code
+// being made in it (reserved) is left for a later look: a reservation's
+// room lies below used until it is placed.
+func (a *Arena) DiscardFreed() {
+	if a == nil {
+		return
+	}
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
+	for _, c := range a.chunks {
+		if c.freed && c.reserved == 0 {
+			a.discardFreed(c)
+			c.freed = false
+		}
+	}
+}
+
+// discardFreed gives back the pages of c that hold no owned code, below
+// what c handed out, and not given back already. It leaves them readable
+// (discardCode), so that the walk, which reads any address of a chunk in
+// use (CodeWord), reads them as it reads released code. A page the system
+// does not give back stays as it was, its code released, for no later look
+// to try again. a.mem.mu is held.
+func (a *Arena) discardFreed(c *chunk) {
+	page := os.Getpagesize()
+	last := c.used/page - 1
+	for p := 0; p <= last; {
+		if c.pages[p] != 0 || c.discarded[p] {
+			p++
+			continue
+		}
+		q := p + 1
+		for q <= last && c.pages[q] == 0 && !c.discarded[q] {
+			q++
+		}
+		if a.mem.discard(c.mem[p*page:q*page]) == nil {
+			for i := p; i < q; i++ {
+				c.discarded[i] = true
+			}
+		}
+		p = q
+	}
+}
+
+// Discarded reports the bytes of the arena's chunks in use that a release
+// gave back to the system (discardFreed), which a test reads.
+func (a *Arena) Discarded() int {
+	if a == nil {
+		return 0
+	}
+	a.mem.mu.Lock()
+	defer a.mem.mu.Unlock()
+	page := os.Getpagesize()
+	n := 0
+	for _, c := range a.chunks {
+		for _, d := range c.discarded {
+			if d {
+				n += page
+			}
+		}
+	}
+	return n
 }

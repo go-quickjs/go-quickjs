@@ -39,6 +39,29 @@ func decommitCode(mem []byte, fault sysFault) error {
 	return windows.VirtualFree(uintptr(unsafe.Pointer(&mem[0])), uintptr(len(mem)), windows.MEM_DECOMMIT)
 }
 
+// discardCode gives back to the system pages of a chunk in use that hold
+// no code any more, which no code is placed in again until the chunk is
+// given back (Arena's discardFreed). They stay committed, with their
+// protection, and readable -- the walk reads any address of a chunk in
+// use (CodeWord), and a page decommitted (MEM_DECOMMIT) faults when read:
+// their contents are dropped (MEM_RESET, which keeps them out of the
+// paging file) and they are taken out of the working set at once
+// (VirtualUnlock of pages not locked, which fails with ERROR_NOT_LOCKED as
+// it does so).
+func discardCode(pages []byte) error {
+	at, n := uintptr(unsafe.Pointer(&pages[0])), uintptr(len(pages))
+	if _, err := windows.VirtualAlloc(at, n, windows.MEM_RESET, windows.PAGE_NOACCESS); err != nil {
+		return err
+	}
+	_ = windows.VirtualUnlock(at, n)
+	return nil
+}
+
+// undiscardCode has pages discardCode gave back counted as the process's
+// again before they are written: nothing to do here, where pages reset
+// (MEM_RESET) are committed still and written as any are.
+func undiscardCode([]byte) {}
+
 // protectCode makes whole pages executable and not writable, or writable
 // and not executable.
 func protectCode(pages []byte, executable bool) error {

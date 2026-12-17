@@ -2795,10 +2795,13 @@ func (s *jitState) flush() {
 	// The process's workspaces no compile has given back since the last
 	// such look go, a flush age idle as the code the flush lets go of, and
 	// the memory of the baseline compilers and batch buffers no compile
-	// used since, and the spare chunks no compile or placing took since.
+	// used since, and the spare chunks no compile or placing took since;
+	// and the arena's pages that releases left with no code are given back
+	// to the system.
 	jit.DropIdleWorkspaces()
 	blDropIdle()
 	s.arena.DropIdleSpares()
+	s.arena.DiscardFreed()
 	zone.DropIdleSpares()
 	s.workLooks++
 	s.jitShrinkContexts()

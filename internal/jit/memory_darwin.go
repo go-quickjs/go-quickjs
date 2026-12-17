@@ -59,6 +59,19 @@ func decommitCode(mem []byte, fault sysFault) error {
 	return unix.Madvise(mem, unix.MADV_FREE_REUSABLE)
 }
 
+// discardCode lets the system take back pages of a chunk in use that hold
+// no code any more, which no code is placed in again until the chunk is
+// given back (Arena's discardFreed): MADV_FREE_REUSABLE, which leaves them
+// mapped and readable, so that the walk, which reads any address of a
+// chunk in use (CodeWord), reads them still. MAP_JIT memory keeps its
+// protection: a thread's window, not the pages, decides what it may write.
+func discardCode(pages []byte) error { return unix.Madvise(pages, unix.MADV_FREE_REUSABLE) }
+
+// undiscardCode takes back pages discardCode let go of (MADV_FREE_REUSE),
+// so that they count as the process's again once written, before their
+// chunk is made a spare or decommitted.
+func undiscardCode(pages []byte) { _ = unix.Madvise(pages, unix.MADV_FREE_REUSE) }
+
 // releaseCode gives a code range back.
 func releaseCode(mem []byte) error { return unix.Munmap(mem) }
 

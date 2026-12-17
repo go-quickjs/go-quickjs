@@ -39,6 +39,21 @@ func decommitCode(mem []byte, fault sysFault) error {
 	return nil
 }
 
+// discardCode gives back to the system pages of a chunk in use that hold
+// no code any more, which no code is placed in again until the chunk is
+// given back (Arena's discardFreed): MADV_DONTNEED, which leaves their
+// protection as it is, so that the walk, which reads any address of a
+// chunk in use (CodeWord), reads zeros there, and the chunk stays one
+// mapping. Made read-only, each run of them had split the chunk's mapping
+// in three, which a process of many runtimes counts against the system's
+// limit of mappings (vm.max_map_count) that chunks are there to spare.
+func discardCode(pages []byte) error { return unix.Madvise(pages, unix.MADV_DONTNEED) }
+
+// undiscardCode has pages discardCode gave back counted as the process's
+// again before they are written: nothing to do here, where a write of them
+// takes a page as any first write does.
+func undiscardCode([]byte) {}
+
 // releaseCode gives a code range back.
 func releaseCode(mem []byte) error { return unix.Munmap(mem) }
 

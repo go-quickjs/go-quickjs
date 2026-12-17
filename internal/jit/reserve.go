@@ -166,6 +166,7 @@ func (r *Reservation) Place(codes [][]byte) ([]*RawCode, error) {
 		size := alignUp(len(code), codeAlign)
 		placed[i] = c.mem[off : off+size : off+size]
 		c.live += size
+		a.ownPages(c, off, size, 1)
 	}
 	pages := c.mem[r.from/page*page : min(alignUp(end, page), len(c.mem))]
 	err := a.mem.protect(pages, true)

@@ -6921,6 +6921,23 @@ executable memory, the runtime marks the JIT unavailable for good.
   rather than leaving its megabytes committed for the few kilobytes of
   others placed after it, which no budget would count. The code after it
   goes on in the shared chunk.
+- A shared chunk counts its code's bytes page by page. A page below the
+  chunk's last placing that releases leave with no code is given back to
+  the system at the flush's next look (`Arena.DiscardFreed`,
+  `discardCode`), each run of such pages in one call: on linux
+  `MADV_DONTNEED`, on windows `MEM_RESET` and out of the working set, on
+  darwin `MADV_FREE_REUSABLE`. Between two looks, a flush age of the
+  program's running time apart, the pages released stay resident, and a
+  chunk given back before the look is given back whole, not page by page.
+  Its protection stays, so that the chunk stays one mapping (a read-only
+  run had split it in three, counted against linux's limit of mappings),
+  and the page stays readable, since the walk reads any address of a
+  chunk in use, and no code is placed in it again until the chunk is
+  given back: placing writes only from the page the chunk's last placing
+  ends in on, and a chunk with a reservation open at a look is left for a
+  later one, its room lying below that point. So
+  the memory a chunk holds follows the code it holds, and no code moves
+  (`TestArenaDiscardsFreedPages`).
 - A range has a liveness word for each chunk, set while placed code may
   lie in it and cleared before the chunk is decommitted or kept as a
   spare. Go finds the call a frame record's continuation is of by it

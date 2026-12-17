@@ -10,10 +10,11 @@ package jit
 type sysCall uint8
 
 const (
-	sysCommit   sysCall = iota // commitCode
-	sysProtect                 // protectCode
-	sysNoAccess                // decommitCode's making the pages inaccessible, where that is a call of its own
-	sysDiscard                 // decommitCode's giving the pages back
+	sysCommit      sysCall = iota // commitCode
+	sysProtect                    // protectCode
+	sysNoAccess                   // decommitCode's making the pages inaccessible, where that is a call of its own
+	sysDiscard                    // decommitCode's giving the pages back
+	sysPageDiscard                // discardCode: released pages of a chunk in use given back
 )
 
 // sysFault fails an arena's calls of the system, a test's (arenaMem's
@@ -47,6 +48,16 @@ func (m *arenaMem) commit(mem []byte) error {
 //
 //go:noinline
 func (m *arenaMem) decommit(mem []byte) error { return decommitCode(mem, m.fault) }
+
+// discard is discardCode of pages, as m's fault has it.
+//
+//go:noinline
+func (m *arenaMem) discard(pages []byte) error {
+	if err := m.fault.at(sysPageDiscard, pages); err != nil {
+		return err
+	}
+	return discardCode(pages)
+}
 
 // protect is protectCode of pages, as m's fault has it.
 //

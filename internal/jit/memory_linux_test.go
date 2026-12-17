@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"golang.org/x/sys/unix"
 )
 
 func mappingAt(t *testing.T, address uint64) string {
@@ -109,4 +110,45 @@ func TestLinuxArenaProtectionAndRelease(t *testing.T) {
 	if spare := spareAt(a, uintptr(address)); !spare || permissions != "rw-p" || a.Chunks() != 0 {
 		t.Fatalf("released arena: %q, spare %v, %d mappings; want a spare chunk, rw-p, none", permissions, spare, a.Chunks())
 	}
+}
+
+// A page a release gave back (discardCode) is no longer resident, and its
+// chunk is one mapping still, its protection as it was.
+func TestLinuxDiscardedPages(t *testing.T) {
+	t.Parallel()
+	page := os.Getpagesize()
+	if 6*page > chunkBytes {
+		t.Skipf("%d-byte pages: a chunk of %d holds too few", page, chunkBytes)
+	}
+	a := NewArena()
+	var codes []*RawCode
+	for _, n := range []int{64, 3 * page, 64} {
+		r, err := PlaceRaw(a, make([]byte, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes = append(codes, r)
+	}
+	at := alignUp(int(codes[1].Base()), page)
+	if err := codes[1].Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.DiscardFreed()
+	if a.Discarded() == 0 {
+		t.Fatal("no page given back")
+	}
+	c := a.chunks[0]
+	off := at - int(uintptr(unsafe.Pointer(unsafe.SliceData(c.mem))))
+	vec := make([]byte, 1)
+	if _, _, errno := unix.Syscall(unix.SYS_MINCORE, uintptr(unsafe.Pointer(&c.mem[off])), uintptr(page), uintptr(unsafe.Pointer(&vec[0]))); errno != 0 {
+		t.Fatal(errno)
+	}
+	if vec[0]&1 != 0 {
+		t.Fatalf("page %#x given back is resident still", at)
+	}
+	if permissions := mappingAt(t, uint64(at)); permissions != "r-xp" {
+		t.Fatalf("page given back has permissions %q, want r-xp", permissions)
+	}
+	codes[0].Close()
+	codes[2].Close()
 }

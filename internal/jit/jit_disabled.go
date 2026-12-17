@@ -12,6 +12,10 @@ func commitCode([]byte) error { return ErrUnavailable }
 
 func decommitCode([]byte, sysFault) error { return nil }
 
+func discardCode([]byte) error { return nil }
+
+func undiscardCode([]byte) {}
+
 func protectCode([]byte, bool) error { return ErrUnavailable }
 
 func flushCode([]byte) error { return ErrUnavailable }
