@@ -1,0 +1,151 @@
+package vm
+
+import (
+	"math/rand/v2"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/wtf8"
+)
+
+// randomUnits is n code units of the kinds a string mixes: runs of ASCII,
+// two- and three-byte units, pairs, and lone surrogates of either half.
+func randomUnits(rng *rand.Rand, n int) []uint16 {
+	u := make([]uint16, 0, n)
+	ascii := rng.IntN(4) == 0
+	for len(u) < n {
+		if ascii {
+			for k := rng.IntN(20); k > 0 && len(u) < n; k-- {
+				u = append(u, uint16(0x20+rng.IntN(0x5f)))
+			}
+			ascii = false
+			continue
+		}
+		switch rng.IntN(7) {
+		case 0, 1:
+			u = append(u, uint16(rng.IntN(0x80)))
+		case 2:
+			u = append(u, uint16(0x80+rng.IntN(0x780)))
+		case 3:
+			u = append(u, uint16(0x800+rng.IntN(0xd000)))
+		case 4:
+			if len(u)+2 <= n {
+				u = append(u, uint16(0xd800+rng.IntN(0x400)), uint16(0xdc00+rng.IntN(0x400)))
+			}
+		case 5:
+			u = append(u, uint16(0xd800+rng.IntN(0x800))) // a lone half, or a pair's with what follows
+		default:
+			ascii = true
+		}
+	}
+	return u
+}
+
+// unitBoundaries is, for each unit of units and its end, the byte of their
+// WTF-8 at which it begins, or -1 for a pair's second half, by encoding.
+func unitBoundaries(units []uint16) []int {
+	at := make([]int, len(units)+1)
+	for i := range at {
+		if i > 0 && i < len(units) && units[i-1] >= 0xd800 && units[i-1] < 0xdc00 && units[i] >= 0xdc00 && units[i] < 0xe000 {
+			at[i] = -1
+			continue
+		}
+		at[i] = len(wtf8.FromUTF16(units[:i]))
+	}
+	return at
+}
+
+func TestSeekUnitMatchesDecoding(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1, 2))
+	for iter := range 3000 {
+		n := rng.IntN(90)
+		if iter%10 == 0 {
+			n = 200 + rng.IntN(200)
+		}
+		units := randomUnits(rng, n)
+		b := wtf8.FromUTF16(units)
+		at := unitBoundaries(units)
+		n = len(units)
+		check := func(how string, got int, ok bool, target int) {
+			t.Helper()
+			if want := at[target]; want < 0 {
+				// The second half of a pair: the pair's four bytes begin at got.
+				if ok || at[target-1] != got {
+					t.Fatalf("%s: units %x, unit %d (a pair's second half): got %d, %v; want %d, false", how, units, target, got, ok, at[target-1])
+				}
+			} else if !ok || got != want {
+				t.Fatalf("%s: units %x, unit %d: got %d, %v; want %d, true", how, units, target, got, ok, want)
+			}
+		}
+		for target := 0; target <= n; target++ {
+			got, ok := seekUnit(b, 0, 0, target)
+			check("forward from the start", got, ok, target)
+			got, ok = seekUnitBack(b, len(b), n, target)
+			check("back from the end", got, ok, target)
+			// From every boundary before and after it.
+			for from := 0; from <= n; from += 1 + n/40 {
+				if at[from] < 0 {
+					continue
+				}
+				if from <= target {
+					got, ok = seekUnit(b, at[from], from, target)
+					check("forward", got, ok, target)
+				} else {
+					got, ok = seekUnitBack(b, at[from], from, target)
+					check("back", got, ok, target)
+				}
+			}
+		}
+	}
+}
+
+func TestSubstringCutsMatchUnits(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(3, 4))
+	for iter := range 1500 {
+		n := 1 + rng.IntN(70)
+		if iter%30 == 0 {
+			n = 150 + rng.IntN(100)
+		}
+		units := randomUnits(rng, n)
+		n = len(units)
+		at := unitBoundaries(units)
+		s := fromUnits(units)
+		for start := 0; start < n; start++ {
+			for end := start + 1; end <= n; end++ {
+
+				if !s.ascii {
+					from, to, ascii, ok := s.sharedSubstring(start, end)
+					switch {
+					case !shareableStart(start, end) || at[start] < 0:
+						if ok || from != 0 || to != 0 {
+							t.Fatalf("units %x [%d, %d): got %d, %d, %v; want no cut", units, start, end, from, to, ok)
+						}
+					case at[end] < 0:
+						if ok || from != at[start] || to != at[end-1]+4 {
+							t.Fatalf("units %x [%d, %d) ends in a pair: got %d, %d, %v; want %d, %d, false", units, start, end, from, to, ok, at[start], at[end-1]+4)
+						}
+					default:
+						allASCII := true
+						for _, c := range units[start:end] {
+							allASCII = allASCII && c < 0x80
+						}
+						if !ok || from != at[start] || to != at[end] || ascii != allASCII {
+							t.Fatalf("units %x [%d, %d): got %d, %d, %v, %v; want %d, %d, %v, true", units, start, end, from, to, ascii, ok, at[start], at[end], allASCII)
+						}
+					}
+					if at[start] >= 0 {
+						f, tt, a, k := substringBounds(s.s, 0, 0, start, end)
+						if at[end] >= 0 && (!k || f != at[start] || tt != at[end] || a != (tt-f == end-start)) {
+							t.Fatalf("substringBounds: units %x [%d, %d): got %d, %d, %v, %v", units, start, end, f, tt, a, k)
+						}
+					}
+				}
+				got := s.Substring(start, end)
+				if want := fromUnits(units[start:end]); !got.Equals(want) || got.length != end-start {
+					t.Fatalf("Substring: units %x [%d, %d): got %q, want %q", units, start, end, got.Go(), want.Go())
+				}
+			}
+		}
+	}
+}

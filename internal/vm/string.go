@@ -1002,7 +1002,9 @@ func (s *String) cut(dst *String, from, to, length int, ascii bool) *String {
 	return dst
 }
 
-// shareableStart bounds how far a cut walks to its first byte.
+// shareableStart says whether a cut is to share its string's bytes, which
+// keeps them alive: a piece far from the start, and short, is made anew
+// from the code units instead, rather than keep the whole string for it.
 func shareableStart(start, end int) bool { return start <= 4*(end-start)+64 }
 
 // sharedSubstring finds where in the bytes of a string that is not all ASCII
@@ -1010,10 +1012,10 @@ func shareableStart(start, end int) bool { return start <= 4*(end-start)+64 }
 // as it does an ASCII one's rather than encode them again from its code
 // units, and whether they are all ASCII. It cannot where either end falls
 // between the halves of a pair, which WTF-8 spells as one code point, and
-// will not where finding the first byte would read further than encoding the
-// piece would. It is given 0 <= start < end <= s.length, and flattens s.
-// On failure to is zero unless only the end splits a pair, in which
-// case [from, to) includes the whole pair.
+// will not share a short piece far from the start (shareableStart). It is
+// given 0 <= start < end <= s.length, and flattens s. On failure to is zero
+// unless only the end splits a pair, in which case [from, to) includes the
+// whole pair.
 func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) {
 	if !shareableStart(start, end) {
 		return 0, 0, false, false
@@ -1022,57 +1024,50 @@ func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) 
 	if s.threeByteUnits() {
 		return 3 * start, 3 * end, false, true
 	}
-	return substringBounds(s.s, 0, 0, start, end)
+	// Each end is counted to from the nearer known position: the string's
+	// start or end, or for the cut's end its start.
+	b, n := s.s, s.length
+	i, u := 0, 0
+	if start > n-start {
+		i, u = unitsBack(b, len(b), n, start)
+	}
+	split := 0
+	switch {
+	case end == n:
+		from, _, split = seekUnits(b, i, u, start, start)
+		to = len(b)
+	case end-start <= n-end:
+		from, to, split = seekUnits(b, i, u, start, end)
+	default:
+		if from, _, split = seekUnits(b, i, u, start, start); split == 0 {
+			j, v := unitsBack(b, len(b), n, end)
+			if _, to, split = seekUnits(b, j, v, end, end); split != 0 {
+				split = 2
+			}
+		}
+	}
+	switch split {
+	case 1:
+		return 0, 0, false, false
+	case 2:
+		return from, to + 4, false, false
+	}
+	return from, to, to-from == end-start, true
 }
 
 // substringBounds locates a cut in flat text, starting at a known
 // character boundary, byte i and code unit u. Success leaves the next
-// boundary at byte to and code unit end.
+// boundary at byte to and code unit end. Text whose bytes are as many as
+// its units is all ASCII: any other unit takes two bytes at least.
 func substringBounds(b string, i, u, start, end int) (from, to int, ascii, ok bool) {
-	// i walks the bytes and u the code units they spell: a lead byte below
-	// 0xF0 begins one unit -- a lone surrogate too, which WTF-8 writes in
-	// three bytes -- and one from 0xF0 two.
-	for u < start {
-		c := b[i]
-		switch {
-		case c < 0x80:
-			i++
-		case c < 0xE0:
-			i += 2
-		case c < 0xF0:
-			i += 3
-		default:
-			if u+1 == start {
-				return 0, 0, false, false
-			}
-			i += 4
-			u++
-		}
-		u++
+	from, to, split := seekUnits(b, i, u, start, end)
+	switch split {
+	case 1:
+		return 0, 0, false, false
+	case 2:
+		return from, to + 4, false, false
 	}
-	from, ascii = i, true
-	for u < end {
-		c := b[i]
-		switch {
-		case c < 0x80:
-			i++
-		case c < 0xE0:
-			i += 2
-			ascii = false
-		case c < 0xF0:
-			i += 3
-			ascii = false
-		default:
-			if u+1 == end {
-				return from, i + 4, false, false
-			}
-			i += 4
-			u++
-			ascii = false
-		}
-		u++
-	}
-	return from, i, ascii, true
+	return from, to, to-from == end-start, true
 }
 
 // unitSlice is the WTF-8 text of code units [i, j) of s, whose code units are
