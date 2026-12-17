@@ -84,3 +84,61 @@ func TestJITFeedbackMarkLeavesSiteRecords(t *testing.T) {
 		t.Errorf("mark %d after the site learned its record, %d before", got, m)
 	}
 }
+
+// A spread's target made with the room for its record in its own
+// allocation, as its site learned (siteRecord), is given the source's
+// record there by native code (copyProps) and by Go's copy for native code
+// (jitCopyFast) alike, with the collector idle and marking: no copy takes
+// values from the copy's pool, and each answer is the interpreter's.
+func TestJITSpreadIntoRecordBlock(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := `var src = {a: 1, 0: "x", 1: "y", 2: "z"};
+		function spread(n) { var o, s = ""; for (var i = 0; i < n; i++) { o = {...src}; s = o[0] + o[2] + o.a } return s + JSON.stringify(o) }`
+	regBothMarkingParallel(t, func(t *testing.T) {
+		want := newTestRuntime(t, Config{})
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.SetJITWarmUp(1, 1)
+		for _, rt := range []*Runtime{want, r} {
+			if _, err := rt.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 4 {
+			src := `var last = spread(500); last`
+			wv, err := want.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gv, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := gv.String().Go(), wv.String().Go(); got != want {
+				t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
+			}
+		}
+		if ic := newObjectSiteOf(t, r, "spread"); siteRecord(ic) != 3 {
+			t.Fatalf("spread's site learned a record of %d, want 3", siteRecord(ic))
+		}
+		learned := false
+		if c := r.jit.copies; c != nil {
+			for i := range c {
+				if e := &c[i]; e.to != nil && e.rec > 0 {
+					learned = true
+					if e.pool.Count != e.pool.Size {
+						t.Errorf("a copy took %d values from its pool of %d", e.pool.Size-e.pool.Count, e.pool.Size)
+					}
+				}
+			}
+		}
+		if !learned {
+			t.Errorf("no spread of a record was learned for native code")
+		}
+		if st := r.JITStats(); st.Compiled == 0 || st.Entries == 0 {
+			t.Fatalf("nothing ran natively: %+v", st)
+		}
+	})
+}

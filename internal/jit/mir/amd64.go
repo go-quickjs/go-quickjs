@@ -6334,6 +6334,9 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	// place in the target's table or 0, the values taken, the record's word
 	// and the source's room for its values.
 	rec, recPool, extra, taken, recBits, recRoom := at(6), at(7), at(8), at(9), at(10), at(11)
+	// The room the target's record is given: its own allocation's for it,
+	// or the pool's.
+	newRoom := at(12)
 	for _, o := range []int32{tgt, src} {
 		c.a.Load(scratchA, regCtx, o+c.enc.NumOffset)
 		c.cmpWord(scratchA, c.enc.Object)
@@ -6366,8 +6369,11 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	c.a.Jcc(amd64.CondNE, slow)
 	c.a.Store(regCtx, entry, scratchB)
 	// A source with a record of its index keys (abi.CopyRec): the record,
-	// dense, its values no more than the room of its pool's records, one
-	// in the pool, and a target with none, no watched prototype.
+	// of one word, and a target with none, no watched prototype. Its
+	// values go to the room the target's own allocation has for them
+	// (ObjectRecBlock), as many as it has indices, where that holds them;
+	// else to values from the entry's pool, as many as its room, which is
+	// no more than the pool's records', one in the pool.
 	noRec := c.a.NewLabel()
 	c.a.StoreImm(regCtx, rec, 0)
 	c.a.StoreImm(regCtx, extra, 0)
@@ -6389,6 +6395,35 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	c.a.Store(regCtx, recBits, scratchC)
 	c.a.Load(scratchC, scratchB, c.enc.RefOffset-16)
 	c.a.Store(regCtx, rec, scratchC)
+	// Its indices' count, a bit a turn.
+	count, counted := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(scratchC, regCtx, recBits)
+	c.movImm(scratchB, 0)
+	c.a.Bind(count)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, counted)
+	c.a.Lea(scratchA, scratchC, -1)
+	c.a.Op(amd64.And, scratchC, scratchA, true)
+	c.a.OpImm(amd64.Add, scratchB, 1, true)
+	c.a.Jmp(count)
+	c.a.Bind(counted)
+	pool, joined := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
+	c.a.LoadU8(scratchC, scratchA, c.enc.ObjectRecBlock)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, pool)
+	c.a.Op(amd64.Cmp, scratchC, scratchB, false)
+	c.a.Jcc(amd64.CondB, pool)
+	c.a.Store(regCtx, newRoom, scratchC)
+	c.a.Store(regCtx, recRoom, scratchB)
+	c.a.LoadU8(scratchB, scratchA, c.enc.ObjectRecAt)
+	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
+	c.a.Op(amd64.Add, scratchB, scratchA, true)
+	c.a.OpImm(amd64.Add, scratchB, c.enc.ObjectRecordBlock, true)
+	c.a.Store(regCtx, taken, scratchB)
+	c.a.StoreImm(regCtx, recPool, 0)
+	c.a.Jmp(joined)
+	c.a.Bind(pool)
 	c.a.Load(scratchB, regCtx, entry)
 	c.a.Load(scratchB, scratchB, abi.CopyPool)
 	c.a.Store(regCtx, recPool, scratchB)
@@ -6400,6 +6435,9 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	c.a.Load(scratchA, scratchB, abi.OffPoolCount)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	c.a.Jcc(amd64.CondE, slow)
+	c.a.Load(scratchA, scratchB, abi.OffPoolRoom)
+	c.a.Store(regCtx, newRoom, scratchA)
+	c.a.Bind(joined)
 	c.a.StoreImm(regCtx, extra, 1)
 	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
 	c.a.Load(scratchB, regCtx, entry)
@@ -6449,7 +6487,7 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	c.a.DecMem(regCtx, left)
 	c.a.Jcc(amd64.CondNE, loop)
 	c.a.Bind(done)
-	c.copyRecord(rec, recPool, extra, taken, recBits, recRoom, left, next, dst, vals, tgt, marking)
+	c.copyRecord(rec, recPool, extra, taken, recBits, recRoom, newRoom, left, next, dst, vals, tgt, marking)
 	// The length, then the shape, which has the keys.
 	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
 	c.a.Load(scratchC, regCtx, length)
@@ -6462,20 +6500,23 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 }
 
 // copyRecord is copyProps's copy of the source's record of its index keys,
-// a record of one word, where it has one (the context's extra 1): values
-// taken from the pool at recPool, its place cleared; the source's values,
-// as many as its room, copied to them, both words each; and the target's
-// table given at dst the record's word and the values, its room the pool's
+// a record of one word, where it has one (the context's extra 1): its
+// values at taken, the target's own room for them, or, where recPool is
+// not 0, values taken from that pool, its place cleared; the source's
+// values, recRoom of them, copied there, both words each; and the target's
+// table given at dst the record's word and the values, its room newRoom
 // and the flag that it has one -- as the VM's jitCopyFast makes it. Each
 // pointer word goes through Go's write barrier while the collector marks
 // (ptrStore); left, next and vals are its own between its steps. It uses
 // every scratch register.
-func (c *compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, left, next, dst, vals, tgt int32, marking bool) {
-	none := c.a.NewLabel()
+func (c *compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, newRoom, left, next, dst, vals, tgt int32, marking bool) {
+	none, values := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Load(scratchC, regCtx, extra)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	c.a.Jcc(amd64.CondE, none)
 	c.a.Load(scratchB, regCtx, recPool)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, values)
 	c.a.Load(scratchA, scratchB, abi.OffPoolCount)
 	c.a.OpImm(amd64.Sub, scratchA, 1, true)
 	c.a.Store(scratchB, abi.OffPoolCount, scratchA)
@@ -6487,6 +6528,7 @@ func (c *compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, left
 	c.movImm(scratchC, 0)
 	c.ptrStore(marking)
 	// The source's values to the ones taken.
+	c.a.Bind(values)
 	c.a.Load(scratchC, regCtx, recRoom)
 	c.a.Store(regCtx, left, scratchC)
 	c.a.Load(scratchC, regCtx, rec)
@@ -6514,7 +6556,7 @@ func (c *compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, left
 	c.a.Jcc(amd64.CondNE, loop)
 	c.a.Bind(done)
 	// The target's place of it, the record's word and the values, its
-	// room the pool's, and its flag.
+	// room, and its flag.
 	c.a.Load(scratchB, regCtx, dst)
 	c.a.Load(scratchC, regCtx, recBits)
 	c.a.Store(scratchB, c.enc.NumOffset, scratchC)
@@ -6522,8 +6564,7 @@ func (c *compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, left
 	c.a.Load(scratchC, regCtx, taken)
 	c.ptrStore(marking)
 	c.a.Load(scratchA, regCtx, tgt+c.enc.RefOffset)
-	c.a.Load(scratchB, regCtx, recPool)
-	c.a.Load(scratchC, scratchB, abi.OffPoolRoom)
+	c.a.Load(scratchC, regCtx, newRoom)
 	c.a.Store8(scratchA, c.enc.ObjectRecRoom, scratchC)
 	c.a.LoadU8(scratchC, scratchA, c.enc.ObjectFlags+1)
 	c.a.OpImm(amd64.Or, scratchC, int32(c.enc.FlagRecord), false)

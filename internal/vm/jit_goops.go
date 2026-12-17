@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math/bits"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -350,10 +351,17 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 		return false
 	}
 	var rec *Value
+	inBlock := false
 	if e.rec != 0 {
-		// A record of one word, of no more room than the pool's.
-		if rec = &o.vals()[e.rec-1]; !recordWord(rec) || int(o.recRoom) > int(e.pool.Room) ||
-			t.flags&(objElemRecord|objElemsWatched) != 0 {
+		// A record of one word: copied into the room the target's own
+		// allocation has for it, where that holds its values, else into
+		// values from the pool, of no less room than the source's.
+		if rec = &o.vals()[e.rec-1]; !recordWord(rec) || t.flags&(objElemRecord|objElemsWatched) != 0 {
+			return false
+		}
+		if k := bits.OnesCount64(wordBits(rec)); t.recBlock != 0 && int(t.recBlock) >= k {
+			inBlock = true
+		} else if int(o.recRoom) > int(e.pool.Room) {
 			return false
 		}
 	}
@@ -367,7 +375,17 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 	for _, i := range e.slots {
 		t.appendVal(o.vals()[i])
 	}
-	if rec != nil {
+	if rec != nil && inBlock {
+		// The source's values, as many as it has indices, to the target's
+		// room, which keeps its size.
+		b := wordBits(rec)
+		k := bits.OnesCount64(b)
+		d := (*Value)(t.recordBlockAt())
+		copy(unsafe.Slice(d, k), wordValues(rec, o.recRoom)[:k])
+		t.recRoom = t.recBlock
+		t.appendVal(wordValue(b, d))
+		t.flags |= objElemRecord
+	} else if rec != nil {
 		// Values from the pool, which native code takes from too; Go fills
 		// it where it is empty.
 		if e.pool.Count == 0 {

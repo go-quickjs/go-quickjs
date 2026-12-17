@@ -10856,6 +10856,7 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	at := func(i int32) int32 { return abi.OffGoArgs + 2*size + i*8 }
 	entry, left, next, dst, vals, length := at(0), at(1), at(2), at(3), at(4), at(5)
 	rec, recPool, extra, taken, recBits, recRoom := at(6), at(7), at(8), at(9), at(10), at(11)
+	newRoom := at(12)
 	c.movImm(a64C, c.enc.Object)
 	for _, o := range []int32{tgt, src} {
 		c.a.Load(a64A, a64Ctx, o+c.enc.NumOffset)
@@ -10905,6 +10906,34 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.Store(a64Ctx, recBits, a64C)
 	c.a.Load(a64C, a64D, c.enc.RefOffset-16)
 	c.a.Store(a64Ctx, rec, a64C)
+	// Its indices' count, a bit a turn; to the target's own room for it
+	// where that holds them, else to the pool's values, as amd64's.
+	count, counted := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(a64C, a64Ctx, recBits)
+	c.movImm(a64D, 0)
+	c.a.Bind(count)
+	c.a.Cbz(a64C, counted, true)
+	c.a.AddImm(a64B, a64C, -1, true)
+	c.a.Op(arm64.And, a64C, a64C, a64B, true)
+	c.a.AddImm(a64D, a64D, 1, true)
+	c.a.B(count)
+	c.a.Bind(counted)
+	pool, joined := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(a64A, a64Ctx, tgt+c.enc.RefOffset)
+	c.a.LoadU8(a64C, a64A, c.enc.ObjectRecBlock)
+	c.a.Cbz(a64C, pool, false)
+	c.a.Cmp(a64C, a64D, true)
+	c.a.BCond(arm64.LO, pool)
+	c.a.Store(a64Ctx, newRoom, a64C)
+	c.a.Store(a64Ctx, recRoom, a64D)
+	c.a.LoadU8(a64B, a64A, c.enc.ObjectRecAt)
+	c.a.AddLsl(a64B, a64A, a64B, 4)
+	c.a.AddImm(a64B, a64B, int64(c.enc.ObjectRecordBlock), true)
+	c.a.Store(a64Ctx, taken, a64B)
+	c.a.Store(a64Ctx, recPool, arm64.ZR)
+	c.a.B(joined)
+	c.a.Bind(pool)
+	c.a.Load(a64B, a64Ctx, entry)
 	c.a.Load(a64B, a64B, abi.CopyPool)
 	c.a.Store(a64Ctx, recPool, a64B)
 	c.a.Load(a64D, a64Ctx, src+c.enc.RefOffset)
@@ -10913,10 +10942,13 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.Load(a64C, a64B, abi.OffPoolRoom)
 	c.a.Cmp(a64D, a64C, true)
 	c.a.BCond(arm64.HI, slow)
+	c.a.Store(a64Ctx, newRoom, a64C)
 	c.a.Load(a64D, a64B, abi.OffPoolCount)
 	c.a.Cbz(a64D, slow, true)
+	c.a.Bind(joined)
 	c.movImm(a64D, 1)
 	c.a.Store(a64Ctx, extra, a64D)
+	c.a.Load(a64A, a64Ctx, tgt+c.enc.RefOffset)
 	c.a.Load(a64B, a64Ctx, entry)
 	c.a.Bind(noRec)
 	// Room: the target's length and the values', and the record's place,
@@ -10967,7 +10999,7 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.AddImm(a64D, a64D, -1, true)
 	c.a.Cbnz(a64D, loop, true)
 	c.a.Bind(done)
-	c.copyRecord(rec, recPool, extra, taken, recBits, recRoom, left, next, dst, vals, tgt, marking)
+	c.copyRecord(rec, recPool, extra, taken, recBits, recRoom, newRoom, left, next, dst, vals, tgt, marking)
 	c.a.Load(a64A, a64Ctx, tgt+c.enc.RefOffset)
 	c.a.Load(a64C, a64Ctx, length)
 	c.a.Store32(a64A, c.enc.ObjectPropsLen, a64C)
@@ -10979,12 +11011,14 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 }
 
 // copyRecord is amd64's: copyProps's copy of the source's record of its
-// index keys, a record of one word, where it has one.
-func (c *a64Compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, left, next, dst, vals, tgt int32, marking bool) {
-	none := c.a.NewLabel()
+// index keys, a record of one word, where it has one, to the target's own
+// room for it or, where recPool is not 0, to values from that pool.
+func (c *a64Compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, newRoom, left, next, dst, vals, tgt int32, marking bool) {
+	none, values := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Load(a64C, a64Ctx, extra)
 	c.a.Cbz(a64C, none, true)
 	c.a.Load(a64B, a64Ctx, recPool)
+	c.a.Cbz(a64B, values, true)
 	c.a.Load(a64A, a64B, abi.OffPoolCount)
 	c.a.AddImm(a64A, a64A, -1, true)
 	c.a.Store(a64B, abi.OffPoolCount, a64A)
@@ -10995,6 +11029,7 @@ func (c *a64Compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, l
 	c.movImm(a64C, 0)
 	c.ptrStore(marking)
 	// The source's values to the ones taken.
+	c.a.Bind(values)
 	c.a.Load(a64C, a64Ctx, recRoom)
 	c.a.Store(a64Ctx, left, a64C)
 	c.a.Load(a64C, a64Ctx, rec)
@@ -11029,8 +11064,7 @@ func (c *a64Compiler) copyRecord(rec, recPool, extra, taken, recBits, recRoom, l
 	c.a.Load(a64C, a64Ctx, taken)
 	c.ptrStore(marking)
 	c.a.Load(a64A, a64Ctx, tgt+c.enc.RefOffset)
-	c.a.Load(a64B, a64Ctx, recPool)
-	c.a.Load(a64C, a64B, abi.OffPoolRoom)
+	c.a.Load(a64C, a64Ctx, newRoom)
 	c.a.Store8(a64A, c.enc.ObjectRecRoom, a64C)
 	c.a.LoadU8(a64C, a64A, c.enc.ObjectFlags+1)
 	c.movImm(a64B, uint64(c.enc.FlagRecord))

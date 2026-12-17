@@ -2271,9 +2271,15 @@ type Encoding struct {
 	// ObjectRecRoom is the byte of an object's room for the values of its
 	// record of one word, whose slot's number word has a bit for each
 	// index it has and whose ref points at the values, packed.
-	ObjectRecRoom                             int32
-	ObjectExt, ExtElems                       int32
-	ClassArray, FlagSparse, FlagExt, FlagData uint8
+	ObjectRecRoom int32
+	// ObjectRecAt and ObjectRecBlock are the bytes of an object made with
+	// its record's room in its own allocation: where that room starts,
+	// past ObjectRecAt values from ObjectRecordBlock, the end of the
+	// object's header, and how many values it holds; ObjectRecBlock 0 for
+	// an object made without it.
+	ObjectRecAt, ObjectRecBlock, ObjectRecordBlock int32
+	ObjectExt, ExtElems                            int32
+	ClassArray, FlagSparse, FlagExt, FlagData      uint8
 	// FlagPoly is the bit, in the byte after the flags byte, of an object
 	// whose prototype is not its shape's but the pointer word of its first
 	// property's value: the first ordinary object made on a prototype (the
