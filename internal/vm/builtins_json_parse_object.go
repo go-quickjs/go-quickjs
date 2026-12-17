@@ -207,18 +207,32 @@ func (p *jsonParser) objectOf(s *shape, mark, more int) *Object {
 // (newShapedRecord), and the record is filled there; else it is made as
 // objectOf makes it, and its record apart (putIndices).
 func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) *Object {
+	// The indices' bits, and whether they came ascending, once each, as a
+	// document JSON.stringify wrote has them: then each value's rank is its
+	// place among them.
+	ix := p.indices[imark:]
 	var b uint64
-	for _, x := range p.indices[imark:] {
-		if x.index >= recordWordLimit {
+	ascending, prev := true, -1
+	for i := range ix {
+		x := ix[i].index
+		if x >= recordWordLimit {
 			o := p.objectOf(s, mark, 1)
 			p.putIndices(o, imark)
 			return o
 		}
-		b |= 1 << x.index
+		if int(x) <= prev {
+			ascending = false
+		}
+		prev = int(x)
+		b |= 1 << x
+	}
+	k := len(ix)
+	if !ascending {
+		k = bits.OnesCount64(b)
 	}
 	vals := p.scratch[mark:]
 	n := len(vals)
-	o := newShapedRecord(s, ClassObject, n+1, bits.OnesCount64(b))
+	o := newShapedRecord(s, ClassObject, n+1, k)
 	copy(o.vals()[:n], vals)
 	o.valn = uint32(n)
 	if n > linearScanLimit && s.index == nil {
@@ -226,7 +240,6 @@ func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) *Object {
 	}
 	clear(vals)
 	p.scratch = p.scratch[:mark]
-	k := bits.OnesCount64(b)
 	if c := o.transition(atomElemsSlot, propPrivate); c != nil && int(o.recBlock) >= k && n < linearScanLimit {
 		// The layout's last transition is to its record's key, as the
 		// objects before this one took it: the record's slot and layout
@@ -237,10 +250,15 @@ func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) *Object {
 		o.putVal(wordValue(b, at))
 		o.shape = c
 		o.flags |= objElemRecord
-		vals := unsafe.Slice(at, int(o.recRoom))
-		ix := p.indices[imark:]
-		for _, x := range ix {
-			vals[wordRank(b, x.index)] = x.v
+		rec := unsafe.Slice(at, int(o.recRoom))
+		if ascending {
+			for i := range ix {
+				rec[i] = ix[i].v
+			}
+		} else {
+			for i := range ix {
+				rec[wordRank(b, ix[i].index)] = ix[i].v
+			}
 		}
 		clear(ix)
 		p.indices = p.indices[:imark]
