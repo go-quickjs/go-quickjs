@@ -14,6 +14,9 @@ import (
 // (jit.Arena.DiscardFreed); a release does not.
 func TestJITFlushDiscardsFreedPages(t *testing.T) {
 	t.Parallel()
+	if verifyShapes {
+		t.Skip("quickjs_verify fills released code with traps rather than give its pages back")
+	}
 	page := os.Getpagesize()
 	setEpoch := jitFlushForTest(t)
 	r := jitRuntimeForTest(t, Config{JIT: true})

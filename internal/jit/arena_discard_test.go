@@ -3,8 +3,10 @@
 package jit
 
 import (
+	"bytes"
 	"math"
 	"os"
+	"runtime"
 	"testing"
 	"unsafe"
 
@@ -20,6 +22,9 @@ import (
 // code placed over them runs.
 func TestArenaDiscardsFreedPages(t *testing.T) {
 	t.Parallel()
+	if releaseTraps {
+		t.Skip("quickjs_verify fills released code with traps rather than give its pages back")
+	}
 	page := os.Getpagesize()
 	if 6*page > chunkBytes {
 		t.Skipf("%d-byte pages: a chunk of %d holds too few", page, chunkBytes)
@@ -108,6 +113,9 @@ func TestArenaDiscardsFreedPages(t *testing.T) {
 // before the look.
 func TestArenaDiscardsAtTheLook(t *testing.T) {
 	t.Parallel()
+	if releaseTraps {
+		t.Skip("quickjs_verify fills released code with traps rather than give its pages back")
+	}
 	page := os.Getpagesize()
 	if 8*page > chunkBytes {
 		t.Skipf("%d-byte pages: a chunk of %d holds too few", page, chunkBytes)
@@ -182,6 +190,9 @@ func TestArenaDiscardsAtTheLook(t *testing.T) {
 // released, and is not counted as given back.
 func TestArenaDiscardRefused(t *testing.T) {
 	t.Parallel()
+	if releaseTraps {
+		t.Skip("quickjs_verify fills released code with traps rather than give its pages back")
+	}
 	page := os.Getpagesize()
 	if 6*page > chunkBytes {
 		t.Skipf("%d-byte pages: a chunk of %d holds too few", page, chunkBytes)
@@ -212,4 +223,56 @@ func TestArenaDiscardRefused(t *testing.T) {
 	}
 	codes[0].Close()
 	codes[2].Close()
+}
+
+// Under the quickjs_verify build tag a range released in a chunk still in
+// use is filled with traps at the next placing, so that a stale jump into
+// it faults at once, and its pages are not given back.
+func TestArenaFillsReleasedWithTraps(t *testing.T) {
+	t.Parallel()
+	if !releaseTraps {
+		t.Skip("only under the quickjs_verify build tag")
+	}
+	page := os.Getpagesize()
+	if 6*page > chunkBytes {
+		t.Skipf("%d-byte pages: a chunk of %d holds too few", page, chunkBytes)
+	}
+	a := NewArena()
+	codes := make([]*RawCode, 3)
+	for i, n := range []int{64, 3 * page, 64} {
+		code := make([]byte, n)
+		for j := range code {
+			code[j] = 0x90
+		}
+		r, err := PlaceRaw(a, code)
+		if err != nil {
+			t.Skipf("no executable memory: %v", err)
+		}
+		codes[i] = r
+	}
+	mid := codes[1].code
+	if err := codes[1].Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := PlaceRaw(a, make([]byte, 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trap []byte
+	if runtime.GOARCH == "arm64" {
+		trap = []byte{0x00, 0x00, 0x20, 0xd4}
+	} else {
+		trap = []byte{0xcc}
+	}
+	for i := 0; i < len(mid); i += len(trap) {
+		if !bytes.Equal(mid[i:i+len(trap)], trap) {
+			t.Fatalf("byte %d of the released code is %#x, not a trap", i, mid[i])
+		}
+	}
+	if a.Discarded() != 0 {
+		t.Fatalf("%d bytes given back under the tag", a.Discarded())
+	}
+	for _, c := range []*RawCode{codes[0], codes[2], next} {
+		c.Close()
+	}
 }

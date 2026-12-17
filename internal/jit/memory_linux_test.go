@@ -116,6 +116,9 @@ func TestLinuxArenaProtectionAndRelease(t *testing.T) {
 // chunk is one mapping still, its protection as it was.
 func TestLinuxDiscardedPages(t *testing.T) {
 	t.Parallel()
+	if releaseTraps {
+		t.Skip("quickjs_verify fills released code with traps rather than give its pages back")
+	}
 	page := os.Getpagesize()
 	if 6*page > chunkBytes {
 		t.Skipf("%d-byte pages: a chunk of %d holds too few", page, chunkBytes)

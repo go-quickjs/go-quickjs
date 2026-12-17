@@ -83,6 +83,10 @@ type chunk struct {
 	pages     []int32
 	discarded []bool
 	freed     bool
+	// traps are the ranges released since the last placing, which the
+	// next fills with traps, under the quickjs_verify build tag alone
+	// (releaseTraps).
+	traps []span
 }
 
 // span is a run of a chunk's bytes, from off.
@@ -242,6 +246,9 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 	defer a.mem.mu.Unlock()
 	if a.reuse {
 		return a.placeReusing(instructions)
+	}
+	if releaseTraps {
+		a.fillReleased()
 	}
 	shift := 0
 	if a.line != 0 {
@@ -644,6 +651,9 @@ func (a *Arena) release(code []byte) error {
 			c.live -= len(code)
 			if a.reuse {
 				c.release(int(at-base), len(code))
+			} else if releaseTraps {
+				a.ownPages(c, int(at-base), len(code), -1)
+				c.traps = append(c.traps, span{int(at - base), len(code)})
 			} else {
 				a.ownPages(c, int(at-base), len(code), -1)
 				c.freed = c.pages != nil
