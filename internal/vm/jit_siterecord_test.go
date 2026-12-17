@@ -1,0 +1,86 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import "testing"
+
+// TestSiteRecordLearnedFromSamples's sites in baseline code made at each
+// function's first run and in optimized code compiled at each function's
+// first calls, with the collector idle and marking: native code's pools of
+// the spreads' objects learn into their sites' records (jitFillLiteral)
+// and its copies fill a target's own room or take values apart
+// (copyProps), and each answer is the specification's.
+func TestJITSiteRecordLearnedFromSamples(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	modes := []struct {
+		name string
+		cfg  func(*testConfig)
+		thr  bool
+	}{
+		{"baseline", func(c *testConfig) { c.jit.baselineFirst, c.jit.baselineOnly, c.jit.baselineTier = true, true, false }, false},
+		{"optimized", func(c *testConfig) { c.jit.noBaseline = true }, true},
+	}
+	for _, m := range modes {
+		t.Run(m.name, func(t *testing.T) {
+			t.Parallel()
+			regBothMarkingParallel(t, func(t *testing.T) {
+				setTestSwitch(t, m.cfg)
+				var r *Runtime
+				if m.thr {
+					r = jitRuntimeForTest(t, Config{JIT: true})
+					r.SetJITWarmUp(1, 1)
+				} else {
+					r = newTestRuntime(t, Config{JIT: true}.withNative(true))
+					jitDefaultsForTest(r)
+				}
+				defer r.Close()
+				v, err := r.Run(compileForTest(t, siteRecordSrc))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != siteRecordWant {
+					t.Fatalf("got  %s\nwant %s", got, siteRecordWant)
+				}
+				if m.thr {
+					if st := r.JITStats(); st.Compiled == 0 || st.Entries == 0 {
+						t.Fatalf("nothing ran optimized: %+v", st)
+					}
+					return
+				}
+				for _, name := range []string{"thenNone", "thenSome", "grows"} {
+					if globalObject(r, name).fn().closure.closureCode.jitBL == nil {
+						t.Errorf("%s has no baseline code", name)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A function's feedback mark leaves out what a new_object site learns of
+// its objects (jitFeedbackMark): a spread's site, its record learned over
+// its first objects, changes no mark, as a {} site's room does not.
+func TestJITFeedbackMarkLeavesSiteRecords(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	run := func(src string) {
+		t.Helper()
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`var src = {a: 1, 0: 2, 1: 3}; function f(s) { return {...s} } f(src)`)
+	cl := globalObject(r, "f").fn().closure
+	m := jitFeedbackMark(cl)
+	run(`for (var i = 0; i < 20; i++) f(src)`)
+	if ic := newObjectSiteOf(t, r, "f"); siteRecord(ic) != 2 || ic.fills != 0 {
+		t.Fatalf("f's site: record %d, %d samples left; want 2, settled", siteRecord(ic), ic.fills)
+	}
+	if got := jitFeedbackMark(cl); got != m {
+		t.Errorf("mark %d after the site learned its record, %d before", got, m)
+	}
+}

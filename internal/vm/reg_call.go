@@ -1734,14 +1734,23 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
 	if root != nil && int(root.slack) > m {
 		m = int(root.slack)
 	}
-	if root != nil && root.rootClass == emptyRootClass {
-		// {}: the room its site learned of its own objects (literalkeys.go).
-		if ic.fills != 0 {
-			return emptySiteMake[struct{}](r, ic, root)
-		}
-		return newShapedRecord(root, ClassObject, max(m, emptySiteNames(ic)), emptySiteRecord(ic))
+	if root == nil {
+		return newShapedLiteral(rootFor(ClassObject, r.proto.object), ClassObject, m)
 	}
-	return newShapedLiteral(root.orRoot(ClassObject, r.proto.object), ClassObject, m)
+	if root.rootClass == emptyRootClass {
+		// {}: the room its site learned of its own objects, for names and
+		// for a record of their index keys (literalkeys.go).
+		if ic.fills != 0 {
+			return siteMake[struct{}](r, ic, root, m)
+		}
+		return newShapedRecord(root, ClassObject, max(m, emptySiteNames(ic)), siteRecord(ic))
+	}
+	if ic.idx&siteRecNone != 0 {
+		// A site a sample of which had no record: the room the literal and
+		// its root say.
+		return newShapedLiteral(root, ClassObject, m)
+	}
+	return siteObject[struct{}](r, ic, root, m)
 }
 
 // A register frame's regKind: what a stack trace reads of it where the heap

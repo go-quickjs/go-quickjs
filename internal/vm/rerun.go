@@ -89,7 +89,7 @@ type programSites struct {
 }
 
 // siteRoom is a {} site's record, its cache entry's idx -- its names'
-// room and its record's (emptySiteNames, emptySiteRecord) -- and fills
+// room and its record's (emptySiteNames, siteRecord) -- and fills
 // (literalkeys.go), a run's to the next; zero before a run has started
 // it.
 type siteRoom struct {
@@ -320,7 +320,7 @@ func seedSites[_ any](p *programSites, cl *closure, at, fn *int) {
 			if room := p.rooms[*at]; room.idx != 0 {
 				cl.ic[site].idx, cl.ic[site].fills = room.idx, room.fills
 			} else {
-				emptySiteStart[struct{}](&cl.ic[site])
+				siteStart[struct{}](&cl.ic[site])
 			}
 		}
 		*at++

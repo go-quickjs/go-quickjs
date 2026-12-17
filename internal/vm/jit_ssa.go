@@ -1545,11 +1545,8 @@ func (r *Runtime) jitObjectLiteral(e *jitEntry, cl *closure, pc int, site uint32
 	}
 	e.literals = append(e.literals, jitLiteral{pc: int32(pc), root: root, pool: new(abi.ObjectPool), n: n, fn: cl.fn})
 	l := &e.literals[len(e.literals)-1]
-	src := &jitPoolSource{root: root, n: l.n}
-	if root.rootClass == emptyRootClass {
-		// {}: its pool learns into its site's record (literalkeys.go).
-		src.site = &cl.ic[site]
-	}
+	// Its pool learns into its site's record (literalkeys.go).
+	src := &jitPoolSource{root: root, n: l.n, site: &cl.ic[site]}
 	l.pool.Source = unsafe.Pointer(src)
 	r.jitFillLiteral(l)
 	return l
@@ -1619,23 +1616,23 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 			jitFillObjectPool(pool, r.proto.object, l.root, n)
 			return
 		}
-		// A {}'s, of the room its site learned, the sample before read,
-		// and the object the pool gives last the next sample, as the
-		// interpreter's site's next execution reads its last (emptySiteMake).
-		sample := src.site.fills != 0 && emptySiteLearn[struct{}](r, src.site)
-		if rec := emptySiteRecord(src.site); rec != 0 {
+		// A literal's, of the room its site learned, the sample before
+		// read, and the object the pool gives last the next sample, as the
+		// interpreter's site's next execution reads its last (siteMake).
+		sample := siteLearns(src.site) && siteLearn[struct{}](r, src.site)
+		n = siteNames(src.site, l.root, n)
+		if rec := siteRecord(src.site); rec != 0 {
 			// With the room for a record its site learned, in each
 			// object's allocation (newShapedRecord).
-			root := l.root.orRoot(ClassObject, r.proto.object)
 			for i := range int(pool.Size) {
-				pool.Objects[i] = unsafe.Pointer(newShapedRecord(jitPoolRoot(root, r.proto.object, i), ClassObject, max(n, emptySiteNames(src.site)), rec))
+				pool.Objects[i] = unsafe.Pointer(newShapedRecord(jitPoolRoot(l.root, r.proto.object, i), ClassObject, n, rec))
 			}
 			pool.Count, pool.Proto = pool.Size, unsafe.Pointer(r.proto.object)
 		} else {
-			jitFillObjectPool(pool, r.proto.object, l.root, max(n, emptySiteNames(src.site)))
+			jitFillObjectPool(pool, r.proto.object, l.root, n)
 		}
 		if sample {
-			emptySiteSample[struct{}](r, src.site, (*Object)(pool.Objects[0]))
+			siteSample[struct{}](r, src.site, (*Object)(pool.Objects[0]))
 		}
 		return
 	}
@@ -1798,9 +1795,12 @@ func jitFeedbackMark(cl *closure) uint64 {
 				n++
 			}
 			idx := x.idx
-			if x.shape.rootClass == emptyRootClass {
-				// A {} site's room, which nothing compiled reads: its
-				// pool reads it as it fills (literalkeys.go).
+			if x.shape.n == 0 {
+				// Of a layout with no keys: a new_object site's record,
+				// which nothing compiled reads -- its pool reads it as it
+				// fills (literalkeys.go) -- or a read's or a store's of
+				// such a layout, whose idx the fields beside it say: the
+				// holder's layout or the transition's.
 				idx = 0
 			}
 			h := uint64(uintptr(unsafe.Pointer(x.shape)))*31 + uint64(uintptr(unsafe.Pointer(x.p1)))*37 +

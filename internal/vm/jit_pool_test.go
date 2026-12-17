@@ -211,8 +211,8 @@ s + ""
 	if ic := emptySiteOf(t, r, "mk"); emptySiteNames(ic) != 11 || ic.fills != 0 {
 		t.Errorf("the site's record: room %d, %d samples left, want 11 and settled", emptySiteNames(ic), ic.fills)
 	}
-	if r.emptySamples != nil {
-		t.Errorf("the turn's end left %d samples", len(r.emptySamples))
+	if r.siteSamples != nil {
+		t.Errorf("the turn's end left %d samples", len(r.siteSamples))
 	}
 	// A {} the interpreter never ran: native code compiled before the site
 	// first made an object makes them all from its pool, whose fills alone

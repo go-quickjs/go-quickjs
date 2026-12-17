@@ -50,15 +50,15 @@ func TestRecordInObjectBlock(t *testing.T) {
 					t.Errorf("object %d: record in its block %v, names' room %d, record's %d of %d", k, recordInBlock(o), o.valc, o.recRoom, o.recBlock)
 				}
 			}
-			if ic := emptySiteOf(t, r, "mk"); emptySiteRecord(ic) != 10 {
-				t.Errorf("prop_create's site learned a record of %d, want 10", emptySiteRecord(ic))
+			if ic := emptySiteOf(t, r, "mk"); siteRecord(ic) != 10 {
+				t.Errorf("prop_create's site learned a record of %d, want 10", siteRecord(ic))
 			}
 			mixed := globalObject(r, "mixed").elemsOf()
 			if o := mixed[39].Object(); o.recBlock != 0 || recordInBlock(o) {
 				t.Errorf("a site one of whose samples had no record made an object with room %d for one", o.recBlock)
 			}
-			if ic := emptySiteOf(t, r, "some"); emptySiteRecord(ic) != 0 {
-				t.Errorf("the mixed site learned a record of %d, want none", emptySiteRecord(ic))
+			if ic := emptySiteOf(t, r, "some"); siteRecord(ic) != 0 {
+				t.Errorf("the mixed site learned a record of %d, want none", siteRecord(ic))
 			}
 		})
 	}

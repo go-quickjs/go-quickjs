@@ -72,8 +72,8 @@ func TestEmptySiteLearnsItsRoom(t *testing.T) {
 			if root := objs[199].Object().shape.root(); root.slack != emptyLiteralRoom {
 				t.Errorf("the realm's root for {} has room %d, want %d", root.slack, emptyLiteralRoom)
 			}
-			if r.emptySamples != nil {
-				t.Errorf("the turn's end left %d samples", len(r.emptySamples))
+			if r.siteSamples != nil {
+				t.Errorf("the turn's end left %d samples", len(r.siteSamples))
 			}
 		})
 	}
@@ -236,7 +236,7 @@ func TestEmptySampleLetGo(t *testing.T) {
 	}
 	set("note", func(r *Runtime, this Value, args []Value) (Value, error) {
 		w = weak.Make(args[0].Object())
-		held = len(r.emptySamples)
+		held = len(r.siteSamples)
 		return Undefined, nil
 	})
 	set("gc", func(r *Runtime, this Value, args []Value) (Value, error) {
@@ -251,7 +251,7 @@ func TestEmptySampleLetGo(t *testing.T) {
 	var afterSweep int
 	var collected bool
 	set("check", func(r *Runtime, this Value, args []Value) (Value, error) {
-		afterSweep = len(r.emptySamples)
+		afterSweep = len(r.siteSamples)
 		for i := 0; i < 10 && w.Value() != nil; i++ {
 			runtime.GC()
 		}
@@ -283,8 +283,8 @@ func TestEmptySampleLetGo(t *testing.T) {
 	if _, err := r.Run(compileForTest(t, `note(mk(2)); 0`)); err != nil {
 		t.Fatal(err)
 	}
-	if r.emptySamples != nil {
-		t.Errorf("the turn's end left %d samples", len(r.emptySamples))
+	if r.siteSamples != nil {
+		t.Errorf("the turn's end left %d samples", len(r.siteSamples))
 	}
 	for i := 0; i < 10 && w.Value() != nil; i++ {
 		runtime.GC()
@@ -311,14 +311,14 @@ func TestEmptySamplesBounded(t *testing.T) {
 	set("probe", func(r *Runtime, this Value, args []Value) (Value, error) {
 		fns := args[0].Object().elemsOf()
 		lasts := args[1].Object().elemsOf()
-		if len(r.emptySamples) != len(fns) {
-			bad = append(bad, fmt.Sprintf("%d samples for %d sites", len(r.emptySamples), len(fns)))
+		if len(r.siteSamples) != len(fns) {
+			bad = append(bad, fmt.Sprintf("%d samples for %d sites", len(r.siteSamples), len(fns)))
 		}
 		for i, f := range fns {
 			cl := f.Object().fn().closure
 			for _, w := range cl.fn.RegCompiled().Code {
 				if w.Op() == bytecode.RNewObject {
-					if o := r.emptySamples[&cl.ic[w.C()]]; o != lasts[i].Object() {
+					if o := r.siteSamples[&cl.ic[w.C()]]; o != lasts[i].Object() {
 						bad = append(bad, fmt.Sprintf("site %d holds no sample of its last object", i))
 					}
 				}
@@ -327,8 +327,8 @@ func TestEmptySamplesBounded(t *testing.T) {
 		return Undefined, nil
 	})
 	set("count", func(r *Runtime, this Value, args []Value) (Value, error) {
-		most = max(most, len(r.emptySamples))
-		last = len(r.emptySamples)
+		most = max(most, len(r.siteSamples))
+		last = len(r.siteSamples)
 		return Undefined, nil
 	})
 	set("gc", func(r *Runtime, this Value, args []Value) (Value, error) {

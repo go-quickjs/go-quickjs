@@ -679,14 +679,16 @@ func newRecordBlock[A recordBlockArrays](s *shape, class Class, n int) *Object {
 
 // newShapedRecord is newShapedLiteral for an object of layout s that is
 // about to be given n properties and rec index keys in a record of one
-// word, rec learned where the object is made (emptySiteObserve): one
-// allocation holds both, as a size class past their room. Where they take
-// more than the largest, the record is made apart at its first store.
+// word, rec learned where the object is made (siteObserve): one
+// allocation holds both, as a size class past their room. Where there is
+// no record, or they take more than the largest, it is newShapedLiteral's
+// object, and the record is made apart at its first store.
 func newShapedRecord(s *shape, class Class, n, rec int) *Object {
+	if rec == 0 || max(n, 1)+rec > 78 {
+		return newShapedLiteral(s, class, n)
+	}
 	n = max(n, 1)
 	switch need := n + rec; {
-	case rec == 0 || need > 78:
-		return newShapedLiteral(s, class, n)
 	case need <= 2:
 		return newRecordBlock[[2]Value](s, class, n)
 	case need <= 4:

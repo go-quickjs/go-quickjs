@@ -174,7 +174,7 @@ func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 	if root := rootOfKeys[struct{}](r, keys); root != nil {
 		ic.shape = root
 		if keys == noKeysHash && ic.idx == 0 {
-			emptySiteStart[struct{}](ic)
+			siteStart[struct{}](ic)
 		}
 	}
 }
@@ -191,7 +191,7 @@ func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 // emptyLiteralRoom up to maxRoom, and fills how many samples the site has
 // left to take, slackTracking+1 before its first object, 0 once settled.
 // No literal's entry is filled again, and jitFeedbackMark leaves both
-// out.
+// out: the room of every new_object site's (below).
 //
 // The site learns what its own objects came to hold, as a constructor's
 // root does (noteBuilt) and as V8's slack tracking settles a map's room
@@ -215,25 +215,39 @@ func keyedRoot[_ any](r *Runtime, keys uint64, ic *propCache) {
 // A site learns its objects' index keys alike: the room for a record of
 // one word (ordelems_word.go), in the same allocation as the object
 // (newShapedRecord), is the most indices a sample's record held, and none
-// once a sample has no record of one word -- most {} sites' objects have
-// no index, and a record's room is no object's to carry unless every
-// sample had one. It is kept in idx past the names' room, which is at
-// most maxRoom (emptySiteNames, emptySiteRecord).
+// once a sample has no record of one word -- most sites' objects have no
+// index, and a record's room is no object's to carry unless every sample
+// had one. It is kept in idx past the names' room, which is at most
+// maxRoom (emptySiteNames, siteRecord).
+//
+// Every new_object site learns its record so, not {} alone: a literal of
+// names alone, of a spread or of a computed key, whose entry no literal's
+// cache fills either. Such a site's names' room is its root's, which its
+// objects' growth teaches (noteGrowth), and what its samples teach of
+// names it does not read (siteNames); its record's room is its own, as a
+// {}'s. A {} site starts learning when it is given its root (keyedRoot),
+// another at its first object (siteLearns), where idx is still 0, which a
+// site that has started never has again: its names' part starts at
+// emptyLiteralRoom. Such a site has learned all it reads at its first
+// sample with no record, which settles it (siteObserve): its objects are
+// then the ones it made before, behind one test of idx (regNewObject),
+// and any other object it makes is made out of line (siteObject).
 //
 // The first execution takes no sample, so that code run once holds
-// nothing. The sample is the Runtime's (emptySamples), one for a site at
+// nothing. The sample is the Runtime's (siteSamples), one for a site at
 // most, by its entry: no object points at its site. A sweep after a
 // collection and the turn's end (clearReturnedFrames) read each sample a
-// last time, as a sample, and let it go (emptySamplesLetGo), so that a
+// last time, as a sample, and let it go (siteSamplesLetGo), so that a
 // sample is held until its site's next execution, the next sweep or the
-// turn's end, whichever is first. Native code's pools of a {} learn into
-// the same record: each fill reads the sample and samples the object the
-// pool gives last (jitFillLiteral). A Program keeps its {} sites' records
-// from run to run (programSites' rooms).
+// turn's end, whichever is first. Native code's pools of a literal learn
+// into the same record: each fill reads the sample and samples the object
+// the pool gives last (jitFillLiteral). A Program keeps its {} sites'
+// records from run to run (programSites' rooms); its other sites learn in
+// each run.
 
-// siteRecShift is where a {} site's idx keeps its record room, past its
-// names' room (emptySiteRecord); siteRecNone, past that, says a sample had
-// no record of one word, so that the site's objects carry no room for one.
+// siteRecShift is where a site's idx keeps its record room, past its
+// names' room (siteRecord); siteRecNone, past that, says a sample had no
+// record of one word, so that the site's objects carry no room for one.
 const (
 	siteRecShift = 16
 	siteRecNone  = 1 << 23
@@ -243,86 +257,123 @@ const (
 // with.
 func emptySiteNames(ic *propCache) int { return int(ic.idx & (1<<siteRecShift - 1)) }
 
-// emptySiteRecord is the room for a record of one word the {} site ic's
-// objects are made with, none until a sample has one.
-func emptySiteRecord(ic *propCache) int {
+// siteNames is the room for names the objects of the new_object site ic,
+// of root, are made with, m the room the literal and its root say: of the
+// realm's root for {}, what the site learned too.
+func siteNames(ic *propCache, root *shape, m int) int {
+	if root.rootClass == emptyRootClass {
+		return max(m, emptySiteNames(ic))
+	}
+	return m
+}
+
+// siteRecord is the room for a record of one word the new_object site
+// ic's objects are made with, none until a sample has one.
+func siteRecord(ic *propCache) int {
 	if ic.idx&siteRecNone != 0 {
 		return 0
 	}
 	return int(ic.idx>>siteRecShift) & (1<<7 - 1)
 }
 
-// emptySiteStart starts the record of the {} site ic, before its first
+// siteStart starts the record of the new_object site ic, before its first
 // object.
-func emptySiteStart[_ any](ic *propCache) {
+func siteStart[_ any](ic *propCache) {
 	ic.idx, ic.fills = emptyLiteralRoom, slackTracking+1
 }
 
-// emptySiteMake is regNewObject's {} of root, the realm's root for {}, at
-// site ic while it learns its room: the sample before it read, the object
-// made with the room, and kept as the next.
+// siteLearns reports whether the new_object site ic learns from the
+// object it is about to make: before its first object, which starts it,
+// or while it has samples left to take.
+func siteLearns(ic *propCache) bool { return ic.fills != 0 || ic.idx == 0 }
+
+// siteMake is regNewObject's object of root, m the room the literal and
+// its root say, at site ic while it learns (siteLearns): the sample before
+// it read, the object made with the room, and kept as the next.
 //
 //go:noinline
-func emptySiteMake[_ any](r *Runtime, ic *propCache, root *shape) *Object {
-	sample := emptySiteLearn[struct{}](r, ic)
-	o := newShapedRecord(root, ClassObject, emptySiteNames(ic), emptySiteRecord(ic))
+func siteMake[_ any](r *Runtime, ic *propCache, root *shape, m int) *Object {
+	sample := siteLearn[struct{}](r, ic)
+	o := newShapedRecord(root, ClassObject, siteNames(ic, root, m), siteRecord(ic))
 	if sample {
-		emptySiteSample[struct{}](r, ic, o)
+		siteSample[struct{}](r, ic, o)
 	}
 	return o
 }
 
-// emptySiteLearn has the {} site ic, about to make an object, read its
-// sample, and reports whether it is to sample the object it makes.
-func emptySiteLearn[_ any](r *Runtime, ic *propCache) bool {
+// siteObject is regNewObject's object of root at the new_object site ic,
+// other than a {} and not settled with no record, m the room the literal
+// and its root say: made as the site learns, or with the room for a
+// record it learned.
+//
+//go:noinline
+func siteObject[_ any](r *Runtime, ic *propCache, root *shape, m int) *Object {
+	if siteLearns(ic) {
+		return siteMake[struct{}](r, ic, root, m)
+	}
+	return newShapedRecord(root, ClassObject, m, siteRecord(ic))
+}
+
+// siteLearn has the new_object site ic, about to make an object while it
+// learns (siteLearns), read its sample, and reports whether it is to
+// sample the object it makes.
+func siteLearn[_ any](r *Runtime, ic *propCache) bool {
+	if ic.idx == 0 {
+		siteStart[struct{}](ic)
+	}
 	if ic.fills > slackTracking {
 		// The first: no sample.
 		ic.fills = slackTracking
 		return false
 	}
-	if o := r.emptySamples[ic]; o != nil {
-		emptySiteObserve[struct{}](ic, o)
+	if o := r.siteSamples[ic]; o != nil {
+		siteObserve[struct{}](ic, o)
 		if ic.fills == 0 {
-			delete(r.emptySamples, ic)
+			delete(r.siteSamples, ic)
 		}
 	}
 	return ic.fills != 0
 }
 
-// emptySiteSample keeps o as the {} site ic's sample.
-func emptySiteSample[_ any](r *Runtime, ic *propCache, o *Object) {
-	if r.emptySamples == nil {
-		r.emptySamples = map[*propCache]*Object{}
+// siteSample keeps o as the new_object site ic's sample.
+func siteSample[_ any](r *Runtime, ic *propCache, o *Object) {
+	if r.siteSamples == nil {
+		r.siteSamples = map[*propCache]*Object{}
 	}
-	r.emptySamples[ic] = o
+	r.siteSamples[ic] = o
 }
 
-// emptySiteObserve counts o as a sample of the {} site ic: the room is the
-// most a sample of a layout of the tree's held, up to maxRoom, and the
-// record's the most indices a sample's record of one word held.
-func emptySiteObserve[_ any](ic *propCache, o *Object) {
+// siteObserve counts o as a sample of the new_object site ic: the names'
+// room is the most a sample of a layout of the tree's held, up to maxRoom,
+// and the record's the most indices a sample's record of one word held.
+func siteObserve[_ any](ic *propCache, o *Object) {
 	if s := o.shape; s != nil && !s.unique && !s.loose {
 		ic.idx = ic.idx&^(1<<siteRecShift-1) | int32(max(emptySiteNames(ic), min(int(o.valn), maxRoom)))
 	}
 	if b, ok := o.recordWordIf(); ok {
-		ic.idx = ic.idx&^((1<<7-1)<<siteRecShift) | int32(max(emptySiteRecord(ic), bits.OnesCount64(b)))<<siteRecShift
+		ic.idx = ic.idx&^((1<<7-1)<<siteRecShift) | int32(max(siteRecord(ic), bits.OnesCount64(b)))<<siteRecShift
 	} else {
 		ic.idx |= siteRecNone
+		if s := ic.shape; s != nil && s.rootClass != emptyRootClass {
+			// Of a site other than a {}, which reads no names' room: all
+			// it learns.
+			ic.fills = 0
+		}
 	}
 	if ic.fills != 0 {
 		ic.fills--
 	}
 }
 
-// emptySamplesLetGo is clearReturnedFrames' release of the {} sites'
-// samples, each read a last time.
+// siteSamplesLetGo is clearReturnedFrames' release of the new_object
+// sites' samples, each read a last time.
 //
 //go:noinline
-func emptySamplesLetGo[_ any](r *Runtime) {
-	for ic, o := range r.emptySamples {
-		emptySiteObserve[struct{}](ic, o)
+func siteSamplesLetGo[_ any](r *Runtime) {
+	for ic, o := range r.siteSamples {
+		siteObserve[struct{}](ic, o)
 	}
-	r.emptySamples = nil
+	r.siteSamples = nil
 }
 
 // rootOfKeys is the realm's root for the keys of that hash, or nil where there

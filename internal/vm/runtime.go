@@ -421,11 +421,11 @@ type Runtime struct {
 	// nil but in a test's runtime: after every field the interpreter and
 	// the native code read, as nativeCounts is.
 	test *testConfig
-	// emptySamples is the {} sites' samples, by site: the object each
+	// siteSamples is the new_object sites' samples, by site: the object each
 	// learning site made last, which its next execution reads, or a sweep
-	// or the turn's end (emptySamplesLetGo), nil when none is held. After
+	// or the turn's end (siteSamplesLetGo), nil when none is held. After
 	// every field the interpreter and the native code read, as test is.
-	emptySamples map[*propCache]*Object
+	siteSamples map[*propCache]*Object
 	// numberStrings is the number string cache (numberString): numbers
 	// formatted again, past intStrings, its table here rather than behind a
 	// pointer, and after every field the interpreter and native code read.
