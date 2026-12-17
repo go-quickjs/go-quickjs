@@ -1408,7 +1408,13 @@ is under [The projection](#the-projection).
   the runtime returns to its host, and code is parked then, once the
   program's running since the last parking has paid 200 times for it,
   its objects held weakly and checked alive at its next use
-  (internal/jit/README.md, "Parking"). The live heap after Octane fixed
+  (internal/jit/README.md, "Parking"). The interpreter's call caches let
+  go of their callees at each collection, mid-turn, not only as the
+  runtime returns to its host (docs/register-interpreter.md); and the
+  pages of a chunk that released code leaves empty are given back to the
+  system at the flush's look, so that Web Tooling with the JIT ends with
+  21.7 MB of its executable mappings resident, from 42.8.
+  The live heap after Octane fixed
   -n 1 with the JIT is 149 to 151 MB in every run, three on Windows and
   three on Linux (Ryzen 9 9950X3D2), against the interpreter's 107 to
   108, from 357 to 390; projected, the interpreter's plus 64 MiB. Parked
@@ -2042,7 +2048,12 @@ is under [The projection](#the-projection).
   it ended, and the next compile as big made them again. The arenas and
   mir's scratch tables now keep what the compiles of the collector's
   current and last cycle needed, as `sync.Pool` does. A pooled workspace
-  still goes whole when idle. Typescript's plain run allocates 611-659 ->
+  still goes whole when idle. A workspace also counts a cycle of its own
+  once its compiles have used as much as it keeps (its work clock), so
+  that a big compile's tables go after the compiles that follow it and
+  not only at the collector's cycles: Octane's live heap after a run
+  with the JIT, 306 to 337 MB, became 293 to 295, for 3% more
+  allocation. Typescript's plain run allocates 611-659 ->
   512-529 MB, one collector cycle fewer; its wall time is level. What was
   saved was mostly bytes, which cost the collector more than the compile
   does; that is why the time gain is smaller than projected. Beside that:

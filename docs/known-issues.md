@@ -783,7 +783,14 @@ Paths are relative to this repository; `go-intl:` paths are in
     log2 in `String.ropes`, so that a chain of halvings cannot creep past the
     rule. The byte is free there: `strAppend` reads it only on a string it made,
     with `building` set, which no cut has. There is no room for a pointer to
-    the parent, as V8 has: `aux` can hold a shared slice's code units.
+    the parent, as V8 has: `aux` can hold a shared slice's code units. A
+    cut by `Substring` of a string that has made its code units takes a
+    pointer into them (`withUnitsOf`), keeping them as its bytes keep the
+    parent's bytes: however short the cut, at most the parent's whole array
+    of units, twice its length in bytes, for as long as the cut lives; a host
+    lets go of it by dropping the cut. At the end of a Web Tooling run, the
+    cuts whose parent is gone keep 1.8 MB of units so. One kept under a
+    limit takes none, which nothing would count.
   - `s = s.slice(1)` stays linear: it shares until it is below half, copies
     once and shares again, and copies at most twice the string in all.
   - KI-77's sixty strings cut to two characters now leave nothing live, so
