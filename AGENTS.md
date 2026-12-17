@@ -500,6 +500,15 @@ for i in $(seq 20); do
 done
 ```
 
+It also runs each tool 70 times a process, which finds what only code
+compiled, left and entered again for tens of runs comes to, with the JIT
+alone (docs/tools.md, "Web Tooling, many runs a process"). Nothing failing
+there does not show a rare fault mended: its own test does.
+
+```sh
+go run ./internal/cmd/v8bench/manyruns -dir /tmp/webtooling
+```
+
 ## Releases
 
 Tags are annotated `vX.Y.Z`; the tag message and the GitHub release title

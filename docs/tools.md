@@ -89,6 +89,38 @@ the file, or that makes more runs than the file holds: babel's answer grows
 with each run in a runtime. A file of one run serves processes of one run.
 AGENTS.md ("Validation") gives the Web Tooling runs that use them.
 
+### Web Tooling, many runs a process
+
+`go run ./internal/cmd/v8bench/manyruns -dir DIR` runs each of the 18
+tools 70 times a process (`-n`), in 8 processes (`-procs`) with both
+tiers and 8 with the optimizing tier alone, and holds every run's answer
+to the same run of one process of the interpreter's. It prints a line a
+tool and tier -- how many processes failed, a process's time, CPU time and
+peak memory -- and for each that failed its error and the engine's first
+frames, and exits 1 if any did; `-out DIR` keeps the outputs, `-suite`
+names tools, `-bin` takes a v8bench already built. It is for the JIT
+alone, whose state goes on changing from run to run: the interpreter's
+runs are the ordinary ones of AGENTS.md ("Validation").
+
+What it finds, and does not. It was written after a crash in compiled code
+that prepack came to at its 52nd run. There it fails in 32 of 32
+processes with both tiers, and in none of 32 with the optimizing tier
+alone, though that tier has the same fault, which the fault's own test
+shows in every run; at 20 runs or fewer none of 32 failed, and no other
+tool did in 16 processes a tier. So a run in which nothing fails says that
+these tools go well on the ways they went, not that a fault is gone: a
+test of the fault shows that. How often a fault comes up hangs on small
+things. With the answers hashed in the loop that runs the tool, half of
+the processes missed this one, so that the loop calls one function and
+nothing else (`webtoolingScript`); with a collection forced between two
+runs all did, so force none.
+
+What it takes, on a Threadripper PRO 9985WX, each process of 4 processors
+(`-cpus`): 9 to 50 s a process of 70 runs, 14 minutes one after another
+for one process of each tool and tier, 19 of CPU time. A process peaks at
+0.9 to 2.1 GB, coffeescript's at 7: `-p` bounds how many run at once, by
+default as many as the machine has processors for.
+
 ### Building Web Tooling
 
 Web Tooling's `cli.js` is a webpack bundle no release publishes.
