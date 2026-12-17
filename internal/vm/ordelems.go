@@ -660,17 +660,21 @@ func (r *Runtime) reviveRecordKeys(o *Object) *forInKeys {
 }
 
 // writeRecord is writeLayout's start of o, with a record of its index
-// keys: each index of the record, ascending, with its value as o has it
-// when it comes to it -- one a toJSON took out of the record, or deleted,
-// read the long way, as Get reads it -- and whether it wrote any.
-func (e *jsonEncoder) writeRecord(buf []byte, v Value, o *Object, inner []byte) ([]byte, bool, error) {
-	written := false
+// keys, l its layout's jsonLayout: each index of the record, ascending,
+// with its value as o has it when it comes to it -- one a toJSON took out
+// of the record, or deleted, read the long way, as Get reads it -- and
+// whether it wrote any.
+func (e *jsonEncoder) writeRecord(buf []byte, v Value, o *Object, inner []byte, l *jsonLayout) ([]byte, bool, error) {
 	// The keys are the record's indices as the walk starts, and each value
 	// is read as its key is written. An ordElems is held, as it stays the
 	// object's. A record of one word's values are read in place, the j-th
 	// key's at j, while the walk has run nothing that could change the
 	// object: no replacer, no toJSON, which a value needsApply for.
 	slot := o.recordSlot()
+	if b := math.Float64bits(slot.num); b>>63 == 0 && inner == nil {
+		return e.writeWordRecord(buf, v, o, b, slot.ref, l)
+	}
+	written := false
 	var ibuf [64]uint32
 	idx := ibuf[:0]
 	var rec *ordElems
@@ -720,15 +724,91 @@ func (e *jsonEncoder) writeRecord(buf []byte, v Value, o *Object, inner []byte) 
 			buf = append(buf, ',')
 			buf = append(buf, inner...)
 		}
-		if i < 10 {
-			buf = append(buf, '"', byte('0'+i), '"', ':')
-		} else {
-			buf = append(buf, '"')
-			buf = strconv.AppendUint(buf, uint64(i), 10)
-			buf = append(buf, '"', ':')
-		}
+		buf = appendIndexKey(buf, i)
 		if inner != nil {
 			buf = append(buf, ' ')
+		}
+		if buf, ok, err = e.encode(buf, val); err != nil {
+			return buf, written, err
+		}
+		if !ok {
+			buf = buf[:mark]
+			continue
+		}
+		written = true
+	}
+	return buf, written, nil
+}
+
+// appendIndexKey appends index i's key quoted, and a colon.
+func appendIndexKey(buf []byte, i uint32) []byte {
+	if i < 10 {
+		return append(buf, '"', byte('0'+i), '"', ':')
+	}
+	buf = append(buf, '"')
+	buf = strconv.AppendUint(buf, uint64(i), 10)
+	return append(buf, '"', ':')
+}
+
+// writeWordRecord is writeRecord of a record of one word of the indices b,
+// its values at vals, written with no indent: its keys' text is the
+// layout's, made for the last indices it wrote (jsonLayout's recBits), and
+// made again for others. Each value is read in place, by its rank, while
+// the walk has run nothing that could change the object, and past that as
+// writeRecord reads it.
+func (e *jsonEncoder) writeWordRecord(buf []byte, v Value, o *Object, b uint64, vals unsafe.Pointer, l *jsonLayout) ([]byte, bool, error) {
+	if l.recBits != b || l.recText == "" {
+		var t []byte
+		ends := l.recEnds[:0]
+		for x := b; x != 0; x &= x - 1 {
+			t = append(t, ',')
+			t = appendIndexKey(t, uint32(bits.TrailingZeros64(x)))
+			ends = append(ends, uint32(len(t)))
+		}
+		l.recBits, l.recText, l.recEnds = b, string(t), ends
+	}
+	text, ends := l.recText, l.recEnds
+	written := false
+	from := 0
+	j := 0
+	for x := b; x != 0; x &= x - 1 {
+		end := int(ends[j])
+		key := text[from:end]
+		from = end
+		if err := e.rt.tick(); err != nil {
+			return buf, written, err
+		}
+		if len(buf) >= e.limit {
+			if err := e.charged(len(buf)); err != nil {
+				return buf, written, err
+			}
+		}
+		var val Value
+		var err error
+		ok := false
+		if vals != nil {
+			val, ok = *(*Value)(unsafe.Add(vals, uintptr(j)*unsafe.Sizeof(Value{}))), true
+		} else if o.hasRecord() {
+			val, ok = o.recGet(uint32(bits.TrailingZeros64(x)))
+		}
+		j++
+		if !ok {
+			if val, err = e.rt.getProp(o, indexAtomOf(uint32(bits.TrailingZeros64(x))), v); err != nil {
+				return buf, written, err
+			}
+		}
+		if e.needsApply(val) {
+			vals = nil
+			if val, err = e.apply(v, indexAtomOf(uint32(bits.TrailingZeros64(x))), val); err != nil {
+				return buf, written, err
+			}
+		}
+		// As in writeLayout, a value with no JSON form takes its key back.
+		mark := len(buf)
+		if written {
+			buf = append(buf, key...)
+		} else {
+			buf = append(buf, key[1:]...)
 		}
 		if buf, ok, err = e.encode(buf, val); err != nil {
 			return buf, written, err

@@ -229,6 +229,14 @@ type jsonLayout struct {
 	keys []jsonLayoutKey
 	// text is the keys' text, each a comma, the key quoted, and a colon.
 	text string
+	// recBits is, for a layout whose objects keep a record of one word of
+	// their index keys, the indices of the last such record written
+	// (writeRecord), recText their keys' text as text has the names', and
+	// recEnds where each index's ends in it: objects of a layout that share
+	// their indices write them from it.
+	recBits uint64
+	recText string
+	recEnds []uint32
 }
 
 // jsonLayoutKey is a key of a jsonLayout: the end of its text in the
@@ -379,7 +387,7 @@ func (e *jsonEncoder) writeLayout(buf []byte, v Value, o *Object, l *jsonLayout)
 	written := false
 	if o.flags&objElemRecord != 0 {
 		var err error
-		if buf, written, err = e.writeRecord(buf, v, o, inner); err != nil {
+		if buf, written, err = e.writeRecord(buf, v, o, inner, l); err != nil {
 			return buf, err
 		}
 	}
