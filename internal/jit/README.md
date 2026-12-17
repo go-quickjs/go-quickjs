@@ -2382,7 +2382,13 @@ a hoistable value of such operands, a guard of one operand of such (an
 `objectof`, which takes no depth: an object's property is two values
 on), or a load of a cell of such operands that the loop kills nothing of
 (`loadsAgain`) -- a method a loop's `this.at(i)` reads from `this`'s
-prototype, the global binding `Math` and its `min`. Or a property's
+prototype, the global binding `Math` and its `min`. A loop's step's
+check of its cursor is such a guard (`cursorof`): only the loop's start
+writes the cursor's register, and a cursor's class never changes, so a
+for...of or for...in loop entered at its start checks its cursor once,
+in the copy, and its turns step it with no check of it (mir's
+`iterStep`); one with an entry inside it -- a generator resumed in the
+loop -- checks it every turn, as the step had. Or a property's
 cell (`OpPropCell`), a guard that reads memory, of such an object, whose
 shapes and cell the loop kills nothing of (`shapeGuard`): in the copy
 the walk finds the object of its shape and the cell, which the loop's

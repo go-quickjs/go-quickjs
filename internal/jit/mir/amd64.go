@@ -78,6 +78,11 @@ type compiler struct {
 	numberStr, numberInt32 amd64.Label
 	numberUsed             bool
 	numberAt               *ssa.Value
+	// cursorGuard is the last cursor's guard made (cursorOf), and
+	// cursorEnd the code's length where its code ended, its pointer word
+	// left in scratchB.
+	cursorGuard *ssa.Value
+	cursorEnd   int
 	// stringAddStr is the routine of short additions' sites
 	// (stringAddRoutine), once stringAddUsed.
 	stringAddStr  amd64.Label
@@ -7216,10 +7221,20 @@ func (c *compiler) stepResult(v *ssa.Value, slow, join amd64.Label) {
 // register, and no other.
 func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 	x := v.Args[0]
-	c.pointerWord(x, c.gpr(x, scratchA))
-	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	c.a.Jcc(amd64.CondE, slow)
-	c.objectPart(scratchB, scratchB, scratchC, c.enc.ClassCursor, c.enc.IterState, guardLabel(c, slow))
+	if v.Calls()[0].Cursor {
+		// A cursor, which a guard found (cursorOf): its pointer word in
+		// scratchB still where the guard's code ended right before, in
+		// the block, a loop's first turn's; read again otherwise.
+		if g := c.cursorGuard; g == nil || g.Args[0] != x || g.Block != v.Block || c.cursorEnd != c.a.Len() {
+			c.refWord(x)
+		}
+		c.a.Lea(scratchB, scratchB, c.enc.IterState)
+	} else {
+		c.pointerWord(x, c.gpr(x, scratchA))
+		c.a.Op(amd64.Test, scratchB, scratchB, true)
+		c.a.Jcc(amd64.CondE, slow)
+		c.objectPart(scratchB, scratchB, scratchC, c.enc.ClassCursor, c.enc.IterState, guardLabel(c, slow))
+	}
 	c.a.LoadU8(scratchC, scratchB, c.enc.IterDone)
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondNE, slow)
@@ -11914,6 +11929,21 @@ func (c *compiler) pointerWord(x *ssa.Value, w amd64.Reg) bool {
 		c.movImm(scratchB, 0)
 		return false
 	}
+}
+
+// refWord is pointerWord of x, a value a guard found a reference
+// (cursorOf): read where it came from, with no test of its number word,
+// which it does not read. It uses scratchC.
+func (c *compiler) refWord(x *ssa.Value) {
+	if _, keep := keepCellIndex(x.Shadow); !keep && x.Shadow == nil {
+		if o, static := c.origin.Of(x); static && o >= 0 {
+			base, disp := c.slotAddr(o, true, scratchC)
+			c.a.Load(scratchB, base, disp)
+			return
+		}
+	}
+	// Anything else pointerWord reads without its number word.
+	c.pointerWord(x, scratchA)
 }
 
 // exitTo writes a frame state into the frame and returns with an exit
@@ -17081,6 +17111,24 @@ func (c *compiler) iterClosed(v *ssa.Value, guard guardTo) {
 	}
 }
 
+// cursorOf is ssa.OpCursorOf: its operand's pointer word not 0, an object
+// of the cursors' class, as iterStep finds a cursor, or v's exit. A step
+// the guard is for (CallSite's Cursor) is made natively only where the
+// cursor's state is known (IterState), and so is the guard.
+func (c *compiler) cursorOf(v *ssa.Value, guard guardTo) {
+	if c.enc.IterState == 0 {
+		return
+	}
+	x := v.Args[0]
+	c.pointerWord(x, c.gpr(x, scratchA))
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	guard.jump(amd64.CondE)
+	c.a.LoadU8(scratchC, scratchB, c.enc.ObjectClass)
+	c.a.OpImm(amd64.Cmp, scratchC, int32(c.enc.ClassCursor), false)
+	guard.jump(amd64.CondNE)
+	c.cursorGuard, c.cursorEnd = v, c.a.Len()
+}
+
 // guardTo is where a guard that fails goes: v's exit (guardFor), a label
 // (guardLabel), or, the zero value, nowhere. It is a value rather than a
 // function because a guard is passed on at nearly every value and often
@@ -17417,6 +17465,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.tailSelf(v, guard)
 	case ssa.OpIterClosed:
 		c.iterClosed(v, guard)
+	case ssa.OpCursorOf:
+		c.cursorOf(v, guard)
 	case ssa.OpSameSymbol:
 		if c.reference(v, v.Args[0], c.enc.Symbol, guard) {
 			c.cmpWord(scratchC, v.Const.Bits)

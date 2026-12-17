@@ -64,6 +64,9 @@ type a64Compiler struct {
 	numberStr, numberInt32 arm64.Label
 	numberUsed             bool
 	numberAt               *ssa.Value
+	// cursorGuard and cursorEnd are amd64's, the word left in B.
+	cursorGuard *ssa.Value
+	cursorEnd   int
 	// stringAddStr and stringAddUsed are amd64's.
 	stringAddStr  arm64.Label
 	stringAddUsed bool
@@ -8072,6 +8075,18 @@ func (c *a64Compiler) pointerWord(x *ssa.Value, w arm64.Reg) {
 	}
 }
 
+// refWord is amd64's. It uses C.
+func (c *a64Compiler) refWord(x *ssa.Value) {
+	if _, keep := keepCellIndex(x.Shadow); !keep && x.Shadow == nil {
+		if o, static := c.origin.Of(x); static && o >= 0 {
+			base, disp := c.slotAddr(o, true, a64C)
+			c.a.Load(a64B, base, disp)
+			return
+		}
+	}
+	c.pointerWord(x, a64A)
+}
+
 // goCall calls Go, as amd64's does.
 func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 	if k, replace, ok := numberParts(site, len(v.Args), c.enc); ok && c.numberAt != v {
@@ -9317,9 +9332,18 @@ func (c *a64Compiler) stepResult(v *ssa.Value, slow, join arm64.Label) {
 
 func (c *a64Compiler) iterStep(v *ssa.Value, slow arm64.Label) {
 	x := v.Args[0]
-	c.pointerWord(x, c.gpr(x, a64A))
-	c.a.Cbz(a64B, slow, true)
-	c.objectPart(a64D, a64B, a64C, c.enc.ClassCursor, c.enc.IterState, a64GuardLabel(c, slow))
+	if v.Calls()[0].Cursor {
+		// A cursor, which a guard found (cursorOf): its pointer word in B
+		// still where the guard's code ended right before, as amd64's.
+		if g := c.cursorGuard; g == nil || g.Args[0] != x || g.Block != v.Block || c.cursorEnd != c.a.Len() {
+			c.refWord(x)
+		}
+		c.a.AddImm(a64D, a64B, int64(c.enc.IterState), true)
+	} else {
+		c.pointerWord(x, c.gpr(x, a64A))
+		c.a.Cbz(a64B, slow, true)
+		c.objectPart(a64D, a64B, a64C, c.enc.ClassCursor, c.enc.IterState, a64GuardLabel(c, slow))
+	}
 	c.a.LoadU8(a64C, a64D, c.enc.IterDone)
 	c.a.Cbnz(a64C, slow, false)
 	c.a.Load(a64A, a64D, c.enc.IterIdx)
@@ -14650,6 +14674,21 @@ func (c *a64Compiler) numberCell(guard a64Guard, disp int32) {
 // that exits to v's state.
 func (c *a64Compiler) guardFor(v *ssa.Value) a64Guard { return a64Guard{c: c, v: v} }
 
+// cursorOf is ssa.OpCursorOf, as amd64's. It uses A, B and C.
+func (c *a64Compiler) cursorOf(v *ssa.Value, guard a64Guard) {
+	if c.enc.IterState == 0 {
+		return
+	}
+	x := v.Args[0]
+	c.pointerWord(x, c.gpr(x, a64A))
+	c.a.CmpImm(a64B, 0, true)
+	guard.jump(arm64.EQ)
+	c.a.LoadU8(a64C, a64B, c.enc.ObjectClass)
+	c.a.CmpImm(a64C, int64(c.enc.ClassCursor), false)
+	guard.jump(arm64.NE)
+	c.cursorGuard, c.cursorEnd = v, c.a.Len()
+}
+
 // iterClosed is amd64's.
 func (c *a64Compiler) iterClosed(v *ssa.Value, guard a64Guard) {
 	x, ok := v.Args[0], c.a.NewLabel()
@@ -14939,6 +14978,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.tailSelf(v, guard)
 	case ssa.OpIterClosed:
 		c.iterClosed(v, guard)
+	case ssa.OpCursorOf:
+		c.cursorOf(v, guard)
 	case ssa.OpSameSymbol:
 		if c.reference(v, v.Args[0], c.enc.Symbol, guard) {
 			c.movImm(a64B, v.Const.Bits)

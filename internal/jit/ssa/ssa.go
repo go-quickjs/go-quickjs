@@ -755,6 +755,14 @@ const (
 	OpTruthF64  // f64 -> bool: false for either zero and for NaN
 	OpBoxObject // source, guarded pointer -> tagged object in a frame state
 	OpEqWord    // tagged -> bool: strict equality against the primitive in Const
+	// OpCursorOf guards that its operand is a loop's cursor (the VM's
+	// ClassCursor): its pointer word not 0, an object of that class. A
+	// loop's step (CallSite's Step) whose site's Cursor is set is of an
+	// operand such a guard has checked, and asks no more of it. Only the
+	// loop's start writes the cursor's register, and an object's class never
+	// changes, so the guard of the step of a loop entered once, its operand
+	// invariant there, is its peeled copy's (decidePeel), not every turn's.
+	OpCursorOf // tagged -> none
 )
 
 // OpTailSelf's Key bits for register code's call (OpTailSelf): its Args
@@ -802,7 +810,7 @@ const (
 
 var opNames = [...]string{
 	OpInvalid: "invalid", OpLoadSlot: "load", OpConst: "const", OpConstF64: "constf", OpConstSource: "consts", OpPhi: "phi",
-	OpUnboxF64: "unbox", OpTruth: "truth", OpTruthF64: "truthf", OpBoxObject: "boxobject", OpEqWord: "eqword", OpCheckInit: "checkinit", OpBoxF64: "boxf", OpBoxBool: "boxb",
+	OpUnboxF64: "unbox", OpTruth: "truth", OpTruthF64: "truthf", OpBoxObject: "boxobject", OpEqWord: "eqword", OpCursorOf: "cursorof", OpCheckInit: "checkinit", OpBoxF64: "boxf", OpBoxBool: "boxb",
 	OpArrayOf: "arrayof", OpIndexedOf: "indexedof", OpElemKey: "elemkey", OpElemRead: "elemread", OpBigElemRead: "bigelemread", OpBigElemWrite: "bigelemwrite", OpElemWrite: "elemwrite", OpElemCell: "elemcell", OpElemStore: "elemstore", OpLength: "length",
 	OpObjectOf: "objectof", OpPropRead: "propread", OpPropWrite: "propwrite", OpPropCell: "propcell", OpLoadCell: "loadcell", OpGlobalCell: "globalcell", OpLexCell: "lexcell", OpBindingCell: "bindingcell",
 	OpStringMethod: "stringmethod", OpStringProp: "stringprop", OpStringCode: "stringcode", OpStringChar: "stringchar", OpCodeChar: "codechar", OpSubstringChar: "substringchar", OpLoopMark: "loopmark", OpFreeze: "freeze", OpOddballF64: "oddball",
@@ -894,7 +902,7 @@ func (o Op) isGuard() bool {
 		OpSameObject, OpSameSymbol, OpIterClosed, OpFrameRoom, OpTailRoom, OpTailSelf, OpPoll, OpAwaitReady, OpCall, OpInstanceOf, OpTypeIs, OpCheckTrue, OpPowF64, OpAccessorIs, OpPrimitive,
 		OpBigUnbox, OpAddI64, OpSubI64, OpMulI64,
 		OpBigUnboxU64, OpBigLow, OpBigSign, OpAddU64, OpSubU64, OpMulU64, OpShlI64, OpShlU64, OpDivI64, OpModI64, OpDivU64, OpModU64, OpBigOfF64, OpPowI64,
-		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32, OpSameCode, OpAddI32Ov, OpSubI32Ov:
+		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32, OpSameCode, OpAddI32Ov, OpSubI32Ov, OpCursorOf:
 		return true
 	}
 	return false

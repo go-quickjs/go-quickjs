@@ -1042,9 +1042,10 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 			case OpKeepRef:
 				// The evaluator keeps whole values (OpKeep).
 				vals[v.ID] = val{}
-			case OpCall, OpInstanceOf, OpTypeIs:
+			case OpCall, OpInstanceOf, OpTypeIs, OpCursorOf:
 				// The evaluator calls nothing, nor walks prototypes: Go
-				// makes the operation.
+				// makes the operation. It has no cursors: a step's guard
+				// leaves where the step would.
 				return exit(v.State, ir.ExitKind(v.Aux))
 			case OpCallCell:
 				vals[v.ID] = val{}

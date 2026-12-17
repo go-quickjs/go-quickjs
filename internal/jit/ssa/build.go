@@ -2235,8 +2235,10 @@ type CallSite struct {
 	// New marks a construction Go makes (GoCall at a new), Step a
 	// for...of or for...in loop's step (GoCall at an ir.IterStep): its
 	// cursor the one operand, the result the next value or, done, the
-	// uninitialized value.
-	New, Step bool
+	// uninitialized value. Cursor marks a loop's step whose operand a
+	// guard before it found a cursor (OpCursorOf), which the step's native
+	// code then asks no more of.
+	New, Step, Cursor bool
 	// StepResult marks register code's loop's step's answer, of its
 	// cursor and the result of its iterator's next, which native code
 	// called (iterStep's userStep): Go's iterator protocol on it -- an
@@ -8689,14 +8691,22 @@ func (b *builder) iterStep(blk *Block, pc int, in ir.Instruction, operand func(i
 	if b.userStep(blk, pc, in, on, operand) {
 		return
 	}
-	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left))
+	x := operand(in.Left)
+	// A loop's step: its operand a cursor, which only the loop's start
+	// writes (OpCursorOf), checked by a guard of its own, which a loop
+	// peeled for it checks once, before the loop, rather than every step.
+	cursor := !in.When && !in.Rest && b.f.Keeps < b.f.keepLimit()
+	if cursor {
+		gd.guard(OpCursorOf, None, ir.HostExit, x)
+	}
+	call := gd.guard(OpCall, Tagged, ir.HostExit, x)
 	if b.f.Keeps < b.f.keepLimit() && in.Rest {
 		// A rest element's: no step natively, which takes one value.
 		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCall, Rest: true, ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
 	} else if b.f.Keeps < b.f.keepLimit() {
 		gens, next := b.genSteps(pc)
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCall, Step: true, Fill: in.When, ThisSlot: -1, MapNexts: b.mapNexts(),
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCall, Step: true, Cursor: cursor, Fill: in.When, ThisSlot: -1, MapNexts: b.mapNexts(),
 			Gens: gens, GenNext: next}), b.f.Keeps
 		b.f.Keeps++
 	}
