@@ -80,26 +80,70 @@ func TestLiteralKeysByRealm(t *testing.T) {
 
 // New code makes no shape for a literal whose keys the realm has met, and
 // nothing a run keeps of it holds the code.
+//
+// A literal's root is the realm's, held weakly (literalRoots): the old f's
+// code holds the roots of {d, e} and {f} until a run assigns f anew, and the
+// site takes its root as the literal first runs, at f's call. A collection
+// that ends between the two lets the roots go, and that run makes them, and
+// the layouts from them, again: five shapes more, counted until a sweep
+// counts the tree anew (sweepShapes). Under the suite's load one did land
+// there, now and then.
 func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
-	t.Parallel()
-	r := newTestRuntime(t, Config{})
+	// Serial: holds the collector (holdCollectorNow), and forces
+	// collections (a script's collect()).
+	defer holdCollectorNow(t)()
+	src := func(i int, collect bool) string {
+		c := ""
+		if collect {
+			c = "collect(); "
+		}
+		return fmt.Sprintf(`var o = {a: %d, b: {c: 1}}, f = function () { return {d: 1, e: [{f: 2}]} }; %sf().e[0].f + o.b.c`, i, c)
+	}
+	newRun := func() (*Runtime, func(int, bool)) {
+		r := newTestRuntime(t, Config{})
+		r.global.setOwnRaw(r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
+			func(*Runtime, Value, []Value) (Value, error) {
+				runtime.GC()
+				return Undefined, nil
+			})), propDefault)
+		return r, func(i int, collect bool) {
+			t.Helper()
+			if _, err := r.Run(compileForTest(t, src(i, collect))); err != nil {
+				t.Fatal(err)
+			}
+			settleSites[struct{}](r)
+		}
+	}
+
+	// No collection: the count is the first run's at every run.
+	r, run := newRun()
 	defer r.Close()
-	src := func(i int) string {
-		return fmt.Sprintf(`var o = {a: %d, b: {c: 1}}, f = function () { return {d: 1, e: [{f: 2}]} }; f().e[0].f + o.b.c`, i)
-	}
-	if _, err := r.Run(compileForTest(t, src(0))); err != nil {
-		t.Fatal(err)
-	}
-	settleSites[struct{}](r)
+	run(0, false)
 	count := r.shapes.count
 	for i := 1; i <= 500; i++ {
-		if _, err := r.Run(compileForTest(t, src(i))); err != nil {
-			t.Fatal(err)
-		}
-		settleSites[struct{}](r)
+		run(i, false)
 		if r.shapes.count != count {
 			t.Fatalf("run %d: the tree counts %d shapes, %d after the first", i, r.shapes.count, count)
 		}
+	}
+	sweepShapes[struct{}](r.shapes)
+	live := r.shapes.count
+
+	// A collection inside every seventh run, where it lets the roots go:
+	// what the runs made again is no longer counted after a sweep, which
+	// finds what the first run's runtime does.
+	r2, run2 := newRun()
+	defer r2.Close()
+	run2(0, false)
+	for i := 1; i <= 500; i++ {
+		run2(i, i%7 == 0)
+	}
+	if r2.shapes.count == live {
+		t.Fatalf("collections inside the runs made no shape again: %d", r2.shapes.count)
+	}
+	sweepShapes[struct{}](r2.shapes)
+	if r2.shapes.count != live {
+		t.Fatalf("after a sweep the tree counts %d live shapes, a run without collections %d", r2.shapes.count, live)
 	}
 }
 
