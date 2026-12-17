@@ -9,13 +9,16 @@ import (
 	"testing"
 )
 
-// TestHotCodeIsPlain reads what Go makes of a loop in a build of cmd/qjs,
-// which a change elsewhere had made slower with no test to say so:
+// TestHotCodeIsPlain reads what Go makes of two loops in a build of
+// cmd/qjs, each of which a change elsewhere had made slower with no test
+// to say so:
 //
 //   - fillValues, Array.prototype.fill's loop, has no padding in a turn. Go
 //     pads a jump that would cross a 32-byte boundary, and where the loop
 //     was within a larger function, code before it decided whether each
 //     turn ran it.
+//   - JSON.parse's parseObject asks nothing about index keys of its own: an
+//     object with one leaves its loop (parseObjectFrom).
 func TestHotCodeIsPlain(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -73,6 +76,11 @@ func TestHotCodeIsPlain(t *testing.T) {
 			if strings.HasPrefix(strings.Fields(l)[3], "NOP") {
 				t.Errorf("fillValues' loop runs padding: %s", strings.Join(strings.Fields(l), " "))
 			}
+		}
+	}
+	for _, l := range code(`vm\.\(\*jsonParser\)\.parseObject`) {
+		if strings.Contains(l, "arrayIndexOf") || strings.Contains(l, "jsonIndexKey") || strings.Contains(l, "putIndices") {
+			t.Errorf("parseObject asks about index keys: %s", strings.Join(strings.Fields(l), " "))
 		}
 	}
 }

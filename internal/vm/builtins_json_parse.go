@@ -33,10 +33,6 @@ type jsonParser struct {
 	// replaces growing a slice per array. Above its length it is zero, so
 	// that it holds nothing once it is empty.
 	scratch []Value
-	// indices collects, as scratch does, the index keys of the objects
-	// being parsed and their values, which go to each one's record of its
-	// index keys (ordelems.go) rather than its layout (putIndices).
-	indices []jsonIndexed
 
 	// st is what is kept from one parse to the next. root is the shape an
 	// object starts from, or nil where objects are built by the table: for
@@ -67,6 +63,13 @@ type jsonParser struct {
 	// otherwise: its strings then go by the rule of kept, and none shares
 	// an allocation with another (jsonKept).
 	doc *String
+
+	// indices collects, as scratch does, the index keys of the objects
+	// being parsed and their values, which go to each one's record of its
+	// index keys (ordelems.go) rather than its layout (putIndices). It is
+	// taken from jsonState at the document's first index key
+	// (parseObjectFrom).
+	indices []jsonIndexed
 }
 
 // jsonHintBits sizes jsonHints, and jsonKeyBits jsonState.keys. A
@@ -84,10 +87,8 @@ type jsonState struct {
 	// keys is the atoms of the keys hashed lately, by their text. An entry
 	// is only a guess, which is compared with the name of the atom it holds.
 	keys [1 << jsonKeyBits]Atom
-	// values is a parser's scratch between calls, empty, and indices its
-	// indices'.
-	values  []Value
-	indices []jsonIndexed
+	// values is a parser's scratch between calls, empty.
+	values []Value
 	// met is the layouts met once, as bits (metBefore), and metCount how
 	// many are set.
 	met      [1 << (jsonMetBits - 6)]uint64
@@ -95,6 +96,9 @@ type jsonState struct {
 	// enc is an encoder between calls: a call made from a toJSON, a
 	// replacer or a getter, while another is out, makes its own.
 	enc *jsonEncoder
+	// indices is a parser's indices between calls, as values its scratch,
+	// where a parse had any.
+	indices []jsonIndexed
 }
 
 // jsonKeepValues and jsonKeepBytes are the most of a parser's scratch, in
@@ -125,12 +129,12 @@ func (r *Runtime) jsonCaches() *jsonState {
 // parseJSON parses the whole of src.
 func (r *Runtime) parseJSON(src string, records bool, doc *String) (Value, *jsonRecord, error) {
 	st := r.jsonCaches()
-	p := jsonParser{rt: r, src: src, st: st, records: records, scratch: st.values, indices: st.indices, strRoom: len(src), doc: doc}
+	p := jsonParser{rt: r, src: src, st: st, records: records, scratch: st.values, strRoom: len(src), doc: doc}
 	// No script runs while the text is parsed, so the levels the parser may
 	// enter are known when it starts: jsonLevelsPerNest to each level of the
 	// Go recursion left, past which nest would refuse the next.
 	p.room = (maxGoRecursion - r.nesting) * jsonLevelsPerNest
-	st.values, st.indices = nil, nil
+	st.values = nil
 	if !records {
 		if root := rootFor(ClassObject, r.proto.object); root != nil && !root.unique && !root.loose && root.tree != nil {
 			p.root = root
@@ -145,9 +149,11 @@ func (r *Runtime) parseJSON(src string, records bool, doc *String) (Value, *json
 	if cap(p.scratch) <= jsonKeepValues {
 		st.values = p.scratch[:0]
 	}
-	clear(p.indices)
-	if cap(p.indices) <= jsonKeepValues {
-		st.indices = p.indices[:0]
+	if p.indices != nil {
+		clear(p.indices)
+		if cap(p.indices) <= jsonKeepValues {
+			st.indices = p.indices[:0]
+		}
 	}
 	return v, p.last, err
 }

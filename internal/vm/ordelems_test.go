@@ -2,6 +2,8 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -142,6 +144,128 @@ func TestOrdinaryIndexRecordSized(t *testing.T) {
 		e := globalObject(r, c.name).elemRecord()
 		if e == nil || e.dict != nil || int(e.n) != c.n || cap(e.dense) != c.cap || int(e.room) != c.room || len(e.dense) != c.len {
 			t.Errorf("%s's record: %+v, want %d values in a dense of %d, room %d, cap %d", c.name, e, c.n, c.len, c.room, c.cap)
+		}
+	}
+}
+
+// JSON.parse's walk of a document's objects against the table it builds
+// them in for a reviver: the same keys in the same order, of the same
+// values, for objects of index keys before, after and among names, keys
+// that only look like an index, a key twice, __proto__ and objects within
+// objects, whatever object was in the same place before. And a fault in an
+// object after an index is the error it is after a name.
+func TestParseIndexKeysAsTable(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		var keys = ["a", "b", "0", "1", "7", "5000", "01", "-0", "1.5", "", " 1", "3d", "2147483647", "2147483648", "4294967294", "4294967295", "__proto__", "c"]
+		var seed = 1, bad = [], n = 0, indexed = 0
+		function rnd(k) { seed = (seed * 48271) % 2147483647; return seed % k }
+		function doc(depth) {
+			var k = rnd(6), s = []
+			for (var i = 0; i < k; i++) {
+				var v = depth > 0 && rnd(3) === 0 ? doc(depth - 1) : rnd(4) === 0 ? "[" + doc(0) + "," + rnd(9) + "]" : String(rnd(100))
+				s.push(JSON.stringify(keys[rnd(keys.length)]) + ":" + v)
+			}
+			return "{" + s.join(",") + "}"
+		}
+		function show(v) {
+			if (Array.isArray(v)) return "[" + v.map(show) + "]"
+			if (typeof v !== "object") return String(v)
+			return "{" + Reflect.ownKeys(v).map(k => {
+				var d = Object.getOwnPropertyDescriptor(v, k)
+				if (/^\d+$/.test(k)) indexed++
+				return JSON.stringify(k) + (d.writable && d.enumerable && d.configurable) + show(d.value)
+			}) + (Object.getPrototypeOf(v) === Object.prototype) + "}"
+		}
+		for (var i = 0; i < 3000; i++) {
+			var text = "[" + [doc(2), doc(2), doc(1)] + "]"
+			var a = show(JSON.parse(text)), b = show(JSON.parse(text, (k, v) => v))
+			if (a !== b) bad.push(text + ": " + a + ", not " + b)
+			n++
+		}
+		var faults = ['{K:1,}', '{K 1}', '{K:1 "b":2}', '{K:1', '{K:', '{K', '{K:1,2:3}', '{K:1,"b}', '{K:x}', '{K:1]'].map(s => ["a", "1"].map(k => {
+			try { JSON.parse(s.replace("K", '"' + k + '"')); return "none" } catch (e) { return e.name + ": " + e.message }
+		})).filter(p => p[0] !== p[1] || !p[0].startsWith("SyntaxError: "))
+		JSON.stringify([n, indexed > 10000, bad.slice(0, 3), faults])`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String().Go(), `[3000,true,[],[]]`; got != want {
+		t.Errorf("got %s\nwant %s", got, want)
+	}
+}
+
+// A parsed object's index keys are in its record even where the tree has a
+// layout with the index in it, which a property given back its plain
+// attributes leaves there; and objects parsed with the same names share
+// their layout, whatever their indices are and wherever they come.
+func TestParsedIndexKeysLayout(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `
+		var t = {}
+		Object.defineProperty(t, 0, {value: 1, writable: true, enumerable: false, configurable: true})
+		Object.defineProperty(t, 0, {enumerable: true})
+		var list = JSON.parse('[{"0":1},{"x":1,"0":2,"y":3},{"x":1,"y":3,"9":2},{"5":1,"4":1,"x":1,"y":3}]')
+		var only = list[0], a = list[1], b = list[2], c = list[3]`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"only", "a", "b", "c"} {
+		o := globalObject(r, name)
+		if e := o.elemRecord(); e == nil || e.n == 0 || slices.ContainsFunc(o.shape.keys[:o.shape.n], func(k propKey) bool { return k.key.IsIndex() }) {
+			t.Errorf("%s: an index is in its layout", name)
+		}
+	}
+	if a, b, c := globalObject(r, "a"), globalObject(r, "b"), globalObject(r, "c"); a.shape != b.shape || a.shape != c.shape {
+		t.Errorf("objects parsed with the same names have other layouts")
+	}
+}
+
+// An object parsed with a key that begins as an index does and is none is
+// made as one of other names is, wherever the last object in its place had
+// another key: of the same room, and in as many bytes.
+func TestParseDigitKeysRoom(t *testing.T) {
+	// Serial: counts the bytes allocated.
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `
+		function text(first, n) {
+			var o = []
+			for (var i = 0; i < n; i++) o.push(JSON.stringify(i === 0 ? first : "k" + i) + ":" + i)
+			return "{" + o.join(",") + "}"
+		}
+		function doc(first, n) {
+			var s = []
+			for (var i = 0; i < 200; i++) s.push(i & 1 ? text(first, n) : '{"other":1}')
+			return "[" + s.join(",") + "]"
+		}
+		var kept, last
+		function parse(s) { kept = JSON.parse(s); last = kept[199] }`)); err != nil {
+		t.Fatal(err)
+	}
+	holdCollector(t)
+	measure := func(first string, n int) (room uint32, bytes uint64) {
+		if _, err := r.Run(compileForTest(t, fmt.Sprintf("var s = doc(%q, %d); parse(s); parse(s)", first, n))); err != nil {
+			t.Fatal(err)
+		}
+		again := compileForTest(t, "parse(s)")
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		if _, err := r.Run(again); err != nil {
+			t.Fatal(err)
+		}
+		runtime.ReadMemStats(&b)
+		return uint32(globalObject(r, "last").valc), b.TotalAlloc - a.TotalAlloc
+	}
+	for n := 1; n <= 5; n++ {
+		room, bytes := measure("plain", n)
+		for _, first := range []string{"2024-01-01", "3d", "$id", "01", "-0"} {
+			if gotRoom, got := measure(first, n); gotRoom != room || got > bytes+400 {
+				t.Errorf("%d keys, the first %q: room for %d in %d bytes a document, want %d in %d", n, first, gotRoom, got, room, bytes)
+			}
 		}
 	}
 }

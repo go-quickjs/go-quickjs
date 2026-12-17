@@ -32,7 +32,7 @@ func (p *jsonParser) parseObject() (Value, error) {
 	slot := &p.hints[ctx>>(32-jsonHintBits)]
 	hint := *slot
 	cur := root
-	mark, imark := len(p.scratch), len(p.indices)
+	mark := len(p.scratch)
 	n := int32(0)
 	for {
 		p.skipSpace()
@@ -53,23 +53,23 @@ func (p *jsonParser) parseObject() (Value, error) {
 		if hint != nil && (n >= hint.n || !p.rt.atoms.names(hint.keys[n].key, key)) {
 			cur = hint.ancestorAt(n)
 			hint = nil
-		}
-		// An index key, which no hint has, is the object's record's: its
-		// value is kept apart, and the walk stands still.
-		index, isIndex := uint32(0), false
-		if hint == nil {
-			if index, isIndex = jsonIndexKey(key); !isIndex {
-				c := p.nextShape(cur, key)
-				if c == nil {
-					// The key is still to come, and any after it: such an
-					// object is given room, or the first of them would move
-					// it.
-					o := p.objectOf(cur, mark, jsonRoomLeft)
-					p.putIndices(o, imark)
-					return p.parseEntries(o, nil, key)
-				}
-				cur = c
+			if key != "" && key[0]-'0' <= 9 {
+				// It may be an index, which no hint has.
+				return p.parseObjectFrom(cur, mark, ctx, key)
 			}
+		}
+		if hint == nil {
+			c := p.nextShape(cur, key)
+			if c == nil {
+				// The key is still to come, and any after it: such an object
+				// is given room, or the first of them would move it. A key
+				// that may be an index goes on in parseObjectFrom.
+				if key != "" && key[0]-'0' <= 9 {
+					return p.parseObjectStopped(cur, mark, ctx, key)
+				}
+				return p.parseEntries(p.objectOf(cur, mark, jsonRoomLeft), nil, key)
+			}
+			cur = c
 		}
 		p.skipSpace()
 		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
@@ -77,19 +77,13 @@ func (p *jsonParser) parseObject() (Value, error) {
 		}
 		p.pos++
 		p.skipSpace()
-		if !isIndex {
-			n++
-			p.ctx = (ctx + uint32(n)) * 0x9E3779B1
-		}
+		n++
+		p.ctx = (ctx + uint32(n)) * 0x9E3779B1
 		v, err := p.parseValueAt()
 		if err != nil {
 			return Undefined, err
 		}
-		if isIndex {
-			p.indices = append(p.indices, jsonIndexed{index: index, v: v})
-		} else {
-			p.scratch = append(p.scratch, v)
-		}
+		p.scratch = append(p.scratch, v)
 		p.skipSpace()
 		if p.pos >= len(p.src) {
 			return Undefined, p.rt.throwSyntaxError("unexpected end of JSON input")
@@ -106,11 +100,6 @@ func (p *jsonParser) parseObject() (Value, error) {
 			if s != *slot {
 				*slot = remember(s)
 			}
-			if len(p.indices) != imark {
-				o := p.objectOf(s, mark, 1)
-				p.putIndices(o, imark)
-				return Obj(o), nil
-			}
 			return Obj(p.objectPair(s, mark)), nil
 		default:
 			return Undefined, p.rt.throwSyntaxError(
@@ -124,12 +113,16 @@ func (p *jsonParser) parseObject() (Value, error) {
 // will not hold the shape, or the key is an index, which an ordinary
 // object keeps in its record (ordelems.go), not in its layout.
 func (p *jsonParser) nextShape(s *shape, key string) *shape {
-	if s.next != nil && s.nextFlags == propDefault && !s.nextKey.IsIndex() && p.rt.atoms.names(s.nextKey, key) {
+	atoms := p.rt.atoms
+	if s.next != nil && s.nextFlags == propDefault && atoms.isName(s.nextKey, key) {
 		return s.next
 	}
-	a := p.internKey(key)
-	if a.IsIndex() {
-		return nil
+	at := &p.st.keys[jsonKeyHash(key)]
+	a := *at
+	if !atoms.isName(a, key) {
+		if a = p.internMissed(at, key); a.IsIndex() {
+			return nil
+		}
 	}
 	e := shapeEdge{a, propDefault}
 	if s.next != nil {
@@ -155,13 +148,23 @@ func (p *jsonParser) nextShape(s *shape, key string) *shape {
 
 // internKey is the atom of a key, which may be a slice of the document.
 func (p *jsonParser) internKey(key string) Atom {
-	atoms := p.rt.atoms
-	e := &p.st.keys[jsonKeyHash(key)]
-	if atoms.names(*e, key) {
-		return *e
+	at := &p.st.keys[jsonKeyHash(key)]
+	if p.rt.atoms.isName(*at, key) {
+		return *at
 	}
-	a := atoms.internCopy(key)
-	*e = a
+	return p.internMissed(at, key)
+}
+
+// internMissed is the atom of a key that is not the one at has, its slot of
+// jsonState.keys, which it is then kept in. An index is not: it is told
+// from its text as fast, and no atom found in a slot is one.
+//
+//go:noinline
+func (p *jsonParser) internMissed(at *Atom, key string) Atom {
+	a := p.rt.atoms.internCopy(key)
+	if !a.IsIndex() {
+		*at = a
+	}
 	return a
 }
 

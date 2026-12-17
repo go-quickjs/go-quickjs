@@ -709,6 +709,102 @@ func jsonIndexKey(key string) (uint32, bool) {
 	return i, ok && i < atomIndexTag
 }
 
+// parseObjectStopped is the rest of an object whose next key, key, the walk
+// cannot take (nextShape) and which begins with a digit: parseObjectFrom's
+// where it is an index. Any other has the object made, with what it has so
+// far and room for the keys to come, and the rest put in its table.
+//
+//go:noinline
+func (p *jsonParser) parseObjectStopped(cur *shape, mark int, ctx uint32, key string) (Value, error) {
+	if _, isIndex := jsonIndexKey(key); isIndex {
+		return p.parseObjectFrom(cur, mark, ctx, key)
+	}
+	return p.parseEntries(p.objectOf(cur, mark, jsonRoomLeft), nil, key)
+}
+
+// parseObjectFrom parses what is left of an object from key, the colon
+// after it still to come, which may be an index. cur is the layout of the
+// object's keys so far, whose values are on scratch from mark, and ctx its
+// place in the document.
+//
+// An index key is the object's record's (ordElems): its value is kept
+// apart, on p.indices above those of the objects around this one, and the
+// walk goes on from where it stood. It is a loop of its own so that
+// parseObject's asks nothing about indices for an object without one; one
+// here whose key only began as an index does is made as parseObject makes
+// it.
+//
+//go:noinline
+func (p *jsonParser) parseObjectFrom(cur *shape, mark int, ctx uint32, key string) (Value, error) {
+	imark, n := len(p.indices), uint32(len(p.scratch)-mark)
+	for {
+		index, isIndex := jsonIndexKey(key)
+		if !isIndex {
+			c := p.nextShape(cur, key)
+			if c == nil {
+				o := p.objectOf(cur, mark, jsonRoomLeft)
+				p.putIndices(o, imark)
+				return p.parseEntries(o, nil, key)
+			}
+			cur = c
+		}
+		p.skipSpace()
+		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
+			return Undefined, p.rt.throwSyntaxError("expected ':' in JSON at position %d", p.pos)
+		}
+		p.pos++
+		p.skipSpace()
+		if !isIndex {
+			n++
+			p.ctx = (ctx + n) * 0x9E3779B1
+		}
+		v, err := p.parseValueAt()
+		if err != nil {
+			return Undefined, err
+		}
+		if isIndex {
+			if p.indices == nil {
+				// The document's first index key: the scratch of the
+				// parses before, if they had any, empty.
+				p.indices, p.st.indices = p.st.indices, nil
+			}
+			p.indices = append(p.indices, jsonIndexed{index: index, v: v})
+		} else {
+			p.scratch = append(p.scratch, v)
+		}
+		p.skipSpace()
+		if p.pos >= len(p.src) {
+			return Undefined, p.rt.throwSyntaxError("unexpected end of JSON input")
+		}
+		switch p.src[p.pos] {
+		case ',':
+			p.pos++
+		case '}':
+			p.pos++
+			if slot := &p.hints[ctx>>(32-jsonHintBits)]; cur != *slot {
+				*slot = remember(cur)
+			}
+			if len(p.indices) == imark {
+				return Obj(p.objectPair(cur, mark)), nil
+			}
+			o := p.objectOf(cur, mark, 1)
+			p.putIndices(o, imark)
+			return Obj(o), nil
+		default:
+			return Undefined, p.rt.throwSyntaxError(
+				"expected ',' or '}' in JSON at position %d", p.pos)
+		}
+		p.skipSpace()
+		if p.pos >= len(p.src) || p.src[p.pos] != '"' {
+			return Undefined, p.rt.throwSyntaxError(
+				"expected a property name in JSON at position %d", p.pos)
+		}
+		if key, err = p.parseString(); err != nil {
+			return Undefined, err
+		}
+	}
+}
+
 // putIndices gives o, an object JSON.parse has just made, the index keys
 // parsed for it, from mark up, in its record, and takes them off: the
 // record made dense at once, in one allocation, where they fill it at
