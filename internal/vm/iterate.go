@@ -82,16 +82,17 @@ type forInState struct {
 	// rec is obj's record of its index keys where the first recKeys keys
 	// are its indices (ordelems.go): one is still obj's while rec has it,
 	// whatever shape obj has, and the keys after them are its layout's
-	// names, still its own while obj keeps shape. Where obj's record is of
-	// one word (ordelems_word.go), rec is nil, and recAt is the offset in
-	// obj's table of the value the record is in while obj keeps shape: an
-	// index is still obj's while that word has its bit.
+	// names, still its own while obj keeps shape. recAt is the offset in
+	// obj's table of the value the record is in while obj keeps shape.
+	// Where obj's record is of one word (ordelems_word.go), rec is nil, and
+	// an index is still obj's while that word has its bit.
 	rec     *ordElems
 	recKeys int
 	recAt   int
 	// recWord is, of a record of one word, the word it was when the keys
 	// were made: while obj keeps shape and the word at recAt is still it,
-	// every index of the record is still obj's.
+	// every index of the record is still obj's. Of an ordElems record it is
+	// 0, which the record's slot, holding its tag, never is.
 	recWord uint64
 	// layoutEnd is where the keys a step walks as a layout's names, with
 	// nothing more asked of each, end: len(keys) where none is a record's
@@ -241,13 +242,16 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 					s = noShape
 				}
 				st.keys, st.atoms, st.shape = c.keys, unsafe.SliceData(c.atoms), s
+				// A step asks a record of one word's word at recAt first; an
+				// ordElems record's slot holds its tag there, which no
+				// recWord of 0 is, and the step goes on to the record.
+				st.recAt = int(uintptr(unsafe.Pointer(v)) - uintptr(unsafe.Pointer(o.valp)))
 				if !recordWord(v) {
 					st.rec = (*ordElems)(v.ref)
 					st.recKeys = int(st.rec.n)
 				} else {
 					st.recWord = wordBits(v)
 					st.recKeys = bits.OnesCount64(st.recWord)
-					st.recAt = int(uintptr(unsafe.Pointer(v)) - uintptr(unsafe.Pointer(o.valp)))
 				}
 				// Each step past layoutEnd asks which kind its key is.
 				st.layoutEnd = -1

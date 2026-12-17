@@ -141,25 +141,28 @@ func (g *nativeGen) forInStep() {
 	a.CmpMem(R9, R8, offObjShape, true)
 	a.Jcc(CondNE, g.exit)
 	a.Jmp(have)
-	// An index of a record of one word (no record here): its key while the
-	// object keeps the shape and the word at recAt in its table is the
-	// word the keys were made of (recWord).
+	// A record's index: of a record of one word, its key while the object
+	// keeps the shape and the word at recAt in its table is the word the
+	// keys were made of (recWord); asked first, with no test of which kind
+	// the record is. Of an ordElems record, whose recWord no slot holds (a
+	// record's slot holds its tag there), on to ord; of one word, past its
+	// word, the cursor goes to Go.
 	a.Bind(rec)
-	a.CmpMemImm8(RSI, offFiRec, 0)
-	a.Jcc(CondNE, ord)
 	a.Load(R8, RSI, offFiObj)
 	a.Load(RDX, RSI, offFiShape)
 	a.CmpMem(RDX, R8, offObjShape, true)
-	a.Jcc(CondNE, g.exit)
+	a.Jcc(CondNE, ord)
 	a.Load(R8, R8, offObjValp)
 	a.AddMem(R8, RSI, offFiRecAt)
 	a.Load(R8, R8, 0)
 	a.CmpMem(R8, RSI, offFiRecWord, true)
-	a.Jcc(CondNE, g.exit)
+	a.Jcc(CondNE, ord)
 	a.Jmp(have)
 	// An index of an ordElems record: its key while the record has it
 	// among its dense values, no hole, whatever the object's shape.
 	a.Bind(ord)
+	a.CmpMemImm8(RSI, offFiRec, 0)
+	a.Jcc(CondE, g.exit)
 	// The step's only read of the keys' atoms: below recKeys, so the walk
 	// has keys, and the atoms are theirs (none is read at no keys).
 	a.MovRR(R9, RCX)

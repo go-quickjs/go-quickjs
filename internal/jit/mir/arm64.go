@@ -9457,29 +9457,31 @@ func (c *a64Compiler) forInStep(v *ssa.Value, notForIn, slow, done arm64.Label) 
 	c.a.Cmp(a64B, a64C, true)
 	fail.jump(arm64.NE)
 	c.a.B(key)
-	// A record of one word (no record in the cursor): its index's key while
-	// the object keeps the shape and the word at the cursor's ForInRecAt in
-	// its table is the word the keys were made of (ForInRecWord).
+	// A record's index, as amd64's: the word first, an ordElems record's
+	// on to ord.
 	c.a.Bind(rec)
-	c.a.Load(a64B, a64D, in+c.enc.ForInRec)
-	c.a.Cbnz(a64B, ord, true)
 	c.a.Load(a64C, a64D, in+c.enc.ForInShape)
 	c.a.Load(a64A, a64D, in+c.enc.ForInObj)
 	c.a.Load(a64B, a64A, c.enc.ObjectShape)
 	c.a.Cmp(a64B, a64C, true)
-	fail.jump(arm64.NE)
+	c.a.BCond(arm64.NE, ord)
 	c.a.Load(a64A, a64A, c.enc.ObjectProps)
 	c.a.Load(a64C, a64D, in+c.enc.ForInRecAt)
 	c.a.Op(arm64.Add, a64A, a64A, a64C, true)
 	c.a.Load(a64B, a64A, c.enc.NumOffset)
 	c.a.Load(a64C, a64D, in+c.enc.ForInRecWord)
 	c.a.Cmp(a64B, a64C, true)
-	fail.jump(arm64.NE)
+	c.a.BCond(arm64.NE, ord)
 	c.a.Load(a64A, a64D, c.enc.IterIdx)
 	c.a.B(key)
 	// An ordElems record, in B: its index's key, made already, while the
-	// record has it among its dense values, whatever the object's shape.
+	// record has it among its dense values, whatever the object's shape; a
+	// record of one word past its word goes to slow.
 	c.a.Bind(ord)
+	c.a.Load(a64B, a64D, in+c.enc.ForInRec)
+	c.a.Cmp(a64B, arm64.ZR, true)
+	fail.jump(arm64.EQ)
+	c.a.Load(a64A, a64D, c.enc.IterIdx)
 	// The step's only read of the keys' atoms: below recKeys, so the walk
 	// has keys, and the atoms are theirs (none is read at no keys).
 	c.a.Load(a64C, a64D, in+c.enc.ForInAtoms)

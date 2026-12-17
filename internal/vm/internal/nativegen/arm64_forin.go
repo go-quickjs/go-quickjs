@@ -111,24 +111,24 @@ func (g *armGen) forInStep() {
 	g.cmpMem(r9, r8, offObjShape)
 	a.BCond(NE, g.exit)
 	a.B(have)
-	// An index of a record of one word (no record here), while the object
-	// keeps the shape and the word at recAt is recWord.
+	// A record's index, as amd64's: the word first, an ordElems record's
+	// on to ord.
 	a.Bind(rec)
-	a.Load(r8, rS, offFiRec)
-	a.Cbnz(r8, ord, true)
 	a.Load(r8, rS, offFiObj)
 	a.Load(rD, rS, offFiShape)
 	g.cmpMem(rD, r8, offObjShape)
-	a.BCond(NE, g.exit)
+	a.BCond(NE, ord)
 	a.Load(r8, r8, offObjValp)
 	g.addMem(r8, rS, offFiRecAt)
 	a.Load(r8, r8, 0)
 	g.cmpMem(r8, rS, offFiRecWord)
-	a.BCond(NE, g.exit)
+	a.BCond(NE, ord)
 	a.B(have)
 	// An index of an ordElems record, while the record has it among its
 	// dense values.
 	a.Bind(ord)
+	a.Load(r8, rS, offFiRec)
+	a.Cbz(r8, g.exit, true)
 	// The step's only read of the keys' atoms: below recKeys, so the walk
 	// has keys, and the atoms are theirs (none is read at no keys).
 	a.Load(r9, rS, offFiAtoms)

@@ -2313,7 +2313,9 @@ type Encoding struct {
 	// offset in the object's table of the value whose number word has a bit
 	// for each index, while the object keeps the shape at ForInShape, and
 	// the uint64 at ForInRecWord that word as the keys were made: each of
-	// its indices is still the object's while the word is still it. The
+	// its indices is still the object's while the word is still it (of an
+	// ordElems record, ForInRecAt is its slot's place too and ForInRecWord 0,
+	// which the slot, holding a tag, never is). The
 	// int at ForInLayoutEnd is where the keys walked as a layout's names
 	// alone end: the keys' count where none is a record's index (an array's
 	// indices' count where it walks those), so that a step there is the

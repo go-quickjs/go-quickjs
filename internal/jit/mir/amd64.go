@@ -7376,25 +7376,28 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.CmpMem(scratchC, scratchA, c.enc.ObjectShape, true)
 	fail.jump(amd64.CondNE)
 	c.a.Jmp(key)
-	// A record of one word (no record in the cursor): its index's key while
-	// the object keeps the shape and the word at the cursor's ForInRecAt in
-	// its table is the word the keys were made of (ForInRecWord).
+	// A record's index: of a record of one word, its key while the object
+	// keeps the shape and the word at the cursor's ForInRecAt in its table
+	// is the word the keys were made of (ForInRecWord), asked first; of an
+	// ordElems record, whose ForInRecWord no slot holds, on to ord.
 	c.a.Bind(rec)
-	c.a.CmpMemImm8(scratchB, in+c.enc.ForInRec, 0)
-	c.a.Jcc(amd64.CondNE, ord)
 	c.a.Load(scratchC, scratchB, in+c.enc.ForInShape)
 	c.a.Load(scratchA, scratchB, in+c.enc.ForInObj)
 	c.a.CmpMem(scratchC, scratchA, c.enc.ObjectShape, true)
-	fail.jump(amd64.CondNE)
+	c.a.Jcc(amd64.CondNE, ord)
 	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
 	c.a.AddMem(scratchA, scratchB, in+c.enc.ForInRecAt)
 	c.a.Load(scratchA, scratchA, c.enc.NumOffset)
 	c.a.CmpMem(scratchA, scratchB, in+c.enc.ForInRecWord, true)
-	fail.jump(amd64.CondNE)
+	c.a.Jcc(amd64.CondNE, ord)
 	c.a.Jmp(key)
 	// An ordElems record: its index's key, made already, while the record
-	// has it among its dense values, whatever the object's shape.
+	// has it among its dense values, whatever the object's shape; a record
+	// of one word past its word goes to slow.
 	c.a.Bind(ord)
+	c.a.CmpMemImm8(scratchB, in+c.enc.ForInRec, 0)
+	fail.jump(amd64.CondE)
+	c.a.Load(scratchA, scratchB, c.enc.IterIdx)
 	// The step's only read of the keys' atoms: below recKeys, so the walk
 	// has keys, and the atoms are theirs (none is read at no keys).
 	c.a.MovRR(scratchC, scratchA)
