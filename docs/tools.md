@@ -561,3 +561,25 @@ its own (`jit_clocks_test.go`). A test about aging or flushing sets its
 runtimes' clocks itself (`jitTestSwitch`'s `epochNow`, `flushNow`) or
 lets a runtime's run (`jitRunClocksForTest`). `QUICKJS_TEST_FAST_CLOCKS=1`
 runs the clocks it lets run fast.
+
+## faultcheck
+
+`go run ./internal/cmd/faultcheck` (from the repository root, on Linux or
+another Unix; `-p N` on a busy machine, packages as arguments, `./...` by
+default) runs the module's tests three times -- no tags, `quickjs_jit`, and
+`quickjs_jit quickjs_wasm` (`-sets`) -- with a runtime that reports every
+hardware fault it turns into a panic, and exits 1 if there was one. Such a
+fault, recovered by the code's own recover or by `fmt`'s (which prints
+`<nil>` for a nil pointer's `String`), corrupts memory on Windows where the
+stack is short and the CPU has AMX (golang/go#81238), and no test fails for
+it on Linux. The integration runs it once a round on a Linux machine.
+
+It gives the toolchain's `runtime/signal_unix.go`, through `-overlay`, a
+report at the top of `sigpanic` (the patch is `main.go`'s `patchReport`): a
+line, the faulting goroutine's traceback and the room it had below its
+stack pointer. It lists the faults by package, test and faulting line, with
+the least room met and one traceback, and exits 2 where a package did not
+build or this Go's `sigpanic` no longer has the line the patch goes after.
+A failed test is listed and not counted; the other gates fail it. `-log
+FILE` keeps the runs' `go test -json` output. The patched runtime is a build
+of its own, so the standard library is compiled again the first time.
