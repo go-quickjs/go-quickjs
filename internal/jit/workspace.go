@@ -19,13 +19,12 @@ import (
 // recent compile, and outlived its compiling -- a server rendering React
 // held 12.6 MiB of them a runtime after two renders, beside the 6.5 the
 // JIT's budget counts. Pooled, the process keeps as many as compile at
-// once, as big as the recent compiles needed, and lets them go once
-// nothing has compiled in them for workspaceAge of the pool's cycles, or
-// for a flush age of a runtime's program (DropIdleWorkspaces), as V8 gives
-// a compile's zone back. The pool's cycle (workClock) advances at each of
-// the collector's cycles and at each flush's look, whichever comes first:
-// what a compile's tables keep (ssa's and mir's RewindAt) and how long a
-// pooled workspace is kept are counted on it.
+// once, each as big as its recent compiles needed (rewind), and lets them
+// go once nothing has compiled in them for workspaceAge of the pool's
+// cycles, or for a flush age of a runtime's program (DropIdleWorkspaces),
+// as V8 gives a compile's zone back. The pool's cycle (workClock) advances
+// at each of the collector's cycles and at each flush's look, whichever
+// comes first: how long a pooled workspace is kept is counted on it.
 type Workspace struct {
 	SSA ssa.Workspace
 	MIR mir.Workspace
@@ -35,6 +34,9 @@ type Workspace struct {
 	cycle uint64
 	turn  uint64
 	bytes int
+	// cycles counts its own cycles, beside the pool's, and work what the
+	// compiles in it have used of its arenas since the last (rewind).
+	cycles, work uint64
 	// dirty marks one given back unrewound (ReturnWorkspace), which its
 	// next taker rewinds, bytes what it kept when last rewound.
 	dirty bool
@@ -108,19 +110,33 @@ func getWorkspace(dirty bool) *Workspace {
 	return w
 }
 
-// rewind clears what the last compile built in w, at the pool's cycle it
-// ended in (workStamp), and measures what it keeps.
+// rewind clears what the last compile built in w, at the cycle it ended
+// in, and measures what it keeps. Its tables keep what the compiles of
+// the cycle and the one before needed (ssa's and mir's RewindAt), a cycle
+// being the pool's (workStamp) and the workspace's own, which passes each
+// time its compiles have used as much of its arenas as it kept when the
+// last passed: a compile far bigger than those after it has its chunks
+// kept until the compiles after it have used twice as much, so that the
+// next as big, should it come later, makes them again for no more than
+// the work done meanwhile. Counted by the pool's cycles alone, which are
+// few in a program whose heap is large, zlib's chunks in Octane, 55 to 62
+// MB, were kept through every compile of Typescript's run and to the
+// suite's end.
 func (w *Workspace) rewind() {
-	w.SSA.RewindAt(w.cycle)
-	w.MIR.RewindAt(w.cycle)
+	w.work += uint64(w.SSA.UsedBytes() + w.MIR.UsedBytes())
+	if w.work >= uint64(w.bytes) {
+		w.cycles++
+		w.work = 0
+	}
+	w.SSA.RewindAt(w.cycle + w.cycles)
+	w.MIR.RewindAt(w.cycle + w.cycles)
 	w.bytes = w.SSA.Bytes() + w.MIR.Bytes()
 	w.dirty = false
 }
 
 // PutWorkspace gives back w, rewound: nothing built in it may be used
-// after. Its tables keep what the compiles of the pool's cycle and the one
-// before needed (ssa's and mir's RewindAt), as the pool keeps a workspace
-// given back for workspaceAge cycles.
+// after. Its tables keep what its recent compiles needed (rewind), and the
+// pool keeps it for workspaceAge of its cycles.
 func PutWorkspace(w *Workspace) {
 	workStamp(w)
 	w.rewind()
@@ -151,11 +167,10 @@ func workStamp(w *Workspace) {
 
 // workClock is the pool's cycle: the collector's cycles and the flushes'
 // looks counted together, so that it advances at whichever of them comes
-// first. Counted by the collector's alone, a big compile's chunks were
-// kept for two of its cycles, which a program with a large heap takes
-// long to reach: in Octane run whole, 13 cycles in all, zlib's chunks,
-// some 65 MB, were kept through Typescript's run and to the end. A
-// flush's look comes once a second of a program's running.
+// first: counted by the collector's alone, they were few in a program
+// with a large heap, and an idle workspace was kept long. A workspace no
+// compile has used for workspaceAge of them goes. A flush's look comes
+// once a second of a program's running.
 func workClock() uint64 { return workCycle.Load() + workLooks.Load() }
 
 // workGiveBack puts w in the pool, the last given back.

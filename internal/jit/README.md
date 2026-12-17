@@ -4498,30 +4498,29 @@ site once the answer table has room. What else a compile keeps in its
 workspace, and what it copies out: [What a compile
 allocates](#what-a-compile-allocates).
 
-A workspace keeps what the compiles of the pool's current and last cycle
-needed, as `sync.Pool` keeps what was put in it for a cycle more. The
-pool's cycle (`workClock`) advances at each of the collector's cycles and
-at each look of a runtime's flush (`DropIdleWorkspaces`, once a second of
-a program's running), whichever comes first: counted by the collector's
-alone, a cycle was long in a program with a large heap -- Octane run
-whole has 13 -- and zlib's chunks, some 65 MB, were kept through
-Typescript's run and to the suite's end, the live heap there 204 to 217
-MB against 139 to 147 without them.
-Each arena keeps chunks for the most any of those compiles reached
-(`arena.RewindAt`), and `mir`'s scratch tables -- the assemblers', the
-move schedule's, the exits' -- go once they hold more than twice the most
-any of them used. So a big compile's tables serve the next as big without
-being made again, and go once a whole cycle has passed with none as big.
-`jit.PutWorkspace` and `jit.ReturnWorkspace` stamp a workspace with the
-pool's cycle as it is given back, and its rewind -- there, or on
-the worker that takes one given back unrewound -- passes that. A pooled
-workspace goes whole after two of the pool's cycles idle, or once a runtime's flush
-has looked twice with no compile giving it back between, a flush age of
-the program's running idle (`DropIdleWorkspaces`): not at each return to
-the host, of which a turn has many -- reading a result's string is one --
-and where each of Octane's benchmarks, run once, made its workspace anew. Counted by jobs, the last
-sixteen, a big compile's chunks had gone as it ended, and the next as big
-made them again: half of the garbage Typescript's compiles made. The
+A workspace keeps what its last two compiles needed: each compile that
+ends in it is a cycle of its arenas (`jit.Workspace`'s `compiles`), and
+each arena keeps chunks for the most the compile that ended and the one
+before it reached (`arena.RewindAt`); `mir`'s scratch tables -- the
+assemblers', the move schedule's, the exits' -- go once they hold more
+than twice the most either used. So a compile repeated serves itself
+from the tables the last made, and a big compile's chunks go at the end
+of the next compile that needs less. Counted by the pool's cycles (the
+collector's cycles and the flushes' looks), a compile far bigger than the
+rest kept its chunks through every compile of the cycle after it: zlib's
+in Octane, 55 to 62 MB, were kept through Typescript's run and to the
+suite's end. `jit.PutWorkspace` and `jit.ReturnWorkspace` count the
+compile as a workspace is given back, and its rewind -- there, or on the
+worker that takes one given back unrewound -- passes that count. The pool
+ages whole workspaces by its own cycle (`workClock`), which advances at
+each of the collector's cycles and at each look of a runtime's flush
+(`DropIdleWorkspaces`, once a second of a program's running), whichever
+comes first: a pooled workspace goes after two of the pool's cycles idle,
+or once a runtime's flush has looked twice with no compile giving it back
+between, a flush age of the program's running idle: not at each return
+to the host, of which a turn has many -- reading a result's string is one
+-- and where each of Octane's benchmarks, run once, made its workspace
+anew. The
 builder makes an instruction's guards with a method of a value on the
 stack (`ssa`'s `guarder`), not a closure it gives its helpers: a variadic
 call through a func value puts its arguments on the heap. A compile's

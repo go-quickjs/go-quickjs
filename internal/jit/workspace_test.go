@@ -4,9 +4,18 @@ package jit
 
 import (
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
+	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
 // A workspace given back is the next one taken: the one used last.
@@ -211,4 +220,86 @@ func TestWorkspaceAgedOutOfOrder(t *testing.T) {
 	if !pooled(young) {
 		t.Errorf("let go %d cycles after it was given back", workspaceAge-1)
 	}
+}
+
+// A workspace keeps a big compile's chunks while the compiles after it
+// have used less than twice what it kept, and lets them go after, with no
+// collector cycle or flush between: counted by the pool's cycles alone,
+// zlib's chunks, 55 to 62 MB, were kept to the end of Octane run whole.
+// The test sets the compiles' pool cycle itself (what workStamp would),
+// holding the pool's clock still: a collection the process's other tests
+// or a small GOGC bring would otherwise pass a cycle and let the chunks
+// go whatever the work.
+func TestWorkspaceLetsGoOfABigCompile(t *testing.T) {
+	t.Parallel()
+	big := lowerForWorkspace(t, `function f(a,n){var s=0,t=0;for(var i=0;i<n;i++){`+
+		strings.Repeat(`if(a[i]>s){s=s+a[i];t=t-1}else{t=t+a[i]}`, 200)+`}return s+t}`)
+	small := lowerForWorkspace(t, `function g(a,n){var s=0;for(var i=0;i<n;i++){`+
+		strings.Repeat(`if(a[i]>s){s=s+a[i]}`, 4)+`}return s}`)
+	// compile compiles p in w and gives w back as PutWorkspace does, but
+	// to no pool: what the compile used of w's arenas, and what w keeps
+	// for its next compile.
+	compile := func(w *Workspace, p *ir.Program) (used, kept int) {
+		f, err := ssa.BuildIn(&w.SSA, p, layout{p.Regs, -1, nil, nil, nil, nil, nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.FrameLocals, f.ThisSlot = p.Regs, -1
+		ssa.Optimize(f)
+		if _, err := mir.CompileWith(&w.MIR, f, testEncoding, mir.Settings()); err != nil {
+			t.Fatal(err)
+		}
+		used = w.SSA.UsedBytes() + w.MIR.UsedBytes()
+		w.cycle = 1
+		w.rewind()
+		return used, w.bytes
+	}
+	alone := new(Workspace)
+	compile(alone, small)
+	_, want := compile(alone, small)
+	w := new(Workspace)
+	_, kept := compile(w, big)
+	if kept < 8*want {
+		t.Fatalf("the big compile keeps %d bytes, small ones %d: not big enough to tell", kept, want)
+	}
+	work, n := 0, 0
+	for ; n < 100000; n++ {
+		used, got := compile(w, small)
+		work += used
+		if work < kept && got < kept/2 {
+			t.Fatalf("%d compiles after the big one, which used %d bytes, the workspace keeps %d of its %d: let go of before the compiles after it had used as much", n+1, work, got, kept)
+		}
+		if got <= kept/4 {
+			break
+		}
+	}
+	// Its chunks go once the compiles after it have used twice what it
+	// kept, at most a compile later.
+	if work > 2*kept+2*want {
+		t.Fatalf("the workspace kept the big compile's %d bytes through %d compiles that used %d", kept, n+1, work)
+	}
+}
+
+// lowerForWorkspace is the register program of src's one function.
+func lowerForWorkspace(t *testing.T, src string) *ir.Program {
+	t.Helper()
+	prog, err := parser.Parse(src, parser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := compiler.Compile(prog, compiler.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range top.Constants {
+		if c.Kind == bytecode.ConstFunction {
+			p, err := jitcompile.LowerReg(c.Fn.RegCode(), c.Fn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+	}
+	t.Fatal("no function")
+	return nil
 }

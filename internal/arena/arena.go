@@ -120,7 +120,8 @@ func (a *Arena[T]) Rewind() { a.RewindAt(a.jobs.cycle) }
 // keeps chunks for as much as the jobs that ended in this cycle and the
 // one before it, this one among them, reached, and lets the rest go
 // (trim). The JIT's workspaces count a cycle at each of the collector's
-// cycles and at each look of a runtime's flush, whichever comes first.
+// cycles, at each look of a runtime's flush, and each time their compiles
+// have used as much as they kept (jit's Workspace's rewind).
 func (a *Arena[T]) RewindAt(cycle uint64) {
 	if a.keepBig {
 		a.trim(cycle)
@@ -147,11 +148,12 @@ func (a *Arena[T]) RewindAt(cycle uint64) {
 // 54 of the 94 MB a run of -jitcompile's repeats allocated on Typescript;
 // kept for the sixteen jobs after it, a program's next big compile still
 // made them again, some 30 MB a run of Typescript. What the jobs of two
-// cycles needed, the heap held while they ran. Counted by the
-// collector's cycles alone, a cycle is long in a program whose heap is
-// large: in Octane run whole, 13 of the collector's cycles, zlib's
-// chunks, 65 MB, were kept through Typescript's run. What it drops Rewind
-// does not clear: nothing points to it.
+// cycles needed, the heap held while they ran. Counted by the collector's
+// cycles, and the looks of a runtime's flush, a cycle was long where the
+// heap was large and the program ran on: in Octane run whole, zlib's
+// chunks, 55 to 65 MB, were kept through Typescript's run and to the
+// suite's end; the JIT's workspaces count their compiles' work too. What
+// it drops Rewind does not clear: nothing points to it.
 func (a *Arena[T]) trim(cycle uint64) {
 	// The chunks' lengths, which do not depend on T.
 	chunks := *(*[][]struct{})(unsafe.Pointer(&a.chunks))
@@ -209,6 +211,17 @@ func cut[_ any](j *jobs, chunks [][]struct{}, cur int, cutCur bool, cycle uint64
 // nothing alive, and whose users do not need Make's slots zeroed. Until the
 // next Rewind, Make hands out slots as they were left.
 func (a *Arena[T]) Forget() { a.cur, a.off = 0, 0 }
+
+// UsedBytes is the memory of the slots handed out since the last Rewind:
+// the job's use of the arena, not what it kept for it.
+func (a *Arena[T]) UsedBytes() int {
+	var t T
+	n := a.off
+	for i := 0; i < a.cur && i < len(a.used); i++ {
+		n += a.used[i]
+	}
+	return n * int(unsafe.Sizeof(t))
+}
 
 // Cap is how many slots the arena's chunks hold.
 func (a *Arena[T]) Cap() int {

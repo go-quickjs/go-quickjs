@@ -134,6 +134,15 @@ func (w *Workspace) arenaBytes() int {
 		w.uintptrs.Bytes() + w.entries.Bytes() + w.inlineWork.Bytes() + w.escVirtuals.Bytes() + w.escVstates.Bytes() + w.escVstatePtrs.Bytes()
 }
 
+// UsedBytes is the memory the compile since the last rewind took from the
+// workspace's arenas: its work, which jit's pool counts its cycles by.
+func (w *Workspace) UsedBytes() int {
+	return w.values.UsedBytes() + w.refs.UsedBytes() + w.states.UsedBytes() + w.int32s.UsedBytes() + w.slotNodes.UsedBytes() + w.slotKids.UsedBytes() + w.lastStates.UsedBytes() + w.blocks.UsedBytes() + w.blockRefs.UsedBytes() +
+		w.refLists.UsedBytes() + w.bools.UsedBytes() + w.bytes.UsedBytes() + w.ints.UsedBytes() + w.caches.UsedBytes() + w.accessors.UsedBytes() +
+		w.answers.UsedBytes() + w.callLists.UsedBytes() + w.sites.UsedBytes() + w.siteRefs.UsedBytes() + w.slotPhis.UsedBytes() + w.holders.UsedBytes() + w.inlines.UsedBytes() + w.frames.UsedBytes() + w.frameRefs.UsedBytes() + w.literalEntries.UsedBytes() + w.funcs.UsedBytes() +
+		w.uintptrs.UsedBytes() + w.entries.UsedBytes() + w.inlineWork.UsedBytes() + w.escVirtuals.UsedBytes() + w.escVstates.UsedBytes() + w.escVstatePtrs.UsedBytes()
+}
+
 // scratchBytes is what the passes' scratch tables keep.
 func (w *Workspace) scratchBytes() int {
 	s := &w.scratch
@@ -169,9 +178,9 @@ func capBytes[T any](s []T) int {
 func (w *Workspace) Rewind() { w.RewindAt(w.cycle) }
 
 // RewindAt takes back everything built in the workspace by a compile that
-// ended in cycle cycle, which the caller counts (jit's workClock): the
-// arenas keep what the compiles of this cycle and the one before needed
-// (arena's RewindAt).
+// ended in cycle cycle, which the caller counts (jit's Workspace's
+// rewind): the arenas keep what the compiles of this cycle and the one
+// before needed (arena's RewindAt).
 func (w *Workspace) RewindAt(cycle uint64) {
 	w.cycle = cycle
 	w.values.RewindAt(cycle)

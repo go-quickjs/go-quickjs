@@ -254,9 +254,9 @@ func capBytes[T any](s []T) int {
 func (w *Workspace) Rewind() { w.RewindAt(w.cycle) }
 
 // RewindAt takes back everything a compile in the workspace used, which
-// ended in cycle cycle, which the caller counts (jit's workClock): the
-// arenas and the scratch tables keep what the compiles of this cycle and
-// the one before needed.
+// ended in cycle cycle, which the caller counts (jit's Workspace's
+// rewind): the arenas and the scratch tables keep what the compiles of
+// this cycle and the one before needed.
 func (w *Workspace) RewindAt(cycle uint64) {
 	w.bools.RewindAt(cycle)
 	w.bytes.RewindAt(cycle)
@@ -345,6 +345,14 @@ func (w *Workspace) scratchUsed() int {
 	n += len(w.arm64.goFails)*int(unsafe.Sizeof(a64GoFail{})) + len(w.amd64.goFails)*int(unsafe.Sizeof(goFail{}))
 	n += (w.rangesUsed - cap(w.rangesBuf)) * int(unsafe.Sizeof(liveRange{}))
 	return n
+}
+
+// UsedBytes is the memory the compile since the last rewind took from the
+// workspace's arenas: its work, which jit's pool counts its cycles by.
+func (w *Workspace) UsedBytes() int {
+	return w.bools.UsedBytes() + w.bytes.UsedBytes() + w.ints.UsedBytes() + w.intSlices.UsedBytes() + w.int32s.UsedBytes() + w.words.UsedBytes() + w.sets.UsedBytes() + w.values.UsedBytes() + w.blocks.UsedBytes() +
+		w.intervals.UsedBytes() + w.recs.UsedBytes() + w.gms.UsedBytes() + w.regEdges.UsedBytes() + w.ivRefs.UsedBytes() + w.locs.UsedBytes() + w.saved.UsedBytes() + w.exitNodes.UsedBytes() + w.asks.UsedBytes() +
+		w.rehomePlans.UsedBytes() + w.liveOps.UsedBytes() + w.liveSets.UsedBytes() + w.rangeRefs.UsedBytes()
 }
 
 // arenaBytes is what the workspace's arenas keep.
