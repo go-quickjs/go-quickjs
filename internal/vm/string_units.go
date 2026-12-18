@@ -32,53 +32,25 @@ func unitWord(b string, i int) uint64 {
 		uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
 }
 
-// seekUnits finds the bytes at which code units first and second of b
-// begin, u <= first <= second <= the units of b, counting on from the
-// position (i, u): a cut's two ends in one walk. split is 1 where first,
-// and 2 where second, is the second half of a pair, whose four bytes begin
-// at the byte returned for it; the walk stops at the first such.
-func seekUnits(b string, i, u, first, second int) (at1, at2, split int) {
-	goal := first
-	for {
-		for i+8 <= len(b) {
-			n := unitStarts(unitWord(b, i))
-			if u+n > goal {
-				break
-			}
-			i, u = i+8, u+n
-		}
-		for ; i < len(b); i++ {
-			c := b[i]
-			if c&0xC0 == 0x80 {
-				continue
-			}
-			if u == goal {
-				break
-			}
-			if c >= 0xF0 {
-				if u+1 == goal {
-					if goal == first {
-						return i, i, 1
-					}
-					return at1, i, 2
-				}
-				u += 2
-			} else {
-				u++
-			}
-		}
-		if goal == second {
-			if goal == first {
-				return i, i, 0
-			}
-			return at1, i, 0
-		}
-		at1, goal = i, second
+// unitsOn counts on from the position (i, u) a word at a time while code
+// unit goal is more than eight units on -- nine at most begin in eight
+// bytes, seven and a pair's two at the last -- so that every word counted
+// is walked past, and then onto the lead of the next unit: the position
+// from which the units left, eight at most, are stepped over one sequence
+// at a time from their leads (seekUnit, substringFar).
+func unitsOn(b string, i, u, goal int) (int, int) {
+	for far := goal - 8; u < far && i+8 <= len(b); i += 8 {
+		u += unitStarts(unitWord(b, i))
 	}
+	for i < len(b) && b[i]&0xC0 == 0x80 {
+		i++
+	}
+	return i, u
 }
 
 // unitsBack steps back from the position (j, v), a word at a time, to one
-// at or before code unit target: the end of b and its units, say.
+// at or before code unit target -- from the end of b and its units, say --
+// on the lead of the unit after it.
 func unitsBack(b string, j, v, target int) (int, int) {
 	for v > target {
 		if j < 8 {
@@ -86,15 +58,39 @@ func unitsBack(b string, j, v, target int) (int, int) {
 		}
 		j, v = j-8, v-unitStarts(unitWord(b, j-8))
 	}
+	for j < len(b) && b[j]&0xC0 == 0x80 {
+		j++
+	}
 	return j, v
 }
 
 // seekUnit finds the byte at which code unit target of b begins, counting
-// on from the position (i, u), u <= target. ok is false where target is
-// the second half of a pair, whose four bytes begin at the byte returned.
+// on from the position (i, u), u <= target, i a lead or the end of b: a
+// word at a time while far (unitsOn), then a sequence at a time. ok is
+// false where target is the second half of a pair, whose four bytes begin
+// at the byte returned.
 func seekUnit(b string, i, u, target int) (at int, ok bool) {
-	at, _, split := seekUnits(b, i, u, target, target)
-	return at, split == 0
+	if target-u > 8 {
+		i, u = unitsOn(b, i, u, target)
+	}
+	for u < target {
+		switch c := b[i]; {
+		case c < 0x80:
+			i++
+		case c < 0xE0:
+			i += 2
+		case c < 0xF0:
+			i += 3
+		default:
+			if u+1 == target {
+				return i, false
+			}
+			i += 4
+			u++
+		}
+		u++
+	}
+	return i, true
 }
 
 // seekUnitBack is seekUnit from a position after target, (j, v), the end

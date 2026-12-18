@@ -1,7 +1,9 @@
 package vm
 
 import (
+	"fmt"
 	"math/rand/v2"
+	"strconv"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
@@ -145,6 +147,64 @@ func TestSubstringCutsMatchUnits(t *testing.T) {
 				if want := fromUnits(units[start:end]); !got.Equals(want) || got.length != end-start {
 					t.Fatalf("Substring: units %x [%d, %d): got %q, want %q", units, start, end, got.Go(), want.Go())
 				}
+			}
+		}
+	}
+}
+
+// A cut of 1, 2 or 3 units of two- and four-byte text at the very start,
+// across the end of its first eight bytes, and the same from the end of
+// the text (whose cuts count back from there), is the code units it
+// spans: String.prototype.slice's, and padStart's, whose filler is cut
+// from its start, on the same text: the units near an end are stepped
+// over a sequence at a time, and words counted only while an end is far.
+func TestCutsNearTheEnds(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	const e, hi, lo = 0xe9, 0xd83d, 0xde00
+	texts := map[string][]uint16{
+		"two-byte":   {e, e, e, e, e, e, e, e, e, e, e, e, e, e, e, e},
+		"pairs":      {hi, lo, hi, lo, hi, lo, hi, lo, hi, lo, hi, lo, hi, lo, hi, lo},
+		"mixed":      {e, hi, lo, e, hi, lo, e, hi, lo, e, hi, lo, e, hi, lo, e},
+		"ascii-led":  {'a', e, hi, lo, 'b', e, e, hi, lo, 'c', e, hi, lo, e, e, e},
+		"pairs-led2": {e, e, e, hi, lo, hi, lo, e, e, hi, lo, hi, lo, e, e, e},
+	}
+	for name, units := range texts {
+		n := len(units)
+		src := "var t = String.fromCharCode("
+		for i, c := range units {
+			if i > 0 {
+				src += ","
+			}
+			src += strconv.Itoa(int(c))
+		}
+		if _, err := r.Run(compileForTest(t, src+")")); err != nil {
+			t.Fatal(err)
+		}
+		eval := func(js string) *String {
+			t.Helper()
+			v, err := r.Run(compileForTest(t, js))
+			if err != nil {
+				t.Fatalf("%s: %s: %v", name, js, err)
+			}
+			return v.String()
+		}
+		for _, k := range []int{1, 2, 3} {
+			for start := 0; start+k <= n; start++ {
+				if start > 10 && start+k < n-10 {
+					continue
+				}
+				want := fromUnits(units[start : start+k])
+				if got := eval(fmt.Sprintf("t.slice(%d, %d)", start, start+k)); !got.Equals(want) {
+					t.Errorf("%s: slice(%d, %d) = %q, want %q", name, start, start+k, got.Go(), want.Go())
+				}
+			}
+		}
+		for k := 2; k <= 12; k++ {
+			want := fromUnits(append(append([]uint16{}, units[:k-1]...), 'x'))
+			if got := eval(fmt.Sprintf(`"x".padStart(%d, t)`, k)); !got.Equals(want) {
+				t.Errorf("%s: padStart(%d) = %q, want %q", name, k, got.Go(), want.Go())
 			}
 		}
 	}

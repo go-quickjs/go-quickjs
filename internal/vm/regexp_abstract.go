@@ -1479,7 +1479,16 @@ func globalMatches[_ any](r *Runtime, s *String, spans []int) Value {
 		// Share exactly the cuts sharedSubstring would. A distant
 		// short match must not start retaining the entire subject.
 		if shareableStart(lo, hi) {
-			if from, to, ascii, ok := substringBounds(text, at, unit, lo, hi); ok {
+			// A match ending eight units or fewer past the last is
+			// stepped to (substringNear), as most are.
+			var from, to int
+			var ascii, ok bool
+			if hi-unit <= 8 {
+				from, to, ascii, ok = substringNear(text, at, unit, lo, hi)
+			} else {
+				from, to, ascii, ok = substringBounds(text, at, unit, lo, hi)
+			}
+			if ok {
 				elems[i] = Str(r.kept(s, s.cut(dst, from, to, hi-lo, ascii)))
 				at, unit = to, hi
 				continue

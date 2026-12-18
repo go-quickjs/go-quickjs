@@ -1036,6 +1036,16 @@ func shareableStart(start, end int) bool { return start <= 4*(end-start)+64 }
 // unless only the end splits a pair, in which case [from, to) includes the
 // whole pair.
 func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) {
+	if end <= 8 {
+		// A cut that ends in the text's first eight units, which is near
+		// enough the start to share (shareableStart), is stepped to from
+		// there.
+		s.flatten()
+		if b := s.s; len(b) != 3*s.length {
+			return substringNear(b, 0, 0, start, end)
+		}
+		return 3 * start, 3 * end, false, true
+	}
 	if !shareableStart(start, end) {
 		return 0, 0, false, false
 	}
@@ -1043,50 +1053,133 @@ func (s *String) sharedSubstring(start, end int) (from, to int, ascii, ok bool) 
 	if s.threeByteUnits() {
 		return 3 * start, 3 * end, false, true
 	}
-	// Each end is counted to from the nearer known position: the string's
-	// start or end, or for the cut's end its start.
+	return s.sharedFar(start, end)
+}
+
+// sharedFar is sharedSubstring of a cut that ends past the text's first
+// eight units: each end counted to from the nearer known position, the
+// text's start or end, or for the cut's end its start.
+func (s *String) sharedFar(start, end int) (from, to int, ascii, ok bool) {
 	b, n := s.s, s.length
 	i, u := 0, 0
 	if start > n-start {
 		i, u = unitsBack(b, len(b), n, start)
 	}
-	split := 0
-	switch {
-	case end == n:
-		from, _, split = seekUnits(b, i, u, start, start)
-		to = len(b)
-	case end-start <= n-end:
-		from, to, split = seekUnits(b, i, u, start, end)
-	default:
-		if from, _, split = seekUnits(b, i, u, start, start); split == 0 {
-			j, v := unitsBack(b, len(b), n, end)
-			if _, to, split = seekUnits(b, j, v, end, end); split != 0 {
-				split = 2
-			}
-		}
+	if end-start <= n-end {
+		return substringFar(b, i, u, start, end)
 	}
-	switch split {
-	case 1:
+	if from, ok = seekUnit(b, i, u, start); !ok {
 		return 0, 0, false, false
-	case 2:
-		return from, to + 4, false, false
+	}
+	to = len(b)
+	if end < n {
+		if to, ok = seekUnitBack(b, len(b), n, end); !ok {
+			return from, to + 4, false, false
+		}
 	}
 	return from, to, to-from == end-start, true
 }
 
 // substringBounds locates a cut in flat text, starting at a known
-// character boundary, byte i and code unit u. Success leaves the next
-// boundary at byte to and code unit end. Text whose bytes are as many as
-// its units is all ASCII: any other unit takes two bytes at least.
+// character boundary, byte i and code unit u: a sequence at a time from
+// the leads, where its end is near, eight units on at most (substringNear);
+// a word at a time first where it is not (substringFar). Success leaves
+// the next boundary at byte to and code unit end. Text whose bytes are as
+// many as its units is all ASCII: any other unit takes two bytes at least.
 func substringBounds(b string, i, u, start, end int) (from, to int, ascii, ok bool) {
-	from, to, split := seekUnits(b, i, u, start, end)
-	switch split {
-	case 1:
-		return 0, 0, false, false
-	case 2:
-		return from, to + 4, false, false
+	if end-u > 8 {
+		return substringFar(b, i, u, start, end)
 	}
-	return from, to, to-from == end-start, true
+	return substringNear(b, i, u, start, end)
+}
+
+// substringNear is substringBounds of a cut whose end is eight units on
+// at most, which calls nothing.
+func substringNear(b string, i, u, start, end int) (from, to int, ascii, ok bool) {
+	for u < start {
+		switch c := b[i]; {
+		case c < 0x80:
+			i++
+		case c < 0xE0:
+			i += 2
+		case c < 0xF0:
+			i += 3
+		default:
+			if u+1 == start {
+				return 0, 0, false, false
+			}
+			i += 4
+			u++
+		}
+		u++
+	}
+	from = i
+	for u < end {
+		switch c := b[i]; {
+		case c < 0x80:
+			i++
+		case c < 0xE0:
+			i += 2
+		case c < 0xF0:
+			i += 3
+		default:
+			if u+1 == end {
+				return from, i + 4, false, false
+			}
+			i += 4
+			u++
+		}
+		u++
+	}
+	return from, i, i-from == end-start, true
+}
+
+// substringFar is substringBounds of a cut whose end is more than eight
+// units on: words counted to each end while it is far (unitsOn), and the
+// units left stepped over a sequence at a time.
+func substringFar(b string, i, u, start, end int) (from, to int, ascii, ok bool) {
+	if start-u > 8 {
+		i, u = unitsOn(b, i, u, start)
+	}
+	for u < start {
+		switch c := b[i]; {
+		case c < 0x80:
+			i++
+		case c < 0xE0:
+			i += 2
+		case c < 0xF0:
+			i += 3
+		default:
+			if u+1 == start {
+				return 0, 0, false, false
+			}
+			i += 4
+			u++
+		}
+		u++
+	}
+	from = i
+	if end-u > 8 {
+		i, u = unitsOn(b, i, u, end)
+	}
+	for u < end {
+		switch c := b[i]; {
+		case c < 0x80:
+			i++
+		case c < 0xE0:
+			i += 2
+		case c < 0xF0:
+			i += 3
+		default:
+			if u+1 == end {
+				return from, i + 4, false, false
+			}
+			i += 4
+			u++
+		}
+		u++
+	}
+	return from, i, i-from == end-start, true
 }
 
 // unitSlice is the WTF-8 text of code units [i, j) of s, whose code units are
