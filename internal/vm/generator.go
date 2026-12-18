@@ -604,7 +604,7 @@ func (r *Runtime) iterResult(v Value, done bool) *Object {
 	o.setOwnRaw(atomValue, v, propDefault)
 	o.setOwnRaw(atomDone, Bool(done), propDefault)
 	if s := o.shape; s != nil && !s.unique && s.n == 2 {
-		r.iterResultShape = s
+		r.iterResultShape = markProgram(s)
 	}
 	return o
 }

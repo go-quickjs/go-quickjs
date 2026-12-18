@@ -5418,6 +5418,12 @@ Neither waits for the other.
   before and its hardware
   counters the same as the base's at two of them, within 3%. `forward_call0`:
   docs/known-issues.md, KI-66.
+- *Open: one-object layouts* (`json_parse_new_layout`,
+  `json_stringify_new_layout`): +5 to 12% over the same code with a
+  layout's transitions bounded at 64, by instruction counts, after the
+  sweep's drops took the weak pointer each such layout had: the shape held
+  until a sweep and its parent's `more` entry. The two ways are in
+  docs/known-issues.md, KI-66.
 - *Open: `regexp_replace` with the JIT*, 16% slower on a Ryzen 5 3600. The
   round rewrote the code it runs: a global literal is now replaced in the
   string's own bytes, and captures and matches are collected in batches. Its

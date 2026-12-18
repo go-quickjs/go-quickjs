@@ -198,11 +198,13 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			// An index is the record's (ordelems.go), which defineOwnProp
 			// gives it.
 			if next := o.transition(key, propDefault); next != nil {
-				o.appendTransition(val, next)
+				o.appendTransition(val, markProgram(next))
 				return obj, true
 			}
 		}
-		return obj, r.defineOwnProp(o, key, val, propDefault) == nil
+		ok := r.defineOwnProp(o, key, val, propDefault) == nil
+		markProgram(o.shape)
+		return obj, ok
 	case bytecode.OpToPropertyKey:
 		v := args[0]
 		if v.IsString() || v.IsSymbol() {
@@ -452,6 +454,10 @@ func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
 	}
 	if r.jit.copies == nil {
 		r.jit.copies = new([jitCopyEntries]jitCopyEntry)
+	}
+	if to := t.shape; !to.unique {
+		// The layout copies are given: kept, so that no sweep drops it.
+		remember(to)
 	}
 	e := jitCopyEntry{src: o.shape, from: from, to: t.shape, slots: c.slots, rec: rec}
 	if rec != 0 {

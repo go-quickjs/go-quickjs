@@ -209,7 +209,7 @@ func (r *Runtime) newRegExpObject(re *regexp.Regexp) Value {
 	// lastIndex is writable but neither enumerable nor configurable.
 	ro.setOwnRaw(atomLastIndex, Int(0), propWritable)
 	if r.regexpInitShape == nil {
-		r.regexpInitShape = ro.shape
+		r.regexpInitShape = markProgram(ro.shape)
 	}
 	return Obj(&ro.Object)
 }
@@ -946,7 +946,7 @@ func (r *Runtime) buildMatchResult(re *regexp.Regexp, caps []int, input *String)
 	arr.setOwnRaw(atomInput, Str(input), propDefault)
 	arr.setOwnRaw(atomGroups, groups, propDefault)
 	if !hasIndices && r.matchLayout == nil {
-		r.matchLayout = layoutShapeOf(arr)
+		r.matchLayout = markProgram(layoutShapeOf(arr))
 	}
 
 	// The d flag asks for where each group matched as well as what it matched,

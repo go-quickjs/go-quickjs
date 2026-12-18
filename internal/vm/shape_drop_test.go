@@ -1,0 +1,222 @@
+package vm
+
+import (
+	"testing"
+)
+
+// dropRuntime is a runtime holding o, an object JSON.parse made of a
+// layout no cache keeps and no second object took, which a sweep has
+// dropped: a parse before it took the root's first transition, which a
+// sweep keeps.
+func dropRuntime(t *testing.T, src string) (*Runtime, *Object) {
+	t.Helper()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	t.Cleanup(r.Close)
+	if _, err := r.Run(compileForTest(t, `var warm = JSON.parse('{"warm":1}'); var o = JSON.parse('{"q1":1,"uniq":2}'); `+src)); err != nil {
+		t.Fatal(err)
+	}
+	o := globalObject(r, "o")
+	sweepShapes[struct{}](r.shapes)
+	if o.shape.marks&shapeDropped == 0 {
+		t.Fatalf("the sweep kept o's layout")
+	}
+	return r, o
+}
+
+// Each place that keeps an object's layout moves the object off a layout a
+// sweep dropped first, to the layout the tree holds for its keys, so that
+// no cache keeps a dropped layout (undrop, rememberObj): the in operator's
+// cache, for-in's start, a read's and a write's caches, a read found on a
+// prototype, a dictionary's read found on its prototype, and a
+// constructor's prototype slot. Under the check tag (quickjs_shapecheck) a
+// dropped layout kept panics.
+func TestShapeDropMovesBeforeKeeping(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, before, use string }{
+		{"in", ``, `"q1" in o`},
+		{"for-in", ``, `var n = 0; for (var k in o) n++; n`},
+		{"read", ``, `o.q1`},
+		{"write", ``, `o.q1 = 5`},
+		{"add", ``, `o.more = 5`},
+		{"prototype read", `var c = Object.create(o);`, `c.q1`},
+		{"dictionary's prototype read", `var d = Object.create(o); for (var i = 0; i < 40; i++) d["k" + i] = i; delete d.k3;`, `d.q1`},
+		{"constructor", `var F = function () {}; F.prototype = {};`, `new F(); new F()`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			src := c.before
+			r, o := dropRuntime(t, src)
+			if c.name == "constructor" {
+				// The constructor of a layout a sweep dropped.
+				r2 := newTestRuntime(t, Config{}.withNative(false))
+				defer r2.Close()
+				if _, err := r2.Run(compileForTest(t, `JSON.parse('{"warm":1}'); var F = function () {}; F.extra = JSON.parse('{"q1":1}').q1; F.uniq = 2`)); err != nil {
+					t.Fatal(err)
+				}
+				f := globalObject(r2, "F")
+				sweepShapes[struct{}](r2.shapes)
+				dropped := f.shape.marks&shapeDropped != 0
+				if _, err := r2.Run(compileForTest(t, c.use)); err != nil {
+					t.Fatal(err)
+				}
+				if f.shape.marks&shapeDropped != 0 {
+					t.Errorf("new F: F's layout dropped (dropped before: %v)", dropped)
+				}
+				return
+			}
+			if _, err := r.Run(compileForTest(t, c.use)); err != nil {
+				t.Fatal(err)
+			}
+			if o.shape.marks&shapeDropped != 0 {
+				t.Errorf("%s: o is still of the dropped layout", c.use)
+			}
+			again := JSONParse(t, r, `{"q1":1,"uniq":2}`)
+			if c.name != "add" && o.shape != again.shape {
+				t.Errorf("%s: o of layout %p, the next object of its keys %p", c.use, o.shape, again.shape)
+			}
+		})
+	}
+}
+
+// JSONParse is text parsed in r.
+func JSONParse(t *testing.T, r *Runtime, text string) *Object {
+	t.Helper()
+	v, _, err := r.parseJSON(text, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.Object()
+}
+
+// A write's cache keeps the layout its addition leads to (propCache.next),
+// which the objects after the first take from it without asking the tree:
+// a sweep keeps it, and an object given the key elsewhere has it. Not kept,
+// the sweep had dropped it while the cache gave it on, and the tree made it
+// again: two layouts of one keys, each given objects.
+func TestShapeDropKeepsCacheTargets(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `
+		function T() {}
+		var first = new T(); first.b = 1
+		function add(o) { o.a = 1; return o }
+		var viaCache = [add(new T()), add(new T())]`)); err != nil {
+		t.Fatal(err)
+	}
+	sweepShapes[struct{}](r.shapes)
+	if _, err := r.Run(compileForTest(t, `
+		viaCache.push(add(new T()))
+		var elsewhere = new T(); elsewhere["a"] = 2`)); err != nil {
+		t.Fatal(err)
+	}
+	cached := globalObject(r, "viaCache").elemsOf()[2].Object()
+	elsewhere := globalObject(r, "elsewhere")
+	if cached.shape != elsewhere.shape || cached.shape.marks&shapeDropped != 0 {
+		t.Errorf("an addition through a write's cache after a sweep: layout %p (dropped %v); the same keys added elsewhere %p",
+			cached.shape, cached.shape.marks&shapeDropped != 0, elsewhere.shape)
+	}
+}
+
+// A sweep keeps the shape a weak transition leaves, though nothing marks it
+// and no transition it holds leads to a kept shape: dropped, the weak
+// transition's shape, kept by a cache, had been orphaned, and the tree made
+// its keys' layout again while it lived.
+func TestShapeDropKeepsWeakTransitionsParents(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	defer r.Close()
+	warm := JSONParse(t, r, `{"warm":1}`).shape
+	kept := JSONParse(t, r, `{"p":1,"l":2}`)
+	rememberObj(kept)
+	leaf := kept.shape
+	p := leaf.parent
+	sweepShapes[struct{}](r.shapes)
+	// p held again, unmarked and not the root's first transition, its
+	// transition to the kept leaf weak.
+	root := p.parent
+	if transitionTo[struct{}](root, shapeEdge{warm.key, warm.flags}) != warm || transitionTo[struct{}](root, shapeEdge{p.key, p.flags}) != p {
+		t.Fatalf("the root's transition to {p} is lost")
+	}
+	p.marks &^= shapeTaken
+	sweepShapes[struct{}](r.shapes)
+	if p.marks&shapeDropped != 0 {
+		t.Fatalf("a sweep dropped the shape a weak transition to a kept one leaves")
+	}
+	if again := JSONParse(t, r, `{"p":3,"l":4}`); again.shape != leaf {
+		t.Errorf("the next object of a kept layout's keys: layout %p, want %p", again.shape, leaf)
+	}
+}
+
+// A sweep run as an object is given a key keeps the shape it is given the
+// key past, which nothing keeps yet: dropped, its key's layout had been
+// made under a dropped shape, a second layout of the keys.
+func TestShapeDropKeepsTheShapeExtended(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	defer r.Close()
+	r.shapes.sweepEvery = 1
+	r.shapes.sweepAt = r.shapes.count + 1
+	if _, err := r.Run(compileForTest(t, `
+		function make(i) { return i % 3 ? {p: i, q: 2} : {p: i, q: 2, r: 3} }
+		var a = make(0), b = make(1), c = make(2), d = make(3), e = make(6)`)); err != nil {
+		t.Fatal(err)
+	}
+	if a, d, e := globalObject(r, "a"), globalObject(r, "d"), globalObject(r, "e"); a.shape != d.shape || d.shape != e.shape {
+		t.Errorf("objects of one literal under sweeps: layouts %p, %p, %p", a.shape, d.shape, e.shape)
+	}
+}
+
+// A dropped layout asked for again is put back only where its parent has no
+// transition by its edge, held or weak: where the tree made its keys' layout
+// again, and a sweep made that one weak, the object moves to it. Put back
+// beside it, the two had both been given objects.
+func TestShapeDropMovesToAWeakTwin(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	defer r.Close()
+	warm := JSONParse(t, r, `{"warm":1}`).shape
+	o := JSONParse(t, r, `{"q1":1,"uniq":2}`)
+	sweepShapes[struct{}](r.shapes)
+	if o.shape.marks&shapeDropped == 0 {
+		t.Fatalf("the sweep kept o's layout")
+	}
+	twin := JSONParse(t, r, `{"q1":3,"uniq":4}`)
+	rememberObj(twin)
+	sweepShapes[struct{}](r.shapes)
+	// The root's first transition held again: the twin's transitions are
+	// weak, past it.
+	if transitionTo[struct{}](warm.parent, shapeEdge{warm.key, warm.flags}) != warm {
+		t.Fatalf("the root's first transition is lost")
+	}
+	if rememberObj(o); o.shape != twin.shape {
+		t.Errorf("an object of a dropped layout kept by a cache: layout %p, want its keys' %p", o.shape, twin.shape)
+	}
+}
+
+// A sweep's next is due once as many shapes as it walked -- those it kept
+// and those it dropped -- have been made since, and so at no more than
+// twice the count it began at: after a sweep that drops 70,000 one-object
+// layouts, whose objects a third of live, the next is due 70,000 shapes
+// on, past the first sweep's count, where twice what it kept is not.
+func TestShapeSweepPacing(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	defer r.Close()
+	tr := r.shapes
+	tr.sweepAt = maxShapes
+	if _, err := r.Run(compileForTest(t, `var keep = []; for (var i = 0; i < 70000; i++) { var o = {}; o["k" + i] = i; if (i % 3 == 0) keep.push(o) }`)); err != nil {
+		t.Fatal(err)
+	}
+	before, dropped := tr.count, tr.stats.Dropped
+	sweepShapes[struct{}](tr)
+	kept := tr.count
+	dropped = tr.stats.Dropped - dropped
+	walked := kept + dropped
+	if dropped == 0 || kept == 0 || 2*kept >= firstSweep {
+		t.Fatalf("the sweep of %d shapes kept %d and dropped %d", before, kept, dropped)
+	}
+	if want := min(max(kept+walked, firstSweep), maxShapes); tr.sweepAt != want || tr.sweepAt > 2*before {
+		t.Errorf("next sweep at %d, want %d: kept %d, walked %d, of %d before", tr.sweepAt, want, kept, walked, before)
+	}
+}

@@ -171,6 +171,9 @@ func cursorOf(v Value) *iterState {
 // The prototype chain is included, and a key shadowed by a nearer object is
 // reported once, at the position where it is first found.
 func (r *Runtime) startForIn(v Value) (Value, error) {
+	if v.IsObject() {
+		v.Object().undrop()
+	}
 	st := &forInState{}
 	// null and undefined are not an error here: the loop simply runs zero
 	// times, which is one of the few places JavaScript is forgiving.
@@ -1133,7 +1136,7 @@ func (r *Runtime) newArgumentsObject(f *frame) *Object {
 	// is, which a script can check.
 	o.setOwnRaw(r.atoms.internSymbol(r.wellKnown.iterator),
 		Obj(r.arrayValuesFn), propWritable|propConfigurable)
-	r.argsLayouts[kind] = layoutShapeOf(o)
+	r.argsLayouts[kind] = markProgram(layoutShapeOf(o))
 	return o
 }
 

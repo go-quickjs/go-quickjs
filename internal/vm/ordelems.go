@@ -928,7 +928,9 @@ func (p *jsonParser) parseObjectFrom(cur *shape, mark int, ctx uint32, key strin
 		case '}':
 			p.pos++
 			if slot := &p.hints[ctx>>(32-jsonHintBits)]; cur != *slot {
-				*slot = remember(cur)
+				*slot = cur
+			} else {
+				cur.marks |= shapeTaken
 			}
 			if len(p.indices) == imark {
 				return Obj(p.objectPair(cur, mark)), nil

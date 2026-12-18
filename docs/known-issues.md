@@ -591,10 +591,19 @@ Paths are relative to this repository; `go-intl:` paths are in
     `ClearFullMapTransitions`, `src/heap/mark-compact.cc:3527`, `:3841`),
     and a map's transitions are bounded only by `kMaxNumberOfTransitions`
     (`transitions.h:150`), 1,536, as a layout's are here (`maxShapeFanout`),
-    counting those that live, a sweep's weak ones among them. A layout past
+    counting those to layouts something keeps that live, a sweep's weak ones
+    among them. A layout past
     its root had been bounded at 64, and each sweep had begun its count
     again, so that which objects had layouts of their own was the sweeps'
-    timing (`TestShapeFanoutCountsWhatLives`). Here transitions are strong
+    timing (`TestShapeFanoutCountsWhatLives`). A sweep drops, with no weak
+    pointer, the transitions to layouts nothing keeps -- no cache, code or
+    program, no second object -- and an object of a dropped layout moves to
+    the layout the tree holds for its keys when something would keep it, as
+    V8 migrates an object off a deprecated map: a layout only its objects
+    hold costs no weak pointer, and its identity is its keys', not its
+    pointer (`TestShapeDropMovesBeforeKeeping`, `TestShapeSweepTiming`, which
+    runs programs with sweeps and without and compares their layouts and
+    what each read met). Here transitions are strong
     until a sweep: a Go weak
     pointer costs some 0.3 us to make and 7 ns to follow, and
     `shape.next`, which native handlers and the JIT read directly, stays a
@@ -605,18 +614,23 @@ Paths are relative to this repository; `go-intl:` paths are in
     full for esprima, every object of which had a layout of its own
     (`TestShapesReclaimed`, `TestShapeSweepKeepsIdentity`,
     `TestShapeSiteRootAfterFull`, `TestJITShapeSweep`).
-  - Open, a regression to be fixed: what a sweep costs a shape. The
+  - Open, a regression to be fixed: what a one-object layout costs. The
     micro-benchmarks `json_parse_new_layout` and `json_stringify_new_layout`
-    take about twice as long as with a layout bounded at 64 transitions (+73%
-    and +117% with the JIT, +75% and +105% without, on a Ryzen 9 9950X3D2
-    [+69% and +135% with the JIT at the commit]; +72% and +114% with the JIT
-    and +65% and +94% without on a Ryzen 5 3600, four placements), past
-    which such objects had layouts of their own: each of their objects is
-    given a key no other has, and so a shape in the tree. Some 40% of it is
-    the sweep's, which learns that a shape died only by a Go weak pointer to
-    it, a span special the runtime adds (`getOrAddWeakHandle`, some 0.3 us a
-    shape), each transition it made weak then a lookup in the tree's
-    `weakEdges`.
+    give each object a key no other has, and so a shape in the tree, where a
+    layout bounded at 64 transitions had given it a layout of its own. They
+    had taken about twice as long (+72% and +114% with the JIT, +65% and +94%
+    without, on a Ryzen 5 3600), most of it the weak pointer each such shape
+    was given at a sweep and its marking. With the sweep's drops, against the
+    same code with the bound at 64, collector on: `json_parse_new_layout`
+    +11.5% in its second call and +6.7% in its first (instructions counted
+    under qemu), `json_stringify_new_layout` +4.8% over both (sampled by
+    instructions), where the weak pointers had made them +78% and +21%. What
+    is left is the shape held strongly until a sweep, which every collection
+    marks (most of parse's), and its entry in its parent's `more` map, made
+    and looked up (most of stringify's). Two ways remain: a lower
+    first sweep (the tree's floor of 49,152), at the cost of sweeps for
+    programs of few layouts, or no entry in `more` for a layout one object
+    took, made one only when a second does.
   - `forward_call0` with the JIT, level alone at eight places of the JIT's
     code, takes 4 to 12% longer in its first pass after
     `json_parse_new_layout` and `json_stringify_new_layout` in the same

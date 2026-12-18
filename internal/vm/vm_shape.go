@@ -146,8 +146,15 @@ type shape struct {
 	weakOut int32
 	// recSlot is, on a layout with the key of a record of its objects'
 	// index keys (atomElemsSlot, ordelems.go), one past the key's place,
-	// or 0 until it is asked (recordSlot), and on a loose one.
-	recSlot int32
+	// or 0 until it is asked (recordSlot), on a loose one, and where the
+	// place is past what it holds.
+	recSlot int16
+	// keptOut is how many of the transitions out of the shape lead to
+	// layouts something keeps -- a cache, code or a program (shapeSeen,
+	// shapeProgram) -- held or made weak, of those that lived at the last
+	// sweep and those kept since: what the fanout counts (child). Past what
+	// it holds it stays there, past the fanout.
+	keptOut int16
 }
 
 // untaken reports whether no object has taken a transition out of s: none
@@ -476,6 +483,13 @@ type shapeTree struct {
 	// sweeps is how many sweeps the tree has had, and sweepAt the count
 	// the next is due at (shapeRoom).
 	sweeps, sweepAt int
+	// sweepEvery is, for a test of what sweeps change, how many shapes
+	// the tree makes between two sweeps, each made without waiting for a
+	// collection (shapeRoom), or 0.
+	sweepEvery int
+	// extending is, while child sweeps the tree, the shape it extends,
+	// which the sweep keeps.
+	extending *shape
 	// cachesStale says a sweep has run since the realm's caches of the
 	// sites that gave up their own were last emptied (sweepStaleSlots).
 	cachesStale bool
@@ -522,11 +536,12 @@ const (
 	// layout of its own, which no cache kept (ShapeStats' Full).
 	maxShapes = 1 << 22
 	// firstSweep is the count a tree's first sweep is due at
-	// (sweepShapes); the next is due at twice what the last found alive,
-	// or at firstSweep if that is more, as a collector paces its cycles by
-	// what the last left: a sweep walks what lives, so that its cost over
-	// the shapes made since is constant. It needs a collection to have run
-	// since the last (shapeRoom); until one has, the tree grows on.
+	// (sweepShapes); the next is due once as many shapes as the last walked
+	// have been made since, or at firstSweep if that is more, as a
+	// collector paces its cycles by what the last marked: a sweep walks the
+	// shapes it keeps and those it drops, so that its cost over the shapes
+	// made since is constant. It needs a collection to have run since the
+	// last (shapeRoom); until one has, the tree grows on.
 	firstSweep = 49152
 	// fastPropertiesSoftLimit is how many properties a keyed store adds
 	// to an object beyond its layout's room before the object is a
@@ -636,9 +651,9 @@ func (r *Runtime) fillDictCache(c *propCache, o *Object, key Atom) {
 			if h.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return
 			}
-			n := propCache{shape: dictShape, idx: j, fills: c.fills + 1, p1: up[0], s1: remember(up[0].shape)}
+			n := propCache{shape: dictShape, idx: j, fills: c.fills + 1, p1: up[0], s1: rememberObj(up[0])}
 			if depth == 1 {
-				n.p2, n.s2 = up[1], remember(up[1].shape)
+				n.p2, n.s2 = up[1], rememberObj(up[1])
 			}
 			c.refill(n, false)
 			return
@@ -1006,10 +1021,39 @@ func (s *shape) written() {
 	}
 }
 
-// remember is s, marked as kept by a cache, for the cache to keep.
+// remember is s, marked as kept by a cache, for the cache to keep: counted
+// against its parent's fanout the first time (keptOut), and put back in the
+// tree if a sweep had dropped it (rememberSlow).
 func remember(s *shape) *shape {
-	if s != nil {
-		s.marks |= shapeSeen
+	if s != nil && s.marks&(shapeSeen|shapeDropped) != shapeSeen {
+		rememberSlow[struct{}](s)
+	}
+	return s
+}
+
+// rememberObj is remember of o's layout, o moved off a layout a sweep
+// dropped first (undrop): what every place that keeps an object's own
+// layout keeps.
+func rememberObj(o *Object) *shape {
+	o.undrop()
+	return remember(o.shape)
+}
+
+// undrop moves o off a layout a sweep dropped, to the one the tree holds
+// for its keys (canonicalShape): before anything keeps o's layout, so that
+// nothing keeps a dropped one.
+func (o *Object) undrop() {
+	if s := o.shape; s != nil && s.marks&shapeDropped != 0 {
+		undropSlow[struct{}](o)
+	}
+}
+
+// markProgram is s, marked as a program's layout -- a literal's, a
+// class field's, the realm's for the objects it makes -- which no sweep
+// drops (sweepShapes).
+func markProgram(s *shape) *shape {
+	if s != nil && s.marks&shapeProgram == 0 {
+		markProgramSlow[struct{}](s)
 	}
 	return s
 }
@@ -1032,6 +1076,17 @@ const (
 	// layout's keys is another layout.
 	shapeKeysRead
 	shapeIndexKey
+	// shapeTaken says a second object took the shape's transition
+	// (child), shapeProgram that the shape is a program's or the realm's
+	// layout (markProgram): with shapeSeen, what a sweep keeps
+	// (sweepShapes). shapeDropped says a sweep dropped the transition to
+	// the shape: its objects move to the layout the tree holds for their
+	// keys before anything keeps it (undrop). shapePinned is the sweep's
+	// own, on a shape a weak transition leaves, while it walks.
+	shapeTaken
+	shapeProgram
+	shapeDropped
+	shapePinned
 )
 
 // seen reports whether a cache has remembered s (shapeSeen).
@@ -1085,14 +1140,24 @@ func (o *Object) cacheTree() *shapeTree {
 func (s *shape) child(e shapeEdge) *shape {
 	if s.next != nil {
 		if s.nextEdge() == e {
+			s.next.marks |= shapeTaken
 			return s.next
 		}
 		if e == recordEdge {
 			if c := s.recordChild(); c != nil {
+				c.marks |= shapeTaken
 				return c
 			}
 		} else if c := s.more[e.word()]; c != nil {
+			c.marks |= shapeTaken
 			return c
+		}
+	}
+	if s.marks&shapeDropped != 0 {
+		// An object of a layout a sweep dropped: the key takes it on from
+		// the layout the tree holds for its keys.
+		if c := canonicalShape[struct{}](s); c != s {
+			return c.child(e)
 		}
 	}
 	if s.parent == nil && s.rootClass == ctorRootClass {
@@ -1101,8 +1166,9 @@ func (s *shape) child(e shapeEdge) *shape {
 		}
 	}
 	t := s.tree
-	if len(t.weakEdges) != 0 {
+	if s.weakOut != 0 && len(t.weakEdges) != 0 {
 		if c := weakChild[struct{}](s, e); c != nil {
+			c.marks |= shapeTaken
 			return c
 		}
 	}
@@ -1110,10 +1176,17 @@ func (s *shape) child(e shapeEdge) *shape {
 		t.stats.Depth++
 		return nil
 	}
-	if t.count >= t.sweepAt && !shapeRoom[struct{}](t) {
-		return nil
+	if t.count >= t.sweepAt {
+		// A sweep keeps s, which an object is being given a key past
+		// (shapeTree.extending): no cache may keep it yet.
+		t.extending = s
+		room := shapeRoom[struct{}](t)
+		t.extending = nil
+		if !room {
+			return nil
+		}
 	}
-	if s.transitions() >= maxShapeFanout {
+	if int(s.keptOut) >= maxShapeFanout {
 		t.stats.Fanout++
 		return nil
 	}
@@ -1655,6 +1728,7 @@ func (c *propCache) own(o *Object) (Value, bool) {
 // table, for own to answer the next object of its shape -- unless the site
 // has met too many shapes to keep trying.
 func (c *propCache) noteOwn(o *Object, i int32) {
+	o.undrop()
 	if s := o.shape; c.fills < maxCacheFills && s != nil && (s.unique || s.loose) && dictSite(c, o) {
 		// A site meeting dictionary objects remembers them all (dictShape),
 		// rather than each one's layout until it gives up.
@@ -1665,7 +1739,7 @@ func (c *propCache) noteOwn(o *Object, i int32) {
 	}
 	if c.fills < maxCacheFills && o.cacheShape() != nil {
 		// Native code searches a small object's own table itself.
-		c.refill(propCache{shape: remember(o.shape), idx: i, fills: c.fills + 1}, false)
+		c.refill(propCache{shape: rememberObj(o), idx: i, fills: c.fills + 1}, false)
 		return
 	}
 	if s := o.cacheShape(); c.fills >= maxCacheFills && s != nil && o.class == ClassObject {
@@ -1957,10 +2031,10 @@ func (r *Runtime) fillDeepStore(o *Object, before *shape, key Atom) {
 		if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
 			return
 		}
-		e.up[e.n], e.shapes[e.n] = p, remember(p.shape)
+		e.up[e.n], e.shapes[e.n] = p, rememberObj(p)
 		e.n++
 	}
-	e.key, e.from, e.next = key, remember(before), next
+	e.key, e.from, e.next = key, remember(before), remember(next)
 	if r.deep == nil {
 		r.deep = new(deepAdds)
 	}
@@ -2010,6 +2084,7 @@ func synthesized(c Class, key Atom) bool {
 //
 // With accessors set, an accessor property is remembered too, for cachedGet.
 func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors bool) {
+	o.undrop()
 	if c.fills >= maxCacheFills || key.IsIndex() {
 		return
 	}
@@ -2046,12 +2121,12 @@ func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors boo
 			if flags&(propPrivate|propDeleted|propUninit) != 0 || getter && !accessors {
 				return
 			}
-			n := propCache{shape: remember(o.shape), idx: i, fills: c.fills + 1, getter: getter}
+			n := propCache{shape: rememberObj(o), idx: i, fills: c.fills + 1, getter: getter}
 			if depth >= 1 {
-				n.p1, n.s1 = up[0], remember(up[0].shape)
+				n.p1, n.s1 = up[0], rememberObj(up[0])
 			}
 			if depth == 2 {
-				n.p2, n.s2 = up[1], remember(up[1].shape)
+				n.p2, n.s2 = up[1], rememberObj(up[1])
 			}
 			c.refill(n, jitBuilt && r.jitOn())
 			return
@@ -2125,6 +2200,7 @@ const maxChainDepth = 32
 // V8's loads of a property up a long chain, or of one nothing has, check
 // one cell rather than each holder (protoCell).
 func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, key Atom) {
+	o.undrop()
 	if c.shape == nil {
 		// A cache of no site's, which the JIT fills to learn o's layout,
 		// learning a deep read its own way (jitDeepReadOf).
@@ -2159,7 +2235,7 @@ func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, 
 	if cell == nil {
 		return
 	}
-	n := propCache{shape: remember(o.shape), idx: idx, fills: c.fills + 1, p1: o.proto(), p2: holder, cell: cell}
+	n := propCache{shape: rememberObj(o), idx: idx, fills: c.fills + 1, p1: o.proto(), p2: holder, cell: cell}
 	c.refill(n, false)
 	if jitBuilt && r.jitOn() {
 		r.jitNoteChainRead(o, key)
@@ -2170,6 +2246,7 @@ func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, 
 // the cache answers is done here, and anything else is done as usual and then
 // remembered where it can be.
 func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, strict bool) error {
+	o.undrop()
 	if s := o.shape; s == c.shape {
 		if done, err := r.storeCached(c, o, key, v); done {
 			return err
@@ -2417,7 +2494,7 @@ func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Ato
 		if depth == 2 {
 			if jitBuilt && r.jitOn() {
 				// Deeper than the cache holds: noted for the JIT's code.
-				jitNoteDeepAdd(c, before, next, o.proto())
+				jitNoteDeepAdd(c, before, remember(next), o.proto())
 			}
 			return
 		}
@@ -2427,12 +2504,12 @@ func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Ato
 		up[depth] = p
 		p = p.proto()
 	}
-	n := propCache{shape: remember(before), next: next, fills: c.fills + 1, p1: up[0], p2: up[1]}
+	n := propCache{shape: remember(before), next: remember(next), fills: c.fills + 1, p1: up[0], p2: up[1]}
 	if up[0] != nil {
-		n.s1 = remember(up[0].shape)
+		n.s1 = rememberObj(up[0])
 	}
 	if up[1] != nil {
-		n.s2 = remember(up[1].shape)
+		n.s2 = rememberObj(up[1])
 	}
 	c.refill(n, jitBuilt && r.jitOn())
 }

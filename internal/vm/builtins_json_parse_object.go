@@ -23,6 +23,10 @@ func (p *jsonParser) parseObject() (Value, error) {
 	ctx := p.ctx
 	slot := &p.hints[ctx>>(32-jsonHintBits)]
 	hint := *slot
+	if hint != nil && hint.marks&shapeDropped != 0 {
+		// A layout a sweep dropped: no object is given it again.
+		hint, *slot = nil, nil
+	}
 	cur := root
 	mark := len(p.scratch)
 	n := int32(0)
@@ -90,7 +94,9 @@ func (p *jsonParser) parseObject() (Value, error) {
 				s = hint.ancestorAt(n)
 			}
 			if s != *slot {
-				*slot = remember(s)
+				*slot = s
+			} else {
+				s.marks |= shapeTaken
 			}
 			return Obj(p.objectPair(s, mark)), nil
 		default:
@@ -107,6 +113,7 @@ func (p *jsonParser) parseObject() (Value, error) {
 func (p *jsonParser) nextShape(s *shape, key string) *shape {
 	atoms := p.rt.atoms
 	if s.next != nil && s.nextFlags == propDefault && atoms.isName(s.nextKey, key) {
+		s.next.marks |= shapeTaken
 		return s.next
 	}
 	at := &p.st.keys[jsonKeyHash(key)]
@@ -119,9 +126,11 @@ func (p *jsonParser) nextShape(s *shape, key string) *shape {
 	e := shapeEdge{a, propDefault}
 	if s.next != nil {
 		if s.nextEdge() == e {
+			s.next.marks |= shapeTaken
 			return s.next
 		}
 		if c := s.more[e.word()]; c != nil {
+			c.marks |= shapeTaken
 			return c
 		}
 	}

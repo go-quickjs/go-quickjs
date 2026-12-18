@@ -178,6 +178,7 @@ func (r *Runtime) keyedCacheable(o *Object, k Atom) bool {
 // added along a shared transition. A define passes no prototype, so the
 // entry has none to check.
 func (r *Runtime) keyedDefine(c *propCache, o *Object, k Atom, v Value) error {
+	o.undrop()
 	if keyedStore(c, o, k, v, nil) {
 		return nil
 	}
@@ -194,7 +195,7 @@ func (r *Runtime) keyedDefine(c *propCache, o *Object, k Atom, v Value) error {
 			}
 		} else if !before.unique && next != nil && !next.unique && !next.loose && next.parent == before &&
 			next.key == k && next.flags&attrs == propDefault {
-			c.refillKeyed(propCache{shape: remember(before), next: next, fills: c.fills + 1})
+			c.refillKeyed(propCache{shape: remember(before), next: remember(next), fills: c.fills + 1})
 			return nil
 		}
 	}

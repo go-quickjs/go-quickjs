@@ -127,6 +127,7 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 			_ = r.defineOwnProp(o, name, vals[i], propDefault)
 		}
 	}
+	markProgram(o.shape)
 	if s := o.shape; along && s != nil && !s.unique && !s.loose && int(s.n) == n && int(o.valn) == n &&
 		(s.index != nil || n <= linearScanLimit) {
 		ic.next, ic.s1 = s, root

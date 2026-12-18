@@ -80,6 +80,6 @@ func init() {
 		if cell == nil {
 			return
 		}
-		c.refill(propCache{shape: remember(before), next: next, fills: c.fills + 1, p1: o.proto(), cell: cell}, jitBuilt && r.jitOn())
+		c.refill(propCache{shape: remember(before), next: remember(next), fills: c.fills + 1, p1: o.proto(), cell: cell}, jitBuilt && r.jitOn())
 	}
 }

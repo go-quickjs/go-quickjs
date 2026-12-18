@@ -630,8 +630,16 @@ func TestShapeTreeHoldsWhatLives(t *testing.T) {
 	if x.shape != y.shape || x.shape.unique {
 		t.Errorf("two objects built alike: layouts %p and %p, unique %v; want one shared", x.shape, y.shape, x.shape.unique)
 	}
-	if st := r.ShapeStats(); st.Full != 0 || st.High < 100000 {
-		t.Errorf("%v; want no object given a layout of its own by a full tree, and the tree past 100,000", st)
+	if st := r.ShapeStats(); st.Full != 0 {
+		t.Errorf("%v; want no object given a layout of its own by a full tree", st)
+	}
+	// Each kept object has a shared layout, its keys' (sweeps drop the
+	// layouts no cache keeps, which their objects still hold).
+	keep := globalObject(r, "keep")
+	for i, v := range keep.elemsOf() {
+		if o := v.Object(); o.shape == nil || o.shape.unique {
+			t.Fatalf("kept object %d has a layout of its own", i)
+		}
 	}
 }
 
@@ -647,6 +655,7 @@ func TestShapeTreeMadeUpKeysStayLive(t *testing.T) {
 	defer r.Close()
 	if _, err := r.Run(compileForTest(t, `
 		function N() {}
+		var last
 		function round(k) {
 			var keep = []
 			for (var i = 0; i < 60000; i++) {
@@ -654,6 +663,7 @@ func TestShapeTreeMadeUpKeysStayLive(t *testing.T) {
 				o["x" + i % 1000] = 1; o["y" + k + "_" + (i / 1000 | 0)] = 2
 				keep.push(o)
 			}
+			last = keep
 			return keep.length
 		}`)); err != nil {
 		t.Fatal(err)
@@ -679,8 +689,14 @@ func TestShapeTreeMadeUpKeysStayLive(t *testing.T) {
 			t.Fatalf("round %d: %d shapes live, heap %d bytes; after the first, %d and %d", k, n, heap, first, firstHeap)
 		}
 	}
-	if st := r.ShapeStats(); st.Full != 0 || st.High < 60000 {
-		t.Errorf("%v; want no object given a layout of its own by a full tree, and the tree grown past a round's 60,000", st)
+	if st := r.ShapeStats(); st.Full != 0 {
+		t.Errorf("%v; want no object given a layout of its own by a full tree", st)
+	}
+	// The last round's objects, kept, each have a shared layout.
+	for i, v := range globalObject(r, "last").elemsOf() {
+		if o := v.Object(); o.shape == nil || o.shape.unique {
+			t.Fatalf("object %d of the last round has a layout of its own", i)
+		}
 	}
 }
 

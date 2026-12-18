@@ -92,8 +92,8 @@ func (o *Object) findRecordSlot() *Value {
 	if i < 0 {
 		panic("vm: an object marked with a record of its elements has none")
 	}
-	if s := o.shape; s != nil && !s.loose {
-		s.recSlot = i + 1
+	if s := o.shape; s != nil && !s.loose && i < math.MaxInt16 {
+		s.recSlot = int16(i + 1)
 	}
 	return &o.vals()[i]
 }

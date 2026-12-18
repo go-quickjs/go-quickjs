@@ -194,6 +194,7 @@ func (p *jsonParser) objectWithIndices(s *shape, mark, imark int) *Object {
 		o.recRoom = o.recBlock
 		o.putVal(wordValue(b, at))
 		o.shape = c
+		c.marks |= shapeTaken
 		o.flags |= objElemRecord
 		rec := unsafe.Slice(at, int(o.recRoom))
 		if ascending {

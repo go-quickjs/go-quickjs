@@ -792,7 +792,7 @@ func (r *Runtime) jitArrayProtos() jitCallProtos {
 		(ap.flags&op.flags)&objElemsWatched == 0 || !ap.noIndexKeys() || !op.noIndexKeys() {
 		return jitCallProtos{ap: ap, op: op}
 	}
-	return jitCallProtos{ap: ap, op: op, apShape: remember(ap.shape), opShape: remember(op.shape), ok: true}
+	return jitCallProtos{ap: ap, op: op, apShape: rememberObj(ap), opShape: rememberObj(op), ok: true}
 }
 
 // jitCopies is the runtime's cache of copied data properties' layouts,

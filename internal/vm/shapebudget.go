@@ -2,7 +2,9 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"unsafe"
 	"weak"
@@ -19,15 +21,17 @@ import (
 // each with layouts of its own, filled the tree with the layouts of objects
 // long gone.
 //
-// So the tree's transitions are V8-like: weak once the tree has grown. A
-// shape's objects, the caches that remember it, the code compiled for it and
-// the shapes grown from it hold it; a transition to it, once the tree has
-// been swept, does not. V8's transitions are weak always, the collector
+// So the tree's transitions are V8-like: weak once the tree has grown, and
+// gone where nothing keeps their layouts. A shape's objects, the caches that
+// remember it, the code compiled for it and the shapes grown from it hold it;
+// a transition to it, once the tree has been swept, does not. V8's
+// transitions are weak always, the collector
 // clearing a transition to a map nothing else reaches; here they are strong
 // until the tree has grown -- a weak pointer costs some 0.3 us to make and 7
 // ns to follow, where a pointer costs a load, and a program of few layouts
 // pays nothing -- and made weak by a sweep (sweepShapes), first at
-// firstSweep, then at twice what the last sweep found alive. Each transition
+// firstSweep, then once as many shapes as the last sweep walked have been
+// made since. Each transition
 // becomes an entry of the tree's weakEdges, by its shape's address and its
 // edge, which holds the shape it leads to weakly, and the count becomes the
 // shapes the walk found. A shape no object, cache or code holds is then the
@@ -39,6 +43,25 @@ import (
 // from a cleanup the collector runs (sweepMark, shapeTree.swept), not by
 // asking a weak pointer, which keeps what it gives alive through a cycle it
 // is asked in while the collector marks.
+//
+// A weak pointer is not free -- a span special to make, a cell and the special
+// to mark at every collection, an entry of weakEdges -- and most layouts of a
+// program that makes up keys are one object's, which nothing takes again. So a
+// sweep makes weak only the transitions to layouts something keeps: a cache,
+// code or a program remembers it (shapeSeen, shapeProgram), a second object
+// took it (shapeTaken), it is on a root's first transitions, which native code
+// follows, a weak transition leaves it, or a layout grown from it is kept --
+// native code follows a root's first transitions by shape.next without marking
+// what it takes, and is not made to: its handlers would change for a rule the
+// sweep keeps. It drops the rest: their shapes are marked dropped, and no
+// transition, weak or held, leads to them. An object of a dropped layout keeps
+// it until something would keep it -- a cache's fill, a for-in, an in, a
+// prototype slot (rememberObj, undrop) -- and then moves to the layout the
+// tree holds for its keys (canonicalShape): the dropped one put back where its
+// parent has no transition by its edge, or the one grown again from its
+// parent's. No cache keeps a dropped layout, as its key or as the layout an
+// addition leads to. A layout's transitions to kept layouts are what its
+// fanout counts (keptOut): one no cache keeps never fills it.
 //
 // The tree refuses no shape for its count short of the runaway's cap: one
 // object, or the next objects of one layout, have a layout of their own only
@@ -242,7 +265,7 @@ func takeShape[_ any](t *shapeTree, p *Object) bool {
 //
 //go:noinline
 func shapeRoom[_ any](t *shapeTree) bool {
-	if c := t.swept; c == nil || c.Load() {
+	if c := t.swept; c == nil || c.Load() || t.sweepEvery != 0 {
 		sweepShapes[struct{}](t)
 	}
 	if t.count < maxShapes {
@@ -254,18 +277,24 @@ func shapeRoom[_ any](t *shapeTree) bool {
 	return false
 }
 
-// sweepShapes makes t's transitions weak and counts its shapes anew: those
-// the walk from its roots finds, along transitions that hold their shapes
-// and from the shapes its weak transitions still give, each of which is
-// found once, from its one parent. Each transition the walk follows that
-// holds its shape becomes an entry of weakEdges, and its shape's own
-// pointers to it are cleared; an entry whose shape has been collected is
-// dropped. A first transition's shape may extend its parent's keys in place
-// (extendKeys), so that its parent is marked lent (lentKey). A constructor's
-// root that is not its prototype's kept one may have a first transition to a
-// shape of the kept root's (ctorChild): it is dropped, not made weak, as the
-// shape's parent is the kept root, and the next of the root's objects take
-// it again from there.
+// sweepShapes makes t's transitions weak, or drops them, and counts its shapes
+// anew: those the walk from its roots finds, along transitions that hold their
+// shapes and from the shapes its weak transitions still give, each of which is
+// found once, from its one parent. A transition the walk follows becomes an
+// entry of weakEdges where its shape is kept -- a cache, code or a program
+// keeps it (shapeSeen, shapeProgram), a second object took it (shapeTaken), a
+// weak transition leaves it (shapePinned), it is on the first transitions out
+// of a root (the chain a constructor's objects or a literal's take, which
+// native code follows), or a shape grown from it is kept -- and is dropped
+// otherwise, with no weak pointer and no entry: its shape is marked dropped,
+// and its objects move to the layout the tree holds for their keys before
+// anything keeps it (undrop). Either way the shape's own pointers to it are
+// cleared. An entry whose shape has been collected is dropped. A first
+// transition's shape may extend its parent's keys in place (extendKeys), so
+// that its parent is marked lent (lentKey). A constructor's root that is not
+// its prototype's kept one may have a first transition to a shape of the kept
+// root's (ctorChild): it is dropped, not made weak, as the shape's parent is
+// the kept root, and the next of the root's objects take it again from there.
 //
 //go:noinline
 func sweepShapes[_ any](t *shapeTree) {
@@ -294,44 +323,51 @@ func sweepShapes[_ any](t *shapeTree) {
 	if t.weakEdges == nil {
 		t.weakEdges = map[shapeEdgeKey]weak.Pointer[shape]{}
 	}
-	n := 0
-	for len(stack) != 0 {
-		s := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		n++
-		s.weakOut = 0
-		from := uintptr(unsafe.Pointer(s))
-		if c := s.next; c != nil {
-			if c.parent == s {
-				t.weakEdges[shapeEdgeKey{from, s.nextEdge().word()}] = weak.Make(c)
-				stack = append(stack, c)
-			}
-			s.next, s.nextKey, s.nextFlags = nil, lentKey, 0
+	// The shapes weak transitions lead from, and those they grew from,
+	// are kept: their transitions to shapes the walk finds from
+	// themselves are not among those the walk sees (shapePinned).
+	var pinned []*shape
+	for _, c := range stack {
+		for p := c.parent; p != nil && !p.unique && p.marks&shapePinned == 0; p = p.parent {
+			p.marks |= shapePinned
+			pinned = append(pinned, p)
 		}
-		for w, c := range s.more {
-			t.weakEdges[shapeEdgeKey{from, w}] = weak.Make(c)
-			stack = append(stack, c)
-		}
-		s.more = nil
-		if s.side != nil {
-			s.side.rec = nil
-		}
+	}
+	w := sweepWalk{t: t}
+	for _, s := range stack {
+		sweepVisit[struct{}](&w, s, s.parent == nil)
+	}
+	for _, p := range pinned {
+		p.marks &^= shapePinned
 	}
 	// Each shape's weak transitions that live, counted anew against the
-	// transitions it may have (transitions): the walk set the count of
-	// every shape that lives to none, a shape's parent, the shape its
-	// transition leaves, among them.
-	for _, w := range t.weakEdges {
-		if c := w.Value(); c != nil && c.parent != nil {
+	// transitions it may have (transitions), and those of them to layouts
+	// something keeps, against the fanout (keptOut): the walk set both
+	// counts of every shape that lives to none, a shape's parent, the shape
+	// its transition leaves, among them.
+	for _, wp := range t.weakEdges {
+		if c := wp.Value(); c != nil && c.parent != nil {
 			c.parent.weakOut++
+			if c.marks&(shapeSeen|shapeProgram) != 0 {
+				countKept[struct{}](c)
+			}
 		}
 	}
+	n := w.found
+	t.stats.Dropped += w.dropped
+	t.stats.Chained += w.chained
 	t.count, t.settled = n, n
 	t.stats.Sweeps++
 	t.stats.Live = n
-	// The next sweep is due at twice what lives: a tree whose shapes live
-	// is swept as often for each shape made, however many there are.
-	t.sweepAt = min(max(2*n, firstSweep), maxShapes)
+	// The next sweep is due once as many shapes as this one walked, those
+	// it kept and those it dropped, have been made since: the walk costs
+	// the same for each shape made, however many it drops or keeps. A walk
+	// finds no more shapes than the tree counts, so the next sweep is due
+	// at no more than twice the count this one began at.
+	t.sweepAt = min(max(n+w.found+w.dropped, firstSweep), maxShapes)
+	if t.sweepEvery != 0 {
+		t.sweepAt = n + t.sweepEvery
+	}
 	// The realm's caches of the sites that gave up their own hold a
 	// bounded number of shapes, as many as their entries: emptied once the
 	// interpreter is between instructions (sweepStaleSlots), so that the
@@ -341,6 +377,205 @@ func sweepShapes[_ any](t *shapeTree) {
 	swept := new(atomic.Bool)
 	runtime.AddCleanup(new(sweepMark), func(b *atomic.Bool) { b.Store(true) }, swept)
 	t.swept = swept
+}
+
+// sweepWalk is a sweep's walk of the tree (sweepShapes): the shapes found
+// and those dropped.
+type sweepWalk struct {
+	t              *shapeTree
+	found, dropped int
+	// chained is the shapes kept only as on a root's first transitions.
+	chained int
+}
+
+// sweepVisit walks s and what grew from it, making each transition out of s
+// weak where its shape is kept and dropping it otherwise, and reports
+// whether s is kept itself: as its transition is, or for a shape grown from
+// it. chain says s is on the first transitions out of a root.
+//
+//go:noinline
+func sweepVisit[_ any](w *sweepWalk, s *shape, chain bool) bool {
+	w.found++
+	s.weakOut, s.keptOut = 0, 0
+	own := s.marks&(shapeSeen|shapeTaken|shapeProgram|shapePinned) != 0 || s == w.t.extending
+	keep, grown := chain || own, false
+	t := w.t
+	from := uintptr(unsafe.Pointer(s))
+	if c := s.next; c != nil {
+		if c.parent == s {
+			if sweepVisit[struct{}](w, c, chain) {
+				t.weakEdges[shapeEdgeKey{from, s.nextEdge().word()}] = weak.Make(c)
+				keep, grown = true, true
+			} else {
+				sweepDrop[struct{}](w, c)
+			}
+		}
+		s.next, s.nextKey, s.nextFlags = nil, lentKey, 0
+	}
+	for e, c := range s.more {
+		if sweepVisit[struct{}](w, c, false) {
+			t.weakEdges[shapeEdgeKey{from, e}] = weak.Make(c)
+			keep, grown = true, true
+		} else {
+			sweepDrop[struct{}](w, c)
+		}
+	}
+	s.more = nil
+	if s.side != nil {
+		s.side.rec = nil
+	}
+	if chain && !own && !grown && s.parent != nil {
+		w.chained++
+	}
+	return keep
+}
+
+// sweepDrop marks c, whose transition the walk drops, dropped.
+//
+//go:noinline
+func sweepDrop[_ any](w *sweepWalk, c *shape) {
+	if shapeCheck && c.marks&(shapeSeen|shapeTaken|shapeProgram|shapePinned) != 0 {
+		panic("vm: a sweep drops a layout that is kept")
+	}
+	c.marks |= shapeDropped
+	w.found--
+	w.dropped++
+}
+
+// countKept counts s, kept from now on by a cache, code or a program,
+// against its parent's fanout (keptOut).
+//
+//go:noinline
+func countKept[_ any](s *shape) {
+	if p := s.parent; p != nil && !s.unique && !s.loose && p.keptOut < math.MaxInt16 {
+		p.keptOut++
+	}
+}
+
+// rememberSlow is remember where s is not yet kept, or was dropped: put
+// back in the tree first (reviveShape) -- the places that keep an object's
+// layout move it off a dropped one first (rememberObj), so that the only
+// dropped layout asked for again is one the tree has no twin of.
+//
+//go:noinline
+func rememberSlow[_ any](s *shape) {
+	if s.marks&shapeDropped != 0 && !reviveShape[struct{}](s) && shapeCheck {
+		panic("vm: a dropped layout kept where the tree holds another of its keys")
+	}
+	if s.marks&(shapeSeen|shapeProgram) == 0 {
+		countKept[struct{}](s)
+	}
+	s.marks |= shapeSeen
+}
+
+// markProgramSlow is markProgram's first marking of s.
+//
+//go:noinline
+func markProgramSlow[_ any](s *shape) {
+	if s.unique || s.loose {
+		return
+	}
+	if s.marks&shapeDropped != 0 {
+		reviveShape[struct{}](s)
+	}
+	if s.marks&shapeSeen == 0 {
+		countKept[struct{}](s)
+	}
+	s.marks |= shapeProgram
+}
+
+// undropSlow is undrop of o, whose layout a sweep dropped.
+//
+//go:noinline
+func undropSlow[_ any](o *Object) {
+	s := o.shape
+	c := canonicalShape[struct{}](s)
+	if c == s {
+		return
+	}
+	if shapeCheck && (c.n != s.n || c.proto != s.proto || !slices.Equal(c.keys[:c.n], s.keys[:s.n])) {
+		panic("vm: an object moved to a layout of other keys")
+	}
+	o.shape = c
+	if t := s.tree; t != nil {
+		t.stats.Migrated++
+	}
+}
+
+// transitionTo is the transition out of s by e, held or weak, or nil.
+//
+//go:noinline
+func transitionTo[_ any](s *shape, e shapeEdge) *shape {
+	if s.next != nil {
+		if s.nextEdge() == e {
+			return s.next
+		}
+		if e == recordEdge {
+			if c := s.recordChild(); c != nil {
+				return c
+			}
+		} else if c := s.more[e.word()]; c != nil {
+			return c
+		}
+	}
+	if s.tree != nil && len(s.tree.weakEdges) != 0 {
+		return weakChild[struct{}](s, e)
+	}
+	return nil
+}
+
+// reviveShape puts s, dropped, back as its parent's transition by its
+// edge, its parent put back first, where the parent has no other by that
+// edge, and reports whether it did. The parent of a dropped shape is
+// dropped or holds no transition to it (sweepShapes).
+//
+//go:noinline
+func reviveShape[_ any](s *shape) bool {
+	if s.marks&shapeDropped == 0 {
+		return true
+	}
+	p := s.parent
+	if p == nil || !reviveShape[struct{}](p) {
+		return false
+	}
+	e := shapeEdge{s.key, s.flags}
+	if transitionTo[struct{}](p, e) != nil {
+		return false
+	}
+	if p.next == nil {
+		p.setNext(s, e)
+	} else {
+		p.addMore(s, e)
+	}
+	s.marks &^= shapeDropped
+	if t := s.tree; t != nil {
+		t.count++
+		t.stats.Revived++
+	}
+	return true
+}
+
+// canonicalShape is the layout the tree holds for s's keys: s, put back where
+// it can be (reviveShape), or the one grown from its parent's by its edge,
+// which a sweep's drop of s let be made again. Where the tree will not hold
+// it, s.
+//
+//go:noinline
+func canonicalShape[_ any](s *shape) *shape {
+	if s.marks&shapeDropped == 0 || reviveShape[struct{}](s) {
+		return s
+	}
+	p := canonicalShape[struct{}](s.parent)
+	e := shapeEdge{s.key, s.flags}
+	had := transitionTo[struct{}](p, e) != nil
+	c := p.child(e)
+	if c == nil {
+		return s
+	}
+	if !had && s.tree != nil {
+		s.tree.stats.Remade++
+	}
+	return c
 }
 
 // shapeCachesLetGo empties, after a sweep, the realm's caches of the sites
@@ -565,6 +800,12 @@ type ShapeStats struct {
 	// Sweeps is the tree's sweeps (sweepShapes), Live what the last found
 	// alive, and High the most shapes the tree has counted.
 	Sweeps, Live, High int
+	// Dropped is the transitions sweeps dropped, Revived the dropped
+	// layouts put back, Migrated the objects moved off a dropped layout,
+	// and Remade the layouts made again while a dropped one of their keys
+	// lived (undrop). Chained is the leaves sweeps kept only as on a
+	// root's first transitions, which native code follows.
+	Dropped, Revived, Migrated, Remade, Chained int
 }
 
 // ShapeStats is what r's tree of object layouts has done (ShapeStats).
@@ -579,8 +820,8 @@ func (r *Runtime) ShapeStats() ShapeStats {
 
 // String is s as the benchmark runners print it.
 func (s ShapeStats) String() string {
-	return fmt.Sprintf("%d objects given a layout of their own by a full tree; by their own: %d too deep, %d past a fanout, %d dictionaries; %d sweeps, %d live at the last, %d at most",
-		s.Full, s.Depth, s.Fanout, s.Dictionary, s.Sweeps, s.Live, s.High)
+	return fmt.Sprintf("%d objects given a layout of their own by a full tree; by their own: %d too deep, %d past a fanout, %d dictionaries; %d sweeps, %d live at the last, %d at most; %d dropped (%d kept as a root's first transitions), %d revived, %d migrated, %d remade",
+		s.Full, s.Depth, s.Fanout, s.Dictionary, s.Sweeps, s.Live, s.High, s.Dropped, s.Chained, s.Revived, s.Migrated, s.Remade)
 }
 
 // ShapeModel is what r's tree holds against what it would hold were its

@@ -4804,7 +4804,7 @@ func (r *Runtime) jitRegStepNextSeen(f *frame, e *jitRegEntry, rpc int, st *iter
 		if p := res.Object(); p.shape != nil && p.class == ClassObject {
 			done, value := p.findOwn(atomDone), p.findOwn(atomValue)
 			if keys := p.keys(); done >= 0 && value >= 0 && keys[done].flags&propAccessor == 0 && keys[value].flags&propAccessor == 0 {
-				l.stepResults = append(l.stepResults, jitStepResult{pc: int32(rpc), shape: remember(p.shape), done: done, value: value})
+				l.stepResults = append(l.stepResults, jitStepResult{pc: int32(rpc), shape: rememberObj(p), done: done, value: value})
 				learned = true
 			}
 		}

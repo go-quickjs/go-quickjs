@@ -1339,6 +1339,7 @@ func (r *Runtime) regCtorEntered(o *Object, fd *funcData) (cl *closure, rc *regC
 // nothing (remember).
 func (r *Runtime) regCtorThis(e *regCallCache, fd *funcData) *Object {
 	o := e.callee
+	o.undrop()
 	var p Value
 	if s := o.shape; s != nil && s == (*shape)(e.this.ref) {
 		p = o.vals()[int(e.this.num)]
@@ -1718,11 +1719,13 @@ func (r *Runtime) regDefineField(cl *closure, name Atom, obj, v Value) error {
 	// An index is the record's (ordelems.go), which defineOwnProp gives it.
 	if o := obj.Object(); o.class == ClassObject && o.flags&objExtensible != 0 && !name.IsIndex() {
 		if next := o.transition(name, propDefault); next != nil {
-			o.appendTransition(v, next)
+			o.appendTransition(v, markProgram(next))
 			return nil
 		}
 	}
-	return r.defineOwnProp(obj.Object(), name, v, propDefault)
+	err := r.defineOwnProp(obj.Object(), name, v, propDefault)
+	markProgram(obj.Object().shape)
+	return err
 }
 
 // regNewObject is new_object, at pc of cl's register code.

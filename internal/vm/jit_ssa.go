@@ -639,7 +639,7 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		// the cache has it, and the code compiled again will.
 		return
 	}
-	p.missed = append(p.missed, jitMissed{remember(o.shape), max(serial, r.jit.regSerial)})
+	p.missed = append(p.missed, jitMissed{rememberObj(o), max(serial, r.jit.regSerial)})
 	if a, ok := r.jitAccessorCaseOf(o, o.shape, key, write); ok {
 		// A getter, or a setter, on its prototypes, which the code calls
 		// once compiled again for the receiver's shape too (Accessor).
@@ -1304,7 +1304,7 @@ func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
 				return jitDeepRead{}, false
 			}
 			d := jitDeepRead{
-				shape:  remember(o.shape),
+				shape:  rememberObj(o),
 				idx:    int32(i),
 				up:     make([]*Object, n),
 				shapes: make([]*shape, n),
@@ -3648,7 +3648,7 @@ func (fb *jitFeedback) ArrayProtos() ([2]ssa.Holder, bool) {
 		return [2]ssa.Holder{}, false
 	}
 	k := fb.keep()
-	k.shapes = append(k.shapes, remember(ap.shape), remember(op.shape))
+	k.shapes = append(k.shapes, rememberObj(ap), rememberObj(op))
 	k.holders = append(k.holders, ap, op)
 	return [2]ssa.Holder{{Object: uintptr(unsafe.Pointer(ap)), Shape: uintptr(unsafe.Pointer(ap.shape))},
 		{Object: uintptr(unsafe.Pointer(op)), Shape: uintptr(unsafe.Pointer(op.shape))}}, true
@@ -5895,7 +5895,7 @@ func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.Proper
 		return site, true
 	}
 	for j, p := range chain {
-		k.holders, k.shapes = append(k.holders, p), append(k.shapes, remember(p.shape))
+		k.holders, k.shapes = append(k.holders, p), append(k.shapes, rememberObj(p))
 		h := ssa.Holder{Object: uintptr(unsafe.Pointer(p)), Shape: uintptr(unsafe.Pointer(p.shape))}
 		if j < len(site.Holders) {
 			site.Holders[j] = h
@@ -6466,7 +6466,7 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 			if i := p.findOwn(s.charCodeAtKey); i >= 0 {
 				// Its shape remembered: a change of its layout gives it
 				// another, which native code's check then misses.
-				sh.strProto, sh.strShape = p, remember(p.shape)
+				sh.strProto, sh.strShape = p, rememberObj(p)
 				sh.ccOffset = uint64(i) * uint64(jitEncoding.ValueSize)
 			}
 		}
