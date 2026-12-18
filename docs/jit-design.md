@@ -5588,6 +5588,16 @@ Neither waits for the other.
     `prop_delete` 4.4% with the JIT and `int_to_string_uncached` 3.5%
     without at three of four. `int_to_string_uncached` runs the
     instructions it ran at the base, counted under qemu.
+  - *Open, for the call caches' work*: a run that a call answers without
+    a frame does not always count toward its function's tier-up. In the
+    Go table (other architectures, `QJS_NONATIVE`) a pure body's runs
+    (`pureCall`) and a body of its this's property alone (`leafCall`)
+    count none, hit or miss. The native handlers count a pure body's
+    runs -- a cached call runs its frame, and a miss answered without one
+    counts as that frame would (`regTickTail`, in `regCallSlow`) -- and
+    no run of a body of its this's property, which they answer without a
+    frame too. So the Go table and the native handlers differ on a pure
+    body: 0 runs counted of a turn's 50 against 50.
 
 #### The baseline tier and calls
 

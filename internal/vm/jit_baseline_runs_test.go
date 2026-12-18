@@ -92,3 +92,71 @@ func TestBaselineReturnsCountRuns(t *testing.T) {
 		}
 	})
 }
+
+// TestRunsCountedAcrossARelease: a pure body's call that misses its
+// site's cache and is answered without a frame (pureCall) counts the run
+// as the cached call's frame counts it, in the native handlers and in
+// baseline code alike: the first call of a turn, whose cache the last
+// turn's end let go of, and the first after a collector's cycle let the
+// caches go mid-turn (releaseRegCallsAtCycle), at the next back edge
+// whose budget runs out. g's 3,000 runs, a cycle forced before its
+// 101st, are 3,000 counted in both tiers. Uncounted, the misses were
+// runs the budget never saw, one for each of the collector's cycles
+// that fell in the turn and one for the turn's start: 2,998.
+func TestRunsCountedAcrossARelease(t *testing.T) {
+	// Serial: holds the collector (holdCollector) and forces collections
+	// (nativeSettled).
+	if !blArch() {
+		t.Skip("no baseline code on this architecture")
+	}
+	holdCollector(t)
+	nativeSettled()
+	const src = `
+		function g(o, x) { o.v = (o.v + x) | 0 }
+		var o = { v: 0 };
+		function drive(n) { for (var i = 0; i < n; i++) { if (i == 100) cycle(); g(o, i) } return o.v }`
+	for _, baseline := range []bool{false, true} {
+		var cfg Config
+		cfg.JIT = true
+		r := newTestRuntime(t, cfg.withNative(true))
+		if r.jitStress.threshold {
+			t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
+		}
+		r.jitState().blFirst = baseline
+		// The optimizing tier's budget far past the runs: counted, never
+		// spent.
+		r.jitCallThreshold, r.jitICThreshold = 60000, 60000
+		cycles := 0
+		r.global.setOwnRaw(r.atoms.intern("cycle"), Obj(r.newNativeFunc("cycle", 0, func(*Runtime, Value, []Value) (Value, error) {
+			if cycles > 0 {
+				nativeSettled()
+			}
+			cycles++
+			return Undefined, nil
+		})), propDefault)
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Run(compileForTest(t, "drive(200)")); err != nil {
+			t.Fatal(err)
+		}
+		cl := jitClosureOfForTest(t, r, "g")
+		if cl.reg == nil || cl.reg.leaf != regLeafPure {
+			t.Fatalf("baseline %v: g is no pure body", baseline)
+		}
+		before, epoch := cl.closureCode.jitRegTick, r.weakMapRegistry().calls.epoch
+		if _, err := r.Run(compileForTest(t, "drive(3000)")); err != nil {
+			t.Fatal(err)
+		}
+		if r.weakMapRegistry().calls.epoch == epoch {
+			t.Fatalf("baseline %v: no collector's cycle let the caches go mid-turn", baseline)
+		}
+		if baseline && cl.closureCode.jitBL == nil {
+			t.Fatalf("g: no baseline code")
+		}
+		if runs := before - cl.closureCode.jitRegTick; runs != 3000 {
+			t.Errorf("baseline %v: g's 3,000 runs, a cycle among them, counted %d", baseline, runs)
+		}
+		r.Close()
+	}
+}

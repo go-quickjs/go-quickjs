@@ -406,10 +406,22 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 			// as callDirect answers it (leafCall, pureCall): its frame would
 			// cost more than its body. A pure body that calls is run as
 			// register code, faster than the frameless evaluator's calls.
+			// Where the native handlers run, whose call of a pure body's
+			// cached entry runs its frame, a pure body's run is counted as
+			// that frame's return counts it (regTickTail): uncounted, the
+			// miss that begins each turn, and each after a collector's
+			// cycle lets the caches go mid-turn, was a run the function's
+			// budget never saw, its count a matter of when the collector
+			// ran. A body of this's property alone the native handlers
+			// answer without a frame too, counting no run, and so does
+			// its miss.
 			if leaf := rc.leaf; leaf != regLeafNone {
 				if leaf == regLeafPure {
 					if cl.pureMiss < pureMissLimit {
 						if v, ok := r.pureCall(o.fn(), r.stack[base+1], r.stack[base+2:base+2+argc]); ok {
+							if r.runNative {
+								r.regTickTail(cl.closureCode)
+							}
 							return v, nil
 						}
 					}
