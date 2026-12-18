@@ -1330,19 +1330,6 @@ What the work found that the architecture above does not yet place.
   Tooling's 18 tools, a process each: 465,687 `get_prop` and 140,084
   `set_prop`; Octane's 15 benchmarks: 69 `get_prop`. Which of the two
   each is, and how many a native path would keep, is not yet counted.
-- **`Object.keys` in Go.** Open, sized only. Its call is a call of Go at
-  each run: in one run of Web Tooling, 68,445 as a method's call
-  (`call_method_w`) and 57,106 as a plain call (`call_w`); none among
-  Octane's. A function whose work is the call and a loop over its result
-  -- the harness's `extend`, `Object.keys(from).forEach(...)`, entered
-  from the interpreter -- is judged slow by its stretches when it has
-  code: its one call of Go and the crossing at each entry outweigh what
-  it does natively.
-- **A loop built-in called through Go.** Open, sized only.
-  `Array.prototype.forEach`'s call from native code that does not run
-  its native loop is a call of Go: 4,469 in one run of Web Tooling, 32 a
-  run in `extend`'s code alone. Not yet shown: whether these are the
-  calls made before the callback has code.
 - **Valid code's holds within a long turn.** Open. Code the cache keeps
   holds strongly what its guards compare with and what it inlined, while
   it may run (internal/jit/README.md, "The code cache, budgets and
@@ -1364,6 +1351,90 @@ What the work found that the architecture above does not yet place.
   instructions, its code taking Go's property paths after unparkings and
   compiles again of code whose inlined closures and holders, a turn's,
   had died.
+- **Slow verdicts that outlive their cause.** Measured, not built. Four
+  verdicts take a function's code away until a count of calls has passed:
+  Go stops entering code whose stretches' work does not pay for its
+  entries (`jitRegJudge`, the loops' and runs' checks; lifted after
+  `jitNativeRetry<<slowBackoff` of the interpreter's calls,
+  `jitRegRetrySlow`), and native callers stop calling code whose own
+  calls of Go cost more than its work as a callee, or that leaves too
+  often (`notNative`, lifted after `jitNativeRetry<<(nativeBackoff-1)` of
+  Go's calls, `jitRegRetryNative`). Neither retry asks whether the cause
+  is still there, and each relapse doubles the wait. A verdict earned by
+  calls of Go that learning has since removed would be stale; V8 keeps no
+  such verdict (a feedback change re-triggers optimization; only too many
+  deoptimizations disable it). Counted on Web Tooling, one iteration, with
+  property calls of Go leaving when due and own getters taken from the
+  cache: 595 verdicts, 550 by stretches, 29 by leaving too often, 16 by
+  a callee's calls of Go, none by a run's. 353 functions had
+  stretch verdicts alone, 1.06 million calls served under them, 968,000
+  of those in the 93 that re-earned the verdict after a lift: their
+  cause, entering, is not one learning removes. 19 functions had only verdicts earned by calls of Go,
+  14,300 calls under them, at most about 0.05e9 instructions; 9 had both
+  kinds, 106,000 calls, relapsing through their stretch verdicts. Octane:
+  16 verdicts, all by stretches. A rule lifting a verdict earned by calls
+  of Go once the code learns or is compiled again would buy about 0.04e9,
+  and was dropped. The getter that motivated it (Web Tooling's
+  `get: function () { return _definitions[key]; }`, cli.js:2367, behind
+  34,800 reads of Go's a run) is judged by its stretches and judged
+  rightly: its keyed read of another own getter is Go's by design, so each
+  entry ends at a call of Go. That keyed read is the next item.
+- **A keyed read of one name's own getter.** Open, to be built. An element
+  read whose key is a string with an atom, at a site that has met that one
+  key and only own getters of it (`keyedGetters`), is Go's at every read
+  that meets a getter. Web Tooling's babel re-exports each name with a
+  getter of its own, `get: function () { return _definitions[key]; }`
+  (cli.js:2367), `key` the closure's: its keyed read of the inner exports'
+  own getter calls Go at each entry, so Go judges its code slow and native
+  callers call Go for it. Counted on one iteration: one such site, 577
+  reads learned there, one key, one shape, one getter; 108,000 of the
+  getter's calls served by the interpreter or by Go, 34,800 of them named
+  reads of it from native code (shouldVisit's `t().VISITOR_KEYS`) at about
+  6,300 instructions each over a native call. Octane and ssr have no such
+  site. V8 reduces a keyed load whose feedback names a single property as
+  a named access behind a check that the key is that name
+  (compiler/js-native-context-specialization.cc, its name check
+  `BuildCheckEqualsName`), its accessor called as a named load's is. The
+  design: such a site learns the key's atom with its own getter case, and
+  is compiled as a named read's accessor site (`ssa.AccessorSite`: the
+  shape, the function, the getter called natively or inlined) behind a
+  check that the key is the atom's string; any other key goes to Go as
+  today. Predicted, one Web Tooling iteration: about 0.22e9 instructions
+  for the named reads, about 0.03e9 for the getter's other calls.
+- **Object.keys from native code.** Open, small. Native code calls Go for
+  `Object.keys`, which answers most receivers from their shape's cached
+  keys (`shapeKeys`) and copies them into a new array. Counted on one Web
+  Tooling iteration: about 109,000 calls, 90,000 of them native code's
+  calls of Go; 104,000 answered from the shape's keys, nearly all of 1 to
+  8 keys; Octane, ssr, AWFY and V8 make almost none. A call costs about
+  1,850 instructions from a native loop (four keys), of which allocating
+  and filling the array natively would take about 840: about 1,000 a call
+  is the call of Go, about 0.10e9 an iteration (0.08% of Web Tooling).
+  V8's `Object.keys` is a builtin (builtins-object-gen.cc, `ObjectKeys`)
+  that copies a fast receiver's enum cache into a new array without the
+  runtime; the shape's keys are that cache here. Built, it is a native
+  routine for an ordinary object whose shape has its keys cached, Go for
+  any other.
+  Counted by kind of call in one run of the 18 tools, a process each:
+  68,445 as a method's call (`call_method_w`) and 57,106 as a plain
+  call (`call_w`). A function whose work is the call and a loop over
+  its result -- the harness's `extend`,
+  `Object.keys(from).forEach(...)`, entered from the interpreter -- is
+  judged slow by its stretches when it has code: its one call of Go and
+  the crossing at each entry outweigh what it does natively.
+- **Array iteration built-ins called through Go.** Counted, not big. One
+  Web Tooling iteration makes about 14,000 calls of Go of `map`, `filter`,
+  `forEach` and `reduce` from native code (10,400 of them `map` in tail
+  position, `tail_call_method_w`), the built-in's loop then calling the
+  callback from Go; over all callers these built-ins walked 860,000
+  elements in 61,000 calls, about 15 a call. At some hundreds of
+  instructions a callback called from Go, about 0.1 to 0.2e9 an
+  iteration. Octane, ssr and AWFY make fewer than 100 such calls. The
+  tail-position `map` calls are where to look first.
+  `forEach` alone, from native code that does not run its native loop:
+  4,469 calls of Go in one run of the 18 tools, 32 a run in `extend`'s
+  code; whether these are the calls made before the callback has code
+  is not yet shown.
 
 ## The stages
 
