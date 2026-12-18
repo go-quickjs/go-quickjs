@@ -189,11 +189,12 @@ const (
 
 // Property is a member of an object literal or a class body.
 type Property struct {
-	Kind PropKind
 	// Key is an Ident, StringLit, NumberLit or PrivateName, unless Computed is
 	// set, in which case it is an arbitrary expression.
 	Key      Expr
 	Value    Expr
+	Start    int
+	Kind     PropKind
 	Computed bool
 	// Shorthand marks `{a}` rather than `{a: a}`; the compiler needs it to
 	// report assignment to a non-reference correctly.
@@ -201,7 +202,6 @@ type Property struct {
 	Method    bool
 	// Static marks a class member declared with `static`.
 	Static bool
-	Start  int
 }
 
 // ObjectLit is an object literal.

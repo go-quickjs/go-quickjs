@@ -124,11 +124,12 @@ func (l *lists[T]) finish(mark int) []T {
 // nothing: what a parse hands out is copied out of them (finish), so
 // nothing of a syntax tree is in them.
 type listScratch struct {
-	exprs []ast.Expr
-	stmts []ast.Stmt
-	decls []ast.Declarator
-	props []ast.Property
-	cases []ast.SwitchCase
+	exprs  []ast.Expr
+	stmts  []ast.Stmt
+	decls  []ast.Declarator
+	props  []ast.Property
+	cases  []ast.SwitchCase
+	quasis []ast.TemplateElement
 }
 
 // listScratchPool holds the scratch stacks no parse has. Separate
@@ -140,10 +141,10 @@ func (a *arena) takeScratch() {
 	s := listScratchPool.Get().(*listScratch)
 	a.exprs.scratch, a.stmts.scratch = s.exprs, s.stmts
 	a.decls.scratch, a.props.scratch = s.decls, s.props
-	a.cases.scratch = s.cases
+	a.cases.scratch, a.quasis.scratch = s.cases, s.quasis
 	a.exprs.block, a.stmts.block = &a.exprBlock, &a.stmtBlock
 	a.decls.block, a.props.block = &a.declBlock, &a.propBlock
-	a.cases.block = &a.caseBlock
+	a.cases.block, a.quasis.block = &a.caseBlock, &a.quasiBlock
 	a.scratch = s
 }
 
@@ -156,10 +157,11 @@ func (a *arena) giveScratch() {
 	clear(a.decls.scratch)
 	clear(a.props.scratch)
 	clear(a.cases.scratch)
+	clear(a.quasis.scratch)
 	s.exprs, s.stmts = a.exprs.scratch[:0], a.stmts.scratch[:0]
 	s.decls, s.props = a.decls.scratch[:0], a.props.scratch[:0]
-	s.cases = a.cases.scratch[:0]
-	a.exprs.scratch, a.stmts.scratch, a.decls.scratch, a.props.scratch, a.cases.scratch = nil, nil, nil, nil, nil
+	s.cases, s.quasis = a.cases.scratch[:0], a.quasis.scratch[:0]
+	a.exprs.scratch, a.stmts.scratch, a.decls.scratch, a.props.scratch, a.cases.scratch, a.quasis.scratch = nil, nil, nil, nil, nil, nil
 	a.scratch = nil
 	listScratchPool.Put(s)
 }
@@ -182,11 +184,12 @@ type arena struct {
 	// numbered (ast.Ident.ID).
 	nIdents uint32
 
-	exprs lists[ast.Expr]
-	stmts lists[ast.Stmt]
-	decls lists[ast.Declarator]
-	props lists[ast.Property]
-	cases lists[ast.SwitchCase]
+	exprs  lists[ast.Expr]
+	stmts  lists[ast.Stmt]
+	decls  lists[ast.Declarator]
+	props  lists[ast.Property]
+	cases  lists[ast.SwitchCase]
+	quasis lists[ast.TemplateElement]
 	// scratch is where the lists' scratch stacks came from (takeScratch).
 	scratch *listScratch
 	// spare are blocks sets ownBlocks saved the code around a function in
@@ -196,44 +199,48 @@ type arena struct {
 
 // nodeBlocks are the blocks an arena hands nodes and lists out of.
 type nodeBlocks struct {
-	idents    slab[ast.Ident]
-	numbers   slab[ast.NumberLit]
-	strings   slab[ast.StringLit]
-	binary    slab[ast.Binary]
-	logical   slab[ast.Logical]
-	assign    slab[ast.Assign]
-	member    slab[ast.Member]
-	call      slab[ast.Call]
-	unary     slab[ast.Unary]
-	update    slab[ast.Update]
-	exprStmt  slab[ast.ExprStmt]
-	cond      slab[ast.Conditional]
-	news      slab[ast.New]
-	varDecls  slab[ast.VarDecl]
-	returns   slab[ast.ReturnStmt]
-	blocks    slab[ast.BlockStmt]
-	ifs       slab[ast.IfStmt]
-	arrays    slab[ast.ArrayLit]
-	objects   slab[ast.ObjectLit]
-	thises    slab[ast.This]
-	bools     slab[ast.BoolLit]
-	nulls     slab[ast.NullLit]
-	sequences slab[ast.Sequence]
-	funcLits  slab[ast.FuncLit]
-	funcDecls slab[ast.FuncDecl]
-	breaks    slab[ast.BreakStmt]
-	continues slab[ast.ContinueStmt]
-	throws    slab[ast.ThrowStmt]
-	whiles    slab[ast.WhileStmt]
-	fors      slab[ast.ForStmt]
-	switches  slab[ast.SwitchStmt]
-	trys      slab[ast.TryStmt]
+	idents     slab[ast.Ident]
+	numbers    slab[ast.NumberLit]
+	strings    slab[ast.StringLit]
+	binary     slab[ast.Binary]
+	logical    slab[ast.Logical]
+	assign     slab[ast.Assign]
+	member     slab[ast.Member]
+	call       slab[ast.Call]
+	unary      slab[ast.Unary]
+	update     slab[ast.Update]
+	exprStmt   slab[ast.ExprStmt]
+	cond       slab[ast.Conditional]
+	news       slab[ast.New]
+	varDecls   slab[ast.VarDecl]
+	returns    slab[ast.ReturnStmt]
+	blocks     slab[ast.BlockStmt]
+	ifs        slab[ast.IfStmt]
+	arrays     slab[ast.ArrayLit]
+	objects    slab[ast.ObjectLit]
+	thises     slab[ast.This]
+	bools      slab[ast.BoolLit]
+	nulls      slab[ast.NullLit]
+	sequences  slab[ast.Sequence]
+	funcLits   slab[ast.FuncLit]
+	funcDecls  slab[ast.FuncDecl]
+	breaks     slab[ast.BreakStmt]
+	continues  slab[ast.ContinueStmt]
+	throws     slab[ast.ThrowStmt]
+	whiles     slab[ast.WhileStmt]
+	fors       slab[ast.ForStmt]
+	switches   slab[ast.SwitchStmt]
+	trys       slab[ast.TryStmt]
+	templates  slab[ast.TemplateLit]
+	arrayPats  slab[ast.ArrayPattern]
+	objectPats slab[ast.ObjectPattern]
 
-	exprBlock listBlock[ast.Expr]
-	stmtBlock listBlock[ast.Stmt]
-	declBlock listBlock[ast.Declarator]
-	propBlock listBlock[ast.Property]
-	caseBlock listBlock[ast.SwitchCase]
+	exprBlock  listBlock[ast.Expr]
+	stmtBlock  listBlock[ast.Stmt]
+	declBlock  listBlock[ast.Declarator]
+	propBlock  listBlock[ast.Property]
+	caseBlock  listBlock[ast.SwitchCase]
+	quasiBlock listBlock[ast.TemplateElement]
 }
 
 // ownBlocks gives what is parsed from here on blocks of its own, and

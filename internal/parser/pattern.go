@@ -82,18 +82,22 @@ func (p *parser) toPattern(e ast.Expr, binding bool) ast.Expr {
 // arrayToPattern converts an array literal to an array pattern, moving a
 // trailing spread into the pattern's rest slot.
 func (p *parser) arrayToPattern(lit *ast.ArrayLit, binding bool) ast.Expr {
-	pat := &ast.ArrayPattern{Start: int(lit.Start)}
+	pat := p.nodes.arrayPats.alloc()
+	pat.Start = int(lit.Start)
 
-	for i, el := range lit.Elements {
+	els := lit.Elements
+	n := 0
+	for i, el := range els {
 		if el == nil {
 			// A hole stays a hole.
-			pat.Elements = append(pat.Elements, nil)
+			els[n] = nil
+			n++
 			continue
 		}
 		if spread, ok := el.(*ast.Spread); ok {
 			// The rest element must be last, and a comma after it is not
 			// merely tolerated punctuation: there is nothing it could separate.
-			if i != len(lit.Elements)-1 || lit.TrailingComma {
+			if i != len(els)-1 || lit.TrailingComma {
 				p.errorf("a rest element must be the last element of a pattern")
 			}
 			target := p.toPattern(spread.Arg, binding)
@@ -104,7 +108,11 @@ func (p *parser) arrayToPattern(lit *ast.ArrayLit, binding bool) ast.Expr {
 			pat.Rest = target
 			continue
 		}
-		pat.Elements = append(pat.Elements, p.toPattern(el, binding))
+		els[n] = p.toPattern(el, binding)
+		n++
+	}
+	if n > 0 {
+		pat.Elements = els[:n:n]
 	}
 	return pat
 }
@@ -120,13 +128,16 @@ func (p *parser) objectToPattern(lit *ast.ObjectLit, binding bool) ast.Expr {
 		}
 		p.patterns[lit] = true
 	}
-	pat := &ast.ObjectPattern{Start: lit.Start}
+	pat := p.nodes.objectPats.alloc()
+	pat.Start = lit.Start
 
-	for i, prop := range lit.Props {
+	props := lit.Props
+	n := 0
+	for i, prop := range props {
 		if prop.Kind == ast.PropSpread {
 			// The rest property must be last, and a comma after it is not
 			// merely tolerated punctuation: there is nothing it could separate.
-			if i != len(lit.Props)-1 || lit.TrailingComma {
+			if i != len(props)-1 || lit.TrailingComma {
 				p.errorf("a rest element must be the last property of a pattern")
 			}
 			// An object rest target must be a simple reference: `{...{a}}` is
@@ -143,7 +154,11 @@ func (p *parser) objectToPattern(lit *ast.ObjectLit, binding bool) ast.Expr {
 			p.errorf("a method is not valid in a destructuring pattern")
 		}
 		prop.Value = p.toPattern(prop.Value, binding)
-		pat.Props = append(pat.Props, prop)
+		props[n] = prop
+		n++
+	}
+	if n > 0 {
+		pat.Props = props[:n:n]
 	}
 	return pat
 }

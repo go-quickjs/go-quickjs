@@ -1023,11 +1023,14 @@ func (p *parser) checkDeletePrivate(operand ast.Expr, at lexer.Token) {
 // parseTemplate parses a template literal, including its substitutions.
 func (p *parser) parseTemplate() *ast.TemplateLit {
 	start := p.tok.Pos
-	lit := &ast.TemplateLit{Start: start}
+	lit := p.nodes.templates.alloc()
+	lit.Start = start
+	qMark := p.nodes.quasis.begin()
+	eMark := p.nodes.exprs.begin()
 
 	for {
 		tok := p.tok
-		lit.Quasis = append(lit.Quasis, ast.TemplateElement{
+		p.nodes.quasis.add(ast.TemplateElement{
 			Cooked: tok.Value,
 			// A part with an invalid escape has no cooked value, which is only
 			// legal in a tagged template (parsePrimary rejects it untagged).
@@ -1038,6 +1041,8 @@ func (p *parser) parseTemplate() *ast.TemplateLit {
 		// followed by a substitution.
 		if tok.Kind == lexer.Template || tok.Kind == lexer.TemplateTail {
 			p.next()
+			lit.Quasis = p.nodes.quasis.finish(qMark)
+			lit.Exprs = p.nodes.exprs.finish(eMark)
 			return lit
 		}
 		p.next()
@@ -1045,10 +1050,10 @@ func (p *parser) parseTemplate() *ast.TemplateLit {
 		// Parse the substitution expression up to its closing brace.
 		saved := p.noIn
 		p.noIn = false
-		lit.Exprs = append(lit.Exprs, p.parseExpr())
+		p.nodes.exprs.add(p.parseExpr())
 		p.noIn = saved
 
-		if !p.isPunct("}") {
+		if p.tok.Code != lexer.TokRBrace {
 			p.errorf("expected \"}\" to close a template substitution")
 		}
 		// Re-scan the '}' as the resumption of the template.

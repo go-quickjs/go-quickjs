@@ -250,9 +250,9 @@ type parserMark struct {
 	lineStart int
 	prevEnd   int
 	tok       lexer.Token
-	// exprs, stmts, decls, props and cases are where the lists being built
-	// stood, which a rewind after an error abandons back to.
-	exprs, stmts, decls, props, cases int
+	// exprs, stmts, decls, props, cases and quasis are where the lists being
+	// built stood, which a rewind after an error abandons back to.
+	exprs, stmts, decls, props, cases, quasis int
 	// patternOnly is how many object literals legal only as patterns had
 	// been read, which a rewind forgets the rest of.
 	patternOnly int
@@ -270,6 +270,7 @@ func (p *parser) mark() parserMark {
 		decls:       p.nodes.decls.begin(),
 		props:       p.nodes.props.begin(),
 		cases:       p.nodes.cases.begin(),
+		quasis:      p.nodes.quasis.begin(),
 		patternOnly: len(p.patternOnly),
 	}
 }
@@ -283,6 +284,7 @@ func (p *parser) reset(m parserMark) {
 	p.nodes.decls.truncate(m.decls)
 	p.nodes.props.truncate(m.props)
 	p.nodes.cases.truncate(m.cases)
+	p.nodes.quasis.truncate(m.quasis)
 	clear(p.patternOnly[m.patternOnly:])
 	p.patternOnly = p.patternOnly[:m.patternOnly]
 }
@@ -352,15 +354,12 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 		p.lex.AllowHTMLComments()
 	}
 	p.next()
-	body := p.parseDirectivePrologue(endEOF)
+	mark := p.nodes.stmts.begin()
+	p.parseDirectivePrologue(endEOF)
 	// A module's top level may hold using declarations, and a script's may
 	// not: nothing would dispose of them before the next script ran.
-	rest := p.parseStatementList(endEOF, p.module)
-	if len(body) == 0 {
-		body = rest
-	} else {
-		body = append(body, rest...)
-	}
+	p.parseStatementListInto(endEOF, p.module)
+	body := p.nodes.stmts.finish(mark)
 
 	if p.module {
 		p.checkModule(body)
@@ -682,17 +681,17 @@ func (p *parser) atListEnd(end stmtListEnd) bool {
 }
 
 // parseDirectivePrologue consumes the leading string-literal statements of a
-// script or function body, enabling strict mode if "use strict" appears.
+// script or function body into p.nodes.stmts, enabling strict mode if
+// "use strict" appears.
 //
 // The directives must be recognized before the rest of the body is parsed,
 // because strict mode changes which identifiers are legal and how octal
 // literals are treated.
-func (p *parser) parseDirectivePrologue(end stmtListEnd) []ast.Stmt {
+func (p *parser) parseDirectivePrologue(end stmtListEnd) {
 	p.sawUseStrict = false
 	if p.tok.Kind != lexer.String || p.atListEnd(end) {
-		return nil
+		return
 	}
-	var out []ast.Stmt
 	// A directive written with an escape that predates strict mode is an error
 	// as soon as the prologue turns strict -- even when the directive came
 	// first, since the rule is about the body as a whole.
@@ -716,7 +715,7 @@ func (p *parser) parseDirectivePrologue(end stmtListEnd) []ast.Stmt {
 		lit := p.nodes.str(tok.Value, tok.Pos)
 		expr := p.parseExprFrom(lit)
 		p.semicolon()
-		out = append(out, p.exprStatement(expr, tok.Pos))
+		p.nodes.stmts.add(p.exprStatement(expr, tok.Pos))
 		if ast.Expr(lit) != expr {
 			// Something was done to the literal, so the prologue is over.
 			break
@@ -733,7 +732,6 @@ func (p *parser) parseDirectivePrologue(end stmtListEnd) []ast.Stmt {
 	if p.strict && legacyTok.Kind == lexer.String {
 		p.errorAt(legacyTok, "this escape sequence is not allowed in strict mode")
 	}
-	return out
 }
 
 // parseStatements parses statements until end is reached.
@@ -747,15 +745,20 @@ func (p *parser) parseStatements(end stmtListEnd) []ast.Stmt {
 // Where one may not be, `using x = y` is not a declaration at all, and fails
 // to parse as the expression it then has to be.
 func (p *parser) parseStatementList(end stmtListEnd, allowUsing bool) []ast.Stmt {
+	mark := p.nodes.stmts.begin()
+	p.parseStatementListInto(end, allowUsing)
+	return p.nodes.stmts.finish(mark)
+}
+
+// parseStatementListInto appends the items of a statement list onto p.nodes.stmts.
+func (p *parser) parseStatementListInto(end stmtListEnd, allowUsing bool) {
 	saved := p.usingAllowed
 	p.usingAllowed = allowUsing
-	mark := p.nodes.stmts.begin()
 	for !p.atListEnd(end) {
 		p.listItem = true
 		p.nodes.stmts.add(p.parseStatement())
 	}
 	p.usingAllowed = saved
-	return p.nodes.stmts.finish(mark)
 }
 
 // ---------------------------------------------------------------------------

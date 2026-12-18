@@ -270,7 +270,8 @@ func (p *parser) parseFunctionBody(fn *ast.FuncLit) []ast.Stmt {
 	// The prologue may turn on strict mode, which then applies to the whole
 	// body and retroactively constrains the parameter list.
 	wasStrict := p.strict
-	body := p.parseDirectivePrologue(endRBrace)
+	mark := p.nodes.stmts.begin()
+	p.parseDirectivePrologue(endRBrace)
 	// The directive is what a non-simple parameter list forbids, whatever the
 	// surrounding code's mode: a class method is strict already and still may
 	// not carry one.
@@ -286,12 +287,8 @@ func (p *parser) parseFunctionBody(fn *ast.FuncLit) []ast.Stmt {
 			}
 		}
 	}
-	rest := p.parseStatements(endRBrace)
-	if len(body) == 0 {
-		body = rest
-	} else {
-		body = append(body, rest...)
-	}
+	p.parseStatementListInto(endRBrace, true)
+	body := p.nodes.stmts.finish(mark)
 	// The closing brace has not been consumed yet, so its position plus one is
 	// where the function ends.
 	fn.End = p.tok.Pos + 1
