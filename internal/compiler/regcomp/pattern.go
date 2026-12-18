@@ -84,7 +84,7 @@ func (g *gen) prepareLeaf(el ast.Expr, declaring bool) leaf {
 	if ap, ok := el.(*ast.AssignPattern); ok {
 		l.target, l.def = ap.Target, ap.Default
 	}
-	if id, ok := l.target.(*ast.Ident); ok && g.withs[id] != nil && g.withs[id].probe.Op == bytecode.OpWithResolve {
+	if id, ok := l.target.(*ast.Ident); ok && g.withs[keyOf(id)] != nil && g.withs[keyOf(id)].probe.Op == bytecode.OpWithResolve {
 		// The name is resolved before the value it receives is read,
 		// as the walk's prepareRef resolves it.
 		g.withResolve(id)

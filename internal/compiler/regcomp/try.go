@@ -464,7 +464,7 @@ func (g *gen) catchReg(c *ast.CatchClause) (int, bool) {
 		// A pattern, which the clause's body unpacks first.
 		return g.alloc(), true
 	}
-	slot, ok := g.rec.Catches[c]
+	slot, ok := g.rec.CatchOf(c)
 	if !ok {
 		// bindCatchParam records every identifier's: none is the stack
 		// compiler's bug, not a form to refuse.
@@ -785,7 +785,7 @@ func (g *gen) freshCatch(c *ast.CatchClause, reg int) {
 	if _, ok := c.Param.(*ast.Ident); !ok {
 		return
 	}
-	slot, ok := g.rec.Catches[c]
+	slot, ok := g.rec.CatchOf(c)
 	if !ok || int(slot) >= len(g.slotReg) || g.slotReg[slot] < 0 || !g.fn.Locals[slot].Captured || !g.inLoop() {
 		return
 	}
@@ -802,7 +802,7 @@ func (g *gen) headTDZ(left ast.Node) {
 	if !ok {
 		return
 	}
-	for _, slot := range g.rec.Heads[d] {
+	for _, slot := range g.rec.HeadsOf(d) {
 		if int(slot) < len(g.slotReg) && g.slotReg[slot] >= 0 && g.fn.Locals[slot].Captured {
 			g.emit(bytecode.MakeR(bytecode.RLoadUninit, 0, r16(int(g.slotReg[slot])), 0, 0))
 		}

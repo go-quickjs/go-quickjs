@@ -6,7 +6,10 @@
 package regcomp
 
 import (
+	"fmt"
 	"iter"
+	"os"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -80,40 +83,46 @@ type Record struct {
 	// is those of an identifier whose slot another has: an arrow's
 	// parameter, numbered in the code around the arrow, or a name the
 	// compiler made, which has no number.
+	//
+	// The record keeps no node of the function's AST as a key: each is
+	// keyed by its position in the script (identKey for an identifier,
+	// with its name; a node's start, or a call's opening parenthesis and a
+	// tagged template's backtick, for the others), which a parse of the
+	// same text gives again.
 	slots []identSlot
-	more  map[*ast.Ident]*identSlot
+	more  map[identKey]*identSlot
 	// lits is the literal of each read the walk resolved to one
 	// (Res.Lit).
-	lits  map[*ast.Ident]ast.Expr
-	Funcs map[*ast.FuncDecl]uint32
+	lits  map[identKey]ast.Expr
+	Funcs map[int32]uint32
 	// Reused are the function expressions a var declaration in a loop
 	// makes only the first time (the compiler's reusedClosures).
-	Reused map[*ast.FuncLit]bool
+	Reused map[int32]bool
 	// Appends are the additions the walk found appends to a local
 	// (localAppend) or to an upvalue (ownedAppend), and Freezes the reads
 	// of a binding an append grows that a str_freeze follows: what reads
 	// one and may keep it must not see it grow after.
-	Appends map[*ast.Assign]ast.Expr
-	Freezes map[*ast.Ident]bool
+	Appends map[int32]ast.Expr
+	Freezes map[identKey]bool
 	// Catches is the slot of each catch clause's binding, where it
 	// is an identifier.
-	Catches map[*ast.CatchClause]uint32
+	Catches map[int32]uint32
 	// Heads is, for a for-of or for-in loop's lexical declaration, the
 	// slots of the bindings its head's expression sees in their
 	// dead zone (ForIn/OfHeadEvaluation's TDZ environment).
-	Heads map[*ast.VarDecl][]uint32
+	Heads map[int32][]uint32
 	// Tails is each call in tail position, where tail calls are allowed
 	// (the walk's compileTailExpr).
-	Tails map[ast.Expr]bool
+	Tails map[int32]bool
 	// Evals is each call that is a direct eval, with the index of its
 	// scope in the function's EvalScopes.
-	Evals map[*ast.Call]uint32
+	Evals map[int32]uint32
 	// Withs is each name that probes the with objects and the eval's
 	// variables in scope before its static access.
-	Withs map[*ast.Ident]WithProbe
+	Withs map[identKey]withNote
 	// Templates is each tagged template's index in the function's
 	// Templates, its site, whose object every evaluation of it gives.
-	Templates map[*ast.TemplateLit]uint32
+	Templates map[int32]uint32
 	// Top is what top-level code does before its first statement, in
 	// order: the checks and declarations of the
 	// names it binds in the global object and the global lexical
@@ -131,11 +140,11 @@ type Record struct {
 	Bail bool
 	// Classes is each class the function defines, as the walk laid it out
 	// (ClassRec).
-	Classes map[*ast.ClassLit]*ClassRec
+	Classes map[int32]*ClassRec
 	// Privates is where each private name's key is, as the walk resolved
 	// it: a binding of the function's (ResLocal) or an upvalue
 	// (ResUpval).
-	Privates map[*ast.PrivateName]Res
+	Privates map[int32]Res
 	// Debugs is, in code compiled for a debugger, each place it can stop
 	// -- a statement, a loop's test or update, a for-in or for-of head --
 	// by its position: the index of the first statement there in the
@@ -150,6 +159,9 @@ type Record struct {
 	// rare is what few functions have, apart, so that every function's
 	// record stays in its size class.
 	rare *recordRare
+	// checked is, where QJS_RECORDCHECK is set, the node each key was
+	// noted for (check).
+	checked map[checkKey]unsafe.Pointer
 
 	// finallies are the finally clauses the walk has walked a copy of,
 	// and quiet how many copies other than a clause's first are being
@@ -187,7 +199,32 @@ func (r *Record) NoteFunc(fd *ast.FuncDecl, slot uint32) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	r.Funcs[fd] = slot
+	if r.checked != nil {
+		r.check(kFunc, identKey{start: int32(fd.Start)}, unsafe.Pointer(fd))
+	}
+	r.Funcs[int32(fd.Start)] = slot
+}
+
+// NoteReused records the function expressions of reused, a var
+// declaration in a loop makes only the first time (Reused).
+func (r *Record) NoteReused(reused map[*ast.FuncLit]bool) {
+	if r == nil || len(reused) == 0 {
+		return
+	}
+	r.Reused = make(map[int32]bool, len(reused))
+	for fn, ok := range reused {
+		if r.checked != nil {
+			r.check(kReused, identKey{start: int32(fn.Start)}, unsafe.Pointer(fn))
+		}
+		r.Reused[int32(fn.Start)] = ok
+	}
+}
+
+// FuncOf is the slot hoisted function declaration fd is stored in
+// (NoteFunc), and whether the record has one.
+func (r *Record) FuncOf(fd *ast.FuncDecl) (uint32, bool) {
+	slot, ok := r.Funcs[int32(fd.Start)]
+	return slot, ok
 }
 
 // recordRare is the part of a Record few functions have.
@@ -211,7 +248,7 @@ type recordRare struct {
 	// a name a with object or an eval's variable may answer, each the
 	// declaration of an identifier of its own that the walk walked in
 	// its place (ForInInit).
-	forInInits map[*ast.VarDecl]*ast.VarDecl
+	forInInits map[int32]*ast.VarDecl
 }
 
 // rareOf is r's rare part, made on its first use.
@@ -252,16 +289,19 @@ func (r *Record) NoteForInInit(d, init *ast.VarDecl) {
 	}
 	rare := r.rareOf()
 	if rare.forInInits == nil {
-		rare.forInInits = map[*ast.VarDecl]*ast.VarDecl{}
+		rare.forInInits = map[int32]*ast.VarDecl{}
 	}
-	rare.forInInits[d] = init
+	if r.checked != nil {
+		r.check(kForIn, identKey{start: int32(d.Start)}, unsafe.Pointer(d))
+	}
+	rare.forInInits[int32(d.Start)] = init
 }
 
 // ForInInit is the declaration the walk walked in place of for-in head
 // d's initializer (NoteForInInit), or d where it walked d's own.
 func (r *Record) ForInInit(d *ast.VarDecl) *ast.VarDecl {
 	if r.rare != nil {
-		if init := r.rare.forInInits[d]; init != nil {
+		if init := r.rare.forInInits[int32(d.Start)]; init != nil {
 			return init
 		}
 	}
@@ -307,13 +347,64 @@ func (r *Record) NoteSelf(slot uint32) {
 // NewRecord makes an empty record of a function with idents identifiers
 // (ast.FuncLit.Idents).
 func NewRecord(idents uint32) *Record {
-	return &Record{slots: make([]identSlot, idents), Funcs: map[*ast.FuncDecl]uint32{}, Completion: -1}
+	r := &Record{slots: make([]identSlot, idents), Funcs: map[int32]uint32{}, Completion: -1}
+	if recordCheck {
+		r.checked = map[checkKey]unsafe.Pointer{}
+	}
+	return r
 }
 
 // identSlot is an identifier's resolutions, read and written.
 type identSlot struct {
-	id          *ast.Ident
+	_ [0]func()
+	// at is the identifier's position plus one, 0 in a slot no identifier
+	// has taken: the identifier is the slot's number's whose position it
+	// is, as a slot of more is its key's.
+	at          int32
 	read, write slotRes
+}
+
+// pos is the position of the slot's identifier.
+func (s *identSlot) pos() int32 { return s.at - 1 }
+
+// identKey is an identifier's key in a record: its position, its number
+// (ast.Ident.ID) and its name. The number and the name tell apart the
+// names the walk makes, of no number, at a node's position: an Annex B
+// for-in initializer's binding at its declaration's identifier, a class
+// field's key and its undefined value at the field.
+type identKey struct {
+	start int32
+	num   uint32
+	name  uint32
+}
+
+// keyOf is id's key. An identifier with a number is the only one of its
+// number at its position, and is keyed with no name.
+func keyOf(id *ast.Ident) identKey {
+	if n := id.ID(); n > 0 {
+		return identKey{start: id.Start, num: n}
+	}
+	return identKey{start: id.Start, name: nameHash(id.Name)}
+}
+
+// nameHash is name's FNV-1a hash, which stands for it in a key: a key of
+// words alone is compared as memory, with no equality function of its
+// own. Names a hash cannot tell apart would have to be the walk's, of no
+// number, at one position; QJS_RECORDCHECK finds any.
+func nameHash(name string) uint32 {
+	h := uint32(2166136261)
+	for i := 0; i < len(name); i++ {
+		h = (h ^ uint32(name[i])) * 16777619
+	}
+	return h
+}
+
+// withNote is a name's probe (Withs), with the name's number (ast.Ident.ID),
+// which its slot is found by.
+type withNote struct {
+	_     [0]func()
+	probe WithProbe
+	num   uint32
 }
 
 // slotRes is a Res in a slot, but for its Lit (Record.lits), and whether
@@ -328,43 +419,78 @@ type slotRes struct {
 func (r *Record) slot(id *ast.Ident, add bool) *identSlot {
 	if n := id.ID(); n > 0 && int(n) <= len(r.slots) {
 		s := &r.slots[n-1]
-		switch s.id {
-		case id:
+		switch s.at {
+		case id.Start + 1:
 			return s
-		case nil:
+		case 0:
+			if !add {
+				return nil
+			}
+			s.at = id.Start + 1
+			return s
+		}
+	}
+	return r.moreOf(keyOf(id), add)
+}
+
+// slotOf is the slot of the identifier of key k and number n (ast.Ident.ID),
+// or nil where it has none and add is false.
+func (r *Record) slotOf(k identKey, n uint32, add bool) *identSlot {
+	if n > 0 && int(n) <= len(r.slots) {
+		s := &r.slots[n-1]
+		switch s.at {
+		case k.start + 1:
+			return s
+		case 0:
 			// An identifier takes its slot as it is first noted, so one
 			// in more has found its slot taken.
 			if !add {
 				return nil
 			}
-			s.id = id
+			s.at = k.start + 1
 			return s
 		}
 	}
-	if s := r.more[id]; s != nil || !add {
+	return r.moreOf(k, add)
+}
+
+// moreOf is the slot in more of the identifier of key k, or nil where it
+// has none and add is false.
+func (r *Record) moreOf(k identKey, add bool) *identSlot {
+	if s := r.more[k]; s != nil || !add {
 		return s
 	}
 	if r.more == nil {
-		r.more = map[*ast.Ident]*identSlot{}
+		r.more = map[identKey]*identSlot{}
 	}
-	s := &identSlot{id: id}
-	r.more[id] = s
+	s := &identSlot{at: k.start + 1}
+	r.more[k] = s
 	return s
 }
 
-// res is the Res in v, of identifier id: its read's, with its literal,
-// where read is true.
-func (r *Record) res(id *ast.Ident, v slotRes, read bool) Res {
+// litKey is the key of identifier id, or *kk where kk is not nil: made
+// only where a literal is looked up, so that a resolution noted or read
+// hashes no name.
+func litKey(id *ast.Ident, kk *identKey) identKey {
+	if kk != nil {
+		return *kk
+	}
+	return keyOf(id)
+}
+
+// res is the Res in v, of identifier id or of key *kk: its read's, with
+// its literal, where read is true.
+func (r *Record) res(id *ast.Ident, kk *identKey, v slotRes, read bool) Res {
 	res := Res{Kind: v.kind, Index: v.index}
 	if read && v.kind == ResLiteral && r.lits != nil {
-		res.Lit = r.lits[id]
+		res.Lit = r.lits[litKey(id, kk)]
 	}
 	return res
 }
 
-// put puts res in v, of identifier id, its read's where read is true,
-// whose literal goes to lits: a write has none.
-func (r *Record) put(id *ast.Ident, v *slotRes, res Res, read bool) {
+// put puts res in v, of identifier id or of key *kk, its read's where
+// read is true, whose literal goes to lits: a write has none.
+func (r *Record) put(id *ast.Ident, kk *identKey, v *slotRes, res Res, read bool) {
 	*v = slotRes{kind: res.Kind, set: true, index: res.Index}
 	if !read {
 		return
@@ -372,18 +498,26 @@ func (r *Record) put(id *ast.Ident, v *slotRes, res Res, read bool) {
 	switch {
 	case res.Lit != nil:
 		if r.lits == nil {
-			r.lits = map[*ast.Ident]ast.Expr{}
+			r.lits = map[identKey]ast.Expr{}
 		}
-		r.lits[id] = res.Lit
+		r.lits[litKey(id, kk)] = res.Lit
 	case r.lits != nil:
-		delete(r.lits, id)
+		delete(r.lits, litKey(id, kk))
 	}
 }
 
 // ReadOf is the resolution of read id, and whether the record has one.
 func (r *Record) ReadOf(id *ast.Ident) (Res, bool) {
 	if s := r.slot(id, false); s != nil && s.read.set {
-		return r.res(id, s.read, true), true
+		return r.res(id, nil, s.read, true), true
+	}
+	return Res{}, false
+}
+
+// readOf is ReadOf of the identifier of key k and number n.
+func (r *Record) readOf(k identKey, n uint32) (Res, bool) {
+	if s := r.slotOf(k, n, false); s != nil && s.read.set {
+		return r.res(nil, &k, s.read, true), true
 	}
 	return Res{}, false
 }
@@ -391,7 +525,15 @@ func (r *Record) ReadOf(id *ast.Ident) (Res, bool) {
 // WriteOf is the resolution of write id, and whether the record has one.
 func (r *Record) WriteOf(id *ast.Ident) (Res, bool) {
 	if s := r.slot(id, false); s != nil && s.write.set {
-		return r.res(id, s.write, false), true
+		return r.res(id, nil, s.write, false), true
+	}
+	return Res{}, false
+}
+
+// writeOf is WriteOf of the identifier of key k and number n.
+func (r *Record) writeOf(k identKey, n uint32) (Res, bool) {
+	if s := r.slotOf(k, n, false); s != nil && s.write.set {
+		return r.res(nil, &k, s.write, false), true
 	}
 	return Res{}, false
 }
@@ -414,7 +556,18 @@ func (r *Record) setRead(id *ast.Ident, res Res, has bool) {
 	s := r.slot(id, has)
 	switch {
 	case has:
-		r.put(id, &s.read, res, true)
+		r.put(id, nil, &s.read, res, true)
+	case s != nil:
+		s.read = slotRes{}
+	}
+}
+
+// setReadOf is setRead of the identifier of key k and number n.
+func (r *Record) setReadOf(k identKey, n uint32, res Res, has bool) {
+	s := r.slotOf(k, n, has)
+	switch {
+	case has:
+		r.put(nil, &k, &s.read, res, true)
 	case s != nil:
 		s.read = slotRes{}
 	}
@@ -426,23 +579,35 @@ func (r *Record) setWrite(id *ast.Ident, res Res, has bool) {
 	s := r.slot(id, has)
 	switch {
 	case has:
-		r.put(id, &s.write, res, false)
+		r.put(id, nil, &s.write, res, false)
 	case s != nil:
 		s.write = slotRes{}
 	}
 }
 
-// Reads is the resolutions of the reads the record has, in no order.
+// setWriteOf is setWrite of the identifier of key k and number n.
+func (r *Record) setWriteOf(k identKey, n uint32, res Res, has bool) {
+	s := r.slotOf(k, n, has)
+	switch {
+	case has:
+		r.put(nil, &k, &s.write, res, false)
+	case s != nil:
+		s.write = slotRes{}
+	}
+}
+
+// Reads is the resolutions of the reads the record has, in no order,
+// without their literals (Res.Lit).
 func (r *Record) Reads() iter.Seq[Res] {
 	return func(yield func(Res) bool) {
-		r.each(func(s *identSlot) bool { return !s.read.set || yield(r.res(s.id, s.read, true)) })
+		r.each(func(s *identSlot) bool { return !s.read.set || yield(Res{Kind: s.read.kind, Index: s.read.index}) })
 	}
 }
 
 // Writes is the resolutions of the writes the record has, in no order.
 func (r *Record) Writes() iter.Seq[Res] {
 	return func(yield func(Res) bool) {
-		r.each(func(s *identSlot) bool { return !s.write.set || yield(r.res(s.id, s.write, false)) })
+		r.each(func(s *identSlot) bool { return !s.write.set || yield(Res{Kind: s.write.kind, Index: s.write.index}) })
 	}
 }
 
@@ -450,7 +615,7 @@ func (r *Record) Writes() iter.Seq[Res] {
 // false.
 func (r *Record) each(f func(*identSlot) bool) {
 	for i := range r.slots {
-		if s := &r.slots[i]; s.id != nil && !f(s) {
+		if s := &r.slots[i]; s.at != 0 && !f(s) {
 			return
 		}
 	}
@@ -489,9 +654,17 @@ func (r *Record) NoteAppend(n *ast.Assign, operand ast.Expr) {
 		return
 	}
 	if r.Appends == nil {
-		r.Appends = map[*ast.Assign]ast.Expr{}
+		r.Appends = map[int32]ast.Expr{}
 	}
-	r.Appends[n] = operand
+	if r.checked != nil {
+		r.check(kAppend, identKey{start: n.Start}, unsafe.Pointer(n))
+	}
+	r.Appends[n.Start] = operand
+}
+
+// AppendOf is the operand assignment n appends (NoteAppend), or nil.
+func (r *Record) AppendOf(n *ast.Assign) ast.Expr {
+	return r.Appends[n.Start]
 }
 
 // NoteTail records that call n is in tail position.
@@ -500,9 +673,29 @@ func (r *Record) NoteTail(n ast.Expr) {
 		return
 	}
 	if r.Tails == nil {
-		r.Tails = map[ast.Expr]bool{}
+		r.Tails = map[int32]bool{}
 	}
-	r.Tails[n] = true
+	k := callKey(n)
+	if r.checked != nil {
+		r.check(kTail, identKey{start: k}, exprPtr(n))
+	}
+	r.Tails[k] = true
+}
+
+// Tail reports whether call n is in tail position (NoteTail).
+func (r *Record) Tail(n ast.Expr) bool { return r.Tails[callKey(n)] }
+
+// callKey is the key of a call, a call's opening parenthesis or a tagged
+// template's backtick, which no other call shares: f()() is two calls
+// that start at f.
+func callKey(n ast.Expr) int32 {
+	switch n := n.(type) {
+	case *ast.Call:
+		return n.Open
+	case *ast.TaggedTemplate:
+		return int32(n.Quasi.Start)
+	}
+	panic("regcomp: a tail call that is not a call")
 }
 
 // NoteEval records that call n is a direct eval whose scope is the
@@ -512,9 +705,19 @@ func (r *Record) NoteEval(n *ast.Call, idx uint32) {
 		return
 	}
 	if r.Evals == nil {
-		r.Evals = map[*ast.Call]uint32{}
+		r.Evals = map[int32]uint32{}
 	}
-	r.Evals[n] = idx
+	if r.checked != nil {
+		r.check(kEval, identKey{start: n.Open}, unsafe.Pointer(n))
+	}
+	r.Evals[n.Open] = idx
+}
+
+// EvalOf is the eval scope of direct eval n (NoteEval), and whether n is
+// one.
+func (r *Record) EvalOf(n *ast.Call) (uint32, bool) {
+	idx, ok := r.Evals[n.Open]
+	return idx, ok
 }
 
 // WithProbe is a name's probe (Record.Withs): Op, with_get, with_get_this, with_typeof, with_delete, with_set,
@@ -530,12 +733,16 @@ func (r *Record) NoteWith(id *ast.Ident, p WithProbe) {
 		return
 	}
 	if r.Withs == nil {
-		r.Withs = map[*ast.Ident]WithProbe{}
+		r.Withs = map[identKey]withNote{}
 	}
-	if old, ok := r.Withs[id]; ok && old != p {
+	k := keyOf(id)
+	if r.checked != nil {
+		r.check(kWith, k, unsafe.Pointer(id))
+	}
+	if old, ok := r.Withs[k]; ok && old.probe != p {
 		r.Bail = true
 	}
-	r.Withs[id] = p
+	r.Withs[k] = withNote{probe: p, num: id.ID()}
 }
 
 // NoteCatch records that the binding of catch clause c is in slot.
@@ -546,9 +753,18 @@ func (r *Record) NoteHead(d *ast.VarDecl, slot uint32) {
 		return
 	}
 	if r.Heads == nil {
-		r.Heads = map[*ast.VarDecl][]uint32{}
+		r.Heads = map[int32][]uint32{}
 	}
-	r.Heads[d] = append(r.Heads[d], slot)
+	if r.checked != nil {
+		r.check(kHead, identKey{start: int32(d.Start)}, unsafe.Pointer(d))
+	}
+	r.Heads[int32(d.Start)] = append(r.Heads[int32(d.Start)], slot)
+}
+
+// HeadsOf is the bindings of for-of or for-in head d's dead-zone
+// environment (NoteHead).
+func (r *Record) HeadsOf(d *ast.VarDecl) []uint32 {
+	return r.Heads[int32(d.Start)]
 }
 
 func (r *Record) NoteCatch(c *ast.CatchClause, slot uint32) {
@@ -556,9 +772,19 @@ func (r *Record) NoteCatch(c *ast.CatchClause, slot uint32) {
 		return
 	}
 	if r.Catches == nil {
-		r.Catches = map[*ast.CatchClause]uint32{}
+		r.Catches = map[int32]uint32{}
 	}
-	r.Catches[c] = slot
+	if r.checked != nil {
+		r.check(kCatch, identKey{start: int32(c.Start)}, unsafe.Pointer(c))
+	}
+	r.Catches[int32(c.Start)] = slot
+}
+
+// CatchOf is the slot of catch clause c's binding (NoteCatch), and whether
+// the record has one.
+func (r *Record) CatchOf(c *ast.CatchClause) (uint32, bool) {
+	slot, ok := r.Catches[int32(c.Start)]
+	return slot, ok
 }
 
 // NoteFreeze records that the read id is followed by a str_freeze.
@@ -567,9 +793,18 @@ func (r *Record) NoteFreeze(id *ast.Ident) {
 		return
 	}
 	if r.Freezes == nil {
-		r.Freezes = map[*ast.Ident]bool{}
+		r.Freezes = map[identKey]bool{}
 	}
-	r.Freezes[id] = true
+	k := keyOf(id)
+	if r.checked != nil {
+		r.check(kFreeze, k, unsafe.Pointer(id))
+	}
+	r.Freezes[k] = true
+}
+
+// Frozen reports whether read id is followed by a str_freeze (NoteFreeze).
+func (r *Record) Frozen(id *ast.Ident) bool {
+	return r.Freezes != nil && r.Freezes[keyOf(id)]
 }
 
 // NoteRead records a read of id.
@@ -577,11 +812,14 @@ func (r *Record) NoteRead(id *ast.Ident, res Res) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
+	if r.checked != nil {
+		r.check(kIdent, keyOf(id), unsafe.Pointer(id))
+	}
 	s := r.slot(id, true)
-	if s.read.set && r.res(id, s.read, true) != res {
+	if s.read.set && r.res(id, nil, s.read, true) != res {
 		r.Bail = true
 	}
-	r.put(id, &s.read, res, true)
+	r.put(id, nil, &s.read, res, true)
 }
 
 // NoteWrite records a write of id.
@@ -589,11 +827,14 @@ func (r *Record) NoteWrite(id *ast.Ident, res Res) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
+	if r.checked != nil {
+		r.check(kIdent, keyOf(id), unsafe.Pointer(id))
+	}
 	s := r.slot(id, true)
-	if s.write.set && r.res(id, s.write, false) != res {
+	if s.write.set && r.res(id, nil, s.write, false) != res {
 		r.Bail = true
 	}
-	r.put(id, &s.write, res, false)
+	r.put(id, nil, &s.write, res, false)
 }
 
 // DebugMark is a place code compiled for a debugger can stop: its index
@@ -637,9 +878,19 @@ func (r *Record) NoteTemplate(q *ast.TemplateLit, idx uint32) {
 		return
 	}
 	if r.Templates == nil {
-		r.Templates = map[*ast.TemplateLit]uint32{}
+		r.Templates = map[int32]uint32{}
 	}
-	r.Templates[q] = idx
+	if r.checked != nil {
+		r.check(kTemplate, identKey{start: int32(q.Start)}, unsafe.Pointer(q))
+	}
+	r.Templates[int32(q.Start)] = idx
+}
+
+// TemplateOf is tagged template q's site (NoteTemplate), and whether the
+// record has one.
+func (r *Record) TemplateOf(q *ast.TemplateLit) (uint32, bool) {
+	idx, ok := r.Templates[int32(q.Start)]
+	return idx, ok
 }
 
 // ClassRec is what the walk made of one class the function defines:
@@ -688,9 +939,17 @@ func (r *Record) NoteClass(cls *ast.ClassLit, cr *ClassRec) {
 		return
 	}
 	if r.Classes == nil {
-		r.Classes = map[*ast.ClassLit]*ClassRec{}
+		r.Classes = map[int32]*ClassRec{}
 	}
-	r.Classes[cls] = cr
+	if r.checked != nil {
+		r.check(kClass, identKey{start: int32(cls.Start)}, unsafe.Pointer(cls))
+	}
+	r.Classes[int32(cls.Start)] = cr
+}
+
+// ClassOf is what the walk made of class cls (NoteClass), or nil.
+func (r *Record) ClassOf(cls *ast.ClassLit) *ClassRec {
+	return r.Classes[int32(cls.Start)]
 }
 
 // NotePrivate records where private name pn's key is.
@@ -699,10 +958,74 @@ func (r *Record) NotePrivate(pn *ast.PrivateName, res Res) {
 		return
 	}
 	if r.Privates == nil {
-		r.Privates = map[*ast.PrivateName]Res{}
+		r.Privates = map[int32]Res{}
 	}
-	if old, ok := r.Privates[pn]; ok && old != res {
+	if r.checked != nil {
+		r.check(kPrivate, identKey{start: int32(pn.Start)}, unsafe.Pointer(pn))
+	}
+	if old, ok := r.Privates[int32(pn.Start)]; ok && old != res {
 		r.Bail = true
 	}
-	r.Privates[pn] = res
+	r.Privates[int32(pn.Start)] = res
+}
+
+// PrivateOf is where private name pn's key is (NotePrivate), and whether
+// the record has it.
+func (r *Record) PrivateOf(pn *ast.PrivateName) (Res, bool) {
+	res, ok := r.Privates[int32(pn.Start)]
+	return res, ok
+}
+
+// recordCheck, QJS_RECORDCHECK set in the environment, has every record
+// check that no two of a function's nodes share a key (check): a tool's
+// switch, read once, for runs over a corpus.
+var recordCheck = os.Getenv("QJS_RECORDCHECK") != ""
+
+// The kinds of nodes a record keys, apart, as their keys may meet.
+const (
+	kIdent uint32 = iota
+	kFunc
+	kForIn
+	kAppend
+	kTail
+	kEval
+	kWith
+	kHead
+	kCatch
+	kFreeze
+	kTemplate
+	kClass
+	kPrivate
+	kReused
+)
+
+// checkKey is a key of one kind of node.
+type checkKey struct {
+	kind uint32
+	key  identKey
+}
+
+// exprPtr is the node of call n, for the check.
+func exprPtr(n ast.Expr) unsafe.Pointer {
+	switch n := n.(type) {
+	case *ast.Call:
+		return unsafe.Pointer(n)
+	case *ast.TaggedTemplate:
+		return unsafe.Pointer(n)
+	}
+	return nil
+}
+
+// check panics, where recordCheck is set, if key k of kind is noted for a
+// node other than n: a key two of the function's nodes share, which the
+// record would take for one.
+func (r *Record) check(kind uint32, k identKey, n unsafe.Pointer) {
+	if r.checked == nil {
+		return
+	}
+	ck := checkKey{kind, k}
+	if old, ok := r.checked[ck]; ok && old != n {
+		panic(fmt.Sprintf("regcomp: two nodes of one function share the record key %+v of kind %d", k, kind))
+	}
+	r.checked[ck] = n
 }

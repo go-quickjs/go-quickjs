@@ -122,7 +122,7 @@ func (g *gen) privateKey(pn *ast.PrivateName) int {
 	// The walk resolves every private name it walks, as a
 	// binding of the function's, which layout gives a register, or an
 	// upvalue; anything else is its bug.
-	res, ok := g.rec.Privates[pn]
+	res, ok := g.rec.PrivateOf(pn)
 	switch {
 	case !ok:
 		panic("regcomp: a private name the record does not resolve: #" + pn.Name)
@@ -280,7 +280,7 @@ func (g *gen) classSlot(slot int32) int {
 
 // class compiles class cls into dst, as compileClass makes it.
 func (g *gen) class(cls *ast.ClassLit, dst int) int {
-	cr := g.rec.Classes[cls]
+	cr := g.rec.ClassOf(cls)
 	if cr == nil {
 		// The walk records every class it walks.
 		panic("regcomp: a class the record does not name")

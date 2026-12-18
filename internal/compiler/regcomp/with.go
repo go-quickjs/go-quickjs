@@ -31,35 +31,36 @@ type withRef struct{ base, flag int }
 // probedNames sets aside the static resolution of each name the record
 // says a probe precedes, its resolution ResWith from here (gen.withs).
 func (g *gen) probedNames() {
-	for id, p := range g.rec.Withs {
-		w := &withName{probe: p}
-		if res, ok := g.rec.ReadOf(id); ok {
+	for k, p := range g.rec.Withs {
+		w := &withName{probe: p.probe}
+		if res, ok := g.rec.readOf(k, p.num); ok {
 			w.read, w.hasRead = res, true
-			g.rec.setRead(id, Res{Kind: ResWith}, true)
+			g.rec.setReadOf(k, p.num, Res{Kind: ResWith}, true)
 		}
-		if res, ok := g.rec.WriteOf(id); ok {
+		if res, ok := g.rec.writeOf(k, p.num); ok {
 			w.write, w.hasRwr = res, true
-			g.rec.setWrite(id, Res{Kind: ResWith}, true)
+			g.rec.setWriteOf(k, p.num, Res{Kind: ResWith}, true)
 		}
 		if g.withs == nil {
-			g.withs = map[*ast.Ident]*withName{}
+			g.withs = map[identKey]*withName{}
 		}
-		g.withs[id] = w
+		g.withs[k] = w
 	}
 }
 
 // withStatic compiles f with id's static resolution in the record, the
 // access past the probe, and no probe of it.
 func (g *gen) withStatic(id *ast.Ident, f func()) {
-	w := g.withs[id]
+	k := keyOf(id)
+	w := g.withs[k]
 	if w == nil {
 		panic("regcomp: a probe of a name the record does not probe")
 	}
 	g.rec.setRead(id, w.read, w.hasRead)
 	g.rec.setWrite(id, w.write, w.hasRwr)
-	delete(g.withs, id)
+	delete(g.withs, k)
 	f()
-	g.withs[id] = w
+	g.withs[k] = w
 	g.rec.setRead(id, Res{Kind: ResWith}, w.hasRead)
 	g.rec.setWrite(id, Res{Kind: ResWith}, w.hasRwr)
 }
@@ -67,7 +68,7 @@ func (g *gen) withStatic(id *ast.Ident, f func()) {
 // probeOp is id's probe's operation, which must be one of ops: what the
 // walk recorded for the name where the backend compiles it.
 func (g *gen) probeOp(id *ast.Ident, ops ...bytecode.Op) bytecode.Op {
-	op := g.withs[id].probe.Op
+	op := g.withs[keyOf(id)].probe.Op
 	for _, o := range ops {
 		if o == op {
 			return op
@@ -81,7 +82,7 @@ func (g *gen) probeOp(id *ast.Ident, ops ...bytecode.Op) bytecode.Op {
 func (g *gen) probe(id *ast.Ident, sub bytecode.ROp, a int) int {
 	flag := g.alloc()
 	g.at(int(id.Start))
-	at := g.far(g.cold(sub, a, int(g.name16(id.Name)), int(g.withs[id].probe.Limit)), id.Name)
+	at := g.far(g.cold(sub, a, int(g.name16(id.Name)), int(g.withs[keyOf(id)].probe.Limit)), id.Name)
 	g.aux(at, uint32(flag))
 	return flag
 }

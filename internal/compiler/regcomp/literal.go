@@ -85,7 +85,7 @@ func (g *gen) template(n *ast.TemplateLit, dst int) int {
 // taggedTemplate compiles tag`...`: a call of the tag, a method's with its
 // receiver, given the site's template object and the substitutions.
 func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
-	idx, ok := g.rec.Templates[n.Quasi]
+	idx, ok := g.rec.TemplateOf(n.Quasi)
 	if !ok {
 		panic("regcomp: a tagged template the record does not name")
 	}
@@ -129,7 +129,7 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 	}
 	g.args(n.Quasi.Exprs, w+3)
 	g.at(n.Start)
-	if g.rec.Tails[n] {
+	if g.rec.Tail(n) {
 		op = tailOp(op)
 	}
 	g.emit(bytecode.MakeR(op, uint8(argc), r16(w), r16(d), g.callSite(op)))
@@ -352,7 +352,7 @@ func (g *gen) spreadCall(n *ast.Call, dst int) int {
 			// At the call's position: the read has none of its own.
 			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(w), r16(w+1), g.propSite(bytecode.OpGetProp, g.nameIdx(name))))
 		}
-	} else if id, ok := n.Callee.(*ast.Ident); ok && g.withs[id] != nil {
+	} else if id, ok := n.Callee.(*ast.Ident); ok && g.withs[keyOf(id)] != nil {
 		// Through a with object, which is the receiver where it has the
 		// name (with_get_this), as a call's without a spread.
 		g.probeOp(id, bytecode.OpWithGetThis)
@@ -556,7 +556,7 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 	}
 	g.args(n.Args, w+2)
 	g.at(n.TracePos())
-	if g.rec.Tails[n] {
+	if g.rec.Tail(n) {
 		op = tailOp(op)
 	}
 	g.emit(bytecode.MakeR(op, uint8(argc), r16(w), r16(d), g.callSite(op)))

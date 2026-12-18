@@ -306,7 +306,7 @@ type gen struct {
 	// whose record says ResWith (with.go), and withRefs the registers of
 	// the object and the found flag a reference's read settled, which its
 	// store uses.
-	withs    map[*ast.Ident]*withName
+	withs    map[identKey]*withName
 	withRefs map[*ast.Ident]withRef
 
 	consts   map[constKey]uint32
@@ -1005,7 +1005,7 @@ func (g *gen) body() {
 		// made before its first statement as a function's are.
 		for _, s := range lit.Body {
 			if fd := hoistable(s); fd != nil {
-				if slot, ok := g.rec.Funcs[fd]; ok {
+				if slot, ok := g.rec.FuncOf(fd); ok {
 					g.closure(fd.Fn, int(g.slotReg[slot]))
 				}
 			}
@@ -1072,7 +1072,7 @@ func (g *gen) body() {
 	// block is entered (enterBlock).
 	for _, s := range lit.Body {
 		if fd := hoistable(s); fd != nil {
-			slot, ok := g.rec.Funcs[fd]
+			slot, ok := g.rec.FuncOf(fd)
 			if !ok {
 				g.fail("a function declaration without a binding")
 				return
@@ -1474,7 +1474,7 @@ func (g *gen) enterBlock(list []ast.Stmt) {
 		if fd == nil {
 			continue
 		}
-		slot, ok := g.rec.Funcs[fd]
+		slot, ok := g.rec.FuncOf(fd)
 		if !ok {
 			g.fail("a function declaration without a binding")
 			return
@@ -1485,7 +1485,8 @@ func (g *gen) enterBlock(list []ast.Stmt) {
 		funcs = append(funcs, fd)
 	}
 	for _, fd := range funcs {
-		r := int(g.slotReg[g.rec.Funcs[fd]])
+		slot, _ := g.rec.FuncOf(fd)
+		r := int(g.slotReg[slot])
 		g.closure(fd.Fn, r)
 	}
 }
@@ -1856,7 +1857,7 @@ func (g *gen) varDecl(n *ast.VarDecl) {
 	}
 	for _, d := range n.Decls {
 		id, ok := d.Target.(*ast.Ident)
-		if g.argAliases != nil && g.argAliases.inits[id] {
+		if g.argAliases != nil && ok && g.argAliases.inits[id.Start] {
 			continue
 		}
 		if !ok {
@@ -1895,7 +1896,7 @@ func (g *gen) varDecl(n *ast.VarDecl) {
 			g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(int(g.slotReg[res.Index])), 0, 0))
 			continue
 		}
-		if fn, ok := d.Init.(*ast.FuncLit); ok && n.Kind == ast.DeclVar && g.rec.Reused[fn] && len(g.loops) > 0 {
+		if fn, ok := d.Init.(*ast.FuncLit); ok && n.Kind == ast.DeclVar && g.rec.Reused[int32(fn.Start)] && len(g.loops) > 0 {
 			if res, ok := g.rec.WriteOf(id); ok && (res.Kind == ResLocal || res.Kind == ResLocalInit) && g.slotReg[res.Index] >= 0 && g.farOf(res.Index) < 0 {
 				// A function nothing can tell from the one the last
 				// iteration made, which the var holds then: made the
@@ -1954,7 +1955,7 @@ func (g *gen) discard(e ast.Expr) {
 	case *ast.Logical:
 		// A short circuit around an append whose value nothing uses:
 		// the append stores, and leaves nothing.
-		if a, ok := n.Right.(*ast.Assign); ok && n.Op != "??" && g.rec.Appends[a] != nil {
+		if a, ok := n.Right.(*ast.Assign); ok && n.Op != "??" && g.rec.AppendOf(a) != nil {
 			skip := g.newMark()
 			g.cond(n.Left, n.Op == "||", skip)
 			g.discard(a)
@@ -2406,7 +2407,7 @@ func (g *gen) typeofOperand(e ast.Expr) int {
 	if !ok {
 		return g.expr(e, -1)
 	}
-	if g.withs[id] != nil {
+	if g.withs[keyOf(id)] != nil {
 		g.probeOp(id, bytecode.OpWithTypeof)
 		d := g.alloc()
 		g.probed(id, bytecode.RWithGet, d, func() { g.place(g.typeofOperand(id), d) })
@@ -3218,7 +3219,7 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, init bool) int {
 // here may keep what it read. A read the register form makes no value of
 // -- a compare's operand, a step -- keeps nothing and is not frozen.
 func (g *gen) freeze(n *ast.Ident, r int) {
-	if g.rec.Freezes[n] {
+	if g.rec.Frozen(n) {
 		g.emit(bytecode.MakeR(bytecode.RStrFreeze, 0, r16(r), 0, 0))
 	}
 }
@@ -3256,7 +3257,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		// is never made.
 		return g.place(g.callTarget(call, int(n.Start)), dst)
 	}
-	if operand := g.rec.Appends[n]; !keep && dst < 0 && operand != nil {
+	if operand := g.rec.AppendOf(n); !keep && dst < 0 && operand != nil {
 		if r, ok := g.appendLocal(n, operand); ok {
 			return r
 		}
@@ -3327,7 +3328,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		}
 		old := g.guard(g.readForWrite(t, -1), n.Value)
 		v := g.operate(text, op, nil, n.Value, old, -1, int(n.Start))
-		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == "+=" && g.rec.Appends[n] != nil {
+		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == "+=" && g.rec.AppendOf(n) != nil {
 			// An append to an upvalue the walk found one (Record.Appends):
 			// the add marked, which grows the string the
 			// binding alone holds in place.
@@ -3503,7 +3504,7 @@ func (g *gen) readStore(m *ast.Member, pos int, w bytecode.RInstr) {
 // id names, which the record may give the store's own resolution rather
 // than a read of its own.
 func (g *gen) readForWrite(id *ast.Ident, dst int) int {
-	if w := g.withs[id]; w != nil && g.rec.writeRes(id).Kind == ResWith {
+	if w := g.withs[keyOf(id)]; w != nil && g.rec.writeRes(id).Kind == ResWith {
 		g.withRefFor(id)
 		return g.refRead(id, g.withRefs[id], dst)
 	}
@@ -3717,7 +3718,7 @@ func (g *gen) member(n *ast.Member, dst int) int {
 	}
 	if id, ok := n.Object.(*ast.Ident); ok {
 		res := g.rec.readRes(id)
-		if g.argAliases != nil && g.argAliases.reads[id] {
+		if g.argAliases != nil && g.argAliases.reads[id.Start] {
 			res = Res{Kind: ResLazyArgs, Index: g.argAliases.slot}
 		}
 		if res.Kind == ResLazyArgs {
@@ -3806,7 +3807,7 @@ func (g *gen) directEval(n *ast.Call, idx uint32, dst int) int {
 		g.into(n.Callee, w)
 		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
 	}
-	if id, ok := n.Callee.(*ast.Ident); ok && g.withs[id] != nil {
+	if id, ok := n.Callee.(*ast.Ident); ok && g.withs[keyOf(id)] != nil {
 		// A with object's own eval is called with it as the receiver.
 		g.probeOp(id, bytecode.OpWithGetThis)
 		g.probed(id, bytecode.RWithGetThis, w, static)
@@ -3823,7 +3824,7 @@ func (g *gen) directEval(n *ast.Call, idx uint32, dst int) int {
 	g.at(int(n.Start))
 	at := g.cold(bytecode.RDirectEval, w, d, argc)
 	g.aux(at, idx)
-	if g.rec.Tails[n] {
+	if g.rec.Tail(n) {
 		g.mark(at, bytecode.RMarkTail)
 	}
 	return d
@@ -3849,7 +3850,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 	if phase, ok := importPhase(n); ok {
 		return g.importCall(n, phase, dst)
 	}
-	if idx, ok := g.rec.Evals[n]; ok {
+	if idx, ok := g.rec.EvalOf(n); ok {
 		return g.directEval(n, idx, dst)
 	}
 	if n.Optional || isChainCall(n) {
@@ -3924,7 +3925,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 			}
 		}
 	case *ast.Ident:
-		if g.withs[c] != nil && g.withs[c].probe.Op == bytecode.OpWithGetThis {
+		if wn := g.withs[keyOf(c)]; wn != nil && wn.probe.Op == bytecode.OpWithGetThis {
 			// Through the object that has the name, which is the call's
 			// receiver (with_get_this).
 			g.probed(c, bytecode.RWithGetThis, w, func() {
@@ -3965,7 +3966,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 	}
 	g.at(n.TracePos())
 	dead = dead && (mname == "exec" || mname == "replace")
-	if g.rec.Tails[n] && !argLit {
+	if g.rec.Tail(n) && !argLit {
 		// A call in tail position, whose frame is given up once the
 		// stack is deep (Record.Tails).
 		op = tailOp(op)

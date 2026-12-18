@@ -3,9 +3,21 @@ package regcomp
 import "github.com/go-quickjs/go-quickjs/internal/ast"
 
 type argumentsNotes struct {
-	aliases [][2]*ast.Ident
-	reads   []*ast.Ident
+	aliases [][2]notedIdent
+	reads   []notedIdent
 }
+
+// notedIdent is an identifier the walk noted, by its key and its number
+// (ast.Ident.ID), which find its slot.
+type notedIdent struct {
+	_    [0]func()
+	key  identKey
+	num  uint32
+	name string
+}
+
+// noted is id as a notedIdent.
+func noted(id *ast.Ident) notedIdent { return notedIdent{key: keyOf(id), num: id.ID(), name: id.Name} }
 
 // argumentsNotes is the walk's notes of r's possible arguments aliases,
 // or nil.
@@ -22,8 +34,8 @@ func (r *Record) argumentsNotes() *argumentsNotes {
 // unchanged.
 type argumentsAliases struct {
 	slot  uint32
-	inits map[*ast.Ident]bool
-	reads map[*ast.Ident]bool
+	inits map[int32]bool
+	reads map[int32]bool
 }
 
 func (g *gen) argumentsAliases() *argumentsAliases {
@@ -45,37 +57,37 @@ func (g *gen) argumentsAliases() *argumentsAliases {
 	if root < fn.ParamCount {
 		return nil
 	}
-	a := &argumentsAliases{slot: uint32(root), inits: map[*ast.Ident]bool{}, reads: map[*ast.Ident]bool{}}
-	aliases := map[uint32]*ast.Ident{}
+	a := &argumentsAliases{slot: uint32(root), inits: map[int32]bool{}, reads: map[int32]bool{}}
+	aliases := map[uint32]int32{}
 	// A declaration directly in the body runs before every later read of
 	// its alias. Declarations in branches or loops need a dominance proof.
 	for _, pair := range notes.aliases {
 		id, src := pair[0], pair[1]
-		r := g.rec.readRes(src)
-		w := g.rec.writeRes(id)
+		r, _ := g.rec.readOf(src.key, src.num)
+		w, _ := g.rec.writeOf(id.key, id.num)
 		if (r.Kind != ResLocal && r.Kind != ResLazyArgs) || int(r.Index) != root ||
 			(w.Kind != ResLocal && w.Kind != ResLocalInit) || int(w.Index) < fn.ParamCount ||
 			int(w.Index) >= len(fn.Locals) || w.Index == a.slot || fn.Locals[w.Index].Captured {
 			continue
 		}
-		if aliases[w.Index] != nil {
+		if _, ok := aliases[w.Index]; ok {
 			return nil
 		}
-		aliases[w.Index] = id
-		a.inits[id], a.reads[src] = true, true
+		aliases[w.Index] = id.key.start
+		a.inits[id.key.start], a.reads[src.key.start] = true, true
 	}
 	if len(aliases) == 0 {
 		return nil
 	}
 	for _, slot := range g.rec.Funcs {
-		if slot == a.slot || aliases[slot] != nil {
+		if _, ok := aliases[slot]; slot == a.slot || ok {
 			return nil
 		}
 	}
 	for _, id := range notes.reads {
-		r := g.rec.readRes(id)
-		if (r.Kind == ResLocal || r.Kind == ResLocalCheck || r.Kind == ResLazyArgs) && (r.Index == a.slot || aliases[r.Index] != nil) {
-			a.reads[id] = true
+		r, _ := g.rec.readOf(id.key, id.num)
+		if _, ok := aliases[r.Index]; (r.Kind == ResLocal || r.Kind == ResLocalCheck || r.Kind == ResLazyArgs) && (r.Index == a.slot || ok) {
+			a.reads[id.key.start] = true
 		}
 	}
 	// Every read must be one the walk proved a member read, or an alias's
@@ -84,8 +96,8 @@ func (g *gen) argumentsAliases() *argumentsAliases {
 	g.rec.each(func(s *identSlot) bool {
 		if s.read.set && (s.read.kind == ResLocal || s.read.kind == ResLocalCheck || s.read.kind == ResLazyArgs) {
 			i := s.read.index
-			if i == a.slot || aliases[i] != nil {
-				if !a.reads[s.id] || aliases[i] != nil && s.id.Start <= aliases[i].Start {
+			if al, isAl := aliases[i]; i == a.slot || isAl {
+				if !a.reads[s.pos()] || isAl && s.pos() <= al {
 					ok = false
 					return false
 				}
@@ -93,7 +105,7 @@ func (g *gen) argumentsAliases() *argumentsAliases {
 		}
 		if s.write.set && (s.write.kind == ResLocal || s.write.kind == ResLocalCheck || s.write.kind == ResLocalInit) {
 			i := s.write.index
-			if i == a.slot || aliases[i] != nil && !a.inits[s.id] {
+			if _, isAl := aliases[i]; i == a.slot || isAl && !a.inits[s.pos()] {
 				ok = false
 				return false
 			}
@@ -129,7 +141,7 @@ func (r *Record) NoteArgumentsAliases(body []ast.Stmt) {
 				if x.arguments == nil {
 					x.arguments = &argumentsNotes{}
 				}
-				x.arguments.aliases = append(x.arguments.aliases, [2]*ast.Ident{id, src})
+				x.arguments.aliases = append(x.arguments.aliases, [2]notedIdent{noted(id), noted(src)})
 			}
 		}
 	}
@@ -150,11 +162,11 @@ func (r *Record) NoteArgumentsRead(m *ast.Member) {
 	if id.Name != "arguments" {
 		found := false
 		for _, p := range notes.aliases {
-			found = found || p[0].Name == id.Name
+			found = found || p[0].name == id.Name
 		}
 		if !found {
 			return
 		}
 	}
-	notes.reads = append(notes.reads, id)
+	notes.reads = append(notes.reads, noted(id))
 }
