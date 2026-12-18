@@ -47,7 +47,10 @@ func parseFunctionAt(src string, start int, opts ast.FunctionOptions, decl bool)
 		allowNewTarget: true,
 		nodeQuirks:     opts.NodeQuirks,
 		inFunc:         true,
-		skip:           opts.Skip,
+		// The program's parse rejected a private name no class around
+		// the function declares; the classes are not in the text.
+		anyPrivateNames: true,
+		skip:            opts.Skip,
 	}
 	p.nodes.takeScratch()
 	defer p.nodes.giveScratch()

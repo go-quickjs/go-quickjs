@@ -99,6 +99,29 @@ func TestReparsedFunctionsCompileAlike(t *testing.T) {
 		{src: "export function h(a, b) { return a <!-- b\n }\nexport const z = async (q) => q", module: true},
 		{src: "class F { x = () => { return 1 }\n[\"y\"] = function () { return 2 } }"},
 		{src: `function sloppy() { var yield = 1, let = 2; return yield + let } function strict() { "use strict"; return () => this }`},
+		{src: "var C = class { #f = 1; #m() { return 2 } static #s = 3\n" +
+			"  method() { let a = () => this.#f + this.#m(); function g(o) { return #f in o ? o.#f : C.#s } return [a, g] } }"},
+		// What the code around a function decides of its text: super and
+		// new.target, arguments in a field, strictness inherited or not,
+		// await and yield as names or as operators, a module's goal.
+		{src: `class B { m() { return 1 } }
+			class D extends B {
+				constructor() { const f = () => super(); f(); this.g = () => super.m() }
+				m() { return [() => super.m(), () => super.x] }
+			}
+			function nt() { return () => new.target }`},
+		{src: `class F { x = () => this; y = function () { return arguments }; z = () => () => this }
+			function args() { return () => arguments }`},
+		{src: `function outer() { "use strict"; return [function inner(a, b) { return a + b }, () => this] }
+			class K { m() { return function (o) { return delete o.p } } }`},
+		{src: `function sloppy() { return function (a, a) { with ({}) { return 010 + a + "\08" } } }
+			function names() { var let = 1, implements = 2, static = 3, yield = 4; delete let; return () => let + implements + static + yield }`},
+		{src: `async function af() { const g = () => 1; function h() { var await = 2; return await } return [g, h] }
+			async function af2(x) { return [async (a = 1) => await a, (b) => b] }
+			async function* ag2() { return () => function* () { yield 1 } }`},
+		{src: `function* gen() { const g = (a) => a; function h() { var yield = 3; return yield } yield [g, h] }`},
+		{src: "export async function m() { return () => 1 }\nconst t = await 1;\nexport const k = () => t;\nexport function n() { return (a = 2) => a }", module: true},
+		{src: `class S { static { const f = () => this; function g() { var await = 1; return await } this.r = [f, g] } }`},
 	}
 	for _, tc := range cases {
 		_, a := compileText(t, tc.src, tc.module, false)

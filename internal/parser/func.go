@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
@@ -629,6 +630,7 @@ func (p *parser) parseClass(isDecl bool) *ast.ClassLit {
 	// Private names must be unique within a class body, except that a getter
 	// and a setter may share one.
 	privateNames := map[string]privateEntry{}
+	p.classes = append(p.classes, &privateFrame{names: privateNames})
 
 	for !p.isPunct("}") {
 		// Stray semicolons between class members are permitted.
@@ -638,6 +640,7 @@ func (p *parser) parseClass(isDecl bool) *ast.ClassLit {
 		p.parseClassMember(cls, &sawConstructor, privateNames)
 	}
 	cls.End = p.tok.Pos + 1
+	p.endPrivateFrame()
 	p.expectPunct("}")
 	return cls
 }
@@ -917,6 +920,52 @@ const (
 	privateGetter
 	privateSetter
 )
+
+// privateFrame is a class body's private names, as declared so far, and
+// the references to private names read in it, which are resolved at its
+// end (endPrivateFrame): a member may use a name the class declares after
+// it.
+type privateFrame struct {
+	names map[string]privateEntry
+	refs  []privateRef
+}
+
+// privateRef is a reference to private name name, reported at pos where no
+// class declares it: the start of the member access or of `#x in o`.
+type privateRef struct {
+	name string
+	pos  int
+}
+
+// notePrivateRef notes a reference to private name name: it resolves to
+// the innermost class body that declares it, at the body's end. Outside
+// every class body it resolves only to a direct eval's caller's classes.
+func (p *parser) notePrivateRef(name string, pos int) {
+	if n := len(p.classes); n > 0 {
+		f := p.classes[n-1]
+		f.refs = append(f.refs, privateRef{name, pos})
+		return
+	}
+	if !p.anyPrivateNames && !slices.Contains(p.evalPrivateNames, name) {
+		p.errorAtPos(pos, "private name #%s is not declared in an enclosing class", name)
+	}
+}
+
+// endPrivateFrame ends the innermost class body: its references to names it
+// declares are resolved, and the rest are the enclosing class's, or the
+// first of them an early error.
+func (p *parser) endPrivateFrame() {
+	n := len(p.classes)
+	f := p.classes[n-1]
+	p.classes[n-1] = nil
+	p.classes = p.classes[:n-1]
+	for _, r := range f.refs {
+		if _, ok := f.names[r.name]; ok {
+			continue
+		}
+		p.notePrivateRef(r.name, r.pos)
+	}
+}
 
 // privateEntry is what a private name has been used for so far, which decides
 // whether using it again is a pair or a duplicate.

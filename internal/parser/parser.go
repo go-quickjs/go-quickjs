@@ -46,6 +46,9 @@ type Options struct {
 	// code may assign to a call, which is then a ReferenceError when it runs
 	// rather than a SyntaxError before anything does.
 	NodeQuirks bool
+	// PrivateNames are the private names of the classes a direct eval's
+	// call site is inside, which its code may refer to.
+	PrivateNames []string
 }
 
 // parser holds the state of one parse.
@@ -164,6 +167,15 @@ type parser struct {
 	// which protoPatterns holds (checkProtoDups).
 	protoDups     []*ast.ObjectLit
 	protoPatterns map[*ast.ObjectLit]bool
+	// classes are the class bodies being read, innermost last, with their
+	// private names and the references to be resolved (privateFrame), and
+	// evalPrivateNames Options.PrivateNames.
+	classes          []*privateFrame
+	evalPrivateNames []string
+	// anyPrivateNames says the parse is of one function's text again
+	// (ParseFunction), whose references to the private names of the classes
+	// around it the program's parse resolved: they are taken as they are.
+	anyPrivateNames bool
 }
 
 // maxNestingDepth is the deepest expression or statement nesting accepted:
@@ -294,6 +306,8 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 		allowSuperCall: opts.AllowSuperCall,
 		allowNewTarget: opts.AllowNewTarget,
 		nodeQuirks:     opts.NodeQuirks,
+
+		evalPrivateNames: opts.PrivateNames,
 	}
 	p.nodes.takeScratch()
 	defer p.nodes.giveScratch()

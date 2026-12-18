@@ -18,12 +18,22 @@ func TestEarlyErrorsOnceTheWalks(t *testing.T) {
 		{src: "class C { #x; m() {\n  return () => delete this?.#x } }", msg: "a private name cannot be deleted: #x", line: 2, col: 16},
 		{src: "class C { #x; m(o) { function f() { delete o.p.#x } } }", msg: "a private name cannot be deleted: #x", line: 1, col: 37},
 		{src: "function f() { return `a\\u{g}b` }", msg: "invalid escape sequence in template literal", line: 1, col: 23},
+		{src: "class C { m(o) { return function () { return o.#y } } }", msg: "private name #y is not declared in an enclosing class", line: 1, col: 46},
+		{src: "class C { #x; m() { class D { n(o) { return #x in o && #z in o } } } }", msg: "private name #z is not declared in an enclosing class", line: 1, col: 56},
+		{src: "class C { m(o) { return o.#later } #later }", msg: "", line: 0, col: 0},
+		{src: "function f(o) { return o?.#x }", msg: "private name #x is not declared in an enclosing class", line: 1, col: 24},
 		{src: "function f() {\n  return {__proto__: 1, a, __proto__: 2} }", msg: "an object literal may have only one __proto__ property", line: 2, col: 28},
 		{src: "f(() => ({__proto__: x, __proto__: y}))", msg: "an object literal may have only one __proto__ property", line: 1, col: 25},
 		{src: "() => `${1}\n\\01`", msg: "invalid escape sequence in template literal", line: 1, col: 7},
 	}
 	for _, tc := range cases {
 		_, err := Parse(tc.src, Options{Module: tc.module})
+		if tc.msg == "" {
+			if err != nil {
+				t.Errorf("%q: %v", tc.src, err)
+			}
+			continue
+		}
 		pe, ok := err.(*Error)
 		if !ok {
 			t.Errorf("%q: got %v, want %q", tc.src, err, tc.msg)

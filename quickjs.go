@@ -1388,6 +1388,9 @@ func (r *Runtime) compileEval(source string, req vm.EvalRequest) (*bytecode.Func
 		copts.EvalScope = req.Scope.Bindings
 		copts.EvalWithDepth = req.Scope.WithDepth
 		copts.PrivateNames = req.Scope.PrivateNames
+		for _, pn := range req.Scope.PrivateNames {
+			popts.PrivateNames = append(popts.PrivateNames, pn.Name)
+		}
 		copts.ArgumentNames = req.Scope.ArgumentNames
 		copts.InFieldInit = req.Scope.InFieldInit
 		copts.AllowSuperProp = req.Scope.AllowSuperProp

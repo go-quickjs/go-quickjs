@@ -170,7 +170,8 @@ func (c *compiler) privateVisible(name string) bool {
 }
 
 // checkPrivateName reports a reference to a private name no enclosing class
-// declares.
+// declares. The parser rejects it (notePrivateRef); this holds for a tree
+// it did not make.
 func (c *compiler) checkPrivateName(pn *ast.PrivateName, pos int) {
 	if !c.privateVisible(pn.Name) {
 		c.errorf(pos, "private name #%s is not declared in an enclosing class", pn.Name)

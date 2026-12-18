@@ -580,6 +580,7 @@ func (p *parser) parseMemberTailIn(expr ast.Expr, allowCall, inChain bool) ast.E
 					p.errorf("a private name cannot be read through \"super\"")
 				}
 				name := &ast.PrivateName{Name: p.tok.Value, Start: p.tok.Pos}
+				p.notePrivateRef(name.Name, expr.Pos())
 				p.next()
 				expr = &ast.Member{Object: expr, Property: name, Start: int32(expr.Pos())}
 				p.grow()
@@ -659,6 +660,7 @@ func (p *parser) parseCallTail(expr ast.Expr, allowCall bool) ast.Expr {
 				var prop ast.Expr
 				if p.tok.Kind == lexer.PrivateIdent {
 					prop = &ast.PrivateName{Name: p.tok.Value, Start: p.tok.Pos}
+					p.notePrivateRef(p.tok.Value, expr.Pos())
 					p.next()
 				} else {
 					prop = p.parseIdentName()
@@ -757,6 +759,7 @@ func (p *parser) parsePrimary() ast.Expr {
 		if !p.isKeyword("in") || p.noIn {
 			p.errorAt(p.tok, "a private name is only valid as the left operand of \"in\"")
 		}
+		p.notePrivateRef(name.Name, start)
 		p.next()
 		relPrec := relationalPrec
 		right := p.parseBinaryFrom(p.parseOperandAt(relPrec), relPrec)
