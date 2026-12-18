@@ -148,6 +148,8 @@ func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
 		return left
 	}
 	op := p.tok.Value
+	// The operator's token is read past before the target is checked: an
+	// error in the token after it is the one reported first.
 	opTok := p.tok
 	p.next()
 
@@ -155,7 +157,7 @@ func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
 	case lexer.TokAssign:
 		// The left side of a plain assignment may be a destructuring pattern,
 		// which until now was parsed as an object or array literal.
-		p.checkAssignTarget(left, opTok)
+		p.checkAssignTarget(left, &opTok)
 		if !p.isCallTarget(left) {
 			left = p.toPattern(left, false)
 		}
@@ -163,11 +165,11 @@ func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
 		// A logical assignment may skip the store, so its target has to be
 		// one that can be stored to: a call is not, even in sloppy code.
 		if _, call := left.(*ast.Call); call {
-			p.errorAt(opTok, "invalid assignment target")
+			p.errorAt(&opTok, "invalid assignment target")
 		}
-		p.checkSimpleAssignTarget(left, opTok)
+		p.checkSimpleAssignTarget(left, &opTok)
 	default:
-		p.checkSimpleAssignTarget(left, opTok)
+		p.checkSimpleAssignTarget(left, &opTok)
 	}
 	right := p.parseAssign()
 	return p.nodes.assignOp(op, left, right)
@@ -179,7 +181,7 @@ func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
 // one and it is an expression again, and an expression that is not a reference
 // may not be assigned to -- which is also what rules out `(a = b) = c`, whose
 // left side looks like a pattern element but is not in a pattern.
-func (p *parser) checkAssignTarget(target ast.Expr, tok lexer.Token) {
+func (p *parser) checkAssignTarget(target ast.Expr, tok *lexer.Token) {
 	switch t := target.(type) {
 	case *ast.ArrayLit:
 		if !t.Paren {
@@ -200,7 +202,7 @@ func (p *parser) checkAssignTarget(target ast.Expr, tok lexer.Token) {
 
 // checkSimpleAssignTarget rejects assignment to anything that is not a
 // reference, which compound assignment and update operators require.
-func (p *parser) checkSimpleAssignTarget(target ast.Expr, tok lexer.Token) {
+func (p *parser) checkSimpleAssignTarget(target ast.Expr, tok *lexer.Token) {
 	switch t := target.(type) {
 	case *ast.Ident:
 		if p.strict && (t.Name == "eval" || t.Name == "arguments") {
@@ -408,8 +410,8 @@ func (p *parser) parseUnary() ast.Expr {
 				p.errorf("cannot delete a variable in strict mode")
 			}
 		}
-		if op == "delete" {
-			p.checkDeletePrivate(operand, opTok)
+		if code == lexer.KwDelete {
+			p.checkDeletePrivate(operand, &opTok)
 		}
 		return p.nodes.unaryOp(op, operand, start)
 
@@ -418,7 +420,7 @@ func (p *parser) parseUnary() ast.Expr {
 		opTok := p.tok
 		p.next()
 		operand := p.parseUnaryOperand()
-		p.checkSimpleAssignTarget(operand, opTok)
+		p.checkSimpleAssignTarget(operand, &opTok)
 		return p.nodes.updateOp(op, operand, true, start)
 	}
 
@@ -467,8 +469,7 @@ func (p *parser) parsePostfix() ast.Expr {
 	// A newline before a postfix operator triggers ASI, so `a\n++b` is two
 	// statements rather than a postfix increment.
 	if (p.tok.Code == lexer.TokInc || p.tok.Code == lexer.TokDec) && !p.tok.NewlineBefore && !p.bareArrow(expr) {
-		opTok := p.tok
-		p.checkSimpleAssignTarget(expr, opTok)
+		p.checkSimpleAssignTarget(expr, &p.tok)
 		op := p.tok.Value
 		p.next()
 		return p.nodes.updateOp(op, expr, false, expr.Pos())
@@ -766,7 +767,7 @@ func (p *parser) parsePrimary() ast.Expr {
 		lit := p.parseTemplate()
 		for _, q := range lit.Quasis {
 			if !q.Valid {
-				p.errorAt(at, "invalid escape sequence in template literal")
+				p.errorAt(&at, "invalid escape sequence in template literal")
 			}
 		}
 		return lit
@@ -783,7 +784,7 @@ func (p *parser) parsePrimary() ast.Expr {
 		name := &ast.PrivateName{Name: p.tok.Value, Start: start}
 		p.next()
 		if !p.isKeyword("in") || p.noIn {
-			p.errorAt(p.tok, "a private name is only valid as the left operand of \"in\"")
+			p.errorAt(&p.tok, "a private name is only valid as the left operand of \"in\"")
 		}
 		p.notePrivateRef(name.Name, start)
 		p.next()
@@ -1036,7 +1037,7 @@ func (p *parser) parseImportSource(start int) ast.Expr {
 // checkDeletePrivate rejects a delete of a private name, as a member or as
 // an optional chain's last link: a private name is not a key a program may
 // remove, as no object could carry it afterwards and nothing could ask.
-func (p *parser) checkDeletePrivate(operand ast.Expr, at lexer.Token) {
+func (p *parser) checkDeletePrivate(operand ast.Expr, at *lexer.Token) {
 	m, ok := operand.(*ast.Member)
 	if ch, chain := operand.(*ast.OptionalChain); chain {
 		m, ok = ch.Base.(*ast.Member)
@@ -1263,7 +1264,7 @@ func (p *parser) parseObjectProperty() ast.Property {
 	}
 	// A shorthand is an identifier reference, so a word that cannot be referred
 	// to where it stands cannot be one.
-	p.checkIdentReference(id.Name, p.tok)
+	p.checkIdentReference(id.Name, &p.tok)
 	p.nodes.numberIdent(id)
 	if p.tok.Code == lexer.TokAssign {
 		p.next()

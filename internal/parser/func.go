@@ -375,7 +375,7 @@ func (p *parser) tryParseSingleParamArrow() ast.Expr {
 		p.reset(m)
 		return nil
 	}
-	p.checkBindingName(nameTok.Value, nameTok)
+	p.checkBindingName(nameTok.Value, &nameTok)
 	params := p.nodes.oneExpr(p.nodes.name(nameTok.Value, nameTok.Pos))
 	return p.parseArrowBody(params, nameTok.Pos, false)
 }

@@ -171,11 +171,11 @@ func (p *parser) parseWithClause() string {
 		value := p.tok.Value
 		p.next()
 		if seen[key] {
-			p.errorAt(keyTok, "the import attribute %q is given twice", key)
+			p.errorAt(&keyTok, "the import attribute %q is given twice", key)
 		}
 		seen[key] = true
 		if key != "type" {
-			p.errorAt(keyTok, "unsupported import attribute %q", key)
+			p.errorAt(&keyTok, "unsupported import attribute %q", key)
 		}
 		typ = value
 		if !p.eatPunct(",") {
@@ -268,7 +268,7 @@ func (p *parser) parseExportDecl() ast.Stmt {
 		p.expectPunct("}")
 		// A clause may re-export from another module.
 		if stringLocal >= 0 && !p.isContextual("from") {
-			p.errorAt(lexer.Token{Pos: stringLocal}, "a local export name must be an identifier")
+			p.errorAt(&lexer.Token{Pos: stringLocal}, "a local export name must be an identifier")
 		}
 		if p.eatContextual("from") {
 			if p.tok.Kind != lexer.String {

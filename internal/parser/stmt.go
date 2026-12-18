@@ -134,7 +134,7 @@ func (p *parser) parseStatementBody() ast.Stmt {
 			p.next()
 			if p.tok.Code == lexer.TokColon {
 				if tok.Escaped && lexer.IsReservedWord(name) {
-					p.errorAt(tok, "%q is a reserved word", name)
+					p.errorAt(&tok, "%q is a reserved word", name)
 				}
 				p.next()
 				return p.parseLabeled(name, start, chain)
@@ -245,16 +245,19 @@ func (p *parser) parseVarDecl(kind ast.DeclKind) *ast.VarDecl {
 	decl.Kind, decl.Start = kind, start
 	mark := p.nodes.decls.begin()
 	for {
-		nameTok := p.tok
+		var nameTok lexer.Token
+		if kind != ast.DeclVar {
+			nameTok = p.tok
+		}
 		target := p.parseBindingTarget()
 		if kind != ast.DeclVar {
-			p.checkLexicalBindingTarget(target, nameTok)
+			p.checkLexicalBindingTarget(target, &nameTok)
 		}
 		if kind.IsUsing() {
 			// A using declaration binds names, not patterns: `using [x] = y`
 			// is not one, and neither is `using {x} = y`.
 			if _, ok := target.(*ast.Ident); !ok {
-				p.errorAt(nameTok, "a using declaration cannot destructure")
+				p.errorAt(&nameTok, "a using declaration cannot destructure")
 			}
 		}
 		var init ast.Expr
@@ -463,7 +466,7 @@ func (p *parser) parseFor() ast.Stmt {
 			// An assignment is not one, though toPattern would take it for
 			// a target with a default: `for (a = 0 in o)` is an error.
 			if _, assign := expr.(*ast.Assign); assign {
-				p.errorAt(p.tok, "invalid assignment target in for-in/of head")
+				p.errorAt(&p.tok, "invalid assignment target in for-in/of head")
 			}
 			if p.isCallTarget(expr) {
 				left = expr
@@ -708,7 +711,7 @@ func (p *parser) parseSwitch() ast.Stmt {
 // consumed; outer are the labels in front of this one, whose statement is
 // this one's.
 func (p *parser) parseLabeled(name string, start int, outer []string) ast.Stmt {
-	p.checkLabelName(name, p.tok)
+	p.checkLabelName(name, &p.tok)
 	if _, exists := p.labels[name]; exists {
 		p.errorf("label %q is already in scope", name)
 	}
@@ -786,7 +789,7 @@ func (p *parser) importIsExpression() bool {
 
 // checkLexicalBindingTarget validates every binding identifier introduced by
 // target without allocating an intermediate name slice.
-func (p *parser) checkLexicalBindingTarget(target ast.Expr, tok lexer.Token) {
+func (p *parser) checkLexicalBindingTarget(target ast.Expr, tok *lexer.Token) {
 	switch n := target.(type) {
 	case *ast.Ident:
 		p.checkLexicalBindingName(n.Name, tok)

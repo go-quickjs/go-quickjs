@@ -404,11 +404,11 @@ func (p *parser) fail(err error) {
 
 // errorf raises a syntax error at the current token.
 func (p *parser) errorf(format string, args ...any) {
-	p.errorAt(p.tok, "%s", fmt.Sprintf(format, args...))
+	p.errorAt(&p.tok, "%s", fmt.Sprintf(format, args...))
 }
 
 // errorAt raises a syntax error at a specific token.
-func (p *parser) errorAt(tok lexer.Token, format string, args ...any) {
+func (p *parser) errorAt(tok *lexer.Token, format string, args ...any) {
 	panic(&Error{
 		Msg:  fmt.Sprintf(format, args...),
 		Line: tok.Line,
@@ -569,7 +569,7 @@ func (p *parser) parseBindingIdent() *ast.Ident {
 		p.errorf("expected an identifier but found %s", p.tok)
 	}
 	name := p.tok.Value
-	p.checkBindingName(name, p.tok)
+	p.checkBindingName(name, &p.tok)
 	id := p.nodes.ident(name, p.tok.Pos)
 	p.next()
 	return id
@@ -581,7 +581,7 @@ func (p *parser) parseBindingIdent() *ast.Ident {
 // `let` itself is the notable one: it is legal as a var or function name even
 // in sloppy mode, but never as a lexical binding, because `let let` would be
 // ambiguous with the declaration keyword.
-func (p *parser) checkLexicalBindingName(name string, tok lexer.Token) {
+func (p *parser) checkLexicalBindingName(name string, tok *lexer.Token) {
 	if name == "let" {
 		p.errorAt(tok, "\"let\" cannot be the name of a lexical binding")
 	}
@@ -591,7 +591,7 @@ func (p *parser) checkLexicalBindingName(name string, tok lexer.Token) {
 // checkIdentReference rejects a name that cannot be referred to where it
 // stands, which a shorthand property is: `{implements}` is an identifier
 // reference, and strict mode reserves the word.
-func (p *parser) checkIdentReference(name string, tok lexer.Token) {
+func (p *parser) checkIdentReference(name string, tok *lexer.Token) {
 	if lexer.IsReservedWord(name) {
 		p.errorAt(tok, "%q is a reserved word", name)
 	}
@@ -611,7 +611,7 @@ func (p *parser) checkIdentReference(name string, tok lexer.Token) {
 }
 
 // checkBindingName rejects names that cannot be bound in the current context.
-func (p *parser) checkBindingName(name string, tok lexer.Token) {
+func (p *parser) checkBindingName(name string, tok *lexer.Token) {
 	// A reserved word written with an escape lexes as an identifier, because
 	// `\u0069f` is not the keyword `if`. It is still not a legal identifier
 	// though -- the restriction is on the name, not on how it was spelled --
@@ -653,7 +653,7 @@ func (p *parser) checkBindingName(name string, tok lexer.Token) {
 // A label is an IdentifierReference, so the same words that cannot be read as
 // identifiers cannot be used as labels either -- "yield" inside a generator,
 // "await" inside an async function or a module.
-func (p *parser) checkLabelName(name string, tok lexer.Token) {
+func (p *parser) checkLabelName(name string, tok *lexer.Token) {
 	switch {
 	case name == "yield" && (p.strict || p.allowYield):
 		p.errorAt(tok, "\"yield\" cannot be used as a label here")
@@ -740,7 +740,7 @@ func (p *parser) parseDirectivePrologue(end stmtListEnd) {
 		}
 	}
 	if p.strict && legacyTok.Kind == lexer.String {
-		p.errorAt(legacyTok, "this escape sequence is not allowed in strict mode")
+		p.errorAt(&legacyTok, "this escape sequence is not allowed in strict mode")
 	}
 }
 

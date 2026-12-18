@@ -17,7 +17,7 @@ func (p *parser) toPattern(e ast.Expr, binding bool) ast.Expr {
 	switch n := e.(type) {
 	case *ast.Ident:
 		if binding {
-			p.checkBindingName(n.Name, p.tok)
+			p.checkBindingName(n.Name, &p.tok)
 			return n
 		}
 		// An assignment target is an IdentifierReference, so it may not be a
