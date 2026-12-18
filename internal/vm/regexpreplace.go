@@ -833,7 +833,7 @@ func (b *captureReplacement) result(r *Runtime, s, tv *String, spans []int, piec
 		i, pos := 0, 0
 		for _, block := range b.blocks {
 			for len(block) > 0 {
-				d, n := binary.Varint(block)
+				d, n := captureDelta(block)
 				block = block[n:]
 				pos += int(d)
 				caps[i] = pos

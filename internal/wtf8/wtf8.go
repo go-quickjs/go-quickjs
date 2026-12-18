@@ -134,35 +134,6 @@ func ToUTF16(s string) []uint16 {
 	return out
 }
 
-// DecodeUTF16 decodes valid WTF-8 of known length in code units. The
-// caller has already validated the bytes and counted the units. In
-// particular a three-byte sequence may encode an unpaired surrogate.
-func DecodeUTF16(s string, length int) []uint16 {
-	out := make([]uint16, length)
-	for i, j := 0, 0; i < len(s); j++ {
-		c := s[i]
-		switch {
-		case c < 0x80:
-			out[j] = uint16(c)
-			i++
-		case c < 0xe0:
-			out[j] = uint16(c&31)<<6 | uint16(s[i+1]&63)
-			i += 2
-		case c < 0xf0:
-			out[j] = uint16(c&15)<<12 | uint16(s[i+1]&63)<<6 | uint16(s[i+2]&63)
-			i += 3
-		default:
-			v := uint32(c&7)<<18 | uint32(s[i+1]&63)<<12 | uint32(s[i+2]&63)<<6 | uint32(s[i+3]&63)
-			v -= 0x10000
-			out[j] = 0xd800 + uint16(v>>10)
-			j++
-			out[j] = 0xdc00 + uint16(v&1023)
-			i += 4
-		}
-	}
-	return out
-}
-
 // FromUTF16 converts UTF-16 code units to WTF-8.
 //
 // A valid surrogate pair is combined into a single code point, so that a string
@@ -493,4 +464,36 @@ func Join(a, b string) string {
 		}
 	}
 	return a + b
+}
+
+// DecodeUTF16 decodes valid WTF-8 of known length in code units. The
+// caller has already validated the bytes and counted the units. In
+// particular a three-byte sequence may encode an unpaired surrogate.
+//
+// It is last in the file, after Scan, so that Scan keeps its place in the
+// binary: json_parse_unicode spends a quarter of its instructions there.
+func DecodeUTF16(s string, length int) []uint16 {
+	out := make([]uint16, length)
+	for i, j := 0, 0; i < len(s); j++ {
+		c := s[i]
+		switch {
+		case c < 0x80:
+			out[j] = uint16(c)
+			i++
+		case c < 0xe0:
+			out[j] = uint16(c&31)<<6 | uint16(s[i+1]&63)
+			i += 2
+		case c < 0xf0:
+			out[j] = uint16(c&15)<<12 | uint16(s[i+1]&63)<<6 | uint16(s[i+2]&63)
+			i += 3
+		default:
+			v := uint32(c&7)<<18 | uint32(s[i+1]&63)<<12 | uint32(s[i+2]&63)<<6 | uint32(s[i+3]&63)
+			v -= 0x10000
+			out[j] = 0xd800 + uint16(v>>10)
+			j++
+			out[j] = 0xdc00 + uint16(v&1023)
+			i += 4
+		}
+	}
+	return out
 }
