@@ -44,12 +44,24 @@ const errRegs = "more than 65,536 registers"
 // code compiled so adds nothing to fn, whose tables are shared by the
 // runtimes running it by then: its names, constants and sites are the
 // RegCode's (RegCode.Names).
-func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record) *bytecode.RegLater {
+//
+// Where the function's text can be parsed again (src, reparseable), the
+// AST is let go of at DropAST, and the text is parsed again at the first
+// call: the record finds the new parse's nodes by their positions.
+func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, src Source) *bytecode.RegLater {
 	if w := why(fn); w != "" && !(w == "arguments" && simpleArguments(fn)) {
 		Refuse(fn, w)
 		return nil
 	}
-	return bytecode.NewRegLater(func() *bytecode.RegCode {
+	st := &laterAST{lit: lit}
+	make := func() *bytecode.RegCode {
+		lit := st.lit
+		if lit == nil {
+			if lit = reparse(fn, src); lit == nil {
+				Refuse(fn, "its text, parsed again")
+				return nil
+			}
+		}
 		sc := getScratch()
 		defer putScratch(sc)
 		// The view is the scratch's, which nothing compiled keeps.
@@ -70,7 +82,92 @@ func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record) *bytecode.RegLa
 		}
 		sc.viewNames, sc.viewConsts = view.Names, view.Constants
 		return rc
-	})
+	}
+	if !reparseable(lit, fn, src) || rec.keepsAST() {
+		return bytecode.NewRegLater(make)
+	}
+	l := bytecode.NewRegLaterDropping(make, func() { st.lit, st.group = nil, nil })
+	if ReparseAlways {
+		l.DropAST()
+	} else if src.Group != nil {
+		st.group = src.Group
+		src.Group.laters = append(src.Group.laters, l)
+	}
+	return l
+}
+
+// appendSkips appends to skip the spans of the function declarations and
+// expressions and arrows written in fn, and in the other functions written
+// in it (methods, accessors, constructors), whose text a parse of fn's
+// text gives.
+func appendSkips(skip []ast.Span, fn *bytecode.Function) []ast.Span {
+	for _, c := range fn.Constants {
+		if c.Kind != bytecode.ConstFunction || c.Fn == nil {
+			continue
+		}
+		switch c.Fn.Kind {
+		case bytecode.KindNormal, bytecode.KindArrow:
+			skip = append(skip, ast.Span{Start: c.Fn.Start, End: c.Fn.Start + int32(len(c.Fn.Text))})
+		default:
+			skip = appendSkips(skip, c.Fn)
+		}
+	}
+	return skip
+}
+
+// laterAST is the AST Later's code is compiled from, nil once let go of,
+// and the group of the compile's functions it is let go of with
+// (AgeASTs), which the function keeps until then.
+type laterAST struct {
+	lit   *ast.FuncLit
+	group *ASTGroup
+}
+
+// ReparseAlways, a tool's switch (compilediff -reparse), has every function
+// whose text can be parsed again let go of its AST as it is given its
+// lazy code, so that its code is compiled from its text parsed again.
+var ReparseAlways bool
+
+// Source is what parsing a function's text again needs: the text it was
+// parsed from, and what it takes from the code around it; and the group of
+// its compile's functions it lets go of its AST with (AgeASTs).
+type Source struct {
+	Text  string
+	Opts  ast.FunctionOptions
+	Group *ASTGroup
+}
+
+// reparseable reports whether lit, fn's AST, can be let go of and fn's
+// text parsed again in its place: a function declaration or expression,
+// or an arrow, that the parser made from the text, not the walk (a class's
+// constructor, field initializers and static blocks are the walk's), in
+// code not compiled for a debugger.
+func reparseable(lit *ast.FuncLit, fn *bytecode.Function, src Source) bool {
+	if src.Text == "" || fn.Debug != nil || lit.Kind != ast.FuncNormal && lit.Kind != ast.FuncArrow {
+		return false
+	}
+	if lit.Start < 0 || lit.End > len(src.Text) || lit.Start >= lit.End {
+		return false
+	}
+	return src.Text[lit.Start:lit.End] == fn.Text && int(fn.Start) == lit.Start
+}
+
+// reparse parses fn's text again, nil where it cannot. The functions
+// written in it are compiled already, and their bodies are not parsed
+// (ast.FunctionOptions.Skip): the code compiled here makes their
+// closures and reads nothing else of them.
+func reparse(fn *bytecode.Function, src Source) *ast.FuncLit {
+	opts := src.Opts
+	opts.Skip = appendSkips(make([]ast.Span, 0, 8), fn)
+	slices.SortFunc(opts.Skip, func(a, b ast.Span) int { return int(a.Start) - int(b.Start) })
+	if ast.ParseFunction == nil {
+		return nil
+	}
+	lit, err := ast.ParseFunction(src.Text, int(fn.Start), int(fn.Start)+len(fn.Text), opts)
+	if err != nil {
+		return nil
+	}
+	return lit
 }
 
 // compile compiles lit into register code with the tables of fn, which
@@ -2407,7 +2504,7 @@ func (g *gen) typeofOperand(e ast.Expr) int {
 	if !ok {
 		return g.expr(e, -1)
 	}
-	if g.withs[keyOf(id)] != nil {
+	if g.withs[g.rec.keyOf(id)] != nil {
 		g.probeOp(id, bytecode.OpWithTypeof)
 		d := g.alloc()
 		g.probed(id, bytecode.RWithGet, d, func() { g.place(g.typeofOperand(id), d) })
@@ -3504,7 +3601,7 @@ func (g *gen) readStore(m *ast.Member, pos int, w bytecode.RInstr) {
 // id names, which the record may give the store's own resolution rather
 // than a read of its own.
 func (g *gen) readForWrite(id *ast.Ident, dst int) int {
-	if w := g.withs[keyOf(id)]; w != nil && g.rec.writeRes(id).Kind == ResWith {
+	if w := g.withs[g.rec.keyOf(id)]; w != nil && g.rec.writeRes(id).Kind == ResWith {
 		g.withRefFor(id)
 		return g.refRead(id, g.withRefs[id], dst)
 	}
@@ -3807,7 +3904,7 @@ func (g *gen) directEval(n *ast.Call, idx uint32, dst int) int {
 		g.into(n.Callee, w)
 		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
 	}
-	if id, ok := n.Callee.(*ast.Ident); ok && g.withs[keyOf(id)] != nil {
+	if id, ok := n.Callee.(*ast.Ident); ok && g.withs[g.rec.keyOf(id)] != nil {
 		// A with object's own eval is called with it as the receiver.
 		g.probeOp(id, bytecode.OpWithGetThis)
 		g.probed(id, bytecode.RWithGetThis, w, static)
@@ -3925,7 +4022,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 			}
 		}
 	case *ast.Ident:
-		if wn := g.withs[keyOf(c)]; wn != nil && wn.probe.Op == bytecode.OpWithGetThis {
+		if wn := g.withs[g.rec.keyOf(c)]; wn != nil && wn.probe.Op == bytecode.OpWithGetThis {
 			// Through the object that has the name, which is the call's
 			// receiver (with_get_this).
 			g.probed(c, bytecode.RWithGetThis, w, func() {

@@ -1149,6 +1149,10 @@ type RegLater struct {
 	// make compiles the code, holding what the compiler recorded until
 	// then; it is dropped once it has run.
 	make func() *RegCode
+	// drop, where not nil, lets go of what make holds that make can make
+	// again, the function's AST, parsed again at the first call
+	// (regcomp.Later); dropped with make.
+	drop func()
 	// typed is the function's typed code, compiled when first asked for
 	// (RegTypedCode), or nil: kept here rather than in Function, which
 	// stays the size it was.
@@ -1166,6 +1170,37 @@ func RegNone() *RegLater {
 // NewRegLater returns the register code that make compiles when first
 // asked for.
 func NewRegLater(make func() *RegCode) *RegLater { return &RegLater{make: make} }
+
+// NewRegLaterDropping is NewRegLater with drop, which lets go of what
+// make holds that it can make again (DropAST).
+func NewRegLaterDropping(make func() *RegCode, drop func()) *RegLater {
+	return &RegLater{make: make, drop: drop}
+}
+
+// KeepAST has l's make keep what it holds until it runs: DropAST does
+// nothing from then on. What else compiles from the same AST (typed code)
+// keeps it anyway.
+func (l *RegLater) KeepAST() {
+	l.mu.Lock()
+	l.drop = nil
+	l.mu.Unlock()
+}
+
+// DropAST lets go of what l's make holds that make can make again -- the
+// function's AST -- where l is not compiled yet nor being compiled, and
+// reports whether it did. It may be called from any goroutine.
+func (l *RegLater) DropAST() bool {
+	if l == nil || l.done.Load() || !l.mu.TryLock() {
+		return false
+	}
+	defer l.mu.Unlock()
+	if l.done.Load() || l.drop == nil {
+		return false
+	}
+	l.drop()
+	l.drop = nil
+	return true
+}
 
 // RegReady returns rc, register code compiled already, as a RegLater, or
 // nil where rc is nil.
@@ -1196,7 +1231,7 @@ func (l *RegLater) code() *RegCode {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.done.Load() {
-		l.rc, l.make = l.make(), nil
+		l.rc, l.make, l.drop = l.make(), nil, nil
 		l.done.Store(true)
 	}
 	return l.rc

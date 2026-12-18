@@ -383,6 +383,11 @@ first difference by file, mode, function and line.
   (a name, a constant, a site by its kind and name), so that a change that
   numbers a function's tables anew compares by its code; `-nopos` without
   positions, `-noleaf` without leaf kinds.
+- `-reparse` (this side alone) compiles every function that can let go of
+  its AST from its text parsed again, as a function first called after
+  the aging does (docs/register-interpreter.md, "Compiled at the first
+  call"): compared with the same revision, the same output says the parse
+  again gives the code the AST gives.
 
 ```sh
 go run ./internal/cmd/compilediff -base origin/main -mutants 8 /tmp/octane /tmp/test262/test

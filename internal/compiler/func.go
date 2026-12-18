@@ -17,6 +17,9 @@ func (c *compiler) compileFunctionLiteral(fn *ast.FuncLit, inferredName string) 
 	c.traceName = ""
 	sub := newCompiler(c, c.opts)
 	sub.reg = regcomp.NewRecord(fn.Idents)
+	if fn.Kind == ast.FuncArrow {
+		sub.reg.SetArrowParams(fn.ParamsEnd)
+	}
 	sub.lit = fn
 	sub.validateAsm(fn)
 	sub.fn.Strict = fn.Strict || c.fn.Strict
@@ -45,7 +48,7 @@ func (c *compiler) compileFunctionLiteral(fn *ast.FuncLit, inferredName string) 
 		// Compiled at the function's first call: one never called is
 		// never compiled (docs/register-interpreter.md, "Compiled at the
 		// first call").
-		compiled.Reg = regcomp.Later(fn, compiled, rec)
+		compiled.Reg = regcomp.Later(fn, compiled, rec, c.reparseSource())
 		c.setTyped(fn, compiled, rec)
 	} else if rec != nil {
 		regcomp.Refuse(compiled, "a name the record resolves two ways")
@@ -1148,4 +1151,25 @@ func declaresArguments(body []ast.Stmt) bool {
 		}
 	}
 	return false
+}
+
+// reparseSource is what parsing again the text of a function written in
+// the code c compiles needs (regcomp.Later): the source, and what the
+// parse takes from c's code.
+func (c *compiler) reparseSource() regcomp.Source {
+	module, root := false, c
+	for x := c; x != nil; x = x.parent {
+		module = module || x.module != nil
+		root = x
+	}
+	if root.astGroup == nil {
+		root.astGroup = new(regcomp.ASTGroup)
+	}
+	return regcomp.Source{Text: c.opts.Text, Group: root.astGroup, Opts: ast.FunctionOptions{
+		Strict:     c.fn.Strict,
+		Module:     module,
+		NodeQuirks: c.opts.NodeQuirks,
+		Await:      c.fn.Async || module && c.fn.TopLevel,
+		Yield:      c.fn.Generator,
+	}}
 }

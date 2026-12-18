@@ -352,7 +352,7 @@ func (g *gen) spreadCall(n *ast.Call, dst int) int {
 			// At the call's position: the read has none of its own.
 			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(w), r16(w+1), g.propSite(bytecode.OpGetProp, g.nameIdx(name))))
 		}
-	} else if id, ok := n.Callee.(*ast.Ident); ok && g.withs[keyOf(id)] != nil {
+	} else if id, ok := n.Callee.(*ast.Ident); ok && g.withs[g.rec.keyOf(id)] != nil {
 		// Through a with object, which is the receiver where it has the
 		// name (with_get_this), as a call's without a spread.
 		g.probeOp(id, bytecode.OpWithGetThis)

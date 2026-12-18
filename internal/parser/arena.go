@@ -63,6 +63,14 @@ func (s *slab[T]) alloc() *T {
 // later copies it rather than writing over the list after it.
 type lists[T any] struct {
 	scratch []T
+	// block is the block finished lists are handed out of: the arena's,
+	// whose blocks a function with blocks of its own swaps (ownBlocks).
+	block *listBlock[T]
+}
+
+// listBlock is a block lists are handed out of, and the capacity of the
+// next.
+type listBlock[T any] struct {
 	buf     []T
 	nextCap int
 }
@@ -97,17 +105,18 @@ func (l *lists[T]) finish(mark int) []T {
 	if n == 0 {
 		return nil
 	}
-	if cap(l.buf)-len(l.buf) < n {
-		if l.nextCap < listMax {
-			l.nextCap = max(l.nextCap*2, listMin)
+	b := l.block
+	if cap(b.buf)-len(b.buf) < n {
+		if b.nextCap < listMax {
+			b.nextCap = max(b.nextCap*2, listMin)
 		}
-		l.buf = make([]T, 0, max(n, l.nextCap))
+		b.buf = make([]T, 0, max(n, b.nextCap))
 	}
-	start := len(l.buf)
-	l.buf = append(l.buf, items...)
+	start := len(b.buf)
+	b.buf = append(b.buf, items...)
 	clear(items)
 	l.scratch = l.scratch[:mark]
-	return l.buf[start:len(l.buf):len(l.buf)]
+	return b.buf[start:len(b.buf):len(b.buf)]
 }
 
 // listScratch is a parse's lists' scratch stacks, kept from one parse for
@@ -130,6 +139,8 @@ func (a *arena) takeScratch() {
 	s := listScratchPool.Get().(*listScratch)
 	a.exprs.scratch, a.stmts.scratch = s.exprs, s.stmts
 	a.decls.scratch, a.props.scratch = s.decls, s.props
+	a.exprs.block, a.stmts.block = &a.exprBlock, &a.stmtBlock
+	a.decls.block, a.props.block = &a.declBlock, &a.propBlock
 	a.scratch = s
 }
 
@@ -161,10 +172,25 @@ func (l *lists[T]) truncate(mark int) {
 // Rarer nodes -- classes, templates, switch statements -- are allocated
 // individually, because a slab for them would waste more than it saves.
 type arena struct {
-	idents slab[ast.Ident]
+	nodeBlocks
 	// nIdents is how many identifiers the function being parsed has
 	// numbered (ast.Ident.ID).
-	nIdents  uint32
+	nIdents uint32
+
+	exprs lists[ast.Expr]
+	stmts lists[ast.Stmt]
+	decls lists[ast.Declarator]
+	props lists[ast.Property]
+	// scratch is where the lists' scratch stacks came from (takeScratch).
+	scratch *listScratch
+	// spare are blocks sets ownBlocks saved the code around a function in
+	// and endOwnBlocks emptied, for the next to reuse.
+	spare []*nodeBlocks
+}
+
+// nodeBlocks are the blocks an arena hands nodes and lists out of.
+type nodeBlocks struct {
+	idents   slab[ast.Ident]
 	numbers  slab[ast.NumberLit]
 	strings  slab[ast.StringLit]
 	binary   slab[ast.Binary]
@@ -186,12 +212,40 @@ type arena struct {
 	thises   slab[ast.This]
 	bools    slab[ast.BoolLit]
 
-	exprs lists[ast.Expr]
-	stmts lists[ast.Stmt]
-	decls lists[ast.Declarator]
-	props lists[ast.Property]
-	// scratch is where the lists' scratch stacks came from (takeScratch).
-	scratch *listScratch
+	exprBlock listBlock[ast.Expr]
+	stmtBlock listBlock[ast.Stmt]
+	declBlock listBlock[ast.Declarator]
+	propBlock listBlock[ast.Property]
+}
+
+// ownBlocks gives what is parsed from here on blocks of its own, and
+// returns the blocks of the code around it, which endOwnBlocks puts back.
+//
+// A block lives while any node in it does, and its nodes keep what they
+// point to: a node kept in a block other functions' nodes share keeps
+// theirs, and through them nearly the whole program. A function whose AST
+// is let go of when it is not called (the compiler's regcomp.AgeASTs)
+// shares blocks with the code around it; what keeps its AST -- a method, an
+// accessor, a constructor, and the field initializers and static blocks
+// the compiler makes functions of -- is parsed into blocks of its own, and
+// keeps its own nodes alone.
+func (a *arena) ownBlocks() *nodeBlocks {
+	var b *nodeBlocks
+	if n := len(a.spare); n > 0 {
+		b, a.spare = a.spare[n-1], a.spare[:n-1]
+	} else {
+		b = new(nodeBlocks)
+	}
+	*b, a.nodeBlocks = a.nodeBlocks, nodeBlocks{}
+	return b
+}
+
+// endOwnBlocks puts back b, the blocks of the code around what ownBlocks
+// gave blocks of its own.
+func (a *arena) endOwnBlocks(b *nodeBlocks) {
+	a.nodeBlocks = *b
+	*b = nodeBlocks{}
+	a.spare = append(a.spare, b)
 }
 
 func (a *arena) ident(name string, start int) *ast.Ident {

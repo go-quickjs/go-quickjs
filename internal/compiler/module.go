@@ -94,9 +94,10 @@ func CompileModule(prog *ast.Program, opts Options) (fn *bytecode.Function, info
 	c.compileStatements(prog.Body)
 
 	c.finish()
-	rec := c.reg
+	rec, group := c.reg, c.astGroup
 	fn = c.done()
 	regTopCode(prog.Body, fn, rec)
+	regcomp.AgeASTs(group)
 	return fn, info, nil
 }
 
@@ -333,9 +334,10 @@ func compileModuleInit(prog *ast.Program, opts Options, info *ModuleInfo, script
 	c.hoistModuleBindings(prog.Body)
 	c.hoistBlockDeclarations(prog.Body, true)
 	c.finish()
-	rec := c.reg
+	rec, group := c.reg, c.astGroup
 	fn := c.done()
 	regTopCode(nil, fn, rec)
+	regcomp.AgeASTs(group)
 	return fn
 }
 

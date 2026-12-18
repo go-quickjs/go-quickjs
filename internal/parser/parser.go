@@ -151,6 +151,10 @@ type parser struct {
 	// production that enters is at its depth, and a node a chain adds is a
 	// level above what it joins (grow), its earlier links and its operand.
 	peak int
+	// skip are the functions whose bodies a parse of one function's text
+	// skips (ast.FunctionOptions.Skip), sorted by their starts; nil in a
+	// parse of a whole script.
+	skip []ast.Span
 }
 
 // maxNestingDepth is the deepest expression or statement nesting accepted:

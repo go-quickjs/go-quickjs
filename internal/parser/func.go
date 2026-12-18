@@ -51,6 +51,9 @@ func (p *parser) parseFunctionRest(start int, kind ast.FuncKind, async, generato
 // parseFunctionParamsAndBody parses a parameter list and body under the
 // context that fn's flags imply.
 func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
+	if p.skip != nil && p.skipBody(fn) {
+		return
+	}
 	ctx := p.saveContext()
 	defer p.restoreContext(ctx)
 
@@ -81,12 +84,26 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 		p.allowSuperCall = false
 	}
 
+	var around *nodeBlocks
+	if ownsBlocks(fn.Kind) {
+		around = p.nodes.ownBlocks()
+	}
 	outer := p.nodes.beginIdents()
 	fn.Params = p.parseParams()
 	fn.Body = p.parseFunctionBody(fn)
 	fn.Idents = p.nodes.endIdents(outer)
+	if around != nil {
+		p.nodes.endOwnBlocks(around)
+	}
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
+}
+
+// ownsBlocks reports whether a function of kind is parsed into blocks of
+// its own (arena.ownBlocks): a method, an accessor or a constructor, which
+// keeps its AST until it is called.
+func ownsBlocks(kind ast.FuncKind) bool {
+	return kind != ast.FuncNormal && kind != ast.FuncArrow
 }
 
 // checkParamNames rejects a parameter list that binds a name twice.
@@ -312,13 +329,22 @@ func (p *parser) tryParseSingleParamArrow() ast.Expr {
 // parseArrowBody parses `=> body`, which is either a concise expression body or
 // a brace-enclosed statement body.
 func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Expr {
+	arrow := p.tok.Pos
 	p.expectPunct("=>")
 
 	fn := &ast.FuncLit{
-		Params: params,
-		Kind:   ast.FuncArrow,
-		Async:  async,
-		Start:  start,
+		Params:    params,
+		Kind:      ast.FuncArrow,
+		Async:     async,
+		Start:     start,
+		ParamsEnd: int32(arrow),
+	}
+	if p.skip != nil {
+		concise := !p.isPunct("{")
+		if p.skipBody(fn) {
+			fn.ExprBody = concise
+			return fn
+		}
 	}
 
 	ctx := p.saveContext()
@@ -756,7 +782,11 @@ func (p *parser) parseClassMember(cls *ast.ClassLit, sawConstructor *bool, priva
 		p.noArguments = true
 		p.noAwaitIdent = true
 		p.labels = nil
+		// What the compiler makes a function of keeps its AST, in blocks
+		// of its own (arena.ownBlocks).
+		around := p.nodes.ownBlocks()
 		field.Value = p.parseAssign()
+		p.nodes.endOwnBlocks(around)
 		p.restoreContext(ctx)
 	}
 	p.semicolon()
@@ -785,7 +815,11 @@ func (p *parser) parseStaticBlock() []ast.Stmt {
 	p.labels = nil
 
 	p.expectPunct("{")
+	// The compiler makes a function of it, which keeps its AST, in blocks
+	// of its own (arena.ownBlocks).
+	around := p.nodes.ownBlocks()
 	body := p.parseStatements(func() bool { return p.isPunct("}") })
+	p.nodes.endOwnBlocks(around)
 	p.expectPunct("}")
 	return body
 }

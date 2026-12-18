@@ -17,7 +17,9 @@ type notedIdent struct {
 }
 
 // noted is id as a notedIdent.
-func noted(id *ast.Ident) notedIdent { return notedIdent{key: keyOf(id), num: id.ID(), name: id.Name} }
+func (r *Record) noted(id *ast.Ident) notedIdent {
+	return notedIdent{key: r.keyOf(id), num: r.num(id), name: id.Name}
+}
 
 // argumentsNotes is the walk's notes of r's possible arguments aliases,
 // or nil.
@@ -141,7 +143,7 @@ func (r *Record) NoteArgumentsAliases(body []ast.Stmt) {
 				if x.arguments == nil {
 					x.arguments = &argumentsNotes{}
 				}
-				x.arguments.aliases = append(x.arguments.aliases, [2]notedIdent{noted(id), noted(src)})
+				x.arguments.aliases = append(x.arguments.aliases, [2]notedIdent{r.noted(id), r.noted(src)})
 			}
 		}
 	}
@@ -168,5 +170,5 @@ func (r *Record) NoteArgumentsRead(m *ast.Member) {
 			return
 		}
 	}
-	notes.reads = append(notes.reads, noted(id))
+	notes.reads = append(notes.reads, r.noted(id))
 }

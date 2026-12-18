@@ -102,7 +102,7 @@ type Record struct {
 	// (localAppend) or to an upvalue (ownedAppend), and Freezes the reads
 	// of a binding an append grows that a str_freeze follows: what reads
 	// one and may keep it must not see it grow after.
-	Appends map[int32]ast.Expr
+	Appends map[int32]appendSide
 	Freezes map[identKey]bool
 	// Catches is the slot of each catch clause's binding, where it
 	// is an identifier.
@@ -159,14 +159,17 @@ type Record struct {
 	// rare is what few functions have, apart, so that every function's
 	// record stays in its size class.
 	rare *recordRare
+	// arrowParams is, for an arrow, where its parameters end (num).
+	arrowParams int32
 	// checked is, where QJS_RECORDCHECK is set, the node each key was
 	// noted for (check).
 	checked map[checkKey]unsafe.Pointer
 
-	// finallies are the finally clauses the walk has walked a copy of,
+	// finallies are the finally clauses the walk has walked a copy of, by
+	// their first statements' positions,
 	// and quiet how many copies other than a clause's first are being
 	// walked: the notes made there are dropped (BeginFinally).
-	finallies map[ast.Stmt]bool
+	finallies map[int32]bool
 	quiet     int
 }
 
@@ -182,11 +185,11 @@ func (r *Record) BeginFinally(list []ast.Stmt) func() {
 	if r == nil || len(list) == 0 {
 		return func() {}
 	}
-	if !r.finallies[list[0]] {
+	if at := int32(list[0].Pos()); !r.finallies[at] {
 		if r.finallies == nil {
-			r.finallies = map[ast.Stmt]bool{}
+			r.finallies = map[int32]bool{}
 		}
-		r.finallies[list[0]] = true
+		r.finallies[at] = true
 		return func() {}
 	}
 	r.quiet++
@@ -249,6 +252,13 @@ type recordRare struct {
 	// declaration of an identifier of its own that the walk walked in
 	// its place (ForInInit).
 	forInInits map[int32]*ast.VarDecl
+}
+
+// keepsAST reports whether r keeps nodes of its function's AST, which a
+// parse of the text again would not give: the declarations the walk made
+// in place of Annex B's for-in initializers (forInInits).
+func (r *Record) keepsAST() bool {
+	return r != nil && r.rare != nil && r.rare.forInInits != nil
 }
 
 // rareOf is r's rare part, made on its first use.
@@ -380,11 +390,30 @@ type identKey struct {
 
 // keyOf is id's key. An identifier with a number is the only one of its
 // number at its position, and is keyed with no name.
-func keyOf(id *ast.Ident) identKey {
-	if n := id.ID(); n > 0 {
+func (r *Record) keyOf(id *ast.Ident) identKey {
+	if n := r.num(id); n > 0 {
 		return identKey{start: id.Start, num: n}
 	}
 	return identKey{start: id.Start, name: nameHash(id.Name)}
+}
+
+// num is id's number in the function (ast.Ident.ID), or none, 0, for an
+// identifier of an arrow's parameters, numbered as the code around the
+// arrow (ast.FuncLit.ParamsEnd): a parse of the arrow's text alone
+// numbers them otherwise, and the record keys them by position and name.
+func (r *Record) num(id *ast.Ident) uint32 {
+	if id.Start < r.arrowParams {
+		return 0
+	}
+	return id.ID()
+}
+
+// SetArrowParams records that the function is an arrow whose parameters
+// end at end, its => (ast.FuncLit.ParamsEnd).
+func (r *Record) SetArrowParams(end int32) {
+	if r != nil {
+		r.arrowParams = end
+	}
 }
 
 // nameHash is name's FNV-1a hash, which stands for it in a key: a key of
@@ -417,7 +446,7 @@ type slotRes struct {
 
 // slot is id's slot, or nil where it has none and add is false.
 func (r *Record) slot(id *ast.Ident, add bool) *identSlot {
-	if n := id.ID(); n > 0 && int(n) <= len(r.slots) {
+	if n := r.num(id); n > 0 && int(n) <= len(r.slots) {
 		s := &r.slots[n-1]
 		switch s.at {
 		case id.Start + 1:
@@ -430,7 +459,7 @@ func (r *Record) slot(id *ast.Ident, add bool) *identSlot {
 			return s
 		}
 	}
-	return r.moreOf(keyOf(id), add)
+	return r.moreOf(r.keyOf(id), add)
 }
 
 // slotOf is the slot of the identifier of key k and number n (ast.Ident.ID),
@@ -471,11 +500,11 @@ func (r *Record) moreOf(k identKey, add bool) *identSlot {
 // litKey is the key of identifier id, or *kk where kk is not nil: made
 // only where a literal is looked up, so that a resolution noted or read
 // hashes no name.
-func litKey(id *ast.Ident, kk *identKey) identKey {
+func (r *Record) litKey(id *ast.Ident, kk *identKey) identKey {
 	if kk != nil {
 		return *kk
 	}
-	return keyOf(id)
+	return r.keyOf(id)
 }
 
 // res is the Res in v, of identifier id or of key *kk: its read's, with
@@ -483,7 +512,7 @@ func litKey(id *ast.Ident, kk *identKey) identKey {
 func (r *Record) res(id *ast.Ident, kk *identKey, v slotRes, read bool) Res {
 	res := Res{Kind: v.kind, Index: v.index}
 	if read && v.kind == ResLiteral && r.lits != nil {
-		res.Lit = r.lits[litKey(id, kk)]
+		res.Lit = r.lits[r.litKey(id, kk)]
 	}
 	return res
 }
@@ -500,9 +529,9 @@ func (r *Record) put(id *ast.Ident, kk *identKey, v *slotRes, res Res, read bool
 		if r.lits == nil {
 			r.lits = map[identKey]ast.Expr{}
 		}
-		r.lits[litKey(id, kk)] = res.Lit
+		r.lits[r.litKey(id, kk)] = res.Lit
 	case r.lits != nil:
-		delete(r.lits, litKey(id, kk))
+		delete(r.lits, r.litKey(id, kk))
 	}
 }
 
@@ -648,23 +677,53 @@ func (r *Record) NoteTop(op TopOp) {
 	}
 }
 
+// appendSide is which of an assignment's expressions is the operand it
+// appends (NoteAppend): its value, or the left or the right operand of
+// the sum it assigns. The record keeps the side, not the node, which a
+// parse of the same text gives again.
+type appendSide uint8
+
+const (
+	appendNone appendSide = iota
+	appendValue
+	appendLeft
+	appendRight
+)
+
 // NoteAppend records the operand n appends to a local or an upvalue.
 func (r *Record) NoteAppend(n *ast.Assign, operand ast.Expr) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
 	if r.Appends == nil {
-		r.Appends = map[int32]ast.Expr{}
+		r.Appends = map[int32]appendSide{}
 	}
 	if r.checked != nil {
 		r.check(kAppend, identKey{start: n.Start}, unsafe.Pointer(n))
 	}
-	r.Appends[n.Start] = operand
+	side := appendValue
+	if sum, ok := n.Value.(*ast.Binary); ok && operand != n.Value {
+		switch operand {
+		case sum.Left:
+			side = appendLeft
+		case sum.Right:
+			side = appendRight
+		}
+	}
+	r.Appends[n.Start] = side
 }
 
 // AppendOf is the operand assignment n appends (NoteAppend), or nil.
 func (r *Record) AppendOf(n *ast.Assign) ast.Expr {
-	return r.Appends[n.Start]
+	switch r.Appends[n.Start] {
+	case appendValue:
+		return n.Value
+	case appendLeft:
+		return n.Value.(*ast.Binary).Left
+	case appendRight:
+		return n.Value.(*ast.Binary).Right
+	}
+	return nil
 }
 
 // NoteTail records that call n is in tail position.
@@ -735,14 +794,14 @@ func (r *Record) NoteWith(id *ast.Ident, p WithProbe) {
 	if r.Withs == nil {
 		r.Withs = map[identKey]withNote{}
 	}
-	k := keyOf(id)
+	k := r.keyOf(id)
 	if r.checked != nil {
 		r.check(kWith, k, unsafe.Pointer(id))
 	}
 	if old, ok := r.Withs[k]; ok && old.probe != p {
 		r.Bail = true
 	}
-	r.Withs[k] = withNote{probe: p, num: id.ID()}
+	r.Withs[k] = withNote{probe: p, num: r.num(id)}
 }
 
 // NoteCatch records that the binding of catch clause c is in slot.
@@ -795,7 +854,7 @@ func (r *Record) NoteFreeze(id *ast.Ident) {
 	if r.Freezes == nil {
 		r.Freezes = map[identKey]bool{}
 	}
-	k := keyOf(id)
+	k := r.keyOf(id)
 	if r.checked != nil {
 		r.check(kFreeze, k, unsafe.Pointer(id))
 	}
@@ -804,7 +863,7 @@ func (r *Record) NoteFreeze(id *ast.Ident) {
 
 // Frozen reports whether read id is followed by a str_freeze (NoteFreeze).
 func (r *Record) Frozen(id *ast.Ident) bool {
-	return r.Freezes != nil && r.Freezes[keyOf(id)]
+	return r.Freezes != nil && r.Freezes[r.keyOf(id)]
 }
 
 // NoteRead records a read of id.
@@ -813,7 +872,7 @@ func (r *Record) NoteRead(id *ast.Ident, res Res) {
 		return
 	}
 	if r.checked != nil {
-		r.check(kIdent, keyOf(id), unsafe.Pointer(id))
+		r.check(kIdent, r.keyOf(id), unsafe.Pointer(id))
 	}
 	s := r.slot(id, true)
 	if s.read.set && r.res(id, nil, s.read, true) != res {
@@ -828,7 +887,7 @@ func (r *Record) NoteWrite(id *ast.Ident, res Res) {
 		return
 	}
 	if r.checked != nil {
-		r.check(kIdent, keyOf(id), unsafe.Pointer(id))
+		r.check(kIdent, r.keyOf(id), unsafe.Pointer(id))
 	}
 	s := r.slot(id, true)
 	if s.write.set && r.res(id, nil, s.write, false) != res {

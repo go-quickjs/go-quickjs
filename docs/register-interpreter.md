@@ -489,6 +489,34 @@ record and the AST in a `bytecode.RegLater` until then, and
 functions are shared by the runtimes running it. Script and module code,
 which runs at once, is compiled with them.
 
+A function not called by the time the collector has run twice since its
+compile (`regcomp.ASTAge`) lets go of its AST (`regcomp.AgeASTs`), and
+its first call parses its text again (`parser.ParseFunction`). The record
+is keyed by positions in the script, which a parse of the same text gives
+again: an identifier by its position and its number in its function, an
+arrow's parameters, numbered in the code around the arrow, by position and
+name. It keeps no node of an AST: an append's operand is kept as which side
+of the sum it is, a const's literal as a copy. The parse reads the text up
+to the function's end alone, and skips the bodies of the functions written
+in it, which are compiled already: the code compiled from it only makes
+their closures. A compile's functions are let go of together, a group each
+function keeps until then and the aging holds weakly; a call that compiles
+meanwhile is not waited for (`RegLater.DropAST`'s `TryLock`).
+
+What cannot be parsed again as it was keeps its AST: code compiled for a
+debugger, a method, an accessor or a constructor, what the walk makes a
+function of (a class's field initializers and static blocks, a default
+constructor), an asm.js module's functions, whose typed code compiles from
+the AST too, and a function with an Annex B for-in initializer the walk
+declares in its place. The parser puts a method's, an accessor's, a
+constructor's, a field initializer's and a static block's nodes in blocks
+of their own (`arena.ownBlocks`): a block lives while any node in it does
+and keeps what its nodes point to, so a kept function sharing blocks with
+the code around it would keep nearly the whole program's AST. The other
+functions share blocks, and let go of their ASTs together.
+`compilediff -reparse` compiles every function that can let go of its AST
+from its text parsed again; the output is the same as without.
+
 By the first call the function's tables are shared: every runtime that
 loaded the program has made a closure's tables from them, and another
 goroutine may be reading them. So code compiled late adds nothing to the

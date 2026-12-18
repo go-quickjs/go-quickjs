@@ -531,7 +531,7 @@ func (c *compiler) compileVarDecl(n *ast.VarDecl) {
 			switch d.Init.(type) {
 			case *ast.NullLit, *ast.BoolLit, *ast.NumberLit, *ast.StringLit:
 				if l, ok := c.resolveLocal(id.Name); ok {
-					l.lit = d.Init
+					l.lit = detachedLiteral(d.Init)
 					if c.litNames == nil {
 						// Shared with every function made from here on, the
 						// only ones that may read it without the dead zone's
@@ -1453,4 +1453,25 @@ func (c *compiler) compileIterationBody(left ast.Node, body ast.Stmt) {
 		c.assignTo(l, false)
 	}
 	c.compileStatement(body)
+}
+
+// detachedLiteral is a copy of literal e, which the records of the
+// functions that read it keep (regcomp.Res.Lit) without keeping the AST
+// it is part of.
+func detachedLiteral(e ast.Expr) ast.Expr {
+	switch n := e.(type) {
+	case *ast.NullLit:
+		c := *n
+		return &c
+	case *ast.BoolLit:
+		c := *n
+		return &c
+	case *ast.NumberLit:
+		c := *n
+		return &c
+	case *ast.StringLit:
+		c := *n
+		return &c
+	}
+	return e
 }

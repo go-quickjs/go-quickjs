@@ -441,6 +441,10 @@ type compiler struct {
 	// module is non-nil while compiling module code, collecting the shape the
 	// linker needs.
 	module *ModuleInfo
+	// astGroup is, in a compile's outermost compiler, the functions whose
+	// ASTs are let go of together if they are not called
+	// (regcomp.AgeASTs).
+	astGroup *regcomp.ASTGroup
 
 	// selfName is the name a named function expression uses to refer to
 	// itself, which resolves to the running closure rather than to a binding.
@@ -529,9 +533,10 @@ func Compile(prog *ast.Program, opts Options) (fn *bytecode.Function, err error)
 	c.compileStatements(prog.Body)
 
 	c.finish()
-	rec := c.reg
+	rec, group := c.reg, c.astGroup
 	fn = c.done()
 	regTopCode(prog.Body, fn, rec)
+	regcomp.AgeASTs(group)
 	return fn, nil
 }
 

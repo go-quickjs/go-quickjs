@@ -1,0 +1,275 @@
+package compiler
+
+import (
+	"reflect"
+	"runtime"
+	"testing"
+	"unsafe"
+	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/ast"
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/parser"
+)
+
+// compileText compiles src, a module where module is true, with its text,
+// which a function whose AST is let go of parses again.
+func compileText(t *testing.T, src string, module, debug bool) (*ast.Program, *bytecode.Function) {
+	t.Helper()
+	prog, err := parser.Parse(src, parser.Options{Module: module})
+	if err != nil {
+		t.Fatalf("%q: %v", src, err)
+	}
+	opts := Options{Source: "test", Text: src, Debug: debug}
+	var fn *bytecode.Function
+	if module {
+		fn, _, err = CompileModule(prog, opts)
+	} else {
+		fn, err = Compile(prog, opts)
+	}
+	if err != nil {
+		t.Fatalf("%q: %v", src, err)
+	}
+	return prog, fn
+}
+
+// functionsOf is fn's functions, fn's own last, in an order two compiles of
+// one text give alike.
+func functionsOf(fn *bytecode.Function, out []*bytecode.Function) []*bytecode.Function {
+	for _, c := range fn.Constants {
+		if c.Kind == bytecode.ConstFunction && c.Fn != nil {
+			out = functionsOf(c.Fn, out)
+		}
+	}
+	return append(out, fn)
+}
+
+// sameRegCode reports whether a and b are alike, the functions their
+// constants make told apart by their starts.
+func sameRegCode(a, b *bytecode.RegCode) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if len(a.Constants) != len(b.Constants) {
+		return false
+	}
+	for i, ca := range a.Constants {
+		cb := b.Constants[i]
+		if (ca.Fn == nil) != (cb.Fn == nil) || ca.Fn != nil && ca.Fn.Start != cb.Fn.Start {
+			return false
+		}
+		ca.Fn, cb.Fn = nil, nil
+		if !reflect.DeepEqual(ca, cb) {
+			return false
+		}
+	}
+	ra, rb := *a, *b
+	ra.Constants, rb.Constants = nil, nil
+	return reflect.DeepEqual(ra, rb)
+}
+
+// A function whose AST is let go of before its first call
+// (bytecode.RegLater.DropAST, as regcomp.AgeASTs does) compiles from its
+// text parsed again, the bodies of the functions written in it skipped, to
+// the register code its AST gives: the record of the compile's walk finds
+// the nodes of the new parse by their positions. An arrow's parameters,
+// numbered as the code around it is; an append's operand; a const's
+// literal; a finally clause; a class field's arrow, which the text after
+// it does not continue; a module's <!--, which is no comment there; and a
+// source behind a byte order mark.
+func TestReparsedFunctionsCompileAlike(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src    string
+		module bool
+	}{
+		{src: `function f(a, b = a + 1, ...r) { var s = ""; s = "x" + s; s = s + a; s += b; return [s, r] }`},
+		{src: `const g = (x, {y = x}, [z] = [y]) => x + y + z; const h = async (a) => await a; const k = x => y => x + y;`},
+		{src: `function outer() {
+			function inner(q) { return q * 2 }
+			class C { m() { return () => this } get v() { return 1 } static s = () => 2; #p = 3; static { this.t = 1 } }
+			return [inner, C, function named() { return named }, { o() { return function () {} } }]
+		}`},
+		{src: `function t(o) { try { return o.a } finally { o.b = () => 1 } }`},
+		{src: `function c() { const K = 4, S = "s"; return () => K + S }`},
+		{src: `function* gen(a) { yield a; yield* [1, 2] } async function* ag() { for await (const x of []) yield x }`},
+		{src: "\ufefffunction bom(a) { return () => a }"},
+		{src: `function w(o) { with (o) { return x } } function e(s) { return eval(s) } function args(a) { arguments[0] = 2; return a }`},
+		{src: "function h(a, b) { return a <!-- b\n }"},
+		{src: "export function h(a, b) { return a <!-- b\n }\nexport const z = async (q) => q", module: true},
+		{src: "class F { x = () => { return 1 }\n[\"y\"] = function () { return 2 } }"},
+		{src: `function sloppy() { var yield = 1, let = 2; return yield + let } function strict() { "use strict"; return () => this }`},
+	}
+	for _, tc := range cases {
+		_, a := compileText(t, tc.src, tc.module, false)
+		_, b := compileText(t, tc.src, tc.module, false)
+		fa, fb := functionsOf(a, nil), functionsOf(b, nil)
+		dropped := 0
+		for _, f := range fb {
+			if f.Reg != nil && f.Reg.DropAST() {
+				dropped++
+			}
+		}
+		if dropped == 0 {
+			t.Errorf("%q: no function let go of its AST", tc.src)
+		}
+		for i, f := range fa {
+			if !sameRegCode(f.RegCode(), fb[i].RegCode()) {
+				t.Errorf("%q: %s compiles otherwise from its text parsed again:\n%v\n%v", tc.src, f.Name, f.RegCode(), fb[i].RegCode())
+			}
+		}
+	}
+}
+
+// What cannot be parsed again as it was keeps its AST: code compiled for
+// a debugger, a function the walk made (a class's constructor, its field
+// initializers and static blocks), a method, and an asm.js module's
+// functions, whose typed code compiles from the AST too.
+func TestFunctionsThatKeepTheirAST(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src   string
+		debug bool
+		keep  []string // the functions that keep their ASTs
+	}{
+		{src: `function f() { return () => 1 }`, debug: true, keep: []string{"f", ""}},
+		{src: `class C { x = 1; static { } m() { } }`, keep: []string{"C", "m"}},
+		{src: `({ o() { } })`, keep: []string{"o"}},
+		{src: `function M(stdlib, foreign, heap) { "use asm"; function add(a, b) { a = a | 0; b = b | 0; return (a + b) | 0 } return { add: add } }`,
+			keep: []string{"add"}},
+	}
+	for _, tc := range cases {
+		_, main := compileText(t, tc.src, false, tc.debug)
+		for _, f := range functionsOf(main, nil) {
+			for _, name := range tc.keep {
+				if f.Name != name || f == main {
+					continue
+				}
+				if name == "add" && !f.HasRegTyped() {
+					t.Errorf("%q: add is not an asm.js module's function", tc.src)
+				}
+				if f.Reg != nil && f.Reg.DropAST() {
+					t.Errorf("%q: %q let go of its AST", tc.src, f.Name)
+				}
+			}
+		}
+	}
+}
+
+// A compile's functions not called let go of their ASTs once the
+// collector has run regcomp.ASTAge times: an AST nothing else holds is
+// then collected, and a function compiles from its text parsed again. The
+// records of the compile's walk keep no node of an AST: not an append's
+// operand, a finally clause's statement, nor a const's literal, which a
+// function written after it reads. What keeps its AST -- a method, a class's
+// field initializer and static block -- keeps its own nodes alone, which the
+// parser puts in blocks of their own: not the nodes of the functions around
+// it.
+func TestUncalledFunctionsLetGoOfTheirASTs(t *testing.T) {
+	// Serial: runs the collector, which ages every compile's ASTs.
+	src := `function big(a) {
+			var s = ""
+			for (var i = 0; i < a; i++) { s = "x" + s }
+			try { return () => s } finally { s = "" }
+		}
+		function lits() { const K = 4; return () => K }
+		function called(b) { return b + 1 }
+		function classes() {
+			class C { m() { return "in a method" } f = "in a field"; static { this.s = "in a static block" } }
+			return [C, { o() { return "in an object's method" } }]
+		}`
+	_, fresh := compileText(t, src, false, false)
+	want := findNamed(fresh, "big").RegCode()
+	prog, main := compileText(t, src, false, false)
+	if findNamed(main, "called").RegCode() == nil {
+		t.Fatal("called: no register code")
+	}
+	held := map[string]weak.Pointer[byte]{}
+	hold := func(what string, p unsafe.Pointer) {
+		if p == nil {
+			t.Fatalf("no %s in the AST", what)
+		}
+		held[what] = weak.Make((*byte)(p))
+	}
+	hold("big", unsafe.Pointer(prog.Body[0].(*ast.FuncDecl).Fn))
+	hold("the append's operand", unsafe.Pointer(findNode[*ast.StringLit](prog, func(n *ast.StringLit) bool { return n.Value == "x" })))
+	hold("the finally clause", unsafe.Pointer(findNode[*ast.TryStmt](prog, func(*ast.TryStmt) bool { return true }).Finally[0].(*ast.ExprStmt)))
+	hold("the const's literal", unsafe.Pointer(findNode[*ast.NumberLit](prog, func(n *ast.NumberLit) bool { return n.Value == 4 })))
+	kept := map[string]weak.Pointer[byte]{}
+	for _, text := range []string{"in a method", "in a field", "in a static block", "in an object's method"} {
+		n := findNode[*ast.StringLit](prog, func(n *ast.StringLit) bool { return n.Value == text })
+		if n == nil {
+			t.Fatalf("no %q in the AST", text)
+		}
+		kept[text] = weak.Make((*byte)(unsafe.Pointer(n)))
+	}
+	prog = nil
+	for i := 0; i < 100; i++ {
+		runtime.GC()
+		kept := 0
+		for _, p := range held {
+			if p.Value() != nil {
+				kept++
+			}
+		}
+		if kept == 0 {
+			break
+		}
+	}
+	for what, p := range held {
+		if p.Value() != nil {
+			t.Errorf("%s is kept after 100 collections", what)
+		}
+	}
+	for text, p := range kept {
+		if p.Value() == nil {
+			t.Errorf("the node of %q, whose function keeps its AST, is collected", text)
+		}
+	}
+	if !sameRegCode(want, findNamed(main, "big").RegCode()) {
+		t.Error("big compiles otherwise from its text parsed again")
+	}
+	runtime.KeepAlive(main)
+}
+
+// findNode is the first node of type T in n that ok takes, or nil.
+func findNode[T any](n any, ok func(T) bool) T {
+	var zero, found T
+	done := false
+	seen := map[uintptr]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if done || !v.IsValid() {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Pointer:
+			if v.IsNil() || seen[v.Pointer()] {
+				return
+			}
+			seen[v.Pointer()] = true
+			if x, is := v.Interface().(T); is && ok(x) {
+				found, done = x, true
+				return
+			}
+			walk(v.Elem())
+		case reflect.Interface:
+			walk(v.Elem())
+		case reflect.Slice:
+			for i := range v.Len() {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			for i := range v.NumField() {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(n))
+	if !done {
+		return zero
+	}
+	return found
+}

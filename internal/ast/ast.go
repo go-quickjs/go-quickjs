@@ -256,7 +256,11 @@ type FuncLit struct {
 	// functions in it, nor an arrow's parameters, numbered as the code
 	// around it before the arrow is seen.
 	Idents uint32
-	Start  int
+	// ParamsEnd is, for an arrow, the position of its =>: its parameters,
+	// before it, are numbered as the code around the arrow is (Idents),
+	// which a parse of the arrow's text alone does not do.
+	ParamsEnd int32
+	Start     int
 	// End is the offset just past the function's last character, which is what
 	// lets Function.prototype.toString return the source as written.
 	End int

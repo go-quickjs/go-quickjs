@@ -31,6 +31,9 @@ func (c *compiler) setTyped(lit *ast.FuncLit, fn *bytecode.Function, rec *regcom
 	if m := c.asm; m != nil {
 		for i, f := range m.Funcs {
 			if f.Lit == lit || f.Lit.Start == lit.Start && f.Lit.End == lit.End {
+				// The typed code compiles from the AST too, which is
+				// kept for it.
+				fn.Reg.KeepAST()
 				fn.Reg.SetTyped(regcomp.LaterTyped(lit, fn, rec, m, i))
 				return
 			}

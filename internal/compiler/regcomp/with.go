@@ -51,7 +51,7 @@ func (g *gen) probedNames() {
 // withStatic compiles f with id's static resolution in the record, the
 // access past the probe, and no probe of it.
 func (g *gen) withStatic(id *ast.Ident, f func()) {
-	k := keyOf(id)
+	k := g.rec.keyOf(id)
 	w := g.withs[k]
 	if w == nil {
 		panic("regcomp: a probe of a name the record does not probe")
@@ -68,7 +68,7 @@ func (g *gen) withStatic(id *ast.Ident, f func()) {
 // probeOp is id's probe's operation, which must be one of ops: what the
 // walk recorded for the name where the backend compiles it.
 func (g *gen) probeOp(id *ast.Ident, ops ...bytecode.Op) bytecode.Op {
-	op := g.withs[keyOf(id)].probe.Op
+	op := g.withs[g.rec.keyOf(id)].probe.Op
 	for _, o := range ops {
 		if o == op {
 			return op
@@ -82,7 +82,7 @@ func (g *gen) probeOp(id *ast.Ident, ops ...bytecode.Op) bytecode.Op {
 func (g *gen) probe(id *ast.Ident, sub bytecode.ROp, a int) int {
 	flag := g.alloc()
 	g.at(int(id.Start))
-	at := g.far(g.cold(sub, a, int(g.name16(id.Name)), int(g.withs[keyOf(id)].probe.Limit)), id.Name)
+	at := g.far(g.cold(sub, a, int(g.name16(id.Name)), int(g.withs[g.rec.keyOf(id)].probe.Limit)), id.Name)
 	g.aux(at, uint32(flag))
 	return flag
 }
