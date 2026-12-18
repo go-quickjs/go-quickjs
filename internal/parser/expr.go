@@ -1125,6 +1125,9 @@ func (p *parser) parseObjectLiteral() ast.Expr {
 			lit.TrailingComma = p.isPunct("}")
 		}
 	}
+	if lit.ProtoDup != 0 {
+		p.protoDups = append(p.protoDups, lit)
+	}
 	p.expectPunct("}")
 	lit.Props = props.finish(first)
 	return lit

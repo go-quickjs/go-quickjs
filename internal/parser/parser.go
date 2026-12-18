@@ -159,6 +159,11 @@ type parser struct {
 	// skips (ast.FunctionOptions.Skip), sorted by their starts; nil in a
 	// parse of a whole script.
 	skip []ast.Span
+	// protoDups are the object literals with two __proto__ properties, an
+	// early error unless the text is a destructuring pattern after all,
+	// which protoPatterns holds (checkProtoDups).
+	protoDups     []*ast.ObjectLit
+	protoPatterns map[*ast.ObjectLit]bool
 }
 
 // maxNestingDepth is the deepest expression or statement nesting accepted:
@@ -225,6 +230,9 @@ type parserMark struct {
 	// exprs, stmts and decls are where the lists being built stood, which a
 	// rewind after an error abandons back to.
 	exprs, stmts, decls, props int
+	// protoDups is how many object literals with two __proto__ had been
+	// read, which a rewind forgets the rest of.
+	protoDups int
 }
 
 func (p *parser) mark() parserMark {
@@ -238,6 +246,7 @@ func (p *parser) mark() parserMark {
 		stmts:     p.nodes.stmts.begin(),
 		decls:     p.nodes.decls.begin(),
 		props:     p.nodes.props.begin(),
+		protoDups: len(p.protoDups),
 	}
 }
 
@@ -249,6 +258,25 @@ func (p *parser) reset(m parserMark) {
 	p.nodes.stmts.truncate(m.stmts)
 	p.nodes.decls.truncate(m.decls)
 	p.nodes.props.truncate(m.props)
+	clear(p.protoDups[m.protoDups:])
+	p.protoDups = p.protoDups[:m.protoDups]
+}
+
+// checkProtoDups rejects the first object literal with two __proto__
+// properties that is a literal, not a destructuring pattern: each would set
+// the prototype and the second would silently win. Which a literal is is
+// known only once the text around it is read, so the check waits for the
+// end of the parse.
+func (p *parser) checkProtoDups() {
+	first := -1
+	for _, lit := range p.protoDups {
+		if !p.protoPatterns[lit] && (first < 0 || lit.ProtoDup < first) {
+			first = lit.ProtoDup
+		}
+	}
+	if first >= 0 {
+		p.errorAtPos(first, "an object literal may have only one __proto__ property")
+	}
 }
 
 // Parse parses src into a Program.
@@ -293,6 +321,7 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 	// not: nothing would dispose of them before the next script ran.
 	body = append(body, p.parseStatementList(func() bool { return p.tok.Kind == lexer.EOF }, p.module)...)
 
+	p.checkProtoDups()
 	program := &ast.Program{
 		Body:   body,
 		Strict: p.strict,

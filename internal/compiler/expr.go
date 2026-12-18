@@ -665,7 +665,8 @@ func (c *compiler) compileObjectLit(n *ast.ObjectLit) {
 		// Two __proto__ properties in a literal are an error: each would set
 		// the prototype and the second would silently win. Reaching here means
 		// the text is a literal after all rather than a pattern, where two are
-		// simply two places to assign to.
+		// simply two places to assign to. The parser rejects it
+		// (checkProtoDups); this holds for a tree it did not make.
 		c.errorf(n.ProtoDup, "an object literal may have only one __proto__ property")
 	}
 	// The number of properties the literal writes is known here, so the object

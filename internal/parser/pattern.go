@@ -112,6 +112,13 @@ func (p *parser) arrayToPattern(lit *ast.ArrayLit, binding bool) ast.Expr {
 // objectToPattern converts an object literal to an object pattern, moving a
 // trailing spread into the pattern's rest slot.
 func (p *parser) objectToPattern(lit *ast.ObjectLit, binding bool) ast.Expr {
+	if lit.ProtoDup != 0 {
+		// A pattern's two __proto__ are two places to assign to.
+		if p.protoPatterns == nil {
+			p.protoPatterns = map[*ast.ObjectLit]bool{}
+		}
+		p.protoPatterns[lit] = true
+	}
 	pat := &ast.ObjectPattern{Start: lit.Start}
 
 	for i, prop := range lit.Props {
