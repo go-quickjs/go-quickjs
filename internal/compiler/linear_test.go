@@ -18,7 +18,9 @@ import (
 // at every let around it; collecting a scope's names, which had compared
 // each with those before it, compares none now (addKind): 65,600
 // top-level lets took seconds. The count is the compiler's work, not a
-// time, which other work on the machine would change.
+// time, which other work on the machine would change. A script's top-level
+// bindings are globals, which the compile looks up none of; checking each
+// var at every let around it is the parser's (TestScopeCheckLinear).
 func TestCompileLexicalLinear(t *testing.T) {
 	t.Parallel()
 	lets := func(b *strings.Builder, n int) {
@@ -68,7 +70,7 @@ func TestCompileLexicalLinear(t *testing.T) {
 			return looks
 		}
 		small, large := looks(n), looks(2*n)
-		if small == 0 || float64(large) > 3*float64(small) {
+		if small == 0 && sh.name != "lets and vars" || float64(large) > 3*float64(small) {
 			t.Errorf("%s: %d bindings looked at %d, %d at %d", sh.name, n, small, 2*n, large)
 		}
 	}

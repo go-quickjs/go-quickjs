@@ -49,6 +49,9 @@ type Options struct {
 	// PrivateNames are the private names of the classes a direct eval's
 	// call site is inside, which its code may refer to.
 	PrivateNames []string
+	// looks, where not nil, is given the count of the names the scope
+	// check looked at (TestScopeCheckLinear).
+	looks *uint64
 }
 
 // parser holds the state of one parse.
@@ -177,6 +180,8 @@ type parser struct {
 	// (ParseFunction), whose references to the private names of the classes
 	// around it the program's parse resolved: they are taken as they are.
 	anyPrivateNames bool
+	// looks counts the names the scope check looks at (Options.looks).
+	looks uint64
 }
 
 // maxNestingDepth is the deepest expression or statement nesting accepted:
@@ -346,6 +351,10 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 
 	if p.module {
 		p.checkModule(body)
+	}
+	p.checkScopes(body)
+	if opts.looks != nil {
+		*opts.looks = p.looks
 	}
 	p.checkPatternOnly()
 	program := &ast.Program{

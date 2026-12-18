@@ -522,8 +522,9 @@ func Compile(prog *ast.Program, opts Options) (fn *bytecode.Function, err error)
 
 	// Top-level var and function declarations become properties of the global
 	// object rather than locals, which is what makes them visible to other
-	// scripts in the same realm.
-	c.checkScopes(prog.Body)
+	// scripts in the same realm. A var colliding with a lexical binding of
+	// the script was rejected by the parser (checkScopes).
+	//
 	// Every declaration is checked against the global environment before any
 	// of them is created, so that a script whose declarations cannot all be
 	// honoured leaves none of them behind.
@@ -1025,8 +1026,8 @@ func (c *compiler) declare(name string, kind bindKind, pos int) uint32 {
 		}
 	}
 	// A `var` that names an existing binding in the same function reuses it.
-	// A var colliding with a lexical binding is rejected by checkScopes before
-	// compilation begins, since the rule is about the shape of the source
+	// A var colliding with a lexical binding is rejected by the parser
+	// (checkScopes) before compilation begins, since the rule is about the shape of the source
 	// rather than the order bindings happen to be created in.
 	if kind == bindVar {
 		if c.localIndex != nil {

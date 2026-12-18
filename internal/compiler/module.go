@@ -84,7 +84,6 @@ func CompileModule(prog *ast.Program, opts Options) (fn *bytecode.Function, info
 
 	c.collectModuleShape(prog.Body)
 	c.checkModuleDeclarations(prog.Body)
-	c.checkScopes(prog.Body)
 	c.collectModuleLex(prog.Body)
 	// The declarations are compiled into a function of their own, which the
 	// linker runs: a module's bindings exist, and its functions are callable,
