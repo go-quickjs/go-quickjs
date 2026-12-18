@@ -122,6 +122,11 @@ func runWebtooling(e Engine, s *suite, src map[string]string, n int, only string
 	if err != nil {
 		fail(err)
 	}
+	// The runtime keeps the text it runs, fixed, as an engine keeps a
+	// script's source; the file as read, 30 MB that nothing reads again,
+	// had stayed in src for the whole process, live in every heap figure
+	// taken of the engine.
+	delete(src, "cli.js")
 	if err := rt.Run("console.js", webtoolingQuiet); err != nil {
 		fail(err)
 	}
