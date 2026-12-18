@@ -846,6 +846,9 @@ func init() {
 		if layoutPadNO >= 0 {
 			layoutPadO()
 		}
+		if layoutPadNMO >= 0 {
+			(*Runtime)(nil).layoutPadMO()
+		}
 		if layoutPadNPR >= 0 {
 			layoutPadPR()
 		}
