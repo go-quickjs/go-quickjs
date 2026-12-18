@@ -280,3 +280,6 @@ func (r *Runtime) jitScopeChanged(*Realm) {}
 
 // jitSweepNote tells no test anything: no JIT.
 func (r *Runtime) jitSweepNote(int) {}
+
+// jitICChanged notes nothing without the JIT.
+func (r *Runtime) jitICChanged(cl *closure) {}

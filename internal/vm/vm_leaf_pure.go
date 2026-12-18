@@ -133,10 +133,13 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 			v, ok := ic.own(ob)
 			if !ok {
 				name := cl.names[c.siteName[w.C()]]
+				fills := ic.fills
 				if v, ok = ownScan(ic, ob, name); !ok {
-					if v, ok = r.cachedData(ic, ob, name); !ok {
-						return miss()
-					}
+					v, ok = r.cachedData(ic, ob, name)
+				}
+				r.regFilled(cl, ic, fills)
+				if !ok {
+					return miss()
 				}
 			}
 			regs[w.A()] = v

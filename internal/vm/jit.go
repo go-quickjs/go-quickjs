@@ -1382,6 +1382,17 @@ type jitEntry struct {
 	// code is judged by it beside the work done in its own (judgedWork).
 	// Laid last, past the fields the native handlers read (NativeLayout).
 	gaveWork uint64
+	// tierChange is tierBudget as it stood when a cache of the function
+	// last changed state since the mark was taken (jitICChanged), and
+	// tierChanged says one did: the raise a moved mark asks for once the
+	// budget is spent is counted from that change (jitRegWarmUp).
+	tierChange  int64
+	tierChanged bool
+	// tierChangeMark is the caches' mark after the change tierChange
+	// notes: a mark that differs from it at the budget's end is of a
+	// change since that no fill noted, and the raise is counted from the
+	// check (jitRegWarmUp).
+	tierChangeMark uint64
 }
 
 // judgedWork is the work l's code is judged by (jitRegStretchWork): the
@@ -2377,6 +2388,10 @@ type jitState struct {
 	// code compiled in (ssa.CallSite's Builtin, jitCallBuiltinGo). Last,
 	// as tailGiven.
 	goWindow, goTarget uint64
+	// icChanges counts the changes of a cache's state noted for a
+	// function spending its budget before a compile (jitICChanged), for
+	// the test that each fill that changes one is noted.
+	icChanges uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

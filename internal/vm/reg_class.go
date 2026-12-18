@@ -364,7 +364,9 @@ func (r *Runtime) regGetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 			return nil
 		}
 		if i := ob.findOwn(key); i >= 0 && ob.shape.keys[i].flags&(propAccessor|propDeleted|propUninit) == 0 {
+			fills := e.fills
 			e.noteOwn(ob, i)
+			r.regFilled(f.cl, e, fills)
 			regs[w.A()] = ob.vals()[i]
 			return nil
 		}
@@ -404,7 +406,9 @@ func (r *Runtime) regSetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 		}
 		if i := ob.findOwn(key); i >= 0 &&
 			ob.shape.keys[i].flags&(propAccessor|propDeleted|propUninit|propWritable) == propWritable {
+			fills := e.fills
 			e.noteOwn(ob, i)
+			r.regFilled(f.cl, e, fills)
 			ob.vals()[i] = v
 			return nil
 		}

@@ -4398,7 +4398,10 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		f.pc = uint32(rpc) + 1
 		last, shared := s.ssaCtx, s.ssaSharedGen
 		s.goCalls++
-		yes, err := r.instanceOfAt(&f.cl.ic[aux], jitGoArg(ctx, 0), jitGoArg(ctx, 1))
+		ic := &f.cl.ic[aux]
+		fills := ic.fills
+		yes, err := r.instanceOfAt(ic, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
+		r.regFilled(f.cl, ic, fills)
 		s.ssaCtx = last
 		if s.ssaSharedGen != shared {
 			r.jitShareContexts(idx, f)
@@ -5568,6 +5571,7 @@ func (r *Runtime) jitRegPropertyMade(f *frame, w bytecode.RInstr, key Atom, obj,
 	var c *propCache
 	if site := int(w.C()); site < len(f.cl.ic) {
 		c = &f.cl.ic[site]
+		defer r.regFilled(f.cl, c, c.fills)
 	}
 	if w.Op() == bytecode.RSetProp {
 		if obj.IsObject() && c != nil {

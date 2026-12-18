@@ -1418,7 +1418,11 @@ func (r *Runtime) regAddProp(cl *closure, c *regCode, w bytecode.RInstr, obj, b 
 		return err
 	}
 	if obj.IsObject() {
-		return r.setPropCached(&cl.ic[w.C()], obj.Object(), name, sum, cl.fn.Strict)
+		ic := &cl.ic[w.C()]
+		fills := ic.fills
+		err := r.setPropCached(ic, obj.Object(), name, sum, cl.fn.Strict)
+		r.regFilled(cl, ic, fills)
+		return err
 	}
 	return r.setValueProp(obj, name, sum, cl.fn.Strict)
 }
@@ -1647,18 +1651,33 @@ func (r *Runtime) regNoteGlobal(cl *closure, site uint16, name Atom, write bool)
 	}
 }
 
+// regFilled tells the tier that ic, a cache of cl's function whose count
+// of fills was fills, was filled since -- changed state, nearly every fill
+// being a miss that learns a shape, a holder or that the site gives up --
+// which counts the budget's raise for a change from now (jitICChanged).
+func (r *Runtime) regFilled(cl *closure, ic *propCache, fills uint8) {
+	if jitBuilt && ic.fills != fills {
+		r.jitICChanged(cl)
+	}
+}
+
 // regGetProp is get_prop's slow path.
 func (r *Runtime) regGetProp(cl *closure, c *regCode, w bytecode.RInstr, obj Value) (Value, error) {
 	site := w.C()
 	name := cl.names[c.siteName[site]]
 	if obj.IsObject() {
 		o := obj.Object()
+		ic := &cl.ic[site]
+		fills := ic.fills
 		// A plain own property of a small table, remembered for the loop's
 		// check of the next object of its layout (ownScan).
-		if v, ok := ownScan(&cl.ic[site], o, name); ok {
+		if v, ok := ownScan(ic, o, name); ok {
+			r.regFilled(cl, ic, fills)
 			return v, nil
 		}
-		if v, ok, err := r.cachedGet(&cl.ic[site], o, name); ok {
+		v, ok, err := r.cachedGet(ic, o, name)
+		r.regFilled(cl, ic, fills)
+		if ok {
 			return v, err
 		}
 	}
@@ -1670,10 +1689,15 @@ func (r *Runtime) regGetMethod(cl *closure, c *regCode, w bytecode.RInstr, obj V
 	site := w.C()
 	name := cl.names[c.siteName[site]]
 	if obj.IsObject() {
-		if v, ok := ownScan(&cl.ic[site], obj.Object(), name); ok {
+		ic := &cl.ic[site]
+		fills := ic.fills
+		if v, ok := ownScan(ic, obj.Object(), name); ok {
+			r.regFilled(cl, ic, fills)
 			return v, nil
 		}
-		if v, ok := r.cachedProp(&cl.ic[site], obj.Object(), name); ok {
+		v, ok := r.cachedProp(ic, obj.Object(), name)
+		r.regFilled(cl, ic, fills)
+		if ok {
 			return v, nil
 		}
 	} else {
@@ -1701,7 +1725,11 @@ func (r *Runtime) regSetProp(cl *closure, c *regCode, w bytecode.RInstr, obj, v 
 	site := w.C()
 	name := cl.names[c.siteName[site]]
 	if obj.IsObject() {
-		return r.setPropCached(&cl.ic[site], obj.Object(), name, v, cl.fn.Strict)
+		ic := &cl.ic[site]
+		fills := ic.fills
+		err := r.setPropCached(ic, obj.Object(), name, v, cl.fn.Strict)
+		r.regFilled(cl, ic, fills)
+		return err
 	}
 	if jitBuilt && r.jitOn() && !obj.IsNullish() {
 		// A primitive's property written, which the site remembers for

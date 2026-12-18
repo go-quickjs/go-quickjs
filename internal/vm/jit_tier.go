@@ -1144,27 +1144,65 @@ func (r *Runtime) jitRegOSRBudget(c *regCode) int64 {
 // jitRegWarmUp spends work of the budget life holds for cl's function, its
 // register code c, which has no valid code: before its first compile, or
 // invalidated (jitRegInvalidate). It reports whether the budget is spent
-// with the function's caches' feedback unchanged since it began -- a change
-// raises what is left to jitICThreshold invocations' worth, as V8's
-// NotifyICChanged does. However often the function deoptimized, it is
-// compiled again: what ends a loop of deoptimizations is each one's
-// widening of the site it failed at (jitRegSiteDeopted).
+// with the function's caches' feedback unchanged since it began, or
+// changed at least jitICThreshold invocations' worth of work before: a
+// change leaves that much to spend after it, counted from the change
+// where a fill noted it (jitICChanged) and from the check otherwise. However
+// often the function deoptimized, it is compiled again: what ends a loop of
+// deoptimizations is each one's widening of the site it failed at
+// (jitRegSiteDeopted).
 func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int64) bool {
 	if life.tierBudget -= work; life.tierBudget > 0 {
 		return false
 	}
 	if m := jitFeedbackMark(cl); jitRegMarkMoved(cl, life, m) && !r.jitTest.noteOnly {
-		life.tierBudget, life.tierMark = max(life.tierBudget, jitRegBudget(r.jitICThreshold, c)), m
-		return false
+		left := jitRegBudget(r.jitICThreshold, c)
+		if life.tierChanged && m == life.tierChangeMark {
+			// The work done since the change, tierBudget then less now.
+			// A change no fill noted after it moved the mark on, and the
+			// raise counts from here.
+			left -= max(life.tierChange-life.tierBudget, 0)
+		}
+		jitRegTierMark(cl, life, m)
+		if left > 0 {
+			life.tierBudget = left
+			return false
+		}
 	}
 	return true
 }
 
+// jitICChanged notes that a cache of cl's function changed state -- a fill,
+// nearly always a miss that learns a shape, a holder or that the site gives
+// up (regFilled) -- while the function spends a budget before its compile
+// (jitRegWarmUp): the work its compile waits for after the change is
+// counted from here, as V8's NotifyICChanged raises a function's budget at
+// the change itself.
+func (r *Runtime) jitICChanged(cl *closure) {
+	if r.jit == nil {
+		return
+	}
+	life := r.jitRegLifeIfAny(cl)
+	if life == nil || !life.warming && !life.invalid {
+		return
+	}
+	// What is left of the budget now: the runs and back edges counted
+	// since the last sample, not yet spent of it (jitRegTicked,
+	// jitRegEdgeWork), taken off.
+	left := life.tierBudget
+	if cc, c := cl.closureCode, cl.reg; cc != nil && c != nil {
+		left -= jitRegTicked(cc)*int64(max(len(c.rc.Code), 1)) + jitRegEdgeWork(cc)
+	}
+	life.tierChange, life.tierChanged, life.tierChangeMark = left, true, jitFeedbackMark(cl)
+	r.jit.icChanges++
+}
+
 // jitRegTierMark makes m, the mark of cl's caches (jitFeedbackMark,
 // jitLearnedMark), life's tierMark, and cl's template the one it was
-// taken from (tierMarkOf).
+// taken from (tierMarkOf); no change of its caches is noted since.
 func jitRegTierMark(cl *closure, life *jitEntry, m uint64) {
 	life.tierMark, life.tierMarkOf = m, weak.Make(cl.closureCode)
+	life.tierChanged = false
 }
 
 // jitRegMarkMoved reports whether m, the mark of cl's caches now, says they

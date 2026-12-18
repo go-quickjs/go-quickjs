@@ -52,7 +52,9 @@ func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, l
 	for _, name := range letGo {
 		e := regEntryNamedForTest(r, name)
 		if e == nil {
-			t.Fatalf("%s has no code", name)
+			// The precondition of the runs after: each callee let go of
+			// had code of its own to let go of.
+			t.Fatalf("%s has no code to let go of: the setup did not compile it on its own", name)
 		}
 		r.jit.regLetGo(r.jitRegKeyOf(jitGlobalClosureForTest(r, name)), e)
 	}
@@ -117,12 +119,19 @@ func TestJITLinkInCalls(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	letGo := []string{"f0", "f1", "f2", "f3", "f4", "f5", "f6"}
+	// Each callee warmed on its own, called twice from the script's top
+	// level, so that it has code to let go of whatever its callers'
+	// compiles inline: plain's and method's inline f0 to f2, and a callee
+	// run only inlined gets no code of its own.
+	setup := linkInSetupForTest + `
+	f0(1); f0(1); f1(1); f1(1); f2(1); f2(1); f3(1); f3(1);
+	f4(1); f4(1); f5(1); f5(1); f6(1); f6(1);`
 	for _, src := range []string{"plain(400)", "method(400)", "outer(400)"} {
-		want := jitInWantForTest(t, linkInSetupForTest, src)
+		want := jitInWantForTest(t, setup, src)
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/marking=%v", src, marking), func(t *testing.T) {
 				t.Parallel()
-				got, ins, _, ends := linkInRunForTest(t, marking, linkInSetupForTest, src, 4, letGo...)
+				got, ins, _, ends := linkInRunForTest(t, marking, setup, src, 4, letGo...)
 				if got != want {
 					t.Errorf("got %s, want %s", got, want)
 				}

@@ -46,7 +46,10 @@ func rsSetIndexKeyed(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSta
 					return pc + 1
 				}
 				st.at(pc)
-				return st.done(r.keyedSet(c, o, k, key, v, st.cl.fn.Strict))
+				fills := c.fills
+				err := r.keyedSet(c, o, k, key, v, st.cl.fn.Strict)
+				r.regFilled(st.cl, c, fills)
+				return st.done(err)
 			}
 		}
 	}

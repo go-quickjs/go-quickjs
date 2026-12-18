@@ -5448,6 +5448,24 @@ Neither waits for the other.
      budget is spent, and `jitRegWarmUp`'s comment, which claims that
      already, is corrected with it. This moves when many functions
      compile, so it is checked with jitdiff and timed over every suite.
+     *Done*: a fill of a cache of a function spending its budget notes
+     the change (`regFilled`, `jitICChanged`), with what is left of the
+     budget then -- the runs and back edges counted since the last
+     sample taken off -- and the caches' mark; once the budget is spent
+     with the mark moved, what is left is jitICThreshold invocations'
+     worth less the work done since that change, and from the check
+     where a change no fill noted moved the mark since. As V8's
+     NotifyICChanged raises the interrupt budget to
+     minimum_invocations_after_ic_update times the bytecode's length at
+     the change (src/execution/tiering-manager.cc, 476-478), the
+     changing call's return then charging it. Counted: `eachMapping`
+     first compiled at its 500th invocation, run 62.5, where it was at
+     its 801st, run 100; over every suite, against the second change
+     alone, Octane's compiles 1,823 to 1,924 and deoptimizations 528 to
+     591, Web Tooling's 14,215 to 15,177 and 4,120 to 4,420 -- reads of
+     a shape met after the compile, and sites not yet run, the
+     interpreter's 500 invocations being whole lengths each where V8's
+     return charges its offset, to be charged so next.
   2. The host-only rule counts a call of a built-in that the compiler
      makes a native loop (`map`, `forEach` and the like) as a loop.
      Dropping the rule whole is not the fix: `ArraySet.toArray`, compiled

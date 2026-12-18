@@ -122,11 +122,12 @@ func TestJITDeoptInvalidates(t *testing.T) {
 	}
 }
 
-// A change of a function's caches' feedback while its invalidated code waits
-// for the existing tiers' budget delays the compile by a fresh budget, as
-// V8's NotifyICChanged does: f, invalidated by B, meets C in the
-// interpreter at its second call, and is compiled at the eighth, not the fourth, for
-// all three shapes. The caches filled again with what they held -- the
+// A change of a function's caches' state while its invalidated code waits
+// for the existing tiers' budget raises what is left to a fresh budget
+// counted from the change (jitICChanged): f, invalidated by B, meets C in
+// the interpreter at its second call, and is compiled at the sixth -- the
+// second to the fifth spend the budget of four the change asked for --
+// not the fourth, for all three shapes. The caches filled again with what they held -- the
 // same entries, in another order -- delay nothing (jitFeedbackMark).
 func TestJITFeedbackChangeDelaysTierUp(t *testing.T) {
 	t.Parallel()
@@ -146,7 +147,7 @@ func TestJITFeedbackChangeDelaysTierUp(t *testing.T) {
 	if !e.invalid {
 		t.Fatal("f's deoptimization did not invalidate its code")
 	}
-	for k, src := range []string{fb, fc, fb, fb, fb, fb, fb} {
+	for k, src := range []string{fb, fc, fb, fb, fb} {
 		run(src)
 		if e.ssaSerial != 1 || !e.invalid {
 			t.Fatalf("call %d after the deoptimization: compiled again, its feedback changed at the second", k+1)
@@ -495,12 +496,12 @@ func v8TierRuntimeForTest(t *testing.T, setup string) (*Runtime, func(src string
 // bytecode's length, as V8 tiers a function up to its first optimizing
 // tier: k, whose caches meet one
 // shape from its first call on, is compiled at its 400th call, not at its
-// 399th. A change of its caches' feedback raises what is left to
-// minimum_invocations_after_ic_update invocations' worth, as
-// NotifyICChanged does: g, the same, meeting a second shape at its 100th
-// call, is compiled at its 900th, the change found when its budget was
-// spent at its 400th, not before. Neither has a loop, whose back edges
-// would spend their budget too (jitRegEdgeWork).
+// 399th. A change of its caches' state raises what is left to
+// jitInvocationsAfterICUpdate invocations' worth, counted from the change
+// (jitICChanged): g, the same, meeting a second shape at its 100th call,
+// is compiled at its 600th, the 500 calls' worth counted from that call's
+// run on. Neither has a loop, whose back edges would spend their budget too
+// (jitRegEdgeWork).
 func TestJITV8Budgets(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -532,7 +533,9 @@ func TestJITV8Budgets(t *testing.T) {
 		t.Fatalf("k not compiled at call %d", jitInvocationsForCompile+late)
 	}
 
-	want := jitInvocationsForCompile + jitInvocationsAfterICUpdate + late
+	// A change at call 100 raises the budget to 500 calls' worth counted
+	// from that call's run: runs 100 to 599 spend it, compiled at 600.
+	want := 100 + jitInvocationsAfterICUpdate
 	for k := 1; k < want; k++ {
 		o := "a"
 		if k >= 100 && k&1 == 0 {
