@@ -57,7 +57,9 @@ func (m *arm64Masm) Align(n int) {
 		m.a.Word(0xD503201F) // NOP
 	}
 }
+func (m *arm64Masm) AlignNops(n int)         { m.Align(n) }
 func (m *arm64Masm) Offset(l label) int      { return m.a.Offset(arm64.Label(l)) }
+func (m *arm64Masm) Len() int                { return m.a.Len() }
 func (m *arm64Masm) Finish() ([]byte, error) { return m.a.Finish() }
 
 func (m *arm64Masm) Load(dst, base vreg, disp int32) { m.a.Load(arm64Regs[dst], arm64Regs[base], disp) }

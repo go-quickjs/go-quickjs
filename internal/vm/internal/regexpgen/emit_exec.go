@@ -865,8 +865,10 @@ func (e *emitter) emitCold() {
 
 // loop binds l, the head of a loop, at the start of a 64-byte line in the
 // routines' hot code, so that a loop shorter than a line is decoded from
-// one line and a longer one from as few as it spans. The cold code's loops
-// are laid where they fall.
+// one line and a longer one from as few as it spans. Where the code before
+// runs into the head, the padding is NOPs (flowMasm), which each entry
+// runs, not a jump over them. The cold code's loops are laid where they
+// fall.
 func (e *emitter) loop(l label) {
 	if !e.laysCold {
 		e.m.Align(64)

@@ -83,7 +83,11 @@ type masm interface {
 	// Align pads the code to a multiple of n bytes, a power of two at most
 	// 64, with code that does nothing.
 	Align(n int)
+	// AlignNops is Align with NOPs alone, never a jump over them.
+	AlignNops(n int)
 	Offset(l label) int
+	// Len is the number of bytes laid so far, before Finish.
+	Len() int
 	Finish() ([]byte, error)
 
 	Load(dst, base vreg, disp int32)
@@ -144,10 +148,41 @@ type masm interface {
 func newMasm(arch string) masm {
 	switch arch {
 	case "amd64":
-		return newAMD64Masm()
+		return &flowMasm{masm: newAMD64Masm()}
 	case "arm64":
-		return newARM64Masm()
+		return &flowMasm{masm: newARM64Masm()}
 	default:
 		return nil
 	}
+}
+
+// flowMasm lays code with an assembler, and notes whether the code laid so
+// far runs on into what is laid next: an alignment's padding that a path
+// runs into is NOPs alone (AlignNops), run once on each entry, where
+// padding no path enters may be a jump over them.
+type flowMasm struct {
+	masm
+	// ended is Len where the code last ended in a jump (Jmp, JmpReg) or
+	// a padding laid there: where Len is still ended, no path runs on
+	// into what is laid next. The code's start is entered by none.
+	ended int
+}
+
+func (m *flowMasm) Jmp(l label) {
+	m.masm.Jmp(l)
+	m.ended = m.Len()
+}
+
+func (m *flowMasm) JmpReg(r vreg) {
+	m.masm.JmpReg(r)
+	m.ended = m.Len()
+}
+
+func (m *flowMasm) Align(n int) {
+	if m.Len() != m.ended {
+		m.masm.AlignNops(n)
+		return
+	}
+	m.masm.Align(n)
+	m.ended = m.Len()
 }

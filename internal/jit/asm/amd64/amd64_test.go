@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -250,6 +251,84 @@ func TestAlign(t *testing.T) {
 	if short < 2 {
 		t.Errorf("%d jumps short, want the forward and the back one", short)
 	}
+	// AlignNops' alignments are listed apart, the fixup's n left as
+	// Align's: every n reads back whole, and only AlignNops' are listed.
+	for n := 2; n <= 128; n *= 2 {
+		for _, nopsOnly := range []bool{false, true} {
+			var b Asm
+			b.Align(n)
+			if nopsOnly {
+				b.AlignNops(n)
+			} else {
+				b.Align(n)
+			}
+			for i, f := range b.fixups {
+				if int(f.align()) != n {
+					t.Errorf("Align(%d): fixup %d reads n %d", n, i, f.align())
+				}
+			}
+			if listed := slices.Equal(b.nopAligns, []int32{1}); listed != nopsOnly {
+				t.Errorf("Align(%d), NOPs alone %v: listed %v", n, nopsOnly, b.nopAligns)
+			}
+		}
+	}
+}
+
+// TestAlignNops checks that AlignNops pads with NOPs alone, never a jump
+// over them, at every offset it is laid at, Finish's jumps shortened or
+// not, and that Align's padding past nine bytes is such a jump.
+func TestAlignNops(t *testing.T) {
+	t.Parallel()
+	for _, sized := range []bool{false, true} {
+		for lead := range 64 {
+			for _, nopsOnly := range []bool{true, false} {
+				var a Asm
+				a.Sized = sized
+				loop, exit := a.NewLabel(), a.NewLabel()
+				a.Jcc(CondE, exit)
+				for range lead {
+					a.buf = append(a.buf, 0x90)
+				}
+				if nopsOnly {
+					a.AlignNops(64)
+				} else {
+					a.Align(64)
+				}
+				a.Bind(loop)
+				for range 20 {
+					a.buf = append(a.buf, 0x90)
+				}
+				a.Jcc(CondNE, loop)
+				a.Bind(exit)
+				code, err := a.Finish()
+				if err != nil {
+					t.Fatal(err)
+				}
+				head := a.Offset(loop)
+				if head%64 != 0 {
+					t.Fatalf("sized %v, lead %d: loop at %d, not a multiple of 64", sized, lead, head)
+				}
+				jcc := 6 // the forward jump's length: long, or short
+				if code[0]&0xF0 == 0x70 {
+					jcc = 2
+				}
+				padded := head - jcc - lead
+				jumps := bytes.IndexByte(code[jcc:head], 0xEB) >= 0
+				if nopsOnly && jumps {
+					t.Errorf("sized %v, lead %d: AlignNops' padding has a jump: % x", sized, lead, code[:head])
+				}
+				if !nopsOnly && padded > 9 && !jumps {
+					t.Errorf("sized %v, lead %d: Align's padding of %d bytes has no jump: % x", sized, lead, padded, code[:head])
+				}
+				targets, _ := decodeJumps(t, code)
+				for i, to := range targets {
+					if to != head && to != a.Offset(exit) {
+						t.Errorf("sized %v, lead %d: jump %d reaches %d, no label's offset", sized, lead, i, to)
+					}
+				}
+			}
+		}
+	}
 }
 
 func TestFinishPadJCC(t *testing.T) {
@@ -331,6 +410,27 @@ func TestFinishPadJCC(t *testing.T) {
 		// ends on 32 and must be padded to offset 32 (48 83 f8 01 74 00).
 		if len(code) < 38 || code[32] != 0x48 || code[33] != 0x83 || code[36] != 0x74 {
 			t.Fatalf("fused lead=%d: expected CMP+Jcc fused at offset 32, got %x", lead, code[26:])
+		}
+	}
+
+	// The same with a CMP of an odd length, three bytes: the fused length
+	// shares the fixup's byte with an alignment's n, and is read whole.
+	for lead := 28; lead <= 31; lead++ {
+		var a Asm
+		a.PadJCC = true
+		for range lead {
+			a.buf = append(a.buf, 0x90)
+		}
+		target := a.NewLabel()
+		a.Op(Cmp, RAX, RCX, true) // 3 bytes: 48 39 c8
+		a.Jcc(CondE, target)      // 2 bytes: 74 00
+		a.Bind(target)
+		code, err := a.Finish()
+		if err != nil {
+			t.Fatalf("fused odd lead=%d: Finish: %v", lead, err)
+		}
+		if len(code) < 37 || code[32] != 0x48 || code[33] != 0x39 || code[35] != 0x74 {
+			t.Fatalf("fused odd lead=%d: expected CMP+Jcc fused at offset 32, got %x", lead, code[26:])
 		}
 	}
 }

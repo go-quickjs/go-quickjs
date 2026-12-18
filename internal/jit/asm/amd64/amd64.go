@@ -74,6 +74,9 @@ type Asm struct {
 	buf    []byte
 	labels []label
 	fixups []fixup
+	// nopAligns are the indices in fixups of AlignNops' alignments, in
+	// order: their padding is NOPs alone.
+	nopAligns []int32
 	// short says which fixups' jumps Finish shortened. before is, for
 	// each fixup and one past the last, how many bytes the fixups before
 	// it remove -- a jump shortened, an alignment's padding cut -- where a
@@ -222,6 +225,7 @@ func (a *Asm) Counts() (labels, fixups int) { return len(a.labels), len(a.fixups
 // Reset empties the assembler for the next function, keeping its memory.
 func (a *Asm) Reset() {
 	a.buf, a.labels, a.fixups = a.buf[:0], a.labels[:0], a.fixups[:0]
+	a.nopAligns = a.nopAligns[:0]
 	a.short, a.before = a.short[:0], a.before[:0]
 	a.open, a.openQ, a.sums, a.dists = a.open[:0], a.openQ[:0], a.sums[:0], a.dists[:0]
 	a.Steps = 0
@@ -413,7 +417,14 @@ func (a *Asm) noteFuse(start int) {
 // at most 128: it emits n-1 bytes now, of which Finish keeps as many as
 // the code after them, its jumps shortened, needs -- one NOP, or, past
 // nine bytes, a jump over the rest.
-func (a *Asm) Align(n int) {
+func (a *Asm) Align(n int) { a.align(n, false) }
+
+// AlignNops is Align with padding of NOPs alone, never a jump over them:
+// padding that code runs into, run on each entry, where a jump over NOPs
+// would be a taken branch.
+func (a *Asm) AlignNops(n int) { a.align(n, true) }
+
+func (a *Asm) align(n int, nopsOnly bool) {
 	if n <= 1 {
 		return
 	}
@@ -423,9 +434,16 @@ func (a *Asm) Align(n int) {
 			a.buf = append(a.buf, nops[k]...)
 		} else {
 			a.buf = append(a.buf, make([]byte, k)...)
-			pad(a.buf[len(a.buf)-k:])
+			if nopsOnly {
+				padNops(a.buf[len(a.buf)-k:])
+			} else {
+				pad(a.buf[len(a.buf)-k:])
+			}
 		}
 		return
+	}
+	if nopsOnly {
+		a.nopAligns = append(a.nopAligns, int32(len(a.fixups)))
 	}
 	end := a.NewLabel()
 	a.fix(end, fixAlign, uint8(n))
@@ -434,6 +452,16 @@ func (a *Asm) Align(n int) {
 	}
 	a.Bind(end)
 	a.aligned = true
+}
+
+// padAlign fills b, the padding of the alignment that is fixup i: with
+// NOPs alone where AlignNops laid it, else as pad does.
+func (a *Asm) padAlign(i int, b []byte) {
+	if len(a.nopAligns) != 0 && slices.Contains(a.nopAligns, int32(i)) {
+		padNops(b)
+		return
+	}
+	pad(b)
 }
 
 // nops are NOPs of 0 to 9 bytes.
@@ -778,7 +806,7 @@ func (a *Asm) Finish() ([]byte, error) {
 		if k == fixAlign {
 			n := int(f.align())
 			k := (n - w%n) % n
-			pad(buf[w : w+k])
+			a.padAlign(i, buf[w:w+k])
 			w, last = w+k, int(f.at)+n-1
 			continue
 		}
@@ -1021,9 +1049,9 @@ func (a *Asm) finishPadJCC(short []bool, force bool) ([]byte, bool, error) {
 				// Keep the alignment's short jump off a 32-byte boundary.
 				np := 32 - w&31
 				padNops(out[w : w+np])
-				pad(out[w+np : w+ap])
+				a.padAlign(i, out[w+np:w+ap])
 			} else {
-				pad(out[w : w+ap])
+				a.padAlign(i, out[w:w+ap])
 			}
 			w, last = w+ap, int(f.at)+al-1
 			continue
@@ -1095,7 +1123,7 @@ func (a *Asm) finishPadJCC(short []bool, force bool) ([]byte, bool, error) {
 		if k == fixAlign {
 			al := int(f.align())
 			ap := (al - w%al) % al
-			pad(out[w : w+ap])
+			a.padAlign(i, out[w:w+ap])
 			w, last = w+ap, int(f.at)+al-1
 			continue
 		}

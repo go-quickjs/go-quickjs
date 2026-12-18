@@ -57,7 +57,9 @@ func newAMD64Masm() *amd64Masm { return &amd64Masm{} }
 func (m *amd64Masm) NewLabel() label         { return label(m.a.NewLabel()) }
 func (m *amd64Masm) Bind(l label)            { m.a.Bind(amd64.Label(l)) }
 func (m *amd64Masm) Align(n int)             { m.a.Align(n) }
+func (m *amd64Masm) AlignNops(n int)         { m.a.AlignNops(n) }
 func (m *amd64Masm) Offset(l label) int      { return m.a.Offset(amd64.Label(l)) }
+func (m *amd64Masm) Len() int                { return m.a.Len() }
 func (m *amd64Masm) Finish() ([]byte, error) { return m.a.Finish() }
 
 func (m *amd64Masm) Load(dst, base vreg, disp int32) { m.a.Load(amd64Regs[dst], amd64Regs[base], disp) }
