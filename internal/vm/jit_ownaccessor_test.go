@@ -455,6 +455,51 @@ func TestJITOwnSetterLearnedAtGoCompiledAgain(t *testing.T) {
 	}
 }
 
+// TestJITOwnGetterFromCacheFirstCompile reads a property a receiver has as
+// its own getter, at a site compiled for a data property of another
+// receiver, called natively by a loop a built-in's call of Go entered. The
+// site's cache remembers the getter at the first read Go makes of it, and
+// notes the getter's function, which the entry names no object to read
+// from (jitNoteOwnGetter): the code compiled again calls the getter
+// natively. Without the note the compile took no own getter from the
+// cache, and each of 3,000 reads a window was Go's.
+func TestJITOwnGetterFromCacheFirstCompile(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+		var VK = {A: [1], B: [2, 3]};
+		var tData = {VISITOR_KEYS: VK}, tAcc = {};
+		Object.defineProperty(tAcc, "VISITOR_KEYS", {enumerable: true, get: function () { return VK }});
+		var cur = tData, total = 0, nodes = [{type: "A"}, {type: "B"}, {type: "C"}];
+		function t() { return cur }
+		function shouldVisit(node) {
+			var keys = t().VISITOR_KEYS[node.type];
+			if (!keys || !keys.length) return false;
+			for (var k of keys) if (k) return true;
+			return false;
+		}
+		function cb(x) { var s = 0; for (var j = 0; j < x; j++) s += shouldVisit(nodes[j % 3]) ? 1 : 0; total += s }
+		for (var i = 0; i < 50; i++) [2000].forEach(cb);
+		cur = tAcc;
+		function drive(n) { [n].forEach(cb); return total }`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			counts := jitOwnAccessorWindows(t, src, 6)
+			for i, n := range counts[1:] {
+				if n != 0 {
+					t.Fatalf("window %d: %d property calls of Go, want 0 (every window: %v)", i+1, n, counts)
+				}
+			}
+		})
+	}
+}
+
 // TestJITRecursionLeavesOncePerCompile writes a property a large table has
 // as its own setter from a recursive walker, each level calling three
 // below it, the walker too large to inline and called natively by a loop

@@ -1243,6 +1243,9 @@ type propSeen struct {
 	// the properties a read found so (jitNoteDeepRead).
 	deep  []jitDeepSeen
 	reads []jitDeepRead
+	// getters are the getters a read's receivers had themselves, by
+	// their shapes, as the cache remembered them (jitNoteOwnGetter).
+	getters []jitAccessorCase
 }
 
 // jitNotePrimWrite marks c, a write's site, as one the interpreter has

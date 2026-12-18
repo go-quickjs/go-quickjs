@@ -2166,6 +2166,11 @@ func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors boo
 				n.p2, n.s2 = up[1], rememberObj(up[1])
 			}
 			c.refill(n, jitBuilt && r.jitOn())
+			if getter && depth == 0 && jitBuilt && r.jitOn() {
+				// The getter the entry names no object to read from,
+				// noted for the JIT's code.
+				jitNoteOwnGetter(c, o, i)
+			}
 			return
 		}
 		if depth == 0 && o.flags&objPolyProto != 0 {

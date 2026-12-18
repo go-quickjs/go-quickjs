@@ -63,6 +63,8 @@ func jitNoteDeepAdd(*propCache, *shape, *shape, *Object) {}
 func (*Runtime) jitNoteDeepRead(*propCache, *Object, Atom) {}
 func (*Runtime) jitNoteChainRead(*Object, Atom)            {}
 
+func jitNoteOwnGetter(*propCache, *Object, int32) {}
+
 func (*Runtime) recordJITStringIntrinsic(*Object) {}
 func (*Runtime) recordJITSubstrings()             {}
 

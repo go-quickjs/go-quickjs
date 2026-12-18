@@ -2970,7 +2970,11 @@ makes the read or the write from native code (`abi.GoCallGet`,
 going on after it. A site learns a receiver's own accessor where Go first
 reads or writes it from native code, or the code leaves there
 (`jitRegReadSeen`, `jitRegGoCallMade`, `jitPolySeenOp`,
-`jitDeoptSeenOp`); one that meets a second function -- an object literal's getters, one pair to each object --
+`jitDeoptSeenOp`); and a read's own getter where the interpreter's cache
+remembers it, whose entry names no object to read the getter from: the
+site notes the getter by the receiver's shape (`jitNoteOwnGetter`,
+`propSeen`'s `getters`), and a compile takes it from there
+(`jitCacheAccessor`) as it takes a prototype's getter from the entry. One that meets a second function -- an object literal's getters, one pair to each object --
 or more shapes than its cases hold is megamorphic (`jitAddAccessorCase`),
 read and written by Go from native code from then on rather than compiled
 again for each. An inlined callee's read whose getter its caller could not

@@ -25,7 +25,12 @@ func TestJITCallsOfGoFromCalleesAllocateNothing(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	holdCollector(t)
-	const src = `const o = { _v: 2, get v() { return this._v } }
+	// A bound getter, which native code has no call of (accessorOf finds
+	// no closure to call): every read of o.v is a call of Go from k's
+	// level. An own getter of o's is called natively from k's first
+	// compile. A change that calls bound accessors natively revisits this.
+	const src = `const o = { _v: 2 }
+Object.defineProperty(o, "v", { get: function () { return this._v }.bind(o) })
 function k(o) { return o.v + 1 }
 function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 	for _, marking := range []bool{false, true} {

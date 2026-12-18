@@ -134,9 +134,21 @@ func jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
 
 // jitCacheAccessor is the accessor case a property cache's entry holds --
 // a getter's, or, write, a setter's (cachedGet, cachedSetter) -- found on a
-// prototype, or false.
+// prototype, or a getter the receiver has itself, which the site noted as
+// it filled the entry (jitNoteOwnGetter): the entry names no object to read
+// the getter from. Or false.
 func jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
-	if !c.getter || c.shape == nil || c.shape == noShape || c.idx < 0 || c.p1 == nil || write != (c.next == setterNext) || !write && c.next != nil {
+	if !c.getter || c.shape == nil || c.shape == noShape || c.idx < 0 || write != (c.next == setterNext) || !write && c.next != nil {
+		return jitAccessorCase{}, false
+	}
+	if c.p1 == nil {
+		if s := c.seenOf(); !write && s != nil {
+			for _, a := range s.getters {
+				if a.shape == c.shape && a.idx == c.idx {
+					return a, true
+				}
+			}
+		}
 		return jitAccessorCase{}, false
 	}
 	a := jitAccessorCase{shape: c.shape, idx: c.idx, set: write, up: []*Object{c.p1}, shapes: []*shape{c.s1}}
@@ -156,6 +168,37 @@ func jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
 		a.fn = pair.setter
 	}
 	return a, a.fn != nil
+}
+
+// jitNoteOwnGetter notes, for a read's site whose cache c has just
+// remembered the getter o has itself at idx of its table, that getter by
+// o's shape (propSeen's getters), up to jitPropertyCases of them: the
+// entry names no object, and code compiled for the site then calls the
+// getter natively from its first compile (jitCacheAccessor), where it had
+// read the property through Go until it learned the getter at that call.
+func jitNoteOwnGetter(c *propCache, o *Object, idx int32) {
+	if int(idx) >= int(o.valn) {
+		return
+	}
+	pair := o.vals()[idx].accessorPair()
+	if pair == nil || pair.getter == nil {
+		return
+	}
+	s := c.seenOf()
+	if s == nil {
+		s = &propSeen{}
+		c.setSeen(s)
+	}
+	for i := range s.getters {
+		if a := &s.getters[i]; a.shape == o.shape && a.idx == idx {
+			a.fn = pair.getter
+			return
+		}
+	}
+	if len(s.getters) >= jitPropertyCases {
+		return
+	}
+	s.getters = append(s.getters, jitAccessorCase{shape: remember(o.shape), idx: idx, fn: pair.getter})
 }
 
 // jitAccessorLive reports whether a case still holds as it was found: each
@@ -224,6 +267,11 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 	if seen := c.seenOf(); seen != nil {
 		for i := range seen.entries[:seen.n] {
 			if a, ok := jitCacheAccessor(&seen.entries[i], write); ok {
+				add(a)
+			}
+		}
+		if !write {
+			for _, a := range seen.getters {
 				add(a)
 			}
 		}
