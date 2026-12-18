@@ -19,10 +19,10 @@ const (
 	layoutPadNMI  = -1
 	layoutPadNE   = 301
 	layoutPadNGE  = -1
-	layoutPadNME  = 799
+	layoutPadNME  = 214
 	layoutPadNT   = 429
 	layoutPadNGT  = -1
-	layoutPadNMT  = 402
+	layoutPadNMT  = 415
 	layoutPadNAP  = 406
 	layoutPadNGAP = -1
 	layoutPadNMAP = -1
@@ -83,9 +83,9 @@ const (
 	layoutPadNB   = 434
 	layoutPadNGB  = -1
 	layoutPadNMB  = -1
-	layoutPadNJB  = 648
+	layoutPadNJB  = 639
 	layoutPadNGJB = -1
-	layoutPadNMJB = -1
+	layoutPadNMJB = 571
 	layoutPadNJU  = 392
 	layoutPadNGJU = -1
 	layoutPadNMJU = -1
