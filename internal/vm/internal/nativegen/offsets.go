@@ -28,6 +28,7 @@ var (
 	ncBudget    int32
 	ncObjBits   int32
 	ncTagBase   int32
+	ncTagHi     int32
 	ncOne       int32
 	ncNaN       int32
 	ncHole      int32
@@ -360,6 +361,7 @@ func loadOffsets() {
 	ncBudget = off("nativeCtx.budget")
 	ncObjBits = off("nativeCtx.objBits")
 	ncTagBase = off("nativeCtx.tagBase")
+	ncTagHi = off("nativeCtx.tagHi")
 	ncOne = off("nativeCtx.one")
 	ncNaN = off("nativeCtx.nan")
 	ncHole = off("nativeCtx.hole")

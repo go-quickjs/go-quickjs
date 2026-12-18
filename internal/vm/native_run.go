@@ -482,7 +482,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	ctx.levelEnd = nativeLevelEnd
 	ctx.table = ctx.disp.addr
 	ctx.objBits = objectBits
-	ctx.tagBase = tagBase
+	ctx.tagBase, ctx.tagHi = tagBase, tagBase
 	ctx.one = 1
 	ctx.nan = canonicalNaN
 	ctx.hole = holeBits

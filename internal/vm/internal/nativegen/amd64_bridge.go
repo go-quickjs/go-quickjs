@@ -557,10 +557,7 @@ func (g *nativeGen) levelEnd() {
 	a.Bind(low)
 	a.StoreImm(RDI, ncTopOK, 0)
 	a.Load(R13, RDI, ncTable)
-	a.Load(R10, RDI, ncWB)
-	a.LoadU8(R10, R10, 0)
-	a.Store8(RDI, ncTagBase, R10)
-	a.Load(R10, RDI, ncTagBase)
+	g.tagRefresh()
 	a.JmpMem(RDI, scr(sI))
 	a.Bind(unframed)
 	// The stack's top the caller's: past its registers, or the base
@@ -581,10 +578,7 @@ func (g *nativeGen) levelEnd() {
 	a.Store(RSI, offRtStackTop, RAX)
 	a.Load(R13, RDI, ncTable)
 	a.Load(R15, RDI, ncIC)
-	a.Load(R10, RDI, ncWB)
-	a.LoadU8(R10, R10, 0)
-	a.Store8(RDI, ncTagBase, R10)
-	a.Load(R10, RDI, ncTagBase)
+	g.tagRefresh()
 	a.JmpReg(R9)
 }
 
@@ -826,10 +820,7 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Store8(RSI, offFRegKind, RCX)
 	// RDI the native context, R10 the barrier's flag, as ptrTo takes them.
 	a.MovRR(RDI, R10)
-	a.Load(R10, RDI, ncWB)
-	a.LoadU8(R10, R10, 0)
-	a.Store8(RDI, ncTagBase, R10)
-	a.Load(R10, RDI, ncTagBase)
+	g.tagRefresh()
 	g.farBarrier = true
 	// The frame's closure, the level's, which its entry by the bridge
 	// kept (abi's InWords).
@@ -1489,10 +1480,7 @@ func (g *nativeGen) jitSetUp() {
 	a.Load(R11, R9, offRtBackEdges)
 	a.Store(RDI, ncBudget, R11)
 	a.Load(R13, RDI, ncTable)
-	a.Load(R10, RDI, ncWB)
-	a.LoadU8(R10, R10, 0)
-	a.Store8(RDI, ncTagBase, R10)
-	a.Load(R10, RDI, ncTagBase)
+	g.tagRefresh()
 }
 
 // jitRestore puts back what jitSetUp raised and kept, RDI the native
@@ -1750,3 +1738,17 @@ func (g *nativeGen) levelBack() {
 const host64 = unsafe.Sizeof(uintptr(0)) / 8
 
 var _ [0]struct{} = [unsafe.Sizeof(abi.GoArg{})*host64 ^ 16*host64]struct{}{}
+
+// tagRefresh puts the barrier's flag, read again, in the low byte of the
+// tag word, R10 and the context's tagBase, RDI the context: the whole
+// word, tagHi with the flag, in one store, so that the handlers' 8-byte
+// loads of it are forwarded from that store. A byte store into the word,
+// loaded whole after it, is not forwarded: the load waits until the store,
+// and every store before it, has reached the cache.
+func (g *nativeGen) tagRefresh() {
+	a := g.a
+	a.Load(R10, RDI, ncWB)
+	a.LoadU8(R10, R10, 0)
+	a.OpMem(Or, R10, RDI, ncTagHi, true)
+	a.Store(RDI, ncTagBase, R10)
+}

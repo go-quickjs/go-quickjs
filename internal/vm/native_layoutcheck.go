@@ -260,6 +260,7 @@ func init() {
 		unsafe.Offsetof((*nativeCtx)(nil).superFn) != 736 ||
 		unsafe.Offsetof((*nativeCtx)(nil).table) != 32 ||
 		unsafe.Offsetof((*nativeCtx)(nil).tagBase) != 64 ||
+		unsafe.Offsetof((*nativeCtx)(nil).tagHi) != 1608 ||
 		unsafe.Offsetof((*nativeCtx)(nil).tickAt) != 632 ||
 		unsafe.Offsetof((*nativeCtx)(nil).top) != 696 ||
 		unsafe.Offsetof((*nativeCtx)(nil).topOK) != 224 ||

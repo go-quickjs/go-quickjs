@@ -656,7 +656,13 @@ registers, `R13` the dispatch table, `R15` the closure's caches, `R11` the
 back-edge budget, `R10` the least tag, `RDI` the context; `RAX` holds the
 instruction word, and `RCX`, `RDX`, `RSI`, `R8`, `R9` and three SSE
 registers are a handler's scratch. `R10` also holds the write-barrier
-flag in its low bit (see the marking rule below). No Value's word is
+flag in its low bit (see the marking rule below), and the context's
+`tagBase` the same word: each refresh of the flag -- `nativeEnter`, the
+return of a Go handler's call (`nativeCallH`), `nativeStoreRef`, the
+bridge's -- writes the whole word, `tagHi` with the flag, so that the
+handlers' 8-byte loads of it are forwarded from that store, where a byte
+store into the word had made each such load wait until the store, and
+every store before it, reached the cache. No Value's word is
 `tagBase` itself -- every tag is at least `tagBase+1`, every number
 below `tagBase` -- so a comparison with the threshold answers the same
 with the bit set, and the exact tag checks compare the bits from 16 up

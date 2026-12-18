@@ -32,7 +32,12 @@ type nativeCtx struct {
 	ic      uintptr
 	budget  int64
 	objBits uint64
-	// On amd64, the low bit caches the barrier flag between Go calls.
+	// On amd64, the low bit caches the barrier flag between Go calls:
+	// each refresh writes the whole word, tagHi with the flag in its low
+	// byte, so that the handlers' 8-byte loads of it are forwarded from
+	// that store (a byte store and an 8-byte load of its word are not, and
+	// the load waits until the store, and every store before it, has
+	// reached the cache).
 	tagBase uint64
 	one     float64
 	nan     uint64
@@ -307,9 +312,13 @@ type nativeCtx struct {
 	// where such a level has ended (nativegen's levelEnd): the feedback
 	// dispatcher's block's, 0 without it.
 	levelEnd uintptr
+	// tagHi is tagBase without the barrier's flag, which amd64's
+	// refreshes of tagBase put the flag in (nativeEnter, nativeCallH,
+	// nativeStoreRef and the bridge's).
+	tagHi uint64
 	// Words no code reads, which keep the words after them where the
 	// handlers read them.
-	_ [15]uint64
+	_ [14]uint64
 	// inPlace says the bridge's check (bridgeCheck) found a callee whose
 	// calls go to the JIT to run in place, by the handlers, rather than
 	// by its code or by Go: a leaf, or code judged slow at its entries.

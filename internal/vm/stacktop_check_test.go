@@ -27,6 +27,7 @@ func init() {
 		regTable[op] = func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 			checkStackTop(st, w)
 			checkTailToInvariants(st, w)
+			checkTagWord(st)
 			switch w.Op() {
 			case bytecode.RIterNext:
 				checkForInAtoms(st, regs[w.B()], false)
@@ -37,6 +38,20 @@ func init() {
 			}
 			return h(regs, w, pc, st)
 		}
+	}
+}
+
+// checkTagWord panics where the tag word of st's native context, which
+// the native handlers keep in R10 on amd64, is not tagHi with the barrier's
+// flag, 0 or 1, in its low byte: every refresh writes it whole (nativeEnter,
+// nativeCallH, nativeStoreRef, nativegen's tagRefresh), so that the
+// handlers' 8-byte loads of it are forwarded from the store.
+func checkTagWord(st *regState) {
+	if st == nil || st.native == nil {
+		return
+	}
+	if c := st.native; c.tagHi != tagBase || c.tagBase&^0xff != c.tagHi || c.tagBase&0xff > 1 {
+		panic(fmt.Sprintf("vm: the native context's tag word %#x is not tagHi %#x with the barrier's flag", c.tagBase, c.tagHi))
 	}
 }
 

@@ -300,10 +300,7 @@ func (g *nativeGen) cmpNumbers() {
 	// The pointer word: the handlers' state for the barrier, RDI the
 	// native context, R10 the flag, RBX and R11 as it has them.
 	a.MovRR(RDI, R10)
-	a.Load(R10, RDI, ncWB)
-	a.LoadU8(R10, R10, 0)
-	a.Store8(RDI, ncTagBase, R10)
-	a.Load(R10, RDI, ncTagBase)
+	g.tagRefresh()
 	a.Load(RBX, RDI, ncIP)
 	a.Load(R11, RDI, ncBudget)
 	a.Op(Xor, RCX, RCX, false)
