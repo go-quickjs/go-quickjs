@@ -181,7 +181,7 @@ const (
 	layoutPadNDW  = 6
 	layoutPadNDG  = 0
 	layoutPadNDD  = 4
-	layoutPadNDF  = 0
+	layoutPadNDF  = 60
 )
 
 // layoutPadHJ is an assembly pad, in

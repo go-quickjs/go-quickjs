@@ -41,8 +41,10 @@
 //     mallocgc's tables (runtime.mallocScanTable) in the initialized
 //     data; and bytes (DF), which it sorts before the runtime's small
 //     variables (runtime.gcphase, gcBlackenEnabled, gomaxprocs).
-//   - An outer pad (X, XN, XJ, XB, XR, XS), a function pad in a package
-//     linked before vm, in the file that sorts first there
+//   - An outer pad (X, XA, XN, XJ, XB, XR, XS), a function pad in a
+//     package linked before vm, in the file that sorts first there, or
+//     in a file of its own sorted between two of the package's files
+//     (XA: internal/wtf8/wtf8_a_layoutpad.go, before wtf8_ascii.go)
 //     (internal/regexp/aa_layoutpad.go, internal/bignum/aa_layoutpad.go,
 //     internal/jit/aa_layoutpad.go,
 //     internal/vm/baselineroutines/aa_layoutpad.go,
@@ -238,9 +240,9 @@ var positions = []position{
 }
 
 // An outer is a function pad in a package linked before package vm, in
-// the file that sorts first there: it moves every function of that package
-// after it, and what follows the package up to vm, whose own levers absorb
-// it. A package is laid out where the packages linked before it end, so a
+// the file that sorts first there, or in a file sorted between two of the
+// package's own (file): it moves every function of that package after it,
+// and what follows the package up to vm, whose own levers absorb it. A package is laid out where the packages linked before it end, so a
 // change that grows one of those -- internal/bytecode's operations -- moves
 // its hot code, which vm's pads, after it, cannot reach. Its constants are
 // in that package's own configuration files, as vm's are in vm's.
@@ -257,15 +259,53 @@ type outer struct {
 	// byte before its small variables: the RegExp and string routines'
 	// pads, with both, had moved mallocgc's tables off their cache lines.
 	keptBy string
+	// file is the pad's file in the package, "" for aa_layoutpad.go, the
+	// file that sorts first. A second outer of a package is in a file
+	// sorted where its gap opens, as a position of package vm's is: the
+	// package's own files, split there, keep it between them. Only the
+	// package's first outer declares the variables the pads share.
+	file string
 }
 
 var outers = []outer{
-	{"X", "internal/regexp", "regexp", "before every file of package regexp: the matcher's run and search", ""},
-	{"XN", "internal/bignum", "bignum", "before every file of package bignum: the BigInt arithmetic, Mul and Add", ""},
-	{"XJ", "internal/jit", "jit", "before every file of package jit: the calls of Go native code makes, ExpandGoCall", ""},
-	{"XB", "internal/vm/baselineroutines", "baselineroutines", "before every file of package baselineroutines: the baseline tier's routines, code", ""},
-	{"XR", "internal/vm/regexproutines", "regexproutines", "before every file of package regexproutines: the RegExp built-ins' routines, code", "Code"},
-	{"XS", "internal/vm/stringroutines", "stringroutines", "before every file of package stringroutines: the string routines, code", "Code"},
+	{"X", "internal/regexp", "regexp", "before every file of package regexp: the matcher's run and search", "", ""},
+	{"XA", "internal/wtf8", "wtf8", "after wtf8.go, before wtf8_ascii.go: ASCIIPrefix, JSON.stringify's strings' ASCII prefix", "", "wtf8_a_layoutpad.go"},
+	{"XN", "internal/bignum", "bignum", "before every file of package bignum: the BigInt arithmetic, Mul and Add", "", ""},
+	{"XJ", "internal/jit", "jit", "before every file of package jit: the calls of Go native code makes, ExpandGoCall", "", ""},
+	{"XB", "internal/vm/baselineroutines", "baselineroutines", "before every file of package baselineroutines: the baseline tier's routines, code", "", ""},
+	{"XR", "internal/vm/regexproutines", "regexproutines", "before every file of package regexproutines: the RegExp built-ins' routines, code", "Code", ""},
+	{"XS", "internal/vm/stringroutines", "stringroutines", "before every file of package stringroutines: the string routines, code", "Code", ""},
+}
+
+// outerFileName is the outer pad's file in its package.
+func outerFileName(o outer) string {
+	if o.file != "" {
+		return o.file
+	}
+	return "aa_layoutpad.go"
+}
+
+// firstOuter says whether o is its package's first outer, the one whose
+// file declares the variables the package's pads share.
+func firstOuter(o outer) bool {
+	for _, p := range outers {
+		if p.dir == o.dir {
+			return p.name == o.name
+		}
+	}
+	return false
+}
+
+// outerDirs are the outer pads' packages, each once, in the order of their
+// first outer.
+func outerDirs() []outer {
+	var firsts []outer
+	for _, o := range outers {
+		if firstOuter(o) {
+			firsts = append(firsts, o)
+		}
+	}
+	return firsts
 }
 
 // outerOf is the outer pad a lever is, if it is one.
@@ -828,6 +868,9 @@ func leverDoc(name string) string {
 		}
 	}
 	if o, ok := outerOf(name); ok {
+		if o.file != "" {
+			return o.dir + "/" + o.file + ", " + o.doc
+		}
 		return o.dir + "'s first file, " + o.doc
 	}
 	if a, ok := asmPadOf(name); ok {
@@ -1153,7 +1196,7 @@ func configFileIn(c *config, dir string) string {
 // assembly pads'.
 func configFiles(c *config) []string {
 	files := []string{configFile(c)}
-	for _, o := range outers {
+	for _, o := range outerDirs() {
 		files = append(files, configFileIn(c, o.dir))
 	}
 	for _, a := range asmPads {
@@ -1252,16 +1295,36 @@ func writeValues(c *config, v map[string]int) error {
 			return err
 		}
 	}
-	for _, o := range outers {
+	for _, o := range outerDirs() {
 		b.Reset()
 		b.WriteString("// Code generated by internal/cmd/layoutpad; DO NOT EDIT.\n\n")
 		b.WriteString(c.buildLine())
-		fmt.Fprintf(&b, "package %s\n\n// The layout lock's lever for %s (internal/vm/layoutlock.txt): its\n// pad's byte stores, -1 for the pad left out.\nconst layoutPadN%s = %d\n", o.pkg, c, o.name, v[o.name])
+		names := outersIn(o.dir)
+		if len(names) == 1 {
+			fmt.Fprintf(&b, "package %s\n\n// The layout lock's lever for %s (internal/vm/layoutlock.txt): its\n// pad's byte stores, -1 for the pad left out.\nconst layoutPadN%s = %d\n", o.pkg, c, o.name, v[o.name])
+		} else {
+			fmt.Fprintf(&b, "package %s\n\n// The layout lock's levers for %s (internal/vm/layoutlock.txt): each\n// pad's byte stores, -1 for a pad left out.\nconst (\n", o.pkg, c)
+			for _, n := range names {
+				fmt.Fprintf(&b, "\tlayoutPadN%s = %d\n", n, v[n])
+			}
+			b.WriteString(")\n")
+		}
 		if err := writeGo(configFileIn(c, o.dir), b.String()); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// outersIn are the names of the outer pads of the package at dir, in order.
+func outersIn(dir string) []string {
+	var names []string
+	for _, o := range outers {
+		if o.dir == dir {
+			names = append(names, o.name)
+		}
+	}
+	return names
 }
 
 func writeGo(path, src string) error {
@@ -1300,7 +1363,7 @@ func writeSources(t *targets) error {
 		}
 	}
 	for _, o := range outers {
-		if err := writeGo(filepath.Join(o.dir, "aa_layoutpad.go"), outerFile(o)); err != nil {
+		if err := writeGo(filepath.Join(o.dir, outerFileName(o)), outerFile(o)); err != nil {
 			return err
 		}
 	}
@@ -1342,11 +1405,19 @@ func writeSources(t *targets) error {
 	if err := writeGo(filepath.Join(vmDir, "layoutpad_other.go"), b.String()); err != nil {
 		return err
 	}
-	for _, o := range outers {
+	for _, o := range outerDirs() {
 		b.Reset()
 		b.WriteString("// Code generated by internal/cmd/layoutpad; DO NOT EDIT.\n\n")
 		fmt.Fprintf(&b, "//go:build !(%s)\n\n", strings.Join(keys, " || "))
-		fmt.Fprintf(&b, "package %s\n\n// The layout lock has no targets for this platform: the pad is left\n// out.\nconst layoutPadN%s = -1\n", o.pkg, o.name)
+		if names := outersIn(o.dir); len(names) == 1 {
+			fmt.Fprintf(&b, "package %s\n\n// The layout lock has no targets for this platform: the pad is left\n// out.\nconst layoutPadN%s = -1\n", o.pkg, o.name)
+		} else {
+			fmt.Fprintf(&b, "package %s\n\n// The layout lock has no targets for this platform: every pad is left\n// out.\nconst (\n", o.pkg)
+			for _, n := range names {
+				fmt.Fprintf(&b, "\tlayoutPadN%s = -1\n", n)
+			}
+			b.WriteString(")\n")
+		}
 		if err := writeGo(filepath.Join(o.dir, "layoutpad_other.go"), b.String()); err != nil {
 			return err
 		}
@@ -1364,6 +1435,15 @@ func outerFile(o outer) string {
 	fmt.Fprintf(&b, "// layoutPad%s is the layout lock's pad %s, %s.\n// It is never called: see internal/cmd/layoutpad.\n//\n//go:noinline\nfunc layoutPad%s() {\n", o.name, o.name, o.doc, o.name)
 	stores(&b, "\t", "layoutPadN"+o.name)
 	b.WriteString("}\n")
+	if !firstOuter(o) {
+		// The package's first outer declares what the stores go to.
+		if o.keptBy != "" {
+			fmt.Fprintf(&b, "\n// %s keeps the pad in the binary, calling it behind a test that is\n// never true; its stores go to layoutPadBytes, the package's first\n// pad's.\n", o.keptBy)
+			return b.String()
+		}
+		fmt.Fprintf(&b, "\n// init keeps the pad in the binary: layoutPadLive, the package's first\n// pad's, is never true.\nfunc init() {\n\tif layoutPadLive && layoutPadN%s >= 0 {\n\t\tlayoutPad%s()\n\t}\n}\n", o.name, o.name)
+		return b.String()
+	}
 	if o.keptBy != "" {
 		// A page of zeroed data moves nothing modulo 4 KB.
 		fmt.Fprintf(&b, "\n// layoutPadBytes is what the pad's stores go to, never read. %s keeps\n// the pad in the binary, calling it behind a test that is never true.\nvar layoutPadBytes [%d]byte\n", o.keptBy, padBytes)

@@ -177,11 +177,11 @@ const (
 	layoutPadNHJ  = 8252
 	layoutPadNH   = 67
 	layoutPadNHT  = 115
-	layoutPadNDH  = 0
+	layoutPadNDH  = 7
 	layoutPadNDW  = 4
 	layoutPadNDG  = 0
-	layoutPadNDD  = 0
-	layoutPadNDF  = 0
+	layoutPadNDD  = 4
+	layoutPadNDF  = 60
 )
 
 // layoutPadHJ is an assembly pad, in

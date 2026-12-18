@@ -14,10 +14,10 @@ const (
 	layoutPadNAN  = 532
 	layoutPadNGAN = -1
 	layoutPadNMAN = -1
-	layoutPadNI   = 233
+	layoutPadNI   = 820
 	layoutPadNGI  = -1
 	layoutPadNMI  = -1
-	layoutPadNE   = 875
+	layoutPadNE   = 290
 	layoutPadNGE  = -1
 	layoutPadNME  = 508
 	layoutPadNT   = 427

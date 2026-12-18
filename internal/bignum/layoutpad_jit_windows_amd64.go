@@ -6,4 +6,4 @@ package bignum
 
 // The layout lock's lever for windows/amd64 jit (internal/vm/layoutlock.txt): its
 // pad's byte stores, -1 for the pad left out.
-const layoutPadNXN = 381
+const layoutPadNXN = 271
