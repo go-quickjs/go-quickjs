@@ -361,11 +361,16 @@ wider opcode, which would cost every dispatch an instruction and break X's
 
 The register code is compiled from the AST by its own backend,
 `internal/compiler/regcomp`, as V8's `BytecodeGenerator` compiles its AST.
-What is not code generation is the walk's, `internal/compiler`: early
-errors and scope resolution -- which name is a binding of this function,
-an upvalue and of which descriptor, a global; which bindings a closure
-captures; what a direct eval or a debugger can see -- and the function's
-tables and facts. The walk emits no code. It records its resolution of each
+What is not code generation is the walk's, `internal/compiler`: scope
+resolution -- which name is a binding of this function, an upvalue and of
+which descriptor, a global; which bindings a closure captures; what a
+direct eval or a debugger can see -- and the function's tables and facts.
+A program's early errors are the parser's, so that none waits for the
+walk to reach a function: besides what its grammar rejects as it reads,
+it resolves a class body's private names as the body ends, and checks the
+whole AST once it is read (`checkScopes`: a var meeting a lexical
+declaration, a name declared twice; a shorthand's initializer outside a
+pattern; a module's imports and exports). The walk emits no code. It records its resolution of each
 identifier and declaration as it goes (`regcomp.Record`,
 `internal/compiler/regrecord.go`), and the backend reads that record
 rather than resolving names again. The record also carries the decisions

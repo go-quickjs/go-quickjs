@@ -1368,7 +1368,7 @@ func (r *Runtime) installCodeGeneration() {
 // compileEval compiles the code of an eval or a Function call, or code a
 // debugger evaluates in a frame.
 func (r *Runtime) compileEval(source string, req vm.EvalRequest) (*bytecode.Function, error) {
-	popts := parser.Options{NodeQuirks: r.nodeQuirks}
+	popts := parser.Options{NodeQuirks: r.nodeQuirks, Eval: true}
 	copts := compiler.Options{
 		Source: "<eval>", Text: source, NodeQuirks: r.nodeQuirks, Debug: r.debug,
 		// Whatever eval declares on the global object is configurable,

@@ -55,9 +55,15 @@ func modeOf(name string) (mode, error) {
 	case "quirks":
 		return mode{p: parser.Options{NodeQuirks: true}, c: compiler.Options{NodeQuirks: true}}, nil
 	case "eval":
-		// The code of a direct eval, in a function with these bindings.
+		// The code of a direct eval, in a function with these bindings. A
+		// revision's parser that has the option is told the code is an
+		// eval's, as the runtime tells it; one from before it has none.
+		p := parser.Options{AllowSuperProp: true, AllowNewTarget: true}
+		if f := reflect.ValueOf(&p).Elem().FieldByName("Eval"); f.IsValid() {
+			f.SetBool(true)
+		}
 		return mode{
-			p: parser.Options{AllowSuperProp: true, AllowNewTarget: true},
+			p: p,
 			c: compiler.Options{
 				EvalScope: []bytecode.EvalBinding{
 					{Name: "a", FromLocal: true, Index: 0, Mutable: true, VarScoped: true},

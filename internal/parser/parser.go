@@ -49,6 +49,9 @@ type Options struct {
 	// PrivateNames are the private names of the classes a direct eval's
 	// call site is inside, which its code may refer to.
 	PrivateNames []string
+	// Eval says the code is an eval's, or a Function's: its top-level
+	// lexical declarations are its own, not a script's.
+	Eval bool
 	// looks, where not nil, is given the count of the names the scope
 	// check looked at (TestScopeCheckLinear).
 	looks *uint64
@@ -182,6 +185,8 @@ type parser struct {
 	anyPrivateNames bool
 	// looks counts the names the scope check looks at (Options.looks).
 	looks uint64
+	// evalCode is Options.Eval.
+	evalCode bool
 }
 
 // maxNestingDepth is the deepest expression or statement nesting accepted:
@@ -322,6 +327,7 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 		nodeQuirks:     opts.NodeQuirks,
 
 		evalPrivateNames: opts.PrivateNames,
+		evalCode:         opts.Eval,
 	}
 	p.nodes.takeScratch()
 	defer p.nodes.giveScratch()

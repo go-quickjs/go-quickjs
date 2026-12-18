@@ -119,7 +119,7 @@ func TestJITGlobalEpochPaths(t *testing.T) {
 			t.Cleanup(func() { both.want.Close(); both.want.ReleaseClosed() })
 			for _, rt := range []*Runtime{both.want, both.jit} {
 				rt.SetEvaluator(func(source string, req EvalRequest) (*bytecode.Function, error) {
-					prog, err := parser.Parse(source, parser.Options{})
+					prog, err := parser.Parse(source, parser.Options{Eval: true})
 					if err != nil {
 						return nil, err
 					}

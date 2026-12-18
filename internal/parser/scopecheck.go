@@ -26,6 +26,23 @@ const indexedNames = 32
 // bindings it might collide with do not exist yet. Checking the source shape
 // directly is both simpler and exactly what the rule says.
 
+// The duplicate-declaration rule.
+//
+// Two lexical declarations of a name in one scope are an early error, and so
+// is a lexical declaration of a name the scope's parameters or the function
+// declarations of a function's top level already bind: `{ let x; class x {}
+// }`, `function f(a) { let a }`, `for (let [x, x] of o)`. Two plain function
+// declarations of a name in one block of sloppy code name one binding, as
+// Annex B has it; an async function or a generator does not. A var meeting
+// a lexical declaration is the var/lexical rule's, reported first.
+//
+// Each scope's names are checked as the walk enters it, in the order its
+// bindings are made -- what a function's parameters and its top level's
+// function declarations bind, then the lexical declarations in order, then
+// a block's function declarations -- so that what is reported is the later
+// of two, at the start of its declaration. The first found is reported once
+// the walk is done, if no var met a lexical declaration.
+
 // scopeChecker walks a function's body tracking the lexical scopes in effect.
 type scopeChecker struct {
 	p *parser
@@ -34,7 +51,38 @@ type scopeChecker struct {
 	// never hoists past a function boundary.
 	scopes []lexScope
 	base   int
+	// strict is whether the code walked is strict, which decides whether
+	// two plain function declarations in a block may share a name.
+	strict bool
+	// params is the parameters of the function whose top level is walked
+	// next, and pre scratch for the names a scope binds before its lexical
+	// declarations: a function's parameters, its top level's functions.
+	params []ast.Expr
+	pre    []lexName
+	// dup is the first duplicate declaration found, and dupScript whether
+	// it was at a script's top level, which has a message of its own.
+	dup       *lexName
+	dupScript bool
 }
+
+// scopeKind is what a statement list is the scope of.
+type scopeKind uint8
+
+const (
+	scopeBlock    scopeKind = iota // a block, a switch's clauses, a catch clause, a for head
+	scopeFunction                  // a function's top level
+	scopeStatic                    // a class's static block
+	scopeScript                    // a script's top level
+	scopeEval                      // an eval's or a Function's top level
+	scopeModule                    // a module's top level, which checkModule checks
+)
+
+// Which function declaration a lexName's name is bound by.
+const (
+	notFunc   = iota // none: a let, const, using, class or catch parameter
+	plainFunc        // a plain function declaration in a block
+	otherFunc        // an async function or a generator declaration in a block
+)
 
 // lexScope is the set of names one scope binds lexically.
 //
@@ -53,15 +101,14 @@ type lexScope struct {
 	catchParam string
 }
 
-// lexName is one lexically bound name and where it was declared.
+// lexName is one lexically bound name and where its declaration starts.
 type lexName struct {
 	name string
 	pos  int
-	// fromFunc marks a name a function declaration in a block bound. It is
-	// lexical like any other, but Annex B may also hoist it out to the
-	// enclosing function, and only something else bound in the same place
-	// stops that.
-	fromFunc bool
+	// fn says which function declaration in a block bound the name, if one
+	// did (notFunc, plainFunc, otherFunc). It is lexical like any other,
+	// but two plain ones may share a name in sloppy code.
+	fn uint8
 }
 
 func (s *lexScope) has(name string, looks *uint64) bool {
@@ -86,31 +133,41 @@ func (s *lexScope) has(name string, looks *uint64) bool {
 	return false
 }
 
-// add records a name. A repeat is kept: a duplicate lexical declaration is
-// reported by the compiler proper, and this pass only asks whether the name
-// is bound at all, which a list with a name twice answers as one with it once.
+// add records a name no function declaration bound.
 func add(names []lexName, name string, pos int) []lexName {
-	return addKind(names, name, pos, false)
+	return addKind(names, name, pos, notFunc)
 }
 
-// addKind records a name, saying whether a function declaration bound it.
+// addKind records a name, saying which function declaration bound it.
 //
 // A repeat is appended as any name is, not looked for: a scope of n names
 // had cost n*n/2 comparisons to collect, 65,600 top-level lets a few
-// seconds. What reads the list asks whether any entry has the name -- and,
-// for Annex B, whether any that has it is not a function declaration's
-// (varCollector's shadowed), which a name bound by anything else stops
-// being one that Annex B may hoist -- and the first entry of a name is
-// where it was first declared.
-func addKind(names []lexName, name string, pos int, fromFunc bool) []lexName {
-	return append(names, lexName{name: name, pos: pos, fromFunc: fromFunc})
+// seconds. The var/lexical check asks whether any entry has the name, which
+// a list with a name twice answers as one with it once; the duplicate
+// check looks for repeats once the scope's list is made, with an index
+// where it is long.
+func addKind(names []lexName, name string, pos int, fn uint8) []lexName {
+	return append(names, lexName{name: name, pos: pos, fn: fn})
 }
 
-// checkScopes reports the var/lexical collisions in a program, once all of
-// it is read.
+// checkScopes reports the var/lexical collisions and the duplicate
+// declarations in a program, once all of it is read.
 func (p *parser) checkScopes(body []ast.Stmt) {
-	sc := scopeChecker{p: p}
-	sc.blockIn(body, nil, false)
+	sc := scopeChecker{p: p, strict: p.strict}
+	kind := scopeScript
+	switch {
+	case p.module:
+		kind = scopeModule
+	case p.evalCode:
+		kind = scopeEval
+	}
+	sc.blockIn(body, nil, kind)
+	if d := sc.dup; d != nil {
+		if sc.dupScript {
+			p.errorAtPos(d.pos, "%q has already been declared", d.name)
+		}
+		p.errorAtPos(d.pos, "identifier %q has already been declared", d.name)
+	}
 }
 
 // block walks a statement list as one lexical scope.
@@ -118,21 +175,28 @@ func (p *parser) checkScopes(body []ast.Stmt) {
 // extra holds names the construct binds outside the list itself: a `for (let
 // x;;)` head, or a catch parameter.
 func (s *scopeChecker) block(body []ast.Stmt, extra []lexName) {
-	s.blockIn(body, extra, true)
+	s.blockIn(body, extra, scopeBlock)
 }
 
-// blockIn walks a statement list, saying whether it is a block rather than the
-// top level of a function or a script.
+// blockIn walks a statement list, the scope of kind.
 //
-// The difference is what an async function or generator declaration binds: a
-// block makes one lexical, so it collides with a var of the same name, while at
-// the top level it is var-scoped like a plain function declaration.
-func (s *scopeChecker) blockIn(body []ast.Stmt, extra []lexName, inBlock bool) {
+// A block and a function's top level differ in what an async function or
+// generator declaration binds: a block makes one lexical, so it collides
+// with a var of the same name, while at the top level it is var-scoped like
+// a plain function declaration. A static block's are lexical to the var
+// check and var-scoped to the duplicate check. A function's top level is
+// walked with s.params its parameters.
+func (s *scopeChecker) blockIn(body []ast.Stmt, extra []lexName, kind scopeKind) {
+	inBlock := kind == scopeBlock || kind == scopeStatic
 	scope := lexScope{names: extra}
 	// Every lexical name in the list is in scope throughout it, so they are all
 	// collected before any statement is walked.
 	for _, st := range body {
 		scope.names = lexicalNamesOf(st, scope.names, inBlock)
+	}
+	// A scope without a lexical declaration declares nothing twice.
+	if len(scope.names) > 0 && kind != scopeModule && s.dup == nil {
+		s.checkScope(body, scope.names, kind)
 	}
 	s.scopes = append(s.scopes, scope)
 	for _, st := range body {
@@ -141,21 +205,180 @@ func (s *scopeChecker) blockIn(body []ast.Stmt, extra []lexName, inBlock bool) {
 	s.scopes = s.scopes[:len(s.scopes)-1]
 }
 
+// checkScope checks the duplicate declarations of a scope of kind, the
+// statements body, which declares names lexically: against what the
+// function's parameters bind, at its top level, and what the functions
+// declared at a top level bind.
+func (s *scopeChecker) checkScope(body []ast.Stmt, names []lexName, kind scopeKind) {
+	pre := s.pre[:0]
+	if kind == scopeFunction {
+		for _, p := range s.params {
+			if id, ok := p.(*ast.Ident); ok {
+				pre = append(pre, lexName{name: id.Name})
+				continue
+			}
+			walkPatternNames(p, func(name string) { pre = append(pre, lexName{name: name}) })
+		}
+	}
+	if kind != scopeBlock && kind != scopeStatic {
+		for _, st := range body {
+			if _, name, ok := hoistableFunction(st); ok {
+				pre = append(pre, lexName{name: name})
+			}
+		}
+	}
+	s.checkDuplicates(pre, names, 0, kind)
+	s.pre = pre[:0]
+}
+
+// checkDuplicates looks for a name names[from:] declares that the scope
+// already binds: what pre holds and names' lexical declarations before it,
+// then, for a block, what its function declarations bind, in the order
+// "The duplicate-declaration rule" says. names[:from] are bound already
+// and checked. The first found is kept in s.dup.
+//
+// A scope of few names is scanned, as lexScope.has does, and one of more
+// is given an index, so that its check is linear.
+func (s *scopeChecker) checkDuplicates(pre, names []lexName, from int, kind scopeKind) {
+	if s.dup == nil && len(names) > from {
+		s.findDuplicate(pre, names, from, kind)
+	}
+}
+
+// findDuplicate is checkDuplicates' search.
+func (s *scopeChecker) findDuplicate(pre, names []lexName, from int, kind scopeKind) {
+	if len(pre)+len(names) < 2 {
+		return
+	}
+	if len(pre)+len(names) > indexedNames {
+		s.checkDuplicatesIndexed(pre, names, from, kind)
+		return
+	}
+	looks := &s.p.looks
+	for i := from; i < len(names); i++ {
+		e := &names[i]
+		if e.fn != notFunc {
+			continue
+		}
+		for j := range pre {
+			*looks++
+			if pre[j].name == e.name {
+				s.duplicate(e, kind)
+				return
+			}
+		}
+		for j := range names {
+			*looks++
+			// A static block's functions are bound before its lexical
+			// declarations, a block's after them.
+			before := j < i
+			if names[j].fn != notFunc {
+				before = kind == scopeStatic
+			}
+			if before && names[j].name == e.name {
+				s.duplicate(e, kind)
+				return
+			}
+		}
+	}
+	if kind != scopeBlock {
+		return
+	}
+	// A block's function declarations are bound after its lexical
+	// declarations, whatever their order.
+	for i := from; i < len(names); i++ {
+		e := &names[i]
+		if e.fn == notFunc {
+			continue
+		}
+		for j := range names {
+			*looks++
+			if j == i || names[j].name != e.name {
+				continue
+			}
+			switch {
+			case names[j].fn == notFunc:
+			case j > i:
+				continue
+			case e.fn == plainFunc && names[j].fn == plainFunc && !s.strict:
+				continue
+			}
+			s.duplicate(e, kind)
+			return
+		}
+	}
+}
+
+// checkDuplicatesIndexed is checkDuplicates for a scope of many names.
+func (s *scopeChecker) checkDuplicatesIndexed(pre, names []lexName, from int, kind scopeKind) {
+	s.p.looks += uint64(len(pre) + len(names))
+	// The binding of each name so far: by a lexical declaration or what pre
+	// holds (notFunc), or by a block's function declaration.
+	bound := make(map[string]uint8, len(pre)+len(names))
+	for i := range pre {
+		bound[pre[i].name] = notFunc
+	}
+	for i := range names {
+		if i < from && names[i].fn == notFunc || kind == scopeStatic && names[i].fn != notFunc {
+			bound[names[i].name] = notFunc
+		}
+	}
+	for i := from; i < len(names); i++ {
+		e := &names[i]
+		if e.fn != notFunc {
+			continue
+		}
+		if _, ok := bound[e.name]; ok {
+			s.duplicate(e, kind)
+			return
+		}
+		bound[e.name] = notFunc
+	}
+	if kind != scopeBlock {
+		return
+	}
+	for i := from; i < len(names); i++ {
+		e := &names[i]
+		if e.fn == notFunc {
+			continue
+		}
+		if prev, ok := bound[e.name]; ok &&
+			(prev != plainFunc || e.fn != plainFunc || s.strict) {
+			s.duplicate(e, kind)
+			return
+		}
+		bound[e.name] = e.fn
+	}
+}
+
+// duplicate keeps e as the first duplicate declaration found.
+func (s *scopeChecker) duplicate(e *lexName, kind scopeKind) {
+	d := *e
+	s.dup, s.dupScript = &d, kind == scopeScript
+}
+
 // catchBlock walks a catch clause, recording a simple parameter as the one
 // name a var may legally redeclare.
 func (s *scopeChecker) catchBlock(cc *ast.CatchClause) {
 	var extra []lexName
 	simple := ""
 	if cc.Param != nil {
-		extra = patternNames(cc.Param, extra)
+		extra = patternNames(cc.Param, extra, cc.Param.Pos())
 		if id, ok := cc.Param.(*ast.Ident); ok {
 			simple = id.Name
+		} else {
+			// The parameter's names are the clause's first bindings, and
+			// collide with each other as lexical ones do: `catch ([x,
+			// x])`. Its defaults may hold functions.
+			s.checkDuplicates(nil, extra, 0, scopeBlock)
+			s.expr(cc.Param)
 		}
 	}
 	scope := lexScope{names: extra, catchParam: simple}
 	for _, st := range cc.Body {
 		scope.names = lexicalNamesOf(st, scope.names, true)
 	}
+	s.checkDuplicates(nil, scope.names, len(extra), scopeBlock)
 	s.scopes = append(s.scopes, scope)
 	for _, st := range cc.Body {
 		s.stmt(st)
@@ -184,9 +407,12 @@ func (s *scopeChecker) stmt(st ast.Stmt) {
 				s.checkVarPattern(d.Target)
 			}
 		}
-		// A declarator's initializer may contain a function, whose body is
-		// checked as its own scope.
+		// A declarator's pattern's defaults and its initializer may contain
+		// a function, whose body is checked as its own scope.
 		for _, d := range n.Decls {
+			if _, ok := d.Target.(*ast.Ident); !ok {
+				s.expr(d.Target)
+			}
 			s.expr(d.Init)
 		}
 
@@ -201,7 +427,9 @@ func (s *scopeChecker) stmt(st ast.Stmt) {
 	case *ast.ForStmt:
 		// A `for (let x ...)` head binds x across the head and the body, so
 		// both are walked inside one scope.
-		s.scopes = append(s.scopes, lexScope{names: headNames(n.Init)})
+		names := headNames(n.Init)
+		s.checkDuplicates(nil, names, 0, scopeBlock)
+		s.scopes = append(s.scopes, lexScope{names: names})
 		s.stmt(n.Init)
 		s.expr(n.Test)
 		s.expr(n.Update)
@@ -231,6 +459,7 @@ func (s *scopeChecker) stmt(st ast.Stmt) {
 				scope.names = lexicalNamesOf(x, scope.names, true)
 			}
 		}
+		s.checkDuplicates(nil, scope.names, 0, scopeBlock)
 		s.scopes = append(s.scopes, scope)
 		for _, cl := range n.Cases {
 			s.expr(cl.Test)
@@ -290,13 +519,17 @@ func (s *scopeChecker) forIn(left ast.Node, right ast.Expr, body ast.Stmt) {
 	var extra []lexName
 	if vd, ok := left.(*ast.VarDecl); ok && vd.Kind != ast.DeclVar {
 		for _, d := range vd.Decls {
-			extra = patternNames(d.Target, extra)
+			extra = patternNames(d.Target, extra, vd.Start)
 		}
 	}
+	s.checkDuplicates(nil, extra, 0, scopeBlock)
 	s.expr(right)
 	s.scopes = append(s.scopes, lexScope{names: extra})
-	if st, ok := left.(ast.Stmt); ok {
-		s.stmt(st)
+	switch l := left.(type) {
+	case ast.Stmt:
+		s.stmt(l)
+	case ast.Expr:
+		s.expr(l)
 	}
 	s.nested(body)
 	s.scopes = s.scopes[:len(s.scopes)-1]
@@ -307,7 +540,7 @@ func headNames(init ast.Stmt) []lexName {
 	var names []lexName
 	if vd, ok := init.(*ast.VarDecl); ok && vd.Kind != ast.DeclVar {
 		for _, d := range vd.Decls {
-			names = patternNames(d.Target, names)
+			names = patternNames(d.Target, names, vd.Start)
 		}
 	}
 	return names
@@ -344,13 +577,14 @@ func (s *scopeChecker) function(fn *ast.FuncLit) {
 	}
 	// The function's scopes go on above the enclosing ones, which nothing
 	// reads while it is walked, so that all share one stack.
-	saved := s.base
-	s.base = len(s.scopes)
+	saved, savedStrict := s.base, s.strict
+	s.base, s.strict = len(s.scopes), fn.Strict
 	for _, p := range fn.Params {
 		s.expr(paramExpr(p))
 	}
-	s.blockIn(fn.Body, nil, false)
-	s.base = saved
+	s.params = fn.Params
+	s.blockIn(fn.Body, nil, scopeFunction)
+	s.base, s.strict = saved, savedStrict
 }
 
 // paramExpr unwraps a parameter to the expression a default value hangs off,
@@ -371,11 +605,11 @@ func (s *scopeChecker) class(cl *ast.ClassLit) {
 		s.expr(f.Value)
 	}
 	for _, sb := range cl.StaticBlocks {
-		blk := sb.Body
-		saved := s.base
-		s.base = len(s.scopes)
-		s.block(blk, nil)
-		s.base = saved
+		// A class's code is strict.
+		saved, savedStrict := s.base, s.strict
+		s.base, s.strict = len(s.scopes), true
+		s.blockIn(sb.Body, nil, scopeStatic)
+		s.base, s.strict = saved, savedStrict
 	}
 }
 
@@ -475,7 +709,7 @@ func lexicalNamesOf(st ast.Stmt, out []lexName, inBlock bool) []lexName {
 			return out
 		}
 		for _, d := range n.Decls {
-			out = patternNames(d.Target, out)
+			out = patternNames(d.Target, out, n.Start)
 		}
 	case *ast.ClassDecl:
 		if n.Class != nil && n.Class.Name != nil {
@@ -501,20 +735,19 @@ func lexicalNamesOf(st ast.Stmt, out []lexName, inBlock bool) []lexName {
 		// At a function's own top level a plain declaration is var-scoped
 		// instead, which is why two of them there are legal.
 		if inBlock && n.Fn != nil && n.Fn.Name != nil {
-			out = addKind(out, n.Fn.Name.Name, n.Start,
-				!n.Fn.Async && !n.Fn.Generator)
+			fn := uint8(plainFunc)
+			if n.Fn.Async || n.Fn.Generator {
+				fn = otherFunc
+			}
+			out = addKind(out, n.Fn.Name.Name, n.Start, fn)
 		}
 	}
 	return out
 }
 
-// patternNames appends the names a binding pattern introduces, keeping each
-// one's position for the error message.
-func patternNames(e ast.Expr, out []lexName) []lexName {
-	pos := 0
-	if e != nil {
-		pos = e.Pos()
-	}
+// patternNames appends the names a binding pattern introduces, each at pos,
+// where the declaration starts, for the error message.
+func patternNames(e ast.Expr, out []lexName, pos int) []lexName {
 	walkPatternNames(e, func(name string) { out = add(out, name, pos) })
 	return out
 }
