@@ -24,6 +24,7 @@ type walkEarlyError struct {
 // the list.
 var parserEarlyErrors = []string{
 	"a private name cannot be deleted: ",
+	"invalid escape sequence in template literal",
 }
 
 // test262's early errors are the parser's: the parser alone rejects every

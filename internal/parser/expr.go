@@ -732,7 +732,16 @@ func (p *parser) parsePrimary() ast.Expr {
 		return p.nodes.str(v, start)
 
 	case lexer.Template, lexer.TemplateHead:
-		return p.parseTemplate()
+		// An untagged template: a part with an invalid escape has no cooked
+		// value, which only a tag may read past (by the raw text).
+		at := p.tok
+		lit := p.parseTemplate()
+		for _, q := range lit.Quasis {
+			if !q.Valid {
+				p.errorAt(at, "invalid escape sequence in template literal")
+			}
+		}
+		return lit
 
 	case lexer.PrivateIdent:
 		// A private name is only a primary as the left operand of `in`, and
@@ -1015,7 +1024,7 @@ func (p *parser) parseTemplate() *ast.TemplateLit {
 		lit.Quasis = append(lit.Quasis, ast.TemplateElement{
 			Cooked: tok.Value,
 			// A part with an invalid escape has no cooked value, which is only
-			// legal in a tagged template. The compiler enforces that.
+			// legal in a tagged template (parsePrimary rejects it untagged).
 			Valid: tok.TemplateValid,
 			Raw:   tok.Raw,
 		})

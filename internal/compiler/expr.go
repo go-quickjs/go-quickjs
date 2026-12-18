@@ -382,7 +382,8 @@ func (c *compiler) compileTemplate(n *ast.TemplateLit) {
 	for i, q := range n.Quasis {
 		// A part with a malformed escape has no cooked value. Only a tag can
 		// make sense of that, by reading the raw text instead; here there is
-		// nothing to build a string out of.
+		// nothing to build a string out of. The parser rejects it
+		// (parsePrimary); this holds for a tree it did not make.
 		if !q.Valid {
 			c.errorf(n.Start, "invalid escape sequence in template literal")
 			return
