@@ -1435,6 +1435,18 @@ What the work found that the architecture above does not yet place.
   4,469 calls of Go in one run of the 18 tools, 32 a run in `extend`'s
   code; whether these are the calls made before the callback has code
   is not yet shown.
+- **One failure of TestJITSameWorkWhileMarking.** Unexplained, rare. A CI
+  run on Windows (an AMD EPYC 9V74) at bdb779c38 had three of the
+  register form's tests differ by one or two calls of Go while marking --
+  prop_create 963 against 962, random_shuffle 26 against 27,
+  regexp_replace 96,093 against 96,095 -- with their exits, entries and
+  deoptimizations equal. It has not come again: 0 failures in 388
+  repeats on a Ryzen 9 9950X3D2 at bdb779c38, a9f450aed and d150b23aa,
+  200 of them four processes at once, and the same CI job passed at
+  d150b23aa. A sweep of the shape tree is not its cause: each of the
+  test's runtimes sweeps once, its first sweep, which waits on no
+  cleanup (shapeRoom), in a warm-up, and no counted run held a sweep in
+  any repeat.
 
 ## The stages
 

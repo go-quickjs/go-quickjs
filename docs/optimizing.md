@@ -428,6 +428,15 @@ What each lever cannot move:
   so the targets are of `CGO_ENABLED=0 go build -buildvcs=false` builds,
   and the placements tool builds so too. Built otherwise, the code is where
   the lock puts it and the data up to 32 bytes off.
+  Holds move data the levers do not place. Between a9f450aed and
+  bdb779c38 (XA, MO and nativeCallH's start on Windows), 1,513 of 5,071
+  data symbols changed their offset mod 64 while every sampled hot Go
+  function of three JIT rows stayed where it was, and those rows read 4.8
+  to 5.7% slower at every placement on a Ryzen 9 9950X3D2
+  (`has_own_method_hit`, `array_push_args3_single`, `forward_array`), with
+  their instructions level. The next hold (MJB) left them level again.
+  Open: a split of the data misses (`perf c2c`, `perf mem`) on
+  `has_own_method_hit` would name the line.
 - **Other packages and programs.** The lock pins package vm against the
   runtime in `v8bench`, and the regular expression matcher by X: a package
   is laid out where the packages linked before it end, so a change that
