@@ -368,6 +368,28 @@ the program's own objects, which only allocating less removes.
   at today's load time. Both need a resolver that can start inside a
   function, in the scopes the load recorded around it -- eval, with,
   arguments and class fields included -- which the walk is not.
+- **A preparse at load: parked** (2026-12-18). A preparse building no
+  nodes, which finds each function's extent, early errors and free names,
+  the function parsed in full at its first call, parses what is called at
+  load twice: it pays only below about 0.74 of a full parse's cost on ssr's
+  fresh run and 0.63 on its first render. A prototype -- the arena giving
+  back each function's nodes as the function ended, its names collected in
+  a map -- counted 1.23 times a full parse's retired instructions on Web
+  Tooling's `cli.js`, 1.14 on ssr's React and 1.07 on Octane (collector
+  off, medians of five). Giving the nodes back saved nothing; the map added
+  22%. A preparse keeps the lexer and the grammar, the bulk of a parse
+  (below), so it costs about what a parse does. It is worth taking up again
+  only if what runs at load can be kept out of the second parse (a function
+  after `(` or `!` parsed in full at once): the count that decides is the
+  share of fresh's and the first render's called source such a rule
+  catches. The parser's early-error checks are passes over the finished
+  AST, which a preparse would need in a form of its own.
+- **The parse's cost is the lexer and the grammar.** A full parse of
+  `cli.js` (perf, 45,872 samples, 2026-12-18) spends 41.9% lexing and
+  41.8% in the grammar; building nodes is 4.1% and the runtime's
+  allocation and copying 9.5%. Making the parse at load, and the parse
+  again at a first call, cheaper means a faster lexer and grammar, not
+  fewer nodes.
 - **A `Program` run again** keeps its literals' roots (KI-66,
   `rerun.go`) and nothing else: each run interns its names, makes its
   constants and fills every cache anew, most of what a run of a large
