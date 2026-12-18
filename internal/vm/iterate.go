@@ -171,9 +171,6 @@ func cursorOf(v Value) *iterState {
 // The prototype chain is included, and a key shadowed by a nearer object is
 // reported once, at the position where it is first found.
 func (r *Runtime) startForIn(v Value) (Value, error) {
-	if v.IsObject() {
-		v.Object().undrop()
-	}
 	st := &forInState{}
 	// null and undefined are not an error here: the loop simply runs zero
 	// times, which is one of the few places JavaScript is forgiving.
@@ -184,6 +181,10 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
+	// The object's layout is read below (shapeKeys): one a sweep dropped
+	// is taken back first. A primitive's wrapper is new, of a layout the
+	// realm keeps.
+	o.undrop()
 
 	st.obj = o
 	// The walk ends at the last object up the chain that could add a key.
