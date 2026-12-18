@@ -21,6 +21,8 @@ func TestEarlyErrorsOnceTheWalks(t *testing.T) {
 		{src: "class C { m(o) { return function () { return o.#y } } }", msg: "private name #y is not declared in an enclosing class", line: 1, col: 46},
 		{src: "class C { #x; m() { class D { n(o) { return #x in o && #z in o } } } }", msg: "private name #z is not declared in an enclosing class", line: 1, col: 56},
 		{src: "class C { m(o) { return o.#later } #later }", msg: "", line: 0, col: 0},
+		{src: "function f() { return ({ a, b = 1 }) }", msg: "unsupported expression *ast.AssignPattern", line: 1, col: 29},
+		{src: "function f(o) { ({ a, b = 1 } = o); [{ c = 2 }] = o; return ({ d = 3 }) => d }", msg: "", line: 0, col: 0},
 		{src: "function f(o) { return o?.#x }", msg: "private name #x is not declared in an enclosing class", line: 1, col: 24},
 		{src: "function f() {\n  return {__proto__: 1, a, __proto__: 2} }", msg: "an object literal may have only one __proto__ property", line: 2, col: 28},
 		{src: "f(() => ({__proto__: x, __proto__: y}))", msg: "an object literal may have only one __proto__ property", line: 1, col: 25},

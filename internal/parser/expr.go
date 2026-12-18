@@ -1128,11 +1128,11 @@ func (p *parser) parseObjectLiteral() ast.Expr {
 			lit.TrailingComma = p.isPunct("}")
 		}
 	}
-	if lit.ProtoDup != 0 {
-		p.protoDups = append(p.protoDups, lit)
-	}
 	p.expectPunct("}")
 	lit.Props = props.finish(first)
+	if lit.ProtoDup != 0 || coverInitialized(lit) >= 0 {
+		p.patternOnly = append(p.patternOnly, lit)
+	}
 	return lit
 }
 
@@ -1354,4 +1354,16 @@ func checkRegExpFlags(flags string) error {
 		return fmt.Errorf("the u and v regular expression flags cannot be combined")
 	}
 	return nil
+}
+
+// coverInitialized is the position of the first shorthand property with an
+// initializer in lit, `{a = 1}`, or -1: legal only in a literal that is
+// turned into a destructuring pattern.
+func coverInitialized(lit *ast.ObjectLit) int {
+	for _, prop := range lit.Props {
+		if ap, ok := prop.Value.(*ast.AssignPattern); ok && prop.Shorthand {
+			return ap.Pos()
+		}
+	}
+	return -1
 }

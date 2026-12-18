@@ -162,11 +162,12 @@ type parser struct {
 	// skips (ast.FunctionOptions.Skip), sorted by their starts; nil in a
 	// parse of a whole script.
 	skip []ast.Span
-	// protoDups are the object literals with two __proto__ properties, an
-	// early error unless the text is a destructuring pattern after all,
-	// which protoPatterns holds (checkProtoDups).
-	protoDups     []*ast.ObjectLit
-	protoPatterns map[*ast.ObjectLit]bool
+	// patternOnly are the object literals legal only as destructuring
+	// patterns -- with two __proto__ properties, or a shorthand property
+	// with an initializer -- an early error unless the text is a pattern
+	// after all, which patterns holds (checkPatternOnly).
+	patternOnly []*ast.ObjectLit
+	patterns    map[*ast.ObjectLit]bool
 	// classes are the class bodies being read, innermost last, with their
 	// private names and the references to be resolved (privateFrame), and
 	// evalPrivateNames Options.PrivateNames.
@@ -242,23 +243,23 @@ type parserMark struct {
 	// exprs, stmts and decls are where the lists being built stood, which a
 	// rewind after an error abandons back to.
 	exprs, stmts, decls, props int
-	// protoDups is how many object literals with two __proto__ had been
-	// read, which a rewind forgets the rest of.
-	protoDups int
+	// patternOnly is how many object literals legal only as patterns had
+	// been read, which a rewind forgets the rest of.
+	patternOnly int
 }
 
 func (p *parser) mark() parserMark {
 	return parserMark{
-		pos:       p.lex.Pos(),
-		line:      p.lex.Line(),
-		lineStart: p.lex.LineStart(),
-		prevEnd:   p.prevEnd,
-		tok:       p.tok,
-		exprs:     p.nodes.exprs.begin(),
-		stmts:     p.nodes.stmts.begin(),
-		decls:     p.nodes.decls.begin(),
-		props:     p.nodes.props.begin(),
-		protoDups: len(p.protoDups),
+		pos:         p.lex.Pos(),
+		line:        p.lex.Line(),
+		lineStart:   p.lex.LineStart(),
+		prevEnd:     p.prevEnd,
+		tok:         p.tok,
+		exprs:       p.nodes.exprs.begin(),
+		stmts:       p.nodes.stmts.begin(),
+		decls:       p.nodes.decls.begin(),
+		props:       p.nodes.props.begin(),
+		patternOnly: len(p.patternOnly),
 	}
 }
 
@@ -270,24 +271,32 @@ func (p *parser) reset(m parserMark) {
 	p.nodes.stmts.truncate(m.stmts)
 	p.nodes.decls.truncate(m.decls)
 	p.nodes.props.truncate(m.props)
-	clear(p.protoDups[m.protoDups:])
-	p.protoDups = p.protoDups[:m.protoDups]
+	clear(p.patternOnly[m.patternOnly:])
+	p.patternOnly = p.patternOnly[:m.patternOnly]
 }
 
-// checkProtoDups rejects the first object literal with two __proto__
-// properties that is a literal, not a destructuring pattern: each would set
-// the prototype and the second would silently win. Which a literal is is
-// known only once the text around it is read, so the check waits for the
-// end of the parse.
-func (p *parser) checkProtoDups() {
-	first := -1
-	for _, lit := range p.protoDups {
-		if !p.protoPatterns[lit] && (first < 0 || lit.ProtoDup < first) {
-			first = lit.ProtoDup
+// checkPatternOnly rejects the first object literal legal only as a
+// destructuring pattern that is a literal: with two __proto__ properties,
+// each of which would set the prototype, the second silently winning; or
+// with a shorthand property's initializer, `({a = 1})`, which only a
+// pattern has. Which a literal is is known only once the text around it is
+// read, so the check waits for the end of the parse.
+func (p *parser) checkPatternOnly() {
+	first, msg := -1, ""
+	for _, lit := range p.patternOnly {
+		if p.patterns[lit] {
+			continue
+		}
+		pos, m := lit.ProtoDup, "an object literal may have only one __proto__ property"
+		if pos == 0 {
+			pos, m = coverInitialized(lit), "unsupported expression *ast.AssignPattern"
+		}
+		if first < 0 || pos < first {
+			first, msg = pos, m
 		}
 	}
 	if first >= 0 {
-		p.errorAtPos(first, "an object literal may have only one __proto__ property")
+		p.errorAtPos(first, "%s", msg)
 	}
 }
 
@@ -335,7 +344,7 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 	// not: nothing would dispose of them before the next script ran.
 	body = append(body, p.parseStatementList(func() bool { return p.tok.Kind == lexer.EOF }, p.module)...)
 
-	p.checkProtoDups()
+	p.checkPatternOnly()
 	program := &ast.Program{
 		Body:   body,
 		Strict: p.strict,

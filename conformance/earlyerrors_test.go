@@ -27,6 +27,7 @@ var parserEarlyErrors = []string{
 	"invalid escape sequence in template literal",
 	"an object literal may have only one __proto__ property",
 	"private name ",
+	"unsupported expression *ast.AssignPattern",
 }
 
 // test262's early errors are the parser's: the parser alone rejects every
