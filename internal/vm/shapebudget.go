@@ -126,11 +126,10 @@ type shapeEdgeKey struct {
 // processes out of three.
 type sweepMark [3]*byte
 
-// lentKey is, in nextKey with no next, a shape whose first transition was
-// made weak by a sweep: the shape it led to may live and hold the room past
-// the shape's keys in their array, so that no transition after it extends
-// them in place (extendKeys).
-const lentKey = ^Atom(0)
+// pinnedOut is, in keptOut while a sweep walks, a shape a weak transition
+// leaves or one such a shape grew from (sweepShapes): kept. The walk sets
+// the count of each shape it finds anew.
+const pinnedOut = -1
 
 // ctorRootClass is the rootClass of a constructor's root (ctorRoot,
 // keptCtorRoot): no object's class, so that no class's root kept on the
@@ -283,18 +282,19 @@ func shapeRoom[_ any](t *shapeTree) bool {
 // found once, from its one parent. A transition the walk follows becomes an
 // entry of weakEdges where its shape is kept -- a cache, code or a program
 // keeps it (shapeSeen, shapeProgram), a second object took it (shapeTaken), a
-// weak transition leaves it (shapePinned), it is on the first transitions out
-// of a root (the chain a constructor's objects or a literal's take, which
-// native code follows), or a shape grown from it is kept -- and is dropped
-// otherwise, with no weak pointer and no entry: its shape is marked dropped,
-// and its objects move to the layout the tree holds for their keys before
-// anything keeps it (undrop). Either way the shape's own pointers to it are
-// cleared. An entry whose shape has been collected is dropped. A first
-// transition's shape may extend its parent's keys in place (extendKeys), so
-// that its parent is marked lent (lentKey). A constructor's root that is not
-// its prototype's kept one may have a first transition to a shape of the kept
-// root's (ctorChild): it is dropped, not made weak, as the shape's parent is
-// the kept root, and the next of the root's objects take it again from there.
+// weak transition leaves it (pinnedOut), it is on the first transitions out of
+// a root (the chain a constructor's objects or a literal's take, which native
+// code follows), or a shape grown from it is kept -- and is dropped otherwise,
+// with no weak pointer and no entry: its shape is marked dropped, and its
+// objects move to the layout the tree holds for their keys before anything
+// keeps it (undrop). Either way the shape's own pointers to it are cleared. An
+// entry whose shape has been collected is dropped. A first transition's shape
+// may extend its parent's keys in place (extendKeys), so that its parent is
+// marked lent (shapeLent), its first transition's edge kept. A constructor's
+// root that is not its prototype's kept one may have a first transition to a
+// shape of the kept root's (ctorChild): it is dropped, not made weak, as the
+// shape's parent is the kept root, and the next of the root's objects take it
+// again from there.
 //
 //go:noinline
 func sweepShapes[_ any](t *shapeTree) {
@@ -325,20 +325,25 @@ func sweepShapes[_ any](t *shapeTree) {
 	}
 	// The shapes weak transitions lead from, and those they grew from,
 	// are kept: their transitions to shapes the walk finds from
-	// themselves are not among those the walk sees (shapePinned).
+	// themselves are not among those the walk sees. Their fanout counts
+	// say so while it walks (pinnedOut), each put back after it where the
+	// walk did not count it anew.
 	var pinned []*shape
+	var counts []int16
 	for _, c := range stack {
-		for p := c.parent; p != nil && !p.unique && p.marks&shapePinned == 0; p = p.parent {
-			p.marks |= shapePinned
-			pinned = append(pinned, p)
+		for p := c.parent; p != nil && !p.unique && p.keptOut != pinnedOut; p = p.parent {
+			pinned, counts = append(pinned, p), append(counts, p.keptOut)
+			p.keptOut = pinnedOut
 		}
 	}
 	w := sweepWalk{t: t}
 	for _, s := range stack {
 		sweepVisit[struct{}](&w, s, s.parent == nil)
 	}
-	for _, p := range pinned {
-		p.marks &^= shapePinned
+	for i, p := range pinned {
+		if p.keptOut == pinnedOut {
+			p.keptOut = counts[i]
+		}
 	}
 	// Each shape's weak transitions that live, counted anew against the
 	// transitions it may have (transitions), and those of them to layouts
@@ -396,8 +401,8 @@ type sweepWalk struct {
 //go:noinline
 func sweepVisit[_ any](w *sweepWalk, s *shape, chain bool) bool {
 	w.found++
+	own := s.marks&(shapeSeen|shapeTaken|shapeProgram) != 0 || s.keptOut == pinnedOut || s == w.t.extending
 	s.weakOut, s.keptOut = 0, 0
-	own := s.marks&(shapeSeen|shapeTaken|shapeProgram|shapePinned) != 0 || s == w.t.extending
 	keep, grown := chain || own, false
 	t := w.t
 	from := uintptr(unsafe.Pointer(s))
@@ -410,7 +415,8 @@ func sweepVisit[_ any](w *sweepWalk, s *shape, chain bool) bool {
 				sweepDrop[struct{}](w, c)
 			}
 		}
-		s.next, s.nextKey, s.nextFlags = nil, lentKey, 0
+		s.next = nil
+		s.marks |= shapeLent
 	}
 	for e, c := range s.more {
 		if sweepVisit[struct{}](w, c, false) {
@@ -434,7 +440,7 @@ func sweepVisit[_ any](w *sweepWalk, s *shape, chain bool) bool {
 //
 //go:noinline
 func sweepDrop[_ any](w *sweepWalk, c *shape) {
-	if shapeCheck && c.marks&(shapeSeen|shapeTaken|shapeProgram|shapePinned) != 0 {
+	if shapeCheck && c.marks&(shapeSeen|shapeTaken|shapeProgram) != 0 {
 		panic("vm: a sweep drops a layout that is kept")
 	}
 	c.marks |= shapeDropped
@@ -542,11 +548,7 @@ func reviveShape[_ any](s *shape) bool {
 	if transitionTo[struct{}](p, e) != nil {
 		return false
 	}
-	if p.next == nil {
-		p.setNext(s, e)
-	} else {
-		p.addMore(s, e)
-	}
+	p.addTransition(s, e)
 	s.marks &^= shapeDropped
 	if t := s.tree; t != nil {
 		t.count++
@@ -617,11 +619,7 @@ func weakChild[_ any](s *shape, e shapeEdge) *shape {
 	if c == nil {
 		return nil
 	}
-	if s.next == nil {
-		s.setNext(c, e)
-	} else {
-		s.addMore(c, e)
-	}
+	s.addTransition(c, e)
 	return c
 }
 

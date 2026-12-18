@@ -1714,7 +1714,8 @@ func (o *Object) putVal(v Value) {
 // a constructor's objects by what its first ones came to have: this
 // object's properties and the one it is given, or, if more, what the
 // objects before it came to along the transitions it is following, the
-// first out of each layout (shape.next). An object literal's objects
+// first out of each layout (firstTransition), held or weak -- a sweep
+// makes them weak, which had made the room depend on when it ran. An object literal's objects
 // given twenty properties had each been made with room for nine, then
 // grown to eighteen and to thirty-six.
 //
@@ -1749,7 +1750,7 @@ func (o *Object) outgrowProps() {
 		limit = maxSlack
 	}
 	n := int(o.valn) + 1
-	for c := s.next; c != nil && n < limit; c = c.next {
+	for c := s.firstTransition(); c != nil && n < limit; c = c.firstTransition() {
 		n = int(c.n)
 	}
 	if n > int(root.slack) {

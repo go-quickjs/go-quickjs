@@ -220,3 +220,65 @@ func TestShapeSweepPacing(t *testing.T) {
 		t.Errorf("next sweep at %d, want %d: kept %d, walked %d, of %d before", tr.sweepAt, want, kept, walked, before)
 	}
 }
+
+// A sweep that drops the transition to a layout an object still has marks
+// the layout's parent lent, as it does where it makes the transition weak:
+// the dropped layout's keys extend its parent's in place, so that a layout
+// added to the parent after the sweep copies them, not writes its key over
+// the dropped one's.
+func TestShapeDropLendsTheParent(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `var warm = JSON.parse('{"warm":1}'); var p1 = JSON.parse('{"q1":1,"q2":2,"q3":3}'), p2 = JSON.parse('{"q1":4,"q2":5,"q3":6}'); var o = JSON.parse('{"q1":1,"q2":2,"q3":3,"uniq":4}')`)); err != nil {
+		t.Fatal(err)
+	}
+	o := globalObject(r, "o")
+	sweepShapes[struct{}](r.shapes)
+	p := o.shape.parent
+	if o.shape.marks&shapeDropped == 0 || p == nil || p.marks&shapeDropped != 0 {
+		t.Fatalf("the sweep kept o's layout, or dropped its parent")
+	}
+	if p.marks&shapeLent == 0 {
+		t.Errorf("the parent of a dropped first transition is not lent")
+	}
+	v, err := r.Run(compileForTest(t, `var x = JSON.parse('{"q1":1,"q2":2,"q3":3,"other":5}'); JSON.stringify([o, x, Object.keys(o)])`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String().Go(), `[{"q1":1,"q2":2,"q3":3,"uniq":4},{"q1":1,"q2":2,"q3":3,"other":5},["q1","q2","q3","uniq"]]`; got != want {
+		t.Errorf("after a layout added to the parent: %s, want %s", got, want)
+	}
+}
+
+// A layout a sweep dropped, put back by what keeps it (reviveShape), goes
+// back among its parent's transitions past the first, which stays the one
+// the parent's objects first took, held again where it lives: the room's
+// walk follows it (outgrowProps, firstTransition).
+func TestShapeReviveKeepsTheFirst(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{}.withNative(false))
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, `var warm = JSON.parse('{"warm":1}'); var g1 = JSON.parse('{"q1":1,"g":1}'), g2 = JSON.parse('{"q1":2,"g":2}'); var o = JSON.parse('{"q1":1,"uniq":2}')`)); err != nil {
+		t.Fatal(err)
+	}
+	o, g := globalObject(r, "o"), globalObject(r, "g1")
+	f, first := o.shape, g.shape
+	p := f.parent
+	if p == nil || first.parent != p || p.next != first {
+		t.Fatalf("o's and g1's layouts: parents %p and %p, the first transition %p, g1's %p", p, first.parent, p.next, first)
+	}
+	sweepShapes[struct{}](r.shapes)
+	if f.marks&shapeDropped == 0 || first.marks&shapeDropped != 0 || p.marks&shapeDropped != 0 {
+		t.Fatalf("the sweep kept o's layout, or dropped g1's or their parent")
+	}
+	if _, err := r.Run(compileForTest(t, `o.q1`)); err != nil {
+		t.Fatal(err)
+	}
+	if o.shape != f || f.marks&shapeDropped != 0 {
+		t.Fatalf("o's layout not put back: %p (was %p), dropped %v", o.shape, f, f.marks&shapeDropped != 0)
+	}
+	if p.next != first || p.firstTransition() != first || p.more[shapeEdge{f.key, f.flags}.word()] != f {
+		t.Errorf("after o's layout put back: the first transition %p (read %p), g1's %p; o's among the others %v", p.next, p.firstTransition(), first, p.more[shapeEdge{f.key, f.flags}.word()] == f)
+	}
+}

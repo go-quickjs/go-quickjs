@@ -1081,12 +1081,18 @@ const (
 	// layout (markProgram): with shapeSeen, what a sweep keeps
 	// (sweepShapes). shapeDropped says a sweep dropped the transition to
 	// the shape: its objects move to the layout the tree holds for their
-	// keys before anything keeps it (undrop). shapePinned is the sweep's
-	// own, on a shape a weak transition leaves, while it walks.
+	// keys before anything keeps it (undrop).
 	shapeTaken
 	shapeProgram
 	shapeDropped
-	shapePinned
+	// shapeLent says a sweep made the shape's first transition weak, or
+	// dropped it: the shape it leads to may live and hold the room past
+	// the shape's keys in their array, so that no transition after it
+	// extends them in place (extendKeys). The transition's edge stays the
+	// shape's (nextEdge), with no next, so that the first transition out
+	// of it is the one its objects first took, held or weak
+	// (firstTransition).
+	shapeLent
 )
 
 // seen reports whether a cache has remembered s (shapeSeen).
@@ -1107,10 +1113,10 @@ func newLooseShape(proto *Object, keys []propKey) *shape {
 // extendKeys is s's keys with k after them, for a child of s: in s's array
 // if it is s's first (next), or in a copy -- as it is for a shape whose
 // first transition a sweep made weak, whose shape may hold the room past
-// s's keys still (lentKey).
+// s's keys still (shapeLent).
 func (s *shape) extendKeys(k propKey) []propKey {
 	keys := s.keys[:s.n:s.n]
-	if s.next == nil && s.nextKey != lentKey && !s.unique {
+	if s.next == nil && s.marks&shapeLent == 0 && !s.unique {
 		keys = s.keys[:s.n]
 	}
 	return append(keys, k)
@@ -1198,7 +1204,7 @@ func (s *shape) child(e shapeEdge) *shape {
 	// A constructor's root may have a first transition that is no child of
 	// its own (ctorChild), but has no keys to extend. One whose first
 	// transition a sweep made weak may have lent its keys' room.
-	inPlace := s.next == nil && s.nextKey != lentKey
+	inPlace := s.next == nil && s.marks&shapeLent == 0
 	c := &shape{tree: t, parent: s, proto: s.proto, key: e.key, flags: e.flags, n: s.n + 1, keys: s.extendKeys(propKey(e))}
 	if inPlace && s.index != nil {
 		// Its keys extend s's in place, and its index s's, as V8's maps
@@ -1211,12 +1217,43 @@ func (s *shape) child(e shapeEdge) *shape {
 		c.index.add(e.key, s.n)
 	}
 	chargeShape[struct{}](t, s.proto)
+	s.addTransition(c, e)
+	return c
+}
+
+// addTransition holds c as the transition out of s by e: s's first (next),
+// unless s has one, held or weak (firstTransition), which is held again as
+// its first, c then among the others (more). So s's first transition is the
+// one its objects first took whatever the sweeps, which outgrowProps follows.
+func (s *shape) addTransition(c *shape, e shapeEdge) {
+	if s.next == nil && s.marks&shapeLent != 0 && s.nextEdge() != e {
+		if f := weakChild[struct{}](s, s.nextEdge()); f != nil {
+			// weakChild held it again as s's first.
+			s.addMore(c, e)
+			return
+		}
+	}
 	if s.next == nil {
 		s.setNext(c, e)
 	} else {
 		s.addMore(c, e)
 	}
-	return c
+}
+
+// firstTransition is the shape of s's first transition, held or weak, or
+// nil, without holding a weak one again.
+func (s *shape) firstTransition() *shape {
+	if s.next != nil || s.marks&shapeLent == 0 {
+		return s.next
+	}
+	t := s.tree
+	if t == nil || len(t.weakEdges) == 0 {
+		return nil
+	}
+	if w, ok := t.weakEdges[shapeEdgeKey{uintptr(unsafe.Pointer(s)), s.nextEdge().word()}]; ok {
+		return w.Value()
+	}
+	return nil
 }
 
 // reconfigured is the shared layout s would be with the property at

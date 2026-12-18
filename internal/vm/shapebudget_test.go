@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -393,7 +394,7 @@ func TestShapeSweepKeepsIdentity(t *testing.T) {
 				runtime.GC()
 				sweepShapes[struct{}](r.shapes)
 			}
-			if c := s.parent; c == nil || c.next != nil || c.nextKey != lentKey || len(r.shapes.weakEdges) == 0 {
+			if c := s.parent; c == nil || c.next != nil || c.marks&shapeLent == 0 || len(r.shapes.weakEdges) == 0 {
 				t.Fatalf("the sweep left kept's parent's transition strong: %+v", c)
 			}
 			got := run(`var other = {}; other.ka = 5; other.kc = 6;
@@ -837,5 +838,46 @@ func TestReflectConstructSharedPrototype(t *testing.T) {
 	`))
 	if err != nil || !v.IsNumber() || v.Number() != 2000 {
 		t.Fatalf("constructions returned %v, %v", v, err)
+	}
+}
+
+// A constructor's objects are made with the room the objects before them
+// came to need along its layouts' first transitions, held or weak, so that
+// the room, and the dictionary a keyed store past it makes (shapeAdded),
+// do not depend on when a sweep ran: the walk had followed only the held
+// ones, which a sweep makes weak, and a keyed copy of an object of sixty
+// keys made after a sweep had become a dictionary where one made without
+// it shared the object's layout.
+func TestShapeRoomIgnoresSweeps(t *testing.T) {
+	t.Parallel()
+	var init strings.Builder
+	for i := range 60 {
+		fmt.Fprintf(&init, "this.k%d = %d; ", i, i)
+	}
+	defs := "function S() {} S.prototype.init = function () { " + init.String() + "return this }; " +
+		"S.prototype.clone = function () { var c = new S(); var ks = Object.keys(this); for (var i = 0; i < ks.length; i++) c[ks[i]] = this[ks[i]]; return c }; var a = new S().init();"
+	var slack [2]uint8
+	for i, sweep := range []bool{false, true} {
+		r := newTestRuntime(t, Config{})
+		if _, err := r.Run(compileForTest(t, defs)); err != nil {
+			t.Fatal(err)
+		}
+		if sweep {
+			sweepShapes[struct{}](r.shapes)
+		}
+		v, err := r.Run(compileForTest(t, "var b = new S().init(); var c = b.clone(); [b, c]"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		el := v.Object().elemsOf()
+		b, c := el[0].Object(), el[1].Object()
+		if b.shape != c.shape || c.shape.unique {
+			t.Errorf("a sweep between the objects %v: the copy's layout %p (of its own %v), the object's %p", sweep, c.shape, c.shape.unique, b.shape)
+		}
+		slack[i] = b.shape.root().slack
+		r.Close()
+	}
+	if slack[0] != slack[1] {
+		t.Errorf("the constructor's room: %d with no sweep, %d with one", slack[0], slack[1])
 	}
 }
