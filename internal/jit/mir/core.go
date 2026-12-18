@@ -1462,6 +1462,12 @@ func (c *Code) Data() []int {
 	return out
 }
 
+// Self is the VM's id of the code (ssa.Func's Self), which the code stores
+// as an immediate where it names itself to Go (abi.Context's Code, and its
+// kept form, abi.CodeKept): a number the runtime gives codes as they come
+// and go, for a tool that compares two runs' code to tell from the rest.
+func (c *Code) Self() uint64 { return uint64(c.core.f.Self) }
+
 // Locations lists where each value lives, for tests and debugging: made on
 // demand, since compiling at run time never asks.
 func (c *Code) Locations() string { return c.core.describe() }

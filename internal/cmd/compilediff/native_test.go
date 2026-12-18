@@ -93,10 +93,10 @@ func TestNativeStatics(t *testing.T) {
 		binary.LittleEndian.PutUint32(b[2:], imm)
 		return b
 	}
-	if why := differsAMD64(amd64(0x02d6c250), amd64(0x02d6c290), 10); why != "" {
+	if why := differsAMD64(amd64(0x02d6c250), amd64(0x02d6c290), 10, noIDs); why != "" {
 		t.Errorf("a static's address in two builds: %s", why)
 	}
-	if why := differsAMD64(amd64(0x811c9dc5), amd64(0x01000193), 10); why == "" {
+	if why := differsAMD64(amd64(0x811c9dc5), amd64(0x01000193), 10, noIDs); why == "" {
 		t.Error("two constants far apart compare the same")
 	}
 	// jae +0x44 and jae +0x48; mov ecx, imm32 -- the jump's offset no
@@ -108,10 +108,10 @@ func TestNativeStatics(t *testing.T) {
 			return b
 		}
 		n := len(form) + 10
-		if why := differsAMD64(code(0x02d7fa60), code(0x02d7faa0), n); why != "" {
+		if why := differsAMD64(code(0x02d7fa60), code(0x02d7faa0), n, noIDs); why != "" {
 			t.Errorf("% x: a static's address in two builds: %s", form, why)
 		}
-		if why := differsAMD64(code(0x811c9dc5), code(0x01000193), n); why == "" {
+		if why := differsAMD64(code(0x811c9dc5), code(0x01000193), n, noIDs); why == "" {
 			t.Errorf("% x: two constants far apart compare the same", form)
 		}
 	}
@@ -121,10 +121,10 @@ func TestNativeStatics(t *testing.T) {
 		binary.LittleEndian.PutUint32(b[4:], 0xF2A00000|(imm>>16&0xFFFF)<<5) // movk x0, #hi, lsl 16
 		return b
 	}
-	if why := differsARM64(arm64(0x02d7fa60), arm64(0x02d7faa0), 8, 8); why != "" {
+	if why := differsARM64(arm64(0x02d7fa60), arm64(0x02d7faa0), 8, 8, noIDs); why != "" {
 		t.Errorf("a static's address in two builds: %s", why)
 	}
-	if why := differsARM64(arm64(0x811c9dc5), arm64(0x01000193), 8, 8); why == "" {
+	if why := differsARM64(arm64(0x811c9dc5), arm64(0x01000193), 8, 8, noIDs); why == "" {
 		t.Error("two constants far apart compare the same")
 	}
 }
@@ -160,5 +160,96 @@ func TestNativeCallMarkers(t *testing.T) {
 		if why := differs(rec(3, 1), rec(3, 2)); why == "" {
 			t.Errorf("%s: markers of two calls compare the same", arch)
 		}
+	}
+}
+
+// noIDs is the code ids' test of records that name none.
+var noIDs = selfIDs(0, 0)
+
+// TestNativeSelfIDs has two runs' code compare the same where only the
+// code's id differs as it stores it in the context (mir.Code's Self) --
+// an immediate of amd64's store, a movabs of its kept form, a load on
+// arm64 -- which two runs that compiled in different orders number apart,
+// and apart where the immediate is not the ids the records name.
+func TestNativeSelfIDs(t *testing.T) {
+	t.Parallel()
+	// mov qword ptr [rdi+0xd0], imm32; ret
+	store := func(id uint32) []byte {
+		return binary.LittleEndian.AppendUint32([]byte{0x48, 0xC7, 0x87, 0xD0, 0, 0, 0}, id)
+	}
+	// movabs rbx, imm64; mov [rdi+0xd0], rbx
+	kept := func(id uint64) []byte {
+		b := binary.LittleEndian.AppendUint64([]byte{0x48, 0xBB}, id|abi.CodeKept)
+		return append(b, 0x48, 0x89, 0x9F, 0xD0, 0, 0, 0)
+	}
+	rec := func(arch string, self uint64, b []byte) *nativeRecord {
+		return &nativeRecord{Name: "f", Arch: arch, Text: len(b), Bytes: b, Self: self}
+	}
+	for _, c := range []struct {
+		name string
+		a, b []byte
+	}{{"store", append(store(0x203), 0xC3), append(store(0x202), 0xC3)}, {"kept", kept(0x203), kept(0x202)}} {
+		if why := differs(rec("", 0x203, c.a), rec("", 0x202, c.b)); why != "" {
+			t.Errorf("amd64 %s: the code's id alone: %s", c.name, why)
+		}
+		if why := differs(rec("", 0, c.a), rec("", 0, c.b)); why == "" {
+			t.Errorf("amd64 %s: records that name no id compare the same", c.name)
+		}
+		if why := differs(rec("", 0x204, c.a), rec("", 0x202, c.b)); why == "" {
+			t.Errorf("amd64 %s: an immediate that is not the ids compares the same", c.name)
+		}
+	}
+	// movz x27, #id; str x27, [x0, #0xd0]
+	a64 := func(id uint32) []byte {
+		b := binary.LittleEndian.AppendUint32(nil, 0xD280001B|(id&0xFFFF)<<5)
+		return binary.LittleEndian.AppendUint32(b, 0xF900681B)
+	}
+	if why := differs(rec("arm64", 0x203, a64(0x203)), rec("arm64", 0x202, a64(0x202))); why != "" {
+		t.Errorf("arm64: the code's id alone: %s", why)
+	}
+	if why := differs(rec("arm64", 0x204, a64(0x203)), rec("arm64", 0x202, a64(0x202))); why == "" {
+		t.Error("arm64: a load that is not the ids compares the same")
+	}
+}
+
+// TestNativeARM64MarkersMoved has two runs' arm64 code compare the same
+// where an address loaded before a call marker takes another number of
+// moves in each -- its marker at another offset, the same item -- or an
+// alignment another number of no-ops, and apart where an instruction more
+// puts the marker past another item.
+func TestNativeARM64MarkersMoved(t *testing.T) {
+	t.Parallel()
+	code := func(addr uint64, extra, align bool) ([]byte, int) {
+		var b []byte
+		b = binary.LittleEndian.AppendUint32(b, 0xD2800000|uint32(addr&0xFFFF)<<5) // movz x0, #addr
+		for h := 1; h < 4; h++ {
+			if v := addr >> (16 * h) & 0xFFFF; v != 0 {
+				b = binary.LittleEndian.AppendUint32(b, 0xF2800000|uint32(h)<<21|uint32(v)<<5) // movk x0
+			}
+		}
+		if extra {
+			b = binary.LittleEndian.AppendUint32(b, 0x91000400) // add x0, x0, #1
+		}
+		if align {
+			b = binary.LittleEndian.AppendUint32(b, 0xd503201f)
+		}
+		b = binary.LittleEndian.AppendUint32(b, 0x14000003) // b over the marker
+		at := len(b)
+		b = binary.LittleEndian.AppendUint64(b, abi.CallMarker(7, 1))
+		return binary.LittleEndian.AppendUint32(b, 0xd503201f), at
+	}
+	rec := func(addr uint64, extra, align bool) *nativeRecord {
+		b, at := code(addr, extra, align)
+		return &nativeRecord{Name: "f", Arch: "arm64", Text: len(b), Bytes: b, Data: []int{at}}
+	}
+	// Two heap addresses, of three halfwords and of two.
+	if why := differs(rec(0x7f12_3456_0000, false, false), rec(0x00c0_0000_1000, false, false)); why != "" {
+		t.Errorf("a marker moved by an address's load: %s", why)
+	}
+	if why := differs(rec(0x7f12_3456_0000, false, false), rec(0x00c0_0000_1000, false, true)); why != "" {
+		t.Errorf("a marker moved by an alignment's no-op: %s", why)
+	}
+	if why := differs(rec(0x7f12_3456_0000, false, false), rec(0x00c0_0000_1000, true, false)); why == "" {
+		t.Error("a marker past an instruction more compares the same")
 	}
 }

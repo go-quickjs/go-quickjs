@@ -30,6 +30,9 @@ type nativeRecord struct {
 	// Data are the offsets of the call markers among the instructions
 	// (mir.Code's Data).
 	Data []int
+	// Self is the VM's id of the code (mir.Code's Self), 0 in a file
+	// written before it was recorded.
+	Self uint64
 }
 
 // compareNative compares two -jitheld runs' files compile by compile, and
@@ -191,14 +194,25 @@ func differs(p, q *nativeRecord) string {
 	if p.Name != q.Name || p.Line != q.Line || p.Script != q.Script || p.Arch != q.Arch {
 		return fmt.Sprintf("the other run compiled %s %s line %d: the runs did not compile the same", q.Arch, q.Name, q.Line)
 	}
-	if !slices.Equal(p.Data, q.Data) {
+	if p.Arch == "arm64" {
+		// arm64's markers are compared by the item they are, not by
+		// their offset, which the addresses' loads before them move
+		// (a64Parse).
+		if len(p.Data) != len(q.Data) {
+			return fmt.Sprintf("%d call markers, against %d", len(p.Data), len(q.Data))
+		}
+	} else if !slices.Equal(p.Data, q.Data) {
 		return "its call markers are laid elsewhere"
 	}
-	a, b, why := maskMarkers(p.Bytes, q.Bytes, p.Data, p.Arch)
+	a, b, why := maskMarkers(p.Bytes, q.Bytes, p.Data, q.Data, p.Arch)
 	if why != "" {
 		return why
 	}
+	id := selfIDs(p.Self, q.Self)
 	if p.Arch == "arm64" {
+		if !a64SameItems(a, b, p.Text, q.Text, p.Data, q.Data) {
+			return "its call markers are laid elsewhere"
+		}
 		// A different length, and every offset the description has, can
 		// be the addresses' doing (a64Parse): the descriptions are compared
 		// where each item is as long in both, whatever the code's length
@@ -209,7 +223,7 @@ func differs(p, q *nativeRecord) string {
 		if x, y := hexNumber.ReplaceAllString(p.Listing, "0x"), hexNumber.ReplaceAllString(q.Listing, "0x"); x != y {
 			return "the SSA listing or error differs"
 		}
-		return differsARM64(a, b, p.Text, q.Text)
+		return differsARM64(a, b, p.Text, q.Text, id)
 	}
 	switch {
 	case p.Text != q.Text:
@@ -224,7 +238,7 @@ func differs(p, q *nativeRecord) string {
 	if x, y := hexNumber.ReplaceAllString(p.Listing, "0x"), hexNumber.ReplaceAllString(q.Listing, "0x"); x != y {
 		return "the SSA listing differs"
 	}
-	return differsAMD64(a, b, p.Text)
+	return differsAMD64(a, b, p.Text, id)
 }
 
 // maskMarkers is a and b, two builds' code with their call markers at
@@ -233,27 +247,33 @@ func differs(p, q *nativeRecord) string {
 // once each marker names the same call in both: the code's id a marker
 // holds is the runtime's, which numbers its codes as they come and go
 // (abi.CallMarker), and is compared as the binary's statics are, not at
-// all. The no-ops keep arm64's items whole (a64Parse).
-func maskMarkers(a, b []byte, data []int, arch string) ([]byte, []byte, string) {
-	if len(data) == 0 {
+// all. The no-ops keep arm64's items whole (a64Parse). dataA and dataB are
+// the markers' offsets in a and in b, the same on amd64, the same items on
+// arm64 (a64SameItems).
+func maskMarkers(a, b []byte, dataA, dataB []int, arch string) ([]byte, []byte, string) {
+	if len(dataA) == 0 {
 		return a, b, ""
 	}
 	a, b = slices.Clone(a), slices.Clone(b)
-	for _, o := range data {
-		if o < 0 || o+abi.CallMarkerSize > len(a) || o+abi.CallMarkerSize > len(b) {
+	for k, o := range dataA {
+		u := dataB[k]
+		if o < 0 || u < 0 || o+abi.CallMarkerSize > len(a) || u+abi.CallMarkerSize > len(b) {
 			return nil, nil, fmt.Sprintf("a call marker at %d, past the code", o)
 		}
-		if !slices.Contains(data, o+abi.CallLinkSize) {
+		if slices.Contains(dataA, o+abi.CallLinkSize) != slices.Contains(dataB, u+abi.CallLinkSize) {
+			return nil, nil, fmt.Sprintf("the call marker at %d is linked in one run alone", o)
+		}
+		if !slices.Contains(dataA, o+abi.CallLinkSize) {
 			// A marker, not a linked marker's call's description, an
 			// address, before it (abi.CallMarkerLinked).
-			ma, mb := binary.LittleEndian.Uint64(a[o:]), binary.LittleEndian.Uint64(b[o:])
+			ma, mb := binary.LittleEndian.Uint64(a[o:]), binary.LittleEndian.Uint64(b[u:])
 			_, i := abi.CallMarkerOf(ma)
 			_, j := abi.CallMarkerOf(mb)
 			if i != j || abi.CallMarkerHasLink(ma) != abi.CallMarkerHasLink(mb) {
 				return nil, nil, fmt.Sprintf("the call marker at %d names call %d, against %d", o, i, j)
 			}
 		}
-		for _, c := range [][]byte{a[o : o+abi.CallMarkerSize], b[o : o+abi.CallMarkerSize]} {
+		for _, c := range [][]byte{a[o : o+abi.CallMarkerSize], b[u : u+abi.CallMarkerSize]} {
 			if arch == "arm64" {
 				binary.LittleEndian.PutUint32(c, 0xd503201f)
 				binary.LittleEndian.PutUint32(c[4:], 0xd503201f)
@@ -290,7 +310,7 @@ func statics(u, v uint64) bool {
 // after the instructions and the padding to there; code compiled before
 // they were aligned so has them at a multiple of 8 from the instructions'
 // end.
-func differsAMD64(a, b []byte, text int) string {
+func differsAMD64(a, b []byte, text int, id func(u, v uint64) bool) string {
 	if len(a) != len(b) {
 		return fmt.Sprintf("%d bytes, against %d", len(a), len(b))
 	}
@@ -338,9 +358,67 @@ next:
 				continue next
 			}
 		}
+		// The code's id, an instruction's 32-bit immediate or a word,
+		// marked as kept, a movabs's or a constant's.
+		for o := max(0, i-7); o <= i && o+8 <= len(a); o++ {
+			if id(binary.LittleEndian.Uint64(a[o:]), binary.LittleEndian.Uint64(b[o:])) {
+				i = o + 8
+				continue next
+			}
+		}
+		for o := max(0, i-3); o <= i && o+4 <= len(a); o++ {
+			if id(uint64(binary.LittleEndian.Uint32(a[o:])), uint64(binary.LittleEndian.Uint32(b[o:]))) {
+				i = o + 4
+				continue next
+			}
+		}
 		return fmt.Sprintf("byte %d: %x, against %x", i, a[i:min(i+12, len(a))], b[i:min(i+12, len(b))])
 	}
 	return ""
+}
+
+// selfIDs reports whether u and v, which differ, are the two runs' ids of
+// the code, x in one and y in the other (mir.Code's Self), as the code
+// stores them where it names itself to Go: the id alone, or marked as kept
+// (abi.CodeKept). The runtime numbers its codes as they come and go, so
+// that two runs that compiled in different orders give one function's
+// code different ids (native -any); it is compared as the markers' ids
+// are, not at all. No id is known of a file written before Self was.
+func selfIDs(x, y uint64) func(u, v uint64) bool {
+	return func(u, v uint64) bool {
+		if x == 0 || y == 0 || x == y {
+			return false
+		}
+		return u == x && v == y || u == x|abi.CodeKept && v == y|abi.CodeKept
+	}
+}
+
+// a64SameItems reports whether the call markers at dataA in a and at dataB
+// in b, made no-ops (maskMarkers), are the same items of the two codes'
+// instructions (a64Parse), wherever the loads of addresses before them,
+// whose lengths go with the addresses, put them.
+func a64SameItems(a, b []byte, text, textB int, dataA, dataB []int) bool {
+	if len(dataA) == 0 {
+		return true
+	}
+	if text > len(a) || textB > len(b) {
+		return false
+	}
+	index := func(code []byte, data []int) []int {
+		at, k, out := 0, 0, make([]int, 0, len(data))
+		for _, it := range a64Parse(code) {
+			for len(out) < len(data) && data[len(out)] == at {
+				out = append(out, k)
+			}
+			at += it.size
+			if !it.nop() {
+				k++
+			}
+		}
+		return out
+	}
+	x, y := index(a[:text], dataA), index(b[:textB], dataB)
+	return len(x) == len(dataA) && slices.Equal(x, y)
 }
 
 // a64SameLayout reports whether a's and b's instructions are items of the
@@ -370,6 +448,40 @@ type a64Item struct {
 	refer bool // to is where it refers
 	to    int  // a branch's target, by item, or past the code, by offset
 	size  int  // the bytes it takes
+}
+
+// a64NOP is arm64's no-op, which alignments lay and the markers are made
+// (maskMarkers).
+const a64NOP = 0xd503201f
+
+func (it a64Item) nop() bool { return !it.load && it.word == a64NOP }
+
+// a64Code is a64Parse's items but the no-ops, each branch's target the
+// item it reaches past any: code aligned at a loop or a routine takes as
+// many no-ops as the addresses' loads before it leave it short, and the
+// markers are no-ops in both.
+func a64Code(code []byte) []a64Item {
+	items := a64Parse(code)
+	next := make([]int, len(items)+1)
+	k := 0
+	for i, it := range items {
+		next[i] = k
+		if !it.nop() {
+			k++
+		}
+	}
+	next[len(items)] = k
+	out := make([]a64Item, 0, k)
+	for _, it := range items {
+		if it.nop() {
+			continue
+		}
+		if it.refer && it.to > 0 && it.to < len(items) {
+			it.to = next[it.to]
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 // a64Parse splits arm64's instructions into items. A load takes as many
@@ -441,8 +553,8 @@ func a64Branch(w uint32) (off int, field uint32, ok bool) {
 // differsARM64 finds a difference between two arm64 codes that is not in
 // a constant both load that may be an address, in how many moves it takes,
 // or in the distances that makes.
-func differsARM64(a, b []byte, text int, textB int) string {
-	x, y := a64Parse(a[:text]), a64Parse(b[:textB])
+func differsARM64(a, b []byte, text int, textB int, id func(u, v uint64) bool) string {
+	x, y := a64Code(a[:text]), a64Code(b[:textB])
 	if len(x) != len(y) {
 		return fmt.Sprintf("%d instructions, against %d", len(x), len(y))
 	}
@@ -456,7 +568,7 @@ func differsARM64(a, b []byte, text int, textB int) string {
 		if p.refer && (p.to > 0) == (q.to > 0) && p.to > 0 && p.to != q.to {
 			return fmt.Sprintf("item %d: a branch to item %d, against %d", i, p.to, q.to)
 		}
-		if p.load && p.imm != q.imm && !(isAddress(p.imm) && isAddress(q.imm)) && !statics(p.imm, q.imm) {
+		if p.load && p.imm != q.imm && !(isAddress(p.imm) && isAddress(q.imm)) && !statics(p.imm, q.imm) && !id(p.imm, q.imm) {
 			return fmt.Sprintf("item %d: loads %#x, against %#x", i, p.imm, q.imm)
 		}
 	}

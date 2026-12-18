@@ -6029,9 +6029,12 @@ and may go before it; the projection counts it after.
       of `empty_do_loop`'s, `forward_call2`'s and `array_fresh_pair`'s
       5 to 10%.
     - The edge cost against lsra's; W6's int32 phis wait on stage 7.
-    - arm64's compiles are not the same from run to run with
-      `-jitheld` (the calls' markers laid elsewhere), as at e71f19553:
-      `compilediff native` compares amd64's code alone.
+    - arm64's compiles are laid out apart from run to run with
+      `-jitheld`, as at e71f19553: an address's load takes as many moves
+      as the address needs, which moves the calls' markers after it.
+      `compilediff native` compares the markers by the instruction they
+      follow, and both runs' code ids, which two runs number apart once
+      their compiles' orders part, as ids.
     - A question of the code's, answered: in a loop of 3n calls of Go a
       turn (`TestJITCompileLinear`'s hints shape, n statements of two
       string additions each), the loop's phis had been in their slots

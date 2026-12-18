@@ -400,9 +400,14 @@ a suite with `-jitheld`. `-jitheld` holds the clocks the JIT's cache ages
 code by and turns the collector off, so that a program's compiles are the
 same from one build to the next; it runs at a memory limit of 3 GiB,
 where the collector does run, unless `GOMEMLIMIT` gives one. Each
-compile's code is compared but for addresses, with its marks, SSA
-listing, spills and the descriptions of its calls and exits, and what
-arm64's backend makes of each compile (on any machine, not run).
+compile's code is compared but for addresses and the code's ids -- the
+runtime's numbers for its codes, in its call markers and where it names
+itself to Go (`-jitcode`'s `Self`), which two runs that compiled in other
+orders give apart -- with its marks, SSA listing, spills and the
+descriptions of its calls and exits, and what arm64's backend makes of
+each compile (on any machine, not run), whose call markers are compared
+by the instruction they come after, the loads of addresses before them
+being as long as the addresses need.
 Math.random is seeded anew for each run and a program's clock is the
 machine's, so a program they steer -- Octane's Crypto and Typescript, the
 micro-benchmarks -- needs `native -any`, which compares function by
