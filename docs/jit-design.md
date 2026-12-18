@@ -1322,6 +1322,27 @@ What the work found that the architecture above does not yet place.
   hardened runtime and the entitlement (`codesign --options runtime
   --entitlements`), as `TestDarwinHardenedRuntimeRefused` signs one
   without it.
+- **Megamorphic named reads and writes in Go.** Open, sized only. A
+  property read or write that native code leaves to Go -- a megamorphic
+  site's miss (ssa's megamorphic read), or an accessor the code does not
+  inline nor call natively -- is a call of Go at each run (`get_prop`,
+  `set_prop` among `-jitreport`'s register calls of Go). One run of Web
+  Tooling's 18 tools, a process each: 465,687 `get_prop` and 140,084
+  `set_prop`; Octane's 15 benchmarks: 69 `get_prop`. Which of the two
+  each is, and how many a native path would keep, is not yet counted.
+- **`Object.keys` in Go.** Open, sized only. Its call is a call of Go at
+  each run: in one run of Web Tooling, 68,445 as a method's call
+  (`call_method_w`) and 57,106 as a plain call (`call_w`); none among
+  Octane's. A function whose work is the call and a loop over its result
+  -- the harness's `extend`, `Object.keys(from).forEach(...)`, entered
+  from the interpreter -- is judged slow by its stretches when it has
+  code: its one call of Go and the crossing at each entry outweigh what
+  it does natively.
+- **A loop built-in called through Go.** Open, sized only.
+  `Array.prototype.forEach`'s call from native code that does not run
+  its native loop is a call of Go: 4,469 in one run of Web Tooling, 32 a
+  run in `extend`'s code alone. Not yet shown: whether these are the
+  calls made before the callback has code.
 
 ## The stages
 
@@ -3184,9 +3205,12 @@ frame record.
     never compiled again; the learning order that leaves a
     few of Web Tooling's functions judged slow once more than the base
     (Babel's reassign, TypeScript's isExpressionKind) and calls of Go in
-    Babel's scope crawl; a record of inline refusals (done:
+    Babel's scope crawl; a record of inline refusals (done, 470d82a1c:
     `-jitreport`'s "inline refusals", internal/jit/README.md's "What is
-    refused, reported"); esprima's slow-judged state; two
+    refused, reported"); esprima's slow-judged state (not met at
+    `d864f05cb`: twelve processes of five runs each retired 42.3 to 44.5
+    billion instructions on a Threadripper PRO 9985WX, none in a slow
+    mode; the slow mode was the base's, at some of its placements); two
     micro-benchmarks about 6% slower than the base's at every placement
     on Zen 2 (a Ryzen 5 3600, with the JIT), `array_slice` and
     `loop_int32`, the second by its budget poll, whose store to the
@@ -3195,9 +3219,10 @@ frame record.
     Web Tooling's chai about 7% slower with the JIT and source-map
     about 4% on the spot, steady by F3's work at each call of Go a native callee makes (the records'
     walk and the code word it reads); and `TestJITCharCodeStub`, whose
-    check counts every kind of Go stub's calls (jitState's `goStub`)
+    check counted every kind of Go stub's calls (jitState's `goStub`)
     rather than charCodeAt's, so that it would pass with the stub gone
-    while another stub runs.
+    while another stub runs (done, db90d3225: it counts charCodeAt's
+    stub's calls alone).
   - *Done since:* a native call's records decided once, after the
     saves and the keep cells (mir's `decideRecords`), in slots of their
     own past the keep cells -- the ref records' first, then the
@@ -5439,7 +5464,11 @@ Neither waits for the other.
     `string_code_point_at` +4.8%, `json_stringify_indent` +4.3%;
   - without it: `typed_i64_map` +7.9%, `json_stringify_indent` +4.6%;
   - and Web Tooling's chai with the JIT, steady, +4.7% over the four
-    placements together (438.8 to 459.6 ms; +0.9% without).
+    placements together (438.8 to 459.6 ms; +0.9% without). Not more
+    work: twenty runs a process retired 88.5 billion instructions at
+    `d864f05cb` against 88.9 at `59758bb37` with its runner's two changes
+    and 88.4 at `1376c0a4a` (a Threadripper PRO 9985WX, medians of three
+    processes).
 
   Rows of 3 to 9% move between runs on that machine: `array_fresh_pair`
   with the JIT read +6.4%, -0.5% and +9.1% in three runs of the same code
@@ -5507,9 +5536,15 @@ Neither waits for the other.
   three. The comparisons now settle the count as they hold the collector
   and make a pair again when it moved (`nativeStill`, and
   `jitMarkingHeld` for this test). Whether the failure at `59758bb37` was
-  of that kind is not shown; the native tests whose runs check counts of
-  their own each run (`TestRegNativeI32`, the step test,
-  `TestRegNativeMore5`'s property chain) do not retry yet.
+  of that kind is not shown. The native tests whose runs check counts of
+  their own each run (`TestRegNativeMulImmInt32`, `TestRegNativeSteps`,
+  `TestRegNativeMore5`'s property chain) need no retry: they count
+  nothing a mid-run cycle moves -- a call cache let go of still enters
+  native code once, through `regCallSlow`, and only counts of call
+  exits see it, as `TestRegNativePolyStores`'s do. A cycle's count forced
+  inside their runs while marking, at the first exit to Go there and at
+  every seventh, left each passing at `d864f05cb`, plain and with the
+  JIT. Closed.
 - *What the round came to*, against `59758bb37` with the two changes of
   Web Tooling's runner that came with it (the loop that runs a tool hands
   each answer to one function, where it named the hashing itself), so
@@ -5594,6 +5629,13 @@ Neither waits for the other.
     `prop_delete` 4.4% with the JIT and `int_to_string_uncached` 3.5%
     without at three of four. `int_to_string_uncached` runs the
     instructions it ran at the base, counted under qemu.
+  - *Closed, not reproduced by count*: Octane's Typescript with the JIT,
+    timed 0.8% to 1.5% slower at `d864f05cb` than at `1376c0a4a`. With
+    the lock's toolchain (go1.27.3) and `-jitheld`, a steady run retires
+    4.0881 billion instructions at `d864f05cb` against 4.0880 at
+    `1376c0a4a`, first runs level (a Threadripper PRO 9985WX, medians of
+    three processes); built with go1.27.5, 4.1054 against 4.0779, within
+    the 0.85% its own processes spread.
   - *Open, for the call caches' work*: a run that a call answers without
     a frame does not always count toward its function's tier-up. In the
     Go table (other architectures, `QJS_NONATIVE`) a pure body's runs
