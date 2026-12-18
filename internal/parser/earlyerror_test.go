@@ -1,0 +1,32 @@
+package parser
+
+import "testing"
+
+// The early errors the parser reports that the compiler's walk reported
+// before it: the walk compiles a function only when it is reached, and the
+// parser reads every function's text. Each case's message and position are
+// what the walk reported.
+func TestEarlyErrorsOnceTheWalks(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src       string
+		module    bool
+		msg       string
+		line, col int
+	}{
+		{src: "class C { #x; m() { delete this.#x } }", msg: "a private name cannot be deleted: #x", line: 1, col: 21},
+		{src: "class C { #x; m() {\n  return () => delete this?.#x } }", msg: "a private name cannot be deleted: #x", line: 2, col: 16},
+		{src: "class C { #x; m(o) { function f() { delete o.p.#x } } }", msg: "a private name cannot be deleted: #x", line: 1, col: 37},
+	}
+	for _, tc := range cases {
+		_, err := Parse(tc.src, Options{Module: tc.module})
+		pe, ok := err.(*Error)
+		if !ok {
+			t.Errorf("%q: got %v, want %q", tc.src, err, tc.msg)
+			continue
+		}
+		if pe.Msg != tc.msg || pe.Line != tc.line || pe.Col != tc.col {
+			t.Errorf("%q: got %q at %d:%d, want %q at %d:%d", tc.src, pe.Msg, pe.Line, pe.Col, tc.msg, tc.line, tc.col)
+		}
+	}
+}

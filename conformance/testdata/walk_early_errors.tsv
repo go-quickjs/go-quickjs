@@ -1,0 +1,1005 @@
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-function.js	false	23	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-function.js	true	24	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-generator.js	false	23	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-generator.js	true	24	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-class.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-class.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-const.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-const.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-function.js	false	23	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-function.js	true	24	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-generator.js	false	23	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-generator.js	true	24	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-let.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-let.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-var.js	false	23	29	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-var.js	true	24	29	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-async-function.js	false	23	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-async-function.js	true	24	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-async-generator.js	false	23	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-async-generator.js	true	24	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-class.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-class.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-const.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-const.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-function.js	false	23	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-function.js	true	24	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-generator.js	false	23	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-generator.js	true	24	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-let.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-let.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-var.js	false	23	30	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-var.js	true	24	30	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-async-function.js	false	23	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-async-function.js	true	24	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-async-generator.js	false	23	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-async-generator.js	true	24	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-class.js	false	22	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-class.js	true	23	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-const.js	false	22	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-const.js	true	23	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-function.js	false	22	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-function.js	true	23	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-generator.js	false	23	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-generator.js	true	24	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-let.js	false	22	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-let.js	true	23	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-var.js	false	22	18	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/class-name-redeclaration-attempt-with-var.js	true	23	18	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-async-function.js	false	23	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-async-function.js	true	24	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-async-generator.js	false	23	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-async-generator.js	true	24	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-class.js	false	22	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-class.js	true	23	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-const.js	false	22	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-const.js	true	23	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-function.js	false	22	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-function.js	true	23	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-generator.js	false	23	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-generator.js	true	24	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-let.js	false	22	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-let.js	true	23	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-var.js	false	22	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/const-name-redeclaration-attempt-with-var.js	true	23	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-async-function.js	false	24	32	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-async-function.js	true	25	32	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-async-generator.js	false	24	33	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-async-generator.js	true	25	33	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-class.js	false	23	21	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-class.js	true	24	21	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-const.js	false	23	22	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-const.js	true	24	22	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-function.js	false	23	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-function.js	true	24	26	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-generator.js	false	24	27	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-generator.js	true	25	27	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-let.js	false	23	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/fn-scope-var-name-redeclaration-attempt-with-let.js	true	24	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-declaration-attempt-to-redeclare-with-var-declaration-nested-in-function.js	false	28	17	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-declaration-attempt-to-redeclare-with-var-declaration-nested-in-function.js	true	29	17	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-async-function.js	false	23	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-async-function.js	true	24	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-async-generator.js	false	23	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-async-generator.js	true	24	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-class.js	false	22	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-class.js	true	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-const.js	false	22	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-const.js	true	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-function.js	true	23	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-generator.js	false	23	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-generator.js	true	24	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-let.js	false	22	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-let.js	true	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-var.js	false	22	23	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-var.js	true	23	23	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-async-function.js	false	23	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-async-function.js	true	24	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-async-generator.js	false	23	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-async-generator.js	true	24	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-class.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-class.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-const.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-const.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-function.js	false	23	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-function.js	true	24	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-generator.js	false	23	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-generator.js	true	24	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-let.js	false	23	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-let.js	true	24	3	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-var.js	false	23	24	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/generator-name-redeclaration-attempt-with-var.js	true	24	24	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-async-function.js	false	39	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-async-function.js	true	40	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-async-generator.js	false	39	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-async-generator.js	true	40	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-class.js	false	38	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-class.js	true	39	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-const.js	false	38	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-const.js	true	39	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-function.js	false	38	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-function.js	true	39	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-generator.js	false	39	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-generator.js	true	40	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-let.js	false	38	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-name-redeclaration-attempt-with-let.js	true	39	9	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-async-function.js	false	39	32	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-async-function.js	true	40	32	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-async-generator.js	false	39	33	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-async-generator.js	true	40	33	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-class.js	false	38	21	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-class.js	true	39	21	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-const.js	false	38	22	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-const.js	true	39	22	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-function.js	false	38	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-function.js	true	39	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-generator.js	false	39	27	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-generator.js	true	40	27	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-let.js	false	38	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/inner-block-var-redeclaration-attempt-after-let.js	true	39	16	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-async-function.js	false	23	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-async-function.js	true	24	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-async-generator.js	false	23	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-async-generator.js	true	24	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-class.js	false	22	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-class.js	true	23	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-const.js	false	22	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-const.js	true	23	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-function.js	false	22	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-function.js	true	23	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-generator.js	false	23	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-generator.js	true	24	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-let.js	false	22	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-let.js	true	23	10	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-var.js	false	22	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/let-name-redeclaration-attempt-with-var.js	true	23	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-async-function.js	false	23	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-async-function.js	true	24	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-async-generator.js	false	23	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-async-generator.js	true	24	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-class.js	false	22	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-class.js	true	23	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-const.js	false	22	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-const.js	true	23	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-function.js	false	22	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-function.js	true	23	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-generator.js	false	23	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-generator.js	true	24	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-let.js	false	22	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-name-redeclaration-attempt-with-let.js	true	23	7	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-async-function.js	false	23	30	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-async-function.js	true	24	30	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-async-generator.js	false	23	31	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-async-generator.js	true	24	31	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-class.js	false	22	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-class.js	true	23	19	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-const.js	false	22	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-const.js	true	23	20	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-function.js	false	22	24	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-function.js	true	23	24	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-generator.js	false	23	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-generator.js	true	24	25	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-let.js	false	22	14	identifier "f" has already been declared
+language/block-scope/syntax/redeclaration/var-redeclaration-attempt-after-let.js	true	23	14	identifier "f" has already been declared
+language/expressions/async-arrow-function/early-errors-arrow-formals-body-duplicate.js	false	15	17	identifier "bar" has already been declared
+language/expressions/async-arrow-function/early-errors-arrow-formals-body-duplicate.js	true	16	17	identifier "bar" has already been declared
+language/expressions/async-function/early-errors-expression-formals-body-duplicate.js	false	15	29	identifier "bar" has already been declared
+language/expressions/async-function/early-errors-expression-formals-body-duplicate.js	true	16	29	identifier "bar" has already been declared
+language/expressions/async-generator/early-errors-expression-formals-body-duplicate-const.js	false	21	23	identifier "a" has already been declared
+language/expressions/async-generator/early-errors-expression-formals-body-duplicate-const.js	true	22	23	identifier "a" has already been declared
+language/expressions/async-generator/early-errors-expression-formals-body-duplicate-let.js	false	18	23	identifier "a" has already been declared
+language/expressions/async-generator/early-errors-expression-formals-body-duplicate-let.js	true	19	23	identifier "a" has already been declared
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-accessor-get.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-accessor-get.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-accessor-set.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-accessor-set.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-async-gen.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-async-gen.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-async.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-async.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-gen.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-gen.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-no-reference.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-no-reference.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-privatename.js	false	40	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-privatename.js	true	41	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-accessor-get.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-accessor-get.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-accessor-set.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-accessor-set.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-async-gen.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-async-gen.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-async.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-async.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-gen.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-gen.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-no-reference.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-no-reference.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-privatename.js	false	40	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-privatename.js	true	41	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-accessor-get.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-accessor-get.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-accessor-set.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-accessor-set.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-async-gen.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-async-gen.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-async.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-async.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-gen.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-gen.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-no-reference.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-no-reference.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-privatename.js	false	34	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-privatename.js	true	35	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-accessor-get.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-accessor-get.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-accessor-set.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-accessor-set.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-async-gen.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-async-gen.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-async.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-async.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-gen.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-gen.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-no-reference.js	false	34	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-no-reference.js	true	35	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-privatename.js	false	34	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-privatename.js	true	35	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-accessor-get.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-accessor-get.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-accessor-set.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-accessor-set.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-async-gen.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-async-gen.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-async.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-async.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-gen.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-gen.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-no-reference.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-no-reference.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-privatename.js	false	40	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-privatename.js	true	41	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-accessor-get.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-accessor-get.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-accessor-set.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-accessor-set.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-async-gen.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-async-gen.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-async.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-async.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-gen.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-gen.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-no-reference.js	false	40	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-no-reference.js	true	41	7	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-privatename.js	false	40	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-privatename.js	true	41	7	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-accessor-get.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-accessor-get.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-accessor-set.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-accessor-set.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-async-gen.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-async-gen.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-async.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-async.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-gen.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-gen.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-no-reference.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-no-reference.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-privatename.js	false	42	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-privatename.js	true	43	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-accessor-get.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-accessor-get.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-accessor-set.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-accessor-set.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-async-gen.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-async-gen.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-async.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-async.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-gen.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-gen.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-no-reference.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-no-reference.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-privatename.js	false	42	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-privatename.js	true	43	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-accessor-get.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-accessor-get.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-accessor-set.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-accessor-set.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-async-gen.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-async-gen.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-async.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-async.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-gen.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-gen.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-no-reference.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-no-reference.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-privatename.js	false	36	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-privatename.js	true	37	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-accessor-get.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-accessor-get.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-accessor-set.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-accessor-set.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-async-gen.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-async-gen.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-async.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-async.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-gen.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-gen.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-no-reference.js	false	36	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-no-reference.js	true	37	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-privatename.js	false	36	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-privatename.js	true	37	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-accessor-get.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-accessor-get.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-accessor-set.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-accessor-set.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-async-gen.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-async-gen.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-async.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-async.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-gen.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-gen.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-no-reference.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-no-reference.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-privatename.js	false	42	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-privatename.js	true	43	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-accessor-get.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-accessor-get.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-accessor-set.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-accessor-set.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-async-gen.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-async-gen.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-async.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-async.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-gen.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-gen.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-no-reference.js	false	42	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-no-reference.js	true	43	5	a private name cannot be deleted: #m
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-privatename.js	false	42	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-privatename.js	true	43	5	a private name cannot be deleted: #x
+language/expressions/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-chained-usage.js	false	36	63	private name #foo is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-chained-usage.js	true	37	63	private name #foo is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-function-expression.js	false	36	40	private name #foo is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-function-expression.js	true	37	40	private name #foo is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-recursive.js	false	36	49	private name #foo is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-recursive.js	true	37	49	private name #foo is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage.js	false	36	35	private name #foo is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage.js	true	37	35	private name #foo is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-privatename-in-computed-property-missing.js	false	51	4	private name #f is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/grammar-privatename-in-computed-property-missing.js	true	52	4	private name #f is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-call-expression-bad-reference.js	false	51	8	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-call-expression-bad-reference.js	true	52	8	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-call-expression-this.js	false	51	8	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-call-expression-this.js	true	52	8	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-fn-call-expression-bad-reference.js	false	51	21	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-fn-call-expression-bad-reference.js	true	52	21	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-fn-call-expression-this.js	false	51	21	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-fn-call-expression-this.js	true	52	21	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-fn-member-expression-bad-reference.js	false	51	20	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-fn-member-expression-bad-reference.js	true	52	20	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-fn-member-expression-this.js	false	51	20	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-fn-member-expression-this.js	true	52	20	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-heritage-call-expression-bad-reference.js	false	55	8	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-heritage-call-expression-bad-reference.js	true	56	8	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-heritage-call-expression-this.js	false	55	8	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-heritage-call-expression-this.js	true	56	8	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-heritage-member-expression-bad-reference.js	false	55	7	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-heritage-member-expression-bad-reference.js	true	56	7	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-heritage-member-expression-this.js	false	55	7	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-heritage-member-expression-this.js	true	56	7	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-member-expression-bad-reference.js	false	51	7	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-member-expression-bad-reference.js	true	52	7	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-member-expression-this.js	false	51	7	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/field-init-member-expression-this.js	true	52	7	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-call-expression-bad-reference.js	false	51	10	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-call-expression-bad-reference.js	true	52	10	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-call-expression-this.js	false	51	10	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-call-expression-this.js	true	52	10	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-fn-call-expression-bad-reference.js	false	52	22	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-fn-call-expression-bad-reference.js	true	53	22	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-fn-call-expression-this.js	false	52	22	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-fn-call-expression-this.js	true	53	22	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-fn-member-expression-bad-reference.js	false	52	21	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-fn-member-expression-bad-reference.js	true	53	21	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-fn-member-expression-this.js	false	52	21	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-fn-member-expression-this.js	true	53	21	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-heritage-call-expression-bad-reference.js	false	56	6	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-heritage-call-expression-bad-reference.js	true	57	6	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-heritage-call-expression-this.js	false	56	6	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-heritage-call-expression-this.js	true	57	6	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-heritage-member-expression-bad-reference.js	false	56	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-heritage-member-expression-bad-reference.js	true	57	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-heritage-member-expression-this.js	false	56	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-heritage-member-expression-this.js	true	57	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-member-expression-bad-reference.js	false	51	9	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-member-expression-bad-reference.js	true	52	9	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-member-expression-this.js	false	51	9	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-member-expression-this.js	true	52	9	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-outter-call-expression-bad-reference.js	false	56	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-outter-call-expression-bad-reference.js	true	57	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-outter-call-expression-this.js	false	56	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-outter-call-expression-this.js	true	57	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-outter-member-expression-bad-reference.js	false	56	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-outter-member-expression-bad-reference.js	true	57	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-outter-member-expression-this.js	false	56	5	private name #x is not declared in an enclosing class
+language/expressions/class/elements/syntax/early-errors/invalid-names/method-outter-member-expression-this.js	true	57	5	private name #x is not declared in an enclosing class
+language/expressions/function/early-errors/invalid-names-call-expression-bad-reference.js	false	40	24	private name #x is not declared in an enclosing class
+language/expressions/function/early-errors/invalid-names-call-expression-bad-reference.js	true	41	24	private name #x is not declared in an enclosing class
+language/expressions/function/early-errors/invalid-names-call-expression-this.js	false	40	24	private name #x is not declared in an enclosing class
+language/expressions/function/early-errors/invalid-names-call-expression-this.js	true	41	24	private name #x is not declared in an enclosing class
+language/expressions/function/early-errors/invalid-names-member-expression-bad-reference.js	false	40	23	private name #x is not declared in an enclosing class
+language/expressions/function/early-errors/invalid-names-member-expression-bad-reference.js	true	41	23	private name #x is not declared in an enclosing class
+language/expressions/function/early-errors/invalid-names-member-expression-this.js	false	40	23	private name #x is not declared in an enclosing class
+language/expressions/function/early-errors/invalid-names-member-expression-this.js	true	41	23	private name #x is not declared in an enclosing class
+language/expressions/in/private-field-invalid-identifier-complex.js	false	29	5	private name #b is not declared in an enclosing class
+language/expressions/in/private-field-invalid-identifier-complex.js	true	30	5	private name #b is not declared in an enclosing class
+language/expressions/in/private-field-invalid-identifier-simple.js	false	25	1	private name #name is not declared in an enclosing class
+language/expressions/in/private-field-invalid-identifier-simple.js	true	26	1	private name #name is not declared in an enclosing class
+language/expressions/object/__proto__-duplicate.js	false	22	3	an object literal may have only one __proto__ property
+language/expressions/object/__proto__-duplicate.js	true	23	3	an object literal may have only one __proto__ property
+language/expressions/object/cover-initialized-name.js	false	32	4	unsupported expression *ast.AssignPattern
+language/expressions/object/cover-initialized-name.js	true	33	4	unsupported expression *ast.AssignPattern
+language/expressions/object/method-definition/generator-param-redecl-const.js	false	21	9	identifier "a" has already been declared
+language/expressions/object/method-definition/generator-param-redecl-const.js	true	22	9	identifier "a" has already been declared
+language/expressions/object/method-definition/generator-param-redecl-let.js	false	21	9	identifier "a" has already been declared
+language/expressions/object/method-definition/generator-param-redecl-let.js	true	22	9	identifier "a" has already been declared
+language/expressions/object/method-definition/name-param-redecl.js	false	19	5	identifier "param" has already been declared
+language/expressions/object/method-definition/name-param-redecl.js	true	20	5	identifier "param" has already been declared
+language/expressions/template-literal/invalid-hexidecimal-character-escape-sequence-truncated-1.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-hexidecimal-character-escape-sequence-truncated-1.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-hexidecimal-character-escape-sequence-truncated-2.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-hexidecimal-character-escape-sequence-truncated-2.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-hexidecimal-character-escape-sequence-truncated-3.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-hexidecimal-character-escape-sequence-truncated-3.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-legacy-octal-escape-sequence-8.js	false	27	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-legacy-octal-escape-sequence-8.js	true	28	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-legacy-octal-escape-sequence-9.js	false	27	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-legacy-octal-escape-sequence-9.js	true	28	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-legacy-octal-escape-sequence.js	false	26	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-legacy-octal-escape-sequence.js	true	27	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-1.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-1.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-2.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-2.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-3.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-3.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-4.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-4.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-5.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-5.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-6.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-6.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-7.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-7.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-8.js	false	13	1	invalid escape sequence in template literal
+language/expressions/template-literal/invalid-unicode-escape-sequence-8.js	true	14	1	invalid escape sequence in template literal
+language/expressions/template-literal/unicode-escape-nls-err.js	false	55	1	invalid escape sequence in template literal
+language/expressions/template-literal/unicode-escape-nls-err.js	true	56	1	invalid escape sequence in template literal
+language/expressions/template-literal/unicode-escape-no-hex-err.js	false	50	1	invalid escape sequence in template literal
+language/expressions/template-literal/unicode-escape-no-hex-err.js	true	51	1	invalid escape sequence in template literal
+language/global-code/invalid-private-names-call-expression-bad-reference.js	false	40	2	private name #x is not declared in an enclosing class
+language/global-code/invalid-private-names-call-expression-bad-reference.js	true	41	2	private name #x is not declared in an enclosing class
+language/global-code/invalid-private-names-call-expression-this.js	false	40	2	private name #x is not declared in an enclosing class
+language/global-code/invalid-private-names-call-expression-this.js	true	41	2	private name #x is not declared in an enclosing class
+language/global-code/invalid-private-names-member-expression-bad-reference.js	false	40	1	private name #x is not declared in an enclosing class
+language/global-code/invalid-private-names-member-expression-bad-reference.js	true	41	1	private name #x is not declared in an enclosing class
+language/global-code/invalid-private-names-member-expression-this.js	false	40	1	private name #x is not declared in an enclosing class
+language/global-code/invalid-private-names-member-expression-this.js	true	41	1	private name #x is not declared in an enclosing class
+language/import/dup-bound-names.js	false	16	1	identifier "x" has already been declared
+language/module-code/early-dup-export-as-star-as.js	false	19	1	duplicate export "z"
+language/module-code/early-dup-export-decl.js	false	18	1	identifier "f" has already been declared
+language/module-code/early-dup-export-dflt-id.js	false	19	10	duplicate export "default"
+language/module-code/early-dup-export-id-as.js	false	19	10	duplicate export "z"
+language/module-code/early-dup-export-id.js	false	18	10	duplicate export "x"
+language/module-code/early-dup-export-star-as-dflt.js	false	19	1	duplicate export "default"
+language/module-code/early-dup-lex.js	false	18	1	identifier "x" has already been declared
+language/module-code/early-dup-top-function-async-generator.js	false	20	1	identifier "x" has already been declared
+language/module-code/early-dup-top-function-async.js	false	20	1	identifier "x" has already been declared
+language/module-code/early-dup-top-function-generator.js	false	20	1	identifier "x" has already been declared
+language/module-code/early-dup-top-function.js	false	20	1	identifier "x" has already been declared
+language/module-code/early-export-global.js	false	19	10	"Number" is not declared in this module
+language/module-code/early-export-unresolvable.js	false	17	10	"unresolvable" is not declared in this module
+language/module-code/early-import-arguments.js	false	35	1	cannot import as "arguments"
+language/module-code/early-import-eval.js	false	35	1	cannot import as "eval"
+language/module-code/early-lex-and-var.js	false	18	1	identifier "x" has already been declared
+language/module-code/export-default-asyncfunction-declaration-binding-exists.js	false	23	1	identifier "A" has already been declared
+language/module-code/export-default-asyncgenerator-declaration-binding-exists.js	false	23	1	identifier "AG" has already been declared
+language/module-code/export-default-function-declaration-binding-exists.js	false	23	1	identifier "F" has already been declared
+language/module-code/export-default-generator-declaration-binding-exists.js	false	23	1	identifier "G" has already been declared
+language/module-code/invalid-private-names-call-expression-bad-reference.js	false	40	2	private name #x is not declared in an enclosing class
+language/module-code/invalid-private-names-call-expression-this.js	false	40	2	private name #x is not declared in an enclosing class
+language/module-code/invalid-private-names-member-expression-bad-reference.js	false	40	1	private name #x is not declared in an enclosing class
+language/module-code/invalid-private-names-member-expression-this.js	false	40	1	private name #x is not declared in an enclosing class
+language/module-code/parse-err-hoist-lex-fun.js	false	25	1	identifier "f" has already been declared
+language/module-code/parse-err-hoist-lex-gen.js	false	27	1	identifier "g" has already been declared
+language/module-code/private-identifiers-not-empty.js	false	18	1	private name #f is not declared in an enclosing class
+language/module-code/privatename-not-valid-earlyerr-module-1.js	false	21	5	private name #x is not declared in an enclosing class
+language/module-code/privatename-not-valid-earlyerr-module-2.js	false	21	5	private name #x is not declared in an enclosing class
+language/module-code/privatename-not-valid-earlyerr-module-3.js	false	20	7	private name #x is not declared in an enclosing class
+language/module-code/privatename-not-valid-earlyerr-module-4.js	false	22	5	private name #x is not declared in an enclosing class
+language/module-code/privatename-not-valid-earlyerr-module-5.js	false	23	1	private name #x is not declared in an enclosing class
+language/module-code/privatename-not-valid-earlyerr-module-6.js	false	21	1	private name #x is not declared in an enclosing class
+language/module-code/privatename-not-valid-earlyerr-module-7.js	false	21	1	private name #x is not declared in an enclosing class
+language/module-code/privatename-not-valid-earlyerr-module-8.js	false	20	3	private name #x is not declared in an enclosing class
+language/statements/async-function/early-errors-declaration-formals-body-duplicate.js	false	15	28	identifier "bar" has already been declared
+language/statements/async-function/early-errors-declaration-formals-body-duplicate.js	true	16	28	identifier "bar" has already been declared
+language/statements/await-using/redeclaration-error-from-within-strict-mode-function-await-using.js	false	16	63	identifier "f" has already been declared
+language/statements/block/early-errors/invalid-names-call-expression-bad-reference.js	false	40	4	private name #x is not declared in an enclosing class
+language/statements/block/early-errors/invalid-names-call-expression-bad-reference.js	true	41	4	private name #x is not declared in an enclosing class
+language/statements/block/early-errors/invalid-names-call-expression-this.js	false	40	4	private name #x is not declared in an enclosing class
+language/statements/block/early-errors/invalid-names-call-expression-this.js	true	41	4	private name #x is not declared in an enclosing class
+language/statements/block/early-errors/invalid-names-member-expression-bad-reference.js	false	40	3	private name #x is not declared in an enclosing class
+language/statements/block/early-errors/invalid-names-member-expression-bad-reference.js	true	41	3	private name #x is not declared in an enclosing class
+language/statements/block/early-errors/invalid-names-member-expression-this.js	false	40	3	private name #x is not declared in an enclosing class
+language/statements/block/early-errors/invalid-names-member-expression-this.js	true	41	3	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-1.js	false	22	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-1.js	true	23	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-2.js	false	22	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-2.js	true	23	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-3.js	false	21	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-3.js	true	22	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-4.js	false	22	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-4.js	true	23	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-5.js	false	24	1	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-5.js	true	25	1	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-6.js	false	22	1	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-6.js	true	23	1	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-7.js	false	22	1	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-7.js	true	23	1	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-8.js	false	21	3	private name #x is not declared in an enclosing class
+language/statements/class/elements/privatename-not-valid-earlyerr-script-8.js	true	22	3	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-accessor-get.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-accessor-get.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-accessor-set.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-accessor-set.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-async-gen.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-async-gen.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-async.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-async.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-gen.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method-gen.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-method.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-no-reference.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-private-no-reference.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-privatename.js	false	37	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-call-expression-privatename.js	true	38	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-accessor-get.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-accessor-get.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-accessor-set.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-accessor-set.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-async-gen.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-async-gen.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-async.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-async.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-gen.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method-gen.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-method.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-no-reference.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-private-no-reference.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-privatename.js	false	37	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-covered-err-delete-member-expression-privatename.js	true	38	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-accessor-get.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-accessor-get.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-accessor-set.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-accessor-set.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-async-gen.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-async-gen.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-async.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-async.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-gen.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method-gen.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-method.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-no-reference.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-private-no-reference.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-privatename.js	false	34	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-call-expression-privatename.js	true	35	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-accessor-get.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-accessor-get.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-accessor-set.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-accessor-set.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-async-gen.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-async-gen.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-async.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-async.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-gen.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method-gen.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-method.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-no-reference.js	false	34	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-private-no-reference.js	true	35	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-privatename.js	false	34	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-err-delete-member-expression-privatename.js	true	35	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-accessor-get.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-accessor-get.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-accessor-set.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-accessor-set.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-async-gen.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-async-gen.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-async.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-async.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-gen.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method-gen.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-method.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-no-reference.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-private-no-reference.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-privatename.js	false	37	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-call-expression-privatename.js	true	38	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-accessor-get.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-accessor-get.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-accessor-set.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-accessor-set.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-async-gen.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-async-gen.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-async.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-async.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-gen.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method-gen.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-method.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-no-reference.js	false	37	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-private-no-reference.js	true	38	7	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-privatename.js	false	37	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/field-delete-twice-covered-err-delete-member-expression-privatename.js	true	38	7	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-accessor-get.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-accessor-get.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-accessor-set.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-accessor-set.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-async-gen.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-async-gen.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-async.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-async.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-gen.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method-gen.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-method.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-no-reference.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-private-no-reference.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-privatename.js	false	42	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-call-expression-privatename.js	true	43	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-accessor-get.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-accessor-get.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-accessor-set.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-accessor-set.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-async-gen.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-async-gen.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-async.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-async.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-gen.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method-gen.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-method.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-no-reference.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-private-no-reference.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-privatename.js	false	42	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-covered-err-delete-member-expression-privatename.js	true	43	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-accessor-get.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-accessor-get.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-accessor-set.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-accessor-set.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-async-gen.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-async-gen.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-async.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-async.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-gen.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method-gen.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-method.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-no-reference.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-private-no-reference.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-privatename.js	false	36	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-call-expression-privatename.js	true	37	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-accessor-get.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-accessor-get.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-accessor-set.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-accessor-set.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-async-gen.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-async-gen.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-async.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-async.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-gen.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method-gen.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-method.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-no-reference.js	false	36	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-private-no-reference.js	true	37	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-privatename.js	false	36	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-err-delete-member-expression-privatename.js	true	37	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-accessor-get.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-accessor-get.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-accessor-set.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-accessor-set.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-async-gen.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-async-gen.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-async.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-async.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-gen.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method-gen.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-method.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-no-reference.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-private-no-reference.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-privatename.js	false	42	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-call-expression-privatename.js	true	43	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-accessor-get.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-accessor-get.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-accessor-set.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-accessor-set.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-async-gen.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-async-gen.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-async.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-async.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-gen.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method-gen.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-method.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-no-reference.js	false	42	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-private-no-reference.js	true	43	5	a private name cannot be deleted: #m
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-privatename.js	false	42	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/delete/method-delete-twice-covered-err-delete-member-expression-privatename.js	true	43	5	a private name cannot be deleted: #x
+language/statements/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-chained-usage.js	false	36	57	private name #foo is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-chained-usage.js	true	37	57	private name #foo is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-function-expression.js	false	36	34	private name #foo is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-function-expression.js	true	37	34	private name #foo is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-recursive.js	false	36	43	private name #foo is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage-recursive.js	true	37	43	private name #foo is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage.js	false	36	29	private name #foo is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-private-environment-on-class-heritage.js	true	37	29	private name #foo is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-privatename-in-computed-property-missing.js	false	51	4	private name #f is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/grammar-privatename-in-computed-property-missing.js	true	52	4	private name #f is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-call-expression-bad-reference.js	false	41	8	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-call-expression-bad-reference.js	true	42	8	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-call-expression-this.js	false	41	8	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-call-expression-this.js	true	42	8	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-fn-call-expression-bad-reference.js	false	41	21	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-fn-call-expression-bad-reference.js	true	42	21	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-fn-call-expression-this.js	false	41	21	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-fn-call-expression-this.js	true	42	21	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-fn-member-expression-bad-reference.js	false	41	20	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-fn-member-expression-bad-reference.js	true	42	20	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-fn-member-expression-this.js	false	41	20	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-fn-member-expression-this.js	true	42	20	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-member-expression-bad-reference.js	false	41	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-member-expression-bad-reference.js	true	42	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-member-expression-this.js	false	41	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/field-init-member-expression-this.js	true	42	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/fields-init-heritage-call-expression-bad-reference.js	false	56	8	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/fields-init-heritage-call-expression-bad-reference.js	true	57	8	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/fields-init-heritage-call-expression-this.js	false	56	8	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/fields-init-heritage-call-expression-this.js	true	57	8	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/fields-init-heritage-member-expression-bad-reference.js	false	56	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/fields-init-heritage-member-expression-bad-reference.js	true	57	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/fields-init-heritage-member-expression-this.js	false	56	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/fields-init-heritage-member-expression-this.js	true	57	7	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-call-expression-bad-reference.js	false	41	10	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-call-expression-bad-reference.js	true	42	10	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-call-expression-this.js	false	41	10	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-call-expression-this.js	true	42	10	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-fn-call-expression-bad-reference.js	false	42	22	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-fn-call-expression-bad-reference.js	true	43	22	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-fn-call-expression-this.js	false	42	22	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-fn-call-expression-this.js	true	43	22	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-fn-member-expression-bad-reference.js	false	42	21	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-fn-member-expression-bad-reference.js	true	43	21	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-fn-member-expression-this.js	false	42	21	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-fn-member-expression-this.js	true	43	21	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-heritage-call-expression-bad-reference.js	false	56	6	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-heritage-call-expression-bad-reference.js	true	57	6	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-heritage-call-expression-this.js	false	56	6	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-heritage-call-expression-this.js	true	57	6	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-heritage-member-expression-bad-reference.js	false	56	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-heritage-member-expression-bad-reference.js	true	57	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-heritage-member-expression-this.js	false	56	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-heritage-member-expression-this.js	true	57	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-member-expression-bad-reference.js	false	41	9	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-member-expression-bad-reference.js	true	42	9	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-member-expression-this.js	false	41	9	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-member-expression-this.js	true	42	9	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-outter-call-expression-bad-reference.js	false	56	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-outter-call-expression-bad-reference.js	true	57	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-outter-call-expression-this.js	false	56	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-outter-call-expression-this.js	true	57	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-outter-member-expression-bad-reference.js	false	56	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-outter-member-expression-bad-reference.js	true	57	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-outter-member-expression-this.js	false	56	5	private name #x is not declared in an enclosing class
+language/statements/class/elements/syntax/early-errors/invalid-names/method-outter-member-expression-this.js	true	57	5	private name #x is not declared in an enclosing class
+language/statements/class/static-init-invalid-lex-dup.js	false	22	5	identifier "x" has already been declared
+language/statements/class/static-init-invalid-lex-dup.js	true	23	5	identifier "x" has already been declared
+language/statements/class/static-init-invalid-lex-var.js	false	23	9	identifier "x" has already been declared
+language/statements/class/static-init-invalid-lex-var.js	true	24	9	identifier "x" has already been declared
+language/statements/class/syntax/early-errors/class-definition-evaluation-block-duplicate-binding.js	false	17	3	identifier "A" has already been declared
+language/statements/class/syntax/early-errors/class-definition-evaluation-block-duplicate-binding.js	true	18	3	identifier "A" has already been declared
+language/statements/class/syntax/early-errors/class-definition-evaluation-scriptbody-duplicate-binding.js	false	16	1	"A" has already been declared
+language/statements/class/syntax/early-errors/class-definition-evaluation-scriptbody-duplicate-binding.js	true	17	1	"A" has already been declared
+language/statements/const/redeclaration-error-from-within-strict-mode-function-const.js	false	14	48	identifier "f" has already been declared
+language/statements/for-in/head-const-bound-names-dup.js	false	17	6	identifier "x" has already been declared
+language/statements/for-in/head-const-bound-names-dup.js	true	18	6	identifier "x" has already been declared
+language/statements/for-in/head-const-bound-names-in-stmt.js	false	18	7	identifier "x" has already been declared
+language/statements/for-in/head-const-bound-names-in-stmt.js	true	19	7	identifier "x" has already been declared
+language/statements/for-in/head-let-bound-names-dup.js	false	17	6	identifier "x" has already been declared
+language/statements/for-in/head-let-bound-names-dup.js	true	18	6	identifier "x" has already been declared
+language/statements/for-in/head-let-bound-names-in-stmt.js	false	18	7	identifier "x" has already been declared
+language/statements/for-in/head-let-bound-names-in-stmt.js	true	19	7	identifier "x" has already been declared
+language/statements/for-of/head-await-using-bound-names-in-stmt.js	false	19	7	identifier "x" has already been declared
+language/statements/for-of/head-const-bound-names-dup.js	false	17	6	identifier "x" has already been declared
+language/statements/for-of/head-const-bound-names-dup.js	true	18	6	identifier "x" has already been declared
+language/statements/for-of/head-const-bound-names-in-stmt.js	false	18	7	identifier "x" has already been declared
+language/statements/for-of/head-const-bound-names-in-stmt.js	true	19	7	identifier "x" has already been declared
+language/statements/for-of/head-let-bound-names-dup.js	false	17	6	identifier "x" has already been declared
+language/statements/for-of/head-let-bound-names-dup.js	true	18	6	identifier "x" has already been declared
+language/statements/for-of/head-let-bound-names-in-stmt.js	false	18	7	identifier "x" has already been declared
+language/statements/for-of/head-let-bound-names-in-stmt.js	true	19	7	identifier "x" has already been declared
+language/statements/for-of/head-using-bound-names-in-stmt.js	false	18	7	identifier "x" has already been declared
+language/statements/for-of/head-using-bound-names-in-stmt.js	true	19	7	identifier "x" has already been declared
+language/statements/for/head-const-bound-names-in-stmt.js	false	21	7	identifier "x" has already been declared
+language/statements/for/head-const-bound-names-in-stmt.js	true	22	7	identifier "x" has already been declared
+language/statements/for/head-let-bound-names-in-stmt.js	false	21	7	identifier "x" has already been declared
+language/statements/for/head-let-bound-names-in-stmt.js	true	22	7	identifier "x" has already been declared
+language/statements/function/early-errors/invalid-names-call-expression-bad-reference.js	false	40	18	private name #x is not declared in an enclosing class
+language/statements/function/early-errors/invalid-names-call-expression-bad-reference.js	true	41	18	private name #x is not declared in an enclosing class
+language/statements/function/early-errors/invalid-names-call-expression-this.js	false	40	18	private name #x is not declared in an enclosing class
+language/statements/function/early-errors/invalid-names-call-expression-this.js	true	41	18	private name #x is not declared in an enclosing class
+language/statements/function/early-errors/invalid-names-member-expression-bad-reference.js	false	40	17	private name #x is not declared in an enclosing class
+language/statements/function/early-errors/invalid-names-member-expression-bad-reference.js	true	41	17	private name #x is not declared in an enclosing class
+language/statements/function/early-errors/invalid-names-member-expression-this.js	false	40	17	private name #x is not declared in an enclosing class
+language/statements/function/early-errors/invalid-names-member-expression-this.js	true	41	17	private name #x is not declared in an enclosing class
+language/statements/let/redeclaration-error-from-within-strict-mode-function.js	false	14	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-function.js	false	23	53	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-function.js	true	24	53	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-generator.js	false	23	53	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-generator.js	true	24	53	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-class.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-class.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-const.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-const.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-function.js	false	23	53	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-function.js	true	24	53	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-generator.js	false	23	53	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-generator.js	true	24	53	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-let.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-let.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-var.js	false	23	57	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-var.js	true	24	57	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-async-function.js	false	23	54	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-async-function.js	true	24	54	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-async-generator.js	false	23	54	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-async-generator.js	true	24	54	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-class.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-class.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-const.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-const.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-function.js	false	23	54	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-function.js	true	24	54	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-generator.js	false	23	54	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-generator.js	true	24	54	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-let.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-let.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-var.js	false	23	58	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/async-generator-name-redeclaration-attempt-with-var.js	true	24	58	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-async-function.js	false	23	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-async-function.js	true	24	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-async-generator.js	false	23	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-async-generator.js	true	24	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-class.js	false	22	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-class.js	true	23	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-const.js	false	22	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-const.js	true	23	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-function.js	false	22	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-function.js	true	23	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-generator.js	false	23	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-generator.js	true	24	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-let.js	false	22	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-let.js	true	23	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-var.js	false	22	46	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-var.js	true	23	46	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-async-function.js	false	23	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-async-function.js	true	24	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-async-generator.js	false	23	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-async-generator.js	true	24	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-class.js	false	22	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-class.js	true	23	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-const.js	false	22	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-const.js	true	23	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-function.js	false	22	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-function.js	true	23	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-generator.js	false	23	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-generator.js	true	24	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-let.js	false	22	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-let.js	true	23	44	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-var.js	false	22	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt-with-var.js	true	23	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-async-function.js	false	23	47	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-async-function.js	true	24	47	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-async-generator.js	false	23	47	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-async-generator.js	true	24	47	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-class.js	false	22	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-class.js	true	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-const.js	false	22	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-const.js	true	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-function.js	true	23	47	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-generator.js	false	23	47	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-generator.js	true	24	47	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-let.js	false	22	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-let.js	true	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-var.js	false	22	51	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-var.js	true	23	51	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-async-function.js	false	23	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-async-function.js	true	24	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-async-generator.js	false	23	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-async-generator.js	true	24	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-class.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-class.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-const.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-const.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-function.js	false	23	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-function.js	true	24	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-generator.js	false	23	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-generator.js	true	24	48	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-let.js	false	23	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-let.js	true	24	22	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-var.js	false	23	52	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/generator-name-redeclaration-attempt-with-var.js	true	24	52	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-async-function.js	false	23	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-async-function.js	true	24	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-async-generator.js	false	23	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-async-generator.js	true	24	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-class.js	false	22	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-class.js	true	23	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-const.js	false	22	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-const.js	true	23	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-function.js	false	22	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-function.js	true	23	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-generator.js	false	23	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-generator.js	true	24	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-let.js	false	22	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-let.js	true	23	38	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-var.js	false	22	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-var.js	true	23	42	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-async-function.js	false	23	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-async-function.js	true	24	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-async-generator.js	false	23	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-async-generator.js	true	24	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-class.js	false	22	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-class.js	true	23	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-const.js	false	22	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-const.js	true	23	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-function.js	false	22	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-function.js	true	23	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-generator.js	false	23	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-generator.js	true	24	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-let.js	false	22	26	identifier "f" has already been declared
+language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-let.js	true	23	26	identifier "f" has already been declared
+language/statements/try/early-catch-duplicates.js	false	16	16	identifier "x" has already been declared
+language/statements/try/early-catch-duplicates.js	true	17	16	identifier "x" has already been declared
+language/statements/try/early-catch-function.js	false	23	9	identifier "e" has already been declared
+language/statements/try/early-catch-function.js	true	24	9	identifier "e" has already been declared
+language/statements/try/early-catch-lex.js	false	17	21	identifier "x" has already been declared
+language/statements/try/early-catch-lex.js	true	18	21	identifier "x" has already been declared
+language/statements/using/redeclaration-error-from-within-strict-mode-function-using.js	false	16	51	identifier "f" has already been declared

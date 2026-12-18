@@ -126,6 +126,37 @@ func (l *Lexer) Seek(pos, line, lineStart int) {
 	l.lineStart = lineStart
 }
 
+// LineAt returns the 1-based line of byte offset pos, and the offset its
+// line starts at, counting line terminators as the scanner does: LF, CR,
+// CRLF as one, LS and PS. It reads the source from its start, so it is
+// for reporting a position to a human, not for scanning.
+func (l *Lexer) LineAt(pos int) (line, lineStart int) {
+	line = 1
+	pos = min(pos, len(l.src))
+	for i := 0; i < pos; {
+		switch c := l.src[i]; {
+		case c == '\n':
+			i++
+			line, lineStart = line+1, i
+		case c == '\r':
+			i++
+			if i < len(l.src) && l.src[i] == '\n' {
+				i++
+			}
+			line, lineStart = line+1, i
+		case c >= utf8.RuneSelf:
+			r, size := utf8.DecodeRuneInString(l.src[i:])
+			i += size
+			if r == 0x2028 || r == 0x2029 {
+				line, lineStart = line+1, i
+			}
+		default:
+			i++
+		}
+	}
+	return line, lineStart
+}
+
 // Line returns the current 1-based line number.
 func (l *Lexer) Line() int { return l.line }
 

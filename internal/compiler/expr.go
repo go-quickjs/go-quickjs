@@ -779,6 +779,8 @@ func (c *compiler) compileUnary(n *ast.Unary) {
 		if m, ok := n.Operand.(*ast.Member); ok {
 			// A private name is not a property key a program may remove: there
 			// is no object that could carry it afterwards, and no way to ask.
+			// The parser rejects it (checkDeletePrivate); this holds for a
+			// tree it did not make.
 			if pn, private := m.Property.(*ast.PrivateName); private {
 				c.errorf(n.Start, "a private name cannot be deleted: #%s", pn.Name)
 				return
@@ -1307,6 +1309,8 @@ func (c *compiler) compileChain(n *ast.OptionalChain, wantThis bool) {
 // or a?.b.c: the property is removed where no link short-circuited, and the
 // result is true where one did.
 func (c *compiler) compileDeleteChain(n *ast.Unary, m *ast.Member) {
+	// The parser rejects it (checkDeletePrivate); this holds for a tree it
+	// did not make.
 	if pn, private := m.Property.(*ast.PrivateName); private {
 		c.errorf(n.Start, "a private name cannot be deleted: #%s", pn.Name)
 		return

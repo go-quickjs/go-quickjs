@@ -340,6 +340,17 @@ func (p *parser) errorAt(tok lexer.Token, format string, args ...any) {
 	})
 }
 
+// errorAtPos raises a syntax error at byte offset pos of the source, an
+// error found once what follows pos has been read.
+func (p *parser) errorAtPos(pos int, format string, args ...any) {
+	line, lineStart := p.lex.LineAt(pos)
+	panic(&Error{
+		Msg:  fmt.Sprintf(format, args...),
+		Line: line,
+		Col:  p.lex.Column(pos, lineStart),
+	})
+}
+
 // unexpected reports the current token as unexpected.
 func (p *parser) unexpected() {
 	p.errorf("unexpected %s", p.tok)

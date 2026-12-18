@@ -392,6 +392,7 @@ func (p *parser) parseUnary() ast.Expr {
 
 	case p.isKeyword("typeof"), p.isKeyword("void"), p.isKeyword("delete"):
 		op := p.tok.Value
+		opTok := p.tok
 		p.next()
 		operand := p.parseUnaryOperand()
 		if p.isPunct("**") {
@@ -402,6 +403,9 @@ func (p *parser) parseUnary() ast.Expr {
 			if _, isIdent := operand.(*ast.Ident); isIdent {
 				p.errorf("cannot delete a variable in strict mode")
 			}
+		}
+		if op == "delete" {
+			p.checkDeletePrivate(operand, opTok)
 		}
 		return p.nodes.unaryOp(op, operand, start)
 
@@ -982,6 +986,22 @@ func (p *parser) parseImportSource(start int) ast.Expr {
 		Callee: &ast.Ident{Name: "import.source", Start: int32(start)},
 		Args:   []ast.Expr{arg},
 		Start:  int32(start),
+	}
+}
+
+// checkDeletePrivate rejects a delete of a private name, as a member or as
+// an optional chain's last link: a private name is not a key a program may
+// remove, as no object could carry it afterwards and nothing could ask.
+func (p *parser) checkDeletePrivate(operand ast.Expr, at lexer.Token) {
+	m, ok := operand.(*ast.Member)
+	if ch, chain := operand.(*ast.OptionalChain); chain {
+		m, ok = ch.Base.(*ast.Member)
+	}
+	if !ok {
+		return
+	}
+	if pn, private := m.Property.(*ast.PrivateName); private {
+		p.errorAt(at, "a private name cannot be deleted: #%s", pn.Name)
 	}
 }
 
