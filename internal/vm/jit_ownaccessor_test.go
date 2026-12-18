@@ -361,3 +361,161 @@ func TestJITReexportedGetterNotInlinedWhereItLeaves(t *testing.T) {
 		t.Errorf("the warm loop left native code %d times, want 0", n)
 	}
 }
+
+// jitOwnAccessorWindows runs src's drive(n) in a runtime with the JIT and
+// in one without it, windows times, and returns the calls of Go that read
+// or wrote a property in each window of the JIT's runs, each window's
+// result checked against the interpreter's.
+func jitOwnAccessorWindows(t *testing.T, src string, windows int) []uint64 {
+	t.Helper()
+	ref := newTestRuntime(t, Config{})
+	defer ref.Close()
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	r.SetJITBackground(false)
+	r.SetJITReport(true)
+	for _, rt := range []*Runtime{ref, r} {
+		if _, err := rt.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var counts []uint64
+	for range windows {
+		want, err := ref.Run(compileForTest(t, `String(drive(3000))`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st0 := r.RegNativeStats()
+		got, err := r.Run(compileForTest(t, `String(drive(3000))`))
+		if err != nil || got.String().Go() != want.String().Go() {
+			t.Fatalf("drive(3000) = %v, %v; want %v", got, err, want)
+		}
+		st1 := r.RegNativeStats()
+		n := uint64(0)
+		for _, op := range []string{"get_prop", "set_prop", "get_method_w"} {
+			n += st1.GoCallOps[op] - st0.GoCallOps[op]
+		}
+		counts = append(counts, n)
+	}
+	return counts
+}
+
+// jitTooLargeToInline is a branch never taken, of a switch large enough
+// that the function it is in is not inlined: its code is its own.
+func jitTooLargeToInline(v string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "if (%s) { var s = 0; switch (%s) {\n", v, v)
+	for i := range 80 {
+		fmt.Fprintf(&b, "case %d: s = s * %d + %d; break;\n", i, i+3, i*7)
+	}
+	b.WriteString("} return s }\n")
+	return b.String()
+}
+
+// TestJITOwnSetterLearnedAtGoCompiledAgain writes a property a large
+// table has as its own setter, from a writer too large to inline, which
+// only native code calls: a loop a built-in's call of Go entered. The
+// writer's write met the setter at its calls of Go, learned it there and
+// asked to be compiled again; a call of Go that reads or writes a property
+// then leaves once that is due, as every other call of Go leaves, and the
+// code compiled again calls the setter natively. It had never been
+// compiled again: nothing but the writer's own calls of Go asks, and each
+// of 3,000 writes a window was Go's.
+func TestJITOwnSetterLearnedAtGoCompiledAgain(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	src := `
+		var box = {_v: 0};
+		for (var i = 0; i < 20; i++) (function (i) { Object.defineProperty(box, "k" + i, {enumerable: true, get: function () { return i } }) })(i);
+		Object.defineProperty(box, "v", {enumerable: true, get: function () { return this._v }, set: function (x) { this._v = x }});
+		var total = 0;
+		function write(x, junk) {
+			box.v = x;
+			` + jitTooLargeToInline("junk") + `
+			return x;
+		}
+		function cb(x) { var s = 0; for (var j = 0; j < x; j++) s += write(j, 0); total += s }
+		for (var i = 0; i < 50; i++) [2000].forEach(cb);
+		function drive(n) { [n].forEach(cb); return total + ":" + box._v }`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			counts := jitOwnAccessorWindows(t, src, 6)
+			for i, n := range counts[2:] {
+				if n != 0 {
+					t.Fatalf("window %d: %d property calls of Go, want 0 (every window: %v)", i+2, n, counts)
+				}
+			}
+		})
+	}
+}
+
+// TestJITRecursionLeavesOncePerCompile writes a property a large table has
+// as its own setter from a recursive walker, each level calling three
+// below it, the walker too large to inline and called natively by a loop
+// a built-in's call of Go entered. The walker learns the setter at a
+// write Go makes and is due to be compiled again; its outer levels go on
+// natively in its code, which keeps the compile off until they return. A
+// level leaves for the compile only where no level of the walker is under
+// way below it, so the walker leaves at most once for each compile. Each
+// inner level's write had left, eight times for one compile, the rest of
+// each level finished in the interpreter.
+func TestJITRecursionLeavesOncePerCompile(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	src := `
+		var box = {_v: 0};
+		for (var i = 0; i < 20; i++) (function (i) { Object.defineProperty(box, "k" + i, {enumerable: true, get: function () { return i } }) })(i);
+		Object.defineProperty(box, "v", {enumerable: true, get: function () { return this._v }, set: function (x) { this._v = x }});
+		var total = 0;
+		function walk(d, junk) {
+			box.v = d;
+			if (d > 0) { var s = 1; for (var k = 0; k < 3; k++) s += walk(d - 1, junk); return s }
+			` + jitTooLargeToInline("junk") + `
+			return 0;
+		}
+		function cb(x) { var s = 0; for (var j = 0; j < x; j++) s += walk(6, 0); total += s }
+		function drive(n) { [n].forEach(cb); return total + ":" + box._v }`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			ref := newTestRuntime(t, Config{})
+			defer ref.Close()
+			r := newTestRuntime(t, Config{JIT: true})
+			defer r.Close()
+			r.SetJITBackground(false)
+			for _, rt := range []*Runtime{ref, r} {
+				if _, err := rt.Run(compileForTest(t, src)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 6 {
+				want, err := ref.Run(compileForTest(t, `String(drive(20))`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := r.Run(compileForTest(t, `String(drive(20))`))
+				if err != nil || got.String().Go() != want.String().Go() {
+					t.Fatalf("drive(20) = %v, %v; want %v", got, err, want)
+				}
+			}
+			e := jitRegLifeForTest(r, "walk")
+			if e == nil || e.reopts == 0 {
+				t.Fatalf("walk was not compiled again for the setter it learned: %+v", e)
+			}
+			if leaves := e.ssaStats.hosts; leaves > uint64(e.reopts) {
+				t.Errorf("walk left native code %d times for %d compiles again, want at most one each", leaves, e.reopts)
+			}
+		})
+	}
+}

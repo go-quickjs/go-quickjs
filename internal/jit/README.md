@@ -1590,7 +1590,8 @@ spent on the goroutine.
   budget when feedback changes, not from where the budget was spent. It is
   compiled at a call that enters it (`jitRegEnter`), even judged slow, which
   would never be entered and never compiled for what it learned otherwise;
-  at a call of Go it makes, which then leaves for it unless a native call of
+  at a call of Go it makes -- a property's read or write Go makes for it
+  among them -- which then leaves for it unless a native call of
   it in an outer run runs it (`jitRegCompileDueNow`) -- a native callee's is
   compiled once the unwinding has let it go (`jitRegUnwind`), code only
   native callers call having been compiled again at none of these otherwise;

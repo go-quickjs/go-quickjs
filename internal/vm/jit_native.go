@@ -4390,7 +4390,18 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
 			return false
 		}
-		if err != nil || r.stopped != nil || run.e.invalid || run.leave {
+		if err != nil || r.stopped != nil || run.e.invalid || run.leave ||
+			r.jitRegCompileDueNow(run, idx) && (run.own >= 0 || !s.regCodeBelowIn(run.e, run.root, idx)) {
+			// Leaving, too, once what the reads and writes learned above
+			// is due (jitRegCompileDueNow), as the other calls of Go
+			// leave: code only native callers call is compiled again
+			// only so. A native callee's level leaves only where no level
+			// of its code below it in the run is under way
+			// (regCodeBelowIn): a recursion's outer levels go on natively in
+			// the code, which keeps it from being compiled again until
+			// they return, so that leaving at each inner level's read or
+			// write had finished each in the interpreter and compiled
+			// nothing.
 			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 			return false
 		}

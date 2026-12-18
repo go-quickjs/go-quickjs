@@ -1042,25 +1042,60 @@ func TestJITMegamorphicReadsByGo(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	r, run := jitTierRuntimeForTest(t, 1, `var data={hit:7}, getter={get hit(){return this.p0+100}}, shapes=[];
+	// each copies six of the shapes -- four whose hit is data, their own or
+	// their prototype's (k 0, 1, 4, 7), two whose hit is the getter (k 2,
+	// 5), none without a hit -- more than the interpreter's cache holds,
+	// so that look's read is megamorphic, and no more of either kind than
+	// a site's cases hold (jitPropertyCases), with no receiver that has no
+	// hit: whenever look's code is compiled, before or after its cache gave
+	// up, nothing each gives it can teach its site megamorphic.
+	r, run := jitTierRuntimeForTest(t, 1, `var data={hit:7}, getter={get hit(){return this.p0+100}}, shapes=[], pick=[0,1,4,7,2,5];
 		for(let k=0;k<12;k++){const o=Object.create(k%3==1?data:k%3==2?getter:Object.prototype);
 			for(let j=0;j<=k;j++)o['p'+j]=j;if(k%4==0)o.hit=k;shapes.push(o)}
 		function look(o){let s=0;for(let i=0;i<2;i++)s+=i;const h=o.hit;return (h===undefined?-1:h)+s}
-		function each(n){let t=0;for(let i=0;i<n;i++){const s=shapes[i%12],o=Object.create(Object.getPrototypeOf(s));Object.assign(o,s);t+=look(o)}return t}`)
+		function each(n){let t=0;for(let i=0;i<n;i++){const s=shapes[pick[i%6]],o=Object.create(Object.getPrototypeOf(s));Object.assign(o,s);t+=look(o)}return t}`)
 	for range 4 {
 		run(`each(96)`)
 	}
 	e := jitNativeForTest(t, r, "look")
-	if p := r.global.getOwn(r.atoms.intern("look")).value().Object().fn().closure; !jitSiteMegamorphicForTest(t, r, p, e, bytecode.OpGetProp, bytecode.RGetProp) {
+	p := r.global.getOwn(r.atoms.intern("look")).value().Object().fn().closure
+	if !jitSiteMegamorphicForTest(t, r, p, e, bytecode.OpGetProp, bytecode.RGetProp) {
 		t.Fatal("look's read is not megamorphic: no test of its misses")
 	}
 	ee := jitNativeForTest(t, r, "each")
 	hosts, ehosts := e.ssaStats.hosts, ee.ssaStats.hosts
 	guards, eguards, deopts, edeopts := e.ssaStats.guards, ee.ssaStats.guards, e.deopts, ee.deopts
 	run(`each(600)`)
+	// The test's premise: before the last run, look's site has not learned
+	// it is megamorphic.
+	pc := jitReadPCForTest(t, p)
+	if ps := jitPolyAt(e.poly, pc); ps != nil && ps.mega {
+		t.Fatal("look's site learned megamorphic before the last run: no test of what the last run teaches")
+	}
+	code, asks := p.closureCode.jitReg, e.reoptAsks
 	run(`JSON.stringify(shapes.map(o=>look(o)))`)
-	if n := e.ssaStats.hosts - hosts + ee.ssaStats.hosts - ehosts; n != 0 {
-		t.Errorf("look, or each calling it, left native code %d times", n)
+	// The last run's receivers, the shapes themselves rather than copies,
+	// take look's getter cases past what its site holds: the read Go makes
+	// of shapes[2] and shapes[5] adds a case each, two asks for look to be
+	// compiled again, which fill the site's cases with the copies' two, and
+	// that of shapes[11] one past them, which makes the site megamorphic
+	// (jitAddAccessorCase), a third. A call of Go leaves for the compile
+	// they ask for once it is due (jitRegCompileDueNow), as every call of
+	// Go does. Those asks, that one leave, and the code compiled again are
+	// the test's; any other leave is not. The asks had never been acted
+	// on: look, which only native code called there, kept the cases it had
+	// outgrown.
+	if n := e.reoptAsks - asks; n != 3 {
+		t.Errorf("look was asked to be compiled again %d times in the last run, want 3", n)
+	}
+	if n := e.ssaStats.hosts - hosts + ee.ssaStats.hosts - ehosts; n > 1 {
+		t.Errorf("look, or each calling it, left native code %d times, want at most once", n)
+	}
+	if c := p.closureCode.jitReg; c == nil || c == code {
+		t.Errorf("look was not compiled again for what its read learned: code %p, before %p", c, code)
+	}
+	if ps := jitPolyAt(e.poly, pc); ps == nil || !ps.mega {
+		t.Errorf("look's read did not learn its site megamorphic: %+v", ps)
 	}
 	// Look's and each's own guards and deoptimizations, not the runtime's
 	// count of invocations the interpreter finished: that counts the

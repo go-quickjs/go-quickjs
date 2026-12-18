@@ -3611,6 +3611,26 @@ func (s *jitState) regLevelsIn(e *jitRegEntry, root, idx int) int {
 	return n
 }
 
+// regCodeBelowIn reports whether a level of the native calls past the run
+// in context root, below the level in context idx, runs e's code, as the
+// levels' frame records name them (jitRegChain): a recursion's outer
+// levels, which go on natively in the code when the level in idx leaves.
+func (s *jitState) regCodeBelowIn(e *jitRegEntry, root, idx int) bool {
+	s.chainScratch = s.rt.jitRegChain(root, s.chainScratch[:0])
+	found := false
+	for _, x := range s.chainScratch {
+		if x.ctx >= idx {
+			break
+		}
+		if x.e == e {
+			found = true
+			break
+		}
+	}
+	clear(s.chainScratch)
+	return found
+}
+
 // jitRegUnwound counts a native call of e's code that left native code
 // (jitEntry's nativeOut): code that leaves on more than one in
 // jitUnwindShare of its native callers' calls is compiled again, if it is
