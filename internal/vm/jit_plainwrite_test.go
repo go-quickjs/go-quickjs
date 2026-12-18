@@ -177,7 +177,7 @@ func TestJITFramelessRefusals(t *testing.T) {
 				}
 			case "store-add":
 				dep, other = show("Leaf.prototype").Object(), func() *Object { return show("({ y: 1 })").Object() }
-				make = func(o *Object) bool { return r.jitStoreProp(o, r.Intern("zz"), Int(3), true, false) }
+				make = func(o *Object) bool { return r.jitStoreProp(o, r.Intern("zz"), Int(3), true, false, nil) }
 			case "array-length":
 				dep, other = r.proto.array, func() *Object { return show("[1, 2]").Object() }
 				make = func(o *Object) bool { return r.jitPlainWrite(cl, in, Obj(o), Int(3)) }

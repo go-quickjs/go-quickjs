@@ -39,6 +39,7 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 	if err != nil {
 		return false
 	}
+	var slot *Value
 	if key.IsIndex() {
 		if obj.flags&objElemsWatched != 0 {
 			// An index of a prototype the no-elements protector watches,
@@ -53,9 +54,12 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 			return true
 		}
 		if obj.hasRecord() {
-			// A plain index of its record (ordelems.go).
+			// A plain index of its record (ordelems.go), whose place is
+			// found once: an index the record has not is added there
+			// (jitStoreProp).
+			slot = obj.recordSlot()
 			if store {
-				if obj.recSet(key.Index(), v) {
+				if obj.recSetAt(slot, key.Index(), v) {
 					return true
 				}
 			} else if obj.recHas(key.Index()) {
@@ -63,7 +67,7 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 			}
 		}
 	}
-	return r.jitStoreProp(obj, key, v, store, true)
+	return r.jitStoreProp(obj, key, v, store, true, slot)
 }
 
 // jitStoreProp is obj.key = v, obj an ordinary object (ClassObject) whose
@@ -75,7 +79,10 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 // makes the object a dictionary past the soft limit (shapeAdded), as
 // setIndexed's does; a named one's, set_prop's, takes the shared
 // transition. It reports false for any other, which it leaves as it was.
-func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool) bool {
+// slot is the place of obj's record where the caller found it, nil where
+// it did not look: nothing before the addition changes obj's table, so the
+// place is the record's still.
+func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool, slot *Value) bool {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit | propWritable
 	if s := obj.shape; (obj.flags&objElemsWatched != 0 || s != nil && s.side != nil && s.side.info != nil) && jitWriteBreaks(obj, key) {
 		// A write of a prototype that breaks code -- an addition, which
@@ -138,7 +145,10 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 	}
 	if key.IsIndex() && recordable(obj) {
 		// Its record's, which has none (jitKeyedWrite).
-		obj.recordPut(key.Index(), v)
+		if slot == nil {
+			slot = obj.recordSlotOf()
+		}
+		obj.recordAdd(slot, key.Index(), v)
 		return true
 	}
 	if t := r.shapes; t != nil && !key.IsIndex() && keyed {

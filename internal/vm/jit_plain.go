@@ -482,7 +482,7 @@ func (r *Runtime) jitPlainWrite(cl *closure, in jitInstr, obj, val Value) bool {
 			// ordinary object's property stored, or added, where nothing
 			// up its chain says anything of it (jitStoreProp), as the
 			// interpreter's write would after its cache's miss.
-			return o.class == ClassObject && o != r.global && r.jitStoreProp(o, key, val, true, false)
+			return o.class == ClassObject && o != r.global && r.jitStoreProp(o, key, val, true, false, nil)
 		}
 	}
 	if c.next == setterNext {

@@ -1013,19 +1013,15 @@ func (o *Object) recordGet(i uint32) (Value, bool) {
 	return Undefined, false
 }
 
-// recordPut gives o, recordable, its plain index i of value v in its
-// record, made where it has none; the index is in no table of o's. A watched
-// prototype's protector is broken first (elemsBroken), as an element added to
-// it breaks it.
-//
-//go:noinline
-func (o *Object) recordPut(i uint32, v Value) {
-	o.recordAdd(o.recordSlotOf(), i, v)
-}
-
-// recordAdd is recordPut with the place of o's record, nil where it has
-// none, found already: a store finds it once.
+// recordAdd gives o, recordable, its plain index i of value v in its record,
+// made where slot, the place of o's record found already, is nil: a store
+// finds the record once. The index is in no table of o's. A watched
+// prototype's protector is broken first (elemsBroken), as an element added
+// to it breaks it.
 func (o *Object) recordAdd(slot *Value, i uint32, v Value) {
+	if verifyShapes && slot != o.recordSlotOf() {
+		panic("vm: a record's place found before a change of its object's table")
+	}
 	if slot == nil {
 		slot = o.newRecordFor(i)
 	}
@@ -1133,7 +1129,7 @@ func indexAtomOf(i uint32) Atom { return Atom(atomIndexTag | i) }
 // (noneIndexed) -- is added to its record, if it may be extended. It
 // reports whether it wrote it; the long way does whatever else. The record
 // is found once, and the index looked for in it once: a store had found the
-// record three times (elemRecord, then recordPut's), and the index twice
+// record three times (elemRecord, then the addition's), and the index twice
 // (has, then put).
 //
 //go:noinline
