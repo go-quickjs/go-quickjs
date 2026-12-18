@@ -35,17 +35,19 @@ func nativeCheck(t *testing.T, src, fastSrc string, fast ...bytecode.ROp) {
 	nativeCounting(t)
 	want := nativeRunSrc(t, src, false)
 	var exits [2][256]int64
-	for i, marking := range []bool{false, true} {
-		nativeMarking(t, marking)
-		before := nativeExitOps(t)
-		if got := nativeRunSrc(t, src, true); got != want {
-			t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
+	nativeStill(t, "the runs marking and not", func() {
+		for i, marking := range []bool{false, true} {
+			nativeMarking(t, marking)
+			before := nativeExitOps(t)
+			if got := nativeRunSrc(t, src, true); got != want {
+				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
+			}
+			after := nativeExitOps(t)
+			for op := range after {
+				exits[i][op] = after[op] - before[op]
+			}
 		}
-		after := nativeExitOps(t)
-		for op := range after {
-			exits[i][op] = after[op] - before[op]
-		}
-	}
+	})
 	nativeMarking(t, false)
 	if exits[0] != exits[1] {
 		for op := range exits[0] {
@@ -58,11 +60,14 @@ func nativeCheck(t *testing.T, src, fastSrc string, fast ...bytecode.ROp) {
 		return
 	}
 	want = nativeRunSrc(t, fastSrc, false)
-	before := nativeExitOps(t)
-	if got := nativeRunSrc(t, fastSrc, true); got != want {
-		t.Errorf("native fast case: %s, want %s", got, want)
-	}
-	after := nativeExitOps(t)
+	var before, after [256]int64
+	nativeStill(t, "the fast case", func() {
+		before = nativeExitOps(t)
+		if got := nativeRunSrc(t, fastSrc, true); got != want {
+			t.Errorf("native fast case: %s, want %s", got, want)
+		}
+		after = nativeExitOps(t)
+	})
 	for _, op := range fast {
 		// A few while the caches fill, none after.
 		if n := after[op] - before[op]; n > nativeWarmExits {
@@ -1183,6 +1188,59 @@ func TestRegNativeLiteralsCollecting(t *testing.T) {
 		if got := nativeRunSrc(t, nativeLitSrc, true); got != want {
 			t.Fatalf("native:\n%s\nwant\n%s", got, want)
 		}
+	}
+}
+
+// TestNativeComparesRunsNoCycleCame: a cycle's count inside one of the
+// runs a test compares lets that run's call caches go mid-turn
+// (releaseRegCallsAtCycle), and its call sites miss once each -- exits
+// the other run has not, which are no path's work while marking -- so
+// the runs are made again (nativeStill). polyStoreSrc's first loop calls
+// tick, which in the first attempt's marking run runs a cycle and waits
+// for its count: that attempt's call_w exits are three more while
+// marking, a miss at each of the loop's call sites, and the second
+// attempt's are the same marking or not.
+func TestNativeComparesRunsNoCycleCame(t *testing.T) {
+	// Serial: holds the collector (nativeCounting) and forces collections
+	// (nativeSettled).
+	nativeCounting(t)
+	src := strings.Replace(polyStoreSrc, "for (var i = 0; i < 100; i++) {", "for (var i = 0; i < 100; i++) { if (i == 50) tick();", 1)
+	if src == polyStoreSrc {
+		t.Fatal("polyStoreSrc has no loop for tick")
+	}
+	var exits [nativePairAttempts][2]int64
+	attempt := 0
+	compared := nativeStill(t, "the runs marking and not", func() {
+		for i, marking := range []bool{false, true} {
+			nativeMarking(t, marking)
+			cycle := marking && attempt == 0
+			fn := compileForTest(t, src)
+			r := newTestRuntime(t, nativeConfig(true))
+			r.global.setOwnRaw(r.atoms.intern("tick"), Obj(r.newNativeFunc("tick", 0, func(*Runtime, Value, []Value) (Value, error) {
+				if cycle {
+					nativeSettled()
+				}
+				return Undefined, nil
+			})), propDefault)
+			before := nativeExitOps(t)[bytecode.RCallW]
+			v, err := r.Run(fn)
+			if err != nil || v.String().Go() != polyStoreWant {
+				t.Fatalf("marking %v: %v, %v; want %s", marking, v, err, polyStoreWant)
+			}
+			exits[attempt][i] = nativeExitOps(t)[bytecode.RCallW] - before
+			r.Close()
+		}
+		attempt++
+	})
+	nativeMarking(t, false)
+	if compared != 2 {
+		t.Fatalf("compared the runs of attempt %d, not of the second, after the first's cycle", compared)
+	}
+	if e := exits[0]; e[1]-e[0] != 3 {
+		t.Errorf("the first attempt, a cycle in its marking run: call_w %d exits, %d while marking; want 3 more, a miss at each of the loop's call sites", e[0], e[1])
+	}
+	if e := exits[1]; e[0] != e[1] {
+		t.Errorf("the second attempt: call_w %d exits, %d while marking", e[0], e[1])
 	}
 }
 

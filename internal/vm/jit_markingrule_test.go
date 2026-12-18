@@ -341,12 +341,16 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, di
 // jitMarkingHeld runs f in a hold of jitMarkingHeldForTest's and returns 1
 // if a collection ran in it all the same -- the process's memory limit
 // (heavyMemoryLimitFor) has the collector run where the heap reaches it,
-// held off or not -- and 0 if none did.
+// held off or not -- or a cycle's count came into it, and 0 if neither
+// did. The count (gcEpoch) is a finalizer's, made some time after its
+// cycle, which may have ended before the hold: it lets the call caches
+// go mid-turn (releaseRegCallsAtCycle), whose sites then miss once each,
+// in the run it came into alone.
 func jitMarkingHeld(f func()) int {
 	defer jitMarkingHeldForTest()()
-	n := jitGCCycles()
+	n, e := jitGCCycles(), gcEpoch.Load()
 	f()
-	if jitGCCycles() != n {
+	if jitGCCycles() != n || gcEpoch.Load() != e {
 		return 1
 	}
 	return 0
@@ -360,9 +364,10 @@ const jitMarkingAllocLimit = 8 << 30
 // jitMarkingHeldForTest holds what else than its program decides a run's
 // work, so that jitMarkingRun's two runs differ in the marking alone, until
 // the restore it returns is called: the collector off once its cycles'
-// count (jitGCEpoch) has settled -- a finalizer counts a cycle at some time
-// after it, and a count landing in one run emptied the megamorphic cache
-// there (flush) -- and the clocks the JIT's cache ages and flushes code by
+// counts (jitGCEpoch, and the interpreter's gcEpoch) have settled -- a
+// finalizer counts a cycle at some time after it, and a count landing in
+// one run emptied the megamorphic cache there (flush), or let its call
+// caches go mid-turn (releaseRegCallsAtCycle) -- and the clocks the JIT's cache ages and flushes code by
 // held, as every test runtime's are (jit_clocks_test.go), which otherwise
 // run on the program's time, and the
 // marking runs' calls of the barrier lengthen it: code flushed, or
@@ -379,7 +384,7 @@ const jitMarkingAllocLimit = 8 << 30
 func jitMarkingHeldForTest() (restore func()) {
 	jitEpochOnce.Do(jitArmEpoch)
 	release := holdCollectorNow(nil)
-	for epoch := jitGCEpoch.Load(); jitGCEpoch.Load() == epoch; {
+	for epoch, e := jitGCEpoch.Load(), gcEpoch.Load(); jitGCEpoch.Load() == epoch || gcEpoch.Load() == e; {
 		runtime.GC()
 		time.Sleep(time.Millisecond)
 	}

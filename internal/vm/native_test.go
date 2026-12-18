@@ -5,10 +5,12 @@ package vm
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -81,15 +83,60 @@ func nativeKernelSource(t testing.TB, names ...string) string {
 }
 
 // nativeCounting turns the native handlers' counters on for a test, and
-// holds the collector off: a collection between two runs may empty a
-// cache one run then misses, an exit the other has not. The runtimes the
-// test makes from here on count into the test's counters
-// (nativeCountsOf), and only they. The flag the code reads for the
-// collector's is what a test sets (nativeMarking).
+// holds the collector off, its count of cycles settled (nativeSettled): a
+// collection between two runs may empty a cache one run then misses, an
+// exit the other has not. The runtimes the test makes from here on count
+// into the test's counters (nativeCountsOf), and only they. The flag the
+// code reads for the collector's is what a test sets (nativeMarking).
 func nativeCounting(t testing.TB) {
 	c := new(nativeCounters)
 	setTestSwitch(t, func(s *testConfig) { s.counters = c })
 	holdCollector(t)
+	nativeSettled()
+}
+
+// nativeSettled runs a cycle of the collector and waits for its count
+// (gcEpoch), which a finalizer makes some time after the cycle: a cycle
+// under way as the collector was held, and its count, then come before
+// the runs a test compares rather than inside one of them.
+func nativeSettled() {
+	for e := gcEpoch.Load(); gcEpoch.Load() == e; {
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// nativePairAttempts is how many times nativeStill makes the runs a test
+// compares before it gives up on runs a cycle's count came into.
+const nativePairAttempts = 3
+
+// nativeStill runs pair -- the runs a test compares, with the collector
+// idle and as while it marks -- and makes them again while the
+// collector's count of cycles (gcEpoch) moved during them, at most
+// nativePairAttempts times in all, and returns the attempt whose runs
+// are to be compared. Held, the collector still runs a cycle the
+// process's memory limit asks for, and a cycle's count comes some time
+// after it: a count inside one run lets that run's call caches go
+// mid-turn (releaseRegCallsAtCycle), whose sites then miss once each --
+// exits the other run has not, which are no path's work while marking.
+// A path that leaves native code for the marking flag differs with the
+// count still, and is found as before. pair records what it compares
+// for the caller to compare once it returns; an answer that is wrong
+// whatever the collector did it may fail at once.
+func nativeStill(t testing.TB, what string, pair func()) int {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		e := gcEpoch.Load()
+		pair()
+		if gcEpoch.Load() == e {
+			return attempt
+		}
+		if attempt == nativePairAttempts {
+			t.Fatalf("%s: the collector's count of cycles moved during the runs in each of %d attempts: their work cannot be compared", what, attempt)
+		}
+		t.Logf("%s: attempt %d: the collector's count of cycles moved during the runs; running them again", what, attempt)
+		nativeSettled()
+	}
 }
 
 // nativeCountsOf is the counters t's runtimes count into (nativeCounting).
@@ -160,14 +207,16 @@ func TestRegNativeKernels(t *testing.T) {
 	for _, k := range nativeKernels {
 		want, _ := nativeRunKernel(t, false, k.name, k.deps, k.n)
 		var exits [2]int64
-		for i, on := range []bool{false, true} {
-			nativeMarking(t, on)
-			before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-			if got, _ := nativeRunKernel(t, true, k.name, k.deps, k.n); got != want {
-				t.Errorf("%s (marking %v): %s, want %s", k.name, on, got, want)
+		nativeStill(t, k.name, func() {
+			for i, on := range []bool{false, true} {
+				nativeMarking(t, on)
+				before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+				if got, _ := nativeRunKernel(t, true, k.name, k.deps, k.n); got != want {
+					t.Errorf("%s (marking %v): %s, want %s", k.name, on, got, want)
+				}
+				exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
 			}
-			exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
-		}
+		})
 		nativeMarking(t, false)
 		if exits[0] != exits[1] {
 			t.Errorf("%s: %d exits, %d while marking", k.name, exits[0], exits[1])
