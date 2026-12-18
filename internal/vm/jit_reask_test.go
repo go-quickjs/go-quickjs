@@ -127,3 +127,36 @@ func TestJITHostOnlyAskedOnNewHints(t *testing.T) {
 		t.Fatal("put was not asked again once its addition met strings")
 	}
 }
+
+// A function whose work is a forEach's callbacks, host operations
+// otherwise, is compiled rather than refused for host operations alone:
+// its call of forEach, whose cache has held the built-in, counts as a loop
+// (compile.Hints' LoopCalls), and its calls of Go learn the loop for its
+// next compile, which makes it one (ForEach). A call of another built-in,
+// indexOf, is no loop: that function is still refused.
+func TestJITHostOnlyLoopCall(t *testing.T) {
+	t.Parallel()
+	r, s := reaskRuntimeForTest(t, `
+		var out = { n: 0 };
+		var arr = [1, 2, 3, 4];
+		function add(x) { out.n += x }
+		function each(a) { a.forEach(add) }
+		function other(a) { return a.indexOf(add) }
+	`)
+	arr := r.global.getOwn(r.atoms.intern("arr")).value()
+	reaskCallForTest(t, r, "each", 64, arr)
+	reaskCallForTest(t, r, "other", 64, arr)
+	out := r.global.getOwn(r.atoms.intern("out")).value().Object()
+	if n := out.getOwn(r.atoms.intern("n")).value().Number(); n != 640 {
+		t.Fatalf("out.n = %v, want 640", n)
+	}
+	if e := reaskEntryForTest(r, "each"); e == nil || e.code == nil || e.hostOnly {
+		t.Fatalf("each, whose work is forEach's loop, has no code: %+v", e)
+	}
+	if e := reaskEntryForTest(r, "other"); e == nil || e.code != nil || !e.hostOnly {
+		t.Fatalf("other, whose call is indexOf's, was not refused for host operations alone: %+v", e)
+	}
+	if s.hostRefusals == 0 {
+		t.Fatal("no refusal for host operations alone: the test's shape changed")
+	}
+}

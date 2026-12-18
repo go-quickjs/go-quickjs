@@ -301,6 +301,7 @@ func (r *Runtime) jitRegLowering(cl *closure, rc *bytecode.RegCode) (jitKey, *ji
 		l := s.regLearnedOf(key)
 		jitHintsTake(&l.regHints, cl, rc, &l.hintSteps)
 	}
+	r.jitLoopCallsTake(key, cl, rc)
 	if w := r.jitTest.wholeBranches; w != nil && w(cl.fn) {
 		l := s.regLearnedOf(key)
 		for rpc, in := range rc.Code {
@@ -361,7 +362,8 @@ func (s *jitState) regLowering(key jitKey) *jitLowering {
 		s.regLowered[key] = l
 		s.lowerBytes += l.bytes
 	} else if len(l.hints.StringAdds) != len(h.StringAdds) || len(l.hints.ElementReads) != len(h.ElementReads) ||
-		len(l.hints.StringReads) != len(h.StringReads) || len(l.hints.WholeOps) != len(h.WholeOps) {
+		len(l.hints.StringReads) != len(h.StringReads) || len(l.hints.WholeOps) != len(h.WholeOps) ||
+		len(l.hints.LoopCalls) != len(h.LoopCalls) {
 		s.relower(l)
 	}
 	// The learned lists themselves, which their entry owns and counts:

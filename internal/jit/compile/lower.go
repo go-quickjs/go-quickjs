@@ -95,6 +95,14 @@ func HostOnly(err error) bool {
 // in it by a binary search (regHinted), and the VM keeps them so.
 type Hints struct {
 	StringAdds, ElementReads, StringReads, WholeOps []int32
+	// LoopCalls are the method calls (call_method_w) whose call caches
+	// have held a built-in the build makes a loop of (ssa.ForEachSite):
+	// Array.prototype's forEach, reduce, map, filter, some, every, find,
+	// findIndex or sort, or a typed array's of those names. The host-only
+	// rule (regHostOnly) counts each as a loop: a function whose work is
+	// such a call's callbacks is compiled, its calls of Go learning the
+	// loop (the VM's jitRegForEachSeen) for its next compile.
+	LoopCalls []int32
 	// KeepParams keeps parameter values in frame states for legacy
 	// Function.arguments, which can observe them without a local read.
 	KeepParams bool

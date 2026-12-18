@@ -335,3 +335,35 @@ func (r *Runtime) jitRegPushLoopFrame(loop uint64, arr Value) {
 		nf.openUpvalues = nf.openUpvalues[:0]
 	}
 }
+
+// jitLoopCallsTake takes into the hints of cl's function, its key key, the
+// method calls of its register code rc whose call caches hold a built-in
+// native code makes a loop of (jitLoopKind), which the host-only rule
+// counts as loops (compile.Hints' LoopCalls): a function whose work is a
+// forEach's or a map's callbacks is compiled, and its calls of Go learn the
+// loop (jitRegForEachSeen) for its next compile. The caches are read as a
+// compile's feedback reads them (regCallsRestored), and the code walked
+// only where one of them holds such a built-in.
+func (r *Runtime) jitLoopCallsTake(key jitKey, cl *closure, rc *bytecode.RegCode) {
+	calls := r.regCallsRestored(cl, -1)
+	held := false
+	for i := range calls {
+		if o := calls[i].callee; o != nil && r.jitLoopKind(o) != 0 {
+			held = true
+			break
+		}
+	}
+	if !held {
+		return
+	}
+	l := r.jit.regLearnedOf(key)
+	for rpc, w := range rc.Code {
+		if w.Op() != bytecode.RCallMW || uint(w.C()) >= uint(len(calls)) {
+			continue
+		}
+		if o := calls[w.C()].callee; o != nil && r.jitLoopKind(o) != 0 {
+			jitHintInsert(&l.regHints.LoopCalls, int32(rpc), &l.hintSteps)
+		}
+	}
+	l.hintSteps += len(rc.Code)
+}

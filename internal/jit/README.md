@@ -167,7 +167,11 @@ constants and property sites it adds in its `RegCode`, which the lowering
 reads in place of the function's (`regView`). The three kinds differ only in
 what they refuse -- a callee's refusals are an entry's and more, and an
 entry's program of host operations alone is refused where a callee's is not
--- so `LowerRegKindsWith` lowers a function once for all three, each kind's
+-- a method call whose cache has held a built-in the build makes a loop of
+(`Hints`' `LoopCalls`, which the VM takes from its call caches,
+`jitLoopCallsTake`) counting as a loop, so that a function whose work is a
+forEach's or a map's callbacks is compiled and learns the loop at its calls
+of Go -- so `LowerRegKindsWith` lowers a function once for all three, each kind's
 refusal the one its own lowering gives, at the same check, and the program
 the kinds that take it share the one each would have been lowered to alone
 (`LowerRegForwardWith`'s, which a forwarding callee is lowered to, differs,

@@ -5451,7 +5451,10 @@ Neither waits for the other.
   2. The host-only rule counts a call of a built-in that the compiler
      makes a native loop (`map`, `forEach` and the like) as a loop.
      Dropping the rule whole is not the fix: `ArraySet.toArray`, compiled
-     without it, is judged slow.
+     without it, is judged slow. *Done*: a method call whose cache has
+     held such a built-in is one of the lowering's hints (`Hints`'
+     `LoopCalls`), which the rule counts as a loop
+     (`TestJITHostOnlyLoopCall`); timed with the first change.
 - *A function's baseline code waits for its batch* (*open*). A function due
   its baseline code waits until its batch holds 1,024 instructions, 4 to
   12 runs in source-map. Beside the optimizing tier it counts towards the

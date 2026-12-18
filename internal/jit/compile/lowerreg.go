@@ -1485,7 +1485,9 @@ func regCaptured(p *ir.Program, rc *bytecode.RegCode, fn *bytecode.Function) {
 
 // regHostOnly reports whether the code does nothing native code saves time
 // on: host operations without a loop or an element's work -- but for a callee, one shown to be hot that
-// makes calls, and a generator a loop's step resumes.
+// makes calls, and a generator a loop's step resumes. A method call whose
+// cache has held a built-in the build makes a loop of (Hints' LoopCalls)
+// is a loop.
 func regHostOnly(p *ir.Program, rc *bytecode.RegCode, fn *bytecode.Function, m lowering) bool {
 	host, loop, indexed, calls := false, false, false, false
 	for i, in := range p.Code {
@@ -1505,12 +1507,18 @@ func regHostOnly(p *ir.Program, rc *bytecode.RegCode, fn *bytecode.Function, m l
 			loop = true
 		}
 	}
-	for _, w := range rc.Code {
+	steps := 0
+	for pc, w := range rc.Code {
 		switch w.Op() {
 		case bytecode.RGetIndex, bytecode.RGetIndexI, bytecode.RSetIndex, bytecode.RSetIndexI, bytecode.RGetIndexPre, bytecode.RGetIndexPost,
 			bytecode.RAddIndex, bytecode.RAddIndexK, bytecode.RAddIndexI:
 			indexed = true
-		case bytecode.RCallW, bytecode.RCallMW, bytecode.RNewW, bytecode.RApplyArgs:
+		case bytecode.RCallMW:
+			calls = true
+			if regHinted(m.hints.LoopCalls, uint32(pc), &steps) {
+				loop = true
+			}
+		case bytecode.RCallW, bytecode.RNewW, bytecode.RApplyArgs:
 			calls = true
 		case bytecode.RCallWT, bytecode.RCallMWT:
 			// A call in tail position may be the function's own, which
