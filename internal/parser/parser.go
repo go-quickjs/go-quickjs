@@ -344,6 +344,9 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 	// not: nothing would dispose of them before the next script ran.
 	body = append(body, p.parseStatementList(func() bool { return p.tok.Kind == lexer.EOF }, p.module)...)
 
+	if p.module {
+		p.checkModule(body)
+	}
 	p.checkPatternOnly()
 	program := &ast.Program{
 		Body:   body,

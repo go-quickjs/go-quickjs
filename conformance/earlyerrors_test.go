@@ -20,8 +20,15 @@ type walkEarlyError struct {
 }
 
 // parserEarlyErrors are the walk's early errors the parser reports now, by
-// their messages' starts. Each kind moved from the walk to the parser joins
-// the list.
+// their messages' starts, and moduleEarlyErrors those of a module's top
+// level, by their messages' starts or ends. Each kind moved from the walk to
+// the parser joins a list.
+var moduleEarlyErrors = []string{
+	"duplicate export ",
+	"cannot import as ",
+	" is not declared in this module",
+}
+
 var parserEarlyErrors = []string{
 	"a private name cannot be deleted: ",
 	"invalid escape sequence in template literal",
@@ -49,9 +56,14 @@ func TestEarlyErrorsAreTheParsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	walked := readWalkEarlyErrors(t)
-	moved := func(msg string) bool {
+	moved := func(msg string, module bool) bool {
 		for _, m := range parserEarlyErrors {
 			if strings.HasPrefix(msg, m) {
+				return true
+			}
+		}
+		for _, m := range moduleEarlyErrors {
+			if module && (strings.HasPrefix(msg, m) || strings.HasSuffix(msg, m)) {
 				return true
 			}
 		}
@@ -64,7 +76,7 @@ func TestEarlyErrorsAreTheParsers(t *testing.T) {
 		}
 		key := tc.Path + "\t" + strconv.FormatBool(tc.Strict)
 		w, wasWalk := walked[key]
-		if wasWalk && !moved(w.msg) {
+		if wasWalk && !moved(w.msg, tc.Meta.Flags["module"]) {
 			continue
 		}
 		_, err := parser.Parse(tc.Body(), parser.Options{Module: tc.Meta.Flags["module"]})
