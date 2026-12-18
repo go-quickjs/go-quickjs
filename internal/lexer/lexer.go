@@ -213,102 +213,132 @@ func (l *Lexer) newline() {
 	l.nlBefore = true
 }
 
-// skipSpace consumes whitespace, line terminators and comments, recording
-// whether any line terminator was crossed.
-func (l *Lexer) skipSpace() error {
-	// Nothing but whitespace and comments lies between the start of the input
-	// and here, which is a line's start as far as --> is concerned.
-	atStart := l.pos == l.inputStart
-	for !l.atEnd() {
-		c := l.src[l.pos]
+// skipSpaceSlow consumes comments, HTML comments, non-ASCII whitespace, and
+// any following whitespace/comments starting from pos.
+func (l *Lexer) skipSpaceSlow(pos int, atStart, nlBefore bool) (int, bool, error) {
+	src := l.src
+	n := len(src)
+	for pos < n {
+		c := src[pos]
 		switch c {
-		case '<':
-			if !l.html || !strings.HasPrefix(l.src[l.pos:], "<!--") {
-				return nil
+		case ' ', '\t', '\v', '\f':
+			pos++
+		case '\n':
+			pos++
+			l.line++
+			l.lineStart = pos
+			nlBefore = true
+		case '\r':
+			pos++
+			if pos < n && src[pos] == '\n' {
+				pos++
 			}
-			l.skipLineComment()
+			l.line++
+			l.lineStart = pos
+			nlBefore = true
+		case '<':
+			if !l.html || pos+3 >= n || src[pos+1] != '!' || src[pos+2] != '-' || src[pos+3] != '-' {
+				l.pos = pos
+				l.nlBefore = nlBefore
+				return pos, nlBefore, nil
+			}
+			pos = l.skipLineCommentFrom(pos + 4)
 		case '-':
 			// --> is a comment only where nothing but whitespace and comments
 			// precede it on its line.
-			if !l.html || !(atStart || l.nlBefore) || !strings.HasPrefix(l.src[l.pos:], "-->") {
-				return nil
+			if !l.html || !(atStart || nlBefore) || pos+2 >= n || src[pos+1] != '-' || src[pos+2] != '>' {
+				l.pos = pos
+				l.nlBefore = nlBefore
+				return pos, nlBefore, nil
 			}
-			l.skipLineComment()
-		case ' ', '\t', '\v', '\f':
-			l.pos++
-		case '\n':
-			l.pos++
-			l.newline()
-		case '\r':
-			l.pos++
-			// Treat CRLF as one line terminator.
-			if l.peekByte(0) == '\n' {
-				l.pos++
-			}
-			l.newline()
+			pos = l.skipLineCommentFrom(pos + 3)
 		case '/':
-			switch l.peekByte(1) {
+			if pos+1 >= n {
+				l.pos = pos
+				l.nlBefore = nlBefore
+				return pos, nlBefore, nil
+			}
+			switch src[pos+1] {
 			case '/':
-				start := l.pos
-				l.skipLineComment()
+				start := pos
+				pos = l.skipLineCommentFrom(pos + 2)
+				l.pos = pos
 				l.magicComment(start)
 			case '*':
-				start := l.pos
-				l.pos += 2
+				start := pos
+				pos += 2
 				for {
-					if l.atEnd() {
-						return l.errf(start, "unterminated comment")
+					if pos >= n {
+						l.pos = pos
+						return pos, nlBefore, l.errf(start, "unterminated comment")
 					}
-					if l.src[l.pos] == '*' && l.peekByte(1) == '/' {
-						l.pos += 2
+					bc := src[pos]
+					if bc == '*' && pos+1 < n && src[pos+1] == '/' {
+						pos += 2
 						break
 					}
 					// A line terminator inside a comment still counts as one:
 					// it is what makes `a/*
 					// */b` two statements rather than one.
-					if l.src[l.pos] == '\n' {
-						l.pos++
-						l.newline()
+					if bc == '\n' {
+						pos++
+						l.line++
+						l.lineStart = pos
+						nlBefore = true
 						continue
 					}
-					if l.src[l.pos] == '\r' {
-						l.pos++
-						if l.peekByte(0) == '\n' {
-							l.pos++
+					if bc == '\r' {
+						pos++
+						if pos < n && src[pos] == '\n' {
+							pos++
 						}
-						l.newline()
+						l.line++
+						l.lineStart = pos
+						nlBefore = true
 						continue
 					}
-					if l.src[l.pos] >= utf8.RuneSelf {
-						r, size := utf8.DecodeRuneInString(l.src[l.pos:])
-						l.pos += size
+					if bc >= utf8.RuneSelf {
+						r, size := utf8.DecodeRuneInString(src[pos:])
+						pos += size
 						if r == 0x2028 || r == 0x2029 {
-							l.newline()
+							l.line++
+							l.lineStart = pos
+							nlBefore = true
 						}
 						continue
 					}
-					l.pos++
+					pos++
 				}
 			default:
-				return nil
+				l.pos = pos
+				l.nlBefore = nlBefore
+				return pos, nlBefore, nil
 			}
 		default:
 			if c < utf8.RuneSelf {
-				return nil
+				l.pos = pos
+				l.nlBefore = nlBefore
+				return pos, nlBefore, nil
 			}
-			r, size := utf8.DecodeRuneInString(l.src[l.pos:])
+			r, size := utf8.DecodeRuneInString(src[pos:])
 			switch {
 			case r == 0x2028 || r == 0x2029:
-				l.pos += size
-				l.newline()
+				pos += size
+				l.line++
+				l.lineStart = pos
+				nlBefore = true
 			case r == 0xFEFF || ucd.IsSpaceSeparator(r):
-				l.pos += size
+				pos += size
 			default:
-				return nil
+				l.pos = pos
+				l.nlBefore = nlBefore
+				return pos, nlBefore, nil
 			}
 		}
 	}
-	return nil
+	l.pos = pos
+	l.nlBefore = nlBefore
+	return pos, nlBefore, nil
 }
 
 // magicComment records a single-line comment that names the source --
@@ -366,21 +396,28 @@ func (l *Lexer) SourceMapURL() string {
 	return l.magic.sourceMapURL
 }
 
-// skipLineComment consumes a single-line comment, up to but not including
-// the line terminator that ends it.
-func (l *Lexer) skipLineComment() {
-	for !l.atEnd() && !isLineTerminatorByte(l.src[l.pos]) {
+// skipLineCommentFrom consumes a single-line comment from pos, up to but not
+// including the line terminator that ends it, and returns the new position.
+func (l *Lexer) skipLineCommentFrom(pos int) int {
+	src := l.src
+	n := len(src)
+	for pos < n {
+		c := src[pos]
+		if c == '\n' || c == '\r' {
+			return pos
+		}
 		// Line comments end at U+2028/U+2029 too, which are multibyte.
-		if l.src[l.pos] >= utf8.RuneSelf {
-			r, size := utf8.DecodeRuneInString(l.src[l.pos:])
+		if c >= utf8.RuneSelf {
+			r, size := utf8.DecodeRuneInString(src[pos:])
 			if r == 0x2028 || r == 0x2029 {
-				return
+				return pos
 			}
-			l.pos += size
+			pos += size
 			continue
 		}
-		l.pos++
+		pos++
 	}
+	return pos
 }
 
 func isLineTerminatorByte(c byte) bool { return c == '\n' || c == '\r' }
@@ -417,73 +454,445 @@ func (l *Lexer) Next() (Token, error) {
 // bytes, which the parser had copied out of each scanner, out of Next and
 // into its own, three times a token.
 func (l *Lexer) NextInto(tok *Token) error {
-	l.nlBefore = false
-	if err := l.skipSpace(); err != nil {
-		return err
+	src := l.src
+	pos := l.pos
+	n := len(src)
+	startPos := pos
+	nlBefore := false
+
+	for pos < n {
+		c := src[pos]
+		if c > ' ' {
+			if c != '/' && c != '<' && c != '-' && c < utf8.RuneSelf {
+				break
+			}
+			if c == '/' {
+				if pos+1 >= n || (src[pos+1] != '/' && src[pos+1] != '*') {
+					break
+				}
+			} else if c == '-' {
+				if !l.html || !(startPos == l.inputStart || nlBefore) || pos+2 >= n || src[pos+1] != '-' || src[pos+2] != '>' {
+					break
+				}
+			} else if c == '<' {
+				if !l.html || pos+3 >= n || src[pos+1] != '!' || src[pos+2] != '-' || src[pos+3] != '-' {
+					break
+				}
+			}
+			var err error
+			pos, nlBefore, err = l.skipSpaceSlow(pos, startPos == l.inputStart, nlBefore)
+			if err != nil {
+				return err
+			}
+			break
+		}
+		if c == ' ' || c == '\t' || c == '\v' || c == '\f' {
+			pos++
+			continue
+		}
+		if c == '\n' {
+			pos++
+			l.line++
+			l.lineStart = pos
+			nlBefore = true
+			continue
+		}
+		if c == '\r' {
+			pos++
+			if pos < n && src[pos] == '\n' {
+				pos++
+			}
+			l.line++
+			l.lineStart = pos
+			nlBefore = true
+			continue
+		}
+		break
 	}
+	l.nlBefore = nlBefore
+
 	*tok = Token{
-		Pos:           l.pos,
+		Pos:           pos,
 		Line:          l.line,
 		LineStart:     l.lineStart,
-		NewlineBefore: l.nlBefore,
+		NewlineBefore: nlBefore,
 	}
-	if l.atEnd() {
+	if pos >= n {
+		l.pos = pos
 		tok.Kind = EOF
 		return nil
 	}
 
-	c := l.src[l.pos]
-	switch {
-	case c == '"' || c == '\'':
+	c := src[pos]
+
+	// Fast path for ASCII identifiers and keywords (the most frequent tokens).
+	if identStartByte[c] {
+		start := pos
+		pos++
+		for pos < n && identPartByte[src[pos]] {
+			pos++
+		}
+		if pos == n || (src[pos] < utf8.RuneSelf && src[pos] != '\\') {
+			name := src[start:pos]
+			l.pos = pos
+			tok.Value = name
+			if code := lookupReservedWord(name); code != TokNone {
+				tok.Kind = Keyword
+				tok.Code = code
+			} else {
+				tok.Kind = Ident
+			}
+			return nil
+		}
+		l.pos = start
+		return l.scanIdentToken(tok)
+	}
+
+	switch c {
+	case '(':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokLParen, "("
+		return nil
+	case ')':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokRParen, ")"
+		return nil
+	case ',':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokComma, ","
+		return nil
+	case ';':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokSemi, ";"
+		return nil
+	case '{':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokLBrace, "{"
+		return nil
+	case '}':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokRBrace, "}"
+		return nil
+	case '[':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokLBracket, "["
+		return nil
+	case ']':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokRBracket, "]"
+		return nil
+	case ':':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokColon, ":"
+		return nil
+	case '~':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokTilde, "~"
+		return nil
+	case '@':
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokAt, "@"
+		return nil
+	case '.':
+		if pos+1 < n {
+			c1 := src[pos+1]
+			if c1 >= '0' && c1 <= '9' {
+				l.pos = pos
+				return l.scanNumber(tok)
+			}
+			if c1 == '.' && pos+2 < n && src[pos+2] == '.' {
+				l.pos = pos + 3
+				tok.Kind, tok.Code, tok.Value = Punct, TokEllipsis, "..."
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokDot, "."
+		return nil
+	case '=':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '=':
+				if pos+2 < n && src[pos+2] == '=' {
+					l.pos = pos + 3
+					tok.Kind, tok.Code, tok.Value = Punct, TokStrictEq, "==="
+					return nil
+				}
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokEq, "=="
+				return nil
+			case '>':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokArrow, "=>"
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokAssign, "="
+		return nil
+	case '!':
+		if pos+1 < n && src[pos+1] == '=' {
+			if pos+2 < n && src[pos+2] == '=' {
+				l.pos = pos + 3
+				tok.Kind, tok.Code, tok.Value = Punct, TokStrictNeq, "!=="
+				return nil
+			}
+			l.pos = pos + 2
+			tok.Kind, tok.Code, tok.Value = Punct, TokNeq, "!="
+			return nil
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokNot, "!"
+		return nil
+	case '+':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '+':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokInc, "++"
+				return nil
+			case '=':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokPlusEq, "+="
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokPlus, "+"
+		return nil
+	case '-':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '-':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokDec, "--"
+				return nil
+			case '=':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokMinusEq, "-="
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokMinus, "-"
+		return nil
+	case '"', '\'':
+		l.pos = pos
 		return l.scanString(tok, c)
-	case c == '`':
+	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		l.pos = pos
+		return l.scanNumber(tok)
+	case '&':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '&':
+				if pos+2 < n && src[pos+2] == '=' {
+					l.pos = pos + 3
+					tok.Kind, tok.Code, tok.Value = Punct, TokLogAndEq, "&&="
+					return nil
+				}
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokLogAnd, "&&"
+				return nil
+			case '=':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokBitAndEq, "&="
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokBitAnd, "&"
+		return nil
+	case '|':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '|':
+				if pos+2 < n && src[pos+2] == '=' {
+					l.pos = pos + 3
+					tok.Kind, tok.Code, tok.Value = Punct, TokLogOrEq, "||="
+					return nil
+				}
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokLogOr, "||"
+				return nil
+			case '=':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokBitOrEq, "|="
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokBitOr, "|"
+		return nil
+	case '<':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '=':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokLE, "<="
+				return nil
+			case '<':
+				if pos+2 < n && src[pos+2] == '=' {
+					l.pos = pos + 3
+					tok.Kind, tok.Code, tok.Value = Punct, TokShlEq, "<<="
+					return nil
+				}
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokShl, "<<"
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokLT, "<"
+		return nil
+	case '>':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '=':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokGE, ">="
+				return nil
+			case '>':
+				if pos+2 < n {
+					switch src[pos+2] {
+					case '>':
+						if pos+3 < n && src[pos+3] == '=' {
+							l.pos = pos + 4
+							tok.Kind, tok.Code, tok.Value = Punct, TokUShrEq, ">>>="
+							return nil
+						}
+						l.pos = pos + 3
+						tok.Kind, tok.Code, tok.Value = Punct, TokUShr, ">>>"
+						return nil
+					case '=':
+						l.pos = pos + 3
+						tok.Kind, tok.Code, tok.Value = Punct, TokShrEq, ">>="
+						return nil
+					}
+				}
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokShr, ">>"
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokGT, ">"
+		return nil
+	case '?':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '?':
+				if pos+2 < n && src[pos+2] == '=' {
+					l.pos = pos + 3
+					tok.Kind, tok.Code, tok.Value = Punct, TokNullishEq, "??="
+					return nil
+				}
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokNullish, "??"
+				return nil
+			case '.':
+				// `?.3` is a ternary followed by .3, not optional chaining.
+				if pos+2 >= n || !isDigit(src[pos+2]) {
+					l.pos = pos + 2
+					tok.Kind, tok.Code, tok.Value = Punct, TokOptChain, "?."
+					return nil
+				}
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokQuestion, "?"
+		return nil
+	case '*':
+		if pos+1 < n {
+			switch src[pos+1] {
+			case '*':
+				if pos+2 < n && src[pos+2] == '=' {
+					l.pos = pos + 3
+					tok.Kind, tok.Code, tok.Value = Punct, TokExpEq, "**="
+					return nil
+				}
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokExp, "**"
+				return nil
+			case '=':
+				l.pos = pos + 2
+				tok.Kind, tok.Code, tok.Value = Punct, TokStarEq, "*="
+				return nil
+			}
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokStar, "*"
+		return nil
+	case '/':
+		if pos+1 < n && src[pos+1] == '=' {
+			l.pos = pos + 2
+			tok.Kind, tok.Code, tok.Value = Punct, TokSlashEq, "/="
+			return nil
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokSlash, "/"
+		return nil
+	case '%':
+		if pos+1 < n && src[pos+1] == '=' {
+			l.pos = pos + 2
+			tok.Kind, tok.Code, tok.Value = Punct, TokModEq, "%="
+			return nil
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokMod, "%"
+		return nil
+	case '^':
+		if pos+1 < n && src[pos+1] == '=' {
+			l.pos = pos + 2
+			tok.Kind, tok.Code, tok.Value = Punct, TokBitXorEq, "^="
+			return nil
+		}
+		l.pos = pos + 1
+		tok.Kind, tok.Code, tok.Value = Punct, TokBitXor, "^"
+		return nil
+	case '`':
+		l.pos = pos
 		return l.scanTemplate(tok, true)
-	case c >= '0' && c <= '9':
-		return l.scanNumber(tok)
-	case c == '.' && isDigit(l.peekByte(1)):
-		return l.scanNumber(tok)
-	case c == '#':
-		l.pos++
+	case '#':
+		l.pos = pos + 1
 		name, err := l.scanIdentName()
 		if err != nil {
 			return err
 		}
 		tok.Kind, tok.Value = PrivateIdent, name
 		return nil
-	case isIdentStartByte(c) || c >= utf8.RuneSelf || c == '\\':
-		name, err := l.scanIdentName()
-		if err != nil {
-			return err
-		}
-		tok.Value = name
-		tok.Escaped = l.identEscaped
-		// A name written with escapes is never a keyword (`\u0069f` is an
-		// identifier, not `if`), which matters for correctness of `var if`.
-		if !tok.Escaped && IsReservedWord(name) {
-			tok.Kind = Keyword
-		} else {
-			tok.Kind = Ident
-		}
-		return nil
+	case '\\':
+		l.pos = pos
+		return l.scanIdentToken(tok)
 	}
 
-	// c is ASCII here: anything else began an identifier.
-	// A punctuator of one byte is c, which is why it is in this list.
-	for _, p := range punctuatorsBy[c] {
-		if len(p) == 1 || strings.HasPrefix(l.src[l.pos:], p) {
-			// `?.3` is a ternary followed by .3, not optional chaining.
-			if p == "?." && isDigit(l.peekByte(2)) {
-				continue
-			}
-			l.pos += len(p)
-			tok.Kind, tok.Value = Punct, p
+	if c >= utf8.RuneSelf {
+		l.pos = pos
+		return l.scanIdentToken(tok)
+	}
+
+	l.pos = pos + 1
+	return l.errf(tok.Pos, "unexpected character %q", rune(c))
+}
+
+func (l *Lexer) scanIdentToken(tok *Token) error {
+	name, err := l.scanIdentName()
+	if err != nil {
+		return err
+	}
+	tok.Value = name
+	tok.Escaped = l.identEscaped
+	// A name written with escapes is never a keyword (`\u0069f` is an
+	// identifier, not `if`), which matters for correctness of `var if`.
+	if !tok.Escaped {
+		if code := lookupReservedWord(name); code != TokNone {
+			tok.Kind = Keyword
+			tok.Code = code
 			return nil
 		}
 	}
-
-	r, size := l.peekRune()
-	l.pos += size
-	return l.errf(tok.Pos, "unexpected character %q", r)
+	tok.Kind = Ident
+	return nil
 }
 
 // Ahead is the source from where the next token starts, for a parser
@@ -699,64 +1108,86 @@ func normalizeTemplateRaw(raw string) string {
 }
 
 func (l *Lexer) scanString(tok *Token, quote byte) error {
+	src := l.src
+	n := len(src)
 	start := l.pos
-	l.pos++
+	pos := start + 1
 	l.legacyEscape = false
-	// A literal with no escape is the text between its quotes, which is
-	// sliced rather than copied; the value is only built once an escape
-	// makes it differ.
-	sb := &l.cooked
-	escaped := false
-	for {
-		if l.atEnd() {
+
+	// Fast path: scan for the closing quote with no escapes.
+	for pos < n {
+		c := src[pos]
+		if c == quote {
+			l.pos = pos + 1
+			tok.Kind = String
+			tok.Value = src[start+1 : pos]
+			tok.Raw = src[start : pos+1]
+			return nil
+		}
+		if c == '\\' {
+			return l.scanStringEscaped(tok, quote, start, pos)
+		}
+		if c == '\n' || c == '\r' {
+			l.pos = pos
 			return l.errf(start, "unterminated string literal")
 		}
-		c := l.src[l.pos]
+		pos++
+	}
+	l.pos = pos
+	return l.errf(start, "unterminated string literal")
+}
+
+func (l *Lexer) scanStringEscaped(tok *Token, quote byte, start, pos int) error {
+	src := l.src
+	n := len(src)
+	sb := &l.cooked
+	sb.reset()
+	// Room for all that is left, if no quote is escaped, which is no more than
+	// the rest takes cooked: a data table in a string is grown once, not a
+	// quarter at a time.
+	if rest := strings.IndexByte(src[pos:], quote); rest > 0 {
+		sb.b = slices.Grow(sb.b, (pos-(start+1))+rest)
+	}
+	sb.writeString(src[start+1 : pos])
+	l.pos = pos
+	if err := l.scanEscape(sb); err != nil {
+		return err
+	}
+	pos = l.pos
+	chunkStart := pos
+	for pos < n {
+		c := src[pos]
 		if c == quote {
-			l.pos++
-			value := l.src[start+1 : l.pos-1]
-			if escaped {
-				value = sb.String()
+			if pos > chunkStart {
+				sb.writeString(src[chunkStart:pos])
 			}
-			tok.Kind, tok.Value, tok.Raw = String, value, l.src[start:l.pos]
+			l.pos = pos + 1
+			tok.Kind = String
+			tok.Value = sb.String()
+			tok.Raw = src[start : pos+1]
 			tok.LegacyEscape = l.legacyEscape
 			return nil
 		}
-		switch c {
-		case '\\':
-			if !escaped {
-				escaped = l.startCooked(escaped, start+1)
-				// Room for all that is left, if no quote is escaped, which
-				// is no more than the rest takes cooked: a data table in a
-				// string is grown once, not a quarter at a time.
-				if rest := strings.IndexByte(l.src[l.pos:], quote); rest > 0 {
-					sb.b = slices.Grow(sb.b, rest)
-				}
+		if c == '\\' {
+			if pos > chunkStart {
+				sb.writeString(src[chunkStart:pos])
 			}
+			l.pos = pos
 			if err := l.scanEscape(sb); err != nil {
 				return err
 			}
-		case '\n', '\r':
-			return l.errf(start, "unterminated string literal")
-		default:
-			if !escaped {
-				// The quote, a backslash and a line break are all ASCII, so
-				// no byte of a longer character is mistaken for one.
-				l.pos++
-				continue
-			}
-			r, size := l.peekRune()
-			// Lone surrogates may appear via \u escapes; preserve them by
-			// writing the replacement-free raw bytes when decoding fails.
-			if r == utf8.RuneError && size == 1 {
-				sb.writeByte(c)
-				l.pos++
-				continue
-			}
-			sb.writeRune(r)
-			l.pos += size
+			pos = l.pos
+			chunkStart = pos
+			continue
 		}
+		if c == '\n' || c == '\r' {
+			l.pos = pos
+			return l.errf(start, "unterminated string literal")
+		}
+		pos++
 	}
+	l.pos = pos
+	return l.errf(start, "unterminated string literal")
 }
 
 // scanEscape consumes a backslash escape sequence and appends its value.
@@ -970,10 +1401,48 @@ func (l *Lexer) scanIdentName() (string, error) {
 }
 
 func (l *Lexer) scanNumber(tok *Token) error {
+	src := l.src
+	srcLen := len(src)
 	start := l.pos
+	pos := start
 	tok.Kind = Number
 
-	if l.src[l.pos] == '0' && l.peekByte(1) == '_' {
+	// Fast path for plain decimal integers (including single "0"), which
+	// account for the vast majority of numeric literals.
+	c0 := src[pos]
+	if c0 >= '1' && c0 <= '9' {
+		v := uint64(c0 - '0')
+		pos++
+		for pos < srcLen {
+			c := src[pos]
+			if c >= '0' && c <= '9' {
+				v = v*10 + uint64(c-'0')
+				pos++
+				continue
+			}
+			break
+		}
+		if pos-start <= 15 && (pos == srcLen || (src[pos] < utf8.RuneSelf && !identStartByte[src[pos]] && src[pos] != '.')) {
+			l.pos = pos
+			raw := src[start:pos]
+			tok.Num = float64(v)
+			tok.Raw = raw
+			tok.Value = raw
+			return nil
+		}
+		pos = start
+	} else if c0 == '0' {
+		if pos+1 == srcLen || (src[pos+1] < utf8.RuneSelf && !identPartByte[src[pos+1]] && src[pos+1] != '.') {
+			l.pos = pos + 1
+			raw := src[start : pos+1]
+			tok.Num = 0
+			tok.Raw = raw
+			tok.Value = raw
+			return nil
+		}
+	}
+
+	if src[l.pos] == '0' && l.peekByte(1) == '_' {
 		// A leading zero is a literal all by itself, so there is nothing for a
 		// separator to sit between: 0_0 is not 00.
 		return l.errf(l.pos+1, "a numeric separator may not follow a leading zero")
@@ -1219,6 +1688,14 @@ func parseHex(s string) (int, bool) {
 	}
 	return v, true
 }
+
+// identStartByte marks the ASCII bytes that begin an identifier.
+var identStartByte = func() (t [256]bool) {
+	for c := 0; c < utf8.RuneSelf; c++ {
+		t[c] = isIdentStartByte(byte(c))
+	}
+	return t
+}()
 
 // identPartByte marks the ASCII bytes that continue an identifier.
 var identPartByte = func() (t [256]bool) {

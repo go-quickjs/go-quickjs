@@ -8,7 +8,6 @@ package lexer
 
 import (
 	"fmt"
-	"unicode/utf8"
 )
 
 // Kind classifies a token.
@@ -30,6 +29,112 @@ const (
 	TemplateTail // }c`
 	Regexp
 	Punct
+)
+
+// TokCode identifies a specific punctuator or reserved keyword so the parser
+// can dispatch on a single byte without comparing strings.
+type TokCode uint8
+
+const (
+	TokNone TokCode = iota
+
+	// Punctuators
+	TokLBrace    // {
+	TokRBrace    // }
+	TokLParen    // (
+	TokRParen    // )
+	TokLBracket  // [
+	TokRBracket  // ]
+	TokSemi      // ;
+	TokComma     // ,
+	TokDot       // .
+	TokEllipsis  // ...
+	TokColon     // :
+	TokQuestion  // ?
+	TokOptChain  // ?.
+	TokTilde     // ~
+	TokAt        // @
+	TokArrow     // =>
+	TokInc       // ++
+	TokDec       // --
+	TokNot       // !
+	TokEq        // ==
+	TokStrictEq  // ===
+	TokNeq       // !=
+	TokStrictNeq // !==
+	TokLT        // <
+	TokLE        // <=
+	TokGT        // >
+	TokGE        // >=
+	TokShl       // <<
+	TokShr       // >>
+	TokUShr      // >>>
+	TokPlus      // +
+	TokMinus     // -
+	TokStar      // *
+	TokSlash     // /
+	TokMod       // %
+	TokExp       // **
+	TokBitAnd    // &
+	TokBitOr     // |
+	TokBitXor    // ^
+	TokLogAnd    // &&
+	TokLogOr     // ||
+	TokNullish   // ??
+	TokAssign    // =
+	TokPlusEq    // +=
+	TokMinusEq   // -=
+	TokStarEq    // *=
+	TokSlashEq   // /=
+	TokModEq     // %=
+	TokExpEq     // **=
+	TokShlEq     // <<=
+	TokShrEq     // >>=
+	TokUShrEq    // >>>=
+	TokBitAndEq  // &=
+	TokBitOrEq   // |=
+	TokBitXorEq  // ^=
+	TokLogAndEq  // &&=
+	TokLogOrEq   // ||=
+	TokNullishEq // ??=
+
+	// Reserved keywords
+	KwBreak
+	KwCase
+	KwCatch
+	KwClass
+	KwConst
+	KwContinue
+	KwDebugger
+	KwDefault
+	KwDelete
+	KwDo
+	KwElse
+	KwEnum
+	KwExport
+	KwExtends
+	KwFalse
+	KwFinally
+	KwFor
+	KwFunction
+	KwIf
+	KwImport
+	KwIn
+	KwInstanceof
+	KwNew
+	KwNull
+	KwReturn
+	KwSuper
+	KwSwitch
+	KwThis
+	KwThrow
+	KwTrue
+	KwTry
+	KwTypeof
+	KwVar
+	KwVoid
+	KwWhile
+	KwWith
 )
 
 func (k Kind) String() string {
@@ -91,8 +196,9 @@ type Token struct {
 	// is what drives automatic semicolon insertion and the restricted
 	// productions (return/throw/break/continue, postfix ++/--).
 	NewlineBefore bool
-	// Kind is beside the flags, where it packs with them.
+	// Kind and Code are beside the flags, where they pack into one word.
 	Kind Kind
+	Code TokCode
 	Pos  int // byte offset of the token start
 	Line int // 1-based
 	// LineStart is the byte offset of the first byte of Line. Columns are
@@ -140,37 +246,109 @@ func (t Token) String() string {
 // They are a switch rather than a map: every identifier is looked up, and a
 // switch on a string compares lengths before any bytes.
 func IsReservedWord(name string) bool {
-	switch name {
-	case "break", "case", "catch", "class",
-		"const", "continue", "debugger", "default",
-		"delete", "do", "else", "enum", "export",
-		"extends", "false", "finally", "for",
-		"function", "if", "import", "in",
-		"instanceof", "new", "null", "return",
-		"super", "switch", "this", "throw", "true",
-		"try", "typeof", "var", "void", "while",
-		"with":
-		return true
-	}
-	return false
+	return lookupReservedWord(name) != TokNone
 }
 
-// punctuators, longest first within each starting byte, so that the scanner can
-// greedily match the longest operator (>>>= before >>> before >> before >).
-var punctuators = []string{
-	">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
-	"=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=",
-	"*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**",
-	"{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%",
-	"&", "|", "^", "!", "~", "?", ":", "=", ".", "#", "@",
-}
-
-// punctuatorsBy is punctuators grouped by their first byte, each group in the
-// same order, so that the scanner tries only those that could match -- a few
-// rather than every one of them.
-var punctuatorsBy = func() (by [utf8.RuneSelf][]string) {
-	for _, p := range punctuators {
-		by[p[0]] = append(by[p[0]], p)
+// lookupReservedWord returns the TokCode for a reserved word, or TokNone.
+// Length is checked first so short identifiers (1 char) and long ones (>10)
+// return immediately without inspecting bytes.
+func lookupReservedWord(name string) TokCode {
+	switch len(name) {
+	case 2:
+		switch name {
+		case "if":
+			return KwIf
+		case "in":
+			return KwIn
+		case "do":
+			return KwDo
+		}
+	case 3:
+		switch name {
+		case "var":
+			return KwVar
+		case "for":
+			return KwFor
+		case "new":
+			return KwNew
+		case "try":
+			return KwTry
+		}
+	case 4:
+		switch name {
+		case "this":
+			return KwThis
+		case "else":
+			return KwElse
+		case "true":
+			return KwTrue
+		case "null":
+			return KwNull
+		case "case":
+			return KwCase
+		case "void":
+			return KwVoid
+		case "with":
+			return KwWith
+		case "enum":
+			return KwEnum
+		}
+	case 5:
+		switch name {
+		case "const":
+			return KwConst
+		case "false":
+			return KwFalse
+		case "break":
+			return KwBreak
+		case "catch":
+			return KwCatch
+		case "class":
+			return KwClass
+		case "super":
+			return KwSuper
+		case "throw":
+			return KwThrow
+		case "while":
+			return KwWhile
+		}
+	case 6:
+		switch name {
+		case "return":
+			return KwReturn
+		case "typeof":
+			return KwTypeof
+		case "switch":
+			return KwSwitch
+		case "delete":
+			return KwDelete
+		case "export":
+			return KwExport
+		case "import":
+			return KwImport
+		}
+	case 7:
+		switch name {
+		case "default":
+			return KwDefault
+		case "finally":
+			return KwFinally
+		case "extends":
+			return KwExtends
+		}
+	case 8:
+		switch name {
+		case "function":
+			return KwFunction
+		case "continue":
+			return KwContinue
+		case "debugger":
+			return KwDebugger
+		}
+	case 10:
+		if name == "instanceof" {
+			return KwInstanceof
+		}
 	}
-	return by
-}()
+	return TokNone
+}
