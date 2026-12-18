@@ -105,7 +105,7 @@ func (p *parser) parseAssign() ast.Expr {
 	// An arrow function with a single unparenthesized parameter is the one form
 	// that cannot be recognized from a cover grammar, because `x` alone is a
 	// valid expression. One token of lookahead past the identifier settles it.
-	case p.tok.Kind == lexer.Ident:
+	case p.tok.Kind == lexer.Ident && p.lex.ArrowMayFollow():
 		if arrow := p.tryParseSingleParamArrow(); arrow != nil {
 			res = arrow
 		} else {
@@ -1185,7 +1185,7 @@ func (p *parser) parseObjectLiteral() ast.Expr {
 func (p *parser) parseObjectProperty() ast.Property {
 	start := p.tok.Pos
 
-	if p.isPunct("...") {
+	if p.tok.Code == lexer.TokEllipsis {
 		p.next()
 		return ast.Property{Kind: ast.PropSpread, Value: p.parseAssign(), Start: start}
 	}
@@ -1194,54 +1194,64 @@ func (p *parser) parseObjectProperty() ast.Property {
 	// token that is itself a valid property name, so each needs one token of
 	// lookahead to disambiguate `get: 1` from `get x() {}`.
 	async, generator := false, false
-	if p.isContextual("async") {
-		mark := p.mark()
-		p.next()
-		if p.startsPropertyName() && !p.isPunct("(") && !p.isPunct(":") &&
-			!p.isPunct(",") && !p.isPunct("}") && !p.isPunct("=") && !p.tok.NewlineBefore {
-			async = true
-		} else {
+	if p.tok.Kind == lexer.Ident && !p.tok.Escaped {
+		switch p.tok.Value {
+		case "async":
+			mark := p.mark()
+			p.next()
+			if p.startsPropertyName() && !p.tok.NewlineBefore {
+				c := p.tok.Code
+				if c != lexer.TokLParen && c != lexer.TokColon &&
+					c != lexer.TokComma && c != lexer.TokRBrace && c != lexer.TokAssign {
+					async = true
+				} else {
+					p.reset(mark)
+				}
+			} else {
+				p.reset(mark)
+			}
+		case "get", "set":
+			kind := ast.PropGet
+			if p.tok.Value == "set" {
+				kind = ast.PropSet
+			}
+			mark := p.mark()
+			p.next()
+			if p.startsPropertyName() {
+				c := p.tok.Code
+				if c != lexer.TokLParen && c != lexer.TokColon &&
+					c != lexer.TokComma && c != lexer.TokRBrace && c != lexer.TokAssign {
+					key, computed := p.parsePropertyName(false)
+					fn := p.parseMethodBody(ast.FuncGetter, false, false, start)
+					if kind == ast.PropSet {
+						fn.Kind = ast.FuncSetter
+					}
+					p.checkAccessorArity(kind, fn)
+					return ast.Property{Kind: kind, Key: key, Value: fn, Computed: computed, Start: start}
+				}
+			}
 			p.reset(mark)
 		}
 	}
-	if p.isPunct("*") {
+	if p.tok.Code == lexer.TokStar {
 		p.next()
 		generator = true
-	}
-	if !async && !generator && (p.isContextual("get") || p.isContextual("set")) {
-		kind := ast.PropGet
-		if p.tok.Value == "set" {
-			kind = ast.PropSet
-		}
-		mark := p.mark()
-		p.next()
-		if p.startsPropertyName() && !p.isPunct("(") && !p.isPunct(":") &&
-			!p.isPunct(",") && !p.isPunct("}") && !p.isPunct("=") {
-			key, computed := p.parsePropertyName(false)
-			fn := p.parseMethodBody(ast.FuncGetter, false, false, start)
-			if kind == ast.PropSet {
-				fn.Kind = ast.FuncSetter
-			}
-			p.checkAccessorArity(kind, fn)
-			return ast.Property{Kind: kind, Key: key, Value: fn, Computed: computed, Start: start}
-		}
-		p.reset(mark)
 	}
 
 	key, computed := p.parsePropertyName(false)
 
 	// What `async` or `*` introduces is a method and nothing else: `{async x}`
 	// and `{* x}` are not shorthand properties with a prefix, they are errors.
-	if (async || generator) && !p.isPunct("(") {
+	if (async || generator) && p.tok.Code != lexer.TokLParen {
 		p.errorf("expected \"(\" after a method name")
 	}
 
-	switch {
-	case p.isPunct("("):
+	switch p.tok.Code {
+	case lexer.TokLParen:
 		fn := p.parseMethodBody(ast.FuncMethod, async, generator, start)
 		return ast.Property{Kind: ast.PropInit, Key: key, Value: fn, Computed: computed, Method: true, Start: start}
 
-	case p.isPunct(":"):
+	case lexer.TokColon:
 		p.next()
 		return ast.Property{Kind: ast.PropInit, Key: key, Value: p.parseAssign(), Computed: computed, Start: start}
 	}
@@ -1255,7 +1265,7 @@ func (p *parser) parseObjectProperty() ast.Property {
 	// to where it stands cannot be one.
 	p.checkIdentReference(id.Name, p.tok)
 	p.nodes.numberIdent(id)
-	if p.isPunct("=") {
+	if p.tok.Code == lexer.TokAssign {
 		p.next()
 		def := p.parseAssign()
 		return ast.Property{
@@ -1292,7 +1302,7 @@ func (p *parser) startsPropertyName() bool {
 	case lexer.Ident, lexer.Keyword, lexer.String, lexer.Number, lexer.PrivateIdent:
 		return true
 	case lexer.Punct:
-		return p.tok.Value == "[" || p.tok.Value == "*"
+		return p.tok.Code == lexer.TokLBracket || p.tok.Code == lexer.TokStar
 	}
 	return false
 }
@@ -1305,6 +1315,10 @@ func (p *parser) startsPropertyName() bool {
 func (p *parser) parsePropertyName(allowPrivate bool) (ast.Expr, bool) {
 	start := p.tok.Pos
 	switch p.tok.Kind {
+	case lexer.Ident, lexer.Keyword:
+		id := p.nodes.name(p.tok.Value, start)
+		p.next()
+		return id, false
 	case lexer.String:
 		v := p.tok.Value
 		p.checkLegacyEscape()
@@ -1328,7 +1342,7 @@ func (p *parser) parsePropertyName(allowPrivate bool) (ast.Expr, bool) {
 		p.next()
 		return &ast.PrivateName{Name: v, Start: start}, false
 	case lexer.Punct:
-		if p.tok.Value == "[" {
+		if p.tok.Code == lexer.TokLBracket {
 			p.next()
 			// `in` is an operator inside brackets, even in a for head: the
 			// key is a complete expression of its own.
@@ -1336,7 +1350,7 @@ func (p *parser) parsePropertyName(allowPrivate bool) (ast.Expr, bool) {
 			p.noIn = false
 			key := p.parseAssign()
 			p.noIn = saved
-			p.expectPunct("]")
+			p.expect(lexer.TokRBracket, "]")
 			return key, true
 		}
 	}

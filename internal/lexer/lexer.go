@@ -511,15 +511,25 @@ func (l *Lexer) NextInto(tok *Token) error {
 	}
 	l.nlBefore = nlBefore
 
-	*tok = Token{
-		Pos:           pos,
-		Line:          l.line,
-		LineStart:     l.lineStart,
-		NewlineBefore: nlBefore,
+	prevKind := tok.Kind
+	if prevKind >= Number && prevKind <= Regexp {
+		tok.Num = 0
+		tok.Raw = ""
+		tok.Flags = ""
+		tok.TemplateValid = false
+		tok.LegacyEscape = false
 	}
+	tok.Escaped = false
+	tok.Code = TokNone
+	tok.Pos = pos
+	tok.Line = l.line
+	tok.LineStart = l.lineStart
+	tok.NewlineBefore = nlBefore
+
 	if pos >= n {
 		l.pos = pos
 		tok.Kind = EOF
+		tok.Value = ""
 		return nil
 	}
 
@@ -536,12 +546,14 @@ func (l *Lexer) NextInto(tok *Token) error {
 			name := src[start:pos]
 			l.pos = pos
 			tok.Value = name
-			if code := lookupReservedWord(name); code != TokNone {
-				tok.Kind = Keyword
-				tok.Code = code
-			} else {
-				tok.Kind = Ident
+			if len(name) >= 2 && len(name) <= 10 {
+				if code := lookupReservedWord(name); code != TokNone {
+					tok.Kind = Keyword
+					tok.Code = code
+					return nil
+				}
 			}
+			tok.Kind = Ident
 			return nil
 		}
 		l.pos = start
@@ -902,19 +914,72 @@ func (l *Lexer) scanIdentToken(tok *Token) error {
 // or what may be one, or whitespace past ASCII, comes first -- and at the
 // end of the source. It leaves the lexer as it is.
 func (l *Lexer) Ahead() string {
-	for p := l.pos; p < len(l.src); p++ {
-		switch c := l.src[p]; c {
-		case ' ', '\t', '\v', '\f', '\n', '\r':
-		default:
-			rest := l.src[p:]
+	src := l.src
+	n := len(src)
+	for p := l.pos; p < n; p++ {
+		c := src[p]
+		if c > ' ' {
+			if c < utf8.RuneSelf && c != '/' && c != '<' && c != '-' {
+				return src[p:]
+			}
+			rest := src[p:]
 			if c >= utf8.RuneSelf || strings.HasPrefix(rest, "//") || strings.HasPrefix(rest, "/*") ||
 				strings.HasPrefix(rest, "<!--") || strings.HasPrefix(rest, "-->") {
 				return ""
 			}
 			return rest
 		}
+		if c != ' ' && c != '\t' && c != '\v' && c != '\f' && c != '\n' && c != '\r' {
+			return src[p:]
+		}
 	}
 	return ""
+}
+
+// ArrowMayFollow reports whether the next token on the same line may be `=>`.
+// It settles almost all identifiers in a couple of byte checks without lexing
+// or slicing, returning true conservatively when a comment or non-ASCII byte
+// intervenes.
+func (l *Lexer) ArrowMayFollow() bool {
+	src := l.src
+	n := len(src)
+	for p := l.pos; p < n; p++ {
+		c := src[p]
+		if c > ' ' {
+			if c == '=' {
+				return p+1 < n && src[p+1] == '>'
+			}
+			return c == '/' || c == '<' || c == '-' || c >= utf8.RuneSelf
+		}
+		if c == ' ' || c == '\t' || c == '\v' || c == '\f' {
+			continue
+		}
+		// A newline (\n or \r) forbids `=>`, and any other control char cannot be `=>`.
+		return false
+	}
+	return false
+}
+
+// ColonMayFollow reports whether the next token may be `:`. It settles almost
+// all identifier-led statements without lexing or slicing, returning true
+// conservatively when a comment or non-ASCII byte intervenes.
+func (l *Lexer) ColonMayFollow() bool {
+	src := l.src
+	n := len(src)
+	for p := l.pos; p < n; p++ {
+		c := src[p]
+		if c > ' ' {
+			if c == ':' {
+				return true
+			}
+			return c == '/' || c == '<' || c == '-' || c >= utf8.RuneSelf
+		}
+		if c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\n' || c == '\r' {
+			continue
+		}
+		return false
+	}
+	return false
 }
 
 // ScanRegExp rescans from the start of a token known to begin a regular
@@ -984,6 +1049,21 @@ func (l *Lexer) ScanTemplateTail(brace Token) (Token, error) {
 	return tok, err
 }
 
+// templateValue is a template part's Value: its cooked text where its
+// escapes are well formed, and else none for a part NextInto reads, which
+// is given a token whose Value is the token before's. A middle or a tail
+// part, read from its closing brace's token (ScanTemplateTail), keeps that
+// token's Value where it has no cooked text, which nothing reads.
+func templateValue(old, cooked string, valid, head bool) string {
+	switch {
+	case valid:
+		return cooked
+	case head:
+		return ""
+	}
+	return old
+}
+
 // scanTemplate reads one template part. When head is true the scanner is
 // positioned at the opening backtick; otherwise it is at the '}' that resumes
 // the literal.
@@ -1022,9 +1102,7 @@ func (l *Lexer) scanTemplate(tok *Token, head bool) error {
 			}
 			tok.Raw = normalizeTemplateRaw(raw)
 			tok.TemplateValid = valid
-			if valid {
-				tok.Value = value
-			}
+			tok.Value = templateValue(tok.Value, value, valid, head)
 			return nil
 		case '$':
 			if l.peekByte(1) == '{' {
@@ -1042,9 +1120,7 @@ func (l *Lexer) scanTemplate(tok *Token, head bool) error {
 				}
 				tok.Raw = normalizeTemplateRaw(raw)
 				tok.TemplateValid = valid
-				if valid {
-					tok.Value = value
-				}
+				tok.Value = templateValue(tok.Value, value, valid, head)
 				return nil
 			}
 			if differs {

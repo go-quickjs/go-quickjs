@@ -146,8 +146,7 @@ func (p *parser) parseStatement() ast.Stmt {
 // colonMayFollow reports whether the next token may be a colon, which most
 // statements that begin with an identifier settle without lexing it.
 func (p *parser) colonMayFollow() bool {
-	next := p.lex.Ahead()
-	return next == "" || next[0] == ':'
+	return p.lex.ColonMayFollow()
 }
 
 // letStartsDeclaration reports whether a `let` token begins a declaration
