@@ -455,16 +455,16 @@ func (r *Runtime) jitRegResumed(cl *closure, c *regCode) {
 	if !r.jitEnabled || cc == nil || cc.jitRegRefused {
 		return
 	}
-	work := max(len(c.rc.Code), 1)
+	work := regWork(c)
 	if !cc.jitRegHostOnly {
 		e := r.jitState().regCache[r.jitRegKeyOf(cl)]
 		if e == nil || !e.hostOnly {
-			r.jitRegHot(cl, c, int64(work))
+			r.jitRegHot(cl, c, work)
 			return
 		}
 		cc.jitRegHostOnly, cc.jitRegColdWork = true, 0
 	}
-	cold := int(cc.jitRegColdWork) + min(work, jitHotWork)
+	cold := int64(cc.jitRegColdWork) + min(work, jitHotWork)
 	if cold < jitHotWork {
 		cc.jitRegColdWork = uint16(cold)
 		return
@@ -475,7 +475,7 @@ func (r *Runtime) jitRegResumed(cl *closure, c *regCode) {
 	if e := r.jitState().regCache[r.jitRegKeyOf(cl)]; e != nil && e.hostOnly {
 		work = cold
 	}
-	r.jitRegHot(cl, c, int64(work))
+	r.jitRegHot(cl, c, work)
 }
 
 // regGenCaught catches, for f's native code, a throw injected into f, a

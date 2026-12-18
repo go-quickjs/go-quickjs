@@ -497,7 +497,11 @@ function drive(n) {
 // asked before a small function is forced in (JSInliningHeuristic); big is
 // inlined where its call is made at every run. The exemption of a small
 // callee at a cold call is Turbolev's, which Node does not run. Exact
-// answers with the JIT and without, the collector idle and marking.
+// answers with the JIT and without, the collector idle and marking. rare
+// runs alone first, called by Go, until its budget is spent and it has
+// code of its own: its early return is little work (a run's work is its
+// return's position plus one), so driven by drive alone, its budget would
+// be spent after drive's code had taken it in.
 func TestJITRegSmallCalleeAtColdCall(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -510,6 +514,23 @@ func TestJITRegSmallCalleeAtColdCall(t *testing.T) {
 			}
 			rts := regNativeRuntimes(t, regWarmSmallSrc)
 			rts[0].jitStress = jitStressConfig{}
+			rare := func(r *Runtime) *closure {
+				fv, _ := r.GetProp(Obj(r.Global()), r.Intern("rare"))
+				return fv.Object().fn().closure
+			}
+			{
+				r := rts[0]
+				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("rare"))
+				o, _ := r.Run(compileForTest(t, "({ a: 1, b: 2 })"))
+				for k := 0; k < 1<<16 && r.jitState().regCache[r.jitRegKeyOf(rare(r))] == nil; k++ {
+					if _, err := r.Call(fn, Undefined, []Value{o, Float(float64(k))}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if r.jitState().regCache[r.jitRegKeyOf(rare(r))] == nil {
+					t.Fatal("rare has no code of its own before drive runs")
+				}
+			}
 			for i, r := range rts {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("drive"))
 				for k := range 6 {

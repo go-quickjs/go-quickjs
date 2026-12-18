@@ -1132,7 +1132,7 @@ What the work found that the architecture above does not yet place.
   native code of a callee with no code asks the callee rule as the
   handlers' calls do (`jitRegCalleeAsk`), whatever the site's cache and
   the caller's level. A callee is compiled for its native callers only
-  once its own runs, each its length, are past V8's budget for feedback
+  once its own runs, each its work, are past V8's budget for feedback
   allocation (`jitBudgetForFeedback`, `jitRegFedOwn`), on every route,
   run by jitIn meanwhile (`jitInKnown`, `jitRegArmFed`). And a
   function with code raises a loop's urgency where its own frames spent
@@ -5466,6 +5466,29 @@ Neither waits for the other.
      a shape met after the compile, and sites not yet run, the
      interpreter's 500 invocations being whole lengths each where V8's
      return charges its offset, to be charged so next.
+  3. A return charges its position plus one, as V8's
+     UpdateInterruptBudgetOnReturn charges the return's offset
+     (src/interpreter/interpreter-assembler.cc, 1449-1471). *Done*: the
+     feedback dispatcher's returns and tail calls, baseline code's and
+     the Go table's take the return's or call's position plus one off
+     the work left (`regTickRet`), with the same instruction count per
+     return. A budget is invocations of the code's reachable length
+     (`RegCode`'s `Reach`): every body ends in a `ret_undef` that no run
+     reaches after a `ret`, which V8's bytecode generator never emits, so
+     a function that returns at its end charges exactly its budget's
+     unit. The baseline tier's budget is counted in the same work. The
+     runs a function made, for its feedback's budget and its native
+     callers' frequencies, are its counts' runs since the arm or the work
+     over a whole run's; counts are made with its call sites' caches, as
+     before, not at the first arm. Counted with the JIT on a Threadripper PRO 9985WX:
+     with no tier-up the call-heavy rows' instructions are the same as
+     before; Web Tooling's, -n 10, 0.6% fewer; over every suite, against
+     the first change, Web Tooling's compiles 15,178 to 14,612 and
+     deoptimizations 4,421 to 4,226 (read/poly 705 to 633, method/unfed
+     434 to 381), Octane's 1,309 to 1,269 and 351 to 326; functions that
+     return early compile later (`call_fib_rec` at its 674th invocation,
+     not its 399th). A tail call made 32 frames deep, where the baseline
+     budget is not counted, runs 4 instructions more.
   2. The host-only rule counts a call of a built-in that the compiler
      makes a native loop (`map`, `forEach` and the like) as a loop.
      Dropping the rule whole is not the fix: `ArraySet.toArray`, compiled

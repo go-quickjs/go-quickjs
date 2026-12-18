@@ -95,7 +95,9 @@ func TestJITCallbackLeafWindow(t *testing.T) {
 }
 
 // A kept callback's return counts one run, just as a call from a script
-// does. The native return handler already counts it in the feedback table.
+// does. The native return handler already counts it in the feedback table,
+// as the run's work, its return's position plus one: the budget's work
+// spent is one run's of the return it took.
 func TestJITCallbackCountsOnce(t *testing.T) {
 	t.Parallel()
 	regBothMarking(t, func(t *testing.T) {
@@ -135,8 +137,8 @@ func TestJITCallbackCountsOnce(t *testing.T) {
 			if err != nil || v.Number() != -1 {
 				t.Fatalf("sign(-2) = %v, %v", v, err)
 			}
-			if got := before - cc.jitRegTick; got != 1 {
-				t.Errorf("baseline %v: counted %d runs for one callback", baseline, got)
+			if spent := before - cc.jitRegTick; spent%work != 0 || spent/work != 1 {
+				t.Errorf("baseline %v: counted %d of the budget for one callback, its run's work %d", baseline, spent, work)
 			}
 			if got := cc.blLeft - left; got != work {
 				t.Errorf("baseline %v: charged %d units of work, want %d", baseline, got, work)

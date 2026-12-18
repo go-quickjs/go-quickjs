@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // typedKindNames are the typed arrays' constructors of the element types
@@ -174,9 +176,38 @@ func TestJITTypedKinds(t *testing.T) {
 			if kinds, _ := typedKindCells(t, r2, "poly"); kinds != 1<<abi.ElemInt8|1<<abi.ElemFloat64 {
 				t.Errorf("poly learned element types %#x, want Int8's and Float64's", kinds)
 			}
-			// Int32's the global's site was compiled for, which its cell may
-			// hold too, from the interpreter's read of it (abi.ElemSeenKinded).
-			if kinds, _ := typedKindCells(t, r2, "gsum"); kinds&^(1<<abi.ElemInt32) != 1<<abi.ElemFloat32|1<<abi.ElemUint8 {
+			// polyRound's code takes gsum in, and its copy's site has gsum's
+			// own cell: a type the copy learns is gsum's. The global's
+			// replacement by a Uint8Array, met by the copy alone, is learned
+			// so. (A copy compiled after the global was replaced is compiled
+			// for the array it holds then, learning nothing of it.)
+			inlinesGsum := func(rt *Runtime) bool {
+				pcl := rt.global.getOwn(rt.atoms.intern("polyRound")).value().Object().fn().closure
+				e := rt.jit.regCache[rt.jitRegKeyOf(pcl)]
+				if e == nil || e.p == nil {
+					t.Fatal("polyRound not compiled")
+				}
+				f, err := ssa.BuildWith(e.p, rt.jitRegFeedbackFor(pcl, e.p))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.Contains(f.Inlined, jitClosureForTest(t, rt, "gsum"))
+			}
+			if !inlinesGsum(r2) {
+				t.Fatal("polyRound's code does not take gsum in")
+			}
+			if kinds, _ := typedKindCells(t, r2, "gsum"); kinds&(1<<abi.ElemUint8) == 0 {
+				t.Errorf("gsum learned element types %#x, want Uint8's, which polyRound's copy of it met", kinds)
+			}
+			// gsum's own code, called by the script, learns each array the
+			// global is replaced by. Int32's the global's site was compiled
+			// for, which its cell may hold too, from the interpreter's read
+			// of it (abi.ElemSeenKinded).
+			r3 := jitAgreesForTest(t, typedKindSetup,
+				"(gfill(200), gsum(200))", "(gfill(200), gsum(200))", "(gfill(200), gsum(200))", "(gfill(200), gsum(200))",
+				"(heap = new Float32Array(64), gfill(200), gsum(200))", "(gfill(200), gsum(200))", "(gfill(200), gsum(200))",
+				"(heap = new Uint8Array(64), gfill(200), gsum(200))", "(gfill(200), gsum(200))", "(gfill(200), gsum(200))")
+			if kinds, _ := typedKindCells(t, r3, "gsum"); kinds&^(1<<abi.ElemInt32) != 1<<abi.ElemFloat32|1<<abi.ElemUint8 {
 				t.Errorf("gsum learned element types %#x, want Float32's and Uint8's: Int32's it was compiled for", kinds)
 			}
 		})

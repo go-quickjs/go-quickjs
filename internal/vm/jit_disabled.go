@@ -170,7 +170,7 @@ func (r *Runtime) frameAt(i int) *frame {
 }
 
 // regTickRet counts nothing: there is no budget.
-func regTickRet(*closureCode) {}
+func regTickRet(*closureCode, int64) {}
 
 // blTick counts nothing: there is no baseline tier.
 func (*Runtime) blTick(*closureCode, int64) {}
@@ -181,7 +181,8 @@ func (*Runtime) jitBLDrainDue() {}
 func (cb *regCallback) poll() error { return cb.r.checkInterruptNow() }
 
 // regTickTail counts nothing: there is no budget.
-func (*Runtime) regTickTail(*closureCode) {}
+func (*Runtime) regTickTail(*closureCode)        {}
+func (*Runtime) regTickTailAt(*closureCode, int) {}
 
 // regNewRan notes nothing: there is no call feedback.
 func (*Runtime) regNewRan(*closure, *regCode, uint16) {}

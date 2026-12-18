@@ -1798,9 +1798,9 @@ func (g *armGen) tailTo() {
 	}
 
 	// Nothing is written before here but that note, as amd64's. The run
-	// the frame ends here
-	// counted, where the context counts runs, and the baseline budget's
-	// work, as amd64's.
+	// the frame ends here counted, where the context counts runs: its
+	// work, the call's position plus one, of the budget's left, and of the
+	// baseline budget's, as amd64's.
 	noTick, noCount, blCount := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(rD, rCtx, ncTickAt)
 	a.Cbz(rD, noTick, true)
@@ -1812,19 +1812,18 @@ func (g *armGen) tailTo() {
 	a.Load(rC, r8, 0)
 	g.incMem(rC, 0, 1)
 	a.Bind(noCount)
-	a.Op(Add, rD, r9, rD, true)
-	a.Load(rC, rD, 0)
-	a.AddImm(rC, rC, -1, true)
-	a.Store(rD, 0, rC)
-	a.CmpImm(rC, 0, true)
+	a.Op(Add, r8, r9, rD, true)
+	blRunWorkARM64(a)
+	a.Load(rD, r8, 0)
+	a.Op(Subs, rD, rD, rC, true)
+	a.Store(r8, 0, rD)
 	a.BCond(GT, blCount)
-	a.MovImm(rC, 1)
-	a.Store8(r9, offCCJITEnters, rC)
+	a.MovImm(rD, 1)
+	a.Store8(r9, offCCJITEnters, rD)
 	a.Bind(blCount)
 	a.Load(r8, rCtx, ncBLAt)
 	a.Cbz(r8, noTick, true)
 	a.Op(Add, r8, r9, r8, true)
-	blRunWorkARM64(a)
 	a.Load(rD, r8, 0)
 	a.Op(Adds, rD, rD, rC, true)
 	a.Store(r8, 0, rD)

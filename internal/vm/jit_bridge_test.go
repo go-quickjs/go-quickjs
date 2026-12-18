@@ -269,11 +269,12 @@ func TestBridgeEntersEveryCall(t *testing.T) {
 		t.Errorf("the bridge's runs counted %d of work, want at least %d", got, want)
 	}
 	// And spent toward it (jitRegSpent, which a learned or due compile is
-	// asked by): the calls at the function's length and that work. Counted
+	// asked by): the calls, each a whole run's work (regWork), and that
+	// work. Counted
 	// by their calls alone, the bridge's runs had a function's code compiled
 	// again later than Go's runs of it, Typescript's walker family's
 	// compiles and inlining moved.
-	if got, want := r.jitRegSpent(fcl.reg, e)-spent, int64(n)*int64(len(fcl.reg.rc.Code))+int64(runWork()-work); got < want {
+	if got, want := r.jitRegSpent(fcl.reg, e)-spent, int64(n)*regWork(fcl.reg)+int64(runWork()-work); got < want {
 		t.Errorf("the function's spent work grew %d over the bridge's runs, want at least %d", got, want)
 	}
 }

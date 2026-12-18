@@ -115,18 +115,19 @@ func feedbackARM64(v *variant) (*block, error) {
 			a.Bind(skip)
 		}
 		if feedbackCountsReturn(op) {
-			// The budget's runs left, and the next call Go's at none, as
+			// The budget's work left, less the run's -- the return's
+			// position plus one, rC -- and the next call Go's at none, as
 			// amd64's.
 			left := a.NewLabel()
+			blRunWorkARM64(a)
 			a.Load(rS, r9, tick)
-			a.SubsImm(rS, rS, 1, true)
+			a.Op(Subs, rS, rS, rC, true)
 			a.Store(r9, tick, rS)
 			a.BCond(GT, left)
 			a.MovImm(rD, 1)
 			a.Store8(r9, enters, rD)
 			a.Bind(left)
-			// The baseline tier's budget: the run's work.
-			blRunWorkARM64(a)
+			// The baseline tier's budget: the run's work, rC still.
 			blTickARM64(a, false, keep)
 			// The lattice's last byte: the function has run to a return.
 			latticeRanARM64(a)

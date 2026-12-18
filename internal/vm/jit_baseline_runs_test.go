@@ -11,7 +11,10 @@ import (
 // and ret_undef run the feedback dispatcher's handlers (the baseline
 // table's slots of them, baseline.Layout's Handler), which count the run
 // -- the runs left of the budget (closureCode's jitRegTick), counts[0]
-// and, at none left, the next call Go's (jitEnters). f and g, a return of
+// and, at none left, the next call Go's (jitEnters). A run is counted as
+// its work, its return's position plus one: f and g return at their ends,
+// so each of their runs is their whole work (regWork), and the runs are the
+// budget's work spent over it, which must divide it exactly. f and g, a return of
 // a value and one of undefined, are run the same number of times in each:
 // the same counts. jitIn's callees ran by the feedback table because the
 // context's table had been the calling level's tier (jitInAttach), not
@@ -65,7 +68,11 @@ func TestBaselineReturnsCountRuns(t *testing.T) {
 				if len(cc.jitRegCounts) != 0 {
 					c0 = int64(cc.jitRegCounts[0])
 				}
-				out[name] = counted{runs: before[name] - cc.jitRegTick, counts0: c0, enters: cc.jitEnters, bl: cc.jitBL != nil}
+				spent, per := before[name]-cc.jitRegTick, regWork(cc.reg)
+				if spent%per != 0 {
+					t.Fatalf("%s: %d of its budget spent, no whole number of runs of %d", name, spent, per)
+				}
+				out[name] = counted{runs: spent / per, counts0: c0, enters: cc.jitEnters, bl: cc.jitBL != nil}
 			}
 			return out
 		}
@@ -99,7 +106,9 @@ func TestBaselineReturnsCountRuns(t *testing.T) {
 // baseline code alike: the first call of a turn, whose cache the last
 // turn's end let go of, and the first after a collector's cycle let the
 // caches go mid-turn (releaseRegCallsAtCycle), at the next back edge
-// whose budget runs out. g's 3,000 runs, a cycle forced before its
+// whose budget runs out. Each run is counted as its work, g's whole
+// (regWork), since g returns at its end: the runs are the budget's work
+// spent over it. g's 3,000 runs, a cycle forced before its
 // 101st, are 3,000 counted in both tiers. Uncounted, the misses were
 // runs the budget never saw, one for each of the collector's cycles
 // that fell in the turn and one for the turn's start: 2,998.
@@ -154,8 +163,9 @@ func TestRunsCountedAcrossARelease(t *testing.T) {
 		if baseline && cl.closureCode.jitBL == nil {
 			t.Fatalf("g: no baseline code")
 		}
-		if runs := before - cl.closureCode.jitRegTick; runs != 3000 {
-			t.Errorf("baseline %v: g's 3,000 runs, a cycle among them, counted %d", baseline, runs)
+		spent, per := before-cl.closureCode.jitRegTick, regWork(cl.reg)
+		if runs := spent / per; spent%per != 0 || runs != 3000 {
+			t.Errorf("baseline %v: g's 3,000 runs, a cycle among them, counted %d of its work %d (%d spent)", baseline, runs, per, spent)
 		}
 		r.Close()
 	}

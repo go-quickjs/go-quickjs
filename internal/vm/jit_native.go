@@ -348,7 +348,7 @@ func (r *Runtime) jitRegForAs(cl *closure, c *regCode, callee bool) *jitRegEntry
 		// its compile done, between the checks that installed it. A
 		// native caller's ask is a call's work toward it (jitRegWaited).
 		if callee {
-			j.waited.Add(int64(max(len(c.rc.Code), 1)))
+			j.waited.Add(regWork(c))
 		}
 		if j.state.Load() != jitJobDone || r.jitScheduled() {
 			return nil
@@ -537,7 +537,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		// learned pending.
 		life.invalid, life.warming, life.reopt, life.learning = false, false, false, false
 		// Its age counted from here, past the counts begun afresh above.
-		e.spentAt = r.jitRegSpentLen(len(e.rc.Code), e)
+		e.spentAt = r.jitRegSpentLen(rcWork(e.rc), e)
 		if life.genLearned {
 			// Its loops' steps over generators resume them natively now,
 			// which each had been a call of Go: the loops it was judged

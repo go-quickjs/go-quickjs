@@ -158,18 +158,19 @@ func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) boo
 		a.Jcc(CondE, skip)
 		a.Load(R8, R9, counts)
 		a.IncMem(R8, 0)
-		// The budget's runs left, and the next call Go's at none.
+		// The budget's work left, less the run's -- the return's
+		// position plus one, RCX -- and the next call Go's at none.
 		a.Bind(skip)
 		skip = a.NewLabel()
-		a.DecMem(R9, tick)
+		blRunWorkAMD64(a)
+		a.SubToMem(R9, tick, RCX)
 		a.Jcc(CondG, skip)
 		a.MovImm(R8, 1)
 		a.Store8(R9, enters, R8)
 		a.Bind(skip)
 		skip = a.NewLabel()
 		if !h.stencil {
-			// The baseline tier's budget: the run's work.
-			blRunWorkAMD64(a)
+			// The baseline tier's budget: the run's work, RCX still.
 			blTickAMD64(a, false, keep)
 		}
 		// The lattice's last byte: the function has run to a return.

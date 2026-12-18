@@ -412,8 +412,9 @@ func TestJITFramelessCallsSpendTheBudget(t *testing.T) {
 // runs on, compiled again once it has spent a budget since it began to
 // learn (jitRegLearnedDue): apply, compiled at its fourth call, learns at
 // its calls of Go that its callback is inc, keeps its code, Go entering
-// it, and is compiled again, inc inlined, only once a budget of its
-// invocations has passed, Go making no call of inc after. Its call is fed
+// it, and is compiled again, inc inlined, at the first entry by which its
+// work since it began to learn (jitRegSpent less tierBase) has reached the
+// budget, and at none before, Go making no call of inc after. Its call is fed
 // before the compile, by ev, whose with statement the JIT refuses and
 // which native code so calls through Go: a call no run has made
 // deoptimizes the code at its first arrival instead, the interpreter
@@ -444,22 +445,29 @@ func TestJITLearnedCodeRunsOn(t *testing.T) {
 	if !e.reoptPending() || e.ssaSerial != 1 {
 		t.Fatalf("apply learned nothing to compile again for in %d calls: compiled %d times", k, e.ssaSerial)
 	}
-	starts := e.starts
 	// Calls of no turns: register code's native stretches spend its budget
 	// by their turns too (jitRegStretchWork), as its back edges do in the
-	// interpreter: what they spend is their length.
+	// interpreter: what they spend is their length. Each call enters the
+	// code from Go, which asks whether the work since apply began to learn
+	// with that entry's has reached the budget.
 	after := `apply(inc,0)`
+	acl := jitGlobalClosure(r, "apply")
 	for k = 0; k < 64 && e.ssaSerial == 1; k++ {
-		if e.invalid || jitLinkOfForTest(r, jitGlobalClosure(r, "apply")).entry == 0 {
+		if e.invalid || jitLinkOfForTest(r, acl).entry == 0 {
 			t.Fatalf("call %d after apply learned: its code invalidated", k)
 		}
+		ent := acl.closureCode.jitReg
+		if ent == nil || !e.learning {
+			t.Fatalf("call %d after apply learned: no code learning (%v)", k, ent != nil)
+		}
+		spent := r.jitRegSpent(acl.reg, ent) + regWork(acl.reg) - e.tierBase
 		run(after)
+		if due := spent >= e.tierBudget; due != (e.ssaSerial == 2) {
+			t.Fatalf("call %d after apply learned: %d of its budget %d spent at its entry, compiled again %v", k, spent, e.tierBudget, e.ssaSerial == 2)
+		}
 	}
 	if e.ssaSerial != 2 || e.invalid {
 		t.Fatalf("apply not compiled again for what it learned: compiled %d times, invalid %v", e.ssaSerial, e.invalid)
-	}
-	if k < 2 || e.starts-starts < 2 {
-		t.Fatalf("apply compiled again %d calls after it learned, entered %d times meanwhile: no budget spent", k, e.starts-starts)
 	}
 	calls := r.jit.goCalls
 	run(`apply(inc,100)`)

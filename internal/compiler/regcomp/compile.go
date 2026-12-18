@@ -4831,6 +4831,7 @@ func (g *gen) finish() *bytecode.RegCode {
 		Wide:     true, Params: g.fn.ParamCount, Inits: g.inits, Caps: exactly(g.caps), CallSites: g.calls,
 		Handlers: g.handlerTable(), BackLive: g.backLive, KeepsArgs: g.fn.HasRest || g.forwardsArgs, ThisRef: g.thisRef,
 	}
+	rc.Reach = int32(g.reach())
 	// The scratch's tables as the code grew them, for the next compile.
 	g.s.caps, g.s.siteName = g.caps, g.siteName[:0]
 	trimInits(g.fn, rc)
@@ -4840,6 +4841,28 @@ func (g *gen) finish() *bytecode.RegCode {
 		return nil
 	}
 	return rc
+}
+
+// reach is the length of the code runs can reach (RegCode's Reach): its
+// length less the instructions at its end that follow one no run goes on
+// from -- a ret, a ret_undef, a throw, a jmp -- and that nothing jumps,
+// branches, switches or hands an exception to (labels).
+func (g *gen) reach() int {
+	code := g.code
+	n := len(code)
+	if n < 2 {
+		return n
+	}
+	at := g.labels()
+	for n > 1 && !at[n-1] {
+		switch code[n-2].Op() {
+		case bytecode.RRet, bytecode.RRetUndef, bytecode.RThrow, bytecode.RThrowRef, bytecode.RJmp:
+			n--
+			continue
+		}
+		break
+	}
+	return n
 }
 
 // trailingRet gives code with a loop whose every ret returns a register a

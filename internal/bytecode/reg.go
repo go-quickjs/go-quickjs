@@ -1020,6 +1020,13 @@ type RegCode struct {
 	// at its start, so that nothing can give up after one, and so is a call
 	// of a body that stores.
 	PureTail int32
+	// Reach is the length of the code that runs can reach: Code's length
+	// less the instructions past the last a run can reach, as the
+	// ret_undef that ends every body is after a ret, which nothing jumps
+	// to. A run that returns at the code's end has done Reach's work: the
+	// tiers' budgets count it (the VM's regWork). 0 where it is not known:
+	// Code's length. In PureTail's padding (TestRecordedFactsInPadding).
+	Reach int32
 	// Stores is the plan of an initializer's body -- a run of stores of
 	// its parameters in this, each maybe a parameter that is 0 where it is
 	// falsy (if (!p) p = 0, or p ? p : 0), and the return of undefined,

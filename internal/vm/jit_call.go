@@ -3663,7 +3663,7 @@ func (r *Runtime) jitRegRetryNative(e *jitRegEntry) {
 	life.ssaStats.calleeGoCalls, life.ssaStats.calleeWork = 0, 0
 	if l := r.jit.regLinkFor(e); l != nil {
 		if e.rc != nil {
-			e.spentAt -= int64(l.in) * int64(max(len(e.rc.Code), 1))
+			e.spentAt -= int64(l.in) * rcWork(e.rc)
 		}
 		life.calledIn += l.in
 		l.in = 0

@@ -1663,6 +1663,13 @@ func (a *Asm) AddMem(r, base Reg, disp int32) {
 	a.noteFuse(n)
 }
 
+// SubToMem is [base + disp] -= r, 64 bits, the flags the difference's.
+func (a *Asm) SubToMem(base Reg, disp int32, r Reg) {
+	n := len(a.buf)
+	a.memW(0x29, byte(r), base, disp)
+	a.noteFuse(n)
+}
+
 // Store is [base + disp] = src, 64 bits.
 func (a *Asm) Store(base Reg, disp int32, src Reg) {
 	a.memW(0x89, byte(src), base, disp)

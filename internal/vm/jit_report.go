@@ -400,7 +400,7 @@ func (r *Runtime) jitTierPlaced(h func(JITTierEvent), cl *closure, c *regCode, e
 // before it is compiled again.
 func (r *Runtime) jitTierInvalidated(h func(JITTierEvent), cl *closure, c *regCode, e *jitRegEntry, why string, at jitTierSite, budget int64) {
 	life := e.life
-	n := int64(max(len(c.rc.Code), 1))
+	n := regWork(c)
 	fn := cl.fn
 	if at.cl != nil {
 		fn = at.cl.fn

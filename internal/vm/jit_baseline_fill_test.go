@@ -113,9 +113,8 @@ func TestBaselineSitesFill(t *testing.T) {
 
 // TestBaselineTierBudget has a function called and a loop run where both
 // tiers run: baseline code is made once the function has run jitBLRuns
-// times its length -- at its call after its eighth run, as V8's
-// invocation_count_for_feedback_allocation asks for Sparkplug's compile
-// -- and a loop's frame, whose first work is its caches' before any
+// times, each a whole run's work (regWork), f returning at its end -- by
+// its call after its eighth run -- and a loop's frame, whose first work is its caches' before any
 // budget, gets it at the check after: not at the first call, as when the
 // tier's budget was the optimizing tier's first check.
 func TestBaselineTierBudget(t *testing.T) {
@@ -136,7 +135,7 @@ func TestBaselineTierBudget(t *testing.T) {
 		}
 		return v.Object().fn().closure.closureCode
 	}
-	for i := 1; i <= jitBLRuns; i++ {
+	for i := 1; i < jitBLRuns; i++ {
 		blRun(t, r, "String(f(o))")
 		if cc("f").jitBL != nil {
 			t.Fatalf("f was given baseline code at its run %d", i)
@@ -144,7 +143,7 @@ func TestBaselineTierBudget(t *testing.T) {
 	}
 	blRun(t, r, "String(f(o))")
 	if cc("f").jitBL == nil {
-		t.Fatalf("f was given no baseline code at its run %d", jitBLRuns+1)
+		t.Fatalf("f was given no baseline code after its run %d", jitBLRuns)
 	}
 	if got := blRun(t, r, "String(g(5000))"); got != "12497500" {
 		t.Fatalf("g(5000) = %s", got)

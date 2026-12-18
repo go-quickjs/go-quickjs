@@ -1021,20 +1021,29 @@ build without does.
 ## Tier-up and on-stack replacement
 
 A function is compiled once the interpreter has spent a budget on it:
-`jitCallThreshold` invocations (400), each the function's length in
-register instructions (`jitRegBudget`), each counted -- V8's interrupt
-budget is a function's too (`jit_tier.go`):
+`jitCallThreshold` invocations (400), each the work of a run that returns
+at its end (`jitRegBudget`, `regWork`): the length of the code a run can
+reach (`RegCode`'s `Reach`), which leaves out the `ret_undef` that ends
+every body after a `ret`. Each is counted -- V8's interrupt budget is a
+function's too (`jit_tier.go`):
 
-- a run that returns spends its function's budget by its length: the
-  feedback dispatcher's `ret` and `ret_undef` (nativegen's `feedback.go`;
-  the Go table's `rhRet` and `rhRetUndef`, `regTickRet`) count down the
-  runs left of it (`closureCode`'s `jitRegTick`, armed by `jitRegArm` to
-  what is left over the length), and once none is set the function's
-  `jitEnters`, which every call of it reads: its next call goes to the
-  JIT (`jitRegEnter`), which spends the runs counted since it was armed
-  (`jitRegCallTier`) and compiles it if the budget is spent, or arms the
-  count again. A run that ends in native code, or a throw, counts
-  nothing;
+- a run that returns spends its function's budget by its return's
+  position plus one: the feedback dispatcher's `ret` and `ret_undef`
+  (nativegen's `feedback.go`; the Go table's `rhRet` and `rhRetUndef`,
+  `regTickRet`) take it off the work left of it (`closureCode`'s
+  `jitRegTick`, armed by `jitRegArm`), and once none is left set the
+  function's `jitEnters`, which every call of it reads: its next call
+  goes to the JIT (`jitRegEnter`), which spends the work counted since it
+  was armed (`jitRegCallTier`) and compiles it if the budget is spent, or
+  arms the count again. A run that ends early spends less: a function
+  that mostly returns at an early check reaches its budget in more runs.
+  A run that ends at a call in tail position spends the call's position
+  plus one (`tailTo`, `regTickTail`); one the call path answers without a
+  frame, a whole run's work. The runs a function made since the arm are
+  its counts' (`jitRegCounts`' slot 0) where it has them, else the work
+  over a whole run's (`jitRegRunsSince`). The baseline tier's budget
+  (`jitBLWork`, eight runs' work) is charged the same work. A run that
+  ends in native code, or a throw, counts nothing;
 - a backward jump spends its function's budget by its distance, as V8's
   `JumpLoop` spends its bytecodes' distance: the feedback dispatcher's
   jumps, the step-and-branches' among them, which jump as their partners
@@ -1098,12 +1107,12 @@ deoptimizations, what its runs did -- is its `regLearned` entry
 (`jitRegEntry`'s `life`); its code is kept on its template's `closureCode`
 (`jitReg`). A callee native callers call that has no code is compiled at
 their first call of it through Go (`jitRegNativeCallee`) once its own
-runs in the interpreter, each its length, are past V8's budget for
+runs in the interpreter, each its work, are past V8's budget for
 feedback allocation (`jitBudgetForFeedback`, 940, `jitRegFedOwn`): before
 it, a callee had next to no feedback of its own, and Typescript's
 `ForStatement.prototype.emit` was compiled at its third run. Until then
 it is known to its native callers (`jitInKnown`): their calls of it are
-jitIn's, natively, its returns counting the runs left of that budget
+jitIn's, natively, its returns counting the work left of that budget
 (`jitRegArmFed`), whose end sends its next call to Go, which asks again;
 turned away unknown, each call of it had been a call of Go, 4,600 of
 Gameboy's opcodes' functions' a run. A call Go makes for native code of

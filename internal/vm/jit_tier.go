@@ -229,11 +229,12 @@ const jitRegCounted = 1 << 62
 
 // regTickRet counts a run of cc's function that returned, in the Go
 // table's loop, as the feedback dispatcher's ret and ret_undef count one
-// (nativegen's feedback.go): the budget's runs left, and, once none is,
-// its next call sent to Go (jitRegCallTier).
-func regTickRet(cc *closureCode) {
+// (nativegen's feedback.go): work, its return's position plus one, of the
+// budget's work left, and, once none is, its next call sent to Go
+// (jitRegCallTier).
+func regTickRet(cc *closureCode, work int64) {
 	if cc != nil {
-		if cc.jitRegTick--; cc.jitRegTick <= 0 {
+		if cc.jitRegTick -= work; cc.jitRegTick <= 0 {
 			cc.jitEnters = true
 		}
 	}
@@ -250,7 +251,25 @@ func regTickRet(cc *closureCode) {
 // calls -- never spent its budget, and native callers, which call a
 // function warming up through Go until its budget is spent
 // (jitRegLongWarming), called it through Go for good.
+//
+// The run's work, of both budgets alike, is a whole run's (regWork): a
+// run the call path answers without a frame (pureCall). A run that ended
+// at a call in tail position is regTickTailAt's.
 func (r *Runtime) regTickTail(cc *closureCode) {
+	if c := cc; c != nil && c.reg != nil {
+		r.regTickTailWork(cc, regWork(c.reg))
+	}
+}
+
+// regTickTailAt is regTickTail of a run that ended at the call in tail
+// position at register pc at: its work the call's position plus one, as
+// native code's tailTo counts it.
+func (r *Runtime) regTickTailAt(cc *closureCode, at int) {
+	r.regTickTailWork(cc, int64(at)+1)
+}
+
+// regTickTailWork is regTickTail of a run that did work.
+func (r *Runtime) regTickTailWork(cc *closureCode, work int64) {
 	if cc == nil || !r.jitCounting() {
 		// A runtime that runs no JIT, whose dispatchers count no budget.
 		return
@@ -258,9 +277,9 @@ func (r *Runtime) regTickTail(cc *closureCode) {
 	if c := cc.jitRegCounts; regNativeBuilt && r.runNative && len(c) != 0 {
 		c[0]++
 	}
-	regTickRet(cc)
-	if c := cc.reg; c != nil {
-		r.blTick(cc, int64(len(c.rc.Code)))
+	if cc.reg != nil {
+		regTickRet(cc, work)
+		r.blTick(cc, work)
 	}
 }
 
@@ -276,9 +295,10 @@ func (r *Runtime) regTickTailNative(cc *closureCode) {
 	if cc == nil || !r.jitCounting() {
 		return
 	}
-	regTickRet(cc)
 	if c := cc.reg; c != nil {
-		r.blTick(cc, int64(len(c.rc.Code)))
+		n := regWork(c)
+		regTickRet(cc, n)
+		r.blTick(cc, n)
 	}
 }
 
@@ -409,8 +429,8 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 		// three calls of a budget of four. Not a leaf's, which the
 		// interpreter's calls answer without a frame, sampling none: it is
 		// compiled again at its native callers' next ask.
-		runs := max(calls, jitRegTicked(cc))
-		if !r.jitRegWarmUp(cl, c, life, runs*int64(max(len(c.rc.Code), 1))) {
+		work := max(calls*regWork(c), jitRegTicked(cc))
+		if !r.jitRegWarmUp(cl, c, life, work) {
 			r.jitRegArm(cl, c)
 			// Compiled again once its fresh budget is spent, which its
 			// returns count wherever it is called from.
@@ -486,7 +506,7 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 // a compile for its native callers (jitRegNativeCalleeN) had next to no
 // feedback of its own.
 func jitRegFedOwn(cl *closure, c *regCode, life *jitEntry) bool {
-	return jitRegInvoked(cl, life)*int64(max(len(c.rc.Code), 1)) >= jitBudgetForFeedback
+	return jitRegInvoked(cl, life)*regWork(c) >= jitBudgetForFeedback
 }
 
 // jitRegInlineSize is the size of c's function in the unit inlining's
@@ -589,7 +609,7 @@ func (r *Runtime) jitRegCallerRuns(caller *closure) int64 {
 	return n
 }
 
-// jitRegTicked is how many runs of cc's function the feedback
+// jitRegTicked is the work of cc's function's runs the feedback
 // dispatcher's returns have counted (regTickRet) since its count was last
 // armed (jitRegArm) or begun again (setJITReg): 0 where it counts nothing.
 func jitRegTicked(cc *closureCode) int64 {
@@ -601,13 +621,45 @@ func jitRegTicked(cc *closureCode) int64 {
 
 // jitRegInvoked is how many times cl's function, life its state, has run
 // while it had no code: the runs its budget counted (jitRegCallTier), and
-// those counted since (jitRegArm's ticks).
+// those counted since (jitRegRunsSince).
 func jitRegInvoked(cl *closure, life *jitEntry) int64 {
 	n := life.invoked
-	if cc := cl.closureCode; cc != nil && cc.jitRegTickSet > 0 && cc.jitRegTickSet < math.MaxInt64 && cc.jitRegTick < cc.jitRegTickSet {
-		n += cc.jitRegTickSet - max(cc.jitRegTick, 0)
+	if cc := cl.closureCode; cc != nil {
+		n += jitRegRunsSince(cc)
 	}
 	return n
+}
+
+// jitRegRunsSince is how many runs of cc's function returned since its
+// budget's work left was last armed (jitRegArmTicks): its counts' runs
+// since (jitRegCounts' slot 0, which the feedback dispatcher's returns
+// count), where it had its counts then, or at least the work counted
+// since in whole runs' work (regWork), which no run's return exceeds:
+// where it has no counts -- one without call sites, the Go table's, which
+// counts none -- or had none when the count was armed, its call sites'
+// first caches making them since (newRegCallsCounted).
+func jitRegRunsSince(cc *closureCode) int64 {
+	var n int64
+	if cc.jitRegTickSet > 0 && cc.jitRegTickSet != math.MaxInt64 && cc.jitRegTick < cc.jitRegTickSet {
+		w := int64(1)
+		if c := cc.reg; c != nil {
+			w = regWork(c)
+		}
+		n = (cc.jitRegTickSet - max(cc.jitRegTick, 0) + w - 1) / w
+	}
+	if c := cc.jitRegCounts; regNativeBuilt && len(c) != 0 && c[0] >= cc.jitRegArmRuns {
+		n = max(n, int64(c[0]-cc.jitRegArmRuns))
+	}
+	return n
+}
+
+// jitRegArmTicks arms cc's function's count of the work left of its
+// budget with left, and notes its runs counted then (jitRegArmRuns).
+func jitRegArmTicks(cc *closureCode, left int64) {
+	cc.jitRegTick, cc.jitRegTickSet = left, left
+	if c := cc.jitRegCounts; len(c) != 0 {
+		cc.jitRegArmRuns = c[0]
+	}
 }
 
 // jitRegCallsNatively reports whether a call cl's function's register code
@@ -680,7 +732,7 @@ func (r *Runtime) jitRegCallsNatively(cl *closure, c *regCode) bool {
 // none yet.
 func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 	cc := cl.closureCode
-	runs := max(cc.jitRegTickSet-cc.jitRegTick, 1)
+	work := max(cc.jitRegTickSet-cc.jitRegTick, 1)
 	if life := r.jitRegLifeIfAny(cl); life != nil && life.fedArmed {
 		// The runs left of the feedback's budget spent (jitRegArmFed):
 		// asked again at this call, unknown to its native callers.
@@ -713,14 +765,14 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 		// A forwarder whose caller warms toward a compile of its own,
 		// which takes it as its callee: its budget counted again, the call
 		// the interpreter's.
-		if life.tierBudget -= runs * int64(max(len(c.rc.Code), 1)); life.tierBudget <= 0 {
+		if life.tierBudget -= work; life.tierBudget <= 0 {
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
 			jitRegTierMark(cl, life, jitFeedbackMark(cl))
 		}
 		r.jitRegArm(cl, c)
 		return nil
 	}
-	e := r.jitRegHot(cl, c, runs*int64(max(len(c.rc.Code), 1)))
+	e := r.jitRegHot(cl, c, work)
 	if e == nil {
 		r.jitRegArm(cl, c)
 	}
@@ -854,10 +906,9 @@ func (r *Runtime) jitRegArm(cl *closure, c *regCode) {
 	// callers make while it warms (jitRegInvoked).
 	life.invoked = jitRegInvoked(cl, life)
 	if life.warming || life.invalid {
-		n := int64(max(len(c.rc.Code), 1))
-		left = max((life.tierBudget+n-1)/n, 1)
+		left = max(life.tierBudget, 1)
 	}
-	cc.jitRegTick, cc.jitRegTickSet = left, left
+	jitRegArmTicks(cc, left)
 	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
 	if cc.jitEnters && r.jitRegQueuedByJitIn(cl, false) {
 		r.jitRegArmQueued(cl, life)
@@ -891,7 +942,11 @@ func (r *Runtime) jitRegQueuedByJitIn(cl *closure, callee bool) bool {
 func (r *Runtime) jitRegArmQueued(cl *closure, life *jitEntry) {
 	cc := cl.closureCode
 	life.invoked = jitRegInvoked(cl, life)
-	cc.jitRegTick, cc.jitRegTickSet = jitQueuedPeriod, jitQueuedPeriod
+	n := int64(1)
+	if c := cl.reg; c != nil {
+		n = regWork(c)
+	}
+	jitRegArmTicks(cc, jitQueuedPeriod*n)
 	cc.jitInKnown, cc.jitEnters = true, false
 }
 
@@ -906,9 +961,8 @@ func (r *Runtime) jitRegArmFed(cl *closure, c *regCode, life *jitEntry) {
 	cc := cl.closureCode
 	life.fedArmed = true
 	life.invoked = jitRegInvoked(cl, life)
-	n := int64(max(len(c.rc.Code), 1))
-	left := max((jitBudgetForFeedback-life.invoked*n+n-1)/n, 1)
-	cc.jitRegTick, cc.jitRegTickSet = left, left
+	n := regWork(c)
+	jitRegArmTicks(cc, max(jitBudgetForFeedback-life.invoked*n, 1))
 	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
 	if cc.jitEnters && r.jitRegQueuedByJitIn(cl, false) {
 		r.jitRegArmQueued(cl, life)
@@ -1127,9 +1181,25 @@ func (r *Runtime) jitRegFrameOnlyJob(cl *closure) *jitRegJob {
 }
 
 // jitRegBudget is the work the interpreter does with c's function before it
-// is compiled, or compiled again: calls invocations, each its length.
+// is compiled, or compiled again: calls invocations, each its length
+// (regWork).
 func jitRegBudget(calls uint16, c *regCode) int64 {
-	return int64(max(calls, 1)) * int64(max(len(c.rc.Code), 1))
+	return int64(max(calls, 1)) * regWork(c)
+}
+
+// regWork is the work of a run of c's function that returns at its end,
+// which its return counts (regTickRet): the length of the code a run can
+// reach (RegCode's Reach), past which lies only the ret_undef that ends
+// every body, after a ret, or the like. A budget of invocations is that
+// many of it.
+func regWork(c *regCode) int64 { return rcWork(c.rc) }
+
+// rcWork is regWork of register code rc.
+func rcWork(rc *bytecode.RegCode) int64 {
+	if n := rc.Reach; n > 0 {
+		return int64(n)
+	}
+	return int64(max(len(rc.Code), 1))
 }
 
 // jitRegOSRBudget is the work a requested function's frames' back edges do
@@ -1191,7 +1261,7 @@ func (r *Runtime) jitICChanged(cl *closure) {
 	// jitRegEdgeWork), taken off.
 	left := life.tierBudget
 	if cc, c := cl.closureCode, cl.reg; cc != nil && c != nil {
-		left -= jitRegTicked(cc)*int64(max(len(c.rc.Code), 1)) + jitRegEdgeWork(cc)
+		left -= jitRegTicked(cc) + jitRegEdgeWork(cc)
 	}
 	life.tierChange, life.tierChanged, life.tierChangeMark = left, true, jitFeedbackMark(cl)
 	r.jit.icChanges++
@@ -1400,19 +1470,19 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 // calleeWork), and the interpreter's in its loops before Go entered them
 // (jitEntry's osrWork).
 func (r *Runtime) jitRegSpent(c *regCode, e *jitRegEntry) int64 {
-	return r.jitRegSpentLen(len(c.rc.Code), e)
+	return r.jitRegSpentLen(regWork(c), e)
 }
 
-// jitRegSpentLen is jitRegSpent for a function of n register
-// instructions.
-func (r *Runtime) jitRegSpentLen(n int, e *jitRegEntry) int64 {
+// jitRegSpentLen is jitRegSpent for a function whose run that returns at
+// its end does work n (regWork).
+func (r *Runtime) jitRegSpentLen(n int64, e *jitRegEntry) int64 {
 	life := e.life
 	calls := life.starts + life.goOns + life.slowCalls
 	if l := r.jit.regLinkFor(e); l != nil {
 		calls += l.in
 	}
 	st := &life.ssaStats
-	return int64(calls)*int64(max(n, 1)) + int64(st.work+st.calleeWork+life.bridgeWork) + life.osrWork
+	return int64(calls)*max(n, 1) + int64(st.work+st.calleeWork+life.bridgeWork) + life.osrWork
 }
 
 // jitRegAge is the work e, cl's function's code c, has done since it was

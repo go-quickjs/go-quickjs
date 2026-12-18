@@ -95,8 +95,8 @@ func TestJITGoOnRunsSpendTheBudget(t *testing.T) {
 	jitNativeForTest(t, r, "g")
 	// Register code's run that Go leaves to the interpreter at its
 	// start (jitRegLeaveTo) counts as an invocation: what the function
-	// has spent is register code's (jitRegSpent), its invocations its
-	// register code's length.
+	// has spent is register code's (jitRegSpent), its invocations each the
+	// work of a run that returns at its end (regWork).
 	cl := jitGlobalClosureForTest(r, "g")
 	re := jitRegEntryOfForTest(r, cl)
 	before, goOns := r.jitRegSpent(cl.reg, re), re.life.goOns
@@ -108,7 +108,7 @@ func TestJITGoOnRunsSpendTheBudget(t *testing.T) {
 	if re.life.goOns == goOns {
 		t.Fatal("jitRegLeaveTo counted no run")
 	}
-	if after := r.jitRegSpent(cl.reg, re); after-before < int64(len(cl.reg.rc.Code)) {
-		t.Errorf("a run Go went on with spent %d of the budget, want at least %d", after-before, len(cl.reg.rc.Code))
+	if after := r.jitRegSpent(cl.reg, re); after-before < regWork(cl.reg) {
+		t.Errorf("a run Go went on with spent %d of the budget, want at least %d", after-before, regWork(cl.reg))
 	}
 }

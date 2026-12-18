@@ -82,7 +82,7 @@ func TestJITCalleeCompiledWhateverTheLevel(t *testing.T) {
 				t.Fatalf("T's run: %v, %v", fv, err)
 			}
 			cl := fv.Object().fn().closure
-			fed := (int64(jitBudgetForFeedback) + int64(len(cl.reg.rc.Code)) - 1) / int64(len(cl.reg.rc.Code))
+			fed := (int64(jitBudgetForFeedback) + regWork(cl.reg) - 1) / regWork(cl.reg) // runs that return at their end
 			if at == 0 {
 				t.Fatalf("%s: T's run never compiled for its native callers:\n%s", drive, jitTierLines(*events))
 			}
@@ -157,7 +157,7 @@ func TestJITUnfedCalleeRunsByJitIn(t *testing.T) {
 			t.Fatalf("T's run: %v, %v", fv, err)
 		}
 		cl := fv.Object().fn().closure
-		fed := (int64(jitBudgetForFeedback) + int64(len(cl.reg.rc.Code)) - 1) / int64(len(cl.reg.rc.Code))
+		fed := (int64(jitBudgetForFeedback) + regWork(cl.reg) - 1) / regWork(cl.reg) // runs that return at their end
 		if at == 0 {
 			t.Fatalf("T's run never compiled for its native callers:\n%s", jitTierLines(*events))
 		}

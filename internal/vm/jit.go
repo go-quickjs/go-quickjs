@@ -998,10 +998,11 @@ type jitCodeFields struct {
 	// for nothing (jitLatticeRan); nil in a runtime that runs no feedback
 	// dispatcher.
 	jitRegOps []uint8
-	// jitRegTick counts down the runs of the function's register code
+	// jitRegTick counts down the work of the function's register code
 	// left of its budget, from jitRegTickSet, which the feedback
-	// dispatcher's returns count (jitRegArm): at 0 they mark its calls
-	// for Go (jitEnters), which spends their runs (jitRegCallTier).
+	// dispatcher's returns count, each its return's position plus one
+	// (jitRegArm): at 0 or less they mark its calls for Go (jitEnters),
+	// which spends their work (jitRegCallTier).
 	jitRegTick, jitRegTickSet int64
 	// jitRegEdges counts down the work of the function's budget left for
 	// its frames' back edges in the interpreter, from jitRegEdgesSet: each
@@ -1046,6 +1047,10 @@ type jitCodeFields struct {
 	// or is wired to a GoCallState. Last, after every field the handlers
 	// read before it.
 	jitCallFB []jitCallFeed
+	// jitRegArmRuns is the function's runs counted (jitRegCounts' slot 0)
+	// when its budget's work left was last armed (jitRegArmTicks): the runs
+	// since, which the work no longer says (jitRegRunsSince).
+	jitRegArmRuns uint64
 }
 
 // hint is the hint of the code of cl's function, its template's closures'

@@ -7,7 +7,8 @@ import (
 
 // TestRecordedFactsInPadding holds the facts the compiler records for the
 // JIT (Function's FrameCallee and the five like it, UpvalueDesc's
-// Assigned) and RegCode's SkipInit to their padding on every architecture.
+// Assigned) and RegCode's SkipInit and Reach to their padding on every
+// architecture.
 // Each structure is the size it was, and the fields the interpreter reads did
 // not move. Three after Anonymous end where Script, a pointer, begins;
 // three after ArrowThisValue, and Assigned after ByValue, end each
@@ -35,6 +36,8 @@ func TestRecordedFactsInPadding(t *testing.T) {
 		{"UpvalueDesc's size", unsafe.Sizeof(u), align(unsafe.Offsetof(u.ByValue)+1, unsafe.Alignof(u))},
 		{"SkipInit", unsafe.Offsetof(r.SkipInit), unsafe.Offsetof(r.Typed) + 1},
 		{"Kinds", unsafe.Offsetof(r.Kinds), align(unsafe.Offsetof(r.Typed)+1, ptr)},
+		{"Reach", unsafe.Offsetof(r.Reach), unsafe.Offsetof(r.PureTail) + 4},
+		{"Stores", unsafe.Offsetof(r.Stores), align(unsafe.Offsetof(r.Reach)+4, ptr)},
 		{"RegCode's size", unsafe.Sizeof(r), unsafe.Offsetof(r.Asm) + unsafe.Sizeof(r.Asm)},
 	} {
 		if c.got != c.want {

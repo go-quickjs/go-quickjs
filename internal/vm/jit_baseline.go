@@ -315,8 +315,9 @@ func (r *Runtime) jitBLFirstRun(cc *closureCode, c *regCode) {
 const jitBLRuns = 8
 
 // jitBLWork is the baseline tier's budget of register code c, in work:
-// jitBLRuns runs of its length.
-func jitBLWork(c *regCode) int64 { return jitBLRuns * int64(max(len(c.rc.Code), 1)) }
+// jitBLRuns runs of the work of one that returns at its end (regWork),
+// which its returns charge (blTick) as they charge the optimizing tier's.
+func jitBLWork(c *regCode) int64 { return jitBLRuns * regWork(c) }
 
 // JITBaselineTier compiles each template to baseline code once it has
 // spent jitBLRuns runs of its length, in its runs or its loops: alone in a
