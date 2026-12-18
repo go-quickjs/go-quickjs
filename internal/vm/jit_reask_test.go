@@ -2,7 +2,10 @@
 
 package vm
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // reaskRuntimeForTest is a runtime whose functions are compiled after
 // four runs, and its JIT's state.
@@ -158,5 +161,42 @@ func TestJITHostOnlyLoopCall(t *testing.T) {
 	}
 	if s.hostRefusals == 0 {
 		t.Fatal("no refusal for host operations alone: the test's shape changed")
+	}
+}
+
+// A function of host operations alone that a native caller's call met
+// while it warmed up -- known to its native callers then, its compile put
+// off to its budget's end (jitRegNativeCalleeN) -- is compiled for them
+// there, as a native caller's ask compiles it, not refused for host
+// operations alone as its own ask would be: big, its work Go's
+// Object.keys and too large to inline, called by caller's code by the
+// handlers once known, had no code at all.
+func TestJITHostOnlyKnownCallee(t *testing.T) {
+	t.Parallel()
+	r, _ := reaskRuntimeForTest(t, `
+		var objs = [{ a: 1 }, { b: 2 }, { c: 3 }, { d: 4 }];
+		function big(o) { `+strings.Repeat("Object.keys(o); ", 300)+` }
+		function caller(n) {
+			var s = 0;
+			for (var i = 0; i < n; i++) {
+				s += i;
+				if ((i & 15) === 15) big(objs[i & 3]);
+			}
+			return s;
+		}
+	`)
+	// caller's code calls big through Go while big warms up, once, and
+	// makes big known to it; big's budget is then spent by calls from Go
+	// alone, none of which asks for it as a native callee.
+	reaskCallForTest(t, r, "caller", 1, Int(40))
+	if e := reaskEntryForTest(r, "caller"); e == nil || e.code == nil {
+		t.Fatalf("caller has no code: the test's shape changed: %+v", e)
+	}
+	if cc := r.global.getOwn(r.atoms.intern("big")).value().Object().fn().closure.closureCode; !cc.jitInKnown {
+		t.Fatal("big is not known to its native caller: the test's shape changed")
+	}
+	reaskCallForTest(t, r, "big", 8, r.global.getOwn(r.atoms.intern("objs")).value())
+	if e := reaskEntryForTest(r, "big"); e == nil || e.code == nil || !e.callee {
+		t.Fatalf("big, known to its native caller, has no code for it: %+v", e)
 	}
 }

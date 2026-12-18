@@ -685,13 +685,20 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	if err != nil && jitcompile.HostOnly(err) {
 		// Host operations alone, no loop, no element's work: compiled for
 		// its native callers (LowerRegInline), or, hot, where a call it
-		// makes is native (LowerRegHot); refused for now otherwise.
+		// makes is native (LowerRegHot); refused for now otherwise. Its
+		// native callers' are asked by one (callee), or, for a function
+		// known to them (jitInKnown), by its budget's end: the compile a
+		// native caller's call of it while it warmed up was put off to
+		// (jitRegNativeCalleeN).
 		switch {
 		case callee:
 			p, err = r.jitRegLower(cl, c.rc, jitLowerInline)
 			e.callee = true
 		case r.jitRegCallsNatively(cl, c):
 			p, err = r.jitRegLower(cl, c.rc, jitLowerHot)
+		case cl.closureCode != nil && cl.closureCode.jitInKnown && jitRegCalled(cl, c):
+			p, err = r.jitRegLower(cl, c.rc, jitLowerInline)
+			e.callee = true
 		default:
 			e.hostOnly = true
 			s.hostRefusals++
