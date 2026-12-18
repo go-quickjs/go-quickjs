@@ -209,3 +209,35 @@ func TestCutsNearTheEnds(t *testing.T) {
 		}
 	}
 }
+
+// TestUnitStartsCountsEachByte: unitStarts' count of the units that begin
+// in a word is the bytes' own count -- one at each byte that continues no
+// sequence, two at a four-byte lead -- for words of every byte's kind at
+// every place. Its count summed by a multiplication lies in the product's
+// top byte: made an int before it was shifted down, an int of 32 bits
+// kept the low half and counted 0 or -1, and a cut of text that is not
+// ASCII on 386 or arm read past its bytes or cut in the wrong place.
+func TestUnitStartsCountsEachByte(t *testing.T) {
+	t.Parallel()
+	kinds := []byte{'a', 0x7F, 0x80, 0xBF, 0xC3, 0xDF, 0xE4, 0xEF, 0xF0, 0xF4}
+	rnd := rand.New(rand.NewPCG(7, 35))
+	for n := 0; n < 20000; n++ {
+		var b [8]byte
+		for i := range b {
+			b[i] = kinds[rnd.IntN(len(kinds))]
+		}
+		want := 0
+		for _, c := range b {
+			switch {
+			case c&0xC0 == 0x80:
+			case c >= 0xF0:
+				want += 2
+			default:
+				want++
+			}
+		}
+		if got := unitStarts(unitWord(string(b[:]), 0)); got != want {
+			t.Fatalf("unitStarts(% x) = %d, want %d", b, got, want)
+		}
+	}
+}

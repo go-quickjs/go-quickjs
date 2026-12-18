@@ -15,14 +15,16 @@ const unitWordHigh = 0x8080808080808080
 
 // unitStarts is how many code units begin in the eight bytes of w: one at
 // each byte that is no continuation, and a second at each four-byte lead,
-// each byte's count summed by a multiplication.
+// each byte's count summed by a multiplication into the top byte, which is
+// shifted down before it is made an int: an int of 32 bits keeps only the
+// product's low half.
 func unitStarts(w uint64) int {
 	if w&unitWordHigh == 0 {
 		return 8
 	}
 	starts := (w&(w<<1) | ^w) & unitWordHigh
 	lead4 := w & (w << 1) & (w << 2) & (w << 3) & unitWordHigh
-	return int(((starts>>7)+(lead4>>7))*0x0101010101010101) >> 56
+	return int((((starts >> 7) + (lead4 >> 7)) * 0x0101010101010101) >> 56)
 }
 
 // unitWord is the eight bytes of b at i, which has them.
