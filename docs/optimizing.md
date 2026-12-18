@@ -511,26 +511,19 @@ What each lever cannot move:
   cache. The pad is a whole number of slots, at least
   one, so a target the block is already at costs 4 KB of pad. It is
   written for amd64 alone, as the targets are.
-- **Generated routines** are one symbol each, which XB, XR and XS pin at
+- **Generated routines** are one symbol each, which XB, XR and XS hold at
   its start: code a change lays within one moves every point after it.
-  The RegExp routines' interrupt check, laid within exec, had moved every
-  routine and subroutine after it, and a global replace of a literal was
-  9% slower on a Ryzen 5 3600 at every placement. So regexpgen pins the
-  points the matches run through -- each routine's entry, exec's and
-  replace's code after the check, and the shared subroutines -- at their
-  offsets modulo 4 KB in the routines the timings were of (`pinTargets`
-  in `internal/vm/internal/regexpgen`, each with what runs it): it lays
-  the routines again, padding with NOPs before each pin, until every one
-  is at its target. A point laid past its target is padded round to it,
-  up to 4 KB less a byte. A pin is laid after an unconditional jump, so
-  that no path runs its padding: regexpgen fails where any instruction
-  but an alignment lies between the two. `TestRegExpRoutinesPinned`
-  fails where a pin is not laid, or not at its target. To pin a new
-  point, call `e.pin` where it is laid, after a jump (a check's fall
-  into it becomes a branch to it and a jump on), and give `pinTargets`
-  the offset it had in the build the timings are of; to move one on
-  purpose, change its target and time the routines' rows where it goes.
-  The pins are amd64's; arm64's routines are laid as they come.
+  regexpgen lays each RegExp routine's hot code in one run and every
+  block the emitter marks rare after all of them (`emitter.rare`): a call
+  of Go (a pool's refill, a large result, a subject to flatten), a kind of
+  pattern or subject the routines meet seldom, a stop, the way to Go. A
+  rare block's growth then moves no hot code, and what a match runs lies
+  on as few of the op cache's lines as it can. Each loop head of the hot
+  code starts a 64-byte line (`emitter.loop`), and so does the code
+  (`PCALIGN $64`, XR's targets a multiple of 64), wherever it is linked.
+  A new path the routines seldom take is emitted in `e.rare`, ending in a
+  jump back to the hot code or out of the routine; a new loop's head is
+  bound by `e.loop`.
 - **Native code**, which the JIT lays out at run time, is not affected; its
   placements are the JIT's own (`V8BENCH_JITPAD`, `V8BENCH_JITLINE`).
 - **Another toolchain or platform** lays the runtime out anew: the targets

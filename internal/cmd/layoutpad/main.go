@@ -214,6 +214,7 @@ var positions = []position{
 	{"J", "jit_layoutpad.go", "after jit_keyedwrite.go, before jit_lazyframes.go and jit_leaffast.go: the JIT's calls of Go, jitGoDirect"},
 	{"JL", "jit_leafg_layoutpad.go", "after jit_leaffast.go, before jit_leafgo.go: the JIT's leaf calls, jitLeafGo"},
 	{"JN", "jit_na_layoutpad.go", "after jit_loop.go, before jit_native.go: native code's entries and its calls of Go with a frame, jitRegWhole and jitRegGoCall"},
+	{"JR", "jit_regexpglue_l_layoutpad.go", "after jit_regexpglue.go, before jit_regexpglue_layout.go: the RegExp routines' calls of Go, the generic jitRegExpRefill"},
 	{"JS", "jit_ss_layoutpad.go", "after jit_snapshot_gen.go, before jit_ssa.go: native code's calls of host functions, jitHostCall"},
 	{"KO", "keyo_layoutpad.go", "after jit_virtual.go, the JIT's last file (jit_disabled.go without the JIT), before keyorder.go: what follows the JIT's files, reserveFunctionProtoKeys first, at the same offsets in every build -- a string's concatenation (memory.go's concat), the native leaves (native_leaf.go)"},
 	{"CC", "mem_layoutpad.go", "after localecase.go, before memory.go: a string's concatenation, concat, past the memory meter's walk of the frames, whose frameAt with the JIT built in tests for frames a call of Go put off"},

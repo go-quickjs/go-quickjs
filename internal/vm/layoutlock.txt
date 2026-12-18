@@ -248,6 +248,11 @@
 # mallocgcSmallScanNoHeader, which it calls for every object: rest_param
 # with the JIT, as many instructions, was 5.2 to 6.5% slower, and 0.2 to
 # 1.2% with it held, over four placements on a Ryzen 5 3600.
+# GJR holds the Go side of the RegExp routines' calls of Go,
+# jitRegExpRefill (a generic, from a pad after jit_regexpglue.go), at
+# 59758bb37's offsets, which a change before it among the generics moves
+# without its work: the routines call it to refill their pools, for a
+# large result and to flatten a subject.
 toolchain go1.27.3
 # XR and XS are outer pads at the start of internal/vm/regexproutines and
 # internal/vm/stringroutines, linked before vm, which anchor the JIT's
@@ -266,7 +271,10 @@ toolchain go1.27.3
 # with the data put back where it had been, level with the build before
 # the pads. DD and DF hold them: DD at each configuration's tables as
 # 579529682 had them, DF at its gcphase, plain and jit at the jit
-# configuration's offsets, the wasm configurations at their own.
+# configuration's offsets, the wasm configurations at their own. XR is
+# 32 bytes past 579529682's place, at the start of a 64-byte line: the
+# RegExp routines' code starts one (PCALIGN $64), so that the loop heads
+# regexpgen aligns start lines where the code is linked.
 
 # XA, a pad in internal/wtf8 between wtf8.go and wtf8_ascii.go (wtf8.go
 # split at ASCIIPrefix for it), holds wtf8.ASCIIPrefix at d864f05cb's
@@ -397,7 +405,7 @@ anchor XA 0x000c0 @0x1401940c0 github.com/go-quickjs/go-quickjs/internal/wtf8.AS
 anchor XN 0x00720 @0x140250720 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x00280 @0x1405e3280 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00200 @0x1406f3200 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
-anchor XR 0x00e60 @0x1406f6e60 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
+anchor XR 0x00e80 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
 anchor XS 0x00a80 @0x140703a80 github.com/go-quickjs/go-quickjs/internal/vm/stringroutines.code.abi0
 anchor H  0x00a40 @0x140a74a40 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00c80 @0x140aedc80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -420,6 +428,7 @@ anchor JF 0x00ee0 @0x140804ee0 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor JG 0x009c0 @0x14080c9c0 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
 anchor JN 0x009e0 @0x1408489e0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
 anchor JS 0x00500 @0x1408c7500 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
+anchor GJR 0x000a0 github.com/go-quickjs/go-quickjs/internal/vm.jitRegExpRefill[go.shape.struct {}]
 anchor P  0x00580 @0x14091a580 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
 anchor HJ 0x00940 @0x140a72940 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor DH 0x000 runtime.mheap_
@@ -542,7 +551,7 @@ anchor XA 0x00cc0 @0x588cc0 github.com/go-quickjs/go-quickjs/internal/wtf8.ASCII
 anchor XN 0x001a0 @0x6481a0 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x001c0 @0x9ac1c0 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00080 @0xabc080 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
-anchor XR 0x00920 @0xabf920 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
+anchor XR 0x00940 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
 anchor XS 0x00540 @0xacc540 github.com/go-quickjs/go-quickjs/internal/vm/stringroutines.code.abi0
 anchor H  0x00c80 @0xe58c80 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00ec0 @0xed1ec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -565,6 +574,7 @@ anchor JF 0x00da0 @0xbcdda0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor JG 0x00880 @0xbd5880 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
 anchor JN 0x008a0 @0xc118a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
 anchor JS 0x003c0 @0xc903c0 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
+anchor GJR 0x002e0 github.com/go-quickjs/go-quickjs/internal/vm.jitRegExpRefill[go.shape.struct {}]
 anchor P  0x007c0 @0xce27c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
 anchor HJ 0x00800 @0xe57800 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor DH 0x000 runtime.mheap_
@@ -687,7 +697,7 @@ anchor XA 0x000c0 @0x1401950c0 github.com/go-quickjs/go-quickjs/internal/wtf8.AS
 anchor XN 0x00720 @0x140252720 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x00280 @0x1405ea280 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00200 @0x1406fa200 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
-anchor XR 0x00e60 @0x1406fde60 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
+anchor XR 0x00e80 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
 anchor XS 0x00a80 @0x14070aa80 github.com/go-quickjs/go-quickjs/internal/vm/stringroutines.code.abi0
 anchor H  0x00a40 @0x140a7ba40 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00c80 @0x140af4c80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -710,6 +720,7 @@ anchor JF 0x00ee0 @0x14080bee0 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor JG 0x009c0 @0x1408139c0 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
 anchor JN 0x009e0 @0x14084f9e0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
 anchor JS 0x00500 @0x1408ce500 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
+anchor GJR 0x000a0 github.com/go-quickjs/go-quickjs/internal/vm.jitRegExpRefill[go.shape.struct {}]
 anchor P  0x00580 @0x140921580 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
 anchor HJ 0x00940 @0x140a79940 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor DH 0x000 runtime.mheap_
@@ -832,7 +843,7 @@ anchor XA 0x00cc0 @0x589cc0 github.com/go-quickjs/go-quickjs/internal/wtf8.ASCII
 anchor XN 0x001a0 @0x6491a0 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x001c0 @0x9b41c0 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00080 @0xac4080 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
-anchor XR 0x00920 @0xac7920 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
+anchor XR 0x00940 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
 anchor XS 0x00540 @0xad4540 github.com/go-quickjs/go-quickjs/internal/vm/stringroutines.code.abi0
 anchor H  0x00c80 @0xe53c80 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00ec0 @0xeccec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -855,6 +866,7 @@ anchor JF 0x00da0 @0xbd4da0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor JG 0x00880 @0xbdc880 github.com/go-quickjs/go-quickjs/internal/vm.jitAppendGo
 anchor JN 0x008a0 @0xc188a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).jitRegWhole
 anchor JS 0x003c0 @0xc973c0 github.com/go-quickjs/go-quickjs/internal/vm.jitHostCall
+anchor GJR 0x002e0 github.com/go-quickjs/go-quickjs/internal/vm.jitRegExpRefill[go.shape.struct {}]
 anchor P  0x007c0 @0xce97c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCall
 anchor HJ 0x00800 @0xe52800 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafFast.abi0
 anchor DH 0x000 runtime.mheap_

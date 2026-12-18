@@ -47,35 +47,6 @@ func TestRegExpRoutinesLinked(t *testing.T) {
 	}
 }
 
-// TestRegExpRoutinesPinned fails where a point of amd64's routines that
-// regexpgen pins (its pinTargets) is not laid, or not at its target modulo
-// 4 KB: code a change lays before it would then have moved it, which the
-// layout lock, holding only where the routines start, does not see.
-func TestRegExpRoutinesPinned(t *testing.T) {
-	t.Parallel()
-	offsets, sizes, consts := RegExpLayout()
-	at, target, err := regexpgen.Pins("amd64", &regexpgen.Layout{Offsets: offsets, Sizes: sizes, Consts: consts})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(target) == 0 {
-		t.Fatal("regexpgen pins no point")
-	}
-	for name, want := range target {
-		got, ok := at[name]
-		if !ok {
-			t.Errorf("pin %s is not laid", name)
-			continue
-		}
-		if got%4096 != want%4096 {
-			t.Errorf("pin %s is at %#x, %#x modulo 4 KB; its target is %#x", name, got, got%4096, want%4096)
-		}
-	}
-	if len(at) != len(target) {
-		t.Errorf("%d pins laid, %d targets", len(at), len(target))
-	}
-}
-
 // TestRegExpRoutinesGenerated fails while internal/vm/regexproutines' files
 // are out of date with regexpgen (go generate ./internal/vm).
 func TestRegExpRoutinesGenerated(t *testing.T) {

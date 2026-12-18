@@ -6,7 +6,7 @@ import "math"
 // returning r0 = dst + len. Clobbers r1, r2, r3; preserves rRX and r4..r11.
 func (e *emitter) emitCopyBytes() {
 	m := e.m
-	e.pin("copyBytesSub", e.copyBytesSub)
+	m.Bind(e.copyBytesSub)
 	// Source and destination are disjoint. Write the first and last
 	// words of a short piece, allowing the stores to overlap but never
 	// reading or writing past an end. A gap or capture may be empty.
@@ -27,8 +27,9 @@ func (e *emitter) emitCopyBytes() {
 	m.Bind(done)
 	m.JmpReg(r8)
 
-	// Keep the code between the copy's entry and the next pin small.
-	e.cold = append(e.cold, func() {
+	// A piece of 4 bytes or more: as common as a shorter one in a
+	// replacement's text, so laid with it.
+	func() {
 		loop, tail := m.NewLabel(), m.NewLabel()
 		m.Bind(larger)
 		m.OpImm(aluCmp, r2, 8, true)
@@ -41,7 +42,7 @@ func (e *emitter) emitCopyBytes() {
 		m.Store32(r0, -4, r3)
 		m.JmpReg(r8)
 
-		m.Bind(loop)
+		e.loop(loop)
 		m.OpImm(aluCmp, r2, 8, true)
 		m.Jcc(condBE, tail)
 		m.Load(r3, r1, 0)
@@ -56,7 +57,7 @@ func (e *emitter) emitCopyBytes() {
 		m.Load(r3, r1, -8)
 		m.Store(r0, -8, r3)
 		m.JmpReg(r8)
-	})
+	}()
 }
 
 // emitStoreKeepStr stores Str(strReg) into the call's keep cell via storePtr.
@@ -87,7 +88,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	replaceCommon := m.NewLabel()
 
 	m.Align(16)
-	e.pin("replace", lReplace)
+	m.Bind(lReplace)
 	m.MovImm(r7, 0)
 	m.Jmp(replaceCommon)
 
@@ -155,29 +156,32 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jcc(condE, repSubjFlat)
 	m.Load(r8, r4, e.offStrAux)
 	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, repSubjFlat)
-	m.Bind(repSubjNeedPrep)
-	m.MovImm(r1, uint64(e.refillPrepReplace))
-	afterPrepRepSubj := m.NewLabel()
-	m.LeaLabel(r0, afterPrepRepSubj)
-	m.Load(r8, rRX, e.offRxRefill)
-	m.JmpReg(r8)
-	m.Bind(afterPrepRepSubj)
-	m.Load(r1, rRX, e.offRxSaveSt)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r5, r2, e.offRTRealm)
-	m.Load(r6, r5, e.offRealmRx)
-	m.Load(r7, rRX, e.offRxSaveFlag)
-	m.Load(r9, rRX, e.offRxSaveCtx)
-	m.OpImm(aluTest, r7, flagWide, false)
-	m.Jcc(condE, repSubjFlat)
-	m.Load(r8, r4, e.offStrLen)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condE, repSubjFlat)
-	m.Load(r8, r4, e.offStrAux)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condE, e.bail)
+	m.Jcc(condE, repSubjNeedPrep)
+	e.rare(func() {
+		m.Bind(repSubjNeedPrep)
+		m.MovImm(r1, uint64(e.refillPrepReplace))
+		afterPrepRepSubj := m.NewLabel()
+		m.LeaLabel(r0, afterPrepRepSubj)
+		m.Load(r8, rRX, e.offRxRefill)
+		m.JmpReg(r8)
+		m.Bind(afterPrepRepSubj)
+		m.Load(r1, rRX, e.offRxSaveSt)
+		m.Load(r2, rRX, e.offRxRT)
+		m.Load(r4, rRX, e.offRxSaveSubj)
+		m.Load(r5, r2, e.offRTRealm)
+		m.Load(r6, r5, e.offRealmRx)
+		m.Load(r7, rRX, e.offRxSaveFlag)
+		m.Load(r9, rRX, e.offRxSaveCtx)
+		m.OpImm(aluTest, r7, flagWide, false)
+		m.Jcc(condE, repSubjFlat)
+		m.Load(r8, r4, e.offStrLen)
+		m.Op(aluTest, r8, r8, true)
+		m.Jcc(condE, repSubjFlat)
+		m.Load(r8, r4, e.offStrAux)
+		m.Op(aluTest, r8, r8, true)
+		m.Jcc(condE, e.bail)
+		m.Jmp(repSubjFlat)
+	})
 	m.Bind(repSubjFlat)
 
 	// GoArgs[2] (arg0 = RegExp): intrinsic RegExp with pristine RegExp.prototype.
@@ -213,21 +217,26 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	repTvFlat := m.NewLabel()
 	m.Load(r8, r11, e.offStrLeft)
 	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condE, repTvFlat)
-	m.MovImm(r1, uint64(e.refillPrepTv))
-	afterPrepRepTv := m.NewLabel()
-	m.LeaLabel(r0, afterPrepRepTv)
-	m.Load(r8, rRX, e.offRxRefill)
-	m.JmpReg(r8)
-	m.Bind(afterPrepRepTv)
-	m.Load(r1, rRX, e.offRxSaveSt)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r3, rRX, e.offRxSaveRec)
-	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r5, r2, e.offRTRealm)
-	m.Load(r6, r5, e.offRealmRx)
-	m.Load(r7, rRX, e.offRxSaveFlag)
-	m.Load(r11, rRX, e.offRxSaveTv)
+	repTvPrep := m.NewLabel()
+	m.Jcc(condNE, repTvPrep)
+	e.rare(func() {
+		m.Bind(repTvPrep)
+		m.MovImm(r1, uint64(e.refillPrepTv))
+		afterPrepRepTv := m.NewLabel()
+		m.LeaLabel(r0, afterPrepRepTv)
+		m.Load(r8, rRX, e.offRxRefill)
+		m.JmpReg(r8)
+		m.Bind(afterPrepRepTv)
+		m.Load(r1, rRX, e.offRxSaveSt)
+		m.Load(r2, rRX, e.offRxRT)
+		m.Load(r3, rRX, e.offRxSaveRec)
+		m.Load(r4, rRX, e.offRxSaveSubj)
+		m.Load(r5, r2, e.offRTRealm)
+		m.Load(r6, r5, e.offRealmRx)
+		m.Load(r7, rRX, e.offRxSaveFlag)
+		m.Load(r11, rRX, e.offRxSaveTv)
+		m.Jmp(repTvFlat)
+	})
 	m.Bind(repTvFlat)
 	// Check st.Unused -> flagUnused (only for replace string replacement, not replaceAll).
 	m.OpImm(aluTest, r7, flagReplaceAll, false)
@@ -281,7 +290,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 
 	// Interrupt / deadline check: when r.abort != nil or r.ctx is cancellable,
 	// tick between global matches.
-	e.emitInterruptSetup(true, loopIfGlobal, "replaceSetup")
+	e.emitInterruptSetup(true, loopIfGlobal)
 	replaceStopped := m.NewLabel()
 	e.stopTo = replaceStopped
 
@@ -373,7 +382,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.MovImm(r0, 0)
 	scanDollar := m.NewLabel()
 	hasDollar := m.NewLabel()
-	m.Bind(scanDollar)
+	e.loop(scanDollar)
 	m.Op(aluCmp, r0, r6, true)
 	m.Jcc(condAE, tmplDone)
 	m.LoadIdx8(r1, r5, r0)
@@ -406,7 +415,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	// Emit a non-text piece (kind in r0, lo in r1, consume extra bytes in r9):
 	pEmitPiece := m.NewLabel()
 
-	m.Bind(pLoop)
+	e.loop(pLoop)
 	m.Op(aluCmp, r2, r6, true)
 	m.Jcc(condAE, pDone)
 	m.LoadIdx8(r0, r5, r2)
@@ -500,7 +509,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.OpImm(aluCmp, r7, -1, true)
 	m.Jcc(condE, pTextByte)
 	m.Lea(r7, r2, 2)
-	m.Bind(scanGt)
+	e.loop(scanGt)
 	m.Op(aluCmp, r7, r6, true)
 	m.Jcc(condAE, noGt)
 	m.LoadIdx8(r0, r5, r7)
@@ -542,7 +551,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	nmMiss := m.NewLabel()
 	nmHit := m.NewLabel()
 	nmNext := m.NewLabel()
-	m.Bind(nmLoop)
+	e.loop(nmLoop)
 	m.Op(aluCmp, r9, r8, true)
 	m.Jcc(condAE, nmMiss)
 	m.MovRR(r3, r9)
@@ -554,7 +563,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r3, r3, 0) // rawNames[k].ptr
 	m.MovImm(r4, 0)
 	nmCmp := m.NewLabel()
-	m.Bind(nmCmp)
+	e.loop(nmCmp)
 	m.Op(aluCmp, r4, r11, true)
 	m.Jcc(condAE, nmHit)
 	m.LoadIdx8(r0, r3, r4)
@@ -663,7 +672,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Bind(pTextByte)
 	textScan, textEnd := m.NewLabel(), m.NewLabel()
 	m.MovRR(r7, r2)
-	m.Bind(textScan)
+	e.loop(textScan)
 	m.OpImm(aluAdd, r7, 1, true)
 	m.Op(aluCmp, r7, r6, true)
 	m.Jcc(condAE, textEnd)
@@ -730,7 +739,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	matchEnd := m.NewLabel()
 	afterRepNative := m.NewLabel()
 
-	m.Bind(matchLoop)
+	e.loop(matchLoop)
 	m.Load(r4, rRX, e.offRxSaveSubj)
 	m.Load(r2, r4, e.offStrS)   // r2 = subjPtr
 	m.Load(r3, r4, e.offStrLen) // r3 = subjLen
@@ -747,25 +756,30 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r6, rRX, e.offRxSpansCap)
 	repSpansOK := m.NewLabel()
 	m.Op(aluCmp, r5, r6, true)
-	m.Jcc(condBE, repSpansOK)
-	m.Store(rRX, e.offRxSaveNeed, r5)
-	m.MovImm(r1, uint64(e.refillGrowReplace))
-	afterRepGrow := m.NewLabel()
-	m.LeaLabel(r0, afterRepGrow)
-	m.Load(r6, rRX, e.offRxRefill)
-	m.JmpReg(r6)
-	m.Bind(afterRepGrow)
-	m.Load(r0, rRX, e.offRxSaveIdx)
-	m.Load(r1, rRX, e.offRxSaveWid)
-	m.MovRR(r5, r0)
-	m.Op(aluAdd, r5, r1, true)
-	m.Load(r6, rRX, e.offRxSpansCap)
-	m.Op(aluCmp, r5, r6, true)
-	m.Jcc(condA, e.bail)
-	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r2, r4, e.offStrS)
-	m.Load(r3, r4, e.offStrLen)
-	m.Load(r11, rRX, e.offRxSavePos)
+	repSpansGrow := m.NewLabel()
+	m.Jcc(condA, repSpansGrow)
+	e.rare(func() {
+		m.Bind(repSpansGrow)
+		m.Store(rRX, e.offRxSaveNeed, r5)
+		m.MovImm(r1, uint64(e.refillGrowReplace))
+		afterRepGrow := m.NewLabel()
+		m.LeaLabel(r0, afterRepGrow)
+		m.Load(r6, rRX, e.offRxRefill)
+		m.JmpReg(r6)
+		m.Bind(afterRepGrow)
+		m.Load(r0, rRX, e.offRxSaveIdx)
+		m.Load(r1, rRX, e.offRxSaveWid)
+		m.MovRR(r5, r0)
+		m.Op(aluAdd, r5, r1, true)
+		m.Load(r6, rRX, e.offRxSpansCap)
+		m.Op(aluCmp, r5, r6, true)
+		m.Jcc(condA, e.bail)
+		m.Load(r4, rRX, e.offRxSaveSubj)
+		m.Load(r2, r4, e.offStrS)
+		m.Load(r3, r4, e.offStrLen)
+		m.Load(r11, rRX, e.offRxSavePos)
+		m.Jmp(repSpansOK)
+	})
 	m.Bind(repSpansOK)
 	// capsPtr = &spansPtr[spansUsed].
 	m.ShiftImm(shiftLeft, r0, 3, true)
@@ -854,7 +868,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	trimBackLoop := m.NewLabel()
 	trimBackDone := m.NewLabel()
 	trimBackHi := m.NewLabel()
-	m.Bind(trimBackLoop)
+	e.loop(trimBackLoop)
 	m.Op(aluTest, r7, r7, true)
 	m.Jcc(condE, trimBackDone)
 	m.Lea(r8, r7, -1)
@@ -899,7 +913,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r6, rRX, e.offRxSaveWid)
 	m.MovImm(r7, 2)
 	trimFillLoop := m.NewLabel()
-	m.Bind(trimFillLoop)
+	e.loop(trimFillLoop)
 	m.Op(aluCmp, r7, r6, true)
 	m.Jcc(condAE, matchGot)
 	m.MovRR(r8, r7)
@@ -931,7 +945,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	clsHit := m.NewLabel()
 	clsHi := m.NewLabel()
 	clsNext := m.NewLabel()
-	m.Bind(clsLoop)
+	e.loop(clsLoop)
 	m.Op(aluCmp, r7, r4, true)
 	m.Jcc(condAE, matchEnd)
 	m.LoadIdx8(r1, r2, r7) // RCX
@@ -1261,7 +1275,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.MovRR(r2, r3)             // r2 = outLen = subjLen
 	m.MovRR(r8, r6)             // r8 = remaining matches
 	plainLenLoop := m.NewLabel()
-	m.Bind(plainLenLoop)
+	e.loop(plainLenLoop)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, haveOutLenASCII)
 	m.Load(r10, r5, 0) // lo
@@ -1281,7 +1295,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.MovRR(r2, r3) // r2 = outLen = subjLen
 	m.MovRR(r8, r6) // r8 = remaining matches
 	tmplLenMatch := m.NewLabel()
-	m.Bind(tmplLenMatch)
+	e.loop(tmplLenMatch)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, haveOutLenASCII)
 	m.Load(r10, r5, 0) // caps[0]
@@ -1293,7 +1307,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.MovRR(r1, r9)
 	tmplLenPiece := m.NewLabel()
 	tmplLenNext := m.NewLabel()
-	m.Bind(tmplLenPiece)
+	e.loop(tmplLenPiece)
 	m.Op(aluTest, r1, r1, true)
 	m.Jcc(condE, tmplLenNext)
 	m.LoadU8(r10, r0, e.offPieceKind)
@@ -1356,7 +1370,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r8, r10, 8) // gsLen
 	lpNmScan := m.NewLabel()
 	lpNmDone := m.NewLabel()
-	m.Bind(lpNmScan)
+	e.loop(lpNmScan)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, lpNmDone)
 	m.Load(r10, r7, 0) // gIdx
@@ -1492,7 +1506,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	u16LenTmpl := m.NewLabel()
 	u16LenNext := m.NewLabel()
 
-	m.Bind(u16LenLoop)
+	e.loop(u16LenLoop)
 	m.Op(aluTest, r9, r9, true)
 	m.Jcc(condE, u16LenTail)
 
@@ -1527,7 +1541,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	u16PcsDone := m.NewLabel()
 	u16PcsAdv := m.NewLabel()
 
-	m.Bind(u16PcsLoop)
+	e.loop(u16PcsLoop)
 	m.Op(aluTest, r7, r7, true)
 	m.Jcc(condE, u16PcsDone)
 	m.LoadU8(r0, r6, e.offPieceKind)
@@ -1586,54 +1600,57 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	emitCheckSubjSlice(r0, r1)
 	m.Jmp(u16PcsAdv)
 
-	// rxPieceBefore: subj[0 : caps[0]].
-	m.Bind(u16NotGrp)
-	m.OpImm(aluCmp, r0, rxPieceBefore, false)
-	m.Jcc(condNE, u16NotBef)
-	m.MovImm(r0, 0)
-	m.Load(r1, r5, 0)
-	emitCheckSubjSlice(r0, r1)
-	m.Jmp(u16PcsAdv)
+	// $`, $' and $<name>, which few replacements have.
+	e.rare(func() {
+		// rxPieceBefore: subj[0 : caps[0]].
+		m.Bind(u16NotGrp)
+		m.OpImm(aluCmp, r0, rxPieceBefore, false)
+		m.Jcc(condNE, u16NotBef)
+		m.MovImm(r0, 0)
+		m.Load(r1, r5, 0)
+		emitCheckSubjSlice(r0, r1)
+		m.Jmp(u16PcsAdv)
 
-	// rxPieceAfter: subj[caps[1] : subjLen].
-	m.Bind(u16NotBef)
-	m.OpImm(aluCmp, r0, rxPieceAfter, false)
-	m.Jcc(condNE, u16NotAft)
-	m.Load(r0, r5, 8)
-	m.Load(r1, rRX, e.offRxSaveSubj)
-	m.Load(r1, r1, e.offStrLen)
-	emitCheckSubjSlice(r0, r1)
-	m.Jmp(u16PcsAdv)
+		// rxPieceAfter: subj[caps[1] : subjLen].
+		m.Bind(u16NotBef)
+		m.OpImm(aluCmp, r0, rxPieceAfter, false)
+		m.Jcc(condNE, u16NotAft)
+		m.Load(r0, r5, 8)
+		m.Load(r1, rRX, e.offRxSaveSubj)
+		m.Load(r1, r1, e.offStrLen)
+		emitCheckSubjSlice(r0, r1)
+		m.Jmp(u16PcsAdv)
 
-	// rxPieceNamed: first participating group in gl.groups[lo].
-	m.Bind(u16NotAft)
-	m.Load(r2, r6, e.offPieceLo)
-	m.ImulImm(r2, r2, 24)
-	m.Load(r3, rRX, e.offRxSaveGL)
-	m.Load(r3, r3, e.offGLGroups)
-	m.Op(aluAdd, r2, r3, true)
-	m.Load(r10, r2, 0) // gsPtr
-	m.Load(r11, r2, 8) // gsLen
-	u16NmScan := m.NewLabel()
-	u16NmNext := m.NewLabel()
-	m.Bind(u16NmScan)
-	m.Op(aluTest, r11, r11, true)
-	m.Jcc(condE, u16PcsAdv)
-	m.Load(r2, r10, 0) // gIdx
-	m.ShiftImm(shiftLeft, r2, 4, true)
-	m.Op(aluAdd, r2, r5, true)
-	m.Load(r0, r2, 0)
-	m.Op(aluTest, r0, r0, true)
-	m.Jcc(condS, u16NmNext)
-	m.Load(r1, r2, 8)
-	m.Op(aluTest, r1, r1, true)
-	m.Jcc(condS, u16NmNext)
-	emitCheckSubjSlice(r0, r1)
-	m.Jmp(u16PcsAdv)
-	m.Bind(u16NmNext)
-	m.OpImm(aluAdd, r10, 8, true)
-	m.OpImm(aluSub, r11, 1, true)
-	m.Jmp(u16NmScan)
+		// rxPieceNamed: first participating group in gl.groups[lo].
+		m.Bind(u16NotAft)
+		m.Load(r2, r6, e.offPieceLo)
+		m.ImulImm(r2, r2, 24)
+		m.Load(r3, rRX, e.offRxSaveGL)
+		m.Load(r3, r3, e.offGLGroups)
+		m.Op(aluAdd, r2, r3, true)
+		m.Load(r10, r2, 0) // gsPtr
+		m.Load(r11, r2, 8) // gsLen
+		u16NmScan := m.NewLabel()
+		u16NmNext := m.NewLabel()
+		e.loop(u16NmScan)
+		m.Op(aluTest, r11, r11, true)
+		m.Jcc(condE, u16PcsAdv)
+		m.Load(r2, r10, 0) // gIdx
+		m.ShiftImm(shiftLeft, r2, 4, true)
+		m.Op(aluAdd, r2, r5, true)
+		m.Load(r0, r2, 0)
+		m.Op(aluTest, r0, r0, true)
+		m.Jcc(condS, u16NmNext)
+		m.Load(r1, r2, 8)
+		m.Op(aluTest, r1, r1, true)
+		m.Jcc(condS, u16NmNext)
+		emitCheckSubjSlice(r0, r1)
+		m.Jmp(u16PcsAdv)
+		m.Bind(u16NmNext)
+		m.OpImm(aluAdd, r10, 8, true)
+		m.OpImm(aluSub, r11, 1, true)
+		m.Jmp(u16NmScan)
+	})
 
 	m.Bind(u16PcsAdv)
 	m.OpImm(aluAdd, r6, e.sizeRxPiece, true)
@@ -1708,7 +1725,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Op(aluAdd, r1, r2, true) // src = &spans[lastMatch]
 	legCopy := m.NewLabel()
 	legCopyDone := m.NewLabel()
-	m.Bind(legCopy)
+	e.loop(legCopy)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condE, legCopyDone)
 	m.Load(r3, r1, 0)
@@ -1791,23 +1808,28 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r6, r5, e.offStrPoolCount)
 	poolHas := m.NewLabel()
 	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condNE, poolHas)
+	strRefill := m.NewLabel()
+	m.Jcc(condE, strRefill)
+	e.rare(func() {
+		m.Bind(strRefill)
 
-	// Refill strPools[class].
-	m.Lea(r1, r3, e.refillStr0)
-	afterStrRefill := m.NewLabel()
-	m.LeaLabel(r0, afterStrRefill)
-	m.Load(r9, rRX, e.offRxRefill)
-	m.JmpReg(r9)
+		// Refill strPools[class].
+		m.Lea(r1, r3, e.refillStr0)
+		afterStrRefill := m.NewLabel()
+		m.LeaLabel(r0, afterStrRefill)
+		m.Load(r9, rRX, e.offRxRefill)
+		m.JmpReg(r9)
 
-	m.Bind(afterStrRefill)
-	m.Load(r3, rRX, e.offRxSaveStt)
-	m.ImulImm(r4, r3, e.sizeStrPool)
-	m.Lea(r5, rRX, e.offRxStrPools)
-	m.Op(aluAdd, r5, r4, true)
-	m.Load(r6, r5, e.offStrPoolCount)
-	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, e.bail) // should not happen (meter == nil)
+		m.Bind(afterStrRefill)
+		m.Load(r3, rRX, e.offRxSaveStt)
+		m.ImulImm(r4, r3, e.sizeStrPool)
+		m.Lea(r5, rRX, e.offRxStrPools)
+		m.Op(aluAdd, r5, r4, true)
+		m.Load(r6, r5, e.offStrPoolCount)
+		m.Op(aluTest, r6, r6, true)
+		m.Jcc(condE, e.bail) // should not happen (meter == nil)
+		m.Jmp(poolHas)
+	})
 
 	m.Bind(poolHas)
 	m.OpImm(aluSub, r6, 1, true)
@@ -1827,26 +1849,28 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Op(aluAdd, r0, r6, true)
 	m.MovImm(r1, 0)
 	e.emitStorePtr(r0, r1)
-	m.Jmp(haveOutStr)
 
-	// Large output (> 1024 bytes): single exact-size alloc via jitRegExpRefillStub.
-	m.Bind(allocLarge)
-	m.MovRR(r1, r2) // code = outLen >= 1025
-	afterAllocLarge := m.NewLabel()
-	m.LeaLabel(r0, afterAllocLarge)
-	m.Load(r9, rRX, e.offRxRefill)
-	m.JmpReg(r9)
+	e.rare(func() {
+		// Large output (> 1024 bytes): single exact-size alloc via jitRegExpRefillStub.
+		m.Bind(allocLarge)
+		m.MovRR(r1, r2) // code = outLen >= 1025
+		afterAllocLarge := m.NewLabel()
+		m.LeaLabel(r0, afterAllocLarge)
+		m.Load(r9, rRX, e.offRxRefill)
+		m.JmpReg(r9)
 
-	m.Bind(afterAllocLarge)
-	m.Load(r9, rRX, e.offRxSaveOut)
-	m.Op(aluTest, r9, r9, true)
-	m.Jcc(condE, e.bail)
-	m.Store(rRX, e.offRxSaveArr, r9)
-	// Root out in the call's keep cell BEFORE clearing rx.saveOut.
-	e.emitStoreKeepStr(r9)
-	m.Lea(r0, rRX, e.offRxSaveOut)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
+		m.Bind(afterAllocLarge)
+		m.Load(r9, rRX, e.offRxSaveOut)
+		m.Op(aluTest, r9, r9, true)
+		m.Jcc(condE, e.bail)
+		m.Store(rRX, e.offRxSaveArr, r9)
+		// Root out in the call's keep cell BEFORE clearing rx.saveOut.
+		e.emitStoreKeepStr(r9)
+		m.Lea(r0, rRX, e.offRxSaveOut)
+		m.MovImm(r1, 0)
+		e.emitStorePtr(r0, r1)
+		m.Jmp(haveOutStr)
+	})
 
 	// ------------------------------------------------------------------
 	// Write outBytes, outUnits, and ASCII/surrogate flags into out (*String),
@@ -1887,7 +1911,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r7, r7, e.offStrS) // subjBytesPtr
 	cvLoop := m.NewLabel()
 	cvNext := m.NewLabel()
-	m.Bind(cvLoop)
+	e.loop(cvLoop)
 	m.Op(aluTest, r6, r6, true)
 	m.Jcc(condE, spansReady)
 	m.Load(r0, r5, 0)
@@ -1937,7 +1961,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r11, r10, e.offStrS+8) // len(tv.s) (bytes)
 	m.Load(r10, r10, e.offStrS)   // tvPtr
 	plainCopyLoop := m.NewLabel()
-	m.Bind(plainCopyLoop)
+	e.loop(plainCopyLoop)
 	m.Op(aluTest, r9, r9, true)
 	m.Jcc(condE, copyTail)
 	// Copy subj[next : caps[0]].
@@ -1965,7 +1989,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Bind(copyTmpl)
 	m.Load(r10, r10, e.offStrS) // tvPtr
 	tmplCopyLoop := m.NewLabel()
-	m.Bind(tmplCopyLoop)
+	e.loop(tmplCopyLoop)
 	m.Op(aluTest, r9, r9, true)
 	m.Jcc(condE, copyTail)
 	// Copy subj[next : caps[0]].
@@ -1988,7 +2012,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	ctDoCopy := m.NewLabel()
 	ctNextPiece := m.NewLabel()
 
-	m.Bind(ctPieceLoop)
+	e.loop(ctPieceLoop)
 	m.Op(aluTest, r7, r7, true)
 	m.Jcc(condE, ctPieceDone)
 	m.LoadU8(r1, r6, e.offPieceKind)
@@ -2051,7 +2075,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Load(r9, r3, 8) // gsLen
 	ctNmScan := m.NewLabel()
 	ctNmNext := m.NewLabel()
-	m.Bind(ctNmScan)
+	e.loop(ctNmScan)
 	m.Op(aluTest, r9, r9, true)
 	m.Jcc(condE, ctNextPiece)
 	m.Load(r3, r8, 0) // gIdx
@@ -2119,7 +2143,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 		m.Store(rRX, e.offRxSaveCaps, r4)
 		m.MovRR(r5, r1)
 		slide := m.NewLabel()
-		m.Bind(slide)
+		e.loop(slide)
 		m.Load(r6, r3, 0)
 		m.Store(r4, 0, r6)
 		m.Load(r6, r3, 8)

@@ -30,32 +30,28 @@ type emitter struct {
 	r *reader
 
 	// Shared internal subroutines and exit labels:
-	bailEarly          label            // fallback to jitLeafFast before rRX switched
-	bail               label            // fallback to jitLeafFast after rRX switched
-	stopTo             label            // where a stop a tick finds goes: bail, or a global loop's emitStopped
-	cold               []func()         // code laid after every routine (emitCold), off the paths matches take
-	pinPads            map[string]int   // the padding before each pin, Emit's to find (pin)
-	pinAt              map[string]label // each pin's label, as this emit laid it
-	pinOrder           []string         // the pins in the order laid
-	pinGaps            []pinGap         // where each pin's padding starts (pin)
-	pinLoose           string           // a pin laid before any jump (pin)
-	returnMiss         label            // write miss result + optional literal pool return + jump back
-	returnHit          label            // write hit result (r8 = num, result already in Keep) + Give + jump back
-	giveAndReturn      label            // optional literal pool return (st.Give) then jump back (r8 = num)
-	storePtrSlow       label            // out-of-line marking barrier for storePtr
-	scanLitSub         label            // shared ASCII literal search
-	scanLitWideSub     label            // shared UTF-16 ASCII-literal search
-	scanLitUnitsSub    label            // shared UTF-16 []uint16 literal search
-	scanFoldSub        label            // shared ASCII fold-literal search
-	scanFoldWideSub    label            // shared UTF-16 ASCII fold-literal search
-	copyBytesSub       label            // shared byte copy (r0=dst, r1=src, r2=n, r8=ret)
-	utf16UnitToByteSub label            // shared UTF-16 unit -> WTF-8 byte converter
-	countUTF16UnitsSub label            // shared WTF-8 byte slice -> UTF-16 unit counter
-	checkSegUTF16Sub   label            // shared UTF-16 replace segment validator & meta accumulator
-	fillArrAndReturn   label            // shared match/split result Array builder from spansPtr[0..2*K)
-	execFromMatch      label            // shared non-global match -> exec entry after prologue guards
-	returnEmptyArr     label            // shared empty Array return for split limit==0 / empty-string match
-	afterNativeA       label            // return point from ASCII pattern native code
+	bailEarly          label    // fallback to jitLeafFast before rRX switched
+	bail               label    // fallback to jitLeafFast after rRX switched
+	stopTo             label    // where a stop a tick finds goes: bail, or a global loop's emitStopped
+	cold               []func() // code laid after every routine (emitCold), off the paths matches take
+	laysCold           bool     // emitCold is laying e.cold: loop heads are not aligned
+	returnMiss         label    // write miss result + optional literal pool return + jump back
+	returnHit          label    // write hit result (r8 = num, result already in Keep) + Give + jump back
+	giveAndReturn      label    // optional literal pool return (st.Give) then jump back (r8 = num)
+	storePtrSlow       label    // out-of-line marking barrier for storePtr
+	scanLitSub         label    // shared ASCII literal search
+	scanLitWideSub     label    // shared UTF-16 ASCII-literal search
+	scanLitUnitsSub    label    // shared UTF-16 []uint16 literal search
+	scanFoldSub        label    // shared ASCII fold-literal search
+	scanFoldWideSub    label    // shared UTF-16 ASCII fold-literal search
+	copyBytesSub       label    // shared byte copy (r0=dst, r1=src, r2=n, r8=ret)
+	utf16UnitToByteSub label    // shared UTF-16 unit -> WTF-8 byte converter
+	countUTF16UnitsSub label    // shared WTF-8 byte slice -> UTF-16 unit counter
+	checkSegUTF16Sub   label    // shared UTF-16 replace segment validator & meta accumulator
+	fillArrAndReturn   label    // shared match/split result Array builder from spansPtr[0..2*K)
+	execFromMatch      label    // shared non-global match -> exec entry after prologue guards
+	returnEmptyArr     label    // shared empty Array return for split limit==0 / empty-string match
+	afterNativeA       label    // return point from ASCII pattern native code
 
 	// Cached layout offsets and constants:
 	offCtxGoArgs      int32
@@ -317,7 +313,7 @@ type emitter struct {
 }
 
 func newEmitter(arch string, l *Layout) (*emitter, error) {
-	m := &pinMasm{masm: newMasm(arch)}
+	m := newMasm(arch)
 	r := newReader(l)
 	e := &emitter{m: m, r: r}
 
@@ -650,28 +646,33 @@ func (e *emitter) emitPollStep() {
 	m.Op(aluSub, r8, r7, true) // its steps, and one for the entry
 	m.Load(r7, rRX, e.offRxPollLeft)
 	m.Op(aluSub, r7, r8, true)
-	m.Jcc(condG, keep)
-	m.Load(r8, rRX, tmp)
-	for v := r0; v <= r11; v++ {
-		if v != r7 {
-			m.Store(rRX, e.offRxPollRegs+8*int32(v), v)
-		}
-	}
-	m.MovImm(r1, uint64(e.refillPoll))
-	m.LeaLabel(r0, back)
-	m.Load(r8, rRX, e.offRxRefill)
-	m.JmpReg(r8)
-	m.Bind(back)
-	for v := r0; v <= r11; v++ {
-		if v != r7 {
-			m.Load(v, rRX, e.offRxPollRegs+8*int32(v))
-		}
-	}
-	m.MovImm(r7, e.nativePoll)
-	m.Jmp(store)
+	spent := m.NewLabel()
+	m.Jcc(condLE, spent)
 	m.Bind(keep)
 	m.Load(r8, rRX, tmp)
 	m.Bind(store)
+	// The steps spent, once in millions of matches: Go's poll.
+	e.rare(func() {
+		m.Bind(spent)
+		m.Load(r8, rRX, tmp)
+		for v := r0; v <= r11; v++ {
+			if v != r7 {
+				m.Store(rRX, e.offRxPollRegs+8*int32(v), v)
+			}
+		}
+		m.MovImm(r1, uint64(e.refillPoll))
+		m.LeaLabel(r0, back)
+		m.Load(r8, rRX, e.offRxRefill)
+		m.JmpReg(r8)
+		m.Bind(back)
+		for v := r0; v <= r11; v++ {
+			if v != r7 {
+				m.Load(v, rRX, e.offRxPollRegs+8*int32(v))
+			}
+		}
+		m.MovImm(r7, e.nativePoll)
+		m.Jmp(store)
+	})
 	m.Store(rRX, e.offRxPollLeft, r7)
 	m.MovImm(r7, e.nativePoll)
 	m.Store(rRX, e.offNCLeft, r7)
@@ -705,7 +706,7 @@ const (
 // count is 0, goes to Go, which stops the loop before its first match. It
 // expects r2 = rt (and r9 the flags for loopIfGlobal), and writes r6 and r8
 // (and r7 where flagInR7).
-func (e *emitter) emitInterruptSetup(flagInR7 bool, loop loopKind, pin string) {
+func (e *emitter) emitInterruptSetup(flagInR7 bool, loop loopKind) {
 	m := e.m
 	noInt := m.NewLabel()
 	hasInt := m.NewLabel()
@@ -720,15 +721,8 @@ func (e *emitter) emitInterruptSetup(flagInR7 bool, loop loopKind, pin string) {
 	m.Jcc(condE, noInt)
 	m.Load(r8, rRX, e.offRxTodoCtx)
 	m.Op(aluCmp, r6, r8, true)
-	if pin == "" {
-		m.Jcc(condNE, hasInt)
-		m.Bind(noInt)
-	} else {
-		// A pin's padding is laid after a jump, where no path runs.
-		m.Jcc(condE, noInt)
-		m.Jmp(hasInt)
-		e.pin(pin, noInt)
-	}
+	m.Jcc(condNE, hasInt)
+	m.Bind(noInt)
 	bail := e.bail
 	e.cold = append(e.cold, func() {
 		m.Bind(hasInt)
@@ -785,7 +779,7 @@ func (e *emitter) emitStopped(fromSpans bool) {
 		m.Op(aluAdd, r0, r1, true) // the last match's first slot
 		m.Lea(r1, rRX, e.offRxLastCaps)
 		cp := m.NewLabel()
-		m.Bind(cp)
+		e.loop(cp)
 		m.Load(r2, r0, 0)
 		m.Store(r1, 0, r2)
 		m.OpImm(aluAdd, r0, 8, true)
@@ -852,133 +846,47 @@ func (e *emitter) emitLoopTick(afterFirst, reloadSubjPtr bool) {
 	})
 }
 
-// pinTargets are where the routines' code that matches run through is laid
-// in the routines' code (amd64's), modulo 4 KB: where it was at 8a18e84f1,
-// where the timings of the routines were taken, so that code a change adds
-// or takes away elsewhere moves none of it. The routines are laid at one
-// place in the binary (layoutlock.txt's XR), but each of their points
-// moved with everything a change laid before it: the interrupt check's
-// work, laid within exec, had moved every routine and subroutine after
-// it, and a replace of a literal was 9% slower on the Ryzen 5 3600 at
-// every placement for it. Emit pads before each pin, where no path runs,
-// until each is at its target (pin).
-//
-// A pin is a point the matches' paths run through on every call or every
-// match: each routine's entry, the code after an interrupt check that a
-// routine's every call passes, and the subroutines that every match of
-// their kind calls. To pin a new point, call e.pin where it is laid, after
-// an unconditional jump, and give it here the offset the routines had it
-// at in the build the timings are of; to move a pinned point on purpose,
-// change its target here, and time the routines' rows at the new place.
-var pinTargets = map[string]int{
-	// exec's and test's code after the interrupt check, which every call
-	// of RegExp.prototype.exec and test runs to its match.
-	"execSetup": 978,
-	// The literal searches: a pattern that is a literal, or starts with
-	// one, finds its matches with them -- over one-byte strings, over
-	// UTF-16 strings for an ASCII literal and for any, and the same for
-	// a literal that ignores case.
-	"scanLitSub":      8447,
-	"scanLitWideSub":  8751,
-	"scanLitUnitsSub": 9040,
-	"scanFoldSub":     9318,
-	"scanFoldWideSub": 9696,
-	// The copy every replace's result is built with.
-	"copyBytesSub": 10073,
-	// The UTF-16 subject's conversions and checks every match over one
-	// runs: a unit index to its byte, a byte span's units, and a
-	// replace's segments.
-	"utf16UnitToByteSub": 10144,
-	"countUTF16UnitsSub": 10304,
-	"checkSegUTF16Sub":   10400,
-	// replace's and replaceAll's entry, and their code after the
-	// interrupt check, which every call runs to its first match.
-	"replace":      10624,
-	"replaceSetup": 11481,
-	// The array of match's and split's results, which every call builds.
-	"fillArrAndReturn": 20768,
-	// match's, split's and search's entries.
-	"match":  22784,
-	"split":  27104,
-	"search": 32512,
-}
-
-// pin binds l, the point name of pinTargets, after the padding Emit found
-// for it (e.pinPads), and notes where it is (e.pinAt). It is laid after an
-// unconditional jump, so that no path runs the padding: Emit fails where
-// any instruction lies between the last jump and the padding (pinMasm).
-func (e *emitter) pin(name string, l label) {
-	m := e.m
-	pm := m.(*pinMasm)
-	if !pm.jumped && e.pinLoose == "" {
-		e.pinLoose = name
-	}
-	from := m.NewLabel()
-	m.Bind(from)
-	e.pinGaps = append(e.pinGaps, pinGap{name, pm.afterJump, pm.alignFrom, pm.alignTo, from})
-	if p := e.pinPads[name]; p > 0 {
-		m.Pad(p)
-	}
-	m.Bind(l)
-	e.pinAt[name] = l
-	e.pinOrder = append(e.pinOrder, name)
-}
-
-// pinGap is where a pin's padding starts (from), where the last jump
-// before it ended (afterJump) and where the last alignment began and ended:
-// no path can run into the padding where from is afterJump, or where an
-// alignment lies between the two and nothing else.
-type pinGap struct {
-	name               string
-	afterJump          label
-	alignFrom, alignTo label
-	from               label
-}
-
-// loose reports whether an instruction a path runs lies between g's jump
-// and its padding.
-func (g pinGap) loose(m masm) bool {
-	at, from := m.Offset(g.afterJump), m.Offset(g.from)
-	if at == from {
-		return false
-	}
-	return m.Offset(g.alignFrom) != at || m.Offset(g.alignTo) != from
-}
-
-// pinMasm lays the routines, binding a label after each unconditional jump
-// (afterJump) and around each alignment, so that pin can tell that no
-// instruction lies between that jump and its padding.
-type pinMasm struct {
-	masm
-	afterJump          label
-	jumped             bool
-	alignFrom, alignTo label
-}
-
-func (m *pinMasm) Jmp(l label)   { m.masm.Jmp(l); m.mark() }
-func (m *pinMasm) JmpReg(r vreg) { m.masm.JmpReg(r); m.mark() }
-
-func (m *pinMasm) Align(n int) {
-	m.alignFrom = m.masm.NewLabel()
-	m.masm.Bind(m.alignFrom)
-	m.masm.Align(n)
-	m.alignTo = m.masm.NewLabel()
-	m.masm.Bind(m.alignTo)
-}
-
-func (m *pinMasm) mark() {
-	m.afterJump = m.masm.NewLabel()
-	m.masm.Bind(m.afterJump)
-	m.jumped = true
-}
-
-// emitCold lays the code the routines put off their paths (e.cold), after
-// every routine, so that the paths' own code stays where it was.
+// emitCold lays the code the routines put off their paths (e.cold, rare),
+// after every routine: each routine's hot code is one run, and the rare
+// code all lies after every run, so that what the matches run is laid by
+// itself, as mir's cold closures lay the JIT's. Code that cold code puts
+// off in turn is laid after it.
 func (e *emitter) emitCold() {
-	for _, f := range e.cold {
-		f()
+	e.laysCold = true
+	for len(e.cold) > 0 {
+		cold := e.cold
+		e.cold = nil
+		for _, f := range cold {
+			f()
+		}
 	}
-	e.cold = nil
+	e.laysCold = false
+}
+
+// loop binds l, the head of a loop, at the start of a 64-byte line in the
+// routines' hot code, so that a loop shorter than a line is decoded from
+// one line and a longer one from as few as it spans. The cold code's loops
+// are laid where they fall.
+func (e *emitter) loop(l label) {
+	if !e.laysCold {
+		e.m.Align(64)
+	}
+	e.m.Bind(l)
+}
+
+// rare puts f's code off its routine's path, to be laid after every
+// routine (emitCold), with the emitter's state as it is where the path
+// leaves for it: a path the routines rarely take -- a call of Go, a pattern
+// or subject of a kind they meet seldom, a stop -- reached by a branch of
+// the hot code, which f's code ends by jumping back from or leaving.
+func (e *emitter) rare(f func()) {
+	stopTo := e.stopTo
+	e.cold = append(e.cold, func() {
+		was := e.stopTo
+		e.stopTo = stopTo
+		f()
+		e.stopTo = was
+	})
 }
 
 // emitLoadGroupsLayout loads *groupsLayout for rx.saveRec's pattern from
@@ -1014,15 +922,17 @@ func (e *emitter) emitLoadGroupsLayout(needShape bool) {
 		}
 	}
 	check(miss)
-	m.Jmp(ok)
-	m.Bind(miss)
-	m.MovImm(r1, uint64(e.refillGroupsLayout))
-	afterGL := m.NewLabel()
-	m.LeaLabel(r0, afterGL)
-	m.Load(r8, rRX, e.offRxRefill)
-	m.JmpReg(r8)
-	m.Bind(afterGL)
-	check(e.bail)
+	e.rare(func() {
+		m.Bind(miss)
+		m.MovImm(r1, uint64(e.refillGroupsLayout))
+		afterGL := m.NewLabel()
+		m.LeaLabel(r0, afterGL)
+		m.Load(r8, rRX, e.offRxRefill)
+		m.JmpReg(r8)
+		m.Bind(afterGL)
+		check(e.bail)
+		m.Jmp(ok)
+	})
 	m.Bind(ok)
 	m.Store(rRX, e.offRxSaveGL, r0)
 }
@@ -1042,7 +952,6 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.bailEarly = m.NewLabel()
 	e.bail = m.NewLabel()
 	e.stopTo = e.bail
-	e.pinAt = map[string]label{}
 	e.returnMiss = m.NewLabel()
 	e.returnHit = m.NewLabel()
 	e.giveAndReturn = m.NewLabel()
@@ -1135,19 +1044,24 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	subjFlat := m.NewLabel()
 	m.Load(r8, r4, e.offStrLeft)
 	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condE, subjFlat)
-	m.MovImm(r1, uint64(e.refillPrepSubj))
-	afterPrepExec := m.NewLabel()
-	m.LeaLabel(r0, afterPrepExec)
-	m.Load(r8, rRX, e.offRxRefill)
-	m.JmpReg(r8)
-	m.Bind(afterPrepExec)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r3, rRX, e.offRxSaveRec)
-	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r5, r2, e.offRTRealm)
-	m.Load(r6, r5, e.offRealmRx)
-	m.Load(r7, rRX, e.offRxSaveFlag)
+	subjPrep := m.NewLabel()
+	m.Jcc(condNE, subjPrep)
+	e.rare(func() {
+		m.Bind(subjPrep)
+		m.MovImm(r1, uint64(e.refillPrepSubj))
+		afterPrepExec := m.NewLabel()
+		m.LeaLabel(r0, afterPrepExec)
+		m.Load(r8, rRX, e.offRxRefill)
+		m.JmpReg(r8)
+		m.Bind(afterPrepExec)
+		m.Load(r2, rRX, e.offRxRT)
+		m.Load(r3, rRX, e.offRxSaveRec)
+		m.Load(r4, rRX, e.offRxSaveSubj)
+		m.Load(r5, r2, e.offRTRealm)
+		m.Load(r6, r5, e.offRealmRx)
+		m.Load(r7, rRX, e.offRxSaveFlag)
+		m.Jmp(subjFlat)
+	})
 	m.Bind(subjFlat)
 
 	// Fast RegExp shape check: o.shape == rxRealm.initShape && ro.rd.realm != nil.
@@ -1203,22 +1117,27 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Jcc(condE, isASCII)
 	m.Load(r8, r4, e.offStrAux)
 	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condNE, isASCII)
-	m.MovImm(r1, uint64(e.refillPrepSubj))
-	afterWidePrep := m.NewLabel()
-	m.LeaLabel(r0, afterWidePrep)
-	m.Load(r8, rRX, e.offRxRefill)
-	m.JmpReg(r8)
-	m.Bind(afterWidePrep)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r3, rRX, e.offRxSaveRec)
-	m.Load(r4, rRX, e.offRxSaveSubj)
-	m.Load(r5, r2, e.offRTRealm)
-	m.Load(r7, rRX, e.offRxSaveFlag)
-	m.Load(r10, rRX, e.offRxSaveFast)
-	m.Load(r8, r4, e.offStrAux)
-	m.Op(aluTest, r8, r8, true)
-	m.Jcc(condE, e.bail)
+	widePrep := m.NewLabel()
+	m.Jcc(condE, widePrep)
+	e.rare(func() {
+		m.Bind(widePrep)
+		m.MovImm(r1, uint64(e.refillPrepSubj))
+		afterWidePrep := m.NewLabel()
+		m.LeaLabel(r0, afterWidePrep)
+		m.Load(r8, rRX, e.offRxRefill)
+		m.JmpReg(r8)
+		m.Bind(afterWidePrep)
+		m.Load(r2, rRX, e.offRxRT)
+		m.Load(r3, rRX, e.offRxSaveRec)
+		m.Load(r4, rRX, e.offRxSaveSubj)
+		m.Load(r5, r2, e.offRTRealm)
+		m.Load(r7, rRX, e.offRxSaveFlag)
+		m.Load(r10, rRX, e.offRxSaveFast)
+		m.Load(r8, r4, e.offStrAux)
+		m.Op(aluTest, r8, r8, true)
+		m.Jcc(condE, e.bail)
+		m.Jmp(isASCII)
+	})
 	m.Bind(isASCII)
 
 	// Entry point shared by non-global RoutineMatch (r2=rt, r3=rec, r4=subj,
@@ -1262,7 +1181,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 
 	// Interrupt / deadline check: if r.abort != nil or r.ctx has a
 	// cancellation channel, go to Go where the runtime is stopped already.
-	e.emitInterruptSetup(true, loopNone, "execSetup")
+	e.emitInterruptSetup(true, loopNone)
 
 	// Check lastIndex (o.valp[0]) is a number (num < numberLimit).
 	m.Load(r8, r3, e.offObjValp)
@@ -1396,7 +1315,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	clsHit := m.NewLabel()
 	clsHi := m.NewLabel()
 	clsNext := m.NewLabel()
-	m.Bind(clsLoop)
+	e.loop(clsLoop)
 	m.Op(aluCmp, r7, r4, true)
 	m.Jcc(condAE, matchMiss)
 	m.LoadIdx8(r1, r2, r7) // u = subjPtr[i] (r1 = RCX for ShiftReg!)
@@ -1808,39 +1727,44 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Op(aluAdd, r4, r3, true) // r4 = pool
 	m.Load(r5, r4, e.offPoolCount)
 	m.Op(aluTest, r5, r5, true)
-	m.Jcc(condNE, ensureGroups)
-	// Refill pool via jitRegExpRefillStub(rRX, n, returnLabel)!
-	refillDone := m.NewLabel()
-	m.MovRR(r1, r6) // r1 = n
-	m.LeaLabel(r0, refillDone)
-	m.Load(r2, rRX, e.offRxRefill)
-	m.JmpReg(r2)
-	m.Bind(refillDone)
-	// Re-check pool.Count > 0.
-	m.Load(r6, rRX, e.offRxSaveN)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTRealm)
-	m.Load(r2, r2, e.offRealmRx)
-	m.Lea(r3, r6, -1)
-	m.ImulImm(r3, r3, e.sizePool)
-	m.Lea(r4, r2, e.offRxRealmPool)
-	m.Op(aluAdd, r4, r3, true)
-	m.Load(r5, r4, e.offPoolCount)
-	m.Op(aluTest, r5, r5, true)
-	m.Jcc(condE, e.bail)
-	m.Jmp(ensureGroups)
+	matchPoolRefill := m.NewLabel()
+	m.Jcc(condE, matchPoolRefill)
+	e.rare(func() {
+		m.Bind(matchPoolRefill)
+		// Refill pool via jitRegExpRefillStub(rRX, n, returnLabel)!
+		refillDone := m.NewLabel()
+		m.MovRR(r1, r6) // r1 = n
+		m.LeaLabel(r0, refillDone)
+		m.Load(r2, rRX, e.offRxRefill)
+		m.JmpReg(r2)
+		m.Bind(refillDone)
+		// Re-check pool.Count > 0.
+		m.Load(r6, rRX, e.offRxSaveN)
+		m.Load(r2, rRX, e.offRxRT)
+		m.Load(r2, r2, e.offRTRealm)
+		m.Load(r2, r2, e.offRealmRx)
+		m.Lea(r3, r6, -1)
+		m.ImulImm(r3, r3, e.sizePool)
+		m.Lea(r4, r2, e.offRxRealmPool)
+		m.Op(aluAdd, r4, r3, true)
+		m.Load(r5, r4, e.offPoolCount)
+		m.Op(aluTest, r5, r5, true)
+		m.Jcc(condE, e.bail)
+		m.Jmp(ensureGroups)
 
-	// Large capture count (n = 5..32): allocate via jitRegExpRefillStub BEFORE commitHit.
-	m.Bind(allocLargeMatch)
-	m.MovImm(r1, uint64(e.refillMatchAlloc))
-	afterMatchAlloc := m.NewLabel()
-	m.LeaLabel(r0, afterMatchAlloc)
-	m.Load(r2, rRX, e.offRxRefill)
-	m.JmpReg(r2)
-	m.Bind(afterMatchAlloc)
-	m.Load(r3, rRX, e.offRxSaveArrObj)
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condE, e.bail)
+		// Large capture count (n = 5..32): allocate via jitRegExpRefillStub BEFORE commitHit.
+		m.Bind(allocLargeMatch)
+		m.MovImm(r1, uint64(e.refillMatchAlloc))
+		afterMatchAlloc := m.NewLabel()
+		m.LeaLabel(r0, afterMatchAlloc)
+		m.Load(r2, rRX, e.offRxRefill)
+		m.JmpReg(r2)
+		m.Bind(afterMatchAlloc)
+		m.Load(r3, rRX, e.offRxSaveArrObj)
+		m.Op(aluTest, r3, r3, true)
+		m.Jcc(condE, e.bail)
+		m.Jmp(ensureGroups)
+	})
 
 	// If HasNamed != 0, ensure groupsPools[m-1] (m = 1..8) or saveGrpObj (m > 8)
 	// BEFORE commitHit so commitHit remains 100% infallible.
@@ -1863,37 +1787,42 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Op(aluAdd, r4, r3, true)
 	m.Load(r5, r4, e.offPoolCount)
 	m.Op(aluTest, r5, r5, true)
-	m.Jcc(condNE, commitHit)
-	m.Lea(r1, r6, e.refillGrp0-1)
-	afterGrpRefill := m.NewLabel()
-	m.LeaLabel(r0, afterGrpRefill)
-	m.Load(r2, rRX, e.offRxRefill)
-	m.JmpReg(r2)
-	m.Bind(afterGrpRefill)
-	m.Load(r8, rRX, e.offRxSaveGL)
-	m.Load(r6, r8, e.offGLRawNames+8)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTRealm)
-	m.Load(r2, r2, e.offRealmRx)
-	m.Lea(r3, r6, -1)
-	m.ImulImm(r3, r3, e.sizePool)
-	m.Lea(r4, r2, e.offRxRealmGrpPool)
-	m.Op(aluAdd, r4, r3, true)
-	m.Load(r5, r4, e.offPoolCount)
-	m.Op(aluTest, r5, r5, true)
-	m.Jcc(condE, e.bail)
-	m.Jmp(commitHit)
+	grpPoolRefill := m.NewLabel()
+	m.Jcc(condE, grpPoolRefill)
+	e.rare(func() {
+		m.Bind(grpPoolRefill)
+		m.Lea(r1, r6, e.refillGrp0-1)
+		afterGrpRefill := m.NewLabel()
+		m.LeaLabel(r0, afterGrpRefill)
+		m.Load(r2, rRX, e.offRxRefill)
+		m.JmpReg(r2)
+		m.Bind(afterGrpRefill)
+		m.Load(r8, rRX, e.offRxSaveGL)
+		m.Load(r6, r8, e.offGLRawNames+8)
+		m.Load(r2, rRX, e.offRxRT)
+		m.Load(r2, r2, e.offRTRealm)
+		m.Load(r2, r2, e.offRealmRx)
+		m.Lea(r3, r6, -1)
+		m.ImulImm(r3, r3, e.sizePool)
+		m.Lea(r4, r2, e.offRxRealmGrpPool)
+		m.Op(aluAdd, r4, r3, true)
+		m.Load(r5, r4, e.offPoolCount)
+		m.Op(aluTest, r5, r5, true)
+		m.Jcc(condE, e.bail)
+		m.Jmp(commitHit)
 
-	m.Bind(allocLargeGrp)
-	m.MovImm(r1, uint64(e.refillGrpAlloc))
-	afterGrpAlloc := m.NewLabel()
-	m.LeaLabel(r0, afterGrpAlloc)
-	m.Load(r2, rRX, e.offRxRefill)
-	m.JmpReg(r2)
-	m.Bind(afterGrpAlloc)
-	m.Load(r3, rRX, e.offRxSaveGrpObj)
-	m.Op(aluTest, r3, r3, true)
-	m.Jcc(condE, e.bail)
+		m.Bind(allocLargeGrp)
+		m.MovImm(r1, uint64(e.refillGrpAlloc))
+		afterGrpAlloc := m.NewLabel()
+		m.LeaLabel(r0, afterGrpAlloc)
+		m.Load(r2, rRX, e.offRxRefill)
+		m.JmpReg(r2)
+		m.Bind(afterGrpAlloc)
+		m.Load(r3, rRX, e.offRxSaveGrpObj)
+		m.Op(aluTest, r3, r3, true)
+		m.Jcc(condE, e.bail)
+		m.Jmp(commitHit)
+	})
 
 	// ------------------------------------------------------------------
 	// Commit side effects (100% infallible from here!)
@@ -2055,7 +1984,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	fillLoop := m.NewLabel()
 	fillDone := m.NewLabel()
 	fillNext := m.NewLabel()
-	m.Bind(fillLoop)
+	e.loop(fillLoop)
 	m.Load(r6, rRX, e.offRxSaveIdx) // r6 = i
 	m.Load(r7, rRX, e.offRxSaveN)   // r7 = n
 	m.Op(aluCmp, r6, r7, true)
@@ -2292,7 +2221,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.StoreImm(rRX, e.offRxSaveIdx, 0)
 	gFillLoop := m.NewLabel()
 	gFillNext := m.NewLabel()
-	m.Bind(gFillLoop)
+	e.loop(gFillLoop)
 	m.Load(r6, rRX, e.offRxSaveIdx) // r6 = j
 	m.Load(r8, rRX, e.offRxSaveGL)
 	m.Load(r7, r8, e.offGLRawNames+8) // r7 = m
@@ -2312,7 +2241,7 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 
 	gsScan := m.NewLabel()
 	gsNotFound := m.NewLabel()
-	m.Bind(gsScan)
+	e.loop(gsScan)
 	m.Op(aluTest, r5, r5, true)
 	m.Jcc(condE, gsNotFound)
 	m.Load(r3, r4, 0) // k = gs[p]
@@ -2432,15 +2361,20 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	noShrinkSpans := m.NewLabel()
 	m.Load(r2, rRX, e.offRxSpansCap)
 	m.OpImm(aluCmp, r2, e.spansShrink, true)
-	m.Jcc(condBE, noShrinkSpans)
-	m.Store(rRX, e.offRxSaveIdx, r8)
-	m.MovImm(r1, uint64(e.refillShrinkSpans))
-	afterShrink := m.NewLabel()
-	m.LeaLabel(r0, afterShrink)
-	m.Load(r2, rRX, e.offRxRefill)
-	m.JmpReg(r2)
-	m.Bind(afterShrink)
-	m.Load(r8, rRX, e.offRxSaveIdx)
+	shrinkSpans := m.NewLabel()
+	m.Jcc(condA, shrinkSpans)
+	e.rare(func() {
+		m.Bind(shrinkSpans)
+		m.Store(rRX, e.offRxSaveIdx, r8)
+		m.MovImm(r1, uint64(e.refillShrinkSpans))
+		afterShrink := m.NewLabel()
+		m.LeaLabel(r0, afterShrink)
+		m.Load(r2, rRX, e.offRxRefill)
+		m.JmpReg(r2)
+		m.Bind(afterShrink)
+		m.Load(r8, rRX, e.offRxSaveIdx)
+		m.Jmp(noShrinkSpans)
+	})
 	m.Bind(noShrinkSpans)
 
 	// Count native RegExp hit in r.jit.rxNative.
@@ -2457,46 +2391,50 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	// ------------------------------------------------------------------
 	// Fallback paths to jitLeafFast
 	// ------------------------------------------------------------------
-	m.Bind(e.bail)
-	// A call that goes to Go gives back a spans buffer it grew past
-	// spansShrink, as one that returns does.
-	bailShrunk := m.NewLabel()
-	m.Load(r2, rRX, e.offRxSpansCap)
-	m.OpImm(aluCmp, r2, e.spansShrink, true)
-	m.Jcc(condBE, bailShrunk)
-	m.MovImm(r1, uint64(e.refillShrinkSpans))
-	m.LeaLabel(r0, bailShrunk)
-	m.Load(r2, rRX, e.offRxRefill)
-	m.JmpReg(r2)
-	m.Bind(bailShrunk)
-	m.Load(r2, rRX, e.offRxLeafFast)
-	m.Load(r0, rRX, e.offRxSaveBack)
-	m.Load(r1, rRX, e.offRxSaveSt)
-	m.Load(rRX, rRX, e.offRxSaveCtx)
-	m.JmpReg(r2)
+	e.rare(func() {
+		m.Bind(e.bail)
+		// A call that goes to Go gives back a spans buffer it grew past
+		// spansShrink, as one that returns does.
+		bailShrunk := m.NewLabel()
+		m.Load(r2, rRX, e.offRxSpansCap)
+		m.OpImm(aluCmp, r2, e.spansShrink, true)
+		m.Jcc(condBE, bailShrunk)
+		m.MovImm(r1, uint64(e.refillShrinkSpans))
+		m.LeaLabel(r0, bailShrunk)
+		m.Load(r2, rRX, e.offRxRefill)
+		m.JmpReg(r2)
+		m.Bind(bailShrunk)
+		m.Load(r2, rRX, e.offRxLeafFast)
+		m.Load(r0, rRX, e.offRxSaveBack)
+		m.Load(r1, rRX, e.offRxSaveSt)
+		m.Load(rRX, rRX, e.offRxSaveCtx)
+		m.JmpReg(r2)
 
-	m.Bind(e.bailEarly)
-	// rRX = ctx, r0 = back, r1 = st; load r.jit.enc.LeafFast.
-	m.Load(r2, rRX, e.offCtxHost)
-	m.Load(r2, r2, e.offRTJIT)
-	m.Load(r2, r2, e.offJITEncLeaf)
-	m.JmpReg(r2)
+		m.Bind(e.bailEarly)
+		// rRX = ctx, r0 = back, r1 = st; load r.jit.enc.LeafFast.
+		m.Load(r2, rRX, e.offCtxHost)
+		m.Load(r2, r2, e.offRTJIT)
+		m.Load(r2, r2, e.offJITEncLeaf)
+		m.JmpReg(r2)
+	})
 
 	// ------------------------------------------------------------------
 	// Shared out-of-line marking barrier for emitStorePtr:
 	// r0 = slot addr, r1 = new ptr, r8 = return label, rRX = *jitRegExpScratch.
 	// ------------------------------------------------------------------
-	m.Bind(e.storePtrSlow)
-	m.Load(r2, r0, 0)
-	m.Op(aluCmp, r2, r1, true)
-	skipWB := m.NewLabel()
-	m.Jcc(condE, skipWB)
-	m.Load(r2, rRX, e.offRxRT)
-	m.Load(r2, r2, e.offRTJIT)
-	m.Load(r2, r2, e.offJITEncStore)
-	m.JmpReg(r2) // storeRef(r0=addr, r1=val, r8=ret, rRX=preserved)
-	m.Bind(skipWB)
-	m.JmpReg(r8)
+	e.rare(func() {
+		m.Bind(e.storePtrSlow)
+		m.Load(r2, r0, 0)
+		m.Op(aluCmp, r2, r1, true)
+		skipWB := m.NewLabel()
+		m.Jcc(condE, skipWB)
+		m.Load(r2, rRX, e.offRxRT)
+		m.Load(r2, r2, e.offRTJIT)
+		m.Load(r2, r2, e.offJITEncStore)
+		m.JmpReg(r2) // storeRef(r0=addr, r1=val, r8=ret, rRX=preserved)
+		m.Bind(skipWB)
+		m.JmpReg(r8)
+	})
 
 	// ------------------------------------------------------------------
 	// Shared ASCII literal search subroutine (scanLitSub):
@@ -2605,7 +2543,7 @@ func (e *emitter) emitStoreKeepObj(objReg vreg) {
 
 func (e *emitter) emitScanLitASCII() {
 	m := e.m
-	e.pin("scanLitSub", e.scanLitSub)
+	m.Bind(e.scanLitSub)
 	miss := m.NewLabel()
 	// Save r3 (subjLen) in saveIdx so r3 is free throughout the scan.
 	m.Store(rRX, e.offRxSaveIdx, r3)
@@ -2636,7 +2574,7 @@ func (e *emitter) emitScanLitASCII() {
 	m.LoadIdx8(r10, r5, r7)
 
 	// 32-byte SIMD scan loop (SSE2 / NEON).
-	m.Bind(simdLoop)
+	e.loop(simdLoop)
 	m.Lea(r0, r4, 31)
 	m.Op(aluCmp, r0, r9, true)
 	m.Jcc(condG, byteLoop)
@@ -2646,7 +2584,7 @@ func (e *emitter) emitScanLitASCII() {
 	m.OpImm(aluAdd, r4, 32, true)
 	m.Jmp(simdLoop)
 
-	m.Bind(simdHit)
+	e.loop(simdHit)
 	m.LoadIdx8(r0, r2, r4)
 	m.Op(aluCmp, r0, r10, false)
 	m.Jcc(condE, checkCand)
@@ -2654,7 +2592,7 @@ func (e *emitter) emitScanLitASCII() {
 	m.Jmp(simdHit)
 
 	// Tail byte loop (< 32 bytes remaining).
-	m.Bind(byteLoop)
+	e.loop(byteLoop)
 	m.Op(aluCmp, r4, r9, true)
 	m.Jcc(condG, miss)
 	m.LoadIdx8(r0, r2, r4)
@@ -2675,7 +2613,7 @@ func (e *emitter) emitScanLitASCII() {
 	m.MovRR(r3, r6)            // r3 = remaining
 	cmp8 := m.NewLabel()
 	cmp1 := m.NewLabel()
-	m.Bind(cmp8)
+	e.loop(cmp8)
 	m.OpImm(aluCmp, r3, 8, true)
 	m.Jcc(condB, cmp1)
 	m.Load(r10, r0, 0)
@@ -2686,7 +2624,7 @@ func (e *emitter) emitScanLitASCII() {
 	m.OpImm(aluAdd, r1, 8, true)
 	m.OpImm(aluSub, r3, 8, true)
 	m.Jmp(cmp8)
-	m.Bind(cmp1)
+	e.loop(cmp1)
 	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, hit)
 	m.LoadU8(r10, r0, 0)
@@ -2716,7 +2654,7 @@ func (e *emitter) emitScanLitASCII() {
 
 func (e *emitter) emitScanLitWide() {
 	m := e.m
-	e.pin("scanLitWideSub", e.scanLitWideSub)
+	m.Bind(e.scanLitWideSub)
 	miss := m.NewLabel()
 	m.Store(rRX, e.offRxSaveIdx, r3)
 	// last = u16Len - litLen; if from < 0 || from > last -> miss.
@@ -2744,7 +2682,7 @@ func (e *emitter) emitScanLitWide() {
 	m.VSplat16(f0, r10)
 
 	// 16-unit (32-byte) SIMD scan loop (SSE2 / NEON).
-	m.Bind(simdLoop)
+	e.loop(simdLoop)
 	m.Lea(r0, r4, 15)
 	m.Op(aluCmp, r0, r9, true)
 	m.Jcc(condG, unitLoop)
@@ -2755,14 +2693,14 @@ func (e *emitter) emitScanLitWide() {
 	m.OpImm(aluAdd, r4, 16, true)
 	m.Jmp(simdLoop)
 
-	m.Bind(simdHit)
+	e.loop(simdHit)
 	m.LoadIdx16(r0, r2, r4)
 	m.Op(aluCmp, r0, r10, false)
 	m.Jcc(condE, checkCand)
 	m.OpImm(aluAdd, r4, 1, true)
 	m.Jmp(simdHit)
 
-	m.Bind(unitLoop)
+	e.loop(unitLoop)
 	m.Op(aluCmp, r4, r9, true)
 	m.Jcc(condG, miss)
 	m.LoadIdx16(r0, r2, r4)
@@ -2781,7 +2719,7 @@ func (e *emitter) emitScanLitWide() {
 	m.MovRR(r1, r5)            // r1 = litPtr
 	m.MovRR(r3, r6)            // r3 = remaining
 	cmpLoop := m.NewLabel()
-	m.Bind(cmpLoop)
+	e.loop(cmpLoop)
 	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, hit)
 	m.LoadU16(r10, r0, 0)
@@ -2818,7 +2756,7 @@ func (e *emitter) emitScanLitWide() {
 
 func (e *emitter) emitScanFoldASCII() {
 	m := e.m
-	e.pin("scanFoldSub", e.scanFoldSub)
+	m.Bind(e.scanFoldSub)
 	miss := m.NewLabel()
 	m.Store(rRX, e.offRxSaveIdx, r3)
 	// last = subjLen - litLen; if from < 0 || from > last -> miss.
@@ -2864,7 +2802,7 @@ func (e *emitter) emitScanFoldASCII() {
 	m.Bind(notAlpha2)
 
 	// 32-byte SIMD pair scan (lo or up).
-	m.Bind(simdLoop)
+	e.loop(simdLoop)
 	m.Lea(r0, r4, 31)
 	m.Op(aluCmp, r0, r9, true)
 	m.Jcc(condG, tailLoop)
@@ -2874,7 +2812,7 @@ func (e *emitter) emitScanFoldASCII() {
 	m.OpImm(aluAdd, r4, 32, true)
 	m.Jmp(simdLoop)
 
-	m.Bind(simdHit)
+	e.loop(simdHit)
 	m.LoadIdx8(r0, r2, r4)
 	m.Op(aluCmp, r0, r10, false)
 	m.Jcc(condE, checkCand)
@@ -2883,7 +2821,7 @@ func (e *emitter) emitScanFoldASCII() {
 	m.OpImm(aluAdd, r4, 1, true)
 	m.Jmp(simdHit)
 
-	m.Bind(tailLoop)
+	e.loop(tailLoop)
 	m.Op(aluCmp, r4, r9, true)
 	m.Jcc(condG, miss)
 	m.LoadIdx8(r0, r2, r4)
@@ -2905,7 +2843,7 @@ func (e *emitter) emitScanFoldASCII() {
 	m.MovRR(r3, r6)            // r3 = remaining
 	cmpLoop := m.NewLabel()
 	cmpNext := m.NewLabel()
-	m.Bind(cmpLoop)
+	e.loop(cmpLoop)
 	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, hit)
 	m.LoadU8(r10, r0, 0) // c = subj[p+k]

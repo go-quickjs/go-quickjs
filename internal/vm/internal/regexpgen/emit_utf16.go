@@ -28,7 +28,7 @@ type wideMatchCfg struct {
 func (e *emitter) emitScanLitUnits() {
 	m := e.m
 	m.Align(16)
-	e.pin("scanLitUnitsSub", e.scanLitUnitsSub)
+	m.Bind(e.scanLitUnitsSub)
 	miss := m.NewLabel()
 	m.Store(rRX, e.offRxSaveIdx, r3)
 	// last = u16Len - litLen; if from < 0 || from > last -> miss.
@@ -56,7 +56,7 @@ func (e *emitter) emitScanLitUnits() {
 	m.VSplat16(f0, r10)
 
 	// 16-unit (32-byte) SIMD scan loop (SSE2 / NEON).
-	m.Bind(simdLoop)
+	e.loop(simdLoop)
 	m.Lea(r0, r4, 15)
 	m.Op(aluCmp, r0, r9, true)
 	m.Jcc(condG, unitLoop)
@@ -67,14 +67,14 @@ func (e *emitter) emitScanLitUnits() {
 	m.OpImm(aluAdd, r4, 16, true)
 	m.Jmp(simdLoop)
 
-	m.Bind(simdHit)
+	e.loop(simdHit)
 	m.LoadIdx16(r0, r2, r4)
 	m.Op(aluCmp, r0, r10, false)
 	m.Jcc(condE, checkCand)
 	m.OpImm(aluAdd, r4, 1, true)
 	m.Jmp(simdHit)
 
-	m.Bind(unitLoop)
+	e.loop(unitLoop)
 	m.Op(aluCmp, r4, r9, true)
 	m.Jcc(condG, miss)
 	m.LoadIdx16(r0, r2, r4)
@@ -93,7 +93,7 @@ func (e *emitter) emitScanLitUnits() {
 	m.MovRR(r1, r5)            // r1 = litPtr (*uint16)
 	m.MovRR(r3, r6)            // r3 = remaining
 	cmpLoop := m.NewLabel()
-	m.Bind(cmpLoop)
+	e.loop(cmpLoop)
 	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, hit)
 	m.LoadU16(r10, r0, 0)
@@ -139,7 +139,7 @@ func (e *emitter) emitScanLitUnits() {
 func (e *emitter) emitScanFoldWide() {
 	m := e.m
 	m.Align(16)
-	e.pin("scanFoldWideSub", e.scanFoldWideSub)
+	m.Bind(e.scanFoldWideSub)
 	miss := m.NewLabel()
 	m.Store(rRX, e.offRxSaveIdx, r3)
 	m.MovRR(r9, r3)
@@ -183,7 +183,7 @@ func (e *emitter) emitScanFoldWide() {
 	m.Bind(notAlpha2)
 
 	// 16-unit SIMD scan for lo or up.
-	m.Bind(simdLoop)
+	e.loop(simdLoop)
 	m.Lea(r0, r4, 15)
 	m.Op(aluCmp, r0, r9, true)
 	m.Jcc(condG, tailLoop)
@@ -195,7 +195,7 @@ func (e *emitter) emitScanFoldWide() {
 	m.OpImm(aluAdd, r4, 16, true)
 	m.Jmp(simdLoop)
 
-	m.Bind(simdHit)
+	e.loop(simdHit)
 	m.LoadIdx16(r0, r2, r4)
 	m.Op(aluCmp, r0, r10, false)
 	m.Jcc(condE, checkCand)
@@ -204,7 +204,7 @@ func (e *emitter) emitScanFoldWide() {
 	m.OpImm(aluAdd, r4, 1, true)
 	m.Jmp(simdHit)
 
-	m.Bind(tailLoop)
+	e.loop(tailLoop)
 	m.Op(aluCmp, r4, r9, true)
 	m.Jcc(condG, miss)
 	m.LoadIdx16(r0, r2, r4)
@@ -227,7 +227,7 @@ func (e *emitter) emitScanFoldWide() {
 	m.MovRR(r3, r6)            // remaining
 	cmpLoop := m.NewLabel()
 	cmpNext := m.NewLabel()
-	m.Bind(cmpLoop)
+	e.loop(cmpLoop)
 	m.Op(aluTest, r3, r3, true)
 	m.Jcc(condE, hit)
 	m.LoadU16(r10, r0, 0) // c = u16[p+k]
@@ -271,7 +271,7 @@ func (e *emitter) emitScanFoldWide() {
 func (e *emitter) emitUTF16UnitToByte() {
 	m := e.m
 	m.Align(16)
-	e.pin("utf16UnitToByteSub", e.utf16UnitToByteSub)
+	m.Bind(e.utf16UnitToByteSub)
 	m.Load(r2, rRX, e.offRxCurUnit)
 	m.Load(r3, rRX, e.offRxCurByte)
 	back := m.NewLabel()
@@ -285,7 +285,7 @@ func (e *emitter) emitUTF16UnitToByte() {
 	b4 := m.NewLabel()
 	split := m.NewLabel()
 
-	m.Bind(loop)
+	e.loop(loop)
 	m.Op(aluCmp, r2, r0, true)
 	m.Jcc(condAE, done)
 	m.LoadIdx8(r4, r1, r3)
@@ -336,39 +336,39 @@ func (e *emitter) emitUTF16UnitToByte() {
 
 	// Each match's end precedes its groups in the offsets to convert.
 	// Starting over for each group would rescan the entire prefix once
-	// per match. Walk back to the preceding leading byte instead.
-	e.cold = append(e.cold, func() {
-		m.Bind(back)
-		m.MovRR(r4, r2)
-		m.Op(aluSub, r4, r0, true)
-		rewind := m.NewLabel()
-		m.Op(aluCmp, r4, r0, true)
-		m.Jcc(condA, rewind)
-		prev := m.NewLabel()
-		head := m.NewLabel()
-		m.Bind(prev)
-		m.OpImm(aluSub, r3, 1, true)
-		m.LoadIdx8(r4, r1, r3)
-		m.OpImm(aluCmp, r4, 0x80, false)
-		m.Jcc(condB, head)
-		m.OpImm(aluCmp, r4, 0xC0, false)
-		m.Jcc(condB, prev)
-		m.OpImm(aluCmp, r4, 0xF0, false)
-		m.Jcc(condB, head)
-		m.OpImm(aluSub, r2, 1, true)
-		m.Bind(head)
-		m.OpImm(aluSub, r2, 1, true)
-		m.Op(aluCmp, r2, r0, true)
-		m.Jcc(condA, prev)
-		m.Jcc(condE, done)
-		// A split leaves the old cursor on a valid boundary.
-		m.Jmp(splitBack)
+	// per match. Walk back to the preceding leading byte instead: once
+	// for each group of each match, so laid with the hot code, after the
+	// jump above, where no path falls into it.
+	m.Bind(back)
+	m.MovRR(r4, r2)
+	m.Op(aluSub, r4, r0, true)
+	rewind := m.NewLabel()
+	m.Op(aluCmp, r4, r0, true)
+	m.Jcc(condA, rewind)
+	prev := m.NewLabel()
+	head := m.NewLabel()
+	e.loop(prev)
+	m.OpImm(aluSub, r3, 1, true)
+	m.LoadIdx8(r4, r1, r3)
+	m.OpImm(aluCmp, r4, 0x80, false)
+	m.Jcc(condB, head)
+	m.OpImm(aluCmp, r4, 0xC0, false)
+	m.Jcc(condB, prev)
+	m.OpImm(aluCmp, r4, 0xF0, false)
+	m.Jcc(condB, head)
+	m.OpImm(aluSub, r2, 1, true)
+	m.Bind(head)
+	m.OpImm(aluSub, r2, 1, true)
+	m.Op(aluCmp, r2, r0, true)
+	m.Jcc(condA, prev)
+	m.Jcc(condE, done)
+	// A split leaves the old cursor on a valid boundary.
+	m.Jmp(splitBack)
 
-		m.Bind(rewind)
-		m.MovImm(r2, 0)
-		m.MovImm(r3, 0)
-		m.Jmp(loop)
-	})
+	m.Bind(rewind)
+	m.MovImm(r2, 0)
+	m.MovImm(r3, 0)
+	m.Jmp(loop)
 }
 
 // emitCountUTF16Units emits countUTF16UnitsSub: counts UTF-16 code units in
@@ -379,7 +379,7 @@ func (e *emitter) emitUTF16UnitToByte() {
 func (e *emitter) emitCountUTF16Units() {
 	m := e.m
 	m.Align(16)
-	e.pin("countUTF16UnitsSub", e.countUTF16UnitsSub)
+	m.Bind(e.countUTF16UnitsSub)
 	m.MovImm(r0, 0)
 	loop := m.NewLabel()
 	done := m.NewLabel()
@@ -387,7 +387,7 @@ func (e *emitter) emitCountUTF16Units() {
 	b34 := m.NewLabel()
 	b4 := m.NewLabel()
 
-	m.Bind(loop)
+	e.loop(loop)
 	m.Op(aluTest, r2, r2, true)
 	m.Jcc(condLE, done)
 	m.LoadU8(r3, r1, 0)
@@ -434,7 +434,7 @@ func (e *emitter) emitCountUTF16Units() {
 func (e *emitter) emitCheckSegUTF16() {
 	m := e.m
 	m.Align(16)
-	e.pin("checkSegUTF16Sub", e.checkSegUTF16Sub)
+	m.Bind(e.checkSegUTF16Sub)
 	done := m.NewLabel()
 	m.Op(aluTest, r1, r1, true)
 	m.Jcc(condE, done)
@@ -595,7 +595,7 @@ func (e *emitter) emitWideMatchStep(cfg wideMatchCfg) {
 	clsHit := m.NewLabel()
 	clsHi := m.NewLabel()
 	clsNext := m.NewLabel()
-	m.Bind(clsLoop)
+	e.loop(clsLoop)
 	m.Op(aluCmp, r7, r4, true)
 	m.Jcc(condAE, cfg.miss)
 	m.LoadIdx16(r1, r2, r7) // u = u16[i] (r1 = RCX for ShiftReg)
@@ -994,28 +994,30 @@ func (e *emitter) emitFillUTF16Slice(clearAux bool, nextLabel label) {
 	e.emitStorePtr(r0, r1)
 	m.Jmp(nextLabel)
 
-	// Rare split inside a 4-byte supplementary code point: build lone-surrogate
-	// String via jitRxRefillUTF16Slice(rx.sliceLo, rx.sliceHi) -> rx.saveOut.
-	m.Bind(splitSlice)
-	m.MovImm(r1, uint64(e.refillUTF16Slice))
-	afterSplitSlice := m.NewLabel()
-	m.LeaLabel(r0, afterSplitSlice)
-	m.Load(r9, rRX, e.offRxRefill)
-	m.JmpReg(r9)
-	m.Bind(afterSplitSlice)
-	m.Load(r6, rRX, e.offRxSaveIdx)
-	m.MovRR(r3, r6)
-	m.ShiftImm(shiftLeft, r3, 4, true)
-	m.Load(r8, rRX, e.offRxSaveArr)
-	m.Load(r8, r8, e.offObjElems)
-	m.Op(aluAdd, r8, r3, true)
-	m.MovImm(r0, e.stringBits)
-	m.Store(r8, 0, r0)
-	m.Lea(r0, r8, 8)
-	m.Load(r1, rRX, e.offRxSaveOut)
-	e.emitStorePtr(r0, r1)
-	m.Lea(r0, rRX, e.offRxSaveOut)
-	m.MovImm(r1, 0)
-	e.emitStorePtr(r0, r1)
-	m.Jmp(nextLabel)
+	e.rare(func() {
+		// Rare split inside a 4-byte supplementary code point: build lone-surrogate
+		// String via jitRxRefillUTF16Slice(rx.sliceLo, rx.sliceHi) -> rx.saveOut.
+		m.Bind(splitSlice)
+		m.MovImm(r1, uint64(e.refillUTF16Slice))
+		afterSplitSlice := m.NewLabel()
+		m.LeaLabel(r0, afterSplitSlice)
+		m.Load(r9, rRX, e.offRxRefill)
+		m.JmpReg(r9)
+		m.Bind(afterSplitSlice)
+		m.Load(r6, rRX, e.offRxSaveIdx)
+		m.MovRR(r3, r6)
+		m.ShiftImm(shiftLeft, r3, 4, true)
+		m.Load(r8, rRX, e.offRxSaveArr)
+		m.Load(r8, r8, e.offObjElems)
+		m.Op(aluAdd, r8, r3, true)
+		m.MovImm(r0, e.stringBits)
+		m.Store(r8, 0, r0)
+		m.Lea(r0, r8, 8)
+		m.Load(r1, rRX, e.offRxSaveOut)
+		e.emitStorePtr(r0, r1)
+		m.Lea(r0, rRX, e.offRxSaveOut)
+		m.MovImm(r1, 0)
+		e.emitStorePtr(r0, r1)
+		m.Jmp(nextLabel)
+	})
 }
