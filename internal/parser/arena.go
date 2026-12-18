@@ -128,6 +128,7 @@ type listScratch struct {
 	stmts []ast.Stmt
 	decls []ast.Declarator
 	props []ast.Property
+	cases []ast.SwitchCase
 }
 
 // listScratchPool holds the scratch stacks no parse has. Separate
@@ -139,8 +140,10 @@ func (a *arena) takeScratch() {
 	s := listScratchPool.Get().(*listScratch)
 	a.exprs.scratch, a.stmts.scratch = s.exprs, s.stmts
 	a.decls.scratch, a.props.scratch = s.decls, s.props
+	a.cases.scratch = s.cases
 	a.exprs.block, a.stmts.block = &a.exprBlock, &a.stmtBlock
 	a.decls.block, a.props.block = &a.declBlock, &a.propBlock
+	a.cases.block = &a.caseBlock
 	a.scratch = s
 }
 
@@ -152,9 +155,11 @@ func (a *arena) giveScratch() {
 	clear(a.stmts.scratch)
 	clear(a.decls.scratch)
 	clear(a.props.scratch)
+	clear(a.cases.scratch)
 	s.exprs, s.stmts = a.exprs.scratch[:0], a.stmts.scratch[:0]
 	s.decls, s.props = a.decls.scratch[:0], a.props.scratch[:0]
-	a.exprs.scratch, a.stmts.scratch, a.decls.scratch, a.props.scratch = nil, nil, nil, nil
+	s.cases = a.cases.scratch[:0]
+	a.exprs.scratch, a.stmts.scratch, a.decls.scratch, a.props.scratch, a.cases.scratch = nil, nil, nil, nil, nil
 	a.scratch = nil
 	listScratchPool.Put(s)
 }
@@ -181,6 +186,7 @@ type arena struct {
 	stmts lists[ast.Stmt]
 	decls lists[ast.Declarator]
 	props lists[ast.Property]
+	cases lists[ast.SwitchCase]
 	// scratch is where the lists' scratch stacks came from (takeScratch).
 	scratch *listScratch
 	// spare are blocks sets ownBlocks saved the code around a function in
@@ -190,32 +196,44 @@ type arena struct {
 
 // nodeBlocks are the blocks an arena hands nodes and lists out of.
 type nodeBlocks struct {
-	idents   slab[ast.Ident]
-	numbers  slab[ast.NumberLit]
-	strings  slab[ast.StringLit]
-	binary   slab[ast.Binary]
-	logical  slab[ast.Logical]
-	assign   slab[ast.Assign]
-	member   slab[ast.Member]
-	call     slab[ast.Call]
-	unary    slab[ast.Unary]
-	update   slab[ast.Update]
-	exprStmt slab[ast.ExprStmt]
-	cond     slab[ast.Conditional]
-	news     slab[ast.New]
-	varDecls slab[ast.VarDecl]
-	returns  slab[ast.ReturnStmt]
-	blocks   slab[ast.BlockStmt]
-	ifs      slab[ast.IfStmt]
-	arrays   slab[ast.ArrayLit]
-	objects  slab[ast.ObjectLit]
-	thises   slab[ast.This]
-	bools    slab[ast.BoolLit]
+	idents    slab[ast.Ident]
+	numbers   slab[ast.NumberLit]
+	strings   slab[ast.StringLit]
+	binary    slab[ast.Binary]
+	logical   slab[ast.Logical]
+	assign    slab[ast.Assign]
+	member    slab[ast.Member]
+	call      slab[ast.Call]
+	unary     slab[ast.Unary]
+	update    slab[ast.Update]
+	exprStmt  slab[ast.ExprStmt]
+	cond      slab[ast.Conditional]
+	news      slab[ast.New]
+	varDecls  slab[ast.VarDecl]
+	returns   slab[ast.ReturnStmt]
+	blocks    slab[ast.BlockStmt]
+	ifs       slab[ast.IfStmt]
+	arrays    slab[ast.ArrayLit]
+	objects   slab[ast.ObjectLit]
+	thises    slab[ast.This]
+	bools     slab[ast.BoolLit]
+	nulls     slab[ast.NullLit]
+	sequences slab[ast.Sequence]
+	funcLits  slab[ast.FuncLit]
+	funcDecls slab[ast.FuncDecl]
+	breaks    slab[ast.BreakStmt]
+	continues slab[ast.ContinueStmt]
+	throws    slab[ast.ThrowStmt]
+	whiles    slab[ast.WhileStmt]
+	fors      slab[ast.ForStmt]
+	switches  slab[ast.SwitchStmt]
+	trys      slab[ast.TryStmt]
 
 	exprBlock listBlock[ast.Expr]
 	stmtBlock listBlock[ast.Stmt]
 	declBlock listBlock[ast.Declarator]
 	propBlock listBlock[ast.Property]
+	caseBlock listBlock[ast.SwitchCase]
 }
 
 // ownBlocks gives what is parsed from here on blocks of its own, and
@@ -355,6 +373,24 @@ func (a *arena) conditional(test, cons, alt ast.Expr) *ast.Conditional {
 	n := a.cond.alloc()
 	n.Test, n.Cons, n.Alt, n.Start = test, cons, alt, test.Pos()
 	return n
+}
+
+func (a *arena) sequence(exprs []ast.Expr, start int) *ast.Sequence {
+	n := a.sequences.alloc()
+	n.Exprs, n.Start = exprs, start
+	return n
+}
+
+func (a *arena) oneExpr(x ast.Expr) []ast.Expr {
+	mark := a.exprs.begin()
+	a.exprs.add(x)
+	return a.exprs.finish(mark)
+}
+
+func (a *arena) oneStmt(s ast.Stmt) []ast.Stmt {
+	mark := a.stmts.begin()
+	a.stmts.add(s)
+	return a.stmts.finish(mark)
 }
 
 // exprStatement is a convenience wrapper so callers do not reach into the

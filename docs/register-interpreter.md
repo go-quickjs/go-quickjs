@@ -517,8 +517,10 @@ declares in its place. The parser puts a method's, an accessor's, a
 constructor's, a field initializer's and a static block's nodes in blocks
 of their own (`arena.ownBlocks`): a block lives while any node in it does
 and keeps what its nodes point to, so a kept function sharing blocks with
-the code around it would keep nearly the whole program's AST. The other
-functions share blocks, and let go of their ASTs together.
+the code around it would keep nearly the whole program's AST. The node of
+such a function is not from the arena's block of functions either, which
+would keep every other function in the block, and their bodies, with it.
+The other functions share blocks, and let go of their ASTs together.
 `compilediff -reparse` compiles every function that can let go of its AST
 from its text parsed again; the output is the same as without.
 

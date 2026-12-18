@@ -12,15 +12,16 @@ import (
 // `function` keyword as the current token.
 func (p *parser) parseFunction(kind ast.FuncKind, isDecl bool) *ast.FuncLit {
 	start := p.tok.Pos
-	p.expectKeyword("function")
-	generator := p.eatPunct("*")
+	p.expect(lexer.KwFunction, "function")
+	generator := p.eat(lexer.TokStar)
 	return p.parseFunctionRest(start, kind, false, generator, isDecl)
 }
 
 // parseFunctionRest parses a function from just after its `function *` prefix,
 // which is shared by the sync and async forms.
 func (p *parser) parseFunctionRest(start int, kind ast.FuncKind, async, generator, isDecl bool) *ast.FuncLit {
-	fn := &ast.FuncLit{Kind: kind, Async: async, Generator: generator, Start: start}
+	fn := p.nodes.funcLits.alloc()
+	fn.Kind, fn.Async, fn.Generator, fn.Start = kind, async, generator, start
 
 	// A function expression's own name is in scope inside its body, so it is
 	// parsed under the new function's yield/await rules rather than the
@@ -118,24 +119,55 @@ func ownsBlocks(kind ast.FuncKind) bool {
 // It runs after the body, because a "use strict" directive there applies to the
 // parameter list too.
 func (p *parser) checkParamNames(fn *ast.FuncLit) {
-	unique := fn.Strict || fn.Async || !simpleParams(fn.Params)
-	switch fn.Kind {
-	case ast.FuncArrow, ast.FuncMethod, ast.FuncGetter, ast.FuncSetter,
-		ast.FuncConstructor, ast.FuncDerivedConstructor:
-		unique = true
-	}
-	if !unique {
+	if len(fn.Params) == 0 {
 		return
 	}
-	seen := make(map[string]bool, len(fn.Params))
+	simple := simpleParams(fn.Params)
+	unique := fn.Strict || fn.Async || !simple
+	if !unique {
+		switch fn.Kind {
+		case ast.FuncArrow, ast.FuncMethod, ast.FuncGetter, ast.FuncSetter,
+			ast.FuncConstructor, ast.FuncDerivedConstructor:
+			unique = true
+		default:
+			return
+		}
+	}
+	if simple {
+		n := len(fn.Params)
+		if n <= 1 {
+			return
+		}
+		if n <= 8 {
+			for i := 0; i < n; i++ {
+				ni := fn.Params[i].(*ast.Ident).Name
+				for j := i + 1; j < n; j++ {
+					if ni == fn.Params[j].(*ast.Ident).Name {
+						p.errorf("parameter %q is bound twice", ni)
+					}
+				}
+			}
+			return
+		}
+		seen := make(map[string]struct{}, n)
+		for _, prm := range fn.Params {
+			name := prm.(*ast.Ident).Name
+			if _, ok := seen[name]; ok {
+				p.errorf("parameter %q is bound twice", name)
+			}
+			seen[name] = struct{}{}
+		}
+		return
+	}
+	seen := make(map[string]struct{}, len(fn.Params))
 	var names []string
 	for _, prm := range fn.Params {
 		names = boundNames(prm, names[:0])
 		for _, n := range names {
-			if seen[n] {
+			if _, ok := seen[n]; ok {
 				p.errorf("parameter %q is bound twice", n)
 			}
-			seen[n] = true
+			seen[n] = struct{}{}
 		}
 	}
 }
@@ -181,46 +213,50 @@ func boundNames(e ast.Expr, out []string) []string {
 
 // parseParams parses a parenthesized formal parameter list.
 func (p *parser) parseParams() []ast.Expr {
+	p.expect(lexer.TokLParen, "(")
+	if p.tok.Code == lexer.TokRParen {
+		p.next()
+		return nil
+	}
 	// A default value is an expression, but not one that may suspend: the
 	// parameters are bound as part of the call. A function nested in one has
 	// its own rules again, which parseFunctionParamsAndBody restores.
 	saved := p.inParams
 	p.inParams = true
-	defer func() { p.inParams = saved }()
 
-	p.expectPunct("(")
-	var params []ast.Expr
-	for !p.isPunct(")") {
-		if p.isPunct("...") {
+	mark := p.nodes.exprs.begin()
+	for p.tok.Code != lexer.TokRParen {
+		if p.tok.Code == lexer.TokEllipsis {
 			start := p.tok.Pos
 			p.next()
-			params = append(params, &ast.RestElement{Arg: p.parseBindingTarget(), Start: start})
+			p.nodes.exprs.add(&ast.RestElement{Arg: p.parseBindingTarget(), Start: start})
 			// A rest parameter must be last and cannot have a default.
-			if p.isPunct(",") {
+			if p.tok.Code == lexer.TokComma {
 				p.errorf("a rest parameter must be the last parameter")
 			}
 			break
 		}
 		target := p.parseBindingTarget()
-		if p.eatPunct("=") {
+		if p.eat(lexer.TokAssign) {
 			target = &ast.AssignPattern{Target: target, Default: p.parseAssign(), Start: target.Pos()}
 		}
-		params = append(params, target)
-		if !p.eatPunct(",") {
+		p.nodes.exprs.add(target)
+		if !p.eat(lexer.TokComma) {
 			break
 		}
 	}
-	p.expectPunct(")")
-	return params
+	p.inParams = saved
+	p.expect(lexer.TokRParen, ")")
+	return p.nodes.exprs.finish(mark)
 }
 
 // parseBindingTarget parses an identifier or a destructuring pattern in a
 // binding position.
 func (p *parser) parseBindingTarget() ast.Expr {
-	switch {
-	case p.isPunct("["):
+	switch p.tok.Code {
+	case lexer.TokLBracket:
 		return p.toPattern(p.parseArrayLiteral(), true)
-	case p.isPunct("{"):
+	case lexer.TokLBrace:
 		return p.toPattern(p.parseObjectLiteral(), true)
 	default:
 		return p.parseBindingIdent()
@@ -230,11 +266,11 @@ func (p *parser) parseBindingTarget() ast.Expr {
 // parseFunctionBody parses a brace-enclosed function body, including its
 // directive prologue.
 func (p *parser) parseFunctionBody(fn *ast.FuncLit) []ast.Stmt {
-	p.expectPunct("{")
+	p.expect(lexer.TokLBrace, "{")
 	// The prologue may turn on strict mode, which then applies to the whole
 	// body and retroactively constrains the parameter list.
 	wasStrict := p.strict
-	body := p.parseDirectivePrologue(func() bool { return p.isPunct("}") })
+	body := p.parseDirectivePrologue(endRBrace)
 	// The directive is what a non-simple parameter list forbids, whatever the
 	// surrounding code's mode: a class method is strict already and still may
 	// not carry one.
@@ -250,7 +286,7 @@ func (p *parser) parseFunctionBody(fn *ast.FuncLit) []ast.Stmt {
 			}
 		}
 	}
-	rest := p.parseStatements(func() bool { return p.isPunct("}") })
+	rest := p.parseStatements(endRBrace)
 	if len(body) == 0 {
 		body = rest
 	} else {
@@ -259,7 +295,7 @@ func (p *parser) parseFunctionBody(fn *ast.FuncLit) []ast.Stmt {
 	// The closing brace has not been consumed yet, so its position plus one is
 	// where the function ends.
 	fn.End = p.tok.Pos + 1
-	p.expectPunct("}")
+	p.expect(lexer.TokRBrace, "}")
 	return body
 }
 
@@ -267,7 +303,30 @@ func (p *parser) parseFunctionBody(fn *ast.FuncLit) []ast.Stmt {
 // directive turned on strict mode, where a simple parameter list is required
 // and duplicate or restricted names are forbidden.
 func (p *parser) checkStrictParams(params []ast.Expr) {
-	seen := make(map[string]bool, len(params))
+	n := len(params)
+	if n == 0 {
+		return
+	}
+	if n <= 8 {
+		for i, param := range params {
+			id, ok := param.(*ast.Ident)
+			if !ok {
+				p.errorf("a function with a non-simple parameter list cannot declare \"use strict\"")
+			}
+			switch id.Name {
+			case "eval", "arguments", "yield", "let", "static", "implements",
+				"interface", "package", "private", "protected", "public":
+				p.errorf("%q cannot be a parameter name in strict mode", id.Name)
+			}
+			for j := 0; j < i; j++ {
+				if params[j].(*ast.Ident).Name == id.Name {
+					p.errorf("duplicate parameter %q is not allowed in strict mode", id.Name)
+				}
+			}
+		}
+		return
+	}
+	seen := make(map[string]struct{}, n)
 	for _, param := range params {
 		id, ok := param.(*ast.Ident)
 		if !ok {
@@ -278,10 +337,10 @@ func (p *parser) checkStrictParams(params []ast.Expr) {
 			"interface", "package", "private", "protected", "public":
 			p.errorf("%q cannot be a parameter name in strict mode", id.Name)
 		}
-		if seen[id.Name] {
+		if _, ok := seen[id.Name]; ok {
 			p.errorf("duplicate parameter %q is not allowed in strict mode", id.Name)
 		}
-		seen[id.Name] = true
+		seen[id.Name] = struct{}{}
 	}
 }
 
@@ -294,6 +353,9 @@ func (p *parser) checkStrictParams(params []ast.Expr) {
 // the source text Function.prototype.toString has to return. It excludes
 // `static`, which belongs to the class element rather than to the method.
 func (p *parser) parseMethodBody(kind ast.FuncKind, async, generator bool, start int) *ast.FuncLit {
+	// Not from the arena's block of functions: a method keeps its AST until
+	// it is called, and its node, kept in a block the program's other
+	// functions share, would keep theirs and their bodies (ownBlocks).
 	fn := &ast.FuncLit{Kind: kind, Async: async, Generator: generator, Start: start}
 	p.parseFunctionParamsAndBody(fn)
 	return fn
@@ -318,12 +380,12 @@ func (p *parser) tryParseSingleParamArrow() ast.Expr {
 	m := p.mark()
 	nameTok := p.tok
 	p.next()
-	if !p.isPunct("=>") || p.tok.NewlineBefore {
+	if p.tok.Code != lexer.TokArrow || p.tok.NewlineBefore {
 		p.reset(m)
 		return nil
 	}
 	p.checkBindingName(nameTok.Value, nameTok)
-	params := []ast.Expr{&ast.Ident{Name: nameTok.Value, Start: int32(nameTok.Pos)}}
+	params := p.nodes.oneExpr(p.nodes.name(nameTok.Value, nameTok.Pos))
 	return p.parseArrowBody(params, nameTok.Pos, false)
 }
 
@@ -331,17 +393,16 @@ func (p *parser) tryParseSingleParamArrow() ast.Expr {
 // a brace-enclosed statement body.
 func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Expr {
 	arrow := p.tok.Pos
-	p.expectPunct("=>")
+	p.expect(lexer.TokArrow, "=>")
 
-	fn := &ast.FuncLit{
-		Params:    params,
-		Kind:      ast.FuncArrow,
-		Async:     async,
-		Start:     start,
-		ParamsEnd: int32(arrow),
-	}
+	fn := p.nodes.funcLits.alloc()
+	fn.Params = params
+	fn.Kind = ast.FuncArrow
+	fn.Async = async
+	fn.Start = start
+	fn.ParamsEnd = int32(arrow)
 	if p.skip != nil {
-		concise := !p.isPunct("{")
+		concise := p.tok.Code != lexer.TokLBrace
 		if p.skipBody(fn) {
 			fn.ExprBody = concise
 			return fn
@@ -370,14 +431,16 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 	p.inParams = false
 
 	outer := p.nodes.beginIdents()
-	if p.isPunct("{") {
+	if p.tok.Code == lexer.TokLBrace {
 		fn.Body = p.parseFunctionBody(fn)
 	} else {
 		// A concise body is an expression, represented as a synthesized return
 		// so that the compiler has only one shape to handle.
 		bodyStart := p.tok.Pos
 		expr := p.parseAssign()
-		fn.Body = []ast.Stmt{&ast.ReturnStmt{Arg: expr, Start: bodyStart}}
+		ret := p.nodes.returns.alloc()
+		ret.Arg, ret.Start = expr, bodyStart
+		fn.Body = p.nodes.oneStmt(ret)
 		fn.ExprBody = true
 		// A concise body ends wherever the expression did, which is just
 		// before whatever token follows.
@@ -395,58 +458,47 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 // both are parsed into the same cover list and reinterpreted afterwards.
 func (p *parser) parseParenOrArrow() ast.Expr {
 	start := p.tok.Pos
-	p.expectPunct("(")
+	p.expect(lexer.TokLParen, "(")
+
+	if p.tok.Code == lexer.TokRParen {
+		p.next()
+		if p.tok.Code == lexer.TokArrow && !p.tok.NewlineBefore && !p.noArrow {
+			return p.parseArrowBody(nil, start, false)
+		}
+		p.errorf("empty parentheses are only valid as an arrow parameter list")
+	}
 
 	saved := p.noIn
 	p.noIn = false
 
-	mark := p.nodes.exprs.begin()
+	var first ast.Expr
 	sawRest := false
-	trailingComma := false
-
-	for !p.isPunct(")") {
-		if p.isPunct("...") {
-			restStart := p.tok.Pos
-			p.next()
-			target := p.parseBindingTarget()
-			// `...x = 1` is never valid, in either reading.
-			if p.isPunct("=") {
-				p.errorf("a rest parameter cannot have a default value")
-			}
-			p.nodes.exprs.add(&ast.RestElement{Arg: target, Start: restStart})
-			sawRest = true
-			break
+	if p.tok.Code == lexer.TokEllipsis {
+		restStart := p.tok.Pos
+		p.next()
+		target := p.parseBindingTarget()
+		if p.tok.Code == lexer.TokAssign {
+			p.errorf("a rest parameter cannot have a default value")
 		}
-		p.nodes.exprs.add(p.parseAssign())
-		if !p.eatPunct(",") {
-			break
-		}
-		if p.isPunct(")") {
-			trailingComma = true
-			break
-		}
-	}
-	items := p.nodes.exprs.finish(mark)
-	p.noIn = saved
-	p.expectPunct(")")
-
-	if p.isPunct("=>") && !p.tok.NewlineBefore && !p.noArrow {
-		return p.parseArrowBody(p.paramsFromCover(items), start, false)
+		first = &ast.RestElement{Arg: target, Start: restStart}
+		sawRest = true
+	} else {
+		first = p.parseAssign()
 	}
 
-	// Not an arrow, so the forms that only parameters allow are errors.
-	switch {
-	case sawRest:
-		p.errorf("a rest element is only valid in a parameter list")
-	case trailingComma:
-		p.errorf("a trailing comma is only valid in a parameter list")
-	case len(items) == 0:
-		p.errorf("empty parentheses are only valid as an arrow parameter list")
-	}
-	if len(items) == 1 {
+	// Fast path: single parenthesized expression `(expr)` without a comma.
+	if p.tok.Code == lexer.TokRParen {
+		p.noIn = saved
+		p.next()
+		if p.tok.Code == lexer.TokArrow && !p.tok.NewlineBefore && !p.noArrow {
+			return p.parseArrowBody(p.paramsFromCover(p.nodes.oneExpr(first)), start, false)
+		}
+		if sawRest {
+			p.errorf("a rest element is only valid in a parameter list")
+		}
 		// Parenthesizing changes what an expression may be used for, so the
 		// nodes where it makes a difference remember it.
-		switch n := items[0].(type) {
+		switch n := first.(type) {
 		case *ast.Logical:
 			n.Paren = true
 		case *ast.Assign:
@@ -458,15 +510,56 @@ func (p *parser) parseParenOrArrow() ast.Expr {
 		case *ast.Ident:
 			n.SetParen()
 		}
-		return items[0]
+		return first
 	}
-	return &ast.Sequence{Exprs: items, Start: start}
+
+	mark := p.nodes.exprs.begin()
+	p.nodes.exprs.add(first)
+	trailingComma := false
+
+	for !sawRest && p.eat(lexer.TokComma) {
+		if p.tok.Code == lexer.TokRParen {
+			trailingComma = true
+			break
+		}
+		if p.tok.Code == lexer.TokEllipsis {
+			restStart := p.tok.Pos
+			p.next()
+			target := p.parseBindingTarget()
+			// `...x = 1` is never valid, in either reading.
+			if p.tok.Code == lexer.TokAssign {
+				p.errorf("a rest parameter cannot have a default value")
+			}
+			p.nodes.exprs.add(&ast.RestElement{Arg: target, Start: restStart})
+			sawRest = true
+			break
+		}
+		p.nodes.exprs.add(p.parseAssign())
+	}
+	items := p.nodes.exprs.finish(mark)
+	p.noIn = saved
+	p.expect(lexer.TokRParen, ")")
+
+	if p.tok.Code == lexer.TokArrow && !p.tok.NewlineBefore && !p.noArrow {
+		return p.parseArrowBody(p.paramsFromCover(items), start, false)
+	}
+
+	// Not an arrow, so the forms that only parameters allow are errors.
+	switch {
+	case sawRest:
+		p.errorf("a rest element is only valid in a parameter list")
+	case trailingComma:
+		p.errorf("a trailing comma is only valid in a parameter list")
+	}
+	return p.nodes.sequence(items, start)
 }
 
 // paramsFromCover reinterprets a parenthesized expression list as an arrow
 // function's parameters.
 func (p *parser) paramsFromCover(items []ast.Expr) []ast.Expr {
-	params := make([]ast.Expr, len(items))
+	if len(items) == 0 {
+		return nil
+	}
 	for _, item := range items {
 		// Arrow parameters may not contain a yield or await expression, even
 		// though the enclosing context permits one. The cover grammar parsed
@@ -480,12 +573,12 @@ func (p *parser) paramsFromCover(items []ast.Expr) []ast.Expr {
 			if i != len(items)-1 {
 				p.errorf("a rest parameter must be the last parameter")
 			}
-			params[i] = rest
+			items[i] = rest
 			continue
 		}
-		params[i] = p.toPattern(item, true)
+		items[i] = p.toPattern(item, true)
 	}
-	return params
+	return items
 }
 
 // tryParseAsyncFunction recognizes the three forms that the contextual keyword
@@ -818,13 +911,13 @@ func (p *parser) parseStaticBlock() []ast.Stmt {
 	p.noAwaitIdent = true
 	p.labels = nil
 
-	p.expectPunct("{")
+	p.expect(lexer.TokLBrace, "{")
 	// The compiler makes a function of it, which keeps its AST, in blocks
 	// of its own (arena.ownBlocks).
 	around := p.nodes.ownBlocks()
-	body := p.parseStatements(func() bool { return p.isPunct("}") })
+	body := p.parseStatements(endRBrace)
 	p.nodes.endOwnBlocks(around)
-	p.expectPunct("}")
+	p.expect(lexer.TokRBrace, "}")
 	return body
 }
 

@@ -23,125 +23,119 @@ func (p *parser) parseStatement() ast.Stmt {
 
 	start := p.tok.Pos
 
-	switch p.tok.Kind {
-	case lexer.Punct:
-		switch p.tok.Value {
-		case "{":
-			return p.parseBlock()
-		case ";":
-			p.next()
-			return &ast.EmptyStmt{Start: start}
-		}
-
-	case lexer.Keyword:
-		switch p.tok.Value {
-		case "var":
-			decl := p.parseVarDecl(ast.DeclVar)
-			p.semicolon()
-			return decl
-		case "function":
-			// A function declaration is not a Statement in the grammar, so it
-			// cannot be the lone body of an `if` or a loop.
-			return &ast.FuncDecl{Fn: p.parseFunction(ast.FuncNormal, true), Start: start}
-		case "class":
-			return &ast.ClassDecl{Class: p.parseClass(true), Start: start}
-		case "if":
-			return p.parseIf()
-		case "for":
-			return p.parseFor()
-		case "while":
-			return p.parseWhile()
-		case "do":
-			return p.parseDoWhile()
-		case "return":
-			return p.parseReturn()
-		case "break", "continue":
-			return p.parseBreakOrContinue()
-		case "throw":
-			return p.parseThrow()
-		case "try":
-			return p.parseTry()
-		case "switch":
-			return p.parseSwitch()
-		case "debugger":
-			p.next()
-			p.semicolon()
-			return &ast.DebuggerStmt{Start: start}
-		case "with":
-			return p.parseWith()
-		case "import":
-			// `import(` and `import.meta` are expressions, not declarations.
-			if p.module && !p.importIsExpression() {
-				return p.parseImportDecl()
-			}
-		case "export":
-			return p.parseExportDecl()
-		}
-
-	case lexer.Ident:
-		// A name written with escapes is not the contextual keyword: neither
-		// `\u006Cet x = 1` nor `\u0061sync function f() {}` is a declaration.
-		name := ""
-		if !p.tok.Escaped {
-			name = p.tok.Value
-		}
-		switch name {
-		case "let":
-			// `let` is only a declaration when what follows can begin a binding.
-			// Otherwise it is an ordinary identifier, so `let = 1` still works.
-			if !noLet && p.letStartsDeclaration() {
-				decl := p.parseVarDecl(ast.DeclLet)
-				p.semicolon()
-				return decl
-			}
-		case "using":
-			if listItem && p.usingStartsDeclaration(false) {
-				decl := p.parseVarDecl(ast.DeclUsing)
-				p.semicolon()
-				return decl
-			}
-		case "await":
-			if listItem && p.allowAwait && p.awaitUsingStartsDeclaration() {
-				p.next() // consume await
-				decl := p.parseVarDecl(ast.DeclAwaitUsing)
-				decl.Start = start
-				p.semicolon()
-				return decl
-			}
-		case "async":
-			// `async function` at statement level is a declaration.
-			m := p.mark()
-			p.next()
-			if p.isKeyword("function") && !p.tok.NewlineBefore {
-				p.next()
-				generator := p.eatPunct("*")
-				fn := p.parseFunctionRest(start, ast.FuncNormal, true, generator, true)
-				return &ast.FuncDecl{Fn: fn, Start: start}
-			}
-			p.reset(m)
-		}
-	}
-
-	if p.isKeyword("const") {
+	switch p.tok.Code {
+	case lexer.TokLBrace:
+		return p.parseBlock()
+	case lexer.TokSemi:
+		p.next()
+		return &ast.EmptyStmt{Start: start}
+	case lexer.KwVar:
+		decl := p.parseVarDecl(ast.DeclVar)
+		p.semicolon()
+		return decl
+	case lexer.KwConst:
 		decl := p.parseVarDecl(ast.DeclConst)
 		p.semicolon()
 		return decl
+	case lexer.KwFunction:
+		// A function declaration is not a Statement in the grammar, so it
+		// cannot be the lone body of an `if` or a loop.
+		fd := p.nodes.funcDecls.alloc()
+		fd.Fn, fd.Start = p.parseFunction(ast.FuncNormal, true), start
+		return fd
+	case lexer.KwClass:
+		return &ast.ClassDecl{Class: p.parseClass(true), Start: start}
+	case lexer.KwIf:
+		return p.parseIf()
+	case lexer.KwFor:
+		return p.parseFor()
+	case lexer.KwWhile:
+		return p.parseWhile()
+	case lexer.KwDo:
+		return p.parseDoWhile()
+	case lexer.KwReturn:
+		return p.parseReturn()
+	case lexer.KwBreak, lexer.KwContinue:
+		return p.parseBreakOrContinue()
+	case lexer.KwThrow:
+		return p.parseThrow()
+	case lexer.KwTry:
+		return p.parseTry()
+	case lexer.KwSwitch:
+		return p.parseSwitch()
+	case lexer.KwDebugger:
+		p.next()
+		p.semicolon()
+		return &ast.DebuggerStmt{Start: start}
+	case lexer.KwWith:
+		return p.parseWith()
+	case lexer.KwImport:
+		// `import(` and `import.meta` are expressions, not declarations.
+		if p.module && !p.importIsExpression() {
+			return p.parseImportDecl()
+		}
+	case lexer.KwExport:
+		return p.parseExportDecl()
 	}
 
-	// A labelled statement is an identifier followed by a colon.
-	if p.tok.Kind == lexer.Ident && p.colonMayFollow() {
-		m := p.mark()
-		tok := p.tok
-		name := tok.Value
-		p.next()
-		if p.isPunct(":") {
-			if tok.Escaped && lexer.IsReservedWord(name) {
-				p.errorAt(tok, "%q is a reserved word", name)
+	if p.tok.Kind == lexer.Ident {
+		// A name written with escapes is not the contextual keyword: neither
+		// `\u006Cet x = 1` nor `\u0061sync function f() {}` is a declaration.
+		if !p.tok.Escaped {
+			switch p.tok.Value {
+			case "let":
+				// `let` is only a declaration when what follows can begin a binding.
+				// Otherwise it is an ordinary identifier, so `let = 1` still works.
+				if !noLet && p.letStartsDeclaration() {
+					decl := p.parseVarDecl(ast.DeclLet)
+					p.semicolon()
+					return decl
+				}
+			case "using":
+				if listItem && p.usingStartsDeclaration(false) {
+					decl := p.parseVarDecl(ast.DeclUsing)
+					p.semicolon()
+					return decl
+				}
+			case "await":
+				if listItem && p.allowAwait && p.awaitUsingStartsDeclaration() {
+					p.next() // consume await
+					decl := p.parseVarDecl(ast.DeclAwaitUsing)
+					decl.Start = start
+					p.semicolon()
+					return decl
+				}
+			case "async":
+				// `async function` at statement level is a declaration.
+				m := p.mark()
+				p.next()
+				if p.tok.Code == lexer.KwFunction && !p.tok.NewlineBefore {
+					p.next()
+					generator := p.eat(lexer.TokStar)
+					fn := p.parseFunctionRest(start, ast.FuncNormal, true, generator, true)
+					fd := p.nodes.funcDecls.alloc()
+					fd.Fn, fd.Start = fn, start
+					return fd
+				}
+				p.reset(m)
 			}
-			p.next()
-			return p.parseLabeled(name, start, chain)
 		}
-		p.reset(m)
+
+		// A labelled statement is an identifier followed by a colon.
+		if p.colonMayFollow() {
+			m := p.mark()
+			tok := p.tok
+			name := tok.Value
+			p.next()
+			if p.tok.Code == lexer.TokColon {
+				if tok.Escaped && lexer.IsReservedWord(name) {
+					p.errorAt(tok, "%q is a reserved word", name)
+				}
+				p.next()
+				return p.parseLabeled(name, start, chain)
+			}
+			p.reset(m)
+		}
 	}
 
 	expr := p.parseExpr()
@@ -229,9 +223,9 @@ func (p *parser) awaitUsingStartsDeclaration() bool {
 // parseBlock parses a brace-enclosed statement list.
 func (p *parser) parseBlock() ast.Stmt {
 	start := p.tok.Pos
-	p.expectPunct("{")
-	body := p.parseStatements(func() bool { return p.isPunct("}") })
-	p.expectPunct("}")
+	p.expect(lexer.TokLBrace, "{")
+	body := p.parseStatements(endRBrace)
+	p.expect(lexer.TokRBrace, "}")
 	n := p.nodes.blocks.alloc()
 	n.Body, n.Start = body, start
 	return n
@@ -250,11 +244,7 @@ func (p *parser) parseVarDecl(kind ast.DeclKind) *ast.VarDecl {
 		nameTok := p.tok
 		target := p.parseBindingTarget()
 		if kind != ast.DeclVar {
-			var names []string
-			collectBindingNames(target, &names)
-			for _, n := range names {
-				p.checkLexicalBindingName(n, nameTok)
-			}
+			p.checkLexicalBindingTarget(target, nameTok)
 		}
 		if kind.IsUsing() {
 			// A using declaration binds names, not patterns: `using [x] = y`
@@ -264,7 +254,7 @@ func (p *parser) parseVarDecl(kind ast.DeclKind) *ast.VarDecl {
 			}
 		}
 		var init ast.Expr
-		if p.eatPunct("=") {
+		if p.eat(lexer.TokAssign) {
 			init = p.parseAssign()
 		} else {
 			switch target.(type) {
@@ -285,7 +275,7 @@ func (p *parser) parseVarDecl(kind ast.DeclKind) *ast.VarDecl {
 			}
 		}
 		p.nodes.decls.add(ast.Declarator{Target: target, Init: init})
-		if !p.eatPunct(",") {
+		if !p.eat(lexer.TokComma) {
 			break
 		}
 	}
@@ -297,14 +287,14 @@ func (p *parser) parseVarDecl(kind ast.DeclKind) *ast.VarDecl {
 func (p *parser) parseIf() ast.Stmt {
 	start := p.tok.Pos
 	p.next()
-	p.expectPunct("(")
+	p.expect(lexer.TokLParen, "(")
 	test := p.parseExpr()
-	p.expectPunct(")")
+	p.expect(lexer.TokRParen, ")")
 
 	stmt := p.nodes.ifs.alloc()
 	stmt.Test, stmt.Start = test, start
 	stmt.Cons = p.parseSubStatement(true)
-	if p.eatKeyword("else") {
+	if p.eat(lexer.KwElse) {
 		stmt.Alt = p.parseSubStatement(true)
 	}
 	return stmt
@@ -357,16 +347,18 @@ func (p *parser) parseSubStatement(allowFunction bool) ast.Stmt {
 func (p *parser) parseWhile() ast.Stmt {
 	start := p.tok.Pos
 	p.next()
-	p.expectPunct("(")
+	p.expect(lexer.TokLParen, "(")
 	test := p.parseExpr()
-	p.expectPunct(")")
+	p.expect(lexer.TokRParen, ")")
 
 	wasLoop := p.inLoop
 	p.inLoop = true
 	body := p.parseSubStatement(false)
 	p.inLoop = wasLoop
 
-	return &ast.WhileStmt{Test: test, Body: body, Start: start}
+	stmt := p.nodes.whiles.alloc()
+	stmt.Test, stmt.Body, stmt.Start = test, body, start
+	return stmt
 }
 
 // parseDoWhile parses a do-while loop.
@@ -514,17 +506,18 @@ func (p *parser) parseFor() ast.Stmt {
 
 	// A three-clause for. Its test and update clauses allow `in` again.
 	p.noIn = savedNoIn
-	p.expectPunct(";")
+	p.expect(lexer.TokSemi, ";")
 
-	stmt := &ast.ForStmt{Init: init, Start: start}
-	if !p.isPunct(";") {
+	stmt := p.nodes.fors.alloc()
+	stmt.Init, stmt.Start = init, start
+	if p.tok.Code != lexer.TokSemi {
 		stmt.Test = p.parseExpr()
 	}
-	p.expectPunct(";")
-	if !p.isPunct(")") {
+	p.expect(lexer.TokSemi, ";")
+	if p.tok.Code != lexer.TokRParen {
 		stmt.Update = p.parseExpr()
 	}
-	p.expectPunct(")")
+	p.expect(lexer.TokRParen, ")")
 
 	wasLoop := p.inLoop
 	p.inLoop = true
@@ -556,7 +549,7 @@ func (p *parser) parseReturn() ast.Stmt {
 
 	stmt := p.nodes.returns.alloc()
 	stmt.Start = start
-	if !p.isPunct(";") && !p.canInsertSemicolon() {
+	if p.tok.Code != lexer.TokSemi && !p.canInsertSemicolon() {
 		stmt.Arg = p.parseExpr()
 	}
 	p.semicolon()
@@ -566,7 +559,7 @@ func (p *parser) parseReturn() ast.Stmt {
 // parseBreakOrContinue parses break and continue, with their optional labels.
 func (p *parser) parseBreakOrContinue() ast.Stmt {
 	start := p.tok.Pos
-	isBreak := p.tok.Value == "break"
+	isBreak := p.tok.Code == lexer.KwBreak
 	p.next()
 
 	label := ""
@@ -594,9 +587,13 @@ func (p *parser) parseBreakOrContinue() ast.Stmt {
 	p.semicolon()
 
 	if isBreak {
-		return &ast.BreakStmt{Label: label, Start: start}
+		stmt := p.nodes.breaks.alloc()
+		stmt.Label, stmt.Start = label, start
+		return stmt
 	}
-	return &ast.ContinueStmt{Label: label, Start: start}
+	stmt := p.nodes.continues.alloc()
+	stmt.Label, stmt.Start = label, start
+	return stmt
 }
 
 // parseThrow parses a throw statement, which is restricted: the operand must
@@ -609,7 +606,9 @@ func (p *parser) parseThrow() ast.Stmt {
 	}
 	arg := p.parseExpr()
 	p.semicolon()
-	return &ast.ThrowStmt{Arg: arg, Start: start}
+	stmt := p.nodes.throws.alloc()
+	stmt.Arg, stmt.Start = arg, start
+	return stmt
 }
 
 // parseTry parses a try statement.
@@ -617,30 +616,31 @@ func (p *parser) parseTry() ast.Stmt {
 	start := p.tok.Pos
 	p.next()
 
-	stmt := &ast.TryStmt{Start: start}
-	p.expectPunct("{")
-	stmt.Block = p.parseStatements(func() bool { return p.isPunct("}") })
-	p.expectPunct("}")
+	stmt := p.nodes.trys.alloc()
+	stmt.Start = start
+	p.expect(lexer.TokLBrace, "{")
+	stmt.Block = p.parseStatements(endRBrace)
+	p.expect(lexer.TokRBrace, "}")
 
-	if p.isKeyword("catch") {
+	if p.tok.Code == lexer.KwCatch {
 		clauseStart := p.tok.Pos
 		p.next()
 		clause := &ast.CatchClause{Start: clauseStart}
 		// The binding is optional: `catch { }` is legal.
-		if p.eatPunct("(") {
+		if p.eat(lexer.TokLParen) {
 			clause.Param = p.parseBindingTarget()
-			p.expectPunct(")")
+			p.expect(lexer.TokRParen, ")")
 		}
-		p.expectPunct("{")
-		clause.Body = p.parseStatements(func() bool { return p.isPunct("}") })
-		p.expectPunct("}")
+		p.expect(lexer.TokLBrace, "{")
+		clause.Body = p.parseStatements(endRBrace)
+		p.expect(lexer.TokRBrace, "}")
 		stmt.Catch = clause
 	}
 
-	if p.eatKeyword("finally") {
-		p.expectPunct("{")
-		stmt.Finally = p.parseStatements(func() bool { return p.isPunct("}") })
-		p.expectPunct("}")
+	if p.eat(lexer.KwFinally) {
+		p.expect(lexer.TokLBrace, "{")
+		stmt.Finally = p.parseStatements(endRBrace)
+		p.expect(lexer.TokRBrace, "}")
 		// An empty finally block is legal but indistinguishable from none, so
 		// record it explicitly.
 		if stmt.Finally == nil {
@@ -658,23 +658,27 @@ func (p *parser) parseTry() ast.Stmt {
 func (p *parser) parseSwitch() ast.Stmt {
 	start := p.tok.Pos
 	p.next()
-	p.expectPunct("(")
+	p.expect(lexer.TokLParen, "(")
 	disc := p.parseExpr()
-	p.expectPunct(")")
-	p.expectPunct("{")
+	p.expect(lexer.TokRParen, ")")
+	p.expect(lexer.TokLBrace, "{")
 
 	wasSwitch := p.inSwitch
 	p.inSwitch = true
 
-	stmt := &ast.SwitchStmt{Disc: disc, Start: start}
+	stmt := p.nodes.switches.alloc()
+	stmt.Disc, stmt.Start = disc, start
+	mark := p.nodes.cases.begin()
 	sawDefault := false
-	for !p.isPunct("}") {
+	for p.tok.Code != lexer.TokRBrace {
 		caseStart := p.tok.Pos
 		var test ast.Expr
-		switch {
-		case p.eatKeyword("case"):
+		switch p.tok.Code {
+		case lexer.KwCase:
+			p.next()
 			test = p.parseExpr()
-		case p.eatKeyword("default"):
+		case lexer.KwDefault:
+			p.next()
 			if sawDefault {
 				p.errorf("a switch may have only one default clause")
 			}
@@ -682,18 +686,17 @@ func (p *parser) parseSwitch() ast.Stmt {
 		default:
 			p.errorf("expected \"case\" or \"default\"")
 		}
-		p.expectPunct(":")
+		p.expect(lexer.TokColon, ":")
 
 		// A clause body runs until the next clause or the closing brace. It
 		// may not hold a using declaration: control can enter the case block
 		// part-way through, past one.
-		body := p.parseStatementList(func() bool {
-			return p.isPunct("}") || p.isKeyword("case") || p.isKeyword("default")
-		}, false)
-		stmt.Cases = append(stmt.Cases, ast.SwitchCase{Test: test, Body: body, Start: caseStart})
+		body := p.parseStatementList(endSwitchClause, false)
+		p.nodes.cases.add(ast.SwitchCase{Test: test, Body: body, Start: caseStart})
 	}
-	p.expectPunct("}")
+	p.expect(lexer.TokRBrace, "}")
 	p.inSwitch = wasSwitch
+	stmt.Cases = p.nodes.cases.finish(mark)
 	return stmt
 }
 
@@ -777,30 +780,31 @@ func (p *parser) importIsExpression() bool {
 	return p.isPunct("(") || p.isPunct(".")
 }
 
-// collectBindingNames gathers the identifiers a binding target introduces.
-func collectBindingNames(target ast.Expr, out *[]string) {
+// checkLexicalBindingTarget validates every binding identifier introduced by
+// target without allocating an intermediate name slice.
+func (p *parser) checkLexicalBindingTarget(target ast.Expr, tok lexer.Token) {
 	switch n := target.(type) {
 	case *ast.Ident:
-		*out = append(*out, n.Name)
+		p.checkLexicalBindingName(n.Name, tok)
 	case *ast.ArrayPattern:
 		for _, el := range n.Elements {
 			if el != nil {
-				collectBindingNames(el, out)
+				p.checkLexicalBindingTarget(el, tok)
 			}
 		}
 		if n.Rest != nil {
-			collectBindingNames(n.Rest, out)
+			p.checkLexicalBindingTarget(n.Rest, tok)
 		}
 	case *ast.ObjectPattern:
 		for _, prop := range n.Props {
-			collectBindingNames(prop.Value, out)
+			p.checkLexicalBindingTarget(prop.Value, tok)
 		}
 		if n.Rest != nil {
-			collectBindingNames(n.Rest, out)
+			p.checkLexicalBindingTarget(n.Rest, tok)
 		}
 	case *ast.AssignPattern:
-		collectBindingNames(n.Target, out)
+		p.checkLexicalBindingTarget(n.Target, tok)
 	case *ast.RestElement:
-		collectBindingNames(n.Arg, out)
+		p.checkLexicalBindingTarget(n.Arg, tok)
 	}
 }

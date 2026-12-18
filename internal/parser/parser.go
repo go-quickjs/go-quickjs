@@ -250,9 +250,9 @@ type parserMark struct {
 	lineStart int
 	prevEnd   int
 	tok       lexer.Token
-	// exprs, stmts and decls are where the lists being built stood, which a
-	// rewind after an error abandons back to.
-	exprs, stmts, decls, props int
+	// exprs, stmts, decls, props and cases are where the lists being built
+	// stood, which a rewind after an error abandons back to.
+	exprs, stmts, decls, props, cases int
 	// patternOnly is how many object literals legal only as patterns had
 	// been read, which a rewind forgets the rest of.
 	patternOnly int
@@ -269,6 +269,7 @@ func (p *parser) mark() parserMark {
 		stmts:       p.nodes.stmts.begin(),
 		decls:       p.nodes.decls.begin(),
 		props:       p.nodes.props.begin(),
+		cases:       p.nodes.cases.begin(),
 		patternOnly: len(p.patternOnly),
 	}
 }
@@ -281,6 +282,7 @@ func (p *parser) reset(m parserMark) {
 	p.nodes.stmts.truncate(m.stmts)
 	p.nodes.decls.truncate(m.decls)
 	p.nodes.props.truncate(m.props)
+	p.nodes.cases.truncate(m.cases)
 	clear(p.patternOnly[m.patternOnly:])
 	p.patternOnly = p.patternOnly[:m.patternOnly]
 }
@@ -350,10 +352,15 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 		p.lex.AllowHTMLComments()
 	}
 	p.next()
-	body := p.parseDirectivePrologue(func() bool { return p.tok.Kind == lexer.EOF })
+	body := p.parseDirectivePrologue(endEOF)
 	// A module's top level may hold using declarations, and a script's may
 	// not: nothing would dispose of them before the next script ran.
-	body = append(body, p.parseStatementList(func() bool { return p.tok.Kind == lexer.EOF }, p.module)...)
+	rest := p.parseStatementList(endEOF, p.module)
+	if len(body) == 0 {
+		body = rest
+	} else {
+		body = append(body, rest...)
+	}
 
 	if p.module {
 		p.checkModule(body)
@@ -426,6 +433,26 @@ func (p *parser) unexpected() {
 	p.errorf("unexpected %s", p.tok)
 }
 
+// is reports whether the current token has the given TokCode.
+func (p *parser) is(c lexer.TokCode) bool { return p.tok.Code == c }
+
+// eat consumes the current token if it has the given TokCode.
+func (p *parser) eat(c lexer.TokCode) bool {
+	if p.tok.Code == c {
+		p.next()
+		return true
+	}
+	return false
+}
+
+// expect consumes a token with the given TokCode or fails with want.
+func (p *parser) expect(c lexer.TokCode, want string) {
+	if p.tok.Code != c {
+		p.errorf("expected %q but found %s", want, p.tok)
+	}
+	p.next()
+}
+
 // isPunct reports whether the current token is the given punctuator.
 func (p *parser) isPunct(v string) bool { return p.tok.IsPunct(v) }
 
@@ -493,10 +520,11 @@ func (p *parser) expectKeyword(v string) {
 // insertion rules: a semicolon is inserted before a token that begins a new
 // line, before '}', and at end of input.
 func (p *parser) semicolon() {
-	if p.eatPunct(";") {
+	if p.tok.Code == lexer.TokSemi {
+		p.next()
 		return
 	}
-	if p.isPunct("}") || p.tok.Kind == lexer.EOF || p.tok.NewlineBefore {
+	if p.tok.Code == lexer.TokRBrace || p.tok.Kind == lexer.EOF || p.tok.NewlineBefore {
 		return
 	}
 	p.errorf("expected ';' but found %s", p.tok)
@@ -505,7 +533,7 @@ func (p *parser) semicolon() {
 // canInsertSemicolon reports whether ASI would apply at the current token,
 // which the restricted productions use to decide whether an operand follows.
 func (p *parser) canInsertSemicolon() bool {
-	return p.isPunct("}") || p.tok.Kind == lexer.EOF || p.tok.NewlineBefore
+	return p.tok.Code == lexer.TokRBrace || p.tok.Kind == lexer.EOF || p.tok.NewlineBefore
 }
 
 // ---------------------------------------------------------------------------
@@ -579,7 +607,7 @@ func (p *parser) checkBindingName(name string, tok lexer.Token) {
 	// `\u0069f` is not the keyword `if`. It is still not a legal identifier
 	// though -- the restriction is on the name, not on how it was spelled --
 	// so it is caught here rather than by the keyword check.
-	if lexer.IsReservedWord(name) {
+	if (tok.Escaped || tok.Kind != lexer.Ident) && lexer.IsReservedWord(name) {
 		p.errorAt(tok, "%q is a reserved word", name)
 	}
 	if p.strict {
@@ -629,25 +657,47 @@ func (p *parser) checkLabelName(name string, tok lexer.Token) {
 // Directive prologues
 // ---------------------------------------------------------------------------
 
+// stmtListEnd identifies what terminates a statement list, avoiding a closure
+// allocation and indirect call on every block and function body.
+type stmtListEnd uint8
+
+const (
+	endEOF stmtListEnd = iota
+	endRBrace
+	endSwitchClause
+)
+
+func (p *parser) atListEnd(end stmtListEnd) bool {
+	if p.tok.Kind == lexer.EOF {
+		return true
+	}
+	switch end {
+	case endRBrace:
+		return p.tok.Code == lexer.TokRBrace
+	case endSwitchClause:
+		c := p.tok.Code
+		return c == lexer.TokRBrace || c == lexer.KwCase || c == lexer.KwDefault
+	}
+	return false
+}
+
 // parseDirectivePrologue consumes the leading string-literal statements of a
 // script or function body, enabling strict mode if "use strict" appears.
 //
 // The directives must be recognized before the rest of the body is parsed,
 // because strict mode changes which identifiers are legal and how octal
 // literals are treated.
-func (p *parser) parseDirectivePrologue(atEnd func() bool) []ast.Stmt {
-	var out []ast.Stmt
+func (p *parser) parseDirectivePrologue(end stmtListEnd) []ast.Stmt {
 	p.sawUseStrict = false
+	if p.tok.Kind != lexer.String || p.atListEnd(end) {
+		return nil
+	}
+	var out []ast.Stmt
 	// A directive written with an escape that predates strict mode is an error
 	// as soon as the prologue turns strict -- even when the directive came
 	// first, since the rule is about the body as a whole.
 	var legacyTok lexer.Token
-	defer func() {
-		if p.strict && legacyTok.Kind == lexer.String {
-			p.errorAt(legacyTok, "this escape sequence is not allowed in strict mode")
-		}
-	}()
-	for !atEnd() {
+	for !p.atListEnd(end) {
 		if p.tok.Kind != lexer.String {
 			break
 		}
@@ -680,12 +730,15 @@ func (p *parser) parseDirectivePrologue(atEnd func() bool) []ast.Stmt {
 			p.sawUseStrict = true
 		}
 	}
+	if p.strict && legacyTok.Kind == lexer.String {
+		p.errorAt(legacyTok, "this escape sequence is not allowed in strict mode")
+	}
 	return out
 }
 
-// parseStatements parses statements until atEnd reports true.
-func (p *parser) parseStatements(atEnd func() bool) []ast.Stmt {
-	return p.parseStatementList(atEnd, true)
+// parseStatements parses statements until end is reached.
+func (p *parser) parseStatements(end stmtListEnd) []ast.Stmt {
+	return p.parseStatementList(end, true)
 }
 
 // parseStatementList parses the items of a statement list, which may be using
@@ -693,18 +746,15 @@ func (p *parser) parseStatements(atEnd func() bool) []ast.Stmt {
 //
 // Where one may not be, `using x = y` is not a declaration at all, and fails
 // to parse as the expression it then has to be.
-func (p *parser) parseStatementList(atEnd func() bool, allowUsing bool) []ast.Stmt {
+func (p *parser) parseStatementList(end stmtListEnd, allowUsing bool) []ast.Stmt {
 	saved := p.usingAllowed
 	p.usingAllowed = allowUsing
-	defer func() { p.usingAllowed = saved }()
 	mark := p.nodes.stmts.begin()
-	for !atEnd() {
-		if p.tok.Kind == lexer.EOF {
-			break
-		}
+	for !p.atListEnd(end) {
 		p.listItem = true
 		p.nodes.stmts.add(p.parseStatement())
 	}
+	p.usingAllowed = saved
 	return p.nodes.stmts.finish(mark)
 }
 
