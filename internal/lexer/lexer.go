@@ -422,6 +422,18 @@ func (l *Lexer) skipLineCommentFrom(pos int) int {
 
 func isLineTerminatorByte(c byte) bool { return c == '\n' || c == '\r' }
 
+// stringStops are the bytes a double-quoted and a single-quoted string
+// literal's scan stops at: its quote, a backslash, LF, CR and 0xE2, which
+// U+2028 and U+2029 begin with.
+var stringStops = func() (t [2][256]bool) {
+	for i, q := range []byte{'"', '\''} {
+		for _, c := range []byte{q, '\\', '\n', '\r', 0xE2} {
+			t[i][c] = true
+		}
+	}
+	return t
+}()
+
 // lineTerminatorWidth reports the width in bytes of a line terminator starting
 // at i, or 0 if there is none.
 //
@@ -1151,14 +1163,22 @@ func (l *Lexer) scanTemplate(tok *Token, head bool) error {
 			l.newline()
 		default:
 			r, size := l.peekRune()
-			if r == utf8.RuneError && size == 1 {
-				// Ill-formed text, which the value has U+FFFD for.
-				differs = l.startCooked(differs, begin)
+			separator := false
+			if r >= utf8.RuneSelf {
+				if r == utf8.RuneError && size == 1 {
+					// Ill-formed text, which the value has U+FFFD for.
+					differs = l.startCooked(differs, begin)
+				}
+				// U+2028 and U+2029 end a line, and stay in the value.
+				separator = r == 0x2028 || r == 0x2029
 			}
 			if differs {
 				cooked.writeRune(r)
 			}
 			l.pos += size
+			if separator {
+				l.newline()
+			}
 		}
 	}
 }
@@ -1190,9 +1210,17 @@ func (l *Lexer) scanString(tok *Token, quote byte) error {
 	pos := start + 1
 	l.legacyEscape = false
 
+	stops := &stringStops[0]
+	if quote == '\'' {
+		stops = &stringStops[1]
+	}
 	// Fast path: scan for the closing quote with no escapes.
 	for pos < n {
 		c := src[pos]
+		if !stops[c] {
+			pos++
+			continue
+		}
 		if c == quote {
 			l.pos = pos + 1
 			tok.Kind = String
@@ -1207,10 +1235,25 @@ func (l *Lexer) scanString(tok *Token, quote byte) error {
 			l.pos = pos
 			return l.errf(start, "unterminated string literal")
 		}
-		pos++
+		pos = l.stringSeparator(pos)
 	}
 	l.pos = pos
 	return l.errf(start, "unterminated string literal")
+}
+
+// stringSeparator steps over the byte at pos of a string literal, a stop
+// that is none of its quote, a backslash or a line break: 0xE2, which
+// begins U+2028 and U+2029. Those may stand in a string literal, and end
+// a line there as anywhere. It returns the position past what it stepped
+// over.
+func (l *Lexer) stringSeparator(pos int) int {
+	src := l.src
+	if pos+2 < len(src) && src[pos+1] == 0x80 && (src[pos+2] == 0xA8 || src[pos+2] == 0xA9) {
+		l.pos = pos + 3
+		l.newline()
+		return pos + 3
+	}
+	return pos + 1
 }
 
 func (l *Lexer) scanStringEscaped(tok *Token, quote byte, start, pos int) error {
@@ -1259,6 +1302,11 @@ func (l *Lexer) scanStringEscaped(tok *Token, quote byte, start, pos int) error 
 		if c == '\n' || c == '\r' {
 			l.pos = pos
 			return l.errf(start, "unterminated string literal")
+		}
+		if c == 0xE2 {
+			// The separator's bytes stay in the chunk, and so in the value.
+			pos = l.stringSeparator(pos)
+			continue
 		}
 		pos++
 	}

@@ -84,18 +84,51 @@ func NewScript(name, text string) *Script {
 
 // lines is the offset at which each line begins.
 func (s *Script) lines() []int32 {
-	s.lineOnce.Do(func() {
-		s.lineStarts = make([]int32, 1, 1+strings.Count(s.text, "\n"))
+	s.lineOnce.Do(func() { s.lineStarts = lineStartsOf(s.text) })
+	return s.lineStarts
+}
+
+// lineStartsOf is the offset at which each line of text begins. A line
+// ends at each of the language's line terminators, as the lexer counts
+// them for a syntax error's line: LF, CR, U+2028 and U+2029, a CR followed
+// by LF ending one line. Text with no CR, U+2028 or U+2029 is split at its
+// LFs by IndexByte.
+func lineStartsOf(text string) []int32 {
+	lf := strings.Count(text, "\n")
+	others := strings.Count(text, "\r") + strings.Count(text, "\u2028") + strings.Count(text, "\u2029")
+	if others > 0 {
+		others -= strings.Count(text, "\r\n")
+	}
+	starts := make([]int32, 1, 1+lf+others)
+	if others == 0 && strings.IndexByte(text, '\r') < 0 {
 		for p := 0; ; {
-			i := strings.IndexByte(s.text[p:], '\n')
+			i := strings.IndexByte(text[p:], '\n')
 			if i < 0 {
-				return
+				return starts
 			}
 			p += i + 1
-			s.lineStarts = append(s.lineStarts, int32(p))
+			starts = append(starts, int32(p))
 		}
-	})
-	return s.lineStarts
+	}
+	for i := 0; i < len(text); {
+		switch c := text[i]; {
+		case c == '\n':
+			i++
+		case c == '\r':
+			i++
+			if i < len(text) && text[i] == '\n' {
+				i++
+			}
+		case c == 0xE2 && i+2 < len(text) && text[i+1] == 0x80 && (text[i+2] == 0xA8 || text[i+2] == 0xA9):
+			// U+2028 and U+2029, encoded.
+			i += 3
+		default:
+			i++
+			continue
+		}
+		starts = append(starts, int32(i))
+	}
+	return starts
 }
 
 // Offsets are where the script's text is placed within a larger file: how

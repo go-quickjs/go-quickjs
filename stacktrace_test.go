@@ -2,7 +2,9 @@ package quickjs_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -585,4 +587,54 @@ var r = []
 for (var [f, v] of [[first], [sw, 2], [bl], [pa]]) try { f(v) } catch (e) { r.push(e.stack.split(String.fromCharCode(10))[1].trim()) }
 r.join(" | ")`,
 		"at first (<eval>:1:20) | at sw (<eval>:2:69) | at bl (<eval>:3:24) | at pa (<eval>:4:18)")
+}
+
+// TestStackLinesEndAtEveryLineTerminator pins a stack's line and column
+// after each line terminator -- LF, CR, CR LF as one, U+2028, U+2029 -- in
+// code, a comment, a string or template literal and after two of them, in
+// a script and in an indirect eval's code. Each answer is Node's, from
+// vm.runInThisContext and (0, eval). Counting LF alone, a position after
+// any other was on the line before.
+func TestStackLinesEndAtEveryLineTerminator(t *testing.T) {
+	t.Parallel()
+	terms := []struct{ name, text string }{
+		{"LF", "\n"}, {"CR", "\r"}, {"CRLF", "\r\n"}, {"LS", "\u2028"}, {"PS", "\u2029"},
+	}
+	places := []struct {
+		name, src, want string
+		// separatorsOnly is a place where a raw LF or CR is a syntax error.
+		separatorsOnly bool
+	}{
+		{"code", `var x = 1;%[1]svar e = new Error("m");`, "2:9", false},
+		{"comment", `/*%[1]s*/ var e = new Error("m");`, "2:12", false},
+		{"string", `var s = "a%[1]sb"; var e = new Error("m");`, "2:13", true},
+		{"template", "var s = `a%[1]sb`; var e = new Error(\"m\");", "2:13", false},
+		{"twice", `var x = 1;%[1]s%[1]svar e = new Error("m");`, "3:9", false},
+	}
+	for _, p := range places {
+		for _, tm := range terms {
+			if p.separatorsOnly && (tm.name == "LF" || tm.name == "CR" || tm.name == "CRLF") {
+				continue
+			}
+			src := fmt.Sprintf(p.src, tm.text)
+			quoted, err := json.Marshal(src + " e.stack")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := quickjs.New()
+			script, err := rt.Eval(src + ` /<eval>:(\d+:\d+)$/.exec(e.stack.split("\n")[1])[1]`)
+			if err != nil {
+				t.Errorf("%s %s, script: %v", p.name, tm.name, err)
+			} else if got := script.String(); got != p.want {
+				t.Errorf("%s %s, script: at %s, want %s", p.name, tm.name, got, p.want)
+			}
+			eval, err := rt.Eval(`/, <anonymous>:(\d+:\d+)\)$/.exec((0, eval)(` + string(quoted) + `).split("\n")[1])[1]`)
+			if err != nil {
+				t.Errorf("%s %s, eval: %v", p.name, tm.name, err)
+			} else if got := eval.String(); got != p.want {
+				t.Errorf("%s %s, eval: at %s, want %s", p.name, tm.name, got, p.want)
+			}
+			rt.Close()
+		}
+	}
 }
