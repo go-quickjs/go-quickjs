@@ -36,20 +36,25 @@ const (
 
 func (s *slab[T]) alloc() *T {
 	if len(s.buf) == cap(s.buf) {
-		switch {
-		case s.nextCap == 0:
-			s.nextCap = slabMin
-		case s.nextCap < slabMax:
-			s.nextCap *= 2
-		}
-		// Start a new block rather than growing the old one, so that every
-		// pointer already handed out stays valid.
-		s.buf = make([]T, 0, s.nextCap)
+		s.grow()
 	}
 	// A block is zero from its make to its capacity.
 	n := len(s.buf)
 	s.buf = s.buf[:n+1]
 	return &s.buf[n]
+}
+
+//go:noinline
+func (s *slab[T]) grow() {
+	switch {
+	case s.nextCap == 0:
+		s.nextCap = slabMin
+	case s.nextCap < slabMax:
+		s.nextCap *= 2
+	}
+	// Start a new block rather than growing the old one, so that every
+	// pointer already handed out stays valid.
+	s.buf = make([]T, 0, s.nextCap)
 }
 
 // lists builds the lists of a syntax tree -- arguments, statements,

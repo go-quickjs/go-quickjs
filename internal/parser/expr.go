@@ -109,13 +109,31 @@ func (p *parser) parseAssign() ast.Expr {
 		if arrow := p.tryParseSingleParamArrow(); arrow != nil {
 			res = arrow
 		} else {
-			res = p.parseAssignFrom(p.parseConditional())
+			res = p.parseUnary()
+			if binPrec[p.tok.Code] > 0 {
+				res = p.parseBinaryFrom(res, 0)
+			}
+			if p.tok.Code == lexer.TokQuestion {
+				res = p.parseConditionalFrom(res)
+			}
+			if isAssignCode(p.tok.Code) {
+				res = p.parseAssignFrom(res)
+			}
 		}
 	default:
 		// The parenthesized arrow form does not need handling here: parseParenOrArrow
 		// consumes the `=>` itself, because it is the only place that still holds
 		// the cover list needed to reinterpret the parentheses as parameters.
-		res = p.parseAssignFrom(p.parseConditional())
+		res = p.parseUnary()
+		if binPrec[p.tok.Code] > 0 {
+			res = p.parseBinaryFrom(res, 0)
+		}
+		if p.tok.Code == lexer.TokQuestion {
+			res = p.parseConditionalFrom(res)
+		}
+		if isAssignCode(p.tok.Code) {
+			res = p.parseAssignFrom(res)
+		}
 	}
 
 	p.noArrow, p.noPrivateName = savedArrow, savedPrivate
@@ -298,7 +316,10 @@ func (p *parser) parseBinaryFrom(left ast.Expr, minPrec int) ast.Expr {
 			// below the node it joins left in.
 			peak := p.peak
 			p.peak = p.depth
-			right = p.parseBinaryFrom(p.parseOperandAt(prec), prec)
+			right = p.parseOperandAt(prec)
+			if int(binPrec[p.tok.Code]) > prec {
+				right = p.parseBinaryFrom(right, prec)
+			}
 			p.peak = max(p.peak, peak)
 		}
 
@@ -464,7 +485,15 @@ func (p *parser) parseLeftHandSide() ast.Expr {
 	} else {
 		expr = p.parsePrimary()
 	}
-	return p.parseCallTail(p.parseMemberTail(expr, true), true)
+	c := p.tok.Code
+	if c == lexer.TokDot || c == lexer.TokLBracket || p.startsTemplate() {
+		expr = p.parseMemberTailIn(expr, true, false)
+		c = p.tok.Code
+	}
+	if c == lexer.TokLParen || c == lexer.TokOptChain {
+		expr = p.parseCallTail(expr, true)
+	}
+	return expr
 }
 
 // bareArrow reports whether e is an arrow function that has just ended, not

@@ -447,9 +447,14 @@ func (p *parser) eat(c lexer.TokCode) bool {
 // expect consumes a token with the given TokCode or fails with want.
 func (p *parser) expect(c lexer.TokCode, want string) {
 	if p.tok.Code != c {
-		p.errorf("expected %q but found %s", want, p.tok)
+		p.expectFail(want)
 	}
 	p.next()
+}
+
+//go:noinline
+func (p *parser) expectFail(want string) {
+	p.errorf("expected %q but found %s", want, p.tok)
 }
 
 // isPunct reports whether the current token is the given punctuator.
@@ -526,6 +531,11 @@ func (p *parser) semicolon() {
 	if p.tok.Code == lexer.TokRBrace || p.tok.Kind == lexer.EOF || p.tok.NewlineBefore {
 		return
 	}
+	p.semicolonFail()
+}
+
+//go:noinline
+func (p *parser) semicolonFail() {
 	p.errorf("expected ';' but found %s", p.tok)
 }
 
