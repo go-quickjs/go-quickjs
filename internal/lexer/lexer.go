@@ -84,14 +84,20 @@ func (l *Lexer) AllowHTMLComments() { l.html = true }
 
 // New returns a Lexer over src.
 func New(src string) *Lexer {
-	// Skip a UTF-8 BOM; it is whitespace per the spec but confuses the scanner.
-	src = strings.TrimPrefix(src, "\uFEFF")
 	l := &Lexer{src: src, line: 1}
+	// A UTF-8 BOM is skipped, the first line starting after it, so that a
+	// hashbang may follow it and its columns are counted without it. The
+	// positions are src's still, which the compiler slices a function's
+	// text from.
+	if strings.HasPrefix(src, "\uFEFF") {
+		l.pos = len("\uFEFF")
+		l.lineStart = l.pos
+	}
 	// A hashbang is a comment, and only at the very start: it is there so that
 	// a script can be run directly by a shell, which is why nothing may precede
 	// it -- not even whitespace.
-	if strings.HasPrefix(src, "#!") {
-		l.pos = 2
+	if strings.HasPrefix(src[l.pos:], "#!") {
+		l.pos += 2
 		for !l.atEnd() {
 			r, size := l.peekRune()
 			if r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029 {

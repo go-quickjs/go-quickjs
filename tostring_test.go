@@ -64,6 +64,30 @@ func TestFunctionToString(t *testing.T) {
 	}
 }
 
+// A source that starts with a byte order mark has its functions' text where
+// the mark leaves it: the positions the parser gives are the source's, mark
+// included, which the text is cut from.
+func TestFunctionToStringAfterAByteOrderMark(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ src, want string }{
+		{"\ufefffunction f(a) { return a } f.toString()", "function f(a) { return a }"},
+		{"\ufeff#!hashbang\n(() => 2).toString()", "() => 2"},
+		{`eval("\ufeff(() => 1)").toString()`, "() => 1"},
+		{`(0, eval)("\ufeff  (function g(a) { return a })").toString()`, "function g(a) { return a }"},
+		{`new Function("\ufeffreturn () => 3")().toString()`, "() => 3"},
+	}
+	for _, tc := range cases {
+		rt := quickjs.New()
+		v, err := rt.Eval(tc.src)
+		if err != nil {
+			t.Errorf("%q: %v", tc.src, err)
+		} else if got := v.String(); got != tc.want {
+			t.Errorf("%q = %q, want %q", tc.src, got, tc.want)
+		}
+		rt.Close()
+	}
+}
+
 // Only an object is asked for the symbol method that would stand in for a
 // pattern: a primitive would find one on its own prototype, which is not
 // something the caller supplied.
