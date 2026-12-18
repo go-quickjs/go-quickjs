@@ -65,6 +65,16 @@ TEXT ·nativeTableAddr(SB), NOSPLIT, $0-8
 	MOVQ AX, ret+0(FP)
 	RET
 
+// On windows, where its TLS load makes nativeCallH 96 bytes, nativeCallHAddr
+// comes before it, so that nativeCallH starts where it did at 64 bytes.
+#ifdef GOOS_windows
+TEXT ·nativeCallHAddr(SB), NOSPLIT, $0-8
+	LEAQ ·nativeCallH(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
+#endif
+
 // nativeCallH calls the Go handler whose func value is in DX for native
 // code, which jumps here: its arguments in AX, BX, CX and SI, the context
 // in DI, the stack as nativeEnter's caller left it, so that to the Go
@@ -88,10 +98,13 @@ TEXT ·nativeCallH(SB), NOSPLIT|NOFRAME, $0-0
 	MOVQ R10, nativeCtx_tagBase(DI)
 	JMP nativeCtx_after(DI)
 
+#ifndef GOOS_windows
 TEXT ·nativeCallHAddr(SB), NOSPLIT, $0-8
 	LEAQ ·nativeCallH(SB), AX
 	MOVQ AX, ret+0(FP)
 	RET
+
+#endif
 
 // nativeBridgeNo is the bridge's check where there is no bridge (vm's
 // nativeBridgeFor): back at R8, the call Go's (DX 0).
