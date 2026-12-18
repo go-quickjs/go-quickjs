@@ -31,7 +31,7 @@ const (
 	// kilobytes per type.
 	slabMin = 8
 	// slabMax bounds the waste from the final, partly-filled block.
-	slabMax = 512
+	slabMax = 4096
 )
 
 func (s *slab[T]) alloc() *T {
@@ -71,6 +71,9 @@ type lists[T any] struct {
 	// block is the block finished lists are handed out of: the arena's,
 	// whose blocks a function with blocks of its own swaps (ownBlocks).
 	block *listBlock[T]
+	// high is how far the stack has reached this parse: what clearScratch
+	// clears, once, rather than each list as it is finished.
+	high int
 }
 
 // listBlock is a block lists are handed out of, and the capacity of the
@@ -82,7 +85,7 @@ type listBlock[T any] struct {
 
 const (
 	listMin = 64
-	listMax = 4096
+	listMax = 8192
 )
 
 // begin starts a list, returning where it begins on the stack.
@@ -94,11 +97,16 @@ func (l *lists[T]) add(x T) {
 		l.grow()
 	}
 	l.scratch = append(l.scratch, x)
+	if len(l.scratch) > l.high {
+		l.high = len(l.scratch)
+	}
 }
 
 // grow doubles the stack. append would grow a large one by a quarter, and
 // have copied it four or five times over by the time it is as long as a
 // generated program's longest function.
+//
+//go:noinline
 func (l *lists[T]) grow() {
 	l.scratch = append(make([]T, 0, max(2*cap(l.scratch), listMin)), l.scratch...)
 }
@@ -112,16 +120,36 @@ func (l *lists[T]) finish(mark int) []T {
 	}
 	b := l.block
 	if cap(b.buf)-len(b.buf) < n {
-		if b.nextCap < listMax {
-			b.nextCap = max(b.nextCap*2, listMin)
-		}
-		b.buf = make([]T, 0, max(n, b.nextCap))
+		b.grow(n)
 	}
 	start := len(b.buf)
-	b.buf = append(b.buf, items...)
-	clear(items)
+	end := start + n
+	b.buf = b.buf[:end]
+	copy(b.buf[start:end], items)
 	l.scratch = l.scratch[:mark]
-	return b.buf[start:len(b.buf):len(b.buf)]
+	return b.buf[start:end:end]
+}
+
+// grow starts a block of room for at least n items.
+//
+//go:noinline
+func (b *listBlock[T]) grow(n int) {
+	if b.nextCap < listMax {
+		b.nextCap = max(b.nextCap*2, listMin)
+	}
+	b.buf = make([]T, 0, max(n, b.nextCap))
+}
+
+// clearScratch zeroes all scratch slots touched during this parse before
+// returning the backing array to the pool.
+func (l *lists[T]) clearScratch() []T {
+	if l.high > 0 {
+		if l.high > cap(l.scratch) {
+			l.high = cap(l.scratch)
+		}
+		clear(l.scratch[:l.high])
+	}
+	return l.scratch[:0]
 }
 
 // listScratch is a parse's lists' scratch stacks, kept from one parse for
@@ -157,15 +185,12 @@ func (a *arena) takeScratch() {
 // a parse that stopped at an error leaves lists unfinished on them.
 func (a *arena) giveScratch() {
 	s := a.scratch
-	clear(a.exprs.scratch)
-	clear(a.stmts.scratch)
-	clear(a.decls.scratch)
-	clear(a.props.scratch)
-	clear(a.cases.scratch)
-	clear(a.quasis.scratch)
-	s.exprs, s.stmts = a.exprs.scratch[:0], a.stmts.scratch[:0]
-	s.decls, s.props = a.decls.scratch[:0], a.props.scratch[:0]
-	s.cases, s.quasis = a.cases.scratch[:0], a.quasis.scratch[:0]
+	s.exprs = a.exprs.clearScratch()
+	s.stmts = a.stmts.clearScratch()
+	s.decls = a.decls.clearScratch()
+	s.props = a.props.clearScratch()
+	s.cases = a.cases.clearScratch()
+	s.quasis = a.quasis.clearScratch()
 	a.exprs.scratch, a.stmts.scratch, a.decls.scratch, a.props.scratch, a.cases.scratch, a.quasis.scratch = nil, nil, nil, nil, nil, nil
 	a.scratch = nil
 	listScratchPool.Put(s)

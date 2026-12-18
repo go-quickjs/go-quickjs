@@ -7,8 +7,13 @@ import (
 
 // parseStatement parses a single statement or declaration.
 func (p *parser) parseStatement() ast.Stmt {
-	defer p.leave(p.enter())
+	peak := p.enter()
+	stmt := p.parseStatementBody()
+	p.leave(peak)
+	return stmt
+}
 
+func (p *parser) parseStatementBody() ast.Stmt {
 	// The restriction applies to this statement and no further: a `let`
 	// declaration nested anywhere inside it is fine.
 	noLet := p.noLetDeclaration

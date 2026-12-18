@@ -56,7 +56,6 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 		return
 	}
 	ctx := p.saveContext()
-	defer p.restoreContext(ctx)
 
 	p.inFunc = true
 	p.inLoop = false
@@ -98,6 +97,7 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 	}
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
+	p.restoreContext(ctx)
 }
 
 // ownsBlocks reports whether a function of kind is parsed into blocks of
@@ -401,7 +401,6 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 	}
 
 	ctx := p.saveContext()
-	defer p.restoreContext(ctx)
 
 	p.inFunc = true
 	p.inLoop = false
@@ -440,6 +439,7 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 	fn.Idents = p.nodes.endIdents(outer)
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
+	p.restoreContext(ctx)
 	p.arrowEnd = fn.End
 	return fn
 }
