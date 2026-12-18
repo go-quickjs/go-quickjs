@@ -5184,8 +5184,12 @@ type jitPoolSource struct {
 	// gen is the generator function a call's pool of generators is of
 	// (jitFillGens).
 	gen *Object
-	// sharedOf is the closure of sharedPC's literal.
-	sharedOf *closure
+	// sharedOf is the state of sharedPC's literal's template that every
+	// closure of it shares (closureCode), whose caches the site's entry
+	// is in: not a closure, which with the bindings it captured -- a run's
+	// state -- the pool, kept by its function's learned state, had kept
+	// for as long as the function lived.
+	sharedOf *closureCode
 	// site is a {}'s site's cache entry, whose record of the room its
 	// objects are made with the pool learns into (literalkeys.go), as the
 	// interpreter's executions of the site do.

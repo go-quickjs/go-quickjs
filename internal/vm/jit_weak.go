@@ -17,9 +17,20 @@ func jitLearn(pc int32, cl *closure, o *Object) jitInline {
 	return jitInline{pc: pc, cl: jitWeakClosureOf(cl), obj: jitWeakObjOf(o), tmpl: jitTemplateOf(cl)}
 }
 
-// jitTemplateOf is jitTemplateClosure of cl, nil of nil.
+// jitTemplateOf is jitTemplateClosure of cl, nil of nil, and nil of a
+// typed function's twin (asmTwin): its function is one linked module's,
+// so that no closure of it is met again once the one the learning holds
+// weakly has died, and what was learned of it goes with that closure (a
+// learning with no template is learned by its object: dead, retirable
+// never); and its function, a copy whose code is the module's typed code,
+// holds the module's heap, which a template the learning kept had kept for
+// as long as the caller's function lived -- Octane's zlib its 128 MB
+// buffer, long after the program had let it go.
 func jitTemplateOf(cl *closure) *jitTemplate {
 	if cl == nil {
+		return nil
+	}
+	if t := cl.reg; t != nil && t.typed && t.typedExt().twin == cl {
 		return nil
 	}
 	return (*jitTemplate)(jitTemplateClosure(cl))
