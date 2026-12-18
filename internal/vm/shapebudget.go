@@ -690,13 +690,12 @@ func ctorChild[_ any](s *shape, e shapeEdge) (*shape, bool) {
 
 // classProto gives ctor, a class constructor made a moment ago and so of a
 // shared layout of Function.prototype's, parent as its prototype (static
-// inheritance; linkClass). The first class made to extend parent is given a
-// layout of its own (setProto), and parent is marked as met; those made
-// after it take the layout reached from the root kept on parent's own layout
-// for functions by the keys ctor has, as V8's prototype transitions give a
-// map's objects one map for each new prototype: a subclass made by each call
-// of a mixin or a factory, which had had a layout of its own made for each,
-// a shape and a copy of its keys, shares one with the others. linkClass so
+// inheritance; linkClass), and marks parent as met. The first class made to
+// extend parent is given a layout of its own; those made after it take the
+// layout reached from the root kept on parent's own layout for functions by
+// the keys ctor has (protoTransition): a subclass made by each call of a
+// mixin or a factory, which had had a layout of its own made for each, a
+// shape and a copy of its keys, shares one with the others. linkClass so
 // gives the class's prototype object its parent's prototype too: a
 // subclass made by each call had had a layout of its own made for its
 // prototype, on which an object then made could not keep the prototype in
@@ -704,29 +703,8 @@ func ctorChild[_ any](s *shape, e shapeEdge) (*shape, bool) {
 //
 //go:noinline
 func classProto[_ any](ctor, parent *Object) {
-	s := ctor.shape
-	if s == nil || s.unique || s.loose || s.tree == nil || s.tree.building || s.proto == parent ||
-		parent.flags&objProtoMet == 0 || !shapeClass(ctor.class) || ctor.flags&objPolyProto != 0 {
-		parent.flags |= objProtoMet
-		ctor.setProto(parent)
-		return
-	}
-	c := rootIn(nil, ctor.class, parent)
-	for i := int32(0); c != nil && !c.unique && !c.loose && c.tree != nil && i < s.n; i++ {
-		c = c.child(shapeEdge(s.keys[i]))
-	}
-	if c == nil || c.unique || c.loose || c.tree == nil || c.n != s.n {
-		ctor.setProto(parent)
-		return
-	}
-	s.protoChanged()
-	ctor.shape = c
-	if c.index == nil && int(ctor.valn) > linearScanLimit {
-		ctor.buildIndex()
-	}
-	if verifyShapes {
-		checkShape(ctor)
-	}
+	ctor.setProto(parent)
+	parent.flags |= objProtoMet
 }
 
 // infoOf is the protoInfo of s, nil if s is nil or has none.

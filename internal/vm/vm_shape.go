@@ -836,9 +836,11 @@ func optimizeAsPrototype(o *Object) {
 
 // setProto makes p o's prototype, which is its layout's: an object with no
 // properties takes the root its class's objects with that prototype share,
-// and one with properties a layout of its own, changed in place if no
-// cache has remembered it and a new one otherwise (layoutChanged), so
-// that no cache takes the object for what it was. The caller has done what
+// one of a shared layout the shared layout of p with its keys at their
+// positions (protoTransition), and any other a layout of its own, changed
+// in place if no cache has remembered it and a new one otherwise
+// (layoutChanged), so that no cache takes the object for what it was. The
+// caller has done what
 // a prototype's change asks of the chains through o (setProtoOf).
 func (o *Object) setProto(p *Object) {
 	if o.flags&objElemsWatched != 0 && o.proto() != p {
@@ -850,6 +852,7 @@ func (o *Object) setProto(p *Object) {
 	case s == nil && p == nil || s != nil && s.proto == p:
 	case o.valn == 0 && (s == nil || !s.unique):
 		o.shape = rootFor(o.class, p)
+	case !s.unique && protoTransition[struct{}](o, s, p):
 	default:
 		// Its table is as it was: what was pristine of it still is.
 		pristine := s.pristine

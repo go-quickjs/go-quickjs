@@ -477,6 +477,29 @@ var sweepTimingScripts = map[string]string{
 		}
 		var s = 0; for (var i = 0; i < keep.length; i++) s += keep[i].common
 		String(s)`,
+	"set-prototype": `function N(t) { this.type = t; this.start = 0; this.end = 1 }
+		var protos = [{kind() { return 1 }}, {kind() { return 2 }}, {kind() { return 3 }}]
+		var keep = []
+		for (var i = 0; i < 300; i++) {
+			var o = i % 4 ? new N(i) : {type: i, start: 0, end: 1}
+			if (i % 5 == 0) o.extra = i
+			if (i % 6 == 0) Object.defineProperty(o, "ro", {value: 1, enumerable: true})
+			if (i % 2) Object.setPrototypeOf(o, protos[i % 3]); else o.__proto__ = protos[i % 3]
+			if (i % 7 == 0) o.after = 1
+			if (i % 11 == 0) delete o.start
+			keep.push(o)
+		}
+		var s = 0; for (var i = 0; i < keep.length; i++) s += keep[i].kind() + keep[i].end + (keep[i].ro || 0)
+		String(s)`,
+	"subclasses": `class Base { static make() { return new this() } }
+		var keep = []
+		for (var i = 0; i < 120; i++) {
+			var C = class extends Base { static extra() { return 1 } }
+			if (i % 3 == 0) C.tag = i
+			keep.push(C)
+		}
+		var s = 0; for (var i = 0; i < keep.length; i++) s += keep[i].extra() + (keep[i].make() instanceof Base ? 1 : 0)
+		String(s)`,
 }
 
 // The fast form: each script with no sweep and with a sweep at every shape
