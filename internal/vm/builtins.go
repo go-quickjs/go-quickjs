@@ -3416,7 +3416,8 @@ func (r *Runtime) plainArray(this Value) *Object {
 // whose prototype cannot change, have theirs in their layouts
 // (layoutProto). Each read through proto had been three loads and a test,
 // one after the other, where main's was a load of a field: a chain six
-// loads long before the first comparison.
+// loads long before the first comparison. A prototype's elements and record
+// are asked of its flags in one test (hasIndexed), its table after.
 func (r *Runtime) noInheritedIndices(o *Object) bool {
 	ap := r.proto.array
 	op := ap.layoutProto()
@@ -3424,7 +3425,7 @@ func (r *Runtime) noInheritedIndices(o *Object) bool {
 		return false
 	}
 	for _, p := range [2]*Object{ap, op} {
-		if len(p.elemsOf()) != 0 || p.flags&objHasSparseElements != 0 || !p.noIndexKeys() {
+		if p.hasIndexed() || p.flags&objHasSparseElements != 0 || !p.noTableIndexKeys() {
 			return false
 		}
 	}

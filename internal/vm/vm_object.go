@@ -1465,9 +1465,12 @@ func (x *propIndex) add(key Atom, i int32) {
 // index knows and a small one is scanned for, nor a record of such keys
 // (objElemRecord), whose key the index counts as one (propIndex.add).
 func (o *Object) noIndexKeys() bool {
-	if o.flags&objElemRecord != 0 {
-		return false
-	}
+	return o.flags&objElemRecord == 0 && o.noTableIndexKeys()
+}
+
+// noTableIndexKeys is noIndexKeys where the object is known to have no
+// record.
+func (o *Object) noTableIndexKeys() bool {
 	if x := o.shapeIndex(); x != nil {
 		return !x.indexKeys
 	}
