@@ -1343,6 +1343,27 @@ What the work found that the architecture above does not yet place.
   its native loop is a call of Go: 4,469 in one run of Web Tooling, 32 a
   run in `extend`'s code alone. Not yet shown: whether these are the
   calls made before the callback has code.
+- **Valid code's holds within a long turn.** Open. Code the cache keeps
+  holds strongly what its guards compare with and what it inlined, while
+  it may run (internal/jit/README.md, "The code cache, budgets and
+  memory"); only a return to the host parks it (its holds made weak), and
+  a turn may last as long as the program. coffeescript run 70 times in
+  one turn (v8bench's fixed mode runs a tool's runs in one turn, six
+  returns to the host a process) holds 56.2 MB of earlier runs' objects
+  through valid entries mid-run, of 612 MB live (heap dumps, every object
+  sampled, after the call caches' and the learned state's holds were
+  bounded). Letting go of them inside a turn needs a safe point at which
+  no frame, context or inlined level runs the code, and a choice of the
+  code the rest of the turn will not enter again: a prototype that parked
+  all code no run used at back-edge checks made coffeescript worse,
+  6,783 unparkings and live at its end 790 to 3,020 MB. Parking all such code at the first return after each of the
+  collector's cycles, rather than as the running pays for it, was
+  measured and set aside: with a collected function's code let go of at
+  its cycle (`regDropGone`) it saved about 10 MB at Web Tooling's end and
+  nothing measurable elsewhere, and cost ssr's Render 0.4% of its
+  instructions, its code taking Go's property paths after unparkings and
+  compiles again of code whose inlined closures and holders, a turn's,
+  had died.
 
 ## The stages
 

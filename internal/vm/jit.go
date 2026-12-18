@@ -2778,6 +2778,18 @@ func (s *jitState) flush() {
 		// Havlak, every collection of which marked it again.
 		s.megaGC = g
 		s.megaClear()
+		// And the code and state of the functions it collected are let go
+		// of (regDropGone): no call reaches such code again, and kept
+		// until a look of the cache's (age), which only a compile wanting
+		// room or the next epoch's makes, it held what it learned -- at
+		// Octane's end, an entry of zlib's evaluated code held its asm.js
+		// functions, and through them their 128 MB heap. Not while the
+		// cache's clocks are held (seesCollections): the room it makes is
+		// the collector's timing's, which a run that is to make the same
+		// compiles as another may not see.
+		if s.seesCollections() {
+			s.regDropGone()
+		}
 	}
 	tick := s.flushNow()
 	if tick != s.jobsTick {

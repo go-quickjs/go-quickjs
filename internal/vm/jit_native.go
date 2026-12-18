@@ -1416,18 +1416,41 @@ func (s *jitState) regInUseOf(e *jitRegEntry, called map[*bytecode.Function]bool
 	return s.regRunning(e) || called != nil && called[e.key.Value()]
 }
 
+// regDropGone lets go of what belonged to functions that are gone, whose
+// weak keys are empty (or whose realm is): their code, but where a run or
+// a native call is in it still (regInUse), their kept state and their
+// lowerings. No call reaches a gone function's code again: a frame running
+// it, a context or a closure would have kept the function. It runs at
+// each look (regAge) and once a collector's cycle, as the cache first
+// looks after it (flush), since a cycle is what collects a function.
+func (s *jitState) regDropGone() {
+	for key, e := range s.regCache {
+		if key.gone() && !s.regInUse(e) {
+			s.dropReg(key, e)
+		}
+	}
+	for key, l := range s.regLearned {
+		if key.gone() {
+			s.regDropLife(key, l)
+		}
+	}
+	for key, l := range s.regLowered {
+		if key.gone() {
+			s.dropRegLowering(key, l)
+		}
+	}
+}
+
 // regAge notes, at epoch now, which register code was used since the last
 // look (jitRegEntry's used), and which functions' kept state
 // (regLearned) was, and counts again what each function's state holds
-// (regAccount); and lets go of what belonged to functions that are gone,
-// and of the links no code calls through of functions the cache holds
-// nothing for (regPruneLinks).
+// (regAccount); and lets go of what belonged to functions that are gone
+// (regDropGone), and of the links no code calls through of functions the
+// cache holds nothing for (regPruneLinks).
 func (s *jitState) regAge(now uint64) {
+	s.regDropGone()
 	for key, e := range s.regCache {
 		if key.gone() {
-			if !s.regInUse(e) {
-				s.dropReg(key, e)
-			}
 			continue
 		}
 		if u := s.regUses(e); u != e.seen {
@@ -1436,7 +1459,6 @@ func (s *jitState) regAge(now uint64) {
 	}
 	for key, l := range s.regLearned {
 		if key.gone() {
-			s.regDropLife(key, l)
 			continue
 		}
 		if u := regLifeUses(l); u != l.seen {
@@ -1450,11 +1472,6 @@ func (s *jitState) regAge(now uint64) {
 			s.floorAt = 0
 		}
 		s.regAccount(l)
-	}
-	for key, l := range s.regLowered {
-		if key.gone() {
-			s.dropRegLowering(key, l)
-		}
 	}
 	s.regPruneLinks()
 }

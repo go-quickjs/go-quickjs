@@ -6846,7 +6846,17 @@ those keys, with the links native callers call them through (`regLinks`) and
 what their code learned (`regLearned`); a template's `closureCode` holds its
 current code (`jitReg`) for the calls Go makes. An entry goes when its
 function does (`jitKey`'s `gone`), when the runtime releases its JIT, and
-when it is compiled again -- closed then unless a run is still in it.
+when it is compiled again -- closed then unless a run is still in it. A
+gone function's entry, state and lowering go at the cache's first look
+after the collector's cycle that collected it (`flush`, at the next
+return to the host or back-edge check; `regDropGone`), as the megamorphic
+cache is emptied, and at each look of the cache's (`regAge`): no call
+reaches its code again, and what the code holds -- the holders its guards
+compare with, the closures it inlined -- would otherwise stay alive until
+a compile wanting room made a look. An entry a run or a compile still
+holds (`regInUse`) waits for a later cycle. While the cache's clocks are
+held (`JITHoldClocks`, `seesCollections`) the cycles make no such look:
+the room it makes is the collector's timing's.
 
 **Realms.** Code is its realm's, as V8's optimized code is its native
 context's (`jitKey`): its pools hold that realm's objects, and it is
