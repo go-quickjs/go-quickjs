@@ -668,7 +668,11 @@ Paths are relative to this repository; `go-intl:` paths are in
     22,834 before and main's 14,834.
     JSON.stringify writes each index's key for each object, where it wrote a
     layout's text made once: `json_stringify_index_keys`, +18 to 23% [49 to
-    61 to 78 ns there]. An object spread copies the record for each object,
+    61 to 78 ns there]. Writing the record's keys in `writeLayout`'s own
+    loop with the names does not take it back: that loop costs 134.7
+    instructions a key and `writeWordRecord`'s 134, the tick, the output's
+    limit, `needsApply` and `encode` taking most of both, and the record's
+    value read there cost 36 more (+8.1% with the JIT). An object spread copies the record for each object,
     natively: `prop_clone`, +15 to 21% with the JIT, +32% without [6.9 to 7.3
     ns to 8.7 to 8.9 there], and `prop_delete`, level to +3% [34 to 40 ns
     against 33 there]. On a Ryzen 5 3600 at four placements, with the JIT

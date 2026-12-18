@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"unsafe"
 )
 
 // An ordinary object keeps its plain index keys in a record of its own
@@ -143,7 +144,8 @@ func recordInfoOf(o *Object) recordInfo {
 // index past the word's, dense. A parsed object's record of one word is in
 // the object's own allocation (objectWithIndices), of the room the size
 // class leaves past its names: small's, of a name and the record's slot,
-// is a block of six values, four of them the record's.
+// is a block of five values, three of them the record's, which fill the
+// 112-byte class.
 func TestOrdinaryIndexRecordSized(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -160,7 +162,7 @@ func TestOrdinaryIndexRecordSized(t *testing.T) {
 		word    bool
 		n, room int
 	}{
-		{"small", true, 3, 4},
+		{"small", true, 3, 3},
 		{"copy", true, 3, 3},
 		{"big", false, 100, 100},
 		{"stored", true, 1, recordFirstRoom},
@@ -289,6 +291,31 @@ func TestParseDigitKeysRoom(t *testing.T) {
 			if gotRoom, got := measure(first, n); gotRoom != room || got > bytes+400 {
 				t.Errorf("%d keys, the first %q: room for %d in %d bytes a document, want %d in %d", n, first, gotRoom, got, room, bytes)
 			}
+		}
+	}
+}
+
+// TestRecordBlockSizes holds that an object made with room for its record
+// takes a block of at least the room it needs and, where a Value is 16
+// bytes and an object's header 32, as the blocks are made for, the
+// smallest whose allocation is a size class's whole: each block is a
+// class, and no class of the header and a whole number of Values between
+// two blocks is left out. Elsewhere (386) the classes fall otherwise.
+func TestRecordBlockSizes(t *testing.T) {
+	t.Parallel()
+	class := func(n uintptr) uintptr { return uintptr(cap(append([]byte(nil), make([]byte, n)...))) }
+	size := func(m int) uintptr { return unsafe.Sizeof(Object{}) + uintptr(m)*unsafe.Sizeof(Value{}) }
+	exact := unsafe.Sizeof(Value{}) == 16 && unsafe.Sizeof(Object{}) == 32
+	for need := 2; need <= 78; need++ {
+		want := need
+		for exact && class(size(want)) != size(want) {
+			want++
+		}
+		// One name, the rest the record's: the record's room, the block's
+		// past the names', is then below a word's limit.
+		o := newShapedRecord(nil, ClassObject, need-1, 1)
+		if got := int(o.recAt) + int(o.recBlock); got < need || exact && got != want {
+			t.Errorf("need %d: a block of %d values, want %d (%d bytes)", need, got, want, size(want))
 		}
 	}
 }

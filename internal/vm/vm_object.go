@@ -650,12 +650,15 @@ func newLargeLiteralObject[A [4]Value | [5]Value | [6]Value | [7]Value | [8]Valu
 
 // recordBlockArrays are the rooms an object made with its record's room in
 // its own allocation has (recordBlock): its names' room, then its record's,
-// together a size class's, from 64 bytes to 1,280.
+// together a size class's, from 64 bytes to 1,280: one for each class of
+// the object's header and a whole number of Values, so that no room takes
+// a class past the one it fills.
 type recordBlockArrays interface {
-	[2]Value | [4]Value | [6]Value | [8]Value | [10]Value | [12]Value | [14]Value | [16]Value |
+	[2]Value | [3]Value | [4]Value | [5]Value | [6]Value | [7]Value | [8]Value |
+		[9]Value | [10]Value | [11]Value | [12]Value | [13]Value | [14]Value | [16]Value |
 		[18]Value | [20]Value | [22]Value | [24]Value | [26]Value | [28]Value |
-		[30]Value | [34]Value | [38]Value | [46]Value | [54]Value | [62]Value |
-		[78]Value
+		[30]Value | [34]Value | [38]Value | [42]Value | [46]Value | [54]Value |
+		[62]Value | [70]Value | [78]Value
 }
 
 // recordBlock is an ordinary object with room for n names' values and,
@@ -688,20 +691,41 @@ func newShapedRecord(s *shape, class Class, n, rec int) *Object {
 		return newShapedLiteral(s, class, n)
 	}
 	n = max(n, 1)
+	// The even rooms in the order they had before the odd ones, each odd one
+	// asked for only within its even neighbor's case: an even need meets one
+	// compare more below 16 values, past 38 and past 62, and none else.
 	switch need := n + rec; {
 	case need <= 2:
 		return newRecordBlock[[2]Value](s, class, n)
 	case need <= 4:
+		if need == 3 {
+			return newRecordBlock[[3]Value](s, class, n)
+		}
 		return newRecordBlock[[4]Value](s, class, n)
 	case need <= 6:
+		if need == 5 {
+			return newRecordBlock[[5]Value](s, class, n)
+		}
 		return newRecordBlock[[6]Value](s, class, n)
 	case need <= 8:
+		if need == 7 {
+			return newRecordBlock[[7]Value](s, class, n)
+		}
 		return newRecordBlock[[8]Value](s, class, n)
 	case need <= 10:
+		if need == 9 {
+			return newRecordBlock[[9]Value](s, class, n)
+		}
 		return newRecordBlock[[10]Value](s, class, n)
 	case need <= 12:
+		if need == 11 {
+			return newRecordBlock[[11]Value](s, class, n)
+		}
 		return newRecordBlock[[12]Value](s, class, n)
 	case need <= 14:
+		if need == 13 {
+			return newRecordBlock[[13]Value](s, class, n)
+		}
 		return newRecordBlock[[14]Value](s, class, n)
 	case need <= 16:
 		return newRecordBlock[[16]Value](s, class, n)
@@ -724,11 +748,16 @@ func newShapedRecord(s *shape, class Class, n, rec int) *Object {
 	case need <= 38:
 		return newRecordBlock[[38]Value](s, class, n)
 	case need <= 46:
+		if need <= 42 {
+			return newRecordBlock[[42]Value](s, class, n)
+		}
 		return newRecordBlock[[46]Value](s, class, n)
 	case need <= 54:
 		return newRecordBlock[[54]Value](s, class, n)
 	case need <= 62:
 		return newRecordBlock[[62]Value](s, class, n)
+	case need <= 70:
+		return newRecordBlock[[70]Value](s, class, n)
 	}
 	return newRecordBlock[[78]Value](s, class, n)
 }
