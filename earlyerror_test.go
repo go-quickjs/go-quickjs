@@ -757,6 +757,51 @@ func TestArrowIsNotAnOperand(t *testing.T) {
 	}
 }
 
+// An arrow function is an AssignmentExpression, never a MemberExpression:
+// what follows it cannot make it an object, a callee, a tag or an operand.
+// After a line break that ends the statement (ASI), so `() => {}` and then
+// `[1, 2]` on the next line are two statements; on the same line it is a
+// syntax error. A concise body takes what follows it as its own.
+func TestArrowEndsItsExpression(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ src, want string }{
+		{"var f = () => {}\n[\"a\"] = 1", "SyntaxError"},
+		{"var f = () => {}\n[1, 2]\ntypeof f", "function"},
+		{"var f = () => {}\n(1)\ntypeof f", "function"},
+		{"var f = () => {}\n`t`\ntypeof f", "function"},
+		{"var f = () => {}\n/x/g.flags", "g"},
+		{"var f = async () => {}\n(1)\ntypeof f", "function"},
+		{"var f = x => {}\n(1)\ntypeof f", "function"},
+		{"var f = () => {}\n.x", "SyntaxError"},
+		{"var f = () => {}\n?.x", "SyntaxError"},
+		{"var f = () => {}\n++f", "NaN"},
+		{"var f = () => {}[1]", "SyntaxError"},
+		{"var f = () => {}(1)", "SyntaxError"},
+		{"var f = () => {}.x", "SyntaxError"},
+		{"var f = () => {}`t`", "SyntaxError"},
+		{"var f = () => {}++", "SyntaxError"},
+		{"var f = () => {} ? 1 : 2", "SyntaxError"},
+		{"var f = () => {} + 1", "SyntaxError"},
+		{"var f = () => {} in {}", "SyntaxError"},
+		{"var f = () => {} instanceof Object", "SyntaxError"},
+		{"var f = async () => {} + 1", "SyntaxError"},
+		{"var f = new () => {}", "SyntaxError"},
+		{"var f = new async () => {}", "SyntaxError"},
+		// A concise body is an AssignmentExpression: the call is its own.
+		{"var g = x => x\n(1)\ng(String)", "1"},
+		{"var g = x => x\n[0]\ng([7])", "7"},
+		// In parentheses, or followed by a comma, it is an expression again.
+		{"(() => 1)()", "1"},
+		{"(() => {})\n(1)", "undefined"},
+		{"var f = () => {}, g = 2; typeof f + g", "function2"},
+		{"[() => {}, 1].length", "2"},
+	}
+	for _, tc := range cases {
+		checkEval(t, `try { String(eval(`+jsQuote(tc.src)+`)) } catch (e) { e.constructor.name }`,
+			tc.want)
+	}
+}
+
 // `#x in y` is a relational expression whose right operand is a shift
 // expression, which is narrower than it looks: the private name may only stand
 // where a relational expression may, and what follows `in` may not be one.

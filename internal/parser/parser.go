@@ -57,6 +57,10 @@ type parser struct {
 	// prevEnd is the byte offset just past the previous token, used to decide
 	// whether a semicolon can be inserted.
 	prevEnd int
+	// arrowEnd is where the last arrow function the parser finished ends,
+	// -1 before the first: an expression that ends anywhere else is not one
+	// (bareArrow).
+	arrowEnd int
 
 	strict bool
 	module bool
@@ -250,9 +254,10 @@ func (p *parser) reset(m parserMark) {
 // Parse parses src into a Program.
 func Parse(src string, opts Options) (prog *ast.Program, err error) {
 	p := &parser{
-		lex:    lexer.New(src),
-		strict: opts.Strict || opts.Module,
-		module: opts.Module,
+		lex:      lexer.New(src),
+		arrowEnd: -1,
+		strict:   opts.Strict || opts.Module,
+		module:   opts.Module,
 		// A module's top level is an await context: top-level await is what
 		// lets a module finish loading something before its importers run.
 		allowAwait: opts.Module,

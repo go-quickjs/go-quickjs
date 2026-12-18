@@ -246,7 +246,7 @@ func (p *parser) parseConditional() ast.Expr {
 }
 
 func (p *parser) parseConditionalFrom(test ast.Expr) ast.Expr {
-	if !p.isPunct("?") {
+	if !p.isPunct("?") || p.bareArrow(test) {
 		return test
 	}
 	p.next()
@@ -279,7 +279,7 @@ func (p *parser) parseBinaryFrom(left ast.Expr, minPrec int) ast.Expr {
 	var cat *strCat
 	for {
 		op, prec, ok := p.peekBinaryOp()
-		if !ok || prec <= minPrec {
+		if !ok || prec <= minPrec || p.bareArrow(left) {
 			if cat != nil {
 				left = cat.done(p, left)
 			}
@@ -457,7 +457,7 @@ func (p *parser) parsePostfix() ast.Expr {
 	expr := p.parseLeftHandSide()
 	// A newline before a postfix operator triggers ASI, so `a\n++b` is two
 	// statements rather than a postfix increment.
-	if (p.isPunct("++") || p.isPunct("--")) && !p.tok.NewlineBefore {
+	if (p.isPunct("++") || p.isPunct("--")) && !p.tok.NewlineBefore && !p.bareArrow(expr) {
 		opTok := p.tok
 		p.checkSimpleAssignTarget(expr, opTok)
 		op := p.tok.Value
@@ -477,6 +477,24 @@ func (p *parser) parseLeftHandSide() ast.Expr {
 		expr = p.parsePrimary()
 	}
 	return p.parseCallTail(p.parseMemberTail(expr, true), true)
+}
+
+// bareArrow reports whether e is an arrow function that has just ended, not
+// in parentheses. An arrow function is an AssignmentExpression, never the
+// object of a member access or a call, an operand or a conditional's test:
+// what follows it is the expression's end, so `() => {}` and then `[1]` or
+// `(1)` on the next line are two statements by ASI, and `() => {} + 1` is a
+// syntax error. A concise body has taken whatever could follow it already.
+// The tails, the postfix operators, the binary operators and the
+// conditional ask it only once their own token follows, and it compares
+// where the last arrow ended (arrowEnd) before it asks e's type, so that an
+// expression with nothing after it costs nothing.
+func (p *parser) bareArrow(e ast.Expr) bool {
+	if p.arrowEnd != p.prevEnd {
+		return false
+	}
+	fn, ok := e.(*ast.FuncLit)
+	return ok && fn.Kind == ast.FuncArrow && fn.End == p.prevEnd
 }
 
 // parseNew parses `new X(...)` and `new.target`.
@@ -510,6 +528,9 @@ func (p *parser) parseNew() ast.Expr {
 			p.errorf("\"import\" cannot be used with \"new\"")
 		}
 		callee = p.parsePrimary()
+		if p.bareArrow(callee) {
+			p.errorf("an arrow function cannot be the callee of \"new\"")
+		}
 	}
 	callee = p.parseMemberTail(callee, false)
 
@@ -544,6 +565,9 @@ func (p *parser) parseMemberTailIn(expr ast.Expr, allowCall, inChain bool) ast.E
 	for {
 		switch {
 		case p.isPunct("."):
+			if p.bareArrow(expr) {
+				return expr
+			}
 			p.next()
 			if p.tok.Kind == lexer.PrivateIdent {
 				if _, ok := expr.(*ast.Super); ok {
@@ -561,6 +585,9 @@ func (p *parser) parseMemberTailIn(expr ast.Expr, allowCall, inChain bool) ast.E
 			expr = p.nodes.memberOf(expr, prop, false, false)
 
 		case p.isPunct("["):
+			if p.bareArrow(expr) {
+				return expr
+			}
 			p.next()
 			// `in` is always allowed inside brackets, even in a for-in head.
 			saved := p.noIn
@@ -571,6 +598,9 @@ func (p *parser) parseMemberTailIn(expr ast.Expr, allowCall, inChain bool) ast.E
 			expr = p.nodes.memberOf(expr, prop, true, false)
 
 		case p.startsTemplate():
+			if p.bareArrow(expr) {
+				return expr
+			}
 			if inChain {
 				p.errorf("a tagged template cannot appear in an optional chain")
 			}
@@ -595,12 +625,18 @@ func (p *parser) parseCallTail(expr ast.Expr, allowCall bool) ast.Expr {
 	for {
 		switch {
 		case allowCall && p.isPunct("("):
+			if p.bareArrow(expr) {
+				return expr
+			}
 			open := p.tok.Pos
 			args := p.parseArguments()
 			expr = p.nodes.callOf(expr, args, false, open)
 			p.grow()
 
 		case p.isPunct("?."):
+			if p.bareArrow(expr) {
+				return expr
+			}
 			optional = true
 			p.next()
 			switch {
@@ -628,6 +664,9 @@ func (p *parser) parseCallTail(expr ast.Expr, allowCall bool) ast.Expr {
 			p.grow()
 
 		case p.isPunct("."), p.isPunct("["), p.startsTemplate():
+			if p.bareArrow(expr) {
+				return expr
+			}
 			expr = p.parseMemberTailIn(expr, allowCall, optional)
 			continue
 

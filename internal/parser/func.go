@@ -385,6 +385,7 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 	fn.Idents = p.nodes.endIdents(outer)
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
+	p.arrowEnd = fn.End
 	return fn
 }
 
