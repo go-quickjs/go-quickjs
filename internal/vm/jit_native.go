@@ -4456,6 +4456,36 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		}
 		*jitGoKept(ctx) = v
 		return true
+	case op == bytecode.RGetIndex && kind == abi.GoCallGet:
+		// An element read whose key is the string of the one key its site
+		// met a getter by (ssa's keyed accessor read), the getter not
+		// called natively: read by that key's atom, as the interpreter
+		// reads the element, the getter called on the frame.
+		f.pc = uint32(rpc) + 1
+		last, shared := s.ssaCtx, s.ssaSharedGen
+		s.goCalls++
+		r.noteRegGoCall(w, false, Value{})
+		v, err := r.getValueProp(jitGoArg(ctx, 0), Atom(ctx.GoOp>>abi.GoOpIndexShift))
+		s.ssaCtx = last
+		if err == nil && !run.e.invalid {
+			// Its getter's code for native callers, as a named read's
+			// (jitRegAccessorSeen): the site's own case.
+			if p := jitPolyAt(r.jitRegLearnedFor(f, run.e).poly, rpc); p != nil && p.keyed && len(p.accessors) != 0 {
+				r.jitRegKnownAccessor(f, p.accessors[0].fn)
+			}
+		}
+		if s.ssaSharedGen != shared {
+			r.jitShareContexts(idx, f)
+		}
+		if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
+			return false
+		}
+		if err != nil || r.stopped != nil || run.e.invalid || run.leave {
+			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+			return false
+		}
+		*jitGoKept(ctx) = v
+		return true
 	case (op == bytecode.RInstanceOf || op == bytecode.RInstanceOfNext) && kind == abi.GoCallInstanceOf:
 		// As rsInstanceOf makes it, by the site's cache: it may run code.
 		aux := int(c.rc.Aux[rpc])
@@ -5684,7 +5714,15 @@ func (r *Runtime) jitRegAccessorSeen(f *frame, w bytecode.RInstr, write bool) {
 	if !ok {
 		return
 	}
-	if fd := a.fn.fn(); fd != nil && fd.closure != nil && fd.closure.reg != nil && fd.native == nil && r.jit.regLinks[r.jitRegKeyOf(fd.closure)] != nil {
+	r.jitRegKnownAccessor(f, a.fn)
+}
+
+// jitRegKnownAccessor asks for code native callers may call of fn, a
+// getter or setter written in script that f's code calls natively (its
+// link made by the native call compiled for it), as a call's callee is
+// asked for (jitRegKnownCallee).
+func (r *Runtime) jitRegKnownAccessor(f *frame, fn *Object) {
+	if fd := fn.fn(); fd != nil && fd.closure != nil && fd.closure.reg != nil && fd.native == nil && r.jit.regLinks[r.jitRegKeyOf(fd.closure)] != nil {
 		r.jitRegKnownCallee(fd.closure, f.cl, -1)
 		r.jitState().regLinkIfCached(fd.closure)
 	}

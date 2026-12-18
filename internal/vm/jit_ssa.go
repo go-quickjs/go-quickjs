@@ -270,6 +270,11 @@ type jitPolySite struct {
 	// the prototypes of receivers of shapes the code was not compiled for
 	// (jitAccessorCase), which it is compiled again for.
 	accessors []jitAccessorCase
+	// key is, on an element read's site that keyed says met a getter by a
+	// key string, that key's atom: one key, whose getters are accessors
+	// besides (jitKeyedAccessorSeen). A second key makes the site mega.
+	key   Atom
+	keyed bool
 	// mega marks a read that met what no case holds, which the
 	// megamorphic cache has (ssa.PropertySite's Megamorphic), or a site
 	// that met what the code cannot use (jitRegDeoptSeen); missed are the

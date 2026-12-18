@@ -3059,6 +3059,24 @@ no exit, no deoptimization, nothing learned. A key that is a string
 constant one of the site's keys is, is that key's store with no test. A
 site whose cache gave up (`maxCacheFills`) is compiled as before.
 
+**Keyed reads of one key's getter.** `o[k]` read as it is (`ir.ArrayRead`,
+`Reference`) whose site met one key string and a getter by its atom -- the
+receiver's own or a prototype's, as a bundle's re-export of a re-export
+reads the inner exports by the closure's key -- learns the atom with the
+getter's case where Go's read leaves (`jitKeyedAccessorSeen`,
+`jitPolySite`'s `key`; a stub, `jitGoIndex`, runs no getter); a second key,
+or what `jitAddAccessorCase` makes megamorphic, leaves the site as it was.
+`Accessor` answers for it as for a named read of the atom
+(`keyedAccessorAt`), and the builder, in the root frame where the VM's
+table of key strings is the code's to read (as for keyed stores), splits
+the block on `OpKeyIs` (`keyedAccessor`, `keyedAccessorOp`), its test
+filling the table where it has no entry (`KeyIsFill`): on the true edge the
+read is the accessor site's (`accessorOp`), its receiver and function
+checked and the getter called natively, or by Go (`GoCallGet` at
+`get_index`, `jitRegGoCallMadeOf`), which asks for the getter's code for
+native callers as a named read's does (`jitRegKnownAccessor`); on the false
+edge the read is made as before. The getter is called, not inlined.
+
 **The in operator.** `k in o` (`ir.HasProperty`) is a call of Go from native
 code (`ssa.GoHas`), as V8's code calls its HasProperty builtin: Go searches
 the object and its chain as the interpreter does, where that runs nothing

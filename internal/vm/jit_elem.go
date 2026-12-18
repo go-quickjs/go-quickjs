@@ -628,13 +628,16 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		jitHintInsert(&l.typedReads, pc, steps)
 	case o.IsObject() && (k.IsString() || k.IsNumber() && jitKeyedClass(o.Object())):
 		if _, ok := r.jitKeyedRead(o, k); !ok {
+			// A getter's, by its key's atom: the site is compiled to call it
+			// (jitKeyedAccessorSeen).
+			learned := r.jitKeyedAccessorSeen(l, rpc, o.Object(), k)
 			if !jitHintHas(l.keyedGetters, pc, steps) && r.jitKeyedGetter(o.Object(), k) {
 				// A getter's: the function is inlined no more where it is
 				// (jitMegaGetter).
 				jitHintInsert(&l.keyedGetters, pc, steps)
-				return true
+				learned = true
 			}
-			return false
+			return learned
 		}
 		jitHintInsert(&l.keyedReads, pc, steps)
 	case !o.IsObject() && k.IsString():
@@ -653,18 +656,8 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 // getter's, on o or up its chain: the first object that has the name
 // has it as an accessor.
 func (r *Runtime) jitKeyedGetter(o *Object, k Value) bool {
-	if !k.IsString() {
-		return false
-	}
-	n, err := r.toPropertyName(k)
-	if err != nil {
-		return false
-	}
-	a, ok := n.atom, n.hasAtom
+	a, ok := r.jitKeyAtom(k)
 	if !ok {
-		a, ok = r.atoms.lookup(n.name)
-	}
-	if !ok || a.IsIndex() {
 		return false
 	}
 	for h, depth := o, 0; h != nil && depth <= maxChainDepth; h, depth = h.proto(), depth+1 {

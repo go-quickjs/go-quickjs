@@ -255,12 +255,7 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 		return ssa.AccessorSite{}, nil, nil, false
 	}
 	var cases []jitAccessorCase
-	add := func(a jitAccessorCase) {
-		if a.set == write && len(cases) < jitPropertyCases && (len(cases) == 0 || a.fn == cases[0].fn) && jitAccessorLive(&a, write) &&
-			!slices.ContainsFunc(cases, func(k jitAccessorCase) bool { return k.shape == a.shape }) {
-			cases = append(cases, a)
-		}
-	}
+	add := func(a jitAccessorCase) { cases = jitAccessorCaseTaken(cases, a, write) }
 	if hasCacheAcc {
 		add(cacheAcc)
 	}
@@ -281,6 +276,26 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 			add(a)
 		}
 	}
+	return fb.accessorSiteOf(cases, key, write)
+}
+
+// jitAccessorCaseTaken is cases with a among them where a site compiled for
+// cases calls it too: a getter's, or a write's setter, of a live case, of
+// the first case's function, of a shape none of cases has, while they hold
+// fewer than jitPropertyCases.
+func jitAccessorCaseTaken(cases []jitAccessorCase, a jitAccessorCase, write bool) []jitAccessorCase {
+	if a.set == write && len(cases) < jitPropertyCases && (len(cases) == 0 || a.fn == cases[0].fn) && jitAccessorLive(&a, write) &&
+		!slices.ContainsFunc(cases, func(k jitAccessorCase) bool { return k.shape == a.shape }) {
+		cases = append(cases, a)
+	}
+	return cases
+}
+
+// accessorSiteOf is the accessor site of a read or a write of key compiled
+// for cases (accessorOf), with its function and the closure the code may
+// call it as, of the realm's and called with the receiver as its this; nil
+// where Go calls it.
+func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write bool) (ssa.AccessorSite, *Object, *closure, bool) {
 	if len(cases) == 0 {
 		return ssa.AccessorSite{}, nil, nil, false
 	}

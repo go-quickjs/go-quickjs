@@ -582,6 +582,13 @@ func (d *jitPropData) askedAt(s *jitSnapshot, fb *jitRegFeedback, rpc int, w byt
 	case bytecode.RAddProp, bytecode.RAddPropI:
 		// Its read and its store share the store's site.
 		read, write = true, true
+	case bytecode.RGetIndex:
+		// An element read that met one key's getter: a named read's
+		// accessor site (keyedAccessorAt).
+		if p := jitPolyAt(poly, rpc); p != nil && p.keyed && !p.mega && len(p.accessors) != 0 {
+			d.askKeyedAccessor(s, fb, rpc)
+		}
+		return
 	case bytecode.RLit:
 		// regexp_lit's read of its method, of a cache of the code's own
 		// (regLitCache): a method's, which only StringProperty asks of.
@@ -626,6 +633,8 @@ type jitPropAsked[T any] struct {
 	_     [0]func()
 	rpc   int32
 	write bool
+	// keyed marks an element read's answer (askKeyedAccessor).
+	keyed bool
 	eff   int32
 	ok    bool
 	v     T
@@ -646,6 +655,22 @@ func (d *jitPropData) askAccessor(s *jitSnapshot, fb *jitRegFeedback, rpc int, k
 	}
 	if r1 || eff != 0 {
 		d.accessors = append(d.accessors, jitPropAsked[jitSnapAnsAccessor]{rpc: int32(rpc), write: write, eff: eff, ok: r1, v: jitSnapAnsAccessor{r0: r0, r1: r1}})
+	}
+}
+
+// askKeyedAccessor asks fb Accessor's answer for the element read at
+// register pc rpc that met one key's getter, as askAccessor asks a
+// property site's: its key the keyed flag binds it by (bindPropertyAsked).
+func (d *jitPropData) askKeyedAccessor(s *jitSnapshot, fb *jitRegFeedback, rpc int) {
+	before := s.begin(fb.fb)
+	r0, r1 := fb.keyedAccessorAt(rpc)
+	eff := s.end(fb.fb, before)
+	if r0.Inline != nil {
+		nested := s.nestReg(*r0.Inline)
+		r0.Inline = &nested
+	}
+	if r1 || eff != 0 {
+		d.accessors = append(d.accessors, jitPropAsked[jitSnapAnsAccessor]{rpc: int32(rpc), keyed: true, eff: eff, ok: r1, v: jitSnapAnsAccessor{r0: r0, r1: r1}})
 	}
 }
 
@@ -675,12 +700,16 @@ func bindPropertyAsked(s *jitSnapshot) {
 			continue
 		}
 		rpc, _, _, write, _, _, ok := d.code.propertyAt(pc, d)
+		keyed := false
 		if !ok {
-			continue
+			if rpc, ok = d.code.keyedAccessorAt(pc); !ok {
+				continue
+			}
+			keyed = true
 		}
 		if asks&(1<<snapAccessor) != 0 {
 			for i := range d.accessors {
-				if a := &d.accessors[i]; int(a.rpc) == rpc && a.write == write {
+				if a := &d.accessors[i]; int(a.rpc) == rpc && a.write == write && a.keyed == keyed {
 					a.bound = true
 					s.heard(snapAccessor, int64(pc), a.ok, a.v.r0, a.v.r1)
 					s.a.Accessor.reserve(s, snapAccessor)

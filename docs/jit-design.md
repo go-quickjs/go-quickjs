@@ -1379,28 +1379,26 @@ What the work found that the architecture above does not yet place.
   34,800 reads of Go's a run) is judged by its stretches and judged
   rightly: its keyed read of another own getter is Go's by design, so each
   entry ends at a call of Go. That keyed read is the next item.
-- **A keyed read of one name's own getter.** Open, to be built. An element
-  read whose key is a string with an atom, at a site that has met that one
-  key and only own getters of it (`keyedGetters`), is Go's at every read
-  that meets a getter. Web Tooling's babel re-exports each name with a
-  getter of its own, `get: function () { return _definitions[key]; }`
-  (cli.js:2367), `key` the closure's: its keyed read of the inner exports'
-  own getter calls Go at each entry, so Go judges its code slow and native
-  callers call Go for it. Counted on one iteration: one such site, 577
-  reads learned there, one key, one shape, one getter; 108,000 of the
-  getter's calls served by the interpreter or by Go, 34,800 of them named
-  reads of it from native code (shouldVisit's `t().VISITOR_KEYS`) at about
-  6,300 instructions each over a native call. Octane and ssr have no such
-  site. V8 reduces a keyed load whose feedback names a single property as
-  a named access behind a check that the key is that name
-  (compiler/js-native-context-specialization.cc, its name check
-  `BuildCheckEqualsName`), its accessor called as a named load's is. The
-  design: such a site learns the key's atom with its own getter case, and
-  is compiled as a named read's accessor site (`ssa.AccessorSite`: the
-  shape, the function, the getter called natively or inlined) behind a
-  check that the key is the atom's string; any other key goes to Go as
-  today. Predicted, one Web Tooling iteration: about 0.22e9 instructions
-  for the named reads, about 0.03e9 for the getter's other calls.
+- **A keyed read of one name's own getter.** Done. An element read whose
+  key is a string naming one atom, at a site whose receivers have a getter
+  by that name -- a bundle's re-export of a re-export, babel's
+  `get: function () { return _definitions[key]; }` (cli.js:2367), `key` the
+  closure's -- was Go's from native code by a stub (`jitGoIndex`), which
+  cannot run a getter, so the read left there. Called natively by its
+  readers (a named read of its own getter), the re-export getter left at
+  every call; after 64 such calls it was not native (`jitRegUnwound`), its
+  readers' reads went to Go, and it ran in the interpreter. The site now
+  learns the key's atom with the getter's case (`jitKeyedAccessorSeen`)
+  and is compiled as a named read's accessor site behind a test that the
+  key is the atom's string (`OpKeyIs`), as V8 reduces a keyed load whose
+  feedback names one property to a named access behind a name check
+  (compiler/js-native-context-specialization.cc, `BuildCheckEqualsName`);
+  any other key is read as before. Counted on Web Tooling's babel-minify,
+  the one tool with such a site, one iteration: named reads left to Go
+  that the re-export getter answered, 36,312 to 237; its 41,000 calls run
+  by the interpreter as slow, 40,204 to 2,325; not-native verdicts, 6 to
+  0. Not yet: the getter inlined at the keyed site (it is called), a site
+  of more than one key.
 - **Object.keys from native code.** Open, small. Native code calls Go for
   `Object.keys`, which answers most receivers from their shape's cached
   keys (`shapeKeys`) and copies them into a new array. Counted on one Web

@@ -8,6 +8,9 @@ import "github.com/go-quickjs/go-quickjs/internal/jit/ir"
 // caches, so the frame keeps its answers.
 func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 	in := b.p.Code[pc]
+	if in.Op == ir.ArrayRead {
+		return b.keyedAccessor(pc)
+	}
 	if in.Op != ir.PropertyRead && in.Op != ir.PropertyWrite && in.Op != ir.ReferenceRead || in.Private || b.fb == nil {
 		return nil, false
 	}
@@ -47,6 +50,75 @@ func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 	}
 	fr.accessors[pc], fr.asked[pc] = a, 2
 	return a, true
+}
+
+// keyedAccessor is the accessor an element read by a key at pc calls
+// (AccessorFeedback's answer at it): the getter of the one key its site
+// met, a named read's of that key's atom, made behind a test of the key.
+// The read is the root frame's, whose block it splits on the key
+// (keyedAccessorOp), and the VM's table of key strings the code's to read,
+// as for a keyed store (keyedStore).
+func (b *builder) keyedAccessor(pc int) (*AccessorSite, bool) {
+	in := b.p.Code[pc]
+	if in.Op != ir.ArrayRead || !in.Reference || b.fb == nil || b.cur != b.root || b.f.KeyAtoms == 0 {
+		return nil, false
+	}
+	fr := b.cur
+	if fr.asked == nil {
+		fr.asked = b.f.bytes(len(b.p.Code))
+	}
+	switch fr.asked[pc] {
+	case 1:
+		return nil, false
+	case 2:
+		return fr.accessors[pc], true
+	}
+	fr.asked[pc] = 1
+	af := b.accessorFB()
+	if af == nil {
+		return nil, false
+	}
+	s, ok := af.Accessor(pc)
+	if !ok || s.Function == 0 || s.Property.Shape == 0 || s.Setter {
+		return nil, false
+	}
+	// Called, not inlined: its block is made as a call's (keyedAccessorOp).
+	s.Inline = nil
+	a := b.f.accessorSite(s)
+	if fr.accessors == nil {
+		fr.accessors = map[int]*AccessorSite{}
+	}
+	fr.accessors[pc], fr.asked[pc] = a, 2
+	return a, true
+}
+
+// keyedAccessorOp is the read of a's getter at pc, an element read by a
+// key, where the key is a string naming a's key (OpKeyIs, its first test
+// having Go fill the VM's table where it has no entry for the string), as
+// a named read's accessor site makes it (accessorOp); and the block the
+// instruction's read by any other key goes on in, as it would have. The
+// instructions after go on where both meet.
+func (b *builder) keyedAccessorOp(blk *Block, pc int, in ir.Instruction, a *AccessorSite, state func() *FrameState) *Block {
+	f := b.f
+	key := b.read(in.Right.Slot, blk)
+	if in.Right.Slot < 0 {
+		key = f.newValue(blk, OpConst, Tagged)
+		key.Const = in.Right.Literal
+	}
+	is := f.newValue(blk, OpKeyIs, Bool, key)
+	is.Const, is.Index = ir.Value{Bits: uint64(a.Property.Key)}, KeyIsFill
+	yes, no, _ := b.split(blk, is, true)
+	operand := func(o ir.Operand) *Value {
+		if o.Slot < 0 {
+			v := f.newValue(yes, OpConst, Tagged)
+			v.Const = o.Literal
+			return v
+		}
+		return b.read(o.Slot, yes)
+	}
+	b.readCalled(pc)
+	b.accessorOp(yes, pc, in, a, operand, state)
+	return no
 }
 
 // megamorphicByGo reports whether the read at pc is a megamorphic site's

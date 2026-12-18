@@ -4897,6 +4897,11 @@ func (b *builder) hostOf(pc int) bool {
 			_, ok := b.closureKeep(pc)
 			return !ok
 		}
+	case ir.ArrayRead:
+		// An element read of one key's getter (keyedAccessor): a call of
+		// it, as a property's accessor is.
+		_, ok := b.keyedAccessor(pc)
+		return ok
 	}
 	return false
 }
@@ -12034,6 +12039,12 @@ func (b *builder) instruction(blk *Block, pc int) {
 		blk.Control = v
 		v.Uses++
 	case ir.ArrayRead, ir.ArrayUpdate:
+		if a, ok := b.keyedAccessor(pc); ok {
+			// One key's getter, called where the key is that key's
+			// string; any other key is read as below.
+			blk = b.keyedAccessorOp(blk, pc, in, a, state)
+			gd.blk = blk
+		}
 		if in.Op == ir.ArrayRead && in.Key != 0 && b.p.Kinds != nil {
 			// Typed code's function table's element, at the index raw slot
 			// Key-1 holds (compile's LowerTyped): what a call of it finds its

@@ -598,9 +598,19 @@ func (f *jitRegFeedback) stringPropertyAt(rpc int, key Atom, cache *propCache) (
 // (jitFeedback's accessorOf): from its cache, the entries it held before,
 // and what the code met at its exits. Go calls it from native code, or
 // the code inlines it (accessorInline).
+//
+// An element read's by a key string, of one key whose getter it met
+// (jitKeyedAccessorSeen), is a read of that key's atom (keyedAccessorAt).
 func (f *jitRegFeedback) Accessor(pc int) (ssa.AccessorSite, bool) {
 	rpc, key, cache, write, method, plain, ok := f.propertyAt(pc)
-	if !ok || cache == nil || !write && !plain && !method {
+	if !ok {
+		code := f.propCode()
+		if rpc, ok := code.keyedAccessorAt(pc); ok {
+			return f.keyedAccessorAt(rpc)
+		}
+		return ssa.AccessorSite{}, false
+	}
+	if cache == nil || !write && !plain && !method {
 		return ssa.AccessorSite{}, false
 	}
 	return f.accessorAt(rpc, key, cache, write)
@@ -611,6 +621,13 @@ func (f *jitRegFeedback) Accessor(pc int) (ssa.AccessorSite, bool) {
 // gather asks it by (jitPropData's askedAt).
 func (f *jitRegFeedback) accessorAt(rpc int, key Atom, cache *propCache, write bool) (ssa.AccessorSite, bool) {
 	a, callee, cl, ok := f.fb.accessorOf(rpc, cache, key, write)
+	return f.accessorCalled(a, callee, cl, ok, write)
+}
+
+// accessorCalled is a, the accessor site of callee, cl's function object
+// where the code may call it, with the inline site and the native call
+// the code makes of it.
+func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, callee *Object, cl *closure, ok, write bool) (ssa.AccessorSite, bool) {
 	if !ok || cl == nil {
 		return a, ok
 	}
