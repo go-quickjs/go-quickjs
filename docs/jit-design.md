@@ -5488,6 +5488,22 @@ Neither waits for the other.
   count. 64 runs under qemu, each compile logged, did not fail. The fix
   comes with a test that a compile decides the same for two placements of
   the heap.
+
+  At the round after, under qemu, it passed 56 runs of 56, 48 alone and 8
+  in the package's whole run; the code held differed between idle and
+  marking runs that did the same work, by 64 bytes to 3 KB, so the byte
+  count alone fails nothing. What did make runs differ there: a cycle's
+  count (`gcEpoch`), which a finalizer makes some time after its cycle,
+  landing inside one run of a pair lets that run's call caches go mid-turn
+  (`releaseRegCallsAtCycle`), and its call sites miss once each --
+  `TestRegNativePolyStores` once met "call_w: 73 exits, 76 while
+  marking", and one count forced into the marking run makes exactly those
+  three. The comparisons now settle the count as they hold the collector
+  and make a pair again when it moved (`nativeStill`, and
+  `jitMarkingHeld` for this test). Whether the failure at `59758bb37` was
+  of that kind is not shown; the native tests whose runs check counts of
+  their own each run (`TestRegNativeI32`, the step test,
+  `TestRegNativeMore5`'s property chain) do not retry yet.
 - *What the round came to*, against `59758bb37` with the two changes of
   Web Tooling's runner that came with it (the loop that runs a tool hands
   each answer to one function, where it named the hashing itself), so
@@ -5529,6 +5545,49 @@ Neither waits for the other.
   with the JIT. amd64's code over all suites is 3.7% smaller, nearly all by
   the loops' changes; Mandreel's is 4.3% larger and EarleyBoyer's 2.4%,
   their times level.
+- *What the round after it came to*, against `1376c0a4a`, on a Ryzen 5
+  3600 at four placements, Web Tooling one label at a time; the tip's
+  time over the base's:
+
+  | Suite | JIT | no JIT |
+  |---|---|---|
+  | Web Tooling, steady (the tools' sum) | 0.939 (11,779.4 to 11,059.8 ms) | 0.936 (11,045.4 to 10,337.4) |
+  | Web Tooling, one run in its own process | 0.968 (17,816.4 to 17,250.4) | 0.953 (14,210.9 to 13,542.7) |
+  | Octane | 1.007 | 0.999 |
+  | Are We Fast Yet | 1.002 | 1.001 |
+  | 494 micro-benchmarks, geometric mean | 0.997 | 0.993 |
+
+  No Octane benchmark is 2% slower at every placement. The rows the round
+  mends, with the JIT and without: `json_parse_index_keys` 23.7% and 24.3%
+  faster, `json_stringify_new_layout` 21.5% and 19.2%,
+  `json_stringify_index_keys` 7.8% and 10.7%, `index_for_in` 44.2% and
+  3.1%; with the JIT `prop_create` 11.0%, `regexp_replace` 3.3% and
+  `for_in_nested` 2.8%. What the JIT keeps and what a cut keeps are under
+  the heap's item and KI-77.
+  - *Left out, the slice rows*: `array_slice`, `array_slice_to_object`
+    and `array_slice_objects` read 8 to 10% slower in the whole suite's
+    run with the labels side by side, and are level by instructions, by
+    the decoder's share and timed one label at a time. The decoder's
+    share is 53 to 84 per 1,000 instructions and the cycles 370 to 408
+    per 1,000 instructions in every build -- `59758bb37`, `1376c0a4a` and
+    the tip, with the JIT and without, at two placements. Alone,
+    `array_slice_objects` with the JIT took 3.27, 3.27 and 3.28 ns and
+    4.03, 4.04 and 4.07 ns in the three builds, its collections and bytes
+    the same. One label at a time, at four placements, the three rows
+    read +1.2, +2.2 and +3.0%, each slower at two placements of four; side
+    by side with the labels reversed, -0.6, -0.1 and +0.5%. They allocate
+    heavily and collect thousands of times, and side by side the other
+    label runs other rows beside them: the memory system both share is
+    the difference.
+  - *Open, unexplained*: slower by 3% or more at every placement in this
+    run, though not in an earlier one: with the JIT `typed_i64_every`
+    5.2% and `json_stringify_last_differs` 4.6%; without it
+    `int_to_string_cached` 6.5% and `json_parse_exponents` 3.1%. And at
+    some placements:
+    `json_parse_new_layout` 2.4% with the JIT and 1.4% without,
+    `prop_delete` 4.4% with the JIT and `int_to_string_uncached` 3.5%
+    without at three of four. `int_to_string_uncached` runs the
+    instructions it ran at the base, counted under qemu.
 
 #### The baseline tier and calls
 
@@ -6321,30 +6380,39 @@ routines.
   autoprefixer's calls are native now (a sort's comparator and a callback
   native, `up` and `checker` judged slow); and whether the stage is done
   is the owner's call.
-- **Open, a regression to be fixed:** the walk that finds a cut's bytes
-  in wide text (`substringBounds`) takes a character at a time, in a loop
-  that is slower where the function begins 32 bytes into a 64-byte line.
-  Web Tooling's source-map cuts a long text to pieces from its front and
-  walks what is left at each cut: with the JIT it takes 143 to 144 ms
-  there and 130 to 131 where the function begins a line, whichever walk
-  it is, the one before it was a function of its own or this one (four
-  placements, medians of 8 processes a side, Ryzen 9 9950X3D2). The
-  layout lock's amd64 builds have it at 32 now and had it at 0 before.
-  Built with placements' pads, where it is at 32 too, source-map takes longer
-  than at `59758bb37`: 9 to 11% with the JIT, 130 to 142 ms, and 5 to 7%
-  without, 209 to 225 (two placements, Ryzen 9 9950X3D2); 4.3% with the
-  JIT, 289.6 to 302.1 ms, and 3.4% without, 481.4 to 497.7, at four
-  placements on a Ryzen 5 3600. The walk is Go's code in both; how much of
-  either is its place was not taken apart. `regexp_utf16` takes 5 to 8%
-  longer without the JIT on the same machine and 3% on a Ryzen 5 3600 (at
-  two placements of four, 3.2% with the JIT), for the same walk: cutting a
-  match out of wide text takes `substringBounds` 250 instructions an
-  operation where `sharedSubstring` took 180, 4.8% more of the whole. Two
-  ways of passing the text a word at a time were timed through: source-map
-  took 97 and 107 ms at every placement, but the first made text that
-  alternates ASCII and other characters slower to cut, the second cuts of
-  one to eight units, 2 to 4% in the median, and four string
-  micro-benchmarks by 3 to 7%. Such cutting is quadratic besides.
+- **Closed, the walk that finds a cut's bytes in wide text**, which had
+  taken a character at a time. A cut finds its ends by counting units
+  rather than decoding them (string_units.go): a byte begins a unit unless
+  it continues a sequence, and a four-byte lead begins two. An end more
+  than eight units on from where its walk starts is reached a word of
+  eight bytes at a time, the units that begin in a word counted by masks
+  summed with a multiplication, and the units left, eight at most, are
+  stepped over one sequence at a time from their leads; an end within
+  eight units is stepped to directly (`substringNear`), with no word
+  counted, and the regexp's incremental cut takes that path for a match
+  that ends eight units or fewer past the last. Each end is counted from
+  the nearer known position: the text's start or end, or the cut's start
+  for its end. Web Tooling's source-map, which cuts a long text to pieces
+  from its front, had walked 300 MB of pieces in two runs, 1,655M
+  instructions at `59758bb37` and 2,256M at `1376c0a4a`; with words, 4.9M.
+  Instructions an operation under qemu, before, with words for every end,
+  and now:
+
+  | Row | before | words for every end | now |
+  |---|---|---|---|
+  | `string_pad_unicode_prefix`, JIT | 1,459.3 | 1,604.5 | 1,451.8 |
+  | `regexp_match_utf16` | 9,203.1 | 9,750.6 | 9,194.5 |
+  | `regexp_utf16` | 2,424.3 | 2,297.7 | 2,286.7 |
+
+  Words for every end counted the word an end lay in, threw the count away
+  and walked the word again, for each end: a cut of two or three units
+  near the start paid for both. A file of cuts, words for every end
+  against now: short cuts near the start 1,270.4 and 1,247.5, far from the
+  start 1,284.7 and 1,284.2, long pieces 4,592.7 and 4,439.1, text
+  alternating ASCII and other characters 3,352.9 and 3,312.8, cuts across
+  pairs 1,764.1 and 1,764.3, a rest sliced from the front 1,121.3 and
+  1,090.2. The round's timing is in its table above (*What the round
+  after it came to*).
 
 ### Stage 10: the engine heap, a spike and a decision
 
