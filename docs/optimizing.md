@@ -439,9 +439,21 @@ What each lever cannot move:
   sorted where the gap must open between two of the package's files, as a
   position of vm's is (XA, between `wtf8.go` and `wtf8_ascii.go`), and the
   package's own constants, in one configuration file however many pads it
-  has; the package's first pad declares the variables they all store to. The regexp generics vm instantiates are vm's and move with
-  its generics' levers. The other packages before vm -- go-intl, the JIT's
+  has; the package's first pad declares the variables they all store to.
+  The regexp generics vm instantiates are vm's and move with its
+  generics' levers. The other packages before vm -- go-intl, the JIT's
   compiler -- are not pinned, and the placements do not vary them either.
+  Nor is `internal/jsnum`, linked before wtf8: when
+  `encoding/binary.Varint`, linked before jsnum, left the build,
+  `jsnum.IntDigits` moved 192 bytes back, and `int_to_string` without
+  the JIT was 8.6% slower at three placements of four on a Ryzen 9
+  9950X3D2, `json_stringify_allow` with the JIT, through `AppendFloat`,
+  4.4% at four. A pad at jsnum's start holding `IntDigits` at its old
+  offset, timed as a proof, left them 3.9% slower at one placement and
+  2.0% at two: the cost is placement. It is not built: that pad moves
+  wtf8 192 bytes too, `Scan` among it, and holding `Scan` as well takes
+  a pad in wtf8 before it of about 4 KB, which put 431 anchors on
+  another page.
   Their order follows the order in which vm's files, in file-name order,
   first import them: renaming vm's files put `internal/bignum` and
   `internal/bytecode` before go-intl, moved the matcher 14 KB, which X
