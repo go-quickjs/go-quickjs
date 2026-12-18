@@ -305,6 +305,7 @@ anchor F  0x00420 @0x14036e420 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor IN 0x00ac0 @0x140373ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x14043b300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x14043fae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
+anchor MJB 0x00640 github.com/go-quickjs/go-quickjs/internal/vm.forInAgain[go.shape.struct {}]
 anchor MO 0x00040 github.com/go-quickjs/go-quickjs/internal/vm.callSharedArgs[go.shape.struct {}]
 anchor KO 0x00ac0 @0x14038cac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00600 @0x140390600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
@@ -370,6 +371,7 @@ anchor F  0x00420 @0x14078c420 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor IN 0x00ac0 @0x140791ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x1409a4300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x1409a8ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
+anchor MJB 0x00640 github.com/go-quickjs/go-quickjs/internal/vm.forInAgain[go.shape.struct {}]
 anchor MO 0x00040 github.com/go-quickjs/go-quickjs/internal/vm.callSharedArgs[go.shape.struct {}]
 anchor J  0x00480 @0x14081e480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00fa0 @0x14081ffa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
@@ -448,6 +450,7 @@ anchor F  0x00660 @0x767660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor IN 0x00d00 @0x76cd00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0x834540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0x838d20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
+anchor MJB 0x008e0 github.com/go-quickjs/go-quickjs/internal/vm.forInAgain[go.shape.struct {}]
 anchor MO 0x00300 github.com/go-quickjs/go-quickjs/internal/vm.callSharedArgs[go.shape.struct {}]
 anchor KO 0x00d00 @0x785d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00840 @0x789840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
@@ -513,6 +516,7 @@ anchor F  0x00660 @0xb55660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor IN 0x00d00 @0xb5ad00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0xd6c540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0xd70d20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
+anchor MJB 0x008e0 github.com/go-quickjs/go-quickjs/internal/vm.forInAgain[go.shape.struct {}]
 anchor MO 0x00300 github.com/go-quickjs/go-quickjs/internal/vm.callSharedArgs[go.shape.struct {}]
 anchor J  0x00340 @0xbe7340 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00e60 @0xbe8e60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
@@ -591,6 +595,7 @@ anchor F  0x00420 @0x140371420 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor IN 0x00ac0 @0x140376ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x14043e300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x140442ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
+anchor MJB 0x00640 github.com/go-quickjs/go-quickjs/internal/vm.forInAgain[go.shape.struct {}]
 anchor MO 0x00040 github.com/go-quickjs/go-quickjs/internal/vm.callSharedArgs[go.shape.struct {}]
 anchor KO 0x00ac0 @0x14038fac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00600 @0x140393600 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
@@ -656,6 +661,7 @@ anchor F  0x00420 @0x140793420 github.com/go-quickjs/go-quickjs/internal/vm.(*Ru
 anchor IN 0x00ac0 @0x140798ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x1409ab300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x1409afae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
+anchor MJB 0x00640 github.com/go-quickjs/go-quickjs/internal/vm.forInAgain[go.shape.struct {}]
 anchor MO 0x00040 github.com/go-quickjs/go-quickjs/internal/vm.callSharedArgs[go.shape.struct {}]
 anchor J  0x00480 @0x140825480 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00fa0 @0x140826fa0 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
@@ -734,6 +740,7 @@ anchor F  0x00660 @0x767660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor IN 0x00d00 @0x76cd00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0x834540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0x838d20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
+anchor MJB 0x008e0 github.com/go-quickjs/go-quickjs/internal/vm.forInAgain[go.shape.struct {}]
 anchor MO 0x00300 github.com/go-quickjs/go-quickjs/internal/vm.callSharedArgs[go.shape.struct {}]
 anchor KO 0x00d00 @0x785d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).reserveFunctionProtoKeys
 anchor CC 0x00840 @0x789840 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).concat
@@ -799,6 +806,7 @@ anchor F  0x00660 @0xb5c660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runti
 anchor IN 0x00d00 @0xb61d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0xd73540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0xd77d20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
+anchor MJB 0x008e0 github.com/go-quickjs/go-quickjs/internal/vm.forInAgain[go.shape.struct {}]
 anchor MO 0x00300 github.com/go-quickjs/go-quickjs/internal/vm.callSharedArgs[go.shape.struct {}]
 anchor J  0x00340 @0xbee340 github.com/go-quickjs/go-quickjs/internal/vm.jitGoDirect
 anchor JL 0x00e60 @0xbefe60 github.com/go-quickjs/go-quickjs/internal/vm.jitLeafGo
