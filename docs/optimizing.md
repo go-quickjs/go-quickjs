@@ -519,8 +519,9 @@ What each lever cannot move:
   pattern or subject the routines meet seldom, a stop, the way to Go. A
   rare block's growth then moves no hot code, and what a match runs lies
   on as few of the op cache's lines as it can. Each loop head of the hot
-  code starts a 64-byte line (`emitter.loop`), and so does the code
-  (`PCALIGN $64`, XR's targets a multiple of 64), wherever it is linked.
+  code is laid at a multiple of 64 bytes from the code's start
+  (`emitter.loop`): where the code starts a line, on arm64 (`PCALIGN
+  $64`), each starts one; amd64's code starts where XR holds it.
   A new path the routines seldom take is emitted in `e.rare`, ending in a
   jump back to the hot code or out of the routine; a new loop's head is
   bound by `e.loop`.

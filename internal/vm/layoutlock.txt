@@ -271,10 +271,7 @@ toolchain go1.27.3
 # with the data put back where it had been, level with the build before
 # the pads. DD and DF hold them: DD at each configuration's tables as
 # 579529682 had them, DF at its gcphase, plain and jit at the jit
-# configuration's offsets, the wasm configurations at their own. XR is
-# 32 bytes past 579529682's place, at the start of a 64-byte line: the
-# RegExp routines' code starts one (PCALIGN $64), so that the loop heads
-# regexpgen aligns start lines where the code is linked.
+# configuration's offsets, the wasm configurations at their own.
 
 # XA, a pad in internal/wtf8 between wtf8.go and wtf8_ascii.go (wtf8.go
 # split at ASCIIPrefix for it), holds wtf8.ASCIIPrefix at d864f05cb's
@@ -405,7 +402,7 @@ anchor XA 0x000c0 @0x1401940c0 github.com/go-quickjs/go-quickjs/internal/wtf8.AS
 anchor XN 0x00720 @0x140250720 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x00280 @0x1405e3280 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00200 @0x1406f3200 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
-anchor XR 0x00e80 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
+anchor XR 0x00e60 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
 anchor XS 0x00a80 @0x140703a80 github.com/go-quickjs/go-quickjs/internal/vm/stringroutines.code.abi0
 anchor H  0x00a40 @0x140a74a40 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00c80 @0x140aedc80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -551,7 +548,7 @@ anchor XA 0x00cc0 @0x588cc0 github.com/go-quickjs/go-quickjs/internal/wtf8.ASCII
 anchor XN 0x001a0 @0x6481a0 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x001c0 @0x9ac1c0 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00080 @0xabc080 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
-anchor XR 0x00940 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
+anchor XR 0x00920 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
 anchor XS 0x00540 @0xacc540 github.com/go-quickjs/go-quickjs/internal/vm/stringroutines.code.abi0
 anchor H  0x00c80 @0xe58c80 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00ec0 @0xed1ec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -697,7 +694,7 @@ anchor XA 0x000c0 @0x1401950c0 github.com/go-quickjs/go-quickjs/internal/wtf8.AS
 anchor XN 0x00720 @0x140252720 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x00280 @0x1405ea280 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00200 @0x1406fa200 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
-anchor XR 0x00e80 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
+anchor XR 0x00e60 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
 anchor XS 0x00a80 @0x14070aa80 github.com/go-quickjs/go-quickjs/internal/vm/stringroutines.code.abi0
 anchor H  0x00a40 @0x140a7ba40 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00c80 @0x140af4c80 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
@@ -843,7 +840,7 @@ anchor XA 0x00cc0 @0x589cc0 github.com/go-quickjs/go-quickjs/internal/wtf8.ASCII
 anchor XN 0x001a0 @0x6491a0 github.com/go-quickjs/go-quickjs/internal/bignum.Mul
 anchor XJ 0x001c0 @0x9b41c0 github.com/go-quickjs/go-quickjs/internal/jit.ExpandGoCall
 anchor XB 0x00080 @0xac4080 github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines.code.abi0
-anchor XR 0x00940 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
+anchor XR 0x00920 github.com/go-quickjs/go-quickjs/internal/vm/regexproutines.code.abi0
 anchor XS 0x00540 @0xad4540 github.com/go-quickjs/go-quickjs/internal/vm/stringroutines.code.abi0
 anchor H  0x00c80 @0xe53c80 github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0
 anchor CZ 0x00ec0 @0xeccec0 github.com/go-quickjs/go-quickjs/internal/vm.appendGrown[go.shape.struct {}]
