@@ -39,69 +39,70 @@ func (g *gen) reuseSites() {
 	}
 }
 
-// regRoles is the registers the instruction w reads and writes, and
-// whether they are known: for an operation reuseOf does not know, any
-// register its operands name may be read or written.
-func regRoles(w bytecode.RInstr) (reads, writes []int, known bool) {
+// regRolesInto appends the registers w reads and writes into rbuf and wbuf
+// (typically stack-backed slices) and reports whether the operation is known:
+// for an operation reuseOf does not know, any register its operands name may
+// be read or written.
+func regRolesInto(w bytecode.RInstr, rbuf, wbuf []int) (reads, writes []int, known bool) {
 	a, b, c := int(w.A()), int(w.B()), int(w.C())
-	span := func(from, n int) []int {
-		out := make([]int, n)
-		for i := range out {
-			out[i] = from + i
-		}
-		return out
-	}
+	reads, writes = rbuf[:0], wbuf[:0]
 	switch w.Op() {
 	case bytecode.RMove, bytecode.RInc, bytecode.RDec, bytecode.RUnary, bytecode.RTypeof, bytecode.RGetLength,
 		bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetIndexI, bytecode.RAddI, bytecode.RSubI, bytecode.RAndI, bytecode.ROrI,
 		bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI, bytecode.RMulI, bytecode.RAddII32:
-		return []int{b}, []int{a}, true
+		return append(reads, b), append(writes, a), true
 	case bytecode.RLoadInt, bytecode.RLoadConst, bytecode.RLoadUndef, bytecode.RLoadNull, bytecode.RLoadTrue,
 		bytecode.RLoadFalse, bytecode.RLoadEmpty, bytecode.RLoadUninit, bytecode.RGetUpval, bytecode.RGetGlobal, bytecode.RGetGlobalInstanceOf,
 		bytecode.RNewObject, bytecode.RNewArrayK, bytecode.RNewArrayE, bytecode.RClosureW, bytecode.RNewRegExp:
-		return nil, []int{a}, true
+		return nil, append(writes, a), true
 	case bytecode.RGetIndex, bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RBitAnd,
 		bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr, bytecode.RAddI32,
 		bytecode.RSubI32, bytecode.RIn, bytecode.RInstanceOf, bytecode.RInstanceOfNext:
-		return []int{b, c}, []int{a}, true
+		return append(reads, b, c), append(writes, a), true
 	case bytecode.RSetUpval, bytecode.RSetGlobal, bytecode.RJmpF, bytecode.RJmpT, bytecode.RJNull, bytecode.RJNotNull,
 		bytecode.RJLtI, bytecode.RJNLtI, bytecode.RJLeI, bytecode.RJNLeI, bytecode.RJGtI, bytecode.RJNGtI,
 		bytecode.RJGeI, bytecode.RJNGeI, bytecode.RJEqI, bytecode.RJNeI, bytecode.RJSEqI, bytecode.RJSNeI,
 		bytecode.RJTypeof, bytecode.RJBool, bytecode.RJLtU, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU, bytecode.RRet,
 		bytecode.RThrow, bytecode.RStrFreeze, bytecode.RSwitch, bytecode.RSwitchTypeof, bytecode.RAddPropI:
-		return []int{a}, nil, true
+		return append(reads, a), nil, true
 	case bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe,
 		bytecode.RJNGe, bytecode.RJEq, bytecode.RJNe, bytecode.RJSEq, bytecode.RJSNe, bytecode.RSetProp, bytecode.RAddProp:
-		return []int{a, b}, nil, true
+		return append(reads, a, b), nil, true
 	case bytecode.RSetIndex, bytecode.RAddIndex:
-		return []int{a, b, c}, nil, true
+		return append(reads, a, b, c), nil, true
 	case bytecode.RSetIndexI:
-		return []int{a, c}, nil, true
+		return append(reads, a, c), nil, true
 	case bytecode.RAddIndexK, bytecode.RAddIndexI:
-		return []int{a, b}, nil, true
+		return append(reads, a, b), nil, true
 	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW:
 		// The window's registers, temporaries, and the result.
-		reads := []int{a, a + 1}
+		reads = append(reads, a, a+1)
 		for k := range int(w.X()) {
 			reads = append(reads, a+2+k)
 		}
-		return reads, []int{b}, true
+		return reads, append(writes, b), true
 	case bytecode.RGetMethodW:
-		return []int{b}, []int{a, a + 1}, true
+		return append(reads, b), append(writes, a, a+1), true
 	case bytecode.RNewObjectLit:
-		return span(b, int(w.X())), []int{a}, true
+		for k := range int(w.X()) {
+			reads = append(reads, b+k)
+		}
+		return reads, append(writes, a), true
 	case bytecode.RNewArray, bytecode.RConcat:
-		return span(b, c), []int{a}, true
+		for k := range c {
+			reads = append(reads, b+k)
+		}
+		return reads, append(writes, a), true
 	case bytecode.RCharCodeAt:
-		return []int{b, int(w.X())}, []int{a}, true
+		return append(reads, b, int(w.X())), append(writes, a), true
 	case bytecode.RAppend:
-		return []int{a, b}, []int{a}, true
+		return append(reads, a, b), append(writes, a), true
 	case bytecode.RJmp, bytecode.RRetUndef, bytecode.RNop:
 		return nil, nil, true
 	case bytecode.RStepJLt, bytecode.RStepJLe:
-		return []int{a, b}, []int{a}, true
+		return append(reads, a, b), append(writes, a), true
 	case bytecode.RStepJLtI, bytecode.RStepJGtI, bytecode.RStepJGeI, bytecode.RStepJLeU:
-		return []int{a}, []int{a}, true
+		return append(reads, a), append(writes, a), true
 	}
 	return nil, nil, false
 }
@@ -145,11 +146,13 @@ func (g *gen) reuseOf(call, l int) (int, int, bool, bool) {
 		s = u
 	}
 	labels := g.labels()
+	var rbuf [8]int
+	var wbuf [4]int
 	for pc, w := range code {
 		if pc == call {
 			continue
 		}
-		reads, _, known := regRoles(w)
+		reads, _, known := regRolesInto(w, rbuf[:0], wbuf[:0])
 		if !known {
 			if mentions(w, reg) {
 				return 0, 0, false, false
@@ -241,8 +244,10 @@ func (g *gen) numberReg(r int) bool {
 	if k < 0 || k < g.fn.ParamCount || g.fn.Locals[k].Captured {
 		return false
 	}
+	var rbuf [8]int
+	var wbuf [4]int
 	for _, w := range g.code {
-		_, writes, known := regRoles(w)
+		_, writes, known := regRolesInto(w, rbuf[:0], wbuf[:0])
 		if !known {
 			if mentions(w, r) {
 				return false
@@ -273,8 +278,10 @@ func (g *gen) piecesReg(r int) bool {
 	if r < 0 {
 		return false
 	}
+	var rbuf [8]int
+	var wbuf [4]int
 	for _, w := range g.code {
-		reads, _, known := regRoles(w)
+		reads, _, known := regRolesInto(w, rbuf[:0], wbuf[:0])
 		if !known {
 			if mentions(w, r) {
 				return false
@@ -347,8 +354,10 @@ func regJumps(op bytecode.ROp) bool {
 // for as long as the expression that reads it, whose test or measure is
 // its one use.
 func (g *gen) testedTemp(pc, d int) bool {
+	var rbuf [8]int
+	var wbuf [4]int
 	for _, w := range g.code[pc+1:] {
-		reads, writes, known := regRoles(w)
+		reads, writes, known := regRolesInto(w, rbuf[:0], wbuf[:0])
 		if !known {
 			if mentions(w, d) {
 				return false

@@ -35,9 +35,17 @@ func trimInits(fn *bytecode.Function, rc *bytecode.RegCode) {
 		next, to     int
 	}
 	code := rc.Code
-	f := make([]flow, len(code)+1)
+	var stackFlow [128]flow
+	var f []flow
+	if len(code)+1 <= len(stackFlow) {
+		f = stackFlow[:len(code)+1]
+	} else {
+		f = make([]flow, len(code)+1)
+	}
+	var rbuf [8]int
+	var wbuf [4]int
 	for pc, w := range code {
-		reads, writes, ok := regRoles(w)
+		reads, writes, ok := regRolesInto(w, rbuf[:0], wbuf[:0])
 		if !ok {
 			return
 		}
@@ -51,7 +59,9 @@ func trimInits(fn *bytecode.Function, rc *bytecode.RegCode) {
 			bytecode.RSubI32, bytecode.RAddII32:
 			// Reusing a binding's old BigInt reads its destination too.
 			if w.X()&bytecode.RArithOwnA != 0 {
-				x.use |= mask([]int{int(w.A())})
+				if r := int(w.A()); r >= first && r-first < rc.Inits {
+					x.use |= 1 << uint(r-first)
+				}
 			}
 		}
 		x.next, x.to = pc+1, len(code)

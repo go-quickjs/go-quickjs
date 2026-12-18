@@ -198,6 +198,21 @@ func compile(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, orig *bytecod
 // itself, and the view of a function compiled at its first call (Later).
 // It is kept from one compile for the next (scratchPool), so that each
 // does not grow its buffers from nothing, nor make a gen anew.
+type (
+	pcU8 struct {
+		pc int
+		v  uint8
+	}
+	pcU32 struct {
+		pc int
+		v  uint32
+	}
+	pcI32 struct {
+		pc int
+		v  int32
+	}
+)
+
 type scratch struct {
 	code  []bytecode.RInstr
 	pos   []int32
@@ -212,14 +227,22 @@ type scratch struct {
 	// besides the code.
 	names      map[string]uint32
 	consts     map[constKey]uint32
-	marks      map[int]uint8
-	auxes      map[int]uint32
-	farNames   map[int]uint32
-	stores     map[int]int32
+	marks      []pcU8
+	auxes      []pcU32
+	farNames   []pcU32
+	stores     []pcI32
 	caps       [][]uint16
 	siteName   []uint32
 	viewNames  []string
 	viewConsts []bytecode.Constant
+	// Layout work buffers reused across compiles.
+	slotReg []int32
+	tdz     []bool
+	used    []bool
+	plain   []bool
+	// Fixed-size mark storage for the common case (<= 64 marks per function);
+	// because it is an array, pointers into it are never invalidated.
+	markBuf [64]mark
 }
 
 // emptyMap is *m, emptied, made where it is nil: a table of the scratch's
@@ -285,6 +308,7 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 		g := &s.g
 		mk(g)
 		g.s, g.code, g.pos = s, s.code[:0], s.pos[:0]
+		g.marks, g.auxes, g.farNames, g.stores = s.marks[:0], s.auxes[:0], s.farNames[:0], s.stores[:0]
 		// No position until the code is at one: what comes before has
 		// none (bytecode.RegCode.Lines).
 		g.cur = -1
@@ -296,6 +320,7 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 		}
 		g.body()
 		s.code, s.pos = g.code[:0], g.pos[:0]
+		s.marks, s.auxes, s.farNames, s.stores = g.marks[:0], g.auxes[:0], g.farNames[:0], g.stores[:0]
 		if g.err == errJumps && len(g.farNew) > 0 {
 			// Compiled again, as it was but with the jumps that did not
 			// reach far.
@@ -375,7 +400,9 @@ type gen struct {
 	// unused but for its truth: a statement's, a condition's.
 	dead *ast.Call
 	// marks is the calls' marks, by pc (RegCode.Marks).
-	marks map[int]uint8
+	marks []pcU8
+	// markUsed counts entries taken from s.markBuf.
+	markUsed int
 	// reuses says the code has a call_reuse, whose frame's locals the
 	// runtime finds by LocalReg.
 	reuses bool
@@ -410,7 +437,7 @@ type gen struct {
 	names    map[string]uint32
 	caps     [][]uint16
 	siteName []uint32
-	auxes    map[int]uint32
+	auxes    []pcU32
 	literals [][]bytecode.LitElem
 	objKeys  [][]uint32
 	// ownCands are the operators compiled into a binding's register
@@ -420,14 +447,14 @@ type gen struct {
 	objKeysHash []uint64
 	// farNames is the index of each name past 16 bits an instruction
 	// names, by its pc (RNameFar).
-	farNames map[int]uint32
+	farNames []pcU32
 	calls    int
 	// arrays is how many empty array literals the code has, each a site
 	// that learns its arrays' room.
 	arrays int
 	// stores is, for an instruction that reads and then stores, the
 	// position of its store, which a pc past the code's has, in Aux.
-	stores map[int]int32
+	stores []pcI32
 	// switches is each switch instruction's table, its cases' bodies by
 	// their marks, bound by the end.
 	switches [][]switchEntry
@@ -469,13 +496,18 @@ type loop struct {
 
 // mark is a place in the code jumps go to, and the jumps waiting for it.
 type mark struct {
-	at   int
-	refs []jumpRef
+	at      int
+	nInline uint8
+	inline  [2]jumpRef
+	refs    []jumpRef
 }
 
 // jumpRef is a jump to patch: at its pc, of a 16-bit offset where short
 // says so, the ord'th such jump the function compiles (gen.farJump).
 type jumpRef struct {
+	// Nothing compares jump references, so their type has no equality
+	// function (layouteq.txt).
+	_     [0]func()
 	at    int
 	short bool
 	ord   int
@@ -493,14 +525,14 @@ func (g *gen) fail(why string) {
 func (g *gen) layout() bool {
 	fn := g.fn
 	n := fn.LocalCount
-	g.slotReg = make([]int32, n)
-	g.tdz = make([]bool, n)
-	used := make([]bool, n)
+	g.slotReg = zeroed(&g.s.slotReg, n)
+	g.tdz = zeroed(&g.s.tdz, n)
+	used := zeroed(&g.s.used, n)
 	// The arguments object's local, if it is made only on demand, and
 	// whether anything reads or writes it as a binding -- which the stack
 	// form makes it for first (lazy_arguments); then it is made as the
 	// function starts.
-	lazySlot, plain := -1, make([]bool, n)
+	lazySlot, plain := -1, zeroed(&g.s.plain, n)
 	g.argAliases = g.argumentsAliases()
 	if g.argAliases != nil {
 		lazySlot = int(g.argAliases.slot)
@@ -781,10 +813,7 @@ func (g *gen) checkRef(r int, slot uint32) {
 		return
 	}
 	pc := g.emit(bytecode.MakeR(bytecode.RCheckRef, 0, r16(r), bytecode.RNameFar, 0))
-	if g.farNames == nil {
-		g.farNames = emptyMap(&g.s.farNames)
-	}
-	g.farNames[pc] = slot
+	g.farNames = append(g.farNames, pcU32{pc: pc, v: slot})
 }
 
 // movFar copies the k-th far binding to register d (mov_far).
@@ -892,10 +921,24 @@ func (g *gen) dest(dst int) int {
 	return g.alloc()
 }
 
-func (g *gen) newMark() *mark { return &mark{at: -1} }
+func (g *gen) newMark() *mark {
+	if g.markUsed < len(g.s.markBuf) {
+		m := &g.s.markBuf[g.markUsed]
+		g.markUsed++
+		m.at = -1
+		m.nInline = 0
+		m.refs = nil
+		return m
+	}
+	return &mark{at: -1}
+}
 
 func (g *gen) bind(m *mark) {
 	m.at = len(g.code)
+	for i := range int(m.nInline) {
+		g.patch(m.inline[i], m.at)
+	}
+	m.nInline = 0
 	for _, ref := range m.refs {
 		g.patch(ref, m.at)
 	}
@@ -941,7 +984,12 @@ func (g *gen) jump(w bytecode.RInstr, m *mark, short bool) {
 		g.patch(ref, m.at)
 		return
 	}
-	m.refs = append(m.refs, ref)
+	if int(m.nInline) < len(m.inline) {
+		m.inline[m.nInline] = ref
+		m.nInline++
+	} else {
+		m.refs = append(m.refs, ref)
+	}
 }
 
 func (g *gen) site(name uint32) uint32 {
@@ -996,9 +1044,21 @@ func (g *gen) site16(k siteKey) uint16 {
 	return uint16(s)
 }
 
+func (g *gen) site16Plain(name uint32) uint16 {
+	s := g.site(name)
+	if s >= limit16 {
+		g.fail(errSites)
+		return 0
+	}
+	return uint16(s)
+}
+
 // propSite is the cache site of a read (get_prop), a method's read
 // (get_prop_this) or a store (set_prop), op, of the name with index name.
 func (g *gen) propSite(op bytecode.Op, name uint32) uint16 {
+	if !g.shareSites {
+		return g.site16Plain(name)
+	}
 	return g.site16(siteKey{kind: op.String(), name: name})
 }
 
@@ -1027,10 +1087,7 @@ func (g *gen) name16(name string) uint16 {
 // name16's, where that is past 16 bits (RegCode.FarNames). It returns pc.
 func (g *gen) far(pc int, name string) int {
 	if i := g.nameIdx(name); i >= bytecode.RNameFar {
-		if g.farNames == nil {
-			g.farNames = emptyMap(&g.s.farNames)
-		}
-		g.farNames[pc] = i
+		g.farNames = append(g.farNames, pcU32{pc: pc, v: i})
 	}
 	return pc
 }
@@ -2691,10 +2748,7 @@ func hasStringPart(e ast.Expr) bool {
 // that finish gives its Aux: where an error of a second operator the
 // instruction makes, a store's or a | 0's, is placed.
 func (g *gen) storeAt(pc, pos int) {
-	if g.stores == nil {
-		g.stores = emptyMap(&g.s.stores)
-	}
-	g.stores[pc] = int32(pos)
+	g.stores = append(g.stores, pcI32{pc: pc, v: int32(pos)})
 }
 
 // operate is left op right into dst; a is left's register, where it has
@@ -3591,10 +3645,7 @@ func (g *gen) readStore(m *ast.Member, pos int, w bytecode.RInstr) {
 		g.at(m.Property.Pos())
 	}
 	at := g.emit(w)
-	if g.stores == nil {
-		g.stores = emptyMap(&g.s.stores)
-	}
-	g.stores[at] = int32(pos)
+	g.stores = append(g.stores, pcI32{pc: at, v: int32(pos)})
 }
 
 // readForWrite reads the binding a compound assignment or an update of
@@ -4098,10 +4149,7 @@ func deadMark(dead bool) uint8 {
 
 // mark gives the call at pc marks m (RegCode.Marks).
 func (g *gen) mark(pc int, m uint8) {
-	if g.marks == nil {
-		g.marks = emptyMap(&g.s.marks)
-	}
-	g.marks[pc] |= m
+	g.marks = append(g.marks, pcU8{pc: pc, v: m})
 }
 
 // regexpConst is the constant of the RegExp literal n.
@@ -4150,10 +4198,7 @@ func (g *gen) regexpLitCall(n *ast.Call, dst int, dead bool) (int, bool) {
 		}
 		g.at(n.TracePos())
 		at := g.emit(bytecode.MakeR(bytecode.RLit, x, r16(w), r16(d), uint16(k)))
-		if g.stores == nil {
-			g.stores = emptyMap(&g.s.stores)
-		}
-		g.stores[at] = int32(lit.Start)
+		g.stores = append(g.stores, pcI32{pc: at, v: int32(lit.Start)})
 		return d, true
 	}
 	argc := len(n.Args)
@@ -4249,10 +4294,7 @@ func (g *gen) charCodeAt(n *ast.Call, dst int) (int, bool) {
 	site := g.propSite(bytecode.OpGetPropThis, g.nameIdx("charCodeAt"))
 	g.at(n.TracePos())
 	at := g.emit(bytecode.MakeR(bytecode.RCharCodeAt, uint8(a), r16(d), r16(o), site))
-	if g.stores == nil {
-		g.stores = emptyMap(&g.s.stores)
-	}
-	g.stores[at] = int32(m.Property.Pos())
+	g.stores = append(g.stores, pcI32{pc: at, v: int32(m.Property.Pos())})
 	return d, true
 }
 
@@ -4491,10 +4533,16 @@ func (g *gen) keyedSite(pc int) {
 }
 
 func (g *gen) aux(pc int, v uint32) {
-	if g.auxes == nil {
-		g.auxes = emptyMap(&g.s.auxes)
+	g.auxes = append(g.auxes, pcU32{pc: pc, v: v})
+}
+
+func (g *gen) hasAux(pc int) bool {
+	for _, e := range g.auxes {
+		if e.pc == pc {
+			return true
+		}
 	}
-	g.auxes[pc] = v
+	return false
 }
 
 // callSite is a call's cache: the function it called last, and how.
@@ -4724,7 +4772,13 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 	g.objKeysHash = append(g.objKeysHash, h)
 	d := g.dest(dst)
 	g.at(n.Start)
-	at := g.emit(bytecode.MakeR(bytecode.RNewObjectLit, uint8(len(n.Props)), r16(d), r16(base), g.site16(siteKey{kind: "object_lit", keys: fmt.Sprint(keys)})))
+	var site uint16
+	if g.shareSites {
+		site = g.site16(siteKey{kind: "object_lit", keys: fmt.Sprint(keys)})
+	} else {
+		site = g.site16Plain(0)
+	}
+	at := g.emit(bytecode.MakeR(bytecode.RNewObjectLit, uint8(len(n.Props)), r16(d), r16(base), site))
 	g.aux(at, uint32(len(g.objKeys)-1))
 	return d
 }
@@ -4740,7 +4794,13 @@ func (g *gen) array(n *ast.ArrayLit, dst int) int {
 		if len(elems) >= limit16 {
 			count = 0
 		}
-		at := g.emit(bytecode.MakeR(bytecode.RNewArrayK, 0, r16(d), count, g.site16(siteKey{kind: "array_k", keys: fmt.Sprint(elems)})))
+		var site uint16
+		if g.shareSites {
+			site = g.site16(siteKey{kind: "array_k", keys: fmt.Sprint(elems)})
+		} else {
+			site = g.site16Plain(0)
+		}
+		at := g.emit(bytecode.MakeR(bytecode.RNewArrayK, 0, r16(d), count, site))
 		g.aux(at, uint32(len(g.literals)-1))
 		return d
 	}
@@ -4871,15 +4931,32 @@ func (g *gen) finish() *bytecode.RegCode {
 		}
 	}
 	if len(g.stores) > 0 {
-		at := make([]int, 0, len(g.stores))
-		for pc := range g.stores {
-			at = append(at, pc)
+		// Stores are usually appended in strictly increasing pc order; sort and
+		// keep the last entry per pc only when out of order or duplicated.
+		ordered := true
+		for i := 1; i < len(g.stores); i++ {
+			if g.stores[i].pc <= g.stores[i-1].pc {
+				ordered = false
+				break
+			}
 		}
-		slices.Sort(at)
-		for i, pc := range at {
+		stores := g.stores
+		if !ordered {
+			slices.SortStableFunc(stores, func(a, b pcI32) int { return a.pc - b.pc })
+			n := 0
+			for i := 0; i < len(stores); i++ {
+				if i+1 < len(stores) && stores[i+1].pc == stores[i].pc {
+					continue
+				}
+				stores[n] = stores[i]
+				n++
+			}
+			stores = stores[:n]
+		}
+		for i, e := range stores {
 			v := uint32(len(g.code) + i)
-			lines = append(lines, bytecode.SourceLoc{PC: v, Pos: g.stores[pc]})
-			g.aux(pc, v)
+			lines = append(lines, bytecode.SourceLoc{PC: v, Pos: e.v})
+			g.aux(e.pc, v)
 		}
 	}
 	g.s.table = lines
@@ -4898,8 +4975,8 @@ func (g *gen) finish() *bytecode.RegCode {
 	var marks []uint8
 	if len(g.marks) > 0 {
 		marks = make([]uint8, len(g.code))
-		for pc, m := range g.marks {
-			marks[pc] = m
+		for _, e := range g.marks {
+			marks[e.pc] |= e.v
 		}
 	}
 	// A far binding's k made its register, past every near one.
@@ -4909,16 +4986,16 @@ func (g *gen) finish() *bytecode.RegCode {
 	var farNames []uint32
 	if len(g.farNames) > 0 {
 		farNames = make([]uint32, len(g.code))
-		for pc, v := range g.farNames {
-			farNames[pc] = v
+		for _, e := range g.farNames {
+			farNames[e.pc] = e.v
 		}
 	}
-	g.fuseSteps()
+	g.fuseSteps(marks)
 	var aux []uint32
 	if len(g.auxes) > 0 {
 		aux = make([]uint32, len(g.code))
-		for pc, v := range g.auxes {
-			aux[pc] = v
+		for _, e := range g.auxes {
+			aux[e.pc] = e.v
 		}
 	}
 	rc := &bytecode.RegCode{
@@ -4932,6 +5009,7 @@ func (g *gen) finish() *bytecode.RegCode {
 	rc.Reach = int32(g.reach())
 	// The scratch's tables as the code grew them, for the next compile.
 	g.s.caps, g.s.siteName = g.caps, g.siteName[:0]
+	g.s.marks, g.s.auxes, g.s.farNames, g.s.stores = g.marks[:0], g.auxes[:0], g.farNames[:0], g.stores[:0]
 	trimInits(g.fn, rc)
 	leafOf(g.fn, rc)
 	if why := Verify(rc, g.fn); why != "" {

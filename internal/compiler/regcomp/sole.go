@@ -48,8 +48,10 @@ func (g *gen) soleLocals() uint64 {
 			cand &^= 1 << uint(k)
 		}
 	}
+	var rbuf [8]int
+	var wbuf [4]int
 	for _, w := range g.code {
-		reads, _, known := regRoles(w)
+		reads, _, known := regRolesInto(w, rbuf[:0], wbuf[:0])
 		if !known {
 			for r := range of {
 				if mentions(w, r) {

@@ -33,7 +33,7 @@ var stepPartners = [256]bytecode.ROp{
 // the counter with itself; an offset whose fused form, one more, would
 // not fit 16 bits; and a far jump's compare-and-branch, which jumps over a
 // jmp.
-func (g *gen) fuseSteps() {
+func (g *gen) fuseSteps(marks []uint8) {
 	code := g.code
 	for p := 0; p+2 < len(code); p++ {
 		s, c := code[p], code[p+1]
@@ -60,10 +60,10 @@ func (g *gen) fuseSteps() {
 				x = bytecode.RStepAdd | uint8(-k)&0x7f
 			}
 		}
-		if x == 0 || (fused == bytecode.RStepJLt || fused == bytecode.RStepJLe) && c.B() == c.A() || g.marks[p] != 0 {
+		if x == 0 || (fused == bytecode.RStepJLt || fused == bytecode.RStepJLe) && c.B() == c.A() || (marks != nil && marks[p] != 0) {
 			continue
 		}
-		if _, ok := g.auxes[p]; ok {
+		if g.hasAux(p) {
 			continue
 		}
 		code[p] = bytecode.MakeR(fused, x, s.A(), c.B(), 0).WithSC(c.SC() + 1)
