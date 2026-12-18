@@ -121,14 +121,16 @@ func TestRegNativeGettersFallback(t *testing.T) {
 				t.Fatalf("Go table: got %q, want %q", got, tc.want)
 			}
 			var exits [2]int64
-			for i, marking := range []bool{false, true} {
-				nativeMarking(t, marking)
-				before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-				if got := nativeRunSrc(t, src, true); got != tc.want {
-					t.Fatalf("marking %v: got %q, want %q", marking, got, tc.want)
+			nativeStill(t, "the runs marking and not", func() {
+				for i, marking := range []bool{false, true} {
+					nativeMarking(t, marking)
+					before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+					if got := nativeRunSrc(t, src, true); got != tc.want {
+						t.Fatalf("marking %v: got %q, want %q", marking, got, tc.want)
+					}
+					exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
 				}
-				exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
-			}
+			})
 			if exits[0] != exits[1] {
 				t.Fatalf("%d exits, %d while marking", exits[0], exits[1])
 			}

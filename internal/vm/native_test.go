@@ -473,14 +473,16 @@ func TestRegNativeFastPaths(t *testing.T) {
 	nativeCounting(t)
 	want := nativeRunSrc(t, nativeFastSrc, false)
 	var exits [2]int64
-	for i, marking := range []bool{false, true} {
-		nativeMarking(t, marking)
-		before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-		if got := nativeRunSrc(t, nativeFastSrc, true); got != want {
-			t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
+	nativeStill(t, "the runs marking and not", func() {
+		for i, marking := range []bool{false, true} {
+			nativeMarking(t, marking)
+			before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+			if got := nativeRunSrc(t, nativeFastSrc, true); got != want {
+				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
+			}
+			exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
 		}
-		exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
-	}
+	})
 	if exits[0] != exits[1] {
 		t.Errorf("%d exits, %d while marking", exits[0], exits[1])
 	}
@@ -835,14 +837,16 @@ func TestRegNativeMore(t *testing.T) {
 	nativeCounting(t)
 	want := nativeRunSrc(t, nativeMoreSrc, false)
 	var exits [2]int64
-	for i, marking := range []bool{false, true} {
-		nativeMarking(t, marking)
-		before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-		if got := nativeRunSrc(t, nativeMoreSrc, true); got != want {
-			t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
+	nativeStill(t, "the runs marking and not", func() {
+		for i, marking := range []bool{false, true} {
+			nativeMarking(t, marking)
+			before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+			if got := nativeRunSrc(t, nativeMoreSrc, true); got != want {
+				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
+			}
+			exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
 		}
-		exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
-	}
+	})
 	if exits[0] != exits[1] {
 		t.Errorf("%d exits, %d while marking", exits[0], exits[1])
 	}

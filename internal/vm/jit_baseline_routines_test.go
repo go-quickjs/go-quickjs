@@ -90,19 +90,21 @@ func TestBaselineRoutinesMarking(t *testing.T) {
 		t.Run(fmt.Sprint(stress), func(t *testing.T) {
 			setTestSwitch(t, func(c *testConfig) { c.jit.blStress = stress })
 			var exits [2]int64
-			for i, on := range []bool{false, true} {
-				nativeMarking(t, on)
-				before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-				got, r := baselineRunSrc(t, blRoutinesSrc)
-				exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
-				if got != want {
-					t.Errorf("marking %v: %s, want %s", on, got, want)
+			nativeStill(t, "the runs marking and not", func() {
+				for i, on := range []bool{false, true} {
+					nativeMarking(t, on)
+					before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+					got, r := baselineRunSrc(t, blRoutinesSrc)
+					exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
+					if got != want {
+						t.Errorf("marking %v: %s, want %s", on, got, want)
+					}
+					if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+						t.Error("no baseline code made")
+					}
+					r.Close()
 				}
-				if n, _, _, _, _ := r.jitBLStats(); n == 0 {
-					t.Error("no baseline code made")
-				}
-				r.Close()
-			}
+			})
 			nativeMarking(t, false)
 			if exits[0] != exits[1] {
 				t.Errorf("%d exits, %d while marking", exits[0], exits[1])

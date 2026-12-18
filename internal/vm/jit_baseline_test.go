@@ -185,21 +185,23 @@ func TestBaselineKernels(t *testing.T) {
 	for _, k := range nativeKernels {
 		want, _ := nativeRunKernel(t, false, k.name, k.deps, k.n)
 		var exits [2]int64
-		for i, on := range []bool{false, true} {
-			nativeMarking(t, on)
-			src := nativeKernelSource(t, append([]string{k.name}, k.deps...)...) +
-				fmt.Sprintf("var ops = %s(%d); String(ops) + ' ' + String(global_res)", k.name, k.n)
-			before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-			got, r := baselineRunSrc(t, src)
-			if got != want {
-				t.Errorf("%s (marking %v): %s, want %s", k.name, on, got, want)
+		nativeStill(t, k.name, func() {
+			for i, on := range []bool{false, true} {
+				nativeMarking(t, on)
+				src := nativeKernelSource(t, append([]string{k.name}, k.deps...)...) +
+					fmt.Sprintf("var ops = %s(%d); String(ops) + ' ' + String(global_res)", k.name, k.n)
+				before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+				got, r := baselineRunSrc(t, src)
+				if got != want {
+					t.Errorf("%s (marking %v): %s, want %s", k.name, on, got, want)
+				}
+				exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
+				if n, _, _, _, _ := r.jitBLStats(); n == 0 {
+					t.Errorf("%s: no baseline code made", k.name)
+				}
+				r.Close()
 			}
-			exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
-			if n, _, _, _, _ := r.jitBLStats(); n == 0 {
-				t.Errorf("%s: no baseline code made", k.name)
-			}
-			r.Close()
-		}
+		})
 		nativeMarking(t, false)
 		if exits[0] != exits[1] {
 			t.Errorf("%s: %d exits, %d while marking", k.name, exits[0], exits[1])
