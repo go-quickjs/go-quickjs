@@ -5064,7 +5064,11 @@ collector marks, the level and its run (`jitCallLevel`), the realm, a
 call in tail position's depth, the site's learning -- and not what
 `jitCallQuick`, `jitCallOwn` and `jitRegBuiltin` asked of the site and
 the built-in at every call: the call's kind and count, its marks, its
-instruction decoded and switched on, the built-in's kind. Any other
+instruction decoded and switched on, the built-in's kind. A call from a native callee's level, whose window
+is not the run's, the routine makes from the run's context as `jitGoCall`
+makes such a call (`jitCallBuiltinCallee`, `jitRegGoCallFromRun`, the
+built-in called with the level's frame put off), not through
+`jitCallGo` and `jitGoDirect`, whose questions it has answered. Any other
 function goes to `GoStubCall` and the way it went before; a site whose
 learning is not settled, or whose call is deep in tail position, goes on
 there from the routine too.

@@ -502,7 +502,9 @@ func jitCallGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 // instruction's, nor whether the built-in is one jitCallBuiltin calls
 // (jitCallBuiltinFn, jitRegBuiltin), as V8's code calls a C++ builtin its
 // feedback settled on at its entry fixed at compile time, the target
-// guarded by one compare. Any other call goes jitCallGo's way.
+// guarded by one compare. A call from a native callee's level is made as
+// jitGoCall makes it (jitCallBuiltinCallee). Any other call goes
+// jitCallGo's way.
 func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	r := (*Runtime)(ctx.Host)
 	if r == nil || r.jit == nil {
@@ -516,7 +518,7 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	}
 	idx, run := r.jitCallLevel(ctx)
 	if run == nil {
-		return jitCallGo(ctx, st, back)
+		return r.jitCallBuiltinCallee(ctx, st, back)
 	}
 	rpc := int(st.PC)
 	if rpc >= len(run.c.rc.Code) {
@@ -533,6 +535,37 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	s.goTarget++
 	made := s.viewsMade
 	return jitStubDoneViews(ctx, st, back, made, r.jitCallBuiltin(ctx, idx, o, fd, w))
+}
+
+// jitCallBuiltinCallee is jitCallBuiltinGo's call where the level that
+// makes it is not the run's own (jitCallLevel): a native callee's, whose
+// words the run's context holds. It makes the call from the run's context
+// as jitGoCall makes a native callee's call (jitRegGoCallFromRun) -- the
+// built-in called with the level's frame put off (jitRegBuiltinPutOff) --
+// its operands read back from the callee's window to the context first,
+// as every way of calling but the window's own reads them
+// (jitGoWindowArgs). jitCallGo, and through it jitGoDirect and jitGoCall,
+// had come to the same call past their questions of every call of Go,
+// which such a call answers as jitCallBuiltinGo has already asked or as
+// the code fixed: the description's operands none (jit.ExpandGoCall), the
+// built-in no leaf jitGoCallPlain makes, the level not the run's own. A
+// call jitRegGoCallFromRun leaves goes jitCallGo's way.
+func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
+	if ctx.ViewOf != nil {
+		return jitCallGo(ctx, st, back)
+	}
+	s := r.jit
+	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
+	ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
+	r.jitGoWindowArgs(ctx)
+	made := s.viewsMade
+	ok, handled := r.jitRegGoCallFromRun(ctx)
+	if !handled {
+		return jitCallGo(ctx, st, back)
+	}
+	s.goStub++
+	s.goTarget++
+	return jitStubDoneViews(ctx, st, back, made, ok)
 }
 
 // jitCallBuiltinFn reports whether callee, the function of a call of Go of

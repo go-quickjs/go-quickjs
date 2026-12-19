@@ -229,3 +229,96 @@ func TestJITBuiltinCallTarget(t *testing.T) {
 		})
 	}
 }
+
+// builtinCalleeSetup's loop calls rec, a native callee four levels deep,
+// whose deepest level calls built-ins its sites learned: Object.keys, a
+// string's method, an array's unshift and shift, and JSON.parse, at a site
+// of its own throwing at some turns, which the loop catches with a stack
+// trace through rec's levels; and a map, native code's loop calling cb.
+const builtinCalleeSetup = `
+'use strict'
+var O = {p: 1, q: 2, r: 3}, S = 'abcdefgh', A = [1, 2, 3], B = [4, 5, 6]
+function cb(x, i) { return x * 2 + i }
+function leaf(i) {
+	let s = Object.keys(O).length + S.big().length
+	A.unshift(i); s += A.shift()
+	s += B.map(cb)[2]
+	s += JSON.parse('{"a":' + (i & 7) + '}').a
+	if ((i & 63) == 5) JSON.parse('{bad')
+	return s
+}
+function rec(d, i) { return d > 0 ? rec(d - 1, i) + 1 : leaf(i) }
+function loop(n) {
+	let s = 0, out = ''
+	for (let i = 0; i < n; i++) {
+		s = (s * 31 + i) | 0; s ^= s >>> 5
+		try { s = (s + rec(3, i)) | 0 } catch (e) { out = e.name + ':' + e.stack.split('\n').slice(1, 4).join('|') }
+	}
+	return s + ':' + out + ':' + A.join()
+}
+`
+
+// A call of the built-in its site learned from a native callee's level is
+// made by its routine from the run's context, with the level's frame put
+// off (jitCallBuiltinCallee), and gives the interpreter's results: a
+// throw's stack trace through the callee's levels among them. Idle, and
+// with native code seeing the collector mark (jitMarkingForTest).
+func TestJITBuiltinCallFromCallee(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+				jitClobberCallsForTest(t)
+			}
+			want := newTestRuntime(t, Config{})
+			t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			rts := []*Runtime{want, r}
+			for _, rt := range rts {
+				if _, err := rt.Run(compileForTest(t, builtinCalleeSetup)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := func(src string) {
+				t.Helper()
+				var got [2]string
+				for i, rt := range rts {
+					v, err := rt.Run(compileForTest(t, "''+("+src+")"))
+					if err != nil {
+						t.Fatalf("%s: %v", src, err)
+					}
+					got[i] = v.String().Go()
+				}
+				if got[0] != got[1] {
+					t.Fatalf("%s: the JIT's %q, the interpreter's %q", src, got[1], got[0])
+				}
+			}
+			for range 4 {
+				run("loop(500)")
+			}
+			jitNativeForTest(t, r, "leaf")
+			target, fast := r.jit.goTarget, r.jit.goFast
+			run("loop(500)")
+			gotTarget, gotFast := r.jit.goTarget-target, r.jit.goFast-fast
+			t.Logf("%d calls of built-ins compiled in, %d through GoFast", gotTarget, gotFast)
+			// keys, big, unshift, shift and parse at each of 500 turns.
+			// map is native code's loop, calling cb, which makes its
+			// array through GoFast (ssa.GoNewArray) at each turn; the 8
+			// calls of parse that throw go GoFast's way too, their site
+			// never settled (jitRegCallSettle counts the calls that
+			// return).
+			if gotTarget < 5*500 {
+				t.Errorf("%d calls of built-ins compiled in from the callee, in 500 turns, want at least %d", gotTarget, 5*500)
+			}
+			if gotFast > 500+16 {
+				t.Errorf("%d calls of Go through GoFast in 500 turns: want the built-ins' calls from the callee made by their routine", gotFast)
+			}
+		})
+	}
+}
