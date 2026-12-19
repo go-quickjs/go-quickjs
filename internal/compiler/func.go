@@ -296,6 +296,20 @@ func (c *compiler) bindParameters(fn *ast.FuncLit, materialize func(), wantArgs 
 	// may not be read.
 	c.fn.ParamsAreLexical = !simple
 
+	// Fast path: all parameters are plain identifiers (no defaults, patterns,
+	// or rest elements), so no temporary name/slot slices or default compilation
+	// are needed.
+	if simple {
+		for _, p := range fn.Params {
+			id := p.(*ast.Ident)
+			c.declare(id.Name, bindParam, int(id.Start))
+		}
+		materialize()
+		c.fn.ParamCount = len(fn.Params)
+		c.fn.Length = len(fn.Params)
+		return
+	}
+
 	// Function.prototype.length counts the parameters before the first one
 	// with a default or a rest element.
 	length := 0
@@ -315,36 +329,32 @@ func (c *compiler) bindParameters(fn *ast.FuncLit, materialize func(), wantArgs 
 	// reserved before any initializing code is emitted: a pattern parameter
 	// introduces names of its own, and declaring those as it went would push
 	// the parameters after it out of position.
-	slots := make([]uint32, len(fn.Params))
 	names := make([]string, len(fn.Params))
-	declareParam := func(id *ast.Ident) uint32 {
-		slot := c.declare(id.Name, bindParam, int(id.Start))
-		if c.fn.ParamsAreLexical {
-			c.markUninitialized(id.Name)
-		}
-		return slot
+	declareParam := func(id *ast.Ident) {
+		c.declare(id.Name, bindParam, int(id.Start))
+		c.markUninitialized(id.Name)
 	}
 	for i, p := range fn.Params {
 		switch param := p.(type) {
 		case *ast.Ident:
 			names[i] = param.Name
-			slots[i] = declareParam(param)
+			declareParam(param)
 		case *ast.AssignPattern:
 			if id, ok := param.Target.(*ast.Ident); ok {
 				names[i] = id.Name
-				slots[i] = declareParam(id)
+				declareParam(id)
 				continue
 			}
-			slots[i] = c.anonymousParamSlot()
+			c.anonymousParamSlot()
 		case *ast.RestElement:
 			if id, ok := param.Arg.(*ast.Ident); ok {
 				names[i] = id.Name
-				slots[i] = declareParam(id)
+				declareParam(id)
 				continue
 			}
-			slots[i] = c.anonymousParamSlot()
+			c.anonymousParamSlot()
 		default:
-			slots[i] = c.anonymousParamSlot()
+			c.anonymousParamSlot()
 		}
 	}
 

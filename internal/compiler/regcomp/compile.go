@@ -240,9 +240,10 @@ type scratch struct {
 	tdz     []bool
 	used    []bool
 	plain   []bool
-	// Fixed-size mark storage for the common case (<= 64 marks per function);
-	// because it is an array, pointers into it are never invalidated.
+	// Fixed-size mark and loop storage for the common case; because these are
+	// arrays, pointers into them are never invalidated.
 	markBuf [64]mark
+	loopBuf [8]loop
 }
 
 // emptyMap is *m, emptied, made where it is nil: a table of the scratch's
@@ -285,6 +286,7 @@ func putScratch(sc *scratch) {
 	clear(sc.caps)
 	clear(sc.viewNames)
 	clear(sc.viewConsts)
+	clear(sc.loopBuf[:])
 	sc.caps, sc.viewNames, sc.viewConsts = sc.caps[:0], sc.viewNames[:0], sc.viewConsts[:0]
 	scratchPool.Put(sc)
 }
@@ -401,8 +403,9 @@ type gen struct {
 	dead *ast.Call
 	// marks is the calls' marks, by pc (RegCode.Marks).
 	marks []pcU8
-	// markUsed counts entries taken from s.markBuf.
+	// markUsed and loopUsed count entries taken from s.markBuf and s.loopBuf.
 	markUsed int
+	loopUsed int
 	// reuses says the code has a call_reuse, whose frame's locals the
 	// runtime finds by LocalReg.
 	reuses bool
@@ -1882,7 +1885,14 @@ func (g *gen) ret(e ast.Expr) {
 }
 
 func (g *gen) pushLoop(label labelSet) *loop {
-	l := &loop{label: label, brk: g.newMark(), cont: g.newMark(), isLoop: true}
+	var l *loop
+	if g.loopUsed < len(g.s.loopBuf) {
+		l = &g.s.loopBuf[g.loopUsed]
+		g.loopUsed++
+		*l = loop{label: label, brk: g.newMark(), cont: g.newMark(), isLoop: true}
+	} else {
+		l = &loop{label: label, brk: g.newMark(), cont: g.newMark(), isLoop: true}
+	}
 	g.loops = append(g.loops, l)
 	return l
 }
@@ -4721,11 +4731,21 @@ func indexName(key string) bool {
 // registers in order, then the object made of them at once, rather than a
 // define_field each. It is -1 for any other literal, nothing emitted.
 func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
-	if len(n.Props) == 0 || len(n.Props) > 255 {
+	np := len(n.Props)
+	if np == 0 || np > 255 {
 		return -1
 	}
-	keys := make([]uint32, 0, len(n.Props))
-	seen := map[string]bool{}
+	var strsBuf [16]string
+	var strs []string
+	if np <= len(strsBuf) {
+		strs = strsBuf[:0]
+	} else {
+		strs = make([]string, 0, np)
+	}
+	var seen map[string]struct{}
+	if np > len(strsBuf) {
+		seen = make(map[string]struct{}, np)
+	}
 	for _, p := range n.Props {
 		if p.Kind != ast.PropInit || p.Computed || p.Method {
 			return -1
@@ -4739,26 +4759,30 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 		default:
 			return -1
 		}
-		if key == "__proto__" || seen[key] || indexName(key) {
+		if key == "__proto__" || indexName(key) {
 			// An index, which an ordinary object keeps apart from its
 			// layout (the VM's ordelems.go), is defined as a property.
 			return -1
 		}
-		seen[key] = true
-	}
-	base := g.allocN(len(n.Props))
-	mark := g.top
-	strs := make([]string, 0, len(n.Props))
-	for i, p := range n.Props {
-		var key string
-		switch k := p.Key.(type) {
-		case *ast.Ident:
-			key = k.Name
-		case *ast.StringLit:
-			key = k.Value
+		if seen != nil {
+			if _, dup := seen[key]; dup {
+				return -1
+			}
+			seen[key] = struct{}{}
+		} else {
+			for _, prev := range strs {
+				if prev == key {
+					return -1
+				}
+			}
 		}
-		keys = append(keys, g.nameIdx(key))
 		strs = append(strs, key)
+	}
+	keys := make([]uint32, np)
+	base := g.allocN(np)
+	mark := g.top
+	for i, p := range n.Props {
+		keys[i] = g.nameIdx(strs[i])
 		g.into(p.Value, base+i)
 		g.top = mark
 	}

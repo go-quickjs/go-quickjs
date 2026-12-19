@@ -205,6 +205,9 @@ func (r *Record) NoteFunc(fd *ast.FuncDecl, slot uint32) {
 	if r.checked != nil {
 		r.check(kFunc, identKey{start: int32(fd.Start)}, unsafe.Pointer(fd))
 	}
+	if r.Funcs == nil {
+		r.Funcs = map[int32]uint32{}
+	}
 	r.Funcs[int32(fd.Start)] = slot
 }
 
@@ -357,7 +360,11 @@ func (r *Record) NoteSelf(slot uint32) {
 // NewRecord makes an empty record of a function with idents identifiers
 // (ast.FuncLit.Idents).
 func NewRecord(idents uint32) *Record {
-	r := &Record{slots: make([]identSlot, idents), Funcs: map[int32]uint32{}, Completion: -1}
+	var slots []identSlot
+	if idents > 0 {
+		slots = make([]identSlot, idents)
+	}
+	r := &Record{slots: slots, Completion: -1}
 	if recordCheck {
 		r.checked = map[checkKey]unsafe.Pointer{}
 	}
