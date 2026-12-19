@@ -885,6 +885,9 @@ const bigIndex = 256
 
 // resetIndex empties a map for the next function.
 func resetIndex[K comparable, V any](m *map[K]V) {
+	if len(*m) == 0 {
+		return
+	}
 	if len(*m) > bigIndex {
 		*m = make(map[K]V, 8)
 		return

@@ -285,10 +285,17 @@ type scratch struct {
 func emptyMap[K comparable, V any](m *map[K]V) map[K]V {
 	if *m == nil {
 		*m = map[K]V{}
-	} else {
+	} else if len(*m) > 0 {
 		clear(*m)
 	}
 	return *m
+}
+
+// clearMap empties *m for reuse when non-empty.
+func clearMap[K comparable, V any](m *map[K]V) {
+	if len(*m) > 0 {
+		clear(*m)
+	}
 }
 
 // zeroed is the first n of *s, zeroed, grown where it is shorter.
@@ -313,8 +320,8 @@ func putScratch(sc *scratch) {
 	sc.view = bytecode.Function{}
 	// What would keep the compile's strings, constants and closures'
 	// captures alive in the pool.
-	clear(sc.names)
-	clear(sc.consts)
+	clearMap(&sc.names)
+	clearMap(&sc.consts)
 	// Only what this compile used: clearing each table's whole capacity
 	// had every compile after a large function's pay for its size.
 	clear(sc.caps)
@@ -322,7 +329,7 @@ func putScratch(sc *scratch) {
 	clear(sc.viewConsts)
 	clear(sc.loops)
 	clear(sc.loopBuf[:])
-	clear(sc.funcByStart)
+	clearMap(&sc.funcByStart)
 	sc.caps, sc.viewNames, sc.viewConsts, sc.loops = sc.caps[:0], sc.viewNames[:0], sc.viewConsts[:0], sc.loops[:0]
 	scratchPool.Put(sc)
 }
@@ -477,6 +484,7 @@ type gen struct {
 	withRefs map[*ast.Ident]withRef
 
 	consts      map[constKey]uint32
+	constsBase  int
 	names       map[string]uint32
 	funcByStart map[int]int
 	caps        [][]uint16
@@ -723,13 +731,9 @@ func (g *gen) layout() bool {
 	if next >= limit16 {
 		return false
 	}
-	g.consts = emptyMap(&g.s.consts)
-	g.names = emptyMap(&g.s.names)
-	for i, name := range fn.Names {
-		if _, ok := g.names[name]; !ok {
-			g.names[name] = uint32(i)
-		}
-	}
+	g.consts = nil
+	g.constsBase = len(fn.Constants)
+	g.names = nil
 	g.caps = nil
 	g.siteName = zeroed(&g.s.siteName, int(fn.PropSites)+1)
 	return true
@@ -1108,6 +1112,30 @@ func (g *gen) propSite(op bytecode.Op, name uint32) uint16 {
 }
 
 func (g *gen) nameIdx(name string) uint32 {
+	if g.names == nil {
+		names := g.fn.Names
+		for i, s := range names {
+			if s == name {
+				return uint32(i)
+			}
+		}
+		if len(names) < 8 {
+			i := uint32(len(names))
+			g.fn.Names = append(names, name)
+			return i
+		}
+		m := emptyMap(&g.s.names)
+		for i, s := range names {
+			if _, ok := m[s]; !ok {
+				m[s] = uint32(i)
+			}
+		}
+		g.names = m
+		i := uint32(len(names))
+		g.fn.Names = append(names, name)
+		m[name] = i
+		return i
+	}
 	if i, ok := g.names[name]; ok {
 		return i
 	}
@@ -1146,15 +1174,55 @@ type constKey struct {
 }
 
 func (g *gen) constIdx(c bytecode.Constant) uint32 {
-	key := constKey{kind: c.Kind}
+	var key constKey
 	switch c.Kind {
 	case bytecode.ConstNumber:
-		key.bits = math.Float64bits(c.Num)
+		key = constKey{kind: c.Kind, bits: math.Float64bits(c.Num)}
 	case bytecode.ConstString:
-		key.str = c.Str
+		key = constKey{kind: c.Kind, str: c.Str}
 	default:
 		// Each its own.
-		key.bits = uint64(len(g.fn.Constants))
+		i := uint32(len(g.fn.Constants))
+		g.fn.Constants = append(g.fn.Constants, c)
+		return i
+	}
+	if g.consts == nil {
+		consts := g.fn.Constants
+		added := consts[g.constsBase:]
+		for j, k := range added {
+			if k.Kind != c.Kind {
+				continue
+			}
+			if c.Kind == bytecode.ConstNumber && math.Float64bits(k.Num) == key.bits ||
+				c.Kind == bytecode.ConstString && k.Str == key.str {
+				return uint32(g.constsBase + j)
+			}
+		}
+		if len(added) < 8 {
+			i := uint32(len(consts))
+			g.fn.Constants = append(consts, c)
+			return i
+		}
+		m := emptyMap(&g.s.consts)
+		for j, k := range added {
+			var kk constKey
+			switch k.Kind {
+			case bytecode.ConstNumber:
+				kk = constKey{kind: k.Kind, bits: math.Float64bits(k.Num)}
+			case bytecode.ConstString:
+				kk = constKey{kind: k.Kind, str: k.Str}
+			default:
+				continue
+			}
+			if _, ok := m[kk]; !ok {
+				m[kk] = uint32(g.constsBase + j)
+			}
+		}
+		g.consts = m
+		i := uint32(len(consts))
+		g.fn.Constants = append(consts, c)
+		m[key] = i
+		return i
 	}
 	if i, ok := g.consts[key]; ok {
 		return i
