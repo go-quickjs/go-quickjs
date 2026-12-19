@@ -173,8 +173,11 @@ func (l *Lexer) errf(pos int, format string, args ...any) *Error {
 }
 
 // Column returns the 1-based column of pos, given the byte offset of the start
-// of its line. It is called only when reporting a position to a human, because
-// counting runes for every token would make scanning quadratic in line length.
+// of its line, in UTF-16 code units as a JavaScript position counts it: a
+// character outside the Basic Multilingual Plane counts twice, as in a stack
+// trace's column (bytecode.Script.Position). It is called only when reporting
+// a position to a human, because counting for every token would make scanning
+// quadratic in line length.
 func (l *Lexer) Column(pos, lineStart int) int {
 	if pos > len(l.src) {
 		pos = len(l.src)
@@ -182,7 +185,14 @@ func (l *Lexer) Column(pos, lineStart int) int {
 	if lineStart > pos {
 		lineStart = pos
 	}
-	return utf8.RuneCountInString(l.src[lineStart:pos]) + 1
+	col := 1
+	for _, r := range l.src[lineStart:pos] {
+		col++
+		if r > 0xFFFF {
+			col++
+		}
+	}
+	return col
 }
 
 func (l *Lexer) atEnd() bool { return l.pos >= len(l.src) }

@@ -1,7 +1,9 @@
 package quickjs_test
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -92,5 +94,50 @@ func TestSyntaxErrorPosition(t *testing.T) {
 	}
 	if got := strings.Join(messages, "\n"); got != want {
 		t.Errorf("in script:\ngot  %s\nwant %s", got, want)
+	}
+}
+
+// TestSyntaxErrorColumnsCountUTF16Units pins a syntax error's column after
+// characters outside the Basic Multilingual Plane -- in a string, a
+// comment, an identifier and a template -- as two UTF-16 code units each,
+// as a stack's column counts them. Each answer is Node's for the script
+// (vm.runInThisContext, where its caret stands); Node gives an eval's
+// syntax error no position, and an eval's is pinned to the same columns.
+// Counting runes, each such character before the error counted one.
+func TestSyntaxErrorColumnsCountUTF16Units(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		src          string
+		line, column int
+	}{
+		{"var a = \"\U0001F600\"; @", 1, 15},
+		{"var a = \"\U0001F600\U0001F600\"; @", 1, 17},
+		{"/* \U0001F600 */ @", 1, 10},
+		{"var \U00010400 = 1; @", 1, 13},
+		{"`\U0001F600` @", 1, 6},
+		{"var a = \"\u00e9\u4e2d\"; @", 1, 15},
+		{"var a = 1;\nvar b = \"\U0001F600\"; @", 2, 15},
+	}
+	for _, tc := range cases {
+		rt := quickjs.New()
+		_, err := rt.EvalFile("s.js", tc.src)
+		var se *quickjs.SyntaxError
+		if !errors.As(err, &se) {
+			t.Errorf("%q: %v, want a SyntaxError", tc.src, err)
+		} else if _, line, column := se.Position(); line != tc.line || column != tc.column {
+			t.Errorf("%q, script: at %d:%d, want %d:%d", tc.src, line, column, tc.line, tc.column)
+		}
+		quoted, err := json.Marshal(tc.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := rt.Eval(`var m = "accepted"; try { (0, eval)(` + string(quoted) + `) } catch (e) { m = e.name + ": " + e.message } m`)
+		want := fmt.Sprintf("(line %d, column %d)", tc.line, tc.column)
+		if err != nil {
+			t.Errorf("%q, eval: %v", tc.src, err)
+		} else if got := v.String(); !strings.HasPrefix(got, "SyntaxError: ") || !strings.HasSuffix(got, want) {
+			t.Errorf("%q, eval: %q, want a SyntaxError at %s", tc.src, got, want)
+		}
+		rt.Close()
 	}
 }
