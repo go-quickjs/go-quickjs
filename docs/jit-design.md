@@ -6513,6 +6513,101 @@ and may go before it; the projection counts it after.
       long (`FinalizeJumpOptimizationInfo`), and leaves the chains'
       farther jumps long.
 
+### Stage 7c: back edges that poll without a store
+
+2 to 3 weeks, 600 to 1,200 lines, low risk. Needs nothing of stages 7
+and 7b.
+
+A loop's back edge that does not count its budget in a register
+decrements the counter in memory (`mov r11,[rdi+BackEdges]; dec qword
+[r11]; jle`): each turn's load waits for the store the turn before made,
+forwarded, about six cycles on Zen 2 (`counterChain`). Where nothing
+else in the loop is as long, that chain is the loop's bound:
+microbench's `async_busy`, whose await's call keeps its loop from a
+register budget and whose seven general registers are all held, took
+1.848 ns a turn on a Ryzen 5 3600 at 78acd1742, and 1.026 ns with the
+poll removed (-44%; -5.7% on a Ryzen 9 9950X3D2). Over the V8 suite,
+Octane, Are We Fast Yet, SSR, Web Tooling and the micro-benchmarks
+(`415622ca0`, counted on a Threadripper PRO 9985WX), 530 M of 1,237 M
+native back edges, 42.8%, poll so: 28.2% in loops with a call (79% of
+them calls of Go alone), 10.1% in loops whose own chain is as long as
+the counter's, 3.2% in outer or open loops, 1.2% with the budget's
+register spilled.
+
+The design is V8-like in its aim -- no store on a turn of an optimized
+loop -- by another mechanism. V8's optimizing tier counts nothing on a
+back edge: TurboFan's loop check is a load of an isolate word and a
+compare (`JSStackCheck`, lowered in Turboshaft's
+`stack-check-lowering-reducer.h`), and what it is for -- an interrupt,
+a termination, a GC's request -- sets the word from outside; the budget
+is counted by Ignition and by Maglev, whose back edge subtracts from its
+feedback cell in memory (`maglev-ir-x64.cc`,
+`GenerateReduceInterruptBudget`), as ours does now. Here the count stays
+exact on every turn of every tier: the optimizing tier's back edges feed
+tier-up, reoptimization and OSR into replaced code, the work by which
+native code is judged slow (`jitRegStretchDid`, `calleeWork`,
+`runWork`), and the duties a poll carries (the GC yield and the
+collector's stack scan of a goroutine in native code, the memory meter,
+the cycle's flush), some of which have no event that could set a word.
+Counted, a build in which native back edges and entry polls only
+compared the counter judged code slow by its stretches 45 to 90% more
+often (Web Tooling 530 against 778), and left loops of up to 134 M
+turns with no Go-side event; one that only compared at entries judged
+Web Tooling 34% more often slow, and let a recursion of 8 M calls run
+with no poll. So the entries keep counting, and a back edge counts
+without the store:
+
+- **Builds:**
+  - **C2, the induction variable's poll.** A loop whose header has an
+    int32 phi `i` that the back edge gives `i+1` -- directly, or through
+    a phi of the body that merges it with what an await's resumption
+    reloads -- in a register there, polls by `test i, 1023; jz` (arm64
+    `tst`, `b.eq`): no load, no store, no register of its own. The cold
+    path charges 1024 to the counter and polls as the memory poll does.
+    The charge stays exact without a register: a loop's entry, an OSR
+    entry among them, adds `i & 1023`, and wherever `i` leaves the loop's
+    count -- an exit edge, an exit to Go (a deoptimization, a host
+    instruction, a poll), an exception unwinding through it, a call of
+    Go made in it, a tail call out of it, a generator's or an await's
+    suspension, whose resumption adds it back -- `i & 1023` is
+    subtracted first, so that the turns charged are `i_exit - i_entry`
+    exactly, the masks taking negative `i` as floor division does. A
+    shape that cannot keep the charge exact does not take C2 and polls
+    through memory: the count is never approximated. 75.8 M of the 530 M
+    turns, 14.3%, are in loops it fits (V8 41%, Octane 9%, AWFY 5%, SSR
+    69%, Web Tooling 2%, the micro-benchmarks 17%), `async_busy`'s
+    among them.
+  - **The register where one is free,** a commit of its own: loops
+    whose calls are all of Go (276 M turns), the register stored back
+    before each call and read again at the next back edge, as now around
+    a call of Go any operation makes, and a nest of outer or open loops
+    counting in one register. A loop with a native call keeps polling in
+    memory: its callee's entry poll decrements the same word, and the
+    chain forms again through the call. Under pressure the budget's
+    register is still given up first.
+  - C2 where it fits, then the register, then memory.
+- **Gain:** the loops bound by the counter's chain run at their own
+  chain's pace: on Zen 2, `async_busy` up to the -44% the poll's removal
+  measured. Elsewhere, as many turns as polled in memory less those whose
+  own chain hid the counter; the projection does not count it.
+- **Compile time:** neutral: one check of the header's phis at a back
+  edge that polls in memory.
+- **Gate:** for C2, a test by count for each way a loop is left -- a
+  deoptimization, an exception unwinding through it, OSR entry and exit,
+  a generator's and an await's suspension and resumption, a tail call
+  out of its body, a call of Go in it -- and for loops of fewer than,
+  exactly and more than 1024 turns, a negative start, and with the
+  collector marking (`jitMarkingForTest`): the counter charged exactly
+  the turns run. An interrupt lands within the budget and 1024 turns.
+  `-jitheld` runs compile alike; `jitdiff` over every suite against the
+  base, judged slow and compile sets by reason; `TestJITCompileWork`;
+  the layout lock regenerated (mir alone changes: nativegen and
+  baselinegen are untouched, and the counter's stores are integers, so
+  the marking rule holds); arm64 by its tests under qemu; and the Ryzen
+  5 3600's timing at four placements, `async_busy` and the loops of each
+  class against the base.
+- **Status:** not started; designed 2026-12-19 on the counts above.
+
 ### Stage 8: allocation and final shapes
 
 6 to 8 weeks for bare pools, folding and W8, and a spike of 2 weeks for
@@ -6706,6 +6801,7 @@ The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
 | 6 | 5 | 1, 2 | |
 | 7 | 1 | 1 | yes: the largest step, the composite about 1.5x |
 | 7b | | 1 | |
+| 7c | | 1 | |
 | 8 | 7 | 1 with threads, 3 | yes: the composite about 1.8x at the middle |
 | 9 | 6 | 1, the M5 Max | |
 | 10 | 8 | 1, one-P hosts | the decision |
