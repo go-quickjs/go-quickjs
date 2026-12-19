@@ -967,6 +967,26 @@ Measured and dropped; each needs a new angle before it is tried again.
   JIT, over four placements, `object_spread` +174%, `prop_clone` +192%,
   `prop_delete` +29%, `object_getter_spread` +36%, `object_computed` +13%.
   A root for each set of keys is kept (`literalkeys.go`).
+- **A root for each prototype from its first object**, V8's
+  `ObjectCreateMap`, in place of the one root that the first object made
+  on a prototype no object had shares with the others (`polyable`,
+  `polyproto.go`). From the second object on, a prototype's objects
+  already start from a root of its own, kept on its layout (`rootFor`), as
+  V8 keeps the map on the prototype's info. Counted at `415622ca0` with
+  the JIT over V8, Octane, AWFY, SSR, Web Tooling and the
+  micro-benchmarks, instructions on a Threadripper PRO 9985WX: the
+  megamorphic cache refilled an entry of the shared root's layout and a
+  key for another prototype 190 times -- 187 in jshint (70 additions, 89
+  absent reads, 28 reads of a prototype's property), 3 in the
+  micro-benchmarks -- each under about 1,500 instructions, together under
+  0.002% of jshint's 20.9 G; an entry of a prototype's own root, never. A
+  read of such an object's prototype's property at a megamorphic site
+  takes about 50 instructions more than of an object of a prototype's own
+  root, an absent read about 5. A root from the first object costs the
+  prototype a layout of its own, the root, and a layout for each property
+  the object is given: at least 3,074 layouts in Web Tooling, and 3.67 M,
+  about 0.4 GB of 112-byte layouts, in the micro-benchmarks, which make
+  1.8 M fresh prototypes.
 - **An outgrown creation site's objects in a table sized to its largest**,
   up to 32 properties: one large outlier makes every small object take 1.6
   times the memory.
