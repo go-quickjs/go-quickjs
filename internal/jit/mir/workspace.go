@@ -142,6 +142,20 @@ type Workspace struct {
 		goFails     []goFail
 		exits       []*abi.ExitDescriptor
 		conts       []amd64Cont
+		// The C2 check's tables (compiler's c2Bad, c2Binds, c2Leaves,
+		// c2Line, c2Tags, c2Rts, c2StubAt), and the exits' wrappers (c2Wraps,
+		// c2WrapAt).
+		c2Bad    []bool
+		c2Binds  []amd64.Label
+		c2Leaves []int32
+		c2Line   []c2Mark
+		c2StubAt []c2StubOf
+		c2Rts    []c2Rt
+		c2Wraps  []c2Wrap
+		c2WrapAt []c2WrapPos
+		c2Tags   []int32
+		// c2Wants and c2CatchWants, by goFails and goCatches (compiler's).
+		c2Wants, c2CatchWants []int32
 	}
 	arm64 struct {
 		c           a64Compiler
@@ -160,6 +174,18 @@ type Workspace struct {
 		goFails     []a64GoFail
 		exits       []*abi.ExitDescriptor
 		conts       []a64Cont
+		// amd64's C2 tables, and the assembler's branches (c2Jumps).
+		c2Bad                 []bool
+		c2Binds               []arm64.Label
+		c2Leaves              []int32
+		c2Jumps               []arm64.Jump
+		c2Line                []c2Mark
+		c2StubAt              []c2StubOf
+		c2Rts                 []a64C2Rt
+		c2Wraps               []a64C2Wrap
+		c2WrapAt              []a64C2WrapPos
+		c2Tags                []int32
+		c2Wants, c2CatchWants []int32
 	}
 	// findBudgets' tables, kept from compile to compile: innerLoops'
 	// searches' stack and path, the blocks of the components with a header
@@ -172,6 +198,7 @@ type Workspace struct {
 	budgetOuts  []loopEdge
 	budgets     []budget
 	budgetVals  []ssa.Value
+	c2s         []c2Loop
 }
 
 // callScratch is what the states of a compile's calls are built with: the

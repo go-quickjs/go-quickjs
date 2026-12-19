@@ -54,6 +54,10 @@ func jitGoFastAddr() uintptr
 // function value and the code's routine of calls of Go, saved and resumed
 // through the context, had cost every call of Go besides.
 func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
+	// A C2 loop's call: its turns off the counter first, back as it
+	// returns (abi.Context's C2Turn), in the context that called.
+	c2 := ctx
+	c2.C2Take()
 	ctx.GoState = uintptr(unsafe.Pointer(st))
 	fail := jit.ExpandGoCall(ctx)
 	ctx.GoStatus = 1
@@ -124,6 +128,7 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	}
 	if ok && view == nil && (host || r == nil || r.jit == nil || r.jit.viewRunsUp == 0 || ctx.ViewOf != nil) {
 		ctx.GoStatus = 0
+		c2.C2Give()
 		return back
 	}
 	if !host && r != nil && r.jit != nil && r.jit.viewRunsUp != 0 && ctx.ViewOf == nil {
@@ -145,6 +150,7 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	default:
 		to = back + uintptr(int64(fail))
 	}
+	c2.C2Give()
 	if view != nil {
 		jitViewBack(view)
 	}

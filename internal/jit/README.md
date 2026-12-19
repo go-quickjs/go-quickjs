@@ -6960,6 +6960,42 @@ one loop. The pass is linear in the function however deep its loops nest,
 and its table is one entry a block, two with the second search. The `quickjs_verify` build checks it against
 a walk of each loop's own on every compile (`budgetsRef`).
 
+A loop whose budget is not in a register, that calls no function (an
+await's call aside: its suspension leaves the loop, its resumption enters
+it again), and whose header has an int32 phi `i` that the back edge gives
+`i + 1` in a register, polls by `i` (mir's C2: `c2.go`, `amd64_c2.go`,
+`arm64_c2.go`): its back edge compares `i` with the context's due turn,
+a load and a compare, with no store. The context holds the turn the
+loop's count was last charged at (`abi.Context`'s `C2Base`) and the due
+turn (`C2Due`): the turn the count would be spent at, or `abi.C2Span`
+turns on, whichever comes first, never past the last turn an int32 holds
+(`abi.C2DueAt`). At the due turn the cold path charges the turns since
+the base to the counter, makes the turn the base, and polls if the count
+is spent -- at the same back edge and with the same header state as the
+memory poll -- or else sets the next due turn. The loop's entries (an OSR
+entry and an await's resumption among them) set the base and the due
+turn, through a routine per way of reading `i` the compile's ways in
+share; an edge out of the loop and each of its exits charge the turns
+since the base through the routine of the ways out, an exit through a
+wrapper laid just before its stub (`c2Stub`); a call of Go from the loop
+stores `i`, marked, in the context's `C2Turn`, and Go charges its turns
+and makes it the base before it reads the counter (`C2Take`, at every
+entry of Go a C2 loop reaches: not the leaves' call path, `jitLeafGo`,
+since a C2 loop makes no call but an await's), and sets the due turn
+from the count it leaves as it goes back into the code (`C2Give`). So
+the counter Go reads at every call, and the turns at which the loop
+polls, are the memory poll's, turn for turn. Contexts are a level's: a
+C2 loop run by a call of Go from another, or by a recursion through one,
+has its own base and due turn. Where the emitted code does not keep the
+count -- a jump between code of a loop and code outside it other than
+its edges, a way out through a register or a return in a loop's code, a
+way Go sends a call back to in another state than the call's -- a check
+of every label and jump (`c2Check`, the assemblers' `Binds`, `Leaves`
+and jumps) has the compile emitted again with that loop polling in
+memory.
+`TestJITC2CountsExactly` compares what Go reads and the count after with
+the same code compiled without C2 (`mir.Options.NoC2`).
+
 A poll is a pause, not an exit, whether it calls Go or exits: how often one
 comes is the budget's, not the code's. The code entered again after a
 poll's exit goes on with the stretch the poll paused -- judged neither as a

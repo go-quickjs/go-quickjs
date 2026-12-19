@@ -565,6 +565,7 @@ var HostCall func(ctx *abi.Context) bool
 // goCall is what callGo calls: HostCall, whose answer it puts in
 // ctx.GoStatus; it returns where the code goes on.
 func goCall(ctx *abi.Context) uintptr {
+	ctx.C2Take()
 	fail := ExpandGoCall(ctx)
 	ctx.GoStatus = 1
 	if HostCall != nil && HostCall(ctx) {
@@ -579,6 +580,7 @@ func goCall(ctx *abi.Context) uintptr {
 		// Where the call goes if Go did nothing, its code testing nothing.
 		ctx.GoSite += uintptr(int64(fail))
 	}
+	ctx.C2Give()
 	return ctx.GoResume
 }
 

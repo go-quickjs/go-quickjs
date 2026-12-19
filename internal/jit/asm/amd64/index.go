@@ -99,6 +99,7 @@ func (a *Asm) LeaIdx32(dst, base, index Reg, scale uint8, disp int32) {
 
 // JmpIdx jumps to the address at [base + index*scale + disp].
 func (a *Asm) JmpIdx(base, index Reg, scale uint8, disp int32) {
+	a.leave()
 	a.idx1(false, 0xFF, 4, base, index, scale, disp)
 }
 

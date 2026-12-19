@@ -629,3 +629,86 @@ func TestFinishPadJCCRandom(t *testing.T) {
 		}
 	}
 }
+
+// AddToMem and SubToMem add a register to, and subtract it from, the 64
+// bits at an address, its base's REX bit set for R8 to R15.
+func TestToMem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		add  bool
+		base Reg
+		r    Reg
+		want []byte
+	}{
+		{true, R11, RAX, []byte{0x49, 0x01, 0x43, 0x08}},
+		{false, R11, RAX, []byte{0x49, 0x29, 0x43, 0x08}},
+		{true, RBX, RCX, []byte{0x48, 0x01, 0x4B, 0x08}},
+		{false, RDI, R9, []byte{0x4C, 0x29, 0x4F, 0x08}},
+	} {
+		var a Asm
+		if tc.add {
+			a.AddToMem(tc.base, 8, tc.r)
+		} else {
+			a.SubToMem(tc.base, 8, tc.r)
+		}
+		if !bytes.Equal(a.buf, tc.want) {
+			t.Errorf("add %v [%d+8] %d: % x, want % x", tc.add, tc.base, tc.r, a.buf, tc.want)
+		}
+	}
+}
+
+// Binds lists each label as it is bound, Leaves where each jump through a
+// register or memory and each return starts, and Jumps each jump to a
+// label, where it starts, and its label; a lea of a label and an
+// alignment are none of them, and Reset clears the lists' places.
+func TestControlRecord(t *testing.T) {
+	t.Parallel()
+	var binds []Label
+	var leaves []int32
+	var a Asm
+	a.Binds, a.Leaves = &binds, &leaves
+	l, m := a.NewLabel(), a.NewLabel()
+	type jump struct{ at, l int }
+	var want []jump
+	wantLeaves := []int32{}
+	a.Jmp(l)
+	want = append(want, jump{0, int(l)})
+	at := a.Len()
+	a.Jcc(CondE, m)
+	want = append(want, jump{at, int(m)})
+	a.Bind(l)
+	a.LeaLabel(RAX, m)
+	a.Align(16)
+	for _, f := range []func(){func() { a.JmpReg(RAX) }, func() { a.JmpMem(RDI, 8) }, func() { a.JmpIdx(RAX, RCX, 3, 0) }} {
+		wantLeaves = append(wantLeaves, int32(a.Len()))
+		f()
+	}
+	at = a.Len()
+	a.JmpNear(l)
+	want = append(want, jump{at, int(l)})
+	at = a.Len()
+	a.JccNear(CondNE, l)
+	want = append(want, jump{at, int(l)})
+	a.Bind(m)
+	wantLeaves = append(wantLeaves, int32(a.Len()))
+	a.JmpLabelMem(m)
+	wantLeaves = append(wantLeaves, int32(a.Len()))
+	a.Ret()
+	var got []jump
+	a.Jumps(func(at int, l Label) { got = append(got, jump{at, int(l)}) })
+	// An alignment binds a label of its own.
+	if wantBinds := []Label{l, m + 1, m}; !slices.Equal(binds, wantBinds) {
+		t.Errorf("binds %v, want %v", binds, wantBinds)
+	}
+	if !slices.Equal(leaves, wantLeaves) {
+		t.Errorf("leaves %v, want %v", leaves, wantLeaves)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("jumps %v, want %v", got, want)
+	}
+	a.Reset()
+	a.Ret()
+	if a.Binds != nil || a.Leaves != nil || len(leaves) != len(wantLeaves) {
+		t.Errorf("after Reset: binds %v, leaves %v (%d)", a.Binds != nil, a.Leaves != nil, len(leaves))
+	}
+}

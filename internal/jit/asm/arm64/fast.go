@@ -44,7 +44,7 @@ func (a *Asm) emitBFast(l Label, bi int) uint32 {
 // EmitStubLink emits AdrJump(lnk, back) followed by B(to).
 func (a *Asm) EmitStubLink(lnk Reg, back, to Label) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && cap(a.buf)-bi >= 2 && cap(a.fixups)-len(a.fixups) >= 2 {
+	if a.Unpooled && a.narrow == 0 && a.Branches == nil && cap(a.buf)-bi >= 2 && cap(a.fixups)-len(a.fixups) >= 2 {
 		w0 := a.emitAdrFast(lnk, back, bi)
 		w1 := a.emitBFast(to, bi+1)
 		b := a.buf[:bi+2]
@@ -59,7 +59,7 @@ func (a *Asm) EmitStubLink(lnk Reg, back, to Label) {
 // EmitStubImm emits MOVZ dst, #imm, AdrJump(lnk, back), and B(to).
 func (a *Asm) EmitStubImm(dst, lnk Reg, imm uint16, back, to Label) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && cap(a.buf)-bi >= 3 && cap(a.fixups)-len(a.fixups) >= 2 {
+	if a.Unpooled && a.narrow == 0 && a.Branches == nil && cap(a.buf)-bi >= 3 && cap(a.fixups)-len(a.fixups) >= 2 {
 		w0 := 0xD2800000 | uint32(imm)<<5 | uint32(dst)
 		w1 := a.emitAdrFast(lnk, back, bi+1)
 		w2 := a.emitBFast(to, bi+2)
@@ -76,7 +76,7 @@ func (a *Asm) EmitStubImm(dst, lnk Reg, imm uint16, back, to Label) {
 // EmitStubMiss emits MOVZ dst, #imm followed by B(to).
 func (a *Asm) EmitStubMiss(dst Reg, imm uint16, to Label) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && cap(a.buf)-bi >= 2 && cap(a.fixups)-len(a.fixups) >= 1 {
+	if a.Unpooled && a.narrow == 0 && a.Branches == nil && cap(a.buf)-bi >= 2 && cap(a.fixups)-len(a.fixups) >= 1 {
 		w0 := 0xD2800000 | uint32(imm)<<5 | uint32(dst)
 		w1 := a.emitBFast(to, bi+1)
 		b := a.buf[:bi+2]
@@ -91,7 +91,7 @@ func (a *Asm) EmitStubMiss(dst Reg, imm uint16, to Label) {
 // EmitRoutine2 emits AdrJump(lnk, l1), AdrJump(r2, l2), and B(to).
 func (a *Asm) EmitRoutine2(lnk, r2 Reg, l1, l2, to Label) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && cap(a.buf)-bi >= 3 && cap(a.fixups)-len(a.fixups) >= 3 {
+	if a.Unpooled && a.narrow == 0 && a.Branches == nil && cap(a.buf)-bi >= 3 && cap(a.fixups)-len(a.fixups) >= 3 {
 		w0 := a.emitAdrFast(lnk, l1, bi)
 		w1 := a.emitAdrFast(r2, l2, bi+1)
 		w2 := a.emitBFast(to, bi+2)
@@ -110,7 +110,7 @@ func (a *Asm) EmitRoutine2(lnk, r2 Reg, l1, l2, to Label) {
 // and B(to).
 func (a *Asm) EmitStubStoreAt(r0, r1, r4, r6, lnk Reg, back, to Label) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && cap(a.buf)-bi >= 7 && cap(a.fixups)-len(a.fixups) >= 3 {
+	if a.Unpooled && a.narrow == 0 && a.Branches == nil && cap(a.buf)-bi >= 7 && cap(a.fixups)-len(a.fixups) >= 3 {
 		w0 := uint32(0x91000000) | 8<<10 | uint32(r0)<<5 | uint32(r0)
 		w1 := uint32(0xF9400000) | uint32(r0)<<5 | uint32(r6)
 		w2 := uint32(0xEB00001F) | uint32(r6)<<16 | uint32(r4)<<5
@@ -144,7 +144,7 @@ func (a *Asm) EmitStubStoreAt(r0, r1, r4, r6, lnk Reg, back, to Label) {
 // Unpooled code with a scaled 12-bit offset.
 func (a *Asm) EmitStoreNumPtr(base, num, ptr, wbf Reg, off int32, marking, done Label) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && off >= 0 && off+8 < 8*4096 && off&7 == 0 &&
+	if a.Unpooled && a.narrow == 0 && a.Branches == nil && off >= 0 && off+8 < 8*4096 && off&7 == 0 &&
 		cap(a.buf)-bi >= 3 && cap(a.fixups)-len(a.fixups) >= 1 {
 		uoff := uint32(off) >> 3
 		w0 := uint32(0xF9000000) | uoff<<10 | uint32(base)<<5 | uint32(num)
@@ -177,7 +177,7 @@ func (a *Asm) EmitStoreNumPtr(base, num, ptr, wbf Reg, off int32, marking, done 
 // Unpooled code when word fits in 32 bits.
 func (a *Asm) EmitEntry(ip, x1 Reg, word uint64, pcLab, load Label) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && word < 1<<32 && cap(a.buf)-bi >= 4 && cap(a.fixups)-len(a.fixups) >= 2 {
+	if a.Unpooled && a.narrow == 0 && a.Branches == nil && word < 1<<32 && cap(a.buf)-bi >= 4 && cap(a.fixups)-len(a.fixups) >= 2 {
 		if word < 1<<16 {
 			w0 := 0xD2800000 | uint32(word)<<5 | uint32(ip)
 			w1 := a.emitAdrFast(x1, pcLab, bi+1)
@@ -263,7 +263,7 @@ func (a *Asm) EmitCCElem(dst, ctx Reg, ctxCC, off int32, at uint64) {
 // with a scaled 12-bit offset.
 func (a *Asm) EmitLoader(rgs, tmp6, tag Reg, x FReg, off int32, fail, next Label) {
 	bi := len(a.buf)
-	if a.Unpooled && a.narrow == 0 && rgs != ZR && uint32(off)&^uint32(0x7FF8) == 0 &&
+	if a.Unpooled && a.narrow == 0 && a.Branches == nil && rgs != ZR && uint32(off)&^uint32(0x7FF8) == 0 &&
 		cap(a.buf)-bi >= 5 && cap(a.fixups)-len(a.fixups) >= 2 {
 		w0 := 0xF9400000 | uint32(off)<<7 | uint32(rgs)<<5 | uint32(tmp6)
 		w1 := 0xEB00001F | uint32(tag)<<16 | uint32(tmp6)<<5

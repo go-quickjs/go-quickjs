@@ -143,6 +143,29 @@ type Asm struct {
 	z       *zone.Zone
 	given   struct{ buf, labels, fixups int }
 	outgrew bool
+	// Binds, where set, has each label appended as it is bound, and
+	// Leaves where each jump through a register or memory and each return
+	// starts (Len), as it is emitted: for a check of where the code's
+	// control goes, with Jumps.
+	Binds  *[]Label
+	Leaves *[]int32
+}
+
+// leave notes a jump through a register or memory, or a return (Leaves).
+func (a *Asm) leave() {
+	if a.Leaves != nil {
+		*a.Leaves = append(*a.Leaves, int32(len(a.buf)))
+	}
+}
+
+// Jumps calls fn with each jump to a label emitted so far, in order: where
+// its instruction starts, as Len said before it was emitted, and its label.
+func (a *Asm) Jumps(fn func(at int, l Label)) {
+	for _, f := range a.fixups {
+		if k := uint8(f.kn); k != fixLea && k != fixAlign {
+			fn(int(f.start), Label(f.label))
+		}
+	}
 }
 
 // label is a label's place: its offset, or -1 while unbound, and the
@@ -233,6 +256,7 @@ func (a *Asm) Reset() {
 	a.padJCCLoop, a.padded = false, false
 	a.padJCCFixups = 0
 	a.fuseStart, a.fuseEnd = 0, -1
+	a.Binds, a.Leaves = nil, nil
 }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
@@ -393,6 +417,9 @@ func (a *Asm) Bind(l Label) {
 	// in their positions' order, each past the labels bound before it.
 	p.pos, p.first = int32(len(a.buf)), int32(len(a.fixups))
 	a.fuseEnd = -1
+	if a.Binds != nil {
+		*a.Binds = append(*a.Binds, l)
+	}
 }
 
 // MarkPadJCCEnd marks the end of hot code for PadJCC: fixups emitted after
@@ -1336,7 +1363,10 @@ func (a *Asm) modrmMem(reg byte, base Reg, disp int32) {
 }
 
 // Ret returns.
-func (a *Asm) Ret() { a.emit(0xC3) }
+func (a *Asm) Ret() {
+	a.leave()
+	a.emit(0xC3)
+}
 
 // Jmp jumps to l.
 func (a *Asm) Jmp(l Label) {
@@ -1372,6 +1402,7 @@ func (a *Asm) Jmp(l Label) {
 
 // JmpReg jumps to the address in r.
 func (a *Asm) JmpReg(r Reg) {
+	a.leave()
 	if r >= 8 {
 		a.emit(0x41)
 	}
@@ -1380,6 +1411,7 @@ func (a *Asm) JmpReg(r Reg) {
 
 // JmpMem jumps to the address at [base + disp].
 func (a *Asm) JmpMem(base Reg, disp int32) {
+	a.leave()
 	n := len(a.buf)
 	if cap(a.buf)-n < 16 {
 		a.room()
@@ -1667,6 +1699,13 @@ func (a *Asm) AddMem(r, base Reg, disp int32) {
 func (a *Asm) SubToMem(base Reg, disp int32, r Reg) {
 	n := len(a.buf)
 	a.memW(0x29, byte(r), base, disp)
+	a.noteFuse(n)
+}
+
+// AddToMem is [base + disp] += r, 64 bits, the flags the sum's.
+func (a *Asm) AddToMem(base Reg, disp int32, r Reg) {
+	n := len(a.buf)
+	a.memW(0x01, byte(r), base, disp)
 	a.noteFuse(n)
 }
 

@@ -231,6 +231,15 @@ type core struct {
 	// index of the one a block is in, or 0.
 	budgets  []budget
 	budgetOf []int
+	// c2s are the loops whose back edges poll by their induction variable
+	// where they do not count in a register (c2Head), and c2Of, by block
+	// ID, 1 plus the index of the one a block is in, or 0.
+	c2s  []c2Loop
+	c2Of []int
+	// c2Off are the headers, by block ID, of the loops an earlier emission
+	// of the function found to leave their count by a way C2 does not
+	// charge (c2Check), which this one has poll without it.
+	c2Off []int
 	// heldCells are the cells, an element's, a property's, a cursor's,
 	// whose holder a keep cell may hold (keepHeld), in order, met with
 	// the uses: colorKeeps keeps those keep cells while what was read
@@ -334,8 +343,8 @@ func (c *core) loopReads(nf int) []uint64 {
 func (c *core) findBudgets() {
 	f := c.f
 	if c.ws != nil {
-		c.budgets = c.ws.budgets[:0]
-		defer func() { c.ws.budgets = c.budgets[:0] }()
+		c.budgets, c.c2s = c.ws.budgets[:0], c.ws.c2s[:0]
+		defer func() { c.ws.budgets, c.ws.c2s = c.budgets[:0], c.c2s[:0] }()
 	}
 	n := c.innerLoops()
 	var chains chainTables
@@ -354,21 +363,38 @@ func (c *core) findBudgets() {
 			continue
 		}
 		body := n.members[comp.start:n.end(k)]
+		// One scan of the body says whether it may count its budget in a
+		// register -- no call -- and whether C2 may take it (c2Loop): no
+		// call but an await, and entered where it may be charged.
+		l, c2 := c2Head(h, n.star, r)
 		ok := true
 		for _, b := range body {
 			c.steps += len(b.Values)
+			if c2 && l.c2Entered(b, n.star, r) {
+				c2 = false
+			}
 			for _, v := range b.Values {
 				if v.Op == ssa.OpCall || v.Op == ssa.OpTailSelf {
 					ok = false
-					break
+					if c2 = c2 && c2Await(v); !c2 {
+						break
+					}
 				}
 			}
-			if !ok {
+			if !ok && !c2 {
 				break
 			}
 		}
+		if c2 {
+			// The budget loop it is, if it is one, is the next.
+			l.budget = len(c.budgets)
+			c.addC2(l, body)
+		}
 		// The body's blocks are those whose mark in the table is h's.
 		if !ok || c.turnChain(h, body, n.star, r, &chains) >= counterChain {
+			if c2 {
+				c.c2s[len(c.c2s)-1].budget = -1
+			}
 			continue
 		}
 		if c.budgetOf == nil {
@@ -1341,6 +1367,11 @@ var ErrUnsupported = errors.New("mir: unsupported")
 type Code struct {
 	Bytes   []byte
 	Entries map[int]int
+	// C2Loops counts the loops whose back edges poll by their induction
+	// variable (c2Loop), and C2Refused those the compile emitted again
+	// polling in memory, which left by a way their poll did not charge
+	// (c2Check).
+	C2Loops, C2Refused int
 	// CallEntry is the offset of the code's call entry, where native
 	// callers jump (abi.Context's ReturnTo says how), or -1 for none: the
 	// frame and the context the function runs in made once, here, not at
@@ -2111,6 +2142,10 @@ func (c *core) emptyEdge(from, to *ssa.Block) bool {
 		}
 	}
 	if idx < 0 || to.LoopHeader && to.Backedge[idx] {
+		return false
+	}
+	if c.c2LoopOfBlock(from) != c.c2LoopOfBlock(to) {
+		// Into or out of a C2 loop: its count charged (edge).
 		return false
 	}
 	if f, t := c.budgetReg(c.loopBudget(from)), c.budgetReg(c.loopBudget(to)); (f >= 0 || t >= 0) && c.loopBudget(from) != c.loopBudget(to) && (t >= 0 || c.flushIn(to) != c.loopBudget(from)) {
@@ -6977,6 +7012,9 @@ func Compile(f *ssa.Func, enc abi.Encoding) (*Code, error) {
 // package's, which every other compile in the process reads.
 type Options struct {
 	Annotate, CheckAllocations, TableExits bool
+	// NoC2 has every loop poll as it would without its induction
+	// variable's poll (c2Loop): for a test's comparison.
+	NoC2 bool
 	// Timing is what the compile's phases are timed in (the package's
 	// Timing), or nil.
 	Timing *Times

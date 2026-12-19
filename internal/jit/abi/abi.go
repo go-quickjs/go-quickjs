@@ -520,10 +520,19 @@ type Context struct {
 	// slot is an Encoding.ValueSize-byte VM value.
 	Locals unsafe.Pointer
 	Stack  unsafe.Pointer
-	// The room Upvalues had, the level's header word now in its frame
-	// (LevelWord), kept so that no offset past it moves until the
-	// contexts go.
-	_ uint64
+	// C2Turn, C2Base and C2Due are a loop's that polls by its induction
+	// variable (mir's C2): the counter it keeps is the count a memory poll
+	// keeps but for the turns since C2Base, the turn its count was last
+	// charged at, which it charges on its way out -- an edge out of the
+	// loop, an exit -- and where its back edge reaches C2Due, the turn the
+	// count would be spent at or C2Span turns past C2Base, whichever comes
+	// first, where it polls if spent, as the memory poll would there. A
+	// call of Go from it leaves its turn i in C2Turn's low half, its byte
+	// 4 set, which Go charges the turns of and makes the base (C2Take)
+	// before anything reads the counter, and the due turn again from the
+	// count as Go leaves it (C2Give) as it goes back into the code. C2Turn
+	// is in the word Upvalues had, C2Base in Open's and C2Due in Loop's.
+	C2Turn uint64
 	// ExitKind is the exit record's kind, which every exit writes; the rest
 	// of the record is past the constants.
 	ExitKind uint64
@@ -739,14 +748,8 @@ type Context struct {
 	// to with the value's address, 0 for none found.
 	ProbeKey, ProbeHash uint64
 	ProbeBack           uintptr
-	// The room Open had, the level's header word now in its frame
-	// (LevelWord), kept so that no offset past it moves until the
-	// contexts go.
-	_ uint64
-	// The room Loop had, the level's header word now in its frame
-	// (LevelWord), kept so that no offset past it moves until the
-	// contexts go.
-	_ uint64
+	// C2Base and C2Due: C2Turn's.
+	C2Base, C2Due uint64
 	// The room Cells had, the level's header word now in its frame
 	// (LevelWord), kept so that no offset past it moves until the
 	// contexts go.
@@ -1064,6 +1067,46 @@ const CodeKept = 1 << 63
 
 // CodeID is the id of the code c names (Code), without CodeKept.
 func (c *Context) CodeID() uint64 { return c.Code &^ CodeKept }
+
+// C2Span is the most turns a C2 loop goes between charges of its count
+// (Context's C2Due), which keeps its due turn an int32 of its turns'.
+const C2Span = 1 << 20
+
+// c2Call and c2Charged are C2Turn's marks: a loop's call of Go has left its
+// turn there, and Go has charged it (C2Take) and owes the due turn
+// (C2Give).
+const (
+	c2Call    = 1 << 32
+	c2Charged = 1 << 33
+)
+
+// C2Take charges the turns of a C2 loop's call of Go, from c's C2Base to
+// the turn in C2Turn, to the counter, before Go reads it, and makes that
+// turn the base.
+func (c *Context) C2Take() {
+	if t := c.C2Turn; t&c2Call != 0 {
+		i := int32(uint32(t))
+		*c.BackEdges -= int(i) - int(int32(uint32(c.C2Base)))
+		c.C2Base, c.C2Turn = uint64(uint32(i)), c2Charged
+	}
+}
+
+// C2Give sets c's due turn (C2Due) from the counter as Go leaves it, where
+// C2Take charged a call's turns, as Go goes back into the loop's code.
+func (c *Context) C2Give() {
+	if c.C2Turn&c2Charged != 0 {
+		c.C2Turn, c.C2Due = 0, uint64(uint32(C2DueAt(int32(uint32(c.C2Base)), *c.BackEdges)))
+	}
+}
+
+// C2DueAt is the due turn of a C2 loop whose count was last charged at
+// turn base, the counter then m: the turn a memory poll would find the
+// count spent at -- the next, where it is spent already -- or C2Span turns
+// on, whichever comes first, and no turn past the last an int32 holds.
+func C2DueAt(base int32, m int) int32 {
+	due := int64(base) + int64(min(max(m, 1), C2Span))
+	return int32(min(due, math.MaxInt32))
+}
 
 // KeptDisp is the displacement past a level's InWords of its kept header
 // word w (HeaderKept), the one layout the exits' copy (mir's keepHeader)
@@ -1931,6 +1974,9 @@ type Slot struct {
 // Offsets of Context's fields, which generated code addresses.
 var (
 	OffLocals    = int32(unsafe.Offsetof(Context{}.Locals))
+	OffC2Turn    = int32(unsafe.Offsetof(Context{}.C2Turn))
+	OffC2Base    = int32(unsafe.Offsetof(Context{}.C2Base))
+	OffC2Due     = int32(unsafe.Offsetof(Context{}.C2Due))
 	OffStack     = int32(unsafe.Offsetof(Context{}.Stack))
 	OffBackEdges = int32(unsafe.Offsetof(Context{}.BackEdges))
 	OffConsts    = int32(unsafe.Offsetof(Context{}.Consts))

@@ -147,6 +147,39 @@ type Asm struct {
 	// narrow, which a test sets, narrows the branches' reaches by so many
 	// bits.
 	narrow uint
+	// Binds, Leaves and Branches, where set, have appended, as the code is
+	// emitted, each label as it is bound, where each jump through a
+	// register and each return starts (Len), and each branch to a label
+	// (Jump): for a check of where the code's control goes (Jumps). A
+	// fused emitter (fast.go) makes its branches through the calls while
+	// Branches is set.
+	Binds    *[]Label
+	Leaves   *[]int32
+	Branches *[]Jump
+}
+
+// Jump is a branch to label L, which starts at byte At.
+type Jump struct {
+	At int32
+	L  Label
+}
+
+// Jumps calls fn with where each branch to a label (Branches) starts and
+// its label; an ADR of a label is none of them.
+func (a *Asm) Jumps(fn func(at int, l Label)) {
+	if a.Branches == nil {
+		return
+	}
+	for _, j := range *a.Branches {
+		fn(int(j.At), j.L)
+	}
+}
+
+// leave notes a jump through a register, or a return (Leaves).
+func (a *Asm) leave() {
+	if a.Leaves != nil {
+		*a.Leaves = append(*a.Leaves, int32(a.Len()))
+	}
 }
 
 // ErrOutOfRange is Finish's error where a branch, an address or a literal
@@ -211,6 +244,7 @@ func (a *Asm) Reset() {
 	a.tableOf, a.tableRefs, a.tableBytes = a.tableOf[:0], a.tableRefs[:0], a.tableBytes[:0]
 	a.tableOrder = a.tableOrder[:0]
 	a.veneerGen, a.veneerLab, a.veneerEpoch = a.veneerGen[:0], a.veneerLab[:0], 0
+	a.Binds, a.Leaves, a.Branches = nil, nil, nil
 }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
@@ -430,6 +464,9 @@ func (a *Asm) Bind(l Label) {
 		panic("arm64: label bound twice")
 	}
 	*p = int32(len(a.buf))
+	if a.Binds != nil {
+		*a.Binds = append(*a.Binds, l)
+	}
 }
 
 // Offset is where label l is bound, in bytes from the start.
@@ -721,6 +758,9 @@ func (a *Asm) alignTable(n int) {
 // written now, no fixup, since no pool moves code already emitted; else
 // as branchBoundSlow says.
 func (a *Asm) branch(w uint32, l Label, kind int) {
+	if a.Branches != nil && kind <= fixCond {
+		*a.Branches = append(*a.Branches, Jump{int32(4 * len(a.buf)), l})
+	}
 	if to := int(a.labels[l]); to < 0 {
 		if a.Unpooled {
 			// No queue in code no pool moves: the fixup alone, it and
@@ -1646,10 +1686,16 @@ func (a *Asm) Cbnz(r Reg, l Label, wide bool) {
 }
 
 // Ret returns through X30.
-func (a *Asm) Ret() { a.emit(0xD65F03C0) }
+func (a *Asm) Ret() {
+	a.leave()
+	a.emit(0xD65F03C0)
+}
 
 // Br jumps to the address in r.
-func (a *Asm) Br(r Reg) { a.emit(0xD61F0000 | uint32(r)<<5) }
+func (a *Asm) Br(r Reg) {
+	a.leave()
+	a.emit(0xD61F0000 | uint32(r)<<5)
+}
 
 // Adr is dst = l's address. A label bound ahead must be in reach, unless
 // it is a Table's.

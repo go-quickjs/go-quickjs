@@ -217,9 +217,9 @@ type jitTestConfig struct {
 	// two-operand arithmetic on a host with AVX (AVX), which no switch
 	// turns on where the host has none.
 	round, padJCC, avx testSwitch
-	// annotate, checkAllocations and tableExits, where set, are the
-	// compiles' mir.Options.
-	annotate, checkAllocations, tableExits testSwitch
+	// annotate, checkAllocations, tableExits and noC2, where set, are the
+	// compiles' mir.Options (NoC2 for noC2).
+	annotate, checkAllocations, tableExits, noC2 testSwitch
 	// goCallWork, if set, is called at each of native code's calls of Go
 	// but a leaf's, which it sends through jitHostCall's dispatch.
 	goCallWork func()
@@ -496,6 +496,7 @@ func (s *jitState) jitSetEncoding() {
 	s.opts.Annotate = t.annotate.or(s.opts.Annotate)
 	s.opts.CheckAllocations = t.checkAllocations.or(s.opts.CheckAllocations)
 	s.opts.TableExits = t.tableExits.or(s.opts.TableExits)
+	s.opts.NoC2 = t.noC2.or(s.opts.NoC2)
 }
 
 // jitNoInlined reports whether the runtime's compiles inline fn nowhere

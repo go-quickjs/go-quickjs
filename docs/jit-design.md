@@ -6637,25 +6637,38 @@ with no poll. So the entries keep counting, and a back edge counts
 without the store:
 
 - **Builds:**
-  - **C2, the induction variable's poll.** A loop whose header has an
-    int32 phi `i` that the back edge gives `i+1` -- directly, or through
-    a phi of the body that merges it with what an await's resumption
-    reloads -- in a register there, polls by `test i, 1023; jz` (arm64
-    `tst`, `b.eq`): no load, no store, no register of its own. The cold
-    path charges 1024 to the counter and polls as the memory poll does.
-    The charge stays exact without a register: a loop's entry, an OSR
-    entry among them, adds `i & 1023`, and wherever `i` leaves the loop's
-    count -- an exit edge, an exit to Go (a deoptimization, a host
-    instruction, a poll), an exception unwinding through it, a call of
-    Go made in it, a tail call out of it, a generator's or an await's
-    suspension, whose resumption adds it back -- `i & 1023` is
-    subtracted first, so that the turns charged are `i_exit - i_entry`
-    exactly, the masks taking negative `i` as floor division does. A
-    shape that cannot keep the charge exact does not take C2 and polls
-    through memory: the count is never approximated. 75.8 M of the 530 M
-    turns, 14.3%, are in loops it fits (V8 41%, Octane 9%, AWFY 5%, SSR
-    69%, Web Tooling 2%, the micro-benchmarks 17%), `async_busy`'s
-    among them.
+  - **C2, the induction variable's poll.** A loop that calls no
+    function -- an await's call aside, whose suspension leaves the loop
+    and whose resumption enters it again -- whose budget is not in a
+    register, and whose header has an int32 phi `i` that the back edge
+    gives `i+1` -- directly, or through a phi of the body that merges it
+    with what an await's resumption reloads -- in a register there, polls
+    by comparing `i` with a due turn the context keeps (`cmp i,
+    [ctx+C2Due]; je`; arm64 a load, `cmp`, `b.eq`): no store, no register
+    of its own. The context keeps the turn the loop's count was last
+    charged at (`C2Base`) and the due turn: the turn the memory poll
+    would find the count spent at, or 2^20 turns on, whichever comes
+    first, never past the last turn an int32 holds. At the due turn the
+    cold path charges the turns since the base, makes the turn the base,
+    and polls if the count is spent -- at the same back edge and with
+    the same header state as the memory poll -- or sets the next due
+    turn. A loop's entry, an OSR entry and a resumption among them, sets
+    the base and the due turn; an edge out of the loop and an exit to Go
+    (a deoptimization, a host instruction, a poll) charge `i - base`
+    first, through a routine the loop's ways out share (each exit stub's
+    wrapper laid just before the stub); a call of Go made in it leaves
+    `i` in the context with a mark, and Go charges `i - base` and makes
+    `i` the base before it reads the counter, and sets the due turn from
+    the count it leaves as it goes back into the code
+    (`abi.Context.C2Take`, `C2Give`). So Go reads at every call, and the
+    loop polls at every turn, what the memory poll gives, turn for turn;
+    contexts are a level's, so a C2 loop that a call of Go runs, or one a
+    recursion reaches through it, keeps its own base and due turn. A
+    shape whose paths the emission check (mir's `c2Check`) cannot prove
+    charge exactly is emitted again polling through memory: the count is
+    never approximated. The 75.8 M of 530 M turns (14.3%) counted at
+    `415622ca0` were for loops with calls too; C2 as built takes the
+    loops without one, the await's excepted.
   - **The register where one is free,** a commit of its own: loops
     whose calls are all of Go (276 M turns), the register stored back
     before each call and read again at the next back edge, as now around
@@ -6677,7 +6690,7 @@ without the store:
   out of its body, a call of Go in it -- and for loops of fewer than,
   exactly and more than 1024 turns, a negative start, and with the
   collector marking (`jitMarkingForTest`): the counter charged exactly
-  the turns run. An interrupt lands within the budget and 1024 turns.
+  the turns run. An interrupt lands where the memory poll's would.
   `-jitheld` runs compile alike; `jitdiff` over every suite against the
   base, judged slow and compile sets by reason; `TestJITCompileWork`;
   the layout lock regenerated (mir alone changes: nativegen and
@@ -6685,7 +6698,39 @@ without the store:
   the marking rule holds); arm64 by its tests under qemu; and the Ryzen
   5 3600's timing at four placements, `async_busy` and the loops of each
   class against the base.
-- **Status:** not started; designed 2026-12-19 on the counts above.
+- **Status:** C2 built on amd64 and arm64 (2026-12-19); the register for
+  loops whose calls are all of Go not started. `TestJITC2CountsExactly`
+  compares, for loops of every way out (an end, an exit to the
+  interpreter, a throw, a break, a return from the body), awaits every
+  turn and rarely, calls of Go every turn, on some and only past the
+  loop, counts Go leaves of every size (spent, short, past 2^20, past
+  any loop), a C2 loop run by a call of Go from another, a recursion
+  through one and a loop in a loop, marking and not, the reads and final
+  count with the same code polling in memory; 18 mutations of the
+  arithmetic on amd64 and 12 on arm64 fail it. `TestJITRegLoopTierCounted`
+  holds unchanged; no compile in the six suites refuses a C2 loop. On a
+  Ryzen 5 3600 `async_busy` ran 1.837 ns an operation with the memory
+  poll and 1.099 with the due turn's prototype (-40%; 1.03 with no poll
+  at all). A variant that stored the turn's `i` in the context each turn,
+  so that calls of Go needed no code and exits no wrapper, was timed
+  against it at placement 0: `async_busy` 1.134 against 1.118 ns (+1.4%,
+  slower in every repetition), a tight C2 loop with no await 1.101
+  against 1.098: the store costs a tight loop on Zen 2, and the due turn
+  with its per-call store and exit wrappers was kept. Code of C2
+  compiles is 3.8% (Octane) to 6.3% (the micro-benchmarks) larger than
+  without C2, a 2.2 KB function at worst +12.6% (the routines a compile
+  shares, about 120 bytes); a fresh compile of a loop of some 2,450
+  slow-path calls of Go and 802 exit stubs (TestJITCompileWork's
+  elemlists400) allocates 1.54 times its bytes without C2 in its emission
+  on amd64, the per-exit wrappers' labels and fixups and the check's
+  marks, and 1.65 times on arm64, whose assembler notes every branch for
+  the check (warm, in a workspace, nothing more). Compile time on the
+  Ryzen 5 3600 (`-jitcompile`, five Octane programs, medians of three
+  against the base): totals +0.4% (Typescript), -0.4% (Mandreel), +0.5%
+  (zlib), +1.6% (PdfJS), +1.4% (Gameboy); emission +3.9%, -0.7%, +6.8%,
+  +4.9%, +5.6%, the cost of the C2 compiles' own code (Gameboy's 14,
+  their code 4.8% larger): a compile with no C2 loop does no more work,
+  Typescript's run executing 0.02% more instructions in all.
 
 ### Stage 8: allocation and final shapes
 

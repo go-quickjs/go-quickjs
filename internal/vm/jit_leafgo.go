@@ -20,7 +20,10 @@ import (
 // (GoCallState's Fail), Go leaving the call to an exit, ctx as jit.goCall
 // would have left it: the call's operation and keep cell, its status.
 // Nothing reads those of a call made: they are written only for one that
-// leaves.
+// leaves. No C2 loop makes a leaf's call -- it makes no call but an
+// await's (mir's c2Await) -- so none leaves a turn here to charge
+// (abi.Context's C2Take): checking for one cost every leaf's call eight
+// instructions, string_repeat's turn 1.7%.
 func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, uint64) {
 	// Every context's Host is its runtime (jitGrowContexts).
 	r := (*Runtime)(ctx.Host)

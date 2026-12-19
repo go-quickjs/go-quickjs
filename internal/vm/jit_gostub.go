@@ -51,7 +51,7 @@ const (
 func jitStubEnter(ctx *abi.Context) (*Runtime, bool) {
 	r := (*Runtime)(ctx.Host)
 	r.jit.goStub++
-	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0
+	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0 || ctx.C2Turn != 0
 }
 
 // jitStubMarking reports whether a call of Go from native code is one the
@@ -70,6 +70,11 @@ func (r *Runtime) jitStubMarking() bool {
 // entered. It returns the context the call goes on in: for a routine's
 // call (st not nil) whose take made one, the top level's view.
 func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context {
+	// A C2 loop's call: its turns off the counter before anything here
+	// reads it (abi.Context's C2Turn); given back by jitStubDone's slow
+	// way, or below for a routine's call with no description, whose
+	// operation reads no counter.
+	ctx.C2Take()
 	if r.jit.bridged != 0 {
 		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
 		r.jitBridgeTakeAll(ctx)
@@ -93,6 +98,9 @@ func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context
 	}
 	if w := r.jitTest.goCallWork; w != nil {
 		w()
+	}
+	if st == nil {
+		ctx.C2Give()
 	}
 	return ctx
 }
@@ -185,15 +193,15 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 	// (jitGoCall, jitCompareResumed), the take of the levels the
 	// handlers' bridge entered (jitStubRare).
 	r.jit.goStub++
-	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0
+	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0 || ctx.C2Turn != 0
 }
 
 // jitStubDone is where a routine's call goes on: back, its status cleared,
 // where Go made it; Catch bytes past, where it did not because what it ran
 // threw to the frame's handler (abi.GoCaught); Fail bytes past, where it
 // did not otherwise.
-func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) uintptr {
-	if !ok || ctx.ViewOf != nil {
+func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok, rare bool) uintptr {
+	if !ok || rare || ctx.ViewOf != nil {
 		return jitStubDoneSlow(ctx, st, back, ok)
 	}
 	ctx.GoStatus = 0
@@ -208,6 +216,7 @@ func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) u
 // run's after -- and for a call Go did not make. The routines whose
 // operation makes no view end in jitStubDone, inlined.
 func jitStubDoneViews(ctx *abi.Context, st *abi.GoCallState, back uintptr, made uint64, ok bool) uintptr {
+	ctx.C2Give()
 	if ctx.ViewOf == nil {
 		// Views made since the call began (jitState's viewsMade, which
 		// made counts as it began): the level's view what the operation
@@ -226,6 +235,7 @@ func jitStubDoneViews(ctx *abi.Context, st *abi.GoCallState, back uintptr, made 
 // went on in the top level's view (jitStubRare), its words back in the
 // run's context after the status is written.
 func jitStubDoneSlow(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) uintptr {
+	ctx.C2Give()
 	to := jitStubEnd(ctx, st, back, ok)
 	if ctx.ViewOf != nil {
 		jitViewBack(ctx)
@@ -256,7 +266,7 @@ func jitAppendGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	return jitStubDone(ctx, st, back, r.jitGoAppend(ctx))
+	return jitStubDone(ctx, st, back, r.jitGoAppend(ctx), rare)
 }
 
 // jitAddGo is any other + Go makes for its routine (abi.GoStubAdd,
@@ -266,7 +276,7 @@ func jitAddGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	return jitStubDone(ctx, st, back, r.jitGoAdd(ctx))
+	return jitStubDone(ctx, st, back, r.jitGoAdd(ctx), rare)
 }
 
 // jitConcatGo is a concatenation's parts joined for its routine
@@ -276,7 +286,7 @@ func jitConcatGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	return jitStubDone(ctx, st, back, r.jitGoConcat(ctx))
+	return jitStubDone(ctx, st, back, r.jitGoConcat(ctx), rare)
 }
 
 // jitGoConcat joins the parts of a template or a concatenation
@@ -343,7 +353,7 @@ func jitDeleteGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	return jitStubDone(ctx, st, back, r.jitGoDelete(ctx))
+	return jitStubDone(ctx, st, back, r.jitGoDelete(ctx), rare)
 }
 
 func jitIndexOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
@@ -351,7 +361,7 @@ func jitIndexOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	return jitStubDone(ctx, st, back, r.jitGoIndexOf(ctx))
+	return jitStubDone(ctx, st, back, r.jitGoIndexOf(ctx), rare)
 }
 
 func jitIndexGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
@@ -359,7 +369,7 @@ func jitIndexGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	return jitStubDone(ctx, st, back, r.jitGoIndex(ctx))
+	return jitStubDone(ctx, st, back, r.jitGoIndex(ctx), rare)
 }
 
 func jitKeyedWriteGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
@@ -367,7 +377,7 @@ func jitKeyedWriteGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintpt
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	return jitStubDone(ctx, st, back, r.jitGoKeyedWrite(ctx))
+	return jitStubDone(ctx, st, back, r.jitGoKeyedWrite(ctx), rare)
 }
 
 func jitHasGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
@@ -375,7 +385,7 @@ func jitHasGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	return jitStubDone(ctx, st, back, r.jitGoHas(ctx))
+	return jitStubDone(ctx, st, back, r.jitGoHas(ctx), rare)
 }
 
 // The calls Go makes without a frame where it can (jitGoCallPlain), each of
@@ -392,7 +402,7 @@ func jitSetGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ctx = jitStubRare(ctx, st, r)
 	}
 	if r.jitSetPlain(ctx, st) {
-		return jitStubDone(ctx, st, back, true)
+		return jitStubDone(ctx, st, back, true, rare)
 	}
 	made := r.jit.viewsMade
 	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
@@ -404,7 +414,7 @@ func jitForOfGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ctx = jitStubRare(ctx, st, r)
 	}
 	if r.jitForOfPlain(ctx) {
-		return jitStubDone(ctx, st, back, true)
+		return jitStubDone(ctx, st, back, true, rare)
 	}
 	made := r.jit.viewsMade
 	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
@@ -416,7 +426,7 @@ func jitRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ctx = jitStubRare(ctx, st, r)
 	}
 	if r.jitRestPlain(ctx) {
-		return jitStubDone(ctx, st, back, true)
+		return jitStubDone(ctx, st, back, true, rare)
 	}
 	made := r.jit.viewsMade
 	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
@@ -428,7 +438,7 @@ func jitStepGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ctx = jitStubRare(ctx, st, r)
 	}
 	if r.jitStepPlain(ctx) {
-		return jitStubDone(ctx, st, back, true)
+		return jitStubDone(ctx, st, back, true, rare)
 	}
 	made := r.jit.viewsMade
 	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
@@ -440,7 +450,7 @@ func jitForInGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ctx = jitStubRare(ctx, st, r)
 	}
 	if r.jitForInPlain(ctx) {
-		return jitStubDone(ctx, st, back, true)
+		return jitStubDone(ctx, st, back, true, rare)
 	}
 	made := r.jit.viewsMade
 	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))
@@ -461,6 +471,9 @@ func jitForInGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 // as GoFast's routine makes it.
 func jitCallGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	r := (*Runtime)(ctx.Host)
+	// A C2 loop's call: its turns off the counter first (abi.Context's
+	// C2Turn), given back where the call goes on.
+	ctx.C2Take()
 	if r == nil || r.jit == nil || !r.jitCallQuick(st) {
 		return jitGoDirect(ctx, st, back)
 	}
@@ -507,6 +520,9 @@ func jitCallGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 // jitCallGo's way.
 func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	r := (*Runtime)(ctx.Host)
+	// A C2 loop's call: its turns off the counter first (abi.Context's
+	// C2Turn), given back where the call goes on.
+	ctx.C2Take()
 	if r == nil || r.jit == nil {
 		return jitCallGo(ctx, st, back)
 	}
@@ -722,7 +738,7 @@ func jitCompareGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		ctx = jitStubRare(ctx, st, r)
 	}
 	if r.jitGoComparePlain(ctx) {
-		return jitStubDone(ctx, st, back, true)
+		return jitStubDone(ctx, st, back, true, rare)
 	}
 	made := r.jit.viewsMade
 	return jitStubDoneViews(ctx, st, back, made, r.jitGoCall(ctx))

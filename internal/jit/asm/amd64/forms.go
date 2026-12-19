@@ -127,6 +127,7 @@ func (a *Asm) JmpLong(l Label) {
 // qword [l]): a routine's of the code's own constants, reached wherever it
 // is. Its displacement, a lea's, stays 32 bits.
 func (a *Asm) JmpLabelMem(l Label) {
+	a.leave()
 	a.emit2(0xFF, 0x25)
 	if a.Sized {
 		if p := int(a.labels[l].pos); p >= 0 {
@@ -158,6 +159,14 @@ func (a *Asm) JccNear(c Cond, l Label) {
 // Nop emits one NOP of n bytes, n at most 9: padding that keeps the
 // entries of a table of jumps the same length.
 func (a *Asm) Nop(n int) { a.buf = append(a.buf, nops[n]...) }
+
+// StoreImm8 stores imm at [base + disp], 8 bits.
+func (a *Asm) StoreImm8(base Reg, disp int32, imm int8) {
+	a.rex(false, 0, byte(base), false)
+	a.emit(0xC6)
+	a.modrmMem(0, base, disp)
+	a.emit(byte(imm))
+}
 
 // StoreImm32 stores imm at [base + disp], 32 bits.
 func (a *Asm) StoreImm32(base Reg, disp int32, imm int32) {
