@@ -63,6 +63,19 @@ type scopeChecker struct {
 	// it was at a script's top level, which has a message of its own.
 	dup       *lexName
 	dupScript bool
+	// bodies says the walk is checkScopes' first: of each body that may
+	// break a rule (lexRoot), its statements alone, the functions and
+	// classes in them left to their own bodies' walks; found says a var
+	// met a lexical declaration there, which it reports no error for.
+	bodies, found bool
+}
+
+// lexRoot is a body the parser found a lexical declaration in: a
+// function's, or a class's static block.
+type lexRoot struct {
+	fn     *ast.FuncLit
+	class  *ast.ClassLit
+	static int
 }
 
 // scopeKind is what a statement list is the scope of.
@@ -152,8 +165,16 @@ func addKind(names []lexName, name string, pos int, fn uint8) []lexName {
 
 // checkScopes reports the var/lexical collisions and the duplicate
 // declarations in a program, once all of it is read.
+//
+// A rule is broken only in a body that declares a name lexically, which
+// the parser noted as it read each (lexical, lexRoots), and each body is
+// a walk of its own: a var hoists no further than its function, and no
+// scope of a body encloses another's. The bodies the parser noted are
+// walked first, their statements alone. Only where one breaks a rule is
+// the whole program walked, which reports what it finds first. A program
+// without a lexical declaration, most of a large ES5 bundle, is not
+// walked at all.
 func (p *parser) checkScopes(body []ast.Stmt) {
-	sc := scopeChecker{p: p, strict: p.strict}
 	kind := scopeScript
 	switch {
 	case p.module:
@@ -161,6 +182,23 @@ func (p *parser) checkScopes(body []ast.Stmt) {
 	case p.evalCode:
 		kind = scopeEval
 	}
+	if !p.lexical && len(p.lexRoots) == 0 {
+		return
+	}
+	first := scopeChecker{p: p, strict: p.strict, bodies: true}
+	if p.lexical {
+		first.blockIn(body, nil, kind)
+	}
+	for _, r := range p.lexRoots {
+		if first.found || first.dup != nil {
+			break
+		}
+		first.body(r)
+	}
+	if !first.found && first.dup == nil {
+		return
+	}
+	sc := scopeChecker{p: p, strict: p.strict}
 	sc.blockIn(body, nil, kind)
 	if d := sc.dup; d != nil {
 		if sc.dupScript {
@@ -564,15 +602,32 @@ func (s *scopeChecker) checkVarPattern(target ast.Expr) {
 				// The one permitted collision.
 				continue
 			}
+			if s.bodies {
+				s.found = true
+				return
+			}
 			s.p.errorAtPos(pos, "identifier %q has already been declared", name)
 		}
 	})
 }
 
+// body walks the statements of r's body, as function and class walk
+// them, for checkScopes' first walk.
+func (s *scopeChecker) body(r lexRoot) {
+	s.scopes, s.base = s.scopes[:0], 0
+	if fn := r.fn; fn != nil {
+		s.strict, s.params = fn.Strict, fn.Params
+		s.blockIn(fn.Body, nil, scopeFunction)
+		return
+	}
+	s.strict = true
+	s.blockIn(r.class.StaticBlocks[r.static].Body, nil, scopeStatic)
+}
+
 // function walks a function's body with a fresh scope stack, since a var inside
 // it cannot reach any scope outside.
 func (s *scopeChecker) function(fn *ast.FuncLit) {
-	if fn == nil {
+	if fn == nil || s.bodies {
 		return
 	}
 	// The function's scopes go on above the enclosing ones, which nothing
@@ -592,7 +647,7 @@ func (s *scopeChecker) function(fn *ast.FuncLit) {
 func paramExpr(p ast.Expr) ast.Expr { return p }
 
 func (s *scopeChecker) class(cl *ast.ClassLit) {
-	if cl == nil {
+	if cl == nil || s.bodies {
 		return
 	}
 	s.expr(cl.Extends)
@@ -616,6 +671,11 @@ func (s *scopeChecker) class(cl *ast.ClassLit) {
 // expr descends into an expression looking for the functions and classes inside
 // it, whose bodies are scopes of their own.
 func (s *scopeChecker) expr(e ast.Expr) {
+	if s.bodies {
+		// The functions and classes an expression holds are bodies of
+		// their own, which checkScopes walks where it must.
+		return
+	}
 	switch n := e.(type) {
 	case nil:
 		return

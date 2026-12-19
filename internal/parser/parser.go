@@ -185,6 +185,18 @@ type parser struct {
 	anyPrivateNames bool
 	// looks counts the names the scope check looks at (Options.looks).
 	looks uint64
+	// lexical says the body being read -- the program's, a function's, a
+	// static block's, not counting the functions and static blocks in it
+	// -- has a declaration that may bind a name in one of its scopes:
+	// let, const, using, a class declaration, a function declaration in a
+	// block, a destructuring catch parameter. lexRoots are the functions
+	// and static blocks read so far that have one; blockDepth is how many
+	// blocks of the body being read enclose the statement read. Only these
+	// bodies can hold a var/lexical collision or a duplicate declaration
+	// (checkScopes).
+	lexical    bool
+	blockDepth int32
+	lexRoots   []lexRoot
 	// evalCode is Options.Eval.
 	evalCode bool
 }
@@ -756,7 +768,9 @@ func (p *parser) parseStatements(end stmtListEnd) []ast.Stmt {
 // to parse as the expression it then has to be.
 func (p *parser) parseStatementList(end stmtListEnd, allowUsing bool) []ast.Stmt {
 	mark := p.nodes.stmts.begin()
+	p.blockDepth++
 	p.parseStatementListInto(end, allowUsing)
+	p.blockDepth--
 	return p.nodes.stmts.finish(mark)
 }
 

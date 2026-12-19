@@ -45,6 +45,9 @@ func (p *parser) parseStatementBody() ast.Stmt {
 	case lexer.KwFunction:
 		// A function declaration is not a Statement in the grammar, so it
 		// cannot be the lone body of an `if` or a loop.
+		if p.blockDepth > 0 {
+			p.lexical = true
+		}
 		fd := p.nodes.funcDecls.alloc()
 		fd.Fn, fd.Start = p.parseFunction(ast.FuncNormal, true), start
 		return fd
@@ -115,6 +118,9 @@ func (p *parser) parseStatementBody() ast.Stmt {
 				m := p.mark()
 				p.next()
 				if p.tok.Code == lexer.KwFunction && !p.tok.NewlineBefore {
+					if p.blockDepth > 0 {
+						p.lexical = true
+					}
 					p.next()
 					generator := p.eat(lexer.TokStar)
 					fn := p.parseFunctionRest(start, ast.FuncNormal, true, generator, true)
@@ -243,6 +249,9 @@ func (p *parser) parseVarDecl(kind ast.DeclKind) *ast.VarDecl {
 
 	decl := p.nodes.varDecls.alloc()
 	decl.Kind, decl.Start = kind, start
+	if kind != ast.DeclVar {
+		p.lexical = true
+	}
 	mark := p.nodes.decls.begin()
 	for {
 		var nameTok lexer.Token
@@ -637,6 +646,10 @@ func (p *parser) parseTry() ast.Stmt {
 		if p.eat(lexer.TokLParen) {
 			clause.Param = p.parseBindingTarget()
 			p.expect(lexer.TokRParen, ")")
+			// A simple parameter is the one name a var may declare again.
+			if _, ok := clause.Param.(*ast.Ident); !ok {
+				p.lexical = true
+			}
 		}
 		p.expect(lexer.TokLBrace, "{")
 		clause.Body = p.parseStatements(endRBrace)

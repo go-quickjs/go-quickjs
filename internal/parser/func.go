@@ -286,7 +286,15 @@ func (p *parser) parseFunctionBody(fn *ast.FuncLit) []ast.Stmt {
 			}
 		}
 	}
+	// The body's own declarations, not those of the functions in it, decide
+	// whether checkScopes looks at it.
+	lexical, depth := p.lexical, p.blockDepth
+	p.lexical, p.blockDepth = false, 0
 	p.parseStatementListInto(endRBrace, true)
+	if p.lexical {
+		p.lexRoots = append(p.lexRoots, lexRoot{fn: fn})
+	}
+	p.lexical, p.blockDepth = lexical, depth
 	body := p.nodes.stmts.finish(mark)
 	// The closing brace has not been consumed yet, so its position plus one is
 	// where the function ends.
@@ -686,6 +694,9 @@ func (p *parser) parseHeritage() ast.Expr {
 func (p *parser) parseClass(isDecl bool) *ast.ClassLit {
 	start := p.tok.Pos
 	p.expectKeyword("class")
+	if isDecl {
+		p.lexical = true
+	}
 
 	// A class body is always strict, including its heritage clause and name.
 	ctx := p.saveContext()
@@ -749,9 +760,18 @@ func (p *parser) parseClassMember(cls *ast.ClassLit, sawConstructor *bool, priva
 
 	if isStatic && p.isPunct("{") {
 		start := p.tok.Pos
+		// Its statements are a block's list (parseStatements), whose
+		// function declarations are lexical.
+		lexical, depth := p.lexical, p.blockDepth
+		p.lexical, p.blockDepth = false, 0
+		body := p.parseStaticBlock()
 		cls.StaticBlocks = append(cls.StaticBlocks, ast.StaticBlock{
-			Body: p.parseStaticBlock(), Start: start,
+			Body: body, Start: start,
 		})
+		if p.lexical {
+			p.lexRoots = append(p.lexRoots, lexRoot{class: cls, static: len(cls.StaticBlocks) - 1})
+		}
+		p.lexical, p.blockDepth = lexical, depth
 		return
 	}
 
