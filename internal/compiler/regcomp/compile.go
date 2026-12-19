@@ -424,8 +424,12 @@ type gen struct {
 	// farJump is, by the order of the jumps of a 16-bit offset (shortJumps),
 	// those to make far (jump): each did not reach as a compile before
 	// made it. farNew are those that do not reach as this one makes them.
-	farJump    []bool
-	farNew     []int
+	farJump []bool
+	farNew  []int
+	// lastTarget is the last position a jump or a branch of the code goes
+	// to, as patch and a far jump's branches over its jmp make them; 0 for
+	// none (reach).
+	lastTarget int
 	shortJumps int
 	// nfar is how many bindings have far registers (farReg); farPCs is
 	// each instruction whose BC is one's k, which finish makes its
@@ -996,6 +1000,7 @@ func (g *gen) bind(m *mark) {
 }
 
 func (g *gen) patch(ref jumpRef, target int) {
+	g.lastTarget = max(g.lastTarget, target)
 	off := int64(target) - int64(ref.at+1)
 	if ref.short {
 		if off < -1<<15 || off >= 1<<15 {
@@ -1019,8 +1024,9 @@ func (g *gen) jump(w bytecode.RInstr, m *mark, short bool) {
 			// A jump of a 16-bit offset that did not reach: the branch
 			// taken to a jmp of 32 bits, past a jmp over it where it is
 			// not.
-			g.emit(w.WithSC(1))
+			at := g.emit(w.WithSC(1))
 			g.emit(bytecode.MakeR(bytecode.RJmp, 0, 0, 0, 0).WithBC(1))
+			g.lastTarget = max(g.lastTarget, at+3)
 			g.jump(bytecode.MakeR(bytecode.RJmp, 0, 0, 0, 0), m, false)
 			return
 		}
@@ -5384,23 +5390,48 @@ func (g *gen) finish() *bytecode.RegCode {
 // reach is the length of the code runs can reach (RegCode's Reach): its
 // length less the instructions at its end that follow one no run goes on
 // from -- a ret, a ret_undef, a throw, a jmp -- and that nothing jumps,
-// branches, switches or hands an exception to (labels).
+// branches, switches or hands an exception to (labels' answer at them).
+// The last position a jump or a branch goes to is the code's as the
+// jumps are patched (lastTarget), so that what follows it is told with
+// nothing more read: labels' table of every position, and the handler
+// table it makes, had been a compile's cost at every function.
 func (g *gen) reach() int {
 	code := g.code
 	n := len(code)
-	if n < 2 {
-		return n
-	}
-	at := g.labels()
-	for n > 1 && !at[n-1] {
-		switch code[n-2].Op() {
+	k := n
+	for k > 1 {
+		switch code[k-2].Op() {
 		case bytecode.RRet, bytecode.RRetUndef, bytecode.RThrow, bytecode.RThrowRef, bytecode.RJmp:
-			n--
+			k--
 			continue
 		}
 		break
 	}
-	return n
+	if k == n {
+		return n
+	}
+	if len(g.switches) > 0 {
+		// A switch's cases are bound past this (finish): labels keeps
+		// all of the code.
+		return n
+	}
+	// The code reaches the last of [k, n) a jump, a branch or a handler
+	// goes to, and all before it.
+	last := k - 1
+	if g.lastTarget > last {
+		last = g.lastTarget
+	}
+	for _, p := range g.handlers {
+		if to := p.to.at; to > last {
+			last = to
+		}
+	}
+	if last >= n {
+		// No jump nor handler of code Verify passes goes past its end:
+		// kept whole, should one.
+		return n
+	}
+	return last + 1
 }
 
 // trailingRet gives code with a loop whose every ret returns a register a

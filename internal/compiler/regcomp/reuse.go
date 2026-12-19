@@ -303,8 +303,10 @@ func (g *gen) piecesReg(r int) bool {
 
 // labels is which pcs of the code a jump, a switch's case or a handler
 // goes to.
-func (g *gen) labels() []bool {
-	code := g.code
+func (g *gen) labels() []bool { return labelsOf(g.code, g.handlerTable()) }
+
+// labelsOf is labels' table of code, whose handlers are hs.
+func labelsOf(code []bytecode.RInstr, hs []bytecode.RHandler) []bool {
 	at := make([]bool, len(code)+1)
 	mark := func(to int) {
 		if to >= 0 && to < len(at) {
@@ -327,7 +329,7 @@ func (g *gen) labels() []bool {
 			}
 		}
 	}
-	for _, h := range g.handlerTable() {
+	for _, h := range hs {
 		mark(int(h.To))
 	}
 	return at
