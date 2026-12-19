@@ -1009,7 +1009,22 @@ left. So `jitIn`, for a native callee's level, raises the depth below
 which Go makes frames when it reads one (the Runtime's `jitLazyTop`,
 `frameAt`, as a call of Go from a native callee puts its levels' frames
 off) past the level's frame, keeping what it found, which `jitBack`, a
-refusal and Go's end of the call put back. A read below it makes them
+refusal and Go's end of the call put back. A call of Go from a native
+callee keeps what it put off in a record of its own (`jitLazyLevels`),
+which holds no pointer: the levels are made in their run's realm, the
+realm of the function the run's frame runs (`jitLazyRealm`), since native
+callers call no function of another realm (`jitRegTarget`). So the call
+writes the record in place, with no write barrier, and its end only
+shortens the list (`jitPushLazy`, `jitLazyDone`). A built-in's call
+whose levels no frame was read of -- and so of no call under way, since
+a read makes them all -- ends by dropping the record and putting the
+depth back as it was before the call, as `jitIn`'s end does, with no walk
+of made levels (`jitRegBuiltinPutOff`); the package's tests check that
+depth against `jitLazyDone`'s (`jitCheckLazyTop`). Go finds the calling
+level from what the code already leaves in the context at every call of
+Go -- its window, its operands' first and its code's id (mir's
+`frameOut`) -- and from the level's header, so the call's sequence in
+mir writes nothing more for it. A read below it makes them
 (`jitInMakeFrames`): for each level whose callee `jitIn` runs, from
 `jitInL` through each context's `InPrevL`, that is a native callee's,
 what a call of Go from it makes (`jitRegNestedBegin`), at the depths

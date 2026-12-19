@@ -3150,7 +3150,7 @@ func (r *Runtime) jitRegNestedEnter(idx, root int, n *jitNestedCall, depth, loop
 		// Put off: the levels' frames and those of the inlined frames
 		// their calls are made from -- the run's own call's among them,
 		// with no level past it but this one's (jitRegMakeLazy).
-		s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, end: depthBefore + frames, realm: r.Realm})
+		s.jitPushLazy(jitLazyLevels{root: root, idx: idx, depth: depthBefore, end: depthBefore + frames})
 		r.jitLazyTop = depthBefore + frames
 		s.lazyCalls++
 		s.regLazyLevelsPut += uint64(lazy)
@@ -3189,12 +3189,10 @@ func (r *Runtime) jitRegNestedEndPin(n *jitNestedCall, root int, pin bool) {
 	}
 	r.frameDepth = n.depthBefore
 	r.stackTop = n.top
-	if pin {
-		r.jitRegPinLevel(root, n.l.e)
-	}
-	n.l.e.levels--
-	if pin {
-		s.regClose(n.l.e)
+	if !pin || r.jitRegLevelKept(root, n.l.e) {
+		n.l.e.levels--
+	} else {
+		r.jitRegLevelRelease(root, n.l.e)
 	}
 }
 
@@ -3317,9 +3315,11 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 	for k := range levels {
 		// Gone on in natively once the call is done, or unwound by Go at
 		// the exit it leaves at.
-		r.jitRegPinLevel(root, levels[k].e)
-		levels[k].e.levels--
-		s.regClose(levels[k].e)
+		if e := levels[k].e; r.jitRegLevelKept(root, e) {
+			e.levels--
+		} else {
+			r.jitRegLevelRelease(root, e)
+		}
 	}
 	clear(s.regNestLevels[lbase:])
 	clear(s.regNestFrames[fbase:])
@@ -3343,7 +3343,7 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	lz.from = len(s.regLazyLevels)
 	s.regLazyMade++
 	realm := r.Realm
-	r.Realm = lz.realm
+	r.Realm = r.jitLazyRealm(lz)
 	run := s.regRuns[lz.root]
 	i, c := lz.root, run.c
 	// The levels by their frame records (jitRegChain), each one's context
@@ -3510,12 +3510,10 @@ func (r *Runtime) jitRegLazyDonePin(pin bool) {
 			continue
 		}
 		// Gone on in natively once the call is done.
-		if pin {
-			r.jitRegPinLevel(root, e)
-		}
-		e.levels--
-		if pin {
-			s.regClose(e)
+		if !pin || r.jitRegLevelKept(root, e) {
+			e.levels--
+		} else {
+			r.jitRegLevelRelease(root, e)
 		}
 	}
 	clear(s.regLazyLevels[from:])
@@ -4636,7 +4634,6 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 // what a call of Array.prototype.shift from a native callee cost: Web
 // Tooling's esprima makes 150,000 of them a run.
 func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, rootWin uintptr, depth uint64, l *jitRegLevel) (ok, handled bool) {
-	s := r.jit
 	c := l.c
 	rpc := int(run.ExitPC)
 	method := kind == abi.GoCallMethod
@@ -4655,12 +4652,68 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 		at = 1
 	}
 	o, fd := r.jitRegBuiltin(l.cl, c, w, rpc, jitGoArg(run, at))
-	d := int(abi.DepthOf(depth))
 	if fd == nil {
 		// Deep in the stack in tail position, no call of Go either: refused
 		// before any frame is made for it, the call leaving.
-		return false, tail && d >= tailCallDepth
+		return false, tail && int(abi.DepthOf(depth)) >= tailCallDepth
 	}
+	return r.jitRegBuiltinPutOffMade(run, root, rootWin, depth, l, rpc, w, method, tail, o, fd)
+}
+
+// jitRegBuiltinFromRun is jitRegGoCallFromRun's call of a built-in from a
+// native callee's level l, made by the built-in's routine
+// (jitCallBuiltinCallee) with what the code fixed when it was compiled
+// (ssa.CallSite's Builtin, GoCallState's Leaf): the built-in o, its
+// function data fd, of the realm (the routine asked), a plain call's or a
+// method call's of the register instruction's count and no marks
+// (builtinTarget) -- asking only what each call's state says, as
+// jitCallBuiltinGo asks it at the run's own level: the level, the site's
+// learning, a call in tail position's depth (jitRegBuiltinPutOffMade).
+// Its operands are where native code wrote them, in the callee's window
+// where the word says (abi.GoOpWindow), the built-in called on them in
+// place. It reports whether it made the call, and handled, false where
+// it leaves the call to jitCallGo's way.
+func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, o *Object, fd *funcData) (ok, handled bool) {
+	s := r.jit
+	kind := run.GoOp >> abi.GoOpKindShift & 0xff
+	if kind != 0 && kind != abi.GoCallMethod || ssa.GoOp(run.GoOp&0xff) != ssa.GoCall || s.bridged != 0 || jitGoInline(run) || r.jitTest.levelFound != nil {
+		return false, false
+	}
+	root := int(jitLevelOf(run).Index())
+	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != nil || jitLevelOf(run).Live() != 0 ||
+		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own ||
+		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
+		return false, false
+	}
+	rootWin := s.regRuns[root].win
+	if rootWin == 0 || uintptr(jitLevelOf(run).Locals()) == rootWin {
+		return false, false
+	}
+	var l jitRegLevel
+	depth, ok := r.jitRegRunTopAt(run, root, rootWin, &l)
+	if !ok {
+		return false, false
+	}
+	c := l.c
+	rpc := int(run.ExitPC)
+	if rpc >= len(c.rc.Code) {
+		return false, false
+	}
+	w := regAt(c.code, rpc)
+	op := w.Op()
+	if jitRegCallUnsettled(l.e, rpc, op) {
+		return false, false
+	}
+	jitRegBuiltinLearn(r, l.cl, w, o)
+	return r.jitRegBuiltinPutOffMade(run, root, rootWin, depth, &l, rpc, w, kind == abi.GoCallMethod, op == bytecode.RCallWT || op == bytecode.RCallMWT, o, fd)
+}
+
+// jitRegBuiltinPutOffMade is jitRegBuiltinPutOff's call of the built-in o
+// it found, its function data fd, at register pc rpc, instruction w.
+func (r *Runtime) jitRegBuiltinPutOffMade(run *abi.Context, root int, rootWin uintptr, depth uint64, l *jitRegLevel, rpc int, w bytecode.RInstr, method, tail bool, o *Object, fd *funcData) (ok, handled bool) {
+	s := r.jit
+	c := l.c
+	d := int(abi.DepthOf(depth))
 	rr := &s.regRuns[root]
 	idx := l.ctx
 	if rr.e == nil || rr.e.code == nil || rr.c == nil || d <= r.frameDepth ||
@@ -4693,7 +4746,11 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 	// level's own last -- but where the call gives the level's frame up,
 	// which has none, the built-in's frame then at the depth the level's
 	// had, as the interpreter's tail_call makes its callee's.
-	depthBefore, ctxTop := r.frameDepth, s.ctxTop
+	depthBefore, ctxTop, lazyTop := r.frameDepth, s.ctxTop, r.jitLazyTop
+	var lazyAt jitLazyAt
+	if jitCheckLazyTop {
+		lazyAt = s.jitLazyNow()
+	}
 	end := d
 	if given {
 		end--
@@ -4701,7 +4758,7 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 	}
 	r.jitFrameBlocks(d)
 	r.frameDepth = end
-	s.lazy = append(s.lazy, jitLazyLevels{root: root, idx: idx, depth: depthBefore, end: end, realm: r.Realm, top: !given, pc: rpc, rootWin: rootWin})
+	s.jitPushLazy(jitLazyLevels{root: root, idx: idx, depth: depthBefore, end: end, top: !given, pc: rpc, rootWin: rootWin})
 	r.jitLazyTop = end
 	s.lazyCalls++
 	s.regLazyLevelsPut += uint64(idx - root)
@@ -4713,11 +4770,29 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 	// ended, the depths and the next free context put back, the level's
 	// code pinned to the run, as it goes on in it.
 	s.ctxTop = ctxTop
-	r.jitRegLazyDonePin(true)
+	if n := len(s.lazy) - 1; !s.lazy[n].made {
+		// No frame was read below the built-in's: none was made of the
+		// levels, and none of any call under way (frameAt makes them all,
+		// jitMakeLazyFrames), so the record goes and the depth below which
+		// Go makes frames is as it was before it, as jitIn's end puts its
+		// own back.
+		if jitCheckLazyTop {
+			r.jitCheckLazyDone(lazyAt)
+		}
+		s.lazy = s.lazy[:n]
+		r.jitLazyTop = lazyTop
+		if len(s.regRetired) != 0 {
+			s.jitRegCloseRetired()
+		}
+	} else {
+		r.jitRegLazyDonePin(true)
+	}
 	r.frameDepth = depthBefore
-	r.jitRegPinLevel(root, e)
-	e.levels--
-	s.regClose(e)
+	if r.jitRegLevelKept(root, e) {
+		e.levels--
+	} else {
+		r.jitRegLevelRelease(root, e)
+	}
 	return ok, true
 }
 

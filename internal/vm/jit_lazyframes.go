@@ -2,7 +2,7 @@
 
 package vm
 
-import ()
+import "fmt"
 
 // jitLazyLevels is a call of Go from a native callee whose levels below
 // the calling one have no frames yet (jitRegGoCallNested): those of contexts
@@ -19,13 +19,17 @@ import ()
 // calling level's is): while any call has put frames off, no code is
 // closed (closeSSA, jitCloseRetired), so that what the levels return to
 // stays. The call's end pins it (jitRegLazyDone).
+//
+// It holds no pointer: the levels are made in their run's realm
+// (jitLazyRealm), not one the record keeps, so that a call writes it in
+// place (jitPushLazy) -- no zeroing, no typed copy, no write barrier --
+// and its end only shortens the list, the words left past it keeping
+// nothing alive.
 type jitLazyLevels struct {
 	root, idx, depth int
 	made             bool
-	// realm is the realm the call was made in, which the levels are made
-	// in (jitRegMakeLazy), from from on in regLazyLevels.
-	realm *Realm
-	from  int
+	// from is where the levels made of it begin in regLazyLevels.
+	from int
 	// end is the depth past the frames put off, where frames that are
 	// none of them begin (the Runtime's jitLazyTop while the call is the
 	// innermost).
@@ -90,12 +94,9 @@ func (r *Runtime) jitMakeLazyFrames() {
 }
 
 // jitLazyDone ends the innermost call of Go's put-off frames, as the call
-// returns, keeping nothing of it: the frame and the realm it held, past
-// the list's end, had kept a realm a host dropped alive -- a deep
-// recursion's, whose calls of Go put their levels off.
+// returns. The record holds no pointer, so the list is only shortened.
 func (r *Runtime) jitLazyDone() {
 	s := r.jit
-	s.lazy[len(s.lazy)-1] = jitLazyLevels{}
 	s.lazy = s.lazy[:len(s.lazy)-1]
 	r.jitLazyTop = 0
 	if n := len(s.lazy); n != 0 && !s.lazy[n-1].made {
@@ -104,6 +105,70 @@ func (r *Runtime) jitLazyDone() {
 	// Past the frames of the native callees' levels jitIn calls callees of
 	// (jitInLazyTop), which the call's end leaves as they were.
 	r.jitLazyTop = max(r.jitLazyTop, r.jitInLazyTop())
+}
+
+// jitCheckLazyTop has jitRegBuiltinPutOff check, at the end of a call
+// whose levels no frame was made of, that what made the depth below which
+// Go makes frames as the call began is as it was: set by internal/vm's
+// tests.
+var jitCheckLazyTop bool
+
+// jitLazyAt is what the depth below which Go makes frames (jitLazyTop)
+// follows from as a call of Go's levels are put off (jitPushLazy): the
+// calls' records and their makes (jitMakeLazyFrames), and the calls jitIn
+// has under way, the innermost's context.
+type jitLazyAt struct {
+	records int
+	makes   uint64
+	jitInL  uintptr
+}
+
+// jitLazyNow is the jitLazyAt of now.
+func (s *jitState) jitLazyNow() jitLazyAt {
+	return jitLazyAt{records: len(s.lazy), makes: s.lazyMade, jitInL: s.jitInL}
+}
+
+// jitCheckLazyDone panics where, at the end of the innermost call of Go
+// whose levels were put off, no frame of them made, what the depth below
+// which Go makes frames followed from as it began, at, is not as it was
+// with the call's record gone: the depth the call found then, which its
+// end puts back, is then the depth to put back, frames read meanwhile or
+// not. It had been compared with what jitLazyDone finds -- the ends of the
+// records below and the depths of jitIn's calls under way, those whose
+// frames a make had made among them -- which is no depth Go reads frames
+// by: a call put off after a callee jitIn ran read a stack found 0, and
+// jitLazyDone the jitIn call's depth.
+func (r *Runtime) jitCheckLazyDone(at jitLazyAt) {
+	s := r.jit
+	now := s.jitLazyNow()
+	now.records--
+	if now != at {
+		panic(fmt.Sprintf("vm: put-off levels' end finds %+v, %+v as they were put off", now, at))
+	}
+}
+
+// jitPushLazy puts off the frames of a call of Go from a native callee's
+// level, as lz says, the record written in place past the list's end, with
+// nothing of it read before (jitLazyLevels): its made and from cleared.
+func (s *jitState) jitPushLazy(lz jitLazyLevels) {
+	if n := len(s.lazy); n < cap(s.lazy) {
+		s.lazy = s.lazy[:n+1]
+		s.lazy[n] = lz
+		return
+	}
+	s.lazy = append(s.lazy, lz)
+}
+
+// jitLazyRealm is the realm lz's levels are made in: their run's, the
+// realm of the function the run's frame runs. A native run's levels are of
+// one realm -- native callers call no function of another (jitRegTarget)
+// -- and the realm the runtime is in while native code runs is the running
+// function's, which a call of Go from it was made in.
+func (r *Runtime) jitLazyRealm(lz *jitLazyLevels) *Realm {
+	if f := r.jit.regRuns[lz.root].f; f != nil && f.cl != nil && f.cl.realm != nil {
+		return f.cl.realm
+	}
+	return r.Realm
 }
 
 // jitFrameBlocks has the blocks of frames up to the one depth is in, as

@@ -2190,6 +2190,27 @@ func (r *Runtime) jitRegPinLevel(root int, e *jitRegEntry) {
 	}
 }
 
+// jitRegLevelRelease ends a call of Go's hold on e, the code of the native
+// callee's level the call was made from (e.levels): the code pinned to the
+// run in context root (jitRegPinLevel) and, where its entry was dropped
+// meanwhile, closed or retired (regClose). Where jitRegLevelKept says the
+// run pinned the code already and the entry was not dropped, the caller
+// only counts the hold off, in line.
+func (r *Runtime) jitRegLevelRelease(root int, e *jitRegEntry) {
+	r.jitRegPinLevel(root, e)
+	e.levels--
+	r.jit.regClose(e)
+}
+
+// jitRegLevelKept reports whether the run in context root pinned e's code
+// already (jitRegPinLevel's stamp) and e was not dropped: where the end of
+// a call of Go's hold on it (jitRegLevelRelease) has nothing to do but
+// count it off.
+func (r *Runtime) jitRegLevelKept(root int, e *jitRegEntry) bool {
+	runs := r.jit.goRuns
+	return uint(root) < uint(len(runs)) && runs[root].pinned && e.pinnedGen == runs[root].pinGen && !e.dropped
+}
+
 // jitRegCloseRetired closes the entries dropped while their code was
 // pinned (regRetired) that no run pins any longer, nor uses (regInUse).
 // What their counts say is asked first. The native calls a walk finds

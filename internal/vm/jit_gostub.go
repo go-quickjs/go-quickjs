@@ -534,7 +534,7 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	}
 	idx, run := r.jitCallLevel(ctx)
 	if run == nil {
-		return r.jitCallBuiltinCallee(ctx, st, back)
+		return r.jitCallBuiltinCallee(ctx, st, back, o, fd)
 	}
 	rpc := int(st.PC)
 	if rpc >= len(run.c.rc.Code) {
@@ -566,16 +566,15 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 // the code fixed: the description's operands none (jit.ExpandGoCall), the
 // built-in no leaf jitGoCallPlain makes, the level not the run's own. A
 // call jitRegGoCallFromRun leaves goes jitCallGo's way.
-func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
+func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr, o *Object, fd *funcData) uintptr {
 	if ctx.ViewOf != nil {
 		return jitCallGo(ctx, st, back)
 	}
 	s := r.jit
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
 	ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
-	r.jitGoWindowArgs(ctx)
 	made := s.viewsMade
-	ok, handled := r.jitRegGoCallFromRun(ctx)
+	ok, handled := r.jitRegBuiltinFromRun(ctx, o, fd)
 	if !handled {
 		return jitCallGo(ctx, st, back)
 	}

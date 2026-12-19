@@ -5064,11 +5064,20 @@ collector marks, the level and its run (`jitCallLevel`), the realm, a
 call in tail position's depth, the site's learning -- and not what
 `jitCallQuick`, `jitCallOwn` and `jitRegBuiltin` asked of the site and
 the built-in at every call: the call's kind and count, its marks, its
-instruction decoded and switched on, the built-in's kind. A call from a native callee's level, whose window
-is not the run's, the routine makes from the run's context as `jitGoCall`
-makes such a call (`jitCallBuiltinCallee`, `jitRegGoCallFromRun`, the
-built-in called with the level's frame put off), not through
-`jitCallGo` and `jitGoDirect`, whose questions it has answered. Any other
+instruction decoded and switched on, the built-in's kind. A call from a
+native callee's level, whose window is not the run's, the routine makes
+from the run's context with the level's frame put off
+(`jitCallBuiltinCallee`, `jitRegBuiltinFromRun`), not through
+`jitCallGo` and `jitGoDirect`, whose questions it has answered, nor
+through `jitRegGoCallFromRun`'s questions of every kind of call: the
+built-in is the routine's, the call's kind, count and marks the code's,
+and the built-in is called on the operands where native code wrote them,
+in the callee's window in place where the word says (`GoOpWindow`), not
+read back to the context first. It asks what each call's state says: the
+level (`jitRegRunTopAt`), the site's learning, a call in tail position's
+depth. Such a call of `Object.keys`, `String.prototype.big` or a push
+and a shift four native levels down costs 230 to 280 instructions less
+than through `jitRegGoCallFromRun`. Any other
 function goes to `GoStubCall` and the way it went before; a site whose
 learning is not settled, or whose call is deep in tail position, goes on
 there from the routine too.
@@ -5768,8 +5777,15 @@ code now (`jitRegCodeNow`):
   levels between the run's and the calling one have no frames until one
   of them is read (`jitLazyLevels`) -- a stack trace, a function's caller,
   through `frameAt` -- room left for them below the calling level's frame,
-  so that the depth of calls is what it would be, and are then made in the
-  realm the call was made in, as below, and pinned as the call returns
+  so that the depth of calls is what it would be, and are then made in
+  their run's realm (`jitLazyRealm`; the record holds no pointer, written
+  in place, `jitPushLazy`), as below, and pinned as the call returns; a
+  built-in's call none of whose levels was made, nor any other call's
+  under way, drops its record and puts back the depth below which Go
+  makes frames as it found it, with no walk of the levels made
+  (`jitRegBuiltinPutOff`), and the code's hold ends in line where the run
+  pinned the code already and its entry was not dropped
+  (`jitRegLevelKept`, else `jitRegLevelRelease`)
   (`jitRegMakeLazy`, `jitRegLazyDone`, on the state's `regLazyLevels`) --
   not where Go makes a `jitIn` call's frames to read them
   (`jitInMakeFrames`), whose levels its own end pins. A call of a built-in

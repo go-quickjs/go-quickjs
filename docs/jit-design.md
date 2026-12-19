@@ -4256,6 +4256,30 @@ the bridge's own cost, below).
    `jitCallGo`'s way, and one from an inlined callee's frame
    `jitGoDirect`'s, which reads a window's operands back to `GoArgs`
    first (`jitGoWindowArgs`).
+   Done since, for a built-in's call from a native callee's level, in
+   instructions a call (a call four native levels down, less the same
+   loop without it, at the root 2,136, 1,650 and 1,064 for
+   `String.prototype.big`, `Object.keys` and a push with a shift):
+   3,489, 3,013 and 2,196 before, 3,112, 2,587 and 1,818 now, against a
+   projection of 270 to 510 fewer. The record of the put-off levels holds
+   no pointer and is written in place (16 fewer); a call none of whose
+   levels was made drops it and puts the depth back as it found it, with
+   no walk (106 fewer, against a line of about 185 for the record whole:
+   the push itself stays); the level's code is pinned and let go of in
+   line where the run pinned it already (26 fewer, against 46: the hold's
+   count stays); the built-in's routine makes the call itself with the
+   built-in the code fixed and the operands on the window in place,
+   past `jitRegGoCallFromRun`'s questions, the instruction's decode,
+   `jitRegBuiltin` and `jitGoWindowArgs` (229 to 283 fewer, against a
+   line of 266 to 310: the decode and `jitRegBuiltin` 153, the window
+   113 to 157). Web Tooling, one process, six runs a tool: 0.48% fewer
+   instructions. Not taken: a cache of the level on the run, keyed by
+   the level's window, operands' first, code, and its header's closure
+   and depth words -- what `jitRegRunTopAt` derives its answer from --
+   measured 17 fewer a call (projected 70 to 120; a line of 118 for
+   `jitRegRunTopAt` skipped whole): its key's compares and the header's
+   reads cost nearly what the validation they replace costs, too little
+   for a cache of pointers to keep coherent.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers
