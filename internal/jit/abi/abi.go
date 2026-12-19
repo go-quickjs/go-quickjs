@@ -461,13 +461,16 @@ var _ = [1]struct{}{}[MegaWays*MegaSize-1<<MegaSetShift]
 // for a site's key as it is compiled.
 func MegaKeyHash(key uint32) uint32 { return key * 0x9E3779B1 }
 
-// MegaSet is the set of a MegaCache's entries for a shape, at address
-// shape, and a key, its first entry's index: the shape's address past its
-// alignment, folded, with the key's hash -- shifts and exclusive ors,
-// which native code makes as cheaply.
-func MegaSet(shape uintptr, key uint32) uint32 {
-	s := uint64(shape)
-	return (uint32(s>>4) ^ uint32(s>>15) ^ uint32(s>>26) ^ MegaKeyHash(key)) & (MegaSets - 1) * MegaWays
+// MegaSet is the set of a MegaCache's entries for a shape, of number num
+// (Encoding's ShapeNum, 0 for none), and a key, its first entry's index:
+// the number's low bits with the key's hash -- an exclusive or, which
+// native code makes as cheaply. A shape's number, not its address, so
+// that the cache fills and evicts alike from run to run; the number
+// itself, not a hash of it, as shapes made one after another have
+// numbers one apart, which the low bits spread over the sets as well as
+// a multiply would, a multiply's latency less on the probe's path.
+func MegaSet(num uint64, key uint32) uint32 {
+	return (uint32(num) ^ MegaKeyHash(key)) & (MegaSets - 1) * MegaWays
 }
 
 // Offsets of HintTable's fields.
@@ -2617,6 +2620,9 @@ type Encoding struct {
 	ObjectShape, ObjectProps, ShapeKeys, KeySize, PropertyKey, PropertyFlags int32
 	ObjectPropsLen, ObjectPropsCap                                           int32
 	ShapeProto                                                               int32
+	// ShapeNum is the offset of a shape's number, a uint32, which the
+	// caches hash a shape by (MegaSet).
+	ShapeNum int32
 	// A shared shape's first transition: the pointer at ShapeNext, the
 	// shape a property added makes -- nil for none -- of the key, the
 	// uint32 at ShapeNextKey, and the attributes, the byte at
@@ -2967,24 +2973,27 @@ var _ [MaxGoStubs - NumGoStubs]struct{}
 // which native code reads, never writes, before it calls Go for one
 // (ssa.CallSite's Copies): 1<<CopyBits entries of CopyEntrySize bytes. A
 // spread of a source whose shape -- the pointer at ObjectShape -- is s into
-// a target whose shape is f is entry ((s>>4 ^ f>>6) * CopyMul) >> (64 -
-// CopyBits), which makes it where the pointers at CopySrc and CopyFrom are
-// s and f: the source's values at the uint32 positions of the slice at
+// a target whose shape is f is entry (s's number ^ f's number<<4) &
+// (1<<CopyBits - 1), the numbers the uint32s at ShapeNum -- their low bits
+// as they are, as MegaSet takes them, shapes made one after another having
+// numbers one apart: no multiply's latency after the numbers' loads --
+// which makes it where the pointers at CopySrc and CopyFrom are s and f:
+// the source's values at the uint32 positions of the slice at
 // CopySlots appended to the target's, in order, and the target given the
 // shape at CopyTo, as the VM makes it. Where the int32 at CopyRec is not 0,
 // the source keeps a record of its index keys at that position less one,
 // which the target is given a copy of in a record taken from the pool at
 // CopyPool, after its values, as the VM's jitCopyFast makes it.
 const (
-	CopyBits      = 8
-	CopyMul       = 0x9E3779B97F4A7C15
-	CopyEntrySize = 64
-	CopySrc       = 0
-	CopyFrom      = 8
-	CopyTo        = 16
-	CopySlots     = 24
-	CopyRec       = 48
-	CopyPool      = 56
+	CopyBits       = 8
+	CopyEntryShift = 6
+	CopyEntrySize  = 1 << CopyEntryShift
+	CopySrc        = 0
+	CopyFrom       = 8
+	CopyTo         = 16
+	CopySlots      = 24
+	CopyRec        = 48
+	CopyPool       = 56
 )
 
 // Where an array of the realm's prototype with no property of its own

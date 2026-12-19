@@ -49,6 +49,26 @@ func TestMulW(t *testing.T) {
 	}
 }
 
+// EorLsl is EOR of X registers, the second shifted left: eor x0, x1, x2
+// and eor x9, x9, x13, lsl #24.
+func TestEorLsl(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		d, n, m Reg
+		s       uint8
+		want    uint32
+	}{
+		{0, 1, 2, 0, 0xCA020020},
+		{9, 9, 13, 24, 0xCA0D6129},
+	} {
+		var a Asm
+		a.EorLsl(tc.d, tc.n, tc.m, tc.s)
+		if len(a.buf) != 1 || a.buf[0] != tc.want {
+			t.Errorf("EorLsl(%d, %d, %d, %d) = %#08x, want %#08x", tc.d, tc.n, tc.m, tc.s, a.buf, tc.want)
+		}
+	}
+}
+
 // ClzW is CLZ of W registers, sf 0: clz w0, w1, clz w15, w28 and clz w9,
 // w17.
 func TestClzW(t *testing.T) {

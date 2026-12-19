@@ -33,12 +33,11 @@ func (g *nativeGen) siteKey(dst Reg) {
 }
 
 // sharedMix puts in idx the multiplication sharedProp and deepSetOf index
-// their caches by, of the shape in s and the key in key:
-// (s>>4 ^ key<<24) * 0x9e3779b97f4a7c15. tmp is its scratch.
+// their caches by, of the shape in s, not nil, and the key in key:
+// (s's number ^ key<<24) * 0x9e3779b97f4a7c15. tmp is its scratch.
 func (g *nativeGen) sharedMix(idx, s, key, tmp Reg) {
 	a := g.a
-	a.MovRR(idx, s)
-	a.ShiftImm(Shr, idx, 4, true)
+	a.LoadU32(idx, s, off("shape.num"))
 	a.MovRR(tmp, key)
 	a.ShiftImm(Shl, tmp, 24, true)
 	a.Op(Xor, idx, tmp, true)
@@ -262,6 +261,8 @@ func (g *nativeGen) megaWrite(miss, store, indexed, deep Label) {
 	a.OpImm(Cmp, RAX, int32(objExtensible), false)
 	a.Jcc(CondNE, g.exit)
 	a.Load(R8, RSI, off("Object.shape"))
+	a.Op(Test, R8, R8, true)
+	a.Jcc(CondE, g.exit)
 	g.sharedMix(R9, R8, RCX, RAX)
 	a.ShiftImm(Shr, R9, 64-sharedCacheBits+deepWaysLog, true)
 	a.ShiftImm(Shl, R9, deepWaysLog, true)

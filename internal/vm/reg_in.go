@@ -91,7 +91,10 @@ var (
 
 	// hasSetOf is the set of hasCache a key string's answer of an object
 	// of layout sh is in, of the string's and the layout's addresses, as
-	// native code finds it (abi.HasCacheMul).
+	// native code finds it (abi.HasCacheMul). Not the layout's number, as
+	// the other caches hash it: the key's half is an address however the
+	// layout's is taken, so a number buys no repeatability here, and its
+	// load is a step more on the probe's path.
 	hasSetOf func(key unsafe.Pointer, sh *shape) uint64
 )
 

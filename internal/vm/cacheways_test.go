@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unsafe"
 )
 
 // waysCtors is a script of 100 constructors, each of whose objects has a
@@ -400,7 +399,7 @@ function fresh(k) { return new classes[k](0) }`)); err != nil {
 		t.Fatal(err)
 	}
 	objs := make([]*Object, 100)
-	first := map[uintptr]int{}
+	first := map[uint64]int{}
 	pair := [2]int{-1, -1}
 	for k := range objs {
 		v, err := r.Run(compileForTest(t, fmt.Sprintf("fresh(%d)", k)))
@@ -411,7 +410,7 @@ function fresh(k) { return new classes[k](0) }`)); err != nil {
 		if objs[k].flags&objPolyProto != 0 {
 			t.Fatalf("classes[%d]'s object keeps its prototype in its table", k)
 		}
-		slot := uintptr(unsafe.Pointer(objs[k].shape)) >> fwdShift % fwdWays
+		slot := objs[k].shape.number() % fwdWays
 		if j, ok := first[slot]; ok && pair[0] < 0 && objs[j].shape != objs[k].shape {
 			pair = [2]int{j, k}
 		}

@@ -1,9 +1,6 @@
 package vm
 
-import (
-	"testing"
-	"unsafe"
-)
+import "testing"
 
 // A read whose own cache has given up is answered by the realm's shared
 // cache (sharedProp), of entries in pairs: reads of own properties and of
@@ -74,7 +71,7 @@ func TestSharedCachePairKeepsBoth(t *testing.T) {
 	// Objects of prototypes of their own, each with x, grouped by the pair
 	// their layouts' entries for x go to, as sharedProp finds it.
 	pairOf := func(s *shape) uintptr {
-		mix := (uint64(uintptr(unsafe.Pointer(s)))>>4 ^ uint64(x)<<24) * 0x9e3779b97f4a7c15
+		mix := (s.number() ^ uint64(x)<<24) * 0x9e3779b97f4a7c15
 		return uintptr(mix>>(64-sharedCacheBits)) &^ 1
 	}
 	byPair := map[uintptr][]*Object{}

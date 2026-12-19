@@ -204,7 +204,7 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 				objs = append(objs, v.Object())
 			}
 			for _, o := range objs {
-				set := r.jit.mega[abi.MegaSet(uintptr(unsafe.Pointer(o.shape)), uint32(atom)):][:abi.MegaWays]
+				set := r.jit.mega[abi.MegaSet(o.shape.number(), uint32(atom)):][:abi.MegaWays]
 				for w := range set {
 					set[w] = abi.MegaEntry{Shape: other, Key: uint32(atom)}
 				}

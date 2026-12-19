@@ -542,7 +542,7 @@ func (h *Heap) mega(o *Object, v *Value) (*Object, int) {
 	if h.Mega == nil || o.Shape == 0 {
 		return nil, -1
 	}
-	for _, e := range h.Mega[abi.MegaSet(o.Shape, v.Key):][:abi.MegaWays] {
+	for _, e := range h.Mega[:] {
 		if uintptr(e.Shape) != o.Shape || e.Key != v.Key {
 			continue
 		}

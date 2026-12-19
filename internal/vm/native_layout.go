@@ -230,7 +230,6 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"fwdApply":        uint64(fwdApply),
 		"fwdCall":         uint64(fwdCall),
 		"fwdWays":         uint64(fwdWays),
-		"fwdShift":        uint64(fwdShift),
 		"atomIndexTag":    uint64(atomIndexTag),
 		"atomPrototype":   uint64(atomPrototype),
 		"atomLength":      uint64(atomLength),

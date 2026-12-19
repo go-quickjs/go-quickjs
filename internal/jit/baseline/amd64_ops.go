@@ -3394,10 +3394,9 @@ func (c *Compiler) layMegaRoutine(k *coldItem) {
 	a.Load(R8, RSI, l.ObjShape)
 	a.Op(Test, R8, R8, true)
 	a.Jcc(CondE, fail)
-	// (shape>>4 ^ key<<24) * 0x9e3779b97f4a7c15, its top bits the
-	// pair's index.
-	a.MovRR(R9, R8)
-	a.ShiftImm(Shr, R9, 4, true)
+	// (shape's number ^ key<<24) * 0x9e3779b97f4a7c15, its top bits
+	// the pair's index.
+	a.LoadU32(R9, R8, l.ShapeNum)
 	a.MovRR32(RCX, RDX)
 	a.ShiftImm(Shl, RCX, 24, true)
 	a.Op(Xor, R9, RCX, true)
@@ -3586,10 +3585,9 @@ func (c *Compiler) layMegaWriteRoutine(k *coldItem) {
 	a.Load(R8, RSI, l.ObjShape)
 	a.Op(Test, R8, R8, true)
 	a.Jcc(CondE, fail)
-	// (shape>>4 ^ key<<24) * 0x9e3779b97f4a7c15, its top bits the
-	// pair's index.
-	a.MovRR(R9, R8)
-	a.ShiftImm(Shr, R9, 4, true)
+	// (shape's number ^ key<<24) * 0x9e3779b97f4a7c15, its top bits
+	// the pair's index.
+	a.LoadU32(R9, R8, l.ShapeNum)
 	a.MovRR32(RCX, RDX)
 	a.ShiftImm(Shl, RCX, 24, true)
 	a.Op(Xor, R9, RCX, true)
@@ -3788,8 +3786,9 @@ func (c *Compiler) layMegaWriteRoutine(k *coldItem) {
 		a.OpImm(Cmp, RBX, int32(l.FlagExtensible), false)
 		a.Jcc(CondNE, fail)
 		a.Load(R8, RSI, l.ObjShape)
-		a.MovRR(R9, R8)
-		a.ShiftImm(Shr, R9, 4, true)
+		a.Op(Test, R8, R8, true)
+		a.Jcc(CondE, fail)
+		a.LoadU32(R9, R8, l.ShapeNum)
 		a.MovRR32(RCX, RDX)
 		a.ShiftImm(Shl, RCX, 24, true)
 		a.Op(Xor, R9, RCX, true)

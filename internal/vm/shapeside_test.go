@@ -6,16 +6,18 @@ import (
 )
 
 // A shape keeps what few layouts have -- a prototype's roots past the
-// first, its chain's cell, a for-in loop's keys -- on a side it has only when it needs one, so
-// that the layout of an object made on a prototype of its own is in the
-// 112-byte size class (80 on 32 bits), not 144's; and a prototype's side
-// goes with its layout when the layout is given a new identity, its cell
-// still invalidated as its chain changes.
+// first, its chain's cell, a for-in loop's keys -- on a side it has only
+// when it needs one, so that the layout of an object made on a prototype
+// of its own is in the 128-byte size class (96 on 32 bits), not 144's --
+// 112's (80) until it was given the number the caches hash (num), for
+// which no hole in it had room; and a prototype's side goes with its
+// layout when the layout is given a new identity, its cell still
+// invalidated as its chain changes.
 func TestShapeSide(t *testing.T) {
 	t.Parallel()
-	size, want := unsafe.Sizeof(shape{}), uintptr(112)
+	size, want := unsafe.Sizeof(shape{}), uintptr(128)
 	if unsafe.Sizeof(uintptr(0)) == 4 {
-		want = 80
+		want = 96
 	}
 	if size > want {
 		t.Errorf("shape is %d bytes; want at most %d", size, want)

@@ -24,13 +24,13 @@ func (g *armGen) siteKey(dst Reg) {
 	a.LoadU32(dst, r9, 0)
 }
 
-// sharedMix is amd64's: idx the multiplication of the shape in s and the
-// key in key the caches are indexed by. tmp is its scratch.
+// sharedMix is amd64's: idx the multiplication of the shape in s, not
+// nil, by its number, and the key in key the caches are indexed by. tmp
+// is its scratch.
 func (g *armGen) sharedMix(idx, s, key, tmp Reg) {
 	a := g.a
-	a.ShiftImm(Lsr, idx, s, 4, true)
-	a.ShiftImm(Lsl, tmp, key, 24, true)
-	a.Op(Eor, idx, idx, tmp, true)
+	a.LoadU32(idx, s, off("shape.num"))
+	a.EorLsl(idx, idx, key, 24)
 	a.MovImm(tmp, 0x9e3779b97f4a7c15)
 	a.Mul(idx, idx, tmp)
 }
@@ -208,6 +208,7 @@ func (g *armGen) megaWrite(miss, store, indexed, deep Label) {
 	a.CmpImm(rK, int64(objExtensible), false)
 	a.BCond(NE, g.exit)
 	a.Load(r8, rS, off("Object.shape"))
+	a.Cbz(r8, g.exit, true)
 	g.sharedMix(r9, r8, rC, rK)
 	a.ShiftImm(Lsr, r9, r9, 64-sharedCacheBits+deepWaysLog, true)
 	a.ShiftImm(Lsl, r9, r9, deepWaysLog, true)

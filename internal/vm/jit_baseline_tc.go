@@ -96,6 +96,7 @@ var blLayout = func() *baseline.Layout {
 		CtxSetterNext:      int32(unsafe.Offsetof(ctx.setterNext)),
 		ObjValc:            int32(unsafe.Offsetof(o.valc)),
 		ShapeIndex:         int32(unsafe.Offsetof(shape{}.index)),
+		ShapeNum:           int32(unsafe.Offsetof(shape{}.num)),
 		FlagExtensible:     uint16(objExtensible),
 		LinearScanLimit:    linearScanLimit,
 		CtxNull:            int32(unsafe.Offsetof(ctx.null)),

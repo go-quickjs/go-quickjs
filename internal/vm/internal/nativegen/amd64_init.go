@@ -667,12 +667,24 @@ func (g *nativeGen) forwardInit(back, resume Label) {
 	a.Load(RCX, R9, offCCFwd)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, resume)
-	a.Load(RSI, RDI, scr(sKa))
-	a.Load(RDX, RSI, off("Object.shape"))
-	a.ShiftImm(Shr, RDX, uint8(fwdShift), true)
-	a.OpImm(And, RDX, fwdWays-1, false)
-	a.Imul(RDX, R8)
-	a.Op(Add, RCX, RDX, true)
+	// The table's entry of the object's shape, which the shape's number
+	// picks, out of line (final), past the handlers whose places the
+	// number's load and the test of no shape would have moved: an object
+	// with no shape yet is Go's, which gives it one.
+	table := a.NewLabel()
+	a.Jmp(table)
+	g.final = append(g.final, func() {
+		a.Bind(table)
+		a.Load(RSI, RDI, scr(sKa))
+		a.Load(RDX, RSI, off("Object.shape"))
+		a.Op(Test, RDX, RDX, true)
+		a.Jcc(CondE, resume)
+		a.LoadU32(RDX, RDX, off("shape.num"))
+		a.OpImm(And, RDX, fwdWays-1, false)
+		a.Imul(RDX, R8)
+		a.Op(Add, RCX, RDX, true)
+		a.Jmp(have)
+	})
 	a.Bind(have)
 	a.Load(RSI, RDI, scr(sKa))
 	g.readSlot()

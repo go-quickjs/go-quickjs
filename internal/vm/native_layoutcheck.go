@@ -359,6 +359,7 @@ func init() {
 		unsafe.Offsetof((*shape)(nil).keys) != 40 ||
 		unsafe.Offsetof((*shape)(nil).loose) != 70 ||
 		unsafe.Offsetof((*shape)(nil).n) != 80 ||
+		unsafe.Offsetof((*shape)(nil).num) != 112 ||
 		unsafe.Offsetof((*shape)(nil).pristine) != 79 ||
 		unsafe.Offsetof((*shape)(nil).proto) != 16 ||
 		unsafe.Offsetof((*shape)(nil).unique) != 69 ||

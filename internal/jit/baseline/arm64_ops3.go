@@ -140,7 +140,11 @@ func (c *Compiler) layMegaRead(k *coldItem) {
 func (c *Compiler) sharedPair(down, up uint8, esz int32, field int32, none Label) {
 	a := &c.a
 	l := c.l
-	a.ShiftImm(a64.Lsr, x5, x4, 4, true)
+	noShape := a.NewLabel()
+	a.MovImm(x5, 0)
+	a.Cbz(x4, noShape, true)
+	a.LoadU32(x5, x4, l.ShapeNum)
+	a.Bind(noShape)
 	a.ShiftImm(a64.Lsl, x1, x2, 24, true)
 	a.Op(a64.Eor, x5, x5, x1, true)
 	c.lit(x1, 0x9e3779b97f4a7c15)

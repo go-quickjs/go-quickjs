@@ -827,11 +827,20 @@ func (r *Runtime) ShapeModel() (held, layouts int) {
 	}
 	seen := map[*shape]bool{}
 	named := map[uint64]bool{}
+	// A prototype's number, in the order the walk meets it, keys its
+	// layouts in place of its address: the same tree's model hashes alike
+	// from run to run.
+	protos := map[*Object]uint64{nil: 0}
 	var stack []item
 	push := func(s *shape) {
 		if s != nil && !seen[s] {
 			seen[s] = true
-			stack = append(stack, item{s, uint64(uintptr(unsafe.Pointer(s.proto)))*0x9e3779b97f4a7c15 + 1})
+			p, ok := protos[s.proto]
+			if !ok {
+				p = uint64(len(protos))
+				protos[s.proto] = p
+			}
+			stack = append(stack, item{s, p*0x9e3779b97f4a7c15 + 1})
 		}
 	}
 	for _, s := range t.roots {

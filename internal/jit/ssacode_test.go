@@ -169,6 +169,9 @@ func (o *testObject) shapeID() uintptr { return uintptr(unsafe.Pointer(o.shape))
 // its own, which none do.
 type testShape struct {
 	keys []testKey
+	// num is the shape's number, which the caches hash it by
+	// (abi.Encoding's ShapeNum).
+	num uint32
 	// proto is the prototype of the shape's objects, which a shape
 	// settles, as the VM's does (abi.Encoding's ShapeProto).
 	proto *testObject
@@ -400,6 +403,7 @@ var testEncoding = abi.Encoding{
 	ObjectShape: int32(unsafe.Offsetof(testObject{}.shape)), ObjectProps: int32(unsafe.Offsetof(testObject{}.valp)),
 	ObjectPropsLen: int32(unsafe.Offsetof(testObject{}.valn)), ObjectPropsCap: int32(unsafe.Offsetof(testObject{}.valc)),
 	ShapeProto:   int32(unsafe.Offsetof(testShape{}.proto)),
+	ShapeNum:     int32(unsafe.Offsetof(testShape{}.num)),
 	WriteBarrier: uint64(uintptr(unsafe.Pointer(&testBarrier))),
 	StoreRef:     StoreRef(),
 	ShapeKeys:    int32(unsafe.Offsetof(testShape{}.keys)), KeySize: int32(unsafe.Sizeof(testKey{})),
@@ -436,7 +440,7 @@ var testMegas = func() [3]*abi.MegaCache {
 	var out [3]*abi.MegaCache
 	g := rand.New(rand.NewPCG(7, 8))
 	put := func(m *abi.MegaCache, n abi.MegaEntry) {
-		set := m[abi.MegaSet(uintptr(n.Shape), n.Key):][:abi.MegaWays]
+		set := m[abi.MegaSet(uint64((*testShape)(n.Shape).num), n.Key):][:abi.MegaWays]
 		at := len(set) - 1
 		for w := range set {
 			if set[w].Shape == n.Shape && set[w].Key == n.Key {
@@ -2396,7 +2400,7 @@ func TestSSANativeMegamorphic(t *testing.T) {
 		{Shape: unsafe.Pointer(s1.s), Key: 13, Index: 1, Chain: unsafe.Pointer(&abi.MegaChain{link(0, unsafe.Pointer(&testStaleShape))})},
 		{Shape: unsafe.Pointer(s1.s), Key: 14, Index: abi.MegaAbsent, Chain: unsafe.Pointer(&abi.MegaChain{link(0, nil), link(1, nil)})},
 	} {
-		set := m[abi.MegaSet(uintptr(e.Shape), e.Key):][:abi.MegaWays]
+		set := m[abi.MegaSet(uint64((*testShape)(e.Shape).num), e.Key):][:abi.MegaWays]
 		copy(set[1:], set)
 		set[0] = e
 	}

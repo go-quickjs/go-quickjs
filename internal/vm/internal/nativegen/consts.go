@@ -67,9 +67,9 @@ var (
 
 	tailCallDepth, linearScanLimit int32
 	// maxCacheFills is when a site gives up; fwdApply and fwdCall a
-	// forwarder's kinds, and fwdWays and fwdShift its table of its
-	// method's reads (vm's fwdSite).
-	maxCacheFills, fwdApply, fwdCall, fwdWays, fwdShift int32
+	// forwarder's kinds, and fwdWays its table of its method's reads
+	// (vm's fwdSite).
+	maxCacheFills, fwdApply, fwdCall, fwdWays int32
 	// atomIndexTag bounds an index an atom holds (hasIndexQuick's).
 	atomIndexTag int32
 	// atomPrototype is the key prototype, and propOddKey the flags of a
@@ -168,7 +168,7 @@ func loadConsts() {
 		{&genSuspendedYield, "genSuspendedYield"}, {&genExecuting, "genExecuting"},
 		{&genCompleted, "genCompleted"},
 		{&tailCallDepth, "tailCallDepth"}, {&linearScanLimit, "linearScanLimit"}, {&frameBlockSize, "frameBlockSize"},
-		{&maxCacheFills, "maxCacheFills"}, {&fwdApply, "fwdApply"}, {&fwdCall, "fwdCall"}, {&fwdWays, "fwdWays"}, {&fwdShift, "fwdShift"},
+		{&maxCacheFills, "maxCacheFills"}, {&fwdApply, "fwdApply"}, {&fwdCall, "fwdCall"}, {&fwdWays, "fwdWays"},
 		{&atomIndexTag, "atomIndexTag"}, {&atomPrototype, "atomPrototype"}, {&propOddKey, "propOddKey"},
 		{&atomLength, "atomLength"}, {&propWritable, "propWritable"},
 		{&propDeleted, "propDeleted"}, {&slotEmpty, "slotEmpty"}, {&slotHomeShift, "slotHomeShift"}} {

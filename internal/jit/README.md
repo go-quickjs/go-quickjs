@@ -2987,6 +2987,40 @@ again for it (the VM's `jitPolySite`'s prim): before, each such write left
 native code with no entry after it, and the interpreter ran the rest of the
 invocation.
 
+**What the caches hash.** The caches that set apart their entries by a
+shape -- the megamorphic cache (`abi.MegaSet`), the realm's shared cache
+of property sites (`sharedProp`), the deep reads' (`deepSetOf`), the copy
+of a slot (`jitCopySlot`), a forwarder's table of its method's reads
+(`fwdSite`) -- hash the shape's number (`shape.num`, from its tree's
+count `nextNum`), not its address, which Go's allocator need not give
+alike from run to run. Hashed by address, which entries met in a set and
+displaced one another followed where the allocator put the shapes, and
+so did the misses that went to Go and which code a compile made of what
+it had learned: two runs of one script with one seed differed. Native
+code loads the number, a 32-bit load where it had taken the address: a
+step more on the probe's path, the shape loaded first. The megamorphic
+cache and the copies' take the numbers' low bits as they are, without
+the multiply an address needed, as shapes made one after another have
+numbers one apart, and a multiply's latency would follow the numbers'
+loads on the probe's path (the copies' probe, which loads two, folds the
+target's number in shifted by 4 and scales the entry by a shift). Where
+the shape may be nil, a probe tests it first, as a nil shape has
+no number to load (Go takes it as 0). The keys beside the shapes are
+atoms, numbers a runtime gives names in the order it meets them. The in
+operator's cache (`hasSetOf`) is keyed by a string, which has no number
+to take -- a hash of its characters would put a loop in the probe -- and
+hashes the string's address and, as nothing would be gained by its
+number, the shape's address too, saving the number's load. That cache
+and `keyAtoms`, the key strings' atoms, whose sets strings' addresses
+pick too, still leave runs apart: the in operator's misses that go to
+Go differ by a few from run to run (Web Tooling's babel fills its cache
+245 to 251 times), and with them a function's entries and the levels Go
+takes over. `jitPlainSet` also hashes addresses, the leaves', a filter
+whose false positives `jitGoCallPlain` refuses, which changes nothing a
+run computes. `TestCachesHashShapesByNumber` holds the places of the
+entries in each cache that hashes numbers equal across processes whose
+heaps differ.
+
 **Accessors.** A plain or a method read whose site found a getter on the
 receiver itself or on its receivers' prototypes, or a write a setter -- a
 class's accessor, one `Object.defineProperty` put on a prototype, or one it

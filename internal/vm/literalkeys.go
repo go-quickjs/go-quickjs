@@ -492,7 +492,7 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 	if !takeShape[struct{}](t, nil) {
 		return nil
 	}
-	root := &shape{tree: t, proto: p}
+	root := &shape{tree: t, num: t.nextNum(), proto: p}
 	if keys == noKeysHash {
 		root.rootClass, root.slack = emptyRootClass, emptyLiteralRoom
 	}
@@ -524,7 +524,7 @@ func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, k
 	for i, key := range keys {
 		ks[i] = propKey{cl.names[key], propDefault}
 	}
-	s := &shape{tree: t, proto: proto, n: int32(n), keys: ks, key: ks[n-1].key, flags: propDefault}
+	s := &shape{tree: t, num: t.nextNum(), proto: proto, n: int32(n), keys: ks, key: ks[n-1].key, flags: propDefault}
 	chargeShape[struct{}](t, proto)
 	o := newShapedLiteral(s, ClassObject, n)
 	copy(o.vals()[:n], vals)

@@ -1,7 +1,5 @@
 package vm
 
-import "unsafe"
-
 // fwdCache is the cache of leafForward's read of its method, this.k, on
 // o: its site's, as long as the site has not given up -- one shape, or a
 // few -- and once it has, the entry for o's shape in a table of caches of
@@ -35,12 +33,11 @@ func (r *Runtime) fwdCache(cl *closure, site int, o *Object, key Atom) *propCach
 }
 
 // fwdWays is how many entries a forwarder's table of method reads has,
-// and fwdShift the bits of a shape's address below those that pick its
-// entry: the native construction picks it as fwdSite does.
-const (
-	fwdWays  = 16
-	fwdShift = 5
-)
+// whose entry a shape's number picks, its low bits (the caches hash a
+// shape by its number, not its address, so that which shapes take turns
+// in an entry is the same in every process): the native construction
+// picks it as fwdSite does.
+const fwdWays = 16
 
 // fwdSite is the entry of cl's table of its method's reads (fwdCache)
 // for o's shape: a property cache of its own, which fills and answers as
@@ -58,5 +55,5 @@ func (r *Runtime) fwdSite(cl *closure, o *Object) *propCache {
 		}
 		cl.fwd = t
 	}
-	return &t[uintptr(unsafe.Pointer(o.shape))>>fwdShift%fwdWays]
+	return &t[o.shape.number()%fwdWays]
 }

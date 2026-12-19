@@ -155,6 +155,24 @@ type shape struct {
 	// sweep and those kept since: what the fanout counts (child). Past what
 	// it holds it stays there, past the fanout.
 	keptOut int16
+	// num is the shape's number in its tree, given as it is made
+	// (shapeTree's nextNum), what the caches hash it by in place of its
+	// address (megaSet, sharedProp, deepSetOf, jitCopySlot, fwdSite,
+	// abi.MegaSet, and native code's probes of them): the same
+	// program makes the same shapes in the same order, so its caches fill
+	// and evict alike from run to run, wherever the allocator put the
+	// shapes.
+	// 0 for a shape of no tree -- a loose one, absentHolder's, noShape,
+	// dictShape -- which the caches hash alike.
+	num uint32
+}
+
+// number is s's number (num), 0 for no shape.
+func (s *shape) number() uint64 {
+	if s == nil {
+		return 0
+	}
+	return uint64(s.num)
 }
 
 // untaken reports whether no object has taken a transition out of s: none
@@ -440,6 +458,8 @@ type shapeTree struct {
 	_ bool
 	// The room of the realm's deep, which was the tree's.
 	_ uintptr
+	// nums is the number the tree last gave a shape (nextNum).
+	nums uint32
 	// poly is the root of the layouts of the objects whose prototype is in
 	// their table (polyRoot), made when one first is.
 	poly *shape
@@ -691,7 +711,7 @@ func shapeClass(c Class) bool {
 func (t *shapeTree) root(c Class) *shape {
 	s := t.roots[c]
 	if s == nil {
-		s = &shape{tree: t, generic: true, rootClass: c}
+		s = &shape{tree: t, num: t.nextNum(), generic: true, rootClass: c}
 		t.roots[c] = s
 		t.count++
 	}
@@ -783,7 +803,7 @@ func rootIn(tree *shapeTree, c Class, p *Object) *shape {
 	case t != nil && t.building:
 		return newUniqueShape(t, p, nil, nil)
 	case t != nil && shapeClass(c) && takeShape[struct{}](t, p):
-		s = &shape{tree: t, proto: p, generic: true, rootClass: c}
+		s = &shape{tree: t, num: t.nextNum(), proto: p, generic: true, rootClass: c}
 	case t != nil && shapeClass(c):
 		return newUniqueShape(t, p, nil, nil)
 	default:
@@ -905,7 +925,7 @@ func (t *shapeTree) siteRoot(c *propCache, proto *Object) *shape {
 	}
 	var s *shape
 	if !t.building {
-		s = &shape{tree: t, proto: proto}
+		s = &shape{tree: t, num: t.nextNum(), proto: proto}
 		t.count++
 	}
 	c.shape = s
@@ -932,7 +952,7 @@ func (t *shapeTree) ctorRoot(fd *funcData, proto *Object) *shape {
 		// once the next shape made has swept it (shapeRoom).
 		return nil
 	}
-	s := &shape{tree: t, proto: proto, rootClass: ctorRootClass}
+	s := &shape{tree: t, num: t.nextNum(), proto: proto, rootClass: ctorRootClass}
 	fd.setCtorShape(s)
 	return s
 }
@@ -1108,7 +1128,11 @@ func (s *shape) seen() bool { return s.marks&shapeSeen != 0 }
 // newUniqueShape makes a shape of its own for an object of the given keys,
 // keeping its index.
 func newUniqueShape(t *shapeTree, proto *Object, keys []propKey, index *propIndex) *shape {
-	return &shape{tree: t, proto: proto, unique: true, n: int32(len(keys)), keys: keys, index: index}
+	u := &shape{tree: t, proto: proto, unique: true, n: int32(len(keys)), keys: keys, index: index}
+	if t != nil {
+		u.num = t.nextNum()
+	}
+	return u
 }
 
 // newLooseShape makes a loose shape of its own for an object of the given
@@ -1212,7 +1236,7 @@ func (s *shape) child(e shapeEdge) *shape {
 	// its own (ctorChild), but has no keys to extend. One whose first
 	// transition a sweep made weak may have lent its keys' room.
 	inPlace := s.next == nil && s.marks&shapeLent == 0
-	c := &shape{tree: t, parent: s, proto: s.proto, key: e.key, flags: e.flags, n: s.n + 1, keys: s.extendKeys(propKey(e))}
+	c := &shape{tree: t, num: t.nextNum(), parent: s, proto: s.proto, key: e.key, flags: e.flags, n: s.n + 1, keys: s.extendKeys(propKey(e))}
 	if inPlace && s.index != nil {
 		// Its keys extend s's in place, and its index s's, as V8's maps
 		// along a transition chain share one descriptor array, each the
@@ -1618,10 +1642,18 @@ type megaEntry struct {
 	idx   int32
 }
 
+// nextNum is the number t gives the shape it makes next (shape's num).
+// Past 2^32 shapes the numbers go round, which only has shapes hash
+// alike.
+func (t *shapeTree) nextNum() uint32 {
+	t.nums++
+	return t.nums
+}
+
 // megaSet is the index of the first entry of the set of a megaOwn s goes
 // in.
 func megaSet(s *shape) uintptr {
-	return uintptr(uint64(uintptr(unsafe.Pointer(s))>>4)*0x9e3779b97f4a7c15>>(64-megaSetsLog)) << megaWaysLog
+	return uintptr(s.number()*0x9e3779b97f4a7c15>>(64-megaSetsLog)) << megaWaysLog
 }
 
 // megaNote remembers in m that objects of shape s have the property at i:
@@ -1948,7 +1980,7 @@ func (r *Runtime) sharedProp(o *Object, key Atom) (Value, bool) {
 	// The shape and the key mixed by a multiplication, whose top bits are
 	// the index: the shapes of a hierarchy are allocated near each other,
 	// and their low bits, with a key's, collided in a cache of pairs.
-	mix := (uint64(uintptr(unsafe.Pointer(s)))>>4 ^ uint64(key)<<24) * 0x9e3779b97f4a7c15
+	mix := (s.number() ^ uint64(key)<<24) * 0x9e3779b97f4a7c15
 	i := uintptr(mix>>(64-sharedCacheBits)) &^ 1
 	e := &r.shared[i]
 	if e.shape == s && e.key == key {
@@ -2029,7 +2061,7 @@ const (
 // addition of key to objects of shape s is in, mixed by a multiplication
 // whose top bits are the set, as sharedProp's.
 func deepSetOf(s *shape, key Atom) uintptr {
-	return uintptr((uint64(uintptr(unsafe.Pointer(s)))>>4^uint64(key)<<24)*0x9e3779b97f4a7c15>>(64-sharedCacheBits+deepWaysLog)) << deepWaysLog
+	return uintptr((s.number()^uint64(key)<<24)*0x9e3779b97f4a7c15>>(64-sharedCacheBits+deepWaysLog)) << deepWaysLog
 }
 
 // deepStore is an addition of v as o's key at a site whose cache has given

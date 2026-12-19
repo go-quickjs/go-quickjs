@@ -331,10 +331,9 @@ var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.pool) - abi.CopyPool]struct{
 
 // jitCopySlot is where an object spread of a source of layout src into a
 // target of layout from is remembered (jitState's copies), as native code
-// finds it (abi.CopyMul).
+// finds it (abi.CopyBits).
 func jitCopySlot(src, from *shape) int {
-	h := uint64(uintptr(unsafe.Pointer(src)))>>4 ^ uint64(uintptr(unsafe.Pointer(from)))>>6
-	return int((h * abi.CopyMul) >> (64 - abi.CopyBits))
+	return int((src.number() ^ from.number()<<4) & (jitCopyEntries - 1))
 }
 
 // jitCopyFast makes object spread of o into t, an ordinary object, as an

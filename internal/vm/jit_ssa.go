@@ -64,6 +64,7 @@ var jitEncoding = abi.Encoding{
 	ObjectPropsLen:   int32(unsafe.Offsetof(Object{}.valn)),
 	ObjectPropsCap:   int32(unsafe.Offsetof(Object{}.valc)),
 	ShapeProto:       int32(unsafe.Offsetof(shape{}.proto)),
+	ShapeNum:         int32(unsafe.Offsetof(shape{}.num)),
 	WriteBarrier:     jit.WriteBarrier(),
 	CallGo:           jit.CallGo(),
 	BigFast:          uint64(jitBigFastAddr()),
@@ -759,7 +760,7 @@ func (s *jitState) megaFill(o *Object, key Atom) {
 // meets a new prototype at each turn fills an entry at each, which had
 // allocated a chain at each, and the collector marked them.
 func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
-	base := abi.MegaSet(uintptr(n.Shape), n.Key)
+	base := abi.MegaSet((*shape)(n.Shape).number(), n.Key)
 	set := s.mega[base:][:abi.MegaWays]
 	at := len(set) - 1
 	for w := range set {
@@ -821,7 +822,7 @@ func (s *jitState) megaAnswers(o *Object, key Atom) bool {
 	if s.mega == nil || sh == nil {
 		return false
 	}
-	for _, e := range s.mega[abi.MegaSet(uintptr(unsafe.Pointer(sh)), uint32(key)):][:abi.MegaWays] {
+	for _, e := range s.mega[abi.MegaSet(sh.number(), uint32(key)):][:abi.MegaWays] {
 		if e.Shape != unsafe.Pointer(sh) || e.Key != uint32(key) {
 			continue
 		}

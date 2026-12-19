@@ -498,7 +498,7 @@ func TestJITMegamorphicCacheFills(t *testing.T) {
 	big, small := pair[0].Object(), pair[1].Object()
 	find := func(o *Object, name string) (abi.MegaEntry, bool) {
 		key := r.atoms.intern(name)
-		set := r.jit.mega[abi.MegaSet(uintptr(unsafe.Pointer(o.shape)), uint32(key)):][:abi.MegaWays]
+		set := r.jit.mega[abi.MegaSet(o.shape.number(), uint32(key)):][:abi.MegaWays]
 		for _, m := range set {
 			if m.Shape == unsafe.Pointer(o.shape) && m.Key == uint32(key) {
 				return m, true

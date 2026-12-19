@@ -563,11 +563,23 @@ func (g *armGen) forwardInit(back, resume Label) {
 	a.BCond(LO, have)
 	a.Load(rC, r9, offCCFwd)
 	a.Cbz(rC, resume, true)
-	a.Load(rS, rCtx, scr(sKa))
-	a.Load(rD, rS, off("Object.shape"))
-	a.Ubfx(rD, rD, uint8(fwdShift), uint8(log2(int(fwdWays))))
-	a.Mul(rD, rD, r8)
-	a.Op(Add, rC, rC, rD, true)
+	// The table's entry of the object's shape, which the shape's number
+	// picks, out of line (final), past the handlers whose places the
+	// number's load and the test of no shape would have moved: an object
+	// with no shape yet is Go's, which gives it one.
+	table := a.NewLabel()
+	a.B(table)
+	g.final = append(g.final, func() {
+		a.Bind(table)
+		a.Load(rS, rCtx, scr(sKa))
+		a.Load(rD, rS, off("Object.shape"))
+		a.Cbz(rD, resume, true)
+		a.LoadU32(rD, rD, off("shape.num"))
+		a.AndImm(rD, rD, uint64(fwdWays-1), false)
+		a.Mul(rD, rD, r8)
+		a.Op(Add, rC, rC, rD, true)
+		a.B(have)
+	})
 	a.Bind(have)
 	a.Load(rS, rCtx, scr(sKa))
 	g.readSlot()

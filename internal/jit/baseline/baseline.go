@@ -95,8 +95,11 @@ type Layout struct {
 	// extensible, a shape's index, and the most values a shape of no index
 	// has.
 	CacheNext, CtxSetterNext, ObjValc, ShapeIndex int32
-	FlagExtensible                                uint16
-	LinearScanLimit                               int32
+	// ShapeNum is a shape's number, a uint32, which the shared cache
+	// hashes it by.
+	ShapeNum        int32
+	FlagExtensible  uint16
+	LinearScanLimit int32
 	// CtxNull is the context's word of null, and FlagHTMLDDA the flag of
 	// an object that is == null.
 	CtxNull     int32

@@ -57,7 +57,7 @@ func polyRoot[_ any](t *shapeTree) *shape {
 	if s := t.poly; s != nil {
 		return s
 	}
-	base := &shape{tree: t}
+	base := &shape{tree: t, num: t.nextNum()}
 	t.count++
 	s := base.child(shapeEdge{key: atomProtoSlot, flags: propPrivate})
 	if s == nil {
