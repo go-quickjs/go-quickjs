@@ -105,8 +105,7 @@ func Validate(source, flags string) error {
 	if err != nil {
 		return &SyntaxError{Msg: err.Error(), Pattern: source}
 	}
-	_, _, _, err = parse(source, f, false)
-	return err
+	return validate(source, f)
 }
 
 // Clone returns the pattern with a matcher of its own: the compiled program is

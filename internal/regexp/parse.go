@@ -58,7 +58,16 @@ type parser struct {
 	depth int
 	// nodeQuirks folds a v-mode class's operands as CompileNodeQuirks says.
 	nodeQuirks bool
+	// validateOnly skips constructing AST nodes and character sets when the
+	// caller only wants syntax validation (Validate).
+	validateOnly bool
 }
+
+var (
+	valEmpty      node = nodeEmpty{}
+	valLookAhead  node = nodeLook{behind: false}
+	valLookBehind node = nodeLook{behind: true}
+)
 
 // maxNesting is how deeply groups and classes may nest. The parser, the
 // compiler and the analyses over the tree recurse once a level, and a Go
@@ -82,11 +91,25 @@ func (p *parser) unnest() { p.depth-- }
 // patternUnits reads a pattern as the code units it is made of, splitting a
 // character beyond the basic plane into the surrogate pair that spells it.
 func patternUnits(pattern string) []rune {
-	units := make([]rune, 0, len(pattern))
+	return patternUnitsInto(pattern, nil)
+}
+
+func patternUnitsInto(pattern string, buf []rune) []rune {
+	var units []rune
+	if cap(buf) >= len(pattern) {
+		units = buf[:0]
+	} else {
+		units = make([]rune, 0, len(pattern))
+	}
 	// The pattern is decoded rather than ranged over: a pattern is a string,
 	// and a string may hold a lone surrogate -- which ranging would report as
 	// three replacement characters, one per byte of its encoding.
 	for i := 0; i < len(pattern); {
+		if b := pattern[i]; b < utf8.RuneSelf {
+			units = append(units, rune(b))
+			i++
+			continue
+		}
 		r, size := wtf8.DecodeRune(pattern[i:])
 		i += size
 		if r > 0xFFFF {
@@ -99,48 +122,67 @@ func patternUnits(pattern string) []rune {
 	return units
 }
 
+// validate checks pattern syntax without building the syntax tree.
+func validate(pattern string, flags Flags) error {
+	var srcBuf [64]rune
+	p := parser{
+		src:          patternUnitsInto(pattern, srcBuf[:0]),
+		flags:        flags,
+		validateOnly: true,
+	}
+	_, err := p.run()
+	return err
+}
+
 // parse builds the syntax tree for a pattern.
 func parse(pattern string, flags Flags, nodeQuirks bool) (node, int, map[string][]int, error) {
 	p := &parser{
 		src:        patternUnits(pattern),
 		flags:      flags,
-		groupNames: make(map[string][]int),
 		nodeQuirks: nodeQuirks,
 	}
+	n, err := p.run()
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	return n, p.groupCount, p.groupNames, nil
+}
+
+func (p *parser) run() (node, error) {
 	// Named groups have to be discovered before the body is parsed, because a
 	// reference may precede its definition and because the presence of any
 	// named group changes how \k is treated.
 	if err := p.scanGroupNames(); err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 
 	n, err := p.parseAlternation()
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, err
 	}
 	if p.pos < len(p.src) {
 		// The only way to stop early is an unbalanced ')'.
-		return nil, 0, nil, p.errorf("unmatched ')'")
+		return nil, p.errorf("unmatched ')'")
 	}
 	if p.maxBackref > p.groupCount {
 		// A reference to a group that does not exist is an error under the u
 		// flag and an octal escape otherwise, which scanEscape already handled;
 		// reaching here means the strict reading applies.
 		if p.flags&FlagUnicode != 0 {
-			return nil, 0, nil, p.errorf("invalid backreference \\%d", p.maxBackref)
+			return nil, p.errorf("invalid backreference \\%d", p.maxBackref)
 		}
 	}
 	for _, ref := range p.namedRefs {
 		idxs, ok := p.groupNames[ref.name]
 		if !ok {
-			return nil, 0, nil, p.errorf("invalid named backreference \\k<%s>", ref.name)
+			return nil, p.errorf("invalid named backreference \\k<%s>", ref.name)
 		}
 		ref.index = idxs[0]
 		if len(idxs) > 1 {
 			ref.indices = idxs
 		}
 	}
-	return n, p.groupCount, p.groupNames, nil
+	return n, nil
 }
 
 func (p *parser) errorf(format string, args ...any) error {
@@ -192,9 +234,10 @@ func (p *parser) eat(r rune) bool {
 func (p *parser) scanGroupNames() error {
 	idx := 0
 	inClass := false
-	stack := []groupPlace{{}}
+	var stackBuf [8]groupPlace
+	stack := stackBuf[:1]
 	disjunctions := 1
-	places := make(map[string]*placeTrie)
+	var places map[string]*placeTrie
 	for i := 0; i < len(p.src); i++ {
 		switch p.src[i] {
 		case '\\':
@@ -225,7 +268,7 @@ func (p *parser) scanGroupNames() error {
 					i+3 < len(p.src) && p.src[i+3] != '=' && p.src[i+3] != '!' {
 					// The name is read the same way the body will read it, so
 					// that an escape in it names the same group both times.
-					sub := &parser{src: p.src, pos: i + 3, flags: p.flags}
+					sub := parser{src: p.src, pos: i + 3, flags: p.flags}
 					name, err := sub.parseGroupName()
 					if err != nil {
 						return err
@@ -234,6 +277,9 @@ func (p *parser) scanGroupNames() error {
 					idx++
 					// A name shared by two groups that could both take part
 					// in a match would make match.groups ambiguous.
+					if places == nil {
+						places = make(map[string]*placeTrie)
+					}
 					t := places[name]
 					if t == nil {
 						t = &placeTrie{}
@@ -241,6 +287,9 @@ func (p *parser) scanGroupNames() error {
 					}
 					if !t.add(place) {
 						return p.errorf("duplicate group name %q", name)
+					}
+					if p.groupNames == nil {
+						p.groupNames = make(map[string][]int)
 					}
 					p.groupNames[name] = append(p.groupNames[name], idx)
 				}
@@ -342,6 +391,14 @@ func (p *parser) parseAlternation() (node, error) {
 	if p.peek() != '|' {
 		return first, nil
 	}
+	if p.validateOnly {
+		for p.eat('|') {
+			if _, err := p.parseSequence(); err != nil {
+				return nil, err
+			}
+		}
+		return valEmpty, nil
+	}
 	alts := []node{first}
 	for p.eat('|') {
 		n, err := p.parseSequence()
@@ -355,6 +412,14 @@ func (p *parser) parseAlternation() (node, error) {
 
 // parseSequence parses terms until an alternation bar or a closing paren.
 func (p *parser) parseSequence() (node, error) {
+	if p.validateOnly {
+		for !p.atEnd() && p.peek() != '|' && p.peek() != ')' {
+			if _, err := p.parseTerm(); err != nil {
+				return nil, err
+			}
+		}
+		return valEmpty, nil
+	}
 	var items []node
 	for !p.atEnd() && p.peek() != '|' && p.peek() != ')' {
 		n, err := p.parseTerm()
@@ -412,6 +477,9 @@ func (p *parser) parseTerm() (node, error) {
 	// for a literal.
 	if p.quantifierFollows() {
 		return nil, p.errorf("nothing to repeat")
+	}
+	if p.validateOnly {
+		return valEmpty, nil
 	}
 	return nodeRepeat{item: atom, min: min, max: max, greedy: greedy}, nil
 }
@@ -503,12 +571,21 @@ func (p *parser) parseAtom() (n node, quantifiable bool, err error) {
 	switch r := p.peek(); r {
 	case '^':
 		p.pos++
+		if p.validateOnly {
+			return valEmpty, false, nil
+		}
 		return nodeAssert{kind: assertStart, multiline: p.flags&FlagMultiline != 0}, false, nil
 	case '$':
 		p.pos++
+		if p.validateOnly {
+			return valEmpty, false, nil
+		}
 		return nodeAssert{kind: assertEnd, multiline: p.flags&FlagMultiline != 0}, false, nil
 	case '.':
 		p.pos++
+		if p.validateOnly {
+			return valEmpty, true, nil
+		}
 		return nodeAny{dotAll: p.flags&FlagDotAll != 0}, true, nil
 	case '(':
 		return p.parseGroup()
@@ -526,6 +603,9 @@ func (p *parser) parseAtom() (n node, quantifiable bool, err error) {
 		if err != nil {
 			return nil, false, err
 		}
+		if p.validateOnly {
+			return valEmpty, true, nil
+		}
 		return nodeClass{set: set}, true, nil
 	case '\\':
 		return p.parseEscape()
@@ -541,12 +621,18 @@ func (p *parser) parseAtom() (n node, quantifiable bool, err error) {
 			return nil, false, p.errorf("nothing to repeat")
 		}
 		p.pos++
+		if p.validateOnly {
+			return valEmpty, true, nil
+		}
 		return nodeChar{r: '{'}, true, nil
 	case ']', '}':
 		if p.flags&FlagUnicode != 0 {
 			return nil, false, p.errorf("lone quantifier brackets")
 		}
 		p.pos++
+		if p.validateOnly {
+			return valEmpty, true, nil
+		}
 		return nodeChar{r: r}, true, nil
 	}
 
@@ -557,6 +643,9 @@ func (p *parser) parseAtom() (n node, quantifiable bool, err error) {
 			p.pos++
 			r = combined
 		}
+	}
+	if p.validateOnly {
+		return valEmpty, true, nil
 	}
 	return nodeChar{r: r}, true, nil
 }
@@ -574,6 +663,9 @@ func (p *parser) parseGroup() (node, bool, error) {
 			}
 			if !p.eat(')') {
 				return nil, false, p.errorf("unterminated group")
+			}
+			if p.validateOnly {
+				return valEmpty, true, nil
 			}
 			return nodeGroup{item: inner}, true, nil
 
@@ -607,6 +699,9 @@ func (p *parser) parseGroup() (node, bool, error) {
 			if !p.eat(')') {
 				return nil, false, p.errorf("unterminated group")
 			}
+			if p.validateOnly {
+				return valEmpty, true, nil
+			}
 			return nodeGroup{item: inner, index: idx, name: name}, true, nil
 		}
 		return nil, false, p.errorf("invalid group")
@@ -620,6 +715,9 @@ func (p *parser) parseGroup() (node, bool, error) {
 	}
 	if !p.eat(')') {
 		return nil, false, p.errorf("unterminated group")
+	}
+	if p.validateOnly {
+		return valEmpty, true, nil
 	}
 	return nodeGroup{item: inner, index: idx}, true, nil
 }
@@ -635,6 +733,12 @@ func (p *parser) finishLook(behind, negate bool) (node, bool, error) {
 	}
 	// A lookaround is zero-width, so a quantifier on it is meaningless; sloppy
 	// mode allows it on a lookahead for compatibility, which parseTerm handles.
+	if p.validateOnly {
+		if behind {
+			return valLookBehind, false, nil
+		}
+		return valLookAhead, false, nil
+	}
 	return nodeLook{item: inner, behind: behind, negate: negate}, false, nil
 }
 
@@ -708,19 +812,31 @@ func (p *parser) parseEscape() (node, bool, error) {
 	switch r := p.peek(); r {
 	case 'b':
 		p.pos++
+		if p.validateOnly {
+			return valEmpty, false, nil
+		}
 		return nodeAssert{kind: assertWordBoundary}, false, nil
 	case 'B':
 		p.pos++
+		if p.validateOnly {
+			return valEmpty, false, nil
+		}
 		return nodeAssert{kind: assertNotWordBoundary}, false, nil
 
 	case 'd', 'D', 'w', 'W', 's', 'S':
 		p.pos++
+		if p.validateOnly {
+			return valEmpty, true, nil
+		}
 		return nodeClass{set: p.shorthandClass(r)}, true, nil
 
 	case 'p', 'P':
 		if p.flags&FlagUnicode == 0 {
 			// Without the u flag these are just the letters.
 			p.pos++
+			if p.validateOnly {
+				return valEmpty, true, nil
+			}
 			return nodeChar{r: r}, true, nil
 		}
 		p.pos++
@@ -753,6 +869,9 @@ func (p *parser) parseEscape() (node, bool, error) {
 		// looks like: `/\k<x>/` matches the text "k<x>".
 		named := len(p.groupNames) > 0 || p.flags&FlagUnicode != 0
 		if !named {
+			if p.validateOnly {
+				return valEmpty, true, nil
+			}
 			return nodeChar{r: 'k'}, true, nil
 		}
 		if !p.eat('<') {
@@ -776,13 +895,23 @@ func (p *parser) parseEscape() (node, bool, error) {
 			// themselves. /(a)\2/ matches "a\x02".
 			p.pos = save
 			if r <= '7' {
-				return nodeChar{r: p.parseOctal()}, true, nil
+				ch := p.parseOctal()
+				if p.validateOnly {
+					return valEmpty, true, nil
+				}
+				return nodeChar{r: ch}, true, nil
 			}
 			p.pos++
+			if p.validateOnly {
+				return valEmpty, true, nil
+			}
 			return nodeChar{r: r}, true, nil
 		}
 		if n > p.maxBackref {
 			p.maxBackref = n
+		}
+		if p.validateOnly {
+			return valEmpty, true, nil
 		}
 		return &nodeBackref{index: n}, true, nil
 	}
@@ -790,6 +919,9 @@ func (p *parser) parseEscape() (node, bool, error) {
 	r, err := p.parseCharEscape()
 	if err != nil {
 		return nil, false, err
+	}
+	if p.validateOnly {
+		return valEmpty, true, nil
 	}
 	return nodeChar{r: r}, true, nil
 }
@@ -1008,12 +1140,24 @@ func (p *parser) parseHexDigits(n int) (rune, bool) {
 	if p.pos+n > len(p.src) {
 		return 0, false
 	}
-	v, err := strconv.ParseInt(string(p.src[p.pos:p.pos+n]), 16, 32)
-	if err != nil {
-		return 0, false
+	var v rune
+	for i := range n {
+		c := p.src[p.pos+i]
+		var d rune
+		switch {
+		case c >= '0' && c <= '9':
+			d = c - '0'
+		case c >= 'a' && c <= 'f':
+			d = c - 'a' + 10
+		case c >= 'A' && c <= 'F':
+			d = c - 'A' + 10
+		default:
+			return 0, false
+		}
+		v = v<<4 | d
 	}
 	p.pos += n
-	return rune(v), true
+	return v, true
 }
 
 // parseOctal reads a legacy octal escape of up to three digits.
@@ -1039,10 +1183,15 @@ func (p *parser) parseClass() (*charSet, error) {
 	p.pos++ // consume '['
 	p.inClass = true
 	defer func() { p.inClass = false }()
-	set := newCharSet()
-	set.negated = p.eat('^')
-	if p.flags&FlagIgnoreCase != 0 {
-		set.foldCase = true
+	var set *charSet
+	if !p.validateOnly {
+		set = newCharSet()
+		set.negated = p.eat('^')
+		if p.flags&FlagIgnoreCase != 0 {
+			set.foldCase = true
+		}
+	} else {
+		p.eat('^')
 	}
 
 	for {
@@ -1050,7 +1199,9 @@ func (p *parser) parseClass() (*charSet, error) {
 			return nil, p.errorf("unterminated character class")
 		}
 		if p.eat(']') {
-			set.normalize()
+			if set != nil {
+				set.normalize()
+			}
 			return set, nil
 		}
 
@@ -1063,7 +1214,9 @@ func (p *parser) parseClass() (*charSet, error) {
 			if p.peek() == '-' && p.peekAt(1) != ']' && p.flags&FlagUnicode != 0 {
 				return nil, p.errorf("invalid character class range")
 			}
-			set.addSet(classSet)
+			if set != nil {
+				set.addSet(classSet)
+			}
 			continue
 		}
 
@@ -1080,18 +1233,24 @@ func (p *parser) parseClass() (*charSet, error) {
 				}
 				// In sloppy mode the dash is literal and the shorthand stands
 				// on its own: [%-\d] is %, - and the digits.
-				set.addChar(lo)
-				set.addChar('-')
-				set.addSet(hiSet)
+				if set != nil {
+					set.addChar(lo)
+					set.addChar('-')
+					set.addSet(hiSet)
+				}
 				continue
 			}
 			if lo > hi {
 				return nil, p.errorf("range out of order in character class")
 			}
-			set.addRange(lo, hi)
+			if set != nil {
+				set.addRange(lo, hi)
+			}
 			continue
 		}
-		set.addChar(lo)
+		if set != nil {
+			set.addChar(lo)
+		}
 	}
 }
 
@@ -1151,8 +1310,7 @@ func isModifierStart(r rune) bool {
 // whether a literal folds case -- is decided while parsing or compiling that
 // subtree, so restoring is enough to confine them.
 func (p *parser) parseModifierGroup() (node, bool, error) {
-	var add, remove Flags
-	seen := map[rune]bool{}
+	var add, remove, seen Flags
 
 	readFlags := func(into *Flags) error {
 		for {
@@ -1170,10 +1328,10 @@ func (p *parser) parseModifierGroup() (node, bool, error) {
 			}
 			// A flag may appear once across both halves: `(?i-i:)` is as much a
 			// contradiction as `(?ii:)` is a repeat.
-			if seen[r] {
+			if seen&f != 0 {
 				return p.errorf("duplicate modifier %q", string(r))
 			}
-			seen[r] = true
+			seen |= f
 			*into |= f
 			p.pos++
 		}
@@ -1206,6 +1364,9 @@ func (p *parser) parseModifierGroup() (node, bool, error) {
 	}
 	if !p.eat(')') {
 		return nil, false, p.errorf("unterminated group")
+	}
+	if p.validateOnly {
+		return valEmpty, true, nil
 	}
 	return nodeModifier{flags: innerFlags, item: inner}, true, nil
 }
