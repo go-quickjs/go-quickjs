@@ -1237,6 +1237,30 @@ What the work found that the architecture above does not yet place.
   learnings). A function whose sites keep
   changing every few hundred invocations -- a type check's switch
   meeting new node kinds -- waits for them to settle, as in V8.
+
+  The raise counted from the change is V8's rule: NotifyICChanged raises
+  what is left of a function's budget to 500 invocations' worth wherever
+  ShouldOptimize would optimize it, which tests no hotness -- the budget
+  does that -- but only whether the tier is allowed for the function, so
+  every change of an ordinary function's caches raises it, never lowering
+  it (src/execution/tiering-manager.cc). Three other rules were counted
+  against it and not taken. Raising a first compile's budget from the
+  check, a recompile's from the change (counted on a Threadripper PRO
+  9985WX, each Web Tooling tool alone, six runs, instructions: 0.29%
+  fewer over the 18 tools, coffeescript 0.7% and typescript 2.2% fewer)
+  timed on a Ryzen 5 3600 1.6% faster over Web Tooling's first runs
+  (uglify-js -9.3%, typescript -6.0%) and 0.4% slower steady, babylon
+  +8.4% and uglify-js +3.2%, Octane +0.8%: a function whose caches change
+  once in each budget is never compiled under it (355 of Web Tooling's
+  that V8's rule compiles), and its compiled callers leave to Go at each
+  call of it -- uglify-js's `_clone` left its code 38,808 times in six
+  runs, 633 under V8's rule, at tail calls of methods Go made -- and
+  ssr's FirstRender ran 108 runs of React's `createElement` to their end
+  in the interpreter, 2 under V8's rule. Not raising at a change before the
+  budget is spent counted 3.6% more instructions over Web Tooling
+  (prettier +22.7%, coffeescript +10.8%) and Octane 1.8% more. Counting
+  every raise from the check, as before 0b462d923, was 1.4% faster over
+  first runs and 2.3% slower steady, buble +32%.
 - **jitIn's levels.** Open in part (its last paragraph). jitIn took a
   callee only from a level whose native context was its own and current
   (`jitInAttach`, `jitIn`'s checks). In Typescript's first run in the
