@@ -641,11 +641,19 @@ func newCompiler(parent *compiler, opts Options) *compiler {
 // the VM's native calls ask of the code (recordFacts).
 func (c *compiler) finish() {
 	c.fn.LocalCount = int(c.nextSlot)
-	c.fn.Locals = make([]bytecode.LocalDesc, c.nextSlot)
-	for _, l := range c.locals {
-		c.recordLocal(l)
+	locals := make([]bytecode.LocalDesc, c.nextSlot)
+	if len(c.pendingLocals) > 0 {
+		copy(locals, c.pendingLocals)
 	}
-	copy(c.fn.Locals, c.pendingLocals)
+	for _, l := range c.locals {
+		locals[l.slot] = bytecode.LocalDesc{
+			Name:     l.name,
+			Mutable:  l.kind != bindConst,
+			TDZ:      l.kind == bindLet || l.kind == bindConst,
+			Captured: l.captured,
+		}
+	}
+	c.fn.Locals = locals
 	facts := c.recordFacts()
 	if len(c.paramCaptures) != 0 && !facts.eval {
 		c.settleParamCaptures(facts)
