@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -5192,36 +5193,147 @@ func (g *gen) finish() *bytecode.RegCode {
 		g.siteName = append(g.siteName, make([]uint32, n)...)
 	}
 	var marks []uint8
-	if len(g.marks) > 0 {
-		marks = make([]uint8, len(g.code))
-		for _, e := range g.marks {
-			marks[e.pc] |= e.v
-		}
-	}
 	// A far binding's k made its register, past every near one.
 	for _, pc := range g.farPCs {
 		g.code[pc] = g.code[pc].WithBC(uint32(g.max+1) + g.code[pc].BC())
 	}
-	var farNames []uint32
+	// Pack all pointer-free RegCode slices into one noscan buffer so a
+	// function's bytecode, line table, site names, and side tables share a
+	// single allocation without cross-function arena pinning.
+	const (
+		_ = uint(8 - unsafe.Sizeof(bytecode.RInstr(0)))
+		_ = uint(unsafe.Sizeof(bytecode.RInstr(0)) - 8)
+		_ = uint(8 - unsafe.Sizeof(bytecode.SourceLoc{}))
+		_ = uint(unsafe.Sizeof(bytecode.SourceLoc{}) - 8)
+		_ = uint(8 - unsafe.Alignof(bytecode.RInstr(0)))
+		_ = uint(8 - unsafe.Alignof(bytecode.SourceLoc{}))
+	)
+	nCode := len(g.code)
+	nLines := len(lines)
+	var nObjHash, nObjFlat int
+	if len(g.objKeySpans) > 0 {
+		nObjHash = len(g.objKeysHash)
+		nObjFlat = len(g.objKeysFlat)
+	}
+	var siteName []uint32
+	var nSite int
+	if len(g.siteName) == 1 && g.siteName[0] == 0 {
+		siteName = zeroSiteName
+	} else if len(g.siteName) > 0 {
+		nSite = len(g.siteName)
+	}
+	var nAux, nFar, nMarks int
+	if len(g.auxes) > 0 {
+		nAux = nCode
+	}
 	if len(g.farNames) > 0 {
-		farNames = make([]uint32, len(g.code))
-		for _, e := range g.farNames {
-			farNames[e.pc] = e.v
+		nFar = nCode
+	}
+	if len(g.marks) > 0 {
+		nMarks = nCode
+	}
+	nBack := len(g.backLive)
+	var nLocalReg int
+	if (g.reuses || g.rec.hasEvals() || g.fn.Debug != nil) && len(g.slotReg) > 0 {
+		nLocalReg = len(g.slotReg)
+	}
+	nU32 := nSite + nAux + nFar + nBack + nObjFlat + nLocalReg
+	n8 := nCode + nLines + nObjHash + (nU32+1)/2 + (nMarks+7)/8
+	var (
+		code        []bytecode.RInstr
+		rcLines     []bytecode.SourceLoc
+		objKeysHash []uint64
+		aux         []uint32
+		farNames    []uint32
+		backLive    []uint32
+		objKeysFlat []uint32
+		localReg    []int32
+	)
+	if n8 > 0 {
+		buf := make([]uint64, n8)
+		off := 0
+		if nCode > 0 {
+			code = unsafe.Slice((*bytecode.RInstr)(unsafe.Pointer(&buf[off])), nCode)[:nCode:nCode]
+			off += nCode
+		}
+		if nLines > 0 {
+			rcLines = unsafe.Slice((*bytecode.SourceLoc)(unsafe.Pointer(&buf[off])), nLines)[:nLines:nLines]
+			off += nLines
+		}
+		if nObjHash > 0 {
+			objKeysHash = buf[off : off+nObjHash : off+nObjHash]
+			off += nObjHash
+		}
+		if nU32 > 0 {
+			u32 := unsafe.Slice((*uint32)(unsafe.Pointer(&buf[off])), nU32)
+			uoff := 0
+			if nSite > 0 {
+				siteName = u32[uoff : uoff+nSite : uoff+nSite]
+				uoff += nSite
+			}
+			if nAux > 0 {
+				aux = u32[uoff : uoff+nAux : uoff+nAux]
+				uoff += nAux
+			}
+			if nFar > 0 {
+				farNames = u32[uoff : uoff+nFar : uoff+nFar]
+				uoff += nFar
+			}
+			if nBack > 0 {
+				backLive = u32[uoff : uoff+nBack : uoff+nBack]
+				uoff += nBack
+			}
+			if nObjFlat > 0 {
+				objKeysFlat = u32[uoff : uoff+nObjFlat : uoff+nObjFlat]
+				uoff += nObjFlat
+			}
+			if nLocalReg > 0 {
+				localReg = unsafe.Slice((*int32)(unsafe.Pointer(&u32[uoff])), nLocalReg)[:nLocalReg:nLocalReg]
+			}
+			off += (nU32 + 1) / 2
+		}
+		if nMarks > 0 {
+			marks = unsafe.Slice((*uint8)(unsafe.Pointer(&buf[off])), nMarks)[:nMarks:nMarks]
+		}
+	}
+	if nMarks > 0 {
+		for _, e := range g.marks {
+			marks[e.pc] |= e.v
 		}
 	}
 	g.fuseSteps(marks)
-	var aux []uint32
-	if len(g.auxes) > 0 {
-		aux = make([]uint32, len(g.code))
+	if nCode > 0 {
+		copy(code, g.code)
+	}
+	if nLines > 0 {
+		copy(rcLines, lines)
+	}
+	if nSite > 0 {
+		copy(siteName, g.siteName)
+	}
+	if nAux > 0 {
 		for _, e := range g.auxes {
 			aux[e.pc] = e.v
 		}
 	}
-	var siteName []uint32
-	if len(g.siteName) == 1 && g.siteName[0] == 0 {
-		siteName = zeroSiteName
-	} else {
-		siteName = exactly(g.siteName)
+	if nFar > 0 {
+		for _, e := range g.farNames {
+			farNames[e.pc] = e.v
+		}
+	}
+	if nBack > 0 {
+		copy(backLive, g.backLive)
+	}
+	if nLocalReg > 0 {
+		copy(localReg, g.slotReg)
+		for i, r := range localReg {
+			if r >= farReg {
+				// What reads a local by its register reads a near one: a far
+				// binding has none it can (farSlots keeps every binding a
+				// direct eval or a debugger reaches near).
+				localReg[i] = -1
+			}
+		}
 	}
 	// A function's caps are one for each of its constants, nil but for
 	// its closures': a function that makes none shares noCaps's.
@@ -5230,27 +5342,26 @@ func (g *gen) finish() *bytecode.RegCode {
 		caps = make([][]uint16, len(g.fn.Constants))
 		copy(caps, g.caps)
 	}
-	var backLive []uint32
-	if len(g.backLive) > 0 {
-		backLive = slices.Clone(g.backLive)
-	}
 	var objKeys [][]uint32
-	var objKeysHash []uint64
 	if len(g.objKeySpans) > 0 {
-		flat := slices.Clone(g.objKeysFlat)
+		if nObjFlat > 0 {
+			copy(objKeysFlat, g.objKeysFlat)
+		}
+		if nObjHash > 0 {
+			copy(objKeysHash, g.objKeysHash)
+		}
 		objKeys = make([][]uint32, len(g.objKeySpans))
 		for i, sp := range g.objKeySpans {
 			if sp.n > 0 {
-				objKeys[i] = flat[sp.start : sp.start+sp.n]
+				objKeys[i] = objKeysFlat[sp.start : sp.start+sp.n : sp.start+sp.n]
 			}
 		}
-		objKeysHash = slices.Clone(g.objKeysHash)
 	}
 	rc := &bytecode.RegCode{
 		Aux: aux, FarNames: farNames, Marks: marks, Switches: switches, Literals: g.literals, ObjKeys: objKeys, ObjKeysHash: objKeysHash, UsesArguments: (g.fn.UsesArguments || g.fn.MakesArguments) && !g.fn.ForwardsArguments,
 		ForwardsArguments: g.fn.ForwardsArguments,
-		Code:              slices.Clone(g.code), NumRegs: g.max + 1 + g.nfar, Lines: slices.Clone(lines), SiteName: siteName, This: -1,
-		LocalReg: g.localReg(),
+		Code:              code, NumRegs: g.max + 1 + g.nfar, Lines: rcLines, SiteName: siteName, This: -1,
+		LocalReg: localReg,
 		Wide:     true, Params: g.fn.ParamCount, Inits: g.inits, Caps: caps, CallSites: g.calls,
 		Handlers: g.handlerTable(), BackLive: backLive, KeepsArgs: g.fn.HasRest || g.forwardsArgs, ThisRef: g.thisRef,
 	}
@@ -5385,24 +5496,6 @@ func exactly[T any](s []T) []T {
 	t := make([]T, len(s))
 	copy(t, s)
 	return t
-}
-
-// localReg is LocalReg: each local's register, where the code has a
-// call_reuse or a direct_eval, and nil otherwise.
-func (g *gen) localReg() []int32 {
-	if !g.reuses && !g.rec.hasEvals() && g.fn.Debug == nil {
-		return nil
-	}
-	regs := append([]int32(nil), g.slotReg...)
-	for i, r := range regs {
-		if r >= farReg {
-			// What reads a local by its register reads a near one: a far
-			// binding has none it can (farSlots keeps every binding a
-			// direct eval or a debugger reaches near).
-			regs[i] = -1
-		}
-	}
-	return regs
 }
 
 // capturedRegs is the registers of the bindings a lexical declaration
