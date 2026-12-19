@@ -6809,6 +6809,30 @@ marking, the loop reading holes, pushing, storing past the end or asking
 in -- and `TestJITNoElementsBreaks` between runs, each way, with the
 changes that must not break it and another realm's break.
 
+A keyed read native code makes by its cell (`ssa.OpElemCell`) that finds
+no element there asks Go (`GoElemCell`) before it leaves. An index past
+the array's length, or a hole, is undefined where nothing up the chain can
+answer (`jitElemAbsent`): each object on it ordinary or an array, with no
+element and no index in its table. A number that is no array index --
+negative, as `s[s.length - 1]` of an empty stack reads, fractional, NaN,
+infinite or past the last index; -0 is index 0 -- names a property by its
+string, which `jitNegAbsent` answers undefined for an Array with no sparse
+elements whose chain is the realm's Array.prototype and Object.prototype,
+when none of the three has a key such a number can be the name of: one
+starting with a digit or a minus sign, NaN or Infinity. It looks at the
+two prototypes' keys once per pair of layouts, each remembered first so
+that a change to its keys gives it another, and keeps the pair weakly
+(`jitState.negShapes`), so that no layout either has left is kept; and at
+the array's own keys, at most `negOwnKeys` (8), at each read, keeping the
+last shared layout found so (`negOwn`), whose keys never change, a unique
+one looked at each time and a loose one, a dictionary's, refused. Anything
+else leaves, Go reading it as the interpreter does. Tests:
+`TestJITNegativeIndexAnsweredInPlace` and
+`TestJITNegativeIndexOwnKeysAnsweredInPlace` count no exit, marking or
+not; `TestJITNegativeIndexSeesItsKey` puts the key where each check looks
+-- on either prototype, on the array, on a prototype it was given, added
+to a shared or a unique layout -- after the code has answered undefined.
+
 ## The execution boundary
 
 **Entry.** `enterSSA` is `NOSPLIT|NOFRAME`. It tail-jumps into the code with

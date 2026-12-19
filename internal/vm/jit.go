@@ -2397,6 +2397,17 @@ type jitState struct {
 	// function spending its budget before a compile (jitICChanged), for
 	// the test that each fill that changes one is noted.
 	icChanges uint64
+	// negShapes are the layouts of the realm's Array.prototype and
+	// Object.prototype jitNegAbsent last found to have no key a number
+	// that is not an index can be the name of, each remembered, so that a
+	// change to either's keys gives it another layout. Weak: a layout
+	// either has left is not kept for them, and one collected is no
+	// longer either's.
+	negShapes [2]weak.Pointer[shape]
+	// negOwn is the shared layout of an array jitNegOwn last found to have
+	// no key a number that is not an index can be the name of: a shared
+	// layout's keys never change. Weak, as negShapes.
+	negOwn weak.Pointer[shape]
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

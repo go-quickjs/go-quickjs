@@ -2595,7 +2595,11 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		return true
 	case ssa.GoElemCell:
 		o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
-		return o != nil && jitElemAbsent(o, math.Float64frombits(ctx.GoArgs[1].Num))
+		if o == nil {
+			return false
+		}
+		n := math.Float64frombits(ctx.GoArgs[1].Num)
+		return jitElemAbsent(o, n) || r.jitNegAbsent(o, n)
 	case ssa.GoStringAbsent:
 		s := *(**String)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
 		return s != nil && r.jitStringAbsent(s, math.Float64frombits(ctx.GoArgs[1].Num))
@@ -3384,6 +3388,102 @@ func jitElemAbsent(o *Object, n float64) bool {
 			return false
 		}
 		if p != o && len(p.elemsOf()) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// jitNegAbsent reports whether o[n] is undefined with nothing to ask
+// (ssa.GoElemCell) for a number n that is no array index -- negative,
+// fractional, NaN, infinite or past the last index, -0 being index 0 --
+// read of a plain array: one with no sparse elements, whose prototype is
+// the realm's Array.prototype, whose prototype is the realm's
+// Object.prototype, the last of the chain, none of the three with a key a
+// number that is no index can be the name of. A stack's top read as
+// s[s.length-1] once it is empty had left native code at each such read.
+func (r *Runtime) jitNegAbsent(o *Object, n float64) bool {
+	if i := uint32(n); float64(i) == n && i != math.MaxUint32 {
+		return false
+	}
+	ap, op := r.proto.array, r.proto.object
+	// The class is what the code that calls this has checked already: an
+	// array, or an unmapped arguments object, whose callee it cannot lose
+	// is a key of its own and whose layout is loose, which jitNegOwn
+	// refuses. No test reaches a receiver this refuses for it alone.
+	if o.class != ClassArray || o.flags&(objHasSparseElements|objMappedArguments) != 0 ||
+		ap == nil || op == nil || o.proto() != ap || ap.proto() != op || op.proto() != nil {
+		return false
+	}
+	if o.valn != 0 && !r.jitNegOwn(o) {
+		return false
+	}
+	s := &r.jit.negShapes
+	if ap.shape != nil && op.shape != nil && s[0].Value() == ap.shape && s[1].Value() == op.shape {
+		return true
+	}
+	return r.jitNegHolders(ap, op)
+}
+
+// negOwnKeys is the most keys of its own, but its length, an array may
+// have for jitNegOwn to look at them: a bound on the scan, where an
+// array's own keys are a few, as a syntax tree's node lists' position and
+// flags.
+const negOwnKeys = 8
+
+// jitNegOwn is jitNegAbsent's look at the keys of an array o of its own
+// but its length: none may be a number's name. A shared layout found so is
+// kept, whose keys never change; a unique one, which its array may change
+// in place, is looked at each time, and a loose one, a dictionary's, not.
+func (r *Runtime) jitNegOwn(o *Object) bool {
+	l := o.shape
+	if l == nil || l.loose || o.valn > negOwnKeys {
+		return false
+	}
+	c := &r.jit.negOwn
+	if !l.unique && c.Value() == l {
+		return true
+	}
+	if !r.noNumberNames(o.keys()) {
+		return false
+	}
+	if !l.unique {
+		*c = weak.Make(l)
+	}
+	return true
+}
+
+// jitNegHolders is jitNegAbsent's look at the keys of Array.prototype, ap,
+// and Object.prototype, op, whose layouts it remembers -- a remembered
+// layout changes to another, not in place -- before it finds neither has
+// a key that is a number's name, and then keeps as found.
+func (r *Runtime) jitNegHolders(ap, op *Object) bool {
+	s := &r.jit.negShapes
+	*s = [2]weak.Pointer[shape]{}
+	if ap.shape == nil || op.shape == nil || ap.shape.loose || op.shape.loose {
+		return false
+	}
+	as, os := rememberObj(ap), rememberObj(op)
+	if !r.noNumberNames(as.keys[:as.n]) || !r.noNumberNames(os.keys[:os.n]) {
+		return false
+	}
+	s[0], s[1] = weak.Make(as), weak.Make(os)
+	return true
+}
+
+// noNumberNames reports whether no key of keys is a string a number that
+// is no array index could be the name of: none starting with a digit or a
+// minus sign, nor NaN or Infinity.
+func (r *Runtime) noNumberNames(keys []propKey) bool {
+	for _, k := range keys {
+		if k.key.IsIndex() {
+			continue
+		}
+		e := r.atoms.entry(k.key)
+		if e.sym != nil {
+			continue
+		}
+		if name := e.name; name == "NaN" || name == "Infinity" || name != "" && (name[0] == '-' || name[0] >= '0' && name[0] <= '9') {
 			return false
 		}
 	}
