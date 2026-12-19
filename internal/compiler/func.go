@@ -210,7 +210,8 @@ func (c *compiler) compileFunctionBody(fn *ast.FuncLit) {
 
 	// Hoist var declarations and nested function declarations to the top of
 	// the function, as their scope requires.
-	varNames, annexB := collectVarDecls(fn.Body, nil, c.fn.Strict, c.opts.NodeQuirks)
+	varNames, annexB := collectVarDecls(fn.Body, c.scratch.varDecls[:0], c.fn.Strict, c.opts.NodeQuirks)
+	c.scratch.varDecls = varNames
 	// Annex B hoists no function over a parameter, and the arguments object
 	// counts as one -- except to V8, which replaces it.
 	for fd := range annexB {

@@ -553,6 +553,8 @@ type scratch struct {
 	locals     []localVar
 	pending    []bytecode.LocalDesc
 	captures   []paramCapture
+	loops      []loopCtx
+	varDecls   []string
 	nameIndex  map[string]uint32
 	localIndex map[string]int
 }
@@ -606,6 +608,7 @@ func newCompiler(parent *compiler, opts Options) *compiler {
 		locals:        s.locals[:0],
 		pendingLocals: s.pending[:0],
 		paramCaptures: s.captures[:0],
+		loops:         s.loops[:0],
 		nameIndex:     s.nameIndex,
 		scratch:       s,
 		pool:          pool,
@@ -846,6 +849,8 @@ func (c *compiler) release() *bytecode.Function {
 	s.locals = clearUsed(c.locals[:max(c.localsUsed, len(c.locals))])
 	s.pending = clearUsed(c.pendingLocals)
 	s.captures = clearUsed(c.paramCaptures)
+	s.loops = clearUsed(c.loops)
+	s.varDecls = clearUsed(s.varDecls)
 	resetIndex(&s.nameIndex)
 	resetIndex(&s.localIndex)
 	// The state is reused too; drop its source, enclosing compiler and all
@@ -1423,7 +1428,8 @@ func (c *compiler) checkGlobalVars(body []ast.Stmt) {
 // hoistGlobals declares top-level var and function bindings on the global
 // object, which is where script-level declarations live.
 func (c *compiler) hoistGlobals(body []ast.Stmt) {
-	names, annexB := collectVarDecls(body, nil, c.fn.Strict, c.opts.NodeQuirks)
+	names, annexB := collectVarDecls(body, c.scratch.varDecls[:0], c.fn.Strict, c.opts.NodeQuirks)
+	c.scratch.varDecls = names
 	c.annexB = annexB
 	// Only Annex B asks for some of the names, and a lexical binding of the
 	// calling function between the eval and its variable scope stops the
@@ -1565,7 +1571,8 @@ func collectVarNamesIn(body []ast.Stmt, out *[]string, strict bool) {
 // varNames collects the names a body's var-scoped bindings cover, as the code
 // being compiled hoists them.
 func (c *compiler) varNames(body []ast.Stmt) []string {
-	names, _ := collectVarDecls(body, nil, c.fn.Strict, c.opts.NodeQuirks)
+	names, _ := collectVarDecls(body, c.scratch.varDecls[:0], c.fn.Strict, c.opts.NodeQuirks)
+	c.scratch.varDecls = names
 	return names
 }
 

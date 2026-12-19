@@ -344,12 +344,11 @@ func (w *argumentsScanner) expr(e ast.Expr) {
 	case *ast.Ident:
 		if f := &w.facts; w.scanning {
 			// A direct eval can read both this and arguments.
-			switch n.Name {
-			case "eval":
+			if len(n.Name) == 4 && n.Name == "eval" {
 				f.usesThis, f.usesArguments, f.usesNewTarget = true, true, true
 				f.argumentsInParams = f.argumentsInParams || w.inParams
 				f.propsDone = f.propsDone || !w.inParams
-			case "arguments":
+			} else if len(n.Name) == 9 && n.Name == "arguments" {
 				f.usesArguments = true
 				f.argumentsInParams = f.argumentsInParams || w.inParams
 				f.propsDone = f.propsDone || !w.inParams
