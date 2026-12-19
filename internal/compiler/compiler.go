@@ -1573,7 +1573,11 @@ func (c *compiler) varNames(body []ast.Stmt) []string {
 // function declarations whose names it added for Annex B. With nodeQuirks it
 // hoists as V8 does.
 func collectVarDecls(body []ast.Stmt, out []string, strict, nodeQuirks bool) ([]string, map[*ast.FuncDecl]bool) {
-	c := &varCollector{out: out, strict: strict, nodeQuirks: nodeQuirks}
+	c := varCollector{
+		out:        out,
+		strict:     strict,
+		nodeQuirks: nodeQuirks,
+	}
 	// A declaration Annex B would hoist over a lexical binding of the top
 	// level is not hoisted: `let f; { function f() {} }` keeps its let.
 	// Strict code hoists nothing, so needs no list.
@@ -1595,10 +1599,13 @@ type varCollector struct {
 	// nodeQuirks hoists over an enclosing block's function of the same name,
 	// as V8 does.
 	nodeQuirks bool
-	// lexical is the stack of enclosing block scopes, innermost last. It is
-	// empty at the function's own top level, where a function declaration is
-	// var-scoped outright rather than by Annex B.
-	lexical [][]lexName
+	// lex is the flattened stack of enclosing block scopes, with lexMarks[d]
+	// recording where depth d starts in lex. depth is the nesting depth (tracked
+	// in both strict and sloppy mode so top-level FuncDecls are distinguished
+	// from block-level ones).
+	lex      []lexName
+	lexMarks []int
+	depth    int
 	// top is what the top level binds lexically.
 	top []lexName
 	// granted holds the block-level declarations Annex B hoists.
@@ -1616,13 +1623,21 @@ func (c *varCollector) stmts(list []ast.Stmt) {
 
 // block walks a nested statement list, which is a scope of its own.
 func (c *varCollector) block(list []ast.Stmt) {
-	var names []lexName
-	for _, s := range list {
-		names = lexicalNamesOf(s, names, true)
+	c.depth++
+	if c.strict {
+		c.stmts(list)
+		c.depth--
+		return
 	}
-	c.lexical = append(c.lexical, names)
+	mark := len(c.lex)
+	c.lexMarks = append(c.lexMarks, mark)
+	for _, s := range list {
+		c.lex = lexicalNamesOf(s, c.lex, true)
+	}
 	c.stmts(list)
-	c.lexical = c.lexical[:len(c.lexical)-1]
+	c.lex = c.lex[:mark]
+	c.lexMarks = c.lexMarks[:len(c.lexMarks)-1]
+	c.depth--
 }
 
 // nested walks a single statement that stands where a block could.
@@ -1637,7 +1652,9 @@ func (c *varCollector) nested(s ast.Stmt) {
 	if _, ok := s.(*ast.FuncDecl); ok {
 		// `if (x) function f() {}` is read as though the declaration were in
 		// a block of its own.
-		c.block([]ast.Stmt{s})
+		var single [1]ast.Stmt
+		single[0] = s
+		c.block(single[:])
 		return
 	}
 	c.stmt(s)
@@ -1651,16 +1668,18 @@ func (c *varCollector) shadowed(name string) bool {
 			return true
 		}
 	}
-	for depth, scope := range c.lexical {
-		for i := range scope {
-			// A block function declaration binds the name lexically too. In
-			// the declaration's own block it is the declaration being hoisted
-			// rather than something in its way; in an enclosing block it is
-			// in the way like anything else -- except to V8.
-			enclosing := depth < len(c.lexical)-1 && !c.nodeQuirks
-			if scope[i].name == name && (!scope[i].fromFunc || enclosing) {
-				return true
-			}
+	if len(c.lexMarks) == 0 {
+		return false
+	}
+	innerStart := c.lexMarks[len(c.lexMarks)-1]
+	for i := range c.lex {
+		// A block function declaration binds the name lexically too. In
+		// the declaration's own block it is the declaration being hoisted
+		// rather than something in its way; in an enclosing block it is
+		// in the way like anything else -- except to V8.
+		enclosing := i < innerStart && !c.nodeQuirks
+		if c.lex[i].name == name && (!c.lex[i].fromFunc || enclosing) {
+			return true
 		}
 	}
 	return false
@@ -1681,7 +1700,7 @@ func (c *varCollector) stmt(s ast.Stmt) {
 			return
 		}
 		name := n.Fn.Name.Name
-		if len(c.lexical) == 0 {
+		if c.depth == 0 {
 			// At the function's own top level the binding is var-scoped
 			// outright, whatever the mode.
 			c.add(name)
@@ -1719,24 +1738,47 @@ func (c *varCollector) stmt(s ast.Stmt) {
 			// A destructured catch parameter is in the way of a hoist, as a
 			// let would be. A simple one is not: B.3.4 lets a var in the catch
 			// block share its name, and so a hoisted function too.
-			var names []lexName
-			if _, simple := n.Catch.Param.(*ast.Ident); !simple && n.Catch.Param != nil {
-				names = patternNames(n.Catch.Param, nil)
+			if c.strict {
+				c.block(n.Catch.Body)
+			} else {
+				mark := len(c.lex)
+				c.lexMarks = append(c.lexMarks, mark)
+				if _, simple := n.Catch.Param.(*ast.Ident); !simple && n.Catch.Param != nil {
+					c.lex = patternNames(n.Catch.Param, c.lex)
+				}
+				c.depth++
+				c.block(n.Catch.Body)
+				c.depth--
+				c.lex = c.lex[:mark]
+				c.lexMarks = c.lexMarks[:len(c.lexMarks)-1]
 			}
-			c.lexical = append(c.lexical, names)
-			c.block(n.Catch.Body)
-			c.lexical = c.lexical[:len(c.lexical)-1]
 		}
 		if n.Finally != nil {
 			c.block(n.Finally)
 		}
 	case *ast.SwitchStmt:
 		// All the clauses share one block scope.
-		var body []ast.Stmt
-		for _, cs := range n.Cases {
-			body = append(body, cs.Body...)
+		c.depth++
+		if c.strict {
+			for _, cs := range n.Cases {
+				c.stmts(cs.Body)
+			}
+			c.depth--
+			return
 		}
-		c.block(body)
+		mark := len(c.lex)
+		c.lexMarks = append(c.lexMarks, mark)
+		for _, cs := range n.Cases {
+			for _, s := range cs.Body {
+				c.lex = lexicalNamesOf(s, c.lex, true)
+			}
+		}
+		for _, cs := range n.Cases {
+			c.stmts(cs.Body)
+		}
+		c.lex = c.lex[:mark]
+		c.lexMarks = c.lexMarks[:len(c.lexMarks)-1]
+		c.depth--
 	case *ast.LabeledStmt:
 		if fd, _, ok := hoistableFunction(n); ok {
 			// A labelled function declaration is the enclosing list's.
@@ -1757,18 +1799,29 @@ func (c *varCollector) stmt(s ast.Stmt) {
 // forScope walks a loop head and body as one scope, which is what a `let` in
 // the head is scoped to.
 func (c *varCollector) forScope(init ast.Stmt, body ast.Stmt) {
-	var names []lexName
+	c.depth++
+	if c.strict {
+		if init != nil {
+			c.stmt(init)
+		}
+		c.nested(body)
+		c.depth--
+		return
+	}
+	mark := len(c.lex)
+	c.lexMarks = append(c.lexMarks, mark)
 	if vd, ok := init.(*ast.VarDecl); ok && vd.Kind != ast.DeclVar {
 		for _, d := range vd.Decls {
-			names = patternNames(d.Target, names)
+			c.lex = patternNames(d.Target, c.lex)
 		}
 	}
-	c.lexical = append(c.lexical, names)
 	if init != nil {
 		c.stmt(init)
 	}
 	c.nested(body)
-	c.lexical = c.lexical[:len(c.lexical)-1]
+	c.lex = c.lex[:mark]
+	c.lexMarks = c.lexMarks[:len(c.lexMarks)-1]
+	c.depth--
 }
 
 // stmtOrNil unwraps a for-in or for-of head that may not be a statement.

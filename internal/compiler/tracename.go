@@ -38,11 +38,27 @@ func (c *compiler) traceJoin(base string, parts ...string) string {
 			base = c.fn.Name
 		}
 	}
-	all := parts
-	if base != "" {
-		all = append([]string{base}, parts...)
+	if base == "" {
+		if len(parts) == 1 {
+			return parts[0]
+		}
+		return strings.Join(parts, ".")
 	}
-	return strings.Join(all, ".")
+	if len(parts) == 1 {
+		return base + "." + parts[0]
+	}
+	var b strings.Builder
+	n := len(base) + len(parts)
+	for _, p := range parts {
+		n += len(p)
+	}
+	b.Grow(n)
+	b.WriteString(base)
+	for _, p := range parts {
+		b.WriteByte('.')
+		b.WriteString(p)
+	}
+	return b.String()
 }
 
 // assignTraceName is the name an assignment to target gives the functions
@@ -55,7 +71,9 @@ func (c *compiler) assignTraceName(target ast.Expr) string {
 	case *ast.Ident:
 		return c.traceJoin(base, t.Name)
 	case *ast.Member:
-		return c.traceJoin(base, memberTraceParts(t)...)
+		var buf [8]string
+		parts := appendMemberTraceParts(buf[:0], t)
+		return c.traceJoin(base, parts...)
 	}
 	return ""
 }
@@ -94,15 +112,15 @@ func handsName(e ast.Expr) bool {
 	return false
 }
 
-// memberTraceParts is a member expression's name parts: its names and its
-// keys, a key that is no string literal as <computed>, `this` and the
-// prototype key left out, as V8 leaves them.
-func memberTraceParts(e ast.Expr) []string {
+// appendMemberTraceParts appends a member expression's name parts into dst:
+// its names and its keys, a key that is no string literal as <computed>,
+// `this` and the prototype key left out, as V8 leaves them.
+func appendMemberTraceParts(dst []string, e ast.Expr) []string {
 	switch x := e.(type) {
 	case *ast.Ident:
-		return []string{x.Name}
+		return append(dst, x.Name)
 	case *ast.Member:
-		parts := memberTraceParts(x.Object)
+		dst = appendMemberTraceParts(dst, x.Object)
 		key := "<computed>"
 		switch {
 		case !x.Computed:
@@ -113,9 +131,9 @@ func memberTraceParts(e ast.Expr) []string {
 			}
 		}
 		if key != "prototype" {
-			parts = append(parts, key)
+			dst = append(dst, key)
 		}
-		return parts
+		return dst
 	}
-	return nil
+	return dst
 }
