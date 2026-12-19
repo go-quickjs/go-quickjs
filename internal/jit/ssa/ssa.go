@@ -1369,7 +1369,7 @@ const FrameRoomLevels = 2
 
 // Func is a function in SSA form. One built in a Workspace (BuildIn) is
 // in the workspace's arenas, and so are its Entries, Inlined, InlineWork,
-// Unresumed and Unentered: none may be used after the workspace's
+// Unresumed, Peeled and Unentered: none may be used after the workspace's
 // Rewind, and what a caller keeps past the compile it copies out first.
 type Func struct {
 	// Kinds is, for typed code, its slots' kinds (ir.Program's Kinds),
@@ -1559,6 +1559,11 @@ type Func struct {
 	// on there (ResumeFeedback): where Go goes on, the code is compiled
 	// again with the entry.
 	Unresumed []int
+	// Peeled are the headers, the interpreter's PCs, of the function's
+	// own loops whose copy the code kept (peel.go): an entry inside one,
+	// which Go going on there asks of the next compile (Unresumed),
+	// leaves that compile's loop unpeeled (peelGuard).
+	Peeled []int
 	// Unentered are the loops' headers, the interpreter's PCs, the code has
 	// no entry at: every header of a function's code but a generator's,
 	// which is entered at its start alone, so that what it knows at a

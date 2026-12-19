@@ -1659,7 +1659,13 @@ func TestJITHostReleaseAndGC(t *testing.T) {
 // first, by a run in the interpreter with the callbacks idle: compiled
 // before the getter's a.push had run, the code inlining the getter
 // deoptimized there, as V8's code does at a site with no feedback, and
-// the callbacks after it ran with no native run under way.
+// the callbacks after it ran with no native run under way. Then f runs
+// once more with the callbacks idle, so that the compile what it learned
+// makes due is made before the armed run, which is then native throughout:
+// a leave for that compile at a read inside f's peeled loop has the rest
+// of its turn run in the interpreter (jitDriveStepBegin), where a
+// callback's release finds no native run under way and drops the JIT.
+// Each callback checks first that a native run is under way.
 func TestJITPropertyReleaseAndGC(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	calls, armed := 0, false
@@ -1673,6 +1679,9 @@ func TestJITPropertyReleaseAndGC(t *testing.T) {
 			if rt.jit == nil {
 				t.Fatalf("property callback retained native roots, callback %d", calls)
 			}
+			if rt.jit.ctxTop == 0 {
+				t.Fatalf("property callback %d ran with no native run under way", calls)
+			}
 			native = append(native, rt.jit.ctxTop != 0)
 			rt.releaseJIT()
 			runtime.GC()
@@ -1682,6 +1691,9 @@ func TestJITPropertyReleaseAndGC(t *testing.T) {
 		function f(a,o){let s=0;for(let i=0;i<3;i++){s+=o.plain+a[0];o.x=s;s+=o.x}return s+a.length}
 		let a=[1],o={plain:0,get x(){host();a.push(8);return a[0]},set x(v){host();a[0]=v+1}};
 		f(a,o)`)()
+	if _, err := jitRunFirstSourceForTest(t, r, `a=[1]; f(a,o)`); err != nil {
+		t.Fatal(err)
+	}
 	armed = true
 	v, err := jitRunFirstSourceForTest(t, r, `a=[1]; f(a,o)`)
 	if err != nil || !v.IsNumber() || v.Number() != 39 || calls != 6 || r.jit == nil {

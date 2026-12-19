@@ -2834,6 +2834,10 @@ type jitGoPending struct {
 	// the code's own call the frame is inlined at: the innermost frame,
 	// which the exit after it makes, goes on with it (jitRegInlined).
 	inline bool
+	// due marks a call of Go that left native code only because a compile
+	// of the function is due (jitRegCompileDueNow), not for anything the
+	// call or its answer needs (jitDrive's due).
+	due bool
 }
 
 // jitRetired is code compiled again or dropped while a call of Go was

@@ -10,14 +10,14 @@ import (
 // A Workspace is the memory a compile builds in: a Func built in one
 // (BuildIn) takes the Func itself, its values, their argument lists, its
 // frame states and blocks, its call sites, its Entries, Inlined,
-// InlineWork, Unresumed and Unentered, and its passes' tables from the
-// workspace's arenas, and Rewind takes them all back at once, keeping the
-// chunks, so that a process that compiles often allocates little.
-// Nothing built in a workspace may be used after its Rewind, which the
-// next compile in it comes after: what a caller keeps past the compile it
-// copies out first, as the VM clones InlineWork, Unresumed and
-// Unentered. A Func built without one (BuildWith) allocates its own, and
-// may be kept.
+// InlineWork, Unresumed, Peeled and Unentered, and its passes' tables
+// from the workspace's arenas, and Rewind takes them all back at once,
+// keeping the chunks, so that a process that compiles often allocates
+// little. Nothing built in a workspace may be used after its Rewind, which
+// the next compile in it comes after: what a caller keeps past the
+// compile it copies out first, as the VM clones InlineWork, Unresumed,
+// Peeled and Unentered. A Func built without one (BuildWith) allocates its
+// own, and may be kept.
 //
 // A workspace is one compile's at a time, and not safe for concurrent
 // use: each of the JIT's compiles, a background worker's among them,

@@ -254,6 +254,11 @@ type jitRegEntry struct {
 	// using its code (regCalled, regLevelsOf); 0 where none has
 	// (jitRegCloseRetired). Past the fields the handlers read.
 	usedAtTop int
+	// peeled are the headers, register pcs, of the function's own loops
+	// whose copy the code kept (ssa.Func's Peeled): where a call of Go left
+	// only for a compile due inside one, Go going on there learns no entry
+	// (jitDriveStepBegin). Past the fields the handlers read.
+	peeled []int
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -273,6 +278,23 @@ func (e *jitRegEntry) loopEntry(rpc int) (int, bool) {
 func (e *jitRegEntry) hasLoopEntry(rpc int) bool {
 	_, ok := slices.BinarySearch(e.loops, uint32(rpc))
 	return ok
+}
+
+// peeledAround reports whether register pc rpc of c is inside a loop of
+// the function's own whose copy e's code kept (peeled), past its header.
+func (e *jitRegEntry) peeledAround(c *regCode, rpc int) bool {
+	if len(e.peeled) == 0 {
+		return false
+	}
+	h := regLoopAround(c, rpc)
+	return h > 0 && h != rpc && slices.Contains(e.peeled, h)
+}
+
+// jitLeftForDue reports whether a call of Go that leaves run's native code
+// with err leaves only because a compile is due (jitRegCompileDueNow): no
+// error, no stop, the code valid and the run not leaving for its own sake.
+func (r *Runtime) jitLeftForDue(run *jitRegRun, err error) bool {
+	return err == nil && r.stopped == nil && !run.e.invalid && !run.leave
 }
 
 // ipc is the first instruction of the program's lowering of register pc
@@ -1164,6 +1186,7 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	// Register pcs both: a header's PC is its register pc (ssa.Header's PC,
 	// which LowerReg's maps give).
 	e.unresumed = slices.Clone(f.Unresumed)
+	e.peeled = slices.Clone(f.Peeled)
 	if len(f.HostsLeft) > 0 {
 		sh.hostsLeft = make([]int32, 0, len(f.HostsLeft))
 		for _, pc := range f.HostsLeft {
@@ -1227,7 +1250,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
 	e.rc, e.at, e.returns, e.loopMean, e.callsNative, e.loopCalls = x.rc, x.at, x.returns, x.loopMean, x.callsNative, x.loopCalls
 	e.inlineWork = x.inlineWork
-	e.unresumed, e.unentered, e.kinds = x.unresumed, x.unentered, x.kinds
+	e.unresumed, e.unentered, e.kinds, e.peeled = x.unresumed, x.unentered, x.kinds, x.peeled
 	e.unfedGuards, e.owned = x.unfedGuards, x.owned
 }
 
@@ -2661,6 +2684,9 @@ type jitDrive struct {
 	// the register pc its code leaves the frame at rather than going on
 	// with the frame in place.
 	entered, nest bool
+	// due says the frame goes on at rpc after a call of Go that left only
+	// for a compile due (jitGoPending's due).
+	due bool
 }
 
 // jitDriveStep runs one stretch of d's frame and handles how it left
@@ -2683,6 +2709,14 @@ func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err err
 // neither says d holds where it goes on and the step is to be begun again.
 func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done bool, err error, end, enter bool) {
 	ipc = 0
+	// gone: Go goes on inside a loop d's code peeled, after a call of Go
+	// that left only for a compile due (jitGoPending's due). An entry
+	// there, learned, would leave the loop unpeeled in every compile after
+	// (ssa.Func's Peeled): none is learned, and the frame goes on in the
+	// interpreter to the loop's back edge, whose check enters the loop's
+	// code at its header -- the rest of a turn for each such compile.
+	gone := d.due && d.e.peeledAround(d.c, d.rpc)
+	d.due = false
 	if d.resume == 0 && d.f.cl.reg == d.c {
 		if ne := r.jitRegReplacedBy(d.f, d.c, d.e); ne != nil {
 			// Replaced meanwhile (jitRegReplacedBy): the frame goes on
@@ -2709,7 +2743,11 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 			// (jitRegFrameAt).
 			h := regLoopAround(d.c, d.rpc)
 			r.jitFrameFn, r.jitFramePC = d.f.cl.fn, h
-			ne := r.jitRegReoptimize(d.f.cl, d.c, d.e, d.rpc)
+			at := d.rpc
+			if gone {
+				at = -1
+			}
+			ne := r.jitRegReoptimize(d.f.cl, d.c, d.e, at)
 			r.jitFrameFn = nil
 			if ne != nil {
 				d.e = ne
@@ -2741,23 +2779,31 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 					return 0, 0, Undefined, false, nil, false, false
 				}
 			}
-			o, wait := r.jitRegLoopResume(d.f, d.c, d.e, d.wb, d.rpc)
-			if o != nil {
-				// The code for the loop the frame is in, which has the
-				// entry: gone on in from here.
-				d.e = o
-				return 0, 0, Undefined, false, nil, false, false
-			}
-			if !wait && (r.jitTest.noResumeCompile == nil || !r.jitTest.noResumeCompile()) {
-				if ne := r.jitRegResumeSeen(d.f, d.c, d.e, d.rpc); ne != nil {
-					// Compiled again with the entry, gone on in from here.
-					d.e = ne
+			var wait bool
+			if !gone {
+				var o *jitRegEntry
+				o, wait = r.jitRegLoopResume(d.f, d.c, d.e, d.wb, d.rpc)
+				if o != nil {
+					// The code for the loop the frame is in, which has
+					// the entry: gone on in from here.
+					d.e = o
 					return 0, 0, Undefined, false, nil, false, false
+				}
+				if !wait && (r.jitTest.noResumeCompile == nil || !r.jitTest.noResumeCompile()) {
+					if ne := r.jitRegResumeSeen(d.f, d.c, d.e, d.rpc); ne != nil {
+						// Compiled again with the entry, gone on in from
+						// here.
+						d.e = ne
+						return 0, 0, Undefined, false, nil, false, false
+					}
 				}
 			}
 			if r.jit.reporting {
 				r.jit.regEndWhy = jitRegNoEntryWhy(d.f, d.c, d.e, d.wb, ipc)
-				if wait {
+				switch {
+				case gone:
+					r.jit.regEndWhy = "left for a compile, in a peeled loop"
+				case wait:
 					r.jit.regEndWhy = "loop's code entered at its header"
 				}
 			}
@@ -2779,7 +2825,7 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 // (jitRegStretch's answers): how the code left handled, and where the run
 // goes on.
 func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool, nc *regCode, ne *jitRegEntry) (pc int, v Value, done bool, err error, end bool) {
-	d.at, d.resume = -1, 0
+	d.at, d.resume, d.due = -1, 0, false
 	if ne != d.e && ne != nil {
 		// The frame given to another function's code meanwhile
 		// (jitRegTailTo), the stretch's hold on it.
@@ -2795,6 +2841,7 @@ func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool
 	if d.polled {
 		d.e.life.ssaStats.resumed++
 	}
+	due := r.jit.regPending.set && r.jit.regPending.due
 	next, pc, v, done, err, native := r.jitRegLeft(d.f, d.c, d.e, d.wb, ctx, ret)
 	if s := r.jit; s.regPaused == d.f && ctx.ExitKind != abi.ExitPoll && ctx.ExitKind != abi.ExitReturn && !jitRegTailLeave(d.e, ctx) {
 		// A native call a poll paused (jitRegFinishLevel), left now.
@@ -2837,7 +2884,9 @@ func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool
 		r.jit.regUnhold(d.held)
 		return pc, Undefined, false, nil, true
 	}
-	d.rpc = next
+	// Gone on after the call of Go whose answer the exit took
+	// (jitRegLeft): its pending answer no longer set.
+	d.rpc, d.due = next, due && !r.jit.regPending.set
 	return 0, Undefined, false, nil, false
 }
 
@@ -4402,7 +4451,7 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 			// they return, so that leaving at each inner level's read or
 			// write had finished each in the interpreter and compiled
 			// nothing.
-			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(run, err)}
 			return false
 		}
 		*jitGoKept(ctx) = v
@@ -4636,7 +4685,7 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		return false
 	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx) {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(run, err)}
 		return false
 	}
 	*jitGoKept(ctx) = v
@@ -4786,7 +4835,7 @@ func (r *Runtime) jitRegStepMade(ctx *abi.Context, idx int, run jitRegRun, rpc i
 		v = uninitialized
 	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(&run, err)}
 		return false
 	}
 	*jitGoKept(ctx) = v
@@ -4952,7 +5001,7 @@ func (r *Runtime) jitRegStepCallMade(ctx *abi.Context, idx int, run jitRegRun, r
 		r.jitShareContexts(idx, f)
 	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, step: st == nil}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(&run, err), step: st == nil}
 		return false
 	}
 	*jitGoKept(ctx) = v
@@ -5112,7 +5161,7 @@ func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc
 		r.jitShareContexts(idx, run.f)
 	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(&run, err)}
 		return false
 	}
 	*jitGoKept(ctx) = v
@@ -5558,7 +5607,7 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 	}
 	v := f.this
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(&run, err)}
 		return false
 	}
 	r.jitSetHeaderValue(ctx, abi.LevelThisNum, abi.LevelThis, v)
@@ -5672,7 +5721,7 @@ func (r *Runtime) jitRegIterMade(ctx *abi.Context, idx int, run jitRegRun, rpc i
 		r.jitShareContexts(idx, f)
 	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(&run, err)}
 		return false
 	}
 	*jitGoKept(ctx) = v

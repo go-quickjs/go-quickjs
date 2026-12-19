@@ -2058,7 +2058,20 @@ it is deoptimized; and where the exit taught what the code is to be
 compiled again for, or Go goes on there again, code for a frame at a loop
 is compiled again as such, with the entry, and the frame goes on in it.
 Compiled again as the function's code, such code had been a compile no
-call entered: Richards' schedule, called once. An entry merges every value live there with
+call entered: Richards' schedule, called once. A call of Go that leaves
+only because a compile of the function is due (`jitRegCompileDueNow`;
+`jitGoPending`'s `due`), not for anything the call needs, learns no entry
+where it is inside a loop the code peeled (`Func.Peeled`), past its
+header: the frame goes on in the interpreter to the loop's back edge,
+whose check enters the loop's code at its header (`jitDriveStepBegin`),
+and the report names the run's end "left for a compile, in a peeled
+loop". An entry there would leave the loop's copy unmade in that compile
+and every one after ([The SSA build](#the-ssa-build), "Loop peeling", `peelGuard`), for
+the one frame that left; the rest of that turn in the interpreter is the
+cost, once for each such compile. Across the suites, at the change, such
+leaves were 112 runs' ends, 110 of them micro-benchmarks' that ended in
+the interpreter there before too, and the loops left unpeeled for an
+entry inside them went from 1,272 to 1,266. An entry merges every value live there with
 what it loads, and what the code knows of those values -- their shapes,
 what was read from them -- is lost at every merge after it; of the V8
 suite's, Octane's and Are We Fast Yet's compiles, a resume is taken a few
@@ -2462,7 +2475,9 @@ for, and a guard of that value before the outer loop, or of the outer
 loop's phi in its body, repeats the inner loop's (`guardedBefore`, past
 the headers). A loop
 entered past its header -- by a call's resume entry, a handler's -- is
-not peeled, as the copy dominates none of its blocks; but for the resume
+not peeled, as the copy dominates none of its blocks (a call of Go that
+left only for a compile due learns no resume entry in a peeled loop:
+"States and entries"); but for the resume
 entry after a take escape analysis may leave unmade (`resumeOfTake`),
 which it drops with the object (escaper's `syncEntries`): a construction
 had kept the loops that construct, escape_array_new's, from the peel its
@@ -7341,7 +7356,7 @@ two compiles share one ([The backend](#the-backend), "Workspaces"). In
 
 - The `Func` itself is the workspace's (`Workspace.funcs`), and so are
   its lists -- `Entries`, `InlineWork`, `Inlined`, `Unresumed`,
-  `Unentered`, its call sites and the values' argument lists (`refsOf`,
+  `Peeled`, `Unentered`, its call sites and the values' argument lists (`refsOf`,
   `siteOf`, `oneSite`). What the VM keeps of a `Func` it copies out before
   the workspace goes back: the entries' shape (`jitRegShape`) and what
   placing the code takes. A job in the background lets go of its `Func`

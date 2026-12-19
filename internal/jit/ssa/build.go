@@ -10450,6 +10450,12 @@ func (b *builder) translate() {
 		clear(b.f.Blocks[len(kept):])
 		b.f.Blocks = kept
 	}
+	// The function's own loops whose copy stayed (Func's Peeled).
+	for i := range b.peels {
+		if pl := &b.peels[i]; pl.fr == b.root && !b.peelDropped(pl.first) {
+			b.f.Peeled = b.f.appendInt(b.f.Peeled, int(pl.fr.p.Maps[pl.pc].PC))
+		}
+	}
 	// Each block's frame and role are planning's, by the number the block
 	// has until the blocks are numbered in their order, next.
 	b.keepsApart()
