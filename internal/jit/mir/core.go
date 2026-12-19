@@ -7246,6 +7246,10 @@ func Compile(f *ssa.Func, enc abi.Encoding) (*Code, error) {
 // (CompileWith, CompileAMD64With, CompileARM64With) rather than set the
 // package's, which every other compile in the process reads.
 type Options struct {
+	// Nothing compares two, which have no equality function made for
+	// them (internal/vm/layouteq.txt).
+	_ [0]func()
+
 	Annotate, CheckAllocations, TableExits bool
 	// NoC2 has every loop poll as it would without its induction
 	// variable's poll (c2Loop), and NoBudgetRegs every loop count its
