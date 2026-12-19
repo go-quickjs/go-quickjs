@@ -1453,18 +1453,87 @@ What the work found that the architecture above does not yet place.
   4,469 calls of Go in one run of the 18 tools, 32 a run in `extend`'s
   code; whether these are the calls made before the callback has code
   is not yet shown.
-- **One failure of TestJITSameWorkWhileMarking.** Unexplained, rare. A CI
-  run on Windows (an AMD EPYC 9V74) at bdb779c38 had three of the
-  register form's tests differ by one or two calls of Go while marking --
-  prop_create 963 against 962, random_shuffle 26 against 27,
-  regexp_replace 96,093 against 96,095 -- with their exits, entries and
-  deoptimizations equal. It has not come again: 0 failures in 388
-  repeats on a Ryzen 9 9950X3D2 at bdb779c38, a9f450aed and d150b23aa,
-  200 of them four processes at once, and the same CI job passed at
-  d150b23aa. A sweep of the shape tree is not its cause: each of the
-  test's runtimes sweeps once, its first sweep, which waits on no
-  cleanup (shapeRoom), in a warm-up, and no counted run held a sweep in
-  any repeat.
+- **One failure of TestJITSameWorkWhileMarking.** Cause found; the
+  learning counter closes it. A CI run on Windows (an AMD EPYC 9V74) at
+  bdb779c38 had three of the register form's tests differ by one or two
+  calls of Go while marking -- prop_create 963 against 962,
+  random_shuffle 26 against 27, regexp_replace 96,093 against 96,095 --
+  with their exits, entries and deoptimizations equal. The warm-up asks
+  whether a function's caches learned while it spent its budget
+  (jitRegWarmUp) by a mark, jitFeedbackMark: a linear sum of each cache
+  entry's shape, holder and chain addresses, each times a prime, weighted
+  by its cache's index plus one. Where a run allocates its shapes at one
+  stride -- a shape for each prototype, 0x150 bytes apart, in
+  `mega_add`, the first test of its group -- the entries a fill drops and
+  those it adds can sum the same: shapes at low bits 0xd650, 0xd7a0 and
+  0xc930 left a cache and shapes at 0xd3b0, 0xd110 and 0xd260 entered
+  it, 161,568 either way. The mark did not move, the warm-up compiled at
+  once where it raises the budget, the test's loop entered native code
+  six iterations early, and the counts of the tests after it differed
+  from that. Whether shapes line up so follows where the heap puts them.
+  On a Ryzen 9 9950X3D2, in batches run beside a load of other tests, it
+  failed in 2 of 20, about 4 of 40 and 8 of 98, then in 0 to 2 of 80
+  from one build to another, and in 0 of 160 once the logging build
+  formatted its records after each run, which changes the heap the next
+  run starts from; 20 runs without the load failed in none, and an
+  earlier 388 repeats at bdb779c38, a9f450aed and d150b23aa, 200 of them
+  four processes at once, in none. The race detector was clean in 8 runs
+  under load on an AMD Ryzen Threadripper PRO 9985WX, and the
+  cancellation above was seen with the cache entries logged. The
+  learning counter -- a count of a
+  function's caches' learnings, bumped where a fill learns -- replaces
+  the sum, and the warm-up decides by no address. The test's holds also
+  wait for the JIT's own count of cycles (jitGCEpoch), which a finalizer
+  makes some time after its cycle: in one hold of 1,280, the runtime's
+  count had moved and the JIT's not yet.
+- **Octane Typescript's later iterations after a return's charge.**
+  Closed, a stated price. c3a0a0b07 charges a return its position plus
+  one, not its function's whole reach, so a function that mostly returns
+  early spends its budget more slowly and is compiled later. On
+  Typescript two such functions, typescript-compiler.js:17630 and
+  :17475, are first compiled in iterations 4 to 6 rather than in the
+  first three, and their compiles again as their sites learn come with
+  them: 67 compiles in iterations 4 to 6 against 49 to 51 before, 723 by
+  the sixth iteration against 751. Instructions an iteration on an AMD
+  Ryzen Threadripper PRO 9985WX, against the commit before it: the first
+  iteration -4.7%, the second and third +4.6%, the fourth to sixth +2.4%.
+  With the JIT's clocks held, the fourth to sixth were +1.2% (the
+  compiler's work +103M an iteration, the compiled code level), the
+  totals level by the twelfth (+0.07%), and the 13th to 24th -0.4%, with
+  30 compiles against 30 and the compiled code level. Native code's
+  calls of Go grew by about 50M instructions an iteration there, offset
+  in the same iterations by the compiled code and the collector. Timed
+  over a run on a Ryzen 5 3600, 78acd1742 was -1.2%.
+- **Web Tooling's coffeescript after the memory work.** A stated cost of
+  the AST let-go and the memory work, measured at 78acd1742: Web
+  Tooling's coffeescript with the JIT is 7% slower on a Ryzen 5 3600 in
+  its steady runs (2.8% on a Ryzen 9 9950X3D2). Its live heap is 38%
+  smaller and its peak 29% smaller, so the collector's goal, twice the
+  live heap, is reached 30–40% more often. With GOGC=150, which matches
+  the collection count, the difference is within the noise on the
+  9950X3D2 and 2.3% on the 3600. With the collector off, 25 more
+  compiles (+2.6%) land in the first six runs, and the time is level by
+  the eleventh. Open: the collector's fixed work per cycle, and those
+  compiles named by function.
+- **Allocation timing that changes from run to run.** Open, small. Two
+  of the JIT's goroutines allocate on the Go heap while the runtime's
+  goroutine runs, at times the scheduler picks: the zone pool's prefill
+  (internal/jit/zone's Prefill, started ahead of a runtime's first
+  compile) and the code arena's spare-chunk refill (internal/jit's
+  arenaMem.refill). At one CPU a goroutine runs when another blocks or is
+  preempted, every 10 ms of wall time, so their allocations fall among
+  the runtime's at different points in each process, and the heap's
+  layout after them differs: with the collector held, one CPU, the JIT's
+  clocks held and Go's heap base fixed, the 57th shape a run makes was 8
+  KB apart in two runs. They are not the only cause of addresses that
+  change from one process to the next: Go randomizes the heap's base per
+  process, the kernel the mappings', and Go's per-map hash seeds change
+  how much a map of the same keys allocates. But they are the cause that
+  is the engine's. Options: start both before the runtime makes anything
+  whose address matters, have them allocate nothing on the Go heap (spare
+  lists of a fixed room made with the pool), or do their work in line
+  where a run is to be repeatable (a test's switch). A test that compares
+  two runs' allocation counts or addresses needs one of them first.
 - **The Go stubs' table is nearly full.** Open, a design item before the
   next stub. `abi.Encoding`'s `GoStubs` has room for 32 routines
   (`abi.MaxGoStubs`) so that one added changes neither the encoding's
@@ -6533,6 +6602,16 @@ native back edges, 42.8%, poll so: 28.2% in loops with a call (79% of
 them calls of Go alone), 10.1% in loops whose own chain is as long as
 the counter's, 3.2% in outer or open loops, 1.2% with the budget's
 register spilled.
+
+A stated cost of 93a9f839f (a loop's unread phi webs in their slot),
+measured at 78acd1742 against d150b23aa: async_busy, a loop with an
+await, is 12% slower on a Ryzen 5 3600 (1.68 to 1.88 ns an operation at
+four placements) and 20% faster on a Ryzen 9 9950X3D2 (0.955 to 0.766
+ns), with 21.6% fewer instructions. With the spills gone, the loop's
+critical path on Zen 2 is the back edge's poll, a read-modify-write of
+one memory word each turn. The same build with that poll removed runs at
+1.03 ns, against 1.85 with it, timed together. Stage 7c removes the
+poll's store from such loops.
 
 The design is V8-like in its aim -- no store on a turn of an optimized
 loop -- by another mechanism. V8's optimizing tier counts nothing on a
