@@ -6,10 +6,17 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
+// trimFlow is one instruction's liveness state in trimInits. next and to fit in
+// int32 because trimInits stops past 4096 instructions.
+type trimFlow struct {
+	use, def, in uint64
+	next, to     int32
+}
+
 // trimInits leaves the entry's undefined stores only through the last
 // binding that can be read before it is written. Bindings beyond it keep
 // their registers, but every path to a read has already supplied a value.
-func trimInits(fn *bytecode.Function, rc *bytecode.RegCode) {
+func trimInits(fn *bytecode.Function, rc *bytecode.RegCode, sc *scratch) {
 	if rc.Inits == 0 || rc.Inits > 64 || len(rc.Code) > 4096 || len(rc.Handlers) != 0 ||
 		fn.Generator || fn.Async || fn.HasDirectEval || fn.Debug != nil || rc.LocalReg != nil ||
 		fn.UsesArguments || fn.MakesArguments {
@@ -30,18 +37,21 @@ func trimInits(fn *bytecode.Function, rc *bytecode.RegCode) {
 		}
 		return m
 	}
-	type flow struct {
-		use, def, in uint64
-		next, to     int
-	}
 	code := rc.Code
-	var stackFlow [128]flow
-	var f []flow
-	if len(code)+1 <= len(stackFlow) {
-		f = stackFlow[:len(code)+1]
+	var stackFlow [128]trimFlow
+	var f []trimFlow
+	need := len(code) + 1
+	if need <= len(stackFlow) {
+		f = stackFlow[:need]
+	} else if sc != nil {
+		if cap(sc.trimFlow) < need {
+			sc.trimFlow = make([]trimFlow, need)
+		}
+		f = sc.trimFlow[:need]
 	} else {
-		f = make([]flow, len(code)+1)
+		f = make([]trimFlow, need)
 	}
+	f[len(code)] = trimFlow{}
 	var rbuf [8]int
 	var wbuf [4]int
 	for pc, w := range code {
@@ -50,7 +60,7 @@ func trimInits(fn *bytecode.Function, rc *bytecode.RegCode) {
 			return
 		}
 		x := &f[pc]
-		x.use, x.def = mask(reads), mask(writes)
+		x.use, x.def, x.in = mask(reads), mask(writes), 0
 		switch w.Op() {
 		case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RAddI, bytecode.RSubI,
 			bytecode.RMulI, bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr,
@@ -64,22 +74,23 @@ func trimInits(fn *bytecode.Function, rc *bytecode.RegCode) {
 				}
 			}
 		}
-		x.next, x.to = pc+1, len(code)
+		next, to := pc+1, len(code)
 		switch op := w.Op(); {
 		case op == bytecode.RSwitch || op == bytecode.RSwitchTypeof:
 			return
 		case op == bytecode.RRet || op == bytecode.RRetUndef || op == bytecode.RThrow:
-			x.next = len(code)
+			next = len(code)
 		case op == bytecode.RJmp:
-			x.next = pc + 1 + int(int32(w.BC()))
+			next = pc + 1 + int(int32(w.BC()))
 		case op == bytecode.RJmpF || op == bytecode.RJmpT:
-			x.to = pc + 1 + int(int32(w.BC()))
+			to = pc + 1 + int(int32(w.BC()))
 		case regJumps(op):
-			x.to = pc + 1 + int(w.SC())
+			to = pc + 1 + int(w.SC())
 		}
-		if x.next < 0 || x.next > len(code) || x.to < 0 || x.to > len(code) {
+		if next < 0 || next > len(code) || to < 0 || to > len(code) {
 			return
 		}
+		x.next, x.to = int32(next), int32(to)
 	}
 	// A bounded fixed point keeps deeply nested loops from adding unbounded
 	// compile work. Giving up retains the original initialization prefix.

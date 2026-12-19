@@ -39,7 +39,7 @@ func (c *compiler) regNoteUpvalueWrite(t *ast.Ident, initializing bool) {
 
 // regTop records one of top-level code's declarations, op of the name and
 // flag, at pos, -1 for none, for the register form to make in the order
-// the declaration instantiation makes them (regcomp.Record.Top).
+// the declaration instantiation makes them (regcomp.Record.NoteTop).
 func (c *compiler) regTop(op bytecode.Op, name string, flag uint32, fn *ast.FuncLit, pos int) {
 	if c.reg == nil || c.parent != nil {
 		return
@@ -64,7 +64,7 @@ func regTopCode(body []ast.Stmt, fn *bytecode.Function, rec *regcomp.Record) {
 
 // regWith records the probe, if any -- where probe, withProbe's, is not
 // negative, the last emitProbe noted -- that name id has before its static
-// access (regcomp.Record.Withs).
+// access (regcomp.Record.NoteWith).
 func (c *compiler) regWith(id *ast.Ident, probe int) {
 	if probe < 0 || c.reg == nil {
 		return

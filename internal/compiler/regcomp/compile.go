@@ -265,6 +265,7 @@ type scratch struct {
 	plain       []bool
 	backLive    []uint32
 	litElems    []bytecode.LitElem
+	trimFlow    []trimFlow
 	loops       []*loop
 	funcByStart map[int]int
 	// Fixed-size mark and loop storage for the common case; because these are
@@ -611,7 +612,7 @@ func (g *gen) layout() bool {
 	// is made as the function starts. So does a debugger, at any place
 	// the code can stop: it shows the bindings in scope there, and
 	// evaluates code there as a direct eval.
-	evals := len(g.rec.Evals) > 0 || g.fn.Debug != nil
+	evals := g.rec.hasEvals() || g.fn.Debug != nil
 	if evals {
 		for i := range used {
 			used[i] = true
@@ -643,7 +644,7 @@ func (g *gen) layout() bool {
 		used[slot] = true
 		return true
 	}
-	for _, cr := range g.rec.Classes {
+	for _, cr := range g.rec.classes() {
 		ok := mark(cr.Self) && mark(cr.Install)
 		for _, p := range cr.Privates {
 			ok = ok && mark(int32(p.Slot))
@@ -655,7 +656,7 @@ func (g *gen) layout() bool {
 			return false
 		}
 	}
-	for _, res := range g.rec.Privates {
+	for _, res := range g.rec.privates() {
 		if res.Kind == ResLocal && !mark(int32(res.Index)) {
 			return false
 		}
@@ -753,7 +754,7 @@ func (g *gen) farSlots(used, plain []bool, params, lazySlot int, evals bool) []b
 	for _, slot := range g.rec.Funcs {
 		near(int64(slot))
 	}
-	for _, cr := range g.rec.Classes {
+	for _, cr := range g.rec.classes() {
 		near(int64(cr.Self))
 		near(int64(cr.Install))
 		for _, p := range cr.Privates {
@@ -763,10 +764,10 @@ func (g *gen) farSlots(used, plain []bool, params, lazySlot int, evals bool) []b
 			near(int64(k))
 		}
 	}
-	for _, res := range g.rec.Privates {
+	for _, res := range g.rec.privates() {
 		near(int64(res.Index))
 	}
-	for _, slot := range g.rec.Catches {
+	for _, slot := range g.rec.catches() {
 		near(int64(slot))
 	}
 	uses := make([]int, n)
@@ -1704,10 +1705,10 @@ func (g *gen) enterBlockIdent(id *ast.Ident) {
 		// closures of the turns before keep theirs, closed.
 		g.cold(bytecode.RCloseRegs, int(g.slotReg[slot]), 1, 0)
 	}
-	if g.tdz[slot] || g.fn.Locals[slot].Captured && !(g.fn.Debug != nil && g.rec.Unmarked[uint32(slot)]) {
+	if g.tdz[slot] || g.fn.Locals[slot].Captured && !(g.fn.Debug != nil && g.rec.unmarked(uint32(slot))) {
 		// A closure may read it before its declaration runs. In a
 		// debugger's code, which captures every binding, a closure
-		// may where the walk says one may (Record.Unmarked).
+		// may where the walk says one may (Record.NoteUnmarked).
 		g.emit(bytecode.MakeR(bytecode.RLoadUninit, 0, r16(int(g.slotReg[slot])), 0, 0))
 	}
 }
@@ -3445,7 +3446,7 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, init bool) int {
 }
 
 // freeze emits str_freeze of r, the read n, where the walk marks the read
-// (Record.Freezes): the binding is one an append grows, and what reads it
+// (Record.NoteFreeze): the binding is one an append grows, and what reads it
 // here may keep what it read. A read the register form makes no value of
 // -- a compare's operand, a step -- keeps nothing and is not frozen.
 func (g *gen) freeze(n *ast.Ident, r int) {
@@ -3559,7 +3560,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		old := g.guard(g.readForWrite(t, -1), n.Value)
 		v := g.operate(text, op, nil, n.Value, old, -1, int(n.Start))
 		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == "+=" && g.rec.AppendOf(n) != nil {
-			// An append to an upvalue the walk found one (Record.Appends):
+			// An append to an upvalue the walk found one (Record.NoteAppend):
 			// the add marked, which grows the string the
 			// binding alone holds in place.
 			if last := len(g.code) - 1; g.code[last].Op() == bytecode.RAdd && g.code[last].A() == uint16(v) {
@@ -4018,7 +4019,7 @@ func (g *gen) member(n *ast.Member, dst int) int {
 }
 
 // directEval compiles a call the walk recorded as a direct eval
-// (Record.Evals): the
+// (Record.NoteEval): the
 // callee, undefined as its receiver and the arguments -- or an array of
 // them, where one is a spread -- in a window, and direct_eval (cold) at
 // the call's position, its scope's index in Aux.
@@ -4195,7 +4196,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 	dead = dead && (mname == "exec" || mname == "replace")
 	if g.rec.Tail(n) && !argLit {
 		// A call in tail position, whose frame is given up once the
-		// stack is deep (Record.Tails).
+		// stack is deep (Record.NoteTail).
 		op = tailOp(op)
 	}
 	at := g.emit(bytecode.MakeR(op, uint8(argc), r16(w), r16(d), g.callSite(op)))
@@ -4587,10 +4588,10 @@ func (g *gen) applyArgs(n *ast.Call, m *ast.Member, dst int) int {
 
 // aux gives the instruction at pc its extra operand (RegCode.Aux).
 // debugMark is the cold debug of a place code compiled for a debugger can
-// stop at pos, where the walk recorded one (Record.Debugs): at each
+// stop at pos, where the walk recorded one (Record.NoteDebug): at each
 // statement, loop test and update, and for-in and for-of head.
 func (g *gen) debugMark(pos int) {
-	m, ok := g.rec.Debugs[int32(pos)]
+	m, ok := g.rec.debugAt(int32(pos))
 	if !ok {
 		return
 	}
@@ -5162,7 +5163,7 @@ func (g *gen) finish() *bytecode.RegCode {
 	}
 	g.s.siteName = g.siteName[:0]
 	g.s.marks, g.s.auxes, g.s.farNames, g.s.stores = g.marks[:0], g.auxes[:0], g.farNames[:0], g.stores[:0]
-	trimInits(g.fn, rc)
+	trimInits(g.fn, rc, g.s)
 	leafOf(g.fn, rc)
 	if why := Verify(rc, g.fn); why != "" {
 		Refuse(g.orig, why)
@@ -5291,7 +5292,7 @@ func exactly[T any](s []T) []T {
 // localReg is LocalReg: each local's register, where the code has a
 // call_reuse or a direct_eval, and nil otherwise.
 func (g *gen) localReg() []int32 {
-	if !g.reuses && len(g.rec.Evals) == 0 && g.fn.Debug == nil {
+	if !g.reuses && !g.rec.hasEvals() && g.fn.Debug == nil {
 		return nil
 	}
 	regs := append([]int32(nil), g.slotReg...)

@@ -62,7 +62,7 @@ const (
 	// dead zone.
 	ResUpvalCheck
 	// ResWith is a name a with object or an eval's variable may answer:
-	// a probe of them (Record.Withs) before its static access, whose
+	// a probe of them (Record.NoteWith) before its static access, whose
 	// resolution the backend keeps aside (gen.withs).
 	ResWith
 )
@@ -98,39 +98,18 @@ type Record struct {
 	// Reused are the function expressions a var declaration in a loop
 	// makes only the first time (the compiler's reusedClosures).
 	Reused map[int32]bool
-	// Appends are the additions the walk found appends to a local
-	// (localAppend) or to an upvalue (ownedAppend), and Freezes the reads
-	// of a binding an append grows that a str_freeze follows: what reads
-	// one and may keep it must not see it grow after.
-	Appends map[int32]appendSide
-	Freezes map[identKey]bool
-	// Catches is the slot of each catch clause's binding, where it
-	// is an identifier.
-	Catches map[int32]uint32
-	// Heads is, for a for-of or for-in loop's lexical declaration, the
-	// slots of the bindings its head's expression sees in their
-	// dead zone (ForIn/OfHeadEvaluation's TDZ environment).
-	Heads map[int32][]uint32
-	// Tails is each call in tail position, where tail calls are allowed
-	// (the walk's compileTailExpr).
-	Tails map[int32]bool
-	// Evals is each call that is a direct eval, with the index of its
-	// scope in the function's EvalScopes.
-	Evals map[int32]uint32
-	// Withs is each name that probes the with objects and the eval's
-	// variables in scope before its static access.
-	Withs map[identKey]withNote
-	// Templates is each tagged template's index in the function's
-	// Templates, its site, whose object every evaluation of it gives.
-	Templates map[int32]uint32
-	// Top is what top-level code does before its first statement, in
-	// order: the checks and declarations of the
-	// names it binds in the global object and the global lexical
-	// environment, and its function declarations' definitions.
-	Top []TopOp
+	// tail is the first call in tail position (NoteTail), by its key
+	// (callKey), or 0; later ones are rare.tails.
+	tail int32
 	// Completion is the slot of top-level code's completion value,
 	// which an expression statement sets, or -1 for a function.
 	Completion int32
+	// arrowParams is, for an arrow, where its parameters end (num).
+	arrowParams int32
+	// quiet is how many copies of finally clauses other than a clause's
+	// first are being walked: the notes made there are dropped
+	// (BeginFinally).
+	quiet uint16
 	// ThisRef says top-level code's this is the call site's, which may be
 	// a derived constructor's binding, unbound until super() binds it:
 	// eval code's, and a debugger's at a frame (the walk's thisIsValue).
@@ -138,39 +117,12 @@ type Record struct {
 	// Bail says the record saw one name resolved, or probed, two ways,
 	// which it cannot express.
 	Bail bool
-	// Classes is each class the function defines, as the walk laid it out
-	// (ClassRec).
-	Classes map[int32]*ClassRec
-	// Privates is where each private name's key is, as the walk resolved
-	// it: a binding of the function's (ResLocal) or an upvalue
-	// (ResUpval).
-	Privates map[int32]Res
-	// Debugs is, in code compiled for a debugger, each place it can stop
-	// -- a statement, a loop's test or update, a for-in or for-of head --
-	// by its position: the index of the first statement there in the
-	// function's Debug.Statements, and whether it is a debugger statement
-	// (DebugMark).
-	Debugs map[int32]DebugMark
-	// Unmarked are the lexical bindings the walk leaves out of their dead
-	// zone, nothing being able to see them there (its
-	// declareLexicalNameMarked). In a debugger's code, where every binding
-	// is captured for the debugger, the register form leaves them so too.
-	Unmarked map[uint32]bool
 	// rare is what few functions have, apart, so that every function's
 	// record stays in its size class.
 	rare *recordRare
-	// arrowParams is, for an arrow, where its parameters end (num).
-	arrowParams int32
 	// checked is, where QJS_RECORDCHECK is set, the node each key was
 	// noted for (check).
 	checked map[checkKey]unsafe.Pointer
-
-	// finallies are the finally clauses the walk has walked a copy of, by
-	// their first statements' positions,
-	// and quiet how many copies other than a clause's first are being
-	// walked: the notes made there are dropped (BeginFinally).
-	finallies map[int32]bool
-	quiet     int
 }
 
 // BeginFinally is called as the walk walks a copy of the finally clause of
@@ -185,11 +137,12 @@ func (r *Record) BeginFinally(list []ast.Stmt) func() {
 	if r == nil || len(list) == 0 {
 		return func() {}
 	}
-	if at := int32(list[0].Pos()); !r.finallies[at] {
-		if r.finallies == nil {
-			r.finallies = map[int32]bool{}
+	if at := int32(list[0].Pos()); !r.read().finallies[at] {
+		rare := r.rareOf()
+		if rare.finallies == nil {
+			rare.finallies = map[int32]bool{}
 		}
-		r.finallies[at] = true
+		rare.finallies[at] = true
 		return func() {}
 	}
 	r.quiet++
@@ -255,6 +208,69 @@ type recordRare struct {
 	// declaration of an identifier of its own that the walk walked in
 	// its place (ForInInit).
 	forInInits map[int32]*ast.VarDecl
+	// appends are the additions the walk found appends to a local
+	// (localAppend) or to an upvalue (ownedAppend), and freezes the reads
+	// of a binding an append grows that a str_freeze follows: what reads
+	// one and may keep it must not see it grow after.
+	appends map[int32]appendSide
+	freezes map[identKey]bool
+	// catches is the slot of each catch clause's binding, where it is an
+	// identifier.
+	catches map[int32]uint32
+	// heads is, for a for-of or for-in loop's lexical declaration, the
+	// slots of the bindings its head's expression sees in their dead zone
+	// (ForIn/OfHeadEvaluation's TDZ environment).
+	heads map[int32][]uint32
+	// tails is each call in tail position, where tail calls are allowed
+	// (the walk's compileTailExpr), but the first (Record.tail).
+	tails map[int32]bool
+	// evals is each call that is a direct eval, with the index of its
+	// scope in the function's EvalScopes.
+	evals map[int32]uint32
+	// withs is each name that probes the with objects and the eval's
+	// variables in scope before its static access.
+	withs map[identKey]withNote
+	// templates is each tagged template's index in the function's
+	// Templates, its site, whose object every evaluation of it gives.
+	templates map[int32]uint32
+	// top is what top-level code does before its first statement, in
+	// order: the checks and declarations of the names it binds in the
+	// global object and the global lexical environment, and its function
+	// declarations' definitions.
+	top []TopOp
+	// classes is each class the function defines, as the walk laid it
+	// out (ClassRec).
+	classes map[int32]*ClassRec
+	// privates is where each private name's key is, as the walk resolved
+	// it: a binding of the function's (ResLocal) or an upvalue
+	// (ResUpval).
+	privates map[int32]Res
+	// debugs is, in code compiled for a debugger, each place it can stop
+	// -- a statement, a loop's test or update, a for-in or for-of head --
+	// by its position: the index of the first statement there in the
+	// function's Debug.Statements, and whether it is a debugger statement
+	// (DebugMark).
+	debugs map[int32]DebugMark
+	// unmarked are the lexical bindings the walk leaves out of their dead
+	// zone, nothing being able to see them there (its
+	// declareLexicalNameMarked). In a debugger's code, where every binding
+	// is captured for the debugger, the register form leaves them so too.
+	unmarked map[uint32]bool
+	// finallies are the finally clauses the walk has walked a copy of, by
+	// their first statements' positions (BeginFinally).
+	finallies map[int32]bool
+}
+
+// noRare is the rare part of a record that has none, read and never
+// written (read).
+var noRare recordRare
+
+// read is r's rare part to read from: noRare, empty, where r has none.
+func (r *Record) read() *recordRare {
+	if r.rare == nil {
+		return &noRare
+	}
+	return r.rare
 }
 
 // keepsAST reports whether r keeps nodes of its function's AST, which a
@@ -262,6 +278,41 @@ type recordRare struct {
 // in place of Annex B's for-in initializers (forInInits).
 func (r *Record) keepsAST() bool {
 	return r != nil && r.rare != nil && r.rare.forInInits != nil
+}
+
+// hasEvals reports whether the function makes a direct eval (NoteEval).
+func (r *Record) hasEvals() bool { return len(r.read().evals) != 0 }
+
+// hasWiths reports whether a name of the function probes the with objects
+// and an eval's variables (NoteWith).
+func (r *Record) hasWiths() bool { return len(r.read().withs) != 0 }
+
+// topOps is what top-level code does before its first statement
+// (NoteTop).
+func (r *Record) topOps() []TopOp { return r.read().top }
+
+// classes is each class the function defines (NoteClass).
+func (r *Record) classes() map[int32]*ClassRec { return r.read().classes }
+
+// privates is where each private name's key is (NotePrivate).
+func (r *Record) privates() map[int32]Res { return r.read().privates }
+
+// catches is the slot of each catch clause's binding (NoteCatch).
+func (r *Record) catches() map[int32]uint32 { return r.read().catches }
+
+// withs is each name that probes the with objects and an eval's
+// variables (NoteWith).
+func (r *Record) withs() map[identKey]withNote { return r.read().withs }
+
+// unmarked reports whether the walk leaves the lexical binding of slot
+// out of its dead zone (NoteUnmarked).
+func (r *Record) unmarked(slot uint32) bool { return r.read().unmarked[slot] }
+
+// debugAt is the debugger's stop at pos (NoteDebug), and whether there is
+// one.
+func (r *Record) debugAt(pos int32) (DebugMark, bool) {
+	m, ok := r.read().debugs[pos]
+	return m, ok
 }
 
 // rareOf is r's rare part, made on its first use.
@@ -680,7 +731,8 @@ type TopOp struct {
 // NoteTop records top-level code's declaration op.
 func (r *Record) NoteTop(op TopOp) {
 	if r != nil {
-		r.Top = append(r.Top, op)
+		rare := r.rareOf()
+		rare.top = append(rare.top, op)
 	}
 }
 
@@ -702,8 +754,9 @@ func (r *Record) NoteAppend(n *ast.Assign, operand ast.Expr) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Appends == nil {
-		r.Appends = map[int32]appendSide{}
+	rare := r.rareOf()
+	if rare.appends == nil {
+		rare.appends = map[int32]appendSide{}
 	}
 	if r.checked != nil {
 		r.check(kAppend, identKey{start: n.Start}, unsafe.Pointer(n))
@@ -717,12 +770,12 @@ func (r *Record) NoteAppend(n *ast.Assign, operand ast.Expr) {
 			side = appendRight
 		}
 	}
-	r.Appends[n.Start] = side
+	rare.appends[n.Start] = side
 }
 
 // AppendOf is the operand assignment n appends (NoteAppend), or nil.
 func (r *Record) AppendOf(n *ast.Assign) ast.Expr {
-	switch r.Appends[n.Start] {
+	switch r.read().appends[n.Start] {
 	case appendValue:
 		return n.Value
 	case appendLeft:
@@ -738,18 +791,29 @@ func (r *Record) NoteTail(n ast.Expr) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Tails == nil {
-		r.Tails = map[int32]bool{}
-	}
 	k := callKey(n)
 	if r.checked != nil {
 		r.check(kTail, identKey{start: k}, exprPtr(n))
 	}
-	r.Tails[k] = true
+	if r.tail == 0 && k != 0 {
+		r.tail = k
+		return
+	}
+	if k == r.tail {
+		return
+	}
+	rare := r.rareOf()
+	if rare.tails == nil {
+		rare.tails = map[int32]bool{}
+	}
+	rare.tails[k] = true
 }
 
 // Tail reports whether call n is in tail position (NoteTail).
-func (r *Record) Tail(n ast.Expr) bool { return r.Tails[callKey(n)] }
+func (r *Record) Tail(n ast.Expr) bool {
+	k := callKey(n)
+	return k != 0 && k == r.tail || r.read().tails[k]
+}
 
 // callKey is the key of a call, a call's opening parenthesis or a tagged
 // template's backtick, which no other call shares: f()() is two calls
@@ -770,23 +834,24 @@ func (r *Record) NoteEval(n *ast.Call, idx uint32) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Evals == nil {
-		r.Evals = map[int32]uint32{}
+	rare := r.rareOf()
+	if rare.evals == nil {
+		rare.evals = map[int32]uint32{}
 	}
 	if r.checked != nil {
 		r.check(kEval, identKey{start: n.Open}, unsafe.Pointer(n))
 	}
-	r.Evals[n.Open] = idx
+	rare.evals[n.Open] = idx
 }
 
 // EvalOf is the eval scope of direct eval n (NoteEval), and whether n is
 // one.
 func (r *Record) EvalOf(n *ast.Call) (uint32, bool) {
-	idx, ok := r.Evals[n.Open]
+	idx, ok := r.read().evals[n.Open]
 	return idx, ok
 }
 
-// WithProbe is a name's probe (Record.Withs): Op, with_get, with_get_this, with_typeof, with_delete, with_set,
+// WithProbe is a name's probe (NoteWith): Op, with_get, with_get_this, with_typeof, with_delete, with_set,
 // with_get_under or with_resolve, of the innermost Limit scopes.
 type WithProbe struct {
 	Op    bytecode.Op
@@ -798,17 +863,18 @@ func (r *Record) NoteWith(id *ast.Ident, p WithProbe) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Withs == nil {
-		r.Withs = map[identKey]withNote{}
+	rare := r.rareOf()
+	if rare.withs == nil {
+		rare.withs = map[identKey]withNote{}
 	}
 	k := r.keyOf(id)
 	if r.checked != nil {
 		r.check(kWith, k, unsafe.Pointer(id))
 	}
-	if old, ok := r.Withs[k]; ok && old.probe != p {
+	if old, ok := rare.withs[k]; ok && old.probe != p {
 		r.Bail = true
 	}
-	r.Withs[k] = withNote{probe: p, num: r.num(id)}
+	rare.withs[k] = withNote{probe: p, num: r.num(id)}
 }
 
 // NoteCatch records that the binding of catch clause c is in slot.
@@ -818,38 +884,40 @@ func (r *Record) NoteHead(d *ast.VarDecl, slot uint32) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Heads == nil {
-		r.Heads = map[int32][]uint32{}
+	rare := r.rareOf()
+	if rare.heads == nil {
+		rare.heads = map[int32][]uint32{}
 	}
 	if r.checked != nil {
 		r.check(kHead, identKey{start: int32(d.Start)}, unsafe.Pointer(d))
 	}
-	r.Heads[int32(d.Start)] = append(r.Heads[int32(d.Start)], slot)
+	rare.heads[int32(d.Start)] = append(rare.heads[int32(d.Start)], slot)
 }
 
 // HeadsOf is the bindings of for-of or for-in head d's dead-zone
 // environment (NoteHead).
 func (r *Record) HeadsOf(d *ast.VarDecl) []uint32 {
-	return r.Heads[int32(d.Start)]
+	return r.read().heads[int32(d.Start)]
 }
 
 func (r *Record) NoteCatch(c *ast.CatchClause, slot uint32) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Catches == nil {
-		r.Catches = map[int32]uint32{}
+	rare := r.rareOf()
+	if rare.catches == nil {
+		rare.catches = map[int32]uint32{}
 	}
 	if r.checked != nil {
 		r.check(kCatch, identKey{start: int32(c.Start)}, unsafe.Pointer(c))
 	}
-	r.Catches[int32(c.Start)] = slot
+	rare.catches[int32(c.Start)] = slot
 }
 
 // CatchOf is the slot of catch clause c's binding (NoteCatch), and whether
 // the record has one.
 func (r *Record) CatchOf(c *ast.CatchClause) (uint32, bool) {
-	slot, ok := r.Catches[int32(c.Start)]
+	slot, ok := r.read().catches[int32(c.Start)]
 	return slot, ok
 }
 
@@ -858,19 +926,23 @@ func (r *Record) NoteFreeze(id *ast.Ident) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Freezes == nil {
-		r.Freezes = map[identKey]bool{}
+	rare := r.rareOf()
+	if rare.freezes == nil {
+		rare.freezes = map[identKey]bool{}
 	}
 	k := r.keyOf(id)
 	if r.checked != nil {
 		r.check(kFreeze, k, unsafe.Pointer(id))
 	}
-	r.Freezes[k] = true
+	rare.freezes[k] = true
 }
 
 // Frozen reports whether read id is followed by a str_freeze (NoteFreeze).
 func (r *Record) Frozen(id *ast.Ident) bool {
-	return r.Freezes != nil && r.Freezes[r.keyOf(id)]
+	// Most functions have no freezes: the key, whose name may be hashed,
+	// is made only for one that has.
+	f := r.read().freezes
+	return len(f) != 0 && f[r.keyOf(id)]
 }
 
 // NoteRead records a read of id.
@@ -918,11 +990,12 @@ func (r *Record) NoteDebug(pos int32, idx uint32, debugger bool) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Debugs == nil {
-		r.Debugs = map[int32]DebugMark{}
+	rare := r.rareOf()
+	if rare.debugs == nil {
+		rare.debugs = map[int32]DebugMark{}
 	}
-	if _, ok := r.Debugs[pos]; !ok {
-		r.Debugs[pos] = DebugMark{idx, debugger}
+	if _, ok := rare.debugs[pos]; !ok {
+		rare.debugs[pos] = DebugMark{idx, debugger}
 	}
 }
 
@@ -932,10 +1005,11 @@ func (r *Record) NoteUnmarked(slot uint32) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Unmarked == nil {
-		r.Unmarked = map[uint32]bool{}
+	rare := r.rareOf()
+	if rare.unmarked == nil {
+		rare.unmarked = map[uint32]bool{}
 	}
-	r.Unmarked[slot] = true
+	rare.unmarked[slot] = true
 }
 
 // NoteTemplate records that tagged template q's site is idx.
@@ -943,19 +1017,20 @@ func (r *Record) NoteTemplate(q *ast.TemplateLit, idx uint32) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Templates == nil {
-		r.Templates = map[int32]uint32{}
+	rare := r.rareOf()
+	if rare.templates == nil {
+		rare.templates = map[int32]uint32{}
 	}
 	if r.checked != nil {
 		r.check(kTemplate, identKey{start: int32(q.Start)}, unsafe.Pointer(q))
 	}
-	r.Templates[int32(q.Start)] = idx
+	rare.templates[int32(q.Start)] = idx
 }
 
 // TemplateOf is tagged template q's site (NoteTemplate), and whether the
 // record has one.
 func (r *Record) TemplateOf(q *ast.TemplateLit) (uint32, bool) {
-	idx, ok := r.Templates[int32(q.Start)]
+	idx, ok := r.read().templates[int32(q.Start)]
 	return idx, ok
 }
 
@@ -1004,18 +1079,19 @@ func (r *Record) NoteClass(cls *ast.ClassLit, cr *ClassRec) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Classes == nil {
-		r.Classes = map[int32]*ClassRec{}
+	rare := r.rareOf()
+	if rare.classes == nil {
+		rare.classes = map[int32]*ClassRec{}
 	}
 	if r.checked != nil {
 		r.check(kClass, identKey{start: int32(cls.Start)}, unsafe.Pointer(cls))
 	}
-	r.Classes[int32(cls.Start)] = cr
+	rare.classes[int32(cls.Start)] = cr
 }
 
 // ClassOf is what the walk made of class cls (NoteClass), or nil.
 func (r *Record) ClassOf(cls *ast.ClassLit) *ClassRec {
-	return r.Classes[int32(cls.Start)]
+	return r.read().classes[int32(cls.Start)]
 }
 
 // NotePrivate records where private name pn's key is.
@@ -1023,22 +1099,23 @@ func (r *Record) NotePrivate(pn *ast.PrivateName, res Res) {
 	if r == nil || r.quiet > 0 {
 		return
 	}
-	if r.Privates == nil {
-		r.Privates = map[int32]Res{}
+	rare := r.rareOf()
+	if rare.privates == nil {
+		rare.privates = map[int32]Res{}
 	}
 	if r.checked != nil {
 		r.check(kPrivate, identKey{start: int32(pn.Start)}, unsafe.Pointer(pn))
 	}
-	if old, ok := r.Privates[int32(pn.Start)]; ok && old != res {
+	if old, ok := rare.privates[int32(pn.Start)]; ok && old != res {
 		r.Bail = true
 	}
-	r.Privates[int32(pn.Start)] = res
+	rare.privates[int32(pn.Start)] = res
 }
 
 // PrivateOf is where private name pn's key is (NotePrivate), and whether
 // the record has it.
 func (r *Record) PrivateOf(pn *ast.PrivateName) (Res, bool) {
-	res, ok := r.Privates[int32(pn.Start)]
+	res, ok := r.read().privates[int32(pn.Start)]
 	return res, ok
 }
 

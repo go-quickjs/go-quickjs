@@ -10,7 +10,7 @@ import (
 // function declarations are the global object's, its let, const and class
 // declarations the global lexical environment's, and what it binds is
 // declared before its first statement runs, in the order the walk records it
-// (Record.Top): each declaration a cold operation that does what its Op
+// (Record.NoteTop): each declaration a cold operation that does what its Op
 // says. Its value is its completion value, which
 // each expression statement sets and each statement that may produce none
 // resets, in a register of its own.
@@ -40,7 +40,7 @@ func CompileTop(body []ast.Stmt, fn *bytecode.Function, rec *Record) *bytecode.R
 // form makes it.
 func (g *gen) topBody() {
 	g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(g.completion), 0, 0))
-	for _, t := range g.rec.Top {
+	for _, t := range g.rec.topOps() {
 		g.at(int(t.Pos))
 		name := g.name16(t.Name)
 		flag := uint16(t.Flag)

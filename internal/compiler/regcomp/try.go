@@ -796,7 +796,7 @@ func (g *gen) freshCatch(c *ast.CatchClause, reg int) {
 
 // headTDZ puts the bindings a for-of or for-in loop's head's expression
 // sees in their dead zone, an environment of their own
-// (Record.Heads), in it, where a closure there may read them.
+// (Record.NoteHead), in it, where a closure there may read them.
 func (g *gen) headTDZ(left ast.Node) {
 	d, ok := left.(*ast.VarDecl)
 	if !ok {

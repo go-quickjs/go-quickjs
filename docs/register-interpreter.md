@@ -375,9 +375,12 @@ identifier and declaration as it goes (`regcomp.Record`,
 `internal/compiler/regrecord.go`), and the backend reads that record
 rather than resolving names again. The record also carries the decisions
 made with the scopes: which additions are appends to a local's string
-(`Appends`, `Freezes`), which function expressions a loop makes once
+(`NoteAppend`, `NoteFreeze`), which function expressions a loop makes once
 (`Reused`), each catch clause's slot, which calls are in tail position,
-top-level code's declarations.
+top-level code's declarations. What few functions have -- appends, catch
+clauses, evals, with probes, classes, a debugger's stops, more than one
+tail call -- is in a part of the record made at its first use, so that
+every function's record stays small.
 
 **Positions.** `RegCode.Lines` is each instruction's source position, an
 entry where it changes, -1 for an instruction that has none, and

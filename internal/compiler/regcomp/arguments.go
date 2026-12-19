@@ -44,7 +44,7 @@ func (g *gen) argumentsAliases() *argumentsAliases {
 	fn := g.fn
 	notes := g.rec.argumentsNotes()
 	if notes == nil || !fn.UsesArguments || fn.ForwardsArguments || !fn.HasSimpleParams || fn.HasRest ||
-		fn.Async || fn.Generator || fn.TopLevel || fn.Debug != nil || len(g.rec.Evals) != 0 || len(g.rec.Withs) != 0 {
+		fn.Async || fn.Generator || fn.TopLevel || fn.Debug != nil || g.rec.hasEvals() || g.rec.hasWiths() {
 		return nil
 	}
 	root := -1

@@ -403,7 +403,7 @@ const (
 	// once, its values evaluated before it, which nothing can tell apart.
 	RNewObjectLit
 	// RAppend: R[A] = R[A] + R[B], an addition to a local the walk found
-	// an append (regcomp's Record.Appends): the string the local
+	// an append (regcomp's Record.NoteAppend): the string the local
 	// alone holds grown in place where it can be (the VM's strAppend),
 	// anything else added as RAdd adds it. Its value is the local's.
 	RAppend

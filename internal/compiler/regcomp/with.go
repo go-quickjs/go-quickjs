@@ -8,7 +8,7 @@ import (
 // A name inside a with statement's body, or in a function with a direct
 // eval that may declare it, is compiled as a probe of the with objects and
 // the eval's variables in scope -- the innermost Limit of them
-// (Record.Withs) -- that sets a found flag, and a
+// (Record.NoteWith) -- that sets a found flag, and a
 // branch around the static access the record resolved. The probes are cold
 // operations, each with the name and the limit, the flag's register in
 // Aux: with_get, with_get_this, with_delete and with_set read, call, delete
@@ -31,7 +31,7 @@ type withRef struct{ base, flag int }
 // probedNames sets aside the static resolution of each name the record
 // says a probe precedes, its resolution ResWith from here (gen.withs).
 func (g *gen) probedNames() {
-	for k, p := range g.rec.Withs {
+	for k, p := range g.rec.withs() {
 		w := &withName{probe: p.probe}
 		if res, ok := g.rec.readOf(k, p.num); ok {
 			w.read, w.hasRead = res, true
