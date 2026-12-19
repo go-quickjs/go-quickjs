@@ -6731,6 +6731,38 @@ without the store:
   +4.9%, +5.6%, the cost of the C2 compiles' own code (Gameboy's 14,
   their code 4.8% larger): a compile with no C2 loop does no more work,
   Typescript's run executing 0.02% more instructions in all.
+  The register budget is exact since (2026-12-19): every call of Go goes
+  through one pair of hooks that store the register back and empty it
+  after, a loop's blocks that return or exit store it, the cold paths a
+  loop's cold path adds go on in the context they were made in, the
+  routines its paths share outside every loop; the emission check, where
+  `mir.CheckBudgets` is set (the tests, the `quickjs_verify` build,
+  `QJS_JIT_STRESS`'s check), takes the register's loops as states of
+  their own and panics at a way in or out of their code that does not
+  keep the count.
+  `TestJITBudgetInRegisterCounted` compares the work Go counts, what it
+  reads at every call of Go and the counter after with the same code
+  counting in memory, exactly, where it had accepted 90% of the work;
+  mutations of the stores, loads and hooks fail it (12 of 13 on amd64, 8
+  of 9 on arm64) but two equivalent ones: a refusal sent through the
+  budget's store (in such a loop only the saving routine's calls can be
+  refused, and it restores the register to the value the call stored),
+  and a loop's exit without the store (only a loop of its header alone,
+  entered by edges that empty the register, exits from its own block).
+  Checked in every compile of the six suites, no register's loop leaves
+  its count, and the code is the same size. A first build checked them in
+  every compile: emission was 11.8% slower than the base on Gameboy and
+  7.9% on Mandreel, which has no C2 loop (Ryzen 5 3600), so the check
+  became a check mode, which costs a compile with no C2 loop nothing; it
+  walks only the jumps of a loop's code, noted as the code is emitted.
+  As a check mode it fails a test where the refusals had hidden three
+  ways in tests' compiles: routines emitted in a loop's context, a cold
+  path's cold paths given its loop after it had left it, and an edge into
+  a header entered by its back edge alone storing the budget after the
+  header's poll.
+  arm64's check had walked no jump (its branch log was cleared before it
+  was read); it does now, and refuses no C2 loop of the six suites under
+  qemu.
 
 ### Stage 8: allocation and final shapes
 

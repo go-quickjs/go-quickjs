@@ -236,6 +236,8 @@ type core struct {
 	// ID, 1 plus the index of the one a block is in, or 0.
 	c2s  []c2Loop
 	c2Of []int
+	// c2Bud is what c2Check found first of a budget loop's ways (c2Why).
+	c2Bud string
 	// c2Off are the headers, by block ID, of the loops an earlier emission
 	// of the function found to leave their count by a way C2 does not
 	// charge (c2Check), which this one has poll without it.
@@ -265,6 +267,10 @@ type core struct {
 	snapRegsSet bool
 }
 
+// noBudget is a cold path's budget where none was set for it
+// (setBudget): it takes the budget in force as it is emitted.
+const noBudget = -2
+
 // budget is an innermost loop that calls nothing (findBudgets): its back
 // edges count the interpreter's back-edge budget (abi.Context's BackEdges)
 // in a register of its own, loaded where the loop is entered and stored
@@ -274,11 +280,12 @@ type core struct {
 // store-to-load forwarding made the bound of tight loops (loop_sum's
 // several cycles a turn), and whose cost hung on where the loop landed.
 // v is the register's value, made for the allocator (no SSA value): if it
-// is spilled, the loop counts in memory as any other.
-// noBudget is a cold path's budget where none was set for it
-// (setBudget): it takes the budget in force as it is emitted.
-const noBudget = -2
-
+// is spilled, the loop counts in memory as any other. Every way into and
+// out of the loop's code keeps the count by construction -- every call of
+// Go goes through goLeave and goBack, every exit's stub through
+// budgetReal, every edge out and every block that leaves the code through
+// budgetFlush -- which the emission check proves where CheckBudgets says
+// (c2Check).
 type budget struct {
 	header *ssa.Block
 	v      *ssa.Value
@@ -391,7 +398,7 @@ func (c *core) findBudgets() {
 			c.addC2(l, body)
 		}
 		// The body's blocks are those whose mark in the table is h's.
-		if !ok || c.turnChain(h, body, n.star, r, &chains) >= counterChain {
+		if !ok || c.opts.NoBudgetRegs || c.turnChain(h, body, n.star, r, &chains) >= counterChain {
 			if c2 {
 				c.c2s[len(c.c2s)-1].budget = -1
 			}
@@ -1368,10 +1375,11 @@ type Code struct {
 	Bytes   []byte
 	Entries map[int]int
 	// C2Loops counts the loops whose back edges poll by their induction
-	// variable (c2Loop), and C2Refused those the compile emitted again
-	// polling in memory, which left by a way their poll did not charge
-	// (c2Check).
-	C2Loops, C2Refused int
+	// variable (c2Loop), RegBudgets those that count their budget in a
+	// register (budget), and C2Refused the C2 loops the compile emitted
+	// again polling in memory, which a way in or out of their code did not
+	// keep the count of (c2Check).
+	C2Loops, RegBudgets, C2Refused int
 	// CallEntry is the offset of the code's call entry, where native
 	// callers jump (abi.Context's ReturnTo says how), or -1 for none: the
 	// frame and the context the function runs in made once, here, not at
@@ -2123,9 +2131,12 @@ func (c *core) lastEmitted(b *ssa.Block, v *ssa.Value) bool {
 // to a block of its own. Stored there, not on the edge, the edge moves
 // nothing and the loop's test jumps straight to the block: the edge's
 // code, out of line (leaves), had cost a loop entered for few turns a
-// jump there and one back each time it left.
+// jump there and one back each time it left. Not a loop's header, which
+// a back edge goes to, polling on the way, as an outer loop's entered by
+// its back edge alone: the poll, Go's, comes before the block's start,
+// and the budget is stored on the edge before it.
 func (c *core) flushIn(b *ssa.Block) int {
-	if len(b.Preds) != 1 || c.loopBudget(b) >= 0 {
+	if len(c.budgets) == 0 || len(b.Preds) != 1 || b.LoopHeader || c.loopBudget(b) >= 0 {
 		return -1
 	}
 	if f := c.loopBudget(b.Preds[0]); f >= 0 && c.budgetReg(f) >= 0 {
@@ -7013,8 +7024,11 @@ func Compile(f *ssa.Func, enc abi.Encoding) (*Code, error) {
 type Options struct {
 	Annotate, CheckAllocations, TableExits bool
 	// NoC2 has every loop poll as it would without its induction
-	// variable's poll (c2Loop): for a test's comparison.
-	NoC2 bool
+	// variable's poll (c2Loop), and NoBudgetRegs every loop count its
+	// budget in memory (budget): for a test's comparison.
+	NoC2, NoBudgetRegs bool
+	// CheckBudgets is the package's CheckBudgets, for this compile.
+	CheckBudgets bool
 	// Timing is what the compile's phases are timed in (the package's
 	// Timing), or nil.
 	Timing *Times
@@ -7022,7 +7036,7 @@ type Options struct {
 
 // Settings are the switches the package's variables say now.
 func Settings() Options {
-	return Options{Annotate: Annotate, CheckAllocations: CheckAllocations, TableExits: TableExits, Timing: Timing}
+	return Options{Annotate: Annotate, CheckAllocations: CheckAllocations, CheckBudgets: CheckBudgets, TableExits: TableExits, Timing: Timing}
 }
 
 // lap ends phase p of the compile, if it is timed (Options.Timing).

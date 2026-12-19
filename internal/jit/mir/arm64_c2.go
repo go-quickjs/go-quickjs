@@ -17,10 +17,53 @@ import (
 
 // blockCtx is amd64's.
 func (c *a64Compiler) blockCtx(b *ssa.Block) int {
+	if len(c.budgets) == 0 && len(c.c2s) == 0 {
+		return -1
+	}
 	if k := c.loopBudget(b); k >= 0 && c.budgetReg(k) >= 0 {
 		return k
 	}
+	if k := c.flushIn(b); k >= 0 {
+		return k
+	}
 	return c.c2EntryCtx(b)
+}
+
+// goLeave, goBack, leaveLoop, refused and realStub are amd64's.
+func (c *a64Compiler) refused() {
+	if c.budget >= 0 {
+		c.setOut(true)
+	}
+}
+
+func (c *a64Compiler) leaveLoop() {
+	if r := c.budgetReg(c.budget); r >= 0 {
+		c.budgetFlush(arm64.Reg(r))
+		c.setBudget(-1)
+		c.setOut(false)
+	}
+}
+
+func (c *a64Compiler) goLeave() bool {
+	if r := c.budgetReg(c.budget); r >= 0 {
+		c.budgetFlush(arm64.Reg(r))
+		return true
+	}
+	return c.c2Leave()
+}
+
+func (c *a64Compiler) goBack(left bool) {
+	if r := c.budgetReg(c.budget); r >= 0 && left {
+		c.budgetStart(arm64.Reg(r))
+	}
+	c.c2Back(left)
+}
+
+func (c *a64Compiler) realStub(l arm64.Label) arm64.Label {
+	if real, ok := c.budgetReal[l]; ok {
+		return real
+	}
+	return l
 }
 
 // c2I is amd64's: the register the turn's i of C2 context ctx is in, p's,
@@ -264,14 +307,18 @@ func (c *a64Compiler) c2Wrapper(w *a64C2Wrap) {
 }
 
 // c2Want is amd64's.
-func (c *a64Compiler) c2Want(catch bool) {
+func (c *a64Compiler) c2Want(catch, kept bool) {
 	if c.c2Bad == nil {
 		return
 	}
+	st := c.c2State(c.budget, false)
+	if c.budget >= 0 && !kept {
+		st = -1
+	}
 	if catch {
-		c.c2CatchWants = append(c.c2CatchWants, c2State(c.budget, false))
+		c.c2CatchWants = append(c.c2CatchWants, st)
 	} else {
-		c.c2Wants = append(c.c2Wants, c2State(c.budget, false))
+		c.c2Wants = append(c.c2Wants, st)
 	}
 }
 
@@ -333,30 +380,51 @@ func (c *a64Compiler) c2Cold(it *a64Cold) {
 
 // setCtx, setOut and c2Mark are amd64's.
 func (c *a64Compiler) setCtx(b int) {
+	if c.coldFrom >= 0 {
+		c.giveCold()
+	}
 	c.budget = b
-	c.c2Mark()
+	if c.c2Bad != nil {
+		c.c2Mark()
+	}
 }
 
 func (c *a64Compiler) setOut(out bool) {
 	c.c2Out = out
-	c.c2Mark()
+	if c.c2Bad != nil {
+		c.c2Mark()
+	}
 }
 
 func (c *a64Compiler) c2Mark() {
-	if c.c2Bad == nil {
-		return
-	}
-	st, was := c2State(c.budget, c.c2Out), int32(-1)
-	if n := len(c.c2Line); n > 0 {
-		was = c.c2Line[n-1].st
-	}
+	st, was := c.c2State(c.budget, c.c2Out), c.c2St
 	if st == was {
 		return
 	}
+	c.c2St = st
 	if len(c.c2Binds) != 0 {
 		c.c2TagBinds(was)
 	}
 	c.c2Line = append(c.c2Line, c2Mark{int32(c.a.Len()), st})
+	if st < 0 {
+		c.a.Binds, c.a.Leaves, c.a.Branches = nil, nil, nil
+	} else {
+		c.a.Binds, c.a.Leaves, c.a.Branches = &c.c2Binds, &c.c2Leaves, &c.c2Jumps
+	}
+}
+
+// c2State is amd64's.
+func (c *a64Compiler) c2State(ctx int, out bool) int32 {
+	switch {
+	case out:
+		return -1
+	case ctx >= 0:
+		if !c.budgetsChecked {
+			return -1
+		}
+		return int32(len(c.c2s) + ctx)
+	}
+	return int32(c2LoopOf(ctx))
 }
 
 // c2TagBinds gives the labels bound since the last change of the code's
@@ -399,7 +467,7 @@ func (c *a64Compiler) c2Check() []int {
 	c.c2TagBinds(last)
 	tags := c.c2Tags
 	for _, w := range c.c2WrapAt {
-		tags[w.l] = c2State(int(w.ctx), false) + 2
+		tags[w.l] = c.c2State(int(w.ctx), false) + 2
 	}
 	tag := func(l arm64.Label) int32 {
 		if int(l) < len(tags) && tags[l] != 0 {
@@ -412,43 +480,52 @@ func (c *a64Compiler) c2Check() []int {
 			c.c2Bad[k] = true
 		}
 	}
-	j, from := 0, int32(-1)
-	jumps := 0
-	c.a.Jumps(func(pos int, l arm64.Label) {
-		jumps++
+	// As amd64's: the jumps of the stretches in a loop's state, which
+	// alone the assembler noted (c2Mark).
+	j, from, c2Jumps := 0, int32(-1), 0
+	for _, jp := range c.c2Jumps {
+		pos, l := int(jp.At), jp.L
 		for j < len(line) && int(line[j].pos) <= pos {
 			from = line[j].st
 			j++
 		}
+		if c.c2LoopState(from) {
+			c2Jumps++
+		}
 		if to := tag(l); from != to && !c.c2Routine(l) {
+			c.c2Why(from, to, "a jump at", pos)
 			bad(from)
 			bad(to)
 		}
-	})
-	c.steps += jumps + len(line)
+	}
+	c.steps += c2Jumps + c.c2CheckSteps(line)
 	for _, pos := range c.c2Leaves {
+		c.c2Why(at(int(pos)), -1, "a way out through a register or a return at", int(pos))
 		bad(at(int(pos)))
 	}
 	for i, g := range c.goFails {
 		if w := c.c2Wants[i]; tag(g.to) != w {
+			c.c2Why(w, tag(g.to), "a refusal's or a catch's way back from the call at", c.a.Offset(g.back))
 			bad(w)
 			bad(tag(g.to))
 		}
 	}
 	for i, g := range c.goCatches {
 		if w := c.c2CatchWants[i]; tag(g.to) != w {
+			c.c2Why(w, tag(g.to), "a refusal's or a catch's way back from the call at", c.a.Offset(g.back))
 			bad(w)
 			bad(tag(g.to))
 		}
 	}
 	for _, k := range c.conts {
+		c.c2Why(tag(k.cont), tag(k.lazy), "a native call's continuation", 0)
 		bad(tag(k.cont))
 		bad(tag(k.lazy))
 	}
 	var off []int
 	for k, b := range c.c2Bad {
 		if b {
-			off = append(off, c.c2s[k].header.ID)
+			off = append(off, c.offHeader(k))
 		}
 	}
 	return off

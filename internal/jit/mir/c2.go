@@ -1,6 +1,7 @@
 package mir
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -182,6 +183,44 @@ func (c *core) addC2(l c2Loop, body []*ssa.Block) {
 	}
 }
 
+// regBudgets is how many budget loops count in a register.
+func (c *core) regBudgets() int {
+	n := 0
+	for i := range c.budgets {
+		if c.budgetReg(i) >= 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// budgetChecks reports whether the emission check takes the loops that
+// count their budget in a register (CheckBudgets, or the quickjs_verify
+// build) and the compile has one.
+func (c *core) budgetChecks() bool {
+	return (c.opts.CheckBudgets || verifyBudgets) && c.regBudgets() > 0
+}
+
+// offHeader is the header, by block ID, of the C2 loop of c2Check's
+// state k (c2State), or panics where k is a budget loop's, which the
+// check takes where CheckBudgets says alone.
+func (c *core) offHeader(k int) int {
+	if k < len(c.c2s) {
+		return c.c2s[k].header.ID
+	}
+	panic(&AllocationError{Msg: fmt.Sprintf("the loop at b%d counts its budget in a register, and a way into or out of its code does not keep the count: %s", c.budgets[k-len(c.c2s)].header.ID, c.c2Bud)})
+}
+
+// c2Why notes, the first time a budget loop's state is one of from and to,
+// what c2Check found of it (offHeader's panic): a way, of what at pos, from
+// the state from to the state to.
+func (c *core) c2Why(from, to int32, what string, pos int) {
+	if c.c2Bud != "" || from < int32(len(c.c2s)) && to < int32(len(c.c2s)) {
+		return
+	}
+	c.c2Bud = fmt.Sprintf("%s %d, from state %d to %d (C2 loops %d)", what, pos, from, to, len(c.c2s))
+}
+
 // decideC2 says, once the function is allocated, which C2 loops take it:
 // those whose budget has no register, whose p has one, whose x and a have
 // locations of their own, and which the compile has not refused (Options'
@@ -231,4 +270,34 @@ func (c *core) c2EntryCtx(b *ssa.Block) int {
 		return c2Ctx(k, c2AtX)
 	}
 	return c2Ctx(k, c2AtP)
+}
+
+// c2LoopState reports whether st, a code's state (c2State), is a C2
+// loop's: not -1, outside every loop's count, nor a budget's in a
+// register, which the check tells apart only where CheckBudgets or the
+// quickjs_verify build says.
+func (k *core) c2LoopState(st int32) bool { return st >= 0 && int(st) < len(k.c2s) }
+
+// c2CheckSteps is the compile's steps of c2Check's look at line, the
+// code's changes of state (c2Mark): the C2 loops' alone, as a compile
+// that checks no budget's register (CheckBudgets, quickjs_verify) has
+// them -- a change into a C2 loop's state, and the first out of it, which
+// such a compile has into -1 where this one may have into a budget's. The
+// budgets' check is the tests' and the verifier's, not the compile's: its
+// changes and jumps had counted too, and a build with the verifier's tag,
+// whose steps TestJITCompileWork holds, made 10.8 times loops400's
+// emission steps.
+func (k *core) c2CheckSteps(line []c2Mark) int {
+	n, in := 0, false
+	for _, m := range line {
+		switch {
+		case k.c2LoopState(m.st):
+			n++
+			in = true
+		case in:
+			n++
+			in = false
+		}
+	}
+	return n
 }

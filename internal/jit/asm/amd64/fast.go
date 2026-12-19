@@ -374,6 +374,9 @@ func (a *Asm) EmitStubStoreAt(back Label, ctxOff int32) {
 		}
 	} else {
 		b[8], b[9], b[10], b[11], b[12], b[13] = 0x0F, 0x84, 0, 0, 0, 0
+		if a.JumpLog != nil {
+			a.branch(n+8, back)
+		}
 		if a.Sized {
 			a.fixAt(back, fixJcc32, 0, n+10)
 		} else {
@@ -429,6 +432,9 @@ func (a *Asm) EmitStoreNumPtr(off int32, marking, done Label) {
 		i += 8
 	}
 	a.buf = a.buf[:n+i]
+	if a.JumpLog != nil {
+		a.branch(jAt-2, marking)
+	}
 	a.fixAt(marking, fixJcc32, 0, jAt)
 	a.Bind(done)
 }

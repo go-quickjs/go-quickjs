@@ -35,8 +35,9 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
-// Every compile checks its register allocation (mir.CheckAllocations).
-func init() { mir.CheckAllocations = true }
+// Every compile checks its register allocation (mir.CheckAllocations) and
+// its budget registers' ways (mir.CheckBudgets).
+func init() { mir.CheckAllocations, mir.CheckBudgets = true, true }
 
 var (
 	x86Reserved  = regexp.MustCompile(`\b(RSP|ESP|SP|SPL|RBP|EBP|BP|BPL|R14|R14L|R14W|R14B|R14D)\b`)

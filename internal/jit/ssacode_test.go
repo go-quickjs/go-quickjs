@@ -28,9 +28,10 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
-// Every compile checks its register allocation (mir.CheckAllocations): a
-// setting of the test binary's, made before any test runs.
-func init() { mir.CheckAllocations = true }
+// Every compile checks its register allocation (mir.CheckAllocations) and
+// its budget registers' ways (mir.CheckBudgets): settings of the test
+// binary's, made before any test runs.
+func init() { mir.CheckAllocations, mir.CheckBudgets = true, true }
 
 // compileAlone compiles f with the switches opts in no workspace, as
 // mir.Compile does with the package's.

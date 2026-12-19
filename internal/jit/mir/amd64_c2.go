@@ -10,13 +10,76 @@ import (
 )
 
 // blockCtx is the context block b's code is emitted in (compiler's
-// budget): its budget loop's, where the loop counts in a register; its C2
-// loop's at its start (c2EntryCtx); or none, -1.
+// budget): its budget loop's, where the loop counts in a register, or the
+// loop's whose way out it is where it stores that loop's budget back
+// (flushIn); its C2 loop's at its start (c2EntryCtx); or none, -1.
 func (c *compiler) blockCtx(b *ssa.Block) int {
+	if len(c.budgets) == 0 && len(c.c2s) == 0 {
+		return -1
+	}
 	if k := c.loopBudget(b); k >= 0 && c.budgetReg(k) >= 0 {
 		return k
 	}
+	if k := c.flushIn(b); k >= 0 {
+		return k
+	}
 	return c.c2EntryCtx(b)
+}
+
+// goLeave readies a call of Go from here: in a loop that counts its budget
+// in a register, the register stored back (budgetFlush), Go's to read and
+// change, using scratchB; in a C2 loop, the turn's i left for Go
+// (c2Leave). It reports whether it did either, which goBack, where the
+// call comes back, takes: the register read again at the next back edge
+// (budgetStart), the C2 loop's count charged in again. Every call of Go
+// native code makes goes through them, and c2Check proves it.
+func (c *compiler) goLeave() bool {
+	if r := c.budgetReg(c.budget); r >= 0 {
+		c.budgetFlush(amd64.Reg(r))
+		return true
+	}
+	return c.c2Leave()
+}
+
+func (c *compiler) goBack(left bool) {
+	if r := c.budgetReg(c.budget); r >= 0 && left {
+		c.budgetStart(amd64.Reg(r))
+	}
+	c.c2Back(left)
+}
+
+// leaveLoop stores the budget back where a block of a loop that counts it
+// in a register leaves the code -- a return, an exit, a generator's yield
+// from a loop of its header alone, whose turn Go's resumption goes on
+// with -- as an edge out of the loop does.
+func (c *compiler) leaveLoop() {
+	if r := c.budgetReg(c.budget); r >= 0 {
+		c.budgetFlush(amd64.Reg(r))
+		c.setBudget(-1)
+		c.setOut(false)
+	}
+}
+
+// refused has the code that follows, where Go sends a refusal of a call
+// made in a loop that counts its budget in a register, have the budget
+// stored back (setOut): the call stored it for Go (goLeave), which holds
+// it, and the code goes on to the exit's own stub past the budget's store
+// (realStub). A C2 loop's refusal comes back in its loop's count, which
+// Go gave back (C2Give).
+func (c *compiler) refused() {
+	if c.budget >= 0 {
+		c.setOut(true)
+	}
+}
+
+// realStub is where Go sends a refusal of a call made at exit stub l: in a
+// loop that counts its budget in a register, the exit's own stub past the
+// budget's store (budgetReal), the budget Go's since the call (goLeave).
+func (c *compiler) realStub(l amd64.Label) amd64.Label {
+	if real, ok := c.budgetReal[l]; ok {
+		return real
+	}
+	return l
 }
 
 // c2I is the register the turn's i of C2 context ctx is in (c2Loop):
@@ -318,16 +381,24 @@ func (c *compiler) c2Wrapper(w *c2Wrap) {
 }
 
 // c2Want notes, for c2Check, the state Go comes back in at the way of the
-// refusal (goFails) or the catch (goCatches) the code listed last: the
-// call's, the turns Go took given back (c2Leave).
-func (c *compiler) c2Want(catch bool) {
+// refusal (goFails) or the catch (goCatches) the code listed last: a C2
+// loop's call's, the turns Go took given back (c2Leave); in a loop that
+// counts its budget in a register, the budget stored back, Go's (goLeave,
+// realStub, refused) -- or, where kept, the call's: Go comes back to the
+// call's own code with every register as at the call, and, having done
+// nothing, leaves the counter as the call stored it from the register.
+func (c *compiler) c2Want(catch, kept bool) {
 	if c.c2Bad == nil {
 		return
 	}
+	st := c.c2State(c.budget, false)
+	if c.budget >= 0 && !kept {
+		st = -1
+	}
 	if catch {
-		c.c2CatchWants = append(c.c2CatchWants, c2State(c.budget, false))
+		c.c2CatchWants = append(c.c2CatchWants, st)
 	} else {
-		c.c2Wants = append(c.c2Wants, c2State(c.budget, false))
+		c.c2Wants = append(c.c2Wants, st)
 	}
 }
 
@@ -404,33 +475,43 @@ func (c *compiler) c2Cold(it *amd64Cold) {
 // budget), and setOut have a C2 loop's count charged out there if out
 // (c2Out), each noted for c2Check.
 func (c *compiler) setCtx(b int) {
+	if c.coldFrom >= 0 {
+		c.giveCold()
+	}
 	c.budget = b
-	c.c2Mark()
+	if c.c2Bad != nil {
+		c.c2Mark()
+	}
 }
 
 func (c *compiler) setOut(out bool) {
 	c.c2Out = out
-	c.c2Mark()
+	if c.c2Bad != nil {
+		c.c2Mark()
+	}
 }
 
 // c2Mark notes where the code's state for c2Check changes (c2State): at
 // which byte, and the labels bound since the last change, in the state
 // they were bound in (c2TagBinds).
 func (c *compiler) c2Mark() {
-	if c.c2Bad == nil {
-		return
-	}
-	st, was := c2State(c.budget, c.c2Out), int32(-1)
-	if n := len(c.c2Line); n > 0 {
-		was = c.c2Line[n-1].st
-	}
+	st, was := c.c2State(c.budget, c.c2Out), c.c2St
 	if st == was {
 		return
 	}
+	c.c2St = st
 	if len(c.c2Binds) != 0 {
 		c.c2TagBinds(was)
 	}
 	c.c2Line = append(c.c2Line, c2Mark{int32(c.a.Len()), st})
+	// The labels bound and the ways out taken outside every loop's count
+	// need no note: an untagged label is outside, and c2Check looks at
+	// neither there.
+	if st < 0 {
+		c.a.Binds, c.a.Leaves, c.a.JumpLog = nil, nil, nil
+	} else {
+		c.a.Binds, c.a.Leaves, c.a.JumpLog = &c.c2Binds, &c.c2Leaves, &c.c2Jumps
+	}
 }
 
 // c2TagBinds gives the labels bound since the last change of the code's
@@ -454,11 +535,19 @@ type c2Mark struct {
 	pos, st int32
 }
 
-// c2State is the C2 loop whose count is charged in where code is emitted
-// in context ctx, charged out if out, or -1.
-func c2State(ctx int, out bool) int32 {
-	if out {
+// c2State is the loop whose count is in the code's hands where code is
+// emitted in context ctx -- a C2 loop's count charged in, k, or a budget
+// in a register not stored back, len(c2s) plus its budget loop -- not if
+// out, or -1.
+func (c *compiler) c2State(ctx int, out bool) int32 {
+	switch {
+	case out:
 		return -1
+	case ctx >= 0:
+		if !c.budgetsChecked {
+			return -1
+		}
+		return int32(len(c.c2s) + ctx)
 	}
 	return int32(c2LoopOf(ctx))
 }
@@ -500,7 +589,7 @@ func (c *compiler) c2Check() []int {
 	c.c2TagBinds(last)
 	tags := c.c2Tags
 	for _, w := range c.c2WrapAt {
-		tags[w.l] = c2State(int(w.ctx), false) + 2
+		tags[w.l] = c.c2State(int(w.ctx), false) + 2
 	}
 	tag := func(l amd64.Label) int32 {
 		if int(l) < len(tags) && tags[l] != 0 {
@@ -513,48 +602,62 @@ func (c *compiler) c2Check() []int {
 			c.c2Bad[k] = true
 		}
 	}
-	// The jumps in their places' order, their states read on along the
-	// changes.
-	j, from := 0, int32(-1)
-	jumps := 0
-	c.a.Jumps(func(pos int, l amd64.Label) {
-		jumps++
+	// The jumps of each stretch of code in a loop's state, against their
+	// labels' states. A jump into a loop's code from code in no loop's
+	// state is not looked for: only an entry makes one, and every entry
+	// is an edge, which puts the code in the loop's state before it jumps
+	// (edge's budgetStart and c2Shared); the code outside the loops,
+	// most of a compile's, is not looked at.
+	// The assembler noted those jumps alone (c2Mark's JumpLog), each read
+	// against the change of state before it.
+	j, from, c2Jumps := 0, int32(-1), 0
+	for _, jp := range c.c2Jumps {
+		pos, l := int(jp.At), jp.L
 		for j < len(line) && int(line[j].pos) <= pos {
 			from = line[j].st
 			j++
 		}
+		if c.c2LoopState(from) {
+			c2Jumps++
+		}
 		if to := tag(l); from != to && !c.c2Routine(l) {
+			c.c2Why(from, to, "a jump at", pos)
 			bad(from)
 			bad(to)
 		}
-	})
-	// Each jump and each change looked at once (the compile's steps).
-	c.steps += jumps + len(line)
+	}
+	// Each jump and each change looked at once (the compile's steps): a C2
+	// loop's alone (c2CheckSteps).
+	c.steps += c2Jumps + c.c2CheckSteps(line)
 	for _, pos := range c.c2Leaves {
+		c.c2Why(at(int(pos)), -1, "a way out through a register or a return at", int(pos))
 		bad(at(int(pos)))
 	}
 	// Go comes back at a refusal's or a catch's way charged in, in the
 	// state of the call (c2Want).
 	for i, g := range c.goFails {
 		if w := c.c2Wants[i]; tag(g.to) != w {
+			c.c2Why(w, tag(g.to), "a refusal's or a catch's way back from the call at", c.a.Offset(g.back))
 			bad(w)
 			bad(tag(g.to))
 		}
 	}
 	for i, g := range c.goCatches {
 		if w := c.c2CatchWants[i]; tag(g.to) != w {
+			c.c2Why(w, tag(g.to), "a refusal's or a catch's way back from the call at", c.a.Offset(g.back))
 			bad(w)
 			bad(tag(g.to))
 		}
 	}
 	for _, k := range c.conts {
+		c.c2Why(tag(k.cont), tag(k.lazy), "a native call's continuation", 0)
 		bad(tag(k.cont))
 		bad(tag(k.lazy))
 	}
 	var off []int
 	for k, b := range c.c2Bad {
 		if b {
-			off = append(off, c.c2s[k].header.ID)
+			off = append(off, c.offHeader(k))
 		}
 	}
 	return off

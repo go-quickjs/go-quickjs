@@ -792,7 +792,6 @@ internal/vm/jit_bools_test.go TestJITRegBoolLiterals
 internal/vm/jit_bools_test.go TestJITRegBoolsNoDeopt
 internal/vm/jit_boolwhole_test.go TestJITRegBoolWholeRun
 internal/vm/jit_budget_test.go TestJITRegBudgetFreesUnused
-internal/vm/jit_budgetreg_test.go TestJITBudgetInRegisterCounted
 internal/vm/jit_builder_test.go TestJITPeeledStringBuilderFlat
 internal/vm/jit_builder_test.go TestJITPeeledStringBuilderStart
 internal/vm/jit_builder_test.go TestJITStringBuilderAnswers

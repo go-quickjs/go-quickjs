@@ -143,12 +143,30 @@ type Asm struct {
 	z       *zone.Zone
 	given   struct{ buf, labels, fixups int }
 	outgrew bool
-	// Binds, where set, has each label appended as it is bound, and
-	// Leaves where each jump through a register or memory and each return
-	// starts (Len), as it is emitted: for a check of where the code's
-	// control goes, with Jumps.
-	Binds  *[]Label
-	Leaves *[]int32
+	// Binds, where set, has each label appended as it is bound, Leaves
+	// where each jump through a register or memory and each return starts
+	// (Len), and JumpLog each jump to a label, where it starts and its
+	// label, as it is emitted: for a check of where the code's control
+	// goes, which may set them for some stretches of the code alone.
+	Binds   *[]Label
+	Leaves  *[]int32
+	JumpLog *[]Jump
+}
+
+// Jump is a jump to a label that JumpLog noted: where its instruction
+// starts, and the label.
+type Jump struct {
+	At int32
+	L  Label
+}
+
+// branch notes a jump to l, its instruction at at (JumpLog): out of
+// line, so that the jumps' emission stays as small as it was where no log
+// is kept.
+//
+//go:noinline
+func (a *Asm) branch(at int, l Label) {
+	*a.JumpLog = append(*a.JumpLog, Jump{int32(at), l})
 }
 
 // leave notes a jump through a register or memory, or a return (Leaves).
@@ -256,7 +274,7 @@ func (a *Asm) Reset() {
 	a.padJCCLoop, a.padded = false, false
 	a.padJCCFixups = 0
 	a.fuseStart, a.fuseEnd = 0, -1
-	a.Binds, a.Leaves = nil, nil
+	a.Binds, a.Leaves, a.JumpLog = nil, nil, nil
 }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
@@ -1371,6 +1389,9 @@ func (a *Asm) Ret() {
 // Jmp jumps to l.
 func (a *Asm) Jmp(l Label) {
 	n := len(a.buf)
+	if a.JumpLog != nil {
+		a.branch(n, l)
+	}
 	if cap(a.buf)-n < 16 {
 		a.room()
 	}
@@ -1500,6 +1521,9 @@ func (a *Asm) Quad(v uint64) { a.buf = binary.LittleEndian.AppendUint64(a.buf, v
 // Jcc jumps to l if c holds.
 func (a *Asm) Jcc(c Cond, l Label) {
 	n := len(a.buf)
+	if a.JumpLog != nil {
+		a.branch(n, l)
+	}
 	if cap(a.buf)-n < 16 {
 		a.room()
 	}

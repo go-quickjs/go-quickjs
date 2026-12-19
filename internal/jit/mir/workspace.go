@@ -148,6 +148,7 @@ type Workspace struct {
 		c2Bad    []bool
 		c2Binds  []amd64.Label
 		c2Leaves []int32
+		c2Jumps  []amd64.Jump
 		c2Line   []c2Mark
 		c2StubAt []c2StubOf
 		c2Rts    []c2Rt

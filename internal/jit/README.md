@@ -6960,6 +6960,35 @@ one loop. The pass is linear in the function however deep its loops nest,
 and its table is one entry a block, two with the second search. The `quickjs_verify` build checks it against
 a walk of each loop's own on every compile (`budgetsRef`).
 
+The register's count is the memory counter's, exactly. It is stored back
+(`budgetFlush`, a store only where a turn was taken) wherever the count
+leaves the code's hands: before every call of Go, through the one pair of
+hooks every call of Go native code makes goes through (`goLeave`,
+`goBack`, which empty the register after the call, so that the next back
+edge reads the counter Go left); at every edge out of the loop, or at the
+start of a block of its own a way out goes to (`flushIn`, not a loop's
+header, whose back edge polls before it); at a block of
+the loop that returns or exits, a generator's yield from a loop of its
+header alone among them (`leaveLoop`); and at every exit's stub, through a
+wrapper in front of the exit's own stub (`budgetReal`). A call Go refuses
+goes on at the exit's own stub, the count Go's since the call, or at the
+call's own code where Go restores every register, having done nothing,
+the register still the counter's. The cold paths a loop's code adds go on
+in its loop, those a cold path makes once outside it outside (`giveCold`),
+and the routines the code's paths share are emitted outside every loop.
+These ways keep the count by
+construction; where `mir.CheckBudgets` is set -- every test binary of the
+JIT's packages and the VM's, the `quickjs_verify` build and
+`QJS_JIT_STRESS`'s check -- the emission check that keeps C2's count
+(`c2Check`, below) proves it: code where the register holds turns not
+stored back is a state of its own, the store ends it, and a jump from code
+of the loop's state to code of another, a way out of the code through a
+register or a return in that state, or a refusal's way that does not match
+the call's panics (an `AllocationError`). A compile with no C2 loop makes
+no check otherwise, and spends nothing on it. `TestJITBudgetInRegisterCounted` compares the work Go counts,
+what it reads of the counter at every call of Go and the counter after with
+the same code counting in memory (`mir.Options.NoBudgetRegs`).
+
 A loop whose budget is not in a register, that calls no function (an
 await's call aside: its suspension leaves the loop, its resumption enters
 it again), and whose header has an int32 phi `i` that the back edge gives
@@ -6987,12 +7016,15 @@ the counter Go reads at every call, and the turns at which the loop
 polls, are the memory poll's, turn for turn. Contexts are a level's: a
 C2 loop run by a call of Go from another, or by a recursion through one,
 has its own base and due turn. Where the emitted code does not keep the
-count -- a jump between code of a loop and code outside it other than
-its edges, a way out through a register or a return in a loop's code, a
-way Go sends a call back to in another state than the call's -- a check
-of every label and jump (`c2Check`, the assemblers' `Binds`, `Leaves`
-and jumps) has the compile emitted again with that loop polling in
-memory.
+count -- a jump from code of a loop to code outside it other than its
+edges, a way out through a register or a return in a loop's code, a way
+Go sends a call back to in another state than the call's -- a check of
+the labels bound and the jumps and ways out taken in each stretch of a
+loop's code (`c2Check`; the assemblers' `Binds`, `Leaves` and jump logs,
+which `c2Mark` sets only there) has the compile emitted again with that
+loop polling in memory. A jump into a loop's code from code outside
+every loop is not looked for: only an entry makes one, and every entry
+is an edge, which puts the code in the loop's state before it jumps.
 `TestJITC2CountsExactly` compares what Go reads and the count after with
 the same code compiled without C2 (`mir.Options.NoC2`).
 

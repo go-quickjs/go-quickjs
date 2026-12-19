@@ -14,7 +14,17 @@ import (
 // (QJS_JIT_STRESS's check). Set it before any compile.
 var CheckAllocations bool
 
-// AllocationError is what a failed check of an allocation panics with:
+// CheckBudgets, if set, has every compile's emission check (c2Check) take
+// the loops that count their budget in a register (budget) besides the C2
+// loops, and panic, with an AllocationError, where a way into or out of
+// such a loop's code does not keep its count: for tests, the
+// quickjs_verify build and QJS_JIT_STRESS's check, as CheckAllocations.
+// Without it those loops' ways keep the count by construction, unchecked,
+// and a compile with no C2 loop makes no check. Set it before any compile.
+var CheckBudgets bool
+
+// AllocationError is what a failed check of an allocation, or of a
+// budget's register (CheckBudgets), panics with:
 // compiles do not take it for a function they refuse (compileAMD64's
 // recover passes it on).
 type AllocationError struct{ Msg string }

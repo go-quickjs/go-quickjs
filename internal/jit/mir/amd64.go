@@ -214,13 +214,16 @@ type compiler struct {
 	coldBudget  []int
 	budgetStubs map[budgetStub]amd64.Label
 	budgetReal  map[amd64.Label]amd64.Label
-	// c2Out says the code being emitted in a C2 loop's context has its
-	// count out of the loop's -- charged out on its way out of the code,
-	// or with Go (c2Leave). c2Bad, by C2 loop, says the loop's emission is refused, and is
-	// nil where the code has none; c2Leaves, c2Line and c2Tags are what
-	// c2Check checks (the assembler's Leaves, and c2Mark's, which tags the
-	// labels bound since the last change, c2Binds, the assembler's Binds);
-	// c2StubAt finds the exits' wrappers (c2Stub).
+	// c2Out says the code being emitted in a loop's context has its count
+	// out of the loop's -- a C2 loop's charged out on its way out of the
+	// code, or with Go (c2Leave), a register's budget stored back
+	// (budgetFlush) -- and c2St is the state c2Mark last noted. c2Bad, by
+	// C2 loop and then by budget loop, says the loop's emission is
+	// refused, and is nil where the code has neither; c2Leaves, c2Jumps,
+	// c2Line and c2Tags are what c2Check checks (the assembler's Leaves
+	// and JumpLog, set where a loop's count is in the code's hands, and
+	// c2Mark's, which tags the labels bound since the last change, c2Binds,
+	// the assembler's Binds); c2StubAt finds the exits' wrappers (c2Stub).
 	c2Rts []c2Rt
 	// c2Due and c2DueSet are the routine that sets a C2 loop's due turn
 	// (c2DueRt), entered with and without the address to go on at, made
@@ -234,11 +237,17 @@ type compiler struct {
 	// each's way is to be in (c2Want).
 	c2Wants, c2CatchWants []int32
 	c2Out                 bool
-	c2Bad                 []bool
-	c2Binds               []amd64.Label
-	c2Leaves              []int32
-	c2Line                []c2Mark
-	c2StubAt              []c2StubOf
+	c2St                  int32
+	// coldFrom is where the cold paths the cold path being emitted
+	// appends start (giveCold), or -1.
+	coldFrom       int
+	budgetsChecked bool
+	c2Bad          []bool
+	c2Binds        []amd64.Label
+	c2Leaves       []int32
+	c2Jumps        []amd64.Jump
+	c2Line         []c2Mark
+	c2StubAt       []c2StubOf
 	// c2Wraps are the exits' wrappers (c2Stub), and c2WrapAt where each is
 	// as it is emitted.
 	c2Wraps  []c2Wrap
@@ -566,8 +575,9 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (*C
 			}
 			return code, err
 		}
-		// Loops the emission left by a way their C2 does not charge
-		// (c2Check): emitted again, polling in memory.
+		// Loops the emission left or entered by a way that does not keep
+		// their count, C2's or a register's (c2Check): emitted again,
+		// polling in memory.
 		c2Off = append(c2Off, off...)
 	}
 }
@@ -599,7 +609,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	} else {
 		c = new(compiler)
 	}
-	*c = compiler{core: k, consts: enc.ConstWords(), budget: -1}
+	*c = compiler{core: k, consts: enc.ConstWords(), budget: -1, c2St: -1, coldFrom: -1}
 	k.c2Off = c2Off
 	c.computeEntryClear(true)
 	if opts.Annotate {
@@ -645,7 +655,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			clear(c.exits)
 			g.exits = c.exits[:0]
 			if c.c2Bad != nil {
-				g.c2Bad, g.c2Binds, g.c2Leaves, g.c2Line, g.c2Rts = c.c2Bad[:0], c.c2Binds[:0], c.c2Leaves[:0], c.c2Line[:0], c.c2Rts[:0]
+				g.c2Bad, g.c2Binds, g.c2Leaves, g.c2Jumps, g.c2Line, g.c2Rts = c.c2Bad[:0], c.c2Binds[:0], c.c2Leaves[:0], c.c2Jumps[:0], c.c2Line[:0], c.c2Rts[:0]
 				g.c2StubAt, g.c2Wraps, g.c2WrapAt, g.c2Tags = c.c2StubAt[:0], c.c2Wraps[:0], c.c2WrapAt[:0], c.c2Tags[:0]
 				g.c2Wants, g.c2CatchWants = c.c2Wants[:0], c.c2CatchWants[:0]
 			}
@@ -656,19 +666,20 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	}
 	c.a.PadJCC = c.enc.PadJCC
 	c2Loops := 0
-	if c.decideC2() {
+	if c2 := c.decideC2(); c2 || c.budgetChecks() {
+		c.budgetsChecked = c.opts.CheckBudgets || verifyBudgets
 		// Where each jump goes, checked once the code is emitted (c2Check).
+		n := len(c.c2s) + len(c.budgets)
 		if w != nil {
 			g := &w.amd64
-			c.c2Bad = slices.Grow(g.c2Bad[:0], len(c.c2s))[:len(c.c2s)]
+			c.c2Bad = slices.Grow(g.c2Bad[:0], n)[:n]
 			clear(c.c2Bad)
-			c.c2Binds, c.c2Leaves, c.c2Line, c.c2Rts = g.c2Binds[:0], g.c2Leaves[:0], g.c2Line[:0], g.c2Rts[:0]
+			c.c2Binds, c.c2Leaves, c.c2Jumps, c.c2Line, c.c2Rts = g.c2Binds[:0], g.c2Leaves[:0], g.c2Jumps[:0], g.c2Line[:0], g.c2Rts[:0]
 			c.c2StubAt, c.c2Wraps, c.c2WrapAt, c.c2Tags = g.c2StubAt[:0], g.c2Wraps[:0], g.c2WrapAt[:0], g.c2Tags[:0]
 			c.c2Wants, c.c2CatchWants = g.c2Wants[:0], g.c2CatchWants[:0]
 		} else {
-			c.c2Bad = make([]bool, len(c.c2s))
+			c.c2Bad = make([]bool, n)
 		}
-		c.a.Binds, c.a.Leaves = &c.c2Binds, &c.c2Leaves
 		for _, l := range c.c2s {
 			if l.on {
 				c2Loops++
@@ -952,7 +963,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Quad(k.v)
 	}
 	if c.c2Bad != nil {
-		c.a.Binds, c.a.Leaves = nil, nil
+		c.a.Binds, c.a.Leaves, c.a.JumpLog = nil, nil, nil
 		if off := c.c2Check(); len(off) > 0 {
 			return nil, off, nil
 		}
@@ -1001,7 +1012,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	}
 	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, core: c.core}, nil, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -1611,10 +1622,13 @@ func (c *compiler) budgetLoad(r amd64.Reg) {
 func (c *compiler) budgetStart(r amd64.Reg) { c.a.Op(amd64.Xor, r, r, false) }
 
 // budgetFlush's store is cold: a loop left after no turn goes straight on.
+// The code past it has the budget stored back (setOut), the register's
+// count Go's, for c2Check.
 func (c *compiler) budgetFlush(r amd64.Reg) {
 	store, back := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Op(amd64.Test, r, r, true)
 	c.a.Jcc(amd64.CondNE, store)
+	c.setOut(true)
 	c.a.Bind(back)
 	c.addCold(amd64Cold{kind: amd64ColdBudgetFlush, r: r, l0: store, l1: back})
 }
@@ -1625,6 +1639,11 @@ func (c *compiler) budgetFlush(r amd64.Reg) {
 func (c *compiler) setBudget(b int) {
 	if b >= 0 && c.budgetReg(b) < 0 {
 		b = -1
+	}
+	if c.coldFrom >= 0 {
+		// In a cold path (coldPath): what it appended so far goes on in
+		// the context it was appended in.
+		c.giveCold()
 	}
 	for len(c.coldBudget) < len(c.cold) {
 		c.coldBudget = append(c.coldBudget, noBudget)
@@ -1637,7 +1656,9 @@ func (c *compiler) setBudget(b int) {
 		}
 	}
 	c.budget, c.budgetCold = b, len(c.cold)
-	c.c2Mark()
+	if c.c2Bad != nil {
+		c.c2Mark()
+	}
 }
 
 // encodeGuard is guard g, kept by a cold item of value v, as a label and
@@ -1725,6 +1746,7 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdBudgetFlush:
 		c.a.Bind(it.l0)
 		c.budgetStore(it.r)
+		c.setOut(true)
 		c.a.Jmp(it.l1)
 	case amd64ColdBudgetStub:
 		c.a.Bind(it.l0)
@@ -1964,8 +1986,9 @@ func (c *compiler) runCold(i int) {
 		}
 		c.exitTo(state, abi.ExitPoll)
 	case amd64ColdEdgePollBudget:
+		// Entered in the loop's context, left for Go's once the budget
+		// is stored, and back in it at the header (c2Check).
 		saved := c.budget
-		c.setCtx(-1)
 		r, to := it.r, it.b
 		header := to.Header
 		c.a.Bind(it.l0)
@@ -1979,12 +2002,13 @@ func (c *compiler) runCold(i int) {
 		c.a.Jcc(amd64.CondG, it.l1)
 		c.a.Bind(exhausted)
 		c.budgetStore(r)
+		c.setCtx(-1)
 		if c.enc.CallGo != 0 {
 			stub := c.stubLabel(header, abi.ExitPoll)
 			c.goCalling(c.pollState(to, uint8(regLocals), uint8(regStack)), &stub)
 			c.budgetLoad(r)
-			c.a.Jmp(c.labels[to.ID])
 			c.setCtx(saved)
+			c.a.Jmp(c.labels[to.ID])
 			return
 		}
 		c.exitTo(header, abi.ExitPoll)
@@ -2006,6 +2030,7 @@ func (c *compiler) runCold(i int) {
 		// or values live across the loop.
 		c.exitTo(header, abi.ExitPoll)
 	case amd64ColdLeafFail:
+		c.refused()
 		c.a.Bind(it.l0)
 		c.leafRestore(it.v, true)
 		c.a.Jmp(it.l1)
@@ -2069,6 +2094,7 @@ func (c *compiler) runCold(i int) {
 		}
 		c.a.Jmp(it.l1)
 	case amd64ColdGoRestore:
+		c.refused()
 		c.a.Bind(it.l0)
 		c.goRestoreSaves(it.v, it.flags&1 != 0, true)
 		c.a.Jmp(it.l1)
@@ -2578,6 +2604,7 @@ func (c *compiler) runCold(i int) {
 		c.closureTakeMarking(it.v, it.site, it.l2)
 		c.a.Jmp(it.l1)
 	case amd64ColdGoLiveFail:
+		c.refused()
 		c.a.Bind(it.l0)
 		c.goLiveRestore(it.v, true)
 		c.a.Jmp(it.l1)
@@ -2669,10 +2696,46 @@ func (c *compiler) coldPath(i int) {
 		c.runCold(i)
 		return
 	}
-	saved := c.budget
-	c.setCtx(c.coldBudget[i])
+	b := c.coldBudget[i]
+	if c.cold[i] == nil && amd64Routine(c.coldItems[c.coldNext].kind) {
+		// A routine the code's paths share, which goes back where it was
+		// entered from, reading no count (c2Routine): in no loop's
+		// context, wherever it was asked for.
+		b = -1
+	}
+	saved, out := c.budget, c.c2Out
+	c.c2Out = false
+	c.setCtx(b)
+	c.coldFrom = len(c.cold)
 	c.runCold(i)
+	c.giveCold()
+	c.coldFrom = -1
+	c.c2Out = out
 	c.setCtx(saved)
+}
+
+// amd64Routine reports whether a cold item of kind k is a routine the code's
+// paths share (coldPath).
+func amd64Routine(k amd64ColdKind) bool {
+	return k == amd64ColdMegaProbe || k == amd64ColdStringAddRoutine || k == amd64ColdNumberRoutine
+}
+
+// giveCold gives the cold paths a cold path has appended since coldFrom
+// the loop it is emitted in, where it counts its budget in a register:
+// they go on in that loop, whose register they store back. Those it
+// appends outside it (setCtx) go on outside.
+func (c *compiler) giveCold() {
+	if b := c.budget; b >= 0 {
+		for len(c.coldBudget) < len(c.cold) {
+			c.coldBudget = append(c.coldBudget, noBudget)
+		}
+		for j := c.coldFrom; j < len(c.cold); j++ {
+			if c.coldBudget[j] == noBudget {
+				c.coldBudget[j] = b
+			}
+		}
+	}
+	c.coldFrom = len(c.cold)
 }
 
 // returnNative returns, the result in the context's Ret and RetFrom: to a
@@ -5502,7 +5565,7 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 		}
 	}
 	back, fail := c.a.NewLabel(), c.a.NewLabel()
-	left := c.c2Leave()
+	left := c.goLeave()
 	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
@@ -5512,10 +5575,10 @@ func (c *compiler) leafCallOf(v *ssa.Value, st *abi.GoCallState, ops []*ssa.Valu
 	c.leafRestore(v, false)
 	// The result, in scratchB, kept before the charge, which uses it.
 	c.setG(v, scratchB)
-	c.c2Back(left)
-	stub := c.stubLabel(v.State, exitKind(v.Aux))
+	c.goBack(left)
+	stub := c.realStub(c.stubLabel(v.State, exitKind(v.Aux)))
 	c.goFails = append(c.goFails, goFail{st, back, fail})
-	c.c2Want(false)
+	c.c2Want(false, false)
 	c.addCold(amd64Cold{kind: amd64ColdLeafFail, l0: fail, l1: stub, v: v})
 }
 
@@ -10922,7 +10985,7 @@ func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
 		}
 	}
 	back := c.a.NewLabel()
-	left := c.c2Leave()
+	left := c.goLeave()
 	c.frameOut()
 	c.a.LeaLabel(scratchA, back)
 	c.a.Store(regCtx, abi.OffGoResume, scratchA)
@@ -10938,7 +11001,7 @@ func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
 			c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 		}
 	}
-	c.c2Back(left)
+	c.goBack(left)
 }
 
 // markingTake tests the collector's flag before call v takes its pool's
@@ -12762,8 +12825,11 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 	c.setBudget(c.blockCtx(b))
 	defer c.setBudget(-1)
 	if f := c.flushIn(b); f >= 0 {
-		// A loop's way out to a block of its own: its budget stored back.
+		// A loop's way out to a block of its own, bound in the loop's
+		// context (blockCtx): its budget stored back.
 		c.budgetFlush(amd64.Reg(c.budgetReg(f)))
+		c.setBudget(-1)
+		c.setOut(false)
 	}
 	if b.PC < 0 {
 		if b != c.entered {
@@ -12827,6 +12893,7 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 	case ssa.BlockIf:
 		c.branch(b, next)
 	case ssa.BlockReturn:
+		c.leaveLoop()
 		if c.f.GenEntry || !c.returnFast(b.Control) {
 			r := c.gpr(b.Control, scratchA)
 			c.a.Store(regCtx, abi.OffRet, r)
@@ -12863,6 +12930,7 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 		c.frameOut()
 		c.a.Ret()
 	case ssa.BlockExit:
+		c.leaveLoop()
 		if b.Yield && c.f.GenEntry {
 			c.yieldExit(b)
 			break
@@ -12899,14 +12967,14 @@ func (c *compiler) edge(from, to, next *ssa.Block) {
 		c.c2Shared(from_, false)
 		c.setBudget(-1)
 	}
-	if from_ >= 0 && from_ != to_ {
+	if from_ >= 0 && from_ != to_ && c.flushIn(to) != from_ {
 		// Out of a loop that counts its budget in a register: stored back,
 		// before the moves, which may write its register -- or at the
-		// start of the block it goes to (flushIn).
-		if c.flushIn(to) != from_ {
-			c.budgetFlush(amd64.Reg(c.budgetReg(from_)))
-		}
+		// start of the block it goes to (flushIn), which has no moves and
+		// whose label is the loop's (blockCtx).
+		c.budgetFlush(amd64.Reg(c.budgetReg(from_)))
 		c.setBudget(-1)
+		c.setOut(false)
 	}
 	c.phiMoves(to, idx)
 	if to.LoopHeader && to.Backedge[idx] && toC2 >= 0 && toC2 == fromC2 {
@@ -12936,6 +13004,7 @@ func (c *compiler) edge(from, to, next *ssa.Block) {
 		// Into a loop that counts its budget in a register, after the
 		// moves: what the register held is dead here (budget).
 		c.budgetStart(amd64.Reg(c.budgetReg(to_)))
+		c.setBudget(to_)
 	}
 	if toC2 >= 0 && toC2 != fromC2 {
 		// Into a C2 loop, after the moves: the turn's i it enters at its
@@ -13800,20 +13869,12 @@ func (c *compiler) goAppending(stub *amd64.Label) {
 		c.appending, c.appendingUsed = c.a.NewLabel(), true
 	}
 	back := c.a.NewLabel()
-	reg := c.budgetReg(c.budget)
-	if reg >= 0 {
-		// As goCalling: the budget stored back for Go, and read again.
-		c.budgetFlush(amd64.Reg(reg))
-	}
-	left := c.c2Leave()
+	left := c.goLeave()
 	c.a.LeaLabel(scratchA, back)
 	c.a.Store(regCtx, abi.OffGoSite, scratchA)
 	c.a.Jmp(c.appending)
 	c.a.Bind(back)
-	c.c2Back(left)
-	if reg >= 0 {
-		c.budgetStart(amd64.Reg(reg))
-	}
+	c.goBack(left)
 	c.a.Load(scratchB, regCtx, abi.OffGoStatus)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondNE, *stub)
@@ -13958,38 +14019,24 @@ func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 		c.saving, c.savingUsed = c.a.NewLabel(), true
 	}
 	back := c.a.NewLabel()
-	reg := c.budgetReg(c.budget)
-	if reg >= 0 {
-		// In a loop that counts its budget in a register: stored back
-		// for Go, which may read it and change it, and read again at the
-		// next back edge (budgetStart).
-		c.budgetFlush(amd64.Reg(reg))
-	}
-	// A C2 loop's count charged out for Go, and in again (c2Loop).
-	left := c.c2Leave()
+	left := c.goLeave()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
 	c.a.Jmp(c.calling)
 	c.a.Bind(back)
-	c.c2Back(left)
-	if reg >= 0 {
-		c.budgetStart(amd64.Reg(reg))
-	}
+	c.goBack(left)
 	if stub != nil {
 		// Go sends a refusal straight to the exit's own stub: the budget
 		// is where Go left it, a C2 loop's count charged out.
-		to := *stub
-		if real, ok := c.budgetReal[to]; ok {
-			to = real
-		}
+		to := c.realStub(*stub)
 		c.goFails = append(c.goFails, goFail{st, back, to})
-		c.c2Want(false)
+		c.c2Want(false, to == *stub)
 	}
 	if c.goCatch != 0 {
 		// A throw the frame's handler takes Go sends to its continuation,
 		// the routine having restored the registers.
 		c.goCatches = append(c.goCatches, goFail{st, back, c.goCatch})
-		c.c2Want(true)
+		c.c2Want(true, false)
 	}
 }
 
@@ -14014,7 +14061,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		target = s
 	}
 	direct := target != 0 && !c.goCallBig
-	left := c.c2Leave()
+	left := c.goLeave()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.LeaLabel(scratchA, back)
 	if direct {
@@ -14070,20 +14117,20 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 	}
 	c.a.Bind(back)
 	c.goRestoreSaves(v, direct, false)
-	c.c2Back(left)
+	c.goBack(left)
 	var df uint8
 	if direct {
 		df = 1
 	}
 	c.goFails = append(c.goFails, goFail{st, back, fail})
-	c.c2Want(false)
-	c.addCold(amd64Cold{kind: amd64ColdGoRestore, v: v, l0: fail, l1: stub, flags: df})
+	c.c2Want(false, false)
+	c.addCold(amd64Cold{kind: amd64ColdGoRestore, v: v, l0: fail, l1: c.realStub(stub), flags: df})
 	if catch := c.goCatch; catch != 0 {
 		// A throw the frame's handler takes, its registers restored as a
 		// refusal's, to its continuation (catchStub).
 		at := c.a.NewLabel()
 		c.goCatches = append(c.goCatches, goFail{st, back, at})
-		c.c2Want(true)
+		c.c2Want(true, false)
 		c.addCold(amd64Cold{kind: amd64ColdGoRestore, v: v, l0: at, l1: catch, flags: df})
 	}
 }
@@ -14120,8 +14167,9 @@ func (c *compiler) goRestoreSaves(v *ssa.Value, direct, refused bool) {
 // leaves Go to make (escape.go, calledClosures), or code whose captured
 // registers are in cells of their own, which Go opens on the frame at an
 // exit (the VM's jitRegReopenCells) and the handler's entry makes anew. In a loop that counts its
-// budget in a register, it stores the budget back first, as an exit's stub
-// does (stubLabel).
+// budget in a register, the call stored it back before it called Go
+// (goLeave), and Go, which may have changed it, holds it: nothing stores
+// the register again.
 func (c *compiler) catchStub(v *ssa.Value) amd64.Label {
 	f, s := c.f, v.State
 	if s == nil || s.Inline != nil || s.Site < 0 || s.Site >= len(f.HandlerAt) || f.HandlerAt[s.Site] == 0 ||
@@ -14141,12 +14189,7 @@ func (c *compiler) catchStub(v *ssa.Value) amd64.Label {
 	}
 	l := c.a.NewLabel()
 	c.catches = append(c.catches, catchStub{state: s, label: l, keep: v.Index, reg: int(h.Reg), to: to})
-	if c.budget < 0 {
-		return l
-	}
-	flush, reg := c.a.NewLabel(), amd64.Reg(c.budgetReg(c.budget))
-	c.addCold(amd64Cold{kind: amd64ColdBudgetStub, l0: flush, l1: l, r: reg})
-	return flush
+	return l
 }
 
 // catchTo is k's continuation (catchStub): the frame written as an exit at
@@ -14216,11 +14259,7 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
 	}
-	reg := c.budgetReg(c.budget)
-	if reg >= 0 {
-		c.budgetFlush(amd64.Reg(reg))
-	}
-	left := c.c2Leave()
+	left := c.goLeave()
 	back, fail := c.a.NewLabel(), c.a.NewLabel()
 	c.frameOut()
 	c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
@@ -14229,16 +14268,10 @@ func (c *compiler) goLive(v *ssa.Value, op uint64, stub amd64.Label) {
 	c.a.JmpReg(scratchB)
 	c.a.Bind(back)
 	c.goLiveRestore(v, false)
-	c.c2Back(left)
-	if reg >= 0 {
-		c.budgetStart(amd64.Reg(reg))
-	}
-	to := stub
-	if real, ok := c.budgetReal[to]; ok {
-		to = real
-	}
+	c.goBack(left)
+	to := c.realStub(stub)
 	c.goFails = append(c.goFails, goFail{st, back, fail})
-	c.c2Want(false)
+	c.c2Want(false, false)
 	c.addCold(amd64Cold{kind: amd64ColdGoLiveFail, l0: fail, l1: to, v: v})
 }
 
@@ -15507,11 +15540,7 @@ func (c *compiler) mathCall(v *ssa.Value) {
 				c.spillStore(sv.slot, amd64.Reg(sv.reg))
 			}
 		}
-		reg := c.budgetReg(c.budget)
-		if reg >= 0 {
-			c.budgetFlush(amd64.Reg(reg))
-		}
-		left := c.c2Leave()
+		left := c.goLeave()
 		back := c.a.NewLabel()
 		c.frameOut()
 		c.movImm(scratchC, uint64(uintptr(unsafe.Pointer(st))))
@@ -15528,10 +15557,7 @@ func (c *compiler) mathCall(v *ssa.Value) {
 				c.spillLoad(amd64.Reg(sv.reg), sv.slot)
 			}
 		}
-		c.c2Back(left)
-		if reg >= 0 {
-			c.budgetStart(amd64.Reg(reg))
-		}
+		c.goBack(left)
 	} else {
 		c.goSaving(uint64(v.Index), nil)
 	}
@@ -15559,12 +15585,7 @@ func (c *compiler) mathStubLive(v *ssa.Value, stub uint64) {
 			c.spillStore(sv.slot, amd64.Reg(sv.reg))
 		}
 	}
-	reg := c.budgetReg(c.budget)
-	if reg >= 0 {
-		// Its store uses scratchB, which takes the routine's address after.
-		c.budgetFlush(amd64.Reg(reg))
-	}
-	left := c.c2Leave()
+	left := c.goLeave()
 	back := c.a.NewLabel()
 	c.frameOut()
 	c.a.LeaLabel(scratchA, back)
@@ -15574,10 +15595,7 @@ func (c *compiler) mathStubLive(v *ssa.Value, stub uint64) {
 	c.a.Load(regLocals, regCtx, abi.OffLocals)
 	c.a.Load(regStack, regCtx, abi.OffStack)
 	c.restoreSavesOf(v, false)
-	c.c2Back(left)
-	if reg >= 0 {
-		c.budgetStart(amd64.Reg(reg))
-	}
+	c.goBack(left)
 }
 
 // mathStubSaving is mathStubLive for an operation that is no call to the
@@ -15591,21 +15609,14 @@ func (c *compiler) mathStubSaving(stub uint64) {
 	if !c.stubSavingUsed {
 		c.stubSaving, c.stubSavingUsed = c.a.NewLabel(), true
 	}
-	reg := c.budgetReg(c.budget)
-	if reg >= 0 {
-		c.budgetFlush(amd64.Reg(reg))
-	}
-	left := c.c2Leave()
+	left := c.goLeave()
 	back := c.a.NewLabel()
 	c.a.LeaLabel(scratchA, back)
 	c.a.Store(regCtx, abi.OffGoSite, scratchA)
 	c.movImm(scratchB, stub)
 	c.a.Jmp(c.stubSaving)
 	c.a.Bind(back)
-	c.c2Back(left)
-	if reg >= 0 {
-		c.budgetStart(amd64.Reg(reg))
-	}
+	c.goBack(left)
 }
 
 // power is Math.pow(x, y) where its answer is exact (ssa.ExactPow): x*x

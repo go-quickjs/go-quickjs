@@ -440,7 +440,7 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 		return int64(ms.TotalAlloc)
 	}
 	opts := mir.Settings()
-	opts.CheckAllocations = false
+	opts.CheckAllocations, opts.CheckBudgets = false, false
 	put(it.name, "lowering hint steps", int64(it.lower))
 	put(it.name, "recording hint steps", int64(it.record))
 	for i, v := range jitCPUVariants {
