@@ -529,7 +529,10 @@ loaded the program has made a closure's tables from them, and another
 goroutine may be reading them. So code compiled late adds nothing to the
 Function: it compiles over a view whose slices are full to their capacity,
 and keeps the tables with its additions in the `RegCode` (`Names`,
-`Constants`, `PropSites`), its sites numbered past the Function's. A
+`Constants`, `PropSites`), its sites numbered past the Function's. A code
+that adds no name or constant is given the Function's own tables, at a
+capacity no greater than their length, so that what appends to one copies
+it. A
 runtime adds what is past a closure template's tables where the template
 is first given its register code (`regExtend`), its names and strings
 copied out of the source under a memory limit, as an evaluator's are.

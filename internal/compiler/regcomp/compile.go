@@ -37,6 +37,13 @@ const farReg = 1 << 30
 // (nearCap).
 const errRegs = "more than 65,536 registers"
 
+var (
+	emptyNames   = []string{}
+	emptyConsts  = []bytecode.Constant{}
+	emptyCaps    = []uint16{}
+	zeroSiteName = []uint32{0}
+)
+
 // Later is lit's register code -- lit's, whose tables the walk made in fn
 // and whose identifiers' resolution is rec -- compiled when it is first
 // asked for (bytecode.Function.RegCode), or nil where fn's kind
@@ -68,16 +75,19 @@ func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, src Source) *by
 		sc.view = *fn
 		view := &sc.view
 		// Its names and constants, which the code's additions grow, in the
-		// scratch's: what the code is given is a copy of them.
+		// scratch's: what the code is given is a copy of them where it
+		// added to them, and fn's own where it did not.
 		sc.viewNames = append(sc.viewNames[:0], fn.Names...)
 		sc.viewConsts = append(sc.viewConsts[:0], fn.Constants...)
 		view.Names, view.Constants = sc.viewNames, sc.viewConsts
 		rc := compile(lit, view, rec, fn, sc)
 		if rc != nil {
 			// Never nil, which says the code was compiled with its
-			// function (RegCode.Names).
-			rc.Names = append(make([]string, 0, len(view.Names)), view.Names...)
-			rc.Constants = append(make([]bytecode.Constant, 0, len(view.Constants)), view.Constants...)
+			// function (RegCode.Names). The code only appends to its view's
+			// tables, so a table of fn's length is fn's: shared, at no more
+			// capacity than its length, so that what appends to it copies it.
+			rc.Names = sharedOrCopy(fn.Names, view.Names, emptyNames)
+			rc.Constants = sharedOrCopy(fn.Constants, view.Constants, emptyConsts)
 			rc.PropSites = view.PropSites
 		}
 		sc.viewNames, sc.viewConsts = view.Names, view.Constants
@@ -94,6 +104,19 @@ func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, src Source) *by
 		src.Group.laters = append(src.Group.laters, l)
 	}
 	return l
+}
+
+// sharedOrCopy is the table the register code is given of fn's table own,
+// which the code's view of it, grown, is: own, where the view did not grow,
+// or empty for none; else a copy of the view.
+func sharedOrCopy[T any](own, view, empty []T) []T {
+	switch {
+	case len(view) != len(own):
+		return slices.Clone(view)
+	case own == nil:
+		return empty
+	}
+	return own[:len(own):len(own)]
 }
 
 // appendSkips appends to skip the spans of the function declarations and
@@ -236,10 +259,14 @@ type scratch struct {
 	viewNames  []string
 	viewConsts []bytecode.Constant
 	// Layout work buffers reused across compiles.
-	slotReg []int32
-	tdz     []bool
-	used    []bool
-	plain   []bool
+	slotReg     []int32
+	tdz         []bool
+	used        []bool
+	plain       []bool
+	backLive    []uint32
+	litElems    []bytecode.LitElem
+	loops       []*loop
+	funcByStart map[int]int
 	// Fixed-size mark and loop storage for the common case; because these are
 	// arrays, pointers into them are never invalidated.
 	markBuf [64]mark
@@ -286,8 +313,10 @@ func putScratch(sc *scratch) {
 	clear(sc.caps)
 	clear(sc.viewNames)
 	clear(sc.viewConsts)
+	clear(sc.loops)
 	clear(sc.loopBuf[:])
-	sc.caps, sc.viewNames, sc.viewConsts = sc.caps[:0], sc.viewNames[:0], sc.viewConsts[:0]
+	clear(sc.funcByStart)
+	sc.caps, sc.viewNames, sc.viewConsts, sc.loops = sc.caps[:0], sc.viewNames[:0], sc.viewConsts[:0], sc.loops[:0]
 	scratchPool.Put(sc)
 }
 
@@ -311,6 +340,7 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 		mk(g)
 		g.s, g.code, g.pos = s, s.code[:0], s.pos[:0]
 		g.marks, g.auxes, g.farNames, g.stores = s.marks[:0], s.auxes[:0], s.farNames[:0], s.stores[:0]
+		g.backLive, g.loops = s.backLive[:0], s.loops[:0]
 		// No position until the code is at one: what comes before has
 		// none (bytecode.RegCode.Lines).
 		g.cur = -1
@@ -323,6 +353,7 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 		g.body()
 		s.code, s.pos = g.code[:0], g.pos[:0]
 		s.marks, s.auxes, s.farNames, s.stores = g.marks[:0], g.auxes[:0], g.farNames[:0], g.stores[:0]
+		s.backLive, s.loops = g.backLive[:0], g.loops[:0]
 		if g.err == errJumps && len(g.farNew) > 0 {
 			// Compiled again, as it was but with the jumps that did not
 			// reach far.
@@ -436,13 +467,14 @@ type gen struct {
 	withs    map[identKey]*withName
 	withRefs map[*ast.Ident]withRef
 
-	consts   map[constKey]uint32
-	names    map[string]uint32
-	caps     [][]uint16
-	siteName []uint32
-	auxes    []pcU32
-	literals [][]bytecode.LitElem
-	objKeys  [][]uint32
+	consts      map[constKey]uint32
+	names       map[string]uint32
+	funcByStart map[int]int
+	caps        [][]uint16
+	siteName    []uint32
+	auxes       []pcU32
+	literals    [][]bytecode.LitElem
+	objKeys     [][]uint32
 	// ownCands are the operators compiled into a binding's register
 	// (markSole).
 	ownCands []int
@@ -688,7 +720,7 @@ func (g *gen) layout() bool {
 			g.names[name] = uint32(i)
 		}
 	}
-	g.caps = zeroed(&g.s.caps, len(fn.Constants))
+	g.caps = nil
 	g.siteName = zeroed(&g.s.siteName, int(fn.PropSites)+1)
 	return true
 }
@@ -1119,7 +1151,6 @@ func (g *gen) constIdx(c bytecode.Constant) uint32 {
 	}
 	i := uint32(len(g.fn.Constants))
 	g.fn.Constants = append(g.fn.Constants, c)
-	g.caps = append(g.caps, nil)
 	g.consts[key] = i
 	return i
 }
@@ -1299,10 +1330,6 @@ func simpleArguments(fn *bytecode.Function) bool {
 // with ===, in order, jumping to its body, and default's body where no test
 // matched; the bodies in order, each falling into the next.
 func (g *gen) switchStmt(n *ast.SwitchStmt, label labelSet) {
-	var all []ast.Stmt
-	for _, c := range n.Cases {
-		all = append(all, c.Body...)
-	}
 	// switch (typeof x) of string cases alone looks x's type up, with no
 	// string made or compared.
 	op := bytecode.RSwitch
@@ -1324,13 +1351,16 @@ func (g *gen) switchStmt(n *ast.SwitchStmt, label labelSet) {
 		d = t
 	}
 	// The case block is one scope, entered once the discriminant is made.
-	g.enterBlock(all)
-	l := &loop{label: label, brk: g.newMark()}
-	if len(label) > 0 {
-		l.cont = nil
-	}
+	g.enterBlockCases(n.Cases)
+	l := g.allocLoop(loop{label: label, brk: g.newMark()})
 	g.loops = append(g.loops, l)
-	bodies := make([]*mark, len(n.Cases))
+	var bodiesBuf [16]*mark
+	var bodies []*mark
+	if len(n.Cases) <= len(bodiesBuf) {
+		bodies = bodiesBuf[:len(n.Cases)]
+	} else {
+		bodies = make([]*mark, len(n.Cases))
+	}
 	def := -1
 	for i := range n.Cases {
 		bodies[i] = g.newMark()
@@ -1349,19 +1379,18 @@ func (g *gen) switchStmt(n *ast.SwitchStmt, label labelSet) {
 		}
 		g.top = mark
 	}
-	var table []switchEntry
-	var run []int
+	var tableBuf [16]switchEntry
+	table := tableBuf[:0]
+	firstRun := -1
 	strs := false
 	flush := func() {
 		if len(table) >= 2 || strs {
 			g.emit(bytecode.MakeRBC(op, 0, r16(d), uint32(len(g.switches))))
-			g.switches = append(g.switches, table)
-		} else {
-			for _, i := range run {
-				compare(i)
-			}
+			g.switches = append(g.switches, slices.Clone(table))
+		} else if len(table) == 1 {
+			compare(firstRun)
 		}
-		table, run, strs = nil, nil, false
+		table, firstRun, strs = tableBuf[:0], -1, false
 	}
 	for i, c := range n.Cases {
 		if c.Test == nil {
@@ -1370,8 +1399,10 @@ func (g *gen) switchStmt(n *ast.SwitchStmt, label labelSet) {
 		}
 		if e, ok := g.switchLit(c.Test); ok {
 			e.body = bodies[i]
+			if len(table) == 0 {
+				firstRun = i
+			}
 			table = append(table, e)
-			run = append(run, i)
 			strs = strs || e.c.Kind == bytecode.SwitchStr
 			continue
 		}
@@ -1470,72 +1501,65 @@ func declares(list []ast.Stmt, name string) bool { return declaresIn(list, name,
 
 func declaresIn(list []ast.Stmt, name string, body bool) bool {
 	for _, s := range list {
-		switch n := s.(type) {
-		case *ast.VarDecl:
-			if !body && n.Kind != ast.DeclVar {
-				continue
-			}
-			for _, d := range n.Decls {
-				if id, ok := d.Target.(*ast.Ident); !ok || id.Name == name {
-					return true
-				}
-			}
-		case *ast.FuncDecl:
-			if n.Fn.Name != nil && n.Fn.Name.Name == name {
-				return true
-			}
-		case *ast.BlockStmt:
-			if declaresIn(n.Body, name, false) {
-				return true
-			}
-		case *ast.IfStmt:
-			if declaresIn([]ast.Stmt{n.Cons}, name, false) || n.Alt != nil && declaresIn([]ast.Stmt{n.Alt}, name, false) {
-				return true
-			}
-		case *ast.ForStmt:
-			if n.Init != nil && declaresIn([]ast.Stmt{n.Init}, name, false) || declaresIn([]ast.Stmt{n.Body}, name, false) {
-				return true
-			}
-		case *ast.WhileStmt:
-			if declaresIn([]ast.Stmt{n.Body}, name, false) {
-				return true
-			}
-		case *ast.DoWhileStmt:
-			if declaresIn([]ast.Stmt{n.Body}, name, false) {
-				return true
-			}
-		case *ast.LabeledStmt:
-			if declaresIn([]ast.Stmt{n.Body}, name, false) {
-				return true
-			}
-		case *ast.SwitchStmt:
-			for _, c := range n.Cases {
-				if declaresIn(c.Body, name, false) {
-					return true
-				}
-			}
-		case *ast.WithStmt:
-			if declaresIn([]ast.Stmt{n.Body}, name, false) {
-				return true
-			}
-		case *ast.TryStmt:
-			if declaresIn(n.Block, name, false) || n.Catch != nil && declaresIn(n.Catch.Body, name, false) ||
-				declaresIn(n.Finally, name, false) {
-				return true
-			}
-		case *ast.ForOfStmt:
-			if s, ok := n.Left.(ast.Stmt); ok && declaresIn([]ast.Stmt{s}, name, false) || declaresIn([]ast.Stmt{n.Body}, name, false) {
-				return true
-			}
-		case *ast.ForInStmt:
-			if s, ok := n.Left.(ast.Stmt); ok && declaresIn([]ast.Stmt{s}, name, false) || declaresIn([]ast.Stmt{n.Body}, name, false) {
-				return true
-			}
-		case *ast.ExprStmt, *ast.ReturnStmt, *ast.EmptyStmt, *ast.BreakStmt, *ast.ContinueStmt, *ast.ThrowStmt:
-		default:
-			// A statement the backend does not compile anyway.
+		if declaresInStmt(s, name, body) {
 			return true
 		}
+	}
+	return false
+}
+
+func declaresInStmt(s ast.Stmt, name string, body bool) bool {
+	switch n := s.(type) {
+	case *ast.VarDecl:
+		if !body && n.Kind != ast.DeclVar {
+			return false
+		}
+		for _, d := range n.Decls {
+			if id, ok := d.Target.(*ast.Ident); !ok || id.Name == name {
+				return true
+			}
+		}
+	case *ast.FuncDecl:
+		if n.Fn.Name != nil && n.Fn.Name.Name == name {
+			return true
+		}
+	case *ast.BlockStmt:
+		return declaresIn(n.Body, name, false)
+	case *ast.IfStmt:
+		return declaresInStmt(n.Cons, name, false) || n.Alt != nil && declaresInStmt(n.Alt, name, false)
+	case *ast.ForStmt:
+		return n.Init != nil && declaresInStmt(n.Init, name, false) || declaresInStmt(n.Body, name, false)
+	case *ast.WhileStmt:
+		return declaresInStmt(n.Body, name, false)
+	case *ast.DoWhileStmt:
+		return declaresInStmt(n.Body, name, false)
+	case *ast.LabeledStmt:
+		return declaresInStmt(n.Body, name, false)
+	case *ast.SwitchStmt:
+		for _, c := range n.Cases {
+			if declaresIn(c.Body, name, false) {
+				return true
+			}
+		}
+	case *ast.WithStmt:
+		return declaresInStmt(n.Body, name, false)
+	case *ast.TryStmt:
+		return declaresIn(n.Block, name, false) || n.Catch != nil && declaresIn(n.Catch.Body, name, false) ||
+			declaresIn(n.Finally, name, false)
+	case *ast.ForOfStmt:
+		if st, ok := n.Left.(ast.Stmt); ok && declaresInStmt(st, name, false) {
+			return true
+		}
+		return declaresInStmt(n.Body, name, false)
+	case *ast.ForInStmt:
+		if st, ok := n.Left.(ast.Stmt); ok && declaresInStmt(st, name, false) {
+			return true
+		}
+		return declaresInStmt(n.Body, name, false)
+	case *ast.ExprStmt, *ast.ReturnStmt, *ast.EmptyStmt, *ast.BreakStmt, *ast.ContinueStmt, *ast.ThrowStmt:
+	default:
+		// A statement the backend does not compile anyway.
+		return true
 	}
 	return false
 }
@@ -1588,34 +1612,7 @@ func (g *gen) list(list []ast.Stmt) {
 // enterBlock puts the lexical bindings a block declares that start in their
 // dead zone back in it, as each entry of the block makes them anew.
 func (g *gen) enterBlock(list []ast.Stmt) {
-	for _, s := range list {
-		vd, ok := s.(*ast.VarDecl)
-		if !ok || vd.Kind == ast.DeclVar {
-			continue
-		}
-		var ids []*ast.Ident
-		for _, d := range vd.Decls {
-			ids = patternNames(d.Target, ids)
-		}
-		for _, id := range ids {
-			res := g.rec.writeRes(id)
-			if res.Kind != ResLocalInit {
-				continue
-			}
-			slot := int(res.Index)
-			if g.inLoop() && g.fn.Locals[slot].Captured {
-				// Each turn's binding is a new one a closure keeps: the
-				// closures of the turns before keep theirs, closed.
-				g.cold(bytecode.RCloseRegs, int(g.slotReg[slot]), 1, 0)
-			}
-			if g.tdz[slot] || g.fn.Locals[slot].Captured && !(g.fn.Debug != nil && g.rec.Unmarked[uint32(slot)]) {
-				// A closure may read it before its declaration runs. In a
-				// debugger's code, which captures every binding, a closure
-				// may where the walk says one may (Record.Unmarked).
-				g.emit(bytecode.MakeR(bytecode.RLoadUninit, 0, r16(int(g.slotReg[slot])), 0, 0))
-			}
-		}
-	}
+	g.enterBlockLexicals(list)
 	if len(list) == 0 || len(g.lit.Body) > 0 && &list[0] == &g.lit.Body[0] {
 		// The body's own functions are made before its first statement.
 		return
@@ -1645,6 +1642,73 @@ func (g *gen) enterBlock(list []ast.Stmt) {
 		slot, _ := g.rec.FuncOf(fd)
 		r := int(g.slotReg[slot])
 		g.closure(fd.Fn, r)
+	}
+}
+
+func (g *gen) enterBlockCases(cases []ast.SwitchCase) {
+	for _, c := range cases {
+		g.enterBlockLexicals(c.Body)
+	}
+	var funcs []*ast.FuncDecl
+	for _, c := range cases {
+		for _, s := range c.Body {
+			fd := hoistable(s)
+			if fd == nil {
+				continue
+			}
+			slot, ok := g.rec.FuncOf(fd)
+			if !ok {
+				g.fail("a function declaration without a binding")
+				return
+			}
+			if g.inLoop() && g.fn.Locals[slot].Captured {
+				g.cold(bytecode.RCloseRegs, int(g.slotReg[slot]), 1, 0)
+			}
+			funcs = append(funcs, fd)
+		}
+	}
+	for _, fd := range funcs {
+		slot, _ := g.rec.FuncOf(fd)
+		r := int(g.slotReg[slot])
+		g.closure(fd.Fn, r)
+	}
+}
+
+func (g *gen) enterBlockLexicals(list []ast.Stmt) {
+	for _, s := range list {
+		vd, ok := s.(*ast.VarDecl)
+		if !ok || vd.Kind == ast.DeclVar {
+			continue
+		}
+		for _, d := range vd.Decls {
+			if id, ok := d.Target.(*ast.Ident); ok {
+				g.enterBlockIdent(id)
+				continue
+			}
+			var buf [8]*ast.Ident
+			for _, id := range patternNames(d.Target, buf[:0]) {
+				g.enterBlockIdent(id)
+			}
+		}
+	}
+}
+
+func (g *gen) enterBlockIdent(id *ast.Ident) {
+	res := g.rec.writeRes(id)
+	if res.Kind != ResLocalInit {
+		return
+	}
+	slot := int(res.Index)
+	if g.inLoop() && g.fn.Locals[slot].Captured {
+		// Each turn's binding is a new one a closure keeps: the
+		// closures of the turns before keep theirs, closed.
+		g.cold(bytecode.RCloseRegs, int(g.slotReg[slot]), 1, 0)
+	}
+	if g.tdz[slot] || g.fn.Locals[slot].Captured && !(g.fn.Debug != nil && g.rec.Unmarked[uint32(slot)]) {
+		// A closure may read it before its declaration runs. In a
+		// debugger's code, which captures every binding, a closure
+		// may where the walk says one may (Record.Unmarked).
+		g.emit(bytecode.MakeR(bytecode.RLoadUninit, 0, r16(int(g.slotReg[slot])), 0, 0))
 	}
 }
 
@@ -1884,15 +1948,20 @@ func (g *gen) ret(e ast.Expr) {
 	g.retReg(r)
 }
 
-func (g *gen) pushLoop(label labelSet) *loop {
+func (g *gen) allocLoop(v loop) *loop {
 	var l *loop
 	if g.loopUsed < len(g.s.loopBuf) {
 		l = &g.s.loopBuf[g.loopUsed]
 		g.loopUsed++
-		*l = loop{label: label, brk: g.newMark(), cont: g.newMark(), isLoop: true}
+		*l = v
 	} else {
-		l = &loop{label: label, brk: g.newMark(), cont: g.newMark(), isLoop: true}
+		l = &v
 	}
+	return l
+}
+
+func (g *gen) pushLoop(label labelSet) *loop {
+	l := g.allocLoop(loop{label: label, brk: g.newMark(), cont: g.newMark(), isLoop: true})
 	g.loops = append(g.loops, l)
 	return l
 }
@@ -4867,43 +4936,67 @@ func (g *gen) constantElements(els []ast.Expr) ([]bytecode.LitElem, bool) {
 	if len(els) == 0 {
 		return nil, false
 	}
-	out := make([]bytecode.LitElem, len(els))
-	for i, e := range els {
+	out := g.s.litElems[:0]
+	for _, e := range els {
 		switch v := e.(type) {
 		case *ast.NumberLit, *ast.Unary:
 			n, ok := numberLit(v)
 			if !ok {
+				g.s.litElems = out[:0]
 				return nil, false
 			}
-			out[i] = bytecode.LitElem{K: g.constIdx(bytecode.Constant{Kind: bytecode.ConstNumber, Num: n})}
+			out = append(out, bytecode.LitElem{K: g.constIdx(bytecode.Constant{Kind: bytecode.ConstNumber, Num: n})})
 		case *ast.StringLit:
-			out[i] = bytecode.LitElem{K: g.constIdx(bytecode.Constant{Kind: bytecode.ConstString, Str: v.Value})}
+			out = append(out, bytecode.LitElem{K: g.constIdx(bytecode.Constant{Kind: bytecode.ConstString, Str: v.Value})})
 		case *ast.BoolLit:
-			out[i] = bytecode.LitElem{Kind: bytecode.LitFalse}
+			var le bytecode.LitElem
 			if v.Value {
-				out[i].Kind = bytecode.LitTrue
+				le.Kind = bytecode.LitTrue
+			} else {
+				le.Kind = bytecode.LitFalse
 			}
+			out = append(out, le)
 		case *ast.NullLit:
-			out[i] = bytecode.LitElem{Kind: bytecode.LitNull}
+			out = append(out, bytecode.LitElem{Kind: bytecode.LitNull})
 		case *ast.Ident:
 			if res, ok := g.rec.ReadOf(v); !ok || res.Kind != ResLiteral || res.Lit != nil {
+				g.s.litElems = out[:0]
 				return nil, false
 			}
-			out[i] = bytecode.LitElem{Kind: bytecode.LitUndefined}
+			out = append(out, bytecode.LitElem{Kind: bytecode.LitUndefined})
 		default:
+			g.s.litElems = out[:0]
 			return nil, false
 		}
 	}
-	return out, true
+	g.s.litElems = out[:0]
+	return slices.Clone(out), true
 }
 
 // closure makes a closure of the nested function lit into register d.
 func (g *gen) closure(lit *ast.FuncLit, d int) {
 	k := -1
-	for i, c := range g.fn.Constants {
-		if c.Kind == bytecode.ConstFunction && c.Fn != nil && int(c.Fn.Start) == lit.Start {
-			k = i
-			break
+	if len(g.fn.Constants) > 16 {
+		if g.funcByStart == nil {
+			m := emptyMap(&g.s.funcByStart)
+			for i, c := range g.fn.Constants {
+				if c.Kind == bytecode.ConstFunction && c.Fn != nil {
+					if _, exists := m[int(c.Fn.Start)]; !exists {
+						m[int(c.Fn.Start)] = i
+					}
+				}
+			}
+			g.funcByStart = m
+		}
+		if idx, ok := g.funcByStart[lit.Start]; ok {
+			k = idx
+		}
+	} else {
+		for i, c := range g.fn.Constants {
+			if c.Kind == bytecode.ConstFunction && c.Fn != nil && int(c.Fn.Start) == lit.Start {
+				k = i
+				break
+			}
 		}
 	}
 	if k < 0 {
@@ -4921,17 +5014,32 @@ func (g *gen) closureConst(k, d int) {
 		return
 	}
 	tmpl := g.fn.Constants[k].Fn
-	caps := make([]uint16, len(tmpl.Upvalues))
-	for i, u := range tmpl.Upvalues {
-		if !u.FromParent {
-			continue
+	var caps []uint16
+	if len(tmpl.Upvalues) == 0 {
+		caps = emptyCaps
+	} else {
+		caps = make([]uint16, len(tmpl.Upvalues))
+		for i, u := range tmpl.Upvalues {
+			if !u.FromParent {
+				continue
+			}
+			r := g.slotReg[u.Index]
+			if r < 0 {
+				g.fail("a capture of a binding without a register")
+				return
+			}
+			caps[i] = uint16(r)
 		}
-		r := g.slotReg[u.Index]
-		if r < 0 {
-			g.fail("a capture of a binding without a register")
-			return
+	}
+	if k >= len(g.caps) {
+		n := len(g.fn.Constants)
+		if g.caps == nil {
+			g.caps = zeroed(&g.s.caps, n)
+		} else {
+			old := len(g.caps)
+			g.caps = slices.Grow(g.caps, n-old)[:n]
+			clear(g.caps[old:])
 		}
-		caps[i] = uint16(r)
 	}
 	g.caps[k] = caps
 	g.emit(bytecode.MakeRBC(bytecode.RClosureW, 0, r16(d), uint32(k)))
@@ -5022,17 +5130,37 @@ func (g *gen) finish() *bytecode.RegCode {
 			aux[e.pc] = e.v
 		}
 	}
+	var siteName []uint32
+	if len(g.siteName) == 1 && g.siteName[0] == 0 {
+		siteName = zeroSiteName
+	} else {
+		siteName = exactly(g.siteName)
+	}
+	// A function's caps are one for each of its constants, nil but for
+	// its closures': a function that makes none shares noCaps's.
+	caps := noCapsOf(len(g.fn.Constants))
+	if len(g.caps) > 0 {
+		caps = make([][]uint16, len(g.fn.Constants))
+		copy(caps, g.caps)
+	}
+	var backLive []uint32
+	if len(g.backLive) > 0 {
+		backLive = slices.Clone(g.backLive)
+	}
 	rc := &bytecode.RegCode{
 		Aux: aux, FarNames: farNames, Marks: marks, Switches: switches, Literals: g.literals, ObjKeys: g.objKeys, ObjKeysHash: g.objKeysHash, UsesArguments: (g.fn.UsesArguments || g.fn.MakesArguments) && !g.fn.ForwardsArguments,
 		ForwardsArguments: g.fn.ForwardsArguments,
-		Code:              slices.Clone(g.code), NumRegs: g.max + 1 + g.nfar, Lines: slices.Clone(lines), SiteName: exactly(g.siteName), This: -1,
+		Code:              slices.Clone(g.code), NumRegs: g.max + 1 + g.nfar, Lines: slices.Clone(lines), SiteName: siteName, This: -1,
 		LocalReg: g.localReg(),
-		Wide:     true, Params: g.fn.ParamCount, Inits: g.inits, Caps: exactly(g.caps), CallSites: g.calls,
-		Handlers: g.handlerTable(), BackLive: g.backLive, KeepsArgs: g.fn.HasRest || g.forwardsArgs, ThisRef: g.thisRef,
+		Wide:     true, Params: g.fn.ParamCount, Inits: g.inits, Caps: caps, CallSites: g.calls,
+		Handlers: g.handlerTable(), BackLive: backLive, KeepsArgs: g.fn.HasRest || g.forwardsArgs, ThisRef: g.thisRef,
 	}
 	rc.Reach = int32(g.reach())
 	// The scratch's tables as the code grew them, for the next compile.
-	g.s.caps, g.s.siteName = g.caps, g.siteName[:0]
+	if g.caps != nil {
+		g.s.caps = g.caps
+	}
+	g.s.siteName = g.siteName[:0]
 	g.s.marks, g.s.auxes, g.s.farNames, g.s.stores = g.marks[:0], g.auxes[:0], g.farNames[:0], g.stores[:0]
 	trimInits(g.fn, rc)
 	leafOf(g.fn, rc)
@@ -5076,10 +5204,10 @@ func (g *gen) reach() int {
 // takes the position of the instruction before it, so that it adds no
 // entry to the line table and has no statement of its own.
 func (g *gen) trailingRet() {
-	if len(g.backLive) == 0 || len(g.code) == 0 {
+	if len(g.backLive) == 0 || len(g.code) == 0 || len(g.caps) == 0 {
 		return
 	}
-	captured := map[int]bool{}
+	var captured map[int]bool
 	for _, w := range g.code {
 		if w.Op() != bytecode.RClosureW {
 			continue
@@ -5091,9 +5219,15 @@ func (g *gen) trailingRet() {
 		ups := g.fn.Constants[k].Fn.Upvalues
 		for i, r := range g.caps[k] {
 			if i < len(ups) && ups[i].FromParent {
+				if captured == nil {
+					captured = map[int]bool{}
+				}
 				captured[int(r)] = true
 			}
 		}
+	}
+	if len(captured) == 0 {
+		return
 	}
 	rets := false
 	for _, w := range g.code {
@@ -5135,6 +5269,19 @@ func (g *gen) trailingRet() {
 
 // exactly is a copy of s, of its length, never nil: the code's copy of a
 // table of the scratch's.
+// noCaps backs the caps of the functions that make no closure, which
+// nothing writes to (noCapsOf).
+var noCaps [256][]uint16
+
+// noCapsOf is the caps of a function of n constants that makes no
+// closure: nil for each.
+func noCapsOf(n int) [][]uint16 {
+	if n <= len(noCaps) {
+		return noCaps[:n:n]
+	}
+	return make([][]uint16, n)
+}
+
 func exactly[T any](s []T) []T {
 	t := make([]T, len(s))
 	copy(t, s)
@@ -5162,7 +5309,8 @@ func (g *gen) localReg() []int32 {
 // capturedRegs is the registers of the bindings a lexical declaration
 // declares that a closure keeps.
 func (g *gen) capturedRegs(d *ast.VarDecl) []int {
-	var ids []*ast.Ident
+	var idBuf [8]*ast.Ident
+	ids := idBuf[:0]
 	for _, x := range d.Decls {
 		ids = patternNames(x.Target, ids)
 	}

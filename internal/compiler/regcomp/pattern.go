@@ -408,17 +408,26 @@ func (g *gen) patternSource(e ast.Expr) int {
 // ones a closure keeps are closed first, which leaves the closures of the
 // turns before with theirs (close_regs).
 func (g *gen) patternBindings(target ast.Expr) {
-	for _, id := range patternNames(target, nil) {
-		res, ok := g.rec.WriteOf(id)
-		if !ok || res.Kind != ResLocalInit {
-			continue
-		}
-		slot := int(res.Index)
-		if g.fn.Locals[slot].Captured && g.inLoop() {
-			g.cold(bytecode.RCloseRegs, int(g.slotReg[slot]), 1, 0)
-		}
-		if g.tdz[slot] || g.fn.Locals[slot].Captured {
-			g.emit(bytecode.MakeR(bytecode.RLoadUninit, 0, r16(int(g.slotReg[slot])), 0, 0))
-		}
+	if id, ok := target.(*ast.Ident); ok {
+		g.patternBindingIdent(id)
+		return
+	}
+	var buf [8]*ast.Ident
+	for _, id := range patternNames(target, buf[:0]) {
+		g.patternBindingIdent(id)
+	}
+}
+
+func (g *gen) patternBindingIdent(id *ast.Ident) {
+	res, ok := g.rec.WriteOf(id)
+	if !ok || res.Kind != ResLocalInit {
+		return
+	}
+	slot := int(res.Index)
+	if g.fn.Locals[slot].Captured && g.inLoop() {
+		g.cold(bytecode.RCloseRegs, int(g.slotReg[slot]), 1, 0)
+	}
+	if g.tdz[slot] || g.fn.Locals[slot].Captured {
+		g.emit(bytecode.MakeR(bytecode.RLoadUninit, 0, r16(int(g.slotReg[slot])), 0, 0))
 	}
 }
