@@ -432,6 +432,17 @@ func (l *Lexer) skipLineCommentFrom(pos int) int {
 
 func isLineTerminatorByte(c byte) bool { return c == '\n' || c == '\r' }
 
+// tokenStartByte are the bytes NextInto stops its skip of spaces and
+// comments at without a second look: ASCII past the space but '/', '<'
+// and '-', which may begin a comment. A byte past ASCII may begin a space
+// of Unicode's, and the rest are spaces and line breaks or stand alone.
+var tokenStartByte = func() (t [256]bool) {
+	for c := '!'; c < utf8.RuneSelf; c++ {
+		t[c] = c != '/' && c != '<' && c != '-'
+	}
+	return t
+}()
+
 // stringStops are the bytes a double-quoted and a single-quoted string
 // literal's scan stops at: its quote, a backslash, LF, CR and 0xE2, which
 // U+2028 and U+2029 begin with.
@@ -484,10 +495,12 @@ func (l *Lexer) NextInto(tok *Token) error {
 
 	for pos < n {
 		c := src[pos]
+		// Most tokens follow no space at all, and begin with a byte that
+		// begins no space or comment either: one look settles them.
+		if tokenStartByte[c] {
+			break
+		}
 		if c > ' ' {
-			if c != '/' && c != '<' && c != '-' && c < utf8.RuneSelf {
-				break
-			}
 			if c == '/' {
 				if pos+1 >= n || (src[pos+1] != '/' && src[pos+1] != '*') {
 					break
