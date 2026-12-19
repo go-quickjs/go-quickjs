@@ -1412,7 +1412,7 @@ func (g *gen) switchStmt(n *ast.SwitchStmt, label labelSet) {
 	// string made or compared.
 	op := bytecode.RSwitch
 	disc := n.Disc
-	if u, ok := n.Disc.(*ast.Unary); ok && u.Op == "typeof" && g.stringCases(n) {
+	if u, ok := n.Disc.(*ast.Unary); ok && u.Op == ast.OpTypeof && g.stringCases(n) {
 		global := false
 		if id, ok := u.Operand.(*ast.Ident); ok {
 			res := g.rec.readRes(id)
@@ -1511,7 +1511,7 @@ var typeNames = [8]string{"undefined", "object", "boolean", "number", "string", 
 // string literal that names a type, by ===, ==, !== or !=.
 func (g *gen) typeofCompare(n *ast.Binary) (ast.Expr, int, bool) {
 	switch n.Op {
-	case "===", "==", "!==", "!=":
+	case ast.OpStrictEq, ast.OpEq, ast.OpStrictNe, ast.OpNe:
 	default:
 		return nil, 0, false
 	}
@@ -1521,7 +1521,7 @@ func (g *gen) typeofCompare(n *ast.Binary) (ast.Expr, int, bool) {
 		u, isU = n.Right.(*ast.Unary)
 		s, isS = n.Left.(*ast.StringLit)
 	}
-	if !isU || !isS || u.Op != "typeof" {
+	if !isU || !isS || u.Op != ast.OpTypeof {
 		return nil, 0, false
 	}
 	for i, name := range typeNames {
@@ -2234,19 +2234,19 @@ func (g *gen) discard(e ast.Expr) {
 		if m, ok := n.Operand.(*ast.Member); ok {
 			var step int32
 			switch n.Op {
-			case "++":
+			case ast.OpInc:
 				step = 1
-			case "--":
+			case ast.OpDec:
 				step = -1
 			}
-			if g.addProp(m, nil, step, n.Start) || g.addIndex(m, nil, step, n.Start) {
+			if g.addProp(m, nil, step, int(n.Start)) || g.addIndex(m, nil, step, int(n.Start)) {
 				return
 			}
 		}
 		g.update(n, false, -1)
 		return
 	case *ast.Assign:
-		if m, ok := n.Target.(*ast.Member); ok && n.Op == "+=" && (g.addProp(m, n.Value, 0, int(n.Start)) || g.addIndex(m, n.Value, 0, int(n.Start))) {
+		if m, ok := n.Target.(*ast.Member); ok && n.Op == ast.OpAddAssign && (g.addProp(m, n.Value, 0, int(n.Start)) || g.addIndex(m, n.Value, 0, int(n.Start))) {
 			return
 		}
 		g.assign(n, -1, false)
@@ -2266,9 +2266,9 @@ func (g *gen) discard(e ast.Expr) {
 	case *ast.Logical:
 		// A short circuit around an append whose value nothing uses:
 		// the append stores, and leaves nothing.
-		if a, ok := n.Right.(*ast.Assign); ok && n.Op != "??" && g.rec.AppendOf(a) != nil {
+		if a, ok := n.Right.(*ast.Assign); ok && n.Op != ast.OpNullish && g.rec.AppendOf(a) != nil {
 			skip := g.newMark()
-			g.cond(n.Left, n.Op == "||", skip)
+			g.cond(n.Left, n.Op == ast.OpOr, skip)
 			g.discard(a)
 			g.bind(skip)
 			return
@@ -2410,7 +2410,7 @@ func direct(e ast.Expr) bool {
 		// An element's store whose value is made in the register last
 		// (assign), after the store's object and key are read.
 		t, ok := n.Target.(*ast.Member)
-		return n.Op == "=" && ok && t.Computed && !t.Optional && direct(n.Value)
+		return n.Op == ast.OpAssign && ok && t.Computed && !t.Optional && direct(n.Value)
 	case *ast.ObjectLit, *ast.ArrayLit, *ast.Logical, *ast.Conditional, *ast.Sequence, *ast.Update,
 		*ast.ClassLit:
 		return false
@@ -2586,7 +2586,7 @@ func numberLit(e ast.Expr) (float64, bool) {
 	case *ast.NumberLit:
 		return n.Value, true
 	case *ast.Unary:
-		if lit, ok := n.Operand.(*ast.NumberLit); ok && n.Op == "-" {
+		if lit, ok := n.Operand.(*ast.NumberLit); ok && n.Op == ast.OpSub {
 			return -lit.Value, true
 		}
 	}
@@ -2739,35 +2739,35 @@ func (g *gen) globalSite(kind string, name string) uint16 {
 	return g.site16(siteKey{kind: kind, name: g.nameIdx(name)})
 }
 
-var binOps = map[string]bytecode.Op{
-	"+": bytecode.OpAdd, "-": bytecode.OpSub, "*": bytecode.OpMul, "/": bytecode.OpDiv, "%": bytecode.OpMod,
-	"**": bytecode.OpPow, "&": bytecode.OpBitAnd, "|": bytecode.OpBitOr, "^": bytecode.OpBitXor,
-	"<<": bytecode.OpShl, ">>": bytecode.OpShr, ">>>": bytecode.OpUShr,
-	"==": bytecode.OpEq, "!=": bytecode.OpNe, "===": bytecode.OpStrictEq, "!==": bytecode.OpStrictNe,
-	"<": bytecode.OpLt, "<=": bytecode.OpLe, ">": bytecode.OpGt, ">=": bytecode.OpGe,
+var binOps = [ast.OpCount]bytecode.Op{
+	ast.OpAdd: bytecode.OpAdd, ast.OpSub: bytecode.OpSub, ast.OpMul: bytecode.OpMul, ast.OpDiv: bytecode.OpDiv, ast.OpMod: bytecode.OpMod,
+	ast.OpPow: bytecode.OpPow, ast.OpBitAnd: bytecode.OpBitAnd, ast.OpBitOr: bytecode.OpBitOr, ast.OpBitXor: bytecode.OpBitXor,
+	ast.OpShl: bytecode.OpShl, ast.OpShr: bytecode.OpShr, ast.OpUShr: bytecode.OpUShr,
+	ast.OpEq: bytecode.OpEq, ast.OpNe: bytecode.OpNe, ast.OpStrictEq: bytecode.OpStrictEq, ast.OpStrictNe: bytecode.OpStrictNe,
+	ast.OpLt: bytecode.OpLt, ast.OpLe: bytecode.OpLe, ast.OpGt: bytecode.OpGt, ast.OpGe: bytecode.OpGe,
 }
 
 // regOps are the operators of two registers with an operation of their own.
-var regOps = map[string]bytecode.ROp{
-	"+": bytecode.RAdd, "-": bytecode.RSub, "*": bytecode.RMul,
-	"&": bytecode.RBitAnd, "|": bytecode.RBitOr, "^": bytecode.RBitXor,
-	"<<": bytecode.RShl, ">>": bytecode.RShr, ">>>": bytecode.RUShr,
+var regOps = [ast.OpCount]bytecode.ROp{
+	ast.OpAdd: bytecode.RAdd, ast.OpSub: bytecode.RSub, ast.OpMul: bytecode.RMul,
+	ast.OpBitAnd: bytecode.RBitAnd, ast.OpBitOr: bytecode.RBitOr, ast.OpBitXor: bytecode.RBitXor,
+	ast.OpShl: bytecode.RShl, ast.OpShr: bytecode.RShr, ast.OpUShr: bytecode.RUShr,
 }
 
 // immOps are the operators of a register and an immediate with one.
-var immOps = map[string]bytecode.ROp{
-	"+": bytecode.RAddI, "-": bytecode.RSubI, "*": bytecode.RMulI,
-	"&": bytecode.RAndI, "|": bytecode.ROrI, "^": bytecode.RXorI,
-	"<<": bytecode.RShlI, ">>": bytecode.RShrI, ">>>": bytecode.RUShrI,
+var immOps = [ast.OpCount]bytecode.ROp{
+	ast.OpAdd: bytecode.RAddI, ast.OpSub: bytecode.RSubI, ast.OpMul: bytecode.RMulI,
+	ast.OpBitAnd: bytecode.RAndI, ast.OpBitOr: bytecode.ROrI, ast.OpBitXor: bytecode.RXorI,
+	ast.OpShl: bytecode.RShlI, ast.OpShr: bytecode.RShrI, ast.OpUShr: bytecode.RUShrI,
 }
 
 func (g *gen) binary(n *ast.Binary, dst int) int {
-	if n.Op == "+" {
+	if n.Op == ast.OpAdd {
 		if d, ok := g.stringChain(n, dst); ok {
 			return d
 		}
 	}
-	if n.Op == "|" {
+	if n.Op == ast.OpBitOr {
 		if v, ok := numberLit(n.Right); ok && v == 0 {
 			if d, ok := g.orZero(n, dst); ok {
 				return d
@@ -2775,15 +2775,15 @@ func (g *gen) binary(n *ast.Binary, dst int) int {
 		}
 	}
 	switch n.Op {
-	case "instanceof", "in":
+	case ast.OpInstanceOf, ast.OpIn:
 		if pn, ok := n.Left.(*ast.PrivateName); ok {
-			return g.privateIn(pn, n.Right, n.Start, dst)
+			return g.privateIn(pn, n.Right, int(n.Start), dst)
 		}
 		a := g.guard(g.expr(n.Left, -1), n.Right)
 		b := g.expr(n.Right, -1)
 		d := g.dest(dst)
-		g.at(n.Start)
-		if n.Op == "in" {
+		g.at(int(n.Start))
+		if n.Op == ast.OpIn {
 			g.emit(bytecode.MakeR(bytecode.RIn, 0, r16(d), r16(a), r16(b)))
 			return d
 		}
@@ -2791,9 +2791,9 @@ func (g *gen) binary(n *ast.Binary, dst int) int {
 		g.aux(at, uint32(g.site(0)))
 		return d
 	}
-	op, ok := binOps[n.Op]
-	if !ok {
-		g.fail("the operator " + n.Op)
+	op := binOps[n.Op]
+	if op == 0 {
+		g.fail("the operator " + n.Op.String())
 		return g.dest(dst)
 	}
 	if _, isCmp := g.compareJump(n.Op, true); isCmp {
@@ -2814,7 +2814,7 @@ func (g *gen) binary(n *ast.Binary, dst int) int {
 		g.bind(done)
 		return g.place(d, dst)
 	}
-	return g.operate(n.Op, op, n.Left, n.Right, -1, dst, n.Start)
+	return g.operate(n.Op, op, n.Left, n.Right, -1, dst, int(n.Start))
 }
 
 // orZero compiles n, x | 0, where its | can be left out or made one with
@@ -2839,41 +2839,41 @@ func (g *gen) orZero(n *ast.Binary, dst int) (int, bool) {
 		return 0, false
 	}
 	switch inner.Op {
-	case "&", "|", "^", "<<", ">>":
+	case ast.OpBitAnd, ast.OpBitOr, ast.OpBitXor, ast.OpShl, ast.OpShr:
 		if int32Operand(inner.Left) || int32Operand(inner.Right) {
 			return g.expr(inner, dst), true
 		}
 		return 0, false
-	case "+", "-":
+	case ast.OpAdd, ast.OpSub:
 	default:
 		return 0, false
 	}
-	if inner.Op == "+" && hasStringPart(inner) {
+	if inner.Op == ast.OpAdd && hasStringPart(inner) {
 		return 0, false
 	}
 	mark := g.top
 	a := g.guard(g.expr(inner.Left, -1), inner.Right)
 	var at int
-	if k, ok := imm16(inner.Right); ok && (inner.Op == "+" || k != -1<<15) {
+	if k, ok := imm16(inner.Right); ok && (inner.Op == ast.OpAdd || k != -1<<15) {
 		x := uint8(0)
-		if inner.Op == "-" {
+		if inner.Op == ast.OpSub {
 			k, x = -k, bytecode.RAddII32Sub
 		}
 		d := g.result(mark, dst)
-		g.at(inner.Start)
+		g.at(int(inner.Start))
 		at = g.emit(bytecode.MakeR(bytecode.RAddII32, x, r16(d), r16(a), uint16(int16(k))))
-		g.storeAt(at, n.Start)
+		g.storeAt(at, int(n.Start))
 		return d, true
 	}
 	b := g.expr(inner.Right, -1)
 	d := g.result(mark, dst)
 	op := bytecode.RAddI32
-	if inner.Op == "-" {
+	if inner.Op == ast.OpSub {
 		op = bytecode.RSubI32
 	}
-	g.at(inner.Start)
+	g.at(int(inner.Start))
 	at = g.emit(bytecode.MakeR(op, 0, r16(d), r16(a), r16(b)))
-	g.storeAt(at, n.Start)
+	g.storeAt(at, int(n.Start))
 	return d, true
 }
 
@@ -2885,7 +2885,7 @@ func int32Operand(e ast.Expr) bool {
 		return true
 	}
 	b, ok := e.(*ast.Binary)
-	return ok && b.Op == ">>>"
+	return ok && b.Op == ast.OpUShr
 }
 
 // hasStringPart reports whether e, a + chain, has a string literal or a
@@ -2896,7 +2896,7 @@ func hasStringPart(e ast.Expr) bool {
 	case *ast.StringLit, *ast.TemplateLit:
 		return true
 	case *ast.Binary:
-		return n.Op == "+" && (hasStringPart(n.Left) || hasStringPart(n.Right))
+		return n.Op == ast.OpAdd && (hasStringPart(n.Left) || hasStringPart(n.Right))
 	}
 	return false
 }
@@ -2910,10 +2910,10 @@ func (g *gen) storeAt(pc, pos int) {
 
 // operate is left op right into dst; a is left's register, where it has
 // been evaluated already (a compound assignment's target), or -1.
-func (g *gen) operate(text string, op bytecode.Op, left, right ast.Expr, a, dst, pos int) int {
+func (g *gen) operate(bop ast.Op, op bytecode.Op, left, right ast.Expr, a, dst, pos int) int {
 	mark := g.top
 	var x uint8
-	if text == "*" && a < 0 {
+	if bop == ast.OpMul && a < 0 {
 		// k * x as x * k, an immediate's: ToNumeric of a literal runs
 		// nothing, the product commutes, -0 and NaN alike, and a BigInt x
 		// throws the same TypeError either way. Not +'s, of strings.
@@ -2930,7 +2930,7 @@ func (g *gen) operate(text string, op bytecode.Op, left, right ast.Expr, a, dst,
 		}
 	}
 	if imm, ok := imm16(right); ok {
-		if rop, ok := immOps[text]; ok {
+		if rop := immOps[bop]; rop != 0 {
 			d := g.result(mark, dst)
 			g.at(pos)
 			g.emit(bytecode.MakeR(rop, 0, r16(d), r16(a), uint16(int16(imm))))
@@ -2943,7 +2943,7 @@ func (g *gen) operate(text string, op bytecode.Op, left, right ast.Expr, a, dst,
 	}
 	d := g.result(mark, dst)
 	g.at(pos)
-	if rop, ok := regOps[text]; ok {
+	if rop := regOps[bop]; rop != 0 {
 		at := g.emit(bytecode.MakeR(rop, x, r16(d), r16(a), r16(b)))
 		if g.isBinding(d) {
 			// Into a binding's register, which may hold its values
@@ -2967,12 +2967,13 @@ func (g *gen) fresh(e ast.Expr, r int) bool {
 	switch n := e.(type) {
 	case *ast.Binary:
 		switch n.Op {
-		case "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>":
+		case ast.OpAdd, ast.OpSub, ast.OpMul, ast.OpDiv, ast.OpMod, ast.OpPow,
+			ast.OpBitAnd, ast.OpBitOr, ast.OpBitXor, ast.OpShl, ast.OpShr, ast.OpUShr:
 		default:
 			return false
 		}
 	case *ast.Unary:
-		if n.Op != "-" && n.Op != "~" {
+		if n.Op != ast.OpSub && n.Op != ast.OpBitNot {
 			return false
 		}
 	default:
@@ -2994,16 +2995,16 @@ func (g *gen) fresh(e ast.Expr, r int) bool {
 }
 
 func (g *gen) logical(n *ast.Logical, dst int) int {
-	if n.Op == "??" {
+	if n.Op == ast.OpNullish {
 		return g.nullish(n, dst)
 	}
 	d := g.dest(dst)
 	end := g.newMark()
 	g.into(n.Left, d)
 	switch n.Op {
-	case "&&":
+	case ast.OpAnd:
 		g.jump(bytecode.MakeR(bytecode.RJmpF, 0, r16(d), 0, 0), end, false)
-	case "||":
+	case ast.OpOr:
 		g.jump(bytecode.MakeR(bytecode.RJmpT, 0, r16(d), 0, 0), end, false)
 	}
 	g.into(n.Right, d)
@@ -3013,16 +3014,16 @@ func (g *gen) logical(n *ast.Logical, dst int) int {
 
 func (g *gen) unary(n *ast.Unary, dst int) int {
 	switch n.Op {
-	case "!", "typeof":
+	case ast.OpNot, ast.OpTypeof:
 		// Of a value the compile knows -- typeof 1, !void 0; the parser
 		// has folded ! of a literal -- the literal of its value
 		// (fold.Value), at the operator's
 		// position, where the operation would have been.
 		if v, ok := fold.Value(n); ok {
-			g.at(n.Start)
+			g.at(int(n.Start))
 			return g.constant(v, dst)
 		}
-	case "void":
+	case ast.OpVoid:
 		if foldsVoid(n.Operand) {
 			// void 0, minifiers' undefined: an operand that folds runs
 			// nothing and is not evaluated.
@@ -3032,24 +3033,24 @@ func (g *gen) unary(n *ast.Unary, dst int) int {
 		}
 	}
 	switch n.Op {
-	case "-":
+	case ast.OpSub:
 		if v, ok := numberLit(n); ok {
 			return g.number(v, dst)
 		}
-		return g.unaryOp(bytecode.OpNeg, n.Operand, dst, n.Start)
-	case "+":
-		return g.unaryOp(bytecode.OpPos, n.Operand, dst, n.Start)
-	case "!":
-		return g.unaryOp(bytecode.OpNot, n.Operand, dst, n.Start)
-	case "~":
-		return g.unaryOp(bytecode.OpBitNot, n.Operand, dst, n.Start)
-	case "typeof":
+		return g.unaryOp(bytecode.OpNeg, n.Operand, dst, int(n.Start))
+	case ast.OpAdd:
+		return g.unaryOp(bytecode.OpPos, n.Operand, dst, int(n.Start))
+	case ast.OpNot:
+		return g.unaryOp(bytecode.OpNot, n.Operand, dst, int(n.Start))
+	case ast.OpBitNot:
+		return g.unaryOp(bytecode.OpBitNot, n.Operand, dst, int(n.Start))
+	case ast.OpTypeof:
 		a := g.typeofOperand(n.Operand)
 		d := g.dest(dst)
-		g.at(n.Start)
+		g.at(int(n.Start))
 		g.emit(bytecode.MakeR(bytecode.RTypeof, 0, r16(d), r16(a), 0))
 		return d
-	case "delete":
+	case ast.OpDelete:
 		switch o := n.Operand.(type) {
 		case *ast.Member:
 			return g.deleteMember(n, o, dst)
@@ -3066,13 +3067,13 @@ func (g *gen) unary(n *ast.Unary, dst int) int {
 		d := g.dest(dst)
 		g.emit(bytecode.MakeR(bytecode.RLoadTrue, 0, r16(d), 0, 0))
 		return d
-	case "void":
+	case ast.OpVoid:
 		g.discard(n.Operand)
 		d := g.dest(dst)
 		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(d), 0, 0))
 		return d
 	}
-	g.fail("the unary operator " + n.Op)
+	g.fail("the unary operator " + n.Op.String())
 	return g.dest(dst)
 }
 
@@ -3139,7 +3140,7 @@ func (g *gen) deleteMember(n *ast.Unary, m *ast.Member, dst int) int {
 		g.emit(bytecode.MakeRBC(bytecode.RLoadConst, 0, r16(k), g.constIdx(bytecode.Constant{Kind: bytecode.ConstString, Str: name})))
 	}
 	d := g.dest(dst)
-	g.at(n.Start)
+	g.at(int(n.Start))
 	g.emit(bytecode.MakeR(bytecode.RDelete, 0, r16(d), r16(o), r16(k)))
 	return d
 }
@@ -3184,7 +3185,7 @@ func (g *gen) deleteName(n *ast.Unary, id *ast.Ident, dst int) int {
 	case ResLocal, ResUpval:
 		g.emit(bytecode.MakeR(bytecode.RLoadFalse, 0, r16(d), 0, 0))
 	case ResGlobal:
-		g.at(n.Start)
+		g.at(int(n.Start))
 		g.far(g.emit(bytecode.MakeR(bytecode.RDeleteVar, 0, r16(d), g.name16(id.Name), 0)), id.Name)
 	default:
 		panic("regcomp: delete of a name resolved as " + fmt.Sprint(res.Kind))
@@ -3216,7 +3217,7 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 	}
 	switch n := e.(type) {
 	case *ast.Unary:
-		if n.Op == "!" {
+		if n.Op == ast.OpNot {
 			g.cond(n.Operand, !when, target)
 			return
 		}
@@ -3227,21 +3228,21 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 		return
 	case *ast.Logical:
 		switch {
-		case n.Op == "&&" && when:
+		case n.Op == ast.OpAnd && when:
 			skip := g.newMark()
 			g.cond(n.Left, false, skip)
 			g.cond(n.Right, true, target)
 			g.bind(skip)
 			return
-		case n.Op == "&&":
+		case n.Op == ast.OpAnd:
 			g.cond(n.Left, false, target)
 			g.cond(n.Right, false, target)
 			return
-		case n.Op == "||" && when:
+		case n.Op == ast.OpOr && when:
 			g.cond(n.Left, true, target)
 			g.cond(n.Right, true, target)
 			return
-		case n.Op == "||":
+		case n.Op == ast.OpOr:
 			skip := g.newMark()
 			g.cond(n.Left, true, skip)
 			g.cond(n.Right, false, target)
@@ -3249,7 +3250,7 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 			return
 		}
 	case *ast.Binary:
-		if n.Op == "===" || n.Op == "!==" {
+		if n.Op == ast.OpStrictEq || n.Op == ast.OpStrictNe {
 			other, literal := n.Left, n.Right
 			if _, ok := n.Left.(*ast.BoolLit); ok {
 				other, literal = n.Right, n.Left
@@ -3260,10 +3261,10 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 				if b.Value {
 					x = 1
 				}
-				if (n.Op == "===") == when {
+				if (n.Op == ast.OpStrictEq) == when {
 					x |= bytecode.RCmpTrue
 				}
-				g.at(n.Start)
+				g.at(int(n.Start))
 				g.jump(bytecode.MakeR(bytecode.RJBool, x, r16(a), 0, 0), target, true)
 				return
 			}
@@ -3276,15 +3277,15 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 			if leftNull || rightNull {
 				a := g.expr(other, -1)
 				op := bytecode.RJNull
-				if (n.Op == "===") != when {
+				if (n.Op == ast.OpStrictEq) != when {
 					op = bytecode.RJNotNull
 				}
-				g.at(n.Start)
+				g.at(int(n.Start))
 				g.jump(bytecode.MakeR(op, bytecode.RNullStrict, r16(a), 0, 0), target, true)
 				return
 			}
 		}
-		if n.Op == "==" || n.Op == "!=" {
+		if n.Op == ast.OpEq || n.Op == ast.OpNe {
 			// == null and != null: whether the value is null or undefined.
 			other, isNull := n.Left, isNullish(n.Right)
 			if !isNull {
@@ -3293,10 +3294,10 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 			if isNull {
 				a := g.expr(other, -1)
 				op := bytecode.RJNull
-				if (n.Op == "==") != when {
+				if (n.Op == ast.OpEq) != when {
 					op = bytecode.RJNotNull
 				}
-				g.at(n.Start)
+				g.at(int(n.Start))
 				g.jump(bytecode.MakeR(op, 0, r16(a), 0, 0), target, true)
 				return
 			}
@@ -3306,16 +3307,16 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 			// made or compared.
 			a := g.typeofOperand(x)
 			flag := uint8(i)
-			if (n.Op == "===" || n.Op == "==") == when {
+			if (n.Op == ast.OpStrictEq || n.Op == ast.OpEq) == when {
 				flag |= bytecode.RCmpTrue
 			}
-			g.at(n.Start)
+			g.at(int(n.Start))
 			g.jump(bytecode.MakeR(bytecode.RJTypeof, flag, r16(a), 0, 0), target, true)
 			return
 		}
 		if op, ok := g.compareJump(n.Op, when); ok {
 			a := g.guard(g.expr(n.Left, -1), n.Right)
-			g.at(n.Start)
+			g.at(int(n.Start))
 			if imm, ok := imm16(n.Right); ok {
 				g.jump(bytecode.MakeR(op+immOffset(op), 0, r16(a), uint16(int16(imm)), 0), target, true)
 				return
@@ -3327,7 +3328,7 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 				}
 			}
 			b := g.expr(n.Right, -1)
-			g.at(n.Start)
+			g.at(int(n.Start))
 			g.jump(bytecode.MakeR(op, 0, r16(a), r16(b), 0), target, true)
 			return
 		}
@@ -3336,7 +3337,7 @@ func (g *gen) cond(e ast.Expr, when bool, target *mark) {
 		g.dead = c
 	}
 	r := g.expr(e, -1)
-	if n, ok := e.(*ast.Binary); ok && n.Op == "instanceof" {
+	if n, ok := e.(*ast.Binary); ok && n.Op == ast.OpInstanceOf {
 		// cond alone consumes the result: the partner may branch without
 		// materializing the boolean in this temporary.
 		pc := len(g.code) - 1
@@ -3382,24 +3383,24 @@ func (g *gen) upvalOperand(e ast.Expr) (uint32, bool) {
 
 // compareJump is the register form of the compare-and-branch that jumps
 // when the comparison text is when.
-func (g *gen) compareJump(text string, when bool) (bytecode.ROp, bool) {
+func (g *gen) compareJump(op ast.Op, when bool) (bytecode.ROp, bool) {
 	var yes, no bytecode.ROp
-	switch text {
-	case "<":
+	switch op {
+	case ast.OpLt:
 		yes, no = bytecode.RJLt, bytecode.RJNLt
-	case "<=":
+	case ast.OpLe:
 		yes, no = bytecode.RJLe, bytecode.RJNLe
-	case ">":
+	case ast.OpGt:
 		yes, no = bytecode.RJGt, bytecode.RJNGt
-	case ">=":
+	case ast.OpGe:
 		yes, no = bytecode.RJGe, bytecode.RJNGe
-	case "===":
+	case ast.OpStrictEq:
 		yes, no = bytecode.RJSEq, bytecode.RJSNe
-	case "!==":
+	case ast.OpStrictNe:
 		yes, no = bytecode.RJSNe, bytecode.RJSEq
-	case "==":
+	case ast.OpEq:
 		yes, no = bytecode.RJEq, bytecode.RJNe
-	case "!=":
+	case ast.OpNe:
 		yes, no = bytecode.RJNe, bytecode.RJEq
 	default:
 		return 0, false
@@ -3547,12 +3548,12 @@ func (g *gen) appendLocal(n *ast.Assign, operand ast.Expr) (int, bool) {
 	r := int(g.slotReg[res.Index])
 	v := g.expr(operand, -1)
 	pos := n.Pos()
-	if n.Op == "=" {
+	if n.Op == ast.OpAssign {
 		pos = n.Value.Pos()
 	}
 	g.at(pos)
 	var direction uint8
-	if n.Op == "=" && n.Value.(*ast.Binary).Left == operand {
+	if n.Op == ast.OpAssign && n.Value.(*ast.Binary).Left == operand {
 		direction = bytecode.RAppendPrefix
 	}
 	g.emit(bytecode.MakeR(bytecode.RAppend, direction, r16(r), r16(v), 0))
@@ -3570,7 +3571,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 			return r
 		}
 	}
-	if n.Op == "=" {
+	if n.Op == ast.OpAssign {
 		switch t := n.Target.(type) {
 		case *ast.Ident:
 			r := g.storeIdent(t, n.Value, false)
@@ -3613,13 +3614,13 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		panic(fmt.Sprintf("regcomp: an assignment target %T", n.Target))
 	}
 	switch n.Op {
-	case "||=", "&&=", "??=":
+	case ast.OpOrAssign, ast.OpAndAssign, ast.OpNullishAssign:
 		return g.logicalAssign(n, dst)
 	}
-	text := n.Op[:len(n.Op)-1]
-	op, ok := binOps[text]
-	if !ok {
-		panic("regcomp: an assignment operator " + n.Op)
+	bop := n.Op.BinaryOp()
+	op := binOps[bop]
+	if op == 0 {
+		panic("regcomp: an assignment operator " + n.Op.String())
 	}
 	switch t := n.Target.(type) {
 	case *ast.Ident:
@@ -3631,12 +3632,12 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 				return 0
 			}
 			a := g.guard(r, n.Value)
-			g.operate(text, op, nil, n.Value, a, r, int(n.Start))
+			g.operate(bop, op, nil, n.Value, a, r, int(n.Start))
 			return g.place(r, dst)
 		}
 		old := g.guard(g.readForWrite(t, -1), n.Value)
-		v := g.operate(text, op, nil, n.Value, old, -1, int(n.Start))
-		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == "+=" && g.rec.AppendOf(n) != nil {
+		v := g.operate(bop, op, nil, n.Value, old, -1, int(n.Start))
+		if res.Kind == ResUpval && !keep && dst < 0 && n.Op == ast.OpAddAssign && g.rec.AppendOf(n) != nil {
 			// An append to an upvalue the walk found one (Record.NoteAppend):
 			// the add marked, which grows the string the
 			// binding alone holds in place.
@@ -3649,7 +3650,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		return g.place(v, dst)
 	case *ast.Member:
 		if special(t) {
-			return g.specialCompound(t, text, op, n.Value, int(n.Start), dst)
+			return g.specialCompound(t, bop, op, n.Value, int(n.Start), dst)
 		}
 		o := g.guard(g.expr(t.Object, -1), n.Value)
 		var k int
@@ -3667,7 +3668,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		} else {
 			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.OpGetProp, name)))
 		}
-		v := g.operate(text, op, nil, n.Value, cur, cur, int(n.Start))
+		v := g.operate(bop, op, nil, n.Value, cur, cur, int(n.Start))
 		g.at(int(n.Start))
 		if t.Computed {
 			g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
@@ -3893,17 +3894,17 @@ func (g *gen) assignConst(id *ast.Ident) {
 
 func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 	step := bytecode.RInc
-	if n.Op == "--" {
+	if n.Op == ast.OpDec {
 		step = bytecode.RDec
 	}
 	switch t := n.Operand.(type) {
 	case *ast.Call:
-		return g.place(g.callTarget(t, n.Start), dst)
+		return g.place(g.callTarget(t, int(n.Start)), dst)
 	case *ast.Ident:
 		res := g.rec.writeRes(t)
 		if res.Kind == ResLocal && g.farOf(res.Index) < 0 {
 			r := int(g.slotReg[res.Index])
-			g.at(n.Start)
+			g.at(int(n.Start))
 			if !keep || n.Prefix {
 				g.emit(bytecode.MakeR(step, 0, r16(r), r16(r), 0))
 				return g.place(r, dst)
@@ -3932,7 +3933,7 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 			g.at(int(t.Start))
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(cur), r16(o), r16(k)))
 			return g.stepped(n, cur, step, keep, dst, func(v int) {
-				g.at(n.Start)
+				g.at(int(n.Start))
 				g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
 			})
 		}
@@ -3941,7 +3942,7 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 		g.at(int(t.Start))
 		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.OpGetProp, name)))
 		return g.stepped(n, cur, step, keep, dst, func(v int) {
-			g.at(n.Start)
+			g.at(int(n.Start))
 			g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, name)))
 		})
 	}
@@ -3950,7 +3951,7 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 
 // stepped is an update of the value in cur, stored by store.
 func (g *gen) stepped(n *ast.Update, cur int, step bytecode.ROp, keep bool, dst int, store func(int)) int {
-	g.at(n.Start)
+	g.at(int(n.Start))
 	if keep && !n.Prefix {
 		old := g.alloc()
 		g.emit(bytecode.MakeR(bytecode.RUnary, uint8(bytecode.OpToNumeric), r16(old), r16(cur), 0))
@@ -4008,7 +4009,7 @@ func (g *gen) localStep(e ast.Expr, prefix bool) (int, int8, bool) {
 	if res.Kind != ResLocal || g.farOf(res.Index) >= 0 {
 		return 0, 0, false
 	}
-	if u.Op == "--" {
+	if u.Op == ast.OpDec {
 		return int(g.slotReg[res.Index]), -1, true
 	}
 	return int(g.slotReg[res.Index]), 1, true
@@ -4490,7 +4491,7 @@ const maxChainParts = 32
 // either, which the addition is compiled into next: the compile would look
 // at a chain of each addition of a long one, as long, without it.
 func plusChain(n *ast.Binary) *ast.Binary {
-	if l, ok := n.Left.(*ast.Binary); ok && l.Op == "+" {
+	if l, ok := n.Left.(*ast.Binary); ok && l.Op == ast.OpAdd {
 		return l
 	}
 	return nil
@@ -4514,7 +4515,7 @@ func (g *gen) stringChain(n *ast.Binary, dst int) (int, bool) {
 	for b := n; ; {
 		adds = append(adds, b)
 		l, ok := b.Left.(*ast.Binary)
-		if !ok || l.Op != "+" {
+		if !ok || l.Op != ast.OpAdd {
 			break
 		}
 		b = l
@@ -4589,7 +4590,7 @@ func (g *gen) stringChain(n *ast.Binary, dst int) (int, bool) {
 		} else {
 			g.into(adds[first-2], next())
 		}
-		convert(adds[first-1].Start)
+		convert(int(adds[first-1].Start))
 		part()
 	}
 	for i := first; i <= len(adds); i++ {
@@ -4604,7 +4605,7 @@ func (g *gen) stringChain(n *ast.Binary, dst int) (int, bool) {
 		default:
 			g.into(e, next())
 			if _, ok := numberLit(e); !ok {
-				convert(adds[i-1].Start)
+				convert(int(adds[i-1].Start))
 			}
 		}
 		part()

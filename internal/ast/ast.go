@@ -326,48 +326,48 @@ type ClassField struct {
 
 // Unary is a prefix operator other than ++/--.
 type Unary struct {
-	Op      string // "-", "+", "!", "~", "typeof", "void", "delete"
 	Operand Expr
-	Start   int
+	Start   int32
+	Op      Op // OpSub, OpAdd, OpNot, OpBitNot, OpTypeof, OpVoid, OpDelete
 }
 
 // Update is ++ or --, prefix or postfix.
 type Update struct {
-	Op      string // "++" or "--"
 	Operand Expr
+	Start   int32
+	Op      Op // OpInc or OpDec
 	Prefix  bool
-	Start   int
 }
 
 // Binary is a binary operator that always evaluates both operands.
 type Binary struct {
-	Op          string
 	Left, Right Expr
-	Start       int
+	Start       int32
+	Op          Op
 }
 
 // Logical is a short-circuiting operator: &&, || or ??.
 type Logical struct {
-	Op          string
 	Left, Right Expr
+	Start       int32
+	Op          Op
 	// Paren records that the expression was parenthesized in the source. It is
 	// kept only because mixing ?? with && or || is a syntax error unless
 	// parentheses make the grouping explicit.
 	Paren bool
-	Start int32
 }
 
 // Assign is an assignment, possibly compound. For a destructuring assignment
-// Op is "=" and Target is a pattern.
+// Op is OpAssign and Target is a pattern.
 type Assign struct {
-	Op     string // "=", "+=", "&&=", ...
 	Target Expr
 	Value  Expr
+	Start  int32
+	Op     Op // OpAssign, OpAddAssign, OpAndAssign, ...
 	// Paren records that the expression was parenthesized in the source, which
 	// only matters for deciding what may be assigned to: `(a = b) = c` is a
 	// syntax error, while the `a = b` inside `[a = b] = c` is a default value.
 	Paren bool
-	Start int32
 }
 
 // Conditional is `test ? cons : alt`.
@@ -732,9 +732,9 @@ func (n *ArrayLit) Pos() int       { return int(n.Start) }
 func (n *ObjectLit) Pos() int      { return n.Start }
 func (n *FuncLit) Pos() int        { return n.Start }
 func (n *ClassLit) Pos() int       { return n.Start }
-func (n *Unary) Pos() int          { return n.Start }
-func (n *Update) Pos() int         { return n.Start }
-func (n *Binary) Pos() int         { return n.Start }
+func (n *Unary) Pos() int          { return int(n.Start) }
+func (n *Update) Pos() int         { return int(n.Start) }
+func (n *Binary) Pos() int         { return int(n.Start) }
 func (n *Logical) Pos() int        { return int(n.Start) }
 func (n *Assign) Pos() int         { return int(n.Start) }
 func (n *Conditional) Pos() int    { return n.Start }

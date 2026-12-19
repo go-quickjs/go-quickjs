@@ -62,7 +62,7 @@ func (s *cjsScan) reexport(specifier string) {
 // assign finds `exports.a = …`, `module.exports.a = …` and `module.exports =
 // …`.
 func (s *cjsScan) assign(a *ast.Assign) {
-	if a.Op != "=" {
+	if a.Op != ast.OpAssign {
 		return
 	}
 	t, ok := a.Target.(*ast.Member)

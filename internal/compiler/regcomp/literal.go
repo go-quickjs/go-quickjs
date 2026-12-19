@@ -571,9 +571,9 @@ func (g *gen) logicalAssign(n *ast.Assign, dst int) int {
 	end := g.newMark()
 	short := func() {
 		switch n.Op {
-		case "||=":
+		case ast.OpOrAssign:
 			g.jump(bytecode.MakeR(bytecode.RJmpT, 0, r16(d), 0, 0), end, false)
-		case "&&=":
+		case ast.OpAndAssign:
 			g.jump(bytecode.MakeR(bytecode.RJmpF, 0, r16(d), 0, 0), end, false)
 		default:
 			assign := g.newMark()

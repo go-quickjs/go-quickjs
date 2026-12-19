@@ -47,6 +47,58 @@ const relationalPrec = 8
 
 // isAssignCode reports whether c is an assignment operator, = or a compound
 // one.
+// tokAstOp maps lexer operator token codes to ast.Op values.
+var tokAstOp = [128]ast.Op{
+	lexer.TokPlus:      ast.OpAdd,
+	lexer.TokMinus:     ast.OpSub,
+	lexer.TokStar:      ast.OpMul,
+	lexer.TokSlash:     ast.OpDiv,
+	lexer.TokMod:       ast.OpMod,
+	lexer.TokExp:       ast.OpPow,
+	lexer.TokBitAnd:    ast.OpBitAnd,
+	lexer.TokBitOr:     ast.OpBitOr,
+	lexer.TokBitXor:    ast.OpBitXor,
+	lexer.TokShl:       ast.OpShl,
+	lexer.TokShr:       ast.OpShr,
+	lexer.TokUShr:      ast.OpUShr,
+	lexer.TokEq:        ast.OpEq,
+	lexer.TokNeq:       ast.OpNe,
+	lexer.TokStrictEq:  ast.OpStrictEq,
+	lexer.TokStrictNeq: ast.OpStrictNe,
+	lexer.TokLT:        ast.OpLt,
+	lexer.TokLE:        ast.OpLe,
+	lexer.TokGT:        ast.OpGt,
+	lexer.TokGE:        ast.OpGe,
+	lexer.KwIn:         ast.OpIn,
+	lexer.KwInstanceof: ast.OpInstanceOf,
+	lexer.TokLogAnd:    ast.OpAnd,
+	lexer.TokLogOr:     ast.OpOr,
+	lexer.TokNullish:   ast.OpNullish,
+	lexer.TokAssign:    ast.OpAssign,
+	lexer.TokPlusEq:    ast.OpAddAssign,
+	lexer.TokMinusEq:   ast.OpSubAssign,
+	lexer.TokStarEq:    ast.OpMulAssign,
+	lexer.TokSlashEq:   ast.OpDivAssign,
+	lexer.TokModEq:     ast.OpModAssign,
+	lexer.TokExpEq:     ast.OpPowAssign,
+	lexer.TokBitAndEq:  ast.OpBitAndAssign,
+	lexer.TokBitOrEq:   ast.OpBitOrAssign,
+	lexer.TokBitXorEq:  ast.OpBitXorAssign,
+	lexer.TokShlEq:     ast.OpShlAssign,
+	lexer.TokShrEq:     ast.OpShrAssign,
+	lexer.TokUShrEq:    ast.OpUShrAssign,
+	lexer.TokLogAndEq:  ast.OpAndAssign,
+	lexer.TokLogOrEq:   ast.OpOrAssign,
+	lexer.TokNullishEq: ast.OpNullishAssign,
+	lexer.TokNot:       ast.OpNot,
+	lexer.TokTilde:     ast.OpBitNot,
+	lexer.KwTypeof:     ast.OpTypeof,
+	lexer.KwVoid:       ast.OpVoid,
+	lexer.KwDelete:     ast.OpDelete,
+	lexer.TokInc:       ast.OpInc,
+	lexer.TokDec:       ast.OpDec,
+}
+
 func isAssignCode(c lexer.TokCode) bool {
 	return c >= lexer.TokAssign && c <= lexer.TokNullishEq
 }
@@ -147,7 +199,7 @@ func (p *parser) parseAssignFrom(left ast.Expr) ast.Expr {
 	if !isAssignCode(code) {
 		return left
 	}
-	op := p.tok.Value
+	op := tokAstOp[code]
 	// The operator's token is read past before the target is checked: an
 	// error in the token after it is the one reported first.
 	opTok := p.tok
@@ -306,7 +358,7 @@ func (p *parser) parseBinaryFrom(left ast.Expr, minPrec int) ast.Expr {
 			}
 			return left
 		}
-		op := p.tok.Value
+		op := tokAstOp[code]
 		p.next()
 
 		var right ast.Expr
@@ -367,14 +419,14 @@ func (p *parser) parseExponent(prec int) ast.Expr {
 
 // checkNullishMix rejects an unparenthesized && or || as an operand of ??.
 func (p *parser) checkNullishMix(e ast.Expr) {
-	if l, ok := e.(*ast.Logical); ok && !l.Paren && (l.Op == "&&" || l.Op == "||") {
+	if l, ok := e.(*ast.Logical); ok && !l.Paren && (l.Op == ast.OpAnd || l.Op == ast.OpOr) {
 		p.errorf("%q and \"??\" cannot be mixed without parentheses", l.Op)
 	}
 }
 
 // checkNullishOperand rejects an unparenthesized ?? as an operand of && or ||.
-func (p *parser) checkNullishOperand(e ast.Expr, op string) {
-	if l, ok := e.(*ast.Logical); ok && !l.Paren && l.Op == "??" {
+func (p *parser) checkNullishOperand(e ast.Expr, op ast.Op) {
+	if l, ok := e.(*ast.Logical); ok && !l.Paren && l.Op == ast.OpNullish {
 		p.errorf("%q and \"??\" cannot be mixed without parentheses", op)
 	}
 }
@@ -385,7 +437,7 @@ func (p *parser) parseUnary() ast.Expr {
 
 	switch p.tok.Code {
 	case lexer.TokNot, lexer.TokTilde, lexer.TokPlus, lexer.TokMinus:
-		op := p.tok.Value
+		op := tokAstOp[p.tok.Code]
 		p.next()
 		operand := p.parseUnaryOperand()
 		// `-2 ** 2` is a syntax error: the grammar refuses to guess whether the
@@ -397,7 +449,7 @@ func (p *parser) parseUnary() ast.Expr {
 
 	case lexer.KwTypeof, lexer.KwVoid, lexer.KwDelete:
 		code := p.tok.Code
-		op := p.tok.Value
+		op := tokAstOp[code]
 		opTok := p.tok
 		p.next()
 		operand := p.parseUnaryOperand()
@@ -416,7 +468,7 @@ func (p *parser) parseUnary() ast.Expr {
 		return p.nodes.unaryOp(op, operand, start)
 
 	case lexer.TokInc, lexer.TokDec:
-		op := p.tok.Value
+		op := tokAstOp[p.tok.Code]
 		opTok := p.tok
 		p.next()
 		operand := p.parseUnaryOperand()
@@ -470,7 +522,7 @@ func (p *parser) parsePostfix() ast.Expr {
 	// statements rather than a postfix increment.
 	if (p.tok.Code == lexer.TokInc || p.tok.Code == lexer.TokDec) && !p.tok.NewlineBefore && !p.bareArrow(expr) {
 		p.checkSimpleAssignTarget(expr, &p.tok)
-		op := p.tok.Value
+		op := tokAstOp[p.tok.Code]
 		p.next()
 		return p.nodes.updateOp(op, expr, false, expr.Pos())
 	}
@@ -790,7 +842,7 @@ func (p *parser) parsePrimary() ast.Expr {
 		p.next()
 		relPrec := relationalPrec
 		right := p.parseBinaryFrom(p.parseOperandAt(relPrec), relPrec)
-		return p.nodes.binaryOp("in", name, right)
+		return p.nodes.binaryOp(ast.OpIn, name, right)
 
 	case lexer.Ident:
 		name := p.tok.Value

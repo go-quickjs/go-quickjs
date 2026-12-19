@@ -56,7 +56,7 @@ func (p *parser) toPattern(e ast.Expr, binding bool) ast.Expr {
 	case *ast.Assign:
 		// `a = 1` inside a pattern position is a default value, not an
 		// assignment. Only the plain `=` form can be reinterpreted.
-		if n.Op != "=" {
+		if n.Op != ast.OpAssign {
 			p.errorf("%q is not valid in a destructuring pattern", n.Op)
 		}
 		return &ast.AssignPattern{

@@ -367,7 +367,7 @@ func (v *validator) global(d ast.Declarator, names map[string]bool) {
 	case *ast.NumberLit, *ast.Unary:
 		t, val, ok := v.literal(e)
 		if !ok {
-			if u, isU := e.(*ast.Unary); isU && u.Op == "+" {
+			if u, isU := e.(*ast.Unary); isU && u.Op == ast.OpAdd {
 				// +foreign.x, a double import.
 				if field, ok := v.member(u.Operand, m.Foreign); ok {
 					g.Kind, g.Type, g.Field = GlobalImport, Double, field
@@ -384,7 +384,7 @@ func (v *validator) global(d ast.Declarator, names map[string]bool) {
 	case *ast.Binary:
 		// foreign.x | 0, an int import.
 		field, ok := v.member(e.Left, m.Foreign)
-		if !ok || e.Op != "|" || !v.isZero(e.Right) {
+		if !ok || e.Op != ast.OpBitOr || !v.isZero(e.Right) {
 			v.fail(e.Pos(), "%s's initialiser is not an import", id.Name)
 		}
 		g.Kind, g.Type, g.Field = GlobalImport, Int, field
@@ -521,7 +521,7 @@ func (v *validator) exports(s *ast.ReturnStmt) {
 // give at least as narrowly. A folded ! of a literal is an int, 0 or 1.
 func (v *validator) literal(e ast.Expr) (Type, float64, bool) {
 	neg := false
-	if u, ok := e.(*ast.Unary); ok && u.Op == "-" {
+	if u, ok := e.(*ast.Unary); ok && u.Op == ast.OpSub {
 		neg, e = true, u.Operand
 	}
 	text := v.m.text
@@ -685,7 +685,7 @@ func (v *validator) annotation(s ast.Stmt, p string) (Type, bool) {
 		return 0, false
 	}
 	a, ok := es.X.(*ast.Assign)
-	if !ok || a.Op != "=" {
+	if !ok || a.Op != ast.OpAssign {
 		return 0, false
 	}
 	if id, ok := a.Target.(*ast.Ident); !ok || id.Name != p {
@@ -694,11 +694,11 @@ func (v *validator) annotation(s ast.Stmt, p string) (Type, bool) {
 	isP := func(e ast.Expr) bool { id, ok := e.(*ast.Ident); return ok && id.Name == p }
 	switch e := a.Value.(type) {
 	case *ast.Binary:
-		if e.Op == "|" && isP(e.Left) && v.isZero(e.Right) {
+		if e.Op == ast.OpBitOr && isP(e.Left) && v.isZero(e.Right) {
 			return Int, true
 		}
 	case *ast.Unary:
-		if e.Op == "+" && isP(e.Operand) {
+		if e.Op == ast.OpAdd && isP(e.Operand) {
 			return Double, true
 		}
 	case *ast.Call:
@@ -915,7 +915,7 @@ func (v *validator) heapAccess(e *ast.Member) (View, *Global) {
 		return g.View, g
 	}
 	shift := g.View.Shift()
-	if b, ok := e.Property.(*ast.Binary); ok && b.Op == ">>" {
+	if b, ok := e.Property.(*ast.Binary); ok && b.Op == ast.OpShr {
 		if t, val, ok := v.literal(b.Right); ok && t.IsInt() && val == float64(shift) {
 			v.f.Types[b.Right] = t
 			v.want(b.Left, Intish, "an index")
@@ -932,7 +932,7 @@ func (v *validator) heapAccess(e *ast.Member) (View, *Global) {
 }
 
 func (v *validator) assign(e *ast.Assign) Type {
-	if e.Op != "=" {
+	if e.Op != ast.OpAssign {
 		v.fail(int(e.Start), "an assignment by %s", e.Op)
 	}
 	switch t := e.Target.(type) {
@@ -978,7 +978,7 @@ func (v *validator) assign(e *ast.Assign) Type {
 
 func (v *validator) unary(e *ast.Unary) Type {
 	switch e.Op {
-	case "+":
+	case ast.OpAdd:
 		if c, ok := e.Operand.(*ast.Call); ok && !v.isMathCall(c) {
 			v.call(c, Double)
 			v.f.Types[c] = Double
@@ -988,7 +988,7 @@ func (v *validator) unary(e *ast.Unary) Type {
 		if t.Sub(Signed) || t.Sub(Unsigned) || t.Sub(DoubleQ) || t.Sub(FloatQ) {
 			return Double
 		}
-	case "-":
+	case ast.OpSub:
 		t := v.expr(e.Operand)
 		switch {
 		case t.IsInt():
@@ -998,8 +998,8 @@ func (v *validator) unary(e *ast.Unary) Type {
 		case t.Sub(FloatQ):
 			return Floatish
 		}
-	case "~":
-		if in, ok := e.Operand.(*ast.Unary); ok && in.Op == "~" {
+	case ast.OpBitNot:
+		if in, ok := e.Operand.(*ast.Unary); ok && in.Op == ast.OpBitNot {
 			// ~~x of a double or a float: its ToInt32.
 			if t := v.expr(in.Operand); t.Sub(DoubleQ) || t.Sub(FloatQ) {
 				v.f.Types[in] = t
@@ -1013,18 +1013,18 @@ func (v *validator) unary(e *ast.Unary) Type {
 		if t := v.expr(e.Operand); t.Sub(Intish) {
 			return Signed
 		}
-	case "!":
+	case ast.OpNot:
 		if t := v.expr(e.Operand); t.IsInt() {
 			return Int
 		}
 	}
-	v.fail(e.Start, "a %s of what it does not take", e.Op)
+	v.fail(int(e.Start), "a %s of what it does not take", e.Op)
 	return 0
 }
 
 func (v *validator) binary(e *ast.Binary) Type {
 	switch e.Op {
-	case "|":
+	case ast.OpBitOr:
 		if c, ok := e.Left.(*ast.Call); ok && !v.isMathCall(c) && v.isZero(e.Right) {
 			v.call(c, Signed)
 			v.f.Types[c] = Signed
@@ -1032,20 +1032,20 @@ func (v *validator) binary(e *ast.Binary) Type {
 			return Signed
 		}
 		fallthrough
-	case "&", "^", "<<", ">>", ">>>":
+	case ast.OpBitAnd, ast.OpBitXor, ast.OpShl, ast.OpShr, ast.OpUShr:
 		a, b := v.expr(e.Left), v.expr(e.Right)
 		if !a.Sub(Intish) || !b.Sub(Intish) {
-			v.fail(e.Start, "a %s of a %s and a %s", e.Op, a, b)
+			v.fail(int(e.Start), "a %s of a %s and a %s", e.Op, a, b)
 		}
-		if e.Op == ">>>" {
+		if e.Op == ast.OpUShr {
 			return Unsigned
 		}
 		return Signed
-	case "+", "-":
+	case ast.OpAdd, ast.OpSub:
 		var leaves []ast.Expr
 		var flat func(x ast.Expr)
 		flat = func(x ast.Expr) {
-			if b, ok := x.(*ast.Binary); ok && (b.Op == "+" || b.Op == "-") {
+			if b, ok := x.(*ast.Binary); ok && (b.Op == ast.OpAdd || b.Op == ast.OpSub) {
 				flat(b.Left)
 				flat(b.Right)
 				return
@@ -1074,8 +1074,8 @@ func (v *validator) binary(e *ast.Binary) Type {
 		case a.Sub(FloatQ) && b.Sub(FloatQ):
 			return Floatish
 		}
-		v.fail(e.Start, "a %s of a %s and a %s", e.Op, a, b)
-	case "*":
+		v.fail(int(e.Start), "a %s of a %s and a %s", e.Op, a, b)
+	case ast.OpMul:
 		a, b := v.expr(e.Left), v.expr(e.Right)
 		small := func(x ast.Expr, _ Type) bool {
 			lt, val, ok := v.literal(x)
@@ -1089,28 +1089,28 @@ func (v *validator) binary(e *ast.Binary) Type {
 		case a.Sub(FloatQ) && b.Sub(FloatQ):
 			return Floatish
 		}
-		v.fail(e.Start, "a * of a %s and a %s (Math.imul multiplies ints)", a, b)
-	case "/", "%":
+		v.fail(int(e.Start), "a * of a %s and a %s (Math.imul multiplies ints)", a, b)
+	case ast.OpDiv, ast.OpMod:
 		a, b := v.expr(e.Left), v.expr(e.Right)
 		switch {
 		case a.Sub(Signed) && b.Sub(Signed), a.Sub(Unsigned) && b.Sub(Unsigned):
 			return Intish
 		case a.Sub(DoubleQ) && b.Sub(DoubleQ):
 			return Double
-		case e.Op == "/" && a.Sub(FloatQ) && b.Sub(FloatQ):
+		case e.Op == ast.OpDiv && a.Sub(FloatQ) && b.Sub(FloatQ):
 			return Floatish
 		}
-		v.fail(e.Start, "a %s of a %s and a %s", e.Op, a, b)
-	case "<", "<=", ">", ">=", "==", "!=":
+		v.fail(int(e.Start), "a %s of a %s and a %s", e.Op, a, b)
+	case ast.OpLt, ast.OpLe, ast.OpGt, ast.OpGe, ast.OpEq, ast.OpNe:
 		a, b := v.expr(e.Left), v.expr(e.Right)
 		switch {
 		case a.Sub(Signed) && b.Sub(Signed), a.Sub(Unsigned) && b.Sub(Unsigned),
 			a == Double && b == Double, a == Float && b == Float:
 			return Int
 		}
-		v.fail(e.Start, "a %s of a %s and a %s", e.Op, a, b)
+		v.fail(int(e.Start), "a %s of a %s and a %s", e.Op, a, b)
 	}
-	v.fail(e.Start, "the operator %s, which asm.js has none of", e.Op)
+	v.fail(int(e.Start), "the operator %s, which asm.js has none of", e.Op)
 	return 0
 }
 
@@ -1119,7 +1119,7 @@ func (v *validator) binary(e *ast.Binary) Type {
 func (v *validator) markChain(e *ast.Binary) {
 	v.f.Types[e] = Intish
 	for _, x := range []ast.Expr{e.Left, e.Right} {
-		if b, ok := x.(*ast.Binary); ok && (b.Op == "+" || b.Op == "-") {
+		if b, ok := x.(*ast.Binary); ok && (b.Op == ast.OpAdd || b.Op == ast.OpSub) {
 			v.markChain(b)
 		}
 	}
@@ -1303,7 +1303,7 @@ func (v *validator) call(c *ast.Call, ret Type) {
 			break
 		}
 		b, ok := callee.Property.(*ast.Binary)
-		if !ok || b.Op != "&" {
+		if !ok || b.Op != ast.OpBitAnd {
 			v.fail(int(c.Start), "a table call whose index is not masked")
 		}
 		mt, mask, ok := v.literal(b.Right)

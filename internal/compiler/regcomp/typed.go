@@ -606,7 +606,7 @@ func (t *tgen) literal(e ast.Expr) (asmjs.Type, float64, bool) {
 		}
 		return asmjs.Fixnum, 0, true
 	case *ast.Unary:
-		if n, ok := x.Operand.(*ast.NumberLit); ok && x.Op == "-" {
+		if n, ok := x.Operand.(*ast.NumberLit); ok && x.Op == ast.OpSub {
 			ty, ok := t.f.Types[e]
 			if ok && (ty == asmjs.Double || ty == asmjs.Signed || ty == asmjs.Fixnum || ty == asmjs.Unsigned) {
 				if _, isLit := t.f.Types[x.Operand]; !isLit {
@@ -802,7 +802,7 @@ func (t *tgen) heapAddr(e *ast.Member) (base, off int, op asmjs.View) {
 		t.emit(aBC(bytecode.TIConst, r, uint32(int32(int64(val)<<shift))))
 		return r, 0, view
 	}
-	if b, ok := idx.(*ast.Binary); ok && b.Op == ">>" {
+	if b, ok := idx.(*ast.Binary); ok && b.Op == ast.OpShr {
 		if _, val, ok := t.literal(b.Right); ok && uint8(val) == shift {
 			idx = b.Left
 		}
@@ -810,17 +810,17 @@ func (t *tgen) heapAddr(e *ast.Member) (base, off int, op asmjs.View) {
 		t.fail("an index not shifted by its view's")
 	}
 	// x + k, x - k and (x + k) | 0: the offset k added in the access.
-	if b, ok := idx.(*ast.Binary); ok && b.Op == "|" {
+	if b, ok := idx.(*ast.Binary); ok && b.Op == ast.OpBitOr {
 		if _, val, ok := t.literal(b.Right); ok && val == 0 {
-			if inner, ok := b.Left.(*ast.Binary); ok && (inner.Op == "+" || inner.Op == "-") {
+			if inner, ok := b.Left.(*ast.Binary); ok && (inner.Op == ast.OpAdd || inner.Op == ast.OpSub) {
 				idx = inner
 			}
 		}
 	}
-	if b, ok := idx.(*ast.Binary); ok && (b.Op == "+" || b.Op == "-") {
+	if b, ok := idx.(*ast.Binary); ok && (b.Op == ast.OpAdd || b.Op == ast.OpSub) {
 		if lt, val, ok := t.literal(b.Right); ok && lt.IsInt() {
 			k := int64(val)
-			if b.Op == "-" {
+			if b.Op == ast.OpSub {
 				k = -k
 			}
 			if k >= math.MinInt16 && k <= math.MaxInt16 {
@@ -902,7 +902,7 @@ func (t *tgen) assign(e *ast.Assign, dst int) int {
 
 func (t *tgen) unary(e *ast.Unary, ty asmjs.Type, dst int) int {
 	switch e.Op {
-	case "+":
+	case ast.OpAdd:
 		if c, ok := e.Operand.(*ast.Call); ok {
 			if call := t.f.Calls[c]; call != nil && call.Kind != asmjs.CallMath {
 				return t.call(c, call, dst)
@@ -917,15 +917,15 @@ func (t *tgen) unary(e *ast.Unary, ty asmjs.Type, dst int) int {
 			return t.op1(bytecode.TI2FS, r, dst, bytecode.RegFloat)
 		}
 		return t.op1(bytecode.TI2FU, r, dst, bytecode.RegFloat)
-	case "-":
+	case ast.OpSub:
 		ot := t.typeOf(e.Operand)
 		r := t.expr(e.Operand, -1)
 		if kindOf(ot) == bytecode.RegInt {
 			return t.op1(bytecode.TNeg, r, dst, bytecode.RegInt)
 		}
 		return t.op1(bytecode.TFNeg, r, dst, bytecode.RegFloat)
-	case "~":
-		if in, ok := e.Operand.(*ast.Unary); ok && in.Op == "~" {
+	case ast.OpBitNot:
+		if in, ok := e.Operand.(*ast.Unary); ok && in.Op == ast.OpBitNot {
 			it := t.typeOf(in)
 			r := t.expr(in.Operand, -1)
 			if kindOf(it) == bytecode.RegFloat || kindOf(t.typeOf(in.Operand)) == bytecode.RegFloat {
@@ -935,7 +935,7 @@ func (t *tgen) unary(e *ast.Unary, ty asmjs.Type, dst int) int {
 			return t.move(r, dst)
 		}
 		return t.op1(bytecode.TNot, t.expr(e.Operand, -1), dst, bytecode.RegInt)
-	case "!":
+	case ast.OpNot:
 		return t.op1(bytecode.TLNot, t.expr(e.Operand, -1), dst, bytecode.RegInt)
 	}
 	t.fail("the operator %s", e.Op)
@@ -985,7 +985,7 @@ func (t *tgen) imm16(e ast.Expr) (int32, bool) {
 func (t *tgen) binary(e *ast.Binary, ty asmjs.Type, dst int) int {
 	lt := t.typeOf(e.Left)
 	switch e.Op {
-	case "|":
+	case ast.OpBitOr:
 		if c, ok := e.Left.(*ast.Call); ok {
 			if call := t.f.Calls[c]; call != nil && call.Kind != asmjs.CallMath {
 				return t.call(c, call, dst)
@@ -996,22 +996,22 @@ func (t *tgen) binary(e *ast.Binary, ty asmjs.Type, dst int) int {
 			return t.expr(e.Left, dst)
 		}
 		return t.intOp(e, bytecode.TOr, bytecode.TOrI, true, dst)
-	case "&":
+	case ast.OpBitAnd:
 		return t.intOp(e, bytecode.TAnd, bytecode.TAndI, true, dst)
-	case "^":
+	case ast.OpBitXor:
 		return t.intOp(e, bytecode.TXor, bytecode.TXorI, true, dst)
-	case "<<":
+	case ast.OpShl:
 		return t.intOp(e, bytecode.TShl, bytecode.TShlI, false, dst)
-	case ">>":
+	case ast.OpShr:
 		return t.intOp(e, bytecode.TShr, bytecode.TShrI, false, dst)
-	case ">>>":
+	case ast.OpUShr:
 		return t.intOp(e, bytecode.TUShr, bytecode.TUShrI, false, dst)
-	case "+":
+	case ast.OpAdd:
 		if kindOf(ty) == bytecode.RegInt {
 			return t.intOp(e, bytecode.TAdd, bytecode.TAddI, true, dst)
 		}
 		return t.floatOp(e, bytecode.TFAdd, dst)
-	case "-":
+	case ast.OpSub:
 		if kindOf(ty) == bytecode.RegInt {
 			if k, ok := t.imm16(e.Right); ok && k != math.MinInt16 {
 				a := t.expr(e.Left, -1)
@@ -1024,26 +1024,33 @@ func (t *tgen) binary(e *ast.Binary, ty asmjs.Type, dst int) int {
 			return t.op2(bytecode.TSub, rs[0], rs[1], dst, bytecode.RegInt)
 		}
 		return t.floatOp(e, bytecode.TFSub, dst)
-	case "*":
+	case ast.OpMul:
 		if kindOf(ty) == bytecode.RegInt {
 			rs := t.operands(e.Left, e.Right)
 			return t.op2(bytecode.TMul, rs[0], rs[1], dst, bytecode.RegInt)
 		}
 		return t.floatOp(e, bytecode.TFMul, dst)
-	case "/", "%":
+	case ast.OpDiv, ast.OpMod:
 		if kindOf(ty) == bytecode.RegInt {
-			op := map[string]bytecode.ROp{"/": bytecode.TDivS, "%": bytecode.TRemS}[e.Op]
+			op := bytecode.TDivS
+			if e.Op == ast.OpMod {
+				op = bytecode.TRemS
+			}
 			if !lt.Sub(asmjs.Signed) || !t.typeOf(e.Right).Sub(asmjs.Signed) {
-				op = map[string]bytecode.ROp{"/": bytecode.TDivU, "%": bytecode.TRemU}[e.Op]
+				if e.Op == ast.OpMod {
+					op = bytecode.TRemU
+				} else {
+					op = bytecode.TDivU
+				}
 			}
 			rs := t.operands(e.Left, e.Right)
 			return t.op2(op, rs[0], rs[1], dst, bytecode.RegInt)
 		}
-		if e.Op == "%" {
+		if e.Op == ast.OpMod {
 			return t.floatOp(e, bytecode.TFMod, dst)
 		}
 		return t.floatOp(e, bytecode.TFDiv, dst)
-	case "<", "<=", ">", ">=", "==", "!=":
+	case ast.OpLt, ast.OpLe, ast.OpGt, ast.OpGe, ast.OpEq, ast.OpNe:
 		return t.compareValue(e, dst)
 	}
 	t.fail("the operator %s", e.Op)
@@ -1108,17 +1115,17 @@ func (t *tgen) compareValue(e *ast.Binary, dst int) int {
 	var op bytecode.ROp
 	swap := false
 	switch e.Op {
-	case "<":
+	case ast.OpLt:
 		op = [3]bytecode.ROp{bytecode.TLtS, bytecode.TLtU, bytecode.TFLt}[kind]
-	case "<=":
+	case ast.OpLe:
 		op = [3]bytecode.ROp{bytecode.TLeS, bytecode.TLeU, bytecode.TFLe}[kind]
-	case ">":
+	case ast.OpGt:
 		op, swap = [3]bytecode.ROp{bytecode.TLtS, bytecode.TLtU, bytecode.TFLt}[kind], true
-	case ">=":
+	case ast.OpGe:
 		op, swap = [3]bytecode.ROp{bytecode.TLeS, bytecode.TLeU, bytecode.TFLe}[kind], true
-	case "==":
+	case ast.OpEq:
 		op = [3]bytecode.ROp{bytecode.TEq, bytecode.TEq, bytecode.TFEq}[kind]
-	case "!=":
+	case ast.OpNe:
 		op = [3]bytecode.ROp{bytecode.TNe, bytecode.TNe, bytecode.TFNe}[kind]
 	}
 	if swap {
@@ -1132,13 +1139,13 @@ func (t *tgen) compareValue(e *ast.Binary, dst int) int {
 func (t *tgen) branch(e ast.Expr, l int, onTrue bool) {
 	switch x := e.(type) {
 	case *ast.Unary:
-		if x.Op == "!" {
+		if x.Op == ast.OpNot {
 			t.branch(x.Operand, l, !onTrue)
 			return
 		}
 	case *ast.Binary:
 		switch x.Op {
-		case "<", "<=", ">", ">=", "==", "!=":
+		case ast.OpLt, ast.OpLe, ast.OpGt, ast.OpGe, ast.OpEq, ast.OpNe:
 			t.compareBranch(x, l, onTrue)
 			return
 		}
@@ -1161,8 +1168,8 @@ func (t *tgen) branch(e ast.Expr, l int, onTrue bool) {
 // The compares' negations and mirrors, for a branch where one is false or
 // whose operands are swapped.
 var (
-	cmpNot    = map[string]string{"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
-	cmpMirror = map[string]string{"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
+	cmpNot    = [ast.OpCount]ast.Op{ast.OpLt: ast.OpGe, ast.OpLe: ast.OpGt, ast.OpGt: ast.OpLe, ast.OpGe: ast.OpLt, ast.OpEq: ast.OpNe, ast.OpNe: ast.OpEq}
+	cmpMirror = [ast.OpCount]ast.Op{ast.OpLt: ast.OpGt, ast.OpLe: ast.OpGe, ast.OpGt: ast.OpLt, ast.OpGe: ast.OpLe, ast.OpEq: ast.OpEq, ast.OpNe: ast.OpNe}
 )
 
 func (t *tgen) compareBranch(e *ast.Binary, l int, onTrue bool) {
@@ -1175,20 +1182,20 @@ func (t *tgen) compareBranch(e *ast.Binary, l int, onTrue bool) {
 		a, b := rs[0], rs[1]
 		t.release(a)
 		t.release(b)
-		if op == ">" || op == ">=" {
+		if op == ast.OpGt || op == ast.OpGe {
 			a, b, op = b, a, cmpMirror[op]
 		}
 		var w bytecode.ROp
 		switch {
-		case op == "<" && onTrue:
+		case op == ast.OpLt && onTrue:
 			w = bytecode.TJFLt
-		case op == "<":
+		case op == ast.OpLt:
 			w = bytecode.TJFNLt
-		case op == "<=" && onTrue:
+		case op == ast.OpLe && onTrue:
 			w = bytecode.TJFLe
-		case op == "<=":
+		case op == ast.OpLe:
 			w = bytecode.TJFNLe
-		case op == "==" && onTrue, op == "!=" && !onTrue:
+		case op == ast.OpEq && onTrue, op == ast.OpNe && !onTrue:
 			w = bytecode.TJFEq
 		default:
 			w = bytecode.TJFNe
@@ -1211,10 +1218,14 @@ func (t *tgen) compareBranch(e *ast.Binary, l int, onTrue bool) {
 		if ok {
 			a := t.expr(left, -1)
 			t.release(a)
-			w := map[string]bytecode.ROp{"<": bytecode.TJLtSI, "<=": bytecode.TJLeSI, ">": bytecode.TJGtSI,
-				">=": bytecode.TJGeSI, "==": bytecode.TJEqI, "!=": bytecode.TJNeI}[op]
-			if k == 0 && (op == "==" || op == "!=") {
-				w = map[string]bytecode.ROp{"==": bytecode.TJZ, "!=": bytecode.TJNZ}[op]
+			w := [ast.OpCount]bytecode.ROp{ast.OpLt: bytecode.TJLtSI, ast.OpLe: bytecode.TJLeSI, ast.OpGt: bytecode.TJGtSI,
+				ast.OpGe: bytecode.TJGeSI, ast.OpEq: bytecode.TJEqI, ast.OpNe: bytecode.TJNeI}[op]
+			if k == 0 && (op == ast.OpEq || op == ast.OpNe) {
+				if op == ast.OpEq {
+					w = bytecode.TJZ
+				} else {
+					w = bytecode.TJNZ
+				}
 			}
 			t.branchTo(abc(w, a, int(uint16(int16(k))), 0), l)
 			return
@@ -1224,18 +1235,18 @@ func (t *tgen) compareBranch(e *ast.Binary, l int, onTrue bool) {
 	a, b := rs[0], rs[1]
 	t.release(a)
 	t.release(b)
-	if op == ">" || op == ">=" {
+	if op == ast.OpGt || op == ast.OpGe {
 		a, b, op = b, a, cmpMirror[op]
 	}
 	var w bytecode.ROp
 	switch op {
-	case "<":
+	case ast.OpLt:
 		w = [2]bytecode.ROp{bytecode.TJLtS, bytecode.TJLtU}[kind]
-	case "<=":
+	case ast.OpLe:
 		w = [2]bytecode.ROp{bytecode.TJLeS, bytecode.TJLeU}[kind]
-	case "==":
+	case ast.OpEq:
 		w = bytecode.TJEq
-	case "!=":
+	case ast.OpNe:
 		w = bytecode.TJNe
 	}
 	t.branchTo(abc(w, a, b, 0), l)

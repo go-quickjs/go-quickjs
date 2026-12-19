@@ -20,7 +20,7 @@ func (g *gen) thisExpr(n *ast.This, dst int) int {
 		return g.place(regThis, dst)
 	}
 	d := g.dest(dst)
-	g.at(n.Start)
+	g.at(int(n.Start))
 	g.cold(bytecode.RThis, d, 0, 0)
 	return d
 }
@@ -195,10 +195,10 @@ func (g *gen) specialStore(m *ast.Member, value ast.Expr, dst int) int {
 }
 
 // specialCompound compiles m op= value.
-func (g *gen) specialCompound(m *ast.Member, text string, op bytecode.Op, value ast.Expr, pos, dst int) int {
+func (g *gen) specialCompound(m *ast.Member, bop ast.Op, op bytecode.Op, value ast.Expr, pos, dst int) int {
 	s := g.specialRef(m, true)
 	cur := g.specialGet(s, g.alloc())
-	v := g.operate(text, op, nil, value, cur, cur, pos)
+	v := g.operate(bop, op, nil, value, cur, cur, pos)
 	g.specialSet(s, v, int(m.Start))
 	return g.place(v, dst)
 }
@@ -207,7 +207,7 @@ func (g *gen) specialCompound(m *ast.Member, text string, op bytecode.Op, value 
 func (g *gen) specialUpdate(n *ast.Update, m *ast.Member, step bytecode.ROp, keep bool, dst int) int {
 	s := g.specialRef(m, true)
 	cur := g.specialGet(s, g.alloc())
-	return g.stepped(n, cur, step, keep, dst, func(v int) { g.specialSet(s, v, n.Start) })
+	return g.stepped(n, cur, step, keep, dst, func(v int) { g.specialSet(s, v, int(n.Start)) })
 }
 
 // specialCallee puts the function m names and its receiver in window w:
@@ -255,7 +255,7 @@ func (g *gen) deleteSuper(n *ast.Unary, m *ast.Member) {
 		g.cold(bytecode.RCheckThis, 0, 0, 0)
 		g.discard(m.Property)
 	}
-	g.at(n.Start)
+	g.at(int(n.Start))
 	g.cold(bytecode.RDeleteSuper, 0, 0, 0)
 }
 
@@ -487,7 +487,7 @@ func (g *gen) fieldInit(n *ast.FieldInit) {
 	if pn, private := n.Key.(*ast.PrivateName); private {
 		v := g.expr(n.Value, -1)
 		k := g.privateKey(pn)
-		g.at(n.Start)
+		g.at(int(n.Start))
 		g.cold(bytecode.RDefinePrivate, this, v, k)
 		return
 	}
@@ -495,7 +495,7 @@ func (g *gen) fieldInit(n *ast.FieldInit) {
 	if !n.Computed {
 		g.expr(&ast.StringLit{Value: keyName(n.Key)}, k)
 		v := g.expr(n.Value, -1)
-		g.at(n.Start)
+		g.at(int(n.Start))
 		g.keyedSite(g.cold(bytecode.RDefineIndex, this, k, v))
 		return
 	}
@@ -509,7 +509,7 @@ func (g *gen) fieldInit(n *ast.FieldInit) {
 		}
 		g.cold(bytecode.RSetFuncName, v, k, 0)
 	}
-	g.at(n.Start)
+	g.at(int(n.Start))
 	g.keyedSite(g.cold(bytecode.RDefineIndex, this, k, v))
 }
 
@@ -517,7 +517,7 @@ func (g *gen) fieldInit(n *ast.FieldInit) {
 // on this.
 func (g *gen) installPrivate(n *ast.InstallPrivateMethods) {
 	l := g.expr(n.Binding, -1)
-	g.at(n.Start)
+	g.at(int(n.Start))
 	g.cold(bytecode.RInstallPrivateMethods, l, 0, 0)
 }
 

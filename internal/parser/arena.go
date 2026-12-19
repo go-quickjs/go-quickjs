@@ -353,13 +353,13 @@ func (a *arena) str(value string, start int) *ast.StringLit {
 	return n
 }
 
-func (a *arena) binaryOp(op string, left, right ast.Expr) *ast.Binary {
+func (a *arena) binaryOp(op ast.Op, left, right ast.Expr) *ast.Binary {
 	n := a.binary.alloc()
-	n.Op, n.Left, n.Right, n.Start = op, left, right, left.Pos()
+	n.Op, n.Left, n.Right, n.Start = op, left, right, int32(left.Pos())
 	return n
 }
 
-func (a *arena) logicalOp(op string, left, right ast.Expr) *ast.Logical {
+func (a *arena) logicalOp(op ast.Op, left, right ast.Expr) *ast.Logical {
 	n := a.logical.alloc()
 	n.Op, n.Left, n.Right, n.Start = op, left, right, int32(left.Pos())
 	// Paren is reset explicitly because a recycled block may hold a stale value
@@ -369,7 +369,7 @@ func (a *arena) logicalOp(op string, left, right ast.Expr) *ast.Logical {
 	return n
 }
 
-func (a *arena) assignOp(op string, target, value ast.Expr) *ast.Assign {
+func (a *arena) assignOp(op ast.Op, target, value ast.Expr) *ast.Assign {
 	n := a.assign.alloc()
 	n.Op, n.Target, n.Value, n.Start = op, target, value, int32(target.Pos())
 	return n
@@ -388,15 +388,15 @@ func (a *arena) callOf(callee ast.Expr, args []ast.Expr, optional bool, open int
 	return n
 }
 
-func (a *arena) unaryOp(op string, operand ast.Expr, start int) *ast.Unary {
+func (a *arena) unaryOp(op ast.Op, operand ast.Expr, start int) *ast.Unary {
 	n := a.unary.alloc()
-	n.Op, n.Operand, n.Start = op, operand, start
+	n.Op, n.Operand, n.Start = op, operand, int32(start)
 	return n
 }
 
-func (a *arena) updateOp(op string, operand ast.Expr, prefix bool, start int) *ast.Update {
+func (a *arena) updateOp(op ast.Op, operand ast.Expr, prefix bool, start int) *ast.Update {
 	n := a.update.alloc()
-	n.Op, n.Operand, n.Prefix, n.Start = op, operand, prefix, start
+	n.Op, n.Operand, n.Prefix, n.Start = op, operand, prefix, int32(start)
 	return n
 }
 

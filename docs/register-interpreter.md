@@ -357,6 +357,30 @@ wider opcode, which would cost every dispatch an instruction and break X's
 
 ## The compiler
 
+### The parser
+
+The lexer gives each punctuator and reserved word a one-byte code
+(`lexer.TokCode`) beside its text, and the parser dispatches on the code:
+a binary operator's precedence and its AST operator are tables indexed by
+it, an assignment operator is a range of codes, and the AST's operators
+are a one-byte enum (`ast.Op`) rather than strings, which the compiler
+and the folds switch on too. The lexer scans whitespace, an ASCII name,
+a string without escapes and a short decimal integer in loops of its own
+over the source, and looks a name up as a reserved word only at the
+lengths one has. A token is scanned into the parser's own (`NextInto`),
+whose literal fields -- a number's value, a literal's raw text, a
+regexp's flags -- are cleared only after a literal, which alone sets them.
+A regexp literal's pattern is checked as it is read, by the regexp
+parser in a mode that builds no tree (`regexp.Validate`).
+
+The nodes most programs are made of, and the lists of a node's children,
+come from blocks of the parser's arena (`internal/parser/arena.go`): a
+block grows from 8 nodes to 4,096 and a list block from 64 entries to
+8,192, so that a node costs no allocation of its own. A list is built on a
+scratch stack, kept from one parse for the next in a pool, and copied into
+its block, sized exactly, when it is finished. A block lives while any
+node in it does ([below](#compiled-at-the-first-call)).
+
 ### From the AST
 
 The register code is compiled from the AST by its own backend,

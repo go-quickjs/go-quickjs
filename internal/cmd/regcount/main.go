@@ -308,7 +308,7 @@ func numberLit(e ast.Expr) (float64, bool) {
 	case *ast.NumberLit:
 		return n.Value, true
 	case *ast.Unary:
-		if lit, ok := n.Operand.(*ast.NumberLit); ok && n.Op == "-" {
+		if lit, ok := n.Operand.(*ast.NumberLit); ok && n.Op == ast.OpSub {
 			return -lit.Value, true
 		}
 	}
@@ -334,7 +334,7 @@ func isZero(e ast.Expr) bool {
 
 // orZero is x where e is x | 0.
 func orZero(e ast.Expr) (ast.Expr, bool) {
-	if b, ok := e.(*ast.Binary); ok && b.Op == "|" && isZero(b.Right) {
+	if b, ok := e.(*ast.Binary); ok && b.Op == ast.OpBitOr && isZero(b.Right) {
 		return b.Left, true
 	}
 	return nil, false
@@ -347,7 +347,7 @@ func stringChain(e ast.Expr) bool {
 	case *ast.StringLit, *ast.TemplateLit:
 		return true
 	case *ast.Binary:
-		return n.Op == "+" && (stringChain(n.Left) || stringChain(n.Right))
+		return n.Op == ast.OpAdd && (stringChain(n.Left) || stringChain(n.Right))
 	}
 	return false
 }
@@ -361,7 +361,7 @@ func int32Result(e ast.Expr) bool {
 		return false
 	}
 	switch b.Op {
-	case "&", "|", "^", "<<", ">>":
+	case ast.OpBitAnd, ast.OpBitOr, ast.OpBitXor, ast.OpShl, ast.OpShr:
 	default:
 		return false
 	}
@@ -370,7 +370,7 @@ func int32Result(e ast.Expr) bool {
 			return true
 		}
 		u, ok := x.(*ast.Binary)
-		return ok && u.Op == ">>>"
+		return ok && u.Op == ast.OpUShr
 	}
 	return known(b.Left) || known(b.Right)
 }
@@ -461,55 +461,58 @@ func (t *tally) orZeroOf(x ast.Expr) {
 	t.expr["or0: all x | 0"]++
 	inner, ok := x.(*ast.Binary)
 	switch {
-	case ok && (inner.Op == "+" || inner.Op == "-"):
-		if inner.Op == "+" && stringChain(inner) {
+	case ok && (inner.Op == ast.OpAdd || inner.Op == ast.OpSub):
+		if inner.Op == ast.OpAdd && stringChain(inner) {
 			t.expr["or0: (string chain) | 0"]++
 			return
 		}
-		if k, ok := imm16(inner.Right); ok && (inner.Op == "+" || k != -1<<15) {
-			t.expr["or0: (x "+inner.Op+" k) | 0  -> add_imm_i32"]++
+		if k, ok := imm16(inner.Right); ok && (inner.Op == ast.OpAdd || k != -1<<15) {
+			t.expr["or0: (x "+inner.Op.String()+" k) | 0  -> add_imm_i32"]++
 			return
 		}
-		name := map[string]string{"+": "add_i32", "-": "sub_i32"}[inner.Op]
-		t.expr["or0: (x "+inner.Op+" y) | 0  -> "+name]++
+		name := "add_i32"
+		if inner.Op == ast.OpSub {
+			name = "sub_i32"
+		}
+		t.expr["or0: (x "+inner.Op.String()+" y) | 0  -> "+name]++
 	case int32Result(x):
 		t.expr["or0: (int32 bitwise) | 0, identity"]++
-	case ok && (inner.Op == "&" || inner.Op == "|" || inner.Op == "^" || inner.Op == "<<" || inner.Op == ">>"):
+	case ok && (inner.Op == ast.OpBitAnd || inner.Op == ast.OpBitOr || inner.Op == ast.OpBitXor || inner.Op == ast.OpShl || inner.Op == ast.OpShr):
 		t.expr["or0: (x bitwise y) | 0, not provable"]++
-	case ok && inner.Op == "*":
+	case ok && inner.Op == ast.OpMul:
 		t.expr["or0: (x * y) | 0"]++
 	}
 }
 
 func (t *tally) binary(n *ast.Binary) {
 	switch n.Op {
-	case "*":
+	case ast.OpMul:
 		t.mul(n.Left, n.Right)
-	case "|":
+	case ast.OpBitOr:
 		if isZero(n.Right) {
 			t.orZeroOf(n.Left)
 		}
-	case "<", "<=", ">", ">=":
+	case ast.OpLt, ast.OpLe, ast.OpGt, ast.OpGe:
 		_, l := orZero(n.Left)
 		_, r := orZero(n.Right)
 		_, li := imm16(n.Left)
 		_, ri := imm16(n.Right)
 		switch {
 		case l && r:
-			t.expr["cmp: (a|0) "+n.Op+" (b|0)"]++
+			t.expr["cmp: (a|0) "+n.Op.String()+" (b|0)"]++
 		case l && ri || r && li:
-			t.expr["cmp: (a|0) "+n.Op+" k"]++
+			t.expr["cmp: (a|0) "+n.Op.String()+" k"]++
 		case l || r:
-			t.expr["cmp: (a|0) "+n.Op+" b"]++
+			t.expr["cmp: (a|0) "+n.Op.String()+" b"]++
 		}
 	}
 }
 
 func (t *tally) assign(n *ast.Assign) {
 	switch n.Op {
-	case "*=":
+	case ast.OpMulAssign:
 		t.mul(n.Target, n.Value)
-	case "|=":
+	case ast.OpBitOrAssign:
 		if isZero(n.Value) {
 			t.expr["or0: all x | 0"]++
 		}

@@ -54,7 +54,7 @@ func (c *compiler) compileExprForEffect(e ast.Expr) {
 	case *ast.Logical:
 		// A short circuit around an append whose value nothing uses: the
 		// append stores, and leaves nothing for a drop.
-		if n.Op != "??" {
+		if n.Op != ast.OpNullish {
 			if c.ownedAppend(n.Right) {
 				c.compileExpr(n.Left)
 				c.compileOwnedAppend(n.Right.(*ast.Assign))
@@ -81,7 +81,7 @@ func (c *compiler) compileExprForEffect(e ast.Expr) {
 		// it below what the store consumes.
 		if m, ok := n.Target.(*ast.Member); ok {
 			switch n.Op {
-			case "=":
+			case ast.OpAssign:
 				c.traceIn = ""
 				trace := ""
 				if handsName(n.Value) {
@@ -92,7 +92,7 @@ func (c *compiler) compileExprForEffect(e ast.Expr) {
 					c.compileExprNamed(n.Value, "")
 				}, false)
 				return
-			case "&&=", "||=", "??=":
+			case ast.OpAndAssign, ast.OpOrAssign, ast.OpNullishAssign:
 				// A logical assignment that short-circuits leaves the value it
 				// read rather than one it stored, so something still has to
 				// discard it.
@@ -121,12 +121,12 @@ func (c *compiler) compileTest(test ast.Expr) {
 	case *ast.BoolLit, *ast.NumberLit:
 		return
 	case *ast.Unary:
-		if n.Op == "!" {
+		if n.Op == ast.OpNot {
 			c.compileTest(n.Operand)
 			return
 		}
 	case *ast.Logical:
-		if n.Op == "&&" || n.Op == "||" {
+		if n.Op == ast.OpAnd || n.Op == ast.OpOr {
 			c.compileTest(n.Left)
 			c.compileTest(n.Right)
 			return
@@ -144,23 +144,23 @@ func (c *compiler) compileTest(test ast.Expr) {
 // comparisonOpcode is the opcode of a comparison operator, and whether the
 // operator is one. `in` and `instanceof` are not: they are binary operators
 // that happen to produce a boolean, and each has its own instruction.
-func comparisonOpcode(op string) (bytecode.Op, bool) {
+func comparisonOpcode(op ast.Op) (bytecode.Op, bool) {
 	switch op {
-	case "<":
+	case ast.OpLt:
 		return bytecode.OpLt, true
-	case "<=":
+	case ast.OpLe:
 		return bytecode.OpLe, true
-	case ">":
+	case ast.OpGt:
 		return bytecode.OpGt, true
-	case ">=":
+	case ast.OpGe:
 		return bytecode.OpGe, true
-	case "==":
+	case ast.OpEq:
 		return bytecode.OpEq, true
-	case "!=":
+	case ast.OpNe:
 		return bytecode.OpNe, true
-	case "===":
+	case ast.OpStrictEq:
 		return bytecode.OpStrictEq, true
-	case "!==":
+	case ast.OpStrictNe:
 		return bytecode.OpStrictNe, true
 	}
 	return 0, false
@@ -238,12 +238,12 @@ func (c *compiler) compileExprNamed(e ast.Expr, name string) {
 		// `#x in obj` asks whether an object carries a class's private field,
 		// which is the only way to tell one of that class's instances from a
 		// lookalike without a try/catch around a private read.
-		if pn, ok := n.Left.(*ast.PrivateName); ok && n.Op == "in" {
-			c.privateName(pn, n.Start)
+		if pn, ok := n.Left.(*ast.PrivateName); ok && n.Op == ast.OpIn {
+			c.privateName(pn, int(n.Start))
 			c.compileExpr(n.Right)
 			break
 		}
-		if n.Op == "+" && c.compileStringChain(n) {
+		if n.Op == ast.OpAdd && c.compileStringChain(n) {
 			break
 		}
 		c.compileExpr(n.Left)
@@ -433,7 +433,7 @@ func (c *compiler) compileStringChain(n *ast.Binary) bool {
 	for b := n; ; {
 		adds = append(adds, b)
 		l, ok := b.Left.(*ast.Binary)
-		if !ok || l.Op != "+" {
+		if !ok || l.Op != ast.OpAdd {
 			break
 		}
 		b = l
@@ -525,7 +525,7 @@ func (c *compiler) compileStringChain(n *ast.Binary) bool {
 // compiled into next: the compile, and the register form's, would look at
 // a chain of each addition of a long one, as long, without it.
 func plusChain(n *ast.Binary) *ast.Binary {
-	if l, ok := n.Left.(*ast.Binary); ok && l.Op == "+" {
+	if l, ok := n.Left.(*ast.Binary); ok && l.Op == ast.OpAdd {
 		return l
 	}
 	return nil
@@ -739,7 +739,7 @@ func propKeyName(key ast.Expr) string {
 
 func (c *compiler) compileUnary(n *ast.Unary) {
 	switch n.Op {
-	case "!", "typeof":
+	case ast.OpNot, ast.OpTypeof:
 		// Of a value the compile knows -- typeof 1, !void 0; the parser
 		// has folded ! of a literal -- the literal of its value, as the
 		// register form compiles it too (fold.Value).
@@ -748,7 +748,7 @@ func (c *compiler) compileUnary(n *ast.Unary) {
 		}
 	}
 	switch n.Op {
-	case "typeof":
+	case ast.OpTypeof:
 		// typeof on an undeclared identifier must yield "undefined" rather
 		// than throwing, which needs the non-throwing global read.
 		if id, ok := n.Operand.(*ast.Ident); ok {
@@ -771,7 +771,7 @@ func (c *compiler) compileUnary(n *ast.Unary) {
 		}
 		c.compileExpr(n.Operand)
 
-	case "delete":
+	case ast.OpDelete:
 		if ch, ok := n.Operand.(*ast.OptionalChain); ok {
 			if m, ok := ch.Base.(*ast.Member); ok {
 				c.compileDeleteChain(n, m)
@@ -784,7 +784,7 @@ func (c *compiler) compileUnary(n *ast.Unary) {
 			// The parser rejects it (checkDeletePrivate); this holds for a
 			// tree it did not make.
 			if pn, private := m.Property.(*ast.PrivateName); private {
-				c.errorf(n.Start, "a private name cannot be deleted: #%s", pn.Name)
+				c.errorf(int(n.Start), "a private name cannot be deleted: #%s", pn.Name)
 				return
 			}
 			if _, isSuper := m.Object.(*ast.Super); isSuper {
@@ -823,7 +823,7 @@ func (c *compiler) compileUnary(n *ast.Unary) {
 		// Deleting anything else evaluates the operand and yields true.
 		c.compileExpr(n.Operand)
 
-	case "void":
+	case ast.OpVoid:
 		if foldsVoid(n.Operand) {
 			// void 0, minifiers' undefined: a literal, or an operator
 			// that folds, evaluates to nothing that could be seen, so only
@@ -833,10 +833,10 @@ func (c *compiler) compileUnary(n *ast.Unary) {
 		}
 		c.compileExpr(n.Operand)
 
-	case "!":
+	case ast.OpNot:
 		c.compileExpr(n.Operand)
 
-	case "-":
+	case ast.OpSub:
 		// A negative numeric literal is folded, which also gets -0 right.
 		if _, ok := n.Operand.(*ast.NumberLit); ok {
 			return
@@ -851,14 +851,14 @@ func (c *compiler) compileUnary(n *ast.Unary) {
 		}
 		c.compileExpr(n.Operand)
 
-	case "+":
+	case ast.OpAdd:
 		c.compileExpr(n.Operand)
 
-	case "~":
+	case ast.OpBitNot:
 		c.compileExpr(n.Operand)
 
 	default:
-		c.errorf(n.Start, "unsupported unary operator %q", n.Op)
+		c.errorf(int(n.Start), "unsupported unary operator %q", n.Op)
 	}
 }
 
@@ -901,7 +901,7 @@ func (c *compiler) compileUpdate(n *ast.Update) { c.compileUpdateKeep(n, true) }
 // leave a value for the caller to drop.
 func (c *compiler) compileUpdateKeep(n *ast.Update, keep bool) {
 	if call, ok := n.Operand.(*ast.Call); ok {
-		c.compileCallTarget(call, n.Start)
+		c.compileCallTarget(call, int(n.Start))
 		return
 	}
 	if _, ok := c.updatableLocal(n); ok {
@@ -950,7 +950,7 @@ func (c *compiler) compileUpdateKeep(n *ast.Update, keep bool) {
 		}
 
 	default:
-		c.errorf(n.Start, "invalid update target")
+		c.errorf(int(n.Start), "invalid update target")
 	}
 }
 
@@ -979,7 +979,7 @@ func (c *compiler) valueRunsNoCode(e ast.Expr) bool {
 		return c.fn.Kind != bytecode.KindDerivedConstructor && c.fn.Kind != bytecode.KindArrow
 	case *ast.Unary:
 		switch n.Op {
-		case "-":
+		case ast.OpSub:
 			if _, ok := n.Operand.(*ast.NumberLit); ok {
 				return true
 			}
@@ -987,7 +987,7 @@ func (c *compiler) valueRunsNoCode(e ast.Expr) bool {
 				_, ok := new(big.Int).SetString(lit.Raw, 0)
 				return ok
 			}
-		case "!", "typeof":
+		case ast.OpNot, ast.OpTypeof:
 			_, ok := fold.Value(n)
 			return ok
 		}
@@ -1314,7 +1314,7 @@ func (c *compiler) compileDeleteChain(n *ast.Unary, m *ast.Member) {
 	// The parser rejects it (checkDeletePrivate); this holds for a tree it
 	// did not make.
 	if pn, private := m.Property.(*ast.PrivateName); private {
-		c.errorf(n.Start, "a private name cannot be deleted: #%s", pn.Name)
+		c.errorf(int(n.Start), "a private name cannot be deleted: #%s", pn.Name)
 		return
 	}
 	c.compileChainLink(m.Object)
@@ -1438,7 +1438,7 @@ func (c *compiler) compileAssign(n *ast.Assign) {
 		return
 	}
 	switch n.Op {
-	case "=":
+	case ast.OpAssign:
 		if isPattern(n.Target) {
 			c.compileExpr(n.Value)
 			c.compileDestructuringAssign(n.Target)
@@ -1479,7 +1479,7 @@ func (c *compiler) compileAssign(n *ast.Assign) {
 		value(nameOf(n.Target))
 		c.assignTo(n.Target, false)
 
-	case "&&=", "||=", "??=":
+	case ast.OpAndAssign, ast.OpOrAssign, ast.OpNullishAssign:
 		if m, ok := n.Target.(*ast.Member); ok {
 			c.compileMemberUpdate(m, func() {
 				value(nameOf(n.Target))

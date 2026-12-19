@@ -138,7 +138,7 @@ func (c *compiler) plainOperand(e ast.Expr) bool {
 // what the binding holds in place, and notes that it does.
 func (c *compiler) ownedAppend(e ast.Expr) bool {
 	a, ok := e.(*ast.Assign)
-	if !ok || a.Op != "+=" || c.opts.Debug {
+	if !ok || a.Op != ast.OpAddAssign || c.opts.Debug {
 		return false
 	}
 	id, ok := a.Target.(*ast.Ident)
@@ -178,14 +178,14 @@ func stringly(e ast.Expr) bool {
 	case *ast.Conditional:
 		return stringly(v.Cons) && stringly(v.Alt)
 	case *ast.Binary:
-		return v.Op == "+" && (stringly(v.Left) || stringly(v.Right))
+		return v.Op == ast.OpAdd && (stringly(v.Left) || stringly(v.Right))
 	}
 	return false
 }
 
 // noteString notes on the local an assignment gives a string that it has.
 func (c *compiler) noteString(n *ast.Assign) {
-	if n.Op != "=" || !stringly(n.Value) {
+	if n.Op != ast.OpAssign || !stringly(n.Value) {
 		return
 	}
 	if id, ok := n.Target.(*ast.Ident); ok {
@@ -226,10 +226,10 @@ func (c *compiler) localAppend(e ast.Expr) ast.Expr {
 	}
 	operand := a.Value
 	switch a.Op {
-	case "+=":
-	case "=":
+	case ast.OpAddAssign:
+	case ast.OpAssign:
 		sum, ok := a.Value.(*ast.Binary)
-		if !ok || sum.Op != "+" {
+		if !ok || sum.Op != ast.OpAdd {
 			return nil
 		}
 		left, ok := sum.Left.(*ast.Ident)
@@ -279,7 +279,7 @@ func (c *compiler) compileLocalAppend(n *ast.Assign, operand ast.Expr) {
 	id := n.Target.(*ast.Ident)
 	l, _ := c.resolveLocal(id.Name)
 	read := id
-	if n.Op == "=" {
+	if n.Op == ast.OpAssign {
 		sum := n.Value.(*ast.Binary)
 		if sum.Left == operand {
 			read = sum.Right.(*ast.Ident)

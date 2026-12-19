@@ -13,15 +13,15 @@ import (
 // V8's parser does (Parser::BuildUnaryExpression): ! of any literal, -, +
 // and ~ of a number, and - of a BigInt. The operand was folded as it was
 // built, so that a nest of them folds from the bottom up, once each.
-func (p *parser) unaryOf(op string, operand ast.Expr, start int) ast.Expr {
+func (p *parser) unaryOf(op ast.Op, operand ast.Expr, start int) ast.Expr {
 	switch op {
-	case "!":
+	case ast.OpNot:
 		if t, ok := fold.Not(operand); ok {
 			n := p.nodes.bools.alloc()
 			n.Value, n.Start = t, start
 			return n
 		}
-	case "-", "+", "~":
+	case ast.OpSub, ast.OpAdd, ast.OpBitNot:
 		if !fold.On(fold.Unary) {
 			break
 		}
@@ -29,14 +29,14 @@ func (p *parser) unaryOf(op string, operand ast.Expr, start int) ast.Expr {
 		case *ast.NumberLit:
 			v := x.Value
 			switch op {
-			case "-":
+			case ast.OpSub:
 				v = -v
-			case "~":
+			case ast.OpBitNot:
 				v = fold.BitNot(v)
 			}
 			return p.nodes.number(v, start)
 		case *ast.BigIntLit:
-			if op == "-" {
+			if op == ast.OpSub {
 				if raw, ok := fold.Negate(x.Raw); ok {
 					return &ast.BigIntLit{Raw: raw, Start: start}
 				}
@@ -50,7 +50,7 @@ func (p *parser) unaryOf(op string, operand ast.Expr, start int) ast.Expr {
 // one of the arithmetic, shift and bitwise operators (fold.Arith), the
 // number of its value, as V8's parser does
 // (Parser::ShortcutLiteralBinaryExpression).
-func (p *parser) binaryOf(op string, left, right ast.Expr) ast.Expr {
+func (p *parser) binaryOf(op ast.Op, left, right ast.Expr) ast.Expr {
 	if x, ok := left.(*ast.NumberLit); ok {
 		if y, ok := right.(*ast.NumberLit); ok && fold.On(fold.Numeric) {
 			if v, ok := fold.Arith(op, x.Value, y.Value); ok {
@@ -129,7 +129,7 @@ func (p *parser) startCat(left, right ast.Expr) *strCat {
 	var start int
 	if l, ok = strLit(left); ok {
 		start = left.Pos()
-	} else if b, isBin := left.(*ast.Binary); isBin && b.Op == "+" {
+	} else if b, isBin := left.(*ast.Binary); isBin && b.Op == ast.OpAdd {
 		if l, ok = strLit(b.Right); !ok {
 			return nil
 		}

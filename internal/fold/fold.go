@@ -143,7 +143,7 @@ func Value(e ast.Expr) (Const, bool) {
 		return Const{}, false
 	}
 	switch n.Op {
-	case "!", "typeof", "void":
+	case ast.OpNot, ast.OpTypeof, ast.OpVoid:
 	default:
 		return Const{}, false
 	}
@@ -152,16 +152,16 @@ func Value(e ast.Expr) (Const, bool) {
 		return Const{}, false
 	}
 	switch n.Op {
-	case "!":
+	case ast.OpNot:
 		t, ok := Truthy(v)
 		if !ok {
 			return Const{}, false
 		}
-		return Const{Kind: Bool, Bool: !t, Start: n.Start}, true
-	case "typeof":
-		return Const{Kind: String, Str: typeOf(v), Start: n.Start}, true
+		return Const{Kind: Bool, Bool: !t, Start: int(n.Start)}, true
+	case ast.OpTypeof:
+		return Const{Kind: String, Str: typeOf(v), Start: int(n.Start)}, true
 	}
-	return Const{Kind: Undefined, Start: n.Start}, true
+	return Const{Kind: Undefined, Start: int(n.Start)}, true
 }
 
 // Not is !lit for a literal, and whether it folds (Unary): any literal,
@@ -195,31 +195,31 @@ func BitNot(v float64) float64 { return float64(^jsnum.ToInt32(v)) }
 // V8's parser folds it, and as the runtime computes it (vm's numericOp
 // and int32Op): the same Go operations, jsMod's and jsPow's cases first,
 // which TestNumericFolds holds to the runtime's answers.
-func Arith(op string, a, b float64) (float64, bool) {
+func Arith(op ast.Op, a, b float64) (float64, bool) {
 	switch op {
-	case "+":
+	case ast.OpAdd:
 		return a + b, true
-	case "-":
+	case ast.OpSub:
 		return a - b, true
-	case "*":
+	case ast.OpMul:
 		return a * b, true
-	case "/":
+	case ast.OpDiv:
 		return a / b, true
-	case "%":
+	case ast.OpMod:
 		return mod(a, b), true
-	case "**":
+	case ast.OpPow:
 		return pow(a, b), true
-	case "<<":
+	case ast.OpShl:
 		return float64(jsnum.ToInt32(a) << (jsnum.ToUint32(b) & 31)), true
-	case ">>":
+	case ast.OpShr:
 		return float64(jsnum.ToInt32(a) >> (jsnum.ToUint32(b) & 31)), true
-	case ">>>":
+	case ast.OpUShr:
 		return float64(jsnum.ToUint32(a) >> (jsnum.ToUint32(b) & 31)), true
-	case "&":
+	case ast.OpBitAnd:
 		return float64(jsnum.ToInt32(a) & jsnum.ToInt32(b)), true
-	case "|":
+	case ast.OpBitOr:
 		return float64(jsnum.ToInt32(a) | jsnum.ToInt32(b)), true
-	case "^":
+	case ast.OpBitXor:
 		return float64(jsnum.ToInt32(a) ^ jsnum.ToInt32(b)), true
 	}
 	return 0, false

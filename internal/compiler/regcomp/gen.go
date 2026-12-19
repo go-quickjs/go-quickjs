@@ -124,7 +124,7 @@ func (g *gen) yieldStar(n *ast.Yield, dst int) int {
 	release()
 	// The delegation is over: a return it carried out returns from here.
 	notReturn := g.newMark()
-	g.cond(&ast.Binary{Op: "===", Left: &regExpr{Ident: &ast.Ident{}, reg: sent + 1},
+	g.cond(&ast.Binary{Op: ast.OpStrictEq, Left: &regExpr{Ident: &ast.Ident{}, reg: sent + 1},
 		Right: &ast.NumberLit{Value: float64(bytecode.ResumeReturn)}}, false, notReturn)
 	r := v
 	if async {
