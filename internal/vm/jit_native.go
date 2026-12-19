@@ -5664,15 +5664,23 @@ func (r *Runtime) regFinishWhole(wb int, p jitGoPending) (next int, ok bool, _ e
 // of f's register code, of key, on obj -- of val, a write -- as the
 // interpreter makes it, through the site's cache: a getter or a setter is
 // called, with obj as its this. A write's result is undefined.
+//
+// A fill of the site's cache is noted (regFilled) after each of the three
+// calls given the cache, which alone fill it -- setPropCached, cachedProp
+// and cachedGet -- whether they return or throw. plainOwn, setValueProp
+// and getValueProp are given no cache: what a getter or setter they call
+// fills, running this code again, is for the code that fills it to note.
 func (r *Runtime) jitRegPropertyMade(f *frame, w bytecode.RInstr, key Atom, obj, val Value) (Value, error) {
 	var c *propCache
 	if site := int(w.C()); site < len(f.cl.ic) {
 		c = &f.cl.ic[site]
-		defer r.regFilled(f.cl, c, c.fills)
 	}
 	if w.Op() == bytecode.RSetProp {
 		if obj.IsObject() && c != nil {
-			return Undefined, r.setPropCached(c, obj.Object(), key, val, f.cl.fn.Strict)
+			fills := c.fills
+			err := r.setPropCached(c, obj.Object(), key, val, f.cl.fn.Strict)
+			r.regFilled(f.cl, c, fills)
+			return Undefined, err
 		}
 		return Undefined, r.setValueProp(obj, key, val, f.cl.fn.Strict)
 	}
@@ -5687,11 +5695,19 @@ func (r *Runtime) jitRegPropertyMade(f *frame, w bytecode.RInstr, key Atom, obj,
 			// with a getter's entry, which the interpreter's get_method_w
 			// then took for the method itself -- the getter's pair, called:
 			// "object is not a function".
-			if v, ok := r.cachedProp(c, o, key); ok {
+			fills := c.fills
+			v, ok := r.cachedProp(c, o, key)
+			r.regFilled(f.cl, c, fills)
+			if ok {
 				return v, nil
 			}
-		} else if v, ok, err := r.cachedGet(c, o, key); ok {
-			return v, err
+		} else {
+			fills := c.fills
+			v, ok, err := r.cachedGet(c, o, key)
+			r.regFilled(f.cl, c, fills)
+			if ok {
+				return v, err
+			}
 		}
 	}
 	return r.getValueProp(obj, key)
