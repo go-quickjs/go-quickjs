@@ -42,7 +42,10 @@
 // What Math.random or the clock steers still differs: the benchmarks of
 // -repeat (Crypto, Typescript and the micro-benchmarks by default) are run a
 // second time on each build, and a flag that the two runs of one build
-// show as well is marked noise.
+// show as well is marked noise. -randomseed N passes v8bench's -randomseed,
+// so that Math.random gives every run of both builds the same numbers --
+// other numbers than an unseeded run's -- and what it steers is the same
+// from run to run; both builds' v8bench must know the flag.
 //
 // The binaries run with V8BENCH_JITREPORTALL=1, which has -jitreport list
 // every function and every kind of exit and call. A binary older than it
@@ -80,6 +83,7 @@ var (
 	wtFlag     = flag.String("webtooling", "/tmp/webtooling", "Web Tooling's directory, with the cli.js internal/cmd/v8bench/webtooling builds")
 	microFlag  = flag.String("micro", "internal/v8bench/micro.go", "the micro.go the micro-benchmarks' names are read from")
 	heldFlag   = flag.Bool("held", true, "run with -jitheld")
+	seedFlag   = flag.Int64("randomseed", 0, "run with v8bench's -randomseed of this seed; 0, the default, for none")
 	diffFlag   = flag.Bool("diff", false, "make the table from the runs in -out, running nothing")
 	resumeFlag = flag.Bool("resume", false, "run only the benchmarks -out has no complete run of")
 	minFlag    = flag.Uint64("min", 100, "a count is flagged only if it grew by at least this much")
@@ -270,6 +274,9 @@ func run(label, bin string, b bench, i int) {
 		args := []string{"-mode", mode, "-n", "1", "-jit", "-jitreport", "-jittier", out + ".tier"}
 		if *heldFlag {
 			args = append(args, "-jitheld")
+		}
+		if *seedFlag != 0 {
+			args = append(args, "-randomseed", strconv.FormatInt(*seedFlag, 10))
 		}
 		switch b.suite {
 		case "v8":

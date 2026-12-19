@@ -75,6 +75,11 @@ With `-jit` (a build with `-tags quickjs_jit`):
   32-byte boundaries.
 - `-jitheld` makes a program's compiles the same from one build to the
   next (see compilediff native below).
+- `-randomseed N` starts every runtime's Math.random at the state the seed
+  gives (`WithRandomSeed`, node's `--random-seed`). It changes the
+  program's Math.random sequence, so its results, and what the JIT makes
+  of them, differ from an unseeded run's; they are the same from one run
+  to the next. Without it, the default, each process draws its own.
 - `-jitcode FILE` writes every function's code as it is compiled (see
   jitprof below).
 - `-jitcompile N` measures the compiles (see below).
@@ -416,7 +421,10 @@ being as long as the addresses need.
 Math.random is seeded anew for each run and a program's clock is the
 machine's, so a program they steer -- Octane's Crypto and Typescript, the
 micro-benchmarks -- needs `native -any`, which compares function by
-function in no order, and a control of the base against itself.
+function in no order, and a control of the base against itself. Both
+runs given v8bench's `-randomseed N` with the same seed draw the same
+numbers, so what Math.random steers compiles the same; the clock still
+differs.
 
 ```sh
 go build -tags quickjs_jit -o /tmp/base ./internal/cmd/v8bench    # at the base
@@ -437,6 +445,10 @@ own time, or of compiling in the background.
 the micro-benchmarks and ssr, each benchmark in a process of its own -- at
 both revisions, and lists each difference AGENTS.md ("Validation") says a
 JIT change accounts for.
+`-randomseed N` passes v8bench's `-randomseed` to every run, so that
+Math.random draws the same numbers in each run of both builds and what it
+steers -- Web Tooling's and Octane's base-against-base differences -- is
+the same; those numbers are not an unseeded run's.
 
 ## Package vm's generators
 

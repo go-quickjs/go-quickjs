@@ -55,7 +55,9 @@
 //
 // Math.random is seeded anew for each run, so a program it steers, as Octane's
 // Crypto and Typescript are, does not compile the same from one run to the
-// next. native -any compares such runs function by function, in no order.
+// next, unless both runs pass v8bench's -randomseed with the same seed,
+// which gives them the same numbers (other numbers than an unseeded run's).
+// native -any compares such runs function by function, in no order.
 // native -renumber names each compile's SSA values by their rank among
 // those its listing names, for a change that numbers the same values
 // otherwise; the two flags go together. native -any lists the first five

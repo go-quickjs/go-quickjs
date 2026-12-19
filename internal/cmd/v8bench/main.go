@@ -69,6 +69,7 @@ var (
 	blCountFlag   = flag.Bool("jitbaselinecount", false, "with -jitbaseline or -jitbaselineonly and -jitreport, count the baseline code's misses into its handlers and the runs of instructions their handlers run, by operation")
 	gcYieldFlag   = flag.Bool("gcyield", false, "make each runtime with WithGCYield(true), which waits while the collector marks when GOMAXPROCS is 1 whatever else runs")
 	noGCYieldFlag = flag.Bool("nogcyield", false, "make each runtime with WithGCYield(false), which never waits while the collector marks; without either flag a runtime waits at GOMAXPROCS 1 unless Go's accounts of the P's time over its waits find another goroutine holding the P")
+	randomSeed    = flag.Int64("randomseed", 0, "start each runtime's Math.random at the state this seed gives (WithRandomSeed), as node's --random-seed does: the program's numbers differ from an unseeded run's but are the same from one run to the next; 0, the default, for none")
 	spinFlag      = flag.Int("spin", 0, "run this many goroutines that spin while the benchmarks run, as another goroutine of a host that wants the CPU")
 )
 
@@ -130,6 +131,9 @@ func (engine) NewRuntime(host v8bench.Host) (v8bench.Runtime, error) {
 		if *jitMemFlag > 0 {
 			opts = append(opts, quickjs.WithJITMemoryLimit(int64(*jitMemFlag)<<20))
 		}
+	}
+	if *randomSeed != 0 {
+		opts = append(opts, quickjs.WithRandomSeed(*randomSeed))
 	}
 	if *gcYieldFlag || *noGCYieldFlag {
 		opts = append(opts, quickjs.WithGCYield(*gcYieldFlag))
