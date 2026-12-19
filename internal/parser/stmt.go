@@ -324,7 +324,7 @@ func (p *parser) parseIf() ast.Stmt {
 // web compatibility. A loop body does not get the same allowance.
 func (p *parser) parseSubStatement(allowFunction bool) ast.Stmt {
 	switch {
-	case p.isKeyword("class"), p.isKeyword("const"):
+	case p.tok.Code == lexer.KwClass, p.tok.Code == lexer.KwConst:
 		p.errorf("a declaration cannot be the body of a statement")
 	case p.isContextual("let") && p.nextIsPunct("["):
 		// `let [` cannot begin an expression either, so there is nothing else
@@ -336,7 +336,7 @@ func (p *parser) parseSubStatement(allowFunction bool) ast.Stmt {
 		// else: an async function was introduced after the mistake was
 		// recognized, so there is nothing to be compatible with.
 		p.errorf("a function declaration cannot be the body of a statement")
-	case p.isKeyword("function"):
+	case p.tok.Code == lexer.KwFunction:
 		if p.strict || !allowFunction || p.nextIsPunct("*") {
 			p.errorf("a function declaration cannot be the body of a statement")
 		}
@@ -344,7 +344,7 @@ func (p *parser) parseSubStatement(allowFunction bool) ast.Stmt {
 		// what gives it the hoisting a bare declaration here would not have.
 		start := p.tok.Pos
 		return &ast.BlockStmt{Body: []ast.Stmt{p.parseStatement()}, Start: start}
-	case p.isKeyword("async") || p.tok.Kind == lexer.Ident:
+	case p.tok.Kind == lexer.Ident:
 		// A label may not be put on a function declaration here either, and
 		// that rule holds in sloppy mode too: the Annex B allowance is for a
 		// bare declaration, not a labelled one.
