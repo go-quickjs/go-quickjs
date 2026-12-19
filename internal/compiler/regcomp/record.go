@@ -446,6 +446,20 @@ func newRecord(idents uint32) *Record {
 		}{r: Record{Completion: -1}}
 		x.r.slots = x.s[:idents]
 		return &x.r
+	case idents <= 12:
+		x := &struct {
+			r Record
+			s [12]identSlot
+		}{r: Record{Completion: -1}}
+		x.r.slots = x.s[:idents]
+		return &x.r
+	case idents <= 16:
+		x := &struct {
+			r Record
+			s [16]identSlot
+		}{r: Record{Completion: -1}}
+		x.r.slots = x.s[:idents]
+		return &x.r
 	default:
 		return &Record{slots: make([]identSlot, idents), Completion: -1}
 	}

@@ -93,7 +93,7 @@ func (c *compiler) hoistBlockDeclarations(body []ast.Stmt, inOrder bool) {
 				if !mark {
 					if closures < 0 {
 						closures = 0
-						if containsClosure(stmtNodes(body)...) {
+						if containsClosureStmts(body) {
 							closures = 1
 						}
 					}
@@ -116,7 +116,8 @@ func (c *compiler) hoistBlockDeclarations(body []ast.Stmt, inOrder bool) {
 	// Every binding is created before any of the bodies is compiled, because a
 	// body that refers to a function declared after it has to find the binding
 	// rather than fall through to a global that shadows it forever.
-	var hoisted []hoistedFunc
+	var hoistedBuf [4]hoistedFunc
+	hoisted := hoistedBuf[:0]
 	for _, s := range body {
 		fd, name, ok := hoistableFunction(s)
 		if !ok {
@@ -137,6 +138,45 @@ func (c *compiler) hoistBlockDeclarations(body []ast.Stmt, inOrder bool) {
 			h.slot, h.local = c.declare(name, kind, fd.Start), true
 		}
 		hoisted = append(hoisted, h)
+	}
+	for _, h := range hoisted {
+		c.predeclareFunction(h)
+	}
+}
+
+// hoistSwitchDeclarations hoists the lexical and function declarations of all
+// cases in a switch block without flattening their statement slices.
+func (c *compiler) hoistSwitchDeclarations(cases []ast.SwitchCase) {
+	if !c.atModuleTopLevel() {
+		for _, cs := range cases {
+			for _, s := range cs.Body {
+				if vd, ok := s.(*ast.VarDecl); ok && vd.Kind != ast.DeclVar {
+					c.predeclareLexicalMarked(vd, true)
+				}
+				if cd, ok := s.(*ast.ClassDecl); ok && cd.Class.Name != nil {
+					c.declareLexicalName(cd.Class.Name.Name, bindLet, cd.Start)
+				}
+			}
+		}
+	}
+	var hoistedBuf [4]hoistedFunc
+	hoisted := hoistedBuf[:0]
+	for _, cs := range cases {
+		for _, s := range cs.Body {
+			fd, name, ok := hoistableFunction(s)
+			if !ok {
+				continue
+			}
+			h := hoistedFunc{fd: fd, name: name}
+			if !c.functionsAreGlobal() {
+				kind := bindFunction
+				if fd.Fn.Async || fd.Fn.Generator {
+					kind = bindFunctionLexical
+				}
+				h.slot, h.local = c.declare(name, kind, fd.Start), true
+			}
+			hoisted = append(hoisted, h)
+		}
 	}
 	for _, h := range hoisted {
 		c.predeclareFunction(h)
@@ -318,16 +358,13 @@ func stmtNodes(list []ast.Stmt) []ast.Node {
 // statements before it, or in its own initializers. A pattern counts as a
 // mention, since a default in it could read one.
 func mentionsDeclared(vd *ast.VarDecl, before []ast.Stmt) bool {
-	var names []string
 	for _, d := range vd.Decls {
-		id, ok := d.Target.(*ast.Ident)
-		if !ok {
+		if _, ok := d.Target.(*ast.Ident); !ok {
 			return true
 		}
-		names = append(names, id.Name)
 	}
-	for _, n := range names {
-		w := &argumentsScanner{seekName: n}
+	for _, target := range vd.Decls {
+		w := argumentsScanner{seekName: target.Target.(*ast.Ident).Name}
 		w.stmts(before)
 		for _, d := range vd.Decls {
 			w.expr(d.Init)
@@ -1217,12 +1254,8 @@ func (c *compiler) compileSwitch(n *ast.SwitchStmt) {
 	// they are created before the first case expression is evaluated: a
 	// selector may close over one, and finds the block's binding rather than
 	// whatever the same name means outside.
-	var all []ast.Stmt
-	for _, cs := range n.Cases {
-		all = append(all, cs.Body...)
-	}
 	first := len(c.locals)
-	c.hoistBlockDeclarations(all, false)
+	c.hoistSwitchDeclarations(n.Cases)
 	for i := first; i < len(c.locals); i++ {
 		if k := c.locals[i].kind; k == bindLet || k == bindConst {
 			c.locals[i].jumpedOver = true

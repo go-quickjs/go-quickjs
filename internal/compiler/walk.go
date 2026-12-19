@@ -123,6 +123,12 @@ func containsClosure(nodes ...ast.Node) bool {
 	return w.found
 }
 
+func containsClosureStmts(stmts []ast.Stmt) bool {
+	w := argumentsScanner{seekClosure: true, seekDirectEval: true}
+	w.stmts(stmts)
+	return w.found
+}
+
 // argumentsOnlyApplied reports whether a function body uses `arguments` only
 // to pass it on whole, as `f.apply(x, arguments)`, or to read an element or
 // its length: then the object need never be made, where apply is the
