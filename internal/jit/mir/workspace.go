@@ -200,6 +200,10 @@ type Workspace struct {
 	budgets     []budget
 	budgetVals  []ssa.Value
 	c2s         []c2Loop
+	// chains is turnChain's memo, kept with its stamps from compile to
+	// compile, never cleared: a compile of a large function with a small
+	// loop had cleared two words of every value for it.
+	chains chainTables
 }
 
 // callScratch is what the states of a compile's calls are built with: the

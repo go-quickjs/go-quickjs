@@ -99,20 +99,36 @@ func (c *core) budgetsRef() ([]*ssa.Block, []int) {
 				}
 			}
 		}
-		ok := true
+		ok, calls := !c.opts.NoBudgetRegs, false
+		var callBlocks []*ssa.Block
 		for _, b := range body {
 			if b != h && b.LoopHeader || b.ID < len(budgetOf) && budgetOf[b.ID] != 0 {
 				ok = false
 				break
 			}
 			for _, v := range b.Values {
-				if v.Op == ssa.OpCall || v.Op == ssa.OpTailSelf {
+				if v.Op == ssa.OpTailSelf || v.Op == ssa.OpCall && !goCallOnly(v) {
 					ok = false
 					break
+				}
+				if v.Op == ssa.OpCall {
+					calls = true
+					if goEachCall(v) {
+						callBlocks = append(callBlocks, b)
+					}
 				}
 			}
 			if !ok {
 				break
+			}
+		}
+		if calls && slices.ContainsFunc(c.c2s, func(l c2Loop) bool { return l.header == h }) {
+			ok = false // C2 where it fits, before the register
+		}
+		if ok && len(callBlocks) != 0 {
+			c.turnOrder(h, fwd, h.ID+1, &chains)
+			for _, b := range callBlocks {
+				ok = ok && !chains.everyTurn(b) // a call of Go on every turn
 			}
 		}
 		if !ok || c.turnChain(h, body, fwd, h.ID+1, &chains) >= counterChain {

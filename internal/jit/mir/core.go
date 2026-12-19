@@ -231,6 +231,10 @@ type core struct {
 	// index of the one a block is in, or 0.
 	budgets  []budget
 	budgetOf []int
+	// everyTurn marks, by block ID, the blocks on every turn of the
+	// budgets' loops with calls of Go (turnOrder's everyTurn), whose reads
+	// alone loopReads takes for such a loop; nil where there is none.
+	everyTurn []uint8
 	// c2s are the loops whose back edges poll by their induction variable
 	// where they do not count in a register (c2Head), and c2Of, by block
 	// ID, 1 plus the index of the one a block is in, or 0.
@@ -271,7 +275,8 @@ type core struct {
 // (setBudget): it takes the budget in force as it is emitted.
 const noBudget = -2
 
-// budget is an innermost loop that calls nothing (findBudgets): its back
+// budget is an innermost loop that makes no native call, its calls if any
+// all of Go (findBudgets, goCallOnly): its back
 // edges count the interpreter's back-edge budget (abi.Context's BackEdges)
 // in a register of its own, loaded where the loop is entered and stored
 // back wherever Go may read it -- before a call of Go, at an exit, where
@@ -289,6 +294,14 @@ const noBudget = -2
 type budget struct {
 	header *ssa.Block
 	v      *ssa.Value
+	// body is the loop's blocks, those whose loopBudget is the loop's:
+	// what the allocator's walks of a loop's blocks take (the budget's
+	// interval, loopReads), not every block of the function.
+	body []*ssa.Block
+	// calls says the loop makes calls of Go (goCallOnly): its register
+	// goes to no value its every turn reads (the allocator's held), its
+	// body's blocks on every turn marked in the core's everyTurn.
+	calls bool
 }
 
 // budgetReg is the register b counts in, or -1 if it counts in memory.
@@ -312,23 +325,26 @@ func (c *core) loopBudget(b *ssa.Block) int {
 
 // loopReads is, by value ID for the function's nf values, a mask of the
 // budget loops (of the first 64) whose blocks' operations or controls
-// read the value.
+// read the value: of a loop with calls of Go, its blocks on every turn
+// alone (everyTurn), as a read on some turns, beside a call of Go there,
+// may cost a load (the allocator's held and idleAcross).
 func (c *core) loopReads(nf int) []uint64 {
 	read := c.words(nf)
-	for _, b := range c.f.Blocks {
-		k := c.loopBudget(b)
-		if k < 0 || k >= 64 {
-			continue
-		}
-		c.steps += len(b.Values)
+	for k, bu := range c.budgets[:min(len(c.budgets), 64)] {
 		bit := uint64(1) << k
-		for _, v := range b.Values {
-			for _, a := range v.Args {
-				read[a.ID] |= bit
+		for _, b := range bu.body {
+			if bu.calls && c.everyTurn[b.ID] == 0 {
+				continue
 			}
-		}
-		if b.Control != nil {
-			read[b.Control.ID] |= bit
+			c.steps += len(b.Values)
+			for _, v := range b.Values {
+				for _, a := range v.Args {
+					read[a.ID] |= bit
+				}
+			}
+			if b.Control != nil {
+				read[b.Control.ID] |= bit
+			}
 		}
 	}
 	return read
@@ -337,10 +353,14 @@ func (c *core) loopReads(nf int) []uint64 {
 // findBudgets finds the loops that count their budget in a register
 // (budget): each loop's body -- the blocks its header reaches that reach
 // one of its back edges without passing it -- that holds no other loop's
-// header, no call, native or Go's (OpCall), and no call in tail position,
-// whose own poll counts in memory: blocks whose code reads or writes the
-// counter but for the calls of Go any operation may make, which
-// goCalling stores it back around.
+// header, no native call (an OpCall whose sites are not all of Go,
+// goCallOnly), no call in tail position, whose own poll counts in memory,
+// and no call of Go made on every turn (goEachCall, everyTurn), which
+// would store the register back on every turn: blocks whose code reads or
+// writes the counter but for the calls of Go, the ones a call makes or any
+// other operation does, which goLeave stores it back around. A loop C2
+// takes whose calls are awaits keeps C2, which polls with no store at
+// all.
 //
 // The bodies of the loops with no other header in them come from one
 // search over the function, and a second where the first asks for it
@@ -355,6 +375,15 @@ func (c *core) findBudgets() {
 	}
 	n := c.innerLoops()
 	var chains chainTables
+	if c.ws != nil {
+		chains = c.ws.chains
+		defer func() {
+			chains.in, chains.h = nil, nil
+			clear(chains.post[:cap(chains.post)])
+			clear(chains.dfs[:cap(chains.dfs)])
+			c.ws.chains = chains
+		}()
+	}
 	for _, h := range f.Blocks[n.first:] {
 		if !h.LoopHeader {
 			continue
@@ -371,26 +400,54 @@ func (c *core) findBudgets() {
 		}
 		body := n.members[comp.start:n.end(k)]
 		// One scan of the body says whether it may count its budget in a
-		// register -- no call -- and whether C2 may take it (c2Loop): no
-		// call but an await, and entered where it may be charged.
+		// register -- no native call, calls of Go alone (goCallOnly) -- and
+		// whether C2 may take it (c2Loop): no call but an await, and
+		// entered where it may be charged.
 		l, c2 := c2Head(h, n.star, r)
-		ok := true
+		ok, calls, ordered := true, false, false
 		for _, b := range body {
 			c.steps += len(b.Values)
 			if c2 && l.c2Entered(b, n.star, r) {
 				c2 = false
 			}
 			for _, v := range b.Values {
-				if v.Op == ssa.OpCall || v.Op == ssa.OpTailSelf {
+				switch {
+				case v.Op == ssa.OpTailSelf, v.Op == ssa.OpCall && !goCallOnly(v):
 					ok = false
-					if c2 = c2 && c2Await(v); !c2 {
-						break
+				case v.Op == ssa.OpCall:
+					calls = true
+					if ok && goEachCall(v) {
+						// A call of Go on every turn has the register
+						// stored back on every turn, by its stub, out of
+						// line and back: the turn touches the counter in
+						// memory all the same, and the register adds the
+						// jumps (microbench's int_to_string and
+						// float_toString, 1.5 and 2.5% slower with it). A
+						// push, a pop, an allocation the code makes in
+						// place calls Go on its slow way alone (array_push,
+						// 2.4% faster with the register). The header runs
+						// on every turn, with no order made.
+						if b != h && !ordered {
+							c.turnOrder(h, n.star, r, &chains)
+							ordered = true
+						}
+						ok = b != h && !chains.everyTurn(b)
 					}
+				default:
+					continue
+				}
+				if c2 = c2 && c2Await(v); !c2 && !ok {
+					break
 				}
 			}
 			if !ok && !c2 {
 				break
 			}
+		}
+		if c2 && calls {
+			// C2 where it fits, before the register: the loop's calls are
+			// awaits, whose suspension leaves it.
+			ok = false
 		}
 		if c2 {
 			// The budget loop it is, if it is one, is the next.
@@ -407,7 +464,23 @@ func (c *core) findBudgets() {
 		if c.budgetOf == nil {
 			c.budgetOf = c.ints(numBlocks(f))
 		}
-		c.budgets = append(c.budgets, budget{header: h})
+		if calls {
+			// The blocks on every turn, whose reads the budget's register
+			// may not cost a load (held).
+			if !ordered {
+				c.turnOrder(h, n.star, r, &chains)
+			}
+			if c.everyTurn == nil {
+				c.everyTurn = c.bytes(numBlocks(f))
+			}
+			for _, b := range body {
+				c.steps++
+				if b == h || chains.everyTurn(b) {
+					c.everyTurn[b.ID] = 1
+				}
+			}
+		}
+		c.budgets = append(c.budgets, budget{header: h, body: body, calls: calls})
 		for _, b := range body {
 			c.budgetOf[b.ID] = len(c.budgets)
 		}
@@ -736,28 +809,25 @@ const counterChain = 6
 // cell, the field, each a load the next waits on).
 func (c *core) turnChain(h *ssa.Block, body []*ssa.Block, in []int, mark int, t *chainTables) int {
 	nv := c.f.NumValues()
-	if t.at == nil {
-		t.at, t.memo, t.seen = c.ints(nv), c.ints(nv), c.ints(nv)
+	if len(t.seen) < nv {
+		// Made, or grown, where a function has more values than any
+		// before it; stamps (phi) go on from compile to compile.
+		t.memo, t.seen, t.phi = make([]int32, nv), make([]int32, nv), 0
 	}
-	// at is, by value ID, the loop being looked at (t.loop) where the value
-	// is in it, negated for a header phi; seen, the phi being looked at
-	// (t.phi) where memo holds the longest path to the value from it, -1
-	// where none reaches it, -2 while it is being found (a cycle through a
-	// phi of a block in the loop).
-	t.loop++
-	for _, b := range body {
-		c.steps += len(b.Values)
-		for _, v := range b.Values {
-			t.at[v.ID] = t.loop
-			if b == h && v.Op == ssa.OpPhi {
-				t.at[v.ID] = -t.loop
-			}
-		}
-	}
+	t.in, t.mark, t.h = in, mark, h
+	defer func(was int) { c.steps += t.visits - was }(t.visits)
+	// Each header phi's paths walk the values of the body that reach its
+	// value on a back edge once (path's memo), counted as the compile's
+	// steps; the walk stops at the first phi whose chain is the counter's
+	// or longer, whose answer the others cannot change.
 	chain := 0
 	for _, p := range h.Values {
 		if p.Op != ssa.OpPhi {
 			break
+		}
+		if t.phi == math.MaxInt32 {
+			clear(t.seen)
+			t.phi = 0
 		}
 		t.phi++
 		for i, a := range p.Args {
@@ -765,8 +835,83 @@ func (c *core) turnChain(h *ssa.Block, body []*ssa.Block, in []int, mark int, t 
 				chain = max(chain, t.path(a, p, nv))
 			}
 		}
+		if chain >= counterChain {
+			break
+		}
 	}
 	return chain
+}
+
+// turnOrder orders the body of the loop of header h -- the blocks whose
+// entry in the table in is mark -- for everyTurn: a depth-first search's
+// reverse postorder from h, the back edges left out, and, at each place,
+// how many of the body's edges pass over it, from a block before it to
+// one after it, a back edge going past the last. One search of the body
+// and one pass over its edges, made at the loop's first call of Go.
+func (c *core) turnOrder(h *ssa.Block, in []int, mark int, t *chainTables) {
+	if nb := numBlocks(c.f); len(t.pos) < nb {
+		t.pos, t.visit, t.stamp = make([]int32, nb), make([]int32, nb), 0
+	}
+	if t.stamp == math.MaxInt32 {
+		clear(t.visit)
+		t.stamp = 0
+	}
+	t.stamp++
+	t.post = t.post[:0]
+	t.dfs = append(t.dfs[:0], turnFrame{b: h})
+	t.visit[h.ID] = t.stamp
+	for len(t.dfs) > 0 {
+		fr := &t.dfs[len(t.dfs)-1]
+		if fr.i < len(fr.b.Succs) {
+			s := fr.b.Succs[fr.i]
+			fr.i++
+			c.steps++
+			if s != h && in[s.ID] == mark && t.visit[s.ID] != t.stamp {
+				t.visit[s.ID] = t.stamp
+				t.dfs = append(t.dfs, turnFrame{b: s})
+			}
+			continue
+		}
+		t.post = append(t.post, fr.b)
+		t.dfs = t.dfs[:len(t.dfs)-1]
+	}
+	n := int32(len(t.post))
+	for i, b := range t.post {
+		t.pos[b.ID] = n - 1 - int32(i)
+	}
+	t.cross = slices.Grow(t.cross[:0], int(n)+1)[:n+1]
+	clear(t.cross)
+	for _, u := range t.post {
+		a := t.pos[u.ID]
+		for _, s := range u.Succs {
+			z := n // a back edge, past the last
+			if s != h {
+				if in[s.ID] != mark {
+					continue // out of the loop: no turn
+				}
+				z = t.pos[s.ID]
+			}
+			if z > a+1 {
+				t.cross[a+1]++
+				t.cross[z]--
+			}
+		}
+	}
+	for i := int32(1); i < n; i++ {
+		t.cross[i] += t.cross[i-1]
+	}
+}
+
+// everyTurn reports whether block b of the loop turnOrder ordered last
+// runs on every turn: is on every path from its header to one of its back
+// edges. A block no edge of the body passes over is: a path through such
+// an edge, before the block in order and after it, would miss it.
+func (t *chainTables) everyTurn(b *ssa.Block) bool { return t.cross[t.pos[b.ID]] == 0 }
+
+// turnFrame is a block of turnOrder's search and its next successor.
+type turnFrame struct {
+	b *ssa.Block
+	i int
 }
 
 // path is the longest path, in cycles, from the header phi p to v through
@@ -776,12 +921,13 @@ func (t *chainTables) path(v, p *ssa.Value, nv int) int {
 	if v == p {
 		return 0
 	}
-	if v.ID >= nv || t.at[v.ID] != t.loop {
+	if b := v.Block; v.ID >= nv || b == nil || t.in[b.ID] != t.mark || b == t.h && v.Op == ssa.OpPhi {
 		return -1 // outside the loop, or another header phi
 	}
 	if t.seen[v.ID] == t.phi {
-		return max(t.memo[v.ID], -1)
+		return max(int(t.memo[v.ID]), -1)
 	}
+	t.visits++
 	t.seen[v.ID], t.memo[v.ID] = t.phi, -2
 	d := -1
 	for _, a := range v.Args {
@@ -790,14 +936,33 @@ func (t *chainTables) path(v, p *ssa.Value, nv int) int {
 	if d >= 0 && v.Op != ssa.OpPhi {
 		d += latency(v.Op)
 	}
-	t.memo[v.ID] = d
+	t.memo[v.ID] = int32(d)
 	return d
 }
 
-// chainTables are turnChain's tables, made once for a compile's loops.
+// chainTables are turnChain's state. By value ID: memo, the longest path
+// to the value from the phi being looked at, -1 where none reaches it, -2
+// while it is being found (a cycle through a phi of a block in the loop);
+// seen, the phi (a stamp, phi) memo holds it for. They are made at the
+// first loop that may count its budget in a register and kept in the
+// workspace, grown with the functions and never cleared, the stamps going
+// on from compile to compile. The loop's blocks are those whose entry in
+// in is mark, h its header; visits counts path's walks of a value.
+// turnOrder's are kept so too: by block ID, pos, a block's place in the
+// order, and visit, the search (stamp) that met it; its search's stack,
+// the blocks in postorder, and the edges over each place.
 type chainTables struct {
-	at, memo, seen []int
-	loop, phi      int
+	memo, seen []int32
+	in         []int
+	mark       int
+	h          *ssa.Block
+	phi        int32
+	visits     int
+	pos, visit []int32
+	stamp      int32
+	dfs        []turnFrame
+	post       []*ssa.Block
+	cross      []int32
 }
 
 // latency is how many cycles an operation's result takes from its
@@ -2900,6 +3065,22 @@ func (c *core) scan(sc *scanState) {
 			// register of a phi or a turn's value in a third of its
 			// compiles, each longer (up to 4%), the benchmark 5.8% slower
 			// on Zen 2.
+			//
+			// A loop that makes calls of Go (budget's calls) takes the
+			// register only where that costs its turns no load: every value
+			// a block on its every turn reads (loopReads), made before it
+			// or in it, has its register before the budget does (held),
+			// and the budget counts in memory where they leave none. A
+			// value read only on some turns -- beside a call of Go on them,
+			// whose cost dwarfs a load -- weighs against it by cost. Its turn, long, with the
+			// register stored back around each call, gains less from the
+			// register than a turn of arithmetic alone, which keeps the
+			// rule by cost (TestBudgetKeepsRegisterOverLoopBound). V8 has
+			// no budget in a register; the rule is ours. Weighed by cost,
+			// microbench's string_at_negative had its loop's bound, read
+			// every turn, loaded from its slot each time for the budget's
+			// register: 12% slower on a Ryzen 5 3600 at every placement,
+			// though no slower on Zen 5.
 			bk, bi := -1, -1
 			if it.v.ID >= nf {
 				bk = it.v.ID - nf
@@ -2911,21 +3092,37 @@ func (c *core) scan(sc *scanState) {
 					}
 				}
 			}
-			made := func(x *interval) bool {
-				return bk >= 0 && x.v.ID < nf && c.loopBudget(x.v.Block) == bk
+			held := func(x *interval) bool {
+				if bk < 0 || x.v.ID >= nf {
+					return false
+				}
+				if c.loopBudget(x.v.Block) == bk {
+					return true
+				}
+				if !c.budgets[bk].calls {
+					return false
+				}
+				if bk >= 64 {
+					// Past the loops loopReads tells apart: every value.
+					return true
+				}
+				if readBy == nil {
+					readBy = c.loopReads(nf)
+				}
+				return readBy[x.v.ID]&(1<<bk) != 0
 			}
 			victim, split := it, false
 			vi := -1
 			// The ratios are compared as products, in floating point, which
 			// no function's weights overflow, each rounded (not fused).
 			vc, vr := float64(itSlot), float64(run[it.end+1]-run[it.start])
-			if made(it) && blocked&(1<<active[bi].reg) == 0 {
+			if held(it) && blocked&(1<<active[bi].reg) == 0 {
 				victim, vi = active[bi].interval, bi
 				vc, vr = float64(active[bi].cost), float64(run[active[bi].end+1]-run[it.start])
 			}
 			for i, cur := range active {
 				e := cur.end
-				if blocked&(1<<cur.reg) != 0 || made(cur.interval) || (cur.v.ID < nf && c.locs[cur.v.ID].spill >= 0) {
+				if blocked&(1<<cur.reg) != 0 || held(cur.interval) || (cur.v.ID < nf && c.locs[cur.v.ID].spill >= 0) {
 					continue
 				}
 				ac, ar := float64(cur.cost), float64(run[e+1]-run[it.start])
@@ -3767,10 +3964,17 @@ func (c *core) allocate() error {
 	// what is live into their headers.
 	c.findRehomes(live, iv)
 	c.lap(PhaseLiveness)
-	// Each budget loop's register, from its header's start to the end of
-	// the last of its blocks laid out.
+	// Each budget loop's register, from the first start to the last end
+	// of its blocks laid out: a walk of the loop's own blocks, not of the
+	// function's (a function's every block had been walked for a loop of
+	// a few).
 	for k, bu := range c.budgets {
-		iv[bu.v.ID] = interval{v: bu.v, start: start[bu.header.ID], end: start[bu.header.ID]}
+		it := &iv[bu.v.ID]
+		*it = interval{v: bu.v, start: start[bu.header.ID], end: start[bu.header.ID]}
+		c.steps += len(bu.body)
+		for _, b := range bu.body {
+			it.start, it.end = min(it.start, start[b.ID]), max(it.end, end[b.ID])
+		}
 		// What the budget costs counted in memory (useRec's cost): each of
 		// its back edges' polls loads the counter and stores it back, and
 		// the store is forwarded to the next turn's load, on the turn's
@@ -3782,17 +3986,6 @@ func (c *core) allocate() error {
 		for i, p := range h.Preds {
 			if h.Backedge[i] && c.loopBudget(p) == k {
 				spend(bu.v, int32(3*weight(h, i)))
-			}
-		}
-	}
-	if len(c.budgets) > 0 {
-		// One pass over the blocks for every loop, not one for each: n
-		// loops had taken n² steps.
-		c.steps += len(c.order)
-		for _, b := range c.order {
-			if k := c.loopBudget(b); k >= 0 {
-				it := &iv[c.budgets[k].v.ID]
-				it.start, it.end = min(it.start, start[b.ID]), max(it.end, end[b.ID])
 			}
 		}
 	}
@@ -5679,6 +5872,37 @@ func (c *core) makesNativeCalls(kv []*ssa.Value) bool {
 // in place (call's).
 func nativeCallSite(site *ssa.CallSite) bool {
 	return site.Go == 0 && !site.Literal && !site.Push && !site.Pop && !site.Alloc && !site.Receiver
+}
+
+// goCallOnly reports whether call v makes no native call: each of its
+// sites a call of Go, or a push, a pop, an allocation, a literal or a
+// receiver's call native code makes itself (nativeCallSite), none that
+// resumes a generator's code natively (Gens) or calls in tail position.
+// A loop whose calls are all such counts its budget in a register
+// (findBudgets), stored back before each call of Go (goLeave).
+func goCallOnly(v *ssa.Value) bool {
+	sites := v.Calls()
+	if len(sites) == 0 {
+		return false
+	}
+	for _, s := range sites {
+		if nativeCallSite(s) || len(s.Gens) != 0 || s.Tail {
+			return false
+		}
+	}
+	return true
+}
+
+// goEachCall reports whether call v, of Go alone (goCallOnly), calls Go
+// each time it is made: a site of it is a call of Go, not an operation
+// native code makes in place, which calls Go on its slow way alone.
+func goEachCall(v *ssa.Value) bool {
+	for _, s := range v.Calls() {
+		if !s.Push && !s.Pop && !s.Alloc && !s.Literal && !s.Receiver {
+			return true
+		}
+	}
+	return false
 }
 
 // callSkipOf is how many inlined frames a native call of a function is

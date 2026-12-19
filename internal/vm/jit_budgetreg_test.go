@@ -4,7 +4,9 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
@@ -21,7 +23,15 @@ func init() { mir.CheckBudgets = true }
 // find's by a return from its body, total's at an exit once its array
 // holds a string; rem's calls Go each turn (a double's remainder), fill's
 // once its array runs out of room, and gen's, a loop of its header alone,
-// leaves at each yield, its turn's rest entered from Go at the resumption.
+// leaves at each yield, its turn's rest entered from Go at the resumption;
+// pushes', nows' and throws' call Go through a call's lowering, which a
+// loop whose calls are all of Go makes with its budget in a register
+// where no call of Go is made on every turn (an append's is made only
+// when the array grows; skips' turns go back from a continue before it,
+// latchA's and latchB's from either of two blocks, orNow's by a back edge
+// of its own from the condition before it), and everyNow's,
+// doNow's (in the loop's header) and joinNow's (past a branch's join) on
+// every turn, which count in memory.
 const jitBudgetSource = `
 	function sum(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + i) | 0; return s }
 	function find(a, x) { for (let i = 0; i < a.length; i++) if (a[i] === x) return i; return -1 }
@@ -30,6 +40,17 @@ const jitBudgetSource = `
 	function fill(n) { const a = []; for (let i = 0; i < n; i++) a[i] = i * 0.5; return a.length }
 	function* gen(n) { for (let i = 0; i < n; i++) yield i }
 	function drain(n) { let s = 0; for (const x of gen(n)) s = (s + x) | 0; return s }
+	function pushes(n) { const a = []; for (let i = 0; i < n; i++) a.push(i * 0.5); return a.length }
+	var out
+	function nows(n) { for (let i = 0; i < n; i++) if ((i & 3) == 1) out = Date.now(); return n }
+	function throws(n) { for (let i = 0; i < n; i++) { try { if ((i & 7) == 3) { out = Date.now(); null.x } } catch (e) { out = 2 } } return n }
+	function everyNow(n) { for (let i = 0; i < n; i++) out = Date.now(); return n }
+	function skips(n) { let i = 0; while (i < n) { i++; if ((i & 3) != 1) continue; out = Date.now() } return n }
+	function doNow(n) { let i = 0; do { out = Date.now() } while (++i < n); return n }
+	function joinNow(n) { for (let i = 0; i < n; i++) { let t; if (i & 1) t = 1; else t = 2; out = Date.now() + t } return n }
+	function latchA(n) { let i = 0, s = 0; while (true) { i++; if (i >= n) break; if (i & 1) { s = (s + 1) | 0; continue } out = Date.now() } return s }
+	function orNow(n) { let i = 0; while (i < n && ((i & 3) != 1 || Date.now() > 0)) i++; return i }
+	function latchB(n) { let i = 0, s = 0; while (true) { i++; if (i >= n) break; if (i & 1) { out = Date.now(); continue } s = (s + 1) | 0 } return s }
 	const arr = []; for (let i = 0; i < 5000; i++) arr.push(i)
 	const odd = arr.slice(); odd.push("x")`
 
@@ -39,17 +60,98 @@ const jitBudgetSource = `
 type jitBudgetCase struct {
 	name, warm, run string
 	edges           uint64
+	// memory says the loop counts its budget in memory: a call of Go on
+	// its every turn.
+	memory bool
 }
 
 var jitBudgetCases = []jitBudgetCase{
-	{"sum", "sum(50)", "sum(20000)", 20000},
-	{"find", "find(arr, 3)", "find(arr, 4000)", 4000},
-	{"rem", "rem(50)", "rem(20000)", 20000},
+	{"sum", "sum(50)", "sum(20000)", 20000, false},
+	{"find", "find(arr, 3)", "find(arr, 4000)", 4000, false},
+	{"rem", "rem(50)", "rem(20000)", 20000, false},
 	// Its last element no number: a guard fails, the loop left at an
 	// exit.
-	{"total", "total(arr)", "total(odd)", 5000},
-	{"fill", "fill(50)", "fill(20000)", 20000},
-	{"gen", "drain(50)", "drain(3000)", 0},
+	{"total", "total(arr)", "total(odd)", 5000, false},
+	{"fill", "fill(50)", "fill(20000)", 20000, false},
+	{"gen", "drain(50)", "drain(3000)", 0, false},
+	// Calls of Go alone in the loop, made through the call's lowering --
+	// an append that grows the array, a built-in's on some turns (its
+	// result kept apart from the loop's chain: a turn as long as the
+	// counter's update counts in memory; the budget's register a value
+	// only those turns read gives up, as its every turn's keep theirs,
+	// mir's held), one before a throw to a handler in the loop -- and a
+	// built-in's on every turn, which leaves the budget in memory.
+	{"pushes", "pushes(50)", "pushes(20000)", 20000, false},
+	{"throws", "throws(50)", "throws(4000)", 4000, false},
+	{"nows", "nows(50)", "nows(20000)", 20000, false},
+	{"skips", "skips(50)", "skips(20000)", 20000, false},
+	{"everyNow", "everyNow(50)", "everyNow(20000)", 20000, true},
+	{"doNow", "doNow(50)", "doNow(20000)", 19999, true},
+	{"joinNow", "joinNow(50)", "joinNow(20000)", 20000, true},
+	{"latchA", "latchA(50)", "latchA(20000)", 19998, false},
+	{"latchB", "latchB(50)", "latchB(20000)", 19998, false},
+	{"orNow", "orNow(50)", "orNow(20000)", 19999, false},
+}
+
+// A loop with calls of Go takes the budget's register only where no value
+// its every turn reads gives one up (mir's held): microbench's
+// string_at_negative, whose turn reads its bound and calls Go for a
+// string's at on its slow way, uses as many slots as with every budget in
+// memory, and on amd64, whose turn's values fill the registers, keeps
+// the bound in its register and counts its budget in memory (arm64 has
+// a register to spare for it). Weighed by cost, the bound had been
+// loaded from its slot every turn for the budget's register, 12% slower
+// on a Ryzen 5 3600.
+func TestJITBudgetYieldsToTurnReads(t *testing.T) {
+	t.Parallel()
+	if !regNativeDefault {
+		t.Skip("no native handlers")
+	}
+	const src = `
+		function f(n) {
+			var s = "abcdefghijklmnop", h = 0, i, j;
+			for (j = 0; j < n; j++) {
+				i = j & 15;
+				if (s.at(-1 - i) === "e")
+					h++;
+			}
+			return h;
+		}`
+	compiled := func(memory bool) (regs, spills int) {
+		seen := false
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.noBudgetRegs, jc.noC2 = switchOff, switchOn
+			if memory {
+				jc.noBudgetRegs = switchOn
+			}
+			jc.codeHook = func(fn JITFunction, _ []byte, c *mir.Code) {
+				if fn.Name == "f" {
+					seen = true
+					regs, spills = regs+c.RegBudgets, max(spills, c.Spills)
+				}
+			}
+		})
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		defer func() { r.Close(); r.ReleaseClosed() }()
+		r.SetJITBackground(false)
+		for _, s := range []string{src, "f(5000)", "f(5000)", "f(5000)"} {
+			if _, err := r.Run(compileForTest(t, s)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !seen {
+			t.Fatal("f was not compiled")
+		}
+		return regs, spills
+	}
+	regs, spills := compiled(false)
+	memRegs, memSpills := compiled(true)
+	if memRegs != 0 || runtime.GOARCH == "amd64" && regs != 0 {
+		t.Errorf("f's loop counts its budget in a register (%d, %d with every budget in memory), want in memory", regs, memRegs)
+	}
+	if spills != memSpills {
+		t.Errorf("f's code uses %d spill slots, %d with every budget in memory", spills, memSpills)
+	}
 }
 
 // jitBudgetCounts runs tc in a runtime of jitBudgetSource's, its loops'
@@ -150,7 +252,10 @@ func TestJITBudgetInRegisterCounted(t *testing.T) {
 					// then as long as the counter's own update, and its loop
 					// counts in memory (findBudgets' turnChain). The counts are
 					// compared all the same.
-					if regs == 0 && regNativeDefault || memRegs != 0 {
+					if tc.memory && regs != 0 {
+						t.Fatalf("%s's loops counting their budget in a register: %d, want none (a call of Go on every turn)", tc.name, regs)
+					}
+					if !tc.memory && regs == 0 && regNativeDefault || memRegs != 0 {
 						t.Fatalf("%s's loops counting their budget in a register: %d, and %d with every budget in memory; want some, and none", tc.name, regs, memRegs)
 					}
 					if out != wantOut {
@@ -227,5 +332,53 @@ func TestJITBudgetAcrossManyFunctions(t *testing.T) {
 		if jitCodeForTest(r, name) == nil {
 			t.Errorf("%s was never compiled", name)
 		}
+	}
+}
+
+// jitBudgetNestSource is a nest of d while loops, each calling Go on some
+// of its turns (Date.now, a built-in its site learns as the interpreter
+// runs the function first) with its result kept off the loop's chain, and
+// each steered by one counter, so that what lives through the nest is the
+// same few values at every depth (linearDeepSource's).
+func jitBudgetNestSource(name string, d int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %s(a, rounds) {\nvar s = 0, c = 0, t = 0;\n", name)
+	for i := range d {
+		fmt.Fprintf(&b, "while (c < %d) {\nc = c + 1;\ns = s + a * %d;\nif ((c & 3) == 1) t = Date.now();\n", i+1, i)
+	}
+	for i := range d {
+		fmt.Fprintf(&b, "s = s * 0.5 + %d;\n}\n", d-i)
+	}
+	b.WriteString("return s + (t > 0 ? 0 : 1);\n}\n")
+	return b.String()
+}
+
+// The loops that count their budget in a register are found in a time
+// linear in the function's values, however deep their nest and whatever
+// calls of Go they make: findBudgets scans the body of each loop with no
+// other loop in it, which no two such loops share, orders its blocks once
+// (turnOrder) and turnChain walks its values once for each of its
+// header's phis -- not the body of each loop once for each loop around
+// it. A nest of 64 loops each calling Go, eight times a nest of 8, takes
+// the prepare phase, where all three are, about eight times the steps, as
+// a value.
+func TestJITBudgetsFoundLinear(t *testing.T) {
+	// Serial: forces collections (runtime.GC, through linearCompileOf),
+	// each a cycle over the whole process's heap.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	plain := func(*Runtime) []Value { return []Value{Float(3), Float(2)} }
+	var steps [2]int64
+	var values [2]int
+	for k, d := range []int{8, 64} {
+		name := fmt.Sprintf("nest%d", d)
+		c := linearCompileOf(t, jitBudgetNestSource(name, d), name, plain, true)
+		steps[k], values[k] = c.steps[0][mir.PhasePrepare], c.values
+		t.Logf("a nest of %d loops calling Go: %d values, prepare %d steps (%.2f a value)", d, c.values, steps[k], float64(steps[k])/float64(max(c.values, 1)))
+	}
+	perValue := func(k int) float64 { return float64(steps[k]) / float64(max(values[k], 1)) }
+	if perValue(1) > 2*perValue(0) {
+		t.Errorf("the prepare phase took %.2f steps a value for a nest of 64 loops calling Go, %.2f for a nest of 8: more than twice", perValue(1), perValue(0))
 	}
 }

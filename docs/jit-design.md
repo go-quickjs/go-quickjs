@@ -6678,6 +6678,19 @@ without the store:
     chain forms again through the call. Under pressure the budget's
     register is still given up first.
   - C2 where it fits, then the register, then memory.
+  - **Status of the register's extension:** loops whose calls are all
+    of Go count in a register since 2026-12-19 (`goCallOnly`; the hooks
+    every call of Go goes through store the register before it and empty
+    it after), but a loop C2 takes, whose calls are awaits, and a loop
+    that calls Go on every turn (`goEachCall`, `everyTurn`), whose every
+    turn would store the register back: given the register, such loops
+    had run 1.5 to 2.5% slower (`int_to_string`, `float_toString`).
+    Measured over the six suites (amd64, native back edges): in memory
+    732.6 M before, 670.6 M after (-8.5%), 61.9 M now in a register with
+    calls of Go (micro 56.1 M, Web Tooling 5.4 M); a projection of every
+    loop of Go calls had said 186 M, 127 M of them loops calling Go on
+    every turn. The nest of outer or open loops counting in one register
+    is not built.
 - **Gain:** the loops bound by the counter's chain run at their own
   chain's pace: on Zen 2, `async_busy` up to the -44% the poll's removal
   measured. Elsewhere, as many turns as polled in memory less those whose

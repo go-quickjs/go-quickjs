@@ -6944,10 +6944,31 @@ back edge, once it has brought the frame's registers up to date (see
 The call is the budget's alone: the collector's marking changes nothing of
 it.
 
-A loop with no other loop's header in its body, that calls nothing and
-whose turn is shorter than the counter's load, decrement and store, counts
-the budget in a register of its own (mir's `findBudgets`), loaded where the
-loop is entered and stored back where Go may read it. Such loops and their
+A loop with no other loop's header in its body, that makes no native call
+-- its calls, if any, all of Go (mir's `goCallOnly`) -- none of them a
+call of Go made on every turn, and whose turn is shorter than the
+counter's load, decrement and store, counts the budget in a register of
+its own (mir's `findBudgets`), loaded where the loop is entered and stored
+back where Go may read it. A call of Go on every turn would store the
+register back on every turn, through its stub and back, which costs more
+than the counter in memory (microbench's `int_to_string`, 1.5% slower):
+a call that is a call of Go each time it is made (`goEachCall`; not a
+push, a pop or an allocation the code makes in place, which calls Go on
+its slow way alone) in a block on every path from the header to a back
+edge (`turnOrder`'s order of the body: a block no edge of the body
+passes over) leaves the loop in memory, and the scan of its body stops
+there. A loop with calls of Go takes the register only where that costs
+its turns no load: the allocator gives every value a block on its every
+turn reads (`loopReads`) a register before the budget (`held`), and the
+budget counts in memory where none is left; a value read only on some
+turns, beside a call of Go there, weighs against it by cost. A loop of arithmetic alone weighs the budget's
+register against the values made before it by cost, as the counter's
+store-to-load chain would bound its turn
+(`TestBudgetKeepsRegisterOverLoopBound`). V8 counts no budget in a
+register; the rule is ours. Weighed by cost, a loop with calls had its
+bound, read every turn, loaded from its slot each time
+(`string_at_negative`, 12% slower on a Ryzen 5 3600). turnChain's tables, by value ID, are the workspace's, kept from
+compile to compile with stamps and never cleared. Such loops and their
 bodies come from a search for strongly connected components over the
 function (`innerLoops`): the body of a loop with no other header in it is
 its header's component once the edges into headers that are not back edges
