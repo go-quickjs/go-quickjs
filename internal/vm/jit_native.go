@@ -4440,7 +4440,8 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 			return false
 		}
 		if err != nil || r.stopped != nil || run.e.invalid || run.leave ||
-			r.jitRegCompileDueNow(run, idx) && (run.own >= 0 || !s.regCodeBelowIn(run.e, run.root, idx)) {
+			run.e.life != nil && (run.e.life.reopt || len(s.regPendingJobs) != 0) &&
+				r.jitRegCompileDueNow(run, idx) && (run.own >= 0 || !s.regCodeBelowIn(run.e, run.root, idx)) {
 			// Leaving, too, once what the reads and writes learned above
 			// is due (jitRegCompileDueNow), as the other calls of Go
 			// leave: code only native callers call is compiled again
@@ -4450,7 +4451,13 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 			// the code, which keeps it from being compiled again until
 			// they return, so that leaving at each inner level's read or
 			// write had finished each in the interpreter and compiled
-			// nothing.
+			// nothing. jitRegCompileDueNow is asked only where it can
+			// answer yes or do anything: it answers yes only for code
+			// whose life asks to be compiled again (reopt), and its one
+			// other effect, installing a compile done in the background,
+			// needs a pending job; where neither holds it returns false
+			// and does nothing, which most reads and writes made here
+			// meet.
 			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(run, err)}
 			return false
 		}
