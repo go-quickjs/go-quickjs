@@ -1379,6 +1379,25 @@ What the work found that the architecture above does not yet place.
   34,800 reads of Go's a run) is judged by its stretches and judged
   rightly: its keyed read of another own getter is Go's by design, so each
   entry ends at a call of Go. That keyed read is the next item.
+  A stated cost, not a regression: the stretch verdict pays and is kept.
+  Counted in instructions (medians of 3, `-n 3` with the JIT, on a
+  Threadripper PRO 9985WX) with the verdict turned off, Web Tooling's
+  prepack runs 2.82% more, babel-minify 4.27%, babel 2.46%, prettier 1.42%
+  and terser 1.34%, the other tools -0.45% to +0.99%, the V8 suite, Octane
+  and Are We Fast Yet within 0.24%. A relapse, the verdict earned again
+  after a retry, costs at most the retry's 64 entries at under 20 units of
+  work each: 10 on Octane, 7 on Are We Fast Yet, 92 on the
+  micro-benchmarks and 263 on Web Tooling (prepack 43), under 0.001% of
+  any suite's instructions. The retry is the check of whether the cause
+  holds: the cause is the work an entry does, which only entering
+  measures. Prepack's relapses once property calls of Go began to leave
+  when a compile is due (cli.js:914, babel's `isX` wrapper, 3 to 5
+  verdicts; `is`, 1 to 4) are this rule working: those functions do about
+  8 units of work an entry, and more of their callers now call them from
+  the interpreter, where running them in place costs less than entering.
+  A verdict a callee's own verdict caused -- a caller's window mostly calls
+  of Go to code judged slow or not native -- was 1 of 2,496 across every
+  suite (jshint's cli.js:370352), too rare for a rule.
 - **A keyed read of one name's own getter.** Done. An element read whose
   key is a string naming one atom, at a site whose receivers have a getter
   by that name -- a bundle's re-export of a re-export, babel's
