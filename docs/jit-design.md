@@ -1515,6 +1515,45 @@ What the work found that the architecture above does not yet place.
   compiles (+2.6%) land in the first six runs, and the time is level by
   the eleventh. Open: the collector's fixed work per cycle, and those
   compiles named by function.
+- **Web Tooling's first runs after the AST let-go.** A stated cost of
+  0ea3b47e9 (a function not called lets go of its AST, parsed again at its
+  first call). Web Tooling loads its 18 tools with one file, and the one
+  process placements times first runs in runs them in turn, so a tool's
+  functions are first called many collections after the load, once their
+  ASTs have gone, and are parsed again then: typescript parses 1,961
+  functions again, 1.9 MB of text lexed (4.26 MB spanned, 2.35 MB of it
+  bodies of functions inside them, skipped by a seek). The lexing and the
+  parse cost what the load's parse of the same text does, about 40 to 60
+  instructions a byte. Counted on a Threadripper PRO 9985WX, the
+  instructions of each tool's one run, the collector on, runs with no
+  collection inside the run, 78acd1742 against the same build with the
+  ASTs kept: without the JIT typescript +4.3% (2.2135e9 to 2.3086e9),
+  terser +2.4%, babel-minify +2.4%, chai +0.65%; with the JIT typescript
+  about +2.5%. Against it, the whole process (load and all 18 runs):
+  instructions -3.3% without the JIT (144.1-144.5e9 to 139.4-139.7e9) and
+  -6% with it, the live heap after its collections 447 to 314 MB (with the
+  JIT 551-561 to 427), peak RSS 891-935 to 673-693 MB. On a Ryzen 5 3600,
+  four placements, the first runs of 78acd1742 against d150b23aa were
+  typescript +9.1% (this cost and the next item's), terser +4.3%.
+- **The first shape sweep's weak pointers.** Open, an optimization. A
+  process's first sweep of the shape tree (sweepShapes, at firstSweep's
+  49,152 shapes) makes a weak pointer for every transition it keeps, and
+  weak.Make's locks and span specials are most of its cost: about 80 M
+  instructions in Web Tooling, 4% of typescript's first run. Since
+  644d43cdd (a prototype's change gives a shared layout the shared layout
+  of the new prototype) buble's objects grow the tree, and the sweep moved
+  from uglify-js's first run to typescript's: typescript +79.5 M
+  instructions with the collector off, uglify-js -79.3 M, no other tool
+  over 2 M but buble's own gain. A placement of a one-time cost, by count
+  and by moving it back: with firstSweep at 51,200 typescript counts
+  2.1267e9 against the base's 2.128e9, and uglify-js takes the sweep
+  again. One sweep a process at both. Cheaper weak transitions would take
+  it off whichever run it lands in.
+- **Web Tooling's jshint, first run, without the JIT.** Open,
+  unexplained. 5.3% slower at four placements on a Ryzen 5 3600 at
+  78acd1742 against d150b23aa (521.7 to 549.5 ms), with its run's
+  instructions level by count (+0.3%) and no collection inside the run at
+  either; one run each on a Ryzen 9 9950X3D2 showed it 2% faster.
 - **Allocation timing that changes from run to run.** Open, small. Two
   of the JIT's goroutines allocate on the Go heap while the runtime's
   goroutine runs, at times the scheduler picks: the zone pool's prefill
