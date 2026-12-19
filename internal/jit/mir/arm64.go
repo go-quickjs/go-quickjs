@@ -52,6 +52,9 @@ const (
 type a64Compiler struct {
 	*core
 	a *arm64.Asm
+	// popEmpty and popEmptyUsed are amd64's.
+	popEmpty     arm64.Label
+	popEmptyUsed bool
 	// consts are the words every context holds (abi.Context's Consts).
 	consts  [abi.NumConsts]uint64
 	labels  []arm64.Label // by block ID
@@ -216,6 +219,7 @@ const (
 	a64ColdThreeByteUnit
 	a64ColdStringUnitGo
 	a64ColdPopMarked
+	a64ColdPopEmpty
 	a64ColdPushGrow
 	a64ColdPropNone
 	a64ColdPropPrim
@@ -2324,6 +2328,14 @@ func (c *a64Compiler) runCold(i int) {
 		c.movImm(a64C, 0)
 		c.refStore()
 		c.a.Load(a64B, c.kvr(), c.keepDisp(int(it.i0))+c.enc.NumOffset)
+		c.a.B(it.l1)
+	case a64ColdPopEmpty:
+		// As amd64's: an empty array's pop is undefined.
+		c.a.Bind(it.l0)
+		at := c.keepDisp(int(it.i0))
+		c.a.Store(c.kvr(), at+c.enc.RefOffset, arm64.ZR)
+		c.movImm(a64B, c.enc.Undefined)
+		c.a.Store(c.kvr(), at+c.enc.NumOffset, a64B)
 		c.a.B(it.l1)
 	case a64ColdPushGrow:
 		c.a.Bind(it.l0)
@@ -7400,9 +7412,11 @@ func (c *a64Compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, gu
 	c.movImm(a64A, uint64(t.Protos[0].Object))
 	c.a.Cmp(a64B, a64A, true)
 	guard.jump(arm64.NE)
+	if !c.popEmptyUsed {
+		c.popEmpty, c.popEmptyUsed = c.a.NewLabel(), true
+	}
 	c.a.Load(a64B, a64C, c.enc.ObjectElems+8)
-	c.a.CmpImm(a64B, 0, true)
-	guard.jump(arm64.EQ)
+	c.a.Cbz(a64B, c.popEmpty, true)
 	c.a.AddImm(a64B, a64B, -1, true)
 	c.a.ShiftImm(arm64.Lsl, a64B, a64B, 4, true)
 	c.a.Load(a64A, a64C, c.enc.ObjectElems)
@@ -7442,6 +7456,12 @@ func (c *a64Compiler) pop(v *ssa.Value) {
 	c.a.Store(a64A, c.enc.RefOffset, arm64.ZR)
 	c.a.Bind(done)
 	c.addCold(a64Cold{kind: a64ColdPopMarked, l0: marked, l1: done, i0: int32(v.Index)})
+	if c.popEmptyUsed {
+		end := c.a.NewLabel()
+		c.a.Bind(end)
+		c.addCold(a64Cold{kind: a64ColdPopEmpty, l0: c.popEmpty, l1: end, i0: int32(v.Index)})
+		c.popEmptyUsed = false
+	}
 	c.setG(v, a64B)
 }
 

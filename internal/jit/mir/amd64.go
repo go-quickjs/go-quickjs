@@ -54,6 +54,11 @@ type compiler struct {
 	*core
 	a         *amd64.Asm
 	stackLent bool
+	// popEmpty is where a call of Array.prototype.pop whose checks
+	// (popGuards) found its array empty goes, while popEmptyUsed says the
+	// call's pop has yet to place it (pop).
+	popEmpty     amd64.Label
+	popEmptyUsed bool
 	// consts are the words every context holds (abi.Context's Consts).
 	consts [abi.NumConsts]uint64
 	// pool is the code's own constants, placed after its last instruction
@@ -296,6 +301,7 @@ const (
 	amd64ColdThreeByteUnit
 	amd64ColdStringUnitGo
 	amd64ColdPopMarked
+	amd64ColdPopEmpty
 	amd64ColdPropNone
 	amd64ColdPropPrim
 	amd64ColdBranchEdge
@@ -2061,6 +2067,14 @@ func (c *compiler) runCold(i int) {
 		c.movImm(scratchC, 0)
 		c.refStore()
 		c.a.Load(scratchB, c.kvr(), c.keepDisp(int(it.i0))+c.enc.NumOffset)
+		c.a.Jmp(it.l1)
+	case amd64ColdPopEmpty:
+		// An empty array's pop: undefined, its length 0 as it was.
+		c.a.Bind(it.l0)
+		at := c.keepDisp(int(it.i0))
+		c.storeImm(c.kvr(), at+c.enc.RefOffset, 0, scratchC)
+		c.movImm(scratchB, c.enc.Undefined)
+		c.a.Store(c.kvr(), at+c.enc.NumOffset, scratchB)
 		c.a.Jmp(it.l1)
 	case amd64ColdLengthArgs:
 		guard := c.decodeGuard(it.v, it.l2, it.flags)
@@ -10917,7 +10931,9 @@ func (c *compiler) noElementsDep() { c.noElements = true }
 // popGuards checks a call of Array.prototype.pop may pop as its fast path
 // does (ssa.CallSite's Pop): the receiver, recv, a dense array of the
 // realm's prototype, its length writable, whose last element is not a
-// hole. It uses every scratch register.
+// hole. An empty one goes to popEmpty, where pop answers undefined: its
+// length set to 0 is no change, which a writable length takes with
+// nothing to run. It uses every scratch register.
 func (c *compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard guardTo) {
 	if recv.Shadow == nil && c.origin.At(recv) < 0 {
 		// A primitive, never an array: scratchC, the callee, is not 0.
@@ -10942,10 +10958,13 @@ func (c *compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard
 	c.loadProtoPlain(scratchB, scratchC)
 	c.cmpWord(scratchB, uint64(t.Protos[0].Object))
 	guard.jump(amd64.CondNE)
-	// Not empty, and its last element no hole.
+	// Empty, or its last element no hole.
+	if !c.popEmptyUsed {
+		c.popEmpty, c.popEmptyUsed = c.a.NewLabel(), true
+	}
 	c.a.Load(scratchB, scratchC, c.enc.ObjectElems+8)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
-	guard.jump(amd64.CondE)
+	c.a.Jcc(amd64.CondE, c.popEmpty)
 	c.a.OpImm(amd64.Sub, scratchB, 1, true)
 	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
 	c.a.Load(scratchA, scratchC, c.enc.ObjectElems)
@@ -10957,8 +10976,9 @@ func (c *compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard
 
 // pop pops a call of Array.prototype.pop's receiver's last element,
 // checked (popGuards): the length one less, the element's words the
-// call's result, kept (OpCallCell), its cell undefined. It uses every
-// scratch register.
+// call's result, kept (OpCallCell), its cell undefined; an empty
+// array's, which its checks send to popEmpty, is undefined, kept so too.
+// It uses every scratch register.
 func (c *compiler) pop(v *ssa.Value) {
 	if c.enc.ValueSize != 16 {
 		panic("mir: a value that is not 16 bytes")
@@ -10987,6 +11007,13 @@ func (c *compiler) pop(v *ssa.Value) {
 	c.storeImm(scratchA, c.enc.RefOffset, 0, scratchC)
 	c.a.Bind(done)
 	c.addCold(amd64Cold{kind: amd64ColdPopMarked, l0: marked, l1: done, i0: int32(v.Index)})
+	if c.popEmptyUsed {
+		// An empty array's, which its checks sent to popEmpty.
+		end := c.a.NewLabel()
+		c.a.Bind(end)
+		c.addCold(amd64Cold{kind: amd64ColdPopEmpty, l0: c.popEmpty, l1: end, i0: int32(v.Index)})
+		c.popEmptyUsed = false
+	}
 	c.setG(v, scratchB)
 }
 
