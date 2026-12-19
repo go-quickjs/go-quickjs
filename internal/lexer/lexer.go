@@ -277,6 +277,17 @@ func (l *Lexer) skipSpaceSlow(pos int, atStart, nlBefore bool) (int, bool, error
 			case '*':
 				start := pos
 				pos += 2
+				if end, lines, lineStart, ok := l.blockCommentEnd(pos); ok {
+					// A line feed inside a comment still counts as one, as
+					// the loop below counts each.
+					if lines > 0 {
+						l.line += lines
+						l.lineStart = lineStart
+						nlBefore = true
+					}
+					pos = end
+					break
+				}
 				for {
 					if pos >= n {
 						l.pos = pos
@@ -408,26 +419,55 @@ func (l *Lexer) SourceMapURL() string {
 
 // skipLineCommentFrom consumes a single-line comment from pos, up to but not
 // including the line terminator that ends it, and returns the new position.
+//
+// The comment's text is searched, not stepped through a byte at a time
+// (strings.IndexByte): for its line feed, then, before that, a carriage
+// return or 0xE2, which U+2028 and U+2029 begin with. Any other 0xE2
+// begins a character of the comment, which goes on.
 func (l *Lexer) skipLineCommentFrom(pos int) int {
 	src := l.src
-	n := len(src)
-	for pos < n {
-		c := src[pos]
-		if c == '\n' || c == '\r' {
-			return pos
-		}
-		// Line comments end at U+2028/U+2029 too, which are multibyte.
-		if c >= utf8.RuneSelf {
-			r, size := utf8.DecodeRuneInString(src[pos:])
-			if r == 0x2028 || r == 0x2029 {
-				return pos
-			}
-			pos += size
-			continue
-		}
-		pos++
+	text := src[pos:]
+	end := strings.IndexByte(text, '\n')
+	if end < 0 {
+		end = len(text)
 	}
-	return pos
+	if i := strings.IndexByte(text[:end], '\r'); i >= 0 {
+		end = i
+	}
+	for i := strings.IndexByte(text[:end], 0xE2); i >= 0; {
+		if lineTerminatorWidth(src, pos+i) != 0 {
+			return pos + i
+		}
+		j := strings.IndexByte(text[i+1:end], 0xE2)
+		if j < 0 {
+			break
+		}
+		i += 1 + j
+	}
+	return pos + end
+}
+
+// blockCommentEnd finds the end of a block comment whose text starts at
+// pos: the position past its `*/`, how many line feeds the text holds, and
+// where the line after the last of them starts, each by a search of the
+// text rather than a step through it a byte at a time. It reports false
+// where that does not settle it: no `*/`, or a carriage return or 0xE2 in
+// the text -- a line break of another kind, or a character that may be
+// one -- which skipSpaceSlow's loop steps through as before.
+func (l *Lexer) blockCommentEnd(pos int) (end, lines, lineStart int, ok bool) {
+	rest := l.src[pos:]
+	i := strings.Index(rest, "*/")
+	if i < 0 {
+		return 0, 0, 0, false
+	}
+	text := rest[:i]
+	if strings.IndexByte(text, '\r') >= 0 || strings.IndexByte(text, 0xE2) >= 0 {
+		return 0, 0, 0, false
+	}
+	if lines = strings.Count(text, "\n"); lines > 0 {
+		lineStart = pos + strings.LastIndexByte(text, '\n') + 1
+	}
+	return pos + i + 2, lines, lineStart, true
 }
 
 func isLineTerminatorByte(c byte) bool { return c == '\n' || c == '\r' }
