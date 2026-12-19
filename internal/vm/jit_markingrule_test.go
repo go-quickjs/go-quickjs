@@ -59,7 +59,7 @@ func TestJITSameWorkWhileMarkingSeesCollections(t *testing.T) {
 	}
 	src, _ := jitMarkingCorpus(t)
 	names := []string{"string_indexOf", "string_prepend_read", "subclass_new", "subclass_new2", "upvalue_string_append", "weak_map_delete", "weak_map_set"}
-	attempt := jitMarkingCompare(t, src, names, func(attempt int, form string, marking bool) {
+	attempt := jitMarkingCompare(t, src, names, func(attempt int, form string, marking bool, _ *Runtime) {
 		if attempt == 1 && form == "stack form" && !marking {
 			for epoch := jitGCEpoch.Load(); jitGCEpoch.Load() == epoch; {
 				runtime.GC()
@@ -69,6 +69,34 @@ func TestJITSameWorkWhileMarkingSeesCollections(t *testing.T) {
 	})
 	if attempt != 2 {
 		t.Errorf("compared the runs of attempt %d, not of the second, after the first's collections", attempt)
+	}
+}
+
+// TestJITSameWorkWhileMarkingSeesLateCounts has the JIT's count of the
+// collector's cycles (jitGCEpoch) come into the first attempt's idle run
+// of register code, before each test's counted run, with no collection:
+// as a finalizer the hold's collections made due comes in late, after the
+// hold has begun (jitMarkingHeldForTest). It empties the megamorphic cache
+// at the run's next look (flush), and the reads and additions that found
+// their entries there before call Go again, in that run alone: the runs
+// are made again, not compared.
+func TestJITSameWorkWhileMarkingSeesLateCounts(t *testing.T) {
+	// Serial: holds the collector off (jitMarkingHeldForTest) and moves the
+	// process's count of the collector's cycles.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	src, _ := jitMarkingCorpus(t)
+	names := []string{"mega_add", "mega_late", "mega_read"}
+	attempt := jitMarkingCompare(t, src, names, func(attempt int, form string, marking bool, r *Runtime) {
+		if attempt == 1 && form == "register code" && !marking {
+			// The count, and the look a poll of the counted run makes.
+			jitGCEpoch.Add(1)
+			r.jit.flush()
+		}
+	})
+	if attempt != 2 {
+		t.Errorf("compared the runs of attempt %d, not of the second, after the first's late counts", attempt)
 	}
 }
 
@@ -110,17 +138,17 @@ const jitMarkingGroup = 16
 // collection came are not compared: the four are made again, and a
 // collection in every attempt fails the test for what it is, not as a
 // breach of the rule.
-func jitMarkingCompare(t *testing.T, src string, names []string, disturb func(attempt int, form string, marking bool)) int {
+func jitMarkingCompare(t *testing.T, src string, names []string, disturb func(attempt int, form string, marking bool, r *Runtime)) int {
 	t.Helper()
 	var plain, marking, regPlain, regMarking map[string]jitMarkingWork
 	var plainCache, markingCache, regPlainCache, regMarkingCache jitMarkingCache
 	attempt := 1
 	for ; ; attempt++ {
-		hook := func(form string, marking bool) func() {
+		hook := func(form string, marking bool) func(*Runtime) {
 			if disturb == nil {
 				return nil
 			}
-			return func() { disturb(attempt, form, marking) }
+			return func(r *Runtime) { disturb(attempt, form, marking, r) }
 		}
 		var c [4]int
 		plain, plainCache, c[0] = jitMarkingRun(t, src, names, false, hook("stack form", false))
@@ -133,9 +161,9 @@ func jitMarkingCompare(t *testing.T, src string, names []string, disturb func(at
 			break
 		}
 		if attempt == jitMarkingAttempts {
-			t.Fatalf("collections came into the runs' holds in each of %d attempts, the memory limit %d MB (stack form, idle and marking; register code, idle and marking: %v holds): their work cannot be compared", attempt, debug.SetMemoryLimit(-1)>>20, c)
+			t.Fatalf("collections, or their counts, came into the runs' holds in each of %d attempts, the memory limit %d MB (stack form, idle and marking; register code, idle and marking: %v holds): their work cannot be compared", attempt, debug.SetMemoryLimit(-1)>>20, c)
 		}
-		t.Logf("attempt %d: collections came into the runs' holds (stack form, idle and marking; register code, idle and marking: %v holds), the memory limit %d MB; running them again", attempt, c, debug.SetMemoryLimit(-1)>>20)
+		t.Logf("attempt %d: collections, or their counts, came into the runs' holds (stack form, idle and marking; register code, idle and marking: %v holds), the memory limit %d MB; running them again", attempt, c, debug.SetMemoryLimit(-1)>>20)
 	}
 	for _, c := range [][2]jitMarkingCache{{plainCache, markingCache}, {regPlainCache, regMarkingCache}} {
 		switch p, m := c[0], c[1]; {
@@ -224,7 +252,7 @@ func jitMarkingCorpus(t *testing.T) (string, []string) {
 // three of 64 and one of 256: the code is compiled at its first call
 // either way, and runs through the same paths, marking and not, for
 // fewer turns of its loops, which took 18 s of the lane there.
-func jitMarkingRun(t *testing.T, src string, names []string, marking bool, disturb func()) (map[string]jitMarkingWork, jitMarkingCache, int) {
+func jitMarkingRun(t *testing.T, src string, names []string, marking bool, disturb func(*Runtime)) (map[string]jitMarkingWork, jitMarkingCache, int) {
 	t.Helper()
 	if marking {
 		jitMarkingForTest(t)
@@ -255,7 +283,7 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 					}
 				}
 				if disturb != nil {
-					disturb()
+					disturb(r)
 				}
 				calls0, hosts0, interpreted0, records0 := calls, uint64(0), uint64(0), uint64(0)
 				if r.jit != nil {
@@ -286,7 +314,7 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 // code: the corpus compiled in register form, each test's function called
 // natively (RegNativeCall) three times from its first call, from its start,
 // and then once more counted.
-func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, disturb func()) (map[string]jitMarkingWork, jitMarkingCache, int) {
+func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, disturb func(*Runtime)) (map[string]jitMarkingWork, jitMarkingCache, int) {
 	t.Helper()
 	if marking {
 		jitMarkingForTest(t)
@@ -318,7 +346,7 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, di
 					}
 				}
 				if disturb != nil {
-					disturb()
+					disturb(r)
 				}
 				calls0, st0 := calls, r.RegNativeStats()
 				if res := r.RegNativeCall(fn, []Value{Float(96)}, false); res.Err != nil {
@@ -342,15 +370,19 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, di
 // if a collection ran in it all the same -- the process's memory limit
 // (heavyMemoryLimitFor) has the collector run where the heap reaches it,
 // held off or not -- or a cycle's count came into it, and 0 if neither
-// did. The count (gcEpoch) is a finalizer's, made some time after its
-// cycle, which may have ended before the hold: it lets the call caches
-// go mid-turn (releaseRegCallsAtCycle), whose sites then miss once each,
-// in the run it came into alone.
+// did. Each count is a finalizer's, made some time after its cycle, which
+// may have ended before the hold: the interpreter's (gcEpoch) lets the
+// call caches go mid-turn (releaseRegCallsAtCycle), whose sites then miss
+// once each, and the JIT's (jitGCEpoch) empties the megamorphic cache at
+// the next poll (flush), whose reads then call Go until it is filled
+// again, in the run it came into alone: mega_late made 19 calls of Go in
+// a run the JIT's count came into, unseen, and none in the other
+// (TestJITSameWorkWhileMarkingSeesLateCounts).
 func jitMarkingHeld(f func()) int {
 	defer jitMarkingHeldForTest()()
-	n, e := jitGCCycles(), gcEpoch.Load()
+	n, e, je := jitGCCycles(), gcEpoch.Load(), jitGCEpoch.Load()
 	f()
-	if jitGCCycles() != n || gcEpoch.Load() != e {
+	if jitGCCycles() != n || gcEpoch.Load() != e || jitGCEpoch.Load() != je {
 		return 1
 	}
 	return 0
@@ -381,11 +413,27 @@ const jitMarkingAllocLimit = 8 << 30
 // code ages, and the runtimes' JIT memory (jitMarkingBudget) holds all the
 // tests compile: at 8 MiB, the default then, the cache, full, refused compiles
 // from the middle of the run on, typed_sort's among them.
+//
+// The counts settle after one collection, waited for with no other. Each
+// is one finalizer that sets itself again as it runs (jitArmEpoch,
+// newGCSentinel): a collection leaves it due, and its count's moving says
+// it has run and set the next, which only a later collection makes due.
+// Collecting again until both had moved would make due again the one
+// that had moved first: its count would come after the hold had begun.
+// Where a count does not move -- its finalizer ran as the first
+// was read, and set the next while the collection marked, which kept it
+// -- a second collection is made, and a count it puts into the hold is
+// seen (jitMarkingHeld).
 func jitMarkingHeldForTest() (restore func()) {
 	jitEpochOnce.Do(jitArmEpoch)
 	release := holdCollectorNow(nil)
-	for epoch, e := jitGCEpoch.Load(), gcEpoch.Load(); jitGCEpoch.Load() == epoch || gcEpoch.Load() == e; {
-		runtime.GC()
+	epoch, e := jitGCEpoch.Load(), gcEpoch.Load()
+	runtime.GC()
+	for since := time.Now(); jitGCEpoch.Load() == epoch || gcEpoch.Load() == e; {
+		if time.Since(since) > time.Second {
+			runtime.GC()
+			since = time.Now()
+		}
 		time.Sleep(time.Millisecond)
 	}
 	return release
