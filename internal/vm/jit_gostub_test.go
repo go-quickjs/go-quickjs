@@ -475,7 +475,7 @@ func TestJITViaLeaf(t *testing.T) {
 }
 
 // builtinCallSetup's loop calls built-ins of native bodies, no leaves, at
-// the run's own level -- String.prototype.slice and Object.keys at every
+// the run's own level -- String.prototype.big and Object.keys at every
 // turn, Array.prototype.slice and JSON.parse at some -- and catches what
 // JSON.parse throws at a few, the stack's line of the loop's frame kept.
 const builtinCallSetup = `
@@ -486,7 +486,7 @@ function work(n) {
 	for (let i = 0; i < n; i++) {
 		s = (s + i * 3) | 0; s ^= s >>> 5; s = (s * 7 + 1) | 0; s ^= s << 3; s = (s + i) | 0; s ^= s >>> 7
 		s = (s * 5 + 3) | 0; s ^= s >>> 11; s = (s + (i ^ s)) | 0; s ^= s << 2; s = (s + 1) | 0; s ^= s >>> 3
-		s = (s + abc.slice(i & 3).length) | 0
+		s = (s + abc.big().length) | 0
 		s = (s + Object.keys(O).length) | 0
 		if ((i & 3) == 1) s = (s + A3.slice(i & 1).length) | 0
 		if ((i & 7) == 2) s = (s + JSON.parse('{"a":' + (i & 15) + '}').a) | 0
@@ -518,7 +518,7 @@ func TestJITBuiltinCallRoutine(t *testing.T) {
 	}
 	gotStubs, gotFast := r.jit.goStub-stubs, r.jit.goFast-fast
 	t.Logf("%d calls through the routines, %d through GoFast", gotStubs, gotFast)
-	// slice and keys at each of 2,000 turns, Array's slice at 500, parse at
+	// big and keys at each of 2,000 turns, Array's slice at 500, parse at
 	// 250; GoFast's way the 8 calls of parse that throw, their site never
 	// settled (jitRegCallSettle counts the calls that return), and the 8 of
 	// split, a leaf's, after them.

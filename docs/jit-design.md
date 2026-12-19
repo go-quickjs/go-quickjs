@@ -1464,6 +1464,28 @@ What the work found that the architecture above does not yet place.
   test's runtimes sweeps once, its first sweep, which waits on no
   cleanup (shapeRoom), in a warm-up, and no counted run held a sweep in
   any repeat.
+- **The Go stubs' table is nearly full.** Open, a design item before the
+  next stub. `abi.Encoding`'s `GoStubs` has room for 32 routines
+  (`abi.MaxGoStubs`) so that one added changes neither the encoding's
+  size nor the compiler's comparison of it; `GoStubSubstring` took the
+  31st, and one is left. How the table grows past it -- a larger fixed
+  room, a second table, or one routine per family dispatching on its
+  op's high half as `GoStubSubstring` does on its method -- and what each
+  costs the stubs' dispatch, a load and a jump at each call of a routine
+  today, is to be counted and chosen before another routine is needed,
+  not worked around.
+- **String cuts of strings not ASCII, and in inlined code.** Counted,
+  not built. With `RoutineSubstring`, 1.89 of a Web Tooling run's 2.05
+  million calls of slice, substring and substr are made natively. Of the
+  rest, 84,600 are the routine's calls of a flat string not ASCII, which
+  it leaves to Go (acorn 26,300, postcss 15,300, coffeescript 14,200,
+  esprima 12,300, espree 11,100), 6,000 more such strings' calls from
+  native code elsewhere, 35,000 an ASCII string's calls from native code
+  that the routine does not make -- an inlined function's, whose calls
+  the builder makes only at the compile's root, or a site's left
+  generic -- and 35,000 the interpreter's. A string not ASCII cut natively
+  would follow Go's rule, sharing the bytes only where `shareableStart`
+  says and copying otherwise.
 
 ## The stages
 

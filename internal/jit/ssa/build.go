@@ -1087,8 +1087,10 @@ type LeafKindFeedback interface {
 // is any other. LeafRegExpExec and LeafRegExpTest are RegExp.prototype's
 // exec and test, LeafRegExpReplace, LeafRegExpReplaceAll, LeafRegExpMatch,
 // LeafRegExpSplit and LeafRegExpSearch String.prototype's methods of a
-// RegExp, and LeafArrayJoin Array.prototype.join: leaves whose calls go to
-// native routines of their own (CallSite's LeafKind).
+// RegExp, LeafArrayJoin Array.prototype.join, and LeafSlice,
+// LeafSubstring and LeafSubstr String.prototype's slice, substring and
+// substr: leaves whose calls go to native routines of their own
+// (CallSite's LeafKind).
 type LeafKind uint8
 
 const (
@@ -1109,6 +1111,9 @@ const (
 	LeafRegExpSearch
 	LeafRegExpReplaceAll
 	LeafArrayJoin
+	LeafSlice
+	LeafSubstring
+	LeafSubstr
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method
@@ -9164,8 +9169,9 @@ func (b *builder) windowTypeof(blk *Block, pc int, in ir.Instruction, cells uint
 }
 
 // substring is the address of String.prototype.substring, slice, substr
-// or charAt if the method call at pc, of two arguments -- one, charAt's --
-// in the function's own code, calls it (SubstringFeedback) and Go makes it
+// or charAt if the method call at pc, of two arguments or one -- charAt's
+// of one alone, and the others' of one only where the code calls Go -- in
+// the function's own code, calls it (SubstringFeedback) and Go makes it
 // otherwise (a GoCall site), which substringCall makes, and which it is.
 func (b *builder) substring(pc int) (fn uintptr, kind int, ok bool) {
 	if b.fb == nil || b.cur != b.root || b.p.Code[pc].Op != ir.Host || pc+1 >= len(b.p.Code) || !reachable(b.p, pc+1) || b.fb.Generic(pc) {
@@ -9186,25 +9192,43 @@ func (b *builder) substring(pc int) (fn uintptr, kind int, ok bool) {
 		return 0, 0, false
 	}
 	fn, kind, ok = f.Substring(pc)
-	if !ok || kind == SubstrAt != (argc == 1) {
+	if !ok || kind == SubstrAt && argc != 1 || kind != SubstrAt && argc == 1 && !b.goCalls() {
 		return 0, 0, false
 	}
 	return fn, kind, true
 }
 
+// substringLeaf is the leaf's kind (CallSite's LeafKind) of the call of
+// String.prototype.substring, slice or substr (kind, OpSubstringChar's
+// Aux), whose call native code's routine makes (mir's leafTarget); none
+// for charAt.
+func substringLeaf(kind int) LeafKind {
+	switch kind {
+	case 0:
+		return LeafSubstring
+	case SubstrSlice:
+		return LeafSlice
+	case SubstrLength:
+		return LeafSubstr
+	}
+	return LeafOther
+}
+
 // substringCall makes the call of String.prototype.substring, slice,
 // substr or charAt (kind, OpSubstringChar's Aux) at pc, at address fn,
-// checked to call it, its arguments numbers: one code unit of a flat
-// string, below 256, is the runtime's string of it (OpSubstringChar), with
-// nothing made, as V8 makes a one-character string from its table of
-// them; any other, a call of Go (the site's GoCall) makes, on a branch of
-// its own (split), native code going on after it.
+// checked to call it. Of two arguments, or charAt's one, numbers: one code
+// unit of a flat string, below 256, is the runtime's string of it
+// (OpSubstringChar), with nothing made, as V8 makes a one-character string
+// from its table of them; any other, a call of Go (the site's GoCall)
+// makes, on a branch of its own (split), native code going on after it.
+// Of one argument, substring's, slice's or substr's, or of a second that
+// is undefined, whose end is the string's, the call alone, of any
+// argument. A call of the leaf (GoLeaf)
+// of substring, slice or substr is its routine's (LeafKind), which makes
+// what it can natively, as the built-in would, and has Go make the rest.
 func (b *builder) substringCall(blk *Block, pc int, fn uintptr, kind int, gd *guarder) {
 	f := b.f
-	argc := 2
-	if kind == SubstrAt {
-		argc = 1
-	}
+	argc := b.callsAt(pc)[0].Argc
 	s, _ := b.callSlotsOf(pc, argc, true)
 	// The receiver, the function and the arguments, in the order of a call
 	// of Go's operands (GoCall).
@@ -9216,6 +9240,22 @@ func (b *builder) substringCall(blk *Block, pc int, fn uintptr, kind int, gd *gu
 	object := gd.guard(OpObjectOf, Ptr, ir.HostExit, callee)
 	same := gd.guard(OpSameObject, None, ir.HostExit, object)
 	same.Const = ir.Value{Bits: uint64(fn)}
+	if kind != SubstrAt && (argc == 1 || b.goCalls() && operands[3].Op == OpConst && operands[3].Const.Kind == ir.Undefined) {
+		// The leaf's call (substring found that the code calls Go), its
+		// arguments as they are: of one, or of an end that is undefined,
+		// the string's end, which no character's string is cut to.
+		call := gd.guard(OpCall, Tagged, ir.HostExit, append([]*Value{callee, recv}, operands[2:]...)...)
+		f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn, LeafKind: substringLeaf(kind)})
+		call.Index = b.callKeepAt(pc)
+		kept := f.newValue(blk, OpCallCell, Source, call)
+		r := f.newValue(blk, OpKept, Tagged, kept, call)
+		r.Shadow = kept
+		b.assign(s.dest, blk, r)
+		if b.hasCells() {
+			b.reloadAfterCall(blk)
+		}
+		return
+	}
 	args := []*Value{recv}
 	for _, x := range operands[2:] {
 		args = append(args, gd.guard(OpUnboxF64, Float64, ir.HostExit, x))
@@ -9237,7 +9277,7 @@ func (b *builder) substringCall(blk *Block, pc int, fn uintptr, kind int, gd *gu
 		// rather than the call Go would make with one.
 		args := append([]*Value{callee, recv}, operands[2:]...)
 		call = f.newValue(miss, OpCall, Tagged, args...)
-		f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn})
+		f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn, LeafKind: substringLeaf(kind)})
 	} else {
 		call = f.newValue(miss, OpCall, Tagged, operands...)
 		f.cache(call).Calls = b.callsAt(pc)

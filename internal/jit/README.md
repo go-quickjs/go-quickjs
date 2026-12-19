@@ -131,7 +131,7 @@ it ([Native code in the VM's loop](#native-code-in-the-vms-loop)).
 | `internal/regexp/native_*.go` | Regular expressions' machine code: the generator (`native_gen.go`), its macro assembler for both machines (`native_masm.go`), character sets (`native_sets.go`), what the RegExp routines read of a pattern (`native_fast.go`), and entering and placing it (`native_jit.go`); `native_off.go` without the tag. See [Regular expressions](#regular-expressions). |
 | `internal/vm/jit_regexpnative.go` | The VM's host for pattern code: the arena and the budget. |
 | `internal/vm/jit_regexpglue*.go`, `internal/vm/regexproutines`, `internal/vm/internal/regexpgen` | The routines of RegExp's built-ins -- exec, test, and String.prototype's replace, replaceAll, match, split and search of a RegExp -- laid for amd64 and arm64 by `regexpgen` and linked into the binary, and their state: a runtime's scratch (`jitRegExpScratch`) and a realm's pools of results (`jitRegExpRealm`). See [Regular expressions](#regular-expressions). |
-| `internal/vm/jit_stringroutines*.go`, `internal/vm/stringroutines`, `internal/vm/internal/stringgen` | The routines of a string's `+` and of Array.prototype.join, laid for amd64 and arm64 by `stringgen` and linked into the binary, and their state: a runtime's scratch and pools of strings (`jitStringScratch`). See [Calls of Go](#calls-of-go). |
+| `internal/vm/jit_stringroutines*.go`, `internal/vm/stringroutines`, `internal/vm/internal/stringgen` | The routines of a string's `+`, of its search and its cuts, and of Array.prototype.join, laid for amd64 and arm64 by `stringgen` and linked into the binary, and their state: a runtime's scratch and pools of strings (`jitStringScratch`). See [Calls of Go](#calls-of-go). |
 
 **Where the VM's files sit.** Package vm's functions are laid out in
 file-name order, then all its closures (AGENTS.md), so the JIT's files,
@@ -3141,7 +3141,8 @@ the code itself, each call checking it calls the realm's function: `Math`'s
 functions of numbers and `Math.random` (`ssa.Intrinsic`), called as methods
 or kept in a global's or a closure's binding and called plainly (`P =
 Math.clz32; P(x)`), a string's `charCodeAt`, `String.fromCharCode`, a
-one-character `substring`, `slice`, `substr` or `charAt`, `parseInt` of a
+one-character `substring`, `slice`, `substr` or `charAt` (any other cut
+`RoutineSubstring`'s, [Calls of Go](#calls-of-go)), `parseInt` of a
 number, an array's `push` of any number of values, none included, and its
 `pop` on their fast paths -- an array with no room for the values, one or
 several, grown by `push`'s leaf (below), native code going on after it;
@@ -5029,8 +5030,8 @@ function goes to `GoStubCall` and the way it went before; a site whose
 learning is not settled, or whose call is deep in tail position, goes on
 there from the routine too.
 **The string routines.** On amd64 and arm64 the routines of a string's
-`+`, of Array.prototype.join and of a string's search are machine code of
-their own, laid from
+`+`, of Array.prototype.join, of a string's search and of its cuts are
+machine code of their own, laid from
 package vm's layout by `internal/vm/internal/stringgen` and linked into
 the binary (`internal/vm/stringroutines`), as the RegExp routines are
 ([Regular expressions](#regular-expressions)); each goes on to Go's
@@ -5083,6 +5084,36 @@ string of UTF-16 and a longer subject, whose search Go's scans faster, are
 Go's (`jitIndexOfStub`). Through Go, `string_indexOf` had taken 27.5 ns a
 search with the JIT where the interpreter took 24; the routine takes 14.8
 (a Threadripper PRO 9985WX).
+`RoutineSubstring` (`GoStubSubstring`) is String.prototype's slice,
+substring and substr, leaves (`ssa.LeafSlice`, `LeafSubstring`,
+`LeafSubstr`, the method in the call's op's high half): of any count of
+arguments, each an integer's number or undefined, on a flat ASCII string,
+it makes the string the built-in makes, so that what a cut is -- and what
+it keeps alive -- does not depend on the tier: the empty string, the
+runtime's string of one character (`Context.CharStrings`), the string
+itself where the cut is all of it, and otherwise a view of the string's
+bytes, as `String.Substring` cuts an ASCII string, in a 48-byte String
+taken from the pool the ropes are taken from (`ropePool`). Native code
+allocates nothing itself: an empty pool is filled by Go
+(`jitStrRefillRope`), as for a rope, and where Go fills none the call is
+the leaf's in Go. A string not ASCII, whose cut Go shares or copies by
+where it is (`shareableStart`), a rope, which Go flattens in place, any
+other argument -- a fraction, NaN, an infinity, -0, anything not a
+number -- and a runtime with a meter, whose cuts Go copies below half of
+their root (`keptCut`), are the leaf's in Go (`jitLeafFast`). The view's
+three pointer stores -- its bytes, the keep cell, the pool's slot taken
+-- go through the barrier's routine while the collector marks, and the
+routine never leaves for the marking's sake. A call of one argument, or
+of an end that is undefined, is the routine's call alone; one of two
+tries the one-character string first (`ssa.OpSubstringChar`). Counted
+in instructions a call on a Threadripper PRO 9985WX, the routine took
+`slice(-1)` from 674 to 171 and a view (`slice(3)`, `slice(0, -1)`,
+`substring(0, 20)`, `substr(2, 10)`) from 950 to 1,100 to 680 to 720, of
+which the view's allocation, the pool's refill and the collector's share
+of them are most; Web Tooling's chai ran 26% fewer instructions an
+iteration and jshint 7.8%. Calls in an inlined function's code are not
+the routine's (the builder makes `OpSubstringChar` and the routine's
+call at the compile's root alone).
 
 A convention of registers for the operands, as V8's descriptors have them,
 would change the sites and the routines' first instructions alone.

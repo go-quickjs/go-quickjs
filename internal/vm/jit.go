@@ -221,6 +221,10 @@ type jitTestConfig struct {
 	// counter by it, whose run out the routine's tick stops the runtime at
 	// (jitRegExpRefill's jitRxRefillTick).
 	rxStop int64
+	// noRopeRefill, set, has the string routines' refill of their pool of
+	// 48-byte Strings (jitStrRefillRope) make none, for the tests of a
+	// routine's call that then leaves its work to Go.
+	noRopeRefill bool
 	// callUnlearned, if set, is asked at each host exit (jitRegLeft),
 	// before Go runs its instruction: true has Go run it learning nothing
 	// of a call there -- not its function, not that it left again -- for
@@ -931,10 +935,10 @@ func (r *Runtime) jitLoopTyped(v Value) *typedArrayData {
 
 // jitIsSubstring reports whether o is the realm's String.prototype
 // substring, slice, substr or charAt, called with argc arguments: one,
-// charAt's, two, the others'.
+// charAt's, one or two, the others'.
 func (r *Runtime) jitIsSubstring(o *Object, argc int) bool {
 	kind, ok := r.jitSubstringOf(o)
-	return ok && (kind == ssa.SubstrAt) == (argc == 1) && argc >= 1 && argc <= 2
+	return ok && (kind != ssa.SubstrAt || argc == 1) && argc >= 1 && argc <= 2
 }
 
 // jitSubstringOf is which of the realm's String.prototype substring,
@@ -944,7 +948,7 @@ func (r *Runtime) jitSubstringOf(o *Object) (kind int, ok bool) {
 	for _, m := range []struct {
 		v    Value
 		kind int
-	}{{r.jitSubstring, 0}, {r.jitSlice, 0}, {r.jitSubstr, ssa.SubstrLength}, {r.jitCharAt, ssa.SubstrAt}} {
+	}{{r.jitSubstring, 0}, {r.jitSlice, ssa.SubstrSlice}, {r.jitSubstr, ssa.SubstrLength}, {r.jitCharAt, ssa.SubstrAt}} {
 		if m.v.IsObject() && m.v.Object() == o {
 			return m.kind, true
 		}

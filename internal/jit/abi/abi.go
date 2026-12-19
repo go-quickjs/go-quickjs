@@ -2893,8 +2893,21 @@ const (
 	// function to be: what GoStubCall takes, Go asking nothing of the site
 	// nor of the built-in, and going where GoStubCall goes otherwise.
 	GoStubBuiltin
+	// GoStubSubstring is a leaf's call (ssa.GoLeaf) of String.prototype's
+	// slice, substring or substr, which in the op's high half
+	// (GoOpIndexShift: SubstringSlice, SubstringSubstring,
+	// SubstringSubstr): what LeafFast takes, and goes where LeafFast would
+	// go.
+	GoStubSubstring
 	// NumGoStubs is how many there are.
 	NumGoStubs
+)
+
+// The method of a call of GoStubSubstring, in its op's high half.
+const (
+	SubstringSlice = 1 + iota
+	SubstringSubstring
+	SubstringSubstr
 )
 
 // MaxGoStubs is the room Encoding's GoStubs has, past NumGoStubs, so that a

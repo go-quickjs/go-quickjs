@@ -81,6 +81,8 @@ func StringLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"maxGoArgs":         abi.MaxGoArgs,
 		"goOpArgcShift":     abi.GoOpArgcShift,
 		"goOpIndexShift":    abi.GoOpIndexShift,
+		"substringSlice":    abi.SubstringSlice,
+		"substringSubstr":   abi.SubstringSubstr,
 		"trueBits":          mathFloatBits(True.num),
 		"falseBits":         mathFloatBits(False.num),
 		"jitSearchIncludes": jitSearchStrings + 2,

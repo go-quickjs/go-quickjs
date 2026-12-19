@@ -186,6 +186,9 @@ func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 		}
 		jitFillStrPool128(ss.strPools[5])
 	case jitStrRefillRope:
+		if r.jitTest.noRopeRefill {
+			return
+		}
 		if ss.ropePool == nil {
 			ss.ropePool = new(abi.ObjectPool)
 		}

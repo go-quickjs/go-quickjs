@@ -324,7 +324,7 @@ func (c *jitRealmCallees) substringOf(o *Object) (kind int, ok bool) {
 	for _, m := range [...]struct {
 		v    Value
 		kind int
-	}{{c.substring, 0}, {c.slice, 0}, {c.substr, ssa.SubstrLength}, {c.charAt, ssa.SubstrAt}} {
+	}{{c.substring, 0}, {c.slice, ssa.SubstrSlice}, {c.substr, ssa.SubstrLength}, {c.charAt, ssa.SubstrAt}} {
 		if m.v.IsObject() && m.v.Object() == o {
 			return m.kind, true
 		}
@@ -339,7 +339,7 @@ func (d *jitCallsData) substring(pc int) (uintptr, int, bool) {
 		return 0, 0, false
 	}
 	kind, ok := d.realm.substringOf(o)
-	if !ok || (kind == ssa.SubstrAt) != (n == 1) || n < 1 || n > 2 {
+	if !ok || kind == ssa.SubstrAt && n != 1 || n < 1 || n > 2 {
 		return 0, 0, false
 	}
 	return uintptr(unsafe.Pointer(o)), kind, true

@@ -1142,6 +1142,7 @@ func jitGoStubs() (s [abi.MaxGoStubs]uint64) {
 	s[abi.GoStubRegExpSearch] = jitRegExpStubAddr(5)
 	s[abi.GoStubRegExpReplaceAll] = jitRegExpStubAddr(6)
 	s[abi.GoStubArrayJoin] = jitStringStubAddr(3, jitLeafFastAddr())
+	s[abi.GoStubSubstring] = jitStringStubAddr(5, jitLeafFastAddr())
 	s[abi.GoStubCharCode] = uint64(jitCharCodeStubAddr())
 	s[abi.GoStubCall] = uint64(jitCallStubAddr())
 	s[abi.GoStubBuiltin] = uint64(jitCallBuiltinStubAddr())

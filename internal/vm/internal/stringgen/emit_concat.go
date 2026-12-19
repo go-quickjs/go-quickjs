@@ -182,6 +182,12 @@ type emitter struct {
 	jitStrRefillPair  uint64
 	sizeString        uint64
 	sizePairRecent    uint64
+
+	// RoutineSubstring's: the context's one-character strings, and the
+	// methods in a call's op (abi.SubstringSlice, SubstringSubstr).
+	offCtxCharStrings int32
+	substringSlice    uint64
+	substringSubstr   uint64
 }
 
 // Bit flags packed into jitStringScratch.saveFlags.
@@ -213,6 +219,9 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offCtxGoOp = r.off("Context.GoOp")
 	e.offCtxGoKeep = r.off("Context.GoKeep")
 	e.offCtxMarking = int32(r.konst("offCtxMarking"))
+	e.offCtxCharStrings = r.off("Context.CharStrings")
+	e.substringSlice = r.konst("substringSlice")
+	e.substringSubstr = r.konst("substringSubstr")
 
 	e.offStOp = r.off("GoCallState.Op")
 	e.offStKeep = r.off("GoCallState.Keep")
@@ -483,6 +492,11 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 	e.emitRoutineIndexOf()
 
 	m.Align(16)
+	lSubstring := m.NewLabel()
+	m.Bind(lSubstring)
+	e.emitRoutineSubstring()
+
+	m.Align(16)
 	e.emitSharedSubroutines()
 
 	code, err := m.Finish()
@@ -495,6 +509,7 @@ func (e *emitter) emitAll() ([]byte, []uint32, error) {
 		uint32(m.Offset(lAppend)),
 		uint32(m.Offset(lJoin)),
 		uint32(m.Offset(lIndexOf)),
+		uint32(m.Offset(lSubstring)),
 	}
 	return code, offs, nil
 }

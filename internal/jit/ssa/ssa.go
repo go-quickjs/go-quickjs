@@ -861,10 +861,12 @@ const StoreFresh = 1
 
 // OpSubstringChar's Aux: SubstrLength for String.prototype.substr, whose
 // second argument is a length, and SubstrAt for String.prototype.charAt,
-// which has none; 0 for substring and slice, whose second is an end.
+// which has none; 0 for substring and SubstrSlice for slice, whose second
+// is an end, which OpSubstringChar reads alike.
 const (
 	SubstrLength = 1
 	SubstrAt     = 2
+	SubstrSlice  = 3
 )
 
 // CmpUnsigned, in an OpCmpI32's Aux beside its operator, compares its
