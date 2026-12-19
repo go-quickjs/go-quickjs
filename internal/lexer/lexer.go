@@ -530,6 +530,10 @@ func (l *Lexer) NextInto(tok *Token) error {
 			l.line++
 			l.lineStart = pos
 			nlBefore = true
+			// A line's indentation, eight spaces at a look.
+			for pos+8 <= n && src[pos:pos+8] == "        " {
+				pos += 8
+			}
 			continue
 		}
 		if c == '\r' {
