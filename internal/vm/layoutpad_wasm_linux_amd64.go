@@ -8,13 +8,13 @@ package vm
 // stores (the assembly pad's 32-byte slots), -1 for a pad left out, or a
 // data lever's variables.
 const (
-	layoutPadNA   = 685
+	layoutPadNA   = 543
 	layoutPadNGA  = -1
 	layoutPadNMA  = -1
 	layoutPadNAN  = 534
 	layoutPadNGAN = -1
 	layoutPadNMAN = -1
-	layoutPadNI   = 813
+	layoutPadNI   = 228
 	layoutPadNGI  = -1
 	layoutPadNMI  = -1
 	layoutPadNE   = 301
@@ -35,7 +35,7 @@ const (
 	layoutPadNJQ  = 475
 	layoutPadNGJQ = -1
 	layoutPadNMJQ = -1
-	layoutPadNJP  = 13
+	layoutPadNJP  = 598
 	layoutPadNGJP = -1
 	layoutPadNMJP = -1
 	layoutPadNPV  = 557
@@ -47,7 +47,7 @@ const (
 	layoutPadNPE  = 635
 	layoutPadNGPE = -1
 	layoutPadNMPE = -1
-	layoutPadNPS  = 836
+	layoutPadNPS  = 251
 	layoutPadNGPS = -1
 	layoutPadNMPS = -1
 	layoutPadNPN  = 584
@@ -104,6 +104,9 @@ const (
 	layoutPadNJN  = -1
 	layoutPadNGJN = -1
 	layoutPadNMJN = -1
+	layoutPadNJR  = -1
+	layoutPadNGJR = -1
+	layoutPadNMJR = -1
 	layoutPadNJS  = -1
 	layoutPadNGJS = -1
 	layoutPadNMJS = -1
@@ -140,7 +143,7 @@ const (
 	layoutPadNU   = 566
 	layoutPadNGU  = -1
 	layoutPadNMU  = -1
-	layoutPadNY   = 795
+	layoutPadNY   = 808
 	layoutPadNGY  = -1
 	layoutPadNMY  = -1
 	layoutPadNV   = 562
@@ -148,7 +151,7 @@ const (
 	layoutPadNMV  = -1
 	layoutPadNVT  = 498
 	layoutPadNGVT = -1
-	layoutPadNMVT = 219
+	layoutPadNMVT = 283
 	layoutPadNK   = 692
 	layoutPadNGK  = 708
 	layoutPadNMK  = -1
@@ -157,7 +160,7 @@ const (
 	layoutPadNMVA = -1
 	layoutPadNO   = 365
 	layoutPadNGO  = -1
-	layoutPadNMO  = 328
+	layoutPadNMO  = 269
 	layoutPadNPR  = 479
 	layoutPadNGPR = -1
 	layoutPadNMPR = -1
@@ -170,18 +173,18 @@ const (
 	layoutPadNS   = 744
 	layoutPadNGS  = -1
 	layoutPadNMS  = -1
-	layoutPadNZ   = 310
+	layoutPadNZ   = 301
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 1101
 	layoutPadNHJ  = -1
 	layoutPadNH   = 63
 	layoutPadNHT  = 177
-	layoutPadNDH  = 7
+	layoutPadNDH  = 1
 	layoutPadNDW  = 6
 	layoutPadNDG  = 0
-	layoutPadNDD  = 4
-	layoutPadNDF  = 0
+	layoutPadNDD  = 0
+	layoutPadNDF  = 60
 )
 
 // layoutPadHJ is an assembly pad, in
