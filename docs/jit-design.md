@@ -1600,6 +1600,23 @@ What the work found that the architecture above does not yet place.
   78acd1742 against d150b23aa (521.7 to 549.5 ms), with its run's
   instructions level by count (+0.3%) and no collection inside the run at
   either; one run each on a Ryzen 9 9950X3D2 showed it 2% faster.
+- **A shape's number and its size.** Open options, not taken. The number
+  the caches hash a shape by (internal/jit/README.md, "What the caches
+  hash") took the last of the shape's room: 112 bytes with no hole, 120
+  with the number, in the 128-byte size class, which
+  json_parse_new_layout, a layout for each object parsed, pays as 5%
+  more live heap (81.8 MB against 77.8) and Web Tooling within its
+  noise. Packing the shape's five bools (unique, loose, generic,
+  borrowed, pristine) into a byte of bits would bring it back to 112,
+  some 207 Go sites and 23 of native code reading or writing them as
+  bits, each read natively still one instruction. Numbering a shape at
+  its first hash in Go rather than at its making (native code finding no
+  entry for a shape not numbered yet, Go numbering it as it fills one)
+  kept the making of a shape, inlined into paths every construction or
+  keyed read runs, at its old length, but put the numbering's branch
+  into the hashers instead. Timed at four placements of placements' own builds on a Ryzen 5 3600,
+  the numbers as made are level with the base, no row slower at every
+  placement, so neither was taken.
 - **Allocation timing that changes from run to run.** Open, small. Two
   of the JIT's goroutines allocate on the Go heap while the runtime's
   goroutine runs, at times the scheduler picks: the zone pool's prefill
@@ -6838,7 +6855,9 @@ without the store:
   against it at placement 0: `async_busy` 1.134 against 1.118 ns (+1.4%,
   slower in every repetition), a tight C2 loop with no await 1.101
   against 1.098: the store costs a tight loop on Zen 2, and the due turn
-  with its per-call store and exit wrappers was kept. Code of C2
+  with its per-call store and exit wrappers was kept (times of one
+  placement, of builds stamped with their VCS state, whose data lay off
+  the layout lock's targets: to be timed again). Code of C2
   compiles is 3.8% (Octane) to 6.3% (the micro-benchmarks) larger than
   without C2, a 2.2 KB function at worst +12.6% (the routines a compile
   shares, about 120 bytes); a fresh compile of a loop of some 2,450
