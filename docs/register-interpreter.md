@@ -404,7 +404,8 @@ made with the scopes: which additions are appends to a local's string
 top-level code's declarations. What few functions have -- appends, catch
 clauses, evals, with probes, classes, a debugger's stops, more than one
 tail call -- is in a part of the record made at its first use, so that
-every function's record stays small.
+every function's record stays small; an identifier's resolution is a
+word.
 
 **Positions.** `RegCode.Lines` is each instruction's source position, an
 entry where it changes, -1 for an instruction that has none, and

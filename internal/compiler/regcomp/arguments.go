@@ -96,8 +96,8 @@ func (g *gen) argumentsAliases() *argumentsAliases {
 	// initializer. Stores, escapes and captures retain the ordinary object.
 	ok := true
 	g.rec.each(func(s *identSlot) bool {
-		if s.read.set && (s.read.kind == ResLocal || s.read.kind == ResLocalCheck || s.read.kind == ResLazyArgs) {
-			i := s.read.index
+		if s.read.isSet() && (s.read.kind() == ResLocal || s.read.kind() == ResLocalCheck || s.read.kind() == ResLazyArgs) {
+			i := s.read.index()
 			if al, isAl := aliases[i]; i == a.slot || isAl {
 				if !a.reads[s.pos()] || isAl && s.pos() <= al {
 					ok = false
@@ -105,8 +105,8 @@ func (g *gen) argumentsAliases() *argumentsAliases {
 				}
 			}
 		}
-		if s.write.set && (s.write.kind == ResLocal || s.write.kind == ResLocalCheck || s.write.kind == ResLocalInit) {
-			i := s.write.index
+		if s.write.isSet() && (s.write.kind() == ResLocal || s.write.kind() == ResLocalCheck || s.write.kind() == ResLocalInit) {
+			i := s.write.index()
 			if _, isAl := aliases[i]; i == a.slot || isAl && !a.inits[s.pos()] {
 				ok = false
 				return false
