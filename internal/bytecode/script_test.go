@@ -73,3 +73,43 @@ func TestScriptPositionsAtEveryLineTerminator(t *testing.T) {
 		}
 	}
 }
+
+// TestLineStartsCRLF pins text whose line terminators are LF and CR LF
+// alone to the table its LFs give, the lines IndexByte's split finds: a CR
+// LF ends one line, after its LF. Text with a CR LF had been scanned a byte
+// at a time, Web Tooling's cli.js among it.
+func TestLineStartsCRLF(t *testing.T) {
+	t.Parallel()
+	byLF := func(text string) []int32 {
+		starts := []int32{0}
+		for i := 0; i < len(text); i++ {
+			if text[i] == '\n' {
+				starts = append(starts, int32(i+1))
+			}
+		}
+		return starts
+	}
+	long := ""
+	for i := range 300 {
+		if i%3 == 0 {
+			long += "line\r\n"
+		} else {
+			long += "x\n"
+		}
+	}
+	for _, text := range []string{
+		"\r\n", "a\r\nb", "a\r\nb\r\n", "\r\n\r\n\n", "a\nb\r\nc\n\r\n", long,
+	} {
+		got, want := lineStartsOf(text), byLF(text)
+		if len(got) != len(want) || cap(got) != len(want) {
+			t.Errorf("%.20q: %d lines, room for %d, want %d", text, len(got), cap(got), len(want))
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%.20q: line %d starts at %d, want %d", text, i+1, got[i], want[i])
+				break
+			}
+		}
+	}
+}

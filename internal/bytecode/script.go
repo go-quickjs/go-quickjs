@@ -91,8 +91,9 @@ func (s *Script) lines() []int32 {
 // lineStartsOf is the offset at which each line of text begins. A line
 // ends at each of the language's line terminators, as the lexer counts
 // them for a syntax error's line: LF, CR, U+2028 and U+2029, a CR followed
-// by LF ending one line. Text with no CR, U+2028 or U+2029 is split at its
-// LFs by IndexByte.
+// by LF ending one line. Text whose every CR is followed by LF, and which
+// has no U+2028 or U+2029, is split at its LFs by IndexByte: each of its
+// lines starts after an LF.
 func lineStartsOf(text string) []int32 {
 	lf := strings.Count(text, "\n")
 	others := strings.Count(text, "\r") + strings.Count(text, "\u2028") + strings.Count(text, "\u2029")
@@ -100,7 +101,7 @@ func lineStartsOf(text string) []int32 {
 		others -= strings.Count(text, "\r\n")
 	}
 	starts := make([]int32, 1, 1+lf+others)
-	if others == 0 && strings.IndexByte(text, '\r') < 0 {
+	if others == 0 {
 		for p := 0; ; {
 			i := strings.IndexByte(text[p:], '\n')
 			if i < 0 {
