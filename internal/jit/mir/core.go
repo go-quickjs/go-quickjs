@@ -1489,6 +1489,60 @@ func (c *Code) Spilled() int {
 	return n
 }
 
+// LoopSlotAccesses lists, for tests, the spill slot accesses the code
+// makes in its loops: a value made in a loop's block that lives in a slot,
+// or is stored to one as it is made (split); an operand or a branch's
+// control read from a slot there; and a phi's move on an edge in its
+// loop that reads or writes a slot, which a phi and its argument sharing
+// one make none of. Frame states, which exits read, are not accesses. A
+// web its loop carries unread, its members in one slot, makes none.
+func (c *Code) LoopSlotAccesses() []string {
+	k := c.core
+	masks := k.loopMasks()
+	var out []string
+	inSlot := func(v *ssa.Value) (loc, bool) {
+		l, ok := k.loc(v)
+		return l, ok && !k.isLazy(v) && l.reg < 0 && l.spill >= 0
+	}
+	for _, b := range k.order {
+		m := masks[b.ID]
+		if m == 0 {
+			continue
+		}
+		for _, v := range b.Values {
+			if v.Op == ssa.OpPhi {
+				lv, vs := inSlot(v)
+				for i, a := range v.Args {
+					if a == v || masks[b.Preds[i].ID]&m == 0 {
+						continue
+					}
+					la, as := inSlot(a)
+					if (vs || as) && !(vs && as && la.spill == lv.spill) {
+						out = append(out, fmt.Sprintf("%v <- %v on b%d->b%d", v, a, b.Preds[i].ID, b.ID))
+					}
+				}
+				continue
+			}
+			if _, s := inSlot(v); s {
+				out = append(out, fmt.Sprintf("%v made in its slot", v))
+			} else if _, _, split := k.split(v); split && !k.isLazy(v) {
+				out = append(out, fmt.Sprintf("%v stored as it is made", v))
+			}
+			for _, a := range v.Args {
+				if _, s := inSlot(a); s && !memOperand(a) {
+					out = append(out, fmt.Sprintf("%v reads %v from its slot", v, a))
+				}
+			}
+		}
+		if x := b.Control; x != nil {
+			if _, s := inSlot(x); s {
+				out = append(out, fmt.Sprintf("b%d branches on %v from its slot", b.ID, x))
+			}
+		}
+	}
+	return out
+}
+
 // loc is where a value lives: a register of its class, or a spill slot;
 // or, split (allocate's split), both: the register from its definition to
 // its last use but a frame state's, and the slot, which the code stores it
@@ -2145,6 +2199,10 @@ type scanState struct {
 	// interval there, or 0. One the scan spills later keeps it: a reader
 	// takes each in the register still (coalesceRegs).
 	gave []uint8
+	// carried marks, by place among the groups' members (useRec's mid),
+	// the phis of the webs their loops carry unread (carriedWebs), or is
+	// nil for none.
+	carried []bool
 }
 
 // members is root r's members, in order of start.
@@ -2553,7 +2611,7 @@ func (c *core) scan(sc *scanState) {
 				}
 			}
 			r := roots[j]
-			if it.v.ID < nf && memOperand(it.v) {
+			if it.v.ID < nf && (memOperand(it.v) || sc.carried != nil && rec[it.v.ID].mid != 0 && sc.carried[rec[it.v.ID].mid-1]) {
 				// Only ever a memory operand: in its slot, with no register
 				// -- its phi's and its argument's the same, their spill
 				// class's, so that no edge moves it. Its accesses read it
@@ -2562,7 +2620,9 @@ func (c *core) scan(sc *scanState) {
 				// base and length had cost a small loop its budget's
 				// register, counted in memory at every back edge (asm_adler
 				// 12% slower than with the heap read from its cell at each
-				// access).
+				// access). So too a phi of a web its loop carries unread
+				// (carriedWebs), whose slot, shared by the web, costs the
+				// loop nothing.
 				c.setLoc(it.v, loc{reg: -1, spill: 0})
 				sc.placed(k, -1, r)
 				spilled = append(spilled, it)
@@ -3776,6 +3836,7 @@ func (c *core) allocate() error {
 		}
 	}
 	pairs = kept
+	sc.carried = c.carriedWebs(sc)
 	// Coalesce deepest-loop edges first (lsra's counting sort by weight class)
 	// so inner-loop backedges claim their phi group before outer/entry edges.
 	nonEmpty := 0
@@ -5634,6 +5695,157 @@ func i32Boxed(v *ssa.Value) *ssa.Value {
 		return v.Args[0].Args[0]
 	}
 	return nil
+}
+
+// carriedWebs marks, by place among the groups' members (useRec's mid),
+// the phis of the webs that loops carry unread, or is nil where there are
+// none. A web is a loop's phis joined
+// as each other's arguments, of two or more, every one in the same loops,
+// whose other arguments are made outside the loop and come in along
+// edges from outside it -- its entries' -- and which nothing in the loop
+// reads but a member's phi: no operation, no branch, no phi of another
+// web, only the frame states of its exits and calls. It is a frame's
+// value a loop entered at two blocks carries round, unchanged: a local
+// or this, loaded again at each entry -- an await's or a yield's
+// resumption, an on-stack entry -- whose loads the loop's phis join.
+//
+// In one slot, the web's members' spill class's, it costs the loop
+// nothing: only its entries' edges move into it. Weighed as other phis
+// are, each member's cost in a slot counted the moves between it and the
+// others round the loop, which in their shared slot are none, so that a
+// web of 49 had kept its registers over a turn's counter of 48: an async
+// function's loop entered at its await's resumption (microbench's
+// async_busy), its counter's next value stored and loaded back every
+// turn, the web's members in their slots at one block and in registers
+// at the other, three stored and three loaded at its edges. A member is
+// therefore put in the slot as it begins, as a heap's base is
+// (memOperand). Members whose intervals meet, which no spill class joins,
+// make no web.
+func (c *core) carriedWebs(sc *scanState) []bool {
+	f := c.f
+	nf := f.NumValues()
+	masks := c.loopMasks()
+	// at is a phi's place among the groups' members (useRec's mid), which
+	// indexes the webs' tables, or -1 for a value no web may hold.
+	at := func(v *ssa.Value) int32 {
+		if v.ID >= nf || v.Op != ssa.OpPhi || v.Type == ssa.Source || v.Type == ssa.Ptr || masks[v.Block.ID] == 0 {
+			return -1
+		}
+		return sc.rec[v.ID].mid - 1
+	}
+	// A web joins two phis at least: none, none to find.
+	pairs := false
+	for _, b := range c.order {
+		if masks[b.ID] == 0 || len(b.Values) == 0 || b.Values[0].Op != ssa.OpPhi {
+			continue
+		}
+		for _, v := range b.Values {
+			if v.Op != ssa.OpPhi {
+				break
+			}
+			if at(v) < 0 {
+				continue
+			}
+			for _, a := range v.Args {
+				if a != v && at(a) >= 0 && masks[a.Block.ID] == masks[b.ID] {
+					pairs = true
+				}
+			}
+		}
+	}
+	if !pairs {
+		return nil
+	}
+	// up is the webs' union-find, by place: 1 plus the parent, 0 for no
+	// web's; size counts a root's members; bad marks a member that keeps
+	// its web from being one.
+	nm := len(sc.gm)
+	up, size, bad := c.int32s(nm), c.int32s(nm), c.bools(nm)
+	find := func(x int32) int32 {
+		for up[x]-1 != x {
+			up[x] = up[up[x]-1]
+			x = up[x] - 1
+		}
+		return x
+	}
+	for _, b := range c.order {
+		if masks[b.ID] == 0 {
+			continue
+		}
+		for _, v := range b.Values {
+			if v.Op != ssa.OpPhi {
+				break
+			}
+			if k := at(v); k >= 0 {
+				up[k], size[k] = k+1, 1
+			}
+		}
+	}
+	// read marks a's web, if a is a member, read in a block of mask m.
+	read := func(a *ssa.Value, m uint64) {
+		if k := at(a); k >= 0 && m&masks[a.Block.ID] != 0 {
+			bad[k] = true
+		}
+	}
+	for _, b := range c.order {
+		m := masks[b.ID]
+		if m == 0 {
+			continue
+		}
+		if x := b.Control; x != nil {
+			read(x, m)
+		}
+		for _, v := range b.Values {
+			if v.Op != ssa.OpPhi {
+				for _, a := range v.Args {
+					read(a, m)
+				}
+				continue
+			}
+			kv := at(v)
+			for i, a := range v.Args {
+				if a == v {
+					continue
+				}
+				pm := masks[b.Preds[i].ID]
+				if ka := at(a); kv >= 0 && ka >= 0 && masks[a.Block.ID] == m {
+					// Of v's web, which shares its slot unless their
+					// intervals meet.
+					if sc.intervalsOverlap(v.ID, a.ID) {
+						bad[kv] = true
+					}
+					if x, y := find(kv), find(ka); x != y {
+						up[y], size[x] = x+1, size[x]+size[y]
+					}
+					continue
+				}
+				if kv >= 0 && (masks[a.Block.ID]&m == m || pm&m == m) {
+					// Made in the loop, or brought in round it.
+					bad[kv] = true
+				}
+				// Read by another phi on an edge in a's loop.
+				read(a, pm&m)
+			}
+		}
+	}
+	for k := range nm {
+		if up[k] != 0 && bad[k] {
+			bad[find(int32(k))] = true
+		}
+	}
+	var carried []bool
+	for k := range nm {
+		if up[k] == 0 {
+			continue
+		}
+		if r := find(int32(k)); !bad[r] && size[r] >= 2 {
+			if carried == nil {
+				carried = c.bools(nm)
+			}
+			carried[k] = true
+		}
+	}
+	return carried
 }
 
 // memOperand reports whether v is only ever read as a memory operand: a

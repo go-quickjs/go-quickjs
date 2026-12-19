@@ -4117,6 +4117,27 @@ phi's
 edge move to a slot its phi or argument already holds, and may share, costs
 nothing, and so is taken off the cost of that value in a slot (`inSlot`):
 spilled together, the two share the slot and the edge moves nothing.
+A loop entered at two blocks -- an await's or a yield's resumption in its
+body, an on-stack entry -- carries what its frame holds unchanged in webs
+of its phis: each entry loads the slot again, and the loop's phis join
+the loads. Such a web -- two or more phis of the same loops, joined as
+each other's arguments, whose other arguments are made outside the loop
+and come in along its entries' edges, and which no operation, branch or
+other phi of the loop reads, the frame states of its exits and calls
+alone -- is weighed by what its slot costs the loop, nothing: each member
+goes to its slot as it begins (`carriedWebs`), as a heap's base does
+(`memOperand`), the members share their spill class's slot, no edge of
+the loop moves the web, and only the entries' edges store into it. A web
+whose members' intervals meet, which no class joins, is none. Weighed as
+other phis are, each member's cost in a slot had counted the moves round
+the loop between it and the others, which in the shared slot are none:
+a web's 49 kept its registers over the 48 of the next value of a turn's
+counter. Microbench's `async_busy`, its loop entered at its await's
+resumption, stored that value and loaded it back every turn, and the
+webs' members in the loop's other block, sent to their slots there, were
+stored and loaded at its edges: 9 accesses of slots in a turn of 27
+instructions, where the loop now makes none in 21: a run of the
+benchmark some 229 million instructions before and 180 million now.
 The scan records which intervals spilled. Once the registers are
 settled, a second pass gives physical slots to just those intervals.
 A phi and an input which both spilled can share a class even when their
