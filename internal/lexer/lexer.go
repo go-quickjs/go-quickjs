@@ -960,18 +960,26 @@ func (l *Lexer) Ahead() string {
 
 // ArrowMayFollow reports whether the next token on the same line may be `=>`.
 // It settles almost all identifiers in a couple of byte checks without lexing
-// or slicing, returning true conservatively when a comment or non-ASCII byte
-// intervenes.
+// or slicing, returning true conservatively only where a block comment or a
+// byte past ASCII, which may be a space, comes first.
+//
+// Nothing else that may follow an identifier on its line can be followed by
+// `=>` there: a `//` comment, and a script's `<!--`, run to the line's end;
+// `-->` is a comment only where a line begins, so after an identifier it is
+// `--` and `>`; and `/`, `<` or `-` that begins no comment is the next token.
 func (l *Lexer) ArrowMayFollow() bool {
 	src := l.src
 	n := len(src)
 	for p := l.pos; p < n; p++ {
 		c := src[p]
 		if c > ' ' {
-			if c == '=' {
+			switch c {
+			case '=':
 				return p+1 < n && src[p+1] == '>'
+			case '/':
+				return p+1 < n && src[p+1] == '*'
 			}
-			return c == '/' || c == '<' || c == '-' || c >= utf8.RuneSelf
+			return c >= utf8.RuneSelf
 		}
 		if c == ' ' || c == '\t' || c == '\v' || c == '\f' {
 			continue
