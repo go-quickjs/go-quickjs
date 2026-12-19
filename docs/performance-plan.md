@@ -389,7 +389,18 @@ the program's own objects, which only allocating less removes.
   41.8% in the grammar; building nodes is 4.1% and the runtime's
   allocation and copying 9.5%. Making the parse at load, and the parse
   again at a first call, cheaper means a faster lexer and grammar, not
-  fewer nodes.
+  fewer nodes. Done for the most part (2026-12-18): the lexer scans in
+  loops of its own and gives each punctuator and reserved word a
+  one-byte code, which the grammar dispatches on (register-interpreter.md,
+  "The parser"). A parse of `cli.js` retires 42% fewer instructions,
+  1.90 G against 3.29 G, and makes 61,000 allocations against 371,000;
+  a compile with every function's register code, 39% fewer, 0.94
+  million allocations against 3.54 (collector off, medians of five).
+  Left: the parser's remaining text compares, about 90 (contextual
+  names such as async, of, get and let among them, a module's import
+  and export), the punctuators' switch rather than a table, and the
+  template, regexp and escaped-name scans, which still go through the
+  lexer's fields.
 - **A `Program` run again** keeps its literals' roots (KI-66,
   `rerun.go`) and nothing else: each run interns its names, makes its
   constants and fills every cache anew, most of what a run of a large
