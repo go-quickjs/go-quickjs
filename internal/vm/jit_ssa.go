@@ -1829,8 +1829,11 @@ type jitHeld struct {
 	e           [1 + maxPolyEntries + len(propSeen{}.entries)]jitHeldEntry
 }
 
-// jitHeldEntry is an entry jitHeld counts.
+// jitHeldEntry is an entry jitHeld counts. Entries are compared field by
+// field (same): comparable, with a padding hole, the type had a
+// compiler-made equality function among the package's code.
 type jitHeldEntry struct {
+	_                   [0]func()
 	shape, s1, s2, next *shape
 	p1, p2              *Object
 	idx                 int32
@@ -1886,7 +1889,8 @@ next:
 	for i := range h.e[:h.n] {
 		for j := range g.e[:g.n] {
 			if g.e[j].shape == h.e[i].shape {
-				if g.e[j] != h.e[i] {
+				if a, b := &g.e[j], &h.e[i]; a.s1 != b.s1 || a.s2 != b.s2 || a.next != b.next || a.p1 != b.p1 || a.p2 != b.p2 ||
+					a.idx != b.idx || a.getter != b.getter {
 					return false
 				}
 				continue next
