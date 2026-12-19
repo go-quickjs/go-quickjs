@@ -1498,7 +1498,7 @@ func (l *Lexer) scanNumber(tok *Token) error {
 			}
 			break
 		}
-		if pos-start <= 15 && (pos == srcLen || (src[pos] < utf8.RuneSelf && !identStartByte[src[pos]] && src[pos] != '.')) {
+		if pos-start <= 15 && (pos == srcLen || (src[pos] < utf8.RuneSelf && !identStartByte[src[pos]] && src[pos] != '.' && src[pos] != '\\')) {
 			l.pos = pos
 			raw := src[start:pos]
 			tok.Num = float64(v)
@@ -1508,7 +1508,7 @@ func (l *Lexer) scanNumber(tok *Token) error {
 		}
 		pos = start
 	} else if c0 == '0' {
-		if pos+1 == srcLen || (src[pos+1] < utf8.RuneSelf && !identPartByte[src[pos+1]] && src[pos+1] != '.') {
+		if pos+1 == srcLen || (src[pos+1] < utf8.RuneSelf && !identPartByte[src[pos+1]] && src[pos+1] != '.' && src[pos+1] != '\\') {
 			l.pos = pos + 1
 			raw := src[start : pos+1]
 			tok.Num = 0
@@ -1546,6 +1546,9 @@ func (l *Lexer) scanNumber(tok *Token) error {
 			// A following '.' or exponent means it was a decimal all along.
 			if p >= len(l.src) || (l.src[p] != '.' && lower(l.src[p]) != 'e') {
 				l.pos = p
+				if l.identAfterNumber() {
+					return l.errf(l.pos, "identifier starts immediately after numeric literal")
+				}
 				tok.Raw = l.src[start:p]
 				digits := tok.Raw[1:]
 				base := 8.0
@@ -1600,12 +1603,15 @@ done:
 			return l.errf(start, "Maximum BigInt size exceeded")
 		}
 		l.pos++
+		if l.identAfterNumber() {
+			return l.errf(l.pos, "identifier starts immediately after numeric literal")
+		}
 		tok.Kind, tok.Value, tok.Raw = BigInt, strings.ReplaceAll(raw, "_", ""), raw+"n"
 		return nil
 	}
 	// A digit or identifier immediately after the literal is always an error
 	// (`3in` must not lex as `3` followed by `in`).
-	if r, _ := l.peekRune(); isIdentStart(r) {
+	if l.identAfterNumber() {
 		return l.errf(l.pos, "identifier starts immediately after numeric literal")
 	}
 	tok.Raw = raw
@@ -1696,14 +1702,39 @@ func (l *Lexer) scanRadix(tok *Token, start, radix int, valid func(byte) bool) e
 			return l.errf(start, "Maximum BigInt size exceeded")
 		}
 		l.pos++
+		if l.identAfterNumber() {
+			return l.errf(l.pos, "identifier starts immediately after numeric literal")
+		}
 		tok.Kind, tok.Value, tok.Raw = BigInt, strings.ReplaceAll(raw, "_", ""), raw+"n"
 		return nil
 	}
-	if r, _ := l.peekRune(); isIdentStart(r) {
+	if l.identAfterNumber() {
 		return l.errf(l.pos, "identifier starts immediately after numeric literal")
 	}
 	tok.Num, tok.Raw, tok.Value = v, raw, raw
 	return nil
+}
+
+// identAfterNumber reports whether what follows a numeric literal, at the
+// scanner's position, is an IdentifierStart -- a letter, $, _, or a \u
+// escape that spells one. The source character after a NumericLiteral may
+// be neither an IdentifierStart nor a DecimalDigit, so `3in x` and
+// `1\u0061` are errors rather than a numeral and a name.
+func (l *Lexer) identAfterNumber() bool {
+	if l.peekByte(0) == '\\' {
+		// An escape that spells no IdentifierStart is left to the name's
+		// own scan, whose error it is.
+		if l.peekByte(1) != 'u' {
+			return false
+		}
+		save := l.pos
+		l.pos += 2
+		r, err := l.scanUnicodeEscape(save)
+		l.pos = save
+		return err == nil && isIdentStart(r)
+	}
+	r, _ := l.peekRune()
+	return isIdentStart(r)
 }
 
 // parseFloatLiteral converts a decimal literal to a float64. Overflow maps to

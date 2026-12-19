@@ -34,13 +34,13 @@ func TestNumbersBesideNamesScanAsBefore(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ src, want string }{
 		{"1a", "ERR SyntaxError: identifier starts immediately after numeric literal (line 1, column 2)"},
-		{"1\\u0061", "[number \"1\" \"1\" 1] [identifier \"a\" \"\" 0]"},
-		{"1\\u{61}", "[number \"1\" \"1\" 1] [identifier \"a\" \"\" 0]"},
+		{"1\\u0061", "ERR SyntaxError: identifier starts immediately after numeric literal (line 1, column 2)"},
+		{"1\\u{61}", "ERR SyntaxError: identifier starts immediately after numeric literal (line 1, column 2)"},
 		{"1\\", "[number \"1\" \"1\" 1] ERR SyntaxError: invalid escape in identifier (line 1, column 2)"},
 		{"0x1a", "[number \"0x1a\" \"0x1a\" 26]"},
 		{"1.5e", "ERR SyntaxError: missing exponent (line 1, column 4)"},
 		{"0a", "ERR SyntaxError: identifier starts immediately after numeric literal (line 1, column 2)"},
-		{"0\\u0061", "[number \"0\" \"0\" 0] [identifier \"a\" \"\" 0]"},
+		{"0\\u0061", "ERR SyntaxError: identifier starts immediately after numeric literal (line 1, column 2)"},
 		{"0", "[number \"0\" \"0\" 0]"},
 		{"7", "[number \"7\" \"7\" 7]"},
 		{"123456789012345", "[number \"123456789012345\" \"123456789012345\" 1.23456789012345e+14]"},
@@ -107,6 +107,50 @@ func TestReusedTokenHoldsNothingStale(t *testing.T) {
 			if tok.Kind == EOF {
 				break
 			}
+		}
+	}
+}
+
+// No IdentifierStart or digit may follow a numeric literal: the source
+// character after one must be neither, so a name written right after a
+// numeral, with an escape or after a BigInt's n or a legacy octal's
+// digits, is a SyntaxError where it starts, as every engine has it.
+func TestNumberThenIdentifierIsAnError(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		src string
+		col int
+	}{
+		{"1a", 2}, {`1\u0061`, 2}, {`1\u{61}`, 2}, {"0x1g", 4}, {"1n_", 3}, {"1.5e3x", 6},
+		{"3in []", 2}, {`0\u0061`, 2}, {`0b1\u0061`, 4}, {`1.\u0061`, 3}, {`1n\u0061`, 3},
+		{`08\u0061`, 3}, {"010a", 4}, {"0777n", 5}, {"0n$", 3}, {`0x1\u0061`, 4},
+	} {
+		want := fmt.Sprintf("[] ERR SyntaxError: identifier starts immediately after numeric literal (line 1, column %d)", c.col)
+		if got := "[] " + dumpTokens(c.src); got != want {
+			t.Errorf("%q: %s, want %s", c.src, got, want)
+		}
+	}
+}
+
+// The literals a name may not follow still scan, with their values: the
+// check is after a literal, not inside one.
+func TestNumbersBeforeNoNameScan(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ src, want string }{
+		{"0x1a", `[number "0x1a" "0x1a" 26]`},
+		{"0b1", `[number "0b1" "0b1" 1]`},
+		{"0o7", `[number "0o7" "0o7" 7]`},
+		{"1e3", `[number "1e3" "1e3" 1000]`},
+		{"1_000", `[number "1_000" "1_000" 1000]`},
+		{".5", `[number ".5" ".5" 0.5]`},
+		{"5..toString()", `[number "5." "5." 5] [punctuator "." "" 0] [identifier "toString" "" 0] [punctuator "(" "" 0] [punctuator ")" "" 0]`},
+		{"1n", `[bigint "1" "1n" 0]`},
+		{"0x1Fn", `[bigint "0x1F" "0x1Fn" 0]`},
+		{"1 in x", `[number "1" "1" 1] [keyword "in" "" 0] [identifier "x" "" 0]`},
+		{"1\u00a0", `[number "1" "1" 1]`},
+	} {
+		if got := dumpTokens(c.src); got != c.want {
+			t.Errorf("%q: %s, want %s", c.src, got, c.want)
 		}
 	}
 }
