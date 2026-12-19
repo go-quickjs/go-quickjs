@@ -1513,8 +1513,30 @@ What the work found that the architecture above does not yet place.
   the collection count, the difference is within the noise on the
   9950X3D2 and 2.3% on the 3600. With the collector off, 25 more
   compiles (+2.6%) land in the first six runs, and the time is level by
-  the eleventh. Open: the collector's fixed work per cycle, and those
-  compiles named by function.
+  the eleventh.
+
+  Counted since on a Threadripper PRO 9985WX, coffeescript's six runs
+  with the JIT at GOGC=100 and 150 (17 and 11 collections): the six
+  collections more cost Go's marking alone (tryDeferToSpanScan,
+  greyobject, scanSpan, scanObject by symbol), about 262 MB marked a
+  collection, the live heap, so that the run marks 4.46 GB in all, less
+  than the base's larger live heap over its 12 to 13 collections would.
+  The engine's own work at a collection is the megamorphic cache's
+  refill after its flush, about 350 fills a collection (15,844 fills in
+  a run of one collection, 21,911 in one of 18), some 0.1 ms. What a
+  Ryzen 5 3600 pays a collection beyond that would be its caches warmed
+  again after each marking, which instructions do not show; it needs the
+  CPU's counters there. Open, not for now. The compiles are the tiering
+  rule's (a cache's change raises the budget counted from the change):
+  counted with the raise from the check instead, coffeescript's six runs
+  make 45 compiles and 15 deoptimizations fewer, over 60 functions --
+  cli.js:354722 (an anonymous function of 3,368 instructions, deoptimized
+  at method/unfed sites first met far apart) 9 compiles, detectEnd
+  (cli.js:353747) 7, compileNode (cli.js:357680) 4, processComment
+  (cli.js:116050) 3 -- and run 3.4% fewer instructions; typescript 1.6%,
+  babel-minify 1.1% and prettier 0.6% fewer. The rule is V8's; the
+  three counted against it, and why none is taken, are in the entry
+  on functions left invalid after a deoptimization at an inlined copy.
 - **Web Tooling's first runs after the AST let-go.** A stated cost of
   0ea3b47e9 (a function not called lets go of its AST, parsed again at its
   first call). Web Tooling loads its 18 tools with one file, and the one
