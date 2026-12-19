@@ -409,17 +409,46 @@ func (r *Record) NoteSelf(slot uint32) {
 }
 
 // NewRecord makes an empty record of a function with idents identifiers
-// (ast.FuncLit.Idents).
+// (ast.FuncLit.Idents). Small slot tables are allocated inline with Record
+// in a single heap object.
 func NewRecord(idents uint32) *Record {
-	var slots []identSlot
-	if idents > 0 {
-		slots = make([]identSlot, idents)
-	}
-	r := &Record{slots: slots, Completion: -1}
+	r := newRecord(idents)
 	if recordCheck {
 		r.checked = map[checkKey]unsafe.Pointer{}
 	}
 	return r
+}
+
+// newRecord makes NewRecord's record, in one allocation with its slots
+// where they are few.
+func newRecord(idents uint32) *Record {
+	switch {
+	case idents == 0:
+		return &Record{Completion: -1}
+	case idents <= 2:
+		x := &struct {
+			r Record
+			s [2]identSlot
+		}{r: Record{Completion: -1}}
+		x.r.slots = x.s[:idents]
+		return &x.r
+	case idents <= 4:
+		x := &struct {
+			r Record
+			s [4]identSlot
+		}{r: Record{Completion: -1}}
+		x.r.slots = x.s[:idents]
+		return &x.r
+	case idents <= 8:
+		x := &struct {
+			r Record
+			s [8]identSlot
+		}{r: Record{Completion: -1}}
+		x.r.slots = x.s[:idents]
+		return &x.r
+	default:
+		return &Record{slots: make([]identSlot, idents), Completion: -1}
+	}
 }
 
 // identSlot is an identifier's resolutions, read and written.

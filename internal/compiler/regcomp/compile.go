@@ -234,6 +234,9 @@ type (
 		pc int
 		v  int32
 	}
+	objKeySpan struct {
+		start, n uint32
+	}
 )
 
 type scratch struct {
@@ -266,6 +269,9 @@ type scratch struct {
 	backLive    []uint32
 	litElems    []bytecode.LitElem
 	trimFlow    []trimFlow
+	objKeySpans []objKeySpan
+	objKeysFlat []uint32
+	objKeysHash []uint64
 	loops       []*loop
 	funcByStart map[int]int
 	// Fixed-size mark and loop storage for the common case; because these are
@@ -342,6 +348,7 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 		g.s, g.code, g.pos = s, s.code[:0], s.pos[:0]
 		g.marks, g.auxes, g.farNames, g.stores = s.marks[:0], s.auxes[:0], s.farNames[:0], s.stores[:0]
 		g.backLive, g.loops = s.backLive[:0], s.loops[:0]
+		g.objKeySpans, g.objKeysFlat, g.objKeysHash = s.objKeySpans[:0], s.objKeysFlat[:0], s.objKeysHash[:0]
 		// No position until the code is at one: what comes before has
 		// none (bytecode.RegCode.Lines).
 		g.cur = -1
@@ -355,6 +362,7 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 		s.code, s.pos = g.code[:0], g.pos[:0]
 		s.marks, s.auxes, s.farNames, s.stores = g.marks[:0], g.auxes[:0], g.farNames[:0], g.stores[:0]
 		s.backLive, s.loops = g.backLive[:0], g.loops[:0]
+		s.objKeySpans, s.objKeysFlat, s.objKeysHash = g.objKeySpans[:0], g.objKeysFlat[:0], g.objKeysHash[:0]
 		if g.err == errJumps && len(g.farNew) > 0 {
 			// Compiled again, as it was but with the jumps that did not
 			// reach far.
@@ -475,7 +483,8 @@ type gen struct {
 	siteName    []uint32
 	auxes       []pcU32
 	literals    [][]bytecode.LitElem
-	objKeys     [][]uint32
+	objKeySpans []objKeySpan
+	objKeysFlat []uint32
 	// ownCands are the operators compiled into a binding's register
 	// (markSole).
 	ownCands []int
@@ -1950,14 +1959,14 @@ func (g *gen) ret(e ast.Expr) {
 }
 
 func (g *gen) allocLoop(v loop) *loop {
-	var l *loop
 	if g.loopUsed < len(g.s.loopBuf) {
-		l = &g.s.loopBuf[g.loopUsed]
+		l := &g.s.loopBuf[g.loopUsed]
 		g.loopUsed++
 		*l = v
-	} else {
-		l = &v
+		return l
 	}
+	l := new(loop)
+	*l = v
 	return l
 }
 
@@ -4708,9 +4717,9 @@ func (g *gen) object(n *ast.ObjectLit, dst int) int {
 	}
 	at := g.emit(bytecode.MakeR(bytecode.RNewObject, says, r16(d), uint16(min(len(n.Props), limit16-1)), g.site16(siteKey{kind: "new_object"})))
 	if h != 0 {
-		g.objKeys = append(g.objKeys, nil)
+		g.objKeySpans = append(g.objKeySpans, objKeySpan{})
 		g.objKeysHash = append(g.objKeysHash, h)
-		g.aux(at, uint32(len(g.objKeys)-1))
+		g.aux(at, uint32(len(g.objKeySpans)-1))
 	}
 	for _, p := range n.Props {
 		if g.err != "" {
@@ -4848,7 +4857,13 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 		}
 		strs = append(strs, key)
 	}
-	keys := make([]uint32, np)
+	var keysBuf [16]uint32
+	var keys []uint32
+	if np <= len(keysBuf) {
+		keys = keysBuf[:np]
+	} else {
+		keys = make([]uint32, np)
+	}
 	base := g.allocN(np)
 	mark := g.top
 	for i, p := range n.Props {
@@ -4856,7 +4871,9 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 		g.into(p.Value, base+i)
 		g.top = mark
 	}
-	g.objKeys = append(g.objKeys, keys)
+	start := uint32(len(g.objKeysFlat))
+	g.objKeysFlat = append(g.objKeysFlat, keys...)
+	g.objKeySpans = append(g.objKeySpans, objKeySpan{start: start, n: uint32(np)})
 	// The hash the realm's root for literals of these keys is found by,
 	// (bytecode.HashLiteralKeys).
 	var h uint64
@@ -4868,12 +4885,12 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 	g.at(n.Start)
 	var site uint16
 	if g.shareSites {
-		site = g.site16(siteKey{kind: "object_lit", keys: fmt.Sprint(keys)})
+		site = g.site16(siteKey{kind: "object_lit", keys: fmt.Sprint(g.objKeysFlat[start : start+uint32(np)])})
 	} else {
 		site = g.site16Plain(0)
 	}
 	at := g.emit(bytecode.MakeR(bytecode.RNewObjectLit, uint8(len(n.Props)), r16(d), r16(base), site))
-	g.aux(at, uint32(len(g.objKeys)-1))
+	g.aux(at, uint32(len(g.objKeySpans)-1))
 	return d
 }
 
@@ -5148,8 +5165,20 @@ func (g *gen) finish() *bytecode.RegCode {
 	if len(g.backLive) > 0 {
 		backLive = slices.Clone(g.backLive)
 	}
+	var objKeys [][]uint32
+	var objKeysHash []uint64
+	if len(g.objKeySpans) > 0 {
+		flat := slices.Clone(g.objKeysFlat)
+		objKeys = make([][]uint32, len(g.objKeySpans))
+		for i, sp := range g.objKeySpans {
+			if sp.n > 0 {
+				objKeys[i] = flat[sp.start : sp.start+sp.n]
+			}
+		}
+		objKeysHash = slices.Clone(g.objKeysHash)
+	}
 	rc := &bytecode.RegCode{
-		Aux: aux, FarNames: farNames, Marks: marks, Switches: switches, Literals: g.literals, ObjKeys: g.objKeys, ObjKeysHash: g.objKeysHash, UsesArguments: (g.fn.UsesArguments || g.fn.MakesArguments) && !g.fn.ForwardsArguments,
+		Aux: aux, FarNames: farNames, Marks: marks, Switches: switches, Literals: g.literals, ObjKeys: objKeys, ObjKeysHash: objKeysHash, UsesArguments: (g.fn.UsesArguments || g.fn.MakesArguments) && !g.fn.ForwardsArguments,
 		ForwardsArguments: g.fn.ForwardsArguments,
 		Code:              slices.Clone(g.code), NumRegs: g.max + 1 + g.nfar, Lines: slices.Clone(lines), SiteName: siteName, This: -1,
 		LocalReg: g.localReg(),
