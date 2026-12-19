@@ -427,7 +427,10 @@ What each lever cannot move:
   stamping, which a tree with changes makes longer, and cgo's settings --
   so the targets are of `CGO_ENABLED=0 go build -buildvcs=false` builds,
   and the placements tool builds so too. Built otherwise, the code is where
-  the lock puts it and the data up to 32 bytes off.
+  the lock puts it and the data off: a VCS-stamped build of a tree with
+  changes had the runtime's hot variables 160 bytes past an unstamped
+  one's, off their targets modulo 64. The timing tools refuse such a
+  build (docs/tools.md, "v8bench").
   Holds move data the levers do not place. Between a9f450aed and
   bdb779c38 (XA, MO and nativeCallH's start on Windows), 1,513 of 5,071
   data symbols changed their offset mod 64 while every sampled hot Go

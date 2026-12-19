@@ -63,6 +63,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/cmd/v8bench/internal/cpuset"
 	"github.com/go-quickjs/go-quickjs/internal/cmd/v8bench/internal/fixedbase"
+	"github.com/go-quickjs/go-quickjs/internal/cmd/v8bench/internal/lockbuild"
 )
 
 // An engine is a runner and what it runs.
@@ -99,6 +100,7 @@ func run() error {
 	ssrDir := flag.String("ssr", filepath.Join(os.TempDir(), "ssr"), "the ssr suite's directory")
 	webtoolingDir := flag.String("webtooling", filepath.Join(os.TempDir(), "webtooling"), "the Web Tooling Benchmark's directory")
 	fetch := flag.Bool("fetch", false, "download the suites that are missing first")
+	force := flag.Bool("force", false, "time go-quickjs's runners even where they are not built as the layout lock is measured (lockbuild)")
 	qjs := flag.String("qjs", "", "C QuickJS's qjs, by default the PATH's")
 	node := flag.String("node", "", "node, by default the PATH's")
 	parallel := flag.Bool("parallel", cpuset.CanPin, "run two at once, each on a group of CPUs of its own (-cpus)")
@@ -177,8 +179,8 @@ func run() error {
 
 	// The runners, built from the checkout.
 	builds := map[string][]string{
-		exe("gq"):       {"go", "build", "-o", filepath.Join(bin, exe("gq")), "./internal/cmd/v8bench"},
-		exe("gqjit"):    {"go", "build", "-tags", "quickjs_jit", "-o", filepath.Join(bin, exe("gqjit")), "./internal/cmd/v8bench"},
+		exe("gq"):       slices.Concat([]string{"go", "build"}, lockbuild.Args, []string{"-o", filepath.Join(bin, exe("gq")), "./internal/cmd/v8bench"}),
+		exe("gqjit"):    slices.Concat([]string{"go", "build"}, lockbuild.Args, []string{"-tags", "quickjs_jit", "-o", filepath.Join(bin, exe("gqjit")), "./internal/cmd/v8bench"}),
 		exe("external"): {"go", "build", "-o", filepath.Join(bin, exe("external")), "./internal/cmd/v8bench/external"},
 		exe("goja"):     {"go", "build", "-o", filepath.Join(bin, exe("goja")), "."},
 	}
@@ -196,11 +198,20 @@ func run() error {
 			if e.name == "goja" {
 				cmd.Dir = filepath.Join(root, "internal", "cmd", "v8bench", "goja")
 			}
+			if e.runner == exe("gq") || e.runner == exe("gqjit") {
+				// go-quickjs as the layout lock's targets are measured.
+				cmd.Env = append(os.Environ(), lockbuild.Env...)
+			}
 			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 			fmt.Println("building", e.runner)
 			if err := cmd.Run(); err != nil {
 				fmt.Printf("left out: %s, whose runner did not build: %v\n", e.title, err)
 				continue
+			}
+			if e.runner == exe("gq") || e.runner == exe("gqjit") {
+				if err := lockbuild.Check(filepath.Join(bin, e.runner), *force); err != nil {
+					return err
+				}
 			}
 			if *fixed {
 				b, err := fixedbase.Fix(filepath.Join(bin, e.runner))

@@ -18,6 +18,16 @@ profiles.
 go run ./internal/cmd/v8bench -dir /tmp/v8-v7 -fetch -mode fixed -n 5
 ```
 
+A binary to be timed is built as the layout lock is measured --
+`CGO_ENABLED=0 GOAMD64=v1 go build -buildvcs=false` -- or the Go
+runtime's hot data lies off the lock's targets: VCS stamping wrote the
+revision and the tree's state into the data, and two builds of one commit
+had writeBarrier and mheap_ 160 bytes apart. placements, jitdiff and
+matrix refuse a binary built otherwise unless given `-force`
+(`internal/cmd/v8bench/internal/lockbuild`); v8bench does not check
+itself, as reading its own build information would link code that moves
+what the lock holds.
+
 `-bench` picks another suite, fetched the same way into a directory of
 its own:
 

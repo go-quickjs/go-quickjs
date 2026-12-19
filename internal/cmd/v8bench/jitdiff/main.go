@@ -67,6 +67,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/go-quickjs/go-quickjs/internal/cmd/v8bench/internal/lockbuild"
 )
 
 var (
@@ -83,6 +85,7 @@ var (
 	wtFlag     = flag.String("webtooling", "/tmp/webtooling", "Web Tooling's directory, with the cli.js internal/cmd/v8bench/webtooling builds")
 	microFlag  = flag.String("micro", "internal/v8bench/micro.go", "the micro.go the micro-benchmarks' names are read from")
 	heldFlag   = flag.Bool("held", true, "run with -jitheld")
+	forceFlag  = flag.Bool("force", false, "run a -base or -tip binary not built as the layout lock is measured (lockbuild)")
 	seedFlag   = flag.Int64("randomseed", 0, "run with v8bench's -randomseed of this seed; 0, the default, for none")
 	diffFlag   = flag.Bool("diff", false, "make the table from the runs in -out, running nothing")
 	resumeFlag = flag.Bool("resume", false, "run only the benchmarks -out has no complete run of")
@@ -219,6 +222,9 @@ func microNames() []string {
 func binary(label, arg string) string {
 	if st, err := os.Stat(arg); err == nil && !st.IsDir() {
 		abs, _ := filepath.Abs(arg)
+		if err := lockbuild.Check(abs, *forceFlag); err != nil {
+			fatal(err)
+		}
 		return abs
 	}
 	bin, _ := filepath.Abs(filepath.Join(*outFlag, label+".exe"))
@@ -238,9 +244,9 @@ func binary(label, arg string) string {
 	git("worktree", "add", "--detach", wt, arg)
 	defer git("worktree", "remove", "--force", wt)
 	fmt.Fprintf(os.Stderr, "jitdiff: building %s at %s\n", label, arg)
-	c := exec.Command("go", "build", "-buildvcs=false", "-tags", "quickjs_jit", "-o", bin, "./internal/cmd/v8bench")
+	c := exec.Command("go", slices.Concat([]string{"build"}, lockbuild.Args, []string{"-tags", "quickjs_jit", "-o", bin, "./internal/cmd/v8bench"})...)
 	c.Dir = wt
-	c.Env = append(os.Environ(), "CGO_ENABLED=0")
+	c.Env = append(os.Environ(), lockbuild.Env...)
 	c.Stdout, c.Stderr = os.Stderr, os.Stderr
 	if err := c.Run(); err != nil {
 		fatal(fmt.Errorf("building %s: %w", arg, err))

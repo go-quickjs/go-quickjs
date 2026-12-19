@@ -155,6 +155,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/cmd/v8bench/internal/cpuset"
 	"github.com/go-quickjs/go-quickjs/internal/cmd/v8bench/internal/fixedbase"
+	"github.com/go-quickjs/go-quickjs/internal/cmd/v8bench/internal/lockbuild"
 )
 
 func main() {
@@ -421,12 +422,12 @@ func buildAt(counts [nPads]int, data int, tags, exe string) ([nPads]uint64, erro
 	// (internal/cmd/layoutpad): without VCS stamping, whose build
 	// information is longer by a tree with changes -- the pads make one --
 	// and moves the data after it, and without cgo.
-	args := []string{"build", "-buildvcs=false"}
+	args := append([]string{"build"}, lockbuild.Args...)
 	if tags != "" {
 		args = append(args, "-tags", tags)
 	}
 	cmd := exec.Command("go", append(args, "-o", exe, "./internal/cmd/v8bench")...)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), lockbuild.Env...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return addrs, fmt.Errorf("go build: %w", err)
@@ -552,6 +553,7 @@ func compareCmd(args []string) error {
 	out := fs.String("out", defaultOut(), "where the builds are")
 	fresh := fs.Bool("freshcopy", fixedbase.Default, "run each process from a fresh copy of its build, so that its speed is not its file's (windows/amd64)")
 	micro := fs.Bool("micro", false, "run v8bench's micro mode, QuickJS's micro-benchmarks and ours, rather than a suite: -suite names tests by the start of their names, and -dir is not needed")
+	force := fs.Bool("force", false, "compare builds not made as the layout lock is measured (lockbuild): VCS-stamped, with cgo or another GOAMD64, put by hand where the builds go")
 	steadyAll := fs.Bool("steady", false, "run every benchmark again, a long one twice, and report each one's steady time a run and its one run, first+steady")
 	var reps repsTable
 	fs.Func("reps", "NAME=N[,NAME=N...]: run benchmark NAME again N times (0: its one run is its figure), rather than as many as its first run says; repeatable", reps.pin)
@@ -590,6 +592,9 @@ func compareCmd(args []string) error {
 			exe, _ := labelExe(*out, labels[l], n)
 			if _, err := os.Stat(exe); err != nil {
 				return fmt.Errorf("no placement %d of %s: build it first", n, labels[l])
+			}
+			if err := lockbuild.Check(exe, *force); err != nil {
+				return err
 			}
 		}
 	}
