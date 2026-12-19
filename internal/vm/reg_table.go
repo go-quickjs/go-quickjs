@@ -2148,9 +2148,9 @@ func rsClosureW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 func rsInstanceOf(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.at(pc)
 	ic := &st.cl.ic[st.c.rc.Aux[pc]]
-	fills := ic.fills
+	learns := st.r.jitLearnsNow()
 	ok, err := st.r.instanceOfAt(ic, regs[w.B()], regs[w.C()])
-	st.r.regFilled(st.cl, ic, fills)
+	st.r.regFilled(st.cl, learns)
 	return st.put(regs, w, Bool(ok), err)
 }
 

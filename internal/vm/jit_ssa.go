@@ -498,7 +498,7 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 	r.jit.megaFill(recv.Object(), op.key)
 	absent := r.jitMegaFillProto(recv.Object(), op.key)
 	var c propCache
-	r.fillPropCache(&c, recv.Object(), op.key, false)
+	r.fillScratch(&c, recv.Object(), op.key, false)
 	if c.shape == nil {
 		// One a cache cannot hold, found past its two prototypes.
 		if d, ok := r.jitDeepReadOf(recv.Object(), op.key); ok && jitAddDeepRead(jitPolySiteAt(e, pc), d) {
@@ -686,10 +686,10 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		// it adds the property.
 		n := *c
 		n.poly = nil
-		r.fillPropCache(&n, o, key, op.plain())
+		r.fillScratch(&n, o, key, op.plain())
 		if n.shape == o.shape && n.fills > c.fills && ownOf(&n) == n.shape && n.idx < n.shape.n &&
 			n.shape.keys[n.idx].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
-			c.refill(propCache{shape: n.shape, idx: n.idx, fills: n.fills}, jitBuilt && r.jitOn())
+			r.fillCache(c, propCache{shape: n.shape, idx: n.idx, fills: n.fills}, jitBuilt && r.jitOn())
 		}
 	}
 	if c.fills >= maxCacheFills {
@@ -1367,6 +1367,7 @@ func (r *Runtime) jitNoteDeepRead(c *propCache, o *Object, key Atom) {
 		c.setSeen(s)
 	}
 	s.reads = append(s.reads, d)
+	r.jitCacheLearned()
 }
 
 // jitAddDeepRead adds d to a read's deep cases (jitPolySite.reads), up to
@@ -1396,7 +1397,7 @@ type jitDeepSeen struct {
 // native code learned such additions one exit and one compile at a time:
 // a constructor's at each of its sites in turn, for each of its receivers'
 // shapes.
-func jitNoteDeepAdd(c *propCache, from, next *shape, proto *Object) {
+func (r *Runtime) jitNoteDeepAdd(c *propCache, from, next *shape, proto *Object) {
 	s := c.seenOf()
 	if s != nil {
 		for _, d := range s.deep {
@@ -1412,6 +1413,7 @@ func jitNoteDeepAdd(c *propCache, from, next *shape, proto *Object) {
 		c.setSeen(s)
 	}
 	s.deep = append(s.deep, jitDeepSeen{from: remember(from), next: remember(next), proto: proto})
+	r.jitCacheLearned()
 }
 
 // jitNoteSeen keeps old, what a cache remembered before it remembers n,
@@ -1559,7 +1561,9 @@ const jitLiteralRoom = 64
 // with (shapeTree.siteRoot).
 func (r *Runtime) jitObjectLiteral(e *jitEntry, cl *closure, pc int, site uint32, n int) *jitLiteral {
 	keySite[struct{}](r, cl, pc, site)
+	was := siteHeldOf(&cl.ic[site])
 	root := r.shapes.siteRoot(&cl.ic[site], r.proto.object)
+	cl.siteLearned(&cl.ic[site], was)
 	if root == nil {
 		return nil
 	}
@@ -1785,9 +1789,11 @@ func (e *jitEntry) reoptPending() bool {
 
 // jitLearnedMark is jitFeedbackMark of cl's caches with what e's code has
 // learned at its exits counted in: a change of either delays the compile
-// for it (jitRegLearnedDue), as V8's NotifyICChanged does.
+// for it (jitRegLearnedDue), as V8's NotifyICChanged does. Both counts
+// only grow while the template's code lives, so the mark moves when
+// either does.
 func jitLearnedMark(cl *closure, e *jitEntry) uint64 {
-	return jitFeedbackMark(cl) + uint64(jitLearnedCount(e))*0x9e3779b97f4a7c15
+	return jitFeedbackMark(cl)<<32 + uint64(uint32(jitLearnedCount(e)))
 }
 
 // jitLearnedCount is how much e's exits have learned, which grows as they
@@ -1798,67 +1804,154 @@ func jitLearnedCount(e *jitEntry) int {
 		len(e.literals)
 }
 
-// jitFeedbackMark sums what cl's function's caches hold: each entry a
-// cache holds or held before (propCache.seen), by its shape, prototypes and
-// index, whether it gave up (maxCacheFills), and the reads and additions
-// it noted past what one holds -- its reads and writes' sites, its
-// globals', and through them its calls' targets. What a cache learns
-// changes it; a cache filled again with what it held before -- a fresh
-// array's method, read again at each invocation -- does not, nor the
-// order its entries came in.
+// jitFeedbackMark is what cl's function's caches have learned
+// (jitLearned): it moves when one of them learns, and not when a cache is
+// filled again with what it held before -- a fresh array's method, read
+// again at each invocation -- nor with the order its entries came in.
+// Counted where a cache learns, it is read in constant time, and two
+// changes cannot cancel: a sum of the entries' addresses had stood still
+// for three shapes learned at once whose layouts lay at a uniform stride,
+// those leaving and those coming summing alike.
 func jitFeedbackMark(cl *closure) uint64 {
-	var m uint64
-	for i := range cl.ic {
-		c := &cl.ic[i]
-		if c.fills >= maxCacheFills {
-			m += 0x9e3779b97f4a7c15 * uint64(i+1)
-		}
-		var held [1 + maxPolyEntries + len(propSeen{}.entries)]*shape
-		n := 0
-		entry := func(x *propCache) {
-			if x.shape == nil || x.shape == noShape {
-				return
-			}
-			for _, h := range held[:n] {
-				if h == x.shape {
-					return
-				}
-			}
-			if n < len(held) {
-				held[n] = x.shape
-				n++
-			}
-			idx := x.idx
-			if x.shape.n == 0 {
-				// Of a layout with no keys: a new_object site's record,
-				// which nothing compiled reads -- its pool reads it as it
-				// fills (literalkeys.go) -- or a read's or a store's of
-				// such a layout, whose idx the fields beside it say: the
-				// holder's layout or the transition's.
-				idx = 0
-			}
-			h := uint64(uintptr(unsafe.Pointer(x.shape)))*31 + uint64(uintptr(unsafe.Pointer(x.p1)))*37 +
-				uint64(uintptr(unsafe.Pointer(x.s1)))*41 + uint64(uintptr(unsafe.Pointer(x.p2)))*43 +
-				uint64(uintptr(unsafe.Pointer(x.s2)))*47 + uint64(uintptr(unsafe.Pointer(x.next)))*53 + uint64(uint32(idx))*59
-			if x.getter {
-				h++
-			}
-			m += h * uint64(i+1)
-		}
-		entry(c)
-		if p := c.poly; p != nil {
-			for k := range p.entries[:p.n] {
-				entry(&p.entries[k])
-			}
-		}
-		if seen := c.seenOf(); seen != nil {
-			for k := range seen.entries[:seen.n] {
-				entry(&seen.entries[k])
-			}
-			m += uint64(len(seen.reads))<<32 + uint64(len(seen.deep))<<40
+	return uint64(cl.jitLearned)
+}
+
+// jitHeld is what a cache holds that the tier's mark counts
+// (jitCacheLearned): each entry of another shape -- the entry, then its
+// others (poly), then those it had before (seen), the first of each
+// shape -- by what it checks and where it finds the property; whether it
+// has given up (maxCacheFills); and how many reads and additions it noted
+// past what an entry holds.
+type jitHeld struct {
+	n           int
+	gaveUp      bool
+	reads, deep int
+	e           [1 + maxPolyEntries + len(propSeen{}.entries)]jitHeldEntry
+}
+
+// jitHeldEntry is an entry jitHeld counts.
+type jitHeldEntry struct {
+	shape, s1, s2, next *shape
+	p1, p2              *Object
+	idx                 int32
+	getter              bool
+}
+
+// jitHeldOf puts in h what c holds.
+func jitHeldOf(c *propCache, h *jitHeld) {
+	h.n, h.gaveUp, h.reads, h.deep = 0, c.fills >= maxCacheFills, 0, 0
+	h.add(c)
+	if p := c.poly; p != nil {
+		for k := range p.entries[:p.n] {
+			h.add(&p.entries[k])
 		}
 	}
-	return m
+	if seen := c.seenOf(); seen != nil {
+		for k := range seen.entries[:seen.n] {
+			h.add(&seen.entries[k])
+		}
+		h.reads, h.deep = len(seen.reads), len(seen.deep)
+	}
+}
+
+// add counts x among h's entries, unless an entry of its shape is.
+func (h *jitHeld) add(x *propCache) {
+	if x.shape == nil || x.shape == noShape {
+		return
+	}
+	for i := range h.e[:h.n] {
+		if h.e[i].shape == x.shape {
+			return
+		}
+	}
+	idx := x.idx
+	if x.shape.n == 0 {
+		// Of a layout with no keys: a new_object site's record, which
+		// nothing compiled reads -- its pool reads it as it fills
+		// (literalkeys.go) -- or a read's or a store's of such a layout,
+		// whose idx the fields beside it say: the holder's layout or the
+		// transition's.
+		idx = 0
+	}
+	h.e[h.n] = jitHeldEntry{shape: x.shape, s1: x.s1, s2: x.s2, next: x.next, p1: x.p1, p2: x.p2, idx: idx, getter: x.getter}
+	h.n++
+}
+
+// same reports whether h and g hold the same, in whatever order.
+func (h *jitHeld) same(g *jitHeld) bool {
+	if h.n != g.n || h.gaveUp != g.gaveUp || h.reads != g.reads || h.deep != g.deep {
+		return false
+	}
+next:
+	for i := range h.e[:h.n] {
+		for j := range g.e[:g.n] {
+			if g.e[j].shape == h.e[i].shape {
+				if g.e[j] != h.e[i] {
+					return false
+				}
+				continue next
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// siteLearned counts a learning of the function (jitLearned) whose literal
+// site's cache ic holds another root or layout than it held, was
+// (siteHeld): a compile plans the literal from them (jitObjectLiteral),
+// and without them its code makes the site's objects through Go. Nothing
+// else of the site's record counts: its room and samples (siteStart).
+// Nothing is noted (jitICChanged): the function's budget is not raised at
+// the change.
+func (cc *closureCode) siteLearned(ic *propCache, was siteHeld) {
+	if siteHeldOf(ic) != was {
+		cc.jitLearned++
+	}
+}
+
+// jitCacheLearned counts a learning of a site's cache for the function
+// whose fill it is (jitLearns, regFilled).
+func (r *Runtime) jitCacheLearned() {
+	r.jitLearns++
+}
+
+// jitLearnsNow is r's count of learnings no fill has told its function
+// of yet (jitLearns): what a fill's caller hands regFilled after it.
+func (r *Runtime) jitLearnsNow() uint32 { return r.jitLearns }
+
+// jitLearnsBack puts r's count of learnings back to learns, read before a
+// fill of a cache of no site's -- one the JIT fills to learn an object's
+// layout, or a write's own made into a site's after -- which teaches no
+// function anything.
+func (r *Runtime) jitLearnsBack(learns uint32) { r.jitLearns = learns }
+
+// jitCountHeld counts a learning of c (jitCacheLearned) if it holds
+// other than before, what it held before a fill.
+func (r *Runtime) jitCountHeld(c *propCache, before *jitHeld) {
+	var after jitHeld
+	jitHeldOf(c, &after)
+	if !before.same(&after) {
+		r.jitCacheLearned()
+	}
+}
+
+// jitFillCache is fillCache with the JIT's feedback on: c made n, what
+// c learns by it counted (jitCacheLearned).
+func (r *Runtime) jitFillCache(c *propCache, n propCache, jit bool) {
+	var before jitHeld
+	jitHeldOf(c, &before)
+	c.refill(n, jit)
+	r.jitCountHeld(c, &before)
+}
+
+// jitFillKeyed is fillKeyed with the JIT's feedback on: keyed site c
+// made n, what c learns by it counted.
+func (r *Runtime) jitFillKeyed(c *propCache, n propCache) {
+	var before jitHeld
+	jitHeldOf(c, &before)
+	c.refillKeyed(n)
+	r.jitCountHeld(c, &before)
 }
 
 // JITCompileRepeat, if not 0, has every compile of the SSA backend that
@@ -2049,7 +2142,7 @@ func (fb *jitFeedback) instanceOfSite(ctor *Object) (ssa.InstanceOfSite, bool) {
 	} else {
 		hc = new(propCache)
 	}
-	r.fillPropCache(hc, ctor, r.hasInstanceAtom, false)
+	r.fillScratch(hc, ctor, r.hasInstanceAtom, false)
 	has, _ := fb.siteOf(r.hasInstanceAtom, false, hc)
 	i := ctor.findOwn(atomPrototype)
 	if has.Shape == 0 || has.Holders[0].Object == 0 || i < 0 || ctor.shape == nil || uintptr(unsafe.Pointer(ctor.shape)) != has.Shape ||

@@ -179,9 +179,9 @@ func (r *Runtime) regDefineIndex(f *frame, rc *regCode, pc int, w bytecode.RInst
 		// By the site's cache (keyedDefine).
 		if e := regKeyedSite(rc, f.cl, pc); e != nil && e.fills < maxCacheFills {
 			if k := r.keyedAtom(b); !k.IsIndex() {
-				fills := e.fills
+				learns := r.jitLearnsNow()
 				err := r.keyedDefine(e, a.Object(), k, c)
-				r.regFilled(f.cl, e, fills)
+				r.regFilled(f.cl, learns)
 				return err
 			}
 		}

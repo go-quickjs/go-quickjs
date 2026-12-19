@@ -81,6 +81,7 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 	w := regAt(c.code, pc)
 	n := int(w.X())
 	ic := &cl.ic[w.C()]
+	was := siteHeldOf(ic)
 	r.regLiteralKeyedRoot(c, pc, ic)
 	root := r.shapes.siteRoot(ic, r.proto.object)
 	m := n
@@ -111,6 +112,7 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 		// A literal of many keys: a layout of the site's own, not a chain
 		// of one shape a key (literalLayout).
 		regs[w.A()] = Obj(literalLayout[struct{}](r, cl, ic, root, keys, vals))
+		cl.siteLearned(ic, was)
 		return
 	}
 	o := newShapedLiteral(root.orRoot(ClassObject, r.proto.object), ClassObject, m)
@@ -132,6 +134,7 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 		(s.index != nil || n <= linearScanLimit) {
 		ic.next, ic.s1 = s, root
 	}
+	cl.siteLearned(ic, was)
 	regs[w.A()] = Obj(o)
 }
 

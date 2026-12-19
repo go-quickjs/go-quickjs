@@ -768,6 +768,7 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 		if life.tierBudget -= work; life.tierBudget <= 0 {
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
 			jitRegTierMark(cl, life, jitFeedbackMark(cl))
+			r.jitMarkTaken(cl)
 		}
 		r.jitRegArm(cl, c)
 		return nil
@@ -1058,6 +1059,7 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		life.warming = true
 		life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
 		jitRegTierMark(cl, life, jitFeedbackMark(cl))
+		r.jitMarkTaken(cl)
 		if r.jitCallThreshold > 1 && !r.jitRegWarmUp(cl, c, life, work) {
 			return nil
 		}
@@ -1114,6 +1116,7 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			// asked for by its urgency waits the same.
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
 			jitRegTierMark(cl, life, jitFeedbackMark(cl))
+			r.jitMarkTaken(cl)
 			if frameOnly {
 				life.osrBudget = life.tierBudget
 			}
@@ -1140,6 +1143,7 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			// slower than the interpreter.
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
 			jitRegTierMark(cl, life, jitFeedbackMark(cl))
+			r.jitMarkTaken(cl)
 		}
 		// Or not handed over, the background with as many compiles as it
 		// may have (jobsFull): asked for again at the next sample, the
@@ -1225,6 +1229,9 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 	if life.tierBudget -= work; life.tierBudget > 0 {
 		return false
 	}
+	if h := r.jitTest.markCheck; h != nil {
+		h(cl)
+	}
 	if m := jitFeedbackMark(cl); jitRegMarkMoved(cl, life, m) && !r.jitTest.noteOnly {
 		left := jitRegBudget(r.jitICThreshold, c)
 		if life.tierChanged && m == life.tierChangeMark {
@@ -1234,6 +1241,7 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 			left -= max(life.tierChange-life.tierBudget, 0)
 		}
 		jitRegTierMark(cl, life, m)
+		r.jitMarkTaken(cl)
 		if left > 0 {
 			life.tierBudget = left
 			return false
@@ -1242,13 +1250,16 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 	return true
 }
 
-// jitICChanged notes that a cache of cl's function changed state -- a fill,
-// nearly always a miss that learns a shape, a holder or that the site gives
-// up (regFilled) -- while the function spends a budget before its compile
-// (jitRegWarmUp): the work its compile waits for after the change is
-// counted from here, as V8's NotifyICChanged raises a function's budget at
-// the change itself.
-func (r *Runtime) jitICChanged(cl *closure) {
+// jitICChanged counts a learning of a cache of cl's function (jitLearned)
+// -- a fill that learned a shape, a holder or that the site gives up,
+// which regFilled saw r count, learns since the fill's caller read it --
+// and puts r's count back to learns. While the function spends a budget
+// before its compile (jitRegWarmUp), the work its compile waits for after
+// the change is counted from here, as V8's NotifyICChanged raises a
+// function's budget at the change itself.
+func (r *Runtime) jitICChanged(cl *closure, learns uint32) {
+	r.jitLearns = learns
+	cl.jitLearned++
 	if r.jit == nil {
 		return
 	}
@@ -1273,6 +1284,15 @@ func (r *Runtime) jitICChanged(cl *closure) {
 func jitRegTierMark(cl *closure, life *jitEntry, m uint64) {
 	life.tierMark, life.tierMarkOf = m, weak.Make(cl.closureCode)
 	life.tierChanged = false
+}
+
+// jitMarkTaken calls the test's markTaken, if any, where the tier has
+// taken the mark of cl's caches (jitRegTierMark) outside a check: a check
+// takes it with what markCheck saw (jitRegMarkMoved).
+func (r *Runtime) jitMarkTaken(cl *closure) {
+	if h := r.jitTest.markTaken; h != nil {
+		h(cl)
+	}
 }
 
 // jitRegMarkMoved reports whether m, the mark of cl's caches now, says they
@@ -1360,6 +1380,7 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 			life.requested = false
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
 			jitRegTierMark(cl, life, jitFeedbackMark(cl))
+			r.jitMarkTaken(cl)
 			if h := r.jitTierHook(); h != nil {
 				r.jitTierInvalidated(h, cl, c, e, why, at, life.tierBudget)
 			}
@@ -1434,6 +1455,7 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 	if !life.learning {
 		life.learning, life.tierBase = true, spent
 		jitRegTierMark(cl, life, jitLearnedMark(cl, life))
+		r.jitMarkTaken(cl)
 		life.tierBudget, life.tierLearned = jitRegBudget(r.jitCallThreshold, c), jitLearnedCount(life)
 		return false
 	}
@@ -1448,10 +1470,14 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 		life.tierBudget = max(life.tierBudget-(spent-life.tierBase), jitRegBudget(r.jitICThreshold, c))
 		life.tierBase, life.tierLearned = spent, n
 		jitRegTierMark(cl, life, jitLearnedMark(cl, life))
+		r.jitMarkTaken(cl)
 		return false
 	}
 	if spent-life.tierBase < life.tierBudget {
 		return false
+	}
+	if h := r.jitTest.markCheck; h != nil {
+		h(cl)
 	}
 	if m := jitLearnedMark(cl, life); jitRegMarkMoved(cl, life, m) {
 		life.tierBudget = max(life.tierBudget-(spent-life.tierBase), jitRegBudget(r.jitICThreshold, c))
@@ -1762,7 +1788,11 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	r.jitRegCompareSeen(l, f.cl, c, wb, rpc)
 	if op, ok := r.jitRegPropOp(f, c, wb, rpc); ok {
 		r.jit.shapeDeopts++
+		// The site's cache, f's, learning the shape is a change of f's
+		// feedback, as the interpreter's fill is (regFilled).
+		learns := r.jitLearnsNow()
 		r.jitDeoptSeenOp(l, rpc, op, e.serial)
+		r.regFilled(f.cl, learns)
 		return
 	}
 	if r.jitRegArgsLengthSeen(l, c, wb, rpc) {

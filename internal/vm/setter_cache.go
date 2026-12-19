@@ -38,14 +38,25 @@ func (r *Runtime) cachedSetter(c *propCache, o *Object, key Atom, v Value) (bool
 // walk finds one as it finds a getter. It reports whether it did; anything
 // else the walk finds is not kept.
 func (r *Runtime) fillSetterCache(c *propCache, o *Object, key Atom, before *shape) bool {
-	saved := *c
-	r.fillPropCache(c, o, key, true)
-	if c.getter && c.shape == before {
-		c.next = setterNext
-		return true
+	// What the read's fill learns is counted from the entry as the write
+	// leaves it (jitCountHeld): a setter's, or what the site had.
+	saved, learns, feed := *c, r.jitLearnsNow(), jitBuilt && r.jitOn()
+	var held jitHeld
+	if feed {
+		jitHeldOf(c, &held)
 	}
-	*c = saved
-	return false
+	r.fillPropCache(c, o, key, true)
+	r.jitLearnsBack(learns)
+	ok := c.getter && c.shape == before
+	if ok {
+		c.next = setterNext
+	} else {
+		*c = saved
+	}
+	if feed {
+		r.jitCountHeld(c, &held)
+	}
+	return ok
 }
 
 // callSetter calls a setter with o as this and v, from the runtime's

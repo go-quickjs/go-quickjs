@@ -133,6 +133,11 @@ var intendedInliningJIT = []string{
 	// The walk's read of a record's continuation, in jitRegWalk at every
 	// level a walk reads.
 	"jitSlotWord",
+	// The tier's mark, taken at each budget's start and each check that
+	// moves it, and the test's hook beside it, a load and a test where no
+	// test is watching.
+	"jitRegTierMark",
+	"(*Runtime).jitMarkTaken",
 }
 
 // intendedOnStack is what the JIT's calls of Go keep on the goroutine's

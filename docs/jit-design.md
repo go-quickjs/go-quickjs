@@ -1233,7 +1233,8 @@ What the work found that the architecture above does not yet place.
   since the budget began -- a site first filled, a polymorphic one's new
   shape, one giving up to megamorphic -- as V8's NotifyICChanged raises
   the budget at each such change; a megamorphic site, once it has given
-  up, moves no mark (jitFeedbackMark). A function whose sites keep
+  up, moves no mark (jitFeedbackMark, the count of the caches'
+  learnings). A function whose sites keep
   changing every few hundred invocations -- a type check's switch
   meeting new node kinds -- waits for them to settle, as in V8.
 - **jitIn's levels.** Open in part (its last paragraph). jitIn took a
@@ -5570,10 +5571,13 @@ Neither waits for the other.
      budget is spent, and `jitRegWarmUp`'s comment, which claims that
      already, is corrected with it. This moves when many functions
      compile, so it is checked with jitdiff and timed over every suite.
-     *Done*: a fill of a cache of a function spending its budget notes
-     the change (`regFilled`, `jitICChanged`), with what is left of the
+     *Done*: a fill of a cache of a function spending its budget that
+     learns something -- a new entry, a holder, a site given up, never a
+     hit nor a fill with what the cache held -- notes the change
+     (`regFilled`, `jitICChanged`), with what is left of the
      budget then -- the runs and back edges counted since the last
-     sample taken off -- and the caches' mark; once the budget is spent
+     sample taken off -- and the caches' mark, the count of their
+     learnings (`jitLearned`); once the budget is spent
      with the mark moved, what is left is jitICThreshold invocations'
      worth less the work done since that change, and from the check
      where a change no fill noted moved the mark since. As V8's

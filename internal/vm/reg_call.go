@@ -1419,9 +1419,9 @@ func (r *Runtime) regAddProp(cl *closure, c *regCode, w bytecode.RInstr, obj, b 
 	}
 	if obj.IsObject() {
 		ic := &cl.ic[w.C()]
-		fills := ic.fills
+		learns := r.jitLearnsNow()
 		err := r.setPropCached(ic, obj.Object(), name, sum, cl.fn.Strict)
-		r.regFilled(cl, ic, fills)
+		r.regFilled(cl, learns)
 		return err
 	}
 	return r.setValueProp(obj, name, sum, cl.fn.Strict)
@@ -1651,13 +1651,14 @@ func (r *Runtime) regNoteGlobal(cl *closure, site uint16, name Atom, write bool)
 	}
 }
 
-// regFilled tells the tier that ic, a cache of cl's function whose count
-// of fills was fills, was filled since -- changed state, nearly every fill
-// being a miss that learns a shape, a holder or that the site gives up --
-// which counts the budget's raise for a change from now (jitICChanged).
-func (r *Runtime) regFilled(cl *closure, ic *propCache, fills uint8) {
-	if jitBuilt && ic.fills != fills {
-		r.jitICChanged(cl)
+// regFilled tells the tier that a cache of cl's function learned
+// something -- a shape, a holder, that the site gives up -- since learns
+// was r's count of learnings (jitLearnsNow), read before the fill: the
+// change is counted as cl's, and the budget's raise for it from now
+// (jitICChanged). A fill with what the cache held before is none.
+func (r *Runtime) regFilled(cl *closure, learns uint32) {
+	if jitBuilt && r.jitLearnsNow() != learns {
+		r.jitICChanged(cl, learns)
 	}
 }
 
@@ -1668,15 +1669,15 @@ func (r *Runtime) regGetProp(cl *closure, c *regCode, w bytecode.RInstr, obj Val
 	if obj.IsObject() {
 		o := obj.Object()
 		ic := &cl.ic[site]
-		fills := ic.fills
+		learns := r.jitLearnsNow()
 		// A plain own property of a small table, remembered for the loop's
 		// check of the next object of its layout (ownScan).
-		if v, ok := ownScan(ic, o, name); ok {
-			r.regFilled(cl, ic, fills)
+		if v, ok := r.ownScan(ic, o, name); ok {
+			r.regFilled(cl, learns)
 			return v, nil
 		}
 		v, ok, err := r.cachedGet(ic, o, name)
-		r.regFilled(cl, ic, fills)
+		r.regFilled(cl, learns)
 		if ok {
 			return v, err
 		}
@@ -1690,13 +1691,13 @@ func (r *Runtime) regGetMethod(cl *closure, c *regCode, w bytecode.RInstr, obj V
 	name := cl.names[c.siteName[site]]
 	if obj.IsObject() {
 		ic := &cl.ic[site]
-		fills := ic.fills
-		if v, ok := ownScan(ic, obj.Object(), name); ok {
-			r.regFilled(cl, ic, fills)
+		learns := r.jitLearnsNow()
+		if v, ok := r.ownScan(ic, obj.Object(), name); ok {
+			r.regFilled(cl, learns)
 			return v, nil
 		}
 		v, ok := r.cachedProp(ic, obj.Object(), name)
-		r.regFilled(cl, ic, fills)
+		r.regFilled(cl, learns)
 		if ok {
 			return v, nil
 		}
@@ -1726,9 +1727,9 @@ func (r *Runtime) regSetProp(cl *closure, c *regCode, w bytecode.RInstr, obj, v 
 	name := cl.names[c.siteName[site]]
 	if obj.IsObject() {
 		ic := &cl.ic[site]
-		fills := ic.fills
+		learns := r.jitLearnsNow()
 		err := r.setPropCached(ic, obj.Object(), name, v, cl.fn.Strict)
-		r.regFilled(cl, ic, fills)
+		r.regFilled(cl, learns)
 		return err
 	}
 	if jitBuilt && r.jitOn() && !obj.IsNullish() {
@@ -1765,7 +1766,8 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
 		return literalOwnTable[struct{}](r, int(w.B()))
 	}
 	ic := &cl.ic[w.C()]
-	if ic.shape == noShape {
+	fresh := ic.shape == noShape
+	if fresh {
 		if w.B() == 0 {
 			keyEmptySite[struct{}](r, ic)
 		} else if w.X() != 0 {
@@ -1773,6 +1775,9 @@ func (r *Runtime) regNewObject(cl *closure, w bytecode.RInstr, pc int) *Object {
 		}
 	}
 	root := r.shapes.siteRoot(ic, r.proto.object)
+	if fresh {
+		cl.siteLearned(ic, siteHeld{})
+	}
 	m := int(w.B())
 	if root != nil && int(root.slack) > m {
 		m = int(root.slack)

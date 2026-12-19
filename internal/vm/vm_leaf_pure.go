@@ -133,11 +133,11 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 			v, ok := ic.own(ob)
 			if !ok {
 				name := cl.names[c.siteName[w.C()]]
-				fills := ic.fills
-				if v, ok = ownScan(ic, ob, name); !ok {
+				learns := r.jitLearnsNow()
+				if v, ok = r.ownScan(ic, ob, name); !ok {
 					v, ok = r.cachedData(ic, ob, name)
 				}
-				r.regFilled(cl, ic, fills)
+				r.regFilled(cl, learns)
 				if !ok {
 					return miss()
 				}
@@ -152,7 +152,9 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 				return miss()
 			}
 			ob, name := o.Object(), cl.names[c.siteName[w.C()]]
+			learns := r.jitLearnsNow()
 			v, ok := r.cachedData(&cl.ic[w.C()], ob, name)
+			r.regFilled(cl, learns)
 			if !ok {
 				if v, ok = plainOwn(ob, name); !ok {
 					return miss()

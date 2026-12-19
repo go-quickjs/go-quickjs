@@ -4503,9 +4503,9 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		last, shared := s.ssaCtx, s.ssaSharedGen
 		s.goCalls++
 		ic := &f.cl.ic[aux]
-		fills := ic.fills
+		learns := r.jitLearnsNow()
 		yes, err := r.instanceOfAt(ic, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
-		r.regFilled(f.cl, ic, fills)
+		r.regFilled(f.cl, learns)
 		s.ssaCtx = last
 		if s.ssaSharedGen != shared {
 			r.jitShareContexts(idx, f)
@@ -5684,9 +5684,9 @@ func (r *Runtime) jitRegPropertyMade(f *frame, w bytecode.RInstr, key Atom, obj,
 	}
 	if w.Op() == bytecode.RSetProp {
 		if obj.IsObject() && c != nil {
-			fills := c.fills
+			learns := r.jitLearnsNow()
 			err := r.setPropCached(c, obj.Object(), key, val, f.cl.fn.Strict)
-			r.regFilled(f.cl, c, fills)
+			r.regFilled(f.cl, learns)
 			return Undefined, err
 		}
 		return Undefined, r.setValueProp(obj, key, val, f.cl.fn.Strict)
@@ -5702,16 +5702,16 @@ func (r *Runtime) jitRegPropertyMade(f *frame, w bytecode.RInstr, key Atom, obj,
 			// with a getter's entry, which the interpreter's get_method_w
 			// then took for the method itself -- the getter's pair, called:
 			// "object is not a function".
-			fills := c.fills
+			learns := r.jitLearnsNow()
 			v, ok := r.cachedProp(c, o, key)
-			r.regFilled(f.cl, c, fills)
+			r.regFilled(f.cl, learns)
 			if ok {
 				return v, nil
 			}
 		} else {
-			fills := c.fills
+			learns := r.jitLearnsNow()
 			v, ok, err := r.cachedGet(c, o, key)
-			r.regFilled(f.cl, c, fills)
+			r.regFilled(f.cl, learns)
 			if ok {
 				return v, err
 			}

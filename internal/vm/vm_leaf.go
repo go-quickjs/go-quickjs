@@ -40,7 +40,10 @@ func (r *Runtime) leafCall(cl *closure, o *Object, args []Value) (Value, bool) {
 	name := cl.names[c.siteName[site]]
 	v, ok := plainOwn(o, name)
 	if !ok {
-		if v, ok = r.cachedData(&cl.ic[site], o, name); !ok {
+		learns := r.jitLearnsNow()
+		v, ok = r.cachedData(&cl.ic[site], o, name)
+		r.regFilled(cl, learns)
+		if !ok {
 			return Undefined, false
 		}
 	}
@@ -136,6 +139,11 @@ func (r *Runtime) leafForward(cl *closure, callee, o *Object, args []Value, newT
 	site := code[0].C()
 	key := cl.names[c.siteName[site]]
 	m, ok := plainOwn(o, key)
+	// Neither read forgets an entry (dictRead), so neither learns: o is
+	// the object the construction has just made, read here first, and an
+	// entry naming its prototype was made for another object on it, so
+	// that o does not keep its prototype in its table; m is a function,
+	// which neither is a dictionary object nor keeps its prototype so.
 	if !ok {
 		m, ok = r.cachedData(r.fwdCache(cl, int(site), o, key), o, key)
 	}

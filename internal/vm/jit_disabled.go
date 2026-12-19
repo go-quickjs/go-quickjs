@@ -58,7 +58,7 @@ func jitNoteSeen(p *propPoly, _, _ propCache) *propPoly { return p }
 
 func (*propCache) jitNotePrimWrite() {}
 
-func jitNoteDeepAdd(*propCache, *shape, *shape, *Object) {}
+func (*Runtime) jitNoteDeepAdd(*propCache, *shape, *shape, *Object) {}
 
 func (*Runtime) jitNoteDeepRead(*propCache, *Object, Atom) {}
 func (*Runtime) jitNoteChainRead(*Object, Atom)            {}
@@ -285,4 +285,27 @@ func (r *Runtime) jitScopeChanged(*Realm) {}
 func (r *Runtime) jitSweepNote(int) {}
 
 // jitICChanged notes nothing without the JIT.
-func (r *Runtime) jitICChanged(cl *closure) {}
+func (r *Runtime) jitICChanged(*closure, uint32) {}
+
+// jitLearnsNow is 0: nothing learns for a JIT there is not.
+func (*Runtime) jitLearnsNow() uint32 { return 0 }
+
+// jitLearnsBack does nothing without the JIT.
+func (*Runtime) jitLearnsBack(uint32) {}
+
+// siteLearned counts nothing without the JIT.
+func (*closureCode) siteLearned(*propCache, siteHeld) {}
+
+// jitCacheLearned counts nothing without the JIT.
+func (*Runtime) jitCacheLearned() {}
+
+// jitHeld is nothing: no mark counts what a cache holds without the JIT.
+type jitHeld struct{}
+
+func jitHeldOf(*propCache, *jitHeld)               {}
+func (*Runtime) jitCountHeld(*propCache, *jitHeld) {}
+
+// jitFillCache and jitFillKeyed are never called without the JIT
+// (fillCache, fillKeyed).
+func (*Runtime) jitFillCache(c *propCache, n propCache, jit bool) { c.refill(n, jit) }
+func (*Runtime) jitFillKeyed(c *propCache, n propCache)           { c.refillKeyed(n) }

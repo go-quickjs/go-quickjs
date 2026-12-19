@@ -46,9 +46,9 @@ func rsSetIndexKeyed(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSta
 					return pc + 1
 				}
 				st.at(pc)
-				fills := c.fills
+				learns := r.jitLearnsNow()
 				err := r.keyedSet(c, o, k, key, v, st.cl.fn.Strict)
-				r.regFilled(st.cl, c, fills)
+				r.regFilled(st.cl, learns)
 				return st.done(err)
 			}
 		}
@@ -151,13 +151,15 @@ func (r *Runtime) keyedSet(c *propCache, o *Object, k Atom, key, v Value, strict
 		// objects and their shapes or by its cell (fillStoreAt), into an
 		// entry of no site's, then made the site's.
 		t := propCache{shape: noShape, fills: c.fills}
+		learns := r.jitLearnsNow()
 		fillStoreAt(r, &t, o, before, k)
+		r.jitLearnsBack(learns)
 		if t.shape == before && t.next != setterNext {
-			c.refillKeyed(t)
+			r.fillKeyed(c, t)
 			return nil
 		}
 	}
-	c.fills++
+	r.countFill(c)
 	return nil
 }
 
@@ -193,17 +195,27 @@ func (r *Runtime) keyedDefine(c *propCache, o *Object, k Atom, v Value) error {
 	if before != nil && !before.loose && o.flags&objPolyProto == 0 && r.keyedCacheable(o, k) {
 		if next := o.shape; next == before {
 			if i := o.findOwn(k); i >= 0 && next.keys[i].flags&attrs == propDefault {
-				c.refillKeyed(propCache{shape: remember(before), idx: i, fills: c.fills + 1})
+				r.fillKeyed(c, propCache{shape: remember(before), idx: i, fills: c.fills + 1})
 				return nil
 			}
 		} else if !before.unique && next != nil && !next.unique && !next.loose && next.parent == before &&
 			next.key == k && next.flags&attrs == propDefault {
-			c.refillKeyed(propCache{shape: remember(before), next: remember(next), fills: c.fills + 1})
+			r.fillKeyed(c, propCache{shape: remember(before), next: remember(next), fills: c.fills + 1})
 			return nil
 		}
 	}
-	c.fills++
+	r.countFill(c)
 	return nil
+}
+
+// fillKeyed makes keyed site c's entry n (refillKeyed), what c learns by
+// it counted with the JIT's feedback on (jitFillKeyed).
+func (r *Runtime) fillKeyed(c *propCache, n propCache) {
+	if jitBuilt && r.jitOn() {
+		r.jitFillKeyed(c, n)
+		return
+	}
+	c.refillKeyed(n)
 }
 
 // refillKeyed makes keyed site c's entry n, keeping the entry it had among

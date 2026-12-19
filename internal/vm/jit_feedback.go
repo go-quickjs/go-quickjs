@@ -265,8 +265,11 @@ func (f *jitRegFeedback) regLitCache(rpc int, w bytecode.RInstr) (key Atom, c *p
 		}
 		// Filled by the first read, answered by the second.
 		c = new(propCache)
+		learns := r.jitLearnsNow()
 		r.cachedProp(c, lit.Object(), key)
-		if _, found := r.cachedProp(c, lit.Object(), key); !found || c.getter {
+		_, found := r.cachedProp(c, lit.Object(), key)
+		r.jitLearnsBack(learns)
+		if !found || c.getter {
 			return 0, nil, false
 		}
 		fb.e.regLitReads[int32(rpc)] = c
@@ -308,8 +311,11 @@ func (f *jitRegFeedback) regKnownRead(rpc int, key Atom) (*propCache, bool) {
 	// the read finds now. An own property's, its object's shape the one
 	// the kept cache was filled for, is that cache's at once.
 	var tmp propCache
+	learns := fb.r.jitLearnsNow()
 	fb.r.cachedProp(&tmp, o, key)
-	if _, found := fb.r.cachedProp(&tmp, o, key); !found || tmp.getter {
+	_, found := fb.r.cachedProp(&tmp, o, key)
+	fb.r.jitLearnsBack(learns)
+	if !found || tmp.getter {
 		return nil, false
 	}
 	if prev != nil && samePropCache(prev, &tmp) {
@@ -1905,7 +1911,10 @@ func (f *jitRegFeedback) literalOf(rpc int, w bytecode.RInstr) *jitLiteral {
 			// Its root the realm's for literals of its keys, as the
 			// interpreter's first object takes it (regLiteralKeyedRoot),
 			// where the code makes the site's first.
-			r.regLiteralKeyedRoot(cl.reg, rpc, &cl.ic[w.C()])
+			ic := &cl.ic[w.C()]
+			was := siteHeldOf(ic)
+			r.regLiteralKeyedRoot(cl.reg, rpc, ic)
+			cl.siteLearned(ic, was)
 		}
 		l := r.jitObjectLiteral(e, cl, rpc, uint32(w.C()), n)
 		if l == nil || stale < 0 {

@@ -114,6 +114,14 @@ type jitFields struct {
 	// interrupt budget's, wherever its end landed, not the end of the
 	// budget of the frame's function's own back edges (jitRegLoopCode).
 	jitLoopShared bool
+	// jitLearns counts what caches of functions' sites have learned
+	// (jitCacheLearned) and no site's fill has yet told its function
+	// (regFilled): a fill's caller reads it before the fill and hands it
+	// to regFilled after, which counts a learning since as its function's
+	// (jitLearned) and puts it back, so that what a getter or a setter
+	// called meanwhile learned is its own function's alone. In the padding
+	// before jitMemoryLimit.
+	jitLearns uint32
 	// jitMemoryLimit is Config's JITMemoryLimit: the JIT's budget, if more
 	// than 0 (jitBudget).
 	jitMemoryLimit int64
@@ -391,6 +399,15 @@ type jitTestConfig struct {
 	// interpreter alone, and asks for the same functions in every run, which
 	// neither native code decides nor what a cache by address let go of.
 	noteOnly bool
+	// markCheck, where set, is called at each of the tier's checks of the
+	// mark of a function's caches (jitFeedbackMark), with the function,
+	// before the check reads it: the test that the mark moves wherever the
+	// caches learned something.
+	markCheck func(cl *closure)
+	// markTaken, where set, is called where the tier takes the mark of a
+	// function's caches that its next check compares with
+	// (jitRegTierMark), with the function, after it has.
+	markTaken func(cl *closure)
 	// typedViewMade, if set, is called at each view's copy jitTypedView
 	// makes.
 	typedViewMade func()
@@ -985,7 +1002,15 @@ type jitCodeFields struct {
 	// template: no lookup of the cache at each resumption.
 	jitRegHostOnly bool
 	jitRegColdWork uint16
-	jitReg         *jitRegEntry
+	// jitLearned counts what the template's caches have learned: a new
+	// entry, an entry's holder or index changed, an entry forgotten, a
+	// site given up, a read or an addition noted past what an entry holds,
+	// a literal's root or layout (siteLearned) -- never a hit, nor a fill
+	// with what a cache held before (jitCacheLearned). It is the
+	// mark the tier compares (jitFeedbackMark). In the padding before
+	// jitReg.
+	jitLearned uint32
+	jitReg     *jitRegEntry
 	// jitRegKey is the template's function's key in the realm its closures
 	// run in (jitRegKeyOf), made at its first use.
 	jitRegKey jitKey

@@ -943,7 +943,7 @@ func (r *Runtime) jitCmpFill(c *propCache, o *Object, key Atom, absent bool) {
 		return
 	}
 	n := propCache{shape: noShape}
-	r.fillPropCache(&n, o, key, false)
+	r.fillScratch(&n, o, key, false)
 	n.poly = nil
 	ok := n.shape != nil && n.shape == o.shape && n.shape != noShape && n.shape != dictShape && !n.getter
 	found := n.cell == nil || n.p2 != absentHolder

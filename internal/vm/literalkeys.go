@@ -116,14 +116,30 @@ func keysOf[_ any](rc *bytecode.RegCode, pc int) uint64 {
 	return rc.ObjKeysHash[rc.Aux[pc]]
 }
 
+// siteHeld is what an object literal's site's cache holds of what its
+// function's count of learnings counts (jitHeld): the root its objects
+// start from and the layout its keys led to from that root, nothing while
+// it holds no root.
+type siteHeld struct{ root, layout, from *shape }
+
+func siteHeldOf(ic *propCache) siteHeld {
+	if s := ic.shape; s == nil || s == noShape {
+		return siteHeld{}
+	}
+	return siteHeld{ic.shape, ic.next, ic.s1}
+}
+
 // keySite is regLiteralKeyedRoot for the site of cl's literal at pc of its
 // register code, for native code about to make its objects, whose root is
-// the site's for good: what the interpreter then asks for is that root.
+// the site's for good: what the interpreter then asks for is that root. A
+// root it gives the site is a learning of cl's function (siteLearned).
 func keySite[_ any](r *Runtime, cl *closure, pc int, site uint32) {
 	ic := &cl.ic[site]
 	if s := ic.shape; s != nil && s.untaken() && (s == noShape || s.proto == r.proto.object) {
 		if keys := keysOf[struct{}](cl.fn.RegCompiled(), pc); keys != 0 {
+			was := siteHeldOf(ic)
 			keyedRoot[struct{}](r, keys, ic)
+			cl.siteLearned(ic, was)
 		}
 	}
 }

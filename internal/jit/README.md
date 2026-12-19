@@ -1096,7 +1096,25 @@ cache holds a callee with code as any other (`nativeCallMiss`,
 **Compiling.** A function's first check -- a call's, or its first back
 edge's -- begins its budget, notes its caches' feedback
 (`jitFeedbackMark`), and spends its own work of it at once: a call's
-first, the run its return counted. It is compiled (`jitRegFor`) at the check
+first, the run its return counted. The feedback's mark is a count of what
+the template's caches have learned (`closureCode`'s `jitLearned`): a new
+entry, an entry's holder or index changed, an entry forgotten, a site
+given up, a read or an addition noted past what an entry holds, an
+object literal's site's root or layout (`siteLearned`), from which a
+compile plans the literal: compiled without them, the code makes the
+site's objects through Go. A fill compares what its cache
+holds before and after it (`jitHeld`, `jitFillCache`), a hit and a fill
+with what the cache held being none; the learnings are counted on the
+runtime (`jitLearns`) and told to the function at the fill's caller
+(`regFilled`), which read the count before the fill and puts it back, so
+that what a getter or a setter run meanwhile learned is its own
+function's. Native code fills no cache: its exits to Go do, and tell
+(`jitRegPropertyMade`, the instanceof call, a deoptimization's site,
+`jitRegDeoptLearn`). Read in constant time where a sum of the caches'
+entries had been a walk of them all, the count cannot stand still for a
+change: the sum of entries' addresses had, three layouts at a uniform
+stride, as the allocator lays them, swapped for three summing alike, and
+the compile came a budget early, at random as the collector placed them. It is compiled (`jitRegFor`) at the check
 that spends the budget, its caches' feedback unchanged since -- a change
 raises what is left to `jitICThreshold` invocations' worth (`jitRegWarmUp`),
 as V8's `NotifyICChanged` delays a tier-up -- or at its first sample where

@@ -281,7 +281,7 @@ func (f *jitRegFeedback) forwardProperty(rpc int, key Atom) (ssa.PropertySite, b
 	} else {
 		cp = new(propCache)
 	}
-	r.fillPropCache(cp, recv, key, false)
+	r.fillScratch(cp, recv, key, false)
 	return fb.siteOf(key, false, cp)
 }
 

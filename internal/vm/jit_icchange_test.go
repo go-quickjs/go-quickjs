@@ -101,10 +101,10 @@ func TestJITICChangeCountedFromIt(t *testing.T) {
 	}
 }
 
-// A change of the caches' state no fill noted -- after one that was --
-// raises the budget counted from the check once it is spent, never from
-// the noted change before it (tierChangeMark): f's caches change at its
-// third call, noted, and its sites give up just before its budget's end,
+// A learning of the caches no fill noted -- after one that was -- raises
+// the budget counted from the check once it is spent, never from the
+// noted change before it (tierChangeMark): f's caches change at its third
+// call, noted, and its sites give up just before its budget's end,
 // unnoted, and it is compiled a raise after the budget's end.
 func TestJITICChangeUnnotedCountsFromCheck(t *testing.T) {
 	t.Parallel()
@@ -127,10 +127,13 @@ func TestJITICChangeUnnotedCountsFromCheck(t *testing.T) {
 				o = b
 			}
 			if unnoted && n == 30 {
-				// Given up, unnoted: no fill made it.
+				// Given up, unnoted: no fill made it, and so no fill's
+				// caller told the tier of it (regFilled) -- counted as a
+				// learning of the caches (jitLearned) alone.
 				for i := range cl.ic {
 					cl.ic[i].fills = maxCacheFills
 				}
+				cl.jitLearned++
 			}
 			reaskCallForTest(t, r, "f", 1, o)
 			if e := reaskEntryForTest(r, "f"); e != nil && e.code != nil {

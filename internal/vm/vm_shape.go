@@ -603,7 +603,10 @@ func (r *Runtime) dictRead(c *propCache, o *Object, key Atom) (Value, bool) {
 	}
 	v := h.vals()[c.idx]
 	if o.flags&objPolyProto != 0 {
+		// The entry forgotten: what the cache holds changed, a learning
+		// the read's caller tells (regFilled).
 		polyReread[struct{}](c, o)
+		r.jitCacheLearned()
 	}
 	return v, true
 }
@@ -627,12 +630,13 @@ func dictSite(c *propCache, o *Object) bool {
 
 // fillDictCache is fillPropCache for a dictionary object at a site that
 // remembers them (dictSite): an own plain data property, or one found on
-// its first two prototypes, which the entry checks as any entry does.
-// The entry is no shape the JIT's code is compiled for.
-func (r *Runtime) fillDictCache(c *propCache, o *Object, key Atom) {
+// its first two prototypes, which the entry checks as any entry does,
+// with fills its count of fills. The entry is no shape the JIT's code is
+// compiled for.
+func (r *Runtime) fillDictCache(c *propCache, o *Object, key Atom, fills uint8) {
 	if i := o.findOwn(key); i >= 0 {
 		if o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
-			c.refill(propCache{shape: dictShape, idx: -1, fills: c.fills + 1}, false)
+			r.fillCache(c, propCache{shape: dictShape, idx: -1, fills: fills}, false)
 		}
 		return
 	}
@@ -651,11 +655,11 @@ func (r *Runtime) fillDictCache(c *propCache, o *Object, key Atom) {
 			if h.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
 				return
 			}
-			n := propCache{shape: dictShape, idx: j, fills: c.fills + 1, p1: up[0], s1: rememberObj(up[0])}
+			n := propCache{shape: dictShape, idx: j, fills: fills, p1: up[0], s1: rememberObj(up[0])}
 			if depth == 1 {
 				n.p2, n.s2 = up[1], rememberObj(up[1])
 			}
-			c.refill(n, false)
+			r.fillCache(c, n, false)
 			return
 		}
 	}
@@ -1542,6 +1546,25 @@ func (c *propCache) refill(n propCache, jit bool) {
 	c.poly = poly
 }
 
+// fillCache makes c n (refill), a site's fill, what c learns by it counted
+// with the JIT's feedback on (jitFillCache).
+func (r *Runtime) fillCache(c *propCache, n propCache, jit bool) {
+	if jitBuilt && r.jitOn() {
+		r.jitFillCache(c, n, jit)
+		return
+	}
+	c.refill(n, jit)
+}
+
+// countFill counts a fill of c that made no entry: a miss no entry can
+// hold. The one that gives the site up is a learning (jitCacheLearned).
+func (r *Runtime) countFill(c *propCache) {
+	c.fills++
+	if jitBuilt && c.fills == maxCacheFills && r.jitOn() {
+		r.jitCacheLearned()
+	}
+}
+
 // propPoly is a site's entries for objects of shapes other than its
 // entry's (propCache.poly).
 type propPoly struct {
@@ -1767,19 +1790,19 @@ func (c *propCache) own(o *Object) (Value, bool) {
 // noteOwn remembers a plain own property a read found at index i of o's
 // table, for own to answer the next object of its shape -- unless the site
 // has met too many shapes to keep trying.
-func (c *propCache) noteOwn(o *Object, i int32) {
+func (r *Runtime) noteOwn(c *propCache, o *Object, i int32) {
 	o.undrop()
 	if s := o.shape; c.fills < maxCacheFills && s != nil && (s.unique || s.loose) && dictSite(c, o) {
 		// A site meeting dictionary objects remembers them all (dictShape),
 		// rather than each one's layout until it gives up.
 		if c.shape != dictShape {
-			c.refill(propCache{shape: dictShape, idx: -1, fills: c.fills + 1}, false)
+			r.fillCache(c, propCache{shape: dictShape, idx: -1, fills: c.fills + 1}, false)
 		}
 		return
 	}
 	if c.fills < maxCacheFills && o.cacheShape() != nil {
 		// Native code searches a small object's own table itself.
-		c.refill(propCache{shape: rememberObj(o), idx: i, fills: c.fills + 1}, false)
+		r.fillCache(c, propCache{shape: rememberObj(o), idx: i, fills: c.fills + 1}, false)
 		return
 	}
 	if s := o.cacheShape(); c.fills >= maxCacheFills && s != nil && o.class == ClassObject {
@@ -1799,7 +1822,7 @@ func (c *propCache) noteOwn(o *Object, i int32) {
 // ownScan is a plain own property of an ordinary object's small table, which
 // the cache then remembers for objects of o's shape -- unless one of the
 // site's other entries (poly) already does, which answers.
-func ownScan(c *propCache, o *Object, key Atom) (Value, bool) {
+func (r *Runtime) ownScan(c *propCache, o *Object, key Atom) (Value, bool) {
 	if p := c.poly; p != nil {
 		if c.fills < maxCacheFills {
 			if e, h := c.polyEntry(o); h == o && !e.getter {
@@ -1818,7 +1841,7 @@ func ownScan(c *propCache, o *Object, key Atom) (Value, bool) {
 	}
 	v, i, ok := plainOwnAt(o, key)
 	if ok {
-		c.noteOwn(o, i)
+		r.noteOwn(c, o, i)
 	}
 	return v, ok
 }
@@ -1945,7 +1968,7 @@ func (r *Runtime) sharedProp(o *Object, key Atom) (Value, bool) {
 	// which a render reads of every element -- found its way up each
 	// time.
 	c := propCache{shape: noShape, ownShape: noShape}
-	r.fillPropCache(&c, o, key, false)
+	r.fillScratch(&c, o, key, false)
 	if c.fills == 0 {
 		return Undefined, false
 	}
@@ -2116,6 +2139,16 @@ func synthesized(c Class, key Atom) bool {
 	return false
 }
 
+// fillScratch is fillPropCache for a cache of no site's -- one a
+// question of the JIT's or a runtime's shared cache fills to learn where
+// o has key -- whose learning teaches no function anything
+// (jitLearnsBack).
+func (r *Runtime) fillScratch(c *propCache, o *Object, key Atom, accessors bool) {
+	learns := r.jitLearnsNow()
+	r.fillPropCache(c, o, key, accessors)
+	r.jitLearnsBack(learns)
+}
+
 // fillPropCache remembers where a property read found key on o, where the
 // read can be remembered: o and the prototypes searched have shapes of
 // classes whose tables are all there is to them for the key, and what is
@@ -2129,7 +2162,7 @@ func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors boo
 		return
 	}
 	if r.dictObject(o) && dictSite(c, o) {
-		r.fillDictCache(c, o, key)
+		r.fillDictCache(c, o, key, c.fills+1)
 		return
 	}
 	if o.class == ClassTypedArray {
@@ -2168,7 +2201,7 @@ func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors boo
 			if depth == 2 {
 				n.p2, n.s2 = up[1], rememberObj(up[1])
 			}
-			c.refill(n, jitBuilt && r.jitOn())
+			r.fillCache(c, n, jitBuilt && r.jitOn())
 			if getter && depth == 0 && jitBuilt && r.jitOn() {
 				// The getter the entry names no object to read from,
 				// noted for the JIT's code.
@@ -2194,11 +2227,9 @@ func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors boo
 			// -- and its code, the baseline tier's, kept probing it and
 			// missing into the handler.
 			if c.shape != nil && c.shape != dictShape {
-				fills := c.fills
-				r.fillDictCache(c, o, key)
-				c.fills = fills
+				r.fillDictCache(c, o, key, c.fills)
 			} else if c.shape == dictShape {
-				c.fills++
+				r.countFill(c)
 			}
 			return
 		}
@@ -2281,7 +2312,7 @@ func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, 
 		return
 	}
 	n := propCache{shape: rememberObj(o), idx: idx, fills: c.fills + 1, p1: o.proto(), p2: holder, cell: cell}
-	c.refill(n, false)
+	r.fillCache(c, n, false)
 	if jitBuilt && r.jitOn() {
 		r.jitNoteChainRead(o, key)
 	}
@@ -2351,7 +2382,7 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 		}
 		if r.dictObject(o) && dictSite(c, o) {
 			if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
-				c.refill(propCache{shape: dictShape, idx: -1, fills: c.fills + 1}, false)
+				r.fillCache(c, propCache{shape: dictShape, idx: -1, fills: c.fills + 1}, false)
 			}
 			return nil
 		}
@@ -2363,7 +2394,7 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 			// can be kept for -- counts as a fill too, so that the site
 			// gives up asking: it had walked the chain again at every write,
 			// after the write's own walk.
-			c.fills++
+			r.countFill(c)
 		}
 	}
 	return nil
@@ -2429,7 +2460,9 @@ func (r *Runtime) verifyStoreCache(c *propCache, o *Object, key Atom) {
 // property, for a read that may not call a getter: an accessor's entry,
 // which cachedGet keeps, is no answer. A cache that has given up leaves the
 // read to the realm's shared cache, as cachedGet's does. It reports false
-// for anything else, and fills nothing of the site's.
+// for anything else, and fills nothing of the site's, but may forget its
+// entry for dictionary objects (dictRead), a learning its caller tells
+// (regFilled) where o may keep its prototype in its table.
 func (r *Runtime) cachedData(c *propCache, o *Object, key Atom) (Value, bool) {
 	if h := c.holder(o); h != nil {
 		if c.getter {
@@ -2523,7 +2556,7 @@ func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Ato
 	const plain = propAccessor | propPrivate | propDeleted | propUninit
 	if o.shape == before {
 		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(plain|propWritable) == propWritable {
-			c.refill(propCache{shape: remember(before), idx: i, fills: c.fills + 1}, jitBuilt && r.jitOn())
+			r.fillCache(c, propCache{shape: remember(before), idx: i, fills: c.fills + 1}, jitBuilt && r.jitOn())
 		}
 		return
 	}
@@ -2539,7 +2572,7 @@ func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Ato
 		if depth == 2 {
 			if jitBuilt && r.jitOn() {
 				// Deeper than the cache holds: noted for the JIT's code.
-				jitNoteDeepAdd(c, before, remember(next), o.proto())
+				r.jitNoteDeepAdd(c, before, remember(next), o.proto())
 			}
 			return
 		}
@@ -2556,7 +2589,7 @@ func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Ato
 	if up[1] != nil {
 		n.s2 = rememberObj(up[1])
 	}
-	c.refill(n, jitBuilt && r.jitOn())
+	r.fillCache(c, n, jitBuilt && r.jitOn())
 }
 
 // verifyPropCache checks a cache's answer against the read it stands for, and

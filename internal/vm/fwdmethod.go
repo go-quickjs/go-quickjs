@@ -28,7 +28,7 @@ func (r *Runtime) fwdCache(cl *closure, site int, o *Object, key Atom) *propCach
 		// filled again at every construction, its fills spent in the
 		// first few hundred of them.
 		if e, _ := t.polyEntry(o); e == nil {
-			r.fillPropCache(t, o, key, false)
+			r.fillScratch(t, o, key, false)
 		}
 	}
 	return t
