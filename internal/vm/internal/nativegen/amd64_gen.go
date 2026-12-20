@@ -42,31 +42,52 @@ func (g *nativeGen) genNil(base int, off int32, n int) {
 	}
 }
 
-// genCopy copies the Values from the address in scratch word src to the
-// one in dst, count of them in scratch word sEnd: each number word
-// plainly, each pointer word where it differs (ptrTo).
+// genCopy moves the window between the stack and the generator's saved
+// values, sEnd registers in all. With the collector idle keep the two
+// addresses and the count in registers. While marking, ptrTo may lose
+// every scratch register, so keep the index in the context.
 func (g *nativeGen) genCopy(dst, src int) {
 	a := g.a
-	loop, done := a.NewLabel(), a.NewLabel()
-	a.StoreImm(RDI, scr(sI), 0)
-	a.Bind(loop)
-	a.Load(RCX, RDI, scr(sI))
-	a.CmpMem(RCX, RDI, scr(sEnd), true)
-	a.Jcc(CondGE, done)
-	a.ShiftImm(Shl, RCX, 4, true)
+	copying, marking, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	g.wbTest(marking, RSI)
+	a.Load(RCX, RDI, scr(sEnd))
+	a.Op(Test, RCX, RCX, true)
+	a.Jcc(CondE, done)
 	a.Load(RDX, RDI, scr(src))
-	a.Op(Add, RDX, RCX, true)
 	a.Load(RAX, RDI, scr(dst))
-	a.Op(Add, RAX, RCX, true)
-	a.Load(R8, RDX, 0)
-	a.Store(RAX, 0, R8)
-	a.Load(RCX, RDX, 8)
-	a.Lea(RAX, RAX, 8)
-	g.ptrTo()
-	a.Load(RCX, RDI, scr(sI))
-	a.OpImm(Add, RCX, 1, true)
-	a.Store(RDI, scr(sI), RCX)
-	a.Jmp(loop)
+	a.Bind(copying)
+	a.LoadVec(0, RDX, 0)
+	a.StoreVec(RAX, 0, 0)
+	a.OpImm(Add, RDX, 16, true)
+	a.OpImm(Add, RAX, 16, true)
+	a.OpImm(Sub, RCX, 1, true)
+	a.Jcc(CondNE, copying)
+	if g.s != nil {
+		a.Jmp(done)
+	}
+	g.outOfLine(func() {
+		a.Bind(marking)
+		loop := a.NewLabel()
+		a.StoreImm(RDI, scr(sI), 0)
+		a.Bind(loop)
+		a.Load(RCX, RDI, scr(sI))
+		a.CmpMem(RCX, RDI, scr(sEnd), true)
+		a.Jcc(CondGE, done)
+		a.ShiftImm(Shl, RCX, 4, true)
+		a.Load(RDX, RDI, scr(src))
+		a.Op(Add, RDX, RCX, true)
+		a.Load(RAX, RDI, scr(dst))
+		a.Op(Add, RAX, RCX, true)
+		a.Load(R8, RDX, 0)
+		a.Store(RAX, 0, R8)
+		a.Load(RCX, RDX, 8)
+		a.Lea(RAX, RAX, 8)
+		g.ptrTo()
+		a.Load(RCX, RDI, scr(sI))
+		a.OpImm(Add, RCX, 1, true)
+		a.Store(RDI, scr(sI), RCX)
+		a.Jmp(loop)
+	})
 	a.Bind(done)
 }
 

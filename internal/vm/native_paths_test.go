@@ -692,6 +692,27 @@ func TestRegNativeExitSlow(t *testing.T) {
 	}
 }
 
+// Keep references at both ends of a generator's window and move them
+// between yields. The saved values and the running frame must agree
+// through both the whole-value copy and the write barrier.
+func TestRegNativeGenWindow(t *testing.T) {
+	// Serial: nativeCheck holds the collector to compare exits.
+	nativeCheck(t, `
+		function* rotate(a, b, c, d, e, f, g, h, i) {
+			for (let n = 0; n < 40; n++) {
+				yield a;
+				let tmp = a;
+				a = b; b = c; c = d; d = e; e = f;
+				f = g; g = h; h = i; i = tmp;
+				yield i;
+			}
+		}
+		let first = {}, last = {}, result = "";
+		for (let v of rotate(first, 2, "3", 4, 5, 6, "7", 8, last))
+			result += v === first ? "a" : v === last ? "z" : v;
+		result`, "")
+}
+
 // TestRegNativeGenStep runs for-of loops over generators of register
 // code, whose steps and yields the native handlers make (genStep,
 // genYield): sums, returns, throws caught in the body, past the loop and

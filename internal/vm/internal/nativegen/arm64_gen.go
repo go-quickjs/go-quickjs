@@ -31,30 +31,48 @@ func (g *armGen) genNil(base int, off int32, n int) {
 	}
 }
 
-// genCopy copies the Values from the address in scratch word src to the
-// one in dst, count of them in scratch word sEnd.
+// genCopy moves the window between the stack and the generator's saved
+// values, sEnd registers in all. With the collector idle keep the two
+// addresses and the count in registers. While marking, ptrTo may lose
+// every scratch register, so keep the index in the context.
 func (g *armGen) genCopy(dst, src int) {
 	a := g.a
-	loop, done := a.NewLabel(), a.NewLabel()
-	a.Store(rCtx, scr(sI), ZR)
-	a.Bind(loop)
-	a.Load(rC, rCtx, scr(sI))
-	g.cmpMem(rC, rCtx, scr(sEnd))
-	a.BCond(GE, done)
-	a.ShiftImm(Lsl, rC, rC, 4, true)
-	a.Load(rD, rCtx, scr(src))
-	a.Op(Add, rD, rD, rC, true)
+	copying, marking, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	g.wbTest(marking)
+	a.Load(rD, rCtx, scr(sEnd))
+	a.Cbz(rD, done, true)
+	a.Load(rC, rCtx, scr(src))
 	a.Load(rW, rCtx, scr(dst))
-	a.Op(Add, rW, rW, rC, true)
-	a.Load(r8, rD, 0)
-	a.Store(rW, 0, r8)
-	a.Load(rC, rD, 8)
-	a.AddImm(rW, rW, 8, true)
-	g.ptrTo()
-	a.Load(rC, rCtx, scr(sI))
-	a.AddImm(rC, rC, 1, true)
-	a.Store(rCtx, scr(sI), rC)
-	a.B(loop)
+	a.Bind(copying)
+	a.LoadQ(0, rC, 0)
+	a.StoreQ(rW, 0, 0)
+	a.AddImm(rC, rC, 16, true)
+	a.AddImm(rW, rW, 16, true)
+	a.AddImm(rD, rD, -1, true)
+	a.Cbnz(rD, copying, true)
+	g.outOfLine(func() {
+		a.Bind(marking)
+		loop := a.NewLabel()
+		a.Store(rCtx, scr(sI), ZR)
+		a.Bind(loop)
+		a.Load(rC, rCtx, scr(sI))
+		g.cmpMem(rC, rCtx, scr(sEnd))
+		a.BCond(GE, done)
+		a.ShiftImm(Lsl, rC, rC, 4, true)
+		a.Load(rD, rCtx, scr(src))
+		a.Op(Add, rD, rD, rC, true)
+		a.Load(rW, rCtx, scr(dst))
+		a.Op(Add, rW, rW, rC, true)
+		a.Load(r8, rD, 0)
+		a.Store(rW, 0, r8)
+		a.Load(rC, rD, 8)
+		a.AddImm(rW, rW, 8, true)
+		g.ptrTo()
+		a.Load(rC, rCtx, scr(sI))
+		a.AddImm(rC, rC, 1, true)
+		a.Store(rCtx, scr(sI), rC)
+		a.B(loop)
+	})
 	a.Bind(done)
 }
 

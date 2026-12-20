@@ -1441,7 +1441,10 @@ allocation; an async function reserves its promise pointer instead.
   `genStep`, `genNext`, `genYield`, `genReturn`): the step pushes next's
   frame and the generator's, copies the window to the stack's top and goes
   on where the resumption goes on; the yield copies it back, pops both and
-  goes on past the step with the value. A throw, a yield with captures open
+  goes on past the step with the value. With the collector idle, both
+  copies move one whole value at a time with the addresses in registers.
+  While marking, the loop saves its index across the barrier for each
+  changed pointer. A throw, a yield with captures open
   on the window, `yield*` and the rest are Go's.
 - **An async function's first run is a call.** A call site of an async
   function that keeps no arguments, has no direct eval and nothing of its
