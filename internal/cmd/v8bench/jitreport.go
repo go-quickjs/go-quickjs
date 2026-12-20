@@ -89,6 +89,9 @@ type jitReportState struct {
 	goCallOps          map[string]uint64
 	nested, levels     uint64
 	levelsMade, putOff uint64
+	// prunes and pruneSteps are RegNativeStats' LearnedPrunes and
+	// LearnedPruneSteps as the last benchmark left them.
+	prunes, pruneSteps uint64
 	ended              map[string]uint64
 	// inlineRefused and inlineRefusedIn are RegNativeStats' InlineRefused
 	// and InlineRefusedIn as the last benchmark left them.
@@ -632,6 +635,13 @@ func (r runtimeOf) Report(name string) {
 			n, rs.Levels-jitReport.levels, rs.LevelsPutOff-jitReport.putOff, rs.LevelsMade-jitReport.levelsMade)
 	}
 	jitReport.nested, jitReport.levels, jitReport.levelsMade, jitReport.putOff = rs.NestedGoCalls, rs.Levels, rs.LevelsMade, rs.LevelsPutOff
+	// The prunes of what calls learned of targets since gone, and the
+	// entries they walked: a count that grows with the runs, not with what
+	// is learned, is a prune made again of what has not changed.
+	if n := rs.LearnedPrunes - jitReport.prunes; n != 0 {
+		fmt.Printf("  jit: prunes of learned calls %d, entries walked %d\n", n, rs.LearnedPruneSteps-jitReport.pruneSteps)
+	}
+	jitReport.prunes, jitReport.pruneSteps = rs.LearnedPrunes, rs.LearnedPruneSteps
 	// The runs of register code that finished in the interpreter, by why
 	// they ended there, where they left and in what function, the most
 	// first.

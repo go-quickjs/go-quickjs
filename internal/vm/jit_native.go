@@ -661,7 +661,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	}
 	// The calls learned whose targets died go before the compile reads
 	// them, and before the entry counts them (learnedCalls).
-	life.pruneTargets()
+	life.pruneTargets(s)
 	e := &jitRegEntry{key: key, life: life, used: s.epoch(), osrAt: osrAt, frameOnly: osrAt == 0 && frameAt != 0 && jitRegCalled(cl, c),
 		learnedCalls: len(life.nativeCalls), learnedSteps: jitGenStepsCount(life.genSteps), fed: jitRegFed(life)}
 	// Its id (jitRegSelf), taken for its compile, given back where the
@@ -5927,6 +5927,11 @@ type RegNativeStats struct {
 	// the function compiled, "why\tscript:line name", counted while the
 	// runtime reports (SetJITReport).
 	InlineRefused, InlineRefusedIn map[string]uint64
+	// LearnedPrunes counts the prunes of what functions' calls learned of
+	// targets that died or were learned again by their code (jitEntry's
+	// pruneTargets), and LearnedPruneSteps the entries the prunes walked:
+	// one prune a cycle of the collector, or a change of what was learned.
+	LearnedPrunes, LearnedPruneSteps uint64
 }
 
 // RegNativeStats reports r's counts (RegNativeStats); zero before any.
@@ -5940,7 +5945,8 @@ func (r *Runtime) RegNativeStats() RegNativeStats {
 		Unwound: s.unwound, Resumed: s.resumed, HostOps: s.regHostCounts(), WholeLeft: s.wholeLeft,
 		TailsGiven: s.tailsGiven, GoCallOps: s.regGoOpsByName(), NestedGoCalls: s.regNestedCalls, Levels: s.regLevelsFound, LevelsMade: s.regLazyMade, LevelsPutOff: s.regLazyLevelsPut,
 		Ended: maps.Clone(s.regEnded), PlainWrites: s.plainWrites,
-		InlineRefused: maps.Clone(s.inlineRefused), InlineRefusedIn: maps.Clone(s.inlineRefusedIn)}
+		InlineRefused: maps.Clone(s.inlineRefused), InlineRefusedIn: maps.Clone(s.inlineRefusedIn),
+		LearnedPrunes: s.learnedPrunes, LearnedPruneSteps: s.learnedPruneSteps}
 }
 
 // jitRegGoKey is what a call of Go register code made made

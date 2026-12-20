@@ -3757,7 +3757,19 @@ code is compiled from whichever closure of it is alive, and a target of a
 call its code can name that died stays learned by its code (`retirable`).
 Let go, the closure a call met next was learned by its object wherever the
 collector had run in between, and AWFY's DeltaBlue ran twice as slow in a
-third of its runs. A closure is inlined where its call checks its object, which fixes
+third of its runs. What died, and a call's learning by its object that one
+by its code has taken the place of, is let go of where the learning is
+read for a compile or added to (`jitEntry`'s `pruneTargets`), once the
+collector has run or a list has changed since the last look
+(`jitPruneMark`) -- a cycle at a time, as V8's collector clears the weak
+feedback it finds dead; ours is a function's lists, each of a site's up to
+`jitCallTargets` an entry, which nothing walks but a prune, where V8's
+slots are the sites'. A prune walks each list once (a map of the first
+learning by its code of each site and code); asked at each call of a
+loop's built-in that stays Go's, it had walked the list from each entry, at
+the 539 learned sites of Web Tooling's prettier's printer a third of its
+steady runs. `RegNativeStats`' `LearnedPrunes`, and `-jitreport`'s
+"prunes of learned calls", count the prunes and their entries. A closure is inlined where its call checks its object, which fixes
 its closure and so the cells of its captured bindings: an inlined frame
 reads and assigns them there (`ssa.InlineSite`'s `Upvalues`), as V8's
 inlined code reads a context it knows, and an assignment has the caller read

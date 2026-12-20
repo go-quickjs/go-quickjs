@@ -10,7 +10,7 @@
 //   - a kind of host exit or call of Go from native code that grew more
 //     than twofold, and the calls of Go from native callees;
 //   - more than twice the runs finished in the interpreter, or the entries
-//     of functions judged slow;
+//     of functions judged slow, or the learned calls' entries pruned;
 //   - the compiles and deoptimizations by reason, and the JIT's counters,
 //     each changed one listed.
 //
@@ -369,6 +369,7 @@ var (
 	reWentOn  = regexp.MustCompile(`, (\d+) went on natively at their loop`)
 	reRoom    = regexp.MustCompile(`^  jit: (\d+) dropped to make room, (\d+) compiles refused it; (\d+) flushed unused`)
 	reNested  = regexp.MustCompile(`^  jit: register calls of Go from native callees (\d+), levels found (\d+), put off (\d+), made for a read (\d+) times`)
+	rePrunes  = regexp.MustCompile(`^  jit: prunes of learned calls (\d+), entries walked (\d+)`)
 	reBridge  = regexp.MustCompile(`^  jit: (\d+) calls entered code by the bridge, (\d+) left to Go for no context free, (\d+) runs Go did not enter`)
 	reIn      = regexp.MustCompile(`^  jit: (\d+) calls of code made by the handlers, (\d+) left to Go, (\d+) runs given a native context, (\d+) times Go ran`)
 	reInWhy   = regexp.MustCompile(`^  jit: (\d+) calls the handlers may make left to Go: (.*)$`)
@@ -483,6 +484,11 @@ func parseFile(b bench, path string) *report {
 		if m := reNested.FindStringSubmatch(l); m != nil {
 			r.counters["calls of Go from native callees"] += num(m[1])
 			r.counters["levels found"] += num(m[2])
+			continue
+		}
+		if m := rePrunes.FindStringSubmatch(l); m != nil {
+			r.counters["prunes of learned calls"] += num(m[1])
+			r.counters["learned entries pruned"] += num(m[2])
 			continue
 		}
 		if m := reBridge.FindStringSubmatch(l); m != nil {
@@ -895,7 +901,7 @@ func flags(b bench, base, tip *report) []flagRow {
 	}
 	kinds("host exit", base.hostExits, tip.hostExits)
 	kinds("finished in interpreter", base.ended, tip.ended)
-	for _, c := range []string{"finished in the interpreter", "calls of Go from native callees", "exits to Go", "guard failures"} {
+	for _, c := range []string{"finished in the interpreter", "calls of Go from native callees", "exits to Go", "guard failures", "learned entries pruned"} {
 		if grew(base.counters[c], tip.counters[c]) {
 			add("total", c, strconv.FormatUint(base.counters[c], 10), fmt.Sprintf("%d (%s)", tip.counters[c], ratio(base.counters[c], tip.counters[c])))
 		}

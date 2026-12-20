@@ -1591,7 +1591,7 @@ func (r *Runtime) jitRegCallSettling(l *jitEntry, c *regCode, rpc int, x jitInli
 			if y.obj != x.obj {
 				met = append(met, y)
 			}
-			l.settling = slices.Delete(l.settling, i, i+1)
+			l.settling = slices.Delete(slices.Clone(l.settling), i, i+1) // anew: jitPruneMark
 			i--
 		}
 	}
@@ -1839,7 +1839,7 @@ func (r *Runtime) jitRegForwardSeen(f *frame, c *regCode, e *jitRegEntry, rpc in
 			if !x.obj.is(o) && !x.dead() {
 				met = append(met, x)
 			}
-			l.settling = slices.Delete(l.settling, i, i+1)
+			l.settling = slices.Delete(slices.Clone(l.settling), i, i+1) // anew: jitPruneMark
 			i--
 		}
 	}

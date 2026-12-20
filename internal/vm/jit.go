@@ -2440,6 +2440,12 @@ type jitState struct {
 	// no key a number that is not an index can be the name of: a shared
 	// layout's keys never change. Weak, as negShapes.
 	negOwn weak.Pointer[shape]
+	// learnedPrunes counts the prunes of a function's learned calls whose
+	// targets died (jitEntry's pruneTargets), and learnedPruneSteps the
+	// entries they walked: a count that grows with a program's runs, not
+	// with what it learns, is a prune made again of what has not changed.
+	// Last, as tailGiven: native code reads no field after them.
+	learnedPrunes, learnedPruneSteps uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

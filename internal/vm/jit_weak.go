@@ -205,6 +205,22 @@ func (w jitWeakClosure) dead() bool { return w.at != 0 && w.p.Value() == nil }
 // -- never written in place, since a snapshot may hold it
 // (jitLearnedByCode).
 func jitLearnedLive(list []jitInline) []jitInline {
+	// first is, of each site's calls learned by their code, the first's
+	// index, by the site and the code (jitByCodeKey), found in one walk:
+	// each entry's own walk of the list had made a prune of n entries n²
+	// steps, and a function of 539 learned sites (one of Web Tooling's
+	// prettier's) spent a third of its steady runs pruning.
+	var first map[jitByCodeKey]int
+	for i := range list {
+		if y := &list[i]; y.byCode && !y.forEach && y.cl.set() {
+			if first == nil {
+				first = map[jitByCodeKey]int{}
+			}
+			if k := y.byCodeKey(); first[k] == 0 {
+				first[k] = i + 1
+			}
+		}
+	}
 	// superseded reports whether list[i] is a call's learning of its
 	// function by its object, or again by its code, where an entry before
 	// it, or one by its code, learned the call by its code: there or not as
@@ -212,16 +228,13 @@ func jitLearnedLive(list []jitInline) []jitInline {
 	// the JIT learns had depended on when the collector ran.
 	superseded := func(i int) bool {
 		x := &list[i]
-		if x.forEach || x.pool != nil || x.via || !x.cl.set() {
+		if first == nil || x.forEach || x.pool != nil || x.via || !x.cl.set() {
 			return false
 		}
-		for j := range list {
-			y := &list[j]
-			if j != i && y.pc == x.pc && y.byCode && !y.forEach && y.cl.fn == x.cl.fn && y.cl.env == x.cl.env && y.cl.realm == x.cl.realm && (!x.byCode || j < i) {
-				return true
-			}
-		}
-		return false
+		// The first by its code of x's key, x's own or one before it where
+		// x is by its code itself.
+		j := first[x.byCodeKey()] - 1
+		return j >= 0 && j != i
 	}
 	changes := func(i int) bool {
 		x := &list[i]
@@ -249,18 +262,69 @@ func jitLearnedLive(list []jitInline) []jitInline {
 	return list
 }
 
+// jitByCodeKey is a learned call's site and the code it calls, of a call
+// learned by its code (jitInline's byCode): its closures' function,
+// environment and realm.
+type jitByCodeKey struct {
+	// pc is the site's, a word wide: a key with no padding hole is
+	// compared as memory, with no equality function of its own.
+	pc             uintptr
+	fn, env, realm uintptr
+}
+
+// byCodeKey is x's site and code.
+func (x *jitInline) byCodeKey() jitByCodeKey {
+	return jitByCodeKey{uintptr(x.pc), x.cl.fn, x.cl.env, x.cl.realm}
+}
+
+// jitPruneMark is what a function's learned calls were as they were last
+// pruned (jitEntry's pruneTargets): the collector's cycle (gcEpoch) and
+// each list's array and length. A target dies only in a cycle, and an
+// entry is superseded only by one added since, which a list adds to its
+// end or makes anew -- an entry is never changed in place, nor a list
+// shortened in place, so that an array's length only grows: the same
+// cycle and the same lists have nothing to prune.
+type jitPruneMark struct {
+	_     [0]func()
+	set   bool
+	epoch uint32
+	lists [3]struct {
+		p *jitInline
+		n int
+	}
+}
+
+// of reports whether m is l's lists' mark at epoch, and marks them so.
+func (m *jitPruneMark) of(l *jitEntry, epoch uint32) bool {
+	same := m.set && m.epoch == epoch
+	for i, list := range [3][]jitInline{l.nativeCalls, l.inlines, l.settling} {
+		p, n := unsafe.SliceData(list), len(list)
+		same = same && m.lists[i].p == p && m.lists[i].n == n
+		m.lists[i].p, m.lists[i].n = p, n
+	}
+	m.set, m.epoch = true, epoch
+	return same
+}
+
 // pruneTargets lets go of the calls l learned whose targets died
 // (jitLearnedLive): its native calls, inlined calls and calls settling.
 // It is asked where the learning is read for a compile and before a
 // call's learning is added to, so that a target the program let go of
-// takes none of a call's jitCallTargets.
-func (l *jitEntry) pruneTargets() {
-	if l == nil || l.jitLearned == nil {
+// takes none of a call's jitCallTargets -- a loop's at each of its calls
+// of a built-in with a callback, which is why a prune of what has not
+// changed since the last is none (jitPruneMark): the loop of prettier's
+// printer, with 539 learned sites, had pruned them at every call. s
+// counts the prunes and their entries (RegNativeStats' LearnedPrunes).
+func (l *jitEntry) pruneTargets(s *jitState) {
+	if l == nil || l.jitLearned == nil || l.pruned.of(l, gcEpoch.Load()) {
 		return
 	}
+	s.learnedPrunes++
+	s.learnedPruneSteps += uint64(len(l.nativeCalls) + len(l.inlines) + len(l.settling))
 	l.nativeCalls = jitLearnedLive(l.nativeCalls)
 	l.inlines = jitLearnedLive(l.inlines)
 	l.settling = jitLearnedLive(l.settling)
+	l.pruned.of(l, l.pruned.epoch)
 }
 
 // jitTargetsOf is what e's calls are decided to make, natively or inlined,

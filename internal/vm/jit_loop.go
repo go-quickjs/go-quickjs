@@ -76,7 +76,7 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 		return
 	}
 	l := r.jitRegLearnedFor(f, e)
-	l.pruneTargets()
+	l.pruneTargets(r.jit)
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
 		if int(x.pc) != rpc || !x.forEach {

@@ -135,6 +135,9 @@ type jitLearned struct {
 	// nativeCalls are the calls the code makes natively, or will when
 	// compiled again, each with the function it was seen to call.
 	nativeCalls []jitInline
+	// pruned is what the last pruneTargets left: nothing to prune until
+	// the collector has run or a list has changed.
+	pruned jitPruneMark
 	// genericCalls are the calls, by register pc, that met at an exit a
 	// function native callers never call -- a built-in, a bound function
 	// -- past those they call natively: Go calls such a function from
