@@ -2019,14 +2019,11 @@ func (r *Runtime) reduceArray(this Value, args []Value, backwards bool) (Value, 
 		return Undefined, r.throwTypeError("%s of an empty array with no initial value", name)
 	}
 
-	// The arguments are the same every time, so the list they go in is
-	// made once rather than per element: a callee may not keep it, any
-	// more than it may keep the interpreter's own stack.
-	var argv [4]Value
 	ready := r.regCallbackOf(cb, Undefined)
 	if ready != nil {
 		defer ready.end()
 	}
+	argv, direct := reduceArgs(ready, Obj(a.o))
 	for ; k < a.n; k++ {
 		i := k
 		if backwards {
@@ -2044,11 +2041,14 @@ func (r *Runtime) reduceArray(this Value, args []Value, backwards bool) (Value, 
 		if !present {
 			continue
 		}
-		argv[0], argv[1], argv[2], argv[3] = acc, el, Float(float64(i)), Obj(a.o)
 		if ready != nil {
+			argv[0], argv[1] = acc, el
+			if ready.c.params > 2 {
+				argv[2] = Float(float64(i))
+			}
 			acc, err = ready.call(argv[:])
 		} else {
-			acc, err = r.callDirect(cb, Undefined, argv[:])
+			acc, err = r.reduceDirect(cb, direct, acc, el, i, Obj(a.o))
 		}
 		if err != nil {
 			return Undefined, err

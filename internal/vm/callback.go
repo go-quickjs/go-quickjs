@@ -137,6 +137,14 @@ func elementArgs(ready *regCallback, receiver Value) ([3]Value, *[3]Value) {
 	return [3]Value{2: receiver}, nil
 }
 
+// reduceArgs is elementArgs with the accumulator before the element.
+func reduceArgs(ready *regCallback, receiver Value) ([4]Value, *[4]Value) {
+	if ready == nil {
+		return [4]Value{}, new([4]Value)
+	}
+	return [4]Value{3: receiver}, nil
+}
+
 // call calls the callback with args, as callDirect would, and returns what
 // it returns.
 func (cb *regCallback) call(args []Value) (Value, error) {
@@ -252,4 +260,13 @@ func (cb *regCallback) end() {
 	r.stackTop = cb.saved
 	*cb = regCallback{next: r.cbFree}
 	r.cbFree = cb
+}
+
+// reduceDirect gives a reducer that can inspect its arguments all four
+// values on each call. Keep the heap writes out of the loops.
+//
+//go:noinline
+func (r *Runtime) reduceDirect(cb Value, args *[4]Value, acc, el Value, i int64, receiver Value) (Value, error) {
+	args[0], args[1], args[2], args[3] = acc, el, Float(float64(i)), receiver
+	return r.callDirect(cb, Undefined, args[:])
 }

@@ -88,3 +88,32 @@ func TestCallbackTreeRest(t *testing.T) {
 		t.Errorf("the arrow a built-in called is not one callDirect runs on its tree (treeRest)")
 	}
 }
+
+// A reducer sees the original index in either direction. A reducer that
+// keeps its arguments gets all four even with only two parameters.
+func TestReduceCallbackArguments(t *testing.T) {
+	t.Parallel()
+	const src = `
+		function check(a, method) {
+			const saved = [];
+			const byIndex = a[method]((s, x, i, receiver) =>
+				s + (receiver === a ? x + i : -1), "");
+			a[method](function(s, x) {
+				saved.push(arguments);
+				return s + x;
+			}, 0);
+			return byIndex + "/" + saved.map(args =>
+				[args.length, args[0], args[1], args[2], args[3] === a].join(":")).join(",");
+		}
+		const out = [];
+		for (const a of [[2, 5], new Uint8Array([2, 5])]) {
+			out.push(check(a, "reduce"), check(a, "reduceRight"));
+		}
+		out.join("|")`
+	const pair = "26/4:0:2:0:true,4:2:5:1:true|62/4:0:5:1:true,4:5:2:0:true"
+	for _, native := range []bool{false, true} {
+		if _, got := regGoTableRuntime(t, src, native); got != pair+"|"+pair {
+			t.Fatalf("native %v: got %q, want %q", native, got, pair+"|"+pair)
+		}
+	}
+}

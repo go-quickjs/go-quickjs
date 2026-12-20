@@ -38,21 +38,25 @@ func (rt *Runtime) typedArrayReduce(this Value, args []Value, reversed bool, nam
 		}
 		acc, k = t.getElem(i), 1
 	}
-	var argv [4]Value
 	ready := rt.regCallbackOf(cb, Undefined)
 	if ready != nil {
 		defer ready.end()
 	}
+	argv, direct := reduceArgs(ready, this)
 	for ; k < n; k++ {
 		i := k
 		if reversed {
 			i = n - 1 - k
 		}
-		argv[0], argv[1], argv[2], argv[3] = acc, t.getElem(i), Int(i), this
+		el := t.getElem(i)
 		if ready != nil {
+			argv[0], argv[1] = acc, el
+			if ready.c.params > 2 {
+				argv[2] = Int(i)
+			}
 			acc, err = ready.call(argv[:])
 		} else {
-			acc, err = rt.callDirect(cb, Undefined, argv[:])
+			acc, err = rt.reduceDirect(cb, direct, acc, el, int64(i), this)
 		}
 		if err != nil {
 			return Undefined, err
