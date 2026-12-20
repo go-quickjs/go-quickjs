@@ -1629,6 +1629,29 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Bind(withMiss)
 		g.withAbsent()
 	})
+	// Like regWithPop, shorten the slice without changing a scope
+	// captured by a closure. At the last scope clear both roots.
+	h(bytecode.RWithPop, func() {
+		more := a.NewLabel()
+		if g.s != nil {
+			a.Jmp(g.exit)
+			return
+		}
+		a.Load(RSI, RDI, ncDepth)
+		a.CmpMem(RSI, RDI, ncFramed, true)
+		a.Jcc(CondG, g.exit)
+		a.Load(RSI, RDI, ncNF)
+		a.Load(RCX, RSI, offFWith+8)
+		a.OpImm(Sub, RCX, 1, true)
+		a.Jcc(CondB, g.exit)
+		a.Store(RSI, offFWith+8, RCX)
+		a.Jcc(CondNE, more)
+		a.Store(RDI, scr(sNF), RSI)
+		g.genNil(sNF, offFWith, 3)
+		g.genNil(sNF, off("frame.scope"), 1)
+		a.Bind(more)
+		g.next()
+	})
 	// Keep the earlier handlers and their out-of-line code in place.
 	if g.s == nil && v.has(bytecode.RYield) {
 		a.Bind(mapStep)

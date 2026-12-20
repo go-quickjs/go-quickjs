@@ -1812,6 +1812,9 @@ it resumes the typed table (internal/jit/README.md, "Typed code").
   cached miss for the name in its shape's index. They write only the
   found flag. A possible hit leaves the whole lookup to Go, including
   the check of `Symbol.unscopables` and the call's receiver.
+  On a frame Go has made, `with_pop` shortens the slice without
+  overwriting a captured scope. At the last scope it clears both
+  the slice and the frame's own scope slot through the write barrier.
 
 ## Code layout
 

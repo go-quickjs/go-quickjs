@@ -1739,5 +1739,32 @@ func TestRegNativeWithAbsent(t *testing.T) {
 		var e = read(o, 1, fallback);
 		[sum, a, b, c, d, e, hits].join()
 	`
-	nativeCheck(t, reads+changes, reads+"String(sum)", bytecode.RWithGet, bytecode.RWithGetThis)
+	nativeCheck(t, reads+changes, reads+"String(sum)", bytecode.RWithGet, bytecode.RWithGetThis, bytecode.RWithPop)
+}
+
+// Closing an inner scope must leave the outer one visible and both
+// scopes intact for a closure that outlives the frame.
+func TestRegNativeWithPop(t *testing.T) {
+	// Serial: nativeCheck holds the collector to count exits.
+	const src = `
+		function read(a, b, fail) {
+			let f, outer;
+			with (a) {
+				try {
+					with (b) {
+						f = () => x + y;
+						if (fail) throw 1;
+					}
+				} catch (e) { if (e !== 1) throw e }
+				outer = x;
+			}
+			return [outer, f];
+		}
+		let sum = 0;
+		for (let i = 0; i < 300; i++) {
+			let pair = read({x: i, y: 3}, {x: 7}, i & 1);
+			sum += pair[0] + pair[1]();
+		}
+		String(sum)`
+	nativeCheck(t, src, src, bytecode.RWithPop)
 }

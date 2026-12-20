@@ -1389,6 +1389,25 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.Bind(withMiss)
 		g.withAbsent()
 	})
+	// Like regWithPop, shorten the slice without changing a scope
+	// captured by a closure. At the last scope clear both roots.
+	h(bytecode.RWithPop, func() {
+		more := a.NewLabel()
+		a.Load(r8, rCtx, ncDepth)
+		g.cmpMem(r8, rCtx, ncFramed)
+		a.BCond(GT, g.exit)
+		a.Load(rS, rCtx, ncNF)
+		a.Load(rC, rS, offFWith+8)
+		a.Cbz(rC, g.exit, true)
+		a.AddImm(rC, rC, -1, true)
+		a.Store(rS, offFWith+8, rC)
+		a.Cbnz(rC, more, true)
+		a.Store(rCtx, scr(sNF), rS)
+		g.genNil(sNF, offFWith, 3)
+		g.genNil(sNF, off("frame.scope"), 1)
+		a.Bind(more)
+		g.next()
+	})
 	// Keep the earlier handlers and their out-of-line code in place.
 	if v.has(bytecode.RYield) {
 		a.Bind(mapStep)

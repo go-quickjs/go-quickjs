@@ -147,6 +147,7 @@ func init() {
 		unsafe.Offsetof((*frame)(nil).pc) != 40 ||
 		unsafe.Offsetof((*frame)(nil).regKind) != 44 ||
 		unsafe.Offsetof((*frame)(nil).savedSP) != 216 ||
+		unsafe.Offsetof((*frame)(nil).scope) != 224 ||
 		unsafe.Offsetof((*frame)(nil).this) != 48 ||
 		unsafe.Offsetof((*frame)(nil).thisRef) != 160 ||
 		unsafe.Offsetof((*frame)(nil).withScopes) != 176 ||
