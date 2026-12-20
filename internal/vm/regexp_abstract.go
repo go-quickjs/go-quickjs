@@ -1140,55 +1140,61 @@ func replacedPieces(j *subject, spans []int, width int, pieces []templatePiece, 
 	if count > (len(parts)-1)/(1+len(pieces)) {
 		return nil
 	}
-	var units int64
+	var units, size int64
 	for _, p := range pieces {
 		if p.kind == pieceText {
 			units += int64(wtf8.Count(template[p.lo:p.hi]))
+			size += int64(p.hi - p.lo)
 		}
 	}
 	units *= int64(count)
-	// Each match contributes at most one gap and one slice per piece.
-	// The final slot is for the tail after the last match.
-	n := 0
-	addSubject := func(lo, hi int) bool {
-		if lo >= hi {
-			return true
+	size *= int64(count)
+	// Visit the gap before each match as its first piece. After the
+	// last match only the gap to the end of the subject remains.
+	n, next := 0, 0
+	end := j.len()
+	for {
+		hi := end
+		var caps []int
+		var todo []templatePiece
+		if len(spans) != 0 {
+			caps = spans[:width]
+			todo = pieces
+			hi = caps[0]
 		}
-		if j.ascii {
-			parts[n] = j.bytes[lo:hi]
-		} else {
-			if j.inPair(lo) || j.inPair(hi) {
-				return false
+		lo := next
+		for i := -1; i < len(todo); i++ {
+			if i >= 0 {
+				p := todo[i]
+				if p.kind == pieceText {
+					parts[n] = template[p.lo:p.hi]
+					n++
+					continue
+				}
+				lo, hi = p.span(caps, end, gl)
 			}
-			parts[n] = j.sliceWhole(lo, hi)
-		}
-		units += int64(hi - lo)
-		n++
-		return true
-	}
-	next := 0
-	for len(spans) != 0 {
-		caps := spans[:width]
-		if !addSubject(next, caps[0]) {
-			return nil
-		}
-		for _, p := range pieces {
-			if p.kind == pieceText {
-				parts[n] = template[p.lo:p.hi]
-				n++
-			} else if !addSubject(p.span(caps, j.len(), gl)) {
-				return nil
+			if lo >= hi {
+				continue
 			}
+			var t string
+			if j.ascii {
+				t = j.bytes[lo:hi]
+			} else {
+				if j.inPair(lo) || j.inPair(hi) {
+					return nil
+				}
+				t = j.sliceWhole(lo, hi)
+			}
+			parts[n] = t
+			n++
+			units += int64(hi - lo)
+			size += int64(len(t))
+		}
+		if caps == nil {
+			break
 		}
 		next = caps[1]
 		spans = spans[width:]
-	}
-	if !addSubject(next, j.len()) {
-		return nil
-	}
-	var size int64
-	for _, t := range parts[:n] {
-		size += int64(len(t))
 	}
 	if size > maxStringLength {
 		return nil

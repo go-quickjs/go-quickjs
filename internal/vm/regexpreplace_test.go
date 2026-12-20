@@ -442,6 +442,12 @@ func TestRegExpReplacePieceBoundaries(t *testing.T) {
 			if (result !== want || result.length !== want.length)
 				throw Error(JSON.stringify(result));
 		}
+		// Unmatched captures, adjacent matches and a tail after the last match.
+		check("λaβba😀".replace(/(a)|(b)/g, "«$2$1$1»"), "λ«aa»β«b»«aa»😀");
+		// Thirty captures and two gaps fill the buffer. One more spills.
+		for (const n of [30, 31]) {
+			check("界x😀".replace(/(x)/, "$1".repeat(n)), "界" + "x".repeat(n) + "😀");
+		}
 		for (const n of [1, 2, 8, 64, 512]) {
 			const pad = "界".repeat(n);
 			check((pad + hi).replace(/(.)$/, "$1" + lo), pad + "😀");
