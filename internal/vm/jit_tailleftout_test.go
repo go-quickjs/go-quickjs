@@ -383,6 +383,33 @@ func TestJITTailCallOfSeveralLeavesInlinedFrameOut(t *testing.T) {
 	`, `use(k)`, `(() => { let r = 0; for (let i = 0; i < 400; i++) r += use(i) + many[i % 5].norm(i); return r })()`)
 }
 
+// A call of more functions in tail position in an inlined frame than the
+// call holds (ssa.CallSite's Generic): deep in the stack, with the frame
+// left out, a function past those it holds is called through its link
+// (mir's genericCheck), as the call's sites' are -- Prefixes' normalize,
+// this.decl(prop).normalize(prop) of autoprefixer's many Declaration
+// classes, had left native code at each such function deep in the
+// stack, 11,700 times a run over eight of Web Tooling's tools. Each
+// function here has code by the deep rounds -- one the warm-up's deep
+// run met with none left there, and was compiled for its native callers
+// -- one with none still leaving: a call no handler makes for a level
+// left out.
+func TestJITTailCallOfManyLeavesInlinedFrameOut(t *testing.T) {
+	t.Parallel()
+	tailLeftOutRoundsForTest(t, `
+	"use strict"
+	const w = [3, 5, 7, 9]
+	class D { norm(k) { if (k < 0) throw new Error("d" + k); return (k * w[k & 3] + 4) % 1009 } }
+	class E extends D { norm(k) { if (k < 0) throw new Error("e" + k); return k * w[k & 1] % 1013 + 2 } }
+	class F extends D { norm(k) { if (k < 0) throw new Error("f" + k); return k + w[k & 3] } }
+	class G extends D { norm(k) { if (k < 0) throw new Error("g" + k); return k * 2 + w[k & 3] } }
+	class H extends D { norm(k) { if (k < 0) throw new Error("h" + k); return k % 17 + w[k & 3] } }
+	class I extends D { norm(k) { if (k < 0) throw new Error("i" + k); return k * w[k & 3] % 23 } }
+	const kinds = [new D(), new E(), new F(), new G(), new H(), new I()]
+	function use(k) { return kinds[(k & 7) % 6].norm(k) }
+	`, `use(k)`, `(() => { let r = 0; for (let i = 0; i < 600; i++) r += use(i); return r })() + deep(40)`)
+}
+
 // A call in tail position in an inlined frame of another form than the
 // frame's own call -- a method's body calling a function plainly, a plain
 // call's calling a method -- deep in the stack, is made natively with the

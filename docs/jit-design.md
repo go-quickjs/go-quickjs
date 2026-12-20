@@ -4382,6 +4382,43 @@ the bridge's own cost, below).
    `jitRegRunTopAt` skipped whole): its key's compares and the header's
    reads cost nearly what the validation they replace costs, too little
    for a cache of pointers to keep coherent.
+   The rest, in eight steps, the owner's decision of 2026-12-20, each
+   landed alone with its gates and timing, R1 and R6 first: R1 the
+   inlined frames' deep calls in tail position; R2 the entry word naming
+   a function's best code, the bridge and Go's entries gone (V8's
+   JSEntry), with R4 one context for the runtime; R3 `jitIn` gone, a
+   callback a call through the entry word; R5 a frame's own deep calls in
+   tail position whatever the callee -- through `call` and `apply`, a
+   bound function unwrapped natively as V8's Call builtin unwraps a
+   JSBoundFunction, a built-in by Go with the frame given up; R6 the call
+   of Go's glue, native code writing the level's exit frame and the
+   site's fixed answers, the built-in's frame made only for one flagged
+   as reading its caller's; R7 the levels found and put off, read from
+   the record chain once R2 to R4 make every level a frame of the loop;
+   R8 the docs and the census. Counted before them (one run of every Web
+   Tooling tool, a process each, at `1568f7bb0`): 264,000 host exits at
+   calls in tail position over the 18 tools -- 93,100 from inlined
+   frames, 92,100 of a frame's own call of a function with no code,
+   30,300 of one with code the frame does not jump to, 32,400 through
+   `call` or `apply`, 13,100 of other built-ins, 3,000 of bound
+   functions -- and the call path's Go side 2 to 6% of a tool's CPU, 3 to
+   5% of ssr's Render and Octane's PdfJS, under 1% elsewhere.
+   *R1, first step, done:* a left-out call of more functions than its
+   site holds (`ssa.CallSite`'s `Generic`) calls one past them through
+   its link (internal/jit/README.md, the frame's `tailDeep`), where it
+   had left at each: Prefixes' `normalize` inlined in autoprefixer's
+   checker, 11,700 of the inlined frames' 43,500 exits over eight tools
+   (`TestJITTailCallOfManyLeavesInlinedFrameOut`). Its second step is
+   the build that inlines a closure the root gives a callee, which plans
+   no left-out path (autoprefixer's `up` in `reduceSpaces`, 25,900).
+   The approved design had the left-out call take that closure "as an
+   operand as any other": it cannot, for in that build the closure is
+   not made -- its value is its template, which Go makes the closure
+   from at an exit (`calledClosures`, `unmadeAlone`) -- and making it on
+   the deep path alone would make a second object at a later exit or
+   deep turn, where the interpreter has one. The closure is to be made
+   where a left-out call first takes it, once an invocation, the made
+   closure taking the template's place after.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

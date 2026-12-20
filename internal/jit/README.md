@@ -6441,11 +6441,17 @@ the state at the frame's own call -- its caller waiting for the frame's
 answer, which is the callee's -- and its callee's level takes the
 depth the frame's would have (`mir`'s `callSkip`), so that the frames
 Go makes of it, at an exit, a call of Go or a stack trace, are the
-interpreter's, the given frame not among them. Every way that call is not
-made natively -- a callee without code native callers call, a check that
-fails -- leaves at the frame's own state at the call, where the
-interpreter gives the frame up itself, never through a call of Go, which
-would make the frame. The call made natively goes on at the join with the
+interpreter's, the given frame not among them. A call that has met more
+functions than it holds (`ssa.CallSite`'s `Generic`) calls one past them
+through its link, as a generic call from the frame does (`mir`'s
+`genericCheck`): left out, Prefixes' normalize, of autoprefixer's many
+Declaration classes, had left at each function past those it held,
+11,700 times a run over eight of Web Tooling's tools. Every way that
+call is not made natively -- a callee without code native callers call,
+a check that fails, a function the generic check does not take -- leaves
+at the frame's own state at the call, where the interpreter gives the
+frame up itself, never through a call of Go, which would make the frame,
+nor through the handlers' `linkIn`, which no level left out reaches. The call made natively goes on at the join with the
 frame's code where the stack is shallow -- unless a value escape analysis
 keeps out of the heap meets it there: escape analysis drops that path as
 it drops an entry's (its `deepJoin`, `syncEntries`), the call returning to

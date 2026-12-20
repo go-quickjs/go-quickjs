@@ -6461,7 +6461,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	checked := c.a.NewLabel()
 	// As amd64's: past its sites, any other function (genericCheck), from
 	// the root's frame or an inlined one's.
-	gen := generic && leftOut == nil && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
 	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
@@ -6641,9 +6641,9 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.genericCheck(v, site, genTargets, checked, miss)
 		}
 		c.a.Bind(miss)
-		if c.callSkip != 0 {
+		if c.callSkip != 0 && leftOut == nil {
 			// As amd64's: from an inlined frame, on past the checks,
-			// marked Go's, for the call's state.
+			// marked Go's, for the call's state; one left out leaves.
 			c.movImm(a64B, uint64(genTargets+1))
 			c.a.Store(c.kvr(), c.hvo(abi.LevelCallTarget), a64B)
 			c.a.B(checked)
@@ -6906,7 +6906,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	if gen {
 		// As amd64's: its frame made as its link says.
 		none := c.a.NewLabel()
-		if c.callSkip != 0 {
+		if c.callSkip != 0 && leftOut == nil {
 			// As amd64's: one the generic check did not take, Go's.
 			c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallTarget))
 			c.a.CmpImm(a64A, int64(genTargets+1), true)

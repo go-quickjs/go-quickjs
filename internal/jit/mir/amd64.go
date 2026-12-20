@@ -3818,9 +3818,13 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	growUsed := false
 	// Past its sites, any other function, through its link
 	// (genericCheck), from the root's frame or an inlined one's, its
-	// callee's the next context (nextCtx). A forwarding
-	// call's too, register code's (genWindowForward).
-	gen := generic && leftOut == nil && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+	// callee's the next context (nextCtx) -- one left out at a call in
+	// tail position too, its frame the callee's caller's, as for its
+	// sites' functions: the call of several classes' methods deep in the
+	// stack, Prefixes' normalize inlined in autoprefixer's checker, had
+	// left at each function past them. A forwarding call's too, register
+	// code's (genWindowForward).
+	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 16 && c.enc.HintSlotSize == 32
 	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
 	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
@@ -4037,11 +4041,12 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.genericCheck(v, site, genTargets, checked, miss)
 		}
 		c.a.Bind(miss)
-		if c.callSkip != 0 {
+		if c.callSkip != 0 && leftOut == nil {
 			// Made from an inlined frame, Go's call makes the frames of
 			// the call's state (the VM's jitGoFrameCall), which the call
 			// writes past its checks: on there, marked Go's, where the
-			// generic case's dispatch sends it to Go's call.
+			// generic case's dispatch sends it to Go's call. One left out
+			// leaves (goCall's exit), as its misses do.
 			c.a.StoreImm(c.kvr(), c.hvo(abi.LevelCallTarget), int32(genTargets+1))
 			c.a.Jmp(checked)
 		} else {
@@ -4350,7 +4355,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// A function none of them is (genericCheck): its frame made as its
 		// link says, read from its link at run time.
 		none := c.a.NewLabel()
-		if c.callSkip != 0 {
+		if c.callSkip != 0 && leftOut == nil {
 			// A function the generic check did not take, from an inlined
 			// frame: Go's call, its state written (above).
 			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallTarget))
