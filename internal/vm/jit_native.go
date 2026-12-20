@@ -935,8 +935,16 @@ func (r *Runtime) jitRegCompileOnce(cl *closure, c *regCode, p *ir.Program, rc *
 	f.CheckPasses = r.jitTest.ssaChecked
 	jitRegShape(f, p, cl, c)
 	jitRegLap(mir.PhaseBuild)
+	built := f.NumValues()
 	ssa.Optimize(f)
 	jitRegLap(mir.PhaseOptimize)
+	// The values built, and those numbered by the optimizations' end: the
+	// work the two phases' times are for, the same of every build of the
+	// same compiles, which -jitcompile's runs of two revisions may not be.
+	if t := mir.Timing; t != nil {
+		t.Steps[mir.PhaseBuild] += int64(built)
+		t.Steps[mir.PhaseOptimize] += int64(f.NumValues())
+	}
 	if cross != nil {
 		code, err := mir.CompileARM64(f, r.jit.enc)
 		cross(jitFunctionOf(c.fn), code, err)

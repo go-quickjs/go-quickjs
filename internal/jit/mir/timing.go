@@ -62,7 +62,10 @@ type Times struct {
 	Compiles int
 	// Steps are each phase's steps in the loops whose length is not the
 	// item's own (core's steps): work, where Ticks are time, for a test
-	// that the work is linear in the function's size.
+	// that the work is linear in the function's size. PhaseBuild's and
+	// PhaseOptimize's, which a repeated compile alone counts
+	// (JITCompileRepeat), are the values built and the values numbered by
+	// the optimizations' end.
 	Steps [NumPhases]int64
 	// Bytes and Objects are what the repeated compiles allocated on the
 	// heap, which the first compile of each, whose code is kept, is not
