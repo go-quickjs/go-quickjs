@@ -1287,8 +1287,8 @@ type RHandler struct {
 func (rc *RegCode) HandlerAt(pc int) *RHandler {
 	for i := range rc.Handlers {
 		h := &rc.Handlers[i]
-		for j := 0; j+1 < len(h.Ranges); j += 2 {
-			if uint32(pc) >= h.Ranges[j] && uint32(pc) < h.Ranges[j+1] {
+		for ranges := h.Ranges; len(ranges) >= 2; ranges = ranges[2:] {
+			if uint32(pc) >= ranges[0] && uint32(pc) < ranges[1] {
 				return h
 			}
 		}
