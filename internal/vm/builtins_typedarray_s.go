@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"math"
 	"slices"
-	"unsafe"
 )
 
 // typedArrayReduce runs reduce and, reversed, reduceRight, name being the
@@ -653,7 +652,7 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 	case first.IsObject():
 		// From an iterable when it has one, and from the array-like protocol
 		// otherwise -- the same order Array.from uses.
-		var items typedSource
+		var items *typedSource
 		method, err := r.getValueProp(first, r.atoms.internSymbol(r.wellKnown.iterator))
 		if err != nil {
 			return Undefined, err
@@ -673,11 +672,10 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 				t.storePrimitives(elems)
 				return Obj(o), nil
 			} else {
-				collected := r.newTypedSource()
-				if err := r.iterateWith(first, method, collected.add); err != nil {
+				items = r.newTypedSource()
+				if err := r.iterateWith(first, method, items.add); err != nil {
 					return Undefined, err
 				}
-				items = *collected
 			}
 		} else {
 			// The array-like path allocates from the reported length before it
@@ -867,106 +865,6 @@ func (t *typedArrayData) storePrimitives(vals []Value) {
 			binary.LittleEndian.PutUint64(b[i*8:], bits)
 		}
 	}
-}
-
-// typedSource collects the values an iterable gives a typed array before
-// the view is made, as IterableToList does: the constructor's and from's.
-// They are Go slices, which the memory limit's walk cannot see, so they are
-// charged to the limit as they grow (charge); and they are bounded as a buffer is,
-// at maxBufferLength bytes of values (maxTypedSourceLength), so that an
-// iterable that never ends is a RangeError in a runtime without a limit
-// too, rather than the end of the process. The iterable is not asked how
-// long it is: the refusal has to come from the count.
-//
-// The values are kept in chunks of typedSourceChunk, not in one slice
-// grown by copying: near the bound such a slice needed a block of 1.25
-// times its length beside the one it was copied from, each a block larger
-// than any the heap had freed, and a 32-bit process's address space -- 2
-// GB on Windows -- had none left at 1.47 GB of heap, 0.6 GB of it live,
-// where the RangeError was due (TestTypedArrayFromEndlessIterable, in
-// internal/vm's run on Windows/386).
-type typedSource struct {
-	r       *Runtime
-	chunks  [][]Value // completed chunks
-	current []Value
-	// n is how many values the chunks hold, and held the bytes they take.
-	n, held int64
-	// charged is what of held was charged, as of the heap's measurement
-	// numbered epoch.
-	charged int64
-	epoch   uint16
-}
-
-// typedSourceChunk is how many values a typedSource's chunk holds: its
-// first grows to it, as a slice does, so that a short source takes little,
-// and the next are made whole.
-const typedSourceChunk = 1 << 16
-
-// maxTypedSourceLength is how many values a typedSource holds at most:
-// maxBufferLength bytes of them on a 64-bit platform, and an eighth of that
-// on a 32-bit one, whose address space, 2 to 4 GB for all the process
-// holds, could not hold 2 GiB of values, and the process would end there
-// instead.
-const maxTypedSourceLength = maxBufferLength >> ((8 - unsafe.Sizeof(uintptr(0))) * 3 / 4) / int64(unsafe.Sizeof(Value{}))
-
-func (r *Runtime) newTypedSource() *typedSource {
-	return &typedSource{r: r}
-}
-
-// add appends v, the iterable's next value.
-func (c *typedSource) add(v Value) error {
-	if c.n >= maxTypedSourceLength {
-		return c.r.throwRangeError("the typed array length is too large")
-	}
-	if len(c.current) == typedSourceChunk {
-		c.chunks = append(c.chunks, c.current)
-		c.current = make([]Value, 0, typedSourceChunk)
-		c.held += typedSourceChunk * valueSize
-	}
-	had := cap(c.current)
-	c.current = append(c.current, v)
-	c.held += int64(cap(c.current)-had) * valueSize
-	c.n++
-	return c.charge()
-}
-
-// charge charges what the chunks hold, each builderChunk more, as
-// chargeElems charges an array a built-in fills: a measurement of the heap
-// made since the last charge, by the interrupt check, which no value lets
-// reach the chunks, let go of what had been charged for them, which is
-// charged again. Charged by their growth alone, chunks a measurement had
-// let go of each time were never over a limit: under 8 MB an iterable that
-// never ends ran to the count's RangeError, 256 MiB of values.
-func (c *typedSource) charge() error {
-	m := c.r.meter
-	if m == nil || c.held-c.charged < builderChunk {
-		return nil
-	}
-	from := c.charged
-	if c.epoch != m.epoch {
-		from = 0
-	}
-	err := c.r.chargeValue(Undefined, c.held-from, c.held)
-	c.charged, c.epoch = c.held, m.epoch
-	return err
-}
-
-// each calls f with each value the source gave, in order, and its index.
-func (c *typedSource) each(f func(i int, v Value) error) error {
-	i := 0
-	for k := 0; k <= len(c.chunks); k++ {
-		chunk := c.current
-		if k < len(c.chunks) {
-			chunk = c.chunks[k]
-		}
-		for _, v := range chunk {
-			if err := f(i, v); err != nil {
-				return err
-			}
-			i++
-		}
-	}
-	return nil
 }
 
 // allocTypedArrayChecked allocates a view's buffer, refusing a length that
@@ -1805,11 +1703,12 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 			if !isCallable(method) {
 				return Undefined, rt.throwTypeError("Symbol.iterator is not a function")
 			}
+			values, checked, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped)
+			if ok && !mapped {
+				return rt.typedArrayFromValues(this, values, checked)
+			}
 			items := rt.newTypedSource()
-			if values, checked, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped); ok {
-				if !mapped {
-					return rt.typedArrayFromValues(this, values, checked)
-				}
+			if ok {
 				items.current = values
 				items.n = int64(len(values))
 			} else {
@@ -1832,7 +1731,7 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 			// conversions as a dense array. Keep longer lists in chunks:
 			// joining them would need room for the whole list twice.
 			if !mapped && len(items.chunks) == 0 {
-				return rt.typedArrayFromValues(this, items.current, typedSnapshot)
+				return rt.typedArrayFromValues(this, items.last(), typedSnapshot)
 			}
 			res, t, err := rt.typedArrayResultFor(this, items.n)
 			if err != nil {

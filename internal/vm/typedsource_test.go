@@ -60,3 +60,33 @@ func TestTypedArraySourceAcrossChunks(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+// An iterable must finish before its values are converted, including
+// when the first chunk outgrows the space on the stack.
+func TestTypedArraySourceFirstChunk(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		function* source(n) {
+			let done = false;
+			for (let i = 0; i < n; i++)
+				yield {valueOf() { return done ? i + 1 : -1; }};
+			done = true;
+		}
+		const size = `+strconv.Itoa(len(typedSource{}.first))+`;
+		[0, 1, size - 1, size, size + 1, 2 * size + 1].every(n => {
+			const a = new Int32Array(source(n));
+			const b = Int32Array.from(source(n));
+			const c = Int32Array.from(source(n), (x, i) => +x + i);
+			return a.length === n && b.length === n && c.length === n &&
+				a.every((x, i) => x === i + 1 && b[i] === x && c[i] === x + i);
+		})
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.IsBool() || !v.BoolValue() {
+		t.Fatalf("typed array source order: %v", v)
+	}
+}
