@@ -4962,7 +4962,16 @@ the bridge's own cost, below).
     of Are We Fast Yet's 618 and 232 of the micro-benchmarks' 1,976
     (`compilediff native`); `jitdiff` over every suite flags nothing but
     Crypto's `bnCompareTo`, whose state flips between two runs of one
-    build.
+    build. Timed on the Ryzen 5 3600 (four placements, with the JIT): the
+    micro-benchmarks 0.997 by the geometric mean, `try_finally` -15.1%,
+    `math_clz32` -12.6%, `loop_elements` -12.5%, `array_for` -11.6%,
+    `string_charcode_custom` -10.9%, none slower at every placement but
+    `append_keep_each` (+5.8%, its compiles unchanged and its
+    instructions the same: placement); the V8 suite +1.0%, all of it
+    Splay's 0.7 ms (its instructions and cycles the same), Octane +0.6%,
+    Are We Fast Yet -0.1%, DeltaBlue -2.1 and -3.2%; the compiles
+    (`-jitcompile 10`) a value built -1.0% to +2.8%, the optimizations
+    -0.7% to +2.5%.
 16. **A loop's accumulator moved at its back edge:** the allocator's
     pairs of a phi and an input (`allocate`'s join) are checked with
     closed intervals, so a header's phi and the value computed from it
