@@ -3279,8 +3279,12 @@ its answer with no need to read a second unit. A rope or an uncached
 variable-width string goes to Go out of line (`ssa.GoCharCode`), which
 flattens the string or makes its units, as the interpreter's `charCodeAt`
 does, and gives the unit back: no exit, nothing learned, nothing counted,
-so the reads after it are native code's own, as V8's optimized code reads
-a sequential string's unit inline and calls its runtime's
+so the reads after it are native code's own. The first two reads within
+eight units of either end of a string make no units: Go finds the
+character from that end (`nearPoint`), since a program that asks a long
+text's first or last character would pay two bytes a unit for one answer.
+A third such read, or one farther in, makes them. V8's optimized code
+likewise reads a sequential string's unit inline and calls its runtime's
 `StringCharCodeAt`, which can neither throw nor deoptimize, for any other
 representation. How a string is held is no reason to leave native code: it
 varies with what made the string, and with memos of joins that hand back a

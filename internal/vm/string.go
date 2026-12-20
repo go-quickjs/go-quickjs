@@ -68,7 +68,8 @@ type String struct {
 	// while it is building, and which stays when it is read; ropes is how
 	// many appends in a row have made a rope (strAppend) or, past strRooted,
 	// the size of the root of a cut under a memory limit (keptCut), which is
-	// never building, so that the two never meet. They fill the struct to
+	// never building. On a flat string with neither use it can count
+	// the first reads near an end (nearPoint). The fields fill the struct to
 	// the 48 bytes aux's comment is about.
 	tailed bool
 	ropes  uint8
@@ -913,6 +914,14 @@ func (s *String) CharCodeAt(i int) int {
 	if s.threeByteUnits() {
 		return s.threeByteUnit(i)
 	}
+	if s.aux == nil {
+		if c := s.nearPoint(i); c >= 0 {
+			if c > 0xffff {
+				c, _ = utf16.EncodeRune(c)
+			}
+			return int(c)
+		}
+	}
 	return int(s.cachedUnits()[i])
 }
 
@@ -928,6 +937,11 @@ func (s *String) CodePointAt(i int) rune {
 	}
 	if s.threeByteUnits() {
 		return rune(s.threeByteUnit(i))
+	}
+	if s.aux == nil {
+		if c := s.nearPoint(i); c >= 0 {
+			return c
+		}
 	}
 	u := s.units()
 	c := rune(u[i])

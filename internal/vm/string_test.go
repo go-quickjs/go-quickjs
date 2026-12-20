@@ -992,3 +992,31 @@ func TestStringThreeByteUnits(t *testing.T) {
 		}
 	}
 }
+
+func TestStringNearPoint(t *testing.T) {
+	t.Parallel()
+	units := []uint16{'a', 0xd800, 'é', 0xd83d, 0xde00, '界', 0xdc00, 'z'}
+	units = append(units, units...)
+	units = append(units, units...)
+	for i, u := range units {
+		s := fromUnits(units)
+		want := rune(u)
+		if i+1 < len(units) {
+			if c := utf16.DecodeRune(want, rune(units[i+1])); c != 0xfffd {
+				want = c
+			}
+		}
+		if got := s.CodePointAt(i); got != want {
+			t.Fatalf("point %d: got %x, want %x", i, got, want)
+		}
+		if got := s.CharCodeAt(i); got != int(u) {
+			t.Fatalf("unit %d: got %x, want %x", i, got, u)
+		}
+		if near := i < 8 || len(units)-i <= 8; near != (s.units16() == nil) {
+			t.Fatalf("unit %d: near %v, cached %v", i, near, s.units16() != nil)
+		}
+		if s.CodePointAt(i) != want || s.units16() == nil {
+			t.Fatalf("unit %d: repeated read did not use the code units", i)
+		}
+	}
+}

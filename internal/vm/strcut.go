@@ -23,11 +23,11 @@ import (
 // rule by being half of its parent each time, so a shared cut records its
 // root's size, rounded up to a power of two, as a log2 in the byte ropes also
 // is. The rounding is up, so that half of it is at least half of the root.
-// The byte is free on these strings: strAppend reads it only on a string with
-// building set, which is a rope it made itself, and a cut is flat and is never
-// building; and it writes it only on such a rope. No other code and no native
-// code reads it (the JIT's offsets are ropes-free: jit_ssa.go's String
-// fields). strRooted's bit keeps strAppend's small counts, which a string from
+// The byte is free on these strings: strAppend and the JIT's string routines
+// read it only on a string with building set, which one of them made, and a
+// cut is flat and is never building; and nearPoint, which counts a flat
+// string's first reads near its ends in it, starts only from 0 and so leaves
+// a size alone. strRooted's bit keeps their small counts, which a string from
 // a runtime without a limit may still have, from being taken for a size.
 //
 // s = s.slice(1) in a loop stays linear: it shares until it is below half,

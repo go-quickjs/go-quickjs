@@ -245,9 +245,9 @@ jobs:
       # The JIT's compiles on the process's workers, which share a compile
       # with the runtime's goroutine (WithJITBackground): its tests, and the
       # differential tests that compile in the background among their
-      # settings.
+      # settings; and runtimes that run one program at once.
       - name: Test compiling in the background
-        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential' ./internal/vm .
+        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential|ConcurrentRuntimes' ./internal/vm .
 
       # The WebAssembly JIT's optimizing tier compiling on the process's
       # workers, its code placed while other code runs.
