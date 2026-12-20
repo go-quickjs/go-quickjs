@@ -5346,8 +5346,9 @@ or the exception to the frame's handlers, never the call made again.
 **What native code makes first.** Of an instruction run whole, native code
 makes what its site's feedback has it make itself
 (`jitRegFeedback`'s `NativeCalls` for a whole Host, `regWholeSite`): an
-object's spread by the layouts Go has copied (`ssa.CallSite`'s `Copies`)
--- of a source with a record of its index keys of one word too, its names
+object's spread by the layouts Go has copied (`ssa.CallSite`'s `Copies`;
+below, "A spread's copy"), of a source with a record of its index keys of
+one word too, its names
 by the layouts and a copy of its record: the word, and its values in
 values of the pool's room taken from the entry's pool, which Go fills
 (mir's `copyRecord`, the VM's `jitFillRecords`), the room in the object's
@@ -5382,6 +5383,15 @@ interpreter's addition with its feedback (`addMark`), a conversion's
 `valueOf` or `toString` running with the frame, and gives the sum to the
 call's keep cell, or, where native code cannot go on, to the
 instruction's register at the exit, the conversion not run again.
+
+**A spread's copy.** The layouts say which of the source's slots hold the
+values to copy (mir's `copyProps`). Where those are its first slots in
+order, which is what an object with no hidden or deleted property has,
+their count is in the entry (`abi.CopyBlock`), and while the collector is
+idle a loop copies them in succession, a whole value at a time, both
+addresses in registers. Any other source, and any while the collector
+marks, is gathered slot by slot, each pointer stored through the barrier
+while marking. `TestJITSpreadConsecutiveSlots`.
 
 For a call with one spread argument, `jitRegSpreadCall` reads the callee,
 receiver and array from the compiled operands when the array has dense

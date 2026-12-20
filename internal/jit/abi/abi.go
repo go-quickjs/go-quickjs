@@ -3046,6 +3046,7 @@ const (
 	CopyTo         = 16
 	CopySlots      = 24
 	CopyRec        = 48
+	CopyBlock      = 52 // the slot count when the slots are 0, 1, ... in order, else 0
 	CopyPool       = 56
 )
 

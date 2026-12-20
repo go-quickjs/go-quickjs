@@ -11325,9 +11325,27 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.Load(a64A, a64A, c.enc.ObjectProps)
 	c.a.Store(a64Ctx, vals, a64A)
 	c.a.Load(a64B, a64Ctx, entry)
+	loop, done := c.a.NewLabel(), c.a.NewLabel()
+	if !marking {
+		// Consecutive slots need no gather. Keep both cursors in
+		// registers and leave dst past the values for copyRecord.
+		gather, block := c.a.NewLabel(), c.a.NewLabel()
+		c.a.LoadU32(a64C, a64B, abi.CopyBlock)
+		c.a.Cbz(a64C, gather, false)
+		c.a.Load(a64B, a64Ctx, dst)
+		c.a.Bind(block)
+		c.a.LoadQ(a64F0, a64A, 0)
+		c.a.StoreQ(a64B, 0, a64F0)
+		c.a.AddImm(a64A, a64A, 16, true)
+		c.a.AddImm(a64B, a64B, 16, true)
+		c.a.AddImm(a64D, a64D, -1, true)
+		c.a.Cbnz(a64D, block, true)
+		c.a.Store(a64Ctx, dst, a64B)
+		c.a.B(done)
+		c.a.Bind(gather)
+	}
 	c.a.Load(a64C, a64B, abi.CopySlots)
 	c.a.Store(a64Ctx, next, a64C)
-	loop, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Cbz(a64D, done, true)
 	c.a.Bind(loop)
 	c.a.Load(a64A, a64Ctx, next)

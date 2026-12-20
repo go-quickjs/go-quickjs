@@ -315,7 +315,7 @@ type jitCopyEntry struct {
 	src, from, to *shape
 	slots         []int32
 	rec           int32
-	_             int32
+	block         int32 // number of values if slots are 0, 1, ... in order
 	pool          *abi.ObjectPool
 }
 
@@ -327,6 +327,7 @@ var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.from) - abi.CopyFrom]struct{
 var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.to) - abi.CopyTo]struct{}{}
 var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.slots) - abi.CopySlots]struct{}{}
 var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.rec) - abi.CopyRec]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.block) - abi.CopyBlock]struct{}{}
 var _ [0]struct{} = [unsafe.Offsetof(jitCopyEntry{}.pool) - abi.CopyPool]struct{}{}
 
 // jitCopySlot is where an object spread of a source of layout src into a
@@ -459,6 +460,13 @@ func (r *Runtime) jitCopyLearn(t, o *Object, from *shape, n int) {
 		remember(to)
 	}
 	e := jitCopyEntry{src: o.shape, from: from, to: t.shape, slots: c.slots, rec: rec}
+	e.block = int32(len(c.slots))
+	for i, slot := range c.slots {
+		if int(slot) != i {
+			e.block = 0
+			break
+		}
+	}
 	if rec != 0 {
 		e.pool = &abi.ObjectPool{Room: uint64(room)}
 		jitFillRecords(e.pool)

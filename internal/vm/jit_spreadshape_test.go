@@ -32,3 +32,57 @@ func TestJITSpreadByLayout(t *testing.T) {
 		release()
 	}
 }
+
+// A hidden property between two enumerable ones breaks the run of slots.
+// The spread must still copy the last property's reference, not the hidden
+// one's, including when the target already has a property.
+func TestJITSpreadConsecutiveSlots(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	regBothMarkingParallel(t, func(t *testing.T) {
+		for _, hidden := range []bool{false, true} {
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			r.SetJITWarmUp(1, 1)
+			setup := `var src = {a: 3, b: "middle", c: {}};
+				function spread(n) {
+					var out;
+					for (var i = 0; i < n; i++) out = {x: i, ...src};
+					return [Object.keys(out), out.x, out.a, out.b, out.c === src.c].join("|");
+				}`
+			want, block := "x,a,b,c|499|3|middle|true", int32(3)
+			if hidden {
+				setup += `Object.defineProperty(src, "b", {enumerable: false});`
+				want, block = "x,a,c|499|3||true", 0
+			}
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			p := compileForTest(t, "spread(500)")
+			for range 4 {
+				v, err := r.Run(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			}
+			learned := false
+			if c := r.jit.copies; c != nil {
+				for i := range c {
+					if e := &c[i]; e.src != nil && e.src.n == 3 && e.from.n == 1 {
+						learned = true
+						if e.block != block {
+							t.Fatalf("slots %v: block %d, want %d", e.slots, e.block, block)
+						}
+					}
+				}
+			}
+			if !learned {
+				t.Fatalf("hidden %v: no spread learned", hidden)
+			}
+		}
+	})
+}
