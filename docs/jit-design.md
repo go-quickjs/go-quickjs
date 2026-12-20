@@ -4839,6 +4839,36 @@ the bridge's own cost, below).
     to be fixed: those passes' work per value back to the base's, about 5
     points of the optimization's time, the rest being the code the rotated
     loops add.
+
+    *Measured per value* (`-jitcompile 200`, which now counts the values
+    each build made: two revisions' runs of a program compile different
+    functions and values, Mandreel 100 compiles and 78,737 values at
+    a7e053458, 103 and 86,863 at the branch's base; a Threadripper PRO
+    9985WX), the optimizations' microseconds per thousand values built,
+    at a7e053458, the peeling decision's parent (872f2aa19^), the peeling
+    decision (872f2aa19), the sinking past the header's parent
+    (90c2976d2^), the sinking (90c2976d2) and the branch's base:
+
+    | program | a7e053458 | 872f2aa19^ | 872f2aa19 | 90c2976d2^ | 90c2976d2 | base | over a7e053458 |
+    |---|---|---|---|---|---|---|---|
+    | Typescript | 242.9 | 256.9 | 254.9 | 254.7 | 259.5 | 261.5 | +7.7% |
+    | Mandreel | 148.0 | 158.9 | 158.2 | 156.5 | 163.8 | 164.1 | +10.9% |
+    | zlib | 152.3 | 158.2 | 157.1 | 154.3 | 159.3 | 159.6 | +4.8% |
+    | PdfJS | 322.2 | 337.3 | 341.1 | 344.6 | 352.0 | 354.6 | +10.0% |
+    | Gameboy | 162.9 | 155.6 | 159.6 | 160.3 | 164.9 | 166.9 | +2.5% |
+
+    The peeling decision is neutral per value: it makes 6% (Mandreel) to
+    18% (zlib) fewer values at the same time each. The sinking past the
+    header adds 1.9 to 4.6% a value on every program (`sinkLoopBoxes`
+    and `markedLoops`, some 3% of the optimizations' time at the base).
+    The rest, 3 to 7% a value, came before the peeling decision, spread
+    over many passes (`simplify`, `unboxPhis`, `rewriteChain`,
+    `intPhiUses`, `knownFacts`, `truncInts`, `removeDead`), each some
+    percent. Mandreel's and PdfJS's tenth is the regression to remove:
+    the optimizations a value back within about 5% of a7e053458's on
+    every program, each trim judged by instructions a value (`GOGC=off`,
+    `GOMAXPROCS=1`, whose counts repeat where the times vary by a tenth
+    between identical runs) and confirmed by `-jitcompile`.
 15. **A loop's counter typed from its start, step and bound:** an
     int32 step (`OpAddI32Ov`, `OpSubI32Ov`) exits where it overflows
     even where the loop's test proves it cannot -- `for (i = n1; i >= 0;
