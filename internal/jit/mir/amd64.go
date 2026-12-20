@@ -5377,6 +5377,20 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.setG(v, scratchA)
 		return
 	}
+	if site.Go == ssa.GoClosure && site.Deep {
+		// The root's closure left unmade, made where a call left out
+		// takes it (ssa.CallSite's Deep): natively from its pool, or else
+		// the call's exit, where the interpreter makes it -- never Go's
+		// call, which makes a closure at the root's instruction on the
+		// root's frame.
+		stub := c.stubLabel(v.State, exitKind(v.Aux))
+		if site.Pool == 0 {
+			c.a.Jmp(stub)
+			return
+		}
+		c.closureTake(v, site, stub)
+		return
+	}
 	if site.Go == ssa.GoClosure && site.Pool != 0 {
 		// Natively from its pool where it can be (closureTake), by Go
 		// otherwise, which fills the pool again.

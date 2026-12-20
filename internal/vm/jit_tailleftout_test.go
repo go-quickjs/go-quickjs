@@ -410,6 +410,136 @@ func TestJITTailCallOfManyLeavesInlinedFrameOut(t *testing.T) {
 	`, `use(k)`, `(() => { let r = 0; for (let i = 0; i < 600; i++) r += use(i); return r })() + deep(40)`)
 }
 
+// leftOutGivenSetup is autoprefixer's up and checker as reduceSpaces
+// gives up its callback: reduce makes a closure and gives it to up,
+// inlined, whose call of checker in tail position calls it. In a build
+// that inlines the closure the root gives, which it then does not make,
+// deep in the stack the call of checker is made natively with up's frame
+// left out, the closure made there first (ssa's leftOutMakes). The
+// callback's guard on its operand leaves native code where a round gives
+// a string, below the call left out, after the closure was made; probe
+// throws from inside it.
+const leftOutGivenSetup = `
+	"use strict"
+	const arr = [1, 2, 3, 4, 5, 6, 7, 8]
+	const strs = ["1", "2", "3", "4", "5", "6", "7", "8"]
+	function group(a, at) {
+		let index = at
+		const checker = function checker(step, callback) {
+			index += step
+			while (index >= 0 && index < a.length) {
+				if (callback(a[index]) === true) return true
+				index += step
+			}
+			return false
+		}
+		return { up: function up(callback) { return checker(-1, callback) } }
+	}
+	function reduce(i, k, a) {
+		let stop = 0
+		group(a, i).up(function (x) { if (k < 0) throw new Error("r" + k); stop += x; return stop > k })
+		return stop
+	}
+	function work(k, a) { let n = 0; for (let i = 0; i < 40; i++) n += reduce(i % 8, k, a); return n }
+	function down(n, k, a) { if (n === 0) { const s = work(k, a); return s } const r = down(n - 1, k, a); return r }
+	function probe(n) { try { return down(n, -1 - n, arr) } catch (e) { return e.stack } }
+	function deep(n, a) { let r = ""; for (let i = 0; i < 4; i++) r += down(n, 5 + i, a) + ","; return r }
+`
+
+// A call in tail position in an inlined frame that takes a closure the root
+// gives a callee and does not make: deep in the stack, the closure is made
+// where the call takes it, once, and named made by the call's state, so
+// that the callee, the frames Go makes if it leaves native code and an
+// exit all have the one object -- autoprefixer's up, inlined in
+// reduceSpaces with the callback reduceSpaces gives it, had left native
+// code there at every call, 25,900 times a run over eight of Web
+// Tooling's tools, and the code compiled for its first runs had been
+// judged slow by them. No call in tail position leaves native code in the
+// deep rounds; every answer -- a round's string callbacks leaving native
+// code below the call, probe's stack traces -- is the interpreter's,
+// idle, under the stress budgets and with baseline code alone.
+func TestJITLeftOutCallMakesGivenClosure(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// What reduce's compiles made: the closures made where a call left
+	// out takes them, and those calls whose state names the template in
+	// the made one's place.
+	var mu sync.Mutex
+	makes, stale := 0, 0
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			if fn.Name != "reduce" {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, b := range f.Blocks {
+				var made []*ssa.Value
+				for _, v := range b.Values {
+					if v.Op == ssa.OpCall && len(v.Calls()) == 1 && v.Calls()[0].Go == ssa.GoClosure && v.Calls()[0].Deep {
+						makes++
+						made = append(made, v)
+					}
+					if v.Op != ssa.OpCall || !v.LeavesFrame() || len(made) == 0 {
+						continue
+					}
+					for _, m := range made {
+						named := false
+						for i := range v.State.Len() {
+							if x := v.State.Slot(i); x != nil && x.Op == ssa.OpKept && len(x.Args) == 2 && x.Args[1] == m {
+								named = true
+							}
+						}
+						if !named {
+							stale++
+						}
+					}
+				}
+			}
+		}
+	})
+	var warms, rounds, probes []string
+	for _, a := range []string{"arr", "arr", "arr", "strs", "arr"} {
+		for n := 0; n <= 40; n += 8 {
+			warms = append(warms, `deep(`+strconv.Itoa(n)+`, `+a+`)`)
+		}
+	}
+	for range 10 {
+		for n := 36; n <= 44; n += 4 {
+			rounds = append(rounds, `deep(`+strconv.Itoa(n)+`, arr)`)
+		}
+	}
+	for n := 24; n <= 44; n += 4 {
+		probes = append(probes, `probe(`+strconv.Itoa(n)+`)`, `deep(`+strconv.Itoa(n)+`, strs)`, `deep(`+strconv.Itoa(n)+`, arr)`)
+	}
+	r := jitAgreesForTest(t, leftOutGivenSetup, warms...)
+	before := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT]
+	jitRunRoundsLikeInterpForTest(t, r, leftOutGivenSetup, rounds...)
+	if n := r.jit.regHostOps[bytecode.RCallWT] + r.jit.regHostOps[bytecode.RCallMWT] - before; n != 0 {
+		t.Errorf("the deep rounds left native code %d times at a call in tail position", n)
+	}
+	jitRunRoundsLikeInterpForTest(t, r, leftOutGivenSetup, probes...)
+	mu.Lock()
+	if makes == 0 {
+		t.Error("no compile of reduce made its closure where a call left out takes it")
+	}
+	if stale != 0 {
+		t.Errorf("%d calls left out name the template where the closure they take was made", stale)
+	}
+	mu.Unlock()
+	all := append(append(append([]string{}, warms...), rounds...), probes...)
+	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}} {
+		jitAgreesForTestWith(t, c, leftOutGivenSetup, all...)
+	}
+	t.Run("baseline", func(t *testing.T) {
+		t.Parallel()
+		setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier, c.jit.baselineOnly = true, true })
+		jitAgreesForTest(t, leftOutGivenSetup, all...)
+	})
+}
+
 // A call in tail position in an inlined frame of another form than the
 // frame's own call -- a method's body calling a function plainly, a plain
 // call's calling a method -- deep in the stack, is made natively with the

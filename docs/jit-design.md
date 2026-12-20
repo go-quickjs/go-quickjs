@@ -4408,17 +4408,30 @@ the bridge's own cost, below).
    its link (internal/jit/README.md, the frame's `tailDeep`), where it
    had left at each: Prefixes' `normalize` inlined in autoprefixer's
    checker, 11,700 of the inlined frames' 43,500 exits over eight tools
-   (`TestJITTailCallOfManyLeavesInlinedFrameOut`). Its second step is
-   the build that inlines a closure the root gives a callee, which plans
-   no left-out path (autoprefixer's `up` in `reduceSpaces`, 25,900).
+   (`TestJITTailCallOfManyLeavesInlinedFrameOut`): 1,310 fewer exits to
+   Go a run in every tool. *R1, second step, done:* the build that
+   inlines a closure the root gives a callee (autoprefixer's `up` in
+   `reduceSpaces`, 25,900 of the 43,500) plans the path left out too.
    The approved design had the left-out call take that closure "as an
-   operand as any other": it cannot, for in that build the closure is
+   operand as any other": it could not, for in that build the closure is
    not made -- its value is its template, which Go makes the closure
-   from at an exit (`calledClosures`, `unmadeAlone`) -- and making it on
-   the deep path alone would make a second object at a later exit or
-   deep turn, where the interpreter has one. The closure is to be made
-   where a left-out call first takes it, once an invocation, the made
-   closure taking the template's place after.
+   from at an exit (`calledClosures`, `unmadeAlone`) -- and made on the
+   deep path alone it would be a second object at a later exit or deep
+   turn, where the interpreter has one. It is made where the left-out
+   call takes it, natively from its pool or else the call leaves at its
+   state (`leftOutMakes`, `CallSite`'s `Deep`), and the made closure
+   takes the template's place in the call's operands, its state and the
+   slots past it (`TestJITLeftOutCallMakesGivenClosure`); a template
+   merged with a made closure, which a second such call or a loop's
+   would meet, is refused as a closure seen. Counted: 3,234 fewer exits
+   to Go a run in every tool (esprima 7,022 to 3,788, acorn 11,900 to
+   8,665), nothing else changed in any suite (`jitdiff`); a repro of
+   `reduceSpaces` called 41 frames deep ran 72 ms a round, its code
+   judged slow by its exits, and runs 2.3 ms now, 1.8 shallow (a Ryzen 5
+   3600).
+   The second step adds work only to a build that inlines a closure the
+   root gives: the compiles' steps of Octane's Mandreel, zlib and PdfJS
+   (`-jitcompile 10`) are the same at both sides of it.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

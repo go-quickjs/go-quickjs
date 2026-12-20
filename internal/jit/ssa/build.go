@@ -2629,6 +2629,13 @@ type CallSite struct {
 	// stack, the call of Go is made there too (OpTailSelf's TailGo), Go
 	// giving the frame up.
 	TailBuiltin bool
+	// Deep, of a closure Go makes (GoClosure), marks the root's closure
+	// planning left unmade (calledClosures), made where a call made
+	// natively with its inlined frame left out takes it (leftOutMakes):
+	// natively from its pool, or else the call leaves at its state --
+	// never by Go's call, which makes a closure on the root's frame, at
+	// the root's instruction, where the make is in a callee's.
+	Deep bool
 	// GoWindow, of a call of Go of a function, plain or a method's (Go's
 	// GoCall), says the call learned a built-in it calls directly: its
 	// operands go to the callee's window past the VM's stack's top, in
@@ -4643,6 +4650,11 @@ type builder struct {
 	// closure; madeCalls the closures their inlining leaves unmade.
 	called    map[int]int
 	madeCalls map[int]*MadeCallback
+	// leftOutMade are the closures of madeCalls made where a call made
+	// natively with its inlined frame left out takes one (leftOutMakes):
+	// each the make's value and the closure's PC, which unmadeAlone takes
+	// for the closure's own.
+	leftOutMade []leftOutMake
 	// typedArrays are the global reads whose bindings held typed arrays,
 	// each the element type plus one (GlobalSite's TypedKind), or typedAny
 	// (GlobalSite's Typed), and the reads of captured bindings that did
@@ -6841,10 +6853,11 @@ var errUnmadeSeen = errors.New("ssa: a closure not made is seen")
 
 // unmadeAlone checks, in a second build, each closure planning left unmade
 // that the root makes and only calls (unmakeCalled): its values -- the
-// template its slot holds, and phis merging nothing but those -- are used
-// by nothing but frame states and its initialization's check, and every
-// call inlined of it with no check of its callee (closureFrames) calls
-// one of them. The first build found so, but where it left a callee's
+// template its slot holds, and phis merging nothing but those and the
+// closure made where a call left out takes it (leftOutMakes), which may
+// be used as any object is -- are used by nothing but frame states and
+// its initialization's check, and every call inlined of it with no check
+// of its callee (closureFrames) calls one of them. The first build found so, but where it left a callee's
 // calls of what it is given to exits, it built nothing past them -- a
 // parameter assigned after its call, a closure given on to another call
 // in the loop's turn -- which this one does.
@@ -6856,7 +6869,7 @@ func (b *builder) unmadeAlone() error {
 	// The values that are each made closure, and those that may be in its
 	// home without being another's: by ID, marked with the closure's
 	// stamp, so that the tables are made once, whatever the closures.
-	var set, also []int32
+	var set, also, made []int32
 	stamp := int32(0)
 	for pc0 := range b.madeCalls {
 		tmpl := b.made[pc0]
@@ -6882,9 +6895,14 @@ func (b *builder) unmadeAlone() error {
 		// ran loads (resumeCopies).
 		home := calledHome(p, pc0, b.f.FrameLocals)
 		if set == nil {
-			set, also = b.f.int32List(b.f.nextID), b.f.int32s(b.f.nextID)
+			set, also, made = b.f.int32List(b.f.nextID), b.f.int32s(b.f.nextID), b.f.int32s(b.f.nextID)
 		}
 		stamp++
+		for _, m := range b.leftOutMade {
+			if m.pc0 == pc0 && m.v.ID < len(made) {
+				made[m.v.ID] = stamp
+			}
+		}
 		var phis []*Value
 		for _, blk := range b.f.Blocks {
 			for _, v := range blk.Values {
@@ -6908,7 +6926,7 @@ func (b *builder) unmadeAlone() error {
 					continue
 				}
 				for _, a := range v.Args {
-					if set[a.ID] != stamp && also[a.ID] != stamp && !copies.holds(a, set, stamp) {
+					if set[a.ID] != stamp && also[a.ID] != stamp && made[a.ID] != stamp && !copies.holds(a, set, stamp) {
 						set[v.ID] = 0
 						changed = true
 						break
@@ -6932,7 +6950,7 @@ func (b *builder) unmadeAlone() error {
 			}
 		}
 		for _, fr := range closes {
-			if fr.callee == nil || fr.callee.ID >= len(set) || set[fr.callee.ID] != stamp {
+			if fr.callee == nil || fr.callee.ID >= len(set) || set[fr.callee.ID] != stamp && made[fr.callee.ID] != stamp {
 				return errUnmadeSeen
 			}
 		}
@@ -7258,10 +7276,11 @@ func (b *builder) leavesOut(fr *frame) bool {
 	if fr == b.root || fr.parent == nil || fr.site.Construct || !fr.site.Window || fr.at < 0 || fr.at >= len(fr.parent.p.Code) {
 		return false
 	}
-	if b.provisional || b.given != nil {
-		// A build that inlines a closure the root gives a callee, which it
-		// does not make (calledClosures, unmadeAlone): the call made
-		// natively would take the closure, made.
+	if b.provisional {
+		// A first build, which makes no code to run: its exits at the calls
+		// of what callees are given find the closures the root gives them.
+		// A second build's call made natively takes such a closure made
+		// (leftOutMakes).
 		return false
 	}
 	call := &fr.parent.p.Code[fr.at]
@@ -13750,6 +13769,11 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 	if calls[0].Table != 0 {
 		calls = b.tableCall(blk, calls, b.read(a, blk))
 	}
+	if b.cur != b.root && frameCallable(calls[0]) && in.Tail && b.isThrough(blk) && len(b.madeCalls) != 0 {
+		// Made with its frame left out (below), of a closure the root
+		// gives a callee and does not make: made first.
+		b.leftOutMakes(blk, args, gd)
+	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
 	f.cache(call).Calls, call.Index = calls, b.callKeepAt(pc)
 	if !calls[0].InstanceOf && !calls[0].TypeOf && b.cur == b.root {
@@ -13780,6 +13804,111 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 	if b.hasCells() {
 		b.reloadAfterCall(blk)
 	}
+}
+
+// leftOutMake is a closure of the root's planning left unmade, made where a
+// call made natively with its inlined frame left out takes it
+// (leftOutMakes): the make's value and the closure's PC.
+type leftOutMake struct {
+	v   *Value
+	pc0 int
+}
+
+// leftOutMakes makes, in blk, a call's block made natively with its
+// inlined frame left out deep in the stack (frame's tailDeep), each
+// closure among the call's operands args that the root gives a callee and
+// planning left unmade (madeCalls): its value is its template, which Go
+// makes the closure from at an exit, and a callee called natively would
+// be given the template. The closure is made there -- natively from its
+// pool, or else the call leaves at its state, as its misses do (CallSite's
+// Deep) -- and takes the template's place in args, in every slot of the
+// call's state (gd's, which the call is made with: its exits', and the
+// frames' Go makes of the levels below if the callee leaves native code,
+// InlineCache's CallState) and in the slots' values past the call, so
+// that the callee, an exit and the code after the call all have the one
+// object the interpreter has: autoprefixer's up, given reduceSpaces'
+// callback, inlined there, had left native code at its call of checker
+// in tail position at every call deep in the stack, its frame not left
+// out.
+//
+// Only the template itself, the value its instruction left: one merged
+// with a made one -- a second such call, a loop's -- the closure maybe
+// made already, is not made again, and unmadeAlone refuses the build, as
+// a closure seen.
+func (b *builder) leftOutMakes(blk *Block, args []*Value, gd *guarder) {
+	var st *FrameState
+	for i, v := range args {
+		pc0, ok := b.unmadeTemplate(v)
+		if !ok {
+			continue
+		}
+		m := b.leftOutMake(blk, pc0, gd)
+		if m == nil {
+			continue
+		}
+		for j := i; j < len(args); j++ {
+			if args[j] == v {
+				args[j] = m
+			}
+		}
+		if st == nil {
+			// The state the makes exit at, the templates in it, copied for
+			// the call.
+			s := gd.state()
+			st = b.f.newState(FrameState{PC: s.PC, Depth: s.Depth, Site: s.Site, Inline: s.Inline, Args: s.Args, Virtual: s.Virtual})
+			st.shareSlots(s)
+			st.n = s.n
+			b.f.openEdit()
+		}
+		for k := range st.n {
+			if st.Slot(k) == v {
+				b.f.setSlot(st, k, m)
+				b.write(k, blk, m)
+			}
+		}
+		b.leftOutMade = append(b.leftOutMade, leftOutMake{v: m, pc0: pc0})
+	}
+	if st != nil {
+		gd.st = st
+	}
+}
+
+// unmadeTemplate reports whether v is the template of a closure the root
+// gives a callee and planning left unmade (madeCalls), as the root's
+// instruction leaves it, and its PC.
+func (b *builder) unmadeTemplate(v *Value) (int, bool) {
+	if v.Op != OpLoadCell || len(v.Args) != 1 || v.Args[0].Op != OpConstCell {
+		return 0, false
+	}
+	for pc0 := range b.madeCalls {
+		if tmpl := b.made[pc0]; tmpl != 0 && v.Args[0].Const.Bits == uint64(tmpl) {
+			return pc0, true
+		}
+	}
+	return 0, false
+}
+
+// leftOutMake is the closure the root makes at pc0, made in blk at a call
+// left out (leftOutMakes), its keep cell the closure's own (closureKeep);
+// nil where the closure has no keep cell.
+func (b *builder) leftOutMake(blk *Block, pc0 int, gd *guarder) *Value {
+	keep, ok := b.closureKeep(pc0)
+	if !ok {
+		return nil
+	}
+	root := b.root.p
+	site := b.f.callSite(CallSite{Go: GoClosure, Argc: int(root.Code[pc0].Key), ThisSlot: -1, Deep: true})
+	if cf, ok := b.root.fb.(ClosureFeedback); ok {
+		if cs, ok := cf.Closure(pc0); ok && cs.Pool != 0 && (root.Cells || !capturesLocals(cs.Captures)) {
+			site.Pool, site.Captures, site.LexThis, site.LexThisReg = cs.Pool, cs.Captures, cs.LexThis, cs.LexThisReg
+		}
+	}
+	call := gd.guard(OpCall, Tagged, ir.HostExit)
+	b.f.cache(call).Calls, call.Index = b.f.siteOf(site), keep
+	cell := b.f.newValue(blk, OpCallCell, Source, call)
+	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
+	r.Shadow = cell
+	return r
 }
 
 // windowConsumed is the slots of the window of register code's call at

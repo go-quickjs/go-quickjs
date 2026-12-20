@@ -6395,7 +6395,18 @@ inlines the closure at those calls, by their paths through the frames, with
 no check, and leaves it unmade -- and its own SSA checks what the first
 could not see past its exits: that the closure is used by nothing but frame
 states and that every such call calls it (`unmadeAlone`), the second build
-refused otherwise. The first is never the code. A loop in an inlined frame
+refused otherwise -- but where a call made natively with its inlined frame
+left out deep in the stack takes it (the frame's `tailDeep`, below): there
+the closure is made first, natively from its pool or else the call leaves
+at its state, never by Go's call, whose closure is made at the root's
+instruction on the root's frame (`leftOutMakes`, `CallSite`'s `Deep`), and
+the made closure takes the template's place in the call's operands, in
+every slot of the call's state and in the slots past it, so that the
+callee, an exit and the frames Go makes if the callee leaves native code
+have the one object the interpreter has. Only the template its
+instruction left is made so: one merged with a made one, which a second
+such call or a loop's would meet, is seen, and the second build refused.
+The first build plans no path left out. The first is never the code. A loop in an inlined frame
 has its own header, whose state is the frame's: its poll and its exits make
 the inlined frames.
 

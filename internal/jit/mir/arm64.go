@@ -8412,6 +8412,16 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 		c.setG(v, a64A)
 		return
 	}
+	if site.Go == ssa.GoClosure && site.Deep {
+		// As amd64's: natively from its pool, or else the call's exit.
+		stub := c.stubLabel(v.State, exitKind(v.Aux))
+		if site.Pool == 0 {
+			c.a.B(stub)
+			return
+		}
+		c.closureTake(v, site, stub)
+		return
+	}
 	if site.Go == ssa.GoClosure && site.Pool != 0 {
 		// As amd64's: natively from its pool where it can be, by Go
 		// otherwise.
