@@ -20,7 +20,7 @@ func TestUsingScopeReleasesResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, async := range []bool{false, true} {
-		if err := r.regNewDispose(bytecode.MakeR(bytecode.RNewDispose, 0, 0, 0, 0), regs); err != nil {
+		if err := r.regNewDispose(bytecode.MakeR(bytecode.RNewDispose, 0, 0, 0, 0), regs, async); err != nil {
 			t.Fatal(err)
 		}
 		scope := regs[0].Object().dataOf().(*usingScope)
@@ -49,5 +49,46 @@ func TestUsingScopeReleasesResources(t *testing.T) {
 		if scope.cap.stack != nil || scope.step != nil || scope.first[0].value.ref != nil || scope.first[0].method.ref != nil {
 			t.Fatalf("async %v: scope kept a resource", async)
 		}
+	}
+}
+
+// A disposer can enter another using scope. A suspended generator's
+// resources stay its own across both calls.
+func TestUsingScopeReuse(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, jitBuilt} {
+		r := newTestRuntime(t, Config{JIT: jit})
+		defer r.Close()
+		run := func(src, want string) {
+			t.Helper()
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil || v.String().Go() != want {
+				t.Fatalf("jit %v: got %v, %v, want %q", jit, v, err, want)
+			}
+		}
+		run(`
+			var log = "";
+			function resource(s) { return { [Symbol.dispose]() { log += s } } }
+			function use(s) { using r = resource(s) }
+			function* hold() { using r = resource("g"); yield 1 }
+			function nested() {
+				using first = resource("a"), last = {
+					[Symbol.dispose]() { use("b"); throw new RangeError("stop") }
+				};
+			}
+			use("x"); log
+		`, "x")
+		spare := r.usingFree
+		if spare == nil {
+			t.Fatal("no spare scope after disposal")
+		}
+		run(`var it = hold(); it.next(); use("y"); log`, "xy")
+		if r.usingFree != spare || spare.cap.stack != nil || spare.first[0].value.ref != nil {
+			t.Fatal("suspension took the spare scope or reuse kept a resource")
+		}
+		run(`
+			try { nested() } catch (e) { log += e.name }
+			it.return(); use("z"); log
+		`, "xybaRangeErrorgz")
 	}
 }

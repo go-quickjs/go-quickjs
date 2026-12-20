@@ -164,11 +164,18 @@ func (r *Runtime) regInitModuleLex(f *frame, c *regCode, pc int, w bytecode.RIns
 
 // regNewDispose is new_dispose_capability: R[A] = a using scope's
 // capability.
-func (r *Runtime) regNewDispose(w bytecode.RInstr, regs *[1 << 16]Value) error {
-	scope := new(usingScope)
-	scope.class, scope.flags = ClassObject, objExtensible
-	scope.embedExt(&scope.side)
-	scope.side.data = scope
+func (r *Runtime) regNewDispose(w bytecode.RInstr, regs *[1 << 16]Value, suspends bool) error {
+	// An old register may still point at the empty scope. Never lend
+	// it to a frame that can suspend with resources still on the stack.
+	scope := r.usingFree
+	if scope == nil || suspends {
+		scope = new(usingScope)
+		scope.class, scope.flags = ClassObject, objExtensible
+		scope.embedExt(&scope.side)
+		scope.side.data = scope
+	} else {
+		r.usingFree = nil
+	}
 	scope.cap.stack = scope.first[:0]
 	regs[w.A()] = Obj(&scope.Object)
 	return nil
@@ -190,7 +197,10 @@ func (r *Runtime) regDispose(w bytecode.RInstr, regs *[1 << 16]Value) error {
 		completion = r.throw(regs[w.B()])
 	}
 	err := r.disposeResources(&scope.cap, completion)
+	// disposeResources dropped the stack. A disposer may itself run
+	// another using scope, so give this one back only now.
 	scope.first[0] = disposableResource{}
+	r.usingFree = scope
 	if err != nil && err != completion {
 		return err
 	}

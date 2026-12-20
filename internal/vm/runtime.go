@@ -759,6 +759,9 @@ type Realm struct {
 	// interpreter's intrinsics, the JIT's routines): nil until the realm
 	// makes its first RegExp (newRegExpObject, jitRegExpEnsure).
 	regexpInitShape *shape
+	// usingFree is one empty using scope, kept only after the last
+	// disposer has returned. Its object is private to the register code.
+	usingFree *usingScope
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Last, being kilobytes long, and after the

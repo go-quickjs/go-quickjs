@@ -621,7 +621,7 @@ func rhImportMeta(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState)
 // rhNewDispose is new_dispose_capability.
 func rhNewDispose(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.at(pc)
-	return st.done(st.r.regNewDispose(w, regs))
+	return st.done(st.r.regNewDispose(w, regs, st.c.suspends))
 }
 
 // rhAddDisposable is add_disposable.
