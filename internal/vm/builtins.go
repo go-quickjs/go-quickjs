@@ -1655,7 +1655,7 @@ func (r *Runtime) initArrayBuiltins() {
 			}
 			if ready != nil {
 				argv[0] = el
-				if ready.c.params > 1 {
+				if ready.reads > 1 {
 					argv[1] = Float(float64(i))
 				}
 				_, err = ready.call(argv[:])
@@ -1700,7 +1700,7 @@ func (r *Runtime) initArrayBuiltins() {
 			var v Value
 			if ready != nil {
 				argv[0] = el
-				if ready.c.params > 1 {
+				if ready.reads > 1 {
 					argv[1] = Float(float64(i))
 				}
 				v, err = ready.call(argv[:])
@@ -1744,7 +1744,7 @@ func (r *Runtime) initArrayBuiltins() {
 			var keep Value
 			if ready != nil {
 				argv[0] = el
-				if ready.c.params > 1 {
+				if ready.reads > 1 {
 					argv[1] = Float(float64(i))
 				}
 				keep, err = ready.call(argv[:])
@@ -1806,7 +1806,7 @@ func (r *Runtime) initArrayBuiltins() {
 			var res Value
 			if ready != nil {
 				argv[0] = el
-				if ready.c.params > 1 {
+				if ready.reads > 1 {
 					argv[1] = Float(float64(i))
 				}
 				res, err = ready.call(argv[:])
@@ -1846,7 +1846,7 @@ func (r *Runtime) initArrayBuiltins() {
 			var res Value
 			if ready != nil {
 				argv[0] = el
-				if ready.c.params > 1 {
+				if ready.reads > 1 {
 					argv[1] = Float(float64(i))
 				}
 				res, err = ready.call(argv[:])
@@ -1954,7 +1954,7 @@ func (r *Runtime) findIn(a *arrayLike, cb, thisArg Value, backwards bool) (Value
 		var ok Value
 		if ready != nil {
 			argv[0] = el
-			if ready.c.params > 1 {
+			if ready.reads > 1 {
 				argv[1] = Float(float64(i))
 			}
 			ok, err = ready.call(argv[:])
@@ -2043,7 +2043,7 @@ func (r *Runtime) reduceArray(this Value, args []Value, backwards bool) (Value, 
 		}
 		if ready != nil {
 			argv[0], argv[1] = acc, el
-			if ready.c.params > 2 {
+			if ready.reads > 2 {
 				argv[2] = Float(float64(i))
 			}
 			acc, err = ready.call(argv[:])

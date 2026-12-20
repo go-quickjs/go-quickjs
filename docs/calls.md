@@ -305,7 +305,11 @@ clear it. Nothing is asked at the call, as V8's Call builtin jumps to
 the code its function's entry names.
 
 A callback a built-in keeps across calls (`regCallback`) uses the same
-return handlers as an ordinary call. The feedback dispatcher counts the
+return handlers as an ordinary call. Where the callback keeps its
+arguments, each call copies them to the argument stack as `regEnterW`
+does and gives them back after closing the frame's upvalues, even on a
+throw. A mapped arguments object still aliases that call's parameters.
+The feedback dispatcher counts the
 run toward the optimizing tier and its work toward the baseline tier,
 including when baseline code returns through those handlers. Resuming
 the built-in in Go spends neither budget again. At an interrupt poll

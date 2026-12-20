@@ -547,7 +547,7 @@ func (rt *Runtime) typedArrayEach(t *typedArrayData, ready *regCallback, cb, thi
 		var err error
 		if ready != nil {
 			argv[0] = el
-			if ready.c.params > 1 {
+			if ready.reads > 1 {
 				argv[1] = Int(i)
 			}
 			res, err = ready.call(argv[:])
@@ -585,7 +585,7 @@ func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thi
 		var err error
 		if ready != nil {
 			argv[0] = el
-			if ready.c.params > 1 {
+			if ready.reads > 1 {
 				argv[1] = Int(i)
 			}
 			res, err = ready.call(argv[:])

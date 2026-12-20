@@ -1,5 +1,7 @@
 package vm
 
+import "math"
+
 // A callback a built-in calls many times over, kept ready from one call to
 // the next (docs/register-interpreter.md, "Frames and calls").
 
@@ -10,9 +12,10 @@ package vm
 // writes the window's registers and the frame record and runs the code,
 // rather than going through callDirect, regDirect and regEnterW and making
 // a code entry anew. A leaf is run so too, with a frame -- one entered
-// natively is cheaper than Go's frameless evaluator (pureCallAt) -- but a short straight body of numbers and upvalues
-// (regLeafCode), whose register code regLeafRun runs in the window faster
-// still: acc + x, a - b. The frame record is pushed for the call alone, so that what Go runs between
+// natively is cheaper than Go's frameless evaluator (pureCallAt) -- but a
+// short straight body of numbers and upvalues (regLeafCode), whose register
+// code regLeafRun runs in the window faster still: acc + x, a - b. The
+// frame record is pushed for the call alone, so that what Go runs between
 // two calls -- a comparator's result converted to a number -- finds no
 // frame of it.
 type regCallback struct {
@@ -23,9 +26,13 @@ type regCallback struct {
 	this Value
 	// st and ctx are the native code entry's state and context, or nil
 	// where the Go table runs the frame.
-	st          *regState
-	ctx         *nativeCtx
-	base, saved int
+	st   *regState
+	ctx  *nativeCtx
+	base int
+	// reads is how many arguments the callback can see, all of them
+	// where it keeps its arguments. An array method can omit an index
+	// beyond that count.
+	reads int
 	// set is the frame record the state and the context's top frame were
 	// last made for, nil where a call has left them otherwise (a tail
 	// call's callee, an exit's state): a call in the same record finds
@@ -41,10 +48,10 @@ type regCallback struct {
 // regCallbackOf is fn, called with this, as a regCallback, or nil where its
 // calls are callDirect's: a function regDirect does not enter with a frame
 // -- not register code of the form's own layout of this realm, a body
-// answered from its window or its code (regLeafArg, regLeafConst), a body
-// that keeps its arguments, a generator's or an async function's, a sloppy one of a primitive this -- or one of
-// a runtime of Node's quirks or a debugger, a stack with no room for its
-// window. The JIT keeps a regLeafCode callback too: regDirect and the kept
+// answered from its window or its code (regLeafArg, regLeafConst), a
+// generator's or an async function's, a sloppy one of a primitive this --
+// or one of a runtime of Node's quirks or a debugger, a stack with no room
+// for its window. The JIT keeps a regLeafCode callback too: regDirect and the kept
 // callback run the same code without a frame. Other leaves stay on
 // callDirect with the JIT, as do leaves where the Go table runs frames
 // (QJS_NONATIVE), whose loop is slower than the frameless evaluators --
@@ -71,7 +78,7 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 		return nil
 	}
 	c := fd.regCall
-	if c == nil || !c.wide || c.args || c.suspends {
+	if c == nil || !c.wide || c.suspends {
 		return nil
 	}
 	switch c.leaf {
@@ -115,7 +122,11 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 	} else {
 		cb = new(regCallback)
 	}
-	*cb = regCallback{r: r, o: o, cl: fd.closure, c: c, this: this, base: base, saved: base, ownThis: !fd.arrow}
+	*cb = regCallback{r: r, o: o, cl: fd.closure, c: c, this: this, base: base, ownThis: !fd.arrow}
+	cb.reads = int(c.params)
+	if c.args {
+		cb.reads = math.MaxInt
+	}
 	r.stackTop = top
 	if top > r.stackHigh {
 		r.stackHigh = top
@@ -209,6 +220,9 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 	}
 	f.newTarget = Undefined
 	f.regKind = regFrameEnter
+	if c.args {
+		cb.keepArgs(f, args)
+	}
 	var v Value
 	var err error
 	switch {
@@ -230,8 +244,8 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 		v, err = r.runReg(f, c, 0)
 	}
 	f.regKind = 0
-	if len(f.openUpvalues) != 0 {
-		regCloseUpvalues(f)
+	if len(f.openUpvalues)+len(f.args) != 0 {
+		r.closeCallback(f)
 	}
 	r.frameDepth--
 	if c.fn.HasTailCall {
@@ -257,7 +271,7 @@ func (cb *regCallback) end() {
 		nativeReset(cb.ctx)
 		r.regLeave(cb.st)
 	}
-	r.stackTop = cb.saved
+	r.stackTop = cb.base
 	*cb = regCallback{next: r.cbFree}
 	r.cbFree = cb
 }
@@ -269,4 +283,32 @@ func (cb *regCallback) end() {
 func (r *Runtime) reduceDirect(cb Value, args *[4]Value, acc, el Value, i int64, receiver Value) (Value, error) {
 	args[0], args[1], args[2], args[3] = acc, el, Float(float64(i)), receiver
 	return r.callDirect(cb, Undefined, args[:])
+}
+
+// keepArgs gives a callback all its arguments as regEnterW does. A
+// mapped arguments object aliases the parameters in its window.
+// Keep the slice growth and its spill slots out of calls that need no list.
+//
+//go:noinline
+func (cb *regCallback) keepArgs(f *frame, args []Value) {
+	r := cb.r
+	at := len(r.argStack)
+	r.argStack = append(r.argStack, args...)
+	f.args = r.argStack[at:len(r.argStack):len(r.argStack)]
+	end := cb.base + 2 + int(cb.c.params)
+	f.locals = r.stack[cb.base+2 : end : end]
+}
+
+// closeCallback closes the parameters before the next call can reuse
+// the window, then gives back the arguments the frame kept.
+func (r *Runtime) closeCallback(f *frame) {
+	if len(f.openUpvalues) != 0 {
+		regCloseUpvalues(f)
+	}
+	if a := f.args; a != nil {
+		at := len(r.argStack) - len(a)
+		clear(r.argStack[at:])
+		r.argStack = r.argStack[:at]
+		f.args = nil
+	}
 }

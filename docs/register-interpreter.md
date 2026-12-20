@@ -1145,7 +1145,9 @@ again, since the callback may now have baseline code.
 Anything else -- an exit, a throw, a frame given to a callee in place --
 goes on as the native loop does (`nativeDrive`), and the next call makes
 the state and the top frame again. The frame record is pushed for the call
-alone, so that what Go runs between two calls finds no frame of it. A body
+alone, so that what Go runs between two calls finds no frame of it.
+An array method supplies the index if a parameter reads it or the body
+keeps the arguments, including for a rest parameter. A body
 the frameless evaluators answer (`pureCallAt`) is cheaper entered so with a
 frame (`array_some` 50.9 to 42.5 ns); a short straight body of numbers and
 upvalues still runs frameless in the window (`regLeafRun`), and one that

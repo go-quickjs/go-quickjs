@@ -50,7 +50,7 @@ func (rt *Runtime) typedArrayReduce(this Value, args []Value, reversed bool, nam
 		el := t.getElem(i)
 		if ready != nil {
 			argv[0], argv[1] = acc, el
-			if ready.c.params > 2 {
+			if ready.reads > 2 {
 				argv[2] = Int(i)
 			}
 			acc, err = ready.call(argv[:])

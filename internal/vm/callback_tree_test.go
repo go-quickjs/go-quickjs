@@ -117,3 +117,53 @@ func TestReduceCallbackArguments(t *testing.T) {
 		}
 	}
 }
+
+// The list a callback keeps is its own even when another callback runs
+// inside it. The mapped parameters belong to that call after it returns.
+func TestRetainedCallbackArguments(t *testing.T) {
+	t.Parallel()
+	const src = `
+		var a = [3, 5], saved = [];
+		function nested(x, ...rest) {
+			return x + rest[0] + rest[1].length;
+		}
+		function outer(x) {
+			var i = arguments[1];
+			saved.push([arguments, () => x]);
+			x += [10, 20].map(nested)[i];
+			if (i === 1) throw new RangeError("stop");
+			return arguments[0];
+		}
+		var result = [];
+		for (var j = 0; j < 3; j++) {
+			try { a.map(outer); } catch (e) { result.push(e.name); }
+		}
+		saved[0][0][0] = 99;
+		result.push(saved.map(([v, get]) =>
+			[v.length, v[0], get(), v[1], v[2] === a].join(":")).join(","));
+		result.join("|")
+	`
+	const pair = "3:15:15:0:true,3:28:28:1:true"
+	const want = "RangeError|RangeError|RangeError|3:99:99:0:true,3:28:28:1:true," + pair + "," + pair
+	for _, jit := range []bool{false, jitBuilt} {
+		r := newTestRuntime(t, Config{JIT: jit})
+		defer r.Close()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.String().Go(); got != want {
+			t.Fatalf("jit %v: got %q, want %q", jit, got, want)
+		}
+		if len(r.argStack) != 0 {
+			t.Fatalf("jit %v: kept %d arguments after a throw", jit, len(r.argStack))
+		}
+		for _, name := range []string{"outer", "nested"} {
+			cb := r.regCallbackOf(r.global.getOwn(r.atoms.intern(name)).value(), Undefined)
+			if cb == nil || !cb.c.args {
+				t.Fatalf("jit %v: %s was not kept with its arguments", jit, name)
+			}
+			cb.end()
+		}
+	}
+}
