@@ -9,6 +9,27 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 // out after every other closure of the package, so that no hot code
 // moves for them (see AGENTS.md).
 
+// usingScope keeps the register's object, its capability and room for
+// the first resource together. Once disposal ends, drop the first
+// resource too, even where the stack grew out of that room.
+type usingScope struct {
+	extObject
+	cap   disposeCapability
+	first [1]disposableResource
+	step  *disposeWalk
+}
+
+// disposeWalk lives between the awaits of an await using scope alone.
+// It holds the resources being walked, the next of them, whether an await
+// of nothing is owed and whether anything has been awaited, the completion
+// so far and the one the scope was leaving with.
+type disposeWalk struct {
+	walk                   []disposableResource
+	next                   int
+	needsAwait, hasAwaited bool
+	completion, leaving    error
+}
+
 var (
 	// usingStep is a step of an await using scope's disposal, as the
 	// specification's DisposeResources walks it, the awaits
@@ -28,12 +49,12 @@ var (
 func init() {
 
 	usingStep = func(r *Runtime, cp, a, b Value, mode uint32) (Value, bool, error) {
-		c := cp.Object().dataOf().(*disposeCapability)
+		scope := cp.Object().dataOf().(*usingScope)
+		c := scope.step
 		switch {
 		case mode&bytecode.DisposeStart != 0:
-			c.walk, c.stack = c.stack, nil
-			c.next = len(c.walk) - 1
-			c.needsAwait, c.hasAwaited, c.completion = false, false, nil
+			c = &disposeWalk{walk: scope.cap.stack, next: len(scope.cap.stack) - 1}
+			scope.step, scope.cap.stack = c, nil
 			if mode&bytecode.DisposeRecord != 0 && completionKind(b.Number()) == completionThrow {
 				c.completion = r.throw(a)
 			}
@@ -43,7 +64,7 @@ func init() {
 			c.completion = r.suppress(c.completion, r.throw(a))
 		case mode&bytecode.DisposeFinish != 0:
 			err, leaving := c.completion, c.leaving
-			c.walk, c.completion, c.leaving = nil, nil, nil
+			scope.step, scope.first[0] = nil, disposableResource{}
 			if err != nil && err != leaving {
 				return Undefined, false, err
 			}
@@ -66,7 +87,7 @@ func init() {
 			if err != nil {
 				c.completion = r.suppress(c.completion, err)
 				if _, ok := err.(*Thrown); !ok {
-					c.next = -1
+					scope.step, scope.first[0] = nil, disposableResource{}
 					return Undefined, false, err
 				}
 				continue

@@ -165,28 +165,33 @@ func (r *Runtime) regInitModuleLex(f *frame, c *regCode, pc int, w bytecode.RIns
 // regNewDispose is new_dispose_capability: R[A] = a using scope's
 // capability.
 func (r *Runtime) regNewDispose(w bytecode.RInstr, regs *[1 << 16]Value) error {
-	o := newObjectExt(nil, ClassObject, objExtensible)
-	o.setData(&disposeCapability{})
-	regs[w.A()] = Obj(o)
+	scope := new(usingScope)
+	scope.class, scope.flags = ClassObject, objExtensible
+	scope.embedExt(&scope.side)
+	scope.side.data = scope
+	scope.cap.stack = scope.first[:0]
+	regs[w.A()] = Obj(&scope.Object)
 	return nil
 }
 
 // regAddDisposable is add_disposable.
 func (r *Runtime) regAddDisposable(w bytecode.RInstr, regs *[1 << 16]Value) error {
-	c := regs[w.A()].Object().dataOf().(*disposeCapability)
-	return r.addDisposableResource(c, regs[w.B()], w.C() == 1)
+	scope := regs[w.A()].Object().dataOf().(*usingScope)
+	return r.addDisposableResource(&scope.cap, regs[w.B()], w.C() == 1)
 }
 
 // regDispose is dispose.
 func (r *Runtime) regDispose(w bytecode.RInstr, regs *[1 << 16]Value) error {
-	c := regs[w.A()].Object().dataOf().(*disposeCapability)
+	scope := regs[w.A()].Object().dataOf().(*usingScope)
 	// A throw leaving the scope is folded into what the disposal
 	// throws.
 	var completion error
 	if w.C() == 1 {
 		completion = r.throw(regs[w.B()])
 	}
-	if err := r.disposeResources(c, completion); err != nil && err != completion {
+	err := r.disposeResources(&scope.cap, completion)
+	scope.first[0] = disposableResource{}
+	if err != nil && err != completion {
 		return err
 	}
 	return nil
