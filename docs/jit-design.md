@@ -4604,44 +4604,55 @@ the bridge's own cost, below).
    polymorphic call's miss made as a generic call where its feedback is
    generic (`polyThrough`); learned targets shared across a site's copies
    (`abi.GoCallState`'s `JITInSeen`, a pointer into the site's slot).
-   Timed on the project's Ryzen 5 3600: *[figures to come from main's
-   timing slot]*.
+   Timed with the round that landed it, against main on the project's
+   Ryzen 5 3600 at four placements: with the JIT, the micro-benchmarks
+   1.001 by the geometric mean, the V8 suite 0.0%, Octane +0.4%, Are We
+   Fast Yet -0.2%, Web Tooling -0.9% steady and -0.1% first; without it,
+   1.002, +0.1%, +0.8%, +0.1%, -0.3% and +0.1%.
 8. **The micro-benchmarks the JIT runs slower than the interpreter,**
-   each profiled and grouped by cause. *Mapped* (each row's report and
-   profile against the interpreter's, a Threadripper PRO 9985WX), by
-   cause:
-   - *A search Go made:* `string_indexOf`, String.prototype.indexOf a
-     call of Go where the interpreter's handlers search in line. *Done*:
-     a string routine of its own (`RoutineIndexOf`, internal/jit/README.md,
-     "The string routines"), 27.5 to 14.8 ns a search against the
-     interpreter's 24.1; on the Ryzen 5 3600, 73.9 to 39.8 ns.
-   - *A budget counted in memory:* `loop_int32`, the scan giving up the
-     budget's register before any other (Zen 2's store forwarding).
-     *Done*: the budget weighed as any interval (mir's allocate), 2.07
-     to 1.49 ns a turn on the Ryzen 5 3600 (at both placements).
-   - *Megamorphic stores to layouts no other object has:*
-     `scope_chain`, `object_create_fresh`, `set_proto_fresh`,
-     `proto_literal_fresh` -- each store's miss filling the megamorphic
-     cache (`jitMegaFillAdd`, `megaPut`, `ensureProtoShape`) for a layout
-     never met again, some 30% of `object_create_fresh`'s time, where the
-     interpreter adds the property. Open.
-   - *Calls of Go from native code:* `json_stringify_proto_changes`,
-     `construct_new_target`, `class_factory`, `subclass_fresh`,
-     `array_slice` -- the per-call work of a call of Go (`jitGoDirect`,
-     `jitRegGoCallMadeOf`, the levels' walk), F3's follow-ups.
-   - *An object's arithmetic:* `stale_site_objects`, whose additions of an
-     object are Go's whole add, each calling valueOf through Go's call
-     path; the comparison's builtin (`jitCompare`) does this natively for
-     a comparison. Open.
-   - *A throw from a callee jitIn entered:* `try_throw_callee`, the throw
-     ending in Go (`jitInEnd`), to go through the record's continuation
-     with the one entry's throws.
-   - *A generator's delegation:* `generator_delegate`, whose iter_resume
-     Go does not run whole (`regWholeRuns`), each delegating generator's
-     run then finished in the interpreter; the async rows' awaits the
-     same way. Open.
+   each profiled and grouped by cause. *Mapped again at 6d10413b*: 32
+   rows 5% or more slower with the JIT than without (the JIT's time over
+   the interpreter's, a Threadripper PRO 9985WX).
+   - *Closed since the first map:* `string_indexOf` (a string routine of
+     its own, `RoutineIndexOf`: 27.5 to 14.8 ns a search against the
+     interpreter's 24.1; on the Ryzen 5 3600, 73.9 to 39.8 ns),
+     `loop_int32` (the budget weighed as any interval, 2.07 to 1.49 ns a
+     turn on the Ryzen 5 3600), `scope_chain`, `object_create_fresh`,
+     `proto_literal_fresh`, `json_stringify_proto_changes` and
+     `array_slice`. An Array's read at a negative index (uglify-js's
+     `get_index` exits) is mostly closed: 2,500 a run to 432.
+   - *Still open, by cause:*
+     - a throw from a callee jitIn entered, ending in Go (`jitInEnd`):
+       `try_throw_callee` 1.26;
+     - an object's arithmetic, each addition Go's whole add calling
+       valueOf through Go's call path: `stale_site_objects` 1.26;
+     - a generator's delegation and the async rows' awaits, whose
+       iter_resume Go does not run whole (`regWholeRuns`):
+       `generator_delegate` 1.24, `async_call` 1.23, `async_generator`
+       1.10;
+     - the per-call work of a call of Go from native code (`jitGoDirect`,
+       `jitRegGoCallMadeOf`, the levels' walk), F3's follow-ups:
+       `subclass_fresh` 1.24, `construct_new_target` 1.22,
+       `class_factory` 1.10;
+     - a megamorphic store to a layout no other object has, its miss
+       filling the cache for a layout never met again:
+       `set_proto_fresh` 1.14;
+     - `local_append_read` 1.08.
+   - *New, not yet profiled:* `string_pad_surrogate_joins` 1.45,
+     `string_pad_unicode_prefix` 1.40, `map_from_entries_permuted` 1.34,
+     `typed_from_iterable` 1.17, `prop_delete_last` 1.17,
+     `weak_map_delete` 1.15, `typed_i64_read` 1.15,
+     `json_stringify_getters` 1.15, `object_rest` 1.14,
+     `array_map_tail_args` 1.12 (1.32 with background compiles).
+   - *The rest, 5% to 12%:* `typed_static_from_array` 1.12,
+     `typed_u64_read` 1.09, `using_scope` 1.08, `json_stringify_varied`
+     1.08, `json_stringify_allow` 1.08, `array_slice_objects` 1.08,
+     `json_stringify_last_differs` 1.07, `json_stringify_small` 1.07,
+     `map_from_entries_duplicates` 1.06, `array_slice_fractional` 1.06,
+     `float_to_string` 1.05, `json_stringify_records` 1.05.
 9. **The comparison's residue:** `relational_objects` about 5% over
-   the one loop's base, from the `In` words' extra load.
+   the one loop's base, from the `In` words' extra load. *Stale:* the
+   JIT now takes 97 ns, below the 107 ns it was measured at.
 
 10. **The optimizing tier's code against Maglev's** (DeltaBlue's list,
     "Follow-ups after the baseline tier's first landing"): values stored
@@ -5078,7 +5089,8 @@ Left open, in order:
 - *Stage 0's (d) residue,* the tagged build with the JIT off against the
   plain build: the generators' rows, `has_own_method_hit`,
   `array_reduce_upvalue` and `bigint64_divmod` 5% to 8% slower at both
-  of two placements at this landing's tip.
+  of two placements at this landing's tip. *Stale:* there is no tagged
+  build any more.
 
 #### Timed together at 3f4a90871
 
