@@ -167,6 +167,12 @@ func (s *charSet) rawContains(r rune) bool {
 	if uint32(r)-0x80 < 0x10000-0x80 && len(s.ranges) >= bmpMinRanges {
 		return s.bmpOf().has(r)
 	}
+	// For a single range, subtract its lower bound so that a character
+	// below it is out of bounds in the unsigned comparison too.
+	if len(s.ranges) == 1 {
+		a := s.ranges[0]
+		return uint32(r-a.lo) <= uint32(a.hi-a.lo)
+	}
 	lo, hi := 0, len(s.ranges)-1
 	for lo <= hi {
 		mid := (lo + hi) / 2

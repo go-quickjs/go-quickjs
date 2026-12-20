@@ -121,6 +121,8 @@ func TestAlternation(t *testing.T) {
 func TestCharacterClasses(t *testing.T) {
 	tests := []struct{ pattern, subject, want string }{
 		{"[abc]+", "cab!", "cab"},
+		{"[α-ω]+", "ΰαωϊ", "αω"},
+		{"[^α-ω]+", "αΰϊω", "ΰϊ"},
 		{"[a-z]+", "abc", "abc"},
 		{"[^a-z]+", "ABC", "ABC"},
 		{"[0-9]+", "123", "123"},
@@ -683,5 +685,33 @@ func TestCountedEmptyIteration(t *testing.T) {
 		if got := wtf8.FromUTF16(units[caps[2]:caps[3]]); got != tt.want {
 			t.Errorf("/%s/ on %q: group %q, want %q", tt.pattern, tt.subject, got, tt.want)
 		}
+	}
+}
+
+// Compare single ranges with the ASCII bitmap and a Unicode property.
+func BenchmarkClassRun(b *testing.B) {
+	for _, tc := range []struct{ name, pattern, flags, text string }{
+		{"ASCII", "[a-z]+", "", "azmb"},
+		{"BMP", "[α-ω]+", "", "αβγω"},
+		{"Negated", "[^0-9]+", "", "世界λπ"},
+		{"Astral", "[😀-🙏]+", "u", "😀😄🙏"},
+		{"Fold", "[α-ω]+", "iu", "ΑβΓω"},
+		{"Property", "\\p{L}+", "u", "世界λπ"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			re, err := Compile(tc.pattern, tc.flags)
+			if err != nil {
+				b.Fatal(err)
+			}
+			s := wtf8.ToUTF16(strings.Repeat(tc.text, 64) + "0")
+			var dst [2]int
+			b.ReportAllocs()
+			for b.Loop() {
+				m, err := re.MatchCheckedInto(dst[:], s, 0, nil)
+				if err != nil || len(m) != 2 || m[0] != 0 || m[1] != len(s)-1 {
+					b.Fatal(m, err)
+				}
+			}
+		})
 	}
 }
