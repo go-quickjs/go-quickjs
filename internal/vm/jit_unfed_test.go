@@ -150,15 +150,21 @@ func TestJITDeoptedFrameJudgedAsItsRun(t *testing.T) {
 // turn ends (regCallsRestored), as one a turn's end let go of is: the
 // release keeps the site's kind (regSeen), and the read, which fills no
 // construction's cache again, notes it from that. The runtime compiles on
-// its own schedule, not under QJS_JIT_STRESS, so that mkb's twenty calls
-// run in the interpreter and fill the cache.
+// its own schedule (jitDefaultsForTest), not under QJS_JIT_STRESS, so that
+// mkb's twenty calls run in the interpreter and fill the cache, whatever
+// cycles come while they run. At jitRuntimeForTest's thresholds, which
+// compile at the first call, a cycle of the process's own that came while
+// mkb's loop ran let the cache go there; the JIT's read at mkb's next call
+// took the kept kind, and mkb's code, native from then on, never filled
+// the cache again, so that collect's cycle had nothing to keep and the
+// probe found nothing: one run in three at GOGC=5.
 func TestJITConstructionRanNotedMidTurn(t *testing.T) {
 	// Serial: runs the collector (collect).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	r.jitStress = jitStressConfig{}
+	jitDefaultsForTest(r)
 	callReleaseHooks(r)
 	if _, err := r.Run(compileForTest(t, jitNewRanScript)); err != nil {
 		t.Fatal(err)
