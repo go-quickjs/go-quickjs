@@ -1325,9 +1325,10 @@ no push and no pop.
   past every handler. A call that threw has left the stack and the frame
   records as they were before it, so a handler needs no unwinding of its
   own.
-- **A throw statement inside a try of its own function** is a move of its
-  value into the handler's register and a jump to it, with no exception
-  object made or stack captured.
+- **A throw statement with a handler in its own function** evaluates its
+  expression into the handler's register and jumps to the handler, with
+  no exception object made or stack captured. If the expression itself
+  throws, the handler takes that exception in the same register.
 - **A finally clause is compiled once for each way out of what it
   protects** (regcomp's `try.go`): in place after the block's normal
   completion, before each break, continue or return that leaves it (the

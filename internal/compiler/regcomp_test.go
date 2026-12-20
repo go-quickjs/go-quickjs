@@ -268,3 +268,20 @@ func TestRegisterBackendFallsBack(t *testing.T) {
 		t.Errorf("plain has no register code")
 	}
 }
+
+// The expression can itself throw before the jump to the local handler.
+func TestThrowIntoHandlerRegister(t *testing.T) {
+	t.Parallel()
+	rc := regFunctions(t, `function f(x) {
+		try { throw x.value } catch (e) { return e }
+	}`)["f"].RegCode()
+	for pc, w := range rc.Code {
+		if w.Op() == bytecode.RGetProp {
+			if h := rc.HandlerAt(pc); h == nil || w.A() != h.Reg {
+				t.Fatalf("get_prop at %d does not write the handler's register:\n%s", pc, rc)
+			}
+			return
+		}
+	}
+	t.Fatalf("no get_prop in\n%s", rc)
+}

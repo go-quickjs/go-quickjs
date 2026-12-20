@@ -1959,16 +1959,17 @@ func (g *gen) stmt(s ast.Stmt) {
 		}
 		g.leave(g.protsOutside(l, true), func() { g.jump(bytecode.MakeR(bytecode.RJmp, 0, 0, 0, 0), l.cont, false) })
 	case *ast.ThrowStmt:
-		r := g.expr(n.Arg, -1)
-		g.at(n.Start)
 		if p := g.innerHandler(); p != nil {
-			// The handler the table would find, entered as it would be:
-			// nothing is made of the value that the handler would not
-			// take straight back out.
-			g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(p.reg), r16(r), 0))
+			// The handler's register is reserved for the thrown value.
+			// Write it there as the expression is evaluated. A throw
+			// from the expression itself replaces it at handler entry.
+			g.expr(n.Arg, p.reg)
+			g.at(n.Start)
 			g.jump(bytecode.MakeR(bytecode.RJmp, 0, 0, 0, 0), p.to, false)
 			return
 		}
+		r := g.expr(n.Arg, -1)
+		g.at(n.Start)
 		g.emit(bytecode.MakeR(bytecode.RThrow, 0, r16(r), 0, 0))
 	case *ast.SwitchStmt:
 		g.resetCompletion()
