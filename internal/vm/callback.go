@@ -126,6 +126,17 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 	return cb
 }
 
+// elementArgs gives an array method a list for its calls. A kept callback
+// copies its parameters to its window, so its list stays on the stack and
+// the receiver can be set once. Only callDirect needs a heap list, which
+// the method reuses, filling all three entries anew each time.
+func elementArgs(ready *regCallback, receiver Value) ([3]Value, *[3]Value) {
+	if ready == nil {
+		return [3]Value{}, new([3]Value)
+	}
+	return [3]Value{2: receiver}, nil
+}
+
 // call calls the callback with args, as callDirect would, and returns what
 // it returns.
 func (cb *regCallback) call(args []Value) (Value, error) {

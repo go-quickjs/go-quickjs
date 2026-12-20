@@ -540,10 +540,7 @@ func (rt *Runtime) typedArrayCallback(this Value, args []Value, kind int, method
 // write past the end of a result that has since shrunk is dropped, as any
 // such write is.
 func (rt *Runtime) typedArrayEach(t *typedArrayData, ready *regCallback, cb, thisArg, this Value, n int, mappedArr *typedArrayData) error {
-	// A kept callback copies its arguments to its own window. The view is
-	// the same on every call.
-	var argv [3]Value
-	argv[2] = this
+	argv, direct := elementArgs(ready, this)
 	for i := 0; i < n; i++ {
 		el := t.getElem(i)
 		var res Value
@@ -555,7 +552,7 @@ func (rt *Runtime) typedArrayEach(t *typedArrayData, ready *regCallback, cb, thi
 			}
 			res, err = ready.call(argv[:])
 		} else {
-			res, err = typedArrayCallDirect(rt, cb, thisArg, &argv, el, i, this)
+			res, err = typedArrayCallDirect(rt, cb, thisArg, direct, el, i, this)
 		}
 		if err != nil {
 			return err
@@ -577,8 +574,7 @@ func (rt *Runtime) typedArrayEach(t *typedArrayData, ready *regCallback, cb, thi
 func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thisArg, this Value, n, kind int) (Value, error) {
 	backwards := kind == tcFindLast || kind == tcFindLastIndex
 	var kept []Value
-	var argv [3]Value
-	argv[2] = this
+	argv, direct := elementArgs(ready, this)
 	for k := 0; k < n; k++ {
 		i := k
 		if backwards {
@@ -594,7 +590,7 @@ func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thi
 			}
 			res, err = ready.call(argv[:])
 		} else {
-			res, err = typedArrayCallDirect(rt, cb, thisArg, &argv, el, i, this)
+			res, err = typedArrayCallDirect(rt, cb, thisArg, direct, el, i, this)
 		}
 		if err != nil {
 			return Undefined, err

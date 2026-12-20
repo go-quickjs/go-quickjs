@@ -1635,14 +1635,11 @@ func (r *Runtime) initArrayBuiltins() {
 	// and one it removes is skipped. Re-reading the length each step would
 	// also let a callback that pushes loop forever.
 	r.defIterationMethod(p, "forEach", func(rt *Runtime, a *arrayLike, cb Value, thisArg Value) (Value, error) {
-		// The arguments are the same every time, so the list they go in is
-		// made once rather than per element: a callee may not keep it, any
-		// more than it may keep the interpreter's own stack.
-		var argv [3]Value
 		ready := rt.regCallbackOf(cb, thisArg)
 		if ready != nil {
 			defer ready.end()
 		}
+		argv, direct := elementArgs(ready, Obj(a.o))
 		for i := int64(0); i < a.n; i++ {
 			// An element of the dense storage read at once, the step
 			// counted by the callback's call.
@@ -1656,11 +1653,15 @@ func (r *Runtime) initArrayBuiltins() {
 			if !present {
 				continue
 			}
-			argv[0], argv[1], argv[2] = el, Float(float64(i)), Obj(a.o)
 			if ready != nil {
+				argv[0] = el
+				if ready.c.params > 1 {
+					argv[1] = Float(float64(i))
+				}
 				_, err = ready.call(argv[:])
 			} else {
-				_, err = rt.callDirect(cb, thisArg, argv[:])
+				direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
+				_, err = rt.callDirect(cb, thisArg, direct[:])
 			}
 			if err != nil {
 				return Undefined, err
@@ -1674,14 +1675,11 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		// The arguments are the same every time, so the list they go in is
-		// made once rather than per element: a callee may not keep it, any
-		// more than it may keep the interpreter's own stack.
-		var argv [3]Value
 		ready := rt.regCallbackOf(cb, thisArg)
 		if ready != nil {
 			defer ready.end()
 		}
+		argv, direct := elementArgs(ready, Obj(a.o))
 		for i := int64(0); i < a.n; i++ {
 			// An element of the dense storage read at once, the step
 			// counted by the callback's call.
@@ -1699,12 +1697,16 @@ func (r *Runtime) initArrayBuiltins() {
 				}
 				continue
 			}
-			argv[0], argv[1], argv[2] = el, Float(float64(i)), Obj(a.o)
 			var v Value
 			if ready != nil {
+				argv[0] = el
+				if ready.c.params > 1 {
+					argv[1] = Float(float64(i))
+				}
 				v, err = ready.call(argv[:])
 			} else {
-				v, err = rt.callDirect(cb, thisArg, argv[:])
+				direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
+				v, err = rt.callDirect(cb, thisArg, direct[:])
 			}
 			if err != nil {
 				return Undefined, err
@@ -1721,14 +1723,11 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		// The arguments are the same every time, so the list they go in is
-		// made once rather than per element: a callee may not keep it, any
-		// more than it may keep the interpreter's own stack.
-		var argv [3]Value
 		ready := rt.regCallbackOf(cb, thisArg)
 		if ready != nil {
 			defer ready.end()
 		}
+		argv, direct := elementArgs(ready, Obj(a.o))
 		for i := int64(0); i < a.n; i++ {
 			// An element of the dense storage read at once, the step
 			// counted by the callback's call.
@@ -1742,12 +1741,16 @@ func (r *Runtime) initArrayBuiltins() {
 			if !present {
 				continue
 			}
-			argv[0], argv[1], argv[2] = el, Float(float64(i)), Obj(a.o)
 			var keep Value
 			if ready != nil {
+				argv[0] = el
+				if ready.c.params > 1 {
+					argv[1] = Float(float64(i))
+				}
 				keep, err = ready.call(argv[:])
 			} else {
-				keep, err = rt.callDirect(cb, thisArg, argv[:])
+				direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
+				keep, err = rt.callDirect(cb, thisArg, direct[:])
 			}
 			if err != nil {
 				return Undefined, err
@@ -1782,14 +1785,11 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defIterationMethod(p, "some", func(rt *Runtime, a *arrayLike, cb Value, thisArg Value) (Value, error) {
-		// The arguments are the same every time, so the list they go in is
-		// made once rather than per element: a callee may not keep it, any
-		// more than it may keep the interpreter's own stack.
-		var argv [3]Value
 		ready := rt.regCallbackOf(cb, thisArg)
 		if ready != nil {
 			defer ready.end()
 		}
+		argv, direct := elementArgs(ready, Obj(a.o))
 		for i := int64(0); i < a.n; i++ {
 			// An element of the dense storage read at once, the step
 			// counted by the callback's call.
@@ -1803,12 +1803,16 @@ func (r *Runtime) initArrayBuiltins() {
 			if !present {
 				continue
 			}
-			argv[0], argv[1], argv[2] = el, Float(float64(i)), Obj(a.o)
 			var res Value
 			if ready != nil {
+				argv[0] = el
+				if ready.c.params > 1 {
+					argv[1] = Float(float64(i))
+				}
 				res, err = ready.call(argv[:])
 			} else {
-				res, err = rt.callDirect(cb, thisArg, argv[:])
+				direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
+				res, err = rt.callDirect(cb, thisArg, direct[:])
 			}
 			if err != nil {
 				return Undefined, err
@@ -1821,14 +1825,11 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defIterationMethod(p, "every", func(rt *Runtime, a *arrayLike, cb Value, thisArg Value) (Value, error) {
-		// The arguments are the same every time, so the list they go in is
-		// made once rather than per element: a callee may not keep it, any
-		// more than it may keep the interpreter's own stack.
-		var argv [3]Value
 		ready := rt.regCallbackOf(cb, thisArg)
 		if ready != nil {
 			defer ready.end()
 		}
+		argv, direct := elementArgs(ready, Obj(a.o))
 		for i := int64(0); i < a.n; i++ {
 			// An element of the dense storage read at once, the step
 			// counted by the callback's call.
@@ -1842,12 +1843,16 @@ func (r *Runtime) initArrayBuiltins() {
 			if !present {
 				continue
 			}
-			argv[0], argv[1], argv[2] = el, Float(float64(i)), Obj(a.o)
 			var res Value
 			if ready != nil {
+				argv[0] = el
+				if ready.c.params > 1 {
+					argv[1] = Float(float64(i))
+				}
 				res, err = ready.call(argv[:])
 			} else {
-				res, err = rt.callDirect(cb, thisArg, argv[:])
+				direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
+				res, err = rt.callDirect(cb, thisArg, direct[:])
 			}
 			if err != nil {
 				return Undefined, err
@@ -1927,14 +1932,11 @@ func (r *Runtime) defIterationMethod(p *Object, name string, body iterationFn) {
 // All four visit holes, unlike filter and forEach, reporting them as undefined:
 // they are looking for a position, and a hole is a position.
 func (r *Runtime) findIn(a *arrayLike, cb, thisArg Value, backwards bool) (Value, int64, error) {
-	// The arguments are the same every time, so the list they go in is
-	// made once rather than per element: a callee may not keep it, any
-	// more than it may keep the interpreter's own stack.
-	var argv [3]Value
 	ready := r.regCallbackOf(cb, thisArg)
 	if ready != nil {
 		defer ready.end()
 	}
+	argv, direct := elementArgs(ready, Obj(a.o))
 	for k := int64(0); k < a.n; k++ {
 		i := k
 		if backwards {
@@ -1949,12 +1951,16 @@ func (r *Runtime) findIn(a *arrayLike, cb, thisArg Value, backwards bool) (Value
 				return Undefined, -1, err
 			}
 		}
-		argv[0], argv[1], argv[2] = el, Float(float64(i)), Obj(a.o)
 		var ok Value
 		if ready != nil {
+			argv[0] = el
+			if ready.c.params > 1 {
+				argv[1] = Float(float64(i))
+			}
 			ok, err = ready.call(argv[:])
 		} else {
-			ok, err = r.callDirect(cb, thisArg, argv[:])
+			direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
+			ok, err = r.callDirect(cb, thisArg, direct[:])
 		}
 		if err != nil {
 			return Undefined, -1, err
