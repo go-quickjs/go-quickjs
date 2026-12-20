@@ -4864,11 +4864,52 @@ the bridge's own cost, below).
     The rest, 3 to 7% a value, came before the peeling decision, spread
     over many passes (`simplify`, `unboxPhis`, `rewriteChain`,
     `intPhiUses`, `knownFacts`, `truncInts`, `removeDead`), each some
-    percent. Mandreel's and PdfJS's tenth is the regression to remove:
-    the optimizations a value back within about 5% of a7e053458's on
-    every program, each trim judged by instructions a value (`GOGC=off`,
-    `GOMAXPROCS=1`, whose counts repeat where the times vary by a tenth
-    between identical runs) and confirmed by `-jitcompile`.
+    percent.
+
+    *By instructions,* counted in the process around `ssa.Optimize`
+    alone (a scratch build reading the thread's counter before and after
+    it, `GOGC=off`, `GOMAXPROCS=1`; two runs agree to 0.01%), a value
+    built:
+
+    | program | a7e053458 | 872f2aa19^ | 872f2aa19 | 90c2976d2 | 7152fa5f4^ | 7152fa5f4 | base | over a7e053458 |
+    |---|---|---|---|---|---|---|---|---|
+    | Mandreel | 1,435.6 | 1,475.7 | 1,473.6 | 1,491.6 | 1,492.7 | 1,527.2 | 1,527.2 | +6.4% |
+    | PdfJS | 2,447.9 | 2,446.8 | 2,467.0 | 2,502.7 | 2,505.6 | 2,526.6 | 2,532.0 | +3.4% |
+    | Typescript | 2,510.0 | 2,533.3 | 2,521.0 | 2,545.0 | 2,546.6 | 2,602.9 | 2,604.5 | +3.8% |
+    | zlib | 1,218.2 | 1,218.2 | 1,256.5 | 1,258.2 | | | 1,262.5 | +3.6% |
+    | Gameboy | 1,646.6 | 1,639.7 | 1,639.9 | 1,680.2 | | | 1,682.8 | +2.2% |
+
+    Past the sinking, of the commits to the SSA passes only 7152fa5f4 (a
+    leave for a compile keeps a peeled loop peeled) moves the count:
+    Mandreel 2.3% and Typescript 2.2% a value more, over 3.7 to 6.6% more
+    values, for the loops it keeps peeled -- Mandreel's run 1,627.7 to
+    1,335.6 ms (-18%), PdfJS's 8% fewer cycles, Typescript's 1% -- a
+    cost accepted for what it buys; without it Mandreel is 4.0% over
+    a7e053458. Every program is so within 5% by instructions. The
+    sinking's walk of each header's loop folded into `markedLoops`'
+    walks saves 0.3 to 0.8% a value but changes code (`compilediff
+    native`, 29 of Octane's compiles): where a loop is entered past its
+    header, the loops' nesting `markedLoops` records is not each walk's
+    blocks, and more boxes sink into loops. The walk kept exact, its
+    blocks stamped and listed rather than a table cleared and every
+    block looked at for each header, saves under 0.1%. Neither landed.
+
+    The time a value grew about twice as much as the instructions. By
+    the thread's counters around `ssa.Optimize` (none multiplexed),
+    a7e053458 against the base: Mandreel 646 to 704 cycles a value
+    (+9.0%) for 1,437 to 1,528 instructions (+6.4%), 9.3 to 10.4
+    mispredicted branches (+12%), 3.3 to 3.7 L2 data misses (+12 to 19%
+    over two runs), L1 misses +6.5%; PdfJS 1,408 to 1,511 cycles (+7.3%)
+    for 2,451 to 2,535 instructions (+3.4%), 24.3 to 26.5 mispredicted
+    branches (+8.8%), the L1 and L2 misses the same. At some 18 cycles a
+    misprediction the instructions and the branches account for the
+    cycles, with Mandreel's L2 misses. Sampled by L2 miss, Mandreel's
+    growth is spread over the passes (`removeDead`, `liveBits`,
+    `truncInts`, `rewriteChain`, `unboxBigPhis`, the sinking's walks,
+    each a few percent of it), none a structure grown or a table that
+    replaced a slice. Diffuse: the item is closed on the instructions,
+    its time to be read on the Ryzen 5 3600 (`-jitcompile`, a7e053458
+    against the base).
 15. **A loop's counter typed from its start, step and bound:** an
     int32 step (`OpAddI32Ov`, `OpSubI32Ov`) exits where it overflows
     even where the loop's test proves it cannot -- `for (i = n1; i >= 0;
