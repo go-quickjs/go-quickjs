@@ -634,13 +634,16 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	}
 	run := &js.regRuns[root]
 	e := run.e
-	var nest jitNestedCall
+	// Only a native callee needs the nested call record. Leave its
+	// clearing to that path when the run resumes in its own frame.
+	var nest *jitNestedCall
 	if idx != root {
+		nest = &jitNestedCall{}
 		// A native callee's level of the run: what a call of Go from it
 		// makes of the levels below it (jitRegNestedBegin) -- their depths,
 		// its frame at its own -- for the call's end, as for the call it
 		// made.
-		if !r.jitRegNestedBegin(idx, root, &nest) {
+		if !r.jitRegNestedBegin(idx, root, nest) {
 			// Its caller's call or its code not found: the level goes on in
 			// the code its context names.
 			if e = r.jitRegCodeNamed(lv); e == nil {
@@ -683,8 +686,8 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 		result := r.jitInCompared(lv, saved, idx, int(stage-1), v, err)
 		cmp = &result
 	}
-	if nest.f != nil {
-		r.jitRegNestedEnd(&nest, nest.root)
+	if nest != nil && nest.f != nil {
+		r.jitRegNestedEnd(nest, nest.root)
 	}
 	r.frameDepth = int(ctx.Ins().InDepth0)
 	if uint64(ctx.Ins().InShared) != js.ssaSharedGen {
