@@ -677,25 +677,42 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 	if pad.ascii {
 		return Str(padASCII(s, pad.Go(), need, atStart)), nil
 	}
-	// The filler is counted in code units, as the result is: in runes a lone
-	// surrogate is three, and the result came out short. It is built with
-	// the halves of a pair joined where one copy meets the next.
+	return Str(r.padWide(s, pad, need, atStart)), nil
+}
+
+// padWide is s with need code units of the filler pad, which is not all
+// ASCII, before it, where atStart, or after it.
+//
+// The filler is counted in code units, as the result is: in runes a lone
+// surrogate is three, and the result came out short. It is built with
+// the halves of a pair joined where one copy meets the next.
+//
+//go:noinline
+func (r *Runtime) padWide(s, pad *String, need int, atStart bool) *String {
 	var filler *String
 	if need <= pad.Len() {
-		if need < pad.length && target < ropeThreshold/3 && !s.startsLow && !s.endsHigh {
-			return Str(padPrefix(s, pad, need, atStart)), nil
+		if need < pad.length && need+s.Len() < ropeThreshold/3 && !s.startsLow && !s.endsHigh {
+			return padPrefix(s, pad, need, atStart)
 		}
 		filler = r.kept(pad, pad.Substring(0, need))
 	} else {
-		filler = repeatFlatString(pad, pad.Go(), need/pad.Len())
-		if tail := need % pad.Len(); tail != 0 {
+		n, tail := need/pad.Len(), need%pad.Len()
+		// Where the whole copies need new storage anyway, write a
+		// short receiver and tail there too. Leave a pair across
+		// the receiver's boundary to Concat.
+		if n > 1 && tail < ropeThreshold && s.byteLenShallow() < ropeThreshold &&
+			!(atStart && s.startsLow || !atStart && s.endsHigh) {
+			return padRepeated(s, pad, n, tail, atStart)
+		}
+		filler = repeatFlatString(pad, pad.Go(), n)
+		if tail != 0 {
 			filler = filler.Concat(r.kept(pad, pad.Substring(0, tail)))
 		}
 	}
 	if atStart {
-		return Str(filler.Concat(s)), nil
+		return filler.Concat(s)
 	}
-	return Str(s.Concat(filler)), nil
+	return s.Concat(filler)
 }
 
 // padASCII is s with need code units of the ASCII filler f before it, where
@@ -1306,12 +1323,70 @@ func repeatFlatString(s *String, g string, n int) *String {
 		size -= 2 * (n - 1) // Two three-byte halves become one four-byte rune.
 	}
 	out, b := newFlatBytes(size)
+	fillFlatRepeat(b, g, joins)
+	out.setBytes(b)
+	out.length, out.ascii = s.length*n, s.ascii
+	out.endsHigh, out.startsLow = s.endsHigh, s.startsLow
+	return out
+}
+
+// padRepeated writes n whole copies of a non-ASCII filler and the first
+// tail code units of one more, before or after the flat receiver. The tail
+// joins the last copy wherever two whole copies join. Its other end may
+// split a pair.
+func padRepeated(s, pad *String, n, tail int, start bool) *String {
+	g := pad.Go()
+	full := len(g) * n
+	joins := pad.endsHigh && pad.startsLow
+	if joins {
+		full -= 2 * (n - 1)
+	}
+	size := full + len(s.s)
+	to, whole := 0, true
+	if tail != 0 {
+		_, to, _, whole = pad.sharedSubstring(0, tail)
+		size += to
+		if joins {
+			size -= 2
+		}
+		if !whole {
+			size-- // three bytes for the high half in place of four
+			to -= 4
+		}
+	}
+	out, b := newFlatBytes(size)
+	body := b
+	if !start {
+		body = b[copy(b, s.s):]
+	}
+	fillFlatRepeat(body[:full], g, joins)
+	body = body[:full]
+	if tail != 0 {
+		body = wtf8.AppendJoin(body, g[:to])
+		if !whole {
+			c, _ := wtf8.DecodeRune(g[to:])
+			hi, _ := utf16.EncodeRune(c)
+			body = wtf8.AppendRune(body, hi)
+		}
+	}
+	if start {
+		copy(b[len(body):], s.s)
+	}
+	out.setBytes(b)
+	out.length = s.length + pad.length*n + tail
+	out.endsHigh, out.startsLow = wtf8.UnpairedEnds(out.s)
+	return out
+}
+
+// fillFlatRepeat writes at least two copies of g, joining surrogate
+// halves between copies where the last and first units form a pair.
+func fillFlatRepeat(b []byte, g string, joins bool) {
 	if joins {
 		end := len(g) - 3
 		// Keep the first low half and the last high half. Each interior
 		// boundary has the same pair followed by the same middle bytes.
 		at := copy(b, g[:end])
-		interior := b[at : size-3]
+		interior := b[at : len(b)-3]
 		hi, _ := wtf8.DecodeSurrogateAt(g, end)
 		lo, _ := wtf8.DecodeSurrogateAt(g, 0)
 		written := utf8.EncodeRune(interior, utf16.DecodeRune(hi, lo))
@@ -1319,14 +1394,10 @@ func repeatFlatString(s *String, g string, n int) *String {
 		for written < len(interior) {
 			written += copy(interior[written:], interior[:written])
 		}
-		copy(b[size-3:], g[end:])
+		copy(b[len(b)-3:], g[end:])
 	} else {
 		fillRepeat(b, g)
 	}
-	out.setBytes(b)
-	out.length, out.ascii = s.length*n, s.ascii
-	out.endsHigh, out.startsLow = s.endsHigh, s.startsLow
-	return out
 }
 
 // stringFromCharCode is String.fromCharCode. It and the other String

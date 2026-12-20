@@ -768,11 +768,18 @@ func TestPadPrefixUnits(t *testing.T) {
 		{'a', 0, 0xe9, 0xffff, 0xd83d, 0xde00, 'z'},
 		{0xdc00, 0xd800, 0xd801, 0xdc01, 'x'},
 		{0xd83d, 0xde00, 0xd83e, 0xde01},
+		{0xdc00, 0xd800},
+		{0xdc00, 0xd83d, 0xde00, 'a', 0xd800},
+		slices.Repeat([]uint16{0xdc00, 'x', 0xd800}, 24),
 	} {
-		for _, s := range [][]uint16{nil, {'a'}, {0xdc00, 'x', 0xd800}} {
-			for n := 1; n < len(f); n++ {
+		repeated := slices.Repeat(f, 5)
+		for _, s := range [][]uint16{
+			nil, {'a'}, {0xdc00, 'x'}, {'x', 0xd800},
+			{0xdc00, 'x', 0xd800}, slices.Repeat([]uint16{'x'}, 64),
+		} {
+			for n := 1; n <= len(repeated); n++ {
 				for _, start := range []bool{false, true} {
-					a, b := s, f[:n]
+					a, b := s, repeated[:n]
 					if start {
 						a, b = b, a
 					}
