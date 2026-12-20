@@ -4907,9 +4907,18 @@ the bridge's own cost, below).
     growth is spread over the passes (`removeDead`, `liveBits`,
     `truncInts`, `rewriteChain`, `unboxBigPhis`, the sinking's walks,
     each a few percent of it), none a structure grown or a table that
-    replaced a slice. Diffuse: the item is closed on the instructions,
-    its time to be read on the Ryzen 5 3600 (`-jitcompile`, a7e053458
-    against the base).
+    replaced a slice. Diffuse.
+
+    On the Ryzen 5 3600 (`-jitcompile 10`, three rounds, medians,
+    a7e053458 with the value counts against the base's tip of this
+    round), a value built: the optimizations +6.3% on Mandreel, +6.0% on
+    PdfJS, +5.6% on Typescript, +4.4% on zlib, +3.1% on Gameboy, each
+    within a tenth; the build +3.3%, +7.2%, +12.1%, +6.7% and +4.7% --
+    Typescript's build past a tenth, outside this item's passes, an
+    item of its own; the backend's phases -0.4% to +14.2% (zlib's, for
+    18% fewer values); the whole compile +2.5% to +7.7%. The item is
+    closed: its passes' cost within 5% by instructions but for
+    7152fa5f4's accepted one, within a tenth by time.
 15. **A loop's counter typed from its start, step and bound:** an
     int32 step (`OpAddI32Ov`, `OpSubI32Ov`) exits where it overflows
     even where the loop's test proves it cannot -- `for (i = n1; i >= 0;
