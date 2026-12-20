@@ -553,7 +553,10 @@ func (a *Asm) Offset(l Label) int {
 // to its exit's stub, a branch's over a block -- and a jump of four or five
 // bytes' displacement had been an eighth of all the code. Shortening one
 // only brings others' labels nearer, so jumps are shortened until no more
-// can be. Positions taken before (Len) are where Moved says after.
+// can be. Positions taken before (Len) are where Moved says after. A
+// jump to a label never bound is its caller's bug, not a code it cannot
+// make: Finish panics, as Bind does on a label bound twice, so that a
+// compile's recovery reports it as a crash rather than a refusal.
 func (a *Asm) Finish() ([]byte, error) {
 	if len(a.buf) > math.MaxInt32 {
 		// Past a rel32's reach, which every position the fixups keep is
@@ -595,7 +598,7 @@ func (a *Asm) Finish() ([]byte, error) {
 		lb := labels[f.label]
 		at := int(lb.pos)
 		if at < 0 {
-			return nil, fmt.Errorf("amd64: label %d never bound", f.label)
+			panic(fmt.Sprintf("amd64: label %d never bound", f.label))
 		}
 		k := f.kind()
 		if uint(k-fixJmp) > 1 || long {
@@ -1214,7 +1217,7 @@ func (a *Asm) finishSized() ([]byte, error) {
 		f := &fixups[i]
 		pos := labels[f.label].pos
 		if pos < 0 {
-			return nil, fmt.Errorf("amd64: label %d never bound", f.label)
+			panic(fmt.Sprintf("amd64: label %d never bound", f.label))
 		}
 		at := int(f.at)
 		if uint8(f.kn)&^1 != fixJmp8 {

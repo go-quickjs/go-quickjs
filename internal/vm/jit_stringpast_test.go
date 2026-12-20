@@ -69,3 +69,59 @@ func TestJITStringReadPastEnd(t *testing.T) {
 	run(`delete String.prototype[13]; Object.prototype[11] = 2; String(count(50))`)
 	run(`delete Object.prototype[11]; String(count(50))`)
 }
+
+// A string's element read whose operand the code knows is no string -- a
+// value an element read made, with no slot it came from -- ends at its
+// exit, and its out of line read past the end is not made: the path had
+// been made first and went back to a join the read never bound, a jump
+// to no place, which the assembler refused the whole compile for
+// (Babel's explode, Web Tooling's every run). The function is compiled,
+// and each answer is the interpreter's.
+func TestJITStringCharOfNoReferenceCompiles(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	src := `function skip(arr, visitor) {
+			for (var i = 0; i < arr.length; i++) {
+				var k = arr[i];
+				if (k[0] === "_") continue;
+				var w = visitor[k];
+				if (!w) continue;
+				for (var type in w) { w[type] = 1; }
+			}
+			return visitor;
+		}
+		function drive(n) {
+			var s = 0;
+			for (var i = 0; i < n; i++) {
+				var v = skip(["E", "F", "_g", "H"], { E: { a: 1, b: i }, F: null, _g: 1 });
+				s += Object.keys(v).length + v.E.b;
+			}
+			return s;
+		}`
+	want := newTestRuntime(t, Config{})
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	jitDefaultsForTest(r)
+	for _, rt := range []*Runtime{want, r} {
+		if _, err := rt.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 {
+		wv, err := want.Run(compileForTest(t, "drive(1000)"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gv, err := r.Run(compileForTest(t, "drive(1000)"))
+		if err != nil || gv.Number() != wv.Number() || gv.Number() != 4000 {
+			t.Fatalf("drive: %v, %v; interpreter's %v", gv, err, wv)
+		}
+	}
+	for _, f := range r.JITReport() {
+		if f.Name == "skip [reg]" && f.Status == "refused" {
+			t.Fatalf("skip refused: %s", f.Reason)
+		}
+	}
+	jitNativeForTest(t, r, "skip")
+}

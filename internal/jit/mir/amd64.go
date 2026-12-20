@@ -15802,18 +15802,23 @@ func (c *compiler) stringCode(v *ssa.Value, guard guardTo) {
 // of the code unit at the index, if it is below 256, into v's register;
 // at an index past the string's end, the undefined cell where Go says
 // nothing up String.prototype's chain has it (ssa.GoStringAbsent), out of
-// line, as an array's element read past its end (OpElemCell).
+// line, as an array's element read past its end (OpElemCell). The out of
+// line path is made only where the read is: where the operand can never be
+// a string (reference), the code ends at the exit, its join never bound,
+// and a path that went back to it had left Finish a jump to no place.
 func (c *compiler) stringChar(v *ssa.Value, guard guardTo) {
 	var past guardTo
-	done := amd64.Label(0)
-	if c.enc.CallGo != 0 && c.enc.UndefinedCell != 0 {
-		slow, stub := c.a.NewLabel(), c.stubLabel(v.State, exitKind(v.Aux))
-		done = c.a.NewLabel()
+	slow, done := amd64.Label(0), amd64.Label(0)
+	absent := c.enc.CallGo != 0 && c.enc.UndefinedCell != 0
+	if absent {
+		slow, done = c.a.NewLabel(), c.a.NewLabel()
 		past = guardLabel(c, slow)
-		c.addCold(amd64Cold{kind: amd64ColdStringAbsent, l0: slow, l1: done, l2: stub})
 	}
 	if !c.stringUnitPast(v, v.Args[0], v.Args[1], guard, past) {
 		return
+	}
+	if absent {
+		c.addCold(amd64Cold{kind: amd64ColdStringAbsent, l0: slow, l1: done, l2: c.stubLabel(v.State, exitKind(v.Aux))})
 	}
 	c.charAddr(guard)
 	if done != 0 {

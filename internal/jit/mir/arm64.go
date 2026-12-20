@@ -13579,8 +13579,12 @@ func (c *a64Compiler) stringCode(v *ssa.Value, guard a64Guard) {
 }
 
 // stringChar is s[i] (ssa.OpStringChar), as amd64's: past the string's
-// end, the undefined cell where Go says so (ssa.GoStringAbsent).
+// end, the undefined cell where Go says so (ssa.GoStringAbsent), its out
+// of line path made only where the read is, as amd64's.
 func (c *a64Compiler) stringChar(v *ssa.Value, guard a64Guard) {
+	if !c.reference(v, v.Args[0], c.enc.String, guard) {
+		return
+	}
 	var past a64Guard
 	done := arm64.Label(0)
 	if c.enc.CallGo != 0 && c.enc.UndefinedCell != 0 {
@@ -13588,9 +13592,6 @@ func (c *a64Compiler) stringChar(v *ssa.Value, guard a64Guard) {
 		done = c.a.NewLabel()
 		past = a64GuardLabel(c, slow)
 		c.addCold(a64Cold{kind: a64ColdStringAbsent, l0: slow, l1: done, l2: stub})
-	}
-	if !c.reference(v, v.Args[0], c.enc.String, guard) {
-		return
 	}
 	c.stringUnitPast(v.Args[1], guard, past, c.stubLabel(v.State, exitKind(v.Aux)))
 	c.charAddr(v, guard)

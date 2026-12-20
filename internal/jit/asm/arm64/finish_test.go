@@ -67,11 +67,17 @@ func TestFinishInto(t *testing.T) {
 	}); allocs != 0 {
 		t.Fatalf("%.0f allocations with a buffer that fits", allocs)
 	}
+	// A jump to a label never bound is the caller's bug: Finish panics,
+	// so that a compile's recovery reports a crash, not a refusal.
 	a.Reset()
 	a.B(a.NewLabel())
-	if got, err := a.FinishInto(dst); got != nil || err == nil {
-		t.Fatalf("unbound label: code %x, error %v", got, err)
-	}
+	defer func() {
+		if v := recover(); v != "arm64: label 0 not bound" {
+			t.Fatalf("unbound label: recovered %v", v)
+		}
+	}()
+	got, err := a.FinishInto(dst)
+	t.Fatalf("unbound label: code %x, error %v", got, err)
 }
 
 func BenchmarkFinish(b *testing.B) {

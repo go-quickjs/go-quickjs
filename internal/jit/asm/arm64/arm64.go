@@ -478,8 +478,9 @@ func (a *Asm) Finish() ([]byte, error) {
 }
 
 // resolve patches every fixup's displacement into its instruction, or
-// reports the first fixup whose label is unbound or past its reach
-// (ErrOutOfRange).
+// reports the first fixup whose label is past its reach (ErrOutOfRange).
+// A fixup whose label is unbound is its caller's bug: it panics, as amd64's
+// Finish does, so that a compile's recovery reports a crash, not a refusal.
 func (a *Asm) resolve() error {
 	buf := a.buf
 	labels := a.labels
@@ -490,7 +491,7 @@ func (a *Asm) resolve() error {
 			f := &fixups[i]
 			to := int(labels[f.label])
 			if to < 0 {
-				return fmt.Errorf("arm64: label %d not bound", f.label)
+				panic(fmt.Sprintf("arm64: label %d not bound", f.label))
 			}
 			d := uint32(to - int(f.at))
 			v := (d & (1<<19 - 1)) << 5
@@ -506,7 +507,7 @@ func (a *Asm) resolve() error {
 		f := &fixups[i]
 		to := int(labels[f.label])
 		if to < 0 {
-			return fmt.Errorf("arm64: label %d not bound", f.label)
+			panic(fmt.Sprintf("arm64: label %d not bound", f.label))
 		}
 		d := to - int(f.at)
 		if f.kind == fixB {

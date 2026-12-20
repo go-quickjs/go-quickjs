@@ -419,3 +419,24 @@ func TestFinishSized(t *testing.T) {
 		t.Fatalf("a near jump 200 bytes away: %v", err)
 	}
 }
+
+// A jump to a label never bound is its caller's bug, not code Finish
+// cannot make: it panics, in Finish's relaxation and in Sized code's,
+// so that a compile's recovery reports a crash rather than a refusal.
+func TestFinishUnboundLabelPanics(t *testing.T) {
+	t.Parallel()
+	for _, sized := range []bool{false, true} {
+		func() {
+			var a Asm
+			a.Sized = sized
+			a.Jmp(a.NewLabel())
+			defer func() {
+				if v := recover(); v != "amd64: label 0 never bound" {
+					t.Fatalf("sized %v: recovered %v", sized, v)
+				}
+			}()
+			code, err := a.Finish()
+			t.Fatalf("sized %v: code %x, error %v", sized, code, err)
+		}()
+	}
+}
