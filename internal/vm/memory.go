@@ -554,9 +554,15 @@ func (m *memoryMeter) object(o *Object) {
 	if o.hasRecord() {
 		if _, vals, ok := o.recWordOf(); ok {
 			// A record of one word: its values, in their own room, or in
-			// the object's, counted with it.
-			at, p := uintptr(o.recordBlockAt()), uintptr(unsafe.Pointer(unsafe.SliceData(vals)))
-			if o.recBlock != 0 && p >= at && p < at+uintptr(o.recBlock)*uintptr(valueSize) {
+			// the object's, counted with it. The object's room is asked
+			// for only where it has some: an address past an allocation
+			// is one checkptr refuses.
+			in := false
+			if o.recBlock != 0 {
+				at, p := uintptr(o.recordBlockAt()), uintptr(unsafe.Pointer(unsafe.SliceData(vals)))
+				in = p >= at && p < at+uintptr(o.recBlock)*uintptr(valueSize)
+			}
+			if in {
 				for _, v := range vals {
 					if v.ref != nil {
 						m.value(v)

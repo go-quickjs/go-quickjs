@@ -74,6 +74,48 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 	}
 }
 
+// TestMemoryMeterRecordApart counts an object whose record of one word
+// has room of its own, its allocation none for it (recBlock 0): the
+// record's room is counted as its own, at its capacity (with the layouts
+// the stores made). The meter asked
+// such an object for the address of its room in its allocation, past the
+// allocation's end, which -d=checkptr=2 stopped at ("pointer arithmetic
+// result points to invalid allocation") in a JIT test's run under a
+// memory limit.
+func TestMemoryMeterRecordApart(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		`var o = Object.create(null)`,
+		`var o = {}`,
+	} {
+		r := newTestRuntime(t, Config{MemoryLimit: 1 << 30})
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+		before := r.meter.walk(r)
+		if _, err := r.Run(compileForTest(t, `o[0] = 1, o[1] = 2`)); err != nil {
+			t.Fatal(err)
+		}
+		after := r.meter.walk(r)
+		v, err := r.GetProp(Obj(r.Global()), r.Intern("o"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := v.Object()
+		if !o.hasRecord() {
+			t.Fatalf("%s: no record", src)
+		}
+		b, vals, ok := o.recWordOf()
+		if !ok || o.recBlock != 0 || b != 3 {
+			t.Fatalf("%s: a record of one word with room apart expected: word %v, block %d, keys %#x", src, ok, o.recBlock, b)
+		}
+		if got, want := after-before, int64(cap(vals))*valueSize; got < want {
+			t.Errorf("%s: the record counted at %d bytes, want at least its room's %d", src, got, want)
+		}
+		r.Close()
+	}
+}
+
 // TestStoppedScriptLeavesNoRegisters stops a recursion that builds a tree
 // at its runtime's memory limit and checks that ClearStop, as the host's
 // next call begins, ends the stopped script's turn: nothing of it is left

@@ -328,7 +328,9 @@ jobs:
       # tests whose cost is not native code's pointers -- the native
       # handlers' generation, the compile's growth with a function's size,
       # arm64's encoding of long code, the JIT's budget over many runtimes
-      # and realms -- which the native execution lane runs. The
+      # and realms -- which the native execution lane runs. It runs, by
+      # name, TestMemoryMeterRecordApart too, whose fault (an address past
+      # an object's allocation) only checkptr sees. The
       # cross-checks leave out the budget's two too: their compiles are
       # the same few functions' again in each runtime and realm. Of the JIT's
       # packages the native execution lane runs internal/jit alone: the
@@ -356,7 +358,7 @@ jobs:
           }
           # Cancelled at the job's timeout, the lanes' output so far.
           trap 'show; exit 1' INT TERM
-          [ "$lifetimes" = skipped ] || go run ./internal/cmd/testslow -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=40m ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked' > "$RUNNER_TEMP/checkptr.log" 2>&1 &
+          [ "$lifetimes" = skipped ] || go run ./internal/cmd/testslow -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=40m ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked' > "$RUNNER_TEMP/checkptr.log" 2>&1 &
           checkptr=$!
           if [ "$native" = skipped ]; then :; elif { (go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit && go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native && go run ./internal/cmd/testslow -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native') && go run ./internal/cmd/testslow -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } > "$RUNNER_TEMP/native.log" 2>&1; then native=0; else native=$?; fi
           if [ "$lifetimes" = skipped ]; then :; elif wait $checkptr; then lifetimes=0; else lifetimes=$?; fi
