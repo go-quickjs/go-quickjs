@@ -1408,6 +1408,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jmp(tmplLenMatch)
 
 	m.Bind(haveOutLenASCII)
+	m.StoreImm(rRX, e.offRxSaveLimit, -1) // Copy from spans.
 	m.Store(rRX, e.offRxSaveOutLen, r2)
 	m.Store(rRX, e.offRxOutUnits, r2)
 	m.StoreImm(rRX, e.offRxOutMeta, outMetaASCII)
@@ -1418,6 +1419,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	// and no boundary merges endsHigh + startsLow, while computing exact
 	// outBytes (saveOutLen), outUnits, and outMeta before committing anything.
 	m.Bind(lenUTF16)
+	m.StoreImm(rRX, e.offRxSaveLimit, 0) // Bytes of segments saved on the matcher stack.
 	m.StoreImm(rRX, e.offRxSaveOutLen, 0)
 	m.StoreImm(rRX, e.offRxOutUnits, 0)
 	m.StoreImm(rRX, e.offRxOutMeta, outMetaASCII)
@@ -1896,6 +1898,28 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.OpImm(aluAnd, r2, 1, false)
 	m.Store8(r9, e.offStrEndsH, r2)
 
+	// The wide length pass already found the bytes of every piece.
+	// Where they fit on the matcher stack, copy them in output order.
+	fromSpans, copied := m.NewLabel(), m.NewLabel()
+	m.Load(r6, rRX, e.offRxSaveLimit)
+	m.Op(aluTest, r6, r6, true)
+	m.Jcc(condS, fromSpans)
+	m.Load(r0, r9, e.offStrS)
+	m.Lea(r5, rRX, e.offRxStack)
+	m.Op(aluAdd, r6, r5, true)
+	copySegment, nextSegment := m.NewLabel(), m.NewLabel()
+	e.loop(copySegment)
+	m.Load(r1, r5, 0)
+	m.Load(r2, r5, 8)
+	m.LeaLabel(r8, nextSegment)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(nextSegment)
+	m.OpImm(aluAdd, r5, 16, true)
+	m.Op(aluCmp, r5, r6, true)
+	m.Jcc(condB, copySegment)
+	m.Jmp(copied)
+
+	m.Bind(fromSpans)
 	// If flagWide != 0, convert spansPtr[0..spansUsed) in place from UTF-16
 	// unit offsets to WTF-8 byte offsets (lastIndex & legacyRegExp are already
 	// committed, and every referenced offset was verified non-split above).
@@ -2124,6 +2148,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.LeaLabel(r8, cpTailDone)
 	m.Jmp(e.copyBytesSub)
 	m.Bind(cpTailDone)
+	m.Bind(copied)
 
 	m.MovImm(r8, e.stringBits)
 	m.Jmp(e.giveAndReturn)

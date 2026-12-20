@@ -1485,6 +1485,12 @@ func TestJITRegExpGlueUTF16(t *testing.T) {
 		`u16Split("a😀b", /(?:)/u)`,
 		`u16Split("a😀b", /(?:)/v)`,
 		`u16Split("a😀b", /(?:)/)`,
+		// Two nonempty pieces per match fill the 256-word matcher stack.
+		// A final gap crosses the boundary. Both paths can refill the output.
+		`u16Replace("界".repeat(64), /(界)/g, "$1abcdefghijklmno")`,
+		`u16Replace("界".repeat(64) + "😀", /(界)/g, "$1abcdefghijklmno")`,
+		`u16Replace("界".repeat(65), /(界)/g, "$1abcdefghijklmno")`,
+		`u16Replace("a".repeat(65), /(a)/g, "🚀$1")`,
 		`u16Replace("é中😀xy".repeat(32), /(é)(中)(😀)(xy)/g, "$4$3$2$1")`,
 		`u16Replace("甲𐀀b".repeat(16), /((甲)(𐀀))(b)/g, "$4$1$3$2")`,
 		`u16Replace("123456😀a", /(\ud83d)(\ude00)(a)/g, "$3$2$1")`,
@@ -1553,6 +1559,8 @@ func TestJITRegExpGlueUTF16(t *testing.T) {
 				{"split_u16_empty_u", `u16Split("a😀b", /(?:)/u)`},
 				{"replace_ascii_to_u16", `u16Replace("a,b,c", /,/g, "—")`},
 				{"replace_u16_to_ascii", `u16Replace("日本語<a>&<b>", /[<>&]/g, "X")`},
+				{"replace_u16_full", `u16Replace("界".repeat(64), /(界)/g, "$1abcdefghijklmno")`},
+				{"replace_u16_overflow", `u16Replace("界".repeat(64) + "😀", /(界)/g, "$1abcdefghijklmno")`},
 				{"replace_u16_reverse", `u16Replace("é中😀xy".repeat(32), /(é)(中)(😀)(xy)/g, "$4$3$2$1")`},
 				{"replace_u16_named", `u16Replace("値:42", /(?<名前>[\u4e00-\u9fff]+):(?<数値>\d+)/, "[$<名前>=$<数値>]")`},
 				{"replaceAll_u16", `u16ReplaceAll("甲=1,乙=2", /([\u4e00-\u9fff])=(\d+)/g, "【$1→$2】")`},

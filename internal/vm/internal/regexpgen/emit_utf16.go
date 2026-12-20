@@ -277,7 +277,10 @@ func (e *emitter) emitUTF16UnitToByte() {
 	back := m.NewLabel()
 	m.Op(aluCmp, r0, r2, true)
 	m.Jcc(condB, back)
+	ready := m.NewLabel()
+	m.Jcc(condE, ready)
 
+	// The target is ahead. Only a four-byte character can step past it.
 	loop := m.NewLabel()
 	done := m.NewLabel()
 	multi := m.NewLabel()
@@ -286,39 +289,44 @@ func (e *emitter) emitUTF16UnitToByte() {
 	split := m.NewLabel()
 
 	e.loop(loop)
-	m.Op(aluCmp, r2, r0, true)
-	m.Jcc(condAE, done)
 	m.LoadIdx8(r4, r1, r3)
 	m.OpImm(aluCmp, r4, 0x80, false)
 	m.Jcc(condAE, multi)
 	m.OpImm(aluAdd, r3, 1, true)
 	m.OpImm(aluAdd, r2, 1, true)
-	m.Jmp(loop)
+	m.Op(aluCmp, r2, r0, true)
+	m.Jcc(condB, loop)
+	m.Jmp(done)
 
 	m.Bind(multi)
 	m.OpImm(aluCmp, r4, 0xE0, false)
 	m.Jcc(condAE, b34)
 	m.OpImm(aluAdd, r3, 2, true)
 	m.OpImm(aluAdd, r2, 1, true)
-	m.Jmp(loop)
+	m.Op(aluCmp, r2, r0, true)
+	m.Jcc(condB, loop)
+	m.Jmp(done)
 
 	m.Bind(b34)
 	m.OpImm(aluCmp, r4, 0xF0, false)
 	m.Jcc(condAE, b4)
 	m.OpImm(aluAdd, r3, 3, true)
 	m.OpImm(aluAdd, r2, 1, true)
-	m.Jmp(loop)
+	m.Op(aluCmp, r2, r0, true)
+	m.Jcc(condB, loop)
+	m.Jmp(done)
 
 	m.Bind(b4)
 	m.OpImm(aluAdd, r3, 4, true)
 	m.OpImm(aluAdd, r2, 2, true)
-	m.Jmp(loop)
+	m.Op(aluCmp, r2, r0, true)
+	m.Jcc(condB, loop)
+	m.Jcc(condNE, split)
 
 	m.Bind(done)
-	m.Op(aluCmp, r2, r0, true)
-	m.Jcc(condNE, split)
 	m.Store(rRX, e.offRxCurUnit, r2)
 	m.Store(rRX, e.offRxCurByte, r3)
+	m.Bind(ready)
 	m.MovRR(r0, r3)
 	m.MovImm(r1, 0)
 	m.JmpReg(r8)
@@ -368,6 +376,8 @@ func (e *emitter) emitUTF16UnitToByte() {
 	m.Bind(rewind)
 	m.MovImm(r2, 0)
 	m.MovImm(r3, 0)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condE, done)
 	m.Jmp(loop)
 }
 
@@ -438,6 +448,28 @@ func (e *emitter) emitCheckSegUTF16() {
 	done := m.NewLabel()
 	m.Op(aluTest, r1, r1, true)
 	m.Jcc(condE, done)
+
+	// Matching is over. Save (address, length) pairs on its stack for
+	// the copy pass. The caller's operands keep both strings alive across
+	// a refill, as for the copy from spans. The stack holds no roots.
+	// Once the stack fills, leave the copy to the original spans.
+	full, recorded := m.NewLabel(), m.NewLabel()
+	m.Load(r3, rRX, e.offRxSaveLimit)
+	m.OpImm(aluCmp, r3, e.stackLen*8, true)
+	m.Jcc(condA, recorded) // Already using the spans (-1).
+	m.Jcc(condE, full)
+	m.Lea(r4, rRX, e.offRxStack)
+	m.Op(aluAdd, r4, r3, true)
+	m.Store(r4, 0, r0)
+	m.Store(r4, 8, r1)
+	m.OpImm(aluAdd, r3, 16, true)
+	m.Store(rRX, e.offRxSaveLimit, r3)
+	m.Bind(recorded)
+	e.rare(func() {
+		m.Bind(full)
+		m.StoreImm(rRX, e.offRxSaveLimit, -1)
+		m.Jmp(recorded)
+	})
 
 	// Accumulate outBytes and check <= maxStringLength.
 	m.Load(r3, rRX, e.offRxSaveOutLen)

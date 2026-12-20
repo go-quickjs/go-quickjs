@@ -155,10 +155,10 @@ type jitRegExpScratch struct {
 
 	// Saved caller and in-flight state across pattern code / storeRef / refill
 	// calls. Kept near offset 0 for compact addressing and L1 cache locality.
-	// All live heap objects referenced here are rooted in GoArgs, ctx.Keep,
-	// or the realm's tables before any safepoint, except the typed pointers
-	// saveOut, saveArrObj, saveStrsObj and saveGrpObj, which the collector
-	// sees here.
+	// The caller's operands, keep cells and the realm's tables root the
+	// objects named by raw addresses here across a safepoint. The collector
+	// scans neither GoArgs nor the matcher stack. The typed pointers
+	// saveOut, saveArrObj, saveStrsObj and saveGrpObj are roots here.
 	saveCtx     uintptr
 	saveSt      uintptr
 	saveBack    uintptr
@@ -186,7 +186,7 @@ type jitRegExpScratch struct {
 	saveOutLen  int64
 	saveRunAt   int64
 	savePos     int64
-	saveLimit   int64
+	saveLimit   int64 // split's limit; in a wide replace the bytes of pieces recorded on the matcher stack, -1 where the copy walks the spans
 	saveP       int64
 	saveHasLast int64
 	saveNeed    int64

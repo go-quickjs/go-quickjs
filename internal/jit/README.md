@@ -8437,6 +8437,13 @@ When an offset precedes the cursor, the routine walks back by whole
 code points or starts over if the beginning is closer. In particular
 the first capture after each whole match no longer costs a scan of
 the prefix. A cut inside a pair leaves the cursor on a boundary.
+When the subject or replacement is wide, the length pass records each
+nonempty piece's byte address and length on the matcher's backtracking
+stack, free once matching ends. The arguments keep both strings alive
+across allocation. Up to 128 pieces copy from those records in order.
+Beyond that the copy walks the spans, converting the subject's offsets
+to bytes after saving the last match in code units.
+
 A global call's matches are kept as their spans in a buffer of the
 runtime's (`jitRegExpScratch.spans`, 512 inline, doubled through Go,
 given back past 16,384) until the last is found, so that nothing is
