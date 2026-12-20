@@ -4716,13 +4716,23 @@ the bridge's own cost, below).
     are to be kept apart from each other's changes, the root fix is the
     uses walk split out of `allocate`, its closures (`use`, `spend`,
     `laterState`, `member`, `useState`) made a state's methods.
-13. **A snapshot's questions six callees deep:** a background compile's
-    snapshot misses a question its build asks of a callee six callees
-    deep -- Intrinsic(4) in MakeNewWorld, Intrinsic(15) in renderScene,
-    of Octane's 738 functions (`TestJITSnapshotOfNoProgram` with
-    `QUICKJS_JIT_CORPUS`) -- and the compile is built on the runtime's
-    goroutine, as it had been before item 4's walk was bounded; why the
-    gather leaves that question unasked is to be found.
+13. **A snapshot's questions six callees deep:** *Done.* A background
+    compile's snapshot missed a question its build asked of a callee six
+    callees deep -- Intrinsic(4) in Box2D's MakeNewWorld, Intrinsic(15) in
+    RayTrace's renderScene, Accessor(1) in one of Typescript's functions,
+    3 of Octane's 738 (`TestJITSnapshotOfNoProgram` with
+    `QUICKJS_JIT_CORPUS`) -- and the compile was built on the runtime's
+    goroutine. The snapshot asked callees to a fixed depth of 6
+    (`jitSnapDepth`), set when the builder inlined five deep, which stayed
+    when the builder came to inline fifty (V8's kMaxDepthForInlining); it
+    now asks one past `ssa.InlineDepth`, what it asks still bounded by the
+    gather's walk in the inliner's order and budget (item 4). Counted
+    after it: Octane's misses 3 to 0
+    (`TestJITBackgroundSnapshotAsksAsDeepAsInlined` pins a chain of eight
+    callees); on a Threadripper PRO 9985WX, the runtime goroutine's time
+    preparing background compiles level (Octane 131 to 132 ms a run, Web
+    Tooling's typescript 241 to 238), its time installing them lower
+    (typescript 58-67 to 28-30 ms, babel 55-59 to 25).
 14. **The loop passes' cost per value:** the loops' changes (rotation, the
     peeling decision, the boxes sunk past a loop's header) made
     Mandreel's compiles' optimization 9.4 to 11% longer than at

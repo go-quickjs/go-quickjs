@@ -143,3 +143,55 @@ func TestJITBackgroundSnapshotSkipsLongCallees(t *testing.T) {
 		t.Errorf("missed %v (%d), pending %v: want the build from the snapshot installed", j.missed, r.jit.regSnapMisses, r.jit.regPendingJobs[j.key] != nil)
 	}
 }
+
+// A background compile's snapshot asks the questions of every callee the
+// builder may inline, as deep as it inlines (ssa.InlineDepth): a chain of
+// eight small callees, each reading a property of its own, inlined whole,
+// has its seventh and eighth callees' reads answered ahead. The bound had
+// been six callees deep, set when the builder inlined five, and a read
+// past it was a miss, the compile built on the runtime's goroutine after
+// all (Box2D's MakeNewWorld, RayTrace's renderScene).
+func TestJITBackgroundSnapshotAsksAsDeepAsInlined(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var src strings.Builder
+	for k := 1; k <= 8; k++ {
+		next := "0"
+		if k < 8 {
+			next = "c" + string(rune('0'+k+1)) + "(o)"
+		}
+		src.WriteString("function c" + string(rune('0'+k)) + "(o) { return o.k" + string(rune('0'+k)) + " + " + next + " }\n")
+	}
+	src.WriteString(`var obj = { k1: 1, k2: 2, k3: 3, k4: 4, k5: 5, k6: 6, k7: 7, k8: 8 };
+		function f(n) { var s = 0; for (var i = 0; i < n; i++) s += c1(obj); return s }`)
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	if _, err := r.Run(compileForTest(t, src.String())); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if v, err := r.Run(compileForTest(t, "f(300)")); err != nil || v.Number() != 300*36 {
+			t.Fatalf("f(300) = %v, %v; want %d", v, err, 300*36)
+		}
+	}
+	j := jitRegJobForTest(t, r, jitGlobalClosureForTest(r, "f"))
+	deepest := 0
+	for k, c := range j.snap.s.callees {
+		if k.cl != nil && c.a.answered() != 0 {
+			deepest = max(deepest, c.depth)
+		}
+	}
+	if deepest < 8 {
+		t.Errorf("the deepest callee asked ahead is %d deep, want 8", deepest)
+	}
+	r.SetJITBackground(true)
+	r.jitStress = jitStressConfig{background: true, checks: 1}
+	r.jitRegSubmit(j)
+	if v, err := r.Run(compileForTest(t, "f(300)")); err != nil || v.Number() != 300*36 {
+		t.Fatalf("f(300) = %v, %v; want %d", v, err, 300*36)
+	}
+	if j.missed || r.jit.regSnapMisses != 0 || r.jit.regPendingJobs[j.key] != nil {
+		t.Errorf("missed %v (%d), pending %v: want the build from the snapshot installed", j.missed, r.jit.regSnapMisses, r.jit.regPendingJobs[j.key] != nil)
+	}
+}

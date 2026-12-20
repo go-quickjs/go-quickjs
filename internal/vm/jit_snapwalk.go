@@ -1367,7 +1367,7 @@ func (q jitInlineSnap) take(cl *closure, p *ir.Program, late bool) ssa.Feedback 
 		return c.reg
 	}
 	n.decided = true
-	if c.d.gathered && c.depth < jitSnapDepth && !ssa.NeverInlined(p) {
+	if c.d.gathered && c.depth < jitSnapDepth() && !ssa.NeverInlined(p) {
 		c.d.node = false
 		if c.p == nil {
 			c.bindProgram(p)

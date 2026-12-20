@@ -416,12 +416,17 @@ type jitSnapCallee struct {
 	root *jitFeedback
 }
 
-// jitSnapDepth is how deep in callees the snapshot asks: past ssa's
-// maxInlineDepth, which the builder inlines to, so that every callee the
-// build may inline has its answers; a question of a callee deeper is a
+// jitSnapDepth is how deep in callees the snapshot asks: one past
+// ssa.InlineDepth, the depth the builder inlines to, so that every callee
+// the build may inline has its answers; a question of a callee deeper is a
 // miss (jitSnapMiss), the compile built on the runtime's goroutine at its
-// install.
-const jitSnapDepth = 6
+// install. It had been a constant 6, set when the builder inlined five
+// deep, and stayed so when the builder came to inline fifty: a question
+// six callees deep was then a miss (Box2D's MakeNewWorld, RayTrace's
+// renderScene). What it asks is bounded by the gather, which takes
+// callees in the inliner's order within its budget (jitWalkBudget), not
+// by the depth.
+func jitSnapDepth() int { return ssa.InlineDepth() + 1 }
 
 // jitSnapMiss is a build's question its snapshot was not asked ahead.
 type jitSnapMiss struct {
