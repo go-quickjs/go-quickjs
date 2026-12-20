@@ -254,7 +254,6 @@ func (m *jsMap) add(k, v Value, h, slot uint32) {
 		slot = m.freeSlot(h)
 	}
 	j := len(m.entries)
-	m.seq++
 	// Write into the room rebuild or the constructor reserved. Appending
 	// a populated mapEntry copies the whole entry through a temporary.
 	if j < cap(m.entries) {
@@ -262,6 +261,12 @@ func (m *jsMap) add(k, v Value, h, slot uint32) {
 	} else {
 		m.entries = append(m.entries, mapEntry{})
 	}
+	m.fillEntry(j, k, v, h, slot)
+}
+
+// fillEntry gives the new last entry its sequence number and index slot.
+func (m *jsMap) fillEntry(j int, k, v Value, h, slot uint32) {
+	m.seq++
 	e := &m.entries[j]
 	e.key, e.value, e.seq = k, v, m.seq
 	m.index[slot] = mapSlot{hash: h, at: int32(j + 1)}
@@ -1119,15 +1124,46 @@ func seedSetPrefix[_ any](m *jsMap, elems []Value) int {
 	reservePrefix[struct{}](m, occupied)
 	for i, v := range elems[:n] {
 		v = canonicalKey(v)
-		if j, slot := m.find(v, hashes[i]); j < 0 {
-			m.add(v, v, hashes[i], slot)
-		}
+		seedEntry[struct{}](m, v, v, hashes[i], false)
 	}
 	for n < len(elems) && !isHole(elems[n]) {
-		m.addValue(elems[n])
+		v := canonicalKey(elems[n])
+		seedEntry[struct{}](m, v, v, keyHash(v), false)
 		n++
 	}
 	return n
+}
+
+// seedEntry probes the constructor's nonempty index as find does.
+// Fill the reserved space at the first empty slot in the same pass.
+// Only growth needs add. A duplicate updates a Map but leaves a Set
+// alone, including the first key's representation.
+func seedEntry[_ any](m *jsMap, k, v Value, h uint32, replace bool) {
+	mask := uint32(len(m.index) - 1)
+	slot := h & mask
+	for {
+		s := m.index[slot]
+		if s.at == 0 {
+			break
+		}
+		if s.hash == h {
+			e := &m.entries[s.at-1]
+			if e.key.sameBits(k) || equalKeyContent(e.key, k) {
+				if replace {
+					e.value = v
+				}
+				return
+			}
+		}
+		slot = (slot + 1) & mask
+	}
+	j := len(m.entries)
+	if j == cap(m.entries) || j >= len(m.index)/2 {
+		m.add(k, v, h, slot)
+		return
+	}
+	m.entries = m.entries[:j+1]
+	m.fillEntry(j, k, v, h, slot)
 }
 
 // reservePrefix sizes the first table from a lower bound on distinct keys.
@@ -1186,18 +1222,15 @@ func seedMapPrefix[_ any](m *jsMap, elems []Value) int {
 	for i, item := range elems[:n] {
 		e := item.Object().elemsOf()
 		k := canonicalKey(e[0])
-		if j, slot := m.find(k, hashes[i]); j >= 0 {
-			m.entries[j].value = e[1]
-		} else {
-			m.add(k, e[1], hashes[i], slot)
-		}
+		seedEntry[struct{}](m, k, e[1], hashes[i], true)
 	}
 	for n < len(elems) {
 		e := denseEntry(elems[n])
 		if e == nil {
 			break
 		}
-		m.set(nil, e[0], e[1])
+		k := canonicalKey(e[0])
+		seedEntry[struct{}](m, k, e[1], keyHash(k), true)
 		n++
 	}
 	return n

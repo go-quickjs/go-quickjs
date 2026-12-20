@@ -315,3 +315,26 @@ func TestMapPrefixClosesAtInvalidEntry(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Start a probe at the last slot and give unequal keys the same hash.
+// An equal key beyond the wrap changes the Map's value in place. The
+// Set keeps the first value, even for distinct strings of equal text.
+func TestMapSeedCollision(t *testing.T) {
+	t.Parallel()
+	for _, replace := range []bool{false, true} {
+		m := jsMap{index: make([]mapSlot, 8), entries: make([]mapEntry, 0, 4)}
+		const text = "a long string for the second key"
+		first, again := Str(NewString(text)), Str(NewString(text))
+		seedEntry[struct{}](&m, Int(1), Int(1), 7, replace)
+		seedEntry[struct{}](&m, first, first, 7, replace)
+		v, want := again, first
+		if replace {
+			v, want = Int(3), Int(3)
+		}
+		seedEntry[struct{}](&m, again, v, 7, replace)
+		if m.size != 2 || m.seq != 2 || m.index[7].at != 1 || m.index[0].at != 2 ||
+			!m.entries[1].key.sameBits(first) || !m.entries[1].value.sameBits(want) {
+			t.Fatalf("replace %v: %+v", replace, m)
+		}
+	}
+}
