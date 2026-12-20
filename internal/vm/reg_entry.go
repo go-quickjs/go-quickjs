@@ -157,12 +157,15 @@ func regBuild(fn *bytecode.Function, rc *bytecode.RegCode) *regCode {
 			}
 		}
 	}
+	if !c.suspends && rc.Leaf == bytecode.LeafPure && !rc.PureCalls {
+		c.leafOps = regLeafOps(fn, rc)
+	}
 	switch {
 	case c.suspends:
-	case rc.Leaf == bytecode.LeafPure && !rc.PureCalls && regLeafRunnable(rc) && regLeafOps(fn, rc) != nil:
+	case c.leafOps != nil:
 		// A short straight body of numbers and upvalues is run as its
 		// register code without a frame (regLeafRun).
-		c.leaf, c.leafOps = regLeafCode, regLeafOps(fn, rc)
+		c.leaf = regLeafCode
 		c.leafNative = regBinaryLeaf(c, rc.StepsUpvalue)
 	case rc.Leaf == bytecode.LeafPure && !rc.PureCalls && !pureByTree(rc):
 		// A longer body runs faster as code than in the frameless

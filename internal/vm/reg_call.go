@@ -933,7 +933,8 @@ func (r *Runtime) regEnterScoped(o *Object, cl *closure, rc *regCode, base, argc
 	return v, err
 }
 
-// regLeafRunnable reports whether rc is a body regLeafRun runs: straight
+// regLeafLen counts the instructions through the first return, or gives
+// zero for a body regLeafRun cannot run. It takes straight
 // code to its first return, of at most regLeafMax instructions, each a
 // load, a move, an upvalue's read or store or an arithmetic operation of
 // numbers, reading neither the callee's register nor its this's, writing
@@ -942,45 +943,48 @@ func (r *Runtime) regEnterScoped(o *Object, cl *closure, rc *regCode, base, argc
 // the return, so a run that gives up has changed nothing the frame that
 // then runs the body could see: the arguments are where they were, and no
 // store has been made.
-func regLeafRunnable(rc *bytecode.RegCode) bool {
+func regLeafLen(rc *bytecode.RegCode) int {
 	var stored []uint32
 	for i, w := range rc.Code {
 		if i >= regLeafMax {
-			return false
+			return 0
 		}
 		switch w.Op() {
 		case bytecode.RRet:
-			return w.A() >= 2
+			if w.A() < 2 {
+				return 0
+			}
+			return i + 1
 		case bytecode.RRetUndef:
-			return true
+			return i + 1
 		case bytecode.RSetUpval:
 			if len(stored) == regLeafStores || w.A() < 2 {
-				return false
+				return 0
 			}
 			stored = append(stored, uint32(w.BC()))
 			continue
 		case bytecode.RGetUpval:
 			if slices.Contains(stored, uint32(w.BC())) {
-				return false
+				return 0
 			}
 		case bytecode.RAdd, bytecode.RSub, bytecode.RMul:
 			if w.B() < 2 || w.C() < 2 {
-				return false
+				return 0
 			}
 		case bytecode.RAddI, bytecode.RSubI, bytecode.RMulI, bytecode.RInc, bytecode.RDec, bytecode.RMove:
 			if w.B() < 2 {
-				return false
+				return 0
 			}
 		case bytecode.RLoadInt, bytecode.RLoadConst, bytecode.RLoadUndef, bytecode.RLoadNull,
 			bytecode.RLoadTrue, bytecode.RLoadFalse:
 		default:
-			return false
+			return 0
 		}
 		if int(w.A()) < 2+rc.Params {
-			return false
+			return 0
 		}
 	}
-	return false
+	return 0
 }
 
 // regLeafStores is how many stores to upvalues a body regLeafRun runs may
@@ -1018,11 +1022,14 @@ const (
 	rlRetUndef
 )
 
-// regLeafOps is rc's code, which regLeafRunnable has passed, as regLeafRun
-// runs it, to its first return.
+// regLeafOps is rc's code as regLeafRun runs it, or nil for a body it cannot run.
 func regLeafOps(fn *bytecode.Function, rc *bytecode.RegCode) []regLeafOp {
-	var ops []regLeafOp
-	for _, w := range rc.Code {
+	n := regLeafLen(rc)
+	if n == 0 {
+		return nil
+	}
+	ops := make([]regLeafOp, n)
+	for i, w := range rc.Code[:n] {
 		o := regLeafOp{a: w.A(), b: w.B(), c: w.C()}
 		switch w.Op() {
 		case bytecode.RMove:
@@ -1058,12 +1065,9 @@ func regLeafOps(fn *bytecode.Function, rc *bytecode.RegCode) []regLeafOp {
 		default:
 			o.op = rlRetUndef
 		}
-		ops = append(ops, o)
-		if o.op >= rlRet {
-			return ops
-		}
+		ops[i] = o
 	}
-	return nil
+	return ops
 }
 
 // regHeld is a store regLeafRun holds until its body returns: the slot of

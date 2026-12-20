@@ -29,7 +29,7 @@ func (r *Runtime) regDirect(o *Object, fd *funcData, c *regCode, this Value, arg
 	case regLeafCode:
 		// The parameters' arguments in a window at the top of the stack,
 		// the rest of them unread; the body reads neither its callee's
-		// register nor its this's (regLeafRunnable).
+		// register nor its this's (regLeafLen).
 		m := min(int(c.params), len(args))
 		if base := r.stackTop; base+2+m <= len(r.stack) {
 			w := r.stack[base+2 : base+2+m : base+2+m]

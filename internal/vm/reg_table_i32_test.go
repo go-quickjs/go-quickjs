@@ -23,7 +23,7 @@ func regI32Eval(t *testing.T, src string) string {
 }
 
 // A body of mul_imm, return x * k, is one the leaf runner runs without a
-// frame (regLeafRunnable), as it ran load_int and mul: a number's product,
+// frame (regLeafLen), as it ran load_int and mul: a number's product,
 // its -0 and its NaN; what is no number gives up, and the frame's run
 // makes it as mul does.
 func TestRegLeafMulImm(t *testing.T) {
@@ -42,7 +42,7 @@ func TestRegLeafMulImm(t *testing.T) {
 			rc = k.Fn.RegCode()
 		}
 	}
-	if rc == nil || rc.Code[0].Op() != bytecode.RMulI || !regLeafRunnable(rc) {
+	if rc == nil || rc.Code[0].Op() != bytecode.RMulI || regLeafLen(rc) == 0 {
 		t.Fatalf("f's register code is not a leaf of mul_imm:\n%s", rc)
 	}
 	got := regI32Eval(t, `
