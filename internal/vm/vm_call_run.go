@@ -131,18 +131,17 @@ func (r *Runtime) seekFrameBlock() {
 	r.frameBase = int(b) * frameBlockSize
 }
 
-// topFrame is the frame being executed, or nil when nothing is. It is
-// never one of the frames a call of Go put off: the calling level's frame
-// is pushed above the room left for them, and their depth is set and
-// cleared while it is there (jitRegGoCallNested). So it is read without
-// frameAt's test of them, which, with the JIT built in, would make
-// topFrame too large to inline where a build without the JIT inlines it.
+// topFrame is the frame being executed, or nil when nothing is: read
+// through frameAt, which makes it first where it is a built-in's frame a
+// call of Go from native code put off (jitLazyNative) -- what a built-in
+// reads of its own frame, its new.target and its callee. Its callers are
+// a built-in's own questions (Constructing, an Error's construction), none
+// on a hot path, which its call costs nothing to.
 func (r *Runtime) topFrame() *frame {
 	if r.frameDepth == 0 {
 		return nil
 	}
-	u := uint(r.frameDepth - 1)
-	return &r.frames[u/frameBlockSize][u%frameBlockSize]
+	return r.frameAt(r.frameDepth - 1)
 }
 
 // popFrameOf releases the frame f's stack window, f the top one, closing any

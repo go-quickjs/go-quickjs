@@ -164,6 +164,9 @@ func (*Runtime) releaseJIT()               {}
 // jitMeterValues visits nothing: no native code holds values.
 func (*Runtime) jitMeterValues(func(Value)) {}
 
+// jitTopPutOff is nil: no native code puts a built-in's frame off.
+func (*Runtime) jitTopPutOff() *Object { return nil }
+
 // frameAt is the frame at a depth, counting from the bottom: no native
 // code puts one off (jit_lazyframes.go's has them made first).
 func (r *Runtime) frameAt(i int) *frame {

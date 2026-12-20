@@ -4883,7 +4883,11 @@ func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, c
 			r.stack[top+2+i] = jitGoArg(ctx, at+1+i)
 		}
 	}
-	r.noteRegGoCall(w, false, callee)
+	if s.reporting {
+		// Asked here, not by the call: a call of it that returned at once
+		// had been a tenth of what this function's own glue cost.
+		r.noteRegGoCall(w, false, callee)
+	}
 	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
 	s.goCalls++
 	last, shared := s.ssaCtx, s.ssaSharedGen
@@ -4911,7 +4915,7 @@ func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, c
 	if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
 		return false
 	}
-	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx) {
+	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueMaybe(run) && r.jitRegCompileDueNow(run, idx) {
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
 		return false
 	}

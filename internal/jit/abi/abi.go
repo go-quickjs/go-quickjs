@@ -1285,7 +1285,20 @@ type GoCallState struct {
 	// past the frame's end (mir's savingCall): the stack's top is past the
 	// snapshot while Go runs (ExitFrame's Snapshot), its link word below it.
 	Saved bool
+	// Fixed, for a call of Go of the built-in its site learned (Leaf,
+	// GoStubBuiltin), is what the VM found of the site at a call there
+	// that it does not find again at the next: GoFixedSettled once the
+	// site's learning is done, which nothing undoes for a call of a
+	// built-in, and GoFixedTail where the call is in tail position. 0
+	// until then. The VM's alone, which native code does not read.
+	Fixed uint8
 }
+
+// GoCallState's Fixed bits.
+const (
+	GoFixedSettled = 1 << iota
+	GoFixedTail
+)
 
 // JITInSeen is a call site's functions Go has made its calls of, for the
 // VM's jitIn: the addresses of the functions (the VM's

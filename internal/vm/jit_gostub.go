@@ -541,10 +541,26 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 		return jitCallGo(ctx, st, back)
 	}
 	w := regAt(run.c.code, rpc)
-	if op := w.Op(); (op == bytecode.RCallWT || op == bytecode.RCallMWT) && r.frameDepth >= tailCallDepth || jitRegCallUnsettled(run.e, rpc, op) {
+	if st.Fixed&abi.GoFixedSettled == 0 {
+		// The site's first calls: its learning, its tail position and the
+		// interpreter's cache found and kept (abi.GoCallState's Fixed),
+		// which no call of the built-in changes -- asked at every call,
+		// they had been 58 of the 1,400 instructions of a call of
+		// copyWithin from native code.
+		op := w.Op()
+		if jitRegCallUnsettled(run.e, rpc, op) {
+			return jitCallGo(ctx, st, back)
+		}
+		jitRegBuiltinLearn(r, run.f.cl, w, o)
+		fixed := uint8(abi.GoFixedSettled)
+		if op == bytecode.RCallWT || op == bytecode.RCallMWT {
+			fixed |= abi.GoFixedTail
+		}
+		st.Fixed = fixed
+	}
+	if st.Fixed&abi.GoFixedTail != 0 && r.frameDepth >= tailCallDepth {
 		return jitCallGo(ctx, st, back)
 	}
-	jitRegBuiltinLearn(r, run.f.cl, w, o)
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
 	ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
 	s.goStub++

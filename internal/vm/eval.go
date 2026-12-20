@@ -236,6 +236,9 @@ func (r *Runtime) LooseEquals(a, b Value) (Value, error) {
 // new Boolean(x) produces an object, and nothing else distinguishes the two
 // calls from inside the implementation.
 func (r *Runtime) Constructing() bool {
+	if r.jitTopPutOff() != nil {
+		return false
+	}
 	f := r.topFrame()
 	if f == nil {
 		return false
@@ -246,6 +249,9 @@ func (r *Runtime) Constructing() bool {
 // newTarget returns the new.target of the running native call, which a
 // constructor needs when its behaviour depends on whether it was subclassed.
 func (r *Runtime) newTarget() Value {
+	if r.jitTopPutOff() != nil {
+		return Undefined
+	}
 	f := r.topFrame()
 	if f == nil {
 		return Undefined

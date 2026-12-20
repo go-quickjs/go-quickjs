@@ -5107,7 +5107,30 @@ its pointer word): the same, it goes to a routine of its own
 call's description (`GoCallState`'s `Leaf`), which asks only what each
 call's state says -- the runtime's bridge, views, a wait while the
 collector marks, the level and its run (`jitCallLevel`), the realm, a
-call in tail position's depth, the site's learning -- and not what
+call in tail position's depth -- the site's learning, its tail position
+and the interpreter's cache asked at its first calls and kept in the
+description (`GoCallState`'s `Fixed`), which no call of the built-in
+changes; the runtime's report and the compile due asked first inline
+(`jitRegCompileDueMaybe`). The built-in's frame is put off
+(`jitLazyNative`), its depth's room taken and the call's window named,
+and made, as `nativeFrame` makes it, only where a frame at or below it is
+read -- a stack trace, a callback's, a function's caller -- as V8's code
+calls a builtin past an exit frame a stack walk finds. A read above every
+native level's frame put off makes the built-ins' frames alone, not the
+levels' below; the built-in's question of its own `new.target`
+(`Constructing`) is answered by the record without a frame
+(`jitTopPutOff`). Made there with its callers' levels, a call of `Object`
+from native code cost Web Tooling's lebab 9 to 17% more instructions. It is V8-like, not V8's: V8's exit frame holds
+the caller's pc and frame pointer alone, and a walk finds the rest from
+them; here no frame pointer leads to the call's depth and window, so the
+call records them (`jitLazyNative`: 68 instructions, where making the
+frame had cost 96), and the record is what a walk reads. Native code does
+not write the pc and the stack top itself: the routine has both at its
+entry, and the record's other fields are what cost. A call of
+`copyWithin` from native code went
+from 1,419 instructions to about 1,300 so, of which the built-in's work
+and the run's judgment of its calls of Go (kept: a loop whose calls of
+Go cost more than the interpreter's leaves for it) are most. Not what
 `jitCallQuick`, `jitCallOwn` and `jitRegBuiltin` asked of the site and
 the built-in at every call: the call's kind and count, its marks, its
 instruction decoded and switched on, the built-in's kind. A call from a

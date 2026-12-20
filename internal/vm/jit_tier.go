@@ -2880,6 +2880,15 @@ func (r *Runtime) jitRegCompileDueNow(run *jitRegRun, idx int) bool {
 	return r.jitRegLearnedDueWith(run.f.cl, e, limit, pending)
 }
 
+// jitRegCompileDueMaybe reports whether jitRegCompileDueNow may answer yes
+// for run: its code due to be compiled again, or a compile in the
+// background pending. Asked first, inline, at a call of a built-in, which
+// had paid the call of the full question every time.
+func (r *Runtime) jitRegCompileDueMaybe(run *jitRegRun) bool {
+	e := run.e
+	return e != nil && e.life != nil && (e.life.reopt || len(r.jit.regPendingJobs) != 0)
+}
+
 // jitRegReplacedBy is the code that replaced e, which a run of f's code c
 // is in, as its function's: the closure's code, another and valid -- not
 // the function's code that e, code kept for a loop, was compiled beside

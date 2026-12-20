@@ -4432,6 +4432,26 @@ the bridge's own cost, below).
    The second step adds work only to a build that inlines a closure the
    root gives: the compiles' steps of Octane's Mandreel, zlib and PdfJS
    (`-jitcompile 10`) are the same at both sides of it.
+   *R6, first step:* a built-in's call from native code keeps its site's
+   fixed answers in its description (`GoCallState`'s `Fixed`) and puts
+   the built-in's frame off until a frame is read (`jitLazyNative`):
+   1,419 to about 1,300 instructions a call of `copyWithin` (perf's
+   count of a fixed loop on a Threadripper PRO 9985WX; 1,232 with no
+   frame at all, 1,144 in the interpreter). The frame put off keeps 68 of
+   the 96 its making had cost: what an exit frame alone, the pc and stack
+   top written, would leave needs the call's depth and window found where
+   nothing records them, so the record stays, the shape an exact exit
+   frame would have not reached. Native code writing the pc and the stack
+   top itself is left out: the routine has both at its entry, and the
+   record's depth and window are what cost. The run's judgment of its
+   calls of Go stays at each call (40 instructions): such a call costs
+   more than the interpreter's, and a loop of them is to leave for the
+   interpreter as before, the tiers deciding alike. A built-in's
+   question of its own `new.target` is answered by the record
+   (`jitTopPutOff`), and a read above every level put off makes the
+   built-ins' frames alone: Web Tooling's 18 tools run within 0.5% of
+   their instructions before the step, where making the callers' levels
+   at each call of `Object` had cost lebab 9 to 17%.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

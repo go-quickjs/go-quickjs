@@ -2446,6 +2446,12 @@ type jitState struct {
 	// with what it learns, is a prune made again of what has not changed.
 	// Last, as tailGiven: native code reads no field after them.
 	learnedPrunes, learnedPruneSteps uint64
+	// lazyNative are the built-ins' frames calls of Go from native code put
+	// off, the innermost's last (jitLazyNative). Last, as tailGiven.
+	lazyNative []jitLazyNative
+	// lazyNativeCalls counts the built-ins' calls whose frames were put
+	// off, lazyNativeMade those of them made because a frame was read.
+	lazyNativeCalls, lazyNativeMade uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

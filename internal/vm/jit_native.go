@@ -4834,17 +4834,50 @@ func jitRegBuiltinLearn(r *Runtime, cl *closure, w bytecode.RInstr, o *Object) {
 	}
 }
 
-// jitRegNativeMade calls fd, o's native body, on this with args: in a frame
-// of its own (nativeFrame), the interrupt checked, its result charged to
-// the meter.
+// jitRegNativeMade calls fd, o's native body, on this with args, the
+// window of its call at the VM's stack's top -- o, this, the arguments --
+// the interrupt checked, its result charged to the meter: in a frame of its
+// own whose making is put off until a frame at or below it is read
+// (jitLazyNative), as nativeFrame would make it.
 func (r *Runtime) jitRegNativeMade(o *Object, fd *funcData, this Value, args []Value) (Value, error) {
 	if err := r.tick(); err != nil {
 		return Undefined, err
 	}
-	if err := r.nativeFrame(o, fd, this, args, Undefined); err != nil {
-		return Undefined, err
+	d := r.frameDepth
+	if d >= r.maxFrames {
+		return Undefined, r.throwRangeError("maximum call stack size exceeded")
 	}
+	// pushFrame's room, the record written in place, what the call's end
+	// reads of it kept in it rather than across the call: a frame's push,
+	// the record's literal and the values held across the built-in had
+	// cost what the frame's making saves.
+	if uint(d-r.frameBase) >= uint(len(r.cur)) {
+		r.seekFrameBlock()
+	}
+	r.frameDepth = d + 1
+	r.frameHigh = max(r.frameHigh, d+1)
+	s := r.jit
+	n := len(s.lazyNative)
+	if n == cap(s.lazyNative) {
+		s.lazyNative = append(s.lazyNative, jitLazyNative{})
+	} else {
+		s.lazyNative = s.lazyNative[:n+1]
+	}
+	ln := &s.lazyNative[n]
+	ln.depth, ln.top, ln.argc, ln.made, ln.lazyTop = d, r.stackTop-2-len(args), len(args), false, r.jitLazyTop
+	s.lazyNativeCalls++
+	r.jitLazyTop = max(r.jitLazyTop, d+1)
 	v, err := fd.native(r, this, args)
+	s = r.jit
+	n = len(s.lazyNative) - 1
+	if ln := &s.lazyNative[n]; !ln.made {
+		// Nothing read a frame below it: the depth as it was.
+		r.jitLazyTop = ln.lazyTop
+		s.lazyNative = s.lazyNative[:n]
+	} else {
+		s.lazyNative = s.lazyNative[:n]
+		r.jitLazyTop = r.jitLazyTopNow()
+	}
 	r.frameDepth--
 	if r.meter != nil && err == nil {
 		err = r.chargeResult(v)
