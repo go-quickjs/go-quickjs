@@ -123,7 +123,7 @@
 # appends (strAppend) and the regular expression leaves
 # ((*regexpLeaf).match), where layoutpad -show -all -generics found a
 # generic pad landing right before them. MT holds a third, the DataView
-# leaves (dataViewLeaves, with the accessors' put, get and check after
+# leaves (dataViewLeaves, with the accessors' put and get after
 # it), and ME the method values the accessors are called through, past
 # the generics ((*dataViewLeaf).get-fm first), both at 657583215's
 # layout without the JIT, which the JIT's configurations take as for

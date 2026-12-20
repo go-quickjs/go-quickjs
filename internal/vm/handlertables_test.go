@@ -19,7 +19,7 @@ var updateHandlerTables = flag.Bool("update-handler-tables", false, "rewrite tes
 
 // TestHandlerTables pins what the package's inits leave in the tables
 // that several of them write: the register interpreter's Go handler
-// tables, the typed tables, leafChecks (its lazily armed entries
+// tables, the typed tables, leafOps, leafChecks (its lazily armed entries
 // included) and, on amd64 and arm64, the native handlers' exit tables.
 // Go runs a package's inits in the order of its files' names, and some of
 // these inits replace or copy what an earlier one wrote: a file renamed
@@ -28,7 +28,6 @@ var updateHandlerTables = flag.Bool("update-handler-tables", false, "rewrite tes
 // the same whatever the files are called. A deliberate change to a table
 // rewrites the lists with -update-handler-tables.
 func TestHandlerTables(t *testing.T) {
-	dataViewLeafOnce.Do(dataViewLeafChecks[struct{}])
 	regexpLeafOnce.Do(regexpLeafChecks[struct{}])
 	checkHandlerTables(t, "testdata/handlertables.txt", portableHandlerTables())
 	if native := nativeHandlerTablesForTest(); native != nil {
@@ -43,6 +42,11 @@ func portableHandlerTables() []string {
 	out = append(out, handlerTableLines("regSlowTable", &regSlowTable)...)
 	out = append(out, handlerTableLines("regTypedTable", &regTypedTable)...)
 	out = append(out, handlerTableLines("regTypedSlowTable", &regTypedSlowTable)...)
+	for op, f := range leafOps {
+		if f != nil {
+			out = append(out, fmt.Sprintf("leafOps %d %s", op, funcID(f)))
+		}
+	}
 	for op, f := range leafChecks {
 		if f != nil {
 			out = append(out, fmt.Sprintf("leafChecks %d %s", op, funcID(f)))

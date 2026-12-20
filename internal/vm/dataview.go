@@ -1,129 +1,39 @@
 package vm
 
-import (
-	"math"
-	"sync"
-	"unsafe"
-)
+import "math"
 
-// DataView.prototype's getters and setters as native leaves (leafChecks):
-// a read or a write of an index in the view, its buffer there, is called
-// without a frame by the interpreter, as String's methods are, and native
-// code's call of one is a leaf's (ssa.GoLeaf), as V8's code reduces a
-// DataView's accessors rather than calling them. Each had been an
-// ordinary built-in's call: in the interpreter a frame and a tick, in native
-// code a call of Go (jitGoCall) -- its frame, its operands copied and
-// cleared, its code pinned -- for an access of a few bytes, which made a
-// loop of them twice as slow with the JIT as without.
-//
-// A check passes only where the accessor runs nothing of the script's,
-// throws nothing and keeps nothing (leafChecks): the receiver a DataView,
-// the index undefined or a number whose integer, ToIndex's, is in the
-// view with the bytes the accessor moves, the buffer neither detached, nor
-// shrunk under the view, nor shared memory, which another agent may grow;
-// and, for a setter, the buffer not immutable and the value a number --
-// a BigInt for a BigInt's setter -- which its conversion takes as it is.
-// The endianness flag is converted by ToBoolean, which calls nothing.
-// Anything else is the built-in's, called the ordinary way.
-//
-// The accessor itself is given a form that finds the bytes as the check
-// does, once (dataViewBytes), where the built-in's own asked for its
-// buffer four times over, and does as the built-in does for anything
-// else: a leaf's check and its call had otherwise cost the interpreter
-// more than the frame they spare.
-//
-// The functions are generic, each instantiated with struct{} alone: Go lays a
-// generic function's instantiations out after every function and closure of
-// the package (docs/optimizing.md, "The layout lock"). initDataViewBuiltins
-// reaches them through dataViewLeaves, called where its last call,
-// defToStringTag's, was: its code grows within the padding that rounds it to
-// 32 bytes, and every function and closure of the package stays at its address
-// (go tool nm). The checks are given their places in leafChecks once, when the
-// first realm makes its DataView.prototype.
+// DataView accessors are leaves of their own (leafOps). A separate
+// leafChecks check would have to find the same bytes as the access
+// itself. Give each type its own pair so the interpreter and the JIT
+// can do both together. The built-in handles anything that can throw,
+// call script or touch shared memory.
+// Keep the accessors and their method values at the two generic
+// anchors of the layout lock.
+type dataViewLeaf[_ any] struct{ dataViewType }
 
-// dataViewLeafOnce gives the DataView's leaves their checks.
-var dataViewLeafOnce sync.Once
+// initDataViewLeaves gives each of dataViewTypes its two leaves, the getter's
+// and then the setter's, from elemViewFirst in the types' order.
+func initDataViewLeaves() {
+	for i := range dataViewTypes {
+		l := &dataViewLeaf[struct{}]{dataViewTypes[i]}
+		op := elemViewFirst + 2*uint8(i)
+		leafOps[op], leafOps[op+1] = l.get, l.put
+	}
+}
 
-// dataViewLeaves is initDataViewBuiltins' last call: proto's toStringTag,
-// as it was, and then each accessor of proto, DataView.prototype as the
-// realm made it, declared the native leaf of its width (elemViewGet1...)
-// and given its one-pass form.
+// dataViewLeaves defines the accessors on proto, a realm's
+// DataView.prototype, each declared its leaf, and then the toStringTag.
 func dataViewLeaves[_ any](r *Runtime, proto *Object) {
+	for i, spec := range dataViewTypes {
+		// The declared length stops at the first optional parameter, so every
+		// getter reports one and every setter two however many bytes it moves
+		// and whether or not it takes an endianness flag.
+		op := elemViewFirst + 2*uint8(i)
+		setElemOp(r, r.defMethod(proto, "get"+spec.name, 1, r.dataViewGetter(spec)), op)
+		setElemOp(r, r.defMethod(proto, "set"+spec.name, 2, r.dataViewSetter(spec)), op+1)
+	}
+
 	r.defToStringTag(proto, "DataView")
-	dataViewLeafOnce.Do(dataViewLeafChecks[struct{}])
-	for _, spec := range dataViewTypes {
-		get, set := dataViewLeafOps[struct{}](spec)
-		if p := proto.getOwn(r.atoms.intern("get" + spec.name)); p.ok() && p.value().IsObject() {
-			if fd := p.value().Object().fn(); fd != nil && fd.native != nil {
-				l := &dataViewLeaf[struct{}]{spec: spec, slow: fd.native, size: spec.size}
-				fd.native = l.get
-				setElemOp(r, p.value().Object(), get)
-			}
-		}
-		if p := proto.getOwn(r.atoms.intern("set" + spec.name)); p.ok() && p.value().IsObject() {
-			if fd := p.value().Object().fn(); fd != nil && fd.native != nil {
-				l := &dataViewLeaf[struct{}]{spec: spec, slow: fd.native, size: spec.size, set: true, big: dataViewBig[struct{}](spec)}
-				fd.native = l.put
-				setElemOp(r, p.value().Object(), set)
-			}
-		}
-	}
-}
-
-// dataViewLeafOps are the leaves of spec's getter and setter: by the bytes
-// they move, a setter of a BigInt's type apart, whose value is a BigInt.
-func dataViewLeafOps[_ any](spec dataViewType) (get, set uint8) {
-	switch spec.size {
-	case 1:
-		get, set = elemViewGet1, elemViewSet1
-	case 2:
-		get, set = elemViewGet2, elemViewSet2
-	case 4:
-		get, set = elemViewGet4, elemViewSet4
-	default:
-		get, set = elemViewGet8, elemViewSet8
-	}
-	if dataViewBig[struct{}](spec) {
-		set = elemViewSetBig
-	}
-	return get, set
-}
-
-// dataViewBig reports whether spec's values are BigInts.
-func dataViewBig[_ any](spec dataViewType) bool {
-	return spec.kind == elemBigInt64 || spec.kind == elemBigUint64
-}
-
-// dataViewLeafChecks gives the leaves their checks.
-func dataViewLeafChecks[_ any]() {
-	for op, size := range map[uint8]int{elemViewGet1: 1, elemViewGet2: 2, elemViewGet4: 4, elemViewGet8: 8,
-		elemViewSet1: 1, elemViewSet2: 2, elemViewSet4: 4, elemViewSet8: 8, elemViewSetBig: 8} {
-		l := &dataViewLeaf[struct{}]{size: size, set: op >= elemViewSet1, big: op == elemViewSetBig}
-		leafChecks[op] = l.check
-	}
-}
-
-// dataViewLeaf is an accessor's leaf: the bytes it moves, whether it sets
-// them, and whether from a BigInt; and, for the accessor's own one-pass
-// form, its type and the built-in's function, for anything that form does
-// not make. Its methods are what would be closures: a generic function's
-// closures are laid out ahead of every generic instantiation there was,
-// and moved them all.
-type dataViewLeaf[_ any] struct {
-	spec     dataViewType
-	slow     NativeFunc
-	size     int
-	set, big bool
-}
-
-// check is the leaf's check (leafChecks): the bytes in the view, and, for
-// a setter, the buffer writable and the value a number, or a BigInt.
-func (l *dataViewLeaf[_]) check(_ *Runtime, this Value, args []Value) bool {
-	if l.set && (len(args) < 2 || !l.big && !args[1].IsNumber() || l.big && *(*uint64)(unsafe.Pointer(&args[1].num)) < heapBigBits) {
-		return false
-	}
-	b, _, ok := dataViewBytes[struct{}](this, args, l.size)
-	return ok && (!l.set || !b.immutable)
 }
 
 // dataViewBytes is the buffer of this's view and the offset in it of the
@@ -172,38 +82,41 @@ func dataViewBytes[_ any](this Value, args []Value, size int) (*arrayBufferData,
 	return b, d.byteOffset + int(i), true
 }
 
-// get is the getter's one-pass form: the bytes dataViewBytes finds, and
-// slow for anything else.
-func (l *dataViewLeaf[_]) get(rt *Runtime, this Value, args []Value) (Value, error) {
-	b, off, ok := dataViewBytes[struct{}](this, args, l.size)
-	if !ok {
-		return l.slow(rt, this, args)
+// get is the getter's leaf (leafFunc): it answers where the bytes are there
+// to read and nothing the read converts runs script.
+func (spec *dataViewLeaf[_]) get(r *Runtime, this Value, args []Value, _ bool) (Value, bool) {
+	if r.meter != nil {
+		return Undefined, false
 	}
-	little := l.spec.argc == 2 && len(args) > 1 && args[1].Truthy()
-	return decodeView(b.bytes[off:off+l.size], l.spec, little), nil
+	b, off, ok := dataViewBytes[struct{}](this, args, spec.size)
+	if !ok {
+		return Undefined, false
+	}
+	little := spec.argc == 2 && len(args) > 1 && args[1].Truthy()
+	return decodeView(b.bytes[off:off+spec.size], spec.dataViewType, little), true
 }
 
-// put is the setter's one-pass form: where the check would pass, the
-// value converted and stored, and slow for anything else.
-func (l *dataViewLeaf[_]) put(rt *Runtime, this Value, args []Value) (Value, error) {
-	if len(args) < 2 || !l.big && !args[1].IsNumber() || l.big && *(*uint64)(unsafe.Pointer(&args[1].num)) < heapBigBits {
-		return l.slow(rt, this, args)
+// put is the setter's leaf (leafFunc): it stores a number, or a BigInt for a
+// BigInt's type, which its conversion takes as it is.
+func (spec *dataViewLeaf[_]) put(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
+	// A pure body may be tried again with a frame. Refuse before
+	// writing if it could have to repeat the store.
+	if !mayStore || r.meter != nil || len(args) < 2 {
+		return Undefined, false
 	}
-	b, off, ok := dataViewBytes[struct{}](this, args, l.size)
+	big := spec.kind == elemBigInt64 || spec.kind == elemBigUint64
+	if big && !args[1].IsBigInt() || !big && !args[1].IsNumber() {
+		return Undefined, false
+	}
+	b, off, ok := dataViewBytes[struct{}](this, args, spec.size)
 	if !ok || b.immutable {
-		return l.slow(rt, this, args)
+		return Undefined, false
 	}
-	little := l.spec.argc == 2 && len(args) > 2 && args[2].Truthy()
-	var num float64
+	little := spec.argc == 2 && len(args) > 2 && args[2].Truthy()
 	var bv *BigInt
-	if l.big {
-		var err error
-		if bv, err = rt.toBigIntOperand(args[1]); err != nil {
-			return l.slow(rt, this, args)
-		}
-	} else {
-		num = args[1].num
+	if big {
+		bv = args[1].BigInt()
 	}
-	encodeView(b.bytes[off:off+l.size], l.spec, little, num, bv)
-	return Undefined, nil
+	encodeView(b.bytes[off:off+spec.size], spec.dataViewType, little, args[1].num, bv)
+	return Undefined, true
 }

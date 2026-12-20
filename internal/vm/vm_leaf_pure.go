@@ -492,12 +492,16 @@ const (
 	// Number(x) and Boolean(x) called, of a primitive and of any value.
 	elemNumberOf
 	elemBooleanOf
+	// Each DataView type has a getter and a setter (dataview.go).
+	elemViewFirst
+)
 
+const (
 	// Native leaves: the built-in's own function, called without a frame
 	// where its op's check says it runs no script, throws nothing and keeps
 	// nothing (leafChecks). String.prototype's methods on a string, and
 	// String's of numbers; Number's; Array.prototype's searches.
-	elemStrAt
+	elemStrAt = elemViewFirst + 2*uint8(len(dataViewTypes)) + iota
 	elemStrCharAt
 	elemStrCharCodeAt
 	elemStrCodePointAt
@@ -552,18 +556,6 @@ const (
 	// of Go do not make without a frame either (jitLeafOp).
 	elemRegExpExec
 	elemRegExpTest
-	// DataView.prototype's getters and setters, by the bytes they move, a
-	// setter of a BigInt apart: an index in the view, its buffer there
-	// (dataview.go).
-	elemViewGet1
-	elemViewGet2
-	elemViewGet4
-	elemViewGet8
-	elemViewSet1
-	elemViewSet2
-	elemViewSet4
-	elemViewSet8
-	elemViewSetBig
 	// Object.prototype.hasOwnProperty, on an object no proxy nor module
 	// namespace, of a key no object (hasownleaf.go).
 	elemObjHasOwn
@@ -792,11 +784,7 @@ func (r *Runtime) pureInvoke(callee, this Value, args []Value, depth int, maySto
 		}
 	}
 	if op := fd.elemOp; op >= elemNativeFirst {
-		// Its own function, where its check passes (leafChecks) -- but a
-		// DataView's setter, which writes, only where the body may store:
-		// a body that gave up after it is evaluated again with a frame,
-		// and would write again.
-		if r.meter != nil || !mayStore && op >= elemViewSet1 && op <= elemViewSetBig || !leafChecks[op](r, this, args) {
+		if r.meter != nil || !leafChecks[op](r, this, args) {
 			return Undefined, false
 		}
 		v, err := fd.native(r, this, args)

@@ -216,15 +216,6 @@ func (r *Runtime) initDataViewBuiltins() {
 		return Int(d.byteOffset), nil
 	})
 
-	for _, spec := range dataViewTypes {
-		// The declared length stops at the first optional parameter, so every
-		// getter reports one and every setter two however many bytes it moves
-		// and whether or not it takes an endianness flag.
-		r.defMethod(proto, "get"+spec.name, 1, r.dataViewGetter(spec))
-		r.defMethod(proto, "set"+spec.name, 2, r.dataViewSetter(spec))
-	}
-
-	// Its toStringTag, and its accessors declared leaves (dataview.go).
 	dataViewLeaves[struct{}](r, proto)
 }
 
