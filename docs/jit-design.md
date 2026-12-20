@@ -4947,9 +4947,22 @@ the bridge's own cost, below).
     give (`Typer::TypeInductionVariablePhi`, turbofan-typer.cc, with
     `LoopVariableOptimizer`), and a phi of a Signed32 range then needs
     no overflow check. Ours types the phi from its arguments' forms
-    (`intPhis`) and keeps the check. To be done after the fused steps of
-    a literal took their feedback (a step's partner compare's byte),
-    which made those counters int32 phis at all.
+    (`intPhis`) and keeps the check. *Done* (`inductionSteps`, after
+    the facts' walk; internal/jit/README.md): a step by a constant whose
+    operand a comparison on an edge dominating the step bounds -- a loop
+    tested at its header -- or whose header phi every value of which is
+    bounded on its edge in, by a constant or a comparison -- a loop tested
+    at its end -- exits nowhere, a comparison of doubles of the counter's
+    number counting as the int32's. Asked at the step, not typed on the
+    phi as TurboFan does. A counter code for on-stack replacement takes
+    in from the interpreter is bounded by nothing, and keeps the check;
+    so does a step made before its loop's test (`j-- > 0`, whose `j` may
+    come in as -2**31) and one a bound by any int32 leaves no room for
+    (`i += 2` by `i < n`). It changed 220 of Octane's 2,518 compiles, 10
+    of Are We Fast Yet's 618 and 232 of the micro-benchmarks' 1,976
+    (`compilediff native`); `jitdiff` over every suite flags nothing but
+    Crypto's `bnCompareTo`, whose state flips between two runs of one
+    build.
 16. **A loop's accumulator moved at its back edge:** the allocator's
     pairs of a phi and an input (`allocate`'s join) are checked with
     closed intervals, so a header's phi and the value computed from it

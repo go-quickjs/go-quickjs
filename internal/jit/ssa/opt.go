@@ -250,6 +250,12 @@ rounds:
 	}
 	f.checkPass("the facts' walk")
 	subst = sc.subst
+	// A loop counter's step its loop's conditions keep within the int32s
+	// exits nowhere, once the facts have made the bounds the conditions
+	// compare one value each (inductionSteps).
+	if inductionSteps(f, dom) {
+		f.checkPass("inductionSteps")
+	}
 	// The loops' invariant pure values computed before them, once the
 	// facts have found what the loops read again, over the loops the
 	// facts' walk found: nothing since has changed the blocks.

@@ -141,7 +141,11 @@ func TestJITInt32CounterOverflow(t *testing.T) {
 // i -= 1 down to a constant (step_jge_imm) and i += 2 up to a register
 // (step_jlt), fused with their compares as the binary form (RStepAdd):
 // their feedback, their partner's byte, had never been read, and each
-// counter was a phi of doubles (Permute's).
+// counter was a phi of doubles (Permute's). A step its loop's test keeps
+// within the int32s is a plain int32 step (ssa's inductionSteps): i++ by
+// i < n, i -= 1 by i >= 0. down's j--, made before its test, of a j that
+// may come in as -2**31, and up2's i += 2 by i < n, which leaves no room
+// for 2 below a bound any int32 can be, still exit where they overflow.
 func TestJITInt32CounterStepReadsPhi(t *testing.T) {
 	t.Parallel()
 	const src = `
@@ -152,8 +156,8 @@ function up2(n) { var s = 0; for (var i = 0; i < n; i += 2) s += i & 3; return s
 ''`
 	for _, c := range []struct{ fn, op, run string }{
 		{"down", "subiov", "down(200)"},
-		{"up", "addiov", "up(200)"},
-		{"down1", "subiov", "down1(200)"},
+		{"up", "addi", "up(200)"},
+		{"down1", "subi", "down1(200)"},
 		{"up2", "addiov", "up2(200)"},
 	} {
 		t.Run(c.fn, func(t *testing.T) {

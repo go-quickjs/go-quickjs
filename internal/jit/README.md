@@ -2311,7 +2311,21 @@ instruction (`stepState`), as V8's Maglev makes a site of SignedSmall
 feedback an Int32AddWithOverflow and its phi representation selector
 untags the loop's phi; the overflow fails the site, whose code compiled
 again adds doubles there (`Generic`), and a step nothing took has its mark
-dropped (`dropSpecInt32`). A step's operand that is a box's unbox is the
+dropped (`dropSpecInt32`). A step by a constant that its loop's
+conditions keep within the int32s exits nowhere (`inductionSteps`, after
+the facts' walk), an int32 sum or difference as any other: the step's
+operand bounded by a comparison on an edge that dominates the step -- a
+loop tested at its header, `i < n` before `i++` -- or a header phi's
+every value bounded, by a constant or by the comparison on the edge it
+comes in on -- a loop tested at its end, `i + 1 < n` on its back edge and
+`i0 < n` on its way in -- so that the step stays in range: a strict bound
+by any int32 leaves room for a step of one, a constant's for a step it
+leaves room for. A comparison of doubles of the counter's number counts
+as one of the int32, which is no NaN where it is (`edgeBound`). TurboFan
+types such a phi from its loop's bounds
+(`Typer::TypeInductionVariablePhi`); this asks the bounds at the step.
+A counter that code for on-stack replacement takes in from the
+interpreter is bounded by nothing, and its step keeps the check. A step's operand that is a box's unbox is the
 box's value (`unboxedBox`): a phi of doubles' step is no int32's. A step
 reads the loop's slot as its box's unbox, which the phi's making checks an
 int32; once simplify folds the unbox to the phi's conversion, the check of
