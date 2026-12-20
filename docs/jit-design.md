@@ -4919,6 +4919,26 @@ the bridge's own cost, below).
     18% fewer values); the whole compile +2.5% to +7.7%. The item is
     closed: its passes' cost within 5% by instructions but for
     7152fa5f4's accepted one, within a tenth by time.
+
+    *Typescript's build, a stated cost* (the owner's decision of
+    2026-12-20). The build's own instructions a value built, counted in
+    the process around it (the feedback's setup, `ssa.BuildInAt`,
+    `jitRegShape`), are 4,279 at a7e053458 and 4,750 at the round's tip
+    (+11.0%; 887M to 988M a run, for 207,314 and 207,908 values), Mandreel
+    +4.2%, PdfJS +3.1%, zlib +7.5%, Gameboy +4.0%. By bisection over the
+    286 commits: the peeling decision (872f2aa19) +3.8% a value but fewer
+    instructions a run, for 6% fewer values; the builder's cost a value
+    flat on a given mix of compiles (4,440 at 872f2aa19, 4,446 some 150
+    commits later); the tiering budget's rules -- a cache's change of
+    state raising the budget counted from it (0b462d923, 4,446 to 4,570)
+    and a return charging its position plus one (c3a0a0b07, to 4,675) --
+    compiling later, with more feedback, and inlining more (3,031 to
+    3,233 callees, 113,667 to 121,000 instructions of them), an inlined
+    callee's build dearer a value; and the native call of a keyed read's
+    getter (c38d59647, +1.6% a value, +1.0% a run), which Web Tooling's
+    re-exports' getters run on. Typescript's own run gains nothing from
+    c3a0a0b07 (+0.6% instructions). The owner accepts the build's 12% a
+    value as the price of those rules and that path.
 15. **A loop's counter typed from its start, step and bound:** an
     int32 step (`OpAddI32Ov`, `OpSubI32Ov`) exits where it overflows
     even where the loop's test proves it cannot -- `for (i = n1; i >= 0;
