@@ -452,9 +452,13 @@ own time, or of compiling in the background.
 
 `go run ./internal/cmd/v8bench/jitdiff -base REV -tip REV -out DIR` runs
 `-jitreport` over every suite -- the V8 suite, Octane, Are We Fast Yet,
-the micro-benchmarks and ssr, each benchmark in a process of its own -- at
-both revisions, and lists each difference AGENTS.md ("Validation") says a
-JIT change accounts for.
+the micro-benchmarks, ssr and Web Tooling (`-webtooling DIR`), each
+benchmark in a process of its own -- at both revisions, and lists each
+difference AGENTS.md ("Validation") says a JIT change accounts for. Among
+its flags are the frames calls of Go put off and then made for a read, the
+native levels' and the built-ins', and the levels Go found, each grown
+more than twofold: a frame read at every call makes them at every call,
+which no compile or exit count shows.
 `-randomseed N` passes v8bench's `-randomseed` to every run, so that
 Math.random draws the same numbers in each run of both builds and what it
 steers -- Web Tooling's and Octane's base-against-base differences -- is

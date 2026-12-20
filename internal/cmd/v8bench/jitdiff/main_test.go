@@ -10,8 +10,8 @@ import (
 // baseRun and tipRun are a benchmark's output in -jitreport's form with
 // V8BENCH_JITREPORTALL set, and tier traces: at the tip a constructor is
 // refused and its constructions are calls of Go, a callee is no longer
-// compiled, a function is slow, and the code above two functions grew by
-// ten lines.
+// compiled, a function is slow, the built-ins' frames put off are made
+// at every call, and the code above two functions grew by ten lines.
 const baseRun = `go-quickjs, awfy, fixed
 Json              312.2 ms     312.4 cpu       65.4 MB      768180 allocs
   jit tier: 31 compiles: callee 21 first 10
@@ -21,6 +21,7 @@ Json              312.2 ms     312.4 cpu       65.4 MB      768180 allocs
   jit: register host exits: new_w 17 get_prop 1
   jit: register calls of Go: new_w->function 6; call_method_w->function 1702;
   jit: register calls of Go from native callees 17999, levels found 18062, put off 0, made for a read 0 times
+  jit: built-ins' frames put off 5000, made for a read 12
   jit: register runs ended in the interpreter: inlined callee left at set_prop in append 17;
     native      2582967 native          0 not entered        2 exits          0 go calls  awfy.js:3329 read [reg]
     native        70995 native          0 not entered        0 exits          3 go calls  awfy.js:3266 readNumber [reg]
@@ -43,6 +44,7 @@ Json              312.2 ms     312.4 cpu       65.4 MB      768180 allocs
   jit: register host exits: call_method_w 18 new_w 17 get_prop 1
   jit: register calls of Go: new_w->function 276526; call_method_w->function 1702;
   jit: register calls of Go from native callees 279278, levels found 279352, put off 0, made for a read 0 times
+  jit: built-ins' frames put off 5000, made for a read 5000
   jit: register runs ended in the interpreter: inlined callee left at set_prop in append 35;
     native      2582967 native          0 not entered        2 exits          0 go calls  awfy.js:3339 read [reg]
     native        70995 native          0 not entered        0 exits      71061 go calls  awfy.js:3276 readNumber [reg]
@@ -89,6 +91,8 @@ func TestFlags(t *testing.T) {
 		"never compiled at tip: awfy.js:3003 JsonNumber: compiled 1x (callee 1), native 70995 native -> not in the tip's report",
 		"Go call: new_w->function: 6 -> 276526 (46087.7x)",
 		"total: calls of Go from native callees: 17999 -> 279278 (15.5x)",
+		"total: levels found: 18062 -> 279352 (15.5x)",
+		"total: built-ins' frames made for a read: 12 -> 5000 (416.7x)",
 		"slow: slow functions, their entries not entered: 0, 0 -> 1, 276335",
 		"slow entries: awfy.js:2912 JsonValue: 0 -> 276335 (new)",
 		"function's Go calls: awfy.js:3276 readNumber: 3 -> 71061 (23687.0x)",

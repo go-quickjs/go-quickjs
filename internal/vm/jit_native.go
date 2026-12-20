@@ -5965,6 +5965,10 @@ type RegNativeStats struct {
 	// pruneTargets), and LearnedPruneSteps the entries the prunes walked:
 	// one prune a cycle of the collector, or a change of what was learned.
 	LearnedPrunes, LearnedPruneSteps uint64
+	// BuiltinFramesPutOff counts the built-ins' frames calls of Go from
+	// native code put off (jitLazyNative), and BuiltinFramesMade those of
+	// them made because a frame at or below them was read.
+	BuiltinFramesPutOff, BuiltinFramesMade uint64
 }
 
 // RegNativeStats reports r's counts (RegNativeStats); zero before any.
@@ -5979,7 +5983,8 @@ func (r *Runtime) RegNativeStats() RegNativeStats {
 		TailsGiven: s.tailsGiven, GoCallOps: s.regGoOpsByName(), NestedGoCalls: s.regNestedCalls, Levels: s.regLevelsFound, LevelsMade: s.regLazyMade, LevelsPutOff: s.regLazyLevelsPut,
 		Ended: maps.Clone(s.regEnded), PlainWrites: s.plainWrites,
 		InlineRefused: maps.Clone(s.inlineRefused), InlineRefusedIn: maps.Clone(s.inlineRefusedIn),
-		LearnedPrunes: s.learnedPrunes, LearnedPruneSteps: s.learnedPruneSteps}
+		LearnedPrunes: s.learnedPrunes, LearnedPruneSteps: s.learnedPruneSteps,
+		BuiltinFramesPutOff: s.lazyNativeCalls, BuiltinFramesMade: s.lazyNativeMade}
 }
 
 // jitRegGoKey is what a call of Go register code made made

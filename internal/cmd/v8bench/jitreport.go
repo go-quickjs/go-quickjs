@@ -92,7 +92,11 @@ type jitReportState struct {
 	// prunes and pruneSteps are RegNativeStats' LearnedPrunes and
 	// LearnedPruneSteps as the last benchmark left them.
 	prunes, pruneSteps uint64
-	ended              map[string]uint64
+	// putOffBuiltins and madeBuiltins are RegNativeStats'
+	// BuiltinFramesPutOff and BuiltinFramesMade as the last benchmark left
+	// them.
+	putOffBuiltins, madeBuiltins uint64
+	ended                        map[string]uint64
 	// inlineRefused and inlineRefusedIn are RegNativeStats' InlineRefused
 	// and InlineRefusedIn as the last benchmark left them.
 	inlineRefused, inlineRefusedIn map[string]uint64
@@ -642,6 +646,14 @@ func (r runtimeOf) Report(name string) {
 		fmt.Printf("  jit: prunes of learned calls %d, entries walked %d\n", n, rs.LearnedPruneSteps-jitReport.pruneSteps)
 	}
 	jitReport.prunes, jitReport.pruneSteps = rs.LearnedPrunes, rs.LearnedPruneSteps
+	// The built-ins' frames calls of Go from native code put off, and
+	// those of them made for a read: a count made that grows with the
+	// calls is a frame read at each call, which makes the frames put off
+	// below it too.
+	if n := rs.BuiltinFramesPutOff - jitReport.putOffBuiltins; n != 0 {
+		fmt.Printf("  jit: built-ins' frames put off %d, made for a read %d\n", n, rs.BuiltinFramesMade-jitReport.madeBuiltins)
+	}
+	jitReport.putOffBuiltins, jitReport.madeBuiltins = rs.BuiltinFramesPutOff, rs.BuiltinFramesMade
 	// The runs of register code that finished in the interpreter, by why
 	// they ended there, where they left and in what function, the most
 	// first.
