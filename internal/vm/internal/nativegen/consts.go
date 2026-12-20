@@ -18,6 +18,7 @@ type (
 var (
 	tagBase, shortIntBase, shortBigBase, heapBigBits uint64
 	shortBigLowBits                                  uint8
+	mapDeleted, mapIterKeys                          uint64
 
 	KindUndefined, KindNull, KindBool, KindString, KindSymbol, KindObject, KindBigInt Kind
 )
@@ -113,6 +114,7 @@ var sE, sWin, sKind, sRC, sArgc, sBase, sTop, sNF, sSaved, sI, sEnd, sV0, sV1, s
 // loadConsts sets the constants from the layout being generated from.
 func loadConsts() {
 	k := lay.konst
+	mapDeleted, mapIterKeys = k("mapDeleted"), k("mapIterKeys")
 	tagBase, shortIntBase, shortBigBase, heapBigBits = k("tagBase"), k("shortIntBase"), k("shortBigBase"), k("heapBigBits")
 	shortBigLowBits = uint8(k("shortBigLowBits"))
 	for _, c := range []struct {

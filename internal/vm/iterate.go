@@ -59,6 +59,10 @@ type iterState struct {
 	// array takes it (arrCursor). It follows done, where native code's
 	// close writes it (abi.IterReleased).
 	released bool
+
+	// mapStep marks a Map or Set iterator with the intrinsic next,
+	// checked by regStepNext. Neither field of the pair changes.
+	mapStep bool
 }
 
 // forInState is what a for-in's cursor walks.

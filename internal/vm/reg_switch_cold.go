@@ -218,6 +218,7 @@ func (r *Runtime) regStepNext(st *iterState) (Value, bool, error) {
 					st.done = true
 					return Undefined, false, err
 				}
+				st.mapStep = d.kind == mapIterKeys || d.kind == mapIterValues
 				v, ok := r.mapIterStep(d)
 				if !ok {
 					st.done = true

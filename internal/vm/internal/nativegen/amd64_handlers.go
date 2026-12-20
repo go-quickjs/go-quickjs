@@ -1048,12 +1048,15 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	extra()
 	// What came later goes last, so that it moves none of the above.
 	h(bytecode.RPostDec, func() { g.postStep(SubSD) })
-	genStep := a.NewLabel()
+	genStep, mapStep := a.NewLabel(), g.exit
+	if g.s == nil {
+		mapStep = a.NewLabel()
+	}
 	h(bytecode.RIterNext, func() {
 		// A for-of's step over a dense array by the intrinsic iterator
 		// (iterState.arr): its next element but a hole, the cursor's
 		// index stepped; over a generator, genStep's (amd64_gen.go).
-		// Anything else is Go's.
+		// A Map or Set iterator's keys and values are mapStep's.
 		g.decB(RSI)
 		g.object(RSI, RSI)
 		a.LoadU8(RCX, RSI, offObjClass)
@@ -1269,7 +1272,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	h(bytecode.RYield, func() {
 		g.genYield()
 		a.Bind(genStep)
-		g.genStep()
+		g.genStep(mapStep)
 		g.outOfLine(func() {
 			a.Bind(g.genRet)
 			g.genReturn()
@@ -1626,6 +1629,11 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Bind(withMiss)
 		g.withAbsent()
 	})
+	// Keep the earlier handlers and their out-of-line code in place.
+	if g.s == nil && v.has(bytecode.RYield) {
+		a.Bind(mapStep)
+		g.mapStep()
+	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}

@@ -61,7 +61,7 @@ func (g *armGen) genCopy(dst, src int) {
 // genStep is iter_next's step of a generator's cursor, the cursor in rS,
 // the instruction in rW; anything it does not answer exits before
 // anything is written.
-func (g *armGen) genStep() {
+func (g *armGen) genStep(mapStep Label) {
 	a := g.a
 	realmOK := a.NewLabel()
 	a.Ubfx(rD, rW, 16, 16)
@@ -74,9 +74,9 @@ func (g *armGen) genStep() {
 	a.Load(rD, rCtx, ncRT)
 	a.Load(rD, rD, rtRel(0))
 	a.Load(rD, rD, offRealmNext)
-	a.Cbz(rD, g.exit, true)
+	a.Cbz(rD, mapStep, true)
 	g.cmpMem(rD, rS, offItNext+8)
-	a.BCond(NE, g.exit)
+	a.BCond(NE, mapStep)
 	a.LoadU16(rC, rD, offObjFlags)
 	a.TstImm(rC, uint64(objHasData), false)
 	a.BCond(EQ, g.exit)

@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"reflect"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -69,6 +70,10 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[typedArrayData](),
 		reflect.TypeFor[iterObject](),
 		reflect.TypeFor[iterState](),
+		reflect.TypeFor[mapIterData](),
+		reflect.TypeFor[mapCursor](),
+		reflect.TypeFor[jsMap](),
+		reflect.TypeFor[mapEntry](),
 		reflect.TypeFor[forInObject](),
 		reflect.TypeFor[forInState](),
 		reflect.TypeFor[ordElems](),
@@ -123,7 +128,9 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 	consts = map[string]uint64{
 		// jitBuilt says the build has the JIT, whose fields the Runtime
 		// and a closure's code have in it alone.
-		"jitBuilt": 0,
+		"jitBuilt":    0,
+		"mapDeleted":  math.Float64bits(deletedKey.num),
+		"mapIterKeys": uint64(mapIterKeys),
 
 		"rtBase": uint64(rtBase),
 		"ccBase": uint64(ccBase),

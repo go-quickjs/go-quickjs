@@ -197,6 +197,11 @@ var (
 	offItIter  int32
 	offItNext  int32
 	offItForIn int32
+
+	// A Map or Set iterator's step.
+	offItMapStep, offMapIterMap, offMapIterKind, offMapIterDone               int32
+	offMapIterAt, offMapIterLast, offMapIterGen                               int32
+	offMapEntries, offMapGen, offMapKey, offMapValue, offMapSeq, sizeMapEntry int32
 	// A cursor's close (iter_close): its mark of an array's cursor
 	// closed, and the realm's cell of %ArrayIteratorPrototype%'s
 	// chain with no return method (arrayIterNoReturn).
@@ -525,6 +530,16 @@ func loadOffsets() {
 	offItIter = off("iterObject.st") + off("iterState.iter")
 	offItNext = off("iterObject.st") + off("iterState.next")
 	offItForIn = off("iterObject.st") + off("iterState.forIn")
+	offItMapStep = off("iterObject.st") + off("iterState.mapStep")
+	offMapIterMap = off("mapIterData.m")
+	offMapIterKind = off("mapIterData.kind")
+	offMapIterDone = off("mapIterData.done")
+	offMapIterAt = off("mapIterData.at") + off("mapCursor.i")
+	offMapIterGen = off("mapIterData.at") + off("mapCursor.gen")
+	offMapIterLast = off("mapIterData.at") + off("mapCursor.last")
+	offMapEntries, offMapGen = off("jsMap.entries"), off("jsMap.gen")
+	offMapKey, offMapValue, offMapSeq = off("mapEntry.key"), off("mapEntry.value"), off("mapEntry.seq")
+	sizeMapEntry = size("mapEntry")
 	offItReleased = off("iterObject.st") + off("iterState.released")
 	offRealmArrIterCell = off("Realm.arrayIterCell")
 	offGen = off("generatorObject.g")

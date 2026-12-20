@@ -170,8 +170,11 @@ func init() {
 		unsafe.Offsetof((*iterState)(nil).forIn) != 48 ||
 		unsafe.Offsetof((*iterState)(nil).idx) != 40 ||
 		unsafe.Offsetof((*iterState)(nil).iter) != 0 ||
+		unsafe.Offsetof((*iterState)(nil).mapStep) != 53 ||
 		unsafe.Offsetof((*iterState)(nil).next) != 16 ||
 		unsafe.Offsetof((*iterState)(nil).released) != 52 ||
+		unsafe.Offsetof((*jsMap)(nil).entries) != 0 ||
+		unsafe.Offsetof((*jsMap)(nil).gen) != 64 ||
 		unsafe.Offsetof((*keyAtom)(nil).atom) != 8 ||
 		unsafe.Offsetof((*keyAtom)(nil).next) != 13 ||
 		unsafe.Offsetof((*keyAtom)(nil).none) != 12 ||
@@ -182,6 +185,16 @@ func init() {
 		unsafe.Offsetof((*legacyRegExpStatics)(nil).n) != 80 ||
 		unsafe.Offsetof((*legacyRegExpStatics)(nil).subject) != 16 ||
 		unsafe.Offsetof((*legacyRegExpStatics)(nil).which) != 72 ||
+		unsafe.Offsetof((*mapCursor)(nil).gen) != 8 ||
+		unsafe.Offsetof((*mapCursor)(nil).i) != 0 ||
+		unsafe.Offsetof((*mapCursor)(nil).last) != 16 ||
+		unsafe.Offsetof((*mapEntry)(nil).key) != 0 ||
+		unsafe.Offsetof((*mapEntry)(nil).seq) != 32 ||
+		unsafe.Offsetof((*mapEntry)(nil).value) != 16 ||
+		unsafe.Offsetof((*mapIterData)(nil).at) != 16 ||
+		unsafe.Offsetof((*mapIterData)(nil).done) != 40 ||
+		unsafe.Offsetof((*mapIterData)(nil).kind) != 8 ||
+		unsafe.Offsetof((*mapIterData)(nil).m) != 0 ||
 		unsafe.Offsetof((*nativeCtx)(nil).after) != 520 ||
 		unsafe.Offsetof((*nativeCtx)(nil).applyAt) != 832 ||
 		unsafe.Offsetof((*nativeCtx)(nil).applyFn) != 808 ||
@@ -392,6 +405,7 @@ func init() {
 		unsafe.Sizeof(*(*fwdArg)(nil)) != 24 ||
 		unsafe.Sizeof(*(*hasEntry)(nil)) != 64 ||
 		unsafe.Sizeof(*(*keyAtom)(nil)) != 16 ||
+		unsafe.Sizeof(*(*mapEntry)(nil)) != 40 ||
 		unsafe.Sizeof(*(*propCache)(nil)) != 80 ||
 		unsafe.Sizeof(*(*propKey)(nil)) != 8 ||
 		unsafe.Sizeof(*(*recentKey)(nil)) != 8 ||

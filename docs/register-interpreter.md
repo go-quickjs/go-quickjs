@@ -1351,8 +1351,14 @@ for-of and for-in keep their cursor in a register of their own:
 generator and a Map's or a Set's iterator, and `iter_next` steps it at the
 head of each turn, jumping out where it has no value. `iter_next` reads an
 array's element in its dense storage, steps a generator of register code
-directly (below), and calls any other iterator's `next` as register code
-calls; a step of an iterator of script reads its result's `done` and
+directly (below), and walks a Map's or a Set's keys and values. The first
+step in Go marks a cursor whose saved `next` is the intrinsic and whose
+iterator has the matching internal slots. Native steps read the iterator's
+current position and the collection's current entries, saving the sequence
+number as well as the index. A changed generation, a deleted entry, the
+end or a due interrupt leaves the step to Go. Other iterators' `next`
+methods are called as register code calls. A step of an iterator of
+script reads its result's `done` and
 `value` where they are its own data properties, without the generic read's
 walk (`regStepOf`). A for-in walks an array's indices by index while its
 element is in its dense storage, and an object's snapshot of keys while it

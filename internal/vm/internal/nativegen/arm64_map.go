@@ -1,0 +1,47 @@
+package nativegen
+
+import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+
+// mapStep is amd64's step of a Map or Set iterator (amd64_map.go).
+func (g *armGen) mapStep() {
+	a := g.a
+	a.LoadU8(rC, rS, offItMapStep)
+	a.Cbz(rC, g.exit, false)
+	a.Load(rS, rS, offItIter+8)
+	a.Load(rS, rS, sizeObj+offExtData+8)
+	a.LoadU8(rC, rS, offMapIterDone)
+	a.Cbnz(rC, g.exit, false)
+	a.Load(r8, rS, offMapIterMap)
+	a.LoadU32(rC, rS, offMapIterGen)
+	a.LoadU32(rD, r8, offMapGen)
+	a.Cmp(rC, rD, false)
+	a.BCond(NE, g.exit)
+	a.Load(rD, rS, offMapIterAt)
+	g.cmpMem(rD, r8, offMapEntries+8)
+	a.BCond(HS, g.exit)
+	a.Load(r8, r8, offMapEntries)
+	a.MovImm(rC, uint64(sizeMapEntry))
+	a.Mul(rC, rC, rD)
+	a.Op(Add, rC, r8, rC, true)
+	a.MovImm(r9, mapDeleted)
+	g.cmpMem(r9, rC, offMapKey)
+	a.BCond(EQ, g.exit)
+	a.Load(r8, rCtx, ncRT)
+	g.cmpMemImm(r8, offRtInterrupt, 1)
+	a.BCond(LE, g.exit)
+	g.incMem(r8, offRtInterrupt, -1)
+	a.AddImm(rD, rD, 1, true)
+	a.Store(rS, offMapIterAt, rD)
+	a.Load(rD, rC, offMapSeq)
+	a.Store(rS, offMapIterLast, rD)
+	key := a.NewLabel()
+	a.LoadU8(rD, rS, offMapIterKind)
+	a.CmpImm(rD, int64(mapIterKeys), false)
+	a.BCond(EQ, key)
+	a.AddImm(rC, rC, int64(offMapValue-offMapKey), true)
+	a.Bind(key)
+	a.AddImm(rC, rC, int64(offMapKey), true)
+	g.loadValue(rC)
+	g.regA(rW)
+	g.storeValue()
+}

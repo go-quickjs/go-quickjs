@@ -892,12 +892,12 @@ func armEmitWith(g *armGen) (*block, error) {
 	extra()
 	// What came later goes last, as on amd64.
 	h(bytecode.RPostDec, func() { g.postStep(FSub) })
-	genStep := a.NewLabel()
+	genStep, mapStep := a.NewLabel(), a.NewLabel()
 	h(bytecode.RIterNext, func() {
 		// A for-of's step over a dense array by the intrinsic iterator
 		// (iterState.arr): its next element but a hole, the cursor's
 		// index stepped; over a generator, genStep's (arm64_gen.go).
-		// Anything else is Go's.
+		// A Map or Set iterator's keys and values are mapStep's.
 		g.regB(rS)
 		g.object(rS, rS)
 		a.LoadU8(rC, rS, offObjClass)
@@ -1087,7 +1087,7 @@ func armEmitWith(g *armGen) (*block, error) {
 	h(bytecode.RYield, func() {
 		g.genYield()
 		a.Bind(genStep)
-		g.genStep()
+		g.genStep(mapStep)
 		g.outOfLine(func() {
 			a.Bind(g.genRet)
 			g.genReturn()
@@ -1389,6 +1389,11 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.Bind(withMiss)
 		g.withAbsent()
 	})
+	// Keep the earlier handlers and their out-of-line code in place.
+	if v.has(bytecode.RYield) {
+		a.Bind(mapStep)
+		g.mapStep()
+	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s: a jump to %v before its handler", v.name, missing)
 	}

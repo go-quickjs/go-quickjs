@@ -73,7 +73,7 @@ func (g *nativeGen) genCopy(dst, src int) {
 // genStep is iter_next's step of a generator's cursor, the cursor in RSI,
 // the instruction in RAX; anything it does not answer exits before
 // anything is written.
-func (g *nativeGen) genStep() {
+func (g *nativeGen) genStep(mapStep Label) {
 	a := g.a
 	realmOK := a.NewLabel()
 	// Scratch: sE the generator, sV0 next, sRC its code, sKind the pc it
@@ -91,9 +91,9 @@ func (g *nativeGen) genStep() {
 	a.Load(RDX, RDX, rtRel(0))
 	a.Load(RDX, RDX, offRealmNext)
 	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondE, g.exit)
+	a.Jcc(CondE, mapStep)
 	a.CmpMem(RDX, RSI, offItNext+8, true)
-	a.Jcc(CondNE, g.exit)
+	a.Jcc(CondNE, mapStep)
 	// next's name, which its frame shows: a function's data.
 	a.LoadU16(RCX, RDX, offObjFlags)
 	a.OpImm(And, RCX, int32(objHasData), false)
