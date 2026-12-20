@@ -1986,8 +1986,21 @@ func rhCallWT(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 }
 
 func rhThrow(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	st.kept.pc = pc + 1
-	return st.fail(st.r.regThrow(st.f, st.c, pc+1, regs))
+	f := st.at(pc)
+	r, v := st.r, regs[w.A()]
+	if r.debug == nil && (!v.IsObject() || v.Object().class != ClassError) {
+		// A handler here takes the value itself. One in the caller
+		// takes a Thrown, with no further search in this frame.
+		if h := st.c.rc.HandlerAt(pc); h != nil {
+			regs[h.Reg] = v
+			return int(h.To)
+		}
+		if r.directCatch(f) {
+			st.err = r.regThrow(v)
+			return regDone
+		}
+	}
+	return st.fail(r.throw(v))
 }
 
 // rhYield is a generator's step, suspended with what it yields: the

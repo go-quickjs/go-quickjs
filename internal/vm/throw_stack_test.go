@@ -72,3 +72,23 @@ func TestDirectCatchAcrossHostCall(t *testing.T) {
 		t.Fatalf("host retained %+v, script returned %v", kept, err)
 	}
 }
+
+func TestThrowToLocalHandler(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	v, err := r.Run(compileForTest(t, `
+let value = {}, log = "";
+try {
+    try { throw value }
+    finally { log += "f" }
+} catch (e) {
+    if (e === value) log += "c";
+}
+log === "fc"`))
+	if err != nil || !v.IsBool() || !v.BoolValue() {
+		t.Fatalf("local throw: %v, %v", v, err)
+	}
+	if r.caught != nil {
+		t.Fatal("local throw borrowed a Thrown")
+	}
+}

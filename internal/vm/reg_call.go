@@ -1463,26 +1463,16 @@ func (r *Runtime) regAddIndex(f *frame, store uint32, obj, key, b Value, update 
 	return r.setIndexed(obj, key, sum, f.cl.fn.Strict)
 }
 
-// regThrow is throw: the value thrown, from the instruction at pc.
-//
-// next is the pc after the throw's, which the loop holds: the throw's own,
-// next-1 there, is the value before the loop's increment, which Go would keep
-// for it at every dispatch.
-func (r *Runtime) regThrow(f *frame, c *regCode, next int, regs *[1 << 16]Value) error {
-	pc := next - 1
-	f.pc = uint32(pc) + 1
-	v := regs[regAt(c.code, pc).A()]
-	if r.debug == nil && (!v.IsObject() || v.Object().class != ClassError) && (c.rc.HandlerAt(pc) != nil || r.directCatch(f)) {
-		t := r.caught
-		if t == nil {
-			t = &Thrown{local: true}
-		} else {
-			r.caught = nil
-		}
-		t.Value = v
-		return t
+// regThrow lends a Thrown to an exception its direct caller will catch.
+func (r *Runtime) regThrow(v Value) *Thrown {
+	t := r.caught
+	if t == nil {
+		t = &Thrown{local: true}
+	} else {
+		r.caught = nil
 	}
-	return r.throw(v)
+	t.Value = v
+	return t
 }
 
 // regIn is key in obj.
@@ -1538,7 +1528,7 @@ func (r *Runtime) regDelete(cl *closure, obj, key Value) (Value, error) {
 
 // regThrowDeadZone is the ReferenceError of a read of a binding in its dead
 // zone, at the check at pc.
-// next is the pc after the read's, as regThrow's is.
+// next is the pc after the read's.
 func (r *Runtime) regThrowDeadZone(f *frame, c *regCode, next int) error {
 	pc := next - 1
 	f.pc = uint32(pc) + 1

@@ -199,7 +199,7 @@ takes it up, and is not to be taken up apart from it.
   its throw: 39 ns against QuickJS's 9, where a throw from a callee
   without `with` takes 9.4 against 5.6. A throw caught one frame up
   crosses between Go and native code three times: the throw's exit to
-  Go (`regThrow`), Go's entry at the caller's continuation's second
+  Go (`rhThrow`), Go's entry at the caller's continuation's second
   address (`nativeThrow`), whose search exits again to throw the pending
   error (`nativeCallMiss`), and the entry at the handler. That is the
   tiers' one protocol for a throw (docs/calls.md, "Throws"), which keeps
