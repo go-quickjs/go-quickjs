@@ -1155,14 +1155,35 @@ func setRecordOrdinary(o *Object, key Atom, v Value) bool {
 	return true
 }
 
-// recordRead is getIndexed's read of o's index n, a number, from its record,
-// where it is an index the record has.
-//
-//go:noinline
-func recordRead(o *Object, n float64) (Value, bool) {
-	i := uint32(n)
-	if float64(i) != n || i >= atomIndexTag {
-		return Undefined, false
+// indexData reads an index small enough for an atom along an ordinary
+// prototype chain. The receiver's dense elements have already missed.
+// A record can answer without a shape transition, and a shared shape
+// with no index keys lets the walk skip the table. Stop before anything
+// that needs the full read, in particular a getter or a proxy, so that
+// it sees the original receiver.
+func (r *Runtime) indexData(o *Object, i uint32) (Value, bool) {
+	for depth := 0; o != nil; o, depth = o.proto(), depth+1 {
+		if depth > maxChainDepth || o == r.global || o.class != ClassObject && o.class != ClassArray {
+			return Undefined, false
+		}
+		if o.flags&objElemRecord != 0 {
+			if v, ok := o.recGet(i); ok {
+				return v, true
+			}
+		} else if depth != 0 && o.flags&objHasExt != 0 {
+			if e := o.elemsOf(); uint(i) < uint(len(e)) && !isHole(e[i]) {
+				return e[i], true
+			}
+		}
+		if o.valn == 0 || !tableMayHaveIndex(o) {
+			continue
+		}
+		if j := o.findOwn(indexAtomOf(i)); j >= 0 {
+			if o.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+				return Undefined, false
+			}
+			return o.valAt(int(j)), true
+		}
 	}
-	return o.recordGet(i)
+	return Undefined, true
 }

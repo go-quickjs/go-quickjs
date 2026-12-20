@@ -6,7 +6,7 @@ import "testing"
 
 // Native code reads and writes an ordinary object's index keys, which it
 // keeps in a record of its own (ordelems.go), by keyed reads and stores Go
-// answers (jitKeyedRead, jitTableRead, jitKeyedWrite): a table of character
+// answers (jitKeyedRead, indexData, jitKeyedWrite): a table of character
 // codes, a map of numbers filled and emptied, its record made a dictionary
 // past a gap and dense again, a prototype's record read through an object
 // without one, and an index given attributes, in the table; and for...in

@@ -4219,8 +4219,8 @@ func jitKeyedClass(o *Object) bool {
 // object's data property by a string key, which the realm's shared
 // property cache finds -- no getter, no proxy, no class that answers keys
 // itself -- or a dense array's element, or a typed array's, by an
-// integer, or an index an ordinary object's table holds or nothing up its
-// chain does (jitTableRead), or a primitive's property by a name
+// integer, or a plain index held or absent along an ordinary prototype
+// chain (indexData), or a primitive's property by a name
 // (jitPrimitiveKeyedRead); and false for any other, which Go reads after
 // an exit.
 func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
@@ -4241,13 +4241,7 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 		if float64(i) != k.Number() || i >= atomIndexTag || obj.class == ClassTypedArray {
 			return Undefined, false
 		}
-		// An index the elements do not hold: a property of an ordinary
-		// object's table, as an object used as a map by numbers keeps its
-		// keys -- Typescript's caches of type comparisons, by
-		// (a.typeID << 16) | b.typeID, dictionaries, which had left native
-		// code at every read, the interpreter finishing the invocation --
-		// or of none, undefined.
-		return r.jitTableRead(obj, Atom(atomIndexTag|i))
+		return r.indexData(obj, i)
 	}
 	if !k.IsString() {
 		return Undefined, false
@@ -4346,14 +4340,9 @@ func (r *Runtime) jitPrimitiveKeyedRead(o, k Value) (Value, bool) {
 	return r.jitTableRead(proto, a)
 }
 
-// jitTableRead is o's property of key a where its chain's tables say what
-// it is with nothing run: the plain data property of the nearest object
-// whose table, or, for an index, whose elements, have it, or undefined
-// where none does -- each object ordinary, its properties its table's and
-// none answering the key itself (shapeClass, synthesized), and for an
-// index an ordinary object or an array, which have no element they do not
-// store (noneIndexed). The global object, whose bindings Go keeps beside
-// its table, is not read so. It reports false for any other.
+// jitTableRead reads a named data property along a chain whose tables
+// answer it without running script. indexData handles numeric keys.
+// The global object keeps bindings beside its table.
 func (r *Runtime) jitTableRead(o *Object, a Atom) (Value, bool) {
 	for h, depth := o, 0; h != nil; h, depth = h.proto(), depth+1 {
 		if depth > maxChainDepth || !shapeClass(h.class) || h == r.global {
@@ -4367,20 +4356,7 @@ func (r *Runtime) jitTableRead(o *Object, a Atom) (Value, bool) {
 		if r.ensureShape(h); h.shape == nil {
 			return Undefined, false
 		}
-		if a.IsIndex() {
-			if h.class != ClassObject && h.class != ClassArray {
-				return Undefined, false
-			}
-			if i := a.Index(); uint(i) < uint(len(h.elemsOf())) && !isHole(h.elemsOf()[i]) {
-				return h.elemsOf()[i], true
-			}
-			if h.flags&objElemRecord != 0 {
-				// Its record's (ordelems.go).
-				if v, ok := h.recGet(a.Index()); ok {
-					return v, true
-				}
-			}
-		} else if synthesized(h.class, a) {
+		if synthesized(h.class, a) {
 			return Undefined, false
 		}
 		if j := h.findOwn(a); j >= 0 {

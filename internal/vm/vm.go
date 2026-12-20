@@ -617,7 +617,8 @@ func (r *Runtime) stringKeyRead(o *Object, s *String) (Value, bool) {
 }
 
 // getIndexed reads a computed property, taking a fast path for an array index
-// on a dense array.
+// on a dense array, and for one an ordinary object lacks as an element: its
+// chain is asked by the number (indexData), with no key converted.
 func (r *Runtime) getIndexed(obj, key Value) (Value, error) {
 	if obj.IsNullish() {
 		// The base is checked before the key is converted: a key whose
@@ -635,10 +636,12 @@ func (r *Runtime) getIndexed(obj, key Value) (Value, error) {
 				return v, nil
 			}
 		}
-		if o.flags&objElemRecord != 0 {
-			// An ordinary object's record (ordelems.go).
-			if v, ok := recordRead(o, key.num); ok {
-				return v, nil
+		if o.class == ClassObject {
+			if i := uint32(key.num); float64(i) == key.num && i < atomIndexTag {
+				if v, ok := r.indexData(o, i); ok {
+					return v, nil
+				}
+				return r.getProp(o, indexAtomOf(i), obj)
 			}
 		}
 		if v, ok := typedRead(obj, key.num); ok {

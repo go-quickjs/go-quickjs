@@ -510,7 +510,7 @@ func TestJITKeyedReadAbsent(t *testing.T) {
 
 // A keyed read of an ordinary object by a number its elements do not hold
 // -- an index its table holds, or none up its chain does -- is Go's from
-// native code (jitTableRead, ssa.GoIndex), as a read by a name is:
+// native code (indexData, ssa.GoIndex), as a read by a name is:
 // Typescript's caches of type comparisons, objects used as maps by
 // (a.typeID << 16) | b.typeID, had left native code at every read, the
 // interpreter finishing the invocation. An index a getter answers up the

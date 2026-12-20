@@ -84,4 +84,32 @@ func tableIndexCases(t *testing.T, r *Runtime) {
 			t.Errorf("%s: got %q, want %q", way, got, w)
 		}
 	}
+	// A read can meet the same index in a record, in a descriptor or
+	// through a proxy. Each change must be visible at the same site.
+	v, err := r.Run(compileForTest(t, `
+		(function () {
+			function read(o, i) { return o[i] }
+			let p = {3: 7, 100000: 11}, o = Object.create(p), out = [], hits = 0
+			o.x = 19
+			for (let n = 0; n < 2000; n++) {
+				if (read(o, n & 1 ? 3 : 100000) !== (n & 1 ? 7 : 11)) throw Error("inherited")
+			}
+			Object.defineProperty(o, 3, {value: 13, configurable: true})
+			out.push(read(o, 3))
+			delete o[3]
+			out.push(read(o, 3))
+			Object.defineProperty(p, 3, {get() { hits++; return this.x }, configurable: true})
+			out.push(read(o, 3), hits)
+			delete p[3]
+			out.push(read(o, 3) === undefined)
+			Object.setPrototypeOf(p, [,,,23])
+			out.push(read(o, 3))
+			Object.setPrototypeOf(p, new Proxy({}, {get(t, k, recv) { hits++; return recv === o && k === "3" }}))
+			out.push(read(o, 3), hits)
+			return out.join(",")
+		})()
+	`))
+	if err != nil || !v.IsString() || v.String().Go() != "13,7,19,1,true,23,true,2" {
+		t.Fatalf("indexed prototype read: %v, %v", v, err)
+	}
 }

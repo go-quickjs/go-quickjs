@@ -701,7 +701,7 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   added (`jitStoreSparse`), as V8's keyed store of a dictionary's elements
   calls its stub -- and an ordinary object's plain index, which it keeps in
   a record of its own rather than its table, its layout saying none of its
-  indices (the VM's ordelems.go), Go reads and writes so too (`jitTableRead`,
+  indices (the VM's ordelems.go), Go reads and writes so too (`indexData`,
   `jitKeyedWrite`): native code's store leaves to Go (`GoElemStore`) what
   its dense storage does not hold, a call that changes no shape, and an
   array filled from its end down had left native code at each of its
@@ -887,6 +887,13 @@ thousand to two thousand times a run, at small functions' reads of typed
 arrays, strings and objects by key, each finished in the interpreter. A
 site that met anything else, or a string or a typed array beside other
 kinds, still learns at its exits. `TestJITElemLatticeFirstCompile`.
+After a dense element misses, `indexData` walks ordinary objects and
+arrays for an index that fits an atom. It checks each record or array
+before the property table and skips tables whose shared shape rules
+out index keys. The interpreter uses the same walk for ordinary objects.
+A getter or proxy leaves the read to the full lookup with its original
+receiver. `TestJITTableIndexKeysAsked`.
+
 Go's read by a key for native code (the VM's `jitKeyedRead`) answers
 what reading runs nothing for: a data property of an object's table or
 none up its chain, a dictionary's loose table among them, and a string's,
