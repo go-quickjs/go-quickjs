@@ -4989,7 +4989,12 @@ the bridge's own cost, below).
     not bundle this case either. Before an at-start rule for such pairs,
     each emitter is to be checked for a result written before every
     operand is read (lowerings of more than one instruction), which
-    must keep the closed rule.
+    must keep the closed rule. *Deferred behind item 17, not dropped:*
+    a whitelist first -- the three-operand AVX float operations and the
+    int32 sum and difference, each emitter's reading of its operands
+    before it writes its result asserted by a test -- judged by the
+    moves it takes out of the loop micro-benchmarks' and the suites' hot
+    loops, and landed where it removes moves at no measurable cost.
 17. **A loop's invariants loaded at an entry into the loop:** a loop
     entered at more than its header -- a function compiled with an
     entry after a call in the loop's body -- merges each value it does
