@@ -330,6 +330,8 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(RCX, RDI, scr(sE))
 	a.Load(RCX, RCX, offECl)
 	a.Store(R10, off("jitBridgeEntry.cl"), RCX)
+	a.Store(R10, off("jitBridgeEntry.nc"), RDI)
+	a.Store(R10, off("jitBridgeEntry.slot"), R8)
 	a.Store(RDX, abi.OffNative, RDI)
 	a.Store(RDI, off("nativeCtx.jitCtx"), RDX)
 	a.Store(RDI, off("nativeCtx.jitEdges"), R11)
@@ -501,7 +503,7 @@ func (g *nativeGen) levelEnd() {
 	a.Store(RCX, off("jitState.bridges")+8, R10)
 	a.ShiftImm(Shl, R10, 6, true)
 	a.AddMem(R10, RCX, off("jitState.bridges"))
-	a.Load(RAX, RDX, abi.OffLevel)
+	a.Load(RAX, R10, off("jitBridgeEntry.slot"))
 	a.Store(RCX, off("jitState.ctxTop"), RAX)
 	a.StoreImm(RDX, abi.OffNative, 0)
 	// No native call's level in the context any more (bridgeIn's
@@ -602,8 +604,8 @@ func (g *nativeGen) levelEnd() {
 // taking of the native context it calls on, failEarly where it may not,
 // RDI the level's context -- the context of its run, which every level
 // of the run runs in -- nothing written. A level the handlers entered
-// with no frame of their own (its Native) may not: Go takes it over, its
-// frame made, and calls (vm's jitBridgeTakeAll); nor a native callee's
+// with no frame of their own (its bridge stack entry, bridgedTop) may
+// not: Go takes it over, its frame made, and calls (vm's jitBridgeTakeAll); nor a native callee's
 // level of such a run, whose call Go makes. Any other level: a run a
 // native loop runs (jitState's inNC, through the context's Region, the
 // jitState), the run calls of Go are of (regRunAt), no level the bridge
@@ -631,8 +633,7 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	depthDone, depth, root := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Load(R9, RDI, abi.OffRegion)
-	a.CmpMemImm8(RDI, abi.OffNative, 0)
-	a.Jcc(CondNE, bridged)
+	g.bridgedTop(R10, R8, bridged)
 	a.Load(R10, R9, off("jitState.inNC"))
 	a.Op(Test, R10, R10, true)
 	a.Jcc(CondE, failEarly)
@@ -699,7 +700,7 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.Store(R10, off("nativeCtx.jitL"), RDI)
 	a.Jmp(done)
 	// A level the handlers entered with no frame of their own (its
-	// Native): its frame made theirs, on top of its caller's, the native
+	// bridge stack entry): its frame made theirs, on top of its caller's, the native
 	// context's top frame, where no call of it has made it yet
 	// (levelFrame); then its frame at the runtime's frame depth, its own
 	// run's root as far as the call goes (InRunAt). Its Go frame, where Go
@@ -710,15 +711,18 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	a.Bind(bridged)
 	g.ownWindow(RSI)
 	a.Jcc(CondNE, failEarly)
-	a.Load(R10, RDI, abi.OffNative)
+	// Its own run as far as the call goes, its entry's slot (InRunAt);
+	// the native context its entry's.
+	a.Load(R11, RDI, abi.OffIn)
+	a.Load(R8, R10, off("jitBridgeEntry.slot"))
+	a.Lea(R8, R8, 1)
+	a.Store(R11, abi.OffInRunAt, R8)
+	a.Load(R10, R10, off("jitBridgeEntry.nc"))
 	g.levelFrame(failEarly)
 	a.Load(R11, RDI, abi.OffIn)
 	a.Load(R8, R10, ncRT)
 	a.Load(RDX, R8, offRtFrameDepth)
 	a.Store(R11, abi.OffInDepth, RDX)
-	a.Load(RAX, RDI, abi.OffLevel)
-	a.Lea(R8, RAX, 1)
-	a.Store(R11, abi.OffInRunAt, R8)
 	a.StoreImm(R11, abi.OffInFramed, 0)
 	a.Load(R8, R10, ncDepth)
 	a.CmpMem(R8, R10, ncFramed, true)
@@ -734,20 +738,53 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 
 // jitInNC is jitIn's finding of the native context jitLevel takes for the
 // level whose context RDI is, R10, before it weighs the level: a level the
-// bridge entered's own (its Native), else the native loop's that runs the
-// run (jitState's inNC, through the context's Region), failEarly where
-// there is none. It uses R10 alone.
+// bridge entered's own, its bridge stack entry's (bridgedTop), else the
+// native loop's that runs the run (jitState's inNC, through the context's
+// Region), failEarly where there is none. It uses R10 and R11.
 func (g *nativeGen) jitInNC(failEarly Label) {
 	a := g.a
-	own := a.NewLabel()
-	a.Load(R10, RDI, abi.OffNative)
+	own, done, none := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Load(R11, RDI, abi.OffRegion)
+	a.Load(R10, R11, off("jitState.bridges")+8)
 	a.Op(Test, R10, R10, true)
-	a.Jcc(CondNE, own)
-	a.Load(R10, RDI, abi.OffRegion)
-	a.Load(R10, R10, off("jitState.inNC"))
+	a.Jcc(CondE, none)
+	a.ShiftImm(Shl, R10, 6, true)
+	a.AddMem(R10, R11, off("jitState.bridges"))
+	a.Lea(R10, R10, -size("jitBridgeEntry"))
+	a.Load(R11, R11, off("jitState.regRunAt"))
+	a.CmpMem(R11, R10, off("jitBridgeEntry.slot"), true)
+	a.Load(R11, RDI, abi.OffRegion)
+	a.Jcc(CondBE, own)
+	a.Bind(none)
+	a.Load(R10, R11, off("jitState.inNC"))
 	a.Op(Test, R10, R10, true)
 	a.Jcc(CondE, failEarly)
+	a.Jmp(done)
 	a.Bind(own)
+	a.Load(R10, R10, off("jitBridgeEntry.nc"))
+	a.Bind(done)
+}
+
+// bridgedTop goes to bridged where the level on top of the context RDI,
+// R9 its jitState, is one the bridge entered or a native callee of one:
+// the bridge stack's top entry (vm's jitBridgeEntry) entered past the
+// innermost run of Go's (its slot at or past regRunAt), dst its address.
+// A level the bridge entered runs on top until it ends or Go takes it,
+// which pops its entry; a run Go begins past it is past its slot. It uses
+// tmp.
+func (g *nativeGen) bridgedTop(dst, tmp Reg, bridged Label) {
+	a := g.a
+	none := a.NewLabel()
+	a.Load(dst, R9, off("jitState.bridges")+8)
+	a.Op(Test, dst, dst, true)
+	a.Jcc(CondE, none)
+	a.ShiftImm(Shl, dst, 6, true)
+	a.AddMem(dst, R9, off("jitState.bridges"))
+	a.Lea(dst, dst, -size("jitBridgeEntry"))
+	a.Load(tmp, dst, off("jitBridgeEntry.slot"))
+	a.CmpMem(tmp, R9, off("jitState.regRunAt"), true)
+	a.Jcc(CondAE, bridged)
+	a.Bind(none)
 }
 
 // ownWindow sets the flags for whether the level on top of the run whose
@@ -1487,8 +1524,7 @@ func (g *nativeGen) jitSetUp() {
 	// under way (vm's jitLevelViews, from jitInMakeFrames): no more of
 	// them than frames from the run's to the level's (InDepth past
 	// InDepth0).
-	a.Load(RAX, RDX, abi.OffLevel)
-	a.Lea(RAX, RAX, 1)
+	a.Load(RAX, RSI, abi.OffInRunAt)
 	a.AddMem(RAX, RSI, abi.OffInDepth)
 	a.OpMem(Sub, RAX, RSI, abi.OffInDepth0, true)
 	a.Store(R8, off("jitState.ctxTop"), RAX)

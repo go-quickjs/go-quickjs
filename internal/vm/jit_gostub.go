@@ -676,7 +676,7 @@ func (r *Runtime) jitCallLevel(ctx *abi.Context) (int, *jitRegRun) {
 	s := r.jit
 	lv := jitLevelOf(ctx)
 	idx := int(lv.Index())
-	if ctx.ViewOf != 0 || lv.Live() != 0 || ctx.Native != 0 || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+	if ctx.ViewOf != 0 || lv.Live() != 0 || s.jitBridgedCtx(ctx) != nil || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 		return 0, nil
 	}
 	run := &s.regRuns[idx]

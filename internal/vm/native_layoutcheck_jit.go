@@ -205,6 +205,8 @@ func init() {
 		unsafe.Offsetof((*jitBridgeEntry)(nil).edges) != 8 ||
 		unsafe.Offsetof((*jitBridgeEntry)(nil).framed) != 32 ||
 		unsafe.Offsetof((*jitBridgeEntry)(nil).kept) != 16 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).nc) != 48 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).slot) != 56 ||
 		unsafe.Offsetof((*jitCmpCache)(nil).sym0) != 0 ||
 		unsafe.Offsetof((*jitCmpCache)(nil).sym1) != 160 ||
 		unsafe.Offsetof((*jitCmpCache)(nil).val0) != 80 ||

@@ -35,7 +35,7 @@ func (r *Runtime) jitRunWindow(idx int) (uintptr, bool) {
 	s := r.jit
 	wb := -1
 	switch {
-	case s.ssaCtxs[idx].Native != 0:
+	case s.jitBridgedCtx(s.ssaCtxs[idx]) != nil:
 		// A level the handlers' bridge entered: its window where the
 		// bridge wrote it (its Base).
 		wb = int(jitLevelOf(s.ssaCtxs[idx]).Base())
@@ -271,7 +271,7 @@ func jitTopCall(run *abi.Context, e *jitRegEntry) uintptr {
 func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 	s := r.jit
 	run := s.ssaCtxs[idx]
-	if run.Native != 0 || s.regGens || idx >= len(s.viewRuns) || !s.viewRuns[idx].own {
+	if s.jitBridgedCtx(run) != nil || s.regGens || idx >= len(s.viewRuns) || !s.viewRuns[idx].own {
 		return 0, false
 	}
 	vr := &s.viewRuns[idx]

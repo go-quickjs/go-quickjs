@@ -214,9 +214,9 @@ func (r *Runtime) jitInGoCall(ctx *abi.Context, idx int, run *jitRegRun, callee 
 func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 	s := r.jit
 	switch {
-	case ctx.Native != 0:
+	case s.jitBridgedCtx(ctx) != nil:
 		// A level the bridge entered: its frame its native context's top.
-		if nc := (*nativeCtx)(nativePtr(&ctx.Native)); nc.framed < nc.depth-1 {
+		if nc := s.jitBridgedCtx(ctx); nc.framed < nc.depth-1 {
 			return jitInFramed
 		}
 		return -1
@@ -271,7 +271,7 @@ func (r *Runtime) jitInMakeFrames() {
 		ctx := s.jitInCtx(at)
 		at = ctx.Ins().InPrevL
 		root, idx := int(ctx.Ins().InRunAt)-1, int(jitLevelOf(ctx).Index())
-		if ctx.Native != 0 {
+		if s.jitBridgedCtx(ctx) != nil {
 			// A level the bridge entered, whose frame is its native
 			// context's top frame: its Go frame made where Go has not made
 			// it (jitLevel's InFramed), as Go makes a call's from its
@@ -375,7 +375,7 @@ func (r *Runtime) jitInMakeFrames() {
 // rather than the run's own: its window, which its call of Go's routine
 // wrote (mir's frameOut), not the run's.
 func (r *Runtime) jitInCalleeLevel(ctx *abi.Context, root int) bool {
-	if ctx.Native != 0 {
+	if r.jit.jitBridgedCtx(ctx) != nil {
 		return false
 	}
 	if s := r.jit; root >= 0 && root < len(s.regRuns) && s.regRuns[root].win != 0 {
@@ -508,7 +508,7 @@ func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 	s := r.jit
 	root := s.regRunAt - 1
 	depth := r.frameDepth
-	if ctx.Native == 0 && idx > root && root >= 0 {
+	if r.jit.jitBridgedCtx(ctx) == nil && idx > root && root >= 0 {
 		// jitRegNestedBegin has already raised r.frameDepth to this level's
 		// depth (its depth word's, abi.LevelDepth).
 		depth = r.frameDepth
@@ -614,7 +614,7 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 		n.framed = n.depth - 1
 	}
 	root, idx := int(ctx.Ins().InRunAt)-1, int(jitLevelOf(ctx).Index())
-	if ctx.Native != 0 {
+	if js.jitBridgedCtx(ctx) != nil {
 		// A level the bridge entered: a run of Go's from here, as at its
 		// first call of Go, which Go goes on with (its run's root).
 		js.bridgeTakes[0]++

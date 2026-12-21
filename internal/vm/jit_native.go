@@ -3529,7 +3529,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		// The levels of the native calls past the run's, Go's views of them
 		// (jitLevelViews), whose top left native code. Fast-path a root-level
 		// exit with no views standing.
-		if s.viewRunsUp == 0 && ctx.Native == 0 && uint(wb) < uint(len(r.stack)) &&
+		if s.viewRunsUp == 0 && s.jitBridgedCtx(ctx) == nil && uint(wb) < uint(len(r.stack)) &&
 			uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[wb])) {
 			break
 		}

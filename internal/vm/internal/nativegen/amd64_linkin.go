@@ -71,8 +71,8 @@ func (g *nativeGen) linkSave(in Reg) {
 // (jitInMakeFrames), the levels' walk -- it reads of this one, and Go's end
 // of the callee's frame goes on at the continuation (vm's jitLinkInEnd).
 // Anything it does not make is the call of Go, every register as it was.
-// A level the bridge entered (its Native) is Go's call's, which takes it
-// over.
+// While a level the bridge entered runs (jitState's bridged), the call is
+// Go's, which takes it over: jitLevel would refuse any other level then.
 func (g *nativeGen) linkIn() {
 	a := g.a
 	fail, failEarly, failN := a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -84,7 +84,8 @@ func (g *nativeGen) linkIn() {
 	a.Store(R11, abi.OffInLinkRet, RAX)
 	a.StoreImm(R11, abi.OffInLive, 0)
 	a.StoreImm(R11, abi.OffInSnap, 0)
-	a.CmpMemImm8(RDI, abi.OffNative, 0)
+	a.Load(R8, RDI, abi.OffRegion)
+	a.CmpMemImm8(R8, off("jitState.bridged"), 0)
 	a.Jcc(CondNE, failEarly)
 	g.jitLevel(failEarly)
 	// The call's kind and argument count, from its description.
@@ -159,7 +160,8 @@ func (g *nativeGen) linkTail() {
 	a.Store(R11, saveAt(saveTop), RAX)
 	a.StoreImm(R11, abi.OffInLive, 0)
 	a.StoreImm(R11, abi.OffInSnap, 0)
-	a.CmpMemImm8(RDI, abi.OffNative, 0)
+	a.Load(R8, RDI, abi.OffRegion)
+	a.CmpMemImm8(R8, off("jitState.bridged"), 0)
 	a.Jcc(CondNE, failEarly)
 	// The call that made the level, by its frame record's continuation
 	// (C): linked, its description before its call marker.

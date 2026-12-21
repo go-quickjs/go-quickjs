@@ -259,6 +259,8 @@ func (g *armGen) bridgeIn() {
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(rC, rC, offECl)
 	a.Store(rW, off("jitBridgeEntry.cl"), rC)
+	a.Store(rW, off("jitBridgeEntry.nc"), rCtx)
+	a.Store(rW, off("jitBridgeEntry.slot"), r8)
 	a.Store(rD, abi.OffNative, rCtx)
 	a.Store(rCtx, off("nativeCtx.jitCtx"), rD)
 	a.Store(rCtx, off("nativeCtx.jitEdges"), rBud)
@@ -395,7 +397,7 @@ func (g *armGen) levelEnd() {
 	a.Store(rC, off("jitState.bridges")+8, rW)
 	a.Load(rTag, rC, off("jitState.bridges"))
 	a.AddLsl(rTag, rTag, rW, 6)
-	a.Load(rW, rD, abi.OffLevel)
+	a.Load(rW, rTag, off("jitBridgeEntry.slot"))
 	a.Store(rC, off("jitState.ctxTop"), rW)
 	a.Store(rD, abi.OffNative, ZR)
 	// As amd64's: no native call's level in the context any more.
@@ -504,8 +506,21 @@ func (g *armGen) jitLevel(failEarly Label) {
 	bridged, commit, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.MovRR(rK, Reg(0))
 	a.Load(r9, rK, abi.OffRegion)
-	a.Load(rT, rK, abi.OffNative)
-	a.Cbnz(rT, bridged, true)
+	// A level the bridge entered on top, as amd64's (bridgedTop): rJ its
+	// entry.
+	{
+		none := a.NewLabel()
+		a.Load(rJ, r9, off("jitState.bridges")+8)
+		a.Cbz(rJ, none, true)
+		a.Load(rC, r9, off("jitState.bridges"))
+		a.AddLsl(rJ, rC, rJ, 6)
+		a.AddImm(rJ, rJ, -int64(size("jitBridgeEntry")), true)
+		a.Load(rC, rJ, off("jitBridgeEntry.slot"))
+		a.Load(rT, r9, off("jitState.regRunAt"))
+		a.Cmp(rC, rT, true)
+		a.BCond(HS, bridged)
+		a.Bind(none)
+	}
 	a.Load(rCtx, r9, off("jitState.inNC"))
 	a.Cbz(rCtx, failEarly, true)
 	a.Load(rT, r9, off("jitState.bridged"))
@@ -565,15 +580,17 @@ func (g *armGen) jitLevel(failEarly Label) {
 	a.Bind(bridged)
 	g.ownWindow(rS, rT)
 	a.BCond(NE, failEarly)
-	a.Load(rCtx, rK, abi.OffNative)
+	// Its run its entry's slot (InRunAt); its native context the entry's.
+	a.Load(rS, rK, abi.OffIn)
+	a.Load(r8, rJ, off("jitBridgeEntry.slot"))
+	a.AddImm(r8, r8, 1, true)
+	a.Store(rS, abi.OffInRunAt, r8)
+	a.Load(rCtx, rJ, off("jitBridgeEntry.nc"))
 	g.levelFrame(failEarly)
 	a.Load(rS, rK, abi.OffIn)
 	a.Load(r8, rCtx, ncRT)
 	a.Load(rD, r8, offRtFrameDepth)
 	a.Store(rS, abi.OffInDepth, rD)
-	a.Load(rC, rK, abi.OffLevel)
-	a.AddImm(r8, rC, 1, true)
-	a.Store(rS, abi.OffInRunAt, r8)
 	a.Store(rS, abi.OffInFramed, ZR)
 	a.Load(r8, rCtx, ncDepth)
 	g.cmpMem(r8, rCtx, ncFramed)
@@ -589,17 +606,30 @@ func (g *armGen) jitLevel(failEarly Label) {
 }
 
 // jitInNC is amd64's: x0 the level's context, which rK holds after it,
-// rCtx the native context jitLevel takes. It uses rK and rCtx alone.
+// rCtx the native context jitLevel takes. It uses rK, rCtx, rT and r8,
+// which jitIn's entries have written.
 func (g *armGen) jitInNC(failEarly Label) {
 	a := g.a
-	own := a.NewLabel()
+	own, done, none := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.MovRR(rK, Reg(0))
-	a.Load(rCtx, rK, abi.OffNative)
-	a.Cbnz(rCtx, own, true)
+	a.Load(r8, rK, abi.OffRegion)
+	a.Load(rCtx, r8, off("jitState.bridges")+8)
+	a.Cbz(rCtx, none, true)
+	a.Load(rT, r8, off("jitState.bridges"))
+	a.AddLsl(rCtx, rT, rCtx, 6)
+	a.AddImm(rCtx, rCtx, -int64(size("jitBridgeEntry")), true)
+	a.Load(rT, rCtx, off("jitBridgeEntry.slot"))
+	a.Load(r8, r8, off("jitState.regRunAt"))
+	a.Cmp(rT, r8, true)
+	a.BCond(HS, own)
+	a.Bind(none)
 	a.Load(rCtx, rK, abi.OffRegion)
 	a.Load(rCtx, rCtx, off("jitState.inNC"))
 	a.Cbz(rCtx, failEarly, true)
+	a.B(done)
 	a.Bind(own)
+	a.Load(rCtx, rCtx, off("jitBridgeEntry.nc"))
+	a.Bind(done)
 }
 
 // ownWindow is amd64's: the flags for whether the level on top of the run
@@ -1194,8 +1224,7 @@ func (g *armGen) jitSetUp() {
 	a.Load(rT, r8, off("jitState.ctxTop"))
 	a.Store(rD, abi.OffInTop0, rT)
 	// The next free context past the views, as amd64's.
-	a.Load(rT, rK, abi.OffLevel)
-	a.AddImm(rT, rT, 1, true)
+	a.Load(rT, rD, abi.OffInRunAt)
 	a.Load(rC, rD, abi.OffInDepth)
 	a.Op(Add, rT, rT, rC, true)
 	a.Load(rC, rD, abi.OffInDepth0)

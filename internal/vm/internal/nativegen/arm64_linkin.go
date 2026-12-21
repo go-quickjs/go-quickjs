@@ -53,7 +53,8 @@ func (g *armGen) linkIn() {
 	a.Store(rJ, abi.OffInLinkRet, Reg(15))
 	a.Store(rJ, abi.OffInLive, ZR)
 	a.Store(rJ, abi.OffInSnap, ZR)
-	a.Load(rT, Reg(0), abi.OffNative)
+	a.Load(rT, Reg(0), abi.OffRegion)
+	a.Load(rT, rT, off("jitState.bridged"))
 	a.Cbnz(rT, failEarly, true)
 	g.jitLevel(failEarly)
 	// The call's kind and argument count, as amd64's.
@@ -102,7 +103,8 @@ func (g *armGen) linkTail() {
 	a.Store(rJ, saveAt(saveTop), rT)
 	a.Store(rJ, abi.OffInLive, ZR)
 	a.Store(rJ, abi.OffInSnap, ZR)
-	a.Load(rT, Reg(0), abi.OffNative)
+	a.Load(rT, Reg(0), abi.OffRegion)
+	a.Load(rT, rT, off("jitState.bridged"))
 	a.Cbnz(rT, failEarly, true)
 	// The call that made the level, linked, as amd64's.
 	a.Load(rS, Reg(1), -32)

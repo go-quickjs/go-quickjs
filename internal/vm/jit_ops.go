@@ -237,8 +237,9 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int, st *abi.GoCallState)
 	var cl *closure
 	var c *regCode
 	var owner *jitRegEntry
-	if live == 0 && (ctx.Native == 0 && s.regRuns[idx].win != 0 && uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win ||
-		(ctx.Native != 0 || s.regRuns[idx].win == 0) && r.jitRunOwnTop(ctx, idx)) {
+	bridged := s.jitBridgedCtx(ctx) != nil
+	if live == 0 && (!bridged && s.regRuns[idx].win != 0 && uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win ||
+		(bridged || s.regRuns[idx].win == 0) && r.jitRunOwnTop(ctx, idx)) {
 		run := &s.regRuns[idx]
 		cl, c, owner = run.f.cl, run.c, run.e
 	} else {

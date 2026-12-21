@@ -97,7 +97,7 @@ func (s *jitState) nativeCalleeIn(k int) bool {
 		return false
 	}
 	c := s.ssaCtxs[k]
-	return jitLevelOf(c).Live() == abi.LiveCall && c.Native == 0
+	return jitLevelOf(c).Live() == abi.LiveCall && s.jitBridgedCtx(c) == nil
 }
 
 // jitScanLevel is a level of a native call, or a run's own (root), as the

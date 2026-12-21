@@ -117,8 +117,6 @@ func (g *nativeGen) jitCompare() {
 func (g *nativeGen) jitTake(failEarly Label) {
 	a := g.a
 	a.Load(R9, RDI, abi.OffRegion)
-	a.CmpMemImm8(RDI, abi.OffNative, 0)
-	a.Jcc(CondNE, failEarly)
 	a.Load(R10, R9, off("jitState.inNC"))
 	a.Op(Test, R10, R10, true)
 	a.Jcc(CondE, failEarly)

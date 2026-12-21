@@ -69,18 +69,45 @@ var JITBridgeOff bool
 // the argument stack (keepArgs), 0 for none; ctor nonzero for a
 // construction; framed nonzero where a call it made by the handlers made
 // it a frame of theirs (nativegen's levelFrame); base its window's index,
-// its frame record's, which names the level.
+// its frame record's, which names the level; nc the native context whose
+// loop entered it, which its end goes on in (nativegen's contIn) and its
+// calls by the handlers take (jitLevel), a word the collector need not
+// scan: the native contexts are the runtime's for its life; slot the
+// context slot it was entered at (jitState's ctxTop then), its identity,
+// which Go's take makes its run's and its end gives back. 64 bytes, which
+// the bridge's code finds an entry by (its index six bits up).
 type jitBridgeEntry struct {
 	cl                       uintptr
 	edges                    int64
 	kept, ctor, framed, base uint64
-	// Room to 64 bytes, which the bridge's code finds an entry by (its
-	// index six bits up).
-	_ [2]uint64
+	nc                       uintptr
+	slot                     uint64
 }
 
 var _ [64 - unsafe.Sizeof(jitBridgeEntry{})]struct{}
 var _ [unsafe.Sizeof(jitBridgeEntry{}) - 64]struct{}
+
+// jitBridgedAt is the native context whose loop entered the level the
+// bridge entered at context slot k, its bridge stack entry's (nc), nil
+// where no level the bridge entered holds slot k: what Go asks where it
+// asked the context's Native, which goes with the contexts of their own
+// that such levels take.
+func (s *jitState) jitBridgedAt(k uint64) *nativeCtx {
+	for i := len(s.bridges) - 1; i >= 0; i-- {
+		if e := &s.bridges[i]; e.slot == k {
+			return (*nativeCtx)(nativePtr(&e.nc))
+		}
+	}
+	return nil
+}
+
+// jitBridgedCtx is jitBridgedAt of the slot of the context c (its Level).
+func (s *jitState) jitBridgedCtx(c *abi.Context) *nativeCtx {
+	if s == nil || len(s.bridges) == 0 {
+		return nil
+	}
+	return s.jitBridgedAt(jitLevelOf(c).Index())
+}
 
 // jitBridgesFirst is the bridge stack's room as a runtime's JIT state is
 // made: a level the bridge entered calls by the handlers only through
@@ -266,12 +293,12 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 		jitBridgeStackCheck(r, false)
 	}
 	for i := min(int(jitLevelOf(ctx).Index()), len(s.ssaCtxs)-1); i >= s.regRunAt; i-- {
-		if c := s.ssaCtxs[i]; c.Native != 0 {
+		if c := s.ssaCtxs[i]; s.jitBridgedCtx(c) != nil {
 			s.bridgeTakes[0]++
 			// The call of Go jitIn did not make for want of the take, its
 			// census's (jitInGoCall).
 			s.takenFor = uintptr(unsafe.Pointer(ctx))
-			r.jitBridgeTake(i, (*nativeCtx)(nativePtr(&c.Native)))
+			r.jitBridgeTake(i, s.jitBridgedCtx(c))
 			return
 		}
 	}
@@ -498,7 +525,7 @@ func (r *Runtime) nativeJITExit(st *regState, n *nativeCtx) (Value, bool) {
 	// (jitE): let go of, so that the context, which the pool keeps, keeps
 	// no closure past its call.
 	n.jitE = regCallCache{}
-	if c.Native != 0 {
+	if s.jitBridgedCtx(c) != nil {
 		s.bridgeTakes[1]++
 		r.jitBridgeTake(idx, n)
 	}

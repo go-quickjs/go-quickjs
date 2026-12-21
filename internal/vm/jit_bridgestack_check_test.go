@@ -53,6 +53,11 @@ func init() {
 			if int(b.base) != bases[i] {
 				fail("an entry names another window")
 			}
+			// Its slot the context it was entered in, whose Native is its
+			// native context (what native code and Go now ask the entry).
+			if b.slot >= uint64(len(s.ssaCtxs)) || s.ssaCtxs[b.slot].Native != b.nc || jitLevelOf(s.ssaCtxs[b.slot]).Base() != b.base {
+				fail("an entry's slot or native context not its context's")
+			}
 			if _, ok := r.jitRegWalk(int(b.base)); ok {
 				fail("an entry's window has an optimized caller's record")
 			}

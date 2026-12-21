@@ -4572,7 +4572,7 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		return false, false
 	}
 	root := int(jitLevelOf(run).Index())
-	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != 0 || jitLevelOf(run).Live() != 0 ||
+	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || s.jitBridgedCtx(run) != nil || run.ViewOf != 0 || jitLevelOf(run).Live() != 0 ||
 		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own ||
 		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
 		return false, false
@@ -4690,7 +4690,7 @@ func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, o *Object, fd *funcData
 		return false, false
 	}
 	root := int(jitLevelOf(run).Index())
-	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != 0 || jitLevelOf(run).Live() != 0 ||
+	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || s.jitBridgedCtx(run) != nil || run.ViewOf != 0 || jitLevelOf(run).Live() != 0 ||
 		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own ||
 		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
 		return false, false

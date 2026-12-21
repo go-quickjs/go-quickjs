@@ -15,8 +15,6 @@ func (g *armGen) jitTake(failEarly Label) {
 	a := g.a
 	a.MovRR(rK, Reg(0))
 	a.Load(r9, rK, abi.OffRegion)
-	a.Load(rT, rK, abi.OffNative)
-	a.Cbnz(rT, failEarly, true)
 	a.Load(rCtx, r9, off("jitState.inNC"))
 	a.Cbz(rCtx, failEarly, true)
 	a.Load(rT, r9, off("jitState.bridged"))

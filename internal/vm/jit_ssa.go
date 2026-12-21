@@ -2982,7 +2982,7 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 	s := r.jit
 	idx := int(jitLevelOf(ctx).Index())
-	if ctx.ViewOf == 0 && jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && s.viewRunsUp == 0 &&
+	if ctx.ViewOf == 0 && jitLevelOf(ctx).Live() == 0 && s.jitBridgedCtx(ctx) == nil && s.viewRunsUp == 0 &&
 		idx < len(s.regRuns) && s.regRuns[idx].win != 0 && s.ssaCtxs[idx] == ctx &&
 		uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win {
 		// The run's own level, with no view standing: go straight to its

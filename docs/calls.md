@@ -547,12 +547,17 @@ goes on the bridge stack (`jitState.bridges`, an entry for each level
 the bridge entered that Go has not taken, `jitBridgeEntry`), not in a
 word of its context: the arguments it keeps and whether it is a
 construction, as the copy said, its closure, the budget it began with,
-and its window's index, which names it -- V8-like, as V8's construct and
+its window's index, which names it, the native context whose loop
+entered it, and the context slot it took, its identity -- V8-like, as V8's construct and
 adaptor frames keep a call's own words while the callee runs. The check
 leaves the call to Go where the stack is full, and Go grows it there.
 `levelEnd` pops the entry; Go's take pops the entries of the levels it
 takes, which are always the top ones, since only bridged levels push and
-Go's nesting is LIFO. The package's tests check the stack against the
+Go's nesting is LIFO. Native code tells a level the bridge entered from
+any other by the stack (the top entry's slot at or past the innermost
+run of Go's, `bridgedTop`), and Go by it too (`jitBridgedAt`): neither
+asks the context's `Native`, which only the return's `contIn` reads, for
+the native context to go on in. The package's tests check the stack against the
 bridged levels at each take and as each turn ends, when it must be empty
 (`jitBridgeStackCheck`), and end levels in every way one ends
 (`TestBridgeStackBalanced`, `TestBridgeStackInterrupted`). The level's
@@ -873,7 +878,7 @@ generator entry), of a closure whose register code is not typed; and the
 loop's top frame's Go frame made (the
 callee's is then the first past what Go has made, `nativeMake`). A level
 the bridge entered calls on the native context of the handlers that
-entered it (its context's `Native`), whose top frame its frame is, as
+entered it (its bridge stack entry's), whose top frame its frame is, as
 its own run's root: its frame's depth the runtime's, and its Go frame,
 which a call's is that Go makes from its record and has not made where
 the bridge entered it, counted made while the call is under way (`In`'s
