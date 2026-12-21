@@ -26,6 +26,8 @@ import (
 // by diffing -gcflags=-m's "can inline" lines between builds.
 var intendedInlining = []string{
 	"(*jsMap).fillEntry",
+	// Inlined, it leaves a typed array's first values on its caller's stack.
+	"(*Runtime).newTypedSource",
 	"asciiHead",
 	"literalPrefix",
 	"(*strPrefix).putPrefix",

@@ -75,7 +75,7 @@ func TestTypedArraySourceFirstChunk(t *testing.T) {
 			done = true;
 		}
 		const size = `+strconv.Itoa(len(typedSource{}.first))+`;
-		[0, 1, size - 1, size, size + 1, 2 * size + 1].every(n => {
+		[0, 1, size - 1, size, size + 1, 2 * size + 1, 3 * size - 1, 3 * size, 3 * size + 1, 5 * size + 1].every(n => {
 			const a = new Int32Array(source(n));
 			const b = Int32Array.from(source(n));
 			const c = Int32Array.from(source(n), (x, i) => +x + i);
@@ -88,5 +88,33 @@ func TestTypedArraySourceFirstChunk(t *testing.T) {
 	}
 	if !v.IsBool() || !v.BoolValue() {
 		t.Fatalf("typed array source order: %v", v)
+	}
+}
+
+// A conversion can invalidate the view for all later chunks, including
+// chunks containing only numbers.
+func TestTypedArraySourceShrunkView(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	v, err := r.Run(compileForTest(t, `
+		const buffer = new ArrayBuffer(256, {maxByteLength: 256});
+		function View(n) { return new Uint16Array(buffer, 2, n); }
+		function* source() {
+			for (let i = 0; i < 100; i++) {
+				if (i === 35) yield {valueOf() { buffer.resize(10); return 42; }};
+				else yield i + 1;
+			}
+		}
+		const a = Uint16Array.from.call(View, source());
+		const size = a.length;
+		buffer.resize(256);
+		[size, a.length, ...a.slice(0, 4), a.slice(4).every(x => x === 0)].join()
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "0,100,1,2,3,4,true" {
+		t.Fatalf("typed array after resize: %s", got)
 	}
 }

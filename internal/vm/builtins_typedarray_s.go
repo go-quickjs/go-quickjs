@@ -705,7 +705,7 @@ func (r *Runtime) constructTypedArray(kind elemType, proto *Object, args []Value
 		if err != nil {
 			return Undefined, err
 		}
-		if err := items.each(func(i int, v Value) error { return r.setElem(t, i, v) }); err != nil {
+		if err := items.store(t, nil); err != nil {
 			return Undefined, err
 		}
 		return Obj(o), nil
@@ -821,8 +821,15 @@ func (kind elemType) acceptsPrimitives(vals []Value) bool {
 // storePrimitives fills a validated view with room for vals. Once
 // acceptsPrimitives has checked the list, no conversion can run script
 // and take the buffer away. Choose the conversion once for the list.
+// The loops step the bytes left rather than index them: one check a store
+// where an index takes two.
 func (t *typedArrayData) storePrimitives(vals []Value) {
-	b := t.storage().bytes[t.byteOffset:]
+	t.storePrimitivesAt(0, vals)
+}
+
+// storePrimitivesAt is storePrimitives into the view from element start on.
+func (t *typedArrayData) storePrimitivesAt(start int, vals []Value) {
+	b := t.storage().bytes[t.byteOffset+(start<<elemShifts[t.kind]):]
 	switch t.kind {
 	case elemInt8, elemUint8:
 		for i, v := range vals {
@@ -833,27 +840,32 @@ func (t *typedArrayData) storePrimitives(vals []Value) {
 			b[i] = clampUint8(v.num)
 		}
 	case elemInt16, elemUint16:
-		for i, v := range vals {
-			binary.LittleEndian.PutUint16(b[i*2:], uint16(toInt32Wrap(v.num)))
+		for _, v := range vals {
+			binary.LittleEndian.PutUint16(b, uint16(toInt32Wrap(v.num)))
+			b = b[2:]
 		}
 	case elemInt32, elemUint32:
-		for i, v := range vals {
-			binary.LittleEndian.PutUint32(b[i*4:], uint32(toInt32Wrap(v.num)))
+		for _, v := range vals {
+			binary.LittleEndian.PutUint32(b, uint32(toInt32Wrap(v.num)))
+			b = b[4:]
 		}
 	case elemFloat16:
-		for i, v := range vals {
-			binary.LittleEndian.PutUint16(b[i*2:], float16bits(v.num))
+		for _, v := range vals {
+			binary.LittleEndian.PutUint16(b, float16bits(v.num))
+			b = b[2:]
 		}
 	case elemFloat32:
-		for i, v := range vals {
-			binary.LittleEndian.PutUint32(b[i*4:], math.Float32bits(float32(v.num)))
+		for _, v := range vals {
+			binary.LittleEndian.PutUint32(b, math.Float32bits(float32(v.num)))
+			b = b[4:]
 		}
 	case elemFloat64:
-		for i, v := range vals {
-			binary.LittleEndian.PutUint64(b[i*8:], math.Float64bits(v.num))
+		for _, v := range vals {
+			binary.LittleEndian.PutUint64(b, math.Float64bits(v.num))
+			b = b[8:]
 		}
 	case elemBigInt64, elemBigUint64:
-		for i, v := range vals {
+		for _, v := range vals {
 			// Unpack a short BigInt in the loop. Only a larger one
 			// needs its words read.
 			var bits uint64
@@ -862,7 +874,8 @@ func (t *typedArrayData) storePrimitives(vals []Value) {
 			} else {
 				bits = bigLow64(v)
 			}
-			binary.LittleEndian.PutUint64(b[i*8:], bits)
+			binary.LittleEndian.PutUint64(b, bits)
+			b = b[8:]
 		}
 	}
 }
@@ -1650,8 +1663,6 @@ func (r *Runtime) defineTypedArrayMethods(p *Object) {
 	}
 }
 
-// typedArrayFromValues builds a view of the given kind holding the values of an
-// array.
 // typedArrayProtoFor returns the prototype a view of the given element type
 // should have.
 func (r *Runtime) typedArrayProtoFor(kind elemType) *Object {
@@ -1727,17 +1738,15 @@ func (r *Runtime) initTypedArrayStatics(abstract *Object) {
 					return Undefined, err
 				}
 			}
-			// A collected list in one slice can use the same element
-			// conversions as a dense array. Keep longer lists in chunks:
-			// joining them would need room for the whole list twice.
-			if !mapped && len(items.chunks) == 0 {
-				return rt.typedArrayFromValues(this, items.last(), typedSnapshot)
-			}
 			res, t, err := rt.typedArrayResultFor(this, items.n)
 			if err != nil {
 				return Undefined, err
 			}
-			if err := items.each(func(i int, el Value) error { return put(t, int64(i), el) }); err != nil {
+			var write func(int, Value) error
+			if mapped {
+				write = func(i int, el Value) error { return put(t, int64(i), el) }
+			}
+			if err := items.store(t, write); err != nil {
 				return Undefined, err
 			}
 			return res, nil

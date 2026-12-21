@@ -5,26 +5,29 @@ import "unsafe"
 // typedSource collects the values an iterable gives a typed array before
 // the view is made, as IterableToList does: the constructor's and from's.
 // They are Go slices, which the memory limit's walk cannot see, so they are
-// charged to the limit as they grow (charge); and they are bounded as a buffer is,
-// at maxBufferLength bytes of values (maxTypedSourceLength), so that an
-// iterable that never ends is a RangeError in a runtime without a limit
-// too, rather than the end of the process. The iterable is not asked how
-// long it is: the refusal has to come from the count.
+// charged to the limit as they grow (charge); and they are bounded as a
+// buffer is, at maxBufferLength bytes of values (maxTypedSourceLength), so
+// that an iterable that never ends is a RangeError in a runtime without a
+// limit too, rather than the end of the process. The iterable is not asked
+// how long it is: the refusal has to come from the count.
 //
-// The values are kept in chunks of typedSourceChunk, not in one slice
-// grown by copying: near the bound such a slice needed a block of 1.25
+// The values are kept in chunks of at most typedSourceChunk, not in one
+// slice grown by copying: near the bound such a slice needed a block of 1.25
 // times its length beside the one it was copied from, each a block larger
 // than any the heap had freed, and a 32-bit process's address space -- 2
 // GB on Windows -- had none left at 1.47 GB of heap, 0.6 GB of it live,
 // where the RangeError was due (TestTypedArrayFromEndlessIterable, in
 // internal/vm's run on Windows/386).
 type typedSource struct {
-	// Keep the start of the first chunk on the stack. Only a longer
-	// iterable needs a slice that can grow on the heap.
-	first   [32]Value
-	r       *Runtime
-	chunks  [][]Value // completed chunks
-	current []Value
+	// Keep the first chunk on the stack even as the list grows.
+	first [32]Value
+	r     *Runtime
+	// The chunks growing the heap storage to 65536 values need
+	// no heap allocation for their slice headers.
+	small     [11][]Value
+	completed int
+	full      [][]Value // completed chunks of typedSourceChunk values
+	current   []Value
 	// n is how many values the chunks hold, and held the bytes they take.
 	n, held int64
 	// charged is what of held was charged, as of the heap's measurement
@@ -33,9 +36,9 @@ type typedSource struct {
 	epoch   uint16
 }
 
-// typedSourceChunk is how many values a typedSource's chunk holds: its
-// first grows to it, as a slice does, so that a short source takes little,
-// and the next are made whole.
+// typedSourceChunk bounds the size of a chunk. The first heap chunk
+// has room for twice the stack chunk. Each further chunk doubles
+// the heap storage until the chunks reach this size.
 const typedSourceChunk = 1 << 16
 
 // maxTypedSourceLength is how many values a typedSource holds at most:
@@ -45,19 +48,13 @@ const typedSourceChunk = 1 << 16
 // instead.
 const maxTypedSourceLength = maxBufferLength >> ((8 - unsafe.Sizeof(uintptr(0))) * 3 / 4) / int64(unsafe.Sizeof(Value{}))
 
+// newTypedSource is an empty source for r, small enough to inline so that
+// a caller that lets it go no further keeps it, first and all, on its stack.
 func (r *Runtime) newTypedSource() *typedSource {
 	return &typedSource{r: r}
 }
 
-// last returns the unfinished chunk, which may still be in first.
-func (c *typedSource) last() []Value {
-	if c.current == nil {
-		return c.first[:c.n]
-	}
-	return c.current
-}
-
-// add appends v, the iterable's next value.
+// add appends v without copying the values already collected.
 func (c *typedSource) add(v Value) error {
 	if c.n < int64(len(c.first)) {
 		c.first[c.n] = v
@@ -67,19 +64,28 @@ func (c *typedSource) add(v Value) error {
 	if c.n >= maxTypedSourceLength {
 		return c.r.throwRangeError("the typed array length is too large")
 	}
-	if c.current == nil {
-		c.current = make([]Value, len(c.first), 2*len(c.first))
-		copy(c.current, c.first[:])
-		c.held = int64(cap(c.current)) * valueSize
-	} else if len(c.current) == typedSourceChunk {
-		c.chunks = append(c.chunks, c.current)
-		c.current = make([]Value, 0, typedSourceChunk)
-		c.held += typedSourceChunk * valueSize
+	if len(c.current) == cap(c.current) {
+		if err := c.grow(); err != nil {
+			return err
+		}
 	}
-	had := cap(c.current)
 	c.current = append(c.current, v)
-	c.held += int64(cap(c.current)-had) * valueSize
 	c.n++
+	return nil
+}
+
+// grow puts the full chunk away and makes the next, charged to the limit.
+func (c *typedSource) grow() error {
+	if len(c.current) == typedSourceChunk {
+		c.full = append(c.full, c.current)
+	} else if c.current != nil {
+		c.small[c.completed] = c.current
+		c.completed++
+	}
+	first := int64(len(c.first))
+	size := min(max(2*first, c.n-first), typedSourceChunk)
+	c.current = make([]Value, 0, size)
+	c.held += size * valueSize
 	return c.charge()
 }
 
@@ -104,16 +110,46 @@ func (c *typedSource) charge() error {
 	return err
 }
 
-// each calls f with each value the source gave, in order, and its index.
-func (c *typedSource) each(f func(i int, v Value) error) error {
-	i := 0
-	for k := 0; k <= len(c.chunks); k++ {
-		chunk := c.last()
-		if k < len(c.chunks) {
-			chunk = c.chunks[k]
+// chunk gives the list in order: the stack chunk, completed heap
+// chunks and the unfinished one. A dense snapshot is all in current.
+func (c *typedSource) chunk(k int) []Value {
+	if k == 0 {
+		if c.n == int64(len(c.current)) {
+			return c.current
 		}
+		return c.first[:min(c.n, int64(len(c.first)))]
+	}
+	if k <= c.completed {
+		return c.small[k-1]
+	}
+	k -= c.completed + 1
+	if k < len(c.full) {
+		return c.full[k]
+	}
+	return c.current
+}
+
+// store writes whole chunks until a conversion can run script. From
+// then on each store must check the buffer again, even in later chunks.
+func (c *typedSource) store(t *typedArrayData, mapValue func(int, Value) error) error {
+	i := 0
+	plain := mapValue == nil
+	for k := 0; int64(i) < c.n; k++ {
+		chunk := c.chunk(k)
+		if plain && t.kind.acceptsPrimitives(chunk) {
+			t.storePrimitivesAt(i, chunk)
+			i += len(chunk)
+			continue
+		}
+		plain = false
 		for _, v := range chunk {
-			if err := f(i, v); err != nil {
+			var err error
+			if mapValue != nil {
+				err = mapValue(i, v)
+			} else {
+				err = c.r.setElem(t, i, v)
+			}
+			if err != nil {
 				return err
 			}
 			i++

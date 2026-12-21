@@ -905,7 +905,8 @@ Paths are relative to this repository; `go-intl:` paths are in
   charged to the limit as it grows, as a builder of the script's output is,
   and bounded as a buffer is, at 2 GiB of values (2^27 on a 64-bit
   platform; on a 32-bit one an eighth of that, 256 MiB), past which it is
-  a RangeError. It holds them in chunks of 2^16 values: one slice grown by
+  a RangeError. It holds them in chunks, 32 values on the stack and then
+  heap chunks that double up to 2^16: one slice grown by
   copying needed, near the bound, a block larger than any the heap had
   freed, which a 32-bit process on Windows, 2 GB of address space, did not
   always find -- the end of the process where the RangeError was due. A
