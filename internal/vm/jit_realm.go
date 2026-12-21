@@ -50,8 +50,8 @@ func jitLetRealmsGo[_ any](s *jitState) {
 		c.FrameThis = nil
 		jitLevelOf(c).SetCode(0)
 		c.EnterCallee = 0
-		if c.In != nil {
-			c.In.Kept = abi.HeaderKept{}
+		if c.In != 0 {
+			c.Ins().Kept = abi.HeaderKept{}
 		}
 		c.RetValue, c.This, c.Instance, c.CharCodeAt = abi.Slot{}, abi.Slot{}, abi.Slot{}, abi.Slot{}
 		c.Global, c.GlobalLex, c.LexNames, c.StringMethods = nil, nil, nil, nil

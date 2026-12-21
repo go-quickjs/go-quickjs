@@ -3045,7 +3045,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 		h(r, jitWalkExit)
 	}
 	if ctx.ExitKind == abi.ExitReturn {
-		if jitLevelOf(ctx).Code()&abi.CodeKept != 0 || (ctx.In != nil && ctx.In.Kept.Valid != 0) {
+		if jitLevelOf(ctx).Code()&abi.CodeKept != 0 || (ctx.In != 0 && ctx.Ins().Kept.Valid != 0) {
 			jitHeaderGone(ctx)
 		}
 		return 0, 0, ret, true, nil, false
@@ -3588,7 +3588,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			jitLevelOf(callee).SetLive(0)
 			callee.ReturnTo = 0
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
-			s.resumed++
+			r.jitResumed()
 			s.regPending = jitGoPending{}
 			jitHeaderBack(ctx, e.code.Frame())
 			r.stackTop = r.jitLevelTop(ctx, e)
@@ -6450,7 +6450,7 @@ func (r *Runtime) jitRegContextWords(ctx *abi.Context, idx int, f *frame, c *reg
 	// words the entry makes written over it after (jitRegHeaderFor).
 	code := jitLevelOf(ctx).Code()
 	jitLevelOf(ctx).SetCode(uint64(e.self) | code&abi.CodeKept)
-	if code&abi.CodeKept != 0 || (ctx.In != nil && ctx.In.Kept.Valid != 0) {
+	if code&abi.CodeKept != 0 || (ctx.In != 0 && ctx.Ins().Kept.Valid != 0) {
 		jitHeaderBack(ctx, fr)
 	}
 	if f.cl.fn.HasTailCall {

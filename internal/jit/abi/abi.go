@@ -961,8 +961,48 @@ type Context struct {
 	// the same offsets, and contexts 112 bytes longer put the levels'
 	// words on other lines and sets of the caches, and ran a recursion of
 	// native calls 5% slower.
+	//
+	//
+	// In is the InWords' address, not a pointer: native code may point it
+	// at another block (the VM's bridge does, a block for each level it
+	// enters) with a plain store. Whoever makes a context keeps its blocks
+	// alive (the VM's jitState holds them all), and a context is no longer
+	// for them.
 	LevelAt uintptr
-	In      *InWords
+	In      uintptr
+}
+
+// Ins is the InWords c's In names.
+func (c *Context) Ins() *InWords { return *(**InWords)(unsafe.Pointer(&c.In)) }
+
+// SetIns makes in c's In words; the caller keeps in alive.
+func (c *Context) SetIns(in *InWords) { c.In = uintptr(unsafe.Pointer(in)) }
+
+// InLevelWords are the context's offsets of the words InWords' InLevel
+// keeps, in its order.
+var InLevelWords = [len(InWords{}.InLevel)]int32{
+	int32(unsafe.Offsetof(Context{}.GoState)),
+	int32(unsafe.Offsetof(Context{}.GoResume)),
+	int32(unsafe.Offsetof(Context{}.GoSite)),
+	int32(unsafe.Offsetof(Context{}.GoStatus)),
+	int32(unsafe.Offsetof(Context{}.Locals)),
+	int32(unsafe.Offsetof(Context{}.Stack)),
+	int32(unsafe.Offsetof(Context{}.Code)),
+	int32(unsafe.Offsetof(Context{}.CallState)),
+	int32(unsafe.Offsetof(Context{}.ExitKind)),
+}
+
+// InLevelExitKind is ExitKind's index in InWords' InLevel.
+const InLevelExitKind = 8
+
+// LevelBack writes back into c the words of its level its In's InLevel
+// keeps, as the VM's native end of a call into the handlers does: Go's
+// end of one.
+func (c *Context) LevelBack() {
+	w := &c.Ins().InLevel
+	c.GoState, c.GoResume, c.GoSite, c.GoStatus = w[0], w[1], w[2], uint64(w[3])
+	c.Locals, c.Stack = *(*unsafe.Pointer)(unsafe.Pointer(&w[4])), *(*unsafe.Pointer)(unsafe.Pointer(&w[5]))
+	c.Code, c.CallState, c.ExitKind = uint64(w[6]), w[7], uint64(w[8])
 }
 
 // InSaveWords is how many words InWords' InSave holds.
@@ -1009,12 +1049,15 @@ type InWords struct {
 	InBaseTop, InJitCtx, InShared, InRunAt uintptr
 	InLive, InCmpSt, InCmpStage, InFramed  uintptr
 	InSnap, InLinkRet, InLinkFail          uintptr
-	// The room the words of a level the bridge entered had (its kept
-	// arguments, construction, frame and closure), which the VM's bridge
-	// stack holds now: kept so that no offset past it moves until the
-	// contexts go. Named, not _, so that the type needs no equality
-	// function of its own (the VM's layout lock).
-	levelRoom [4]uintptr
+	// InLevel holds the words of the level a call into the handlers is
+	// made from (the VM's jitIn, its native Call, linkIn and linkTail)
+	// that code beneath the call may write in its context, from the
+	// call's set-up to its end, which writes them back (InLevelWords):
+	// its GoState, GoResume, GoSite, GoStatus, Locals, Stack, Code,
+	// CallState and ExitKind, in that order. None is a pointer the
+	// collector needs here: descriptions and code addresses the code
+	// holds, addresses in the VM's stack, ids and counts.
+	InLevel [9]uintptr
 	// Kept is the level's header words as whatever expanded its frame --
 	// an exit of its code, ApplyExit, ExpandCall -- found them, read
 	// before it laid the interpreter's frame over them (KeptDisp, Go's
@@ -2102,6 +2145,7 @@ var (
 	OffInLinkRet   = int32(unsafe.Offsetof(InWords{}.InLinkRet))
 	OffInLinkFail  = int32(unsafe.Offsetof(InWords{}.InLinkFail))
 	OffInSave      = int32(unsafe.Offsetof(InWords{}.InSave))
+	OffInLevel     = int32(unsafe.Offsetof(InWords{}.InLevel))
 	OffInSaveF     = int32(unsafe.Offsetof(InWords{}.InSaveF))
 	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
 	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))

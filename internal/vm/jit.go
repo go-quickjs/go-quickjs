@@ -249,6 +249,9 @@ type jitTestConfig struct {
 	// finds (jitRegLevelAt), with its context's index and the code it
 	// found the level running.
 	levelFound func(r *Runtime, i int, e *jitRegEntry)
+	// resumed, if set, is called at each native call whose callee Go
+	// finished, as its caller's code goes on natively (jitResumed).
+	resumed func(r *Runtime)
 	// unmadeCheck, if set, is called as Go makes the objects the exits and
 	// call states it applied named (jitRegMaterialize), with what it was
 	// told of the slots they wrote (jit.ExitNotes): to check that no slot of
@@ -1957,12 +1960,13 @@ type jitState struct {
 	// (JITCompareCounts).
 	cmpResume            jitCmpResume
 	jitCmps, jitCmpCalls uint64
-	// jitInL is the level whose callee jitIn runs by the handlers, an
-	// *abi.Context's address, written natively (jitIn, jitBack), the one
-	// before it in its context (abi.Context's InPrevL): the levels whose
+	// jitInL is the level whose callee jitIn runs by the handlers, the
+	// address of its In words (an *abi.InWords), written natively (jitIn,
+	// jitBack), the one before it in them (InPrevL): the levels whose
 	// frames below their callees' Go makes where it reads one
-	// (jitInMakeFrames). A plain word, never the collector's to trace: the
-	// contexts are the state's (ssaCtxs).
+	// (jitInMakeFrames), each level's context its In words' slot's
+	// (jitInCtx). A plain word, never the collector's to trace: the In
+	// words are the state's (inBlocks).
 	jitInL uintptr
 	// regLazyLevels and regLazyFrames hold, as a stack, the levels of
 	// calls of Go from native callees' code that put them off
@@ -2476,6 +2480,11 @@ type jitState struct {
 	// (jitBridgeLink); the bridge's check leaves a call to Go where it is
 	// full. Last, as tailGiven: no field native code reads moves.
 	bridges []jitBridgeEntry
+	// inBlocks holds the contexts' In words for the collector, a chunk
+	// for each of ssaCtxs' chunks, and rtIn the runtime context's: a
+	// context's In is an address (abi.Context). Last, as tailGiven.
+	inBlocks [][]abi.InWords
+	rtIn     abi.InWords
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

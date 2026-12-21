@@ -350,8 +350,8 @@ func TestJITCompareTakesItsStateWhole(t *testing.T) {
 			for round := range 40 {
 				if s := r.jit; s != nil {
 					for _, c := range s.ssaCtxs {
-						if c.In != nil {
-							c.In.InFramed = 1
+						if c.In != 0 {
+							c.Ins().InFramed = 1
 						}
 					}
 				}

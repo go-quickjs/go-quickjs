@@ -1422,7 +1422,8 @@ func (g *nativeGen) jitIn() {
 // level's context, and the scratch's sBase the callee's window and sSaved
 // its inlined frames: the runtime's frame depth the callee's frame's
 // below, the depth below which Go makes frames, the next free context, the
-// level whose callee jitIn runs, the native context's level of its loop
+// level whose callee jitIn runs (jitState's jitInL, which names its In
+// words, InPrevL the next's), the native context's level of its loop
 // and its retDone (0: what leaves for Go from the callee's frames is the
 // handlers'), Go's quiet of regexp results' reuse, and the stack's top --
 // each as it found it kept in the level's context (its In words), which
@@ -1436,8 +1437,15 @@ func (g *nativeGen) jitSetUp() {
 	a := g.a
 	a.MovRR(RDI, R10)
 	a.Load(RDX, RDI, off("nativeCtx.jitL"))
-	// The level's In words, RSI.
+	// The level's In words, RSI, which keep the level's words code
+	// beneath the call may write (abi.InWords' InLevel) until jitRestore
+	// writes them back; each an integer or an address no collector needs
+	// from them, stored as it is.
 	a.Load(RSI, RDX, abi.OffIn)
+	for i, at := range abi.InLevelWords {
+		a.Load(RAX, RDX, at)
+		a.Store(RSI, abi.OffInLevel+int32(8*i), RAX)
+	}
 	// The runtime's frame depth the level's frame's, past the native
 	// levels' and the inlined frames the call is made from; integers,
 	// stored as they are.
@@ -1486,7 +1494,7 @@ func (g *nativeGen) jitSetUp() {
 	a.Store(R8, off("jitState.ctxTop"), RAX)
 	a.Load(RAX, R8, off("jitState.jitInL"))
 	a.Store(RSI, abi.OffInPrevL, RAX)
-	a.Store(R8, off("jitState.jitInL"), RDX)
+	a.Store(R8, off("jitState.jitInL"), RSI)
 	a.Load(RAX, R8, off("jitState.ssaSharedGen"))
 	a.Store(RSI, abi.OffInShared, RAX)
 	a.Load(RAX, RDI, off("nativeCtx.jitCtx"))
@@ -1514,15 +1522,20 @@ func (g *nativeGen) jitSetUp() {
 }
 
 // jitRestore puts back what jitSetUp raised and kept, RDI the native
-// context, its jitL the level's context: the runtime's frame depth, the
-// depth below which Go makes frames, the next free context, the level
-// whose callee jitIn runs, Go's quiet of regexp results' reuse, and the
+// context, its jitL the level's context: the level's words its In words
+// kept (InLevel), the runtime's frame depth, the depth below which Go
+// makes frames, the next free context, the chain of levels whose callees
+// jitIn runs, Go's quiet of regexp results' reuse, and the
 // native context's level of its loop and retDone (3: the level's code
 // runs). It uses R8, RCX and RDX.
 func (g *nativeGen) jitRestore() {
 	a := g.a
-	a.Load(RDX, RDI, off("nativeCtx.jitL"))
-	a.Load(RDX, RDX, abi.OffIn)
+	a.Load(R8, RDI, off("nativeCtx.jitL"))
+	a.Load(RDX, R8, abi.OffIn)
+	for i, at := range abi.InLevelWords {
+		a.Load(RCX, RDX, abi.OffInLevel+int32(8*i))
+		a.Store(R8, at, RCX)
+	}
 	a.Load(R8, RDI, ncRT)
 	a.Load(RCX, RDX, abi.OffInDepth0)
 	a.Store(R8, offRtFrameDepth, RCX)
@@ -1598,6 +1611,8 @@ func (g *nativeGen) jitMark() {
 	a := g.a
 	a.Load(RAX, RDI, off("nativeCtx.jitL"))
 	a.StoreImm(RAX, abi.OffExitKind, int32(abi.ExitNative))
+	a.Load(RAX, RAX, abi.OffIn)
+	a.StoreImm(RAX, abi.OffInLevel+8*abi.InLevelExitKind, int32(abi.ExitNative))
 	a.Load(RAX, RDI, ncRT)
 	a.Load(RAX, RAX, rtRel(off("Runtime.jit")))
 	if g.callCount != 0 {

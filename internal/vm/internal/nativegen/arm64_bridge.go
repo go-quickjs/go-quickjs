@@ -1157,6 +1157,12 @@ func (g *armGen) jitIn() {
 func (g *armGen) jitSetUp() {
 	a := g.a
 	a.Load(rD, rK, abi.OffIn)
+	// The level's words code beneath the call may write, kept in its In
+	// words (InLevel) until jitRestore writes them back, as amd64's.
+	for i, at := range abi.InLevelWords {
+		a.Load(rT, rK, at)
+		a.Store(rD, abi.OffInLevel+int32(8*i), rT)
+	}
 	// The frame depth, the depth below which Go makes frames, the quiet of
 	// regexp results' reuse, the next free context, the level whose callee
 	// jitIn runs, the contexts' generation, the loop's level and retDone,
@@ -1197,7 +1203,7 @@ func (g *armGen) jitSetUp() {
 	a.Store(r8, off("jitState.ctxTop"), rT)
 	a.Load(rT, r8, off("jitState.jitInL"))
 	a.Store(rD, abi.OffInPrevL, rT)
-	a.Store(r8, off("jitState.jitInL"), rK)
+	a.Store(r8, off("jitState.jitInL"), rD)
 	a.Load(rT, r8, off("jitState.ssaSharedGen"))
 	a.Store(rD, abi.OffInShared, rT)
 	a.Load(rT, rCtx, off("nativeCtx.jitCtx"))
@@ -1227,8 +1233,12 @@ func (g *armGen) jitSetUp() {
 // context; it uses r8, rC and rD.
 func (g *armGen) jitRestore() {
 	a := g.a
-	a.Load(rD, rCtx, off("nativeCtx.jitL"))
-	a.Load(rD, rD, abi.OffIn)
+	a.Load(r8, rCtx, off("nativeCtx.jitL"))
+	a.Load(rD, r8, abi.OffIn)
+	for i, at := range abi.InLevelWords {
+		a.Load(rC, rD, abi.OffInLevel+int32(8*i))
+		a.Store(r8, at, rC)
+	}
 	a.Load(r8, rCtx, ncRT)
 	a.Load(rC, rD, abi.OffInDepth0)
 	a.Store(r8, offRtFrameDepth, rC)
@@ -1294,6 +1304,8 @@ func (g *armGen) jitMark() {
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.MovImm(rT, uint64(abi.ExitNative))
 	a.Store(rD, abi.OffExitKind, rT)
+	a.Load(rD, rD, abi.OffIn)
+	a.Store(rD, abi.OffInLevel+8*abi.InLevelExitKind, rT)
 	a.Load(rD, rCtx, ncRT)
 	a.Load(rD, rD, rtRel(off("Runtime.jit")))
 	if g.callCount != 0 {

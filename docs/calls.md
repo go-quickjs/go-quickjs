@@ -914,8 +914,10 @@ may, what it found (`left: ...`).
 One native context serves the calls of every level of its loop's runs,
 nested: a callee's frames may call by the bridge a level that calls by
 the handlers again. So a call's state is kept with the calling level's
-context, in its `In` words (`abi.InWords`, which the context's `In`
-points to, made with it: apart from the context, so that the contexts,
+context, in its `In` words (`abi.InWords`, whose address the context's
+`In` holds, made with it and held for the collector by `jitState`'s
+`inBlocks`, a plain word so that native code may point it at another
+block without the barrier: apart from the context, so that the contexts,
 which native calls run in one after another, keep the stride a native
 recursion's speed depends on -- the words in the context had made each
 112 bytes longer, and asm_fib's recursion 5% slower): the native context
@@ -926,12 +928,18 @@ top, the native context's level of its loop and its `retDone` (0 while
 the callee's frames run, so that what leaves for Go from them is the
 handlers' to the loop, 3 again at `jitBack`), the contexts' generation,
 the level's frame depth, the run, a native comparison's description
-and stage, and whether a bridged level's frame was counted made. `jitIn` raises the runtime's frame depth to the level's
+and stage, whether a bridged level's frame was counted made, and the
+level's own words that code beneath the call may write in its context
+(`InLevel`: `GoState`, `GoResume`, `GoSite`, `GoStatus`, `Locals`,
+`Stack`, `Code`, `CallState` and `ExitKind`), copied in as the call is
+set up (`jitSetUp`, shared by `jitIn`, the native Call and `linkIn`)
+and written back as it ends (`jitRestore`, Go's `LevelBack`). `jitIn` raises the runtime's frame depth to the level's
 frame's past any inlined frames the call is made from, the next free
 context to the one past the level's, which a bridge in the callee's
 frames takes, records the level as the one whose callee `jitIn` runs
-(`jitState`'s `jitInL`, an integer word, the context's address, the one
-before in its `InPrevL`) and has Go keep regexp results' arrays
+(`jitState`'s `jitInL`, an integer word, the address of the level's In
+words, the one before in their `InPrevL`; Go finds the level's context
+from its In words' slot, `jitInCtx`) and has Go keep regexp results' arrays
 (`Runtime`'s `reuseQuiet`), each put back by `jitBack`, a refusal and
 Go's end of the call.
 
@@ -1045,7 +1053,7 @@ Go -- its window, its operands' first and its code's id (mir's
 `frameOut`) -- and from the level's header, so the call's sequence in
 mir writes nothing more for it. A read below it makes them
 (`jitInMakeFrames`): for each level whose callee `jitIn` runs, from
-`jitInL` through each context's `InPrevL`, that is a native callee's,
+`jitInL` through each one's In words' `InPrevL`, that is a native callee's,
 what a call of Go from it makes (`jitRegNestedBegin`), at the depths
 `jitIn` made the callee's frame past, left made. Every reader of a frame
 below the top goes through `frameAt`; the code that indexes the frames

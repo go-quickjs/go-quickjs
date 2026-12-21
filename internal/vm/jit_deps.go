@@ -259,9 +259,9 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 	// (their levels' In words' InLinkRet), which linkBack returns to and
 	// Go's end of the callee goes on at (jitLinkInEnd).
 	for at := s.jitInL; at != 0; {
-		ctx := (*abi.Context)(nativePtr(&at))
-		at = ctx.In.InPrevL
-		back := ctx.In.InLinkRet
+		in := (*abi.InWords)(nativePtr(&at))
+		at = in.InPrevL
+		back := in.InLinkRet
 		if back == 0 || !e.code.Contains(back) {
 			continue
 		}
@@ -270,7 +270,7 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 			to = e.code.Start() + uintptr(st.Lazy)
 		}
 		if back != to {
-			ctx.In.InLinkRet = to
+			in.InLinkRet = to
 			s.lazyPatched++
 		}
 	}

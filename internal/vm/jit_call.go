@@ -3985,7 +3985,7 @@ func (r *Runtime) jitRegUnwindFrom(idx int, top *jitTopAnswer) (_ Value, _ error
 			jitLevelOf(callee).SetLive(0)
 			callee.ReturnTo = 0
 			*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
-			s.resumed++
+			r.jitResumed()
 			s.resumedLevels++
 			if !l.c.typed && r.jitInOn() {
 				// Its run a frame of a native loop of its own, as a run Go
@@ -4285,6 +4285,16 @@ func (r *Runtime) jitRegTopBack(l *jitRegLevel, ce *jitRegEntry, err error) uint
 	return back
 }
 
+// jitResumed counts a native call whose callee Go finished, its caller's
+// code going on natively with the answer in RetValue (jitState's
+// resumed), and tells the tests (jitTestConfig's resumed).
+func (r *Runtime) jitResumed() {
+	r.jit.resumed++
+	if h := r.jitTest.resumed; h != nil {
+		h(r)
+	}
+}
+
 // jitRegTopResume readies run idx's context for the code ce of the caller
 // of the top level l, in context k, to go on where l's call returns to,
 // with v, what l answered, and returns the context, for the code's resume
@@ -4298,7 +4308,7 @@ func (r *Runtime) jitRegTopResume(idx, k int, l *jitRegLevel, ce *jitRegEntry, v
 	s := r.jit
 	t, cc := s.ssaCtxs[k], s.ssaCtxs[k-1]
 	*(*Value)(unsafe.Pointer(&t.RetValue)) = v
-	s.resumed++
+	r.jitResumed()
 	s.resumedTops++
 	s.regPending = jitGoPending{}
 	jitHeaderBack(cc, ce.code.Frame())

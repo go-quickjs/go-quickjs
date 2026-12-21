@@ -854,8 +854,8 @@ func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 		ctx = jitStubRare(ctx, st, r)
 	}
 	made := r.jit.viewsMade
-	stage := ctx.In.InCmpStage
-	ctx.In.InCmpStage = 0
+	stage := ctx.Ins().InCmpStage
+	ctx.Ins().InCmpStage = 0
 	if stage == 0 {
 		return jitStubDoneViews(ctx, st, back, made, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
 	}

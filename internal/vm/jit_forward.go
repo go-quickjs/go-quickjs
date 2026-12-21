@@ -25,7 +25,7 @@ import (
 // calls made by Go, from the frame's; and their words, as the context
 // holds them. The frame keeps them alive while the code runs.
 func jitForwardEntry(ctx *abi.Context, args []Value) {
-	in := ctx.In
+	in := ctx.Ins()
 	in.RootArgc = uint64(len(args))
 	if len(args) > len(in.RootArgs) {
 		return
@@ -87,7 +87,7 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 							*jitGoKept(ctx) = Obj(r.newArrayFrom(args))
 							return true
 						} else if slot.ref == unsafe.Pointer(&jitNoArgArea) {
-							in := ctx.In
+							in := ctx.Ins()
 							if in == nil || in.RootArgc > uint64(len(in.RootArgs)) {
 								return false
 							}
@@ -120,7 +120,7 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 		at := i + int(f.CallRegs)
 		args = r.stack[at : at+n : at+n]
 	} else if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == 0 {
-		in := ctx.In
+		in := ctx.Ins()
 		if in == nil || in.RootArgc > uint64(len(in.RootArgs)) {
 			return false
 		}

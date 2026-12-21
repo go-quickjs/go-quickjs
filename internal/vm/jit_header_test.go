@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"unsafe"
@@ -98,7 +99,10 @@ func TestJITKeptHeaderEndsAtNativeEntry(t *testing.T) {
 	// runtime's own writes there raise it: the stack ReleaseClosed gives
 	// back is cleared to it.
 	r.stackHigh = max(r.stackHigh, 104)
-	ctx := &abi.Context{In: new(abi.InWords), Code: 7, Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[1]), Host: unsafe.Pointer(r)}
+	ctx := &abi.Context{Code: 7, Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[1]), Host: unsafe.Pointer(r)}
+	ctxIn := new(abi.InWords)
+	ctx.SetIns(ctxIn)
+	defer runtime.KeepAlive(ctxIn)
 	closureAt := func() **closure { return (**closure)(unsafe.Pointer(ctx.HeaderAt(f, abi.LevelClosure))) }
 	first, next := &closure{}, &closure{}
 	*closureAt() = first
@@ -123,9 +127,9 @@ func TestJITKeptHeaderEndsAtNativeEntry(t *testing.T) {
 	jit.KeepHeader(ctx, ctx.Stack, f)
 	*closureAt() = nil
 	jitHeaderBack(ctx, f)
-	if *closureAt() != next || ctx.Code != 7 || ctx.In.Kept.Valid != 0 || jitExpanded(ctx, f) {
+	if *closureAt() != next || ctx.Code != 7 || ctx.Ins().Kept.Valid != 0 || jitExpanded(ctx, f) {
 		t.Fatalf("gone on: closure back %v, code %#x, copy valid %d; want the copy's closure in the frame, code 7, no copy",
-			*closureAt() == next, ctx.Code, ctx.In.Kept.Valid)
+			*closureAt() == next, ctx.Code, ctx.Ins().Kept.Valid)
 	}
 }
 

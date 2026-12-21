@@ -1250,7 +1250,10 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	// The level's words besides the context, which every exit to Go
 	// writes the header's copy in (abi.HeaderKept), as the VM gives each
 	// context.
-	ctx := &abi.Context{In: new(abi.InWords)}
+	ctx := &abi.Context{}
+	ctxIn := new(abi.InWords)
+	ctx.SetIns(ctxIn)
+	defer runtime.KeepAlive(ctxIn)
 	ctx.SetConsts(&testEncoding)
 	this := (*testValue)(unsafe.Pointer(&ctx.This))
 	// A register program's scratch slots, the last Scratch of its Locals,
@@ -2135,7 +2138,10 @@ func BenchmarkSSARoundTrip(b *testing.B) {
 			// keeps, and its record (mir's Code.FramePast, RecordRoom).
 			frame := make([]testValue, locals+c.mc.FramePast+c.mc.RecordRoom)
 			counter := 1 << 62
-			ctx := &abi.Context{Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[locals]), BackEdges: &counter, In: new(abi.InWords)}
+			ctx := &abi.Context{Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[locals]), BackEdges: &counter}
+			ctxIn := new(abi.InWords)
+			ctx.SetIns(ctxIn)
+			defer runtime.KeepAlive(ctxIn)
 			ctx.SetConsts(&testEncoding)
 			b.ReportAllocs()
 			b.ResetTimer()

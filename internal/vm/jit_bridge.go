@@ -244,9 +244,12 @@ var jitBridgeWordsCheck func(*jitState)
 // jitBridgeStackCheck, which the package's tests set
 // (jit_bridgestack_check_test.go) and production code leaves nil, checks
 // the bridge stack (jitState's bridges) against the levels the bridge
-// entered, where Go takes one (jitBridgeTakeAll) and as the runtime's
-// turn ends (jitReturned): an entry for each and no other, in order, each
-// naming its level's window; none left when the turn ends.
+// entered, where Go takes one (jitBridgeTakeAll), where it makes the
+// frames below the callees jitIn runs (jitInMakeFrames) and as the
+// runtime's turn ends (jitReturned): an entry for each and no other, in
+// order, each naming its level's window; none left when the turn ends.
+// It checks the chain of levels whose callees jitIn runs too: each
+// level's In words its own and holding its words (abi.InWords' InLevel).
 var jitBridgeStackCheck func(r *Runtime, returned bool)
 
 // jitBridgeTakeAll takes over (jitBridgeTake) the level the bridge
@@ -653,7 +656,7 @@ func (r *Runtime) nativeLevelGoOn(n *nativeCtx, d *jitDrive, ipc int) bool {
 	// The level's calls by the handlers made on this loop's native context
 	// (jitIn), its frame the loop's top frame.
 	s.inNC = jitInNCFor(n, d.f, d.c)
-	st.ctx.LevelAt, st.ctx.In.LevelArg = at, uintptr(unsafe.Pointer(ctx))
+	st.ctx.LevelAt, st.ctx.Ins().LevelArg = at, uintptr(unsafe.Pointer(ctx))
 	n.jitCtx = uintptr(unsafe.Pointer(st.ctx))
 	n.enterAt = jitLevelEnterAddr()
 	n.retDone = 3
@@ -727,7 +730,7 @@ func (s *jitState) jitBridgeClean() {
 	}
 	s.bridgeCleaned = s.bridgeIns
 	for _, c := range s.ssaCtxs {
-		if jitLevelOf(c).Code() == 0 && c.EnterCallee == 0 && c.FrameThis == nil && c.RecordHigh == 0 && (c.In == nil || c.In.Kept.Valid == 0) {
+		if jitLevelOf(c).Code() == 0 && c.EnterCallee == 0 && c.FrameThis == nil && c.RecordHigh == 0 && (c.In == 0 || c.Ins().Kept.Valid == 0) {
 			// Nothing ran in it since the last clearing: a level's header
 			// words are its frame's, stale past the stack's top as any
 			// frame's slots are.
@@ -739,9 +742,9 @@ func (s *jitState) jitBridgeClean() {
 		}
 		jitLevelOf(c).SetCode(0)
 		c.EnterCallee, c.FrameThis = 0, nil
-		if c.In != nil {
+		if c.In != 0 {
 			// A header an expansion kept, read no more: nothing runs.
-			c.In.Kept = abi.HeaderKept{}
+			c.Ins().Kept = abi.HeaderKept{}
 		}
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}

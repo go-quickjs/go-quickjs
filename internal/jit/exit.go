@@ -37,10 +37,10 @@ func ApplyExit(ctx *abi.Context) (refs int) {
 // keeps them itself, by the same layout (mir's keepHeader). Go reads them
 // there from then on (the VM's jitExpanded).
 func KeepHeader(ctx *abi.Context, stack unsafe.Pointer, f *abi.ExitFrame) {
-	if ctx.In == nil || f == nil {
+	if ctx.In == 0 || f == nil {
 		return
 	}
-	k := &ctx.In.Kept
+	k := &ctx.Ins().Kept
 	for w := abi.LevelWord(0); w < abi.NumLevelWords; w++ {
 		p := abi.HeaderWord(stack, f, w)
 		switch {

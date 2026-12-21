@@ -374,7 +374,7 @@ func (r *Runtime) jitRegForwardMade(ctx *abi.Context, idx int, run jitRegRun, rp
 	f, c := run.f, run.c
 	var args []Value
 	if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == 0 {
-		if in := ctx.In; in != nil {
+		if in := ctx.Ins(); in != nil {
 			switch {
 			case in.RootArgc <= uint64(len(in.RootArgs)):
 				args = jitRootArgsView(ctx, int(in.RootArgc))

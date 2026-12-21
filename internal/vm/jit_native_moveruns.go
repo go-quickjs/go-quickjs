@@ -55,17 +55,16 @@ func (r *Runtime) jitMoveRuns(idx int) {
 }
 
 // jitInHolds reports whether c is the context of a level whose callee
-// jitIn runs (jitState's jitInL and each one's InPrevL): native code's
-// chain of them names each by its context, which jitInMakeFrames reads
-// while runs past it run. That chain goes with jitIn; until then the
-// contexts on it are not moved aside.
+// jitIn runs (jitState's jitInL and each one's InPrevL, which name their
+// In words): the native context whose loop runs the callee names the
+// level by its context (nativeCtx's jitL) until the callee returns
+// (jitBack), so the contexts on the chain are not moved aside.
 func (s *jitState) jitInHolds(c *abi.Context) bool {
 	for at := s.jitInL; at != 0; {
-		l := (*abi.Context)(nativePtr(&at))
-		if l == c {
+		if at == c.In {
 			return true
 		}
-		at = l.In.InPrevL
+		at = (*abi.InWords)(nativePtr(&at)).InPrevL
 	}
 	return false
 }

@@ -4055,7 +4055,7 @@ func jitArgsView(ctx *abi.Context, n int) []Value {
 // jitRootArgsView is the first n of ctx.In's RootArgs, the run's Go-entered
 // root level's arguments, as values in place, to be read and never written.
 func jitRootArgsView(ctx *abi.Context, n int) []Value {
-	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.In.RootArgs[0])), n)
+	return unsafe.Slice((*Value)(unsafe.Pointer(&ctx.Ins().RootArgs[0])), n)
 }
 
 // jitInlineLeft counts an exit from the callee inlined at pc, or from its
@@ -6775,6 +6775,7 @@ func (r *Runtime) jitGrowContexts() bool {
 	chunk := make([]abi.Context, add)
 	// Each context's In words, apart from the contexts (abi.Context's In).
 	ins := make([]abi.InWords, add)
+	s.inBlocks = append(s.inBlocks, ins)
 	if s.charStrings == nil {
 		s.charStrings = new([256]Value)
 		for b := range s.charStrings {
@@ -6799,7 +6800,7 @@ func (r *Runtime) jitGrowContexts() bool {
 		// which makes them on the innermost run's loop's native context
 		// where it has one (jitInRegion).
 		chunk[i].Region = r.jitInRegion()
-		chunk[i].In = &ins[i]
+		chunk[i].SetIns(&ins[i])
 		s.ssaCtxs = append(s.ssaCtxs, &chunk[i])
 	}
 	for i := max(old, 1); i < len(s.ssaCtxs); i++ {
@@ -6810,7 +6811,8 @@ func (r *Runtime) jitGrowContexts() bool {
 		// The runtime context, made with the first chunk, as each of its
 		// contexts is.
 		rt := &abi.Context{Host: unsafe.Pointer(r), CharStrings: unsafe.Pointer(s.charStrings), Bounds: &s.bounds,
-			Hints: &s.hintTable, Mega: s.mega, Region: r.jitInRegion(), In: new(abi.InWords)}
+			Hints: &s.hintTable, Mega: s.mega, Region: r.jitInRegion()}
+		rt.SetIns(&s.rtIn)
 		rt.SetConsts(&s.enc)
 		s.rtCtx = rt
 	}
@@ -6895,6 +6897,15 @@ func (s *jitState) jitShrinkContexts() {
 	}
 	s.ssaCtxs[end-1].Next = nil
 	s.ssaCtxs = append([]*abi.Context(nil), s.ssaCtxs[:end]...)
+	at := 0
+	for k, b := range s.inBlocks {
+		if at >= end {
+			clear(s.inBlocks[k:])
+			s.inBlocks = s.inBlocks[:k]
+			break
+		}
+		at += len(b)
+	}
 	s.goRuns = jitShrinkTo(s.goRuns, end, s.ctxTop == 0)
 	s.regRuns = jitShrinkTo(s.regRuns, end, s.ctxTop == 0)
 	s.calleeOpen = jitShrinkTo(s.calleeOpen, end, s.ctxTop == 0)
@@ -7145,8 +7156,8 @@ func (r *Runtime) jitContextArgs(c *abi.Context) []Value {
 	if args, ok := r.jitArgArea(c); ok {
 		return args
 	}
-	if jitLevelOf(c).Live() == 0 && c.ViewOf == 0 && c.In != nil {
-		return jitRootArgsView(c, min(int(c.In.RootArgc), len(c.In.RootArgs)))
+	if jitLevelOf(c).Live() == 0 && c.ViewOf == 0 && c.In != 0 {
+		return jitRootArgsView(c, min(int(c.Ins().RootArgc), len(c.Ins().RootArgs)))
 	}
 	return jitArgsView(c, min(int(c.Argc), len(c.Args)))
 }

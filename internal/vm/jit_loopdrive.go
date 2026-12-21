@@ -534,7 +534,7 @@ func (r *Runtime) jitUnwindTopEnd(u *jitUnwind, v Value, err error) (Value, bool
 			// returns to, the stretch the run's, as jitUnwindRoot has
 			// the loop go on in the run's.
 			s.regBridge[idx] = jst
-			jst.ctx.LevelAt, jst.ctx.In.LevelArg = at, uintptr(unsafe.Pointer(ctx))
+			jst.ctx.LevelAt, jst.ctx.Ins().LevelArg = at, uintptr(unsafe.Pointer(ctx))
 			n.jitCtx = uintptr(unsafe.Pointer(jst.ctx))
 			n.enterAt = jitLevelEnterAddr()
 			n.retDone = 3
@@ -811,7 +811,7 @@ func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Valu
 		jitLevelOf(cc).SetLive(0)
 		cc.ReturnTo = 0
 		*(*Value)(unsafe.Pointer(&cc.RetValue)) = v
-		s.resumed++
+		r.jitResumed()
 		s.resumedLevels++
 		if !l.c.typed {
 			return r.jitUnwindDrive(u, k, 0, l.ctx, callee.back, 1)
@@ -869,7 +869,7 @@ func (r *Runtime) jitUnwindRoot(u *jitUnwind, v Value, err error) (Value, bool) 
 		jitLevelOf(callee).SetLive(0)
 		callee.ReturnTo = 0
 		*(*Value)(unsafe.Pointer(&callee.RetValue)) = v
-		s.resumed++
+		r.jitResumed()
 		s.regPending = jitGoPending{}
 		jitHeaderBack(ctx, e.code.Frame())
 		r.stackTop = r.jitLevelTop(ctx, e)
@@ -877,7 +877,7 @@ func (r *Runtime) jitUnwindRoot(u *jitUnwind, v Value, err error) (Value, bool) 
 			// The loop goes on in the code where the call returns to,
 			// the stretch the same, not Go's entry of it.
 			s.regBridge[idx] = jst
-			jst.ctx.LevelAt, jst.ctx.In.LevelArg = at, uintptr(unsafe.Pointer(ctx))
+			jst.ctx.LevelAt, jst.ctx.Ins().LevelArg = at, uintptr(unsafe.Pointer(ctx))
 			n.jitCtx = uintptr(unsafe.Pointer(jst.ctx))
 			n.enterAt = jitLevelEnterAddr()
 			n.retDone = 3

@@ -198,8 +198,8 @@ func jitSetView(v, run *abi.Context, lv jitViewLevel, st uintptr) {
 	}
 	if jitLevelOf(v).Locals() != lv.window || v.CodeID() != id {
 		// Another level's view: nothing of the last's stays.
-		if v.In != nil {
-			v.In.Kept = abi.HeaderKept{}
+		if v.In != 0 {
+			v.Ins().Kept = abi.HeaderKept{}
 		}
 		v.CallLast = 0
 	}
@@ -249,8 +249,8 @@ func jitTopCall(run *abi.Context, e *jitRegEntry) uintptr {
 		}
 		return 0
 	}
-	if run.In != nil && run.In.InLinkRet != 0 {
-		if st := e.code.CallAt(run.In.InLinkRet); st != nil {
+	if run.In != 0 && run.Ins().InLinkRet != 0 {
+		if st := e.code.CallAt(run.Ins().InLinkRet); st != nil {
 			return uintptr(unsafe.Pointer(st))
 		}
 	}
@@ -594,9 +594,9 @@ func (r *Runtime) jitViewIn(v, run *abi.Context) {
 	// level over, the low bit of its depth Go's, and the level returned to
 	// Go rather than to its native caller.
 	v.Native = 0
-	if v.In != nil && run.In != nil {
-		v.In.Kept = run.In.Kept
-		if k := &v.In.Kept; k.Valid != 0 && k.Locals == uintptr(lv.Locals()) {
+	if v.In != 0 && run.In != 0 {
+		v.Ins().Kept = run.Ins().Kept
+		if k := &v.Ins().Kept; k.Valid != 0 && k.Locals == uintptr(lv.Locals()) {
 			// The exit kept the level's header (mir's keepRoutine), its
 			// code's id marked (abi.CodeKept), which the view's Code
 			// carries as the level's context had.
@@ -606,7 +606,7 @@ func (r *Runtime) jitViewIn(v, run *abi.Context) {
 		// would name the next level an exit leaves at its window -- the
 		// same window, where a call in tail position gave the frame to
 		// another function -- by the code that kept it.
-		run.In.Kept = abi.HeaderKept{}
+		run.Ins().Kept = abi.HeaderKept{}
 	}
 }
 

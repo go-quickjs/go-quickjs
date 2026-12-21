@@ -8858,15 +8858,18 @@ for), it goes to the exit with every register as it was. docs/calls.md,
 
 One native context serves every level of its loop's runs, nested, so a
 call's state is kept with the calling level's context, in its In words
-(`abi.InWords`, which the context's `In` points to, apart from the
-context, whose stride a native recursion's speed depends on): the native
+(`abi.InWords`, whose address the context's `In` holds, apart from the
+context, whose stride a native recursion's speed depends on, and held
+for the collector by the VM's `jitState`): the native
 context the call is made on, its level before, the frame depth, the
 depth below which Go makes frames, the next free context, the stack's
 top, the loop's level and `retDone`, the contexts' generation, the
 level's frame depth, its run, a native comparison's description and
-stage, and whether a bridged level's frame was counted made. `jitIn`
-raises the frame depth past the level's, the next free context past it,
-and records the level whose callee it runs (`jitInL`), each put back by
+stage, whether a bridged level's frame was counted made, and the level's
+words code beneath the call may write in its context (`InLevel`), kept
+from the call's set-up to its end. `jitIn` raises the frame depth past
+the level's, the next free context past it, and records the level whose
+callee it runs (`jitInL`, which names its In words), each put back by
 `jitBack`, a refusal and Go's end of the call. The level (`jitLevel`'s
 check) -- whose context is its run's, which every level of the run runs
 in, and whose In words are the run's while it calls -- is the run's own,

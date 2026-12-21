@@ -121,7 +121,7 @@ func jitHeaderIn(c *abi.Context, f *abi.ExitFrame, w abi.LevelWord) *uint64 {
 		return nil
 	}
 	if jitLevelOf(c).Code()&abi.CodeKept != 0 && jitExpanded(c, f) {
-		k := &c.In.Kept
+		k := &c.Ins().Kept
 		if jitHeaderReadHook != nil {
 			jitHeaderReadHook(c, f, w, true)
 		}
@@ -205,10 +205,10 @@ func jitStackHeaderAt(r *Runtime, i int, f *abi.ExitFrame, w abi.LevelWord) *uin
 // unmarked, whatever its window and code: a level Go finished or unwound
 // otherwise leaves no copy that answers for it.
 func jitExpanded(c *abi.Context, f *abi.ExitFrame) bool {
-	if c.In == nil {
+	if c.In == 0 {
 		return false
 	}
-	k := &c.In.Kept
+	k := &c.Ins().Kept
 	return k.Valid != 0 && k.Code&abi.CodeKept != 0 && k.Code == jitLevelOf(c).Code() && k.Locals == uintptr(jitLevelOf(c).Locals())
 }
 
@@ -223,13 +223,13 @@ func jitExpanded(c *abi.Context, f *abi.ExitFrame) bool {
 func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 	marked := jitLevelOf(c).Code()&abi.CodeKept != 0
 	jitLevelOf(c).SetCode(jitLevelOf(c).Code() &^ abi.CodeKept)
-	if c.In == nil || c.In.Kept.Valid == 0 {
+	if c.In == 0 || c.Ins().Kept.Valid == 0 {
 		// None kept, which a call of Go, its way back to native code
 		// among these, mostly finds: no copy to clear, its pointers with
 		// the barrier.
 		return
 	}
-	if k := &c.In.Kept; marked && k.Code == jitLevelOf(c).Code()|abi.CodeKept && k.Locals == uintptr(jitLevelOf(c).Locals()) {
+	if k := &c.Ins().Kept; marked && k.Code == jitLevelOf(c).Code()|abi.CodeKept && k.Locals == uintptr(jitLevelOf(c).Locals()) {
 		for w := abi.LevelWord(0); w < abi.NumLevelWords; w++ {
 			switch p := jitStackHeader((*Runtime)(c.Host), jitLevelOf(c).Stack(), f, w); {
 			case p == nil:
@@ -240,7 +240,7 @@ func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 			}
 		}
 	}
-	c.In.Kept = abi.HeaderKept{}
+	c.Ins().Kept = abi.HeaderKept{}
 }
 
 // jitHeaderGone drops the copy of the header of the level that ran in
@@ -250,8 +250,8 @@ func jitHeaderBack(c *abi.Context, f *abi.ExitFrame) {
 // enters it again.
 func jitHeaderGone(c *abi.Context) {
 	jitLevelOf(c).SetCode(jitLevelOf(c).Code() &^ abi.CodeKept)
-	if c.In != nil && c.In.Kept.Valid != 0 {
-		c.In.Kept = abi.HeaderKept{}
+	if c.In != 0 && c.Ins().Kept.Valid != 0 {
+		c.Ins().Kept = abi.HeaderKept{}
 	}
 }
 

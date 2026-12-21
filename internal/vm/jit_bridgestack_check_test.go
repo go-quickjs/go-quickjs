@@ -19,7 +19,11 @@ import (
 // level's depth word, where its context holds the level's own words, has
 // its low bit clear, as its code reads a native caller's; and the stack is
 // empty as the turn ends, every level that ended -- returned, taken,
-// thrown through, left by an interrupt -- having popped its entry.
+// thrown through, left by an interrupt -- having popped its entry. Each
+// context's In words are its own and held (jitInsHeld), and each level
+// whose callee jitIn runs keeps its words in them as its context holds
+// them (abi.InWords' InLevel). It runs where Go makes the frames below
+// those callees (jitInMakeFrames) too.
 func init() {
 	jitBridgeStackCheck = func(r *Runtime, returned bool) {
 		s := r.jit
@@ -66,5 +70,46 @@ func init() {
 		if returned && len(s.bridges) != 0 {
 			fail("entries left as the turn ends")
 		}
+		// Every context's In words are its own and held for the
+		// collector (jitState's inBlocks): no two contexts share one.
+		seen := map[uintptr]bool{}
+		for i, c := range s.ssaCtxs {
+			if c.In == 0 || seen[c.In] || !jitInsHeld(r, c.In) {
+				fail(fmt.Sprintf("context %d's In words %#x nil, shared or not held", i, c.In))
+			}
+			seen[c.In] = true
+		}
+		// Each level whose callee jitIn runs: its In words hold its words
+		// as its context does (InLevel), which the call's end writes back.
+		for at := s.jitInL; at != 0; {
+			c := s.jitInCtx(at)
+			if c.In != at {
+				fail(fmt.Sprintf("jitIn's chain names In words %#x of a context whose In is %#x", at, c.In))
+			}
+			in := c.Ins()
+			for i, off := range abi.InLevelWords {
+				if got, want := in.InLevel[i], *(*uintptr)(unsafe.Add(unsafe.Pointer(c), off)); got != want {
+					fail(fmt.Sprintf("level %d's In words hold word %d (offset %d) %#x, its context %#x", jitLevelOf(c).Index(), i, off, got, want))
+				}
+			}
+			at = in.InPrevL
+		}
 	}
+}
+
+// jitInsHeld says whether the In words at in are among those r's JIT holds
+// for the collector.
+func jitInsHeld(r *Runtime, in uintptr) bool {
+	s := r.jit
+	if in == uintptr(unsafe.Pointer(&s.rtIn)) {
+		return true
+	}
+	for _, b := range s.inBlocks {
+		for i := range b {
+			if in == uintptr(unsafe.Pointer(&b[i])) {
+				return true
+			}
+		}
+	}
+	return false
 }
