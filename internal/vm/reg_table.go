@@ -593,7 +593,9 @@ func regTypedRead(r *Runtime, o *Object, k float64) (float64, bool) {
 // rsGetIndex is get_index's slow path: a miss path's element (regElemMiss),
 // a key string the runtime handed out -- a for-in's -- read by
 // stringKeyRead, a[k] in for (k in a) an element by
-// the key's index, and otherwise the read getIndexed makes.
+// the key's index, and otherwise the read getIndexed makes. Only an
+// object with side fields can have dense elements or a typed array's
+// buffer. An ordinary object without them goes straight to getIndexed.
 func rsGetIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.kept.pc = pc + 1
 	r := st.r
@@ -603,7 +605,7 @@ func rsGetIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 			regs[w.A()] = x
 			return pc + 1
 		}
-	} else if regElemMiss(st.c, &st.kept, regs) {
+	} else if o.IsObject() && o.object().flags&objHasExt != 0 && regElemMiss(st.c, &st.kept, regs) {
 		return pc + 1
 	}
 	st.at(pc)
@@ -739,7 +741,7 @@ func rhGetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 
 func rsGetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.kept.pc = pc + 1
-	if regElemMiss(st.c, &st.kept, regs) {
+	if o := regs[w.B()].Object(); o != nil && o.flags&objHasExt != 0 && regElemMiss(st.c, &st.kept, regs) {
 		return pc + 1
 	}
 	st.at(pc)
