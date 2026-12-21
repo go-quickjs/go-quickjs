@@ -70,7 +70,8 @@ func TestAllocateInlinesItsCalls(t *testing.T) {
 			}
 		}
 	}
-	out, err := exec.Command(gotool, "build", "-gcflags=github.com/go-quickjs/go-quickjs/internal/jit/mir=-m", ".").CombinedOutput()
+	cmd := exec.Command(gotool, "build", "-gcflags=github.com/go-quickjs/go-quickjs/internal/jit/mir=-m", ".")
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go build -gcflags=-m: %v\n%s", err, out)
 	}
@@ -81,6 +82,15 @@ func TestAllocateInlinesItsCalls(t *testing.T) {
 	for _, m := range re.FindAllStringSubmatch(string(out), -1) {
 		n, _ := strconv.Atoi(m[1])
 		inlined[site{n, m[2]}]++
+	}
+	if len(inlined) == 0 {
+		// No inlining of allocate's at all: what the build printed, not one
+		// error a call -- once seen in a gate's lanes, not reproduced since,
+		// its cause not known.
+		lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+		head, tail := lines[:min(5, len(lines))], lines[max(0, len(lines)-5):]
+		t.Fatalf("go build -gcflags=-m printed no inlining of allocate's calls: exit %d, %d bytes, %d lines; first:\n%s\nlast:\n%s",
+			cmd.ProcessState.ExitCode(), len(out), len(lines), strings.Join(head, "\n"), strings.Join(tail, "\n"))
 	}
 	seen := map[string]bool{}
 	for s, n := range calls {
