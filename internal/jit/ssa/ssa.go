@@ -1729,6 +1729,30 @@ type Func struct {
 	own *scratch
 	// ws is the workspace the Func was built in, or nil (Workspace).
 	ws *Workspace
+	// entryFb and entryMaps are the feedback and the states of the
+	// program the Func was built from, which entryFailed asks.
+	entryFb   Feedback
+	entryMaps []ir.StateMap
+	// entryFails is entryFailed's answer once asked: 1 no, 2 yes.
+	entryFails uint8
+}
+
+// entryFailed reports whether any entry of the function failed its
+// speculation before (Feedback's EntryGeneric), asked at each state's PC
+// an entry could be at, not only those the Func has: a compile entered
+// at a loop's header or a resumption alone has not the start, whose
+// failure says what its slots may hold there too.
+func (f *Func) entryFailed() bool {
+	if f.entryFails == 0 {
+		f.entryFails = 1
+		for i := range f.entryMaps {
+			if f.entryFb.EntryGeneric(int(f.entryMaps[i].PC)) {
+				f.entryFails = 2
+				break
+			}
+		}
+	}
+	return f.entryFails == 2
 }
 
 // scratch is the optimizer's tables and lists, which it reuses: the

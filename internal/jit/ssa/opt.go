@@ -605,6 +605,19 @@ func simplify(f *Func, v *Value) *Value {
 // its header, and an inlined callback its accumulator, each leaving to Go
 // at the loop's state; both were boxed at every turn, a fifth of the array
 // methods' native samples.
+//
+// One exception: an unboxing that leaves to Go inside a loop is a reason
+// for a candidate that merges an entry's slot where every other way brings
+// numbers (entryNumbers), until an entry of the function has failed its
+// speculation (Func's entryFailed). That is V8-like, not V8's rule: V8 takes
+// a key's kind from its site's feedback, which our element sites do not
+// record. Without the exception, a value the loop does not change and that
+// a call's resumption merges with its slot -- Permute's n1, an element's
+// key -- was unboxed at every use on every turn. An object merged this way
+// is no candidate where another way brings it; where entries alone bring
+// it, a failed guard costs at most one deoptimization at each entry of the
+// code that speculated, and the code compiled after it speculates so on
+// no entry.
 func unboxPhis(f *Func) bool {
 	// By value ID: n bounds the IDs of the values there are now; the values
 	// this pass makes are numbered from n.
@@ -626,6 +639,9 @@ func unboxPhis(f *Func) bool {
 	// speculate a receiver written to a property is a number, and fail
 	// every call.
 	phis, guarded, unboxes := f.scr().phis[:0], f.scr().work[:0], f.scr().boxes[:0]
+	// The unboxings that do not speculate of phis, whose blocks are looked
+	// up in the loops (pfLoopUse) once there are candidates.
+	var phiUnboxes []*Value
 	hasBox := false
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
@@ -687,6 +703,9 @@ func unboxPhis(f *Func) bool {
 						guarded = append(guarded, v.Args[0])
 					} else {
 						unboxes = append(unboxes, v.Args[0])
+						if v.Args[0].Op == OpPhi {
+							phiUnboxes = append(phiUnboxes, v)
+						}
 					}
 				}
 			}
@@ -699,6 +718,9 @@ func unboxPhis(f *Func) bool {
 						guarded = append(guarded, v.Args[0])
 					} else {
 						unboxes = append(unboxes, v.Args[0])
+						if v.Args[0].Op == OpPhi {
+							phiUnboxes = append(phiUnboxes, v)
+						}
 					}
 				}
 			}
@@ -720,6 +742,11 @@ func unboxPhis(f *Func) bool {
 		pfAnyUse
 		pfSpec
 		pfAnyBoxed
+		// pfLoopUse is an unboxing that does not speculate inside a loop,
+		// and pfLoopBoxed a candidate it is a reason for, though it merges
+		// an entry's slot (entryNumbers).
+		pfLoopUse
+		pfLoopBoxed
 	)
 	cand := idTable(f.scr().flags, n)
 	f.scr().flags = cand
@@ -733,7 +760,41 @@ func unboxPhis(f *Func) bool {
 	for _, a := range unboxes {
 		pf[a.ID] |= pfAnyUse
 	}
+	// Not where an entry of the function failed its speculation before,
+	// at any state's PC, this compile's entry or not: no site learned the
+	// value is a number, which the entry's guard alone checks, and a
+	// failure at one entry says another's slot is no number either.
+	if len(phiUnboxes) != 0 && !f.entryFailed() {
+		ids := 0
+		for _, b := range f.Blocks {
+			ids = max(ids, b.ID+1)
+		}
+		inner, _ := markedLoops(f, ids)
+		for _, u := range phiUnboxes {
+			if a := u.Args[0]; a.ID < n && cand[a.ID] && (u.Block.LoopHeader || inner[u.Block.ID] != 0) {
+				pf[a.ID] |= pfLoopUse
+			}
+		}
+	}
 	isCand := func(a *Value) bool { return a.ID < n && cand[a.ID] }
+	// entryNumbers reports whether v merges numbers on every way but an
+	// entry's: boxes, numeric constants and candidates, and slots loaded at
+	// entries still speculated on -- what the code made of a value, and
+	// that value as a frame entering mid-loop holds it, which a guard at
+	// the entry checks once is a number, the entry made generic should it
+	// fail (Block's Generic). A loop's invariant that a call's resumption
+	// merges with its slot so (Permute's n1, an element's key) had been
+	// unboxed at each use, where only an unboxing that speculates was a
+	// reason to unbox a phi that merges an entry's slot. A receiver merged
+	// so is not one where another way brings it, an object.
+	entryNumbers := func(v *Value) bool {
+		for _, a := range v.Args {
+			if !numeric(a) && !isCand(a) && (a.Op != OpLoadSlot || a.Block.PC >= 0 || a.Block.Generic) {
+				return false
+			}
+		}
+		return true
+	}
 	// candBoxUses counts, of each box, the uses by the candidates left,
 	// found again at each pass of the filter below.
 	var candBoxUses []int32
@@ -928,10 +989,34 @@ func unboxPhis(f *Func) bool {
 				}
 			}
 		}
+		// An unboxing inside a loop is a reason for the candidates whose
+		// every way but an entry's brings numbers, through candidates that
+		// do too, cycles through a loop's header included. A compile
+		// entered only at resumptions may make none of them: Permute's n1
+		// is its two entries' slots, merged through the loop's phis.
+		for _, v := range live {
+			pf[v.ID] &^= pfLoopBoxed
+		}
+		for _, v := range live {
+			if cand[v.ID] && pf[v.ID]&pfLoopUse != 0 && entryNumbers(v) {
+				pf[v.ID] |= pfLoopBoxed
+				stack = append(stack, v)
+			}
+		}
+		for len(stack) != 0 {
+			v := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, a := range v.Args {
+				if isCand(a) && pf[a.ID]&pfLoopBoxed == 0 && entryNumbers(a) {
+					pf[a.ID] |= pfLoopBoxed
+					stack = append(stack, a)
+				}
+			}
+		}
 		guarded = stack[:0]
 		f.scr().work = guarded
 		for _, v := range live {
-			if cand[v.ID] && pf[v.ID]&pfBoxed == 0 && (!weak || pf[v.ID]&pfAnyBoxed == 0) {
+			if cand[v.ID] && pf[v.ID]&(pfBoxed|pfLoopBoxed) == 0 && (!weak || pf[v.ID]&pfAnyBoxed == 0) {
 				cand[v.ID] = false
 				changed = true
 			}

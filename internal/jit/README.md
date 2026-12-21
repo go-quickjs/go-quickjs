@@ -2274,6 +2274,20 @@ where the copy of its test ends too, and a sum it carries past its end had
 been boxed at every turn for that phi. The box the loop header's phi takes
 at its back edge is that phi's too, so both are unboxed in one round.
 
+A phi that merges an entry's slot needs a guarded unboxing as its reason,
+with one exception: an unboxing inside a loop that leaves to Go is enough
+where every other way into the phi brings numbers -- boxes, numeric
+constants, and phis that do the same -- and no entry of the function has
+failed its speculation before. `Func.entryFailed` checks this by asking
+`EntryGeneric` at every state's PC, not only at this compile's entries. A
+value the loop does not change, merged with its slot at a call's
+resumption, had otherwise been unboxed at every use: Permute's n1 is a key
+of `swap`'s elements. V8 takes a key's kind from its site's feedback, which
+our element sites do not record. A failed guard therefore costs one
+deoptimization at each entry of the code that speculated (one in
+`TestJITEntryNumbersFail`), and the code compiled after it speculates in
+this way on no entry.
+
 **Integers.** The slot IR computes every number as a double, a bitwise
 operator's ToInt32 of its operands and the conversion of its result back
 included; where the uses truncate, the SSA computes in int32s, as V8's

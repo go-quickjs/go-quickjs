@@ -5004,10 +5004,43 @@ the bridge's own cost, below).
     with the copy of the first turn peeling had made, 497.6 without, on
     a Threadripper PRO 9985WX), and the unboxings of the loaded
     invariants that made peeling Mandreel's loops cost compile time.
-    The entry's loads could be speculated on as the values the code
-    made of them -- an int32 checked once at the entry -- so that the
-    phi is an int32's, or the merge found to change nothing. Which, and
-    V8's mechanism for an OSR entry's values, is to be decided.
+    *Done (B'):* an unboxing inside a loop that leaves to Go is a reason
+    to unbox a phi that merges an entry's slot, where every other way
+    brings numbers -- through the loop's phis, cycles included -- until
+    an entry of the function has failed its speculation
+    (`unboxPhis`, `Func.entryFailed`). The slot is then checked once at
+    the entry and stays a double across the loop. (A) would count such
+    an unboxing only where its site's feedback says it met numbers, but
+    no element site records its keys' kinds. (B) would speculate every
+    entry's slot to be what the code's own way into the loop made of it,
+    without asking for any use: guards with no evidence. (B') is (B)
+    narrowed to phis a loop's unboxing uses, with no change to the hot
+    handlers, and a failure takes the existing path: the entry is made
+    generic. A compile entered only at resumptions makes no number of
+    the value itself (Permute's: n1 is its two entries' slots), so the
+    other ways are required to bring numbers, not to bring at least one
+    number the code made. A failed guard costs one
+    deoptimization at each entry of the code that speculated (one in
+    `TestJITEntryNumbersFail`), and later compiles do not speculate this
+    way. Over every suite, no deoptimization rose; Web Tooling's
+    source-map lost one (doQuickSort's first code no longer fails at its
+    inlined comparator's subtraction), and the comparator, no longer
+    compiled on its own after that failure, is refused for the calls it
+    gets outside the sort (host operations, no loop). Alone it had
+    slowed Permute 1.9% at every placement on a Ryzen 5 3600: n1's
+    double phis merged into the counter's (i = n1), and the box of n1
+    the loop's call takes counted against the group's int32
+    (`intPhiUses`), so the counter was a double. With that box counted
+    neither way (V8 tags a Word32 at a call), measured beside it:
+    Permute -1.1% at every placement, Are We Fast Yet +0.1%, micro
+    0.999, V8 -0.2%, Octane +0.3%, Web Tooling +0.7% steady and +0.4%
+    first, `-jitcompile` per value -0.6 to +0.7%; the fix alone, micro
+    1.000, escape_array_rare -23.3%.
+    *Open (A'):* a key's kind recorded at each element site, which V8's
+    keyed access feedback has and V8 takes an OSR entry's value's type
+    from. That would replace the loop-use evidence with the site's own,
+    but the interpreter's element handlers are hot code, so it needs its
+    own design.
 18. **Shapes the caches and code hold strongly:** a property cache, the
     code compiled for a shape and a megamorphic entry hold their shapes
     for as long as their functions live, where V8's feedback holds its

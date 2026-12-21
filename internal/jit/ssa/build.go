@@ -10179,6 +10179,9 @@ func (b *builder) plan() error {
 			looped[in.Target] = true
 		}
 	}
+	if b.fb != nil {
+		b.f.entryFb, b.f.entryMaps = b.fb, p.Maps
+	}
 	for _, pc := range b.entryPCs {
 		e := b.f.newBlock(-1)
 		e.Kind = BlockPlain
