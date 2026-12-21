@@ -89,6 +89,12 @@ func (g *nativeGen) bridgeCheck() {
 	a.TestMem8(RSI, rtRel(off("Runtime.jitEnabled")), 0xff)
 	a.Jcc(CondE, fail)
 	a.Load(R9, RSI, rtRel(off("Runtime.jit")))
+	// Room on the bridge stack for the level's entry (jitState's
+	// bridges), which Go grows where a call it makes finds it full
+	// (vm's jitBridgeLink).
+	a.Load(RAX, R9, off("jitState.bridges")+8)
+	a.CmpMem(RAX, R9, off("jitState.bridges")+16, true)
+	a.Jcc(CondAE, fail)
 	a.Load(R8, R9, off("jitState.ctxTop"))
 	a.Load(RCX, R9, off("jitState.ssaCtxs")+8)
 	noCtx := a.NewLabel()
@@ -302,19 +308,28 @@ func (g *nativeGen) bridgeIn() {
 	// (jitRegStretchWork), until Go takes the level over (jitBridgeTake).
 	a.IncMem(R9, off("jitState.bridged"))
 	a.IncMem(R9, off("jitState.bridgeIns"))
-	// The level's context, and the context's state of it, with what
-	// enter's copy said of the level (enterLevel): its kept arguments and
-	// whether it is a construction, no frame of the handlers' yet.
-	a.Load(R10, RDX, abi.OffIn)
+	// Its entry on the bridge stack (vm's jitBridgeEntry), pushed, the
+	// check having found its room: what enter's copy said of it, its
+	// closure, the cache entry's, the budget it begins with and its
+	// window's index, which names it -- for its end (levelEnd) and Go's
+	// take of it, in no word of its context's; then the context's state of
+	// the level.
+	a.Load(R10, R9, off("jitState.bridges")+8)
+	a.Lea(RCX, R10, 1)
+	a.Store(R9, off("jitState.bridges")+8, RCX)
+	a.ShiftImm(Shl, R10, 6, true)
+	a.AddMem(R10, R9, off("jitState.bridges"))
 	a.Load(RCX, RDI, off("nativeCtx.levelKept"))
-	a.Store(R10, abi.OffLevelKept, RCX)
+	a.Store(R10, off("jitBridgeEntry.kept"), RCX)
 	a.Load(RCX, RDI, off("nativeCtx.levelCtor"))
-	a.Store(R10, abi.OffLevelCtor, RCX)
-	a.StoreImm(R10, abi.OffLevelFramed, 0)
-	// Its closure, the cache entry's, for its end (levelEnd).
+	a.Store(R10, off("jitBridgeEntry.ctor"), RCX)
+	a.StoreImm(R10, off("jitBridgeEntry.framed"), 0)
+	a.Store(R10, off("jitBridgeEntry.edges"), R11)
+	a.Load(RCX, RDI, scr(sBase))
+	a.Store(R10, off("jitBridgeEntry.base"), RCX)
 	a.Load(RCX, RDI, scr(sE))
 	a.Load(RCX, RCX, offECl)
-	a.Store(R10, abi.OffLevelClosure, RCX)
+	a.Store(R10, off("jitBridgeEntry.cl"), RCX)
 	a.Store(RDX, abi.OffNative, RDI)
 	a.Store(RDI, off("nativeCtx.jitCtx"), RDX)
 	a.Store(RDI, off("nativeCtx.jitEdges"), R11)
@@ -479,6 +494,13 @@ func (g *nativeGen) levelEnd() {
 	a.Bind(g.levelEndL)
 	a.Load(RSI, RDI, ncRT)
 	a.Load(RCX, RSI, rtRel(off("Runtime.jit")))
+	// Its entry on the bridge stack popped (bridgeIn's), R10 its address,
+	// read below before anything pushes again.
+	a.Load(R10, RCX, off("jitState.bridges")+8)
+	a.OpImm(Sub, R10, 1, true)
+	a.Store(RCX, off("jitState.bridges")+8, R10)
+	a.ShiftImm(Shl, R10, 6, true)
+	a.AddMem(R10, RCX, off("jitState.bridges"))
 	a.Load(RAX, RDX, abi.OffLevel)
 	a.Store(RCX, off("jitState.ctxTop"), RAX)
 	a.StoreImm(RDX, abi.OffNative, 0)
@@ -490,14 +512,13 @@ func (g *nativeGen) levelEnd() {
 	a.StoreImm(RDI, ncRetDone, 0)
 	a.Load(R11, RSI, offRtBackEdges)
 	none := a.NewLabel()
-	a.Load(RCX, RDX, abi.OffIn)
-	a.Load(RCX, RCX, abi.OffLevelClosure)
+	a.Load(RCX, R10, off("jitBridgeEntry.cl"))
 	a.Load(RCX, RCX, offClCode)
 	a.AddMem(RCX, RDI, ncCCBase)
 	a.Load(RCX, RCX, ccRel(off("closureCode.jitReg")))
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, none)
-	a.Load(RAX, RDI, off("nativeCtx.jitEdges"))
+	a.Load(RAX, R10, off("jitBridgeEntry.edges"))
 	a.Op(Sub, RAX, R11, true)
 	a.Jcc(CondLE, none)
 	a.ImulMem(RAX, RCX, off("jitRegEntry.loopMean"), true)
@@ -511,20 +532,16 @@ func (g *nativeGen) levelEnd() {
 	// made -- what is not an object gives the receiver, the level's
 	// register 1 (R8+16) -- whether a call made its frame or not.
 	noKept, notCtor, isObj := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Load(RAX, RDX, abi.OffIn)
-	a.Load(RCX, RAX, abi.OffLevelKept)
+	a.Load(RCX, R10, off("jitBridgeEntry.kept"))
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, noKept)
-	a.StoreImm(RAX, abi.OffLevelKept, 0)
 	a.Load(RAX, RSI, offRtArgStack+8)
 	a.Op(Sub, RAX, RCX, true)
 	a.OpImm(Add, RAX, 1, true)
 	a.Store(RSI, offRtArgStack+8, RAX)
 	a.Bind(noKept)
-	a.Load(RAX, RDX, abi.OffIn)
-	a.CmpMemImm8(RAX, abi.OffLevelCtor, 0)
+	a.CmpMemImm8(R10, off("jitBridgeEntry.ctor"), 0)
 	a.Jcc(CondE, notCtor)
-	a.StoreImm(RAX, abi.OffLevelCtor, 0)
 	a.Load(RCX, RDI, scr(sV0))
 	a.CmpMem(RCX, RDI, ncObjBits, true)
 	a.Jcc(CondE, isObj)
@@ -539,10 +556,8 @@ func (g *nativeGen) levelEnd() {
 	// on at the continuation's callerState, the scratch's sI, which makes
 	// the caller's state the top frame's again.
 	unframed, low := a.NewLabel(), a.NewLabel()
-	a.Load(RAX, RDX, abi.OffIn)
-	a.CmpMemImm8(RAX, abi.OffLevelFramed, 0)
+	a.CmpMemImm8(R10, off("jitBridgeEntry.framed"), 0)
 	a.Jcc(CondE, unframed)
-	a.StoreImm(RAX, abi.OffLevelFramed, 0)
 	a.Load(RAX, RDI, ncNF)
 	a.Op(Xor, RCX, RCX, false)
 	a.Store8(RAX, offFRegKind, RCX)
@@ -751,22 +766,22 @@ func (g *nativeGen) ownWindow(r Reg) {
 // handlers of native context R10 entered with no frame of their own, a
 // frame of theirs, as their call handler makes a call's (enter): its Go
 // frame at the runtime's depth, in the block at hand -- a call's, which Go
-// makes from its record where it reads one (nativeMake); a construction's
-// (LevelCtor) or one that keeps its arguments (LevelKept) written whole,
-// each pointer word through the barrier's routine, where every frame below
+// makes from its record where it reads one (nativeMake); a
+// construction's (its bridge entry's ctor) or one that keeps its
+// arguments (its kept) written whole, each pointer word through the barrier's routine, where every frame below
 // it is made (the context's framed at its depth), and counted made -- the
 // depths one more, the native context's top frame this one; where a call
-// of it made it already (its context's LevelFramed), nothing. A whole
+// of it made it already (its bridge entry's framed), nothing. A whole
 // frame with one below it not made, or a frame past the block at hand or
 // the frames' limit: failEarly, Go's call, which makes it (vm's
 // jitBridgeTake). It uses RAX, RCX, RDX, RSI and R8.
 func (g *nativeGen) levelFrame(failEarly Label) {
 	a := g.a
 	have, full, afterKind := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Load(RCX, RDI, abi.OffIn)
-	a.CmpMemImm8(RCX, abi.OffLevelFramed, 0)
-	a.Jcc(CondNE, have)
 	a.Load(R8, R10, ncRT)
+	g.bridgeTop(RCX, RAX, R8)
+	a.CmpMemImm8(RCX, off("jitBridgeEntry.framed"), 0)
+	a.Jcc(CondNE, have)
 	a.Load(RDX, R8, offRtFrameDepth)
 	a.CmpMem(RDX, R8, offRtMaxFrames, true)
 	a.Jcc(CondGE, failEarly)
@@ -785,10 +800,10 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	}
 	a.Op(Test, RAX, RAX, true)
 	a.Jcc(CondNE, failEarly)
-	a.Load(RCX, RDI, abi.OffIn)
-	a.CmpMemImm8(RCX, abi.OffLevelKept, 0)
+	g.bridgeTop(RCX, RAX, R8)
+	a.CmpMemImm8(RCX, off("jitBridgeEntry.kept"), 0)
 	a.Jcc(CondNE, full)
-	a.CmpMemImm8(RCX, abi.OffLevelCtor, 0)
+	a.CmpMemImm8(RCX, off("jitBridgeEntry.ctor"), 0)
 	a.Jcc(CondNE, full)
 	a.Op(Xor, RCX, RCX, false)
 	a.Store(RSI, offFOpenUp+8, RCX)
@@ -797,8 +812,8 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Store8(RSI, offFRegKind, RCX)
 	a.Jmp(afterKind)
 
-	// A construction's level (LevelCtor) or one that keeps its arguments
-	// (LevelKept): its Go frame written whole, an entered one's or a
+	// A construction's level (its entry's ctor) or one that keeps its arguments
+	// (its kept): its Go frame written whole, an entered one's or a
 	// construction's, where every frame below it is made, and counted made,
 	// so that Go makes none of it from a record (nativeMake).
 	a.Bind(full)
@@ -822,11 +837,11 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.MovRR(RDI, R10)
 	g.tagRefresh()
 	g.farBarrier = true
-	// The frame's closure, the level's, which its entry by the bridge
-	// kept (abi's InWords).
-	a.Load(RDX, RDI, scr(sI))
-	a.Load(RCX, RDX, abi.OffIn)
-	a.Load(RCX, RCX, abi.OffLevelClosure)
+	// The frame's closure, the level's, which its entry on the bridge
+	// stack keeps.
+	a.Load(R8, RDI, ncRT)
+	g.bridgeTop(RCX, RDX, R8)
+	a.Load(RCX, RCX, off("jitBridgeEntry.cl"))
 	a.Load(RSI, RDI, scr(sNF))
 	a.Lea(RAX, RSI, offFCl)
 	g.ptrTo()
@@ -837,12 +852,12 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Lea(RAX, RSI, offFCallee)
 	g.ptrTo()
 	// A level that keeps its arguments: the frame's args, the argc-1 on the
-	// argument stack's top (LevelKept is argc+1), and its locals, the
+	// argument stack's top (its entry's kept is argc+1), and its locals, the
 	// parameters' registers of the window.
 	noKeptF := a.NewLabel()
-	a.Load(RDX, RDI, scr(sI))
-	a.Load(RDX, RDX, abi.OffIn)
-	a.Load(RDX, RDX, abi.OffLevelKept)
+	a.Load(R8, RDI, ncRT)
+	g.bridgeTop(RDX, RCX, R8)
+	a.Load(RDX, RDX, off("jitBridgeEntry.kept"))
 	a.Op(Test, RDX, RDX, true)
 	a.Jcc(CondE, noKeptF)
 	a.OpImm(Sub, RDX, 1, true)
@@ -856,9 +871,9 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.AddMem(RCX, R8, offRtArgStack)
 	a.Lea(RAX, RSI, offFArgs)
 	g.ptrTo()
-	a.Load(RDX, RDI, scr(sI))
-	a.Load(RDX, RDX, abi.OffIn)
-	a.Load(RDX, RDX, abi.OffLevelClosure)
+	a.Load(R8, RDI, ncRT)
+	g.bridgeTop(RDX, RCX, R8)
+	a.Load(RDX, RDX, off("jitBridgeEntry.cl"))
 	a.Load(RDX, RDX, offClCode)
 	a.AddMem(RDX, RDI, ncCCBase)
 	a.Load(RDX, RDX, offCCReg)
@@ -874,9 +889,9 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	// A construction's: its kind, and its new.target the callee; any other
 	// frame's new.target undefined.
 	notCtorF, ctorDoneF := a.NewLabel(), a.NewLabel()
-	a.Load(RDX, RDI, scr(sI))
-	a.Load(RDX, RDX, abi.OffIn)
-	a.CmpMemImm8(RDX, abi.OffLevelCtor, 0)
+	a.Load(R8, RDI, ncRT)
+	g.bridgeTop(RDX, RCX, R8)
+	a.CmpMemImm8(RDX, off("jitBridgeEntry.ctor"), 0)
 	a.Jcc(CondE, notCtorF)
 	a.Load(RSI, RDI, scr(sNF))
 	a.MovImm(RCX, uint64(regFrameConstruct))
@@ -922,9 +937,9 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.ShiftImm(Shl, RCX, 4, true)
 	a.AddMem(RCX, R8, offRtStack)
 	a.Store(R10, ncRegs, RCX)
-	// Its closure, which its entry by the bridge kept (abi's InWords).
-	a.Load(RCX, RDI, abi.OffIn)
-	a.Load(RCX, RCX, abi.OffLevelClosure)
+	// Its closure, which its entry on the bridge stack keeps.
+	g.bridgeTop(RCX, RAX, R8)
+	a.Load(RCX, RCX, off("jitBridgeEntry.cl"))
 	a.Store(R10, ncCl, RCX)
 	a.Load(RCX, RCX, offClCode)
 	a.AddMem(RCX, R10, ncCCBase)
@@ -936,9 +951,24 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Load(RAX, RAX, offRCCode)
 	a.Store(R10, ncCodeBase, RAX)
 	a.StoreImm(R10, ncFV, 0)
-	a.Load(RCX, RDI, abi.OffIn)
-	a.StoreImm(RCX, abi.OffLevelFramed, 1)
+	g.bridgeTop(RCX, RAX, R8)
+	a.StoreImm(RCX, off("jitBridgeEntry.framed"), 1)
 	a.Bind(have)
+}
+
+// bridgeTop leaves in dst the address of the bridge stack's top entry
+// (vm's jitState bridges, jitBridgeEntry), rt the runtime, using tmp: the
+// entry of the level the bridge entered last, which the level that calls
+// by the handlers is (jitLevel's bridged levels: no native callee of one
+// calls so).
+func (g *nativeGen) bridgeTop(dst, tmp, rt Reg) {
+	a := g.a
+	a.Load(dst, rt, rtRel(off("Runtime.jit")))
+	a.Load(tmp, dst, off("jitState.bridges")+8)
+	a.ShiftImm(Shl, tmp, 6, true)
+	a.Load(dst, dst, off("jitState.bridges"))
+	a.Op(Add, dst, tmp, true)
+	a.Lea(dst, dst, -size("jitBridgeEntry"))
 }
 
 // jitLevelGens is jitLevel's check that no level of the run whose context

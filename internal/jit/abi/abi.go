@@ -1009,17 +1009,12 @@ type InWords struct {
 	InBaseTop, InJitCtx, InShared, InRunAt uintptr
 	InLive, InCmpSt, InCmpStage, InFramed  uintptr
 	InSnap, InLinkRet, InLinkFail          uintptr
-	// LevelKept, LevelCtor and LevelFramed describe a level the handlers
-	// entered with no frame of their own (the VM's bridgeIn), for its end
-	// (the handlers' levelEnd) and Go's take-over of it: the arguments it
-	// keeps on the VM's argument stack, one more than their count where it
-	// keeps them; whether it is a construction; and whether a call it made
-	// by the handlers made it a frame of theirs (jitLevel's levelFrame).
-	LevelKept, LevelCtor, LevelFramed uintptr
-	// LevelClosure is the closure of that level, which its end reads
-	// (levelEnd): its frame's header holds it too, where the level's end
-	// no longer finds it.
-	LevelClosure uintptr
+	// The room the words of a level the bridge entered had (its kept
+	// arguments, construction, frame and closure), which the VM's bridge
+	// stack holds now: kept so that no offset past it moves until the
+	// contexts go. Named, not _, so that the type needs no equality
+	// function of its own (the VM's layout lock).
+	levelRoom [4]uintptr
 	// Kept is the level's header words as whatever expanded its frame --
 	// an exit of its code, ApplyExit, ExpandCall -- found them, read
 	// before it laid the interpreter's frame over them (KeptDisp, Go's
@@ -2087,36 +2082,32 @@ var (
 	OffIn        = int32(unsafe.Offsetof(Context{}.In))
 	OffExitBack  = int32(unsafe.Offsetof(Context{}.ExitBack))
 	// The In words' offsets in InWords.
-	OffLevelArg     = int32(unsafe.Offsetof(InWords{}.LevelArg))
-	OffInNC         = int32(unsafe.Offsetof(InWords{}.InNC))
-	OffInPrevNL     = int32(unsafe.Offsetof(InWords{}.InPrevNL))
-	OffInPrevL      = int32(unsafe.Offsetof(InWords{}.InPrevL))
-	OffInDepth0     = int32(unsafe.Offsetof(InWords{}.InDepth0))
-	OffInDepth      = int32(unsafe.Offsetof(InWords{}.InDepth))
-	OffInLazy0      = int32(unsafe.Offsetof(InWords{}.InLazy0))
-	OffInTop0       = int32(unsafe.Offsetof(InWords{}.InTop0))
-	OffInBaseTop    = int32(unsafe.Offsetof(InWords{}.InBaseTop))
-	OffInJitCtx     = int32(unsafe.Offsetof(InWords{}.InJitCtx))
-	OffInShared     = int32(unsafe.Offsetof(InWords{}.InShared))
-	OffInRunAt      = int32(unsafe.Offsetof(InWords{}.InRunAt))
-	OffInLive       = int32(unsafe.Offsetof(InWords{}.InLive))
-	OffInCmpSt      = int32(unsafe.Offsetof(InWords{}.InCmpSt))
-	OffInCmpStage   = int32(unsafe.Offsetof(InWords{}.InCmpStage))
-	OffInFramed     = int32(unsafe.Offsetof(InWords{}.InFramed))
-	OffInSnap       = int32(unsafe.Offsetof(InWords{}.InSnap))
-	OffInLinkRet    = int32(unsafe.Offsetof(InWords{}.InLinkRet))
-	OffInLinkFail   = int32(unsafe.Offsetof(InWords{}.InLinkFail))
-	OffInSave       = int32(unsafe.Offsetof(InWords{}.InSave))
-	OffInSaveF      = int32(unsafe.Offsetof(InWords{}.InSaveF))
-	OffLevelKept    = int32(unsafe.Offsetof(InWords{}.LevelKept))
-	OffLevelCtor    = int32(unsafe.Offsetof(InWords{}.LevelCtor))
-	OffLevelClosure = int32(unsafe.Offsetof(InWords{}.LevelClosure))
-	OffLevelFramed  = int32(unsafe.Offsetof(InWords{}.LevelFramed))
-	OffNumberSlots  = int32(unsafe.Offsetof(Context{}.NumberSlots))
-	OffNumberBack   = int32(unsafe.Offsetof(Context{}.NumberBack))
-	OffNumberTemps  = int32(unsafe.Offsetof(Context{}.NumberTemps))
-	OffGenCursor    = int32(unsafe.Offsetof(Context{}.GenCursor))
-	OffGenEntry     = int32(unsafe.Offsetof(Context{}.GenEntry))
+	OffLevelArg    = int32(unsafe.Offsetof(InWords{}.LevelArg))
+	OffInNC        = int32(unsafe.Offsetof(InWords{}.InNC))
+	OffInPrevNL    = int32(unsafe.Offsetof(InWords{}.InPrevNL))
+	OffInPrevL     = int32(unsafe.Offsetof(InWords{}.InPrevL))
+	OffInDepth0    = int32(unsafe.Offsetof(InWords{}.InDepth0))
+	OffInDepth     = int32(unsafe.Offsetof(InWords{}.InDepth))
+	OffInLazy0     = int32(unsafe.Offsetof(InWords{}.InLazy0))
+	OffInTop0      = int32(unsafe.Offsetof(InWords{}.InTop0))
+	OffInBaseTop   = int32(unsafe.Offsetof(InWords{}.InBaseTop))
+	OffInJitCtx    = int32(unsafe.Offsetof(InWords{}.InJitCtx))
+	OffInShared    = int32(unsafe.Offsetof(InWords{}.InShared))
+	OffInRunAt     = int32(unsafe.Offsetof(InWords{}.InRunAt))
+	OffInLive      = int32(unsafe.Offsetof(InWords{}.InLive))
+	OffInCmpSt     = int32(unsafe.Offsetof(InWords{}.InCmpSt))
+	OffInCmpStage  = int32(unsafe.Offsetof(InWords{}.InCmpStage))
+	OffInFramed    = int32(unsafe.Offsetof(InWords{}.InFramed))
+	OffInSnap      = int32(unsafe.Offsetof(InWords{}.InSnap))
+	OffInLinkRet   = int32(unsafe.Offsetof(InWords{}.InLinkRet))
+	OffInLinkFail  = int32(unsafe.Offsetof(InWords{}.InLinkFail))
+	OffInSave      = int32(unsafe.Offsetof(InWords{}.InSave))
+	OffInSaveF     = int32(unsafe.Offsetof(InWords{}.InSaveF))
+	OffNumberSlots = int32(unsafe.Offsetof(Context{}.NumberSlots))
+	OffNumberBack  = int32(unsafe.Offsetof(Context{}.NumberBack))
+	OffNumberTemps = int32(unsafe.Offsetof(Context{}.NumberTemps))
+	OffGenCursor   = int32(unsafe.Offsetof(Context{}.GenCursor))
+	OffGenEntry    = int32(unsafe.Offsetof(Context{}.GenEntry))
 
 	OffArgc       = int32(unsafe.Offsetof(Context{}.Argc))
 	OffArgs       = int32(unsafe.Offsetof(Context{}.Args))

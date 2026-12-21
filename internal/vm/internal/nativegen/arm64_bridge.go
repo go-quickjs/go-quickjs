@@ -64,6 +64,11 @@ func (g *armGen) bridgeCheck() {
 	a.LoadU8(rT, rS, rtRel(off("Runtime.jitEnabled")))
 	a.Cbz(rT, fail, false)
 	a.Load(r9, rS, rtRel(off("Runtime.jit")))
+	// Room on the bridge stack for the level's entry, as amd64's.
+	a.Load(rW, r9, off("jitState.bridges")+8)
+	a.Load(rC, r9, off("jitState.bridges")+16)
+	a.Cmp(rW, rC, true)
+	a.BCond(HS, fail)
 	a.Load(r8, r9, off("jitState.ctxTop"))
 	a.Load(rC, r9, off("jitState.ssaCtxs")+8)
 	a.AddImm(rW, r8, 1, true)
@@ -235,17 +240,25 @@ func (g *armGen) bridgeIn() {
 	a.LoadIdx(rD, rC, r8, true)
 	g.incMem(r9, off("jitState.bridged"), 1)
 	g.incMem(r9, off("jitState.bridgeIns"), 1)
-	// What enter's copy said of the level, kept in its context.
-	a.Load(rW, rD, abi.OffIn)
+	// Its entry on the bridge stack pushed, as amd64's: what enter's copy
+	// said of the level, its closure, the budget it begins with and its
+	// window's index.
+	a.Load(rT, r9, off("jitState.bridges")+8)
+	a.AddImm(rC, rT, 1, true)
+	a.Store(r9, off("jitState.bridges")+8, rC)
+	a.Load(rW, r9, off("jitState.bridges"))
+	a.AddLsl(rW, rW, rT, 6)
 	a.Load(rC, rCtx, off("nativeCtx.levelKept"))
-	a.Store(rW, abi.OffLevelKept, rC)
+	a.Store(rW, off("jitBridgeEntry.kept"), rC)
 	a.Load(rC, rCtx, off("nativeCtx.levelCtor"))
-	a.Store(rW, abi.OffLevelCtor, rC)
-	a.Store(rW, abi.OffLevelFramed, ZR)
-	// Its closure, the cache entry's, for its end (levelEnd), as amd64's.
+	a.Store(rW, off("jitBridgeEntry.ctor"), rC)
+	a.Store(rW, off("jitBridgeEntry.framed"), ZR)
+	a.Store(rW, off("jitBridgeEntry.edges"), rBud)
+	a.Load(rC, rCtx, scr(sBase))
+	a.Store(rW, off("jitBridgeEntry.base"), rC)
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(rC, rC, offECl)
-	a.Store(rW, abi.OffLevelClosure, rC)
+	a.Store(rW, off("jitBridgeEntry.cl"), rC)
 	a.Store(rD, abi.OffNative, rCtx)
 	a.Store(rCtx, off("nativeCtx.jitCtx"), rD)
 	a.Store(rCtx, off("nativeCtx.jitEdges"), rBud)
@@ -375,6 +388,13 @@ func (g *armGen) levelEnd() {
 	a.Bind(g.levelEndL)
 	a.Load(rS, rCtx, ncRT)
 	a.Load(rC, rS, rtRel(off("Runtime.jit")))
+	// Its entry on the bridge stack popped, rTag its address until
+	// levelRegs, as amd64's.
+	a.Load(rW, rC, off("jitState.bridges")+8)
+	a.AddImm(rW, rW, -1, true)
+	a.Store(rC, off("jitState.bridges")+8, rW)
+	a.Load(rTag, rC, off("jitState.bridges"))
+	a.AddLsl(rTag, rTag, rW, 6)
 	a.Load(rW, rD, abi.OffLevel)
 	a.Store(rC, off("jitState.ctxTop"), rW)
 	a.Store(rD, abi.OffNative, ZR)
@@ -385,13 +405,12 @@ func (g *armGen) levelEnd() {
 	g.storeImm(rCtx, ncRetDone, 0)
 	a.Load(rBud, rS, offRtBackEdges)
 	none := a.NewLabel()
-	a.Load(rC, rD, abi.OffIn)
-	a.Load(rC, rC, abi.OffLevelClosure)
+	a.Load(rC, rTag, off("jitBridgeEntry.cl"))
 	a.Load(rC, rC, offClCode)
 	g.addMem(rC, rCtx, ncCCBase)
 	a.Load(rC, rC, ccRel(off("closureCode.jitReg")))
 	a.Cbz(rC, none, true)
-	a.Load(rW, rCtx, off("nativeCtx.jitEdges"))
+	a.Load(rW, rTag, off("jitBridgeEntry.edges"))
 	a.Op(Subs, rW, rW, rBud, true)
 	a.BCond(LE, none)
 	a.Load(rT, rC, off("jitRegEntry.loopMean"))
@@ -405,18 +424,15 @@ func (g *armGen) levelEnd() {
 	// The arguments the level kept given back, and a construction's result
 	// made, whether a call made its frame or not, as amd64's.
 	noKept, notCtor, isObj := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Load(rW, rD, abi.OffIn)
-	a.Load(rC, rW, abi.OffLevelKept)
+	a.Load(rC, rTag, off("jitBridgeEntry.kept"))
 	a.Cbz(rC, noKept, true)
-	a.Store(rW, abi.OffLevelKept, ZR)
 	a.Load(rT, rS, offRtArgStack+8)
 	a.Op(Sub, rT, rT, rC, true)
 	a.AddImm(rT, rT, 1, true)
 	a.Store(rS, offRtArgStack+8, rT)
 	a.Bind(noKept)
-	a.Load(rT, rW, abi.OffLevelCtor)
+	a.Load(rT, rTag, off("jitBridgeEntry.ctor"))
 	a.Cbz(rT, notCtor, true)
-	a.Store(rW, abi.OffLevelCtor, ZR)
 	a.Load(rC, rCtx, scr(sV0))
 	g.cmpMem(rC, rCtx, ncObjBits)
 	a.BCond(EQ, isObj)
@@ -429,10 +445,8 @@ func (g *armGen) levelEnd() {
 	// A level a call of which by the handlers made a frame of theirs: that
 	// frame popped and on at the continuation's callerState, as amd64's.
 	unframed, low := a.NewLabel(), a.NewLabel()
-	a.Load(rW, rD, abi.OffIn)
-	a.Load(rT, rW, abi.OffLevelFramed)
+	a.Load(rT, rTag, off("jitBridgeEntry.framed"))
 	a.Cbz(rT, unframed, true)
-	a.Store(rW, abi.OffLevelFramed, ZR)
 	a.Load(rW, rCtx, ncNF)
 	a.Store8(rW, offFRegKind, ZR)
 	a.Store(rW, offFArgs+8, ZR)
@@ -606,10 +620,10 @@ func (g *armGen) ownWindow(r, t Reg) {
 func (g *armGen) levelFrame(failEarly Label) {
 	a := g.a
 	have, full, afterKind, notHigh := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Load(rS, rK, abi.OffIn)
-	a.Load(rT, rS, abi.OffLevelFramed)
-	a.Cbnz(rT, have, true)
 	a.Load(r8, rCtx, ncRT)
+	g.bridgeTop(rS, rT, r8)
+	a.Load(rT, rS, off("jitBridgeEntry.framed"))
+	a.Cbnz(rT, have, true)
 	a.Load(rD, r8, offRtFrameDepth)
 	g.cmpMem(rD, r8, offRtMaxFrames)
 	a.BCond(GE, failEarly)
@@ -627,10 +641,10 @@ func (g *armGen) levelFrame(failEarly Label) {
 		a.Op(Orr, rJ, rJ, rC, true)
 	}
 	a.Cbnz(rJ, failEarly, true)
-	a.Load(rT, rK, abi.OffIn)
-	a.Load(rJ, rT, abi.OffLevelKept)
+	g.bridgeTop(rT, rJ, r8)
+	a.Load(rJ, rT, off("jitBridgeEntry.kept"))
 	a.Cbnz(rJ, full, true)
-	a.Load(rJ, rT, abi.OffLevelCtor)
+	a.Load(rJ, rT, off("jitBridgeEntry.ctor"))
 	a.Cbnz(rJ, full, true)
 	a.Store(rS, offFOpenUp+8, ZR)
 	a.Store(rS, offFArgs+8, ZR)
@@ -657,10 +671,11 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.MovImm(rC, uint64(regFrameEnter))
 	a.Store8(rS, offFRegKind, rC)
 	a.Load(rWB, rCtx, ncWB)
-	// The frame's closure, the level's, which its entry by the bridge
-	// kept (abi's InWords).
-	a.Load(rC, rK, abi.OffIn)
-	a.Load(rC, rC, abi.OffLevelClosure)
+	// The frame's closure, the level's, which its entry on the bridge
+	// stack keeps.
+	a.Load(r8, rCtx, ncRT)
+	g.bridgeTop(rC, rD, r8)
+	a.Load(rC, rC, off("jitBridgeEntry.cl"))
 	a.AddImm(rW, rS, int64(offFCl), true)
 	g.ptrTo()
 	// Its callee, the window's register 0.
@@ -673,8 +688,9 @@ func (g *armGen) levelFrame(failEarly Label) {
 	// as amd64's.
 	noKeptF := a.NewLabel()
 	a.Load(rK, rCtx, scr(sI))
-	a.Load(rD, rK, abi.OffIn)
-	a.Load(rD, rD, abi.OffLevelKept)
+	a.Load(r8, rCtx, ncRT)
+	g.bridgeTop(rD, rC, r8)
+	a.Load(rD, rD, off("jitBridgeEntry.kept"))
 	a.Cbz(rD, noKeptF, true)
 	a.AddImm(rD, rD, -1, true)
 	a.Load(rS, rCtx, scr(sNF))
@@ -688,8 +704,9 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.AddImm(rW, rS, int64(offFArgs), true)
 	g.ptrTo()
 	a.Load(rK, rCtx, scr(sI))
-	a.Load(rD, rK, abi.OffIn)
-	a.Load(rD, rD, abi.OffLevelClosure)
+	a.Load(r8, rCtx, ncRT)
+	g.bridgeTop(rD, rC, r8)
+	a.Load(rD, rD, off("jitBridgeEntry.cl"))
 	a.Load(rD, rD, offClCode)
 	g.addMem(rD, rCtx, ncCCBase)
 	a.Load(rD, rD, offCCReg)
@@ -705,8 +722,9 @@ func (g *armGen) levelFrame(failEarly Label) {
 	// A construction's: its kind and new.target, as amd64's.
 	notCtorF, ctorDoneF := a.NewLabel(), a.NewLabel()
 	a.Load(rK, rCtx, scr(sI))
-	a.Load(rD, rK, abi.OffIn)
-	a.Load(rD, rD, abi.OffLevelCtor)
+	a.Load(r8, rCtx, ncRT)
+	g.bridgeTop(rD, rC, r8)
+	a.Load(rD, rD, off("jitBridgeEntry.ctor"))
 	a.Cbz(rD, notCtorF, true)
 	a.Load(rS, rCtx, scr(sNF))
 	a.MovImm(rC, uint64(regFrameConstruct))
@@ -746,9 +764,9 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.ShiftImm(Lsl, rC, rC, 4, true)
 	g.addMem(rC, r8, offRtStack)
 	a.Store(rCtx, ncRegs, rC)
-	// Its closure, which its entry by the bridge kept, as amd64's.
-	a.Load(rC, rK, abi.OffIn)
-	a.Load(rC, rC, abi.OffLevelClosure)
+	// Its closure, which its entry on the bridge stack keeps, as amd64's.
+	g.bridgeTop(rC, rJ, r8)
+	a.Load(rC, rC, off("jitBridgeEntry.cl"))
 	a.Store(rCtx, ncCl, rC)
 	a.Load(rC, rC, offClCode)
 	g.addMem(rC, rCtx, ncCCBase)
@@ -760,9 +778,20 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Load(rJ, rJ, offRCCode)
 	a.Store(rCtx, ncCodeBase, rJ)
 	a.Store(rCtx, ncFV, ZR)
-	a.Load(rS, rK, abi.OffIn)
-	g.storeImm(rS, abi.OffLevelFramed, 1)
+	g.bridgeTop(rS, rJ, r8)
+	g.storeImm(rS, off("jitBridgeEntry.framed"), 1)
 	a.Bind(have)
+}
+
+// bridgeTop is amd64's: dst the bridge stack's top entry, rt the runtime,
+// using tmp.
+func (g *armGen) bridgeTop(dst, tmp, rt Reg) {
+	a := g.a
+	a.Load(dst, rt, rtRel(off("Runtime.jit")))
+	a.Load(tmp, dst, off("jitState.bridges")+8)
+	a.Load(dst, dst, off("jitState.bridges"))
+	a.AddLsl(dst, dst, tmp, 6)
+	a.AddImm(dst, dst, -int64(size("jitBridgeEntry")), true)
 }
 
 // jitLevelGens is amd64's: rK the run's context, r9 the jitState, rCtx

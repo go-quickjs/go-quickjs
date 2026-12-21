@@ -373,6 +373,10 @@ type jitTestConfig struct {
 	// reads or writes it there reads another run's words. The package's
 	// tests' runtimes.
 	moveRuns bool
+	// gcAtTake has the bridge stack's check (jitBridgeStackCheck) run a
+	// collection at each take of a level the bridge entered, before the
+	// take reads the level's entry: a test's runtime's.
+	gcAtTake bool
 	// ssaChecked has each compile's SSA checked after each of Optimize's
 	// passes (ssa.Func's CheckPasses): the package's tests' runtimes'.
 	ssaChecked bool
@@ -2466,6 +2470,12 @@ type jitState struct {
 	// lazyNativeCalls counts the built-ins' calls whose frames were put
 	// off, lazyNativeMade those of them made because a frame was read.
 	lazyNativeCalls, lazyNativeMade uint64
+	// bridges is the bridge stack: an entry for each level the bridge
+	// entered and Go has not taken over, innermost last, which bridgeIn
+	// pushes and levelEnd or Go's take pops (jitBridgeEntry). Go grows it
+	// (jitBridgeLink); the bridge's check leaves a call to Go where it is
+	// full. Last, as tailGiven: no field native code reads moves.
+	bridges []jitBridgeEntry
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -3236,6 +3246,7 @@ func (r *Runtime) jitState() *jitState {
 		r.jit.arena.Prefill()
 		r.jit.jitSetEncoding()
 		r.jit.jitBoundsWritten()
+		r.jit.bridges = make([]jitBridgeEntry, 0, jitBridgesFirst)
 		// The frame depths every run's calls are held to (abi.Bounds'
 		// DepthLimit and DepthTail), which no entry changes.
 		r.jit.bounds.DepthLimit, r.jit.bounds.DepthTail = r.jitDepthBounds()

@@ -1421,7 +1421,7 @@ func (g *armGen) cont(dstA bool, post func()) {
 // handlers' return leaves it 0), the native context its Native, on at the
 // bridge's block's levelEnd routine, back at after past the caller's
 // state, or at the continuation's callerState, the scratch's sI, where
-// the level had a frame of the handlers' (its context's LevelFramed).
+// the level had a frame of the handlers' (its bridge entry's framed).
 func (g *armGen) contIn(after *Label) {
 	a := g.a
 	in := func() {

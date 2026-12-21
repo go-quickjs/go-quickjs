@@ -303,7 +303,7 @@ type nativeCtx struct {
 	// levelKept and levelCtor are what enter's copy for a level of
 	// optimized code the handlers enter with no frame of their own
 	// (enterLevel) hands its entry (bridgeIn), which keeps them in the
-	// level's context (abi.InWords' LevelKept, LevelCtor): how many
+	// level's entry on the bridge stack (jitBridgeEntry): how many
 	// arguments it keeps on the runtime's argument stack, one more than
 	// their count where it keeps them (0 for none), and whether it is a
 	// construction.

@@ -542,10 +542,21 @@ arguments it keeps on the argument stack, the bindings past them
 undefined, the checks of the stack's room and the frame limit -- but no
 Go frame, raises neither depth, and `bridgeIn` enters the code's call
 entry (`jitRegEntry.inEntry`) in the next context (`ssaCtxs[ctxTop]`),
-as a native caller of the optimizing tier enters it, with what the copy
-said of the level -- the arguments it keeps, whether it is a
-construction -- in the context (`abi.InWords`' `LevelKept`,
-`LevelCtor`). The level's return is every return: to the record's
+as a native caller of the optimizing tier enters it. What the level is
+goes on the bridge stack (`jitState.bridges`, an entry for each level
+the bridge entered that Go has not taken, `jitBridgeEntry`), not in a
+word of its context: the arguments it keeps and whether it is a
+construction, as the copy said, its closure, the budget it began with,
+and its window's index, which names it -- V8-like, as V8's construct and
+adaptor frames keep a call's own words while the callee runs. The check
+leaves the call to Go where the stack is full, and Go grows it there.
+`levelEnd` pops the entry; Go's take pops the entries of the levels it
+takes, which are always the top ones, since only bridged levels push and
+Go's nesting is LIFO. The package's tests check the stack against the
+bridged levels at each take and as each turn ends, when it must be empty
+(`jitBridgeStackCheck`), and end levels in every way one ends
+(`TestBridgeStackBalanced`, `TestBridgeStackInterrupted`). The level's
+return is every return: to the record's
 continuation, where `contIn` finds a level ended by R9 (X5), its
 context, which mir's return leaves there and the handlers' `retPop`
 leaves 0 -- one test a return, the native context then the level's
@@ -565,12 +576,12 @@ which each of Go's writes of the bounds resets).
 Where the level needs a frame of the handlers', it gets one then. A
 call it makes by the handlers (`jitIn` or `jitCompare`) makes its frame
 first, on top of the caller's, as the call handler makes one
-(`levelFrame`, the context's `LevelFramed`), which its end pops, back at
+(`levelFrame`, its entry's `framed`), which its end pops, back at
 the continuation's `callerState` (`levelEnd`, which gives back the
 arguments a level kept and makes a construction's result first, framed
 or not). A call's level marks its frame a call's, which Go makes whole
 from the record where it reads it (`regFrameCall`). A construction's
-(`LevelCtor`) and one that keeps its arguments (`LevelKept`) have more
+(its entry's `ctor`) and one that keeps its arguments (`kept`) have more
 than a record holds -- the construction's new.target, the kept arguments
 on the argument stack and the parameters' window -- so `levelFrame`
 writes the frame whole (`regFrameConstruct`, `regFrameEnter`), each

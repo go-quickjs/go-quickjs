@@ -16,6 +16,7 @@ func init() {
 		reflect.TypeFor[jitShared](),
 		reflect.TypeFor[jitRegRun](),
 		reflect.TypeFor[jitCmpCache](),
+		reflect.TypeFor[jitBridgeEntry](),
 	)
 	nativeLayoutJITConsts = map[string]uint64{
 		"blDueRoom":  blDueRoom,

@@ -199,6 +199,12 @@ func init() {
 		unsafe.Offsetof((*iterState)(nil).iter) != 0 ||
 		unsafe.Offsetof((*iterState)(nil).next) != 16 ||
 		unsafe.Offsetof((*iterState)(nil).released) != 52 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).base) != 40 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).cl) != 0 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).ctor) != 24 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).edges) != 8 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).framed) != 32 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).kept) != 16 ||
 		unsafe.Offsetof((*jitCmpCache)(nil).sym0) != 0 ||
 		unsafe.Offsetof((*jitCmpCache)(nil).sym1) != 160 ||
 		unsafe.Offsetof((*jitCmpCache)(nil).val0) != 80 ||
@@ -230,6 +236,7 @@ func init() {
 		unsafe.Offsetof((*jitState)(nil).bridgeNewToGo) != 10968 ||
 		unsafe.Offsetof((*jitState)(nil).bridgeNoCtx) != 8016 ||
 		unsafe.Offsetof((*jitState)(nil).bridged) != 7976 ||
+		unsafe.Offsetof((*jitState)(nil).bridges) != 11712 ||
 		unsafe.Offsetof((*jitState)(nil).ctxTop) != 7376 ||
 		unsafe.Offsetof((*jitState)(nil).inCmpGo) != 11040 ||
 		unsafe.Offsetof((*jitState)(nil).inFail) != 11016 ||
@@ -481,6 +488,7 @@ func init() {
 		unsafe.Sizeof(*(*frame)(nil)) != 232 ||
 		unsafe.Sizeof(*(*fwdArg)(nil)) != 24 ||
 		unsafe.Sizeof(*(*hasEntry)(nil)) != 64 ||
+		unsafe.Sizeof(*(*jitBridgeEntry)(nil)) != 64 ||
 		unsafe.Sizeof(*(*keyAtom)(nil)) != 16 ||
 		unsafe.Sizeof(*(*propCache)(nil)) != 80 ||
 		unsafe.Sizeof(*(*propKey)(nil)) != 8 ||

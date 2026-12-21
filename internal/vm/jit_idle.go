@@ -44,6 +44,9 @@ func jitReturned(r *Runtime) {
 	if jitBoundsCheck != nil {
 		jitBoundsCheck(r)
 	}
+	if jitBridgeStackCheck != nil {
+		jitBridgeStackCheck(r, true)
+	}
 	s.flush()
 	s.regAgeParked(s.flushNow(), r.jitStress.park)
 	if r.jitStress.park {
