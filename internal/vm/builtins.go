@@ -2170,13 +2170,26 @@ func iterateArraySteps[_ any](r *Runtime, iter, next Value, fn func(Value) error
 // iterateSteps steps iter with next, its next method, to its end, calling
 // fn for each value.
 func (r *Runtime) iterateSteps(iter, next Value, fn func(Value) error) error {
+	// The iterator record keeps next, even if fn replaces it. Resolve
+	// a generator once, but let regGenStep check its state each time:
+	// fn can resume it or close it between steps.
+	var st iterState
+	var g *generator
+	if next.IsObject() && next.Object() == r.genNextFn {
+		st.iter, st.next = iter, next
+		g = regGenCursor(&st)
+	}
 	for {
-		val, ok, err := r.stepIter(iter, next)
-		if err != nil {
-			return err
+		var val Value
+		var ok bool
+		var err error
+		if g != nil {
+			val, ok, err = r.regGenStep(&st, g)
+		} else {
+			val, ok, err = r.stepIter(iter, next)
 		}
-		if !ok {
-			return nil
+		if err != nil || !ok {
+			return err
 		}
 		if err := fn(val); err != nil {
 			// An error from the body closes the iterator, giving it a chance

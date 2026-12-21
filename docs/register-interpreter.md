@@ -1457,6 +1457,10 @@ allocation; an async function reserves its promise pointer instead.
   While marking, the loop saves its index across the barrier for each
   changed pointer. A throw, a yield with captures open
   on the window, `yield*` and the rest are Go's.
+- **A built-in's walk** of a generator -- `Array.from`, a typed array's or
+  a Set's constructor (`iterateSteps`) -- finds the generator once and steps
+  it as a for-of step in Go does (`regGenStep`), which asks its state at
+  each step, since the built-in's callback may resume or close it.
 - **An async function's first run is a call.** A call site of an async
   function that keeps no arguments, has no direct eval and nothing of its
   surroundings runs its body in the call's window as a call runs a callee

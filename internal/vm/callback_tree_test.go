@@ -167,3 +167,80 @@ func TestRetainedCallbackArguments(t *testing.T) {
 		}
 	}
 }
+
+// What a built-in enters script by -- a generator it steps, a disposer, a
+// callback it keeps ready with its arguments -- has the frames an ordinary
+// call would have: in Error's stack, to a sloppy function's caller, and in
+// how deep the recursion goes before the frames' RangeError, the same in
+// every tier, an array method optimized code has inlined with its callback
+// included.
+func TestBuiltinEntryFrames(t *testing.T) {
+	t.Parallel()
+	const src = `
+		var seen;
+		function note() {
+			var at = new Error("at").stack.split("\n").slice(2, 5).map(l => /at (?:new )?([\w.]*)/.exec(l)[1]);
+			seen = at.join(">") + "/" + note.caller.name;
+		}
+		function* gen(n) { for (var i = 0; i < n; i++) yield i; note() }
+		function from() { Array.from(gen(2)) }
+		function typed() { Uint8Array.from(gen(40)) }
+		function set() { new Set(gen(2)) }
+		function dispose() { using a = {[Symbol.dispose]: function close() { note() }} }
+		function keep() { [1, 2].map(function kept(x) { if (arguments[1]) note() }) }
+		function rest() { [1, 2].forEach(function kept(...r) { if (r[1]) note() }) }
+		function run(fs) {
+			var out = new Set;
+			for (var i = 0; i < 60; i++)
+				for (var j = 0; j < fs.length; j++) { var f = fs[j]; f(); out.add(seen) }
+			return [...out].join();
+		}
+		// How many calls of f nest, each of which calls the next.
+		function depth(f) {
+			var n = 0;
+			function next() { n++; f(next) }
+			try { next() } catch (e) {
+				while (e instanceof SuppressedError) e = e.error;
+				if (!(e instanceof RangeError)) throw e;
+			}
+			return n;
+		}
+		function viaGen(k) { Array.from(function* () { yield 1; k() }()) }
+		function viaDispose(k) { using a = {[Symbol.dispose]: k} }
+		function viaKept(k) { [1].map(function () { arguments; k() }) }`
+	const entries = "gen>gen.next>Array.from/gen,gen>gen.next>Uint8Array.from/gen,gen>gen.next>Set/gen," +
+		"Object.close>dispose>run/close"
+	const kept = "kept>Array.map>keep/kept,kept>Array.forEach>rest/kept"
+	eval := func(r *Runtime, src string) string {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.String().Go()
+	}
+	var depths string
+	for i, cfg := range []Config{nativeConfig(true), nativeConfig(false), {JIT: true}} {
+		if cfg.JIT && !jitBuilt {
+			continue
+		}
+		r := newTestRuntime(t, cfg)
+		defer r.Close()
+		eval(r, src+"\n''")
+		if got := eval(r, "run([from, typed, set, dispose])"); got != entries {
+			t.Errorf("tier %d: got %s\nwant %s", i, got, entries)
+		}
+		if got := eval(r, "run([keep, rest])"); got != kept {
+			t.Errorf("tier %d: got %s\nwant %s", i, got, kept)
+		}
+		for range 3 {
+			got := eval(r, "[depth(viaGen), depth(viaDispose), depth(viaKept)].join()")
+			if depths == "" {
+				depths = got
+			}
+			if got != depths {
+				t.Errorf("tier %d: depths %s, the interpreter's %s", i, got, depths)
+			}
+		}
+	}
+}

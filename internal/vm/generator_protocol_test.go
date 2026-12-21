@@ -21,6 +21,17 @@ import (
 // instance and on the intrinsics; with scopes and direct evals across
 // suspensions; and for-in, whose snapshot a cursor keeps.
 var generatorCases = []struct{ name, want, src string }{
+	// A built-in keeps next through its callbacks, but the generator
+	// can have moved on or finished when the next step comes.
+	{"fromResumes", "1,3|2",
+		`function* g() { yield 1; yield* [2, 3]; yield 4 } var it = g(), saved = it.next, seen; Array.from(it, x => {
+			if (x === 1) { it.next = () => { throw 0 }; seen = saved.call(it).value }
+			else it.return();
+			return x;
+		}).join() + "|" + seen`},
+	{"fromCloses", "RangeError|closed",
+		`var log = ""; function* g() { try { yield 1; yield 2 } finally { log += "closed" } }
+		try { Array.from(g(), x => { if (x === 2) throw new RangeError() }) } catch (e) { e.name + "|" + log }`},
 	// A loop steps a generator whose body has no handler and no loop's
 	// cursor: an exception the body throws, or a call in it, goes to the
 	// loop's handler, the cursor is not closed, the generator's captures
