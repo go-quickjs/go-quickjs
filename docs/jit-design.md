@@ -4452,6 +4452,36 @@ the bridge's own cost, below).
    built-ins' frames alone: Web Tooling's 18 tools run within 0.5% of
    their instructions before the step, where making the callers' levels
    at each call of `Object` had cost lebab 9 to 17%.
+   *R2 and R4, first steps:* a context slot keeps its index for a
+   level's life; a level the bridge entered keeps its own words -- the
+   native context that entered it, its slot, closure, budget and window
+   -- on a bridge stack (`jitState.bridges`), not in its context, and
+   native code and Go tell a bridged level by that stack's top entry;
+   a context's In words are an address, a block per call into the
+   handlers, which keeps the level words a call of Go overwrites
+   (docs/calls.md). Counted: 10 more instructions a bridged call, 38 a
+   call into the handlers (`jitIn`); timed level (four placements on the
+   Ryzen 5 3600, every suite within 0.6% plain and with the JIT).
+   R4's one context is not taken at this stage. Built to the plan --
+   the bridge entering the context of the run whose native loop calls,
+   the words it writes kept in its stack's entry, Go reading a slot's
+   words through the entries above it -- it cost 47 instructions more a
+   bridged call where none were to go until the entry word, and the run
+   it chose was wrong: named by Go's innermost stretch (`regRunAt`), it
+   was a suspended outer run's wherever a run's stretch had ended for a
+   call of Go, whose level words the bridged level then overwrote. The
+   contexts stay one for each run Go enters and each level the bridge
+   enters until the entry word (R2) and the levels read from the record
+   chain (R7); sharing waits for an exact definition of the run a native
+   loop serves, which JSEntry's entry frame is to give. The levels'
+   views stay contexts Go makes, which native code resumes in, until R7.
+   The handlers' bridge stays a check before the entry for now: the plain
+   handlers, which make the interpreter's calls with the JIT built in or
+   not, reach it through their native context, and with their call's entry
+   left as it is the check would lose some 20 of its instructions, not
+   the 35 to 45 a jump through the entry word in place of the entry's
+   test removes. That jump is a change of the interpreter's call path,
+   compared and timed on its own after JSEntry.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers
