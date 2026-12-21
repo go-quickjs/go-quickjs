@@ -299,6 +299,10 @@ func init() {
 	// And jitLevelViews' failure to make a view of a level that left
 	// native code a panic, which production code counts (jitViewsFailed).
 	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.viewsStrict = true })
+	// And the contexts of the runs under way moved aside while a run past
+	// them runs (jitMoveRuns): no run's context read or written through a
+	// pointer held across a run past it.
+	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.moveRuns = true })
 }
 
 // selvesChecked fails where r's JIT's ids of code (jitRegSelf) are not

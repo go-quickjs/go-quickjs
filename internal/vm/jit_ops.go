@@ -210,7 +210,7 @@ func (r *Runtime) jitRunOwnTop(ctx *abi.Context, idx int) bool {
 func (r *Runtime) jitRegRunCallee(ctx *abi.Context) bool {
 	s := r.jit
 	idx := int(jitLevelOf(ctx).Index())
-	if jitLevelOf(ctx).Live() != 0 || ctx.ViewOf != nil || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx || jitLevelOf(ctx).Locals() == nil {
+	if jitLevelOf(ctx).Live() != 0 || ctx.ViewOf != 0 || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx || jitLevelOf(ctx).Locals() == nil {
 		return false
 	}
 	root, ok := r.jitRunWindow(idx)

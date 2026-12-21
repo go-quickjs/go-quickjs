@@ -43,7 +43,7 @@ func (r *Runtime) jitLevelsForTest() []jitTestLevel {
 	end := min(len(s.ssaCtxs), max(s.ctxTop, s.viewTop)+1)
 	for i := 0; i < end; i++ {
 		run := s.ssaCtxs[i]
-		if run.ViewOf != nil {
+		if run.ViewOf != 0 {
 			continue
 		}
 		bridged := run.Native != 0

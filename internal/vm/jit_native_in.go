@@ -718,7 +718,7 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 		jitHeaderBack(lv, e.code.Frame())
 	}
 	resume := lv.GoResume
-	if lv.ViewOf != nil {
+	if lv.ViewOf != 0 {
 		jitViewBack(lv)
 	}
 	lc.LevelAt, lc.In.LevelArg = resume, uintptr(unsafe.Pointer(ctx))

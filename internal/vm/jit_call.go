@@ -4239,7 +4239,7 @@ func (r *Runtime) jitRegTopBegin(idx, k int, n *jitNestedCall) bool {
 // of the levels past the last could not be made.
 func (r *Runtime) jitRegTopFree(k int) uint64 {
 	t := r.jit.ssaCtxs[k]
-	t.ViewOf = nil
+	t.ViewOf = 0
 	return t.GenObject
 }
 
@@ -4562,7 +4562,7 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 		return false, false
 	}
 	root := int(jitLevelOf(run).Index())
-	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != nil || jitLevelOf(run).Live() != 0 ||
+	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != 0 || jitLevelOf(run).Live() != 0 ||
 		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own ||
 		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
 		return false, false
@@ -4680,7 +4680,7 @@ func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, o *Object, fd *funcData
 		return false, false
 	}
 	root := int(jitLevelOf(run).Index())
-	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != nil || jitLevelOf(run).Live() != 0 ||
+	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || run.Native != 0 || run.ViewOf != 0 || jitLevelOf(run).Live() != 0 ||
 		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own ||
 		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
 		return false, false

@@ -31,10 +31,16 @@ func TestJITViewBackTakesTheDescription(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	r.jitState()
+	s := r.jitState()
+	for len(s.ssaCtxs) == 0 {
+		if !r.jitGrowContexts() {
+			t.Fatal("no contexts")
+		}
+	}
 	st := &abi.GoCallState{Op: uint64(ssa.GoCall)}
-	run := &abi.Context{Host: unsafe.Pointer(r)}
-	view := &abi.Context{Host: unsafe.Pointer(r), ViewOf: unsafe.Pointer(run)}
+	// The run's context, a slot's, which the view names by its index.
+	run := s.ssaCtxs[0]
+	view := &abi.Context{Host: unsafe.Pointer(r), ViewOf: jitLevelOf(run).Index() + 1}
 	// The call's description, in the run's context and in the level's view
 	// made of it, as jitIn leaves it while the handlers run the callee.
 	run.GoState = uintptr(unsafe.Pointer(st))

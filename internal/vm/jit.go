@@ -364,6 +364,15 @@ type jitTestConfig struct {
 	// level that left native code (jitViewsFailed), which production
 	// code counts.
 	viewsStrict bool
+	// moveRuns has Go, at each run it begins past another, move the
+	// contexts of the runs under way below it aside until the run ends:
+	// each slot given a copy of its context, the context itself poisoned
+	// and checked unwritten at the end (jitMoveRuns). Native code will run
+	// every run in one context, an outer run's words in Go's copy while
+	// another runs; what holds a run's context across a run past it and
+	// reads or writes it there reads another run's words. The package's
+	// tests' runtimes.
+	moveRuns bool
 	// ssaChecked has each compile's SSA checked after each of Optimize's
 	// passes (ssa.Func's CheckPasses): the package's tests' runtimes'.
 	ssaChecked bool
@@ -2384,6 +2393,11 @@ type jitState struct {
 	// call of Go has a view to write back (jitViewBackRun), a word's test
 	// at each call.
 	viewRunsUp int
+	// movedRuns are the runs' contexts moved aside while runs past them
+	// run, innermost last, and moveCopies by slot the copies their slots
+	// hold meanwhile (jitTestConfig's moveRuns).
+	movedRuns  []jitMovedRun
+	moveCopies []*abi.Context
 	// hostDirect counts the calls of Go jitHostCall made at once
 	// (jitHostCallDirect).
 	hostDirect uint64

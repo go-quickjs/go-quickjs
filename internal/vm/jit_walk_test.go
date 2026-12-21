@@ -105,7 +105,7 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 // (jitRegGoCallNested).
 func jitWalkRoot(s *jitState) int {
 	for i := min(s.ctxTop, len(s.regRuns)) - 1; i >= 0; i-- {
-		if c := s.ssaCtxs[i]; s.regRuns[i].f != nil && c.ViewOf == nil && jitLevelOf(c).Live() == 0 {
+		if c := s.ssaCtxs[i]; s.regRuns[i].f != nil && c.ViewOf == 0 && jitLevelOf(c).Live() == 0 {
 			return i
 		}
 	}
@@ -131,7 +131,7 @@ func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
 func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 	s := r.jit
 	run := s.ssaCtxs[i]
-	if run.ViewOf != nil || run.Native == 0 && (jitLevelOf(run).Live() != 0 || i >= len(s.regRuns) || s.regRuns[i].f == nil) {
+	if run.ViewOf != 0 || run.Native == 0 && (jitLevelOf(run).Live() != 0 || i >= len(s.regRuns) || s.regRuns[i].f == nil) {
 		return nil
 	}
 	root, ok := r.jitRunWindow(i)
@@ -280,7 +280,7 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 				// Go's view of it, where it has one, in the context its
 				// index says.
 				if k := i + int(abi.LevelIndexOf(p)); k < len(s.ssaCtxs) {
-					if v := s.ssaCtxs[k]; v.ViewOf == unsafe.Pointer(run) && jitLevelOf(v).Live() == abi.LiveCall {
+					if v := s.ssaCtxs[k]; v.ViewOf == jitLevelOf(run).Index()+1 && jitLevelOf(v).Live() == abi.LiveCall {
 						if uintptr(jitLevelOf(v).Locals()) != l.window || uintptr(jitLevelOf(v).Stack()) != l.region {
 							return fmt.Errorf("run %d, level at %d (%s): its view in context %d has window %p, operands %p", i, at, name, k, jitLevelOf(v).Locals(), jitLevelOf(v).Stack())
 						}
@@ -364,7 +364,7 @@ func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 	if w.lazy {
 		n.lazy++
 	}
-	if run := (*abi.Context)(c.ViewOf); run != nil && caller.ViewOf != c.ViewOf {
+	if run := jitViewRunCtx(c); run != nil && caller.ViewOf != c.ViewOf {
 		// The lowest view of a run whose top's and its caller's alone Go
 		// made (jitTopViews): no view of its caller, whose level Go reads
 		// only once it makes the views of every level (jitLevelViewsWhole).
@@ -377,7 +377,7 @@ func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 	// as it left (every level runs in it): its window is the run's
 	// (jitRunWindow), its operands' first the record's alone.
 	wantWin, wantStack := uintptr(caller.Locals), uintptr(caller.Stack)
-	if caller.ViewOf == nil && jitLevelOf(caller).Live() != abi.LiveCall {
+	if caller.ViewOf == 0 && jitLevelOf(caller).Live() != abi.LiveCall {
 		if win, ok := r.jitRunWindow(j); ok {
 			wantWin, wantStack = win, w.stack
 		}
@@ -545,7 +545,7 @@ func jitNextNoView(r *Runtime) error {
 	if s.ctxTop >= len(s.ssaCtxs) {
 		return nil
 	}
-	if run := (*abi.Context)(s.ssaCtxs[s.ctxTop].ViewOf); run != nil {
+	if run := jitViewRunCtx(s.ssaCtxs[s.ctxTop]); run != nil {
 		return fmt.Errorf("context %d, the next free one, is a view of a level of the run in context %d", s.ctxTop, jitLevelOf(run).Index())
 	}
 	return nil
@@ -566,7 +566,7 @@ func jitRunsNotViews(r *Runtime) error {
 		if c.Native == 0 && (i >= len(s.regRuns) || s.regRuns[i].f == nil) {
 			continue
 		}
-		run := (*abi.Context)(c.ViewOf)
+		run := jitViewRunCtx(c)
 		if run == nil {
 			return nil
 		}
@@ -601,7 +601,7 @@ func jitResumesInFrame(r *Runtime, run *abi.Context, base int) error {
 // does not scan and may free the objects of (jitViewEnded).
 func jitLeftNoView(c *abi.Context) error {
 	switch {
-	case c.ViewOf != nil:
+	case c.ViewOf != 0:
 		return fmt.Errorf("context %d, whose level ended, is left a view", c.Level)
 	case c.Argc != 0 || c.Args != [len(c.Args)]abi.GoArg{}:
 		return fmt.Errorf("context %d, whose level ended, holds its arguments, %d of them", c.Level, c.Argc)
@@ -930,7 +930,7 @@ func jitWalkBreakForTest(t *testing.T, r *Runtime, seen map[*jitRegEntry][]*abi.
 		if cl := r.jitCtxClosure(c); cl == nil || cl.fn.Generator {
 			continue
 		}
-		if run := (*abi.Context)(c.ViewOf); run != nil {
+		if run := jitViewRunCtx(c); run != nil {
 			// The lowest view of a run whose top's and its caller's alone
 			// Go made (jitTopViews): its caller has none, to check its
 			// record against.

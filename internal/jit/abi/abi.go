@@ -679,12 +679,14 @@ type Context struct {
 	ExitInlines, ExitInlineFirst uint64
 	// ViewOf is, in a context Go fills as its view of a native callee's
 	// level (no native code runs in it since every level runs in the
-	// context it was entered with), the context native code runs the level
-	// in, whose transit words Go copied into the view and copies back
-	// (the VM's jitLevelViews); nil in any other: in one native code runs
-	// in, and in one whose level has ended, which native code may be
-	// entered in next (the VM's jitViewEnded).
-	ViewOf unsafe.Pointer
+	// context it was entered with), the index plus one of the context
+	// native code runs the level in (its Level), whose transit words Go
+	// copied into the view and copies back (the VM's jitLevelViews): an
+	// index, not a pointer, as Go names a run's context wherever it keeps
+	// it across a run past it. 0 in any other: in one native code runs in,
+	// and in one whose level has ended, which native code may be entered
+	// in next (the VM's jitViewEnded).
+	ViewOf uint64
 	// ResumeBase is where the frame of a native callee Go finished began
 	// (its window's index), which the resume routine (mir's resumeCall)
 	// puts the stack's top back at: a transit word Go writes, not the

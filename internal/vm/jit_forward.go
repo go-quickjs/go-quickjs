@@ -103,7 +103,7 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 			}
 		}
 	}
-	if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == nil && r.jitRegRunCallee(ctx) {
+	if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == 0 && r.jitRegRunCallee(ctx) {
 		f := r.jitFrameOf(ctx)
 		if f == nil || f.Header[abi.LevelArgc] < 0 || jitExpanded(ctx, f) {
 			return false
@@ -119,7 +119,7 @@ func (r *Runtime) jitForwardPlain(ctx *abi.Context) bool {
 		}
 		at := i + int(f.CallRegs)
 		args = r.stack[at : at+n : at+n]
-	} else if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == nil {
+	} else if jitLevelOf(ctx).Live() == 0 && ctx.ViewOf == 0 {
 		in := ctx.In
 		if in == nil || in.RootArgc > uint64(len(in.RootArgs)) {
 			return false

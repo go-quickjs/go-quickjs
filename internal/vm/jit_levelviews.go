@@ -208,7 +208,7 @@ func jitSetView(v, run *abi.Context, lv jitViewLevel, st uintptr) {
 	jitLevelOf(v).SetLocals(lv.window)
 	jitLevelOf(v).SetStack(lv.region)
 	jitLevelOf(v).SetCode(id)
-	v.ViewOf = unsafe.Pointer(run)
+	v.ViewOf = jitLevelOf(run).Index() + 1
 	v.CallState = st
 }
 
@@ -518,9 +518,9 @@ func (r *Runtime) jitViewsTop(idx int) int {
 	if idx >= len(s.viewRuns) {
 		return idx
 	}
-	vr, run := &s.viewRuns[idx], unsafe.Pointer(s.ssaCtxs[idx])
+	vr := &s.viewRuns[idx]
 	k := vr.top
-	for k >= vr.from && k > idx && k < len(s.ssaCtxs) && (s.ssaCtxs[k].ViewOf != run || jitLevelOf(s.ssaCtxs[k]).Live() != abi.LiveCall) {
+	for k >= vr.from && k > idx && k < len(s.ssaCtxs) && (s.ssaCtxs[k].ViewOf != uint64(idx)+1 || jitLevelOf(s.ssaCtxs[k]).Live() != abi.LiveCall) {
 		k--
 	}
 	if k < vr.from || k <= idx {
@@ -543,7 +543,7 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 		return
 	}
 	for i := vr.from; i <= vr.top && i < len(s.ssaCtxs); i++ {
-		if v := s.ssaCtxs[i]; i > idx && v.ViewOf == unsafe.Pointer(run) {
+		if v := s.ssaCtxs[i]; i > idx && v.ViewOf == uint64(idx)+1 {
 			jitViewEnded(v)
 		}
 	}
@@ -561,7 +561,7 @@ func (r *Runtime) jitViewsGone(run *abi.Context) {
 // (jitViewBack), which went on with another level's operands' first.
 func jitViewEnded(v *abi.Context) {
 	jitLevelOf(v).SetLive(0)
-	v.ViewOf = nil
+	v.ViewOf = 0
 	// Its arguments and its call's operands, copies of the level's words
 	// the collector does not scan (abi.GoArg's Ref): cleared, so that no
 	// word left in a context names what the collector frees later
@@ -714,7 +714,7 @@ func jitTypeHasPointers(t reflect.Type) bool {
 // the call's status, where it goes on, the level's window and operands'
 // first -- where v is a view (jitLevelViews).
 func jitViewBack(v *abi.Context) {
-	run := (*abi.Context)(v.ViewOf)
+	run := jitViewRunCtx(v)
 	if run == nil {
 		return
 	}
@@ -732,6 +732,19 @@ func jitViewBack(v *abi.Context) {
 	jitLevelOf(run).SetStack(jitLevelOf(v).Stack())
 	// Native code goes on: the levels are its own again, not the views'.
 	(*Runtime)(run.Host).jitViewsGone(run)
+}
+
+// jitViewRunCtx is the context of the run whose level v is Go's view of
+// (ViewOf), nil for none.
+func jitViewRunCtx(v *abi.Context) *abi.Context {
+	if v.ViewOf == 0 {
+		return nil
+	}
+	s := (*Runtime)(v.Host).jit
+	if i := v.ViewOf - 1; i < uint64(len(s.ssaCtxs)) {
+		return s.ssaCtxs[i]
+	}
+	return nil
 }
 
 // jitViewBackRun is jitViewBack of the views Go made of run's levels
@@ -771,7 +784,7 @@ func (r *Runtime) jitResumeIn(run, callee *abi.Context) *abi.Context {
 	}
 	// The level goes on natively in run, a view no more where it was one:
 	// the levels it calls are its views' (jitLevelViews).
-	run.ViewOf = nil
+	run.ViewOf = 0
 	base := int(jitLevelOf(callee).Base())
 	run.ResumeBase, run.RetValue = jitLevelOf(callee).Base(), callee.RetValue
 	// How a call of next the callee was ended (abi.Context's GenObject,
@@ -798,7 +811,7 @@ func (r *Runtime) jitResumeIn(run, callee *abi.Context) *abi.Context {
 // top level's view where the run's context ctx holds a native callee's
 // (jitLevelViews), else ctx.
 func (r *Runtime) jitTopView(ctx *abi.Context) *abi.Context {
-	if ctx.ViewOf != nil {
+	if ctx.ViewOf != 0 {
 		return ctx
 	}
 	idx := int(jitLevelOf(ctx).Index())

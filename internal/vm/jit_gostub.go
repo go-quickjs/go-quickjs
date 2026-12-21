@@ -78,7 +78,7 @@ func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context
 	if r.jit.bridged != 0 {
 		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
 		r.jitBridgeTakeAll(ctx)
-		if ctx.ViewOf == nil {
+		if ctx.ViewOf == 0 {
 			// A routine's call that does not rebind (jitStubEnter): the
 			// take made views of the run's levels, its context its own
 			// level's words again, and native code goes on in the top
@@ -201,7 +201,7 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 // threw to the frame's handler (abi.GoCaught); Fail bytes past, where it
 // did not otherwise.
 func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok, rare bool) uintptr {
-	if !ok || rare || ctx.ViewOf != nil {
+	if !ok || rare || ctx.ViewOf != 0 {
 		return jitStubDoneSlow(ctx, st, back, ok)
 	}
 	ctx.GoStatus = 0
@@ -217,7 +217,7 @@ func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok, rare b
 // operation makes no view end in jitStubDone, inlined.
 func jitStubDoneViews(ctx *abi.Context, st *abi.GoCallState, back uintptr, made uint64, ok bool) uintptr {
 	ctx.C2Give()
-	if ctx.ViewOf == nil {
+	if ctx.ViewOf == 0 {
 		// Views made since the call began (jitState's viewsMade, which
 		// made counts as it began): the level's view what the operation
 		// read made.
@@ -237,7 +237,7 @@ func jitStubDoneViews(ctx *abi.Context, st *abi.GoCallState, back uintptr, made 
 func jitStubDoneSlow(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok bool) uintptr {
 	ctx.C2Give()
 	to := jitStubEnd(ctx, st, back, ok)
-	if ctx.ViewOf != nil {
+	if ctx.ViewOf != 0 {
 		jitViewBack(ctx)
 	}
 	return to
@@ -583,7 +583,7 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 // built-in no leaf jitGoCallPlain makes, the level not the run's own. A
 // call jitRegGoCallFromRun leaves goes jitCallGo's way.
 func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr, o *Object, fd *funcData) uintptr {
-	if ctx.ViewOf != nil {
+	if ctx.ViewOf != 0 {
 		return jitCallGo(ctx, st, back)
 	}
 	s := r.jit
@@ -676,7 +676,7 @@ func (r *Runtime) jitCallLevel(ctx *abi.Context) (int, *jitRegRun) {
 	s := r.jit
 	lv := jitLevelOf(ctx)
 	idx := int(lv.Index())
-	if ctx.ViewOf != nil || lv.Live() != 0 || ctx.Native != 0 || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+	if ctx.ViewOf != 0 || lv.Live() != 0 || ctx.Native != 0 || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 		return 0, nil
 	}
 	run := &s.regRuns[idx]

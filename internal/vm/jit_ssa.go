@@ -2352,7 +2352,7 @@ func jitHostCall(ctx *abi.Context) bool {
 			jitCharCode(ctx)
 			return true
 		}
-		if ctx.ViewOf == nil && r.jit.bridged == 0 {
+		if ctx.ViewOf == 0 && r.jit.bridged == 0 {
 			switch op {
 			case ssa.GoCall:
 				// A call of a function, a method, a property's read or write --
@@ -2982,7 +2982,7 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 	s := r.jit
 	idx := int(jitLevelOf(ctx).Index())
-	if ctx.ViewOf == nil && jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && s.viewRunsUp == 0 &&
+	if ctx.ViewOf == 0 && jitLevelOf(ctx).Live() == 0 && ctx.Native == 0 && s.viewRunsUp == 0 &&
 		idx < len(s.regRuns) && s.regRuns[idx].win != 0 && s.ssaCtxs[idx] == ctx &&
 		uintptr(jitLevelOf(ctx).Locals()) == s.regRuns[idx].win {
 		// The run's own level, with no view standing: go straight to its
@@ -3003,7 +3003,7 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 		}
 		return r.jitRegGoCall(ctx, idx)
 	}
-	if ctx.ViewOf == nil {
+	if ctx.ViewOf == 0 {
 		// A native callee's call of a function, from the run's context:
 		// with no view of any level (jitRegGoCallFromRun).
 		if ok, handled := r.jitRegGoCallFromRun(ctx); handled {
@@ -7145,7 +7145,7 @@ func (r *Runtime) jitContextArgs(c *abi.Context) []Value {
 	if args, ok := r.jitArgArea(c); ok {
 		return args
 	}
-	if jitLevelOf(c).Live() == 0 && c.ViewOf == nil && c.In != nil {
+	if jitLevelOf(c).Live() == 0 && c.ViewOf == 0 && c.In != nil {
 		return jitRootArgsView(c, min(int(c.In.RootArgc), len(c.In.RootArgs)))
 	}
 	return jitArgsView(c, min(int(c.Argc), len(c.Args)))

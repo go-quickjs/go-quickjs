@@ -115,7 +115,7 @@ func TestJITEndedViewHoldsNoWords(t *testing.T) {
 		},
 	} {
 		jitLevelOf(v).SetLive(abi.LiveCall)
-		v.ViewOf, v.Argc = unsafe.Pointer(run), 1
+		v.ViewOf, v.Argc = jitLevelOf(run).Index()+1, 1
 		v.Args[0], v.GoArgs[len(v.GoArgs)-1] = abi.GoArg{Num: 1}, abi.GoArg{Num: 1}
 		if jitLeftNoView(v) == nil {
 			t.Fatal("a view passes for none")

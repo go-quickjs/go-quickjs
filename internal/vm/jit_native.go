@@ -3397,6 +3397,9 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 		s.noContext++
 		return jitStretch{}, false
 	}
+	if r.jitTest.moveRuns {
+		r.jitMoveRuns(idx)
+	}
 	top := s.ctxTop
 	s.ctxTop = idx + 1
 	e.runs++
@@ -3727,6 +3730,9 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	ended := &s.regRuns[idx]
 	ended.f, ended.c, ended.e, ended.by, ended.win = nil, nil, nil, nil, 0
 	s.ctxTop = top
+	if len(s.movedRuns) != 0 {
+		r.jitMoveBack(idx)
+	}
 	if top == 0 && s.calleeFrame.cl != nil {
 		// No native code runs now, nor a call of Go it made: the stand-in
 		// frame such a call of a callee's was made on (jitRegFrameRun),

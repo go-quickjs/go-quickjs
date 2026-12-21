@@ -260,7 +260,7 @@ func (s *jitState) regCalledBelowWalk(fn *bytecode.Function, limit int) bool {
 	bound := math.MaxInt
 	if limit < len(s.ssaCtxs) {
 		c := s.ssaCtxs[limit]
-		if w, ok := r.jitRunWindow(limit); ok && c.ViewOf == nil && jitLevelOf(c).Live() == 0 {
+		if w, ok := r.jitRunWindow(limit); ok && c.ViewOf == 0 && jitLevelOf(c).Live() == 0 {
 			// A run's own level, by its window as Go entered it, not its
 			// context's words, which at a call of Go its native callee
 			// made with no view are the callee's (jitRegGoCallFromRun).
