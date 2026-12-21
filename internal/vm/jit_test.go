@@ -2210,6 +2210,29 @@ func TestJITArenaMappings(t *testing.T) {
 	}
 }
 
+// Keep the arena reachable after close. Its cleanup cannot run, but
+// even a spare being filled must give its range back.
+func TestJITClosedArena(t *testing.T) {
+	// Serial: waits for the spare writer against a deadline.
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	if _, err := r.Run(compileForTest(t, `function inc(n) { return n + 1 } inc(1); inc(2); inc(3)`)); err != nil {
+		t.Fatal(err)
+	}
+	a := r.jit.arena
+	if a.Ranges() == 0 {
+		t.Fatal("no range reserved")
+	}
+	r.Close()
+	r.ReleaseClosed()
+	for deadline := time.Now().Add(10 * time.Second); a.Ranges() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("closed runtime kept %d ranges and %d chunks", a.Ranges(), a.Chunks())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	runtime.KeepAlive(a)
+}
+
 func TestJITRuntimeOptIn(t *testing.T) {
 	t.Parallel()
 	p := compileForTest(t, jitSumSource)

@@ -29,6 +29,11 @@ func TestReserveApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// No code has been placed, but the reservation owns the range.
+	a.ReleaseEmpty()
+	if a.Ranges() == 0 {
+		t.Fatal("lost the range of an open reservation")
+	}
 	page := uintptr(os.Getpagesize())
 	var codes [][]byte
 	var made []uintptr

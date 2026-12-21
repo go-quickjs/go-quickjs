@@ -526,3 +526,65 @@ func TestArenaApartRollback(t *testing.T) {
 		}
 	}
 }
+
+// A runtime lets its arena go while a background job can still place
+// code. Never unmap a live chunk or its reservation. An empty arena
+// gives back its ranges and can be used again.
+func TestArenaReleaseEmpty(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	a := NewArena()
+	for range 2 {
+		r := placeRaw(t, a, chunkCode(0x41))
+		waitFill(t, a)
+		a.ReleaseEmpty()
+		if word, ok := a.CodeWord(r.Base()); !ok || word != 0x4141414141414141 {
+			t.Fatalf("live code after release: %#x, %v", word, ok)
+		}
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+		a.ReleaseEmpty()
+		a.ReleaseEmpty()
+		if a.Ranges() != 0 || committedOf(a) != 0 {
+			t.Fatalf("empty arena kept %d ranges, %d committed bytes", a.Ranges(), committedOf(a))
+		}
+	}
+}
+
+// Hold a spare's writer while the runtime closes. A later placement
+// must cancel the release before the writer goes on.
+func TestArenaReleaseWhileFilling(t *testing.T) {
+	t.Parallel()
+	if !Supported() || !prefaults {
+		t.Skip("no spare chunks")
+	}
+	for _, reuse := range []bool{false, true} {
+		a := NewArena()
+		gate := make(chan struct{})
+		a.mem.fillGate = gate
+		a.Prefill()
+		a.ReleaseEmpty()
+		var r *RawCode
+		if reuse {
+			r = placeRaw(t, a, chunkCode(0x42))
+		}
+		close(gate)
+		waitFill(t, a)
+		if !reuse {
+			if a.Ranges() != 0 || committedOf(a) != 0 {
+				t.Fatal("writer kept an empty arena")
+			}
+			continue
+		}
+		if word, ok := a.CodeWord(r.Base()); !ok || word != 0x4242424242424242 {
+			t.Fatalf("new code after release: %#x, %v", word, ok)
+		}
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+		a.ReleaseEmpty()
+	}
+}

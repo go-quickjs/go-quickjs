@@ -33,9 +33,9 @@ import (
 // taken is one of them, so that placing code writes no page the first
 // time; a goroutine fills them ahead of the first placing (Prefill) and
 // after each taken (refill). A flush of the JIT's that finds none taken
-// since its last decommits them (DropIdleSpares). The range itself goes
-// when the arena does (runtime.AddCleanup): an arena is kept alive by
-// every code placed in it, which releases its own chunk.
+// since its last decommits them (DropIdleSpares). A closing runtime
+// gives back an empty arena's ranges (ReleaseEmpty). Otherwise they go
+// when the arena does (runtime.AddCleanup), once no code keeps it alive.
 
 // spareChunks is how many spare chunks an arena keeps.
 const spareChunks = 2
@@ -77,6 +77,9 @@ type arenaMem struct {
 	spares []chunkRef
 	// filling says the arena's goroutine fills spares.
 	filling bool
+	// drain asks the goroutine filling a spare to give the empty
+	// arena's ranges back when it stops. Taking a chunk cancels it.
+	drain bool
 	// released says the arena is gone (releaseRanges): its ranges given
 	// back, or, while its goroutine fills a spare, to be given back by
 	// the goroutine as it ends; done once they are.
@@ -183,17 +186,36 @@ func withRanges(a *Arena) *Arena {
 // (refill), which holds only m, never the arena.
 func releaseRanges(m *arenaMem) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.released = true
-	if m.filling {
-		m.mu.Unlock()
-		return
+	if !m.filling {
+		m.giveBack()
 	}
-	m.mu.Unlock()
-	m.giveBack()
 }
 
-// giveBack gives m's ranges back, once its arena is gone and no goroutine
-// fills them.
+// ReleaseEmpty gives back the ranges of an arena whose owner is closing,
+// if no code or reservation is in them, leaving a spare's goroutine to
+// finish its write first. A background job placing code later takes a
+// chunk under the same lock and can grow the arena anew.
+func (a *Arena) ReleaseEmpty() {
+	if a == nil {
+		return
+	}
+	m := a.mem
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(a.chunks) != 0 {
+		return
+	}
+	if m.filling {
+		m.drain = true
+	} else {
+		m.giveBack()
+	}
+}
+
+// giveBack returns the ranges once neither code nor a spare being
+// filled needs them. m.mu is held.
 func (m *arenaMem) giveBack() {
 	chunksMapped.Add(-m.committed)
 	sparesHeld.Add(-int64(len(m.spares)))
@@ -201,7 +223,11 @@ func (m *arenaMem) giveBack() {
 	for _, r := range m.rangesOf() {
 		_ = releaseCode(r.mem)
 	}
-	m.done.Store(true)
+	m.ranges.Store(nil)
+	m.drain = false
+	if m.released {
+		m.done.Store(true)
+	}
 }
 
 // takeChunks is n bytes of chunks, a whole number of them, committed and
@@ -209,6 +235,7 @@ func (m *arenaMem) giveBack() {
 // and the arena has one, else the first run of free chunks long enough,
 // in a range reserved for it where none has one. a.mem.mu is held.
 func (a *Arena) takeChunks(n int) ([]byte, error) {
+	a.mem.drain = false
 	k := n / chunkBytes
 	if m := a.mem; k == 1 && len(m.spares) > 0 {
 		c := m.spares[len(m.spares)-1]
@@ -335,10 +362,10 @@ func (a *Arena) Prefill() {
 // refill starts the arena's goroutine where it has room for spares and
 // none runs: it commits free chunks of its ranges and writes their pages
 // until the arena has spareChunks spares, its ranges no free chunk, or the
-// arena is gone. It holds m alone, never the arena, so that the arena may
-// go while it works: it then ends at its next look, and gives the ranges
-// back itself, after the chunk it was filling (releaseRanges). m.mu is
-// held.
+// arena is gone or its runtime closed. It holds m alone, never the arena,
+// so that the arena may go while it works: it then ends at its next look,
+// and gives the ranges back itself, after the chunk it was filling
+// (releaseRanges, ReleaseEmpty). m.mu is held.
 func (m *arenaMem) refill() {
 	if !prefaults || m.filling || m.released || len(m.spares) >= spareChunks {
 		return
@@ -352,7 +379,7 @@ func (m *arenaMem) fill() {
 	for {
 		m.mu.Lock()
 		c := chunkRef{i: -1}
-		if !m.released && len(m.spares) < spareChunks {
+		if !m.released && !m.drain && len(m.spares) < spareChunks {
 			for _, r := range m.rangesOf() {
 				if i := r.freeRun(1); i >= 0 {
 					c = chunkRef{r, i}
@@ -362,12 +389,8 @@ func (m *arenaMem) fill() {
 			}
 		}
 		if c.i < 0 {
-			m.filling = false
-			gone := m.released
+			m.finishFill()
 			m.mu.Unlock()
-			if gone {
-				m.giveBack()
-			}
 			return
 		}
 		gate := m.fillGate
@@ -376,7 +399,7 @@ func (m *arenaMem) fill() {
 			<-gate
 		}
 		m.mu.Lock()
-		gone := m.released
+		gone := m.released || m.drain
 		m.mu.Unlock()
 		mem := c.r.chunk(c.i, 1)
 		var err error
@@ -388,20 +411,18 @@ func (m *arenaMem) fill() {
 			}
 		}
 		m.mu.Lock()
-		if gone || err != nil || m.released {
-			// The arena gone meanwhile, its ranges are given back whole:
-			// the chunk committed, or not, goes with them.
+		if gone || err != nil || m.released || m.drain {
+			// The arena gone or closed meanwhile, its ranges are given back
+			// whole: the chunk committed, or not, goes with them. Where a
+			// chunk taken since has cancelled the release, the chunk is free
+			// again and the next taken fills the spares.
 			if err == nil && !gone {
 				m.committed += int64(len(mem))
 				chunksMapped.Add(int64(len(mem)))
 			}
 			c.r.state[c.i] = chunkFree
-			m.filling = false
-			gone = m.released
+			m.finishFill()
 			m.mu.Unlock()
-			if gone {
-				m.giveBack()
-			}
 			return
 		}
 		m.committed += int64(len(mem))
@@ -410,6 +431,14 @@ func (m *arenaMem) fill() {
 		m.spares = append(m.spares, c)
 		sparesHeld.Add(1)
 		m.mu.Unlock()
+	}
+}
+
+// finishFill ends the spare's work under m.mu.
+func (m *arenaMem) finishFill() {
+	m.filling = false
+	if m.released || m.drain {
+		m.giveBack()
 	}
 }
 

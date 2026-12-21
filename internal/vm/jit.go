@@ -3192,6 +3192,7 @@ func (r *Runtime) releaseJIT() {
 	// conversion there called, say -- which goes on with that code's
 	// stretches when the instruction is done.
 	if len(r.jit.regCache) == 0 && r.jit.ctxTop == 0 && len(r.jit.regRetired) == 0 {
+		r.jit.arena.ReleaseEmpty()
 		r.jit = nil
 	}
 }

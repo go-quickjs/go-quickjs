@@ -7474,9 +7474,13 @@ executable memory, the runtime marks the JIT unavailable for good.
   is mapped whole at its making and committed by first touch). A goroutine
   of the arena's makes its spares ahead of the first placing and after each
   taken; a flush of the JIT's that finds none taken since its last
-  decommits them (`Arena.DropIdleSpares`). The range goes with the arena,
-  which every code placed in it keeps alive (`runtime.AddCleanup`). The
-  arena locks, since a cleanup can release code on another goroutine.
+  decommits them (`Arena.DropIdleSpares`). A closing runtime gives back
+  its arena's ranges if no code or reservation remains (`Arena.ReleaseEmpty`).
+  A goroutine filling a spare finishes the release after its last write.
+  A background compile taking a chunk meanwhile cancels that release.
+  Otherwise the ranges go with the arena, which every code placed in it
+  keeps alive (`runtime.AddCleanup`). Placements and releases take the
+  same lock.
 - Windows flushes the instruction cache with `FlushInstructionCache`.
 - Darwin uses `ic ivau` with barriers, over 64-byte lines: Apple's data
   caches are coherent with instruction fetch, and reading `CTR_EL0` traps
