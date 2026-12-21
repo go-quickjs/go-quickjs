@@ -502,3 +502,62 @@ mk0(1); mk0(1); mk1(1); mk1(1); mk2(1); mk2(1); mk3(1); mk3(1); mk4(1); mk4(1);`
 		}
 	}
 }
+
+// TestBridgeArgsTransit has a run's level read its arguments -- by index
+// and by length -- after the level the bridge entered beneath its call
+// into the handlers (linkIn's, of a function with a with statement, which
+// has no optimized code) was given its own kept arguments (the context's
+// Argc and Args, bridgeIn's): those words are transit, written for the
+// entered code's entry and dead after it, Go reading a level's arguments
+// from its frame's argument area, so a context a run shared with the
+// levels the bridge enters in it would need to keep none of them for its
+// other users. The interpreter's answer, idle and marking, with calls by
+// linkIn and levels the bridge entered.
+func TestBridgeArgsTransit(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+function inner(x, y, z) { var s = 0; for (var i = 0; i < arguments.length; i++) s += arguments[i]; return s }
+function mkw(k) { var env = { k: k }; with (env) { return inner(k, k + 1, k + 2, k + 3, k + 4) } }
+function outer(a, b, c) { var t = mkw(a); return t + arguments.length + arguments[0] + arguments[2] + arguments[3].length }
+function drive(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i, i * 2, i * 3, "x"); return s }`
+	want := bridgeStackReference(t, setup, `"" + drive(600)`)
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.jitStress = jitStressConfig{}
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Run(compileForTest(t, `drive(50)`)); err != nil {
+				t.Fatal(err)
+			}
+			links0, _, _ := r.JITLinkCounts()
+			bridged0, _, _ := r.JITBridgeCounts()
+			args := len(r.argStack)
+			v, err := r.Run(compileForTest(t, `"" + drive(600)`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			bridgeStackEmptyForTest(t, r, args)
+			links, _, _ := r.JITLinkCounts()
+			bridged, _, _ := r.JITBridgeCounts()
+			if links-links0 < 500 || bridged-bridged0 < 500 {
+				t.Errorf("calls by linkIn %d, levels entered by the bridge %d: want 500 of each", links-links0, bridged-bridged0)
+			}
+		})
+	}
+}
