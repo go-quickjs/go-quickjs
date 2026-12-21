@@ -4989,12 +4989,32 @@ the bridge's own cost, below).
     not bundle this case either. Before an at-start rule for such pairs,
     each emitter is to be checked for a result written before every
     operand is read (lowerings of more than one instruction), which
-    must keep the closed rule. *Deferred behind item 17, not dropped:*
-    a whitelist first -- the three-operand AVX float operations and the
-    int32 sum and difference, each emitter's reading of its operands
-    before it writes its result asserted by a test -- judged by the
-    moves it takes out of the loop micro-benchmarks' and the suites' hot
-    loops, and landed where it removes moves at no measurable cost.
+    must keep the closed rule. *Done:* a phi and an input made of it
+    at its last use join one group where they meet at that position
+    alone and the input's operation may take the dying operand's
+    register (mir's `reusableOperands`, the list the scan frees a dying
+    operand's register at the result's start by, and the checker
+    allows): `allocate`'s `touches`. TestJITAccumulatorOps runs every
+    such operation as a loop's accumulator, either operand, its answers
+    the interpreter's; TestMirAccumulatorsShareRegisters holds those
+    loops to no move on their edges. asm_dot's loop has no move in the
+    current code (amd64's SSE `addsd` in place, arm64 alike). Moves on
+    the edges inside loops, of the compiles' code: the micro-benchmarks'
+    542 to 458, Are We Fast Yet's 91 to 83, Octane's 2,239 to 2,202,
+    V8's 122 to 119, spills unchanged. Worse: try_throw's entry edge,
+    run once an entry, a swap of three moves (its loop's moves 3 to 2:
+    two phis take the counter's value, the caught e's joined the sum's
+    group); box2d.js:288's two branches into a merge of two doubles,
+    two moves each, whose group's register a joined group took. The
+    group pool grows once, by four times the members, at its first
+    overflow: a sum carried through 400 loops in a row is one group of
+    1,424, its hints phase 381 KB where it was 283 KB (733 KB with
+    Go's growth). On a Ryzen 5 3600 (JIT, four placements, over item
+    17): micro 0.999 by the geometric mean, none 3% slower at every
+    placement, try_throw -12.2%, async_busy -10.4%, closure_make -5.0%;
+    V8 -0.3%, Octane -0.1%, Are We Fast Yet +0.1%, Web Tooling +0.1%
+    steady and -0.3% first; `-jitcompile` per value -1.5 to +1.5%, the
+    hints phase +2.3 to +4.8%.
 17. **A loop's invariants loaded at an entry into the loop:** a loop
     entered at more than its header -- a function compiled with an
     entry after a call in the loop's body -- merges each value it does

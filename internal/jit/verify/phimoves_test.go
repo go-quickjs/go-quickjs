@@ -192,7 +192,10 @@ func TestMirPhisCoalesced(t *testing.T) {
 	// the allocator now spills by which as well as by how many -- and the
 	// loops' traffic (loopTraffic) 8,199 where it was 18,843, the inner
 	// loops' turns 9 instructions and 9 memory operands fewer in
-	// f(a,n)'s. The traffic is what the bound holds.
+	// f(a,n)'s. The traffic is what the bound holds. With a phi and an
+	// input made of it at its last use joined where they meet there alone
+	// (mir's allocate, touches): 34, 12, 26, traffic 1,243, where they were
+	// 38, 14, 26 and 1,277.
 	if total > 108 || loops > 76 || spills > 30 || traffic > 8400 {
 		t.Errorf("%d edge moves, %d into loop headers, %d values spilled, loop traffic %d: want at most 108, 76, 30, 8400", total, loops, spills, traffic)
 	}
@@ -210,7 +213,9 @@ func TestMirPhisCoalesced(t *testing.T) {
 	// of the for...of loops in their slots (above), 98 on 102: the edges
 	// leaving each inner loop for the outer loop's header, taken once an
 	// outer turn, load two of them back through a register, three moves
-	// on f(a,n)'s; the inner loops' edges move what they moved.
+	// on f(a,n)'s; the inner loops' edges move what they moved. With a
+	// phi and an input made of it at its last use joined (above), 22 on
+	// 90, where they were 30.
 	t.Logf("peeled: %d moves on %d edges inside loops", inLoop, inLoopEdges)
 	if inLoopEdges == 0 || inLoop*102 > 98*inLoopEdges {
 		t.Errorf("peeled: %d moves on %d edges inside loops: want at most 98 on 102", inLoop, inLoopEdges)

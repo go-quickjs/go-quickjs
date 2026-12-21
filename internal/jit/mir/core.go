@@ -4063,11 +4063,24 @@ func (c *core) allocate() error {
 	// frame, which is past 4 KB (TestScanFrame).
 	sc := &c.scanSt
 	*sc = scanState{c: c, gm: gm, pool: pool, rec: rec, phiOf: phiOf, inOrder: inOrder, iv: iv, ranges: ranges, rref: rref, hasHoles: hasHoles}
+	// touches reports whether member x's interval ends where member w's
+	// begins, at w's definition, which reads x as an operand whose register
+	// its result may take (reusableOperands): the scan frees a dying
+	// operand's register at its result's start, so the two may share one,
+	// as V8 bundles a phi with an input used at start
+	// (LiveRangeBundle::TryAddRange). Checked as closed intervals, a phi
+	// and the input made of it at its last use had met at that one
+	// position and stayed in groups apart, a move on the loop's edge
+	// wherever the hints did not give them one register anyway: of the
+	// micro-benchmarks' 542 moves on edges inside loops, 84.
+	touches := func(x, w uint32) bool {
+		return gm[x].end == gm[w].start && slices.Contains(c.reusableOperands(iv[mem[w]].v), iv[mem[x]].v)
+	}
 	kept := pairs[:0]
 	keptD := pairD[:0]
 	var depthCount [4]int
 	for p := 0; p < len(pairs); p += 2 {
-		if mv, ma := pairs[p], pairs[p+1]; !sc.intervalsOverlap(int(mem[mv]), int(mem[ma])) {
+		if mv, ma := pairs[p], pairs[p+1]; !sc.intervalsOverlap(int(mem[mv]), int(mem[ma])) || touches(uint32(mv), uint32(ma)) || touches(uint32(ma), uint32(mv)) {
 			kept = append(kept, mv, ma)
 			d := pairD[p/2]
 			keptD = append(keptD, d)
@@ -4105,14 +4118,20 @@ func (c *core) allocate() error {
 			groupHole[i] = rref[mem[i]].n >= 2
 		}
 	}
-	// overlap reports whether a member of group rb meets one of group ra.
+	// overlap reports whether a member of group rb meets one of group ra,
+	// but where one touches the other (touches): the member of ra that
+	// begins where w ends, its operand, leaves the one before it to meet
+	// w.
 	overlap := func(ra, rb int) bool {
 		if !hasHoles || (!groupHole[ra] && !groupHole[rb]) {
 			in := sc.members(ra)
 			for _, w := range sc.members(rb) {
 				s, e := w>>32, uint64(gm[uint32(w)].end)
 				i, _ := slices.BinarySearch(in, e<<32|math.MaxUint32)
-				if i > 0 && uint64(gm[uint32(in[i-1])].end) >= s {
+				if i > 0 && touches(uint32(w), uint32(in[i-1])) {
+					i--
+				}
+				if i > 0 && uint64(gm[uint32(in[i-1])].end) >= s && !touches(uint32(in[i-1]), uint32(w)) {
 					return true
 				}
 			}
@@ -4138,7 +4157,7 @@ func (c *core) allocate() error {
 					}
 					continue
 				}
-				if sc.intervalsOverlap(int(mem[ma]), idb) {
+				if !touches(ma, mb) && !touches(mb, ma) && sc.intervalsOverlap(int(mem[ma]), idb) {
 					return true
 				}
 			}
@@ -4171,7 +4190,13 @@ func (c *core) allocate() error {
 			// Room twice what it now holds, at the sc.pool's end.
 			at := len(sc.pool)
 			need := 2 * (na + nb)
-			sc.pool = slices.Grow(sc.pool, need)[:at+need]
+			if at+need > cap(sc.pool) {
+				// Once, room for every relocation to come: each group's
+				// room at least doubles at each, so that all of them
+				// append at most four times the members.
+				sc.pool = slices.Grow(sc.pool, max(need, 4*nm))
+			}
+			sc.pool = sc.pool[:at+need]
 			copy(sc.pool[at:], sc.members(rx))
 			gm[rx].off, gm[rx].room = int32(at), int32(need)
 		}

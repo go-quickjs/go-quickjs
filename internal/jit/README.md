@@ -4147,7 +4147,11 @@ reads the argument and writes the phi, where a phi that is its own argument
 moves nothing -- each weighed by how often it runs, 16 to the power of the
 loops holding it (at most three). A phi and its arguments are hinted to one
 register, and joined into a group where their intervals do not meet, so that
-a value carried round a loop keeps one. Where no register is free, the scan
+a value carried round a loop keeps one. They may also meet at a single
+position: where one ends at the other's definition, and that definition is
+an operation whose result may take the dying operand's register
+(`reusableOperands`, freed at the result's start). V8 bundles an input used
+at start the same way. Where no register is free, the scan
 spills the interval whose cost in a slot is least for what spilling it frees
 -- the rest of it, from the new interval's start, each position weighed as
 its block -- as LLVM's linear scan weighed intervals by their uses'
