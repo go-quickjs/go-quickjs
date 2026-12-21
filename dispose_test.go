@@ -67,6 +67,22 @@ func TestUsingDeclarations(t *testing.T) {
 		  (function () { using c = res("c"); return log.push("return") })();
 		  for (var i = 0; i < 2; i++) { using d = res("d" + i); if (i == 0) continue; break }
 		  log.join()`, "body,b,a,return,c,d0,d1"},
+		// The saved method sees the resource as it is at disposal. A write
+		// that used to be plain can now call a setter or throw.
+		{`function close() { "use strict"; this.count++ }
+		  var r = {count: 0, [Symbol.dispose]: close}, log = [];
+		  for (let i = 0; i < 100; i++) { using a = r }
+		  log.push(r.count);
+		  { using b = r;
+		    r[Symbol.dispose] = () => log.push("new");
+		    Object.defineProperty(r, "count", {
+		      get() { return 7 }, set(x) { log.push(this === r, x) }, configurable: true
+		    });
+		  }
+		  r[Symbol.dispose] = close;
+		  try { using c = r; Object.defineProperty(r, "count", {set: undefined}) }
+		  catch (e) { log.push(e.name) }
+		  log.join()`, "100,true,8,TypeError"},
 		// A for-of head is disposed of each iteration, a for head when the loop ends.
 		{`var log = []; var res = n => ({[Symbol.dispose]() { log.push(n) }});
 		  for (using x of [res(1), res(2)]) log.push("it");

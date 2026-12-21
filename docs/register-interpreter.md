@@ -1343,6 +1343,17 @@ no push and no pop.
   dispatch (`finShared`), and so is every clause inside it.
 - **The catch binding** is its slot's register, which the record names, or
   a temporary where nothing reads it.
+- **A using scope** is a finally clause that disposes of what the scope's
+  register holds (regcomp's `usingScope`, the VM's `usingScope`): one
+  object with the stack of resources, room for the first beside it. A
+  scope is empty once its last disposer has returned, and the realm keeps
+  one empty scope for the next block (`usingFree`), but for a frame that
+  can suspend, which gets one of its own: a register of a frame suspended
+  with resources held must not name a scope others use. An `await using`
+  scope's disposal is a loop of steps the awaits part (`usingStep`), whose
+  state is made when it begins (`disposeWalk`). A disposer of script is
+  called as a getter is (`callScriptMethod`), so that a short one runs
+  without a frame.
 
 ## Iteration
 

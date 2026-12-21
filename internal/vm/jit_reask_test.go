@@ -44,11 +44,12 @@ func reaskEntryForTest(r *Runtime, name string) *jitRegEntry {
 // nothing it was judged on changes (jitRegHostOnlySame): a disposer Go
 // calls at every turn of a using declaration's loop, its budget spent
 // every few calls, was refused at each budget's end -- microbench's
-// using_scope's, 20,971 times in a run.
+// using_scope's, 20,971 times in a run. Keep a running total as well
+// so the direct call cannot answer the disposer as a short leaf.
 func TestJITHostOnlyRefusedOnce(t *testing.T) {
 	r, s := reaskRuntimeForTest(t, `
-		var res = { count: 0 };
-		res[Symbol.dispose] = function dispose() { this.count++; };
+		var res = { count: 0, total: 0 };
+		res[Symbol.dispose] = function dispose() { this.count++; this.total += this.count; };
 		function loop(n) {
 			var s = 0;
 			for (var i = 0; i < n; i++) { using u = res; s = (s + i) | 0; }
@@ -63,6 +64,9 @@ func TestJITHostOnlyRefusedOnce(t *testing.T) {
 	res := r.global.getOwn(r.atoms.intern("res")).value().Object()
 	if n := res.getOwn(r.atoms.intern("count")).value().Number(); n != 4000 {
 		t.Fatalf("disposed %v times, want 4000", n)
+	}
+	if n := res.getOwn(r.atoms.intern("total")).value().Number(); n != 8002000 {
+		t.Fatalf("running total %v, want 8002000", n)
 	}
 	if s.hostRefusals == 0 {
 		t.Fatal("dispose was never refused for host operations alone: the test's shape changed")

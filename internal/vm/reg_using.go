@@ -83,7 +83,7 @@ func init() {
 				c.needsAwait = true
 				continue
 			}
-			v, err := r.call(res.method, res.value, nil)
+			v, err := r.callScriptMethod(res.method, res.value, nil)
 			if err != nil {
 				c.completion = r.suppress(c.completion, err)
 				if _, ok := err.(*Thrown); !ok {

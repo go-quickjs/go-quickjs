@@ -86,7 +86,7 @@ func (r *Runtime) getDisposeMethod(v Value, async bool) (Value, error) {
 		sync := m
 		return Obj(r.newNativeFunc("", 0, func(rt *Runtime, this Value, _ []Value) (Value, error) {
 			p := rt.newPromise()
-			if _, err := rt.call(sync, this, nil); err != nil {
+			if _, err := rt.callScriptMethod(sync, this, nil); err != nil {
 				if _, ok := err.(*Thrown); !ok {
 					return Undefined, err
 				}
@@ -143,7 +143,7 @@ func (r *Runtime) disposeResources(c *disposeCapability, completion error) error
 	c.stack = nil
 	for i := len(stack) - 1; i >= 0; i-- {
 		res := stack[i]
-		if _, err := r.call(res.method, res.value, nil); err != nil {
+		if _, err := r.callScriptMethod(res.method, res.value, nil); err != nil {
 			completion = r.suppress(completion, err)
 			if _, ok := err.(*Thrown); !ok {
 				return completion
@@ -181,7 +181,7 @@ func (r *Runtime) disposeResourcesAsync(c *disposeCapability, completion error, 
 				needsAwait = true
 				continue
 			}
-			v, err := r.call(res.method, res.value, nil)
+			v, err := r.callScriptMethod(res.method, res.value, nil)
 			if err != nil {
 				completion = r.suppress(completion, err)
 				if _, ok := err.(*Thrown); !ok {
