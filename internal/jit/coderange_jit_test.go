@@ -482,6 +482,15 @@ func TestArenaApartRollback(t *testing.T) {
 			return nil
 		}
 		first := placeRaw(t, a, make([]byte, 100))
+		// The chunk first took started the arena's goroutine that fills
+		// its spares (refill), whose readySpare makes a spare writable by
+		// a protect of its own: counted among the batch's, it took the
+		// count the third seal was to fail at -- failed in its place, the
+		// spare not made -- and the batch was placed, wherever the
+		// goroutine was still filling as the batch began (seen on
+		// windows). The batch itself starts none: its first and last
+		// codes go in the open chunk, its long code in chunks of its own.
+		waitFill(t, a)
 		a.mem.mu.Lock()
 		open, used, free := a.open, a.open.used, slices.Clone(a.open.free)
 		chunks := len(a.chunks)
