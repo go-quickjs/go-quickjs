@@ -946,6 +946,13 @@ func intPhiUses(f *Func, phis []*Value, cand []bool) bool {
 				case u.Op == OpPhi, u.Op == OpBoxF64 && a == x:
 				case a != x && a.Op == OpBoxF64 && u.Op == OpUnboxF64:
 					// Its box unboxed: the unboxing's uses are its own.
+				case a != x && a.Op == OpBoxF64 && u.Op == OpCall:
+					// Its box an argument of a call, which takes the value
+					// boxed whatever its type: V8 keeps such a phi a Word32
+					// and tags it at the call. Counted against, a loop's
+					// counter that a call in the loop is passed, or merged
+					// with a value one is (Permute's n1, i = n1), had been
+					// a double, its keys converted at every turn.
 				case u.Op == OpToInt32, u.Op == OpCmpF64:
 					wants[g] = true
 				case intKeyed(u.Op) && i == 1:

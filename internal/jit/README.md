@@ -2340,8 +2340,10 @@ every turn for its test. It is an int32 phi
 where an int32's conversion or a step reaches it, its uses want an int32
 -- a ToInt32, a comparison, an element's key (`intKeyed`'s accesses),
 truncated arithmetic, its own step -- and none in its loop wants a
-double (`intPhiUses`), and its
-loop's budget of seven general registers holds it, a phi read after its loop
+double (`intPhiUses`). Its box that a call takes as an argument is neither:
+the call takes the value boxed whatever the phi's type, as V8 tags a Word32
+at a call. Its
+loop's budget of seven general registers must also hold it, a phi read after its loop
 counting two, its interval having no holes (`intPhiBudgets`): amd64's code
 can hold seven values through a loop and lend two further registers to
 short arithmetic temporaries. It has thirteen SSE registers for values. A phi of
