@@ -163,6 +163,9 @@ func (r *Runtime) frameAt(i int) *frame {
 // Tooling's lebab ran 9 to 17% more instructions so.
 func (r *Runtime) jitMakeLazyFrames(i int) {
 	s := r.jit
+	if stackWalkCheck != nil {
+		stackWalkCheck(r)
+	}
 	if n := len(s.lazy); s.jitInL == 0 && (n == 0 || s.lazy[n-1].made || i >= s.lazy[n-1].end) {
 		for j := range s.lazyNative {
 			if ln := &s.lazyNative[j]; !ln.made {

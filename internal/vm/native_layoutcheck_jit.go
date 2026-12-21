@@ -200,8 +200,8 @@ func init() {
 		unsafe.Offsetof((*iterState)(nil).next) != 16 ||
 		unsafe.Offsetof((*iterState)(nil).released) != 52 ||
 		unsafe.Offsetof((*jitBridgeEntry)(nil).base) != 40 ||
-		unsafe.Offsetof((*jitBridgeEntry)(nil).cl) != 0 ||
 		unsafe.Offsetof((*jitBridgeEntry)(nil).ctor) != 24 ||
+		unsafe.Offsetof((*jitBridgeEntry)(nil).e) != 0 ||
 		unsafe.Offsetof((*jitBridgeEntry)(nil).edges) != 8 ||
 		unsafe.Offsetof((*jitBridgeEntry)(nil).framed) != 32 ||
 		unsafe.Offsetof((*jitBridgeEntry)(nil).kept) != 16 ||

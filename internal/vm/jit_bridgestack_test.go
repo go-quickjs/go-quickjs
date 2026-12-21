@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -236,6 +237,686 @@ function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += mk(i)(i) + [i, 
 	}
 	if s.bridgeTakes[0]+s.bridgeTakes[1] == 0 {
 		t.Error("Go took no level over")
+	}
+}
+
+// bridgeTailSetup is the tail-call cases' script: down calls, from the
+// handlers (it is refused), a fresh closure g each time, whose code the
+// bridge enters in the context a callback Go entered (dirty, strict code
+// with a call in tail position) has just left its TailFrame and FrameThis
+// in, at a depth of 0 or past tailCallDepth (d): g calls itself in tail
+// position, then calls in tail position another optimized function, a
+// function the interpreter runs (a with), a built-in, and the optimized
+// one through call and apply -- strict code's, whose calls in tail
+// position give their frame up (regTail). Past tailCallDepth g's frame is
+// given to the callee's code natively where it has some, after which
+// nothing holds g's closure but what holds the callee's; other's call of
+// Go takes the level over, where the bridge stack's check holds its entry
+// to its window. deep runs g's calls of itself a hundred thousand frames
+// deep from there, which only frames given up let end without a
+// RangeError, as in the interpreter.
+const bridgeTailSetup = `
+function other(x) { var t = 0; for (var j = 0; j < 2; j++) t += j; return x + t + Object.keys({ a: x }).length }
+function dirty(v) { "use strict"; var t = 0; for (var j = 0; j < 4; j++) t += j; return other(v + t) }
+function w(x) { var env = { x: x }; with (env) { return x + 1 } }
+function mk(k) {
+	"use strict";
+	return function g(x, d) {
+		var t = 0;
+		for (var j = 0; j < 2; j++) t += j;
+		if (d <= 0) {
+			switch (k % 6) {
+			case 0: return other(x + t);
+			case 1: return w(x + t);
+			case 2: return Math.max(x + t, k);
+			case 3: return other.call(null, x + t);
+			case 4: return other.apply(null, [x + t]);
+			default: return x + t + k;
+			}
+		}
+		return g(x + 1, d - 1);
+	};
+}
+function down(n, d, r) { if (d > 0) return 1 + down(n, d - 1, r); var s = 0; for (var i = 0; i < n; i++) { s += [i].map(dirty)[0]; s += mk(i)(i, i % 3 === 0 ? r : i % 3) } return s }
+function drive(n) { return "" + down(n, 0, 2) + "," + down(n, 40, 2) + "," + down(4, 40, 100000) }`
+
+// TestBridgeTailCalls has the bridge enter code whose function makes
+// calls in tail position (bridgeTailSetup), shallow and deep, of every
+// kind of callee: the interpreter's answers, idle and while the collector
+// marks, the bridge stack and the argument stack as they began, the
+// calls entered by the bridge, and levels Go took over.
+func TestBridgeTailCalls(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	want := bridgeStackReference(t, bridgeTailSetup, `drive(300)`)
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.jitStress = jitStressConfig{}
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			if _, err := r.Run(compileForTest(t, bridgeTailSetup)); err != nil {
+				t.Fatal(err)
+			}
+			jitClosureOfForTest(t, r, "down").closureCode.jitRegRefused = true
+			if _, err := r.Run(compileForTest(t, `drive(30)`)); err != nil {
+				t.Fatal(err)
+			}
+			bridged0, _, _ := r.JITBridgeCounts()
+			takes0 := r.jit.bridgeTakes[0] + r.jit.bridgeTakes[1]
+			args := len(r.argStack)
+			v, err := r.Run(compileForTest(t, `drive(300)`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			bridgeStackEmptyForTest(t, r, args)
+			bridged, _, _ := r.JITBridgeCounts()
+			if bridged-bridged0 < 300 {
+				t.Errorf("%d calls entered by the bridge, want 300 at least", bridged-bridged0)
+			}
+			if r.jit.bridgeTakes[0]+r.jit.bridgeTakes[1] == takes0 {
+				t.Error("Go took no level the bridge entered over")
+			}
+		})
+	}
+}
+
+// TestBridgeTailFramed has a level the bridge entered call the
+// interpreter first (w, a with), which makes it a frame of the handlers'
+// (nativegen's levelFrame), and then, past tailCallDepth, give its frame
+// natively to h, which calls the interpreter too and whose code leaves
+// for Go -- a property of a Proxy, a call of Go -- where Go takes the
+// level over: the frame's state is h's
+// then, not the function's the bridge entered, which had Go run h's
+// instruction with the other's register code. The interpreter's answers,
+// idle and while the collector marks.
+func TestBridgeTailFramed(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+function w(x) { var env = { x: x }; with (env) { return x + 1 } }
+var px = new Proxy({ v: 1 }, {});
+function h(y) { "use strict"; var t = 0; for (var k = 0; k < 2; k++) t += k; t += w(y); return y + t + px.v + Object.keys(px).length }
+function mk(k) {
+	"use strict";
+	return function f(x, d) { var t = 0; for (var j = 0; j < 2; j++) t += j; t += w(x); if (d > 0) return f(x + 1, d - 1); return h(x + t + k) };
+}
+function down(n, d) { if (d > 0) return 1 + down(n, d - 1); var s = 0; for (var i = 0; i < n; i++) s += mk(i)(i, 2); return s }
+function drive(n) { return "" + down(n, 0) + "," + down(n, 40) }`
+	want := bridgeStackReference(t, setup, `drive(300)`)
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			nativeMarking(t, marking)
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.jitStress = jitStressConfig{}
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(false)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			jitClosureOfForTest(t, r, "down").closureCode.jitRegRefused = true
+			if _, err := r.Run(compileForTest(t, `drive(30)`)); err != nil {
+				t.Fatal(err)
+			}
+			bridged0, _, _ := r.JITBridgeCounts()
+			args := len(r.argStack)
+			v, err := r.Run(compileForTest(t, `drive(300)`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != want {
+				t.Errorf("got %s, want %s", got, want)
+			}
+			bridgeStackEmptyForTest(t, r, args)
+			if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 300 {
+				t.Errorf("%d calls entered by the bridge, want 300 at least", bridged-bridged0)
+			}
+		})
+	}
+}
+
+// TestBridgeTailFramedUnmade is TestBridgeTailFramed where Go takes the
+// level over at once after the give -- h makes no call by the handlers
+// first, which would make its frame's state h's natively (nativegen's
+// levelFrame) -- and where the frame the level's call by the handlers
+// made is one Go has not made (nativeMake): its slot's fields, its base
+// among them, are those of the frame g last made there, at another
+// window, with a stack trace. The frame's state Go makes h's at the take
+// (jitBridgeFrame) is at the level's window, not at the base the slot
+// holds, which had the handlers run h on g's old window. From the
+// handlers and from baseline code, idle and while the collector marks:
+// the interpreter's answers.
+func TestBridgeTailFramedUnmade(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+function w(x) { var env = { x: x }; with (env) { return x + 1 } }
+var px = new Proxy({ v: 1 }, {});
+function h(y) { "use strict"; var t = 0; for (var k = 0; k < 2; k++) t += k; return y + t + px.v + Object.keys(px).length }
+function mk(k) {
+	"use strict";
+	return function f(x, d) { var t = 0; for (var j = 0; j < 2; j++) t += j; t += w(x); if (d > 0) return f(x + 1, d - 1); return h(x + t + k) };
+}
+function g(a, b, c, d, e) { var env = { a: a }; with (env) { return new Error("e").stack.length > 0 ? a : b } }
+function down(n, d) {
+	if (d > 0) return 1 + down(n, d - 1);
+	var s = 0;
+	for (var i = 0; i < n; i++) {
+		var p0 = i, p1 = i + 1, p2 = i + 2, p3 = i + 3, p4 = i + 4, p5 = i + 5;
+		s += g(p0, p1, p2, p3, p4 + p5) + mk(i)(i, 2);
+	}
+	return s;
+}
+function drive(n) { return "" + down(n, 0) + "," + down(n, 40) }`
+	want := bridgeStackReference(t, setup, `drive(300)`)
+	for _, baseline := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("baseline=%v/marking=%v", baseline, marking), func(t *testing.T) {
+				t.Parallel()
+				if baseline {
+					setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier, c.jit.baselineFirst = true, true })
+				}
+				if marking {
+					jitMarkingForTest(t)
+				}
+				nativeMarking(t, marking)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				defer r.Close()
+				r.jitStress = jitStressConfig{}
+				r.SetJITWarmUp(1, 1)
+				r.SetJITBackground(false)
+				if _, err := r.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				jitClosureOfForTest(t, r, "down").closureCode.jitRegRefused = true
+				if _, err := r.Run(compileForTest(t, `drive(30)`)); err != nil {
+					t.Fatal(err)
+				}
+				bridged0, _, _ := r.JITBridgeCounts()
+				takes0 := r.jit.bridgeTakes[0] + r.jit.bridgeTakes[1]
+				args := len(r.argStack)
+				v, err := r.Run(compileForTest(t, `drive(300)`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != want {
+					t.Errorf("got %s, want %s", got, want)
+				}
+				bridgeStackEmptyForTest(t, r, args)
+				if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 300 {
+					t.Errorf("%d calls entered by the bridge, want 300 at least", bridged-bridged0)
+				}
+				if r.jit.bridgeTakes[0]+r.jit.bridgeTakes[1]-takes0 < 300 {
+					t.Error("Go took fewer than 300 levels the bridge entered over")
+				}
+			})
+		}
+	}
+}
+
+// bridgeTailThrowSetup is TestBridgeTailGivenThrows' script: X, a level
+// the bridge entered that Go takes over at a call of Go (Object.keys,
+// every fifth call), past tailCallDepth gives its frame by Go to cells,
+// whose captured registers are in cells of their own, which a closure it
+// keeps captures; cells' code leaves for Go at a property of a Proxy,
+// which opens the cells on the window's registers (jitRegReopenCells), and
+// one call in seven throws there. The frame ends with the throw, which the
+// caller catches (down) or Go's caller meets (downU), and the closures
+// read what they captured later (later).
+const bridgeTailThrowSetup = `
+var px = new Proxy({ v: 7 }, {});
+var seen = [];
+function cells(y) {
+	"use strict";
+	var a = y + 1, b = y * 2;
+	seen.push(function () { return a + ":" + b });
+	var t = px.v;
+	if (y % 7 === 3) throw new Error("e" + y + ":" + t);
+	return a + b + t;
+}
+function X(i, d) { "use strict"; var t = i % 5 === 0 ? Object.keys({ i: i }).length : 1; if (d > 0) return X(i + t - 1, d - 1); return cells(i) }
+function down(n, d) {
+	if (d > 0) return down(n, d - 1);
+	var s = "";
+	for (var i = 0; i < n; i++) {
+		try { s += X(i, 2) + ";" } catch (e) { s += e.message + ";" }
+	}
+	return s;
+}
+function downU(n, d) {
+	if (d > 0) return downU(n, d - 1);
+	var s = "";
+	for (var i = 0; i < n; i++) if (i % 7 !== 3) s += X(i, 2) + ";";
+	return s + X(n, 2);
+}
+function later() { var s = ""; for (var j = 0; j < seen.length; j++) s += seen[j]() + ";"; seen = []; return s }
+function drive(n) { return down(n, 0) + "/" + down(n, 40) + "/" + later() }`
+
+// TestBridgeTailGivenThrows is TestBridgeTailGivenCells for a frame Go
+// gave to code with captured variables that throws there
+// (bridgeTailThrowSetup): its end, the throw's, in the handlers or in Go, closes the
+// cells as cells' captures say (nativeGiven); caught by the caller, and
+// met by Go's caller -- its program's run ends with the error -- the
+// closures read what they captured afterwards. From the handlers and from
+// baseline code, idle and while the collector marks: the interpreter's
+// answers, the frames given by Go.
+func TestBridgeTailGivenThrows(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// uncaught runs downU deep past tailCallDepth until its last call
+	// throws out of the run, then later, as its own run.
+	uncaught := func(t *testing.T, r *Runtime) string {
+		_, err := r.Run(compileForTest(t, `downU(38, 40)`))
+		if err == nil {
+			t.Fatal("downU threw nothing")
+		}
+		v, err2 := r.Run(compileForTest(t, `later()`))
+		if err2 != nil {
+			t.Fatal(err2)
+		}
+		return err.Error() + "/" + v.String().Go()
+	}
+	ref := newTestRuntime(t, Config{}.withNative(false))
+	defer ref.Close()
+	if _, err := ref.Run(compileForTest(t, bridgeTailThrowSetup)); err != nil {
+		t.Fatal(err)
+	}
+	v, err := ref.Run(compileForTest(t, `drive(200)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := v.String().Go()
+	wantU := uncaught(t, ref)
+	for _, baseline := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("baseline=%v/marking=%v", baseline, marking), func(t *testing.T) {
+				t.Parallel()
+				if baseline {
+					setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier, c.jit.baselineFirst = true, true })
+				}
+				if marking {
+					jitMarkingForTest(t)
+				}
+				nativeMarking(t, marking)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				defer r.Close()
+				r.jitStress = jitStressConfig{}
+				r.SetJITWarmUp(1, 1)
+				r.SetJITBackground(false)
+				if _, err := r.Run(compileForTest(t, bridgeTailThrowSetup)); err != nil {
+					t.Fatal(err)
+				}
+				jitClosureOfForTest(t, r, "down").closureCode.jitRegRefused = true
+				jitClosureOfForTest(t, r, "downU").closureCode.jitRegRefused = true
+				for range 3 {
+					if _, err := r.Run(compileForTest(t, `drive(20)`)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				given0 := r.jit.tailsGiven
+				args := len(r.argStack)
+				v, err := r.Run(compileForTest(t, `drive(200)`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != want {
+					t.Errorf("caught: got %.300s, want %.300s", got, want)
+				}
+				bridgeStackEmptyForTest(t, r, args)
+				if r.jit.tailsGiven-given0 < 20 {
+					t.Errorf("Go gave %d frames, want 20 at least", r.jit.tailsGiven-given0)
+				}
+				if got := uncaught(t, r); got != wantU {
+					t.Errorf("uncaught: got %.300s, want %.300s", got, wantU)
+				}
+			})
+		}
+	}
+}
+
+// TestBridgeCodeDroppedWhileRunning has Go let go of the code of a level
+// the bridge entered while the level runs a call it made by the handlers
+// (w, a with, which calls dropOuter): the level is not taken, and the
+// retired list keeps its code (regClose, regInUse), which its entry names
+// (jitBridgeEntry's e) -- what the bridge stack's check holds at the take
+// that follows (Object.keys) -- and which its end reads (levelEnd). From
+// the handlers and from baseline code, idle and while the collector
+// marks: the interpreter's answers, code let go of while a level ran it.
+func TestBridgeCodeDroppedWhileRunning(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+function w(x) { var env = { x: x }; with (env) { return dropOuter(x) + x } }
+function outer(i) { var t = 0; for (var k = 0; k < 2; k++) t += k; t += w(i); if (i % 3 === 0) t += Object.keys({ a: i }).length; return t + i }
+function down(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i); return s }`
+	ref := func(t *testing.T) string {
+		r := newTestRuntime(t, Config{}.withNative(false))
+		defer r.Close()
+		r.global.setOwnRaw(r.atoms.intern("dropOuter"), r.NewFunction("dropOuter", 1,
+			func(*Runtime, Value, []Value) (Value, error) { return Int(0), nil }), propWritable|propConfigurable)
+		if _, err := r.Run(compileForTest(t, setup)); err != nil {
+			t.Fatal(err)
+		}
+		v, err := r.Run(compileForTest(t, `"" + down(300)`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.String().Go()
+	}
+	want := ref(t)
+	for _, baseline := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("baseline=%v/marking=%v", baseline, marking), func(t *testing.T) {
+				t.Parallel()
+				if baseline {
+					setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier, c.jit.baselineFirst = true, true })
+				}
+				if marking {
+					jitMarkingForTest(t)
+				}
+				nativeMarking(t, marking)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				defer r.Close()
+				r.jitStress = jitStressConfig{}
+				r.SetJITWarmUp(1, 1)
+				r.SetJITBackground(false)
+				var outer *closure
+				armed, retired := false, 0
+				r.global.setOwnRaw(r.atoms.intern("dropOuter"), r.NewFunction("dropOuter", 1,
+					func(rt *Runtime, _ Value, args []Value) (Value, error) {
+						if !armed || int(args[0].Number())%10 != 9 {
+							return Int(0), nil
+						}
+						if e := outer.closureCode.jitReg; e != nil && e.cached && rt.jit.regCache[e.key] == e {
+							rt.jit.dropReg(e.key, e)
+							if slices.Contains(rt.jit.regRetired, e) && len(rt.jit.bridges) != 0 {
+								retired++
+							}
+						}
+						return Int(0), nil
+					}), propWritable|propConfigurable)
+				if _, err := r.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				outer = jitClosureOfForTest(t, r, "outer")
+				jitClosureOfForTest(t, r, "down").closureCode.jitRegRefused = true
+				if _, err := r.Run(compileForTest(t, `down(30)`)); err != nil {
+					t.Fatal(err)
+				}
+				armed = true
+				bridged0, _, _ := r.JITBridgeCounts()
+				args := len(r.argStack)
+				v, err := r.Run(compileForTest(t, `"" + down(300)`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != want {
+					t.Errorf("got %s, want %s", got, want)
+				}
+				bridgeStackEmptyForTest(t, r, args)
+				if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 100 {
+					t.Errorf("%d calls entered by the bridge, want 100 at least", bridged-bridged0)
+				}
+				if retired == 0 {
+					t.Error("no code let go of while a level the bridge entered ran it")
+				}
+			})
+		}
+	}
+}
+
+// bridgeTailGenericSetup is TestBridgeTailFramedGeneric's script: X,
+// strict code down calls from the handlers or from its baseline code (it
+// is refused the optimizing tier), calls the interpreter first (w, a
+// with), which makes its level a frame of the handlers' (nativegen's
+// levelFrame), and past tailCallDepth calls one of twelve functions in
+// tail position, a call its site holds too many functions for (a generic
+// jump, mir's genericWindowTailJump), which gives X's frame to that one's
+// code natively, a function with more registers than X; that one calls
+// the interpreter twice (w2), on the level's frame state, with values
+// live in its registers across the calls.
+func bridgeTailGenericSetup() string {
+	src := `function w(x) { var env = { x: x }; with (env) { return x + 1 } }
+function w2(y) { var env = { y: y }; with (env) { return y + new Error("e").stack.split("\n").slice(1, 4).join("|") } }
+var ys = [];
+`
+	for q := 0; q < 12; q++ {
+		src += fmt.Sprintf("ys.push(function y%d(v) { \"use strict\"; var t = %d; for (var k = 0; k < 2; k++) t += k; "+
+			"var a = v + 1, b = v + 2, c = v + 3, d = v + 4, e = v + 5, f = v + 6, g = v + 7, h = v + 8, j = v + 9, l = v + 10; "+
+			"var r = w2(v + t) + w2(v); return r + [a, b, c, d, e, f, g, h, j, l].join(\",\") + t });\n", q, q)
+	}
+	return src + `function X(i, d) { "use strict"; w(i); if (d > 0) return X(i, d - 1); return ys[i % 12](i) }
+function down(n, d) { if (d > 0) return down(n, d - 1) + ""; var s = ""; for (var i = 0; i < n; i++) s += X(i, 2) + ";"; return s }
+function drive(n) { return down(n, 0) + "/" + down(n, 40) }`
+}
+
+// TestBridgeTailFramedGeneric has a level the bridge entered, which a
+// call by the handlers made a frame of theirs, give its frame by a
+// generic jump in tail position to another function's code, which calls
+// the interpreter (bridgeTailGenericSetup): the handlers' frame state is
+// the function's whose code the level runs then, not the one the bridge
+// entered, which it had kept until Go took the level over -- the VM's
+// stack's top a callee's return made of it below the registers of the
+// code the level ran, where the next call's window wrote over them. From the handlers and from
+// baseline code, idle and while the collector marks: the interpreter's
+// answers.
+func TestBridgeTailFramedGeneric(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	setup := bridgeTailGenericSetup()
+	want := bridgeStackReference(t, setup, `drive(200)`)
+	for _, baseline := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("baseline=%v/marking=%v", baseline, marking), func(t *testing.T) {
+				t.Parallel()
+				if baseline {
+					setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier, c.jit.baselineFirst = true, true })
+				}
+				if marking {
+					jitMarkingForTest(t)
+				}
+				nativeMarking(t, marking)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				defer r.Close()
+				r.jitStress = jitStressConfig{}
+				r.SetJITWarmUp(1, 1)
+				r.SetJITBackground(false)
+				if _, err := r.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				jitClosureOfForTest(t, r, "down").closureCode.jitRegRefused = true
+				for range 3 {
+					if _, err := r.Run(compileForTest(t, `drive(20)`)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				bridged0, _, _ := r.JITBridgeCounts()
+				args := len(r.argStack)
+				v, err := r.Run(compileForTest(t, `drive(200)`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != want {
+					t.Errorf("got %.300s, want %.300s", got, want)
+				}
+				bridgeStackEmptyForTest(t, r, args)
+				if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 200 {
+					t.Errorf("%d calls entered by the bridge, want 200 at least", bridged-bridged0)
+				}
+			})
+		}
+	}
+}
+
+// TestBridgeTailGivenCells has Go give the frame of a level the bridge
+// entered, which Go took over at a call of Go (Object.keys, every fifth
+// call), past tailCallDepth to cells, whose captured registers are in
+// cells of their own and which calls map in tail position: its code
+// leaves for Go there, which opens the cells on the window's registers
+// (jitRegReopenCells), and makes the call once the frame is gone. The
+// native loop's state of the frame is cells' from the give (nativeGiven),
+// and its end closes the cells, as cells' captures say. Left X's, which
+// captures nothing, the cells stayed open on a window later frames wrote
+// over, which the closures map was given read when called later. From
+// the handlers and from baseline code, idle and while the collector
+// marks: the interpreter's answers, the frames given by Go.
+func TestBridgeTailGivenCells(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+function Node(i) { this.node = { body: [i, i + 1, i + 2], other: i } }
+var seen = [];
+Node.prototype.cells = function (key) {
+	"use strict";
+	var _this = this, node = this.node, container = node[key];
+	if (Array.isArray(container)) {
+		var f = function (_, k) { return key + ":" + container[k] + ":" + (_this.node === node) };
+		seen.push(f);
+		return container.map(f);
+	}
+	return [key + ":" + container];
+};
+var keys = ["body", "other", "body"];
+function X(o, i, d) { "use strict"; var t = i % 5 === 0 ? Object.keys(o).length : 1; if (d > 0) return X(o, i + t - 1, d - 1); return o.cells(keys[i % 3]) }
+function down(n, d) {
+	if (d > 0) return down(n, d - 1);
+	var s = "";
+	for (var i = 0; i < n; i++) s += X(new Node(i), i, 2).join() + ";";
+	return s;
+}
+function later() { var s = ""; for (var j = 0; j < seen.length; j++) s += seen[j](0, 1) + ";"; seen = []; return s }
+function drive(n) { return down(n, 0) + "/" + down(n, 40) + "/" + later() }`
+	want := bridgeStackReference(t, setup, `drive(200)`)
+	for _, baseline := range []bool{false, true} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("baseline=%v/marking=%v", baseline, marking), func(t *testing.T) {
+				t.Parallel()
+				if baseline {
+					setTestSwitch(t, func(c *testConfig) { c.jit.baselineTier, c.jit.baselineFirst = true, true })
+				}
+				if marking {
+					jitMarkingForTest(t)
+				}
+				nativeMarking(t, marking)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				defer r.Close()
+				r.jitStress = jitStressConfig{}
+				r.SetJITWarmUp(1, 1)
+				r.SetJITBackground(false)
+				if _, err := r.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				jitClosureOfForTest(t, r, "down").closureCode.jitRegRefused = true
+				for range 3 {
+					if _, err := r.Run(compileForTest(t, `drive(20)`)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				bridged0, _, _ := r.JITBridgeCounts()
+				given0 := r.jit.tailsGiven
+				args := len(r.argStack)
+				v, err := r.Run(compileForTest(t, `drive(200)`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != want {
+					t.Errorf("got %.300s, want %.300s", got, want)
+				}
+				bridgeStackEmptyForTest(t, r, args)
+				if bridged, _, _ := r.JITBridgeCounts(); bridged-bridged0 < 200 {
+					t.Errorf("%d calls entered by the bridge, want 200 at least", bridged-bridged0)
+				}
+				if r.jit.tailsGiven-given0 < 20 {
+					t.Errorf("Go gave %d frames, want 20 at least", r.jit.tailsGiven-given0)
+				}
+			})
+		}
+	}
+}
+
+// TestBridgeStackClosureHeldTail is TestBridgeStackClosureHeld for levels
+// whose function makes calls in tail position (bridgeTailSetup): a fresh
+// closure each call, which nothing but the level's window holds until its
+// calls in tail position deep in the stack give the frame to another
+// function's code, collections forced at each take (gcAtTake) and from
+// another goroutine, the collector paced to run often, so that anything
+// that read the closure the bridge entered after that would read it freed
+// (jitBridgeEntry's e; the bridge stack's check holds each entry to its
+// window at every take besides). Run under GODEBUG=gccheckmark=1 and
+// checkptr too.
+func TestBridgeStackClosureHeldTail(t *testing.T) {
+	// Serial: forces collections (runtime.GC at each take, gcAtTake, and
+	// in a loop on another goroutine) and paces the collector.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	paceCollector(t, 1)
+	want := bridgeStackReference(t, bridgeTailSetup, `drive(400)`)
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	r.jitTest.gcAtTake = true
+	r.SetJITWarmUp(1, 1)
+	if _, err := r.Run(compileForTest(t, bridgeTailSetup)); err != nil {
+		t.Fatal(err)
+	}
+	jitClosureOfForTest(t, r, "down").closureCode.jitRegRefused = true
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	}()
+	args := len(r.argStack)
+	v, err := r.Run(compileForTest(t, `drive(400)`))
+	close(stop)
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != want {
+		t.Errorf("bridged %s, want %s", got, want)
+	}
+	bridgeStackEmptyForTest(t, r, args)
+	if ins, _, _ := r.JITBridgeCounts(); ins == 0 {
+		t.Error("no call entered its code by the bridge")
+	}
+	if r.jit.bridgeTakes[0]+r.jit.bridgeTakes[1] == 0 {
+		t.Error("Go took no level the bridge entered over")
 	}
 }
 

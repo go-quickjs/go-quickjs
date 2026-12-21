@@ -129,6 +129,9 @@ function gH2(k) { var a = [1]; for (var i = 0; i < k; i++) a.push(i); return a.l
 function deepG(d, n, k, h) { with ({}) { if (d === 0) return gOne(n, k, h) } var v = deepG(d - 1, n, k, h); return v }
 function shallowG(k) { var s = ""; for (var j = 0; j < k; j++) s += deepG(0, 200 + (j & 1), 1, gH) + ";"; return s }
 function bothG(k, c, two) { var s = ""; for (var j = 0; j < k; j++) s += deepG(j & 2 ? 40 : 0, 200 + (j & 1), c, two ? gH2 : gH) + ";"; return s }
+function deepAG(d, n) { with ({}) { if (d === 0) return Reflect.apply(aOne, undefined, [n]) } var v = deepAG(d - 1, n); return v }
+function deepRG(d, n) { with ({}) { if (d === 0) return Reflect.apply(rA, undefined, [n]) } var v = deepRG(d - 1, n); return v }
+function deepAAG(d, n) { with ({}) { if (d === 0) return Reflect.apply(aaA, undefined, [n]) } var v = deepAAG(d - 1, n); return v }
 function shallow(name, k) { var f = globalThis[name], s = ""; for (var j = 0; j < k; j++) s += f(0, 200 + (j & 1)) + ";"; return s }
 function both(name, k) { var f = globalThis[name], s = ""; for (var j = 0; j < k; j++) s += f(j & 2 ? 40 : 0, 200 + (j & 1)) + ";"; return s }
 function shallowD(k) { var o = { v: 1 }, s = ""; for (var j = 0; j < k; j++) s += deepD(0, 200 + (j & 1), o) + ";"; return s }
@@ -151,6 +154,18 @@ func tailGiveRun(t *testing.T, rts [2]*Runtime, entry string, args ...Value) (st
 		t.Fatalf("%s: with the JIT %q, without %q", entry, got[0], got[1])
 	}
 	return got[0], rts[0].RegNativeStats().TailsGiven - before
+}
+
+// tailGoEntries is how many times Go entered optimized code in r, of any
+// kind (JITGoEntries): what a test of the frame Go entered a function's
+// code with asserts its run made, so that it fails where its premise is
+// gone rather than pass on frames native code made.
+func tailGoEntries(r *Runtime) uint64 {
+	n := uint64(0)
+	for _, k := range r.JITGoEntries() {
+		n += k
+	}
+	return n
 }
 
 // TestJITTailGivenFrames checks what a frame Go entered and native code
@@ -229,7 +244,12 @@ func TestJITTailGivenFrames(t *testing.T) {
 // and the room the jump checks first). Each kind once: a sloppy callee,
 // one that keeps its arguments, one whose code was invalidated, a run
 // begun at a loop's header, no room on the stack. A callee judged slow
-// is no refusal (TestJITTailGivesToSlowCode).
+// is no refusal (TestJITTailGivesToSlowCode). The frames are Go's: the
+// pair is entered through Reflect.apply, and each case asserts Go entered
+// optimized code meanwhile -- a call from the handlers enters the pair by
+// the bridge, a native callee's frame (TestJITTailGivesBridged). Once Go's
+// calls enter code through the entry word (JSEntry, docs/jit-design.md's
+// stage 6), Go makes no such frame, and these cases are to be revisited.
 func TestJITTailGiveRefused(t *testing.T) {
 	t.Parallel()
 	closureOf := func(r *Runtime, name string) *closure {
@@ -242,15 +262,15 @@ func TestJITTailGiveRefused(t *testing.T) {
 		// returns the code it invalidated, if any.
 		set func(r *Runtime) *jitRegEntry
 	}{
-		{"sloppy", "deepR", nil},
-		{"arguments", "deepAA", nil},
-		{"invalid", "deepA", func(r *Runtime) *jitRegEntry {
+		{"sloppy", "deepRG", nil},
+		{"arguments", "deepAAG", nil},
+		{"invalid", "deepAG", func(r *Runtime) *jitRegEntry {
 			cl := closureOf(r, "aTwo")
 			e := cl.closureCode.jitReg
 			r.jitRegInvalidate(cl, e, "test", jitTierSite{})
 			return e
 		}},
-		{"room", "deepA", func(r *Runtime) *jitRegEntry { r.jit.regRoom = uint64(len(r.stack)); return nil }},
+		{"room", "deepAG", func(r *Runtime) *jitRegEntry { r.jit.regRoom = uint64(len(r.stack)); return nil }},
 	}
 	test := func(t *testing.T) {
 		regNoInline(t)
@@ -268,8 +288,11 @@ func TestJITTailGiveRefused(t *testing.T) {
 				if tc.set != nil {
 					invalid = tc.set(r)
 				}
-				before := r.RegNativeStats().HostOps
+				before, entries := r.RegNativeStats().HostOps, tailGoEntries(r)
 				_, given := tailGiveRun(t, rts, "both", Str(NewString(tc.entry)), Float(8))
+				if n := tailGoEntries(r) - entries; n < 4 {
+					t.Errorf("Go entered optimized code %d times, want 4 at least: the frames are not Go's", n)
+				}
 				exits := uint64(0)
 				for op, n := range r.RegNativeStats().HostOps {
 					if strings.HasPrefix(op, "tail_call") {
@@ -333,7 +356,9 @@ function driveD(k) { var s = 0; for (var j = 0; j < k; j++) s += gDeopt(j < k - 
 // that each run of Go's left native code at every call in tail position
 // past tailCallDepth (943 exits in a round of the micro-benchmark
 // tail_mutual), and no stretch was ever long enough to clear the
-// judgment.
+// judgment. The frames are Go's, entered through Reflect.apply, which the
+// test asserts as TestJITTailGiveRefused does, and is to be revisited with
+// it.
 func TestJITTailGivesToSlowCode(t *testing.T) {
 	t.Parallel()
 	test := func(t *testing.T) {
@@ -341,10 +366,10 @@ func TestJITTailGivesToSlowCode(t *testing.T) {
 		rts := regNativeRuntimes(t, tailGiveCasesSrc)
 		r := rts[0]
 		for range 10 {
-			tailGiveRun(t, rts, "shallow", Str(NewString("deepA")), Float(8))
+			tailGiveRun(t, rts, "shallow", Str(NewString("deepAG")), Float(8))
 		}
 		for range 30 {
-			tailGiveRun(t, rts, "both", Str(NewString("deepA")), Float(8))
+			tailGiveRun(t, rts, "both", Str(NewString("deepAG")), Float(8))
 		}
 		// The callee judged slow, the function Go enters not: each frame
 		// Go enters aOne's code with is given to aTwo's at its call.
@@ -355,8 +380,11 @@ func TestJITTailGivesToSlowCode(t *testing.T) {
 		}
 		e.life.entrySlow = true
 		r.jitBridgeWordsForTest()
-		before := r.RegNativeStats().HostOps
-		_, given := tailGiveRun(t, rts, "both", Str(NewString("deepA")), Float(8))
+		before, entries := r.RegNativeStats().HostOps, tailGoEntries(r)
+		_, given := tailGiveRun(t, rts, "both", Str(NewString("deepAG")), Float(8))
+		if n := tailGoEntries(r) - entries; n < 4 {
+			t.Errorf("Go entered optimized code %d times, want 4 at least: the frames are not Go's", n)
+		}
 		exits := uint64(0)
 		for op, n := range r.RegNativeStats().HostOps {
 			if strings.HasPrefix(op, "tail_call") {
@@ -375,6 +403,69 @@ func TestJITTailGivesToSlowCode(t *testing.T) {
 		nativeForTest(t, false)
 		regBothMarking(t, test)
 	})
+}
+
+// TestJITTailGivesBridged is TestJITTailGivesToSlowCode's and
+// TestJITTailGiveRefused's sloppy case for levels the handlers' bridge
+// entered, native callees' frames: the pair called from the handlers (a
+// with), each deep call in tail position past tailCallDepth gives the
+// frame to the callee's code natively -- to code judged slow at its
+// entries too -- or, to a sloppy callee, makes an ordinary call, as the
+// interpreter does; none leaves for Go but for the interrupt's checks.
+// The interpreter's answers, the stack trace where a frame was not
+// given (a sloppy callee's Error), the calls entered by the bridge.
+func TestJITTailGivesBridged(t *testing.T) {
+	t.Parallel()
+	test := func(t *testing.T) {
+		regNoInline(t)
+		for _, entry := range []string{"deepA", "deepR"} {
+			t.Run(entry, func(t *testing.T) {
+				t.Parallel()
+				rts := regNativeRuntimes(t, tailGiveCasesSrc+`
+function rStack(n) { "use strict"; return n === 0 ? new Error("r").stack : rSloppy(n - 1) }
+function rSloppy(n) { return rStack(n - 1) }
+function deepRS(d, n) { with ({}) { if (d === 0) return rStack(n) } var v = deepRS(d - 1, n); return v }
+`)
+				r := rts[0]
+				for range 10 {
+					tailGiveRun(t, rts, "shallow", Str(NewString(entry)), Float(8))
+				}
+				for range 30 {
+					tailGiveRun(t, rts, "both", Str(NewString(entry)), Float(8))
+				}
+				if entry == "deepA" {
+					fn, _ := r.GetProp(Obj(r.Global()), r.Intern("aTwo"))
+					if e := fn.Object().fn().closure.closureCode.jitReg; e != nil && e.life != nil {
+						e.life.entrySlow = true
+						r.jitBridgeWordsForTest()
+					}
+				}
+				before := r.RegNativeStats().HostOps
+				bridged, _, _ := r.JITBridgeCounts()
+				tailGiveRun(t, rts, "both", Str(NewString(entry)), Float(8))
+				exits := uint64(0)
+				for op, n := range r.RegNativeStats().HostOps {
+					if strings.HasPrefix(op, "tail_call") {
+						exits += n - before[op]
+					}
+				}
+				if b, _, _ := r.JITBridgeCounts(); b-bridged < 4 {
+					t.Errorf("%d calls entered by the bridge, want 4 at least", b-bridged)
+				}
+				if calls := 4 * (200 - tailCallDepth); exits > uint64(calls/(interruptCheckInterval-1)+2) {
+					t.Errorf("%d calls in tail position left native code, want at most %d", exits, calls/(interruptCheckInterval-1)+2)
+				}
+				// A sloppy callee's frame kept, as the interpreter keeps it:
+				// the same stack trace (tailGiveRun compares the answers).
+				for range 2 {
+					tailGiveRun(t, rts, "both", Str(NewString("deepRS")), Float(8))
+				}
+			})
+		}
+	}
+	// The bridge is the native handlers': the Go table has none.
+	nativeForTest(t, true)
+	regBothMarking(t, test)
 }
 
 // TestJITTailGivenLeavesAfterGo checks a frame native code gave to

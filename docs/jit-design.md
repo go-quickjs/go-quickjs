@@ -4482,6 +4482,18 @@ the bridge's own cost, below).
    the 35 to 45 a jump through the entry word in place of the entry's
    test removes. That jump is a change of the interpreter's call path,
    compared and timed on its own after JSEntry.
+   What the call path's next steps go after, counted over Web Tooling's
+   18 tools (one run each, a process each) with the bridge entering code
+   with calls in tail position: 2.29 million takes of a bridged level at
+   its call of Go, each about 2,070 instructions (a level that calls
+   `Object.keys` costs 4,577 a call bridged and taken, 4,480 entered by
+   Go, 2,624 in the interpreter), some 4.7 billion instructions, the
+   largest single cost of the path in sight; then Go's entries of
+   optimized code, 2.13 million, about 1,970 more each than a bridged
+   call, 1,760 more than Go's call of the interpreter for a built-in's
+   callback. What removes the take at a bridged level's call of Go comes
+   first (JSEntry with R7's levels read from the record chain), then Go's
+   entries.
 2. **Megamorphic reads.** *Done.* A read more than `abi.MegaDepth`
    prototypes up is served by its holder and the validity cell of the
    receiver's chain (an entry marked `abi.MegaCell`), as V8's handlers

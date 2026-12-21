@@ -329,7 +329,10 @@ func (g *nativeGen) bridgeIn() {
 	a.Store(R10, off("jitBridgeEntry.base"), RCX)
 	a.Load(RCX, RDI, scr(sE))
 	a.Load(RCX, RCX, offECl)
-	a.Store(R10, off("jitBridgeEntry.cl"), RCX)
+	a.Load(RCX, RCX, offClCode)
+	a.AddMem(RCX, RDI, ncCCBase)
+	a.Load(RCX, RCX, ccRel(off("closureCode.jitReg")))
+	a.Store(R10, off("jitBridgeEntry.e"), RCX)
 	a.Store(R10, off("jitBridgeEntry.nc"), RDI)
 	a.Store(R10, off("jitBridgeEntry.slot"), R8)
 	a.Store(RDX, abi.OffNative, RDI)
@@ -449,6 +452,23 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(R9, RDI, scr(sBase))
 	a.Store(RDX, abi.OffBase, R9)
 	a.StoreImm(RDX, abi.OffLive, abi.LiveCall)
+	// Whether its calls in tail position give its frame up (abi.Context's
+	// TailFrame, which the code's entry takes into its header where it
+	// lays one), as a native caller says it at its call (ssa.CallSite's
+	// TailFrame): a call's frame that keeps no arguments, not a
+	// construction's, as the interpreter gives one up (regTail). Its
+	// entry on the bridge stack names its function's code, not its
+	// closure, which a frame given up no longer holds (jitBridgeEntry's
+	// e). FrameThis, no frame of Go's: a native callee's.
+	keeps := a.NewLabel()
+	a.StoreImm(RDX, abi.OffTailFrame, 0)
+	a.StoreImm(RDX, abi.OffFrameThis, 0)
+	a.CmpMemImm8(RDI, off("nativeCtx.levelKept"), 0)
+	a.Jcc(CondNE, keeps)
+	a.CmpMemImm8(RDI, off("nativeCtx.levelCtor"), 0)
+	a.Jcc(CondNE, keeps)
+	a.StoreImm(RDX, abi.OffTailFrame, 1)
+	a.Bind(keeps)
 	a.MovRR(RDI, RDX)
 	a.Load(RAX, R12, recRet)
 	// The call entry writes the frame record's continuation, call and
@@ -514,10 +534,7 @@ func (g *nativeGen) levelEnd() {
 	a.StoreImm(RDI, ncRetDone, 0)
 	a.Load(R11, RSI, offRtBackEdges)
 	none := a.NewLabel()
-	a.Load(RCX, R10, off("jitBridgeEntry.cl"))
-	a.Load(RCX, RCX, offClCode)
-	a.AddMem(RCX, RDI, ncCCBase)
-	a.Load(RCX, RCX, ccRel(off("closureCode.jitReg")))
+	a.Load(RCX, R10, off("jitBridgeEntry.e"))
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, none)
 	a.Load(RAX, R10, off("jitBridgeEntry.edges"))
@@ -874,11 +891,13 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.MovRR(RDI, R10)
 	g.tagRefresh()
 	g.farBarrier = true
-	// The frame's closure, the level's, which its entry on the bridge
-	// stack keeps.
-	a.Load(R8, RDI, ncRT)
-	g.bridgeTop(RCX, RDX, R8)
-	a.Load(RCX, RCX, off("jitBridgeEntry.cl"))
+	// The frame's closure, the level's: its callee's, the window's
+	// register 0, which a construction's or a level that keeps its
+	// arguments never gives up (bridgeIn's TailFrame).
+	a.Load(RDX, RDI, scr(sWin))
+	a.Load(RCX, RDX, 8)
+	a.Load(RCX, RCX, sizeObj+offExtData+8)
+	a.Load(RCX, RCX, off("funcData.closure"))
 	a.Load(RSI, RDI, scr(sNF))
 	a.Lea(RAX, RSI, offFCl)
 	g.ptrTo()
@@ -908,9 +927,11 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.AddMem(RCX, R8, offRtArgStack)
 	a.Lea(RAX, RSI, offFArgs)
 	g.ptrTo()
-	a.Load(R8, RDI, ncRT)
-	g.bridgeTop(RDX, RCX, R8)
-	a.Load(RDX, RDX, off("jitBridgeEntry.cl"))
+	// Its parameters' count, its callee's code's.
+	a.Load(RDX, RDI, scr(sWin))
+	a.Load(RDX, RDX, 8)
+	a.Load(RDX, RDX, sizeObj+offExtData+8)
+	a.Load(RDX, RDX, off("funcData.closure"))
 	a.Load(RDX, RDX, offClCode)
 	a.AddMem(RDX, RDI, ncCCBase)
 	a.Load(RDX, RDX, offCCReg)
@@ -974,9 +995,44 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.ShiftImm(Shl, RCX, 4, true)
 	a.AddMem(RCX, R8, offRtStack)
 	a.Store(R10, ncRegs, RCX)
-	// Its closure, which its entry on the bridge stack keeps.
+	g.levelFrameState()
 	g.bridgeTop(RCX, RAX, R8)
-	a.Load(RCX, RCX, off("jitBridgeEntry.cl"))
+	a.StoreImm(RCX, off("jitBridgeEntry.framed"), 1)
+	done := a.NewLabel()
+	a.Jmp(done)
+	// A frame of theirs already (have): its state made where a call of the
+	// level made it, of the function whose code the level ran then. A call
+	// in tail position deep in the stack may have given the frame to
+	// another function's code natively since (bridgeIn's TailFrame), its
+	// window's callee then: the state made again of that one, so that the
+	// handlers' call, and the frames Go makes of it, find the code the
+	// level runs, as a take makes it (vm's jitBridgeFrame).
+	a.Bind(have)
+	a.Load(R8, R10, ncRT)
+	a.Load(RCX, RDI, abi.OffBase)
+	a.ShiftImm(Shl, RCX, 4, true)
+	a.AddMem(RCX, R8, offRtStack)
+	a.Load(RAX, RCX, 8)
+	a.Load(RAX, RAX, sizeObj+offExtData+8)
+	a.Load(RAX, RAX, off("funcData.closure"))
+	a.CmpMem(RAX, R10, ncCl, true)
+	a.Jcc(CondE, done)
+	a.StoreImm(R10, ncTopOK, 0)
+	g.levelFrameState()
+	a.Bind(done)
+}
+
+// levelFrameState makes the state of the top frame of native context R10,
+// a level the handlers' bridge entered whose window RCX is, of its
+// window's callee (register 0), the function whose code it runs -- a call
+// in tail position that gave the frame up natively wrote the one it gave
+// it to there with the frame (mir's windowTailJump): its closure, its
+// closure's caches and constants, its register code. It uses RAX and RCX.
+func (g *nativeGen) levelFrameState() {
+	a := g.a
+	a.Load(RCX, RCX, 8)
+	a.Load(RCX, RCX, sizeObj+offExtData+8)
+	a.Load(RCX, RCX, off("funcData.closure"))
 	a.Store(R10, ncCl, RCX)
 	a.Load(RCX, RCX, offClCode)
 	a.AddMem(RCX, R10, ncCCBase)
@@ -988,9 +1044,6 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Load(RAX, RAX, offRCCode)
 	a.Store(R10, ncCodeBase, RAX)
 	a.StoreImm(R10, ncFV, 0)
-	g.bridgeTop(RCX, RAX, R8)
-	a.StoreImm(RCX, off("jitBridgeEntry.framed"), 1)
-	a.Bind(have)
 }
 
 // bridgeTop leaves in dst the address of the bridge stack's top entry

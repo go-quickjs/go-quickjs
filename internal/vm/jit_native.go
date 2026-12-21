@@ -3497,6 +3497,11 @@ type jitStretch struct {
 	// stretch of (nativeLevelGoOn), which its exit goes on with
 	// (nativeJITExit): the level's, given back as its run ends.
 	drive *jitDrive
+	// nc is the native context whose loop runs the stretch's frame as a
+	// frame of its own (jitBridgeTake, nativeLevelGoOn), nil for a run
+	// Go's loop runs: where the frame's state is, which a give of the frame
+	// to another function's code makes the callee's (nativeGiven).
+	nc *nativeCtx
 	// osr says the stretch was begun at a loop's header; inLoop that the
 	// native loop runs it (nativeJITExit), whose frames the native calls'
 	// levels Go unwinds at its end are (jitUnwindBegin).
@@ -6562,7 +6567,8 @@ func (r *Runtime) jitRegHeaderFor(ctx *abi.Context, si int, f *frame, e *jitRegE
 // frame to the callee as the interpreter's call does (regTailTo): its
 // captured registers closed, its function, receiver and code the callee's
 // -- the frame's record, which Go reads at every call of Go the code
-// makes, at its exits and in a stack trace -- the run's code the callee's
+// makes, at its exits and in a stack trace -- and, a frame of a native
+// loop's, its state there (nativeGiven), the run's code the callee's
 // (jitRegRun's given), which the stretch holds, and the context the
 // callee's code's (jitRegContextFor); native code then writes the window
 // and jumps to that code in place. The frame's function's run is counted
@@ -6659,7 +6665,18 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	}
 	r.regTickTailNative(f.cl.closureCode)
 	r.interruptCounter--
-	r.regGive(f, o, cl, rc, run.wb, nil)
+	// A frame of a native loop's (the bridge's level Go took over, or one
+	// whose stretch the loop entered): its state there the callee's too.
+	var nc *nativeCtx
+	if idx < len(s.regBridge) {
+		if b := &s.regBridge[idx]; b.f == f && b.nc != nil && b.nc.nf == uintptr(unsafe.Pointer(f)) {
+			nc = b.nc
+		}
+	}
+	r.regGive(f, o, cl, rc, run.wb, nc)
+	if nc != nil && nativeStateCheck != nil {
+		nativeStateCheck(r, nc, nil, "give")
+	}
 	f.this, f.pc = this, 0
 	if rc.newTarget {
 		f.newTarget = Undefined
@@ -6676,8 +6693,9 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	wb := run.wb
 	edges := r.backEdges - s.pollCredit
 	*run = jitRegRun{f: f, c: rc, e: e, by: by, wb: wb, win: uintptr(unsafe.Pointer(&r.stack[wb])), edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
-	// The loop's top frame's state is the code given away from's: no
-	// calls by the handlers on it for the rest of the stretch (jitIn).
+	// No calls by the handlers on the loop's top frame for the rest of
+	// the stretch (jitIn), which named it for the code given away from
+	// (jitInNCFor): the next stretch names it for the callee's.
 	s.inNC = 0
 	s.regPending = jitGoPending{}
 	si := r.jitRegContextWords(ctx, idx, f, rc, e, wb, 0)

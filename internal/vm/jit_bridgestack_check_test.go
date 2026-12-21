@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -22,8 +23,11 @@ import (
 // thrown through, left by an interrupt -- having popped its entry. Each
 // context's In words are its own and held (jitInsHeld), and each level
 // whose callee jitIn runs keeps its words in them as its context holds
-// them (abi.InWords' InLevel). It runs where Go makes the frames below
-// those callees (jitInMakeFrames) too.
+// them (abi.InWords' InLevel). Each entry's window holds the
+// function its level runs, and its code (jitBridgeEntry's e) is the
+// cache's or, let go of while the level runs it, the retired list's. It
+// runs where Go makes the frames below those callees (jitInMakeFrames)
+// too.
 func init() {
 	jitBridgeStackCheck = func(r *Runtime, returned bool) {
 		s := r.jit
@@ -60,6 +64,27 @@ func init() {
 			}
 			if _, ok := r.jitRegWalk(int(b.base)); ok {
 				fail("an entry's window has an optimized caller's record")
+			}
+			// The window's register 0 the function whose code the level
+			// runs, which the frame holds; the entry's code the cache's
+			// (jitBridgeEntry's e), the window's function's where the
+			// level is a construction's or keeps its arguments, which
+			// never give the frame up.
+			if int(b.base) >= len(r.stack) {
+				fail("an entry's window past the stack")
+			}
+			o := (*Object)(r.stack[b.base].ref)
+			if o == nil || o.fn() == nil || o.fn().closure == nil {
+				fail("an entry's window holds no function")
+			}
+			// Its code the JIT's: the cache's, or, let go of while the
+			// level runs it, the retired list's (regClose), its code open.
+			e := (*jitRegEntry)(nativePtr(&b.e))
+			if e == nil || e.code == nil || (!e.cached || s.regCache[e.key] != e) && !slices.Contains(s.regRetired, e) {
+				fail("an entry's code neither the cache's nor kept while it runs")
+			}
+			if (b.kept != 0 || b.ctor != 0) && o.fn().closure.closureCode.jitReg != e {
+				fail("a level that cannot give its frame up runs another function's code than its entry's")
 			}
 		}
 		for _, c := range s.ssaCtxs {
@@ -117,4 +142,93 @@ func jitInsHeld(r *Runtime, in uintptr) bool {
 		}
 	}
 	return false
+}
+
+// Every test of the package runs with the state a native loop keeps of a
+// frame of its own checked (nativeStateCheck) where Go takes a level the
+// bridge entered, where a stretch of a level the loop runs ends, where Go
+// gives such a frame to another function's code, and as Go makes the
+// frames calls of Go put off for a read of the stack (stackWalkCheck): the state's closure
+// is the frame's, its code the frame's function's, and the window's
+// register 0, where it holds a function, that closure, but at a give,
+// whose callee native code writes there after it. A frame given to
+// another function's code in place whose state stays the code's it was
+// given from's (nativeGiven) fails it.
+func init() {
+	nativeStateCheck = checkNativeState
+	stackWalkCheck = func(r *Runtime) {
+		s := r.jit
+		if s == nil {
+			return
+		}
+		for i := range s.regBridge {
+			if b := &s.regBridge[i]; b.f != nil && b.nc != nil {
+				checkNativeState(r, b.nc, nil, "stack walk")
+			}
+		}
+	}
+}
+
+// checkNativeState is nativeStateCheck: of state s, or else native
+// context n's top frame's, where Go has made that frame.
+func checkNativeState(r *Runtime, n *nativeCtx, s *regState, where string) {
+	var f *frame
+	var c *regCode
+	var cl *closure
+	wb := -1
+	switch {
+	case s != nil:
+		f, c, cl, wb = s.f, s.c, s.cl, s.wb
+	case n.depth == 0:
+		f, c, cl, wb = n.st.f, n.st.c, n.st.cl, n.st.wb
+	case n.framed >= n.depth:
+		f, c, cl = (*frame)(nativePtr(&n.nf)), (*regCode)(nativePtr(&n.rc)), (*closure)(nativePtr(&n.cl))
+		if f != nil && c != nil {
+			wb = f.base - int(c.locals)
+		}
+	default:
+		// A frame Go has not made (nativeMake): its window, which the
+		// context's regs name, holds the function, whose closure the
+		// state's and whose code its code must be.
+		c, cl = (*regCode)(nativePtr(&n.rc)), (*closure)(nativePtr(&n.cl))
+		if c == nil || cl == nil || n.regs == 0 {
+			return
+		}
+		if where != "give" {
+			if v := *(*Value)(nativePtr(&n.regs)); v.IsObject() {
+				if fd := v.object().fn(); fd != nil && fd.closure != nil && fd.closure != cl {
+					panic(fmt.Sprintf("vm: a native loop's state of an unmade frame at %s: its closure %q is not the window's %q", where, cl.fn.Name, fd.closure.fn.Name))
+				}
+			}
+		}
+		if c.fn != cl.fn {
+			panic(fmt.Sprintf("vm: a native loop's state of an unmade frame at %s: its code, of %q, is not its closure's", where, c.fn.Name))
+		}
+		return
+	}
+	if f == nil || c == nil || cl == nil || f.cl == nil {
+		return
+	}
+	name := func(cl *closure) string {
+		if cl == nil || cl.fn == nil {
+			return "?"
+		}
+		return fmt.Sprintf("%q", cl.fn.Name)
+	}
+	why := ""
+	switch {
+	case cl != f.cl:
+		why = "its closure " + name(cl) + " is not the frame's"
+	case c.fn != f.cl.fn:
+		why = fmt.Sprintf("its code, of %q, is not the frame's function's", c.fn.Name)
+	case where != "give" && wb >= 0 && wb < len(r.stack) && r.stack[wb].IsObject():
+		// Not at a give, whose window native code writes once Go has
+		// given the frame (jitRegTailTo).
+		if fd := r.stack[wb].object().fn(); fd != nil && fd.closure != nil && fd.closure != f.cl {
+			why = "the window's register 0 holds " + name(fd.closure)
+		}
+	}
+	if why != "" {
+		panic(fmt.Sprintf("vm: a native loop's state of a frame of %s (window %d) at %s: %s", name(f.cl), wb, where, why))
+	}
 }

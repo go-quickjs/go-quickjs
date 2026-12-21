@@ -606,8 +606,17 @@ func nativeSetTop(ctx *nativeCtx, regs uintptr, f *frame, c *regCode) {
 // nativeGiven makes the state native context n keeps of its top frame f
 // -- its words of it and, the base frame, its base state -- that of
 // closure cl, its register code rc, its window at wb: f given to cl's
-// code in place (regGive). The state made of the frame for Go (nativeTop)
-// is made again from them.
+// code in place (regGive) by a call in tail position -- the
+// interpreter's, or a level's the bridge entered, natively (Go's take,
+// jitBridgeFrame) or by Go (jitRegTailTo). The frame's end (nativeEndFrame:
+// the captures it closes, by the code's rule), a stack trace and an exit
+// read it. Left the giver's, a frame Go gave from NodePath.get, which
+// captures nothing, to _getKey, whose cells an exit had opened on the
+// window, ended with them open, the window's next frame writing what a
+// closure of them read. The window is the caller's to say: f may be a
+// frame Go has not made (nativeMake), whose fields are the last user's,
+// its base too. The state made of the frame for Go (nativeTop) is made
+// again from them.
 func (r *Runtime) nativeGiven(n *nativeCtx, f *frame, cl *closure, rc *regCode, wb int) {
 	nativeSetState(n, uintptr(unsafe.Pointer(&r.stack[wb])), f, cl, rc)
 	if n.depth == 0 {

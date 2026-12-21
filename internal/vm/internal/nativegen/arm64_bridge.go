@@ -258,7 +258,10 @@ func (g *armGen) bridgeIn() {
 	a.Store(rW, off("jitBridgeEntry.base"), rC)
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(rC, rC, offECl)
-	a.Store(rW, off("jitBridgeEntry.cl"), rC)
+	a.Load(rC, rC, offClCode)
+	g.addMem(rC, rCtx, ncCCBase)
+	a.Load(rC, rC, ccRel(off("closureCode.jitReg")))
+	a.Store(rW, off("jitBridgeEntry.e"), rC)
 	a.Store(rW, off("jitBridgeEntry.nc"), rCtx)
 	a.Store(rW, off("jitBridgeEntry.slot"), r8)
 	a.Store(rD, abi.OffNative, rCtx)
@@ -360,6 +363,18 @@ func (g *armGen) bridgeIn() {
 	a.Store(rD, abi.OffBase, rW)
 	a.MovImm(rW, abi.LiveCall)
 	a.Store(rD, abi.OffLive, rW)
+	// As amd64's: TailFrame 1 for a call's frame that keeps no arguments,
+	// not a construction's; FrameThis 0.
+	keeps := a.NewLabel()
+	a.Store(rD, abi.OffTailFrame, ZR)
+	a.Store(rD, abi.OffFrameThis, ZR)
+	a.Load(rW, rCtx, off("nativeCtx.levelKept"))
+	a.Cbnz(rW, keeps, true)
+	a.Load(rW, rCtx, off("nativeCtx.levelCtor"))
+	a.Cbnz(rW, keeps, true)
+	a.MovImm(rW, 1)
+	a.Store(rD, abi.OffTailFrame, rW)
+	a.Bind(keeps)
 	a.MovRR(Reg(0), rD)
 	a.Load(Reg(15), rRegs, recRet)
 	// The record's own words in the registers the call entry writes them
@@ -407,10 +422,7 @@ func (g *armGen) levelEnd() {
 	g.storeImm(rCtx, ncRetDone, 0)
 	a.Load(rBud, rS, offRtBackEdges)
 	none := a.NewLabel()
-	a.Load(rC, rTag, off("jitBridgeEntry.cl"))
-	a.Load(rC, rC, offClCode)
-	g.addMem(rC, rCtx, ncCCBase)
-	a.Load(rC, rC, ccRel(off("closureCode.jitReg")))
+	a.Load(rC, rTag, off("jitBridgeEntry.e"))
 	a.Cbz(rC, none, true)
 	a.Load(rW, rTag, off("jitBridgeEntry.edges"))
 	a.Op(Subs, rW, rW, rBud, true)
@@ -701,11 +713,11 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.MovImm(rC, uint64(regFrameEnter))
 	a.Store8(rS, offFRegKind, rC)
 	a.Load(rWB, rCtx, ncWB)
-	// The frame's closure, the level's, which its entry on the bridge
-	// stack keeps.
-	a.Load(r8, rCtx, ncRT)
-	g.bridgeTop(rC, rD, r8)
-	a.Load(rC, rC, off("jitBridgeEntry.cl"))
+	// The frame's closure, the level's: its callee's, as amd64's.
+	a.Load(rD, rCtx, scr(sWin))
+	a.Load(rC, rD, 8)
+	a.Load(rC, rC, sizeObj+offExtData+8)
+	a.Load(rC, rC, off("funcData.closure"))
 	a.AddImm(rW, rS, int64(offFCl), true)
 	g.ptrTo()
 	// Its callee, the window's register 0.
@@ -734,9 +746,11 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.AddImm(rW, rS, int64(offFArgs), true)
 	g.ptrTo()
 	a.Load(rK, rCtx, scr(sI))
-	a.Load(r8, rCtx, ncRT)
-	g.bridgeTop(rD, rC, r8)
-	a.Load(rD, rD, off("jitBridgeEntry.cl"))
+	// Its parameters' count, its callee's code's, as amd64's.
+	a.Load(rD, rCtx, scr(sWin))
+	a.Load(rD, rD, 8)
+	a.Load(rD, rD, sizeObj+offExtData+8)
+	a.Load(rD, rD, off("funcData.closure"))
 	a.Load(rD, rD, offClCode)
 	g.addMem(rD, rCtx, ncCCBase)
 	a.Load(rD, rD, offCCReg)
@@ -794,9 +808,36 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.ShiftImm(Lsl, rC, rC, 4, true)
 	g.addMem(rC, r8, offRtStack)
 	a.Store(rCtx, ncRegs, rC)
-	// Its closure, which its entry on the bridge stack keeps, as amd64's.
-	g.bridgeTop(rC, rJ, r8)
-	a.Load(rC, rC, off("jitBridgeEntry.cl"))
+	g.levelFrameState()
+	g.bridgeTop(rS, rJ, r8)
+	g.storeImm(rS, off("jitBridgeEntry.framed"), 1)
+	done := a.NewLabel()
+	a.B(done)
+	// As amd64's: a frame of theirs already, its state made again of its
+	// window's callee where a call in tail position gave the frame to
+	// another function's code natively since.
+	a.Bind(have)
+	a.Load(r8, rCtx, ncRT)
+	a.Load(rC, rK, abi.OffBase)
+	a.ShiftImm(Lsl, rC, rC, 4, true)
+	g.addMem(rC, r8, offRtStack)
+	a.Load(rJ, rC, 8)
+	a.Load(rJ, rJ, sizeObj+offExtData+8)
+	a.Load(rJ, rJ, off("funcData.closure"))
+	g.cmpMem(rJ, rCtx, ncCl)
+	a.BCond(EQ, done)
+	g.storeImm(rCtx, ncTopOK, 0)
+	g.levelFrameState()
+	a.Bind(done)
+}
+
+// levelFrameState is amd64's: rC the level's window, rCtx the native
+// context. It uses rC and rJ.
+func (g *armGen) levelFrameState() {
+	a := g.a
+	a.Load(rC, rC, 8)
+	a.Load(rC, rC, sizeObj+offExtData+8)
+	a.Load(rC, rC, off("funcData.closure"))
 	a.Store(rCtx, ncCl, rC)
 	a.Load(rC, rC, offClCode)
 	g.addMem(rC, rCtx, ncCCBase)
@@ -808,9 +849,6 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Load(rJ, rJ, offRCCode)
 	a.Store(rCtx, ncCodeBase, rJ)
 	a.Store(rCtx, ncFV, ZR)
-	g.bridgeTop(rS, rJ, r8)
-	g.storeImm(rS, off("jitBridgeEntry.framed"), 1)
-	a.Bind(have)
 }
 
 // bridgeTop is amd64's: dst the bridge stack's top entry, rt the runtime,

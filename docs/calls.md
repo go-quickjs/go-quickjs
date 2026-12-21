@@ -508,11 +508,27 @@ the context's word `bridge`; a context made with the JIT off has
   the code's link for the bridge (`jitRegEntry.in`, given by
   `jitBridgeLink` as the code is installed for the template, or at a call
   Go makes, for a function whose code has a call entry and needs nothing
-  of Go at its entry: no call in tail position that gives its frame away,
-  no suspension, no derived constructor's this, no arguments handed on,
+  of Go at its entry: no suspension, no derived constructor's this, no arguments handed on,
   no captured registers, not typed code), and the code valid, cached,
   not parked, not a loop's alone, not judged slow, not due to be compiled
-  again, not left to Go as a native callee (`jitBridgeEnters`);
+  again, not left to Go as a native callee (`jitBridgeEnters`). A
+  function with calls in tail position is entered too: the bridge's
+  entry sets the context's `TailFrame` as a native caller does (a call's
+  frame that keeps no arguments, not a construction's), so that such a
+  call deep in the stack gives the level's frame to the callee's code
+  natively, as a native callee's. The level's entry on the bridge stack
+  names its code (`jitBridgeEntry.e`, which the JIT's cache holds), not
+  its closure, which a frame given up no longer holds; what needs the
+  level's closure reads its window's register 0. Go takes a bridged level
+  over before it gives up any frame (every call of Go and every exit
+  takes the bridged levels first). Where a frame of the native loop's is
+  given to another function's code -- natively before Go's take-over,
+  which finds it so (`jitBridgeFrame`), or by Go after it
+  (`jitRegTailTo`) -- the loop's state of the frame becomes that code's
+  (`regGive`, `nativeGiven`), at the level's window: the frame's end
+  closes the captures by it, and a stack trace and an exit read it. The package's
+  tests check that state at every take, stretch end and give, and as Go
+  makes the frames put off for a read of the stack (`nativeStateCheck`);
 - the JIT on;
 - a context free for the level and its inlined frames, within the VM's
   frame limit (counted when not, `JITBridgeCounts`, the call then Go's);

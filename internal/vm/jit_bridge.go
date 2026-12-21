@@ -42,27 +42,33 @@ var JITBridgeOff bool
 // (nativegen's levelEnd) and Go's take of it (jitBridgeTake), in place of
 // words of the context it runs in, which every level of a run shares
 // once the runs share one. V8-like: V8's construct and adaptor frames keep
-// a call's own words while its callee runs. cl is the callee's closure,
-// a word the collector does not scan: bridgeIn writes it with no barrier,
-// the registers the barrier's routine needs the code's by then. Every
-// read of it has a scanned slot holding the same closure at that moment:
-//   - levelFrame's three (the frame's closure, its parameters' count, the
-//     native context's state), while the level runs and calls by the
-//     handlers: its frame's core (abi.LevelClosure's pointer word) and its
-//     window's register 0, the callee function (jitBridgeFrame's
-//     f.callee), which an entry through Function.prototype.call's window
-//     one register on and a construction's hold too;
-//   - levelEnd's (bridgeWork), its frame gone: its window's register 0, a
-//     register of its caller's, which nothing writes before the
-//     continuation writes the call's result, after levelEnd;
-//   - Go reads none (the take reads the frame's header, jitBridgeOwn).
+// a call's own words while its callee runs. e is the code the bridge
+// entered (its jitRegEntry), a word the collector does not scan: the
+// JIT's cache holds the code (jitState's regCache) as it holds any it may
+// enter (jitBridgeEnters' cached), and where Go lets go of it while the
+// level runs -- a call the level made by the handlers running on below
+// it, the level not taken -- the retired list holds it, its code open,
+// as it holds any a context runs (regClose, regInUse) until no level
+// runs it. levelEnd reads it for the function's work
+// (bridgeWork). Not the level's closure: a call in tail position deep in
+// the stack gives the level's frame to another function's code natively,
+// as a native callee's (bridgeIn sets the context's TailFrame as a native
+// caller does), after which the window's register 0, the callee, holds
+// the function the level runs and no slot need hold the one the bridge
+// entered, which a closure made for one call alone (a Function's, an
+// evaluated program's) keeps its template's code alive. What needs the
+// level's closure reads it from there, which the frame holds: levelFrame's
+// frame state and, for a construction's level or one that keeps its
+// arguments -- neither of which gives its frame up -- its Go frame's
+// closure and parameters' count; Go reads the frame's header (the take,
+// jitBridgeOwn).
 //
-// The frame is never given away: jitBridgeLink refuses a function with
-// calls in tail position (HasTailCall), and a deoptimization, eager or
-// lazy, is an exit Go takes the level at, the entry popped before the
-// frame is rebuilt. A change to bridgeIn, levelEnd, levelFrame or that
-// refusal keeps these holders or makes the store a barrier's
-// (TestBridgeStackClosureHeld).
+// A deoptimization, eager or lazy, is an exit Go takes the level at, the
+// entry popped before the frame is rebuilt; every call of Go native code
+// makes and every exit takes the bridged levels over first
+// (jitBridgeTakeAll, nativeJITExit), so that nothing of Go's gives up a
+// bridged level's frame (TestBridgeTailCalls, TestBridgeStackClosureHeldTail,
+// and the bridge stack's check at each take).
 //
 // edges is the budget it began with, toward its function's work
 // (jitEntry's bridgeWork); kept one more than the arguments it keeps on
@@ -77,7 +83,7 @@ var JITBridgeOff bool
 // which Go's take makes its run's and its end gives back. 64 bytes, which
 // the bridge's code finds an entry by (its index six bits up).
 type jitBridgeEntry struct {
-	cl                       uintptr
+	e                        uintptr
 	edges                    int64
 	kept, ctor, framed, base uint64
 	nc                       uintptr
@@ -142,17 +148,20 @@ func (s *jitState) jitBridgePop(base int) jitBridgeEntry {
 
 // jitBridgeLink gives cl's code, its register code rc, the link the
 // handlers' bridge enters it by (jitRegEntry's in), where nothing of the
-// function's needs Go at its entry: a call entry, no call in tail position
-// that gives the frame away, no suspension, no derived constructor's this
-// and no arguments handed on, no captured registers -- which the frame's
-// end in Go closes -- and not typed code. Arguments kept the bridge gives
-// the code, as a native call does (bridgeIn), and its return gives back as
+// function's needs Go at its entry: a call entry, no suspension, no
+// derived constructor's this and no arguments handed on, no captured
+// registers -- which the frame's end in Go closes -- and not typed code.
+// Calls in tail position it may make: past tailCallDepth they give the
+// frame to their callee's code, natively (bridgeIn's TailFrame) or, once
+// Go took the level over, by Go (jitRegTailTo), the callee's state the
+// frame's from then on (nativeGiven). Arguments kept the bridge gives the
+// code, as a native call does (bridgeIn), and its return gives back as
 // ret does. Asked as the code is installed for the template, and at a call
 // Go makes for the handlers (nativeJITCall), once for each code: not a
-// leaf, which the handlers answer in place. The bridge's entries are judged by nothing: they cost no
-// round trip through Go, and what a level they began makes Go do -- a call
-// of Go, an exit -- is a stretch of the code's, judged as any
-// (jitBridgeTake, judgedStretches).
+// leaf, which the handlers answer in place. The bridge's entries are
+// judged by nothing: they cost no round trip through Go, and what a level
+// they began makes Go do -- a call of Go, an exit -- is a stretch of the
+// code's, judged as any (jitBridgeTake, judgedStretches).
 func (r *Runtime) jitBridgeLink(cl *closure, rc *regCode) {
 	s := r.jit
 	if s != nil && len(s.bridges) == cap(s.bridges) {
@@ -178,7 +187,7 @@ func (r *Runtime) jitBridgeLink(cl *closure, rc *regCode) {
 		// call of Go.
 		return
 	}
-	if fn.HasTailCall || fn.Async || fn.Generator || rc.suspends || rc.typed || rc.ncap != 0 || rc.newTarget ||
+	if fn.Async || fn.Generator || rc.suspends || rc.typed || rc.ncap != 0 || rc.newTarget ||
 		e.p.This || e.p.Forwards || e.code.CallEntry() == 0 || cl.reg != rc {
 		return
 	}
@@ -321,7 +330,19 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, cl *closure, b jitBridgeEntry) {
 	if b.framed != 0 {
 		// A call it made by the handlers made it a frame of theirs
-		// (nativegen's levelFrame): the native context's top frame.
+		// (nativegen's levelFrame): the native context's top frame. A
+		// call in tail position deep in the stack may have given the
+		// frame to another function's code natively since (bridgeIn's
+		// TailFrame), after which the frame's state, which levelFrame made,
+		// names the function the bridge entered: the state of the one
+		// whose closure the frame holds now, cl, as Go's give of a run's
+		// frame makes it (jitRegTailTo).
+		if n.cl != uintptr(unsafe.Pointer(cl)) {
+			wb := int(jitLevelOf(c).Base())
+			f := (*frame)(nativePtr(&n.nf))
+			r.regGive(f, (*Object)(r.stack[wb].ref), cl, cl.reg, wb, n)
+			f.pc = 0
+		}
 		return
 	}
 	wb := int(jitLevelOf(c).Base())
@@ -369,6 +390,23 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, cl *closure, b ji
 	n.topOK = 0
 	nativeSetState(n, uintptr(unsafe.Pointer(&r.stack[wb])), f, cl, rc)
 }
+
+// nativeStateCheck, which the package's tests set and production code
+// leaves nil, checks the state a native loop keeps of a frame of its own
+// -- s, or native context n's top frame's -- where a frame given to
+// another function's code in place (nativeGiven) may have left it the
+// code's it was given from: at Go's take of a level the bridge entered,
+// at the end of a stretch of a level the loop runs, where Go ends such a
+// frame or goes on with it in place, at a give by Go (where), and as
+// Go makes the frames calls of Go put off for a read of the stack
+// (stackWalkCheck, jitMakeLazyFrames). Asked from the JIT's files alone:
+// the build without it, which gives no frame away so, is main's code.
+var nativeStateCheck func(r *Runtime, n *nativeCtx, s *regState, where string)
+
+// stackWalkCheck, which the package's tests set, checks the state of the
+// native loops' frames as Go makes the frames put off for a read of the
+// stack (nativeStateCheck).
+var stackWalkCheck func(r *Runtime)
 
 // jitBridgeTake makes level idx, the bridge's entry of the code from the
 // handlers of native context n, a run of Go's, as jitRegStretch makes one
@@ -462,7 +500,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	if end := own.si + e.frameEnd(); own.si >= 0 && end > saved && end <= len(r.stack) {
 		r.stackTop, r.stackHigh, raised = end, max(r.stackHigh, end), end
 	}
-	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, bridged: s.bridged, inNC: s.inNC}
+	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, bridged: s.bridged, inNC: s.inNC, nc: n}
 	// The level's own window and operands' first, as a run's entry notes
 	// them (jitViewOwn): what views of the levels above it made later put
 	// back in its context (jitTopViews), not those of whatever run had the
@@ -496,6 +534,9 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 		}
 	}
 	jitLevelOf(c).SetLive(0)
+	if nativeStateCheck != nil {
+		nativeStateCheck(r, n, nil, "take")
+	}
 }
 
 // nativeJITExit goes on where the code of a level the native loop runs
@@ -631,6 +672,9 @@ func (r *Runtime) nativeJITExitEnd(n *nativeCtx, idx int, jst jitStretch, err er
 		nativeSetTop(n, uintptr(unsafe.Pointer(top.regs)), f, code)
 		n.ip = uintptr(code.code) + uintptr(pc)*8
 		n.top, n.topOK = top, 1
+		if nativeStateCheck != nil {
+			nativeStateCheck(r, n, top, "stretch end, in place")
+		}
 		return Undefined, false
 	}
 	if code != dc && len(f.openUpvalues) != 0 {
@@ -641,6 +685,13 @@ func (r *Runtime) nativeJITExitEnd(n *nativeCtx, idx int, jst jitStretch, err er
 		v = Undefined
 	}
 	top.err = err
+	// A frame Go gave in place by an instruction the stretch left to it
+	// (regTailTo), which ends with errRegRestart: its state the callee's
+	// as the loop takes the frame back, as nativeEndFrame makes it.
+	r.nativeRestartEnds(top, n)
+	if nativeStateCheck != nil {
+		nativeStateCheck(r, n, top, "stretch end")
+	}
 	return r.nativeEndFrame(top, n, v)
 }
 
@@ -678,7 +729,7 @@ func (r *Runtime) nativeLevelGoOn(n *nativeCtx, d *jitDrive, ipc int) bool {
 	if st.idx >= len(s.regBridge) {
 		s.regBridge = append(s.regBridge, make([]jitStretch, st.idx+1-len(s.regBridge))...)
 	}
-	st.drive = d
+	st.drive, st.nc = d, n
 	s.regBridge[st.idx] = st
 	// The level's calls by the handlers made on this loop's native context
 	// (jitIn), its frame the loop's top frame.
