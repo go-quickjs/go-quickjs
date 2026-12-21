@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
+	"runtime/metrics"
 	"strings"
 	"testing"
 	"time"
@@ -358,6 +360,7 @@ func jitRunWithin(t *testing.T, r *Runtime, src string, within time.Duration) (s
 	defer cancel()
 	r.SetContext(ctx)
 	defer watchStopForTest(r, ctx)()
+	before := jitRunSample()
 	start := time.Now()
 	v, err := r.Run(compileForTest(t, src))
 	var s *String
@@ -368,12 +371,101 @@ func jitRunWithin(t *testing.T, r *Runtime, src string, within time.Duration) (s
 	// is checked at back edges and calls, not within one long operation
 	// -- a BigInt's toString -- which can carry it far past.
 	if ctx.Err() != nil {
-		return jitTimedOut, time.Since(start)
+		took := time.Since(start)
+		// What the process did meanwhile, which tells the collector, a
+		// starved runner and a stall of the run's own apart.
+		t.Logf("timed out after %v of %v: %s", took, within, jitRunSample().since(before, took))
+		return jitTimedOut, took
 	}
 	if err != nil {
 		return "uncaught: " + err.Error(), time.Since(start)
 	}
 	return s.Go(), time.Since(start)
+}
+
+// jitRunStats is what the process did during a run (jitRunSample):
+// collections, the collector's pauses and the scheduler's latencies, as
+// runtime/metrics gives them, and the process's CPU time, as the system
+// does (processCPU).
+type jitRunStats struct {
+	cycles      uint64
+	pauses, lat *metrics.Float64Histogram
+	cpu         float64
+}
+
+// jitRunMetrics are the metrics jitRunSample reads.
+var jitRunMetrics = []string{"/gc/cycles/total:gc-cycles", "/sched/pauses/total/gc:seconds", "/sched/latencies:seconds"}
+
+// jitRunSample reads the process's jitRunStats now.
+func jitRunSample() jitRunStats {
+	ms := make([]metrics.Sample, len(jitRunMetrics))
+	for i, n := range jitRunMetrics {
+		ms[i].Name = n
+	}
+	metrics.Read(ms)
+	var st jitRunStats
+	if ms[0].Value.Kind() == metrics.KindUint64 {
+		st.cycles = ms[0].Value.Uint64()
+	}
+	if ms[1].Value.Kind() == metrics.KindFloat64Histogram {
+		st.pauses = ms[1].Value.Float64Histogram()
+	}
+	if ms[2].Value.Kind() == metrics.KindFloat64Histogram {
+		st.lat = ms[2].Value.Float64Histogram()
+	}
+	st.cpu = processCPU()
+	return st
+}
+
+// since describes what happened from b to st over wall time wall: the
+// collections, the collector's total pause (each pause at its bucket's
+// upper bound) and longest, the scheduler latencies' 99th percentile and
+// longest, GOMAXPROCS, and the process's CPU time against the wall time.
+func (st jitRunStats) since(b jitRunStats, wall time.Duration) string {
+	pauseTotal, pauseMax := jitHistDelta(st.pauses, b.pauses, -1)
+	_, latMax := jitHistDelta(st.lat, b.lat, -1)
+	lat99, _ := jitHistDelta(st.lat, b.lat, 0.99)
+	cpu := st.cpu - b.cpu
+	return fmt.Sprintf("%d collections, pauses %.3gs in all, %.3gs longest; scheduler latency p99 %.3gs, longest %.3gs; GOMAXPROCS %d; process CPU %.3gs over %.3gs wall (%.1f CPUs)",
+		st.cycles-b.cycles, pauseTotal, pauseMax, lat99, latMax, runtime.GOMAXPROCS(0), cpu, wall.Seconds(), cpu/max(wall.Seconds(), 1e-9))
+}
+
+// jitHistDelta is, of the samples histogram h has past b, the sum of each
+// at its bucket's upper bound and the longest bucket's upper bound; given
+// q in (0, 1], the bucket the q-quantile falls in for the first result
+// instead.
+func jitHistDelta(h, b *metrics.Float64Histogram, q float64) (float64, float64) {
+	if h == nil || b == nil || len(h.Counts) != len(b.Counts) {
+		return 0, 0
+	}
+	upper := func(i int) float64 {
+		u := h.Buckets[i+1]
+		if u > 1e300 {
+			u = h.Buckets[i]
+		}
+		return u
+	}
+	var n uint64
+	sum, longest := 0.0, 0.0
+	for i := range h.Counts {
+		d := h.Counts[i] - b.Counts[i]
+		n += d
+		if d != 0 {
+			sum += float64(d) * upper(i)
+			longest = upper(i)
+		}
+	}
+	if q <= 0 || n == 0 {
+		return sum, longest
+	}
+	want, seen := uint64(q*float64(n)+0.5), uint64(0)
+	for i := range h.Counts {
+		seen += h.Counts[i] - b.Counts[i]
+		if seen >= max(want, 1) {
+			return upper(i), longest
+		}
+	}
+	return longest, longest
 }
 
 // jitDifferentialWarm runs src, a program that makes its runs again and
@@ -547,5 +639,30 @@ func TestJITJITWindow(t *testing.T) {
 	}
 	if spin := jitSpinFloor + 101*took; spin <= jitJITWindow(took, time.Second) {
 		t.Errorf("a run of %v is within the window", spin)
+	}
+}
+
+// TestJITRunWithinSaysWhy times a run out (jitRunWithin) and holds what
+// the timed-out run's failure tells of the process meanwhile: its
+// collections, the collector's pauses, the scheduler's latencies,
+// GOMAXPROCS and the CPU time over the wall time (jitRunStats), which tell
+// the collector, a starved runner and a stall of the run's own apart.
+func TestJITRunWithinSaysWhy(t *testing.T) {
+	// Serial: reads time against a deadline (the run's).
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	before := jitRunSample()
+	got, took := jitRunWithin(t, r, `for (;;) {}`, 100*time.Millisecond)
+	if got != jitTimedOut {
+		t.Fatalf("an endless loop ended %q, want %q", got, jitTimedOut)
+	}
+	why := jitRunSample().since(before, took)
+	for _, want := range []string{"collections", "pauses", "scheduler latency", "GOMAXPROCS", "process CPU"} {
+		if !strings.Contains(why, want) {
+			t.Errorf("a timed-out run's account %q says nothing of %s", why, want)
+		}
+	}
+	if s := jitRunSample(); s.pauses == nil || s.lat == nil {
+		t.Errorf("runtime/metrics gave no %s or %s histogram", jitRunMetrics[1], jitRunMetrics[2])
 	}
 }
