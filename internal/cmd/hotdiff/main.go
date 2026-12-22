@@ -313,8 +313,10 @@ func disassemble(path string) (*binary, error) {
 
 var (
 	textLine = regexp.MustCompile(`^TEXT (\S+)\(SB\)`)
-	// A data reference: a symbol plus an offset, which moves with the binary.
-	dataRef = regexp.MustCompile(`[^\s,()]+\+\d+\(SB\)`)
+	// A data reference, which moves with the binary: a symbol plus an
+	// offset, or, where objdump names no symbol, as Go 1.27's, its distance
+	// from the instruction.
+	dataRef = regexp.MustCompile(`[^\s,()]+\+\d+\(SB\)|-?0x[0-9a-f]+\(IP\)`)
 	hexAddr = regexp.MustCompile(`^0x[0-9a-f]+$`)
 )
 

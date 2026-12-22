@@ -25,6 +25,33 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
+// A data address is taken out whichever way objdump writes it: as a symbol
+// and an offset, or as the distance from the instruction, before or after
+// it. What is not one -- a register's displacement, a constant -- stays.
+func TestNormalizeDataAddresses(t *testing.T) {
+	t.Parallel()
+	parsed := func(lea, cmp, disp string) function {
+		out := "TEXT example.com/internal/vm.f(SB) f.go\n" +
+			"  f.go:1\t0x1000\t\t48\t\tLEAQ " + lea + ", AX\t\n" +
+			"  f.go:2\t0x1007\t\t83\t\tCMPL " + cmp + ", $0x0\t\n" +
+			"  f.go:3\t0x100e\t\t48\t\tLEAQ " + disp + "(DX), CX\t\n"
+		return parse([]byte(out)).funcs["example.com/internal/vm.f"]
+	}
+	want := function{"LEAQ DATA(SB), AX", "CMPL DATA(SB), $0x0", "LEAQ 0x1d42f6d(DX), CX"}
+	for _, data := range [][2]string{
+		{"go:string.*+12(SB)", "runtime.writeBarrier+0(SB)"},
+		{"0x1d42f6d(IP)", "0x1c1739f(IP)"},
+		{"0x1d437ed(IP)", "-0x1c17(IP)"},
+	} {
+		if got := parsed(data[0], data[1], "0x1d42f6d"); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q normalized %q, want %q", data, got, want)
+		}
+	}
+	if got := parsed("0x1d42f6d(IP)", "0x1c1739f(IP)", "0x1d42f75"); reflect.DeepEqual(got, want) {
+		t.Errorf("a register's displacement changed is taken for the same: %q", got)
+	}
+}
+
 func TestFindABI0(t *testing.T) {
 	funcs := map[string]function{
 		"example.com/internal/vm.nativeEnter.abi0":     {"RET"},
