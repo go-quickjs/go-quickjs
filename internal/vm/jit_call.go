@@ -4722,8 +4722,10 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 }
 
 // jitRegBuiltinFromRun is jitRegGoCallFromRun's call of a built-in from a
-// native callee's level l, made by the built-in's routine
-// (jitCallBuiltinCallee) with what the code fixed when it was compiled
+// native callee's level of the run in context root, whose own window
+// rootWin jitCallBuiltinGo found, at the site st describes, made by the
+// built-in's routine (jitCallBuiltinCallee) with what the code fixed when
+// it was compiled
 // (ssa.CallSite's Builtin, GoCallState's Leaf): the built-in o, its
 // function data fd, of the realm (the routine asked), a plain call's or a
 // method call's of the register instruction's count and no marks
@@ -4734,20 +4736,14 @@ func (r *Runtime) jitRegBuiltinPutOff(run *abi.Context, kind uint64, root int, r
 // where the word says (abi.GoOpWindow), the built-in called on them in
 // place. It reports whether it made the call, and handled, false where
 // it leaves the call to jitCallGo's way.
-func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, o *Object, fd *funcData) (ok, handled bool) {
+func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, st *abi.GoCallState, root int, rootWin uintptr, o *Object, fd *funcData) (ok, handled bool) {
 	s := r.jit
+	// The run's context, its own level's run, with no view standing and
+	// no level of the bridge's (jitCallBuiltinGo): the callee's level,
+	// from the context's words.
 	kind := run.GoOp >> abi.GoOpKindShift & 0xff
-	if kind != 0 && kind != abi.GoCallMethod || ssa.GoOp(run.GoOp&0xff) != ssa.GoCall || s.bridged != 0 || jitGoInline(run) || r.jitTest.levelFound != nil {
-		return false, false
-	}
-	root := int(jitLevelOf(run).Index())
-	if root >= len(s.ssaCtxs) || s.ssaCtxs[root] != run || s.jitBridgedCtx(run) != nil || run.ViewOf != 0 || jitLevelOf(run).Live() != 0 ||
-		root >= len(s.regRuns) || s.regRuns[root].f == nil || root >= len(s.viewRuns) || !s.viewRuns[root].own ||
-		s.viewRunsUp != 0 && r.jitViewsTop(root) > root {
-		return false, false
-	}
-	rootWin := s.regRuns[root].win
-	if rootWin == 0 || uintptr(jitLevelOf(run).Locals()) == rootWin {
+	if kind != 0 && kind != abi.GoCallMethod || st.Inline != 0 || r.jitTest.levelFound != nil ||
+		root >= len(s.viewRuns) || !s.viewRuns[root].own {
 		return false, false
 	}
 	var l jitRegLevel
@@ -4756,17 +4752,27 @@ func (r *Runtime) jitRegBuiltinFromRun(run *abi.Context, o *Object, fd *funcData
 		return false, false
 	}
 	c := l.c
-	rpc := int(run.ExitPC)
+	rpc := int(st.PC)
 	if rpc >= len(c.rc.Code) {
 		return false, false
 	}
 	w := regAt(c.code, rpc)
-	op := w.Op()
-	if jitRegCallUnsettled(l.e, rpc, op) {
-		return false, false
+	if st.Fixed&abi.GoFixedSettled == 0 {
+		// The site's first calls: its learning, its tail position and the
+		// interpreter's cache found and kept, as the run's own level's
+		// (jitCallBuiltinGo), which no call of the built-in changes.
+		op := w.Op()
+		if jitRegCallUnsettled(l.e, rpc, op) {
+			return false, false
+		}
+		jitRegBuiltinLearn(r, l.cl, w, o)
+		fixed := uint8(abi.GoFixedSettled)
+		if op == bytecode.RCallWT || op == bytecode.RCallMWT {
+			fixed |= abi.GoFixedTail
+		}
+		st.Fixed = fixed
 	}
-	jitRegBuiltinLearn(r, l.cl, w, o)
-	return r.jitRegBuiltinPutOffMade(run, root, rootWin, depth, &l, rpc, w, kind == abi.GoCallMethod, op == bytecode.RCallWT || op == bytecode.RCallMWT, o, fd)
+	return r.jitRegBuiltinPutOffMade(run, root, rootWin, depth, &l, rpc, w, kind == abi.GoCallMethod, st.Fixed&abi.GoFixedTail != 0, o, fd)
 }
 
 // jitRegBuiltinPutOffMade is jitRegBuiltinPutOff's call of the built-in o

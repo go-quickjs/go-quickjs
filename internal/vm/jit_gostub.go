@@ -540,9 +540,20 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	if s.bridged != 0 || s.viewRunsUp != 0 || r.jitTest.goCallWork != nil || r.jitStubMarking() || fd.realm != nil && fd.realm != r.Realm {
 		return jitCallGo(ctx, st, back)
 	}
-	idx, run := r.jitCallLevel(ctx)
-	if run == nil {
-		return r.jitCallBuiltinCallee(ctx, st, back, o, fd)
+	// The run's own level, or a native callee of it, whose words the
+	// run's context holds (jitCallBuiltinCallee): which, by the window
+	// alone, the run's found once.
+	lv := jitLevelOf(ctx)
+	idx := int(lv.Index())
+	if ctx.ViewOf != 0 || lv.Live() != 0 || idx >= len(s.regRuns) || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+		return jitCallGo(ctx, st, back)
+	}
+	run := &s.regRuns[idx]
+	if run.win == 0 || run.c == nil || run.f == nil {
+		return jitCallGo(ctx, st, back)
+	}
+	if uintptr(lv.Locals()) != run.win {
+		return r.jitCallBuiltinCallee(ctx, st, back, o, fd, idx, run.win)
 	}
 	rpc := int(st.PC)
 	if rpc >= len(run.c.rc.Code) {
@@ -590,15 +601,12 @@ func jitCallBuiltinGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 // the code fixed: the description's operands none (jit.ExpandGoCall), the
 // built-in no leaf jitGoCallPlain makes, the level not the run's own. A
 // call jitRegGoCallFromRun leaves goes jitCallGo's way.
-func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr, o *Object, fd *funcData) uintptr {
-	if ctx.ViewOf != 0 {
-		return jitCallGo(ctx, st, back)
-	}
+func (r *Runtime) jitCallBuiltinCallee(ctx *abi.Context, st *abi.GoCallState, back uintptr, o *Object, fd *funcData, root int, rootWin uintptr) uintptr {
 	s := r.jit
 	ctx.GoLast, ctx.GoState, ctx.GoOp, ctx.GoKeep, ctx.GoStatus = uintptr(unsafe.Pointer(st)), 0, st.Op, st.Keep, 1
 	ctx.ExitPC, ctx.ExitDepth = uint64(st.PC), uint64(st.Depth)
 	made := s.viewsMade
-	ok, handled := r.jitRegBuiltinFromRun(ctx, o, fd)
+	ok, handled := r.jitRegBuiltinFromRun(ctx, st, root, rootWin, o, fd)
 	if !handled {
 		return jitCallGo(ctx, st, back)
 	}
