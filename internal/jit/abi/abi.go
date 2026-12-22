@@ -964,7 +964,6 @@ type Context struct {
 	// words on other lines and sets of the caches, and ran a recursion of
 	// native calls 5% slower.
 	//
-	//
 	// In is the InWords' address, not a pointer: native code may point it
 	// at another block (the VM's bridge does, a block for each level it
 	// enters) with a plain store. Whoever makes a context keeps its blocks
@@ -977,7 +976,9 @@ type Context struct {
 // Ins is the InWords c's In names.
 func (c *Context) Ins() *InWords { return *(**InWords)(unsafe.Pointer(&c.In)) }
 
-// SetIns makes in c's In words; the caller keeps in alive.
+// SetIns makes in c's In words. The caller keeps in alive, and has it on the
+// heap: c holds its address alone, which no compiler sees escape and no
+// move of a goroutine's stack changes.
 func (c *Context) SetIns(in *InWords) { c.In = uintptr(unsafe.Pointer(in)) }
 
 // InLevelWords are the context's offsets of the words InWords' InLevel

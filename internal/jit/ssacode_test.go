@@ -1234,6 +1234,17 @@ func compileNativeAt(p *ir.Program, l layout, opts mir.Options, at int) (*compil
 	return &compiled{f, mc, code}, nil
 }
 
+// onHeap is a pointer to a copy of v on the heap. A context names some
+// blocks by their address, a uintptr -- its In words, a call's state, an
+// exit's description -- which neither makes a block escape nor is followed
+// as a goroutine's stack moves: a block of a test's own frame, kept alive
+// all the same, was left behind as the stack grew, the context naming the
+// old stack. A value returned by a function that is not inlined is always
+// on the heap.
+//
+//go:noinline
+func onHeap[T any](v T) *T { return &v }
+
 // nativeMismatch enters native code and the SSA evaluator at pc on the same
 // slots, with polls every poll back-edges (0: none), and describes any
 // difference in exit, return word or frame; "" if there is none.
@@ -1251,7 +1262,7 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	// writes the header's copy in (abi.HeaderKept), as the VM gives each
 	// context.
 	ctx := &abi.Context{}
-	ctxIn := new(abi.InWords)
+	ctxIn := onHeap(abi.InWords{})
 	ctx.SetIns(ctxIn)
 	defer runtime.KeepAlive(ctxIn)
 	ctx.SetConsts(&testEncoding)
@@ -2139,7 +2150,7 @@ func BenchmarkSSARoundTrip(b *testing.B) {
 			frame := make([]testValue, locals+c.mc.FramePast+c.mc.RecordRoom)
 			counter := 1 << 62
 			ctx := &abi.Context{Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[locals]), BackEdges: &counter}
-			ctxIn := new(abi.InWords)
+			ctxIn := onHeap(abi.InWords{})
 			ctx.SetIns(ctxIn)
 			defer runtime.KeepAlive(ctxIn)
 			ctx.SetConsts(&testEncoding)
@@ -2544,7 +2555,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			Slots:  []abi.ExitSlot{{Slot: 3, Value: abi.ExitLoc{Kind: abi.ExitReg, N: 3}}},
 			Tree:   []uint32{0, 1<<1 | 1, 0},
 		}
-		desc := &abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7}
+		desc := onHeap(abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7})
 		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
 		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
 		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[3])))
@@ -2574,7 +2585,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			Header: newHeader(),
 			Enc:    &testEncoding,
 		}
-		st := &abi.CallState{
+		st := onHeap(abi.CallState{
 			Frame:      fr,
 			RecordSlot: abi.NoRecordSlot,
 			PC:         9,
@@ -2582,7 +2593,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 				Slot: 3,
 				Num:  abi.ExitLoc{Kind: abi.ExitSpill, N: -2},
 			}},
-		}
+		})
 		// SpillBase=2 so Num at slots[2] (stack+0): verify record is read before clearing.
 		fr.SpillBase = 2
 		ctx := &abi.Context{
@@ -2620,7 +2631,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 		}
 		slots[5].num = 2 // argc=2 at header slot stack+1
 		slots[5].ref = nil
-		desc := &abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Kind: uint32(abi.ExitDeopt), PC: 3}
+		desc := onHeap(abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Kind: uint32(abi.ExitDeopt), PC: 3})
 		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
 		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
 		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[4])))
@@ -2656,7 +2667,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			}},
 			Tree: []uint32{0, 1<<1 | 1, 0},
 		}
-		desc := &abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7}
+		desc := onHeap(abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7})
 		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
 		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
 		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[2])))
@@ -2696,7 +2707,7 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 			}},
 			Tree: []uint32{0, 1<<1 | 1, 0},
 		}
-		desc := &abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7}
+		desc := onHeap(abi.ExitDescriptor{Frame: fr, LocalsReg: 1, StackReg: 2, Root: 1, Kind: uint32(abi.ExitDeopt), PC: 7})
 		ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: uintptr(unsafe.Pointer(desc))}
 		ctx.Regs[1] = uint64(uintptr(unsafe.Pointer(&slots[0])))
 		ctx.Regs[2] = uint64(uintptr(unsafe.Pointer(&slots[2])))
@@ -2713,4 +2724,39 @@ func TestCompactExitClearsDeadSlots(t *testing.T) {
 		runtime.KeepAlive(&liveObj)
 		runtime.KeepAlive(&dummy)
 	})
+}
+
+// A block a context names by its address is where the context says once the
+// goroutine's stack has moved: on the heap (onHeap), not the frame's own.
+func TestContextBlocksOutliveStackGrowth(t *testing.T) {
+	t.Parallel()
+	done := make(chan string)
+	// A goroutine of its own, whose stack is small still.
+	go func() {
+		ctx := &abi.Context{}
+		in := onHeap(abi.InWords{})
+		ctx.SetIns(in)
+		in.LevelArg = 42
+		at := ctx.In
+		if growStack(200) == 0 || uintptr(unsafe.Pointer(in)) != at || ctx.Ins().LevelArg != 42 {
+			done <- "the context's In words moved with the stack"
+			return
+		}
+		done <- ""
+	}()
+	if msg := <-done; msg != "" {
+		t.Error(msg)
+	}
+}
+
+// growStack uses n kilobytes of stack.
+//
+//go:noinline
+func growStack(n int) int {
+	var b [1024]byte
+	b[n%len(b)] = 1
+	if n == 0 {
+		return int(b[0])
+	}
+	return growStack(n-1) + int(b[n%len(b)])
 }

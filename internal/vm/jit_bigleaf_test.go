@@ -376,7 +376,7 @@ func TestJITBigLeafOwn(t *testing.T) {
 	// a + b, of four words and three: a result of four words, in room for
 	// five.
 	a, b := run("(1n << 200n) + 12345n"), run("(1n << 190n) + 7n")
-	st := &abi.GoCallState{Op: uint64(ssa.GoArith) | uint64(ir.Add)<<abi.GoOpIndexShift | uint64(ssa.ReleaseOld)<<abi.GoOpKindShift}
+	st := onHeap(abi.GoCallState{Op: uint64(ssa.GoArith) | uint64(ir.Add)<<abi.GoOpIndexShift | uint64(ssa.ReleaseOld)<<abi.GoOpKindShift})
 	call := func(old Value) (Value, bool) {
 		// The call's keep cell, slot 0 of the level's frame
 		// (abi.Context.KeepAt).
@@ -463,7 +463,7 @@ func TestJITBigLeafLeavesLongOperations(t *testing.T) {
 	}
 	a, b := run("(1n << 17000n) / 3n"), run("(1n << 8100n) / 7n")
 	for _, o := range []ir.Operator{ir.Mul, ir.Div, ir.Mod, ir.Add} {
-		st := &abi.GoCallState{Op: uint64(ssa.GoArith) | uint64(o)<<abi.GoOpIndexShift}
+		st := onHeap(abi.GoCallState{Op: uint64(ssa.GoArith) | uint64(o)<<abi.GoOpIndexShift})
 		call := func() bool {
 			var frame [1]Value
 			ctx := &abi.Context{Host: unsafe.Pointer(r), GoResume: 1, Stack: unsafe.Pointer(&frame[0])}

@@ -37,7 +37,7 @@ func TestJITViewBackTakesTheDescription(t *testing.T) {
 			t.Fatal("no contexts")
 		}
 	}
-	st := &abi.GoCallState{Op: uint64(ssa.GoCall)}
+	st := onHeap(abi.GoCallState{Op: uint64(ssa.GoCall)})
 	// The run's context, a slot's, which the view names by its index.
 	run := s.ssaCtxs[0]
 	view := &abi.Context{Host: unsafe.Pointer(r), ViewOf: jitLevelOf(run).Index() + 1}
