@@ -7002,9 +7002,9 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   mir's `Options.CheckBroken` it asks, after each call it made, whether
   what it depends on has broken meanwhile, and counts it if so
   (`Code.Broken`), which it never may. `QJS_TEST_BROKENCHECKS=1` compiles
-  the VM's tests' code so, each test failing where a code of its went on
-  (`TestJITInLeavesBrokenCode` does always, over each way of calling and
-  coming back).
+  the VM's tests' code so, as CI's run of them under stress does, each
+  test failing where a code of its went on (`TestJITInLeavesBrokenCode`
+  does always, over each way of calling and coming back).
 
 *Stable prototype chains*, as V8's `DependOnStablePrototypeChains`: a
 read's holders, an add's prototypes and the chain of a receiver the code
