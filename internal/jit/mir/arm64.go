@@ -713,7 +713,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		t.Compiles++
 	}
 	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Broken: c.broken, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
@@ -2919,6 +2919,25 @@ func (c *a64Compiler) nativeCaller(r arm64.Reg, to arm64.Label, waits bool) {
 	}
 }
 
+// returned is amd64's.
+func (c *a64Compiler) returned() {
+	if !c.opts.CheckBroken {
+		return
+	}
+	if c.broken == nil {
+		c.broken = new([2]uint32)
+	}
+	whole := c.a.NewLabel()
+	c.a.Store(a64Ctx, abi.OffProbeBack, a64B)
+	c.movImm(a64B, uint64(uintptr(unsafe.Pointer(c.broken))))
+	c.a.LoadU32(a64B, a64B, 0)
+	c.a.Cbz(a64B, whole, false)
+	c.movImm(a64B, uint64(uintptr(unsafe.Pointer(c.broken))))
+	c.a.Store32(a64B, 4, a64B)
+	c.a.Bind(whole)
+	c.a.Load(a64B, a64Ctx, abi.OffProbeBack)
+}
+
 // tailReturn is amd64's: back, or the call's lazy prefix for a deep call
 // in tail position made natively, both noted for st (a64Cont).
 func (c *a64Compiler) tailReturn(v *ssa.Value, st *abi.CallState, back arm64.Label) arm64.Label {
@@ -3207,6 +3226,7 @@ func (c *a64Compiler) bindCont(back arm64.Label) {
 		}
 	}
 	c.a.Bind(back)
+	c.returned()
 }
 
 // lazyExit is where a native call of the code returns once the code is
@@ -4699,6 +4719,7 @@ func (c *a64Compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub arm6
 		c.a.B(*routine)
 	}
 	c.a.Bind(back)
+	c.returned()
 	c.goRestoreSaves(v, direct, false)
 	c.goBack(left)
 	var directFlag uint8
@@ -4818,6 +4839,7 @@ func (c *a64Compiler) goCalling(st *abi.GoCallState, stub *arm64.Label) {
 	c.a.Adr(a64A, back)
 	c.a.B(c.calling)
 	c.a.Bind(back)
+	c.returned()
 	c.goBack(left)
 	if stub != nil {
 		to := c.realStub(*stub)

@@ -37,7 +37,9 @@ type core struct {
 	// as compiled without comparing their layouts (chainDep): Code's
 	// Cells.
 	cells []uintptr
-	order []*ssa.Block
+	// broken is Code's Broken.
+	broken *[2]uint32
+	order  []*ssa.Block
 	// phiBlocks are the blocks of order that begin with phis, in order,
 	// found once after allocate's scan: the passes after it that look at
 	// the phis and their edges (coalesceRegs, coalesceLocalPhis) walk them
@@ -1573,6 +1575,10 @@ type Code struct {
 	// any object on its chain changes its layout or its prototype; the
 	// install lists the code on each, or refuses it where one is invalid.
 	Cells []uintptr
+	// Broken, of a compile with Options' CheckBroken, is what the code
+	// asks: the VM sets the first as a dependency of the code breaks, and
+	// the code counts the calls it goes on after since in the second.
+	Broken *[2]uint32
 	// TailEntry is the offset of the entry another function's call in
 	// tail position jumps to (ssa.Func's TailEntry), or -1 for none: a
 	// routine that makes what the call entry makes past the frame's window,
@@ -7282,6 +7288,11 @@ type Options struct {
 	NoC2, NoBudgetRegs bool
 	// CheckBudgets is the package's CheckBudgets, for this compile.
 	CheckBudgets bool
+	// CheckBroken has the code ask, where a call it made has returned to it
+	// -- a native callee, the handlers, Go -- whether what it depends on
+	// has broken (Code's Broken), and count each time it has: a test's,
+	// that every activation of such code under way leaves at the return.
+	CheckBroken bool
 	// Timing is what the compile's phases are timed in (the package's
 	// Timing), or nil.
 	Timing *Times

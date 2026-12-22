@@ -51,6 +51,8 @@ type SSACode struct {
 	// cells are mir's Code's Cells (Cells): past the fields above, which
 	// it moved none of.
 	cells []uintptr
+	// broken is mir's Code's Broken.
+	broken *[2]uint32
 	// frame is mir's Code's Frame: the frame's layout, its header words'
 	// slots among it (Frame).
 	frame *abi.ExitFrame
@@ -121,7 +123,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 	for pc, off := range c.Entries {
 		entries[pc] = int32(off)
 	}
-	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
+	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, broken: c.Broken, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
 		calls: c.Calls, goCalls: c.GoCalls, homes: c.EntryHomes, frame: c.Frame}
 	if len(c.EntryHomes) != 0 {
 		enc := c.Encoding()
@@ -296,6 +298,15 @@ func (s *SSACode) Cells() []uintptr {
 		return nil
 	}
 	return s.cells
+}
+
+// Broken is what s's code asks after its calls, of a compile that has it ask
+// (mir's Code.Broken), or nil.
+func (s *SSACode) Broken() *[2]uint32 {
+	if s == nil {
+		return nil
+	}
+	return s.broken
 }
 
 // LazyExit is the address of the routine a native call of s's code returns

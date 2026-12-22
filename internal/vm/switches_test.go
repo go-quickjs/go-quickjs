@@ -39,8 +39,15 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 	e.runtimes = append(e.runtimes, weak.Make(r))
 	e.mu.Unlock()
 	checkNoFullTree(tb, r)
+	for _, made := range testRuntimeMade {
+		made(tb, r)
+	}
 	return r
 }
+
+// testRuntimeMade are told of each runtime a test makes: what a build's
+// tests check of every one, set by inits.
+var testRuntimeMade []func(tb testing.TB, r *Runtime)
 
 // checkNoFullTree fails tb, as it ends, where r gave an object a layout of
 // its own because its tree was full (ShapeStats' Full): every object a

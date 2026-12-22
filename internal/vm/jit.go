@@ -223,6 +223,13 @@ type jitTestConfig struct {
 	// goCallWork, if set, is called at each of native code's calls of Go
 	// but a leaf's, which it sends through jitHostCall's dispatch.
 	goCallWork func()
+	// checkBroken has the code count each call it goes on after once a
+	// dependency of it has broken (mir.Options' CheckBroken), which it
+	// never may.
+	checkBroken bool
+	// brokenAsked, with it, is given the words those codes ask that have
+	// broken (mir's Code.Broken).
+	brokenAsked *[]*[2]uint32
 	// rxStop is testConfig's regexpStop for the RegExp routines, which
 	// read it at the entry of a global loop where the runtime can be
 	// interrupted (regexpgen's emitInterruptSetup) and set the interrupt
@@ -513,6 +520,7 @@ func (s *jitState) jitSetEncoding() {
 	s.opts.CheckAllocations = t.checkAllocations.or(s.opts.CheckAllocations)
 	s.opts.TableExits = t.tableExits.or(s.opts.TableExits)
 	s.opts.NoC2 = t.noC2.or(s.opts.NoC2)
+	s.opts.CheckBroken = t.checkBroken
 	s.opts.NoBudgetRegs = t.noBudgetRegs.or(s.opts.NoBudgetRegs)
 }
 

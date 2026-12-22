@@ -1011,7 +1011,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		t.Compiles++
 	}
 	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Broken: c.broken, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
@@ -3026,6 +3026,27 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 	return cont
 }
 
+// returned is laid where a call the code made has returned to it, with
+// Options' CheckBroken: a count of the times something the code depends on
+// had broken by then (Code's Broken). It keeps every register, in a word of
+// the context's no call holds past its own (abi.Context's ProbeBack).
+func (c *compiler) returned() {
+	if !c.opts.CheckBroken {
+		return
+	}
+	if c.broken == nil {
+		c.broken = new([2]uint32)
+	}
+	whole := c.a.NewLabel()
+	c.a.Store(regCtx, abi.OffProbeBack, scratchB)
+	c.movImm(scratchB, uint64(uintptr(unsafe.Pointer(c.broken))))
+	c.a.CmpMemImm8(scratchB, 0, 0)
+	c.a.Jcc(amd64.CondE, whole)
+	c.a.StoreImm(scratchB, 4, 1)
+	c.a.Bind(whole)
+	c.a.Load(scratchB, regCtx, abi.OffProbeBack)
+}
+
 // callMarker lays the call marker of the native call whose state is the
 // code's index'th (abi.CallMarker): its 8 bytes, the code's id and the
 // call's index, which Go reads at a frame record's continuation less 8 to
@@ -3066,6 +3087,7 @@ func (c *compiler) bindCont(back amd64.Label) {
 		}
 	}
 	c.a.Bind(back)
+	c.returned()
 }
 
 // amd64Cont is a native call's continuation, where its callee returns to
@@ -14044,6 +14066,7 @@ func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 	c.a.LeaLabel(scratchA, back)
 	c.a.Jmp(c.calling)
 	c.a.Bind(back)
+	c.returned()
 	c.goBack(left)
 	if stub != nil {
 		// Go sends a refusal straight to the exit's own stub: the budget
@@ -14136,6 +14159,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		c.a.Jmp(*routine)
 	}
 	c.a.Bind(back)
+	c.returned()
 	c.goRestoreSaves(v, direct, false)
 	c.goBack(left)
 	var df uint8

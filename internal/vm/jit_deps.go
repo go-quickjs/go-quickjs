@@ -122,6 +122,12 @@ func (r *Runtime) jitDepsBreak(d *jitDeps, why string) {
 			continue
 		}
 		s.depBreaks++
+		if b := e.code.Broken(); b != nil {
+			b[0] = 1
+			if l := r.jitTest.brokenAsked; l != nil {
+				*l = append(*l, b)
+			}
+		}
 		if !e.invalid {
 			r.jitRegInvalidate(cl, e, why, jitTierSite{nil, -1, -1})
 		}
