@@ -3972,14 +3972,13 @@ func (st *jitSSAStats) stretches() uint64 {
 }
 
 // judgedStretches are the stretches l's code is judged by
-// (jitRegStretchWork): its stretches but the entries of the levels the
-// handlers' bridge entered that Go took over (jitBridgeTake, takes). The
-// bridge's entry costs no round trip through Go; what such a level makes
-// Go do -- the call of Go or the exit it was taken over at, and every one
-// after -- is a stretch as any is. Counted among its entries still, which
-// say how often the code ran.
+// (jitRegStretchWork): its stretches. A level the handlers' bridge entered
+// that Go took over (jitBridgeTake, takes) adds no entry: the bridge's
+// entry costs no round trip through Go, and its link counted the call;
+// what such a level makes Go do -- the call of Go or the exit it was taken
+// over at, and every one after -- is a stretch as any is.
 func (l *jitEntry) judgedStretches() uint64 {
-	return l.ssaStats.stretches() - l.takes
+	return l.ssaStats.stretches()
 }
 
 // jitRegRunWork is the work run's stretch has done natively so far, as

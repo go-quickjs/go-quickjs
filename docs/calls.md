@@ -728,12 +728,12 @@ What a level the bridge entered makes Go do is judged as any of the
 code's stretches:
 
 - a call of Go or an exit, where Go takes the level over
-  (`jitBridgeTake`), is a stretch, and every one after it; the take's
-  entry is counted among the function's entries and starts -- how often
-  its code ran -- but not among the stretches it is judged by
-  (`judgedStretches`: the stretches less `jitEntry.takes`), so that a
-  body the bridge entered that makes a call of Go at each call is one
-  stretch a call, not two;
+  (`jitBridgeTake`), is a stretch, and every one after it; the take
+  counts no entry of the function's -- the bridge's entry counted the
+  call in the link (`LinkIn`), how often its code ran -- and no stretch
+  it is judged by (`judgedStretches`), so that a body the bridge entered
+  that makes a call of Go at each call is one stretch a call, not two,
+  and one invocation, not two or three;
 - code judged slow so the handlers run in place until its retry, as Go
   declines it (the check's `inPlaceCheck`); the retry clears the
   judgment, and the bridge enters the code again from its next call;

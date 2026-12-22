@@ -224,9 +224,11 @@ func TestBridgeFallsBack(t *testing.T) {
 
 // TestBridgeEntersEveryCall has the bridge enter healthy code at every
 // call of the handlers': none left to Go to judge the code at its entry,
-// which costs no round trip, so that Go's starts of the code are only the
-// levels it took over (jitBridgeTake: a stress's poll, say), and the
-// bridge's runs' back edges count toward the function's next compile.
+// which costs no round trip, so that Go starts the code at none of them --
+// a level it takes over (jitBridgeTake: a stress's poll, say) counts no
+// start, the bridge's entry having counted the call in the link -- and the
+// bridge's runs' back edges count toward the function's next compile, each
+// call once.
 func TestBridgeEntersEveryCall(t *testing.T) {
 	t.Parallel()
 	const setup = `
@@ -259,9 +261,10 @@ func TestBridgeEntersEveryCall(t *testing.T) {
 		t.Fatalf("caller(%d) = %v, %v", n, v, err)
 	}
 	ins2, _, _ := r.JITBridgeCounts()
-	// Every call the bridge's; Go's starts the levels it took over alone.
-	if bridged, byGo, taken := ins2-ins, e.life.starts-starts, e.life.takes-takes; bridged != n || byGo != taken {
-		t.Errorf("of %d calls, %d entered by the bridge; Go started the code %d times, %d of them levels it took over: want %d and none but those", n, bridged, byGo, taken, n)
+	// Every call the bridge's; Go's starts none, the levels it took over
+	// among them.
+	if bridged, byGo, taken := ins2-ins, e.life.starts-starts, e.life.takes-takes; bridged != n || byGo != 0 {
+		t.Errorf("of %d calls, %d entered by the bridge; Go started the code %d times, %d levels taken over: want %d and none", n, bridged, byGo, taken, n)
 	}
 	// The bridge's runs' back edges, 19 a call at the loop's mean length,
 	// counted toward the function's next compile (jitEntry's bridgeWork).
@@ -270,12 +273,78 @@ func TestBridgeEntersEveryCall(t *testing.T) {
 	}
 	// And spent toward it (jitRegSpent, which a learned or due compile is
 	// asked by): the calls, each a whole run's work (regWork), and that
-	// work. Counted
-	// by their calls alone, the bridge's runs had a function's code compiled
-	// again later than Go's runs of it, Typescript's walker family's
-	// compiles and inlining moved.
+	// work. Counted by their calls alone, the bridge's runs had a
+	// function's code compiled again later than Go's runs of it,
+	// Typescript's walker family's compiles and inlining moved.
 	if got, want := r.jitRegSpent(fcl.reg, e)-spent, int64(n)*regWork(fcl.reg)+int64(runWork()-work); got < want {
 		t.Errorf("the function's spent work grew %d over the bridge's runs, want at least %d", got, want)
+	}
+}
+
+// jitEnteredForTest is how often the code of the function whose state is
+// l was entered: by Go (its code's entries) and natively through its link
+// -- the bridge's entries and native callers' calls -- since the link's
+// count began (the link's in) and before (calledIn). A level the bridge
+// entered that Go took over counts no entry of Go's (jitBridgeTake).
+func jitEnteredForTest(l *jitEntry) uint64 {
+	n := l.ssaStats.entries + l.calledIn
+	if k := l.regLink; k != nil {
+		n += k.in
+	}
+	return n
+}
+
+// TestBridgeTakeCountsNoStart has Go take over, at a call of Go, every
+// level of a function the bridge enters (jitBridgeTake): each call counted
+// once toward the function's next compile (jitRegSpent) -- by the bridge's
+// entry, in the link -- and none a start of Go's. Counted a start at the
+// take besides, a call that made a call of Go had been two invocations of
+// the function and the next compile due that much sooner.
+func TestBridgeTakeCountsNoStart(t *testing.T) {
+	t.Parallel()
+	const setup = `
+	var o = { a: 1, b: 2 };
+	function f(x) { "use strict"; var t = 0; for (var k = 0; k < 8; k++) t += x; return t + Object.keys(o).length }
+	function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s }`
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	if r.jitStress.budget != 0 || r.jitStress.deopt != 0 {
+		// Each call's level taken at a poll, or its code thrown away and
+		// its calls Go's: not one take at each call of Go.
+		t.Skip("the runtime polls or deoptimizes at a stress's pace (QJS_JIT_STRESS)")
+	}
+	r.SetJITWarmUp(1, 1)
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
+	}
+	jitClosureOfForTest(t, r, "caller").closureCode.jitRegRefused = true
+	if _, err := r.Run(compileForTest(t, "caller(100)")); err != nil {
+		t.Fatal(err)
+	}
+	e := jitClosureOfForTest(t, r, "f").closureCode.jitReg
+	if e == nil || e.in == nil || e.life == nil {
+		t.Fatal("f's code not entered by the bridge to begin with")
+	}
+	const n = 700
+	fcl := jitClosureOfForTest(t, r, "f")
+	work := func() uint64 {
+		st := &e.life.ssaStats
+		return e.life.bridgeWork + st.work + st.calleeWork + uint64(e.life.osrWork)
+	}
+	ins, _, _ := r.JITBridgeCounts()
+	starts, takes, goOns, w, spent := e.life.starts, e.life.takes, e.life.goOns, work(), r.jitRegSpent(fcl.reg, e)
+	if v, err := r.Run(compileForTest(t, fmt.Sprintf("String(caller(%d))", n))); err != nil || v.String().Go() != fmt.Sprint(8*n*(n-1)/2+2*n) {
+		t.Fatalf("caller(%d) = %v, %v", n, v, err)
+	}
+	ins2, _, _ := r.JITBridgeCounts()
+	if bridged, taken, byGo := ins2-ins, e.life.takes-takes, e.life.starts-starts; bridged != n || taken != n || byGo != 0 {
+		t.Errorf("of %d calls, %d entered by the bridge, %d taken over at their call of Go, %d started by Go: want %d, %d and none", n, bridged, taken, byGo, n, n)
+	}
+	if g := e.life.goOns - goOns; g != 0 {
+		t.Fatalf("%d runs gone on with after the code left: the test wants none", g)
+	}
+	if got, want := r.jitRegSpent(fcl.reg, e)-spent, int64(n)*regWork(fcl.reg)+int64(work()-w); got != want {
+		t.Errorf("the function's spent work grew %d over %d calls, want %d: each call once, and the work", got, n, want)
 	}
 }
 

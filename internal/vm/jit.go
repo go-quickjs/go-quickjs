@@ -1446,8 +1446,9 @@ type jitEntry struct {
 	// (NativeLayout).
 	tierMarkOf weak.Pointer[closureCode]
 	// takes counts the levels of the function's code the handlers' bridge
-	// entered that Go took over (jitBridgeTake), whose entries are no
-	// stretches its code is judged by (judgedStretches), and slowJudged the
+	// entered that Go took over (jitBridgeTake), which count no entry of
+	// the function's -- the bridge's entry counted the call, in its link --
+	// nor a stretch its code is judged by (judgedStretches), and slowJudged the
 	// times its code was judged slow (entrySlow); the report shows both
 	// (JITFunction's Takes and SlowJudged).
 	takes, slowJudged uint64

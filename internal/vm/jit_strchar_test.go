@@ -189,12 +189,12 @@ func TestJITCallsBesideCharCodeAt(t *testing.T) {
 		fields string
 		want   float64
 	}{{"long", 20 * (1000 + 'h' + '9')}, {"short", 20 * (20 + 'h' + '9')}} {
-		h, entries := e.ssaStats.hosts, r.JITStats().SSAEntries
+		h, entries := e.ssaStats.hosts, jitEnteredForTest(e)
 		v, err := r.Run(compileForTest(t, `(() => { let t = 0; for (let k = 0; k < 20; k++) { const c = wrap(`+c.fields+`); t += c.length + c[7] + c[c.length/2 + 9] } return t })()`))
 		if err != nil || v.Number() != c.want {
 			t.Fatalf("%s: = %v, %v; want %v", c.fields, v, err, c.want)
 		}
-		if n := r.JITStats().SSAEntries - entries; n < 20 {
+		if n := jitEnteredForTest(e) - entries; n < 20 {
 			t.Errorf("%s: native code entered %d times in 20 calls", c.fields, n)
 		}
 		hosts[k] = e.ssaStats.hosts - h
@@ -470,12 +470,12 @@ func TestJITFromCharCodeNative(t *testing.T) {
 		}
 	}
 	e := jitNativeForTest(t, r, "build")
-	goCalls, hosts, entries := e.ssaStats.goCalls, e.ssaStats.hosts, e.ssaStats.entries
+	goCalls, hosts, entries := e.ssaStats.goCalls, e.ssaStats.hosts, jitEnteredForTest(e)
 	v, err := r.Run(compileForTest(t, `(() => { let t = 0; for (let k = 0; k < 20; k++) t += build(bytes).length; return t })()`))
 	if err != nil || v.Number() != 20*1000 {
 		t.Fatalf("= %v, %v", v, err)
 	}
-	if n := e.ssaStats.entries - entries; n < 20 {
+	if n := jitEnteredForTest(e) - entries; n < 20 {
 		t.Errorf("build's code entered %d times in 20 calls", n)
 	}
 	if n := e.ssaStats.goCalls - goCalls + e.ssaStats.hosts - hosts; n > 20*1000/10 {

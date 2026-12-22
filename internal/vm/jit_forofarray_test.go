@@ -558,11 +558,11 @@ func TestJITKeyedReadTableIndex(t *testing.T) {
 	}
 	r := jitAgreesForTest(t, setup, rounds...)
 	run := jitNativeForTest(t, r, "run")
-	hosts, entries := run.ssaStats.hosts, run.ssaStats.entries
+	hosts, entries := run.ssaStats.hosts, jitEnteredForTest(run)
 	if _, err := r.Run(compileForTest(t, `run(new TC(), 3000)`)); err != nil {
 		t.Fatal(err)
 	}
-	if run.ssaStats.entries == entries {
+	if jitEnteredForTest(run) == entries {
 		t.Fatalf("run's code was not entered: slow %v", run.entrySlow)
 	}
 	if n := run.ssaStats.hosts - hosts; n != 0 {

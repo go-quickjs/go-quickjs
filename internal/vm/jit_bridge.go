@@ -557,9 +557,10 @@ var stackWalkCheck func(r *Runtime)
 // level's run and its stretch (regRuns, regBridge), the run calls of Go
 // are of, its context a run's that Go entered (no ReturnTo, not a native
 // call's), and the code's hold, which the stretch's end lets go of. Its
-// entry is the bridge's, no round trip through Go: a start of the
-// function's, but no stretch its code is judged by (judgedStretches), as
-// the call of Go or the exit it is taken over at is.
+// entry is the bridge's, no round trip through Go, which counted the call
+// in the function's link (LinkIn): no start of the function's again, nor
+// a stretch its code is judged by (judgedStretches), as the call of Go or
+// the exit it is taken over at is.
 func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	if jitBoundsCheck != nil {
 		jitBoundsCheck(r)
@@ -606,14 +607,18 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	}
 	e.runs++
 	e.life.takes++
-	// From here a stretch of Go's, counted as its start and entry -- how
-	// often the code ran, which its uses and its compiles again are reckoned
-	// by -- but not judged as an entry (judgedStretches, by takes): the
-	// bridge entered it at no round trip's cost. Judged so, a body of a few
-	// dozen instructions the bridge entered, which made a call of Go at each
-	// call, had been two stretches a call, and judged slow.
-	e.life.starts++
-	e.life.ssaStats.entries++
+	// From here a stretch of Go's, but no entry of the function's: the
+	// bridge's entry counted the call already, in the link (LinkIn), as a
+	// native caller's -- how often the code ran, which its uses and its
+	// compiles again are reckoned by -- and the stretch is judged by what
+	// the level makes Go do, the call of Go or the exit it is taken over
+	// at and those after, not by an entry (judgedStretches): the bridge
+	// entered it at no round trip's cost. Counted as a start and an entry
+	// too, every level taken had been two or three invocations of its
+	// function where one ran, its compile again due that much sooner; and
+	// judged as an entry, a body of a few dozen instructions the bridge
+	// entered, which made a call of Go at each call, had been two stretches
+	// a call, and judged slow.
 	s.entries++
 	s.ssaEntries++
 	// The budget the level began with, its entry's: the native context's
