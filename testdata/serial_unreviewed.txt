@@ -1916,9 +1916,7 @@ wasm/budget_test.go TestMemoryLimitInGlobalInit
 wasm/budget_test.go TestMemoryLimitOneBigObject
 wasm/internal/decoder/bench_test.go TestValidateAllocations
 wasm/internal/decoder/cost_test.go TestBrTableAllocatesByTargets
-wasm/internal/decoder/cost_test.go TestNestedTryLinear
 wasm/internal/decoder/cost_test.go TestSubtypeChainAnswers
-wasm/internal/decoder/cost_test.go TestSubtypeChainLinear
 wasm/internal/decoder/cost_test.go TestSubtypeTreeAnswers
 wasm/internal/decoder/customs_test.go TestLastCustomSectionOnce
 wasm/internal/decoder/hand_test.go TestHandCases

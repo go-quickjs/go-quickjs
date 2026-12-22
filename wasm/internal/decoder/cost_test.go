@@ -2,9 +2,13 @@ package decoder
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-quickjs/go-quickjs/wasm/internal/module"
 )
@@ -65,50 +69,104 @@ func TestBrTableAllocatesByTargets(t *testing.T) {
 	}
 }
 
-// runTime returns the time f takes a run, repeated until it takes long
-// enough to time.
-func runTime(f func()) time.Duration {
-	reps := 0
-	start := time.Now()
-	for {
-		f()
-		reps++
-		if d := time.Since(start); d >= 20*time.Millisecond {
-			return d / time.Duration(reps)
-		}
-	}
-}
+// costSizeEnv is set in the processes checkLinear starts, to the size of the
+// module each validates.
+const costSizeEnv = "QUICKJS_WASM_COST_SIZE"
 
-// checkLinear times validating build(n) and build(8n) and fails if the
-// larger takes more than four times the eightfold a linear cost would.
-// The two are timed in turn, the least time of each kept, so that what
-// else the machine runs meets both alike: timed one after the other, a
-// busy spell during the larger's runs alone had made it 40 times the
-// smaller on a shared runner, where it is 9 times on an idle one.
+// checkLinear counts the statements that decoding and validating build(n)
+// and build(8n) execute and fails if the larger executes more than ten times
+// the smaller's: linear is eight times, and a check that takes steps
+// logarithmic in the size a little more. It is all a test does, since the
+// processes it starts run the test again.
+//
+// The counts are the coverage counters of the decoder's packages, which a
+// build of this test made with them has and no other build pays for: every
+// loop of those packages is counted, one added later too, and a count is the
+// same on a busy machine. What the standard library does for a statement,
+// such as copying a slice, is not counted. Each size is validated in a
+// process of its own running the calling test alone, since the counters are
+// written when a process ends and the canonical types it has made stay.
 func checkLinear(t *testing.T, n int, build func(n int) []byte) {
 	t.Helper()
-	l := CoreLimits()
-	small, large := build(n), build(8*n)
-	validateModule(t, small, l)
-	validateModule(t, large, l)
-	ts, tl := time.Duration(1<<62), time.Duration(1<<62)
-	for range 5 {
-		ts = min(ts, runTime(func() { validateModule(t, small, l) }))
-		tl = min(tl, runTime(func() { validateModule(t, large, l) }))
+	if s := os.Getenv(costSizeEnv); s != "" {
+		size, err := strconv.Atoi(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		validateModule(t, build(size), CoreLimits())
+		return
 	}
-	ratio := float64(tl) / float64(ts)
-	t.Logf("%d bytes: %v; %d bytes: %v; ratio %.1f", len(small), ts, len(large), tl, ratio)
-	if ratio > 32 {
-		t.Errorf("validating 8 times the module took %.1f times as long (%v, %v); want about 8", ratio, ts, tl)
+	if testing.Short() {
+		t.Skip("builds the package's tests with coverage counters")
+	}
+	gotool := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if _, err := os.Stat(gotool); err != nil {
+		if gotool, err = exec.LookPath("go"); err != nil {
+			t.Skip("no go command")
+		}
+	}
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "cost.test.exe")
+	const pkgs = "github.com/go-quickjs/go-quickjs/wasm/internal/"
+	cmd := exec.Command(gotool, "test", "-c", "-o", exe, "-covermode=count",
+		"-coverpkg="+pkgs+"decoder,"+pkgs+"module,"+pkgs+"opcode", ".")
+	cmd.Env = append(os.Environ(), "GOFLAGS=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %v\n%s", cmd.Args, err, out)
+	}
+	count := func(size int) uint64 {
+		profile := filepath.Join(dir, strconv.Itoa(size)+".cover")
+		cmd := exec.Command(exe, "-test.run=^"+t.Name()+"$", "-test.coverprofile="+profile)
+		cmd.Env = append(os.Environ(), costSizeEnv+"="+strconv.Itoa(size))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("size %d: %v\n%s", size, err, out)
+		}
+		return executedStatements(t, profile)
+	}
+	small, large := count(n), count(8*n)
+	if small < uint64(n) {
+		t.Fatalf("validating size %d executed %d statements: they are not counted", n, small)
+	}
+	ratio := float64(large) / float64(small)
+	t.Logf("size %d: %d statements; size %d: %d; ratio %.2f", n, small, 8*n, large, ratio)
+	if ratio > 10 {
+		t.Errorf("validating 8 times the module executed %.1f times the statements (%d, %d); want about 8", ratio, small, large)
 	}
 }
 
-// TestNestedTryLinear checks that validating nested legacy trys takes time
+// executedStatements returns how many statements the run that wrote the
+// coverage profile executed, each as often as it ran.
+func executedStatements(t *testing.T, profile string) uint64 {
+	t.Helper()
+	b, err := os.ReadFile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, blocks, _ := strings.Cut(string(b), "\n")
+	if mode != "mode: count" {
+		t.Fatalf("%s begins %q", profile, mode)
+	}
+	// Each line is a block: its place, its statements and its count.
+	sum := uint64(0)
+	for line := range strings.Lines(blocks) {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			t.Fatalf("%s has the line %q", profile, line)
+		}
+		statements, err1 := strconv.ParseUint(f[1], 10, 64)
+		count, err2 := strconv.ParseUint(f[2], 10, 64)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("%s has the line %q", profile, line)
+		}
+		sum += statements * count
+	}
+	return sum
+}
+
+// TestNestedTryLinear checks that validating nested legacy trys takes steps
 // in proportion to their number.
 func TestNestedTryLinear(t *testing.T) {
-	if testing.Short() {
-		t.Skip("times validation")
-	}
+	t.Parallel()
 	checkLinear(t, 8000, func(n int) []byte {
 		body := nestedBody(n, bs(0x06, tVoid), nil)
 		return modSpec{types: [][]byte{voidFn}, bodies: [][]byte{body}}.bytes()
@@ -136,11 +194,9 @@ func subtypeChainTypes(n int) [][]byte {
 
 // TestSubtypeChainLinear checks that a subtype check over a long supertype
 // chain does not take a step a link: validating a type section that makes
-// a check of each length up to n takes time in proportion to its size.
+// a check of each length up to n takes steps in proportion to its size.
 func TestSubtypeChainLinear(t *testing.T) {
-	if testing.Short() {
-		t.Skip("times validation")
-	}
+	t.Parallel()
 	checkLinear(t, 4000, func(n int) []byte {
 		return modSpec{types: subtypeChainTypes(n)}.bytes()
 	})
