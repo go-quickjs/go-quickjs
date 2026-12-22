@@ -1047,7 +1047,16 @@ which holds no pointer: the levels are made in their run's realm, the
 realm of the function the run's frame runs (`jitLazyRealm`), since native
 callers call no function of another realm (`jitRegTarget`). So the call
 writes the record in place, with no write barrier, and its end only
-shortens the list (`jitPushLazy`, `jitLazyDone`). A built-in's call
+shortens the list (`jitPushLazy`, `jitLazyDone`). Go makes the levels'
+frames from their frame records where a frame is read (`jitRegMakeLazy`):
+each level's, below it those of the inlined frames its call is made
+from, and, where its caller calls it from a loop the caller's code makes
+of a built-in's call and from no inlined frame, the built-in's frame
+("at Array.map"), which the call counted in the room it left (the
+level's depth word, `jitInLoopBelow`) and which the caller's header,
+found by the record, names (`jitRegCallerLoop`). The frames made end
+where the room does, which the package's tests check
+(`jitLazyMadeCheck`). A built-in's call
 whose levels no frame was read of -- and so of no call under way, since
 a read makes them all -- ends by dropping the record and putting the
 depth back as it was before the call, as `jitIn`'s end does, with no walk

@@ -315,8 +315,8 @@ func jitRegSlotIndex(p *ir.Program, wb, i int) int {
 // the frames Go makes of a callback inlined in the loop, which a stack
 // trace shows: "at Array.forEach". Its receiver is arr, the loop's array,
 // or, where the slot holds none, the prototype of the loop's kind, which
-// the trace names the frame by all the same.
-func (r *Runtime) jitRegPushLoopFrame(loop uint64, arr Value) {
+// the trace names the frame by all the same. It returns the frame.
+func (r *Runtime) jitRegPushLoopFrame(loop uint64, arr Value) *frame {
 	kind := int(loop >> 32)
 	fe := r.jitLoopFn(kind)
 	this := Obj(r.proto.array)
@@ -334,6 +334,7 @@ func (r *Runtime) jitRegPushLoopFrame(loop uint64, arr Value) {
 	if len(nf.openUpvalues) != 0 {
 		nf.openUpvalues = nf.openUpvalues[:0]
 	}
+	return nf
 }
 
 // jitLoopCallsTake takes into the hints of cl's function, its key key, the

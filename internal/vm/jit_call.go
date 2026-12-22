@@ -3365,6 +3365,8 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		st, win, stk = chain[0].callerSt, chain[0].callerWindow, chain[0].callerStack
 	}
 	runCtx := ctxs[lz.root]
+	// The code of level i's, the run's first.
+	ce := run.e
 	for k := 0; ; k++ {
 		// The inlined frames i's call is made from, one in each context
 		// between it and its callee's: frames of no level's code of their
@@ -3428,23 +3430,72 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		if !found {
 			f := r.pushFrame()
 			*f = frame{openUpvalues: f.openUpvalues[:0], handlers: f.handlers[:0]}
-			i, c = j, nil
+			i, c, ce = j, nil, nil
 			st, win, stk = next, x.window, x.stack
 			continue
 		}
 		if caller != nil {
 			r.jitRegConstructs(&l, caller, at)
 		}
+		// A built-in loop's callback, called by i's code from no inlined
+		// frame: the built-in's frame below the level's, as the call of Go
+		// that put them off counted it in the depth it left room to
+		// (jitRegNestedEnter, jitInLoopBelow) and as an exit makes it
+		// (jitRegLoopCallee).
+		if loop := r.jitRegCallerLoop(ce, st, stk, i, j); loop != 0 {
+			s.regLazyLevels = append(s.regLazyLevels, jitRegLevel{})
+			s.regLazyFrames = append(s.regLazyFrames, r.jitRegPushLoopFrame(loop, Undefined))
+		}
 		f := r.jitRegPushLevel(&l, uint32(p)+1)
 		s.regLazyLevels = append(s.regLazyLevels, l)
 		s.regLazyFrames = append(s.regLazyFrames, f)
-		i, c = j, l.c
+		i, c, ce = j, l.c, l.e
 		st, win, stk = next, x.window, x.stack
 	}
 	r.Realm = realm
 	// Back to the scratch, holding no level's entry or state.
 	clear(chain)
 	s.chainScratch = chain[:0]
+	if jitLazyMadeCheck != nil {
+		jitLazyMadeCheck(r, lz)
+	}
+}
+
+// jitLazyMadeCheck, which internal/vm's tests set
+// (jit_lazymade_check_test.go) and production code leaves nil, is told
+// of each set of levels whose frames jitRegMakeLazy made, the depth then
+// past the frames made: what the call of Go that put them off counted
+// (jitRegNestedEnter, jitRegBuiltinPutOffMade) and what was made differ
+// -- a frame left out or one too many, each frame above it one place off
+// -- fails every test that reaches it.
+var jitLazyMadeCheck func(r *Runtime, lz *jitLazyLevels)
+
+// jitRegCallerLoop is the loop word (abi.LevelLoop) of the level in
+// context i, which runs e's code, where it calls the level in context j
+// from a built-in's loop and no inlined frame -- the loop whose frame Go
+// puts below its callback's -- else 0. It reads the caller's header where
+// the callee's frame record says, the call's state st and the caller's
+// operands' first stk, and where there is no record, as the call of Go
+// did, the contexts (jitInLoopBelow): a context of a level below a call
+// of Go may hold another's words by the time its frames are made.
+func (r *Runtime) jitRegCallerLoop(e *jitRegEntry, st *abi.CallState, stk uintptr, i, j int) uint64 {
+	if st == nil {
+		if r.jit.jitInLoopBelow(j) == 0 {
+			return 0
+		}
+		return r.jitHeaderWord(r.jit.ssaCtxs[i], abi.LevelLoop)
+	}
+	if st.InlineN != 0 || e == nil || e.code == nil {
+		return 0
+	}
+	si, ok := r.jitStackIndex(stk)
+	if !ok {
+		return 0
+	}
+	if p := jitStackHeaderAt(r, si, e.code.Frame(), abi.LevelLoop); p != nil {
+		return *p
+	}
+	return 0
 }
 
 // jitRegMakeTop makes the frame of lz's calling level, a built-in's call's

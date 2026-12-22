@@ -28,6 +28,14 @@ type jitProgram struct {
 	// its log begun again each time, so that its functions warm as a
 	// program's do (jitDifferentialWarm).
 	repeat int
+	// callbacks has the program's statements also call built-ins whose
+	// loops optimized code makes of their calls (forEach, map, sort, ...),
+	// each callback calling cbk, a native callee of its own that reads the
+	// frames below it (names, Function.caller) through a call of Go: the
+	// callback's level one that call puts off. Its choices are bytes of
+	// their own, so that the programs the other bytes make -- the fuzzers'
+	// corpus's -- stay as they were.
+	callbacks bool
 }
 
 func (g *jitProgram) next() int {
@@ -108,6 +116,9 @@ func (g *jitProgram) expr(depth int) string {
 }
 
 func (g *jitProgram) statement(depth int) string {
+	if g.callbacks && g.pick(3) == 0 {
+		return g.callback()
+	}
 	switch g.pick(9) {
 	case 0:
 		ops := []string{"+", "-", "*", "|", "^", "&", ">>>"}
@@ -134,6 +145,36 @@ func (g *jitProgram) statement(depth int) string {
 	}
 }
 
+// callback is a statement that calls a built-in whose loop optimized code
+// makes of its call, its callback calling cbk (jitProgram's callbacks).
+func (g *jitProgram) callback() string {
+	switch g.pick(10) {
+	case 0:
+		return "a.forEach(function cbForEach(x){t=cbk(x,i)});"
+	case 1:
+		return "t=a.reduce(function cbReduce(p,x){return cbk(x,i)},t);"
+	case 2:
+		return "t=String(a.map(function cbMap(x){return cbk(x,i)}));"
+	case 3:
+		return "t=String(a.filter(function cbFilter(x){return cbk(x,i)}));"
+	case 4:
+		return "t=a.some(function cbSome(x){return cbk(x,i)});"
+	case 5:
+		return "t=a.every(function cbEvery(x){return cbk(x,i)});"
+	case 6:
+		return "t=a.find(function cbFind(x){return cbk(x,i)});"
+	case 7:
+		return "t=a.findIndex(function cbFindIndex(x){return cbk(x,i)});"
+	case 8:
+		// A comparator that orders nothing: sort's order is the same in
+		// every engine.
+		return "t=String(a.slice().sort(function cbSort(x,y){cbk(x,i);return 0}));"
+	default:
+		// A callback's callback.
+		return "t=String(a.map(function cbOuter(x){return [x].filter(function cbInner(y){return cbk(y,i)})}));"
+	}
+}
+
 func (g *jitProgram) source() string {
 	b := &g.b
 	b.WriteString("var log=[];\n")
@@ -154,6 +195,12 @@ func (g *jitProgram) source() string {
 		// code the handlers make (jitIn): its frames read below it, a native
 		// callee's level's (f's, run's callee) among them.
 		b.WriteString("function h(s,i){with({}){if(i%" + fmt.Sprint(3+g.pick(9)) + "===1)log.push(names(),h.caller===f)}return s+1}\n")
+	}
+	if g.callbacks {
+		// A callback's native callee, which reads the frames below it --
+		// the callback's, the built-in's, f's -- through a call of Go
+		// (names' throw) on some of its calls, and throws at one.
+		fmt.Fprintf(b, "function cbk(x,i){if(i%%%d===1)log.push(names(),cbk.caller?cbk.caller.name:String(cbk.caller));if(i===%d)throw new RangeError('cbk'+i);return x}\n", 2+g.pick(5), 5+g.pick(40))
 	}
 	b.WriteString("function f(a,o,n){let s=" + g.number() + ",t=" + g.value() + ";for(let i=0;i<n;i++){")
 	for k := 1 + g.pick(5); k > 0; k-- {
@@ -565,6 +612,36 @@ func TestJITDifferentialWarmRandom(t *testing.T) {
 	t.Logf("%d of %d warm programs ran natively: %+v", native, programs, total)
 	if jitSSABackend && (native < programs/2 || total.Inlined == 0) {
 		t.Fatalf("warm programs no longer reach native code: %d of %d, %+v", native, programs, total)
+	}
+}
+
+// TestJITDifferentialCallbacksRandom runs generated programs whose
+// statements also call built-ins' loops with callbacks (jitProgram's
+// callbacks), and checks that they reach native code. The other generated
+// programs call no built-in with a callback, so none compared the frames
+// read from under a callback with the interpreter's.
+func TestJITDifferentialCallbacksRandom(t *testing.T) {
+	// Serial: each run is timed against the fuzzer's windows
+	// (jitFuzzWindows), as TestJITDifferentialRandom's are.
+	var total JITStats
+	native := 0
+	const programs = 60
+	for i := 0; i < programs; i++ {
+		data := make([]byte, 96)
+		r := rand.New(rand.NewPCG(uint64(i), 103))
+		for j := range data {
+			data[j] = byte(r.Uint32())
+		}
+		st := jitDifferentialGenerated(t, (&jitProgram{data: data, callbacks: true}).source())
+		if st.SSAEntries != 0 {
+			native++
+		}
+		total.Entries += st.Entries
+		total.SSAEntries += st.SSAEntries
+	}
+	t.Logf("%d of %d programs ran natively: %+v", native, programs, total)
+	if jitSSABackend && native < programs/2 {
+		t.Fatalf("callback programs no longer reach native code: %d of %d, %+v", native, programs, total)
 	}
 }
 
