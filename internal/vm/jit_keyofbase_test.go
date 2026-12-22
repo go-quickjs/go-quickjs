@@ -185,3 +185,29 @@ func TestJITSymbolTruth(t *testing.T) {
 		t.Errorf("%d guard failures", r.jit.guards)
 	}
 }
+
+// A read of a captured binding never initialized, its error caught each
+// time, deoptimizes its code once: compiled again, the check leaves to Go,
+// which throws. It had deoptimized at every read.
+func TestJITDeadZoneReadLearns(t *testing.T) {
+	// Serial: the collector is held.
+	jitOSRAtCompileForTest(t)
+	holdCollector(t)
+	for _, src := range []string{
+		`const gs = Array(2000).fill(good, 0, 1000).fill(bad, 1000); gs.map(g => { try { s += g() } catch (e) { s += e instanceof ReferenceError ? 1 : NaN } }); s`,
+		`for (let i = 0; i < 2000; i++) { try { s += Reflect.apply(i < 1000 ? good : bad, null, []) } catch (e) { s += e instanceof ReferenceError ? 1 : NaN } } s`,
+		`function f(i) { try { if (i & 1) y } catch (e) { return e instanceof ReferenceError ? 1 : NaN } let y = 3; return y } for (let i = 0; i < 2000; i++) s += f(i); s`,
+	} {
+		r := newTestRuntime(t, Config{JIT: true})
+		jitDefaultsForTest(r)
+		v, err := r.Run(compileForTest(t, `
+			function mk(init) { const g = () => { let s = 0; for (let i = 0; i < 3; i++) s += x; return s }; if (!init) return g; let x = 1; return g }
+			const good = mk(true), bad = mk(false); let s = 0;`+src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Number() != 4000 || r.jit.guards > 1 || r.jit.topDeopts != 0 {
+			t.Errorf("%s: %v, want 4000; %d guard failures, want at most 1", src, v.Number(), r.jit.guards)
+		}
+	}
+}

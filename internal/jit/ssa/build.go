@@ -4969,15 +4969,26 @@ func (b *builder) closureKeep(pc int) (int, bool) {
 	return k, k >= 0
 }
 
-// thisCheckKind is how a check of slot that it is initialized leaves where
-// it is not (ir.Instruction's Check): a register code's derived
-// constructor's this slot (ir.Program's This), unbound, to Go, which
-// throws the ReferenceError, or a guard's exit, the interpreter going on.
-func (b *builder) thisCheckKind(slot int) ir.ExitKind {
-	if p := b.p; p.Origin != nil && p.This && slot == p.UpvalueBase+p.Upvalues {
+// initExit is how the check at pc that a binding is initialized leaves
+// where it is not: a guard's exit, and once that has failed (Generic) to
+// Go, which throws, as V8's code calls its runtime to. A read that goes on
+// meeting the dead zone, its error caught, had deoptimized at each run.
+func (b *builder) initExit(pc int) ir.ExitKind {
+	if b.fb != nil && b.fb.Generic(pc) {
 		return ir.HostExit
 	}
 	return ir.GuardExit
+}
+
+// thisCheckKind is how a check at pc of slot that it is initialized leaves where
+// it is not (ir.Instruction's Check): a register code's derived
+// constructor's this slot (ir.Program's This), unbound, to Go, which
+// throws the ReferenceError, or as any binding's does (initExit).
+func (b *builder) thisCheckKind(pc, slot int) ir.ExitKind {
+	if p := b.p; p.Origin != nil && p.This && slot == p.UpvalueBase+p.Upvalues {
+		return ir.HostExit
+	}
+	return b.initExit(pc)
 }
 
 // literalKeep is a literal's site and the keep cell its object is kept in,
@@ -11946,7 +11957,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 	}
 
 	if in.Check {
-		gd.guard(OpCheckInit, None, b.thisCheckKind(in.CheckSlot), b.read(in.CheckSlot, blk))
+		gd.guard(OpCheckInit, None, b.thisCheckKind(pc, in.CheckSlot), b.read(in.CheckSlot, blk))
 	}
 	if in.Raw != ir.RawNone {
 		// Typed code's (raw.go).
@@ -12158,7 +12169,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		c.Uses++
 	case ir.Return:
 		v := operand(in.Left)
-		gd.guard(OpCheckInit, None, ir.GuardExit, v)
+		gd.guard(OpCheckInit, None, b.initExit(pc), v)
 		if b.cur != b.root {
 			// The call's result, and on after it: a construction's, its
 			// receiver.
@@ -12881,7 +12892,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		returns.Aux = int(ir.Eq)
 		gd.guard(OpCheckTrue, None, ir.GuardExit, boxB(returns))
 		v := operand(ir.Slot(in.Left.Slot - 1))
-		gd.guard(OpCheckInit, None, ir.GuardExit, v)
+		gd.guard(OpCheckInit, None, b.initExit(pc), v)
 		if b.p.Captured != nil && !b.p.Cells {
 			// Closed before it returns, as a return closes them.
 			b.goFrame(blk, pc, ir.Instruction{Op: ir.CloseUpvalues}, gd)
@@ -13095,7 +13106,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			if in.Op == ir.UpvalueRead || in.Check {
 				v := b.read(slot, blk)
 				if in.Check {
-					gd.guard(OpCheckInit, None, ir.GuardExit, v)
+					gd.guard(OpCheckInit, None, b.initExit(pc), v)
 				}
 				if in.Op == ir.UpvalueRead {
 					b.assign(in.Dest, blk, v)
@@ -13122,7 +13133,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 				v := f.newValue(blk, OpLoadCell, Tagged, cell)
 				v.Shadow = cell
 				if in.Check {
-					gd.guard(OpCheckInit, None, ir.GuardExit, v)
+					gd.guard(OpCheckInit, None, b.initExit(pc), v)
 				}
 				if in.Op == ir.UpvalueRead {
 					b.typedUpvalue(pc, v)
@@ -13149,14 +13160,14 @@ func (b *builder) instruction(blk *Block, pc int) {
 		if in.Op == ir.UpvalueRead {
 			v := b.read(slot, blk)
 			if in.Check {
-				gd.guard(OpCheckInit, None, ir.GuardExit, v)
+				gd.guard(OpCheckInit, None, b.initExit(pc), v)
 			}
 			b.typedUpvalue(pc, v)
 			b.assign(in.Dest, blk, v)
 			break
 		}
 		if in.Check {
-			gd.guard(OpCheckInit, None, ir.GuardExit, b.read(slot, blk))
+			gd.guard(OpCheckInit, None, b.initExit(pc), b.read(slot, blk))
 		}
 		cell := f.newValue(blk, OpUpvalueCell, Source)
 		cell.Index = int(in.Key)
