@@ -414,7 +414,7 @@ anchor VT 0x00720 @0x1409b4720 github.com/go-quickjs/go-quickjs/internal/vm.rsAd
 anchor VA 0x009e0 @0x140a0b9e0 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
 anchor PR 0x000c0 @0x140a280c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).getProp
 anchor SH 0x00320 @0x140a2e320 github.com/go-quickjs/go-quickjs/internal/vm.rootFor
-anchor HT 0x009c0 @0x140af59c0 github.com/go-quickjs/go-quickjs/internal/vm.regNativeTypedHandlers
+anchor HT 0x009c0 @0x140af69c0 github.com/go-quickjs/go-quickjs/internal/vm.regNativeTypedHandlers
 anchor GK 0x004c0 @0x140b314c0 github.com/go-quickjs/go-quickjs/internal/vm.strAppend[go.shape.struct {}]
 anchor MVT 0x008e0 @0x140b4c8e0 github.com/go-quickjs/go-quickjs/internal/vm.(*regexpLeaf[go.shape.struct {}]).match
 anchor MT 0x00f20 @0x140b5df20 github.com/go-quickjs/go-quickjs/internal/vm.dataViewLeaves[go.shape.struct {}]
@@ -560,7 +560,7 @@ anchor VT 0x00960 @0xd7c960 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x00c20 @0xdd3c20 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
 anchor PR 0x00300 @0xdf0300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).getProp
 anchor SH 0x00560 @0xdf6560 github.com/go-quickjs/go-quickjs/internal/vm.rootFor
-anchor HT 0x00c00 @0xec7c00 github.com/go-quickjs/go-quickjs/internal/vm.regNativeTypedHandlers
+anchor HT 0x00c00 @0xec8c00 github.com/go-quickjs/go-quickjs/internal/vm.regNativeTypedHandlers
 anchor GK 0x00700 @0xf02700 github.com/go-quickjs/go-quickjs/internal/vm.strAppend[go.shape.struct {}]
 anchor MVT 0x00b80 @0xf1db80 github.com/go-quickjs/go-quickjs/internal/vm.(*regexpLeaf[go.shape.struct {}]).match
 anchor MT 0x001e0 @0xf2f1e0 github.com/go-quickjs/go-quickjs/internal/vm.dataViewLeaves[go.shape.struct {}]
@@ -706,7 +706,7 @@ anchor VT 0x00720 @0x1409bb720 github.com/go-quickjs/go-quickjs/internal/vm.rsAd
 anchor VA 0x009e0 @0x140a129e0 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
 anchor PR 0x000c0 @0x140a2f0c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).getProp
 anchor SH 0x00320 @0x140a35320 github.com/go-quickjs/go-quickjs/internal/vm.rootFor
-anchor HT 0x009c0 @0x140afc9c0 github.com/go-quickjs/go-quickjs/internal/vm.regNativeTypedHandlers
+anchor HT 0x009c0 @0x140afd9c0 github.com/go-quickjs/go-quickjs/internal/vm.regNativeTypedHandlers
 anchor GK 0x004c0 @0x140b384c0 github.com/go-quickjs/go-quickjs/internal/vm.strAppend[go.shape.struct {}]
 anchor MVT 0x008e0 @0x140b538e0 github.com/go-quickjs/go-quickjs/internal/vm.(*regexpLeaf[go.shape.struct {}]).match
 anchor MT 0x00f20 @0x140b64f20 github.com/go-quickjs/go-quickjs/internal/vm.dataViewLeaves[go.shape.struct {}]
@@ -852,7 +852,7 @@ anchor VT 0x00960 @0xd83960 github.com/go-quickjs/go-quickjs/internal/vm.rsAdd
 anchor VA 0x00c20 @0xddac20 github.com/go-quickjs/go-quickjs/internal/vm.Value.IsNumber
 anchor PR 0x00300 @0xdf7300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).getProp
 anchor SH 0x00560 @0xdfd560 github.com/go-quickjs/go-quickjs/internal/vm.rootFor
-anchor HT 0x00c00 @0xec3c00 github.com/go-quickjs/go-quickjs/internal/vm.regNativeTypedHandlers
+anchor HT 0x00c00 @0xec4c00 github.com/go-quickjs/go-quickjs/internal/vm.regNativeTypedHandlers
 anchor GK 0x00700 @0xefe700 github.com/go-quickjs/go-quickjs/internal/vm.strAppend[go.shape.struct {}]
 anchor MVT 0x00b80 @0xf19b80 github.com/go-quickjs/go-quickjs/internal/vm.(*regexpLeaf[go.shape.struct {}]).match
 anchor MT 0x001e0 @0xf2b1e0 github.com/go-quickjs/go-quickjs/internal/vm.dataViewLeaves[go.shape.struct {}]
