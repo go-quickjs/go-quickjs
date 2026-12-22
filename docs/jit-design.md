@@ -812,11 +812,16 @@ compile in pieces, adding nothing over the take-back.
 A default of **64 MiB**, or an eighth of `WithMemoryLimit` where that is
 smaller, as now (D2):
 
-1. **What programs need.** Every workload measured fits 32 MiB but Octane
-   run whole in one runtime, which peaks at 43.6 MiB and at 32 MiB is
-   held by the flush with nothing dropped, at under 1%. Typescript alone
-   needs 20.7 to 24.5 MiB, and a framework-sized application is several
-   of those.
+1. **What programs need.** When the default was chosen, before the
+   baseline tier, every workload measured fit 32 MiB but Octane run whole
+   in one runtime, which peaked at 43.6 MiB and at 32 MiB was held by the
+   flush with nothing dropped, at under 1%; Typescript alone needed 20.7
+   to 24.5 MiB, and a framework-sized application is several of those.
+   With both tiers Web Tooling's typescript needs nearly all of the
+   default: after 13 runs in a runtime it holds 60.2 MiB, nothing dropped
+   to make room, and at 32 MiB the same runs, the load included, retire
+   78.8 G instructions against 55.5 G (68e0be234, a Threadripper PRO
+   9985WX, a run each).
 2. **The baseline adds code:** 4.7 to 10 MB for all of Typescript's
    functions (*estimate*), half of it warm, taking Typescript to 25 to 30
    MiB.

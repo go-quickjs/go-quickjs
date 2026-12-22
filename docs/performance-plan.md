@@ -955,7 +955,10 @@ Measured and dropped; each needs a new angle before it is tried again.
   NavierStokes's `lin_solve` (2026-10-02, not committed), an int32 in a
   NaN payload of a `uint64` field took ints 40% faster and floats 58%
   slower; of a `float64` field, 3% and 1% either way.
-- **GOGC tuning, and PGO**, the engine being a library.
+- **GOGC tuning, and PGO**, the engine being a library: the collector's
+  pace is the process's, and its host's to set. That says nothing of the
+  `qjs` command, a program of its own, which may choose a pace where its
+  user has set neither `GOGC` nor `GOMEMLIMIT`; it chooses none today.
 - **A nursery** for the engine's objects: 40% of EarleyBoyer's small
   objects die within 4,000 allocations, but nearly all of Splay's survive.
   Smaller objects did what it was for (`6e5ce1f`, `944e2e8`,
