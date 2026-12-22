@@ -2850,6 +2850,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 			return false
 		}
 		r.jitRegRehome(ctx)
+		r.jitPollSweep(ctx)
 		return true
 	case ssa.GoRandom:
 		// Math.random's cache, found empty: filled again, its next number

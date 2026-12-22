@@ -19,11 +19,16 @@ import (
 // A frame that has returned is left as it was too, for the next call at its
 // depth to reuse, and holds its call's receiver and closure the same way.
 //
-// So the interpreter clears the stale slots it can see once each time the
-// collector has run: the slots above the running frame's operands, the
-// windows of the frames that have returned, and what those frames hold. What a stale slot keeps alive is
-// then collectable one cycle later, rather than at the end of the turn, and
-// the clearing costs once a cycle rather than once a pop.
+// So the stale slots a loop's back edge can see are cleared once each time
+// the collector has run: the slots above the running frame's operands, the
+// windows of the frames that have returned, and what those frames hold. What
+// a stale slot keeps alive is then collectable one cycle later, rather than
+// at the end of the turn, and the clearing costs once a cycle rather than
+// once a pop. The interpreter does so where a back edge's budget runs out
+// (regBackEdge), native code where its own does, at a loop's or an entry's
+// poll (jitPollSweep), which lets go of the contexts its ended calls ran in
+// too. A turn that comes to neither -- interpreted, a recursion that never
+// loops -- keeps its stale slots to its end.
 
 // gcEpoch counts the collector's cycles, as far as a finalizer can see them.
 var gcEpoch atomic.Uint32
@@ -42,9 +47,11 @@ func newGCSentinel() {
 }
 
 // sweepStaleSlots releases the WeakMaps that have gone, and clears the
-// stack's stale slots when the collector has run since it last did: those above sp, the running frame's operand stack
-// pointer, whose window ends at stackTop, and the windows of the frames that
-// have returned, up to the highest the stack has reached.
+// stack's stale slots when the collector has run since it last did: those
+// above sp, the running frame's operand stack pointer, whose window ends at
+// stackTop, and the windows of the frames that have returned, up to the
+// highest the stack has reached. Native code's sp is the stack's top itself:
+// what its frame has done with below it stays (jitPollSweep).
 //
 // It leaves the high water where it is. The frames below the running one
 // go on past its top: a caller's registers past a callee's frame -- a

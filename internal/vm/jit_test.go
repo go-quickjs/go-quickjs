@@ -7588,6 +7588,9 @@ func TestJITSSACalleeContextsKeepNothing(t *testing.T) {
 }
 
 func jitCalleeContextsKeepNothing(t *testing.T) {
+	// The contexts as production leaves them: a poll's sweep in the tests
+	// writes over what it let go of (jitPollSwept).
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.pollSwept = nil })
 	// The collector held off: only the flag says it marks.
 	defer holdCollectorNow(t)()
 	setup := `function M(k){this.k=k;this.q={k:k}}

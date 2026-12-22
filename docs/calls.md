@@ -69,9 +69,10 @@ window in place, its stack's top past the window while the built-in
 runs (`jitRegBuiltinMade`; internal/jit/README.md, "Calls of Go") -- so
 that the turn's end clears what the window held
 (`TestJITCallWindowRaisesHighWater`, `TestJITBuiltinCallWindow`).
-A sweep of the stale slots while frames run leaves the high water where
-it is: a caller's registers past its callee's frame are written again
-once the callee returns (`TestSweepLeavesTheHighWater`). Where a
+A sweep of the stale slots while frames run -- at an interpreted back
+edge's check or a native poll -- leaves the high water where it is: a
+caller's registers past its callee's frame are written again once the
+callee returns (`TestSweepLeavesTheHighWater`). Where a
 recursion is bound by the stack's slots rather than the frame count, its
 depth is what each tier's
 frames' sizes give, an optimized frame's its own

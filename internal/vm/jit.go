@@ -409,6 +409,13 @@ type jitTestConfig struct {
 	// sweepNote, if set, is told where each sweep of the stack's stale
 	// slots begins to clear (sweepStaleSlots, jitSweepNote).
 	sweepNote func(r *Runtime, sp int)
+	// pollSwept, if set, has every poll native code goes on after sweep
+	// (jitPollSweep), whether the collector has run or not, and is given
+	// each such sweep: the polling level's context, the stack's high water,
+	// up to which its slots from the top on were cleared, and the first of
+	// the contexts let go of. The package's tests' runtimes' checks the top
+	// and leaves in what was cleared what no reader gets by with.
+	pollSwept func(r *Runtime, v *abi.Context, high, from int)
 	// leftNote, if set, is told of each frame native code left that Go
 	// goes on with (jitRegLeft), once its state is written: e's code, its
 	// window at wb, register pc pc where it goes on.
@@ -2504,6 +2511,10 @@ type jitState struct {
 	// pending from its lazy exit (jitLazyLeft): a construction's answer in
 	// its place (jitPendingAnswer).
 	lazyRecv Value
+	// pollEpoch is the collector's cycle (gcEpoch) a native poll last swept
+	// the stale slots for, and pollSweeps how many did (jitPollSweep).
+	pollEpoch  uint32
+	pollSweeps uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

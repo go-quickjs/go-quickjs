@@ -7170,6 +7170,27 @@ back edge, once it has brought the frame's registers up to date (see
 The call is the budget's alone: the collector's marking changes nothing of
 it.
 
+At a poll the code goes on after, Go does once each time the collector has
+run what an interpreted back edge does (the VM's `jitPollSweep`,
+`sweepStaleSlots`): it clears the stack from its top up, the frames and the
+saved arguments of the calls that have returned, and the contexts past the
+polling level's, where native calls that ended left their closures,
+receivers, results and records. A loop that ran natively to the program's
+end had kept, from every call it made, whatever nothing had written over
+since: Are We Fast Yet's DeltaBlue the planners of earlier runs, an eighth
+of its live heap. The stack's top is where native code itself keeps it (mir's
+`callEntry`, and `savingCall` past the registers it saves), at the end of
+all the polling level goes on with or an exit of it names; the next callee's
+window starts there, and the handlers find the level's core below it. So a
+slot of a frame that still runs is never cleared, even one its code has done
+with; V8's frames differ there, whose optimized code tells the collector
+which of its spill slots hold a live reference at each call. The package's
+tests sweep at every poll, check the top against the frame the level's code
+has, and leave in each slot and context cleared an object no reader gets by
+with (`jitPollSwept`). Recursion that never loops polls at its entries,
+where its code runs natively; interpreted, it sweeps nothing before the
+turn's end, whichever tier called it.
+
 A loop with no other loop's header in its body, that makes no native call
 -- its calls, if any, all of Go (mir's `goCallOnly`) -- none of them a
 call of Go made on every turn, and whose turn is shorter than the
