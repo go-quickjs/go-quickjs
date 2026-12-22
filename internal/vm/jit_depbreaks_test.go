@@ -111,3 +111,106 @@ func TestJITDeleteBreaksAsker(t *testing.T) {
 		t.Error("no code depended on the chain")
 	}
 }
+
+// A function's name, which its delete makes first (materializeFunctionProp)
+// and which changes the layout code depends on for a static member read
+// through the function: left to the interpreter as one the function has.
+func TestJITDeleteMadeBreaksAsker(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	r.SetJITWarmUp(8, 8)
+	r.SetJITBackground(false)
+	v, err := r.Run(compileForTest(t, `
+		class A { static k = 1 } class B extends A {}
+		function live(c, x) { let s = 0; for (let i = 0; i < 6; i++) { s += c.k; if (i == 2) delete x.name } return s }
+		var out = [];
+		for (let i = 0; i < 60; i++) out.push(live(B, { name: 1, j: 2 }));
+		[out[59], live(B, A), A.name, Object.keys(A)].join()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "6,6,,k" {
+		t.Errorf("got %s, want 6,6,,k", got)
+	}
+	if r.jit.depBreaks == 0 {
+		t.Error("no code depended on the chain")
+	}
+	if n := r.RegNativeStats().HostOps["delete"]; n != 1 && r.jitStress == (jitStressConfig{}) {
+		t.Errorf("%d exits at the deletes, want the one that broke the code", n)
+	}
+}
+
+// What breaks no code, deleted again and again from the prototypes code
+// depends on, by code of its own: a name or an index the prototype has not,
+// and a property added just before, whose addition broke what code there was
+// (the no-elements protector minds neither). Each succeeds, in strict code
+// too, without leaving the code that asks, or having it compiled again.
+func TestJITDeleteWatchedRepeated(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, on := range []string{"Array.prototype", "Object.prototype", "A.prototype"} {
+		for _, body := range []string{
+			`if (delete p.nowhere) s++`,   // a name nothing has
+			`if (delete p.elsewhere) s++`, // another object's
+			`if (delete p[7]) s++`,
+			`p.added = i; if (delete p.added) s++`,
+		} {
+			for _, strict := range []string{"", `"use strict"; `} {
+				t.Run(on+" "+strict+body, func(t *testing.T) {
+					t.Parallel()
+					r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+					r.SetJITWarmUp(8, 8)
+					r.SetJITBackground(false)
+					run := func(src, want string) {
+						t.Helper()
+						v, err := r.Run(compileForTest(t, src))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got := v.String().Go(); got != want {
+							t.Fatalf("got %s, want %s", got, want)
+						}
+					}
+					run(`
+						function A() { this.a = 1 } A.prototype.k = 1; new A; new A;
+						var other = { elsewhere: 1 }, holed = [1, , 3];
+						function reads(o, a) { let s = 0; for (let i = 0; i < 6; i++) { s += o.k; if (a[1] === undefined) s++ } return s }
+						function deletes(p, n) { `+strict+`let s = 0; for (let i = 0; i < n; i++) { `+body+` } return s }
+						for (let i = 0; i < 60; i++) reads(new A, holed);
+						let n = 0; for (let i = 0; i < 60; i++) n += deletes(`+on+`, 100);
+						[n, reads(new A, holed)].join()`, "6000,12")
+					if !jitBreaksCode(r.proto.array) {
+						t.Error("no code depends on Array.prototype")
+					}
+					before, hosts, breaks := r.JITStats(), r.RegNativeStats().HostOps["delete"], r.jit.depBreaks
+					run(`let m = 0; for (let i = 0; i < 100; i++) m += deletes(`+on+`, 100); [m, reads(new A, holed)].join()`, "10000,12")
+					// An addition breaks what code there is, once.
+					if n := r.jit.depBreaks - breaks; n != 0 && !strings.Contains(body, "added") {
+						t.Errorf("%d codes broken by deletes that change nothing", n)
+					}
+					if r.jitStress != (jitStressConfig{}) {
+						// The compiles and exits are the setting's.
+						return
+					}
+					// The scripts' compiles, and those of the code an addition
+					// broke, of the readers and the script: 3 at most.
+					after := r.JITStats()
+					if n := after.Compiled + after.Reoptimized - before.Compiled - before.Reoptimized; n > 5 {
+						t.Errorf("%d compiles in 100 calls", n)
+					}
+					if n := r.jit.depBreaks - breaks; n > 5 {
+						t.Errorf("%d codes broken in 100 calls", n)
+					}
+					if n := r.RegNativeStats().HostOps["delete"] - hosts; n != 0 {
+						t.Errorf("%d exits at 10,000 deletes, want none", n)
+					}
+				})
+			}
+		}
+	}
+}

@@ -231,6 +231,26 @@ func jitWriteBreaks(o *Object, key Atom) bool {
 	return jitBreaksCode(o)
 }
 
+// jitDeleteBreaks reports whether deleting the property key of o, whose
+// layout has a protoInfo, would break code listed on a dependency: the
+// chain's cell, or that of a chain through o, has code (hasCode), and key is
+// a property o has, one a function's delete makes to delete it
+// (materializeFunctionProp), or one its record of elements may hold.
+// Deleting a name o has not changes nothing, however often it is asked, and
+// no delete breaks the no-elements protector, which only an addition does:
+// refused, either left the code each time, and the code was left to the
+// interpreter for the exits.
+func jitDeleteBreaks(o *Object, key Atom) bool {
+	switch {
+	case o.findOwn(key) >= 0:
+	case o.class == ClassFunction && (key == atomPrototype || key == atomCaller || key == atomName || key == atomLength):
+	case key.IsIndex() && o.flags&objElemRecord != 0:
+	default:
+		return false
+	}
+	return o.shape.side.info.hasCode()
+}
+
 // hasCode reports whether code is listed on the cell of the chain from
 // info's object, or of a chain through it, which its invalidation breaks.
 func (info *protoInfo) hasCode() bool {

@@ -6984,8 +6984,9 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   (`jitBreaksCode`, `protoInfo.hasCode`) -- `jitStoreProp`'s additions
   (`jitWriteBreaks`), a WeakMap's first entry of a key (which adds to its
   layout), a class's field defined on the object its base's constructor
-  returned (`define_index`), a prototype's property deleted (`jitDelete`),
-  a watched prototype's longer length -- as
+  returned (`define_index`), a property such a prototype has deleted
+  (`jitDeleteBreaks`; one it has not, or any of the protector's, breaks
+  nothing), a watched prototype's longer length -- as
   `jitStoreElem` and its siblings refuse the protector's prototypes
   (below). The rest of the frameless calls change no such thing: they
   read, write what a layout has (a site's cache's entry, a plain data

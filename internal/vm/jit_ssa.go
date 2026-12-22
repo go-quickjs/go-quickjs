@@ -4481,10 +4481,11 @@ func (r *Runtime) jitDelete(obj, key Value, strict bool) (gone, ok bool) {
 		// A name no atom has, which no property has: deleting it succeeds.
 		return true, true
 	}
-	if jitBreaksCode(o) {
+	if s := o.shape; s != nil && s.side != nil && s.side.info != nil && jitDeleteBreaks(o, k) {
 		// A prototype's, whose layout code depends on, which may be the
 		// code that asks (jitWriteBreaks): the interpreter's, at the code's
-		// exit.
+		// exit. Such a layout has a cell, which few others have: told here,
+		// where a call at each delete was a twentieth of it.
 		return false, false
 	}
 	gone, err = r.deleteProp(o, k, false)
