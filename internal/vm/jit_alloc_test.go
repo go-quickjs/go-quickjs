@@ -24,7 +24,11 @@ func TestJITLiteralsUpvalueAddsPushes(t *testing.T) {
 		// The string doubled past the longest would pass jitDifferential's
 		// memory limit first: doubled twelve times.
 		upvalues := strings.Replace(upvalueAddTestSrc, "i < 40", "i < 12", 1)
-		for name, src := range map[string]string{"literals": literalTestSrc, "upvalue adds": upvalues, "push and pop": pushTestSrc, "for-in cursors": forInCursorTestSrc, "array growth": arrayGrowthTestSrc} {
+		// Fewer and smaller arrays than the interpreter's test grows, past
+		// each length where growth changes still: every setting runs them,
+		// one leaving native code at each poll.
+		growth := strings.NewReplacer("r < 3", "r < 2", "16384, 16385, 18433, 40000", "16385, 18433, 28000", "b = pushes3(n)", "b = pushes3(n / 3 | 0)").Replace(arrayGrowthTestSrc)
+		for name, src := range map[string]string{"literals": literalTestSrc, "upvalue adds": upvalues, "push and pop": pushTestSrc, "for-in cursors": forInCursorTestSrc, "array growth": growth} {
 			t.Run(name, func(t *testing.T) {
 				if marking {
 					jitMarkingForTest(t)
