@@ -2306,8 +2306,9 @@ func (c *compiler) runCold(i int) {
 		// Undefined; a BigInt, true unless it is zero, which is held in its
 		// value, in the int64 range's encoding, its high bits' word
 		// ShortBigHigh, as a loop's bit test, if (e & 1n), meets it; and a
-		// string, true unless it is empty. Anything else -- the uninitialized
-		// marker, a symbol -- is not decided here.
+		// string, true unless it is empty; and a symbol, true, which had
+		// deoptimized at every test. The uninitialized marker is not
+		// decided here.
 		v := it.v
 		yes, no := it.l1, it.l2
 		guard := c.decodeGuard(v, it.l3, it.flags)
@@ -2330,6 +2331,10 @@ func (c *compiler) runCold(i int) {
 				c.a.Jmp(yes)
 			}
 			c.a.Bind(notBig)
+		}
+		if c.enc.Symbol != 0 {
+			c.cmpWord(r, c.enc.Symbol)
+			c.a.Jcc(amd64.CondE, yes)
 		}
 		c.cmpWord(r, c.enc.String)
 		guard.jump(amd64.CondNE)

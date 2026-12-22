@@ -15829,7 +15829,8 @@ func (c *a64Compiler) truth(v *ssa.Value, guard a64Guard, to *a64Target) {
 		c.a.BCond(arm64.EQ, w.to)
 	}
 	// An object is true unless it is [[IsHTMLDDA]], a string unless it is
-	// empty, as amd64's are; anything else is not decided here.
+	// empty, and a symbol, as amd64's are; the uninitialized marker is not
+	// decided here.
 	notObject := c.a.NewLabel()
 	c.movImm(a64A, c.enc.Object)
 	c.a.Cmp(r, a64A, true)
@@ -15861,6 +15862,11 @@ func (c *a64Compiler) truth(v *ssa.Value, guard a64Guard, to *a64Target) {
 			c.a.B(yes)
 		}
 		c.a.Bind(notBig)
+	}
+	if c.enc.Symbol != 0 {
+		c.movImm(a64A, c.enc.Symbol)
+		c.a.Cmp(r, a64A, true)
+		c.a.BCond(arm64.EQ, yes)
 	}
 	c.movImm(a64A, c.enc.String)
 	c.a.Cmp(r, a64A, true)

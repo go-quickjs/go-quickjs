@@ -166,3 +166,22 @@ func TestJITKeyOfBaseEffects(t *testing.T) {
 		})
 	}
 }
+
+// A symbol's truth is true, told by its word: a test of one had deoptimized
+// its code at each, however often it was compiled again -- Web Tooling's
+// lebab 196 times past the bound at one if of values that may be symbols.
+func TestJITSymbolTruth(t *testing.T) {
+	// Serial: the collector is held.
+	jitOSRAtCompileForTest(t)
+	holdCollector(t)
+	r := jitAgreesForTest(t, `
+		const vs = [Symbol(), 1, '', Symbol.iterator, 0, null]
+		function branch(v) { if (v) return 1; return 2 }
+		function not(v) { return !v }
+		function and(v) { return v && 3 }
+		function turns(n) { let s = ''; for (let i = 0; i < n; i++) { const v = vs[i % 6]; s += branch(v) + String(not(v)) + (typeof and(v)) } return s }`,
+		"turns(600)", "turns(600)", "turns(600)")
+	if e := jitNativeForTest(t, r, "turns"); e.ssaStats.guards != 0 || r.jit.guards != 0 {
+		t.Errorf("%d guard failures", r.jit.guards)
+	}
+}
