@@ -1257,7 +1257,17 @@ frame in place (`regTailTo`): the arguments moved to the parameters, the
 bindings past them undefined, the frame record the callee's; natively the
 frame's native record stays as it is, its caller the same, so that the
 callee returns to the frame's caller. A chain of such calls runs in one frame however long
-it is.
+it is. Go's give of a frame goes through one function (`regGive`), the
+only way a made frame comes to run another function's code, here and in
+the optimizing tier's gives by Go; the package's other writes of a
+frame's function are of frames being made
+(`TestFrameGivesGoThroughRegGive`). The interpreter's give is made by an
+instruction of the giver's code, so the state the frame is run by -- the
+Go handlers' or the native loop's -- becomes the callee's as the
+instruction ends: where the loop goes on with the frame
+(`nativeRestart`, `nativeRestartDeep`) and where it ends the frame for
+Go to run the callee's native code (`nativeRestartEnds`, then
+`regRerun`).
 
 **Arguments.** `arguments.length` and `arguments[i]` of a function whose
 object is made only on demand are `args_len` and `args_index`, which reads

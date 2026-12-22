@@ -378,6 +378,7 @@ func (r *Runtime) nativeCallbackRun(cb *regCallback, f *frame, regs *[1 << 16]Va
 // it (jitRegEnter), as regEnterW runs a call's.
 func (r *Runtime) nativeRestart(st *regState, ctx *nativeCtx) bool {
 	if r.nativeRestartJIT(st.f) {
+		r.nativeRestartEnds(st, ctx)
 		return false
 	}
 	rc := r.regRestart
@@ -602,6 +603,35 @@ func nativeSetTop(ctx *nativeCtx, regs uintptr, f *frame, c *regCode) {
 	}
 }
 
+// nativeGiven makes the state native context n keeps of its top frame f
+// -- its words of it and, the base frame, its base state -- that of
+// closure cl, its register code rc, its window at wb: f given to cl's
+// code in place (regGive). The state made of the frame for Go (nativeTop)
+// is made again from them.
+func (r *Runtime) nativeGiven(n *nativeCtx, f *frame, cl *closure, rc *regCode, wb int) {
+	nativeSetState(n, uintptr(unsafe.Pointer(&r.stack[wb])), f, cl, rc)
+	if n.depth == 0 {
+		st := n.st
+		st.f, st.c, st.cl, st.wb, st.regs = f, rc, cl, wb, regWindow(r.stack, wb)
+	}
+	n.topOK = 0
+}
+
+// nativeRestartEnds makes the state of s, ctx's top frame, which Go gave
+// to a callee in place (regTailTo) and the loop ends for Go to run the
+// callee's native code (regRerun), the callee's, r.regRestart, as
+// nativeRestart and nativeRestartDeep make it where the loop goes on
+// with the frame: the frame's end, and the frames a read of the stack
+// makes as it ends, find the callee's state, not the giver's. The window
+// stays the one the frame's record lies below, and r.regRestart Go's to
+// run.
+func (r *Runtime) nativeRestartEnds(s *regState, ctx *nativeCtx) {
+	if rc := r.regRestart; rc != nil && s.err == errRegRestart {
+		s.c, s.cl = rc, s.f.cl
+		nativeSetState(ctx, uintptr(unsafe.Pointer(s.regs)), s.f, s.f.cl, rc)
+	}
+}
+
 // nativeSetState makes frame f, of closure cl, running c with its
 // registers at regs, the context's top frame's state: what a return's
 // continuation reloads. f may be one Go has not made (nativeMake).
@@ -708,6 +738,9 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 			// but code with native code, which the frame's end runs it in
 			// (regCallWEnd, regRerun, regRestartRun).
 			return Undefined, false
+		}
+		if s.err == errRegRestart {
+			r.nativeRestartEnds(s, ctx)
 		}
 		if jitBuilt && math.Float64bits(r.stack[s.wb-bytecode.RFrameRecRegs].num) == uint64(nativeJITLevelBack) {
 			// The frame of a level Go unwound as a frame of the loop, its

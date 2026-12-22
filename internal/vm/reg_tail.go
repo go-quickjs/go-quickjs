@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -361,12 +362,37 @@ func (r *Runtime) regTailTo(f *frame, w bytecode.RInstr, wb int, o *Object, cl *
 			r.stackHigh = top
 		}
 	}
-	f.cl, f.callee, f.this, f.pc = cl, o, this, 0
+	// The frame's call, an instruction of the giver's code, is under way:
+	// the state the frame is run by, the Go handlers' or a native loop's,
+	// is made the callee's as it ends, where its loop goes on with the
+	// frame (regRestartRun, nativeRestart, nativeRestartDeep) or ends it
+	// for Go to run the callee's native code (nativeRestartEnds).
+	r.regGive(f, o, cl, rc, base-int(rc.locals), nil)
+	f.this, f.pc = this, 0
 	if rc.newTarget {
 		f.newTarget = Undefined
 	}
 	r.regRestart = rc
 	return true
+}
+
+// regGive gives frame f, one Go has made, to function o, of closure cl
+// and register code rc, in place, its window at wb: the one way a made
+// frame comes to run another function's code -- the interpreter's call
+// in tail position (regTailTo), the optimizing tier's by Go
+// (jitRegTailTo), Go's take of a level whose frame native code gave away
+// (jitBridgeFrame). Where n, a native context, has f for its top frame
+// and no instruction of the giver's is under way on it, its state of the
+// frame is made the callee's with it (nativeGiven); the interpreter's
+// give, made by such an instruction, passes none, its loop making the
+// state the callee's as the instruction ends. What a frame is made with
+// as it is pushed is not a give; TestFrameGivesGoThroughRegGive holds
+// the package to it.
+func (r *Runtime) regGive(f *frame, o *Object, cl *closure, rc *regCode, wb int, n *nativeCtx) {
+	f.cl, f.callee = cl, o
+	if n != nil && n.nf == uintptr(unsafe.Pointer(f)) {
+		r.nativeGiven(n, f, cl, rc, wb)
+	}
 }
 
 // regTailGives reports whether frame f may be given in place to closure

@@ -6659,7 +6659,8 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	}
 	r.regTickTailNative(f.cl.closureCode)
 	r.interruptCounter--
-	f.cl, f.callee, f.this, f.pc = cl, o, this, 0
+	r.regGive(f, o, cl, rc, run.wb, nil)
+	f.this, f.pc = this, 0
 	if rc.newTarget {
 		f.newTarget = Undefined
 	}
