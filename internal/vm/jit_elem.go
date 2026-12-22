@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"unsafe"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -567,6 +568,25 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 	return learned
 }
 
+// jitRegTypedReadSeen learns, at a deoptimization at register pc rpc of c,
+// an element read whose guard took Arrays alone (jitNativeData's
+// arrayElements) and met a typed array of numbers: read as either from the
+// next compile on, its element type set in the site's cell, as a native
+// read that met one sets it (ssa.GoTypedSeen). It reports whether it
+// learned it, which it does once.
+func (r *Runtime) jitRegTypedReadSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
+	o, k, ok := r.jitRegElemRead(c, wb, rpc)
+	if !ok || !k.IsNumber() || !o.IsObject() || o.Object().class != ClassTypedArray || jitBigTyped(o) != 0 ||
+		jitHintHas(l.typedReads, int32(rpc), &l.hintSteps) {
+		return false
+	}
+	jitHintInsert(&l.typedReads, int32(rpc), &l.hintSteps)
+	if x := r.jit.lowered[weak.Make(c.fn)]; x != nil && x.typedCells[-1-int32(rpc)] != nil {
+		jitTypedCellSet(x.typedCells[-1-int32(rpc)], o.Object())
+	}
+	return true
+}
+
 // jitRegIndexSeen learns the element read at register pc rpc, of receiver o
 // at key k, in l.
 func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bool) bool {
@@ -827,8 +847,8 @@ func (f *jitRegFeedback) StringRead(pc int) bool {
 
 // TypedRead is ssa.ElementFeedback's (jitRegIndexSeen, the element
 // lattice).
-func (f *jitRegFeedback) TypedRead(pc int) bool {
-	return f.native().typedRead(pc)
+func (f *jitRegFeedback) TypedRead(pc int) (typed, known bool) {
+	return f.native().typedReadSite(pc)
 }
 
 // TypedBigRead is ssa.BigElementFeedback's (jitRegIndexSeen).
@@ -886,9 +906,8 @@ func jitElemReadOf(op bytecode.ROp, k abi.ElemSeen) jitElemRead {
 }
 
 // KeyedWrite is ssa.KeyedWriteFeedback's (jitRegElemSeen).
-func (f *jitRegFeedback) KeyedWrite(pc int) bool {
-	d := f.native()
-	return d.elemIn(pc, ir.ArrayWrite, d.keyedWrites)
+func (f *jitRegFeedback) KeyedWrite(pc int) (keyed, known bool) {
+	return f.native().keyedWriteSite(pc)
 }
 
 // UpvalueTyped is ssa.UpvalueTypedFeedback's: whether the captured binding

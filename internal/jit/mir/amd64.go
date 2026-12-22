@@ -16867,8 +16867,8 @@ func (c *compiler) elemStore(v *ssa.Value) {
 	// unmapped arguments object, never a typed array: storeCell stores
 	// into the second's element there, and arrayGuards, which take an
 	// Array alone, fail it anywhere else.
-	untyped := fresh || argumentsOf(v.Args[0])
-	if !untyped {
+	noTyped := fresh || untyped(v)
+	if !noTyped {
 		c.typedArray(v.Args[0], typed)
 	}
 	// The value's pointer word, as propStore finds it, in xScratch2.
@@ -16922,7 +16922,7 @@ func (c *compiler) elemStore(v *ssa.Value) {
 	c.a.Store(scratchA, c.enc.NumOffset, c.gpr(x, scratchB))
 	c.a.Store(scratchA, c.enc.RefOffset, scratchC)
 	c.a.Bind(done)
-	if !untyped {
+	if !noTyped {
 		c.addCold(amd64Cold{kind: amd64ColdElemStoreTyped, l0: typed, l1: done, l2: slow, v: v})
 	}
 	c.addCold(amd64Cold{kind: amd64ColdValueStore, l0: viaGo, l1: done})
@@ -17987,7 +17987,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.length(v, c.guardFor(v))
 	case ssa.OpElemRead:
 		typed, done := c.a.NewLabel(), c.a.NewLabel()
-		if ssa.TypedKindOf(v) >= 0 {
+		if ssa.TypedKindOf(v) >= 0 && !v.Known {
 			// A site that met typed arrays of one element type: theirs
 			// inline, an Array's out of line.
 			c.arrayClass(arg(0), typed)
@@ -17997,14 +17997,16 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.setX(v, xScratch0)
 			break
 		}
-		c.typedArray(arg(0), typed)
+		if !v.Known {
+			c.typedArray(arg(0), typed)
+			c.addCold(amd64Cold{kind: amd64ColdElemReadTyped, l0: typed, l1: done, v: v})
+		}
 		c.indexBounded(arg(1), c.guardFor(v))
 		c.element(arg(0), c.guardFor(v))
 		d := c.xdst(v)
 		c.a.MovQToX(d, scratchB)
 		c.setX(v, d)
 		c.a.Bind(done)
-		c.addCold(amd64Cold{kind: amd64ColdElemReadTyped, l0: typed, l1: done, v: v})
 	case ssa.OpElemCell:
 		fail, done := c.guardFor(v), c.a.NewLabel()
 		if c.enc.CallGo != 0 && c.enc.UndefinedCell != 0 && v.Index != ssa.ElemPresent {
@@ -18037,7 +18039,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(amd64Cold{kind: amd64ColdElemWriteSlow, l0: slow, l1: done, l2: stub, v: v})
 		}
 		fail := guardLabel(c, slow)
-		if ssa.TypedKindOf(v) >= 0 {
+		if ssa.TypedKindOf(v) >= 0 && !untyped(v) {
 			// A site that met typed arrays of one element type: theirs
 			// inline, an Array's out of line.
 			again := c.a.NewLabel()
@@ -18049,7 +18051,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		fresh := v.Index == ssa.StoreFresh && c.enc.ValueSize == 16
-		if !fresh && !argumentsOf(arg(0)) {
+		if !fresh && !untyped(v) {
 			c.addCold(amd64Cold{kind: amd64ColdElemWriteTyped, l0: typed, l1: done, l2: slow, v: v})
 			c.typedArray(arg(0), typed)
 		}

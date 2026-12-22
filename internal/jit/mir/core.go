@@ -6183,6 +6183,11 @@ func argumentsOf(array *ssa.Value) bool {
 	return array.Op == ssa.OpArrayOf && array.Index == ssa.ArrayOfArguments
 }
 
+// untyped reports whether an element's read or write v is of no typed
+// array: its receiver known to be an Array (ssa.Value's Known), or found by
+// an OpArrayOf of ArrayOfArguments.
+func untyped(v *ssa.Value) bool { return v.Known || argumentsOf(v.Args[0]) }
+
 // reusableOperands are the operands whose register the result may take at
 // their last use. Integer operations read both before writing the result.
 // SSE scalar arithmetic writes its first operand. The three-register

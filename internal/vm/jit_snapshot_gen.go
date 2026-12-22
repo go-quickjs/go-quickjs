@@ -126,6 +126,7 @@ type jitSnapAnsStringRead struct {
 
 type jitSnapAnsTypedRead struct {
 	r0 bool
+	r1 bool
 }
 
 type jitSnapAnsTypedBigRead struct {
@@ -139,6 +140,7 @@ type jitSnapAnsKeyedRead struct {
 
 type jitSnapAnsKeyedWrite struct {
 	r0 bool
+	r1 bool
 }
 
 type jitSnapAnsUpvalueTyped struct {
@@ -790,7 +792,7 @@ func (q *jitRegSnapshot) StringRead(pc int) (r0 bool) {
 	return r0
 }
 
-func (q *jitRegSnapshot) TypedRead(pc int) (r0 bool) {
+func (q *jitRegSnapshot) TypedRead(pc int) (r0 bool, r1 bool) {
 	q.s.ready()
 	e := q.s.a.TypedRead.find(int64(pc))
 	if e != nil && e.eff != 0 {
@@ -801,7 +803,8 @@ func (q *jitRegSnapshot) TypedRead(pc int) (r0 bool) {
 		return
 	}
 	r0 = e.v.r0
-	return r0
+	r1 = e.v.r1
+	return r0, r1
 }
 
 func (q *jitRegSnapshot) TypedBigRead(pc int) (r0 bool, r1 bool) {
@@ -833,7 +836,7 @@ func (q *jitRegSnapshot) KeyedRead(pc int) (r0 bool) {
 	return r0
 }
 
-func (q *jitRegSnapshot) KeyedWrite(pc int) (r0 bool) {
+func (q *jitRegSnapshot) KeyedWrite(pc int) (r0 bool, r1 bool) {
 	q.s.ready()
 	e := q.s.a.KeyedWrite.find(int64(pc))
 	if e != nil && e.eff != 0 {
@@ -844,7 +847,8 @@ func (q *jitRegSnapshot) KeyedWrite(pc int) (r0 bool) {
 		return
 	}
 	r0 = e.v.r0
-	return r0
+	r1 = e.v.r1
+	return r0, r1
 }
 
 func (q *jitRegSnapshot) UpvalueTyped(pc int) (r0 uint8, r1 bool) {
@@ -1834,15 +1838,15 @@ func jitRegSnapAskStringRead(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 
 func jitRegSnapAskTypedRead(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 	before := s.begin(fb.fb)
-	r0 := fb.TypedRead(pc)
+	r0, r1 := fb.TypedRead(pc)
 	eff := s.end(fb.fb, before)
-	ok := r0
+	ok := r1
 	if h := fb.fb.r.jitTest.snapAsked; h != nil {
-		h(s, snapTypedRead, int64(pc), ok, []any{r0})
+		h(s, snapTypedRead, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
 		s.a.TypedRead.reserve(s, snapTypedRead)
-		s.a.TypedRead.put(int64(pc), eff, ok, jitSnapAnsTypedRead{r0: r0})
+		s.a.TypedRead.put(int64(pc), eff, ok, jitSnapAnsTypedRead{r0: r0, r1: r1})
 	}
 }
 
@@ -1876,15 +1880,15 @@ func jitRegSnapAskKeyedRead(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 
 func jitRegSnapAskKeyedWrite(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 	before := s.begin(fb.fb)
-	r0 := fb.KeyedWrite(pc)
+	r0, r1 := fb.KeyedWrite(pc)
 	eff := s.end(fb.fb, before)
-	ok := r0
+	ok := r1
 	if h := fb.fb.r.jitTest.snapAsked; h != nil {
-		h(s, snapKeyedWrite, int64(pc), ok, []any{r0})
+		h(s, snapKeyedWrite, int64(pc), ok, []any{r0, r1})
 	}
 	if ok || eff != 0 {
 		s.a.KeyedWrite.reserve(s, snapKeyedWrite)
-		s.a.KeyedWrite.put(int64(pc), eff, ok, jitSnapAnsKeyedWrite{r0: r0})
+		s.a.KeyedWrite.put(int64(pc), eff, ok, jitSnapAnsKeyedWrite{r0: r0, r1: r1})
 	}
 }
 

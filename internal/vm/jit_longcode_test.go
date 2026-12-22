@@ -19,9 +19,10 @@ import (
 // that leaves it for the end of the function, a read of o.v whose guard's
 // exit is past all the statements -- a string there deoptimizes at the
 // top, a string in o.w at the bottom -- branches over a statement each,
-// and the loop's back edge across all of them. Dense arrays' element
-// reads and writes, each with its bounds', shape's and elements' checks,
-// its write barrier and its cold stubs, make some 465 to 640 bytes of
+// and the loop's back edge across all of them. Element reads and writes
+// that have met an array and a typed array, each with its
+// bounds', class's and elements' checks, its write barrier and its cold
+// stubs, make some 465 to 640 bytes of
 // code a statement on the CPUs of jitCPUVariants (arm64 with FJCVTZS the
 // fewest), some 3 MB for 6,000 statements and 10 MB for 20,000.
 //
@@ -33,7 +34,7 @@ import (
 // quadratic costs of the compile, 39 GB and 54 s, that nothing failed on.
 func longCodeSource(name string, n int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "function %s(a, o, rounds) {\nvar s = 0, t = 0, buf = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];\nfor (var r = 0; r < rounds; r++) {\n", name)
+	fmt.Fprintf(&b, "function %s(a, o, rounds) {\nvar s = 0, t = 0, buf, arr = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], ints = new Int32Array(arr);\nfor (var r = 0; r < rounds; r++) {\nbuf = a < -1 ? ints : arr;\n", name)
 	b.WriteString("if (a > 1000) { t = -1; break; }\nvar v = o.v;\n")
 	for i := range n {
 		switch i % 3 {
@@ -46,6 +47,8 @@ func longCodeSource(name string, n int) string {
 		}
 	}
 	b.WriteString("t = (t + o.w) | 0;\n}\nreturn s + ':' + t;\n}\n")
+	// Both kinds met before anything is compiled.
+	fmt.Fprintf(&b, "%[1]s(-2, { v: 1, w: 1 }, 1); %[1]s(1, { v: 1, w: 1 }, 1);\n", name)
 	return b.String()
 }
 

@@ -2888,7 +2888,9 @@ word (`OpNumberF64`) if no such guard dominates it. An initialization
 check goes, and a guard of a pointer is
 the pointer a dominating guard of the same value found -- of any of the
 three, all finding the one object -- or, where none dominates it, finds
-the pointer alone (`Known`: no word compared, no class). A merge knows a
+the pointer alone (`Known`: no word compared, no class); an element's read
+or write of a value known to be an Array tells it from no typed array. A
+merge knows a
 value that dominates it of every kind one of its forward predecessors
 leaves it, met by union (Maglev's `NodeInfo::MergeWith`,
 maglev-known-node-aspects.h 160-163, inside the intersection of the
@@ -3435,6 +3437,18 @@ or out of its buffer, whose methods throw, or tracking a growable shared
 buffer's length, which another agent may grow under it -- which native code
 then leaves to Go. The element, the view, its copy's three words: two loads
 before the element's, none of the buffer's.
+
+A site that has met Arrays alone -- the element lattice's word for a read, a
+write whose byte has no typed array's type once its function has run to its
+end, and nothing learned since (`ElementFeedback`, `KeyedWriteFeedback`) --
+is guarded as an Array's (`OpArrayOf`, the builder's `elementsOf`), as V8's
+map check is of the one map. That guard is found again by the accesses after
+it and before a loop by the loop's, and an element's read or write whose
+receiver the facts know to be an Array tests no class (`Value`'s `Known`,
+`arrayKnown`), where each had told an Array from a typed array again. A
+typed array met there deoptimizes a read once, the site read as either from
+then on, its element type learned with it (`jitRegTypedReadSeen`); a write
+leaves to Go once, which learns the type (`TestJITArrayElements`).
 
 A site that has met none, or several, tells them apart as it runs, a case
 for each type, out of line; so does a site compiled for one type that meets

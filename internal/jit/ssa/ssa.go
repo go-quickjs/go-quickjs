@@ -953,7 +953,9 @@ type Value struct {
 	// the shape it names (Const.Bits), checked by an earlier operation on
 	// it since which nothing may have changed that shape; an OpObjectOf,
 	// OpArrayOf or OpIndexedOf whose operand is known to be an object of
-	// the classes it takes, which finds the object's pointer alone.
+	// the classes it takes, which finds the object's pointer alone; an
+	// element's read or write (OpElemRead, OpElemWrite, OpElemStore) whose
+	// receiver is known to be an Array, which tests its class no more.
 	Known bool
 	// State is the frame to exit to, for guards.
 	State *FrameState

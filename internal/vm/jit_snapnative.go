@@ -305,11 +305,11 @@ func jitNativeDerive(s *jitSnapshot) {
 			}
 		}
 		if asks&(1<<snapTypedRead) != 0 {
-			r0 := d.typedRead(pc)
-			s.heard(snapTypedRead, at, r0, r0)
-			if r0 {
+			r0, r1 := d.typedReadSite(pc)
+			s.heard(snapTypedRead, at, r1, r0, r1)
+			if r1 {
 				a.TypedRead.reserve(s, snapTypedRead)
-				a.TypedRead.put(at, 0, true, jitSnapAnsTypedRead{r0: r0})
+				a.TypedRead.put(at, 0, true, jitSnapAnsTypedRead{r0: r0, r1: r1})
 			}
 		}
 		if asks&(1<<snapTypedBigRead) != 0 {
@@ -329,11 +329,11 @@ func jitNativeDerive(s *jitSnapshot) {
 			}
 		}
 		if asks&(1<<snapKeyedWrite) != 0 {
-			r0 := d.elemIn(pc, ir.ArrayWrite, d.keyedWrites)
-			s.heard(snapKeyedWrite, at, r0, r0)
-			if r0 {
+			r0, r1 := d.keyedWriteSite(pc)
+			s.heard(snapKeyedWrite, at, r1, r0, r1)
+			if r1 {
 				a.KeyedWrite.reserve(s, snapKeyedWrite)
-				a.KeyedWrite.put(at, 0, true, jitSnapAnsKeyedWrite{r0: r0})
+				a.KeyedWrite.put(at, 0, true, jitSnapAnsKeyedWrite{r0: r0, r1: r1})
 			}
 		}
 		if asks&(1<<snapCallShape) != 0 {
@@ -479,6 +479,44 @@ func (d *jitNativeData) typedRead(pc int) bool {
 
 func (d *jitNativeData) keyedRead(pc int) bool {
 	return d.elemIn(pc, ir.ArrayRead, d.keyedReads) || d.elemLattice(pc) == jitElemKeyed
+}
+
+// typedReadSite is TypedRead's answer, and keyedWriteSite KeyedWrite's.
+func (d *jitNativeData) typedReadSite(pc int) (typed, known bool) {
+	typed = d.typedRead(pc)
+	return typed, typed || d.arrayElements(pc)
+}
+
+func (d *jitNativeData) keyedWriteSite(pc int) (keyed, known bool) {
+	keyed = d.elemIn(pc, ir.ArrayWrite, d.keyedWrites)
+	return keyed, keyed || d.arrayElements(pc)
+}
+
+// arrayElements is whether the element read or write at the program's
+// instruction pc has met Arrays alone (TypedRead's and KeyedWrite's second
+// answers): a read whose lattice byte says
+// Arrays alone, by no string, or a write whose byte says no typed array
+// once its function has run to its end (jitLatticeRanOps) -- a write's
+// says nothing of an Array's -- neither having failed its guard since
+// (generic) nor learned another receiver at an exit.
+func (d *jitNativeData) arrayElements(pc int) bool {
+	rpc, ok := d.rpc(pc)
+	if !ok || !d.lattice || rpc >= len(d.ops) {
+		return false
+	}
+	switch k := abi.ElemSeen(d.ops[rpc]); d.p.Code[pc].Op {
+	case ir.ArrayRead:
+		if d.rc.Code[rpc].Op().ElemLattice() == bytecode.ElemNone || k.Kinds() != abi.ElemSeenArray {
+			return false
+		}
+	case ir.ArrayWrite:
+		if !d.rc.Code[rpc].Op().ElemWriteLattice() || k != 0 || !jitLatticeRanOps(d.ops) {
+			return false
+		}
+	default:
+		return false
+	}
+	return !d.generic(pc)
 }
 
 // elemIn reports whether the element access at the program's instruction

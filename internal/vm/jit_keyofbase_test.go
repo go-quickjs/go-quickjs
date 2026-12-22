@@ -46,7 +46,7 @@ func TestJITKeyOfBaseLearns(t *testing.T) {
 			call{fmt.Sprintf("orIn%d", i), fmt.Sprintf("{ const x = mk(kinds[%[1]d], 64), y = mk(kinds[%[1]d], 64); for (let r = 0; r < 200; r++) orIn(x, y, 64) }", i), 0, 0})
 	}
 	calls = append(calls,
-		call{"every kind", "for (const K of kinds) { const x = mk(K, 64), y = mk(K, 64); for (let r = 0; r < 100; r++) axpy(x, y, 0.5, 64) }", 0, 10},
+		call{"every kind", "for (const K of kinds) { const x = mk(K, 64), y = mk(K, 64); for (let r = 0; r < 100; r++) axpy(x, y, 0.5, 64) }", 1, 10},
 		call{"strings", "{ const o = obj(); for (let r = 0; r < 200; r++) count(o, words, ones, 64) }", 1, 1},
 		call{"symbols", "{ const o = obj(); for (let r = 0; r < 200; r++) count(o, syms, ones, 64) }", 1, 2},
 		call{"strings, nullish", "{ const o = obj(); for (let r = 0; r < 200; r++) init(o, words, ones, 64) }", 1, 1},

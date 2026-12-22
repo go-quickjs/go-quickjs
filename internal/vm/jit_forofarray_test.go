@@ -203,7 +203,7 @@ func TestJITInlinedTypedRead(t *testing.T) {
 	for pc := range p.Code {
 		if p.Code[pc].Op == ir.ArrayRead && int32(p.Origin[pc]) == rpc {
 			found = true
-			if !inlined.TypedRead(pc) {
+			if typed, _ := inlined.TypedRead(pc); !typed {
 				t.Errorf("rd inlined reads its element at %d as an array's, though its own code met a typed array there", rpc)
 			}
 		}

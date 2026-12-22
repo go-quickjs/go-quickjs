@@ -1784,6 +1784,11 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	// read as they are, or Go's, from the next lowering on -- and generic
 	// too.
 	r.jitRegElemSeen(l, c, wb, rpc, false)
+	if r.jitRegTypedReadSeen(l, c, wb, rpc) {
+		// A read compiled for Arrays alone that met a typed array: made of
+		// either from here, not generic.
+		return
+	}
 	r.jitRegStringAddSeen(l, c, wb, rpc)
 	r.jitRegObjectArithSeen(l, c, wb, rpc)
 	r.jitRegCompareSeen(l, f.cl, c, wb, rpc)

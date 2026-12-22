@@ -375,6 +375,9 @@ type FactCounts struct {
 	Holders, HolderChecks        int
 	Globals, Cases, Idents       int
 	Numbered                     int
+	// Arrays counts the element reads and writes whose receiver is known
+	// to be an Array (arrayKnown).
+	Arrays int
 }
 
 // factScratch is knownFacts' tables, kept in the scratch.
@@ -1878,6 +1881,9 @@ func (k *factScratch) value(v *Value) {
 			k.counts.Kinds++
 		}
 	}
+	if v.Op == OpElemWrite || v.Op == OpElemStore {
+		k.arrayKnown(v)
+	}
 	k.kills(v, true)
 	switch v.Op {
 	case OpCall:
@@ -2415,6 +2421,7 @@ func (k *factScratch) element(v *Value) {
 			return
 		}
 		k.setIn(factNumbers, p, k.at(v))
+		k.arrayKnown(v)
 	case OpElemCell:
 		// The cell found before, of the same array and index: no store to
 		// an element since, nor one that may have grown the array, moving
@@ -2426,6 +2433,16 @@ func (k *factScratch) element(v *Value) {
 		}
 		k.setCell(p, fact{v: v, ver: k.next})
 		k.placeOf[v.ID] = p + 1
+	}
+}
+
+// arrayKnown marks v, an element's read or write (OpElemRead, OpElemWrite,
+// OpElemStore), whose receiver is known to be an Array: it tells it from a
+// typed array no more (Value's Known).
+func (k *factScratch) arrayKnown(v *Value) {
+	if v.Op != OpLength && (kindAll&^k.notOf(root(v.Args[0]).ID))&^kindArray == 0 {
+		v.Known = true
+		k.counts.Arrays++
 	}
 }
 

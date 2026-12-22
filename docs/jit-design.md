@@ -6721,7 +6721,12 @@ and cut differently for it.
 - **Gate:** the interpreter's property and array micro-benchmarks, none 3%
   slower at every placement; test262 whole; `TestIntendedInlining`; and
   jitdiff over every suite, with each step's own counts in `-jitreport`.
-- **Status:** designed; A next.
+- **Status:** A landed. An element's class told once: the instructions of
+  NavierStokes -11.1% (bounded at -12.6%), Crypto -6.3%, Permute -5.1%,
+  Queens -1.4% and Towers -1.3%, the rest level (the whole process, AMD
+  Ryzen Threadripper PRO 9985WX), and no compile or deoptimization more in
+  any suite. A site that turns from Arrays to typed arrays deoptimizes
+  once, where it had been compiled again without. B next.
 
 ### Stage 7b: the backend
 

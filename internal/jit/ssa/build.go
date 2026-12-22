@@ -1768,9 +1768,11 @@ func primitiveType(k Primitive) int {
 // operation takes as a number (ir.Instruction's Reference) is made there
 // as a typed array's, its number boxed, rather than by an element's cell,
 // which a typed array has none of -- as V8's keyed loads follow their
-// feedback's elements kind. Any other receiver Go reads.
+// feedback's elements kind. Any other receiver Go reads. known says what
+// the receivers have been is known: where typed is not, they have been
+// Arrays and nothing else (elementsOf).
 type ElementFeedback interface {
-	TypedRead(pc int) bool
+	TypedRead(pc int) (typed, known bool)
 }
 
 // ArgumentsFeedback is Feedback that knows the element reads, read as they
@@ -1835,12 +1837,40 @@ type KeyedFeedback interface {
 	KeyedRead(pc int) bool
 }
 
+// elementsOf is the guard of an element's receiver recv, read or written as
+// a number or stored to at pc, exiting as kind: an Array's where the site
+// has met nothing else (ElementFeedback, KeyedWriteFeedback) and recv is not
+// known to be a typed array, and else an Array's or a typed array's
+// (OpIndexedOf). An Array's guard is one a loop's turns and the accesses
+// after it share, and an access of its receiver tests no class (Value's
+// Known), where one that may meet a typed array tells the two apart at each.
+func (b *builder) elementsOf(pc int, gd *guarder, kind ir.ExitKind, recv *Value) *Value {
+	arrays := false
+	if write := b.p.Code[pc].Op == ir.ArrayWrite; b.typedArrays[recv] != 0 {
+	} else if f := b.elemFB(); !write && f != nil {
+		typed, known := f.TypedRead(pc)
+		arrays = known && !typed
+	} else if f := b.keyedWriteFB(); write && f != nil {
+		keyed, known := f.KeyedWrite(pc)
+		if arrays = known && !keyed; arrays && b.typedKindFB() != nil {
+			// Unless native code has met a typed array there since.
+			s, _ := b.typedKindFB().TypedKind(pc)
+			arrays = s.Kinds == 0
+		}
+	}
+	if arrays {
+		return gd.guard(OpArrayOf, Ptr, kind, recv)
+	}
+	return gd.guard(OpIndexedOf, Ptr, kind, recv)
+}
+
 // KeyedWriteFeedback is Feedback that knows the element writes whose
 // receivers have been objects native code does not store to -- an
 // ordinary object's property by an index or a name, obj[i] = v -- which
-// Go makes from native code (GoKeyedWrite).
+// Go makes from native code (GoKeyedWrite); known is TypedRead's, but of a
+// typed array native code met (TypedKindFeedback).
 type KeyedWriteFeedback interface {
-	KeyedWrite(pc int) bool
+	KeyedWrite(pc int) (keyed, known bool)
 }
 
 // keyedWrite reports whether the element write at pc is made by Go from
@@ -1850,7 +1880,11 @@ func (b *builder) keyedWrite(pc int) bool {
 		return false
 	}
 	f := b.keyedWriteFB()
-	return f != nil && f.KeyedWrite(pc)
+	if f == nil {
+		return false
+	}
+	keyed, _ := f.KeyedWrite(pc)
+	return keyed
 }
 
 // KeyedStoreFeedback is Feedback that knows the keyed stores' sites: an
@@ -2012,7 +2046,11 @@ func (b *builder) typedReceiver(pc int, recv *Value) bool {
 // (ElementFeedback).
 func (b *builder) typedRead(pc int) bool {
 	f := b.elemFB()
-	return f != nil && f.TypedRead(pc)
+	if f == nil {
+		return false
+	}
+	typed, _ := f.TypedRead(pc)
+	return typed
 }
 
 // TypedKindFeedback is Feedback that knows, for an element read or write
@@ -12296,7 +12334,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// order is free; the key's update is written only once the read
 		// has succeeded, before the element, which wins if both name one
 		// slot.
-		array := gd.guard(OpIndexedOf, Ptr, ir.GuardExit, operand(in.Left))
+		array := b.elementsOf(pc, gd, ir.GuardExit, operand(in.Left))
 		key, updated := keyOf(ir.GuardExit)
 		elem := gd.guard(OpElemRead, Float64, ir.GuardExit, array, key)
 		b.typedSite(pc, elem)
@@ -12392,7 +12430,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 		// Any value, by its words; a number's, once it is known to be one,
 		// as a number (simplify). Go stores what native code does not.
-		array := gd.guard(OpIndexedOf, Ptr, ir.HostExit, operand(in.Left))
+		array := b.elementsOf(pc, gd, ir.HostExit, operand(in.Left))
 		key := number(in.Right, ir.HostExit)
 		if o := in.Third; o.Slot < 0 && o.Literal.Kind == ir.Number {
 			b.typedSite(pc, gd.guard(OpElemWrite, None, ir.HostExit, array, key, number(o, ir.HostExit)))
