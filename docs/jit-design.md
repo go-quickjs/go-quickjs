@@ -1658,6 +1658,58 @@ What the work found that the architecture above does not yet place.
   generic -- and 35,000 the interpreter's. A string not ASCII cut natively
   would follow Go's rule, sharing the bytes only where `shareableStart`
   says and copying otherwise.
+- **A native callee's built-in calls judged as exits.** Open, measured.
+  The native callee's judgment (`jitRegCalleeProfit`) charges each call
+  of Go the code makes an exit and an entry (`jitSSAMinWork`, 20 units
+  for some 2,000 instructions), a call of a built-in made in place
+  (`jitRegBuiltinPutOffMade`) too, which leaves no code. Measured as
+  perf's instructions:u an invocation (a Threadripper PRO 9985WX), a
+  native loop calling a callee g that is not inlined, g's code native
+  (kept) or left to Go (notNative), against what the judgment decides
+  at the base and with such calls charged 1:
+
+  | g's calls of Go an invocation | native | left to Go | base | charged 1 |
+  |---|---|---|---|---|
+  | 2 subarray | 11,609 | 15,824 | left, 15,380 | native, 11,300 |
+  | 2 copyWithin | 4,543 | 8,567 | left, 8,092 | native, 4,190 |
+  | 2 JSON.stringify | 4,936 | 6,100 | left, 6,100 | native, 4,646 |
+  | subarray, set.call (a Buffer copy) | 13,016 | 13,438 | left, 13,450 | native, 12,655 |
+  | 2 subarray.call (generic) | 15,800 | 13,935 | left, 14,240 | left, 14,200 |
+  | a loop of 10 JSON.stringify | 24,206 | 18,080 | left, 18,690 | native, 22,730 |
+
+  A call made in place costs native code, beyond the interpreter's call
+  of the same built-in, -390 instructions for subarray, -340 for
+  copyWithin and +770 for JSON.stringify: no one charge fits, and
+  charged 1 the loop of stringify calls goes wrong (+21%) where the
+  others come right (-6 to -48%). Web Tooling's shared Buffer.prototype
+  .copy is the fourth row: judged so, its link closed to every native
+  caller. The order: first the put-off call's own cost (B) -- its
+  record's store (`jitPushLazy`), the run's level found again
+  (`jitRegRunTopAt`), the per-call bookkeeping -- until no built-in's
+  call made in place costs native code more than the interpreter's;
+  then the charge (A), one unit, from that measurement. Where B leaves a
+  built-in dearer, what remains is the judgment's scale (C): it weighs
+  the work done natively (`calleeWork`, register instructions) one for
+  one against the charges, though a unit of work saves native code far
+  less than a unit of charge costs (about 2.5 ns an instruction against
+  a 190 ns round trip, `jitSSAMinWork`'s note); the stringify loop's
+  work, 12 units a call, is mostly the calls themselves. C changes the
+  judgment of every native callee, gated by jitdiff and the suites. The
+  runs' judgment (`jitRegRunGoProfit`) charges built-in calls alike.
+- **Go's give of a frame to a call in tail position.** Open, measured.
+  A call in tail position deep in the stack that optimized code makes in
+  a frame Go entered is made by a call of Go that gives the frame to the
+  callee (`jitRegTailTo`). In a loop of two strict functions calling each
+  other so (perf's instructions:u a call, a Threadripper PRO 9985WX), the
+  JIT runs 2,950 to 3,250 instructions a call where the interpreter, its
+  own give included, runs 1,520 to 1,740; `jitRegTailTo` alone is some
+  1,900 of them. Where the frame is a taken level's of the bridge, the
+  give also makes the loop's state of it the callee's (`nativeGiven`),
+  about 200 more, 130 of them that call's. What the give does a call --
+  the stretch's work counted, the run rewritten, the context made the
+  callee's, the code given away from held -- is to be profiled and cut;
+  a give native code makes itself, as in a native callee's frame, is the
+  larger option.
 
 ## The stages
 
