@@ -276,7 +276,7 @@ func (r *Runtime) getValueProp(v Value, key Atom) (Value, error) {
 			if i < s.Len() {
 				return Str(r.unitString(s, i)), nil
 			}
-			return Undefined, nil
+			return r.stringPast(v, key)
 		}
 		return r.primProp(r.proto.str, key, v)
 
@@ -292,6 +292,20 @@ func (r *Runtime) getValueProp(v Value, key Atom) (Value, error) {
 	// null and undefined have no properties at all.
 	return Undefined, r.throwTypeError("cannot read property %q of %s",
 		r.atoms.name(key), v.Kind())
+}
+
+// stringPast is v[key], v a string and key an index at or past its end:
+// no character's, so the read goes on up String.prototype's chain as any
+// other key's does, a getter there given v itself. A program that reads a
+// string to its end asks this once a string, and nothing up the chain has
+// an index in nearly all of them, which each object's elements and table
+// say without a search for the key.
+func (r *Runtime) stringPast(v Value, key Atom) (Value, error) {
+	p := r.proto.str
+	if len(p.elemsOf()) == 0 && p.noIndexKeys() && noneIndexed(p.proto()) {
+		return Undefined, nil
+	}
+	return r.getProp(p, key, v)
 }
 
 // primEntry is where a property of a primitive's prototype was found: the

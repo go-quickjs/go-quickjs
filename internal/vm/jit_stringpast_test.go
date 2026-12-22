@@ -125,3 +125,35 @@ func TestJITStringCharOfNoReferenceCompiles(t *testing.T) {
 	}
 	jitNativeForTest(t, r, "skip")
 }
+
+// The same reads by compiled code, at sites that learned the read past the
+// end while nothing up the chain had an index and are then asked for one
+// that has: the optimizing tier alone, both tiers, and with
+// deoptimizations forced.
+func TestJITStringReadPastEndPrototypes(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, baseline := range []bool{false, true} {
+		for _, stress := range []jitStressConfig{{}, {deopt: 7}} {
+			r := jitRuntimeForTest(t, Config{JIT: true, JITNoBaseline: !baseline})
+			r.jitStress = stress
+			if _, err := r.Run(compileForTest(t, stringPastSrc)); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 20 {
+				v, err := r.Run(compileForTest(t, "run()"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := v.String().Go(); got != stringPastWant {
+					t.Fatalf("baseline %v, stress %+v, round %d:\ngot  %s\nwant %s", baseline, stress, i, got, stringPastWant)
+				}
+			}
+			if r.jit.ssaEntries == 0 {
+				t.Errorf("baseline %v, stress %+v: nothing ran natively", baseline, stress)
+			}
+		}
+	}
+}
