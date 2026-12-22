@@ -389,6 +389,7 @@ func compileARM64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (*C
 
 // compileARM64Once is amd64's compileAMD64Once.
 func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, c2Off []int) (code *Code, off []int, err error) {
+	var k *core
 	defer func() {
 		if v := recover(); v != nil {
 			if e, ok := v.(*AllocationError); ok {
@@ -400,10 +401,10 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 				code, off, err = nil, nil, fmt.Errorf("%w: %w", ErrUnsupported, e)
 				return
 			}
-			code, off, err = nil, nil, recovered(v)
+			code, off, err = nil, nil, k.recovered(v)
 		}
 	}()
-	k, err := prepare(w, f, enc, opts, arm64Regs)
+	k, err = prepare(w, f, enc, opts, arm64Regs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3387,6 +3388,7 @@ func (c *a64Compiler) block(b *ssa.Block, next *ssa.Block) {
 		if c.skipValue(v) {
 			continue
 		}
+		c.emitted = v
 		c.value(v, b)
 		if reg, slot, split := c.split(v); split {
 			// Its slot, which the frame states read (core's split).

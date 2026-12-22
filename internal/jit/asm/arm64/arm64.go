@@ -457,11 +457,23 @@ func (a *Asm) NewLabels(n int) Label {
 	return Label(first)
 }
 
+// boundTwice is the panic of a label bound already: which it is, and where
+// it was bound first and now. Its text is made as it is read, so that Bind
+// stays inlined.
+type boundTwice struct {
+	a *Asm
+	l Label
+}
+
+func (b boundTwice) Error() string {
+	return fmt.Sprintf("arm64: label %d of %d bound twice, at byte %d and at %d", b.l, len(b.a.labels), 4*b.a.labels[b.l], b.a.Len())
+}
+
 // Bind places a label at the next instruction.
 func (a *Asm) Bind(l Label) {
 	p := &a.labels[l]
 	if *p >= 0 {
-		panic("arm64: label bound twice")
+		panic(boundTwice{a, l})
 	}
 	*p = int32(len(a.buf))
 	if a.Binds != nil {

@@ -161,7 +161,7 @@ func (a *Asm) EmitStoreNumPtr(base, num, ptr, wbf Reg, off int32, marking, done 
 		b[bi], b[bi+1], b[bi+2] = w0, w1, w2
 		a.buf = b
 		if a.labels[done] >= 0 {
-			panic("arm64: label bound twice")
+			panic(boundTwice{a, done})
 		}
 		a.labels[done] = int32(bi + 3)
 		return

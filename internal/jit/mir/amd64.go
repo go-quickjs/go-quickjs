@@ -585,6 +585,7 @@ func compileAMD64(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options) (*C
 // compileAMD64Once is compileAMD64's compile, or the headers of the C2
 // loops it must emit without C2 (c2Check).
 func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, c2Off []int) (code *Code, off []int, err error) {
+	var k *core
 	defer func() {
 		if v := recover(); v != nil {
 			if e, ok := v.(*AllocationError); ok {
@@ -596,10 +597,10 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 				code, err = nil, fmt.Errorf("%w: %w", ErrUnsupported, e)
 				return
 			}
-			code, err = nil, recovered(v)
+			code, err = nil, k.recovered(v)
 		}
 	}()
-	k, err := prepare(w, f, enc, opts, amd64Regs)
+	k, err = prepare(w, f, enc, opts, amd64Regs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -12907,6 +12908,7 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 			c.a.MovRR(regLocals, regStack)
 			c.stackLent = true
 		}
+		c.emitted = v
 		c.value(v, b)
 		if reg, slot, split := c.split(v); split {
 			// Its slot, which the frame states read (core's split).

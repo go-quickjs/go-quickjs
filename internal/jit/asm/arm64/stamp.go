@@ -235,7 +235,7 @@ func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 		for _, b := range s.binds {
 			l := labels[b.label]
 			if alabs[l] >= 0 {
-				panic("arm64: label bound twice")
+				panic(boundTwice{a, l})
 			}
 			alabs[l] = b.at + int32(base)
 		}

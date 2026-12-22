@@ -3,6 +3,7 @@ package amd64
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -711,4 +712,21 @@ func TestControlRecord(t *testing.T) {
 	if a.Binds != nil || a.Leaves != nil || len(leaves) != len(wantLeaves) {
 		t.Errorf("after Reset: binds %v, leaves %v (%d)", a.Binds != nil, a.Leaves != nil, len(leaves))
 	}
+}
+
+// A label bound twice is its caller's bug: the panic says which label and
+// where both are, which a crash's report gives.
+func TestBindTwice(t *testing.T) {
+	t.Parallel()
+	a := new(Asm)
+	a.NewLabel()
+	l := a.NewLabel()
+	a.Bind(l)
+	a.Ret()
+	defer func() {
+		if got, want := fmt.Sprint(recover()), "amd64: label 1 of 2 bound twice, at byte 0 and at 1"; got != want {
+			t.Errorf("panicked %v, want %v", got, want)
+		}
+	}()
+	a.Bind(l)
 }

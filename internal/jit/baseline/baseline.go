@@ -475,6 +475,9 @@ type Stats struct {
 // Compiler compiles templates, reusing its memory from one to the next.
 // It is not safe for concurrent use.
 type Compiler struct {
+	// cur is the instruction being emitted, -1 past the last, for a
+	// crash's report (emitting).
+	cur     int
 	a       Asm
 	l       *Layout
 	t       *Template
@@ -775,14 +778,28 @@ var NearRetries atomic.Int64
 // the estimate (archPastReach) put within it.
 var PoolRetries atomic.Int64
 
+// emitting says what the compile was emitting, for its crash: the
+// instruction, or, past the last, the cold code and the stubs.
+func (c *Compiler) emitting() string {
+	if c.t == nil {
+		return "before its first instruction"
+	}
+	if c.cur < 0 || c.cur >= len(c.t.Code) {
+		return fmt.Sprintf("in the cold code of %d instructions, %d pieces and %d stubs", len(c.t.Code), len(c.cold), len(c.stubs))
+	}
+	return fmt.Sprintf("at the instruction %d of %d, %v, compiled again: %v", c.cur, len(c.t.Code), c.t.Code[c.cur].Op(), c.unsized)
+}
+
 // compile is Compile, once.
 func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, st Stats, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			e := crash.Of(r)
+			e.Value = fmt.Sprintf("%v, %s", e.Value, c.emitting())
 			if PanicOnRefusal {
-				panic(r)
+				panic(fmt.Sprintf("baseline: %v\n%s", e.Value, e.Stack))
 			}
-			code, offs, st, err = nil, nil, Stats{}, crash.Of(r)
+			code, offs, st, err = nil, nil, Stats{}, e
 		}
 	}()
 	c.l, c.t = l, t
@@ -806,6 +823,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 	}
 	for pc := range n {
 		w := t.Code[pc]
+		c.cur = pc
 		// ensure where the buffers lack a piece's room, or where a test
 		// measures each piece (Room): the check in line, without a call.
 		if t.Room != nil || !a.HasRoom(pieceBytes, pieceLabels, pieceFixups) {
@@ -848,6 +866,7 @@ func (c *Compiler) compile(l *Layout, t *Template) (code []byte, offs []uint32, 
 		}
 	}
 	// Past the last instruction, which never falls through: a trap.
+	c.cur = -1
 	c.ensure()
 	hot := a.NewLabel()
 	a.Bind(hot)

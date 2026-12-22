@@ -385,7 +385,7 @@ func (a *Asm) Stamp(s *Stamp, ops []int64, labels []Label) {
 		for _, bd := range s.binds {
 			l := labels[bd.label]
 			if alabs[l].pos >= 0 {
-				panic("amd64: label bound twice")
+				panic(boundTwice{a, l})
 			}
 			alabs[l] = label{pos: bd.at + b32, first: bd.first + f32}
 		}

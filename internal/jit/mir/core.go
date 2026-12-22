@@ -37,6 +37,9 @@ type core struct {
 	// as compiled without comparing their layouts (chainDep): Code's
 	// Cells.
 	cells []uintptr
+	// emitted is the value the emission has come to, for a crash's report
+	// (recovered).
+	emitted *ssa.Value
 	// broken is Code's Broken.
 	broken *[2]uint32
 	order  []*ssa.Block
@@ -7314,12 +7317,18 @@ func (c *core) lap(p Phase) {
 
 // recovered is a compile's panic, whose value is v, as the compile's
 // error: the refusal it raised on purpose (UnmadeAtNativeExit), or else a
-// crash (crash.Of), a bug.
-func recovered(v any) error {
+// crash (crash.Of), a bug, with the last value the emission had come to:
+// the code laid after the blocks is past them all.
+func (c *core) recovered(v any) error {
 	if s, ok := v.(string); ok && s == UnmadeAtNativeExit {
 		return fmt.Errorf("%w: %v", ErrUnsupported, v)
 	}
-	return crash.Of(v)
+	e := crash.Of(v)
+	if c != nil && c.emitted != nil {
+		x := c.emitted
+		e.Value = fmt.Sprintf("%v, past %v = %v of b%d", e.Value, x, x.Op, x.Block.ID)
+	}
+	return e
 }
 
 // UnmadeAtNativeExit is why a compile is refused (ErrUnsupported) whose
