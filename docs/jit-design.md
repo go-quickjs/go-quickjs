@@ -606,20 +606,19 @@ collector marks and the peak resident set.
 
 | Step | What | Decision | Evidence |
 |---|---|---|---|
-| c1 | in-object values: a shape guarantees its first k values sit in the object's own allocation at fixed offsets, so a shape guard implies the address | build | a dependent load fewer a read: 1.43 to 0.72 ns a hop in L1, 3.6 to 2.5 in L2 (the prototype's micro-benchmark); property access is 30-55% of native samples |
+| c1 | in-object values: a shape promises that its objects' values sit in their own allocation, so a shape guard implies the address; a dependency of the code, broken where an object outgrows its room, not a layout with a second store as V8's | build (stage 7, B; D14) | a dependent load fewer a read: 1.43 to 0.72 ns a hop in L1, 3.6 to 2.5 in L2 (the prototype's micro-benchmark); List -11% and DeltaBlue -8% of their cycles, prototyped |
 | deps | shape and global-cell dependencies: code compiled against a stable shape (a prototype's, a constructor's, a global object's) registers on it, a transition invalidates the code at once, and the guard is not emitted. Its first users are the checks that stand for a dependency today: prototype validity (the prototype's validity cell, which native code reads only in for-in's walk), the lexNames bit (a global's cell where no epoch holds, and module code's shadowable bindings), and a script's lexical declaration of a name the global object has. That moves the global epoch, the only invalidation of the global object's cell of the name (as JSGlobalObject::InvalidatePropertyCell does nothing where the global object has no property of the name); a declaration of any other name changes no cell. A read's check of the epoch or of the cell deoptimizes (GuardExit) at its first read after the change, and the code is compiled again from the interpreter's caches, the lexical binding's slot among them; a read whose guard has failed is generic, Go's where it fails again, and checks its own binding rather than the epoch. With deps, code compiled against the cell registers on it, the declaration invalidates it at once, and the read's guard goes for code with the dependency, once a frame under way can be deoptimized when its code is (until then the check stays, for a run that called a host that ran the declaring script) | build | V8's compilation dependencies and stable maps; shapes live long, so code holding them strongly meets no weak-reference cap. Nothing records code's dependents today: jitRegInvalidate's callers are all exits. A registry costs a map of a name to its entries, one append per distinct global a compile reads natively (about 8 bytes an entry and name, 50 a name), a list for the epoch, which is runtime-wide, a check at a background compile's install that the epoch it read is the epoch now (V8's CompilationDependencies::Commit), and entries the cache lets go of pruned at a change or the flush. Before the declaration's fix, code compiled before any script's let, const or class left native code at every global read for good: 270 exits over 200 calls of a two-read loop, the guard a host exit with nothing at its exit to learn from |
 | W1 | constants through dependencies: fields written once, the shapes a field holds, constant globals, constant call targets; `Direction.FORWARD`, `sc_Pair.prototype`, `this.initialize` become constants, `instanceof` walks against a constant, and the identity check before an inlined call goes. Watched slots stay out of the caches' fast entries, so a store to one goes the slow way and invalidates, and the interpreter's store fast path is unchanged | build, with deps | RayTrace 20-26% of native time, DeltaBlue 14-19%, EarleyBoyer 12-15%; +1.7 / +2.8 / +4.6%; compiles 0-2% cheaper |
-| c2 | elements kinds: int32 (4-byte words) and double (8-byte), noscan, then tagged `[]Value`, each array's transitions one way; with int32 speculation, indices and arithmetic as int32s in registers | build, gated on the interpreter's array micro-benchmarks (D6) | 55-68% of Crypto's native time and 30-38% of NavierStokes', mostly double indices; a full collection over 256 MiB of numbers 30 ms as Values, 1.3 ms as noscan words |
+| c2 | elements' numbers: the class test told once, then a promise that an array's every element is a number, over today's `[]Value`; and int32s chosen by use, indices and arithmetic in registers. Storage as int32 or double words the collector does not scan waits for evidence | build, gated on the interpreter's array micro-benchmarks (stage 7, A, D and E; D6, D14) | bounded at 33% of Crypto's cycles and 23% of NavierStokes' together; a full collection over 256 MiB of numbers 30 ms as Values, 1.3 ms as noscan words, but numbers are 1.3 of the 187 to 224 MB the collector scans in Web Tooling |
 | W9 | int32 fields, a shape's field representation, which needs a Value with an int32 form | with the engine heap's decision | Richards' `state`, `count`, DeltaBlue's `mark`, `value`; +0.6 / +1.3 / +3.0% |
 | c3 | bare pools, the header at the take | build (above) | |
 | c4-c6 | slabs, a Go-heap nursery, an off-heap shape store | no | |
 | engine heap | 8-byte NaN-boxed values; objects, arrays and cells in mapped memory; a bump nursery and a generational barrier inline; our own non-moving collector; collection deferred while an unaudited Go frame is on the stack | a decision after a spike (stage 10, D1) | +13-15% of the composite with cores to spare, about +40% at GOMAXPROCS 1, 0-3% on Typescript; 9 to 18 months (*estimate*) |
 
-The int32 kind changes an array's storage, not a Value. The tagged-int
-experiment put ints in every Value and traded Crypto for floats; this
-keeps Values as they are and does what V8's Smi and double elements do.
-An element the interpreter reads converts on the way out, so c2's gate is
-the interpreter's array micro-benchmarks at two placements, none slower.
+None of it changes a Value. The tagged-int experiment put ints in every
+Value and traded Crypto for floats; this keeps Values as they are, the int32s
+in registers alone. The promise of numbers is kept by every store, so c2's
+gate is the interpreter's array micro-benchmarks, none slower.
 
 ### The engine heap and its collector
 
@@ -6618,31 +6617,111 @@ Neither waits for the other.
 
 ### Stage 7: the object model, dependencies and numbers
 
-10 to 14 weeks, 10,000 to 14,000 lines, medium to high risk. Depends on
-stage 1's lattice.
+18 to 23 weeks in all (*estimate*), in steps that land alone; medium risk,
+the last steps' high. Depends on stage 1's lattice. Planned as one landing
+of 10,000 to 14,000 lines with a layout change at its center, it was
+measured again before it began (2026-12-22, at 68e0be234), and is smaller
+and cut differently for it.
 
-- **Builds:** c1, in-object values; shape dependencies, and W1's constants
-  through them -- with which a read through prototypes no longer checks
-  its holders at all, where stage 4's facts leave the first read in each
-  activation checking them (35 such checks over DeltaBlue's 14 compiles,
-  144 over Box2D's 68, counted over one run each); c2's int32 and double elements, with int32 speculation for
-  indices and arithmetic. It lands as the 32-byte object round did, by
-  docs/optimizing.md's rules: one change, then its regressions. On amd64
-  its int32 phis stay within the budget of five until stage 7b frees
-  registers.
-- **Gain:** the composite **+16 / +28 / +49%**, the largest stage; at the
-  middle, cumulative from today, Crypto 2.27x, Richards 1.64x, DeltaBlue
-  1.79x, NavierStokes 1.63x, EarleyBoyer 1.70x, RayTrace 1.32x. The
-  interpreter gains on every property read and loses nothing on arrays or
-  stores. Typescript -2 to 4%.
-- **Compile time:** build +2 to 5% for the kinds' cases; W1 0 to 2%
-  cheaper; emit -2 to 5% for the guards dependencies remove; a small cost
-  at install for the dependency lists.
-- **Gate:** the interpreter's property and array micro-benchmarks at two
-  placements, none slower; test262 whole, for the transitions; the fuzzer
-  under kind transitions; `TestIntendedInlining`, since a larger object is
-  how inlining was lost before (optimizing.md, "Inlining").
-- **Status:** not started.
+- **What of it exists.** The dependency registry, its commit at an install
+  and its eager and lazy invalidation, the no-elements protector and the
+  chains' validity cells (internal/jit/README.md, "Dependencies"), landed
+  with stage 6's follow-ups; constant methods, built, measured nothing and
+  parked. Of int32s, truncated arithmetic, int32 keys, a loop's int32 phis
+  and their bounded steps. Of c1, the storage: an object's values sit in its
+  own allocation, up to eight of them, but no shape says so, and every read
+  loads the table's address. Not at all: the global object's cells as
+  dependencies, constant globals and fields, elements kinds, int32 fields.
+- **What is there to gain.** Instructions of the whole process, the
+  collector's threads included, sampled with the JIT over every benchmark
+  (AMD Ryzen Threadripper PRO 9985WX), the mean of each suite:
+
+  | | V8 | Octane | Are We Fast Yet | Web Tooling | most |
+  |---|---:|---:|---:|---:|---|
+  | int32 and double conversions | 3.8% | 2.6% | 0.2% | 0.0% | Crypto 24% |
+  | elements: class, key, bounds, tag, hole and flag checks | 10.8% | 5.6% | 7.3% | 0.7% | NavierStokes 54% |
+  | global cells | 2.0% | 0.9% | 0.4% | 0.0% | Richards 6% |
+  | the values' table's address | 1.4% | 0.7% | 2.2% | 0.5% | NBody 6% |
+  | shapes of receivers | 2.4% | 1.2% | 2.8% | 1.0% | List 9% |
+  | prototypes' holders | 0.7% | 0.4% | 1.0% | 0.3% | List 3% |
+
+  A share is no gain: the table's address is a dependent load, 1 to 6% of
+  the instructions and up to 11% of the cycles, where the identity checks'
+  0.6% were worth nothing. So each part was bounded by an experiment, its
+  checks left out of the code or its int32s written into the program,
+  cycles on the same machine, not idle:
+
+  | | NavierStokes | Crypto |
+  |---|---:|---:|
+  | elements' class tests left out | -2% | 0% |
+  | elements' tag, flag and NaN checks left out | -6% | 0% |
+  | both | -9% | -3% |
+  | the program's int32s written as such | -10 to -13% | -21 to -23% |
+  | all three | -23% | -33% |
+
+- **The steps,** in this order (D14), each with its gate; D and E wait until
+  A and B2 are timed on the Ryzen 5 3600:
+
+  | | Step | Gate, besides the usual |
+  |---|---|---|
+  | A | **An element's class told once.** An element read or write tests its receiver's class again to tell an Array from a typed array, though its guard has just looked: at a site whose lattice met Arrays alone, a guard of an Array, which the facts, the numbering and the peeling already carry, and an access that tests none | fewer instructions on NavierStokes, Queens, Sieve and Crypto, no deoptimization more |
+  | B1 | **c1 as a dependency: the promise.** A shape says whether every object of it has its values in its own allocation: a mark for "some may not", which a child shape inherits and which marks the shape's whole subtree. With it a checker, over the live heap, that no object breaks a promise its shape makes, and the counts | the checker clean over the package's tests, test262 with the JIT and Web Tooling before any code relies on a promise; the interpreter level |
+  | B2 | **Reads, writes and adds by it**, the value at the object's address and an offset, the code listed on the shape, and invalidated, eagerly and lazily, as the mark is set | List, DeltaBlue, Richards and Bounce 4% faster or more; each way a promise breaks tested with a frame live across it |
+  | B3 | **Rooms**: a constructor's first seven objects made with room to spare, trimmed after as V8's slack tracking trims a map's, and an object of up to 78 values one allocation | the share of accesses it serves; Typescript's peak memory within 2% |
+  | C | **The global object's bindings as V8's property cells**: constant until a second write, folded or read with no check of the epoch, their code listed on the binding. A constant one stays out of the write caches, so its second write goes to Go, which invalidates | Richards and EarleyBoyer |
+  | D | **int32 as a representation chosen by use** (below) | Crypto 15% and NavierStokes 8% faster; no compile phase a tenth slower |
+  | E | **"Every element is a number"**, a promise over today's storage: a byte beside the class, kept by every store, going one way as V8's kinds do. A broken one reads a wrong number, never wrong memory, since a number's word always holds a double | the interpreter's array rows level |
+
+- **c1 is a promise, not V8's split.** V8 fixes a map's in-object
+  properties and puts those past them in a store of their own, so that its
+  fact cannot break. Here an object that outgrows its room moves all its
+  values, and the fact is one the code depends on. The interpreter and
+  Go's 240 uses of a table, which a split would have ask "in the object or
+  in the store", are unchanged. Prototyped, with B3's rooms in a crude form
+  on both sides, cycles: List -11%, DeltaBlue -8%, EarleyBoyer -6%, Richards
+  and Bounce -5%, Splay -3%, CD +1%, Towers 0%. Over three runs of each
+  benchmark no promise code relied on broke in the V8 suite, Octane or Are
+  We Fast Yet, and 12 did in Web Tooling's tools; with the crude rooms 140 of
+  3,314, 4%. A break is real all the same: the prototype invalidated
+  nothing, and RayTrace's one break, in a longer run, drew a wrong picture.
+  The split is looked at again if more than 5% of the shapes relied on break
+  in any suite, a share each B step reports. What limits it is how many
+  accesses qualify: all of Richards', half of DeltaBlue's, 3 to 19% in Web
+  Tooling, 15 to 60% there with the crude rooms, which cost Typescript 11%
+  of its peak memory.
+- **int32s are not a rewrite of each site.** Prototyped so, an int32
+  operation wherever a site's operands had met int32s alone, Crypto's
+  instructions rose 5 to 25% and NavierStokes gained 4% at most: an int32
+  made of a double costs its check, and is worth it only where its uses want
+  one. V8 chooses by use too (Maglev's phi representation selector,
+  TurboFan's simplified lowering). So D is a pass over the uses in place of
+  ssa/ints.go's rewrites; a site's deoptimizations gain a rung, from int32
+  to number before generic, without which an overflow made NavierStokes'
+  index sums calls of Go; the lattice gains a bit for a result that was no
+  int32, as V8 tells kSignedSmall from kSignedSmallInputs; and an int32's
+  spill is one word, not a Value's two, am3 wanting more than the seven
+  registers amd64 has for it.
+- **Not taken now:** elements stored as int32s and doubles in memory the
+  collector does not scan. It buys the cache and the marking, and of what
+  the collector scans in Web Tooling, 187 to 224 MB, arrays of int32s are
+  1.3; most of the rest is the programs' own compile and code records, a
+  subject of its own. Every reader of an element would change with it, and
+  a store missed would be memory unsafe. It waits for a program that needs
+  it. An int32 kind over today's storage is not worth its check at each
+  store, and int32 fields (W9) stay with the engine heap's decision.
+- **Gain:** the composite **+6 to +11%** (*estimate*, from the bounds
+  above), where the plan had +16 / +28 / +49%. That figure divided what the
+  code then cost over V8's by what stage 7 would close; much of the
+  difference has since gone to stages 4, 6 and 7b, or is registers and
+  allocation. Typescript and Web Tooling, 23% of whose instructions are in
+  optimized code, gain little but from B.
+- **Interpreter:** A, B's reads and D change no plain handler; C costs a
+  written global one miss; E's store trades the old element's hole test for
+  the byte's.
+- **Gate:** the interpreter's property and array micro-benchmarks, none 3%
+  slower at every placement; test262 whole; `TestIntendedInlining`; and
+  jitdiff over every suite, with each step's own counts in `-jitreport`.
+- **Status:** designed; A next.
 
 ### Stage 7b: the backend
 
@@ -7462,7 +7541,7 @@ The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
 | 4 | 2 | 1 | |
 | 5 | 1, 2 | 2, 3, start-up | yes: goal 2 met with margin, every first run faster |
 | 6 | 5 | 1, 2 | |
-| 7 | 1 | 1 | yes: the largest step, the composite about 1.5x |
+| 7 | 1 | 1 | yes, after any of its steps |
 | 7b | | 1 | |
 | 7c | | 1 | |
 | 8 | 7 | 1 with threads, 3 | yes: the composite about 1.8x at the middle |
@@ -7486,6 +7565,18 @@ suite's time, the classes split between the stages as above. Stages 1, 3,
 own estimates. A suite is the geometric mean of its benchmarks, and no
 benchmark passes 90% of the way to V8. Every figure here is an
 *estimate*.
+
+**Made again for stage 7** (2026-12-22, *estimate*). The table below is the
+plan's, and its row for stage 7 no longer stands: measured on the code of
+the day, the stage is worth 1.06 to 1.11 on the composite, not 1.16 to 1.49
+(stage 7). The rows after it are multiples of it and fall with it, at the
+middle to about 12,900 after stage 9 and 14,200 after stage 10, by the later
+stages' own factors, which have not been measured again. Against that, the
+composite is ahead of the table: 11,690 to 11,737 at `8c1b756bc`, where the
+row for stage 6 has 9,443 at the middle and 10,226 at the high end. From
+there stage 7 makes it about 12,400 to 13,000. The later stages are to be
+bounded by experiment in the same way before each begins, and the table made
+anew then; the confidence figures under it rest on the old row.
 
 **The V8 composite, Ryzen 5 3600** (7,883; the goal 15,800). The suites'
 columns are the middle's speedups, cumulative: Richards, DeltaBlue,
@@ -7556,7 +7647,9 @@ the low end.
   stage 10. It crosses earlier if the classes close 80% of their gaps or
   more, and at the high end in stage 7b. The largest steps are stage 7
   (+28% at the middle) and stage 8 (+15%); stage 4 is +8%, most of it the
-  loops and the redundancy, not the inlining.
+  loops and the redundancy, not the inlining. By stage 7's new estimate the
+  middle stays short of the goal, and what the composite lacks is stage 8's
+  allocation and the engine heap's.
 - At GOMAXPROCS 1, what a host running a runtime per core sees, goal 1 is
   further off without the engine heap, which is worth about +40% there.
 - On the M5 Max, 39,300 at the middle after stage 9 against 40,800, and
@@ -7585,6 +7678,7 @@ The maintainer took these on 2026-11-26.
 | D11 | The maintainer runs the V8 suite on the M5 Max at each composite stage's end, the per-suite ratios against the table under The goals | timing stays on the Ryzen, and the M5 Max's Go-bound suites weigh differently |
 | D12 | CacheIR-style feedback and trial inlining are the next project's | the snapshot as data takes CacheIR's cheap half now, and trial inlining needs the baseline first |
 | D13 | The JavaScript engine adopts the collector first; the WebAssembly engine's GC objects follow, after this project | the heap matters far more to JavaScript, and little real-world WebAssembly depends on the GC proposal yet; the collector is designed for both, so the follow-up needs no redesign |
+| D14 | (2026-12-22) Stage 7 lands in steps: A, B, C, then D and E, those two once A and B2 are timed. c1 is a promise the code depends on, not V8's split, looked at again if more than 5% of the shapes relied on break in any suite. The first objects' spare room lands only if Typescript's peak memory stays within 2%. Elements stored as numbers wait for a program that needs them | measured on the code of the day, the steps gain alone, and the promise broke for none of the shapes relied on in three suites over short runs; the split would cost the interpreter a branch a read |
 
 ## The risks
 
@@ -7598,7 +7692,7 @@ The maintainer took these on 2026-11-26.
 | More native code, whose faults in the arena kill the process | 5, 6, 7 | the encoders' verification, differential fuzzing, test262 with every function compiled at its first call |
 | Arena code is not under the layout lock, and the stencils' and routines' op-cache placement varies | 5, 6 | JITPAD, SEED and LINE placements in every timing; routines in Go's text under an anchor |
 | The background default brings nondeterminism to hosts, helper threads, and CPU when cores are busy | 1 | the one-P policy and the take-back; tests and tools pinned to the spot; the opt-out |
-| Elements-kind transitions are where V8's bugs live | 7 | one-way transitions, the fuzzer, test262 |
+| A promise broken unseen, a shape's of its values' place or an array's of its numbers, reads a wrong value | 7 | a checker over the live heap before any code relies on a promise; each way one breaks tested with a frame live across it; one-way transitions, the fuzzer, test262 |
 | Compile cost creeps back, as with `ebe73f44`'s spill classes | every stage | the compile gates per stage |
 | 64 MiB times many idle runtimes | 0 | the flush on return; the sweeper (D9); an eighth of `WithMemoryLimit` |
 | A Go release changes what is done by hand: the ABIInternal convention, Go 1.27's loop-invariant hoist | 6, 7 | `TestRegNativeCallHConvention`, `hoistcheck` |

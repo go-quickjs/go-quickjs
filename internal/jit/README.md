@@ -2797,9 +2797,10 @@ through any value of the prototype's shape, the shape being the
 prototype's own (a prototype's shape is unique, replaced when a cache
 remembered it and its layout changes). So a prototype changed after the
 code was compiled is found by the read's checks, which the first read in
-each activation still makes, and one changed during the activation only
-by what the walk kills on. Stage 7's dependencies (W1) are what would
-take that first check away too.
+each activation makes, and one changed during the activation only by what
+the walk kills on. Where the code depends on the chain's validity cell
+([Dependencies](#exits-and-deoptimization)) it compares no holder at all,
+the change invalidating the code; the receiver's shape it checks still.
 
 **Global bindings found again.** A global object's binding read at its
 position (`OpGlobalCell` with an `Epoch`) is a property of the global
