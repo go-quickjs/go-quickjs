@@ -730,6 +730,16 @@ A guard's failure invalidates the code; anything else learned marks it to
 be compiled again, valid meanwhile, without a deoptimization (see
 [Tier-up](#tier-up-and-on-stack-replacement)).
 
+**A computed member's key.** `x[k] += v` and `x[k] ||= v` convert their
+key once, before the read (`key_of_base`, ir's `ArrayKey`): a number, a
+string or a symbol is its own key, whatever the receiver, which the read
+after it checks. The key is speculated a number, as the read takes it,
+until that has failed or the read's lattice says it met keys or receivers
+Go reads (the builder's `keyAny`); from then on it is told by its word, and
+only a key to convert -- an object, a boolean -- is Go's, a call on a branch
+of its own that native code goes on after (`TestJITKeyOfBaseLearns`,
+`TestJITKeyOfBaseEffects`).
+
 **The operand lattice.** What the interpreter saw an arithmetic,
 comparison or bitwise site's operands be -- the byte the feedback
 dispatcher ORs into the function's lattice (below, "The feedback

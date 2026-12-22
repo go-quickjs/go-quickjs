@@ -38,7 +38,7 @@ var typedKindSetup = func() string {
 	function fill%[1]s(a, n, v) { for (let i = 0; i < n; i++) a[i] = v[i %% v.length]; return a }
 	function sum%[1]s(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[i]; return s }
 	function each%[1]s(a, n) { const out = []; for (let i = 0; i < n; i++) out.push(a[i]); return out.join() }
-	function update%[1]s(a, n) { for (let i = 0; i < n; i++) { a[i] += 3; a[i] = a[i] * 2 - 1 } }
+	function update%[1]s(a, n) { for (let i = 0; i < n; i++) { a[i] += 3; a[i] -= i %% 4 * 2; a[i] = a[i] * 2 - 1 } }
 	function reads%[1]s(a, ks) { const out = []; for (let i = 0; i < ks.length; i++) out.push(String(a[ks[i]])); return out.join() }
 	function writes%[1]s(a, ks) { for (let i = 0; i < ks.length; i++) a[ks[i]] = i + 0.25 }
 `, n)
@@ -133,9 +133,7 @@ func TestJITTypedKinds(t *testing.T) {
 			r := jitAgreesForTest(t, typedKindSetup, rounds...)
 			for i, k := range []int{abi.ElemInt8, abi.ElemUint8, abi.ElemUint8Clamped, abi.ElemInt16, abi.ElemUint16, abi.ElemInt32, abi.ElemUint32, abi.ElemFloat32, abi.ElemFloat64} {
 				name := []string{"Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array"}[i]
-				// update's a[i] += 3 is not native code's: its key's guard
-				// (ir.ArrayKey) is an Array's.
-				for _, f := range []string{"sum", "fill", "each"} {
+				for _, f := range []string{"sum", "fill", "each", "update"} {
 					e := jitNativeForTest(t, r, f+name)
 					if e.reopts == 0 && e.ssaStats.hosts != 0 {
 						t.Errorf("%s%s left native code %d times at its reads and writes, never compiled again for what it learned", f, name, e.ssaStats.hosts)

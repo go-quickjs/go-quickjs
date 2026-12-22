@@ -260,7 +260,13 @@ func (p *Program) evaluate(inp *Instruction, slots []Value, arrays []ArrayView, 
 			n := in.Dest
 			a, b := slots[n], slots[n+1]
 			slots[n], slots[n+1], slots[n+2] = b, a, b
-		case ArrayRead, ArrayWrite, ArrayKey, ArrayUpdate, ArrayLength:
+		case ArrayKey:
+			key := read(in.Right)
+			if key.Kind != Number {
+				return exit, nil
+			}
+			slots[in.Dest] = key
+		case ArrayRead, ArrayWrite, ArrayUpdate, ArrayLength:
 			if in.Op == ArrayWrite {
 				exit.Kind = HostExit
 			}
@@ -294,9 +300,6 @@ func (p *Program) evaluate(inp *Instruction, slots []Value, arrays []ArrayView, 
 			x := math.Float64frombits(key.Bits)
 			if x < 0 || x > math.MaxUint32 || math.Trunc(x) != x {
 				return exit, nil
-			}
-			if in.Op == ArrayKey {
-				break
 			}
 			if uint64(x) >= view.DenseLength || view.Data == nil {
 				return exit, nil

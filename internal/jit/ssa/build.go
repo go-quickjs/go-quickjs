@@ -9342,6 +9342,83 @@ func (b *builder) stringSelfCall(blk *Block, pc int, calls []*CallSite, slot int
 	}
 }
 
+// keyAny reports whether the computed member's key at pc (ir.ArrayKey) is
+// taken whatever it is, not speculated a number: its guard failed before
+// (Generic), or the element's read that follows, of the same receiver and
+// key, met what is no array's element by a number (keyedRead).
+func (b *builder) keyAny(pc int) bool {
+	if b.fb == nil {
+		return false
+	}
+	if b.fb.Generic(pc) {
+		return true
+	}
+	q := pc + 1
+	if q >= len(b.p.Code) || !b.keyedRead(q) {
+		return false
+	}
+	key, read := &b.p.Code[pc], &b.p.Code[q]
+	return read.Left.Slot == key.Left.Slot && read.Right.Slot == key.Dest
+}
+
+// arrayKey makes the key of a computed member that is read and then
+// written, a[k] += v, a property's key (ir.ArrayKey, key_of_base): the
+// key itself where it is a number, a string or a symbol, whatever the
+// receiver, which the read after it checks -- as the interpreter's handler
+// does, and V8's ToName. The key is speculated a number, which the read
+// takes it for too, until that failed or the read's feedback says
+// otherwise (keyAny); it is told by its word from then on, and anything
+// else -- an object, whose conversion may run script, a boolean -- Go
+// converts, once, after its check of the receiver, native code going on
+// after it. Where Go cannot be called with the frame it exits.
+func (b *builder) arrayKey(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
+	f, key := b.f, operand(in.Right)
+	if key.Op == OpBoxF64 {
+		b.assign(in.Dest, blk, key)
+		return
+	}
+	if !b.keyAny(pc) {
+		gd.deopt(OpUnboxF64, Float64, key)
+		b.assign(in.Dest, blk, key)
+		return
+	}
+	base, st := operand(in.Left), gd.state()
+	b.assign(in.Dest, blk, key)
+	at, cont := blk, (*Block)(nil)
+	for _, k := range [...]int{ir.TypeString, ir.TypeNumber, ir.TypeSymbol} {
+		is := f.newValue(at, OpTypeIs, Bool, key)
+		is.Index, is.Aux, is.State = k, int(ir.HostExit), st
+		st.addUse()
+		_, other, after := b.split(at, is, true)
+		if cont == nil {
+			cont = after
+		}
+		at = other
+	}
+	b.next, gd.blk = cont, cont
+	if !b.wholeAt(pc) {
+		// No number reaches here: an exit.
+		no := f.newValue(at, OpUnboxF64, Float64, key)
+		no.Aux, no.State = int(ir.HostExit), st
+		st.addUse()
+		return
+	}
+	call := f.newValue(at, OpCall, Tagged, base, key)
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoCall, Whole: true, Argc: 2, ThisSlot: -1}), f.Keeps
+	f.Keeps++
+	call.Aux, call.State = int(ir.HostExit), st
+	st.addUse()
+	f.HostsLeft = append(f.HostsLeft, pc)
+	cell := f.newValue(at, OpCallCell, Source, call)
+	r := f.newValue(at, OpKept, Tagged, cell, call)
+	r.Shadow = cell
+	b.assign(in.Dest, at, r)
+	// The conversion may run script, which may assign a captured binding.
+	if b.hasCells() {
+		b.reloadAfterCall(at)
+	}
+}
+
 // charCode reports whether the method call of one argument at pc calls
 // String.prototype.charCodeAt (CharCodeFeedback), which charCodeCall
 // makes.
@@ -9881,7 +9958,18 @@ func (b *builder) plan() error {
 				}
 			}
 		case ir.Nop, ir.Copy, ir.CopyPair, ir.StoreLoad, ir.Swap, ir.Insert2, ir.Insert3,
-			ir.Return, ir.ArrayKey, ir.StringFreeze:
+			ir.Return, ir.StringFreeze:
+		case ir.ArrayKey:
+			// A key Go converts goes on natively after it, the call's; an
+			// entry after it only once Go has gone on there, as after an
+			// ArrayWrite.
+			if b.keyAny(pc) && b.cur == b.root {
+				if b.resumed(pc + 1) {
+					entries[pc+1] = true
+				} else {
+					b.f.Unresumed = b.f.appendInt(b.f.Unresumed, int(p.Maps[pc+1].PC))
+				}
+			}
 		case ir.UpvalueRead:
 			// The function's own captured binding is read natively, its
 			// check deoptimizing; an inlined callee's leaves at its call.
@@ -12259,8 +12347,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 		b.assign(in.Dest, blk, boxF(n))
 	case ir.ArrayKey:
-		gd.guard(OpArrayOf, Ptr, ir.GuardExit, operand(in.Left))
-		gd.guard(OpElemKey, None, ir.GuardExit, number(in.Right, ir.GuardExit))
+		b.arrayKey(blk, pc, in, operand, gd)
 	case ir.ArrayWrite:
 		if site, ok := b.keyedStore(pc); ok && !site.Define {
 			var stored bool

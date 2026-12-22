@@ -1899,10 +1899,7 @@ func (l *regLowering) lower(pc int) {
 		// The part converted where it is, a concat of one.
 		l.emit(ir.Instruction{Op: ir.StringConcat, Dest: int(a), Extra: 1}, false)
 	case bytecode.RKeyOfBase:
-		l.emit(ir.Instruction{Op: ir.ArrayKey, Left: reg(b), Right: reg(c)}, false)
-		if a != c {
-			copyTo(int(a), reg(c))
-		}
+		l.emit(ir.Instruction{Op: ir.ArrayKey, Left: reg(b), Right: reg(c), Dest: int(a)}, false)
 	case bytecode.RNewObjectLit:
 		// The object, its fields defined in order, then given to register
 		// A: the definitions, on an object nothing else sees yet, commit

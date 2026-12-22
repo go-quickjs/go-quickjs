@@ -183,7 +183,7 @@ func (p *Program) Validate() error {
 			calls++
 			left, right, write = true, true, true
 		case ArrayRead, ArrayKey, ArrayUpdate:
-			left, right, write = true, true, in.Op != ArrayKey
+			left, right, write = true, true, true
 			if in.Op == ArrayUpdate {
 				extra = true
 				if in.Operator != Add && in.Operator != Sub || in.Extra >= active {

@@ -795,10 +795,6 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 					return exit(v.State, ir.ExitKind(v.Aux))
 				}
 				vals[v.ID] = val{p: int(t.Bits)}
-			case OpElemKey:
-				if _, ok := index(a.f); !ok {
-					return exit(v.State, ir.ExitKind(v.Aux))
-				}
 			case OpBigElemRead, OpBigElemWrite:
 				// The model's arrays hold numbers' words: no BigInt
 				// typed array's element is one of them.
@@ -1042,7 +1038,22 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 			case OpKeepRef:
 				// The evaluator keeps whole values (OpKeep).
 				vals[v.ID] = val{}
-			case OpCall, OpInstanceOf, OpTypeIs, OpCursorOf:
+			case OpTypeIs:
+				// A key's kinds (arrayKey), which its word tells; any other
+				// type's test leaves, as native code may.
+				is := a.t.Kind == ir.Number
+				switch v.Index {
+				case ir.TypeNumber:
+				case ir.TypeString:
+					is = a.t.Kind == ir.String
+				case ir.TypeSymbol:
+					// No value the evaluator describes is one.
+					is = false
+				default:
+					return exit(v.State, ir.ExitKind(v.Aux))
+				}
+				vals[v.ID] = val{b: is != (v.Const.Bits == 1)}
+			case OpCall, OpInstanceOf, OpCursorOf:
 				// The evaluator calls nothing, nor walks prototypes: Go
 				// makes the operation. It has no cursors: a step's guard
 				// leaves where the step would.

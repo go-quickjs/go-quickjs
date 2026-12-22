@@ -374,7 +374,9 @@ const (
 // against the temporal dead zone before any writes.
 // ArrayRead/ArrayWrite use Left as the array handle and Right as the numeric
 // index; Third is the stored number. ArrayUpdate commits an updated index in
-// Extra only after the read succeeds. ArrayKey guards without converting a key.
+// Extra only after the read succeeds. ArrayKey writes Dest the property key of
+// Right, a member of Left that is read and then written: Right itself where it
+// is a number, a string or a symbol, whatever Left holds.
 // Host exits before executing the corresponding VM instruction.
 // PropertyRead/PropertyWrite and BindingRead search Left's table for Key. A
 // BindingRead borrows one resolved numeric binding cell. Right supplies
@@ -580,7 +582,7 @@ func (in *Instruction) Writes() (int, int) {
 	switch in.Op {
 	case Copy, Binary, StringAdd, Unary, StringMethod, TypeTest, BindingCheck, Resolved, HasProperty, DeleteProperty,
 		ArgumentRead, ObjectLiteral, StringConst, BigIntConst, Closure, ParamInit, ParamDefault, ArrayLiteral, StringPart,
-		StringConcat, StringCode, ArrayRead, ArrayLength, PropertyRead, BindingRead, ReferenceRead, UpvalueRead, IterStep:
+		StringConcat, StringCode, ArrayRead, ArrayKey, ArrayLength, PropertyRead, BindingRead, ReferenceRead, UpvalueRead, IterStep:
 		return in.Dest, -1
 	case CopyPair, StoreLoad, Swap, ArrayUpdate:
 		return in.Dest, in.Extra
@@ -639,7 +641,7 @@ func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, o
 		n = 3
 	case in.Op == IterStep && in.When, in.Op == PropertyRead && !in.Private, in.Op == ReferenceRead && !in.Private, in.Op == ArrayLength:
 		n, dest = 1, in.Dest
-	case in.Op == ArrayRead && !in.Reference, in.Op == HasProperty, in.Op == DeleteProperty:
+	case in.Op == ArrayRead && !in.Reference, in.Op == ArrayKey, in.Op == HasProperty, in.Op == DeleteProperty:
 		n, dest = 2, in.Dest
 	default:
 		return reads, 0, -1, false

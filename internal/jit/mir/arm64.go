@@ -15501,8 +15501,6 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.propStore(v, c.guardFor(v))
 	case ssa.OpLength:
 		c.length(v, c.guardFor(v))
-	case ssa.OpElemKey:
-		c.index(arg(0), c.guardFor(v))
 	case ssa.OpElemRead:
 		typed, done := c.a.NewLabel(), c.a.NewLabel()
 		if ssa.TypedKindOf(v) >= 0 {
