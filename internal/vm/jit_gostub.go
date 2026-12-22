@@ -854,13 +854,28 @@ func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 		ctx = jitStubRare(ctx, st, r)
 	}
 	made := r.jit.viewsMade
+	left := false
+	if len(r.jit.inLeft) != 0 {
+		// Its code invalid since it called a valueOf, and so left once the
+		// comparison is answered (jitInLeave), as it is made here.
+		if left = r.jitInUnleave(ctx); left {
+			back = ctx.GoSite
+		}
+	}
 	stage := ctx.Ins().InCmpStage
 	ctx.Ins().InCmpStage = 0
 	if stage == 0 {
 		return jitStubDoneViews(ctx, st, back, made, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
 	}
 	v := *(*Value)(unsafe.Pointer(ctx.KeepAt(int(st.Keep))))
-	return jitStubDoneViews(ctx, st, back, made, r.jitCompareResumed(ctx, int(stage-1), v))
+	ok := r.jitCompareResumed(ctx, int(stage-1), v)
+	if ok && left {
+		if cl := r.jitCtxClosure(ctx); cl != nil {
+			r.jit.regPending = jitComparePending(regAt(cl.reg.code, int(st.PC)), int(st.PC), int(jitLevelOf(ctx).Index()), jitGoKept(ctx).BoolValue(), nil)
+			ok = false
+		}
+	}
+	return jitStubDoneViews(ctx, st, back, made, ok)
 }
 
 // jitCompareResumed goes on with the comparison ctx's call makes whose

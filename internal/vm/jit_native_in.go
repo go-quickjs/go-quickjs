@@ -592,6 +592,9 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	// below which Go makes frames, the levels whose callees jitIn runs,
 	// the native context's level of its loop and its own of the calls.
 	ctx.LevelBack()
+	if len(js.inLeft) != 0 {
+		r.jitInUnleave(ctx)
+	}
 	ctx.ExitKind = 0
 	r.stackTop = baseTop
 	r.frameDepth = int(ctx.Ins().InDepth0)

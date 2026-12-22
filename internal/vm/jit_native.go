@@ -3523,6 +3523,12 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}
+	var left *jitInLeft
+	if len(s.inLeft) != 0 {
+		// It may have left at the refusal of a call a broken dependency
+		// sent there, which has been answered (jitInLeave).
+		left = r.jitInAnswered()
+	}
 	for err == nil {
 		if run := &s.regRuns[idx]; run.given {
 			// Given to another function's code meanwhile (jitRegTailTo):
@@ -3534,9 +3540,20 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		// exit with no views standing.
 		if s.viewRunsUp == 0 && s.jitBridgedCtx(ctx) == nil && uint(wb) < uint(len(r.stack)) &&
 			uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[wb])) {
+			if left != nil {
+				s.regPending = left.pending(idx, c)
+			}
 			break
 		}
-		if r.jitLevelViews(idx) == idx {
+		top := r.jitLevelViews(idx)
+		if left != nil {
+			lc := c
+			if cl := r.jitCtxClosure(s.ssaCtxs[top]); cl != nil {
+				lc = cl.reg
+			}
+			s.regPending, left = left.pending(top, lc), nil
+		}
+		if top == idx {
 			break
 		}
 		cj := s.calleeCtxOf(idx)
@@ -5603,19 +5620,26 @@ func (r *Runtime) jitRegCompareDone(ctx *abi.Context, idx int, run jitRegRun, rp
 		}
 	}
 	if err != nil || r.stopped != nil || run.e == nil || run.e.invalid || run.leave {
-		// Left at the call's exit: the error, or where the branch goes on
-		// -- its target where its register instruction jumps, which is
-		// where the comparison does not hold for a negated one (regJumpCmp).
-		next := rpc + 1
-		if err == nil && res != regJumpCmp[w.Op()].not {
-			next = rpc + 1 + int(w.SC())
-		}
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: next, err: err, reg: -1}
+		// Left at the call's exit: the error, or where the branch goes on.
+		s.regPending = jitComparePending(w, rpc, idx, res, err)
 		s.wholeLeft++
 		return false
 	}
 	*jitGoKept(ctx) = Bool(res)
 	return true
+}
+
+// jitComparePending is what the exit of a comparison native code called Go
+// or the handlers for, w at register pc rpc of the level in context idx,
+// finishes it with: err, or where the branch goes on for its answer res --
+// its target where its register instruction jumps, which is where the
+// comparison does not hold for a negated one (regJumpCmp).
+func jitComparePending(w bytecode.RInstr, rpc, idx int, res bool, err error) jitGoPending {
+	next := rpc + 1
+	if err == nil && res != regJumpCmp[w.Op()].not {
+		next = rpc + 1 + int(w.SC())
+	}
+	return jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: next, err: err, reg: -1}
 }
 
 // jitRegCaught reports whether err, which the call of Go ctx makes at

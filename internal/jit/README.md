@@ -6928,7 +6928,21 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   exit. The routine, laid after the resume routine on each architecture,
   stores the callee's answer in the callee's context (`RetValue`) and
   exits with `ExitLazy`; Go writes the level's frame from the call's state
-  and finishes the call in the interpreter with the answer. A level waiting
+  and finishes the call in the interpreter with the answer. What the code
+  past the call would have made of the callee's return Go makes
+  (`jitPendingAnswer`): the result object of a generator's next resumed
+  natively, none for a loop's step's, a construction's receiver where the
+  constructor returned no object (the window that ended, which the routine
+  leaves in `ResumeBase`). A native call of a function with no optimized
+  code, whose frame the handlers run (`linkIn`), has its continuation in
+  the level's In words (`InLinkRet`), sent to the lazy prefix alike. A call
+  of Go whose callee the handlers run (`jitIn`; an operand's `valueOf` that
+  a comparison calls, `jitCompare`) comes back at `jitBack`, which answers
+  the call in its keep cell and goes on where the In words say
+  (`InLevel`'s `GoSite`): sent to the call's refusal (`jitInLeave`), whose
+  exit finishes the call with that answer (`jitInAnswered`), the callee
+  never called again; where Go ends the callee instead, it takes the
+  sending back and asks the code itself (`jitInEnd`). A level waiting
   on a call of Go with a frame (`jitRegGoCall`) needs nothing: the call's
   return path finds its code invalid and leaves at the call, what the call
   answered given to the exit (`regPending`), as it does at a refused call.
@@ -6956,7 +6970,13 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   the one that broke it: the break is in Go, under a call. Nothing native
   tests anything, and no return pays for it: the continuation is read at
   every return already, and rewriting it, a code address in a number
-  word, needs no barrier.
+  word, needs no barrier. A test may have the code test: compiled with
+  mir's `Options.CheckBroken` it asks, after each call it made, whether
+  what it depends on has broken meanwhile, and counts it if so
+  (`Code.Broken`), which it never may. `QJS_TEST_BROKENCHECKS=1` compiles
+  the VM's tests' code so, each test failing where a code of its went on
+  (`TestJITInLeavesBrokenCode` does always, over each way of calling and
+  coming back).
 
 *Stable prototype chains*, as V8's `DependOnStablePrototypeChains`: a
 read's holders, an add's prototypes and the chain of a receiver the code

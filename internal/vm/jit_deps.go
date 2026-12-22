@@ -28,9 +28,11 @@ import (
 // and every activation of it under way -- a level waiting for a native
 // callee to return -- is sent to Go at the return (jitLazyFrames), as V8's
 // Deoptimizer::DeoptimizeMarkedCode replaces a marked activation's return
-// pc with its lazy deoptimization exit. A level waiting on a call of Go
-// needs nothing: the call's return path finds its code invalid and leaves
-// at the call, its instruction made whole (jitRegWhole and the calls').
+// pc with its lazy deoptimization exit. So are the levels waiting for a
+// callee the handlers run (linkIn's; jitIn's, jitInLeave). A level waiting
+// on a call Go makes needs nothing: the call's return path finds its code
+// invalid and leaves at the call, its instruction made whole (jitRegWhole
+// and the calls').
 
 // jitDeps is a thing compiled code may depend on: the code listed on it,
 // and whether it has broken, which it then is for good -- what is depended
@@ -266,19 +268,20 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 	if e.code == nil {
 		return
 	}
+	// 0 for code that makes no native call: none returns to it, but the
+	// handlers may run the callee of a call of Go it makes (jitInLeave).
 	lazy := e.code.LazyExit()
-	if lazy == 0 {
-		return
-	}
-	// Each to its call's own lazy prefix, by which its record still names
-	// its state (jit's SSACode.CallAt).
-	ps := r.jitLazyPatches(e, lazy)
-	if h := r.jitTest.scanCheck; h != nil {
-		h(r, jitScan{kind: jitScanLazyFrames, e: e, patches: ps})
-	}
-	for _, p := range ps {
-		*p.at = p.to
-		s.lazyPatched++
+	if lazy != 0 {
+		// Each to its call's own lazy prefix, by which its record still names
+		// its state (jit's SSACode.CallAt).
+		ps := r.jitLazyPatches(e, lazy)
+		if h := r.jitTest.scanCheck; h != nil {
+			h(r, jitScan{kind: jitScanLazyFrames, e: e, patches: ps})
+		}
+		for _, p := range ps {
+			*p.at = p.to
+			s.lazyPatched++
+		}
 	}
 	// And the continuations of the native calls whose callees linkIn runs
 	// (their levels' In words' InLinkRet), which linkBack returns to and
@@ -287,7 +290,11 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 		in := (*abi.InWords)(nativePtr(&at))
 		at = in.InPrevL
 		back := in.InLinkRet
-		if back == 0 || !e.code.Contains(back) {
+		if back == 0 {
+			r.jitInLeave(in, e)
+			continue
+		}
+		if !e.code.Contains(back) {
 			continue
 		}
 		to := lazy
@@ -302,6 +309,110 @@ func (r *Runtime) jitLazyFrames(e *jitRegEntry) {
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkPatch)
 	}
+}
+
+// jitInLeft is a call of Go of code a broken dependency made invalid, whose
+// callee the handlers run (jitIn): its level's In words, the call's
+// description, where the call went on before jitInLeave sent it to its
+// refusal, and what an answer pending for it says of it (jitGoPending): the
+// register pc of the code's own call, whether it is made from a callee the
+// code inlined, and the call's keep cell, where jitBack writes the callee's
+// answer.
+type jitInLeft struct {
+	in           *abi.InWords
+	resume, site uintptr
+	pc           int
+	inline       bool
+	// compare is a comparison's (abi.GoCallCompare), a branch's, whose
+	// answer is where it goes.
+	compare bool
+	cell    *Value
+	v       Value
+	_       [0]func()
+}
+
+// pending is l's answer as the exit of its call, of the level in context
+// idx, whose register code is c, takes it.
+func (l *jitInLeft) pending(idx int, c *regCode) jitGoPending {
+	if l.compare && l.pc < len(c.rc.Code) {
+		return jitComparePending(regAt(c.code, l.pc), l.pc, idx, l.v.BoolValue(), nil)
+	}
+	return jitGoPending{set: true, pc: l.pc, ctx: idx, v: l.v, inline: l.inline, step: true}
+}
+
+// jitInLeave sends the level of e's code whose In words are in, if it is
+// one, whose call of Go's callee the handlers run (jitIn), to the call's
+// refusal at the callee's return: jitBack, which answers the call and goes
+// on in the level's code, asks nothing of the code, so that a level whose
+// callee broke what the code depends on had gone on in it. Where the call
+// goes on is among the words of the level's its In words keep, which
+// jitBack writes back (abi.InWords' InLevel); its refusal's exit then
+// finishes the call with the answer (jitInAnswered). A comparison whose
+// operand's valueOf the handlers run (jitCompare) goes on with the rest of
+// the comparison, and to its refusal once that is answered.
+func (r *Runtime) jitInLeave(in *abi.InWords, e *jitRegEntry) {
+	s := r.jit
+	w := &in.InLevel
+	at := &w[0]
+	compare := in.InCmpStage != 0
+	if compare {
+		at = &in.InCmpSt
+	}
+	if *at == 0 || !e.code.Contains(w[2]) || slices.ContainsFunc(s.inLeft, func(l jitInLeft) bool { return l.in == in }) {
+		return
+	}
+	st := (*abi.GoCallState)(nativePtr(at))
+	l := jitInLeft{in: in, resume: w[1], site: w[2], pc: int(st.PC), inline: st.Inline != 0, compare: compare,
+		cell: (*Value)(unsafe.Add(nativePtr(&w[5]), uintptr(st.Keep)*unsafe.Sizeof(Value{})))}
+	if l.inline && w[7] != 0 {
+		// The code's own call the frames are inlined at (jit.CallPC).
+		l.pc = int((*abi.CallState)(nativePtr(&w[7])).PC)
+	}
+	s.inLeft = append(s.inLeft, l)
+	w[2] += uintptr(int64(st.Fail))
+	if w[1] == l.site {
+		// One that came by jitInFast goes on there itself.
+		w[1] = w[2]
+	}
+	s.lazyPatched++
+}
+
+// jitInUnleave takes back jitInLeave's of the level in context ctx, whose
+// callee Go ended: it goes on where the call did before, for Go to say
+// where from there. It reports whether there was one.
+func (r *Runtime) jitInUnleave(ctx *abi.Context) bool {
+	s := r.jit
+	for i := range s.inLeft {
+		if l := &s.inLeft[i]; ctx.In != 0 && l.in == ctx.Ins() {
+			ctx.GoResume, ctx.GoSite = l.resume, l.site
+			s.inLeft = slices.Delete(s.inLeft, i, i+1)
+			return true
+		}
+	}
+	return false
+}
+
+// jitInAnswered is the call jitInLeave sent to its refusal whose level has
+// just left there, if one has, with its answer: the one whose callee the
+// handlers run no more (jitState's jitInL). It is read before anything
+// readies the level's frame for Go, whose slot it is in.
+func (r *Runtime) jitInAnswered() *jitInLeft {
+	s := r.jit
+next:
+	for i := range s.inLeft {
+		l := s.inLeft[i]
+		for at := s.jitInL; at != 0; {
+			in := (*abi.InWords)(nativePtr(&at))
+			if at = in.InPrevL; in == l.in {
+				continue next
+			}
+		}
+		s.inLeft = slices.Delete(s.inLeft, i, i+1)
+		s.lazyExits++
+		l.v = *l.cell
+		return &l
+	}
+	return nil
 }
 
 // jitLazyLeft makes the exit of a level whose native call returned to its

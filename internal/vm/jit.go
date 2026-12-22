@@ -2493,6 +2493,9 @@ type jitState struct {
 	// context's In is an address (abi.Context). Last, as tailGiven.
 	inBlocks [][]abi.InWords
 	rtIn     abi.InWords
+	// inLeft are the calls whose callees the handlers run of code a broken
+	// dependency has made invalid since (jitInLeave).
+	inLeft []jitInLeft
 	// lazyRecv is the receiver of the call whose answer, no object, is
 	// pending from its lazy exit (jitLazyLeft): a construction's answer in
 	// its place (jitPendingAnswer).
