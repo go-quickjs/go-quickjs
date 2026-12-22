@@ -3136,6 +3136,9 @@ func (c *compiler) lazyExit(kind uint64) {
 	// callees write the context's CallState over its own.
 	c.frameOut()
 	c.a.Store(regCtx, abi.OffExitSite, callLink)
+	// The window that ended, which every return leaves in R8: a
+	// construction's receiver is in it (the VM's jitLazyLeft).
+	c.a.Store(regCtx, abi.OffResumeBase, amd64.R8)
 	c.a.MovRR(callLink, regCtx)
 	c.a.Store(callLink, abi.OffRetValue+c.enc.NumOffset, retNum)
 	c.a.Store(callLink, abi.OffRetValue+c.enc.RefOffset, retRef)

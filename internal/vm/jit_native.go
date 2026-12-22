@@ -3126,9 +3126,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			// (jitRegUnwind): what it answered goes to the frame, as the
 			// call's register instruction would have it.
 			s.regPending = jitGoPending{}
-			if p.step {
-				p.v, p.err = r.jitRegStepCalled(f, c, wb, exitPC, p.v, p.err)
-			}
+			p.v, p.err = r.jitPendingAnswer(f, c, wb, exitPC, p)
 			if p.whole {
 				next, ran, err = r.regFinishWhole(wb, p)
 			} else {
@@ -5158,6 +5156,52 @@ func (r *Runtime) jitRegStepCalled(f *frame, c *regCode, wb, rpc int, v Value, e
 		return v, err
 	}
 	return r.jitRegStepAnswer(st, v, err)
+}
+
+// jitPendingAnswer is what the call at register pc rpc of c, on f, its
+// window at wb, written, answers its instruction with, of p, what its
+// callee answered.
+//
+// The answer of a native call that returned to its lazy prefix (lazy) is
+// the callee's return, of which the code past the call would have made the
+// call's:
+//
+//   - A generator's, resumed natively (ssa.CallSite's Gens): the realm's
+//     generators' next is what the step's cursor or the method call calls,
+//     which no native call calls otherwise. A step's is the step's already --
+//     the value yielded, or the uninitialized value at the end -- with no
+//     result object made. A call of next's is the value alone, for the result
+//     object: done where the body has returned, which the generator's level
+//     tells by the context's GenObject, unless Go ended the level and made it.
+//   - A construction's that is no object: the receiver (lazyRecv). A derived
+//     constructor's always is one.
+//
+// Any other step's is what its iterator's next, called, returned
+// (jitRegStepCalled).
+func (r *Runtime) jitPendingAnswer(f *frame, c *regCode, wb, rpc int, p jitGoPending) (Value, error) {
+	recv := r.jit.lazyRecv
+	r.jit.lazyRecv = Value{}
+	if p.lazy != jitNotLazy && rpc < len(c.rc.Code) {
+		next := unsafe.Pointer(r.genNextFn)
+		switch w := regAt(c.code, rpc); w.Op() {
+		case bytecode.RIterNext:
+			if st := cursorOf(r.stack[wb+int(w.B())]); st != nil && next != nil && st.next.ref == next {
+				return p.v, p.err
+			}
+		case bytecode.RCallMW, bytecode.RCallMWT:
+			if next != nil && r.stack[wb+int(w.A())].ref == next && p.err == nil && p.lazy != jitLazyMade {
+				return Obj(r.iterResult(p.v, p.lazy == jitLazyDone)), nil
+			}
+		case bytecode.RNewW:
+			if p.err == nil && !p.v.IsObject() {
+				return recv, nil
+			}
+		}
+	}
+	if p.step {
+		return r.jitRegStepCalled(f, c, wb, rpc, p.v, p.err)
+	}
+	return p.v, p.err
 }
 
 // jitRegViaCall reports whether a call op of callee on this is G.call(x,

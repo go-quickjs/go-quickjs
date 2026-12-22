@@ -703,7 +703,7 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 		ok = r.jitRegCompareDone(lv, idx, *crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
 	case err != nil && !inline && r.jitRegCaught(lv, run, idx, rpc, err):
 	case err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx):
-		js.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, inline: inline}
+		js.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, inline: inline, step: true}
 	default:
 		*jitGoKept(lv) = v
 		ok = true

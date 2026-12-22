@@ -253,7 +253,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		x, f := &levels[k], frames[k]
 		if k == n-1 && called {
 			// Left at a native call it made: on with its callee's answer.
-			v, err = answer.v, answer.err
+			v, err = r.jitPendingAnswer(f, x.cl.reg, x.wb, x.pc, answer)
 		}
 		if k == n-1 && !called {
 			// Told before Go runs the instruction, which may fill the pool

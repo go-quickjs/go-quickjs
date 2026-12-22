@@ -3239,6 +3239,8 @@ func (c *a64Compiler) lazyExit(kind uint64) {
 	// As amd64's: the address the return went to, or a deep call's
 	// continuation, in ExitSite.
 	c.a.Store(a64Ctx, abi.OffExitSite, a64CallLink)
+	// The window that ended, in X4, as amd64's.
+	c.a.Store(a64Ctx, abi.OffResumeBase, arm64.Reg(4))
 	c.a.MovRR(a64CallLink, a64Ctx)
 	c.a.Store(a64CallLink, abi.OffRetValue+c.enc.NumOffset, a64RetNum)
 	c.a.Store(a64CallLink, abi.OffRetValue+c.enc.RefOffset, a64RetRef)

@@ -2936,6 +2936,11 @@ type jitGoPending struct {
 	// native code called (regStepSites), returned or threw: the step's
 	// answer is made of them (jitRegStepCalled) once the frame is written.
 	step bool
+	// lazy marks the answer of a native call that returned to its lazy
+	// prefix (jitLazyLeft), which the code would have gone on with: where
+	// the call resumed a generator, what the generator's level answered
+	// (jitPendingAnswer), and how that ended.
+	lazy jitLazyAnswer
 	// inline marks v and err as the answer of the call Go made for native
 	// code from an inlined frame (jitRegGoCallInlined), at the call pc is
 	// the code's own call the frame is inlined at: the innermost frame,
@@ -2946,6 +2951,20 @@ type jitGoPending struct {
 	// call or its answer needs (jitDrive's due).
 	due bool
 }
+
+// jitLazyAnswer is how a native call that returned to its lazy prefix was
+// answered, where it resumed a generator by a call of next (abi.Context's
+// GenObject): with a value yielded, with the value its body returned, or
+// with the call's result object, which Go, ending the generator's level,
+// made.
+type jitLazyAnswer uint8
+
+const (
+	jitNotLazy jitLazyAnswer = iota
+	jitLazyYielded
+	jitLazyDone
+	jitLazyMade
+)
 
 // jitRetired is code compiled again or dropped while a call of Go was
 // suspended in it, with what it holds (closeSSA).

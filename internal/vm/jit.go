@@ -2493,6 +2493,10 @@ type jitState struct {
 	// context's In is an address (abi.Context). Last, as tailGiven.
 	inBlocks [][]abi.InWords
 	rtIn     abi.InWords
+	// lazyRecv is the receiver of the call whose answer, no object, is
+	// pending from its lazy exit (jitLazyLeft): a construction's answer in
+	// its place (jitPendingAnswer).
+	lazyRecv Value
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

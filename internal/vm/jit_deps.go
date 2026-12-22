@@ -323,12 +323,37 @@ func (r *Runtime) jitLazyLeft(idx int, ctx *abi.Context) {
 	s := r.jit
 	v := *(*Value)(unsafe.Pointer(&ctx.RetValue))
 	rpc, _ := jit.CallPC(ctx)
+	returned := ctx.ExitKind == abi.ExitLazy
 	jit.ExpandCall(ctx)
 	err := s.linkThrow
 	s.linkThrow = nil
 	if err != nil {
 		v = Undefined
 	}
-	s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: err, step: true}
+	run := ctx
+	if ctx.ViewOf != 0 {
+		// A view has not the word, which the run's levels share.
+		run = s.ssaCtxs[ctx.ViewOf-1]
+	}
+	lazy := jitNotLazy
+	if returned {
+		// What the code past the call would have made of the answer, Go
+		// makes (jitPendingAnswer): not of a deep path's (ExitJoinLeft),
+		// which is past it.
+		switch run.GenObject {
+		case 0:
+			lazy = jitLazyDone
+		case 1:
+			lazy = jitLazyMade
+		default:
+			lazy = jitLazyYielded
+		}
+		if !v.IsObject() {
+			if at := (uintptr(run.ResumeBase)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{}) + 1; at < uintptr(len(r.stack)) {
+				s.lazyRecv = r.stack[at]
+			}
+		}
+	}
+	s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: err, step: true, lazy: lazy}
 	s.lazyExits++
 }

@@ -691,6 +691,8 @@ type Context struct {
 	// (its window's index), which the resume routine (mir's resumeCall)
 	// puts the stack's top back at: a transit word Go writes, not the
 	// context's own level's Base.
+	// A native call's return to its lazy prefix (ExitLazy) leaves the
+	// address of that window here.
 	ResumeBase uint64
 	// A word kept so that the stride of the contexts' chunks stays as it
 	// was timed (TestJITContextStride) until the contexts go.
