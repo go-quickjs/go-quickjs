@@ -7,6 +7,7 @@ import (
 	"unsafe"
 	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -42,11 +43,29 @@ type jitDeps struct {
 	code   []jitDepCode
 }
 
-// jitDepCode is code listed on a dependency, weakly: its entry and the
-// closure it was installed for, whose template jitRegInvalidate resets.
+// jitDepCode is code listed on a dependency, weakly: its entry, and the
+// template of the closure it was installed for, which jitRegInvalidate
+// resets, and that closure's function. Not the closure: the code is every
+// closure's of the template, and outlives the one -- a callback made at each
+// call of the function around it -- whose call had it compiled. Listed by the
+// closure, code whose closure had been collected was passed over by the
+// break, and ran on for every closure made after.
 type jitDepCode struct {
 	e  weak.Pointer[jitRegEntry]
-	cl weak.Pointer[closure]
+	cc weak.Pointer[closureCode]
+	fn weak.Pointer[bytecode.Function]
+}
+
+// closure is a closure of the code's template, for what of it
+// jitRegInvalidate reads; of an empty one where the template is gone, and
+// with it every closure that could run the code from the start, but not an
+// activation of it under way.
+func (c jitDepCode) closure() *closure {
+	cl := &closure{fn: c.fn.Value(), closureCode: c.cc.Value()}
+	if cl.closureCode == nil {
+		cl.closureCode = new(closureCode)
+	}
+	return cl
 }
 
 // add lists e, installed for cl, on d: the dead let go of first where the
@@ -55,7 +74,7 @@ func (d *jitDeps) add(e *jitRegEntry, cl *closure) {
 	if len(d.code) == cap(d.code) {
 		d.code = slices.DeleteFunc(d.code, func(c jitDepCode) bool { return c.e.Value() == nil })
 	}
-	d.code = append(d.code, jitDepCode{e: weak.Make(e), cl: weak.Make(cl)})
+	d.code = append(d.code, jitDepCode{e: weak.Make(e), cc: weak.Make(cl.closureCode), fn: weak.Make(cl.fn)})
 }
 
 // jitDepsCommit lists e, installed for cl, on each of its dependencies
@@ -117,8 +136,8 @@ func (r *Runtime) jitDepsBreak(d *jitDeps, why string) {
 		return
 	}
 	for _, c := range code {
-		e, cl := c.e.Value(), c.cl.Value()
-		if e == nil || cl == nil {
+		e := c.e.Value()
+		if e == nil {
 			continue
 		}
 		s.depBreaks++
@@ -129,7 +148,7 @@ func (r *Runtime) jitDepsBreak(d *jitDeps, why string) {
 			}
 		}
 		if !e.invalid {
-			r.jitRegInvalidate(cl, e, why, jitTierSite{nil, -1, -1})
+			r.jitRegInvalidate(c.closure(), e, why, jitTierSite{nil, -1, -1})
 		}
 		r.jitLazyFrames(e)
 	}

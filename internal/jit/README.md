@@ -6903,8 +6903,9 @@ compiles for both backends (`TestJITSpillMore`,
 would find staying so, as V8's optimized code depends on stable maps and
 protector cells (`CompilationDependencies`). A thing code may depend on is
 a `jitDeps` (internal/vm's jit_deps.go): the code listed on it, weakly --
-an entry and the closure it was installed for -- and whether it has
-broken, which it then is for good. Every install commits the code's
+an entry and the template it was installed for, not the closure, which the
+code outlives where one is made at each call (a callback) -- and whether it
+has broken, which it then is for good. Every install commits the code's
 dependencies (`jitDepsCommit`): the function's code's (`jitRegCached`) and
 code for a loop's (`regKeepOSR`), on the goroutine and from the background
 (`jitRegInstall`). Each must hold still, or the code is invalid at once, as
