@@ -1781,6 +1781,54 @@ What the work found that the architecture above does not yet place.
   never settles) some 300, of which about 100 learns nothing. V8's code
   calls such a function through its `Call` builtin straight into the
   interpreter's entry.
+- **Inlined callees named by a number, not held.** Open, on paper; a
+  prototype that names them by their weak handle's address was measured.
+  Code that inlines a function holds its closure, and with it all the
+  closure captured, for as long as the code lives: some 60 MB of Octane
+  Typescript's heap at one point of its run. Named by the weak handle,
+  Typescript's live heap went from 116.7 to 105.9 MB in the mean and from
+  326 to 252 at its peak, DeltaBlue's from 35.4 to 29.1, Web Tooling's by
+  1% or less, for -1.2 to +1.6% more instructions in steady state. That
+  handle is the inside of `weak.Pointer`, which Go does not document. A
+  number of the engine's own does the same without it:
+  - *The word.* A 64-bit number on the closure, 0 until compiled code
+    first inlines it, then from a counter of the runtime's, never used
+    again. A dead closure's number is no other's, and code compares it
+    with a constant: it holds no reference and needs no barrier. The
+    counter needs no lock, a closure being one runtime's; a compile in
+    the background takes the number with its snapshot, on the runtime's
+    goroutine.
+  - *Its place.* `closure` is 48 bytes with no hole. The capacity of its
+    `upvalues` is one: the slice is made at its length and never grows.
+    As a pointer, a length and the number the closure keeps its size, the
+    offsets native code reads stay, and no function moves to a larger
+    size class. A new word instead would move 4 of the 10 forms a
+    function is allocated in (`TestClosureSizes`): plain functions of 0
+    and 2 captures and an arrow of 0 by 16 bytes, an arrow of 2 by 32.
+  - *The check.* Not one load, as the prototype's, which compares the
+    object's address with a word at a fixed one. The object in hand must
+    be known for a function first (a number at that place in another kind
+    of object is no name), as `codeIs` finds it: its flags, its data's
+    type, its data, then the closure and the number, five loads and three
+    comparisons and the closure's for nil. It is `codeIs` less the loads
+    and comparisons of the function, the environment and the realm, which
+    the number implies. A handle object the closure points to and the
+    code holds costs the same loads. What it costs beside the prototype's
+    is to be counted.
+  - *Constructions.* A class's constructor is a closure and is named the
+    same way. What such code also holds is not: the prototype it checks,
+    the layout it gives the finished object, and the objects made ahead
+    in its pools, whose layout leads to the prototype and so back to the
+    class. Those must be reached from the constructor in hand (its root
+    layout, `ctorRoot`, is on its function data) and the finished layout
+    kept there too, a load or two more; the pools let go of by a sweep
+    that asks a documented weak pointer whether the class lives. This is
+    where the rest of coffeescript's and prettier's held heap is.
+  - *Records and realms.* The number is the closure's, not its
+    template's: what makes a function's records one block, or frozen,
+    does not touch it. A closure's realm is fixed when it is made, and
+    the same code in another realm is another closure with a number of
+    its own.
 
 ## The stages
 
