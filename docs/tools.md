@@ -194,8 +194,9 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
 - a template's render into a local, with escaping and numbers;
 - for-in loops the last cursor cannot serve; arrays past 16,384 elements;
 - a typed array's callback methods and its element reads and writes over
-  every element type; reads whose sites meet two element types; a
-  DataView's getters and setters;
+  every element type; reads whose sites meet two element types; elements
+  updated by an expression of another array's; a DataView's getters and
+  setters;
 - Map's and Set's forEach; String.prototype.indexOf and
   Array.prototype.indexOf;
 - String's methods that run no script: at, codePointAt, toUpperCase, trim,

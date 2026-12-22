@@ -3426,6 +3426,35 @@ function typed_f64_write(n)
     return len * n;
 }
 
+/* a numeric loop over Float64Arrays: each element updated by an
+   expression of another's, x[i] += k * y[i] */
+function typed_f64_axpy(n)
+{
+    var x, y, i, j, len = 100;
+    x = extra_f64s(len);
+    y = extra_f64s(len);
+    for (j = 0; j < n; j++) {
+        for (i = 0; i < len; i++)
+            x[i] += 1e-9 * y[i];
+    }
+    global_res = x[len - 1];
+    return n * len;
+}
+
+/* a table by string keys whose entries are made at their first use,
+   o[k] ||= v, and updated by an expression after */
+function keyed_or_assign(n)
+{
+    var keys = ["alpha", "beta", "gamma", "delta"], o = {}, j, k;
+    for (j = 0; j < n; j++) {
+        k = keys[j & 3];
+        o[k] ||= 1;
+        o[k] += keys[j & 1].length * 2;
+    }
+    global_res = o.beta;
+    return n * 2;
+}
+
 /* typed_forEach over extra_i64s */
 function typed_i64_forEach(n)
 {

@@ -152,6 +152,7 @@ var microWork = []struct {
 	{"typed_f64_filter", 16384}, {"typed_f64_every", 32768},
 	{"typed_f64_find", 32768}, {"typed_f64_sort", 4096},
 	{"typed_f64_read", 1048576}, {"typed_f64_write", 1048576},
+	{"typed_f64_axpy", 32768}, {"keyed_or_assign", 1048576},
 	{"typed_i64_forEach", 32768}, {"typed_i64_reduce", 32768},
 	{"typed_i64_map", 32768}, {"typed_i64_filter", 16384},
 	{"typed_i64_every", 32768}, {"typed_i64_find", 32768},
