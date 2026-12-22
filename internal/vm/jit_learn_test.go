@@ -571,3 +571,70 @@ func jitRegLearnPlain(r *Runtime) {
 	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForCompile, jitInvocationsAfterICUpdate
 	r.interruptCounter = interruptCheckInterval
 }
+
+// TestJITLiteralFieldLearnedOnce: a literal's field the code was compiled
+// without, no object having been given it yet, is learned as Go defines it
+// at the code's exit, and planned in the code compiled again
+// (jitRegLiteralSeen), which has nothing to learn there: asked for again at
+// an exit it takes for another reason, it was compiled again for each such
+// exit, the same.
+func TestJITLiteralFieldLearnedOnce(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, background := range []bool{false, true} {
+		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+		r.SetJITWarmUp(8, 8)
+		r.SetJITBackground(background)
+		if _, err := r.Run(compileForTest(t, `
+			function mk(v, make) { let n = 0; for (let i = 0; i < 20; i++) n += i; if (make) return { learnedFirst: v, learnedNext: n }; return n }`)); err != nil {
+			t.Fatal(err)
+		}
+		fn, err := r.GetProp(Obj(r.Global()), r.Intern("mk"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl := fn.Object().fn().closure
+		call := func(n int, make bool) {
+			for range n {
+				if _, err := r.Call(fn, Undefined, []Value{Float(3), Bool(make)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			jitWaitDrainForTest(r)
+		}
+		seen := func() (*jitRegEntry, int, bool) {
+			e := jitPortRegEntry(r, cl)
+			if e == nil || e.code == nil {
+				t.Fatal("mk not compiled")
+			}
+			for i, in := range e.p.Code {
+				if in.Op == ir.FieldDefine {
+					return e, i, r.jitRegLiteralSeen(&frame{cl: cl}, e, i)
+				}
+			}
+			t.Fatal("no field defined in mk's code")
+			return nil, 0, false
+		}
+		call(100, false)
+		before, _, learned := seen()
+		if learned {
+			t.Error("a field no object has been given is learned")
+		}
+		call(1, true)
+		if !before.invalid {
+			if _, _, learned := seen(); !learned && jitPortRegEntry(r, cl) == before {
+				t.Error("a field Go defined, which the code was compiled without, is not learned")
+			}
+		}
+		call(400, true)
+		after, _, learned := seen()
+		if after == before {
+			t.Fatal("mk not compiled again with its literal's fields")
+		}
+		if learned {
+			t.Error("a field the code planned is learned again")
+		}
+	}
+}

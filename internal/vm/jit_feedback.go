@@ -2134,7 +2134,9 @@ func takenTransition(s *shape, e shapeEdge) *shape {
 // definition, which leaves native code no more. Not learned, Splay's
 // GeneratePayloadTree, compiled at its first call before any of its
 // inner literals had made an object, had left at every call, and was then
-// found not to pay for its exits.
+// found not to pay for its exits. A definition the code did plan -- it
+// holds the layout it comes to (keep) -- left for another reason, which
+// compiled again it would meet again: nothing to learn.
 func (r *Runtime) jitRegLiteralSeen(f *frame, e *jitRegEntry, site int) bool {
 	p := e.p
 	if site < 0 || p == nil || e.life == nil || site >= len(p.Code) || site >= len(p.Origin) || p.Code[site].Op != ir.FieldDefine {
@@ -2151,8 +2153,8 @@ func (r *Runtime) jitRegLiteralSeen(f *frame, e *jitRegEntry, site int) bool {
 	}
 	for i := range e.life.literals {
 		if l := &e.life.literals[i]; int(l.pc) == rpc && l.fn == f.cl.fn {
-			_, _, _, ok := regLiteralField(f.cl, rc.ObjKeys[rc.Aux[rpc]], l.root, site-first-1)
-			return ok
+			_, next, _, ok := regLiteralField(f.cl, rc.ObjKeys[rc.Aux[rpc]], l.root, site-first-1)
+			return ok && (e.keep == nil || !slices.Contains(e.keep.shapes, next))
 		}
 	}
 	return false
