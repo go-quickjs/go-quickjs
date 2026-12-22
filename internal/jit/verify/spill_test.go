@@ -715,7 +715,7 @@ func onlyUnboxedIn(f *ssa.Func, v *ssa.Value, b *ssa.Block) bool {
 // Each operation consumes the preceding result. On SSE the result can
 // stay in the first operand's register across all four instructions.
 func TestMirTwoAddressArithmetic(t *testing.T) {
-	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	t.Parallel()
 	const src = "function f(x,y){return (((+x + +y) - +y) * +y) / +y}"
 	enc := abi.Encoding{ValueSize: 16, RefOffset: 8, CanonicalNaN: 0x7ff8000000000000, StoreRef: 0x70000}
 	ps := lowered(t, src)
@@ -760,7 +760,7 @@ func TestMirTwoAddressArithmetic(t *testing.T) {
 // pointer can be read from the unchanged parameter's reference word; its
 // guard must still check the input where the property was first read.
 func TestMirSpilledObjectGuard(t *testing.T) {
-	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	t.Parallel()
 	const src = "function f(a,b,c,d,e,g,h,k){return a.x+b.x+c.x+d.x+e.x+g.x+h.x+k.x+a.y+b.y+c.y+d.y+e.y+g.y+h.y+k.y}"
 	enc := abi.Encoding{ValueSize: 16, RefOffset: 8, Object: 0xfff8000000000007, StoreRef: 0x70000}
 	n := 0
@@ -800,7 +800,7 @@ func TestMirSpilledObjectGuard(t *testing.T) {
 // still needed in the final sum. Under pressure a conversion that would
 // spill can run again from its floating-point register at the mask.
 func TestMirRemakesSpilledInt32(t *testing.T) {
-	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	t.Parallel()
 	const src = `function f(o,z){
 		let a=+o.a,b=+o.b,c=+o.c,d=+o.d,e=+o.e,g=+o.g;
 		let i=a&3,j=b&3,k=c&3,l=d&3,m=e&3,n=g&3;

@@ -5,6 +5,7 @@ package verify
 import (
 	"math"
 	"math/big"
+	"sync"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
@@ -12,19 +13,48 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
-// regCodes is the register code each program the tests lowered was
-// lowered from, which regShape and the feedback fakes read: what the VM
-// keeps beside a program (its regCode); and regFns its function.
-var (
-	regCodes = map[*ir.Program]*bytecode.RegCode{}
-	regFns   = map[*ir.Program]*bytecode.Function{}
-)
+// regSources are the register code and the function each program the tests
+// lowered was lowered from, which regShape and the feedback fakes read:
+// what the VM keeps beside a program (its regCode). Tests that run in
+// parallel share it: regKeep, regCodeOf and regFnOf alone touch it.
+var regSources = struct {
+	sync.RWMutex
+	of map[*ir.Program]regSource
+}{of: map[*ir.Program]regSource{}}
+
+type regSource struct {
+	code *bytecode.RegCode
+	fn   *bytecode.Function
+}
+
+// regKeep records that p was lowered from fn's register code.
+func regKeep(p *ir.Program, fn *bytecode.Function) {
+	regSources.Lock()
+	defer regSources.Unlock()
+	regSources.of[p] = regSource{fn.RegCode(), fn}
+}
+
+// regCodeOf is the register code p was lowered from, nil if the tests did
+// not lower it.
+func regCodeOf(p *ir.Program) *bytecode.RegCode {
+	regSources.RLock()
+	defer regSources.RUnlock()
+	return regSources.of[p].code
+}
+
+// regFnOf is the function whose register code p was lowered from, nil if
+// the tests did not lower it.
+func regFnOf(p *ir.Program) *bytecode.Function {
+	regSources.RLock()
+	defer regSources.RUnlock()
+	return regSources.of[p].fn
+}
 
 // regLowerForTest lowers fn's register code for an entry.
 func regLowerForTest(fn *bytecode.Function) (*ir.Program, error) {
 	p, err := jitcompile.LowerReg(fn.RegCode(), fn)
 	if err == nil {
-		regCodes[p], regFns[p] = fn.RegCode(), fn
+		regKeep(p, fn)
 	}
 	return p, err
 }
@@ -34,7 +64,7 @@ func regLowerForTest(fn *bytecode.Function) (*ir.Program, error) {
 func regLowerInlineForTest(fn *bytecode.Function) (*ir.Program, error) {
 	p, err := jitcompile.LowerRegInline(fn.RegCode(), fn)
 	if err == nil {
-		regCodes[p], regFns[p] = fn.RegCode(), fn
+		regKeep(p, fn)
 	}
 	return p, err
 }
@@ -43,7 +73,7 @@ func regLowerInlineForTest(fn *bytecode.Function) (*ir.Program, error) {
 func regLowerWithForTest(fn *bytecode.Function, h jitcompile.Hints) (*ir.Program, error) {
 	p, err := jitcompile.LowerRegWith(fn.RegCode(), fn, h)
 	if err == nil {
-		regCodes[p], regFns[p] = fn.RegCode(), fn
+		regKeep(p, fn)
 	}
 	return p, err
 }
@@ -71,7 +101,7 @@ func regShape(f *ssa.Func, p *ir.Program) {
 	f.Params, f.StartOnly = p.ParamBase+p.Params, false
 	f.ParamsHome = p.ParamsHome && p.ParamBase == 2 && p.Kinds == nil
 	f.InitEnd = f.Params
-	if rc := regCodes[p]; rc != nil {
+	if rc := regCodeOf(p); rc != nil {
 		f.InitEnd += rc.Inits
 	}
 	f.Cells = p.Cells
@@ -80,7 +110,7 @@ func regShape(f *ssa.Func, p *ir.Program) {
 // regInstr is the register instruction program pc pc of p was lowered
 // from, and whether p is register code's that the tests lowered.
 func regInstr(p *ir.Program, pc int) (bytecode.RInstr, bool) {
-	rc := regCodes[p]
+	rc := regCodeOf(p)
 	if rc == nil || pc < 0 || pc >= len(p.Origin) {
 		return 0, false
 	}
@@ -133,7 +163,7 @@ func regCallee(p *ir.Program, pc, argc, params, regs int, method bool) ssa.CallS
 // register, through the copies after the read, on the way to the call
 // alone; "" if none is found.
 func regCalleeName(p *ir.Program, pc int) string {
-	rc, fn := regCodes[p], regFns[p]
+	rc, fn := regCodeOf(p), regFnOf(p)
 	if rc == nil || p.Code[pc].Op != ir.Host || !p.Code[pc].Window {
 		return ""
 	}
@@ -196,8 +226,8 @@ func regBigConst(p *ir.Program, pc int) (*big.Int, bool) {
 	default:
 		return nil, false
 	}
-	consts := regFns[p].Constants
-	if rc := regCodes[p]; rc.Constants != nil {
+	consts := regFnOf(p).Constants
+	if rc := regCodeOf(p); rc.Constants != nil {
 		consts = rc.Constants
 	}
 	k := int(p.Code[pc].Key)

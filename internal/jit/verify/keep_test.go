@@ -387,7 +387,7 @@ func TestSSAKeepsReadTheirPointerWords(t *testing.T) {
 // A test of a property's tag needs only the number word through the
 // table, and nothing after the test needs the reference or its address.
 func TestPropertyTagLoad(t *testing.T) {
-	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	t.Parallel()
 	for _, expr := range []string{"o.p === null || o.q === null", "o.p === 17 || o.q === 23", "false === o.p || true === o.q"} {
 		t.Run(expr, func(t *testing.T) { checkPropertyTagLoad(t, "function f(o) { return "+expr+" }") })
 	}
@@ -429,7 +429,7 @@ func checkPropertyTagLoad(t *testing.T, src string) {
 // A returned property is loaded from its table into the native result
 // registers. The Go return path alone needs the slot's address.
 func TestPropertyReturnLoads(t *testing.T) {
-	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	t.Parallel()
 	const src = "function f(o,which){if(which)return o.p;return o.q}"
 	for _, p := range lowered(t, src) {
 		f, err := ssa.BuildWith(p, props{p: p})
@@ -471,7 +471,7 @@ func TestPropertyReturnLoads(t *testing.T) {
 // A local property whose value survives another guard can describe its
 // reference to that guard's exit as a displacement from the saved table.
 func TestPropertyTableGuard(t *testing.T) {
-	// Serial: lowered records the program in the encoder tests' shared register-code maps.
+	t.Parallel()
 	const src = "function f(o,p){let a=o.a,b=o.b;return p.z+b.z+a.z}"
 	for _, p := range lowered(t, src) {
 		f, err := ssa.BuildWith(p, props{p: p})

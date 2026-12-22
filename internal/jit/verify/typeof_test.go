@@ -58,8 +58,8 @@ func (t typeofs) StringContent(pc int) (string, bool) {
 	if w.Op() == bytecode.RLoadEmpty {
 		return "", true
 	}
-	consts := regFns[t.p].Constants
-	if rc := regCodes[t.p]; rc.Constants != nil {
+	consts := regFnOf(t.p).Constants
+	if rc := regCodeOf(t.p); rc.Constants != nil {
 		consts = rc.Constants
 	}
 	k := int(t.p.Code[pc].Key)
