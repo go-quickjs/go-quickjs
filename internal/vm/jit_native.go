@@ -4103,12 +4103,17 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 		return
 	}
 	st.calleeGoCalls++
+	if st.calleeGoCalls%jitSSAProbe != 0 {
+		return
+	}
+	// A judgment due: the calls in through the link, which the calls of
+	// Go must outnumber, asked only then.
 	l := s.regLinkFor(e)
 	in := uint64(0)
 	if l != nil {
 		in = l.in
 	}
-	if st.calleeGoCalls%jitSSAProbe != 0 || st.calleeGoCalls <= in {
+	if st.calleeGoCalls <= in {
 		return
 	}
 	if st.calleeWork < (st.calleeGoCalls-in)*jitSSAMinWork && !e.jitRegCodeCallsNatively() {

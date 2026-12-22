@@ -4803,7 +4803,9 @@ func (r *Runtime) jitRegBuiltinPutOffMade(run *abi.Context, root int, rootWin ui
 	s.regNestedCalls++
 	s.viewlessCalls++
 	e := l.e
-	learned := r.jitRegGoLearned(e, c, run, rpc)
+	// What the call is learned as, asked only of code due to be compiled
+	// again (jitRegGoLearned answers false of any other).
+	learned := e.life != nil && e.life.reopt && r.jitRegGoLearned(e, c, run, rpc)
 	r.jitRegCalleeProfitOf(e, rpc, learned)
 	if !learned && e.life != nil {
 		e.life.ssaStats.goCall(-1)
