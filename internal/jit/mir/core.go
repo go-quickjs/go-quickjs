@@ -40,6 +40,12 @@ type core struct {
 	// emitted is the value the emission has come to, for a crash's report
 	// (recovered).
 	emitted *ssa.Value
+	// inside are the shapes whose objects' values the code takes to be in
+	// the objects (insideDep): Code's Inside. insideCases counts the
+	// shapes' cases of property operations on an object's own properties
+	// made so, and those that load where the values are.
+	inside      []uintptr
+	insideCases [2]int32
 	// broken is Code's Broken.
 	broken *[2]uint32
 	order  []*ssa.Block
@@ -1578,6 +1584,15 @@ type Code struct {
 	// any object on its chain changes its layout or its prototype; the
 	// install lists the code on each, or refuses it where one is invalid.
 	Cells []uintptr
+	// Inside are the shapes the code takes every object of to have its
+	// values in its own allocation (ssa.Func's Inside): the code depends
+	// on each, which the VM breaks as it gives an object of the shape a
+	// table of its own; the install lists the code on each, or refuses it
+	// where that has happened. InsideCases counts, of the shapes' cases of
+	// its operations on an object's own properties, those made so, and
+	// those that load where the values are.
+	Inside      []uintptr
+	InsideCases [2]int32
 	// Broken, of a compile with Options' CheckBroken, is what the code
 	// asks: the VM sets the first as a dependency of the code breaks, and
 	// the code counts the calls it goes on after since in the second.
@@ -1788,6 +1803,36 @@ func (c *core) chainDep(h ssa.Holder) bool {
 		c.cells = append(c.cells, h.Cell)
 	}
 	return true
+}
+
+// insideDep reports whether the code takes the objects of shape to have
+// their values in their own allocation, ObjectRoom past their address, and
+// loads no pointer to them (ssa.Func's Inside), and records the shape the
+// code then depends on (Code's Inside).
+func (c *core) insideDep(shape uintptr) bool {
+	if _, ok := c.f.Inside[shape]; !ok || c.enc.ObjectRoom == 0 {
+		c.insideCases[1]++
+		return false
+	}
+	c.insideShape(shape)
+	return true
+}
+
+// insideAdd is insideDep for an addition to an object of From's.
+func (c *core) insideAdd(add *ssa.PropertyAdd) bool {
+	if !add.Inside || add.Slot <= 0 || c.enc.ObjectRoom == 0 {
+		c.insideCases[1]++
+		return false
+	}
+	c.insideShape(add.From)
+	return true
+}
+
+func (c *core) insideShape(shape uintptr) {
+	c.insideCases[0]++
+	if !slices.Contains(c.inside, shape) {
+		c.inside = append(c.inside, shape)
+	}
 }
 
 // chainLast is the last holder of a chain, its first two holders and the

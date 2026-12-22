@@ -122,7 +122,8 @@ func leafWeakMapSet(r *Runtime, this Value, args []Value, mayStore bool) (Value,
 		return Undefined, false
 	}
 	refs := weakRefsOf(k, false, nil)
-	if refs == nil && k.IsObject() && jitBreaksCode(k.Object()) {
+	if refs == nil && k.IsObject() &&
+		(jitBreaksCode(k.Object()) || jitAddApart(k.Object(), shapeEdge{atomWeakMapRefs, propPrivate})) {
 		// A key's first entry adds to its layout (newWeakMapRefs),
 		// which may break code that depends on it, the code calling
 		// among them: the call with a frame makes it (jitBreaksCode).

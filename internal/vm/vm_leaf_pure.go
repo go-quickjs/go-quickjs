@@ -454,11 +454,11 @@ func (r *Runtime) pureConstruct(callee Value, args []Value) (Value, bool) {
 	}
 	proto := p.value().Object()
 	root := r.shapes.ctorRoot(fd, proto)
-	obj := newOrdinary[struct{}](fd, root, proto, root.roomFor(int(fd.closure.fn.ThisProps)))
+	obj := newOrdinary[struct{}](fd, root, proto, root.roomFor(fd))
 	if !r.leafStores(fd.closure, obj, args) {
 		return Undefined, false
 	}
-	root.noteBuilt(int(obj.valn))
+	root.noteBuilt(fd, int(obj.valn))
 	return Obj(obj), true
 }
 

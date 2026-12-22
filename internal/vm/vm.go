@@ -878,7 +878,10 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	var root *shape
 	if fd.closure != nil {
 		root = r.shapes.ctorRoot(fd, proto)
-		props = root.roomFor(int(fd.closure.fn.ThisProps))
+		if fd.ctorKind == ctorDerived {
+			root.noteBuilt(fd, 0)
+		}
+		props = root.roomFor(fd)
 	}
 	obj := newOrdinary[struct{}](fd, root, proto, props)
 	this := Obj(obj)
@@ -926,7 +929,7 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	if fd.ctorKind != ctorDerived {
 		// What the object came to have, for the room the constructor's
 		// next ones are made with.
-		root.noteBuilt(int(obj.valn))
+		root.noteBuilt(fd, int(obj.valn))
 	}
 	// A constructor that returns an object overrides the newly created one;
 	// any other return value is ignored -- except in a derived constructor,

@@ -488,6 +488,10 @@ func (r *Runtime) jitPlainWrite(cl *closure, in jitInstr, obj, val Value) bool {
 	if c.next == setterNext {
 		return false
 	}
+	if c.next != nil && int(o.valn) == int(o.valc) && jitApartBreaks(c.next) {
+		// It outgrows its room, at a layout code relies on (jitAddApart).
+		return false
+	}
 	done, err := r.storeCached(c, o, key, val)
 	return done && err == nil
 }

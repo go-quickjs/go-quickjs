@@ -672,6 +672,23 @@ type recordBlock[A recordBlockArrays] struct {
 	vals A
 }
 
+// maxBlockRoom is the most values recordBlockArrays has room for.
+const maxBlockRoom = 78
+
+// blockRoom is the room of the recordBlockArrays that room for n names, at
+// most maxBlockRoom, takes, all of it for them.
+func blockRoom(n int) int {
+	switch {
+	case n <= 14:
+		return n
+	case n <= 30:
+		return (n + 1) &^ 1
+	case n <= 46:
+		return 30 + (n-30+3)&^3
+	}
+	return 46 + (n-46+7)&^7
+}
+
 func newRecordBlock[A recordBlockArrays](s *shape, class Class, n int) *Object {
 	b := new(recordBlock[A])
 	b.class, b.flags, b.valc = class, objExtensible|objInlineProps, uint32(n)
@@ -685,9 +702,11 @@ func newRecordBlock[A recordBlockArrays](s *shape, class Class, n int) *Object {
 // word, rec learned where the object is made (siteObserve): one
 // allocation holds both, as a size class past their room. Where there is
 // no record, or they take more than the largest, it is newShapedLiteral's
-// object, and the record is made apart at its first store.
+// object, and the record is made apart at its first store. Room for more
+// names than newShapedLiteral has an allocation for is one of these with no
+// record (newWideLiteral).
 func newShapedRecord(s *shape, class Class, n, rec int) *Object {
-	if rec == 0 || max(n, 1)+rec > 78 {
+	if rec == 0 && n <= maxSlack || max(n, 1)+rec > maxBlockRoom {
 		return newShapedLiteral(s, class, n)
 	}
 	n = max(n, 1)
@@ -811,9 +830,33 @@ func newShapedLiteral(s *shape, class Class, n int) *Object {
 	return &lo.Object
 }
 
-// newWideLiteral allocates the property table for a literal with more than eight slots.
-// An empty-literal site learns its capacity from earlier objects. Keep that
-// capacity when its table fits in one of the inline allocations.
+// newRoomyObject is newShapedLiteral for an object whose n is room it may
+// come to need, not what its maker fills: a construction's, a pool's. Where
+// n takes a table of its own and code relies on the layout's objects having
+// their values in them, it is made with the most room that fits in it: what
+// fills a pool for native code, or constructs for it, makes no frame, and
+// may not break the code that asked. An object that outgrows it is given
+// its table by what adds the property, which asks (jitAddApart), of the
+// layout it comes to then.
+func newRoomyObject(s *shape, class Class, n int) *Object {
+	if n > maxBlockRoom && jitApartBreaks(s) {
+		n = maxBlockRoom
+	}
+	return newShapedLiteral(s, class, n)
+}
+
+// newRoomyRecord is newShapedRecord for such an object.
+func newRoomyRecord(s *shape, class Class, n, rec int) *Object {
+	if max(n, 1)+rec > maxBlockRoom {
+		return newRoomyObject(s, class, n)
+	}
+	return newShapedRecord(s, class, n, rec)
+}
+
+// newWideLiteral is newShapedLiteral for more than eight properties: an
+// object with room for them in its own allocation, up to maxBlockRoom, and
+// past that a table of its own. An object of an empty literal's site has the
+// room the site learned, no more; any other all its allocation has.
 func newWideLiteral(s *shape, class Class, n int) *Object {
 	if s != nil && s.rootClass == emptyRootClass && n <= 20 {
 		switch {
@@ -824,6 +867,12 @@ func newWideLiteral(s *shape, class Class, n int) *Object {
 		default:
 			return newWideInline[[12]Value](s, class, n)
 		}
+	}
+	if n <= maxBlockRoom {
+		if s == nil || s.rootClass != emptyRootClass {
+			n = blockRoom(n)
+		}
+		return newShapedRecord(s, class, n, 0)
 	}
 
 	o := &Object{shape: s, class: class, flags: objExtensible}
@@ -1758,54 +1807,41 @@ func (o *Object) putVal(v Value) {
 // outgrowProps is called as the object's table, full, is given one more
 // property, and leaves it room for it. Properties in the room its
 // allocation carries leave it (leaveInlineProps); a table of its own is
-// grown as an append would grow it, and the root of its layout, if it is an object literal's or a constructor's,
-// notes the room its objects come to need, so that the next are made
-// with it (tbuilder's OpNewObject, roomFor), as V8's slack tracking sizes
-// a constructor's objects by what its first ones came to have: this
-// object's properties and the one it is given, or, if more, what the
-// objects before it came to along the transitions it is following, the
-// first out of each layout (firstTransition), held or weak -- a sweep
-// makes them weak, which had made the room depend on when it ran. An object literal's objects
+// grown as an append would grow it. The root of its layout notes the room
+// its objects come to need (growRoom), so that the next are made with it
+// (tbuilder's OpNewObject, roomFor), as V8's slack tracking sizes a
+// constructor's objects by what its first ones came to have: this object's
+// properties and the one it is given, or, if more, what the objects before
+// it came to along the transitions it is following, the first out of each
+// layout (firstTransition), held or weak -- a sweep makes them weak, which
+// had made the room depend on when it ran. An object literal's objects
 // given twenty properties had each been made with room for nine, then
 // grown to eighteen and to thirty-six.
 //
-// Not a class's root, which sizes no object, and not for a keyed store's
-// object, which, past the soft limit, is a dictionary (shapeAdded), and
-// whose root's room says how many keys the store adds before then:
-// taught by each object of a site used as a table of names, it would
-// have let each go further than the last.
+// Not for a keyed store's object, which, past the soft limit, is a
+// dictionary (shapeAdded), and whose root's room says how many keys the
+// store adds before then: taught by each object of a site used as a table
+// of names, it would have let each go further than the last.
 func (o *Object) outgrowProps() {
 	if o.flags&objInlineProps != 0 {
 		o.leaveInlineProps(1)
-		return
+	} else {
+		o.setVals(slices.Grow(o.vals(), 1))
 	}
-	o.setVals(slices.Grow(o.vals(), 1))
 	s := o.shape
 	if s == nil || s.unique || s.loose || s.tree.keyed == o {
 		return
 	}
 	root := s.root()
-	if root.rootClass == emptyRootClass {
-		// The realm's root for {}, whose room is fixed (emptyLiteralRoom).
+	limit := root.roomLimit()
+	if int(root.slack) >= limit {
 		return
-	}
-	limit := maxRoom
-	if root.generic {
-		// A class's root for a prototype sizes only the objects
-		// Object.create makes (newCreated), which no site tells apart:
-		// up to the room an object carries in its own allocation.
-		if root.rootClass != ClassObject {
-			return
-		}
-		limit = maxSlack
 	}
 	n := int(o.valn) + 1
 	for c := s.firstTransition(); c != nil && n < limit; c = c.firstTransition() {
 		n = int(c.n)
 	}
-	if n > int(root.slack) {
-		root.slack = uint8(min(n, limit))
-	}
+	root.growRoom(n)
 }
 
 // deleteOwn removes an own property, reporting whether it existed and was
@@ -1819,20 +1855,26 @@ func (o *Object) deleteOwn(key Atom) bool {
 		return false
 	}
 	if s := o.shape; !s.unique && !s.loose && s.parent != nil && i == s.n-1 {
-		// The key last added to a shared layout: the object goes back to
-		// the layout it had before, as V8 rolls a map back along its
-		// transition, rather than to one of its own.
-		o.vals()[i] = Value{}
-		o.setVals(o.vals()[:i])
-		o.shape = s.parent
-		o.noteApart(apartMoved)
-		if verifyShapes {
-			checkShape(o)
-		}
+		o.dropLast()
 		return true
 	}
 	o.tombstone(i)
 	return true
+}
+
+// dropLast deletes the key last added to o's layout, a shared one that is
+// no root: o goes back to the layout it had before, as V8 rolls a map back
+// along its transition, rather than to one of its own.
+func (o *Object) dropLast() {
+	s := o.shape
+	i := s.n - 1
+	o.vals()[i] = Value{}
+	o.setVals(o.vals()[:i])
+	o.shape = s.parent
+	o.noteApart(apartMoved)
+	if verifyShapes {
+		checkShape(o)
+	}
 }
 
 // tombstone deletes the property at position i of the table, leaving a

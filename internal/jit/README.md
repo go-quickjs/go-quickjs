@@ -2730,6 +2730,54 @@ a cycle no back edge closes kills everything where the walk meets it. Each merge
 dominator chains up to its own dominator once, so the walk is linear in
 the function but for the merges around a block, as many as nest.
 
+**Values inside the object.** An object is made with room for some of its
+properties' values in its own allocation, and is given a table of its own
+where it outgrows it. A layout every object of which has its values in the
+object is one whose check says where a value is, at a constant distance
+from the object, as an in-object property's is by its map in V8: the case
+of the code for it loads no pointer to the values (`ssa.Func`'s `Inside`,
+mir's `insideDep`), nor does a property added in such an object's room
+(`PropertyAdd.Inside`). V8 splits each map's properties for good, the first
+in the object and the later ones in a store of their own; ours are all in
+one place or all in the other, so that the fact may stop holding, and the
+code depends on it instead (Dependencies, in
+[Exits and deoptimization](#exits-and-deoptimization)). What gives a layout
+its first object with a table apart marks it (internal/vm's shapeapart.go:
+an object outgrown, one given a table for the many it is to have, one made
+with a table, one that comes to the layout otherwise than along a
+transition), and with it every layout grown from it, since native code
+takes a transition for an object without asking where its values are. The
+mark breaks the code listed on the layout and on those grown from it
+(`insideOf`, `insideBroken`); a layout marked is never relied on again, so
+that code is compiled again once for each at most. A call of Go without a
+frame, which may not break its caller's code, asks first and is refused
+(`jitApartBreaks`, `jitAddApart`, `jitGrowBreaks`). A worker reads no
+layout's mark: the snapshot takes them (`gatherInside`), and the install
+finds a layout marked since broken. `checkApart` holds the marks at each
+change of an object's layout in builds with `quickjs_verify`, and
+`-jitreport` counts the layouts marked, relied on and broken, and the cases
+compiled each way.
+
+How many layouts qualify is a matter of the room objects are made with
+(`shape.roomFor`), up to 78 values in one allocation with the object
+(`newWideLiteral`) and only past that a table apart. A constructor's is
+settled by a tracking like V8's slack tracking, over its first seven
+objects. Those get what its body and the bodies of the classes it extends
+name, and eight more (`spareRoom`), and once they are built the room is
+settled at the most they came to (`noteBuilt`), counting the layouts the
+constructor's own objects took alone (`deepest`): not those of an object
+another function constructs with the same prototype, as TypeScript's
+`__extends` makes a class's prototype, methods and all, from its parent's.
+Two things differ from V8's. An object already made keeps its allocation,
+where V8 takes the unused room of the first ones back. And V8's room never
+grows once settled, where ours grows by at most eight past what the first
+objects used (`growRoom`): objects given a few properties later, by other
+code than built them, had each outgrown their room and allocated their
+values a second time, 0.8% more instructions in Web Tooling's buble and 0.9%
+in its typescript; and without the bound one object of many properties had
+every later one made with room for as many, 60 MB of Octane's Typescript
+never filled.
+
 **Loads found again.** The same walk knows, of each place -- an object's
 property cell, by the object and the cell's class (a shape and an
 index); an array's element, by the array and the index; a length, by its

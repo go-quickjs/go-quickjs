@@ -714,7 +714,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		t.Compiles++
 	}
 	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Broken: c.broken, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
@@ -5632,9 +5632,14 @@ func (c *a64Compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss arm64.La
 	c.a.Store(o, c.enc.ObjectShape, a64C)
 	// The value's address: the old length times 16, past the table's
 	// start; the shape has the key.
-	c.a.ShiftImm(arm64.Lsl, a64B, a64B, 4, true)
-	c.a.Load(a64C, o, c.enc.ObjectProps)
-	c.a.Op(arm64.Add, a64C, a64C, a64B, true)
+	// Or, where the shape says it, in the object, past From's properties.
+	if c.insideAdd(add) {
+		c.a.AddImm(a64C, o, int64(c.enc.ObjectRoom+(add.Slot-1)*c.enc.ValueSize), true)
+	} else {
+		c.a.ShiftImm(arm64.Lsl, a64B, a64B, 4, true)
+		c.a.Load(a64C, o, c.enc.ObjectProps)
+		c.a.Op(arm64.Add, a64C, a64C, a64B, true)
+	}
 	c.a.FMovFromF(a64B, a64F1)
 	c.a.Store(a64C, c.enc.RefOffset, a64B)
 	c.a.Store(a64C, c.enc.NumOffset, c.gpr(x, a64A))
@@ -5694,10 +5699,30 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 				c.addCold(a64Cold{kind: a64ColdPropScan, v: v, l0: scan, l1: found, l2: gl, flags: gf})
 			}
 		}
-		c.a.Load(a64A, p, c.enc.ObjectProps)
 		// A write that compares another live cell needs the address.
 		// Other monomorphic accesses carry the slot displacement.
-		if !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v) {
+		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v)
+		if c.insideDep(uintptr(v.Const.Bits)) {
+			// In the object, as amd64's.
+			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
+			if c.pairedCell(v) || c.tableCell(v) {
+				c.a.AddImm(a64A, p, int64(c.enc.ObjectRoom), true)
+				c.a.Bind(found)
+				return int32(v.Index) * c.enc.ValueSize
+			}
+			if slot {
+				if p != a64A {
+					c.a.MovRR(a64A, p)
+				}
+				c.a.Bind(found)
+				return at
+			}
+			c.a.AddImm(a64A, p, int64(at), true)
+			c.a.Bind(found)
+			return 0
+		}
+		c.a.Load(a64A, p, c.enc.ObjectProps)
+		if slot {
 			c.a.Bind(found)
 			return int32(v.Index) * c.enc.ValueSize
 		}
@@ -13233,8 +13258,12 @@ func (c *a64Compiler) holder(v *ssa.Value, guard a64Guard) {
 			c.a.Cmp(a64B, a64C, true)
 			miss(stale)
 		}
-		c.a.Load(a64A, a64A, c.enc.ObjectProps)
-		c.a.AddImm(a64A, a64A, int64(k.Index*c.enc.ValueSize), true)
+		if k.Holders[0].Object == 0 && c.insideDep(k.Shape) {
+			c.a.AddImm(a64A, a64A, int64(c.enc.ObjectRoom+k.Index*c.enc.ValueSize), true)
+		} else {
+			c.a.Load(a64A, a64A, c.enc.ObjectProps)
+			c.a.AddImm(a64A, a64A, int64(k.Index*c.enc.ValueSize), true)
+		}
 		if i < len(cases) {
 			c.a.B(done)
 			c.a.Bind(next)

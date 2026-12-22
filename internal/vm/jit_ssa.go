@@ -61,6 +61,7 @@ var jitEncoding = abi.Encoding{
 	RandomNumbers:    int32(unsafe.Offsetof(mathRandom{}.numbers)),
 	ObjectShape:      int32(unsafe.Offsetof(Object{}.shape)),
 	ObjectProps:      int32(unsafe.Offsetof(Object{}.valp)),
+	ObjectRoom:       int32(objectRoom),
 	ObjectPropsLen:   int32(unsafe.Offsetof(Object{}.valn)),
 	ObjectPropsCap:   int32(unsafe.Offsetof(Object{}.valc)),
 	ShapeProto:       int32(unsafe.Offsetof(shape{}.proto)),
@@ -1713,7 +1714,7 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 			// With the room for a record its site learned, in each
 			// object's allocation (newShapedRecord).
 			for i := range int(pool.Size) {
-				pool.Objects[i] = unsafe.Pointer(newShapedRecord(jitPoolRoot(l.root, r.proto.object, i), ClassObject, n, rec))
+				pool.Objects[i] = unsafe.Pointer(newRoomyRecord(jitPoolRoot(l.root, r.proto.object, i), ClassObject, n, rec))
 			}
 			pool.Count, pool.Proto = pool.Size, unsafe.Pointer(r.proto.object)
 		} else {
@@ -4572,6 +4573,20 @@ func (r *Runtime) jitDelete(obj, key Value, strict bool) (gone, ok bool) {
 		// A name no atom has, which no property has: deleting it succeeds.
 		return true, true
 	}
+	if s := o.shape; s != nil && !s.unique && !s.loose && s.parent != nil && s.key == k {
+		// The key last added to a shared layout, which the object goes back
+		// from (dropLast).
+		if o.flags&objInlineProps == 0 && jitApartBreaks(s.parent) {
+			// With its values apart, to a layout code relies on
+			// (jitAddApart).
+			return false, false
+		}
+		if o.class == ClassObject && !k.IsIndex() && s.flags&propConfigurable != 0 {
+			// An ordinary object's, whose delete asks nothing else.
+			o.dropLast()
+			return true, true
+		}
+	}
 	if s := o.shape; s != nil && s.side != nil && s.side.info != nil && jitDeleteBreaks(o, k) {
 		// A prototype's, whose layout code depends on, which may be the
 		// code that asks (jitWriteBreaks): the interpreter's, at the code's
@@ -5197,6 +5212,9 @@ func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o *Object) {
 		return
 	}
 	if proto, root, props, ok := r.jitConstructLayout(o); ok {
+		// Native code gives out the objects without a word: a filling
+		// counts as one built, for a root whose room is not settled yet.
+		root.noteBuilt(o.fn(), 0)
 		jitFillObjectPool(pool, proto, root, props)
 	}
 }
@@ -5364,7 +5382,7 @@ func (r *Runtime) jitConstructLayout(o *Object) (proto *Object, root *shape, pro
 	if proto != nil && (proto.flags&objPolyProto != 0 || proto.shape != nil && !proto.shape.unique) {
 		optimizeAsPrototype(proto)
 	}
-	props = root.roomFor(int(fd.closure.fn.ThisProps))
+	props = root.roomFor(fd)
 	return proto, root, props, true
 }
 
@@ -5403,7 +5421,7 @@ func jitFillObjectPool(pool *abi.ObjectPool, proto *Object, root *shape, n int) 
 		jitFillSmallObjects[largeLiteralObject[[8]Value]](pool, proto, root)
 	default:
 		for i := range int(pool.Size) {
-			pool.Objects[i] = unsafe.Pointer(newShapedLiteral(jitPoolRoot(root, proto, i), ClassObject, n))
+			pool.Objects[i] = unsafe.Pointer(newRoomyObject(jitPoolRoot(root, proto, i), ClassObject, n))
 		}
 	}
 	pool.Count, pool.Proto = pool.Size, unsafe.Pointer(proto)
@@ -5632,7 +5650,8 @@ func (r *Runtime) jitPoolObject(o *Object) *Object {
 	if !ok {
 		return nil
 	}
-	return newShapedLiteral(root.orRoot(ClassObject, proto), ClassObject, props)
+	root.noteBuilt(o.fn(), 0)
+	return newRoomyObject(root.orRoot(ClassObject, proto), ClassObject, props)
 }
 
 // jitRefillPoolsOf refills the pools of the construction at register pc pc
@@ -7450,6 +7469,6 @@ func (f *jitRegFeedback) newDefineAdd(s, next *shape, key Atom) *ssa.PropertyAdd
 	} else {
 		add = new(ssa.PropertyAdd)
 	}
-	*add = ssa.PropertyAdd{From: uintptr(unsafe.Pointer(s)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags), Slot: next.n, Define: true, Key: uint32(key)}
+	*add = ssa.PropertyAdd{From: uintptr(unsafe.Pointer(s)), Next: uintptr(unsafe.Pointer(next)), Flags: uint8(next.flags), Slot: next.n, Define: true, Key: uint32(key), Inside: s.valuesInside()}
 	return add
 }

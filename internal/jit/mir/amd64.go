@@ -1012,7 +1012,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		t.Compiles++
 	}
 	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Broken: c.broken, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
@@ -14583,13 +14583,22 @@ func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label
 	c.addCold(amd64Cold{kind: amd64ColdAddAlongMarking, l0: marked, l1: done, v: v, add: add})
 	// The length, then the shape, which has the key, then the value, at
 	// the old length times a value's size, 16.
-	c.a.MovRR(scratchC, scratchB)
-	c.a.OpImm(amd64.Add, scratchB, 1, true)
-	c.a.Store32(o, c.enc.ObjectPropsLen, scratchB)
-	c.storeImm(o, c.enc.ObjectShape, uint64(add.Next), scratchB)
-	c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
-	c.a.Load(scratchB, o, c.enc.ObjectProps)
-	c.a.Op(amd64.Add, scratchC, scratchB, true)
+	if c.insideAdd(add) {
+		// The place is the shape's to say: past From's properties, in the
+		// object.
+		c.a.OpImm(amd64.Add, scratchB, 1, true)
+		c.a.Store32(o, c.enc.ObjectPropsLen, scratchB)
+		c.storeImm(o, c.enc.ObjectShape, uint64(add.Next), scratchB)
+		c.a.Lea(scratchC, o, c.enc.ObjectRoom+(add.Slot-1)*c.enc.ValueSize)
+	} else {
+		c.a.MovRR(scratchC, scratchB)
+		c.a.OpImm(amd64.Add, scratchB, 1, true)
+		c.a.Store32(o, c.enc.ObjectPropsLen, scratchB)
+		c.storeImm(o, c.enc.ObjectShape, uint64(add.Next), scratchB)
+		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+		c.a.Load(scratchB, o, c.enc.ObjectProps)
+		c.a.Op(amd64.Add, scratchC, scratchB, true)
+	}
 	// The pointer word first: making a lazy value's number word may use
 	// xScratch1.
 	c.a.MovQFromX(scratchB, xScratch1)
@@ -14666,10 +14675,31 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 			}
 		}
 		p := c.gpr(v.Args[0], scratchA)
-		c.a.Load(scratchA, p, c.enc.ObjectProps)
 		// A write that compares another live cell needs the address.
 		// Other monomorphic accesses carry the slot displacement.
-		if !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v) {
+		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v)
+		if c.insideDep(uintptr(v.Const.Bits)) {
+			// In the object, whose shape says so.
+			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
+			if c.pairedCell(v) || c.tableCell(v) {
+				// What reads the cell knows its slot from the table's start.
+				c.a.Lea(scratchA, p, c.enc.ObjectRoom)
+				c.a.Bind(found)
+				return int32(v.Index) * c.enc.ValueSize
+			}
+			if slot {
+				if p != scratchA {
+					c.a.MovRR(scratchA, p)
+				}
+				c.a.Bind(found)
+				return at
+			}
+			c.a.Lea(scratchA, p, at)
+			c.a.Bind(found)
+			return 0
+		}
+		c.a.Load(scratchA, p, c.enc.ObjectProps)
+		if slot {
 			c.a.Bind(found)
 			return int32(v.Index) * c.enc.ValueSize
 		}
@@ -15372,8 +15402,12 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 			c.cmpWord(scratchB, uint64(h.Shape))
 			miss(stale)
 		}
-		c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
-		c.a.OpImm(amd64.Add, scratchA, k.Index*c.enc.ValueSize, true)
+		if k.Holders[0].Object == 0 && c.insideDep(k.Shape) {
+			c.a.OpImm(amd64.Add, scratchA, c.enc.ObjectRoom+k.Index*c.enc.ValueSize, true)
+		} else {
+			c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+			c.a.OpImm(amd64.Add, scratchA, k.Index*c.enc.ValueSize, true)
+		}
 		if i < ncases-1 {
 			c.a.Jmp(done)
 			c.a.Bind(next)

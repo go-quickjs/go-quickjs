@@ -52,6 +52,9 @@ type jitPropSrc interface {
 	// nil for a p the source does not know (jitChainCells).
 	protoCell(p *Object) *protoCell
 	protoNow(p *Object) *shape
+	// inside reports whether every object of s has its values in its own
+	// allocation (valuesInside), as the heap was as it was asked.
+	inside(s *shape) bool
 }
 
 // jitPropCtx is what of the asked feedback an answer is derived from: that
@@ -145,6 +148,8 @@ func (r *Runtime) jitStableCell(p *Object) *protoCell {
 }
 
 func (l jitPropLive) protoNow(p *Object) *shape { return p.shape }
+
+func (l jitPropLive) inside(s *shape) bool { return s.valuesInside() }
 
 func (l jitPropLive) ctx() jitPropCtx {
 	fb := l.f.fb
@@ -280,6 +285,8 @@ func (d *jitPropData) protoCell(*Object) *protoCell { return nil }
 
 func (d *jitPropData) protoNow(*Object) *shape { return nil }
 
+func (d *jitPropData) inside(*shape) bool { return false }
+
 // jitPropDataSrc is a snapshot's property data as the worker's derive
 // reads it, with the chains' cells and prototypes' layouts its gathers
 // took, which the root holds for every node of the snapshot
@@ -292,6 +299,8 @@ type jitPropDataSrc struct {
 func (d jitPropDataSrc) protoCell(p *Object) *protoCell { return d.root.chains[p] }
 
 func (d jitPropDataSrc) protoNow(p *Object) *shape { return d.root.protoNow[p] }
+
+func (d jitPropDataSrc) inside(s *shape) bool { return d.root.inside[s] }
 
 func (d *jitPropData) ctx() jitPropCtx { return d.x }
 
@@ -434,6 +443,7 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 		}
 	}
 	d.gatherChains(s.root.jitSnapRoot, r)
+	d.gatherInside(s.root.jitSnapRoot)
 	// Accessor and StringProperty where they may answer (askedAt), once
 	// the caches the feedback makes of its own and the additions are
 	// taken, which the answers read of the heap as the asking at the PCs
@@ -506,6 +516,52 @@ func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
 	}
 	for _, p := range all {
 		root.protoNow[p] = p.shape
+	}
+}
+
+// gatherInside takes, for the worker's jitInsideShapes, whether each layout
+// the copied caches and the learned sites have of an object's own property,
+// or of one given another, keeps its objects' values in them
+// (valuesInside), into root: a worker does not read a layout's mark, which
+// the runtime's goroutine writes.
+func (d *jitPropData) gatherInside(root *jitSnapRoot) {
+	note := func(s *shape) {
+		if s == nil || s.unique || s.loose {
+			return
+		}
+		if _, ok := root.inside[s]; ok {
+			return
+		}
+		if root.inside == nil {
+			root.inside = map[*shape]bool{}
+		}
+		root.inside[s] = s.valuesInside()
+	}
+	cache := func(c *propCache) {
+		if c != nil && c.shape != noShape && (c.p1 == nil || c.next != nil) {
+			note(c.shape)
+		}
+	}
+	for i := range d.ic {
+		cache(&d.ic[i])
+	}
+	for _, c := range d.lit {
+		cache(c.c)
+	}
+	for _, c := range d.known {
+		cache(c.c)
+	}
+	for i := range d.poly {
+		p := &d.poly[i]
+		for j := range p.cases {
+			cache(&p.cases[j])
+		}
+		for j := range p.adds {
+			note(p.adds[j].from)
+		}
+	}
+	for i := range d.cells {
+		note(d.cells[i].from)
 	}
 }
 

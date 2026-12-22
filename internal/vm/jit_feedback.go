@@ -380,7 +380,34 @@ func jitPropertyOf(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback) (
 	if ok && !site.Megamorphic {
 		jitChainCells(&site, src, fb)
 	}
+	if ok {
+		jitInsideShapes(&site, src)
+	}
 	return site, ok
+}
+
+// jitInsideShapes says of site's own properties and additions which of
+// their shapes keep every object's values in the object
+// (ssa.PropertySite's Inside, PropertyAdd's), as src has it.
+func jitInsideShapes(site *ssa.PropertySite, src jitPropSrc) {
+	as := func(x uintptr) *shape { return *(**shape)(unsafe.Pointer(&x)) }
+	own := func(s uintptr, h ssa.Holder) {
+		if s != 0 && h.Object == 0 && src.inside(as(s)) {
+			site.Inside = append(site.Inside, s)
+		}
+	}
+	if site.Primitive == 0 {
+		own(site.Shape, site.Holders[0])
+	}
+	for i := range site.Cases {
+		own(site.Cases[i].Shape, site.Cases[i].Holders[0])
+	}
+	if a := site.Add; a != nil {
+		a.Inside = src.inside(as(a.From))
+	}
+	for _, a := range site.Adds {
+		a.Inside = src.inside(as(a.From))
+	}
 }
 
 // jitChainCells gives each prototype chain of site -- its holders, its

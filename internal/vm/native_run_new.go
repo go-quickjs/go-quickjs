@@ -331,7 +331,10 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 	}
 	if root == nil {
 		root = r.shapes.ctorRoot(fd, proto)
-		room = root.roomFor(room)
+		if fd.ctorKind == ctorDerived {
+			root.noteBuilt(fd, 0)
+		}
+		room = root.roomFor(fd)
 	}
 	// Past the frame record's two registers (nativeRecord).
 	wb := r.stackTop + bytecode.RFrameRecRegs

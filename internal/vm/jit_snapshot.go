@@ -84,10 +84,13 @@ type jitSnapRoot struct {
 	// (jitPropData's gatherChains, jitPropDataSrc).
 	chains   map[*Object]*protoCell
 	protoNow map[*Object]*shape
-	gained   jitSnapLists
-	spans    []jitSnapSpan
-	uses     []jitSnapUse
-	bad      bool
+	// inside is whether each layout the gathers met keeps its objects'
+	// values in them (gatherInside).
+	inside map[*shape]bool
+	gained jitSnapLists
+	spans  []jitSnapSpan
+	uses   []jitSnapUse
+	bad    bool
 	// nodes are the snapshots whose gathers ran, the root's first, in the
 	// order they ran: what finish goes through, in an order of the
 	// program's, not a map's.

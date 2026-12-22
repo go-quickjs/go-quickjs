@@ -74,7 +74,7 @@ func polyRoot[_ any](t *shapeTree) *shape {
 func newPolyObject[_ any](p *Object, n int) *Object {
 	root := polyRoot[struct{}](p.shape.tree)
 	if root == nil {
-		return newShapedLiteral(rootFor(ClassObject, p), ClassObject, n)
+		return newRoomyObject(rootFor(ClassObject, p), ClassObject, n)
 	}
 	p.flags |= objProtoMet
 	o := newShapedLiteral(root, ClassObject, n+1)
@@ -127,7 +127,7 @@ func newOrdinary[_ any](fd *funcData, root *shape, proto *Object, n int) *Object
 			}
 		}
 	}
-	return newShapedLiteral(root.orRoot(ClassObject, proto), ClassObject, n)
+	return newRoomyObject(root.orRoot(ClassObject, proto), ClassObject, n)
 }
 
 // polySetProto is setProto for o, whose prototype is in its table, or, for

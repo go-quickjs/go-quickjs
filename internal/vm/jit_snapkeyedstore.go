@@ -117,6 +117,7 @@ func (k jitKeyedSrc) ctx() jitPropCtx                                       { re
 // compared (jitChainCells).
 func (k jitKeyedSrc) protoCell(*Object) *protoCell { return nil }
 func (k jitKeyedSrc) protoNow(*Object) *shape      { return nil }
+func (k jitKeyedSrc) inside(*shape) bool           { return false }
 
 func (k jitKeyedSrc) cellAdd(c *propCache) (jitDeepAdd, bool) {
 	for i := range k.d.cells {

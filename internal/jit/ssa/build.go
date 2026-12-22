@@ -3959,6 +3959,10 @@ type PropertySite struct {
 	// receiver's word, as it tells them from the objects' cases.
 	Primitive      Primitive
 	PrimitiveCases []PropertySite
+	// Inside are those of Shape's and Cases' shapes, of objects that have
+	// the property themselves, whose every object has its values in its own
+	// allocation (Func's Inside).
+	Inside []uintptr
 }
 
 // unfed reports whether the property operation at pc has a site that
@@ -4013,6 +4017,10 @@ type PropertyAdd struct {
 	// constraints: their class's prototype, its superclass's,
 	// Constraint's, Object's).
 	More []Holder
+	// Inside says that every object of From has its values in its own
+	// allocation (Func's Inside), which one given a property in the room
+	// it has keeps.
+	Inside bool
 }
 
 // Chain is the add's prototype chain, object by object, its end after the
@@ -4831,6 +4839,12 @@ func (b *builder) property(pc int) (PropertySite, bool) {
 	s, ok := b.propertyAt(pc)
 	if s == nil {
 		return PropertySite{}, false
+	}
+	for _, sh := range s.Inside {
+		if b.f.Inside == nil {
+			b.f.Inside = map[uintptr]struct{}{}
+		}
+		b.f.Inside[sh] = struct{}{}
 	}
 	return *s, ok
 }

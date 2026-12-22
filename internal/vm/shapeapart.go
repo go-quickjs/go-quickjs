@@ -87,6 +87,9 @@ func markApart[_ any](s *shape, why apartWhy) {
 	}
 	news := !s.isApart()
 	s.apart = true
+	if s.side != nil && s.side.inside != nil {
+		insideBroken[struct{}](s)
+	}
 	if news && s.tree != nil {
 		s.tree.stats.Apart[why]++
 	}

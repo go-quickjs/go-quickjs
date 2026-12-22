@@ -567,6 +567,9 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 			return false
 		}
 		a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+		if a.IsObject() && a.Object().class == ClassObject && jitGrowBreaks(a.Object(), 1) {
+			return false
+		}
 		switch op {
 		case bytecode.RDefineGetter, bytecode.RDefineSetter, bytecode.RClassGetter, bytecode.RClassSetter:
 			// An accessor's half, a literal's or a class's, as

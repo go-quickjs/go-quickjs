@@ -51,6 +51,9 @@ type SSACode struct {
 	// cells are mir's Code's Cells (Cells): past the fields above, which
 	// it moved none of.
 	cells []uintptr
+	// inside is mir's Code's Inside, and insideCases its InsideCases.
+	inside      []uintptr
+	insideCases [2]int32
 	// broken is mir's Code's Broken.
 	broken *[2]uint32
 	// frame is mir's Code's Frame: the frame's layout, its header words'
@@ -123,7 +126,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 	for pc, off := range c.Entries {
 		entries[pc] = int32(off)
 	}
-	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, broken: c.Broken, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
+	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, broken: c.Broken, inside: c.Inside, insideCases: c.InsideCases, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
 		calls: c.Calls, goCalls: c.GoCalls, homes: c.EntryHomes, frame: c.Frame}
 	if len(c.EntryHomes) != 0 {
 		enc := c.Encoding()
@@ -298,6 +301,25 @@ func (s *SSACode) Cells() []uintptr {
 		return nil
 	}
 	return s.cells
+}
+
+// Inside are the shapes s's code takes every object of to have its values
+// in its own allocation (mir's Code.Inside): the install lists it on each.
+// InsideCases counts its cases that do, and those that load where the
+// values are.
+func (s *SSACode) Inside() []uintptr {
+	if s == nil {
+		return nil
+	}
+	return s.inside
+}
+
+// InsideCases is Inside's count.
+func (s *SSACode) InsideCases() (direct, loaded int) {
+	if s == nil {
+		return 0, 0
+	}
+	return int(s.insideCases[0]), int(s.insideCases[1])
 }
 
 // Broken is what s's code asks after its calls, of a compile that has it ask

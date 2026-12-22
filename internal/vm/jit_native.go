@@ -5788,7 +5788,13 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc in
 	} else if w.Op() == bytecode.RNewClass {
 		err = r.linkClass(a, b)
 	} else if a.IsObject() && !b.IsNullish() {
-		err = r.copyDataProps(a.Object(), b)
+		t := a.Object()
+		from, n := t.shape, int(t.valn)
+		if err = r.copyDataProps(t, b); err == nil && b.IsObject() && t.class == ClassObject && jitCopyPlain(b.Object()) {
+			// One refused for the code it would have broken
+			// (jitApartBreaks), made without a frame from the next on.
+			r.jitCopyLearn(t, b.Object(), from, n)
+		}
 	}
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {

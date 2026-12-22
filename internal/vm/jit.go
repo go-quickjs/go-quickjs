@@ -2508,6 +2508,12 @@ type jitState struct {
 	// context's In is an address (abi.Context). Last, as tailGiven.
 	inBlocks [][]abi.InWords
 	rtIn     abi.InWords
+	// insideRelied counts the layouts code relied on every object of
+	// having its values in it, insideBroken those of them an object of
+	// which then had not, and insideDirect and insideLoaded the cases of
+	// the installed code's operations that so load no pointer to the
+	// values, and that do (JITInsideCounts).
+	insideRelied, insideBroken, insideDirect, insideLoaded uint64
 	// inLeft are the calls whose callees the handlers run of code a broken
 	// dependency has made invalid since (jitInLeave).
 	inLeft []jitInLeft

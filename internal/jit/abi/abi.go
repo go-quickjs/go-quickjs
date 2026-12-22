@@ -2672,7 +2672,11 @@ type Encoding struct {
 	// ObjectShape.
 	ObjectShape, ObjectProps, ShapeKeys, KeySize, PropertyKey, PropertyFlags int32
 	ObjectPropsLen, ObjectPropsCap                                           int32
-	ShapeProto                                                               int32
+	// ObjectRoom is where the room an ordinary object carries for its
+	// values starts in the object, where ObjectProps points while it holds
+	// them (ssa.Func's Inside); 0 where code never relies on it.
+	ObjectRoom int32
+	ShapeProto int32
 	// ShapeNum is the offset of a shape's number, a uint32, which the
 	// caches hash a shape by (MegaSet).
 	ShapeNum int32

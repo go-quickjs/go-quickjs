@@ -7199,10 +7199,11 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 			// feedback met the five before it left native code
 			// (jitFeedMega), the four inlined still and the fifth's 80
 			// through its link, the call's miss (polyThrough's generic
-			// call). Never leaving native code.
+			// call), or the fifth inlined in one of the four's place, whose
+			// 80 and 10 go through it. Never leaving native code.
 			e := entry("poly")
-			if n, h := calledNatively()-polyCalls, e.ssaStats.hosts-polyHosts; n != 440 && n != 80 || h != 0 {
-				t.Fatalf("poly, past four functions, called its callees natively %d times of 440 (or the fifth's 80), left native code %d times; not inlined at %v", n, h, e.notInline)
+			if n, h := calledNatively()-polyCalls, e.ssaStats.hosts-polyHosts; n != 440 && n != 80 && n != 90 || h != 0 {
+				t.Fatalf("poly, past four functions, called its callees natively %d times of 440 (or one's 80 or 90), left native code %d times; not inlined at %v", n, h, e.notInline)
 			}
 		}
 	}

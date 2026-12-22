@@ -294,6 +294,11 @@ type shapeSide struct {
 	// nothing more holds not, and a sweep, which makes more's transitions
 	// weak, clears it with them; one taken again sets it again (addMore).
 	rec *shape
+	// inside is, on a shared layout, the compiled code that relies on its
+	// objects, or on those of the layouts grown from it, having their
+	// values in their allocations (insideDeps), until one of them does not
+	// (shapeapart.go).
+	inside *insideDeps
 }
 
 // protoCell is a prototype chain's validity cell, as V8's: valid while no
@@ -969,8 +974,9 @@ func (t *shapeTree) ctorRoot(fd *funcData, proto *Object) *shape {
 	return s
 }
 
-// maxSlack is the ordinary inline capacity limit outside learned {} sites; room
-// for more is a table of its own, made at that size (newLiteralObject).
+// maxSlack is the most room an object of a site that is learned nothing of
+// is made with in newShapedLiteral's allocations; room for more is made by
+// newWideLiteral.
 const maxSlack = 8
 
 // maxRoom is the most room a layout's objects are made with, V8's most
@@ -1003,46 +1009,147 @@ func (s *shape) root() *shape {
 // noteGrowth records, on the root of a shared layout, that an object of it
 // came to need n properties' room.
 func (s *shape) noteGrowth(n int) {
-	if s == nil || s.unique || s.loose {
-		return
-	}
-	if root := s.root(); n > int(root.slack) && root.rootClass != emptyRootClass {
-		// Past maxSlack the room is a table of the object's own, made at
-		// that size: none is carried and outgrown. The realm's root for
-		// {} keeps the room it was made with (emptyLiteralRoom).
-		root.slack = uint8(min(n, maxRoom))
+	if s != nil && !s.unique && !s.loose {
+		s.root().growRoom(n)
 	}
 }
 
-// roomFor is the room an object of constructor root is made with, its body
-// counting thisProps properties of this (bytecode.Function's ThisProps):
-// as many as it counted, or that its objects came to need; once its first
-// objects are built, what they used (noteBuilt), as V8 sizes a
-// constructor's objects by the expected properties until slack tracking
-// has measured them.
-func (root *shape) roomFor(thisProps int) int {
-	if root == nil {
-		return thisProps
+// growRoom gives the objects made of root from now on room for n
+// properties, which one of its objects came to need, up to roomLimit.
+func (root *shape) growRoom(n int) {
+	if n = min(n, root.roomLimit()); n > int(root.slack) {
+		root.slack = uint8(n)
 	}
-	if root.tracked() {
+}
+
+// roomLimit is the most room the objects made of root may come to be made
+// with: maxRoom, and less or none for some roots.
+//
+//   - The realm's root for {} keeps the room it was made with
+//     (emptyLiteralRoom).
+//   - A class's root for a prototype sizes only the objects Object.create
+//     makes (newCreated), which no site tells apart: up to maxSlack. That
+//     of another class than Object sizes none.
+//   - A constructor's room, once settled (noteBuilt), grows to spareRoom
+//     past what its first objects used, or to maxSlack: room for what most
+//     are given later, by other code than built them, which each had
+//     outgrown in turn, its values allocated a second time; and not for all
+//     that one of them, a table of names say, came to, which every later
+//     one was then made with -- Octane's Typescript, 55,000 objects of nine
+//     properties each with room for 78, 60 MB of it never filled. V8's
+//     instance size does not grow once its slack tracking has ended; what
+//     an object is given past it is stored out of the object, as here.
+func (root *shape) roomLimit() int {
+	switch {
+	case root.rootClass == emptyRootClass, root.generic && root.rootClass != ClassObject:
+		return 0
+	case root.generic:
+		return maxSlack
+	case root.tracked():
+		return min(max(int(root.used)+spareRoom, maxSlack), maxRoom)
+	}
+	return maxRoom
+}
+
+// roomFor is the room an object of constructor root is made with, by the
+// constructor of fd: what its first objects came to need, once they are
+// built (noteBuilt), and until then what fd's body and those of the classes
+// it extends name, and spareRoom (firstRoom), as V8 sizes a constructor's
+// objects by the expected properties and some to spare until slack tracking
+// has measured them.
+func (root *shape) roomFor(fd *funcData) int {
+	if root != nil && root.tracked() {
 		return int(root.slack)
 	}
-	return max(thisProps, int(root.slack))
+	return firstRoom[struct{}](root, fd)
+}
+
+// spareRoom is the room to spare that a constructor's first slackTracking
+// objects are made with past what is expected of them, as many as V8 adds
+// (JSFunction::CalculateExpectedNofProperties): no count says what a method
+// the constructor calls, a field's initializer or the code that made the
+// object gives it. An object that outgrows its room has its values in a table
+// of its own, and its layout is apart for good (shapeapart.go), so that the
+// first ones must not. V8 then takes the room no object used back from the
+// first ones too; an allocation here keeps it. It is also the most a settled
+// room grows (growRoom), which V8's does not.
+const spareRoom = 8
+
+// firstRoom is roomFor before root's first objects are built, or without a
+// root, which has nothing to settle: what fd's body names.
+//
+//go:noinline
+func firstRoom[_ any](root *shape, fd *funcData) int {
+	n := int(fd.closure.fn.ThisProps)
+	if root == nil {
+		return n
+	}
+	if fd.ctorKind == ctorDerived {
+		// Its object is made before super() runs the parent's body, for
+		// both to fill.
+		for c := fd.superCtor(); c != nil && n < maxRoom; {
+			if c = c.proto(); c == nil {
+				break
+			}
+			p := c.fn()
+			if p == nil || p.closure == nil {
+				break
+			}
+			n += int(p.closure.fn.ThisProps)
+			if p.ctorKind != ctorDerived {
+				break
+			}
+		}
+	}
+	return min(max(n, int(root.slack))+spareRoom, maxRoom)
 }
 
 // noteBuilt records, on a constructor's root, that one of its objects was
-// built with n properties; after slackTracking of them, its objects' room
-// is the most any had, which a body counting more than it assigns -- a
-// property in each branch of a switch -- would otherwise have given every
-// object.
-func (root *shape) noteBuilt(n int) {
+// built with n properties, by the constructor of fd. After slackTracking of
+// them its objects' room is settled: the most any had, or has come to since,
+// by the deepest layout grown from the root (V8's
+// Map::ComputeMinObjectSlack), up to the room the first were made with. A
+// body counting more than it assigns -- a property in each branch of a
+// switch -- would otherwise have given every object the room for all.
+func (root *shape) noteBuilt(fd *funcData, n int) {
 	if root == nil || root.tracked() {
 		return
 	}
+	noteFirst[struct{}](root, fd, n)
+}
+
+// noteFirst is noteBuilt before the room is settled. A derived class's
+// construction calls it with none as it makes its object, whose
+// constructors have yet to run.
+//
+//go:noinline
+func noteFirst[_ any](root *shape, fd *funcData, n int) {
 	root.used = uint8(max(int(root.used), min(n, maxRoom)))
-	if root.built++; root.tracked() {
-		root.slack = root.used
+	if int(root.built)+1 >= slackTracking {
+		root.slack = uint8(max(int(root.used), min(root.deepest(), firstRoom[struct{}](root, fd))))
 	}
+	root.built++
+}
+
+// deepest is the most properties of the layouts s's objects, s a
+// constructor's root, came to: those grown from s, or, where another root is
+// its prototype's kept one (keptCtorRoot), from the kept one's child that s's
+// first transition is (ctorChild) -- not all grown from the kept one, which
+// other constructors of the prototype's objects come to: a class made as
+// TypeScript's __extends makes one has for its prototype an object
+// constructed on its parent's, whose methods, ten or twenty, had counted as
+// what the parent's instances need. Of those a sweep has made weak it finds
+// the ones along the first transitions (firstTransition) alone: an object
+// of another that outgrows the room notes it (outgrowProps).
+func (s *shape) deepest() int {
+	n := 0
+	for ; s != nil; s = s.firstTransition() {
+		n = max(n, int(s.n))
+		for _, c := range s.more {
+			n = max(n, c.deepest())
+		}
+	}
+	return n
 }
 
 // tracked says, on a constructor's root, that slackTracking of its objects

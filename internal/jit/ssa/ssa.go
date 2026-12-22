@@ -1626,6 +1626,14 @@ type Func struct {
 	// no-elements protector.
 	NoElements  bool
 	sharedElems []sharedElemEntry
+	// Inside are the shapes the sites named whose every object has its
+	// values in its own allocation, at a place the shape and the
+	// property's position settle (abi.Encoding's ObjectRoom), so that the
+	// code need not load where they are: what V8's map says of its
+	// in-object properties. It holds until the VM gives an object of the
+	// shape a table of its own, which breaks the code that relied on it
+	// (mir's Code.Inside).
+	Inside map[uintptr]struct{}
 	// CellsBack says the cells of the code's captured locals, which a
 	// native call's frame takes from CellsPool at its entries (GoCells),
 	// CellsCount of them, go back to the pool once it returns natively:

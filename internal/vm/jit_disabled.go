@@ -46,11 +46,26 @@ func elemsBroken[_ any](*Object) {}
 // none without it (protoCell's deps).
 type jitDeps struct{}
 
+// insideDeps is the code that relies on a layout's objects having their
+// values in them, which only the JIT's code does.
+type insideDeps struct{}
+
+// insideBroken is never called without the JIT: no layout has code.
+func insideBroken[_ any](*shape) {}
+
+// JITInsideCounts are none without the JIT.
+func (*Runtime) JITInsideCounts() (relied, broken, direct, loaded uint64) { return }
+
 // cellBroken is never called without the JIT: no cell has code.
 func cellBroken[_ any](*jitDeps) {}
 
 // jitBreaksCode reports no code broken without the JIT: there is none.
 func jitBreaksCode(*Object) bool { return false }
+
+// jitApartBreaks and jitAddApart report the same of a layout no code relies
+// on.
+func jitApartBreaks(*shape) bool          { return false }
+func jitAddApart(*Object, shapeEdge) bool { return false }
 
 // The memory meter names these types; builds without the JIT have none.
 type jitState struct{}

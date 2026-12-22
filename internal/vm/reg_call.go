@@ -1240,7 +1240,7 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 		// body stores: the site's to construct with from now on.
 		regCtorNote(&calls[site], o, cl, rc)
 	}
-	obj := newOrdinary[struct{}](fd, root, proto, root.roomFor(int(cl.fn.ThisProps)))
+	obj := newOrdinary[struct{}](fd, root, proto, root.roomFor(fd))
 	this := Obj(obj)
 	if err := r.initInstanceElements(o, this); err != nil {
 		return Undefined, err
@@ -1249,7 +1249,7 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 		// A body that only stores its parameters in this, without a frame
 		// where leafCall can.
 		if _, done := r.leafCall(cl, obj, args); done {
-			root.noteBuilt(int(obj.valn))
+			root.noteBuilt(fd, int(obj.valn))
 			return this, nil
 		}
 	}
@@ -1258,7 +1258,7 @@ func (r *Runtime) regConstruct(calls []regCallCache, site uint16, callee Value, 
 	if err != nil {
 		return Undefined, err
 	}
-	root.noteBuilt(int(obj.valn))
+	root.noteBuilt(fd, int(obj.valn))
 	if res.IsObject() {
 		return res, nil
 	}
@@ -1372,13 +1372,15 @@ func (r *Runtime) regCtorThis(e *regCallCache, fd *funcData) *Object {
 	if root != nil {
 		if root.tracked() {
 			if fd.closure.sharedProtos {
-				return newShapedLiteral(root, ClassObject, int(root.slack))
+				return newRoomyObject(root, ClassObject, int(root.slack))
 			}
 		} else if fd.ctorKind != ctorDerived {
 			return nil
+		} else {
+			root.noteBuilt(fd, 0)
 		}
 	}
-	return newOrdinary[struct{}](fd, root, proto, root.roomFor(int(fd.closure.fn.ThisProps)))
+	return newOrdinary[struct{}](fd, root, proto, root.roomFor(fd))
 }
 
 // regThisBinding is the this binding of a derived constructor's frame,

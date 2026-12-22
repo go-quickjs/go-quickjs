@@ -171,7 +171,8 @@ func TestApartLayoutKinds(t *testing.T) {
 		{"room outgrown", "function f() { const o = { a: 1 }; o.b = 1; o.c = 2; o.d = 3; return o } f()", true, apartGrown},
 		{"a prototype kept in the table", "o = {}; for (let i = 0; i < 5; i++) o['k' + i] = i; const p = new Object; Object.setPrototypeOf(p, {}); p", true, apartGrown},
 		{"reserved", "const from = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }; ({ ...from })", true, apartReserved},
-		{"made wide", "({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 })", true, apartMade},
+		{"made wide", "({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 })", false, 0},
+		{"made wider than an allocation has room for", "function W() {" + thisProps(79) + "} new W", true, apartMade},
 		{"the last key deleted", "function g() { const o = { a: 1 }; o.b = 1; o.c = 2; delete o.c; return o } g()", true, apartGrown},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -213,13 +214,13 @@ func TestApartLayoutsReached(t *testing.T) {
 	}{
 		{name: "a cached transition outgrows the room", after: "p0",
 			before: `function P() { this.a = 1 } function b(o) { o.b = 1 }
-				var p0 = new P, p1 = new P; p1.c = 1; p1.d = 1; p1.e = 1;
+				for (let i = 0; i < 7; i++) new P; var p0 = new P, p1 = new P; p1.c = 1; p1.d = 1; p1.e = 1;
 				for (let i = 0; i < 4; i++) b(new P); var p2 = new P; b(p2); b(p0)`},
 		{name: "emptied, then given a prototype", after: "o",
 			before: `var o = {}; for (let i = 0; i < 7; i++) o["k" + i] = i; for (let i = 6; i >= 0; i--) delete o["k" + i];
 				var p = { q: 1 }; Object.create(p); Object.setPrototypeOf(o, p); for (let i = 0; i < 7; i++) o["k" + i] = i`},
 		{name: "a second constructor's root", after: "wide",
-			before: `function A() { this.x = 1 } function B(n) { this.x = 1; if (n) for (let i = 0; i < 12; i++) this["k" + i] = i }
+			before: `function A() { this.x = 1 } function B(n) { this.x = 1; if (n) for (let i = 0; i < 90; i++) this["k" + i] = i }
 				B.prototype = A.prototype; var a = new A; new B(1); for (let i = 0; i < 7; i++) new B; var wide = new B(0)`},
 		{name: "off a dropped layout", sweep: true, after: "o",
 			before: `var warm = JSON.parse('{"warm":1}'); var o = JSON.parse('{"q1":1}');
@@ -299,4 +300,13 @@ func TestCheckApartFinds(t *testing.T) {
 	for _, s := range was {
 		s.apart = true
 	}
+}
+
+// thisProps is a constructor's body that gives its object n properties.
+func thisProps(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "this.p%d = 1; ", i)
+	}
+	return b.String()
 }

@@ -346,6 +346,11 @@ const topDeopts = "deoptimizations at sites past their bound"
 // -jitreport's shapes line gives, by why (vm.ShapeStats).
 var shapeCounters = []string{"layouts of their own: full tree", "layouts of their own: too deep", "layouts of their own: past a fanout", "layouts of their own: dictionaries"}
 
+// insideCounters are the counts of the layouts compiled code relied on for
+// their objects' values being inside them, and of its properties' cases
+// (vm's JITInsideCounts).
+var insideCounters = []string{"layouts relied on", "layouts relied on that broke", "property cases without the values' pointer", "property cases with it"}
+
 // A report is what one run's output and tier trace say.
 type report struct {
 	missing   bool     // no run was made
@@ -389,6 +394,7 @@ var (
 	reUnwound   = regexp.MustCompile(`^  jit: levels Go unwound run as frames of the native loop: (\d+) finished, (\d+) resumed`)
 	reTopDeopts = regexp.MustCompile(`^  jit: (\d+) deoptimizations at sites past their bound`)
 	reShapes    = regexp.MustCompile(`^  shapes: (\d+) objects given a layout of their own by a full tree; by their own: (\d+) too deep, (\d+) past a fanout, (\d+) dictionaries`)
+	reInside    = regexp.MustCompile(`^  jit: (\d+) layouts relied on for values inside their objects, (\d+) of them broken; (\d+) cases of properties compiled without the values' pointer, (\d+) with it`)
 	reJudged    = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
 	reGather    = regexp.MustCompile(`^  jit tier: (\d+) callees not inlined: not gathered`)
 	reUsed      = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
@@ -476,6 +482,12 @@ func parseFile(b bench, path string) *report {
 		}
 		if m := reShapes.FindStringSubmatch(l); m != nil {
 			for j, k := range shapeCounters {
+				r.counters[k] += num(m[j+1])
+			}
+			continue
+		}
+		if m := reInside.FindStringSubmatch(l); m != nil {
+			for j, k := range insideCounters {
 				r.counters[k] += num(m[j+1])
 			}
 			continue
@@ -1054,6 +1066,7 @@ func table(w io.Writer) (crashed uint64) {
 	var all []flagRow
 	var notes []string
 	perSuite := map[string][]string{}
+	inside := map[string]*[4]uint64{} // by suite, the tip's insideCounters
 	for _, b := range benches {
 		base, tip := parse(b, "base", 1), parse(b, "tip", 1)
 		for _, side := range []struct {
@@ -1078,6 +1091,12 @@ func table(w io.Writer) (crashed uint64) {
 			notes = append(notes, fmt.Sprintf("%s/%s: run with the tests whose names begin with its own", b.suite, b.name))
 		}
 		align(base, tip)
+		if inside[b.suite] == nil {
+			inside[b.suite] = new([4]uint64)
+		}
+		for j, k := range insideCounters {
+			inside[b.suite][j] += tip.counters[k]
+		}
 		rows := flags(b, base, tip)
 		noise := map[string]bool{}
 		for _, label := range []string{"base", "tip"} {
@@ -1102,6 +1121,12 @@ func table(w io.Writer) (crashed uint64) {
 			// After align, the functions' deoptimizations compare by tip's lines.
 			perSuite[b.suite] = append(perSuite[b.suite], fmt.Sprintf("- %s: %s", b.name, c))
 		}
+	}
+	fmt.Fprintf(w, "\n## Layouts code relied on at the tip, for values inside their objects\n\n")
+	fmt.Fprintf(w, "| suite | relied on | broke | share | cases without the pointer | with it |\n|---|---:|---:|---:|---:|---:|\n")
+	for _, s := range slices.Sorted(maps.Keys(inside)) {
+		c := inside[s]
+		fmt.Fprintf(w, "| %s | %d | %d | %.1f%% | %d | %d |\n", s, c[0], c[1], 100*float64(c[1])/float64(max(c[0], 1)), c[2], c[3])
 	}
 	fmt.Fprintf(w, "\n## Runs that failed or printed an error\n\n")
 	if len(problems) == 0 {

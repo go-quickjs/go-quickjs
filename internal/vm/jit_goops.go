@@ -64,14 +64,18 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			return Undefined, false
 		}
 		if !src.IsObject() {
-			// A string's characters, or nothing.
+			// A string's characters, in t's record of its indices, or
+			// nothing.
+			if jitGrowBreaks(t, 1) {
+				return Undefined, false
+			}
 			return target, r.copyDataProps(t, src) == nil
 		}
 		o := src.Object()
 		if r.jitCopyFast(t, o) {
 			return target, true
 		}
-		if !jitCopyPlain(o) {
+		if !jitCopyPlain(o) || jitGrowBreaks(t, int(o.valn)+1) {
 			return Undefined, false
 		}
 		from, n := t.shape, int(t.valn)
@@ -102,6 +106,11 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 	case bytecode.OpSetProtoOf:
 		obj, val := args[0], args[1]
 		if obj.IsObject() {
+			if o := obj.Object(); o.class == ClassObject && (o.valc == 0 || o.flags&objInlineProps == 0) {
+				// Its table apart, now or as the prototype goes in it, at a
+				// layout that is not asked here (jitAddApart).
+				return Undefined, false
+			}
 			switch {
 			case val.IsObject():
 				obj.Object().setProto(val.Object())
@@ -117,6 +126,20 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		}
 		for _, k := range excluded {
 			if k.IsObject() {
+				return Undefined, false
+			}
+		}
+		if src.IsObject() {
+			o := src.Object()
+			if int(o.valn) <= maxSlack && !o.hasRecord() {
+				// No more names than an object's own allocation is made for.
+				if out, ok := r.restShaped(o, excluded); ok {
+					return Obj(out), true
+				}
+			}
+			if jitApartBreaks(rootFor(ClassObject, r.proto.object)) {
+				// More, a record, or one key after another: values apart, at
+				// a layout code may rely on (jitAddApart).
 				return Undefined, false
 			}
 		}
@@ -166,9 +189,12 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 			// An ordinary object's, as a literal's: CreateDataProperty of a
 			// key it has not, or has as a property it may redefine, defines
 			// it as defineOwnProp does (defineProperty's installProperty).
-			if i := o.findOwn(k); i < 0 || o.shape.keys[i].flags&propConfigurable != 0 {
+			if i := o.findOwn(k); (i < 0 || o.shape.keys[i].flags&propConfigurable != 0) && !jitGrowBreaks(o, 1) {
 				return obj, r.defineOwnProp(o, k, val, flags) == nil
 			}
+		}
+		if o.class == ClassObject && jitGrowBreaks(o, 1) {
+			return Undefined, false
 		}
 		ok, err := r.defineProperty(o, k, &propDesc{
 			value: val, hasValue: true,
@@ -194,6 +220,9 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		// The key's atom, which the call's word has in place of its name's
 		// index (the VM's NativeCalls).
 		key := Atom(in.A)
+		if e := (shapeEdge{key, propDefault}); key.IsIndex() && jitGrowBreaks(o, 1) || !key.IsIndex() && jitAddApart(o, e) {
+			return Undefined, false
+		}
 		if !key.IsIndex() {
 			// An index is the record's (ordelems.go), which defineOwnProp
 			// gives it.
@@ -371,8 +400,13 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 	if rec != nil {
 		n++
 	}
-	if int(t.valc) < n {
-		t.reserveTable(n)
+	if int(t.valc) < n || t.flags&objInlineProps == 0 {
+		if jitApartBreaks(e.to) {
+			return false
+		}
+		if int(t.valc) < n {
+			t.reserveTable(n)
+		}
 	}
 	for _, i := range e.slots {
 		t.appendVal(o.vals()[i])

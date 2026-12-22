@@ -91,6 +91,9 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 		}
 	}
 	ok := true
+	direct, loaded := e.code.InsideCases()
+	r.jit.insideDirect += uint64(direct)
+	r.jit.insideLoaded += uint64(loaded)
 	for _, u := range e.code.Cells() {
 		// A prototype chain's validity cell (jit.SSACode's Cells), which
 		// the compile's feedback took (jitChainCells) and the code keeps.
@@ -113,6 +116,21 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 		} else {
 			e.deps = append(e.deps, &re.proto.array.shape.side.elems.deps)
 		}
+	}
+	for _, u := range e.code.Inside() {
+		// A layout whose every object has its values in its allocation,
+		// where the code takes them (shapeapart.go).
+		s := *(**shape)(unsafe.Pointer(&u))
+		if !s.valuesInside() {
+			ok = false
+			continue
+		}
+		d := r.insideOf(s)
+		if !d.relied {
+			d.relied = true
+			r.jit.insideRelied++
+		}
+		e.deps = append(e.deps, &d.deps)
 	}
 	for _, d := range e.deps {
 		if d.broken {
@@ -274,6 +292,158 @@ func (info *protoInfo) hasCode() bool {
 //go:noinline
 func cellBroken[_ any](d *jitDeps) {
 	d.r.jitDepsBreak(d, "chain")
+}
+
+// insideDeps is, on a layout's side, the code that takes every object of it
+// to have its values in its own allocation (shapeapart.go), and the layouts
+// grown from it, one key each, that such code depends on or that lead to
+// one it does: an object apart at a layout is apart at each it goes on to,
+// so that marking a layout breaks what depends on any past it, found
+// without a walk of the tree, whose transitions a sweep may hold weakly.
+// The list is weak, so that no layout lives by it.
+type insideDeps struct {
+	deps   jitDeps
+	relied bool
+	grown  []weak.Pointer[shape]
+}
+
+// insideOf is s's insideDeps, listed on those of the layouts it grew from,
+// each made where it is not yet: one that is has been listed.
+func (r *Runtime) insideOf(s *shape) *insideDeps {
+	side := sideOf[struct{}](s)
+	if side.inside == nil {
+		side.inside = &insideDeps{deps: jitDeps{r: r}}
+		for c := s; c.parent != nil; c = c.parent {
+			up := sideOf[struct{}](c.parent)
+			listed := up.inside != nil
+			if !listed {
+				up.inside = &insideDeps{deps: jitDeps{r: r}}
+			}
+			g := up.inside.grown
+			if len(g) == cap(g) {
+				g = slices.DeleteFunc(g, func(w weak.Pointer[shape]) bool { return w.Value() == nil })
+			}
+			up.inside.grown = append(g, weak.Make(c))
+			if listed {
+				break
+			}
+		}
+	}
+	return side.inside
+}
+
+// insideBroken breaks the code that takes the objects of s, or of a layout
+// grown from it, to have their values in them: an object of s has them in a
+// table of its own.
+//
+//go:noinline
+func insideBroken[_ any](s *shape) {
+	d := s.side.inside
+	s.side.inside = nil
+	r := d.deps.r
+	if d.relied && r.jit != nil {
+		r.jit.insideBroken++
+	}
+	r.jitDepsBreak(&d.deps, "values apart")
+	for _, w := range d.grown {
+		if c := w.Value(); c != nil && c.side != nil && c.side.inside != nil {
+			insideBroken[struct{}](c)
+		}
+	}
+}
+
+// hasCode reports whether code is listed on d, or on a layout grown from
+// d's: what marking d's layout apart would break.
+func (d *insideDeps) hasCode() bool {
+	if !d.deps.broken && slices.ContainsFunc(d.deps.code, func(c jitDepCode) bool { return c.e.Value() != nil }) {
+		return true
+	}
+	return slices.ContainsFunc(d.grown, func(w weak.Pointer[shape]) bool {
+		c := w.Value()
+		return c != nil && c.side != nil && c.side.inside != nil && c.side.inside.hasCode()
+	})
+}
+
+// A call of Go without a frame must not break its caller's code, which goes
+// on after it as it was (jitBreaksCode), so that one that would give a
+// layout code relies on its first object with a table apart is refused
+// before it changes anything, and made by the call with a frame. Each asks
+// one of these of the layout its object comes to: what it does later marks
+// a layout no code relies on, which breaks nothing.
+
+// jitApartBreaks reports whether marking s apart would break code: code
+// that relies on s, or on a layout grown from it.
+func jitApartBreaks(s *shape) bool {
+	return s != nil && s.side != nil && s.side.inside != nil && s.side.inside.hasCode()
+}
+
+// jitAddApart reports whether giving o a property by the edge e would.
+func jitAddApart(o *Object, e shapeEdge) bool {
+	s := o.shape
+	if s == nil || s.unique || s.loose || o.valn != o.valc && (o.flags&objInlineProps != 0 || o.valc == 0) {
+		// Of a layout of its own, or the property goes to the room o has.
+		return false
+	}
+	if s.marks&shapeDropped != 0 {
+		// It comes to a layout grown from another than s (canonicalShape).
+		return true
+	}
+	if c := s.peek(e); c != nil {
+		return jitApartBreaks(c)
+	}
+	if s.parent == nil && s.rootClass == ctorRootClass && s.proto != nil && s.proto.shape != nil && s.proto.shape.unique {
+		// Or to one grown from the root its prototype keeps (ctorChild).
+		for i := 0; ; i++ {
+			k := rootAt[struct{}](s.proto.shape, i)
+			if k == nil {
+				return false
+			}
+			if k != s && k.rootClass == ctorRootClass && k.tree == s.tree {
+				return jitApartBreaks(k)
+			}
+		}
+	}
+	return false
+}
+
+// jitGrowBreaks reports whether giving o n properties, of keys not said,
+// may.
+func jitGrowBreaks(o *Object, n int) bool {
+	s := o.shape
+	if s == nil || s.unique || s.loose || int(o.valn)+n <= int(o.valc) && o.flags&objInlineProps != 0 {
+		return false
+	}
+	return jitApartBreaks(s)
+}
+
+// peek is the shape of s's transition by e, held or weak, or nil, holding
+// no weak one again (transitionTo).
+func (s *shape) peek(e shapeEdge) *shape {
+	if s.next != nil {
+		if s.nextEdge() == e {
+			return s.next
+		}
+		if c := s.more[e.word()]; c != nil {
+			return c
+		}
+	}
+	if s.tree != nil {
+		if w, ok := s.tree.weakEdges[shapeEdgeKey{uintptr(unsafe.Pointer(s)), e.word()}]; ok {
+			return w.Value()
+		}
+	}
+	return nil
+}
+
+// JITInsideCounts is what compiled code relied on objects' values being in
+// them for: the layouts it did, those of them an object of which then had
+// its values apart, and the cases of its operations that load no pointer to
+// the values and those that do.
+func (r *Runtime) JITInsideCounts() (relied, broken, direct, loaded uint64) {
+	if s := r.jit; s != nil {
+		return s.insideRelied, s.insideBroken, s.insideDirect, s.insideLoaded
+	}
+	return
 }
 
 // jitLazyFrames sends each activation of e's code under way to Go where it

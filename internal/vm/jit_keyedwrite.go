@@ -136,6 +136,19 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 	if !store {
 		return true
 	}
+	if slot == nil && (obj.valn == obj.valc || obj.flags&objInlineProps == 0) {
+		// A record there is takes an index with no change of layout.
+		edge := shapeEdge{key, propDefault}
+		if key.IsIndex() && recordable(obj) {
+			edge = recordEdge
+		}
+		if (edge != recordEdge || !obj.hasRecord()) && jitAddApart(obj, edge) {
+			// An addition that takes obj's values out of it at a layout code
+			// relies on, which may be the code that asks: Go's call with a
+			// frame makes it, as above.
+			return false
+		}
+	}
 	// What createOwnProp adds to an ordinary object: an element of the
 	// dense storage it has, or a property, its keyed store past the soft
 	// limit making it a dictionary (shapeAdded), as setIndexed's does --

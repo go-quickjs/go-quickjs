@@ -1699,6 +1699,13 @@ What the work found that the architecture above does not yet place.
   callee's, the code given away from held -- is to be profiled and cut;
   a give native code makes itself, as in a native callee's frame, is the
   larger option.
+- **The stack walked at each call of Go while a function is due again.**
+  Open, sized only. Code due to be compiled again waits while a native
+  call of it has not returned (`regCalledBelow`), and that is asked at
+  every call of Go made meanwhile (`jitRegLearnedDueWith`), a walk of the
+  native levels each time. Over ten runs of a tool, Web Tooling's
+  typescript was so refused 2,920 times, buble 293 and postcss never. To
+  be asked once a budget instead.
 - **A large function compiled again for what its calls learned.** Open,
   sized only. Web Tooling's uglify-js compiles `collapse` (185 register
   instructions, one of the tool's largest compiles for what it inlines)
@@ -6822,7 +6829,7 @@ and cut differently for it.
   | A | **An element's class told once.** An element read or write tests its receiver's class again to tell an Array from a typed array, though its guard has just looked: at a site whose lattice met Arrays alone, a guard of an Array, which the facts, the numbering and the peeling already carry, and an access that tests none | fewer instructions on NavierStokes, Queens, Sieve and Crypto, no deoptimization more |
   | B1 | **c1 as a dependency: the promise.** A shape says whether every object of it has its values in its own allocation: a mark for "some may not", which a child shape inherits and which marks the shape's whole subtree. With it a checker, over the live heap, that no object breaks a promise its shape makes, and the counts | the checker clean over the package's tests, test262 with the JIT and Web Tooling before any code relies on a promise; the interpreter level |
   | B2 | **Reads, writes and adds by it**, the value at the object's address and an offset, the code listed on the shape, and invalidated, eagerly and lazily, as the mark is set | List, DeltaBlue, Richards and Bounce 4% faster or more; each way a promise breaks tested with a frame live across it |
-  | B3 | **Rooms**: a constructor's first seven objects made with room to spare, trimmed after as V8's slack tracking trims a map's, and an object of up to 78 values one allocation | the share of accesses it serves; Typescript's peak memory within 2% |
+  | B3 | **Rooms**: a constructor's first seven objects made with room to spare, trimmed after by a tracking like V8's slack tracking, and an object of up to 78 values one allocation | the share of accesses it serves; Typescript's peak memory within 2% |
   | C | **The global object's bindings as V8's property cells**: constant until a second write, folded or read with no check of the epoch, their code listed on the binding. A constant one stays out of the write caches, so its second write goes to Go, which invalidates | Richards and EarleyBoyer |
   | D | **int32 as a representation chosen by use** (below) | Crypto 15% and NavierStokes 8% faster; no compile phase a tenth slower |
   | E | **"Every element is a number"**, a promise over today's storage: a byte beside the class, kept by every store, going one way as V8's kinds do. A broken one reads a wrong number, never wrong memory, since a number's word always holds a double | the interpreter's array rows level |
@@ -6894,7 +6901,28 @@ and cut differently for it.
   where 40.5; every other program is level. What code still holds
   strongly of what a program made is the larger part of that subject:
   the closures its inlined calls were compiled for, 62 MB of Typescript's
-  live heap. B next.
+  live heap.
+
+  B landed: a layout says whether its objects hold their values, code
+  relies on it, and a constructor's first objects have room to spare
+  (internal/jit/README.md, "Values inside the object"). The promise broke
+  for 44 of the 9,064 layouts relied on in Web Tooling (0.5%) and 3 of 493
+  in Octane's PdfJS and Typescript (0.6%), over ten runs each, and in one
+  run for none in the V8 suite, Are We Fast Yet, ssr and the
+  micro-benchmarks. Of the cases compiled, those that load no table's
+  address are 98% in Are We Fast Yet, 90% in the V8 suite, 54% in Web
+  Tooling and 35% in Octane. Instructions: Bounce -4.4%, List -2.8%,
+  Richards -1.3%, DeltaBlue -0.9%, babylon -11%. Peak memory: Typescript
+  456 MB before, 462 after (the median of 40 runs a side, +1.2%), and from
+  -2.1 to +1.9% on Web Tooling's tools (10 runs a side).
+
+  Left open: a property site that has met more than four layouts keeps
+  filling, sixteen times at most, and each fill counts as a change its
+  function's compile waits after, where V8 changes such a site once, to
+  megamorphic. Objects of many properties now share layouts where each had
+  its own, so prepack has functions that wait so (defineNativeMethod, 3,140
+  runs in the interpreter over ten of the tool's), at a cost under 0.01% of
+  its instructions.
 
 ### Stage 7b: the backend
 
