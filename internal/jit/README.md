@@ -8926,7 +8926,9 @@ made -- and callees that keep their arguments (copied into the context's
 `Args`) are entered so too; a call the check refuses runs in place where
 Go would decline the code, or is Go's (`nativeJITCall`). Where a level
 the bridge entered leaves for Go -- an exit, a call of Go its code makes
-itself -- Go takes it over first (vm's `jitBridgeTake`), its frame made
+itself but one of an operation that reads its operands alone
+(`jitGoOperandsOnly`), which reads no frame and runs no script -- Go
+takes it over first (vm's `jitBridgeTake`), its frame made
 the handlers' then (`jitBridgeFrame`) where a call of it by the handlers
 has not made it already (nativegen's `levelFrame`, a call's frame made
 natively at its first `jitIn`; a level that keeps its arguments or is a

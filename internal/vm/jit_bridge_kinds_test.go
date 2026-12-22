@@ -395,7 +395,7 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 			if cfg.JIT && i == counted {
 				// The step's counts alone: no throw for Go to end, and
 				// every target learned at the site.
-				r.jit.bridgeTakes = [2]uint64{}
+				clear(r.jit.bridgeTakes[:])
 				clear(r.jit.jitInRefused[:])
 				r.jit.jitIns = 0
 			}

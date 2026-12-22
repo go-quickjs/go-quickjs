@@ -1727,6 +1727,23 @@ What the work found that the architecture above does not yet place.
   little for a function whose feedback arrives over so many calls. To be
   looked at: what spends the budget there, and what each of the compiles
   had learned that the one before it had not.
+- **Levels the bridge entered, taken at Go's calls.** In part. A call of
+  Go a level the handlers' bridge entered makes took the level over
+  (`jitBridgeTake`), some 2,000 instructions: 2,418,704 takes over Web
+  Tooling's 18 tools, each one process. An operation that reads its
+  operands alone takes nothing now (`jitGoOperandsOnly`: 1,583,174 of
+  those calls, keyed reads and searches most), which left 1,045,014
+  takes and cut Web Tooling's instructions 0.60% (Octane's 0.85%,
+  Typescript's 1.2%). Of the calls still taking: script functions'
+  about 30%, built-ins' 29% (`Function.prototype.call` about half),
+  instanceof 19%, property sets and gets through Go 11%, the poll 6%;
+  72% of them a native callee's of the level. Next, each step alone: a
+  level's work counted at its end with the poll's credit (`bridgeWork`
+  against `pollCredit`); a level's own calls of Go made with the level
+  untaken, its frame made where one is read; its native callees'
+  calls, which jitIn refuses meanwhile; then Go's entries of optimized
+  code by the bridge's way (JSEntry), about 1,700 instructions an entry
+  over 1.78 million entries.
 
 ## The stages
 

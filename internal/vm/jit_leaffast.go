@@ -66,6 +66,10 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	// (jitViewBack) -- after the status, at each return: not a deferred
 	// call, whose record had doubled the frame on every call of Go.
 	var view *abi.Context
+	// untaken: an operation that reads its operands alone, levels the
+	// bridge entered there, none of which it takes (jitGoTakes):
+	// jitHostCall's, which makes it so.
+	untaken := false
 	if r != nil && ctx.GoOp&abi.GoOpWindow != 0 {
 		// A built-in's call whose operands native code wrote to the
 		// callee's window, made here other than on it in place: read back
@@ -86,10 +90,12 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 			// the records did not reach them, the take made the levels'
 			// views, and the top's words are its view's, written back as
 			// the call returns.
-			r.jitBridgeTakeAll(ctx)
-			if r.jitRunViewsStand(ctx) {
-				ctx = r.jitTopView(ctx)
-				view = ctx
+			if untaken = !jitGoTakes(ctx.GoOp); !untaken {
+				r.jitBridgeTakeAll(ctx)
+				if r.jitRunViewsStand(ctx) {
+					ctx = r.jitTopView(ctx)
+					view = ctx
+				}
 			}
 		}
 	}
@@ -97,7 +103,7 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	// read itself (jitViewBackRun).
 	ok, host := false, false
 	switch op := ssa.GoOp(ctx.GoOp & 0xff); {
-	case r == nil || ctx.GoKeep == abi.NoKeep || r.jitTest.goCallWork != nil:
+	case r == nil || ctx.GoKeep == abi.NoKeep || r.jitTest.goCallWork != nil || untaken:
 		ok, host = jitHostCall(ctx), true
 	case op == ssa.GoAppend:
 		// A loop's string builder's s += x, the most frequent of them in

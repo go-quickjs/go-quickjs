@@ -391,6 +391,10 @@ type jitTestConfig struct {
 	// collection at each take of a level the bridge entered, before the
 	// take reads the level's entry: a test's runtime's.
 	gcAtTake bool
+	// takeOp, where set, is told the operation of each call of Go at which
+	// Go takes a level the bridge entered over (jitBridgeTakeAll): a test's
+	// runtime's.
+	takeOp func(op uint64)
 	// ssaChecked has each compile's SSA checked after each of Optimize's
 	// passes (ssa.Func's CheckPasses): the package's tests' runtimes'.
 	ssaChecked bool
@@ -2519,6 +2523,10 @@ type jitState struct {
 	// call in tail position had given to code that keeps its arguments
 	// (jitBridgeGivenArgs).
 	bridgeGivenArgs uint64
+	// bridgeUntaken counts the calls of Go made where there were levels
+	// the handlers' bridge entered, of operations that read their
+	// operands alone, which take none (jitGoTakes). Last, as tailGiven.
+	bridgeUntaken uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

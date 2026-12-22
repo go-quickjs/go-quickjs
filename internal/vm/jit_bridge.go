@@ -27,8 +27,9 @@ import (
 // tier calls it. The code's return comes back to the handlers by the
 // adapter the context's ReturnTo names, which pops the frame and goes on
 // at the record's continuation. Where the code leaves for Go -- an exit, a
-// call of Go -- Go takes the level over as a run of its own
-// (jitBridgeTake), at the first of those, and the native loop drives it
+// call of Go but one that reads its operands alone (jitGoTakes) -- Go
+// takes the level over as a run of its own (jitBridgeTake), at the first
+// of those, and the native loop drives it
 // to its end a stretch at a time (nativeJITExit, nativeLevelGoOn), a frame
 // of the loop's: the handlers' frame in place where its code leaves it for
 // good, ended as the handlers' frames end in Go (nativeEndFrame).
@@ -65,11 +66,15 @@ var JITBridgeOff bool
 // jitBridgeOwn).
 //
 // A deoptimization, eager or lazy, is an exit Go takes the level at, the
-// entry popped before the frame is rebuilt; every call of Go native code
-// makes and every exit takes the bridged levels over first
-// (jitBridgeTakeAll, nativeJITExit), so that nothing of Go's gives up a
-// bridged level's frame (TestBridgeTailCalls, TestBridgeStackClosureHeldTail,
-// and the bridge stack's check at each take).
+// entry popped before the frame is rebuilt; every exit and every call of Go
+// native code makes takes the bridged levels over first (jitBridgeTakeAll,
+// nativeJITExit), so that nothing of Go's gives up a bridged level's frame
+// (TestBridgeTailCalls, TestBridgeStackClosureHeldTail, and the bridge
+// stack's check at each take) -- but a call of an operation that reads its
+// operands alone (jitGoTakes), which reads no frame nor any level's words
+// and runs no script, the level's frame unmade as a native callee's of a
+// run of Go's is (TestBridgeOperationsTakeNothing, and the check of each
+// such call, jitBridgeUntakenCheck).
 //
 // edges is the budget it began with, toward its function's work
 // (jitEntry's bridgeWork); kept one more than the arguments it keeps on
@@ -292,7 +297,8 @@ var jitBridgeStackCheck func(r *Runtime, returned bool)
 // jitBridgeTakeAll takes over (jitBridgeTake) the level the bridge
 // entered at or below ctx's, above the innermost run of Go's (regRunAt):
 // what a call of Go from native code does first while one is not taken
-// (bridged). There is one at most: the code it runs calls the handlers
+// (bridged), but for an operation that reads its operands alone
+// (jitGoTakes). There is one at most: the code it runs calls the handlers
 // only through Go, which takes it first. Not bounded by the levels whose
 // run's frame is set (regRuns' f), which a level a run has left may still
 // have: the walk stopped there, the level the native callee's call of Go
@@ -308,6 +314,9 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 			// The call of Go jitIn did not make for want of the take, its
 			// census's (jitInGoCall).
 			s.takenFor = uintptr(unsafe.Pointer(ctx))
+			if h := r.jitTest.takeOp; h != nil {
+				h(ctx.GoOp)
+			}
 			r.jitBridgeTake(i, s.jitBridgedCtx(c))
 			return
 		}

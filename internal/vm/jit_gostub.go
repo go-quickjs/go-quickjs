@@ -75,8 +75,11 @@ func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context
 	// way, or below for a routine's call with no description, whose
 	// operation reads no counter.
 	ctx.C2Take()
-	if r.jit.bridged != 0 {
-		// Levels the handlers' bridge entered, Go's first (jitBridgeTake).
+	if r.jit.bridged != 0 && st != nil && jitGoTakes(st.Op) {
+		// Levels the handlers' bridge entered, Go's first (jitBridgeTake):
+		// not for an operation that reads its operands alone, which a
+		// routine's call with no description (the Math functions',
+		// charCodeAt's) is too (jitGoOperandsOnly).
 		r.jitBridgeTakeAll(ctx)
 		if ctx.ViewOf == 0 {
 			// A routine's call that does not rebind (jitStubEnter): the
@@ -88,6 +91,11 @@ func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context
 					jitViewBack(r.jit.ssaCtxs[k])
 				}
 			}
+		}
+	} else if r.jit.bridged != 0 {
+		r.jit.bridgeUntaken++
+		if h := jitBridgeUntakenCheck; h != nil {
+			h(r, ctx)
 		}
 	}
 	if st != nil && st.SetsPC {

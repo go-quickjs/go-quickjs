@@ -11,7 +11,9 @@ import (
 
 // TestJITBridgeTakeByRecords has the handlers' bridge enter compiled code
 // from the interpreter's loops, whose native callees make calls of Go a
-// routine makes: the take of the bridged level at each, with a native
+// routine makes -- a built-in's, which takes the level, beside operations
+// that read their operands alone, which take none (jitGoTakes): the take
+// of the bridged level at each, with a native
 // callee of it on top, finds the level's own words by the frame records
 // (jitBridgeOwn) and makes no view. Each answer the interpreter's, idle
 // and while the collector marks, under the boundary's stress; and some
@@ -31,7 +33,7 @@ func TestJITBridgeTakeByRecords(t *testing.T) {
 			// Every thirteenth, the routine's call of Go throws: a read of
 			// a property of null, at the take of the bridged level.
 			const o = i % 13 === 0 ? holes[i & 1] : objs[i % 40]
-			return arr.indexOf(i % 10) + (o[keys[i % 7]] | 0) + ('' + i + keys[i % 7]).length
+			return arr.indexOf(i % 10) + (o[keys[i % 7]] | 0) + ('' + i + keys[i % 7]).length + keys.slice(i % 3).length
 		}
 		function tg(i) { try { return g(i) } catch (e) { return -e.message.length } }
 		function f(i) { return tg(i) + tg(i + 1) }

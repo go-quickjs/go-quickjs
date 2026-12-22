@@ -2461,8 +2461,21 @@ func jitHostCall(ctx *abi.Context) bool {
 	// Levels the handlers' bridge entered, Go's first (jitBridgeTake): from
 	// the frame records, writing no context, the run they make the one the
 	// call is of. Where the records did not reach them, the take made the
-	// levels' views, and the top's words are its view's.
+	// levels' views, and the top's words are its view's. An operation that
+	// reads its operands alone takes none, and reads and writes nothing
+	// of any view (jitGoTakes).
 	v := ctx
+	if r.jit.bridged != 0 && !jitGoTakes(ctx.GoOp) {
+		r.jit.bridgeUntaken++
+		if h := jitBridgeUntakenCheck; h != nil {
+			h(r, ctx)
+		}
+		ok := r.jitHostCallOf(ctx)
+		if ok {
+			r.stackTop = top
+		}
+		return ok
+	}
 	if r.jit.bridged != 0 {
 		r.jitBridgeTakeAll(ctx)
 		if r.jitRunViewsStand(ctx) {
@@ -2542,6 +2555,48 @@ func (r *Runtime) jitHostArgDirect(ctx *abi.Context) (ok, handled bool) {
 	}
 	return ok, true
 }
+
+// jitGoOperandsOnly is the set of the operations of Go (ssa.GoOp, a bit
+// each) whose Go reads their operands alone and runs no script: it reads no
+// frame and no level's words, makes no view and no error, and refuses --
+// the code leaving at the call, for Go to make at the exit (regPending) --
+// what would call a getter, a setter, a proxy's trap, a conversion's
+// valueOf or toString, throw, or pass a limit (the string length, the
+// memory meter's). A level the handlers' bridge entered that makes one is
+// not taken over (jitBridgeTake): Go needs nothing of the level that a
+// native callee of a run of Go's, whose frame is not made either, does not
+// have, and the take, a Go run made of the level and its frame and ended
+// in Go, had been about 1,900 instructions of a call of a function the
+// bridge entered that read an object's property by a key Go reads
+// (GoIndex), three times what the read itself cost. Every other
+// operation -- a call (GoCall), a leaf's, a poll's (its code replaced or
+// due again, read from the level's run), a comparison's and Number's (an
+// object's valueOf), those on the level's frame (jitHostNeedsView) -- takes
+// the levels over first. TestGoOpsSorted holds every operation to one side
+// or the other.
+const jitGoOperandsOnly = 1<<ssa.GoAdd | 1<<ssa.GoRefill | 1<<ssa.GoPow | 1<<ssa.GoMath | 1<<ssa.GoAtan2 |
+	1<<ssa.GoHypot | 1<<ssa.GoMod | 1<<ssa.GoElemWrite | 1<<ssa.GoElemCell | 1<<ssa.GoConcat |
+	1<<ssa.GoTypedRead | 1<<ssa.GoElemStore | 1<<ssa.GoIndex | 1<<ssa.GoAppend | 1<<ssa.GoRandom |
+	1<<ssa.GoHas | 1<<ssa.GoDelete | 1<<ssa.GoDeleteStrict | 1<<ssa.GoNewArray | 1<<ssa.GoIndexOf |
+	1<<ssa.GoArith | 1<<ssa.GoKeyedWrite | 1<<ssa.GoBigString | 1<<ssa.GoStringAbsent | 1<<ssa.GoCharCode |
+	1<<ssa.GoKeyFill | 1<<ssa.GoTypedSeen | 1<<ssa.GoTypedView
+
+// jitGoTakes reports whether a call of Go of the operation op (a
+// context's GoOp, abi.GoCallState's Op) takes over the levels the handlers'
+// bridge entered (jitBridgeTakeAll) where there are any: every one but
+// those that read their operands alone (jitGoOperandsOnly).
+func jitGoTakes(op uint64) bool {
+	return jitGoOperandsOnly>>(op&0xff)&1 == 0 || op&0xff >= 64
+}
+
+// jitBridgeUntakenCheck, which the package's tests set
+// (jit_bridgeuntaken_check_test.go) and production code leaves nil, is
+// told of each call of Go made of an operation that takes no level the
+// bridge entered (jitGoTakes), from ctx: that a level the bridge entered
+// is there, at or below ctx's context, which no run of Go's claims -- its
+// slot's run, stretch and views those of none -- what the call, which
+// reads its operands alone, may then pass over.
+var jitBridgeUntakenCheck func(r *Runtime, ctx *abi.Context)
 
 // jitHostNeedsView reports whether the call of Go ctx describes is made in
 // the view of the level that made it (jitTopView), where the run's

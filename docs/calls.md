@@ -699,6 +699,16 @@ loop with `retDone` 3, or a call of Go (`jitHostCall`, `jitGoDirect`,
 the stubs) -- Go first takes the level over as a run of its own
 (`jitBridgeTake`: the callee's frame made from its record, the level's
 run and stretch, a call of Go its native callees made still pending).
+A call of an operation that reads its operands alone and runs no script
+(`jitGoOperandsOnly`: a read or a write by a key, a search, `in`,
+`delete`, a string's `+`, BigInt arithmetic, the Math functions, ...)
+takes nothing: it reads no frame and no level's words, and refuses, to
+an exit that takes the level, what would run script, throw or pass a
+limit, so the level's frame may stay unmade as a native callee's of a
+run of Go's does. Taken at such a call, a level had cost a call of a
+function the bridge entered that read a property by a key Go reads
+about 1,900 instructions more, and these calls had been three takes in
+five over Web Tooling.
 The native loop then drives the level as a frame of its own, a stretch
 at each of its turns: where the code leaves, the loop ends its stretch
 and handles how it left (`nativeJITExit`), begins the next and enters it
