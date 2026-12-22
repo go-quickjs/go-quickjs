@@ -446,7 +446,7 @@ eq type:.eq.M1K7GSM8
 eq type:.eq.M1K7GSM8S
 eq type:.eq.M1K7M16
 eq type:.eq.M1K7M16E
-eq type:.eq.M1K7M16GM8IM1K7M19
+eq type:.eq.M1K7M16GM8IM1K7M20
 eq type:.eq.M1K7M21K1M2
 eq type:.eq.M1K7M24
 eq type:.eq.M1K7M256
@@ -520,7 +520,6 @@ eq type:.eq.M4K4M16
 eq type:.eq.M4K4M18K6M24GM16
 eq type:.eq.M4K4M2122K6M2720
 eq type:.eq.M4K4M34
-eq type:.eq.M4K4M72
 eq type:.eq.M4K4M8
 eq type:.eq.M4K4M8SSM8
 eq type:.eq.M4K4M9
@@ -1138,7 +1137,7 @@ eq type:.eq.M1K7GSM8
 eq type:.eq.M1K7GSM8S
 eq type:.eq.M1K7M16
 eq type:.eq.M1K7M16E
-eq type:.eq.M1K7M16GM8IM1K7M19
+eq type:.eq.M1K7M16GM8IM1K7M20
 eq type:.eq.M1K7M21K1M2
 eq type:.eq.M1K7M24
 eq type:.eq.M1K7M256
@@ -1210,7 +1209,6 @@ eq type:.eq.M4K4M16
 eq type:.eq.M4K4M18K6M24GM16
 eq type:.eq.M4K4M2122K6M2720
 eq type:.eq.M4K4M34
-eq type:.eq.M4K4M72
 eq type:.eq.M4K4M8
 eq type:.eq.M4K4M8SSM8
 eq type:.eq.M4K4M9
@@ -1888,7 +1886,7 @@ eq type:.eq.M1K7M12K4M16
 eq type:.eq.M1K7M12K4M17K7M12K4M17
 eq type:.eq.M1K7M16
 eq type:.eq.M1K7M16E
-eq type:.eq.M1K7M16GM8IM1K7M19
+eq type:.eq.M1K7M16GM8IM1K7M20
 eq type:.eq.M1K7M21K1M2
 eq type:.eq.M1K7M24
 eq type:.eq.M1K7M256
@@ -1979,7 +1977,6 @@ eq type:.eq.M4K4M16
 eq type:.eq.M4K4M18K6M24GM16
 eq type:.eq.M4K4M2122K6M2720
 eq type:.eq.M4K4M34
-eq type:.eq.M4K4M72
 eq type:.eq.M4K4M8
 eq type:.eq.M4K4M8SSM8
 eq type:.eq.M4K4M9
@@ -2685,7 +2682,7 @@ eq type:.eq.M1K7M12K4M16
 eq type:.eq.M1K7M12K4M17K7M12K4M17
 eq type:.eq.M1K7M16
 eq type:.eq.M1K7M16E
-eq type:.eq.M1K7M16GM8IM1K7M19
+eq type:.eq.M1K7M16GM8IM1K7M20
 eq type:.eq.M1K7M21K1M2
 eq type:.eq.M1K7M24
 eq type:.eq.M1K7M256
@@ -2774,7 +2771,6 @@ eq type:.eq.M4K4M16
 eq type:.eq.M4K4M18K6M24GM16
 eq type:.eq.M4K4M2122K6M2720
 eq type:.eq.M4K4M34
-eq type:.eq.M4K4M72
 eq type:.eq.M4K4M8
 eq type:.eq.M4K4M8SSM8
 eq type:.eq.M4K4M9
