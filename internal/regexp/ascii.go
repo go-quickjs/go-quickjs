@@ -151,7 +151,7 @@ func (re *Regexp) execASCII(dst []int, b []byte, start int, check func() error, 
 	m.emptyMarks = fitInts(m.emptyMarks, re.prog.emptyChecks)
 	m.input = inputASCII{units: b, unicode: re.flags&FlagUnicode != 0}
 	m.prog, m.in, m.check = re.prog, &m.input, check
-	m.steps = 0
+	m.steps, m.checkAt = 0, checkInterval
 	defer func() {
 		// The input is not held on to: it would keep the subject alive.
 		m.input, m.in, m.check = inputASCII{}, nil, nil

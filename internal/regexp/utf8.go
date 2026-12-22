@@ -130,7 +130,7 @@ func (re *Regexp) execUTF8(dst []int, b []byte, start int, check func() error, s
 	// makes the search do: it steps a whole character at a time.
 	m.input = inputUTF8{units: b, unicode: true}
 	m.prog, m.in, m.check = re.prog, &m.input, check
-	m.steps = 0
+	m.steps, m.checkAt = 0, checkInterval
 	defer func() {
 		// The input is not held on to: it would keep the subject alive.
 		m.input, m.in, m.check = inputUTF8{}, nil, nil

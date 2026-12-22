@@ -408,6 +408,41 @@ func TestBackreferencesChargeTheirLength(t *testing.T) {
 	}
 }
 
+// A matcher from a pool asks a match's check from that match's first steps
+// on, whatever the match before it spent: the mark of when to ask next,
+// left where the last match had taken it, had put the first question of
+// the next one off by as many steps.
+func TestPooledMatcherAsksItsCheck(t *testing.T) {
+	// Serial: the pools are the process's, and a collection empties them.
+	re, err := Compile(`(a+)b`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re8, err := CompileUTF8(`(a+)b`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := strings.Repeat("a", 2000)
+	for name, match := range map[string]func(check func() error) error{
+		"ascii": func(check func() error) error { _, err := re.MatchASCIIInto(nil, s, 0, check); return err },
+		"utf8":  func(check func() error) error { _, err := re8.MatchUTF8Into(nil, s, 0, check); return err },
+	} {
+		first := 0
+		for i := range 8 {
+			calls := 0
+			if err := match(func() error { calls++; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				first = calls
+			}
+			if calls == 0 || calls != first {
+				t.Errorf("%s: match %d asked its check %d times, the first %d", name, i, calls, first)
+			}
+		}
+	}
+}
+
 // The step budget is what one match may spend, not what a pattern may spend in
 // its lifetime: the matcher is lent out again for every match, and a pattern
 // used enough times would otherwise be refused for the rest of the program.
