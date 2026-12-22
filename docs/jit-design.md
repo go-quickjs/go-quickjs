@@ -6731,7 +6731,20 @@ and cut differently for it.
   Queens -1.4% and Towers -1.3%, the rest level (the whole process, AMD
   Ryzen Threadripper PRO 9985WX), and no compile or deoptimization more in
   any suite. A site that turns from Arrays to typed arrays deoptimizes
-  once, where it had been compiled again without. B next.
+  once, where it had been compiled again without. In time, on a Ryzen 5
+  3600 at four placements: the V8 suite -0.9% (NavierStokes -4.6%, Crypto
+  -2.0%), Octane, Are We Fast Yet and ssr level (Permute -4.0%, Queens
+  -1.4%), Web Tooling +0.4% steady and +0.1% first run, the
+  micro-benchmarks 0.997 by the geometric mean.
+
+  Beside the steps: native polls sweep what returned calls left, as the
+  interpreter's back edges do, and either sweep lets go of the native
+  loop's states (docs/calls.md, "What a returned call leaves"). Are We
+  Fast Yet's DeltaBlue keeps 35.3 MB live where it kept 40.7, Havlak 36.6
+  where 40.5; every other program is level. What code still holds
+  strongly of what a program made is the larger part of that subject:
+  the closures its inlined calls were compiled for, 62 MB of Typescript's
+  live heap. B next.
 
 ### Stage 7b: the backend
 

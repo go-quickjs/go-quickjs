@@ -474,6 +474,7 @@ func (r *Runtime) newNativeCtx(st *regState) *nativeCtx {
 
 // initNativeCtx makes ctx st's context, as newNativeCtx makes one.
 func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
+	r.nativeCtxs = append(r.nativeCtxs, ctx)
 	ctx.st = st
 	// The runtime's counters, where a test counts (nativeCounts): fixed
 	// for the context's life, as the runtime's are.

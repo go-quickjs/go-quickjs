@@ -186,3 +186,61 @@ func TestJITPollSweepLetsGo(t *testing.T) {
 		}
 	}
 }
+
+// sweepLevelsSrc's leaf, native levels down, has a built-in call spin, a loop
+// native code runs, whose polls come while the frames of the levels below
+// the built-in's call are put off.
+const sweepLevelsSrc = `
+function spin(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i) & 0xffff; return s }
+function leaf(n) { return Reflect.apply(spin, undefined, [n]) }
+function rec(d, n) { return d > 0 ? rec(d - 1, n) + 1 : leaf(n) }
+function loop(m, n) { var s = 0; for (var i = 0; i < m; i++) s += rec(5, n); return s }
+`
+
+// A poll's sweep makes no frame a call of Go put off: it reads the frames'
+// records as they lie. One that asked for them (frameAt) made every native
+// level below it a frame, once a collector's cycle: ten times the levels Web
+// Tooling's uglify-js made.
+func TestJITPollSweepMakesNoLevel(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	regNoInline(t)
+	rts := regNativeRuntimes(t, sweepLevelsSrc)
+	r := rts[0]
+	call := func() {
+		t.Helper()
+		var got [2]string
+		for i, r := range rts {
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("loop"))
+			v, err := r.Call(fn, Undefined, []Value{Int32(20), Int32(200000)})
+			got[i] = regNativeShow(r, v, err)
+		}
+		if got[0] != got[1] {
+			t.Fatalf("with the JIT %q, without %q", got[0], got[1])
+		}
+	}
+	// Counted where the code runs as compiled, as TestJITRegGoCallDepth
+	// counts.
+	r.jitStress = jitStressConfig{}
+	for range 4 {
+		call()
+	}
+	over := 0
+	r.jitTest.pollSwept = func(r *Runtime, v *abi.Context, high, from int) {
+		if r.jitLevelsLazyTop() != 0 {
+			over++
+		}
+		jitPollSwept(r, v, high, from)
+	}
+	before := r.RegNativeStats()
+	call()
+	after := r.RegNativeStats()
+	if over == 0 {
+		t.Error("no poll swept over levels whose frames were put off")
+	}
+	if made := after.LevelsMade - before.LevelsMade; made != 0 {
+		t.Errorf("%d levels made with %d sweeps over levels put off, want 0", made, over)
+	}
+}

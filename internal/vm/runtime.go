@@ -443,11 +443,23 @@ type Runtime struct {
 	// a build with the tier moves none of their offsets, and before the last
 	// field, so that an empty one adds no padding.
 	jitFields
+	runtimeTail
+}
+
+// runtimeTail is what follows the native tier's state in a Runtime: one
+// field, whatever it comes to hold, so that nothing added to it moves a
+// field the interpreter or generated code reads.
+type runtimeTail struct {
 	// jobHead is where the microtasks still to run begin: those before it
 	// have run. The queue is reused from its start once it empties, rather
 	// than each job taken from the front of the slice, which made an append
 	// at its end reallocate it about once a job.
 	jobHead int
+	// nativeCtxs is every native context the runtime has made, each the
+	// runtime's for its life with the state it is of (regFree): what the
+	// sweep of a collector's cycle finds those running among
+	// (endedStatesLetGo).
+	nativeCtxs []*nativeCtx
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1569,7 +1581,7 @@ func (r *Runtime) ReleaseClosed() {
 	// runtime something still holds held its stack too, pooled or not: a
 	// test package's finished tests, whose cleanups the testing package
 	// keeps, held some 1,600 of them, 9.6 GB.
-	r.regFree, r.regFreeTyped, r.cbFree = nil, nil, nil
+	r.regFree, r.regFreeTyped, r.cbFree, r.nativeCtxs = nil, nil, nil, nil
 	stackPool(len(s)).Put(&s)
 }
 

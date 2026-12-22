@@ -7189,7 +7189,8 @@ tests sweep at every poll, check the top against the frame the level's code
 has, and leave in each slot and context cleared an object no reader gets by
 with (`jitPollSwept`). Recursion that never loops polls at its entries,
 where its code runs natively; interpreted, it sweeps nothing before the
-turn's end, whichever tier called it.
+turn's end, whichever tier called it. docs/calls.md, "What a returned call
+leaves", says what the engine keeps of a call in every tier.
 
 A loop with no other loop's header in its body, that makes no native call
 -- its calls, if any, all of Go (mir's `goCallOnly`) -- none of them a

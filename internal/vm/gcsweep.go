@@ -29,6 +29,8 @@ import (
 // poll (jitPollSweep), which lets go of the contexts its ended calls ran in
 // too. A turn that comes to neither -- interpreted, a recursion that never
 // loops -- keeps its stale slots to its end.
+//
+// docs/calls.md, "What a returned call leaves", lists what there is.
 
 // gcEpoch counts the collector's cycles, as far as a finalizer can see them.
 var gcEpoch atomic.Uint32
@@ -90,6 +92,35 @@ func (r *Runtime) sweepStaleSlots(sp int) {
 		clear(r.stack[r.stackTop:r.stackHigh])
 	}
 	r.clearReturnedFrames()
+	// A frame that runs has its record from calls that have returned, and
+	// past the captures open in it those they closed. The record is read as
+	// it lies: frameAt would make those native code has put off. Here and
+	// not where a turn ends, which an eval's does under every frame that
+	// runs.
+	for i := range uint(r.frameDepth) {
+		if u := r.frames[i/frameBlockSize][i%frameBlockSize].openUpvalues; len(u) < cap(u) {
+			clear(u[len(u):cap(u)])
+		}
+	}
+	r.endedStatesLetGo()
+}
+
+// endedStatesLetGo lets go of the states the running native contexts made
+// for Go (nativeTop) at depths they have returned from. One is made where
+// a frame leaves an instruction to Go, and holds the frame's closure, and
+// so all it captured, until the next is made at its depth or the base frame
+// ends (nativeReset): a recursion whose every level left one held a closure
+// a level for as long as its caller ran. A state is written whole when its
+// depth is reached again, by Go or by the exit's handler.
+func (r *Runtime) endedStatesLetGo() {
+	for _, n := range r.nativeCtxs {
+		for d := n.depth; d < n.used; d++ {
+			if s := n.states[d]; s != nil {
+				s.f, s.c, s.cl = nil, nil, nil
+			}
+		}
+		n.used = min(n.used, n.depth)
+	}
 }
 
 // jitStackHighLowered, in a build with the JIT, has native code's contexts

@@ -15,6 +15,7 @@ document is the design of the calls they share.
 ## Contents
 
 - [The frame record](#the-frame-record)
+- [What a returned call leaves](#what-a-returned-call-leaves)
 - [The plain call handlers](#the-plain-call-handlers)
 - [Go's frames from the records](#gos-frames-from-the-records)
 - [Exits during calls](#exits-during-calls)
@@ -199,6 +200,35 @@ F's cached root for its other calls. A different constructor may have
 taught that root how much room to give an object, so the allocation
 uses F's count of properties assigned to `this` whenever it takes the
 prototype's root. The ordinary constructor path keeps its size feedback.
+
+
+## What a returned call leaves
+
+A call that returns clears nothing: each slot would cost a write barrier.
+What it left stays reachable until something is written over it, a sweep
+comes, or the turn ends and clears it all (`endTurn`). A sweep runs once
+each time the collector has run, where an interpreted back edge's budget is
+spent (`sweepStaleSlots`) or native code polls (`jitPollSweep`). So a
+program that loops keeps what a returned call left for one collection more.
+A turn that comes to neither, a recursion that never loops, keeps it to
+the turn's end; nothing of it outlives the turn.
+
+| What is left | How much | A sweep |
+|---|---|---|
+| The windows past the running frame's, their arguments, locals and temporaries | up to the deepest the turn has reached | clears them |
+| The records of the frames that returned: closure, receiver, arguments, the captures they had open | one a depth reached | clears them, and what a running frame's record holds past its own open captures |
+| The arguments kept apart (`argStack`) | up to the most kept at once | clears them |
+| The states a native loop made for frames that left an instruction to Go (`nativeCtx`'s `states`): the frame's closure, with all it captured | one a depth and native loop | clears those past the loop's depth (`endedStatesLetGo`) |
+| The contexts of native levels that ended: closure, receiver, result, records | one a depth of native calls | clears them at a native poll only |
+| The call caches' last callees and the constructors `instanceof` remembers | one a site; a small table | clears them |
+
+Two things a sweep leaves. A slot within a running frame that the frame's
+code has not written, or has done with, stays until the frame ends or writes
+it: the interpreter's sweep clears the running frame's own past what the
+instruction has live, a native poll's nothing below the stack's top, and
+neither the callers'. And each native context keeps its last callee's cache
+entry (`jitE`) until its next call or the turn's end (`jitEntriesClean`).
+`TestSweepLetsEndedStatesGo` and `TestJITPollSweepLetsGo` hold the rest.
 
 ## The plain call handlers
 
