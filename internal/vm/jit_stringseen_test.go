@@ -80,14 +80,13 @@ function f(a,b,n){let s;for(let i=0;i<n;i++)s=a+b;return s}
 f`)
 	errs := make(chan error, 8)
 	for i := range 8 {
-		go func() {
+		run := func() error {
 			r := newTestRuntime(t, Config{JIT: true})
 			defer r.Close()
 			r.jitCallThreshold, r.jitICThreshold = 8, 8
 			fn, err := r.Run(prog)
 			if err != nil {
-				errs <- err
-				return
+				return err
 			}
 			args := []Value{Int32(2), Int32(3), Int32(3)}
 			want := "5"
@@ -97,12 +96,14 @@ f`)
 			for range 24 {
 				v, err := r.Call(fn, Undefined, args)
 				if got := regNativeShow(r, v, err); got != want {
-					errs <- fmt.Errorf("runtime %d: got %s, want %s", i, got, want)
-					return
+					return fmt.Errorf("runtime %d: got %s, want %s", i, got, want)
 				}
 			}
-			errs <- nil
-		}()
+			return nil
+		}
+		// Reported once the runtime is closed: the test's end looks at it
+		// (checkApartHeap).
+		go func() { errs <- run() }()
 	}
 	for range 8 {
 		if err := <-errs; err != nil {

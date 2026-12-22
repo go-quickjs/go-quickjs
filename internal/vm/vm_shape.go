@@ -165,6 +165,10 @@ type shape struct {
 	// 0 for a shape of no tree -- a loose one, absentHolder's, noShape,
 	// dictShape -- which the caches hash alike.
 	num uint32
+	// apart says, on a shared shape, that some object of it may have its
+	// values in a table of its own rather than in its allocation, and so may
+	// the objects of every shape grown from it (shapeapart.go).
+	apart bool
 }
 
 // number is s's number (num), 0 for no shape.
@@ -517,6 +521,9 @@ type shapeTree struct {
 	// may hold it to no object given a layout of its own by a full tree
 	// without holding the runtime.
 	stats *ShapeStats
+	// walks counts ApartHeap's walks of the runtime's heap, each of which
+	// marks what it has visited by its number (memoryMeter's epoch).
+	walks uint16
 }
 
 const (
@@ -874,6 +881,12 @@ func (o *Object) setProto(p *Object) {
 	case (o.flags&objPolyProto != 0 || o.valn == 0) && polySetProto[struct{}](o, p):
 	case s == nil && p == nil || s != nil && s.proto == p:
 	case o.valn == 0 && (s == nil || !s.unique):
+		if o.flags&objInlineProps == 0 && o.valc != 0 {
+			// Emptied, in a table of its own, which it gives up rather
+			// than have the root of every object made on p apart
+			// (shapeapart.go).
+			o.setVals(nil)
+		}
 		o.shape = rootFor(o.class, p)
 	case !s.unique && protoTransition[struct{}](o, s, p):
 	default:
@@ -1394,6 +1407,7 @@ func (o *Object) shapeAdded(k propKey) {
 	}
 	if c := s.child(shapeEdge(k)); c != nil {
 		o.shape = c
+		o.noteApart(apartGrown)
 		if n > linearScanLimit && c.index == nil {
 			// The objects of this shape all have this layout, so the index
 			// built from this one is theirs.
@@ -1423,6 +1437,9 @@ func (o *Object) transition(key Atom, flags propFlags) *shape {
 func (o *Object) appendTransition(v Value, next *shape) {
 	if int(o.valn) == int(o.valc) {
 		o.outgrowProps()
+		if !next.apart {
+			markApart[struct{}](next, apartGrown)
+		}
 	}
 	o.putVal(v)
 	o.shape = next
@@ -2698,6 +2715,9 @@ func checkShape(o *Object) {
 	}
 	if s.unique || s.loose {
 		return
+	}
+	if err := checkApart(o); err != nil {
+		panic(err)
 	}
 	for i := int(o.valn) - 1; i >= 0; i-- {
 		if s == nil || s.keys[i] != (propKey{s.key, s.flags}) {

@@ -52,7 +52,7 @@ func TestSlackOutgrown(t *testing.T) {
 func TestEmptyLiteralLearnedCapacity(t *testing.T) {
 	t.Parallel()
 	for n := 9; n <= 21; n++ {
-		root := &shape{rootClass: emptyRootClass, tree: new(shapeTree)}
+		root := &shape{rootClass: emptyRootClass, tree: &shapeTree{stats: new(ShapeStats)}}
 		o := newShapedLiteral(root, ClassObject, n)
 		if int(o.valc) != n || (o.flags&objInlineProps != 0) != (n <= 20) {
 			t.Fatalf("learned capacity %d: got %d slots, flags %x", n, o.valc, o.flags)

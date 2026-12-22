@@ -87,7 +87,7 @@ func spreadShaped[_ any](r *Runtime, t, o *Object, c *forInKeys) bool {
 		}
 		return false
 	}
-	t.reserveProps(n)
+	t.reserveTable(n)
 	dst := t.vals()[:n]
 	if src := o.vals(); block {
 		copy(dst, src[:n])
@@ -98,6 +98,7 @@ func spreadShaped[_ any](r *Runtime, t, o *Object, c *forInKeys) bool {
 	}
 	t.valn = uint32(n)
 	t.shape = to
+	t.noteApart(apartReserved)
 	if to.index == nil && n > linearScanLimit {
 		t.buildIndex()
 	}

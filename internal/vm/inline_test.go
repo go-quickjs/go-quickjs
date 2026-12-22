@@ -45,6 +45,8 @@ var intendedInlining = []string{
 	"(*Object).fn",
 	"(*Object).shapeIndex",
 	"(*Object).transition",
+	"(*Object).noteApart",
+	"(*shape).growRoom",
 	"(*Object).IsExtensible",
 	"plainOwn",
 	"proxyOf",

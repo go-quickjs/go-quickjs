@@ -498,6 +498,7 @@ func undropSlow[_ any](o *Object) {
 		panic("vm: an object moved to a layout of other keys")
 	}
 	o.shape = c
+	o.noteApart(apartMoved)
 	if t := s.tree; t != nil {
 		t.stats.Migrated++
 	}
@@ -656,6 +657,10 @@ func ctorChild[_ any](s *shape, e shapeEdge) (*shape, bool) {
 	if k == s {
 		return nil, false
 	}
+	if s.apart && !k.apart {
+		// What s's objects take is k's from here on (shapeapart.go).
+		markApart[struct{}](k, apartMoved)
+	}
 	c := k.child(e)
 	if c != nil && s.next == nil {
 		s.setNext(c, e)
@@ -757,6 +762,10 @@ type ShapeStats struct {
 	// lived (undrop). Chained is the leaves sweeps kept only as on a
 	// root's first transitions, which native code follows.
 	Dropped, Revived, Migrated, Remade, Chained int
+	// Apart is the layouts that came to have an object with its values in a
+	// table of its own, where neither they nor one they grew from had one
+	// before, by what made it (apartWhy): outgrown, reserved, made, moved.
+	Apart [apartWhys]int
 }
 
 // ShapeStats is what r's tree of object layouts has done (ShapeStats).
@@ -771,8 +780,9 @@ func (r *Runtime) ShapeStats() ShapeStats {
 
 // String is s as the benchmark runners print it.
 func (s ShapeStats) String() string {
-	return fmt.Sprintf("%d objects given a layout of their own by a full tree; by their own: %d too deep, %d past a fanout, %d dictionaries; %d sweeps, %d live at the last, %d at most; %d dropped (%d kept as a root's first transitions), %d revived, %d migrated, %d remade",
-		s.Full, s.Depth, s.Fanout, s.Dictionary, s.Sweeps, s.Live, s.High, s.Dropped, s.Chained, s.Revived, s.Migrated, s.Remade)
+	return fmt.Sprintf("%d objects given a layout of their own by a full tree; by their own: %d too deep, %d past a fanout, %d dictionaries; %d sweeps, %d live at the last, %d at most; %d dropped (%d kept as a root's first transitions), %d revived, %d migrated, %d remade; %d with an object's values apart (%d outgrown, %d reserved, %d made, %d moved)",
+		s.Full, s.Depth, s.Fanout, s.Dictionary, s.Sweeps, s.Live, s.High, s.Dropped, s.Chained, s.Revived, s.Migrated, s.Remade,
+		s.Apart[0]+s.Apart[1]+s.Apart[2]+s.Apart[3], s.Apart[apartGrown], s.Apart[apartReserved], s.Apart[apartMade], s.Apart[apartMoved])
 }
 
 // ShapeModel is what r's tree holds against what it would hold were its

@@ -39,6 +39,7 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 	e.runtimes = append(e.runtimes, weak.Make(r))
 	e.mu.Unlock()
 	checkNoFullTree(tb, r)
+	checkApartHeap(tb, r)
 	for _, made := range testRuntimeMade {
 		made(tb, r)
 	}
@@ -48,6 +49,24 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 // testRuntimeMade are told of each runtime a test makes: what a build's
 // tests check of every one, set by inits.
 var testRuntimeMade []func(tb testing.TB, r *Runtime)
+
+// checkApartHeap fails tb, as it ends, where an object still live in r has
+// its values in a table of its own and its layout does not say so
+// (shapeapart.go): code compiled for the layout would read them where they
+// are not. It holds r weakly, as a test of what a runtime lets go of may be
+// tb. It walks r's heap, which nothing else may use then: a test whose
+// goroutines have runtimes waits for them to be done with them, closing
+// included.
+func checkApartHeap(tb testing.TB, r *Runtime) {
+	w := weak.Make(r)
+	tb.Cleanup(func() {
+		if r := w.Value(); r != nil && r.stack != nil {
+			if h := r.ApartHeap(); h.Unmarked != 0 {
+				tb.Errorf("%d objects apart whose layouts do not say so; the first: %v", h.Unmarked, h.First)
+			}
+		}
+	})
+}
 
 // checkNoFullTree fails tb, as it ends, where r gave an object a layout of
 // its own because its tree was full (ShapeStats' Full): every object a

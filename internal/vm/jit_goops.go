@@ -372,7 +372,7 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 		n++
 	}
 	if int(t.valc) < n {
-		t.reserveProps(n)
+		t.reserveTable(n)
 	}
 	for _, i := range e.slots {
 		t.appendVal(o.vals()[i])
@@ -404,6 +404,7 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 		t.flags |= objElemRecord
 	}
 	t.shape = e.to
+	t.noteApart(apartReserved)
 	if e.to.index == nil && int(t.valn) > linearScanLimit {
 		t.buildIndex()
 	}

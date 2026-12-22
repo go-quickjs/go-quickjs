@@ -172,6 +172,7 @@ func polySetProto[_ any](o, p *Object) bool {
 		}
 		o.shape = root
 		o.appendVal(Obj(p))
+		o.noteApart(apartGrown)
 		o.flags |= objPolyProto
 		return true
 	}

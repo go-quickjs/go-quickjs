@@ -57,6 +57,7 @@ func protoTransition[_ any](o *Object, s *shape, p *Object) bool {
 	// s is shared, so no chain's cell rests on it (protoChanged): a cell
 	// is kept only on a prototype's own layout (chainCell).
 	o.shape = c
+	o.noteApart(apartMoved)
 	if c.index == nil && int(o.valn) > linearScanLimit {
 		// The objects of c all have this layout, so the index built from
 		// this one is theirs.

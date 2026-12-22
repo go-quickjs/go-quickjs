@@ -59,6 +59,9 @@ type memoryMeter struct {
 	strings []*String
 	values  []reflect.Value
 	seen    map[unsafe.Pointer]struct{}
+	// visit is what a walk made for other than the measure asks of each
+	// object, nil for none (ApartHeap).
+	visit func(*Object)
 }
 
 // setMemoryLimit gives the runtime a limit, measuring what its built-ins take
@@ -516,6 +519,9 @@ func (m *memoryMeter) addString(s *String) {
 
 // object counts an object and what it refers to.
 func (m *memoryMeter) object(o *Object) {
+	if m.visit != nil {
+		m.visit(o)
+	}
 	// An object made with room for its record (newRecordBlock) has it in
 	// its allocation, used or not.
 	m.total += objectSize + int64(int(o.valc)+int(o.recBlock))*valueSize

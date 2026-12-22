@@ -828,6 +828,9 @@ func newWideLiteral(s *shape, class Class, n int) *Object {
 
 	o := &Object{shape: s, class: class, flags: objExtensible}
 	o.setVals(make([]Value, 0, n))
+	if s != nil {
+		o.noteApart(apartMade)
+	}
 	return o
 }
 
@@ -1537,6 +1540,7 @@ func (o *Object) setFlagsAt(i int32, flags propFlags) {
 	}
 	if t := o.shape.reconfigured(i, flags); t != nil {
 		o.shape = t
+		o.noteApart(apartMoved)
 		if t.index == nil && int(o.valn) > linearScanLimit {
 			o.buildIndex()
 		}
@@ -1627,6 +1631,20 @@ func (o *Object) getOwnVisible(key Atom) ownProp {
 // the object's own allocation too small for them leaves it, as
 // leaveInlineProps does.
 func (o *Object) reserveProps(n int) {
+	if int(o.valc) >= n {
+		return
+	}
+	o.reserveTable(n)
+	if o.shape != nil {
+		o.noteApart(apartReserved)
+	}
+}
+
+// reserveTable is reserveProps for an object given another layout before
+// anything else sees it, by a caller that notes that layout's object apart
+// (noteApart): the one it has, most often the root of every object made as
+// it was, is not marked for it.
+func (o *Object) reserveTable(n int) {
 	if int(o.valc) >= n {
 		return
 	}
@@ -1807,6 +1825,7 @@ func (o *Object) deleteOwn(key Atom) bool {
 		o.vals()[i] = Value{}
 		o.setVals(o.vals()[:i])
 		o.shape = s.parent
+		o.noteApart(apartMoved)
 		if verifyShapes {
 			checkShape(o)
 		}

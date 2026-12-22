@@ -33,30 +33,29 @@ func TestJITWorkspacesConcurrentRuntimes(t *testing.T) {
 	}
 	errs := make(chan error, len(want))
 	for k := range want {
-		go func() {
+		run := func() error {
 			r := newTestRuntime(t, Config{JIT: true})
 			defer r.Close()
 			if _, err := r.Run(compileForTest(t, src)); err != nil {
-				errs <- err
-				return
+				return err
 			}
 			for range 3 {
 				v, err := r.Run(compileForTest(t, fmt.Sprintf("''+all(%d)", k+3)))
 				if err != nil {
-					errs <- err
-					return
+					return err
 				}
 				if got := v.String().Go(); got != want[k] {
-					errs <- fmt.Errorf("all(%d) = %s, the interpreter's %s", k+3, got, want[k])
-					return
+					return fmt.Errorf("all(%d) = %s, the interpreter's %s", k+3, got, want[k])
 				}
 			}
 			if r.JITStats().Compiled == 0 {
-				errs <- fmt.Errorf("all(%d) compiled nothing", k+3)
-				return
+				return fmt.Errorf("all(%d) compiled nothing", k+3)
 			}
-			errs <- nil
-		}()
+			return nil
+		}
+		// Reported once the runtime is closed: the test's end looks at it
+		// (checkApartHeap).
+		go func() { errs <- run() }()
 	}
 	for range want {
 		if err := <-errs; err != nil {
