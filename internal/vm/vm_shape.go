@@ -487,7 +487,9 @@ type shapeTree struct {
 	// than an append (objGlobalBindings, layoutChanged) -- a binding
 	// deleted, its attributes changed -- and the script-level lexical
 	// bindings declared of a name the global object has, which shadow
-	// its binding (declareGlobalLex).
+	// its binding (declareGlobalLex), and the realms made contexts, whose
+	// sandboxes answer first (Contextify). A realm being made counts
+	// nothing: no code has met its global object.
 	// Native code reads a global's binding at its position while the count
 	// is what it was compiled with (abi.Context's GlobalEpoch).
 	globalEpoch uint64
@@ -1441,7 +1443,7 @@ func (o *Object) layoutChanged() {
 	if s == nil {
 		return
 	}
-	if o.flags&objGlobalBindings != 0 && s.tree != nil {
+	if o.flags&objGlobalBindings != 0 && s.tree != nil && !s.tree.building {
 		s.tree.globalEpoch++
 	}
 	s.protoChanged()

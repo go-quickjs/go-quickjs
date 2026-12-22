@@ -1629,7 +1629,9 @@ func (r *Runtime) regNoteGlobal(cl *closure, site uint16, name Atom, write bool)
 	cl.regEpochs[site] = 0
 	s := &cl.ic[site]
 	env := s.p1
-	if env == nil || s.idx < 0 || int(s.idx) >= int(env.valn) || env.shape == nil {
+	if env == nil || env != cl.scope() || s.idx < 0 || int(s.idx) >= int(env.valn) || env.shape == nil {
+		// The scope is another object than the site found the name in where
+		// its realm has become a context since (Contextify).
 		return
 	}
 	sh := env.shape
