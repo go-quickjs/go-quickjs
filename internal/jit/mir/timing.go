@@ -67,6 +67,11 @@ type Times struct {
 	// (JITCompileRepeat), are the values built and the values numbered by
 	// the optimizations' end.
 	Steps [NumPhases]int64
+	// Discarded and DiscardedValues are the SSA builds thrown away on the
+	// way to the ones compiled and the values they made (ssa.Func's), which
+	// PhaseBuild's time holds and its Steps do not; a repeated compile
+	// alone counts them.
+	Discarded, DiscardedValues int64
 	// Bytes and Objects are what the repeated compiles allocated on the
 	// heap, which the first compile of each, whose code is kept, is not
 	// part of: a compile's own garbage, apart from the program's.

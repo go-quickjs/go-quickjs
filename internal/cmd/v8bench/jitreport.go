@@ -244,7 +244,9 @@ func reportTimes() {
 			fmt.Printf(" %s %.0f", p, float64(s)/runs)
 		}
 	}
-	fmt.Println()
+	// The builds thrown away before the ones compiled, which the build's
+	// steps leave out and its time does not.
+	fmt.Printf("; %.0f builds thrown away, of %.0f values\n", float64(t.Discarded)/runs, float64(t.DiscardedValues)/runs)
 	if n := runs - 1; n > 0 {
 		fmt.Printf("  jit compile, heap per run: %.2f MB, %.0f objects\n", float64(t.Bytes)/n/(1<<20), float64(t.Objects)/n)
 	}

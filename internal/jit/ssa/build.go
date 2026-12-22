@@ -4140,15 +4140,17 @@ func build(w *Workspace, p *ir.Program, fb Feedback, at int) (f *Func, err error
 			}
 		}()
 	}
-	f, err = buildChosen(w, p, fb, at)
+	var n buildTally
+	f, err = buildChosen(w, p, fb, at, &n)
 	if err == nil {
+		f.Discarded, f.DiscardedValues = n.builds-1, n.values-f.NumValues()
 		askVirtualRoots(f, fb)
 	}
 	return f, err
 }
 
-// buildChosen is build's choice of builds (above).
-func buildChosen(w *Workspace, p *ir.Program, fb Feedback, at int) (*Func, error) {
+// buildChosen is build's choice of builds (above), each counted by n.
+func buildChosen(w *Workspace, p *ir.Program, fb Feedback, at int, n *buildTally) (*Func, error) {
 	// Checked once for all its builds (buildCalls), which do not change
 	// it, where its maker has not (ir.Program's Checked).
 	if !p.Checked {
@@ -4156,12 +4158,12 @@ func buildChosen(w *Workspace, p *ir.Program, fb Feedback, at int) (*Func, error
 			return nil, err
 		}
 	}
-	f, plan, provisional, err := buildCalls(w, p, fb, nil, at)
+	f, plan, provisional, err := buildCalls(w, p, fb, nil, at, n)
 	if err != nil {
 		return f, err
 	}
 	if len(plan.calls) != 0 || len(plan.given) != 0 {
-		if g, _, _, err := buildCalls(w, p, fb, &plan, at); err == nil {
+		if g, _, _, err := buildCalls(w, p, fb, &plan, at, n); err == nil {
 			return g, nil
 		}
 		if !provisional {
@@ -4169,7 +4171,7 @@ func buildChosen(w *Workspace, p *ir.Program, fb Feedback, at int) (*Func, error
 		}
 		if len(plan.given) != 0 && len(plan.calls) != 0 {
 			// The root's own calls of its closures, without the callees'.
-			if g, _, _, err := buildCalls(w, p, fb, &calledPlan{calls: plan.calls}, at); err == nil {
+			if g, _, _, err := buildCalls(w, p, fb, &calledPlan{calls: plan.calls}, at, n); err == nil {
 				return g, nil
 			}
 		}
@@ -4177,9 +4179,13 @@ func buildChosen(w *Workspace, p *ir.Program, fb Feedback, at int) (*Func, error
 	if !provisional {
 		return f, nil
 	}
-	f, _, _, err = buildCalls(w, p, fb, &calledPlan{}, at)
+	f, _, _, err = buildCalls(w, p, fb, &calledPlan{}, at, n)
 	return f, err
 }
+
+// buildTally counts the builds a compile asked for (buildCalls), one
+// refused among them, and the values they made.
+type buildTally struct{ builds, values int }
 
 // calledPlan is what a first build found to inline of the closures the
 // root makes and only calls (calledClosures): calls, by the PC of each of
@@ -4195,9 +4201,9 @@ type calledPlan struct {
 // made where all their calls are; and, with plan nil, the closures it finds
 // so (calledClosures), and whether it inlined callees whose calls of what
 // they are given it left to exits, or held back what another build does
-// (provisional), which makes it no code to run. p is checked (ir.Program's
-// Validate) by its caller.
-func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at int) (*Func, calledPlan, bool, error) {
+// (provisional), which makes it no code to run. n counts it. p is checked
+// (ir.Program's Validate) by its caller.
+func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at int, n *buildTally) (*Func, calledPlan, bool, error) {
 	p = referenceReads(p, fb)
 	var f *Func
 	if w != nil {
@@ -4231,6 +4237,8 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	*b = builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize, depth: InlineDepth(),
 		named: sc.named[:0], inlineAsked: sc.inlineAsked[:0], inlineFailed: sc.inlineFailed[:0], entryPCs: sc.entryPCs[:0], heapKills: sc.heapKills[:0]}
 	defer func() {
+		n.builds++
+		n.values += f.NumValues()
 		b.scratchUsed()
 		if w != nil {
 			*b = builder{}

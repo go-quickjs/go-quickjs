@@ -43,7 +43,8 @@ const jitWorkUpdate = "QUICKJS_JIT_WORK"
 // of them and of the element lists (jitEntry's hintSteps), and of the
 // feedback's answers to the build (jitNativeData's steps); of the SSA,
 // the bytes its build and Optimize allocate, how many values and blocks
-// Optimize leaves, the holder sets' steps (ssa.Func's HolderSteps) and
+// Optimize leaves, the builds thrown away before the one compiled and
+// their values (Discarded), the holder sets' steps (HolderSteps) and
 // escape analysis' walks (EscapeRounds); of the backend, for each CPU of
 // jitCPUVariants, each compiled on any host from the same SSA, each
 // phase's steps in the loops whose length is not the item's own
@@ -223,6 +224,8 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"loops", linearLoopsSource, plain, false},
 		{"groups", linearGroupsSource, plain, false},
 		{"peel", jitWorkPeelSource, plain, false},
+		{"called", jitWorkCalledSource, plain, false},
+		{"held", jitWorkHeldSource, plain, false},
 		{"holders", jitWorkHoldersSource, jitWorkHoldersArgs, false},
 		{"branches", jitWorkBranchesSource, plain, false},
 		{"diamonds", linearDiamondsSource, plain, false},
@@ -268,6 +271,11 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		build := jitWorkBuild(t, r, e.p, cl, cl.reg)
 		if f, _ := build(nil); sh.name == "peel" && (f.Peel.Loops == 0 || len(f.Inlined) == 0) {
 			t.Fatalf("%s: %d loops peeled, %d callees inlined: its callee's frame is not copied", name, f.Peel.Loops, len(f.Inlined))
+		}
+		if sh.name == "called" || sh.name == "held" {
+			if f, _ := build(nil); f.Discarded == 0 {
+				t.Fatalf("%s: no build thrown away", name)
+			}
 		}
 		l := r.jit.regLearned[key]
 		if sh.feed && (l == nil || len(l.regHints.StringAdds) < 400 || len(l.regHints.StringReads) < 400 || len(l.regHints.ElementReads) < 400) {
@@ -427,6 +435,34 @@ func jitWorkPeelSource(name string, n int) string {
 	return b.String()
 }
 
+// jitWorkCalledSource is a function that makes n/20 closures it only calls,
+// each past a few additions: its first build finds them, and is thrown
+// away for the one that inlines them.
+func jitWorkCalledSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %s(a, rounds) {\nvar s = 0;\nfor (var r = 0; r < rounds; r++) {\n", name)
+	for i := range n / 20 {
+		fmt.Fprintf(&b, "var f%d = function (x) { return x + a + %d; };\n%ss = f%d(s);\n", i, i, strings.Repeat("s = s * 2 - a;\n", 6), i)
+	}
+	b.WriteString("}\nreturn s;\n}\n")
+	return b.String()
+}
+
+// jitWorkHeldSource is a function that makes a closure it hands on, and
+// ends in a call in tail position it inlines: its first build finds nothing
+// to inline of the closure, holds back what it does at that call (ssa's
+// builder.heldBack), and is thrown away for one that does it.
+func jitWorkHeldSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "var %s_kept;\nfunction %s_last(x) { return x + 1; }\n", name, name)
+	fmt.Fprintf(&b, "function %s(a, rounds) {\n\"use strict\";\nvar s = 0;\n%s_kept = function (x) { return x + a; };\n", name, name)
+	for range n / 3 {
+		b.WriteString("s = s * 2 - a;\n")
+	}
+	fmt.Fprintf(&b, "return %s_last(s);\n}\n", name)
+	return b.String()
+}
+
 // jitWorkOf measures it's compile work (TestJITCompileWork), each figure
 // given to put by measure: the steps of its lowering's hints, of the VM's
 // recording of them, and of its feedback's answers to the build; the
@@ -459,6 +495,10 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 			put(it.name, "ssa optimize bytes", a2-a1)
 			put(it.name, "ssa values", int64(f.NumValues()))
 			put(it.name, "ssa blocks", int64(len(f.Blocks)))
+			// The builds thrown away before this one, and their values,
+			// which "ssa values" leaves out.
+			put(it.name, "ssa discarded builds", int64(f.Discarded))
+			put(it.name, "ssa discarded values", int64(f.DiscardedValues))
 			// The holder sets' dataflow (ssa's newHolderSets), each
 			// cell and phi of cells a round, which its per-query walk
 			// had been superlinear in: zlib's compiles 50 times as long.

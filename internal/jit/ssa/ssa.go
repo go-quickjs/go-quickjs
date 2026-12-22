@@ -1541,6 +1541,12 @@ type Func struct {
 	// (newHolderSets): each cell or phi of cells looked at, each holder
 	// added, in each round, for the test that a compile's work is linear.
 	HolderSteps int
+	// Discarded are the builds made on the way to this one and thrown
+	// away (buildChosen: a first build that only finds the closures to
+	// inline, or held something back, and one refused after it), and
+	// DiscardedValues the values those made, which NumValues does not
+	// count: work, for the same reason.
+	Discarded, DiscardedValues int
 	// EscapeRounds are the walks escape analysis made (scalarReplace's
 	// flow), for the test that their count does not grow with the objects
 	// a function leaves unmade.

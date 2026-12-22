@@ -245,8 +245,10 @@ program made it, and throws away all but the first. After each benchmark
 the runner prints each phase's time per run of them all -- the SSA's build
 and optimization, the backend's analyses, its allocation's uses,
 liveness, intervals, hints and scan, the calls' saves and records, the
-instruction selection and the encoding (`mir.Times`) -- and what the
-repeated compiles allocated. That is the compiler's own CPU and garbage,
+instruction selection and the encoding (`mir.Times`) -- each phase's
+steps, the builds thrown away before the ones compiled and their values
+(`ssa.Func`'s `Discarded`: in the build's time and not in its steps), and
+what the repeated compiles allocated. That is the compiler's own CPU and garbage,
 apart from the program's. With `-cpuprofile` or `-memprofile` the profile
 is mostly the compiler's, and `pprof -focus=jitRegCompileRepeat` is
 nothing else.
@@ -267,8 +269,9 @@ without and with FJCVTZS -- whatever the host has. Its measures are work,
 not time: the steps of the hints' lists as the lowering asks them
 (`ir.Program`'s `HintSteps`), as the VM records them and the element
 lists, and of the feedback's answers to the build; the bytes the SSA's
-build and Optimize allocate, the values and blocks Optimize leaves and
-the steps of its holder sets (`ssa.Func`'s `HolderSteps`); and each
+build and Optimize allocate, the values and blocks Optimize leaves, the
+builds thrown away before the one compiled and their values
+(`Discarded`), and the steps of its holder sets (`HolderSteps`); and each
 backend phase's steps (`mir.Times`' Steps, the loops whose length is not
 the item's own) and bytes, with the collector off. A phase whose loops
 count no steps shows its growth only in its bytes.

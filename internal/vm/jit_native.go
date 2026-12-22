@@ -945,6 +945,8 @@ func (r *Runtime) jitRegCompileOnce(cl *closure, c *regCode, p *ir.Program, rc *
 	if t := mir.Timing; t != nil {
 		t.Steps[mir.PhaseBuild] += int64(built)
 		t.Steps[mir.PhaseOptimize] += int64(f.NumValues())
+		t.Discarded += int64(f.Discarded)
+		t.DiscardedValues += int64(f.DiscardedValues)
 	}
 	if cross != nil {
 		code, err := mir.CompileARM64(f, r.jit.enc)
