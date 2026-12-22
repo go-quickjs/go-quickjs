@@ -6885,12 +6885,30 @@ generic Call builtin. A function's deoptimizations are so at most
 what ends a loop of deoptimizations: there is no limit on a function's
 own, as V8 has none for JavaScript, and refusal is for bailouts alone --
 a compiler's panic, `abi.MaxSlot`, the debugger. A deoptimization at a site
-already at its top widens nothing and counts in `topDeopts`, and the tier
-trace marks it (`JITTierEvent`'s `Top`); none should be, and the tests
-that deoptimize a function over and over check it
-(`TestJITDeoptsBoundedBySites`, `TestJITSiteDeoptsForceTheTop`). In the
-V8 suite, Octane, Are We Fast Yet and ssr, no site reaches the bound: the
-most deoptimizations at one site are 3, of one function 14 (Typescript's).
+already at its top widens nothing and counts in `topDeopts`, which
+`-jitreport` prints and jitdiff flags at the first; the tier trace marks it
+(`JITTierEvent`'s `Top`). None should be: the package's tests' runtimes
+panic at one (`jitTestConfig`'s `boundStrict`), and
+`TestJITDeoptsBoundedBySites` and `TestJITSiteDeoptsForceTheTop`
+deoptimize a function over and over. In the V8 suite, Octane, Are We Fast
+Yet and ssr, no site reaches the bound: the most deoptimizations at one
+site are 3, of one function 14 (Typescript's).
+
+The bound holds only if the builder builds what a site learned. An
+operation given a deoptimizing guard whatever `Generic` answers fails again
+in every code made after it, each compiled for nothing: the key of
+`x[i] += k * y[i]` was guarded as an Array's index, so that the loop over a
+Float64Array deoptimized at every entry; a branch on a symbol
+deoptimized at each, in Web Tooling's lebab and chai among them; and a
+read of a captured binding never initialized at each error it threw. So
+the build is held to it (ssa's `checkLearned`, learned.go), in the
+package's tests' compiles (`Workspace`'s `CheckLearned`) and in every
+compile of a `quickjs_verify` build: a value or a block that deoptimizes at
+an instruction `Generic` answers for is a panic that names both. The guards
+that may stay -- a property site's, whose ladder ends megamorphic, those of
+a BigInt operator made on its low bits, a truth test's, which decides every
+value a read lets through -- are listed in one place, each with what ends
+its deoptimizations (`learnedExempt`).
 
 **How many slots.** Nothing bounds a function's slots -- its registers, its
 captured bindings and its scratch slots -- but what names a slot by its

@@ -466,11 +466,11 @@ code runs, unless the maintainer accepts it for what it buys.
 `TestJITCompileWork` (not under `-short`) holds the compiler's work to
 internal/vm/testdata/jit_work.txt: counts of steps, values and blocks within
 10% either way, bytes at most 25% above, in the build the record is made in
-(the verifier's tag, the race detector or checkptr hold the steps alone). A
-loop that may grow faster than its item counts its steps (`core.steps`). A
-change that means to move them rewrites the record and says why:
-`QUICKJS_JIT_WORK=update go test -tags quickjs_jit ./internal/vm -run
-'^TestJITCompileWork$'`.
+(the verifier's tag, the race detector or checkptr hold the steps alone, less
+the feedback's, which the verifier asks more of). A loop that may grow faster
+than its item counts its steps (`core.steps`). A change that means to move
+them rewrites the record and says why: `QUICKJS_JIT_WORK=update go test -tags
+quickjs_jit ./internal/vm -run '^TestJITCompileWork$'`.
 
 A change to the JIT or the tiering, before it is timed and again at
 integration, compares what the JIT did: `-jitreport` over every suite (V8,

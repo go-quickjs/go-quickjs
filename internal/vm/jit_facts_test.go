@@ -15,7 +15,7 @@ import (
 // its use, panics there, naming the pass, where the backend had refused
 // the compile and the test passed on the interpreter's answer.
 func init() {
-	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.ssaChecked = true })
+	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.ssaChecked, c.jit.boundStrict = true, true })
 }
 
 // jitFactsSetup's functions read what they read before, or what they

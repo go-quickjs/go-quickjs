@@ -28,6 +28,10 @@ type Workspace struct {
 	// RecordRefusals has the builds made in it record the calls they do
 	// not inline and why (Func's InlineRefusals), as a report asks.
 	RecordRefusals bool
+	// CheckLearned has the builds made in it, and their Optimize, check
+	// that no site built generic deoptimizes (checkLearned), as a build
+	// with the quickjs_verify tag does: set by internal/vm's tests.
+	CheckLearned bool
 	// Peel, for a test, says which loops the builds made in it peel
 	// (PeelMode): those peelable takes unless it says otherwise.
 	Peel           PeelMode

@@ -1214,6 +1214,9 @@ func (f *Func) cache(v *Value) *InlineCache {
 // FrameState is the interpreter's state at a bytecode PC: the PC to resume
 // and the value of every live slot (locals, then Depth operands).
 type FrameState struct {
+	// Nothing compares two: comparable, the type had an equality function
+	// laid out among the package's code (vm's layouteq.txt).
+	_     [0]func()
 	PC    uint32
 	Depth int
 	// slots are the state's values by slot, shared with other states
@@ -1244,6 +1247,10 @@ type FrameState struct {
 	Virtual int
 	// id numbers the function's states, for tables by state (newState).
 	id int
+	// learned, in a build that checks it (checkLearned), says the state is
+	// of an instruction its feedback answers Generic for, learnedAt its op.
+	learned   bool
+	learnedAt ir.Op
 }
 
 // Own is how many of s's slots are its frame's own -- the caller's and an

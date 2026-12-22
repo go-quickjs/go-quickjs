@@ -60,8 +60,8 @@ const jitWorkUpdate = "QUICKJS_JIT_WORK"
 // of bytes no more than 25% above it, a Go release's allocations
 // differing from another's. The bytes are held only in the build the
 // record is made in (jitWorkPlainBuild): one with the verifier's checks,
-// the race detector or checkptr allocates as it goes, and its steps,
-// values and blocks are held still. Where a change means to move them,
+// the race detector or checkptr allocates as it goes, and its steps, but
+// the feedback's, values and blocks are held still. Where a change means to move them,
 // the record is written anew by QUICKJS_JIT_WORK=update, in that build,
 // and the change's commit says why.
 func TestJITCompileWork(t *testing.T) {
@@ -105,6 +105,11 @@ func TestJITCompileWork(t *testing.T) {
 		w, ok := want[k]
 		if !ok {
 			t.Errorf("%s: %d, not in %s: write it with %s=update", k, got[k], jitWorkRecord, jitWorkUpdate)
+			continue
+		}
+		if !plain && strings.HasSuffix(k, " ssa feedback steps") {
+			// The verifier asks of each state's site whether it is built
+			// generic (ssa's checkLearned).
 			continue
 		}
 		g := got[k]

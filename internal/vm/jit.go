@@ -179,6 +179,10 @@ type jitTestConfig struct {
 	// cell's address (abi.ExitKeepAddr) and read after that point fails
 	// as a nil object -- the package's tests' runtimes'.
 	poisonKeeps bool
+	// boundStrict panics at a deoptimization of a site already at its top
+	// (jitSiteDeopts), which none should have (topDeopts), but where
+	// QJS_JIT_STRESS makes exits deoptimize: the package's tests' runtimes'.
+	boundStrict bool
 	// baselineFirst and baselineOnly are the runtime's JITBaselineFirst
 	// and JITBaselineOnly.
 	baselineFirst, baselineOnly, baselineTier bool

@@ -928,6 +928,7 @@ func (r *Runtime) jitRegCompileOnce(cl *closure, c *regCode, p *ir.Program, rc *
 		rf.fb.keepLimit = keepLimit
 	}
 	w.SSA.RecordRefusals = r.jit.reporting
+	w.SSA.CheckLearned = r.jitTest.ssaChecked
 	f, err := ssa.BuildInAt(&w.SSA, p, rf, frameAt)
 	if err != nil {
 		return

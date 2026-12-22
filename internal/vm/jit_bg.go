@@ -453,6 +453,7 @@ func (j *jitRegJob) workRecovering() {
 	// runtime's goroutine (jit_snapderive.go).
 	j.snap.s.derive()
 	j.w.SSA.RecordRefusals = j.refusals
+	j.w.SSA.CheckLearned = j.checked
 	f, err := ssa.BuildInAt(&j.w.SSA, j.p, j.snap, j.frameAt)
 	if err != nil {
 		j.buildErr = err

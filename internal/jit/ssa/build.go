@@ -11373,6 +11373,7 @@ func (b *builder) frameState(blk *Block, pc int) *FrameState {
 		b.stateSlots(s, blk, pc, &sf, call)
 		s.Inline = b.f.inlineState(InlineState{Parent: call.Inline, Closure: fr.site.Closure, Callee: fr.site.Callee, Base: fr.base, Locals: b.p.Locals, ThisSlot: fr.site.ThisSlot,
 			PC: b.p.Maps[pc].PC, Depth: depth, Site: pc})
+		b.markLearned(s, pc)
 		if fr.site.Arguments || fr.site.ReadsArguments {
 			s.Inline.Args = uint64(len(fr.args)+1)<<32 | uint64(fr.base-fr.argSlot)
 		}
@@ -11380,6 +11381,7 @@ func (b *builder) frameState(blk *Block, pc int) *FrameState {
 		return s
 	}
 	s := b.f.newState(FrameState{PC: b.p.Maps[pc].PC, Depth: depth, Site: pc})
+	b.markLearned(s, pc)
 	// Not a local the interpreter writes before it reads from here: not
 	// written, nor kept alive for the exit, as V8 leaves dead registers out
 	// of a frame state. Nor a captured binding, which is in its cell.

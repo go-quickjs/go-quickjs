@@ -30,6 +30,14 @@ import (
 //   - a pure operation of the same operands as one that dominates it is
 //     that one (knownFacts' numbering, gvn.go).
 func Optimize(f *Func) {
+	optimize(f)
+	if verifyLiveness || f.ws != nil && f.ws.CheckLearned {
+		checkLearned(f)
+	}
+}
+
+// optimize is Optimize's passes.
+func optimize(f *Func) {
 	// Shadows, and the stores' checks of them, are made at the end, for
 	// the phis that are left, and again if they were made already.
 	if f.shadowed {

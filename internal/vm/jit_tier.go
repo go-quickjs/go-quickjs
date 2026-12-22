@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"unsafe"
@@ -1914,6 +1915,9 @@ func (r *Runtime) jitRegSiteDeopted(f *frame, c *regCode, e *jitRegEntry, wb, rp
 	switch {
 	case r.jit.siteTop:
 		r.jit.topDeopts++
+		if r.jitTest.boundStrict && r.jitStress.deopt == 0 {
+			panic(fmt.Sprintf("vm: the site at register pc %d, %v, deoptimizes past its bound: its code has a guard that nothing it learned leaves out", rpc, c.rc.Code[rpc].Op()))
+		}
 	case stale:
 	default:
 		d.n++

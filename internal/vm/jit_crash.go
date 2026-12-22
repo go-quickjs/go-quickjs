@@ -69,6 +69,7 @@ func (r *Runtime) jitSSABuild(site int, w *ssa.Workspace, p *ir.Program, fb ssa.
 	}
 	// The calls it does not inline recorded where the runtime reports.
 	w.RecordRefusals = r.jit.reporting
+	w.CheckLearned = r.jitTest.ssaChecked
 	return ssa.BuildInAt(w, p, fb, at)
 }
 
