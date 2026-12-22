@@ -202,10 +202,12 @@ func newPrefixString(prefix, s *String, room int) *String {
 
 // isPrefixRope reports whether s is a rope newPrefixString made: its left
 // child marked a head and made with it, just after it, so that a head
-// another rope came to hold is not taken for its own.
+// another rope came to hold is not taken for its own. The addresses are
+// compared as numbers: a String made alone ends where its head would be, and
+// no pointer may be made to there.
 func isPrefixRope(s *String) bool {
 	return s.left != nil && s.left.ropes == strPrefixMark &&
-		unsafe.Pointer(s.left) == unsafe.Add(unsafe.Pointer(s), unsafe.Sizeof(String{}))
+		uintptr(unsafe.Pointer(s.left)) == uintptr(unsafe.Pointer(s))+unsafe.Sizeof(String{})
 }
 
 // strTailGrow appends text to a tail that needs room. Large tails double
