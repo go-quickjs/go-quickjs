@@ -166,6 +166,41 @@ func TestDebuggerBreakpoint(t *testing.T) {
 	}
 }
 
+// A breakpoint is set in a function no call has run, inside another none has:
+// it is resolved to its statement at once, and stops the function at its first
+// run.
+func TestDebuggerBreakpointInAFunctionNotRun(t *testing.T) {
+	t.Parallel()
+	r, h := newDebugged(t)
+	if _, err := r.EvalFile("late.js", `function outer(a) {
+  return function inner(b) {
+    return a + b;
+  };
+}
+`); err != nil {
+		t.Fatal(err)
+	}
+	id, at := r.rt.SetBreakpoint("late.js", 3, 0)
+	if len(at) != 1 || at[0].Line != 3 || at[0].Column != 5 {
+		t.Fatalf("breakpoint %d resolved at %v, want 3:5", id, at)
+	}
+	h.then = func(p *vm.DebugPause) vm.StepAction {
+		v, err := p.Frames[0].Evaluate("a * 10 + b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.pauses = append(h.pauses, h.show(v))
+		return vm.Continue
+	}
+	v, err := r.Eval(`outer(1)(2)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(h.pauses, "|"), "breakpoint inner:3:5|12"; got != want || v.String() != "3" {
+		t.Errorf("pauses %q and result %s, want %q and 3", got, v, want)
+	}
+}
+
 // TestDebuggerStepping pins step over, into and out from a breakpoint in a
 // loop's body: into goes into the call, over stays in the function, and out
 // returns to the caller, whose next place to stop is the loop's update, then

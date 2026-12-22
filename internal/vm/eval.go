@@ -11,39 +11,92 @@ import (
 //
 // A bytecode.Function refers to names and constants by index into tables of
 // plain strings and numbers, because the compiler must not depend on the value
-// representation. The first time a template is used those tables are converted
-// once into atoms and values, and the result is cached on the closure, so that
-// a property access in a loop costs an array index rather than a hash lookup.
+// representation. A runtime converts those tables once into atoms and values,
+// and keeps the result with what the template's closures share (closureCode),
+// so that a property access in a loop costs an array index rather than a hash
+// lookup.
+//
+// It does so one function at a time. A program's own code is prepared as it is
+// about to run (prepareIn), and a function's as it first runs in the runtime,
+// with its register code (regExtend). Preparing a function gives each function
+// it makes a template with no tables, which is all that making a closure of
+// one reads; a function inside one that has not run has nothing at all. Only a
+// function whose code another runtime sharing the program has built is given
+// its tables sooner, as a closure of it is made, which learns its code then
+// (planCall). So a
+// runtime pays for the functions of a program that run in it and for those
+// they make, and not for the rest, most of a bundle's. V8 is alike: it makes
+// a function's SharedFunctionInfo as it compiles the function around it.
+//
+// What a closure shows of itself without running -- its name, length and text,
+// its position in a stack trace -- is the compiled Function's, shared by the
+// runtimes running it and never changed by them. The tables are a runtime's
+// own, made on its goroutine alone.
 
 // prepare converts a compiled template into a closure ready to run.
 func (r *Runtime) prepare(fn *bytecode.Function) *closure {
 	return r.prepareIn(fn, nil)
 }
 
-// prepareIn binds the template tree to its environment before any closure
-// can be made from it. Scripts use nil, modules their module environment,
+// prepareIn is prepare for code that resolves its names in env, which its
+// template and those of the functions it makes, at any depth, hold before any
+// closure is made of them. Scripts use nil, modules their module environment,
 // and direct eval the environment of its caller.
 func (r *Runtime) prepareIn(fn *bytecode.Function, env *Object) *closure {
 	if r.debug != nil && fn.TopLevel && fn.Debug != nil {
 		r.debugLoad(fn)
 	}
-	cl := &closure{fn: fn, realm: r.Realm, closureCode: &closureCode{env: env}}
-
-	cl.names = make([]Atom, len(fn.Names))
-	for i, n := range fn.Names {
-		cl.names[i] = r.atoms.intern(n)
-	}
-
-	cl.ic = newPropCaches(int(fn.PropSites))
-	cl.consts = make([]Value, len(fn.Constants))
-	for i, c := range fn.Constants {
-		cl.consts[i] = r.materialize(c, env)
-	}
+	cl := newTemplate(fn, r.Realm, env)
+	r.makeTables(cl, fn.Names, fn.Constants, fn.PropSites)
 	return cl
 }
 
-// materialize converts one constant-pool entry into a value.
-func (r *Runtime) materialize(c bytecode.Constant, env *Object) Value {
+// newTemplate is a template of fn in realm and env with none of its tables,
+// which makeTables makes.
+func newTemplate(fn *bytecode.Function, realm *Realm, env *Object) *closure {
+	return &closure{fn: fn, realm: realm, closureCode: &closureCode{env: env}}
+}
+
+// makeTables makes what cl's tables lack of names, consts and the caches of
+// sites property sites, keeping what they hold: all of it for a template that
+// has none, and what its register code added for one prepared before the code
+// was compiled (regExtend).
+func (r *Runtime) makeTables(cl *closure, names []string, consts []bytecode.Constant, sites uint32) {
+	// Names and strings the register code added are slices of the source,
+	// which under a limit a value made of them must not hold; the function's
+	// own have been copied already where they must be (ownEvaluator).
+	if n := len(names); len(cl.names) < n {
+		made := make([]Atom, n)
+		for i := copy(made, cl.names); i < n; i++ {
+			name := names[i]
+			if i >= len(cl.fn.Names) {
+				name = r.ownText(name)
+			}
+			made[i] = r.atoms.intern(name)
+		}
+		cl.names = made
+	}
+	if n := len(consts); len(cl.consts) < n {
+		made := make([]Value, n)
+		for i := copy(made, cl.consts); i < n; i++ {
+			c := consts[i]
+			if i >= len(cl.fn.Constants) {
+				c.Str, c.Flags = r.ownText(c.Str), r.ownText(c.Flags)
+			}
+			made[i] = r.materialize(c, cl)
+		}
+		cl.consts = made
+	}
+	if len(cl.ic) <= int(sites) {
+		ic := newPropCaches(int(sites))
+		copy(ic, cl.ic)
+		cl.ic = ic
+	}
+}
+
+// materialize converts one entry of the constant pool of cl's function into a
+// value.
+func (r *Runtime) materialize(c bytecode.Constant, cl *closure) Value {
 	switch c.Kind {
 	case bytecode.ConstNumber:
 		return Float(c.Num)
@@ -55,10 +108,10 @@ func (r *Runtime) materialize(c bytecode.Constant, env *Object) Value {
 		}
 		return shortBig(0)
 	case bytecode.ConstFunction:
-		// A nested template is prepared eagerly and stored as a closure with no
-		// upvalues bound; closure_w copies it and binds them per instantiation.
-		tmpl := r.prepareIn(c.Fn, env)
-		return templateValue(tmpl)
+		// A closure with no upvalues bound, which closure_w copies and binds
+		// them in, of cl's realm, whichever is current. Its tables are made as it
+		// first runs (regExtend).
+		return templateValue(newTemplate(c.Fn, cl.realm, cl.env))
 	case bytecode.ConstRegExp:
 		// A regexp literal is built fresh each time it is evaluated, so the
 		// pool entry stays unmaterialized and new_regexp reads it directly.

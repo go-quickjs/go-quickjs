@@ -552,18 +552,32 @@ The other functions share blocks, and let go of their ASTs together.
 `compilediff -reparse` compiles every function that can let go of its AST
 from its text parsed again; the output is the same as without.
 
-By the first call the function's tables are shared: every runtime that
-loaded the program has made a closure's tables from them, and another
-goroutine may be reading them. So code compiled late adds nothing to the
+By the first call the Function is shared: every runtime that loaded the
+program may make closures of it, and another goroutine may be reading its
+tables. So code compiled late adds nothing to the
 Function: it compiles over a view whose slices are full to their capacity,
 and keeps the tables with its additions in the `RegCode` (`Names`,
 `Constants`, `PropSites`), its sites numbered past the Function's. A code
 that adds no name or constant is given the Function's own tables, at a
 capacity no greater than their length, so that what appends to one copies
-it. A
-runtime adds what is past a closure template's tables where the template
-is first given its register code (`regExtend`), its names and strings
-copied out of the source under a memory limit, as an evaluator's are.
+it.
+
+A runtime's own tables of a function -- its atoms, constants and property
+caches, which every closure of its template shares (`closureCode`) -- are
+made as the function first runs in that runtime, where the template is given
+its register code (`regExtend`): or, for a function another runtime sharing
+the program ran before, as a closure of it is made, which is planned by the
+code there is (`planCall`). The names and strings the code added are copied
+out of the source under a memory limit, as an evaluator's are. Making them
+gives each function it makes a template of its own with no tables
+(`newTemplate`), all that `closure_w` reads, so that loading a program
+prepares its own code alone (`prepareIn`), and a function inside one that
+has not run costs a runtime nothing. Only a `Program` run again prepares
+more: the functions with object literals whose code is compiled, and their
+makers, which are given the roots the realm keeps for them (`seedSites`).
+On Web Tooling's `cli.js`, of whose 54,858 functions 7,669 run as it loads
+and 19,771 more are made by those, it saves 11 MB a runtime (17 MB with the
+JIT).
 
 Whether a function is a leaf (`RegCode.Leaf`), the backend decides on its
 register code, and so at its first call, which is made with a frame: the

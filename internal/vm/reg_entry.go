@@ -43,47 +43,23 @@ func errNoRegCode(fn *bytecode.Function) error {
 	return fmt.Errorf("internal error: %s has no register code", fn.Name)
 }
 
-// regExtend adds to cl's tables -- its names, constants and caches, which
-// every closure of its template in this runtime shares -- those of c's code
-// past its function's own, where the code was compiled at the function's
-// first call (RegCode.Names): a runtime makes a function's tables as it
-// loads its program, before the code exists, and the code adds nothing to
-// the Function, which the runtimes running it share. It runs where a
-// closure is first given its register code (cl.reg), which every entry
-// into the code reads but those a plan makes (regBindPlan).
+// regExtend makes cl's tables -- its names, constants and caches, which every
+// closure of its template in this runtime shares -- for c's code, as cl's
+// function first runs in the runtime: all of them for a function another made
+// (newTemplate), and for a program's own code, prepared before it runs
+// (prepareIn), what they lack. The code's names, constants and sites past its
+// function's own are the code's, where it was compiled at the function's first
+// call (RegCode.Names): it adds nothing to the Function, which the runtimes
+// running it share. It runs where a closure is first given its register code
+// (cl.reg), which every entry into the code reads but those a plan makes
+// (regBindPlan), so that code never runs without its tables, and a call tests
+// for them nowhere else.
 func (r *Runtime) regExtend(cl *closure, c *regCode) {
 	if c.initPlan != nil && cl.ctorInit == nil {
 		// The native initializer's cache, which it fills.
 		cl.ctorInit = newInitCache(c.initPlan)
 	}
-	if rc := c.rc; rc.Names != nil {
-		if n := len(rc.Names); len(cl.names) < n {
-			names := make([]Atom, n)
-			copy(names, cl.names)
-			for i := len(cl.names); i < n; i++ {
-				// The compiler's names and strings are slices of the source,
-				// which under a limit a value made of them must not hold
-				// (ownEvaluator).
-				names[i] = r.atoms.intern(r.ownText(rc.Names[i]))
-			}
-			cl.names = names
-		}
-		if n := len(rc.Constants); len(cl.consts) < n {
-			consts := make([]Value, n)
-			copy(consts, cl.consts)
-			for i := len(cl.consts); i < n; i++ {
-				k := rc.Constants[i]
-				k.Str, k.Flags = r.ownText(k.Str), r.ownText(k.Flags)
-				consts[i] = r.materialize(k, cl.env)
-			}
-			cl.consts = consts
-		}
-		if len(cl.ic) <= int(rc.PropSites) {
-			ic := newPropCaches(int(rc.PropSites))
-			copy(ic, cl.ic)
-			cl.ic = ic
-		}
-	}
+	r.codeTables(cl, c.rc)
 	if jitBuilt {
 		// The operand lattice the feedback dispatcher records into
 		// (jit_lattice.go), from the template's first run, once the
@@ -91,6 +67,17 @@ func (r *Runtime) regExtend(cl *closure, c *regCode) {
 		// template reads them.
 		r.jitLatticeMake(cl.closureCode, c)
 	}
+}
+
+// codeTables makes what cl's tables lack for its function's register code rc.
+func (r *Runtime) codeTables(cl *closure, rc *bytecode.RegCode) {
+	fn := cl.fn
+	if rc.Names == nil {
+		// Compiled with its function: what it added is the Function's.
+		r.makeTables(cl, fn.Names, fn.Constants, fn.PropSites)
+		return
+	}
+	r.makeTables(cl, rc.Names, rc.Constants, rc.PropSites)
 }
 
 // regBindPlan gives fd's closure its register code where a plan lets a

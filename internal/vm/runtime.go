@@ -842,8 +842,10 @@ type wellKnownSymbols struct {
 
 // closureCode is the part of a closure its template's closures share.
 type closureCode struct {
-	// names maps the template's name table to atoms, resolved once when the
-	// template is first used so that property access needs no interning.
+	// names maps the template's name table to atoms, resolved once so that
+	// property access needs no interning. It, consts and ic are made as the
+	// function first runs in the runtime, before reg is set (regExtend), and
+	// are nil until then; a program's own code has them before (prepareIn).
 	names []Atom
 	// consts caches the materialized constant pool for the same reason.
 	consts []Value
@@ -929,8 +931,8 @@ type closureCode struct {
 	// zero-sized end's padding there (TestJITFieldLayout).
 	jitCodeFields
 	// env is the environment an unqualified name resolves against, bound
-	// as the template is prepared and shared by every closure made from it
-	// and its nested templates. It is nil for a script, whose names resolve
+	// as the template is made and shared by every closure made from it and
+	// its nested templates. It is nil for a script, whose names resolve
 	// on the global object, and the module environment for module code --
 	// which inherits from the global object, so the prototype chain
 	// performs the scope lookup.

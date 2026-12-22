@@ -57,6 +57,12 @@ func TestRealmOfFunctions(t *testing.T) {
 [Object.getPrototypeOf(r[0]) === other.Object.prototype, Object.getPrototypeOf(r[1]) === other.Array.prototype, r[2] === other].join()`,
 			"true,true,true"},
 		{`try { other.Array.prototype.map.call(null) } catch (e) { [e instanceof other.TypeError, e instanceof TypeError].join() }`, "true,false"},
+		// So are the functions it makes, though it first runs, and has their
+		// templates made, as it is called from this one.
+		{`var f = other.eval("(function () { return function () { return () => [[], this] } })");
+var [g] = [0].map(f), r = g()();
+[Object.getPrototypeOf(g) === other.Function.prototype, Object.getPrototypeOf(r[0]) === other.Array.prototype, r[1] === other].join()`,
+			"true,true,true"},
 		// A function the other realm's eval or Function made is that realm's.
 		{`var g = new other.Function("return this"); [g() === other, Object.getPrototypeOf(g) === other.Function.prototype].join()`, "true,true"},
 		// A prototype made lazily is its function's realm's, whoever asks.

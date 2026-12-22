@@ -474,3 +474,28 @@ func TestShapeOfAThousandKeys(t *testing.T) {
 		})
 	}
 }
+
+// A program run in a runtime after another ran it starts the caches of its
+// functions' literals with the realm's roots before any of them runs, each
+// function's caches made at once: they had been grown a literal at a time,
+// which for a function of many literals copied them as many times.
+func TestProgramSeedsItsCachesAtOnce(t *testing.T) {
+	// Serial: counts the process's allocation.
+	const literals = 4000
+	fn := compileForTest(t, "function f() { return ["+strings.Repeat("{a: 1},", literals)+"].length }; f()")
+	for i := range 2 {
+		r := newTestRuntime(t, Config{})
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		v, err := RunProgram[struct{}](r, fn)
+		runtime.ReadMemStats(&m1)
+		r.Close()
+		if err != nil || v != Float(literals) {
+			t.Fatalf("runtime %d: %v, %v, want %d", i, v, err, literals)
+		}
+		// The caches are 320 KB; copied for each literal, 640 MB.
+		if got := m1.TotalAlloc - m0.TotalAlloc; got > 32<<20 {
+			t.Errorf("runtime %d allocated %d MB, want under 32", i, got>>20)
+		}
+	}
+}

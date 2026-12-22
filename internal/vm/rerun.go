@@ -207,7 +207,7 @@ func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
 	}
 	if len(p.fns) != 0 {
 		var at, fn int
-		seedSites[struct{}](p, cl, &at, &fn)
+		seedSites[struct{}](r, p, cl, &at, &fn)
 	}
 	return p
 }
@@ -228,7 +228,7 @@ func newProgramSites[_ any](r *Runtime, cl *closure) *programSites {
 	}
 	var at, fn int
 	if len(p.fns) != 0 {
-		keyProgramSites[struct{}](r, p, cl, &at, &fn)
+		keyProgramSites[struct{}](r, p, &at, &fn)
 	}
 	own := 0
 	for _, s := range p.roots {
@@ -247,10 +247,10 @@ func newProgramSites[_ any](r *Runtime, cl *closure) *programSites {
 	return p
 }
 
-// keyProgramSites finds the realm's roots for the keys of the literals of cl,
-// the closure of the function at *fn in p's, whose literals are at *at, and of
-// the functions it makes.
-func keyProgramSites[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
+// keyProgramSites finds the realm's roots for the keys of the literals of the
+// function at *fn in p's, whose literals are at *at, and of the functions it
+// makes.
+func keyProgramSites[_ any](r *Runtime, p *programSites, at, fn *int) {
 	f := p.fns[*fn]
 	*fn++
 	for range f.sites {
@@ -260,7 +260,7 @@ func keyProgramSites[_ any](r *Runtime, p *programSites, cl *closure, at, fn *in
 		*at++
 	}
 	for range f.inner {
-		keyProgramSites[struct{}](r, p, cl.consts[p.fns[*fn].constant].template(), at, fn)
+		keyProgramSites[struct{}](r, p, at, fn)
 	}
 }
 
@@ -295,20 +295,20 @@ func listSites[_ any](p *programSites, fn *bytecode.Function, constant int) bool
 // seedSites starts the caches of cl, the closure of the function at *fn in
 // p's, whose literals' roots are at *at, and of the functions it makes.
 //
-// A site of the function's register code is past its own caches where the
-// closure, just prepared, has not been given the code's yet (regExtend),
-// as in a realm the program has not run in: they are made here, as
-// regExtend makes them, which keeps what is in them.
-func seedSites[_ any](p *programSites, cl *closure, at, fn *int) {
+// Each has its tables made here, for its register code, rather than as it
+// first runs (regExtend), which then finds them: p lists the functions with
+// literals whose code is compiled, and those that make them, which have run
+// in this realm or, sharing the program, in another, and are likely to again.
+func seedSites[_ any](r *Runtime, p *programSites, cl *closure, at, fn *int) {
 	f := p.fns[*fn]
 	*fn++
+	if rc := cl.fn.RegCompiled(); rc != nil {
+		r.codeTables(cl, rc)
+	} else {
+		r.makeTables(cl, cl.fn.Names, cl.fn.Constants, cl.fn.PropSites)
+	}
 	for range f.sites {
 		site := int(p.at[*at])
-		if site >= len(cl.ic) {
-			ic := newPropCaches(site)
-			copy(ic, cl.ic)
-			cl.ic = ic
-		}
 		if p.roots[*at] == nil {
 			// One of a function compiled since the program was first
 			// listed that says no keys (relistSites).
@@ -326,19 +326,20 @@ func seedSites[_ any](p *programSites, cl *closure, at, fn *int) {
 		*at++
 	}
 	for range f.inner {
-		seedSites[struct{}](p, cl.consts[p.fns[*fn].constant].template(), at, fn)
+		seedSites[struct{}](r, p, cl.consts[p.fns[*fn].constant].template(), at, fn)
 	}
 }
 
 // keepRooms keeps in p the records of the {} sites of cl, the closure of
 // the function at *fn in p's, a run's, whose literals are at *at, and of
 // the functions it makes: what they learned, for the next run
-// (programSites' rooms).
+// (programSites' rooms). cl is nil for a function whose maker has not run in
+// this run, which p lists where another runtime sharing the program ran it.
 func keepRooms[_ any](p *programSites, cl *closure, at, fn *int) {
 	f := p.fns[*fn]
 	*fn++
 	for range f.sites {
-		if site := int(p.at[*at]); p.keys[*at] == noKeysHash && site < len(cl.ic) {
+		if site := int(p.at[*at]); cl != nil && p.keys[*at] == noKeysHash && site < len(cl.ic) {
 			if c := &cl.ic[site]; c.shape == p.roots[*at] && c.idx != 0 {
 				p.rooms[*at] = siteRoom{idx: c.idx, fills: c.fills}
 			}
@@ -346,6 +347,10 @@ func keepRooms[_ any](p *programSites, cl *closure, at, fn *int) {
 		*at++
 	}
 	for range f.inner {
-		keepRooms[struct{}](p, cl.consts[p.fns[*fn].constant].template(), at, fn)
+		var made *closure
+		if k := int(p.fns[*fn].constant); cl != nil && k < len(cl.consts) {
+			made = cl.consts[k].template()
+		}
+		keepRooms[struct{}](p, made, at, fn)
 	}
 }

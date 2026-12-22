@@ -1043,8 +1043,8 @@ type RegCode struct {
 	// Names, Constants and PropSites are the function's names, constants
 	// and property sites with those the register code adds, where it was
 	// compiled at the function's first call (RegLater): the Function's own
-	// are shared by then and never change, and a runtime adds what is past
-	// them to a closure's tables as it first runs the code (regExtend).
+	// are shared by then and never change, and a runtime makes a closure's
+	// tables of these as it first runs the code (regExtend).
 	// Nil and 0 for code compiled with its function, whose additions are
 	// the Function's.
 	Names     []string

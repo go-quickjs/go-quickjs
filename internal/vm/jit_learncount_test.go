@@ -492,9 +492,9 @@ func TestJITLearningOracle(t *testing.T) {
 func learnCancelForTest(t *testing.T, r *Runtime) (*closure, func()) {
 	t.Helper()
 	cl := globalObject(r, "f").fn().closure
-	if len(cl.ic) == 0 {
-		t.Fatal("f has no cache")
-	}
+	// f never runs, so that its caches learn from the fills below alone, and
+	// has its tables as a first run makes them.
+	r.regOf(cl)
 	c := &cl.ic[0]
 	var layouts [3]shape
 	protos := make([]Object, 16)

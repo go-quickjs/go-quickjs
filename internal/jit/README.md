@@ -3725,8 +3725,11 @@ the loop's callback slot, for a callback inlined in a loop (`jitRegInlined`).
 
 A closure holds its function, captured bindings, shared template
 (`closureCode`) and realm. The template owns the module environment,
-bound while its tree of constants is prepared; every closure made from
-it uses that same environment. Native calls and generator entries read
+its maker's, bound as the template is made; every closure made from
+it uses that same environment. A template has its names, constants and
+caches only once its function has run in the runtime (`regExtend`), as it
+has its register code: a function another makes and no call has run, which
+a compile may inline (`madeInline`), has none. Native calls and generator entries read
 the environment through the template and the realm from the closure
 when checking their target.
 
