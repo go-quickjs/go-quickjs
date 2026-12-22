@@ -6512,9 +6512,14 @@ callee, an exit and the frames Go makes if the callee leaves native code
 have the one object the interpreter has. Only the template its
 instruction left is made so: one merged with a made one, which a second
 such call or a loop's would meet, is seen, and the second build refused.
-The first build plans no path left out. The first is never the code. A loop in an inlined frame
-has its own header, whose state is the frame's: its poll and its exits make
-the inlined frames.
+A first build does without three things its second could not keep: a path
+left out, the root's own frame given up deep in the stack to a callee it
+inlines, and a call of several functions inlined behind checks. It is the
+code only where it found no closure to inline, left no call to an exit and
+held none of the three back (the builder's `heldBack`); otherwise, with no
+second build, the function is built once more as one that makes no closure
+is. A loop in an inlined frame has its own header, whose state is the
+frame's: its poll and its exits make the inlined frames.
 
 **The inlined frame.** The callee's frame is its window, laid in the
 builder's slot space past the caller's (`inlineWindowCall`): the function,

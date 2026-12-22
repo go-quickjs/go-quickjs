@@ -4113,7 +4113,13 @@ func BuildWith(p *ir.Program, fb Feedback) (*Func, error) { return build(nil, p,
 // and their loops, and leaves the closures unmade too (a closure given to
 // SOM's Vector.forEach, called in its loop). Such a first build is never
 // the code: where nothing was found, or the second build is refused
-// (unmadeAlone), the function is built again without them.
+// (unmadeAlone), the function is built again without them. So is one whose
+// first build found nothing and left no call to an exit, but held back
+// what a build that may be followed by such a second one does without
+// (builder's heldBack): it had been the code all the same, and uglify-js's
+// _clone, which hands a closure it makes to a transformer and calls
+// self.transform in tail position, left native code at that call wherever
+// the stack was deep, 64,000 times in ten runs.
 //
 // The build that stands is asked escape analysis's questions
 // (askVirtualRoots): what the optimization needs of the VM is asked here.
@@ -4185,11 +4191,12 @@ type calledPlan struct {
 	given map[string]int
 }
 
-// buildCalls is a build of p, the calls plan names inlined, the closures
-// not made where all their calls are; and, with plan nil, the closures it
-// finds so (calledClosures), and whether it inlined callees whose calls of
-// what they are given it left to exits (provisional), which makes it no
-// code to run. p is checked (ir.Program's Validate) by its caller.
+// buildCalls is a build of p, the calls plan names inlined, the closures not
+// made where all their calls are; and, with plan nil, the closures it finds
+// so (calledClosures), and whether it inlined callees whose calls of what
+// they are given it left to exits, or held back what another build does
+// (provisional), which makes it no code to run. p is checked (ir.Program's
+// Validate) by its caller.
 func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at int) (*Func, calledPlan, bool, error) {
 	p = referenceReads(p, fb)
 	var f *Func
@@ -4262,7 +4269,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	provisional, found := false, calledPlan{}
 	if plan == nil {
 		found.calls, found.given = b.calledClosures()
-		provisional = b.pendingAny
+		provisional = b.pendingAny || b.heldBack
 	} else if err := b.unmadeAlone(); err != nil {
 		return nil, calledPlan{}, false, err
 	}
@@ -4793,6 +4800,12 @@ type builder struct {
 	// path), each the PC of the closure the root makes that it calls.
 	provisional bool
 	pendingAny  bool
+	// heldBack says a first build did without what a build that inlines no
+	// calls of what callees are given does: a call of several functions
+	// inlined behind checks (polySites), an inlined frame left out at its
+	// call in tail position deep in the stack (leavesOut), or the root's
+	// own frame given up there to a callee it inlines (OpTailSelf).
+	heldBack    bool
 	givenStates []givenState
 	given       map[string]int
 }
@@ -6199,7 +6212,7 @@ type PolyInlineFeedback interface {
 // none, or the build is one that inlines what callees are given
 // (calledClosures), whose frames are named by their paths.
 func (b *builder) polySites(pc int) []InlineSite {
-	if b.provisional || b.given != nil {
+	if b.given != nil {
 		return nil
 	}
 	pf := b.polyInlineFB()
@@ -6208,6 +6221,10 @@ func (b *builder) polySites(pc int) []InlineSite {
 	}
 	sites := pf.InlineTargets(pc)
 	if len(sites) < 2 || len(sites) > maxCallPolymorphism {
+		return nil
+	}
+	if b.provisional {
+		b.heldBack = true
 		return nil
 	}
 	return sites
@@ -7325,15 +7342,17 @@ func (b *builder) leavesOut(fr *frame) bool {
 	if fr == b.root || fr.parent == nil || fr.site.Construct || !fr.site.Window || fr.at < 0 || fr.at >= len(fr.parent.p.Code) {
 		return false
 	}
-	if b.provisional {
-		// A first build, which makes no code to run: its exits at the calls
-		// of what callees are given find the closures the root gives them.
-		// A second build's call made natively takes such a closure made
-		// (leftOutMakes).
+	if call := &fr.parent.p.Code[fr.at]; !call.Window || call.Op != ir.Host || fr.site.Forward {
 		return false
 	}
-	call := &fr.parent.p.Code[fr.at]
-	return call.Window && call.Op == ir.Host && !fr.site.Forward
+	if b.provisional {
+		// A first build: its exits at the calls of what callees are given
+		// find the closures the root gives them. A second build's call made
+		// natively takes such a closure made (leftOutMakes).
+		b.heldBack = true
+		return false
+	}
+	return true
 }
 
 // frameCallTail is frameCall of fr's call in tail position at pc, a call of
@@ -13480,8 +13499,13 @@ func (b *builder) instruction(blk *Block, pc int) {
 					// them (polyThrough) has only those not inlined, or
 					// only its generic call.
 					calls = b.nativeCalls(pc)
-				} else if fr != nil && fr.missGeneric {
-					calls = nil
+				} else if fr != nil {
+					// A first build, whose callee's code another build jumps
+					// to here.
+					b.heldBack = b.heldBack || b.provisional
+					if fr.missGeneric {
+						calls = nil
+					}
 				}
 				if len(calls) != 0 && calls[0].Go == 0 {
 					// In a native callee's frame, a call of another of
@@ -13503,6 +13527,9 @@ func (b *builder) instruction(blk *Block, pc int) {
 						Argc: c0.Argc, Method: c0.Method, ThisSlot: -1})
 				}
 			} else if !b.tailLeftOut(blk, pc) {
+				if p := b.root.p; b.provisional && b.cur == b.root && p.TailOwn && p.Captured != nil && p.Cells && !p.FrameArgs {
+					b.heldBack = true // the frame given up here, by another build
+				}
 				var room *Value
 				if b.cur == b.root && goCall(b.callsAt(pc)) && b.inlinedAt(blk, pc) == nil {
 					// The call made past it Go's, as OpTailSelf's TailGo,

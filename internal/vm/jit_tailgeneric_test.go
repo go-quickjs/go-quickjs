@@ -160,3 +160,63 @@ func TestJITDeepTailCallCapturedCells(t *testing.T) {
 		t.Errorf("tail_call_w: %d host exits over some 7,000 deep calls in tail position, want few", d)
 	}
 }
+
+// TestJITDeepTailCallOfHeldBackBuild checks that code of a function that
+// makes a closure, and gives it to a callee it does not inline, is built as
+// any other where it inlines the callee of a call in tail position: deep in
+// the stack the call, and one in tail position in a callee it inlines, give
+// the frame up natively. The first of its builds, which looks for closures
+// to inline and does without that, had been the code where it found none:
+// uglify-js's _clone, which gives its closure to a TreeTransformer and
+// calls self.transform, left native code there 64,000 times in ten runs.
+func TestJITDeepTailCallOfHeldBackBuild(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// Too large to inline where it is called, so that it runs in a frame of
+	// its own.
+	large := strings.Repeat("x = (x * 3 + 1) % 1013; ", 200)
+	for _, tt := range []struct{ name, call string }{
+		{"its own call", `return self.visit(w);`},
+		{"an inlined callee's", `return pass(self, w);`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			setup := `"use strict";
+				var kept = [];
+				function Walker(f) { this.before = f; this.n = 0; }
+				function pass(node, w) { return node.visit(w); }
+				function Node(v) { this.v = v; }
+				Node.prototype.visit = function (w) { w.n = this.v; kept[this.v & 7] = w; return w.n + 1; };
+				Node.prototype.clone = function (x) {
+					var self = this;
+					var w = new Walker(n => n === self ? x : 0);
+					` + large + tt.call + `
+				};
+				var nodes = []; for (var i = 0; i < 8; i++) nodes.push(new Node(i));
+				function run(k) {
+					var s = 0;
+					for (var i = 0; i < k; i++) { s += nodes[i & 7].clone(i); s += kept[i & 7].before(nodes[i & 7]) + kept[i & 7].before(nodes); }
+					return s;
+				}
+				function deep(d, k) { return d === 0 ? run(k) : deep(d - 1, k) + 0; }
+				function drive(m) { var s = 0; for (var i = 0; i < m; i++) s += deep(40, 50); return s; }`
+			var rounds []string
+			for range 10 {
+				rounds = append(rounds, `drive(20)`)
+			}
+			r := jitAgreesForTest(t, setup, rounds...)
+			before := r.RegNativeStats().HostOps
+			for range 4 {
+				if _, err := r.Run(compileForTest(t, `drive(20)`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			after := r.RegNativeStats().HostOps
+			if d := after["tail_call_method_w"] + after["tail_call_w"] - before["tail_call_method_w"] - before["tail_call_w"]; d > 20 {
+				t.Errorf("%d host exits over 4,000 deep calls in tail position, want few", d)
+			}
+		})
+	}
+}

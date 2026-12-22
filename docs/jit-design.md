@@ -1714,6 +1714,19 @@ What the work found that the architecture above does not yet place.
   callee's, the code given away from held -- is to be profiled and cut;
   a give native code makes itself, as in a native callee's frame, is the
   larger option.
+- **A large function compiled again for what its calls learned.** Open,
+  sized only. Web Tooling's uglify-js compiles `collapse` (185 register
+  instructions, one of the tool's largest compiles for what it inlines)
+  5 times in four runs, 2 of them because its calls had learned more
+  since ("learned" in the tier's trace). With the JIT's clocks held
+  (`v8bench -jitheld`) and a first compile that comes later, the same
+  build compiles it 11 times, 8 of them for "learned", four of those one
+  after another: runs 2 to 4 take 6% more instructions, those from run 5
+  on the same. Such a compile waits for a budget by the function's size,
+  raised as its calls learn more (`jitRegLearnedDueWith`); that may be too
+  little for a function whose feedback arrives over so many calls. To be
+  looked at: what spends the budget there, and what each of the compiles
+  had learned that the one before it had not.
 
 ## The stages
 
