@@ -4462,6 +4462,12 @@ func (r *Runtime) jitDelete(obj, key Value, strict bool) (gone, ok bool) {
 		// A name no atom has, which no property has: deleting it succeeds.
 		return true, true
 	}
+	if jitBreaksCode(o) {
+		// A prototype's, whose layout code depends on, which may be the
+		// code that asks (jitWriteBreaks): the interpreter's, at the code's
+		// exit.
+		return false, false
+	}
 	gone, err = r.deleteProp(o, k, false)
 	if err != nil || !gone && strict {
 		return false, false

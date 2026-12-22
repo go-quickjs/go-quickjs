@@ -80,3 +80,34 @@ func TestJITDependencyOutlivesClosure(t *testing.T) {
 		}
 	}
 }
+
+// A property deleted from a prototype code depends on the layout of, by the
+// code itself: left to the interpreter, at the code's exit, where the call of
+// Go had deleted it and gone back to the code, which read the deleted
+// property's holder still.
+func TestJITDeleteBreaksAsker(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	r.SetJITWarmUp(8, 8)
+	r.SetJITBackground(false)
+	v, err := r.Run(compileForTest(t, `
+		function A() { this.a = 1 } A.prototype.k = 1; A.prototype.j = 1;
+		function B() { this.a = 1 } B.prototype = Object.create(A.prototype); B.prototype.k = 100;
+		new A; new A; new B; new B;
+		function live(o, x) { let s = 0; for (let i = 0; i < 6; i++) { s += o.k; if (i == 2) delete x.k } return s }
+		var out = [];
+		for (let i = 0; i < 60; i++) out.push(live(new B, { k: 1, j: 2 }));
+		[out[59], live(new B, B.prototype), live(new B, {})].join()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v.String().Go(); got != "600,303,6" {
+		t.Errorf("got %s, want 600,303,6", got)
+	}
+	if r.jit.depBreaks == 0 {
+		t.Error("no code depended on the chain")
+	}
+}
