@@ -9,6 +9,8 @@
 //     or invalidated at the change;
 //   - a kind of host exit or call of Go from native code that grew more
 //     than twofold, and the calls of Go from native callees;
+//   - any deoptimization at a site past its bound that the base had not,
+//     one compiled again for nothing each time;
 //   - more than twice the runs finished in the interpreter, or the entries
 //     of functions judged slow, or the learned calls' entries pruned, or
 //     the levels Go found, or the frames put off that were made for a
@@ -336,6 +338,10 @@ func microRan(o []byte) bool {
 	return false
 }
 
+// topDeopts is the count of deoptimizations at sites that had used up
+// their bound (vm's JITTopDeopts), none in a build that learns from each.
+const topDeopts = "deoptimizations at sites past their bound"
+
 // shapeCounters are the counts of objects given a layout of their own that
 // -jitreport's shapes line gives, by why (vm.ShapeStats).
 var shapeCounters = []string{"layouts of their own: full tree", "layouts of their own: too deep", "layouts of their own: past a fanout", "layouts of their own: dictionaries"}
@@ -366,33 +372,34 @@ type fn struct {
 }
 
 var (
-	reStats   = regexp.MustCompile(`^  jit: (\d+) compiled, (\d+) compiled again, (\d+) entries, (\d+) guard failures, (\d+) exits to Go, (\d+) finished in the interpreter`)
-	reInlined = regexp.MustCompile(`^  jit: (\d+) callees inlined, (\d+) instructions`)
-	reWentOn  = regexp.MustCompile(`, (\d+) went on natively at their loop`)
-	reRoom    = regexp.MustCompile(`^  jit: (\d+) dropped to make room, (\d+) compiles refused it; (\d+) flushed unused`)
-	reNested  = regexp.MustCompile(`^  jit: register calls of Go from native callees (\d+), levels found (\d+), put off (\d+), made for a read (\d+) times`)
-	reBuiltin = regexp.MustCompile(`^  jit: built-ins' frames put off (\d+), made for a read (\d+)`)
-	rePrunes  = regexp.MustCompile(`^  jit: prunes of learned calls (\d+), entries walked (\d+)`)
-	reBridge  = regexp.MustCompile(`^  jit: (\d+) calls entered code by the bridge, (\d+) left to Go for no context free, (\d+) runs Go did not enter`)
-	reIn      = regexp.MustCompile(`^  jit: (\d+) calls of code made by the handlers, (\d+) left to Go, (\d+) runs given a native context, (\d+) times Go ran`)
-	reInWhy   = regexp.MustCompile(`^  jit: (\d+) calls the handlers may make left to Go: (.*)$`)
-	reEntries = regexp.MustCompile(`^  jit: \d+ entries of optimized code by Go: (.*)$`)
-	reTakes   = regexp.MustCompile(`^  jit: levels the bridge entered taken over by Go: (\d+) at a call of Go, (\d+) at an exit(?:; (\d+) runs Go entered driven by the native loop)?`)
-	reLoops   = regexp.MustCompile(`^  jit: runs in a native loop of their own, by kind: (.*)$`)
-	reUnloop  = regexp.MustCompile(`^  jit: runs Go entered with no loop: (\d+)`)
-	reUnwound = regexp.MustCompile(`^  jit: levels Go unwound run as frames of the native loop: (\d+) finished, (\d+) resumed`)
-	reShapes  = regexp.MustCompile(`^  shapes: (\d+) objects given a layout of their own by a full tree; by their own: (\d+) too deep, (\d+) past a fanout, (\d+) dictionaries`)
-	reJudged  = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
-	reGather  = regexp.MustCompile(`^  jit tier: (\d+) callees not inlined: not gathered`)
-	reUsed    = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
-	reCrashed = regexp.MustCompile(`^  CRASHED: (\d+) compiles`)
-	reCrash   = regexp.MustCompile(`^    crashed  (.*)$`)
-	reOther   = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
-	reMore    = regexp.MustCompile(`^    \.\.\. \d+ more compiled`)
-	reTierC   = regexp.MustCompile(`^  jit tier: (\d+) compiles:(.*)$`)
-	reTierD   = regexp.MustCompile(`^  jit tier: (\d+) deoptimizations, (\d+) of code younger than \d+ invocations:(.*)$`)
-	reBench   = regexp.MustCompile(`^(\S+)\s+[\d.]+ ms\s`)
-	reProblem = regexp.MustCompile(`(?i)incorrect|wrong|error|fail|panic|exception|jitdiff: exit`)
+	reStats     = regexp.MustCompile(`^  jit: (\d+) compiled, (\d+) compiled again, (\d+) entries, (\d+) guard failures, (\d+) exits to Go, (\d+) finished in the interpreter`)
+	reInlined   = regexp.MustCompile(`^  jit: (\d+) callees inlined, (\d+) instructions`)
+	reWentOn    = regexp.MustCompile(`, (\d+) went on natively at their loop`)
+	reRoom      = regexp.MustCompile(`^  jit: (\d+) dropped to make room, (\d+) compiles refused it; (\d+) flushed unused`)
+	reNested    = regexp.MustCompile(`^  jit: register calls of Go from native callees (\d+), levels found (\d+), put off (\d+), made for a read (\d+) times`)
+	reBuiltin   = regexp.MustCompile(`^  jit: built-ins' frames put off (\d+), made for a read (\d+)`)
+	rePrunes    = regexp.MustCompile(`^  jit: prunes of learned calls (\d+), entries walked (\d+)`)
+	reBridge    = regexp.MustCompile(`^  jit: (\d+) calls entered code by the bridge, (\d+) left to Go for no context free, (\d+) runs Go did not enter`)
+	reIn        = regexp.MustCompile(`^  jit: (\d+) calls of code made by the handlers, (\d+) left to Go, (\d+) runs given a native context, (\d+) times Go ran`)
+	reInWhy     = regexp.MustCompile(`^  jit: (\d+) calls the handlers may make left to Go: (.*)$`)
+	reEntries   = regexp.MustCompile(`^  jit: \d+ entries of optimized code by Go: (.*)$`)
+	reTakes     = regexp.MustCompile(`^  jit: levels the bridge entered taken over by Go: (\d+) at a call of Go, (\d+) at an exit(?:; (\d+) runs Go entered driven by the native loop)?`)
+	reLoops     = regexp.MustCompile(`^  jit: runs in a native loop of their own, by kind: (.*)$`)
+	reUnloop    = regexp.MustCompile(`^  jit: runs Go entered with no loop: (\d+)`)
+	reUnwound   = regexp.MustCompile(`^  jit: levels Go unwound run as frames of the native loop: (\d+) finished, (\d+) resumed`)
+	reTopDeopts = regexp.MustCompile(`^  jit: (\d+) deoptimizations at sites past their bound`)
+	reShapes    = regexp.MustCompile(`^  shapes: (\d+) objects given a layout of their own by a full tree; by their own: (\d+) too deep, (\d+) past a fanout, (\d+) dictionaries`)
+	reJudged    = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
+	reGather    = regexp.MustCompile(`^  jit tier: (\d+) callees not inlined: not gathered`)
+	reUsed      = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
+	reCrashed   = regexp.MustCompile(`^  CRASHED: (\d+) compiles`)
+	reCrash     = regexp.MustCompile(`^    crashed  (.*)$`)
+	reOther     = regexp.MustCompile(`^    (refused|skipped|invalid|native|slow)\s+(\S+:\d+) (.*?): (.*)$`)
+	reMore      = regexp.MustCompile(`^    \.\.\. \d+ more compiled`)
+	reTierC     = regexp.MustCompile(`^  jit tier: (\d+) compiles:(.*)$`)
+	reTierD     = regexp.MustCompile(`^  jit tier: (\d+) deoptimizations, (\d+) of code younger than \d+ invocations:(.*)$`)
+	reBench     = regexp.MustCompile(`^(\S+)\s+[\d.]+ ms\s`)
+	reProblem   = regexp.MustCompile(`(?i)incorrect|wrong|error|fail|panic|exception|jitdiff: exit`)
 )
 
 // funcKey names a function by where it starts and its name, as both the
@@ -461,6 +468,10 @@ func parseFile(b bench, path string) *report {
 			if w := reWentOn.FindStringSubmatch(l); w != nil {
 				r.counters["went on natively at their loop"] += num(w[1])
 			}
+			continue
+		}
+		if m := reTopDeopts.FindStringSubmatch(l); m != nil {
+			r.counters[topDeopts] += num(m[1])
 			continue
 		}
 		if m := reShapes.FindStringSubmatch(l); m != nil {
@@ -920,6 +931,11 @@ func flags(b bench, base, tip *report) []flagRow {
 		if grew(base.counters[c], tip.counters[c]) {
 			add("total", c, strconv.FormatUint(base.counters[c], 10), fmt.Sprintf("%d (%s)", tip.counters[c], ratio(base.counters[c], tip.counters[c])))
 		}
+	}
+	// Deoptimizations past a site's bound: any more than the base had, as
+	// each is a guard that fails whatever its site learned.
+	if tip.counters[topDeopts] > base.counters[topDeopts] {
+		add("deopts", topDeopts, strconv.FormatUint(base.counters[topDeopts], 10), strconv.FormatUint(tip.counters[topDeopts], 10))
 	}
 	// Objects given a layout of their own: any more of them than the base
 	// had, for the tree being full above all, which every object the

@@ -278,6 +278,9 @@ func (r *Runtime) JITLoopUnneeded() uint64 { return 0 }
 func (r *Runtime) JITLoopRunsBy() map[string]uint64 { return nil }
 
 // JITSlowJudged is none: no JIT.
+func (r *Runtime) JITTopDeopts() uint64 { return 0 }
+
+// JITSlowJudged is none: no JIT.
 func (r *Runtime) JITSlowJudged() (byStretches, byCallers uint64) { return 0, 0 }
 
 // jitScopeChanged changes nothing: no contexts share a scope without the

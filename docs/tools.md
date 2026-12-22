@@ -458,7 +458,9 @@ difference AGENTS.md ("Validation") says a JIT change accounts for. Among
 its flags are the frames calls of Go put off and then made for a read, the
 native levels' and the built-ins', and the levels Go found, each grown
 more than twofold: a frame read at every call makes them at every call,
-which no compile or exit count shows.
+which no compile or exit count shows. A deoptimization at a site past its
+bound (`-jitreport`'s "past their bound") is flagged at the first the base
+had not: it is code compiled again for nothing.
 `-randomseed N` passes v8bench's `-randomseed` to every run, so that
 Math.random draws the same numbers in each run of both builds and what it
 steers -- Web Tooling's and Octane's base-against-base differences -- is

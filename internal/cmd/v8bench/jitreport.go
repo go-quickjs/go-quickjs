@@ -78,12 +78,14 @@ type jitReportState struct {
 	crashes     int
 	crashCounts map[string]int
 	// baseline is the baseline tier's at the last report.
-	baseline           vm.JITBaselineStats
-	exits              map[string]int64
-	rt                 weak.Pointer[vm.Runtime]
-	stats              vm.JITStats
-	shapes             vm.ShapeStats
-	flushed            uint64
+	baseline vm.JITBaselineStats
+	exits    map[string]int64
+	rt       weak.Pointer[vm.Runtime]
+	stats    vm.JITStats
+	shapes   vm.ShapeStats
+	flushed  uint64
+	// topDeopts is JITTopDeopts at the last report.
+	topDeopts          uint64
 	funcs              map[string]vm.JITFunction
 	hostOps            map[string]uint64
 	goCallOps          map[string]uint64
@@ -529,6 +531,11 @@ func (r runtimeOf) Report(name string) {
 	}
 	fmt.Println()
 	fmt.Printf("  jit: %d callees inlined, %d instructions of them\n", st.Inlined-was.Inlined, st.InlinedCode-was.InlinedCode)
+	// Any is a guard that fails whatever its site learned, its code
+	// compiled again for nothing at each: jitdiff flags the first.
+	top := v.JITTopDeopts()
+	fmt.Printf("  jit: %d deoptimizations at sites past their bound\n", top-jitReport.topDeopts)
+	jitReport.topDeopts = top
 	flushed := v.JITCacheCounts()
 	fmt.Printf("  jit: %d dropped to make room, %d compiles refused it; %d flushed unused; holds %.1f of %.1f MiB\n",
 		st.Evicted-was.Evicted, st.Refused-was.Refused, flushed-jitReport.flushed,

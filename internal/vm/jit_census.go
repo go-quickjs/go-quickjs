@@ -127,6 +127,16 @@ func (r *Runtime) JITBridgeTakes() (atCall, atExit uint64) {
 	return 0, 0
 }
 
+// JITTopDeopts is how many times code was deoptimized at a site already
+// built at the top of its ladder (jitSiteDeopts): none, but for a guard the
+// site's code has whatever it learned, which fails at each run.
+func (r *Runtime) JITTopDeopts() uint64 {
+	if r.jit == nil {
+		return 0
+	}
+	return r.jit.topDeopts
+}
+
 // JITSlowJudged is how many times code was judged slow, Go entering it no
 // more until it is retried: by its stretches' work against their crossings
 // (byStretches), and by its native callers' calls of Go of it (byCallers).
