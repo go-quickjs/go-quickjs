@@ -468,9 +468,11 @@ func (d *jitNativeData) elemLattice(pc int) jitElemRead {
 // stringRead, typedRead and keyedRead are StringRead's, TypedRead's and
 // KeyedRead's answers: what the element read at the program's instruction
 // pc learned at its exits (jitRegIndexSeen), or what its lattice byte
-// says it met (elemLattice).
+// says it met (elemLattice): the byte of a string read by a symbol, which
+// it does not tell from a number, says a string's character, which the
+// exit there says it was not.
 func (d *jitNativeData) stringRead(pc int) bool {
-	return d.elemIn(pc, ir.ArrayRead, d.stringReads) || d.elemLattice(pc) == jitElemString
+	return d.elemIn(pc, ir.ArrayRead, d.stringReads) || d.elemLattice(pc) == jitElemString && !d.elemIn(pc, ir.ArrayRead, d.keyedReads)
 }
 
 func (d *jitNativeData) typedRead(pc int) bool {

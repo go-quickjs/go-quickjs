@@ -602,7 +602,8 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		return true
 	}
 	if !reference {
-		keyed := o.IsObject() && (k.IsString() || k.IsNumber() && jitKeyedClass(o.Object())) || !o.IsObject() && k.IsString()
+		name := k.IsString() || k.IsSymbol()
+		keyed := o.IsObject() && (name || k.IsNumber() && jitKeyedClass(o.Object())) || !o.IsObject() && name
 		chars := o.IsString() && k.IsNumber()
 		big := int32(0)
 		if !keyed && !chars && k.IsNumber() {
@@ -646,7 +647,7 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		jitHintInsert(&l.typedReads, pc|jitBigTyped(o), steps)
 	case o.IsObject() && o.Object().class == ClassTypedArray:
 		jitHintInsert(&l.typedReads, pc, steps)
-	case o.IsObject() && (k.IsString() || k.IsNumber() && jitKeyedClass(o.Object())):
+	case o.IsObject() && (k.IsString() || k.IsSymbol() || k.IsNumber() && jitKeyedClass(o.Object())):
 		if _, ok := r.jitKeyedRead(o, k); !ok {
 			// A getter's, by its key's atom: the site is compiled to call it
 			// (jitKeyedAccessorSeen).
@@ -660,7 +661,7 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 			return learned
 		}
 		jitHintInsert(&l.keyedReads, pc, steps)
-	case !o.IsObject() && k.IsString():
+	case !o.IsObject() && (k.IsString() || k.IsSymbol()):
 		// A primitive's property by a name (jitPrimitiveKeyedRead).
 		if _, ok := r.jitKeyedRead(o, k); !ok {
 			return false

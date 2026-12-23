@@ -940,10 +940,10 @@ A getter or proxy leaves the read to the full lookup with its original
 receiver. `TestJITTableIndexKeysAsked`.
 
 Go's read by a key for native code (the VM's `jitKeyedRead`) answers
-what reading runs nothing for: a data property of an object's table or
-none up its chain, a dictionary's loose table among them, and a string's,
-a number's or a boolean's property by a name that is no index -- a
-string's length, or what its realm's prototype's chain holds
+what reading runs nothing for, by a number, a string or a symbol: a data
+property of an object's table or none up its chain, a dictionary's loose
+table among them, and a string's, a number's or a boolean's property by a
+name that is no index -- a string's length, or what its realm's prototype's chain holds
 (`jitPrimitiveKeyedRead`); what it refuses leaves at a host exit. Refused,
 a null-prototype object used as a map (Web Tooling's chai, lebab) and a
 name read on strings (source-map's `aChunk[isSourceNode]`) had left native

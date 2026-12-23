@@ -4485,18 +4485,11 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 		}
 		return r.indexData(obj, i)
 	}
-	if !k.IsString() {
+	// A string's name or a symbol, found as it is: no conversion runs
+	// anything, and no atom is made -- a key no atom has is no property's.
+	a, ok, named := r.jitKeyName(k)
+	if !named {
 		return Undefined, false
-	}
-	// A string's name, found as it is: no conversion runs anything, and no
-	// atom is made -- a key no atom has is no property's.
-	n, err := r.toPropertyName(k)
-	if err != nil {
-		return Undefined, false
-	}
-	a, ok := n.atom, n.hasAtom
-	if !ok {
-		a, ok = r.atoms.lookup(n.name)
 	}
 	if !ok {
 		// A name no atom has, which no property has: undefined, if
@@ -4523,8 +4516,29 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 	return r.jitTableRead(obj, a)
 }
 
+// jitKeyName is the atom of key k, a string or a symbol, and whether it
+// has one, made for neither; named is false for any other key.
+func (r *Runtime) jitKeyName(k Value) (a Atom, ok, named bool) {
+	if k.IsSymbol() {
+		a, ok = r.atoms.bySymbol[k.Symbol()]
+		return a, ok, true
+	}
+	if !k.IsString() {
+		return 0, false, false
+	}
+	n, err := r.toPropertyName(k)
+	if err != nil {
+		return 0, false, false
+	}
+	if !n.hasAtom {
+		a, ok = r.atoms.lookup(n.name)
+		return a, ok, true
+	}
+	return n.atom, true, true
+}
+
 // jitPrimitiveKeyedRead is o[k] of a string, a number or a boolean o by k,
-// a string that names no index, where reading it runs nothing: a string's
+// a symbol or a string that names no index, where reading it runs nothing: a string's
 // length, or the plain data property its realm's prototype's chain holds
 // (jitTableRead), as the interpreter finds it (protoOfPrimitive); false
 // for any other, an index -- a string's character, which native code
@@ -4532,16 +4546,12 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 // read of a name on a string, source-map's aChunk[isSourceNode] of every
 // chunk, had left native code at every read.
 func (r *Runtime) jitPrimitiveKeyedRead(o, k Value) (Value, bool) {
-	if !k.IsString() || !o.IsString() && !o.IsNumber() && !o.IsBool() {
+	if !o.IsString() && !o.IsNumber() && !o.IsBool() {
 		return Undefined, false
 	}
-	n, err := r.toPropertyName(k)
-	if err != nil {
+	a, ok, named := r.jitKeyName(k)
+	if !named {
 		return Undefined, false
-	}
-	a, ok := n.atom, n.hasAtom
-	if !ok {
-		a, ok = r.atoms.lookup(n.name)
 	}
 	proto := r.protoOfPrimitive(o)
 	switch {
