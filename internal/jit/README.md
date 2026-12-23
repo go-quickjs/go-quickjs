@@ -2244,7 +2244,10 @@ an inlined callee's, the VM tells exec's leaf the frame's slot of the
 result's local as the call's mark, and the leaf makes the array again only
 where the same frame made the last -- the slots of a frame native code
 runs say nothing of its locals, so none is read -- its pieces only where
-the liveness says. The calls are told a site of their own, so that the
+the liveness says. Such a call is a store of any key to the analyses (`ssa`'s
+allocOnly): it writes the last array's elements, index and input, and a
+piece or an input read from it and used after the call is kept first, its
+String its own. The calls are told a site of their own, so that the
 arrays native frames made and the interpreter's are kept apart, and one
 whose site's last array another frame made forgets it, making a new one. A
 fresh invocation in the same stack window may reuse the previous invocation's

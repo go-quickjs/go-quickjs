@@ -336,3 +336,37 @@ func TestJITRegExpReuseCopies(t *testing.T) {
 		})
 	}
 }
+
+// TestJITRegExpReuseKeepsPieces checks that a string read from an exec's
+// array, used after the site's next exec, is the string read, though that
+// exec makes its array again in the memory of the last (jit_regexpreuse.go)
+// and writes its elements, its index and its input: the call was no store
+// to the analysis that keeps such a value (ssa's allocOnly), and native
+// code read the string's pointer from the element written over -- the next
+// match's piece. The matches of a RegExp with named groups and of one with
+// the d flag, whose arrays are new, are here too, and strings kept past two
+// execs and by an exit's frame alone.
+func TestJITRegExpReuseKeepsPieces(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitShapesForTest(t, `
+const re = /([a-d])(\d+)-(\w)-(\w)-(\w);/g, one = /([a-d])(\d+)-(\w)-(\w)-(\w);/;
+const named = /([a-d])(?<n>\d+)-(\w)-(\w)-(\w);/g, flagD = /([a-d])(\d+)-(\w)-(\w)-(\w);/dg;
+const text = i => "a" + i + "-p-q-r;b" + (i + 1) + "-s-t-u;c" + (i + 2) + "-v-w-x;d" + (i + 3) + "-y-z-k;";
+const seen = i => "," + i + "," + (i + 1) + "," + (i + 2) + "," + (i + 3);
+shape("push", i => { const s = text(i); let m, t, a = []; while (m = re.exec(s)) { a.push(t); t = m[2] } a.push(t); return a.join() }, seen);
+shape("carried", i => { const s = text(i); let m, t = "", o = ""; while (m = re.exec(s)) { o += t + ","; t = m[2] } return o + t }, seen);
+shape("whole", i => { const s = text(i); let m, t, a = []; while (m = re.exec(s)) { a.push(t); t = m[0] } a.push(t); return a.join().length }, i => text(i).length + 4);
+shape("two", i => { const s = text(i); let m, t = "", u = "", a = []; while (m = re.exec(s)) { a.push(u); u = t; t = m[2] } a.push(u, t); return a.join() }, i => ",," + i + "," + (i + 1) + "," + (i + 2) + "," + (i + 3));
+shape("index", i => { const s = text(i); let m, t = -1, a = []; while (m = re.exec(s)) { a.push(t); t = m.index } a.push(t); return a.length + ":" + a[0] + a[1] }, i => "5:-10");
+shape("length", i => { const s = text(i); let m, t = -1, a = []; while (m = re.exec(s)) { a.push(t); t = m.length } a.push(t); return a.join() }, i => "-1,6,6,6,6");
+shape("input", i => { const s = text(i); let m, t = "-", a = []; for (let j = 0; j < 3; j++) { m = one.exec(s + j); a.push(t); t = m.input } a.push(t); return a.map(x => x.slice(-1)).join() }, i => "-,0,1,2");
+shape("groups", i => { const s = text(i); let m, t, a = []; while (m = named.exec(s)) { a.push(t); t = m.groups } a.push(t); return a.map(x => x && x.n).join() }, seen);
+shape("nogroups", i => { const s = text(i); let m, t = 1, a = []; while (m = re.exec(s)) { a.push(t); t = m.groups } a.push(t); return a.join() }, i => "1,,,,");
+shape("named", i => { const s = text(i); let m, t, a = []; while (m = named.exec(s)) { a.push(t); t = m[2] } a.push(t); return a.join() }, seen);
+shape("indices", i => { const s = text(i); let m, t, u, a = []; while (m = flagD.exec(s)) { a.push(t && s.slice(t[2][0], t[2][1]), u); t = m.indices; u = m[2] } a.push(u); return a.join() }, i => [, , i, i, i + 1, i + 1, i + 2, i + 2, i + 3].join());
+shape("exit", i => { const s = text(i); let m, t, n = 0; while (m = re.exec(s)) { if (n++ === 1 && i === last) { re.lastIndex = 0; return t + "!" } t = m[2] } return t }, i => i === last ? i + "!" : "" + (i + 3));
+`)
+}

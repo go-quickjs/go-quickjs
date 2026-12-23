@@ -3203,10 +3203,12 @@ func allocOnly(v *Value) bool {
 		// A call of Go makes what it returns, and writes nothing else --
 		// but a call it makes (GoCall), which runs anything, a deletion
 		// (GoDelete), which clears the cell of the property it deletes,
-		// and a store by a key (GoKeyedWrite), which writes that of the
-		// property or the element it names: one a value used after it may
-		// have been read from.
-		if !c.Alloc && !c.Receiver && !c.Push && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite) {
+		// a store by a key (GoKeyedWrite), which writes that of the
+		// property or the element it names, and an exec that makes its
+		// last array again (Reuse), which writes that array's elements
+		// and its input: one a value used after it may have been read
+		// from.
+		if !c.Alloc && !c.Receiver && !c.Push && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0) {
 			return false
 		}
 	}
