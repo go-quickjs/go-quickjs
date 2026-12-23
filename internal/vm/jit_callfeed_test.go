@@ -450,7 +450,7 @@ func TestJITInSharedAcrossInlinedCopies(t *testing.T) {
 
 // TestJITCallFeedbackOwnClosures: a function that calls a closure it makes
 // at each of its runs, at a site that calls another function too, keeps
-// at that call's feedback the closure it made last as one target, not one
+// at that call's feedback one of those closures as one target, not one
 // target more for each run's: those had made the site megamorphic within
 // a few runs, before the collector found the first dead, and the call was
 // never inlined after.
@@ -475,6 +475,91 @@ func TestJITCallFeedbackOwnClosures(t *testing.T) {
 		if v := cl.jitCallFB[site].view(); v.flags&jitFeedMega != 0 || v.n > 2 {
 			t.Errorf("outer's call site %d: flags %#x, %d targets; want other and its closure", site, v.flags, v.n)
 		}
+	}
+}
+
+// TestJITCallFeedbackOwnClosureKept: the feedback of a call of a closure
+// its caller makes at each of its runs keeps the closure it holds while
+// that one lives, rather than a weak pointer to each run's, and a function
+// of other code the call meets beside it. The native handlers' call notes
+// the callees it meets (jitNoteCallMet); the Go table's notes none.
+func TestJITCallFeedbackOwnClosureKept(t *testing.T) {
+	// Serial: it holds the collector off, whose cycles free the closure.
+	holdCollector(t)
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	r.jitCallThreshold, r.jitICThreshold = 1<<15, 1<<15
+	r.jitStress = jitStressConfig{}
+	blRun(t, r, `
+		function other() { return 0 }
+		function outer(i, h) { const g = () => i; i = i + 1; return (h || g)() } ""`)
+	if got := blRun(t, r, `String([outer(1), outer(2), outer(3)])`); got != "2,3,4" {
+		t.Fatalf("outer's answers are %s, want 2,3,4", got)
+	}
+	cl := jitGlobalClosureForTest(r, "outer")
+	if cl == nil || len(cl.jitCallFB) == 0 {
+		t.Fatal("outer has no call feedback")
+	}
+	held := func() (at uintptr, n int) {
+		for i := range cl.jitCallFB {
+			for _, target := range cl.jitCallFB[i].targets {
+				at, n = target.obj.at, n+1
+			}
+		}
+		return at, n
+	}
+	at, n := held()
+	if n != 1 {
+		t.Fatalf("outer's feedback holds %d targets, want 1", n)
+	}
+	if got := blRun(t, r, `var s = 0; for (var i = 0; i < 50; i++) s += outer(i); String(s)`); got != "1275" {
+		t.Fatalf("the loop's sum is %s, want 1275", got)
+	}
+	if now, n := held(); n != 1 || now != at {
+		t.Errorf("after 50 calls outer's feedback holds %d targets, the last another closure (%t); want the one it held", n, now != at)
+	}
+	if got := blRun(t, r, `String([outer(1, other), outer(2), outer(3, other)])`); got != "0,3,0" {
+		t.Fatalf("outer's answers are %s, want 0,3,0", got)
+	}
+	if _, n := held(); n != 2 {
+		t.Errorf("outer's feedback holds %d targets, want 2: its closure and the other function", n)
+	}
+}
+
+// TestJITCallFeedbackOwnClosureOneTarget: a compile takes the closure the
+// feedback of a call holds (TestJITCallFeedbackOwnClosureKept) and the one
+// the site's cache does, of the same code, for one target: the call learns
+// one function, inlined where its closure is made, however many of its
+// closures live.
+func TestJITCallFeedbackOwnClosureOneTarget(t *testing.T) {
+	// Serial: it holds the collector off, whose cycles free the closures.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	holdCollector(t)
+	r := newTestRuntime(t, Config{JIT: true})
+	r.jitCallThreshold, r.jitICThreshold = 1<<15, 1<<15
+	r.jitStress = jitStressConfig{}
+	blRun(t, r, `
+		function outer(i) { const g = () => i; i = i + 1; return g() }
+		function drive(n) { let s = 0; for (let i = 0; i < n; i++) s += outer(i); return String(s) } ""`)
+	want := blRun(t, r, `drive(40)`)
+	r.jitCallThreshold, r.jitICThreshold = 1, 1
+	// Six runs: drive's code, compiled first, calls outer some times before
+	// outer has its own, where the Go table runs the interpreter's part.
+	for range 8 {
+		if got := blRun(t, r, `drive(40)`); got != want {
+			t.Fatalf("drive(40) is %s with the JIT, want %s", got, want)
+		}
+	}
+	life := jitRegLifeForTest(r, "outer")
+	if life == nil {
+		t.Fatal("outer has no optimized code")
+	}
+	if n := len(life.nativeCalls); n != 1 {
+		t.Errorf("outer's call learned %d functions, want 1", n)
+	}
+	if e := jitGlobalClosureForTest(r, "outer").jitReg; e == nil || e.code == nil || e.inlined == 0 {
+		t.Error("outer's code inlined nothing at the call")
 	}
 }
 

@@ -349,6 +349,8 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 	// A site whose cache the interpreter has not filled, or not made yet
 	// (jitCallUnfilled).
 	unfilled := !newW && w.Op() != bytecode.RApplyArgs && uint(w.C()) >= uint(len(calls))
+	// The site's cache's closure where the caller makes it itself.
+	var made *closure
 	if !newW && w.Op() != bytecode.RApplyArgs && uint(w.C()) < uint(len(calls)) {
 		if e := &calls[w.C()]; jitRegCallKind(e) {
 			// A closure the code makes itself is called by its code
@@ -360,7 +362,9 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// site meets a second closure of it.
 			byCode := jitRegMadeByIn(q.cl, e.cl, calls) || l != nil && jitLearnedTemplateByCode(l.nativeCalls, e.cl)
 			same := -1
-			if !byCode && l != nil && !jitRegOwnTemplate(q.cl, e.cl) {
+			if jitRegOwnTemplate(q.cl, e.cl) {
+				made = e.cl
+			} else if !byCode && l != nil {
 				// Not one the caller makes itself, whose own run of the
 				// code calls the closure it made, which a check of its
 				// object holds for, inlined where it is made (madeInline).
@@ -427,6 +431,12 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 					} else {
 						t.generic = true
 					}
+					continue
+				}
+				if made != nil && !fe.byCode && jitRegSameClosureCode(made, fe.cl) {
+					// Another run's closure of the function the cache's is
+					// of, which the feedback keeps for all of them
+					// (jitCallFeed.addTarget): one target, the cache's.
 					continue
 				}
 				same := -1

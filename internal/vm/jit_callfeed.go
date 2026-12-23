@@ -158,12 +158,16 @@ func (s *jitCallFeed) addTarget(caller *closure, o *Object, cl *closure, via boo
 		}
 		if !via && t.cl.sameCode(cl) && jitRegOwnTemplate(caller, cl) {
 			// A closure the caller makes itself, anew at each of its
-			// runs: the one it made last, in place of the one before.
+			// runs: one of them, in place of one that has died.
 			// A compile learns such a call by its code (jitRegMadeByIn);
 			// a target for each closure had made the site megamorphic
 			// at its fifth run, before the collector found the first
-			// four dead, and never inlined.
-			t.cl, t.obj = jitWeakClosureOf(cl), jitWeakObjOf(o)
+			// four dead, and never inlined. One still alive stands for
+			// this one too, by its code: a weak pointer to each run's
+			// closure had cost the call more than making the closure.
+			if t.cl.dead() || t.obj.dead() {
+				t.cl, t.obj = jitWeakClosureOf(cl), jitWeakObjOf(o)
+			}
 			return
 		}
 		if !via && t.cl.sameCode(cl) {
