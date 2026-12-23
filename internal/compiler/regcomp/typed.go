@@ -712,7 +712,11 @@ func (t *tgen) into(e ast.Expr, dst int) {
 }
 
 // expr compiles e and gives the register its value is in: dst where it is
-// not negative, a local's own or a temporary otherwise.
+// not negative, a local's own or a temporary otherwise. dst may be a local's
+// own that e reads, so nothing e reads is read after dst is written: only
+// e's last instruction writes it, or a part of e compiled into it that
+// nothing but the value itself is read after. A store reads its address
+// after its value (assign).
 func (t *tgen) expr(e ast.Expr, dst int) int {
 	ty := t.typeOf(e)
 	if lt, val, ok := t.literal(e); ok {
@@ -883,7 +887,13 @@ func (t *tgen) assign(e *ast.Assign, dst int) int {
 			t.emit(abc(bytecode.TMov, c, base, 0))
 			base = c
 		}
-		v := t.expr(e.Value, dst)
+		// The value is made beside the address in x = H[x >> 2] = v, whose
+		// store reads x after it.
+		to := dst
+		if dst == base {
+			to = -1
+		}
+		v := t.expr(e.Value, to)
 		vk := t.kinds[v]
 		wantK := bytecode.RegInt
 		if view == asmjs.Float32 || view == asmjs.Float64 {
@@ -894,7 +904,7 @@ func (t *tgen) assign(e *ast.Assign, dst int) int {
 		}
 		t.emit(abc(storeOps[view], v, base, int(uint16(int16(off)))))
 		t.release(base)
-		return v
+		return t.move(v, dst)
 	}
 	t.fail("an assignment to what is no variable or element")
 	return 0
