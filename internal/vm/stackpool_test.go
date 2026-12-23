@@ -268,3 +268,26 @@ func TestSweepLeavesTheHighWater(t *testing.T) {
 	}
 	releaseChecked(t, r, &seen)
 }
+
+// TestReleasedStacksAreClearPastTheFrameLimit pins it for calls refused at
+// the frame limit whose callee's window a built-in or a bound function had
+// written: past the stack's high water, it had kept what it held.
+func TestReleasedStacksAreClearPastTheFrameLimit(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		"var over = function (a, b) { 'use strict'; const r = bound(b + 1); return r + 1 }, bound = over.bind({}, 1); function again() { try { return bound(0) } catch (e) { return e.name } }",
+		"var over = function (a, b) { 'use strict'; const r = over.apply({}, [a, b + 1]); return r + 1 }; function again() { try { return over({}, 0) } catch (e) { return e.name } }",
+		"var over = (a, b) => { const r = [a].map(over)[0]; return r + 1 }; function again() { try { return over({}, 0) } catch (e) { return e.name } }",
+	} {
+		var seen bool
+		r := newTestRuntime(t, Config{}.withReleaseCheck(t, &seen))
+		v, err := r.Run(compileForTest(t, src+"; again() + again()"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.String().Go(); got != "RangeErrorRangeError" {
+			t.Errorf("%s: %s, want two RangeErrors", src, got)
+		}
+		releaseChecked(t, r, &seen)
+	}
+}

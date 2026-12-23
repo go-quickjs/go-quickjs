@@ -64,7 +64,9 @@ func (r *Runtime) regDirect(o *Object, fd *funcData, c *regCode, this Value, arg
 		this = r.globalThis
 	}
 	base := r.stackTop
-	if base+int(c.numRegs) > len(r.stack) {
+	if base+int(c.numRegs) > len(r.stack) || r.frameDepth >= r.maxFrames {
+		// Asked before the window is written, which only a frame's entry
+		// raises the high water past.
 		return Undefined, r.throwRangeError("maximum call stack size exceeded")
 	}
 	m := min(int(c.params), len(args))
