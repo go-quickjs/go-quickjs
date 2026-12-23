@@ -47,6 +47,9 @@ func TypedTableOps() []ROp {
 // function is compiled, before the runtimes running it share it.
 func (l *RegLater) SetTyped(t *RegLater) { l.typed = t }
 
+// HasTyped reports whether l's function has typed code, compiled or not.
+func (l *RegLater) HasTyped() bool { return l.typed != nil }
+
 // RegTypedCode is f's typed register code, compiled now if it has not
 // been, or nil where f has none.
 func (f *Function) RegTypedCode() *RegCode {

@@ -1,0 +1,62 @@
+package regcomp_test
+
+import (
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bundletest"
+	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
+	"github.com/go-quickjs/go-quickjs/internal/parser"
+)
+
+// frozenSources have, between them, every part of a record that a frozen
+// function may have.
+var frozenSources = []string{
+	`function f(a, b = a + 1, ...r) { var s = ""; for (var i = 0; i < a; i++) { s = "x" + s; s += b } return [s, r, () => s] }`,
+	`function f(o) { with (o) { return function () { return x + (() => y)() } } }`,
+	`function f(a, g = () => a) { var a = 2; { function g2() { return a } } return [a, g, g2] }`,
+	`function f(f2 = () => f) { var f = 1; return f + f2 }`,
+	`function f() { var a = arguments, n = a.length; return a[0] + a[1] + n }`,
+	`function f(o) { for (let k of [k2 => o, o]) { try { return o.a } catch (e) { o.b = () => e } finally { o.c = 1 } } }`,
+	`function f(B) { return class C extends B { #p = 1; static #q = 2; static s = 3; ["k"] = 4; static { this.t = 5 }
+		constructor(a) { super(a); const g = () => super.m() } m() { return this.#p + C.#q } static #n() {} get v() { return #p in this } } }`,
+	`function f(o) { const K = 4, S = "s", N = -1n, T = true; return () => { let r = undefined; return [K, S, N, T, null, r] } }`,
+	`function f(n) { "use strict"; return n ? f(n - 1) : g(n) } function g(n) { "use strict"; if (n) return f(n); return n && g(n - 1) }`,
+	`async function* f(x) { for await (const y of x) yield* y } const h = async (a, {b = a} = {}) => await b;`,
+	`function f(n) { for (var i = 0; i < n; i++) { var g = function () { return 1 } } return g }`,
+	`function f(s) { return s ? eval(s) : (() => tag` + "`a${s}b`" + `)() } function k() { return () => () => 1 }`,
+	`"use strict"; var o = { m() { return () => super.x }, get a() { return function () { return new.target } } }`,
+	"\ufeffvar é = function ñ(ü) { return () => ü + \"\\u00e9\" + 0.1 }; function u\\u0061() { return () => ua }",
+}
+
+// Every function that can be frozen comes back from its bytes as it was, its
+// tables, its record and the functions it makes: those of the sources above
+// and of the bundle corpus, where it is.
+func TestFrozenFunctionsThawAsTheyWere(t *testing.T) {
+	t.Parallel()
+	freeze := func(t *testing.T, name, src string) {
+		t.Helper()
+		prog, err := parser.Parse(src, parser.Options{})
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		fn, err := compiler.Compile(prog, compiler.Options{Source: name, Text: src})
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		frozen, kept, bytes := regcomp.FreezeAll(t, fn)
+		t.Logf("%.40q: %d functions in %d bytes, %d kept", name, frozen, bytes, kept)
+		if frozen == 0 && src != frozenSources[12] {
+			t.Errorf("%q: no function frozen", name)
+		}
+	}
+	for _, src := range frozenSources {
+		freeze(t, src, src)
+	}
+	for _, b := range bundletest.All {
+		t.Run(b.Name, func(t *testing.T) {
+			t.Parallel()
+			freeze(t, b.File, bundletest.Read(t, b))
+		})
+	}
+}

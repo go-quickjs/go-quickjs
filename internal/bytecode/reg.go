@@ -1214,6 +1214,9 @@ func NewRegLaterBody(b *Body) *RegLater {
 	return l
 }
 
+// Body is what l's code will be compiled from, or nil where it is compiled.
+func (l *RegLater) Body() *Body { return l.body.Load() }
+
 // KeepAST has l's body keep the function's AST until it is compiled, before
 // the function is shared (Lazy's KeepAST).
 func (l *RegLater) KeepAST() { l.body.Load().Lazy.KeepAST() }

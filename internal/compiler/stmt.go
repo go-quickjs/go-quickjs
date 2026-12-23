@@ -332,8 +332,8 @@ func (c *compiler) declareLexicalNameMarked(name string, kind bindKind, pos int,
 	// The slot starts as the uninitialized marker, which the checked accessors
 	// test for. Frame locals are cleared on entry, and the zero Value is the
 	// number 0, so the marker has to be stored explicitly.
-	if mark {
-	} else {
+	if !mark && c.opts.Debug {
+		// Read of a debugger's code alone, where every binding is captured.
 		c.reg.NoteUnmarked(slot)
 	}
 	c.markUninitialized(name)
