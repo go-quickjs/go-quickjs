@@ -2188,7 +2188,9 @@ func (r *Runtime) jitRegLiteralSeen(f *frame, e *jitRegEntry, site int) bool {
 }
 
 // LeafKind is ssa.LeafKindFeedback's, jitFeedback's.
-func (f *jitRegFeedback) LeafKind(fn uintptr) ssa.LeafKind { return f.fb.LeafKind(fn) }
+func (f *jitRegFeedback) LeafKind(fn uintptr) (ssa.LeafKind, ssa.LeafWrites) {
+	return f.fb.LeafKind(fn)
+}
 
 // The runtime's addresses the builder asks once a function, the same for
 // either form's code: jitFeedback's answers.

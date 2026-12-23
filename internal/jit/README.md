@@ -5215,19 +5215,20 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   for every element's cell, as a pop is (ssa's `movesElements`): with no
   room it moves the array's elements to new memory, and the array holds
   the old one no longer, so `t = a[i]; b.push(u)` keeps `t` if it is used
-  after, `b` being perhaps `a`; so is the leaf's call of Go that pushes none
-  or more than one (`LeafArrayPush`). So are the calls of Go of a sort native code
+  after, `b` being perhaps `a`. So are the calls of Go of a sort native code
   makes (`ssa.GoNewArray`'s `NewArraySort`), which write an array's elements
   back in place. A scope's end (`ssa.GoClose`) is such a call for the cells
   of the captured locals it closes, and for no other (`closesCells`): each
   takes a fresh cell holding the same value, and the old one is the
   collector's where no closure that captured it is left, so a value read
-  from the local and used past the scope is kept. A leaf's call
-  (`ssa.GoLeaf`) writes no cell of what it is given, so what was read before
-  it is not kept for it (ssa's `allocOnly`), but for `WeakMap.prototype.set`, whose key gets a property
-  of its own (`LeafWeakMapSet`), and an exec that makes its last array
-  again; a RegExp's `lastIndex` a leaf writes only where a number is there
-  already, which has no pointer to lose, its check refusing any other. The holders are
+  from the local and used past the scope is kept. Of each leaf
+  (`ssa.GoLeaf`) the VM says what its call writes (`jitLeafWrites`,
+  `ssa.LeafWrites`): nothing; an array's elements, a push native code does
+  not make itself; or anything, as `WeakMap.prototype.set`, whose key gets a
+  property of its own, and a leaf nothing is said of. An exec that makes its
+  last array again is a store of anything too. A RegExp's `lastIndex` a leaf
+  writes only where a number is there already, which has no pointer to lose,
+  its check refusing any other. The holders are
   found once for a compile's pass, not for each value at each store:
   mir gathers the cells a keep cell may hold as it finds the uses
   (`heldCells`) and colors from them, and the SSA's passes find the

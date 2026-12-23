@@ -65,9 +65,9 @@ func (l leaves) Leaf(pc int) (uintptr, bool) {
 // LeafKind has the leaves by their PCs each of the kinds native code makes
 // itself where the call allows (ssa.LeafKind): codePointAt, at, and
 // Number's four predicates.
-func (leaves) LeafKind(fn uintptr) ssa.LeafKind {
+func (leaves) LeafKind(fn uintptr) (ssa.LeafKind, ssa.LeafWrites) {
 	return [...]ssa.LeafKind{ssa.LeafAt, ssa.LeafCodePointAt, ssa.LeafNumberIsNaN, ssa.LeafNumberIsFinite,
-		ssa.LeafNumberIsInteger, ssa.LeafNumberIsSafeInteger}[(fn-0x86000)/16%6]
+		ssa.LeafNumberIsInteger, ssa.LeafNumberIsSafeInteger}[(fn-0x86000)/16%6], ssa.LeafWritesNothing
 }
 
 // The calls of leaves are made through the VM's routine for them

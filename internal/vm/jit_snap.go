@@ -118,7 +118,7 @@ func jitRegSnapshotOf(fb *jitRegFeedback, p *ir.Program) *jitRegSnapshot {
 		s.a.VirtualRoot.put(int64(pool), 0, true, jitSnapAnsVirtualRoot{r0: shape, r1: proto, r2: ok})
 	}
 	for _, fn := range fns {
-		k := fb.LeafKind(fn)
+		k, w := fb.LeafKind(fn)
 		h := fb.fb.r.jitTest.snapAsked
 		for _, c := range all {
 			if !c.d.gathered || c.d.dropped {
@@ -126,9 +126,9 @@ func jitRegSnapshotOf(fb *jitRegFeedback, p *ir.Program) *jitRegSnapshot {
 				continue
 			}
 			if h != nil {
-				h(c, snapLeafKind, int64(fn), true, []any{k})
+				h(c, snapLeafKind, int64(fn), true, []any{k, w})
 			}
-			c.a.LeafKind.put(int64(fn), 0, true, jitSnapAnsLeafKind{r0: k})
+			c.a.LeafKind.put(int64(fn), 0, true, jitSnapAnsLeafKind{r0: k, r1: w})
 		}
 	}
 	keep := fb.fb.r.jitTest.snapKeepsFeedback

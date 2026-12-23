@@ -1072,10 +1072,30 @@ type ViaLeafFeedback interface {
 // LeafKindFeedback is LeafFeedback that knows which of the leaves native
 // code makes itself where it can (LeafKind) the function at fn is, as V8's
 // call reducer knows a builtin by its id: leafCall makes those natively
-// first, the leaf's call made where native code says nothing.
+// first, the leaf's call made where native code says nothing. It says too
+// what the leaf's call writes (LeafWrites).
 type LeafKindFeedback interface {
-	LeafKind(fn uintptr) LeafKind
+	LeafKind(fn uintptr) (LeafKind, LeafWrites)
 }
+
+// LeafWrites is what a leaf's call writes to, or moves, of what a value may
+// have been read from before it, as the VM says of each leaf (LeafKind):
+// what native code read there and uses after the call is kept for it
+// (keepAcrossStores). LeafWritesUnsaid, the zero, is a leaf the VM has not
+// said it of, which counts as one that writes anything.
+type LeafWrites uint8
+
+const (
+	LeafWritesUnsaid LeafWrites = iota
+	// LeafWritesAny may write or move any cell.
+	LeafWritesAny
+	// LeafWritesElements writes or moves an array's elements.
+	LeafWritesElements
+	// LeafWritesNothing writes no cell a value was read from, or only a
+	// number over a number, which changes no pointer: what it makes, bytes,
+	// what no cell of a script's value is in.
+	LeafWritesNothing
+)
 
 // LeafKind is a leaf native code makes itself where it can: the
 // realm's String.prototype.codePointAt (LeafCodePointAt) and
@@ -1091,10 +1111,7 @@ type LeafKindFeedback interface {
 // RegExp, LeafArrayJoin Array.prototype.join, and LeafSlice,
 // LeafSubstring and LeafSubstr String.prototype's slice, substring and
 // substr: leaves whose calls go to native routines of their own
-// (CallSite's LeafKind). LeafWeakMapSet is WeakMap.prototype.set, whose
-// key a first entry gives a property (allocOnly), and LeafArrayPush
-// Array.prototype.push, of none or of more than one value, which may move
-// the array's elements (movesElements).
+// (CallSite's LeafKind).
 type LeafKind uint8
 
 const (
@@ -1118,8 +1135,6 @@ const (
 	LeafSlice
 	LeafSubstring
 	LeafSubstr
-	LeafWeakMapSet
-	LeafArrayPush
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method
@@ -1277,8 +1292,8 @@ func (b *builder) createPool(pc int, fn uintptr, site *CallSite) {
 // result slot's (write) otherwise.
 func (b *builder) leafMade(blk *Block, pc int, fn uintptr, c *CallSite, args []*Value, site *CallSite, gd *guarder, dest int, assign bool) {
 	f := b.f
-	kind := b.leafKind(fn)
-	site.LeafKind = kind
+	kind, writes := b.leafKind(fn)
+	site.LeafKind, site.LeafWrites = kind, writes
 	if kind == LeafStringOf && c.Argc == 1 && !c.Method || kind == LeafNumberToString && c.Argc == 0 && c.Method {
 		// String(x), x.toString(): x's string natively where it is a
 		// number, the leaf's call otherwise.
@@ -1433,12 +1448,12 @@ func (b *builder) resultUnused(pc, at int) bool {
 }
 
 // leafKind is which of the leaves native code makes itself the function at
-// fn is (LeafKindFeedback), or LeafOther.
-func (b *builder) leafKind(fn uintptr) LeafKind {
+// fn is, or LeafOther, and what its call writes (LeafKindFeedback).
+func (b *builder) leafKind(fn uintptr) (LeafKind, LeafWrites) {
 	if f, ok := b.fb.(LeafKindFeedback); ok {
 		return f.LeafKind(fn)
 	}
-	return LeafOther
+	return LeafOther, LeafWritesUnsaid
 }
 
 // leafNative makes the call at pc of a leaf native code makes itself where
@@ -2709,6 +2724,9 @@ type CallSite struct {
 	// (Feedback's LeafKind): the backend calls a RegExp's or a join's of
 	// their own native routines (abi.GoStubs) rather than LeafFast.
 	LeafKind LeafKind
+	// LeafWrites, of a leaf's call, is what it writes (allocOnly,
+	// movesElements).
+	LeafWrites LeafWrites
 	// Reuse, of a leaf's call of exec, is what ExecReuseFeedback says of
 	// the call (abi.GoCallState's Reuse): its array made again in the
 	// memory of the call's last, by the frame that made the last. It takes
@@ -3190,15 +3208,15 @@ func RefillsPools(v *Value) bool {
 }
 
 // movesElements reports whether a call is Array.prototype.pop's or push's
-// (CallSite's Pop and Push), a push made by its leaf's call of Go
-// (LeafArrayPush), or a sort's of Go (sortsElements): it writes an
+// (CallSite's Pop and Push), a leaf's that says so (LeafWritesElements),
+// or a sort's of Go (sortsElements): it writes an
 // element's cell, or moves an array's elements to other memory -- a push
 // where the array has no room (mir's pushGrow), a sort where the array
 // shares a literal's (the VM's ownElems) -- which leaves the cells they
 // were in to the collector; and it writes its own result's cell.
 func movesElements(v *Value) bool {
 	for _, c := range v.Calls() {
-		if !c.Pop && !c.Push && c.LeafKind != LeafArrayPush && !sortsElements(c) {
+		if !c.Pop && !c.Push && !(c.Go == GoLeaf && c.LeafWrites == LeafWritesElements) && !sortsElements(c) {
 			return false
 		}
 	}
@@ -3240,18 +3258,15 @@ func allocOnly(v *Value) bool {
 		// but a call it makes (GoCall), which runs anything, a deletion
 		// (GoDelete), which clears the cell of the property it deletes,
 		// a store by a key (GoKeyedWrite), which writes that of the
-		// property or the element it names, a WeakMap's set, which gives
-		// a new key a property of its own and, where the key's table has
-		// no room, moves what is in it and clears the cells it leaves
-		// (the VM's newWeakMapRefs), a scope's end (closesCells), which
-		// leaves captured locals' cells, a sort's and a push's leaf, which
-		// move an array's elements or write them (movesElements), and an exec
-		// that makes its last array again (Reuse), which writes that array's elements
-		// and its input: one a value used after it may have been read
-		// from. Any other leaf (GoLeaf) writes no value of its receiver's
-		// or its arguments' but a RegExp's lastIndex, a number over a
-		// number: a leaf that would write more has to be counted here.
-		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Go == GoClose || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet || c.LeafKind == LeafArrayPush || sortsElements(c)) {
+		// property or the element it names, a sort's, which moves an
+		// array's elements or writes them in place (movesElements), a
+		// scope's end (GoClose), which leaves the cells of the captured
+		// locals it closes (closesCells), a leaf but one that says it
+		// writes nothing (LeafWrites), and an exec that makes its last
+		// array again (Reuse), which writes that array's elements and its
+		// input: one a value used after it may have been read from.
+		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Go == GoClose ||
+			c.Go == GoLeaf && c.LeafWrites != LeafWritesNothing || c.Reuse != 0 || sortsElements(c)) {
 			return false
 		}
 	}
@@ -9247,7 +9262,7 @@ func (b *builder) fromCharCodeCall(blk *Block, pc int, fn uintptr, gd *guarder) 
 	v.Shadow = cell
 	b.assign(s.dest, hit, v)
 	call := f.newValue(miss, OpCall, Tagged, callee, recv, x)
-	f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: 1, Method: true, ThisSlot: -1, Leaf: fn})
+	f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: 1, Method: true, ThisSlot: -1, Leaf: fn, LeafWrites: LeafWritesNothing})
 	call.Aux, call.State, call.Index = int(ir.HostExit), st, keep
 	st.addUse()
 	kc := f.newValue(miss, OpCallCell, Source, call)
@@ -9419,7 +9434,7 @@ func (b *builder) substringCall(blk *Block, pc int, fn uintptr, kind int, gd *gu
 		// arguments as they are: of one, or of an end that is undefined,
 		// the string's end, which no character's string is cut to.
 		call := gd.guard(OpCall, Tagged, ir.HostExit, append([]*Value{callee, recv}, operands[2:]...)...)
-		f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn, LeafKind: substringLeaf(kind)})
+		f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn, LeafKind: substringLeaf(kind), LeafWrites: LeafWritesNothing})
 		call.Index = b.callKeepAt(pc)
 		kept := f.newValue(blk, OpCallCell, Source, call)
 		r := f.newValue(blk, OpKept, Tagged, kept, call)
@@ -9451,7 +9466,7 @@ func (b *builder) substringCall(blk *Block, pc int, fn uintptr, kind int, gd *gu
 		// rather than the call Go would make with one.
 		args := append([]*Value{callee, recv}, operands[2:]...)
 		call = f.newValue(miss, OpCall, Tagged, args...)
-		f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn, LeafKind: substringLeaf(kind)})
+		f.cache(call).Calls = f.oneSite(CallSite{Go: GoLeaf, Argc: argc, Method: true, ThisSlot: -1, Leaf: fn, LeafKind: substringLeaf(kind), LeafWrites: LeafWritesNothing})
 	} else {
 		call = f.newValue(miss, OpCall, Tagged, operands...)
 		f.cache(call).Calls = b.callsAt(pc)
