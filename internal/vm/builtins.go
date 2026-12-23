@@ -733,7 +733,9 @@ func (r *Runtime) initFunctionBuiltins() {
 		// many the caller has left to give. Only an own length counts, and only
 		// a number: anything else leaves it at zero.
 		length := Int(0)
-		if rt.hasOwnProp(target, atomLength) {
+		if own, err := rt.hasOwnPropOf(target, atomLength); err != nil {
+			return Undefined, err
+		} else if own {
 			targetLen, err := rt.getProp(target, atomLength, this)
 			if err != nil {
 				return Undefined, err
@@ -765,6 +767,15 @@ func (r *Runtime) initFunctionBuiltins() {
 			return Undefined, err
 		}
 
+		// It constructs where its target does: a proxy, which has no
+		// function's data of its own, where its target is a constructor.
+		kind := ctorNone
+		if fd := target.fn(); fd != nil {
+			kind = fd.ctorKind
+		} else if isConstructor(this) {
+			kind = ctorBase
+		}
+
 		o := newObject(rt.proto.function, ClassFunction)
 		be := &boundExtra{r: funcRare{boundTarget: target, boundThis: arg(args, 0), boundArgs: bound}}
 		be.rare = &be.r
@@ -772,7 +783,7 @@ func (r *Runtime) initFunctionBuiltins() {
 			bound:    true,
 			extra:    &be.funcExtra,
 			name:     boundName.prefix(maxShownName),
-			ctorKind: target.fn().ctorKind,
+			ctorKind: kind,
 			// Both are settled here rather than synthesized on demand, because
 			// a length of infinity is not something the synthesized form can
 			// hold.
