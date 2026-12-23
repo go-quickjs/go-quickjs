@@ -759,6 +759,9 @@ func init() {
 		if layoutPadNF >= 0 {
 			layoutPadF()
 		}
+		if layoutPadNHO >= 0 {
+			layoutPadHO()
+		}
 		if layoutPadNIN >= 0 {
 			layoutPadIN()
 		}

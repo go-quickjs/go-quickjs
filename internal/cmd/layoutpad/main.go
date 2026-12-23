@@ -204,6 +204,7 @@ var positions = []position{
 	{"C", "calls_layoutpad.go", "after callbound.go, before callsite.go: the case conversion's memo, asciiCaseMemo"},
 	{"D", "defg_layoutpad.go", "after deferred.go, before define.go: the files after the built-ins"},
 	{"F", "generato_layoutpad.go", "after generate.go, before generator.go: an iterator's results, iterResult"},
+	{"HO", "hasownl_layoutpad.go", "after generatorproto.go, before hasownleaf.go: Object.prototype.hasOwnProperty and its leaf's check, objectHasOwnProperty first"},
 	{"IN", "ins_layoutpad.go", "after init.go, before instanceof.go: instanceof, the Intl bindings and the iteration of a for-of (iterate.go), past New, which is longer with the JIT built in"},
 	{"L", "vl_layoutpad.go", "after value.go, before vm.go: the arithmetic in Go, add and arith"},
 	{"B", "vm_b_layoutpad.go", "after vm_amath.go, before vm_call.go: callObject, callDirect, runFD"},

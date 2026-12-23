@@ -73,6 +73,9 @@ const (
 	layoutPadNF   = -1
 	layoutPadNGF  = -1
 	layoutPadNMF  = -1
+	layoutPadNHO  = -1
+	layoutPadNGHO = -1
+	layoutPadNMHO = -1
 	layoutPadNIN  = -1
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1

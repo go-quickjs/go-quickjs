@@ -25,25 +25,7 @@ func (r *Runtime) initObjectBuiltins() {
 	// Its keys in V8's order (keyorder.go).
 	keyOrder[struct{}](r, nil, p, "Object")
 
-	r.defMethod(p, "hasOwnProperty", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		name, err := rt.toPropertyName(arg(args, 0))
-		if err != nil {
-			return Undefined, err
-		}
-		o, err := rt.toObject(this)
-		if err != nil {
-			return Undefined, err
-		}
-		key, known := rt.keyFor(o, name)
-		if !known {
-			return False, nil
-		}
-		has, err := rt.hasOwnPropOf(o, key)
-		if err != nil {
-			return Undefined, err
-		}
-		return Bool(has), nil
-	})
+	r.defMethod(p, "hasOwnProperty", 1, objectHasOwnProperty)
 
 	r.defMethod(p, "isPrototypeOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		// Anything but an object has no prototype chain to be on, and that is

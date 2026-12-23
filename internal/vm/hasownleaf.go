@@ -21,11 +21,48 @@ package vm
 // no object, which ToPropertyKey converts by calling its toString or
 // valueOf.
 //
-// As regexpLeaves' are, the functions are generic, instantiated with
-// struct{} alone, and the check a method of a generic type used as a
-// method value: laid out after every function and closure of the package,
-// they move none of them (see regexpleaf.go). regexpLeaves, the
-// realm's last setup of its leaves, calls objectLeaves.
+// The built-in and its check are named functions, one after the other,
+// which the layout lock holds (HO, internal/cmd/layoutpad): what a call
+// runs, them and the native handlers and conversions around them, nearly
+// fills some sets of Zen 2's op cache, and as a closure and a generic's
+// method, which other closures and generics move, they had come to share
+// one that was full, and the whole call was decoded anew each time. What
+// sets the leaves up is generic, as regexpLeaves is, which calls
+// objectLeaves as the realm's last setup of its leaves (regexpleaf.go).
+
+// objectHasOwnProperty is Object.prototype.hasOwnProperty.
+func objectHasOwnProperty(rt *Runtime, this Value, args []Value) (Value, error) {
+	name, err := rt.toPropertyName(arg(args, 0))
+	if err != nil {
+		return Undefined, err
+	}
+	o, err := rt.toObject(this)
+	if err != nil {
+		return Undefined, err
+	}
+	key, known := rt.keyFor(o, name)
+	if !known {
+		return False, nil
+	}
+	has, err := rt.hasOwnPropOf(o, key)
+	if err != nil {
+		return Undefined, err
+	}
+	return Bool(has), nil
+}
+
+// leafHasOwnProperty is its leaf's check: whether hasOwnProperty, called
+// on this with args, runs no script and cannot throw.
+func leafHasOwnProperty(_ *Runtime, this Value, args []Value) bool {
+	if len(args) != 0 && args[0].IsObject() {
+		return false
+	}
+	if !this.IsObject() {
+		return !this.IsNullish()
+	}
+	o := this.Object()
+	return proxyOf(o) == nil && o.class != ClassModuleNamespace
+}
 
 // objectLeaves gives the realm's Object.prototype.hasOwnProperty its
 // leaf's op, Array.isArray its own (isArrayLeaf) and Object.create its own
@@ -44,21 +81,5 @@ func objectLeaves[_ any](r *Runtime) {
 
 // hasOwnLeafCheck gives the leaf its check.
 func hasOwnLeafCheck[_ any]() {
-	leafChecks[elemObjHasOwn] = hasOwnLeaf[struct{}]{}.check
-}
-
-// hasOwnLeaf is hasOwnProperty's leaf.
-type hasOwnLeaf[_ any] struct{}
-
-// check reports whether hasOwnProperty, called on this with args, runs no
-// script and cannot throw.
-func (hasOwnLeaf[_]) check(_ *Runtime, this Value, args []Value) bool {
-	if len(args) != 0 && args[0].IsObject() {
-		return false
-	}
-	if !this.IsObject() {
-		return !this.IsNullish()
-	}
-	o := this.Object()
-	return proxyOf(o) == nil && o.class != ClassModuleNamespace
+	leafChecks[elemObjHasOwn] = leafHasOwnProperty
 }

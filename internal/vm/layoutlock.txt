@@ -307,6 +307,7 @@ anchor PN 0x00b40 @0x1402bdb40 github.com/go-quickjs/go-quickjs/internal/vm.(*js
 anchor C  0x00800 @0x1402e6800 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
 anchor D  0x00a80 @0x1402f1a80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).descriptorObject
 anchor F  0x00420 @0x1402f6420 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).iterResult
+anchor HO 0x00540 @0x1402f7540 github.com/go-quickjs/go-quickjs/internal/vm.objectHasOwnProperty
 anchor IN 0x00ac0 @0x1402fbac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x1403c3300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x1403c7ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
@@ -373,6 +374,7 @@ anchor PN 0x00b40 @0x140733b40 github.com/go-quickjs/go-quickjs/internal/vm.(*js
 anchor C  0x00800 @0x14075d800 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
 anchor D  0x00a80 @0x140769a80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).descriptorObject
 anchor F  0x00420 @0x14076e420 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).iterResult
+anchor HO 0x00540 @0x14076f540 github.com/go-quickjs/go-quickjs/internal/vm.objectHasOwnProperty
 anchor IN 0x00ac0 @0x140773ac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x140993300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x140997ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
@@ -453,6 +455,7 @@ anchor PN 0x00d80 @0x6b2d80 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonP
 anchor C  0x00a40 @0x6dca40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
 anchor D  0x00cc0 @0x6e7cc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).descriptorObject
 anchor F  0x00660 @0x6ec660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).iterResult
+anchor HO 0x00780 @0x6ed780 github.com/go-quickjs/go-quickjs/internal/vm.objectHasOwnProperty
 anchor IN 0x00d00 @0x6f1d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0x7b9540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0x7bdd20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
@@ -519,6 +522,7 @@ anchor PN 0x00d80 @0xafbd80 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonP
 anchor C  0x00a40 @0xb25a40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
 anchor D  0x00cc0 @0xb31cc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).descriptorObject
 anchor F  0x00660 @0xb36660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).iterResult
+anchor HO 0x00780 @0xb37780 github.com/go-quickjs/go-quickjs/internal/vm.objectHasOwnProperty
 anchor IN 0x00d00 @0xb3bd00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0xd5b540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0xd5fd20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
@@ -599,6 +603,7 @@ anchor PN 0x00b40 @0x1402beb40 github.com/go-quickjs/go-quickjs/internal/vm.(*js
 anchor C  0x00800 @0x1402e8800 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
 anchor D  0x00a80 @0x1402f3a80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).descriptorObject
 anchor F  0x00420 @0x1402f8420 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).iterResult
+anchor HO 0x00540 @0x1402f9540 github.com/go-quickjs/go-quickjs/internal/vm.objectHasOwnProperty
 anchor IN 0x00ac0 @0x1402fdac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x1403c5300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x1403c9ae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
@@ -665,6 +670,7 @@ anchor PN 0x00b40 @0x14073ab40 github.com/go-quickjs/go-quickjs/internal/vm.(*js
 anchor C  0x00800 @0x140764800 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
 anchor D  0x00a80 @0x140770a80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).descriptorObject
 anchor F  0x00420 @0x140775420 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).iterResult
+anchor HO 0x00540 @0x140776540 github.com/go-quickjs/go-quickjs/internal/vm.objectHasOwnProperty
 anchor IN 0x00ac0 @0x14077aac0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00300 @0x14099a300 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00ae0 @0x14099eae0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
@@ -745,6 +751,7 @@ anchor PN 0x00d80 @0x6b2d80 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonP
 anchor C  0x00a40 @0x6dca40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
 anchor D  0x00cc0 @0x6e7cc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).descriptorObject
 anchor F  0x00660 @0x6ec660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).iterResult
+anchor HO 0x00780 @0x6ed780 github.com/go-quickjs/go-quickjs/internal/vm.objectHasOwnProperty
 anchor IN 0x00d00 @0x6f1d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0x7b9540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0x7bdd20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject
@@ -811,6 +818,7 @@ anchor PN 0x00d80 @0xb02d80 github.com/go-quickjs/go-quickjs/internal/vm.(*jsonP
 anchor C  0x00a40 @0xb2ca40 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).asciiCaseMemo
 anchor D  0x00cc0 @0xb38cc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).descriptorObject
 anchor F  0x00660 @0xb3d660 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).iterResult
+anchor HO 0x00780 @0xb3e780 github.com/go-quickjs/go-quickjs/internal/vm.objectHasOwnProperty
 anchor IN 0x00d00 @0xb42d00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).instanceOfKnown
 anchor L  0x00540 @0xd62540 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).add
 anchor B  0x00d20 @0xd66d20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callObject

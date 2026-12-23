@@ -574,7 +574,7 @@ leafChecks 85 closure: search := func(r *Runtime, this Value, args []Value) bool
 leafChecks 86 closure: search := func(r *Runtime, this Value, args []Value) bool {
 leafChecks 87 vm.(*regexpLeaf[...]).check-fm
 leafChecks 88 vm.(*regexpLeaf[...]).check-fm
-leafChecks 89 vm.hasOwnLeaf[...].check-fm
+leafChecks 89 vm.leafHasOwnProperty
 leafChecks 90 vm.isArrayCheck[...].check-fm
 leafChecks 91 vm.createCheck[...].check-fm
 leafChecks 92 closure: leafChecks[elemArrayNew] = func(_ *Runtime, _ Value, args []Value) bool {

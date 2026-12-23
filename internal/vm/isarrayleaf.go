@@ -8,9 +8,9 @@ package vm
 // proxy, IsArray asks the proxy's target, and a revoked proxy throws: the
 // built-in's own call.
 //
-// As hasOwnProperty's leaf, the functions are generic, instantiated with
+// As exec's and test's leaves, the functions are generic, instantiated with
 // struct{} alone, and the check a method of a generic type used as a
-// method value (see hasownleaf.go); objectLeaves calls isArrayLeaf.
+// method value (see regexpleaf.go); objectLeaves calls isArrayLeaf.
 
 // isArrayLeaf gives the realm's Array.isArray its leaf's op.
 func isArrayLeaf[_ any](r *Runtime) {

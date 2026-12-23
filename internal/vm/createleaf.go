@@ -15,7 +15,7 @@ package vm
 //
 // As isArray's leaf, the functions are generic, instantiated with struct{}
 // alone, and the check a method of a generic type used as a method value
-// (see hasownleaf.go); objectLeaves calls createLeaf.
+// (see regexpleaf.go); objectLeaves calls createLeaf.
 
 // createLeaf gives the realm's Object.create its leaf's op.
 func createLeaf[_ any](r *Runtime) {
