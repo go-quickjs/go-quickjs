@@ -190,7 +190,14 @@ func (g *gen) property(d int, p ast.Property) {
 		g.into(p.Key, k)
 		g.at(p.Key.Pos())
 		cold(bytecode.RToPropertyKey, k, 0, 0)
-		v := g.expr(p.Value, -1)
+		var v int
+		named := false
+		if !numKey {
+			v, named = g.classNamed(p.Value, k)
+		}
+		if !named {
+			v = g.expr(p.Value, -1)
+		}
 		if g.isBinding(v) {
 			v = g.place(v, g.alloc())
 		}
@@ -211,7 +218,7 @@ func (g *gen) property(d int, p ast.Property) {
 			cold(sub, d, k, v)
 			return
 		case p.Method || anonymousFn(p.Value):
-			if !numKey || p.Method {
+			if !named && (!numKey || p.Method) {
 				cold(bytecode.RSetFuncName, v, k, 0)
 			}
 		}

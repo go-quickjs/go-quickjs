@@ -2707,7 +2707,7 @@ func (g *gen) expr(e ast.Expr, dst int) int {
 	case *ast.This:
 		return g.thisExpr(n, dst)
 	case *ast.ClassLit:
-		return g.class(n, dst)
+		return g.class(n, dst, -1)
 	case *ast.NewTarget:
 		return g.newTarget(dst)
 	case *ast.Ident:

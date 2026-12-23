@@ -335,8 +335,23 @@ func (g *gen) classSlot(slot int32) int {
 	return int(g.slotReg[slot])
 }
 
-// class compiles class cls into dst, as compileClass makes it.
-func (g *gen) class(cls *ast.ClassLit, dst int) int {
+// classNamed compiles e, where it is an anonymous class, named after the key
+// in register k, and reports whether it was one. Any other function is named
+// once it is made, as nothing can read it before.
+func (g *gen) classNamed(e ast.Expr, k int) (int, bool) {
+	cls, ok := e.(*ast.ClassLit)
+	if !ok || cls.Name != nil || g.err != "" {
+		return 0, false
+	}
+	return g.class(cls, -1, k), true
+}
+
+// class compiles class cls into dst, as compileClass makes it. name is the
+// register of the key an anonymous class is named after where only running
+// it says the key (computed), or -1: the class has its name before any of
+// its elements is defined, which its static fields and blocks can read and
+// a static member called name replaces.
+func (g *gen) class(cls *ast.ClassLit, dst, name int) int {
 	cr := g.rec.ClassOf(cls)
 	if cr == nil {
 		// The walk records every class it walks.
@@ -399,6 +414,10 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 	}
 	if parent >= 0 && !cr.LateParent {
 		extend()
+	}
+	if name >= 0 {
+		g.at(cls.Start)
+		g.cold(bytecode.RSetFuncName, ctor, name, 0)
 	}
 	setSelf := func() {
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(g.classSlot(cr.Self)), r16(ctor), 0))
@@ -608,12 +627,15 @@ func (g *gen) fieldInit(n *ast.FieldInit) {
 	g.into(n.Key, k)
 	g.at(n.Key.Pos())
 	g.cold(bytecode.RToPropertyKey, k, 0, 0)
-	v := g.expr(n.Value, -1)
-	if anonymousFn(n.Value) {
-		if g.isBinding(v) {
-			v = g.place(v, g.alloc())
+	v, named := g.classNamed(n.Value, k)
+	if !named {
+		v = g.expr(n.Value, -1)
+		if anonymousFn(n.Value) {
+			if g.isBinding(v) {
+				v = g.place(v, g.alloc())
+			}
+			g.cold(bytecode.RSetFuncName, v, k, 0)
 		}
-		g.cold(bytecode.RSetFuncName, v, k, 0)
 	}
 	g.at(int(n.Start))
 	g.keyedSite(g.cold(bytecode.RDefineIndex, this, k, v))
