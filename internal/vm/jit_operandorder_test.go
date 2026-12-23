@@ -25,7 +25,13 @@ func jitScriptAnswers(t *testing.T, name, call string) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			r := jitRuntimeForTest(t, Config{JIT: true})
+			cfg := Config{JIT: true}
+			if c.baseline {
+				// Baseline code runs on the native handlers, which a
+				// verifying build and QJS_NONATIVE leave off.
+				cfg = cfg.withNative(true)
+			}
+			r := jitRuntimeForTest(t, cfg)
 			r.jitStress = c.stress
 			if c.baseline {
 				r.SetJITBaselineFirst(true)
