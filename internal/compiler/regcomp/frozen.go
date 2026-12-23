@@ -1,6 +1,7 @@
 package regcomp
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"unsafe"
@@ -26,8 +27,9 @@ import (
 // frozenBlock is the bytes of some of a script's frozen functions, and the
 // few things of theirs that are not bytes.
 type frozenBlock struct {
-	b    []byte
-	text string
+	block bytecode.Block
+	b     []byte
+	text  string
 	// names are the names that are no slice of text, lits the literals of
 	// constants (Record.lits), and fns the functions made by a frozen one
 	// that are not frozen (freezable).
@@ -60,35 +62,51 @@ func freezable(f *bytecode.Function) *later {
 	return x
 }
 
-// flagsOf are f's facts that are true or false, in the order a head holds
-// them.
-func flagsOf(f *bytecode.Function) [25]*bool {
-	return [...]*bool{&f.Strict, &f.Async, &f.Generator, &f.HasRest, &f.HasSimpleParams, &f.UsesArguments, &f.MappedArguments,
-		&f.ForwardsArguments, &f.ParamsAreLexical, &f.CapturesByValue, &f.UsesThis, &f.UsesNewTarget, &f.CoerceThis, &f.DirectCall,
-		&f.ReturnsReceiver, &f.HasTailCall, &f.IsExprBody, &f.IsModule, &f.AssignsParams, &f.MakesArguments, &f.SuperForwards,
-		&f.ArrowThisValue, &f.FrameCallee, &f.ReadsMaker, &f.HasYieldStar}
-}
-
-// upvalueFlags are u's facts that are true or false.
-func upvalueFlags(u *bytecode.UpvalueDesc) [6]*bool {
-	return [...]*bool{&u.FromParent, &u.Mutable, &u.TDZ, &u.FuncSelf, &u.ByValue, &u.Assigned}
-}
-
-func packFlags(flags []*bool) uint64 {
+// packFlags is flags as bits, the first the lowest.
+func packFlags(flags ...bool) uint64 {
 	v := uint64(0)
 	for i, on := range flags {
-		if *on {
+		if on {
 			v |= 1 << i
 		}
 	}
 	return v
 }
 
-func unpackFlags(flags []*bool, v uint64) {
-	for i, on := range flags {
-		*on = v>>i&1 != 0
-	}
+// functionFlags are f's facts that are true or false, as a head holds them,
+// and setFunctionFlags sets them.
+func functionFlags(f *bytecode.Function) uint64 {
+	return packFlags(f.Strict, f.Async, f.Generator, f.HasRest, f.HasSimpleParams, f.UsesArguments, f.MappedArguments,
+		f.ForwardsArguments, f.ParamsAreLexical, f.CapturesByValue, f.UsesThis, f.UsesNewTarget,
+		f.CoerceThis, f.DirectCall, f.ReturnsReceiver, f.HasTailCall, f.IsExprBody, f.IsModule,
+		f.AssignsParams, f.MakesArguments, f.SuperForwards, f.ArrowThisValue, f.FrameCallee, f.ReadsMaker,
+		f.HasYieldStar)
 }
+
+// setFunctionFlags sets what functionFlags reads, in its order.
+func setFunctionFlags(f *bytecode.Function, on uint64) {
+	f.Strict, f.Async, f.Generator, f.HasRest = on&(1<<0) != 0, on&(1<<1) != 0, on&(1<<2) != 0, on&(1<<3) != 0
+	f.HasSimpleParams, f.UsesArguments, f.MappedArguments, f.ForwardsArguments = on&(1<<4) != 0, on&(1<<5) != 0, on&(1<<6) != 0, on&(1<<7) != 0
+	f.ParamsAreLexical, f.CapturesByValue, f.UsesThis, f.UsesNewTarget = on&(1<<8) != 0, on&(1<<9) != 0, on&(1<<10) != 0, on&(1<<11) != 0
+	f.CoerceThis, f.DirectCall, f.ReturnsReceiver, f.HasTailCall = on&(1<<12) != 0, on&(1<<13) != 0, on&(1<<14) != 0, on&(1<<15) != 0
+	f.IsExprBody, f.IsModule, f.AssignsParams, f.MakesArguments = on&(1<<16) != 0, on&(1<<17) != 0, on&(1<<18) != 0, on&(1<<19) != 0
+	f.SuperForwards, f.ArrowThisValue, f.FrameCallee, f.ReadsMaker = on&(1<<20) != 0, on&(1<<21) != 0, on&(1<<22) != 0, on&(1<<23) != 0
+	f.HasYieldStar = on&(1<<24) != 0
+}
+
+// upvalueFlags are u's facts that are true or false, upvalueBits of them,
+// and setUpvalueFlags sets them.
+func upvalueFlags(u *bytecode.UpvalueDesc) uint64 {
+	return packFlags(u.FromParent, u.Mutable, u.TDZ, u.FuncSelf, u.ByValue, u.Assigned)
+}
+
+// setUpvalueFlags sets what upvalueFlags reads, in its order.
+func setUpvalueFlags(u *bytecode.UpvalueDesc, on uint64) {
+	u.FromParent, u.Mutable, u.TDZ, u.FuncSelf = on&(1<<0) != 0, on&(1<<1) != 0, on&(1<<2) != 0, on&(1<<3) != 0
+	u.ByValue, u.Assigned = on&(1<<4) != 0, on&(1<<5) != 0
+}
+
+const upvalueBits = 6
 
 // How a body's constant is written: by its bytecode.ConstKind, or, for a
 // function, frozenHead before its head, where it is frozen with its maker,
@@ -111,8 +129,31 @@ func newFreezer(text string) *freezer {
 	return &freezer{frozenBlock: &frozenBlock{text: text}, base: uintptr(unsafe.Pointer(unsafe.StringData(text)))}
 }
 
+// seal is the block z has written, which is written no more, at its size.
+func (z *freezer) seal() *bytecode.Block {
+	z.b = bytes.Clone(z.b)
+	z.block.Thaw = z.frozenBlock.thaw
+	return &z.block
+}
+
+// thaw is the body at at, f's (bytecode.Block).
+func (b *frozenBlock) thaw(f *bytecode.Function, at uint32) *bytecode.Body {
+	d := &thawer{frozenBlock: b, in: b.b, p: int(at)}
+	return &d.body(f).body
+}
+
 func (z *freezer) uint(v uint64) { z.b = binary.AppendUvarint(z.b, v) }
 func (z *freezer) int(v int64)   { z.b = binary.AppendVarint(z.b, v) }
+
+// table writes a table's length, or that it is nil, which one of no entries
+// is told from (thawer.table).
+func (z *freezer) table(n int, none bool) {
+	if none {
+		z.uint(0)
+		return
+	}
+	z.uint(uint64(n) + 1)
+}
 
 // string writes s, a name found in the text by its distance from near.
 func (z *freezer) string(s string, near int32) {
@@ -131,31 +172,47 @@ func (z *freezer) string(s string, near int32) {
 }
 
 // body writes the body of f, x, after those of the functions it makes that
-// are frozen with it, and is where it begins.
-func (z *freezer) body(f *bytecode.Function, x *later) uint32 {
-	z.n++
+// are frozen with it, and is where it begins, or false where another
+// goroutine is running f for the first time. Each function's own part is
+// written with its RegLater's lock held, which a first call elsewhere waits
+// for, and no longer.
+func (z *freezer) body(f *bytecode.Function, x *later) (at uint32, ok bool) {
 	consts := x.body.Constants
 	var buf [16]uint32
 	bodies := buf[:0]
 	heads, upvalues := 0, 0
 	for i := range consts {
-		c := &consts[i]
+		c, body := &consts[i], uint32(0)
 		if y := freezable(c.Fn); y != nil && c.Fn.Script == f.Script && c.Fn.Source == f.Source {
-			bodies = append(bodies, z.body(c.Fn, y)+1)
-			heads++
-			upvalues += len(c.Fn.Upvalues)
-			continue
+			if at, ok := z.body(c.Fn, y); ok {
+				body = at + 1
+				heads++
+				upvalues += len(c.Fn.Upvalues)
+			}
 		}
-		bodies = append(bodies, 0)
+		bodies = append(bodies, body)
 	}
+	ok = f.Reg.Hold(&x.body, func() {
+		at = z.own(f, x, bodies, heads, upvalues)
+		x.group = nil
+	})
+	return at, ok
+}
+
+// own writes f's own part of its body, the functions it makes frozen where
+// bodies says, but for those it says none of.
+func (z *freezer) own(f *bytecode.Function, x *later, bodies []uint32, heads, upvalues int) uint32 {
+	consts := x.body.Constants
+	z.n++
 	at := uint32(len(z.b))
-	z.uint(uint64(len(x.body.Locals)))
+	z.b = append(z.b, byte(x.opts))
+	z.table(len(x.body.Locals), x.body.Locals == nil)
 	for i := range x.body.Locals {
 		l := &x.body.Locals[i]
-		z.b = append(z.b, byte(packFlags([]*bool{&l.Mutable, &l.TDZ, &l.Captured})))
+		z.b = append(z.b, byte(packFlags(l.Mutable, l.TDZ, l.Captured)))
 		z.string(l.Name, f.Start)
 	}
-	z.uint(uint64(len(consts)))
+	z.table(len(consts), consts == nil)
 	z.uint(uint64(heads))
 	z.uint(uint64(upvalues))
 	for i := range consts {
@@ -182,12 +239,11 @@ func (z *freezer) body(f *bytecode.Function, x *later) uint32 {
 // head writes what f, whose body is at body, is but for its body, near the
 // start of its maker.
 func (z *freezer) head(f *bytecode.Function, body uint32, near int32) {
-	x := f.Reg.Body().Lazy.(*later)
 	z.int(int64(f.Start) - int64(near))
 	z.string(f.Text, f.Start)
 	z.string(f.Name, f.Start)
 	z.string(f.TraceName, f.Start)
-	z.b = append(z.b, byte(f.Kind), f.ThisProps, byte(x.opts))
+	z.b = append(z.b, byte(f.Kind), f.ThisProps)
 	z.uint(uint64(f.ParamCount))
 	z.uint(uint64(f.Length))
 	z.uint(uint64(f.LocalCount))
@@ -196,14 +252,12 @@ func (z *freezer) head(f *bytecode.Function, body uint32, near int32) {
 	for _, name := range f.Names {
 		z.string(name, f.Start)
 	}
-	flags := flagsOf(f)
-	z.uint(packFlags(flags[:]))
+	z.uint(functionFlags(f))
 	z.uint(uint64(body))
 	z.uint(uint64(len(f.Upvalues)))
 	for i := range f.Upvalues {
 		u := &f.Upvalues[i]
-		flags := upvalueFlags(u)
-		z.uint(uint64(u.WithDepth)<<len(flags) | packFlags(flags[:]))
+		z.uint(uint64(u.WithDepth)<<upvalueBits | upvalueFlags(u))
 		z.uint(uint64(u.Index))
 		z.string(u.Name, f.Start)
 	}
@@ -327,7 +381,7 @@ func (z *freezer) record(r *Record, near int32) {
 			z.lits = append(z.lits, l)
 		}
 	}
-	truth := func(on bool) { z.uint(packFlags([]*bool{&on})) }
+	truth := func(on bool) { z.uint(packFlags(on)) }
 	index := func(v uint32) { z.uint(uint64(v)) }
 	if r.Funcs != nil {
 		freezeMap(z, r.Funcs, near, index)
@@ -417,35 +471,56 @@ func (z *freezer) record(r *Record, near int32) {
 	}
 }
 
-// thawer reads a block from p on.
+// thawer reads a block from p on. in is the block's bytes, a load nearer.
 type thawer struct {
 	*frozenBlock
-	p int
+	in []byte
+	p  int
 }
 
 func (d *thawer) byte() byte {
-	c := d.b[d.p]
+	c := d.in[d.p]
 	d.p++
 	return c
 }
 
 func (d *thawer) uint() uint64 {
-	if c := d.b[d.p]; c < 0x80 {
-		d.p++
-		return uint64(c)
-	}
-	return d.longUint()
+	v, p := uvarint(d.in, d.p)
+	d.p = p
+	return v
 }
 
-func (d *thawer) longUint() uint64 {
-	v, n := binary.Uvarint(d.b[d.p:])
-	d.p += n
-	return v
+// uvarint is the uint of b at p, and where the next begins.
+func uvarint(b []byte, p int) (uint64, int) {
+	c := b[p]
+	p++
+	v := uint64(c)
+	if c < 0x80 {
+		return v, p
+	}
+	v &= 0x7f
+	for s := uint(7); ; s += 7 {
+		c := b[p]
+		p++
+		v |= uint64(c&0x7f) << s
+		if c < 0x80 {
+			return v, p
+		}
+	}
 }
 
 func (d *thawer) int() int64 {
 	u := d.uint()
 	return int64(u>>1) ^ -int64(u&1)
+}
+
+// table is a table's length, and whether there is one (freezer.table).
+func (d *thawer) table() (n uint64, some bool) {
+	n = d.uint()
+	if n == 0 {
+		return 0, false
+	}
+	return n - 1, true
 }
 
 func (d *thawer) near(at int32) int32 { return int32(int64(at) + d.int()) }
@@ -469,21 +544,22 @@ type thawed struct {
 	later bytecode.RegLater
 }
 
-// body reads the body at at, f's. frozen makes the RegLater of a function it
-// makes, whose body is at its argument.
-func (d *thawer) body(f *bytecode.Function, opts reparseOpts, frozen func(l *bytecode.RegLater, at uint32, opts reparseOpts)) *later {
-	x := &later{opts: opts, reparse: true}
+// body reads the body d is at, f's.
+func (d *thawer) body(f *bytecode.Function) *later {
+	x := &later{opts: reparseOpts(d.byte()), reparse: true}
 	x.body.Lazy, x.body.Apart = x, true
-	if n := d.uint(); n > 0 {
+	if n, some := d.table(); some {
 		x.body.Locals = make([]bytecode.LocalDesc, n)
 		for i := range x.body.Locals {
 			l := &x.body.Locals[i]
-			unpackFlags([]*bool{&l.Mutable, &l.TDZ, &l.Captured}, uint64(d.byte()))
+			on := d.byte()
+			l.Mutable, l.TDZ, l.Captured = on&1 != 0, on&2 != 0, on&4 != 0
 			l.Name = d.string(f.Start)
 		}
 	}
-	n, heads, upvalues := d.uint(), d.uint(), d.uint()
-	if n > 0 {
+	n, some := d.table()
+	heads, upvalues := d.uint(), d.uint()
+	if some {
 		consts := make([]bytecode.Constant, n)
 		made := make([]thawed, heads)
 		ups := make([]bytecode.UpvalueDesc, upvalues)
@@ -493,9 +569,9 @@ func (d *thawer) body(f *bytecode.Function, opts reparseOpts, frozen func(l *byt
 			case frozenHead:
 				m := &made[0]
 				made = made[1:]
-				at, opts, n := d.head(&m.fn, f, ups)
-				ups = ups[n:]
-				frozen(&m.later, at, opts)
+				at := d.head(&m.fn, f, ups)
+				ups = ups[len(m.fn.Upvalues):]
+				m.later.SetFrozen(&d.block, at)
 				m.fn.Reg = &m.later
 				c.Kind, c.Fn = bytecode.ConstFunction, &m.fn
 			case frozenKept:
@@ -512,15 +588,14 @@ func (d *thawer) body(f *bytecode.Function, opts reparseOpts, frozen func(l *byt
 }
 
 // head reads into f, a function maker makes, what it is but for its body,
-// its upvalues at the start of ups, and is where its body is, how its text is
-// parsed again and how many upvalues it has.
-func (d *thawer) head(f, maker *bytecode.Function, ups []bytecode.UpvalueDesc) (at uint32, opts reparseOpts, n int) {
+// its upvalues at the start of ups, and is where its body is.
+func (d *thawer) head(f, maker *bytecode.Function, ups []bytecode.UpvalueDesc) uint32 {
 	f.Script, f.Source = maker.Script, maker.Source
 	f.Start = d.near(maker.Start)
 	f.Text = d.string(f.Start)
 	f.Name = d.string(f.Start)
 	f.TraceName = d.string(f.Start)
-	f.Kind, f.ThisProps, opts = bytecode.FuncKind(d.byte()), d.byte(), reparseOpts(d.byte())
+	f.Kind, f.ThisProps = bytecode.FuncKind(d.byte()), d.byte()
 	f.ParamCount, f.Length, f.LocalCount, f.PropSites = int(d.uint()), int(d.uint()), int(d.uint()), uint32(d.uint())
 	if n := d.uint(); n > 0 {
 		f.Names = make([]string, n)
@@ -528,30 +603,42 @@ func (d *thawer) head(f, maker *bytecode.Function, ups []bytecode.UpvalueDesc) (
 			f.Names[i] = d.string(f.Start)
 		}
 	}
-	flags := flagsOf(f)
-	unpackFlags(flags[:], d.uint())
-	at = uint32(d.uint())
-	n = int(d.uint())
+	setFunctionFlags(f, d.uint())
+	at := uint32(d.uint())
+	n := int(d.uint())
 	if n == 0 {
-		return at, opts, 0
+		return at
 	}
 	f.Upvalues = ups[:n:n]
 	for i := range f.Upvalues {
 		u := &f.Upvalues[i]
-		flags := upvalueFlags(u)
 		v := d.uint()
-		unpackFlags(flags[:], v)
-		u.WithDepth = int(v >> len(flags))
+		setUpvalueFlags(u, v)
+		u.WithDepth = int(v >> upvalueBits)
 		u.Index = uint32(d.uint())
 		u.Name = d.string(f.Start)
 	}
-	return at, opts, n
+	return at
 }
 
-func (d *thawer) slot(s *identSlot, near int32) {
-	s.at = d.near(near)
-	r, w := d.uint(), d.uint()
-	s.read, s.write = slotRes(r&0x3f<<slotKindSh|r>>6), slotRes(w&0x3f<<slotKindSh|w>>6)
+// slots reads slots, most of what a body has, each near the one before it,
+// the first near near.
+func (d *thawer) slots(slots []identSlot, near int32) {
+	in, p := d.in, d.p
+	at := int64(near)
+	for i := range slots {
+		var u, r, w uint64
+		u, p = uvarint(in, p)
+		r, p = uvarint(in, p)
+		w, p = uvarint(in, p)
+		at += int64(u>>1) ^ -int64(u&1)
+		slots[i] = identSlot{
+			at:    int32(at),
+			read:  slotRes(r&0x3f<<slotKindSh | r>>6),
+			write: slotRes(w&0x3f<<slotKindSh | w>>6),
+		}
+	}
+	d.p = p
 }
 
 func (d *thawer) key(near int32) identKey {
@@ -593,17 +680,13 @@ func (d *thawer) record(near int32) *Record {
 	completion, tail, arrow, slots := int32(d.int()), int32(d.uint()), int32(d.uint()), d.uint()
 	r := newRecord(uint32(slots))
 	r.Completion, r.tail, r.arrowParams, r.ThisRef = completion, tail, arrow, has&hasThisRef != 0
-	at := near
-	for i := range r.slots {
-		d.slot(&r.slots[i], at)
-		at = r.slots[i].at
-	}
+	d.slots(r.slots, near)
 	if has&hasMore != 0 {
 		more := make([]identSlot, d.uint())
 		r.more = make(map[identKey]*identSlot, len(more))
 		for i := range more {
 			k := d.key(near)
-			d.slot(&more[i], near)
+			d.slots(more[i:i+1], near)
 			r.more[k] = &more[i]
 		}
 	}

@@ -272,6 +272,10 @@ func keyProgramSites[_ any](r *Runtime, p *programSites, at, fn *int) {
 // to p, and the functions it makes, reporting whether it did: not for a
 // function with no literal in it or in them.
 func listSites[_ any](p *programSites, fn *bytecode.Function, constant int) bool {
+	if fn.Frozen() {
+		// Nothing in it has run: no code, and no site.
+		return false
+	}
 	at, self := len(p.at), len(p.fns)
 	if rc := fn.RegCompiled(); rc != nil {
 		for pc, w := range rc.Code {

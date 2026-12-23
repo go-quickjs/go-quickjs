@@ -1,6 +1,17 @@
 package vm
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
 
 // tablesOf says which tables cl's template has: n for names, k for
 // constants, c for caches, r for register code.
@@ -178,4 +189,243 @@ func TestTablesOfAFunctionAnotherRuntimeRan(t *testing.T) {
 			t.Errorf("runtime %d: made has tables %q, want %q", i, got, want)
 		}
 	}
+}
+
+// A runtime that calls a function another goroutine is compiling, or
+// freezing, waits for it, however its own context stands, for as long as
+// compiling it itself would take at most, and stops at its first check after.
+func TestFirstCallWaitsAndThenStops(t *testing.T) {
+	t.Parallel()
+	fn := compileForTest(t, `var did = 0; function f() { for (;;) did++ }`)
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	if _, err := r.Run(fn); err != nil {
+		t.Fatal(err)
+	}
+	f := fn.Constants[0].Fn
+	held, release := make(chan bool), make(chan bool)
+	go f.Reg.Hold(f.Reg.Body(), func() { held <- true; <-release })
+	<-held
+	ctx, cancel := context.WithCancel(context.Background())
+	called := make(chan error)
+	go func() {
+		r.SetContext(ctx)
+		_, err := r.Run(compileForTest(t, `f()`))
+		called <- err
+	}()
+	cancel()
+	select {
+	case err := <-called:
+		t.Fatalf("the call ended with %v while another goroutine held f", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	release <- true
+	if err := <-called; !errors.Is(err, context.Canceled) {
+		t.Errorf("the call ended with %v, want its context's end", err)
+	}
+}
+
+// Runtimes that share a program call its functions for the first time as they
+// are frozen: one is frozen as a runtime calls it, or thawed as another waits
+// for it, and the functions it makes are the same to both (CI's race job
+// runs this).
+func TestProgramFrozenAsRuntimesRunIt(t *testing.T) {
+	// Serial: runs the collector, whose cycles have the functions frozen.
+	const makers = 600
+	var src strings.Builder
+	src.WriteString("var makers = [")
+	for i := range makers {
+		fmt.Fprintf(&src, "function (n) { let k = %d; return function (a) { const o = {}; o.x = a; return () => n + k + o.x + ((b) => b + k)(1) } },\n", i)
+	}
+	src.WriteString("]")
+	thawed, whole := 0, 0
+	for round := range 8 {
+		fn := compileForTest(t, src.String())
+		var ready, wg sync.WaitGroup
+		start := make(chan bool)
+		for g := range 4 {
+			ready.Add(1)
+			r := newTestRuntime(t, Config{})
+			wg.Go(func() {
+				defer r.Close()
+				_, err := RunProgram[struct{}](r, fn)
+				ready.Done()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				<-start
+				for i := range makers {
+					// Two from each end, so that two meet at each function.
+					if g%2 == 1 {
+						i = makers - 1 - i
+					}
+					v, err := r.Run(compileForTest(t, fmt.Sprintf("makers[%d](%d)(3)()", i, g)))
+					if want := Float(float64(g + 2*i + 4)); err != nil || v != want {
+						t.Errorf("runtime %d: makers[%d] gave %v, %v, want %v", g, i, v, err, want)
+						return
+					}
+				}
+			})
+		}
+		ready.Wait()
+		// Its second cycle has the functions frozen, block after block. The
+		// runtimes start as the first are, in one round none, in the last
+		// all but a few.
+		runtime.GC()
+		runtime.GC()
+		frozen := 0
+		for deadline := time.Now().Add(10 * time.Second); ; runtime.Gosched() {
+			frozen = 0
+			for _, c := range fn.Constants {
+				if c.Fn.Frozen() {
+					frozen++
+				}
+			}
+			if frozen >= round*makers/8 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("round %d: %d functions frozen after 10 s", round, frozen)
+			}
+		}
+		thawed, whole = thawed+frozen, whole+makers-frozen
+		close(start)
+		wg.Wait()
+	}
+	t.Logf("as the runtimes started, %d functions were frozen and %d were not", thawed, whole)
+}
+
+// Two runtimes share a program whose functions are frozen, and go through
+// them side by side: both call a function for the first time at once, then
+// one calls the function it made, thawing that one, while the other makes
+// another closure of it. A third goroutine walks the program all the while,
+// from before the functions are frozen, as one that runs the program again
+// does (listSites). Each function is one Function to all three: a walk may
+// meet Functions let go of as they were frozen, but none that has run (CI's
+// race job runs this).
+func TestFrozenFunctionIsOneToEveryRuntime(t *testing.T) {
+	// Serial: runs the collector, whose cycles have the functions frozen.
+	const makers = 400
+	var src strings.Builder
+	src.WriteString("var makers = [")
+	for i := range makers {
+		fmt.Fprintf(&src, "function () { return function (a) { const o = {}; o.x = a; return () => o.x + %d } },\n", i)
+	}
+	src.WriteString("]")
+	fn := compileForTest(t, src.String())
+	var rs [2]*Runtime
+	for g := range rs {
+		rs[g] = newTestRuntime(t, Config{})
+		defer rs[g].Close()
+		if _, err := RunProgram[struct{}](rs[g], fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// What the walks found with code of its own.
+	found := map[*bytecode.Function]bool{}
+	stop, walked := make(chan bool), make(chan int)
+	walk := func() {
+		p := &programSites{}
+		listSites[struct{}](p, fn, 0)
+		if len(p.fns) != 0 {
+			var at, idx int
+			eachSite[struct{}](p, fn, &at, &idx, func(f *bytecode.Function, _ int) { found[f] = true })
+		}
+	}
+	go func() {
+		for n := 1; ; n++ {
+			walk()
+			select {
+			case <-stop:
+				walk()
+				walked <- n
+				return
+			default:
+			}
+		}
+	}()
+	runtime.GC()
+	runtime.GC()
+	// A walk that looks into a function as it is frozen thaws it again, so
+	// that a few may not be.
+	frozen := 0
+	for deadline := time.Now().Add(20 * time.Second); frozen < makers*9/10; time.Sleep(time.Millisecond) {
+		frozen = 0
+		for _, c := range fn.Constants {
+			if c.Fn != nil && c.Fn.Frozen() {
+				frozen++
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d functions frozen after 20 s", frozen, makers)
+		}
+	}
+	// step has both runtimes do their part at once.
+	step := func(do func(g int) error) {
+		t.Helper()
+		var wg sync.WaitGroup
+		var errs [2]error
+		start := make(chan bool)
+		for g := range rs {
+			wg.Go(func() { <-start; errs[g] = do(g) })
+		}
+		close(start)
+		wg.Wait()
+		if err := errors.Join(errs[:]...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	thawed := 0
+	run := map[*bytecode.Function]bool{}
+	for i := range makers {
+		var made, again, arrow [2]Value
+		var call [2]*bytecode.Function
+		for g := range call {
+			call[g] = compileForTest(t, fmt.Sprintf("makers[%d]()", i))
+		}
+		step(func(g int) (err error) { made[g], err = rs[g].Run(call[g]); return err })
+		inner := made[0].object().fn().closure.fn
+		if inner.Frozen() {
+			thawed++
+		}
+		step(func(g int) (err error) {
+			if g == 0 {
+				arrow[0], err = rs[0].Call(made[0], Undefined, []Value{Int(5)})
+			} else {
+				again[1], err = rs[1].Run(call[1])
+			}
+			return err
+		})
+		var err error
+		if arrow[1], err = rs[1].Call(again[1], Undefined, []Value{Int(6)}); err != nil {
+			t.Fatal(err)
+		}
+		for g := range rs {
+			if v, err := rs[g].Call(arrow[g], Undefined, nil); err != nil || v.Number() != float64(5+g+i) {
+				t.Fatalf("runtime %d: function %d gave %v, %v, want %d", g, i, v, err, 5+g+i)
+			}
+		}
+		if made[1].object().fn().closure.fn != inner || again[1].object().fn().closure.fn != inner {
+			t.Errorf("function %d makes more than one Function for the function in it", i)
+		}
+		if arrow[0].object().fn().closure.fn != arrow[1].object().fn().closure.fn {
+			t.Errorf("the function in function %d makes more than one Function for its arrow", i)
+		}
+		run[inner] = true
+	}
+	close(stop)
+	n := <-walked
+	if thawed < makers/2 {
+		t.Errorf("only %d of %d functions were frozen as they were first called", thawed, makers)
+	}
+	for f := range found {
+		if !run[f] {
+			t.Errorf("a walk found %s with code, and no runtime has a closure of it", f.Text)
+		}
+	}
+	if len(found) != makers {
+		t.Errorf("the walks found %d functions with literals, want %d", len(found), makers)
+	}
+	t.Logf("%d walks; %d functions were frozen as they were first called", n, thawed)
 }

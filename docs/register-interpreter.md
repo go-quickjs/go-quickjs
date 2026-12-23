@@ -516,11 +516,14 @@ left operand of `*` is moved to the right (`3 * x` is `mul_imm`), which
 ### Compiled at the first call
 
 A function's register code is compiled when it is first called, as V8
-compiles lazily: one never called is never compiled. The walk keeps the
-record and the AST in a `bytecode.RegLater` until then, and
+compiles lazily: one never called is never compiled. Until then what it is
+compiled from -- the record, the AST, and the function's locals and
+constants -- is its `bytecode.Body`, which its `RegLater` holds, and
 `Function.RegCode` compiles it once, under a lock, since a program's
-functions are shared by the runtimes running it. Script and module code,
-which runs at once, is compiled with them.
+functions are shared by the runtimes running it. The Function's own
+`Locals` and `Constants` are nil until its code is compiled: what may read
+them before asks `Function.Tables`. Script and module code, which runs at
+once, is compiled with them.
 
 A function not called by the time the collector has run twice since its
 compile (`regcomp.ASTAge`) lets go of its AST (`regcomp.AgeASTs`), and
@@ -551,6 +554,52 @@ would keep every other function in the block, and their bodies, with it.
 The other functions share blocks, and let go of their ASTs together.
 `compilediff -reparse` compiles every function that can let go of its AST
 from its text parsed again; the output is the same as without.
+
+The bodies of functions not called are then frozen (`freeze.go`): written as
+bytes into blocks of some two hundred functions, which the collector does
+not look into (`frozenBlock`). Their bodies had been most of a large
+program's live heap that is neither its text nor its data, some ten objects
+of pointers a function; frozen, a function of Web Tooling's `cli.js` takes
+139 bytes. V8 keeps as much of a function it has only preparsed, in a
+`PreparseData`.
+
+- **What a block holds.** A function's body, and in it the heads of the
+  functions it makes: their Functions, all that making a closure of one
+  reads. A name is where it is in the script's text. What bytes do not tell
+  has a function keep its body whole (`freezable`): a direct eval's scopes,
+  a tagged template, typed code, an AST that is kept, as below, and
+  evaluated code.
+- **Which go together.** A function is frozen with its maker where the maker
+  has not run, and its Function goes too: only a maker that has run gives
+  out the functions it makes, so nothing holds it. Where the maker has run,
+  its closures hold the Function, which stays, its RegLater naming the block.
+- **One Function to all.** A thaw makes new Functions for the functions
+  inside, so nothing may keep one it met in a function that has not run:
+  that one may have been let go of since, and is not the one closures are
+  made of. What holds a Function has it from a run of its maker: a closure,
+  a runtime's template (`materialize`, of code that is compiled), a frame,
+  the JIT's feedback and what it inlines, and through these a stack trace,
+  `toString` and a function's position. A compile gives out only a script's
+  or a module's own code, which is never frozen. What walks the constants of
+  functions that may not have run (`Pool`) keeps no Function: a `Program`
+  run again lists places in the constants, of functions with compiled code
+  alone, whose makers have (`listSites`), and a function parsed again passes
+  over the spans of the functions inside (`appendSkips`). A debugger's list
+  of a script's functions does keep them, and so its code is never frozen,
+  nor is what an evaluator walks to copy its names (`ownCode`).
+- **The first call** thaws the body and the heads in it, under the RegLater's
+  lock, and publishes it, once for every runtime sharing the program; the
+  bodies of the functions it makes stay in the block until their own calls.
+  A body is behind an atomic pointer and never changes, so a runtime that
+  has it goes on with it. One that finds another goroutine freezing or
+  compiling the function waits for the lock, whatever its deadline, as long
+  as compiling it itself would take at most, and stops at its next check.
+- **Who freezes.** One goroutine for the process, there only while there is
+  something to do (`freezeQueue`). It takes a function's lock with TryLock
+  and for that function alone. It holds a program by a pointer for a block's
+  time, 0.3 ms, and weakly between, so that one let go of is collected; it
+  belongs to no runtime, whose Close waits for nothing and whose limits see
+  nothing of it. With one P it rests nine tenths of its time.
 
 By the first call the Function is shared: every runtime that loaded the
 program may make closures of it, and another goroutine may be reading its

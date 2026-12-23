@@ -139,6 +139,10 @@ func init() {
 	}
 }
 
+// beforeReg, where set, is given a compile's top function before the register
+// code of any function of it is compiled (freeze_here.go).
+var beforeReg func(*bytecode.Function)
+
 var refusals sync.Map // *bytecode.Function -> string
 
 // compileReg compiles the register code of fn and of the functions it
@@ -173,6 +177,9 @@ func compile(name, text string, m mode) (res result) {
 	}()
 	defer func() {
 		if res.fn != nil {
+			if beforeReg != nil {
+				beforeReg(res.fn)
+			}
 			compileReg(res.fn, &res)
 		}
 	}()

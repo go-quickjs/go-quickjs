@@ -11,21 +11,14 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
-// thawAll is the body at at of z's block, f's, thawed, and those of the
-// functions it makes, as their first calls would.
-func thawAll(b *frozenBlock, f *bytecode.Function, at uint32, opts reparseOpts) *later {
-	type inner struct {
-		at   uint32
-		opts reparseOpts
-	}
-	ats := map[*bytecode.RegLater]inner{}
-	d := &thawer{b, int(at)}
-	x := d.body(f, opts, func(l *bytecode.RegLater, at uint32, opts reparseOpts) { ats[l] = inner{at, opts} })
+// thawAll thaws f's body, frozen, and those of the functions it makes, as
+// their first calls would.
+func thawAll(f *bytecode.Function) *later {
+	f.Pool()
+	x := f.Reg.Body().Lazy.(*later)
 	for _, c := range x.body.Constants {
-		if c.Fn != nil {
-			if i, ok := ats[c.Fn.Reg]; ok {
-				*c.Fn.Reg = *bytecode.NewRegLaterBody(&thawAll(b, c.Fn, i.at, i.opts).body)
-			}
+		if c.Fn != nil && c.Fn.Frozen() {
+			thawAll(c.Fn)
 		}
 	}
 	return x
@@ -54,13 +47,13 @@ func sameFrozen(a, b *bytecode.Function, x, y *later) string {
 	if x.opts != y.opts || x.reparse != y.reparse || x.body.Apart != y.body.Apart {
 		return where("body", x.opts, y.opts)
 	}
-	if len(x.body.Locals)+len(y.body.Locals) != 0 && !reflect.DeepEqual(x.body.Locals, y.body.Locals) {
+	if !reflect.DeepEqual(x.body.Locals, y.body.Locals) {
 		return where("locals", x.body.Locals, y.body.Locals)
 	}
 	if !reflect.DeepEqual(x.rec, y.rec) {
 		return where("record", fmt.Sprintf("%+v %+v", x.rec, x.rec.rare), fmt.Sprintf("%+v %+v", y.rec, y.rec.rare))
 	}
-	if len(x.body.Constants) != len(y.body.Constants) {
+	if len(x.body.Constants) != len(y.body.Constants) || (x.body.Constants == nil) != (y.body.Constants == nil) {
 		return where("constants", len(x.body.Constants), len(y.body.Constants))
 	}
 	for i, p := range x.body.Constants {
@@ -73,7 +66,7 @@ func sameFrozen(a, b *bytecode.Function, x, y *later) string {
 		if f == g {
 			continue
 		}
-		if s := sameFrozen(f, g, freezable(f), g.Reg.Body().Lazy.(*later)); s != "" {
+		if s := sameFrozen(f, g, f.Reg.Body().Lazy.(*later), g.Reg.Body().Lazy.(*later)); s != "" {
 			return s
 		}
 	}
@@ -85,6 +78,12 @@ func sameFrozen(a, b *bytecode.Function, x, y *later) string {
 // how many it could not, and their bytes.
 func FreezeAll(t testing.TB, main *bytecode.Function) (frozen, kept, bytes int) {
 	t.Helper()
+	type made struct {
+		fn *bytecode.Function
+		x  *later
+		at uint32
+	}
+	var done []made
 	z := newFreezer(main.Script.Text())
 	for _, c := range main.Constants {
 		if c.Fn == nil {
@@ -97,12 +96,38 @@ func FreezeAll(t testing.TB, main *bytecode.Function) (frozen, kept, bytes int) 
 			frozen, kept, bytes = frozen+f, kept+k, bytes+b
 			continue
 		}
-		at := z.body(c.Fn, x)
-		if s := sameFrozen(c.Fn, c.Fn, x, thawAll(z.frozenBlock, c.Fn, at, x.opts)); s != "" {
+		at, ok := z.body(c.Fn, x)
+		if !ok {
+			t.Fatalf("%s (%d) is locked", c.Fn.Name, c.Fn.Start)
+		}
+		done = append(done, made{c.Fn, x, at})
+	}
+	block := z.seal()
+	for _, m := range done {
+		if !m.fn.Reg.Freeze(&m.x.body, block, m.at) || !m.fn.Frozen() {
+			t.Fatalf("%s (%d) is not frozen", m.fn.Name, m.fn.Start)
+		}
+		if s := sameFrozen(m.fn, m.fn, m.x, thawAll(m.fn)); s != "" {
 			t.Fatal(s)
 		}
 	}
 	return frozen + z.n, kept + len(z.fns), bytes + len(z.b)
+}
+
+// ThawedAsItWas freezes and thaws f, which makes no function, and says how it
+// comes back different from what it was, record and tables, or is empty; and
+// the locals it had.
+func ThawedAsItWas(t testing.TB, f *bytecode.Function) (diff string, locals []bytecode.LocalDesc) {
+	t.Helper()
+	x := freezable(f)
+	if x == nil {
+		t.Fatalf("%s cannot be frozen", f.Name)
+	}
+	FreezeNow(f)
+	if !f.Frozen() {
+		t.Fatalf("%s is not frozen", f.Name)
+	}
+	return sameFrozen(f, f, x, thawAll(f)), x.body.Locals
 }
 
 // fill sets v, a field of what is frozen, and what is in it to something
@@ -197,11 +222,14 @@ func TestFrozenFunctionsKeepEveryField(t *testing.T) {
 		t.Fatal("freezable does not say what the test is made for")
 	}
 	z := newFreezer(script.Text())
-	at := z.body(maker, x)
-	if z.n != 2 || len(z.fns) != 1 {
+	at, ok := z.body(maker, x)
+	if !ok || z.n != 2 || len(z.fns) != 1 {
 		t.Fatalf("%d functions frozen and %d kept, want 2 and 1", z.n, len(z.fns))
 	}
-	if s := sameFrozen(maker, maker, x, thawAll(z.frozenBlock, maker, at, x.opts)); s != "" {
+	if !maker.Reg.Freeze(&x.body, z.seal(), at) {
+		t.Fatal("the maker is not frozen")
+	}
+	if s := sameFrozen(maker, maker, x, thawAll(maker)); s != "" {
 		t.Error(s)
 	}
 }

@@ -1174,7 +1174,7 @@ func (c *compiler) reparseSource() regcomp.Source {
 		root = x
 	}
 	if root.astGroup == nil {
-		root.astGroup = new(regcomp.ASTGroup)
+		root.astGroup = &regcomp.ASTGroup{Whole: root.opts.EvalOwnVarScope}
 	}
 	return regcomp.Source{Text: c.opts.Text, Group: root.astGroup, Opts: ast.FunctionOptions{
 		Strict:     c.fn.Strict,

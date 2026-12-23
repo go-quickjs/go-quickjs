@@ -1147,11 +1147,21 @@ func ReuseAux(aux uint32) (l, s int, strs bool) {
 // body rather than in the Function (Body.Apart): Function.Tables finds them
 // wherever they are. The compile, whose done every reader of the code has
 // seen, writes them to the Function before it.
+//
+// The body itself may be frozen (Freeze): bytes in a block it shares with
+// other functions', which hold no pointer, from which the first call, or
+// what else asks for it, makes it again. body is then nil, and what finds it
+// so takes the lock, under which the body is made and published, once.
 type RegLater struct {
 	mu   sync.Mutex
 	done atomic.Bool
-	rc   *RegCode
-	// body is what the code is compiled from, nil once it is.
+	// at is where in block the frozen body is, and block nil for a body that
+	// is not frozen: both read and written under mu.
+	at    uint32
+	block *Block
+	rc    *RegCode
+	// body is what the code is compiled from, nil once it is, and while it
+	// is frozen.
 	body atomic.Pointer[Body]
 	// typed is the function's typed code, compiled when first asked for
 	// (RegTypedCode), or nil: kept here rather than in Function, which
@@ -1185,6 +1195,11 @@ type Lazy interface {
 	KeepAST()
 }
 
+// Block is frozen bodies (RegLater.Freeze). Thaw makes f's, which is at at.
+type Block struct {
+	Thaw func(f *Function, at uint32) *Body
+}
+
 // lazyFunc is a Lazy that makes nothing again.
 type lazyFunc func() *RegCode
 
@@ -1214,8 +1229,49 @@ func NewRegLaterBody(b *Body) *RegLater {
 	return l
 }
 
-// Body is what l's code will be compiled from, or nil where it is compiled.
+// Body is what l's code will be compiled from, or nil where it is compiled,
+// or frozen.
 func (l *RegLater) Body() *Body { return l.body.Load() }
+
+// Hold calls f with l's lock held, where b is l's body and nothing else holds
+// the lock, and reports whether it did: what b holds changes under it alone
+// (Lazy).
+func (l *RegLater) Hold(b *Body, f func()) bool {
+	if !l.mu.TryLock() {
+		return false
+	}
+	defer l.mu.Unlock()
+	if l.done.Load() || l.body.Load() != b {
+		return false
+	}
+	f()
+	return true
+}
+
+// Freeze lets go of b, l's body, for its bytes at at in block, and reports
+// whether it did: not where the function has run meanwhile, or is running
+// for the first time, which it does not wait for.
+func (l *RegLater) Freeze(b *Body, block *Block, at uint32) bool {
+	return l.Hold(b, func() {
+		l.block, l.at = block, at
+		l.body.Store(nil)
+	})
+}
+
+// SetFrozen makes l, a new RegLater, one whose body is at at in block.
+func (l *RegLater) SetFrozen(block *Block, at uint32) { l.block, l.at = block, at }
+
+// whole is l's body, f's, thawed and published where it is frozen. The lock
+// is held and the code not compiled.
+func (l *RegLater) whole(f *Function) *Body {
+	b := l.body.Load()
+	if b == nil {
+		b = l.block.Thaw(f, l.at)
+		l.block = nil
+		l.body.Store(b)
+	}
+	return b
+}
 
 // KeepAST has l's body keep the function's AST until it is compiled, before
 // the function is shared (Lazy's KeepAST).
@@ -1264,7 +1320,7 @@ func (l *RegLater) code(f *Function) *RegCode {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.done.Load() {
-		b := l.body.Load()
+		b := l.whole(f)
 		l.rc = b.Lazy.Compile(f, b)
 		if b.Apart {
 			f.Locals, f.Constants = b.Locals, b.Constants
@@ -1280,15 +1336,28 @@ func (l *RegLater) code(f *Function) *RegCode {
 // f.
 func (f *Function) Tables() ([]LocalDesc, []Constant) {
 	if l := f.Reg; l != nil && !l.done.Load() {
-		if b := l.body.Load(); b != nil && b.Apart {
+		b := l.body.Load()
+		if b == nil {
+			// Frozen, or compiled since: the lock orders this after the
+			// Function's fields were written.
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if !l.done.Load() {
+				b = l.whole(f)
+			}
+		}
+		if b != nil && b.Apart {
 			return b.Locals, b.Constants
 		}
-		// Compiled since: the lock orders this after the Function's
-		// fields were written.
-		l.mu.Lock()
-		defer l.mu.Unlock()
 	}
 	return f.Locals, f.Constants
+}
+
+// Frozen reports whether f's body is frozen: no function inside it has run,
+// or has a Function anything holds.
+func (f *Function) Frozen() bool {
+	l := f.Reg
+	return l != nil && l.body.Load() == nil && !l.done.Load()
 }
 
 // Pool is f's constants wherever they are (Tables).

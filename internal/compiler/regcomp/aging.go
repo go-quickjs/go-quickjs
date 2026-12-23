@@ -11,12 +11,18 @@ import (
 // ASTGroup is the functions of one compile whose ASTs are let go of
 // together (AgeASTs): those not called by the time the collector has run
 // ASTAge times since the compile. A function called later parses its text
-// again (Later). Each such function's lazy code keeps the group while it
-// is not compiled, and the aging holds it weakly, so that a compile none
-// of whose functions waits for its first call any more is not kept for
-// the aging's sake.
+// again (Later). What else those functions keep until their first calls is
+// frozen from then on (freeze.go). Each such function's body keeps the group
+// until it is compiled or frozen, and the aging holds it weakly, so that a
+// compile none of whose functions waits for its first call any more is not
+// kept for the aging's sake.
 type ASTGroup struct {
-	laters []*bytecode.RegLater
+	// fns are the functions, each before the one that makes it.
+	fns []*bytecode.Function
+	// Whole says none is to be frozen: evaluated code, whose names and
+	// strings its evaluator may still have to copy out of its source, and
+	// which is seldom large.
+	Whole bool
 }
 
 // ASTAge is how many of the collector's cycles a function not called
@@ -44,7 +50,7 @@ type agingGroup struct {
 // done: its functions not called by ASTAge cycles from now let go of their
 // ASTs then.
 func AgeASTs(g *ASTGroup) {
-	if g == nil || len(g.laters) == 0 {
+	if g == nil || len(g.fns) == 0 {
 		return
 	}
 	astAging.start.Do(newAgingSentinel)
@@ -64,8 +70,8 @@ func newAgingSentinel() {
 	})
 }
 
-// ageASTs counts a cycle, and lets go of the ASTs of the groups whose age
-// it makes ASTAge.
+// ageASTs counts a cycle, and lets go of the ASTs of the groups whose age it
+// makes ASTAge, which it then queues to be frozen.
 func ageASTs() {
 	astAging.mu.Lock()
 	astAging.cycle++
@@ -73,30 +79,30 @@ func ageASTs() {
 	for n < len(astAging.groups) && dueAt(astAging.cycle, astAging.groups[n].born) {
 		n++
 	}
-	due := make([]*ASTGroup, 0, n)
-	for _, a := range astAging.groups[:n] {
-		if g := a.group.Value(); g != nil {
-			due = append(due, g)
-		}
-	}
+	due := append([]agingGroup(nil), astAging.groups[:n]...)
 	rest := copy(astAging.groups, astAging.groups[n:])
 	clear(astAging.groups[rest:])
 	astAging.groups = astAging.groups[:rest]
 	astAging.mu.Unlock()
-	for _, g := range due {
-		g.dropASTs()
+	var freeze []weak.Pointer[ASTGroup]
+	for _, a := range due {
+		if g := a.group.Value(); g != nil {
+			g.dropASTs()
+			if !g.Whole {
+				freeze = append(freeze, a.group)
+			}
+		}
 	}
+	freezes.add(freeze)
 }
 
 // dueAt reports whether a group whose aging started at cycle born lets go
 // of its ASTs at cycle, the count wrapping as it may.
 func dueAt(cycle, born uint32) bool { return cycle-born >= ASTAge }
 
-// dropASTs lets go of the ASTs of g's functions not compiled yet, and of
-// g's hold on them.
+// dropASTs lets go of the ASTs of g's functions not compiled yet.
 func (g *ASTGroup) dropASTs() {
-	for _, l := range g.laters {
-		l.DropAST()
+	for _, f := range g.fns {
+		f.Reg.DropAST()
 	}
-	g.laters = nil
 }

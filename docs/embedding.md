@@ -600,6 +600,40 @@ A module is the name the loader resolved it to, so a host that resolves
 nested in another's `node_modules` its own copy -- and one deduplicated to a
 single file one module.
 
+## The collector's pace
+
+The engine's objects are Go's, and Go's collector frees them. It starts a
+collection once the heap has grown by `GOGC` percent of what the last one
+left, 100 by default. The library never changes that: the setting is the
+process's, and the process is the host's.
+
+What a large program leaves alive is mostly the program itself, and the
+engine keeps the functions of it that have not been called small and out of
+the collector's sight. The smaller heap brings the next collection sooner,
+so at one `GOGC` it is memory that a host gains, not time. Loading Web
+Tooling's bundle of 18 tools and running each once, with those functions
+kept as they were compiled and kept small, on a Ryzen 5 3600:
+
+| | as compiled, `GOGC=100` | small, `GOGC=100` | small, `GOGC=125` |
+|---|---:|---:|---:|
+| peak memory, MB | 646 | 577 | 644 |
+| elapsed, ms | 16,776 | 16,903 (+0.8%) | 16,807 (+0.2%) |
+| CPU, ms | 20,654 | 20,793 (+0.7%) | 20,022 (-3.1%) |
+| collections | 20.2 | 24.7 | 18.0 |
+
+So a host chooses. Left at 100, it has the memory. Set to 125,
+
+```go
+debug.SetGCPercent(125)
+```
+
+it has the first column's peak for less of the CPU. What either is
+worth is the program's to say: one that leaves much data of its own alive
+gains less, so measure it with the scripts the host runs. A host held to an
+amount of memory sets `debug.SetMemoryLimit` as well.
+[Hosting](hosting.md#a-runtime-on-a-cpu-of-its-own) says how to collect
+between requests instead.
+
 ## Concurrency
 
 A `Runtime` is not safe for concurrent use. Give each goroutine its own, which

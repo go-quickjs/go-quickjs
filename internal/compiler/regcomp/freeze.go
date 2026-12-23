@@ -1,0 +1,168 @@
+package regcomp
+
+import (
+	"runtime"
+	"sync"
+	"time"
+	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
+
+// Freezing: when functions no call has run go into blocks (frozenBlock), and
+// who puts them there.
+//
+// A compile's functions not run as their ASTs are let go of (AgeASTs) are
+// frozen from then on, a block at a time, by the process's one worker
+// (freezeQueue). Counted, an age of its own for the freezing, 4, 6 or 10
+// cycles, spared some functions that a load calls late a thaw, and gave no
+// load or run of Web Tooling any CPU time back.
+// A function is frozen with its maker where the maker is frozen: nothing has
+// a hold on it then, since only a maker that has run gives out the functions
+// it makes; and with its RegLater left in its place where the maker has run,
+// for the closures of it there may be. Either way its first call, on
+// whatever runtime's goroutine, thaws its body and the heads of the
+// functions it makes, under its RegLater's lock, once for every runtime that
+// shares the program.
+
+// freezeBytes is about how much of a block the worker writes before it
+// publishes it: some two hundred functions, a third of a millisecond's work.
+const freezeBytes = 32 << 10
+
+// freezeQueue is the compiles whose functions are to be frozen, and the
+// goroutine that does it, which there is while the queue holds any. It holds
+// them weakly, and by a pointer for a block's time alone: a program let go
+// of is collected, queued or half frozen. It belongs to no runtime: closing
+// one waits for nothing here, and a runtime's memory limit and interrupts
+// see nothing of it, functions being the program's, not the runtime's.
+type freezeQueue struct {
+	mu      sync.Mutex
+	queue   []weak.Pointer[ASTGroup]
+	running bool
+}
+
+// freezes is the process's queue.
+var freezes freezeQueue
+
+// add queues groups, and starts the worker where there is none.
+func (q *freezeQueue) add(groups []weak.Pointer[ASTGroup]) {
+	if len(groups) == 0 {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.queue = append(q.queue, groups...)
+	if !q.running {
+		q.running = true
+		go q.run()
+	}
+}
+
+// next is the first compile queued, or false, the worker then done.
+func (q *freezeQueue) next() (weak.Pointer[ASTGroup], bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.queue) == 0 {
+		q.queue, q.running = nil, false
+		return weak.Pointer[ASTGroup]{}, false
+	}
+	g := q.queue[0]
+	q.queue = q.queue[1:]
+	return g, true
+}
+
+func (q *freezeQueue) run() {
+	for {
+		w, ok := q.next()
+		if !ok {
+			return
+		}
+		for {
+			g := w.Value()
+			if g == nil {
+				break
+			}
+			start := time.Now()
+			more := g.freeze(freezeBytes)
+			g = nil
+			if !more {
+				break
+			}
+			freezeRest(time.Since(start))
+		}
+	}
+}
+
+// freezeRest is the worker's rest after a block that took d. With one P it
+// has the runtime's goroutine to share it with, and takes a tenth of it: a
+// large program's functions, some 0.1 s of work, spread over a second rather
+// than all in one of its calls.
+func freezeRest(d time.Duration) {
+	if runtime.GOMAXPROCS(0) == 1 {
+		time.Sleep(9 * d)
+		return
+	}
+	runtime.Gosched()
+}
+
+// freeze freezes functions of g not run into a block of about bytes, and
+// reports whether it left any to look at.
+func (g *ASTGroup) freeze(bytes int) bool {
+	type made struct {
+		fn *bytecode.Function
+		x  *later
+		at uint32
+	}
+	var z *freezer
+	var done []made
+	// The compile finished a function before the one that makes it: from the
+	// end, a maker comes first, and its functions go with it.
+	for len(g.fns) > 0 && (z == nil || len(z.b) < bytes) {
+		fn := g.fns[len(g.fns)-1]
+		g.fns[len(g.fns)-1] = nil
+		g.fns = g.fns[:len(g.fns)-1]
+		x := freezable(fn)
+		if x == nil || x.group != g {
+			// Run, or nothing to freeze, or frozen with its maker.
+			continue
+		}
+		if z == nil {
+			z = newFreezer(fn.Script.Text())
+		}
+		if at, ok := z.body(fn, x); ok {
+			done = append(done, made{fn, x, at})
+		}
+	}
+	if len(done) > 0 {
+		head := z.seal()
+		for _, m := range done {
+			if m.fn.Reg.Freeze(&m.x.body, head, m.at) {
+				continue
+			}
+			// Run meanwhile, its functions given out: each for itself.
+			for _, c := range m.x.body.Constants {
+				if y := freezable(c.Fn); y != nil {
+					y.group = g
+					g.fns = append(g.fns, c.Fn)
+				}
+			}
+		}
+	}
+	return len(g.fns) > 0
+}
+
+// FreezeNow, a tool's (compilediff -freeze), freezes f, or, where it cannot
+// be, those of the functions it makes that can, at once.
+func FreezeNow(f *bytecode.Function) {
+	if x := freezable(f); x != nil {
+		z := newFreezer(f.Script.Text())
+		if at, ok := z.body(f, x); ok && f.Reg.Freeze(&x.body, z.seal(), at) {
+			return
+		}
+	}
+	for _, c := range f.Pool() {
+		if c.Fn != nil {
+			FreezeNow(c.Fn)
+		}
+	}
+}

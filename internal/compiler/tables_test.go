@@ -71,10 +71,17 @@ func TestTablesReadWhileTheFunctionCompiles(t *testing.T) {
 			})
 		}
 		wg.Wait()
+		// Every reader found f's g: the one f keeps once its code is
+		// compiled, or, read before a collection had f frozen
+		// (regcomp's AgeASTs), one that thawing f made again.
+		f.RegCode()
 		for i, g := range inner {
-			if g == nil || g != inner[0] {
-				t.Fatalf("goroutine %d found another g than goroutine 0", i)
+			if g == nil || g.Name != "g" || g != inner[0] && g.Text != inner[0].Text {
+				t.Fatalf("goroutine %d found %v, not g", i, g)
 			}
+		}
+		if a, b := f.Pool()[1].Fn, f.Pool()[1].Fn; a != b || a != f.Constants[1].Fn {
+			t.Fatal("compiled, f has more than one g")
 		}
 	}
 }

@@ -76,7 +76,7 @@ func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, src Source) *by
 		l.DropAST()
 	} else if src.Group != nil {
 		x.group = src.Group
-		src.Group.laters = append(src.Group.laters, l)
+		src.Group.fns = append(src.Group.fns, fn)
 	}
 	return l
 }
@@ -90,7 +90,7 @@ type later struct {
 	// text can be parsed again (DropAST).
 	lit *ast.FuncLit
 	// group is the compile's functions whose ASTs are let go of together
-	// (AgeASTs), which each keeps until then.
+	// (AgeASTs), which each keeps until it is compiled or frozen.
 	group   *ASTGroup
 	rec     *Record
 	opts    reparseOpts
@@ -128,7 +128,7 @@ func (x *later) DropAST() bool {
 	if !x.reparse || x.lit == nil {
 		return false
 	}
-	x.lit, x.group = nil, nil
+	x.lit = nil
 	return true
 }
 

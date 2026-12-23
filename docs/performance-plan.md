@@ -353,8 +353,10 @@ the program's own objects, which only allocating less removes.
   (`regexp.Validate`).
 - **Resolving a function at its first call.** A function is compiled to
   register code at its first call, from its AST and the record of its
-  scopes the walk made when the program was compiled, both kept until then
-  (register-interpreter.md, "Compiled at the first call"). The AST is
+  scopes the walk made when the program was compiled, kept until then, the
+  AST for two of the collector's cycles at most and the record as bytes
+  from then on (register-interpreter.md, "Compiled at the first call"). The
+  figures here are from before either: the AST is
   7.7 MB of Three.js's 14.0 MB after its load and 24.6 MB of Babel's 44.5
   (2026-11-15, the walk's stack bytecode, since removed, included). V8's
   way keeps neither: a preparse at load, which finds a function's extent
@@ -953,9 +955,8 @@ Measured and dropped; each needs a new angle before it is tried again.
   NaN payload of a `uint64` field took ints 40% faster and floats 58%
   slower; of a `float64` field, 3% and 1% either way.
 - **GOGC tuning, and PGO**, the engine being a library: the collector's
-  pace is the process's, and its host's to set. That says nothing of the
-  `qjs` command, a program of its own, which may choose a pace where its
-  user has set neither `GOGC` nor `GOMEMLIMIT`; it chooses none today.
+  pace is the process's, and its host's to set. The `qjs` command sets none
+  either: it is its user's, by `GOGC` and `GOMEMLIMIT`.
 - **A nursery** for the engine's objects: 40% of EarleyBoyer's small
   objects die within 4,000 allocations, but nearly all of Splay's survive.
   Smaller objects did what it was for (`6e5ce1f`, `944e2e8`,

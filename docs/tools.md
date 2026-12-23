@@ -404,6 +404,10 @@ first difference by file, mode, function and line.
   the aging does (docs/register-interpreter.md, "Compiled at the first
   call"): compared with the same revision, the same output says the parse
   again gives the code the AST gives.
+- `-freeze` (this side alone) freezes every function that can be before the
+  code of any is compiled: the same output says that a frozen function's
+  bytes give back all it was, and its text the code its AST gives, with the
+  methods written in it left frozen.
 
 ```sh
 go run ./internal/cmd/compilediff -base origin/main -mutants 8 /tmp/octane /tmp/test262/test

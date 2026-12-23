@@ -125,12 +125,16 @@ func TestReparsedFunctionsCompileAlike(t *testing.T) {
 	}
 	for _, tc := range cases {
 		_, a := compileText(t, tc.src, tc.module, false)
-		_, b := compileText(t, tc.src, tc.module, false)
-		fa, fb := functionsOf(a, nil), functionsOf(b, nil)
-		dropped := 0
-		for _, f := range fb {
-			if f.Reg != nil && f.Reg.DropAST() {
-				dropped++
+		fa, dropped := functionsOf(a, nil), 0
+		var fb []*bytecode.Function
+		for try := 0; dropped == 0 && try < 100; try++ {
+			// Again where a collection has let go of them all before.
+			_, b := compileText(t, tc.src, tc.module, false)
+			fb = functionsOf(b, nil)
+			for _, f := range fb {
+				if f.Reg != nil && f.Reg.DropAST() {
+					dropped++
+				}
 			}
 		}
 		if dropped == 0 {

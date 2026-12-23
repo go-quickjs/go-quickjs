@@ -60,3 +60,30 @@ func TestFrozenFunctionsThawAsTheyWere(t *testing.T) {
 		})
 	}
 }
+
+// A function without locals comes back with the table of none it had, not
+// with no table, and so do its constants, whole record and all else.
+func TestFrozenFunctionWithoutLocals(t *testing.T) {
+	t.Parallel()
+	empty := 0
+	for _, src := range []string{`function f() {}`, `function f() { return g() + 1.5 }`, `function f() { return this }`, `function f(a) { return a }`} {
+		prog, err := parser.Parse(src, parser.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		main, err := compiler.Compile(prog, compiler.Options{Source: "s.js", Text: src})
+		if err != nil {
+			t.Fatal(err)
+		}
+		diff, locals := regcomp.ThawedAsItWas(t, main.Pool()[0].Fn)
+		if diff != "" {
+			t.Errorf("%q: %s", src, diff)
+		}
+		if locals != nil && len(locals) == 0 {
+			empty++
+		}
+	}
+	if empty == 0 {
+		t.Error("no function had an empty table of locals, which this test is about")
+	}
+}
