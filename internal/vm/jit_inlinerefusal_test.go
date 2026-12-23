@@ -56,3 +56,35 @@ func TestJITInlineRefusalsReported(t *testing.T) {
 		}
 	}
 }
+
+// TestJITConstructRefusalsReported checks that a construction the inliner
+// refuses for a return its callee may make is counted as that, and one of a
+// callee that returns nothing is not refused.
+func TestJITConstructRefusalsReported(t *testing.T) {
+	t.Parallel()
+	const why = "construction: returns a value"
+	for body, refused := range map[string]bool{"": false, "if (x < 0) return other;": true} {
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		r.SetJITReport(true)
+		v, err := r.Run(compileForTest(t, `
+			const other = {};
+			function C(x) { `+body+` this.x = x; }
+			function caller(n) {
+				let s = 0;
+				for (let i = 0; i < n; i++) s += new C(i).x;
+				return s;
+			}
+			let total = 0;
+			for (let k = 0; k < 2000; k++) total += caller(50);
+			total`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := v.Number(), float64(2000*(49*50/2)); got != want {
+			t.Errorf("%q: total = %v, want %v", body, got, want)
+		}
+		if n := r.RegNativeStats().InlineRefused[why]; (n != 0) != refused {
+			t.Errorf("%q: %d refusals for its return: %v", body, n, r.RegNativeStats().InlineRefused)
+		}
+	}
+}

@@ -6305,6 +6305,13 @@ func (b *builder) refuse(why string) (*frame, bool) {
 	return nil, false
 }
 
+// refuse's whys for a construction: its callee may return something else
+// than its receiver, and its receiver has no pool to come from.
+const (
+	constructReturns = "construction: returns a value"
+	constructNoPool  = "construction: no pool"
+)
+
 // inlineSiteOf is inlineSiteAt, its refusals saying why (refuse).
 func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) (*frame, bool) {
 	accessor, isAccessor := b.accessor(pc)
@@ -6421,11 +6428,16 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 		} else if site.Argc != in.Extra || site.Method != in.When {
 			return b.refuse("arguments or method form")
 		}
-		if site.Construct && (site.Pool == 0 || site.Method || !returnsWindowReceiver(site.Program)) {
+		if site.Construct {
 			// A construction's receiver, from its pool, is kept in a cell
 			// as a call's result is; and the callee returns nothing or it,
 			// so that the receiver is the result.
-			return b.refuse("construction's receiver")
+			if site.Pool == 0 || site.Method {
+				return b.refuse(constructNoPool)
+			}
+			if !returnsWindowReceiver(site.Program) {
+				return b.refuse(constructReturns)
+			}
 		}
 		return b.inlineFrame(site, calls, givenCalls, total, b.cur.base+in.Dest, pc, numbers)
 	}
@@ -6456,11 +6468,11 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 		// Its receiver is kept in a cell, as a call's result is; and it
 		// returns nothing, so that the receiver is the result.
 		if site.Pool == 0 || site.Method {
-			return b.refuse("construction's receiver")
+			return b.refuse(constructNoPool)
 		}
 		for pc, in := range site.Program.Code {
 			if reachable(site.Program, pc) && in.Op == ir.Return && in.Left != ir.Literal(ir.Value{Kind: ir.Undefined}) && !returnsThis(site.Program, pc, site.ThisSlot) {
-				return b.refuse("construction's return")
+				return b.refuse(constructReturns)
 			}
 		}
 	}
