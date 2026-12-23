@@ -2993,7 +2993,13 @@ type GoOp uint8
 // namespace's deferred evaluation, a key whose conversion calls its
 // toString or Symbol.toPrimitive, a right operand that is no object,
 // which throws; those leave for Go to make after an exit, native code
-// going on after it.
+// going on after it. With HasPrivate, its CallSite's Argc, it is #x in o,
+// the key a private name's symbol: Go searches the object's own table, a
+// proxy's own included, which runs nothing, and refuses only a right
+// operand that is no object. Where it finds the member the site learns
+// the object's shape, for the code compiled next -- with HasPrivateTold,
+// nothing: a site that has given up, or that has met keys of several
+// evaluations.
 //
 // GoDelete is delete (ir.DeleteProperty), the object the first operand and
 // the key the second, as V8's code calls its DeleteProperty builtin, and
@@ -3241,6 +3247,14 @@ const (
 // nothing, and refuses for any other instruction. What was read before it is
 // kept as across a call that writes anything (allocOnly), out of caution.
 // Its result, where the instruction pushes one.
+
+// HasPrivate and HasPrivateTold are GoHas's Argc for a private member's
+// presence (#x in o), at a site that learns from it and at one that has
+// nothing left to learn.
+const (
+	HasPrivate = 1 + iota
+	HasPrivateTold
+)
 
 // IndexOfFrom is GoIndexOf's Argc's low bit, where the call gives a
 // position, its second argument; the bits above it are the VM's kind of
@@ -4051,7 +4065,8 @@ type PropertySite struct {
 	// has it inherits, as DeltaBlue's constraints' addConstraint.
 	More  []Holder
 	Cases []PropertyCase
-	// Private, for a private member's read or write, is the address of
+	// Private, for a private member's read, write or presence (#x in o),
+	// whose shapes are those that have it, is the address of
 	// its key, the symbol the code checks the binding holds
 	// (OpSameSymbol), the VM keeping it.
 	Private uintptr
@@ -5037,13 +5052,25 @@ func (b *builder) property(pc int) (PropertySite, bool) {
 	return *s, ok
 }
 
+// propertyOp reports whether in is a property site (propertyAt): a
+// property's read or write, or a private member's presence.
+func propertyOp(in *ir.Instruction) bool {
+	switch in.Op {
+	case ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead:
+		return true
+	case ir.HasProperty:
+		return in.Private
+	}
+	return false
+}
+
 // propertyAt is property's answer where the frame keeps it, nil if pc is
 // no property site, for what only reads it: an entry of the frame's
 // answers, which have room for each property site from the first ask
 // (answer), so that it stays where it is for the compile. Translation,
 // which may change the site's shape, takes property's copy.
 func (b *builder) propertyAt(pc int) (*PropertySite, bool) {
-	if op := b.p.Code[pc].Op; b.fb == nil || op != ir.PropertyRead && op != ir.PropertyWrite && op != ir.ReferenceRead {
+	if b.fb == nil || !propertyOp(&b.p.Code[pc]) {
 		return nil, false
 	}
 	a := b.answer(pc)
@@ -5877,8 +5904,8 @@ func (b *builder) answer(pc int) *siteAnswer {
 		// doubling's room behind in the workspace, half again as much.
 		fr.answerAt = b.f.int32s(len(b.p.Code))
 		n := 0
-		for _, in := range b.p.Code {
-			if in.Op == ir.PropertyRead || in.Op == ir.PropertyWrite || in.Op == ir.ReferenceRead {
+		for i := range b.p.Code {
+			if propertyOp(&b.p.Code[i]) {
 				n++
 			}
 		}
@@ -8950,16 +8977,65 @@ func (b *builder) goArith(blk *Block, in ir.Instruction, operand func(ir.Operand
 
 // goHas makes in, the in operator, by a call of Go from native code
 // (GoHas), as goIndex makes an element's read: its result, a boolean.
-func (b *builder) goHas(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
+// private is its CallSite's Argc: 0, HasPrivate or HasPrivateTold.
+func (b *builder) goHas(blk *Block, in ir.Instruction, private int, operand func(ir.Operand) *Value, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
 	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoHas, ThisSlot: -1}), b.f.Keeps
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoHas, Argc: private, ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
 	}
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
 	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
 	b.assign(in.Dest, blk, r)
+}
+
+// privateIn makes in, #x in o (ir.HasProperty's Private): true where o is
+// of a shape the site met with the member -- of what kind the member is
+// does not matter, and its value is not read -- and otherwise, on a branch
+// of its own (split), Go's answer, called from native code (GoHas with
+// HasPrivate), which goes on after either. The shapes are of the key one
+// evaluation of the class minted: an object of one of them asked for
+// another evaluation's member leaves for Go, which has the code compiled
+// again to call Go for each (Generic; the VM's jitRegPrivateSeen). A right
+// operand that is no object leaves too, and throws. A site that has met no
+// object with the member, or none native code is compiled for, calls Go
+// for each.
+func (b *builder) privateIn(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
+	f := b.f
+	site, ok := b.property(pc)
+	generic, teaches := ok && b.fb.Generic(pc), HasPrivate
+	if site.Megamorphic || generic {
+		teaches = HasPrivateTold
+	}
+	if !ok || generic || site.Shape == 0 || f.Keeps >= f.keepLimit() {
+		b.goHas(blk, in, teaches, operand, gd)
+		return
+	}
+	key, right := operand(in.Left), operand(in.Right)
+	object := gd.guard(OpObjectOf, Ptr, ir.HostExit, right)
+	cell := gd.guard(OpPropCell, Source, ir.HostExit, object)
+	cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
+	f.setProperty(cell, nil, site.Cases, nil, nil)
+	f.cache(cell).Try = true
+	st := cell.State
+	none := f.newValue(blk, OpCellNone, Bool, cell)
+	miss, hit, _ := b.split(blk, none, true)
+	same := f.newValue(hit, OpSameSymbol, None, key)
+	same.Const, same.Aux, same.State = ir.Value{Bits: uint64(site.Private)}, int(ir.HostExit), st
+	st.addUse()
+	yes := f.newValue(hit, OpConst, Tagged)
+	yes.Const = ir.Bool(true)
+	b.assign(in.Dest, hit, yes)
+	call := f.newValue(miss, OpCall, Tagged, key, right)
+	call.Aux, call.State = int(ir.HostExit), st
+	st.addUse()
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoHas, Argc: teaches, ThisSlot: -1}), f.Keeps
+	f.Keeps++
+	kept := f.newValue(miss, OpCallCell, Source, call)
+	r := f.newValue(miss, OpKept, Tagged, kept, call)
+	r.Shadow = kept
+	b.assign(in.Dest, miss, r)
 }
 
 // capturesLocals reports whether a closure's Captures name a captured local
@@ -10245,7 +10321,7 @@ func (b *builder) plan() error {
 	resumes := func(pc int) bool {
 		switch op := p.Code[pc].Op; {
 		case b.host(pc), b.keyedRead(pc), op == ir.ObjectLiteral, op == ir.ArrayLiteral, op == ir.StringAdd, op == ir.StringConcat, op == ir.StringPart, op == ir.ArrayWrite, op == ir.IterStep,
-			op == ir.IterClose && !p.Code[pc].When, op == ir.HasProperty, op == ir.DeleteProperty, op == ir.ArgumentRead && b.cur == b.root,
+			op == ir.IterClose && !p.Code[pc].When, op == ir.HasProperty && !p.Code[pc].Private, op == ir.DeleteProperty, op == ir.ArgumentRead && b.cur == b.root,
 			op == ir.Closure, op == ir.CloseUpvalues:
 			return true
 		}
@@ -12163,10 +12239,11 @@ func (b *builder) readCalled(pc int) {
 // commitsBuilt reports whether register code's instruction pc commits as
 // the builder makes it (ir.Program's CommitsAt): a property's read only
 // where it was built to call -- an accessor the feedback gives, or Go for
-// a megamorphic site's miss (readCalls), which may run a getter; an
-// arithmetic operation, a comparison or a string's addition never, Generic
-// or not, as Go makes what it does not of them only where that runs
-// nothing (GoAdd, GoCompare, GoNumber), leaving the rest to an exit.
+// a megamorphic site's miss (readCalls), which may run a getter; a private
+// member's presence, an arithmetic operation, a comparison or a string's
+// addition never, Generic or not, as Go makes what it does not of them only
+// where that runs nothing (GoHas with HasPrivate, GoAdd, GoCompare,
+// GoNumber), leaving the rest to an exit.
 func (b *builder) commitsBuilt(pc int) bool {
 	in := &b.p.Code[pc]
 	switch in.Op {
@@ -12175,6 +12252,10 @@ func (b *builder) commitsBuilt(pc int) bool {
 			return true
 		}
 	case ir.Binary, ir.Unary, ir.Update, ir.Branch, ir.StringConcat, ir.StringPart:
+	case ir.HasProperty:
+		if !in.Private {
+			return b.p.CommitsAt(pc)
+		}
 	case ir.StringAdd:
 		if in.Owned {
 			return true
@@ -13003,17 +13084,6 @@ func (b *builder) instruction(blk *Block, pc int) {
 				cases = nil
 			}
 		}
-		if in.Private && in.When {
-			// #x in o: true where the read finds the member -- an object of
-			// a shape the site has met -- and Go's answer elsewhere.
-			cell := gd.guard(OpPropCell, Source, kind, object)
-			cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
-			f.setProperty(cell, holders, cases, nil, nil)
-			k := f.newValue(blk, OpConst, Tagged)
-			k.Const = ir.Bool(true)
-			b.assign(in.Dest, blk, k)
-			break
-		}
 		if (in.Op == ir.ReferenceRead || in.Op == ir.PropertyRead) && site.Megamorphic && !in.Private && b.goCalls() && f.Keeps < f.keepLimit() &&
 			!b.originGoesOn(pc) {
 			// A megamorphic site's read: what neither the receiver's own
@@ -13412,7 +13482,11 @@ func (b *builder) instruction(blk *Block, pc int) {
 			blk.State.addUse()
 			break
 		}
-		b.goHas(blk, in, operand, gd)
+		if in.Private {
+			b.privateIn(blk, pc, in, operand, gd)
+			break
+		}
+		b.goHas(blk, in, 0, operand, gd)
 	case ir.ArgumentRead:
 		if b.host(pc) {
 			blk.ExitKind = ir.HostExit

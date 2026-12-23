@@ -25,7 +25,7 @@ func siteOf(rc *bytecode.RegCode, pc int) (site uint32, op bytecode.ROp, ok bool
 		return uint32(w.C()), op, true
 	case bytecode.RGetPrivate, bytecode.RSetPrivate:
 		return rc.Aux[pc] >> 16, op, true
-	case bytecode.RInstanceOf, bytecode.RSetIndex, bytecode.RDefineIndex:
+	case bytecode.RPrivateIn, bytecode.RInstanceOf, bytecode.RSetIndex, bytecode.RDefineIndex:
 		return rc.Aux[pc], op, true
 	}
 	return 0, 0, false
@@ -38,7 +38,7 @@ func TestSharedSitesAreOneOperations(t *testing.T) {
 	t.Parallel()
 	const uses = `
 		o.a; o.a = 1; o.a += 1; o.a++; o.a += v; o.a(); (0, o).a(); o.b.a.b; o.charCodeAt(v); o.charCodeAt; o.charCodeAt(1);
-		o.charCodeAt += v; a; a = 1; a = f(); a(); a instanceof f; o[v] = 1; o instanceof f; o.#a; o.#a = 1; o.#a(); o.#a++;
+		o.charCodeAt += v; a; a = 1; a = f(); a(); a instanceof f; o[v] = 1; o instanceof f; #a in o; o.#a; o.#a = 1; o.#a(); o.#a++;
 		({}); ({ a: 1 }); ({ a: 1, b: 2 }); [1, 2]; ({ [v]: 1 }); ({ a: 1, a() {} });`
 	for _, c := range []struct {
 		name, src string
@@ -79,7 +79,7 @@ func TestSharedSitesAreOneOperations(t *testing.T) {
 			for _, op := range []bytecode.ROp{
 				bytecode.RGetProp, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI,
 				bytecode.RCharCodeAt, bytecode.RGetGlobal, bytecode.RSetGlobal, bytecode.RCheckGlobalRef, bytecode.RNewObject, bytecode.RNewObjectLit,
-				bytecode.RNewArrayK, bytecode.RGetPrivate, bytecode.RSetPrivate, bytecode.RInstanceOf, bytecode.RSetIndex, bytecode.RDefineIndex,
+				bytecode.RNewArrayK, bytecode.RGetPrivate, bytecode.RSetPrivate, bytecode.RPrivateIn, bytecode.RInstanceOf, bytecode.RSetIndex, bytecode.RDefineIndex,
 			} {
 				if !seen[op] {
 					t.Errorf("no %s", op)

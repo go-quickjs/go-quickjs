@@ -1102,13 +1102,98 @@ func (r *Runtime) jitGoIndex(ctx *abi.Context) bool {
 	return ok
 }
 
-// jitGoHas is the in operator (ssa.GoHas, jitHas).
+// jitGoHas is the in operator (ssa.GoHas, jitHas), or, of a private name's
+// key (ssa.HasPrivate), #x in o (jitPrivateIn).
 func (r *Runtime) jitGoHas(ctx *abi.Context) bool {
+	if ctx.GoOp>>abi.GoOpIndexShift != 0 {
+		return r.jitPrivateIn(ctx)
+	}
 	has, ok := r.jitHas(jitGoArg(ctx, 0), jitGoArg(ctx, 1))
 	if ok {
 		*jitGoKept(ctx) = Bool(has)
 	}
 	return ok
+}
+
+// jitPrivateIn is #x in o (ssa.GoHas with ssa.HasPrivate) for native code,
+// which calls for it where its site has met no object of o's shape with
+// the member: whether o itself has it, a proxy asked of its own table, so
+// that nothing runs. It refuses only an o that is no object, which throws.
+// An object found to have the member teaches the site (jitPrivateInSeen).
+func (r *Runtime) jitPrivateIn(ctx *abi.Context) bool {
+	k, v := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+	if !k.IsSymbol() || !v.IsObject() {
+		return false
+	}
+	o, key := v.Object(), r.atoms.internSymbol(k.Symbol())
+	i := o.findOwn(key)
+	if i >= 0 && ctx.GoOp>>abi.GoOpIndexShift == ssa.HasPrivate {
+		r.jitPrivateInSeen(ctx, o, i, key)
+	}
+	*jitGoKept(ctx) = Bool(i >= 0)
+	return true
+}
+
+// jitPrivateInSeen has the site of the private_in that called Go from ctx
+// -- the code's own instruction at its register pc, or an inlined
+// callee's -- remember the shape of o, which has the member keyed key at
+// index i, as the interpreter's does (privateMet), and the code compiled
+// again where the site now holds a shape it answers natively
+// (jitPrivateInHolds) which the code, having called, does not.
+func (r *Runtime) jitPrivateInSeen(ctx *abi.Context, o *Object, i int32, key Atom) {
+	st, e := jitGoCallState(ctx), r.jitRegCtxEntry(ctx)
+	if st == nil || !st.SetsPC || e == nil || e.invalid || e.life == nil {
+		return
+	}
+	cl, rpc := (*closure)(nil), int(st.PC)
+	if st.Inline == 0 {
+		cl = r.jitCtxClosure(ctx)
+	} else if e.keep != nil {
+		rpc = int(st.InlinePC)
+		for _, x := range e.keep.inlined {
+			if uintptr(unsafe.Pointer(x)) == st.Inline {
+				cl = x
+			}
+		}
+	}
+	if cl == nil || cl.reg == nil || rpc >= len(cl.reg.rc.Code) || cl.reg.rc.Code[rpc].Op() != bytecode.RPrivateIn {
+		return
+	}
+	c := regKeyedSite(cl.reg, cl, rpc)
+	if c == nil {
+		return
+	}
+	r.privateMet(cl, c, o, i)
+	if !e.life.reopt && jitPrivateInHolds(c, o.shape, key) {
+		r.jitRegReopt(cl, e)
+	}
+}
+
+// jitPrivateInHolds reports whether code compiled for private_in's site c
+// answers for objects of shape sh by key itself: sh is among the cases
+// jitPrivateCases gives it, whose key is the first's.
+func jitPrivateInHolds(c *propCache, sh *shape, key Atom) bool {
+	n, first := 0, true
+	if c.poly != nil {
+		n = int(c.poly.n)
+	}
+	for i := -1; i < n; i++ {
+		e := c
+		if i >= 0 {
+			e = &c.poly.entries[i]
+		}
+		if !jitPrivateCase(e, ir.HasProperty) {
+			continue
+		}
+		if first && e.shape.keys[e.idx].key != key {
+			return false
+		}
+		first = false
+		if e.shape == sh {
+			return true
+		}
+	}
+	return false
 }
 
 // jitGoDelete is a property's delete, strict or not (ssa.GoDelete,

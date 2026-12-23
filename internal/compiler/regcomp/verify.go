@@ -405,8 +405,11 @@ func coldOK(rc *bytecode.RegCode, fn *bytecode.Function, pc int, w bytecode.RIns
 	case bytecode.RClassGetterIndex, bytecode.RClassSetterIndex, bytecode.RClassIndex,
 		bytecode.RAddPrivateMethod, bytecode.RAddPrivateGetter, bytecode.RAddPrivateSetter,
 		bytecode.RDefinePrivate, bytecode.RDefinePrivateMethod, bytecode.RDefinePrivateGetter,
-		bytecode.RDefinePrivateSetter, bytecode.RPrivateIn, bytecode.RSuperGetIndex, bytecode.RSuperSetIndex:
+		bytecode.RDefinePrivateSetter, bytecode.RSuperGetIndex, bytecode.RSuperSetIndex:
 		return reg(a) && reg(b) && reg(w.C())
+	case bytecode.RPrivateIn:
+		// Aux: its cache site.
+		return reg(a) && reg(b) && reg(w.C()) && pc < len(rc.Aux) && rc.Aux[pc] != 0 && int(rc.Aux[pc]) <= int(fn.PropSites)
 	case bytecode.RPrivateName, bytecode.RSuperGet, bytecode.RSuperSet:
 		return reg(a) && nameOK(rc, fn, pc, b)
 	case bytecode.RNewPrivateMethods, bytecode.RInstallPrivateMethods, bytecode.RSuperBase,

@@ -8539,7 +8539,7 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 		c.setG(v, a64A)
 		return
 	}
-	if site.Go == ssa.GoHas && len(v.Args) == 2 && c.enc.ValueSize == 16 {
+	if site.Go == ssa.GoHas && site.Argc == 0 && len(v.Args) == 2 && c.enc.ValueSize == 16 {
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
 		c.keyedHas(v, slow)
 		c.a.B(join)

@@ -4,6 +4,7 @@ package vm
 
 import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -376,8 +377,20 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 			if c == nil {
 				continue
 			}
-			for _, write := range [2]bool{false, true} {
-				if _, atom, ok := jitPrivateCases(c, write); ok {
+			for _, op := range [2]ir.Op{ir.PropertyRead, ir.PropertyWrite} {
+				if _, atom, ok := jitPrivateCases(c, op); ok {
+					if d.syms == nil {
+						d.syms = map[Atom]*Symbol{}
+					}
+					d.syms[atom] = r.atoms.symbol(atom)
+				}
+			}
+		case bytecode.RPrivateIn:
+			if rpc >= len(rc.Aux) || rc.Aux[rpc] == 0 {
+				continue
+			}
+			if c := d.cache(int(rc.Aux[rpc])); c != nil {
+				if _, atom, ok := jitPrivateCases(c, ir.HasProperty); ok {
 					if d.syms == nil {
 						d.syms = map[Atom]*Symbol{}
 					}

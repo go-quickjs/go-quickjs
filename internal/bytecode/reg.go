@@ -606,8 +606,9 @@ const (
 	// list R[A] under key R[C]; RInstallPrivateMethods gives this the
 	// methods of list R[A]; RDefinePrivate, RDefinePrivateMethod,
 	// RDefinePrivateGetter and RDefinePrivateSetter add field,
-	// method or accessor R[B] to R[A] under key R[C]; RPrivateIn, R[A] = whether R[B] has the private member keyed
-	// R[C] (#x in o).
+	// method or accessor R[B] to R[A] under key R[C]; RPrivateIn, R[A] =
+	// whether R[B] has the private member keyed R[C] (#x in o), its cache
+	// site its Aux.
 	RPrivateName
 	RNewPrivateMethods
 	RAddPrivateMethod

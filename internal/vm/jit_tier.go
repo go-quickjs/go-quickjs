@@ -2203,23 +2203,27 @@ func (r *Runtime) jitRegHostSeen(f *frame, c *regCode, wb, rpc int) jitRegWrite 
 // which the code compiled again reads as a value (jitNumberMissed),
 // compiled again from here (jitRegReopt). The shapes the read meets the
 // interpreter's run of it adds to its site's cache, which the code compiled
-// again is compiled for.
+// again is compiled for. A private_in of an object leaves for its key
+// alone, another evaluation's of the class than the site's shapes have: it
+// is Go's to answer, called from the code compiled again (ssa's privateIn).
 func (r *Runtime) jitRegPrivateSeen(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) {
 	if rpc < 0 || rpc >= len(c.rc.Code) {
 		return
 	}
 	w := c.rc.Code[rpc]
-	if w.Op() != bytecode.RGetPrivate || wb+int(w.B()) >= len(r.stack) || wb+int(w.C()) >= len(r.stack) {
+	if w.Op() != bytecode.RGetPrivate && w.Op() != bytecode.RPrivateIn || wb+int(w.B()) >= len(r.stack) || wb+int(w.C()) >= len(r.stack) {
 		return
 	}
 	o, k := r.stack[wb+int(w.B())], r.stack[wb+int(w.C())]
 	if !o.IsObject() {
 		return
 	}
-	ob := o.Object()
-	i := ob.findOwn(regPrivateKey(f, k))
-	if i < 0 || ob.shape == nil || i >= ob.shape.n || int(i) >= int(ob.valn) || ob.shape.keys[i].isAccessor() || ob.vals()[i].IsNumber() {
-		return
+	if w.Op() == bytecode.RGetPrivate {
+		ob := o.Object()
+		i := ob.findOwn(regPrivateKey(f, k))
+		if i < 0 || ob.shape == nil || i >= ob.shape.n || int(i) >= int(ob.valn) || ob.shape.keys[i].isAccessor() || ob.vals()[i].IsNumber() {
+			return
+		}
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
 	if jitHintHas(l.failed, int32(rpc), &l.hintSteps) {

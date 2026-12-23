@@ -1831,6 +1831,10 @@ func (l *regLowering) lower(pc int) {
 	case bytecode.RIn:
 		// key in obj: Go's, called from native code where that runs nothing.
 		l.emit(ir.Instruction{Op: ir.HasProperty, Left: reg(b), Right: reg(c), Dest: int(a)}, false)
+	case bytecode.RPrivateIn:
+		// #x in obj: natively for the shapes its site met, and otherwise by
+		// a call of Go.
+		l.emit(ir.Instruction{Op: ir.HasProperty, Left: reg(c), Right: reg(b), Dest: int(a), Private: true}, false)
 	case bytecode.RDelete:
 		l.emit(ir.Instruction{Op: ir.DeleteProperty, Left: reg(b), Right: reg(c), Dest: int(a), Strict: fn.Strict || w.X()&bytecode.RMarkStrict != 0}, false)
 	case bytecode.RArguments:
@@ -2707,7 +2711,7 @@ func irReadsInto(in *ir.Instruction, out []int) []int {
 			out = append(out, in.Dest+k)
 		}
 	}
-	if (in.Private || in.Op == ir.Raw && in.Raw == ir.RawStore) && in.Third.Slot >= 0 {
+	if (in.Private && in.Op != ir.HasProperty || in.Op == ir.Raw && in.Raw == ir.RawStore) && in.Third.Slot >= 0 {
 		out = append(out, in.Third.Slot)
 	}
 	return out

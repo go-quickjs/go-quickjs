@@ -471,7 +471,7 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 // jitPropertySite is jitPropertyOf's answer before its chains are given
 // their cells.
 func jitPropertySite(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback) (ssa.PropertySite, bool) {
-	if w, op, ok := code.at(pc); ok && (w.Op() == bytecode.RGetPrivate || w.Op() == bytecode.RSetPrivate) && code.p.Code[pc].Private {
+	if w, op, ok := code.at(pc); ok && (w.Op() == bytecode.RGetPrivate || w.Op() == bytecode.RSetPrivate || w.Op() == bytecode.RPrivateIn) && code.p.Code[pc].Private {
 		return jitPrivatePropertyOf(code, pc, op, src, fb)
 	}
 	rpc, key, cache, write, _, plain, ok := code.propertyAt(pc, src)
@@ -539,18 +539,24 @@ func jitPropertySite(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback)
 // property, a write's writable: the entry's first, the rest its cases. A
 // cache that holds none -- or whose first is another evaluation's key's --
 // answers nothing, and the site is Go's, whose read or write fills the
-// cache (regGetPrivate, regSetPrivate) for the code compiled next.
+// cache (regGetPrivate, regSetPrivate) for the code compiled next. For
+// private_in, whose site is its whole Aux, the shapes are those of the
+// objects that have the member, of any kind, and one that has given up is
+// megamorphic.
 func jitPrivatePropertyOf(code *jitPropCode, pc int, op ir.Op, src jitPropSrc, fb *jitFeedback) (ssa.PropertySite, bool) {
 	rpc := int(code.p.Origin[pc])
 	if !code.cl || rpc >= len(code.rc.Aux) {
 		return ssa.PropertySite{}, false
 	}
 	site := int(code.rc.Aux[rpc] >> 16)
+	if op == ir.HasProperty {
+		site = int(code.rc.Aux[rpc])
+	}
 	c := src.cache(site)
 	if site == 0 || c == nil {
 		return ssa.PropertySite{}, false
 	}
-	cases, atom, ok := jitPrivateCases(c, op == ir.PropertyWrite)
+	cases, atom, ok := jitPrivateCases(c, op)
 	if !ok {
 		return ssa.PropertySite{}, false
 	}
@@ -559,6 +565,7 @@ func jitPrivatePropertyOf(code *jitPropCode, pc int, op ir.Op, src jitPropSrc, f
 		return ssa.PropertySite{}, false
 	}
 	ps := ssa.PropertySite{Key: uint32(atom), Private: uintptr(unsafe.Pointer(sym))}
+	ps.Megamorphic = op == ir.HasProperty && c.fills >= maxCacheFills
 	k := fb.keep()
 	for i, c := range cases {
 		k.shapes = append(k.shapes, src.keep(c.shape))
@@ -572,21 +579,15 @@ func jitPrivatePropertyOf(code *jitPropCode, pc int, op ir.Op, src jitPropSrc, f
 }
 
 // jitPrivateCases are the entries of a private member's site, its cache c,
-// a write's or a read's, that jitPrivatePropertyOf compiles for, and the
-// key of the first: those of an own data property, a write's writable, of
-// that key -- an object of another evaluation's shape is Go's, whose brand
-// check throws.
-func jitPrivateCases(c *propCache, write bool) ([]propCache, Atom, bool) {
+// that jitPrivatePropertyOf compiles op for, and the key of the first:
+// those jitPrivateCase says, of that key -- an object of another
+// evaluation's shape is Go's, whose brand check throws.
+func jitPrivateCases(c *propCache, op ir.Op) ([]propCache, Atom, bool) {
 	var cases []propCache
 	own := func(e *propCache) {
-		sh := e.shape
-		if sh == nil || sh == noShape || sh == dictShape || e.ownShape != sh || e.getter || e.idx < 0 || e.idx >= sh.n || sh.loose {
-			return
+		if jitPrivateCase(e, op) {
+			cases = append(cases, propCache{shape: e.shape, idx: e.idx})
 		}
-		if p := sh.keys[e.idx]; p.isAccessor() || p.flags&(propDeleted|propUninit) != 0 || write && p.flags&propWritable == 0 {
-			return
-		}
-		cases = append(cases, propCache{shape: sh, idx: e.idx})
 	}
 	own(c)
 	if p := c.poly; p != nil {
@@ -600,6 +601,20 @@ func jitPrivateCases(c *propCache, write bool) ([]propCache, Atom, bool) {
 	atom := cases[0].shape.keys[cases[0].idx].key
 	cases = slices.DeleteFunc(cases, func(c propCache) bool { return c.shape.keys[c.idx].key != atom })
 	return cases, atom, true
+}
+
+// jitPrivateCase reports whether native code is compiled for e, an entry
+// of a private member's site, whose operation is op: an own data
+// property's for a read (ir.PropertyRead) or a write, a write's writable;
+// any member's for its presence (ir.HasProperty).
+func jitPrivateCase(e *propCache, op ir.Op) bool {
+	sh := e.shape
+	if sh == nil || sh == noShape || sh == dictShape || e.ownShape != sh || e.getter || e.idx < 0 || e.idx >= sh.n || sh.loose {
+		return false
+	}
+	p := &sh.keys[e.idx]
+	return p.flags&(propDeleted|propUninit) == 0 && (op == ir.HasProperty || !p.isAccessor()) &&
+		(op != ir.PropertyWrite || p.flags&propWritable != 0)
 }
 
 // StringProperty is ssa.StringPropertyFeedback's: a method's read whose

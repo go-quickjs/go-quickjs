@@ -169,15 +169,42 @@ func (r *Runtime) regDefinePrivateAccessor(f *frame, c *regCode, pc int, w bytec
 	return nil
 }
 
-// regPrivateIn is private_in.
+// regPrivateIn is private_in. Its site remembers the shapes of the objects
+// found to have the member, a field, a method or an accessor, for native
+// code compiled for them (jitPrivatePropertyOf); an object without it
+// teaches nothing.
 func (r *Runtime) regPrivateIn(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	b := regs[w.B()]
 	x := regs[w.C()]
 	if !b.IsObject() {
 		return r.throwTypeError("the right operand of \"in\" must be an object, not %s", r.describe(b))
 	}
-	regs[w.A()] = Bool(b.Object().getOwn(regPrivateKey(f, x)).ok())
+	ob, key := b.Object(), regPrivateKey(f, x)
+	e := &f.cl.ic[c.rc.Aux[pc]]
+	if ob.shape == e.ownShape && ob.shape.keys[e.idx].key == key {
+		regs[w.A()] = True
+		return nil
+	}
+	i := ob.findOwn(key)
+	if i >= 0 {
+		r.privateMet(f.cl, e, ob, i)
+	}
+	regs[w.A()] = Bool(i >= 0)
 	return nil
+}
+
+// privateMet has site e of cl's, a #x in o's, remember the shape of ob,
+// which has the member at index i, unless it does already or has given up.
+func (r *Runtime) privateMet(cl *closure, e *propCache, ob *Object, i int32) {
+	if e.fills >= maxCacheFills || ob.shape == e.ownShape && e.idx == i {
+		return
+	}
+	if p, h := e.polyEntry(ob); h == ob && p.idx == i {
+		return
+	}
+	learns := r.jitLearnsNow()
+	r.noteOwn(e, ob, i)
+	r.regFilled(cl, learns)
 }
 
 // regSuperCallOf is super_call, super_forward, super_spread.

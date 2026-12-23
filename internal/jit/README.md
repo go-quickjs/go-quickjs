@@ -270,9 +270,8 @@ and writes are known (`compile.RegAccess`: up to four read, the fourth at
 `ir.Instruction`'s `Fourth`, one written; a plain call's receiver register
 written by the call, not read)
 -- a for...in's or a for...of's cursor, an object's or an array's spread, a
-spread call, a computed key's definition, `#x in o`, super's reads and
-writes by name and by a computed key and super's base (their receiver
-register 1), a derived
+spread call, a computed key's definition, super's reads and writes by name
+and by a computed key and super's base (their receiver register 1), a derived
 constructor's result -- it is a whole Host (`ir.Instruction`'s `Whole`), its
 operands the registers it reads and its result the one it writes, which
 native code calls Go for and goes on after (see [Calls of
@@ -3295,11 +3294,25 @@ the shapes the getter was found for, and the rest -- most, at such a site
 evaluation of its class mints, a symbol, which a binding the class's methods
 capture holds. A read or a write of one is a property's (an
 `ir.PropertyRead` or `PropertyWrite` marked `Private`), native in objects of
-the shapes its site met, as V8's inline caches learn a private name's maps;
-and `#x in o` is true natively where the read would find the member. Two
-evaluations of a class share their methods' code, so the code checks that
-the binding holds the key it was compiled for (`ssa.OpSameSymbol`). Go makes
-the rest -- a member's definition, an accessor, a key in a local, and a
+the shapes its site met, as V8's inline caches learn a private name's maps.
+Two evaluations of a class share their methods' code, so the code checks
+that the binding holds the key it was compiled for (`ssa.OpSameSymbol`).
+
+`#x in o` (`private_in`, an `ir.HasProperty` marked `Private`) has a cache
+site of its own, which remembers the shapes of the objects found to have the
+member, of any kind: a field, a method or an accessor (`privateMet`). For
+those the answer is true natively, with nothing read of the member
+(`ssa`'s `privateIn`). An object of any other shape, one without the member
+among them, is a call of Go that makes no frame and runs nothing (`ssa.GoHas`
+with `HasPrivate`, the VM's `jitPrivateIn`), native code going on after it;
+where Go finds the member, the site learns the shape and the code is
+compiled again with it (`jitPrivateInSeen`), until the site gives up. The
+key is checked where the shape is one of the site's: an object with one
+evaluation's member asked for another's leaves for Go, and the code compiled
+again calls Go for each (`Generic`, `jitRegPrivateSeen`). What is no object
+leaves for Go too, which throws.
+
+Go makes the rest -- a member's definition, an accessor, a key in a local, and a
 class's or an object literal's other members.
 
 **Keyed stores.** `o[k] = v` (`ir.ArrayWrite`) and a computed key's define

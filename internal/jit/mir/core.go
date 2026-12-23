@@ -8438,9 +8438,11 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]
 	*st = abi.GoCallState{Op: op, Keep: c.keepSlot(keep), Enc: c.encoding(), Frame: c.exitLayout()}
-	if v != nil && (ssa.GoOp(op&0xff) == ssa.GoCall || ssa.GoOp(op&0xff) == ssa.GoHost) {
-		// A call's, or an instruction's Go makes on the frame (GoHost):
-		// the instruction Go finds at the PC.
+	if v != nil && (ssa.GoOp(op&0xff) == ssa.GoCall || ssa.GoOp(op&0xff) == ssa.GoHost ||
+		ssa.GoOp(op&0xff) == ssa.GoHas && op>>abi.GoOpIndexShift == ssa.HasPrivate) {
+		// A call's, an instruction's Go makes on the frame (GoHost), or a
+		// private member's presence, whose site Go teaches: the
+		// instruction Go finds at the PC.
 		st.SetsPC, st.PC, st.Depth = true, uint32(v.State.PC), uint32(v.State.Depth)
 		if in := v.State.Inline; in != nil {
 			// Inside an inlined callee: its instruction, which Go makes
@@ -9382,10 +9384,11 @@ func goOpWord(site *ssa.CallSite) uint64 {
 		}
 	}
 	if site.Go == ssa.GoClosure || site.Go == ssa.GoClose || site.Go == ssa.GoCompare || site.Go == ssa.GoNewArray || site.Go == ssa.GoIndexOf || site.Go == ssa.GoArith ||
-		site.Go == ssa.GoBigString {
+		site.Go == ssa.GoBigString || site.Go == ssa.GoHas {
 		// The template's constant, the first local closed, the operator
 		// compared with or applied, whether an array has room, an
-		// indexOf's form, or a toString's arguments (abi.GoOpIndexShift).
+		// indexOf's form, a toString's arguments, or whether the key is a
+		// private name's (abi.GoOpIndexShift).
 		op |= uint64(uint32(site.Argc)) << abi.GoOpIndexShift
 	}
 	if (site.Go == ssa.GoClosure || site.Go == ssa.GoCells || site.Go == ssa.GoClose) && site.Pool != 0 {

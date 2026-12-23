@@ -314,13 +314,15 @@ func (g *gen) deleteSuper(n *ast.Unary, m *ast.Member) {
 	g.cold(bytecode.RDeleteSuper, 0, 0, 0)
 }
 
-// privateIn compiles #x in o.
+// privateIn compiles #x in o, its cache site its own: the site may hold a
+// member no read or write of the class's could take from it, an accessor
+// or a method, which only its presence is asked of.
 func (g *gen) privateIn(pn *ast.PrivateName, obj ast.Expr, pos, dst int) int {
 	o := g.expr(obj, -1)
 	k := g.privateKey(pn)
 	d := g.dest(dst)
 	g.at(pos)
-	g.cold(bytecode.RPrivateIn, d, o, k)
+	g.keyedSite(g.cold(bytecode.RPrivateIn, d, o, k))
 	return d
 }
 

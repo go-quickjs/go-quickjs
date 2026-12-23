@@ -248,7 +248,8 @@ const (
 	// answer it, called from native code (ssa.GoHas), where that runs
 	// nothing and throws nothing, and leaves it to Go otherwise: a
 	// proxy's has trap, a key whose conversion calls a method of its own,
-	// a right operand that is no object, which throws.
+	// a right operand that is no object, which throws. With Private it is
+	// #x in o: whether the object itself has the private member.
 	HasProperty
 	// DeleteProperty is delete, delete Left[Right], as a boolean at Dest
 	// where Left was: whether the object Left no longer has the own
@@ -445,8 +446,8 @@ type Instruction struct {
 	// Private marks a PropertyRead or PropertyWrite of a private member,
 	// whose key -- a symbol each evaluation of its class mints -- is in
 	// the binding Third names: the read or write is native where the key
-	// is the one the code was compiled for. A read with When is #x in o:
-	// true where the read would find the member.
+	// is the one the code was compiled for. It marks a HasProperty of a
+	// private member too, #x in o, whose key is its Left.
 	Private bool
 	// Suspend marks a Host that is a generator's yield, which code a loop's
 	// step resumed natively makes itself, returning the value to the step
@@ -638,7 +639,7 @@ func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, o
 		n = 2
 	case in.Op == FieldDefine, in.Op == PropertyWrite && !in.Private:
 		n = 2
-	case (in.Op == PropertyRead || in.Op == ReferenceRead) && in.Private && !in.When:
+	case (in.Op == PropertyRead || in.Op == ReferenceRead) && in.Private:
 		// A private member's read: its object and its key's register.
 		slots, n, dest = [4]int{in.Left.Slot, in.Third.Slot}, 2, in.Dest
 	case in.Op == PropertyWrite && in.Private:

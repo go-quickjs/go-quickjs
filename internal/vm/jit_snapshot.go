@@ -649,7 +649,7 @@ var jitSnapOps = [...][]ir.Op{
 	snapBigInt:         {ir.Binary, ir.Unary, ir.Branch, ir.StringAdd},
 	snapFrequency:      {ir.Host, ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead},
 	snapOperands:       {ir.Binary, ir.Unary, ir.Branch, ir.Update},
-	snapProperty:       {ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead},
+	snapProperty:       {ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.HasProperty},
 	snapAccessor:       {ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.ArrayRead},
 	snapGlobal:         {ir.BindingRead, ir.BindingWrite, ir.BindingCheck},
 	snapCallShape:      {ir.Host, ir.FieldDefine, ir.ArrayLiteral},

@@ -6,8 +6,8 @@ import "testing"
 
 // A function that has given out its keep cells leaves what Go would make for
 // it to an exit instead, a call with no callee: an inlined callee's as well,
-// whose frame such a call names. in, comparisons of objects and an addition of
-// BigInts, each in a callee of its own.
+// whose frame such a call names. in, comparisons of objects, an addition of
+// BigInts and a private member's presence, each in a callee of its own.
 func TestJITInlinedPastKeeps(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string][2]string{
@@ -27,4 +27,14 @@ func TestJITInlinedPastKeeps(t *testing.T) {
 			}
 		})
 	}
+	t.Run("private in", func(t *testing.T) {
+		t.Parallel()
+		jitTestSwitch(t, func(jc *jitTestConfig) { jc.keepLimit = 1 })
+		both := jitBothForTest(t, `class C { #x = 1; static f(o) { return #x in o } }
+			var vals = [new C, {}, new C, [1]];
+			function run(n) { let s = 0; for (let i = 0; i < n; i++) { const p = { at: i & 3 }; s += C.f(vals[p.at]) ? 1 : 0 } return s }`)
+		for range 6 {
+			both.agree(t, `run(5000)`)
+		}
+	})
 }

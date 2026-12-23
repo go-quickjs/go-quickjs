@@ -5467,7 +5467,7 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.setG(v, scratchA)
 		return
 	}
-	if site.Go == ssa.GoHas && len(v.Args) == 2 && c.enc.ValueSize == 16 {
+	if site.Go == ssa.GoHas && site.Argc == 0 && len(v.Args) == 2 && c.enc.ValueSize == 16 {
 		// An index of an array's dense elements, no hole, natively
 		// (keyedHas), any other key Go's.
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
