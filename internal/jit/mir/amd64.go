@@ -6520,14 +6520,14 @@ func (c *compiler) numberRoutine() {
 // number string cache's entry at its low bits holding its bits), as V8's
 // SmiToString takes its preallocated table's and its cache's; where the
 // runtime has not made it yet, it is made, as V8's code makes a Smi's
-// string on a miss (IntToDecimalString): its
-// digits by the reciprocal of ten into a blank string of the runtime's
-// pool (HostNumberPool) and its lengths written, then kept as Go's
-// numberString keeps it -- in the table, or in the entry where it missed
-// there last too (its candidate), the entry made its candidate otherwise.
-// The string goes to the value at the other offset. Each pointer word it
-// stores -- the string kept, the string given -- goes through storeRef while the collector marks (ptrStore), the same
-// work otherwise. Anything else is Go's: no number, -0, NaN, an infinity,
+// string on a miss (IntToDecimalString): its digits by the reciprocal of
+// ten into a blank string of the runtime's pool (HostNumberPool) and its
+// lengths written, then kept as Go's numberString keeps it -- in the
+// table, or in the entry where it missed there last too (its candidate),
+// the entry made its candidate otherwise. The string goes to the value at
+// the other offset. Each pointer word it stores -- the string kept, the
+// string given -- goes through storeRef while the collector marks
+// (ptrStore), the same work otherwise. Anything else is Go's: no number, -0, NaN, an infinity,
 // a fraction, an integer past int32 -- which V8 sends to its double cache
 // and its runtime too -- and, where the runtime has no pool, a memory
 // meter counting what it makes, a string not made yet. It answers in
@@ -6640,8 +6640,9 @@ func (c *compiler) numberOut(marking bool) {
 // numberMake makes the string of the integer in scratchB, whose bits are
 // in scratchA, numberStringCall's string not made yet, and gives it where
 // it goes: to ret1 where the runtime has no pool, to ret2 where it has run
-// out. The pool's next string is taken (blockTake); marking, the string goes where it is given first, read again from there after each
-// store through storeRef, which keeps nothing in a register.
+// out. The pool's next string is taken (blockTake); marking, the string
+// goes where it is given first, read again from there after each store
+// through storeRef, which keeps nothing in a register.
 func (c *compiler) numberMake(marking bool, ret1, ret2 amd64.Label) {
 	hns := c.enc.HostNumberStrings
 	c.blockTake(marking, ret1, ret2)

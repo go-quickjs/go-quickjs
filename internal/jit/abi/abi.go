@@ -591,9 +591,9 @@ type Context struct {
 	// call's room is checked against: its length, less the most any
 	// register code takes past its window, so that a call checks the room
 	// for its callee's window alone. StackTop and StackHigh are its next
-	// free and highest used indices, which a call moves. TailReturn is where the records' tail goes on, in a
-	// caller's code, instead of returning to Go: 0 but during a call, and
-	// no native code sets it now.
+	// free and highest used indices, which a call moves. TailReturn is
+	// where the records' tail goes on, in a caller's code, instead of
+	// returning to Go: 0 but during a call, and no native code sets it now.
 	//
 	// The callee makes its own frame, as V8's does, at its call entry: the
 	// code its link's LinkEntry holds (mir's Code.CallEntry). Its caller
@@ -2544,7 +2544,8 @@ type Encoding struct {
 	// strings, each with room for NumberStringRoom bytes from
 	// NumberBlockBytes past it, its data pointer there already and ASCII,
 	// which a string native code makes is taken from, and which holds it
-	// until it is filled again. The offsets are from the context's Host; 0 where native code makes no number's string.
+	// until it is filled again. The offsets are from the context's Host; 0
+	// where native code makes no number's string.
 	HostIntStrings, HostNumberStrings, HostNumberPool, NumberBlockBytes int32
 	// A for...of over a Map's or a Set's iterator has the iterator at
 	// IterIter and its next at IterNext, values both; the iterator's data's
