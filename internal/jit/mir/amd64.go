@@ -614,6 +614,10 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 				code, err = nil, fmt.Errorf("%w: %w", ErrUnsupported, e)
 				return
 			}
+			if e, ok := v.(error); ok && errors.Is(e, ErrUnsupported) {
+				code, err = nil, e
+				return
+			}
 			code, err = nil, k.recovered(v)
 		}
 	}()
@@ -3601,10 +3605,15 @@ func (c *compiler) copyValues(dst amd64.Reg, doff int32, src amd64.Reg, soff int
 // past the yield, as regGenRun suspends it; and the value, in the yield's
 // register (ssa.Block's YieldSlot), returned to the step. The code's
 // handlers are by register pc: nothing of them is saved. Where Go entered
-// the code, it is the exit, Go suspending the generator.
+// the code, or the frame's records are more than the context has room for
+// (recordsFit), it is the exit, Go suspending the generator.
 func (c *compiler) yieldExit(b *ssa.Block) {
 	s := b.State
 	vs := int32(c.enc.ValueSize)
+	if !c.recordsFit(s) {
+		c.a.Jmp(c.stubLabel(s, abi.ExitHost))
+		return
+	}
 	c.a.Jcc(c.testNativeCaller(), c.stubLabel(s, abi.ExitHost))
 	then := c.a.NewLabel()
 	c.exitThen(s, abi.ExitHost, &then)
@@ -14522,7 +14531,8 @@ func (c *compiler) goRestoreSaves(v *ssa.Value, direct, refused bool) {
 // at the handler its handler table names for a call that throws; 0 where
 // there is none: no handler there, none with an entry of the code's, code
 // that does not make some of its objects or closures, which an exit
-// leaves Go to make (escape.go, calledClosures), or code whose captured
+// leaves Go to make (escape.go, calledClosures), a state of more records
+// than the context has room for (recordsFit), or code whose captured
 // registers are in cells of their own, which Go opens on the frame at an
 // exit (the VM's jitRegReopenCells) and the handler's entry makes anew. In a loop that counts its
 // budget in a register, the call stored it back before it called Go
@@ -14542,7 +14552,7 @@ func (c *compiler) catchStub(v *ssa.Value) amd64.Label {
 			break
 		}
 	}
-	if to == nil || h.Reg < 0 || int(h.Reg) >= f.FrameLocals {
+	if to == nil || h.Reg < 0 || int(h.Reg) >= f.FrameLocals || !c.recordsFit(s) {
 		return 0
 	}
 	l := c.a.NewLabel()

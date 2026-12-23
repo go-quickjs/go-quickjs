@@ -411,6 +411,10 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 				code, off, err = nil, nil, fmt.Errorf("%w: %w", ErrUnsupported, e)
 				return
 			}
+			if e, ok := v.(error); ok && errors.Is(e, ErrUnsupported) {
+				code, off, err = nil, nil, e
+				return
+			}
 			code, off, err = nil, nil, k.recovered(v)
 		}
 	}()
@@ -4949,7 +4953,7 @@ func (c *a64Compiler) catchStub(v *ssa.Value) arm64.Label {
 			break
 		}
 	}
-	if to == nil || h.Reg < 0 || int(h.Reg) >= f.FrameLocals {
+	if to == nil || h.Reg < 0 || int(h.Reg) >= f.FrameLocals || !c.recordsFit(s) {
 		return 0
 	}
 	l := c.a.NewLabel()
@@ -6413,6 +6417,10 @@ func (c *a64Compiler) copyValues(dst arm64.Reg, doff int32, src arm64.Reg, soff 
 func (c *a64Compiler) yieldExit(b *ssa.Block) {
 	s := b.State
 	vs := int32(c.enc.ValueSize)
+	if !c.recordsFit(s) {
+		c.a.B(c.stubLabel(s, abi.ExitHost))
+		return
+	}
 	c.nativeCaller(a64A, c.stubLabel(s, abi.ExitHost), false)
 	then := c.a.NewLabel()
 	c.exitThen(s, abi.ExitHost, &then)

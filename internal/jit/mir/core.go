@@ -7889,23 +7889,32 @@ func (c *core) slotsEnd() int32 {
 	return int32(max(abi.MaxRecords, c.f.Locals+max(c.f.StackSize, c.pastValues())))
 }
 
-// recordRoom panics, refusing the code, if an exit to state s may write
-// more records than the context has room for (abi.MaxRecords): one for
-// each slot it names that the frame does not hold as it is, which only a
-// state of more slots than that, a function's that nothing else bounds,
-// may have.
-func (c *core) recordRoom(s *ssa.FrameState) {
+// recordsFit reports whether the context has room (abi.MaxRecords) for the
+// records code that writes the frame at state s itself makes: one for each
+// slot it names that the frame does not hold as it is.
+func (c *core) recordsFit(s *ssa.FrameState) bool {
 	if s.Len() <= abi.MaxRecords {
-		return
+		return true
 	}
+	was := c.exitView
+	c.exitView = true
 	n := 0
 	for i, v := range s.All() {
 		if !(c.ownSlot(v, i) || c.captured(i)) {
 			n++
 		}
 	}
-	if n > abi.MaxRecords {
-		panic(fmt.Sprintf("mir: an exit of %d records", n))
+	c.exitView = was
+	return n <= abi.MaxRecords
+}
+
+// recordRoom panics, refusing the code, where the records of an exit to
+// state s that writes the frame itself do not fit (recordsFit): one with no
+// description (exitDescriptor), or a native write of the frame whose
+// maker did not ask.
+func (c *core) recordRoom(s *ssa.FrameState) {
+	if !c.recordsFit(s) {
+		panic(fmt.Errorf("%w: an exit's state of %d slots, more records than the context has room for", ErrUnsupported, s.Len()))
 	}
 }
 
@@ -8156,9 +8165,10 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	if hi-lo > abi.MaxRecords {
 		// Past the context's room for them (abi.MaxRecords): only a
 		// function of more slots than that, which nothing else bounds,
-		// has such a state.
+		// has such a state. Not compiled: each call lists its own
+		// records, which for n values live across n calls are n squared of them.
 		c.exitView = was
-		panic(fmt.Sprintf("mir: a call's state of %d records", hi-lo))
+		panic(fmt.Errorf("%w: a call's state of %d records", ErrUnsupported, hi-lo))
 	}
 	st.Records = cs.records[lo:hi:hi]
 	if s.Inline != nil {
