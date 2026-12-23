@@ -732,6 +732,13 @@ func (r *Runtime) initFunctionBuiltins() {
 		// arguments already supplied, which is what makes it still describe how
 		// many the caller has left to give. Only an own length counts, and only
 		// a number: anything else leaves it at zero.
+		//
+		// The target's prototype is asked for before either, and is the
+		// bound function's (BoundFunctionCreate).
+		protoVal, err := rt.protoOf(target)
+		if err != nil {
+			return Undefined, err
+		}
 		length := Int(0)
 		if own, err := rt.hasOwnPropOf(target, atomLength); err != nil {
 			return Undefined, err
@@ -776,7 +783,11 @@ func (r *Runtime) initFunctionBuiltins() {
 			kind = ctorBase
 		}
 
-		o := newObject(rt.proto.function, ClassFunction)
+		var proto *Object
+		if protoVal.IsObject() {
+			proto = protoVal.Object()
+		}
+		o := newObject(proto, ClassFunction)
 		be := &boundExtra{r: funcRare{boundTarget: target, boundThis: arg(args, 0), boundArgs: bound}}
 		be.rare = &be.r
 		*o.dataSlot() = &funcData{

@@ -831,18 +831,8 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 		return Undefined, r.throwTypeError("%s is not a constructor", fd.nameOr("value"))
 	}
 
-	// A bound function that is its own new.target hands the target on, one
-	// link at a time -- which is what decides both the prototype of the object
-	// being built and the new.target the innermost function sees.
-	for at := o; ; {
-		fd := at.fn()
-		if fd == nil || !fd.bound {
-			break
-		}
-		if newTarget.IsObject() && newTarget.Object() == at {
-			newTarget = Obj(fd.extra.rare.boundTarget)
-		}
-		at = fd.extra.rare.boundTarget
+	if fd.bound {
+		return r.constructBound(o, fd, args, newTarget)
 	}
 
 	// The new object's prototype comes from new.target's .prototype property,
@@ -881,8 +871,7 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 		}
 	}
 	// The object is made with room for what the constructor is about to put in
-	// it, which the compiler counted. A bound function has no body of its own
-	// to have counted, so its object starts with none.
+	// it, which the compiler counted.
 	// The constructor's objects start from a shape of its own, which
 	// remembers the room they came to need, where its body did not say.
 	props := 0
@@ -903,10 +892,10 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 		}
 	}
 	var res Value
-	if !fd.bound && fd.closure != nil && fd.closure.realm == r.Realm {
+	if fd.closure != nil && fd.closure.realm == r.Realm {
 		// A compiled constructor of this realm is run directly: nothing
-		// callObject would ask of it -- a proxy, a bound target, a generator,
-		// a realm to switch to -- applies.
+		// callObject would ask of it -- a proxy, a generator, a realm to
+		// switch to -- applies.
 		if err = r.tick(); err == nil {
 			// So is a constructor that only stores its parameters in this,
 			// and one that only hands them on to a method of it.
