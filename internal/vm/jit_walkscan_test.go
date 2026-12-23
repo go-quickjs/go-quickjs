@@ -5,7 +5,6 @@ package vm
 import (
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -34,7 +33,7 @@ type jitTestLevel struct {
 // where Go has made none, the level its context's words are the window
 // and code of, which left native code last -- down its levels' frame
 // records to the run's own, each one's context its run's past its index
-// (its depth word's, read at its frame's core). Go's views are the top
+// (its depth word's, in its header). Go's views are the top
 // level's and its caller's alone (jitTopViews), and a run whose levels
 // call by the handlers (jitIn) has none, so the contexts hold no others.
 func (r *Runtime) jitLevelsForTest() []jitTestLevel {
@@ -77,9 +76,9 @@ func (r *Runtime) jitLevelsForTest() []jitTestLevel {
 				break
 			}
 			x := jitTestLevel{fn: l.e.key.Value(), e: l.e, at: at, ctx: -1}
-			if ri, ok := r.jitStackIndex(l.region); ok && x.fn != nil && !x.fn.Generator && l.e.code != nil {
-				if core := ri + l.e.frameEnd() - 3; core >= 0 && core < len(r.stack) {
-					x.ctx = i + int(abi.LevelIndexOf(math.Float64bits(r.stack[core].num)))
+			if ri, ok := r.jitStackIndex(l.region); ok && x.fn != nil && l.e.code != nil {
+				if p := jitStackHeaderAt(r, ri, l.e.code.Frame(), abi.LevelDepth); p != nil {
+					x.ctx = i + int(abi.LevelIndexOf(*p))
 				}
 			}
 			out = append(out, x)
