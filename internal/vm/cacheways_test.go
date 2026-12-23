@@ -2,7 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -30,11 +29,17 @@ function adds(picks, n) { for (var r = 0; r < n; r++) for (var i = 0; i < picks.
 // the last call: an entry made, or one moved to the front of its set,
 // which only an addition made the long way does (fillDeepStore). It
 // returns the number of changes seen so far, which reset sets to zero.
-// The collector is held off until t ends: a collection's end lets the
-// sites' caches and the cache of additions start again.
+// The collector is held off until t ends, its count of cycles settled
+// (nativeSettled): a collection's end lets the sites' caches and the cache
+// of additions start again, and the realm takes back no cache a cycle
+// ended past (turnCachesTake). The count is a finalizer's, some time after
+// the cycle: a cycle run here, counted only once the script had filled the
+// caches, left reset nothing to take back, and the counted run made each
+// class's additions once more -- 23 of TestDeepAddsAnyHeap's 2,400, in a
+// third of its runs under QJS_JIT_STRESS on a loaded machine.
 func deepProbe(t *testing.T, r *Runtime) (changes func() int, reset func()) {
-	runtime.GC()
 	holdCollector(t)
+	nativeSettled()
 	var last deepAdds
 	n := 0
 	probe := r.NewFunction("probe", 0, func(r *Runtime, this Value, args []Value) (Value, error) {

@@ -5,12 +5,10 @@ package vm
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -93,17 +91,6 @@ func nativeCounting(t testing.TB) {
 	setTestSwitch(t, func(s *testConfig) { s.counters = c })
 	holdCollector(t)
 	nativeSettled()
-}
-
-// nativeSettled runs a cycle of the collector and waits for its count
-// (gcEpoch), which a finalizer makes some time after the cycle: a cycle
-// under way as the collector was held, and its count, then come before
-// the runs a test compares rather than inside one of them.
-func nativeSettled() {
-	for e := gcEpoch.Load(); gcEpoch.Load() == e; {
-		runtime.GC()
-		time.Sleep(time.Millisecond)
-	}
 }
 
 // nativePairAttempts is how many times nativeStill makes the runs a test

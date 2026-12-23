@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -203,6 +204,17 @@ func tbName(t testing.TB) string {
 func holdCollector(t testing.TB) {
 	t.Helper()
 	t.Cleanup(collector.hold(tbName(t)))
+}
+
+// nativeSettled runs a cycle of the collector and waits for its count
+// (gcEpoch), which a finalizer makes some time after the cycle: a cycle
+// under way as the collector was held, and its count, then come before
+// the runs a test compares rather than inside one of them.
+func nativeSettled() {
+	for e := gcEpoch.Load(); gcEpoch.Load() == e; {
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // holdCollectorNow holds the process's collector off for t, nil for no
