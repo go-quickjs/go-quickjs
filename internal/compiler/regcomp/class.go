@@ -387,9 +387,12 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 	}
 	ctor := g.alloc()
 	g.closureConst(int(cr.Ctor), ctor)
-	if parent >= 0 {
+	extend := func() {
 		g.at(cls.Start)
 		g.cold(bytecode.RNewClass, ctor, parent, 0)
+	}
+	if parent >= 0 && !cr.LateParent {
+		extend()
 	}
 	setSelf := func() {
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(g.classSlot(cr.Self)), r16(ctor), 0))
@@ -442,6 +445,9 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 	}
 	if keyed {
 		fieldKeys(math.MaxInt)
+	}
+	if cr.LateParent {
+		extend()
 	}
 	if cr.LateSelf {
 		setSelf()

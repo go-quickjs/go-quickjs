@@ -851,6 +851,7 @@ func (c *compiler) compileClass(cls *ast.ClassLit, inferredName string) {
 	// where a key throws: where one may look, the methods are compiled with
 	// it there, and check it.
 	cr.LateSelf = hasSelf && keysSee(cls, cls.Name.Name)
+	cr.LateParent = c.opts.NodeQuirks && cls.Extends != nil && hasComputedKey(cls)
 	if hasSelf && !cr.LateSelf {
 		c.markInitialized(cls.Name.Name)
 	}
@@ -907,6 +908,12 @@ func keysSee(cls *ast.ClassLit, name string) bool {
 		w.expr(cls.Extends)
 	}
 	return w.found
+}
+
+// hasComputedKey reports whether an element of cls has a computed key.
+func hasComputedKey(cls *ast.ClassLit) bool {
+	return slices.ContainsFunc(cls.Fields, func(f ast.ClassField) bool { return f.Computed }) ||
+		slices.ContainsFunc(cls.Members, func(m ast.Property) bool { return m.Computed })
 }
 
 // compileStaticElements runs a class's static fields and static blocks, in

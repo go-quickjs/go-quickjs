@@ -486,7 +486,10 @@ func WithLocale(tag string) Option {
 // statement's initializer, and Annex B's of a for-in head, for (var a = 0
 // in o), resolve the name after the value is made, so that inside a with
 // statement an initializer that deletes the object's property writes the
-// var, where the standard resolves the name first and writes the object.
+// var, where the standard resolves the name first and writes the object;
+// and a class evaluates its computed keys before it checks that what it
+// extends is a constructor and reads its prototype, where the standard does
+// so first.
 // Error instances have an own stack accessor accepting any assigned value,
 // where the standard inherits Error.prototype.stack and its setter requires
 // a string and creates an own data property.

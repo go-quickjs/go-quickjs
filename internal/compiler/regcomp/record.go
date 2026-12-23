@@ -1101,6 +1101,10 @@ type ClassRec struct {
 	// LateSelf says the name may be read while the computed keys are
 	// evaluated: it is given the class after them, not as soon as it is made.
 	LateSelf bool
+	// LateParent says the class is made to extend its heritage's value, which
+	// checks it and reads its prototype, after the computed keys are
+	// evaluated, not before (NodeQuirks).
+	LateParent bool
 	// Privates are the class's private names, each minted into its slot.
 	Privates []ClassPrivate
 	// Install is the slot of the list of the private methods each instance

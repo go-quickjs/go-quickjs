@@ -213,6 +213,22 @@ Object.keys(globalThis).filter(k => /^(v|fn)[0-9]$/.test(k)).join()`, "fn1,fn2,v
 			"5 undefined", "undefined number"},
 		{`var o = {d: 0}; with (o) { for (var d = 5 in {k: 1}) ; } o.d + " " + typeof d`, "k undefined", "k undefined"},
 		{`function g() { eval("for (var c = 3 in {}) ;"); return c } g()`, "3", "3"},
+		// A class checks what it extends and reads its prototype before it
+		// evaluates a computed key (15.7.14); V8 evaluates every key first.
+		{`var r = []; var k = s => (r.push(s), s);
+		try { (class extends (k("heritage"), 1) { [k("a")]() {} static [k("b")] = 1; [k("c")] = 1 }) } catch (e) { r.push(e.name); }
+		r.join()`, "heritage,TypeError", "heritage,a,b,c,TypeError"},
+		{`var r = []; var k = s => (r.push(s), s);
+		var P = function () {}.bind(); Object.defineProperty(P, "prototype", {get() { r.push("prototype"); return null }});
+		var C = class X extends P { static [k("a")]() { return X } get [k("b")]() {} static s = r.push("static"); };
+		r.join() + " " + (C.a() === C) + (Object.getPrototypeOf(C) === P) + Object.getPrototypeOf(C.prototype)`,
+			"prototype,a,b,static truetruenull", "a,b,prototype,static truetruenull"},
+		{`var r = []; var k = s => (r.push(s), s);
+		try { (class extends (k("heritage"), 1) { static [k("prototype")]() {} [k("b")]() {} }) } catch (e) { r.push(e.name); }
+		r.join()`, "heritage,TypeError", "heritage,prototype,TypeError"},
+		{`var r = []; class P { constructor() { r.push("P") } m() { return "P.m" } static s() { return "P.s" } }
+		class C extends P { ["m"]() { return super.m() + "C" } static ["s"]() { return super.s() + "C" } ["f"] = r.push("f") }
+		r.push(new C().m(), C.s()); r.join()`, "P,f,P.mC,P.sC", "P,f,P.mC,P.sC"},
 		// So does a var statement's (test262's
 		// statements/variable/binding-resolution.js has the standard's).
 		{`var o = {k: 0}; with (o) { var k = (delete o.k, 5); } o.k + " " + typeof k`, "5 undefined", "undefined number"},
