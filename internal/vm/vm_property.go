@@ -517,6 +517,14 @@ func (r *Runtime) setProp(obj *Object, key Atom, val Value, receiver Value, stri
 			if o == obj && rcv == obj {
 				return r.createOwnProp(o, key, val, strict)
 			}
+			if o.class == ClassStringWrapper || o.class == ClassArray && o.flags&objArrayLengthWritable == 0 {
+				// A String object's length and characters, and the length
+				// of a frozen array, are read-only, so no write from an
+				// object that inherits them, or with another receiver,
+				// makes one of its own.
+				return false, r.assignFailed(key, strict,
+					"cannot assign to read-only property %q")
+			}
 			if o.class == ClassTypedArray {
 				if ix := r.typedArrayIndex(o, key); ix.numeric && !ix.valid {
 					// A numeric key naming no element of the view is dropped
