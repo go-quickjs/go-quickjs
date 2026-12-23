@@ -110,13 +110,17 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 	here := r.Realm
 	for i := r.frameDepth - 1; i >= 0 && len(st.frames) < limit; i-- {
 		f := r.frameAt(i)
+		if f.cl != nil && f.cl.fn.Kind == bytecode.KindDerivedConstructor && r.superSkips(f, i) {
+			continue
+		}
 		if re := frameRealm(f); re != nil && re != here && (re.shadow || here.shadow) {
 			hidden = true
 		}
 		if f.cl == nil && (f.native == "" || r.isFrameless(f.callee)) {
 			// A built-in left out of the trace is strict all the same, and
-			// hides its callers as one that is shown does.
-			hidden = true
+			// hides its callers as one that is shown does -- but not one
+			// that only passes a call on, which V8 runs without a frame.
+			hidden = hidden || !r.isFrameless(f.callee)
 			continue
 		}
 		if skipTop {
@@ -144,7 +148,7 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 			fr.fn = f.cl.fn
 			// The saved pc is past the instruction the frame is at.
 			fr.pc = r.framePC(f, i)
-			hidden = hidden || fr.fn.Strict
+			hidden = hidden || strictCode(fr.fn)
 		} else {
 			// A built-in is strict, and so hides its callers as one does.
 			hidden = true
@@ -172,6 +176,50 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 		st.frames = append(st.frames, fr)
 	}
 	return st
+}
+
+// superSkips reports whether f, the frame at depth i of a derived class's
+// constructor, is one a trace passes over: the constructor of a class
+// without one of its own, called by a super(). V8's super() constructs with
+// the class past it (FindNonDefaultConstructorOrConstruct), and the JIT's
+// does (jitRegSuperTarget), so that neither has a frame of it; the class
+// new names has its frame in V8 all the same.
+func (r *Runtime) superSkips(f *frame, i int) bool {
+	if i == 0 || f.callee == nil || !defaultDerived(f.callee.fn()) {
+		return false
+	}
+	switch r.regFrameOp(i - 1) {
+	case bytecode.RSuperCall, bytecode.RSuperForward, bytecode.RSuperSpread:
+		return true
+	}
+	return false
+}
+
+// defaultDerived reports whether fd is a class that extends another and has
+// neither a constructor of its own nor fields.
+func defaultDerived(fd *funcData) bool {
+	return fd != nil && fd.closure != nil && !fd.bound && fd.ctorKind == ctorDerived && fd.fieldInit() == nil &&
+		fd.closure.reg != nil && fd.closure.reg.rc.Code[0].Op() == bytecode.RSuperForward
+}
+
+// strictCode reports whether fn is strict code: a function marked so, or a
+// class's constructor, the one a class without its own is given included,
+// as all of a class is strict.
+func strictCode(fn *bytecode.Function) bool {
+	return fn.Strict || isClassConstructorKind(fn.Kind)
+}
+
+// regFrameOp is the operation of register code the frame at depth i is at,
+// RNop where it runs none.
+func (r *Runtime) regFrameOp(i int) bytecode.ROp {
+	f := r.frameAt(i)
+	if f.cl == nil || f.cl.reg == nil {
+		return bytecode.RNop
+	}
+	if pc := r.framePC(f, i); pc < uint32(len(f.cl.reg.rc.Code)) {
+		return f.cl.reg.rc.Code[pc].Op()
+	}
+	return bytecode.RNop
 }
 
 // isFrameless reports whether a native function is one a trace passes over.

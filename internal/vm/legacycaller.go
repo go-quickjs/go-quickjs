@@ -189,7 +189,7 @@ func (r *Runtime) legacyCaller(o *Object) Value {
 		if fd == nil || fd.closure == nil || fd.closure.fn != f.cl.fn {
 			continue
 		}
-		if f.cl.fn.Strict {
+		if strictCode(f.cl.fn) {
 			return Null
 		}
 		return Obj(f.callee)
