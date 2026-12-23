@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -832,4 +833,85 @@ function run(k) { var s = 0; for (var j = 0; j < k; j++) s = (s + deep(40, -100)
 		nativeForTest(t, false)
 		regBothMarkingParallel(t, test(calls))
 	})
+}
+
+// TestJITTailGiveKeepsOperands gives frames Go entered to other functions'
+// code (jitRegTailTo) with a collection at every call of Go, whose freed
+// memory is filled with other values: the call's function, receiver and
+// arguments, each read from a property or an element that is cleared
+// before the call, are the callee's all the same. Between Go's giving the
+// frame and the jump, the caller's code writes the callee's window from the
+// context's operands alone, which hold them, and reads no cell of its own:
+// the frame is the callee's by then. The callee is one function, one of
+// several, one called through Function.prototype.call, and a method.
+func TestJITTailGiveKeepsOperands(t *testing.T) {
+	// Serial: forced collections.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+function deep(d, f, n) { with ({}) { if (d === 0) return f(n, box(n), 0) } var v = deep(d - 1, f, n); return v }
+function box(n) { return { o: { v: n }, s: "s" + n, e: [{ v: n + 1 }], t: { k: n, m: mB, w: { v: n } } } }
+function sum(o, s, e) { return o.v + e.v + s.length }
+function oneA(n, h, a) { "use strict"; var o = h.o, s = h.s, e = h.e[0]; h.o = h.s = h.e[0] = null; return n === 0 ? a : oneB(n - 1, o, s, e, a) }
+function oneB(n, o, s, e, a) { "use strict"; return n === 0 ? sum(o, s, e) : oneA(n - 1, box(n), (a + sum(o, s, e)) | 0) }
+var many = [
+	function (n, o, s, e, a) { "use strict"; return n === 0 ? sum(o, s, e) : manyA(n - 1, box(n), (a + sum(o, s, e)) | 0) },
+	function (n, o, s, e, a) { "use strict"; return n === 0 ? 1 : manyA(n - 1, box(n), (a + 2 * sum(o, s, e)) | 0) },
+	function (n, o, s, e, a) { "use strict"; return n === 0 ? 2 : manyA(n - 1, box(n), (a + 3 * sum(o, s, e)) | 0) },
+	function (n, o, s, e, a) { "use strict"; return n === 0 ? 3 : manyA(n - 1, box(n), (a + 4 * sum(o, s, e)) | 0) },
+	function (n, o, s, e, a) { "use strict"; return n === 0 ? 4 : manyA(n - 1, box(n), (a + 5 * sum(o, s, e)) | 0) },
+	function (n, o, s, e, a) { "use strict"; return n === 0 ? 5 : manyA(n - 1, box(n), (a + 6 * sum(o, s, e)) | 0) },
+];
+function manyA(n, h, a) { "use strict"; var o = h.o, s = h.s, e = h.e[0]; h.o = h.s = h.e[0] = null; if (n === 0) return a; var f = many[n % 6]; return f(n - 1, o, s, e, a) }
+function callA(n, h, a) { "use strict"; var o = h.o, s = h.s, e = h.e[0]; h.o = h.s = h.e[0] = null; return n === 0 ? a : callB.call(o, n - 1, s, e, a) }
+function callB(n, s, e, a) { "use strict"; return n === 0 ? sum(this, s, e) : callA(n - 1, box(n), (a + sum(this, s, e)) | 0) }
+function mA(n, h, a) { "use strict"; var t = h.t, s = h.s; h.t = h.s = null; return n === 0 ? a : t.m(n - 1, s, a) }
+function mB(n, s, a) { "use strict"; return n === 0 ? this.k : mA(n - 1, box(n), (a + this.w.v + this.k + s.length) | 0) }
+function run(name, k, n) { var f = globalThis[name], s = ""; for (var j = 0; j < k; j++) s += deep(j & 2 ? 40 : 0, f, n + (j & 1)) + ";"; return s }
+`
+	for _, marking := range []bool{false, true} {
+		mode := "still"
+		if marking {
+			mode = "marking"
+		}
+		for _, name := range []string{"oneA", "manyA", "callA", "mA"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				// Serial: forced collections, the write-barrier flag.
+				var held []any
+				collecting := false
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.noBaseline = true
+					jc.noInline = func(fn *bytecode.Function) bool { return !strings.HasPrefix(fn.Name, "sum") }
+					jc.goCallWork = func() {
+						if !collecting {
+							return
+						}
+						runtime.GC()
+						held = held[:0]
+						for range 512 {
+							o := newLiteralObject(nil, ClassObject, 4)
+							s := &String{}
+							held = append(held, o, s, make([]Value, 2), make([]Value, 4))
+						}
+					}
+				})
+				rts := regNativeRuntimes(t, src)
+				entry := []Value{Str(NewString(name)), Int(8), Int(200)}
+				for range 12 {
+					tailGiveRun(t, rts, "run", entry...)
+				}
+				if marking {
+					jitMarkingForTest(t)
+				}
+				collecting = true
+				entry[1], entry[2] = Int(40), Int(80)
+				if _, given := tailGiveRun(t, rts, "run", entry...); given == 0 {
+					t.Fatal("no frame given to the callee's code: the test makes no call it is about")
+				}
+				collecting = false
+				runtime.KeepAlive(held)
+			})
+		}
+	}
 }
