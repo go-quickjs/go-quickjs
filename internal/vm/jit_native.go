@@ -241,10 +241,6 @@ type jitRegEntry struct {
 	// them is not in it (jitRegResumeSeen). Past the fields the handlers
 	// read, which it would move.
 	resumedN uint32
-	// recordRoom is the slots past its frame the code keeps for its native
-	// calls' frame records (mir's Code.RecordRoom). Past the fields the
-	// handlers read, as resumedN is.
-	recordRoom int
 	// owned are the registers an operator gives back the BigInt of
 	// (regOwnedDest): what the interpreter reads of a frame Go makes of
 	// the code that no state may name (jitRegOwnedDead). Past the fields
@@ -1147,7 +1143,6 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	e.p = p
 	e.scratch = f.Scratch
 	e.keeps, e.keepBase = f.Keeps, mc.KeepBase()
-	e.recordRoom = mc.RecordRoom
 	e.room, e.inlineLevels = f.FrameRoom, f.FrameLevels
 	e.inlined = f.InlinedSize
 	// Past its operands' first: its operands, loops' slots, homes, the
@@ -1259,16 +1254,15 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 // write (room).
 func (e *jitRegEntry) pastWindow() int { return max(e.frameEnd(), e.room) }
 
-// frameEnd is how many slots past its scratch slots e's frame takes, the
-// slots it keeps apart for its native calls' frame records included
-// (mir's Code.RecordRoom): where a native callee's window starts.
-func (e *jitRegEntry) frameEnd() int { return e.frame + e.recordRoom }
+// frameEnd is how many slots past its scratch slots e's frame takes (mir's
+// Code.FramePast): where a native callee's window starts.
+func (e *jitRegEntry) frameEnd() int { return e.frame }
 
 // takeShape gives e what sh's entry holds of its code's shape
 // (jitRegShapeOf).
 func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	x := &sh.e
-	e.scratch, e.keeps, e.frame, e.values, e.recordRoom = x.scratch, x.keeps, x.frame, x.values, x.recordRoom
+	e.scratch, e.keeps, e.frame, e.values = x.scratch, x.keeps, x.frame, x.values
 	e.keepBase, e.snapshot = x.keepBase, x.snapshot
 	e.room, e.inlineLevels, e.inlined = x.room, x.inlineLevels, x.inlined
 	e.loops = x.loops

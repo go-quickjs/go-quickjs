@@ -1255,7 +1255,7 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 	// spill slots (mir's Code.FramePast) -- and one more value past it,
 	// the address of the stack's top within the frame's allocation where
 	// there are no operands.
-	frame := make([]testValue, len(slots), max(len(slots), f.Locals+c.mc.FramePast+c.mc.RecordRoom)+1)
+	frame := make([]testValue, len(slots), max(len(slots), f.Locals+c.mc.FramePast)+1)
 	// Captured bindings live in cells, and the receiver in the context;
 	// their numbers' entries in the frame are poison.
 	// The level's words besides the context, which every exit to Go
@@ -2146,8 +2146,8 @@ func BenchmarkSSARoundTrip(b *testing.B) {
 			}
 			defer c.code.Close()
 			// The frame past its locals: its header, which the exit
-			// keeps, and its record (mir's Code.FramePast, RecordRoom).
-			frame := make([]testValue, locals+c.mc.FramePast+c.mc.RecordRoom)
+			// keeps, and its record (mir's Code.FramePast).
+			frame := make([]testValue, locals+c.mc.FramePast)
 			counter := 1 << 62
 			ctx := &abi.Context{Locals: unsafe.Pointer(&frame[0]), Stack: unsafe.Pointer(&frame[locals]), BackEdges: &counter}
 			ctxIn := onHeap(abi.InWords{})

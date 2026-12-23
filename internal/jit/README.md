@@ -4836,7 +4836,7 @@ there, a return puts it back at the callee's window, and Go, wherever it
 has the code go on -- its entry, a resumption after a callee Go finished,
 the return of a call of Go -- puts it at the frame's end
 (`jitLevelTop`: the operands' first, the context's `Stack`, and the
-code's `FramePast` and `RecordRoom`), whatever its own work moved it to:
+code's `FramePast`), whatever its own work moved it to:
 a frame Go enters lays its operands past every register, one a native
 call entered past its parameters alone, so the end is the code's frame's,
 not the registers' of Go's frame of it. From the operands' register, in
@@ -5397,11 +5397,9 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   while nothing is written over it. So is the function a call called of the
   cells of its captured bindings, where the call is inlined by the callee's
   code: `x = o.f(); o.f = null` may leave nothing else that holds the cell
-  `x` was read from. A native call's frame record lies in
-  the frame's last two slots, dead across the call, and its second word
-  is a pointer word, the caller's window: the record is kept apart from
-  the frame (`recordRoomOf`) where a holder of a value live across the
-  call is read from either slot, as where the value itself is. A keep
+  `x` was read from. A native call's frame record, whose second word is a
+  pointer word, the caller's window, lies in the frame's last two slots,
+  past every value's (mir's `recordBase`). A keep
   cell that holds a holder is live while what was read from it is (mir's
   `colorKeeps`): an exec's
   array read for its `[0]` keeps its cell past the calls after it, which
@@ -8745,20 +8743,12 @@ the handlers entered returns to their continuation as any return does,
 R9 (X5) its context, which mir's return leaves there (the handlers'
 return leaves 0): the continuation's one test of it, and the level's end
 (nativegen's levelEnd) where it is set (docs/calls.md). The record
-lies in the caller's frame's last two slots, dead across the call -- a call
-register code gives a window of its own (ssa.CallSite's Window) has its
-window above every register live across it -- as the interpreter's record
-lies in its caller's register file below the window. A code with a call
-whose slots those are not dead across -- one register code gives no window
-of its own (a property's accessor, an iterator's step), or whose state
-names them, as a slot's value or the slot a value's reference is read from
-(its origin, or a shadow that may be it) -- keeps two slots apart past its
-frame for every call's record (mir's recordRoomOf, Code.RecordRoom), the
-frame two slots longer: decided from the calls' sites and states, and held
-by a check, not an argument -- jit.ExpandCall and CallSlots panic where a
-call's state reads a slot its record lies in (abi.CallState's RecordSlot).
-No frame takes slots for records it does not need: a recursion throws its
-RangeError at the depth and the slot the interpreter's does. The levels Go
+lies in the caller's frame's last two slots (abi.RecordRoom), which every
+code's frame has past its values and its header (mir's recordBase), as the
+interpreter's record lies in its caller's register file below the window.
+That no value lies there is held by a check too: jit.ExpandCall and
+CallSlots panic where a call's state reads a slot its record lies in
+(abi.CallState's RecordSlot). The levels Go
 unwinds into the native loop's frames (jitUnwindBegin) write their records
 in the same slots.
 The one store that outlives its source is the result's, into the caller's

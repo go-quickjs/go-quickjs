@@ -1034,7 +1034,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	}
 	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -3321,10 +3321,9 @@ func (c *compiler) callEntry() {
 
 // frameRecord writes the frame record of a level the code's call entry
 // (callEntry), or Go's call of a callee with no entry (enterExit), makes
-// below its window, w -- in its caller's frame's last two slots, dead
-// across the call, or two the caller keeps apart (recordRoomOf) -- in the
-// shape the handlers' records have, as V8's prologue writes its frame's
-// linkage: the continuation, where the call returns to (ret), in the
+// below its window, w -- in its caller's frame's last two slots, past
+// every value of it (recordBase) -- in the shape the handlers' records
+// have, as V8's prologue writes its frame's linkage: the continuation, where the call returns to (ret), in the
 // first slot's number word; the call (call) in the second's, for an
 // optimized caller its operands' first (callWord), its call being the
 // state its continuation names; and

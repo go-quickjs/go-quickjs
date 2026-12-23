@@ -50,9 +50,8 @@ its pointer word
 (window - 8), written with Go's write barrier while the collector marks
 and not at all where the word is already the window, as a recursion's
 calls from one depth find it. The record lies in its caller's frame's
-last two slots, dead across the call, or two a code keeps apart where a
-call needs it (internal/jit/README.md, "The frame record"); a call whose
-callee Go runs writes it in the routine that makes the callee's frame.
+last two slots, past every value of it (internal/jit/README.md, "The
+frame record"); a call whose callee Go runs writes it in the routine that makes the callee's frame.
 An optimized frame a native call entered has its window's parameters
 alone, its operands, its registers' homes and its record past them
 (internal/jit/README.md, "A frame a native call enters"), its native

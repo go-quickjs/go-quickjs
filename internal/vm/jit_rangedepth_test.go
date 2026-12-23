@@ -134,7 +134,7 @@ func TestJITSlotBoundRecursionDepth(t *testing.T) {
 			if e == nil || e.life == nil || e.life.ssaStats.entries == 0 {
 				t.Fatalf("deep ran no native code: %+v", r.JITStats())
 			}
-			*stride = e.p.ParamBase + e.p.Params + e.scratch + e.frame + e.recordRoom
+			*stride = e.p.ParamBase + e.p.Params + e.scratch + e.frame
 			if *stride >= e.p.Regs {
 				t.Fatalf("deep's native frame, %d slots, is no smaller than its %d registers", *stride, e.p.Regs)
 			}
@@ -246,7 +246,7 @@ func slotDepthArgs(t *testing.T, setup string, argc int) {
 			if e == nil || e.life == nil || e.life.ssaStats.entries == 0 {
 				t.Fatalf("deep ran no native code: %+v", r.JITStats())
 			}
-			*stride = e.p.ParamBase + e.p.Params + e.scratch + e.frame + e.recordRoom + argc
+			*stride = e.p.ParamBase + e.p.Params + e.scratch + e.frame + argc
 		}
 		return n
 	}
@@ -321,7 +321,7 @@ func TestJITFrameLimitDepth(t *testing.T) {
 		if e == nil || e.life == nil || e.life.ssaStats.entries == 0 {
 			t.Fatalf("down ran no native code: %+v", r.JITStats())
 		}
-		stride := e.p.ParamBase + e.p.Params + e.scratch + e.frame + e.recordRoom
+		stride := e.p.ParamBase + e.p.Params + e.scratch + e.frame
 		ctxs := r.JITStats().ContextsMost
 		t.Logf("frame limit: interpreter %d, native %d; a native level %d slots (%d bytes) on the value stack, "+
 			"and %d contexts of %d bytes at most (%d bytes a level at the limit)",

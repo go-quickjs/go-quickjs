@@ -289,9 +289,9 @@ func (f *exitFrame) addr(a abi.ExitAddr) unsafe.Pointer {
 }
 
 // unrecorded is p, a slot of the frame a native call's state reads,
-// checked not to be one of the two its frame record lies in: the slots a
-// call writes its record over are dead across it (mir's recordRoomOf), a
-// rule this check holds to what the states read.
+// checked not to be one of the two its frame record lies in: they lie past
+// every value's slot (mir's recordBase), which this check holds to what
+// the states read.
 func (f *exitFrame) unrecorded(p unsafe.Pointer) unsafe.Pointer {
 	if f.recorded {
 		at := int64(uintptr(p)) - int64(uintptr(f.stack))

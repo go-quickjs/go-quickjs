@@ -79,9 +79,8 @@ var levelBackStresses = []jitStressConfig{{}, {threshold: true, budget: 3, deopt
 // TestJITUnwoundLevelRecordKeepsCallersFrame has Go unwind native callees'
 // levels (levelBackSetup), each given a frame record in the two slots below
 // its window: those its caller's native call wrote its own record in, its
-// frame's last two, dead across the call, or two its code keeps apart
-// (mir's recordRoomOf), and what reads a call's state checks it reads
-// neither (jit's ExpandCall). The answers are the interpreter's, idle and
+// frame's last two, past every value of it (mir's recordBase), and what
+// reads a call's state checks it reads neither (jit's ExpandCall). The answers are the interpreter's, idle and
 // marking, under each stress.
 func TestJITUnwoundLevelRecordKeepsCallersFrame(t *testing.T) {
 	t.Parallel()

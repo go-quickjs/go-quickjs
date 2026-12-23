@@ -22,15 +22,13 @@ import (
 // records (microbench's call_mutual: 60 callees, not 76, 39% slower).
 const MaxRecords = 320
 
-// RecordRoom is how many slots a native level's frame keeps past what its
+// RecordRoom is how many slots a native level's frame has past what its
 // code's values take -- its registers, scratch slots, loops' slots, homes
-// and the inlined frames native calls are made from -- where a native call
-// of its code needs its frame record kept apart (mir's Code.RecordRoom):
-// the record's two slots (the interpreter's RFrameRecRegs: continuation and
-// caller's closure, call and caller's window), its callee's window past
-// them. Every other call writes its record in the frame's last two slots,
-// dead across it, as the interpreter's record lies in its caller's register
-// file below the window.
+// and the inlined frames native calls are made from -- and its header, for
+// its native calls' frame records: the frame's last two (the interpreter's
+// RFrameRecRegs: continuation and caller's closure, call and caller's
+// window), its callee's window past them, as the interpreter's record lies
+// in its caller's register file below the window.
 const RecordRoom = 2
 
 // CallMarker is the call marker a code lays just before each native call's
@@ -67,8 +65,7 @@ const CallLinkSize = 8
 // CallMarkerSize is the bytes of a call marker.
 const CallMarkerSize = 8
 
-// NoRecordSlot is CallState's RecordSlot where the code keeps its records
-// apart.
+// NoRecordSlot is CallState's RecordSlot past the slots it can name.
 const NoRecordSlot = 0xffff
 
 // NoKeep is GoCallState's Keep, and Context's GoKeep, where the call has
@@ -1499,9 +1496,9 @@ type CallState struct {
 	// nothing the call's state reads may be (jit.ExpandCall checks); which
 	// lie at the same place in a frame a native call entered and one Go
 	// did, whose registers past the parameters only the latter has
-	// (ExitFrame's CallRegs); NoRecordSlot where the code
-	// keeps its records apart, past its frame (RecordRoom). Beside Which,
-	// in the word's padding, so that no offset past it moves.
+	// (ExitFrame's CallRegs); NoRecordSlot past the slots it can name.
+	// Beside Which, in the word's padding, so that no offset past it
+	// moves.
 	RecordSlot uint16
 	// Frame is the frame's layout and the constant words (ExitFrame),
 	// which the code's exit descriptions share.

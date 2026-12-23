@@ -412,10 +412,9 @@ func (r *Runtime) jitUnwindLevels(n *nativeCtx, st *jitStretch, idx, cj int, bac
 			ccl, cc, cwb, cpc = x.cl, x.c, x.wb, x.pc
 		}
 		// The two slots below its window are where its caller's native
-		// call wrote the call's own frame record -- its frame's last two,
-		// dead across the call, or two its code keeps apart (mir's
-		// recordRoomOf) -- which this record, its continuation levelBack,
-		// writes over.
+		// call wrote the call's own frame record -- its frame's last two
+		// (abi.RecordRoom) -- which this record, its continuation
+		// levelBack, writes over.
 		r.stack[l.wb-bytecode.RFrameRecRegs] = Value{num: math.Float64frombits(uint64(nativeJITLevelBack)), ref: unsafe.Pointer(ccl)}
 		r.stack[l.wb-1] = Value{num: math.Float64frombits(uint64(uintptr(cc.code) + uintptr(cpc)*8)), ref: unsafe.Pointer(&r.stack[cwb])}
 		if a := f.args; a != nil {

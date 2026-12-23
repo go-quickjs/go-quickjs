@@ -151,9 +151,6 @@ type core struct {
 	// makes them.
 	exitNodes []exitNodeInfo
 	exitKids  []uint32
-	// recordSlots is the slots the frame keeps past its values for its native
-	// calls' frame records (recordRoomOf): 0 or abi.RecordRoom.
-	recordSlots int
 	// header is, by abi.LevelWord, the slot past the operands' first that
 	// holds the level's header word, or -1 where the code keeps none, and
 	// headerSlots how many slots the header takes past the native calls'
@@ -174,8 +171,7 @@ type core struct {
 	homesKept      []int32
 	entryHomesKept []abi.EntryHome
 	// nativeCalls says the code makes native calls, each with its frame
-	// record in the frame's last two slots or the two kept apart
-	// (recordRoomOf).
+	// record in the frame's last two slots (recordBase).
 	nativeCalls bool
 	// walk walks the states' slots' nodes (findLazy, allocate): the
 	// workspace's, kept from compile to compile, or the core's own.
@@ -1621,21 +1617,16 @@ type Code struct {
 	// Spills counts the spill slots the code uses, the frame's from
 	// SpillBase on (spillDisp).
 	Spills int
-	// RecordRoom is the slots the code's frame keeps past its values for
-	// its native calls' frame records (abi.RecordRoom), or 0 where each
-	// call's record lies in the frame's last two slots (recordRoomOf).
-	RecordRoom int
 	// Snapshot is how many slots past the frame's end its calls of Go
 	// that save every register take while Go runs (savingCall's snapshot
 	// and its link), 0 for code that makes none: room the VM keeps below
 	// every context's StackEnd, as for the frame.
 	Snapshot int
 	// FramePast is how many slots the code's frame takes past its operands'
-	// first (the context's Stack), less RecordRoom: its operands, loops'
-	// slots, homes and inlined frames, and for a code that makes native
-	// calls at least the two their records lie in (pastStack). A native
-	// callee's window starts past them, and RecordRoom's: where Go puts the
-	// VM's stack's top as it enters the code.
+	// first (the context's Stack): its operands, loops' slots, homes and
+	// inlined frames, its header, and the two slots its native calls'
+	// frame records lie in (pastStack). A native callee's window starts
+	// past them: where Go puts the VM's stack's top as it enters the code.
 	FramePast int
 	// EntryHomes are the homes the entries Go makes read, by PC (abi's
 	// EntryHome), which Go copies from the window before it enters there
@@ -4570,8 +4561,8 @@ func (c *core) loopMasks() []uint64 {
 // cell (ssa's Holder): its holder's pointer word is in a keep cell -- a
 // keep's, a call's result's, a BigInt's box's -- or in a cell of an object
 // so held, or in a phi of such. A chain that ends in a frame's slot is
-// not: the frame holds it, a native call's record kept off that slot
-// while the value is live across the call (recordRoomOf).
+// not: the frame holds it, a native call's record lying past every slot
+// of a value's (recordBase).
 func keepHeld(x *ssa.Value) bool {
 	h := x.Holder()
 	if h == nil || h.Shadow == nil {
@@ -5346,11 +5337,10 @@ func exitKind(aux int) uint64 {
 // pastStack is how many slots the frame takes from its operands' first --
 // the operands' register, regStack -- on: its operands, or more, to the
 // end of its loops' slots (ssa.Func's LoopsEnd), its homes and its inlined
-// frames native calls are made from, and, for a code that makes native
-// calls, at least two, their frame records' (recordAt), or past them the
-// two kept apart (recordRoomOf). The frames of its native callees start
-// there.
-func (c *core) pastStack() int { return c.recordBase() + 2 }
+// frames native calls are made from, its header, and the two of its native
+// calls' frame records (recordBase). The frames of its native callees
+// start there.
+func (c *core) pastStack() int { return c.recordBase() + abi.RecordRoom }
 
 // recordBase is where a native call's frame record lies, in slots past the
 // frame's operands' first: the frame's last two, past the header, whose
@@ -5927,13 +5917,8 @@ func (c *core) callRegs() int {
 
 // recordAt is where a native call's frame record lies, in slots past the
 // frame's operands' first (abi.CallState's RecordSlot): the last two of
-// pastStack, or abi.NoRecordSlot where the code keeps its records apart.
-func (c *core) recordAt() uint16 {
-	if c.recordSlots != 0 || c.recordBase() >= abi.NoRecordSlot {
-		return abi.NoRecordSlot
-	}
-	return uint16(c.recordBase())
-}
+// pastStack, or abi.NoRecordSlot past the slots it can name.
+func (c *core) recordAt() uint16 { return uint16(min(c.recordBase(), abi.NoRecordSlot)) }
 
 // makesNativeCalls reports whether any of the calls kv lists may be made
 // natively, its callee's window past the frame (nativeCallSite): their
