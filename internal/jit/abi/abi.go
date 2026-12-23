@@ -10,9 +10,11 @@ import (
 	"unsafe"
 )
 
-// MaxRecords bounds an exit's records, one per slot at most: the room the
-// context has for them. A function of more slots is compiled where each
-// of its states needs no more (mir's recordRoom, callState); inlining,
+// MaxRecords bounds the records of an exit that writes the frame itself,
+// one per slot at most: the room the context has for them. A function of
+// more slots is compiled where each such exit needs no more (mir's
+// recordRoom); an exit described (ExitDescriptor) lists none, and a native
+// call's past them are in memory of their own (LongRecords). Inlining,
 // native loops of Array.prototype's methods and escape analysis keep
 // every slot's number below it, and so take no part in such a function.
 // 320, not 256, since every call window has the two registers of its
