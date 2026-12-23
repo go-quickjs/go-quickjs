@@ -492,8 +492,23 @@ func (r *Runtime) jitPlainWrite(cl *closure, in jitInstr, obj, val Value) bool {
 		// It outgrows its room, at a layout code relies on (jitAddApart).
 		return false
 	}
+	from, add, room := o.shape, c.next != nil, o.valn < o.valc
 	done, err := r.storeCached(c, o, key, val)
-	return done && err == nil
+	if !done || err != nil {
+		return false
+	}
+	// Natively next time, as jitStoreProp's stores: native code asked for
+	// want of the megamorphic cache's entry, which a cycle of the
+	// collector's empties, while the site's own cache keeps the layout.
+	// Not an addition to an object with no room for it, which is Go's with
+	// an entry too.
+	switch {
+	case !add:
+		r.jit.megaFill(o, key)
+	case room:
+		r.jitMegaFillAdd(o, from, key)
+	}
+	return true
 }
 
 // jitLeafCall makes a leaf's call native code makes as one (ssa.GoLeaf),

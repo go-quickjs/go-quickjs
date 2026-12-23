@@ -105,6 +105,9 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 		if store {
 			obj.written(i, v)
 			obj.vals()[i] = v
+			if !keyed {
+				r.jit.megaFill(obj, key)
+			}
 		}
 		return true
 	}

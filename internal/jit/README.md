@@ -3134,7 +3134,12 @@ call the runtime on a miss; the analyses see the call on its branch alone. A
 read of an object there is so too, its two ways each making a value
 (`split`): its cell none where it finds no property (`OpCellNone`), the
 value loaded from the cell on one branch and Go's on the other, which a phi
-takes, the call filling the megamorphic cache as an exit would. A receiver
+takes, the call filling the megamorphic cache as an exit would. A write's
+call fills it too, also where the site's own cache still answers Go (the
+VM's `jitPlainWrite`, `jitStoreProp`): a collection empties the megamorphic
+cache and leaves the site's, and a write that filled nothing then was Go's for
+as long as the site's cache held its shape. Not an addition to an object with
+no room for it, Go's whatever the cache holds. A receiver
 that is no object -- a string, a number, a boolean, a BigInt, which the site
 met (`ssa.PropertySite`'s `Primitives`) -- is read so too, not left for: its
 object is none (`OpObjectOf`'s `ObjectOfTry`), and, where the cache has no
