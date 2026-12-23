@@ -48,6 +48,7 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).backEdges) != 1528 ||
 		unsafe.Offsetof((*Runtime)(nil).charStrings) != 1640 ||
 		unsafe.Offsetof((*Runtime)(nil).cur) != 128 ||
+		unsafe.Offsetof((*Runtime)(nil).edgeCredit) != 1568 ||
 		unsafe.Offsetof((*Runtime)(nil).frameBase) != 152 ||
 		unsafe.Offsetof((*Runtime)(nil).frameDepth) != 120 ||
 		unsafe.Offsetof((*Runtime)(nil).frameHigh) != 1304 ||

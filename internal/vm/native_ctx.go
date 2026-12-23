@@ -271,13 +271,13 @@ type nativeCtx struct {
 	// (nativeEntryOf), and a frame record's continuation's second address,
 	// where Go has a throw meet the caller (nativeThrow).
 	enterAt uintptr
-	// jitCtx and jitEdges are, while a level of the optimizing tier's code
-	// the handlers entered by its call entry runs (the bridge, retDone 3),
-	// its context (an *abi.Context, which the runtime's contexts keep) and
-	// the interrupt budget it was entered with, which Go reads where the
-	// level leaves its code for Go (nativeJITExit).
-	jitCtx   uintptr
-	jitEdges int64
+	// jitCtx is, while a level of the optimizing tier's code the handlers
+	// entered by its call entry runs (the bridge, retDone 3), its context
+	// (an *abi.Context, which the runtime's contexts keep), which Go reads
+	// where the level leaves its code for Go (nativeJITExit).
+	jitCtx uintptr
+	// Room, so that no field past it moves.
+	_ int64
 	// bridge and bridgeIn are the bridge's routines a call handler jumps
 	// to (jit_bridge.go): its check and its entry of the code -- the
 	// feedback dispatcher's, in a context of a runtime that runs the JIT

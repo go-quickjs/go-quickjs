@@ -260,8 +260,9 @@ func blCalleeAMD64(a *Asm, skip Label) {
 // else SC, of the work its function's budget has left for back edges
 // (feedback.go, feedbackEdges), and, where none is left, ends the
 // interrupt budget, R11, so that plain's handler, the jump taken, leaves
-// it to Go's check. It uses RCX, R8 and R9, which plain's handlers set
-// before they read them.
+// it to Go's check, what was left of it taken off the runtime's credit
+// (vm's setBackEdges): no back edge ran it out. It uses RCX, R8 and R9,
+// which plain's handlers set before they read them.
 func feedbackEdgeAMD64(a *Asm, bc, up bool, later func(func())) {
 	fwd, toBL := a.NewLabel(), a.NewLabel()
 	if st := latticeStencil; st != nil {
@@ -287,6 +288,9 @@ func feedbackEdgeAMD64(a *Asm, bc, up bool, later func(func())) {
 	a.Op(Add, R8, RCX, true)
 	a.Store(R9, feedbackEdges(), R8)
 	a.Jcc(CondG, toBL)
+	a.Load(R8, RDI, ncRT)
+	a.OpImm(Sub, R11, 1, true)
+	a.SubToMem(R8, offRtEdgeCredit, R11)
 	a.MovImm(R11, 1)
 	a.Bind(toBL)
 	if up {

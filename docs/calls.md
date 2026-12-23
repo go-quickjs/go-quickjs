@@ -869,8 +869,10 @@ code's stretches:
 - code judged slow so the handlers run in place until its retry, as Go
   declines it (the check's `inPlaceCheck`); the retry clears the
   judgment, and the bridge enters the code again from its next call;
-- the work a bridged level did -- its back edges, at its code's loops'
-  mean length -- counts toward its function's next compile
+- the work a bridged level did -- the fall of the clock of back edges
+  (`edgeClock`; internal/jit/README.md, "The clock of back edges") from its
+  entry, which the entry's `edges` keeps, to its return, at its code's
+  loops' mean length -- counts toward its function's next compile
   (`jitEntry.bridgeWork`, in `jitRegSpent`), as a stretch's work does,
   so that the code is compiled again when it would have been.
 
@@ -1311,7 +1313,7 @@ did bookkeeping beside it, which a call `jitIn` makes does not:
 
 What stays with calls of Go, deliberately: the judgments of what calls of
 Go cost (`ssaStats`' calls of Go as stretches, `jitRegCalleeProfitOf`,
-`jitRegRunGoProfit`, `regGoMark`'s callee work), which a call by the
+`jitRegRunGoProfit`, a native callee's work), which a call by the
 handlers, no call of Go, does not cost; and reporting (`noteRegGoCall`).
 What `jitIn` does itself: an interrupt due leaves the call to Go, the
 back-edge budget goes with the call (`nativeCtx`'s `budget`), the stack's

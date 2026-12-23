@@ -289,7 +289,7 @@ func (g *nativeGen) inPlaceIn() {
 // handlers' made, nothing of theirs left to undo at its return but what
 // a continuation does after any level (contIn's levelEnd). The context's
 // retDone says a level of the code runs (3), the context the level's
-// (jitCtx), the budget it began with (jitEdges); the runtime's contexts'
+// (jitCtx); the runtime's contexts'
 // top past it, its bridged levels one more, its budget the handlers',
 // the stack's top the callee's window, which the code's frame begins at,
 // and the contexts' bounds the VM's frames' at this depth, the level one
@@ -310,8 +310,8 @@ func (g *nativeGen) bridgeIn() {
 	a.IncMem(R9, off("jitState.bridgeIns"))
 	// Its entry on the bridge stack (vm's jitBridgeEntry), pushed, the
 	// check having found its room: what enter's copy said of it, its
-	// closure, the cache entry's, the budget it begins with and its
-	// window's index, which names it -- for its end (levelEnd) and Go's
+	// closure, the cache entry's, the clock it begins at (vm's edgeClock,
+	// the budget less the runtime's credit) and its window's index, which names it -- for its end (levelEnd) and Go's
 	// take of it, in no word of its context's; then the context's state of
 	// the level.
 	a.Load(R10, R9, off("jitState.bridges")+8)
@@ -324,7 +324,9 @@ func (g *nativeGen) bridgeIn() {
 	a.Load(RCX, RDI, off("nativeCtx.levelCtor"))
 	a.Store(R10, off("jitBridgeEntry.ctor"), RCX)
 	a.StoreImm(R10, off("jitBridgeEntry.framed"), 0)
-	a.Store(R10, off("jitBridgeEntry.edges"), R11)
+	a.MovRR(RCX, R11)
+	a.OpMem(Sub, RCX, RSI, offRtEdgeCredit, true)
+	a.Store(R10, off("jitBridgeEntry.edges"), RCX)
 	a.Load(RCX, RDI, scr(sBase))
 	a.Store(R10, off("jitBridgeEntry.base"), RCX)
 	a.Load(RCX, RDI, scr(sE))
@@ -337,7 +339,6 @@ func (g *nativeGen) bridgeIn() {
 	a.Store(R10, off("jitBridgeEntry.slot"), R8)
 	a.Store(RDX, abi.OffNative, RDI)
 	a.Store(RDI, off("nativeCtx.jitCtx"), RDX)
-	a.Store(RDI, off("nativeCtx.jitEdges"), R11)
 	a.Store(RSI, offRtBackEdges, R11)
 	a.StoreImm(RDI, ncRetDone, 3)
 	a.Lea(RCX, R8, 1)
@@ -501,8 +502,9 @@ func (g *nativeGen) jumpWithDepth(target, from Reg) {
 // a build with the JIT names (nativeCtx's levelEnd):
 // the level's state let go of -- its context's Native, the native
 // context's level (jitCtx) and retDone, the contexts' top its own again,
-// the bridged levels one fewer -- the back edges it took counted toward
-// its function's work at its loops' mean length (jitEntry's bridgeWork),
+// the bridged levels one fewer -- the back edges run since it began, by
+// the runtime's clock (vm's edgeClock), counted toward its function's
+// work at its loops' mean length (jitEntry's bridgeWork),
 // the arguments it kept on the argument stack (levelKept) given back, a
 // construction's result made as ret makes one (levelCtor: what is not an
 // object gives the receiver, the level's register 1), the stack's top the
@@ -538,6 +540,7 @@ func (g *nativeGen) levelEnd() {
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, none)
 	a.Load(RAX, R10, off("jitBridgeEntry.edges"))
+	a.AddMem(RAX, RSI, offRtEdgeCredit)
 	a.Op(Sub, RAX, R11, true)
 	a.Jcc(CondLE, none)
 	a.ImulMem(RAX, RCX, off("jitRegEntry.loopMean"), true)

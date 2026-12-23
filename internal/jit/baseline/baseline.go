@@ -133,6 +133,10 @@ type Layout struct {
 	SharedShape, SharedP1, SharedP2, SharedS1, SharedS2, SharedCell int32
 	SharedKey, SharedIdx, SharedBits, CacheFills                    int32
 	MaxFills                                                        uint8
+	// RtEdgeCredit is, from the context's runtime pointer, the runtime's
+	// credit of back edges, which a budget thrown away is taken off
+	// (vm's setBackEdges).
+	RtEdgeCredit int32
 	// An own table's scan: a shape's keys (a slice), a key's size, atom
 	// and flags, and the flags of a key a scan answers nothing of.
 	ShapeKeys, KeySize, KeyKey, KeyFlags int32

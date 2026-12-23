@@ -80,7 +80,7 @@ var JITBridgeOff bool
 // run of Go's is (TestBridgeOperationsTakeNothing, and the check of each
 // such call, jitBridgeUntakenCheck).
 //
-// edges is the budget it began with, toward its function's work
+// edges is the clock it began at (edgeClock), toward its function's work
 // (jitEntry's bridgeWork); kept one more than the arguments it keeps on
 // the argument stack (keepArgs), 0 for none; ctor nonzero for a
 // construction; framed nonzero where a call it made by the handlers made
@@ -669,10 +669,8 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// a call, and judged slow.
 	s.entries++
 	s.ssaEntries++
-	// The budget the level began with, its entry's: the native context's
-	// is the last bridged level's, another's where one the level called
-	// by the handlers since was entered and ended.
-	edges := int(b.edges) - s.pollCredit
+	// The clock the level began at, its entry's.
+	edges := int(b.edges)
 	if idx >= len(s.goRuns) {
 		s.goRuns = append(s.goRuns, make([]jitGoRun, idx+1-len(s.goRuns))...)
 	}
@@ -682,7 +680,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	}
 	run := &s.regRuns[idx]
 	run.f, run.c, run.e = f, rc, e
-	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch = top.wb, uintptr(unsafe.Pointer(&r.stack[top.wb])), false, edges, -1, edges
+	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch, run.on = top.wb, uintptr(unsafe.Pointer(&r.stack[top.wb])), false, edges, -1, edges, edges
 	run.leave, run.gives, run.given = false, true, false
 	run.own, run.root, run.ipc = 0, 0, 0
 	if idx >= len(s.regBridge) {

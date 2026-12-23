@@ -241,7 +241,7 @@ func (g *armGen) bridgeIn() {
 	g.incMem(r9, off("jitState.bridged"), 1)
 	g.incMem(r9, off("jitState.bridgeIns"), 1)
 	// Its entry on the bridge stack pushed, as amd64's: what enter's copy
-	// said of the level, its closure, the budget it begins with and its
+	// said of the level, its closure, the clock it begins at and its
 	// window's index.
 	a.Load(rT, r9, off("jitState.bridges")+8)
 	a.AddImm(rC, rT, 1, true)
@@ -253,7 +253,9 @@ func (g *armGen) bridgeIn() {
 	a.Load(rC, rCtx, off("nativeCtx.levelCtor"))
 	a.Store(rW, off("jitBridgeEntry.ctor"), rC)
 	a.Store(rW, off("jitBridgeEntry.framed"), ZR)
-	a.Store(rW, off("jitBridgeEntry.edges"), rBud)
+	a.Load(rC, rS, offRtEdgeCredit)
+	a.Op(Sub, rC, rBud, rC, true)
+	a.Store(rW, off("jitBridgeEntry.edges"), rC)
 	a.Load(rC, rCtx, scr(sBase))
 	a.Store(rW, off("jitBridgeEntry.base"), rC)
 	a.Load(rC, rCtx, scr(sE))
@@ -266,7 +268,6 @@ func (g *armGen) bridgeIn() {
 	a.Store(rW, off("jitBridgeEntry.slot"), r8)
 	a.Store(rD, abi.OffNative, rCtx)
 	a.Store(rCtx, off("nativeCtx.jitCtx"), rD)
-	a.Store(rCtx, off("nativeCtx.jitEdges"), rBud)
 	a.Store(rS, offRtBackEdges, rBud)
 	g.storeImm(rCtx, ncRetDone, 3)
 	a.AddImm(rC, r8, 1, true)
@@ -425,6 +426,8 @@ func (g *armGen) levelEnd() {
 	a.Load(rC, rTag, off("jitBridgeEntry.e"))
 	a.Cbz(rC, none, true)
 	a.Load(rW, rTag, off("jitBridgeEntry.edges"))
+	a.Load(rT, rS, offRtEdgeCredit)
+	a.Op(Add, rW, rW, rT, true)
 	a.Op(Subs, rW, rW, rBud, true)
 	a.BCond(LE, none)
 	a.Load(rT, rC, off("jitRegEntry.loopMean"))

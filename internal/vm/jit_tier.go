@@ -107,7 +107,7 @@ func regEdgeTick(st *regState, off int32) {
 	if !regNativeBuilt || !st.r.runNative {
 		cc := st.cl.closureCode
 		if cc.jitRegEdges += int64(off); cc.jitRegEdges <= 0 {
-			st.r.backEdges = 1
+			st.r.setBackEdges(1)
 		}
 		// Not the baseline tier's budget (blTick): a runtime the Go table
 		// runs has no baseline code, which only the native handlers run.
@@ -2460,11 +2460,12 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		s.regForced = false
 		pc := r.jitRegLoop(st, target)
 		if s.regGoOn == pending {
-			s.regForced, r.backEdges = true, 1
+			s.regForced = true
+			r.setBackEdges(1)
 		}
 		return pc
 	}
-	r.backEdges = s.backEdgeBudget()
+	r.setBackEdges(s.backEdgeBudget())
 	forced := false
 	if s != nil && s.regForced {
 		forced, s.regForced = true, false

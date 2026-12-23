@@ -341,7 +341,11 @@ func (r *Runtime) regBackEdge(st *regState, pc, target int) int {
 	}
 	f, c := st.f, st.c
 	st.kept.pc = pc + 1
-	r.backEdges = backEdgeCheckInterval
+	if r.backEdges == 1 {
+		// A slow function's jump, not counted yet (regJumpSlow).
+		r.backEdges--
+	}
+	r.setBackEdges(backEdgeCheckInterval)
 	f.pc = uint32(pc) + 1
 	// The calls' budget goes on as it was (checkInterruptPoll), which
 	// samples the calls (rhCallW, regEnterW): reset at each back edge's

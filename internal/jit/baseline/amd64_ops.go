@@ -1058,10 +1058,14 @@ func (c *Compiler) laySpent(k *coldItem) {
 	spentPC := int(k.pc)
 	if c.countsEdges() {
 		// The template's work for back edges spent: the interrupt budget
-		// ended, as the feedback dispatcher's jumps end it, and the jump
-		// the handler's, which leaves the check to Go.
+		// ended, as the feedback dispatcher's jumps end it, what was left of
+		// it taken off the runtime's credit, and the jump the handler's, which
+		// leaves the check to Go.
 		a.Bind(k.lab(0))
 		c.markUsed()
+		a.Load(R9, RDI, c.l.CtxRT)
+		a.OpImm(Sub, R11, 1, true)
+		a.SubToMem(R9, c.l.RtEdgeCredit, R11)
 		a.MovImm(R11, 1)
 		c.toHandler(spentPC, c.t.Code[spentPC])
 	}

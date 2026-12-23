@@ -2047,10 +2047,40 @@ apart from it the same way. An entry at a loop's header the build did not
 mark `OSR` -- any header of a generator's code -- is a loop entry all the
 same (`jitRegShape`).
 
+**The clock of back edges.** Native code's work is counted by one clock
+(`Runtime`'s `edgeClock`): the back-edge budget less the runtime's credit
+(`edgeCredit`), which takes up every change of the budget that no back edge
+made -- a check's new budget, and the budget a check made due at once throws
+away, in Go (`setBackEdges`), in the native handlers (nativegen's
+`feedbackEdgeAMD64`, `blDueAMD64`) and in the baseline tier's code that
+counts its edges for its template (`laySpent`; typed code counts none, and
+throws no budget away). So the clock falls by one at each back edge, whichever tier
+runs it and whichever way its function was called -- by the handlers,
+through the bridge, by `jitIn` or `linkIn`, natively, in tail position or by
+Go -- and at each poll at a function's start or in a deep tail call, and
+never otherwise; a loop the code tests at its end takes one back edge fewer
+than it makes turns. `TestEdgeClockFallsByEdgesRun` holds it. Three accounts
+are kept by it, each at the mean length of the function's loops:
+
+- a stretch's work (`ssaStats`' `work`, and `bridgeWork` for a level the
+  bridge entered that returned to it): the clock's fall from the stretch's
+  start to its end, what ran beneath it included. A stretch begun beneath
+  another holds its part and the outer one holds it too, once each;
+- a native callee's before each of its calls of Go (`calleeWork`): the fall
+  since the run's native code last went on from Go (`jitRegRun`'s `on`) --
+  the stretch's start, the last call of Go any of its levels made, or a
+  native callee Go finished. What Go ran there is no work of the code's.
+  Edges other native levels of the run took since count, as a native call
+  leaves nothing to tell them by, and those of functions the handlers ran
+  for them (`jitIn`);
+- a run's begun at a loop, before each of its own code's calls of Go
+  (`runWork`): the fall since the run began or its own code last went on
+  from such a call, judged or not.
+
 **Profit.** Each native stretch -- an entry, the code entered again after
 an exit, a call of Go -- costs what an exit and an entry would
 (`jitSSAMinWork`), against the work the stretch did (`jitRegStretchWork`):
-its back edges, at the mean length of the function's loops in the
+the back edges run in it, at the mean length of the function's loops in the
 program's instructions (`irLoopMean`), and the distance to where it left
 -- for a return, to the return its block ends at (`retAt`): a return's
 exit site is its block's start. Both count each call the code inlines at
@@ -5395,7 +5425,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | `ExitKind`, `ExitPC`, `ExitDepth`, `ExitSite`, `ExitDesc`, `Ret`, `RetFrom`, `RetValue` | How the code left: the exit's kind and state, or a return's result. |
 | `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, or a native call's expanded, room for `abi.MaxRecords` (320); a call's past them in memory of their own (`abi.LongRecords`). |
 | `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barrier's slow path (`refStoringCall`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
-| `BackEdges` | The interpreter's back-edge counter, which every back edge decrements. |
+| `BackEdges` | The interpreter's back-edge counter, which every back edge decrements and, with the runtime's credit, is the clock work is counted by. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
 | `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee (`LiveCall`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |
 | `StackBase`, `StackEnd`, `StackTop`, `StackHigh`, `HighSeen` | The VM's stack, for the room a callee's frame needs. |

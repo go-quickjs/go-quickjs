@@ -722,6 +722,9 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcD
 	learned := life != nil && life.reopt && r.jitRegGoLearned(e, c, ctx, rpc)
 	judged := run.osr && life != nil && !learned
 	run.leave = judged && r.jitRegRunGoProfit(e, run, rpc)
+	if run.osr && life != nil && !judged {
+		r.jitRegRunDid(e, run, rpc)
+	}
 	if life != nil && !learned {
 		life.ssaStats.goCall(run.own)
 	}
@@ -747,10 +750,8 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcD
 			// of Go the run's work is judged against.
 			life.ssaStats.runGoCalls--
 		}
-		if idx < len(s.regRuns) {
-			s.regRuns[idx].edges, s.regRuns[idx].rpc = r.backEdges-s.pollCredit, rpc
-		}
 	}
+	r.jitRegRunOn(idx, true, rpc)
 	return ok
 }
 

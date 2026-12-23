@@ -122,6 +122,7 @@ var blLayout = func() *baseline.Layout {
 		ClassObject:        uint8(ClassObject),
 		CtxRT:              int32(unsafe.Offsetof(ctx.rt)),
 		RtRealm:            int32(unsafe.Offsetof(Runtime{}.Realm)) - int32(rtBase),
+		RtEdgeCredit:       int32(unsafe.Offsetof(Runtime{}.edgeCredit)) - int32(rtBase),
 		RealmShared:        int32(unsafe.Offsetof(Realm{}.shared)),
 		SharedSize:         int32(unsafe.Sizeof(sharedEntry{})),
 		SharedShape:        int32(unsafe.Offsetof(sharedEntry{}.shape)),
@@ -433,7 +434,8 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 		cc.jitRegEdges += int64(off)
 		if cc.jitRegEdges <= 0 {
 			// The template's work for back edges spent: the interrupt
-			// budget ended, the jump Go's.
+			// budget ended, as setBackEdges ends it, the jump Go's.
+			r.edgeCredit += int(1 - ctx.budget)
 			ctx.budget = 1
 			st.pendJump, st.pendPC = true, pc
 			return 3

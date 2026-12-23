@@ -3101,7 +3101,8 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 	learned := r.jitRegGoLearned(l.e, l.c, ctx, cpc)
 	r.jitRegCalleeProfitOf(l.e, cpc, learned)
 	ok := r.jitRegGoCallOnLearned(ctx, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root}, learned)
-	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
+	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, rpc: cpc}
+	r.jitRegRunOn(root, false, cpc)
 	r.jitRegNestedEnd(&n, root)
 	return ok
 }
@@ -3358,7 +3359,8 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 		learned := r.jitRegGoLearned(last.e, last.c, ctx, cpc)
 		r.jitRegCalleeProfitOf(last.e, cpc, learned)
 		ok = r.jitRegGoCallOn(ctx, idx, &jitRegRun{f: frames[len(frames)-1], c: last.c, e: last.e, wb: last.wb, own: -1, root: root})
-		s.regGoMark = jitRegGoMark{e: last.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
+		s.regGoMark = jitRegGoMark{e: last.e, stretch: s.entries, rpc: cpc}
+		r.jitRegRunOn(root, false, cpc)
 		s.ctxTop = ctxTop
 		for k := len(frames) - 1; k >= 0; k-- {
 			r.jitRegPopLevel(frames[k], levels[k].wb, levels[k].gen != nil)
@@ -4401,9 +4403,11 @@ func (r *Runtime) jitRegTopBack(l *jitRegLevel, ce *jitRegEntry, err error) uint
 
 // jitResumed counts a native call whose callee Go finished, its caller's
 // code going on natively with the answer in RetValue (jitState's
-// resumed), and tells the tests (jitTestConfig's resumed).
+// resumed), and tells the tests (jitTestConfig's resumed). What Go ran is no
+// work of the run's (jitRegRunOn).
 func (r *Runtime) jitResumed() {
 	r.jit.resumed++
+	r.jitRegRunOn(r.jit.regRunAt-1, false, 0)
 	if h := r.jitTest.resumed; h != nil {
 		h(r)
 	}
@@ -4693,7 +4697,8 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	learned := r.jitRegGoLearned(l.e, l.c, run, cpc)
 	r.jitRegCalleeProfitOf(l.e, cpc, learned)
 	ok = r.jitRegGoCallOnLearned(run, idx, &jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb, own: -1, root: root}, learned)
-	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: cpc}
+	s.regGoMark = jitRegGoMark{e: l.e, stretch: s.entries, rpc: cpc}
+	r.jitRegRunOn(root, false, cpc)
 	r.jitRegNestedEnd(&n, root)
 	return ok, true
 }
@@ -4861,7 +4866,8 @@ func (r *Runtime) jitRegBuiltinPutOffMade(run *abi.Context, root int, rootWin ui
 	s.ctxTop = max(ctxTop, idx+1)
 	e.levels++
 	ok = r.jitRegBuiltinMade(run, idx, &jitRegRun{c: c, e: e, wb: l.wb, own: -1, root: root}, l.cl, rpc, w, method, o, fd)
-	s.regGoMark = jitRegGoMark{e: e, stretch: s.entries, edges: r.backEdges - s.pollCredit, rpc: rpc}
+	s.regGoMark = jitRegGoMark{e: e, stretch: s.entries, rpc: rpc}
+	r.jitRegRunOn(root, false, rpc)
 	// The call's end, as jitRegNestedEnd's: the frames made of the levels
 	// ended, the depths and the next free context put back, the level's
 	// code pinned to the run, as it goes on in it.

@@ -228,7 +228,7 @@ const jitPollHeldEdges = 1 << 24
 
 // jitPollsHeldForTest gives r's loops a back-edge budget past the run a
 // test counts calls of Go in (jitPollHeldEdges), as a poll gives one, its
-// credit counted (pollCredit), and returns the check, after the run, that
+// credit counted (edgeCredit), and returns the check, after the run, that
 // no poll fell in it. A poll is a call of Go every 512 to 1,535 back edges
 // (backEdgeBudget), wherever the budget stood when the run began: a run of
 // a few hundred turns meets none, one or two by where the runtime's polls
@@ -237,9 +237,7 @@ const jitPollHeldEdges = 1 << 24
 func jitPollsHeldForTest(t testing.TB, r *Runtime) func() {
 	t.Helper()
 	s := r.jitState()
-	old := r.backEdges
-	r.backEdges = jitPollHeldEdges
-	s.pollCredit += r.backEdges - old
+	r.setBackEdges(jitPollHeldEdges)
 	budgets := s.budgets
 	return func() {
 		t.Helper()

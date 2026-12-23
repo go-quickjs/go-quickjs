@@ -248,7 +248,7 @@ func (r *Runtime) jitRegLoopLeft(f *frame, c *regCode, e *jitRegEntry, wb int, c
 		r.jitRegInvalidate(f.cl, e, "loop", jitTierSite{nil, exitPC, exitPC})
 	case abi.ExitPoll:
 		s.budgets++
-		r.backEdges = s.backEdgeBudget()
+		r.setBackEdges(s.backEdgeBudget())
 		if lerr == nil {
 			lerr = r.checkInterruptPoll()
 		}

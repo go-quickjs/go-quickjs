@@ -54,7 +54,8 @@ func blTickAMD64(a *Asm, neg bool, later func(func())) {
 // blDueRetry more work. Either way the interrupt budget, R11, is cut to
 // the runtime's blDuePoll -- 1 with the baseline tier alone, so that Go's
 // poll at the next back edge or call reads the ring: a poll, not a call
-// through Go.
+// through Go -- what is cut taken off the runtime's credit (vm's
+// setBackEdges).
 func blDueAMD64(a *Asm) {
 	full, marking, cont, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	dueN, due := rtRel(off("Runtime.blDueN")), rtRel(off("Runtime.blDue"))
@@ -94,10 +95,12 @@ func blDueAMD64(a *Asm) {
 	a.Bind(done)
 	// The interrupt budget cut to the runtime's blDuePoll.
 	keep := a.NewLabel()
-	a.Load(R8, RDI, ncRT)
-	a.Load(R8, R8, rtRel(off("Runtime.blDuePoll")))
+	a.Load(R9, RDI, ncRT)
+	a.Load(R8, R9, rtRel(off("Runtime.blDuePoll")))
 	a.Op(Cmp, R11, R8, true)
 	a.Jcc(CondLE, keep)
+	a.Op(Sub, R11, R8, true)
+	a.SubToMem(R9, offRtEdgeCredit, R11)
 	a.MovRR(R11, R8)
 	a.Bind(keep)
 	a.Load(R9, RDI, ncCC)

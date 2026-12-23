@@ -335,6 +335,11 @@ func feedbackEdgeARM64(a *Asm, bc bool, later func(func())) {
 	toBL := a.NewLabel()
 	a.CmpImm(r8, 0, true)
 	a.BCond(GT, toBL)
+	a.Load(r8, rCtx, ncRT)
+	a.Load(rT, r8, offRtEdgeCredit)
+	a.Op(Sub, rT, rT, rBud, true)
+	a.AddImm(rT, rT, 1, true)
+	a.Store(r8, offRtEdgeCredit, rT)
 	a.MovImm(rBud, 1)
 	a.Bind(toBL)
 	// The baseline tier's budget: the back edge's distance.

@@ -1130,6 +1130,11 @@ func (c *Compiler) laySpent(k *coldItem) {
 	if c.countsEdges() {
 		a.Bind(k.lab(0))
 		c.markUsed()
+		a.Load(x5, ctx, c.l.CtxRT)
+		a.Load(x6, x5, c.l.RtEdgeCredit)
+		a.Op(a64.Sub, x6, x6, bud, true)
+		a.AddImm(x6, x6, 1, true)
+		a.Store(x5, c.l.RtEdgeCredit, x6)
 		a.MovImm(bud, 1)
 		c.toHandler(spentPC, c.t.Code[spentPC])
 	}

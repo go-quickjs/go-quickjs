@@ -54,6 +54,7 @@ func init() {
 		unsafe.Offsetof((*Runtime)(nil).blDuePoll) != 10480 ||
 		unsafe.Offsetof((*Runtime)(nil).charStrings) != 1640 ||
 		unsafe.Offsetof((*Runtime)(nil).cur) != 128 ||
+		unsafe.Offsetof((*Runtime)(nil).edgeCredit) != 1568 ||
 		unsafe.Offsetof((*Runtime)(nil).frameBase) != 152 ||
 		unsafe.Offsetof((*Runtime)(nil).frameDepth) != 120 ||
 		unsafe.Offsetof((*Runtime)(nil).frameHigh) != 1304 ||
@@ -337,7 +338,6 @@ func init() {
 		unsafe.Offsetof((*nativeCtx)(nil).jitCallFn) != 608 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitCtx) != 1096 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitE) != 1536 ||
-		unsafe.Offsetof((*nativeCtx)(nil).jitEdges) != 1104 ||
 		unsafe.Offsetof((*nativeCtx)(nil).jitL) != 1520 ||
 		unsafe.Offsetof((*nativeCtx)(nil).levelCtor) != 1592 ||
 		unsafe.Offsetof((*nativeCtx)(nil).levelEnd) != 1600 ||

@@ -1925,10 +1925,8 @@ type jitState struct {
 	// once charCodeAtKnown.
 	charCodeAtKey   Atom
 	charCodeAtKnown bool
-	// pollCredit is how much the budgets calls of Go gave loops (ssa.GoPoll)
-	// added to the back-edge counter: a native stretch's work, estimated
-	// from how far the counter fell (jitRegStretchWork), adds it back.
-	pollCredit int
+	// Room, so that no field past it moves.
+	_ int
 	// lowered are the functions' programs (jitRegLower), and whether each may
 	// be inlined (its jitLowerInline lowering's error).
 	lowered     map[weak.Pointer[bytecode.Function]]*jitLowering

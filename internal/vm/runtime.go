@@ -158,13 +158,21 @@ type Runtime struct {
 	// looks up.
 	hasInstanceAtom Atom
 	// backEdges counts down the backward jumps until the interpreter next
-	// checks whether it has been interrupted.
+	// checks whether it has been interrupted. Whatever changes it but a
+	// back edge says so in edgeCredit (setBackEdges).
 	backEdges int
 	// regexpFlagAtoms are the names of regExpFlagNames' getters.
 	regexpFlagAtoms [len(regExpFlagNames)]Atom
-	// The room of the realm's argsLayouts, matchLayout and iterResultShape,
-	// which were the runtime's, so that no field the interpreter reads moves.
-	_ [4]uintptr
+	// edgeCredit is how much backEdges was changed by but by back edges:
+	// each budget a check gives, less what was left, and, negative, what a
+	// check made due at once threw away. backEdges less it is the clock
+	// native code's work is counted by (edgeClock), which falls by one a
+	// back edge whatever tier runs it and never otherwise.
+	edgeCredit int
+	// The rest of the room of the realm's argsLayouts, matchLayout and
+	// iterResultShape, which were the runtime's, so that no field the
+	// interpreter reads moves.
+	_ [3]uintptr
 	// comma is ",", join's separator when it is given none.
 	comma *String
 	// splitBuf is where split collects its pieces before the array is made
@@ -1664,8 +1672,34 @@ func (r *Runtime) Stop(err error) error { return r.stop(err) }
 // that script, which would otherwise run on -- for ever, if it loops.
 func (r *Runtime) Halt(err error) {
 	r.stop(err)
-	r.backEdges = 0
+	r.setBackEdges(0)
 }
+
+// setBackEdges sets the back-edge budget to n for a reason other than a
+// back edge -- a check's new budget, or the next check made due at once --
+// which the clock (edgeClock) does not count. Native code does the same
+// where it cuts the budget: the handlers (nativegen's feedbackEdgeAMD64 and
+// blDueAMD64) and the baseline tier's code (package baseline's laySpent,
+// nativeBLCompare). Only a host's stop from another goroutine writes the
+// budget alone (OffsetBackEdges), as it ends the script. Every other write
+// is a back edge's or puts back what the native code that had the budget
+// in a register left of it (TestBackEdgesKeepClock).
+func (r *Runtime) setBackEdges(n int) {
+	r.edgeCredit += n - r.backEdges
+	r.backEdges = n
+}
+
+// edgeClock falls by one at each back edge the runtime runs -- the
+// interpreter's, the baseline tier's and optimized code's alike -- and at
+// each poll optimized code makes at a function's start or in a call in tail
+// position, which count the budget as a back edge does. A loop optimized
+// code tests at its end takes one back edge fewer than it makes turns. The
+// work of native code is how far the clock fell between two of its
+// crossings with Go, so that each edge is credited once to each stretch it
+// lies in and to no other, however the code that ran it was called
+// (jitRegStretchWork, jitRegCalleeProfit, jitRegRunGoProfit;
+// TestEdgeClockFallsByEdgesRun).
+func (r *Runtime) edgeClock() int { return r.backEdges - r.edgeCredit }
 
 // ClearStop forgets an interrupt the host's last call ended with, as its
 // next call begins, and drops the jobs the stopped script left queued: they

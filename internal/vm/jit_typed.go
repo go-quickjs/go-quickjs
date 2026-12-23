@@ -490,7 +490,8 @@ func (s *jitState) blTypedRequeue() {
 			r.blDue[r.blDueN] = cc
 			r.blDueN++
 			if r.blDuePoll == 1 {
-				r.backEdges, r.interruptCounter = 1, 1
+				r.setBackEdges(1)
+				r.interruptCounter = 1
 			}
 		} else {
 			for _, w := range u.users {

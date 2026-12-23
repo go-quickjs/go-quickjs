@@ -3082,9 +3082,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 				return false
 			}
 		}
-		old := r.backEdges
-		r.backEdges = s.backEdgeBudget()
-		s.pollCredit += r.backEdges - old
+		r.setBackEdges(s.backEdgeBudget())
 		s.budgets++
 		if r.checkInterruptPoll() != nil {
 			return false
@@ -6878,16 +6876,16 @@ type jitSSAStats struct {
 	goCalls, caught             uint64
 	nestedGoCalls, nestedCaught uint64
 	// calleeGoCalls counts those it made as a native callee
-	// (jitRegGoCallNested), and calleeWork the work it did natively before
-	// each, as jitRegStretchWork counts a stretch's (jitRegCalleeProfit),
+	// (jitRegGoCallNested), and calleeWork the work done before each since
+	// the run's native code last went on from Go (jitRegCalleeProfit),
 	// since its calls in (jitLink's in) were last counted from 0.
 	calleeGoCalls, calleeWork uint64
 	// runGoCalls counts those it made in runs begun at a loop that Go makes
-	// for good, and runWork the work it did natively before each
-	// (jitRegRunGoProfit); osrStretches the stretches begun at a loop by
-	// on-stack replacement, and osrWork the work they did
-	// (jitRegStretchWork) -- each since Go last began entering the code
-	// again (jitRegRetrySlow).
+	// for good, and runWork the work done before each since the run began or
+	// last went on from one (jitRegRunGoProfit); osrStretches the stretches
+	// begun at a loop by on-stack replacement, and osrWork the work they did
+	// (jitRegStretchWork) -- each since Go last began entering the code again
+	// (jitRegRetrySlow).
 	runGoCalls, runWork   uint64
 	osrStretches, osrWork uint64
 	// judged is how many stretches, calls of Go included, there had been
