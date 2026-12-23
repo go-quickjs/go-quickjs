@@ -337,7 +337,7 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	from := int(c.genFrom)
 	saved := g.vals[: n-from : n-from]
 	kept := w[from:]
-	copy(kept, saved)
+	regCopyWindow(kept, saved)
 	if from != 0 {
 		// The callee's register and this's, which the generator keeps.
 		w[0], w[1] = Undefined, g.this
@@ -399,7 +399,7 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 		g.pc = uint32(f.savedSP)
 		// The with objects it is inside, for its next resumption.
 		g.saveWith(f.withScopes)
-		copy(saved, kept)
+		regCopyWindow(saved, kept)
 		if ups := f.openUpvalues; len(ups) != 0 || g.saved != nil {
 			regMoveUps(ups, kept, saved)
 			g.keep(ups)
@@ -417,6 +417,50 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	r.stackTop = base
 	return v, sig, err
 }
+
+// regCopyWindow copies the registers of src, those of a frame's window on the
+// runtime's stack or those a suspended frame keeps of one, its generator's
+// own (genAlloc), to dst, which is the other. A window is a few registers,
+// copied at every suspension and resumption: up to 16 are copied as two
+// blocks of a fixed size, from the start and up to the end, which overlap
+// where the length is none of theirs. The compiler makes each block moves in
+// place, with one look at the collector's flag for its pointers, where copy
+// calls typedslicecopy and memmove. Both sides being n long, neither block
+// goes past either; the two sides are never one allocation, as the blocks'
+// copies require.
+func regCopyWindow(dst, src []Value) {
+	n := len(src)
+	if n > 16 || n < 2 || len(dst) != n {
+		copy(dst, src)
+		return
+	}
+	d, q := unsafe.Pointer(&dst[0]), unsafe.Pointer(&src[0])
+	const size = unsafe.Sizeof(Value{})
+	switch at := uintptr(n) * size; {
+	case n >= 8:
+		*(*regBlock8)(d) = *(*regBlock8)(q)
+		*(*regBlock8)(unsafe.Add(d, at-8*size)) = *(*regBlock8)(unsafe.Add(q, at-8*size))
+	case n >= 4:
+		*(*regBlock4)(d) = *(*regBlock4)(q)
+		*(*regBlock4)(unsafe.Add(d, at-4*size)) = *(*regBlock4)(unsafe.Add(q, at-4*size))
+	default:
+		*(*regBlock2)(d) = *(*regBlock2)(q)
+		*(*regBlock2)(unsafe.Add(d, at-2*size)) = *(*regBlock2)(unsafe.Add(q, at-2*size))
+	}
+}
+
+// regBlock2, regBlock4 and regBlock8 are that many registers: structs, since
+// the compiler takes the two sides of an array's copy through pointers for
+// overlapping, and calls typedmemmove for it. None is compared, so that the
+// compiler makes them no equality functions.
+type (
+	regBlock2 struct {
+		_    [0]func()
+		a, b Value
+	}
+	regBlock4 struct{ a, b regBlock2 }
+	regBlock8 struct{ a, b regBlock4 }
+)
 
 // regCapsFrame reports whether a closure rc makes captures the callee's
 // register or this's, which a generator's vals then keep (genFrom).
@@ -823,7 +867,7 @@ func (r *Runtime) regAsyncRun(o *Object, cl *closure, c *regCode, this Value, ba
 		g.pc = uint32(f.savedSP)
 		g.saveWith(f.withScopes)
 		kept := w[from:]
-		copy(vals, kept)
+		regCopyWindow(vals[:n-from], kept)
 		if ups := f.openUpvalues; len(ups) != 0 {
 			regMoveUps(ups, kept, vals[:n-from])
 			g.keep(ups)

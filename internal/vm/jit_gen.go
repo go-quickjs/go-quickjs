@@ -410,7 +410,7 @@ func (r *Runtime) jitRegGenDone(f *frame, l *jitRegLevel, v Value, err error) (V
 		g.pc = uint32(f.savedSP)
 		g.saveWith(f.withScopes)
 		n, from := int(c.numRegs), int(c.genFrom)
-		copy(g.vals[:n-from], r.stack[l.wb+from:l.wb+n])
+		regCopyWindow(g.vals[:n-from], r.stack[l.wb+from:l.wb+n])
 		g.delegating, g.state, g.started = s.delegate, genSuspendedYield, true
 		// A yield's: the generator has no yield* (jitRegGenCallable),
 		// whose suspension hands out a result object.

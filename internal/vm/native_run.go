@@ -945,7 +945,7 @@ func (r *Runtime) nativeGenEnd(s *regState, ctx *nativeCtx, v Value) (*regState,
 		g.saveWith(f.withScopes)
 		saved := g.vals[: n-from : n-from]
 		kept := r.stack[f.base+from : f.base+n]
-		copy(saved, kept)
+		regCopyWindow(saved, kept)
 		if ups := f.openUpvalues; len(ups) != 0 || g.saved != nil {
 			regMoveUps(ups, kept, saved)
 			g.keep(ups)

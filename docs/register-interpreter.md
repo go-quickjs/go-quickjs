@@ -1484,7 +1484,10 @@ generator object, and resumption copies them back to the top of the stack
 and goes on at the pc. There is no operand stack, so the copy is the
 registers alone, and only from `genFrom`: where no closure captures the
 callee's register or this's, a resumption makes those two again from the
-generator. The captures open on the window's registers move with it,
+generator. Up to 16 registers are copied as two overlapping blocks of 8, 4
+or 2, which the compiler makes moves in place with one look each at the
+collector's flag (`regCopyWindow`); V8's builtins copy them in a loop. The
+captures open on the window's registers move with it,
 pointed at the generator's copy on a suspension and back at the stack on a
 resumption (`regMoveUps`), so that two closures made in different
 resumptions share a binding.
