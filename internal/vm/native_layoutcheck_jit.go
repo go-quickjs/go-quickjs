@@ -17,7 +17,6 @@ import (
 // there, before a handler reads a field where it no longer is.
 func init() {
 	if unsafe.Offsetof((*bytecode.Function)(nil).Constants) != 40 ||
-		unsafe.Offsetof((*bytecode.Function)(nil).Generator) != 187 ||
 		unsafe.Offsetof((*bytecode.Function)(nil).Strict) != 185 ||
 		unsafe.Offsetof((*regexp.NativeFast)(nil).Anchored) != 11 ||
 		unsafe.Offsetof((*regexp.NativeFast)(nil).ClassBits) != 64 ||
@@ -235,27 +234,26 @@ func init() {
 		unsafe.Offsetof((*jitShared)(nil).realm) != 80 ||
 		unsafe.Offsetof((*jitShared)(nil).stackBase) != 32 ||
 		unsafe.Offsetof((*jitState)(nil).bounds) != 2440 ||
-		unsafe.Offsetof((*jitState)(nil).boundsKey) != 11160 ||
+		unsafe.Offsetof((*jitState)(nil).boundsKey) != 11152 ||
 		unsafe.Offsetof((*jitState)(nil).bridgeIns) != 8008 ||
-		unsafe.Offsetof((*jitState)(nil).bridgeNewToGo) != 10968 ||
+		unsafe.Offsetof((*jitState)(nil).bridgeNewToGo) != 10960 ||
 		unsafe.Offsetof((*jitState)(nil).bridgeNoCtx) != 8016 ||
 		unsafe.Offsetof((*jitState)(nil).bridged) != 7976 ||
-		unsafe.Offsetof((*jitState)(nil).bridges) != 11712 ||
+		unsafe.Offsetof((*jitState)(nil).bridges) != 11704 ||
 		unsafe.Offsetof((*jitState)(nil).ctxTop) != 7376 ||
-		unsafe.Offsetof((*jitState)(nil).inCmpGo) != 11040 ||
-		unsafe.Offsetof((*jitState)(nil).inFail) != 11016 ||
-		unsafe.Offsetof((*jitState)(nil).inGoFast) != 11024 ||
-		unsafe.Offsetof((*jitState)(nil).inNC) != 11008 ||
+		unsafe.Offsetof((*jitState)(nil).inCmpGo) != 11032 ||
+		unsafe.Offsetof((*jitState)(nil).inFail) != 11008 ||
+		unsafe.Offsetof((*jitState)(nil).inGoFast) != 11016 ||
+		unsafe.Offsetof((*jitState)(nil).inNC) != 11000 ||
 		unsafe.Offsetof((*jitState)(nil).jitCmpCalls) != 8272 ||
 		unsafe.Offsetof((*jitState)(nil).jitCmps) != 8264 ||
 		unsafe.Offsetof((*jitState)(nil).jitInL) != 8280 ||
 		unsafe.Offsetof((*jitState)(nil).jitIns) != 8040 ||
 		unsafe.Offsetof((*jitState)(nil).levelBound) != 2472 ||
-		unsafe.Offsetof((*jitState)(nil).levelRet) != 11096 ||
+		unsafe.Offsetof((*jitState)(nil).levelRet) != 11088 ||
 		unsafe.Offsetof((*jitState)(nil).linkIns) != 8064 ||
 		unsafe.Offsetof((*jitState)(nil).linkTails) != 8072 ||
-		unsafe.Offsetof((*jitState)(nil).regGens) != 8336 ||
-		unsafe.Offsetof((*jitState)(nil).regRoom) != 8344 ||
+		unsafe.Offsetof((*jitState)(nil).regRoom) != 8336 ||
 		unsafe.Offsetof((*jitState)(nil).regRunAt) != 7968 ||
 		unsafe.Offsetof((*jitState)(nil).ssaCtxs) != 7352 ||
 		unsafe.Offsetof((*jitState)(nil).ssaShared) != 2328 ||

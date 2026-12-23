@@ -1526,6 +1526,11 @@ func (a *Asm) AndImm(dst, n Reg, imm uint64, wide bool) {
 	a.logicalImm(0x12000000, And, dst, n, imm, wide)
 }
 
+// OrImm is dst = n | imm.
+func (a *Asm) OrImm(dst, n Reg, imm uint64, wide bool) {
+	a.logicalImm(0x32000000, Orr, dst, n, imm, wide)
+}
+
 func (a *Asm) TstImm(n Reg, imm uint64, wide bool) { a.logicalImm(0x72000000, Ands, ZR, n, imm, wide) }
 
 func (a *Asm) logicalImm(op uint32, reg ALU, dst, n Reg, imm uint64, wide bool) {

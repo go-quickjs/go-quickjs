@@ -254,7 +254,7 @@ function outer(i) { return side(i) + 1; }
 // A native callee's level is refused the handlers' calls and the native
 // comparison only where a generator's resumption is among the levels
 // below it, not wherever a generator's steps have ever been linked to
-// native callers (jitState's regGens): after a loop over a generator, a
+// native callers (jitGensLinkedForTest): after a loop over a generator, a
 // native callee's comparison of an object is made natively, and its call
 // of a function with no optimized code by the handlers (jitIn). The
 // interpreter's answers, the collector idle and marking.
@@ -280,11 +280,11 @@ func TestJITCompareAfterGenerators(t *testing.T) {
 			made, calls, _ := r.JITCompareCounts()
 			_, fallbacks, _, _ := r.JITInCounts()
 			ins := r.jitHandlerCallsForTest()
-			t.Logf("generators linked %v; comparisons made natively %d, calls %d; calls by the handlers %d, left to Go %d", r.jit.regGens, made, calls, ins, fallbacks)
+			t.Logf("generators linked %v; comparisons made natively %d, calls %d; calls by the handlers %d, left to Go %d", jitGensLinkedForTest(r), made, calls, ins, fallbacks)
 			if !r.jitInOn() {
 				return
 			}
-			if !r.jit.regGens {
+			if !jitGensLinkedForTest(r) {
 				t.Fatal("no generator's steps linked to native callers: the test tests nothing")
 			}
 			// 240,000 comparisons, a quarter of them inner's: a few made by

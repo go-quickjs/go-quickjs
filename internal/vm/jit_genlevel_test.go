@@ -18,11 +18,10 @@ const genLevelChild = "QJS_TEST_GENLEVEL_CHILD"
 // no level uses: an address no memory is mapped at.
 const jitGenLevelPoison = 0x10
 
-// TestJITGenLevelReadsGeneratorLevelsAlone holds the handlers' check that
-// no level below a call by the handlers is a generator's resumption
-// (nativegen's jitLevelGens) to reading a level's generator word
-// (abi.Context's GenObject) only where its closure is a generator
-// function's, as Go's check (jitGenLevel) does: the word is a resumption's,
+// TestJITGenLevelReadsGeneratorLevelsAlone holds what reads the levels of
+// native calls to reading a level's generator word (abi.Context's
+// GenObject) only where its closure is a generator function's, as Go's
+// check (jitGenLevel) does: the word is a resumption's,
 // which a context keeps after the generator's level ends, and a level of
 // another function's that the context later runs finds it there, a
 // generator the collector does not see and may have freed. Reading it

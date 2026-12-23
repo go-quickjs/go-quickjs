@@ -17,9 +17,10 @@ import (
 // the frames its caller's call is made from inlined (abi.CallState's
 // InlineN), as the contexts are laid (callerCtxOf).
 
-// The counts of levels between a run's and a level's that levelsCheck
-// checks: whether a generator's resumption is among them (jitRegGensIn),
-// how many run a code (regLevelsIn).
+// The questions of the levels between a run's and a level's that
+// levelsCheck checks: whether a generator's resumption is among them
+// (jitRegGensIn, by the level's depth word), how many run a code
+// (regLevelsIn).
 const (
 	jitLevelsGens = iota
 	jitLevelsOfCode

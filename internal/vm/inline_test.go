@@ -136,6 +136,9 @@ var intendedInliningJIT = []string{
 	// and the destructuring rows among them, 6 to 35% slower.
 	"jitStubCall",
 	"jitStubDone",
+	// Whether a generator is among a level's levels, one test of its depth
+	// word at every call of Go of a native callee's and every exit.
+	"(*Runtime).jitRegGensIn",
 	// The walk's read of a record's continuation, in jitRegWalk at every
 	// level a walk reads.
 	"jitSlotWord",

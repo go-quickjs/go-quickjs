@@ -549,13 +549,13 @@ func (g *armGen) jitLevel(failEarly Label) {
 	// The run's own level, as amd64's: its window the context's Base's.
 	g.ownWindow(rS, rT)
 	a.BCond(EQ, root)
-	// A native callee's level on top, as amd64's.
-	g.jitLevelGens(failEarly)
-	// Its closure, its frame's core's, as amd64's: r8 the runtime again.
-	a.Load(r8, rCtx, ncRT)
+	// A native callee's level on top, as amd64's: by its frame's core.
 	g.levelEndAt(rS, rT, r8)
-	// Its depth, its core's, as amd64's.
+	// Its depth, its core's, and whether a generator's resumption is among
+	// the levels, as amd64's.
 	a.Load(rD, rS, coreNum)
+	a.TstImm(rD, abi.DepthGens, true)
+	a.BCond(NE, failEarly)
 	a.ShiftImm(Lsr, rD, rD, abi.DepthShift, true)
 	a.Load(rS, rS, coreRef)
 	a.Cbz(rS, failEarly, true)
@@ -889,35 +889,6 @@ func (g *armGen) bridgeTop(dst, tmp, rt Reg) {
 	a.Load(dst, dst, off("jitState.bridges"))
 	a.AddLsl(dst, dst, tmp, 6)
 	a.AddImm(dst, dst, -int64(size("jitBridgeEntry")), true)
-}
-
-// jitLevelGens is amd64's: rK the run's context, r9 the jitState, rCtx
-// the native context; it uses rC, rS, r8 and rT.
-func (g *armGen) jitLevelGens(failEarly Label) {
-	a := g.a
-	walk, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.LoadU8(rT, r9, off("jitState.regGens"))
-	a.Cbz(rT, done, false)
-	a.Load(r8, rCtx, ncRT)
-	g.levelEndAt(rS, rT, r8)
-	a.Load(rC, rK, abi.OffLocals)
-	a.Load(r8, rK, abi.OffBase)
-	a.Load(rT, rK, abi.OffStackBase)
-	a.AddLsl(r8, rT, r8, 4)
-	a.Bind(walk)
-	a.Cmp(rC, r8, true)
-	a.BCond(EQ, done)
-	a.BCond(LO, failEarly)
-	a.Load(rT, rS, coreRef)
-	a.Cbz(rT, skip, true)
-	a.Load(rT, rT, off("closure.fn"))
-	a.LoadU8(rT, rT, off("Function.Generator"))
-	a.Cbnz(rT, failEarly, false)
-	a.Bind(skip)
-	a.MovRR(rS, rC)
-	a.Load(rC, rC, -8)
-	a.B(walk)
-	a.Bind(done)
 }
 
 // levelEndAt is amd64's: r the address of the frame's end of the level of

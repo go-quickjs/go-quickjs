@@ -3129,30 +3129,43 @@ func (c *a64Compiler) argsShade(inline bool) {
 
 // calleeDepth is amd64's: a64Depth the callee's depth word. It uses no
 // other register.
-func (c *a64Compiler) calleeDepth() {
+func (c *a64Compiler) calleeDepth() { c.depthWord(false) }
+
+// genDepth is amd64's: calleeDepth of the call that resumes a generator.
+func (c *a64Compiler) genDepth() { c.depthWord(true) }
+
+// depthWord is calleeDepth's, and genDepth's where gen says.
+func (c *a64Compiler) depthWord(gen bool) {
 	n := int64(1 + c.callSkip)
 	if c.header[abi.LevelLoop] >= 0 && c.callSkip == 0 {
 		none, done := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Load(a64Depth, c.kvr(), c.hvo(abi.LevelLoop))
 		c.a.Cbz(a64Depth, none, true)
-		c.depthPlus(n + 1)
+		c.depthPlus(n+1, gen)
 		c.a.B(done)
 		c.a.Bind(none)
-		c.depthPlus(n)
+		c.depthPlus(n, gen)
 		c.a.Bind(done)
 		return
 	}
-	c.depthPlus(n)
+	c.depthPlus(n, gen)
 }
 
 // depthPlus is a64Depth the frame's depth word, its low bit clear, plus
 // what a call of n frames adds (abi.CallDepthAdd): the clear one AND,
 // the sum two ADDs of an immediate each -- the level's, unshifted, and
-// the frames', shifted by twelve.
-func (c *a64Compiler) depthPlus(n int64) {
+// the frames', shifted by twelve. A generator's resumption's, where gen
+// says, has both low bits set by one ORR, and the level's ADD clears the
+// low one (abi.GenDepthAdd).
+func (c *a64Compiler) depthPlus(n int64, gen bool) {
 	c.a.Load(a64Depth, c.kvr(), c.hvo(abi.LevelDepth))
-	c.a.AndImm(a64Depth, a64Depth, ^uint64(1), true)
-	c.a.AddImm(a64Depth, a64Depth, 1<<abi.LevelIndexShift, true)
+	if gen {
+		c.a.OrImm(a64Depth, a64Depth, abi.DepthEntered|abi.DepthGens, true)
+		c.a.AddImm(a64Depth, a64Depth, abi.GenDepthAdd(0), true)
+	} else {
+		c.a.AndImm(a64Depth, a64Depth, ^uint64(abi.DepthEntered), true)
+		c.a.AddImm(a64Depth, a64Depth, abi.CallDepthAdd(0), true)
+	}
 	c.a.AddImm(a64Depth, a64Depth, abi.DepthFrames(n), true)
 }
 
@@ -9200,7 +9213,7 @@ func (c *a64Compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.Labe
 	c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.Adr(arm64.Reg(10), miss)
 	c.a.Load(a64D, a64Ctx, abi.OffGenEntry)
-	c.calleeDepth()
+	c.genDepth()
 	c.a.Br(a64D)
 	// The generator returned, or Go finished it: its result's words in
 	// a64RetNum and a64RetRef.
@@ -9564,7 +9577,7 @@ func (c *a64Compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done arm64.
 	c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.Adr(arm64.Reg(10), miss)
 	c.a.Load(a64D, a64Ctx, abi.OffGenEntry)
-	c.calleeDepth()
+	c.genDepth()
 	c.a.Br(a64D)
 	// The generator returned, or Go finished it: what it gave to the
 	// call's keep cell first.

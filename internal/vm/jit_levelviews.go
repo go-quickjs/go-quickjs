@@ -264,14 +264,15 @@ func jitTopCall(run *abi.Context, e *jitRegEntry) uintptr {
 // alone, from the top's frame record, in the contexts its index in its run
 // says (abi.LevelDepth), and whether it made them: not for a run the
 // bridge entered, nor one whose own level's words Go does not know
-// (jitViewOwn), nor where a link has had a generator entry, whose levels'
-// records lie elsewhere (jitScanRecordAt): there every level's views are
-// made (jitLevelViewsWalk). The run's own call's state is its callee's
+// (jitViewOwn), nor where a generator's resumption is among the levels, the
+// top's depth word says (abi.DepthGens), whose record lies elsewhere
+// (jitScanRecordAt): there every level's views are made
+// (jitLevelViewsWalk). The run's own call's state is its callee's
 // record's, past the run's frame.
 func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 	s := r.jit
 	run := s.ssaCtxs[idx]
-	if s.jitBridgedCtx(run) != nil || s.regGens || idx >= len(s.viewRuns) || !s.viewRuns[idx].own {
+	if s.jitBridgedCtx(run) != nil || idx >= len(s.viewRuns) || !s.viewRuns[idx].own {
 		return 0, false
 	}
 	vr := &s.viewRuns[idx]
@@ -285,7 +286,7 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 	}
 	word := r.jitHeaderWord(run, abi.LevelDepth)
 	n := int(abi.LevelIndexOf(word))
-	if word&1 != 0 || n < 1 {
+	if word&abi.DepthEntered != 0 || n < 1 || r.jitRegGensIn(idx, idx+n, word) {
 		return 0, false
 	}
 	k := idx + n

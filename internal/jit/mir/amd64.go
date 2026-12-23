@@ -5163,9 +5163,22 @@ func (c *compiler) argsShade(inline bool) {
 // frame where the call is a loop's of it (abi.LevelLoop set), as the
 // interpreter counts them; and one level more (abi.CallDepthAdd).
 func (c *compiler) calleeDepth() {
+	c.depthPlus(amd64.And, ^abi.DepthEntered, abi.CallDepthAdd(int64(1+c.callSkip)))
+}
+
+// genDepth is calleeDepth of the call that resumes a generator (genCall,
+// genNextCall): the word says a generator's resumption is among the levels
+// (abi.DepthGens), in as many instructions.
+func (c *compiler) genDepth() {
+	c.depthPlus(amd64.Or, abi.DepthEntered|abi.DepthGens, abi.GenDepthAdd(int64(1+c.callSkip)))
+}
+
+// depthPlus is calleeDepth's and genDepth's: the frame's own word, its low
+// bits set by op with bits, plus add and a built-in's loop's frame.
+func (c *compiler) depthPlus(op amd64.ALU, bits int32, add int64) {
 	c.a.Load(regDepth, c.kvr(), c.hvo(abi.LevelDepth))
-	c.a.OpImm(amd64.And, regDepth, -2, true)
-	c.a.OpImm(amd64.Add, regDepth, int32(abi.CallDepthAdd(int64(1+c.callSkip))), true)
+	c.a.OpImm(op, regDepth, bits, true)
+	c.a.OpImm(amd64.Add, regDepth, int32(add), true)
 	if c.header[abi.LevelLoop] >= 0 && c.callSkip == 0 {
 		none := c.a.NewLabel()
 		c.a.CmpMemImm8(c.kvr(), c.hvo(abi.LevelLoop), 0)
@@ -8725,7 +8738,7 @@ func (c *compiler) genCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Label) 
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.movImm(callLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.LeaLabel(amd64.R10, miss)
-	c.calleeDepth()
+	c.genDepth()
 	c.a.JmpMem(regCtx, abi.OffGenEntry)
 	// The generator returned (yieldExit, genFinish), or Go finished it
 	// (resumeCall): its result's words in retNum and retRef.
@@ -9139,7 +9152,7 @@ func (c *compiler) genNextCall(v *ssa.Value, t ssa.GenStep, slow, done amd64.Lab
 	c.a.Load(callClosure, regCtx, abi.OffCallClosure)
 	c.movImm(callLink, uint64(t.Entry)-uint64(c.enc.LinkGen))
 	c.a.LeaLabel(amd64.R10, miss)
-	c.calleeDepth()
+	c.genDepth()
 	c.a.JmpMem(regCtx, abi.OffGenEntry)
 	// The generator returned (yieldExit, genFinish), or Go finished it
 	// (resumeCall): what it gave in retNum and retRef, to the call's keep

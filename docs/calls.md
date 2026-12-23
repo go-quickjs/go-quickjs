@@ -110,7 +110,7 @@ level's header and the frame's layout"), and its depth word
 (`abi.LevelDepth`):
 
 ```
-frame depth (bits 17-) | index of the level in its run (bits 1-16) | entered by Go or the bridge (bit 0)
+frame depth (bits 18-) | index of the level in its run (bits 2-17) | a generator among the levels (bit 1) | entered by Go or the bridge (bit 0)
 ```
 
 A native call's callee's word is its caller's, the low bit clear, plus one
@@ -120,9 +120,19 @@ amd64 the AND and the one ADD they were, on arm64 an AND and two ADDs of
 an immediate each, where the low bit had taken two shifts. Go's entry
 writes the run's depth, level 0, the low bit set (`abi.DepthWord`); the
 bridge's entry the frame past the runtime's, level 0. A call in tail
-position keeps the frame's word. The bounds a call checks the depth
+position keeps the frame's word. The native call that resumes a generator
+-- a loop's step, a call of `next` -- sets bit 1 in the word it gives the
+generator's level (`abi.DepthGens`: both low bits by an OR in the AND's
+place, the low one cleared by the ADD, `abi.GenDepthAdd`), and every
+callee's word has its caller's: so a level's own word says whether a
+generator's resumption is among the levels of its run up to it, whose
+frames are two and whose record lies elsewhere (`jitScanRecordAt`), and
+what must ask -- Go at a call or an exit (vm's `jitRegGensIn`), the
+handlers at a call of theirs (`jitLevel`) -- reads one word and walks no
+level. A generator Go or the handlers resumed is its run's own level, not
+among them. The bounds a call checks the depth
 against are depths of words of no level (`abi.Bounds`' `DepthLimit`,
-`DepthTail`), the level's bits below them never reaching the next frame:
+`DepthTail`), the bits below them never reaching the next frame:
 a run's levels are fewer than the frames the VM allows (its
 `maxGoRecursion`, 50,000, under 65,536). A call checks none where its
 code's start has checked it already: the start checks the contexts its
@@ -1047,9 +1057,8 @@ below the level (`jitState`'s `bridged`); the level the run's own -- the
 loop's top frame, its frame's state the native context's, its window
 the run's context's `Base`'s -- or a native callee's level of it on top,
 its window the one its call of Go's routine wrote in the run's context
-(`Locals`), with no generator function's level from it down to the run's
-(`jitLevelGens`, by the levels' frame records, where a link has had a
-generator entry), of a closure whose register code is not typed; and the
+(`Locals`), with no generator's resumption from it down to the run's (its
+depth word's `abi.DepthGens`), of a closure whose register code is not typed; and the
 loop's top frame's Go frame made (the
 callee's is then the first past what Go has made, `nativeMake`). A level
 the bridge entered calls on the native context of the handlers that

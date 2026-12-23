@@ -310,14 +310,25 @@ func (k Operands) Generic() bool {
 
 // The depth word's fields (LevelDepth): the frame depth from DepthShift
 // up, the level's index in its run in the LevelIndexBits bits from
-// LevelIndexShift up, below it the bit Go's entry sets. A native call's
-// callee's word is its caller's, the low bit clear, plus CallDepthAdd(n)
-// for the n frames the call makes -- one add of a constant, an immediate
-// on either architecture's add (arm64's, two: the index's, unshifted, and
-// the depth's, shifted by twelve). A run's levels are fewer than the
-// frames the VM allows (its maxGoRecursion, at most 1<<LevelIndexBits).
+// LevelIndexShift up, below it DepthGens and, the low bit, the one Go's
+// entry sets (DepthEntered). A native call's callee's word is its
+// caller's, the low bit clear, plus CallDepthAdd(n) for the n frames the
+// call makes -- one add of a constant, an immediate on either
+// architecture's add (arm64's, two: the index's, unshifted, and the
+// depth's, shifted by twelve). A run's levels are fewer than the frames
+// the VM allows (its maxGoRecursion, at most 1<<LevelIndexBits).
+//
+// DepthGens says that a generator's resumption is among the levels of the
+// run from the one past its own to this one: the native call that resumes
+// a generator (a loop's step, a call of next) sets it in the word it gives
+// the generator's level, and every callee's word has its caller's, so that
+// each level's own word answers for all below it. The resumption's call
+// sets both low bits, one OR where any other call clears one by an AND,
+// and adds GenDepthAdd, which clears the low one again.
 const (
-	LevelIndexShift = 1
+	DepthEntered    = 1 << 0
+	DepthGens       = 1 << 1
+	LevelIndexShift = 2
 	LevelIndexBits  = 16
 	DepthShift      = LevelIndexShift + LevelIndexBits
 )
@@ -328,7 +339,7 @@ const (
 func DepthWord(depth, level uint64, entered bool) uint64 {
 	w := depth<<DepthShift | level<<LevelIndexShift
 	if entered {
-		w |= 1
+		w |= DepthEntered
 	}
 	return w
 }
@@ -347,6 +358,11 @@ func DepthFrames(n int64) int64 { return n << DepthShift }
 // those of the frames inlined at the call, a built-in loop's -- adds to
 // its caller's depth word, its low bit clear: n frames, and one level.
 func CallDepthAdd(n int64) int64 { return DepthFrames(n) + 1<<LevelIndexShift }
+
+// GenDepthAdd is what a native call that resumes a generator and makes n
+// frames adds to its caller's depth word with DepthGens and DepthEntered
+// set: CallDepthAdd(n), the latter clear.
+func GenDepthAdd(n int64) int64 { return CallDepthAdd(n) - DepthEntered }
 
 // Bounds are how deep a run's native calls go, which depends on how deep
 // the VM's frames were where Go entered the code, and which Go sets before
@@ -1785,11 +1801,13 @@ const (
 	// LevelDepth is the level's depth word (DepthWord): its frame depth
 	// as the interpreter counts it, DepthShift bits up; its index among
 	// its run's levels -- 0 for the run's own, its caller's past one for a
-	// native call's callee -- LevelIndexShift bits up; and the low bit set
-	// where Go, or the handlers' bridge, entered the code (a run's
-	// level). The core slot's number word, which every entry writes -- a
+	// native call's callee -- LevelIndexShift bits up; whether a
+	// generator's resumption is among those levels up to it (DepthGens);
+	// and the low bit set where Go, or the handlers' bridge, entered the
+	// code (a run's level). The core slot's number word, which every entry writes -- a
 	// call entry from the word its caller passes it (mir's depth
-	// register): the caller's, its low bit clear, plus CallDepthAdd; a
+	// register): the caller's, its low bit clear, plus CallDepthAdd, or a
+	// resumption's, DepthGens set; a
 	// call in tail position's the frame's; Go's entry its own. The
 	// handlers read it without the level's code (CoreAt). Go finds the
 	// level that left native code among its run's by its index, which no

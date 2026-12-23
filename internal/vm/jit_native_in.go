@@ -231,7 +231,7 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 		switch {
 		case idx < root || jitLevelOf(ctx).Live() != abi.LiveCall:
 			return jitInNested
-		case s.regGens && r.jitRegGensIn(root, idx):
+		case r.jitRegGensIn(root, idx, r.jitHeaderWord(ctx, abi.LevelDepth)):
 			return jitInGens
 		case cl == nil || cl.closureCode.reg == nil || cl.closureCode.reg.typed:
 			return jitInTyped

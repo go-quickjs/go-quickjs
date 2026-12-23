@@ -340,6 +340,7 @@ func TestFieldsAndLoads(t *testing.T) {
 		{func(a *Asm) { a.Stxr(17, 16, 2) }, []uint32{0xC8117C50}},
 		{func(a *Asm) { a.AndImm(1, 2, 0xFF, true) }, []uint32{0x92401C41}},
 		{func(a *Asm) { a.TstImm(3, 0x8000, false) }, []uint32{0x7211007F}},
+		{func(a *Asm) { a.OrImm(1, 2, 3, true) }, []uint32{0xB2400441}},
 		{func(a *Asm) { a.AndImm(1, 2, 0x12345, true) }, []uint32{0xD28468BB, 0xF2A0003B, 0x8A1B0041}},
 	} {
 		var a Asm

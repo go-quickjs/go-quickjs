@@ -629,8 +629,8 @@ func (g *nativeGen) levelEnd() {
 // entered that Go has not taken over below it, the level the run's own --
 // the loop's top frame's, its window the context's Base's -- or a native
 // callee's level of it, on top, its window the one the call of Go's
-// routine wrote (the context's Locals), with no generator function's
-// level from it down to the run's (jitLevelGens), of a closure whose
+// routine wrote (the context's Locals), with no generator's
+// resumption from it down to the run's (its depth word's abi.DepthGens), of a closure whose
 // register code is not typed, and the loop's top frame's Go frame made. A
 // level whose function makes calls in tail position is taken as any other:
 // its frame given to another function's code natively has that function's
@@ -670,17 +670,18 @@ func (g *nativeGen) jitLevel(failEarly Label) {
 	g.ownWindow(RSI)
 	a.Jcc(CondE, root)
 	// A native callee's level on top: no generator's resumption among the
-	// levels from it down to the run's (jitLevelGens), its closure's
-	// register code not typed.
-	g.jitLevelGens(failEarly)
-	// Its closure, its frame's core's (abi.CoreAt): the level runs on top,
-	// its frame ending at the stack's top. R8 the runtime again.
-	a.Load(R8, R10, ncRT)
+	// levels from it down to the run's, its closure's register code not
+	// typed. Both by its frame's core (abi.CoreAt): the level runs on top,
+	// its frame ending at the stack's top.
 	g.levelEndAt(R11, RSI, R8)
 	// Its depth, its core's (abi.LevelDepth): the interpreter's count of
 	// its frame, as its native caller gave it -- past the run's, the
 	// frames of the calls inlined below it and a built-in loop's frame.
+	// Its low bits say whether a generator's resumption is among the levels
+	// (abi.DepthGens), as vm's jitRegGensIn asks: failEarly, Go's call.
 	a.Load(RDX, R11, coreNum)
+	a.TestImm(RDX, abi.DepthGens, false)
+	a.Jcc(CondNE, failEarly)
 	a.ShiftImm(Shr, RDX, abi.DepthShift, true)
 	a.Load(R11, R11, coreRef)
 	a.Op(Test, R11, R11, true)
@@ -1095,50 +1096,6 @@ func (g *nativeGen) bridgeTop(dst, tmp, rt Reg) {
 	a.Load(dst, dst, off("jitState.bridges"))
 	a.Op(Add, dst, tmp, true)
 	a.Lea(dst, dst, -size("jitBridgeEntry"))
-}
-
-// jitLevelGens is jitLevel's check that no level of the run whose context
-// is RDI, from the native callee's level on top down to the run's own,
-// may be a generator's resumption (vm's jitRegGensIn), failEarly where one
-// may: where a link has had a generator entry (jitState's regGens, R9 the
-// jitState), each level's closure, its frame's core's (abi.CoreAt), a
-// generator function's. The levels are found by their frame records: the
-// top's frame ends at the stack's top (levelEndAt) and its window is the
-// context's Locals; each level's caller's frame ends at the level's
-// window, below which its record names the caller's window -- down to the
-// run's own, the context's Base's. A window below it is a breach of the
-// records: failEarly, Go's call. It uses RCX, RSI, R8 and R11, R10 the
-// native context.
-func (g *nativeGen) jitLevelGens(failEarly Label) {
-	a := g.a
-	walk, skip, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.LoadU8(R11, R9, off("jitState.regGens"))
-	a.Op(Test, R11, R11, false)
-	a.Jcc(CondE, done)
-	a.Load(R8, R10, ncRT)
-	g.levelEndAt(RSI, R11, R8)
-	a.Load(RCX, RDI, abi.OffLocals)
-	a.Load(R8, RDI, abi.OffBase)
-	a.ShiftImm(Shl, R8, 4, true)
-	a.AddMem(R8, RDI, abi.OffStackBase)
-	a.Bind(walk)
-	a.Op(Cmp, RCX, R8, true)
-	a.Jcc(CondE, done)
-	a.Jcc(CondB, failEarly)
-	a.Load(R11, RSI, coreRef)
-	a.Op(Test, R11, R11, true)
-	a.Jcc(CondE, skip)
-	a.Load(R11, R11, off("closure.fn"))
-	a.LoadU8(R11, R11, off("Function.Generator"))
-	a.Op(Test, R11, R11, false)
-	a.Jcc(CondNE, failEarly)
-	a.Bind(skip)
-	// The caller's: its frame's end this level's window, its window the
-	// record's (the second slot's pointer word).
-	a.MovRR(RSI, RCX)
-	a.Load(RCX, RCX, -8)
-	a.Jmp(walk)
-	a.Bind(done)
 }
 
 // coreNum and coreRef are the displacements of a level's core's words --

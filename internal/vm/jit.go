@@ -351,10 +351,11 @@ type jitTestConfig struct {
 	// unwinding and a call of Go's put-off frames make frames of, to check
 	// them against the contexts': the package's tests' runtimes'.
 	chainCheck func(r *Runtime, root int, chain []jitChainLevel)
-	// levelsCheck, if set, is given what a count of the levels between a
-	// run's and a level's made by their frame records answered
-	// (jitRegGensIn, regLevelsIn: what, jitLevelsGens, ...), to check it
-	// against the contexts': the package's tests' runtimes'.
+	// levelsCheck, if set, is given what a question of the levels between
+	// a run's and a level's answered -- by the level's depth word
+	// (jitRegGensIn), by their frame records (regLevelsIn): what,
+	// jitLevelsGens, ... --, to check it against the levels: the package's
+	// tests' runtimes'.
 	levelsCheck func(r *Runtime, what, root, idx int, e *jitRegEntry, got int)
 	// pinsCheck, if set, is called after each pin of a run's levels' code
 	// (jitRegPinLevel) and each unpin (jitGoUnpin), to check the order of
@@ -2023,11 +2024,6 @@ type jitState struct {
 	// read (jitRegMakeLazy).
 	regLazyLevels []jitRegLevel
 	regLazyFrames []*frame
-	// regGens says a register function's link has had a generator entry
-	// (jitLink's gen): only then may a native callee's level be a
-	// generator's resumption, which a call of Go makes the frames of at
-	// once (jitRegGensIn).
-	regGens bool
 	// regRoom is the most slots any register code compiled takes past its
 	// window (jitRegEntry's scratch and frame), which the contexts' StackEnd
 	// leaves below the VM's stack's end (jitStackEnd): a native call of
@@ -2414,7 +2410,7 @@ type jitState struct {
 	// (jitRegWalk).
 	regCodes []*jitRegEntry
 	// chainScratch is the levels a count of them between a run's and a
-	// level's walks (jitRegGensIn, regLevelsIn), and the lazy frames' and
+	// level's walks (regLevelsIn), and the lazy frames' and
 	// an unwinding's chain (jitRegMakeLazy, jitRegUnwindLevelsTo), which
 	// take it while they read their chain, kept for the next. Past the
 	// fields the handlers read.

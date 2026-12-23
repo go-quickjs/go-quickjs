@@ -120,8 +120,9 @@ func jitWalkRoot(s *jitState) int {
 // its caller's operands' first and not past the stack's top; its header's
 // closure (abi.LevelClosure) one of the function its code was compiled
 // from; its depth word (abi.LevelDepth) its caller's past the frames the
-// call makes and one level, its low bit clear; and the view Go has of it,
-// where it has one, the level's window, operands' first and code.
+// call makes and one level, its low bit clear, saying a generator is among
+// the levels (abi.DepthGens) where one is; and the view Go has of it, where
+// it has one, the level's window, operands' first and code.
 func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
 	return jitWalkCheckRunN(r, i, n, len(r.stack), 0)
 }
@@ -192,6 +193,23 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int) erro
 			return math.Float64bits(r.stack[core].num), true
 		}
 		return 0, false
+	}
+	// The depth word by the code's layout, a generator's level's too.
+	headerDepth := func(stack uintptr, e *jitRegEntry, ctx *abi.Context) (uint64, bool) {
+		if e == nil || e.code == nil {
+			return 0, false
+		}
+		f := e.code.Frame()
+		p := (*uint64)(nil)
+		if ctx != nil && jitLevelOf(ctx).Code()&abi.CodeKept != 0 && jitExpanded(ctx, f) {
+			p = jitHeaderIn(ctx, f, abi.LevelDepth)
+		} else if si, ok := r.jitStackIndex(stack); ok {
+			p = jitStackHeaderAt(r, si, f, abi.LevelDepth)
+		}
+		if p == nil {
+			return 0, false
+		}
+		return *p, true
 	}
 	// The functions of the last few entries met, read of their keys once
 	// (depthWord says why): a recursion's levels are of one entry.
@@ -306,6 +324,20 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int) erro
 						}
 					}
 				}
+			}
+		}
+		// Whether a generator's resumption is among the run's levels up to
+		// it (abi.DepthGens): its own code a generator's, or its caller's
+		// word says so, where that is not the run's own level.
+		if p, ok := headerDepth(l.region, l.e, curCtx); ok {
+			want, known := gen, true
+			if !gen && w.window != root {
+				var q uint64
+				q, known = headerDepth(w.stack, w.e, nil)
+				want = q&abi.DepthGens != 0
+			}
+			if got := p&abi.DepthGens != 0; known && got != want {
+				return fmt.Errorf("run %d, level at %d (%s): depth word %#x says a generator among the levels %v, want %v", i, at, name, p, got, want)
 			}
 		}
 		l = jitScanLevel{region: w.stack, window: w.window, e: w.e}

@@ -6338,9 +6338,9 @@ code now (`jitRegCodeNow`):
   `this.nodes.indexOf(child)`, had left native code 10,400 times in every
   Web Tooling tool's process, Babel's `newFn`'s `fn.apply(this,
   arguments)` 24,700 times a run (`JITTailGiven`, `-jitreport`).
-  Levels among which a generator's resumption may be, each with its next's
-  frame below its own, are all given frames for the call (`jitRegGensIn`,
-  asked only once a link has had a generator entry, `regGens`): the
+  Levels among which a generator's resumption is, with its next's frame
+  below its own, are all given frames for the call (`jitRegGensIn`, by the
+  calling level's depth word, `abi.DepthGens`): the
   levels and frames on stacks of the state's (`regNestLevels`), allocated
   by none. A derived construction's level, and a super()'s parent's, as
   `runFD` makes a construction's: its new.target, and for a derived
@@ -9504,9 +9504,8 @@ bridge entered, which calls on the native context that entered it, its
 frame that context's top frame, whose Go frame is counted made while the
 call is under way and made only where Go reads one (`In`'s
 `InFramed`). It is not typed code, a native callee of a level the bridge
-entered that Go has not taken over, or a native callee's with a generator function's level from
-it down to the run's, found by the levels' frame records where a link has
-had a generator entry (`jitLevelGens`). A level whose function makes
+entered that Go has not taken over, or a native callee's with a generator's resumption from it
+down to the run's, as its depth word says (`abi.DepthGens`). A level whose function makes
 calls in tail position may call so too: a frame given to another
 function's code natively has that function's header, which `jitLevel`
 reads its closure from (docs/calls.md). A callee's runs count toward its compile as any call's do

@@ -230,8 +230,7 @@ func (s *jitState) regFreeHint(fn *bytecode.Function) int {
 // regSet has native callers call e's code through l: its call entry, and
 // the room its frame takes past the VM's stack's top, which a call checks
 // (abi.Encoding's LinkFrame) -- never less than any code it had took; a
-// generator's steps its generator entry, from which on s's native callees
-// may be generators' resumptions (jitState's regGens).
+// generator's steps its generator entry.
 func (l *jitLink) regSet(s *jitState, e *jitRegEntry) {
 	l.setCode(e.code)
 	if l.entry != 0 {
@@ -255,9 +254,6 @@ func (l *jitLink) regSet(s *jitState, e *jitRegEntry) {
 		// StackEnd before any native caller calls it.
 		s.regRoom = room
 		s.rt.jitStackRoom()
-	}
-	if l.gen != 0 {
-		s.regGens = true
 	}
 }
 
@@ -3058,8 +3054,8 @@ func (r *Runtime) jitRegRootOf(idx int) int {
 // (regLevelsOf). Making and pinning every level's frame at each call had
 // cost a call of Go from deep in a recursion of native calls work for each
 // level: EarleyBoyer's, two dozen levels deep, about a fifth of its time.
-// Levels a generator's resumption may be among, which have two frames each,
-// are given theirs now (jitRegGoCallLevels). A call that threw, or after
+// Levels a generator's resumption is among, which has two frames, are given
+// theirs now (jitRegGoCallLevels). A call that threw, or after
 // which the level's code is invalid, Go finishes at the exit native code
 // then takes (regPending), once the callee levels have left native code
 // (jitRegUnwind).
@@ -3069,11 +3065,12 @@ func (r *Runtime) jitRegGoCallNested(ctx *abi.Context, idx, root int) bool {
 		return false
 	}
 	s.regNestedCalls++
-	if s.regGens && r.jitRegGensIn(root, idx) {
+	depth := r.jitHeaderWord(ctx, abi.LevelDepth)
+	if r.jitRegGensIn(root, idx, depth) {
 		return r.jitRegGoCallLevels(ctx, idx, root)
 	}
 	var n jitNestedCall
-	if !r.jitRegNestedBegin(idx, root, &n) {
+	if !r.jitRegNestedBeginAt(idx, root, depth, &n) {
 		return false
 	}
 	l, f := &n.l, n.f
@@ -3113,6 +3110,12 @@ type jitNestedCall struct {
 // made past the same depth, which Go's end of such a call makes its frame
 // at too (jitInEnd).
 func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
+	return r.jitRegNestedBeginAt(idx, root, r.jitHeaderWord(r.jit.ssaCtxs[idx], abi.LevelDepth), n)
+}
+
+// jitRegNestedBeginAt is jitRegNestedBegin where the level's depth word is
+// known, depth.
+func (r *Runtime) jitRegNestedBeginAt(idx, root int, depth uint64, n *jitNestedCall) bool {
 	s := r.jit
 	run := &s.regRuns[root]
 	rpc, _ := jit.CallPC(s.ssaCtxs[root])
@@ -3141,7 +3144,7 @@ func (r *Runtime) jitRegNestedBegin(idx, root int, n *jitNestedCall) bool {
 	if s.jitInLoopBelow(idx) != 0 {
 		loop = r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop)
 	}
-	r.jitRegNestedEnter(idx, root, n, r.jitHeaderWord(s.ssaCtxs[idx], abi.LevelDepth), loop)
+	r.jitRegNestedEnter(idx, root, n, depth, loop)
 	return true
 }
 
@@ -3232,26 +3235,22 @@ func (r *Runtime) jitRegNestedEndPin(n *jitNestedCall, root int, pin bool) {
 // jitRegGensIn reports whether a level of the native calls past the run
 // in context root, up to the level in context idx, is a generator's
 // resumption (jitRegGenLevel), which has a frame of its next's below its
-// own: the levels as their frame records name them (jitRegChain).
-func (r *Runtime) jitRegGensIn(root, idx int) bool {
-	s := r.jit
-	gens := false
-	s.chainScratch = r.jitRegChain(root, s.chainScratch[:0])
-	for _, x := range s.chainScratch {
-		if x.ctx > idx {
-			break
-		}
-		c := s.ssaCtxs[x.ctx]
-		if g := jitGenLevel(c, r.jitCtxClosure(c), abi.ExitHost); g != nil && g.reg {
-			gens = true
-			break
-		}
+// own and its registers, and so where its record lies, elsewhere than its
+// window: as the level's own depth word, depth, says (abi.DepthGens), which
+// native code made from its caller's, with no walk of the levels.
+func (r *Runtime) jitRegGensIn(root, idx int, depth uint64) bool {
+	if r.jitTest.levelsCheck != nil {
+		r.jitRegGensTold(root, idx, depth)
 	}
-	clear(s.chainScratch)
-	if h := r.jitTest.levelsCheck; h != nil {
-		h(r, jitLevelsGens, root, idx, nil, jitBoolCount(gens))
-	}
-	return gens
+	return depth&abi.DepthGens != 0
+}
+
+// jitRegGensTold tells the tests' levelsCheck what jitRegGensIn answers,
+// out of line: asked at every call of Go of a native callee's.
+//
+//go:noinline
+func (r *Runtime) jitRegGensTold(root, idx int, depth uint64) {
+	r.jitTest.levelsCheck(r, jitLevelsGens, root, idx, nil, jitBoolCount(depth&abi.DepthGens != 0))
 }
 
 // jitBoolCount is b as a count, 1 or 0, for levelsCheck.
@@ -3387,8 +3386,8 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	// its own.
 	chain := r.jitRegChain(lz.root, s.chainScratch[:0])
 	// The scratch is this chain's while its levels are made: a count of
-	// levels they make meanwhile (jitRegGensIn, regLevelsIn) takes one of
-	// its own rather than writing over the chain read here.
+	// levels they make meanwhile (regLevelsIn) takes one of its own rather
+	// than writing over the chain read here.
 	s.chainScratch = nil
 	// The call level i makes: the state its callee's record names, made
 	// at i's window and operands' first.
@@ -4262,7 +4261,7 @@ func (r *Runtime) jitRegTopFits(idx, k int) (*jitRegEntry, bool) {
 	if ce == nil || ce.code == nil || r.stopped != nil || tcl == nil || ccl == nil || tcl.fn.Generator || ccl.fn.Generator {
 		return nil, false
 	}
-	if s.regGens && r.jitRegGensIn(idx, k) {
+	if r.jitRegGensIn(idx, k, r.jitHeaderWord(t, abi.LevelDepth)) {
 		return nil, false
 	}
 	return ce, true
@@ -4827,8 +4826,7 @@ func (r *Runtime) jitRegBuiltinPutOffMade(run *abi.Context, root int, rootWin ui
 	d := int(abi.DepthOf(depth))
 	rr := &s.regRuns[root]
 	idx := l.ctx
-	if rr.e == nil || rr.e.code == nil || rr.c == nil || d <= r.frameDepth ||
-		s.regGens && !r.jitRegNoGensBelow(l.wb, rootWin, idx-root) {
+	if rr.e == nil || rr.e.code == nil || rr.c == nil || d <= r.frameDepth || r.jitRegGensIn(root, idx, depth) {
 		return false, false
 	}
 	// A call in tail position past the depth at which the interpreter
@@ -5059,14 +5057,13 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		return false
 	}
 	l := &n.l
-	e, wb, idx := l.e, l.wb, l.ctx
-	k := idx - root
+	e, idx := l.e, l.ctx
 	for len(s.ssaCtxs) <= idx {
 		if !r.jitGrowContexts() {
 			return false
 		}
 	}
-	if s.regGens && !r.jitRegNoGensBelow(wb, rootWin, k) {
+	if r.jitRegGensIn(root, idx, depth) {
 		// A generator's level among those between, which its own way
 		// makes (jitRegGoCallLevels).
 		return false
@@ -5336,31 +5333,6 @@ func closureObject(cl *closure, at uintptr) *Object {
 		return nil
 	}
 	return &(*scriptFuncObject)(unsafe.Add(unsafe.Pointer(cl), -int(unsafe.Offsetof(scriptFuncObject{}.cl)))).Object
-}
-
-// jitRegNoGensBelow reports whether the k levels from the one whose window
-// is at index wb down to the run's, whose window is at root, are each a
-// native call's level of a function that is no generator, by their frame
-// records (jitRegWalk), as jitRegGensIn asks of their views: a
-// generator's resumption's record lies elsewhere, where the walk does not
-// find it, and the walk then reports false too.
-func (r *Runtime) jitRegNoGensBelow(wb int, root uintptr, k int) bool {
-	for range k {
-		w, ok := r.jitRegWalk(wb)
-		if !ok || w.e == nil {
-			return false
-		}
-		if fn := w.e.key.Value(); fn == nil || fn.Generator {
-			return false
-		}
-		if w.window == root {
-			return true
-		}
-		if wb, ok = r.jitStackIndex(w.window); !ok {
-			return false
-		}
-	}
-	return false
 }
 
 // jitNestedArith answers a native callee's arithmetic without making its
