@@ -231,8 +231,10 @@ compiled differently, never refused.
   had no typed code.
 - **Sites past 65,535.** A function with more property, global or literal
   sites than 16 bits number is compiled again with its sites shared by key
-  (`site16`, `siteKey`): two instructions of one kind and one name share an
-  entry, which serves both as a polymorphic site does.
+  (`site16`, `siteKey`): two instructions of one operation and one name
+  share an entry, which serves both as a polymorphic site does. Two
+  operations never do, since what one leaves in the entry may be more than
+  the other is allowed: a private method may be read and not written.
 - **Names past 65,535.** Only cold operations and miss paths read a name,
   so a name past 16 bits is the operand `RNameFar`, and `RegCode.FarNames`,
   by the instruction's pc, holds its index.

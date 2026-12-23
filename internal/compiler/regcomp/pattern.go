@@ -151,7 +151,7 @@ func (g *gen) storeLeaf(id *ast.Ident, v int, declaring bool) {
 		}
 	case ResGlobalVar:
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite(bytecode.RSetGlobal, g.strictMark(), id.Name))), id.Name)
 	case ResGlobalLexInit, ResModuleLexInit:
 		g.lexInit(res.Kind, id.Name, v, int(id.Start))
 	case ResIgnore:
@@ -267,7 +267,7 @@ func (g *gen) objectPattern(pat *ast.ObjectPattern, v int, declaring bool) {
 		if key >= 0 {
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(val), r16(v), r16(key)))
 		} else {
-			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(val), r16(v), g.propSite(bytecode.OpGetProp, g.nameIdx(name))))
+			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(val), r16(v), g.propSite(bytecode.RGetProp, g.nameIdx(name))))
 		}
 		g.storeRef(l, val, declaring)
 		g.top = mark

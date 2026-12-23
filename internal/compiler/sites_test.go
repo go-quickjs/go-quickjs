@@ -1,0 +1,90 @@
+package compiler
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
+
+// siteOf is the cache site instruction pc of rc names, by its 16-bit
+// operand or in its Aux, and the operation that has it; ok is false for an
+// instruction of none.
+func siteOf(rc *bytecode.RegCode, pc int) (site uint32, op bytecode.ROp, ok bool) {
+	w := rc.Code[pc]
+	switch op = w.Op(); op {
+	case bytecode.RGetPropNext:
+		// get_prop, followed by another.
+		return uint32(w.C()), bytecode.RGetProp, true
+	case bytecode.RGetGlobalInstanceOf:
+		// get_global, followed by instanceof.
+		return uint32(w.C()), bytecode.RGetGlobal, true
+	case bytecode.RGetProp, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI,
+		bytecode.RCharCodeAt, bytecode.RGetGlobal, bytecode.RSetGlobal, bytecode.RCheckGlobalRef,
+		bytecode.RNewObject, bytecode.RNewObjectLit, bytecode.RNewArrayK:
+		return uint32(w.C()), op, true
+	case bytecode.RGetPrivate, bytecode.RSetPrivate:
+		return rc.Aux[pc] >> 16, op, true
+	case bytecode.RInstanceOf, bytecode.RSetIndex, bytecode.RDefineIndex:
+		return rc.Aux[pc], op, true
+	}
+	return 0, 0, false
+}
+
+// Where a function has more cache sites than 16 bits number and its
+// instructions share them, no two operations have one: what one leaves in
+// a site's entry the other need not be allowed.
+func TestSharedSitesAreOneOperations(t *testing.T) {
+	t.Parallel()
+	const uses = `
+		o.a; o.a = 1; o.a += 1; o.a++; o.a += v; o.a(); (0, o).a(); o.b.a.b; o.charCodeAt(v); o.charCodeAt; o.charCodeAt(1);
+		o.charCodeAt += v; a; a = 1; a = f(); a(); a instanceof f; o[v] = 1; o instanceof f; o.#a; o.#a = 1; o.#a(); o.#a++;
+		({}); ({ a: 1 }); ({ a: 1, b: 2 }); [1, 2]; ({ [v]: 1 }); ({ a: 1, a() {} });`
+	for _, c := range []struct {
+		name, src string
+		shares    bool
+	}{
+		{"each its own", uses + uses, false},
+		{"shared", strings.Repeat("o.a;", 66000) + uses + uses, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			fn := regFunctions(t, "class C { #a; big(o, f, v) {"+c.src+"} }")["big"]
+			if fn == nil || fn.RegCode() == nil {
+				t.Fatal("big has no register code")
+			}
+			rc := fn.RegCode()
+			ops := map[uint32]bytecode.ROp{}
+			seen := map[bytecode.ROp]bool{}
+			shares := false
+			for pc := range rc.Code {
+				s, op, ok := siteOf(rc, pc)
+				if !ok {
+					continue
+				}
+				seen[op] = true
+				if s == 0 || int(s) >= len(rc.SiteName) {
+					t.Fatalf("%s at %d has site %d of %d", op, pc, s, len(rc.SiteName)-1)
+				}
+				was, dup := ops[s]
+				if dup && was != op {
+					t.Errorf("site %d is %s's and %s's", s, was, op)
+				}
+				shares = shares || dup
+				ops[s] = op
+			}
+			if shares != c.shares {
+				t.Errorf("instructions share a site: %v, want %v", shares, c.shares)
+			}
+			for _, op := range []bytecode.ROp{
+				bytecode.RGetProp, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI,
+				bytecode.RCharCodeAt, bytecode.RGetGlobal, bytecode.RSetGlobal, bytecode.RCheckGlobalRef, bytecode.RNewObject, bytecode.RNewObjectLit,
+				bytecode.RNewArrayK, bytecode.RGetPrivate, bytecode.RSetPrivate, bytecode.RInstanceOf, bytecode.RSetIndex, bytecode.RDefineIndex,
+			} {
+				if !seen[op] {
+					t.Errorf("no %s", op)
+				}
+			}
+		})
+	}
+}

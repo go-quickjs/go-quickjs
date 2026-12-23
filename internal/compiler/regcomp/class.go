@@ -43,7 +43,7 @@ func (g *gen) setProp(o, v int, name string) {
 		g.setIndex(o, k, v)
 		return
 	}
-	g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, g.nameIdx(name))))
+	g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.RSetProp, g.nameIdx(name))))
 }
 
 // setIndex emits o[k] = v, k a register.
@@ -201,7 +201,7 @@ func (g *gen) specialGet(s sref, dst int) int {
 		g.far(g.cold(bytecode.RSuperGet, d, int(g.name16(s.name)), 0), s.name)
 	default:
 		g.at(s.pos)
-		g.privateAux(g.emit(bytecode.MakeR(bytecode.RGetPrivate, 0, r16(d), r16(s.obj), r16(s.key))), s)
+		g.privateAux(bytecode.RGetPrivate, g.emit(bytecode.MakeR(bytecode.RGetPrivate, 0, r16(d), r16(s.obj), r16(s.key))), s)
 	}
 	return d
 }
@@ -216,16 +216,16 @@ func (g *gen) specialSet(s sref, v, pos int) {
 	case s.super:
 		g.far(g.cold(bytecode.RSuperSet, v, int(g.name16(s.name)), 0), s.name)
 	default:
-		g.privateAux(g.emit(bytecode.MakeR(bytecode.RSetPrivate, 0, r16(s.obj), r16(v), r16(s.key))), s)
+		g.privateAux(bytecode.RSetPrivate, g.emit(bytecode.MakeR(bytecode.RSetPrivate, 0, r16(s.obj), r16(v), r16(s.key))), s)
 	}
 }
 
-// privateAux is a private member's read's or write's Aux: a cache site of
-// its own in the high 16 bits, the name, with its #, for the errors in
-// the low.
-func (g *gen) privateAux(pc int, s sref) {
+// privateAux is the Aux of op, a private member's read or write: a cache
+// site of its own in the high 16 bits, the name, with its #, for the
+// errors in the low.
+func (g *gen) privateAux(op bytecode.ROp, pc int, s sref) {
 	name := "#" + s.m.Property.(*ast.PrivateName).Name
-	g.aux(pc, uint32(g.site16(siteKey{kind: "private", name: g.nameIdx(name)}))<<16|uint32(g.name16(name)))
+	g.aux(pc, uint32(g.site16(siteKey{op: op, name: g.nameIdx(name)}))<<16|uint32(g.name16(name)))
 	g.far(pc, name)
 }
 
@@ -402,7 +402,7 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 	}
 	prototype := func() int {
 		p := g.alloc()
-		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(p), r16(ctor), g.propSite(bytecode.OpGetProp, g.nameIdx("prototype"))))
+		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(p), r16(ctor), g.propSite(bytecode.RGetProp, g.nameIdx("prototype"))))
 		return p
 	}
 	fieldInit := func() {

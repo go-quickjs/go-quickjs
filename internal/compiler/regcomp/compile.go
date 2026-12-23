@@ -1179,14 +1179,18 @@ func (g *gen) site(name uint32) uint32 {
 const errSites = "a site past 16 bits"
 
 // siteKey is what a site an instruction's 16-bit operand names is shared
-// by, where a function has more sites than 16 bits number: the kind of
-// cache, the name it answers for, and for a literal its keys or its
-// constants. Two instructions of one key keep the same entries -- a
-// shape's answer for that kind and name, a literal's room and final shape
-// for its keys, its constants' array -- so that one site serves both, as
-// a polymorphic one.
+// by, where a function has more sites than 16 bits number: the operation,
+// with the operand that says what it does where one does (x), the name it
+// answers for, and for a literal its keys or its constants. Two
+// instructions of one key keep the same entries -- a shape's answer for
+// that operation and name, a literal's final shape for its keys, its
+// constants' array -- so that one site serves both, as a polymorphic one.
+// Two operations never share a site, whatever they have in common: what
+// one leaves in the entry the other need not be allowed, as a private
+// method, which may be read, may not be written.
 type siteKey struct {
-	kind string
+	op   bytecode.ROp
+	x    uint8
 	name uint32
 	keys string
 }
@@ -1223,13 +1227,10 @@ func (g *gen) site16Plain(name uint32) uint16 {
 	return uint16(s)
 }
 
-// propSite is the cache site of a read (get_prop), a method's read
-// (get_prop_this) or a store (set_prop), op, of the name with index name.
-func (g *gen) propSite(op bytecode.Op, name uint32) uint16 {
-	if !g.shareSites {
-		return g.site16Plain(name)
-	}
-	return g.site16(siteKey{kind: op.String(), name: name})
+// propSite is the cache site of op, an operation on the property of the
+// name with index name.
+func (g *gen) propSite(op bytecode.ROp, name uint32) uint16 {
+	return g.site16(siteKey{op: op, name: name})
 }
 
 func (g *gen) nameIdx(name string) uint32 {
@@ -2851,7 +2852,7 @@ func (g *gen) ident(n *ast.Ident, dst int) int {
 	case ResGlobal:
 		d := g.dest(dst)
 		g.at(int(n.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RGetGlobal, 0, r16(d), g.name16(n.Name), g.globalSite("RGetGlobal", n.Name))), n.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RGetGlobal, 0, r16(d), g.name16(n.Name), g.globalSite(bytecode.RGetGlobal, 0, n.Name))), n.Name)
 		return d
 	case ResCallee:
 		return g.place(regCallee, dst)
@@ -2890,10 +2891,10 @@ func (g *gen) typeofOperand(e ast.Expr) int {
 	return d
 }
 
-// globalSite is a cache site of a global's read or write, which keeps no
-// name of the site table's.
-func (g *gen) globalSite(kind string, name string) uint16 {
-	return g.site16(siteKey{kind: kind, name: g.nameIdx(name)})
+// globalSite is a cache site of op, a global's read, check or write, a
+// strict one's X among them, whose operand names the global.
+func (g *gen) globalSite(op bytecode.ROp, x uint8, name string) uint16 {
+	return g.site16(siteKey{op: op, x: x, name: g.nameIdx(name)})
 }
 
 var binOps = [ast.OpCount]bytecode.Op{
@@ -3669,25 +3670,25 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, keep bool) int {
 				ok := g.alloc()
 				g.at(int(id.Start))
 				name := g.name16(id.Name)
-				g.far(g.emit(bytecode.MakeR(bytecode.RCheckGlobalRef, 0, r16(ok), name, g.globalSite("check_global_ref", id.Name))), id.Name)
+				g.far(g.emit(bytecode.MakeR(bytecode.RCheckGlobalRef, 0, r16(ok), name, g.globalSite(bytecode.RCheckGlobalRef, 0, id.Name))), id.Name)
 				v := g.kept(g.expr(value, -1), keep)
 				g.at(int(id.Start))
 				g.far(g.emit(bytecode.MakeR(bytecode.RAssertResolved, 0, r16(ok), name, 0)), id.Name)
-				g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), name, g.globalSite("RSetGlobal", id.Name))), id.Name)
+				g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), name, g.globalSite(bytecode.RSetGlobal, g.strictMark(), id.Name))), id.Name)
 				return v
 			}
 			strict = bytecode.RSetGlobalAsk
 		}
 		v := g.kept(g.expr(value, -1), keep)
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict|g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict|g.strictMark(), r16(v), g.name16(id.Name), g.globalSite(bytecode.RSetGlobal, strict|g.strictMark(), id.Name))), id.Name)
 		return v
 	case ResGlobalVar:
 		// A var's store: the var exists, and the store is set_global's
 		// whatever the code's strictness.
 		v := g.expr(value, -1)
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite(bytecode.RSetGlobal, g.strictMark(), id.Name))), id.Name)
 		return v
 	case ResGlobalLexInit, ResModuleLexInit:
 		v := g.expr(value, -1)
@@ -3855,7 +3856,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		if t.Computed {
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(cur), r16(o), r16(k)))
 		} else {
-			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.OpGetProp, name)))
+			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.RGetProp, name)))
 		}
 		v := g.operate(bop, op, nil, n.Value, cur, cur, int(n.Start))
 		g.at(int(n.Start))
@@ -3914,7 +3915,7 @@ func (g *gen) addProp(m *ast.Member, value ast.Expr, imm int32, pos int) bool {
 		v = g.expr(value, -1)
 	}
 	g.at(pos)
-	site := g.site16(siteKey{kind: "add_prop", name: g.nameIdx(name)})
+	site := g.propSite(op, g.nameIdx(name))
 	if op == bytecode.RAddProp {
 		g.emit(bytecode.MakeR(op, 0, r16(o), r16(v), site))
 	} else {
@@ -4020,7 +4021,7 @@ func (g *gen) readForWrite(id *ast.Ident, dst int) int {
 		g.emit(bytecode.MakeRBC(bytecode.RGetUpvalCheck, 0, r16(d), res.Index))
 	case ResGlobal:
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RGetGlobal, 0, r16(d), g.name16(id.Name), g.globalSite("RGetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RGetGlobal, 0, r16(d), g.name16(id.Name), g.globalSite(bytecode.RGetGlobal, 0, id.Name))), id.Name)
 	default:
 		g.fail("a compound assignment's read")
 	}
@@ -4058,7 +4059,7 @@ func (g *gen) storeValue(id *ast.Ident, v int) {
 	case ResGlobalVar:
 		// A var's store: set_global whatever the code's strictness.
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite(bytecode.RSetGlobal, g.strictMark(), id.Name))), id.Name)
 	case ResGlobalLexInit, ResModuleLexInit:
 		g.lexInit(res.Kind, id.Name, v, int(id.Start))
 	case ResGlobal:
@@ -4070,7 +4071,7 @@ func (g *gen) storeValue(id *ast.Ident, v int) {
 			strict = bytecode.RSetGlobalAsk
 		}
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict|g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict|g.strictMark(), r16(v), g.name16(id.Name), g.globalSite(bytecode.RSetGlobal, strict|g.strictMark(), id.Name))), id.Name)
 	case ResConstAssign:
 		g.assignConst(id)
 	case ResIgnore:
@@ -4137,7 +4138,7 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 		s := memberName(t)
 		name := g.nameIdx(s)
 		g.at(int(t.Start))
-		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.OpGetProp, name)))
+		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.RGetProp, name)))
 		return g.stepped(n, cur, step, keep, dst, func(v int) {
 			g.at(int(n.Start))
 			g.setProp(o, v, s)
@@ -4289,7 +4290,7 @@ func (g *gen) member(n *ast.Member, dst int) int {
 			g.code[pc] = bytecode.MakeR(bytecode.RGetPropNext, w.X(), w.A(), w.B(), w.C())
 		}
 	}
-	g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(d), r16(o), g.propSite(bytecode.OpGetProp, g.nameIdx(name))))
+	g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(d), r16(o), g.propSite(bytecode.RGetProp, g.nameIdx(name))))
 	return d
 }
 
@@ -4404,13 +4405,13 @@ func (g *gen) call(n *ast.Call, dst int) int {
 			g.specialCallee(c, w)
 		} else if recv >= 0 {
 			g.at(c.Property.Pos())
-			g.emit(bytecode.MakeR(bytecode.RGetMethodW, 0, r16(w), r16(recv), g.propSite(bytecode.OpGetPropThis, g.nameIdx(memberName(c)))))
+			g.emit(bytecode.MakeR(bytecode.RGetMethodW, 0, r16(w), r16(recv), g.propSite(bytecode.RGetMethodW, g.nameIdx(memberName(c)))))
 		} else if !c.Computed && g.inPlace(c.Object) {
 			// A receiver in a binding: get_method_w puts it in the window.
 			name := memberName(c)
 			o := g.expr(c.Object, -1)
 			g.at(c.Property.Pos())
-			g.emit(bytecode.MakeR(bytecode.RGetMethodW, 0, r16(w), r16(o), g.propSite(bytecode.OpGetPropThis, g.nameIdx(name))))
+			g.emit(bytecode.MakeR(bytecode.RGetMethodW, 0, r16(w), r16(o), g.propSite(bytecode.RGetMethodW, g.nameIdx(name))))
 		} else if g.into(c.Object, w+1); c.Computed {
 			k := g.expr(c.Property, -1)
 			g.at(c.Property.Pos())
@@ -4418,7 +4419,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 		} else {
 			name := memberName(c)
 			g.at(c.Property.Pos())
-			g.emit(bytecode.MakeR(bytecode.RGetMethod, 0, r16(w), r16(w+1), g.propSite(bytecode.OpGetPropThis, g.nameIdx(name))))
+			g.emit(bytecode.MakeR(bytecode.RGetMethod, 0, r16(w), r16(w+1), g.propSite(bytecode.RGetMethod, g.nameIdx(name))))
 		}
 		op = bytecode.RCallMW
 		if name, ok := propName(c); ok && !c.Computed {
@@ -4646,7 +4647,7 @@ func (g *gen) charCodeAt(n *ast.Call, dst int) (int, bool) {
 		return g.dest(dst), true
 	}
 	d := g.dest(dst)
-	site := g.propSite(bytecode.OpGetPropThis, g.nameIdx("charCodeAt"))
+	site := g.propSite(bytecode.RCharCodeAt, g.nameIdx("charCodeAt"))
 	g.at(n.TracePos())
 	at := g.emit(bytecode.MakeR(bytecode.RCharCodeAt, uint8(a), r16(d), r16(o), site))
 	g.stores = append(g.stores, pcI32{pc: at, v: int32(m.Property.Pos())})
@@ -4847,7 +4848,7 @@ func (g *gen) applyArgs(n *ast.Call, m *ast.Member, dst int) int {
 	w := g.window(3)
 	g.into(m.Object, w)
 	g.at(m.Property.Pos())
-	g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(w+1), r16(w), g.propSite(bytecode.OpGetProp, g.nameIdx("apply"))))
+	g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(w+1), r16(w), g.propSite(bytecode.RGetProp, g.nameIdx("apply"))))
 	g.into(n.Args[0], w+2)
 	d := dst
 	if d < 0 {
@@ -4981,7 +4982,7 @@ func (g *gen) object(n *ast.ObjectLit, dst int) int {
 	if h != 0 {
 		says = 1
 	}
-	at := g.emit(bytecode.MakeR(bytecode.RNewObject, says, r16(d), uint16(min(len(n.Props), limit16-1)), g.site16(siteKey{kind: "new_object"})))
+	at := g.emit(bytecode.MakeR(bytecode.RNewObject, says, r16(d), uint16(min(len(n.Props), limit16-1)), g.site16(siteKey{op: bytecode.RNewObject})))
 	if h != 0 {
 		g.objKeySpans = append(g.objKeySpans, objKeySpan{})
 		g.objKeysHash = append(g.objKeysHash, h)
@@ -5151,7 +5152,7 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 	g.at(n.Start)
 	var site uint16
 	if g.shareSites {
-		site = g.site16(siteKey{kind: "object_lit", keys: fmt.Sprint(g.objKeysFlat[start : start+uint32(np)])})
+		site = g.site16(siteKey{op: bytecode.RNewObjectLit, keys: fmt.Sprint(g.objKeysFlat[start : start+uint32(np)])})
 	} else {
 		site = g.site16Plain(0)
 	}
@@ -5173,7 +5174,7 @@ func (g *gen) array(n *ast.ArrayLit, dst int) int {
 		}
 		var site uint16
 		if g.shareSites {
-			site = g.site16(siteKey{kind: "array_k", keys: fmt.Sprint(elems)})
+			site = g.site16(siteKey{op: bytecode.RNewArrayK, keys: fmt.Sprint(elems)})
 		} else {
 			site = g.site16Plain(0)
 		}
