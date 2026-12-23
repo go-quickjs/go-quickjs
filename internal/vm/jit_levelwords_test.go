@@ -70,6 +70,38 @@ func TestJITNewTargetOfPlainCalls(t *testing.T) {
 		`m(50)`, `m(300)`, `m(1000)`, `m(3000)`)
 }
 
+// TestJITNewTargetOfArrowsByCode has calls that check their function by its
+// code (ssa.CallSite's ByCode) meet arrows of one code made in calls,
+// whose new.target is undefined, and in constructions, whose is the one
+// they captured: called where they were made, by another function, in
+// tail position and by a loop native code makes, and again after the other
+// kind. The check compared the code alone, and an arrow made in a
+// construction read undefined.
+func TestJITNewTargetOfArrowsByCode(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitLevelWordsAgree(t, `
+		function call(g, a) { return g(a) + '' }
+		function tail(g, a) { 'use strict'; return g(a) }
+		function F(o, k) {
+			const g = a => { let s = ''; for (let j = 0; j < 2; j++) s += j + a; return new.target === undefined ? s + 'u' : s + new.target.name }
+			o.own = g(k)
+			o.call = call(g, k)
+			o.tail = tail(g, k)
+			o.loop = [k, k + 1].map(x => new.target === undefined ? x : -x).join()
+		}
+		function NT() {}
+		const forms = [(o, i) => { F(o, i) }, (o, i) => { new F(o, i) }, (o, i) => { Reflect.construct(F, [o, i], NT) }]
+		function m(k, n) {
+			const o = {}, f = forms[k]
+			let s = ''
+			for (let i = 0; i < n; i++) { f(o, i); s += o.own + o.call + o.tail + o.loop }
+			return s.length + ':' + s.slice(-90)
+		}`, `m(0, 1000)`, `m(1, 1000)`, `m(0, 1000)`, `m(2, 1000)`, `m(1, 300)`, `m(0, 300)`)
+}
+
 // TestJITNewTargetBelowTop has constructed levels below the top when a
 // call of Go their callee made unwinds into them: C, constructed directly
 // and through D's and E's super(), calls helper natively, which calls

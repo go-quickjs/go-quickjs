@@ -3945,7 +3945,10 @@ A call of a closure that captures bindings checks the function the callee
 runs, in its environment and realm, not the object (`ssa.CallSite`'s
 `ByCode`), and gives the callee the closure it finds, as V8 checks a call's
 code: a callback made anew at each call of its maker is a new object, the
-same function. A call of a closure of one of the caller's own templates --
+same function. Of an arrow that reads its maker's new.target the check is of
+what it captured too (`MakersNewTarget`): native code gives one made in a call
+undefined, and one made in a construction, the same function, is Go's to call.
+A call of a closure of one of the caller's own templates --
 one its code makes, anew at each invocation -- in a caller that recurses
 (a call cache of its own code has met it) is checked by its code from the
 first compile (`jitRegMadeBy`), as V8's call feedback holds a closure's

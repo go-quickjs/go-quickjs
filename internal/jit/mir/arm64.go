@@ -4951,6 +4951,17 @@ func (c *a64Compiler) byCode(t *ssa.CallSite, next arm64.Label) {
 		c.a.Cmp(a64A, a64C, true)
 		c.a.BCond(arm64.NE, miss)
 	}
+	if t.MakersNewTarget {
+		// As amd64's: an arrow a construction made is Go's to call.
+		free := c.a.NewLabel()
+		c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Load(a64A, a64A, c.enc.ObjectExt+c.enc.ObjectData+8)
+		c.a.Load(a64A, a64A, c.enc.FuncExtra)
+		c.a.Cbz(a64A, free, true)
+		c.a.Load(a64A, a64A, c.enc.ExtraRare)
+		c.a.Cbnz(a64A, miss, true)
+		c.a.Bind(free)
+	}
 	c.a.Store(a64Ctx, abi.OffCallClosure, a64B)
 	c.a.Load(a64A, a64B, c.enc.ClosureUpvalues)
 	c.a.Store(a64Ctx, abi.OffCallUpvalues, a64A)

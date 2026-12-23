@@ -2399,6 +2399,13 @@ type CallSite struct {
 	// of its calls is a new object each time, the same function, as V8's
 	// calls check the function's code, not the closure.
 	ByCode, Env, Realm uintptr
+	// MakersNewTarget, with ByCode, says the function is an arrow that
+	// reads new.target, its maker's: undefined for one made in a call,
+	// which is what native code gives it, and for one made in a
+	// construction, a closure of the same code, what it captured, with
+	// which Go calls it. The check of the code checks that the closure
+	// captured none (abi.Encoding's ExtraRare).
+	MakersNewTarget bool
 	// Literal marks an object literal's object (ir.ObjectLiteral), the
 	// pool's, with Alloc: no function, no operands; or an array literal's
 	// (ir.ArrayLiteral), whose Argc operands are its elements -- none for

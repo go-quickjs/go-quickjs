@@ -225,6 +225,7 @@ var jitEncoding = abi.Encoding{
 	FuncExtra:          int32(unsafe.Offsetof(funcData{}.extra)),
 	ExtraLexThis:       int32(unsafe.Offsetof(funcExtra{}.lexThis)),
 	ExtraLexThisRef:    int32(unsafe.Offsetof(funcExtra{}.lexThisRef)),
+	ExtraRare:          int32(unsafe.Offsetof(funcExtra{}.rare)),
 	ThisBindingValue:   int32(unsafe.Offsetof(thisBinding{}.value)),
 	ThisBindingInit:    int32(unsafe.Offsetof(thisBinding{}.init)),
 	HintSlotSize:       int32(unsafe.Sizeof(jitHintSlot{})),

@@ -10711,6 +10711,20 @@ func (c *compiler) byCode(t *ssa.CallSite, next amd64.Label) {
 		c.cmpWord(scratchA, uint64(f.want))
 		c.a.Jcc(amd64.CondNE, miss)
 	}
+	if t.MakersNewTarget {
+		// An arrow a construction made, whose new.target it captured, is
+		// Go's to call.
+		free := c.a.NewLabel()
+		c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallCallee))
+		c.a.Load(scratchA, scratchA, c.enc.ObjectExt+c.enc.ObjectData+8)
+		c.a.Load(scratchA, scratchA, c.enc.FuncExtra)
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Jcc(amd64.CondE, free)
+		c.a.Load(scratchA, scratchA, c.enc.ExtraRare)
+		c.a.Op(amd64.Test, scratchA, scratchA, true)
+		c.a.Jcc(amd64.CondNE, miss)
+		c.a.Bind(free)
+	}
 	c.a.Store(regCtx, abi.OffCallClosure, scratchB)
 	c.a.Load(scratchA, scratchB, c.enc.ClosureUpvalues)
 	c.a.Store(regCtx, abi.OffCallUpvalues, scratchA)

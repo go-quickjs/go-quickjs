@@ -2661,6 +2661,12 @@ type Encoding struct {
 	// numbers, float64s, the next at that count less one.
 	RandomCount, RandomNumbers int32
 
+	// ExtraRare is, in what an arrow captured (FuncExtra), the pointer to
+	// what few functions have, the new.target of a construction it was made
+	// in among it: nil for one made in none (ssa.CallSite's
+	// MakersNewTarget).
+	ExtraRare int32
+
 	// An accessor property's value (ssa.OpAccessorIs) is a slot whose number
 	// word is Accessor and whose pointer word points to its pair: the
 	// getter's function object at AccessorGetter, the setter's at

@@ -2407,6 +2407,9 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		// realm the program keeps.
 		site.ByCode, site.Env, site.Realm = uintptr(unsafe.Pointer(cl.fn)), uintptr(unsafe.Pointer(cl.env)), uintptr(unsafe.Pointer(cl.realm))
 		site.Callee, site.Closure = 0, 0
+		// One made in a construction captured its new.target
+		// (jitRegTargetFree refuses it by its object).
+		site.MakersNewTarget = arrow && cl.fn.UsesNewTarget
 	}
 	if forward {
 		site.Argc, site.Forward, site.Apply = 2, true, uintptr(unsafe.Pointer(realm.applyFn))
