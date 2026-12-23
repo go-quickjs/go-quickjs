@@ -438,7 +438,8 @@ const (
 	// OpTypeIs is typeof x === the type Index says (ir.TypeNumber...),
 	// negated when Const.Bits is 1: told by x's word, and an object's
 	// class and [[IsHTMLDDA]]; an object of another class, a proxy, exits,
-	// Go telling it.
+	// Go telling it. ir.TypeReceiver asks whether x is an object at all,
+	// told by its word alone.
 	OpTypeIs // tagged -> bool
 	// OpCheckTrue exits unless its operand is true: strict mode's
 	// assert_resolved, after a check_global_ref Go made.

@@ -7305,8 +7305,17 @@ a run. An inlined accessor's window is its function, from a
 cell (`InlineSite`'s `FunctionCell`), the receiver and a setter's value, a
 getter's result the read's register. A construction's receiver is taken from
 the pool of the objects its code learned it makes, kept in a cell, in
-register 1, which is the result: the callee returns nothing or it
-(`returnsWindowReceiver`). Every state inside an inlined register callee
+register 1, which is the result unless the callee returns an object, a
+function or a proxy: what each of its returns gives is asked as the code
+runs, by its word alone and with no exit (`constructed`, `ir.TypeReceiver`),
+as V8's inliner selects between the two (`JSInliner::ReduceJSCall`), and is
+the receiver with nothing asked where the build knows it to be the
+receiver, or undefined or another primitive. So a constructor compiled to a
+function that ends `return _this`, or `return
+_possibleConstructorReturn(this, ...)`, is inlined as any; an exit before
+the choice leaves the return to Go, which makes it. A derived class's
+constructor, whose receiver is its parent's to make, is never inlined.
+Every state inside an inlined register callee
 holds its register 1, live or not, which names the inlined frame's receiver
 (`InlineState`'s `ThisSlot`): Go makes a construction's result of it where
 it finishes the callee, and the frame it makes of the level has it as its

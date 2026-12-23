@@ -4255,6 +4255,9 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 		c.jumpIf(it, arm64.HS)
 	case ir.TypeNone:
 		c.jumpTo(it, no)
+	case ir.TypeReceiver:
+		cmp(c.enc.Object)
+		c.jumpIf(it, arm64.EQ)
 	case ir.TypeUndefined, ir.TypeFunction, ir.TypeObject:
 		switch v.Index {
 		case ir.TypeUndefined:

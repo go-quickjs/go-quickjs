@@ -324,6 +324,10 @@ const (
 	TypeSymbol
 	TypeBigInt
 	TypeNone
+	// TypeReceiver is none a TypeTest asks about: whether a value is an
+	// object, a function or a proxy included, which a constructor's result
+	// is asked (ssa's OpTypeIs).
+	TypeReceiver
 )
 
 // Operator selects an arithmetic, comparison, or truthiness operation.

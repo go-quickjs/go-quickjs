@@ -228,6 +228,8 @@ func typeKinds(t int) (may, sure uint16) {
 		return kindFunction, kindFunction
 	case ir.TypeObject:
 		return kindNull | kindArray | kindTyped | kindArguments | kindObject, kindNull | kindArray | kindTyped | kindArguments
+	case ir.TypeReceiver:
+		return kindObjects, kindObjects
 	}
 	return 0, 0
 }

@@ -68,7 +68,7 @@ func TestJITClassConstructors(t *testing.T) {
 // been refused (a special function kind), and AWFY's Havlak and CD made
 // every object in the interpreter; then called natively, not inlined, as it
 // returns its this (push_this, return), where a function's constructor
-// returns nothing (ssa's returnsThis).
+// returns nothing (ssa's constructed).
 func TestJITClassConstructorsNative(t *testing.T) {
 	t.Parallel()
 

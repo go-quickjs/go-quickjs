@@ -3394,8 +3394,8 @@ func RefillsPools(v *Value) bool {
 // and whether a receiver that is not an object needs coercing, which only
 // Go does. A construction, `new`, has Construct, and its receiver comes
 // from Pool, as a native construction's does (CallSite's Pool, ProtoIndex
-// and ProtoKey); the callee returns nothing, so the receiver is the
-// result, as V8 inlines a constructor. Restart marks a callee whose frame
+// and ProtoKey), and is the result unless the callee returns an object
+// (constructed), as V8 inlines a constructor. Restart marks a callee whose frame
 // Go cannot make: an exit in its own code has Go make the call over again,
 // from the caller's state at it, as one before it changed nothing (a
 // forwarding constructor's, bytecode.LeafForward, whose frame would have no
@@ -6305,12 +6305,9 @@ func (b *builder) refuse(why string) (*frame, bool) {
 	return nil, false
 }
 
-// refuse's whys for a construction: its callee may return something else
-// than its receiver, and its receiver has no pool to come from.
-const (
-	constructReturns = "construction: returns a value"
-	constructNoPool  = "construction: no pool"
-)
+// constructNoPool is refuse's why for a construction whose receiver has no
+// pool to come from.
+const constructNoPool = "construction: no pool"
 
 // inlineSiteOf is inlineSiteAt, its refusals saying why (refuse).
 func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) (*frame, bool) {
@@ -6430,13 +6427,9 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 		}
 		if site.Construct {
 			// A construction's receiver, from its pool, is kept in a cell
-			// as a call's result is; and the callee returns nothing or it,
-			// so that the receiver is the result.
+			// as a call's result is.
 			if site.Pool == 0 || site.Method {
 				return b.refuse(constructNoPool)
-			}
-			if !returnsWindowReceiver(site.Program) {
-				return b.refuse(constructReturns)
 			}
 		}
 		return b.inlineFrame(site, calls, givenCalls, total, b.cur.base+in.Dest, pc, numbers)
@@ -6465,15 +6458,9 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 		return b.refuse("operands' form")
 	}
 	if site.Construct {
-		// Its receiver is kept in a cell, as a call's result is; and it
-		// returns nothing, so that the receiver is the result.
+		// Its receiver is kept in a cell, as a call's result is.
 		if site.Pool == 0 || site.Method {
 			return b.refuse(constructNoPool)
-		}
-		for pc, in := range site.Program.Code {
-			if reachable(site.Program, pc) && in.Op == ir.Return && in.Left != ir.Literal(ir.Value{Kind: ir.Undefined}) && !returnsThis(site.Program, pc, site.ThisSlot) {
-				return b.refuse(constructReturns)
-			}
 		}
 	}
 	result := b.cur.base + b.p.Locals + after - 1
@@ -7333,31 +7320,6 @@ func (b *builder) unmadeAlone() error {
 		}
 	}
 	return nil
-}
-
-// returnsThis reports whether p's return at pc returns its receiver, in
-// slot this, as a class's constructor does (push_this, return): the value
-// the instruction before it, which nothing jumps past, copies there. A
-// construction's result is its receiver then, as when it returns nothing.
-func returnsThis(p *ir.Program, pc, this int) bool {
-	in := p.Code[pc]
-	if this < 0 || pc == 0 || in.Left.Slot < 0 {
-		return false
-	}
-	if c := p.Code[pc-1]; c.Op != ir.Copy || c.Left.Slot != this || c.Dest != in.Left.Slot {
-		return false
-	}
-	for _, x := range p.Code {
-		if (x.Op == ir.Jump || x.Op == ir.Branch || x.Op == ir.IterStep) && x.Target == pc {
-			return false
-		}
-	}
-	for _, h := range p.Handlers {
-		if int(h.PC) == pc {
-			return false
-		}
-	}
-	return true
 }
 
 // inlineFrame is the frame of site inlined in the frame being translated,
@@ -8512,16 +8474,54 @@ func (b *builder) inlineCall(blk *Block, pc int, fr *frame, gd *guarder, state f
 	}
 }
 
-// returnsWindowReceiver reports whether every return p, a register
-// callee's program, may make returns undefined or its receiver, its window's
-// register 1: a construction's result is then its receiver.
-func returnsWindowReceiver(p *ir.Program) bool {
-	for pc, in := range p.Code {
-		if reachable(p, pc) && in.Op == ir.Return && in.Left != ir.Literal(ir.Value{Kind: ir.Undefined}) && in.Left != ir.Slot(1) {
-			return false
-		}
+// returned makes v the result of the call of the frame being translated, an
+// inlined callee's, in blk.
+func (b *builder) returned(blk *Block, v *Value) {
+	if b.cur.result < 0 {
+		return
 	}
-	return true
+	b.assign(b.cur.result, blk, v)
+	if b.cur.parent == b.root && b.root.p.IsCaptured(b.cur.result) {
+		// Register code's call whose result is a register a closure
+		// captures, which its cell holds: stored there too, as a call's own
+		// result is (assign), its exit the call's state -- no cell's write
+		// leaves native code.
+		b.storeCapturedAt(blk, b.cur.result, v, b.cur.call)
+	}
+}
+
+// constructed is returned of an inlined construction whose callee returns v:
+// the result is v where it is an object, a function or a proxy
+// included, and the receiver otherwise. Which it is is told as the code
+// runs (OpTypeIs of ir.TypeReceiver), each answer's result made on a branch
+// of its own, but where the build knows: v is the receiver itself, as a
+// class's constructor's is, or a primitive, undefined where the callee
+// returns nothing (kindOf), or a phi of such; or v is another object made by
+// an inlined construction. The question never exits: its state is the call's.
+func (b *builder) constructed(blk *Block, v *Value) {
+	receiver := b.cur.receiver
+	gives := func(v *Value) bool {
+		k := kindOfOne(v)
+		return v == receiver || k != knownUnknown && k != knownObject
+	}
+	known := gives(v)
+	if v.Op == OpPhi && len(v.Args) != 0 {
+		known = !slices.ContainsFunc(v.Args, func(a *Value) bool { return !gives(a) })
+	}
+	switch {
+	case known:
+		b.returned(blk, receiver)
+		return
+	case kindOf(v) == knownObject:
+		b.returned(blk, v)
+		return
+	}
+	is := b.f.newValue(blk, OpTypeIs, Bool, v)
+	is.Index, is.Aux, is.State = ir.TypeReceiver, int(ir.HostExit), b.cur.call
+	is.State.addUse()
+	object, other, _ := b.split(blk, is, true)
+	b.returned(object, v)
+	b.returned(other, receiver)
 }
 
 // inlineWindowCall is inlineCall of register code's call at pc of a
@@ -12748,21 +12748,12 @@ func (b *builder) instruction(blk *Block, pc int) {
 		v := operand(in.Left)
 		gd.guard(OpCheckInit, None, b.initExit(pc), v)
 		if b.cur != b.root {
-			// The call's result, and on after it: a construction's, its
-			// receiver.
+			// The call's result, and on after it.
 			if b.cur.receiver != nil {
-				v = b.cur.receiver
+				b.constructed(blk, v)
+				break
 			}
-			if b.cur.result >= 0 {
-				b.assign(b.cur.result, blk, v)
-				if b.cur.parent == b.root && b.root.p.IsCaptured(b.cur.result) {
-					// Register code's call whose result is a register a
-					// closure captures, which its cell holds: stored there
-					// too, as a call's own result is (assign), its exit the
-					// call's state -- no cell's write leaves native code.
-					b.storeCapturedAt(blk, b.cur.result, v, b.cur.call)
-				}
-			}
+			b.returned(blk, v)
 			break
 		}
 		if b.p.Captured != nil && !b.p.Cells {

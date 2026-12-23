@@ -13935,6 +13935,9 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 		c.jumpIf(it, amd64.CondAE)
 	case ir.TypeNone:
 		c.jumpTo(it, no)
+	case ir.TypeReceiver:
+		c.cmpWord(w, c.enc.Object)
+		c.jumpIf(it, amd64.CondE)
 	case ir.TypeUndefined, ir.TypeFunction, ir.TypeObject:
 		switch v.Index {
 		case ir.TypeUndefined:
