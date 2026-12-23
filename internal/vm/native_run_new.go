@@ -318,24 +318,21 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 		return 0
 	}
 	proto := p.value().Object()
-	// A distinct new.target can alternate with others at the same
-	// constructor. Start at the root its prototype already keeps
-	// (keptCtorRoot), without replacing the constructor's own root.
-	// Its slack may be another constructor's: size by this body.
-	var root *shape
-	room := int(cl.fn.ThisProps)
-	if ps := proto.shape; nt != o && ps != nil && ps.unique {
-		if k := ps.protoRoot(); k != nil && k.rootClass == ctorRootClass && k.tree == r.shapes && k.proto == proto {
-			root = k
-		}
-	}
-	if root == nil {
+	var root, own *shape
+	if nt != o {
+		root, own = r.shapes.targetRoot(fd, proto)
+	} else {
 		root = r.shapes.ctorRoot(fd, proto)
-		if fd.ctorKind == ctorDerived {
-			root.noteBuilt(fd, 0)
-		}
-		room = root.roomFor(fd)
+		own = root
 	}
+	if fd.ctorKind == ctorDerived {
+		own.noteBuilt(fd, 0)
+	} else if root != own && !own.tracked() {
+		// The constructor's room, which its objects' ends settle: Go's,
+		// as nativeNew leaves a construction to it until then.
+		return 0
+	}
+	room := targetRoom(root, own, fd)
 	// Past the frame record's two registers (nativeRecord).
 	wb := r.stackTop + bytecode.RFrameRecRegs
 	if wb+2+len(args) > len(r.stack) {

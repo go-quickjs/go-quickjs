@@ -1008,6 +1008,37 @@ func (t *shapeTree) ctorRoot(fd *funcData, proto *Object) *shape {
 	return s
 }
 
+// targetRoot is where an object the constructor of fd makes for another
+// new.target, whose prototype is proto, starts, and the root the constructor
+// learns its objects' room on: the root proto's own layout keeps
+// (keptCtorRoot), of whatever constructor, and the constructor's own, which
+// a constructor called for several new.targets by turns so keeps, its room
+// settled once. Where proto keeps none of this tree, or the constructor has
+// none yet, both are the constructor's root for proto (ctorRoot).
+func (t *shapeTree) targetRoot(fd *funcData, proto *Object) (root, own *shape) {
+	if own = fd.ctorShape(); own != nil && own.proto != proto {
+		if ps := proto.shape; ps != nil && ps.unique {
+			if k := ps.protoRoot(); k != nil && k.rootClass == ctorRootClass && k.tree == t && k.proto == proto {
+				return k, own
+			}
+		}
+	}
+	own = t.ctorRoot(fd, proto)
+	return own, own
+}
+
+// targetRoom is the room of an object the constructor of fd makes at root,
+// own the constructor's own root (targetRoot): what the constructor's objects
+// came to need, or, where more, what root's did, which an object of the same
+// prototype is likely given after its constructor too.
+func targetRoom(root, own *shape, fd *funcData) int {
+	n := own.roomFor(fd)
+	if root != own {
+		n = max(n, int(root.slack))
+	}
+	return n
+}
+
 // maxSlack is the most room an object of a site that is learned nothing of
 // is made with in newShapedLiteral's allocations; room for more is made by
 // newWideLiteral.

@@ -202,12 +202,15 @@ record, with no continuation.
 
 For `Reflect.construct(F, args, newTarget)`, `nativeReflect` reads
 `newTarget.prototype` before making the object. When the two functions
-differ, the prototype's own layout may already hold a constructor root
-for this tree as its first root. The object can start there, keeping
-F's cached root for its other calls. A different constructor may have
-taught that root how much room to give an object, so the allocation
-uses F's count of properties assigned to `this` whenever it takes the
-prototype's root. The ordinary constructor path keeps its size feedback.
+differ, the object starts at the constructor root the prototype's own
+layout keeps, if it keeps one of this tree, and F keeps its own cached
+root (`targetRoot`), so that new.targets by turns make no layout. The
+object's room is what F's objects came to need, learned on F's own root
+whatever the new.target, or what the prototype's root learned, if more
+(`targetRoom`). While F's own root is still learning, a base
+constructor's call is left to Go, which notes what the object came to
+have. The built-in's Go path (`constructWithTarget`) makes the object the
+same way.
 
 
 ## What a returned call leaves

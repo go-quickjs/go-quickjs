@@ -913,16 +913,23 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	}
 	// The object is made with room for what the constructor is about to put in
 	// it, which the compiler counted.
-	// The constructor's objects start from a shape of its own, which
-	// remembers the room they came to need, where its body did not say.
+	// The constructor's objects start from a shape of its own, or, for
+	// another new.target, the one its prototype keeps, and the
+	// constructor's own remembers the room they came to need, where its
+	// body did not say.
 	props := 0
-	var root *shape
+	var root, own *shape
 	if fd.closure != nil {
-		root = r.shapes.ctorRoot(fd, proto)
-		if fd.ctorKind == ctorDerived {
-			root.noteBuilt(fd, 0)
+		if target != o {
+			root, own = r.shapes.targetRoot(fd, proto)
+		} else {
+			root = r.shapes.ctorRoot(fd, proto)
+			own = root
 		}
-		props = root.roomFor(fd)
+		if fd.ctorKind == ctorDerived {
+			own.noteBuilt(fd, 0)
+		}
+		props = targetRoom(root, own, fd)
 	}
 	obj := newOrdinary[struct{}](fd, root, proto, props)
 	this := Obj(obj)
@@ -970,7 +977,7 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	if fd.ctorKind != ctorDerived {
 		// What the object came to have, for the room the constructor's
 		// next ones are made with.
-		root.noteBuilt(fd, int(obj.valn))
+		own.noteBuilt(fd, int(obj.valn))
 	}
 	// A constructor that returns an object overrides the newly created one;
 	// any other return value is ignored -- except in a derived constructor,

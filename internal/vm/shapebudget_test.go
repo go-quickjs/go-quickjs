@@ -846,6 +846,89 @@ func TestReflectConstructSharedPrototype(t *testing.T) {
 	}
 }
 
+// Reflect.construct of one constructor for new.targets by turns makes no
+// layout once each has its objects', by the handler (an array of
+// arguments) and by the built-in (an array-like): each object starts at the
+// root its prototype keeps (targetRoot). A root made anew at each call would
+// be a shape a call, and no cache would hold its objects' property stores.
+func TestReflectConstructMakesNoRoots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, args string }{{"handler", "[i]"}, {"built-in", "{length: 1, 0: i}"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{})
+			defer r.Close()
+			turns := func(n int) {
+				t.Helper()
+				v, err := r.Run(compileForTest(t, fmt.Sprintf(`
+					globalThis.A ||= function A(x) { this.x = x; this.y = 1; };
+					globalThis.T ||= [0, 1, 2].map(() => {
+						function T() {}
+						T.prototype = Object.create(A.prototype);
+						return T;
+					});
+					(function () {
+						let s = 0;
+						for (let i = 0; i < %d; i++) {
+							const o = Reflect.construct(A, %s, T[i %% 3]);
+							if (Object.getPrototypeOf(o) !== T[i %% 3].prototype) throw i;
+							s += o.x + o.y;
+						}
+						return s;
+					})()`, n, tc.args)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := float64(n*(n-1)/2 + n); !v.IsNumber() || v.Number() != want {
+					t.Fatalf("%d turns gave %v, want %v", n, v, want)
+				}
+			}
+			turns(30)
+			before := r.shapes.nums
+			turns(300)
+			if n := r.shapes.nums - before; n != 0 {
+				t.Errorf("300 constructions made %d layouts, want none", n)
+			}
+		})
+	}
+}
+
+// An object Reflect.construct makes for another new.target has room for all
+// its constructor gives it, by the handler and by the built-in: what every
+// class a derived one extends names, and what a method the body calls adds.
+// Its values stay inside it.
+func TestReflectConstructRoom(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, class string }{
+		{"derived", `
+			class P { constructor() { this.a = 1; this.b = 2; this.c = 3; this.d = 4; this.e = 5; this.f = 6; } }
+			class C extends P { constructor() { super(); this.g = 7; } }`},
+		{"method", `
+			function init(o) { o.b = 2; o.c = 3; o.d = 4; o.e = 5; o.f = 6; o.g = 7; }
+			class C { constructor() { this.a = 1; init(this); } }`},
+	} {
+		for _, args := range []string{"[]", "{length: 0}"} {
+			t.Run(tc.name+args, func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{})
+				defer r.Close()
+				v, err := r.Run(compileForTest(t, tc.class+`
+					function T() {} function U() {}
+					let o;
+					for (let i = 0; i < 40; i++) o = Reflect.construct(C, `+args+`, i & 1 ? T : U);
+					o`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				o := v.Object()
+				if o.valn != 7 || o.flags&objInlineProps == 0 {
+					t.Errorf("an object of %d properties, its values inside it %v, want 7 and true", o.valn, o.flags&objInlineProps != 0)
+				}
+			})
+		}
+	}
+}
+
 // A constructor's objects are made with the room the objects before them
 // came to need along its layouts' first transitions, held or weak, so that
 // the room, and the dictionary a keyed store past it makes (shapeAdded),
