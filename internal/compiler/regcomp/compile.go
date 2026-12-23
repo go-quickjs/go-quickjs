@@ -573,7 +573,10 @@ type gen struct {
 	top        int
 	max        int
 	loops      []*loop
-	label      labelSet
+	// classes is how many classes' code is being compiled, all of it
+	// strict whatever the function's is (strict).
+	classes int
+	label   labelSet
 	// usingCaps are the registers of the scopes with using declarations
 	// around the code, innermost last, and disposeCaps each scope's, by its
 	// finally clause's statement (usingScope).
@@ -3288,7 +3291,7 @@ func (g *gen) deleteMember(n *ast.Unary, m *ast.Member, dst int) int {
 	}
 	d := g.dest(dst)
 	g.at(int(n.Start))
-	g.emit(bytecode.MakeR(bytecode.RDelete, 0, r16(d), r16(o), r16(k)))
+	g.emit(bytecode.MakeR(bytecode.RDelete, g.strictMark(), r16(d), r16(o), r16(k)))
 	return d
 }
 
@@ -3648,7 +3651,7 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, keep bool) int {
 		return v
 	case ResGlobal:
 		var strict uint8
-		if g.fn.Strict {
+		if g.strict() {
 			// Whether the name resolves is settled before the value is
 			// evaluated: a value that
 			// runs no code cannot change the answer, and the store asks it
@@ -3663,21 +3666,21 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, keep bool) int {
 				v := g.kept(g.expr(value, -1), keep)
 				g.at(int(id.Start))
 				g.far(g.emit(bytecode.MakeR(bytecode.RAssertResolved, 0, r16(ok), name, 0)), id.Name)
-				g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, 0, r16(v), name, g.globalSite("RSetGlobal", id.Name))), id.Name)
+				g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), name, g.globalSite("RSetGlobal", id.Name))), id.Name)
 				return v
 			}
-			strict = 1
+			strict = bytecode.RSetGlobalAsk
 		}
 		v := g.kept(g.expr(value, -1), keep)
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict, r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict|g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
 		return v
 	case ResGlobalVar:
 		// A var's store: the var exists, and the store is set_global's
 		// whatever the code's strictness.
 		v := g.expr(value, -1)
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, 0, r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
 		return v
 	case ResGlobalLexInit, ResModuleLexInit:
 		v := g.expr(value, -1)
@@ -3761,7 +3764,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 				if k, ok := imm16(t.Property); ok && k >= 0 {
 					v := g.kept(g.expr(n.Value, -1), keep)
 					g.at(int(n.Start))
-					g.emit(bytecode.MakeR(bytecode.RSetIndexI, 0, r16(o), uint16(k), r16(v)))
+					g.setIndexI(o, k, v)
 					return g.place(v, dst)
 				}
 				k := g.guard(g.expr(t.Property, -1), n.Value)
@@ -3775,14 +3778,14 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 				}
 				v := g.kept(g.expr(n.Value, into), keep)
 				g.at(int(n.Start))
-				g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
+				g.setIndex(o, k, v)
 				return g.place(v, dst)
 			}
 			o = g.guard(o, n.Value)
 			name := memberName(t)
 			v := g.kept(g.expr(n.Value, -1), keep)
 			g.at(int(n.Start))
-			g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, g.nameIdx(name))))
+			g.setProp(o, v, name)
 			return g.place(v, dst)
 		}
 		panic(fmt.Sprintf("regcomp: an assignment target %T", n.Target))
@@ -3831,12 +3834,13 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		o := g.expr(t.Object, -1)
 		var k int
 		var name uint32
+		var s string
 		if t.Computed {
 			o = g.guardCode(o, t.Property, n.Value)
 			k = g.key(t, g.guardCode(g.expr(t.Property, -1), n.Value), o)
 		} else {
 			o = g.guardCode(o, n.Value)
-			s := memberName(t)
+			s = memberName(t)
 			name = g.nameIdx(s)
 		}
 		cur := g.alloc()
@@ -3849,9 +3853,9 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		v := g.operate(bop, op, nil, n.Value, cur, cur, int(n.Start))
 		g.at(int(n.Start))
 		if t.Computed {
-			g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
+			g.setIndex(o, k, v)
 		} else {
-			g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, name)))
+			g.setProp(o, v, s)
 		}
 		return g.place(v, dst)
 	}
@@ -3875,7 +3879,7 @@ func (g *gen) callTarget(call *ast.Call, pos int) int {
 // change, so that reading it in the operation is the same.
 func (g *gen) addProp(m *ast.Member, value ast.Expr, imm int32, pos int) bool {
 	name, ok := propName(m)
-	if !ok {
+	if !ok || g.strictMark() != 0 {
 		return false
 	}
 	if _, isSuper := m.Object.(*ast.Super); isSuper {
@@ -3923,7 +3927,7 @@ func (g *gen) addProp(m *ast.Member, value ast.Expr, imm int32, pos int) bool {
 // and the value a binding no one else writes or a constant, an immediate
 // where the key is in a register (add_index_imm).
 func (g *gen) addIndex(m *ast.Member, value ast.Expr, imm int32, pos int) bool {
-	if !m.Computed {
+	if !m.Computed || g.strictMark() != 0 {
 		return false
 	}
 	if _, isSuper := m.Object.(*ast.Super); isSuper {
@@ -4047,7 +4051,7 @@ func (g *gen) storeValue(id *ast.Ident, v int) {
 	case ResGlobalVar:
 		// A var's store: set_global whatever the code's strictness.
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, 0, r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
 	case ResGlobalLexInit, ResModuleLexInit:
 		g.lexInit(res.Kind, id.Name, v, int(id.Start))
 	case ResGlobal:
@@ -4055,11 +4059,11 @@ func (g *gen) storeValue(id *ast.Ident, v int) {
 		// resolved the name: in strict code the store asks again, and a
 		// binding the value's code deleted is a ReferenceError.
 		var strict uint8
-		if g.fn.Strict {
-			strict = 1
+		if g.strict() {
+			strict = bytecode.RSetGlobalAsk
 		}
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict, r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict|g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
 	case ResConstAssign:
 		g.assignConst(id)
 	case ResIgnore:
@@ -4118,7 +4122,7 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(cur), r16(o), r16(k)))
 			return g.stepped(n, cur, step, keep, dst, func(v int) {
 				g.at(int(n.Start))
-				g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
+				g.setIndex(o, k, v)
 			})
 		}
 		o = g.guardCode(o)
@@ -4129,7 +4133,7 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.OpGetProp, name)))
 		return g.stepped(n, cur, step, keep, dst, func(v int) {
 			g.at(int(n.Start))
-			g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, name)))
+			g.setProp(o, v, s)
 		})
 	}
 	panic(fmt.Sprintf("regcomp: an update target %T", n.Operand))

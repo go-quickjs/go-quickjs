@@ -1517,7 +1517,7 @@ func (r *Runtime) regIn(key, obj Value) (Value, error) {
 }
 
 // regDelete is delete obj[key], delete_prop.
-func (r *Runtime) regDelete(cl *closure, obj, key Value) (Value, error) {
+func (r *Runtime) regDelete(obj, key Value, strict bool) (Value, error) {
 	if obj.IsNullish() {
 		return Undefined, r.throwTypeError("cannot delete a property of %s", r.describe(obj))
 	}
@@ -1534,7 +1534,7 @@ func (r *Runtime) regDelete(cl *closure, obj, key Value) (Value, error) {
 	if !has {
 		return True, nil
 	}
-	ok, err := r.deleteProp(obj.Object(), k, cl.fn.Strict)
+	ok, err := r.deleteProp(obj.Object(), k, strict)
 	return Bool(ok), err
 }
 
@@ -1567,10 +1567,11 @@ func (r *Runtime) regGetGlobal(f *frame, cl *closure, c *regCode, pc int, w byte
 func (r *Runtime) regSetGlobal(f *frame, cl *closure, c *regCode, pc int, w bytecode.RInstr, v Value) error {
 	at := regNameIdx(c, pc, w.B())
 	var err error
-	if w.X() != 0 {
-		err = r.setGlobalStrict(f, cl, at, uint32(w.C()), v)
+	strict := cl.fn.Strict || w.X()&bytecode.RMarkStrict != 0
+	if w.X()&bytecode.RSetGlobalAsk != 0 {
+		err = r.setGlobalStrict(f, cl, at, uint32(w.C()), v, strict)
 	} else {
-		err = r.setGlobalIn(f, cl, at, uint32(w.C()), v)
+		err = r.setGlobalIn(f, cl, at, uint32(w.C()), v, strict)
 	}
 	if err == nil {
 		if name := cl.names[at]; r.lexShadows(name) {

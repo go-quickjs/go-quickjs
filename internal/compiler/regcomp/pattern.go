@@ -123,11 +123,11 @@ func (g *gen) storeRef(l leaf, v int, declaring bool) {
 	if m := l.member; m != nil {
 		g.at(int(m.Start))
 		if m.Computed {
-			g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(l.obj), r16(l.key), r16(v))))
+			g.setIndex(l.obj, l.key, v)
 			return
 		}
 		name := memberName(m)
-		g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(l.obj), r16(v), g.propSite(bytecode.OpSetProp, g.nameIdx(name))))
+		g.setProp(l.obj, v, name)
 		return
 	}
 	g.pattern(l.target, v, declaring)
@@ -150,7 +150,7 @@ func (g *gen) storeLeaf(id *ast.Ident, v int, declaring bool) {
 		}
 	case ResGlobalVar:
 		g.at(int(id.Start))
-		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, 0, r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
+		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, g.strictMark(), r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
 	case ResGlobalLexInit, ResModuleLexInit:
 		g.lexInit(res.Kind, id.Name, v, int(id.Start))
 	case ResIgnore:

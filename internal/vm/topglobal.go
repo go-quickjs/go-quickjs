@@ -77,8 +77,8 @@ func (r *Runtime) getGlobalAt(f *frame, cl *closure, at, siteAt uint32) (Value, 
 
 // setGlobalIn stores v to the global set_global or set_global_strict
 // names, of the name with index at in cl's names and the cache site, in
-// frame f of closure cl.
-func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value) error {
+// frame f of closure cl, as strict code does where strict says so.
+func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value, strict bool) error {
 	name := cl.names[at]
 	env := cl.scope()
 	if f.evalVars != nil {
@@ -129,7 +129,7 @@ func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value)
 			return nil
 		}
 	}
-	if cl.fn.Strict && !(r.nodeQuirks && chainHasProxy(env)) {
+	if strict && !(r.nodeQuirks && chainHasProxy(env)) {
 		has, err := r.hasPropErr(env, name)
 		if err != nil {
 			return err
@@ -138,7 +138,7 @@ func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value)
 			return r.throwReferenceError("%s is not defined", r.atoms.name(name))
 		}
 	}
-	_, err := r.setProp(env, name, v, r.globalReceiver(env), cl.fn.Strict)
+	_, err := r.setProp(env, name, v, r.globalReceiver(env), strict)
 	return err
 }
 
@@ -166,7 +166,7 @@ func (r *Runtime) globalRefResolves(f *frame, cl *closure, site uint32, name Ato
 // setGlobalStrict is set_global_strict: check_global_ref, assert_resolved
 // and set_global for a value that ran no code, so asked one straight after
 // the other.
-func (r *Runtime) setGlobalStrict(f *frame, cl *closure, at, siteAt uint32, v Value) error {
+func (r *Runtime) setGlobalStrict(f *frame, cl *closure, at, siteAt uint32, v Value, strict bool) error {
 	name := cl.names[at]
 	found, err := r.globalRefResolves(f, cl, siteAt, name)
 	if err != nil {
@@ -175,5 +175,5 @@ func (r *Runtime) setGlobalStrict(f *frame, cl *closure, at, siteAt uint32, v Va
 	if !found {
 		return r.throwReferenceError("%s is not defined", r.atoms.name(name))
 	}
-	return r.setGlobalIn(f, cl, at, siteAt, v)
+	return r.setGlobalIn(f, cl, at, siteAt, v, strict)
 }

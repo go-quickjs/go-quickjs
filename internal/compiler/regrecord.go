@@ -12,7 +12,7 @@ func (c *compiler) regNoteUpvalueWrite(t *ast.Ident, initializing bool) {
 	idx, ok := c.resolveUpvalue(t.Name)
 	if !ok {
 		if !initializing && t.Name == c.selfName {
-			if c.fn.Strict {
+			if c.strict() {
 				c.noteWrite(t, regcomp.Res{Kind: regcomp.ResConstAssign})
 			} else {
 				c.noteWrite(t, regcomp.Res{Kind: regcomp.ResIgnore})
@@ -25,7 +25,7 @@ func (c *compiler) regNoteUpvalueWrite(t *ast.Ident, initializing bool) {
 	case u.TDZ && !initializing:
 		c.noteWrite(t, regcomp.Res{Kind: regcomp.ResUpvalCheck, Index: idx})
 	case u.FuncSelf && !initializing:
-		if c.fn.Strict {
+		if c.strict() {
 			c.noteWrite(t, regcomp.Res{Kind: regcomp.ResConstAssign})
 		} else {
 			c.noteWrite(t, regcomp.Res{Kind: regcomp.ResIgnore})

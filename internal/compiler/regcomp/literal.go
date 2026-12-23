@@ -618,7 +618,7 @@ func (g *gen) logicalAssign(n *ast.Assign, dst int) int {
 			short()
 			v := g.guardCode(g.expr(n.Value, -1))
 			g.at(int(n.Start))
-			g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
+			g.setIndex(o, k, v)
 			g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(d), r16(v), 0))
 			break
 		}
@@ -628,7 +628,7 @@ func (g *gen) logicalAssign(n *ast.Assign, dst int) int {
 		short()
 		v := g.guardCode(g.expr(n.Value, -1))
 		g.at(int(n.Start))
-		g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, g.nameIdx(name))))
+		g.setProp(o, v, name)
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(d), r16(v), 0))
 	default:
 		// A call is assign's; the parser allows nothing else.

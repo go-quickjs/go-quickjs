@@ -2180,7 +2180,7 @@ func rsIn(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 
 func rsDelete(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.at(pc)
-	v, err := st.r.regDelete(st.cl, regs[w.B()], regs[w.C()])
+	v, err := st.r.regDelete(regs[w.B()], regs[w.C()], st.cl.fn.Strict || w.X()&bytecode.RMarkStrict != 0)
 	return st.put(regs, w, v, err)
 }
 

@@ -61,7 +61,7 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 		case bytecode.RGetUpval, bytecode.RSetUpval:
 			ok = reg(a) && int(w.BC()) < len(fn.Upvalues)
 		case bytecode.RGetGlobal, bytecode.RGetGlobalInstanceOf, bytecode.RSetGlobal:
-			ok = reg(a) && nameOK(rc, fn, pc, b) && site(c)
+			ok = reg(a) && nameOK(rc, fn, pc, b) && site(c) && (w.X()&bytecode.RMarkStrict == 0 || !fn.Strict)
 			if w.Op() == bytecode.RGetGlobalInstanceOf {
 				ok = ok && pc+1 < len(code) && code[pc+1].Op() == bytecode.RInstanceOfNext && code[pc+1].C() == a && code[pc+1].B() != a
 			}
@@ -200,7 +200,7 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 		case bytecode.RThrow, bytecode.RArguments:
 			ok = reg(a)
 		case bytecode.RIn, bytecode.RDelete:
-			ok = reg(a) && reg(b) && reg(c)
+			ok = reg(a) && reg(b) && reg(c) && (w.X() == 0 || w.X() == bytecode.RMarkStrict && !fn.Strict)
 		case bytecode.RAddProp:
 			ok = reg(a) && reg(b) && site(c)
 		case bytecode.RAddPropI:
@@ -247,6 +247,11 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 		case bytecode.RIterClose:
 			// X: RIterCloseForIn for a for-in loop's cursor.
 			ok = (w.X() == 0 || w.X() == bytecode.RIterCloseForIn) && coldOK(rc, fn, pc, w, reg, site)
+		case bytecode.RSuperSet, bytecode.RWithGet, bytecode.RWithGetThis, bytecode.RWithDelete, bytecode.RWithSet,
+			bytecode.RWithRead, bytecode.RWithWrite:
+			ok = (w.X() == 0 || w.X() == bytecode.RMarkStrict && !fn.Strict) && coldOK(rc, fn, pc, w, reg, site)
+		case bytecode.RSuperSetIndex:
+			ok = (w.X() == 0 || w.X()&^bytecode.RSetOwnBase == bytecode.RMarkStrict && !fn.Strict) && coldOK(rc, fn, pc, w, reg, site)
 		default:
 			// The operations of no hot loop, whose X is 0.
 			ok = w.Op().Cold() && w.X() == 0 && coldOK(rc, fn, pc, w, reg, site)

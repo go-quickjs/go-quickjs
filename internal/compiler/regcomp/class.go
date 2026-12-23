@@ -13,7 +13,55 @@ import (
 // the order the walk lays out their bindings and functions (ClassRec).
 
 func (g *gen) cold(sub bytecode.ROp, a, b, c int) int {
-	return g.emit(bytecode.MakeR(sub, 0, r16(a), r16(b), r16(c)))
+	x := uint8(0)
+	switch sub {
+	case bytecode.RSuperSet, bytecode.RSuperSetIndex, bytecode.RWithGet, bytecode.RWithGetThis,
+		bytecode.RWithDelete, bytecode.RWithSet, bytecode.RWithRead, bytecode.RWithWrite:
+		x = g.strictMark()
+	}
+	return g.emit(bytecode.MakeR(sub, x, r16(a), r16(b), r16(c)))
+}
+
+// strict reports whether the code being compiled is strict: the
+// function's is, or it is a class's heritage or a key of its elements.
+func (g *gen) strict() bool { return g.fn.Strict || g.classes > 0 }
+
+// strictMark is the mark an operation that does otherwise in strict code
+// takes where the code is and its function's is not (RMarkStrict).
+func (g *gen) strictMark() uint8 {
+	if g.classes > 0 && !g.fn.Strict {
+		return bytecode.RMarkStrict
+	}
+	return 0
+}
+
+// setProp emits o.name = v.
+func (g *gen) setProp(o, v int, name string) {
+	if g.strictMark() != 0 {
+		k := g.alloc()
+		g.emit(bytecode.MakeRBC(bytecode.RLoadConst, 0, r16(k), g.constIdx(bytecode.Constant{Kind: bytecode.ConstString, Str: name})))
+		g.setIndex(o, k, v)
+		return
+	}
+	g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, g.nameIdx(name))))
+}
+
+// setIndex emits o[k] = v, k a register.
+func (g *gen) setIndex(o, k, v int) {
+	if x := g.strictMark(); x != 0 {
+		g.emit(bytecode.MakeR(bytecode.RSuperSetIndex, x|bytecode.RSetOwnBase, r16(o), r16(k), r16(v)))
+		return
+	}
+	g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
+}
+
+// setIndexI emits o[k] = v, k an index of 16 bits.
+func (g *gen) setIndexI(o int, k int32, v int) {
+	if g.strictMark() != 0 {
+		g.setIndex(o, g.number(float64(k), -1), v)
+		return
+	}
+	g.emit(bytecode.MakeR(bytecode.RSetIndexI, 0, r16(o), uint16(k), r16(v)))
 }
 
 // thisExpr compiles this: register 1, or, where this is a derived
@@ -320,6 +368,8 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 		r := g.classSlot(cr.Self)
 		g.emit(bytecode.MakeR(bytecode.RLoadUninit, 0, r16(r), 0, 0))
 	}
+	g.classes++
+	defer func() { g.classes-- }()
 	parent := -1
 	if cls.Extends != nil {
 		parent = g.alloc()

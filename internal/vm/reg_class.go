@@ -229,11 +229,17 @@ func (r *Runtime) regSuperGet(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 	return nil
 }
 
+// regStrict reports whether w, an operation of f's, is strict code's: the
+// function's is, or w is marked a class's in one whose is not.
+func regStrict(f *frame, w bytecode.RInstr) bool {
+	return f.cl.fn.Strict || w.X()&bytecode.RMarkStrict != 0
+}
+
 // regSuperSet is super_set.
 func (r *Runtime) regSuperSet(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	a := regs[w.A()]
 	regSyncThis(f, regs)
-	return r.superSet(f, regName(f.cl, c, pc, w.B()), a, f.cl.fn.Strict)
+	return r.superSet(f, regName(f.cl, c, pc, w.B()), a, regStrict(f, w))
 }
 
 // regSuperBase is super_base.
@@ -278,6 +284,9 @@ func (r *Runtime) regSuperSetIndex(f *frame, c *regCode, pc int, w bytecode.RIns
 	a := regs[w.A()]
 	b := regs[w.B()]
 	x := regs[w.C()]
+	if w.X()&bytecode.RSetOwnBase != 0 {
+		return r.setIndexed(a, b, x, true)
+	}
 	if !a.IsObject() {
 		return r.throwTypeError("\"super\" has no prototype to assign to")
 	}
@@ -286,7 +295,7 @@ func (r *Runtime) regSuperSetIndex(f *frame, c *regCode, pc int, w bytecode.RIns
 		return err
 	}
 	regSyncThis(f, regs)
-	return r.superSetFrom(f, a, key, x, f.cl.fn.Strict)
+	return r.superSetFrom(f, a, key, x, regStrict(f, w))
 }
 
 // regThis is this_bound.

@@ -106,7 +106,7 @@ func (c *compiler) withLimit(name string) int {
 // an upvalue or a binding of the module's own environment is resolvable by
 // construction, and sloppy code creates the global rather than refusing.
 func (c *compiler) checkGlobalRef(n *ast.Ident) bool {
-	if !c.fn.Strict {
+	if !c.strict() {
 		return false
 	}
 	if _, ok := c.resolveLocal(n.Name); ok {

@@ -79,7 +79,7 @@ func (c *compiler) scopeOf(bindings []bytecode.EvalBinding) bytecode.EvalScope {
 	return bytecode.EvalScope{
 		Bindings:         bindings,
 		WithDepth:        c.withDepth,
-		Strict:           c.fn.Strict,
+		Strict:           c.strict(),
 		AllowSuperProp:   c.allowSuperProp(),
 		AllowSuperCall:   c.allowSuperCall(),
 		AllowNewTarget:   c.allowNewTarget(),

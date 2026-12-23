@@ -175,7 +175,7 @@ func (r *Runtime) regWithPop(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 
 // regWithRead is with_read.
 func (r *Runtime) regWithRead(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	v, err := r.withRead(regs[w.B()].Object(), regName(f.cl, c, pc, w.C()), f.cl.fn.Strict)
+	v, err := r.withRead(regs[w.B()].Object(), regName(f.cl, c, pc, w.C()), regStrict(f, w))
 	if err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ func (r *Runtime) regWithRead(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 
 // regWithWrite is with_write.
 func (r *Runtime) regWithWrite(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	return r.withWrite(regs[w.B()].Object(), regName(f.cl, c, pc, w.C()), regs[w.A()], f.cl.fn.Strict)
+	return r.withWrite(regs[w.B()].Object(), regName(f.cl, c, pc, w.C()), regs[w.A()], regStrict(f, w))
 }
 
 // regWithFind is the probe with_get, with_get_this, with_delete, with_set
@@ -223,7 +223,7 @@ func (r *Runtime) regWithGet(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 	if err != nil || !found {
 		return err
 	}
-	v, err := r.withRead(o, name, f.cl.fn.Strict)
+	v, err := r.withRead(o, name, regStrict(f, w))
 	if err != nil {
 		return err
 	}
@@ -251,7 +251,7 @@ func (r *Runtime) regWithDelete(f *frame, c *regCode, pc int, w bytecode.RInstr,
 	if err != nil || !found {
 		return err
 	}
-	ok, err := r.deleteProp(o, name, f.cl.fn.Strict)
+	ok, err := r.deleteProp(o, name, regStrict(f, w))
 	if err != nil {
 		return err
 	}
@@ -265,7 +265,7 @@ func (r *Runtime) regWithSet(f *frame, c *regCode, pc int, w bytecode.RInstr, re
 	if err != nil || !found {
 		return err
 	}
-	return r.withWrite(o, name, regs[w.A()], f.cl.fn.Strict)
+	return r.withWrite(o, name, regs[w.A()], regStrict(f, w))
 }
 
 // regWithResolve is with_resolve.

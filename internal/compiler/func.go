@@ -22,7 +22,7 @@ func (c *compiler) compileFunctionLiteral(fn *ast.FuncLit, inferredName string) 
 	}
 	sub.lit = fn
 	sub.validateAsm(fn)
-	sub.fn.Strict = fn.Strict || c.fn.Strict
+	sub.fn.Strict = fn.Strict || c.strict()
 	sub.fn.Async = fn.Async
 	sub.fn.Generator = fn.Generator
 	sub.fn.Kind = funcKindOf(fn)
@@ -776,6 +776,7 @@ func (c *compiler) compileClass(cls *ast.ClassLit, inferredName string) {
 	// bindings on the way out, so the methods of one do not share a cell with
 	// the methods of another.
 	c.beginScope()
+	c.classes++
 
 	// A class written with a name has an inner binding for it, in scope
 	// throughout the body and the heritage clause. It is immutable, and it is
@@ -854,8 +855,14 @@ func (c *compiler) compileClass(cls *ast.ClassLit, inferredName string) {
 	// were written: a field and a block are the same kind of thing here, and a
 	// block between two fields runs between them.
 	cr.Statics = c.compileStaticElements(cls, keyNames)
+	c.classes--
 	c.endScope()
 }
+
+// strict reports whether the code where the walk stands is strict: its
+// function's is, or it is a part of a class, all of which is strict
+// whatever is around it.
+func (c *compiler) strict() bool { return c.fn.Strict || c.classes > 0 }
 
 // keysSee reports whether a computed key of a class's elements, or code it
 // leaves to see it by throwing, may read name, the class's own: whether one

@@ -70,6 +70,12 @@ func TestJITBindingCopies(t *testing.T) {
 	jitScriptAnswers(t, "binding_copies", "bindingCopies()")
 }
 
+// TestJITClassCodeIsStrict is TestClassCodeIsStrict in the JIT's tiers.
+func TestJITClassCodeIsStrict(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "class_strict", "classStrict()")
+}
+
 // TestJITDeadZoneReads is TestDeadZoneReads in the JIT's tiers.
 func TestJITDeadZoneReads(t *testing.T) {
 	t.Parallel()

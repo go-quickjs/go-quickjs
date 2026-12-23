@@ -215,7 +215,8 @@ const (
 	RSetUpval
 	// RGetGlobal: R[A] = the global Names[B], site C.
 	RGetGlobal
-	// RSetGlobal: the global Names[B], site C, = R[A], as set_global.
+	// RSetGlobal: the global Names[B], site C, = R[A], as set_global; X,
+	// RSetGlobalAsk and RMarkStrict.
 	RSetGlobal
 	// RGetProp: R[A] = R[B].name, site C, as get_prop; the site's name is
 	// RegCode.SiteName[C].
@@ -380,7 +381,7 @@ const (
 	RInstanceOf
 	// RIn: R[A] = R[B] in R[C].
 	RIn
-	// RDelete: R[A] = delete R[B][R[C]].
+	// RDelete: R[A] = delete R[B][R[C]], X RMarkStrict.
 	RDelete
 	// RArguments: R[A] = the frame's arguments object, made anew.
 	RArguments
@@ -1736,6 +1737,9 @@ func (rc *RegCode) Format(pc int) string {
 	}
 	if op := w.Op(); op.Cold() {
 		// The operations of no hot loop: their operands as they lie.
+		if x := w.X(); x != 0 {
+			return fmt.Sprintf("%s.%d %s, %s, %s", op, x, r(w.A()), r(w.B()), r(w.C()))
+		}
 		return fmt.Sprintf("%s %s, %s, %s", op, r(w.A()), r(w.B()), r(w.C()))
 	}
 	return w.Op().String()
@@ -1763,6 +1767,23 @@ func (rc *RegCode) String() string {
 	}
 	return sb.String()
 }
+
+// The marks, in X, of the operations that do otherwise in strict code --
+// delete, set_global, super_set, super_set_index and the with_ operations that read,
+// write or delete -- and that a sloppy function's code may have in a
+// class's heritage or in a key of its elements, which are strict.
+const (
+	// RSetGlobalAsk says a set_global of strict code asks, before it
+	// stores, whether the name resolves, which check_global_ref asked
+	// before the value was made where the value ran code.
+	RSetGlobalAsk = 1 << iota
+	// RMarkStrict says the operation is strict code in a function that is
+	// not strict.
+	RMarkStrict
+	// RSetOwnBase says a super_set_index is no super reference: it is
+	// the store R[A][R[B]] = R[C] of strict code, whose receiver is R[A].
+	RSetOwnBase
+)
 
 // RIterCloseForIn is iter_close's X for a for-in loop's cursor (RIterClose).
 const RIterCloseForIn = 1

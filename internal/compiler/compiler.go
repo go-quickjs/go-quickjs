@@ -324,6 +324,10 @@ type compiler struct {
 	// its function objects keep the scopes around it (NeedsScopes).
 	scoped bool
 
+	// classes counts the classes whose code is being compiled, all of it
+	// strict whatever the function's is (strict).
+	classes int
+
 	// privateScopes is the stack of class bodies enclosing the code being
 	// compiled, innermost last, each holding the private names it declares. A
 	// reference to a name in none of them is a syntax error rather than a

@@ -1832,7 +1832,7 @@ func (l *regLowering) lower(pc int) {
 		// key in obj: Go's, called from native code where that runs nothing.
 		l.emit(ir.Instruction{Op: ir.HasProperty, Left: reg(b), Right: reg(c), Dest: int(a)}, false)
 	case bytecode.RDelete:
-		l.emit(ir.Instruction{Op: ir.DeleteProperty, Left: reg(b), Right: reg(c), Dest: int(a), Strict: fn.Strict}, false)
+		l.emit(ir.Instruction{Op: ir.DeleteProperty, Left: reg(b), Right: reg(c), Dest: int(a), Strict: fn.Strict || w.X()&bytecode.RMarkStrict != 0}, false)
 	case bytecode.RArguments:
 		// Go's, from the frame's arguments (ir's Frame).
 		l.emit(ir.Instruction{Op: ir.Host, Frame: true, Dest: int(a)}, false)
@@ -2787,7 +2787,10 @@ func regAccessInto(rc *bytecode.RegCode, pc int, reads, writes []int) (r, w []in
 		r0, r1, r2, wr = b, c, 1, a
 	case bytecode.RSuperSetIndex:
 		// super[R[B]] = R[C] on the base R[A], this the receiver.
-		r0, r1, r2, r3 = a, b, c, 1
+		r0, r1, r2 = a, b, c
+		if w0.X()&bytecode.RSetOwnBase == 0 {
+			r3 = 1
+		}
 	case bytecode.RDerivedRet, bytecode.RToPropertyKey:
 		r0, wr = a, a
 	case bytecode.RAppend:

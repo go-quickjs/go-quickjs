@@ -1568,7 +1568,7 @@ func (c *compiler) assignToIdentStatic(t *ast.Ident, initializing bool) {
 			// A function expression's own name is an immutable binding, and
 			// assigning to it outside strict mode is quietly discarded rather
 			// than refused.
-			if c.fn.Strict {
+			if c.strict() {
 				c.noteWrite(t, regcomp.Res{Kind: regcomp.ResConstAssign})
 			} else {
 				c.noteWrite(t, regcomp.Res{Kind: regcomp.ResIgnore})

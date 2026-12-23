@@ -293,7 +293,13 @@ the instruction. The families:
   a call).
 - **Bindings:** `get_upval`, `set_upval`, their checked forms for the dead
   zone, `check_ref`, `close_regs`.
-- **Globals:** `get_global`, `set_global` (a strict store is X=1).
+- **Globals:** `get_global`, `set_global` (X=1, `RSetGlobalAsk`, a strict store
+  that asks first whether the name resolves).
+- **Strict code in a sloppy function:** a class's heritage and the keys of
+  its elements. `set_global`, `delete`, `super_set`, `super_set_index` and
+  the `with_` operations carry `RMarkStrict` there; a property's store is a
+  `super_set_index` marked `RSetOwnBase`, whose receiver is its base, so
+  that `set_prop` and `set_index` need no mark.
 - **Properties and elements:** `get_prop`, `set_prop`, `get_method` and
   `get_method_w` (the method and its receiver written into a call's window
   in one instruction), `get_index`, `set_index` and their immediate forms,
