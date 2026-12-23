@@ -157,12 +157,12 @@ func (g *gen) withStore(id *ast.Ident, v int) {
 
 // withAssign is storeIdent's assignment of value to the probed name id:
 // resolved before the value is made (with_resolve) or probed after it
-// (with_set), as the walk recorded it.
-func (g *gen) withAssign(id *ast.Ident, value ast.Expr) int {
+// (with_set), as the walk recorded it; keep is storeIdent's.
+func (g *gen) withAssign(id *ast.Ident, value ast.Expr, keep bool) int {
 	if g.probeOp(id, bytecode.OpWithResolve, bytecode.OpWithSet) == bytecode.OpWithResolve {
 		g.withResolve(id)
 	}
-	v := g.expr(value, -1)
+	v := g.kept(g.expr(value, -1), keep)
 	g.withStore(id, v)
 	return v
 }

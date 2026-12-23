@@ -397,10 +397,11 @@ func (g *gen) usingDecl(n *ast.VarDecl) {
 		if !ok || d.Init == nil {
 			panic("regcomp: a using declaration of other than a name and a value")
 		}
-		v := g.expr(d.Init, -1)
+		// The read of its disposer may run a getter.
+		v := g.guardCode(g.expr(d.Init, -1))
 		g.at(id.Pos())
 		g.cold(bytecode.RAddDisposable, c, v, async)
-		g.storeIdent(id, &regExpr{Ident: id, reg: v}, true)
+		g.storeIdent(id, &regExpr{Ident: id, reg: v}, false)
 		g.top = g.stmtTop()
 	}
 }

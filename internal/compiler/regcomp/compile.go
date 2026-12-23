@@ -354,6 +354,8 @@ type scratch struct {
 	// Layout work buffers reused across compiles.
 	slotReg     []int32
 	tdz         []bool
+	stored      []bool
+	assigned    []bool
 	used        []bool
 	plain       []bool
 	backLive    []uint32
@@ -557,6 +559,13 @@ type gen struct {
 	// lexical marks the slots of let and const bindings; tdz those whose
 	// dead zone some read checks or a closure may see.
 	tdz []bool
+	// stored marks the slots an instruction of the function's stores to but
+	// to initialize them, as the record has it, and assigned those a closure
+	// it makes, or one such a closure makes, may assign (UpvalueDesc's
+	// Assigned): what an expression may write (guard). searched is how many
+	// expressions the searches for a write have looked at (writes).
+	stored, assigned []bool
+	searched         int
 	// lazyArgs says the arguments object is made only on demand: its
 	// local's register is undefined until args_index makes it.
 	lazyArgs   bool
@@ -674,6 +683,7 @@ func (g *gen) layout() bool {
 	n := fn.LocalCount
 	g.slotReg = zeroed(&g.s.slotReg, n)
 	g.tdz = zeroed(&g.s.tdz, n)
+	g.stored, g.assigned = zeroed(&g.s.stored, n), zeroed(&g.s.assigned, n)
 	used := zeroed(&g.s.used, n)
 	// The arguments object's local, if it is made only on demand, and
 	// whether anything reads or writes it as a binding -- which the stack
@@ -710,6 +720,9 @@ func (g *gen) layout() bool {
 	for res := range g.rec.Writes() {
 		if !note(res) {
 			return false
+		}
+		if res.Kind == ResLocal || res.Kind == ResLocalCheck {
+			g.stored[res.Index] = true
 		}
 	}
 	// A body's var copies the parameter list's binding it shadows.
@@ -782,6 +795,9 @@ func (g *gen) layout() bool {
 					return false
 				}
 				used[u.Index] = true
+				if u.Assigned {
+					g.assigned[u.Index] = true
+				}
 			}
 		}
 	}
@@ -1976,7 +1992,7 @@ func (g *gen) stmt(s ast.Stmt) {
 		g.resetCompletion()
 		g.forOfStmt(n.Left, n.Right, n.Body, false, true, label, n.Start)
 	case *ast.ClassDecl:
-		g.storeIdent(n.Class.Name, n.Class, true)
+		g.storeIdent(n.Class.Name, n.Class, false)
 	case *ast.FieldInit:
 		g.fieldInit(n)
 	case *ast.InstallPrivateMethods:
@@ -2212,13 +2228,13 @@ func (g *gen) varDecl(n *ast.VarDecl) {
 				// first time, and left after that (Record.Reused).
 				skip := g.newMark()
 				g.jump(bytecode.MakeR(bytecode.RJmpT, 0, r16(int(g.slotReg[res.Index])), 0, 0), skip, false)
-				g.storeIdent(id, d.Init, true)
+				g.storeIdent(id, d.Init, false)
 				g.top = g.stmtTop()
 				g.bind(skip)
 				continue
 			}
 		}
-		g.storeIdent(id, d.Init, true)
+		g.storeIdent(id, d.Init, false)
 		g.top = g.stmtTop()
 	}
 }
@@ -2289,114 +2305,222 @@ func (g *gen) slotOf(r int) int {
 	return -1
 }
 
-// guard copies a binding's register r to a temporary where evaluating rest
-// could change the binding before r is used: an assignment or an update of
-// the binding in rest, or anything that runs code where a closure may
-// write it.
-func (g *gen) guard(r int, rest ast.Expr) int {
-	if !g.isBinding(r) || rest == nil {
-		return r
-	}
-	slot := g.slotOf(r)
+// guard copies a binding's register r to a temporary where evaluating the
+// expressions of rest, which the program does before r is used, could change
+// the binding: an assignment or an update of it in them (writes), or
+// anything that runs code where code elsewhere may write it (othersWrite).
+func (g *gen) guard(r int, rest ...ast.Expr) int {
+	slot := g.guarded(r)
 	if slot < 0 {
 		return r
 	}
-	// A parameter a sloppy arguments object aliases is written through it
-	// by whatever the object is handed to, as a captured binding is.
-	captured := g.fn.Locals[slot].Captured ||
-		slot < g.fn.ParamCount && g.fn.MappedArguments && (g.fn.UsesArguments || g.fn.MakesArguments)
-	if g.writes(rest, slot) || captured && !pure(rest) {
-		t := g.alloc()
-		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(t), r16(r), 0))
-		return t
+	others := g.othersWrite(slot)
+	for _, e := range rest {
+		if others && !g.pure(e) || g.stored[slot] && g.writes(e, slot) {
+			return g.copied(r)
+		}
 	}
 	return r
 }
 
-// pure reports whether evaluating e runs no code of the program's.
-func pure(e ast.Expr) bool {
-	switch e.(type) {
-	case *ast.Ident, *ast.NumberLit, *ast.StringLit, *ast.BoolLit, *ast.NullLit, *ast.This:
+// guardCode is guard of a register used again after an instruction that
+// may run code of the program's -- a property's read or its store, which
+// may be an accessor's -- besides evaluating rest.
+func (g *gen) guardCode(r int, rest ...ast.Expr) int {
+	if slot := g.guarded(r); slot >= 0 && g.othersWrite(slot) {
+		return g.copied(r)
+	}
+	return g.guard(r, rest...)
+}
+
+// kept is register v, whose value a store that may run a setter stores,
+// and which, where keep says so, is the assignment's value after it.
+func (g *gen) kept(v int, keep bool) int {
+	if !keep {
+		return v
+	}
+	return g.guardCode(v)
+}
+
+// guarded is the slot of the binding whose register r is, or -1 where r is
+// none's.
+func (g *gen) guarded(r int) int {
+	if !g.isBinding(r) {
+		return -1
+	}
+	return g.slotOf(r)
+}
+
+// copied is a temporary given the value in register r.
+func (g *gen) copied(r int) int {
+	t := g.alloc()
+	g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(t), r16(r), 0))
+	return t
+}
+
+// othersWrite reports whether code other than the function's own
+// instructions may write the binding in slot: a closure the walk found
+// may assign it (UpvalueDesc's Assigned), a direct eval or a debugger,
+// which reach every binding they see, or what is handed the sloppy
+// arguments object that aliases a parameter.
+func (g *gen) othersWrite(slot int) bool {
+	return g.assigned[slot] || g.mapped(slot) ||
+		g.fn.Locals[slot].Captured && (g.fn.HasDirectEval || g.fn.Debug != nil || g.rec.hasEvals())
+}
+
+// mapped reports whether slot is a parameter's that the sloppy arguments
+// object aliases.
+func (g *gen) mapped(slot int) bool {
+	return slot < g.fn.ParamCount && g.fn.MappedArguments && (g.fn.UsesArguments || g.fn.MakesArguments)
+}
+
+// pure reports whether evaluating e runs no code of the program's: a
+// literal, or a name the walk resolved to a binding, though its read may
+// throw for its dead zone. A global's read, or that of a name a with object
+// may answer, runs an accessor's code. Anything else is taken to run some.
+func (g *gen) pure(e ast.Expr) bool {
+	switch n := e.(type) {
+	case nil, *ast.NumberLit, *ast.StringLit, *ast.BoolLit, *ast.NullLit, *ast.BigIntLit, *ast.RegexpLit,
+		*ast.This, *ast.NewTarget, *ast.FuncLit, *regExpr:
 		return true
+	case *ast.Ident:
+		switch g.rec.readRes(n).Kind {
+		case ResLocal, ResLocalCheck, ResUpval, ResUpvalCheck, ResCallee, ResLiteral:
+			return true
+		}
+		return false
 	}
 	_, ok := numberLit(e)
 	return ok
 }
 
-// writes reports whether e assigns or updates the binding in slot.
+// writes reports whether evaluating e may write the binding in slot by an
+// instruction of the function's own, a store the record resolves to it.
+// What a function written in e assigns is othersWrite's to say. The answer
+// is yes for a kind of expression this does not know
+// (TestExpressionKinds), and once the searches of the compile have looked
+// at more expressions than searchLimit, so that operands nested without
+// end cost what they are long: a copy too many is right.
 func (g *gen) writes(e ast.Expr, slot int) bool {
-	found := false
-	var walk func(n ast.Node)
-	walk = func(n ast.Node) {
-		if found || n == nil {
-			return
-		}
-		switch x := n.(type) {
-		case *ast.Assign:
-			if id, ok := x.Target.(*ast.Ident); ok {
-				if res, ok := g.rec.WriteOf(id); ok && (res.Kind == ResLocal || res.Kind == ResLocalInit || res.Kind == ResLocalCheck) && int(res.Index) == slot {
-					found = true
-					return
-				}
-			} else {
-				walk(x.Target)
-			}
-			walk(x.Value)
-		case *ast.Update:
-			if id, ok := x.Operand.(*ast.Ident); ok {
-				if res, ok := g.rec.WriteOf(id); ok && int(res.Index) == slot && res.Kind != ResGlobal {
-					found = true
-					return
-				}
-			}
-			walk(x.Operand)
-		case *ast.Binary:
-			walk(x.Left)
-			walk(x.Right)
-		case *ast.Logical:
-			walk(x.Left)
-			walk(x.Right)
-		case *ast.Unary:
-			walk(x.Operand)
-		case *ast.Conditional:
-			walk(x.Test)
-			walk(x.Cons)
-			walk(x.Alt)
-		case *ast.Call:
-			walk(x.Callee)
-			for _, a := range x.Args {
-				walk(a)
-			}
-		case *ast.New:
-			walk(x.Callee)
-			for _, a := range x.Args {
-				walk(a)
-			}
-		case *ast.Member:
-			walk(x.Object)
-			if x.Computed {
-				walk(x.Property)
-			}
-		case *ast.Sequence:
-			for _, y := range x.Exprs {
-				walk(y)
-			}
-		case *ast.Yield:
-			walk(x.Arg)
-		case *ast.Await:
-			walk(x.Arg)
-		case *ast.ArrayLit:
-			for _, y := range x.Elements {
-				walk(y)
-			}
-		case *ast.ObjectLit:
-			for _, p := range x.Props {
-				walk(p.Value)
-			}
-		}
+	if e == nil {
+		return false
 	}
-	walk(e)
-	return found
+	if g.searched++; g.searched > g.searchLimit() {
+		return true
+	}
+	any := func(list []ast.Expr) bool {
+		for _, x := range list {
+			if g.writes(x, slot) {
+				return true
+			}
+		}
+		return false
+	}
+	switch x := e.(type) {
+	case *ast.Ident, *ast.PrivateName, *ast.NumberLit, *ast.StringLit, *ast.BigIntLit, *ast.BoolLit, *ast.NullLit,
+		*ast.RegexpLit, *ast.This, *ast.Super, *ast.NewTarget, *ast.ImportMeta, *ast.FuncLit, *regExpr:
+		return false
+	case *ast.Assign:
+		return g.targetWrites(x.Target, slot) || g.writes(x.Value, slot)
+	case *ast.Update:
+		return g.targetWrites(x.Operand, slot)
+	case *ast.Binary:
+		return g.writes(x.Left, slot) || g.writes(x.Right, slot)
+	case *ast.Logical:
+		return g.writes(x.Left, slot) || g.writes(x.Right, slot)
+	case *ast.Unary:
+		return g.writes(x.Operand, slot)
+	case *ast.Conditional:
+		return g.writes(x.Test, slot) || g.writes(x.Cons, slot) || g.writes(x.Alt, slot)
+	case *ast.Call:
+		return g.writes(x.Callee, slot) || any(x.Args)
+	case *ast.New:
+		return g.writes(x.Callee, slot) || any(x.Args)
+	case *ast.Member:
+		return g.writes(x.Object, slot) || x.Computed && g.writes(x.Property, slot)
+	case *ast.OptionalChain:
+		return g.writes(x.Base, slot)
+	case *ast.Sequence:
+		return any(x.Exprs)
+	case *ast.Spread:
+		return g.writes(x.Arg, slot)
+	case *ast.Yield:
+		return g.writes(x.Arg, slot)
+	case *ast.Await:
+		return g.writes(x.Arg, slot)
+	case *ast.TemplateLit:
+		return any(x.Exprs)
+	case *ast.TaggedTemplate:
+		return g.writes(x.Tag, slot) || any(x.Quasi.Exprs)
+	case *ast.ArrayLit:
+		return any(x.Elements)
+	case *ast.ObjectLit:
+		for _, p := range x.Props {
+			if p.Computed && g.writes(p.Key, slot) || g.writes(p.Value, slot) {
+				return true
+			}
+		}
+		return false
+	case *ast.ClassLit:
+		// Its heritage and its computed keys: its methods, its fields'
+		// values and its static blocks are functions of their own.
+		if g.writes(x.Extends, slot) {
+			return true
+		}
+		for _, m := range x.Members {
+			if m.Computed && g.writes(m.Key, slot) {
+				return true
+			}
+		}
+		for _, f := range x.Fields {
+			if f.Computed && g.writes(f.Key, slot) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// searchLimit is how many expressions a compile's searches (writes) look
+// at before they answer yes: many times those of the function, of as many
+// identifiers as the record has slots.
+func (g *gen) searchLimit() int { return 1<<14 + 64*len(g.rec.slots) }
+
+// targetWrites reports whether storing to target -- an assignment's, an
+// update's or a pattern's -- may write the binding in slot, by the store
+// itself or by what evaluating the target does.
+func (g *gen) targetWrites(target ast.Expr, slot int) bool {
+	switch t := target.(type) {
+	case *ast.Ident:
+		switch res := g.rec.writeRes(t); res.Kind {
+		case ResLocal, ResLocalInit, ResLocalCheck:
+			return int(res.Index) == slot
+		case ResUpval, ResUpvalCheck, ResGlobal, ResGlobalStrict, ResGlobalVar, ResConstAssign, ResIgnore:
+			return false
+		}
+		// ResWith: the binding's own where no object answers.
+		return true
+	case *ast.AssignPattern:
+		return g.targetWrites(t.Target, slot) || g.writes(t.Default, slot)
+	case *ast.RestElement:
+		return g.targetWrites(t.Arg, slot)
+	case *ast.ArrayPattern:
+		for _, el := range t.Elements {
+			if el != nil && g.targetWrites(el, slot) {
+				return true
+			}
+		}
+		return t.Rest != nil && g.targetWrites(t.Rest, slot)
+	case *ast.ObjectPattern:
+		for _, p := range t.Props {
+			if p.Computed && g.writes(p.Key, slot) || g.targetWrites(p.Value, slot) {
+				return true
+			}
+		}
+		return t.Rest != nil && g.targetWrites(t.Rest, slot)
+	}
+	return g.writes(target, slot)
 }
 
 // direct reports whether e may be compiled into a binding's register
@@ -3439,9 +3563,10 @@ func (g *gen) runsNoCode(e ast.Expr) bool {
 	return ok
 }
 
-// storeIdent stores value into the binding id names; init says it is the
-// binding's declaration.
-func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, init bool) int {
+// storeIdent stores value into the binding id names, and returns the
+// register of what it stored, whose value, where keep says so, is used
+// after the store (kept).
+func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, keep bool) int {
 	res, ok := g.rec.WriteOf(id)
 	if !ok {
 		g.fail("a store the record does not resolve")
@@ -3449,7 +3574,7 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, init bool) int {
 	}
 	switch res.Kind {
 	case ResWith:
-		return g.withAssign(id, value)
+		return g.withAssign(id, value, keep)
 	case ResLocal, ResLocalInit:
 		if k := g.farOf(res.Index); k >= 0 {
 			v := g.expr(value, -1)
@@ -3487,7 +3612,7 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, init bool) int {
 				g.at(int(id.Start))
 				name := g.name16(id.Name)
 				g.far(g.emit(bytecode.MakeR(bytecode.RCheckGlobalRef, 0, r16(ok), name, g.globalSite("check_global_ref", id.Name))), id.Name)
-				v := g.expr(value, -1)
+				v := g.kept(g.expr(value, -1), keep)
 				g.at(int(id.Start))
 				g.far(g.emit(bytecode.MakeR(bytecode.RAssertResolved, 0, r16(ok), name, 0)), id.Name)
 				g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, 0, r16(v), name, g.globalSite("RSetGlobal", id.Name))), id.Name)
@@ -3495,7 +3620,7 @@ func (g *gen) storeIdent(id *ast.Ident, value ast.Expr, init bool) int {
 			}
 			strict = 1
 		}
-		v := g.expr(value, -1)
+		v := g.kept(g.expr(value, -1), keep)
 		g.at(int(id.Start))
 		g.far(g.emit(bytecode.MakeR(bytecode.RSetGlobal, strict, r16(v), g.name16(id.Name), g.globalSite("RSetGlobal", id.Name))), id.Name)
 		return v
@@ -3572,7 +3697,7 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 	if n.Op == ast.OpAssign {
 		switch t := n.Target.(type) {
 		case *ast.Ident:
-			r := g.storeIdent(t, n.Value, false)
+			r := g.storeIdent(t, n.Value, keep)
 			return g.place(r, dst)
 		case *ast.ArrayPattern, *ast.ObjectPattern:
 			v := g.patternSource(n.Value)
@@ -3582,10 +3707,11 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 			if special(t) {
 				return g.specialStore(t, n.Value, dst)
 			}
-			o := g.guard(g.expr(t.Object, -1), n.Value)
+			o := g.expr(t.Object, -1)
 			if t.Computed {
+				o = g.guard(o, t.Property, n.Value)
 				if k, ok := imm16(t.Property); ok && k >= 0 {
-					v := g.expr(n.Value, -1)
+					v := g.kept(g.expr(n.Value, -1), keep)
 					g.at(int(n.Start))
 					g.emit(bytecode.MakeR(bytecode.RSetIndexI, 0, r16(o), uint16(k), r16(v)))
 					return g.place(v, dst)
@@ -3598,13 +3724,14 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 				if dst >= 0 && dst != o && dst != k && direct(n.Value) {
 					into = dst
 				}
-				v := g.expr(n.Value, into)
+				v := g.kept(g.expr(n.Value, into), keep)
 				g.at(int(n.Start))
 				g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
 				return g.place(v, dst)
 			}
+			o = g.guard(o, n.Value)
 			name := memberName(t)
-			v := g.expr(n.Value, -1)
+			v := g.kept(g.expr(n.Value, -1), keep)
 			g.at(int(n.Start))
 			g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, g.nameIdx(name))))
 			return g.place(v, dst)
@@ -3650,12 +3777,16 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		if special(t) {
 			return g.specialCompound(t, bop, op, n.Value, int(n.Start), dst)
 		}
-		o := g.guard(g.expr(t.Object, -1), n.Value)
+		// The property's read, before the value and the store, may run a
+		// getter.
+		o := g.expr(t.Object, -1)
 		var k int
 		var name uint32
 		if t.Computed {
-			k = g.key(t, g.guard(g.expr(t.Property, -1), n.Value), o)
+			o = g.guardCode(o, t.Property, n.Value)
+			k = g.key(t, g.guardCode(g.expr(t.Property, -1), n.Value), o)
 		} else {
+			o = g.guardCode(o, n.Value)
 			s := memberName(t)
 			name = g.nameIdx(s)
 		}
@@ -3712,7 +3843,7 @@ func (g *gen) addProp(m *ast.Member, value ast.Expr, imm int32, pos int) bool {
 				return false
 			}
 			res, ok := g.rec.ReadOf(id)
-			if !ok || res.Kind != ResLocal || g.fn.Locals[res.Index].Captured {
+			if !ok || res.Kind != ResLocal || g.fn.Locals[res.Index].Captured || g.mapped(int(res.Index)) {
 				return false
 			}
 			op = bytecode.RAddProp
@@ -3761,7 +3892,7 @@ func (g *gen) addIndex(m *ast.Member, value ast.Expr, imm int32, pos int) bool {
 			return false
 		}
 		res, ok := g.rec.ReadOf(id)
-		if !ok || res.Kind != ResLocal || g.fn.Locals[res.Index].Captured {
+		if !ok || res.Kind != ResLocal || g.fn.Locals[res.Index].Captured || g.mapped(int(res.Index)) {
 			return false
 		}
 	}
@@ -3924,10 +4055,12 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 		if special(t) {
 			return g.specialUpdate(n, t, step, keep, dst)
 		}
+		// The property's read, before the store, may run a getter.
 		o := g.expr(t.Object, -1)
-		cur := g.alloc()
 		if t.Computed {
-			k := g.key(t, g.expr(t.Property, -1), o)
+			o = g.guardCode(o, t.Property)
+			cur := g.alloc()
+			k := g.key(t, g.guardCode(g.expr(t.Property, -1)), o)
 			g.at(int(t.Start))
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(cur), r16(o), r16(k)))
 			return g.stepped(n, cur, step, keep, dst, func(v int) {
@@ -3935,6 +4068,8 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 				g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
 			})
 		}
+		o = g.guardCode(o)
+		cur := g.alloc()
 		s := memberName(t)
 		name := g.nameIdx(s)
 		g.at(int(t.Start))

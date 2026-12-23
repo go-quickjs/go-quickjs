@@ -586,7 +586,7 @@ func (g *gen) logicalAssign(n *ast.Assign, dst int) int {
 	case *ast.Ident:
 		g.place(g.readForWrite(t, d), d)
 		short()
-		v := g.expr(n.Value, -1)
+		v := g.guardCode(g.expr(n.Value, -1))
 		g.storeValue(t, v)
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(d), r16(v), 0))
 	case *ast.Member:
@@ -594,7 +594,7 @@ func (g *gen) logicalAssign(n *ast.Assign, dst int) int {
 			s := g.specialRef(t, true)
 			g.specialGet(s, d)
 			short()
-			v := g.expr(n.Value, -1)
+			v := g.guardCode(g.expr(n.Value, -1))
 			g.specialSet(s, v, int(n.Start))
 			g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(d), r16(v), 0))
 			break
@@ -611,7 +611,7 @@ func (g *gen) logicalAssign(n *ast.Assign, dst int) int {
 			g.emit(bytecode.MakeR(bytecode.RKeyOfBase, 0, r16(k), r16(o), r16(k)))
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(d), r16(o), r16(k)))
 			short()
-			v := g.expr(n.Value, -1)
+			v := g.guardCode(g.expr(n.Value, -1))
 			g.at(int(n.Start))
 			g.keyedSite(g.emit(bytecode.MakeR(bytecode.RSetIndex, 0, r16(o), r16(k), r16(v))))
 			g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(d), r16(v), 0))
@@ -621,7 +621,7 @@ func (g *gen) logicalAssign(n *ast.Assign, dst int) int {
 		g.at(t.Property.Pos())
 		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(d), r16(o), g.propSite(bytecode.OpGetProp, g.nameIdx(name))))
 		short()
-		v := g.expr(n.Value, -1)
+		v := g.guardCode(g.expr(n.Value, -1))
 		g.at(int(n.Start))
 		g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.OpSetProp, g.nameIdx(name))))
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(d), r16(v), 0))
