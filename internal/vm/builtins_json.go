@@ -565,7 +565,7 @@ func (r *Runtime) reviveWrite(o *Object, key Atom, v Value) error {
 	// attribute changes nothing else, whatever kind of data property it is.
 	if o.class == ClassObject && !key.IsIndex() {
 		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags == propDefault {
-			o.shape.written()
+			o.written(i, v)
 			o.vals()[i] = v
 			return nil
 		}

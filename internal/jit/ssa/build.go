@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
@@ -3876,6 +3877,17 @@ func (b *builder) inlineExit(pc int) bool {
 // each of those. 0 for none. ScopeShape, with an Epoch, is that object's
 // shape then, its own (a unique layout): a property write of an object of
 // that shape is a write of the global object's binding at its index.
+//
+// Valid, not nil, is the VM's cell of a constant binding, as V8 has of
+// a global's property cell: the code keeps it and depends on it (Func's
+// Bindings), and checks nothing. A read then answers Constant, if Fixed, or
+// the value at the address Value, in the cell, which is never written: an
+// object at the address Object, if that is not 0, and a function if
+// Function. A write of one is Same: the value is compared with the binding's,
+// at the address Value -- a number where Number says so -- and nothing is
+// stored; another value leaves for Go (OpSameBits), whose write ends the
+// constancy. The code depends on the binding too, so that it is compiled
+// again then, with the store its own.
 type GlobalSite struct {
 	Key        uint32
 	Index      int32
@@ -3889,6 +3901,12 @@ type GlobalSite struct {
 	Epoch      uint32
 	Scope      uintptr
 	ScopeShape uintptr
+	Valid      unsafe.Pointer
+	Value      uintptr
+	Object     uintptr
+	Function   bool
+	Same       bool
+	Number     bool
 	_          [0]func() // never compared: no equality function
 }
 
@@ -9802,7 +9820,11 @@ func (b *builder) global(pc int) (GlobalSite, bool) {
 	if op := b.p.Code[pc].Op; b.fb == nil || op != ir.BindingRead && op != ir.BindingWrite && op != ir.BindingCheck {
 		return GlobalSite{}, false
 	}
-	return b.fb.Global(pc)
+	site, ok := b.fb.Global(pc)
+	if site.Valid != nil && !slices.Contains(b.f.Bindings, site.Valid) {
+		b.f.Bindings = append(b.f.Bindings, site.Valid)
+	}
+	return site, ok
 }
 
 func reachable(p *ir.Program, pc int) bool {
@@ -12519,7 +12541,16 @@ func (b *builder) instruction(blk *Block, pc int) {
 		if !site.Fixed && b.fb.Generic(pc) {
 			kind = ir.HostExit
 		}
-		cell := b.globalCell(site, gd, kind)
+		var cell *Value
+		switch {
+		case site.Valid == nil:
+			cell = b.globalCell(site, gd, kind)
+		case !site.Fixed:
+			cell = f.newValue(blk, OpConstCell, Source)
+			cell.Const = ir.Value{Bits: uint64(site.Value)}
+			ic := f.cache(cell)
+			ic.Global, ic.Object, ic.Function = true, site.Object, site.Function
+		}
 		if site.Fixed {
 			k := f.newValue(blk, OpConst, Tagged)
 			k.Const = site.Constant
@@ -12856,6 +12887,16 @@ func (b *builder) instruction(blk *Block, pc int) {
 			blk.ExitKind = ir.HostExit
 			blk.State = state()
 			blk.State.addUse()
+			break
+		}
+		if site.Same {
+			// A constant binding's: nothing to store where the value is the
+			// one it has.
+			same := gd.guard(OpSameBits, None, ir.HostExit, operand(in.Left))
+			same.Const = ir.Value{Bits: uint64(site.Value)}
+			if site.Number {
+				same.Index = 1
+			}
 			break
 		}
 		cell := b.globalCell(site, gd, ir.HostExit)

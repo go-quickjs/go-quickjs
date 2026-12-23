@@ -341,10 +341,18 @@ func (f *Func) PeelGuards() []PeelGuardCount {
 				if len(v.Args) == 0 || !v.Op.isGuard() || v.State == nil {
 					continue
 				}
+				if v.Op == OpObjectOf && constantObject(v.Args[0]) != 0 {
+					// It checks nothing: a constant global's object.
+					continue
+				}
 				// A guard of a value from outside the loop, or of a load
 				// in it of a cell of such, which load elimination finds
 				// again before the loop where the loop kills nothing of it.
-				if a := v.Args[0]; !outside(a) {
+				a := v.Args[0]
+				if constantObject(a) != 0 {
+					a = guarded(a)
+				}
+				if !outside(a) {
 					if !loadsAgain(a) || writes[l].kill(a) {
 						continue
 					}
@@ -1021,7 +1029,7 @@ func (b *builder) peelGuard(h, first *Block, mark int32, blocks []*Block) (g, be
 				// checks its constructor (escaper's take): of an
 				// invariant constructor, a guard the copy's takes out.
 				q.made = false
-				if !constantValue(a) && q.invariant(a, 4) && !q.made && (q.outside == nil || !constantValue(q.before)) {
+				if !constantValue(a) && constantObject(a) == 0 && q.invariant(a, 4) && !q.made && (q.outside == nil || !constantValue(q.before)) {
 					return v, q.valueBefore(a), false, false
 				}
 				continue
@@ -1521,8 +1529,9 @@ type peelDominator struct {
 // loadsAgain reports whether v is a load of a cell that load elimination
 // gives a place (facts.go's walk): a global binding's, read while the
 // global object's bindings have changed but by appends (Value's Epoch); a
-// lexical binding's; a property's, of a shape, its prototypes', a few
-// shapes' or a megamorphic cache's; a captured binding's; an element's.
+// lexical binding's; a constant global's; a property's, of a shape, its
+// prototypes', a few shapes' or a megamorphic cache's; a captured
+// binding's; an element's.
 // Of the same cell, in a loop that writes nothing of what it reads
 // (loopWrites), it is the load before the loop again.
 func loadsAgain(v *Value) bool {
@@ -1538,6 +1547,8 @@ func loadsAgain(v *Value) bool {
 		return c.Index >= 0 && c.Index < 1<<30 && c.Aux >= 0 && c.Aux <= 2
 	case OpLexCell, OpElemCell:
 		return true
+	case OpConstCell:
+		return constantGlobal(c)
 	}
 	return false
 }
@@ -1965,7 +1976,8 @@ func constantValue(v *Value) bool {
 // (simplify's OpUnboxF64, OpTruth and OpCheckInit), as a loop's read of
 // a slot an `a = +a` before it wrote; or an unboxing of a phi of nothing
 // but numbers (numberPhi), which unboxPhis makes a box of a Float64 phi,
-// as a value two ways before a loop give it.
+// as a value two ways before a loop give it; or a check that a constant
+// global is an object, or the object it is (constantObject).
 func foldsAlone(g, a *Value) bool {
 	return foldsSeen(g, a, nil)
 }
@@ -1979,8 +1991,21 @@ func foldsSeen(g, a *Value, see func(*Value) *Value) bool {
 		return a.Op == OpBoxF64 || numberPhi(a, a, 4, &budget, ir.ExitKind(g.Aux) == ir.GuardExit, see)
 	case OpTruth, OpCheckInit:
 		return a.Op == OpBoxF64 || a.Op == OpBoxBool
+	case OpObjectOf:
+		return constantObject(a) != 0
+	case OpSameObject:
+		return g.Index == 0 && constantObject(a) == uintptr(g.Const.Bits) && g.Const.Bits != 0
 	}
 	return false
+}
+
+// constantObject is the address of the object that a, a load of a constant
+// global or a guard of one (guarded), is known to be, or 0.
+func constantObject(a *Value) uintptr {
+	if a = guarded(a); a.Op == OpLoadCell && constantGlobal(a.Args[0]) {
+		return a.Args[0].IC.Object
+	}
+	return 0
 }
 
 // numberPhi reports whether a is a tagged phi whose arguments, all there,
@@ -2132,7 +2157,7 @@ func (q *peelInvariant) sameBefore(x, y *Value, depth int) bool {
 		return false
 	}
 	switch x.Op {
-	case OpLoadCell, OpPropCell, OpGlobalCell, OpLexCell, OpUpvalueCell:
+	case OpLoadCell, OpPropCell, OpGlobalCell, OpLexCell, OpUpvalueCell, OpConstCell:
 	default:
 		if len(x.Args) != 1 || x.State == nil || !x.Op.isGuard() || x.Op.readsMemory() {
 			return false

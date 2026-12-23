@@ -20,6 +20,7 @@ package ssa
 import (
 	"fmt"
 	"strings"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 )
@@ -380,6 +381,11 @@ const (
 	// private member's key, which each evaluation of its class mints
 	// anew, the one its code was compiled for (ir.Instruction's Private).
 	OpSameSymbol // value -> none
+	// OpSameBits guards that a value is the one at the address Const.Bits,
+	// which does not change, bit for bit: a constant global's, which an
+	// assignment of the value it has leaves as it is (GlobalSite's Same).
+	// Index is 1 where that value is a number.
+	OpSameBits // tagged -> none
 	// OpIterClosed guards that a cursor has nothing to close: its loop or
 	// destructuring done, or an array's walked in place (the VM's
 	// iterCloseNormal) while the cell at the word at Const's address is
@@ -817,7 +823,7 @@ var opNames = [...]string{
 	OpNot: "not", OpStrictNullish: "strictnullish", OpLooseNullish: "loosenullish", OpEqTagged: "eqtagged", OpToInt32: "toi32", OpAndI32: "and", OpOrI32: "or", OpXorI32: "xor", OpShlI32: "shl",
 	OpSarI32: "sar", OpShrU32: "shr", OpNotI32: "noti", OpMulI32: "muli", OpPrimitive: "primitive", OpClz32: "clz32", OpI32ToF64: "i2f", OpU32ToF64: "u2f",
 	OpBoolToF64: "b2f", OpBoolToI32: "b2i", OpConstI32: "consti", OpAddI32: "addi", OpSubI32: "subi", OpCmpI32: "cmpi", OpCheckI32: "checki", OpAddI32Ov: "addiov", OpSubI32Ov: "subiov",
-	OpSameObject: "sameobject", OpFrameRoom: "frameroom", OpTailRoom: "tailroom", OpTailSelf: "tailself", OpPoll: "poll", OpAwaitReady: "awaitready", OpSameSymbol: "samesymbol", OpIterClosed: "iterclosed", OpKeepRef: "keepref", OpKeep: "keep", OpKept: "kept",
+	OpSameObject: "sameobject", OpFrameRoom: "frameroom", OpTailRoom: "tailroom", OpTailSelf: "tailself", OpPoll: "poll", OpAwaitReady: "awaitready", OpSameSymbol: "samesymbol", OpSameBits: "samebits", OpIterClosed: "iterclosed", OpKeepRef: "keepref", OpKeep: "keep", OpKept: "kept",
 	OpCall: "call", OpCallCell: "callcell", OpSqrtF64: "sqrtf", OpAbsF64: "absf", OpInstanceOf: "instanceof", OpTypeIs: "typeis",
 	OpCheckTrue: "checktrue", OpConstCell: "constcell", OpUpvalueCell: "upvaluecell", OpUpvalueStale: "upvaluestale", OpLocalCell: "localcell", OpPowF64: "powf",
 	OpMaxF64: "maxf", OpMinF64: "minf", OpFloorF64: "floorf", OpCeilF64: "ceilf", OpTruncF64: "truncf", OpRoundF64: "roundf",
@@ -900,7 +906,7 @@ func (o Op) isGuard() bool {
 	switch o {
 	case OpUnboxF64, OpOddballF64, OpTruth, OpCheckInit, OpModF64, OpArrayOf, OpIndexedOf, OpElemRead, OpBigElemRead, OpBigElemWrite, OpElemWrite, OpElemCell, OpElemStore, OpLength,
 		OpObjectOf, OpPropRead, OpPropWrite, OpPropCell, OpGlobalCell, OpLexCell, OpBindingCell, OpStringMethod, OpStringProp, OpStringCode, OpStringChar, OpCodeChar, OpLooseNullish, OpEqTagged,
-		OpSameObject, OpSameSymbol, OpIterClosed, OpFrameRoom, OpTailRoom, OpTailSelf, OpPoll, OpAwaitReady, OpCall, OpInstanceOf, OpTypeIs, OpCheckTrue, OpPowF64, OpAccessorIs, OpPrimitive,
+		OpSameObject, OpSameSymbol, OpSameBits, OpIterClosed, OpFrameRoom, OpTailRoom, OpTailSelf, OpPoll, OpAwaitReady, OpCall, OpInstanceOf, OpTypeIs, OpCheckTrue, OpPowF64, OpAccessorIs, OpPrimitive,
 		OpBigUnbox, OpAddI64, OpSubI64, OpMulI64,
 		OpBigUnboxU64, OpBigLow, OpBigSign, OpAddU64, OpSubU64, OpMulU64, OpShlI64, OpShlU64, OpDivI64, OpModI64, OpDivU64, OpModU64, OpBigOfF64, OpPowI64,
 		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32, OpSameCode, OpAddI32Ov, OpSubI32Ov, OpCursorOf:
@@ -1037,6 +1043,11 @@ type InlineCache struct {
 	// with by its length and its bytes.
 	Str    string
 	HasStr bool
+	// Global says, on a cell with a constant global's value (OpConstCell,
+	// GlobalSite's Value), that it is one, Object the object's address, or
+	// 0 for none, and Function that it is a function.
+	Global, Function bool
+	Object           uintptr
 }
 
 // SharedElem is one constant element of a shared array literal (RNewArrayK):
@@ -1634,6 +1645,10 @@ type Func struct {
 	// shape a table of its own, which breaks the code that relied on it
 	// (mir's Code.Inside).
 	Inside map[uintptr]struct{}
+	// Bindings are the cells of the constant global bindings the sites
+	// named (GlobalSite's Valid), which the code keeps and depends on
+	// (mir's Code.Bindings).
+	Bindings []unsafe.Pointer
 	// CellsBack says the cells of the code's captured locals, which a
 	// native call's frame takes from CellsPool at its entries (GoCells),
 	// CellsCount of them, go back to the pool once it returns natively:

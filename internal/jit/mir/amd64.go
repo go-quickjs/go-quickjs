@@ -1012,7 +1012,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		t.Compiles++
 	}
 	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
@@ -12148,6 +12148,30 @@ func (c *compiler) genWindowForward(locals, ctx, a, b amd64.Reg) {
 	c.a.Bind(done)
 }
 
+// sameBits goes to guard unless v's operand is the value at the address its
+// Const says, bit for bit (ssa.OpSameBits): its number word, and its pointer
+// word too where that may be anything but none, a number's.
+func (c *compiler) sameBits(v *ssa.Value, guard guardTo) {
+	x := v.Args[0]
+	var w amd64.Reg
+	if remat(x) {
+		c.materialize(x, scratchA)
+		w = scratchA
+	} else {
+		w = c.gpr(x, scratchA)
+	}
+	c.movImm(scratchC, v.Const.Bits)
+	c.a.CmpMem(w, scratchC, c.enc.NumOffset, true)
+	guard.jump(amd64.CondNE)
+	if v.Index == 1 {
+		return
+	}
+	c.pointerWord(x, w)
+	c.movImm(scratchC, v.Const.Bits)
+	c.a.CmpMem(scratchB, scratchC, c.enc.RefOffset, true)
+	guard.jump(amd64.CondNE)
+}
+
 // pointerWord leaves in scratchB the pointer word of a value whose number
 // word is in w, read where it came from -- its shadow, or the slot its
 // origin is -- or 0 for a primitive's. It uses scratchC.
@@ -17761,6 +17785,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.cmpWord(scratchC, v.Const.Bits)
 			guard.jump(amd64.CondNE)
 		}
+	case ssa.OpSameBits:
+		c.sameBits(v, guard)
 	case ssa.OpPoll:
 		c.entryPoll(v)
 	case ssa.OpAwaitReady:

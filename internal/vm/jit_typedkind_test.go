@@ -55,7 +55,8 @@ const typedKindRest = `
 	function drain(a, n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) a.buffer.transfer(); s += a[i] | 0; a[i] = i } return s }
 	// A global's typed array, compiled for its type before its sites learn
 	// any, then replaced by one of another type.
-	var heap = new Int32Array(64)
+	var heap = 0
+	heap = new Int32Array(64) // Its second value: no constant global.
 	function gfill(n) { for (let i = 0; i < n; i++) heap[i & 63] = i * 3.5 - 50 }
 	function gsum(n) { let s = 0; for (let i = 0; i < n; i++) s += heap[i & 63]; return s }
 	function kindsRound() {

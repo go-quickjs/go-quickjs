@@ -927,7 +927,9 @@ type closureCode struct {
 	// first call.
 	regCalls []regCallCache
 	// regEpochs is the global epoch each global site of the register code
-	// was filled at, plus one (regNoteGlobal), made at its first fill.
+	// was filled at, plus one (regNoteGlobal), made at its first fill;
+	// negated at an assignment's to a constant binding (globalCells), which
+	// the handlers compare the value with and write nothing.
 	regEpochs []uint64
 	// fwd is a forwarder's caches of its method's read by the receiver's
 	// shape (fwdCache), nil until its site gives up. Last, so that no

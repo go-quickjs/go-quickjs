@@ -269,7 +269,8 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	h(bytecode.RJLtU, func() { g.cmpU(CondA) })
 	h(bytecode.RSetGlobal, func() {
 		// The slot the site remembers while the global epoch is its, as
-		// get_global reads it, written.
+		// get_global reads it, written; or, of a constant binding, whose
+		// epoch the site has negated (closureCode's regEpochs), compared.
 		a.MovRR(RCX, RAX)
 		a.ShiftImm(Shr, RCX, 48, true)
 		a.Load(R8, RDI, ncCC)
@@ -282,7 +283,30 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Load(RSI, RSI, 0)
 		a.OpImm(Add, RSI, 1, true)
 		a.Op(Cmp, RCX, RSI, true)
-		a.Jcc(CondNE, g.exit)
+		same := a.NewLabel()
+		a.Jcc(CondNE, same)
+		g.final = append(g.final, func() {
+			a.Bind(same)
+			a.Op(Add, RCX, RSI, true)
+			a.Jcc(CondNE, g.exit)
+			g.site(RCX)
+			a.Load(RSI, RCX, off("propCache.p1"))
+			a.LoadS32(RCX, RCX, off("propCache.idx"))
+			a.LoadU32(R8, RSI, off("Object.valn"))
+			a.Op(Cmp, RCX, R8, true)
+			a.Jcc(CondAE, g.exit)
+			a.ShiftImm(Shl, RCX, 4, true)
+			a.AddMem(RCX, RSI, off("Object.valp"))
+			g.loadValue(RCX)
+			g.decA(RDX)
+			a.LoadIdx(RSI, R12, RDX, 1, 0)
+			a.Op(Cmp, R9, RSI, true)
+			a.Jcc(CondNE, g.exit)
+			a.LoadIdx(RSI, R12, RDX, 1, 8)
+			a.Op(Cmp, R8, RSI, true)
+			a.Jcc(CondNE, g.exit)
+			g.next()
+		})
 		g.site(RCX)
 		a.Load(RSI, RCX, off("propCache.p1"))
 		a.LoadS32(RCX, RCX, off("propCache.idx"))

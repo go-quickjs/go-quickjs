@@ -428,8 +428,8 @@ func (r *Runtime) setProp(obj *Object, key Atom, val Value, receiver Value, stri
 			// not written here: the walk says what to do, with the message
 			// it has for it.
 			if obj.shape.keys[i].flags&(propPrivate|propAccessor|propUninit|propWritable) == propWritable {
+				obj.written(i, val)
 				obj.vals()[i] = val
-				obj.shape.written()
 				return true, nil
 			}
 		} else if obj.flags&objExtensible != 0 && (key.IsIndex() && len(obj.elemsOf()) == 0 && noneIndexed(obj.proto()) ||
@@ -552,6 +552,7 @@ func (r *Runtime) setProp(obj *Object, key Atom, val Value, receiver Value, stri
 				"cannot assign to read-only property %q")
 		}
 		if o == obj && rcv == obj {
+			o.written(p.i, val)
 			p.setValue(val)
 			if u := mappedArgument(o, key); u != nil {
 				u.set(val)

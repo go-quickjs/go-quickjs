@@ -37,7 +37,8 @@ func TestJITElementWritesHaveNoEntryUntilResumed(t *testing.T) {
 	}
 	holdCollector(t)
 	both := jitBothForTest(t, `
-		var calls = 0
+		var calls = 1
+		calls = 0 // Its second value: no constant global.
 		function update(n) {
 			var tab = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 			for (var j = 0; j < n; j++) {

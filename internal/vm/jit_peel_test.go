@@ -294,7 +294,8 @@ func TestJITPeeledCallsKeepApart(t *testing.T) {
 	}
 }
 
-// A loop of Math.min(i, 500) reads Math and its min at every turn, a load
+// A loop of maths.min(i, 500), maths a global assigned Math after another
+// value, reads maths and its min at every turn, a load
 // of the global binding's cell and of the property's, and guards each is
 // the object and the function it was: no operand defined outside the
 // loop, but loads of cells of such, which load elimination finds again in
@@ -306,6 +307,10 @@ func TestJITPeeledCallsKeepApart(t *testing.T) {
 // or not (ssa's loadGuardedBefore), as Mandreel's heap's were, whose loops
 // had been peeled for nothing. fillsFresh's, which reads it in the loop
 // alone, is peeled.
+// Math itself is a constant global, whose load checks nothing: minsConst's
+// loop is peeled for its min. points' is not, once its site has learned the
+// constructor: that Point is a function, and which, is known of a constant
+// without a copy.
 // Unpeeled, mins' loop made its five loads and checks at every turn, half
 // as fast as peeled. Each answer is the interpreter's, Math.min replaced
 // between runs too.
@@ -315,11 +320,12 @@ func TestJITPeelsALoopOfAGlobalsLoad(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	const setup = `
-		var global_res = 0
+		var global_res = 0, maths = 0
+		maths = Math
 		function mins(n) {
 			var r = 0
 			for (var j = 0; j < n; j++) {
-				for (var i = 0; i < 1000; i++) r = Math.min(i, 500)
+				for (var i = 0; i < 1000; i++) r = maths.min(i, 500)
 				global_res = r
 			}
 			return r
@@ -327,11 +333,23 @@ func TestJITPeelsALoopOfAGlobalsLoad(t *testing.T) {
 		function minsStored(n) {
 			var r = 0
 			for (var j = 0; j < n; j++) {
-				for (var i = 0; i < 1000; i++) { r = Math.min(i, 500); global_res = r }
+				for (var i = 0; i < 1000; i++) { r = maths.min(i, 500); global_res = r }
 			}
 			return r + global_res
 		}
-		var heap = new Int32Array(64)
+		function minsConst(n) {
+			var r = 0
+			for (var i = 0; i < n; i++) r = Math.min(i, 500)
+			return r
+		}
+		function Point(x) { this.x = x }
+		function points(n) {
+			var s = 0
+			for (var i = 0; i < n; i++) s += new Point(i).x
+			return s
+		}
+		var heap = 0
+		heap = new Int32Array(64)
 		function fills(n) {
 			var s = heap[0]
 			for (var i = 1; i < n; i++) heap[i] = s + i
@@ -345,6 +363,7 @@ func TestJITPeelsALoopOfAGlobalsLoad(t *testing.T) {
 	var mu sync.Mutex
 	type peel struct {
 		loops, unguarded int
+		last             int // the loops of the last compile
 		guards           []ssa.Op
 	}
 	got := map[string]*peel{}
@@ -363,6 +382,7 @@ func TestJITPeelsALoopOfAGlobalsLoad(t *testing.T) {
 				got[fn.Name] = p
 			}
 			p.loops, p.unguarded = max(p.loops, f.Peel.Loops), max(p.unguarded, f.Peel.Unguarded)
+			p.last = f.Peel.Loops
 			for _, c := range f.PeelGuards() {
 				p.guards = append(p.guards, c.Guard.Op)
 			}
@@ -370,9 +390,9 @@ func TestJITPeelsALoopOfAGlobalsLoad(t *testing.T) {
 	})
 	var rounds []string
 	for range 20 {
-		rounds = append(rounds, `mins(20)`, `minsStored(20)`, `fills(64)`, `fillsFresh(64)`)
+		rounds = append(rounds, `mins(20)`, `minsStored(20)`, `fills(64)`, `fillsFresh(64)`, `minsConst(1000)`, `points(1000)`)
 	}
-	rounds = append(rounds, `(Math.min = Math.max, mins(3) + minsStored(3))`, `mins(3) + minsStored(3)`,
+	rounds = append(rounds, `(Math.min = Math.max, mins(3) + minsStored(3) + minsConst(300))`, `mins(3) + minsStored(3) + minsConst(300)`,
 		`(heap = new Float64Array(8), fills(8) + fillsFresh(8))`, `fills(8) + fillsFresh(8)`)
 	r := jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
 	mu.Lock()
@@ -392,6 +412,12 @@ func TestJITPeelsALoopOfAGlobalsLoad(t *testing.T) {
 	}
 	if f := got["fillsFresh"]; f == nil || f.loops == 0 {
 		t.Errorf("fillsFresh: %+v; want its loop peeled", f)
+	}
+	if f := got["minsConst"]; f == nil || f.loops == 0 || slices.Contains(f.guards, ssa.OpObjectOf) || slices.Contains(f.guards, ssa.OpSameObject) {
+		t.Errorf("minsConst: %+v; want its loop peeled, no guard of an object left", f)
+	}
+	if f := got["points"]; f == nil || f.last != 0 {
+		t.Errorf("points: %+v; want no loop peeled in its last code", f)
 	}
 }
 

@@ -1613,6 +1613,10 @@ func (r *Runtime) regNoteGlobalLex(f *frame, cl *closure, site uint16, name Atom
 	s := &cl.ic[site]
 	s.p1, s.idx = lex, i
 	cl.regEpochs[site] = r.shapes.globalEpoch + 1
+	if jitBuilt && write && !globalVaries(lex, name) {
+		// As regNoteGlobal's.
+		cl.regEpochs[site] = -cl.regEpochs[site]
+	}
 }
 
 // regNoteGlobal remembers, at global site site of cl's code, the global
@@ -1652,6 +1656,11 @@ func (r *Runtime) regNoteGlobal(cl *closure, site uint16, name Atom, write bool)
 	}
 	if p.flags&mask == want {
 		cl.regEpochs[site] = r.shapes.globalEpoch + 1
+		if jitBuilt && write && !globalVaries(env, name) {
+			// A constant binding, whose value the site compares, and whose
+			// next one Go writes (globalCells).
+			cl.regEpochs[site] = -cl.regEpochs[site]
+		}
 	}
 }
 

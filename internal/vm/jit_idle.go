@@ -828,6 +828,7 @@ func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks m
 	if e.keep != nil {
 		p.walk(plans.keep, unsafe.Pointer(e.keep))
 	}
+	globalsLetGo(e.code.Bindings())
 	p.seen, p.weaks, p.inUse = nil, nil, nil
 	e.parked = p
 	delete(s.regCache, key)

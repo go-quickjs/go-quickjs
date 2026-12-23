@@ -357,6 +357,11 @@ func (r *Runtime) jitDeepAddFrom(before, next *shape, proto *Object, key Atom) (
 // pc, its site's cache cache, of key where named, to o, of shape
 // before then.
 func (r *Runtime) jitPolyWriteSeenOp(e *jitEntry, pc int, cache *propCache, key Atom, named bool, o *Object, before *shape) {
+	if o != nil && named && !globalVaries(o, key) {
+		// Written once: a constant binding, whose next write is Go's too,
+		// and learned then (globalCells).
+		return
+	}
 	p := jitPolySiteAt(e, pc)
 	if o != nil && named {
 		// A setter on the object's prototypes, as for a read's getter: of
@@ -742,9 +747,10 @@ func (s *jitState) megaFill(o *Object, key Atom) {
 		return
 	}
 	idx := uint32(i)
-	if flags&propWritable != 0 && !sh.pristine {
+	if flags&propWritable != 0 && !sh.pristine && globalVaries(o, key) {
 		// Not a pristine object's, whose writes are left to Go, which
-		// tells it it is no longer (shape's pristine).
+		// tells it it is no longer (shape's pristine); nor of a constant
+		// global, which Go ends (globalCells).
 		idx |= abi.MegaWritable
 	}
 	// Remembered, so that it never changes, as any cache's shape.
@@ -4541,8 +4547,9 @@ func (r *Runtime) jitHas(key, obj Value) (has, ok bool) {
 // may make evaluate a deferred module, and none whose own properties a
 // class synthesizes -- a typed array's elements, a string wrapper's
 // characters -- or ties to a binding -- a mapped arguments object's
-// parameters -- by a key that is no object, whose conversion would call
-// its toString or Symbol.toPrimitive. An ordinary object's own
+// parameters -- and not a global object, whose binding the code that asks
+// may take to be constant (globalCells), by a key that is no object, whose
+// conversion would call its toString or Symbol.toPrimitive. An ordinary object's own
 // configurable property is removed, its shape changed as the interpreter's
 // deletion changes it; an array's element becomes a hole, its length
 // unchanged; a property absent is gone already. Any other -- a base that
@@ -4560,7 +4567,7 @@ func (r *Runtime) jitDelete(obj, key Value, strict bool) (gone, ok bool) {
 	case ClassProxy, ClassModuleNamespace, ClassTypedArray, ClassStringWrapper:
 		return false, false
 	}
-	if o.flags&objMappedArguments != 0 {
+	if o.flags&(objMappedArguments|objGlobalBindings) != 0 {
 		return false, false
 	}
 	// A primitive's name, converted with nothing called, as jitHas's.
@@ -5951,6 +5958,7 @@ func (fb *jitFeedback) globalSite(name Atom, siteIdx int, write, check bool) (ss
 		if p := env.shape.keys[i]; p.isAccessor() || p.flags&propWritable == 0 {
 			return ssa.GlobalSite{}, false
 		}
+		jitWritesGlobal(&site, env, name, i)
 		return site, true
 	}
 	if p := env.shape.keys[i]; p.isAccessor() || p.flags&(propUninit|propPrivate|propDeleted) != 0 {
@@ -5969,6 +5977,10 @@ func (fb *jitFeedback) globalSite(name Atom, siteIdx int, write, check bool) (ss
 	}
 	site.Typed = jitTypedArray(env.vals()[i])
 	site.TypedKind = jitTypedKind(site.Typed, env.vals()[i])
+	if c := globalConstant(env, i, true); c != nil {
+		jitConstantGlobal(&site, c)
+		return site, true
+	}
 	if p := env.shape.keys[i]; p.flags&(propWritable|propConfigurable) == 0 {
 		switch {
 		case env.vals()[i].IsUndefined():
@@ -6033,6 +6045,12 @@ func (fb *jitFeedback) moduleGlobal(name Atom, env *Object, siteIdx int, write, 
 	site := ssa.GlobalSite{Key: uint32(name), Index: i, Holder: uintptr(unsafe.Pointer(holder)), Shadowable: shadowable}
 	site.Typed = !write && !check && jitTypedArray(p.value)
 	site.TypedKind = jitTypedKind(site.Typed, p.value)
+	if shadowable {
+		if c := globalConstant(holder, i, true); c != nil {
+			jitConstantGlobal(&site, c)
+			return site, true
+		}
+	}
 	if !write && !check && p.flags&(propWritable|propConfigurable) == 0 {
 		// A const, or an import of one, once it has its value; or a
 		// global that never changes, undefined, NaN or Infinity.
@@ -6139,8 +6157,8 @@ func (r *Runtime) jitLoadedModule(m *Module, specifier string) *Module {
 // lexGlobal is Global's site for a script-level lexical binding of name,
 // which a let, a const or a class declared: in the realm's global scope,
 // env, where the interpreter reads it (globalLexProp). The binding stays
-// where it is, and a const's value, once it has one, is fixed. A write
-// to a const is Go's, which throws.
+// where it is, and one written once has a constant's cell (globalCells), as
+// a const's always is. A write to a const is Go's, which throws.
 func (fb *jitFeedback) lexGlobal(name Atom, env *Object, write bool) (ssa.GlobalSite, bool) {
 	lex := fb.r.globalLex
 	if !fb.r.isGlobalScope(env) {
@@ -6156,8 +6174,12 @@ func (fb *jitFeedback) lexGlobal(name Atom, env *Object, write bool) (ssa.Global
 	}
 	site := ssa.GlobalSite{Key: uint32(name), Index: i, Lexical: true, Typed: !write && jitTypedArray(p.value)}
 	site.TypedKind = jitTypedKind(site.Typed, p.value)
-	if !write && p.flags&propWritable == 0 && p.value.IsNumber() {
-		site.Fixed, site.Constant = true, ir.Float(p.value.Number())
+	if write {
+		jitWritesGlobal(&site, lex, name, i)
+		return site, true
+	}
+	if c := globalConstant(lex, i, true); c != nil {
+		jitConstantGlobal(&site, c)
 	}
 	return site, true
 }

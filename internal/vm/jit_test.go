@@ -290,8 +290,8 @@ func TestJITLexicalGlobals(t *testing.T) {
 	}{
 		{`let k=3;function f(n){let s=0;for(let i=0;i<n;i++)s+=k;return s}f(100)`, true, 0},
 		{`const k=2.5;function f(n){let s=0;for(let i=0;i<n;i++)s+=k;return s}f(100)`, true, 0},
-		{`let c=0;function f(n){for(let i=0;i<n;i++)c+=i;return c}f(100)+c`, true, 0},
-		{`'use strict';let c=0;function f(n){for(let i=0;i<n;i++)c=c*3+i|0;return c}f(100)+c`, true, 0},
+		{`let c=1;c=0;function f(n){for(let i=0;i<n;i++)c+=i;return c}f(100)+c`, true, 0},
+		{`'use strict';let c=1;c=0;function f(n){for(let i=0;i<n;i++)c=c*3+i|0;return c}f(100)+c`, true, 0},
 		{`class P{constructor(x){this.x=x}}function f(n){let s=0;for(let i=0;i<n;i++)s+=new P(i).x;return s}f(100)`, true, 3},
 		{`const g=x=>x*2;function f(n){let s=0;for(let i=0;i<n;i++)s+=g(i);return s}f(100)`, true, 0},
 		{`function f(n){let s=0;for(let i=0;i<n;i++)s+=i;return s+late}let r=0;try{f(10)}catch(e){r=e instanceof ReferenceError?1:2}let late=5;r*1000+f(10)`, false, 0},
@@ -4268,7 +4268,7 @@ func TestJITSSANestedInline(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	setup := `var HELD=4;
+	setup := `var HELD=0;HELD=4;
 		function T(){this.state=0;this.count=0}
 		T.prototype.mark=function(){this.state=this.state|HELD;return this.state};
 		T.prototype.hold=function(){this.count=this.count+1;return this.mark()+1};
@@ -7194,16 +7194,13 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 			}
 		}
 		if i == len(rounds)-1 {
-			// The fifth learned: every call native, five's 400 and four's
-			// 40, the fifth's through its link -- or, where the call's
-			// feedback met the five before it left native code
-			// (jitFeedMega), the four inlined still and the fifth's 80
-			// through its link, the call's miss (polyThrough's generic
-			// call), or the fifth inlined in one of the four's place, whose
-			// 80 and 10 go through it. Never leaving native code.
+			// The fifth learned: it is inlined in one of the four's place,
+			// whose 80 calls of five's 400 and 10 of four's 40 go through
+			// its link, the call's miss (polyThrough's generic call), never
+			// leaving native code.
 			e := entry("poly")
-			if n, h := calledNatively()-polyCalls, e.ssaStats.hosts-polyHosts; n != 440 && n != 80 && n != 90 || h != 0 {
-				t.Fatalf("poly, past four functions, called its callees natively %d times of 440 (or one's 80 or 90), left native code %d times; not inlined at %v", n, h, e.notInline)
+			if n, h := calledNatively()-polyCalls, e.ssaStats.hosts-polyHosts; n != 90 || h != 0 {
+				t.Fatalf("poly, past four functions, called its callees natively %d times, want 90, left native code %d times; not inlined at %v", n, h, e.notInline)
 			}
 		}
 	}

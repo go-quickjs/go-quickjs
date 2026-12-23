@@ -1561,7 +1561,10 @@ exit. The allocation is Go's.
 Every property, element, global and call site has an entry in the
 function's caches, kept per closure template and per runtime
 (`closureCode`): `ic` for property, global and literal sites, `regEpochs`
-beside it for the globals, `regCalls` for calls.
+beside it for the globals -- the epoch the site holds at, negated at an
+assignment's to a constant binding (internal/jit/README.md, "Constant
+globals"), which compares the value and stores nothing --, `regCalls` for
+calls.
 
 - **A property read or write** compares the object's shape with the
   entry's (`propCache`; `ownShape` for an own data property, one compare)

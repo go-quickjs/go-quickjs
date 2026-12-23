@@ -307,7 +307,12 @@ code.
 - `-micro` compares the micro-benchmarks, in parallel too: each
   placement's binary in micro mode, each test's best round, beside each
   test at how many placements the second label is more than 2% slower,
-  then the tests 3% or more slower at every placement.
+  then the tests 3% or more slower at every placement. A round is a
+  process with `-n 1`: its figure is each test's first run, the compiles
+  that run waits for included, so that half a millisecond spent once is
+  8% of a test of 7 ms. Of a test it flags, give both figures, the first
+  run's and the best of five's (`v8bench -mode micro -n 5`): a difference
+  in the first alone is what warming up costs, once.
 - `-jit`, with builds made with `-tags quickjs_jit`, also moves the JIT's
   code at each placement: where its first code goes in its arena
   (`V8BENCH_JITPAD`), where its later chunks and functions go

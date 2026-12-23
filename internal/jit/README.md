@@ -2876,7 +2876,9 @@ object's cell of the shape, a binding's write (`OpPropWrite`'s
 everything. A script-level lexical binding's cell (`OpLexCell`) is no
 object's: only a binding's write, a write by a key and a call kill it.
 The cell found again is the one found before -- the global object's
-table moves only in Go -- and its load the value read there before.
+table moves only in Go -- and its load the value read there before. A
+constant binding has no such cell: its load is of the VM's (`OpConstCell`),
+which nothing kills ([Constant globals](#properties)).
 
 **Reads of several shapes.** A read that met objects of several shapes
 (its `Cases`, up to four, each with its index and holders) leaves its
@@ -3301,6 +3303,46 @@ compile. A module's bindings are fixed once it is linked, so its code reads
 each one in the object that has it, at that object's address
 (`ssa.OpBindingCell`), as V8 reads a module's variables in its context and
 an import in its exporter's cell. An imported `const` is a constant.
+
+**Constant globals.** A global binding -- a property of a realm's global
+object, or a script-level `let`, `const` or `class` -- is constant from its
+first value on until another is assigned, by whatever path, or it is
+defined again, deleted or shadowed; it then varies for good. `undefined` is
+no value here: a `var` has it until its initializer runs. Code that reads a
+constant binding checks nothing and depends on the binding's cell
+([Dependencies](#exits-and-deoptimization)), as V8's code depends on a
+constant property cell (docs/jit-design.md, stage 7, compares the two): the
+site (`GlobalSite`'s `Valid`) answers a number as a constant and anything
+else as an address in the cell (`OpConstCell` with the cache's `Global`),
+which is never written, so that the load is found again across every call
+and write (`constantLoad`), and an object's or a function's guard of it
+folds (`constantObject`). The value is loaded, not in the code, since the
+collector does not see code's pointers; the code keeps the cell.
+
+The cells are on the side of the global object's layout and of the lexical
+bindings' (`shapeSide.globals`; internal/vm's jit_globalcells.go), one made
+as the first code that reads or writes the binding is compiled. For another
+value to end the constancy Go must write it, so nothing else ever stores to
+a constant binding: no site's cache (`regNoteGlobal`, `fillStoreCache`), no
+entry of the megamorphic cache that may be written through (`megaFill`), and
+no compiled code. An assignment of the value the binding has stores nothing
+and leaves it constant however often it is made. Compiled code compares the
+two bit for bit, the pointer word too where the value is no number
+(`OpSameBits`), and leaves for Go where they differ; it depends on the
+binding, so that it is compiled again with the store its own. The
+interpreter's handlers compare them so at a site whose epoch
+`regNoteGlobal` negated. What compiled code compares with are the value's
+words without their pointer (`globalCell`'s same), so that a loop that sets
+a global to undefined lets go of what it held. V8's code compares the value with the cell's
+constant too, two numbers of its heap by their address: the same number
+computed again ends the constancy there, not here. The second value goes to
+Go, which marks the binding (`(*Object).written`, `redefined`); those after
+go the short way. A name whose end broke code is kept as
+one that varies whatever is deleted and added again (`brokenCell`), so that
+a program breaks its code once for a name at most. A parked entry's cells let
+go of their values (`globalsLetGo`). A build with the verifier's tag
+compares each cell with its binding wherever it checks the global object's
+layout (`checkGlobalCells`).
 
 ### Built-ins and leaves
 

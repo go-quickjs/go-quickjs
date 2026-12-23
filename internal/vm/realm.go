@@ -88,6 +88,7 @@ func (r *Runtime) initRealm() {
 	// Array.prototype and Object.prototype, just built with no element, as
 	// the realm's no-elements protector wants them (objElemsWatched).
 	r.armElemsWatch()
+	r.armGlobalCells()
 	// What a RegExp literal's call of the built-in exec or test asks of
 	// RegExp.prototype, from native code (jitRegExpPoolGive).
 	r.regexpProtoShape = r.proto.regexp.shape

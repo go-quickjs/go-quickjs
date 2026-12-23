@@ -27,6 +27,9 @@ func (r *Runtime) Contextify(re *Realm, sandbox *Object) {
 	// What sites and code know of re's global object -- where a binding is,
 	// that a name is none of its own -- the sandbox answers from now on.
 	r.shapes.globalEpoch++
+	if jitBuilt {
+		globalsShadowed(re.global)
+	}
 	re.globalThis = Obj(scope)
 	re.global.setOwnRaw(r.atoms.intern("globalThis"), Obj(scope), propWritable|propConfigurable)
 	re.sandbox = sandbox

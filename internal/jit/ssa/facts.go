@@ -1016,11 +1016,15 @@ func cellKills(v *Value, fixed func(c int32), keyed func(key [2]uint64)) {
 // find it -- and reports whether the walk gives v's cell a place at all:
 // a read of one shape (checksShape, property), with holders (readsHolders,
 // holderRead) or of cases (readsCases, casesRead), a megamorphic one
-// (readsMega, megaRead), a global or a lexical binding's (globalCell) or
-// a captured binding's (bindingPlace). An element's cell is not one: the
-// walk's element classes need its groups. Each is held by memoryClass,
-// which a call that may run code kills.
+// (readsMega, megaRead), a global or a lexical binding's (globalCell), a
+// captured binding's (bindingPlace) or a constant global's, which nothing
+// kills (constantLoad). An element's cell is not one: the walk's element
+// classes need its groups. Each but a constant global's is held by
+// memoryClass, which a call that may run code kills.
 func cellReads(v *Value, fixed func(c int32), keyed func(key [2]uint64)) bool {
+	if constantGlobal(v) {
+		return true
+	}
 	fixed(memoryClass)
 	switch v.Op {
 	case OpUpvalueCell:
@@ -1257,6 +1261,10 @@ func knownFacts(f *Func, dom *domTree) bool {
 				continue
 			}
 			switch v.Op {
+			case OpLoadCell:
+				if constantGlobal(v.Args[0]) {
+					places++
+				}
 			case OpPropRead, OpPropCell, OpPropWrite, OpElemRead, OpElemCell, OpElemWrite, OpElemStore, OpBigElemWrite, OpLength, OpUpvalueCell:
 				places++
 				if readsCases(v) {
@@ -1809,6 +1817,10 @@ func (k *factScratch) value(v *Value) {
 		}
 		return
 	case OpLoadCell:
+		if c := v.Args[0]; v.Aux == 0 && constantGlobal(c) {
+			k.constantLoad(v, c)
+			return
+		}
 		if p := k.placeOf[v.Args[0].ID] - 1; p >= 0 {
 			if x := k.tagged[p]; k.holds(p, x) {
 				k.subst[v.ID] = x.v
@@ -2285,6 +2297,34 @@ func (k *factScratch) globalCell(v *Value) {
 	k.setIn(factTagged, p, placeFact{})
 	k.setCell(p, fact{v: v, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
 	k.placeOf[v.ID] = p + 1
+}
+
+// constantGlobal reports whether c is the cell of a constant global's
+// value (InlineCache's Global).
+func constantGlobal(c *Value) bool {
+	return c.Op == OpConstCell && c.IC != nil && c.IC.Global
+}
+
+// constantLoad is block's walk of v, the load of a constant global's value
+// from its cell c: the value loaded before, which nothing kills, or one
+// known to be the object the global is.
+func (k *factScratch) constantLoad(v, c *Value) {
+	p := k.place(globalBase, 1<<63|c.Const.Bits, placeInfo{fixed: true})
+	if x := k.tagged[p]; k.holds(p, x) {
+		k.subst[v.ID] = x.v
+		k.counts.Loads++
+		return
+	}
+	k.setIn(factTagged, p, k.at(v))
+	if c.IC.Object == 0 {
+		return
+	}
+	i := k.slot(v.ID)
+	k.undo = append(k.undo, factUndo{at: i, table: factIdents, old: fact{shape: k.vals[i].is}})
+	k.vals[i].is = uint64(c.IC.Object)
+	if c.IC.Function {
+		k.setKinds(v.ID, kindAll&^kindFunction)
+	}
 }
 
 // holderPlace is the place of what the walk knows of holder x's shape.

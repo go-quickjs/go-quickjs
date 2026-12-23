@@ -24,7 +24,8 @@ func TestJITResumeEntriesOnDemand(t *testing.T) {
 	both := jitBothForTest(t, `
 		function g(x) { let s = 0; for (let i = 0; i < 3; i++) s += x; return s }
 		function g2(x) { let s = 1; for (let i = 0; i < 2; i++) s += x; return s }
-		var h = g
+		var h = g2
+		h = g // Its second value: no constant global.
 		function f(n) { let t = 0; for (let i = 0; i < n; i++) { t = (t + h(i)) | 0; t = (t ^ i) | 0 } return t }
 		function fact(n) { if (n <= 1) return 1; let s = 0; for (let i = 0; i < 2; i++) s += n; return (s * fact(n - 1)) % 1000003 }`)
 	for range 20 {

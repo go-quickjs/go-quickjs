@@ -148,9 +148,21 @@ func armEmitWith(g *armGen) (*block, error) {
 		g.regA(rW)
 		g.storeValue()
 	})
-	// The slot a global site remembers while the global epoch is its, in
-	// rC, or an exit.
-	globalSlot := func() {
+	// The slot a global site remembers, in rC, or an exit.
+	siteSlot := func() {
+		g.site(rC)
+		a.Load(rS, rC, off("propCache.p1"))
+		a.LoadS32(rC, rC, off("propCache.idx"))
+		a.LoadU32(r8, rS, off("Object.valn"))
+		a.Cmp(rC, r8, true)
+		a.BCond(HS, g.exit)
+		a.ShiftImm(Lsl, rC, rC, 4, true)
+		g.addMem(rC, rS, off("Object.valp"))
+	}
+	// That slot, in rC, while the global epoch is the site's; other
+	// otherwise, with the site's epoch in rC and the global one, plus one,
+	// in rS.
+	globalSlot := func(other Label) {
 		a.ShiftImm(Lsr, rC, rW, 48, true)
 		a.Load(r8, rCtx, ncCC)
 		g.cmpMem(rC, r8, offCCRegEpochs+8)
@@ -162,18 +174,11 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.Load(rS, rS, 0)
 		a.AddImm(rS, rS, 1, true)
 		a.Cmp(rC, rS, true)
-		a.BCond(NE, g.exit)
-		g.site(rC)
-		a.Load(rS, rC, off("propCache.p1"))
-		a.LoadS32(rC, rC, off("propCache.idx"))
-		a.LoadU32(r8, rS, off("Object.valn"))
-		a.Cmp(rC, r8, true)
-		a.BCond(HS, g.exit)
-		a.ShiftImm(Lsl, rC, rC, 4, true)
-		g.addMem(rC, rS, off("Object.valp"))
+		a.BCond(NE, other)
+		siteSlot()
 	}
 	h(bytecode.RGetGlobal, func() {
-		globalSlot()
+		globalSlot(g.exit)
 		g.loadValue(rC)
 		g.regA(rW)
 		g.storeValue()
@@ -210,7 +215,25 @@ func armEmitWith(g *armGen) (*block, error) {
 	})
 	h(bytecode.RJLtU, func() { g.cmpU(ccA) })
 	h(bytecode.RSetGlobal, func() {
-		globalSlot()
+		// Written; or, of a constant binding, whose epoch the site has
+		// negated (closureCode's regEpochs), compared.
+		same := a.NewLabel()
+		g.final = append(g.final, func() {
+			a.Bind(same)
+			a.Op(Adds, rC, rC, rS, true)
+			a.BCond(NE, g.exit)
+			siteSlot()
+			g.loadValue(rC)
+			g.regA(rD)
+			a.Load(rS, rD, 0)
+			a.Cmp(r9, rS, true)
+			a.BCond(NE, g.exit)
+			a.Load(rS, rD, 8)
+			a.Cmp(r8, rS, true)
+			a.BCond(NE, g.exit)
+			g.next()
+		})
+		globalSlot(same)
 		g.regA(rD)
 		g.loadValue(rD)
 		a.MovRR(rW, rC)
@@ -1251,7 +1274,7 @@ func armEmitWith(g *armGen) (*block, error) {
 		emit()
 	}
 	h(bytecode.RGetGlobalInstanceOf, func() {
-		globalSlot()
+		globalSlot(g.exit)
 		g.object(rS, rC)
 		a.AddImm(rIP, rIP, 8, true)
 		a.Load(rW, rIP, 0)

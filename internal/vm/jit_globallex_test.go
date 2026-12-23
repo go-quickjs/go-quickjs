@@ -10,12 +10,15 @@ import (
 // globalLexSetup has read call h, which reads the global gv, rs, which
 // reads sh, a configurable property of the global object, and rc, which
 // reads C, another, and count the calls in gw, another, each compiled
-// while no script-level lexical binding exists.
+// while no script-level lexical binding exists. Each global has had another
+// value first: code reads a constant one's from its cell, and a change of it
+// is a break of what the code depends on, no failed guard (globalCells,
+// TestJITGlobalCells*).
 const globalLexSetup = `
-	var gv = 3
-	globalThis.sh = 10
-	globalThis.C = { k: 0 }
-	globalThis.gw = 0
+	var gv = 1; gv = 3
+	globalThis.sh = 1; sh = 10
+	globalThis.C = 1; C = { k: 0 }
+	globalThis.gw = 1; gw = 0
 	function h(x) { return (x + gv) | 0 }
 	function rs() { return sh }
 	function rc() { return C.k }
@@ -101,22 +104,29 @@ func TestJITGlobalReadAfterLexicalDeclaration(t *testing.T) {
 	}
 	cases := []struct {
 		name, later, want string
-		// shadows says the declaration shadows a binding the code reads.
-		shadows bool
+		// hosts are the exits to Go over the calls: none where the
+		// declaration shadows no binding of the global object. Where it
+		// shadows one, the first read of a global the code comes to, h's of
+		// gv, inlined in read, leaves once, and the code is made again; the
+		// class's next is at rc's C.k, inlined too, C another object than
+		// the code was made for, and the write's at the write itself, which
+		// breaks the code made before it. JITStats counts no failed guard
+		// and no program compiled for them.
+		hosts uint64
 	}{
 		// h(s) adds 3, rs() 10: read(10) = 130, read(1) = 13; 200 calls,
 		// and read had been called 61 times before them.
-		{"let", `let later = 1`, "13 26000 13 262 262", false},
-		{"const", `const later = 1`, "13 26000 13 262 262", false},
-		{"class", `class Later {}`, "13 26000 13 262 262", false},
+		{"let", `let later = 1`, "13 26000 13 262 262", 0},
+		{"const", `const later = 1`, "13 26000 13 262 262", 0},
+		{"class", `class Later {}`, "13 26000 13 262 262", 0},
 		// rs() reads the lexical sh, 20, from then on: read(10) = 230.
-		{"shadowing let", `let sh = 20`, "13 46000 23 262 262", true},
-		{"shadowing const", `const sh = 20`, "13 46000 23 262 262", true},
+		{"shadowing let", `let sh = 20`, "13 46000 23 262 262", 1},
+		{"shadowing const", `const sh = 20`, "13 46000 23 262 262", 1},
 		// rc() reads the lexical C's k, 10.
-		{"shadowing class", `class C { static k = 10 }`, "13 46000 23 262 262", true},
+		{"shadowing class", `class C { static k = 10 }`, "13 46000 23 262 262", 2},
 		// gw counts the calls in the lexical gw from then on, the global
 		// object's left at what it was.
-		{"shadowing a write", `let gw = 0`, "13 26000 13 201 61", true},
+		{"shadowing a write", `let gw = 0`, "13 26000 13 201 61", 2},
 	}
 	for _, native := range []bool{true, false} {
 		for _, marking := range jitMarkingModes() {
@@ -131,11 +141,21 @@ func TestJITGlobalReadAfterLexicalDeclaration(t *testing.T) {
 						if got != c.want {
 							t.Errorf("before, after, gw and globalThis.gw: %s, want %s", got, c.want)
 						}
-						switch {
-						case !c.shadows && n != (globalLexCounts{}):
-							t.Errorf("over 200 calls: %+v, want no exits, failed guards or compiles", n)
-						case c.shadows && (n.guards != 1 || n.hosts > 4 || n.compiled > 1):
-							t.Errorf("over 200 calls: %+v, want one failed guard, at most 4 exits and a compile", n)
+						want := globalLexCounts{hosts: c.hosts}
+						if c.later == `let gw = 0` && !native && background {
+							// The interpreter makes the write there: the call
+							// that left at gv goes on in it, and has spent too
+							// little of the function's budget for its loops,
+							// which the Go table's jumps count themselves, to be
+							// given code for the loop before it writes gw. The
+							// write breaks the code installed meanwhile, which
+							// no call has run yet. With the native handlers the
+							// loop's code is there first, and leaves at the
+							// write.
+							want.hosts = 1
+						}
+						if n != want {
+							t.Errorf("over 200 calls: %+v, want %+v", n, want)
 						}
 					})
 				}
@@ -147,16 +167,18 @@ func TestJITGlobalReadAfterLexicalDeclaration(t *testing.T) {
 // churnSetup has drive call churn, which reads cv, a configurable property
 // of the global object, beside junk, another.
 const churnSetup = `
-	globalThis.cv = 3
-	globalThis.junk = 0
-	globalThis.round = 0
+	globalThis.cv = 1; cv = 3
+	globalThis.junk = 1; junk = 0
+	globalThis.round = 1; round = 0
 	function churn(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + cv) | 0; return s }
 	function drive() { let t = 0; for (let k = 0; k < 100; k++) t = (t + churn(10)) | 0; return t }
 	for (let k = 0; k < 60; k++) drive()
 `
 
 // A change to the global object's bindings but by an append deoptimizes
-// code that reads a global the change has not moved once, after which the
+// code that reads a global the change has not moved once -- twice where a
+// copy of the read in a caller's code leaves first, by an exit to Go,
+// which says nothing of the site -- after which the
 // read checks its own binding, which no change of another binding fails;
 // a binding that goes on moving deoptimizes the code at its read once,
 // after which the read is generic, Go's where it fails, and the code is
@@ -175,13 +197,18 @@ func TestJITGlobalReadAfterGlobalChanges(t *testing.T) {
 		// most are the exits to Go a round may take once its first has
 		// deoptimized the code.
 		most uint64
+		// settled is the first round that may deoptimize or compile
+		// nothing.
+		settled int
 	}{
-		{"another binding", ``, `delete globalThis.junk; globalThis.junk = 0`, 0},
+		{"another binding", ``, `delete globalThis.junk; globalThis.junk = 0`, 0, 2},
 		// cv deleted and added again past a new binding, at a new
 		// position each round: Go reads it, at most at each of its 1000
-		// reads a round.
-		{"its binding", ``, `delete globalThis.cv; globalThis['p' + ++globalThis.round] = 0; globalThis.cv = 3`, 1000},
-		{"an accessor", `Object.defineProperty(globalThis, 'cv', { get() { return 3 }, configurable: true })`, `globalThis.junk = 0`, 1000},
+		// reads a round. Added again it is a constant global, until it is
+		// deleted again, which breaks the code that took it for one, once
+		// for the name (brokenCell).
+		{"its binding", ``, `delete globalThis.cv; globalThis['p' + ++globalThis.round] = 0; globalThis.cv = 3`, 1000, 4},
+		{"an accessor", `Object.defineProperty(globalThis, 'cv', { get() { return 3 }, configurable: true })`, `globalThis.junk = 0`, 1000, 1},
 	}
 	const rounds = 24
 	for _, native := range []bool{true, false} {
@@ -210,7 +237,7 @@ func TestJITGlobalReadAfterGlobalChanges(t *testing.T) {
 							if got := v.String().Go(); got != "3000" {
 								t.Fatalf("round %d: %s, want 3000", k, got)
 							}
-							if k > 0 && (n.guards != 0 || n.compiled != 0 || n.hosts > c.most) {
+							if k >= c.settled && (n.guards != 0 || n.compiled != 0 || n.hosts > c.most) {
 								t.Errorf("round %d: %+v, want no failed guards or compiles and at most %d exits", k, n, c.most)
 							}
 						}

@@ -99,6 +99,7 @@ func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value)
 		case p.flags()&propWritable == 0:
 			return r.throwTypeError("assignment to constant variable %q", r.atoms.name(name))
 		}
+		p.o.written(p.i, v)
 		p.setValue(v)
 		return nil
 	}
@@ -123,6 +124,7 @@ func (r *Runtime) setGlobalIn(f *frame, cl *closure, at, siteAt uint32, v Value)
 		}
 		if p := env.shape.keys[i]; p.flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 &&
 			p.flags&propWritable != 0 {
+			env.written(i, v)
 			env.vals()[i] = v
 			return nil
 		}

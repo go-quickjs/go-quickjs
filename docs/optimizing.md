@@ -818,7 +818,9 @@ tooling").
   `-perrun` prints no runs' times, and compare then figures both labels
   by the process's total a run, as before, and says so: rebuild the base
   to compare steady times. `-micro` has no r: each test does the same
-  work in one process, whatever the machine's speed.
+  work in one process, whatever the machine's speed, and once, so that
+  its figure is the first run's, compiles included; a flagged test is
+  given with its best of five runs too (docs/tools.md, `-micro`).
 - **Allocation counts to the unit.** Two processes of one build make the
   same compiles, but not quite the same number of allocations: Octane's
   PdfJS, with Math.random and Date.now fixed and the collector off, made

@@ -107,6 +107,18 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 		}
 		e.deps = append(e.deps, c.deps)
 	}
+	for _, p := range e.code.Bindings() {
+		// A constant global binding (jit_globalcells.go).
+		c := (*globalCell)(p)
+		if !c.valid {
+			ok = false
+			continue
+		}
+		if c.deps == nil {
+			c.deps = &jitDeps{r: r}
+		}
+		e.deps = append(e.deps, c.deps)
+	}
 	if e.code.NoElements() {
 		// Its realm's no-elements protector, the realm its key names: the
 		// one whose prototypes it was compiled with, on its Array.prototype's
@@ -225,11 +237,12 @@ func elemsBroken[_ any](o *Object) {
 
 // jitBreaksCode reports whether a change of o's layout or elements would
 // break code listed on a dependency: o one of the prototypes the realm's
-// no-elements protector watches, or one whose chain's cell, or the cell of
-// a chain through it, has code (protoInfo.hasCode). A call of Go without a
-// frame refuses such a change, which Go's call with a frame makes.
+// no-elements protector watches, a global object, or one whose chain's
+// cell, or the cell of a chain through it, has code (protoInfo.hasCode). A
+// call of Go without a frame refuses such a change, which Go's call with a
+// frame makes.
 func jitBreaksCode(o *Object) bool {
-	if o.flags&objElemsWatched != 0 {
+	if o.flags&(objElemsWatched|objGlobalBindings) != 0 {
 		return true
 	}
 	s := o.shape
@@ -241,10 +254,12 @@ func jitBreaksCode(o *Object) bool {
 // invalidates the cell of the chain from o and of every chain through it
 // (protoChanged), and gives a watched prototype an index (shapeAdded) --
 // where it would (jitBreaksCode). A write of a property o has changes no
-// layout.
+// layout, and breaks the code that took a global object's to be constant
+// (globalCells).
 func jitWriteBreaks(o *Object, key Atom) bool {
 	if o.findOwn(key) >= 0 {
-		return false
+		g := globalCellsOf(o)
+		return g != nil && g.hasCode(key)
 	}
 	return jitBreaksCode(o)
 }

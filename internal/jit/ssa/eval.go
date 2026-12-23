@@ -1090,6 +1090,8 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 				return exit(v.State, ir.ExitKind(v.Aux))
 			case OpSameSymbol:
 				return ir.Exit{}, fmt.Errorf("%w: a symbol", ErrUnsupported)
+			case OpSameBits:
+				return ir.Exit{}, fmt.Errorf("%w: a value in memory", ErrUnsupported)
 			case OpKeyIs:
 				return ir.Exit{}, fmt.Errorf("%w: a key's atom", ErrUnsupported)
 			case OpIterClosed:

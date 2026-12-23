@@ -1072,7 +1072,7 @@ func TestCallInRetValueBeneath(t *testing.T) {
 	}
 	setup := leaves.String() + `
 var sf = [S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15];
-var odd = 7;
+var odd = 0; odd = 7; // Its second value: no constant global.
 function leaf(x) { var t = x; for (var k = 0; k < 2; k++) t += x; return t }
 function inner(k) { var t = 0; for (var j = 0; j < 40; j++) t += (j ^ k) & 7; return t + leaf(k) + (k % 17 === 7 ? sf[(k >> 4) & 15](odd) : 0) }
 function mkw(k) { var env = { k: k }; with (env) { return inner(k) + 1 } }

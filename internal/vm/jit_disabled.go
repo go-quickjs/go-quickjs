@@ -39,6 +39,22 @@ type elemsWatch struct{}
 // armElemsWatch watches nothing without the JIT.
 func (*Runtime) armElemsWatch() {}
 
+// globalCells is what compiled code took of a global object's bindings,
+// which only the JIT's code does.
+type globalCells struct{}
+
+// armGlobalCells keeps no cells without the JIT.
+func (*Runtime) armGlobalCells() {}
+
+// globalWritten and the others are of no cells without the JIT.
+func globalWritten(*Object, int32, Value) {}
+func globalRedefined(*Object, int32)      {}
+func globalDeleted(*Object, int32)        {}
+func globalVaries(*Object, Atom) bool     { return true }
+func globalShadowed(*Object, Atom)        {}
+func globalsShadowed(*Object)             {}
+func checkGlobalCells(*Object)            {}
+
 // elemsBroken is never called without the JIT: nothing is watched.
 func elemsBroken[_ any](*Object) {}
 

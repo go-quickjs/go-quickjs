@@ -34,6 +34,7 @@ var intendedInlining = []string{
 	// What the register interpreter's handlers, callObject and runFD call
 	// for every property, element and call.
 	"(*Object).vals",
+	"(*Object).written",
 	"(*Object).valAt",
 	"(*Object).keys",
 	"(*Object).proto",

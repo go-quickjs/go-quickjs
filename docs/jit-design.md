@@ -6851,6 +6851,61 @@ and cut differently for it.
   accesses qualify: all of Richards', half of DeltaBlue's, 3 to 19% in Web
   Tooling, 15 to 60% there with the crude rooms, which cost Typescript 11%
   of its peak memory.
+- **C: what makes a global binding constant.** The bindings are the
+  properties of a realm's global object and its script-level let, const and
+  class. One is constant from its first value on -- undefined, which a var
+  has before its initializer runs, and the mark of the dead zone are none --
+  until something ends it, and it then varies for good. Compiled code has a
+  constant binding's value in it, tests nothing, and is listed on the
+  binding's cell, whose end invalidates it before the change is made. What
+  ends one:
+
+  | | Ours | V8's property cell |
+  |---|---|---|
+  | another value assigned, by any path: a name, a property of the global object, a key, a built-in, the host, another realm | varies | constant type while the kind stays, a small integer or a stable map; then mutable |
+  | the same value assigned (`var NS = NS \|\| {}` in a second script) | stays; compared bit for bit, objects and strings by identity | stays; compared as tagged values, a heap number by its address |
+  | a function declared again, a `var` run again with a new value | varies, as an assignment | as an assignment |
+  | `defineProperty`: a value, a getter, an attribute; `Object.freeze` | varies | a getter replaces the cell; read-only deoptimizes once |
+  | read-only and not configurable, from then on | folded, no dependency | folded, no dependency |
+  | `delete` | varies, under that name if it broke code | the cell goes; one added later is new and constant |
+  | a script's let, const or class of the name, which shadows the global object's | varies | mutable (`InvalidatePropertyCell`) |
+  | a realm made a context (`Contextify`) | every binding of its global object varies | contexts read through interceptors |
+  | sloppy direct `eval`, `with` | none: names their code looks up are compiled as no global's | none |
+  | `eval` in global code | its `var` is a configurable property, deleted or assigned as any | the same |
+
+  V8's is read from `PropertyCell::UpdatedType`, `PrepareForAndSetValue` and
+  `JSNativeContextSpecialization::ReduceGlobalAccess` (main, December 2026);
+  its script-level let and class are slots of a context, with cells of their
+  own kind. Ours differs in four ways. Undefined is no constant, where V8
+  folds it until the first assignment. There is no constant type: a binding
+  that varies is read and written in its slot as today, its value's kind
+  tested. A name that varied never becomes constant again. And no cache holds
+  a store to a constant binding: Go makes one of another value, and ends the
+  constancy; the writes after it take the caches' way.
+
+  **What a break costs.** The code listed on the binding is compiled again,
+  after the 400 runs any invalidated code waits. A name ends once for a
+  realm, so a program breaks its code at most once for each global that code
+  reads; V8's bound is one for each change of the cell's type, and none for
+  a name deleted and added again. A program that writes a global often pays
+  once for it, most often before any code has read it, and then runs as it
+  does today. Prototyped: over ten runs of each of Web Tooling's tools and
+  two to twenty of the V8 suite, Octane and Are We Fast Yet, 67 of 5,869
+  invalidations were a constant's end, every one in Octane. At its worst --
+  a function that reads 100 globals, compiled again before each of them is
+  written in turn -- the program takes 43 ms for 19, 0.24 ms a break, and
+  then runs as before.
+
+  **What must hold.** (1) An assignment of the value a binding has leaves it
+  constant however often it is made: the handlers and the code compare the
+  value and store nothing. Left to Go eight times and then taken to vary, a
+  loop of them had its code compiled again, 0.5 ms once. (2) The names that varied are kept only where that bounds
+  the breaks, once code was broken for them: a program that uses the global
+  object as a table, adding and deleting names, must not grow a table of
+  ours. (3) A build with the verifier's tag compares every constant's cell
+  with the slot at each change of the object's layout. (4) Each row of the
+  table is a test, those of a write with a frame of the code live across it:
+  in its own frame, in a callee and in one it inlined.
 - **int32s are not a rewrite of each site.** Prototyped so, an int32
   operation wherever a site's operands had met int32s alone, Crypto's
   instructions rose 5 to 25% and NavierStokes gained 4% at most: an int32
@@ -6923,6 +6978,19 @@ and cut differently for it.
   its own, so prepack has functions that wait so (defineNativeMethod, 3,140
   runs in the interpreter over ten of the tool's), at a cost under 0.01% of
   its instructions.
+
+  C landed: a global binding assigned once is a constant of the code that
+  reads it (internal/jit/README.md, "Constant globals"). Instructions
+  against B, the whole process: the V8 suite's Richards -12.1%, EarleyBoyer
+  -5.4%, DeltaBlue -3.3%, Crypto -1.1%, RayTrace -1.0% and Splay -1.0%;
+  Octane's Mandreel -8.0%, PdfJS -0.7% and Box2D -0.7%; Are We Fast Yet's
+  Bounce -1.4%, NBody -1.2% and Storage -0.9%; the rest level; the
+  micro-benchmarks 0.995 by the geometric mean. A loop's counter that starts
+  as a step of a step is an int32 with it: from 28 to 24 instructions a turn
+  of a loop from n - 1 down.
+
+  Left open: a write of a global that varies still kills every binding's
+  and every property's cell the analyses hold, a constant one's aside.
 
 ### Stage 7b: the backend
 

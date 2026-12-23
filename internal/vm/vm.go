@@ -153,6 +153,9 @@ func (r *Runtime) declareGlobalLex(name Atom, flags propFlags) {
 	r.globalLex.setOwnRaw(name, uninitialized, flags)
 	if g := r.global; g != nil && g.findOwn(name) >= 0 {
 		r.shapes.globalEpoch++
+		if jitBuilt {
+			globalShadowed(g, name)
+		}
 	}
 	i := int(uint32(name) >> 6)
 	for len(r.lexNames) <= i {

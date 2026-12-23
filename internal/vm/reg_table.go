@@ -376,6 +376,13 @@ func rhSetGlobal(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 			env.vals()[i] = regs[w.A()]
 			return pc + 1
 		}
+	} else if uint(w.C()) < uint(len(ep)) && ep[w.C()] == -(st.r.shapes.globalEpoch+1) {
+		// A constant binding's: nothing to write where the value is the one
+		// it has.
+		s := &cl.ic[w.C()]
+		if env, i := s.p1, uint(s.idx); i < uint(env.valn) && env.vals()[i].sameBits(regs[w.A()]) {
+			return pc + 1
+		}
 	}
 	return ^pc
 }

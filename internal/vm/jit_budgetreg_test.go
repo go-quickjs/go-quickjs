@@ -31,7 +31,10 @@ func init() { mir.CheckBudgets = true }
 // latchA's and latchB's from either of two blocks, orNow's by a back edge
 // of its own from the condition before it), and everyNow's,
 // doNow's (in the loop's header) and joinNow's (past a branch's join) on
-// every turn, which count in memory.
+// every turn, which count in memory. out has two values from the first: a
+// global is constant while it is assigned the value it has, as Date.now()'s
+// is within a millisecond, and the clock would say when its writes are the
+// code's own.
 const jitBudgetSource = `
 	function sum(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + i) | 0; return s }
 	function find(a, x) { for (let i = 0; i < a.length; i++) if (a[i] === x) return i; return -1 }
@@ -41,7 +44,7 @@ const jitBudgetSource = `
 	function* gen(n) { for (let i = 0; i < n; i++) yield i }
 	function drain(n) { let s = 0; for (const x of gen(n)) s = (s + x) | 0; return s }
 	function pushes(n) { const a = []; for (let i = 0; i < n; i++) a.push(i * 0.5); return a.length }
-	var out
+	var out = 1; out = 2
 	function nows(n) { for (let i = 0; i < n; i++) if ((i & 3) == 1) out = Date.now(); return n }
 	function throws(n) { for (let i = 0; i < n; i++) { try { if ((i & 7) == 3) { out = Date.now(); null.x } } catch (e) { out = 2 } } return n }
 	function everyNow(n) { for (let i = 0; i < n; i++) out = Date.now(); return n }

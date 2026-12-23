@@ -114,7 +114,7 @@ func gatherGlobal(s *jitSnapshot, fb *jitRegFeedback) {
 		before := s.begin(fb.fb)
 		r0, r1 := fb.globalAt(rpc, w)
 		eff := s.end(fb.fb, before)
-		if r1 || eff != 0 {
+		if r1 || eff != 0 || r0.Valid != nil {
 			d.globals = append(d.globals, jitRpcAsked[jitSnapAnsGlobal]{rpc: int32(rpc), eff: eff, ok: r1, v: jitSnapAnsGlobal{r0: r0, r1: r1}})
 		}
 	}

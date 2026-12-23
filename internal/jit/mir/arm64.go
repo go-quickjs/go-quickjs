@@ -714,7 +714,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		t.Compiles++
 	}
 	stubSnap := c.stubSavingUsed && len(c.usedRegs(c.gprs, false))+len(c.usedRegs(c.fprs, true)) > 2*(abi.MaxGoArgs-1)
-	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
+	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
 		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, RecordRoom: c.recordSlots, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack() - c.recordSlots, EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
@@ -8254,6 +8254,31 @@ func (c *a64Compiler) windowSetup(t *ssa.CallSite, locals, a, b arm64.Reg) {
 	}
 }
 
+// sameBits is amd64's: to guard unless v's operand is the value at the
+// address its Const says.
+func (c *a64Compiler) sameBits(v *ssa.Value, guard a64Guard) {
+	x := v.Args[0]
+	var w arm64.Reg
+	if remat(x) {
+		c.materialize(x, a64A)
+		w = a64A
+	} else {
+		w = c.gpr(x, a64A)
+	}
+	c.movImm(a64C, v.Const.Bits)
+	c.a.Load(a64B, a64C, c.enc.NumOffset)
+	c.a.Cmp(w, a64B, true)
+	guard.jump(arm64.NE)
+	if v.Index == 1 {
+		return
+	}
+	c.pointerWord(x, w)
+	c.movImm(a64C, v.Const.Bits)
+	c.a.Load(a64C, a64C, c.enc.RefOffset)
+	c.a.Cmp(a64B, a64C, true)
+	guard.jump(arm64.NE)
+}
+
 // pointerWord leaves in B the pointer word of a value whose number word is
 // in w, as amd64's does. It uses C.
 func (c *a64Compiler) pointerWord(x *ssa.Value, w arm64.Reg) {
@@ -15222,6 +15247,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Cmp(a64C, a64B, true)
 			guard.jump(arm64.NE)
 		}
+	case ssa.OpSameBits:
+		c.sameBits(v, guard)
 	case ssa.OpPoll:
 		c.entryPoll(v)
 	case ssa.OpAwaitReady:

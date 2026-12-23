@@ -55,4 +55,6 @@ func armObject[_ any](r *Runtime, o *Object, lists ...[]builtinProp) {
 	ns := o.shape
 	ns.marks |= shapeSeen
 	ns.pristine = true
+	// With a side, by which a write tells it may be pristine (written).
+	sideOf[struct{}](ns)
 }

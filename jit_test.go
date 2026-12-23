@@ -904,3 +904,38 @@ func TestJITTailCallArguments(t *testing.T) {
 		})
 	}
 }
+
+// TestJITGlobalFromEval has eval assign and delete a global that compiled
+// code took to be constant, from code of its own and from the function's.
+func TestJITGlobalFromEval(t *testing.T) {
+	t.Parallel()
+	r := quickjs.New(quickjs.WithJIT())
+	defer r.Close()
+	const src = `
+var K = 1;
+(0, eval)('var E = 10');
+function f(n, code) {
+	var s = 0;
+	for (var i = 0; i < n; i++) {
+		if (i === 50 && code) (0, eval)(code);
+		s += K + (typeof E === 'undefined' ? 1000 : E);
+	}
+	return s;
+}
+for (var j = 0; j < 600; j++) f(100);
+var out = [f(100)];
+out.push(f(100, 'var K = 2'), f(100));
+for (var j = 0; j < 600; j++) f(100);
+out.push(f(100, 'delete E'), f(100));
+for (var j = 0; j < 600; j++) f(100);
+out.push(f(100, 'var E = 20'), f(100));
+(function () { eval('var K = 7'); out.push(K, f(100)) })();
+out.join()`
+	v, err := r.Eval(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String(), "1100,1150,1200,50700,100200,51200,2200,7,2200"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}

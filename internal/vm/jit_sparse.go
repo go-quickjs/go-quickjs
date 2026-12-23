@@ -51,7 +51,7 @@ func jitStoreSparse(o *Object, n float64, v Value, store bool) bool {
 			return false
 		}
 		if store {
-			o.shape.written()
+			o.written(x, v)
 			o.vals()[x] = v
 		}
 		return true

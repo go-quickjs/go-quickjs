@@ -299,6 +299,10 @@ type shapeSide struct {
 	// values in their allocations (insideDeps), until one of them does not
 	// (shapeapart.go).
 	inside *insideDeps
+	// globals is, on the layouts of a realm's global object and of its
+	// script-level lexical bindings, the constant bindings' cells and the
+	// names of those that vary (jit_globalcells.go).
+	globals *globalCells
 }
 
 // protoCell is a prototype chain's validity cell, as V8's: valid while no
@@ -1158,12 +1162,48 @@ func (root *shape) tracked() bool {
 	return root.built >= slackTracking
 }
 
-// written is called as a value of the table of an object of layout s is
-// written in place, other than through a cache's entry: the object, if
-// pristine, is no longer.
-func (s *shape) written() {
-	if s.pristine {
-		s.pristine = false
+// written is called before v is written at position i of o's table, in
+// place, other than through a cache's entry: the object, if pristine, is no
+// longer, and a global object's binding, if constant and v another value than
+// it has, varies from now on (globalCells).
+func (o *Object) written(i int32, v Value) {
+	if s := o.shape; s.unique && s.side != nil {
+		writtenSlow[struct{}](o, i, v)
+	}
+}
+
+// writtenSlow is written's for the few layouts that may be either's: an
+// object's own, with a side, as a pristine one (armObject) and a global
+// object's have. A shared layout may have a side too, of the code that
+// relies on it (inside), and is neither.
+//
+//go:noinline
+func writtenSlow[_ any](o *Object, i int32, v Value) {
+	s := o.shape
+	s.pristine = false
+	if s.side != nil && s.side.globals != nil {
+		globalWritten(o, i, v)
+	}
+}
+
+// redefined is written for a property at position i of o that is about to be
+// defined again: a binding there varies from now on whatever it has. One
+// deleted is told by the object's flags (tombstone), a pristine object's
+// layout being replaced (layoutChanged).
+func (o *Object) redefined(i int32) {
+	if s := o.shape; s.unique && s.side != nil {
+		redefinedSlow[struct{}](o, i)
+	}
+}
+
+// redefinedSlow is writtenSlow for redefined.
+//
+//go:noinline
+func redefinedSlow[_ any](o *Object, i int32) {
+	s := o.shape
+	s.pristine = false
+	if s.side != nil && s.side.globals != nil {
+		globalRedefined(o, i)
 	}
 }
 
@@ -2522,7 +2562,7 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 		// An entry for dictionary objects: a plain writable property the
 		// object has, written in its table (dictShape).
 		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
-			o.shape.written()
+			o.written(i, v)
 			o.vals()[i] = v
 			return nil
 		}
@@ -2534,7 +2574,7 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 		// ast.type = null over Typescript's AST nodes of every class, which
 		// had been setProp's whole walk.
 		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit|propWritable) == propWritable {
-			o.shape.written()
+			o.written(i, v)
 			o.vals()[i] = v
 			return nil
 		}
@@ -2736,6 +2776,11 @@ func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Ato
 	const plain = propAccessor | propPrivate | propDeleted | propUninit
 	if o.shape == before {
 		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(plain|propWritable) == propWritable {
+			if jitBuilt && !globalVaries(o, key) {
+				// Written once: a constant binding, whose next write Go
+				// makes (globalCells).
+				return
+			}
 			r.fillCache(c, propCache{shape: remember(before), idx: i, fills: c.fills + 1}, jitBuilt && r.jitOn())
 		}
 		return
@@ -2803,6 +2848,9 @@ func checkShape(o *Object) {
 	}
 	if o.flags&objPolyProto != 0 && (s.proto != nil || s.n == 0 || s.keys[0].key != atomProtoSlot) {
 		panic("an object that keeps its prototype in its table has a layout that says another")
+	}
+	if s.side != nil && s.side.globals != nil {
+		checkGlobalCells(o)
 	}
 	if x := s.index; x != nil {
 		// An index may be shared along a chain of layouts, or borrowed from

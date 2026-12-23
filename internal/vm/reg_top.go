@@ -108,6 +108,7 @@ func (r *Runtime) regDefineGlobalFunc(f *frame, c *regCode, pc int, w bytecode.R
 		if p := env.getOwn(name); p.ok() && p.flags()&(propConfigurable|propAccessor) == 0 {
 			// A property that cannot be redefined is updated in place,
 			// keeping the attributes it was given.
+			env.written(p.i, fn)
 			p.setValue(fn)
 			return nil
 		}

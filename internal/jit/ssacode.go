@@ -51,6 +51,8 @@ type SSACode struct {
 	// cells are mir's Code's Cells (Cells): past the fields above, which
 	// it moved none of.
 	cells []uintptr
+	// bindings is mir's Code's Bindings.
+	bindings []unsafe.Pointer
 	// inside is mir's Code's Inside, and insideCases its InsideCases.
 	inside      []uintptr
 	insideCases [2]int32
@@ -126,7 +128,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 	for pc, off := range c.Entries {
 		entries[pc] = int32(off)
 	}
-	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, broken: c.Broken, inside: c.Inside, insideCases: c.InsideCases, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
+	s := &SSACode{code: code, arena: a, entries: entries, callEntry: int32(c.CallEntry), resume: int32(c.Resume), lazy: int32(c.Lazy), noElements: c.NoElements, cells: c.Cells, bindings: slices.Clone(c.Bindings), broken: c.Broken, inside: c.Inside, insideCases: c.InsideCases, genEntry: int32(c.GenEntry), tailEntry: int32(c.TailEntry), exits: c.Exits,
 		calls: c.Calls, goCalls: c.GoCalls, homes: c.EntryHomes, frame: c.Frame}
 	if len(c.EntryHomes) != 0 {
 		enc := c.Encoding()
@@ -301,6 +303,15 @@ func (s *SSACode) Cells() []uintptr {
 		return nil
 	}
 	return s.cells
+}
+
+// Bindings are the VM's cells of the constant global bindings s's code took
+// the values of (mir's Code.Bindings): the install lists it on each.
+func (s *SSACode) Bindings() []unsafe.Pointer {
+	if s == nil {
+		return nil
+	}
+	return s.bindings
 }
 
 // Inside are the shapes s's code takes every object of to have its values

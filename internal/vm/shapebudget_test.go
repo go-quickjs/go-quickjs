@@ -102,6 +102,11 @@ func TestShapeBudgetChurn(t *testing.T) {
 		{"subclass churn", `var D = class extends Base { constructor() { super(); this.d = i } }; var o = new D()`, 18},
 	}
 	for _, p := range patterns {
+		if jitBuilt {
+			// The layout of the realm's script-level lexical bindings,
+			// its own, which their cells are on (globalCells).
+			p.want++
+		}
 		t.Run(p.name, func(t *testing.T) {
 			// Serial: forces collections (runtime.GC), each a cycle over the
 			// whole process's heap, which beside the parallel tests scans

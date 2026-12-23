@@ -330,6 +330,8 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 					e.class = "kind-known"
 				case v.Before == ssa.OpKept:
 					e.class = "made-before"
+				case v.Before == ssa.OpLoadCell && v.Op == ssa.OpObjectOf:
+					e.class = "constant"
 				case v.Before == ssa.OpPhi:
 					e.class = "phi"
 				default:
@@ -474,6 +476,7 @@ type jitPeelEntry struct {
 var jitPeelClasses = map[string]string{
 	"repeated":         "peeled",
 	"made-before":      "peeled",
+	"constant":         "peeled",
 	"phi":              "peeled",
 	"kind-known":       "peeled",
 	"memory":           "missed",

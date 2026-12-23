@@ -84,7 +84,7 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 // place is the record's still.
 func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool, slot *Value) bool {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit | propWritable
-	if s := obj.shape; (obj.flags&objElemsWatched != 0 || s != nil && s.side != nil && s.side.info != nil) && jitWriteBreaks(obj, key) {
+	if s := obj.shape; (obj.flags&(objElemsWatched|objGlobalBindings) != 0 || s != nil && s.side != nil && s.side.info != nil) && jitWriteBreaks(obj, key) {
 		// A write of a prototype that breaks code -- an addition, which
 		// invalidates the cells of the chains through it, or gives the
 		// no-elements protector's prototypes an index -- which may be the
@@ -103,7 +103,7 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 			return false
 		}
 		if store {
-			obj.shape.written()
+			obj.written(i, v)
 			obj.vals()[i] = v
 		}
 		return true

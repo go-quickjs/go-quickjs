@@ -49,6 +49,9 @@ func TestGlobalLexicalDeclarationKeepsGlobalSites(t *testing.T) {
 		function wg(v) { gv = id(v) }
 		function ws(v) { sw = id(v) }
 		function rq() { return id(q) }
+		// Other values than they have: a site writes the slot of a
+		// binding that varies alone (globalCells).
+		wg(1); ws(1)
 		for (let k = 0; k < 5; k++) { rg(); rs(); rp(); ra(); wg(3); ws(0) }
 	`
 	for _, native := range []bool{true, false} {

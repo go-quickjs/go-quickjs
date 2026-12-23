@@ -1584,6 +1584,10 @@ type Code struct {
 	// any object on its chain changes its layout or its prototype; the
 	// install lists the code on each, or refuses it where one is invalid.
 	Cells []uintptr
+	// Bindings are the VM's cells of the constant global bindings the code
+	// took the values of (ssa.Func's Bindings): it depends on each, and
+	// keeps it, reading a value in one.
+	Bindings []unsafe.Pointer
 	// Inside are the shapes the code takes every object of to have its
 	// values in its own allocation (ssa.Func's Inside): the code depends
 	// on each, which the VM breaks as it gives an object of the shape a

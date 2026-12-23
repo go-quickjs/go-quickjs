@@ -1581,10 +1581,10 @@ func (o *Object) propAt(i int32) Property {
 // setFlagsAt changes the attributes of the property at position i, and so
 // the object's layout.
 func (o *Object) setFlagsAt(i int32, flags propFlags) {
+	// What its callers change in place next -- the value (setOwnRaw), an
+	// accessor's pair (defineAccessor) -- its layout does not show.
+	o.redefined(i)
 	if o.shape.keys[i].flags == flags {
-		// What its callers change in place next -- the value (setOwnRaw),
-		// an accessor's pair (defineAccessor) -- its layout does not show.
-		o.shape.written()
 		return
 	}
 	if t := o.shape.reconfigured(i, flags); t != nil {
@@ -1882,6 +1882,9 @@ func (o *Object) dropLast() {
 // valid.
 func (o *Object) tombstone(i int32) {
 	key := o.shape.keys[i].key
+	if jitBuilt && o.flags&objGlobalBindings != 0 {
+		globalDeleted(o, i)
+	}
 	o.layoutChanged()
 	o.shape.keys[i] = propKey{key: atomEmpty, flags: propDeleted}
 	o.vals()[i] = Value{}
