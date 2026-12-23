@@ -234,7 +234,13 @@ compiled differently, never refused.
   (`site16`, `siteKey`): two instructions of one operation and one name
   share an entry, which serves both as a polymorphic site does. Two
   operations never do, since what one leaves in the entry may be more than
-  the other is allowed: a private method may be read and not written.
+  the other is allowed: a private method may be read and not written. The
+  sites an instruction's `Aux` holds, of 32 bits, are numbered after those
+  of 16. Where even the distinct keys are more than 16 bits number, the
+  operations past them have no site: a named read or write is a keyed one
+  with the name a constant (`getNamed`, `setNamed`), a literal is made of
+  its parts, and a global's or a private member's access has site 0, which
+  remembers nothing the handlers read.
 - **Names past 65,535.** Only cold operations and miss paths read a name,
   so a name past 16 bits is the operand `RNameFar`, and `RegCode.FarNames`,
   by the instruction's pc, holds its index.

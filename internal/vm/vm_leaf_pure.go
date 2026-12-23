@@ -655,6 +655,10 @@ func popDense(o *Object) (Value, bool) {
 // own table, which the site may already know the place of.
 func (r *Runtime) pureGlobal(cl *closure, at uint32, name Atom) (Value, bool) {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit
+	if at == 0 {
+		// No site (regNoteGlobal): none of the leaf's to read.
+		return Undefined, false
+	}
 	site := &cl.ic[at]
 	// The environment the site found the name in, as the interpreter's read
 	// takes it (see propCache): no scope to ask for, no key to compare.

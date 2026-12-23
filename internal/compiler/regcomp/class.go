@@ -35,15 +35,19 @@ func (g *gen) strictMark() uint8 {
 	return 0
 }
 
-// setProp emits o.name = v.
+// setProp emits o.name = v: a set_prop, or a keyed store whose key is a
+// constant where the store is strict in a function that is not, or where
+// there is no site for it (site16).
 func (g *gen) setProp(o, v int, name string) {
-	if g.strictMark() != 0 {
-		k := g.alloc()
-		g.emit(bytecode.MakeRBC(bytecode.RLoadConst, 0, r16(k), g.constIdx(bytecode.Constant{Kind: bytecode.ConstString, Str: name})))
-		g.setIndex(o, k, v)
-		return
+	if g.strictMark() == 0 {
+		if s := g.propSite(bytecode.RSetProp, g.nameIdx(name)); s != 0 {
+			g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), s))
+			return
+		}
 	}
-	g.emit(bytecode.MakeR(bytecode.RSetProp, 0, r16(o), r16(v), g.propSite(bytecode.RSetProp, g.nameIdx(name))))
+	mark := g.top
+	g.setIndex(o, g.nameConst(name), v)
+	g.top = mark
 }
 
 // setIndex emits o[k] = v, k a register.
@@ -221,8 +225,8 @@ func (g *gen) specialSet(s sref, v, pos int) {
 }
 
 // privateAux is the Aux of op, a private member's read or write: a cache
-// site of its own in the high 16 bits, the name, with its #, for the
-// errors in the low.
+// site of its own in the high 16 bits, 0 where there is none to be had
+// (site16), the name, with its #, for the errors in the low.
 func (g *gen) privateAux(op bytecode.ROp, pc int, s sref) {
 	name := "#" + s.m.Property.(*ast.PrivateName).Name
 	g.aux(pc, uint32(g.site16(siteKey{op: op, name: g.nameIdx(name)}))<<16|uint32(g.name16(name)))
@@ -402,7 +406,7 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 	}
 	prototype := func() int {
 		p := g.alloc()
-		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(p), r16(ctor), g.propSite(bytecode.RGetProp, g.nameIdx("prototype"))))
+		g.getNamed(bytecode.RGetProp, p, ctor, "prototype")
 		return p
 	}
 	fieldInit := func() {

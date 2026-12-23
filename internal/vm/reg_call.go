@@ -1598,6 +1598,9 @@ func (r *Runtime) regSetGlobal(f *frame, cl *closure, c *regCode, pc int, w byte
 // the global object's sites, which it reads either of; otherwise the site
 // stays Go's.
 func (r *Runtime) regNoteGlobalLex(f *frame, cl *closure, site uint16, name Atom, write bool) {
+	if site == 0 {
+		return
+	}
 	if cl.regEpochs == nil {
 		cl.regEpochs = make([]uint64, len(cl.ic))
 	}
@@ -1638,6 +1641,11 @@ func (r *Runtime) regNoteGlobalLex(f *frame, cl *closure, site uint16, name Atom
 // is kept as one more than it is, so that a site never filled is never
 // current.
 func (r *Runtime) regNoteGlobal(cl *closure, site uint16, name Atom, write bool) {
+	if site == 0 {
+		// No site (regcomp's site16): the entry serves any name, which
+		// Go checks of it at each access.
+		return
+	}
 	if cl.regEpochs == nil {
 		cl.regEpochs = make([]uint64, len(cl.ic))
 	}

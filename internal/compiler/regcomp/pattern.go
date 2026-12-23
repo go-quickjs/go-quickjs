@@ -267,7 +267,7 @@ func (g *gen) objectPattern(pat *ast.ObjectPattern, v int, declaring bool) {
 		if key >= 0 {
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(val), r16(v), r16(key)))
 		} else {
-			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(val), r16(v), g.propSite(bytecode.RGetProp, g.nameIdx(name))))
+			g.getNamed(bytecode.RGetProp, val, v, name)
 		}
 		g.storeRef(l, val, declaring)
 		g.top = mark

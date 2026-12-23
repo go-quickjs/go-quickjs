@@ -115,7 +115,7 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 		} else {
 			name := memberName(m)
 			g.at(m.Property.Pos())
-			g.emit(bytecode.MakeR(bytecode.RGetMethod, 0, r16(w), r16(w+1), g.propSite(bytecode.RGetMethod, g.nameIdx(name))))
+			g.getNamed(bytecode.RGetMethod, w, w+1, name)
 		}
 		op = bytecode.RCallMW
 	} else {
@@ -355,7 +355,7 @@ func (g *gen) spreadCall(n *ast.Call, dst int) int {
 		} else {
 			name := memberName(m)
 			// At the call's position: the read has none of its own.
-			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(w), r16(w+1), g.propSite(bytecode.RGetProp, g.nameIdx(name))))
+			g.getNamed(bytecode.RGetProp, w, w+1, name)
 		}
 	} else if id, ok := n.Callee.(*ast.Ident); ok && g.withs[g.rec.keyOf(id)] != nil {
 		// Through a with object, which is the receiver where it has the
@@ -527,7 +527,7 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 		} else {
 			name := memberName(m)
 			g.at(m.Property.Pos())
-			g.emit(bytecode.MakeR(bytecode.RGetMethod, 0, r16(w), r16(w+1), g.propSite(bytecode.RGetMethod, g.nameIdx(name))))
+			g.getNamed(bytecode.RGetMethod, w, w+1, name)
 		}
 		op = bytecode.RCallMW
 	} else {
@@ -624,7 +624,7 @@ func (g *gen) logicalAssign(n *ast.Assign, dst int) int {
 		}
 		name := memberName(t)
 		g.at(t.Property.Pos())
-		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(d), r16(o), g.propSite(bytecode.RGetProp, g.nameIdx(name))))
+		g.getNamed(bytecode.RGetProp, d, o, name)
 		short()
 		v := g.guardCode(g.expr(n.Value, -1))
 		g.at(int(n.Start))

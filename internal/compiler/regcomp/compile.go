@@ -436,14 +436,14 @@ func putScratch(sc *scratch) {
 // generate lays out and compiles the gen mk makes, in s, and reports whether
 // its bindings had a layout. A function with more cache sites than 16 bits
 // number (errSites) is compiled a second time with the sites of one key
-// shared, what the first made of the function's names, constants and
-// sites dropped. One with a jump of a 16-bit offset that does not reach
-// (gen.farNew) is compiled again with that jump far (gen.farJump), as an
-// assembler relaxes its branches: each try makes far all that did not
-// reach in the one before, whose longer form may take others out of
-// reach, until every jump reaches. Compiled again with every jump far,
-// as one had not reached, a function's every conditional had been three
-// instructions.
+// shared, and operations past those without one (site16), what the first
+// made of the function's names, constants and sites dropped. One with a
+// jump of a 16-bit offset that does not reach (gen.farNew) is compiled again
+// with that jump far (gen.farJump), as an assembler relaxes its branches:
+// each try makes far those that did not reach in the one before, whose
+// longer form may take others out of reach, until every jump reaches.
+// Compiled again with every jump far, as one had not reached, a function's
+// every conditional had been three instructions.
 func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 	sites, names, consts := fn.PropSites, len(fn.Names), len(fn.Constants)
 	var far []bool
@@ -465,6 +465,10 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 		g.nearCap = nearCap
 		if !g.layout() {
 			return nil, false
+		}
+		if g.shareSites {
+			// new_object's, which every one shares and none does without.
+			g.site16(siteKey{op: bytecode.RNewObject})
 		}
 		g.body()
 		s.code, s.pos = g.code[:0], g.pos[:0]
@@ -516,6 +520,9 @@ type gen struct {
 	// (site16).
 	shareSites bool
 	shared     map[siteKey]uint16
+	// auxSites are the entries of auxes whose sites are numbered at the
+	// code's end (auxSite).
+	auxSites []int
 	// sharedCalls is each call operation's site where the sites are
 	// shared (sharedCallSite).
 	sharedCalls map[bytecode.ROp]uint16
@@ -1196,26 +1203,27 @@ type siteKey struct {
 }
 
 // site16 is a cache site for an instruction's 16-bit operand: one of its
-// own, or in a function compiled with its sites shared, the one of its
-// key.
+// own, or, in a function compiled with its sites shared, the one of its
+// key, or 0, no site, where 16 bits number no more: what asks for the site
+// then compiles the operation without one -- a named read or write as a
+// keyed one (getNamed, setProp), a literal as its parts -- but for a
+// global's or a private member's access, which the VM makes with none.
 func (g *gen) site16(k siteKey) uint16 {
-	if g.shareSites {
-		if s, ok := g.shared[k]; ok {
-			return s
-		}
+	if !g.shareSites {
+		return g.site16Plain(k.name)
 	}
-	s := g.site(k.name)
-	if s >= limit16 {
-		g.fail(errSites)
+	if s, ok := g.shared[k]; ok {
+		return s
+	}
+	if g.fn.PropSites+1 >= limit16 {
 		return 0
 	}
-	if g.shareSites {
-		if g.shared == nil {
-			g.shared = map[siteKey]uint16{}
-		}
-		g.shared[k] = uint16(s)
+	s := uint16(g.site(k.name))
+	if g.shared == nil {
+		g.shared = map[siteKey]uint16{}
 	}
-	return uint16(s)
+	g.shared[k] = s
+	return s
 }
 
 func (g *gen) site16Plain(name uint32) uint16 {
@@ -1227,10 +1235,64 @@ func (g *gen) site16Plain(name uint32) uint16 {
 	return uint16(s)
 }
 
+// auxSite gives the instruction at pc a cache site of its own, its Aux,
+// which any number fits. In a function compiled with its sites shared the
+// site is numbered once the code is made (numberAuxSites), after every one
+// an instruction's 16-bit operand names.
+func (g *gen) auxSite(pc int) {
+	if g.shareSites {
+		g.auxSites = append(g.auxSites, len(g.auxes))
+		g.aux(pc, 0)
+		return
+	}
+	g.aux(pc, g.site(0))
+}
+
+// numberAuxSites numbers the sites auxSite left for the code's end.
+func (g *gen) numberAuxSites() {
+	for _, i := range g.auxSites {
+		g.auxes[i].v = g.site(0)
+	}
+	g.auxSites = g.auxSites[:0]
+}
+
 // propSite is the cache site of op, an operation on the property of the
-// name with index name.
+// name with index name; 0 where there is none to be had (site16).
 func (g *gen) propSite(op bytecode.ROp, name uint32) uint16 {
 	return g.site16(siteKey{op: op, name: name})
+}
+
+// sitesOut reports whether op, on the property name, is to be compiled
+// without a site: 16 bits number no more of them (site16).
+func (g *gen) sitesOut(op bytecode.ROp, name string) bool {
+	return g.shareSites && g.propSite(op, g.nameIdx(name)) == 0
+}
+
+// getNamed emits op, get_prop, get_method or get_method_w: R[d] = the
+// property name of R[o], get_method_w's object put in R[d+1] besides. Where
+// there is no site for it the name is a constant and the read a keyed one.
+func (g *gen) getNamed(op bytecode.ROp, d, o int, name string) {
+	if s := g.propSite(op, g.nameIdx(name)); s != 0 {
+		g.emit(bytecode.MakeR(op, 0, r16(d), r16(o), s))
+		return
+	}
+	if op == bytecode.RGetMethodW {
+		if o != d+1 {
+			g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(d+1), r16(o), 0))
+		}
+		o = d + 1
+	}
+	mark := g.top
+	k := g.nameConst(name)
+	g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(d), r16(o), r16(k)))
+	g.top = mark
+}
+
+// nameConst is a temporary holding name, a string.
+func (g *gen) nameConst(name string) int {
+	k := g.alloc()
+	g.emit(bytecode.MakeRBC(bytecode.RLoadConst, 0, r16(k), g.constIdx(bytecode.Constant{Kind: bytecode.ConstString, Str: name})))
+	return k
 }
 
 func (g *gen) nameIdx(name string) uint32 {
@@ -2892,7 +2954,8 @@ func (g *gen) typeofOperand(e ast.Expr) int {
 }
 
 // globalSite is a cache site of op, a global's read, check or write, a
-// strict one's X among them, whose operand names the global.
+// strict one's X among them, whose operand names the global; or 0, no
+// site, where there is none to be had (site16).
 func (g *gen) globalSite(op bytecode.ROp, x uint8, name string) uint16 {
 	return g.site16(siteKey{op: op, x: x, name: g.nameIdx(name)})
 }
@@ -2946,7 +3009,7 @@ func (g *gen) binary(n *ast.Binary, dst int) int {
 			return d
 		}
 		at := g.emit(bytecode.MakeR(bytecode.RInstanceOf, 0, r16(d), r16(a), r16(b)))
-		g.aux(at, uint32(g.site(0)))
+		g.auxSite(at)
 		return d
 	}
 	op := binOps[n.Op]
@@ -3841,29 +3904,27 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 		// getter.
 		o := g.expr(t.Object, -1)
 		var k int
-		var name uint32
-		var s string
+		var name string
 		if t.Computed {
 			o = g.guardCode(o, t.Property, n.Value)
 			k = g.key(t, g.guardCode(g.expr(t.Property, -1), n.Value), o)
 		} else {
 			o = g.guardCode(o, n.Value)
-			s = memberName(t)
-			name = g.nameIdx(s)
+			name = memberName(t)
 		}
 		cur := g.alloc()
 		g.at(t.Property.Pos())
 		if t.Computed {
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(cur), r16(o), r16(k)))
 		} else {
-			g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.RGetProp, name)))
+			g.getNamed(bytecode.RGetProp, cur, o, name)
 		}
 		v := g.operate(bop, op, nil, n.Value, cur, cur, int(n.Start))
 		g.at(int(n.Start))
 		if t.Computed {
 			g.setIndex(o, k, v)
 		} else {
-			g.setProp(o, v, s)
+			g.setProp(o, v, name)
 		}
 		return g.place(v, dst)
 	}
@@ -3909,6 +3970,9 @@ func (g *gen) addProp(m *ast.Member, value ast.Expr, imm int32, pos int) bool {
 			}
 			op = bytecode.RAddProp
 		}
+	}
+	if g.sitesOut(op, name) {
+		return false
 	}
 	o := g.expr(m.Object, -1)
 	if op == bytecode.RAddProp {
@@ -4135,13 +4199,12 @@ func (g *gen) update(n *ast.Update, keep bool, dst int) int {
 		}
 		o = g.guardCode(o)
 		cur := g.alloc()
-		s := memberName(t)
-		name := g.nameIdx(s)
+		name := memberName(t)
 		g.at(int(t.Start))
-		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(cur), r16(o), g.propSite(bytecode.RGetProp, name)))
+		g.getNamed(bytecode.RGetProp, cur, o, name)
 		return g.stepped(n, cur, step, keep, dst, func(v int) {
 			g.at(int(n.Start))
-			g.setProp(o, v, s)
+			g.setProp(o, v, name)
 		})
 	}
 	panic(fmt.Sprintf("regcomp: an update target %T", n.Operand))
@@ -4282,7 +4345,7 @@ func (g *gen) member(n *ast.Member, dst int) int {
 		return d
 	}
 	if inner, ok := n.Object.(*ast.Member); ok && !inner.Optional && !inner.Computed && !special(inner) &&
-		!g.isBinding(o) && len(g.code) > 0 {
+		!g.isBinding(o) && len(g.code) > 0 && !g.sitesOut(bytecode.RGetProp, name) {
 		pc := len(g.code) - 1
 		w := g.code[pc]
 		if w.Op() == bytecode.RGetProp && int(w.A()) == o &&
@@ -4290,7 +4353,7 @@ func (g *gen) member(n *ast.Member, dst int) int {
 			g.code[pc] = bytecode.MakeR(bytecode.RGetPropNext, w.X(), w.A(), w.B(), w.C())
 		}
 	}
-	g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(d), r16(o), g.propSite(bytecode.RGetProp, g.nameIdx(name))))
+	g.getNamed(bytecode.RGetProp, d, o, name)
 	return d
 }
 
@@ -4405,13 +4468,13 @@ func (g *gen) call(n *ast.Call, dst int) int {
 			g.specialCallee(c, w)
 		} else if recv >= 0 {
 			g.at(c.Property.Pos())
-			g.emit(bytecode.MakeR(bytecode.RGetMethodW, 0, r16(w), r16(recv), g.propSite(bytecode.RGetMethodW, g.nameIdx(memberName(c)))))
+			g.getNamed(bytecode.RGetMethodW, w, recv, memberName(c))
 		} else if !c.Computed && g.inPlace(c.Object) {
 			// A receiver in a binding: get_method_w puts it in the window.
 			name := memberName(c)
 			o := g.expr(c.Object, -1)
 			g.at(c.Property.Pos())
-			g.emit(bytecode.MakeR(bytecode.RGetMethodW, 0, r16(w), r16(o), g.propSite(bytecode.RGetMethodW, g.nameIdx(name))))
+			g.getNamed(bytecode.RGetMethodW, w, o, name)
 		} else if g.into(c.Object, w+1); c.Computed {
 			k := g.expr(c.Property, -1)
 			g.at(c.Property.Pos())
@@ -4419,7 +4482,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 		} else {
 			name := memberName(c)
 			g.at(c.Property.Pos())
-			g.emit(bytecode.MakeR(bytecode.RGetMethod, 0, r16(w), r16(w+1), g.propSite(bytecode.RGetMethod, g.nameIdx(name))))
+			g.getNamed(bytecode.RGetMethod, w, w+1, name)
 		}
 		op = bytecode.RCallMW
 		if name, ok := propName(c); ok && !c.Computed {
@@ -4640,6 +4703,9 @@ func (g *gen) charCodeAt(n *ast.Call, dst int) (int, bool) {
 	if !ok || res.Kind != ResLocal || g.fn.Locals[res.Index].Captured || g.slotReg[res.Index] >= 256 {
 		return 0, false
 	}
+	if g.sitesOut(bytecode.RCharCodeAt, "charCodeAt") {
+		return 0, false
+	}
 	o := g.expr(m.Object, -1)
 	a := g.expr(id, -1)
 	if a >= 256 {
@@ -4848,7 +4914,7 @@ func (g *gen) applyArgs(n *ast.Call, m *ast.Member, dst int) int {
 	w := g.window(3)
 	g.into(m.Object, w)
 	g.at(m.Property.Pos())
-	g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(w+1), r16(w), g.propSite(bytecode.RGetProp, g.nameIdx("apply"))))
+	g.getNamed(bytecode.RGetProp, w+1, w, "apply")
 	g.into(n.Args[0], w+2)
 	d := dst
 	if d < 0 {
@@ -4885,7 +4951,7 @@ func (g *gen) debugMark(pos int) {
 // where the value went -- a slot the object has, or the transition that
 // adds it.
 func (g *gen) keyedSite(pc int) {
-	g.aux(pc, uint32(g.site(0)))
+	g.auxSite(pc)
 }
 
 func (g *gen) aux(pc int, v uint32) {
@@ -5131,6 +5197,17 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 	} else {
 		keys = make([]uint32, np)
 	}
+	var site uint16
+	if g.shareSites {
+		for i := range keys {
+			keys[i] = g.nameIdx(strs[i])
+		}
+		if site = g.site16(siteKey{op: bytecode.RNewObjectLit, keys: fmt.Sprint(keys)}); site == 0 {
+			// Its properties defined one by one, by operations without
+			// a site.
+			return -1
+		}
+	}
 	base := g.allocN(np)
 	mark := g.top
 	for i, p := range n.Props {
@@ -5150,10 +5227,7 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 	g.objKeysHash = append(g.objKeysHash, h)
 	d := g.dest(dst)
 	g.at(n.Start)
-	var site uint16
-	if g.shareSites {
-		site = g.site16(siteKey{op: bytecode.RNewObjectLit, keys: fmt.Sprint(g.objKeysFlat[start : start+uint32(np)])})
-	} else {
+	if !g.shareSites {
 		site = g.site16Plain(0)
 	}
 	at := g.emit(bytecode.MakeR(bytecode.RNewObjectLit, uint8(len(n.Props)), r16(d), r16(base), site))
@@ -5162,7 +5236,15 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 }
 
 func (g *gen) array(n *ast.ArrayLit, dst int) int {
-	if elems, ok := g.constantElements(n.Elements); ok {
+	elems, constants := g.constantElements(n.Elements)
+	var site uint16
+	if constants && g.shareSites {
+		// Without a site the elements are made one by one, as any
+		// literal's.
+		site = g.site16(siteKey{op: bytecode.RNewArrayK, keys: fmt.Sprint(elems)})
+		constants = site != 0
+	}
+	if constants {
 		// A literal of constants: its arrays share them until one is
 		// written.
 		g.literals = append(g.literals, elems)
@@ -5172,10 +5254,7 @@ func (g *gen) array(n *ast.ArrayLit, dst int) int {
 		if len(elems) >= limit16 {
 			count = 0
 		}
-		var site uint16
-		if g.shareSites {
-			site = g.site16(siteKey{op: bytecode.RNewArrayK, keys: fmt.Sprint(elems)})
-		} else {
+		if !g.shareSites {
 			site = g.site16Plain(0)
 		}
 		at := g.emit(bytecode.MakeR(bytecode.RNewArrayK, 0, r16(d), count, site))
@@ -5333,6 +5412,7 @@ func (g *gen) closureConst(k, d int) {
 // --- the result -----------------------------------------------------------
 
 func (g *gen) finish() *bytecode.RegCode {
+	g.numberAuxSites()
 	g.reuseSites()
 	g.markSole()
 	g.trailingRet()
