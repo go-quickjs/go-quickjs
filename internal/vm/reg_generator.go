@@ -352,7 +352,7 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	f.args = g.vals[n-from:]
 	f.handlers, f.openUpvalues = nil, ups
 	g.frameRare(f)
-	f.native = ""
+	f.native = funcName{}
 	// A resumption that goes on runs from its pc; one that throws runs
 	// gen_entry, which throws at the suspension.
 	f.savedSP = 0
@@ -740,7 +740,7 @@ func (r *Runtime) regAsyncRun(o *Object, cl *closure, c *regCode, this Value, ba
 		f.openUpvalues = f.openUpvalues[:0]
 	}
 	f.newTarget, f.thisRef, f.evalVars, f.withScopes = Undefined, nil, nil, nil
-	f.native = ""
+	f.native = funcName{}
 	f.savedSP = 0
 	f.paramsOnly = false
 	f.regKind = 0

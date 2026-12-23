@@ -128,22 +128,25 @@ var (
 	offRtMeter      int32
 	offFDElemOp     int32
 	offFDBound      int32
-	offStF          int32
-	offStC          int32
-	offStCl         int32
-	offStWb         int32
-	offStErr        int32
-	offRCLocals     int32
-	offItDone       int32
-	offItArr        int32
-	offItIdx        int32
-	offCCNames      int32
-	offRCSiteName   int32
-	offPEKey        int32
-	offPEIdx        int32
-	offPEProto      int32
-	offPEShape      int32
-	offStRegs       int32
+	// offFDOwnProps is whether the function has made its name and length
+	// properties (propsMaterialized).
+	offFDOwnProps int32
+	offStF        int32
+	offStC        int32
+	offStCl       int32
+	offStWb       int32
+	offStErr      int32
+	offRCLocals   int32
+	offItDone     int32
+	offItArr      int32
+	offItIdx      int32
+	offCCNames    int32
+	offRCSiteName int32
+	offPEKey      int32
+	offPEIdx      int32
+	offPEProto    int32
+	offPEShape    int32
+	offStRegs     int32
 
 	offFCl       int32
 	offFBase     int32
@@ -463,6 +466,7 @@ func loadOffsets() {
 	offStrBuilding = off("String.building")
 	offFDElemOp = off("funcData.elemOp")
 	offFDBound = off("funcData.bound")
+	offFDOwnProps = off("funcData.propsMaterialized")
 	offStF = off("regState.f")
 	offStC = off("regState.c")
 	offStCl = off("regState.cl")

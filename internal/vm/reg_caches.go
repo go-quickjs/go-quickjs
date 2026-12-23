@@ -161,42 +161,65 @@ func (r *Runtime) releaseRegCalls() {
 	k := &r.weakMaps.calls
 	for _, cc := range k.held {
 		cc.regCallsHeld = false
-		// Kept where both codes of a function with typed code read it
-		// (regSeenOf): the twin's caches are its closure's.
-		h := cc.regSeenOf()
+		var seen []regCallSeen
 		for i := range cc.regCalls {
 			e := &cc.regCalls[i]
 			if e.callee == nil {
 				continue
 			}
-			if len(h.regSeen) < len(cc.regCalls) {
-				// Made longer, what it kept of other sites copied: the
-				// caches grow where typed code is linked after the
-				// ordinary code's sites were kept (asmLink), the
-				// typed code's sites past them.
-				seen := make([]regCallSeen, len(cc.regCalls))
-				copy(seen, h.regSeen)
-				h.regSeen = seen
+			if seen == nil {
+				// Kept where both codes of a function with typed code read
+				// it (callsSeen): the twin's caches are its closure's.
+				if seen = cc.callsSeen(); len(seen) < len(cc.regCalls) {
+					// Made longer, what it kept of other sites copied: the
+					// caches grow where typed code is linked after the
+					// ordinary code's sites were kept (asmLink), the
+					// typed code's sites past them.
+					grown := make([]regCallSeen, len(cc.regCalls))
+					copy(grown, seen)
+					seen = grown
+				}
+				// A function kept anew: what regCallsRestored left, the
+				// sites whose functions died, is restored from again. What
+				// an earlier let-go kept of other sites, not restored since,
+				// stays with it.
+				seen = seen[:len(cc.regCalls)]
+				cc.setCallsSeen(seen)
 			}
-			// A function kept anew: what regCallsRestored left, the
-			// sites whose functions died, is restored from again. What
-			// an earlier let-go kept of other sites, not restored since,
-			// stays with it.
-			h.regSeen = h.regSeen[:len(cc.regCalls)]
 			// The weak pointer the last let-go made, where the site called
 			// the same function since: a site that runs on calls the same
 			// one, cycle after cycle, and making one again costs Go's
 			// lookup of the object's weak handle under its lock.
-			w := h.regSeen[i].callee
+			w := seen[i].callee
 			if w.Value() != e.callee {
 				w = weak.Make(e.callee)
 			}
-			h.regSeen[i] = regCallSeen{callee: w, kind: e.kind &^ regCallMarks}
+			seen[i] = regCallSeen{callee: w, kind: e.kind &^ regCallMarks}
 		}
 		clear(cc.regCalls)
 	}
 	clear(k.held)
 	k.held = k.held[:0]
+}
+
+// callsSeen is what regCalls held as a turn's end let it go (regSeen), of
+// a function and its typed twin the one record they share (regSeenOf).
+func (cc *closureCode) callsSeen() []regCallSeen {
+	if seen := cc.regSeenOf().regSeen; seen != nil {
+		return *seen
+	}
+	return nil
+}
+
+// setCallsSeen makes seen what callsSeen gives, asked of either. The
+// slice's place, once made, is kept for the next.
+func (cc *closureCode) setCallsSeen(seen []regCallSeen) {
+	h := cc.regSeenOf()
+	if h.regSeen != nil {
+		*h.regSeen = seen
+	} else if seen != nil {
+		h.regSeen = &seen
+	}
 }
 
 // releaseRegCallsAtCycle is releaseRegCalls once each of the collector's
@@ -251,12 +274,11 @@ func (r *Runtime) releaseRegCallsAtCycle() {
 // (jitCallDied).
 func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 	calls := cl.regCalls
-	h := cl.regSeenOf()
-	seen := h.regSeen
+	seen := cl.callsSeen()
 	if seen == nil || len(seen) > len(calls) || i >= len(calls) || i >= 0 && calls[i].callee != nil {
 		return calls
 	}
-	h.regSeen = nil
+	cl.setCallsSeen(nil)
 	if !cl.regCallsHeld {
 		r.regCallsHold(cl.closureCode)
 	}
@@ -329,7 +351,7 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 		if len(seen) < n {
 			seen = append(seen, make([]regCallSeen, n-len(seen))...)
 		}
-		h.regSeen = append(seen[:n], regCallSeen{})
+		cl.setCallsSeen(append(seen[:n], regCallSeen{}))
 	}
 	return calls
 }

@@ -386,6 +386,7 @@ var (
 	sharedMemoryPtrType = reflect.TypeOf((*SharedMemory)(nil))
 	regexpPtrType       = reflect.TypeOf((*regexp.Regexp)(nil))
 	datePtrType         = reflect.TypeOf((*date.Date)(nil))
+	funcNameType        = reflect.TypeOf(funcName{})
 	valueSliceType      = reflect.TypeOf([]Value(nil))
 	vmPackage           = reflect.TypeOf(Object{}).PkgPath()
 )
@@ -748,6 +749,17 @@ func (m *memoryMeter) generic(v reflect.Value) {
 				m.value(*(*Value)(unsafe.Pointer(v.UnsafeAddr())))
 			} else {
 				m.value(Value{num: v.Field(0).Float(), ref: v.Field(1).UnsafePointer()})
+			}
+			return
+		}
+		if v.Type() == funcNameType && v.CanAddr() {
+			// A name not made is its text, whose words say nothing the walk
+			// of a value follows, counted once for the functions of one
+			// template; one made is the string value.
+			if n := (*funcName)(unsafe.Pointer(v.UnsafeAddr())); n.made() {
+				m.value(n.v)
+			} else if s := n.text(); s != "" && !m.has(unsafe.Pointer(unsafe.StringData(s))) {
+				m.total += int64(len(s))
 			}
 			return
 		}

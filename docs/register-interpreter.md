@@ -1620,6 +1620,31 @@ calls.
   Go's reads (`megaOwn`) go the same way, each site finding its own by a slot
   at its next find. What a site's own entries hold, four layouts, they keep
   (docs/known-issues.md, KI-107).
+- **A function's `name` and `length`** are no properties of its own until
+  something needs them to be: its keys listed, one of them defined, deleted
+  or frozen (`materializeFunctionProp`, funcData's `propsMaterialized`). Until
+  then the function answers them itself (`synthesizes`), and its layout has
+  no such keys. The name is kept in the words of a Value (`funcName`): the
+  Go string it is made of, and from its first read the string value, made
+  once and shared by the functions of one template. `get_prop` reads it
+  where the site's entries and its object's table have no such key, whatever
+  the function's layout (nativegen's `ownName`, the Go table's `ownNameAt`),
+  goes to Go only for a name not made, and marks its site
+  (`siteOwnNames`), from which the JIT learns what the site has met: a mark
+  of the site rather than a kind of its entries, so that what reads an entry,
+  or its getter flag, needs to know nothing of it;
+  `get_length` reads the length word (`ownLength`). A function that has them
+  as properties -- a bound one, a class with a static member of the name, one
+  redefined or frozen -- is read as any object is, by its layout.
+
+  A layout without a `name` or `length` key says the function answers for it
+  only while no function whose key has gone shares the layout: a delete of
+  either gives the function a layout of its own rather than the one it had
+  before the key was added (`deleteOwn`), and `checkShape` checks it in the
+  `quickjs_verify` build. An object that inherits from a function that
+  answers for them itself has the function make them properties at the site's
+  first fill along the chain (`settleOwnNames`), so that a prototype's entry
+  always names a slot.
 - **A global** reads or writes the slot its site remembers while the global
   epoch is the one the site was filled at. The epoch advances when a
   binding of the global object moves, goes or changes its attributes and

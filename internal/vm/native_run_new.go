@@ -285,7 +285,7 @@ func (r *Runtime) nativeWindow(wb, argc int) []Value {
 // record so left to Go, would have left every call after it to Go.
 func regNextFrameClear(r *Runtime) {
 	if off := r.frameDepth - r.frameBase; uint(off) < uint(len(r.cur)) {
-		if nf := &r.cur[off]; nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || nf.native != "" {
+		if nf := &r.cur[off]; nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || !nf.native.none() {
 			regClearFrame(nf)
 		}
 	}
@@ -551,7 +551,7 @@ func (r *Runtime) nativeMakeCall(f *frame, cl *closure, wb int) {
 	f.cl = cl
 	f.callee = (*Object)(r.stack[wb].ref)
 	f.base = wb
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || f.native != "" || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || !f.native.none() || f.args != nil {
 		regClearFrame(f)
 	}
 }

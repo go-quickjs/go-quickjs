@@ -57,7 +57,7 @@ func (r *Runtime) prepareIn(fn *bytecode.Function, env *Object) *closure {
 // newTemplate is a template of fn in realm and env with none of its tables,
 // which makeTables makes.
 func newTemplate(fn *bytecode.Function, realm *Realm, env *Object) *closure {
-	return &closure{fn: fn, realm: realm, closureCode: &closureCode{env: env}}
+	return &closure{fn: fn, realm: realm, closureCode: &closureCode{env: env, name: nameOf(fn.Name)}}
 }
 
 // makeTables makes what cl's tables lack of names, consts and the caches of
@@ -367,7 +367,7 @@ func (r *Runtime) installEval() {
 	ctor := ctorVal.Object()
 	*ctor.dataSlot() = &funcData{
 		realm:    r.Realm,
-		name:     "Function",
+		name:     nameOf("Function"),
 		length:   1,
 		ctorKind: ctorBase,
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -427,7 +427,7 @@ func (r *Runtime) defDerivedFunctionCtor(name string, proto *Object, base *Objec
 	}
 	c := newObject(base, ClassFunction)
 	*c.dataSlot() = &funcData{
-		name: name, length: 1, ctorKind: ctorBase, realm: r.Realm,
+		name: nameOf(name), length: 1, ctorKind: ctorBase, realm: r.Realm,
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
 			if rt.evaluator == nil {
 				return Undefined, rt.throwTypeError("code generation from strings is disabled")

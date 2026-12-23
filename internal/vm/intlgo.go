@@ -88,7 +88,7 @@ func (r *Runtime) intlLocale(service intl.Service, tags []string, matcher string
 // defSupportedLocalesOfService defines a constructor's supportedLocalesOf
 // over a service's available locales.
 func (r *Runtime) defSupportedLocalesOfService(ctor *Object, service intl.Service) {
-	method := "Intl." + ctor.fn().name + ".supportedLocalesOf"
+	method := "Intl." + ctor.fn().name.text() + ".supportedLocalesOf"
 	r.defMethod(ctor, "supportedLocalesOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		tags, err := rt.requestedLocales(arg(args, 0))
 		if err != nil {

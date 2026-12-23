@@ -353,7 +353,7 @@ func (r *Runtime) jitDeepAddFrom(before, next *shape, proto *Object, key Atom) (
 	}
 	a := jitDeepAdd{from: before, next: next}
 	for p := proto; p != nil; p = p.proto() {
-		if int(a.n) == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
+		if int(a.n) == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || p.synthesizes(key) || !passesWrite(p, key) {
 			return jitDeepAdd{}, false
 		}
 		a.up[a.n], a.shapes[a.n] = p, p.shape
@@ -967,7 +967,7 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 	s := r.jit
 	sh := o.shape
 	if sh == nil || sh == noShape || sh.loose || o.class != ClassObject && o.class != ClassFunction ||
-		key.IsIndex() || synthesized(o.class, key) || o.findOwn(key) >= 0 {
+		key.IsIndex() || o.synthesizes(key) || o.findOwn(key) >= 0 {
 		return nil, false
 	}
 	var chain abi.MegaChain
@@ -975,11 +975,12 @@ func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent boo
 	var holder *Object
 	foundIdx := int32(-1)
 	for p := o.proto(); p != nil; p = p.proto() {
+		r.settleOwnNames(p, key)
 		// A MegaChain checks each link's shape and loads
 		// its prototype from the object. Keep a prototype in its slot
 		// until a longer chain needs a cell (chainCell).
 		if p.flags&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
-			p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
+			p.cacheShape() == nil || !shapeClass(p.class) || p.synthesizes(key) {
 			return nil, false
 		}
 		if n < abi.MegaDepth {
@@ -1086,7 +1087,7 @@ func (r *Runtime) jitMegaFillPrim(recv Value, key Atom) bool {
 		return false
 	}
 	proto := r.jitPrimProto(recv, key)
-	if proto == nil || r.ensureProtoShape(proto) == nil || proto.cacheShape() == nil || proto.flags&objPolyProto != 0 || synthesized(proto.class, key) {
+	if proto == nil || r.ensureProtoShape(proto) == nil || proto.cacheShape() == nil || proto.flags&objPolyProto != 0 || proto.synthesizes(key) {
 		return false
 	}
 	sh := proto.shape
@@ -1101,7 +1102,7 @@ func (r *Runtime) jitMegaFillPrim(recv Value, key Atom) bool {
 	var holder *Object
 	foundIdx := int32(-1)
 	for p := proto.proto(); p != nil; p = p.proto() {
-		if r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
+		if r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || p.synthesizes(key) {
 			return false
 		}
 		i := p.findOwn(key)
@@ -1165,7 +1166,7 @@ func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
 		}
 		// As in jitMegaFillProto, a slot needs no layout of its own.
 		if p.flags&objPolyProto == 0 && r.ensureProtoShape(p) == nil ||
-			p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) ||
+			p.cacheShape() == nil || !shapeClass(p.class) || p.synthesizes(key) ||
 			p.findOwn(key) >= 0 {
 			return
 		}
@@ -1381,14 +1382,14 @@ type jitDeepRead struct {
 // noted for the layout jitChainLayout gives o.
 func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
 	typed := o.class == ClassTypedArray && r.jitTypedNamed(o, key)
-	if key.IsIndex() || o.shape == nil || o.shape == noShape || !shapeClass(o.class) && !typed || synthesized(o.class, key) || o.findOwn(key) >= 0 {
+	if key.IsIndex() || o.shape == nil || o.shape == noShape || !shapeClass(o.class) && !typed || o.synthesizes(key) || o.findOwn(key) >= 0 {
 		return jitDeepRead{}, false
 	}
 	var up [jitAddDepth]*Object
 	var shapes [jitAddDepth]*shape
 	n := 0
 	for p := o.proto(); p != nil; p = p.proto() {
-		if n == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) {
+		if n == jitAddDepth || r.ensureProtoShape(p) == nil || !shapeClass(p.class) || p.synthesizes(key) {
 			return jitDeepRead{}, false
 		}
 		up[n], shapes[n] = p, p.shape
@@ -4569,7 +4570,7 @@ func (r *Runtime) jitTableRead(o *Object, a Atom) (Value, bool) {
 		if r.ensureShape(h); h.shape == nil {
 			return Undefined, false
 		}
-		if synthesized(h.class, a) {
+		if h.synthesizes(a) {
 			return Undefined, false
 		}
 		if j := h.findOwn(a); j >= 0 {
@@ -4710,7 +4711,7 @@ func (r *Runtime) jitDelete(obj, key Value, strict bool) (gone, ok bool) {
 // searched as any are (findOwn).
 func jitAbsentKey(o *Object, a Atom, named bool) bool {
 	for h, depth := o, 0; h != nil; h, depth = h.proto(), depth+1 {
-		if depth > maxChainDepth || !shapeClass(h.class) || named && (synthesized(h.class, a) || h.findOwn(a) >= 0) {
+		if depth > maxChainDepth || !shapeClass(h.class) || named && (h.synthesizes(a) || h.findOwn(a) >= 0) {
 			return false
 		}
 	}
@@ -6455,7 +6456,7 @@ func (r *Runtime) jitPrimitiveChain(proto *Object, key Atom) (chain [jitAddDepth
 	}
 	for p := proto; p != nil; p = p.proto() {
 		if sh := r.ensureProtoShape(p); n == jitAddDepth || sh == nil || sh == noShape ||
-			!shapeClass(p.class) && p.class != ClassStringWrapper || synthesized(p.class, key) {
+			!shapeClass(p.class) && p.class != ClassStringWrapper || p.synthesizes(key) {
 			return chain, 0, 0, false
 		}
 		chain[n] = p

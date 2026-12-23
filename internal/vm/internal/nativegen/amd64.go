@@ -1009,7 +1009,7 @@ func (g *nativeGen) makeOne(one, made, slow Label) {
 	a.OpImm(Cmp, R9, regFrameCall, false)
 	a.Jcc(CondNE, slow)
 	a.Load(R9, RSI, offFThisRef)
-	for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8, offFArgs} {
+	for _, off := range []int32{offFEvalVars, offFWith, offFNative, offFArgs} {
 		a.Load(RCX, RSI, off)
 		a.Op(Or, R9, RCX, true)
 	}

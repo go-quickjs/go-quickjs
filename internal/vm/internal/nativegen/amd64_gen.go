@@ -278,13 +278,13 @@ func (g *nativeGen) genStep(mapStep Label) {
 	a.OpImm(Sub, RCX, sizeFrame, true)
 	a.Store(RDI, scr(sSaved), RCX)
 	g.genNil(sSaved, offFCl, 1)
-	g.genPtr(sSaved, offFNative, func() {
+	g.genPtr(sSaved, offFNative+8, func() {
 		a.Load(RCX, RDI, scr(sV0))
 		a.Load(RCX, RCX, sizeObj+offExtData+8)
-		a.Load(RDX, RCX, offFDName+8)
-		a.Load(RCX, RCX, offFDName)
+		a.Load(RDX, RCX, offFDName)
+		a.Load(RCX, RCX, offFDName+8)
 		a.Load(RSI, RDI, scr(sSaved))
-		a.Store(RSI, offFNative+8, RDX)
+		a.Store(RSI, offFNative, RDX)
 	})
 	g.genPtr(sSaved, offFThis+8, func() {
 		a.Load(RSI, RDI, scr(sSaved))
@@ -344,7 +344,10 @@ func (g *nativeGen) genStep(mapStep Label) {
 	g.genNil(sNF, offFThisRef, 1)
 	g.genNil(sNF, offFEvalVars, 1)
 	g.genNil(sNF, offFWith, 3)
-	g.genNil(sNF, offFNative, 2)
+	// native's name, whose pointer is its second word.
+	g.genNil(sNF, offFNative+8, 1)
+	a.Load(RSI, RDI, scr(sNF))
+	a.StoreImm(RSI, offFNative, 0)
 	// The window: vals to the registers from genFrom; below it, the
 	// callee's register and this's, which a resumption makes again.
 	a.Load(R9, RDI, ncRT)

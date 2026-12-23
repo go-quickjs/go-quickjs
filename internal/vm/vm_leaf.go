@@ -175,7 +175,7 @@ func (r *Runtime) leafForward(cl *closure, callee, o *Object, args []Value, newT
 	f.evalVars = nil
 	f.withScopes = nil
 	f.handlers = f.handlers[:0]
-	f.native = ""
+	f.native = funcName{}
 	f.savedSP = 0
 	// What the method returns, the body drops.
 	_, err := r.applyCall(m, Obj(o), args)

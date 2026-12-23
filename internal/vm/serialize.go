@@ -501,8 +501,8 @@ func (r *Runtime) describeReceiver(o *Object) string {
 		// The constructor's own name, as it was made, whatever its name
 		// property now says.
 		if c := data(atomConstructor); c.IsObject() {
-			if fd := c.Object().fn(); fd != nil && fd.name != "" {
-				return "#<" + fd.name + ">"
+			if fd := c.Object().fn(); fd != nil && fd.name.text() != "" {
+				return "#<" + fd.name.text() + ">"
 			}
 		}
 	}

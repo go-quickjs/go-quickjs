@@ -175,8 +175,8 @@ func TestJITConstructionRanNotedMidTurn(t *testing.T) {
 		probed = true
 		// mkb's register code is made at its first call.
 		site, calls := jitNewSitesForTest(t, cl)[0], cl.regCalls
-		if int(site) >= len(cl.regSeen) || cl.regSeen[site].kind != regCallConstruct || len(calls) <= int(site) || calls[site].callee != nil {
-			t.Errorf("the cycle let mkb's site %d go by no release mid-turn: seen %+v, calls %+v", site, cl.regSeen, calls)
+		if int(site) >= len(cl.callsSeen()) || cl.callsSeen()[site].kind != regCallConstruct || len(calls) <= int(site) || calls[site].callee != nil {
+			t.Errorf("the cycle let mkb's site %d go by no release mid-turn: seen %+v, calls %+v", site, cl.callsSeen(), calls)
 			return Undefined, nil
 		}
 		// What its constructions noted as they ran, taken off: the JIT's
@@ -187,8 +187,8 @@ func TestJITConstructionRanNotedMidTurn(t *testing.T) {
 		for _, ran := range jitNewRanForTest(t, cl) {
 			allRan = allRan && ran
 		}
-		if !allRan || cl.regSeen != nil {
-			t.Errorf("the JIT's read mid-turn noted mkb's construction %v, left seen %+v", allRan, cl.regSeen)
+		if !allRan || cl.callsSeen() != nil {
+			t.Errorf("the JIT's read mid-turn noted mkb's construction %v, left seen %+v", allRan, cl.callsSeen())
 		}
 		return Undefined, nil
 	})), propDefault)
@@ -343,18 +343,18 @@ func TestJITConstructionRanNoted(t *testing.T) {
 		// by TestJITConstructionRanNotedMidTurn, which makes its cycle.
 		site := jitNewSitesForTest(t, cl)[0]
 		switch {
-		case int(site) < len(cl.regSeen) && cl.regSeen[site].kind == regCallConstruct && len(cl.regCalls) > int(site) && cl.regCalls[site].callee == nil:
+		case int(site) < len(cl.callsSeen()) && cl.callsSeen()[site].kind == regCallConstruct && len(cl.regCalls) > int(site) && cl.regCalls[site].callee == nil:
 			t.Log("the turn's end let mkb's construction go")
 			// What its first constructions noted, before the cache was
 			// filled, taken off.
 			jitNewRanClearForTest(t, cl)
 			r.regCallsRestored(cl, -1)
 			allRan(t, cl, "mkb's, its cache let go of at the turn's end")
-		case len(cl.regSeen) == 0 && len(cl.regCalls) > int(site) && cl.regCalls[site].callee == nil:
+		case len(cl.callsSeen()) == 0 && len(cl.regCalls) > int(site) && cl.regCalls[site].callee == nil:
 			t.Log("a collector's cycle let mkb's construction go mid-turn, and the JIT read the caches after")
 			allRan(t, cl, "mkb's, its cache let go of mid-turn")
 		default:
-			t.Fatalf("mkb's site %d was let go of by neither the turn's end nor a cycle: seen %+v, calls %+v", site, cl.regSeen, cl.regCalls)
+			t.Fatalf("mkb's site %d was let go of by neither the turn's end nor a cycle: seen %+v, calls %+v", site, cl.callsSeen(), cl.regCalls)
 		}
 	})
 	t.Run("optimized", func(t *testing.T) {

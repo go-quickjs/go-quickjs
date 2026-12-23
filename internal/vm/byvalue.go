@@ -133,7 +133,7 @@ func newClosureByValue[_ any](r *Runtime, f *frame, tmpl *closure, caps []uint16
 	}
 
 	kind := ctorKindOf(tmpl.fn)
-	fd.closure, fd.name, fd.length, fd.ctorKind = child, tmpl.fn.Name, int32(tmpl.fn.Length), kind
+	fd.closure, fd.name, fd.length, fd.ctorKind = child, tmpl.closureCode.name, int32(tmpl.fn.Length), kind
 	// A function created inside a `with` body keeps the objects: the names
 	// in its own body resolve against them too, and the frame that pushed
 	// them is gone by the time it runs. What a direct eval declared in the

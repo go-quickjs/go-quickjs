@@ -63,10 +63,10 @@ func (r *Runtime) v8Describe(v Value) string {
 				if n := fn.getOwnVisible(r.atoms.intern("name")); n.ok() && !n.isAccessor() &&
 					n.value().IsString() && n.value().String().Go() != "" {
 					name = n.value().String().Go()
-				} else if fd := fn.fn(); !n.ok() && fd != nil && fd.name != "" && !fd.propsMaterialized {
+				} else if fd := fn.fn(); !n.ok() && fd != nil && fd.name.text() != "" && !fd.propsMaterialized {
 					// A built-in's name is made when first asked for, and
 					// is the one it was made with until then.
-					name = fd.name
+					name = fd.name.text()
 				}
 			}
 			break

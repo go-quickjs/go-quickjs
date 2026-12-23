@@ -428,7 +428,7 @@ func (r *Runtime) callClosure(o *Object, fd *funcData, this Value, args []Value,
 	// `this` at all, since super() is what binds it.
 	if newTarget.IsUndefined() && isClassConstructorKind(fd.closure.fn.Kind) {
 		return Undefined, r.throwTypeError(
-			"class constructor %s cannot be invoked without \"new\"", fd.name)
+			"class constructor %s cannot be invoked without \"new\"", fd.name.text())
 	}
 	if fd.closure.fn.Reg != nil {
 		// Register mode's code, entered as its own (regRunFD).

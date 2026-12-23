@@ -299,7 +299,7 @@ func (r *Runtime) regLowerEnter(o *Object, cl *closure, rc *regCode, base, argc 
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || f.native != "" || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || !f.native.none() || f.args != nil {
 		regClearFrame(f)
 	}
 	f.newTarget = Undefined

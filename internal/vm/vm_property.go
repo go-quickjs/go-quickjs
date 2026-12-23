@@ -152,7 +152,7 @@ func (r *Runtime) getExoticNamed(o *Object, key Atom) (Value, bool, error) {
 					}
 				case atomName:
 					if !o.getOwn(atomName).ok() {
-						return Str(NewString(fd.name)), true, nil
+						return fd.nameValue(), true, nil
 					}
 				}
 			}
@@ -204,7 +204,6 @@ func (r *Runtime) materializeFunctionProp(o *Object, key Atom) {
 	// name before anything else -- a prototype, a static member -- is added. A
 	// class whose static member is called "length" depends on this, since
 	// redefining a property leaves it where it was.
-	fd.propsMaterialized = true
 	var head [2]Property
 	n := 0
 	if !o.getOwn(atomLength).ok() {
@@ -212,10 +211,11 @@ func (r *Runtime) materializeFunctionProp(o *Object, key Atom) {
 		n++
 	}
 	if !o.getOwn(atomName).ok() {
-		head[n] = Property{key: atomName, value: Str(NewString(fd.name)), flags: propConfigurable}
+		head[n] = Property{key: atomName, value: fd.nameValue(), flags: propConfigurable}
 		n++
 	}
 	o.prependProps(head[:n])
+	fd.propsMaterialized = true
 }
 
 // toNumericForElement coerces a value as writing it to a typed array would,
@@ -373,7 +373,7 @@ type primAbsentEntry struct {
 // remembers it with the chain's cell (primAbsent).
 func (r *Runtime) primAbsentOn(p *Object, key Atom) bool {
 	for h := p; h != nil; h = h.proto() {
-		if h.cacheShape() == nil || !shapeClass(h.class) && h.class != ClassStringWrapper || synthesized(h.class, key) || h.findOwn(key) >= 0 {
+		if h.cacheShape() == nil || !shapeClass(h.class) && h.class != ClassStringWrapper || h.synthesizes(key) || h.findOwn(key) >= 0 {
 			return false
 		}
 	}

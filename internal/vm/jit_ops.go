@@ -585,7 +585,7 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 		case bytecode.RSetFuncName:
 			if a.IsObject() {
 				if fd := a.Object().fn(); fd != nil {
-					fd.name = functionNameFromKey(b, uint32(regAt(c.code, rpc).C()))
+					fd.name = nameOf(functionNameFromKey(b, uint32(regAt(c.code, rpc).C())))
 				}
 			}
 		case bytecode.RSetHomeObject:
@@ -820,7 +820,7 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 		if recv.IsObject() {
 			if o := recv.Object(); o.class == ClassArray && !key.IsIndex() && key != atomLength {
 				for p := o; p != nil; p = p.proto() {
-					if !shapeClass(p.class) || synthesized(p.class, key) || p.findOwn(key) >= 0 {
+					if !shapeClass(p.class) || p.synthesizes(key) || p.findOwn(key) >= 0 {
 						return false
 					}
 				}

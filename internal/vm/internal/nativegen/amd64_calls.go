@@ -764,7 +764,7 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 			// What a frame's last user left set: one test of the five words
 			// or'd.
 			a.Load(R8, RSI, offFThisRef)
-			for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
+			for _, off := range []int32{offFEvalVars, offFWith, offFNative} {
 				a.Load(R9, RSI, off)
 				a.Op(Or, R8, R9, true)
 			}

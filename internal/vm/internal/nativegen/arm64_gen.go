@@ -248,13 +248,13 @@ func (g *armGen) genStep(mapStep Label) {
 	a.AddImm(rC, rC, -int64(sizeFrame), true)
 	a.Store(rCtx, scr(sSaved), rC)
 	g.genNil(sSaved, offFCl, 1)
-	g.genPtr(sSaved, offFNative, func() {
+	g.genPtr(sSaved, offFNative+8, func() {
 		a.Load(rC, rCtx, scr(sV0))
 		a.Load(rC, rC, sizeObj+offExtData+8)
-		a.Load(rD, rC, offFDName+8)
-		a.Load(rC, rC, offFDName)
+		a.Load(rD, rC, offFDName)
+		a.Load(rC, rC, offFDName+8)
 		a.Load(rS, rCtx, scr(sSaved))
-		a.Store(rS, offFNative+8, rD)
+		a.Store(rS, offFNative, rD)
 	})
 	g.genPtr(sSaved, offFThis+8, func() {
 		a.Load(rS, rCtx, scr(sSaved))
@@ -311,7 +311,10 @@ func (g *armGen) genStep(mapStep Label) {
 	g.genNil(sNF, offFThisRef, 1)
 	g.genNil(sNF, offFEvalVars, 1)
 	g.genNil(sNF, offFWith, 3)
-	g.genNil(sNF, offFNative, 2)
+	// native's name, whose pointer is its second word.
+	g.genNil(sNF, offFNative+8, 1)
+	a.Load(rS, rCtx, scr(sNF))
+	a.Store(rS, offFNative, ZR)
 	// The window: vals to the registers from genFrom; below it, the
 	// callee's register and this's.
 	a.Load(r9, rCtx, ncRT)

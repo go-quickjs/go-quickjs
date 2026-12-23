@@ -853,7 +853,7 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.AddMem(RSI, R8, offRtCur)
 	// What the frame's last user left set (enter's test).
 	a.Load(RAX, RSI, offFThisRef)
-	for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
+	for _, off := range []int32{offFEvalVars, offFWith, offFNative} {
 		a.Load(RCX, RSI, off)
 		a.Op(Or, RAX, RCX, true)
 	}

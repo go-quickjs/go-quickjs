@@ -156,7 +156,9 @@ func init() {
 		unsafe.Offsetof((*funcData)(nil).closure) != 8 ||
 		unsafe.Offsetof((*funcData)(nil).elemOp) != 64 ||
 		unsafe.Offsetof((*funcData)(nil).extra) != 72 ||
+		unsafe.Offsetof((*funcData)(nil).length) != 56 ||
 		unsafe.Offsetof((*funcData)(nil).name) != 16 ||
+		unsafe.Offsetof((*funcData)(nil).propsMaterialized) != 61 ||
 		unsafe.Offsetof((*fwdArg)(nil).k) != 8 ||
 		unsafe.Offsetof((*fwdArg)(nil).param) != 0 ||
 		unsafe.Offsetof((*generator)(nil).awaitJob) != 86 ||

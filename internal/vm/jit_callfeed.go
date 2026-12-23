@@ -396,7 +396,7 @@ func jitCallFBCopy(cl *closure) []jitCallFeedView {
 // jitCallsDied reports whether a site of cl's call caches ran a function
 // that died since a turn's end kept it (jitCallDied).
 func jitCallsDied(cl *closure) bool {
-	if cl == nil || cl.regSeenOf().regSeen == nil {
+	if cl == nil || cl.callsSeen() == nil {
 		return false
 	}
 	for i := range cl.regCalls {
@@ -412,7 +412,7 @@ func jitCallsDied(cl *closure) bool {
 // taken since -- tagged so (regSeenDied) where the caches were made again
 // (regCallsRestored): the site ran (jitFeedRan).
 func jitCallDied(cl *closure, site int) bool {
-	seen := cl.regSeenOf().regSeen
+	seen := cl.callsSeen()
 	if site < 0 || site >= len(seen) || site >= len(cl.regCalls) || cl.regCalls[site].callee != nil {
 		return false
 	}
@@ -430,7 +430,7 @@ func jitCallFeedOf(cl *closure, site int) jitCallFeedView {
 	if site < len(cl.jitCallFB) {
 		v = cl.jitCallFB[site].view()
 	}
-	if jitCallDied(cl, site) {
+	if cl.callsSeen() != nil && jitCallDied(cl, site) {
 		v.flags |= jitFeedRan
 	}
 	if c := cl.jitRegCounts; 1+site < len(c) && c[1+site]&jitCountDeep != 0 {

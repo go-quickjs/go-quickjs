@@ -874,7 +874,7 @@ func (g *armGen) makeTop(slow Label) {
 	a.CmpImm(rT, int64(regFrameCall), false)
 	a.BCond(NE, slow)
 	a.Load(r9, rS, offFThisRef)
-	for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8, offFArgs} {
+	for _, off := range []int32{offFEvalVars, offFWith, offFNative, offFArgs} {
 		a.Load(rT, rS, off)
 		a.Op(Orr, r9, r9, rT, true)
 	}

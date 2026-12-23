@@ -110,8 +110,8 @@ func (r *Runtime) regCall(callee, this Value, args []Value) (Value, error) {
 	if len(f.handlers) != 0 {
 		f.handlers = f.handlers[:0]
 	}
-	if f.native != "" {
-		f.native = ""
+	if !f.native.none() {
+		f.native = funcName{}
 	}
 	if f.savedSP != 0 {
 		f.savedSP = 0
@@ -660,7 +660,7 @@ func regClearFrame(f *frame) {
 	f.thisRef = nil
 	f.withScopes = nil
 	f.evalVars = nil
-	f.native = ""
+	f.native = funcName{}
 	f.args = nil
 }
 
@@ -1699,6 +1699,11 @@ func (r *Runtime) regGetProp(cl *closure, c *regCode, w bytecode.RInstr, obj Val
 	if obj.IsObject() {
 		o := obj.Object()
 		ic := &cl.ic[site]
+		if o.class == ClassFunction && o.synthesizes(name) {
+			if v, ok := r.ownNameAt(cl, ic, o.fn(), name); ok {
+				return v, nil
+			}
+		}
 		learns := r.jitLearnsNow()
 		// A plain own property of a small table, remembered for the loop's
 		// check of the next object of its layout (ownScan).
@@ -1721,6 +1726,11 @@ func (r *Runtime) regGetMethod(cl *closure, c *regCode, w bytecode.RInstr, obj V
 	name := cl.names[c.siteName[site]]
 	if obj.IsObject() {
 		ic := &cl.ic[site]
+		if o := obj.Object(); o.class == ClassFunction && o.synthesizes(name) {
+			if v, ok := r.ownNameAt(cl, ic, o.fn(), name); ok {
+				return v, nil
+			}
+		}
 		learns := r.jitLearnsNow()
 		if v, ok := r.ownScan(ic, obj.Object(), name); ok {
 			r.regFilled(cl, learns)

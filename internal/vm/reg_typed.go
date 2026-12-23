@@ -279,7 +279,7 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 				if len(nf.openUpvalues) != 0 {
 					nf.openUpvalues = nf.openUpvalues[:0]
 				}
-				if nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || nf.native != "" || nf.args != nil {
+				if nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || !nf.native.none() || nf.args != nil {
 					regClearFrame(nf)
 				}
 				if rc.newTarget {
@@ -356,7 +356,7 @@ func (r *Runtime) regEnterWTyped(o *Object, cl *closure, rc *regCode, base, argc
 	if len(f.openUpvalues) != 0 {
 		f.openUpvalues = f.openUpvalues[:0]
 	}
-	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || f.native != "" || f.args != nil {
+	if f.thisRef != nil || f.withScopes != nil || f.evalVars != nil || !f.native.none() || f.args != nil {
 		regClearFrame(f)
 	}
 	f.newTarget = Undefined

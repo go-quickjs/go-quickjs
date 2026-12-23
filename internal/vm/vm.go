@@ -338,7 +338,7 @@ func (r *Runtime) finishClosure(f *frame, tmpl *closure, o *Object, fd *funcData
 	kind := ctorKindOf(tmpl.fn)
 	// The function data is part of the fresh allocation too: its optional
 	// fields already have their empty values.
-	fd.closure, fd.name, fd.length, fd.ctorKind = child, tmpl.fn.Name, int32(tmpl.fn.Length), kind
+	fd.closure, fd.name, fd.length, fd.ctorKind = child, tmpl.closureCode.name, int32(tmpl.fn.Length), kind
 	// A function created inside a `with` body keeps the objects: the names
 	// in its own body resolve against them too, and the frame that pushed
 	// them is gone by the time it runs. What a direct eval declared in the
@@ -1057,10 +1057,10 @@ func (r *Runtime) constructNative(o *Object, args []Value, newTarget Value, deri
 }
 
 func (fd *funcData) nameOr(fallback string) string {
-	if fd == nil || fd.name == "" {
+	if fd == nil || fd.name.none() {
 		return fallback
 	}
-	return fd.name
+	return fd.name.text()
 }
 
 // call2 calls fn with two arguments, which are passed on the runtime's

@@ -712,7 +712,7 @@ func (r *Runtime) fillDictCache(c *propCache, o *Object, key Atom, fills uint8) 
 			return
 		}
 		r.ensureProtoShape(h)
-		if h.cacheShape() == nil || !shapeClass(h.class) || synthesized(h.class, key) {
+		if h.cacheShape() == nil || !shapeClass(h.class) || h.synthesizes(key) {
 			return
 		}
 		up[depth] = h
@@ -1765,8 +1765,10 @@ type propCache struct {
 	// data slot plus one, or zero before noteInstanceOfSite proves it.
 	// Its shape proves the inherited Symbol.hasInstance is immutable; the
 	// native handler still checks that the function is not bound. These
-	// two bytes occupy the entry's padding.
-	instanceProto uint16
+	// two bytes occupy the entry's padding. A property read's site has no
+	// such slot, and siteOwnNames there once it has read the name of a
+	// function that answers it itself.
+	instanceProto siteSlot
 	// ownShape is shape where the entry is of a plain data property the
 	// object has itself and keeps -- not a prototype's, not an accessor, not
 	// one a write adds -- and noShape otherwise: what own, rhGetProp and
@@ -1776,6 +1778,25 @@ type propCache struct {
 	// object with no shape.
 	ownShape *shape
 }
+
+// siteSlot is propCache.instanceProto's: a position in a table plus one, 0
+// for none, or siteOwnNames.
+type siteSlot uint16
+
+// siteOwnNames marks a site that has read the name of a function that
+// answers it itself (funcData's propsMaterialized). Such a function's name
+// is in the function, whatever its layout, so that the site keeps no entry
+// for it: the mark tells the code of every tier to look there, for a
+// function, before anything the entries say. It is the site's for good
+// (refill keeps it).
+//
+// It is a mark of the site, of a type of its own, and no kind of entry: an
+// entry's getter flag has readers in every tier, and each would have had to
+// tell such an entry from a getter's and a data property's. What reads
+// getter, or an entry at all, needs to know nothing of the mark: the entries
+// of a marked site are as any site's. What does look for functions' own
+// names asks for siteOwnNames by its name.
+const siteOwnNames siteSlot = 1<<16 - 1
 
 // ownOf is the ownShape of a cache entry n: see propCache.
 func ownOf(n *propCache) *shape {
@@ -1795,6 +1816,9 @@ func (c *propCache) refill(n propCache, jit bool) {
 		poly = jitNoteSeen(poly, *c, n)
 	}
 	n.ownShape = ownOf(&n)
+	if c.instanceProto == siteOwnNames {
+		n.instanceProto = siteOwnNames
+	}
 	*c = n
 	c.poly = poly
 }
@@ -2372,7 +2396,7 @@ func (r *Runtime) fillDeepStore(o *Object, before *shape, key Atom) {
 		if e.n == deepAddDepth {
 			return
 		}
-		if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
+		if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || p.synthesizes(key) || !passesWrite(p, key) {
 			return
 		}
 		e.up[e.n], e.shapes[e.n] = p, rememberObj(p)
@@ -2407,15 +2431,25 @@ func newPropCaches(n int) []propCache {
 	return ic
 }
 
-// synthesized reports whether objects of a class answer a key themselves,
-// before their tables: an array's length, a function's name, length and
-// prototype, which are made on demand.
-func synthesized(c Class, key Atom) bool {
-	switch c {
+// synthesizes reports whether o answers a key itself, before its table: an
+// array its length; a function its caller and its prototype, and its name
+// and length while they are no properties of its table (funcData's
+// propsMaterialized). A function that has made those two is as any object
+// is for them, one of them deleted included: its layout says it has them, or
+// is its own (deleteOwn), so that what a cache remembers of its layout is
+// never met by a function that still answers them itself.
+func (o *Object) synthesizes(key Atom) bool {
+	switch o.class {
 	case ClassArray:
 		return key == atomLength
 	case ClassFunction:
-		return key == atomLength || key == atomName || key == atomPrototype || key == atomCaller
+		switch key {
+		case atomLength, atomName:
+			fd := o.fn()
+			return fd == nil || !fd.propsMaterialized
+		case atomPrototype, atomCaller:
+			return true
+		}
 	}
 	return false
 }
@@ -2477,7 +2511,7 @@ func (r *Runtime) fillCacheOf(c *propCache, o *Object, key Atom, accessors, name
 	var up [2]*Object
 	h := o
 	for depth := 0; ; depth++ {
-		if h.cacheShape() == nil || !shapeClass(h.class) || synthesized(h.class, key) && (depth != 0 || !ownProto(h, key)) {
+		if h.cacheShape() == nil || !shapeClass(h.class) || h.synthesizes(key) && (depth != 0 || !ownProto(h, key)) {
 			return
 		}
 		if i := h.findOwn(key); i >= 0 {
@@ -2537,8 +2571,25 @@ func (r *Runtime) fillCacheOf(c *propCache, o *Object, key Atom, accessors, name
 			return
 		}
 		h = h.proto()
+		if named {
+			r.settleOwnNames(h, key)
+		}
 		r.ensureProtoShape(h)
 		up[depth] = h
+	}
+}
+
+// settleOwnNames makes the name and length of a function h properties of its
+// table, where a read of key, one of the two, has gone up to it from another
+// object: a cache's entry can then name h as the holder of any property. The
+// objects such a read meets are few -- a parent class, Function.prototype --
+// and each is settled once. It moves the values h's table has, so only a read
+// whose site names key settles (fillCacheOf's named): one that computes it may
+// be a call of native code's taken to write nothing (ssa.GoIndex), across which
+// that code reads again the cells of values it has read (ssa's allocOnly).
+func (r *Runtime) settleOwnNames(h *Object, key Atom) {
+	if h.class == ClassFunction && (key == atomName || key == atomLength) {
+		r.materializeFunctionProp(h, key)
 	}
 }
 
@@ -2581,8 +2632,11 @@ func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, 
 			return
 		}
 		h = h.proto()
+		if named {
+			r.settleOwnNames(h, key)
+		}
 		r.ensureProtoShape(h)
-		if h.cacheShape() == nil || !shapeClass(h.class) || synthesized(h.class, key) {
+		if h.cacheShape() == nil || !shapeClass(h.class) || h.synthesizes(key) {
 			return
 		}
 		if i := h.findOwn(key); i >= 0 {
@@ -2667,7 +2721,7 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 	if _, err := r.setProp(o, key, v, Obj(o), strict); err != nil {
 		return err
 	}
-	if before != nil && !key.IsIndex() && shapeClass(o.class) && !synthesized(o.class, key) {
+	if before != nil && !key.IsIndex() && shapeClass(o.class) && !o.synthesizes(key) {
 		if gaveUp {
 			r.fillDeepStore(o, before, key)
 			return nil
@@ -2910,7 +2964,7 @@ func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Ato
 			}
 			return
 		}
-		if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
+		if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || p.synthesizes(key) || !passesWrite(p, key) {
 			return
 		}
 		up[depth] = p
@@ -2934,6 +2988,9 @@ func (r *Runtime) verifyPropCache(o, h *Object, c *propCache, key Atom) {
 	checkShape(o)
 	if h != absentHolder {
 		checkShape(h)
+	}
+	if o.synthesizes(key) && key != atomPrototype {
+		panic("property cache answers what the object answers itself: " + r.atoms.name(key))
 	}
 	want, err := r.getValueProp(Obj(o), key)
 	got := h.vals()[c.idx]
@@ -2982,6 +3039,11 @@ func checkShape(o *Object) {
 	}
 	if err := checkApart(o); err != nil {
 		panic(err)
+	}
+	if fd := o.fn(); fd != nil && fd.propsMaterialized && (o.findOwn(atomLength) < 0 || o.findOwn(atomName) < 0) {
+		// A function that answers them itself may have the layout too, and
+		// a cache's entry for one is taken for the other's (synthesizes).
+		panic("a function without its name or length in a layout it shares")
 	}
 	for i := int(o.valn) - 1; i >= 0; i-- {
 		if s == nil || s.keys[i] != (propKey{s.key, s.flags}) {

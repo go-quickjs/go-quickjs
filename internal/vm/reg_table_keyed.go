@@ -168,7 +168,7 @@ func (r *Runtime) keyedSet(c *propCache, o *Object, k Atom, key, v Value, strict
 // index -- not even one past an index atom's reach, an interned name
 // that names an element of an array as much as an index atom does.
 func (r *Runtime) keyedCacheable(o *Object, k Atom) bool {
-	if k.IsIndex() || !shapeClass(o.class) || synthesized(o.class, k) || r.dictObject(o) {
+	if k.IsIndex() || !shapeClass(o.class) || o.synthesizes(k) || r.dictObject(o) {
 		return false
 	}
 	_, index := r.atoms.arrayIndex(k)

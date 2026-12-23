@@ -187,7 +187,7 @@ func (r *Runtime) legacyCaller(o *Object) Value {
 		}
 		if f.cl == nil {
 			// eval called indirectly passes the call on too, to its code.
-			if f.native != "" && (r.isFrameless(f.callee) || isEvalFn(f.callee)) {
+			if f.native.text() != "" && (r.isFrameless(f.callee) || isEvalFn(f.callee)) {
 				continue
 			}
 			return Null

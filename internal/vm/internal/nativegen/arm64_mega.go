@@ -40,11 +40,13 @@ func (g *armGen) sharedMix(idx, s, key, tmp Reg) {
 func (g *armGen) megaReadSlot() {
 	a := g.a
 	miss, indexed := a.NewLabel(), a.NewLabel()
-	g.megaMiss = miss
-	g.noteMegaEntry(miss)
+	name := a.NewLabel()
+	g.megaMiss = name
+	g.noteMegaEntry(name)
 	g.readSlot()
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
+	g.final = append(g.final, func() { g.ownName(name, miss, ret) })
 	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaReadIndexed(indexed, ret) })
 }

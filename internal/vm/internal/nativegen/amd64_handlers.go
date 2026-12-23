@@ -1028,8 +1028,13 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Jmp(found)
 	})
 	h(bytecode.RGetLength, func() {
-		// An array's length but a sparse one's, a string's.
-		str, num := a.NewLabel(), a.NewLabel()
+		// An array's length but a sparse one's, a string's; a function's
+		// is ownLength's.
+		str, num, fn, word := a.NewLabel(), a.NewLabel(), g.exit, a.NewLabel()
+		if g.s == nil {
+			fn = a.NewLabel()
+			g.final = append(g.final, func() { g.ownLength(fn, num, word) })
+		}
 		g.decB(RSI)
 		a.LoadIdx(R9, R12, RSI, 1, 0)
 		a.LoadIdx(R8, R12, RSI, 1, 8)
@@ -1037,7 +1042,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Jcc(CondNE, str)
 		a.LoadU8(RCX, R8, offObjClass)
 		a.OpImm(Cmp, RCX, int32(ClassArray), false)
-		a.Jcc(CondNE, g.exit)
+		a.Jcc(CondNE, fn)
 		a.LoadU16(RCX, R8, offObjFlags)
 		a.OpImm(And, RCX, int32(objHasSparseElements|objHasExt), false)
 		a.OpImm(Cmp, RCX, int32(objHasExt), false)
@@ -1055,6 +1060,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Load(RCX, R8, offStrLen)
 		a.Bind(num)
 		a.Cvtsi2sd(0, RCX, true)
+		a.Bind(word)
 		g.storeA(0)
 	})
 	{

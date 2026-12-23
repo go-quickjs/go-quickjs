@@ -678,7 +678,7 @@ func (g *armGen) levelFrame(failEarly Label) {
 	g.addMem(rS, r8, offRtCur)
 	// What the frame's last user left set (enter's test).
 	a.Load(rJ, rS, offFThisRef)
-	for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
+	for _, off := range []int32{offFEvalVars, offFWith, offFNative} {
 		a.Load(rC, rS, off)
 		a.Op(Orr, rJ, rJ, rC, true)
 	}

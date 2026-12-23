@@ -775,15 +775,14 @@ func (r *Runtime) initFunctionBuiltins() {
 		*o.dataSlot() = &funcData{
 			bound:    true,
 			extra:    &be.funcExtra,
-			name:     boundName.prefix(maxShownName),
+			name:     nameOf(boundName.prefix(maxShownName)),
 			ctorKind: kind,
-			// Both are settled here rather than synthesized on demand, because
-			// a length of infinity is not something the synthesized form can
-			// hold.
-			propsMaterialized: true,
 		}
+		// Both are settled here rather than synthesized on demand, because a
+		// length of infinity is not something the synthesized form can hold.
 		o.setOwnRaw(atomLength, length, propConfigurable)
 		o.setOwnRaw(atomName, Str(boundName), propConfigurable)
+		o.fn().propsMaterialized = true
 		return Obj(o), nil
 	})
 

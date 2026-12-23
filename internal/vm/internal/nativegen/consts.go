@@ -25,7 +25,7 @@ var (
 
 // Objects' classes and flags, and typed arrays' element types.
 var (
-	ClassObject, ClassArray, ClassTypedArray, ClassCursor, ClassGenerator, ClassProxy, ClassRegExp Class
+	ClassObject, ClassArray, ClassTypedArray, ClassCursor, ClassGenerator, ClassProxy, ClassRegExp, ClassFunction Class
 
 	objExtensible, objHasExt, objHasData, objHasSparseElements, objSharedElems,
 	objPolyProto, objMappedArguments, objArrayLengthWritable, objHTMLDDA objFlags
@@ -87,8 +87,10 @@ var (
 	// makes a key's first entry in it (vm's slotTable).
 	propDeleted, slotEmpty, slotHomeShift int32
 	slotHomeMul                           uint64
-	// atomLength is the key length (arrayLength).
-	atomLength   int32
+	// atomLength is the key length (arrayLength), and siteOwnNames the mark
+	// of a site that reads functions' names (vm's propCache.instanceProto).
+	atomLength, siteOwnNames int32
+
 	hasCacheBits uint8
 	hasCacheMul  uint64
 	// hasCacheWaysLog is log2 of hasCacheWays, the entries of a set.
@@ -128,7 +130,7 @@ func loadConsts() {
 		p    *Class
 		name string
 	}{{&ClassObject, "ClassObject"}, {&ClassArray, "ClassArray"}, {&ClassTypedArray, "ClassTypedArray"}, {&ClassCursor, "ClassCursor"},
-		{&ClassGenerator, "ClassGenerator"}, {&ClassProxy, "ClassProxy"}, {&ClassRegExp, "ClassRegExp"}} {
+		{&ClassGenerator, "ClassGenerator"}, {&ClassProxy, "ClassProxy"}, {&ClassRegExp, "ClassRegExp"}, {&ClassFunction, "ClassFunction"}} {
 		*c.p = Class(k(c.name))
 	}
 	for _, c := range []struct {
@@ -172,7 +174,7 @@ func loadConsts() {
 		{&tailCallDepth, "tailCallDepth"}, {&linearScanLimit, "linearScanLimit"}, {&frameBlockSize, "frameBlockSize"},
 		{&maxCacheFills, "maxCacheFills"}, {&fwdApply, "fwdApply"}, {&fwdCall, "fwdCall"}, {&fwdWays, "fwdWays"},
 		{&atomIndexTag, "atomIndexTag"}, {&atomPrototype, "atomPrototype"}, {&propOddKey, "propOddKey"},
-		{&atomLength, "atomLength"}, {&propWritable, "propWritable"},
+		{&atomLength, "atomLength"}, {&siteOwnNames, "siteOwnNames"}, {&propWritable, "propWritable"},
 		{&propDeleted, "propDeleted"}, {&slotEmpty, "slotEmpty"}, {&slotHomeShift, "slotHomeShift"}} {
 		*c.p = int32(k(c.name))
 	}

@@ -107,7 +107,7 @@ func (r *Runtime) evalLinked(caller *frame, cl *closure) (Value, error) {
 	callee := newObject(r.proto.function, ClassFunction)
 	fd := &funcData{
 		closure: cl,
-		name:    "eval",
+		name:    nameOf("eval"),
 		arrow:   true,
 		extra: &funcExtra{
 			lexThis:    caller.this,

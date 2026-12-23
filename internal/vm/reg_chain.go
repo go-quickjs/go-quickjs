@@ -67,7 +67,7 @@ func init() {
 			if depth++; depth > maxChainDepth {
 				return
 			}
-			if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || synthesized(p.class, key) || !passesWrite(p, key) {
+			if r.ensureProtoShape(p) == nil || !shapeClass(p.class) || p.synthesizes(key) || !passesWrite(p, key) {
 				return
 			}
 		}

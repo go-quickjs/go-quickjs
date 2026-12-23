@@ -881,8 +881,9 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.B(found)
 	})
 	h(bytecode.RGetLength, func() {
-		// An array's length but a sparse one's, a string's.
-		str, num := a.NewLabel(), a.NewLabel()
+		// An array's length but a sparse one's, a string's; a function's
+		// is ownLength's.
+		str, num, fn, word := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 		g.regB(rS)
 		a.Load(r9, rS, 0)
 		a.Load(r8, rS, 8)
@@ -890,7 +891,7 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.BCond(NE, str)
 		a.LoadU8(rC, r8, offObjClass)
 		a.CmpImm(rC, int64(ClassArray), false)
-		a.BCond(NE, g.exit)
+		a.BCond(NE, fn)
 		a.LoadU16(rC, r8, offObjFlags)
 		a.AndImm(rC, rC, uint64(objHasSparseElements|objHasExt), false)
 		a.CmpImm(rC, int64(objHasExt), false)
@@ -902,7 +903,9 @@ func armEmitWith(g *armGen) (*block, error) {
 		a.Load(rC, r8, offStrLen)
 		a.Bind(num)
 		a.Scvtf(0, rC, true)
+		a.Bind(word)
 		g.storeA(0)
+		g.final = append(g.final, func() { g.ownLength(fn, num, word) })
 	})
 	{
 		h(bytecode.RCallW, g.call)

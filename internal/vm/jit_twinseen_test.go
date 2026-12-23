@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -155,4 +156,42 @@ func TestTwinKeepsOneCallRecord(t *testing.T) {
 	grownFilled := append(append([]regCallCache(nil), plainFilled...), regCallCache{}, regCallCache{})
 	twinRelease(r, plain.regCalls, grownFilled, func(i int) bool { return i != 0 }, plain)
 	twinRestoredAll(t, r, "a function with no twin, its caches grown between two releases", plain, grownFilled)
+}
+
+// TestTwinCallsSeenIsOne writes the record of a function's let-go calls by
+// either of a function and its typed twin (setCallsSeen) and reads it by
+// both (callsSeen): what one wrote the other reads, a record made longer
+// and one taken away among them, and none is kept at the twin.
+func TestTwinCallsSeenIsOne(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	_, cl, tw, _, plain, _ := twinSeenSetup(t)
+	cl.closureCode.regSeen, tw.closureCode.regSeen = nil, nil
+	n := 0
+	for _, w := range []struct {
+		name string
+		cc   *closureCode
+	}{{"the closure", cl.closureCode}, {"the twin", tw.closureCode}, {"the closure, again", cl.closureCode}} {
+		for _, k := range []int{2, 5, 0} {
+			n++
+			var seen []regCallSeen
+			for i := range k {
+				seen = append(seen, regCallSeen{kind: uint8(n<<3 + i)})
+			}
+			w.cc.setCallsSeen(seen)
+			for name, cc := range map[string]*closureCode{"the closure": cl.closureCode, "the twin": tw.closureCode} {
+				if got := cc.callsSeen(); !slices.Equal(got, seen) || (got == nil) != (seen == nil) {
+					t.Errorf("%d calls written by %s: %s reads %v, want %v", k, w.name, name, got, seen)
+				}
+			}
+			if tw.closureCode.regSeen != nil {
+				t.Errorf("%d calls written by %s: the twin keeps a record of its own", k, w.name)
+			}
+		}
+	}
+	if plain.setCallsSeen([]regCallSeen{{kind: 1}}); len(cl.callsSeen()) != 0 || len(plain.callsSeen()) != 1 {
+		t.Error("a function with no twin shares its record")
+	}
 }

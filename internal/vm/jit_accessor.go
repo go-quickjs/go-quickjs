@@ -47,7 +47,7 @@ func (r *Runtime) jitOwnAccessorCaseOf(o *Object, sh *shape, key Atom, write boo
 // jitAccessorCaseUp is jitAccessorCaseOf's case, of o's prototypes too
 // where up says so.
 func (r *Runtime) jitAccessorCaseUp(o *Object, sh *shape, key Atom, write, up bool) (jitAccessorCase, bool) {
-	if key.IsIndex() || sh == nil || sh == noShape || sh.loose || !shapeClass(o.class) || synthesized(o.class, key) {
+	if key.IsIndex() || sh == nil || sh == noShape || sh.loose || !shapeClass(o.class) || o.synthesizes(key) {
 		return jitAccessorCase{}, false
 	}
 	if i := o.findOwn(key); i >= 0 {
@@ -76,7 +76,7 @@ func (r *Runtime) jitAccessorCaseUp(o *Object, sh *shape, key Atom, write, up bo
 	// made the two slices each time.
 	depth := 0
 	for p := o.proto(); ; p = p.proto() {
-		if p == nil || depth == jitAddDepth || r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || synthesized(p.class, key) {
+		if p == nil || depth == jitAddDepth || r.ensureProtoShape(p) == nil || p.cacheShape() == nil || !shapeClass(p.class) || p.synthesizes(key) {
 			return jitAccessorCase{}, false
 		}
 		depth++

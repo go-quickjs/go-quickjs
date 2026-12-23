@@ -197,7 +197,7 @@ func init() {
 	HostSetCanBlock = func(r *Runtime, canBlock bool) { r.cannotBlock = !canBlock }
 	HostConstructor = func(r *Runtime, name string, length int, proto *Object, fn NativeFunc) *Object {
 		c, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
-		*fd = funcData{native: fn, name: name, length: int32(length), ctorKind: ctorBase, realm: r.Realm}
+		*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
 		c.setOwnRaw(atomPrototype, Obj(proto), 0)
 		proto.setOwnRaw(atomConstructor, Obj(c), propWritable|propConfigurable)
 		return c

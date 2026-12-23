@@ -6350,7 +6350,7 @@ func (r *Runtime) noteRegGoCall(w bytecode.RInstr, whole bool, callee Value) {
 		case fd == nil:
 			k.callee = "object"
 		case fd.native != nil:
-			k.callee = fd.name
+			k.callee = fd.name.text()
 			if k.callee == "" {
 				k.callee = "built-in"
 			}

@@ -223,11 +223,11 @@ func verifyNoMarkerRead(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *reg
 // the marker.
 func verifyNoMarkerArgs(fd *funcData, this Value, args []Value) {
 	if this.IsUninitialized() {
-		panic(fmt.Sprintf("vm: %q is called with the dead zone's marker as this", fd.name))
+		panic(fmt.Sprintf("vm: %q is called with the dead zone's marker as this", fd.name.text()))
 	}
 	for i, v := range args {
 		if v.IsUninitialized() {
-			panic(fmt.Sprintf("vm: %q is called with the dead zone's marker as argument %d", fd.name, i))
+			panic(fmt.Sprintf("vm: %q is called with the dead zone's marker as argument %d", fd.name.text(), i))
 		}
 	}
 }

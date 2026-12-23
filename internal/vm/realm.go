@@ -147,7 +147,7 @@ func (r *Runtime) registerIntrinsics() {
 	for i, proto := range r.typedArrayProtos {
 		if ctor := r.typedArrayCtors[i]; ctor != nil {
 			if fd := ctor.fn(); fd != nil {
-				r.registerIntrinsic(fd.name, proto)
+				r.registerIntrinsic(fd.name.text(), proto)
 			}
 		}
 	}

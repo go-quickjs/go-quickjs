@@ -202,7 +202,7 @@ func (r *Runtime) regSetFuncName(f *frame, rc *regCode, pc int, w bytecode.RInst
 	b := regs[w.B()]
 	if a.IsObject() {
 		if fd := a.Object().fn(); fd != nil {
-			fd.name = functionNameFromKey(b, uint32(w.C()))
+			fd.name = nameOf(functionNameFromKey(b, uint32(w.C())))
 		}
 	}
 	return nil

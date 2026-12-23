@@ -1854,7 +1854,11 @@ func (o *Object) deleteOwn(key Atom) bool {
 	if o.shape.keys[i].flags&propConfigurable == 0 {
 		return false
 	}
-	if s := o.shape; !s.unique && !s.loose && s.parent != nil && i == s.n-1 {
+	if s := o.shape; !s.unique && !s.loose && s.parent != nil && i == s.n-1 &&
+		(o.class != ClassFunction || key != atomName && key != atomLength) {
+		// Not a function without its name or length: the functions that
+		// still answer those themselves have the layout it would go back to
+		// (synthesizes).
 		o.dropLast()
 		return true
 	}
@@ -2255,7 +2259,7 @@ type funcData struct {
 
 	// name and length back the eponymous properties, which are created lazily
 	// because most functions are never asked for them.
-	name string
+	name funcName
 
 	// realm is the realm a built-in belongs to, which it runs in whoever
 	// calls it. A compiled function's is its closure's; a bound function has

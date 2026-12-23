@@ -152,7 +152,7 @@ func rhCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 				if len(nf.openUpvalues) != 0 {
 					nf.openUpvalues = nf.openUpvalues[:0]
 				}
-				if nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || nf.native != "" || nf.args != nil {
+				if nf.thisRef != nil || nf.withScopes != nil || nf.evalVars != nil || !nf.native.none() || nf.args != nil {
 					regClearFrame(nf)
 				}
 				if rc.newTarget {

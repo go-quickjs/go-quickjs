@@ -135,7 +135,7 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 		if re := frameRealm(f); re != nil && re != here && (re.shadow || here.shadow) {
 			hidden = true
 		}
-		if f.cl == nil && (f.native == "" || r.isFrameless(f.callee)) {
+		if f.cl == nil && (f.native.text() == "" || r.isFrameless(f.callee)) {
 			// A built-in left out of the trace is strict all the same, and
 			// hides its callers as one that is shown does -- but not one
 			// that only passes a call on, which V8 runs without a frame.
@@ -533,15 +533,15 @@ func (fr *stackFrame) functionName() string {
 		}
 		if fr.callee != nil {
 			if fd := fr.callee.fn(); fd != nil {
-				return fd.name
+				return fd.name.text()
 			}
 		}
 		return ""
 	}
 	if !fr.fn.Anonymous {
 		if fr.callee != nil {
-			if fd := fr.callee.fn(); fd != nil && fd.name != "" {
-				return fd.name
+			if fd := fr.callee.fn(); fd != nil && !fd.name.none() {
+				return fd.name.text()
 			}
 		}
 		if name := fr.fn.Name; name != "" && !strings.HasPrefix(name, "<") {
@@ -643,13 +643,13 @@ func (r *Runtime) typeName(fr *stackFrame) string {
 		return ""
 	}
 	o := v.Object()
-	if fd := o.fn(); fd != nil && fd.name != "" {
-		return fd.name
+	if fd := o.fn(); fd != nil && fd.name.text() != "" {
+		return fd.name.text()
 	}
 	if o.class == ClassGenerator {
 		if g := genOf(o); g.callee != nil {
-			if fd := g.callee.fn(); fd != nil && fd.name != "" && fd.name != "Object" {
-				return fd.name
+			if fd := g.callee.fn(); fd != nil && fd.name.text() != "" && fd.name.text() != "Object" {
+				return fd.name.text()
 			}
 		}
 	}
@@ -663,7 +663,7 @@ func (r *Runtime) typeName(fr *stackFrame) string {
 			continue
 		}
 		if fd := c.value().Object().fn(); fd != nil {
-			name := fd.name
+			name := fd.name.text()
 			if name == "" && fd.closure != nil {
 				// An anonymous class, named for where it was assigned (m.n
 				// for m.n = class {}), as V8 names it.

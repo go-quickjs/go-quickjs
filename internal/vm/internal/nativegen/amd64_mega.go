@@ -53,11 +53,20 @@ func (g *nativeGen) sharedMix(idx, s, key, tmp Reg) {
 func (g *nativeGen) megaReadSlot() {
 	a := g.a
 	miss, indexed := a.NewLabel(), a.NewLabel()
-	g.megaMiss = miss
-	g.noteMegaEntry(miss)
+	name := miss
+	if g.s == nil {
+		// The name of a function first, at a site that reads them
+		// (ownName); a stencil leaves it to the handler.
+		name = a.NewLabel()
+	}
+	g.megaMiss = name
+	g.noteMegaEntry(name)
 	g.readSlot()
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
+	if name != miss {
+		g.final = append(g.final, func() { g.ownName(name, miss, ret) })
+	}
 	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaReadIndexed(indexed, ret) })
 }

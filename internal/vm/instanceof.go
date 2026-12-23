@@ -107,7 +107,7 @@ func (r *Runtime) noteInstanceOfSite(ic *propCache, c *Object) {
 		return
 	}
 	e := &r.ctorsKnown[instanceOfSlot(c)]
-	if e.ctor == c && e.shape == c.shape && uint32(e.idx) < 65535 {
-		ic.instanceProto = uint16(e.idx + 1)
+	if e.ctor == c && e.shape == c.shape && uint32(e.idx) < uint32(siteOwnNames-1) {
+		ic.instanceProto = siteSlot(e.idx + 1)
 	}
 }

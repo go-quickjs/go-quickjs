@@ -364,7 +364,6 @@ func (r *Runtime) initIntrinsics() {
 	// Function.prototype is itself callable and returns undefined.
 	r.proto.function = newObject(r.proto.object, ClassFunction)
 	*r.proto.function.dataSlot() = &funcData{
-		name:  "",
 		realm: r.Realm,
 		native: func(*Runtime, Value, []Value) (Value, error) {
 			return Undefined, nil
@@ -425,7 +424,7 @@ func (r *Runtime) initIntrinsics() {
 // newNativeFunc creates a callable object wrapping a Go function.
 func (r *Runtime) newNativeFunc(name string, length int, fn NativeFunc) *Object {
 	o, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
-	*fd = funcData{native: fn, name: name, length: int32(length), ctorKind: ctorNone, realm: r.Realm}
+	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm}
 	return o
 }
 
@@ -508,7 +507,7 @@ func (r *Runtime) newCtor(name string, length int, proto *Object, fn NativeFunc)
 // member of a namespace, as Intl's are, which the caller puts there.
 func (r *Runtime) newMemberCtor(name string, length int, proto *Object, fn NativeFunc) *Object {
 	c, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
-	*fd = funcData{native: fn, name: name, length: int32(length), ctorKind: ctorBase, realm: r.Realm}
+	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
 	// Both are about to be given their methods.
 	c.reserveProps(8)
 	proto.reserveProps(8)

@@ -555,7 +555,7 @@ func (g *armGen) enter(mode int, jitCall Label) {
 		args(a.NewLabel(), a.NewLabel(), func() {
 			// What a frame's last user left set: one test of the five words or'd.
 			a.Load(r8, rS, offFThisRef)
-			for _, off := range []int32{offFEvalVars, offFWith, offFNative + 8} {
+			for _, off := range []int32{offFEvalVars, offFWith, offFNative} {
 				a.Load(r9, rS, off)
 				a.Op(Orr, r8, r8, r9, true)
 			}

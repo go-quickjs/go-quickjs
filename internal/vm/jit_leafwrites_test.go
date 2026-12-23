@@ -38,7 +38,7 @@ func TestJITLeafWritesSaid(t *testing.T) {
 			w = ssa.LeafWritesNothing
 		}
 		if _, got := fb.LeafKind(uintptr(unsafe.Pointer(o))); got != w {
-			t.Errorf("%s: said to write %d, want %d", o.fn().name, got, w)
+			t.Errorf("%s: said to write %d, want %d", o.fn().name.text(), got, w)
 		}
 	}
 }

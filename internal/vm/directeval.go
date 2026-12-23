@@ -59,7 +59,7 @@ func (r *Runtime) evalIn(caller *frame, fn *bytecode.Function) (Value, error) {
 	callee := newObject(r.proto.function, ClassFunction)
 	fd := &funcData{
 		closure: cl,
-		name:    "eval",
+		name:    nameOf("eval"),
 		arrow:   true,
 		extra: &funcExtra{
 			lexThis:    caller.this,

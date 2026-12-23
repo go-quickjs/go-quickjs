@@ -951,8 +951,13 @@ type closureCode struct {
 	// held weakly (regCallSeen), until regCallsRestored makes the entries
 	// again from it; nil when there is none. A typed function's twin keeps
 	// none: its caches are its closure's, whose template keeps the record
-	// for both (regSeenOf).
-	regSeen []regCallSeen
+	// for both (regSeenOf, callsSeen).
+	regSeen *[]regCallSeen
+	// name is the template's name as its closures take it: its string
+	// value, once a read of one's name has made it (nameValue). Beside
+	// regSeen, a pointer, in what its slice had been, so that every field
+	// after them is where it was.
+	name funcName
 	// ctorInit is, for a template whose register code has an initializer's
 	// plan (regCode's initPlan), the layouts its last validated stores
 	// went from and to (initCache), which the native initializer makes
@@ -1072,7 +1077,7 @@ type frame struct {
 
 	// native names the Go function for a frame that is executing native code,
 	// so that stack traces can show it.
-	native string
+	native funcName
 
 	// savedSP records the operand stack depth at a suspension, so that a
 	// generator saves exactly the live portion of its stack.
@@ -1170,7 +1175,7 @@ func (t *Thrown) Cause() error {
 type thrownFrame struct {
 	_      [0]func()
 	fn     *bytecode.Function
-	native string
+	native funcName
 	pc     uint32
 }
 
@@ -1186,7 +1191,7 @@ func (t *Thrown) Stack() []StackEntry {
 	out := make([]StackEntry, len(t.frames))
 	for i, fr := range t.frames {
 		if fr.fn == nil {
-			out[i] = StackEntry{Function: fr.native, Source: "native"}
+			out[i] = StackEntry{Function: fr.native.text(), Source: "native"}
 			continue
 		}
 		line, col := fr.fn.PositionAt(fr.pc)
@@ -1359,7 +1364,7 @@ func (r *Runtime) captureFrames() []thrownFrame {
 func (r *Runtime) appendFrames(out []thrownFrame) []thrownFrame {
 	for i := r.frameDepth - 1; i >= 0; i-- {
 		f := r.frameAt(i)
-		if f.native != "" {
+		if f.native.text() != "" {
 			out = append(out, thrownFrame{native: f.native})
 			continue
 		}

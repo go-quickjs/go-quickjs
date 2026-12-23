@@ -282,6 +282,8 @@ func TestJITStandInFrameClear(t *testing.T) {
 			fv.SetInt(1)
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 			fv.SetUint(1)
+		case reflect.Struct:
+			fv.Set(reflect.ValueOf(nameOf("x")))
 		default:
 			t.Fatalf("frame's %s, a %v, is set by no case here", sf.Name, sf.Type)
 		}

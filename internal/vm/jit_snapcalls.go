@@ -130,7 +130,7 @@ func jitCallsGather(s *jitSnapshot, fb *jitRegFeedback) {
 // restored them.
 func jitCallsCopy(r *Runtime, cl *closure) []regCallCache {
 	calls := cl.regCalls
-	if rc := cl.fn.RegCode(); cl.regSeenOf().regSeen != nil && rc != nil {
+	if rc := cl.fn.RegCode(); cl.callsSeen() != nil && rc != nil {
 		for _, w := range rc.Code {
 			switch w.Op() {
 			case bytecode.RCallW, bytecode.RCallMW, bytecode.RNewW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RApplyArgs:
@@ -138,7 +138,7 @@ func jitCallsCopy(r *Runtime, cl *closure) []regCallCache {
 					calls = r.regCallsRestored(cl, i)
 				}
 			}
-			if cl.regSeenOf().regSeen == nil {
+			if cl.callsSeen() == nil {
 				break
 			}
 		}

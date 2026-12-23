@@ -1660,7 +1660,7 @@ func (r *Runtime) arrayIterNoReturn() bool {
 	}
 	r.arrayIterCell = nil
 	for o := r.proto.arrayIter; o != nil; o = o.proto() {
-		if !shapeClass(o.class) || synthesized(o.class, atomReturn) || o.findOwn(atomReturn) >= 0 {
+		if !shapeClass(o.class) || o.synthesizes(atomReturn) || o.findOwn(atomReturn) >= 0 {
 			return false
 		}
 	}

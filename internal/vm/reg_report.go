@@ -68,7 +68,7 @@ func regCrossOf(kind int, callee Value) {
 	case fd.bound:
 		regNoteCross(kind, nil, "(bound function)")
 	default:
-		regNoteCross(kind, nil, "built-in "+fd.name)
+		regNoteCross(kind, nil, "built-in "+fd.name.text())
 	}
 }
 
