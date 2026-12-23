@@ -30,7 +30,7 @@ func (c *compiler) tailCallsAllowed() bool {
 		fn.Kind == bytecode.KindConstructor || fn.Kind == bytecode.KindDerivedConstructor {
 		return false
 	}
-	if c.handlerDepth > 0 || len(c.finallys) > 0 {
+	if c.handlerDepth > 0 || c.finallys > 0 {
 		return false
 	}
 	for _, e := range c.exits {

@@ -222,25 +222,15 @@ type loopCtx struct {
 	// a break or a continue leaves their scopes without the close at
 	// their end, which its target makes instead (popLoop, continueAt).
 	firstSlot uint32
-	// exits is how much of the enclosing exit stack is still in force here, so
-	// that a jump out of an inner statement undoes what it left behind.
-	exits int
-	// finallys and handlers are how much of the enclosing finally stack and
-	// handler stack were in force when the statement began. A jump to this
-	// target unwinds down to these and no further: a finally clause whose try
-	// block contains the target is not owed a run, and an exception handler
-	// that encloses the target is not one the jump is leaving.
-	finallys int
-	handlers int
+	// exits, finallys and handlers are how many of the exits, finally
+	// clauses and exception handlers around the code were so where the
+	// statement began: a jump to it past none of them is a jump and nothing
+	// else (bareJumpTarget).
+	exits, finallys, handlers int
 }
 
 // pendingExit is something a statement left in place for the duration of its
 // body, which a jump out of that body has to undo.
-//
-// A `break` or `continue` leaves by jumping, so the instructions the statement
-// would have run on its way out are skipped -- and an iterator would go
-// unclosed, an operand would be stranded on the stack, or a `with` object would
-// stay on the scope chain.
 type pendingExit uint8
 
 const (
@@ -250,28 +240,10 @@ const (
 	exitDrop
 	// exitWith is an object on the frame's `with` chain.
 	exitWith
-	// exitCompletion is the record a finally clause is running for: the value
-	// and the kind of the completion it interrupted. A break or continue out
-	// of the clause abandons that completion, and its two operands with it.
+	// exitCompletion is the completion a finally clause is running for, which
+	// a break or continue out of the clause abandons.
 	exitCompletion
 )
-
-// finallyCtx tracks an enclosing finally clause.
-type finallyCtx struct {
-	// body is kept so that a break or continue leaving the clause can compile
-	// it inline, which a completion record cannot express. emit, where body
-	// is nil, emits the clause instead: a for await's close.
-	body []ast.Stmt
-	emit func()
-	// handlers is how deep the handler stack was once this clause's own was
-	// pushed. A jump into the clause has to pop everything above that, and the
-	// clause's own handler with it -- the clause is not protected by itself.
-	handlers int
-	// exits is how many exits were in force when the clause's try began:
-	// those above were pushed by statements inside it, which a jump leaving
-	// them undoes before the clause runs.
-	exits int
-}
 
 // compiler holds the state for one function.
 type compiler struct {
@@ -375,16 +347,9 @@ type compiler struct {
 	// probe is the with probe emitProbe made last (regWith).
 	probe    regcomp.WithProbe
 	regIdent *ast.Ident
-	// finallys is the stack of enclosing finally clauses, which return, break
-	// and continue all have to account for.
-	finallys []finallyCtx
-	// finallyRecord is set while a finally clause is compiled as the clause
-	// proper, with its completion record beneath it, rather than inlined at a
-	// break or continue.
-	finallyRecord bool
-	// finallyBodies is how many finally clauses are being compiled around
-	// the code being compiled, which compileTryFinally inlines no more.
-	finallyBodies int
+	// finallys is how many finally clauses protect the position being
+	// compiled.
+	finallys int
 	// disposeScopes are the enclosing scopes with using declarations,
 	// innermost last.
 	disposeScopes []disposeScope
@@ -393,8 +358,7 @@ type compiler struct {
 	// ordinary one.
 	tailCall ast.Expr
 	// handlerDepth is how many exception handlers enclose the position being
-	// compiled. A jump out of them has to pop each one, since the instruction
-	// it lands on is not the one that would have.
+	// compiled.
 	handlerDepth int
 	// globalLex names the script-level lexical bindings this compilation
 	// declared, which live in the global lexical environment rather than in a
@@ -426,17 +390,11 @@ type compiler struct {
 	// that the assignment is made exactly where the binding was.
 	annexB map[*ast.FuncDecl]bool
 	// exits records what the statements currently being compiled left in place
-	// for the duration of their bodies, innermost last, and exitHandlers how
-	// deep the handler stack was when each was pushed: a handler above that
-	// was registered inside the statement, and goes before it is undone.
-	exits        []pendingExit
-	exitHandlers []int
+	// for the duration of their bodies, innermost last.
+	exits []pendingExit
 	// leaves says the statement just compiled always leaves the list it
 	// is in (fold.Leaves), which is all the list's compile reads of it.
 	leaves bool
-	// returnSlot is a hidden local a return routed through a finally clause
-	// parks its value in while the statements it leaves are undone, or -1.
-	returnSlot int32
 	// pendingLabels carries the labels of a labelled statement to the loop
 	// they label, which is the next context pushed.
 	pendingLabels []string
@@ -619,7 +577,6 @@ func newCompiler(parent *compiler, opts Options) *compiler {
 		// A function has no completion value of its own; only the top-level
 		// program tracks one, and Compile overwrites this.
 		completionSlot: -1,
-		returnSlot:     -1,
 	}
 	if parent != nil {
 		c.hiddenCount = parent.hiddenCount

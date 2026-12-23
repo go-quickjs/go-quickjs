@@ -186,7 +186,7 @@ func TestFrozenFunctionsKeepEveryField(t *testing.T) {
 	t.Parallel()
 	// What freezable refuses, and what the block's reader makes.
 	functions := []string{"EvalScopes", "Templates", "HasDirectEval", "Debug", "TopLevel", "Anonymous", "VMCode", "Constants", "Locals", "Reg", "Script", "Source"}
-	records := []string{"checked", "Bail", "quiet"}
+	records := []string{"checked", "Bail"}
 	rares := []string{"forInInits", "evals", "templates", "top", "debugs", "unmarked"}
 	script := bytecode.NewScript("s.js", "a text of no name in it")
 	n := int64(0)

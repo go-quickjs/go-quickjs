@@ -53,7 +53,7 @@ func freezable(f *bytecode.Function) *later {
 		return nil
 	}
 	x, ok := b.Lazy.(*later)
-	if !ok || !x.reparse || x.rec == nil || x.rec.checked != nil || x.rec.Bail || x.rec.quiet != 0 {
+	if !ok || !x.reparse || x.rec == nil || x.rec.checked != nil || x.rec.Bail {
 		return nil
 	}
 	if r := x.rec.rare; r != nil && (r.forInInits != nil || r.evals != nil || r.templates != nil || r.top != nil || r.debugs != nil || r.unmarked != nil) {
@@ -316,7 +316,6 @@ const (
 	hasWiths
 	hasClasses
 	hasPrivates
-	hasFinallies
 )
 
 // freezeMap writes m, its keys by their distance from near.
@@ -355,7 +354,6 @@ func (z *freezer) record(r *Record, near int32) {
 		bit(hasWiths, x.withs != nil)
 		bit(hasClasses, x.classes != nil)
 		bit(hasPrivates, x.privates != nil)
-		bit(hasFinallies, x.finallies != nil)
 	}
 	z.uint(has)
 	z.int(int64(r.Completion))
@@ -471,9 +469,6 @@ func (z *freezer) record(r *Record, near int32) {
 		freezeMap(z, x.privates, near, func(r Res) {
 			z.uint(uint64(r.Index)<<8 | uint64(r.Kind))
 		})
-	}
-	if x.finallies != nil {
-		freezeMap(z, x.finallies, near, truth)
 	}
 }
 
@@ -781,9 +776,6 @@ func (d *thawer) record(near int32) *Record {
 			v := d.uint()
 			return Res{Kind: ResKind(v), Index: uint32(v >> 8)}
 		})
-	}
-	if has&hasFinallies != 0 {
-		x.finallies = thawMap(d, near, truth)
 	}
 	return r
 }

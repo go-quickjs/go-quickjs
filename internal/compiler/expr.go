@@ -1808,7 +1808,6 @@ func (c *compiler) compileYield(n *ast.Yield) {
 		// An async generator awaits what it returns, here as anywhere else.
 		c.emitAwait(n.Start)
 	}
-	c.emitReturnValue(n.Start)
 }
 
 // emitAwait walks an await, marking a module's body asynchronous.

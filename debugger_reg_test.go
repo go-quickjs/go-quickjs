@@ -94,3 +94,51 @@ func TestDebuggerRegisterCode(t *testing.T) {
 		t.Errorf("got:\n%s\nwant:\n%s", got, debugRegWant)
 	}
 }
+
+// TestDebuggerFinallyScope stops in a finally clause reached by each way out
+// of a scope of the try's own: the scope shown is the clause's, whose names
+// are what the clause's code says by them, and not the one left.
+func TestDebuggerFinallyScope(t *testing.T) {
+	t.Parallel()
+	r, h := newDebugged(t)
+	var seen []string
+	h.then = func(p *vm.DebugPause) vm.StepAction {
+		f := p.Frames[0]
+		v, err := f.Evaluate("x += '!'")
+		if err != nil {
+			t.Error(err)
+		}
+		seen = append(seen, fmt.Sprintf("%s %s", h.show(v), h.scope(f.Scopes()[0])))
+		return vm.Continue
+	}
+	v, err := r.EvalFile("finally.js", `(function() {
+	let x = "out";
+	for (let i = 0; i < 5; i++) {
+		try {
+			let x = "in", y = 1;
+			if (i == 1) continue;
+			if (i == 2) { let x = "deeper"; throw 0 }
+			if (i == 3) break;
+		} catch (x) {
+			continue;
+		} finally {
+			const z = x;
+			debugger;
+		}
+	}
+	return x;
+})()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `out! z=out i=0 x=out!
+out!! z=out! i=1 x=out!!
+out!!! z=out!! i=2 x=out!!!
+out!!!! z=out!!! i=3 x=out!!!!`
+	if got := strings.Join(seen, "\n"); got != want {
+		t.Errorf("paused with\n%s\nwant\n%s", got, want)
+	}
+	if got := v.String(); got != "out!!!!" {
+		t.Errorf("x is %s after the loop", got)
+	}
+}

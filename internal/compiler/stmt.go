@@ -461,7 +461,6 @@ func (c *compiler) compileStatement(s ast.Stmt) {
 				c.compileExpr(n.Arg)
 			}
 		}
-		c.emitReturnValue(n.Start)
 
 	case *ast.BreakStmt:
 		c.compileBreak(n)
@@ -623,33 +622,6 @@ func (c *compiler) initBinding(target ast.Expr, kind ast.DeclKind) {
 	c.compileDestructuring(target, kind)
 }
 
-// emitReturnValue walks a return, routed through any finally clause that
-// owes a run first.
-func (c *compiler) emitReturnValue(pos int) {
-	if len(c.finallys) > 0 {
-		// The finally clause must run before the function actually returns, so
-		// the return becomes a completion record it consumes. Every handler
-		// between here and the clause is left behind by the jump, including
-		// the clause's own: a clause that was still protected by itself would
-		// run a second time.
-		ctx := &c.finallys[len(c.finallys)-1]
-		savedDepth := c.handlerDepth
-		if len(c.exits) > ctx.exits {
-			// What the statements inside the clause's try left in place is
-			// undone first, as they are left before the try is: a for...of
-			// there closes its iterator before the clause runs. The value
-			// waits in a hidden local meanwhile.
-			if c.returnSlot < 0 {
-				c.returnSlot = int32(c.declare(fmt.Sprintf("%%rv%d", *c.hiddenCount), bindVar, pos))
-				*c.hiddenCount++
-			}
-			c.unwindExits(len(c.exits), ctx.exits)
-		}
-		c.handlerDepth = savedDepth
-		return
-	}
-}
-
 // storeVar assigns to a var binding or a global.
 func (c *compiler) storeVar(name string) {
 	// A var's initializer is an assignment rather than a binding
@@ -748,7 +720,7 @@ func (c *compiler) pushLoop(labels []string, isLoop bool) *loopCtx {
 	}
 	c.loops = append(c.loops, loopCtx{
 		labels: labels, isLoop: isLoop, scopeDepth: c.depth, exits: len(c.exits),
-		finallys: len(c.finallys), handlers: c.handlerDepth, firstSlot: c.nextSlot,
+		finallys: c.finallys, handlers: c.handlerDepth, firstSlot: c.nextSlot,
 	})
 	return &c.loops[len(c.loops)-1]
 }
@@ -948,9 +920,7 @@ func (c *compiler) compileForOf(n *ast.ForOfStmt) {
 // result is awaited, and checked to be an object unless what leaves is a
 // throw, which a failure in closing does not replace. The runtime's
 // unwinding cannot await, so the loop is protected by a finally clause of
-// its own that does: inlined where a break or a continue leaves through it,
-// as a finally clause is, and the handler a return, or a throw, is routed
-// to. A loop the iterator ends, or whose next, or the result it awaited,
+// its own that does. A loop the iterator ends, or whose next, or the result it awaited,
 // fails, is not closed. The cursor is kept in a hidden local, where the
 // close finds it, and another says whether the body is running.
 //
@@ -958,14 +928,11 @@ func (c *compiler) compileForOf(n *ast.ForOfStmt) {
 // what throws after it -- the iterator's return method closing the loop --
 // names that line.
 func (c *compiler) compileForAwaitBody(left ast.Node, body ast.Stmt, pos int) {
-	cur := c.declare(fmt.Sprintf("%%fa%d", *c.hiddenCount), bindVar, left.Pos())
-	busy := c.declare(fmt.Sprintf("%%fb%d", *c.hiddenCount), bindVar, left.Pos())
+	c.declare(fmt.Sprintf("%%fa%d", *c.hiddenCount), bindVar, left.Pos())
+	c.declare(fmt.Sprintf("%%fb%d", *c.hiddenCount), bindVar, left.Pos())
 	*c.hiddenCount++
 	c.handlerDepth++
-	c.finallys = append(c.finallys, finallyCtx{
-		emit:     func() { c.emitAsyncClose(cur, busy, false) },
-		handlers: c.handlerDepth, exits: len(c.exits),
-	})
+	c.finallys++
 
 	c.pushLoop(nil, true)
 	c.debugAt(left.Pos())
@@ -977,30 +944,8 @@ func (c *compiler) compileForAwaitBody(left ast.Node, body ast.Stmt, pos int) {
 	c.endScope()
 
 	c.popLoop()
-	// A break of this loop arrives here, its handler still in force.
 	c.handlerDepth--
-	c.emitAsyncClose(cur, busy, false)
-	// So does a loop the iterator ended, which is not closed.
-
-	// The clause's handler, and the returns routed to it, with the
-	// completion's record above the cursor.
-	c.finallys = c.finallys[:len(c.finallys)-1]
-	c.emitAsyncClose(cur, busy, true)
-	c.emitAsyncClose(cur, busy, false)
-}
-
-// emitAsyncClose walks a for await's AsyncIteratorClose of the cursor in
-// local cur, where local busy says the body is running: its return method
-// is called, and what that returns awaited and, unless quiet, checked to be
-// an object. quiet is a throw's: whatever goes wrong closing is dropped,
-// and the throw goes on. Where the body is not running, the cursor is only
-// marked done, so that nothing closes it after.
-func (c *compiler) emitAsyncClose(cur, busy uint32, quiet bool) {
-	if !quiet {
-		return
-	}
-	c.handlerDepth++
-	c.handlerDepth--
+	c.finallys--
 }
 
 // compileForBody walks the shared loop structure of for-in and for-of, its
@@ -1043,7 +988,7 @@ func (c *compiler) bareJumpTarget(s ast.Stmt) (int, bool) {
 			continue
 		}
 		if label == "" || l.named(label) {
-			if len(c.finallys) > l.finallys || c.handlerDepth > l.handlers || len(c.exits) > l.exits {
+			if c.finallys > l.finallys || c.handlerDepth > l.handlers || len(c.exits) > l.exits {
 				return -1, false
 			}
 			return i, cont
@@ -1055,7 +1000,6 @@ func (c *compiler) bareJumpTarget(s ast.Stmt) (int, bool) {
 func (c *compiler) compileBreak(n *ast.BreakStmt) {
 	for i := len(c.loops) - 1; i >= 0; i-- {
 		if n.Label == "" && !c.loops[i].labelOnly || n.Label != "" && c.loops[i].named(n.Label) {
-			c.unwindTo(&c.loops[i])
 			return
 		}
 	}
@@ -1068,7 +1012,6 @@ func (c *compiler) compileContinue(n *ast.ContinueStmt) {
 			continue
 		}
 		if n.Label == "" || c.loops[i].named(n.Label) {
-			c.unwindTo(&c.loops[i])
 			return
 		}
 	}
@@ -1119,10 +1062,8 @@ func (l *loopCtx) named(label string) bool {
 
 // compileTry compiles a try statement.
 //
-// A finally clause has to run however the protected block finished, so the
-// block's outcome is a completion record -- a value and a kind -- the finally
-// code reproduces afterwards. That is what makes `return` inside a try still
-// run the finally before returning.
+// A finally clause has to run however the protected block finished
+// (compileTryFinally).
 func (c *compiler) compileTry(n *ast.TryStmt) {
 	if n.Finally == nil {
 		c.compileTryCatch(n)
@@ -1142,40 +1083,19 @@ func (c *compiler) compileTry(n *ast.TryStmt) {
 	}, n.Finally)
 }
 
-// compileTryFinally compiles body protected by a finally clause.
-//
-// The clause is compiled twice where it can be: inline, for the body's
-// normal completion, which goes on past the try after it; and as the
-// handler's, which a throw and the returns routed through the clause enter
-// with their completion record, and its rethrow carries on. A
-// loop whose body is a try statement then runs no record and no rethrow at
-// each turn, as it does none for a try with only a catch. Code compiled for a debugger has the clause
-// once, so that a breakpoint in it is one statement; and a clause inside a
-// clause has it once, so that nested ones are not copied again for each
-// copy of the one outside.
+// compileTryFinally walks body protected by a finally clause, and then the
+// clause, once: what a name in it means is what it means after the try,
+// whichever way the code comes to it -- off the end of body, by a throw, or
+// by a return, a break or a continue in the middle of a scope of body's own,
+// none of whose bindings the clause sees. The register form compiles a copy
+// for each way out, from the one walk.
 func (c *compiler) compileTryFinally(pos int, body func(), finally []ast.Stmt) {
 	c.handlerDepth++
-	c.finallys = append(c.finallys, finallyCtx{body: finally, handlers: c.handlerDepth, exits: len(c.exits)})
-
+	c.finallys++
 	body()
-
-	// Normal completion: drop the finally handler and run the clause, inline
-	// or with a record saying nothing unusual happened.
 	c.handlerDepth--
-	c.finallys = c.finallys[:len(c.finallys)-1]
-	if !c.opts.Debug && c.finallyBodies == 0 {
-		c.compileFinallyClause(pos, finally, false)
-	}
+	c.finallys--
 
-	// The handler jumps here, having pushed its own record, and so do any
-	// returns that were routed through the clause.
-	c.compileFinallyClause(pos, finally, true)
-}
-
-// compileFinallyClause walks a finally clause's statements, with the
-// completion record of the try where record says so, or with none, inlined
-// after the try's normal completion.
-func (c *compiler) compileFinallyClause(pos int, finally []ast.Stmt, record bool) {
 	// What the finally clause produces is not the statement's value: the try
 	// block's is, so `try { 1 } finally { 2 }` is 1, which a binding of its
 	// own keeps across the clause.
@@ -1184,22 +1104,11 @@ func (c *compiler) compileFinallyClause(pos int, finally []ast.Stmt, record bool
 		*c.hiddenCount++
 		c.declare(name, bindVar, pos)
 	}
-	// A break or continue leaving the clause drops the completion record.
-	if record {
-		c.pushExit(exitCompletion)
-	}
-	defer c.reg.BeginFinally(finally)()
+	c.pushExit(exitCompletion)
 	c.beginScope()
-	savedRecord := c.finallyRecord
-	c.finallyRecord = record
-	c.finallyBodies++
 	c.compileStatements(finally)
-	c.finallyBodies--
-	c.finallyRecord = savedRecord
 	c.endScope()
-	if record {
-		c.popExit()
-	}
+	c.popExit()
 }
 
 // compileTryCatch compiles a try statement that has no finally clause.
@@ -1291,106 +1200,11 @@ func nameOf(target ast.Expr) string {
 // the duration of its body.
 func (c *compiler) pushExit(e pendingExit) {
 	c.exits = append(c.exits, e)
-	c.exitHandlers = append(c.exitHandlers, c.handlerDepth)
 }
 
 // popExit ends the statement that pushed the innermost exit.
 func (c *compiler) popExit() {
 	c.exits = c.exits[:len(c.exits)-1]
-	c.exitHandlers = c.exitHandlers[:len(c.exitHandlers)-1]
-}
-
-// unwindExits undoes what the statements from exit top-1 down to exit down
-// left in place, innermost first, and reports down. Each is undone once the
-// handlers registered inside its statement are popped, so that an error
-// closing an iterator is caught by a handler around the loop, as the loop
-// is left before the handler's try is, and not by one inside it.
-func (c *compiler) unwindExits(top, down int) int {
-	for i := top - 1; i >= down; i-- {
-		for c.handlerDepth > c.exitHandlers[i] {
-			c.handlerDepth--
-		}
-	}
-	return min(top, down)
-}
-
-// unwindTo walks what a break or continue owes on its way to target: the
-// finally clauses it leaves, the exception handlers it jumps out from, and the
-// operands and iterators the statements in between put there.
-//
-// Only what lies between the jump and the target is unwound. A finally clause
-// whose try block contains the target is not being left at all -- in
-//
-//	try { for (;;) break } finally { ... }
-//
-// the break goes to the end of the loop, which is still inside the try, so the
-// clause keeps its handler and does not run. Getting that wrong runs the clause
-// early and pops a handler that is still in use.
-func (c *compiler) unwindTo(target *loopCtx) {
-	saved, savedDepth := c.finallys, c.handlerDepth
-	savedExits, savedExitHandlers := c.exits, c.exitHandlers
-	defer func() {
-		c.finallys, c.handlerDepth = saved, savedDepth
-		c.exits, c.exitHandlers = savedExits, savedExitHandlers
-	}()
-	top := len(c.exits)
-	for i := len(saved) - 1; i >= target.finallys; i-- {
-		// What statements inside the clause's try left in place is undone
-		// before the clause runs, as they are left before the try is: a
-		// for...of there closes its iterator first.
-		top = c.unwindExits(top, max(saved[i].exits, target.exits))
-		// Everything between here and the clause goes, the clause's own
-		// handler included.
-		for c.handlerDepth >= saved[i].handlers {
-			c.handlerDepth--
-		}
-		// While a clause's body is being inlined it is no longer pending: a
-		// break or continue written inside it leaves through the clauses
-		// outside it, not through itself again.
-		//
-		// A completion record cannot express "jump to that label", so the
-		// clause is compiled a second time at the jump site rather than being
-		// routed through. Clauses are small and rarely nested, so the
-		// duplication is bounded.
-		//
-		// Capped, so that a try statement inside the clause appends its
-		// own entry to a copy rather than over saved[i], the next
-		// clause outward, which this jump, or one compiled around it,
-		// still has to inline.
-		c.finallys = saved[:i:i]
-		if saved[i].emit != nil {
-			saved[i].emit()
-			continue
-		}
-		// The clause's own statements see only the exits still in force,
-		// so that a jump inside it does not undo again what this one has.
-		c.exits = append([]pendingExit(nil), savedExits[:top]...)
-		c.exitHandlers = append([]int(nil), savedExitHandlers[:top]...)
-		// What the clause produces is not the jump's value, as for the
-		// clause compileFinallyClause compiles: the try block's is, unless
-		// the clause itself leaves abruptly.
-		if c.completionSlot >= 0 {
-			c.declare(fmt.Sprintf("%%cv%d", *c.hiddenCount), bindVar, 0)
-			*c.hiddenCount++
-		}
-		end := c.reg.BeginFinally(saved[i].body)
-		c.beginScope()
-		savedRecord := c.finallyRecord
-		c.finallyRecord = false
-		c.compileStatements(saved[i].body)
-		c.finallyRecord = savedRecord
-		c.endScope()
-		end()
-		c.exits, c.exitHandlers = savedExits, savedExitHandlers
-	}
-	// What is left is the handler of a catch clause the jump leaves without
-	// passing through a finally: a try whose block breaks out of a loop around
-	// it. Nothing runs, but the handler still has to go, or a later throw
-	// lands in a catch clause that was finished with.
-	c.unwindExits(top, target.exits)
-	for c.handlerDepth > target.handlers {
-		c.handlerDepth--
-	}
 }
 
 // atModuleTopLevel reports whether the compiler is in a module's outermost

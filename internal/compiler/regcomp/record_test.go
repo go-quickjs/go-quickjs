@@ -115,7 +115,7 @@ func TestRecordKeysArePositions(t *testing.T) {
 
 // TestRecordCheckFindsSharedKeys: with the check on (QJS_RECORDCHECK), two
 // nodes of one function noted under one key panic, and one node noted
-// again, as the walk notes a finally clause's copies, does not.
+// again does not.
 func TestRecordCheckFindsSharedKeys(t *testing.T) {
 	t.Parallel()
 	r := NewRecord(1)

@@ -69,3 +69,9 @@ func TestJITBindingCopies(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "binding_copies", "bindingCopies()")
 }
+
+// TestJITFinallyScope is TestFinallyScope in the JIT's tiers.
+func TestJITFinallyScope(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "finally_scope", "finallyScopes()")
+}

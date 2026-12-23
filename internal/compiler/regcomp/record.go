@@ -106,10 +106,6 @@ type Record struct {
 	Completion int32
 	// arrowParams is, for an arrow, where its parameters end (num).
 	arrowParams int32
-	// quiet is how many copies of finally clauses other than a clause's
-	// first are being walked: the notes made there are dropped
-	// (BeginFinally).
-	quiet uint16
 	// ThisRef says top-level code's this is the call site's, which may be
 	// a derived constructor's binding, unbound until super() binds it:
 	// eval code's, and a debugger's at a frame (the walk's thisIsValue).
@@ -125,34 +121,10 @@ type Record struct {
 	checked map[checkKey]unsafe.Pointer
 }
 
-// BeginFinally is called as the walk walks a copy of the finally clause of
-// statements list, and the function it returns as the copy ends. The walk
-// walks a clause once for each way out of it,
-// each copy's bindings in slots of their own, as slots are never reused;
-// regcomp compiles its copies from one resolution, the first copy's, in
-// which each binding of the clause's is a slot no other binding has --
-// the slot whose function constant regcomp's closure finds first. The
-// notes of every later copy are dropped.
-func (r *Record) BeginFinally(list []ast.Stmt) func() {
-	if r == nil || len(list) == 0 {
-		return func() {}
-	}
-	if at := int32(list[0].Pos()); !r.read().finallies[at] {
-		rare := r.rareOf()
-		if rare.finallies == nil {
-			rare.finallies = map[int32]bool{}
-		}
-		rare.finallies[at] = true
-		return func() {}
-	}
-	r.quiet++
-	return func() { r.quiet-- }
-}
-
 // NoteFunc records that hoisted function declaration fd is stored in
 // slot.
 func (r *Record) NoteFunc(fd *ast.FuncDecl, slot uint32) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	if r.checked != nil {
@@ -255,9 +227,6 @@ type recordRare struct {
 	// declareLexicalNameMarked). In a debugger's code, where every binding
 	// is captured for the debugger, the register form leaves them so too.
 	unmarked map[uint32]bool
-	// finallies are the finally clauses the walk has walked a copy of, by
-	// their first statements' positions (BeginFinally).
-	finallies map[int32]bool
 }
 
 // noRare is the rare part of a record that has none, read and never
@@ -347,7 +316,7 @@ func (r *Record) Self() []uint32 {
 // resolves the name anew, and a probed name's two writes, the same
 // identifier's, would be one name probed two ways.
 func (r *Record) NoteForInInit(d, init *ast.VarDecl) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -840,7 +809,7 @@ const (
 
 // NoteAppend records the operand n appends to a local or an upvalue.
 func (r *Record) NoteAppend(n *ast.Assign, operand ast.Expr) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -877,7 +846,7 @@ func (r *Record) AppendOf(n *ast.Assign) ast.Expr {
 
 // NoteTail records that call n is in tail position.
 func (r *Record) NoteTail(n ast.Expr) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	k := callKey(n)
@@ -920,7 +889,7 @@ func callKey(n ast.Expr) int32 {
 // NoteEval records that call n is a direct eval whose scope is the
 // function's EvalScopes[idx].
 func (r *Record) NoteEval(n *ast.Call, idx uint32) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -949,7 +918,7 @@ type WithProbe struct {
 
 // NoteWith records that name id probes as p says.
 func (r *Record) NoteWith(id *ast.Ident, p WithProbe) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -970,7 +939,7 @@ func (r *Record) NoteWith(id *ast.Ident, p WithProbe) {
 // NoteHead records slot as a binding of the dead-zone environment a for-of
 // or for-in loop's head d makes for its expression.
 func (r *Record) NoteHead(d *ast.VarDecl, slot uint32) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -990,7 +959,7 @@ func (r *Record) HeadsOf(d *ast.VarDecl) []uint32 {
 }
 
 func (r *Record) NoteCatch(c *ast.CatchClause, slot uint32) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -1012,7 +981,7 @@ func (r *Record) CatchOf(c *ast.CatchClause) (uint32, bool) {
 
 // NoteFreeze records that the read id is followed by a str_freeze.
 func (r *Record) NoteFreeze(id *ast.Ident) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -1036,7 +1005,7 @@ func (r *Record) Frozen(id *ast.Ident) bool {
 
 // NoteRead records a read of id.
 func (r *Record) NoteRead(id *ast.Ident, res Res) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	if r.checked != nil {
@@ -1051,7 +1020,7 @@ func (r *Record) NoteRead(id *ast.Ident, res Res) {
 
 // NoteWrite records a write of id.
 func (r *Record) NoteWrite(id *ast.Ident, res Res) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	if r.checked != nil {
@@ -1073,10 +1042,9 @@ type DebugMark struct {
 }
 
 // NoteDebug records the debugger's statement of index idx at pos, the
-// first there: a finally clause's later copies, compiled from the first's
-// resolution, stop where it does.
+// first there.
 func (r *Record) NoteDebug(pos int32, idx uint32, debugger bool) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -1091,7 +1059,7 @@ func (r *Record) NoteDebug(pos int32, idx uint32, debugger bool) {
 // NoteUnmarked records that the walk leaves the lexical binding of slot
 // out of its dead zone.
 func (r *Record) NoteUnmarked(slot uint32) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -1103,7 +1071,7 @@ func (r *Record) NoteUnmarked(slot uint32) {
 
 // NoteTemplate records that tagged template q's site is idx.
 func (r *Record) NoteTemplate(q *ast.TemplateLit, idx uint32) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -1168,7 +1136,7 @@ type ClassStatic struct {
 
 // NoteClass records what the walk made of class cls.
 func (r *Record) NoteClass(cls *ast.ClassLit, cr *ClassRec) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()
@@ -1188,7 +1156,7 @@ func (r *Record) ClassOf(cls *ast.ClassLit) *ClassRec {
 
 // NotePrivate records where private name pn's key is.
 func (r *Record) NotePrivate(pn *ast.PrivateName, res Res) {
-	if r == nil || r.quiet > 0 {
+	if r == nil {
 		return
 	}
 	rare := r.rareOf()

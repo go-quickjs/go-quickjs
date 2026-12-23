@@ -14,12 +14,10 @@ import (
 // resources, the scope's own statements are the protected block, and the
 // clause disposes of the stack.
 //
-// Compiled as the clause proper, the disposal knows from the completion record
-// whether an exception is leaving the scope, and folds it into anything the
-// disposal throws. A break or continue compiles the clause again where it
-// jumps, with no record and no exception to fold. Either way an error from
-// disposing is thrown, which is the specification's rule that it replaces
-// whatever the scope was completing with.
+// The disposal of a scope a throw leaves folds the exception into anything the
+// disposal throws. Either way an error from disposing is thrown, which is the
+// specification's rule that it replaces whatever the scope was completing
+// with.
 //
 // An `await using` makes the whole scope's disposal asynchronous: a loop of
 // steps, each running the disposers until one leaves a value to await, with
