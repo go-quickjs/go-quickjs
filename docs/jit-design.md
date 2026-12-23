@@ -1662,44 +1662,29 @@ What the work found that the architecture above does not yet place.
   generic -- and 35,000 the interpreter's. A string not ASCII cut natively
   would follow Go's rule, sharing the bytes only where `shareableStart`
   says and copying otherwise.
-- **A native callee's built-in calls judged as exits.** Open, measured.
-  The native callee's judgment (`jitRegCalleeProfit`) charges each call
-  of Go the code makes an exit and an entry (`jitSSAMinWork`, 20 units
-  for some 2,000 instructions), a call of a built-in made in place
-  (`jitRegBuiltinPutOffMade`) too, which leaves no code. Measured as
-  perf's instructions:u an invocation (a Threadripper PRO 9985WX), a
-  native loop calling a callee g that is not inlined, g's code native
-  (kept) or left to Go (notNative), against what the judgment decides
-  at the base and with such calls charged 1:
-
-  | g's calls of Go an invocation | native | left to Go | base | charged 1 |
-  |---|---|---|---|---|
-  | 2 subarray | 11,609 | 15,824 | left, 15,380 | native, 11,300 |
-  | 2 copyWithin | 4,543 | 8,567 | left, 8,092 | native, 4,190 |
-  | 2 JSON.stringify | 4,936 | 6,100 | left, 6,100 | native, 4,646 |
-  | subarray, set.call (a Buffer copy) | 13,016 | 13,438 | left, 13,450 | native, 12,655 |
-  | 2 subarray.call (generic) | 15,800 | 13,935 | left, 14,240 | left, 14,200 |
-  | a loop of 10 JSON.stringify | 24,206 | 18,080 | left, 18,690 | native, 22,730 |
-
-  A call made in place costs native code, beyond the interpreter's call
-  of the same built-in, -390 instructions for subarray, -340 for
-  copyWithin and +770 for JSON.stringify: no one charge fits, and
-  charged 1 the loop of stringify calls goes wrong (+21%) where the
-  others come right (-6 to -48%). Web Tooling's shared Buffer.prototype
-  .copy is the fourth row: judged so, its link closed to every native
-  caller. The order: first the put-off call's own cost (B) -- its
-  record's store (`jitPushLazy`), the run's level found again
-  (`jitRegRunTopAt`), the per-call bookkeeping -- until no built-in's
-  call made in place costs native code more than the interpreter's;
-  then the charge (A), one unit, from that measurement. Where B leaves a
-  built-in dearer, what remains is the judgment's scale (C): it weighs
-  the work done natively (`calleeWork`, register instructions) one for
-  one against the charges, though a unit of work saves native code far
-  less than a unit of charge costs (about 2.5 ns an instruction against
-  a 190 ns round trip, `jitSSAMinWork`'s note); the stringify loop's
-  work, 12 units a call, is mostly the calls themselves. C changes the
-  judgment of every native callee, gated by jitdiff and the suites. The
-  runs' judgment (`jitRegRunGoProfit`) charges built-in calls alike.
+- **A native callee's calls of Go, priced.** Open, measured, not
+  landed. The native callee's judgment (`jitRegCalleeProfit`) charges
+  every call of Go the code makes an exit and an entry, 20 units, and
+  credits each native call in the same, weighing a unit of work one for
+  one against them. Measured as lines (perf's instructions:u a call, a
+  Threadripper PRO 9985WX: a native loop calling a callee g that makes
+  k = 1 to 4 of one operation, g kept native against left to Go, the
+  difference's intercept the call in, its slope the operation's price),
+  the call in costs 3,080 to 3,420 instructions, a built-in's call made in
+  place 140 (Object.keys) to 465 (replace of a string), the same with its
+  levels' frames made for a read 2,670, an instanceof Go makes 1,170, a
+  property's get, a for-in's step, a construction or a built-in's call
+  not made in place 2,090 to 2,720, a call of a script function 3,620,
+  and a unit of work 21 to 32. Priced so, the judgment got six of the
+  seven Web Tooling functions right whose forced verdicts (native against
+  left, the tool's 20 runs) stood clear of the runs' spread, the unit
+  charge three: uglify-js's and terser's quote (two built-in calls a call)
+  native, +1.1% and +0.4% of their tools left, chai's transferFlags (for-in
+  steps and gets through Go) left, -5.8% native. Built over the current
+  call path, it moved Web Tooling's instructions by nothing in sum and
+  either way by up to 1.8% a tool, and was left out: the prices are the
+  current call path's, and are to be measured again on the one that
+  replaces it.
 - **Go's give of a frame to a call in tail position.** Open, measured.
   A call in tail position deep in the stack that optimized code makes in
   a frame Go entered is made by a call of Go that gives the frame to the
@@ -1737,13 +1722,65 @@ What the work found that the architecture above does not yet place.
   Typescript's 1.2%). Of the calls still taking: script functions'
   about 30%, built-ins' 29% (`Function.prototype.call` about half),
   instanceof 19%, property sets and gets through Go 11%, the poll 6%;
-  72% of them a native callee's of the level. Next, each step alone: a
-  level's work counted at its end with the poll's credit (`bridgeWork`
-  against `pollCredit`); a level's own calls of Go made with the level
-  untaken, its frame made where one is read; its native callees'
-  calls, which jitIn refuses meanwhile; then Go's entries of optimized
-  code by the bridge's way (JSEntry), about 1,700 instructions an entry
-  over 1.78 million entries.
+  72% of them a native callee's of the level. The next steps were built
+  and measured and are superseded, not landed: the structure that
+  replaces the bridge -- the entry word naming a function's best code,
+  Go's entries through an entry frame, one context, levels read from
+  the record chain -- removes takes altogether. Counted against the base
+  (Web Tooling's 18 tools, runs 1 | 2-4 | 5-10 | 11-20, instructions): a
+  level's work counted with the poll's credit +0.00 | +0.17 | +0.14 |
+  +0.15%; its own calls of Go made with it untaken +0.02 | +0.30 | +0.07 |
+  +0.07%; its native callees' calls made so, jitIn making theirs, +0.09 |
+  +0.76 | +0.47 | +0.33% (jshint's runs 2 to 4 +5.8%). In jshint the
+  last cut takes at a call of Go from 168,471 to 38,191 in 20 runs while
+  making at least 500,000 calls bridged in the first four, 104,000 levels
+  framed for them; IBS put the ops it added in the bridged call's start
+  and end and finding the level again (`jitBridgeCallBegin` +0.52% of
+  the ops, `jitBridgeCallEnd` +0.22, `jitHeaderIn` +0.20,
+  `jitBridgeCallable` +0.18, `jitInWhyNot`'s census +0.15,
+  `jitBridgeCallMade` +0.14, `jitBridgeCalleeCallable` +0.12,
+  `jitRegCodeNamed` +0.10) against the takes' and stretches' (-0.9 in
+  all): some 560 instructions a bridged call, at four to five such calls
+  for each take saved, a take settling the level for the rest of its
+  invocation. (The account does not close: 500,000 calls at 560 and
+  130,000 takes at 2,000 are counted over different runs against runs 2
+  to 4's 5.8%.) Where a call is made with its level left as it is, what
+  it needs of the level -- which, its callee, whether it may -- is to be
+  settled per call site at compile time, the call storing at most what a
+  stack walk reads, as V8's code calls a builtin from an inlined caller;
+  jitIn's census of its refusals belongs to a counting build, not the
+  call.
+- **Built-ins called from native callees, through a stub.** Open,
+  measured. A native callee's call of a built-in made in place costs some
+  1,840 instructions a turn of a native loop calling a callee g that
+  calls Object.keys and little else, against some 350 for the
+  interpreter's call of the same built-in; IBS put about 640 ops in the
+  Go side's glue (the call's put-off record, the level read from the
+  context's words, the arguments' window and the contexts put away, the
+  built-in's own frame put off, the entry, the callee's judgment). Fusing
+  those functions in Go saves at most 99 a call, as a second copy of
+  their semantics, 21 with one record and shared helpers. The way under
+  the interpreter's is V8-like: native code writes the call's record and
+  calls the built-in through a thin stub, Go reading the record only where
+  a frame is asked for. Measured so, the interpreter running the loop and
+  g alike is cheaper than native code calling g natively for
+  JSON.stringify at any count of calls (1,935 against 2,046 a turn at
+  one) and for Object.keys from two on, which no callee judgment can see.
+- **Calls of interpreted functions from native code.** Open, measured.
+  Native code's call of a function that runs in the interpreter -- one
+  still warming, one the JIT refuses, one judged not to pay as a native
+  callee -- is made through Go (`jitGoCall`, `jitRegGoCallMadeOf`,
+  `regCallSlow`, `regEnterW`): some 2,700 instructions more than the
+  interpreter's own call of it, 3,080 to 3,420 more than the native call
+  of the function compiled (a callee of one JSON.stringify: 4,711 a turn,
+  the interpreter's 1,935; one refused for its direct eval, 1,960 more).
+  IBS's ops a call: `jitRegGoCallMadeOf` 589, the callee's handlers 408,
+  `regEnterW` 146, `regCallSlow` 120, `regNative` 117, `jitRegGoCall` 95,
+  `jitRegCallKnownTarget` 92, `jitInGoCall` 72, `jitGoCall` 66, the
+  site's learning of its callee again (a site calling a script function
+  never settles) some 300, of which about 100 learns nothing. V8's code
+  calls such a function through its `Call` builtin straight into the
+  interpreter's entry.
 
 ## The stages
 
