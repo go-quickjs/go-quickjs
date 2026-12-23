@@ -38,3 +38,11 @@ func TestAsmStoreIntoAddress(t *testing.T) {
 	t.Parallel()
 	asmAnswers(t, "asm_store", "asmStores()", "asmStoreModule", "f0")
 }
+
+// TestAsmManyArguments runs testdata/asm_many_args.js: a function whose calls
+// pass more arguments than their instruction numbers runs its ordinary code.
+// TestAsmJITManyArguments runs it in the JIT's tiers.
+func TestAsmManyArguments(t *testing.T) {
+	t.Parallel()
+	asmAnswers(t, "asm_many_args", "asmManyArgs()", "asmArgsModule", "f")
+}

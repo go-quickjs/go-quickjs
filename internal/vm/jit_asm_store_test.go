@@ -54,3 +54,9 @@ func TestAsmJITStoreIntoAddress(t *testing.T) {
 		})
 	}
 }
+
+// TestAsmJITManyArguments is TestAsmManyArguments in the JIT's tiers.
+func TestAsmJITManyArguments(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "asm_many_args", "asmManyArgs()")
+}

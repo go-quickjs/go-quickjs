@@ -1369,6 +1369,9 @@ func (t *tgen) call(e *ast.Call, call *asmjs.Call, dst int) int {
 			idx = c
 		}
 	}
+	if len(e.Args) > math.MaxUint8 {
+		t.fail("a call of %d arguments, more than call_w's X numbers", len(e.Args))
+	}
 	args := t.operands(e.Args...)
 	w := t.win
 	if len(args) > t.maxArgs {
