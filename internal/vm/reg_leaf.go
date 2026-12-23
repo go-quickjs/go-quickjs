@@ -17,7 +17,9 @@ import "math"
 //
 // Its functions are variables, each assigned a closure in init, laid
 // out after every other closure of the package, so that no hot code
-// moves for them (see AGENTS.md).
+// moves for them (see AGENTS.md). The weak collections' are named
+// functions beside what they call (weakleaf.go): a closure added anywhere
+// in the package moves the ones after it, these among them.
 
 // leafFunc applies a leaf to this and args, and reports whether it did,
 // having changed nothing where it did not. A store -- an addition, a
@@ -250,89 +252,13 @@ func init() {
 	leafOps[elemSetDelete] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
 		return leafMapDelete(r, this, args, mayStore, ClassSet)
 	}
-	leafOps[elemWeakMapGet] = func(r *Runtime, this Value, args []Value, _ bool) (Value, bool) {
-		m := leafWeakMap(this)
-		if m == nil {
-			return Undefined, false
-		}
-		v, _ := m.get(r, arg(args, 0))
-		return v, true
-	}
-	leafOps[elemWeakMapHas] = func(r *Runtime, this Value, args []Value, _ bool) (Value, bool) {
-		m := leafWeakMap(this)
-		if m == nil {
-			return Undefined, false
-		}
-		_, ok := m.get(r, arg(args, 0))
-		return Bool(ok), true
-	}
-	leafOps[elemWeakMapSet] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
-		m := leafWeakMap(this)
-		if m == nil {
-			return Undefined, false
-		}
-		if !mayStore {
-			r.pureRefused = true
-			return Undefined, false
-		}
-		k := arg(args, 0)
-		if !r.canBeWeak(k) {
-			return Undefined, false
-		}
-		if k.IsObject() && k.Object().weakMapRefsOf() == nil && jitBreaksCode(k.Object()) {
-			// A key's first entry adds to its layout (newWeakMapRefs),
-			// which may break code that depends on it, the code calling
-			// among them: the call with a frame makes it (jitBreaksCode).
-			return Undefined, false
-		}
-		m.set(r, k, arg(args, 1))
-		return this, true
-	}
-	leafOps[elemWeakMapDelete] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
-		m := leafWeakMap(this)
-		if m == nil {
-			return Undefined, false
-		}
-		if !mayStore {
-			r.pureRefused = true
-			return Undefined, false
-		}
-		return Bool(m.delete(arg(args, 0))), true
-	}
-	leafOps[elemWeakSetHas] = func(r *Runtime, this Value, args []Value, _ bool) (Value, bool) {
-		s := leafWeakSet(this)
-		if s == nil {
-			return Undefined, false
-		}
-		return Bool(s.has(arg(args, 0))), true
-	}
-	leafOps[elemWeakSetAdd] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
-		s := leafWeakSet(this)
-		if s == nil {
-			return Undefined, false
-		}
-		if !mayStore {
-			r.pureRefused = true
-			return Undefined, false
-		}
-		v := arg(args, 0)
-		if !r.canBeWeak(v) {
-			return Undefined, false
-		}
-		s.add(v)
-		return this, true
-	}
-	leafOps[elemWeakSetDelete] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
-		s := leafWeakSet(this)
-		if s == nil {
-			return Undefined, false
-		}
-		if !mayStore {
-			r.pureRefused = true
-			return Undefined, false
-		}
-		return Bool(s.delete(arg(args, 0))), true
-	}
+	leafOps[elemWeakMapGet] = leafWeakMapGet
+	leafOps[elemWeakMapHas] = leafWeakMapHas
+	leafOps[elemWeakMapSet] = leafWeakMapSet
+	leafOps[elemWeakMapDelete] = leafWeakMapDelete
+	leafOps[elemWeakSetHas] = leafWeakSetHas
+	leafOps[elemWeakSetAdd] = leafWeakSetAdd
+	leafOps[elemWeakSetDelete] = leafWeakSetDelete
 	leafMapDelete = func(r *Runtime, this Value, args []Value, mayStore bool, class Class) (Value, bool) {
 		if !this.IsObject() {
 			return Undefined, false
@@ -348,36 +274,11 @@ func init() {
 		}
 		return Bool(m.delete(arg(args, 0))), true
 	}
-	leafWeakMap = func(this Value) *weakMap {
-		if !this.IsObject() {
-			return nil
-		}
-		o := this.Object()
-		if m, ok := o.dataOf().(*weakMap); ok && o.class == ClassWeakMap {
-			return m
-		}
-		return nil
-	}
-	leafWeakSet = func(this Value) *weakSet {
-		if !this.IsObject() {
-			return nil
-		}
-		o := this.Object()
-		if s, ok := o.dataOf().(*weakSet); ok && o.class == ClassWeakSet {
-			return s
-		}
-		return nil
-	}
 }
 
 // leafMapDelete is Map.prototype.delete's or Set.prototype.delete's leaf,
-// of a receiver of class; leafWeakMap and leafWeakSet are the receiver's
-// weak collection, nil for another kind of receiver.
-var (
-	leafMapDelete func(r *Runtime, this Value, args []Value, mayStore bool, class Class) (Value, bool)
-	leafWeakMap   func(this Value) *weakMap
-	leafWeakSet   func(this Value) *weakSet
-)
+// of a receiver of class.
+var leafMapDelete func(r *Runtime, this Value, args []Value, mayStore bool, class Class) (Value, bool)
 
 // initStringLeafChecks gives String's native leaves their checks: a string
 // receiver, and arguments that are primitives converting without calling

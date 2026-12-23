@@ -497,13 +497,13 @@ regTypedSlowTable 238 add_i32 vm.rsAddI32
 leafOps 9 closure: leafOps[elemMapDelete] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
 leafOps 10 closure: leafOps[elemSetDelete] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
 leafOps 11 closure: leafOps[elemDateNow] = func(r *Runtime, _ Value, _ []Value, _ bool) (Value, bool) {
-leafOps 12 closure: leafOps[elemWeakMapGet] = func(r *Runtime, this Value, args []Value, _ bool) (Value, bool) {
-leafOps 13 closure: leafOps[elemWeakMapHas] = func(r *Runtime, this Value, args []Value, _ bool) (Value, bool) {
-leafOps 14 closure: leafOps[elemWeakMapSet] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
-leafOps 15 closure: leafOps[elemWeakMapDelete] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
-leafOps 16 closure: leafOps[elemWeakSetHas] = func(r *Runtime, this Value, args []Value, _ bool) (Value, bool) {
-leafOps 17 closure: leafOps[elemWeakSetAdd] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
-leafOps 18 closure: leafOps[elemWeakSetDelete] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
+leafOps 12 vm.leafWeakMapGet
+leafOps 13 vm.leafWeakMapHas
+leafOps 14 vm.leafWeakMapSet
+leafOps 15 vm.leafWeakMapDelete
+leafOps 16 vm.leafWeakSetHas
+leafOps 17 vm.leafWeakSetAdd
+leafOps 18 vm.leafWeakSetDelete
 leafOps 19 closure: leafOps[elemStringOf] = func(r *Runtime, _ Value, args []Value, _ bool) (Value, bool) {
 leafOps 20 closure: leafOps[elemNumberOf] = func(r *Runtime, _ Value, args []Value, _ bool) (Value, bool) {
 leafOps 21 closure: leafOps[elemBooleanOf] = func(_ *Runtime, _ Value, args []Value, _ bool) (Value, bool) {

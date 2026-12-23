@@ -194,27 +194,6 @@ func (more *weakMapMore) find(id uint64) (int, bool) {
 	return lo, e[lo].id == id
 }
 
-// get is the key's value in the map p.
-// The map's get asks first whether the entry is the key's first, and
-// calls this only when it is not, or is deleted.
-func (refs *weakMapRefs) get(p *weakMapState) (Value, bool) {
-	if refs.first.m == p {
-		if v := refs.first.value; !v.sameBits(weakMapDeleted) {
-			return v, true
-		}
-		return Undefined, false
-	}
-	i, ok := refs.more.find(p.id)
-	if !ok {
-		return Undefined, false
-	}
-	v := refs.more.entries[i].value
-	if v.sameBits(weakMapDeleted) || v.sameBits(weakMapGone) {
-		return Undefined, false
-	}
-	return v, true
-}
-
 // set sets the key's value in the map p, and reports whether the entry is
 // new: not there before, not even deleted. q is the registry whose spare
 // entries (weakMapRegistry.spare) a key that needs room for more takes, or
@@ -256,8 +235,90 @@ func (refs *weakMapRefs) setMore(p *weakMapState, v Value, q *weakMapRegistry) b
 		more.compact()
 		i, _ = more.find(p.id)
 	}
-	more.entries = slices.Insert(more.entries, i, weakMapEntry{p.id, v})
+	// slices.Insert, written out: a generic is laid out where no position
+	// of the layout lock reaches it, and a map's id is most often past
+	// every other's, its entry the last.
+	e := append(more.entries, weakMapEntry{p.id, v})
+	if i < len(e)-1 {
+		copy(e[i+1:], e[i:])
+		e[i] = weakMapEntry{p.id, v}
+	}
+	more.entries = e
 	return true
+}
+
+// weakRefsOf is the weakMapRefs of a key, made if create is set and there is
+// none yet, or nil: for a value that is not an object or a symbol, and for
+// one that has never been a key, when create is not set. q is the
+// registry an object's holder is taken from, where create is set.
+func weakRefsOf(k Value, create bool, q *weakMapRegistry) *weakMapRefs {
+	switch {
+	case k.IsObject():
+		o := k.object()
+		// The holder is most often the last property (heldWeakMapRefs).
+		if n := int(o.valn) - 1; n >= 0 && o.shape.keys[n].key == atomWeakMapRefs {
+			return (*weakMapRefs)(o.valAt(n).ref)
+		}
+		refs := o.weakMapRefsOf()
+		if refs == nil && create {
+			refs = o.newWeakMapRefs(q.takeHolder())
+		}
+		return refs
+	case k.IsSymbol():
+		s := k.Symbol()
+		if s.weakMapRefs == nil && create {
+			refs := new(weakMapRefs)
+			refs.key = makeWeakKey(unsafe.Pointer(refs))
+			s.weakMapRefs = refs
+		}
+		return s.weakMapRefs
+	}
+	return nil
+}
+
+// set sets the value of the key k, which the caller has checked can be held
+// weakly.
+func (m *weakMap) set(r *Runtime, k, v Value) { m.setRefs(r, k, v, nil) }
+
+// setRefs is set of a key whose weakMapRefs are refs, or nil if the caller
+// has not looked or there are none.
+func (m *weakMap) setRefs(r *Runtime, k, v Value, refs *weakMapRefs) {
+	s := m.state
+	if s == nil {
+		s = &weakMapState{id: weakMapIDs.Add(1), pruned: gcEpoch.Load()}
+		s.keys = s.first[:0]
+		m.state = s
+		reg := r.weakMapRegistry()
+		reg.live[s] = struct{}{}
+		runtime.AddCleanup(m, reportWeakMapDeath, weakMapDeath{reg, s})
+	}
+	if refs == nil {
+		refs = weakRefsOf(k, true, r.weakMaps)
+	}
+	if refs.set(s, v, r.weakMaps) {
+		s.track(refs.key)
+	}
+}
+
+// get is the key's value in the map p.
+// The map's get asks first whether the entry is the key's first, and
+// calls this only when it is not, or is deleted.
+func (refs *weakMapRefs) get(p *weakMapState) (Value, bool) {
+	if refs.first.m == p {
+		if v := refs.first.value; !v.sameBits(weakMapDeleted) {
+			return v, true
+		}
+		return Undefined, false
+	}
+	i, ok := refs.more.find(p.id)
+	if !ok {
+		return Undefined, false
+	}
+	v := refs.more.entries[i].value
+	if v.sameBits(weakMapDeleted) || v.sameBits(weakMapGone) {
+		return Undefined, false
+	}
+	return v, true
 }
 
 // compact takes the entries of the maps that have gone out of more. It
@@ -318,31 +379,6 @@ func (refs *weakMapRefs) remove(p *weakMapState, q *weakMapRegistry) bool {
 	return true
 }
 
-// weakRefsOf is the weakMapRefs of a key, made if create is set and there is
-// none yet, or nil: for a value that is not an object or a symbol, and for
-// one that has never been a key, when create is not set. q is the
-// registry an object's holder is taken from, where create is set.
-func weakRefsOf(k Value, create bool, q *weakMapRegistry) *weakMapRefs {
-	switch {
-	case k.IsObject():
-		o := k.object()
-		refs := o.weakMapRefsOf()
-		if refs == nil && create {
-			refs = o.newWeakMapRefs(q.takeHolder())
-		}
-		return refs
-	case k.IsSymbol():
-		s := k.Symbol()
-		if s.weakMapRefs == nil && create {
-			refs := new(weakMapRefs)
-			refs.key = makeWeakKey(unsafe.Pointer(refs))
-			s.weakMapRefs = refs
-		}
-		return s.weakMapRefs
-	}
-	return nil
-}
-
 // get is the value of the key k, which may be anything. It takes the runtime
 // for getOrInsertComputed's sake, as a Map's get does, and does not use it.
 func (m *weakMap) get(_ *Runtime, k Value) (Value, bool) {
@@ -357,24 +393,6 @@ func (m *weakMap) get(_ *Runtime, k Value) (Value, bool) {
 		return v, true
 	}
 	return refs.get(m.state)
-}
-
-// set sets the value of the key k, which the caller has checked can be held
-// weakly.
-func (m *weakMap) set(r *Runtime, k, v Value) {
-	s := m.state
-	if s == nil {
-		s = &weakMapState{id: weakMapIDs.Add(1), pruned: gcEpoch.Load()}
-		s.keys = s.first[:0]
-		m.state = s
-		reg := r.weakMapRegistry()
-		reg.live[s] = struct{}{}
-		runtime.AddCleanup(m, reportWeakMapDeath, weakMapDeath{reg, s})
-	}
-	refs := weakRefsOf(k, true, r.weakMaps)
-	if refs.set(s, v, r.weakMaps) {
-		s.track(refs.key)
-	}
 }
 
 // delete removes the key k's entry, and reports whether there was one.

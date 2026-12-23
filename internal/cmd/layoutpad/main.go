@@ -236,6 +236,7 @@ var positions = []position{
 	{"O", "vm_o_layoutpad.go", "after vm_leaf_pure.go, before vm_object.go: what follows the literal constructors, newErrorObject first, vm_property.go and vm_shape.go"},
 	{"PR", "vm_p_layoutpad.go", "after vm_object.go, before vm_property.go: a property's read, getProp"},
 	{"SH", "vm_s_layoutpad.go", "after vm_property.go, before vm_shape.go: a shape's root, rootFor"},
+	{"WM", "weak_layoutpad.go", "after weak.go, before weakleaf.go: the weak collections' leaves, leafWeakMapSet last, and what it runs right after it (weakmap.go, weakset.go)"},
 	{"R", "regexp_a_layoutpad.go", "after reg_yieldstar.go, before regexp_abstract.go: a replace's loop, regExpReplaceIn and its templates"},
 	{"S", "strh_layoutpad.go", "after strcut.go, before string.go: a string's builder, partsBuilder"},
 	{"Z", "z_layoutpad.go", "after every file: the closures, and the generics the last files call"},
