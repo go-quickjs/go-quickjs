@@ -1613,6 +1613,12 @@ type Func struct {
 	// (newHolderSets): each cell or phi of cells looked at, each holder
 	// added, in each round, for the test that a compile's work is linear.
 	HolderSteps int
+	// BuilderSteps are the steps of the loops' string builders
+	// (stringBuilders): each use of a web's value followed, each value and
+	// each node of the states' slots read for the places of the webs'
+	// values, each block a walk back from a use comes to, for the test that
+	// they grow as the function does, not as its strings by its size.
+	BuilderSteps int
 	// Discarded are the builds made on the way to this one and thrown
 	// away (buildChosen: a first build that only finds the closures to
 	// inline, or held something back, and one refused after it), and

@@ -1,6 +1,10 @@
 package ssa
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+	"sort"
+)
 
 // A loop's string builder.
 //
@@ -50,19 +54,41 @@ func stringBuilders(f *Func) {
 	// A web is a loop's, and its first append is of a phi: the header's,
 	// or one merging it.
 	hasLoop := false
-	adds := 0
+	var work []*Value
 	for _, b := range f.Blocks {
 		if b.LoopHeader {
 			hasLoop = true
 		}
 		for _, v := range b.Values {
 			if isGoAdd(v) && v.Args[0].Op == OpPhi {
-				adds++
+				work = append(work, v.Args[0])
 			}
 		}
 	}
-	if !hasLoop || adds == 0 {
+	if !hasLoop || len(work) == 0 {
 		return
+	}
+	// added marks the phis an addition is made of, itself or through other
+	// phis and additions: no other's web has an append.
+	added := f.bools(f.nextID)
+	for len(work) > 0 {
+		v := work[len(work)-1]
+		work = work[:len(work)-1]
+		if added[v.ID] {
+			continue
+		}
+		f.BuilderSteps++
+		added[v.ID] = true
+		for _, a := range v.Args {
+			switch {
+			case a.Op == OpPhi && !added[a.ID]:
+				work = append(work, a)
+			case a.Op == OpKept && len(a.Args) == 2 && isGoAdd(a.Args[1]):
+				if x := a.Args[1].Args[0]; x.Op == OpPhi && !added[x.ID] {
+					work = append(work, x)
+				}
+			}
+		}
 	}
 	// Each value's uses, by values, with the operand's index, and by
 	// blocks' controls: uses[first[id]:first[id+1]].
@@ -129,20 +155,21 @@ func stringBuilders(f *Func) {
 	out := f.bools(f.nextID)
 	inWeb := f.bools(f.nextID)
 	inLoop := f.bools(len(f.Blocks))
-	var members, work, appends, starts, outs []*Value
+	var members, appends, starts, outs []*Value
 	type outside struct {
 		v    *Value
 		user sbUse
 	}
 	var leaves []outside
-	var ctx builderCheck
+	ctx := builderCheck{f: f, index: index}
+	fz := freezes{f: f, index: index, uses: usesOf}
 	for _, h := range f.Blocks {
 		if !h.LoopHeader {
 			continue
 		}
 		loopDone := false
 		for _, phi := range h.Values {
-			if phi.Op != OpPhi || phi.Type != Tagged || covered[phi.ID] {
+			if phi.Op != OpPhi || phi.Type != Tagged || covered[phi.ID] || !added[phi.ID] {
 				continue
 			}
 			if !loopDone {
@@ -176,6 +203,7 @@ func stringBuilders(f *Func) {
 					m := work[len(work)-1]
 					work = work[:len(work)-1]
 					for _, u := range usesOf(m) {
+						f.BuilderSteps++
 						block := u.block
 						if u.v != nil {
 							block = u.v.Block
@@ -254,7 +282,7 @@ func stringBuilders(f *Func) {
 				if !ok {
 					break
 				}
-				past := ctx.appendsLast(f, inWeb, inLoop, members, index)
+				past := ctx.appendsLast(members, appends)
 				if len(past) == 0 {
 					builds = true
 					break
@@ -290,7 +318,7 @@ func stringBuilders(f *Func) {
 				ic.Calls = []*CallSite{&site}
 				a.IC = &ic
 			}
-			var frozen [][2]int
+			fz.web++
 			for _, l := range leaves {
 				switch {
 				case l.user.v != nil && l.user.v.Op == OpPhi:
@@ -302,14 +330,14 @@ func stringBuilders(f *Func) {
 					// web's, takes it frozen on its edge alone, where the
 					// edge's block has no other.
 					if p := l.user.v.Block.Preds[l.user.arg]; !inLoop[index[p.ID]] || inLoop[index[l.user.v.Block.ID]] && len(p.Succs) == 1 {
-						frozen = freezeIn(f, p, l.v, frozen)
+						fz.in(p, l.v)
 					} else {
-						frozen = freezeAfterPhis(f, l.user.v.Block, l.user.v, frozen)
+						fz.afterPhis(l.user.v.Block, l.user.v)
 					}
 				case l.user.v != nil:
-					frozen = freezeIn(f, l.user.v.Block, l.v, frozen)
+					fz.in(l.user.v.Block, l.v)
 				default:
-					frozen = freezeIn(f, l.user.block, l.v, frozen)
+					fz.in(l.user.block, l.v)
 				}
 			}
 			for _, a := range starts {
@@ -322,166 +350,232 @@ func stringBuilders(f *Func) {
 					switch {
 					case u.v == phi || u.v != nil && u.v.Op == OpCallCell:
 					case u.v != nil && u.v.Op == OpPhi:
-						frozen = freezeAfterPhis(f, u.v.Block, u.v, frozen)
+						fz.afterPhis(u.v.Block, u.v)
 					case u.v != nil:
-						frozen = freezeIn(f, u.v.Block, a, frozen)
+						fz.in(u.v.Block, a)
 					default:
-						frozen = freezeIn(f, u.block, a, frozen)
+						fz.in(u.block, a)
 					}
 				}
 			}
 		}
 	}
+	if len(fz.list) > 0 {
+		fz.insert(ctx.def)
+	}
 }
 
-// builderCheck is appendsLast's, its slices kept from one web to the next.
+// builderCheck is appendsLast's: where every value that may be in a web is
+// used, found once for all the webs of the function, at the first that asks.
+// Found for each web, by a walk over the function and every slot of its
+// states, those of a loop that builds many strings had cost the webs, by the
+// states, by the strings each names: 200 strings took 13 million steps,
+// twenty times what the rest of Optimize did (Func's BuilderSteps).
 type builderCheck struct {
+	f *Func
+	// index is, by block ID, the block's place in f.Blocks.
+	index  []int
 	places []place
-	// last is, by a web value's ID, the index in places of the one found
-	// last, plus one, or 0; def the value's index in its block.
+	// last is, by a value's ID, the index in places of the one found last,
+	// plus one, or 0; def the value's index in its block.
 	last, def []int32
-	// appends are the indices, in their blocks, of the web's appends, by
-	// block: those of the block at i in f.Blocks are
-	// appends[from[i]:from[i+1]].
-	appends, from []int32
-	// seen is, by a block's place in f.Blocks, the ID plus one of the last
-	// web value found live at the block's end.
+	// nodes is, by the ID of a node of the states' slots, the place in
+	// f.Blocks, plus one, of the block it was last met in, or noPlaces.
+	nodes []int32
+	// appends are the web's appends, by the place of their block and their
+	// index in it (appendAt), in order.
+	appends []int
+	// seen is, by a block's place in f.Blocks, the walk that last came to
+	// it (walk, one for each value asked of).
 	seen []int32
+	walk int32
 	work []*Block
 	// past are appendsLast's answer.
 	past []*Value
 }
 
+// noPlaces is builderCheck's nodes of a node with no value that may be in
+// a web.
+const noPlaces = -1
+
 // place is where a value of a web is used: in block, at a value's index
-// there, -1 at its start, or len(Values) at its end -- its control's, and a
-// phi's of a successor on the edge from it. next is the same value's place
-// before, in builderCheck's places, plus one, or 0.
+// there, -1 at its start, or len(Values) at its end -- its control's, its
+// exit's state's, and a phi's of a successor on the edge from it. next is
+// the same value's place before, in builderCheck's places, plus one, or 0.
 type place struct {
 	block   *Block
 	i, next int32
 }
 
-// appendsLast is the values of the web used after an append of another,
-// or of themselves: an append grows the string in place, the same one its
-// result is, so no use of what may be that string may follow it -- by a
-// value, a control, a phi on an edge after it, a frame state an exit makes
-// the frame of, a shadow -- but of the append's result and what is made
-// after it. Its left operand is one, and so may any other value of the web
-// be, whose phis carry one string under several names: if (c) t = s; s += x,
-// whose t is the string before the append, as t = s + x; if (c) break;
-// s = t, whose break uses the s before t. Asked of the left operand alone,
-// the first had made t the string with every append after it. The right
-// operands are in no web, so where there is none an append in place is the
-// same as a new string. The answer is the check's until its next.
-func (c *builderCheck) appendsLast(f *Func, inWeb, inLoop []bool, members []*Value, index []int) []*Value {
-	c.past = c.past[:0]
-	c.places, c.appends, c.from = c.places[:0], c.appends[:0], c.from[:0]
-	if n := f.nextID; len(c.last) < n {
-		c.last, c.def = make([]int32, n), make([]int32, n)
-	}
-	for _, v := range members {
-		c.last[v.ID] = 0
-	}
-	add := func(b *Block, v *Value, i int) {
-		if !inWeb[v.ID] {
-			return
-		}
-		at := c.last[v.ID]
-		if at != 0 && c.places[at-1].block == b {
-			// The last use in a block says what those before it would.
-			c.places[at-1].i = max(c.places[at-1].i, int32(i))
-			return
-		}
-		c.places = append(c.places, place{b, int32(i), at})
-		c.last[v.ID] = int32(len(c.places))
-	}
-	state := func(b *Block, s *FrameState, i int) {
-		if s != nil {
-			for _, x := range s.All() {
-				add(b, x, i)
-			}
-		}
-	}
+// appendAt is where the value at index i of the block at place at in
+// f.Blocks is, as one number in their order. i may be -1.
+func appendAt(at int, i int32) int { return at*(1<<31-1) + int(i) }
+
+// findPlaces finds the places of every phi and kept value: in each block
+// the last that uses it, as it says what those before it would. A block is
+// read from its end back, so that is the first met, and a node of the
+// states' slots met again in the block has nothing more to say.
+func (c *builderCheck) findPlaces() {
+	f := c.f
+	c.last, c.def = f.int32List(f.nextID), f.int32List(f.nextID)
+	c.nodes, c.seen = f.int32List(int(f.nextNode)), f.int32List(len(f.Blocks))
+	var last *FrameState
 	for at, b := range f.Blocks {
-		c.from = append(c.from, int32(len(c.appends)))
-		state(b, b.State, -1)
-		state(b, b.Header, -1)
-		for i, v := range b.Values {
-			if v.ID < len(inWeb) && inWeb[v.ID] {
-				// Not a freeze another web's strings were given since.
-				c.def[v.ID] = int32(i)
-			}
+		if b.Control != nil {
+			c.use(b, b.Control, len(b.Values))
+		}
+		last = b.State
+		if last != nil && last.slots != nil {
+			c.slots(b, last.slots, last.height, len(b.Values), int32(at+1))
+		}
+		for i := len(b.Values) - 1; i >= 0; i-- {
+			v := b.Values[i]
+			f.BuilderSteps++
+			c.def[v.ID] = int32(i)
 			if v.Op == OpPhi {
 				for k, x := range v.Args {
-					add(b.Preds[k], x, len(b.Preds[k].Values))
+					c.use(b.Preds[k], x, len(b.Preds[k].Values))
 				}
 			} else {
 				for _, x := range v.Args {
-					add(b, x, i)
-				}
-				if inLoop[at] && isGoAdd(v) && inWeb[v.Args[0].ID] {
-					c.appends = append(c.appends, int32(i))
+					c.use(b, x, i)
 				}
 			}
 			if v.Shadow != nil {
-				add(b, v.Shadow, i)
+				c.use(b, v.Shadow, i)
 			}
-			state(b, v.State, i)
-		}
-		if b.Control != nil {
-			add(b, b.Control, len(b.Values))
-		}
-	}
-	c.from = append(c.from, int32(len(c.appends)))
-	if len(c.seen) < len(f.Blocks) {
-		c.seen = make([]int32, len(f.Blocks))
-	}
-	clear(c.seen)
-	// between reports whether b has an append past v's definition, if that
-	// is in b, and before index i.
-	between := func(v *Value, b *Block, i int32) bool {
-		k := index[b.ID]
-		in := c.appends[c.from[k]:c.from[k+1]]
-		// The last before i.
-		n, _ := slices.BinarySearch(in, i)
-		return n != 0 && (v.Block != b || in[n-1] > c.def[v.ID])
-	}
-	// keeps reports whether an append lies on the way back from one of v's
-	// uses to its definition.
-	keeps := func(v *Value) bool {
-		for at := c.last[v.ID]; at != 0; at = c.places[at-1].next {
-			p := c.places[at-1]
-			if between(v, p.block, p.i) {
-				return true
-			}
-			if p.block == v.Block {
-				continue
-			}
-			c.work = append(c.work[:0], p.block)
-			for len(c.work) > 0 {
-				b := c.work[len(c.work)-1]
-				c.work = c.work[:len(c.work)-1]
-				for _, q := range b.Preds {
-					if k := index[q.ID]; c.seen[k] != int32(v.ID+1) {
-						c.seen[k] = int32(v.ID + 1)
-						if between(v, q, int32(len(q.Values))) {
-							return true
-						}
-						if q != v.Block {
-							c.work = append(c.work, q)
-						}
-					}
-				}
+			// The guards of an instruction share its state.
+			if s := v.State; s != last && s != nil && s.slots != nil {
+				last = s
+				c.slots(b, s.slots, s.height, i, int32(at+1))
 			}
 		}
+		if s := b.Header; s != nil && s.slots != nil {
+			c.slots(b, s.slots, s.height, -1, int32(at+1))
+		}
+	}
+}
+
+// use has v, if it may be in a web, used in b at index i.
+// It reports whether v may be.
+func (c *builderCheck) use(b *Block, v *Value, i int) bool {
+	c.f.BuilderSteps++
+	if v.Op != OpPhi && v.Op != OpKept {
 		return false
 	}
+	at := c.last[v.ID]
+	if at != 0 && c.places[at-1].block == b {
+		c.places[at-1].i = max(c.places[at-1].i, int32(i))
+		return true
+	}
+	c.places = append(c.places, place{b, int32(i), at})
+	c.last[v.ID] = int32(len(c.places))
+	return true
+}
+
+// slots has the values of nd, a node of height h of the slots of a state at
+// index i of b, used there, and reports whether any may be in a web; mark
+// is b's, in nodes.
+func (c *builderCheck) slots(b *Block, nd *slotNode, h, i int, mark int32) bool {
+	c.f.BuilderSteps++
+	if n := c.nodes[nd.id]; n == mark || n == noPlaces {
+		return n == mark
+	}
+	any := false
+	for _, x := range nd.vals {
+		if c.use(b, x, i) {
+			any = true
+		}
+	}
+	for _, kid := range nd.kids {
+		if c.slots(b, kid, h-1, i, mark) {
+			any = true
+		}
+	}
+	if !any {
+		mark = noPlaces
+	}
+	c.nodes[nd.id] = mark
+	return any
+}
+
+// appendsLast is the values of the web, members, used after an append of
+// another, or of themselves (appends, the web's additions in its loop): an
+// append grows the string in place, the same one its result is, so no use
+// of what may be that string may follow it -- by a value, a control, a phi
+// on an edge after it, a frame state an exit makes the frame of, a shadow
+// -- but of the append's result and what is made after it. Its left operand
+// is one, and so may any other value of the web be, whose phis carry one
+// string under several names: if (c) t = s; s += x, whose t is the string
+// before the append, as t = s + x; if (c) break; s = t, whose break uses the
+// s before t. Asked of the left operand alone, the first had made t the
+// string with every append after it. The right operands are in no web, so
+// where there is none an append in place is the same as a new string. The
+// answer is the check's until its next.
+func (c *builderCheck) appendsLast(members, appends []*Value) []*Value {
+	if c.last == nil {
+		c.findPlaces()
+	}
+	c.past, c.appends = c.past[:0], c.appends[:0]
+	for _, a := range appends {
+		c.appends = append(c.appends, appendAt(c.index[a.Block.ID], c.def[a.ID]))
+	}
+	slices.Sort(c.appends)
 	for _, v := range members {
-		if keeps(v) {
+		if c.keeps(v) {
 			c.past = append(c.past, v)
 		}
 	}
 	return c.past
+}
+
+// between reports whether b has an append past v's definition, if that is
+// in b, and before index i.
+func (c *builderCheck) between(v *Value, b *Block, i int32) bool {
+	c.f.BuilderSteps++
+	k := c.index[b.ID]
+	// The last before i.
+	n, _ := slices.BinarySearch(c.appends, appendAt(k, i))
+	if n == 0 {
+		return false
+	}
+	from := int32(-1)
+	if v.Block == b {
+		from = c.def[v.ID]
+	}
+	return c.appends[n-1] > appendAt(k, from)
+}
+
+// keeps reports whether an append lies on the way back from one of v's
+// uses to its definition.
+func (c *builderCheck) keeps(v *Value) bool {
+	c.walk++
+	for at := c.last[v.ID]; at != 0; at = c.places[at-1].next {
+		p := c.places[at-1]
+		if c.between(v, p.block, p.i) {
+			return true
+		}
+		if p.block == v.Block {
+			continue
+		}
+		c.work = append(c.work[:0], p.block)
+		for len(c.work) > 0 {
+			b := c.work[len(c.work)-1]
+			c.work = c.work[:len(c.work)-1]
+			for _, q := range b.Preds {
+				if k := c.index[q.ID]; c.seen[k] != c.walk {
+					c.seen[k] = c.walk
+					if c.between(v, q, int32(len(q.Values))) {
+						return true
+					}
+					if q != v.Block {
+						c.work = append(c.work, q)
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // isGoAdd reports whether v is an addition Go makes (GoAdd), of two
@@ -518,48 +612,136 @@ func loopBlocks(h *Block, inLoop []bool, index []int) {
 	}
 }
 
-// freezeIn freezes v in b, once, before the first of b's values that uses
-// it -- a phi's use is its predecessor's -- or at its end, before its
-// control is used; frozen lists the blocks and values frozen so far.
-func freezeIn(f *Func, b *Block, v *Value, frozen [][2]int) [][2]int {
-	key := [2]int{b.ID, v.ID}
-	for _, k := range frozen {
-		if k == key {
-			return frozen
-		}
-	}
-	fz := f.newValue(b, OpFreeze, None, v)
-	vals := b.Values[:len(b.Values)-1]
-	for i, x := range vals {
-		if x.Op == OpPhi {
-			continue
-		}
-		for _, a := range x.Args {
-			if a == v {
-				copy(b.Values[i+1:], vals[i:])
-				b.Values[i] = fz
-				return append(frozen, key)
-			}
-		}
-	}
-	return append(frozen, key)
+// freezes are the freezes of the function's builders, made at the pass's end
+// (insert): until then every value is at the index its block's places have
+// it at (builderCheck), and each block's values are moved once, not once a
+// freeze.
+type freezes struct {
+	f *Func
+	// index is, by block ID, the block's place in f.Blocks; uses a value's
+	// uses, in the order of their blocks and there of their values.
+	index []int
+	uses  func(v *Value) []sbUse
+	// web numbers the web whose freezes are asked for: each has one of a
+	// value in a block.
+	web  int
+	has  map[freezeKey]struct{}
+	list []freeze
 }
 
-// freezeAfterPhis freezes v, a phi of b, past b's phis.
-func freezeAfterPhis(f *Func, b *Block, v *Value, frozen [][2]int) [][2]int {
-	key := [2]int{b.ID, v.ID}
-	for _, k := range frozen {
-		if k == key {
-			return frozen
+type freezeKey struct{ web, block, value int }
+
+// freeze is one of v in the block at place block in f.Blocks: past its phis
+// (phis), or before the value user, at index at -- at the block's end, where
+// nil. order is its place among those asked for, made the freeze.
+type freeze struct {
+	block     int
+	phis      bool
+	v, user   *Value
+	at, order int
+	made      *Value
+}
+
+// in freezes v in b, once, before the first of b's values that uses it -- a
+// phi's use is its predecessor's -- or at its end, before its control is
+// used.
+func (z *freezes) in(b *Block, v *Value) {
+	if !z.first(b, v) {
+		return
+	}
+	k, uses := z.index[b.ID], z.uses(v)
+	i := sort.Search(len(uses), func(i int) bool {
+		z.f.BuilderSteps++
+		u := uses[i]
+		if u.v == nil {
+			return z.index[u.block.ID] >= k
+		}
+		at := z.index[u.v.Block.ID]
+		return at > k || at == k && u.v.Op != OpPhi
+	})
+	fz := freeze{block: k, v: v, order: len(z.list)}
+	if i < len(uses) && uses[i].v != nil && uses[i].v.Block == b {
+		fz.user = uses[i].v
+	}
+	z.list = append(z.list, fz)
+}
+
+// afterPhis freezes v, a phi of b, once, past b's phis.
+func (z *freezes) afterPhis(b *Block, v *Value) {
+	if z.first(b, v) {
+		z.list = append(z.list, freeze{block: z.index[b.ID], phis: true, v: v, order: len(z.list)})
+	}
+}
+
+// first reports whether the web has no freeze of v in b yet.
+func (z *freezes) first(b *Block, v *Value) bool {
+	z.f.BuilderSteps++
+	key := freezeKey{z.web, b.ID, v.ID}
+	if _, ok := z.has[key]; ok {
+		return false
+	}
+	if z.has == nil {
+		z.has = map[freezeKey]struct{}{}
+	}
+	z.has[key] = struct{}{}
+	return true
+}
+
+// insert makes the freezes, in the order they were asked for, and puts each
+// at its place; def is each value's index in its block.
+func (z *freezes) insert(def []int32) {
+	f := z.f
+	for i := range z.list {
+		fz := &z.list[i]
+		b := f.Blocks[fz.block]
+		n := len(b.Values)
+		fz.made = f.newValue(b, OpFreeze, None, fz.v)
+		b.Values = b.Values[:n]
+		fz.at = n
+		if fz.user != nil {
+			fz.at = int(def[fz.user.ID])
 		}
 	}
-	fz := f.newValue(b, OpFreeze, None, v)
-	vals := b.Values[:len(b.Values)-1]
-	i := 0
-	for i < len(vals) && vals[i].Op == OpPhi {
-		i++
+	slices.SortFunc(z.list, func(a, b freeze) int {
+		switch {
+		case a.block != b.block:
+			return cmp.Compare(a.block, b.block)
+		case a.phis != b.phis:
+			if a.phis {
+				return -1
+			}
+			return 1
+		case a.phis:
+			// Each right past the phis, before those asked for earlier.
+			return cmp.Compare(b.order, a.order)
+		}
+		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.order, b.order))
+	})
+	for list := z.list; len(list) > 0; {
+		k := 1
+		for k < len(list) && list[k].block == list[0].block {
+			k++
+		}
+		b := f.Blocks[list[0].block]
+		phis := 0
+		for phis < len(b.Values) && b.Values[phis].Op == OpPhi {
+			phis++
+		}
+		// From the block's end back, the values past each freeze moved by
+		// the freezes before them.
+		end := len(b.Values)
+		for range k {
+			b.Values = f.appendValue(b.Values, nil)
+		}
+		for i := k - 1; i >= 0; i-- {
+			at := list[i].at
+			if list[i].phis {
+				at = phis
+			}
+			copy(b.Values[at+i+1:], b.Values[at:end])
+			b.Values[at+i] = list[i].made
+			end = at
+		}
+		list = list[k:]
 	}
-	copy(b.Values[i+1:], vals[i:])
-	b.Values[i] = fz
-	return append(frozen, key)
 }

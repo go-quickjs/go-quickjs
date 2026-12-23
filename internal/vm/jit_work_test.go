@@ -44,8 +44,9 @@ const jitWorkUpdate = "QUICKJS_JIT_WORK"
 // feedback's answers to the build (jitNativeData's steps); of the SSA,
 // the bytes its build and Optimize allocate, how many values and blocks
 // Optimize leaves, the builds thrown away before the one compiled and
-// their values (Discarded), the holder sets' steps (HolderSteps) and
-// escape analysis' walks (EscapeRounds); of the backend, for each CPU of
+// their values (Discarded), the holder sets' steps (HolderSteps), the
+// string builders' (BuilderSteps) and escape analysis' walks
+// (EscapeRounds); of the backend, for each CPU of
 // jitCPUVariants, each compiled on any host from the same SSA, each
 // phase's steps in the loops whose length is not the item's own
 // (mir.Times' Steps) and the bytes it allocates; and the bytes each phase
@@ -233,6 +234,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"elemlists", linearElemListsSource, linearElemListsArgs, false},
 		{"deoptlists", linearElemListsSource, linearElemListsArgs, false},
 		{"objects", linearObjectsSource, plain, false},
+		{"builders", linearBuildersSource, linearElemListsArgs, true},
 		// The heavy compile tests' functions: TestJITLongCode's shorter,
 		// some 3 MB of code, and TestJITManySlots' of 1,000 locals.
 		{"long", longCodeSource, func(r *Runtime) []Value {
@@ -277,7 +279,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 			}
 		}
 		l := r.jit.regLearned[key]
-		if sh.feed && (l == nil || len(l.regHints.StringAdds) < 400 || len(l.regHints.StringReads) < 400 || len(l.regHints.ElementReads) < 400) {
+		if sh.name == "hints" && (l == nil || len(l.regHints.StringAdds) < 400 || len(l.regHints.StringReads) < 400 || len(l.regHints.ElementReads) < 400) {
 			t.Fatalf("%s: not hinted from the lattice", name)
 		}
 		if sh.name == "elemlists" && (l == nil || len(l.stringReads) < n) {
@@ -503,6 +505,9 @@ func jitWorkOf(t *testing.T, it jitWorkItem, put func(item, what string, n int64
 			// had been superlinear in: zlib's compiles 50 times as long.
 			put(it.name, "ssa holder steps", int64(f.HolderSteps))
 			put(it.name, "ssa feedback steps", int64(fbSteps))
+			// The string builders' walks, which had been one over the
+			// function and its states for each string.
+			put(it.name, "ssa builder steps", int64(f.BuilderSteps))
 			// Escape analysis' walks, which had been one for each
 			// object past what an exit's records have room for.
 			put(it.name, "ssa escape rounds", int64(f.EscapeRounds))

@@ -10,6 +10,7 @@ blocks400 ssa discarded builds 0
 blocks400 ssa discarded values 0
 blocks400 ssa holder steps 0
 blocks400 ssa feedback steps 0
+blocks400 ssa builder steps 0
 blocks400 ssa escape rounds 0
 blocks400 amd64-sse2 prepare steps 4412
 blocks400 amd64-sse2 prepare bytes 157608
@@ -163,6 +164,7 @@ guards400 ssa discarded builds 0
 guards400 ssa discarded values 0
 guards400 ssa holder steps 0
 guards400 ssa feedback steps 0
+guards400 ssa builder steps 0
 guards400 ssa escape rounds 0
 guards400 amd64-sse2 prepare steps 6405
 guards400 amd64-sse2 prepare bytes 77456
@@ -316,6 +318,7 @@ spill400 ssa discarded builds 0
 spill400 ssa discarded values 0
 spill400 ssa holder steps 0
 spill400 ssa feedback steps 0
+spill400 ssa builder steps 0
 spill400 ssa escape rounds 0
 spill400 amd64-sse2 prepare steps 3119
 spill400 amd64-sse2 prepare bytes 81616
@@ -469,6 +472,7 @@ loops400 ssa discarded builds 0
 loops400 ssa discarded values 0
 loops400 ssa holder steps 0
 loops400 ssa feedback steps 0
+loops400 ssa builder steps 0
 loops400 ssa escape rounds 0
 loops400 amd64-sse2 prepare steps 4012
 loops400 amd64-sse2 prepare bytes 363384
@@ -622,6 +626,7 @@ groups400 ssa discarded builds 0
 groups400 ssa discarded values 0
 groups400 ssa holder steps 0
 groups400 ssa feedback steps 0
+groups400 ssa builder steps 0
 groups400 ssa escape rounds 0
 groups400 amd64-sse2 prepare steps 2013
 groups400 amd64-sse2 prepare bytes 79120
@@ -775,6 +780,7 @@ peel400 ssa discarded builds 0
 peel400 ssa discarded values 0
 peel400 ssa holder steps 0
 peel400 ssa feedback steps 0
+peel400 ssa builder steps 0
 peel400 ssa escape rounds 2
 peel400 amd64-sse2 prepare steps 116
 peel400 amd64-sse2 prepare bytes 14552
@@ -928,6 +934,7 @@ called400 ssa discarded builds 1
 called400 ssa discarded values 1345
 called400 ssa holder steps 0
 called400 ssa feedback steps 0
+called400 ssa builder steps 0
 called400 ssa escape rounds 0
 called400 amd64-sse2 prepare steps 669
 called400 amd64-sse2 prepare bytes 20104
@@ -1081,6 +1088,7 @@ held400 ssa discarded builds 1
 held400 ssa discarded values 1091
 held400 ssa holder steps 0
 held400 ssa feedback steps 0
+held400 ssa builder steps 0
 held400 ssa escape rounds 0
 held400 amd64-sse2 prepare steps 0
 held400 amd64-sse2 prepare bytes 12776
@@ -1234,6 +1242,7 @@ holders400 ssa discarded builds 0
 holders400 ssa discarded values 0
 holders400 ssa holder steps 326
 holders400 ssa feedback steps 0
+holders400 ssa builder steps 0
 holders400 ssa escape rounds 0
 holders400 amd64-sse2 prepare steps 1431
 holders400 amd64-sse2 prepare bytes 21744
@@ -1387,6 +1396,7 @@ branches400 ssa discarded builds 0
 branches400 ssa discarded values 0
 branches400 ssa holder steps 0
 branches400 ssa feedback steps 0
+branches400 ssa builder steps 0
 branches400 ssa escape rounds 0
 branches400 amd64-sse2 prepare steps 1381
 branches400 amd64-sse2 prepare bytes 48040
@@ -1540,6 +1550,7 @@ diamonds2000 ssa discarded builds 0
 diamonds2000 ssa discarded values 0
 diamonds2000 ssa holder steps 0
 diamonds2000 ssa feedback steps 0
+diamonds2000 ssa builder steps 0
 diamonds2000 ssa escape rounds 0
 diamonds2000 amd64-sse2 prepare steps 56012
 diamonds2000 amd64-sse2 prepare bytes 1139288
@@ -1693,6 +1704,7 @@ hints400 ssa discarded builds 0
 hints400 ssa discarded values 0
 hints400 ssa holder steps 0
 hints400 ssa feedback steps 0
+hints400 ssa builder steps 32097
 hints400 ssa escape rounds 0
 hints400 amd64-sse2 prepare steps 6809
 hints400 amd64-sse2 prepare bytes 99328
@@ -1846,6 +1858,7 @@ elemlists400 ssa discarded builds 0
 elemlists400 ssa discarded values 0
 elemlists400 ssa holder steps 0
 elemlists400 ssa feedback steps 3600
+elemlists400 ssa builder steps 0
 elemlists400 ssa escape rounds 0
 elemlists400 amd64-sse2 prepare steps 8811
 elemlists400 amd64-sse2 prepare bytes 247320
@@ -1999,6 +2012,7 @@ deoptlists400 ssa discarded builds 0
 deoptlists400 ssa discarded values 0
 deoptlists400 ssa holder steps 0
 deoptlists400 ssa feedback steps 56560
+deoptlists400 ssa builder steps 26860
 deoptlists400 ssa escape rounds 0
 deoptlists400 amd64-sse2 prepare steps 3235
 deoptlists400 amd64-sse2 prepare bytes 274496
@@ -2152,6 +2166,7 @@ objects200 ssa discarded builds 0
 objects200 ssa discarded values 0
 objects200 ssa holder steps 0
 objects200 ssa feedback steps 0
+objects200 ssa builder steps 0
 objects200 ssa escape rounds 2
 objects200 amd64-sse2 prepare steps 0
 objects200 amd64-sse2 prepare bytes 23640
@@ -2295,6 +2310,160 @@ objects200 warm arm64-jscvt saves bytes 0
 objects200 warm arm64-jscvt records bytes 0
 objects200 warm arm64-jscvt emit bytes 37440
 objects200 warm arm64-jscvt encode bytes 166104
+builders400 lowering hint steps 0
+builders400 recording hint steps 0
+builders400 ssa build bytes 2584552
+builders400 ssa optimize bytes 11634656
+builders400 ssa values 5215
+builders400 ssa blocks 4
+builders400 ssa discarded builds 0
+builders400 ssa discarded values 0
+builders400 ssa holder steps 0
+builders400 ssa feedback steps 0
+builders400 ssa builder steps 64640
+builders400 ssa escape rounds 0
+builders400 amd64-sse2 prepare steps 2006
+builders400 amd64-sse2 prepare bytes 52112
+builders400 amd64-sse2 uses steps 2397
+builders400 amd64-sse2 uses bytes 978184
+builders400 amd64-sse2 liveness steps 423
+builders400 amd64-sse2 liveness bytes 203304
+builders400 amd64-sse2 intervals steps 0
+builders400 amd64-sse2 intervals bytes 49152
+builders400 amd64-sse2 hints steps 0
+builders400 amd64-sse2 hints bytes 409472
+builders400 amd64-sse2 scan steps 47062
+builders400 amd64-sse2 scan bytes 567888
+builders400 amd64-sse2 saves steps 3
+builders400 amd64-sse2 saves bytes 233480
+builders400 amd64-sse2 records steps 0
+builders400 amd64-sse2 records bytes 0
+builders400 amd64-sse2 emit steps 5599
+builders400 amd64-sse2 emit bytes 6274864
+builders400 amd64-sse2 encode steps 10055
+builders400 amd64-sse2 encode bytes 644120
+builders400 amd64-sse41 prepare steps 2006
+builders400 amd64-sse41 prepare bytes 52112
+builders400 amd64-sse41 uses steps 2397
+builders400 amd64-sse41 uses bytes 978184
+builders400 amd64-sse41 liveness steps 423
+builders400 amd64-sse41 liveness bytes 203304
+builders400 amd64-sse41 intervals steps 0
+builders400 amd64-sse41 intervals bytes 49152
+builders400 amd64-sse41 hints steps 0
+builders400 amd64-sse41 hints bytes 409472
+builders400 amd64-sse41 scan steps 47062
+builders400 amd64-sse41 scan bytes 567888
+builders400 amd64-sse41 saves steps 3
+builders400 amd64-sse41 saves bytes 233480
+builders400 amd64-sse41 records steps 0
+builders400 amd64-sse41 records bytes 0
+builders400 amd64-sse41 emit steps 5599
+builders400 amd64-sse41 emit bytes 6274864
+builders400 amd64-sse41 encode steps 10055
+builders400 amd64-sse41 encode bytes 644120
+builders400 amd64-avx prepare steps 2006
+builders400 amd64-avx prepare bytes 52112
+builders400 amd64-avx uses steps 2397
+builders400 amd64-avx uses bytes 978184
+builders400 amd64-avx liveness steps 423
+builders400 amd64-avx liveness bytes 203304
+builders400 amd64-avx intervals steps 0
+builders400 amd64-avx intervals bytes 49152
+builders400 amd64-avx hints steps 0
+builders400 amd64-avx hints bytes 409472
+builders400 amd64-avx scan steps 47062
+builders400 amd64-avx scan bytes 567888
+builders400 amd64-avx saves steps 3
+builders400 amd64-avx saves bytes 233480
+builders400 amd64-avx records steps 0
+builders400 amd64-avx records bytes 0
+builders400 amd64-avx emit steps 5599
+builders400 amd64-avx emit bytes 6274864
+builders400 amd64-avx encode steps 10055
+builders400 amd64-avx encode bytes 644120
+builders400 amd64-avx-padjcc prepare steps 2006
+builders400 amd64-avx-padjcc prepare bytes 52112
+builders400 amd64-avx-padjcc uses steps 2397
+builders400 amd64-avx-padjcc uses bytes 978184
+builders400 amd64-avx-padjcc liveness steps 423
+builders400 amd64-avx-padjcc liveness bytes 203304
+builders400 amd64-avx-padjcc intervals steps 0
+builders400 amd64-avx-padjcc intervals bytes 49152
+builders400 amd64-avx-padjcc hints steps 0
+builders400 amd64-avx-padjcc hints bytes 409472
+builders400 amd64-avx-padjcc scan steps 47062
+builders400 amd64-avx-padjcc scan bytes 567888
+builders400 amd64-avx-padjcc saves steps 3
+builders400 amd64-avx-padjcc saves bytes 233480
+builders400 amd64-avx-padjcc records steps 0
+builders400 amd64-avx-padjcc records bytes 0
+builders400 amd64-avx-padjcc emit steps 5599
+builders400 amd64-avx-padjcc emit bytes 6274864
+builders400 amd64-avx-padjcc encode steps 61045
+builders400 amd64-avx-padjcc encode bytes 1339520
+builders400 arm64 prepare steps 2006
+builders400 arm64 prepare bytes 52112
+builders400 arm64 uses steps 2397
+builders400 arm64 uses bytes 978184
+builders400 arm64 liveness steps 423
+builders400 arm64 liveness bytes 203304
+builders400 arm64 intervals steps 0
+builders400 arm64 intervals bytes 49152
+builders400 arm64 hints steps 0
+builders400 arm64 hints bytes 409472
+builders400 arm64 scan steps 47096
+builders400 arm64 scan bytes 568112
+builders400 arm64 saves steps 3
+builders400 arm64 saves bytes 233480
+builders400 arm64 records steps 0
+builders400 arm64 records bytes 0
+builders400 arm64 emit steps 5598
+builders400 arm64 emit bytes 5798224
+builders400 arm64 encode steps 0
+builders400 arm64 encode bytes 674816
+builders400 arm64-jscvt prepare steps 2006
+builders400 arm64-jscvt prepare bytes 52112
+builders400 arm64-jscvt uses steps 2397
+builders400 arm64-jscvt uses bytes 978184
+builders400 arm64-jscvt liveness steps 423
+builders400 arm64-jscvt liveness bytes 203304
+builders400 arm64-jscvt intervals steps 0
+builders400 arm64-jscvt intervals bytes 49152
+builders400 arm64-jscvt hints steps 0
+builders400 arm64-jscvt hints bytes 409472
+builders400 arm64-jscvt scan steps 47096
+builders400 arm64-jscvt scan bytes 568112
+builders400 arm64-jscvt saves steps 3
+builders400 arm64-jscvt saves bytes 233480
+builders400 arm64-jscvt records steps 0
+builders400 arm64-jscvt records bytes 0
+builders400 arm64-jscvt emit steps 5598
+builders400 arm64-jscvt emit bytes 5798224
+builders400 arm64-jscvt encode steps 0
+builders400 arm64-jscvt encode bytes 674816
+builders400 warm ssa build bytes 202176
+builders400 warm ssa optimize bytes 10961760
+builders400 warm amd64-avx-padjcc prepare bytes 2120
+builders400 warm amd64-avx-padjcc uses bytes 9088
+builders400 warm amd64-avx-padjcc liveness bytes 0
+builders400 warm amd64-avx-padjcc intervals bytes 0
+builders400 warm amd64-avx-padjcc hints bytes 0
+builders400 warm amd64-avx-padjcc scan bytes 0
+builders400 warm amd64-avx-padjcc saves bytes 0
+builders400 warm amd64-avx-padjcc records bytes 0
+builders400 warm amd64-avx-padjcc emit bytes 235920
+builders400 warm amd64-avx-padjcc encode bytes 266880
+builders400 warm arm64-jscvt prepare bytes 2120
+builders400 warm arm64-jscvt uses bytes 9088
+builders400 warm arm64-jscvt liveness bytes 0
+builders400 warm arm64-jscvt intervals bytes 0
+builders400 warm arm64-jscvt hints bytes 0
+builders400 warm arm64-jscvt scan bytes 0
+builders400 warm arm64-jscvt saves bytes 0
+builders400 warm arm64-jscvt records bytes 0
+builders400 warm arm64-jscvt emit bytes 235928
+builders400 warm arm64-jscvt encode bytes 266752
 long6000 lowering hint steps 0
 long6000 recording hint steps 0
 long6000 ssa build bytes 39862408
@@ -2305,6 +2474,7 @@ long6000 ssa discarded builds 0
 long6000 ssa discarded values 0
 long6000 ssa holder steps 0
 long6000 ssa feedback steps 0
+long6000 ssa builder steps 0
 long6000 ssa escape rounds 0
 long6000 amd64-sse2 prepare steps 120040
 long6000 amd64-sse2 prepare bytes 2287736
@@ -2458,6 +2628,7 @@ slots1000 ssa discarded builds 0
 slots1000 ssa discarded values 0
 slots1000 ssa holder steps 0
 slots1000 ssa feedback steps 535
+slots1000 ssa builder steps 0
 slots1000 ssa escape rounds 0
 slots1000 amd64-sse2 prepare steps 24
 slots1000 amd64-sse2 prepare bytes 36336
@@ -2611,6 +2782,7 @@ asm_adler ssa discarded builds 0
 asm_adler ssa discarded values 0
 asm_adler ssa holder steps 0
 asm_adler ssa feedback steps 0
+asm_adler ssa builder steps 0
 asm_adler ssa escape rounds 0
 asm_adler amd64-sse2 prepare steps 23
 asm_adler amd64-sse2 prepare bytes 10560
@@ -2764,6 +2936,7 @@ asm_crc ssa discarded builds 0
 asm_crc ssa discarded values 0
 asm_crc ssa holder steps 0
 asm_crc ssa feedback steps 0
+asm_crc ssa builder steps 0
 asm_crc ssa escape rounds 0
 asm_crc amd64-sse2 prepare steps 34
 asm_crc amd64-sse2 prepare bytes 10352
@@ -2917,6 +3090,7 @@ asm_copy ssa discarded builds 0
 asm_copy ssa discarded values 0
 asm_copy ssa holder steps 0
 asm_copy ssa feedback steps 0
+asm_copy ssa builder steps 0
 asm_copy ssa escape rounds 0
 asm_copy amd64-sse2 prepare steps 18
 asm_copy amd64-sse2 prepare bytes 10336
@@ -3070,6 +3244,7 @@ asm_fnv ssa discarded builds 0
 asm_fnv ssa discarded values 0
 asm_fnv ssa holder steps 0
 asm_fnv ssa feedback steps 0
+asm_fnv ssa builder steps 0
 asm_fnv ssa escape rounds 0
 asm_fnv amd64-sse2 prepare steps 20
 asm_fnv amd64-sse2 prepare bytes 10320
@@ -3223,6 +3398,7 @@ asm_fnv8 ssa discarded builds 0
 asm_fnv8 ssa discarded values 0
 asm_fnv8 ssa holder steps 0
 asm_fnv8 ssa feedback steps 0
+asm_fnv8 ssa builder steps 0
 asm_fnv8 ssa escape rounds 0
 asm_fnv8 amd64-sse2 prepare steps 125
 asm_fnv8 amd64-sse2 prepare bytes 11776
@@ -3376,6 +3552,7 @@ asm_dot ssa discarded builds 0
 asm_dot ssa discarded values 0
 asm_dot ssa holder steps 0
 asm_dot ssa feedback steps 0
+asm_dot ssa builder steps 0
 asm_dot ssa escape rounds 0
 asm_dot amd64-sse2 prepare steps 27
 asm_dot amd64-sse2 prepare bytes 10512
@@ -3529,6 +3706,7 @@ asm_fib ssa discarded builds 0
 asm_fib ssa discarded values 0
 asm_fib ssa holder steps 0
 asm_fib ssa feedback steps 0
+asm_fib ssa builder steps 0
 asm_fib ssa escape rounds 0
 asm_fib amd64-sse2 prepare steps 0
 asm_fib amd64-sse2 prepare bytes 10040
@@ -3682,6 +3860,7 @@ asm_callLeaf ssa discarded builds 0
 asm_callLeaf ssa discarded values 0
 asm_callLeaf ssa holder steps 0
 asm_callLeaf ssa feedback steps 0
+asm_callLeaf ssa builder steps 0
 asm_callLeaf ssa escape rounds 0
 asm_callLeaf amd64-sse2 prepare steps 17
 asm_callLeaf amd64-sse2 prepare bytes 11048
@@ -3835,6 +4014,7 @@ asm_table ssa discarded builds 0
 asm_table ssa discarded values 0
 asm_table ssa holder steps 0
 asm_table ssa feedback steps 0
+asm_table ssa builder steps 0
 asm_table ssa escape rounds 0
 asm_table amd64-sse2 prepare steps 57
 asm_table amd64-sse2 prepare bytes 12968
