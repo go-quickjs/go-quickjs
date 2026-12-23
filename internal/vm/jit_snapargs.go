@@ -38,8 +38,11 @@ func gatherArguments(s *jitSnapshot, fb *jitRegFeedback) {
 		return
 	}
 	for _, x := range l.typedReads {
-		rpc := int(x &^ jitArgsRead)
-		if x&jitArgsRead == 0 || x&jitBigRead != 0 || rpc >= len(fb.rc.Code) {
+		rpc := int(x &^ (jitArgsRead | jitFuncLength))
+		if x&(jitArgsRead|jitFuncLength) == 0 || x&jitBigRead != 0 || rpc >= len(fb.rc.Code) ||
+			x&jitFuncLength != 0 && jitHintHas(l.typedReads, int32(rpc)|jitArgsRead, &l.hintSteps) {
+			// The last marked twice, as a function's and another's: asked
+			// once.
 			continue
 		}
 		before := s.begin(fb.fb)

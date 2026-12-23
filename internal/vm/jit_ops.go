@@ -633,6 +633,14 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 					return false
 				}
 			}
+			if o.class == ClassFunction {
+				// One whose length was deleted, most often: a prototype's,
+				// which no code here reads through the megamorphic cache.
+				if res, ok := r.jitTableRead(o, atomLength); ok {
+					*jitGoKept(ctx) = res
+					return true
+				}
+			}
 			if r.jitMegaFilled(v, atomLength) {
 				if res, err := r.getValueProp(v, atomLength); err == nil {
 					*jitGoKept(ctx) = res
@@ -763,6 +771,12 @@ func (r *Runtime) jitRegReadSeen(f *frame, c *regCode, run jitRegRun, rpc int, r
 		return
 	}
 	op.recv = recv
+	if own, learned := r.jitOwnNameSeen(&op); own {
+		if learned {
+			r.jitRegReopt(f.cl, run.e)
+		}
+		return
+	}
 	l := r.jitRegLearnedFor(f, run.e)
 	if !r.jitRegSiteMegamorphic(f.cl, c, l, rpc) {
 		if (op.plain() || op.method) && recv.IsObject() {
@@ -808,6 +822,16 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 		return false
 	}
 	recv, key := jitGoArg(ctx, 0), Atom(ctx.GoOp>>abi.GoOpIndexShift)
+	if key == atomName && recv.IsObject() && recv.Object().synthesizes(key) {
+		// A function's own name, made at its first read, which native code
+		// finds from then on; one made already is read by code that does
+		// not look there yet, which learns to (jitOwnNameSeen).
+		if fd := recv.Object().fn(); fd != nil && !fd.name.made() {
+			*jitGoKept(ctx) = fd.nameValue()
+			return true
+		}
+		return false
+	}
 	slot, ok := r.jitMegaFillRead(recv, key)
 	if slot != nil {
 		*jitGoKept(ctx) = *slot

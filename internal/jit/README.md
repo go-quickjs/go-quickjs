@@ -3199,6 +3199,24 @@ again for it (the VM's `jitPolySite`'s prim): before, each such write left
 native code with no entry after it, and the interpreter ran the rest of the
 invocation.
 
+**A function's own name and length.** A site the interpreter has marked as
+having read a name functions answer themselves (`ssa.PropertySite`'s
+`OwnNames`; docs/register-interpreter.md, "Inline caches and feedback") looks
+for it before the receiver's table is searched (mir's `ownName`): the receiver
+a function, its properties not made, the name's string value made, and the cell
+is the name's own words in the function. Such a site is megamorphic from the
+start, since no layout says what it reads; its cases are the layouts that have
+the key. The mark is the site's and no kind of its cache entries, because an
+entry's getter flag has readers in every tier, each of which would have had to
+tell the new kind from a getter's: what reads `getter` needs to know nothing of
+the mark. A name not made yet is the read's miss, a call of Go that makes it,
+once a template. A `get_length` whose guard a function failed is compiled again
+for functions (`ssa.LengthOfFunction`, mir's `functionLength`): the length
+word, or the first property of a function whose properties are made; a function
+that inherits its length is Go's to read, on the whole instruction's call.
+Native code only loads the name's words, so the marking rule asks nothing of
+it; the one store is Go's.
+
 **What the caches hash.** The caches that set apart their entries by a
 shape -- the megamorphic cache (`abi.MegaSet`), the realm's shared cache
 of property sites (`sharedProp`), the deep reads' (`deepSetOf`), the copy

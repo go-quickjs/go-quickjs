@@ -508,6 +508,12 @@ func (r *Runtime) jitRegApplyMet(f *frame, c *regCode, rpc int, o *Object) {
 // storing it.
 const jitArgsRead = 1 << 28
 
+// jitFuncLength marks a get_length whose receiver has been a function, in
+// typedReads as jitArgsRead is: native code reads its length where the
+// function answers it itself, or from its table, where it is the first
+// property (ssa.LengthOfFunction).
+const jitFuncLength = 1 << 27
+
 // jitArgsElemReadable reports whether o[k] is an unmapped arguments
 // object's element, k an index it has a dense element at: what native code
 // reads of one (ssa.ArrayOfArguments).
@@ -556,6 +562,14 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 	}
 	pc := int32(rpc) | jitArgsRead
 	obj := o.Object()
+	if obj.class == ClassFunction {
+		fn := int32(rpc) | jitFuncLength
+		if !jitFuncLengthReadable(obj) || jitHintHas(l.typedReads, fn, &l.hintSteps) {
+			return false
+		}
+		jitHintInsert(&l.typedReads, fn, &l.hintSteps)
+		return true
+	}
 	if obj.class == ClassArguments {
 		if jitHintHas(l.typedReads, pc, &l.hintSteps) {
 			return false
@@ -608,6 +622,16 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 	return false
 }
 
+// jitFuncLengthReadable reports whether native code reads the length of the
+// function o (jitFuncLength).
+func jitFuncLengthReadable(o *Object) bool {
+	if o.synthesizes(atomLength) {
+		return o.fn() != nil
+	}
+	i := o.findOwn(atomLength)
+	return i == 0 && o.shape.keys[0].flags&(propAccessor|propDeleted|propPrivate|propUninit) == 0 && o.vals()[0].IsNumber()
+}
+
 // jitArgsLengthAt is where an arguments object of shape s has its length,
 // a data property, in its table: -1 where s is an object's own (unique),
 // which it changes in place, or has its length elsewhere, or as an
@@ -654,13 +678,15 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 	if l == nil {
 		return ssa.ArgumentsSite{}, false
 	}
+	length := f.rc.Code[rpc].Op() == bytecode.RGetLength
+	var site ssa.ArgumentsSite
+	site.Function = length && jitHintHas(l.typedReads, int32(rpc)|jitFuncLength, &l.hintSteps)
 	if !jitHintHas(l.typedReads, int32(rpc)|jitArgsRead, &l.hintSteps) {
-		return ssa.ArgumentsSite{}, false
+		return site, site.Function
 	}
-	if f.rc.Code[rpc].Op() != bytecode.RGetLength {
+	if !length {
 		return ssa.ArgumentsSite{}, true
 	}
-	var site ssa.ArgumentsSite
 	k := f.fb.keep()
 	if p := jitPolyAt(l.poly, rpc); p != nil && len(p.cases) != 0 {
 		for i, cs := range p.cases {
@@ -672,7 +698,7 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 			site.Indices[i] = cs.idx
 		}
 		site.Object = true
-		return site, site.Shapes != [4]uintptr{}
+		return site, site.Function || site.Shapes != [4]uintptr{}
 	}
 	for i, t := range f.fb.r.argsLayouts {
 		if t == nil || jitArgsLengthAt(t) < 0 {
@@ -684,5 +710,5 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 		k.shapes = append(k.shapes, t)
 		site.Shapes[i] = uintptr(unsafe.Pointer(t))
 	}
-	return site, site.Shapes != [4]uintptr{}
+	return site, site.Function || site.Shapes != [4]uintptr{}
 }

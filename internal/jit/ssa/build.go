@@ -1821,6 +1821,9 @@ type ArgumentsSite struct {
 	Indices [4]int32
 	Index   int32
 	Object  bool
+	// Function says the site has met functions, whose length native code
+	// reads too (LengthOfFunction).
+	Function bool
 }
 
 // argumentsRead is ArgumentsFeedback's answer at pc.
@@ -4097,6 +4100,11 @@ type PropertySite struct {
 	// the key, plain data, and deoptimizes where it does not have it,
 	// rather than at every receiver.
 	Scan bool
+	// OwnNames, for a megamorphic site's read of a name, says it has met
+	// functions that answer theirs themselves, no properties of their
+	// tables: a function's is looked for there first, whatever its layout,
+	// and Go makes one not made yet, as the cache's other misses.
+	OwnNames bool
 	// Primitive, for a read StringFeedback knows, is the kind of its
 	// receivers: a string's, whose method String.prototype has, or
 	// another's, whose method the prototype at Holders[0] has; or, for
@@ -12823,7 +12831,10 @@ func (b *builder) instruction(blk *Block, pc int) {
 				}
 			}
 			if site.Object {
-				n.Index = 1
+				n.Index = LengthOfObject
+			}
+			if site.Function {
+				n.Index |= LengthOfFunction
 			}
 		}
 		b.assign(in.Dest, blk, boxF(n))
@@ -13119,7 +13130,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			}
 			cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
 			f.setProperty(cell, holders, cases, nil, nil)
-			f.cache(cell).Mega, f.cache(cell).Try = true, true
+			f.cache(cell).Mega, f.cache(cell).Try, f.cache(cell).OwnNames = true, true, site.OwnNames
 			if site.Scan && site.Shape == 0 && cases == nil && holders == nil {
 				f.cache(cell).Scan = true
 			}
@@ -13155,7 +13166,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
 			f.setProperty(cell, holders, cases, nil, nil)
 			if site.Megamorphic {
-				f.cache(cell).Mega = true
+				f.cache(cell).Mega, f.cache(cell).OwnNames = true, site.OwnNames
 			}
 			if site.Scan && site.Shape == 0 && cases == nil && holders == nil {
 				f.cache(cell).Scan = true
@@ -13170,7 +13181,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			v.Const, v.Index, v.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
 			f.setProperty(v, holders, cases, nil, nil)
 			if site.Megamorphic {
-				f.cache(v).Mega = true
+				f.cache(v).Mega, f.cache(v).OwnNames = true, site.OwnNames
 			}
 			if site.Scan && site.Shape == 0 && cases == nil && holders == nil {
 				f.cache(v).Scan = true

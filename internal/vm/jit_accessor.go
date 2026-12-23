@@ -572,7 +572,11 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write b
 // before it gives up itself; native code made for such a site reads the
 // receiver's own table and the megamorphic cache from its first compile,
 // rather than leave at each shape past its cases, compiled again for each.
-func jitCacheMegamorphic(c *propCache) bool { return int(c.fills) > 1+maxPolyEntries }
+// A site that has read functions' own names is so too (siteOwnNames): the
+// function has them, whatever its layout, and no case holds one.
+func jitCacheMegamorphic(c *propCache) bool {
+	return int(c.fills) > 1+maxPolyEntries || c.instanceProto == siteOwnNames
+}
 
 // megamorphicOf is megamorphic's, of either form's code: the site whose
 // learned site is p (nil for none), its cache c (nil for none), a write's

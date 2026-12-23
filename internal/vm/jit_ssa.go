@@ -215,6 +215,9 @@ var jitEncoding = abi.Encoding{
 	GenIterIterIdx:     int32(unsafe.Offsetof(genIterationCache{}.iter) + unsafe.Offsetof(ownProp{}.i)),
 	FuncData:           jitTypeWord((*funcData)(nil)),
 	FuncClosure:        int32(unsafe.Offsetof(funcData{}.closure)),
+	FuncOwnProps:       int32(unsafe.Offsetof(funcData{}.propsMaterialized)),
+	FuncLength:         int32(unsafe.Offsetof(funcData{}.length)),
+	FuncName:           int32(unsafe.Offsetof(funcData{}.name)),
 	ClosureFn:          int32(unsafe.Offsetof(closure{}.fn)),
 	ClosureUpvalues:    int32(unsafe.Offsetof(closure{}.upvalues)),
 	CodeEnv:            int32(unsafe.Offsetof(closureCode{}.env)),
@@ -474,6 +477,12 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 		}
 		return
 	}
+	if own, learned := r.jitOwnNameSeen(&op); own {
+		if learned {
+			e.polyReopt = true
+		}
+		return
+	}
 	// At a read that learned a primitive's method (jitFeedback's
 	// StringProperty), or one the code may have taken for a string's.
 	if took := jitPrimitiveLearned(e, pc) || r.proto.str != nil && r.proto.str.findOwn(op.key) >= 0; op.method && op.c != nil && took {
@@ -548,6 +557,25 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 	// megamorphic cache, filled above, has it natively from now on.
 }
 
+// jitOwnNameSeen reports whether op, a read native code left to Go, is of
+// the name of a function that answers it itself, and whether the site had
+// read none before: it is marked then (siteOwnNames), for the code compiled
+// again to look in the function.
+func (r *Runtime) jitOwnNameSeen(op *jitPropOp) (own, learned bool) {
+	if op.write || op.c == nil || op.key != atomName || !op.recv.IsObject() {
+		return false, false
+	}
+	if o := op.recv.Object(); o.class != ClassFunction || !o.synthesizes(atomName) {
+		return false, false
+	}
+	if op.c.instanceProto == siteOwnNames {
+		return true, false
+	}
+	op.c.instanceProto = siteOwnNames
+	r.jitCacheLearned()
+	return true, true
+}
+
 // jitPrimitiveSeen notes in e the method read in at pc, of f's function,
 // as one that met recv, a number or a boolean, and reports whether it did:
 // one whose key the prototype the realm fixed for recv's kind,
@@ -607,6 +635,9 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	if r.jitPrimitiveSeen(e, pc, &op) {
 		// A number's or a boolean's: off Number.prototype or
 		// Boolean.prototype, so.
+		return
+	}
+	if own, _ := r.jitOwnNameSeen(&op); own {
 		return
 	}
 	p := jitPolySiteAt(e, pc)

@@ -486,7 +486,8 @@ func jitPropertySite(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback)
 	if cache == nil {
 		return ssa.PropertySite{Key: uint32(key)}, true
 	}
-	if jitKnownReadWanted(cache, write) {
+	ownNames := !write && cache.instanceProto == siteOwnNames
+	if !ownNames && jitKnownReadWanted(cache, write) {
 		if c, ok := src.knownRead(rpc, key); ok {
 			cache = c
 		}
@@ -515,6 +516,7 @@ func jitPropertySite(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback)
 	}
 	site.Megamorphic = megamorphicOf(&x, p, cache, write, site)
 	site.Primitives = p != nil && p.prim
+	site.OwnNames = ownNames
 	if write && cache.jitPrimWriteSeen() && !x.primLeave {
 		// A write the interpreter has seen make of a primitive's property
 		// (jitNotePrimWrite): Go's from native code, as one the code met

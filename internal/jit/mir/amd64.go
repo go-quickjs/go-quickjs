@@ -2140,8 +2140,11 @@ func (c *compiler) runCold(i int) {
 		v := it.v
 		guard := c.decodeGuard(v, it.l3, it.flags)
 		c.a.Bind(it.l0)
+		if v.Index&ssa.LengthOfFunction != 0 && c.enc.FuncName != 0 {
+			c.functionLength(it.l1, it.l2, guard)
+		}
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
-		if v.Index == 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
+		if v.Index&ssa.LengthOfObject == 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
 			// Or an arguments object's, where the site has met one
 			// (ssa.ArgumentsFeedback): its own data property in the shapes
 			// of its cases, a number.
@@ -2492,7 +2495,12 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdPropScan:
 		guard := c.decodeGuard(it.v, it.l2, it.flags)
 		c.a.Bind(it.l0)
-		c.scan(it.v, guard, it.l1, 0)
+		if it.i0 != 0 {
+			// Its function's own name looked for already (property).
+			c.scanTable(it.v, guard, it.l1, 0)
+		} else {
+			c.scan(it.v, guard, it.l1, 0)
+		}
 	case amd64ColdTailSelf:
 		guard := c.decodeGuard(it.v, it.l2, it.flags)
 		c.a.Bind(it.l0)
@@ -15042,9 +15050,41 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 		c.a.Bind(found)
 		return 0
 	}
-	c.scan(v, guard, found, 0)
+	if c.looksForNames(v) {
+		// A function's own name inline, the rest out of line.
+		scan := c.a.NewLabel()
+		c.ownName(v, guard, scan)
+		gl, gf := encodeGuard(v, guard)
+		c.addCold(amd64Cold{kind: amd64ColdPropScan, v: v, l0: scan, l1: found, l2: gl, i0: 1, flags: gf})
+	} else {
+		c.scan(v, guard, found, 0)
+	}
 	c.a.Bind(found)
 	return 0
+}
+
+// looksForNames reports whether v's code looks for a function's own name
+// (ownName).
+func (c *core) looksForNames(v *ssa.Value) bool { return v.OwnNames() && c.enc.FuncName != 0 }
+
+// ownName leaves in scratchA the address of the name of a function that
+// answers it itself, for a site that has met one (ssa.PropertySite's
+// OwnNames): one not made yet is the guard's failure, and Go makes it; an
+// object that is no such function goes to other. It uses every scratch
+// register.
+func (c *compiler) ownName(v *ssa.Value, guard guardTo, other amd64.Label) {
+	p := c.gpr(v.Args[0], scratchC)
+	c.a.LoadU8(scratchB, p, c.enc.ObjectClass)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassFunction), false)
+	c.a.Jcc(amd64.CondNE, other)
+	c.objectData(scratchB, p, scratchA, c.enc.FuncData, guardLabel(c, other))
+	c.a.LoadU8(scratchA, scratchB, c.enc.FuncOwnProps)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	c.a.Jcc(amd64.CondNE, other)
+	c.a.Load(scratchA, scratchB, c.enc.FuncName+c.enc.NumOffset)
+	c.cmpWord(scratchA, c.enc.String)
+	guard.jump(amd64.CondNE)
+	c.a.Lea(scratchA, scratchB, c.enc.FuncName)
 }
 
 // scan searches an object's small table for the key a property operation
@@ -15061,7 +15101,21 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 // 0, the site's probe -- and, for a read that has met more than its cases
 // hold (ssa.Value's Megamorphic), not its own either: one that may yet
 // learn a case leaves, to learn it.
+//
+// Before all of it, at a site that has met one, a function's own name
+// (ownName).
 func (c *compiler) scan(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
+	if c.looksForNames(v) {
+		table := c.a.NewLabel()
+		c.ownName(v, guard, table)
+		c.a.Jmp(found)
+		c.a.Bind(table)
+	}
+	c.scanTable(v, guard, found, mega)
+}
+
+// scanTable is scan past a function's own name.
+func (c *compiler) scanTable(v *ssa.Value, guard guardTo, found, mega amd64.Label) {
 	p := c.gpr(v.Args[0], scratchA)
 	c.a.LoadU8(scratchB, p, c.enc.ObjectClass)
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassObject), false)
@@ -16151,7 +16205,7 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 	c.a.Bind(array)
 	c.reference(v, a, c.enc.Object, guard)
 	c.a.LoadU8(scratchB, scratchC, c.enc.ObjectClass)
-	if v.Index != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ObjectShape != 0 {
+	if v.Index&ssa.LengthOfObject != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ObjectShape != 0 {
 		notObj := c.a.NewLabel()
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassObject), false)
 		c.a.Jcc(amd64.CondNE, notObj)
@@ -16177,6 +16231,40 @@ func (c *compiler) length(v *ssa.Value, guard guardTo) {
 	c.a.Cvtsi2sd(xScratch0, scratchC, true)
 	c.a.Bind(done)
 	c.setX(v, xScratch0)
+}
+
+// functionLength reads the length of the object in scratchC, its class in
+// scratchB, where it is a function (ssa.LengthOfFunction): in scratchC, on
+// to have, where the function answers it itself, or in xScratch0, on to
+// done, where it is the first property of its table, a number. Another
+// function's is the guard's failure; any other object goes on past it, as
+// it was.
+func (c *compiler) functionLength(have, done amd64.Label, guard guardTo) {
+	made, other := c.a.NewLabel(), c.a.NewLabel()
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassFunction), false)
+	c.a.Jcc(amd64.CondNE, other)
+	c.objectData(scratchB, scratchC, scratchA, c.enc.FuncData, guard)
+	c.a.LoadU8(scratchA, scratchB, c.enc.FuncOwnProps)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	c.a.Jcc(amd64.CondNE, made)
+	c.a.LoadS32(scratchC, scratchB, c.enc.FuncLength)
+	c.a.Jmp(have)
+	c.a.Bind(made)
+	c.a.Load(scratchA, scratchC, c.enc.ObjectShape)
+	c.a.Load(scratchA, scratchA, c.enc.ShapeKeys)
+	c.a.LoadU32(scratchB, scratchA, c.enc.PropertyKey)
+	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.LengthKey), false)
+	guard.jump(amd64.CondNE)
+	c.a.LoadU8(scratchB, scratchA, c.enc.PropertyFlags)
+	c.a.OpImm(amd64.And, scratchB, int32(c.enc.PropNotData), false)
+	guard.jump(amd64.CondNE)
+	c.a.Load(scratchB, scratchC, c.enc.ObjectProps)
+	c.a.Load(scratchB, scratchB, c.enc.NumOffset)
+	c.cmpWord(scratchB, abi.NumberLimit)
+	guard.jump(amd64.CondAE)
+	c.a.MovQToX(xScratch0, scratchB)
+	c.a.Jmp(done)
+	c.a.Bind(other)
 }
 
 // argumentsLength reads the length of the arguments object in scratchC,

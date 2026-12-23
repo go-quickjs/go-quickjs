@@ -22,13 +22,17 @@ func (r *Runtime) jitHandlerCallsForTest() uint64 {
 // JIT, every function warmed up at its first call (SetJITWarmUp), so that
 // src's functions are compiled and their calls of callees native calls;
 // then has the cache let go of the code of the functions named in letGo,
-// whose links native callers call them through then have no entry, and
-// keeps them from being compiled again (a warm-up past the runs); and runs
-// src runs times more: the last answer, and how many native calls of them
-// the handlers made (linkIn), how many calls in tail position of them they
-// made in their callers' place (linkTail), and how many of their frames Go
-// ended (JITLinkCounts) -- and, where marking, with native code and the
-// handlers seeing the collector marking (jitMarkingForTest, nativeMarking).
+// whose links native callers call them through then have no entry. It does
+// both twice: a caller may inline a callee and have a guard of the inlined
+// body fail only once the callee's own code is let go of, and its code is
+// then let go of too, to be made again while the warm-up is still short,
+// in the second round. Then it keeps them all from being compiled again (a
+// warm-up past the runs), and runs src runs times more: the last answer,
+// and how many native calls of them the handlers made (linkIn), how many
+// calls in tail position of them they made in their callers' place
+// (linkTail), and how many of their frames Go ended (JITLinkCounts) --
+// and, where marking, with native code and the handlers seeing the
+// collector marking (jitMarkingForTest, nativeMarking).
 func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, letGo ...string) (got string, ins, tails, ends uint64) {
 	t.Helper()
 	if marking {
@@ -44,19 +48,24 @@ func linkInRunForTest(t *testing.T, marking bool, setup, src string, runs int, l
 	if _, err := r.Run(compileForTest(t, setup)); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if _, err := r.Run(compileForTest(t, src)); err != nil {
-			t.Fatal(err)
+	for round := range 2 {
+		for range 2 {
+			if _, err := r.Run(compileForTest(t, src)); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	for _, name := range letGo {
-		e := regEntryNamedForTest(r, name)
-		if e == nil {
-			// The precondition of the runs after: each callee let go of
-			// had code of its own to let go of.
-			t.Fatalf("%s has no code to let go of: the setup did not compile it on its own", name)
+		for _, name := range letGo {
+			e := regEntryNamedForTest(r, name)
+			if e == nil && round > 0 {
+				continue // Run only inlined since.
+			}
+			if e == nil {
+				// The precondition of the runs after: each callee let go of
+				// had code of its own to let go of.
+				t.Fatalf("%s has no code to let go of: the setup did not compile it on its own", name)
+			}
+			r.jit.regLetGo(r.jitRegKeyOf(jitGlobalClosureForTest(r, name)), e)
 		}
-		r.jit.regLetGo(r.jitRegKeyOf(jitGlobalClosureForTest(r, name)), e)
 	}
 	r.SetJITWarmUp(0xffff, 0xffff)
 	ins0, tails0, ends0 := r.JITLinkCounts()

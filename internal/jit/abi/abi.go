@@ -2628,6 +2628,13 @@ type Encoding struct {
 	// (ssa.CallSite's ByCode), reads.
 	FuncData                                                       uint64
 	FuncClosure, ClosureFn, ClosureUpvalues, ClosureRealm, CodeEnv int32
+	// A function answers its name and length itself, whatever its layout,
+	// while the byte at FuncOwnProps of its data is 0: its length is the
+	// int32 at FuncLength, and its name the value at FuncName, once that is a
+	// string -- before, the VM makes it. Past that they are properties of its
+	// table, the length its first unless it was deleted. FuncName is 0 for an
+	// encoding with no such functions.
+	FuncOwnProps, FuncLength, FuncName int32
 	// A closure's hint is the uint32 at ClosureHint of what its template's
 	// closures share, at ClosureCode, which indexes the hint table
 	// (HintTable). A link is a function's, in its runtime: the

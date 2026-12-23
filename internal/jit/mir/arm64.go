@@ -2364,8 +2364,11 @@ func (c *a64Compiler) runCold(i int) {
 		v := it.v
 		guard := c.decodeA64Guard(v, it.l3, it.flags)
 		c.a.Bind(it.l0)
+		if v.Index&ssa.LengthOfFunction != 0 && c.enc.FuncName != 0 {
+			c.functionLength(it.l1, it.l2, guard)
+		}
 		c.a.CmpImm(a64B, int64(c.enc.ClassTypedArray), false)
-		if v.Index == 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
+		if v.Index&ssa.LengthOfObject == 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
 			// Or an arguments object's, as amd64's.
 			args := c.a.NewLabel()
 			c.a.BCond(arm64.NE, args)
@@ -2590,7 +2593,11 @@ func (c *a64Compiler) runCold(i int) {
 	case a64ColdPropScan:
 		guard := c.decodeA64Guard(it.v, it.l2, it.flags)
 		c.a.Bind(it.l0)
-		c.scan(it.v, guard, it.l1, 0)
+		if it.i0 != 0 {
+			c.scanTable(it.v, guard, it.l1, 0)
+		} else {
+			c.scan(it.v, guard, it.l1, 0)
+		}
 	case a64ColdTailSelf:
 		guard := c.decodeA64Guard(it.v, it.l2, it.flags)
 		c.a.Bind(it.l0)
@@ -5848,14 +5855,49 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 		c.a.Bind(found)
 		return 0
 	}
-	c.scan(v, guard, found, 0)
+	if c.looksForNames(v) {
+		// As amd64's: a function's own name inline.
+		scan := c.a.NewLabel()
+		c.ownName(v, guard, scan)
+		gl, gf := encodeA64Guard(v, guard)
+		c.addCold(a64Cold{kind: a64ColdPropScan, v: v, l0: scan, l1: found, l2: gl, i0: 1, flags: gf})
+	} else {
+		c.scan(v, guard, found, 0)
+	}
 	c.a.Bind(found)
 	return 0
+}
+
+// ownName is amd64's: the name's address in A. It uses B, C and D.
+func (c *a64Compiler) ownName(v *ssa.Value, guard a64Guard, other arm64.Label) {
+	p := c.gpr(v.Args[0], a64C)
+	c.a.LoadU8(a64B, p, c.enc.ObjectClass)
+	c.a.CmpImm(a64B, int64(c.enc.ClassFunction), false)
+	c.a.BCond(arm64.NE, other)
+	c.objectData(a64B, p, a64D, c.enc.FuncData, a64GuardLabel(c, other))
+	c.a.LoadU8(a64A, a64B, c.enc.FuncOwnProps)
+	c.a.Cbnz(a64A, other, false)
+	c.a.Load(a64A, a64B, c.enc.FuncName+c.enc.NumOffset)
+	c.movImm(a64C, c.enc.String)
+	c.a.Cmp(a64A, a64C, true)
+	guard.jump(arm64.NE)
+	c.a.AddImm(a64A, a64B, int64(c.enc.FuncName), true)
 }
 
 // scan searches an object's small table for the key a property operation
 // names, as amd64's does, going to found with the value's address in A.
 func (c *a64Compiler) scan(v *ssa.Value, guard a64Guard, found, mega arm64.Label) {
+	if c.looksForNames(v) {
+		table := c.a.NewLabel()
+		c.ownName(v, guard, table)
+		c.a.B(found)
+		c.a.Bind(table)
+	}
+	c.scanTable(v, guard, found, mega)
+}
+
+// scanTable is amd64's: scan past a function's own name.
+func (c *a64Compiler) scanTable(v *ssa.Value, guard a64Guard, found, mega arm64.Label) {
 	p := c.gpr(v.Args[0], a64A)
 	c.a.LoadU8(a64B, p, c.enc.ObjectClass)
 	c.a.CmpImm(a64B, int64(c.enc.ClassObject), false)
@@ -13839,7 +13881,7 @@ func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 	c.a.Bind(array)
 	c.reference(v, a, c.enc.Object, guard)
 	c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
-	if v.Index != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ObjectShape != 0 {
+	if v.Index&ssa.LengthOfObject != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ObjectShape != 0 {
 		notObj := c.a.NewLabel()
 		c.a.CmpImm(a64B, int64(c.enc.ClassObject), false)
 		c.a.BCond(arm64.NE, notObj)
@@ -13866,6 +13908,37 @@ func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 	c.a.Scvtf(a64F0, a64C, true)
 	c.a.Bind(done)
 	c.setF(v, a64F0)
+}
+
+// functionLength is amd64's: the object in C, its class in B, the length in
+// C or F0. It uses A and D.
+func (c *a64Compiler) functionLength(have, done arm64.Label, guard a64Guard) {
+	made, other := c.a.NewLabel(), c.a.NewLabel()
+	c.a.CmpImm(a64B, int64(c.enc.ClassFunction), false)
+	c.a.BCond(arm64.NE, other)
+	c.objectData(a64B, a64C, a64D, c.enc.FuncData, guard)
+	c.a.LoadU8(a64A, a64B, c.enc.FuncOwnProps)
+	c.a.Cbnz(a64A, made, false)
+	c.a.LoadS32(a64C, a64B, c.enc.FuncLength)
+	c.a.B(have)
+	c.a.Bind(made)
+	c.a.Load(a64A, a64C, c.enc.ObjectShape)
+	c.a.Load(a64A, a64A, c.enc.ShapeKeys)
+	c.a.LoadU32(a64B, a64A, c.enc.PropertyKey)
+	c.a.CmpImm(a64B, int64(c.enc.LengthKey), false)
+	guard.jump(arm64.NE)
+	c.a.LoadU8(a64B, a64A, c.enc.PropertyFlags)
+	c.movImm(a64D, uint64(c.enc.PropNotData))
+	c.a.Tst(a64B, a64D, false)
+	guard.jump(arm64.NE)
+	c.a.Load(a64B, a64C, c.enc.ObjectProps)
+	c.a.Load(a64B, a64B, c.enc.NumOffset)
+	c.movImm(a64D, abi.NumberLimit)
+	c.a.Cmp(a64B, a64D, true)
+	guard.jump(arm64.HS)
+	c.a.FMovToF(a64F0, a64B)
+	c.a.B(done)
+	c.a.Bind(other)
 }
 
 // argumentsLength reads the length of the arguments object in C, its class

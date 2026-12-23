@@ -901,6 +901,16 @@ const ToInt32Exact = 1
 // never one and an OpObjectOf that exits.
 const ObjectOfTry = 1
 
+// LengthOfObject and LengthOfFunction, bits of an OpLength's Index, say what
+// its site has met beside arrays and strings (ArgumentsSite): ordinary
+// objects, whose length is their property in the shapes of its cases, which
+// are arguments objects' without it; and functions, whose length they answer
+// themselves or have as the first property of their table.
+const (
+	LengthOfObject = 1 << iota
+	LengthOfFunction
+)
+
 // ArrayOfArguments, an OpArrayOf's Index, has it take an unmapped arguments
 // object too, whose elements are an array's, for an element read by its
 // cell (OpElemCell) or a store (OpElemStore, OpElemWrite) at a site that
@@ -1060,6 +1070,8 @@ type InlineCache struct {
 	// megamorphic cache have none -- for a call of Go on a branch of its
 	// own to read (OpCellNone), where that had left native code.
 	Mega, Scan, Try bool
+	// OwnNames, for a megamorphic read, is its site's (PropertySite).
+	OwnNames bool
 	// Primitive, for a primitive's property (OpStringProp), is the kind of
 	// receiver it reads (PropertySite's Primitive).
 	Primitive Primitive
@@ -1122,6 +1134,10 @@ func (v *Value) ConstString() (string, bool) {
 // Tries reports whether v, a property's cell, is none where it finds no
 // property, rather than exiting (InlineCache's Try).
 func (v *Value) Tries() bool { return v.IC != nil && v.IC.Try }
+
+// OwnNames reports whether v, a megamorphic read, looks for the name a
+// function answers itself (InlineCache's OwnNames).
+func (v *Value) OwnNames() bool { return v.IC != nil && v.IC.OwnNames }
 
 // lazyReturn reports whether v is a call that returns to the code's lazy
 // exit (InlineCache's LazyReturn), its path cut: nothing of the code's is
