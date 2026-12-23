@@ -196,7 +196,7 @@ func TestMirCallsLean(t *testing.T) {
 							// slots that a call of Go names, from the
 							// operands' register (mir's keepDisp), either of
 							// its words.
-							if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDX && m.Disp >= int64(mc.KeepBase())*16 && m.Disp < int64(mc.KeepBase()+abi.MaxKeeps)*16 && keepSlots[m.Disp/16] {
+							if m, ok := a.(x86asm.Mem); ok && m.Base == x86asm.RDX && m.Disp >= int64(mc.KeepBase())*16 && m.Disp < int64(mc.KeepBase()+f.Keeps)*16 && keepSlots[m.Disp/16] {
 								keeps++
 							}
 						}

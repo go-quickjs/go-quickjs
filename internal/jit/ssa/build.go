@@ -4301,9 +4301,6 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	}
 	*f = Func{Locals: p.Locals, StackSize: p.StackSize, FrameLocals: p.Locals, ThisSlot: -1, ws: w, Kinds: p.Kinds,
 		Handlers: p.Handlers, HandlerAt: p.HandlerAt, FrameAt: at, This: p.This, FrameArgs: p.FrameArgs, NewTarget: p.NewTarget}
-	if kf, ok := fb.(KeepFeedback); ok {
-		f.KeepLimit = kf.KeepLimit()
-	}
 	if af, ok := fb.(AppendFeedback); ok {
 		f.ArrayProtos, _ = af.ArrayProtos()
 	}
@@ -5101,7 +5098,7 @@ func (b *builder) hostOf(pc int) bool {
 		// function's own, a call of Go (GoArgument), where the VM answers
 		// it.
 		if b.cur == b.root {
-			return !b.goCalls() || b.f.Keeps >= b.f.keepLimit()
+			return !b.goCalls()
 		}
 		return !b.cur.site.ReadsArguments && !(b.cur.site.Window && b.cur.site.Arguments) || b.generic(pc)
 	case ir.IterStep:
@@ -5124,8 +5121,7 @@ func (b *builder) hostOf(pc int) bool {
 			return true
 		}
 		if b.p.Code[pc].Op == ir.Closure {
-			_, ok := b.closureKeep(pc)
-			return !ok
+			b.closureKeep(pc)
 		}
 	case ir.ArrayRead:
 		// An element read of one key's getter (keyedAccessor): a call of
@@ -5160,26 +5156,19 @@ func (b *builder) stepJoined(pc int) bool {
 }
 
 // closureKeep is the keep cell the closure the root's code makes at pc is
-// kept in, or false for one Go makes at an exit. The cell is taken the
-// first time planning asks (host), as a literal's is (literal): taken only
-// when the closure was built -- after the calls planned before it had
-// taken theirs -- it could be one too many, the closure then left to an
-// exit where planning had made none, and made by no one, its local left
-// as it was: undefined, which a call of it then called.
-func (b *builder) closureKeep(pc int) (int, bool) {
+// kept in, taken the first time planning asks (host), as a literal's is
+// (literal).
+func (b *builder) closureKeep(pc int) int {
 	if k, ok := b.closureKeeps[pc]; ok {
-		return k, k >= 0
+		return k
 	}
-	k := -1
-	if b.f.Keeps < b.f.keepLimit() {
-		k = b.f.Keeps
-		b.f.Keeps++
-	}
+	k := b.f.Keeps
+	b.f.Keeps++
 	if b.closureKeeps == nil {
 		b.closureKeeps = map[int]int{}
 	}
 	b.closureKeeps[pc] = k
-	return k, k >= 0
+	return k
 }
 
 // initExit is how the check at pc that a binding is initialized leaves
@@ -5237,12 +5226,10 @@ func (b *builder) literal(pc int) (LiteralSite, int, bool) {
 		}
 	}
 	k := literalKeep{keep: -1}
-	if b.f.Keeps < b.f.keepLimit() {
-		if f := b.literalFB(); f != nil {
-			if site, ok := f.Literal(pc); ok && site.Pool != 0 {
-				k = literalKeep{site: site, keep: b.f.Keeps}
-				b.f.Keeps++
-			}
+	if f := b.literalFB(); f != nil {
+		if site, ok := f.Literal(pc); ok && site.Pool != 0 {
+			k = literalKeep{site: site, keep: b.f.Keeps}
+			b.f.Keeps++
 		}
 	}
 	fr.literals = b.f.appendLiteralEntry(fr.literals, literalEntry{pc: pc, keep: k})
@@ -5537,13 +5524,6 @@ type HasCacheFeedback interface {
 // addresses, the strings' made if there is none yet, or 0 for none.
 type KeyAtomsFeedback interface {
 	KeyAtoms() (keyAtoms, intStrings uintptr)
-}
-
-// KeepFeedback is Feedback that bounds the keep cells a build takes
-// (Func.KeepLimit): abi.MaxKeeps when the backend could not fit the cells
-// a build with none took into the context's (mir's ErrKeeps).
-type KeepFeedback interface {
-	KeepLimit() int
 }
 
 // functionCalls reports whether calls are all of functions' code, through
@@ -6297,7 +6277,7 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 		} else if site.Argc != in.Extra || site.Method != in.When {
 			return b.refuse("arguments or method form")
 		}
-		if site.Construct && (site.Pool == 0 || site.Method || b.f.Keeps >= b.f.keepLimit() || !returnsWindowReceiver(site.Program)) {
+		if site.Construct && (site.Pool == 0 || site.Method || !returnsWindowReceiver(site.Program)) {
 			// A construction's receiver, from its pool, is kept in a cell
 			// as a call's result is; and the callee returns nothing or it,
 			// so that the receiver is the result.
@@ -6331,7 +6311,7 @@ func (b *builder) inlineSiteOf(pc int, total *inlineBudget, known *inlineAsked) 
 	if site.Construct {
 		// Its receiver is kept in a cell, as a call's result is; and it
 		// returns nothing, so that the receiver is the result.
-		if site.Pool == 0 || site.Method || b.f.Keeps >= b.f.keepLimit() {
+		if site.Pool == 0 || site.Method {
 			return b.refuse("construction's receiver")
 		}
 		for pc, in := range site.Program.Code {
@@ -6591,7 +6571,7 @@ func (b *builder) polyThrough(pc int, allInlined bool, inlined []*frame) (throug
 	if allInlined && (len(orig) == 0 || !orig[0].GenericMet || b.root.p.Kinds != nil || b.cur.p.Kinds != nil) {
 		return false, true
 	}
-	if !b.host(pc) || b.f.Keeps >= b.f.keepLimit() {
+	if !b.host(pc) {
 		return false, allInlined
 	}
 	sites, built := buildSites(orig)
@@ -7406,7 +7386,7 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 // way the call is not made natively leaves fr's level, as its exits do.
 func (b *builder) frameCall(fr *frame, pc int) bool {
 	in := &b.p.Code[pc]
-	if b.cur != fr || fr == b.root || !in.Window || b.f.Keeps >= b.f.keepLimit() {
+	if b.cur != fr || fr == b.root || !in.Window {
 		return false
 	}
 	sites := b.nativeCalls(pc)
@@ -8653,12 +8633,10 @@ func (b *builder) goAdd(blk *Block, in ir.Instruction, operand func(ir.Operand) 
 		numbers = addNumbers(args, in.Owned, in.Prefix)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	if b.f.Keeps < b.f.keepLimit() {
-		fb := b.bigFeedback()
-		big := fb != nil && b.cur == b.root && fb.BigInt(b.herePC)
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoAdd, ThisSlot: -1, Release: release, Big: big, Owned: in.Owned, Prefix: in.Prefix, Numbers: numbers}), b.f.Keeps
-		b.f.Keeps++
-	}
+	fb := b.bigFeedback()
+	big := fb != nil && b.cur == b.root && fb.BigInt(b.herePC)
+	b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoAdd, ThisSlot: -1, Release: release, Big: big, Owned: in.Owned, Prefix: in.Prefix, Numbers: numbers}), b.f.Keeps
+	b.f.Keeps++
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
 	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
@@ -8689,9 +8667,6 @@ func (b *builder) emptyAdd(blk *Block, in ir.Instruction, args []*Value) bool {
 		return false
 	}
 	f := b.f
-	if f.Keeps >= f.keepLimit() {
-		return false
-	}
 	st := b.state(blk, b.herePC)
 	is := f.newValue(blk, OpTypeIs, Bool, x)
 	is.Index, is.Aux, is.State = int(ir.TypeString), int(ir.HostExit), st
@@ -8757,10 +8732,8 @@ func addNumbers(args []*Value, owned, prefix bool) uint16 {
 // call of Go from native code (GoCompare): its result, a boolean.
 func (b *builder) goCompare(blk *Block, in ir.Instruction, x, y *Value, gd *guarder) *Value {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, x, y)
-	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCompare, Argc: int(in.Operator), ThisSlot: -1}), b.f.Keeps
-		b.f.Keeps++
-	}
+	b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCompare, Argc: int(in.Operator), ThisSlot: -1}), b.f.Keeps
+	b.f.Keeps++
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
 	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
@@ -8889,11 +8862,9 @@ func (b *builder) goArith(blk *Block, in ir.Instruction, operand func(ir.Operand
 		args = append(args, old)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
-	if b.f.Keeps < b.f.keepLimit() {
-		big := in.Operator == ir.Add || in.Operator == ir.Sub || in.Operator == ir.Mul || in.Operator == ir.Div || in.Operator == ir.Mod
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoArith, Argc: int(in.Operator), ThisSlot: -1, Release: release, Big: big}), b.f.Keeps
-		b.f.Keeps++
-	}
+	big := in.Operator == ir.Add || in.Operator == ir.Sub || in.Operator == ir.Mul || in.Operator == ir.Div || in.Operator == ir.Mod
+	b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoArith, Argc: int(in.Operator), ThisSlot: -1, Release: release, Big: big}), b.f.Keeps
+	b.f.Keeps++
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
 	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
@@ -8905,10 +8876,8 @@ func (b *builder) goArith(blk *Block, in ir.Instruction, operand func(ir.Operand
 // private is its CallSite's Argc: 0, HasPrivate or HasPrivateTold.
 func (b *builder) goHas(blk *Block, in ir.Instruction, private int, operand func(ir.Operand) *Value, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
-	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoHas, Argc: private, ThisSlot: -1}), b.f.Keeps
-		b.f.Keeps++
-	}
+	b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoHas, Argc: private, ThisSlot: -1}), b.f.Keeps
+	b.f.Keeps++
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
 	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
@@ -8933,7 +8902,7 @@ func (b *builder) privateIn(blk *Block, pc int, in ir.Instruction, operand func(
 	if site.Megamorphic || generic {
 		teaches = HasPrivateTold
 	}
-	if !ok || generic || site.Shape == 0 || f.Keeps >= f.keepLimit() {
+	if !ok || generic || site.Shape == 0 {
 		b.goHas(blk, in, teaches, operand, gd)
 		return
 	}
@@ -8979,14 +8948,12 @@ func capturesLocals(caps []int32) bool {
 // result, a boolean.
 func (b *builder) goDelete(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
-	if b.f.Keeps < b.f.keepLimit() {
-		op := GoDelete
-		if in.Strict {
-			op = GoDeleteStrict
-		}
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: op, ThisSlot: -1}), b.f.Keeps
-		b.f.Keeps++
+	op := GoDelete
+	if in.Strict {
+		op = GoDeleteStrict
 	}
+	b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: op, ThisSlot: -1}), b.f.Keeps
+	b.f.Keeps++
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
 	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
@@ -9002,10 +8969,8 @@ func relational(op ir.Operator) bool {
 // code (GoIndex), as goAdd makes an addition.
 func (b *builder) goIndex(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
-	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoIndex, ThisSlot: -1}), b.f.Keeps
-		b.f.Keeps++
-	}
+	b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoIndex, ThisSlot: -1}), b.f.Keeps
+	b.f.Keeps++
 	cell := b.f.newValue(blk, OpCallCell, Source, call)
 	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
@@ -9069,10 +9034,8 @@ func (b *builder) mapNexts() [2]uintptr {
 // object's own index properties, at every store.
 func (b *builder) goKeyedWrite(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) {
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right), operand(in.Third))
-	if b.f.Keeps < b.f.keepLimit() {
-		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoKeyedWrite, ThisSlot: -1}), b.f.Keeps
-		b.f.Keeps++
-	}
+	b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoKeyedWrite, ThisSlot: -1}), b.f.Keeps
+	b.f.Keeps++
 }
 
 // iterStep makes in, a loop's step, by a call of Go from native code
@@ -9095,16 +9058,16 @@ func (b *builder) iterStep(blk *Block, pc int, in ir.Instruction, operand func(i
 	// writes (OpCursorOf), checked by a guard of its own, which Optimize
 	// moves onto the edges into the loop (entryGuards), so that it checks
 	// once, before the loop, rather than every step.
-	cursor := !in.When && !in.Rest && b.f.Keeps < b.f.keepLimit()
+	cursor := !in.When && !in.Rest
 	if cursor {
 		gd.guard(OpCursorOf, None, ir.HostExit, x)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, x)
-	if b.f.Keeps < b.f.keepLimit() && in.Rest {
+	if in.Rest {
 		// A rest element's: no step natively, which takes one value.
 		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCall, Rest: true, ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
-	} else if b.f.Keeps < b.f.keepLimit() {
+	} else {
 		gens, next := b.genSteps(pc)
 		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCall, Step: true, Cursor: cursor, Fill: in.When, ThisSlot: -1, MapNexts: b.mapNexts(),
 			Gens: gens, GenNext: next}), b.f.Keeps
@@ -9146,7 +9109,7 @@ func (b *builder) iterStep(blk *Block, pc int, in ir.Instruction, operand func(i
 // in, of its iterator's next (StepCallFeedback), and the site of its
 // answer's call of Go (CallSite's StepResult), or none.
 func (b *builder) stepCalls(pc int, in ir.Instruction) (calls []*CallSite, result *CallSite) {
-	if b.fb == nil || b.p.Origin == nil || in.When || in.Rest || b.cur != b.root || !b.goCalls() || b.f.Keeps+3 > b.f.keepLimit() {
+	if b.fb == nil || b.p.Origin == nil || in.When || in.Rest || b.cur != b.root || !b.goCalls() {
 		return nil, nil
 	}
 	sites := b.fb.NativeCalls(pc)
@@ -9283,11 +9246,7 @@ func (b *builder) goFrame(blk *Block, pc int, in ir.Instruction, gd *guarder) {
 	switch {
 	case in.Op == ir.Closure:
 		// The cell planning took for it (closureKeep).
-		call.Index, _ = b.closureKeep(pc)
-	case b.f.Keeps >= b.f.keepLimit():
-		// A close writes no keep cell (the VM's GoClose): any one does,
-		// the first, when they are all taken.
-		call.Index = 0
+		call.Index = b.closureKeep(pc)
 	default:
 		b.f.Keeps++
 	}
@@ -9320,18 +9279,16 @@ func (b *builder) goConcat(blk *Block, in ir.Instruction, operand func(ir.Operan
 			parts = append(parts, operand(ir.Slot(in.Dest+at)))
 		}
 		call := gd.guard(OpCall, Tagged, ir.HostExit, parts...)
-		if b.f.Keeps < b.f.keepLimit() {
-			// A template's one part, which native code converts where it is
-			// a number (CallSite's Numbers). A join's parts are Go's to
-			// convert: it writes a number's digits into the join, a
-			// string not made yet made of none.
-			var numbers uint16
-			if _, ok := stringConst(parts[0]); len(parts) == 1 && !ok {
-				numbers = 1
-			}
-			b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoConcat, Argc: len(parts), ThisSlot: -1, Numbers: numbers}), b.f.Keeps
-			b.f.Keeps++
+		// A template's one part, which native code converts where it is
+		// a number (CallSite's Numbers). A join's parts are Go's to
+		// convert: it writes a number's digits into the join, a
+		// string not made yet made of none.
+		var numbers uint16
+		if _, ok := stringConst(parts[0]); len(parts) == 1 && !ok {
+			numbers = 1
 		}
+		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoConcat, Argc: len(parts), ThisSlot: -1, Numbers: numbers}), b.f.Keeps
+		b.f.Keeps++
 		cell := b.f.newValue(blk, OpCallCell, Source, call)
 		r = b.f.newValue(blk, OpKept, Tagged, cell, call)
 		r.Shadow = cell
@@ -9396,10 +9353,8 @@ func (b *builder) await(blk *Block, pc int, in ir.Instruction) {
 	yes, no, _ := b.split(blk, obj, true)
 	b.assign(in.Dest, no, x)
 	call := f.newValue(yes, OpCall, Tagged, x)
-	if f.Keeps < f.keepLimit() {
-		f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoAwait, ThisSlot: -1}), f.Keeps
-		f.Keeps++
-	}
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoAwait, ThisSlot: -1}), f.Keeps
+	f.Keeps++
 	call.Aux, call.State = int(ir.HostExit), st
 	st.addUse()
 	kept := f.newValue(yes, OpCallCell, Source, call)
@@ -9904,7 +9859,7 @@ func (b *builder) intrinsic(pc int) (Intrinsic, bool) {
 		}
 	case OpZextW, OpSextW, OpBigOfF64:
 		// A BigInt's, boxed in a keep cell, in the root (bigint.go).
-		if b.cur != b.root || k.Fn < 0 || k.Fn > 64 || k.Plain != (k.Op == OpBigOfF64) || b.f.Keeps >= b.f.keepLimit() {
+		if b.cur != b.root || k.Fn < 0 || k.Fn > 64 || k.Plain != (k.Op == OpBigOfF64) {
 			return Intrinsic{}, false
 		}
 	default:
@@ -10261,7 +10216,7 @@ func (b *builder) plan() error {
 		// the keep cell each one's result is kept in, taken now, as a
 		// literal's is: planning and building must agree.
 		if in.Op == ir.Host {
-			if _, ok := b.fromCharCode(pc); ok && b.cur == b.root && b.inlined[pc] == nil && b.f.Keeps < b.f.keepLimit() && b.goCalls() {
+			if _, ok := b.fromCharCode(pc); ok && b.cur == b.root && b.inlined[pc] == nil && b.goCalls() {
 				// String.fromCharCode's, which native code makes itself but for
 				// a code past Latin-1, a call of Go's (fromCharCodeCall): its
 				// result's keep cell.
@@ -10270,12 +10225,12 @@ func (b *builder) plan() error {
 				b.f.Keeps++
 			}
 		}
-		if b.host(pc) && b.inlined[pc] == nil && b.f.Keeps < b.f.keepLimit() {
+		if b.host(pc) && b.inlined[pc] == nil {
 			if calls := b.nativeCalls(pc); len(calls) != 0 {
 				b.callTables()
 				b.calls[pc], b.callKeeps[pc] = calls, b.f.Keeps+1
 				b.f.Keeps++
-				if site, ok := b.forEachAt(pc); ok && b.nslots+loopSlots(site.Kind) <= abi.MaxRecords && b.f.Keeps+loopKeeps(site.Kind) <= b.f.keepLimit() {
+				if site, ok := b.forEachAt(pc); ok && b.nslots+loopSlots(site.Kind) <= abi.MaxRecords {
 					// A forEach made a loop of: its slots past every
 					// other's, and its callback's result's keep cell --
 					// and its array's, map's or filter's.
@@ -13012,7 +12967,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 				cases = nil
 			}
 		}
-		if (in.Op == ir.ReferenceRead || in.Op == ir.PropertyRead) && site.Megamorphic && !in.Private && b.goCalls() && f.Keeps < f.keepLimit() &&
+		if (in.Op == ir.ReferenceRead || in.Op == ir.PropertyRead) && site.Megamorphic && !in.Private && b.goCalls() &&
 			!b.originGoesOn(pc) {
 			// A megamorphic site's read: what neither the receiver's own
 			// table nor the megamorphic cache has -- a shape the site never
@@ -13114,7 +13069,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		f.setProperty(v, nil, cases, site.Add, site.Adds)
 		if site.Megamorphic {
 			f.cache(v).Mega = true
-			if in.Op == ir.PropertyWrite && !in.Private && (site.Add == nil || !site.Add.Define) && b.goCalls() && f.Keeps < f.keepLimit() {
+			if in.Op == ir.PropertyWrite && !in.Private && (site.Add == nil || !site.Add.Define) && b.goCalls() {
 				// What neither the receiver's own table nor the megamorphic
 				// cache has -- a property the write adds, an object of a
 				// shape it never met -- Go writes, on a branch of its own
@@ -14366,9 +14321,6 @@ func (b *builder) leftOutMakes(blk *Block, args []*Value, gd *guarder) {
 			continue
 		}
 		m := b.leftOutMake(blk, pc0, gd)
-		if m == nil {
-			continue
-		}
 		for j := i; j < len(args); j++ {
 			if args[j] == v {
 				args[j] = m
@@ -14412,13 +14364,9 @@ func (b *builder) unmadeTemplate(v *Value) (int, bool) {
 }
 
 // leftOutMake is the closure the root makes at pc0, made in blk at a call
-// left out (leftOutMakes), its keep cell the closure's own (closureKeep);
-// nil where the closure has no keep cell.
+// left out (leftOutMakes), its keep cell the closure's own (closureKeep).
 func (b *builder) leftOutMake(blk *Block, pc0 int, gd *guarder) *Value {
-	keep, ok := b.closureKeep(pc0)
-	if !ok {
-		return nil
-	}
+	keep := b.closureKeep(pc0)
 	root := b.root.p
 	site := b.f.callSite(CallSite{Go: GoClosure, Argc: int(root.Code[pc0].Key), ThisSlot: -1, Deep: true})
 	if cf, ok := b.root.fb.(ClosureFeedback); ok {

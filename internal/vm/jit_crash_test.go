@@ -9,7 +9,6 @@ import (
 	"testing"
 	"weak"
 
-	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 )
 
@@ -164,48 +163,6 @@ func TestJITCrashOnTheSpot(t *testing.T) {
 	}
 }
 
-// A function built again with no more keep cells than the context has
-// (mir.ErrKeeps, jitRegBuild) whose build again crashes is a crash: its
-// first build's refusal past the context's cells, its second's crash.
-func TestJITCrashBuildingAgain(t *testing.T) {
-	t.Parallel()
-	if !jitSSABackend {
-		t.Skip("no SSA backend on this architecture")
-	}
-	var b strings.Builder
-	b.WriteString("function g(x){return x+1}\nfunction f(){var c=g(0);\n")
-	for i := range abi.MaxKeeps + 20 {
-		fmt.Fprintf(&b, "let a%d=[%d];\n", i, i)
-	}
-	b.WriteString("c=g(c)")
-	for i := range abi.MaxKeeps + 20 {
-		fmt.Fprintf(&b, "+a%d[0]", i)
-	}
-	b.WriteString(";return c}\n")
-	src := b.String()
-	want := newTestRuntime(t, Config{})
-	wv, err := want.Run(compileForTest(t, src+"var t=0;for(var k=0;k<12;k++)t+=f();t"))
-	want.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, optimize := range []bool{false, true} {
-		t.Run(map[bool]string{false: "build", true: "optimize"}[optimize], func(t *testing.T) {
-			t.Parallel()
-			jitSiteCrashForTest(t, jitSiteKeeps, optimize, "f", func(t *testing.T) *Runtime {
-				r := jitRuntimeForTest(t, Config{JIT: true})
-				r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
-				if _, err := r.Run(compileForTest(t, src)); err != nil {
-					t.Fatal(err)
-				}
-				return r
-			}, func(t *testing.T, r *Runtime) {
-				jitCallForTest(t, r, "var t=0;for(var k=0;k<12;k++)t+=f();t", wv.Number())
-			})
-		})
-	}
-}
-
 // A compile in the background that missed its snapshot, built anew on the
 // runtime's goroutine at its install, whose build or optimization there
 // crashes is a crash.
@@ -233,7 +190,7 @@ func TestJITCrashSnapshotMissBuilt(t *testing.T) {
 				r.jitBackground, r.jitStress = jitInWorkers, stress
 				j := jitRegJobForTest(t, r, cl)
 				// Every build asks it: missed, built on the runtime's goroutine.
-				j.snap.s.a.KeepLimit = jitSnapTable[jitSnapAnsKeepLimit]{}
+				j.snap.s.a.HasCache = jitSnapTable[jitSnapAnsHasCache]{}
 				r.jitRegSubmit(j)
 				jitCallForTest(t, r, `sum(100)`, 4950)
 			})

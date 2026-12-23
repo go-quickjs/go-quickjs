@@ -35,8 +35,8 @@ package ssa
 // wrote none of their cells, and leaves the code where it did.
 
 // keepAcrossStores keeps the values read from cells that are used after a
-// store that may write their cell (liveAcross, aliases), up to the build's
-// limit (keepLimit) in a function, and reports whether it kept any. If it
+// store that may write their cell (liveAcross, aliases), up to
+// maxKeepCopies in a function, and reports whether it kept any. If it
 // kept none, it returns what is live across the stores, as storeChecks
 // would find it: the function is as it was, but for calls it left to Go,
 // which are stores no longer and change nothing live across the others.
@@ -62,7 +62,7 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	defer ph.release(f)
 	var joinsBuf [8]joinSaves
 	joins := joinsBuf[:0]
-	room := f.keepLimit() - f.Keeps
+	room := maxKeepCopies - f.KeepCopies
 	// own marks, by value ID, the holder values a store may write the cell
 	// of, which are kept where they are made: a holder of them is its copy
 	// then, as one kept already is, whose keep cell holds it while what
@@ -382,6 +382,7 @@ func keepWhereMade(f *Func, kept []bool, order []*Value) []*Value {
 	for _, c := range order {
 		index := f.Keeps
 		f.Keeps++
+		f.KeepCopies++
 		m := made[c.ID]
 		r := f.alloc(Value{Op: OpKeepRef, Type: Ptr, Args: f.refsOf(1), Block: c.Block})
 		r.Args[0] = m
@@ -602,7 +603,7 @@ func joinChecks(f *Func, kept []bool, joins []joinSaves) bool {
 			continue
 		}
 		s, b := j.call, j.call.Block
-		if f.Keeps+len(saves) > f.keepLimit() {
+		if f.KeepCopies+len(saves) > maxKeepCopies {
 			dropDeepJoin(b)
 			leaveDeepPath(f, b)
 			cut = true
@@ -617,6 +618,7 @@ func joinChecks(f *Func, kept []bool, joins []joinSaves) bool {
 				for i, c := range saves {
 					k := f.alloc(Value{Op: OpKeep, Type: Source, Args: f.refsOf(1), Block: b, Index: f.Keeps, Uses: 1})
 					f.Keeps++
+					f.KeepCopies++
 					k.Args[0] = c
 					check.Args[1+2*i], check.Args[2+2*i] = k, c
 					c.Uses += 2

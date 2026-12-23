@@ -171,9 +171,9 @@ func bigCount(y *Value) int {
 // boolean. It is nil for any other, which goArith makes, or the number's.
 func (b *builder) bigNative(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
 	op := in.Operator
-	native, arith := bigOperator(op)
+	native, _ := bigOperator(op)
 	fb := b.bigFeedback()
-	if !native || fb == nil || b.generic(pc) || arith && b.f.Keeps >= b.f.keepLimit() ||
+	if !native || fb == nil || b.generic(pc) ||
 		in.Left.Slot < 0 || in.Right.Slot < 0 {
 		return nil
 	}
@@ -264,7 +264,7 @@ func (b *builder) bigNative(blk *Block, pc int, in ir.Instruction, operand func(
 func (b *builder) bigUnary(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
 	fb := b.bigFeedback()
 	if in.Operator != ir.Neg && in.Operator != ir.BitNot || fb == nil || b.generic(pc) || !fb.BigInt(pc) ||
-		b.f.Keeps >= b.f.keepLimit() || in.Left.Slot < 0 {
+		in.Left.Slot < 0 {
 		return nil
 	}
 	f := b.f
@@ -446,7 +446,7 @@ func (b *builder) wrapTakes(k, d int) bool {
 			// The window's last argument.
 			last = c.Left.Slot + 1 + c.Extra
 		}
-		return ok && d == last && b.f.Keeps < b.f.keepLimit()
+		return ok && d == last
 	}
 	return false
 }

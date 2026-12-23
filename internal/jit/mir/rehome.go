@@ -12,14 +12,16 @@ import (
 // (abi.Rehome): the registers whose values' sources it may make their own
 // (rewire), and those it leaves as they are (pinned), each in order; the
 // keep cells a value live at the poll that the state does not name reads
-// its objects from (reached, the build's numbers), and those that no value
-// live there reads (dead, the context's, once colorKeeps has numbered
-// them; abi.Rehome's DeadKeeps). keepsOnly says the header has no
+// its objects from (reached, the build's numbers; live, the frame's, in
+// order, once colorKeeps has numbered them), of how many the frame has
+// that Go may empty (keeps, 0 for none; abi.Rehome's Keeps and LiveKeeps).
+// keepsOnly says the header has no
 // register to write, only keep cells to empty.
 type rehomePlan struct {
 	rewire, pinned []int32
 	reached        []int32
-	dead           []uint16
+	live           []int32
+	keeps          int
 	keepsOnly      bool
 }
 
@@ -161,7 +163,7 @@ func (c *core) findRehomes(live blockSets, iv []interval) {
 			}
 		}
 		// The plan and its lists, in the workspace's arenas, if there is
-		// one: the compile alone reads them, but for the plan's dead,
+		// one: the compile alone reads them, but for the plan's live,
 		// which rehomeDeadKeeps allocates and the code keeps.
 		copyInt32s := func(src []int32) []int32 {
 			if len(src) == 0 {
@@ -362,7 +364,7 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 		return st
 	}
 	plan := c.rehomes[h.ID]
-	if plan.keepsOnly && len(plan.dead) == 0 {
+	if plan.keepsOnly && plan.keeps <= len(plan.live) {
 		return st
 	}
 	d := c.exitDescriptor(h.Header, abi.ExitPoll, localsReg, stackReg)
@@ -372,7 +374,7 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 	if plan.keepsOnly {
 		// Keep cells to empty alone, checked against the state's sources
 		// (jit's emptyKeeps).
-		st.Rehome = &abi.Rehome{Desc: d, DeadKeeps: plan.dead}
+		st.Rehome = &abi.Rehome{Desc: d, Keeps: uint32(plan.keeps), LiveKeeps: plan.live}
 		return st
 	}
 	// The slots whose values may be references (abi.Rehome's Slots): of
@@ -393,10 +395,10 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 		if c.ws != nil {
 			c.ws.rehomeSlots = buf[:0]
 		}
-		if len(plan.dead) != 0 {
+		if plan.keeps > len(plan.live) {
 			// Keep cells to empty alone, checked against the state's
 			// sources (jit's emptyKeeps).
-			st.Rehome = &abi.Rehome{Desc: d, DeadKeeps: plan.dead}
+			st.Rehome = &abi.Rehome{Desc: d, Keeps: uint32(plan.keeps), LiveKeeps: plan.live}
 		}
 		return st
 	}
@@ -413,7 +415,7 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 			marks[i] |= abi.RehomePinned
 		}
 	}
-	st.Rehome = &abi.Rehome{Desc: d, Slots: slots, Marks: marks, DeadKeeps: plan.dead}
+	st.Rehome = &abi.Rehome{Desc: d, Slots: slots, Marks: marks, Keeps: uint32(plan.keeps), LiveKeeps: plan.live}
 	return st
 }
 
@@ -453,74 +455,39 @@ func collectRehomeSlots(f *abi.ExitFrame, off uint32, frame int32, out []abi.Exi
 
 // rehomeDeadKeeps finds, for each loop header whose polls have a plan
 // (findRehomes), the keep cells that no value live at its polls may read
-// its reference from (rehomePlan's dead), of the cells colorKeeps gave
-// (phys, by keep): those no keep of which a value live there that the
-// header's state does not name was followed back to (reached). The
-// follow is the one the rehome's registers rely on: it reaches every
-// such value's sources or there is no plan. A state's value, or its
-// shadow phi, may name a cell another keep was given before its own
-// write -- a loop-carried result not yet made, its cell still holding
-// what an earlier keep put there -- so which cells the state's values
-// read Go finds at run time, and a cell one does is not emptied
+// its reference from: of the n cells colorKeeps gave (phys, by keep, -1
+// for a keep given none), all but those a value live there that the
+// header's state does not name was followed back to (reached), which the
+// plan lists (live). The follow is the one the rehome's registers rely on:
+// it reaches every such value's sources or there is no plan. A state's
+// value, or its shadow phi, may name a cell another keep was given before
+// its own write -- a loop-carried result not yet made, its cell still
+// holding what an earlier keep put there -- so which cells the state's
+// values read Go finds at run time, and a cell one does is not emptied
 // (jit.Rehome). None where the code makes loops of built-ins' calls
 // (ssa.Func's Loops), whose loops keep cells of their own.
-func (c *core) rehomeDeadKeeps(phys []int32) {
-	if c.rehomes == nil || c.f.Loops || len(phys) == 0 {
+func (c *core) rehomeDeadKeeps(phys []int32, n int) {
+	if c.rehomes == nil || c.f.Loops || n == 0 {
 		return
-	}
-	var live, given [(abi.MaxKeeps + 63) / 64]uint64
-	for _, p := range phys {
-		if p < abi.MaxKeeps {
-			given[p/64] |= 1 << (p % 64)
-		}
-	}
-	var buf []uint16
-	if c.ws != nil {
-		buf = c.ws.rehomeDead[:0]
 	}
 	for _, plan := range c.rehomes {
 		if plan == nil {
 			continue
 		}
-		live = [len(live)]uint64{}
-		ok := true
+		// The plan's own list, which its reached becomes: cells for keeps.
+		live, ok := plan.reached[:0], true
 		for _, k := range plan.reached {
 			if k < 0 || int(k) >= len(phys) {
 				ok = false
 				break
 			}
-			if p := phys[k]; p < abi.MaxKeeps {
-				live[p/64] |= 1 << (p % 64)
+			if p := phys[k]; p >= 0 {
+				live = append(live, p)
 			}
 		}
-		if !ok {
-			continue
+		plan.reached = nil
+		if ok {
+			plan.live, plan.keeps = sortedSlots(live), n
 		}
-		start := len(buf)
-		for w := range given {
-			for m := given[w] &^ live[w]; m != 0; m &= m - 1 {
-				buf = append(buf, uint16(w*64+bits.TrailingZeros64(m)))
-			}
-		}
-		if len(buf) > start {
-			plan.dead = buf[start:len(buf)]
-		}
-	}
-	if len(buf) == 0 {
-		return
-	}
-	// Pack all plans' dead keep lists into one compact slice that outlives the compile.
-	all := make([]uint16, len(buf))
-	off := 0
-	for _, plan := range c.rehomes {
-		if plan == nil || len(plan.dead) == 0 {
-			continue
-		}
-		n := copy(all[off:], plan.dead)
-		plan.dead = all[off : off+n : off+n]
-		off += n
-	}
-	if c.ws != nil {
-		c.ws.rehomeDead = buf[:0]
 	}
 }

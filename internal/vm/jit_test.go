@@ -5282,13 +5282,12 @@ func TestJITSSAStoreOverLiveCell(t *testing.T) {
 	}
 }
 
-// A function of more literals than a context has keep cells
-// (abi.MaxKeeps): each takes its cell when the code is planned, and one
-// past the last is Go's from the plan on. Taken only when it was built, a
-// literal past the last was dropped -- planning had made no exit for it --
-// and what followed took the value its slot held before: a wrong sum, or
-// a method of the wrong object.
-func TestJITSSAKeepCellsRunOut(t *testing.T) {
+// A function of 300 literals, each of which takes a keep cell when the
+// code is planned. Of the 256 a function had, one past the last was
+// dropped where the cell was taken only as the literal was built, planning
+// having made no exit for it, and what followed took the value its slot
+// held before: a wrong sum, or a method of the wrong object.
+func TestJITSSAManyLiterals(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{
 		"c+=[N][0];\n",
@@ -5316,71 +5315,6 @@ func TestJITSSAKeepCellsRunOut(t *testing.T) {
 		if r.jit == nil || r.jit.ssaEntries == 0 {
 			t.Fatalf("%q: no native code ran", body)
 		}
-	}
-}
-
-// A function whose keep cells live at once are more than the context has
-// (mir.ErrKeeps) is built again within them, and the links its first
-// build asked for -- its native calls' callees' -- are held through the
-// build again, as they are through any build under way (regBuilds,
-// regUnlink): the first build's feedback, and the compile's scratch it
-// was made in, are let go of only after. Let go of before, the first
-// build's links were cleared, and a callee's link dropped meanwhile left
-// the new code's calls through it to Go.
-func TestJITKeepsBuiltAgainHoldLinks(t *testing.T) {
-	t.Parallel()
-	if !jitSSABackend {
-		t.Skip("no SSA backend on this architecture")
-	}
-	var b strings.Builder
-	b.WriteString("function g(x){return x+1}\nfunction f(){var c=g(0);\n")
-	for i := range abi.MaxKeeps + 20 {
-		fmt.Fprintf(&b, "let a%d=[%d];\n", i, i)
-	}
-	b.WriteString("c=g(c)")
-	for i := range abi.MaxKeeps + 20 {
-		fmt.Fprintf(&b, "+a%d[0]", i)
-	}
-	b.WriteString(";return c}\nvar t=0;for(var k=0;k<12;k++)t+=f();t")
-	src := b.String()
-	want := newTestRuntime(t, Config{})
-	wv, err := want.Run(compileForTest(t, src))
-	want.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := jitRuntimeForTest(t, Config{JIT: true})
-	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
-	builds := map[*bytecode.Function]int{}
-	again := 0
-	jitTestSwitch(t, func(jc *jitTestConfig) {
-		jc.ssaOptimized = func(fn *bytecode.Function, _ *ssa.Func) {
-			if fn.Name != "f" {
-				return
-			}
-			builds[fn]++
-			for _, rf := range r.jit.regBuilds {
-				if *rf == nil || (*rf).fb.fn != fn {
-					continue
-				}
-				links := (*rf).fb.keep().links
-				if builds[fn] > 1 && len(links) != 0 {
-					again++
-				}
-				for i, l := range links {
-					if l == nil {
-						t.Errorf("build %d of f: link %d of the build under way let go of", builds[fn], i)
-					}
-				}
-			}
-		}
-	})
-	v, err := r.Run(compileForTest(t, src))
-	if err != nil || v.Number() != wv.Number() {
-		t.Fatalf("%v, %v; interpreter %v", v, err, wv)
-	}
-	if again == 0 {
-		t.Fatalf("f was never built again with its first build's links held (builds %v)", builds)
 	}
 }
 
@@ -9561,7 +9495,7 @@ func TestJITSSAKeepCellsReused(t *testing.T) {
 		if keeps := jitPortKeeps(r, jitPortNamed(r, "many")); e.ssaStats.hosts != 0 || keeps > 8 || e.ssaStats.goCalls < 300 {
 			t.Fatalf("many: %d exits, %d keep cells, %d calls of Go", e.ssaStats.hosts, keeps, e.ssaStats.goCalls)
 		}
-		if l, keeps := entry("live"), jitPortKeeps(r, jitPortNamed(r, "live")); l == nil || keeps < 60 || keeps > abi.MaxKeeps || l.ssaStats.goCalls == 0 {
+		if l, keeps := entry("live"), jitPortKeeps(r, jitPortNamed(r, "live")); l == nil || keeps < 60 || l.ssaStats.goCalls == 0 {
 			t.Fatalf("live: %d keep cells, %+v", keeps, l)
 		}
 	}

@@ -281,8 +281,8 @@ func (sc *jitCompileScratch) saveKeepCaps(fb *jitFeedback) {
 // pointer the compile left in the slabs and the lists is cleared, so that
 // nothing it reached stays reachable through sc; every slab is rewound;
 // and sc is free for the next acquire. The compile's defer calls it, and
-// jitRegCompile calls it as soon as the scratch is done with -- after
-// the build again of an ErrKeeps refusal, and after the placement. nil
+// jitRegCompile calls it as soon as the scratch is done with, after the
+// placement. nil
 // does nothing. The chunks and arrays sc keeps stay its own.
 func (sc *jitCompileScratch) release() {
 	if sc == nil {

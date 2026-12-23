@@ -173,7 +173,7 @@ func unboxBigPhis(f *Func) bool {
 			ordered = append(ordered, v)
 		}
 	}
-	if len(ordered) == 0 || f.Keeps+len(ordered) > f.keepLimit() {
+	if len(ordered) == 0 || f.KeepCopies+len(ordered) > maxKeepCopies {
 		return false
 	}
 	newPhi := map[*Value]*Value{}
@@ -253,6 +253,7 @@ func unboxBigPhis(f *Func) bool {
 				box := f.alloc(Value{Op: OpBigBox, Type: Tagged, Args: f.refsOf(1), Index: f.Keeps, Block: b})
 				box.Args[0] = p
 				f.Keeps++
+				f.KeepCopies++
 				cell := f.alloc(Value{Op: OpBigCell, Type: Source, Args: f.refsOf(1), Block: b})
 				cell.Args[0] = box
 				*v = Value{ID: v.ID, Op: OpKept, Type: Tagged, Args: f.refsOf(2), Block: b, Uses: v.Uses, Shadow: cell}

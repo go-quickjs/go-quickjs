@@ -4616,24 +4616,20 @@ func keepSource(shadow *ssa.Value, budget *int) bool {
 	return false
 }
 
-// ErrKeeps reports a function whose keep cells, given back once dead, are
-// still more than the context has (abi.MaxKeeps) at once: the VM builds it
-// again with no more than that (ssa.KeepFeedback).
-var ErrKeeps = errors.New("mir: more keep cells live at once than the context has")
-
 // colorKeeps gives the keep cells the build numbered, one for each call's
-// result and each kept value (ssa.Func.Keeps), cells of the context's by
-// when each is live, as registers are given: a cell is written where its
-// call or keep is, and read wherever a value whose pointer word is there
-// -- the cell's address (OpCallCell, OpKeep), a value it is the shadow of,
-// a phi of such addresses, or a value whose shadow that phi is -- is live,
-// in a register, a slot or a frame state an exit reads; to the join check
-// past a call, for the values of the call's state (abi.ExitJoinLeft); and
-// wherever a value read from a cell of the object it holds is (ssa's
-// Holder), which the object's collection would free under it. A cell no value
-// reads after its write, a call's result no one uses, is live at the write
-// alone, and calls one after another share one. Cells whose intervals do
-// not meet share a cell, the first free, in the order they begin.
+// result and each kept value (ssa.Func.Keeps), cells of the frame by when
+// each is live, as registers are given, as many as are live at once: a cell
+// is written where its call or keep is, and read wherever a value whose
+// pointer word is there -- the cell's address (OpCallCell, OpKeep), a value
+// it is the shadow of, a phi of such addresses, or a value whose shadow
+// that phi is -- is live, in a register, a slot or a frame state an exit
+// reads; to the join check past a call, for the values of the call's
+// state (abi.ExitJoinLeft); and wherever a value read from a cell of the
+// object it holds is (ssa's Holder), which the object's collection would
+// free under it. A cell no value reads after its write, a call's result no
+// one uses, is live at the write alone, and calls one after another share
+// one. Cells whose intervals do not meet share a cell, the first free, in
+// the order they begin.
 func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.Value) error {
 	f := c.f
 	nk := f.Keeps
@@ -5091,75 +5087,79 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	}
 	// Each cell taken is the first free: the cells live are a heap of
 	// their ends, shifted 32 bits, and numbers, those that end before a
-	// keep begins freed (free, a set of cells) as it is met.
+	// keep begins given to free, a heap of numbers, as it is met.
 	// A keep no value writes or reads -- its call built, then dropped as
 	// the passes found its block unreachable -- is given no cell
-	// (abi.MaxKeeps, as rehomeDeadKeeps reads it): left at 0, it had been
+	// (-1, as rehomeDeadKeeps reads it): left at 0, it had been
 	// taken for cell 0, which a poll's rehome then emptied as a dead
 	// keep's (jit.Rehome) -- with no cell at all given, the slot past the
 	// spill slots, the level's header's first word, its captured bindings'
 	// array (layHeader), which the code read next as nil.
 	phys := c.int32s(nk)
 	for k := range phys {
-		phys[k] = abi.MaxKeeps
+		phys[k] = -1
 	}
-	live := c.words(min(nk, abi.MaxKeeps))[:0]
-	var free [(abi.MaxKeeps + 63) / 64]uint64
+	live, free := c.words(nk)[:0], c.words(nk)[:0]
 	n := 0
 	for _, w := range order {
 		k := int(uint32(w))
 		lk := int32(w >> 32)
 		for len(live) > 0 && int32(live[0]>>32) < lk {
-			cell := uint32(live[0])
-			free[cell/64] |= 1 << (cell % 64)
-			last := len(live) - 1
-			live[0], live = live[last], live[:last]
-			for i := 0; ; {
-				m, l, r := i, 2*i+1, 2*i+2
-				if l < len(live) && live[l] < live[m] {
-					m = l
-				}
-				if r < len(live) && live[r] < live[m] {
-					m = r
-				}
-				if m == i {
-					break
-				}
-				live[i], live[m] = live[m], live[i]
-				i = m
-			}
+			var top uint64
+			top, live = popLeast(live)
+			free = pushLeast(free, uint64(uint32(top)))
 		}
-		at := -1
-		for w, word := range free {
-			if word != 0 {
-				at = w*64 + bits.TrailingZeros64(word)
-				free[w] &^= 1 << (at % 64)
-				break
-			}
-		}
-		if at < 0 {
-			if n == abi.MaxKeeps {
-				return ErrKeeps
-			}
-			at, n = n, n+1
+		var at uint64
+		if len(free) > 0 {
+			at, free = popLeast(free)
+		} else {
+			at = uint64(n)
+			n++
 		}
 		phys[k] = int32(at)
-		live = append(live, uint64(uint32(hi[k]))<<32|uint64(at))
-		for i := len(live) - 1; i > 0; {
-			up := (i - 1) / 2
-			if live[i] >= live[up] {
-				break
-			}
-			live[i], live[up] = live[up], live[i]
-			i = up
-		}
+		live = pushLeast(live, uint64(uint32(hi[k]))<<32|at)
 	}
-	c.rehomeDeadKeeps(phys)
+	c.rehomeDeadKeeps(phys, n)
 	for _, v := range writers {
 		v.Index = int(phys[v.Index])
 	}
 	f.Keeps, c.keeps = n, n
 	return nil
+}
+
+// pushLeast adds x to h, a heap of its least word first, whose array has
+// the room.
+func pushLeast(h []uint64, x uint64) []uint64 {
+	h = append(h, x)
+	for i := len(h) - 1; i > 0; {
+		up := (i - 1) / 2
+		if h[i] >= h[up] {
+			break
+		}
+		h[i], h[up] = h[up], h[i]
+		i = up
+	}
+	return h
+}
+
+// popLeast takes the least word from h, pushLeast's.
+func popLeast(h []uint64) (uint64, []uint64) {
+	top, last := h[0], len(h)-1
+	h[0], h = h[last], h[:last]
+	for i := 0; ; {
+		m, l, r := i, 2*i+1, 2*i+2
+		if l < len(h) && h[l] < h[m] {
+			m = l
+		}
+		if r < len(h) && h[r] < h[m] {
+			m = r
+		}
+		if m == i {
+			return top, h
+		}
+		h[i], h[m] = h[m], h[i]
+		i = m
+	}
 }
 
 // savesOf is what native call v saves (saves).

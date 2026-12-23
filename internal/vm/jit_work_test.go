@@ -247,8 +247,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 	// of every block (intPhiUses) had been half again Optimize's bytes
 	// there and a tenth at 400; and the objects alive at once at 200,
 	// below the slots past which every object is made without escape
-	// analysis' walk (abi.MaxRecords) and the keep cells a compile has
-	// (abi.MaxKeeps).
+	// analysis' walk (abi.MaxRecords).
 	sizes := map[string]int{"diamonds": 2000, "long": longCodeSizes[0], "slots": 1000, "objects": 200}
 	var items []jitWorkItem
 	for _, sh := range shapes {

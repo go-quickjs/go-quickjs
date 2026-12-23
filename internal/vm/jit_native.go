@@ -833,22 +833,6 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		o(cl.fn, f)
 	}
 	mc, err := mir.CompileWith(&w.MIR, f, r.jit.enc, r.jit.opts)
-	keepLimit := rf.fb.keepLimit
-	if errors.Is(err, mir.ErrKeeps) {
-		// More keep cells live at once than the context has, which the
-		// build could not know: built again with no more than that, the
-		// calls past them left to Go, from feedback of its own on the
-		// heap. The first build's feedback, and the scratch it drew
-		// from, are let go of only after the second: the first's links
-		// keep the callees the second asks of again from being dropped
-		// meanwhile (regUnlink).
-		keepLimit = abi.MaxKeeps
-		rf, f, looped, mc, err = r.jitRegBuild(w, cl, c, p, e, keepLimit, frameAt)
-		if sc != nil {
-			sc.release()
-			sc = nil
-		}
-	}
 	if err != nil {
 		if errors.Is(err, mir.ErrLayout) && r.jitTest.layoutStrict {
 			panic(fmt.Sprintf("vm: %v", err))
@@ -872,7 +856,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		// repeats alone.
 		jit.PutWorkspace(w)
 		w = nil
-		r.jitRegCompileRepeat(cl, c, p, keepLimit, frameAt)
+		r.jitRegCompileRepeat(cl, c, p, frameAt)
 	}
 	return e
 }
@@ -908,18 +892,18 @@ func jitRegLap(ph mir.Phase) {
 }
 
 // jitRegCompileRepeat is JITCompileRepeat's compiles of c's register code
-// lowered as p: p built again that many times with fresh feedback, as
-// jitRegBuild builds it with keepLimit, optimized and compiled -- for arm64
+// lowered as p: p built again that many times with fresh feedback,
+// optimized and compiled -- for arm64
 // where JITCrossHook is set -- all each made thrown away, and what they
 // allocated counted in mir.Timing.
-func (r *Runtime) jitRegCompileRepeat(cl *closure, c *regCode, p *ir.Program, keepLimit, frameAt int) {
+func (r *Runtime) jitRegCompileRepeat(cl *closure, c *regCode, p *ir.Program, frameAt int) {
 	c0 := jitGCCycles()
 	bytes0, objects0 := jitAllocated()
 	cross := r.jitCrossHook()
 	learned := r.jitState().regLearnedOf(r.jitRegKeyOf(cl))
 	rc := cl.fn.RegCode()
 	for range r.jitCompileRepeat() {
-		r.jitRegCompileOnce(cl, c, p, rc, learned, cross, keepLimit, frameAt)
+		r.jitRegCompileOnce(cl, c, p, rc, learned, cross, frameAt)
 	}
 	jitRepeatCycles.Add(jitGCCycles() - c0)
 	if t := mir.Timing; t != nil {
@@ -934,7 +918,7 @@ func (r *Runtime) jitRegCompileRepeat(cl *closure, c *regCode, p *ir.Program, ke
 // feedback made in the runtime's compile scratch (jitCompileScratch's
 // rootFB and rootRF), as jitRegCompile's feedback draws from it;
 // both given back however the compile ends.
-func (r *Runtime) jitRegCompileOnce(cl *closure, c *regCode, p *ir.Program, rc *bytecode.RegCode, learned *jitEntry, cross func(JITFunction, *mir.Code, error), keepLimit, frameAt int) {
+func (r *Runtime) jitRegCompileOnce(cl *closure, c *regCode, p *ir.Program, rc *bytecode.RegCode, learned *jitEntry, cross func(JITFunction, *mir.Code, error), frameAt int) {
 	w := jit.GetWorkspace()
 	defer jit.PutWorkspace(w)
 	sc := r.jit.acquireFeedbackScratch(r)
@@ -946,13 +930,12 @@ func (r *Runtime) jitRegCompileOnce(cl *closure, c *regCode, p *ir.Program, rc *
 	}
 	var rf *jitRegFeedback
 	if sc != nil {
-		sc.rootFB = jitFeedback{r: r, fn: cl.fn, cl: cl, e: learned, keepLimit: keepLimit}
+		sc.rootFB = jitFeedback{r: r, fn: cl.fn, cl: cl, e: learned}
 		sc.rootRF = jitRegFeedback{fb: &sc.rootFB, rc: rc, p: p}
 		rf = &sc.rootRF
 		rf.attachScratch(sc)
 	} else {
 		rf = r.jitRegFeedbackFor(cl, p)
-		rf.fb.keepLimit = keepLimit
 	}
 	w.SSA.RecordRefusals = r.jit.reporting
 	w.SSA.CheckLearned = r.jitTest.ssaChecked

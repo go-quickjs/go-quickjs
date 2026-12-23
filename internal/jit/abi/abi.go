@@ -71,10 +71,6 @@ const CallMarkerSize = 8
 // apart.
 const NoRecordSlot = 0xffff
 
-// MaxKeeps is how many keep cells a function's code uses at most, slots
-// of its frame past its spill slots (mir's keepDisp).
-const MaxKeeps = 256
-
 // NoKeep is GoCallState's Keep, and Context's GoKeep, where the call has
 // no keep cell.
 const NoKeep = ^uint64(0)
@@ -800,7 +796,7 @@ type Context struct {
 	// The room the level's keep cells had, which are its frame's now
 	// (KeepAt, mir's keepDisp): kept, as the spill slots' is, until the
 	// contexts go.
-	_ [MaxKeeps * 16]byte
+	_ [4096]byte
 	// ExitDesc is an ExitTable exit's description, an *ExitDescriptor,
 	// which the code holds; Regs and XRegs are the registers the exit
 	// saved, by number, whose words the description says where to find:
@@ -1409,15 +1405,20 @@ const JITInAny = ^uintptr(0)
 // poll and named by no register of the state reading its reference, or
 // the object it reads through, from there.
 //
-// DeadKeeps are the context's keep cells (Context.Keep) that no value
-// live at the poll reads a reference from, which Go empties there: a
-// call's result, made before the loop and dropped, had kept its object
-// in its cell for as long as the loop ran natively.
+// Keeps is how many keep cells the frame has whose references Go may
+// empty at the poll, all of the code's, or 0; LiveKeeps are those of them,
+// in order, that a value live at the poll that the state does not name
+// reads a reference from. Go empties every other that no slot of the state
+// reads from: a call's result, made before the loop and dropped, had kept
+// its object in its cell for as long as the loop ran natively. The cells
+// read are listed, not the others, so that a function of many loops and
+// many cells has no list of them all at each.
 type Rehome struct {
 	Desc      *ExitDescriptor
 	Slots     []ExitSlot
 	Marks     []uint8
-	DeadKeeps []uint16
+	Keeps     uint32
+	LiveKeeps []int32
 }
 
 // Rehome's Marks.

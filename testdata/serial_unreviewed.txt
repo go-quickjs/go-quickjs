@@ -436,7 +436,6 @@ internal/jit/ssacode_test.go TestSSANativeMatchesEvaluator
 internal/jit/ssacode_test.go TestSSANativeMegamorphic
 internal/jit/ssacode_test.go TestSSANativeRemainder
 internal/jit/ssacode_test.go TestSSANativeStores
-internal/jit/ssacode_test.go TestSSANativeStoresPastTheKeeps
 internal/jit/ssacode_test.go TestSSANativeStrings
 internal/jit/ssacode_test.go TestWorkspaceCompileAllocations
 internal/jit/ssacode_test.go TestWorkspaceCompilesTheSame

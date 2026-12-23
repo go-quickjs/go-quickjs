@@ -2190,9 +2190,6 @@ type jitFeedback struct {
 	// have code, compiled after it, which native code then calls, the
 	// caller's code as it is.
 	linked []*closure
-	// keeps is how many keep cells the code uses (ssa.Func.Keeps), and
-	// keepLimit how many the build may number (ssa.KeepFeedback), or 0.
-	keepLimit int
 	// e is the entry being compiled again, whose failed speculations
 	// (jitEntry.failed) are built generic; nil for a first compile.
 	e *jitEntry

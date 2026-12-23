@@ -805,9 +805,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		// one could not find (jitRegInlined).
 		s.regSnapMisses++
 		s.compileBegin()
-		limit := j.rf.fb.keepLimit
 		j.rf, j.asks = r.jitRegFeedbackFor(j.cl, j.p), e.life.reoptAsks
-		j.rf.fb.keepLimit = limit
 		f, err := r.jitSSABuild(jitSiteMiss, &j.w.SSA, j.p, j.rf, j.frameAt)
 		if err != nil {
 			e.refusal = r.jitRefusalOf(j.cl.fn, err)
@@ -825,14 +823,6 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		s.compileEnd()
 	case j.buildErr != nil:
 		e.refusal = r.jitRefusalOf(j.cl.fn, j.buildErr)
-	}
-	if e.refusal == "" && errors.Is(j.err, mir.ErrKeeps) {
-		// As on the spot (jitRegCompile): built again here, its keep cells
-		// limited to the context's.
-		s.compileBegin()
-		j.rf, j.f, j.looped, j.mc, j.err = r.jitRegBuild(j.w, j.cl, j.c, j.p, e, abi.MaxKeeps, j.frameAt)
-		j.asks = e.life.reoptAsks
-		s.compileEnd()
 	}
 	// Marked to be compiled again for what it learned since its feedback
 	// was asked: what the old code met while this was compiled, which the

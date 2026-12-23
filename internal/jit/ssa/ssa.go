@@ -1569,13 +1569,14 @@ type Func struct {
 	// registers, their count in its header (abi.LevelArgc).
 	FrameArgs bool
 	// Keeps counts the keep cells the code uses (OpKeep): before the
-	// backend, each kept value's, or call's result's, a cell of its own,
-	// numbered up to KeepLimit; the backend gives cells whose values are
-	// dead to others (mir's keep cells), and Keeps is then how many the
-	// context's (abi.MaxKeeps) the code uses.
+	// backend, each kept value's, or call's result's, a cell of its own;
+	// the backend gives cells whose values are dead to others (mir's keep
+	// cells), and Keeps is then how many cells of its frame the code uses,
+	// as many as its values live at once need.
 	Keeps int
-	// KeepLimit bounds Keeps before the backend: VirtualKeeps if 0.
-	KeepLimit int
+	// KeepCopies counts, of Keeps, those the optimizations added
+	// (maxKeepCopies).
+	KeepCopies int
 	// Inlined are the closures of the callees the code inlines
 	// (InlineSite's Closure), at every depth, in the order they were
 	// decided.
@@ -2232,20 +2233,15 @@ func (f *Func) String() string {
 	return b.String()
 }
 
-// VirtualKeeps bounds the keep cells a build numbers (Func.Keeps), which the
-// backend fits into the context's abi.MaxKeeps by when each is live: a
-// function of hundreds of calls -- RegExp's runBlock11 -- had its calls past
-// the 256th made by Go at an exit each, though nearly every result was
-// dead at once.
-const VirtualKeeps = 1 << 16
-
-// keepLimit is how many keep cells a build may number (KeepLimit).
-func (f *Func) keepLimit() int {
-	if f.KeepLimit > 0 {
-		return f.KeepLimit
-	}
-	return VirtualKeeps
-}
+// maxKeepCopies bounds the keeps the optimizations add to a function's code
+// (Func.KeepCopies): copies of values live across the stores that may write
+// their cells, each store's its own, which grow with the stores times the
+// values, unlike the build's keeps, one an instruction. What would go past
+// it is left as it was before: a store checks its cell against the values'
+// (storeChecks), a call in tail position leaves its path (joinChecks), a
+// BigInt stays boxed (unboxBigPhis), an object is made where the program
+// makes it (escape.go).
+const maxKeepCopies = 1 << 16
 
 // InlineWork is a call the function inlines, at its program's PC, and the
 // instructions of what it inlines there (Func's InlineWork).

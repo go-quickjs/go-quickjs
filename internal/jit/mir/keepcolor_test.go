@@ -141,8 +141,8 @@ func TestColorKeepsUnwrittenKeepHasNoCell(t *testing.T) {
 	if err := c.colorKeeps(nil, nil, make([]int, f.NumValues()), nil); err != nil {
 		t.Fatal(err)
 	}
-	if f.Keeps != 0 || len(plan.dead) != 0 {
-		t.Errorf("%d cells given, a rehome's dead keeps %v; want none of either", f.Keeps, plan.dead)
+	if f.Keeps != 0 || plan.keeps != 0 {
+		t.Errorf("%d cells given, %d a rehome may empty; want none of either", f.Keeps, plan.keeps)
 	}
 }
 

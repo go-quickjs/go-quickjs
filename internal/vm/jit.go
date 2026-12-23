@@ -431,9 +431,6 @@ type jitTestConfig struct {
 	// inlineLeftNote is leftNote for the frame of an inlined callee's
 	// level, of closure cl (jitRegInlined).
 	inlineLeftNote func(r *Runtime, cl *closure, wb, pc int)
-	// keepLimit, if more than 0, is how many keep cells a compile's calls
-	// may hold (jitFeedback's keepLimit).
-	keepLimit int
 	// compileNote, if set, is called at each compile the runtime asks, of
 	// code for the loop whose header is osrAt or, where it is 0, of the
 	// function's code.

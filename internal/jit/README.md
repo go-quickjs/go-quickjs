@@ -1002,7 +1002,6 @@ speculates nothing: it builds the site generically, or leaves it to Go.
 | `instanceof` of the constructor a global or a captured binding read just before holds, the searches, `parseInt`, BigInts' strings, by the built-in its site's cache holds | `InstanceOf`, `IndexOf`, `ParseInt`, `BigString` |
 | generators a loop's step or a call of `next` resumes natively, learned at the calls of Go that stepped them (`jitRegGenSeen`) | `GenSteps` |
 | a loop's step's iterator's `next` written in script, called natively, and its results' layout, learned at the calls of Go that stepped it (`jitRegStepNextSeen`) | `NativeCalls` |
-| keep cells' limit, after a build that ran out of them (`mir.ErrKeeps`) | `KeepLimit` |
 
 **The feedback dispatcher.** The native handlers come in variants, each a
 dispatch table over the same handlers (`internal/vm/internal/nativegen`,
@@ -4776,10 +4775,10 @@ its operands' first past every register for the interpreter
 **Keep cells.** A value a call of Go answers, a reference the code keeps
 past a call, an object a loop's step or a pool gives -- what the
 collector must see while native code holds it in no slot of the state --
-is in a keep cell (`colorKeeps`, at most `abi.MaxKeeps` at once): the
-frame's slots past its spill slots, `keepBase()+k` past the operands'
-first (`keepDisp`, `Code.KeepBase`, `abi.ExitFrame`'s `KeepBase`), each a
-whole value the code writes both words of, its pointer word with Go's
+is in a keep cell (`colorKeeps`), of which a function's code has as many
+as are live at once: the frame's slots past its spill slots,
+`keepBase()+k` past the operands' first (`keepDisp`, `Code.KeepBase`,
+`abi.ExitFrame`'s `KeepBase`), each a whole value the code writes both words of, its pointer word with Go's
 write barrier while the collector marks. A call of Go names its cell by
 that slot (`abi.GoCallState`'s `Keep`, the context's `GoKeep`, `abi.NoKeep`
 for none), and Go, the native handlers' bridge and comparison and the
@@ -5257,7 +5256,8 @@ reassigns `p` -- is pinned too, a number as well as a reference: a later
 state that names that value in its own register again (`p = a`) takes
 the slot for unchanged and writes nothing there, as an exit does for a
 slot's own value. The same polls empty the keep cells no value
-live there reads (`abi.Rehome`'s `DeadKeeps`, mir's `rehomeDeadKeeps`):
+live there reads (mir's `rehomeDeadKeeps`; `abi.Rehome` lists the cells
+read, `LiveKeeps`, not the others):
 of the cells the allocation gave (`colorKeeps`; a keep no value writes or
 reads, its call dropped with its block by the passes, is given none, and
 names none), those that no value the state does not name is followed back
@@ -8386,10 +8386,7 @@ the runtime's compile scratch (`internal/vm`'s `jitCompileScratch`), slabs
 of chunks whose pointers stay valid for the compile. Placing the code
 copies out what it keeps of the root's lists (`detachScratch`), and the
 compile's end clears every pointer it left (`release`), so that the
-scratch keeps none of the compile's objects alive; a build again within
-the keep cells (`mir.ErrKeeps`) is made on the heap, the first build's
-feedback held until it is done, its links protected as any build's under
-way. A compile made while the scratch is taken, and a compile in the
+scratch keeps none of the compile's objects alive. A compile made while the scratch is taken, and a compile in the
 background, use the heap. A deep addition's chains are arrays of
 `jitAddDepth`, a primitive's chain likewise, and a function's polymorphic
 sites are kept sorted by pc and searched in halves (`jitPolyAt`). What

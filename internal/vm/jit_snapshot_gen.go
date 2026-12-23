@@ -14,7 +14,6 @@ const (
 	snapBigIntWide
 	snapBigIntFailed
 	snapInlineExit
-	snapKeepLimit
 	snapCreatePool
 	snapStringRead
 	snapTypedRead
@@ -76,10 +75,10 @@ const (
 )
 
 // jitSnapAtPC says which methods' argument is a PC.
-var jitSnapAtPC = [...]bool{true, true, true, true, true, false, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, true, true, true, true, true, true, true, true, false, false, false, true, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, true, false}
+var jitSnapAtPC = [...]bool{true, true, true, true, true, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, true, true, true, true, true, true, true, true, false, false, false, true, false, false, false, false, false, true, true, true, true, true, true, true, true, true, true, false, false, false, false, true, false}
 
 // jitSnapNames are the methods' names, by jitSnapMethod.
-var jitSnapNames = [...]string{"ArgumentsRead", "BigInt", "BigIntWide", "BigIntFailed", "InlineExit", "KeepLimit", "CreatePool", "StringRead", "TypedRead", "TypedBigRead", "KeyedRead", "KeyedWrite", "UpvalueTyped", "KeyedStore", "Property", "StringProperty", "Accessor", "Global", "CallShape", "CalledClosure", "StringCell", "StringContent", "BigIntCell", "Generic", "Resumed", "EntryGeneric", "Inline", "InlineTargets", "GoCalls", "NativeCalls", "BigIntSole", "Leaf", "ViaLeaf", "CharCode", "Substring", "FromCharCode", "Intrinsic", "Literal", "Define", "LeafKind", "ArrayProtos", "GenNext", "GenSteps", "HasCache", "KeyAtoms", "MapNexts", "TypeofCells", "WalkedCloseCell", "TypedKind", "FrameMade", "Frequency", "Operands", "ForEach", "InstanceOf", "IndexOf", "ParseInt", "BigString", "Closure", "CellsPool", "PureBody", "ExecReuse", "Heap", "RawMath", "VirtualRoot"}
+var jitSnapNames = [...]string{"ArgumentsRead", "BigInt", "BigIntWide", "BigIntFailed", "InlineExit", "CreatePool", "StringRead", "TypedRead", "TypedBigRead", "KeyedRead", "KeyedWrite", "UpvalueTyped", "KeyedStore", "Property", "StringProperty", "Accessor", "Global", "CallShape", "CalledClosure", "StringCell", "StringContent", "BigIntCell", "Generic", "Resumed", "EntryGeneric", "Inline", "InlineTargets", "GoCalls", "NativeCalls", "BigIntSole", "Leaf", "ViaLeaf", "CharCode", "Substring", "FromCharCode", "Intrinsic", "Literal", "Define", "LeafKind", "ArrayProtos", "GenNext", "GenSteps", "HasCache", "KeyAtoms", "MapNexts", "TypeofCells", "WalkedCloseCell", "TypedKind", "FrameMade", "Frequency", "Operands", "ForEach", "InstanceOf", "IndexOf", "ParseInt", "BigString", "Closure", "CellsPool", "PureBody", "ExecReuse", "Heap", "RawMath", "VirtualRoot"}
 
 // jitRegSnapStatePC are the methods the build asks by a state's PC, which
 // in a register program is a register pc, not an instruction's (Resumed and
@@ -110,10 +109,6 @@ type jitSnapAnsBigIntFailed struct {
 
 type jitSnapAnsInlineExit struct {
 	r0 bool
-}
-
-type jitSnapAnsKeepLimit struct {
-	r0 int
 }
 
 type jitSnapAnsCreatePool struct {
@@ -441,7 +436,6 @@ type jitSnapAnswers struct {
 	BigIntWide      jitSnapTable[jitSnapAnsBigIntWide]
 	BigIntFailed    jitSnapTable[jitSnapAnsBigIntFailed]
 	InlineExit      jitSnapTable[jitSnapAnsInlineExit]
-	KeepLimit       jitSnapTable[jitSnapAnsKeepLimit]
 	CreatePool      jitSnapTable[jitSnapAnsCreatePool]
 	StringRead      jitSnapTable[jitSnapAnsStringRead]
 	TypedRead       jitSnapTable[jitSnapAnsTypedRead]
@@ -509,7 +503,6 @@ func (a *jitSnapAnswers) seal() {
 	a.BigIntWide.seal()
 	a.BigIntFailed.seal()
 	a.InlineExit.seal()
-	a.KeepLimit.seal()
 	a.CreatePool.seal()
 	a.StringRead.seal()
 	a.TypedRead.seal()
@@ -578,7 +571,6 @@ func (a *jitSnapAnswers) answered() int {
 		a.BigIntWide.answered() +
 		a.BigIntFailed.answered() +
 		a.InlineExit.answered() +
-		a.KeepLimit.answered() +
 		a.CreatePool.answered() +
 		a.StringRead.answered() +
 		a.TypedRead.answered() +
@@ -746,20 +738,6 @@ func (q *jitRegSnapshot) InlineExit(pc int) (r0 bool) {
 	}
 	if e == nil || !e.answered {
 		q.s.absent(snapInlineExit, int64(pc))
-		return
-	}
-	r0 = e.v.r0
-	return r0
-}
-
-func (q *jitRegSnapshot) KeepLimit() (r0 int) {
-	q.s.ready()
-	e := q.s.a.KeepLimit.find(0)
-	if e != nil && e.eff != 0 {
-		q.s.used(e.eff)
-	}
-	if e == nil || !e.answered {
-		q.s.absent(snapKeepLimit, 0)
 		return
 	}
 	r0 = e.v.r0
@@ -1633,15 +1611,6 @@ func (q *jitRegSnapshot) VirtualRoot(pool uintptr) (r0 uintptr, r1 uintptr, r2 b
 
 // askOnceReg asks fb the questions of no argument.
 func (s *jitSnapshot) askOnceReg(fb *jitRegFeedback) {
-	if jitSnapDerived&(1<<snapKeepLimit) == 0 {
-		before := s.begin(fb.fb)
-		r0 := fb.KeepLimit()
-		eff := s.end(fb.fb, before)
-		if h := fb.fb.r.jitTest.snapAsked; h != nil {
-			h(s, snapKeepLimit, 0, true, []any{r0})
-		}
-		s.a.KeepLimit.put(0, eff, true, jitSnapAnsKeepLimit{r0: r0})
-	}
 	if jitSnapDerived&(1<<snapGoCalls) == 0 {
 		before := s.begin(fb.fb)
 		r0 := fb.GoCalls()
@@ -2436,7 +2405,6 @@ const jitRegSnapMethods uint64 = 0 |
 	1<<snapBigIntWide |
 	1<<snapBigIntFailed |
 	1<<snapInlineExit |
-	1<<snapKeepLimit |
 	1<<snapCreatePool |
 	1<<snapStringRead |
 	1<<snapTypedRead |

@@ -732,15 +732,15 @@ type rehomeEntry struct {
 }
 
 // emptyKeeps empties, of the keep cells the compile found no value live
-// at the poll reads unless a value of the header's state does (h's
-// DeadKeeps), those no slot of the state takes its reference from now --
-// a loop-carried result not made yet names, through its shadow phi, a
-// cell another keep was given before, which still holds what that keep
+// at the poll reads unless a value of the header's state does (h's Keeps
+// but its LiveKeeps), those no slot of the state takes its reference from
+// now -- a loop-carried result not made yet names, through its shadow phi,
+// a cell another keep was given before, which still holds what that keep
 // put there -- with Go's write barrier, and returns how many it emptied.
 // Without the state's description, none.
 func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) {
 	d := h.Desc
-	if len(h.DeadKeeps) == 0 || d == nil || d.InlineN != 0 {
+	if int(h.Keeps) <= len(h.LiveKeeps) || d == nil || d.InlineN != 0 {
 		return 0
 	}
 	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack, snap: true}
@@ -750,10 +750,19 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 			srcs = append(srcs, uintptr(f.word(e.Shadow)))
 		}
 	})
+	slices.Sort(srcs)
 	s.keepSources = srcs
-	for _, k := range h.DeadKeeps {
-		cell := ctx.KeepAt(int(d.Frame.KeepBase) + int(k))
-		if int(k) >= abi.MaxKeeps || cell.Ref == nil || slices.Contains(srcs, uintptr(unsafe.Pointer(cell))) {
+	live := h.LiveKeeps
+	for k := range int(h.Keeps) {
+		if len(live) != 0 && int(live[0]) == k {
+			live = live[1:]
+			continue
+		}
+		cell := ctx.KeepAt(int(d.Frame.KeepBase) + k)
+		if cell.Ref == nil {
+			continue
+		}
+		if _, read := slices.BinarySearch(srcs, uintptr(unsafe.Pointer(cell))); read {
 			continue
 		}
 		*cell = abi.Slot{}
@@ -776,8 +785,8 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 // which may be an object's nothing else reaches, is read no more; where
 // such a register cannot be written and its source is no slot of the VM's
 // stack nor a cell of the context, nothing is written at all. It empties
-// the keep cells the compile found no value live at the poll reads (h's
-// DeadKeeps) first, whatever else it writes. It returns how many
+// the keep cells the compile found no value live at the poll reads
+// (emptyKeeps) first, whatever else it writes. It returns how many
 // registers and cells it wrote.
 //
 // Native code keeps a reference in the slot that held it when the code was

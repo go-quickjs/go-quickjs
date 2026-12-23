@@ -2245,12 +2245,11 @@ func TestSSANativeStores(t *testing.T) {
 	}
 }
 
-// A store that more references read from cells are live across than keep
-// cells are left for (abi.MaxKeeps) keeps none, and leaves itself to Go
-// where it would write a cell one was read from (ssa's storeChecks): here a
-// guard after them names 50 reads of the cell six stores write, the reads
+// Many references read from cells live across stores that may write them:
+// a guard after them names 50 reads of the cell six stores write, the reads
 // merged after each store into values of their own (300 cells' worth).
-func TestSSANativeStoresPastTheKeeps(t *testing.T) {
+func TestSSANativeStoresOverManyReads(t *testing.T) {
+	t.Parallel()
 	cached := ssa.PropertySite{Key: 10, Shape: testShapes[0].shape, Index: 0}
 	const reads, stores = 50, 6
 	p := &ir.Program{Locals: reads + 4}
@@ -2277,9 +2276,6 @@ func TestSSANativeStoresPastTheKeeps(t *testing.T) {
 		t.Fatalf("compile: %v", err)
 	}
 	defer c.code.Close()
-	if c.f.Keeps > abi.MaxKeeps {
-		t.Fatalf("%d keeps, past abi.MaxKeeps's %d", c.f.Keeps, abi.MaxKeeps)
-	}
 	checks := 0
 	for _, b := range c.f.Blocks {
 		for _, v := range b.Values {
@@ -2315,8 +2311,8 @@ func TestSSANativeStoresPastTheKeeps(t *testing.T) {
 	}
 }
 
-// A function keeps up to abi.MaxKeeps values read from cells across the
-// stores that may write them: here 80 reads across one store of the cell
+// A function keeps the values read from cells across the stores that may
+// write them: here 80 reads across one store of the cell
 // are all kept, past the 64 there were. Crypto's bnModPow, whose calls are
 // stores of any cell, left every call to Go for want of them. Each read is
 // of a receiver of its own slot, so that the facts' walk, which finds a

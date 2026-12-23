@@ -116,7 +116,6 @@ type Workspace struct {
 	rehomeReached []int32
 	rehomeStack   []*ssa.Value
 	rehomeSlots   []abi.ExitSlot
-	rehomeDead    []uint16
 	// Each code generator's assembler and tables, including arm64's
 	// buffer for encoding its instruction words as little-endian bytes:
 	// its budget stubs' maps (compiler's budgetStubs, budgetReal), made at
@@ -271,7 +270,7 @@ func (w *Workspace) Bytes() int {
 	n += (len(w.amd64.stubs) + len(w.arm64.stubs)) * int(unsafe.Sizeof(stubKey{})+unsafe.Sizeof(amd64.Label(0)))
 	n += len(w.exitWords) * 12
 	n += capBytes(w.exitSlotsBuf) + capBytes(w.exitTreeBuf) + capBytes(w.exitKidsBuf) + capBytes(w.exitWordsBuf) + capBytes(w.exitHeadBuf) + capBytes(w.exitNextBuf) + capBytes(w.exitInlHeadBuf) + capBytes(w.exitInlRunsBuf) + capBytes(w.exitInlinesBuf)
-	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.shadowSeen) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.rehomeDead) + capBytes(w.slotNodes)
+	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.shadowSeen) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.slotNodes)
 	return n
 }
 
@@ -354,7 +353,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 		w.exitKidsBuf = nil
 		w.exitInlinesBuf = nil
 		w.goCallsBuf, w.callsBuf, w.cellsBuf, w.shadowSeen = nil, nil, nil, nil
-		w.rehomesBuf, w.rehomeRewire, w.rehomePinned, w.rehomeReached, w.rehomeStack, w.rehomeSlots, w.rehomeDead = nil, nil, nil, nil, nil, nil, nil
+		w.rehomesBuf, w.rehomeRewire, w.rehomePinned, w.rehomeReached, w.rehomeStack, w.rehomeSlots = nil, nil, nil, nil, nil, nil
 		w.slotNodes = nil
 		w.rangesBuf, w.rangesUsed = nil, 0
 		w.amd64.a, w.amd64.labels, w.amd64.stubs, w.amd64.budgetStubs, w.amd64.budgetReal, w.amd64.stubFor, w.amd64.cold, w.amd64.coldItems, w.amd64.coldKeeps, w.amd64.keeping, w.amd64.pool, w.amd64.poolTab = amd64.Asm{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil

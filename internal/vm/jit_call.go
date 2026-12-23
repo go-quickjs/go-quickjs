@@ -11,7 +11,6 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
-	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -4569,43 +4568,6 @@ func (r *Runtime) jitRegCodeRan(cl *closure, l *jitEntry) bool {
 		calls += k.in
 	}
 	return calls >= jitRunsSeen
-}
-
-// KeepLimit is ssa.KeepFeedback's: the build's keep cells' limit, 0 for the
-// default (ssa.VirtualKeeps): abi.MaxKeeps for a build again of code whose
-// keep cells live at once were more than the context has (mir.ErrKeeps,
-// jitRegBuild).
-func (f *jitRegFeedback) KeepLimit() int { return f.fb.keepLimit }
-
-// jitRegBuild builds cl's register code c lowered to p, from its feedback
-// asked now, with its keep cells limited to keepLimit (KeepLimit), its
-// entry kept at frameAt (ssa.Func's FrameAt), the code e's (ssa.Func's
-// Self), into w's workspaces: its
-// feedback, its SSA, its loops' headers and the backend's code, or why it
-// refused.
-func (r *Runtime) jitRegBuild(w *jit.Workspace, cl *closure, c *regCode, p *ir.Program, e *jitRegEntry, keepLimit, frameAt int) (*jitRegFeedback, *ssa.Func, map[uint32]bool, *mir.Code, error) {
-	rf := r.jitRegFeedbackFor(cl, p)
-	rf.fb.keepLimit = keepLimit
-	if t := mir.Timing; t != nil {
-		t.Start()
-	}
-	f, err := r.jitSSABuild(jitSiteKeeps, &w.SSA, p, rf, frameAt)
-	if err != nil {
-		return rf, nil, nil, nil, err
-	}
-	f.CheckPasses = r.jitTest.ssaChecked
-	f.Self, f.RegCode = r.jit.regSelfTake(e), uintptr(c.code)
-	looped := jitRegShape(f, p, cl, c)
-	jitRegLap(mir.PhaseBuild)
-	if err := r.jitSSAOptimize(jitSiteKeeps, f); err != nil {
-		return rf, nil, nil, nil, err
-	}
-	jitRegLap(mir.PhaseOptimize)
-	if o := r.jitTest.ssaOptimized; o != nil {
-		o(cl.fn, f)
-	}
-	mc, err := mir.CompileWith(&w.MIR, f, r.jit.enc, r.jit.opts)
-	return rf, f, looped, mc, err
 }
 
 // jitRegWindowOf is where the window of f, running c, is in the VM's stack.

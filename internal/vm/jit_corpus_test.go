@@ -238,7 +238,7 @@ func (r *Runtime) jitRegCorpusPhases(cl *closure, c *regCode, p *ir.Program, pha
 	mir.CompileWith(&w.MIR, f, r.jit.enc, r.jit.opts)
 }
 
-// jitRegCorpusBuild is jitRegBuild's build: the register feedback, and
+// jitRegCorpusBuild is jitRegCompile's build: the register feedback, and
 // the register frame's shape.
 func jitRegCorpusBuild(w *jit.Workspace, r *Runtime, cl *closure, c *regCode, p *ir.Program) (*ssa.Func, error) {
 	rf := r.jitRegFeedbackFor(cl, p)

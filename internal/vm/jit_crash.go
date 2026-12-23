@@ -45,8 +45,7 @@ func (r *Runtime) JITCrashes() (int, []JITCrash) {
 }
 
 // jitSSABuild is ssa.BuildInAt on the runtime's goroutine -- a compile on
-// the spot, a build again with fewer keep cells (jitRegBuild), a
-// snapshot's miss built anew -- a panic of the build's a crash
+// the spot, a snapshot's miss built anew -- a panic of the build's a crash
 // (crash.Of) as its error, which the compile's refusal notes
 // (jitRefusalOf): counted, a refusal outside a test, panicked with in a
 // test's runtime. A worker's compile recovers its own
@@ -54,7 +53,7 @@ func (r *Runtime) JITCrashes() (int, []JITCrash) {
 // host's call.
 //
 // site names which of those it is, for the package's tests'
-// jitTestConfig's ssaCrash: jitSiteSpot, jitSiteKeeps, jitSiteMiss.
+// jitTestConfig's ssaCrash: jitSiteSpot, jitSiteMiss.
 func (r *Runtime) jitSSABuild(site int, w *ssa.Workspace, p *ir.Program, fb ssa.Feedback, at int) (f *ssa.Func, err error) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -74,12 +73,10 @@ func (r *Runtime) jitSSABuild(site int, w *ssa.Workspace, p *ir.Program, fb ssa.
 }
 
 // The places on the runtime's goroutine that build and optimize the SSA
-// (jitSSABuild): a compile on the spot (jitRegCompile), a build again
-// with fewer keep cells (jitRegBuild), a snapshot's miss built anew
-// (jitRegInstall's).
+// (jitSSABuild): a compile on the spot (jitRegCompile), a snapshot's
+// miss built anew (jitRegInstall's).
 const (
 	jitSiteSpot = iota
-	jitSiteKeeps
 	jitSiteMiss
 )
 

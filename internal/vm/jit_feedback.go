@@ -92,7 +92,7 @@ func (r *Runtime) jitRegFeedbackOf(cl *closure) *jitRegFeedback {
 	}
 	// Not made with jitRegFeedbackWith: the code keeps its jitFeedback
 	// (jitRegEntry's keep), which is to keep none of what this asked.
-	fb := &jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl)), keepLimit: r.jitTest.keepLimit}
+	fb := &jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl))}
 	return &jitRegFeedback{fb: fb, rc: cl.fn.RegCode()}
 }
 

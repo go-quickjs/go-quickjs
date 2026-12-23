@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"testing"
 	"weak"
 )
@@ -15,8 +16,9 @@ import (
 // carried does so too, and makes in the loop's middle a result the loop
 // carries to its end, whose cell may be the one the dropped result had.
 // numbers passes its call's result on to another and drops it, its loop
-// one of numbers alone, whose polls have no register to write.
-const rehomeKeepSetup = `
+// one of numbers alone, whose polls have no register to write. crowded
+// drops one past the cells of 300 it keeps to its end.
+var rehomeKeepSetup = `
 	function dropped(n) {
 		let a = big(), s = a.length, alive = 'none'
 		a = null
@@ -43,7 +45,28 @@ const rehomeKeepSetup = `
 			if (i === n - 1) note()
 		}
 		return noted() + ':' + s
+	}
+	function crowded(n) {
+		` + rehomeKeepLines(300, `const k%[1]d = tag(%[1]d)`) + `
+		let a = big(), s = a.length, alive = 'none'
+		a = null
+		for (let i = 0; i < n; i++) {
+			s += i
+			if (i === n - 1) alive = check()
+		}
+		let keys = ''
+		` + rehomeKeepLines(300, `keys += k%[1]d`) + `
+		return alive + ':' + s + keys
 	}`
+
+// rehomeKeepLines are n lines of format, each given its number.
+func rehomeKeepLines(n int, format string) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, format+"\n", i)
+	}
+	return b.String()
+}
 
 // rehomeKeepRuntime is a runtime that has run rehomeKeepSetup, its JIT at
 // the runtime's own thresholds, polling every 64 back edges and bringing
@@ -99,7 +122,7 @@ func rehomeKeepRuntime(t *testing.T, jit, noRehome bool) *Runtime {
 }
 
 // A keep cell no value live at a loop's poll reads is emptied there, at
-// the polls that bring the frame up to date (abi.Rehome's DeadKeeps): the
+// the polls that bring the frame up to date (abi.Rehome's Keeps): the
 // result of a call native code made before the loop, dropped once read,
 // had stayed in its keep cell -- the call's cell, which native code
 // writes and nothing clears -- for as long as the loop ran natively. Here
@@ -107,7 +130,8 @@ func rehomeKeepRuntime(t *testing.T, jit, noRehome bool) *Runtime {
 // that enters the code at its start, with the JIT as without it; with the
 // polls writing nothing it stays alive. So too where the loop has only
 // numbers, whose polls have no register to write: big's array, passed to
-// consume and dropped, had stayed in big's call's cell to the loop's end.
+// consume and dropped, had stayed in big's call's cell to the loop's end;
+// and where its cell is past 300 others the loop keeps.
 // Each answer is the interpreter's, the collector idle and marking.
 func TestJITRehomeEmptiesDeadKeepCells(t *testing.T) {
 	if !jitSSABackend {
@@ -131,7 +155,7 @@ func testRehomeEmptiesDeadKeepCells(t *testing.T) {
 	want := rehomeKeepRuntime(t, false, false)
 	r := rehomeKeepRuntime(t, true, false)
 	off := rehomeKeepRuntime(t, true, true)
-	for _, fn := range []string{"dropped", "numbers"} {
+	for _, fn := range []string{"dropped", "numbers", "crowded"} {
 		src := `''+` + fn + `(200000)`
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {

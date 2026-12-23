@@ -592,8 +592,7 @@ func TestJITCompileLinear(t *testing.T) {
 	// Objects alive at once, more than an exit's records have room for:
 	// their analysis walks as many times at 200 as at 25. Its sizes are
 	// its own, under the slots past which every object is made at once
-	// (abi.MaxRecords) and the keep cells a compile has (abi.MaxKeeps),
-	// and its measure the walks alone: each walk names every object left
+	// (abi.MaxRecords), and its measure the walks alone: each walk names every object left
 	// unmade at every state that names it, which in this shape is the
 	// objects times the states.
 	t.Run("objects", func(t *testing.T) {

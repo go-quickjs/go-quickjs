@@ -744,11 +744,11 @@ left in anything native code touches.
   write barrier and the marking rule") -- `storeRef`'s call into Go while
   Go marks, the shading cases, `byMarking`'s second copy of a path and
   `genMakeMarking`, `TestJITSameWorkWhileMarking`'s breach list; the keep
-  cells as the collector's view, `KeepLimit` and `mir.ErrKeeps`, and with
-  a non-moving heap the reloads of references after calls; every Go
-  pointer in native code, Go objects being reached by handle. In mir that
-  is about 200 references to the marking machinery and 350 to keeps, in
-  13 files, and ssa's keep pass goes with them.
+  cells as the collector's view, and with a non-moving heap the reloads of
+  references after calls; every Go pointer in native code, Go objects
+  being reached by handle. In mir that is about 200 references to the
+  marking machinery and 350 to keeps, in 13 files, and ssa's keep pass
+  goes with them.
 - *Added:* a barrier of our own, generational, always on and inline, a
   few instructions at every reference store; root maps at safepoints,
   conservative scanning covering only values held in registers across one

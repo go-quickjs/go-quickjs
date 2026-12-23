@@ -127,12 +127,11 @@ type PeelCounts struct {
 	// Inner is loops with a loop inside them, their own or a callee's;
 	// Resumable, loops that suspend; Empty, loops of their back edge
 	// alone; Entered, loops entered from outside past their header;
-	// Large, loops of peelSize or more; Keeps, frames whose loops a build
-	// with its keep cells limited did not peel; Unguarded, loops planned
+	// Large, loops of peelSize or more; Unguarded, loops planned
 	// peeled whose own blocks, filled, had no guard of a value defined
 	// outside them on every turn (decidePeel), which a copy would take
 	// out of the loop, and whose copy was dropped.
-	Inner, Resumable, Empty, Entered, Large, Keeps, Unguarded int
+	Inner, Resumable, Empty, Entered, Large, Unguarded int
 }
 
 // PeelMode says which loops a build peels: a test's switch, its
@@ -204,13 +203,6 @@ func (b *builder) peelLoops(fr *frame, blockAt []*Block, inlined map[int]*frame)
 		if end[pc] != 0 {
 			at = pc
 		}
-	}
-	if b.f.KeepLimit > 0 {
-		// A build again with its keep cells limited, after more were live
-		// at once than the context has: a copy's would be more
-		// (keepsApart).
-		b.f.Peel.Keeps++
-		return
 	}
 	root := fr == b.root
 	for h := 0; h < n; h++ {
@@ -738,12 +730,10 @@ func (b *builder) keepsApart() {
 // exit in it writes the loop's slots at its index, and Go goes on from
 // there, as from any turn's. A callback with a loop in it, which makes the
 // loop no leaf, or of peelSize bytes or more with the callees inlined in
-// it, is not peeled, nor one in a build with its keep cells limited
-// (keepsApart).
+// it, is not peeled.
 func (b *builder) peelForEach(blk, cont *Block, fr *frame, from, n *Value, turn func(*Block, *Value, *frame) *Block) {
 	f, c := b.f, &b.f.Peel
-	if f.KeepLimit > 0 {
-		c.Keeps++
+	if f.ws != nil && f.ws.Peel == PeelNone {
 		return
 	}
 	bytes, loops := calleeBytes(fr)

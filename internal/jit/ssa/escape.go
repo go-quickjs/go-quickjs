@@ -2092,9 +2092,9 @@ func (e *escaper) materialize(v *Value, objs []*virtual, cur []*vstate) {
 		if e.points == nil {
 			e.points = map[[2]int]*matPoint{}
 		}
-		if f.Keeps+e.makings >= f.keepLimit() {
-			// Past the keep cells: each making takes one, numbered when
-			// it is made (makeAt).
+		if f.KeepCopies+e.makings >= maxKeepCopies {
+			// Past the keeps it may add: each making takes one, numbered
+			// when it is made (makeAt).
 			e.escape(o)
 			continue
 		}
@@ -3511,6 +3511,7 @@ func (e *escaper) makeAt(b *Block, v *Value, mp *matPoint) []*Value {
 	}
 	call.Index = f.Keeps
 	f.Keeps++
+	f.KeepCopies++
 	cell := f.slot()
 	cell.Op, cell.Type, cell.Block, cell.Args = OpCallCell, Source, b, f.refsOf(1)
 	cell.Args[0] = call

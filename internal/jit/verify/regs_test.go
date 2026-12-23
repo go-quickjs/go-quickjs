@@ -282,7 +282,7 @@ func regConstOperand(p *ir.Program, pc, slot int) (float64, bool) {
 
 // osrBuilds are p's code for each of its loops, compiled apart and entered
 // at its header alone (ssa.BuildInAt), as the VM compiles it for a frame
-// waiting there (its jitRegBuild with a frameAt): a function's own code has
+// waiting there (its jitRegCompile with a frameAt): a function's own code has
 // no entry at its loops' headers, and what it does not reach before its
 // first exit -- a loop past a constant Go makes -- only that code runs
 // natively.

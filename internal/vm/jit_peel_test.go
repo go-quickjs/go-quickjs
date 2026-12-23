@@ -796,8 +796,7 @@ func firstInlineCallee(blk *ssa.Block) uintptr {
 // the depth of the frames around it: the loops holding it are not peeled,
 // so no callee is planned again for a copy and its loop peeled in both.
 // Every inlined loop is built: the compile's values and its code are at
-// most twice those of the build that peels nothing (its keep cells
-// limited, as a rebuild's are). Each answer is the interpreter's.
+// most twice those of the build that peels nothing (ssa.PeelNone). Each answer is the interpreter's.
 func TestJITPeelsInlinedLeafLoopsOnce(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -831,17 +830,13 @@ func TestJITPeelsInlinedLeafLoopsOnce(t *testing.T) {
 		}
 		var values, code [2]int
 		var peel ssa.PeelCounts
-		for k, limited := range []bool{false, true} {
-			fb := r.jitRegFeedbackFor(cl, e.p)
-			if limited {
-				fb.fb.keepLimit = ssa.VirtualKeeps
-			}
-			f, err := ssa.BuildWith(e.p, fb)
+		for k, mode := range []ssa.PeelMode{ssa.PeelPlanned, ssa.PeelNone} {
+			f, err := ssa.BuildIn(&ssa.Workspace{Peel: mode}, e.p, r.jitRegFeedbackFor(cl, e.p))
 			if err != nil {
 				t.Fatal(err)
 			}
 			jitRegShape(f, e.p, cl, cl.reg)
-			if !limited {
+			if mode == ssa.PeelPlanned {
 				peel = f.Peel
 			}
 			values[k] = f.NumValues()
