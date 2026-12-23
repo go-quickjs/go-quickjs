@@ -3215,7 +3215,9 @@ func allocOnly(v *Value) bool {
 		// (the VM's newWeakMapRefs), and an exec that makes its
 		// last array again (Reuse), which writes that array's elements
 		// and its input: one a value used after it may have been read
-		// from.
+		// from. Any other leaf (GoLeaf) writes no value of its receiver's
+		// or its arguments' but a RegExp's lastIndex, a number over a
+		// number: a leaf that would write more has to be counted here.
 		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet) {
 			return false
 		}

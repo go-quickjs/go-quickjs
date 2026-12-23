@@ -5212,7 +5212,12 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   for every element's cell, as a pop is (ssa's `movesElements`): with no
   room it moves the array's elements to new memory, and the array holds
   the old one no longer, so `t = a[i]; b.push(u)` keeps `t` if it is used
-  after, `b` being perhaps `a`. The holders are
+  after, `b` being perhaps `a`. A leaf's call (`ssa.GoLeaf`) writes no cell
+  of what it is given, so what was read before it is not kept for it (ssa's
+  `allocOnly`), but for `WeakMap.prototype.set`, whose key gets a property
+  of its own (`LeafWeakMapSet`), and an exec that makes its last array
+  again; a RegExp's `lastIndex` a leaf writes only where a number is there
+  already, which has no pointer to lose, its check refusing any other. The holders are
   found once for a compile's pass, not for each value at each store:
   mir gathers the cells a keep cell may hold as it finds the uses
   (`heldCells`) and colors from them, and the SSA's passes find the

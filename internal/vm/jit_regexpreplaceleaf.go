@@ -30,9 +30,10 @@ import (
 // a function, which is called, never is. Its check passes where that
 // replace would throw nothing: the string it makes is shorter than a
 // string's limit -- each match's replacement at most the template, each $
-// in it the subject, as regexpReplaceDead bounds it -- and lastIndex,
-// which a match that is not global reads, is a number, which ToLength
-// converts calling nothing. It makes the matches, lastIndex and the legacy
+// in it the subject, as regexpReplaceDead bounds it -- and lastIndex is a
+// number, which ToLength converts calling nothing for a match that is not
+// global, and which a global one's write replaces with no pointer lost
+// (check). It makes the matches, lastIndex and the legacy
 // statics as the replace does, its matches collected without exec's frame
 // and without making an error: where a match runs out of its step budget,
 // the leaf errs with nothing made (errRegExpLeafAgain), having written at
@@ -291,9 +292,13 @@ func jitReplaceLeafForm[_ any](r *Runtime, st *abi.GoCallState, fd *funcData, fi
 }
 
 // check is the leaf's check: this a string, the arguments a RegExp the
-// built-in replaces directly (replaceDirect) -- its lastIndex a number
-// where the RegExp is not global -- and a string whose replacements cannot
-// make a string too long to be one.
+// built-in replaces directly (replaceDirect), its lastIndex a number, and a
+// string whose replacements cannot make a string too long to be one. A
+// global RegExp's lastIndex the replace does not read, but writes: the
+// compiler takes a leaf's call to write no cell (ssa's allocOnly), so a
+// string or an object there, which native code may have read before the
+// call and read the pointer of again after it, is for the call with a frame
+// to write over. A number written over a number changes no pointer.
 func (l *jitReplaceLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	if r.Realm.rx == nil {
 		r.jitRegExpEnsure()
@@ -301,8 +306,7 @@ func (l *jitReplaceLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 	if !this.IsString() || len(args) < 2 || !args[0].IsObject() || !args[1].IsString() {
 		return false
 	}
-	fl, ok := r.replaceDirect(args[0])
-	if !ok || fl&regexp.FlagGlobal == 0 && !args[0].Object().vals()[0].IsNumber() {
+	if _, ok := r.replaceDirect(args[0]); !ok || !args[0].Object().vals()[0].IsNumber() {
 		return false
 	}
 	n, tv := int64(this.String().length), args[1].String()

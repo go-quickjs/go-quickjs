@@ -812,13 +812,11 @@ func (jitMatchLeaf[_]) check(r *Runtime, this Value, args []Value) bool {
 		return false
 	}
 	o := args[0].Object()
-	if fl&regexp.FlagGlobal != 0 {
-		return o.shape.keys[0].flags&propWritable != 0
-	}
 	if !o.vals()[0].IsNumber() {
+		// A global match writes over it (jitReplaceLeaf's check).
 		return false
 	}
-	return fl&regexp.FlagSticky == 0 || o.shape.keys[0].flags&propWritable != 0
+	return fl&(regexp.FlagGlobal|regexp.FlagSticky) == 0 || o.shape.keys[0].flags&propWritable != 0
 }
 
 func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, error) {
