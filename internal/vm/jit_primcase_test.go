@@ -150,7 +150,7 @@ func TestJITPrimitiveCaseReplaced(t *testing.T) {
 func jitCollectionsForTest(r *Runtime) [2]uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	return [2]uint64{uint64(m.NumGC), r.jit.megaGC}
+	return [2]uint64{uint64(m.NumGC), r.jit.flushGC}
 }
 
 // A primitive's method that a prototype of its prototype has -- a

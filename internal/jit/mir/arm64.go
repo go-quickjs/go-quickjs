@@ -11736,6 +11736,7 @@ func (c *a64Compiler) keyedHas(v *ssa.Value, slow arm64.Label) {
 		c.a.ShiftImm(arm64.Lsr, a64A, a64A, 64-abi.HasCacheBits+abi.HasCacheWaysLog, true)
 		c.a.ShiftImm(arm64.Lsl, a64A, a64A, hasEntryShift+abi.HasCacheWaysLog, true)
 		c.movImm(a64D, uint64(c.f.HasCache))
+		c.a.Load(a64D, a64D, 0)
 		c.a.Op(arm64.Add, a64A, a64A, a64D, true)
 		hit := c.a.NewLabel()
 		for way := range abi.HasCacheWays {

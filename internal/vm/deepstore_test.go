@@ -56,8 +56,20 @@ func TestDeepStoreFollowsTheChain(t *testing.T) {
 		out.join(', ')`
 	const want = "plain:own, plain again:own, setter:none, setter calls 40, setter gone:own, read-only:TypeError, " +
 		"read-only gone:own, chain replaced:none, setter calls 80, chain back:own, non-extensible:TypeError"
-	r := newTestRuntime(t, Config{})
-	v, err := r.Run(compileForTest(t, src))
+	var r *Runtime
+	var v Value
+	var err error
+	for {
+		// Again in a runtime of its own where a collection ended the caches
+		// before the look.
+		e := gcEpoch.Load()
+		r = newTestRuntime(t, Config{})
+		v, err = r.Run(compileForTest(t, src))
+		if r.turnCachesBack(); gcEpoch.Load() == e {
+			break
+		}
+		r.Close()
+	}
 	var counts string
 	if err == nil && r.deep != nil {
 		n := 0

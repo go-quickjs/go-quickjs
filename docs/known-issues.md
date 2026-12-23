@@ -914,6 +914,29 @@ Paths are relative to this repository; `go-intl:` paths are in
   had after 64 MB. Tests: `TestTypedArrayIterableSources`,
   `TestTypedArrayFromEndlessIterable`, `TestTypedArraySourceAcrossChunks`.
 
+### KI-107 A shared function's own caches keep requests that have finished
+- **Where:** a site's own cache entries (`propCache`, `propPoly` in
+  `internal/vm`), and code compiled for the layouts they name.
+- **Effect:** an entry holds a layout and its prototypes, whose methods hold
+  what they captured. Where a host's requests each make a class and pass an
+  object of it to a shared function, each site of the function keeps the
+  four layouts it met before it gave up, for as long as the function lives,
+  whether it runs again or not: 4 finished requests a function without the
+  JIT, and up to 6 with it. 200 functions that serve every request hold the
+  same few, 200 that serve requests of their own 804 without the JIT and 970
+  with it. V8's feedback holds its layouts weakly and so keeps none. A host
+  that only calls functions (`Value.Call`) and never runs a script or drains
+  the jobs also keeps what its last call left in the call caches, until a
+  turn ends; one that reads a property whose getter fills the realm's caches
+  keeps those until then.
+- **Repro:** a function that calls `o.m(o.a)` three times, given objects of a
+  class made for each call whose `m` captures an object, and a `WeakRef` to
+  each: `TestRequestsLetGo` and `TestJITRequestsLetGo` pin how many stay.
+- **Expected:** none past a collection.
+- **Status:** open, bounded by the sites. The caches shared by sites, which
+  had kept the last thousand requests, let go of theirs
+  (`internal/vm/realm_caches.go`).
+
 ## P2: wrong results
 
 ### KI-29 Generator and async frames skip part of a call's setup

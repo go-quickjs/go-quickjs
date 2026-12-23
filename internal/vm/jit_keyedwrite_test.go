@@ -171,6 +171,17 @@ func jitCountGoCalls(t *testing.T, r *Runtime, src string) (Value, int) {
 	return v, calls
 }
 
+// jitCountWarmGoCalls is jitCountGoCalls of src, an expression, with the
+// realm's and the JIT's caches filled: a turn's end and a collection let go
+// of them (realm_caches.go), and a turn's first uses call Go to fill them
+// again. The count is what a second evaluation adds in the same turn.
+func jitCountWarmGoCalls(t *testing.T, r *Runtime, src string) (Value, int) {
+	t.Helper()
+	v, once := jitCountGoCalls(t, r, src)
+	_, twice := jitCountGoCalls(t, r, "("+src+", "+src+")")
+	return v, twice - once
+}
+
 // jitRunGoCallWork runs src in r as jitCountGoCalls does, the collector
 // held off and the test's work at each call of Go, for a test that reads
 // what the run made of the JIT's stats rather than its count of calls. Its

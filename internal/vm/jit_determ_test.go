@@ -186,8 +186,9 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 			}
 			cl := jitGlobalClosure(r, "get")
 			e := cl.closureCode.jitReg
-			if e == nil || e.code == nil || r.jit.mega == nil {
-				t.Fatalf("get has no native code, or the runtime no megamorphic cache: no test of its misses\n%s", jitTierLines(*events))
+			r.jit.megaBack()
+			if e == nil || e.code == nil {
+				t.Fatalf("get has no native code: no test of its misses\n%s", jitTierLines(*events))
 			}
 			atom := r.atoms.intern(key)
 			// Each receiver's set filled with entries of another shape, the
@@ -215,6 +216,7 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 			after := r.RegNativeStats()
 			// The receivers of shapes the code has no case for missed, and
 			// their entries are filled again.
+			r.jit.megaBack()
 			filled := 0
 			for _, o := range objs {
 				if r.jit.megaAnswers(o, atom) {

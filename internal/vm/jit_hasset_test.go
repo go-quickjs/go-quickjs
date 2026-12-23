@@ -314,7 +314,7 @@ function inSome(ks, n) { var s = 0; for (var j = 0; j < n; j++) if (ks[j % ks.le
 		t.Errorf("four keys of one set: %d calls of Go in 400 turns, one key %d, want as many", calls, base)
 	}
 	set := hasSetOf(keys[five[0]].ref, sh)
-	ways := r.has[set*hasCacheWays : (set+1)*hasCacheWays]
+	ways := r.turnCachesBack().has[set*hasCacheWays : (set+1)*hasCacheWays]
 	for w, i := range []int{3, 2, 1, 0} {
 		if ways[w].key != keys[five[i]].ref {
 			t.Fatalf("way %d holds another key than the %dth noted", w, i+1)

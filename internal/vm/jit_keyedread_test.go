@@ -138,6 +138,7 @@ func TestJITKeyedReadLeavesMegaAlone(t *testing.T) {
 	}
 	table := globalObject(r, "keywords")
 	filled := func() (words, missing int) {
+		r.turnCachesBack()
 		for i := range 40 {
 			if key, ok := r.atoms.lookup("word" + strconv.Itoa(i)); !ok {
 				t.Fatalf("no atom word%d", i)

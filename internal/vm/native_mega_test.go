@@ -111,6 +111,12 @@ func TestRegNativeMegaProps(t *testing.T) {
 					}
 				}
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern("round"))
+				// The end of the turn that filled the caches let go of them,
+				// and the first use since takes them back, in Go
+				// (realm_caches.go).
+				if _, err := r.Call(fn, Undefined, []Value{Float(24), Float(0), Float(4)}); err != nil {
+					t.Fatal(err)
+				}
 				before := nativeExitOps(t)
 				for range 4 {
 					v, err := r.Call(fn, Undefined, []Value{Float(240), Float(0), Float(4)})
@@ -199,6 +205,11 @@ func TestRegNativePolyAdds(t *testing.T) {
 			}
 			for _, name := range []string{"poly", "mega"} {
 				fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+				// A turn's first addition the realm's cache may answer has
+				// Go take back the cache (realm_caches.go).
+				if _, err := r.Call(fn, Undefined, []Value{Float(300)}); err != nil {
+					t.Fatal(err)
+				}
 				before := nativeExitOps(t)
 				if _, err := r.Call(fn, Undefined, []Value{Float(300)}); err != nil {
 					t.Fatal(err)

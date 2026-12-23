@@ -537,6 +537,8 @@ type weakMapRegistry struct {
 	// bookkeeping, so that the Runtime's fields, which the interpreter's
 	// hot code reads, stay where they are.
 	calls regCallKeep
+	// turn is what is kept of the caches held only while turns run.
+	turn turnKeep
 }
 
 // takeHolder is a holder for the entries of an object about to be a key

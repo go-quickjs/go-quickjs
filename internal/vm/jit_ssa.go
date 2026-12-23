@@ -729,7 +729,7 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 // and write at such sites left to Go.
 func (s *jitState) megaFill(o *Object, key Atom) {
 	sh := o.shape
-	if s.mega == nil || sh == nil || sh.loose || o.class != ClassObject && o.class != ClassFunction || int(o.valn) <= abi.MaxScan {
+	if sh == nil || sh.loose || o.class != ClassObject && o.class != ClassFunction || int(o.valn) <= abi.MaxScan {
 		return
 	}
 	i := o.findOwn(key)
@@ -754,12 +754,13 @@ func (s *jitState) megaFill(o *Object, key Atom) {
 // megaPut puts n into its set of the megamorphic cache, first, the others
 // moved down: an entry of its shape and key replaced, or, with none, the
 // set's last let go. chain, if not nil, is n's chain, copied into a chain
-// of the set's own (megaChains) that no entry left in it points to, which
+// of the set's own (megaTables) that no entry left in it points to, which
 // n then points to; the others' chains stay where they are. A fill so
 // allocates nothing but the chains' table, once: a megamorphic site that
 // meets a new prototype at each turn fills an entry at each, which had
 // allocated a chain at each, and the collector marked them.
 func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
+	s.megaBack()
 	base := abi.MegaSet((*shape)(n.Shape).number(), n.Key)
 	set := s.mega[base:][:abi.MegaWays]
 	at := len(set) - 1
@@ -779,10 +780,10 @@ func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
 		// moved down can point to it, so reuse it without searching.
 		*gone, n.Chain = *chain, unsafe.Pointer(gone)
 	} else if chain != nil {
-		if s.megaChains == nil {
-			s.megaChains = new([abi.MegaEntries]abi.MegaChain)
+		if s.megaHeld.chains == nil {
+			s.megaHeld.chains = new([abi.MegaEntries]abi.MegaChain)
 		}
-		chains := s.megaChains[base:][:abi.MegaWays]
+		chains := s.megaHeld.chains[base:][:abi.MegaWays]
 	slots:
 		for w := range chains {
 			c := &chains[w]
@@ -802,13 +803,75 @@ func (s *jitState) megaPut(n abi.MegaEntry, chain *abi.MegaChain) {
 	set[0] = n
 }
 
+// megaNone is the megamorphic cache of contexts whose runtime holds none:
+// native code finds nothing in it. Nothing is ever written to it.
+var megaNone abi.MegaCache
+
+// megaTables are the megamorphic cache and its chains, which the JIT holds
+// only while turns run (realm_caches.go).
+type megaTables struct {
+	// Compared by nothing: no equality function is made for it.
+	_     [0]func()
+	cache abi.MegaCache
+	// chains are the cache's chains (abi.MegaChain), as many to a set as it
+	// has entries, beside them: an entry along a chain points to one of its
+	// set's, which megaPut writes in place, so that a fill allocates
+	// nothing, as V8's stub cache's entries are written in place. Made at
+	// the first entry with a chain.
+	chains *[abi.MegaEntries]abi.MegaChain
+}
+
+// jitMegaHold has the JIT hold t, the megamorphic cache a turn's end let go
+// of.
+func (r *Runtime) jitMegaHold(t *megaTables) { r.jit.megaHold(t) }
+
+// jitMegaClear is megaClear.
+func (r *Runtime) jitMegaClear() { r.jit.megaClear() }
+
+// jitMegaAway lets go of the megamorphic cache as a turn ends with no frame
+// running: an idle runtime, whose cache no flush empties again, had kept
+// what its entries hold -- a prototype of each, with its methods and all
+// they captured -- for as long as it stayed idle.
+func (r *Runtime) jitMegaAway() {
+	s := r.jit
+	s.megaHeld, s.mega = nil, nil
+	s.megaShare(&megaNone)
+}
+
+// megaBack has the JIT hold a megamorphic cache, for a fill.
+func (s *jitState) megaBack() {
+	if s.mega == nil {
+		if t := s.rt.turnTables(); s.mega == nil {
+			t.mega = new(megaTables)
+			s.megaHold(t.mega)
+		}
+	}
+}
+
+func (s *jitState) megaHold(t *megaTables) {
+	s.megaHeld, s.mega = t, &t.cache
+	s.megaShare(s.mega)
+}
+
+// megaShare has every context's code look in m: those past the running
+// ones too, one of which may be a copy of a run's, Go's view of its top
+// level (jitContextCopy).
+func (s *jitState) megaShare(m *abi.MegaCache) {
+	for _, c := range s.ssaCtxs {
+		c.Mega = m
+	}
+	if s.rtCtx != nil {
+		s.rtCtx.Mega = m
+	}
+}
+
 // megaClear empties the megamorphic cache and its chains.
 func (s *jitState) megaClear() {
-	if s.mega != nil {
-		clear(s.mega[:])
-	}
-	if s.megaChains != nil {
-		clear(s.megaChains[:])
+	if t := s.megaHeld; t != nil {
+		clear(t.cache[:])
+		if t.chains != nil {
+			clear(t.chains[:])
+		}
 	}
 }
 
@@ -857,9 +920,6 @@ func (r *Runtime) jitNoteChainRead(o *Object, key Atom) {
 	if r.jit == nil {
 		return
 	}
-	if r.jit.mega == nil {
-		r.jit.mega = new(abi.MegaCache)
-	}
 	r.jitMegaFillProto(o, key)
 }
 
@@ -883,7 +943,7 @@ func (r *Runtime) jitMegaFillProto(o *Object, key Atom) (absent bool) {
 func (r *Runtime) jitMegaProtoSlot(o *Object, key Atom) (slot *Value, absent bool) {
 	s := r.jit
 	sh := o.shape
-	if s.mega == nil || sh == nil || sh == noShape || sh.loose || o.class != ClassObject && o.class != ClassFunction ||
+	if sh == nil || sh == noShape || sh.loose || o.class != ClassObject && o.class != ClassFunction ||
 		key.IsIndex() || synthesized(o.class, key) || o.findOwn(key) >= 0 {
 		return nil, false
 	}
@@ -999,7 +1059,7 @@ func (r *Runtime) jitPrimProto(recv Value, key Atom) *Object {
 // whether it filled one.
 func (r *Runtime) jitMegaFillPrim(recv Value, key Atom) bool {
 	s := r.jit
-	if s == nil || s.mega == nil {
+	if s == nil {
 		return false
 	}
 	proto := r.jitPrimProto(recv, key)
@@ -1069,7 +1129,7 @@ func (r *Runtime) jitMegaFillPrim(recv Value, key Atom) bool {
 func (r *Runtime) jitMegaFillAdd(o *Object, from *shape, key Atom) {
 	s := r.jit
 	next := o.shape
-	if s == nil || s.mega == nil || from == nil || from.loose || from.unique || from.tree == nil || next == nil || next.loose || next.unique ||
+	if s == nil || from == nil || from.loose || from.unique || from.tree == nil || next == nil || next.loose || next.unique ||
 		next.parent != from || next.n != from.n+1 || int(o.valn) != int(next.n) || o.class != ClassObject || o == r.global ||
 		key.IsIndex() || next.keys[from.n] != (propKey{key: key, flags: propDefault}) {
 		return
@@ -3884,15 +3944,10 @@ func (fb *jitFeedback) ArrayProtos() ([2]ssa.Holder, bool) {
 		{Object: uintptr(unsafe.Pointer(op)), Shape: uintptr(unsafe.Pointer(op.shape))}}, true
 }
 
-// HasCache is ssa.HasCacheFeedback's: the realm's hasCache, made if it has
-// none, which it keeps for as long as it lives, and so for as long as any
-// code of its does.
-func (fb *jitFeedback) HasCache() uintptr {
-	if fb.r.has == nil {
-		fb.r.has = new(hasCache)
-	}
-	return uintptr(unsafe.Pointer(fb.r.has))
-}
+// HasCache is ssa.HasCacheFeedback's: where the realm has its hasCache,
+// which lives as long as the realm does, and so for as long as any code of
+// its; the cache itself goes and comes back (realm_caches.go).
+func (fb *jitFeedback) HasCache() uintptr { return uintptr(unsafe.Pointer(&fb.r.has)) }
 
 // KeyAtoms is ssa.KeyAtomsFeedback's: the runtime's keyAtoms, and its
 // intStrings, made if it has none, both of which it keeps for as long as it
@@ -6789,16 +6844,17 @@ func (r *Runtime) jitGrowContexts() bool {
 			}
 		}
 	}
+	mega := s.mega
+	if mega == nil {
+		mega = &megaNone
+	}
 	for i := range chunk {
 		chunk[i].Host = unsafe.Pointer(r)
 		chunk[i].CharStrings = unsafe.Pointer(s.charStrings)
 		chunk[i].SetConsts(&s.enc)
 		jitLevelOf(&chunk[i]).SetIndex(uint64(old + i))
 		chunk[i].Bounds, chunk[i].Hints = &s.bounds, &s.hintTable
-		if s.mega == nil {
-			s.mega = new(abi.MegaCache)
-		}
-		chunk[i].Mega = s.mega
+		chunk[i].Mega = mega
 		// Its calls of Go of callees the handlers may run go to jitIn,
 		// which makes them on the innermost run's loop's native context
 		// where it has one (jitInRegion).
@@ -6814,7 +6870,7 @@ func (r *Runtime) jitGrowContexts() bool {
 		// The runtime context, made with the first chunk, as each of its
 		// contexts is.
 		rt := &abi.Context{Host: unsafe.Pointer(r), CharStrings: unsafe.Pointer(s.charStrings), Bounds: &s.bounds,
-			Hints: &s.hintTable, Mega: s.mega, Region: r.jitInRegion()}
+			Hints: &s.hintTable, Mega: mega, Region: r.jitInRegion()}
 		rt.SetIns(&s.rtIn)
 		rt.SetConsts(&s.enc)
 		s.rtCtx = rt

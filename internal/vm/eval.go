@@ -130,6 +130,9 @@ func (r *Runtime) Run(fn *bytecode.Function) (Value, error) {
 	if fn.IsModule {
 		this = Undefined
 	}
+	if r.frameDepth == 0 {
+		r.turnStarts()
+	}
 	v, err := r.run(cl, this, nil, Undefined, nil)
 	r.endTurn()
 	return v, err
@@ -137,12 +140,24 @@ func (r *Runtime) Run(fn *bytecode.Function) (Value, error) {
 
 // Call invokes a callable value from Go.
 func (r *Runtime) Call(fn Value, this Value, args []Value) (Value, error) {
-	return r.call(fn, this, args)
+	if r.frameDepth != 0 {
+		return r.call(fn, this, args)
+	}
+	r.turnStarts()
+	v, err := r.call(fn, this, args)
+	r.turnCachesAway()
+	return v, err
 }
 
 // Construct invokes a constructor from Go.
 func (r *Runtime) Construct(fn Value, args []Value) (Value, error) {
-	return r.construct(fn, args)
+	if r.frameDepth != 0 {
+		return r.construct(fn, args)
+	}
+	r.turnStarts()
+	v, err := r.construct(fn, args)
+	r.turnCachesAway()
+	return v, err
 }
 
 // NewFunction wraps a Go function as a callable JavaScript value.

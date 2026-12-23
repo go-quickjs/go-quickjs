@@ -55,7 +55,7 @@ func TestJITInOperator(t *testing.T) {
 		t.Fatal(err)
 	}
 	jitNativeForTest(t, r, "twoNames")
-	if v, calls := jitCountGoCalls(t, r, `''+twoNames(1000)`); v.String().Go() != "1000" || calls > 1 {
+	if v, calls := jitCountWarmGoCalls(t, r, `''+twoNames(1000)`); v.String().Go() != "1000" || calls > 1 {
 		t.Errorf("twoNames(1000) = %s with %d calls of Go, want 1000 with the poll's at most", v.String().Go(), calls)
 	}
 	// A sparse array, whose table has indices: Go answers them.

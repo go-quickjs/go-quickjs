@@ -336,18 +336,20 @@ func TestRealmCachesAreItsOwn(t *testing.T) {
 		for (var i = 0; i < 100; i++) { var q = new B; q["y" + (i % 40)] = 1; q.z = 2; }
 		(function () { return arguments; })(1); /a/.exec("a"); [][Symbol.iterator]().next(); "x".at(0);
 		s;`)
-	if r.has != nil || r.deep != nil || r.matchLayout != nil || r.iterResultShape != nil {
+	if r.caches != nil || r.matchLayout != nil || r.iterResultShape != nil {
 		t.Fatal("a runtime that has run nothing has caches")
 	}
 	re := r.NewRealm()
-	if _, err := r.RunIn(re, fn); err != nil {
-		t.Fatal(err)
-	}
+	r.filledCaches(func() {
+		if _, err := r.RunIn(re, fn); err != nil {
+			t.Fatal(err)
+		}
+	})
 	for _, o := range []struct {
 		name string
 		left bool
 	}{
-		{"has", r.has != nil}, {"deep", r.deep != nil}, {"matchLayout", r.matchLayout != nil},
+		{"has, deep", r.caches != nil}, {"matchLayout", r.matchLayout != nil},
 		{"iterResultShape", r.iterResultShape != nil},
 		{"argsLayouts", r.argsLayouts[1] != nil}, {"primProps", r.primProps != [64]primEntry{}},
 	} {
@@ -355,8 +357,8 @@ func TestRealmCachesAreItsOwn(t *testing.T) {
 			t.Errorf("%s of a realm's code in the first realm", o.name)
 		}
 	}
-	if re.has == nil || re.deep == nil || re.matchLayout == nil || re.iterResultShape == nil || re.argsLayouts[1] == nil {
-		t.Errorf("the realm has no caches of its code: %v %v %v %v %v", re.has != nil, re.deep != nil, re.matchLayout != nil, re.iterResultShape != nil, re.argsLayouts[1] != nil)
+	if re.has == &hasNone || re.deep == nil || re.matchLayout == nil || re.iterResultShape == nil || re.argsLayouts[1] == nil {
+		t.Errorf("the realm has no caches of its code: %v %v %v %v %v", re.has != &hasNone, re.deep != nil, re.matchLayout != nil, re.iterResultShape != nil, re.argsLayouts[1] != nil)
 	}
 	if re.matchLayout.proto == r.proto.array {
 		t.Error("the realm's match layout is the first's")

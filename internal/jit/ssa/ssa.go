@@ -1672,9 +1672,10 @@ type Func struct {
 	virtual      []virtualRootEntry
 	virtualBuf   [4]virtualRootEntry
 	VirtualAsked []uintptr
-	// HasCache is the address of the VM's cache of the in operator's
-	// answers (abi.HasCacheBits), which native code looks a key string in
-	// before it calls Go for one (GoHas); 0 for none (HasCacheFeedback).
+	// HasCache is the address of the VM's pointer to its cache of the in
+	// operator's answers (abi.HasCacheBits), never nil, which native code
+	// looks a key string in before it calls Go for one (GoHas); 0 for none
+	// (HasCacheFeedback).
 	HasCache uintptr
 	// KeyAtoms is the address of the VM's table of the key strings it has
 	// handed out with their atoms (abi.KeyAtomsBits), and IntStrings that

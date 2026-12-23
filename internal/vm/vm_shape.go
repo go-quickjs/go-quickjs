@@ -510,9 +510,6 @@ type shapeTree struct {
 	// extending is, while child sweeps the tree, the shape it extends,
 	// which the sweep keeps.
 	extending *shape
-	// cachesStale says a sweep has run since the realm's caches of the
-	// sites that gave up their own were last emptied (sweepStaleSlots).
-	cachesStale bool
 	// stats is what the tree has had to refuse and how full it has been,
 	// which a host reads (ShapeStats): apart from the tree, so that a test
 	// may hold it to no object given a layout of its own by a full tree
@@ -1610,7 +1607,20 @@ type propPoly struct {
 	// mega is, for a site that has given up (maxCacheFills), the slots of
 	// the plain own properties it has found, by the objects' shapes
 	// (megaOwn), or nil before it finds one.
-	mega *megaOwn
+	mega *megaSite
+}
+
+// megaSite is a site's megaOwn, or none between turns and once a cycle of
+// the collector's has ended (realm_caches.go), the site's next find
+// taking it back (megaOwnBack).
+type megaSite struct {
+	// Compared by nothing: no equality function is made for it.
+	_   [0]func()
+	own *megaOwn
+	// gen and slot say which of the runtime's tables is the site's while
+	// the runtime's have this gen (turnCaches' owns).
+	gen  uint64
+	slot uint32
 }
 
 // megaOwn is a site's own table of where the property it reads is in
@@ -1660,14 +1670,13 @@ func megaSet(s *shape) uintptr {
 // see megaOwn.
 func megaNote(m *megaOwn, s *shape, i int32) {
 	ways := (*[megaWays]megaEntry)(m[megaSet(s):])
-	last := megaWays - 1
 	for j := range ways {
 		if ways[j].shape == s {
-			last = j
-			break
+			// There still, in a table taken back (megaOwnBack).
+			return
 		}
 	}
-	copy(ways[1:last+1], ways[:last])
+	copy(ways[1:], ways[:megaWays-1])
 	ways[0] = megaEntry{shape: remember(s), idx: i}
 }
 
@@ -1843,11 +1852,10 @@ func (r *Runtime) noteOwn(c *propCache, o *Object, i int32) {
 			c.poly = &propPoly{}
 		}
 		m := c.poly.mega
-		if m == nil {
-			m = new(megaOwn)
-			c.poly.mega = m
+		if m == nil || m.own == nil {
+			m = r.megaOwnBack(c.poly)
 		}
-		megaNote(m, s, i)
+		megaNote(m.own, s, i)
 	}
 }
 
@@ -1860,9 +1868,9 @@ func (r *Runtime) ownScan(c *propCache, o *Object, key Atom) (Value, bool) {
 			if e, h := c.polyEntry(o); h == o && !e.getter {
 				return o.vals()[e.idx], true
 			}
-		} else if m := p.mega; m != nil {
+		} else if m := p.mega; m != nil && m.own != nil {
 			if s := o.shape; s != nil && o.class == ClassObject {
-				ways := (*[megaWays]megaEntry)(m[megaSet(s):])
+				ways := (*[megaWays]megaEntry)(m.own[megaSet(s):])
 				for i := range ways {
 					if ways[i].shape == s {
 						return o.vals()[ways[i].idx], true
@@ -1976,7 +1984,7 @@ func (r *Runtime) sharedProp(o *Object, key Atom, named bool) (Value, bool) {
 		return Undefined, false
 	}
 	if r.shared == nil {
-		r.shared = new(sharedCache)
+		r.sharedMade()
 	}
 	// The shape and the key mixed by a multiplication, whose top bits are
 	// the index: the shapes of a hierarchy are allocated near each other,
@@ -2134,7 +2142,7 @@ func (r *Runtime) fillDeepStore(o *Object, before *shape, key Atom) {
 	}
 	e.key, e.from, e.next = key, remember(before), remember(next)
 	if r.deep == nil {
-		r.deep = new(deepAdds)
+		r.deepMade()
 	}
 	ways := (*[deepWays]deepAdd)(r.deep[deepSetOf(before, key):])
 	last := deepWays - 1

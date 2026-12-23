@@ -3074,8 +3074,8 @@ const (
 )
 
 // The VM's cache of the in operator's answers (its hasCache), which native
-// code reads, never writes, before it calls Go for one (ssa.GoHas): at
-// ssa.Func's HasCache, 1<<HasCacheBits entries of HasEntrySize bytes, in
+// code reads, never writes, before it calls Go for one (ssa.GoHas): where
+// the pointer at ssa.Func's HasCache says, 1<<HasCacheBits entries of HasEntrySize bytes, in
 // sets of HasCacheWays, 1<<HasCacheWaysLog. A key string's, of pointer
 // word k, in an object whose shape -- the pointer at ObjectShape -- is s
 // is one of set ((k>>4 ^ s>>4) * HasCacheMul) >> (64 - HasCacheBits +

@@ -849,9 +849,6 @@ func (r *Runtime) jitMegaFilled(recv Value, key Atom) bool {
 // entry. No script runs between the walk and the load, so the caller can
 // read it without checking the chain again and looking the key up anew.
 func (r *Runtime) jitMegaFillRead(recv Value, key Atom) (*Value, bool) {
-	if r.jit.mega == nil {
-		return nil, false
-	}
 	if !recv.IsObject() {
 		proto := r.jitPrimProto(recv, key)
 		if proto == nil {

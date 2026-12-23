@@ -1526,6 +1526,28 @@ beside it for the globals, `regCalls` for calls.
   other code of the block; Go fills them. A prototype's property is cached
   with the holder and the prototype chain's validity cell; an accessor with
   its getter or setter. An addition remembers its transition.
+
+  An entry of the realm's caches -- of reads, of additions and of the `in`
+  operator's answers -- holds its layout and the prototypes it was found
+  along strongly, and with them their methods and all those captured: the
+  library function a server calls with an object of a class made for each
+  request had kept the last thousand requests alive. V8 empties its stub
+  caches at every full collection. Here the caches are emptied once each of
+  the collector's cycles, by the back-edge check that lets go of the call
+  caches (`releaseRegCallsAtCycle`), and as a turn ends, with no frame
+  running, the runtime lets go of them, keeping one weak pointer to what
+  holds them all, the JIT's megamorphic cache among them
+  (`internal/vm/realm_caches.go`): an idle runtime, which no turn's end
+  comes to again, keeps nothing past its next collection. A turn takes them
+  back as it starts, unless one of the collector's cycles has ended since,
+  but only while turns ask for them: a turn's first fill without them takes
+  them back and has the 64 turns after it do so as they start. A turn that
+  uses them so pays some 15 ns, one that uses none the test of a count. A
+  fill after a collection costs some 800 to 1,000 instructions, its share of
+  the emptying included. The tables of own properties that sites keep for
+  Go's reads (`megaOwn`) go the same way, each site finding its own by a slot
+  at its next find. What a site's own entries hold, four layouts, they keep
+  (docs/known-issues.md, KI-107).
 - **A global** reads or writes the slot its site remembers while the global
   epoch is the one the site was filled at. The epoch advances when a
   binding of the global object moves, goes or changes its attributes and

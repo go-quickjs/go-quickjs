@@ -5173,18 +5173,53 @@ the bridge's own cost, below).
     but the interpreter's element handlers are hot code, so it needs its
     own design.
 18. **Shapes the caches and code hold strongly:** a property cache, the
-    code compiled for a shape and a megamorphic entry hold their shapes
-    for as long as their functions live, where V8's feedback holds its
-    maps weakly. A sweep of the shape tree (`sweepShapes`) so finds most
-    of a long-lived program's shapes alive: in a whole-suite Web Tooling
-    process, where every tool's code lives in one bundle, 54,000 to
-    61,000 shapes after each sweep. With the tree's cap a runaway's guard
-    and its sweeps paced by what the last found alive, that no longer
-    fills it -- under a cap of 65,536, uglify-js, at the suite's end, had
-    made some 262,000 objects with layouts of their own before the next
-    collection let a sweep run -- but each sweep walks them all, and they
-    stay. What a cache or code held weakly would cost at each read of it,
-    and what the collector would have to clear, is to be measured first.
+    code compiled for a shape and a megamorphic entry held their shapes
+    for as long as their functions lived, where V8's feedback holds its
+    maps weakly. *Measured* (Threadripper PRO 9985WX): at the end of a
+    whole-suite Web Tooling process of eight runs a tool, whose every
+    tool's code lives in one bundle, the shape tree has 34,357 shapes
+    with the JIT and 33,007 without; with every cache emptied, 22,455
+    and 19,213, and the live heap 454 MB instead of 474 and 326 instead
+    of 334. The caches hold 19,658 shapes in some 141,000 entries, the
+    code nothing past what they do. A process sweeps the tree once, with
+    41,000 to 43,000 shapes alive, in 5 to 23 ms. The program's own
+    shapes are most of the rest, and what the caches cost is small.
+    *What did grow:* the realm's caches for the sites that have given up
+    their own, and the JIT's megamorphic cache while its runtime is idle.
+    A library function called with an object of a class made for each
+    request -- its methods holding the request's data -- kept 971 of
+    1,000 finished requests alive without the JIT and 684 to 690 with it,
+    whatever the program did after, and keeps 4 now. V8 empties its stub
+    caches at every full collection. *Done:* here they are emptied once each of the
+    collector's cycles and let go of, but for a weak pointer, as a turn
+    ends (docs/register-interpreter.md, "Inline caches and feedback";
+    `internal/vm/realm_caches.go`): 4 requests stay without the JIT, the
+    shapes each site's own entries hold, and 5 or 6 with it, one or two
+    more in the code. A refill costs 800 to 1,000 instructions. With the
+    JIT at one thread, by pairs of processes run in turn, the server
+    rendering's instructions change by -0.3% (first render, standard error
+    0.1) and +0.2% (0.1), refills included, and those of Web Tooling's 18
+    tools, 20 runs a process, by -0.1% together (0.1), none up by more
+    than its spread. Emptied alone, the caches had cost espree 0.5%: each
+    refill of the realm's by a computed key's read, a word looked up in the
+    table of keywords, put an entry in the megamorphic cache as well, where
+    no site looks for one, and a site's went. Such a read fills nothing
+    there now (`fillCacheOf`), which takes 0.8% of espree's instructions
+    off. A turn that uses the caches takes 380 to 460 instructions more,
+    some 15 ns, to take them back and let them go, and one that does not 30
+    to 40. Holding them strongly between turns, for a cleanup after a
+    collection to take by one atomic exchange, cost as much. *Not taken:*
+    entries that hold their shapes weakly. A weak pointer's read at each
+    hit costs the interpreter 0.9% of Richards' instructions and 0.6% of
+    DeltaBlue's, and making one 180 ns and 16 bytes. An address compared
+    alone, with a check as a shape is made that no cache names it, costs
+    each shape made a lookup. What is left is bounded: four entries a site,
+    of the last shapes it met before it gave up -- 200 library functions
+    that each serve every request hold 4 requests without the JIT and 8
+    with it, and 200 that serve one request in 200 each, 804 and 970
+    (docs/known-issues.md, KI-107). *To open it again:* a program whose
+    caches hold more than a few entries a site, or whose sweeps find most
+    of its shapes held by caches alone.
 
 Parked, with why:
 

@@ -49,7 +49,7 @@ func deepProbe(t *testing.T, r *Runtime) (changes func() int, reset func()) {
 	}
 	return func() int { return n }, func() {
 		n = 0
-		if r.deep != nil {
+		if r.turnCachesBack().deep != nil {
 			last = *r.deep
 		}
 	}
@@ -112,7 +112,9 @@ function batch(picks, n) { var out = []; for (var r = 0; r < n; r++) for (var i 
 	// adds makes the additions of x to objects of picks' layouts, n
 	// rounds of them, and returns how many were not found.
 	adds := func(picks []int, n int) (misses int) {
-		for i, v := range run(`batch(` + jsInts(picks) + `, ` + fmt.Sprint(n) + `)`).Object().elemsOf() {
+		out := run(`batch(` + jsInts(picks) + `, ` + fmt.Sprint(n) + `)`).Object().elemsOf()
+		r.turnCachesBack()
+		for i, v := range out {
 			o := v.Object()
 			if r.deepStore(o, x, Float(float64(i))) {
 				continue
@@ -130,8 +132,14 @@ function batch(picks, n) { var out = []; for (var r = 0; r < n; r++) for (var i 
 		picks []int
 		fills bool
 	}{{five[:deepWays], false}, {five, true}} {
-		adds(c.picks, 2)
-		n := adds(c.picks, 100)
+		// Again where one of the collector's cycles, past which the cache is
+		// not taken back, a parallel test's too, ended meanwhile.
+		n, e := 0, uint32(0)
+		for first := true; first || gcEpoch.Load() != e; first = false {
+			e = gcEpoch.Load()
+			adds(c.picks, 2)
+			n = adds(c.picks, 100)
+		}
 		switch {
 		case !c.fills && n != 0:
 			t.Errorf("%v: %d of %d additions made again: some looked up again", c.picks, n, 100*len(c.picks))
@@ -183,7 +191,7 @@ run(50);`)
 		// And it holds the classes' additions: the cache is where they
 		// were found.
 		held := 0
-		if r.deep != nil {
+		if r.turnCachesBack().deep != nil {
 			for _, e := range r.deep {
 				if k := r.atoms.name(e.key); e.from != nil && (k == "x" || k == "y" || k == "z") {
 					held++
@@ -311,7 +319,7 @@ function rds(picks, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; 
 	var m *megaOwn
 	for i := range rd.ic {
 		if p := rd.ic[i].poly; p != nil && p.mega != nil {
-			m = p.mega
+			m = r.megaOwnBack(p).own
 		}
 	}
 	if native {

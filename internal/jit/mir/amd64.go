@@ -9460,7 +9460,7 @@ func (c *compiler) keyedHas(v *ssa.Value, slow amd64.Label) {
 		c.a.ShiftImm(amd64.Shr, scratchA, 64-abi.HasCacheBits+abi.HasCacheWaysLog, true)
 		c.a.ShiftImm(amd64.Shl, scratchA, hasEntryShift+abi.HasCacheWaysLog, true)
 		c.movImm(scratchB, uint64(c.f.HasCache))
-		c.a.Op(amd64.Add, scratchA, scratchB, true)
+		c.a.AddMem(scratchA, scratchB, 0)
 		// The set's entries, the newest first.
 		hit := c.a.NewLabel()
 		for way := range abi.HasCacheWays {

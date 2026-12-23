@@ -477,6 +477,9 @@ func (r *Runtime) DrainJobs() error {
 	if r.stopped != nil {
 		return r.stopped
 	}
+	if r.frameDepth == 0 && r.HasPendingJobs() {
+		r.turnStarts()
+	}
 	for {
 		if err := r.runMicrotasks(); err != nil {
 			return err

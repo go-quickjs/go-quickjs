@@ -139,7 +139,7 @@ func TestJITMegamorphicPrototypes(t *testing.T) {
 
 // The megamorphic cache's fills allocate nothing: an entry along a chain
 // -- a prototype's property, one none of them has, an addition -- is
-// written in place, its chain into one of its set's own (megaChains), as
+// written in place, its chain into one of its set's own (megaTables), as
 // V8's stub cache's entries are. Each fill had allocated its chain, before
 // the walk had even decided to fill: a megamorphic site meeting a new
 // prototype at each turn (Object.create({ x: j }), then o.y = 1) allocated
@@ -167,9 +167,7 @@ func TestJITMegaFillAllocatesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.jitState()
-	if r.jit.mega == nil {
-		r.jit.mega = new(abi.MegaCache)
-	}
+	r.jit.megaBack()
 	objs := func(name string) []*Object {
 		arr := r.global.getOwn(r.atoms.intern(name)).value()
 		out := make([]*Object, n)
@@ -215,7 +213,7 @@ func TestJITMegaFillAllocatesNothing(t *testing.T) {
 			if e.Next != nil {
 				adds++
 			}
-			if !slices.Contains(chainAddrs(r.jit.megaChains[base:][:abi.MegaWays]), (*abi.MegaChain)(e.Chain)) {
+			if !slices.Contains(chainAddrs(r.jit.megaHeld.chains[base:][:abi.MegaWays]), (*abi.MegaChain)(e.Chain)) {
 				t.Fatalf("entry %d of set %d: a chain not of its set's own", w, base)
 			}
 			for _, o := range set[w+1:] {
@@ -302,7 +300,7 @@ func TestJITMegaChainPrototypeSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.jitState()
-			r.jit.mega = new(abi.MegaCache)
+			r.jit.megaBack()
 			mid, child, other := globalObject(r, "mid"), globalObject(r, "child"), globalObject(r, "other")
 			if mid.flags&objPolyProto == 0 || mid.shape != other.proto().shape || child.shape != other.shape {
 				t.Fatal("expected shared shapes with distinct prototypes")
@@ -363,7 +361,7 @@ func TestJITMegaFillRead(t *testing.T) {
 		}
 		run(fmt.Sprintf(`var parent = { x: 42 }, near = Object.create(parent), far = near, hits = 0;
 			for (var i = 0; i < %d; i++) far = Object.create(far)`, abi.MegaDepth))
-		r.jitState().mega = new(abi.MegaCache)
+		r.jitState().megaBack()
 		x, missing := r.atoms.intern("x"), r.atoms.intern("missing")
 		for _, name := range []string{"near", "far"} {
 			o := globalObject(r, name)

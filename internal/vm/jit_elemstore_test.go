@@ -491,9 +491,7 @@ func TestJITMegamorphicCacheFills(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.jitState()
-	if r.jit.mega == nil {
-		r.jit.mega = new(abi.MegaCache)
-	}
+	r.jit.megaBack()
 	pair := v.Object().elemsOf()
 	big, small := pair[0].Object(), pair[1].Object()
 	find := func(o *Object, name string) (abi.MegaEntry, bool) {

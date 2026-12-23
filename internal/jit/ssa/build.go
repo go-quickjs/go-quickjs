@@ -5363,8 +5363,8 @@ func (b *builder) siteFrequency(pc int) (float64, bool) {
 }
 
 // HasCacheFeedback is Feedback that has native code look the in
-// operator's answers up in the VM's cache of them (Func.HasCache): its
-// address, made if there is none yet, or 0 for none.
+// operator's answers up in the VM's cache of them (Func.HasCache): the
+// address of the VM's pointer to it, or 0 for none.
 type HasCacheFeedback interface {
 	HasCache() uintptr
 }

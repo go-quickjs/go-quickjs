@@ -339,10 +339,12 @@ func TestInOperatorKeysSharingASet(t *testing.T) {
 		seen[keySet(a)] = a
 	}
 	r.global.setOwnRaw(r.atoms.intern("ks"), Obj(r.newArrayFrom([]Value{Str(keys[0]), Str(keys[1])})), propDefault)
-	v, err := r.Run(compileForTest(t, `ask(ks, 100)`))
-	if err != nil || v.Number() != 50 {
-		t.Fatalf("ask(ks, 100) = %v (%v), want 50", v, err)
-	}
+	r.filledCaches(func() {
+		v, err := r.Run(compileForTest(t, `ask(ks, 100)`))
+		if err != nil || v.Number() != 50 {
+			t.Fatalf("ask(ks, 100) = %v (%v), want 50", v, err)
+		}
+	})
 	o := r.global.getOwn(r.atoms.intern("o")).value().Object()
 	for i, want := range []bool{true, false} {
 		if has, ok := hasCached(r, Str(keys[i]), o); !ok || has != want {

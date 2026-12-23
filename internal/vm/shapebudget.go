@@ -373,11 +373,6 @@ func sweepShapes[_ any](t *shapeTree) {
 	if t.sweepEvery != 0 {
 		t.sweepAt = n + t.sweepEvery
 	}
-	// The realm's caches of the sites that gave up their own hold a
-	// bounded number of shapes, as many as their entries: emptied once the
-	// interpreter is between instructions (sweepStaleSlots), so that the
-	// shapes only they held go at the next collection.
-	t.cachesStale = true
 	t.sweeps++
 	swept := new(atomic.Bool)
 	runtime.AddCleanup(new(sweepMark), func(b *atomic.Bool) { b.Store(true) }, swept)
@@ -578,26 +573,6 @@ func canonicalShape[_ any](s *shape) *shape {
 		s.tree.stats.Remade++
 	}
 	return c
-}
-
-// shapeCachesLetGo empties, after a sweep, the realm's caches of the sites
-// that gave up their own -- its shared reads, its deep additions and the in
-// operator's answers -- so that the shapes only their entries hold, as many
-// as the entries, go at the next collection. They are emptied in place: code
-// compiled for the in operator keeps the address of the realm's has cache.
-//
-//go:noinline
-func shapeCachesLetGo[_ any](r *Runtime) {
-	r.shapes.cachesStale = false
-	if c := r.shared; c != nil {
-		clear(c[:])
-	}
-	if c := r.deep; c != nil {
-		clear(c[:])
-	}
-	if c := r.has; c != nil {
-		clear(c[:])
-	}
 }
 
 // weakChild is the shape the weak transition of s by e gives, nil for none,

@@ -99,6 +99,8 @@ func RegCacheDigest(r *Runtime) string {
 type regCallKeep struct {
 	held  []*closureCode
 	epoch uint32
+	// megas are the sites that hold their megaOwn (megaOwnBack).
+	megas []*megaSite
 }
 
 // regCallSeen is a call site's cache as a turn's end let it go of: the
@@ -211,6 +213,12 @@ func (r *Runtime) releaseRegCallsAtCycle() {
 	if e := gcEpoch.Load(); e != k.epoch {
 		k.epoch = e
 		r.releaseRegCalls()
+		if r.weakMaps.turn.held != nil {
+			r.turnCachesEmpty(e)
+		}
+		if len(k.megas) != 0 {
+			r.megaOwnsAway()
+		}
 	}
 }
 

@@ -246,7 +246,7 @@ func TestJITMegamorphicDeepProtoCell(t *testing.T) {
 				run(`readDeep(400)`)
 			}
 			st := r.JITStats()
-			v, goCalls := jitCountGoCalls(t, r, `''+readDeep(400)`)
+			v, goCalls := jitCountWarmGoCalls(t, r, `''+readDeep(400)`)
 			after := r.JITStats()
 			if got := v.String().Go(); got != "17200" {
 				t.Fatalf("readDeep(400) = %q, want 17200", got)
@@ -335,7 +335,7 @@ func TestJITMegamorphicPrimitiveNoGoCalls(t *testing.T) {
 				run(`readAll(600)`)
 			}
 			st := r.JITStats()
-			v, goCalls := jitCountGoCalls(t, r, `''+readAll(600)`)
+			v, goCalls := jitCountWarmGoCalls(t, r, `''+readAll(600)`)
 			after := r.JITStats()
 			if got := v.String().Go(); got != "16550" {
 				t.Fatalf("readAll(600) = %q, want 16550", got)

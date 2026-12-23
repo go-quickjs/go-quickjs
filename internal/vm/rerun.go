@@ -112,6 +112,9 @@ type programFn struct {
 func RunProgram[_ any](r *Runtime, fn *bytecode.Function) (Value, error) {
 	cl := r.prepare(fn)
 	p := seedLiterals[struct{}](r, cl)
+	if r.frameDepth == 0 {
+		r.turnStarts()
+	}
 	v, err := r.run(cl, r.globalThis, nil, Undefined, nil)
 	r.endTurn()
 	if !p.listed {

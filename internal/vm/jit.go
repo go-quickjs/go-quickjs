@@ -1661,9 +1661,9 @@ type jitState struct {
 	// what they made (noteRegGoCall), while the JIT reports
 	// (RegNativeStats' GoCallOps).
 	regGoOps map[jitRegGoKey]uint64
-	// megaGC is the collector's cycle (jitGCEpoch) the megamorphic cache
-	// was last emptied at (flush).
-	megaGC uint64
+	// flushGC is the collector's cycle (jitGCEpoch) the flush last let go
+	// of what a cycle's end does at (flush).
+	flushGC uint64
 	// resumed counts native calls whose callee Go finished, after which
 	// their callers' code went on natively (jitRegUnwind); resumedLevels
 	// those whose caller was itself a level Go was finishing.
@@ -1716,12 +1716,8 @@ type jitState struct {
 	// context points to, as they do to mega (abi.MegaCache).
 	hintTable abi.HintTable
 	mega      *abi.MegaCache
-	// megaChains are the megamorphic cache's chains (abi.MegaChain), as
-	// many to a set as it has entries, beside them: an entry along a chain
-	// points to one of its set's, which megaPut writes in place, so that a
-	// fill allocates nothing, as V8's stub cache's entries are written in
-	// place. Made at the first entry with a chain.
-	megaChains *[abi.MegaEntries]abi.MegaChain
+	// megaHeld is what mega is part of, while the JIT holds it (megaHold).
+	megaHeld *megaTables
 	// charStrings are the runtime's strings of one character below 256, by
 	// code unit, which native code makes a string's elements and
 	// String.fromCharCode's of (abi.Context.CharStrings): the strings
@@ -2905,7 +2901,7 @@ func (s *jitState) flush() {
 	if jitBridgeWordsCheck != nil {
 		defer jitBridgeWordsCheck(s)
 	}
-	if g := jitGCEpoch.Load(); g != s.megaGC {
+	if g := jitGCEpoch.Load(); g != s.flushGC {
 		// A collection ended since the last look: the megamorphic cache
 		// (abi.MegaCache) is emptied, as V8 clears its stub caches after
 		// every full collection (heap.cc's ClearStubCaches). An entry
@@ -2913,8 +2909,9 @@ func (s *jitState) flush() {
 		// prototype's methods and every binding they capture: kept until
 		// another shape took its place, a finished program's shapes had
 		// kept its whole heap alive -- AWFY DeltaBlue's, 17 MB, through
-		// Havlak, every collection of which marked it again.
-		s.megaGC = g
+		// Havlak, every collection of which marked it again. One the last
+		// turn let go of is not taken back (turnCachesTake).
+		s.flushGC = g
 		s.megaClear()
 		// And the code and state of the functions it collected are let go
 		// of (regDropGone): no call reaches such code again, and kept

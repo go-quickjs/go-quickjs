@@ -2996,6 +2996,14 @@ entry's short chain, which no other entry shares. Go empties the cache
 once a collection has ended (`flush`, at the next back-edge check), as V8
 clears its stub caches after every full collection: an entry holds its
 shape, and the shape its prototype, whose methods hold all they capture.
+As a turn ends with no frame running, the runtime lets go of the cache with
+the realms' (docs/register-interpreter.md, "Inline caches and feedback"),
+but for a weak pointer: every context's `Mega` is then an empty cache
+nothing is written to (`megaNone`; `megaShare` writes every context's, one
+of which may be a copy of a run's, `jitContextCopy`). A turn takes the cache
+back as it starts, while turns ask for it, or as Go fills it for a probe that
+missed (`megaBack`), and a new one where a collection has ended since. An
+idle runtime so holds no program's prototypes through it.
 A read whose receiver's prototypes are no longer its case's -- a method
 added to one -- looks there too. So does a megamorphic site's write of a
 property the receiver has not: an entry may name an addition, as V8's stub
@@ -3192,11 +3200,14 @@ namespace, a key that is an object, whose conversion calls its `toString` or
 Go refuses: the code leaves for Go to make it there, and goes on after it.
 Before it calls Go for a key string, native code (mir's `keyedHas`), like
 the interpreter's handler, looks in the realm's cache of the operator's
-answers (the VM's hasCache, `abi.HasCacheWays`), which Go fills. The cache
-is slotted by the string's and the layout's addresses, as V8's stub caches
-are slotted by maps and names, four entries to a set, the newest first: up
-to four keys of one layout never displace each other, wherever their
-addresses fall, and a fifth takes the place of the oldest.
+answers (the VM's hasCache, `abi.HasCacheWays`), which Go fills. It reads
+where the cache is from the realm at each look (`ssa.Func`'s `HasCache` is
+the address of the realm's pointer): the realm lets go of it as a turn ends,
+its pointer then an empty cache's. The cache is slotted by the string's and
+the layout's addresses, as V8's stub caches are slotted by maps and names,
+four entries to a set, the newest first: up to four keys of one layout never
+displace each other, wherever their addresses fall, and a fifth takes the
+place of the oldest.
 
 **The delete operator.** `delete o[k]` and `delete o.k`
 (`ir.DeleteProperty`) are a call of Go from native code (`ssa.GoDelete`,

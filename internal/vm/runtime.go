@@ -730,13 +730,14 @@ type Realm struct {
 	// first one made.
 	iterResultShape *shape
 	// shared is the cache of the reads that have given up their own, made
-	// when one first does.
+	// when one first does, or nil: none, or let go of (realm_caches.go).
 	shared *sharedCache
 	// deep is the cache of the additions made at the sites that have given
-	// up their own (deepStore), made when one first is.
+	// up their own (deepStore), made when one first is, or nil, as shared.
 	deep *deepAdds
 	// has is the cache of the in operator's answers (see reg_in.go),
-	// made when one is first remembered.
+	// made when one is first remembered, or hasNone, never nil: code
+	// compiled for the operator reads it here.
 	has *hasCache
 	// finalizing are the FinalizationRegistry objects with this realm's
 	// callbacks that have had cells, which keeps one a script has let go
@@ -774,6 +775,9 @@ type Realm struct {
 	// usingFree is one empty using scope, kept only after the last
 	// disposer has returned. Its object is private to the register code.
 	usingFree *usingScope
+	// caches are what shared, deep and has are, while the realm holds them,
+	// else nil (realm_caches.go).
+	caches *realmTables
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Last, being kilobytes long, and after the

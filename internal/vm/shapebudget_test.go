@@ -21,7 +21,7 @@ func liveShapes(r *Runtime) int {
 	// The runtime's caches of megamorphic sites hold a bounded number of
 	// shapes, as many as their entries, which hashes of their addresses
 	// pick: made again when next needed.
-	r.shared, r.deep, r.has = nil, nil, nil
+	r.turnCachesAway()
 	for range 2 {
 		runtime.GC()
 		sweepShapes[struct{}](t)

@@ -22,6 +22,13 @@ func jitBLTable(ctx *nativeCtx, _ *closureCode) uintptr { return ctx.table }
 // jitBLTierOn reports false: no baseline tier without the JIT.
 func (*Runtime) jitBLTierOn() bool { return false }
 
+// megaTables is the JIT's megamorphic cache: none is made without it.
+type megaTables struct{}
+
+func (*Runtime) jitMegaAway()            {}
+func (*Runtime) jitMegaHold(*megaTables) {}
+func (*Runtime) jitMegaClear()           {}
+
 type jitCodeFields struct{}
 type jitRealmFields struct{}
 

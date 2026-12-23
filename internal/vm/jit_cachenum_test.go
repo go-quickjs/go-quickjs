@@ -68,6 +68,9 @@ run(300)
 // realm's has cache is left out: it hashes its key, a string's address,
 // too.
 func cacheNumPlaces(r *Runtime) string {
+	// Let go of as the turn that filled them ended.
+	r.turnCachesBack()
+	r.jit.megaBack()
 	var b strings.Builder
 	if m := r.jit.mega; m != nil {
 		for i, e := range m {

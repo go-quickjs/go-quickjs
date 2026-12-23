@@ -104,7 +104,7 @@ func init() {
 	}
 	hasCached = func(r *Runtime, key Value, o *Object) (bool, bool) {
 		c, sh := r.has, o.shape
-		if c == nil || !key.IsString() || sh == nil {
+		if !key.IsString() || sh == nil {
 			return false, false
 		}
 		set := hasSetOf(key.ref, sh)
@@ -139,8 +139,8 @@ func init() {
 		if cell == nil {
 			return
 		}
-		if r.has == nil {
-			r.has = new(hasCache)
+		if r.has == &hasNone {
+			r.hasMade()
 		}
 		set := hasSetOf(key.ref, sh)
 		ways := r.has[set*hasCacheWays : (set+1)*hasCacheWays]
