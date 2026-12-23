@@ -5900,8 +5900,9 @@ for feedback any and goes on after it. Each had left native code at every
 turn -- `s += o`, `new Date() - start`, `o * 2` -- 64 exits, the loop then
 run in the interpreter.
 
-A native callee's whole arithmetic need not make its frame
-(`jitNestedArith`). Go takes numbers and objects whose conversion to a
+Whole arithmetic on an object need not find the level that asks nor make
+its frame (`jitGoConvert`, which `jitGoCall` asks first of an operator so
+marked by its lowering, `abi.GoOpArith`). Go takes numbers and objects whose conversion to a
 number it can finish without observable effects. The same lookup as
 the interpreter's (`plainConversion`) finds a data property `valueOf`
 and checks that the whole chain of ordinary objects lacks
@@ -5912,7 +5913,9 @@ stores forbidden. Only numeric answers count. A miss on either operand
 leaves both conversions to the frame, in order. The successful path
 charges the calls against the interrupt counter and writes the result to
 the keep cell. A due interrupt, metering or the frame limit takes the
-ordinary path.
+ordinary path. What it reads of the level is in the context and the code
+the context names (`CodeID`, `regSelves`): the instruction, and by the
+code's frame layout the depth and the frame's end.
 
 A loose equality's branch, `==` or `!=` (`jeq`,
 `jne` and their immediates), that compared an object with a primitive

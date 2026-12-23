@@ -9508,6 +9508,9 @@ func goOpWord(site *ssa.CallSite) uint64 {
 			op |= abi.GoCallCompare<<abi.GoOpKindShift | uint64(site.Operator)<<abi.GoOpIndexShift
 		case site.Whole:
 			op |= abi.GoCallWhole << abi.GoOpKindShift
+			if site.Arith {
+				op |= abi.GoOpArith
+			}
 		case site.Instr != 0:
 			op |= abi.GoCallOp<<abi.GoOpKindShift | uint64(site.Instr)<<abi.GoOpIndexShift
 		case site.Accessor == ssa.AccessorGet:

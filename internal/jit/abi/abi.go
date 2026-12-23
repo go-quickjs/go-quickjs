@@ -3030,6 +3030,10 @@ const (
 	GoOpOwned = 1 << GoOpIndexShift
 	// GoOpPrefix selects the right operand of an owned addition.
 	GoOpPrefix = 2 << GoOpIndexShift
+	// GoOpArith is the bit in the word of an instruction run whole
+	// (GoCallWhole) that says it is an arithmetic, bitwise or shift
+	// operator (ssa.CallSite's Arith).
+	GoOpArith = 1 << GoOpIndexShift
 	// GoOpWindow is the bit in a call's word, of a function, plain or a
 	// method's, or of a construction, that says its operands are not in
 	// GoArgs but in the callee's window past the VM's stack's top, where

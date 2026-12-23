@@ -4849,6 +4849,9 @@ the bridge's own cost, below).
        (`regWholeRuns`): `generator_delegate` 1.24 to 1.03, 297,672
        instructions to 240,405, and 266,148 to 229,688 in the
        interpreter; `async_call` 1.23 to 0.92;
+     - an object's arithmetic whose `valueOf` is pure, answered before the
+       level that asks is found (`jitGoConvert`): `stale_site_objects`
+       1.12 to 0.83, 1,375 instructions to 1,054 against 1,224;
      - by other work, found level when profiled:
        `map_from_entries_permuted`, `prop_delete_last`,
        `weak_map_delete`, `json_stringify_getters`,
@@ -4860,8 +4863,23 @@ the bridge's own cost, below).
    - *Still open, by cause* (time, instructions):
      - a throw from a callee jitIn entered, ending in Go (`jitInEnd`):
        `try_throw_callee` 1.42, 1.30;
-     - an object's arithmetic, each addition Go's whole add calling
-       valueOf through Go's call path: `stale_site_objects` 1.12, 1.12;
+     - an object's conversion by a method that is not pure, or a
+       `Symbol.toPrimitive`, a Date's among them, or to a string: Go's
+       whole operator, which makes the level's frame and calls the method
+       from there. V8's Add builtin (`NonPrimitiveToPrimitive_Default`)
+       reads the method and calls it as any call, staying in builtin code
+       and never making its caller's frame. Here the operator's call of Go
+       would find the method and hand it back for the handlers' call entry
+       (`jitIn`) to call, its result converted and the operator made after
+       it. No row counts one alone. Counted by themselves, a callee's
+       operator on such an object: a `valueOf` that stores 168 ns against
+       the interpreter's 64 (3,411 instructions, 1,826), a
+       `Symbol.toPrimitive` 240 and 93, a string's addition of a
+       `toString` 169 and 78, the difference of two Dates about 370 and
+       180;
+     - a callee's object literal with a computed method and a getter, 1.4
+       times the interpreter's time, and its class expression, 1.3, which
+       no row counts by themselves either: not profiled yet;
      - the per-call work of a call of Go from native code (`jitGoDirect`,
        `jitRegGoCallMadeOf`, the levels' walk), F3's follow-ups:
        `subclass_fresh` 1.13, 1.14; `construct_new_target` 1.04, 0.99;

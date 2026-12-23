@@ -490,6 +490,9 @@ type Instruction struct {
 	// being the instruction's immediate, its result the comparison's,
 	// which the branch takes as its condition.
 	Whole bool
+	// Arith marks such a Host of an arithmetic, bitwise or shift operator
+	// (ssa.CallSite's Arith).
+	Arith bool
 	// Generic marks a component of a register instruction's expansion
 	// (Program's Origin) that follows one that may have committed: it never
 	// leaves at its own state, which would run the instruction again from

@@ -2641,6 +2641,11 @@ type CallSite struct {
 	// result the one it writes, the code going on after it, as V8's code
 	// calls a runtime function for what it has no code of.
 	Whole bool
+	// Arith, of a Whole call of Go, says the instruction is an arithmetic,
+	// bitwise or shift operator, of whose operands one was an object: Go
+	// makes it before it looks for the level that calls where the object's
+	// conversion runs nothing that needs one (abi.GoOpArith).
+	Arith bool
 	// Compare, of a call of Go (GoCall), is a branch's comparison Go makes
 	// whole (ir's Whole on a Branch) -- a relational one, or a loose
 	// equality (Operator) -- of its two operands, the left and the right,
@@ -14188,7 +14193,7 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		// ObjectRest).
 		site = &sites[0]
 	} else {
-		site = f.callSite(CallSite{Go: GoCall, Whole: true, Argc: n, ThisSlot: -1})
+		site = f.callSite(CallSite{Go: GoCall, Whole: true, Arith: in.Arith, Argc: n, ThisSlot: -1})
 	}
 	if site.StringSelf && n == 1 && dest == reads[0] {
 		// A computed key's conversion of its own register (StringSelf): a

@@ -2266,7 +2266,7 @@ func regHostAt(rc *bytecode.RegCode, pc int) ir.Instruction {
 	if all || len(reads) > 4 || len(writes) > 1 {
 		return ir.Instruction{Op: ir.Host}
 	}
-	in := ir.Instruction{Op: ir.Host, Whole: true, Extra: len(reads), Dest: -1}
+	in := ir.Instruction{Op: ir.Host, Whole: true, Arith: regArith(rc.Code[pc]), Extra: len(reads), Dest: -1}
 	for i, r := range reads {
 		switch i {
 		case 0:
@@ -2298,6 +2298,23 @@ func (l *regLowering) addOrStep(w bytecode.RInstr, old int, v ir.Operand, sum in
 	default:
 		l.emit(ir.Instruction{Op: ir.Binary, Operator: ir.Add, Left: ir.Slot(old), Right: v, Dest: sum, Generic: generic}, false)
 	}
+}
+
+// regArith reports whether w is an arithmetic, bitwise or shift operator
+// of two operands, whose objects a valueOf converts (ir.Instruction's
+// Arith).
+func regArith(w bytecode.RInstr) bool {
+	switch w.Op() {
+	case bytecode.RAdd, bytecode.RSub, bytecode.RMul,
+		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr,
+		bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
+		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
+		return true
+	case bytecode.RBin:
+		op := bytecode.Op(w.X())
+		return op == bytecode.OpDiv || op == bytecode.OpMod || op == bytecode.OpPow
+	}
+	return false
 }
 
 // liveRegs fills p's Live (ir.Program's): for each instruction, the

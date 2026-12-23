@@ -3239,6 +3239,9 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 // is due to be compiled again, or the runtime stopped, is left for Go to
 // finish at its exit (goPending).
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
+	if ctx.GoOp&(0xff<<abi.GoOpKindShift|abi.GoOpArith) == abi.GoCallWhole<<abi.GoOpKindShift|abi.GoOpArith && r.jitGoConvert(ctx) {
+		return true
+	}
 	s := r.jit
 	idx := int(jitLevelOf(ctx).Index())
 	if ctx.ViewOf == 0 && jitLevelOf(ctx).Live() == 0 && s.jitBridgedCtx(ctx) == nil && s.viewRunsUp == 0 &&

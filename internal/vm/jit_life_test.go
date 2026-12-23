@@ -540,7 +540,9 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 	const setup = `
 		let late = false
 		const o = { n: 0 }
-		const val = { valueOf() { return 7 } }
+		// It stores, so that Go calls it on a frame: a pure one is made
+		// without (jitGoConvert), and H's code would pay.
+		const val = { valueOf() { o.v = 7; return 7 } }
 		function H(n, a, b) { let t = 0; for (let i = 0; i < n; i++) { o.n = i; if (late) t = (t + (i & 1 ? a : b) * 2) | 0; else t = (t + i) | 0 } return t }
 	`
 	for _, native := range []bool{true, false} {
