@@ -985,6 +985,9 @@ func (r *Runtime) copyDataProps(target *Object, src Value) error {
 // own enumerable property of the source except those already bound.
 func (r *Runtime) objectRest(src Value, excluded []Value) (Value, error) {
 	if src.IsObject() {
+		if out := restByLayout[struct{}](r, src.Object(), excluded); out != nil {
+			return Obj(out), nil
+		}
 		if out, ok := r.restShaped(src.Object(), excluded); ok {
 			return Obj(out), nil
 		}
@@ -1039,6 +1042,7 @@ func (r *Runtime) objectRest(src Value, excluded []Value) (Value, error) {
 // where the layout has them, in its keys' order, each appended to the rest
 // object, made with room for them all, with no key looked up on o and
 // none asked whether it is enumerable -- or false, for objectRest to make.
+// The layout it reaches is kept for the next (keepRest, restByLayout).
 func (r *Runtime) restShaped(o *Object, excluded []Value) (*Object, bool) {
 	c := r.shapeKeys(o)
 	rec := o.hasRecord()
@@ -1055,7 +1059,12 @@ func (r *Runtime) restShaped(o *Object, excluded []Value) (*Object, bool) {
 		if !k.IsString() {
 			return nil, false
 		}
-		skip[i] = r.atoms.intern(k.String().Go())
+		skip[i] = r.stringKey(k.String())
+	}
+	if !rec && o.flags&objHasExt == 0 {
+		if out := restByAtoms[struct{}](r, o, excluded, skip[:len(excluded)]); out != nil {
+			return out, true
+		}
 	}
 	out := newLiteralObject(r.proto.object, ClassObject, max(len(c.atoms)-len(excluded), 1))
 	for i, k := range c.atoms {
@@ -1074,6 +1083,8 @@ func (r *Runtime) restShaped(o *Object, excluded []Value) (*Object, bool) {
 				out.recordDelete(k.Index())
 			}
 		}
+	} else {
+		keepRest[struct{}](r, o, out, c, excluded, skip[:len(excluded)])
 	}
 	return out, true
 }

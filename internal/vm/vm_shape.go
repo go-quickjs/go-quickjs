@@ -303,6 +303,10 @@ type shapeSide struct {
 	// script-level lexical bindings, the constant bindings' cells and the
 	// names of those that vary (jit_globalcells.go).
 	globals *globalCells
+	// rest is, on a layout shapeKeys has kept the keys of, the layouts
+	// object patterns' rests of its objects made, by the keys they leave
+	// out (restshape.go).
+	rest *restLayout
 }
 
 // protoCell is a prototype chain's validity cell, as V8's: valid while no
