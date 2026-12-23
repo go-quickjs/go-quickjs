@@ -964,6 +964,12 @@ func (r *Runtime) initArrayBuiltins() {
 		if len(args) == 1 && args[0].IsNumber() {
 			n, err := rt.toArrayLength(args[0])
 			if err != nil {
+				// new.target's prototype is read before the length is
+				// refused; of any other arguments the order is not seen,
+				// and construct reads it.
+				if _, perr := rt.protoFromNewTargetErr(rt.proto.array); perr != nil {
+					return Undefined, perr
+				}
 				return Undefined, err
 			}
 			if n <= 1<<16 {
@@ -2690,10 +2696,16 @@ func (r *Runtime) initErrorBuiltins() {
 			arity = 3
 		}
 		ctor := r.newCtor(name, arity, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
+			// Its prototype, new.target's, is read before the message is made
+			// a string.
+			made, err := rt.protoFromNewTargetErr(rt.proto.nativeErrors[kind])
+			if err != nil {
+				return Undefined, err
+			}
 			// An error is given its message and its stack, and perhaps a
 			// cause, before anything else sees it: the table is made with room
 			// for them rather than grown twice on the way.
-			o := newErrorObject(rt.proto.nativeErrors[kind])
+			o := newErrorObject(made)
 			// Under WithNodeQuirks the own stack comes first, as V8 lists an
 			// error's keys. The trace leaves out the constructor itself,
 			// and a subclass's constructors too: everything up to and

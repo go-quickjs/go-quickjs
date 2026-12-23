@@ -841,6 +841,9 @@ func (r *Runtime) initProxyBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		// Which is why new.target's prototype is not read, for the proxy to
+		// be given.
+		rt.usedNewTargetProto = true
 		return Obj(o), nil
 	})
 	// A proxy has no prototype of its own -- what `new Proxy(...)` returns is

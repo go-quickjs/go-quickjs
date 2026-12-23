@@ -312,62 +312,59 @@ func (r *Runtime) initRegExpBuiltins() {
 			}
 		}
 
+		// What gives the pattern and the flags, unless pattern is a regular
+		// expression and has them.
 		var source, flags string
+		from, flagsFrom := Undefined, flagsArg
 		switch {
 		case pattern.IsObject() && pattern.Object().class == ClassRegExp:
 			d := pattern.Object().dataOf().(*regexpData)
-			source, flags = d.re.Source(), d.re.Flags().String()
-			if !flagsArg.IsUndefined() {
-				s, err := rt.toString(flagsArg)
-				if err != nil {
-					return Undefined, err
-				}
-				flags = s.Go()
+			source = d.re.Source()
+			if flagsArg.IsUndefined() {
+				flags = d.re.Flags().String()
 			}
 		case isRE:
-			src, err := rt.getValueProp(pattern, r.atoms.intern("source"))
-			if err != nil {
+			if from, err = rt.getValueProp(pattern, r.atoms.intern("source")); err != nil {
 				return Undefined, err
 			}
-			s, err := rt.toString(src)
+			if flagsArg.IsUndefined() {
+				if flagsFrom, err = rt.getValueProp(pattern, r.atoms.intern("flags")); err != nil {
+					return Undefined, err
+				}
+			}
+		default:
+			from = pattern
+		}
+		// new.target's prototype, if it is another's, is read before either
+		// is made a string.
+		proto := rt.proto.regexp
+		nt := rt.newTarget()
+		other := !nt.IsUndefined() && (!nt.IsObject() || nt.Object() != rt.proto.regexpCtor)
+		if other {
+			if proto, err = rt.protoFromNewTargetErr(proto); err != nil {
+				return Undefined, err
+			}
+		}
+		if !from.IsUndefined() {
+			s, err := rt.toString(from)
 			if err != nil {
 				return Undefined, err
 			}
 			source = s.Go()
-			fv := flagsArg
-			if fv.IsUndefined() {
-				if fv, err = rt.getValueProp(pattern, r.atoms.intern("flags")); err != nil {
-					return Undefined, err
-				}
+		}
+		if !flagsFrom.IsUndefined() {
+			s, err := rt.toString(flagsFrom)
+			if err != nil {
+				return Undefined, err
 			}
-			if !fv.IsUndefined() {
-				f, err := rt.toString(fv)
-				if err != nil {
-					return Undefined, err
-				}
-				flags = f.Go()
-			}
-		default:
-			if !pattern.IsUndefined() {
-				s, err := rt.toString(pattern)
-				if err != nil {
-					return Undefined, err
-				}
-				source = s.Go()
-			}
-			if !flagsArg.IsUndefined() {
-				f, err := rt.toString(flagsArg)
-				if err != nil {
-					return Undefined, err
-				}
-				flags = f.Go()
-			}
+			flags = s.Go()
 		}
 		v, err := rt.newRegExp(source, flags)
 		if err != nil {
 			return Undefined, err
 		}
-		if nt := rt.newTarget(); !nt.IsUndefined() && (!nt.IsObject() || nt.Object() != rt.proto.regexpCtor) {
+		if other {
+			v.Object().setProto(proto)
 			v.Object().dataOf().(*regexpData).realm = nil
 		}
 		return v, nil

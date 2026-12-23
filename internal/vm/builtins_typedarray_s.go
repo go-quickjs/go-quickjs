@@ -517,17 +517,10 @@ func (r *Runtime) initTypedArrayBuiltins() {
 				length = int64(n)
 			}
 			// A subclass's instances get its prototype, which new.target
-			// names -- unless it says something that is not an object, where
-			// the intrinsic one stands in.
-			p := proto
-			if nt := rt.newTarget(); nt.IsObject() {
-				custom, err := rt.getValueProp(nt, atomPrototype)
-				if err != nil {
-					return Undefined, err
-				}
-				if custom.IsObject() {
-					p = custom.Object()
-				}
+			// names, read this once.
+			p, err := rt.protoFromNewTargetErr(proto)
+			if err != nil {
+				return Undefined, err
 			}
 			if length >= 0 {
 				o := newObject(p, ClassTypedArray)
