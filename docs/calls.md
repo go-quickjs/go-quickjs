@@ -395,6 +395,24 @@ compile's install sets it, the flush and a template's code let go of
 clear it. Nothing is asked at the call, as V8's Call builtin jumps to
 the code its function's entry names.
 
+A frame Go starts or goes on with -- a callback's, a generator's or an
+async function's resumption, a frame below one that ended in Go --
+dispatches through its template's tier's table. The template keeps that
+too, as how far the table lies past the one its kind of code starts from
+(`jitBLOff`, 0 without baseline code; `jitBLTypedOff` for typed code, the
+context's `tierAt` saying which of the two its frames read), so that
+`nativeSetTop`, which every such entry passes, adds a word and asks
+nothing. A frame gone on with past its first instruction enters baseline
+code where the template's pc map says that instruction's code is
+(`nativeEntryOf`), not by a dispatch that ends in the resume stub, which
+reads the same map. V8-like: its `ResumeGeneratorTrampoline` jumps to the
+code its function's entry names, which finds the place to go on at from
+the generator's state. The words are written where the map is; the vm
+tests check them against it before every Go handler they run
+(`tierWordsHeld`), the ones native code calls without leaving included,
+since a word left at 0 changes no answer and only keeps a template from
+its baseline code.
+
 A callback a built-in keeps across calls (`regCallback`) uses the same
 return handlers as an ordinary call. Where the callback keeps its
 arguments, each call copies them to the argument stack as `regEnterW`

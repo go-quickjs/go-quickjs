@@ -1114,6 +1114,16 @@ type jitCodeFields struct {
 	// where the owned calls enter a callee (nativegen's enterDispatch); 0
 	// where it has none.
 	jitBLEntry uintptr
+	// jitBLOff is how far past the feedback table the table lies that the
+	// template's frames dispatch through in a feedback context: 0, the
+	// template's at first, while it has no baseline code, else the
+	// baseline table's. Written where jitBLMap is (blGive, jitBLDrop),
+	// read at every entry of the handlers (nativeSetTop). jitBLTypedOff is
+	// the typed code's, past the typed table (blTypedOffSet): the typed
+	// baseline table's too where the map is due (blTypedDueMap), whose
+	// stub notes it, and clears the map but not this word: the stub then
+	// goes on in the typed table.
+	jitBLOff, jitBLTypedOff uintptr
 	// jitBLTyped is the template's typed code's baseline code, and
 	// jitBLTypedMap its pc map's address, which the typed baseline
 	// table's resume stub reads: 0 while there is none.

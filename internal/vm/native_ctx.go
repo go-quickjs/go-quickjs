@@ -330,6 +330,10 @@ type nativeCtx struct {
 	// dispatches its first instruction and clears it; the check clears
 	// it first.
 	inPlace uint64
+	// tierAt is where the templates of the frames this context runs keep
+	// the word that says which table they dispatch through (jitBLTableOf):
+	// ordinary code's, or typed code's.
+	tierAt uintptr
 }
 
 // blRoutineSlots is the room the context has for the baseline routines'

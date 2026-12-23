@@ -422,6 +422,7 @@ func (s *jitState) blDropTyped(u *blTypedUse, due bool) {
 	for _, w := range u.users {
 		if cc := w.Value(); cc != nil && cc.jitBLTyped == b {
 			cc.jitBLTyped, cc.jitBLTypedMap = nil, m
+			blTypedOffSet(cc)
 		}
 	}
 	s.blBytes -= b.bytes + 4*len(b.pcmap)
@@ -442,6 +443,7 @@ func (s *jitState) blForgetTyped(u *blTypedUse) {
 	for _, w := range u.users {
 		if cc := w.Value(); cc != nil && cc.jitBLTyped == nil && cc.jitBLTypedMap == blTypedDueMap {
 			cc.jitBLTypedMap = 0
+			blTypedOffSet(cc)
 		}
 	}
 	if u.waiting {
@@ -494,6 +496,7 @@ func (s *jitState) blTypedRequeue() {
 			for _, w := range u.users {
 				if cc := w.Value(); cc != nil && cc.jitBLTyped == nil {
 					cc.jitBLTypedMap = blTypedDueMap
+					blTypedOffSet(cc)
 				}
 			}
 		}
@@ -535,6 +538,7 @@ func (r *Runtime) blTypedDueOf(cc *closureCode) bool {
 		for _, w := range u.users {
 			if c := w.Value(); c != nil && c.jitBLTyped == nil {
 				c.jitBLTypedMap = 0
+				blTypedOffSet(c)
 			}
 		}
 		if u.idx >= 0 && !u.waiting {

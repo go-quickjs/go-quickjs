@@ -483,6 +483,7 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	ctx.bridge, ctx.bridgeIn = nativeBridgeFor(ctx.disp)
 	ctx.levelEnd = nativeLevelEnd
 	ctx.table = ctx.disp.addr
+	ctx.tierAt = jitBLTierAt(false)
 	ctx.objBits = objectBits
 	ctx.tagBase, ctx.tagHi = tagBase, tagBase
 	ctx.one = 1
@@ -597,10 +598,10 @@ func nativeSetTop(ctx *nativeCtx, regs uintptr, f *frame, c *regCode) {
 	if ctx.depth == 0 {
 		ctx.baseTop = int64(ctx.st.r.stackTop)
 	}
-	if jitBuilt && !jitBLKeeps(ctx, cl.closureCode) {
+	if jitBuilt {
 		// The template's tier: its baseline code's table where it has
 		// some (jit_baseline.go).
-		ctx.table = jitBLTable(ctx, cl.closureCode)
+		ctx.table = jitBLTableOf(ctx, cl.closureCode)
 	}
 }
 

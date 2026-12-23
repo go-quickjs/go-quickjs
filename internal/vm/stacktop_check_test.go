@@ -13,6 +13,10 @@ import (
 // pins.
 var regTableUnchecked, regTypedTableUnchecked [256]regHandler
 
+// checkTierWords, set by an init of the JIT's tests, checks a template's
+// words for its tier (tierWordsHeld).
+var checkTierWords func(cc *closureCode)
+
 // The package's tests run every Go handler after checkedHandler's checks,
 // or fail there: the Go table's instructions and those the native
 // handlers leave to nativeDrive by regTable, typed code's by
@@ -37,9 +41,11 @@ func checkHandlers(tab *[256]regHandler) {
 }
 
 // checkedHandler is h after checkStackTop, with the runtime's stack top
-// past the top frame's registers, checkTailToInvariants and checkTagWord,
-// and in a build with quickjs_verify the stack's halves (checkHalves);
-// each for-in's start and step check its cursor's atoms (checkForInAtoms).
+// past the top frame's registers, checkTailToInvariants, checkTagWord and,
+// with the JIT, a check of the words by which the frame's template says
+// its tier (checkTierWords), and in a build with quickjs_verify the
+// stack's halves (checkHalves); each for-in's start and step check its
+// cursor's atoms (checkForInAtoms).
 func checkedHandler(h regHandler) regHandler {
 	return func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 		checkStackTop(st, w)
@@ -50,6 +56,9 @@ func checkedHandler(h regHandler) regHandler {
 			// by half, nor does it leave any to fill.
 			checkHalves(st.r, "an instruction Go runs")
 			fillFree(st.r)
+		}
+		if checkTierWords != nil && st != nil && st.cl != nil && st.cl.closureCode != nil {
+			checkTierWords(st.cl.closureCode)
 		}
 		switch w.Op() {
 		case bytecode.RIterNext:

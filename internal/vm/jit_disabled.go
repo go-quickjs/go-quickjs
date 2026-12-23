@@ -16,9 +16,9 @@ type jitFields struct{}
 // jitTestConfig is testConfig's for the JIT: nothing, without one.
 type jitTestConfig struct{}
 
-// jitBLTable keeps ctx's table: no baseline tier without the JIT.
-func jitBLTable(ctx *nativeCtx, _ *closureCode) uintptr { return ctx.table }
-func jitBLKeeps(*nativeCtx, *closureCode) bool          { return true }
+// jitBLTableOf keeps ctx's table: no baseline tier without the JIT.
+func jitBLTableOf(ctx *nativeCtx, _ *closureCode) uintptr { return ctx.table }
+func jitBLTierAt(bool) uintptr                            { return 0 }
 
 // jitBLTierOn reports false: no baseline tier without the JIT.
 func (*Runtime) jitBLTierOn() bool { return false }

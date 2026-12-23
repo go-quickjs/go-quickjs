@@ -103,7 +103,7 @@ func TestJITInEntersBaselineCode(t *testing.T) {
 			if steps[i] == "drop" {
 				// What a drop of its baseline code leaves its template
 				// (jitBLDrop): no entry word, no pc map.
-				tcc.jitBL, tcc.jitBLMap, tcc.jitBLEntry = nil, 0, 0
+				tcc.jitBL, tcc.jitBLMap, tcc.jitBLEntry, tcc.jitBLOff = nil, 0, 0, 0
 				ins0 = ins
 				return
 			}

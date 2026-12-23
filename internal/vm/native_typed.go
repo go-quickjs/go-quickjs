@@ -95,6 +95,7 @@ func (r *Runtime) newNativeCtxTyped(st *regState) *nativeCtx {
 	r.initNativeCtx(ctx, st)
 	ctx.disp = nativeTyped
 	ctx.table = nativeTyped.addr
+	ctx.tierAt = jitBLTierAt(true)
 	ctx.goTable = uintptr(unsafe.Pointer(&nativeTypedExitTable[0]))
 	ctx.slowTable = uintptr(unsafe.Pointer(&nativeTypedSlowTable[0]))
 	ctx.callMissFn = *(*uintptr)(unsafe.Pointer(&nativeCallMissTypedFn))

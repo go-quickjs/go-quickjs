@@ -175,6 +175,9 @@ func (r *Runtime) blGive(cc *closureCode, c *regCode, u *blUse) bool {
 	cc.jitBL = b
 	cc.jitBLMap = uintptr(unsafe.Pointer(&b.pcmap[0]))
 	cc.jitBLEntry = uintptr(b.code.Base()) + uintptr(b.pcmap[2])
+	if nativeBaselineTable != 0 {
+		cc.jitBLOff = nativeBaselineTable - nativeFeedback.addr
+	}
 	// Its budget counted no more.
 	cc.blLeft = 0
 	if len(u.users) == cap(u.users) {
@@ -457,35 +460,30 @@ func (r *Runtime) blDueOf(cc *closureCode) {
 	}
 }
 
-// jitBLTable is the table a frame of cc's template dispatches through, in
-// a context whose dispatcher is the feedback one: the baseline table where
-// the template has baseline code, the feedback table where not. Any other
-// table (typed code's) is kept.
-func jitBLTable(ctx *nativeCtx, cc *closureCode) uintptr {
-	t := ctx.table
-	if t == nativeTyped.addr || t == nativeTypedBaselineTable && t != 0 {
-		// Typed code's: the typed baseline table where the template's
-		// typed code has baseline code.
-		if cc != nil && cc.jitBLTypedMap != 0 && nativeTypedBaselineTable != 0 {
-			return nativeTypedBaselineTable
-		}
-		return nativeTyped.addr
-	}
-	if t != nativeFeedback.addr && t != nativeBaselineTable {
-		return t
-	}
-	if cc != nil && cc.jitBLMap != 0 && nativeBaselineTable != 0 {
-		return nativeBaselineTable
-	}
-	return ctx.disp.addr
+// jitBLTableOf is the table a frame of cc's template dispatches through in
+// ctx: past the context's own, the feedback dispatcher's or typed code's, by
+// what the template keeps for its tier (jitBLOff, jitBLTypedOff), at ctx's
+// tierAt -- its baseline table where it has baseline code. It is inlined
+// into every entry of the handlers (nativeSetTop).
+func jitBLTableOf(ctx *nativeCtx, cc *closureCode) uintptr {
+	return ctx.disp.addr + *(*uintptr)(unsafe.Add(unsafe.Pointer(cc), ctx.tierAt))
 }
 
-// jitBLKeeps reports whether a frame of cc's template dispatches through
-// the table ctx has, the feedback table, as jitBLTable would find: no
-// baseline code. It is inlined into every entry of the handlers
-// (nativeSetTop), most of which it answers.
-func jitBLKeeps(ctx *nativeCtx, cc *closureCode) bool {
-	return ctx.table == nativeFeedback.addr && cc.jitBLMap == 0
+// jitBLTierAt is where a closureCode keeps the word a context reads
+// (nativeCtx's tierAt): typed code's, or ordinary code's.
+func jitBLTierAt(typed bool) uintptr {
+	if typed {
+		return unsafe.Offsetof(closureCode{}.jitBLTypedOff)
+	}
+	return unsafe.Offsetof(closureCode{}.jitBLOff)
+}
+
+// blTypedOffSet writes cc's jitBLTypedOff by its map, just written.
+func blTypedOffSet(cc *closureCode) {
+	cc.jitBLTypedOff = 0
+	if cc.jitBLTypedMap != 0 && nativeTypedBaselineTable != 0 {
+		cc.jitBLTypedOff = nativeTypedBaselineTable - nativeTyped.addr
+	}
 }
 
 // blHandlerSlot is the baseline table's slot of op's feedback handler
@@ -784,7 +782,7 @@ func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
 		// frames of the linked instance may be under way in. Typed code's
 		// baseline code is tracked, flushed, and reclaimed on its own
 		// (blTypedCodes, blFlushTyped, blTypedVictims, blReleaseTyped).
-		cc.jitBL, cc.jitBLMap, cc.jitBLEntry = nil, 0, 0
+		cc.jitBL, cc.jitBLMap, cc.jitBLEntry, cc.jitBLOff = nil, 0, 0, 0
 	}
 	s.blBytes -= b.bytes + 4*len(b.pcmap)
 	delete(s.blCodes, k)

@@ -581,6 +581,7 @@ func (r *Runtime) blTypedCompile(cl, tw *closure, t *regCode, u *blTypedUse) boo
 	m := uintptr(unsafe.Pointer(&pcmap[0]))
 	for _, cc := range []*closureCode{tw.closureCode, cl.closureCode} {
 		cc.jitBLTyped, cc.jitBLTypedMap = bl, m
+		blTypedOffSet(cc)
 	}
 	s.blBytes += bl.bytes + 4*len(pcmap)
 	s.blCompiles++

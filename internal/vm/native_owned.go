@@ -50,10 +50,17 @@ func init() {
 // its callee there, by the context's enterAt. One Go has already given
 // an address to (nativeThrow) is entered there.
 func nativeEntryOf(ctx *nativeCtx) uintptr {
-	if ctx.enterAt != 0 || ctx.table != nativeBaselineTable || ctx.ip != ctx.codeBase {
+	if ctx.enterAt != 0 || ctx.table != nativeBaselineTable {
 		return nativeBase
 	}
 	cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))
-	ctx.enterAt = cc.jitBLEntry
+	if ctx.ip == ctx.codeBase {
+		ctx.enterAt = cc.jitBLEntry
+	} else if cc.jitBLMap != 0 {
+		// The pc map: the code's address, then each instruction's offset
+		// in it, 4 bytes for the instruction's 8.
+		p := nativePtr(&cc.jitBLMap)
+		ctx.enterAt = *(*uintptr)(p) + uintptr(*(*uint32)(unsafe.Add(p, 8+(ctx.ip-ctx.codeBase)/2)))
+	}
 	return nativeBase
 }

@@ -36,7 +36,7 @@ type JITStats struct {
 	Parkings, Parked, Unparked                                                     uint64
 	// Baseline is how many templates the baseline tier gave code, and
 	// InBaseline how many of Interpreted's invocations had baseline code
-	// to go on in, which the native dispatcher's table finds (jitBLTable).
+	// to go on in, which the native dispatcher's table finds (jitBLTableOf).
 	Baseline, InBaseline uint64
 	// WentOn is how many of Interpreted's invocations, left at a turn of a
 	// loop, went on natively at the loop's next back edge (jitRegLeaveTo,
