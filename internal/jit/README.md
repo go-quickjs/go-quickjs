@@ -5752,7 +5752,8 @@ by the layouts and a copy of its record: the word, and its values in
 values of the pool's room taken from the entry's pool, which Go fills
 (mir's `copyRecord`, the VM's `jitFillRecords`), the room in the object's
 `recRoom` byte (`abi.Encoding`'s `ObjectRecRoom`), as V8's CloneObjectIC
-copies the elements' backing store -- an array's spread by a dense array's elements (`ArrayIter`), an element
+copies the elements' backing store -- an object pattern's rest by its
+source's layout (`ObjectRest`; below, "A rest's copy"), an array's spread by a dense array's elements (`ArrayIter`), an element
 appended (`Append`), a literal's field along its shape's transition
 (`DefineNext`), a computed key that is a string its own (`StringSelf`,
 the builder's `wholeStringSelf`), a for...of's cursor from a generator's
@@ -5760,7 +5761,8 @@ room (`ForOf`); what it does not make, Go makes without the frame where
 that runs nothing, ahead of a run's judgment of its calls of Go and with
 no level's frame made for a native callee's (`jitRegPlainWhole`): the
 operations `jitRegFrameless` makes as `jitOpFrameless` makes their stack
-instructions, learning the layouts' copies -- an object pattern's rest, a
+instructions, learning the layouts' copies -- an object pattern's rest,
+filling the pool of its layout's (`jitRestPooled`), a
 computed key converted or defined, a literal's `__proto__`; a method's home
 object set, a method defined, a literal's or a class's getter or setter
 defined, a class's field initializer given and a function named after its
@@ -5791,6 +5793,21 @@ idle a loop copies them in succession, a whole value at a time, both
 addresses in registers. Any other source, and any while the collector
 marks, is gathered slot by slot, each pointer stored through the barrier
 while marking. `TestJITSpreadConsecutiveSlots`.
+
+**A rest's copy.** What the rest of an object pattern, `{a, ...r} = o`,
+holds is fixed by `o`'s layout and the keys left out, so the VM keeps, on
+the side of the source's layout, up to four such rests
+(`restLayout`, `shapeSide.rest`): the strings of the keys, the layout
+the rest reached, which slots it copied, and a pool of objects of that
+layout. Native code (mir's `restMake`) finds the one of the operands'
+strings, by address, and of the realm's Object.prototype, takes the pool's
+next object and copies the values to it, a block or slot by slot as a
+spread's copy does. It leaves a source with side fields, a layout with no
+such rest, more than `abi.RestMaxKeys` keys and an empty pool to Go, which
+makes the rest and fills the pool, so that one call of Go serves up to
+`abi.PoolCapacity` rests. V8-like: V8 keeps a spread by its source's map so
+(CloneObjectIC), and makes a rest in a builtin that copies key by key.
+`TestJITRestByLayout`.
 
 For a call with one spread argument, `jitRegSpreadCall` reads the callee,
 receiver and array from the compiled operands when the array has dense
@@ -8834,7 +8851,9 @@ the pointer words of the calls of Go native code makes itself, made alike
 whether the collector marks or not (mir's `byMarking`): an object spread by
 layout and a literal's field along its shape's transition -- the values,
 the shape, the result, a record's values and the record, the pool's place
-of it cleared -- an array spread and an element appended -- the
+of it cleared -- an object pattern's rest by layout -- the object, in the
+result's cell before anything else is written, then the values (mir's
+`restMake`) -- an array spread and an element appended -- the
 elements, the result -- an array's length written shorter, whose elements
 past it are cleared so, which shades what they held, and a for...in's
 cursor taken again -- the keys, their atoms, the object, its layout, the

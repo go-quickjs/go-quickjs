@@ -131,6 +131,9 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		}
 		if src.IsObject() {
 			o := src.Object()
+			if out := r.jitRestPooled(o, excluded); out != nil {
+				return Obj(out), true
+			}
 			if int(o.valn) <= maxSlack && !o.hasRecord() {
 				// No more names than an object's own allocation is made for.
 				if out, ok := r.restShaped(o, excluded); ok {
@@ -447,6 +450,58 @@ func (r *Runtime) jitCopyFast(t, o *Object) bool {
 	}
 	return true
 }
+
+// jitRestPooled is an object pattern's rest of o but the keys excluded, as
+// one made before by o's layout (restByLayout), or nil where there was
+// none. It fills the pool native code takes the next ones from
+// (abi.RestPool), where that is empty or not made yet: this one did not
+// come from it.
+func (r *Runtime) jitRestPooled(o *Object, excluded []Value) *Object {
+	e := restKept[struct{}](r, o, excluded)
+	if e == nil {
+		return nil
+	}
+	if len(e.slots) > maxBlockRoom && jitApartBreaks(e.to) {
+		// Its values take a table apart, at a layout code relies on having
+		// none: the caller's code is not to break under it.
+		return nil
+	}
+	if e.to.index == nil && len(e.slots) > linearScanLimit {
+		// Its first object builds the layout's index, which native code
+		// does not.
+		return restOf[struct{}](e, o)
+	}
+	pool := (*abi.ObjectPool)(e.pool)
+	if pool == nil {
+		pool = &abi.ObjectPool{}
+		e.pool = unsafe.Pointer(pool)
+	}
+	if pool.Count == 0 {
+		if pool.Size == 0 {
+			pool.Size = abi.PoolSize
+		} else {
+			pool.Size = min(2*pool.Size, abi.PoolCapacity)
+		}
+		jitFillObjectPool(pool, e.proto, e.to, max(len(e.slots), 1))
+		for _, p := range pool.Objects[:pool.Count] {
+			(*Object)(p).valn = uint32(len(e.slots))
+		}
+	}
+	return restOf[struct{}](e, o)
+}
+
+// The layout of a rest kept by layout is what native code reads
+// (abi.RestKeys).
+var _ [0]struct{} = [unsafe.Offsetof(shapeSide{}.rest) - abi.SideRest]struct{}{}
+var _ [0]struct{} = [restKeys - abi.RestMaxKeys]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.keys) - abi.RestKeys]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.next) - abi.RestNext]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.proto) - abi.RestProto]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.to) - abi.RestTo]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.slots) - abi.RestSlots]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.n) - abi.RestN]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.block) - abi.RestBlock]struct{}{}
+var _ [0]struct{} = [unsafe.Offsetof(restLayout{}.pool) - abi.RestPool]struct{}{}
 
 // jitCopyLearn remembers how object spread of o into t made it, t having
 // had layout from and n values before (jitCopyFast): where o is a plain

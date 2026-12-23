@@ -70,6 +70,14 @@ type restLayout struct {
 //
 //go:noinline
 func restByLayout[_ any](r *Runtime, o *Object, excluded []Value) *Object {
+	if e := restKept[struct{}](r, o, excluded); e != nil {
+		return restOf[struct{}](e, o)
+	}
+	return nil
+}
+
+// restKept is the entry restByLayout makes a rest of, or nil.
+func restKept[_ any](r *Runtime, o *Object, excluded []Value) *restLayout {
 	s := o.shape
 	if s == nil || s.side == nil || o.class != ClassObject || o.flags&objHasExt != 0 {
 		return nil
@@ -84,7 +92,7 @@ next:
 				continue next
 			}
 		}
-		return restOf[struct{}](e, o)
+		return e
 	}
 	return nil
 }

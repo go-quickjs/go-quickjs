@@ -5373,6 +5373,22 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.setG(v, scratchA)
 		return
 	}
+	if restMakes(site, len(v.Args), c.enc) {
+		// An object pattern's rest by its source's layout, where the VM has
+		// made one so (restMake), alike whether the collector marks or not;
+		// any other Go's.
+		slow, join := c.a.NewLabel(), c.a.NewLabel()
+		for i, x := range v.Args {
+			c.goArg(v, abi.OffGoArgs+int32(i)*int32(unsafe.Sizeof(abi.GoArg{})), x)
+		}
+		c.byMarking(join, func(marking bool) { c.restMake(v, site, slow, marking) })
+		c.a.Bind(slow)
+		c.goCallOp(v, goOpWord(site), guard, false)
+		c.a.Bind(join)
+		c.a.Load(scratchA, c.kvr(), c.keepDisp(v.Index)+c.enc.NumOffset)
+		c.setG(v, scratchA)
+		return
+	}
 	if genForOfs(v, c.enc) {
 		// A for...of's cursor over a generator native code takes from the
 		// generator's room (genForOf); any other Go makes.
@@ -6962,6 +6978,134 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label,
 	c.a.Lea(scratchA, scratchA, c.enc.ObjectShape)
 	c.ptrStore(marking)
 	c.keepObject(v, tgt+c.enc.RefOffset, marking)
+}
+
+// restMake makes the object pattern's rest v, of its source and the keys
+// left out (ssa.CallSite's ObjectRest), as the VM made one before of the source's
+// layout and those keys' strings (abi.RestKeys): the next object of that
+// one's pool, which has its layout and its length, given the source's
+// values at the one's positions -- and goes to slow otherwise, having
+// written nothing: for a source that is no object or keeps side fields, a
+// layout with no such rest of the realm's, a pool with no object left, which
+// Go fills again. While the collector marks, each pointer word is stored
+// with Go's write barrier (ptrStore). The operands' words, which
+// byMarking's caller wrote, and what the copy keeps between its steps are
+// in the context's GoArgs, integers the collector does not read; the
+// object, taken from the pool, is in the call's keep cell, its result,
+// before anything else is stored. It uses every scratch register and
+// xScratch0.
+func (c *compiler) restMake(v *ssa.Value, site *ssa.CallSite, slow amd64.Label, marking bool) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	src, keys := abi.OffGoArgs, len(v.Args)-1
+	at := func(i int32) int32 { return abi.OffGoArgs + int32(len(v.Args))*size + i*8 }
+	// The copy's state: the entry, the object taken, its values, the
+	// source's, the positions and how many values are left.
+	entry, made, dst, vals, slots, left := at(0), at(1), at(2), at(3), at(4), at(5)
+	c.a.Load(scratchA, regCtx, src+c.enc.NumOffset)
+	c.cmpWord(scratchA, c.enc.Object)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.Load(scratchB, regCtx, src+c.enc.RefOffset)
+	c.a.LoadU8(scratchA, scratchB, c.enc.ObjectFlags)
+	c.a.OpImm(amd64.And, scratchA, int32(c.enc.FlagExt), false)
+	c.a.Jcc(amd64.CondNE, slow)
+	c.a.Load(scratchA, scratchB, c.enc.ObjectShape)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Load(scratchA, scratchA, c.enc.ShapeSide)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, slow)
+	// The entry of the same keys, told by their strings' addresses, no
+	// other value's pointer word, and the realm's prototype.
+	next, met := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(scratchA, scratchA, abi.SideRest)
+	c.a.Bind(next)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, slow)
+	other := c.a.NewLabel()
+	c.a.LoadU32(scratchC, scratchA, abi.RestN)
+	c.a.OpImm(amd64.Cmp, scratchC, int32(keys), false)
+	c.a.Jcc(amd64.CondNE, other)
+	c.movImm(scratchC, uint64(site.ObjectRest))
+	c.a.CmpMem(scratchC, scratchA, abi.RestProto, true)
+	c.a.Jcc(amd64.CondNE, other)
+	for i := range int32(keys) {
+		c.a.Load(scratchC, regCtx, src+(i+1)*size+c.enc.RefOffset)
+		c.a.CmpMem(scratchC, scratchA, abi.RestKeys+i*8, true)
+		c.a.Jcc(amd64.CondNE, other)
+	}
+	c.a.Jmp(met)
+	c.a.Bind(other)
+	c.a.Load(scratchA, scratchA, abi.RestNext)
+	c.a.Jmp(next)
+	c.a.Bind(met)
+	// An object of its pool, the pool's cell cleared: nothing has seen it.
+	c.a.Store(regCtx, entry, scratchA)
+	c.a.Load(scratchA, scratchA, abi.RestPool)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondE, slow)
+	c.a.Load(scratchB, scratchA, abi.OffPoolCount)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, slow)
+	c.poolPop()
+	c.a.Store(regCtx, made, scratchC)
+	c.a.Load(scratchA, scratchC, c.enc.ObjectProps)
+	c.a.Store(regCtx, dst, scratchA)
+	c.keepObject(v, made, marking)
+	c.a.Load(scratchA, regCtx, src+c.enc.RefOffset)
+	c.a.Load(scratchA, scratchA, c.enc.ObjectProps)
+	c.a.Load(scratchB, regCtx, entry)
+	loop, done := c.a.NewLabel(), c.a.NewLabel()
+	if !marking {
+		// Its source's first values, whole values from the last to the
+		// first.
+		gather, block := c.a.NewLabel(), c.a.NewLabel()
+		c.a.LoadU32(scratchC, scratchB, abi.RestBlock)
+		c.a.Op(amd64.Test, scratchC, scratchC, false)
+		c.a.Jcc(amd64.CondE, gather)
+		c.a.Load(scratchB, regCtx, dst)
+		c.a.ShiftImm(amd64.Shl, scratchC, 4, true)
+		c.a.Bind(block)
+		c.a.LoadVecIdx(xScratch0, scratchA, scratchC, -16)
+		c.a.StoreVecIdx(scratchB, scratchC, -16, xScratch0)
+		c.a.OpImm(amd64.Sub, scratchC, 16, true)
+		c.a.Jcc(amd64.CondNE, block)
+		c.a.Jmp(done)
+		c.a.Bind(gather)
+	}
+	c.a.Store(regCtx, vals, scratchA)
+	c.a.Load(scratchC, scratchB, abi.RestSlots+8)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, done)
+	c.a.Load(scratchB, scratchB, abi.RestSlots)
+	c.a.Store(regCtx, slots, scratchB)
+	// Each value from its position in the source's, the last first, as many
+	// as scratchC left.
+	c.a.Bind(loop)
+	c.a.Load(scratchB, regCtx, slots)
+	c.a.LeaIdx(scratchB, scratchB, scratchC, 4, -4)
+	c.a.LoadU32(scratchB, scratchB, 0)
+	c.a.ShiftImm(amd64.Shl, scratchB, 4, true)
+	c.a.AddMem(scratchB, regCtx, vals)
+	if marking {
+		c.a.Store(regCtx, left, scratchC)
+	}
+	c.a.Lea(scratchA, scratchC, -1)
+	c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
+	c.a.AddMem(scratchA, regCtx, dst)
+	if marking {
+		c.a.Load(scratchC, scratchB, c.enc.NumOffset)
+		c.a.Store(scratchA, c.enc.NumOffset, scratchC)
+		c.a.Load(scratchC, scratchB, c.enc.RefOffset)
+		c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
+		c.ptrStore(true)
+		c.a.Load(scratchC, regCtx, left)
+	} else {
+		c.a.LoadVec(xScratch0, scratchB, 0)
+		c.a.StoreVec(scratchA, 0, xScratch0)
+	}
+	c.a.OpImm(amd64.Sub, scratchC, 1, true)
+	c.a.Jcc(amd64.CondNE, loop)
+	c.a.Bind(done)
 }
 
 // copyRecord is copyProps's copy of the source's record of its index keys,

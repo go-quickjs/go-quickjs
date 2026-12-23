@@ -693,9 +693,9 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 // for...of's cursor taken from a generator's room (ForOf), a for...in's
 // made without a frame (ForIn), an array spread by its elements
 // (ArrayIter), an element appended (Append), an object spread by the
-// layouts Go has copied (Copies), a literal's field defined along its
-// shape's transition (DefineNext), a computed key that is a string its own
-// (StringSelf).
+// layouts Go has copied (Copies), an object pattern's rest by its source's
+// layout (ObjectRest), a literal's field defined along its shape's transition
+// (DefineNext), a computed key that is a string its own (StringSelf).
 func (f *jitRegFeedback) regWholeSite(pc int, w bytecode.RInstr) []ssa.CallSite {
 	q := f.callCtx()
 	return q.wholeSite(pc, w)
@@ -729,6 +729,11 @@ func (q *jitCallCtx) wholeSite(pc int, w bytecode.RInstr) []ssa.CallSite {
 		// A computed key: a string is its own, which native code tells
 		// (StringSelf).
 		site.StringSelf = true
+	case argc >= 1 && argc <= 1+restKeys && op == bytecode.RObjectRest:
+		// An object pattern's rest, of the source and the keys left out,
+		// by the source's layout (restshape.go). The realm's Object.prototype
+		// is what it was made with: a compile in the background may read it.
+		site.ObjectRest = uintptr(unsafe.Pointer(realm.realm.proto.object))
 	case argc != 2:
 		return nil
 	case op == bytecode.RDefineField:

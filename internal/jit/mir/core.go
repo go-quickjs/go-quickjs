@@ -9420,6 +9420,14 @@ func forInStarts(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
 		enc.HostForInLast != 0 && enc.SideForIn != 0
 }
 
+// restMakes reports whether a call of Go of argc operands, of site, is an
+// object pattern's rest native code makes where it can (restMake): where
+// the encoding says where the VM keeps a layout's, of a source and no more
+// keys than one keeps.
+func restMakes(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
+	return site.ObjectRest != 0 && argc >= 1 && argc <= 1+abi.RestMaxKeys && enc.ValueSize == 16 && enc.WriteBarrier != 0 && enc.ShapeSide != 0
+}
+
 func goOpWord(site *ssa.CallSite) uint64 {
 	op := uint64(site.Go)
 	if site.Go == ssa.GoArith || site.Go == ssa.GoAdd || site.Go == ssa.GoAppend {

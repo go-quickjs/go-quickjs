@@ -3192,6 +3192,30 @@ const (
 	CopyPool       = 56
 )
 
+// An object pattern's rest the VM made by its source's layout (the VM's
+// restLayout), one of the list at SideRest of the layout's side (Encoding's
+// ShapeSide), nil for none, which native code reads before it calls Go for
+// one (ssa.CallSite's ObjectRest): the addresses of the strings of the keys
+// left out, the int32 at RestN of them, at RestKeys, RestMaxKeys at most;
+// the next at RestNext, nil at the last; the rest's prototype at RestProto;
+// the layout it reaches at RestTo; the source's values it copies, in order,
+// those at the int32 positions of the slice at RestSlots, the first ones
+// where the int32 at RestBlock, their count then, is not 0; and at RestPool
+// an ObjectPool of objects of the layout, their length said, their values
+// not given, nil until Go was called for one: native code takes the next.
+const (
+	SideRest    = 104
+	RestMaxKeys = 8
+	RestKeys    = 0
+	RestNext    = 96
+	RestProto   = 104
+	RestTo      = 112
+	RestSlots   = 120
+	RestN       = 144
+	RestBlock   = 148
+	RestPool    = 152
+)
+
 // Where an array of the realm's prototype with no property of its own
 // finds its iteration's methods (the VM's jitArrayIter, ssa.CallSite's
 // ArrayIter), which native code reads, never writes: the pointers at

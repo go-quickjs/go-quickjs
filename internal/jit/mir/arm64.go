@@ -8570,6 +8570,20 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 		c.setG(v, a64A)
 		return
 	}
+	if restMakes(site, len(v.Args), c.enc) {
+		// As amd64's: an object pattern's rest by its source's layout.
+		slow, join := c.a.NewLabel(), c.a.NewLabel()
+		for i, x := range v.Args {
+			c.goArg(v, abi.OffGoArgs+int32(i)*int32(unsafe.Sizeof(abi.GoArg{})), x)
+		}
+		c.byMarking(join, func(marking bool) { c.restMake(v, site, slow, marking) })
+		c.a.Bind(slow)
+		c.goCallOp(v, goOpWord(site), false)
+		c.a.Bind(join)
+		c.a.Load(a64A, c.kvr(), c.keepDisp(v.Index)+c.enc.NumOffset)
+		c.setG(v, a64A)
+		return
+	}
 	if site.Go == ssa.GoKeyedWrite && len(v.Args) == 3 && c.enc.ValueSize == 16 && c.enc.WriteBarrier != 0 {
 		slow, join := c.a.NewLabel(), c.a.NewLabel()
 		c.keyedStore(v, slow)
@@ -11701,6 +11715,113 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.AddImm(a64A, a64A, int64(c.enc.ObjectShape), true)
 	c.ptrStore(marking)
 	c.keepObject(v, tgt+c.enc.RefOffset, marking)
+}
+
+// restMake is amd64's: the object pattern's rest v by its source's layout,
+// or slow, having written nothing; while the collector marks, its pointer
+// words through storeRef (ptrStore). The values left are counted in a64D,
+// kept in the context's GoArgs across a store marking.
+func (c *a64Compiler) restMake(v *ssa.Value, site *ssa.CallSite, slow arm64.Label, marking bool) {
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	src, keys := abi.OffGoArgs, len(v.Args)-1
+	at := func(i int32) int32 { return abi.OffGoArgs + int32(len(v.Args))*size + i*8 }
+	entry, made, dst, vals, slots, left := at(0), at(1), at(2), at(3), at(4), at(5)
+	c.a.Load(a64A, a64Ctx, src+c.enc.NumOffset)
+	c.movImm(a64C, c.enc.Object)
+	c.a.Cmp(a64A, a64C, true)
+	c.a.BCond(arm64.NE, slow)
+	c.a.Load(a64B, a64Ctx, src+c.enc.RefOffset)
+	c.a.LoadU8(a64A, a64B, c.enc.ObjectFlags)
+	c.a.TstImm(a64A, uint64(c.enc.FlagExt), false)
+	c.a.BCond(arm64.NE, slow)
+	c.a.Load(a64A, a64B, c.enc.ObjectShape)
+	c.a.Cbz(a64A, slow, true)
+	c.a.Load(a64A, a64A, c.enc.ShapeSide)
+	c.a.Cbz(a64A, slow, true)
+	next, met, other := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	c.movImm(a64D, uint64(site.ObjectRest))
+	c.a.Load(a64A, a64A, abi.SideRest)
+	c.a.Bind(next)
+	c.a.Cbz(a64A, slow, true)
+	c.a.LoadU32(a64C, a64A, abi.RestN)
+	c.a.CmpImm(a64C, int64(keys), false)
+	c.a.BCond(arm64.NE, other)
+	c.a.Load(a64C, a64A, abi.RestProto)
+	c.a.Cmp(a64C, a64D, true)
+	c.a.BCond(arm64.NE, other)
+	for i := range int32(keys) {
+		c.a.Load(a64B, a64Ctx, src+(i+1)*size+c.enc.RefOffset)
+		c.a.Load(a64C, a64A, abi.RestKeys+i*8)
+		c.a.Cmp(a64B, a64C, true)
+		c.a.BCond(arm64.NE, other)
+	}
+	c.a.B(met)
+	c.a.Bind(other)
+	c.a.Load(a64A, a64A, abi.RestNext)
+	c.a.B(next)
+	c.a.Bind(met)
+	c.a.Store(a64Ctx, entry, a64A)
+	c.a.Load(a64B, a64A, abi.RestPool)
+	c.a.Cbz(a64B, slow, true)
+	c.a.Load(a64D, a64B, abi.OffPoolCount)
+	c.a.Cbz(a64D, slow, true)
+	c.a.AddImm(a64D, a64D, -1, true)
+	c.a.Store(a64B, abi.OffPoolCount, a64D)
+	c.a.AddLsl(a64B, a64B, a64D, 3)
+	c.a.Load(a64C, a64B, abi.OffPoolObjects)
+	c.a.Store(a64B, abi.OffPoolObjects, arm64.ZR)
+	c.a.Store(a64Ctx, made, a64C)
+	c.a.Load(a64A, a64C, c.enc.ObjectProps)
+	c.a.Store(a64Ctx, dst, a64A)
+	c.keepObject(v, made, marking)
+	c.a.Load(a64A, a64Ctx, src+c.enc.RefOffset)
+	c.a.Load(a64A, a64A, c.enc.ObjectProps)
+	c.a.Load(a64B, a64Ctx, entry)
+	loop, done := c.a.NewLabel(), c.a.NewLabel()
+	if !marking {
+		gather, block := c.a.NewLabel(), c.a.NewLabel()
+		c.a.LoadU32(a64D, a64B, abi.RestBlock)
+		c.a.Cbz(a64D, gather, false)
+		c.a.Load(a64B, a64Ctx, dst)
+		c.a.Bind(block)
+		c.a.LoadQ(a64F0, a64A, 0)
+		c.a.StoreQ(a64B, 0, a64F0)
+		c.a.AddImm(a64A, a64A, 16, true)
+		c.a.AddImm(a64B, a64B, 16, true)
+		c.a.AddImm(a64D, a64D, -1, true)
+		c.a.Cbnz(a64D, block, true)
+		c.a.B(done)
+		c.a.Bind(gather)
+	}
+	c.a.Store(a64Ctx, vals, a64A)
+	c.a.Load(a64D, a64B, abi.RestSlots+8)
+	c.a.Cbz(a64D, done, true)
+	c.a.Load(a64B, a64B, abi.RestSlots)
+	c.a.Store(a64Ctx, slots, a64B)
+	// The last value first, as many as a64D left.
+	c.a.Bind(loop)
+	c.a.AddImm(a64D, a64D, -1, true)
+	c.a.Load(a64B, a64Ctx, slots)
+	c.a.AddLsl(a64B, a64B, a64D, 2)
+	c.a.LoadU32(a64B, a64B, 0)
+	c.a.Load(a64A, a64Ctx, vals)
+	c.a.AddLsl(a64B, a64A, a64B, 4)
+	c.a.Load(a64A, a64Ctx, dst)
+	c.a.AddLsl(a64A, a64A, a64D, 4)
+	if marking {
+		c.a.Load(a64C, a64B, c.enc.NumOffset)
+		c.a.Store(a64A, c.enc.NumOffset, a64C)
+		c.a.Load(a64C, a64B, c.enc.RefOffset)
+		c.a.AddImm(a64A, a64A, int64(c.enc.RefOffset), true)
+		c.a.Store(a64Ctx, left, a64D)
+		c.ptrStore(true)
+		c.a.Load(a64D, a64Ctx, left)
+	} else {
+		c.a.LoadQ(a64F0, a64B, 0)
+		c.a.StoreQ(a64A, 0, a64F0)
+	}
+	c.a.Cbnz(a64D, loop, true)
+	c.a.Bind(done)
 }
 
 // copyRecord is amd64's: copyProps's copy of the source's record of its

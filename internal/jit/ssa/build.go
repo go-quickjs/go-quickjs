@@ -2663,6 +2663,11 @@ type CallSite struct {
 	// by which native code makes one it finds there, as V8's CloneObjectIC
 	// copies a fast object by its map, calling Go for any other.
 	Copies uintptr
+	// ObjectRest, of an object pattern's rest Go makes (object_rest), is the
+	// address of the realm's Object.prototype, its prototype: native code
+	// makes one of the source's layout and the keys left out as Go made one
+	// before (abi's RestKeys), calling Go for any other.
+	ObjectRest uintptr
 	// DefineNext, of a literal's field Go defines (Instr, define_field),
 	// has native code define it where the object's shape's first
 	// transition is by the field's key, Key, with the default attributes,
@@ -14180,7 +14185,8 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 	var site *CallSite
 	if sites := b.fb.NativeCalls(pc); len(sites) == 1 && sites[0].Whole && sites[0].Argc == n {
 		// What native code makes of it itself first, as of the stack
-		// form's operation's site (CallSite's ArrayIter, Append, Copies).
+		// form's operation's site (CallSite's ArrayIter, Append, Copies,
+		// ObjectRest).
 		site = &sites[0]
 	} else {
 		site = f.callSite(CallSite{Go: GoCall, Whole: true, Argc: n, ThisSlot: -1})
