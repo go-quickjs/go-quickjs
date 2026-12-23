@@ -1661,8 +1661,9 @@ func (r *Runtime) linkClass(ctorVal, parent Value) error {
 // rather than creating it, with the binding uninitialized until super()
 // returns. Here the instance is created up front and the parent runs against
 // it, which gives the same result where new.target's prototype is fixed
-// (fixedPrototype), a class's; for any other new.target the frame's this is
-// no object (constructUnmade), and the parent's construction makes it
+// (fixedPrototype), a class's, for the first super() the frame makes; for
+// any other new.target the frame's this is no object (constructUnmade), and
+// the parent's construction makes it, as it does any later super()'s
 // (superConstruct).
 func (r *Runtime) superCall(f *frame, args []Value) error {
 	parent := r.parentConstructorOf(f)
@@ -1685,15 +1686,6 @@ func (r *Runtime) superCall(f *frame, args []Value) error {
 	newTarget := f.newTarget
 	if newTarget.IsUndefined() {
 		newTarget = Obj(parent)
-	}
-	// A base parent is entered directly rather than through construct, which
-	// would build a second object for the one already made here, so its own
-	// instance initializer is run on the way in. A derived parent runs its own
-	// in its own super().
-	if pfd := parent.fn(); pfd != nil && pfd.ctorKind != ctorDerived {
-		if err := superInit(r, parent, f); err != nil {
-			return err
-		}
 	}
 	res, err := superConstruct(r, parent, f, args, newTarget)
 	if err != nil {

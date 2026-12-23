@@ -223,12 +223,20 @@ parent's construction reads the prototype, once, and makes the object. The
 handlers do so where the prototype is a data property and the parent register
 code: `nativeReflect` enters the constructor, and `nativeSuper` makes the
 object (`targetThis`) before it enters a base parent, or enters a derived one
-with none. Go does it for the rest (`constructUnmade`, `superConstruct`). The
-binding's value stays Undefined until `super()` has returned, so that a second
-`super()`, after one that threw, makes an object of its own. Compiled
-code's `super()` hands its parent the frame's instance, so such a frame's
-loops are not gone on with in compiled code before its `super()`
-(`jitRegLoop`).
+with none. Go does it for the rest (`constructUnmade`, `superConstruct`).
+
+The object made early is the first `super()`'s. Any other makes one of its
+own, by the parent's whole construction with new.target: a second one after
+one that threw, or one an arrow calls while the parent runs. So
+`superConstruct` takes the object out of the frame's binding, leaving
+Undefined there, before the parent runs. A `super()` the handlers or compiled
+code make leaves it there, to be taken where its throw is caught
+(`regCatch`) -- but the handlers' in a constructor that makes closures, one
+of which may call `super()` meanwhile: `nativeSuper` takes it. For a frame
+whose binding has no object, `nativeSuper` makes one, as above. Compiled
+code's `super()` hands its parent the frame's instance, so such a frame is
+not entered or gone on with in compiled code before `super()` has bound its
+this (`jitRegUnmade`).
 
 
 ## What a returned call leaves

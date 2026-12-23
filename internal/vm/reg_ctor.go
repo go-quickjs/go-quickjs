@@ -7,7 +7,7 @@ import (
 // Constructions: constructWithTarget's of a compiled constructor
 // (constructRun) and of a built-in whose construction is a native leaf,
 // applied without a frame (constructNativeAt); super()'s of its parent
-// (superConstruct), after the parent's instance initializer (superInit);
+// (superConstruct), after the parent's instance initializer;
 // a derived constructor's whose object super() makes (constructUnmade);
 // and the realm's Array constructor's leaf (setArrayCtor).
 //
@@ -29,8 +29,11 @@ var (
 
 	// superConstruct is super()'s construction of its parent in frame f,
 	// with f's object as this and new.target, after the parent's instance
-	// initializer: callObject's; where the frame has no object
-	// (constructUnmade), the parent's whole construction with new.target.
+	// initializer: callObject's. The object is the first super()'s that
+	// comes to it, which takes it from the frame's this binding; where that
+	// has none -- a super() before this one took it and threw, or has yet to
+	// return, or none was made (constructUnmade) -- the parent's whole
+	// construction with new.target.
 	superConstruct func(r *Runtime, parent *Object, f *frame, args []Value, newTarget Value) (Value, error)
 
 	// constructNativeAt is constructWithTarget's construction by a
@@ -39,15 +42,6 @@ var (
 	// built-in itself, and constructNative otherwise, where it had called
 	// constructNative.
 	constructNativeAt func(r *Runtime, o *Object, args []Value, newTarget Value, derived bool) (Value, error)
-
-	// superInit is super()'s instance initializer of a base parent, in
-	// frame f, run on f's object before the parent's body as runFD's
-	// construction of it would -- where super() has not bound this yet: a
-	// second super()'s parent makes an object of its own, which
-	// superConstruct's construction initializes, as it does the one it
-	// makes for a frame with none (constructUnmade). superCall calls it
-	// where it had called initInstanceElements.
-	superInit func(r *Runtime, parent *Object, f *frame) error
 
 	// setArrayCtor records the realm's Array constructor, made by
 	// initArrayBuiltins, and declares its native leaf (elemArrayNew), in
@@ -64,20 +58,6 @@ func init() {
 			return n >= 0 && n <= math.MaxUint32 && n == math.Trunc(n)
 		}
 		return true
-	}
-
-	superInit = func(r *Runtime, parent *Object, f *frame) error {
-		if f.thisRef.init || !f.thisRef.value.IsObject() {
-			return nil
-		}
-		// initInstanceElements, written out: a class without fields or
-		// private methods has no initializer, the common case.
-		fd := parent.fn()
-		if fd == nil || fd.fieldInit() == nil {
-			return nil
-		}
-		_, err := r.callObject(fd.fieldInit(), f.this, nil, Undefined)
-		return err
 	}
 
 	setArrayCtor = func(r *Runtime, ctor *Object) {
@@ -106,19 +86,31 @@ func init() {
 		if f.thisRef.init {
 			// A second super(): the parent's [[Construct]] with new.target
 			// makes an object of its own and runs the parent on it, its
-			// fields included (superInit left them to it), and only then is
-			// binding this an error (BindThisValue); the object the first
-			// super() bound is left as it is.
+			// fields included, and only then is binding this an error
+			// (BindThisValue); the object the first super() bound is left as
+			// it is.
 			if _, err := r.constructWithTarget(Obj(parent), args, newTarget); err != nil {
 				return Undefined, err
 			}
 			return Undefined, r.throwError(errReference, "super() has already been called")
 		}
 		if !f.thisRef.value.IsObject() {
-			// Nor is the object a super() before this one, which threw,
-			// made native code's frame (nativeSuper) this one's.
+			// Nor is the object a super() before this one took, or one made
+			// for it (nativeSuper), this one's.
 			f.this = Undefined
 			return r.constructWithTarget(Obj(parent), args, newTarget)
+		}
+		f.this, f.thisRef.value = f.thisRef.value, Undefined
+		// A base parent is entered directly rather than through construct,
+		// which would build a second object for the one made for the frame,
+		// so its own instance initializer is run on the way in
+		// (initInstanceElements, written out: a class without fields or
+		// private methods, the common case, has none). A derived parent runs
+		// its own in its own super().
+		if fd := parent.fn(); fd != nil && fd.ctorKind != ctorDerived && fd.fieldInit() != nil {
+			if _, err := r.callObject(fd.fieldInit(), f.this, nil, Undefined); err != nil {
+				return Undefined, err
+			}
 		}
 		return r.callObject(parent, f.this, args, newTarget)
 	}

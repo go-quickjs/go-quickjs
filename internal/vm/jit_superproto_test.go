@@ -2,7 +2,11 @@
 
 package vm
 
-import "testing"
+import (
+	"maps"
+	"slices"
+	"testing"
+)
 
 // TestSuperPrototypeOrder's under the JIT: compiled at the first call, and
 // so with every budget small, native and on the Go table, the collector
@@ -71,6 +75,41 @@ func TestJITSuperPrototypeLoop(t *testing.T) {
 			if got := r.jit.osrs > 0; got != c.native {
 				t.Errorf("loops entered by on-stack replacement: %d, want some %v", r.jit.osrs, c.native)
 			}
+		})
+	}
+}
+
+// TestSuperRetry's under the JIT: a constructor that may call super() after
+// one threw has Go make them (jitRegSuperIsGo), its construction a native
+// call all the same.
+func TestJITSuperRetry(t *testing.T) {
+	t.Parallel()
+	for name, stress := range map[string]jitStressConfig{
+		"plain":     {},
+		"threshold": {threshold: true},
+		"budget":    {threshold: true, budget: 3, deopt: 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			osrOwnModes(t, func(t *testing.T, native bool) {
+				superRetryRun(t, func() *Runtime {
+					r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
+					r.jitStress = stress
+					return r
+				}, 400, func(t *testing.T, r *Runtime, form, parent string) {
+					if name == "plain" && jitDerivedCalls(jitDerivedForTest(t, r, "D")) == 0 {
+						t.Errorf("%s, %s: no native construction", form, parent)
+					}
+					// Each run let go of its code where it left it, a super()
+					// that threw included: code held by a run that is over is
+					// never closed.
+					for _, e := range slices.Concat(slices.Collect(maps.Values(r.jit.regCache)), r.jit.regRetired) {
+						if e.runs != 0 {
+							t.Errorf("%s: code held by %d runs that are over", form, e.runs)
+						}
+					}
+				})
+			})
 		})
 	}
 }

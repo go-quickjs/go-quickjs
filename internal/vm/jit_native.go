@@ -2844,6 +2844,15 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 		r.jit.regUnhold(d.held)
 		return 0, pc, Undefined, false, nil, true, false
 	}
+	if d.resume == 0 && jitRegUnmade(d.f) {
+		// At the handler of a super() that threw.
+		if r.jit.reporting {
+			r.jit.regEndWhy = "super() threw"
+		}
+		pc := r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
+		r.jit.regUnhold(d.held)
+		return 0, pc, Undefined, false, nil, true, false
+	}
 	// gone: Go goes on inside a loop d's code peeled, after a call of Go
 	// that left only for a compile due (jitGoPending's due). An entry
 	// there, learned, would leave the loop unpeeled in every compile after
@@ -3081,6 +3090,17 @@ func (r *Runtime) jitRegThisBound(f *frame, wb int) bool {
 // function can: another's frames are asked nothing more.
 func jitArgumentsAliased(e *jitRegEntry, f *frame) bool {
 	return e.mapsArgs && f.argumentsAreOut()
+}
+
+// jitRegUnmade reports whether f, a derived constructor's frame, has yet to
+// call a super() that is to make its object: none was made for it
+// (constructUnmade), or a super() that threw had it (regCatch). Native code
+// does not run it until super() has bound its this: the super() that code
+// makes hands its parent the frame's instance (jitRegDerivedContext), and
+// there is none.
+func jitRegUnmade(f *frame) bool {
+	b := f.thisRef
+	return b != nil && !b.init && !b.value.IsObject()
 }
 
 // jitRegLeaveTo leaves f, whose run of e's code left it, to the interpreter
@@ -4276,6 +4296,8 @@ func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
 	this := uninitialized
 	if f.thisRef.init {
 		this = f.thisRef.value
+	} else if verifyShapes && !f.thisRef.value.IsObject() {
+		panic("jit: a derived constructor's frame entered with no object for its super()")
 	}
 	st := r.stack
 	if ns, ps := fr.Header[abi.LevelThisNum], fr.Header[abi.LevelThis]; ns >= 0 && ps >= 0 {

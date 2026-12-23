@@ -2558,11 +2558,8 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || jitArgumentsAliased(e, f) {
 		return target
 	}
-	if b := f.thisRef; b != nil && !b.init && !b.value.IsObject() {
-		// A derived constructor's frame with no object made yet
-		// (constructUnmade), in a loop before its super(): the super()
-		// native code makes hands its parent the frame's instance
-		// (jitRegDerivedContext), and there is none.
+	if jitRegUnmade(f) {
+		// In a loop before its super().
 		return target
 	}
 	r.jitLoopShared = shared

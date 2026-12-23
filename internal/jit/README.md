@@ -6250,8 +6250,9 @@ a parent of fields or that reads nothing native callers construct. Go gives
 a derived frame it enters the code with that context at each entry
 (`jitRegDerivedContext`), and binds the frame's this from it after
 (`jitBindThis`). A frame with no instance to give, whose `super()` is to
-make its object (`constructUnmade`, docs/calls.md), it does not enter the
-code with until `super()` has bound its this (`jitRegLoop`).
+make its object (`constructUnmade`, or after a `super()` that threw:
+docs/calls.md), it does not run in the code until `super()` has bound its
+this (`jitRegUnmade`): the interpreter goes on with it at the handler.
 
 **Polls.** A native call is no interpreter's, which spends the interrupt
 budget: the callee's code spends the back-edge budget at its start

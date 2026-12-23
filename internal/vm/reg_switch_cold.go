@@ -194,6 +194,15 @@ func (r *Runtime) regCatch(f *frame, c *regCode, k *regKept, regs *[1 << 16]Valu
 	if h == nil {
 		return -1
 	}
+	switch regAt(c.code, k.pc-1).Op() {
+	case bytecode.RSuperCall, bytecode.RSuperForward, bytecode.RSuperSpread:
+		// The object made for the frame was the super()'s that threw,
+		// whoever made it, the handlers and native code leaving it in the
+		// binding: the next makes its own (superConstruct).
+		if f.thisRef != nil && !f.thisRef.init {
+			f.thisRef.value = Undefined
+		}
+	}
 	regs[h.Reg] = th.Value
 	r.releaseCaught(th)
 	return int(h.To)

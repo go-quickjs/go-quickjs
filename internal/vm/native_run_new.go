@@ -136,9 +136,22 @@ func nativeSuper(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	if wb+2+len(args) > len(r.stack) {
 		return 0
 	}
-	if !f.thisRef.value.IsObject() {
+	if f.thisRef.value.IsObject() {
+		// The object made for the frame, which this super() takes: one
+		// after it, should it throw, makes its own (regCatch). An arrow of
+		// the constructor's may call super() while the parent runs, and is
+		// to find it taken: taken now, unless the handler is to leave the
+		// call to Go, for a parent whose calls go to the JIT. Where it
+		// leaves one for another reason, superConstruct makes an object.
+		if !(*regCode)(nativePtr(&ctx.rc)).cellThis {
+			if cl.jitEnters {
+				return 0
+			}
+			f.this, f.thisRef.value = f.thisRef.value, Undefined
+		}
+	} else {
 		// No object yet, nor one a super() before this one, which threw,
-		// made: that was its own.
+		// made or took: that was its own.
 		this := Undefined
 		if pfd.ctorKind != ctorDerived {
 			nt := f.newTarget.Object()
