@@ -4,7 +4,10 @@ package vm
 
 import (
 	"context"
+	"fmt"
+	"math/big"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"unsafe"
@@ -80,8 +83,7 @@ function signs(n, a0, c0) {
 	return p % P
 }
 function kept(n, a, b) {
-	// Sums an array keeps: none given back, which the leaf is not tried
-	// for, finding no block.
+	// Sums an array keeps: none given back, each made in a new block.
 	var i, out = []
 	for (i = 0; i < n; i++) out[i & 7] = i & 1 ? a + b : a * b
 	return out.join()
@@ -89,8 +91,7 @@ function kept(n, a, b) {
 var last
 function powers(n) {
 	// A sum of powers native code makes, its sum a global's too: what it
-	// gives back, the power, is never on the heap, which the leaf is not
-	// tried for either.
+	// gives back, the power, is never on the heap.
 	var i, s = 1n << 70n
 	for (i = 0; i < n; i++) s += BigInt(i & 1023) ** 5n
 	last = s
@@ -321,7 +322,7 @@ func TestJITBigLeaf(t *testing.T) {
 	if n := r.jit.bigLeafs; n < 150000 {
 		t.Errorf("the leaf made %d BigInt operators", n)
 	}
-	for name, want := range map[string]bool{"sums": true, "squares": true, "kept": false, "powers": false, "huge": true} {
+	for name, want := range map[string]bool{"sums": true, "squares": true, "kept": true, "powers": true, "huge": true} {
 		if got, ok := leafed[name]; !ok || got != want {
 			t.Errorf("%s compiled %v, its calls the leaf's %v, want %v", name, ok, got, want)
 		}
@@ -350,6 +351,180 @@ func TestJITBigLeaf(t *testing.T) {
 		if off != want {
 			t.Errorf("%s: a call the leaf gave up %v, want %v", name, off, want)
 		}
+	}
+}
+
+// The leaf's sums, differences and products of BigInts of a word or two,
+// made in registers (jitLeafPair), at the ends of what a value holds and of
+// one, two and three words, of both signs: each math/big's, kept by an array
+// (nothing given back) and stored over a local's value (ReleaseOld), whether
+// the collector marks or not; and made by the leaf, none by a call of Go.
+func TestJITBigLeafPair(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// The magnitudes, and each's negative.
+	var nums []*big.Int
+	for _, s := range []string{"0", "1", "2", "7fffffffffffffff", "8000000000000000", "8000000000000001",
+		"ffffffffffffffff", "10000000000000000", "10000000000000001", "1ffffffffffffffff",
+		"7fffffffffffffffffffffffffffffff", "80000000000000000000000000000000",
+		"ffffffffffffffff0000000000000000", "ffffffffffffffffffffffffffffffff"} {
+		x, _ := new(big.Int).SetString(s, 16)
+		nums = append(nums, x)
+		if x.Sign() != 0 {
+			nums = append(nums, new(big.Int).Neg(x))
+		}
+	}
+	var list, want strings.Builder
+	for i, x := range nums {
+		if i > 0 {
+			list.WriteString(",")
+		}
+		fmt.Fprintf(&list, "%dn", x)
+	}
+	for _, x := range nums {
+		for _, y := range nums {
+			for _, z := range []*big.Int{new(big.Int).Add(x, y), new(big.Int).Sub(x, y), new(big.Int).Mul(x, y)} {
+				fmt.Fprintf(&want, "%d,", z)
+			}
+		}
+	}
+	setup := "var nums = [" + list.String() + "];" + `
+		function kept(a, b, out) {
+			for (var i = 0; i < b.length; i++) {
+				out[3 * i] = a + b[i]
+				out[3 * i + 1] = a - b[i]
+				out[3 * i + 2] = a * b[i]
+			}
+		}
+		function over(a, b, out) {
+			var s = a, d = a, p = a
+			for (var i = 0; i < b.length; i++) {
+				// Each a value of the local's alone, the next stored over it.
+				s = a + b[i]; d = a - b[i]; p = a * b[i]
+				if (s - b[i] !== a || d + b[i] !== a || p + s - s !== a * b[i]) throw Error(a + " " + b[i])
+				out[3 * i] = s; out[3 * i + 1] = d; out[3 * i + 2] = p
+			}
+		}
+		function all(f) {
+			var i, out = [], s = ""
+			for (i = 0; i < nums.length; i++) { f(nums[i], nums, out); s += out.join() + "," }
+			return s
+		}`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := newTestRuntime(t, Config{JIT: true})
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			// The runtime's JIT state, which counts the leaf's operators, is
+			// made by its first compile where the Go table runs the code.
+			r.jitState()
+			for _, f := range []string{"kept", "over"} {
+				var made uint64
+				for round := range 80 {
+					made = r.jit.bigLeafs
+					got, err := r.Run(compileForTest(t, "all("+f+")"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if g := got.String().Go(); g != want.String() {
+						g, w := strings.Split(g, ","), strings.Split(want.String(), ",")
+						for i := range w {
+							if i >= len(g) || g[i] != w[i] {
+								n := i / 3
+								t.Fatalf("%s, round %d: operator %d of %v and %v = %v, want %v", f, round, i%3, nums[n/len(nums)], nums[n%len(nums)], g[i], w[i])
+							}
+						}
+					}
+				}
+				if n := r.jit.bigLeafs - made; n < uint64(2*len(nums)*len(nums)) {
+					t.Errorf("%s: the leaf made %d operators of %d pairs of BigInts", f, n, len(nums)*len(nums))
+				}
+			}
+		})
+	}
+}
+
+// Values that grow through what the leaf makes in registers, then word by
+// word, then by bignum, and shrink back: a product by numbers of both signs
+// up to 60 words, two of them alive at once, the first multiplied on with
+// the second still to be read, all kept until the loop has ended; and the
+// quotients back to 1. Each is math/big's.
+func TestJITBigLeafGrows(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const turns = 64
+	f, _ := new(big.Int).SetString("-f123456789abcdef", 16)
+	var want strings.Builder
+	p, q := big.NewInt(1), big.NewInt(-1)
+	for range turns {
+		next := new(big.Int).Mul(p, f)
+		q = new(big.Int).Sub(p, next)
+		p = next
+		fmt.Fprintf(&want, "%d,%d,%d;", p, q, new(big.Int).Add(p, q))
+	}
+	for range turns {
+		p = new(big.Int).Quo(p, f)
+		fmt.Fprintf(&want, "%d;", p)
+	}
+	setup := `
+		function grow(f, kept) {
+			var p = 1n, q = -1n, next
+			for (var i = 0; i < ` + fmt.Sprint(turns) + `; i++) {
+				next = p * f
+				q = p - next
+				p = next
+				kept.push(p, q, p + q)
+			}
+			for (i = 0; i < ` + fmt.Sprint(turns) + `; i++) { p = p / f; kept.push(p) }
+			return kept
+		}
+		function all() {
+			var k = grow(` + fmt.Sprint(f) + `n, []), s = ""
+			for (var i = 0; i < 3 * ` + fmt.Sprint(turns) + `; i += 3) s += k[i] + "," + k[i + 1] + "," + k[i + 2] + ";"
+			for (; i < k.length; i++) s += k[i] + ";"
+			return s
+		}`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			r := newTestRuntime(t, Config{JIT: true})
+			// The leaf's count in the last round is that of code that
+			// has settled, which forced deoptimizations take away.
+			jitDefaultsForTest(r)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			// The runtime's JIT state, which counts the leaf's operators, is
+			// made by its first compile where the Go table runs the code.
+			r.jitState()
+			var made uint64
+			for round := range 80 {
+				made = r.jit.bigLeafs
+				got, err := r.Run(compileForTest(t, "all()"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.String().Go() != want.String() {
+					t.Fatalf("round %d: got\n%s\nwant\n%s", round, got.String().Go(), want.String())
+				}
+			}
+			// All but the last quotient, of two values held without a block.
+			if n := r.jit.bigLeafs - made; n < 4*turns-1 {
+				t.Errorf("the leaf made %d of %d operators", n, 4*turns)
+			}
+		})
 	}
 }
 

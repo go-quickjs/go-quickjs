@@ -3691,7 +3691,12 @@ it as it reaches `callGo`, through a routine the Go runtime sees as
 `callGo`, a function its caller called; it decodes the call itself, makes
 the result in a block given back, the value before's, or a new one -- as
 V8's code allocates a BigInt inline -- gives back as the call would, and
-leaves what would throw to the call.
+leaves what would throw to the call. Operands of a word or two each it adds,
+subtracts and multiplies in registers, their result a value's or a new block
+of just its words (`jitLeafPair`): such are the sums of a loop whose operands
+are values and whose sum has left the int64 range, where unboxed code has
+exited for good. Every such operator is the leaf's to try, whether the code
+gives blocks back or not, until a site of it gives up (`BigOff`).
 
 Register code's operator writes its register itself, so a result stored
 over a value the register holds alone gives that value's block back

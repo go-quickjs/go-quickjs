@@ -17,9 +17,10 @@ import (
 // A BigInt's sum, difference, product, quotient or remainder that native
 // code has Go make (ssa.CallSite's Big) is made first by jitBigLeaf, in
 // fewer steps than Go's call of it: the leaf decodes the call itself, makes
-// a sum, a difference or a product of a few words itself, its result in a
-// block given back (bigFreeList), the value before's (jitLeafOwn), or a new
-// one, and the rest as bigOp does, then gives back what of its operands the
+// a sum, a difference or a product of a word or two each in registers
+// (jitLeafPair), one of a few words itself, its result in a block given back
+// (bigFreeList), the value before's (jitLeafOwn), or a new one, and the rest
+// as bigOp does, then gives back what of its operands the
 // call says, as bigRelease does -- what the interpreter's operator does,
 // without the calls a call of Go from native code makes before it gets
 // there (callGo, goCall, ExpandGoCall, jit.HostCall, jitHostCall,
@@ -152,8 +153,12 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 	var scratch uint
 	if a.isHeapBig() {
 		an, x, lx = jitLeafHeapParts(a)
-	} else if a.isShortBig() && b.isHeapBig() {
+	} else if !a.isShortBig() {
+		return 0
+	} else if b.isHeapBig() {
 		an, x, lx = jitLeafShortParts(a, &scratch)
+	} else if b.isShortBig() && !div && !mod {
+		return jitLeafPair(ctx, st, sub, mul)
 	} else {
 		return 0
 	}
@@ -209,6 +214,10 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 			goto made
 		}
 		n = lx + ly
+		if n == 2 && ly == 1 && uint8(op>>abi.GoOpKindShift) == 0 {
+			// Of a word each, nothing given back.
+			return jitLeafPair(ctx, st, false, true)
+		}
 		if n >= bignum.Long && r.bigStoppable() {
 			// A long product the host can stop, which throws: Go's
 			// call, bigOp's.
@@ -257,6 +266,12 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 			}
 		}
 	} else {
+		if lx <= 2 && ly <= 2 && uint8(op>>abi.GoOpKindShift) == 0 {
+			// Of two words each at most, nothing given back.
+			if resume := jitLeafPair(ctx, st, sub, false); resume != 0 {
+				return resume
+			}
+		}
 		if sub {
 			bn = !bn
 		}
@@ -340,6 +355,78 @@ made:
 	ctx.GoOp, ctx.GoKeep, ctx.GoState, ctx.GoStatus = op, st.Keep, 0, 0
 	r.jit.bigLeafs++
 	return ctx.GoResume
+}
+
+// jitLeafPair makes, for jitBigLeafMake, the call st describes of two
+// BigInts of at most two words each, in registers: their sum, their
+// difference (sub), or the product (mul) of two of one word. A result below
+// 2^64 is held in its value, another in a new BigInt of just its words. A
+// loop's sum past the int64 range, the common such operator, is of a value
+// and a BigInt of two words or of two values: made here it takes no block
+// of three words, for a carry it does not have. 0 where the result has
+// more than two words, or a product's operand two. Of the call's release it
+// does only what two values may ask: the mark of a block the code holds
+// alone (ssa.ReleaseOld). It is a function of its own for its many live
+// words, which would spill what larger operators keep in registers.
+//
+//go:noinline
+func jitLeafPair(ctx *abi.Context, st *abi.GoCallState, sub, mul bool) uintptr {
+	an, a0, a1 := jitLeafPairOf(*(*Value)(unsafe.Pointer(&ctx.GoArgs[0])))
+	bn, b0, b1 := jitLeafPairOf(*(*Value)(unsafe.Pointer(&ctx.GoArgs[1])))
+	bn = bn != sub
+	var lo, hi, c uint64
+	switch {
+	case mul:
+		if a1|b1 != 0 {
+			return 0
+		}
+		an = an != bn
+		hi, lo = bits.Mul64(a0, b0)
+	case an == bn:
+		lo, c = bits.Add64(a0, b0, 0)
+		if hi, c = bits.Add64(a1, b1, c); c != 0 {
+			return 0
+		}
+	default:
+		// The larger magnitude's sign, the difference.
+		lo, c = bits.Sub64(a0, b0, 0)
+		if hi, c = bits.Sub64(a1, b1, c); c != 0 {
+			an = !an
+			lo, c = bits.Sub64(0, lo, 0)
+			hi, _ = bits.Sub64(0, hi, c)
+		}
+	}
+	r := (*Runtime)(ctx.Host)
+	var v Value
+	if hi == 0 {
+		v = shortBigMag(an && lo != 0, lo)
+	} else {
+		blk := newBigWords(2, an)
+		*(*[2]uint64)(unsafe.Add(unsafe.Pointer(blk), bigWordSize)) = [2]uint64{lo, hi}
+		if uint8(st.Op>>abi.GoOpKindShift)&ssa.ReleaseOld != 0 {
+			blk.hdr |= bigSoleBit
+		}
+		r.jit.bigLeafNew++
+		v = Value{num: math.Float64frombits(heapBigBits), ref: unsafe.Pointer(blk)}
+	}
+	*(*Value)(unsafe.Pointer(ctx.KeepAt(int(st.Keep)))) = v
+	ctx.GoOp, ctx.GoKeep, ctx.GoState, ctx.GoStatus = st.Op, st.Keep, 0, 0
+	r.jit.bigLeafs++
+	return ctx.GoResume
+}
+
+// jitLeafPairOf is the sign and the words of v, a BigInt of two at most.
+func jitLeafPairOf(v Value) (neg bool, lo, hi uint64) {
+	if v.isHeapBig() {
+		h := (*BigInt)(v.ref).hdr
+		w := (*[2]uint64)(unsafe.Add(v.ref, bigWordSize))
+		if h&bigLenMask == 2 {
+			hi = w[1]
+		}
+		return h&bigNegBit != 0, w[0], hi
+	}
+	neg, lo = v.shortBigParts()
+	return neg, lo, 0
 }
 
 func jitLeafHeapParts(v Value) (bool, unsafe.Pointer, uintptr) {

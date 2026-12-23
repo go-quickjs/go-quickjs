@@ -4484,7 +4484,6 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 		return nil, calledPlan{}, false, b.atomicErr
 	}
 	b.roomAtStart()
-	bigLeafSites(f)
 	f.slotCount = b.nslots
 	if len(b.inlined) != 0 {
 		for _, pc := range sortedKeysInto(b.inlined, f.ints(len(b.inlined))[:0]) {
