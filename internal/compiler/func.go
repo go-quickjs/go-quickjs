@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
@@ -214,14 +215,23 @@ func (c *compiler) compileFunctionBody(fn *ast.FuncLit) {
 	c.scratch.varDecls = varNames
 	// Annex B hoists no function over a parameter, and the arguments object
 	// counts as one -- except to V8, which replaces it.
+	var kept []string
 	for fd := range annexB {
 		name := fd.Fn.Name.Name
 		l, ok := c.resolveLocal(name)
 		if ok && (l.kind == bindParam || name == "arguments" && !c.opts.NodeQuirks) {
 			delete(annexB, fd)
+			kept = append(kept, name)
 		}
 	}
 	c.annexB = annexB
+	if kept != nil {
+		// Such a name is no var of the body's, unless one is declared.
+		vars, _ := collectVarDecls(fn.Body, nil, true, c.opts.NodeQuirks)
+		varNames = slices.DeleteFunc(varNames, func(n string) bool {
+			return slices.Contains(kept, n) && !slices.Contains(vars, n)
+		})
+	}
 	for _, n := range varNames {
 		l, exists := c.resolveLocal(n)
 		if !exists {

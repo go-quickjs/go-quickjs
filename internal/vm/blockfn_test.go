@@ -1,0 +1,35 @@
+package vm
+
+import "testing"
+
+// TestBlockFunctionNamedAsParameter holds a function of a block named as a
+// parameter to its block: it makes no var of the body's, so what a closure of
+// the parameter list sees by the name is what the body does.
+func TestBlockFunctionNamedAsParameter(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ src, want string }{
+		{"(function (b, a = () => { b = 4 }) { { function b() {} } a(); return b })(1)", "4"},
+		{"(function (b, a = () => b) { { function b() {} } b = 5; return a() })(1)", "5"},
+		{"(function (b, a = () => b) { b = 5; { function b() {} } return a() })(1)", "5"},
+		{"(function (b, a = () => b) { if (true) function b() {} b = 5; return a() })(1)", "5"},
+		{"(function (b, a = () => b) { switch (1) { case 1: function b() {} } b = 5; return a() })(1)", "5"},
+		{"((b, a = () => b) => { { function b() {} } b = 5; return a() })(1)", "5"},
+		{"(function (a = () => typeof arguments) { { function arguments() {} } arguments = 5; return a() })()", "number"},
+		// A var of the body's is a binding of its own beside the function.
+		{"(function (b, a = () => b) { { function b() {} } var b; b = 5; return a() })(1)", "1"},
+		{"(function (b, a = () => b) { { function b() {} } function b() {} b = 5; return a() })(1)", "1"},
+		{"(function (c, a = () => typeof b) { var r = typeof b; { function b() {} } return [r, typeof b, a()] })(1)", "undefined,function,undefined"},
+	} {
+		for _, native := range []bool{true, false} {
+			r := newTestRuntime(t, Config{}.withNative(native))
+			v, err := r.Run(compileForTest(t, "'' + "+tt.src))
+			if err != nil {
+				t.Fatalf("%s: %v", tt.src, err)
+			}
+			if got := v.String().Go(); got != tt.want {
+				t.Errorf("%s: got %s, want %s", tt.src, got, tt.want)
+			}
+			r.Close()
+		}
+	}
+}
