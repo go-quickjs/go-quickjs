@@ -227,3 +227,38 @@ func jitPollsHeldForTest(t testing.TB, r *Runtime) func() {
 		}
 	}
 }
+
+// TestJITKeyedWriteKeepsWhatItOverwrites checks that a value read from a
+// property or an element, and used after Go's keyed store (ssa.GoKeyedWrite)
+// has written that property or element over, is the value read: the store
+// was no store to the analysis that keeps such a value, and native code read
+// its pointer from the cell written over -- the object stored in its place,
+// or, of a number stored, none.
+func TestJITKeyedWriteKeepsWhatItOverwrites(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+const arr = [1, 2, 3], box = {}, other = { v: -1 };
+function wr(a, k, w) { a[k] = w }
+for (let j = 0; j < 40; j++) {
+	wr({}, "k" + j % 9, 1); wr({ ["q" + j % 7]: 1 }, j % 5, 1);
+	wr([1, 2, 3], j % 3, 1); wr(new Float64Array(4), j % 4, 1);
+}
+function elem(a, k, w) { const t = a[1]; wr(a, k, w); return t.v }
+function prop(a, k, w) { const t = a.x; wr(a, k, w); return t.v }
+function str(a, k, w) { const t = a.s; wr(a, k, w); return t + "." }
+function elems(n, w) { let s = ""; for (let i = 0; i < n; i++) { arr[1] = { v: i }; s += elem(arr, 1, w) + "," } return s }
+function props(n, w) { let s = ""; for (let i = 0; i < n; i++) { box.x = { v: i }; s += prop(box, "x", w) + "," } return s }
+function strs(n, w) { let s = ""; for (let i = 0; i < n; i++) { box.s = "s" + i; s += str(box, "s", w) + "," } return s }
+`
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.noBaseline = true })
+	_, run := jitTierRuntimeForTest(t, jitInvocationsForFeedback, setup)
+	for range 6 {
+		for _, f := range []string{"elems", "props", "strs"} {
+			run(f + "(24, other)")
+			run(f + "(24, 7)")
+		}
+	}
+}

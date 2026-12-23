@@ -3223,7 +3223,10 @@ and answer: what the store does is what the key names, whatever the table
 held, and an entry another string evicted is filled and gone on from --
 no exit, no deoptimization, nothing learned. A key that is a string
 constant one of the site's keys is, is that key's store with no test. A
-site whose cache gave up (`maxCacheFills`) is compiled as before.
+site whose cache gave up (`maxCacheFills`) is compiled as before. Go's
+keyed write may write any property or element: the analyses take it for a
+store of any key, as a deletion (`ssa`'s allocOnly), and what was read from
+one and is used after it is kept (`keepAcrossStores`).
 
 **Keyed reads of one key's getter.** `o[k]` read as it is (`ir.ArrayRead`,
 `Reference`) whose site met one key string and a getter by its atom -- the
