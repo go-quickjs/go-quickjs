@@ -212,6 +212,24 @@ constructor's call is left to Go, which notes what the object came to
 have. The built-in's Go path (`constructWithTarget`) makes the object the
 same way.
 
+A derived class's construction makes its object early too, before its
+`super()`, but only where new.target is a class (`fixedPrototype`), `new D`'s
+among them: its prototype property is neither writable nor configurable, so
+that this cannot be told from making the object when `super()` reaches the
+base or built-in constructor. For any other new.target -- a plain
+function, a proxy, an accessor -- the constructor runs with no object: the
+frame's this, and its binding's value, are Undefined until `super()`, whose
+parent's construction reads the prototype, once, and makes the object. The
+handlers do so where the prototype is a data property and the parent register
+code: `nativeReflect` enters the constructor, and `nativeSuper` makes the
+object (`targetThis`) before it enters a base parent, or enters a derived one
+with none. Go does it for the rest (`constructUnmade`, `superConstruct`). The
+binding's value stays Undefined until `super()` has returned, so that a second
+`super()`, after one that threw, makes an object of its own. Compiled
+code's `super()` hands its parent the frame's instance, so such a frame's
+loops are not gone on with in compiled code before its `super()`
+(`jitRegLoop`).
+
 
 ## What a returned call leaves
 

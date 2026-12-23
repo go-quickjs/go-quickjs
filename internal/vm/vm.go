@@ -890,6 +890,17 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 		return constructNativeAt(r, o, args, newTarget, target != o)
 	}
 
+	// A derived constructor's construction makes no object and reads no
+	// prototype: that of the base or built-in constructor its super() calls
+	// come to does, when they come to it. Where new.target's prototype
+	// cannot change and reading it runs nothing -- every class's -- making
+	// the object now is the same, and is what the rest does.
+	if fd.ctorKind == ctorDerived && target != o {
+		if tfd := target.fn(); tfd == nil || !tfd.fixedPrototype() {
+			return constructUnmade(r, o, fd, args, newTarget)
+		}
+	}
+
 	// A function's own data property is what the read would find, and is
 	// read from its table. A proxy, an accessor, or a prototype still to be
 	// made is read the general way.
@@ -1649,9 +1660,10 @@ func (r *Runtime) linkClass(ctorVal, parent Value) error {
 // The specification has a derived constructor receive `this` from its parent
 // rather than creating it, with the binding uninitialized until super()
 // returns. Here the instance is created up front and the parent runs against
-// it, which gives the same result for every hierarchy that does not observe
-// the difference through new.target or a base constructor that returns an
-// object of its own.
+// it, which gives the same result where new.target's prototype is fixed
+// (fixedPrototype), a class's; for any other new.target the frame's this is
+// no object (constructUnmade), and the parent's construction makes it
+// (superConstruct).
 func (r *Runtime) superCall(f *frame, args []Value) error {
 	parent := r.parentConstructorOf(f)
 	if parent == nil {

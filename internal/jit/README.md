@@ -6249,7 +6249,9 @@ a super() (`jitRegArrowBeforeSuper`), whose binding the arrow shares, one of
 a parent of fields or that reads nothing native callers construct. Go gives
 a derived frame it enters the code with that context at each entry
 (`jitRegDerivedContext`), and binds the frame's this from it after
-(`jitBindThis`).
+(`jitBindThis`). A frame with no instance to give, whose `super()` is to
+make its object (`constructUnmade`, docs/calls.md), it does not enter the
+code with until `super()` has bound its this (`jitRegLoop`).
 
 **Polls.** A native call is no interpreter's, which spends the interrupt
 budget: the callee's code spends the back-edge budget at its start

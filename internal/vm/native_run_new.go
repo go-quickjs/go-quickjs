@@ -84,7 +84,10 @@ func nativeNew(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) 
 // frame (regCtorEntered), its window made at the stack's top -- the
 // parent, the frame's this and the arguments, the registers' from C or
 // the frame's own -- with its this binding where it is a derived class's,
-// and its new.target the frame's, as superCall makes the call. It reports
+// and its new.target the frame's, as superCall makes the call. The this of
+// a frame no object was made for (constructUnmade) is made here, as
+// superConstruct has constructWithTarget make it, for a base parent
+// (targetThis); a derived parent's frame is given none either. It reports
 // 1 for the handler to enter it, the context's super the entry, and 0
 // where super() is Go's (rhSuperCall). It throws nothing and runs no
 // code.
@@ -96,7 +99,7 @@ func nativeSuper(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	}
 	f := (*frame)(nativePtr(&ctx.nf))
 	r := ctx.st.r
-	if f.cl.fn.Kind != bytecode.KindDerivedConstructor || f.thisRef == nil || f.thisRef.init || !f.this.IsObject() ||
+	if f.cl.fn.Kind != bytecode.KindDerivedConstructor || f.thisRef == nil || f.thisRef.init ||
 		f.callee == nil || !f.newTarget.IsObject() {
 		return 0
 	}
@@ -132,6 +135,24 @@ func nativeSuper(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	wb := r.stackTop + bytecode.RFrameRecRegs
 	if wb+2+len(args) > len(r.stack) {
 		return 0
+	}
+	if !f.thisRef.value.IsObject() {
+		// No object yet, nor one a super() before this one, which threw,
+		// made: that was its own.
+		this := Undefined
+		if pfd.ctorKind != ctorDerived {
+			nt := f.newTarget.Object()
+			p := nt.getOwnVisible(atomPrototype)
+			if nt.class != ClassFunction || !p.ok() || p.flags()&propAccessor != 0 || !p.value().IsObject() {
+				return 0
+			}
+			obj := targetThis(r, parent, pfd, nt, p.value().Object())
+			if obj == nil {
+				return 0
+			}
+			this = Obj(obj)
+		}
+		f.this = this
 	}
 	regNextFrameClear(r)
 	win := r.nativeWindow(wb, len(args))
@@ -263,10 +284,11 @@ func regNextFrameClear(r *Runtime) {
 // constructor new_w's handler enters (regCtorEntered), of a plain array
 // of arguments with no holes, and a new.target, F where none is given, a
 // function whose own prototype is a data property holding an object --
-// its object made as constructWithTarget makes it, of new.target's
-// prototype and of the root that prototype keeps or F's own,
+// its object made as constructWithTarget makes it (targetThis),
 // its window made at the stack's top, a derived class's frame given its this
-// binding. It reports 1 for the handler to enter F, the context's super
+// binding; a derived class's for a new.target whose prototype is not fixed
+// (fixedPrototype), whatever it is, has no object yet, as constructUnmade
+// runs it. It reports 1 for the handler to enter F, the context's super
 // the entry, its new.target the scratch's sNewTgt; 2 where F is a body
 // that only stores its parameters in this, which leafCall has done, R[B]
 // the object; and 0 where the call is Go's (the built-in's). It throws
@@ -300,7 +322,8 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 		}
 		nt = regs[a+4].Object()
 	}
-	if nfd := nt.fn(); nfd == nil || nfd.ctorKind == ctorNone || nt.class != ClassFunction {
+	nfd := nt.fn()
+	if nfd == nil || nfd.ctorKind == ctorNone || nt.class != ClassFunction {
 		return 0
 	}
 	arr := regs[a+3].Object()
@@ -313,11 +336,57 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 			return 0
 		}
 	}
-	p := nt.getOwnVisible(atomPrototype)
-	if !p.ok() || p.flags()&propAccessor != 0 || !p.value().IsObject() {
+	// Past the frame record's two registers (nativeRecord).
+	wb := r.stackTop + bytecode.RFrameRecRegs
+	if wb+2+len(args) > len(r.stack) {
 		return 0
 	}
-	proto := p.value().Object()
+	this := Undefined
+	if fd.ctorKind != ctorDerived || nt == o || nfd.fixedPrototype() {
+		p := nt.getOwnVisible(atomPrototype)
+		if !p.ok() || p.flags()&propAccessor != 0 || !p.value().IsObject() {
+			return 0
+		}
+		obj := targetThis(r, o, fd, nt, p.value().Object())
+		if obj == nil {
+			return 0
+		}
+		this = Obj(obj)
+	}
+	if leaf := leafKind(cl); fd.ctorKind != ctorDerived && leaf != bytecode.LeafNone && leaf != bytecode.LeafPure && leaf != bytecode.LeafForward {
+		if _, done := r.leafCall(cl, this.Object(), args); done {
+			regs[w.B()] = this
+			return 2
+		}
+		return 0
+	}
+	regNextFrameClear(r)
+	win := r.nativeWindow(wb, len(args))
+	win[0], win[1] = Obj(o), this
+	copy(win[2:], args)
+	ctx.scratch[sThisRef] = 0
+	if fd.ctorKind == ctorDerived {
+		ctx.thisRef = r.regThisBinding(rc, this)
+		ctx.scratch[sThisRef] = uint64(uintptr(unsafe.Pointer(ctx.thisRef)))
+	}
+	ctx.super = regCallCache{callee: o, cl: cl, rc: rc, kind: regCallEnter}
+	ctx.scratch[sE] = uint64(uintptr(unsafe.Pointer(&ctx.super)))
+	ctx.scratch[sWin] = uint64(uintptr(unsafe.Pointer(&win[0])))
+	ctx.scratch[sArgc] = uint64(len(args))
+	ctx.scratch[sNewTgt] = uint64(uintptr(unsafe.Pointer(nt)))
+	return 1
+}
+
+// targetThis is the object a construction with o, a constructor of register
+// code and funcData fd, is given for new.target nt, whose prototype is
+// proto, as constructWithTarget makes it: of the root proto keeps or o's
+// own. It is nil where o's room is still to settle, which its objects' ends
+// do in Go, as nativeNew leaves a construction to it until then.
+//
+// It is a function, not a method: Go instantiates generics in the order the
+// bodies of functions, then of methods, first call them, and newOrdinary lies
+// among those functions call (docs/optimizing.md, "Generics").
+func targetThis(r *Runtime, o *Object, fd *funcData, nt, proto *Object) *Object {
 	var root, own *shape
 	if nt != o {
 		root, own = r.shapes.targetRoot(fd, proto)
@@ -328,39 +397,9 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 	if fd.ctorKind == ctorDerived {
 		own.noteBuilt(fd, 0)
 	} else if root != own && !own.tracked() {
-		// The constructor's room, which its objects' ends settle: Go's,
-		// as nativeNew leaves a construction to it until then.
-		return 0
+		return nil
 	}
-	room := targetRoom(root, own, fd)
-	// Past the frame record's two registers (nativeRecord).
-	wb := r.stackTop + bytecode.RFrameRecRegs
-	if wb+2+len(args) > len(r.stack) {
-		return 0
-	}
-	obj := newOrdinary[struct{}](fd, root, proto, room)
-	if leaf := leafKind(cl); fd.ctorKind != ctorDerived && leaf != bytecode.LeafNone && leaf != bytecode.LeafPure && leaf != bytecode.LeafForward {
-		if _, done := r.leafCall(cl, obj, args); done {
-			regs[w.B()] = Obj(obj)
-			return 2
-		}
-		return 0
-	}
-	regNextFrameClear(r)
-	win := r.nativeWindow(wb, len(args))
-	win[0], win[1] = Obj(o), Obj(obj)
-	copy(win[2:], args)
-	ctx.scratch[sThisRef] = 0
-	if fd.ctorKind == ctorDerived {
-		ctx.thisRef = r.regThisBinding(rc, Obj(obj))
-		ctx.scratch[sThisRef] = uint64(uintptr(unsafe.Pointer(ctx.thisRef)))
-	}
-	ctx.super = regCallCache{callee: o, cl: cl, rc: rc, kind: regCallEnter}
-	ctx.scratch[sE] = uint64(uintptr(unsafe.Pointer(&ctx.super)))
-	ctx.scratch[sWin] = uint64(uintptr(unsafe.Pointer(&win[0])))
-	ctx.scratch[sArgc] = uint64(len(args))
-	ctx.scratch[sNewTgt] = uint64(uintptr(unsafe.Pointer(nt)))
-	return 1
+	return newOrdinary[struct{}](fd, root, proto, targetRoom(root, own, fd))
 }
 
 // nativeReflectFn is nativeReflect's func value, set by init.

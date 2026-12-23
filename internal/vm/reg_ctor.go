@@ -8,6 +8,7 @@ import (
 // (constructRun) and of a built-in whose construction is a native leaf,
 // applied without a frame (constructNativeAt); super()'s of its parent
 // (superConstruct), after the parent's instance initializer (superInit);
+// a derived constructor's whose object super() makes (constructUnmade);
 // and the realm's Array constructor's leaf (setArrayCtor).
 //
 // Its functions are variables, each assigned a closure in init, laid
@@ -19,9 +20,17 @@ var (
 	// constructor, with this the object made for it: runFD's.
 	constructRun func(r *Runtime, this Value, args []Value, newTarget Value, o *Object, fd *funcData) (Value, error)
 
+	// constructUnmade is constructWithTarget's construction with o, a
+	// derived constructor, for a new.target whose prototype a script could
+	// see read or could change before super() reads it: the constructor run
+	// with no object made, its this binding's value Undefined until its
+	// super() binds what superConstruct's construction made.
+	constructUnmade func(r *Runtime, o *Object, fd *funcData, args []Value, newTarget Value) (Value, error)
+
 	// superConstruct is super()'s construction of its parent in frame f,
 	// with f's object as this and new.target, after the parent's instance
-	// initializer: callObject's.
+	// initializer: callObject's; where the frame has no object
+	// (constructUnmade), the parent's whole construction with new.target.
 	superConstruct func(r *Runtime, parent *Object, f *frame, args []Value, newTarget Value) (Value, error)
 
 	// constructNativeAt is constructWithTarget's construction by a
@@ -35,8 +44,9 @@ var (
 	// frame f, run on f's object before the parent's body as runFD's
 	// construction of it would -- where super() has not bound this yet: a
 	// second super()'s parent makes an object of its own, which
-	// superConstruct's construction initializes. superCall calls it where
-	// it had called initInstanceElements.
+	// superConstruct's construction initializes, as it does the one it
+	// makes for a frame with none (constructUnmade). superCall calls it
+	// where it had called initInstanceElements.
 	superInit func(r *Runtime, parent *Object, f *frame) error
 
 	// setArrayCtor records the realm's Array constructor, made by
@@ -57,7 +67,7 @@ func init() {
 	}
 
 	superInit = func(r *Runtime, parent *Object, f *frame) error {
-		if f.thisRef.init {
+		if f.thisRef.init || !f.thisRef.value.IsObject() {
 			return nil
 		}
 		// initInstanceElements, written out: a class without fields or
@@ -104,6 +114,45 @@ func init() {
 			}
 			return Undefined, r.throwError(errReference, "super() has already been called")
 		}
+		if !f.thisRef.value.IsObject() {
+			// Nor is the object a super() before this one, which threw,
+			// made native code's frame (nativeSuper) this one's.
+			f.this = Undefined
+			return r.constructWithTarget(Obj(parent), args, newTarget)
+		}
 		return r.callObject(parent, f.this, args, newTarget)
 	}
+
+	constructUnmade = func(r *Runtime, o *Object, fd *funcData, args []Value, newTarget Value) (Value, error) {
+		var res Value
+		var err error
+		if fd.closure != nil && fd.closure.realm == r.Realm {
+			if err = r.tick(); err == nil {
+				res, err = constructRun(r, Undefined, args, newTarget, o, fd)
+				if err == errNoSuper {
+					err = r.throwError(errReference, "%s", errNoSuper.Error())
+				}
+				if !fd.planned {
+					planCall(fd)
+				}
+			}
+		} else {
+			res, err = r.callObject(o, Undefined, args, newTarget)
+		}
+		if err != nil {
+			return Undefined, err
+		}
+		if !res.IsObject() {
+			return Undefined, r.throwTypeError(errDerivedReturn)
+		}
+		return res, nil
+	}
+}
+
+// fixedPrototype reports whether fd is a class's, whose prototype property
+// is neither writable nor configurable: when it is read makes no difference.
+// Another function's may be made so, and is read when it is to be: that is
+// always right.
+func (fd *funcData) fixedPrototype() bool {
+	return fd.closure != nil && !fd.bound && isClassConstructorKind(fd.closure.fn.Kind)
 }

@@ -763,7 +763,8 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 	}
 	fn := cl.fn
 	// The this binding super() binds: a derived constructor's
-	// construction makes one, holding the object made for it until then,
+	// construction makes one, holding the object made for it until then
+	// -- Undefined where super() is to make it (constructUnmade) --
 	// and an arrow written inside one shares it, as runFD's frames do.
 	var thisRef *thisBinding
 	cell := false
