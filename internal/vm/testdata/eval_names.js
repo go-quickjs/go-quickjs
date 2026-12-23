@@ -25,7 +25,13 @@ var evalPlaces = {
   class: 'function () { { class b {} E; o = [r, v(b)] } return o.concat(typeof b) }',
   loop: 'function () { for (let b of [1]) { E; o = [r, v(b)] } return o.concat(typeof b) }',
   loopVar: 'function (b) { for (var i = 0; i < 2; i++) { try { throw i } catch (b) { E; o.push(r, v(b)) } } return o.concat(v(b)) }',
-  generator: 'function (b) { return [...(function* (b) { try { throw 2 } catch (b) { yield b; E; yield v(b) } yield v(b) })(b)].concat(v(b)) }'
+  generator: 'function (b) { return [...(function* (b) { try { throw 2 } catch (b) { yield b; E; yield v(b) } yield v(b) })(b)].concat(v(b)) }',
+  inDefault: 'function () { return (function (a = (() => { E; return [r, v(b)] })(), b = 4) { return a.concat(v(b)) })() }',
+  inDefaultAfter: 'function (b, a = [E1, v(b)]) { return a.concat(v(b)) }',
+  inDefaultBefore: 'function () { return (function (a = [E1], b = 4) { return a.concat(v(b)) })() }',
+  inDefaultPattern: 'function () { return (function (a = [E1], { b } = { b: 4 }) { return a.concat(v(b)) })() }',
+  inDefaultOther: 'function () { return (function (a = [E1, typeof b], c) { return a.concat(typeof b) })() }',
+  inDefaultBody: 'function (b, a = () => b) { E; return [r, v(b), v(a)] }'
 };
 var evalCodes = ['', 'var b = 3', 'var b', 'var b; b = 3', 'function b() { return 9 }', '{ function b() { return 9 } }', 'b = 3', 'b', 'typeof b', 'delete b', 'let b = 3; b', 'const b = 3; (() => b)()', 'class b {}', '"use strict"; var b = 3; b', '"use strict"; function b() { return 9 } b',
   'for (var b of [3]);', 'for (var b in { k: 1 });', 'var { b } = { b: 3 }', 'var [b] = [3]', 'if (0) var b', 'try { throw 7 } catch (b) { var b = 3 }', 'try { throw 7 } catch (e) { var b = e }',

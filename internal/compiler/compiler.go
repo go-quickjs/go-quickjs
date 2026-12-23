@@ -14,6 +14,7 @@ package compiler
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
@@ -467,6 +468,7 @@ func Compile(prog *ast.Program, opts Options) (fn *bytecode.Function, err error)
 	// name it mentions is probed against their objects first.
 	c.withDepth = opts.EvalWithDepth
 	c.scoped = c.withDepth > 0
+	c.paramScopeNames = opts.ArgumentNames
 	if opts.InFieldInit && containsArgumentsInStmts(prog.Body) {
 		return nil, &Error{Msg: "\"arguments\" is not allowed in a class field initializer"}
 	}
@@ -1427,8 +1429,9 @@ func (c *compiler) hoistGlobals(body []ast.Stmt) {
 	c.scratch.varDecls = names
 	c.annexB = annexB
 	// Only Annex B asks for some of the names, and a lexical binding of the
-	// calling function between the eval and its variable scope stops the
-	// hoist rather than failing the eval.
+	// calling function between the eval and its variable scope, or one of
+	// the parameter list's where the eval is in it, stops the hoist rather
+	// than failing the eval.
 	if len(annexB) > 0 && c.opts.EvalOwnVarScope {
 		// Collected as strict code, the names are the ones without Annex B.
 		plain, _ := collectVarDecls(body, nil, true, false)
@@ -1438,7 +1441,8 @@ func (c *compiler) hoistGlobals(body []ast.Stmt) {
 		}
 		kept := names[:0]
 		for _, n := range names {
-			if b, known := c.callerBinding(n); !real[n] && known && b.Lexical {
+			b, known := c.callerBinding(n)
+			if !real[n] && (known && b.Lexical || slices.Contains(c.opts.ArgumentNames, n)) {
 				for fd := range annexB {
 					if fd.Fn.Name.Name == n {
 						delete(annexB, fd)
@@ -1869,24 +1873,17 @@ func appendPatternNames(out []string, target ast.Expr) []string {
 // between it and the function's variable scope. A var it declares belongs to
 // the variable scope, so a name the parameter scope already binds would be
 // shadowed by that binding and never reachable -- which the specification makes
-// an error rather than a surprise.
+// an error rather than a surprise. A let, a const or a class is the evaluated
+// code's own, as every declaration of strict code is, and a function in a
+// block, which only Annex B makes a var, stays the block's (hoistGlobals).
 func (c *compiler) checkEvalVarNames(body []ast.Stmt) {
-	if len(c.opts.ArgumentNames) == 0 {
+	if len(c.opts.ArgumentNames) == 0 || c.fn.Strict {
 		return
 	}
-	names := c.varNames(body)
-	var lexical []lexicalName
-	for _, s := range body {
-		collectLexicalNames(s, &lexical)
-	}
-	for _, l := range lexical {
-		names = append(names, l.name)
-	}
+	names, _ := collectVarDecls(body, nil, true, false)
 	for _, n := range names {
-		for _, arg := range c.opts.ArgumentNames {
-			if n == arg {
-				c.errorf(0, "%q is already bound by the parameter list", n)
-			}
+		if slices.Contains(c.opts.ArgumentNames, n) {
+			c.errorf(0, "%q is already bound by the parameter list", n)
 		}
 	}
 }
