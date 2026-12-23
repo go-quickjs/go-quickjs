@@ -71,27 +71,26 @@ func checkNoFullTree(tb testing.TB, r *Runtime) {
 // runtimes a test filled on purpose (fillTreeForTest).
 var treesFilledForTest sync.Map
 
-// testRuntimesOf is the runtimes tb and the tests it is a subtest of have
-// made so far.
+// testRuntimesOf is the runtimes tb has made so far: not those of the
+// tests it is a subtest of, which subtests run in parallel would each
+// switch and switch back at once (jitTestSwitch) -- a race the race
+// detector found where TestJITRangeErrorAtInterpretersDepth's parallel
+// subtests, each marking (jitMarkingForTest), switched the runtime their
+// parent had made for the interpreter's answer. A test whose switch is to
+// reach a runtime makes the runtime itself, or switches before making it.
 func testRuntimesOf(tb testing.TB) []*Runtime {
 	var rs []*Runtime
-	for name := tb.Name(); ; {
-		if v, ok := testSwitches.Load(name); ok {
-			e := v.(*testSwitchEntry)
-			e.mu.Lock()
-			for _, w := range e.runtimes {
-				if r := w.Value(); r != nil {
-					rs = append(rs, r)
-				}
+	if v, ok := testSwitches.Load(tb.Name()); ok {
+		e := v.(*testSwitchEntry)
+		e.mu.Lock()
+		for _, w := range e.runtimes {
+			if r := w.Value(); r != nil {
+				rs = append(rs, r)
 			}
-			e.mu.Unlock()
 		}
-		i := strings.LastIndexByte(name, '/')
-		if i < 0 {
-			return rs
-		}
-		name = name[:i]
+		e.mu.Unlock()
 	}
+	return rs
 }
 
 // testDefaults is what every runtime the package's tests make is made

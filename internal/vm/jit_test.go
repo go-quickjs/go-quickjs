@@ -4043,10 +4043,10 @@ func jitTestConfigOf(t testing.TB) jitTestConfig {
 }
 
 // jitTestSwitch applies set to the JIT of the runtimes t makes from now
-// on (jitTestConfig), and of those t and the tests it is a subtest of
-// have made, until t ends, when those are as they were: the test's
-// runtimes' compiles from then on are made so, and their hooks called,
-// and no other test's.
+// on (jitTestConfig), and of those t has made (testRuntimesOf), until t
+// ends, when those are as they were: the test's runtimes' compiles from
+// then on are made so, and their hooks called, and no other test's --
+// nor its parent's, which its parallel siblings would switch too.
 func jitTestSwitch(t testing.TB, set func(*jitTestConfig)) {
 	setTestSwitch(t, func(c *testConfig) { set(&c.jit) })
 	for _, r := range testRuntimesOf(t) {
