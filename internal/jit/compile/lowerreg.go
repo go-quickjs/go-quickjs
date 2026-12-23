@@ -2778,14 +2778,17 @@ func regAccessInto(rc *bytecode.RegCode, pc int, reads, writes []int) (r, w []in
 		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr:
 		r0, r1, wr = b, c, a
 	case bytecode.RSetPrivate, bytecode.RDefineIndex, bytecode.RDefineGetterIndex, bytecode.RDefineSetterIndex,
-		bytecode.RClassGetterIndex, bytecode.RClassSetterIndex, bytecode.RClassIndex:
+		bytecode.RClassGetterIndex, bytecode.RClassSetterIndex, bytecode.RClassIndex,
+		bytecode.RAddPrivateMethod, bytecode.RAddPrivateGetter, bytecode.RAddPrivateSetter,
+		bytecode.RDefinePrivate, bytecode.RDefinePrivateMethod, bytecode.RDefinePrivateGetter, bytecode.RDefinePrivateSetter:
 		r0, r1, r2 = a, b, c
 	case bytecode.RSuperGet, bytecode.RSuperBase:
 		// super's base is its home object's prototype, its receiver this,
 		// register 1 -- where a derived constructor's binding is not, the
 		// frame's.
 		r0, wr = 1, a
-	case bytecode.RSuperSet:
+	case bytecode.RSuperSet, bytecode.RInstallPrivateMethods:
+		// The private methods are given to this, as super's store is.
 		r0, r1 = a, 1
 	case bytecode.RSuperGetIndex:
 		r0, r1, r2, wr = b, c, 1, a
@@ -2807,7 +2810,8 @@ func regAccessInto(rc *bytecode.RegCode, pc int, reads, writes []int) (r, w []in
 	case bytecode.RThrow, bytecode.RJBool, bytecode.RSetUpvalCheck:
 		r0 = a
 	case bytecode.RArguments, bytecode.RNewArrayK, bytecode.RLoadThis, bytecode.RLoadConst,
-		bytecode.RRestParam, bytecode.RNewTarget, bytecode.RTemplateObject, bytecode.RThis, bytecode.RNewDispose:
+		bytecode.RRestParam, bytecode.RNewTarget, bytecode.RTemplateObject, bytecode.RThis, bytecode.RNewDispose,
+		bytecode.RPrivateName, bytecode.RNewPrivateMethods, bytecode.RDeleteVar, bytecode.RImportMeta:
 		wr = a
 	case bytecode.RCopyDataProps, bytecode.RSetProtoOf, bytecode.RArrayPush, bytecode.RArraySpread, bytecode.RNewClass,
 		bytecode.RSetHomeObject, bytecode.RDefineMethod, bytecode.RSetFieldInit,

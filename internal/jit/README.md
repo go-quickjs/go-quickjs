@@ -270,7 +270,8 @@ and writes are known (`compile.RegAccess`: up to four read, the fourth at
 `ir.Instruction`'s `Fourth`, one written; a plain call's receiver register
 written by the call, not read)
 -- a for...in's or a for...of's cursor, an object's or an array's spread, a
-spread call, a computed key's definition, super's reads and writes by name
+spread call, a computed key's definition, a private name's making and its
+methods', a private member's definition, super's reads and writes by name
 and by a computed key and super's base (their receiver register 1), a derived
 constructor's result -- it is a whole Host (`ir.Instruction`'s `Whole`), its
 operands the registers it reads and its result the one it writes, which
@@ -2122,7 +2123,12 @@ yet, and a comparison's branch Go makes at a host exit, at its target and
 after it -- where Go has gone on there
 before (`ResumeFeedback`, `Func.Unresumed`): until then the PC has no
 entry, and where Go goes on there the function is compiled again with one
-(the VM's `jitRegResumeSeen`). A place native code does nothing for, such as
+(the VM's `jitRegResumeSeen`). A function is compiled so at most once for
+each such place, each learned for good (`jitLearned`'s `resumed`), which
+is one too many where the code knew it would leave: what the operation
+itself or the interpreter's feedback says Go is to make is a call of Go
+that native code goes on after, with no entry, from the first compile
+(`TestJITCompilesOnceForManySites`). A place native code does nothing for, such as
 a load of a boolean whose comparison the lowering folded into a value
 (compile's `boolBranch`), never gets an entry, which would skip what the
 interpreter has yet to do there: it is listed only until Go first goes on
