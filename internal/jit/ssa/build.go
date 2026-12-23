@@ -1948,12 +1948,12 @@ func (b *builder) keyedStore(pc int) (KeyedStoreSite, bool) {
 // a named write's map check does, and so does a string none of the keys
 // is that the VM's table of key strings names an atom by, the
 // interpreter's store teaching the site's cache the pair for the code
-// compiled next. Once the site has deoptimized (Generic), such an object
-// exits to Go, which stores and goes on natively, and such a key is stored
-// as any other key is -- a string the table does not know, made anew for
-// each store, no string at all: in the block keyedStores returns, where
-// the instruction makes its store as it would have. The instructions
-// after go on where all meet.
+// compiled next. Once the site has deoptimized (Generic), what the store of
+// one of its keys does not find a shape for Go stores, on a branch of its
+// own (keyedStoreGo), and such a key is stored as any other key is -- a
+// string the table does not know, made anew for each store, no string at
+// all: in the block keyedStores returns, where the instruction makes its
+// store as it would have. The instructions after go on where all meet.
 //
 // A key that is a string constant one of the site's keys is (Names) is
 // that key's store with no test of it, and stored reports true: the
@@ -1970,9 +1970,10 @@ func (b *builder) keyedStore(pc int) (KeyedStoreSite, bool) {
 // its store left native code, which the code learned from and was
 // compiled again for; and a key it never met one stored as any key is,
 // where it deoptimizes.
-func (b *builder) keyedStores(blk *Block, site KeyedStoreSite, obj, key, value *Value, generic bool, state func() *FrameState) (_ *Block, stored bool) {
+func (b *builder) keyedStores(blk *Block, site KeyedStoreSite, pc int, in ir.Instruction, obj, key, value *Value, gd *guarder, state func() *FrameState) (_ *Block, stored bool) {
 	f := b.f
 	var cont *Block
+	generic := b.fb.Generic(pc)
 	kind := ir.GuardExit
 	if generic {
 		kind = ir.HostExit
@@ -1983,17 +1984,20 @@ func (b *builder) keyedStores(blk *Block, site KeyedStoreSite, obj, key, value *
 		v.State.addUse()
 		return v
 	}
-	store := func(blk *Block, ks PropertySite) {
+	store := func(blk *Block, ks PropertySite) *Block {
 		object := at(blk, OpObjectOf, Ptr, obj)
 		w := at(blk, OpPropWrite, None, object, value)
 		w.Const, w.Index, w.Key = ir.Value{Bits: uint64(ks.Shape)}, int(ks.Index), ks.Key
 		f.setProperty(w, nil, ks.Cases, ks.Add, ks.Adds)
+		if generic && b.goCalls() && (!site.Define || b.wholeAt(pc)) {
+			return b.keyedStoreGo(blk, site.Define, pc, in, obj, key, w, gd)
+		}
+		return blk
 	}
 	if text, ok := constKeyText(key); ok {
 		for i, ks := range site.Keys {
 			if i < len(site.Names) && site.Names[i] != "" && site.Names[i] == text {
-				store(blk, ks)
-				return blk, true
+				return store(blk, ks), true
 			}
 		}
 	}
@@ -2018,6 +2022,40 @@ func (b *builder) keyedStores(blk *Block, site KeyedStoreSite, obj, key, value *
 	}
 	b.next = cont
 	return blk, false
+}
+
+// keyedStoreGo has Go make what w, the store of one of a keyed store's keys
+// to obj at pc, the last value of blk, does not: w says whether it left the
+// store to Go, which a branch of its own makes (splitOn), as a megamorphic
+// named write's does, native code going on in the block returned. An
+// assignment is that megamorphic write, the key's name known where the
+// key's test told it: the receiver's own table searched, and what the
+// megamorphic cache has of any shape, which Go's store fills (GoKeyedWrite,
+// the site's Key). A define's is the instruction run whole. Each object of a shape the site met after its
+// guard failed had left native code at its store; and had the function
+// been compiled again for each, as it was for a while, a parsed table's
+// names, stored once each, would each have cost a compile.
+func (b *builder) keyedStoreGo(blk *Block, define bool, pc int, in ir.Instruction, obj, key, w *Value, gd *guarder) *Block {
+	f := b.f
+	object, st := w.Args[0], w.State
+	object.Index, w.Type = ObjectOfTry, Bool
+	if !define {
+		f.cache(w).Mega = true
+	}
+	miss, on := b.splitOn(blk, w)
+	if define {
+		was := gd.blk
+		gd.blk = miss
+		b.whole(miss, pc, in, gd)
+		gd.blk = was
+		return on
+	}
+	call := f.newValue(miss, OpCall, Tagged, obj, key, w.Args[1])
+	call.Aux, call.State = int(ir.HostExit), st
+	st.addUse()
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoKeyedWrite, Key: w.Key, ThisSlot: -1}), f.Keeps
+	f.Keeps++
+	return on
 }
 
 // constKeyText is the text of key where it is a string constant's, loaded
@@ -12713,15 +12751,19 @@ func (b *builder) instruction(blk *Block, pc int) {
 	case ir.ArrayKey:
 		b.arrayKey(blk, pc, in, operand, gd)
 	case ir.ArrayWrite:
+		// A keyed store whose guard failed once has met a key its site did
+		// not know, or may: Go's, as below.
+		keyed := false
 		if site, ok := b.keyedStore(pc); ok && !site.Define {
 			var stored bool
-			blk, stored = b.keyedStores(blk, site, operand(in.Left), operand(in.Right), operand(in.Third), b.fb.Generic(pc), state)
+			blk, stored = b.keyedStores(blk, site, pc, in, operand(in.Left), operand(in.Right), operand(in.Third), gd, state)
 			gd.blk = blk
 			if stored {
 				break
 			}
+			keyed = b.fb.Generic(pc) && b.goCalls()
 		}
-		if b.keyedWrite(pc) {
+		if keyed || b.keyedWrite(pc) {
 			// Any receiver's, by Go from native code; what Go does not
 			// store leaves, and native code goes on after it.
 			b.goKeyedWrite(blk, in, operand, gd)
@@ -13665,7 +13707,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 			if site, ok := b.keyedStore(pc); ok && site.Define {
 				if reads, n, _, _ := in.WholeOperands(b.p.Regs); n == 3 {
 					var stored bool
-					blk, stored = b.keyedStores(blk, site, b.read(reads[0], blk), b.read(reads[1], blk), b.read(reads[2], blk), b.fb.Generic(pc), state)
+					blk, stored = b.keyedStores(blk, site, pc, in, b.read(reads[0], blk), b.read(reads[1], blk), b.read(reads[2], blk), gd, state)
 					gd.blk = blk
 					if stored {
 						break

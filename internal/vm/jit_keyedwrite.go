@@ -24,7 +24,10 @@ import (
 // mapped arguments object's element among them, a store to its function's
 // parameter, a captured variable, which the code that called, holding the
 // variable's value, takes this for no store to.
-func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
+// named says the key is a name the code knows, one of a site's few: stored
+// as a named write stores it (jitStoreProp), and the megamorphic cache told
+// of it, for the code to make it next time.
+func (r *Runtime) jitKeyedWrite(o, k, v Value, store, named bool) bool {
 	if !o.IsObject() {
 		return false
 	}
@@ -70,7 +73,15 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 			}
 		}
 	}
-	return r.jitStoreProp(obj, key, v, store, true, slot)
+	if !r.jitStoreProp(obj, key, v, store, !named, slot) {
+		return false
+	}
+	if named && store {
+		// A property it had, in a table too large for native code to
+		// search: an addition's entry stays (jitMegaFillAdd).
+		r.jit.megaFill(obj, key)
+	}
+	return true
 }
 
 // jitStoreProp is obj.key = v, obj an ordinary object (ClassObject) whose

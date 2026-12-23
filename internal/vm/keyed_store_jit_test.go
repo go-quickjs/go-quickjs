@@ -4,8 +4,10 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -161,4 +163,179 @@ func keyedStoreKeyTests(t *testing.T, r *Runtime) map[string]int {
 		}
 	}
 	return n
+}
+
+// A keyed store whose guard failed once stores what it does not know by calls
+// of Go that native code goes on after (ssa's keyedStoreGo): two keys stored
+// in objects of four shapes, one after another, over by an assignment and
+// anew by a literal's second computed key. It had left native code at every
+// store of the shapes met later, for good.
+func TestJITKeyedStoreLaterShapes(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+	var keys = ['ka', 'kb'], names = ['x', 'y', 'z', 'w']
+	var makers = [() => ({ x: 1, ka: 0, kb: 0 }), () => ({ y: 1, ka: 0, kb: 0 }), () => ({ z: 1, ka: 0, kb: 0 }), () => ({ w: 1, ka: 0, kb: 0 })]
+	function set(o, n) { for (var j = 0; j < n; j++) o[keys[j & 1]] = j; return o }
+	function lit(m, n) { var o; for (var j = 0; j < n; j++) o = { [m]: 1, [keys[j & 1]]: j }; return o }
+	function phase(p) {
+		var out = ''
+		for (var i = 0; i < 60; i++) out = JSON.stringify([set(makers[p](), 40), lit(names[p], 20)])
+		return out
+	}`
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.noBaseline = true })
+	run := func(src string) string {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.String().Go()
+	}
+	run(src + "; ''")
+	for p, m := range []string{"x", "y", "z", "w"} {
+		want := fmt.Sprintf(`[{"%s":1,"ka":38,"kb":39},{"%[1]s":1,"kb":19}]`, m)
+		for range 2 {
+			if got := run(fmt.Sprintf("phase(%d)", p)); got != want {
+				t.Fatalf("phase %d: %s, want %s", p, got, want)
+			}
+		}
+		for _, name := range []string{"set", "lit"} {
+			e := jitNativeForTest(t, r, name)
+			before := e.ssaStats.hosts
+			if got := run(fmt.Sprintf("phase(%d)", p)); got != want {
+				t.Fatalf("phase %d: %s, want %s", p, got, want)
+			}
+			if n := jitNativeForTest(t, r, name).ssaStats.hosts - before; n != 0 {
+				t.Errorf("phase %d: %s left native code %d times for Go", p, name, n)
+			}
+		}
+	}
+}
+
+// Such a store costs no compile for each name or shape it meets: a parsed
+// table's names, stored once each in an object of each table, had had the
+// function that parses it compiled again for them.
+func TestJITKeyedStoreOfTables(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+	var names = []
+	for (var i = 0; i < 12; i++) names.push('n' + i)
+	function table(k) {
+		var o = { a: 1, m: { len: 4 } }, s = 0
+		for (var j = 0; j < 3000; j++) {
+			s += j & 7
+			if (j % 200 === 0 && j < 2400) o.m[names[(j / 200 + k) % 12]] = j
+		}
+		return Object.keys(o.m).join('') + s
+	}
+	var r
+	for (var i = 0; i < 40; i++) r = table(i % 3)
+	r`
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	n := 0
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, _ *ssa.Func) {
+			if fn.Name == "table" {
+				n++
+			}
+		}
+	})
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String().Go(), "lenn0n1n2n3n4n5n6n7n8n9n10n1110500"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if n == 0 || n > 6 {
+		t.Errorf("compiled %d times, want 1 to 6", n)
+	}
+	t.Logf("compiled %d times", n)
+}
+
+// What a keyed store whose guard failed once does with any receiver, its
+// key one the site knows, a string or a symbol: the interpreter's answers
+// and errors, in the order the setters and traps see them. Each receiver
+// comes alone, then many times over.
+func TestJITKeyedStoreLaterReceivers(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// Serial: a subtest has the collector mark (jitMarkingForTest).
+	const src = `
+	var y = Symbol('y'), log, big = {}
+	for (var i = 0; i < 60; i++) big['b' + i] = i
+	class P { set ka(v) { log += 'P' + v } }
+	var made = [
+		() => ({ q: 1 }), () => ({ q: 1, ka: 0, [y]: 0 }), () => Object.assign({}, big), () => Object.assign({ ka: 1, [y]: 2 }, big),
+		() => Object.freeze({ ka: 1, [y]: 2 }), () => Object.preventExtensions({ q: 1 }), () => Object.seal({ ka: 1 }),
+		() => ({ get ka() { return 7 }, get [y]() { return 8 } }), () => ({ set ka(v) { log += 's' + v }, set [y](v) { log += 't' + v } }),
+		() => Object.create({ set ka(v) { log += 'S' + v }, get [y]() { return 1 } }), () => Object.create(Object.freeze({ ka: 1, [y]: 1 })),
+		() => new P, () => Object.create(null), () => [1, 2], () => function () {}, () => new Uint8Array(2), () => new Map,
+		() => new Proxy({}, { set(t, k, v) { log += 'p' + String(k) + v; t[k] = v; return true } }), () => new Proxy({}, { set() { return false } }),
+		() => Object.create(new Proxy({}, { set(t, k, v, r) { log += 'c' + String(k) + v; return true } })),
+		() => 5, () => 'str', () => true, () => 5n, () => Symbol('z'), () => null, () => undefined,
+	]
+	function sloppy(o, k, n) { for (var j = 0; j < n; j++) o[k] = j; return n }
+	function strict(o, k, n) { 'use strict'; for (var j = 0; j < n; j++) o[k] = j; return n }
+	function field(o, k, n) { for (var j = 0; j < n; j++) o = { __proto__: o, q: 1, [k]: j }; return o }
+	function show(o, k) {
+		var d = o === Object(o) && !(o instanceof Map) ? Object.getOwnPropertyDescriptor(o, k) : undefined
+		return d ? String(d.value) + d.writable + Reflect.ownKeys(o).length : typeof o
+	}
+	function one(f, o, k, n) {
+		log = ''
+		var v = o
+		try { var x = f(o, k, n); if (f === field) v = x; log += '.' } catch (e) { log += e.constructor.name + ':' + e.message }
+		return log.slice(0, 200) + log.length + '|' + show(v, k)
+	}
+	function warm(f) {
+		for (var i = 0; i < 300; i++) for (var k of ['ka', y]) { f({ x: 1 }, k, 20); if (i > 150) f({ w: i, ka: 1 }, k, 20) }
+	}
+	for (var f of [sloppy, strict, field]) warm(f)
+	function all(n) {
+		var out = []
+		for (var f of [sloppy, strict, field]) for (var m of made) for (var k of ['ka', y, 'kb']) out.push(one(f, m(), k, n))
+		return out.join('\n')
+	}
+	`
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+			}
+			rts := regNativeRuntimes(t, src)
+			for _, n := range []int{1, 2, 50, 1} {
+				var got [2]string
+				for i, r := range rts {
+					v, err := r.Run(compileForTest(t, fmt.Sprintf("all(%d)", n)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					got[i] = v.String().Go()
+				}
+				g, w := strings.Split(got[0], "\n"), strings.Split(got[1], "\n")
+				if len(g) != len(w) || len(w) != 3*3*27 {
+					t.Fatalf("%d and %d answers, want %d", len(g), len(w), 3*3*27)
+				}
+				for i := range w {
+					if g[i] != w[i] {
+						t.Errorf("n %d, answer %d: %q, the interpreter's %q", n, i, g[i], w[i])
+					}
+				}
+			}
+			for _, name := range []string{"sloppy", "strict", "field"} {
+				if e := jitRegOfForTest(rts[0], jitGlobalClosureForTest(rts[0], name)); e == nil || e.life.ssaStats.entries == 0 {
+					t.Errorf("%s never ran natively", name)
+				}
+			}
+		})
+	}
 }

@@ -9401,6 +9401,10 @@ func goOpWord(site *ssa.CallSite) uint64 {
 		// private name's (abi.GoOpIndexShift).
 		op |= uint64(uint32(site.Argc)) << abi.GoOpIndexShift
 	}
+	if site.Go == ssa.GoKeyedWrite {
+		// The atom of the key the code knows it to be, or 0.
+		op |= uint64(site.Key) << abi.GoOpIndexShift
+	}
 	if (site.Go == ssa.GoClosure || site.Go == ssa.GoCells || site.Go == ssa.GoClose) && site.Pool != 0 {
 		op |= abi.GoClosurePool << abi.GoOpKindShift
 	}

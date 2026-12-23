@@ -4455,6 +4455,12 @@ func (c *a64Compiler) propStore(v *ssa.Value, guard a64Guard) {
 		}
 		if v.Add() != nil && v.Add().Define {
 			// As amd64's: a literal's field is added so, or by Go.
+			if v.Type == ssa.Bool {
+				c.a.B(miss)
+				c.a.Bind(added)
+				c.propStored(v, miss)
+				return
+			}
 			c.a.B(c.stubLabel(v.State, exitKind(v.Aux)))
 			c.a.Bind(added)
 			return
@@ -4535,14 +4541,18 @@ func (c *a64Compiler) propStore(v *ssa.Value, guard a64Guard) {
 	c.a.Bind(done)
 	c.a.Bind(added)
 	if v.Type == ssa.Bool {
-		// As amd64's: stored, false; a miss, true.
-		stored := c.a.NewLabel()
-		c.movImm(a64A, 0)
-		c.setG(v, a64A)
-		c.a.Bind(stored)
-		c.addCold(a64Cold{kind: a64ColdPropMissBool, l0: miss, l1: stored, v: v})
+		c.propStored(v, miss)
 	}
 	c.addCold(a64Cold{kind: a64ColdValueStore, l0: viaGo, l1: done, i0: disp})
+}
+
+// propStored is amd64's.
+func (c *a64Compiler) propStored(v *ssa.Value, miss arm64.Label) {
+	stored := c.a.NewLabel()
+	c.movImm(a64A, 0)
+	c.setG(v, a64A)
+	c.a.Bind(stored)
+	c.addCold(a64Cold{kind: a64ColdPropMissBool, l0: miss, l1: stored, v: v})
 }
 
 // valueStore is amd64's: the cell at A + disp, the value's words in F0

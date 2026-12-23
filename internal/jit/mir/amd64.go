@@ -14053,7 +14053,14 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 			c.a.Bind(next)
 		}
 		if v.Add() != nil && v.Add().Define {
-			// A literal's field: added so, or by Go.
+			// A literal's field: added so, or by Go -- on the branch its
+			// result controls, where it has one.
+			if v.Type == ssa.Bool {
+				c.a.Jmp(miss)
+				c.a.Bind(added)
+				c.propStored(v, miss)
+				return
+			}
 			c.a.Jmp(c.stubLabel(v.State, exitKind(v.Aux)))
 			c.a.Bind(added)
 			return
@@ -14130,14 +14137,20 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 	c.a.Bind(done)
 	c.a.Bind(added)
 	if v.Type == ssa.Bool {
-		// Stored: false; a miss, true.
-		stored := c.a.NewLabel()
-		c.movImm(scratchA, 0)
-		c.setG(v, scratchA)
-		c.a.Bind(stored)
-		c.addCold(amd64Cold{kind: amd64ColdPropMissBool, l0: miss, l1: stored, v: v})
+		c.propStored(v, miss)
 	}
 	c.addCold(amd64Cold{kind: amd64ColdValueStore, l0: viaGo, l1: done, i0: disp})
+}
+
+// propStored is the result of v, a write that says whether it left its
+// store to Go (propStore): false where it is reached, stored; true from
+// miss.
+func (c *compiler) propStored(v *ssa.Value, miss amd64.Label) {
+	stored := c.a.NewLabel()
+	c.movImm(scratchA, 0)
+	c.setG(v, scratchA)
+	c.a.Bind(stored)
+	c.addCold(amd64Cold{kind: amd64ColdPropMissBool, l0: miss, l1: stored, v: v})
 }
 
 // valueStore stores a value into a cell while the collector marks, as

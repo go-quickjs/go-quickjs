@@ -3370,11 +3370,15 @@ transitions along the chain the cache found (none for a define, its
 additions marked `Define`), its barrier and its room. A receiver none of the
 key's shapes deoptimizes, and so does a string the table names an atom by
 that none of the keys is (`OpKeyIs`'s `KeyIsAny`), the interpreter's store
-teaching the cache the new pair; once the site has deoptimized (`Generic`)
-such a receiver exits to Go, which stores and goes on natively, and such a
-key goes the way any other key goes -- a string naming no atom, or no
-string: an element's store, Go's keyed write (`ssa.GoKeyedWrite`), or the
-define's call of Go. The table's entries a string's address slots, so the
+teaching the cache the new pair. Once the site has deoptimized (`Generic`)
+nothing it meets leaves native code or has the function compiled again
+(`keyedStoreGo`): a key's write is a megamorphic named write's, which
+searches the receiver's own table and looks in the megamorphic cache, and
+what it does not find Go stores on a branch of its own
+(`ssa.GoKeyedWrite` with the key's atom in the call's word, which fills that
+cache), or, for a define, Go runs the instruction whole; and such a key goes
+the way any other key goes -- a string naming no atom, or no string: Go's
+keyed write, or the define's call of Go. The table's entries a string's address slots, so the
 first of a site's tests (`KeyIsFill`) has Go look a string it has no entry
 for, or one of none, up and fill the entry (`ssa.GoKeyFill`, out of line),
 and answer: what the store does is what the key names, whatever the table

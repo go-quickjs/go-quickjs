@@ -561,7 +561,7 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 		learned = true
 	}
 	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && !jitHintHas(l.keyedWrites, int32(rpc), &l.hintSteps) &&
-		o.IsObject() && (o.Object().class != ClassArray && o.Object().class != ClassTypedArray || jitSparseStoreAt(o.Object(), k)) && r.jitKeyedWrite(o, k, v, false) {
+		o.IsObject() && (o.Object().class != ClassArray && o.Object().class != ClassTypedArray || jitSparseStoreAt(o.Object(), k)) && r.jitKeyedWrite(o, k, v, false, false) {
 		jitHintInsert(&l.keyedWrites, int32(rpc), &l.hintSteps)
 		learned = true
 	}

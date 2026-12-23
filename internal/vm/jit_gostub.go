@@ -1084,9 +1084,11 @@ func (r *Runtime) jitGoIndexOf(ctx *abi.Context) bool {
 
 // jitGoKeyedWrite is an element's write, of any receiver, by any key
 // (ssa.GoKeyedWrite, jitKeyedWrite): undefined, the call's result, which
-// nothing reads, as native code's store writes it (mir's keyedStore).
+// nothing reads, as native code's store writes it (mir's keyedStore). Of
+// a key the code knows (abi.GoOpIndexShift), what a megamorphic write there
+// did not find, which it finds next time (ssa's keyedStoreGo).
 func (r *Runtime) jitGoKeyedWrite(ctx *abi.Context) bool {
-	if !r.jitKeyedWrite(jitGoArg(ctx, 0), jitGoArg(ctx, 1), jitGoArg(ctx, 2), true) {
+	if !r.jitKeyedWrite(jitGoArg(ctx, 0), jitGoArg(ctx, 1), jitGoArg(ctx, 2), true, ctx.GoOp>>abi.GoOpIndexShift != 0) {
 		return false
 	}
 	*jitGoKept(ctx) = Undefined
