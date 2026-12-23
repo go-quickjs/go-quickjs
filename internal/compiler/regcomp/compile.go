@@ -3572,6 +3572,29 @@ func (g *gen) runsNoCode(e ast.Expr) bool {
 	return ok
 }
 
+// settled reports whether e's value is made without running code (runsNoCode)
+// and is the same whatever code runs before it: not the read of a binding
+// something else may write.
+func (g *gen) settled(e ast.Expr) bool {
+	if !g.runsNoCode(e) {
+		return false
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok {
+		return true
+	}
+	switch res := g.rec.readRes(id); res.Kind {
+	case ResLocal:
+		return !g.othersWrite(int(res.Index))
+	case ResUpval:
+		u := &g.fn.Upvalues[res.Index]
+		return !u.Mutable || u.ByValue || u.FuncSelf
+	case ResLiteral:
+		return true
+	}
+	return false
+}
+
 // storeIdent stores value into the binding id names, and returns the
 // register of what it stored, whose value, where keep says so, is used
 // after the store (kept).

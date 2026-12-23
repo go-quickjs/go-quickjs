@@ -21,7 +21,8 @@ func (g *gen) bigInt(n *ast.BigIntLit, dst int) int {
 // template compiles a template literal: its parts in
 // a window, concatenated by one concat, which converts each with ToString.
 // A substitution is converted as soon as it is made (to_string) where what
-// follows it may run code, which would see the conversion's order.
+// follows it may run code, which would see the conversion's order, or reads
+// what the conversion's code may write.
 func (g *gen) template(n *ast.TemplateLit, dst int) int {
 	type part struct {
 		text string
@@ -57,12 +58,12 @@ func (g *gen) template(n *ast.TemplateLit, dst int) int {
 		g.emit(bytecode.MakeR(bytecode.RToString, 0, r16(d), 0, 0))
 		return d
 	}
-	// What runs code after each part: a conversion is observable only
-	// before something that runs code.
+	// Whether a part after each runs code, or reads what a conversion's may
+	// write: before anything else a conversion is not observable.
 	later := make([]bool, len(parts))
 	for i := len(parts) - 2; i >= 0; i-- {
 		e := parts[i+1].expr
-		later[i] = later[i+1] || e != nil && !g.runsNoCode(e)
+		later[i] = later[i+1] || e != nil && !g.settled(e)
 	}
 	w := g.allocN(len(parts))
 	for i, p := range parts {

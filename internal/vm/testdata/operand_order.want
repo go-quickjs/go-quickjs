@@ -137,6 +137,18 @@ let x = 1; return x + eval('x = 5')	6
 let x = 1; return x + typeof import(`${x = 5}`).catch(() => 0) + x	"1object5"
 let x = { a: { b: 2 } }; x = x?.a?.b; return x	2
 let i = 0; return i + `${i++}` + i	"001"
+let x = 1; const o = { toString() { x = 2; return 'o' } }; return [`${o}${x}`, `${x}${o}${x}`]	["o2","2o2"]
+let x = 1; const o = { toString() { return 'o' + x++ } }; return `a${o}b${1}${x}${o}${x}c`	"ao1b12o23c"
+let x = 1; const o = { toString() { x++; return 'o' } }; return (() => `${o}${x}` + `${x}-${o}-${x}`)()	"o22-o-3"
+let x = 1; const o = { toString() { x++; return 'o' } }, y = o; return (() => () => `${o}${y}${x}`)()()	"oo3"
+return (function(a, o) { return `${o}${a}` })(1, { toString: () => 'o' }) + (function(a, o) { const all = arguments; o = { toString() { all[0] = 7; return 'o' } }; return `${o}${a}` })(1)	"o1o7"
+const h = z => ({ toString() { z[0] = 7; return 'o' } }); return (function(a) { return `${h(arguments)}${a}` })(1)	"o7"
+let x = 1; const o = { toString() { eval('x = 2'); return 'o' } }; return `${o}${x}`	"o2"
+let x = 1; const o = { toString() { x = 2; return 'o' } }; with ({ y: 5 }) return `${o}${y}${x}`	"o52"
+let x = 1; const o = { toString() { x = 2; return 'o' } }, p = { o1: 3, o2: 4 }; return [p[`${o}${x}`], p[`${o}${x}`]++, p]	[4,4,{o1:3,o2:5}]
+let x = 1; const o = { toString() { x = 2; return 'o' } }; const f = z => z; return f(`${o}${x}`) + tag`${o}${x}` + String.raw`${o}${x}`	"o2oo2"
+const i = (function*() { let x = 1; const o = { toString() { x++; return 'o' } }; return `${o}${x}${yield}${x}${o}${x}` })(); i.next(); return i.next('y').value	"o2y2o3"
+let x = 1; const o = { toString() { throw x++ } }; try { return `${o}${x}` } catch (e) { return [e, x] }	[1,2]
 let i = 0; if (i < i++) return 'lt'; if (i === ++i) return 'eq'; return i	2
 1	1,1,u,u[1,2,3,"st","x",{x:5,y:NaN,g:a},{x:2}]
 2	4,[{x:5,y:[1,2],g:a},[1,2,3],"st[object Object]",[1,2]][1,"[object Object][object Object]",3,"st[object Object]","x",{x:5,y:[1,2],g:a},{x:2}]

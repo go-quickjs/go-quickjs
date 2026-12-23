@@ -147,6 +147,18 @@ const others = [
     "let x = 1; return x + typeof import(`${x = 5}`).catch(() => 0) + x",
     "let x = { a: { b: 2 } }; x = x?.a?.b; return x",
     "let i = 0; return i + `${i++}` + i",
+    "let x = 1; const o = { toString() { x = 2; return 'o' } }; return [`${o}${x}`, `${x}${o}${x}`]",
+    "let x = 1; const o = { toString() { return 'o' + x++ } }; return `a${o}b${1}${x}${o}${x}c`",
+    "let x = 1; const o = { toString() { x++; return 'o' } }; return (() => `${o}${x}` + `${x}-${o}-${x}`)()",
+    "let x = 1; const o = { toString() { x++; return 'o' } }, y = o; return (() => () => `${o}${y}${x}`)()()",
+    "return (function(a, o) { return `${o}${a}` })(1, { toString: () => 'o' }) + (function(a, o) { const all = arguments; o = { toString() { all[0] = 7; return 'o' } }; return `${o}${a}` })(1)",
+    "const h = z => ({ toString() { z[0] = 7; return 'o' } }); return (function(a) { return `${h(arguments)}${a}` })(1)",
+    "let x = 1; const o = { toString() { eval('x = 2'); return 'o' } }; return `${o}${x}`",
+    "let x = 1; const o = { toString() { x = 2; return 'o' } }; with ({ y: 5 }) return `${o}${y}${x}`",
+    "let x = 1; const o = { toString() { x = 2; return 'o' } }, p = { o1: 3, o2: 4 }; return [p[`${o}${x}`], p[`${o}${x}`]++, p]",
+    "let x = 1; const o = { toString() { x = 2; return 'o' } }; const f = z => z; return f(`${o}${x}`) + tag`${o}${x}` + String.raw`${o}${x}`",
+    "const i = (function*() { let x = 1; const o = { toString() { x++; return 'o' } }; return `${o}${x}${yield}${x}${o}${x}` })(); i.next(); return i.next('y').value",
+    "let x = 1; const o = { toString() { throw x++ } }; try { return `${o}${x}` } catch (e) { return [e, x] }",
     "let i = 0; if (i < i++) return 'lt'; if (i === ++i) return 'eq'; return i",
 ];
 function G(d) { Object.defineProperty(globalThis, "g", { configurable: true, ...d }) }
