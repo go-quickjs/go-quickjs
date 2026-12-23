@@ -7,8 +7,9 @@ import (
 )
 
 // regTableUnchecked is regTable as the package's inits made it, before this
-// file's init put checkStackTop before each of its handlers: what
-// TestHandlerTables pins.
+// file's init put checkStackTop before each of its handlers, and the
+// verifier's build its own check (uninit_verify.go): what TestHandlerTables
+// pins.
 var regTableUnchecked [256]regHandler
 
 // The package's tests run every Go handler of regTable after
@@ -19,7 +20,7 @@ var regTableUnchecked [256]regHandler
 // reg_tables.go's and reg_typed.go's, whose inits copy the table as it
 // was.
 func init() {
-	regTableUnchecked = regTable
+	regTableUnchecked = regTableAsMade()
 	for op, h := range regTable {
 		if h == nil {
 			continue

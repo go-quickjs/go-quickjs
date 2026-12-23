@@ -118,6 +118,9 @@ func (r *Runtime) nativeFrame(o *Object, fd *funcData, this Value, args []Value,
 	if r.frameDepth >= r.maxFrames {
 		return r.throwRangeError("maximum call stack size exceeded")
 	}
+	if verifyShapes {
+		verifyNoMarkerArgs(fd, this, args)
+	}
 	f := r.pushFrame()
 	// The closure and new.target are written whatever was there: the frame
 	// last at this depth was usually a compiled function's, with a closure,
