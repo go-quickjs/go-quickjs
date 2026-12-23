@@ -1973,6 +1973,23 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Status:** open. `getThis` can make the binding from the frame's receiver
   and its function's mode, as the prologue does.
 
+### KI-108 A debugger cannot use a private name the paused function does not
+- **Where:** `internal/compiler/debug.go`, `finishDebugScopes`: a place the
+  function can stop at keeps a class's private name only where the binding
+  that holds its key is among the function's own or those it captured, and a
+  function captures only the names its code uses.
+- **Effect:** `Debugger.evaluateOnCallFrame` throws a SyntaxError, "private
+  name #m is not declared in an enclosing class", for a private field, method
+  or accessor the class of the paused method has. Outside the class it throws
+  for every private name, and `Runtime.getProperties` lists no private
+  members.
+- **Repro:** `class C { #m() { return 1 }  uses() { this.#m; debugger }
+  none() { debugger } }  new C().uses(); new C().none()`: `this.#m()`
+  evaluated on the paused frame is 1 in `uses` and throws in `none`.
+- **Expected:** 1 in both, as Node gives. Node evaluates `c.#m()` outside the
+  class too, though not `#m in c`, and lists an object's private fields and
+  accessors as its `privateProperties`.
+
 ### KI-109 A stream's iterator asks at once in the turn of an answer
 - **Where:** `next` and `return` of a ReadableStream's asynchronous iterator
   (`stdlib/streams.go`, `values`). A call made in the turn an earlier one was
