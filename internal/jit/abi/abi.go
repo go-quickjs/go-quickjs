@@ -359,9 +359,14 @@ func DepthFrames(n int64) int64 { return n << DepthShift }
 // its caller's depth word, its low bit clear: n frames, and one level.
 func CallDepthAdd(n int64) int64 { return DepthFrames(n) + 1<<LevelIndexShift }
 
+// GenFrames is how many frames a generator's resumption has: the realm's
+// next, which the step or the call calls, and the generator's own above it.
+const GenFrames = 2
+
 // GenDepthAdd is what a native call that resumes a generator and makes n
-// frames adds to its caller's depth word with DepthGens and DepthEntered
-// set: CallDepthAdd(n), the latter clear.
+// frames, GenFrames of them the resumption's, adds to its caller's depth
+// word with DepthGens and DepthEntered set: CallDepthAdd(n), the latter
+// clear.
 func GenDepthAdd(n int64) int64 { return CallDepthAdd(n) - DepthEntered }
 
 // Bounds are how deep a run's native calls go, which depends on how deep

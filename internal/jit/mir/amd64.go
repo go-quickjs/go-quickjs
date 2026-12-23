@@ -5167,10 +5167,11 @@ func (c *compiler) calleeDepth() {
 }
 
 // genDepth is calleeDepth of the call that resumes a generator (genCall,
-// genNextCall): the word says a generator's resumption is among the levels
-// (abi.DepthGens), in as many instructions.
+// genNextCall), which makes the frame of the realm's next and the
+// generator's own (abi.GenFrames): the word says a generator's resumption is
+// among the levels (abi.DepthGens), in as many instructions.
 func (c *compiler) genDepth() {
-	c.depthPlus(amd64.Or, abi.DepthEntered|abi.DepthGens, abi.GenDepthAdd(int64(1+c.callSkip)))
+	c.depthPlus(amd64.Or, abi.DepthEntered|abi.DepthGens, abi.GenDepthAdd(int64(abi.GenFrames+c.callSkip)))
 }
 
 // depthPlus is calleeDepth's and genDepth's: the frame's own word, its low
@@ -8648,8 +8649,8 @@ func (c *compiler) genStep(v *ssa.Value, notGen, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, c.enc.GenRare)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondNE)
-	// The generator's frame's depth below the limit.
-	c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
+	// The generator's frame's depth, its next's below it, below the limit.
+	c.depthPast(int32(abi.GenFrames+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
 	fail.jump(amd64.CondAE)
 	c.a.Load(scratchA, scratchB, c.enc.GenClosure)
 	for _, t := range site.Gens {
@@ -9061,8 +9062,8 @@ func (c *compiler) genNext(v *ssa.Value, slow, done amd64.Label) {
 	c.a.Load(scratchC, scratchB, c.enc.GenRare)
 	c.a.Op(amd64.Test, scratchC, scratchC, true)
 	fail.jump(amd64.CondNE)
-	// The generator's frame's depth below the limit.
-	c.depthPast(int32(1+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
+	// The generator's frame's depth, its next's below it, below the limit.
+	c.depthPast(int32(abi.GenFrames+c.callSkip), abi.OffBoundsDepthLimit, scratchC, scratchA)
 	fail.jump(amd64.CondAE)
 	c.a.Load(scratchA, scratchB, c.enc.GenClosure)
 	for _, t := range site.Gens {

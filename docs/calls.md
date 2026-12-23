@@ -115,7 +115,9 @@ frame depth (bits 18-) | index of the level in its run (bits 2-17) | a generator
 
 A native call's callee's word is its caller's, the low bit clear, plus one
 level and the frames the call makes -- its callee's, those of the frames
-the call is made from inlined, a built-in loop's (`abi.CallDepthAdd`): on
+the call is made from inlined, a built-in loop's (`abi.CallDepthAdd`) -- or
+the two of a generator's resumption, `next`'s and the generator's own
+(`abi.GenFrames`), as the interpreter counts them: on
 amd64 the AND and the one ADD they were, on arm64 an AND and two ADDs of
 an immediate each, where the low bit had taken two shifts. Go's entry
 writes the run's depth, level 0, the low bit set (`abi.DepthWord`); the

@@ -120,7 +120,7 @@ func jitWalkRoot(s *jitState) int {
 // its caller's operands' first and not past the stack's top; its header's
 // closure (abi.LevelClosure) one of the function its code was compiled
 // from; its depth word (abi.LevelDepth) its caller's past the frames the
-// call makes and one level, its low bit clear, saying a generator is among
+// call makes, a resumption's two (abi.GenFrames), and one level, its low bit clear, saying a generator is among
 // the levels (abi.DepthGens) where one is; and the view Go has of it, where
 // it has one, the level's window, operands' first and code.
 func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
@@ -309,8 +309,12 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int) erro
 						loop = 1
 					}
 				}
-				if got, want := abi.DepthOf(p), abi.DepthOf(q)+1+uint64(w.st.InlineN)+loop; got != want {
-					return fmt.Errorf("run %d, level at %d (%s): depth %d; its caller's %d, %d frames and %d loops past it", i, at, name, got, abi.DepthOf(q), 1+w.st.InlineN, loop)
+				frames := 1 + uint64(w.st.InlineN)
+				if gen {
+					frames += abi.GenFrames - 1
+				}
+				if got, want := abi.DepthOf(p), abi.DepthOf(q)+frames+loop; got != want {
+					return fmt.Errorf("run %d, level at %d (%s): depth %d; its caller's %d, %d frames and %d loops past it", i, at, name, got, abi.DepthOf(q), frames, loop)
 				}
 				if abi.LevelIndexOf(p) != abi.LevelIndexOf(q)+1 || p&1 != 0 {
 					return fmt.Errorf("run %d, level at %d (%s): depth word %#x; its caller's %#x: want one level on, the low bit clear", i, at, name, p, q)
@@ -483,6 +487,9 @@ func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 		return fmt.Errorf("context %d (%s): %d contexts past its caller's", i, cl.fn.Name, i-j)
 	}
 	past := 1 + int(w.st.InlineN)
+	if gen {
+		past += abi.GenFrames - 1
+	}
 	want := jitCallerCodeForTest(r, j)
 	if want != w.e {
 		return fmt.Errorf("context %d (%s): record's continuation in code of entry %p; caller context %d runs %p", i, cl.fn.Name, w.e, j, want)
@@ -503,8 +510,8 @@ func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 	}
 	// Its depth (abi.LevelDepth), as its caller passed it: the
 	// caller's, one past each context between them -- the calls'
-	// inlined frames -- and a built-in loop's frame below it, as the
-	// interpreter counts them.
+	// inlined frames, a generator's next's -- and a built-in loop's frame
+	// below it, as the interpreter counts them.
 	if p, q := r.jitHeader(c, abi.LevelDepth), r.jitHeader(caller, abi.LevelDepth); p != nil && q != nil {
 		n.depths++
 		if got, want := abi.DepthOf(*p), abi.DepthOf(*q)+uint64(past)+uint64(s.jitInLoopBelow(i)); got != want {

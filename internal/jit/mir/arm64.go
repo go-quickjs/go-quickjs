@@ -3137,6 +3137,9 @@ func (c *a64Compiler) genDepth() { c.depthWord(true) }
 // depthWord is calleeDepth's, and genDepth's where gen says.
 func (c *a64Compiler) depthWord(gen bool) {
 	n := int64(1 + c.callSkip)
+	if gen {
+		n = int64(abi.GenFrames + c.callSkip)
+	}
 	if c.header[abi.LevelLoop] >= 0 && c.callSkip == 0 {
 		none, done := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Load(a64Depth, c.kvr(), c.hvo(abi.LevelLoop))
@@ -9124,8 +9127,8 @@ func (c *a64Compiler) genStep(v *ssa.Value, notGen, slow, done arm64.Label) {
 	c.a.Cbnz(a64C, slow, false)
 	c.a.Load(a64C, a64B, c.enc.GenRare)
 	c.a.Cbnz(a64C, slow, true)
-	// A context for the generator's frame.
-	c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64C, a64A)
+	// The generator's frame's depth, as amd64's.
+	c.depthPast(int64(abi.GenFrames+c.callSkip), abi.OffBoundsDepthLimit, a64C, a64A)
 	fail.jump(arm64.HS)
 	// The generator and the cursor, where the generator's code reads them
 	// (genEntry): the next context's, which no call runs in yet. There is
@@ -9488,8 +9491,8 @@ func (c *a64Compiler) genNext(v *ssa.Value, slow, done arm64.Label) {
 	c.a.Cbnz(a64C, slow, false)
 	c.a.Load(a64C, a64B, c.enc.GenRare)
 	c.a.Cbnz(a64C, slow, true)
-	// A context for the generator's frame.
-	c.depthPast(int64(1+c.callSkip), abi.OffBoundsDepthLimit, a64C, a64A)
+	// The generator's frame's depth, as amd64's.
+	c.depthPast(int64(abi.GenFrames+c.callSkip), abi.OffBoundsDepthLimit, a64C, a64A)
 	fail.jump(arm64.HS)
 	// The generator, no cursor and the value sent in, where the
 	// generator's code reads them (genEntry): the next context's, there
