@@ -291,6 +291,27 @@ func (s *SSACode) GoOn(ctx *abi.Context) error {
 	return nil
 }
 
+// RebaseExitLocals has an exit of s's that left its frame to Go
+// (abi.ExitTable), whose code's frame was at from, write it at to instead:
+// the locals' register it saved, if it is from, made to. Go moves a frame
+// so where native code ran on memory of the VM's own (a register
+// generator's values) and Go reads the frame where it reads any frame's.
+// Any other exit it leaves alone.
+//
+// The level ctx is of may have left for a call of Go rather than by an
+// exit: ctx's exit is then an earlier one's, of code since released, whose
+// description is gone. So the register is asked of s, whose exits all have
+// the locals in one, never of ctx's description; what an earlier exit saved
+// nothing reads.
+func (s *SSACode) RebaseExitLocals(ctx *abi.Context, from, to unsafe.Pointer) {
+	if ctx.ExitKind != abi.ExitTable || len(s.exits) == 0 {
+		return
+	}
+	if at := &ctx.Regs[s.exits[0].LocalsReg]; asPointer(at) == from {
+		*at = uint64(uintptr(to))
+	}
+}
+
 // NoElements reports whether s's code depends on its realm's no-elements
 // protector (mir's Code.NoElements): the install lists it on it.
 func (s *SSACode) NoElements() bool { return s != nil && s.noElements }

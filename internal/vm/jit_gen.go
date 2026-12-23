@@ -7,7 +7,6 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
-	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -355,7 +354,7 @@ func (r *Runtime) jitRegGenLevel(l *jitRegLevel, c *abi.Context) {
 // goes on in the level, which are three. Its context's Locals, where a
 // resumption by Go and the code's own reloads of its registers (mir's
 // refStoringCall) take it from. An exit's registers, where the exit's description says
-// the window is (jit.RebaseExitLocals). And the frame record of the
+// the window is (SSACode.RebaseExitLocals). And the frame record of the
 // level's suspended native callee (mir's frameRecord), whose return takes
 // its caller's window from the record's pointer word: left naming the
 // generator's values, the code went on over them after the return while Go
@@ -369,7 +368,7 @@ func (r *Runtime) jitRegGenLevel(l *jitRegLevel, c *abi.Context) {
 // yield writes the window back, when the level leaves native code.
 func (r *Runtime) jitRegGenMove(l *jitRegLevel, c *abi.Context, from, to unsafe.Pointer) {
 	jitLevelOf(c).SetLocals(to)
-	jit.RebaseExitLocals(c, from, to)
+	l.e.code.RebaseExitLocals(c, from, to)
 	s := r.jit
 	if k := s.calleeCtxOf(l.ctx); k < len(s.ssaCtxs) && jitLevelOf(s.ssaCtxs[k]).Live() == abi.LiveCall {
 		if wb := int(jitLevelOf(s.ssaCtxs[k]).Base()); wb >= 2 && wb <= len(r.stack) && r.stack[wb-1].ref == from {

@@ -4331,7 +4331,7 @@ the VM's stack's top has a window of the registers' size at its base
 (`abi.Context`'s `Base`): where the code leaves native code, Go copies the
 values to it the first time it finds the level (`jitRegGenLevel`), points
 the context's `Locals` there, and moves an exit's description there
-(`jit.RebaseExitLocals`), so that Go reads and writes the frame where it
+(`SSACode.RebaseExitLocals`), so that Go reads and writes the frame where it
 does any level's, and native code going on runs on the window; a yield then
 copies the window back to the values, their pointer words through `storeRef`
 while the collector marks (the copy's offset kept in the context's

@@ -2756,3 +2756,33 @@ func growStack(n int) int {
 	}
 	return growStack(n-1) + int(b[n%len(b)])
 }
+
+// A level that left native code for a call of Go keeps in its context the
+// kind and the description of an earlier exit, of code that may be gone
+// with it: moving the level's frame reads neither (here an address nothing
+// is at), and moves the locals' register of an exit of its own code.
+func TestRebaseExitLocalsReadsNoDescription(t *testing.T) {
+	t.Parallel()
+	var from, to, other [2]testValue
+	s := &SSACode{exits: []*abi.ExitDescriptor{{LocalsReg: 3}}}
+	word := func(p *[2]testValue) uint64 { return uint64(uintptr(unsafe.Pointer(p))) }
+	ctx := &abi.Context{ExitKind: abi.ExitTable, ExitDesc: 1}
+	ctx.Regs[3], ctx.Regs[4] = word(&from), word(&from)
+	s.RebaseExitLocals(ctx, unsafe.Pointer(&from), unsafe.Pointer(&to))
+	if ctx.Regs[3] != word(&to) || ctx.Regs[4] != word(&from) {
+		t.Errorf("registers 3 and 4 are %#x and %#x, want the locals' moved to %#x alone", ctx.Regs[3], ctx.Regs[4], word(&to))
+	}
+	ctx.Regs[3] = word(&other)
+	s.RebaseExitLocals(ctx, unsafe.Pointer(&from), unsafe.Pointer(&to))
+	if ctx.Regs[3] != word(&other) {
+		t.Error("a register that was not at the frame was moved")
+	}
+	ctx.ExitKind, ctx.Regs[3] = abi.ExitHost, word(&from)
+	s.RebaseExitLocals(ctx, unsafe.Pointer(&from), unsafe.Pointer(&to))
+	(&SSACode{}).RebaseExitLocals(&abi.Context{ExitKind: abi.ExitTable, ExitDesc: 1}, unsafe.Pointer(&from), unsafe.Pointer(&to))
+	if ctx.Regs[3] != word(&from) {
+		t.Error("an exit that wrote its frame itself was moved")
+	}
+	runtime.KeepAlive(&from)
+	runtime.KeepAlive(&other)
+}
