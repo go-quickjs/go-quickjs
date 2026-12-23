@@ -8,7 +8,7 @@ package vm
 // stores (the assembly pad's 32-byte slots), -1 for a pad left out, or a
 // data lever's variables.
 const (
-	layoutPadNA   = 594
+	layoutPadNA   = 488
 	layoutPadNGA  = -1
 	layoutPadNMA  = -1
 	layoutPadNAN  = 534
@@ -22,7 +22,7 @@ const (
 	layoutPadNME  = 1325
 	layoutPadNT   = 580
 	layoutPadNGT  = -1
-	layoutPadNMT  = 319
+	layoutPadNMT  = 351
 	layoutPadNAP  = 406
 	layoutPadNGAP = -1
 	layoutPadNMAP = -1
@@ -65,19 +65,19 @@ const (
 	layoutPadNCB  = 781
 	layoutPadNGCB = -1
 	layoutPadNMCB = -1
-	layoutPadNC   = 251
+	layoutPadNC   = 59
 	layoutPadNGC  = -1
 	layoutPadNMC  = -1
 	layoutPadND   = 104
 	layoutPadNGD  = -1
 	layoutPadNMD  = -1
-	layoutPadNF   = 191
+	layoutPadNF   = 114
 	layoutPadNGF  = -1
 	layoutPadNMF  = -1
-	layoutPadNIN  = 447
+	layoutPadNIN  = 443
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
-	layoutPadNL   = 676
+	layoutPadNL   = 699
 	layoutPadNGL  = -1
 	layoutPadNML  = -1
 	layoutPadNB   = 429
@@ -85,7 +85,7 @@ const (
 	layoutPadNMB  = -1
 	layoutPadNJB  = -1
 	layoutPadNGJB = -1
-	layoutPadNMJB = 40
+	layoutPadNMJB = 18
 	layoutPadNJU  = -1
 	layoutPadNGJU = -1
 	layoutPadNMJU = -1
@@ -125,7 +125,7 @@ const (
 	layoutPadNCN  = 580
 	layoutPadNGCN = -1
 	layoutPadNMCN = -1
-	layoutPadNP   = 264
+	layoutPadNP   = 338
 	layoutPadNGP  = -1
 	layoutPadNMP  = -1
 	layoutPadNQ   = 557
@@ -143,7 +143,7 @@ const (
 	layoutPadNU   = 566
 	layoutPadNGU  = -1
 	layoutPadNMU  = -1
-	layoutPadNY   = 1133
+	layoutPadNY   = 548
 	layoutPadNGY  = -1
 	layoutPadNMY  = -1
 	layoutPadNV   = 562
@@ -153,7 +153,7 @@ const (
 	layoutPadNGVT = -1
 	layoutPadNMVT = 269
 	layoutPadNK   = 610
-	layoutPadNGK  = 690
+	layoutPadNGK  = 680
 	layoutPadNMK  = -1
 	layoutPadNVA  = 4
 	layoutPadNGVA = -1
@@ -173,17 +173,17 @@ const (
 	layoutPadNS   = 571
 	layoutPadNGS  = -1
 	layoutPadNMS  = -1
-	layoutPadNZ   = 242
+	layoutPadNZ   = 228
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
 	layoutPadNCZ  = 918
 	layoutPadNHJ  = -1
-	layoutPadNH   = 142
+	layoutPadNH   = 136
 	layoutPadNHT  = 148
-	layoutPadNDH  = 0
+	layoutPadNDH  = 8
 	layoutPadNDW  = 0
 	layoutPadNDG  = 0
-	layoutPadNDD  = 4
+	layoutPadNDD  = 0
 	layoutPadNDF  = 60
 )
 
