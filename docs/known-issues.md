@@ -1919,3 +1919,56 @@ Paths are relative to this repository; `go-intl:` paths are in
   and writes the one NaN costs a loop of such stores up to 6% more
   instructions. A test that compares the tiers' bytes takes all NaNs as
   equal, and nothing else.
+
+### KI-103 A class's field initializer shows as a function without a name
+- **Where:** a class's fields and its `static` blocks each compile to a
+  function of the class, called as any other
+  (`internal/vm/reg_ctor.go`, `reg_class.go`). Nothing marks it as code that
+  isn't a function to a script.
+- **Effect:** `Function.prototype.caller` and a CallSite's `getFunction()`
+  hand the script a function that it could not reach otherwise, and
+  `getFunctionName()` is null, so that a stack line reads
+  `at A.<anonymous>`.
+- **Repro:** `function f() { return f.caller } class A { x = f() }
+  new A().x` is a function with an empty name.
+- **Expected:** null, and undefined from `getFunction()`, as Node gives. Its
+  frames are named `<instance_members_initializer>` and
+  `<static_initializer>`.
+- **Status:** open. The function needs a mark and a name of its own, which
+  `caller`, the CallSite and the stack's text read.
+
+### KI-104 A base class without a constructor has no frame of its own
+- **Where:** `new` of a base class that has fields and no constructor. The
+  constructor made for it has nothing to run, and its fields' initializer is
+  called with no frame between it and the caller's (`internal/vm/reg_ctor.go`).
+- **Effect:** a stack trace taken in a field's initializer lacks the line
+  `at new B`.
+- **Repro:** `class B { x = new Error().stack }  new B().x` has one line for
+  the initializer, then the caller's.
+- **Expected:** a line `at new B` between them, at the class, as Node gives.
+  A derived class's constructor has its frame.
+- **Status:** open.
+
+### KI-105 getFunction() of an eval's frame gives a function
+- **Where:** `internal/vm/callsite.go`, `getFunction`: the code of a direct
+  eval runs as a function named `eval`, which the CallSite returns.
+- **Effect:** `Error.prepareStackTrace` can hand a script the eval's code as
+  a function, which it can call again.
+- **Repro:** `Error.prepareStackTrace = (e, s) => typeof s[0].getFunction();
+  eval("new Error().stack")` is `"function"`.
+- **Expected:** `"undefined"`, as Node gives, and as an indirect eval's
+  frame does here.
+- **Status:** open.
+
+### KI-106 getThis() of a sloppy function that never reads `this` is undefined
+- **Where:** a sloppy function's `this` is made from the call's receiver
+  (undefined becomes the global object) only in a function that reads it
+  (`Function.UsesThis`), and a CallSite's `getThis()`
+  (`internal/vm/callsite.go`) returns the frame's.
+- **Effect:** `getThis()` tells whether the function's body mentions `this`.
+- **Repro:** `Error.prepareStackTrace = (e, s) => s[0].getThis();
+  function f() { return new Error().stack }  f()` is undefined, and the
+  global object once `f` has a statement `this;`.
+- **Expected:** the global object for both, as Node gives.
+- **Status:** open. `getThis` can make the binding from the frame's receiver
+  and its function's mode, as the prologue does.
