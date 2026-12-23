@@ -914,28 +914,41 @@ Paths are relative to this repository; `go-intl:` paths are in
   had after 64 MB. Tests: `TestTypedArrayIterableSources`,
   `TestTypedArrayFromEndlessIterable`, `TestTypedArraySourceAcrossChunks`.
 
-### KI-107 A shared function's own caches keep requests that have finished
+### KI-107 A function's own caches keep requests that have finished for a while
 - **Where:** a site's own cache entries (`propCache`, `propPoly` in
   `internal/vm`), and code compiled for the layouts they name.
 - **Effect:** an entry holds a layout and its prototypes, whose methods hold
   what they captured. Where a host's requests each make a class and pass an
   object of it to a shared function, each site of the function keeps the
-  four layouts it met before it gave up, for as long as the function lives,
-  whether it runs again or not: 4 finished requests a function without the
-  JIT, and up to 6 with it. 200 functions that serve every request hold the
-  same few, 200 that serve requests of their own 804 without the JIT and 970
-  with it. V8's feedback holds its layouts weakly and so keeps none. A host
-  that only calls functions (`Value.Call`) and never runs a script or drains
-  the jobs also keeps what its last call left in the call caches, until a
-  turn ends; one that reads a property whose getter fills the realm's caches
-  keeps those until then.
+  four layouts it met before it gave up, for as long as the function runs: 4
+  finished requests without the JIT and up to 6 with it, the same however
+  many functions every request calls. A function that no longer runs lets go
+  of them once the collector has ended two cycles with a turn's end after
+  each. With the JIT its code goes first, at the second of the flush's looks
+  after its last run, which come as turns end, a second or more apart: two
+  seconds after it at most, where turns go on ending, and its caches at the
+  first turn's end past the next of the collector's cycles. No count bounds
+  how many are held till then: each function holds the four or five it
+  served last. V8's feedback holds its layouts weakly and so keeps none. What
+  stays longer:
+  - in a runtime that sits still, or whose turn does not end, all that the
+    functions which ran last hold, for as long as it does, however often
+    the collector runs: nothing looks but as a turn ends. A server idle for
+    an hour keeps them the hour, and lets go as above once turns end again,
+    from its next request on;
+  - what typed register code's sites hold (`regTyped`);
+  - in a host that only calls functions (`Value.Call`) and never runs a
+    script or drains the jobs, all of it and what its last call left in the
+    call caches, until a turn ends.
 - **Repro:** a function that calls `o.m(o.a)` three times, given objects of a
   class made for each call whose `m` captures an object, and a `WeakRef` to
-  each: `TestRequestsLetGo` and `TestJITRequestsLetGo` pin how many stay.
+  each: `TestRequestsLetGo` and `TestJITRequestsLetGo` pin how many stay
+  while it runs, `TestIdleFunctionsLetGo` and `TestJITIdleFunctionsLetGo`
+  that none does after.
 - **Expected:** none past a collection.
-- **Status:** open, bounded by the sites. The caches shared by sites, which
-  had kept the last thousand requests, let go of theirs
-  (`internal/vm/realm_caches.go`).
+- **Status:** open, bounded by the sites of the functions that run. The
+  caches shared by sites, which had kept the last thousand requests, let go
+  of theirs (`internal/vm/realm_caches.go`).
 
 ## P2: wrong results
 

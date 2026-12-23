@@ -290,8 +290,14 @@ func TestSharedArrayLiteralGivesUp(t *testing.T) {
 // array of it (propCache.p1), which the walk reaches through the function's
 // caches, and every array over it share it, so each array kept adds its
 // header alone. The site's array had been counted apart, the storage twice.
+//
+// With the collector held: past one of its cycles a turn's end takes back
+// the register code of the functions that ran (idleLook), which the meter
+// counts too, until their next call. A cycle under way as the hold began
+// may still end within the measurement, which is then made again.
 func TestSharedArrayLiteralMetered(t *testing.T) {
 	t.Parallel()
+	holdCollector(t)
 	r := newTestRuntime(t, Config{MemoryLimit: 1 << 40})
 	defer r.Close()
 	if _, err := r.Run(compileForTest(t, `
@@ -306,11 +312,20 @@ func TestSharedArrayLiteralMetered(t *testing.T) {
 		t.Fatal("the literal's arrays are not shared")
 	}
 	var w [4]int64
-	r.runOrFatalForTest(t, "keep(0); c = null")
-	w[0] = r.meter.walk(r)
-	for n := 1; n <= 3; n++ {
-		r.runOrFatalForTest(t, "keep("+string(rune('0'+n))+")")
-		w[n] = r.meter.walk(r)
+	// Measured again where a collection ended in between, which has the idle
+	// look take back code of functions that ran: with the collector held, one
+	// under way at most, and any a test beside this one forces.
+	for tries, at := 1, gcEpoch.Load()-1; at != gcEpoch.Load(); tries++ {
+		if tries > 20 {
+			t.Fatal("a collection ended in each of 20 measurements")
+		}
+		at = gcEpoch.Load()
+		r.runOrFatalForTest(t, "keep(1); keep(2); keep(3); a = b = c = null")
+		w[0] = r.meter.walk(r)
+		for n := 1; n <= 3; n++ {
+			r.runOrFatalForTest(t, "keep("+string(rune('0'+n))+")")
+			w[n] = r.meter.walk(r)
+		}
 	}
 	// Each array adds what the next adds: none of them its elements.
 	if d1, d2, d3 := w[1]-w[0], w[2]-w[1], w[3]-w[2]; d1 != d2 || d2 != d3 {

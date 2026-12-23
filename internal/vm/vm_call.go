@@ -185,7 +185,7 @@ func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
 		fd := o.fn()
 		// A function regPlan has given its register code is called on
 		// it, without what the rest asks of a call.
-		if fd != nil && fd.regCall != nil && fd.closure.realm == r.Realm {
+		if fd != nil && fd.regCall != nil && fd.closure.realm == r.Realm && fd.closure.reg != nil {
 			if err := r.tick(); err != nil {
 				return Undefined, err
 			}

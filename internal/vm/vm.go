@@ -2011,6 +2011,7 @@ func (r *Runtime) endTurn() {
 		// of the functions their sites called last (releaseRegCalls).
 		r.releaseRegCalls()
 		r.turnCachesAway()
+		r.idleLook()
 		if jitReturnedToHost != nil {
 			jitReturnedToHost(r)
 		}

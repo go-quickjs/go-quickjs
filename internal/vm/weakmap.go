@@ -557,6 +557,8 @@ type weakMapRegistry struct {
 	calls regCallKeep
 	// turn is what is kept of the caches held only while turns run.
 	turn turnKeep
+	// idle is what tells the functions that no longer run (idleLook).
+	idle idleKeep
 }
 
 // takeHolder is a holder for the entries of an object about to be a key

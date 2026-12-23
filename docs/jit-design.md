@@ -5397,13 +5397,17 @@ the bridge's own cost, below).
     hit costs the interpreter 0.9% of Richards' instructions and 0.6% of
     DeltaBlue's, and making one 180 ns and 16 bytes. An address compared
     alone, with a check as a shape is made that no cache names it, costs
-    each shape made a lookup. What is left is bounded: four entries a site,
-    of the last shapes it met before it gave up -- 200 library functions
-    that each serve every request hold 4 requests without the JIT and 8
-    with it, and 200 that serve one request in 200 each, 804 and 970
-    (docs/known-issues.md, KI-107). *To open it again:* a program whose
-    caches hold more than a few entries a site, or whose sweeps find most
-    of its shapes held by caches alone.
+    each shape made a lookup. What a site's own entries hold, the last
+    four shapes it met before it gave up, goes once its function no longer
+    runs: a look once each of the collector's cycles empties the caches of
+    the functions that did not run since the look before
+    (`internal/vm/realm_idle.go`; with the JIT once their code has been
+    flushed). 200 library functions that each served one request in 200
+    and then stopped held 804 requests without the JIT and some 960 with
+    it, and hold none; 200 that each serve every request hold 4 and 8
+    while they run (docs/known-issues.md, KI-107). *To open it
+    again:* a program whose caches hold more than a few entries a site, or
+    whose sweeps find most of its shapes held by caches alone.
 
 Parked, with why:
 

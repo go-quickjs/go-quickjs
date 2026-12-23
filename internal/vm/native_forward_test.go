@@ -38,7 +38,7 @@ func TestNativeForwardClasses(t *testing.T) {
 					t.Fatal(err)
 				}
 				cl := globalObject(r, "cs").elemsOf()[0].Object().fn().closure
-				if cl.fwd == nil || cl.ic[int(cl.reg.fwdSites&0xffff)].fills < maxCacheFills {
+				if cl.fwd == nil || cl.ic[int(r.regOf(cl).fwdSites&0xffff)].fills < maxCacheFills {
 					t.Fatal("the classes did not warm the forwarder's table")
 				}
 				fn := compileForTest(t, "run(100)")

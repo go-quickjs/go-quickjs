@@ -14,13 +14,14 @@ import (
 )
 
 // tablesOf says which tables cl's template has: n for names, k for
-// constants, c for caches, r for register code.
+// constants, c for caches, r for register code, which a look for functions
+// that no longer run may have taken back (idleLook).
 func tablesOf(cl *closure) string {
 	s := ""
 	for _, x := range []struct {
 		has bool
 		as  string
-	}{{cl.names != nil, "n"}, {cl.consts != nil, "k"}, {cl.ic != nil, "c"}, {cl.reg != nil, "r"}} {
+	}{{cl.names != nil, "n"}, {cl.consts != nil, "k"}, {cl.ic != nil, "c"}, {cl.reg != nil || cl.regTaken, "r"}} {
 		if x.has {
 			s += x.as
 		}

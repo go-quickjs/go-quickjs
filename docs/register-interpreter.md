@@ -1622,8 +1622,24 @@ calls.
   fill after a collection costs some 800 to 1,000 instructions, its share of
   the emptying included. The tables of own properties that sites keep for
   Go's reads (`megaOwn`) go the same way, each site finding its own by a slot
-  at its next find. What a site's own entries hold, four layouts, they keep
-  (docs/known-issues.md, KI-107).
+  at its next find.
+
+  What a site's own entries hold, four layouts, they keep while the function
+  runs. A function that did not run between two looks has its property
+  sites' caches emptied (`internal/vm/realm_idle.go`), V8-like: V8 holds a
+  site's layouts weakly, and flushes what a function unused through some of
+  its collections learned. A look comes as a turn ends with no frame
+  running, once each of the collector's cycles (`idleLook`), so that a
+  function called every turn runs between any two. No call counts anything
+  for it: a look takes the register code back from the templates whose
+  functions ran (`closureCode.reg`), and their next call finds it again on
+  the path that a first call takes (`regOf`), which notes the template. The
+  call caches are empty then too, so that path is the one the call takes in
+  any case; a pure body evaluated inside another's asks for it
+  (`regTaken`), as does a generator resumed. With the JIT, which reads a
+  template's code to learn from it, the look compares the counts of the
+  tiers' budgets instead (internal/jit/README.md). What is left is in
+  docs/known-issues.md, KI-107.
 - **A function's `name` and `length`** are no properties of its own until
   something needs them to be: its keys listed, one of them defined, deleted
   or frozen (`materializeFunctionProp`, funcData's `propsMaterialized`). Until

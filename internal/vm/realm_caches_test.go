@@ -147,7 +147,7 @@ func requestsHeld(t *testing.T, cfg Config, made func(*Runtime)) map[string]int 
 				}
 				if host == "short" {
 					for range 3 {
-						runtime.GC()
+						collectCycle()
 						run("spin(3000)")
 					}
 				}
@@ -170,9 +170,10 @@ func requestsHeld(t *testing.T, cfg Config, made func(*Runtime)) map[string]int 
 // operator had held the last thousand such requests for good
 // (realm_caches.go). What stays is each site's own: the four shapes it met
 // before it gave up (maxCacheFills), and busy's last request, not returned.
+// Short's go as well: the function has not run in its last turns (idleLook).
 func TestRequestsLetGo(t *testing.T) {
 	// Serial: collections, forced, between its counts.
-	want := map[string]int{"busy": 4, "short": 4, "idle": 4, "call": 4}
+	want := map[string]int{"busy": 4, "short": 0, "idle": 4, "call": 4}
 	if got := requestsHeld(t, Config{}, nil); !maps.Equal(got, want) {
 		t.Errorf("requests alive %v, want %v", got, want)
 	}

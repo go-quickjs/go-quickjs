@@ -931,7 +931,10 @@ type closureCode struct {
 	// optimizing tier's code may call it by the handlers (jitIn), which
 	// leave its calls to Go until then. In the padding before reg.
 	jitInKnown bool
-	_          [7]byte
+	// regTaken says a look for functions that no longer run took reg back,
+	// which the function had and its next call finds again (idleLook).
+	regTaken bool
+	_        [6]byte
 	// reg is the template's register code, once a call has found it has
 	// some, for the register interpreter's calls (see reg_call.go).
 	reg *regCode

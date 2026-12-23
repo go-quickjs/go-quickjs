@@ -166,6 +166,10 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 // a throw, which gen_entry throws there.
 func (r *Runtime) regGenResume(g *generator, sent Value, mode resumeMode) (resumeResult, error) {
 	c := g.cl.reg
+	if c == nil {
+		// Taken back while it was suspended (idleLook).
+		c = r.regOf(g.cl)
+	}
 	start := int(g.pc)
 	if start > 0 {
 		w := regAt(c.code, start-1)
@@ -701,6 +705,10 @@ func (r *Runtime) regSettled(v Value) (Value, bool) {
 // steps among them, stays where it was.
 func (r *Runtime) regGenNext(g *generator) (resumeResult, error) {
 	c := g.cl.reg
+	if c == nil {
+		// Taken back while it was suspended (idleLook).
+		c = r.regOf(g.cl)
+	}
 	pc := int(g.pc)
 	if pc <= 0 {
 		return r.regGenResume(g, Undefined, resumeNext)

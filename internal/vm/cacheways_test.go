@@ -439,7 +439,7 @@ function fresh(k) { return new classes[k](0) }`)); err != nil {
 		t.Fatal(err)
 	}
 	cl := v.Object().fn().closure
-	c := cl.reg
+	c := r.regOf(cl)
 	site := int(c.fwdSites & 0xffff)
 	key := cl.names[c.siteName[site]]
 	cl.ic[site].fills = maxCacheFills

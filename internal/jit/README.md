@@ -620,6 +620,29 @@ entry again, once, from a callee still alive, and puts the template back on
 the turn's list: a function warmed in one turn and compiled in the next is
 compiled for the targets it called.
 
+**Property caches of functions that no longer run.** Without the JIT a look
+as a turn ends, once each of the collector's cycles, takes a function's
+register code back to see whether it runs again
+(docs/register-interpreter.md, "Inline caches and feedback"). With it, the
+look (`jitIdleLook`) compares each template's counts with the last look's:
+the budgets' work left, which each return and back edge of the feedback
+dispatcher takes from, and the runs counted (`jitRunsOf`). Where nothing is
+counted a mark says that the function ran (`jitRan`): a body answered
+without a frame. A function with code of either tier, and one inlined in
+code the cache holds, whose runs count for that code's function, is left
+alone: the flush lets go of code unused, and the look after it empties the
+caches. Until then code compiled for a layout holds it, as V8's code holds
+none. What the JIT learned of the function then keeps only what holds no
+object (`idleForget`, `regForget`): the flush does so where it lets go of a
+function's code, and one that ran inlined in its callers' code, which learns
+of its sites too, has none of its own. It is kept by the function's key, for
+all its templates, of which a host's program makes one each time it is run:
+it is forgotten once none of them runs or is inlined. The rule is the
+interpreter's: a function that ran between two looks keeps its caches.
+There is no look while the cache's clocks are held (`seesCollections`).
+`TestJITIdleFunctionsLetGo`, `TestJITIdleLearnedLetGo`,
+`TestJITIdleBusyFunctionsKeep`, `TestJITIdleLearnedKeptAcrossRuns`.
+
 **What native code learns at its exits.** What a function's code learned is
 kept by register pc across its compiles, in an entry of its own
 (`jitState`'s `regLearned`, a `jitEntry`, by the function's key): what its

@@ -167,6 +167,10 @@ func (r *Runtime) releaseRegCalls() {
 			if e.callee == nil {
 				continue
 			}
+			if jitBuilt && e.kind&regCallLeaf != 0 && e.cl != nil {
+				// The handlers answer its calls without a frame.
+				e.cl.jitRanFrameless()
+			}
 			if seen == nil {
 				// Kept where both codes of a function with typed code read
 				// it (callsSeen): the twin's caches are its closure's.

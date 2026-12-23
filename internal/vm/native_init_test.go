@@ -761,7 +761,7 @@ try { new KForward(1) } catch (e) {}`
 	}
 	plan := func(name string) string {
 		v := r.global.getOwn(r.atoms.intern(name)).value()
-		rc := v.Object().fn().closure.reg.rc
+		rc := r.regOf(v.Object().fn().closure).rc
 		s := fmt.Sprint(len(rc.Stores) > 0)
 		for _, st := range rc.Stores {
 			s += fmt.Sprintf(" %d:%v", st.Param, st.Zero)

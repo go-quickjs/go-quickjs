@@ -34,6 +34,9 @@ func (r *Runtime) leafCall(cl *closure, o *Object, args []Value) (Value, bool) {
 		// body by pureCall.
 		return Undefined, false
 	}
+	if jitBuilt {
+		cl.jitRanFrameless()
+	}
 	// get_prop of this, the body's first instruction.
 	code := c.rc.Code
 	site := code[0].C()
@@ -103,6 +106,9 @@ func (r *Runtime) leafStores(cl *closure, o *Object, args []Value) bool {
 			s = e.next
 		}
 	}
+	if jitBuilt {
+		cl.jitRanFrameless()
+	}
 	for i := 0; i < len(code) && code[i].Op() == bytecode.RSetProp; i++ {
 		w := code[i]
 		e := &cl.ic[w.C()]
@@ -153,6 +159,9 @@ func (r *Runtime) leafForward(cl *closure, callee, o *Object, args []Value, newT
 	site = code[1].C()
 	if ap, ok := r.cachedData(&cl.ic[site], m.Object(), cl.names[c.siteName[site]]); !ok || !ap.IsObject() || ap.Object() != r.applyFn {
 		return false, nil
+	}
+	if jitBuilt {
+		cl.jitRanFrameless()
 	}
 	if r.frameDepth >= r.maxFrames {
 		// run throws the RangeError.

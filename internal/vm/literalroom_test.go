@@ -385,6 +385,7 @@ func TestEmptySiteRealms(t *testing.T) {
 	defer r.Close()
 	fn := compileForTest(t, `function mk(k) { var o = {}; for (var i = 0; i < k; i++) o["v" + i] = i; return o; }`)
 	var sites []*propCache
+	var names []int
 	for _, k := range []int{5, 12} {
 		re := r.NewRealm()
 		if _, err := r.RunIn(re, fn); err != nil {
@@ -401,10 +402,13 @@ func TestEmptySiteRealms(t *testing.T) {
 		for _, w := range cl.fn.RegCompiled().Code {
 			if w.Op() == bytecode.RNewObject {
 				sites = append(sites, &cl.ic[w.C()])
+				// Read before a turn that does not run it may have the
+				// site forget (idleLook).
+				names = append(names, emptySiteNames(&cl.ic[w.C()]))
 			}
 		}
 	}
-	if len(sites) != 2 || sites[0] == sites[1] || emptySiteNames(sites[0]) != 5 || emptySiteNames(sites[1]) != 12 {
+	if len(sites) != 2 || sites[0] == sites[1] || names[0] != 5 || names[1] != 12 {
 		t.Errorf("the realms' sites did not learn apart")
 	}
 }

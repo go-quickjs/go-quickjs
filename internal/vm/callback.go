@@ -81,6 +81,7 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 	if c == nil || !c.wide || c.suspends {
 		return nil
 	}
+	regBindPlan(fd, c)
 	switch c.leaf {
 	case regLeafNone:
 	case regLeafArg, regLeafConst:

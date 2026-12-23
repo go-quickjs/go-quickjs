@@ -67,6 +67,7 @@ func (r *Runtime) regExtend(cl *closure, c *regCode) {
 		// template reads them.
 		r.jitLatticeMake(cl.closureCode, c)
 	}
+	r.idleNote(cl.closureCode)
 }
 
 // codeTables makes what cl's tables lack for its function's register code rc.

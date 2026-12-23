@@ -31,6 +31,14 @@ func (*Runtime) jitMegaHold(*megaTables) {}
 func (*Runtime) jitMegaClear()           {}
 
 type jitCodeFields struct{}
+
+// jitIdleKeep is nothing without the JIT, whose hooks jitBuilt compiles out.
+type jitIdleKeep struct{}
+
+func (*idleKeep) jitNote(*closureCode) {}
+func (*Runtime) jitIdleLook(*idleKeep) {}
+func (*closureCode) jitRanFrameless()  {}
+
 type jitRealmFields struct{}
 
 // elemsWatch is the no-elements protector, which only the JIT's code

@@ -29,7 +29,7 @@ func TestPolyProtoMissesGiveUp(t *testing.T) {
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
 			cl := fn.Object().fn().closure
 			site := -1
-			for _, w := range cl.reg.rc.Code {
+			for _, w := range r.regOf(cl).rc.Code {
 				if w.Op() == bytecode.RGetProp || w.Op() == bytecode.RGetPropNext {
 					site = int(w.C())
 				}

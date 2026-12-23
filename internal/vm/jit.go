@@ -1058,6 +1058,10 @@ type jitCodeFields struct {
 	// asks again at jitHotWork (jitRegResumed), kept by the closure's
 	// template: no lookup of the cache at each resumption.
 	jitRegHostOnly bool
+	// jitRan says the function was run without a frame, which no budget
+	// counts, since the last look for functions that no longer run
+	// (jitIdleLook).
+	jitRan         bool
 	jitRegColdWork uint16
 	// jitLearned counts what the template's caches have learned: a new
 	// entry, an entry's holder or index changed, an entry forgotten, a

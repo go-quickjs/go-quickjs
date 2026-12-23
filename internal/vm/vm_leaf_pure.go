@@ -70,6 +70,11 @@ const pureCallDepth = 32
 func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, mayStore bool) (Value, bool) {
 	cl := fd.closure
 	c := cl.reg
+	if c == nil && cl.regTaken {
+		// As its next call finds it (idleLook), and not a miss of the
+		// body that calls it here.
+		c = r.regOf(cl)
+	}
 	// An arrow is marked pure by the compiler only where its body never
 	// reads this, so the this it is called with does not matter.
 	if c == nil || c.rc.Leaf != bytecode.LeafPure || cl.pureMiss >= pureMissLimit || len(fd.extra.with()) > 0 || fd.extra.evalVars() != nil {
@@ -83,6 +88,9 @@ func (r *Runtime) pureCallAt(fd *funcData, this Value, args []Value, depth int, 
 		// by runFD.
 		cl.pureMiss++
 		return Undefined, false
+	}
+	if jitBuilt {
+		cl.jitRanFrameless()
 	}
 	rc := c.rc
 	base := r.stackTop + depth*bytecode.PureRegs
