@@ -736,9 +736,11 @@ cost a test time. On a Ryzen 5 3600, linking the compiler after vm brought vm
 | second-level target corrections | 3.8 | 8.0 | 3.8 |
 
 First-level corrections, the decoder's share, mispredictions and the
-collector's work were level. That branches of vm's and the runtime's share
-entries of the predictor at one distance and not at the other is a reading
-of the counter, not something measured. The signs of such a row: its
+collector's work were level. `json_stringify_last_differs` without the JIT
+went the same way: 129.7, 134.6 and 130.4 ns, with 4.1 to 4.5, 6.9 and 4.1
+to 4.2 second-level corrections. That branches of vm's and the runtime's
+share entries of the predictor at one distance and not at the other is a
+reading of the counter, not something measured. The signs of such a row: its
 instructions, decoder share and hot functions' page offsets are those of
 the base, one level's target corrections are not, and dead code of whole
 pages before vm that restores the distance makes both level. It is
