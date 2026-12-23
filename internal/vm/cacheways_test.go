@@ -282,7 +282,9 @@ func deepOverfull(t *testing.T, r *Runtime) []int {
 // the native handlers read a small table's own property themselves at such
 // a site (nativegen's megaRead), and leave it no table to make.
 func TestMegaOwnFourWays(t *testing.T) {
-	t.Parallel()
+	// Serial: holds the collector off, a cycle of which has a site let go
+	// of its table (megaSite), whose entries this reads.
+	holdCollector(t)
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprint("native=", native), func(t *testing.T) { megaOwnFourWays(t, native) })
 	}
