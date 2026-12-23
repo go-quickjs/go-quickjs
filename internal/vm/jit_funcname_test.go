@@ -214,3 +214,98 @@ func TestJITFunctionNameKept(t *testing.T) {
 		})
 	}
 }
+
+// TestJITInheritedFunctionLength reads the length of functions whose own was
+// deleted: what the prototype chain has, from a function that answers it
+// itself and goes on doing so, no read making its length a property, or from
+// a table, with no frame made for the read (GoCalls), and a getter's and a
+// proxy's with one, whose receiver is the function read; the same while the
+// collector marks.
+func TestJITInheritedFunctionLength(t *testing.T) {
+	// Serial: holds the collector off (jitMarkingHeldForTest).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	defer jitMarkingHeldForTest()()
+	const setup = `
+		function bare(f) { delete f.length; return f }
+		function two(a, b) {}
+		function having(d) { return Object.defineProperty(function (a) {}, "length", d) }
+		var bound = function (a, b, c) {}.bind(null, 1); bound.prototype = {};
+		var got, getter = having({ get() { got = this; return 5 } });
+		var kinds = {
+			own: bare(class { static x = 1 }),
+			parent: bare(class extends two {}),
+			parentDeleted: bare(class extends bare(class extends two {}) {}),
+			rootDeleted: bare(class extends bare(function (a, b, c) {}) {}),
+			redefined: bare(class extends having({ value: 9 }) {}),
+			notNumber: bare(class extends having({ value: "12" }) {}),
+			bound: bare(class extends bound {}),
+			getter: bare(class extends getter {}),
+			proxy: bare(class extends new Proxy(two, { get(t, k, r) { got = r; return k === "length" ? 6 : t[k] } }) {}),
+			object: Object.setPrototypeOf(bare(function (a) {}), { length: 7 }),
+			none: Object.setPrototypeOf(bare(function (a) {}), null),
+		};
+		var root = Function.prototype;
+		function lengthOf(f, n) { var x; for (var i = 0; i < n; i++) x = f.length; return x }
+	`
+	const n = 200
+	for _, c := range []struct {
+		kind, want string
+		// answers names the function whose own answer the length is.
+		answers string
+		framed  uint64
+	}{
+		{"own", "0", "root", 0}, {"parent", "2", "two", 0}, {"parentDeleted", "2", "two", 0}, {"rootDeleted", "0", "root", 0},
+		{"redefined", "9", "", 0}, {"notNumber", "12", "", 0}, {"bound", "2", "", 0}, {"getter", "5", "", n}, {"proxy", "6", "", n},
+		{"object", "7", "", 0}, {"none", "undefined", "", 0},
+	} {
+		var work [2]jitMarkingWork
+		for i, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/marking=%v", c.kind, marking), func(t *testing.T) {
+				// Serial: holds the collector off, its parent's hold.
+				if marking {
+					jitMarkingForTest(t)
+				}
+				r := jitRuntimeForTest(t, Config{JIT: true})
+				defer r.Close()
+				if _, err := r.Run(compileForTest(t, setup+"var it = kinds."+c.kind)); err != nil {
+					t.Fatal(err)
+				}
+				get := func(name string) Value { return r.global.getOwn(r.atoms.intern(name)).value() }
+				run := func(n int) Value {
+					res := r.RegNativeCall(get("lengthOf"), []Value{get("it"), Int(n)}, false)
+					if res.Err != nil || res.Skipped != "" {
+						t.Fatalf("%v, skipped: %s", res.Err, res.Skipped)
+					}
+					return res.Value
+				}
+				for range 4 {
+					run(64)
+				}
+				st0 := r.RegNativeStats()
+				v := run(n)
+				st := r.RegNativeStats()
+				if s, err := r.ToString(v); err != nil || s.Go() != c.want || v.IsString() != (c.kind == "notNumber") {
+					t.Errorf("%v, %v, want %s", s, err, c.want)
+				}
+				if st.Entries == st0.Entries {
+					t.Error("did not run natively")
+				}
+				if g := st.GoCalls - st0.GoCalls; g != c.framed {
+					t.Errorf("%d reads of %d on a frame, want %d", g, n, c.framed)
+				}
+				if got := get("got"); c.framed != 0 && !got.sameBits(get("it")) {
+					t.Error("the receiver was not the function read")
+				}
+				if c.answers != "" && !get(c.answers).Object().synthesizes(atomLength) {
+					t.Errorf("the reads made %s's length a property", c.answers)
+				}
+				work[i] = jitMarkingWork{calls: st.GoCalls - st0.GoCalls, hosts: st.Hosts - st0.Hosts, interpreted: st.Interpreted - st0.Interpreted}
+			})
+		}
+		if work[0] != work[1] {
+			t.Errorf("%s: %+v, and while marking %+v", c.kind, work[0], work[1])
+		}
+	}
+}

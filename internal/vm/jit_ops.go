@@ -636,7 +636,7 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 			if o.class == ClassFunction {
 				// One whose length was deleted, most often: a prototype's,
 				// which no code here reads through the megamorphic cache.
-				if res, ok := r.jitTableRead(o, atomLength); ok {
+				if res, ok := r.jitFuncLengthOf(o); ok {
 					*jitGoKept(ctx) = res
 					return true
 				}
@@ -860,6 +860,38 @@ func (r *Runtime) jitMegaMissMade(ctx *abi.Context) bool {
 	}
 	*jitGoKept(ctx) = v
 	return true
+}
+
+// jitFuncLengthOf is o.length, o a function, where reading it runs nothing:
+// up the chain, the length of the first function that has one, its own
+// answer while it has made it no property (synthesizes) -- Function.prototype's,
+// for a class whose length was deleted -- or a data property of its table;
+// or, past the functions, what jitTableRead finds. A function that answers
+// itself goes on doing so: the megamorphic cache's fill, which cannot hold
+// it, would have made its length a property (settleOwnNames), found by a
+// search of its table at every read after. An accessor's and a proxy's it
+// leaves to a frame.
+func (r *Runtime) jitFuncLengthOf(o *Object) (Value, bool) {
+	h := o
+	for depth := 0; h != nil && h.class == ClassFunction; h, depth = h.proto(), depth+1 {
+		if depth > maxChainDepth {
+			return Undefined, false
+		}
+		if h.synthesizes(atomLength) {
+			fd := h.fn()
+			if fd == nil {
+				return Undefined, false
+			}
+			return Int(int(fd.length)), true
+		}
+		if j := h.findOwn(atomLength); j >= 0 {
+			if h.shape.keys[j].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 {
+				return Undefined, false
+			}
+			return h.vals()[j], true
+		}
+	}
+	return r.jitTableRead(h, atomLength)
 }
 
 // jitMegaFilled fills the megamorphic cache for a read of key from recv and
