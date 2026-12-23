@@ -4,9 +4,11 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -278,4 +280,77 @@ func TestJITNumberStringRuntimes(t *testing.T) {
 	for err := range errs {
 		t.Error(err)
 	}
+}
+
+// A number's string made for an append is an operand of a call of Go, which
+// native code gives it in the context's words, where the collector does not
+// see it: until Go has read it the pool the string was taken from holds it.
+// A test's work at the call, before Go reads its operands, collects and
+// fills the memory the collection freed. Each number is appended once, so
+// that no table or cache has its string.
+func TestJITNumberStringAppendKept(t *testing.T) {
+	// Serial: forced collections.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	var held []*jitNumberBlock
+	calls, collecting := 0, false
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.goCallWork = func() {
+			if !collecting {
+				return
+			}
+			calls++
+			runtime.GC()
+			held = held[:0]
+			for range 4096 {
+				x := new(jitNumberBlock)
+				for i := range x.b {
+					x.b[i] = '#'
+				}
+				x.s, x.length, x.ascii = unsafe.String(&x.b[0], 6), 6, true
+				held = append(held, x)
+			}
+		}
+	})
+	if _, err := r.Run(compileForTest(t, `
+		const L = "yyyyyyyyyyyyyyyyyyyyyyyyy";
+		const shapes = {
+			first(n) { let s = "x" + n; for (let j = 0; j < 3; j++) s += L; return s },
+			loop(n) { let s = "x"; for (let j = 0; j < 3; j++) s += n + j; return s },
+			between(n) { let s = "x"; for (let j = 0; j < 3; j++) { s += n + j; s += L } return s },
+		};
+		const wants = {
+			first: n => "x" + String(n) + L + L + L,
+			loop: n => ["x", n, n + 1, n + 2].join(""),
+			between: n => ["x", n, L, n + 1, L, n + 2, L].join(""),
+		};
+		let at = 100000;
+		const run = turns => {
+			const wrong = [];
+			for (const name in shapes) for (let i = 0; i < turns; i++) {
+				const n = at += 7, got = shapes[name](n), want = wants[name](n);
+				if (got !== want) { wrong.push(name + " of " + n + ": " + got); break }
+			}
+			return wrong.join("\n");
+		};
+	`)); err != nil {
+		t.Fatal(err)
+	}
+	// The first runs, which compile the shapes, need no collections.
+	for _, runs := range []string{"run(3000)", "run(20)"} {
+		v, err := r.Run(compileForTest(t, runs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.String().Go(); got != "" {
+			t.Error(got)
+		}
+		collecting = true
+	}
+	if calls == 0 {
+		t.Error("no call of Go from native code")
+	}
+	runtime.KeepAlive(held)
 }

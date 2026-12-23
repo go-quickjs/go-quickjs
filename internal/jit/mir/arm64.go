@@ -10621,21 +10621,12 @@ func (c *a64Compiler) blockTake(marking bool, ret1, ret2 arm64.Label) {
 	c.a.AddImm(a64C, a64C, int64(abi.OffPoolObjects), true)
 	c.a.Load(a64A, a64C, 0)
 	if !marking {
-		c.a.Store(a64C, 0, arm64.ZR)
 		c.a.FMovToF(a64F0, a64A)
 		return
 	}
 	c.a.MovRR(a64C, a64A)
 	c.numberSlotAddr(4)
 	c.a.AddImm(a64A, a64A, int64(c.enc.RefOffset), true)
-	c.refStore()
-	c.a.Load(a64C, a64Ctx, abi.OffHost)
-	c.a.Load(a64C, a64C, c.enc.HostNumberPool)
-	c.a.Load(a64A, a64C, abi.OffPoolCount)
-	c.a.ShiftImm(arm64.Lsl, a64A, a64A, 3, true)
-	c.a.Op(arm64.Add, a64A, a64A, a64C, true)
-	c.a.AddImm(a64A, a64A, int64(abi.OffPoolObjects), true)
-	c.movImm(a64C, 0)
 	c.refStore()
 	c.numberSlotAddr(4)
 	c.a.Load(a64A, a64A, c.enc.RefOffset)

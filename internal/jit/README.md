@@ -823,8 +823,12 @@ string of the runtime's pool (`jitNumbers`, filled by a call of Go when it
 runs out, as an object pool is), its lengths written -- the blank's data
 pointer is at its room already, so that nothing else it writes is a
 pointer -- and keeps it as Go's `numberString` does, in the table, or in
-the cache's entry where the number missed there last too. Every pointer it
-stores -- the pool's cell cleared, the string kept and given -- goes
+the cache's entry where the number missed there last too. The pool's cell
+goes on holding the string until the pool is filled again: an append's
+operand is given to Go in the context's `GoArgs` alone, which the collector
+does not scan, and a string the cache does not keep yet had nothing else to
+hold it, so that a collection before Go read its operands freed it. Every
+pointer it stores -- the string kept and given -- goes
 through `storeRef` while the collector marks. The tables, the cache and
 the pool are the Runtime's own, reached through the context's `Host`
 (`abi.Encoding`'s `HostIntStrings`, `HostNumberStrings` and

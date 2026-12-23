@@ -5815,11 +5815,13 @@ func (c *compiler) numberTo(in, out int32) {
 }
 
 // blockTake takes the runtime's pool's next blank string (abi.Encoding's
-// HostNumberPool) into xScratch0, its cell cleared, or goes to ret1 where
-// the runtime has no pool and to ret2 where the pool has run out; marking,
-// the string is given first to the value at abi.Context's NumberSlots' high
-// offset and each pointer word stored through storeRef (refStore), which
-// keeps nothing in a register. It uses every scratch register.
+// HostNumberPool) into xScratch0, or goes to ret1 where the runtime has no
+// pool and to ret2 where the pool has run out; marking, the string is given
+// first to the value at abi.Context's NumberSlots' high offset through
+// storeRef (refStore), which keeps nothing in a register. The pool's cell
+// keeps the string until the pool is filled again: a string given to Go as
+// an operand is otherwise only in the context's GoArgs, which the collector
+// does not see. It uses every scratch register.
 func (c *compiler) blockTake(marking bool, ret1, ret2 amd64.Label) {
 	c.a.Load(scratchC, regCtx, abi.OffHost)
 	c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
@@ -5833,19 +5835,12 @@ func (c *compiler) blockTake(marking bool, ret1, ret2 amd64.Label) {
 	c.a.LeaIdx(scratchC, scratchC, scratchA, 8, abi.OffPoolObjects)
 	c.a.Load(scratchA, scratchC, 0)
 	if !marking {
-		c.a.StoreImm(scratchC, 0, 0)
 		c.a.MovQToX(xScratch0, scratchA)
 		return
 	}
 	c.a.MovRR(scratchC, scratchA)
 	c.numberSlotAddr(4)
 	c.a.Lea(scratchA, scratchA, c.enc.RefOffset)
-	c.refStore()
-	c.a.Load(scratchC, regCtx, abi.OffHost)
-	c.a.Load(scratchC, scratchC, c.enc.HostNumberPool)
-	c.a.Load(scratchA, scratchC, abi.OffPoolCount)
-	c.a.LeaIdx(scratchA, scratchC, scratchA, 8, abi.OffPoolObjects)
-	c.movImm(scratchC, 0)
 	c.refStore()
 	c.numberSlotAddr(4)
 	c.a.Load(scratchA, scratchA, c.enc.RefOffset)
@@ -6322,8 +6317,7 @@ func (c *compiler) numberRoutine() {
 // numberString keeps it -- in the table, or in the entry where it missed
 // there last too (its candidate), the entry made its candidate otherwise.
 // The string goes to the value at the other offset. Each pointer word it
-// stores -- the pool's cell cleared, the string kept, the string given --
-// goes through storeRef while the collector marks (ptrStore), the same
+// stores -- the string kept, the string given -- goes through storeRef while the collector marks (ptrStore), the same
 // work otherwise. Anything else is Go's: no number, -0, NaN, an infinity,
 // a fraction, an integer past int32 -- which V8 sends to its double cache
 // and its runtime too -- and, where the runtime has no pool, a memory
@@ -6437,8 +6431,7 @@ func (c *compiler) numberOut(marking bool) {
 // numberMake makes the string of the integer in scratchB, whose bits are
 // in scratchA, numberStringCall's string not made yet, and gives it where
 // it goes: to ret1 where the runtime has no pool, to ret2 where it has run
-// out. The pool's next string is taken, its cell cleared; marking, the
-// string goes where it is given first, read again from there after each
+// out. The pool's next string is taken (blockTake); marking, the string goes where it is given first, read again from there after each
 // store through storeRef, which keeps nothing in a register.
 func (c *compiler) numberMake(marking bool, ret1, ret2 amd64.Label) {
 	hns := c.enc.HostNumberStrings

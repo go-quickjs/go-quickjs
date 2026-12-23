@@ -2186,7 +2186,8 @@ const ArgcInPlace = 1 << 30
 // ObjectPool is the objects a construction site native code makes, `new
 // C(...)`, takes for C's receiver: made by Go as the VM makes them for a
 // construction -- C's prototype, its root shape, room for what its body
-// adds -- the last Count of Objects, each cleared as native code takes it;
+// adds -- the last Count of Objects, each cleared as native code takes it (but a
+// blank string: Encoding's HostNumberPool);
 // Proto is the prototype they were made with, which native code compares
 // C's own with first. Go fills it when the site leaves native code for
 // want of one.
@@ -2495,8 +2496,8 @@ type Encoding struct {
 	// HostNumberPool, a pointer to the runtime's ObjectPool of blank
 	// strings, each with room for NumberStringRoom bytes from
 	// NumberBlockBytes past it, its data pointer there already and ASCII,
-	// which a string native code makes is taken from. The offsets are from
-	// the context's Host; 0 where native code makes no number's string.
+	// which a string native code makes is taken from, and which holds it
+	// until it is filled again. The offsets are from the context's Host; 0 where native code makes no number's string.
 	HostIntStrings, HostNumberStrings, HostNumberPool, NumberBlockBytes int32
 	// A for...of over a Map's or a Set's iterator has the iterator at
 	// IterIter and its next at IterNext, values both; the iterator's data's
