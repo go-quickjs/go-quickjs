@@ -103,6 +103,12 @@ func TestJITEvalDeclaresBesideBindings(t *testing.T) {
 	jitScriptAnswers(t, "eval_names", "evalNames()")
 }
 
+// TestJITFieldWithoutValue is TestFieldWithoutValue in the JIT's tiers.
+func TestJITFieldWithoutValue(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "bare_field", "bareFields()")
+}
+
 // TestJITFinallyScope is TestFinallyScope in the JIT's tiers.
 func TestJITFinallyScope(t *testing.T) {
 	t.Parallel()

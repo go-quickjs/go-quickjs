@@ -958,7 +958,7 @@ func (c *compiler) compileStaticElements(cls *ast.ClassLit, keyNames []string) [
 		value := f.Value
 		if value == nil {
 			// A field with no initializer is still created, holding undefined.
-			value = &ast.Ident{Name: "undefined", Start: int32(f.Start)}
+			value = undefinedAt(f.Start)
 		}
 		k := c.compileFunctionLiteral(&ast.FuncLit{
 			Kind: ast.FuncMethod,
@@ -971,6 +971,13 @@ func (c *compiler) compileStaticElements(cls *ast.ClassLit, keyNames []string) [
 		out = append(out, regcomp.ClassStatic{Const: k, Field: int32(el.field)})
 	}
 	return out
+}
+
+// undefinedAt is the value of a field written without one: undefined itself,
+// not what the name undefined means where the class is, which a parameter, a
+// variable or a with object may bind to something else.
+func undefinedAt(pos int) ast.Expr {
+	return &ast.Unary{Op: ast.OpVoid, Operand: &ast.NumberLit{Start: pos}, Start: int32(pos)}
 }
 
 // compileClassMember attaches one method or accessor to the class. It
@@ -1074,7 +1081,7 @@ func (c *compiler) instanceInitializer(cls *ast.ClassLit, keyNames []string,
 		value := f.Value
 		if value == nil {
 			// A field with no initializer is still created, holding undefined.
-			value = &ast.Ident{Name: "undefined", Start: int32(f.Start)}
+			value = undefinedAt(f.Start)
 		}
 		body = append(body, &ast.FieldInit{
 			Key:      key,
