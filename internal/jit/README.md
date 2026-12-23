@@ -5215,9 +5215,13 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   after, `b` being perhaps `a`; so is the leaf's call of Go that pushes none
   or more than one (`LeafArrayPush`). So are the calls of Go of a sort native code
   makes (`ssa.GoNewArray`'s `NewArraySort`), which write an array's elements
-  back in place. A leaf's call (`ssa.GoLeaf`) writes no cell
-  of what it is given, so what was read before it is not kept for it (ssa's
-  `allocOnly`), but for `WeakMap.prototype.set`, whose key gets a property
+  back in place. A scope's end (`ssa.GoClose`) is such a call for the cells
+  of the captured locals it closes, and for no other (`closesCells`): each
+  takes a fresh cell holding the same value, and the old one is the
+  collector's where no closure that captured it is left, so a value read
+  from the local and used past the scope is kept. A leaf's call
+  (`ssa.GoLeaf`) writes no cell of what it is given, so what was read before
+  it is not kept for it (ssa's `allocOnly`), but for `WeakMap.prototype.set`, whose key gets a property
   of its own (`LeafWeakMapSet`), and an exec that makes its last array
   again; a RegExp's `lastIndex` a leaf writes only where a number is there
   already, which has no pointer to lose, its check refusing any other. The holders are

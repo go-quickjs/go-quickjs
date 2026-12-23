@@ -226,6 +226,9 @@ func (a *aliases) storeMay(s *Value, key uint32, sh *Value) bool {
 		// An element popped, or the elements moved by a push: any's cell,
 		// and the result's.
 		return a.mayElemCell(s, sh)
+	case closesCells(s):
+		// Captured locals given fresh cells: theirs, and the result's.
+		return a.mayClosedCell(s, sh)
 	case s.Op == OpCall:
 		return a.mayCall(s, sh)
 	case s.Op == OpElemStore || s.Op == OpElemWrite:

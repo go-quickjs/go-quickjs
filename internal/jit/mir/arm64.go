@@ -8764,8 +8764,8 @@ func (c *a64Compiler) cellsClose(v *ssa.Value, site *ssa.CallSite, slow arm64.La
 	c.a.Load(a64C, a64B, abi.OffPoolObjects)
 	c.a.Store(a64B, abi.OffPoolObjects, arm64.ZR)
 	n := int32(len(site.Captures))
-	for k, x := range site.Captures {
-		if !closes(site, x) {
+	for k := range site.Captures {
+		if !site.ClosesCell(k) {
 			continue
 		}
 		at := 8*n + int32(k)*c.enc.UpvalueSize
@@ -8806,8 +8806,8 @@ func (c *a64Compiler) cellsCloseMarking(site *ssa.CallSite, empty arm64.Label) {
 		c.a.Load(a64A, a64A, int32(k)*8)
 	}
 	n := int32(len(site.Captures))
-	for k, x := range site.Captures {
-		if !closes(site, x) {
+	for k := range site.Captures {
+		if !site.ClosesCell(k) {
 			continue
 		}
 		at := 8*n + int32(k)*c.enc.UpvalueSize

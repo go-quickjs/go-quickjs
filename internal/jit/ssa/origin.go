@@ -488,13 +488,14 @@ type aliases struct {
 // aliasSum is what the cells a phi or a keep reaches through phis and keeps
 // are: all, a cell any store may write; any, one a store of anyKey -- a
 // call's -- may write, other than a call's result cell; anyCall, a call's
-// result cell; elem, an element's cell; keys, the keys of the cells only
+// result cell; elem, an element's cell; own, a captured local's of the
+// code's own cells; keys, the keys of the cells only
 // stores of those keys write, sorted; calls, the IDs of the calls whose
 // result cells they are, sorted, or every call's if allCalls.
 type aliasSum struct {
-	all, any, anyCall, elem, allCalls bool
-	keys                              []uint32
-	calls                             []int32
+	all, any, anyCall, elem, own, allCalls bool
+	keys                                   []uint32
+	calls                                  []int32
 }
 
 // aliasSetLimit bounds a summary's sets: past it, a summary says any key,
@@ -636,7 +637,7 @@ func (a *aliases) leaf(sum *aliasSum, x *Value) {
 		sum.anyCall = true
 		sum.calls = append(sum.calls, int32(x.Args[0].ID))
 	case OpUpvalueCell:
-		sum.any = true
+		sum.any, sum.own = true, sum.own || x.Aux == 1
 		sum.keys = append(sum.keys, upvalueKey)
 	case OpLocalCell:
 		sum.any = sum.any || x.Index < len(a.assigned) && a.assigned[x.Index]
@@ -652,7 +653,7 @@ func (a *aliases) leaf(sum *aliasSum, x *Value) {
 // merge adds the summary from to sum.
 func (a *aliases) merge(sum, from *aliasSum) {
 	sum.all, sum.any, sum.anyCall = sum.all || from.all, sum.any || from.any, sum.anyCall || from.anyCall
-	sum.elem, sum.allCalls = sum.elem || from.elem, sum.allCalls || from.allCalls
+	sum.elem, sum.own, sum.allCalls = sum.elem || from.elem, sum.own || from.own, sum.allCalls || from.allCalls
 	sum.keys = append(sum.keys, from.keys...)
 	sum.calls = append(sum.calls, from.calls...)
 	if len(sum.keys) > 2*aliasSetLimit || len(sum.calls) > 2*aliasSetLimit {
@@ -795,6 +796,30 @@ func (a *aliases) mayElemCell(call, s *Value) bool {
 		return sum.elem || sum.hasCall(call)
 	}
 	return a.mayElem(s)
+}
+
+// mayClosedCell reports whether the cell at s may be one call, a scope's
+// end, leaves (closesCells): a captured local's of the code's own, which it
+// closes, or its result cell. The value stays in the cell, but the code
+// holds the cell no longer: a value read from it, used past the scope, had
+// its pointer word read from memory the collector had taken where no
+// closure was left that captured it.
+func (a *aliases) mayClosedCell(call, s *Value) bool {
+	switch s.Op {
+	case OpPropCell, OpHolderCell, OpElemCell, OpGlobalCell, OpLexCell, OpBindingCell, OpStringProp, OpStringMethod, OpStringChar, OpCodeChar, OpCodeCharOr, OpTypeofCell, OpSubstringChar, OpStringAtOr, OpConstSource, OpConstCell, OpCursorCell,
+		OpBigCell, OpLocalCell:
+		// A local in the frame's slot stays there: closing copies it.
+		return false
+	case OpCallCell:
+		return s.Args[0] == call
+	case OpUpvalueCell:
+		// A captured binding's (Aux 0, 2, 3) its closure keeps.
+		return s.Aux == 1 && call.Calls()[0].ClosesCell(s.Index)
+	case OpKeep, OpPhi:
+		sum := a.sum(s)
+		return sum.all || sum.own || sum.hasCall(call)
+	}
+	return true
 }
 
 // Holder is the value whose object the cell at cell is in -- an element's

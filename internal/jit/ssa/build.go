@@ -3210,6 +3210,27 @@ func movesElements(v *Value) bool {
 // NewArraySort).
 func sortsElements(c *CallSite) bool { return c.Go == GoNewArray && c.Argc&NewArraySort != 0 }
 
+// closesCells reports whether a call is a scope's end's (GoClose), which
+// gives captured locals of the code's own cells fresh ones (CallSite's
+// ClosesCell): the closures that captured the old ones keep them, and
+// where none is left they are the collector's.
+func closesCells(v *Value) bool {
+	calls := v.Calls()
+	return len(calls) == 1 && calls[0].Go == GoClose
+}
+
+// ClosesCell reports whether a scope's end's call (GoClose) closes cell k
+// of the code's captured locals (OpUpvalueCell's Aux 1, abi.Context's
+// Cells): from the call's Argc on, Closes of them, where it names a count.
+// Where the call does not have the cells' locals (Captures), any may be.
+func (c *CallSite) ClosesCell(k int) bool {
+	if k >= len(c.Captures) {
+		return true
+	}
+	at := int(c.Captures[k] >> 1)
+	return at >= c.Argc && (c.Closes == 0 || at < c.Argc+c.Closes)
+}
+
 // allocOnly reports whether a call runs nothing that can write, or move,
 // what any value was read from: it makes a pool's object (CallSite.Alloc),
 // or what a call of Go answers.
@@ -3222,14 +3243,15 @@ func allocOnly(v *Value) bool {
 		// property or the element it names, a WeakMap's set, which gives
 		// a new key a property of its own and, where the key's table has
 		// no room, moves what is in it and clears the cells it leaves
-		// (the VM's newWeakMapRefs), a sort's and a push's leaf, which
+		// (the VM's newWeakMapRefs), a scope's end (closesCells), which
+		// leaves captured locals' cells, a sort's and a push's leaf, which
 		// move an array's elements or write them (movesElements), and an exec
 		// that makes its last array again (Reuse), which writes that array's elements
 		// and its input: one a value used after it may have been read
 		// from. Any other leaf (GoLeaf) writes no value of its receiver's
 		// or its arguments' but a RegExp's lastIndex, a number over a
 		// number: a leaf that would write more has to be counted here.
-		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet || c.LeafKind == LeafArrayPush || sortsElements(c)) {
+		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Go == GoClose || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet || c.LeafKind == LeafArrayPush || sortsElements(c)) {
 			return false
 		}
 	}

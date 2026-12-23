@@ -7203,7 +7203,7 @@ func (c *compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 // locals are in cells of their own, as V8's code allocates a block's
 // context at each iteration: where the pool has a block, its next, each
 // local from the call's Argc on (its Closes of them, where it names a
-// count: closes) gets the block's cell of it, holding what
+// count: ClosesCell) gets the block's cell of it, holding what
 // the old cell holds, in the context's Cells, and the old one is closed
 // -- what it held copied into it, its slot pointing there -- as the VM's
 // closeUpvaluesFrom closes it. The closures that captured it keep it; the
@@ -7233,8 +7233,8 @@ func (c *compiler) cellsClose(v *ssa.Value, site *ssa.CallSite, slow amd64.Label
 	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
 	c.storeImm(scratchB, abi.OffPoolObjects, 0, scratchA)
 	n := int32(len(site.Captures))
-	for k, x := range site.Captures {
-		if !closes(site, x) {
+	for k := range site.Captures {
+		if !site.ClosesCell(k) {
 			continue
 		}
 		at := 8*n + int32(k)*c.enc.UpvalueSize
@@ -7284,8 +7284,8 @@ func (c *compiler) cellsCloseMarking(site *ssa.CallSite, empty amd64.Label) {
 		c.a.Load(scratchA, scratchA, int32(k)*8)
 	}
 	n := int32(len(site.Captures))
-	for k, x := range site.Captures {
-		if !closes(site, x) {
+	for k := range site.Captures {
+		if !site.ClosesCell(k) {
 			continue
 		}
 		at := 8*n + int32(k)*c.enc.UpvalueSize
