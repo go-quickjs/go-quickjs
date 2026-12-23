@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // jitBigProgram writes a function f of BigInt arithmetic from a byte
@@ -135,15 +137,16 @@ func (g *jitBigProgram) source() string {
 	return b.String()
 }
 
-// jitBigOnly are arguments a test calls f with, in turn (jitBigAgrees):
-// BigInts alone, whose operators run in native code, an inlined callee's
-// too.
+// jitBigArgs are the arguments a test calls f with, in turn (jitBigAgrees):
+// BigInts and objects that convert to one. jitBigOnly are BigInts alone,
+// whose operators run in native code, an inlined callee's too.
+var jitBigArgs = []string{"big, five, 2n", "obj, five, 7n", "five, big, obj", "obj, 5n, big", "big, obj, five"}
+
 var jitBigOnly = []string{"big, 5n, 2n", "big, big, 7n", "5n, big, 3n << 100n"}
 
 // jitBigAgrees runs f, a function of BigInts, in native code and in the
 // interpreter with args, from the first-th on, the JIT under stress c, and
-// fails t where a
-// result differs. It returns the JIT's runtime.
+// fails t where a result differs. It returns the JIT's runtime.
 func jitBigAgrees(t *testing.T, c jitStressConfig, f string, args []string, first int) *Runtime {
 	t.Helper()
 	setup := f + `
@@ -177,6 +180,22 @@ func jitBigAgrees(t *testing.T, c jitStressConfig, f string, args []string, firs
 	return r
 }
 
+// FuzzJITBigInts compares native code with the interpreter on generated
+// functions of BigInt arithmetic. Without -fuzz it runs its seeds:
+//
+//	go test -tags quickjs_jit ./internal/vm -run '^$' -fuzz '^FuzzJITBigInts$' -fuzztime=10m
+func FuzzJITBigInts(f *testing.F) {
+	for i := range 8 {
+		f.Add(jitBigSeed(uint64(i), 7))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) == 0 {
+			return
+		}
+		jitBigAgrees(t, jitStressConfig{}, (&jitBigProgram{jitProgram: jitProgram{data: data}}).source(), jitBigArgs, int(data[0]))
+	})
+}
+
 func jitBigSeed(i, stream uint64) []byte {
 	data := make([]byte, 160)
 	r := rand.New(rand.NewPCG(i, stream))
@@ -184,6 +203,50 @@ func jitBigSeed(i, stream uint64) []byte {
 		data[j] = byte(r.Uint32())
 	}
 	return data
+}
+
+// TestJITBigIntsRandom runs a fixed set of generated functions of BigInts,
+// and four that ended the process, native code's frame records written over
+// as Go ran an operator whole for it (jitRegWhole), and checks that they
+// reach what they are for.
+func TestJITBigIntsRandom(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	fs := []string{
+		"function f(x0, y, z) { var v0 = x0 + z; var v1 = (y + 1n) + x0; var v2 = 2n - y; var v3 = v1 + z; for (var i = 0; i < 4; i++) { v1 = (v1 - v0) - v2; v0 = x0 - y; } return x0 + y + z + v0 + v1 + v2 + v3 }",
+		"function f(x0, y) { let v0 = (x0 * y) + y; let v1 = y + 4n; let v2 = x0 - x0; for (let i = 0; i < 2; i++) { v2 = x0 * x0; v0 = 6n * v0; v0 = x0 + x0; v1 = (x0 - 6n) + v0; } return x0 + y + v0 + v1 + v2 }",
+		"function f(x0, y) { var v0 = y - x0; var v1 = x0 - y; var v2 = (5n * y) + x0; var v3 = v2 - 1n; for (var i = 0; i < 2; i++) { v0 = v1 + y; v3 = y * y; v3 = x0 - v1; v1 = y * y; } return x0 + y + v0 + v1 + v2 + v3 }",
+		"function f(x0, y, z) { let v0 = (4n - z) + y; let v1 = 7n + z; let v2 = y - y; let v3 = y + y; for (let i = 0; i < 3; i++) { v2 = x0 + v0; v2 = (y - z) * v1; v0 = (y + x0) + y; } return x0 + y + z + v0 + v1 + v2 + v3 }",
+	}
+	for i := range 80 {
+		fs = append(fs, (&jitBigProgram{jitProgram: jitProgram{data: jitBigSeed(uint64(i), 99)}}).source())
+	}
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			whole, owned, levels := uint64(0), 0, uint64(0)
+			for i, f := range fs {
+				r := jitBigAgrees(t, jitStressConfig{}, f, jitBigArgs, i)
+				st := r.RegNativeStats()
+				whole += st.GoCallOps["whole add"] + st.GoCallOps["whole sub"] + st.GoCallOps["whole mul"]
+				levels += st.Levels
+				for _, w := range r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure.reg.rc.Code {
+					if w.ArithMarks()&bytecode.RArithOwnA != 0 {
+						owned++
+					}
+				}
+			}
+			t.Logf("%d functions: %d operators that give their destination's BigInt back, %d run whole for native code, %d levels", len(fs), owned, whole, levels)
+			if whole == 0 || owned == 0 || levels == 0 {
+				t.Error("the functions no longer reach a native callee's operators run whole")
+			}
+		})
+	}
 }
 
 // The frame Go makes of an inlined callee's level that goes on in the

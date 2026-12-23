@@ -96,7 +96,7 @@ func (g *gen) markSole() {
 	for _, pc := range g.ownCands {
 		w := g.code[pc]
 		if k := g.bindingOf(int(w.A())); k >= 0 && k < 64 && sole&(1<<uint(k)) != 0 {
-			g.code[pc] = bytecode.MakeR(w.Op(), w.X()|bytecode.RArithOwnA, w.A(), w.B(), w.C())
+			g.code[pc] = w.WithArithMarks(bytecode.RArithOwnA)
 		}
 	}
 }

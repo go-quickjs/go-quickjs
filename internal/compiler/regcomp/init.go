@@ -61,17 +61,10 @@ func trimInits(fn *bytecode.Function, rc *bytecode.RegCode, sc *scratch) {
 		}
 		x := &f[pc]
 		x.use, x.def, x.in = mask(reads), mask(writes), 0
-		switch w.Op() {
-		case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RAddI, bytecode.RSubI,
-			bytecode.RMulI, bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr,
-			bytecode.RUShr, bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI,
-			bytecode.RUShrI, bytecode.RInc, bytecode.RDec, bytecode.RUnary, bytecode.RAddI32,
-			bytecode.RSubI32, bytecode.RAddII32:
+		if w.ArithMarks()&bytecode.RArithOwnA != 0 {
 			// Reusing a binding's old BigInt reads its destination too.
-			if w.X()&bytecode.RArithOwnA != 0 {
-				if r := int(w.A()); r >= first && r-first < rc.Inits {
-					x.use |= 1 << uint(r-first)
-				}
+			if r := int(w.A()); r >= first && r-first < rc.Inits {
+				x.use |= 1 << uint(r-first)
 			}
 		}
 		next, to := pc+1, len(code)

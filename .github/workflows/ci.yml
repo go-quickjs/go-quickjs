@@ -82,7 +82,12 @@ jobs:
         env:
           CGO_ENABLED: "0"
           QUICKJS_REQUIRE_JIT: "1"
-        run: go test -tags quickjs_jit ./internal/vm -run '^$' -fuzz '^FuzzJITDifferential$' -fuzztime=5m
+        # What native code covers differs from run to run, so nearly every
+        # input looks new to the fuzzer, which by default takes up to a
+        # minute to minimize each and fuzzes nothing meanwhile.
+        run: |
+          go test -tags quickjs_jit ./internal/vm -run '^$' -fuzz '^FuzzJITDifferential$' -fuzztime=4m -fuzzminimizetime=10x
+          go test -tags quickjs_jit ./internal/vm -run '^$' -fuzz '^FuzzJITBigInts$' -fuzztime=1m -fuzzminimizetime=10x
 
       # The input that failed, which the log does not show: the fuzzer
       # starts from the corpus the cache keeps, so a failure it finds in
@@ -92,7 +97,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-failure
-          path: internal/vm/testdata/fuzz/FuzzJITDifferential
+          path: |
+            internal/vm/testdata/fuzz/FuzzJITDifferential
+            internal/vm/testdata/fuzz/FuzzJITBigInts
           if-no-files-found: ignore
 
   test:

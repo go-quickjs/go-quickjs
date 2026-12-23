@@ -32,7 +32,7 @@ func TestRegSoleLocals(t *testing.T) {
 		for _, w := range f.RegCode().Code {
 			switch w.Op() {
 			case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin:
-				if w.X()&bytecode.RArithOwnA != 0 {
+				if w.ArithMarks()&bytecode.RArithOwnA != 0 {
 					n++
 				}
 			}

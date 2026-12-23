@@ -508,6 +508,9 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 	var regsBuf [16]int
 	regs := jitRegCapturedRegsInto(e.p.Captured, regsBuf[:0])
 	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
+	if verifyWindows && !level && jitLevelCompact(ctx, e) {
+		panic("vm: cells opened on the registers a compact frame has not")
+	}
 	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClose {
 		// Its registers, close_regs's: no other is closed.
 		rpc := int(ctx.ExitPC)

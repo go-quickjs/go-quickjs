@@ -2414,18 +2414,29 @@ func (r *Runtime) jitRegInlineOwnedDead(cl *closure, wb, rpc int) {
 // once it has made its result, its destination where marked
 // bytecode.RArithOwnA (regBigRelease), and whether it has one.
 func regOwnedDest(w bytecode.RInstr) (int, bool) {
-	if w.X()&bytecode.RArithOwnA == 0 {
-		return 0, false
+	return int(w.A()), w.ArithMarks()&bytecode.RArithOwnA != 0
+}
+
+// checkCompactSlots panics, in a build with the tag quickjs_verify, if the
+// slots from at on, those past the parameters of a compact frame
+// (jitLevelCompact), no longer hold the bits they held, kept, when Go began
+// to make ready the instruction at register pc rpc of c, which runs on a
+// window of its own (jitRegWhole): native code keeps its own values there.
+func (r *Runtime) checkCompactSlots(c *regCode, rpc, at int, kept [][2]uint64) {
+	for i, b := range slotBits(r.stack[at : at+len(kept)]) {
+		if b != kept[i] {
+			panic(fmt.Sprintf("vm: %v at %d wrote slot %d of native code's own", regAt(c.code, rpc).Op(), rpc, at+i))
+		}
 	}
-	switch w.Op() {
-	case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RAddI, bytecode.RSubI,
-		bytecode.RMulI, bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr,
-		bytecode.RUShr, bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI,
-		bytecode.RUShrI, bytecode.RInc, bytecode.RDec, bytecode.RUnary, bytecode.RAddI32,
-		bytecode.RSubI32, bytecode.RAddII32:
-		return int(w.A()), true
+}
+
+// slotBits is the bits of the slots, which may be raw values of native code.
+func slotBits(slots []Value) [][2]uint64 {
+	bits := make([][2]uint64, len(slots))
+	for i := range slots {
+		bits[i] = [2]uint64{math.Float64bits(slots[i].num), uint64(uintptr(slots[i].ref))}
 	}
-	return 0, false
+	return bits
 }
 
 // jitRegMaterialize makes, in f's register frame, the objects e's code did
@@ -5387,7 +5398,7 @@ func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc
 // what reads the frame's this is left to the exit.
 func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int) bool {
 	s := r.jit
-	f, c, e, wb := run.f, run.c, run.e, run.wb
+	f, c, e := run.f, run.c, run.e
 	if e == nil || e.p == nil {
 		return false
 	}
@@ -5412,7 +5423,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		in.Left.Slot >= 0 && in.Left.Slot < e.p.Regs && in.Dest >= 0 && in.Dest < e.p.Regs {
 		ops[0], argc, dest, ok, step = in.Left.Slot, 1, in.Dest, true, true
 	}
-	if !ok || whole && int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc || wb+e.p.Regs > len(r.stack) {
+	if !ok || whole && int(ctx.GoOp>>abi.GoOpArgcShift&0xff) != argc || run.wb+e.p.Regs > len(r.stack) {
 		return false
 	}
 	// A branch compared whole (ir's Whole on a Branch), a loose
@@ -5440,21 +5451,30 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// where what threw and what did not would go on alike.
 		return false
 	}
-	// A frame a native call entered with its parameters alone
-	// (jitLevelCompact) has no registers past them: the instruction runs on
-	// a scratch window past the VM's stack's top -- its parameters copied,
-	// the registers it reads given the values the code passed, its result
-	// read from the one it writes -- as a call of the runtime takes its
-	// operands, not a frame; a callee it calls is made past it.
+	// win is the window the instruction runs on, and every register read or
+	// written here is one of it: the frame's own, or, for a frame a native
+	// call entered with its parameters alone (jitLevelCompact), which has no
+	// registers past them -- what native code keeps of its own is there, its
+	// frame records too -- a scratch window past the VM's stack's top. That
+	// one gets the frame's parameters copied and the registers it reads
+	// given the values the code passed, and its result is read from the
+	// register it writes, as a call of the runtime takes its operands, not a
+	// frame; a callee it calls is made past it.
 	compact := jitLevelCompact(ctx, e)
-	win, top := wb, r.stackTop
+	win, top := run.wb, r.stackTop
+	var kept [][2]uint64 // the bits of the frame's own slots, in a verifying build
 	if compact {
+		wb := run.wb
 		win = top
 		if win+e.p.Regs+bytecode.RFrameRecRegs > len(r.stack) {
 			return false
 		}
 		params := e.p.ParamBase + e.p.Params
 		copy(r.stack[win:win+params], r.stack[wb:wb+params])
+		if verifyWindows {
+			// Up to the window, which starts where the frame ends.
+			kept = slotBits(r.stack[wb+params : max(wb+params, min(wb+e.p.Regs, win))])
+		}
 		for k := win + params; k < win+e.p.Regs; k++ {
 			r.stack[k] = Undefined
 		}
@@ -5474,7 +5494,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// hold, as Go has them before it runs the frame at an exit
 		// (jitRegReopenCells) -- read from the register, a let of a loop's
 		// turn had been the one the frame held when native code entered.
-		r.jitRegReopenCells(f, e, wb, ctx, true)
+		r.jitRegReopenCells(f, e, win, ctx, true)
 	}
 	// The registers it reads, up to four, and the one it writes.
 	var regs [5]int
@@ -5488,7 +5508,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		if reg < 0 || compact || own && e.p.IsCaptured(reg) || slices.Contains(regs[:n], reg) {
 			continue
 		}
-		regs[n], saved[n] = reg, r.stack[wb+reg]
+		regs[n], saved[n] = reg, r.stack[win+reg]
 		n++
 	}
 	for i := range argc {
@@ -5501,7 +5521,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// (regOwnedDest), which native code keeps where the frame does
 		// not show it: given nothing, as a frame Go makes at an exit
 		// (jitRegOwnedDead).
-		r.stack[wb+reg] = Undefined
+		r.stack[win+reg] = Undefined
 	}
 	s.goCalls++
 	r.noteRegGoCall(regAt(c.code, rpc), true, Value{})
@@ -5511,6 +5531,9 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// The frame's window the scratch window while the instruction
 		// runs (regWhole runs it on the frame's).
 		f.base = win + int(c.locals)
+	}
+	if verifyWindows && compact {
+		r.checkCompactSlots(c, rpc, run.wb+e.p.ParamBase+e.p.Params, kept)
 	}
 	next, _, err := r.regWhole(f, c, win, rpc)
 	if compact {
@@ -5540,7 +5563,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// (jitRegCaughtValue): the frame's registers as the code found
 		// them, which its continuation writes.
 		for i := range n {
-			r.stack[wb+regs[i]] = saved[i]
+			r.stack[win+regs[i]] = saved[i]
 		}
 		return false
 	}
@@ -5564,7 +5587,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		return false
 	}
 	for i := range n {
-		r.stack[wb+regs[i]] = saved[i]
+		r.stack[win+regs[i]] = saved[i]
 	}
 	*jitGoKept(ctx) = v
 	return true

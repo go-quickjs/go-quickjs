@@ -339,8 +339,9 @@ How a value is allotted:
   regular-expression work is a mark of the call (`RegCode.Marks`:
   `RMarkDead`, `RMarkReuse`, `RMarkLitRecv`, `RMarkLitArg`), read by the
   site's call of the built-in; a BigInt operand that may be given back is a
-  bit of X (`RArithFreshB`, `RArithOwnA`); an append to an upvalue is
-  `add`'s X.
+  bit of X in `add`, `sub` and `mul` (`RArithFreshB`, `RArithOwnA`), read by
+  `RInstr.ArithMarks` alone, since X is an operator's number in `bin` and
+  `unary`; an append to an upvalue is `add`'s X.
 - **By frequency.** A fused form earns a value only where a static count
   over the corpora shows its pattern often enough (`internal/cmd/regcount`,
   [Loop-kernel instructions](#loop-kernel-instructions)).

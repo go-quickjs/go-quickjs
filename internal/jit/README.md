@@ -4869,7 +4869,10 @@ never compact. Go's
 resumption of such a
 level mid-call keeps its layout (`jitRegContextFor`). A call of Go that
 runs a register instruction whole on the frame runs it on a scratch window
-past the stack's top (`jitRegWhole`). The native call's frame record lies
+past the stack's top (`jitRegWhole`): what it reads, writes or clears is a
+register of that window, never of the frame, whose slots past the parameters
+are spills and frame records (`checkCompactSlots` holds that in the
+`quickjs_verify` build). The native call's frame record lies
 past the frame's values and its homes (`recordBase`), as does a frame's
 whose code makes no native call: the stack's top is the frame's end, and a
 call Go makes from it writes its callee's record in the two slots below

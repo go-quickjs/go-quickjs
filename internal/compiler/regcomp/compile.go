@@ -3009,7 +3009,7 @@ func (g *gen) storeAt(pc, pos int) {
 // been evaluated already (a compound assignment's target), or -1.
 func (g *gen) operate(bop ast.Op, op bytecode.Op, left, right ast.Expr, a, dst, pos int) int {
 	mark := g.top
-	var x uint8
+	var x bytecode.ArithMarks
 	if bop == ast.OpMul && a < 0 {
 		// k * x as x * k, an immediate's: ToNumeric of a literal runs
 		// nothing, the product commutes, -0 and NaN alike, and a BigInt x
@@ -3041,7 +3041,7 @@ func (g *gen) operate(bop ast.Op, op bytecode.Op, left, right ast.Expr, a, dst, 
 	d := g.result(mark, dst)
 	g.at(pos)
 	if rop := regOps[bop]; rop != 0 {
-		at := g.emit(bytecode.MakeR(rop, x, r16(d), r16(a), r16(b)))
+		at := g.emit(bytecode.MakeR(rop, 0, r16(d), r16(a), r16(b)).WithArithMarks(x))
 		if g.isBinding(d) {
 			// Into a binding's register, which may hold its values
 			// alone (markSole).

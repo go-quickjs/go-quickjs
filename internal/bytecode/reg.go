@@ -53,19 +53,62 @@ const RAppendPrefix uint8 = 1
 // what a direct eval in it declares (RWithPush).
 const WithPushEvalScope = 1
 
-// RArithFreshB and RArithFreshC mark, in X of an RAdd, RSub or RMul, an
-// operand register that holds a result of arithmetic nothing else has,
-// made just before (regcomp's fresh): an operator of two BigInts may give
-// its block back once it has made its own result. A tier that ignores the
-// marks leaves the block to the collector, which is always right.
+// ArithMarks are the marks of an operator of two BigInts that may give a
+// block back once it has made its own result: an RAdd's, an RSub's or an
+// RMul's, the operations markedArith names. Their bits are X's, which says
+// something else in any other operation (a power's X in RBin is OpPow, which
+// has RArithOwnA's bit), so they are a type of their own that X cannot be
+// compared with: RInstr.ArithMarks reads them, WithArithMarks sets them. A
+// tier that ignores them leaves the block to the collector, which is always
+// right.
+type ArithMarks uint8
+
 const (
-	RArithFreshB uint8 = 2
-	RArithFreshC uint8 = 4
+	// RArithFreshB and RArithFreshC mark an operand register that holds a
+	// result of arithmetic nothing else has, made just before (regcomp's
+	// fresh).
+	RArithFreshB ArithMarks = 2
+	RArithFreshC ArithMarks = 4
 	// RArithOwnA marks register A as a local that holds its values alone
 	// (SoleLocals): the BigInt it held may be given back once the
 	// operator has made its result, which the local holds alone after.
-	RArithOwnA uint8 = 8
+	RArithOwnA ArithMarks = 8
+
+	arithMarks = RArithFreshB | RArithFreshC | RArithOwnA
 )
+
+// markedArith reports whether X of op's instructions may hold ArithMarks.
+func markedArith(op ROp) bool { return op == RAdd || op == RSub || op == RMul }
+
+// ArithMarks are w's marks, none for an operation that takes none.
+func (w RInstr) ArithMarks() ArithMarks {
+	if !markedArith(w.Op()) {
+		return 0
+	}
+	return ArithMarks(w.X()) & arithMarks
+}
+
+// AddSubMulMarks is ArithMarks for what runs an RAdd, an RSub or an RMul
+// alone and so does not ask which it is at every BigInt it makes: package
+// vm's rsAdd, rsSub and rsMul, and regBigGives and regBigRelease, which they
+// call. Any other caller of those two asks ArithMarks first, as nativeBLBig
+// does: another operation's X says something else. A build with the tag
+// quickjs_verify panics for one.
+func (w RInstr) AddSubMulMarks() ArithMarks {
+	if verifyMarks && !markedArith(w.Op()) {
+		panic("bytecode: the arithmetic marks of " + w.Op().String())
+	}
+	return ArithMarks(w.X()) & arithMarks
+}
+
+// WithArithMarks is w with the marks m added, w itself where its operation
+// takes none.
+func (w RInstr) WithArithMarks(m ArithMarks) RInstr {
+	if !markedArith(w.Op()) {
+		return w
+	}
+	return w | RInstr(uint64(m&arithMarks)<<8)
+}
 
 // MakeR builds an instruction from its fields.
 func MakeR(op ROp, x uint8, a, b, c uint16) RInstr {

@@ -509,10 +509,9 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 			cc.jitRegOps[pc] |= uint8(jitLatticeKind(a) | jitLatticeKind(b))
 		}
 	}
-	if (op == bytecode.OpAdd || op == bytecode.OpSub || op == bytecode.OpMul) && v.isHeapBig() && w.X()&regBigMarks != 0 && regBigGives(regs, w, v) {
+	if v.isHeapBig() && w.ArithMarks() != 0 && regBigGives(regs, w, v) {
 		// The blocks the operands' marks give back, as the slow paths
-		// give them (rsAdd): add's, sub's and mul's, whose X holds the
-		// marks; RBin's is its operator.
+		// give them (rsAdd).
 		r.regBigRelease(regs, w, v)
 	}
 	regs[w.A()] = v

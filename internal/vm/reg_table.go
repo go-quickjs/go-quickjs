@@ -779,10 +779,6 @@ func rhAdd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	return ^pc
 }
 
-// regBigMarks are the marks of an add, a sub or a mul whose BigInt result
-// may let a block go back for the next result to be made in.
-const regBigMarks = bytecode.RArithFreshB | bytecode.RArithFreshC | bytecode.RArithOwnA
-
 // regBigGives reports whether regBigRelease may give anything back for
 // v, an operator's BigInt result of a room the list keeps: a marked
 // operand that is a BigInt on the heap, or a register A that holds its
@@ -790,7 +786,7 @@ const regBigMarks = bytecode.RArithFreshB | bytecode.RArithFreshC | bytecode.RAr
 // made, or of a local that does not hold its values alone, costs only
 // this.
 func regBigGives(regs *[1 << 16]Value, w bytecode.RInstr, v Value) bool {
-	x := w.X()
+	x := w.AddSubMulMarks()
 	return bigGiveable((*BigInt)(v.ref)) && (x&bytecode.RArithOwnA != 0 ||
 		x&bytecode.RArithFreshB != 0 && regs[w.B()].isHeapBig() || x&bytecode.RArithFreshC != 0 && regs[w.C()].isHeapBig())
 }
@@ -813,7 +809,7 @@ func (r *Runtime) regBigRelease(regs *[1 << 16]Value, w bytecode.RInstr, v Value
 	}
 	// The operands are in their registers still, and A holds what it
 	// held: the operator stores its result after this.
-	a, b, x := regs[w.B()], regs[w.C()], w.X()
+	a, b, x := regs[w.B()], regs[w.C()], w.AddSubMulMarks()
 	if x&bytecode.RArithFreshB != 0 && a.isHeapBig() && a.ref != v.ref && bigGiveable((*BigInt)(a.ref)) {
 		r.bigGive((*BigInt)(a.ref))
 	}
@@ -851,7 +847,7 @@ func rsAdd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	} else {
 		v, err = st.r.add(regs[w.B()], regs[w.C()])
 	}
-	if err == nil && v.isHeapBig() && w.X()&regBigMarks != 0 && regBigGives(regs, w, v) {
+	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && regBigGives(regs, w, v) {
 		st.r.regBigRelease(regs, w, v)
 	}
 	return st.put(regs, w, v, err)
@@ -877,7 +873,7 @@ func rsSub(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if st.r.jitOn() && err == nil && v.IsBigInt() {
 		st.r.regBigOf(st.c, pc, regs[w.B()], regs[w.C()], v)
 	}
-	if err == nil && v.isHeapBig() && w.X()&regBigMarks != 0 && regBigGives(regs, w, v) {
+	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && regBigGives(regs, w, v) {
 		st.r.regBigRelease(regs, w, v)
 	}
 	return st.put(regs, w, v, err)
@@ -903,7 +899,7 @@ func rsMul(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if st.r.jitOn() && err == nil && v.IsBigInt() {
 		st.r.regBigOf(st.c, pc, regs[w.B()], regs[w.C()], v)
 	}
-	if err == nil && v.isHeapBig() && w.X()&regBigMarks != 0 && regBigGives(regs, w, v) {
+	if err == nil && v.isHeapBig() && w.AddSubMulMarks() != 0 && regBigGives(regs, w, v) {
 		st.r.regBigRelease(regs, w, v)
 	}
 	return st.put(regs, w, v, err)
