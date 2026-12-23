@@ -178,6 +178,8 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
 - calls in tail position; method calls with a frame and without;
 - loops of a few simple instructions, which time the register
   interpreter's dispatch (the Go table's with `QJS_NONATIVE=1`);
+- functions' names and lengths, one function's and every kind's through
+  one site; classes, arrows and methods made at each turn;
 - private class members, Math.random, the `in` operator, a delete of an
   object's last property;
 - an ordinary object's index keys: a table of character codes read, a read

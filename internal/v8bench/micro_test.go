@@ -215,6 +215,36 @@ func TestHasOwnAndPushMicrobenchmarks(t *testing.T) {
 	}
 }
 
+// Functions' names and lengths, and the makings beside them: each test's
+// sum, as Node gives it.
+func TestFunctionNameMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ expr, want string }{
+		{"func_name(16) + ':' + global_res", "16:176"},
+		{"func_name_kinds(16) + ':' + global_res", "16:68"},
+		{"func_name_own(16) + ':' + global_res", "16:148"},
+		{"func_name_inherited(16) + ':' + global_res", "16:160"},
+		{"func_length(16) + ':' + global_res", "16:32"},
+		{"func_length_kinds(16) + ':' + global_res", "16:20"},
+		{"func_length_own(16) + ':' + global_res", "16:48"},
+		{"func_length_inherited(16) + ':' + global_res", "16:32"},
+		{"class_make_name(16) + ':' + global_res", "16:16"},
+		{"class_make(16) + ':' + typeof global_res + global_res.length", "16:function0"},
+		{"arrow_make(16) + ':' + typeof global_res + global_res.length", "16:function1"},
+		{"method_make(16) + ':' + global_res.m()", "16:16"},
+	} {
+		v, err := rt.Eval(tc.expr)
+		if err != nil || v.String() != tc.want {
+			t.Errorf("%s: got %v, %v; want %q", tc.expr, v, err, tc.want)
+		}
+	}
+}
+
 // Objects made on prototypes made and dropped with them, on one they share,
 // classes and subclasses made by each call, scopes as objects, and one
 // constructor for alternating new.targets: each test's sum, as Node gives it.

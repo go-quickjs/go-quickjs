@@ -7638,3 +7638,133 @@ function int_mul_negative_zero(n)
     global_res = s + ":" + 1 / x;
     return n;
 }
+
+/* A function's name and its length, which it answers for itself until
+   something makes them properties of its own: one function's, and eight of
+   every kind through one site; then of functions that have them as
+   properties -- bound, a class's static name, one redefined, one frozen --
+   and of one that deleted its own, whose class has them. */
+class ExtraNamed { constructor(a, b) { } }
+class ExtraStaticNamed extends ExtraNamed { static name = "named"; static length = 7; }
+class ExtraUnnamed extends ExtraNamed { }
+delete ExtraUnnamed.name;
+delete ExtraUnnamed.length;
+function extra_named(a, b) { return a; }
+var extra_fns = [extra_named, (a) => a, { m(a, b, c) { } }.m, ExtraNamed, function* (a) { },
+                 Object.getOwnPropertyDescriptor({ get v() { return 1; } }, "v").get, { ["key"]: function () { } }.key, Object.keys];
+var extra_own_fns = [extra_named.bind(null, 1), ExtraStaticNamed,
+                     Object.defineProperty(Object.defineProperty(function f(a) { }, "name", { value: "redefined" }), "length", { value: 3 }),
+                     Object.freeze(function frozen(a) { })];
+
+function func_name(n)
+{
+    var j, s = 0, f = extra_named;
+    for (j = 0; j < n; j++)
+        s += f.name.length;
+    global_res = s;
+    return n;
+}
+
+function func_name_kinds(n)
+{
+    var j, s = 0, fs = extra_fns;
+    for (j = 0; j < n; j++)
+        s += fs[j & 7].name.length;
+    global_res = s;
+    return n;
+}
+
+function func_name_own(n)
+{
+    var j, s = 0, fs = extra_own_fns;
+    for (j = 0; j < n; j++)
+        s += fs[j & 3].name.length;
+    global_res = s;
+    return n;
+}
+
+function func_name_inherited(n)
+{
+    var j, s = 0, f = ExtraUnnamed;
+    for (j = 0; j < n; j++)
+        s += f.name.length;
+    global_res = s;
+    return n;
+}
+
+function func_length(n)
+{
+    var j, s = 0, f = extra_named;
+    for (j = 0; j < n; j++)
+        s += f.length;
+    global_res = s;
+    return n;
+}
+
+function func_length_kinds(n)
+{
+    var j, s = 0, fs = extra_fns;
+    for (j = 0; j < n; j++)
+        s += fs[j & 7].length;
+    global_res = s;
+    return n;
+}
+
+function func_length_own(n)
+{
+    var j, s = 0, fs = extra_own_fns;
+    for (j = 0; j < n; j++)
+        s += fs[j & 3].length;
+    global_res = s;
+    return n;
+}
+
+function func_length_inherited(n)
+{
+    var j, s = 0, f = ExtraUnnamed;
+    for (j = 0; j < n; j++)
+        s += f.length;
+    global_res = s;
+    return n;
+}
+
+/* A class, an arrow and a method made at each turn, and the same class with
+   its name's length read, which is the first read of a name made anew. */
+function class_make(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++) {
+        global_res = class A { };
+        s++;
+    }
+    return s;
+}
+
+function class_make_name(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += (class A { }).name.length;
+    global_res = s;
+    return n;
+}
+
+function arrow_make(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++) {
+        global_res = (a) => j;
+        s++;
+    }
+    return s;
+}
+
+function method_make(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++) {
+        global_res = { m(a) { return j; } };
+        s++;
+    }
+    return s;
+}

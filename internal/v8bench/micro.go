@@ -254,6 +254,9 @@ var microWork = []struct {
 	{"array_late_string_fresh_holes", 8192}, {"array_late_string_copy", 16384},
 	{"array_late_string_live", 32768}, {"int_sums_bounded", 4194304}, {"int_across_call", 4194304},
 	{"int_spilled", 2097152}, {"int_div_fraction", 16777216}, {"int_mul_negative_zero", 8388608},
+	{"func_name", 4194304}, {"func_name_kinds", 4194304}, {"func_name_own", 4194304}, {"func_name_inherited", 4194304},
+	{"func_length", 4194304}, {"func_length_kinds", 4194304}, {"func_length_own", 4194304}, {"func_length_inherited", 4194304},
+	{"class_make", 524288}, {"class_make_name", 524288}, {"arrow_make", 1048576}, {"method_make", 1048576},
 	// The dict_past_cap tests fill the runtime's tree of layouts: the last.
 	{"mega_late", 1048576}, {"dict_past_cap", 4194304}, {"dict_past_cap_inline", 4194304},
 }

@@ -7448,7 +7448,8 @@ and may go before it; the projection counts it after.
       copy took out while every leaf loop had one, each a regression of
       this decision. A guard that reads memory and is no property's
       cell, none of which the builder peels for: a string's length (the
-      micro-benchmark string_length, its time level), elements' reads
+      micro-benchmark string_length, its time level), a function's
+      (func_length, the same loop over a function), elements' reads
       (typed_i64_read_bounded, +2 to 5%), a number property's read
       (Typescript's getIndent), and a property's cell at a site that has
       met many shapes (Box2D's function at line 257). A guard of a constant,
