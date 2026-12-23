@@ -211,9 +211,9 @@ func (c *Compiler) setUpval(pc int, w bytecode.RInstr) bool {
 
 // setProp is R[A].name = R[B] by the site's cache entry read at its fixed
 // address: an own data property's, of the entry's own shape or of one of
-// its polymorphic entries, or the addition the entry's transition makes
-// (setRoutine). Anything else -- a setter, another shape, no room -- the
-// handler's, which fills the entry.
+// its polymorphic entries, or the addition the transition of any of them
+// makes (setRoutine). Anything else -- a setter, another shape, no room --
+// the handler's, which fills the entry.
 func (c *Compiler) setProp(pc int, w bytecode.RInstr) bool {
 	a := &c.a
 	l := c.l
@@ -306,13 +306,13 @@ func (c *Compiler) setPropOther(other, store, miss, goMiss, after, _ Label, B ui
 
 // setRoutine is the compile's way of a store whose object, at x3, is not
 // of the shape its site's entry, at x1, holds its own property for: the
-// slot of a polymorphic entry of its shape, or the addition the entry's
-// transition makes as the handler's addTransition makes it -- the object
-// of the entry's shape, extensible, with room for one more value, and
-// nothing up the chain the entry found changed -- its count of values and
-// its shape the transition's. On at lnk with the slot's address in x0 for
-// the value's store; anything else on at x0, a miss. It uses x2, x4, x5
-// and x8.
+// slot of a polymorphic entry of its shape, or the addition the transition
+// of the entry, or of a polymorphic one, makes as the handler's
+// addTransition makes it -- the object of the entry's shape, extensible,
+// with room for one more value, and nothing up the chain the entry found
+// changed -- its count of values and its shape the transition's. On at lnk
+// with the slot's address in x0 for the value's store; anything else on at
+// x0, a miss. It uses x1, x2, x4, x5, x6 and x8.
 func (c *Compiler) setRoutine() Label {
 	if c.set >= 0 {
 		return c.set
@@ -901,9 +901,10 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	l := c.l
 	barrier := k.lab(0)
 	loop, hit, add, fail, full := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	trans, next := a.NewLabel(), a.NewLabel()
 	p1ok, p2ok, idxok, shaped := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Bind(c.set)
-	// The polymorphic entries' own properties.
+	// The polymorphic entries' own properties, and their additions.
 	a.Load(x5, x1, l.CachePoly)
 	a.Cbz(x5, add, true)
 	a.LoadU8(x2, x5, l.PolyN)
@@ -913,6 +914,9 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a.Bind(loop)
 	c.cmpMem(x4, x5, l.CacheOwnShape)
 	a.BCond(EQ, hit)
+	c.cmpMem(x4, x5, l.CacheShape)
+	a.BCond(EQ, trans)
+	a.Bind(next)
 	a.AddImm(x5, x5, int64(l.CacheSize), true)
 	a.SubsImm(x2, x2, 1, false)
 	a.BCond(NE, loop)
@@ -921,6 +925,12 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a.LoadS32(x0, x5, l.CacheIdx)
 	c.valp(x0, x3, x0)
 	a.Br(lnk)
+	// An entry of the object's shape that is no own slot's: the addition
+	// it makes, if it has a transition.
+	a.Bind(trans)
+	a.Load(x6, x5, l.CacheNext)
+	a.Cbz(x6, next, true)
+	a.MovRR(x1, x5)
 	// The addition by the entry's transition.
 	a.Bind(add)
 	c.shapeCmp(x4, x3, x1, l.CacheShape)

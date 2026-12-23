@@ -9218,7 +9218,9 @@ the stencils' code (`JITBaselineStencils`) are their template's alone.
 handlers' do: a miss is the handler's, which fills the site's entries,
 until the site gives them up (`MaxFills`); only then does a site compiled
 for many shapes probe the realm's shared cache (`layMegaRead`,
-`setPropOther`). Compiled to probe it once its entries had been filled
+`setPropOther`). A store that one of the entries answers, the site's own or
+a polymorphic one, by an own property or by an addition, is no miss
+(`setRoutine`). Compiled to probe it once its entries had been filled
 twice, a site had kept the two shapes it had at the compile, and the
 optimizing tier, compiled for them, was deoptimized at every other:
 Octane's Typescript with both tiers made 680 optimizing compiles and 324

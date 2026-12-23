@@ -14,6 +14,7 @@ import (
 	"unsafe"
 	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
 )
 
@@ -725,6 +726,54 @@ func TestBaselinePoly(t *testing.T) {
 	for (var i = 0; i < 300; i++) out.push(f(objs[i % objs.length], i));
 	out.join(",")`
 	baselineSameMarking(t, src)
+}
+
+// TestBaselinePolyAdditions adds properties at sites that meet objects of
+// several shapes, as a constructor's stores do for several new.targets, in
+// baseline code made at the budget point -- an addition past the object's
+// room, to an object that is not extensible, and one a setter or a
+// read-only property of the prototype, defined later, takes -- with the
+// collector idle and as while it marks: the interpreter's answers.
+func TestBaselinePolyAdditions(t *testing.T) {
+	t.Parallel()
+	baselineTierForTest(t)
+	src := `var protos = [{}, {}, {}]; var ran = 0;
+	function add(o, v) { o.x = v; o.y = {v: v}; o.z = "s" + v; return o }
+	function show(o) { return Object.keys(o).join("") + "/" + o.x + "/" + (o.y && o.y.v) + "/" + o.z }
+	var out = [];
+	for (var i = 0; i < 400; i++) {
+		if (i == 250) Object.defineProperty(protos[1], "x", {set(v) { ran++ }, get() { return "g" }, configurable: true});
+		if (i == 300) Object.defineProperty(protos[2], "y", {value: "ro", writable: false});
+		if (i == 350) delete protos[1].x;
+		var o = Object.create(protos[i % 3]);
+		if (i % 7 == 6) Object.preventExtensions(o);
+		if (i % 5 == 4) for (var j = 0; j < 8; j++) o["p" + j] = j;
+		out.push(show(add(o, i)), ran);
+	}
+	out.join(",")`
+	baselineSameMarking(t, src)
+}
+
+// TestBaselinePolyAdditionsStay adds properties to objects of two shapes by
+// turns at each site: once both have an entry, baseline code makes every
+// addition itself, neither its handler's nor Go's.
+func TestBaselinePolyAdditionsStay(t *testing.T) {
+	t.Parallel()
+	baselineTierForTest(t)
+	setTestSwitch(t, func(c *testConfig) { c.jit.blCount, c.jit.blStress = true, -1 })
+	src := `function A(o, v) { o.x = v; o.y = 1; return o }
+	var P = {p: 1}, Q = {q: 1}, s = 0;
+	for (var i = 0; i < 4000; i++) { var o = A(Object.create(i & 1 ? P : Q), i); s += o.x + o.y }
+	String(s)`
+	want := nativeRunSrc(t, src, false)
+	got, r := baselineRunSrc(t, src)
+	defer r.Close()
+	if got != want {
+		t.Fatalf("baseline %s, want %s", got, want)
+	}
+	if n := r.jit.blMisses[bytecode.RSetProp]; n > 100 {
+		t.Errorf("set_prop missed into its handler %d times in 8,000 additions, want at most 100", n)
+	}
 }
 
 // TestBaselineGlobals reads globals in baseline code made at the budget
