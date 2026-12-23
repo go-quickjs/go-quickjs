@@ -3187,18 +3187,24 @@ func RefillsPools(v *Value) bool {
 }
 
 // movesElements reports whether a call is Array.prototype.pop's or push's
-// (CallSite's Pop and Push): it writes an element's cell, or, where the
-// array has no room, moves its elements to other memory (mir's pushGrow),
-// which leaves the cells they were in to the collector; and it writes its
-// own result's cell.
+// (CallSite's Pop and Push) or a sort's of Go (sortsElements): it writes an
+// element's cell, or moves an array's elements to other memory -- a push
+// where the array has no room (mir's pushGrow), a sort where the array
+// shares a literal's (the VM's ownElems) -- which leaves the cells they
+// were in to the collector; and it writes its own result's cell.
 func movesElements(v *Value) bool {
 	for _, c := range v.Calls() {
-		if !c.Pop && !c.Push {
+		if !c.Pop && !c.Push && !sortsElements(c) {
 			return false
 		}
 	}
 	return len(v.Calls()) != 0
 }
+
+// sortsElements reports whether c is one of a sort's calls of Go, which
+// copies an array's elements or writes them back in order (GoNewArray's
+// NewArraySort).
+func sortsElements(c *CallSite) bool { return c.Go == GoNewArray && c.Argc&NewArraySort != 0 }
 
 // allocOnly reports whether a call runs nothing that can write, or move,
 // what any value was read from: it makes a pool's object (CallSite.Alloc),
@@ -3212,13 +3218,14 @@ func allocOnly(v *Value) bool {
 		// property or the element it names, a WeakMap's set, which gives
 		// a new key a property of its own and, where the key's table has
 		// no room, moves what is in it and clears the cells it leaves
-		// (the VM's newWeakMapRefs), and an exec that makes its
-		// last array again (Reuse), which writes that array's elements
+		// (the VM's newWeakMapRefs), a sort's, which moves an array's
+		// elements or writes them in place (movesElements), and an exec
+		// that makes its last array again (Reuse), which writes that array's elements
 		// and its input: one a value used after it may have been read
 		// from. Any other leaf (GoLeaf) writes no value of its receiver's
 		// or its arguments' but a RegExp's lastIndex, a number over a
 		// number: a leaf that would write more has to be counted here.
-		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet) {
+		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet || sortsElements(c)) {
 			return false
 		}
 	}
