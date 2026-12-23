@@ -328,7 +328,10 @@ func TestGoOpsSorted(t *testing.T) {
 			continue
 		}
 		for _, sp := range gd.Specs {
-			names = append(names, sp.(*ast.ValueSpec).Names[0].Name)
+			// Not goOps, which is past the last.
+			if name := sp.(*ast.ValueSpec).Names[0].Name; name != "goOps" {
+				names = append(names, name)
+			}
 		}
 	}
 	if len(names) < 40 {

@@ -299,7 +299,7 @@ type jitSnapAnsDefine struct {
 type jitSnapAnsLeafKind struct {
 	_  [0]func()
 	r0 ssa.LeafKind
-	r1 ssa.LeafWrites
+	r1 ssa.Writes
 }
 
 type jitSnapAnsArrayProtos struct {
@@ -1252,7 +1252,7 @@ func (q *jitRegSnapshot) Define(pc int) (r0 *ssa.PropertyAdd, r1 bool) {
 	return r0, r1
 }
 
-func (q *jitRegSnapshot) LeafKind(fn uintptr) (r0 ssa.LeafKind, r1 ssa.LeafWrites) {
+func (q *jitRegSnapshot) LeafKind(fn uintptr) (r0 ssa.LeafKind, r1 ssa.Writes) {
 	q.s.ready()
 	e := q.s.a.LeafKind.find(int64(fn))
 	if e != nil && e.eff != 0 {

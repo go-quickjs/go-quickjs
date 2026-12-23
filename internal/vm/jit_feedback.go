@@ -2211,7 +2211,7 @@ func (r *Runtime) jitRegLiteralSeen(f *frame, e *jitRegEntry, site int) bool {
 }
 
 // LeafKind is ssa.LeafKindFeedback's, jitFeedback's.
-func (f *jitRegFeedback) LeafKind(fn uintptr) (ssa.LeafKind, ssa.LeafWrites) {
+func (f *jitRegFeedback) LeafKind(fn uintptr) (ssa.LeafKind, ssa.Writes) {
 	return f.fb.LeafKind(fn)
 }
 

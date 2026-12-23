@@ -18,11 +18,11 @@ import (
 func TestJITLeafWritesSaid(t *testing.T) {
 	t.Parallel()
 	for op := uint8(1); op < elemLeafEnd; op++ {
-		if jitLeafWrites(op) == ssa.LeafWritesUnsaid {
+		if jitLeafWrites(op) == ssa.WritesUnsaid {
 			t.Errorf("leaf %d: nothing says what its call writes", op)
 		}
 	}
-	if w := jitLeafWrites(elemLeafEnd); w != ssa.LeafWritesUnsaid {
+	if w := jitLeafWrites(elemLeafEnd); w != ssa.WritesUnsaid {
 		t.Errorf("no leaf: said to write %d", w)
 	}
 	r := jitRuntimeForTest(t, Config{JIT: true})
@@ -31,11 +31,11 @@ func TestJITLeafWritesSaid(t *testing.T) {
 	if len(fns) < 60 {
 		t.Errorf("%d leaves in a realm, want 60 and more", len(fns))
 	}
-	want := map[uint8]ssa.LeafWrites{elemWeakMapSet: ssa.LeafWritesAny, elemPush: ssa.LeafWritesElements, elemPop: ssa.LeafWritesElements}
+	want := map[uint8]ssa.Writes{elemWeakMapSet: ssa.WritesAny, elemPush: ssa.WritesElements, elemPop: ssa.WritesElements}
 	for _, o := range fns {
 		w, ok := want[o.fn().elemOp]
 		if !ok {
-			w = ssa.LeafWritesNothing
+			w = ssa.WritesNothing
 		}
 		if _, got := fb.LeafKind(uintptr(unsafe.Pointer(o))); got != w {
 			t.Errorf("%s: said to write %d, want %d", o.fn().name.text(), got, w)

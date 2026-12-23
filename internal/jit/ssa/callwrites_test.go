@@ -5,8 +5,8 @@ import "testing"
 // TestCallsThatWriteCells asks, for each call that writes to or moves cells
 // of what it is given and each beside it that does not, whether what was
 // read from a property's cell or an element's before the call is to be kept
-// for it (storeMay): a call missing from allocOnly's list has native code
-// read the pointer of a value from a cell written over.
+// for it (storeMay): a call taken to write nothing that writes has native
+// code read the pointer of a value from a cell written over.
 func TestCallsThatWriteCells(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -22,13 +22,16 @@ func TestCallsThatWriteCells(t *testing.T) {
 		{"map's array", CallSite{Go: GoNewArray, Argc: NewArrayRoom}, false, false},
 		{"a typed filter's array", CallSite{Go: GoNewArray, Argc: NewArrayTyped | NewArrayFill}, false, false},
 		{"a leaf nothing is said of", CallSite{Go: GoLeaf}, true, true},
-		{"a leaf that writes anything", CallSite{Go: GoLeaf, LeafWrites: LeafWritesAny}, true, true},
-		{"a leaf that writes elements", CallSite{Go: GoLeaf, LeafWrites: LeafWritesElements}, false, true},
-		{"a leaf that writes nothing", CallSite{Go: GoLeaf, LeafWrites: LeafWritesNothing}, false, false},
-		{"an exec that makes its array again", CallSite{Go: GoLeaf, LeafKind: LeafRegExpExec, LeafWrites: LeafWritesNothing, Reuse: 1}, true, true},
+		{"a leaf that writes anything", CallSite{Go: GoLeaf, LeafWrites: WritesAny}, true, true},
+		{"a leaf that writes elements", CallSite{Go: GoLeaf, LeafWrites: WritesElements}, false, true},
+		{"a leaf that writes nothing", CallSite{Go: GoLeaf, LeafWrites: WritesNothing}, false, false},
+		{"an exec that makes its array again", CallSite{Go: GoLeaf, LeafKind: LeafRegExpExec, LeafWrites: WritesNothing, Reuse: 1}, true, true},
 		{"a deletion", CallSite{Go: GoDelete}, true, true},
 		{"a store by a key", CallSite{Go: GoKeyedWrite}, true, true},
 		{"a call", CallSite{Go: GoCall}, true, true},
+		{"a call of Go nothing is said of", CallSite{Go: GoTailTo + 1}, true, true},
+		{"in", CallSite{Go: GoHas}, false, false},
+		{"a construction from a pool", CallSite{Alloc: true}, false, false},
 	} {
 		f := &Func{ThisSlot: -1}
 		blk := f.newBlock(-1)
@@ -46,6 +49,48 @@ func TestCallsThatWriteCells(t *testing.T) {
 			if got := a.storeMay(call, storeKey(call), q.cell); got != q.want {
 				t.Errorf("%s: may write a cell of a %s: %v, want %v", c.name, q.name, got, q.want)
 			}
+		}
+	}
+}
+
+// TestGoCallsSayWhatTheyWrite fails for an operation of Go of which
+// goCalls does not say what it writes and what it does to layouts: read
+// Go's side of it, the VM's jitHostCallOf, and say it there. One nothing is
+// said of is a call that may write and change anything. An operation that
+// keeps the layouts, or only gives an object its own, keeps what is known
+// of every property's and binding's cell with them (facts.go), so it may
+// write no more than elements.
+func TestGoCallsSayWhatTheyWrite(t *testing.T) {
+	t.Parallel()
+	if len(goCalls) != int(goOps) {
+		t.Fatalf("goCalls has %d operations of %d", len(goCalls), goOps)
+	}
+	for op := GoOp(1); op < goOps; op++ {
+		e := goCalls[op]
+		if e.writes == WritesUnsaid || e.layouts == LayoutsUnsaid {
+			t.Errorf("operation %d of Go: nothing is said of what it writes (%d) or does to layouts (%d)", op, e.writes, e.layouts)
+		}
+		if shapeSafeGo(op) && e.writes != WritesNothing && e.writes != WritesElements {
+			t.Errorf("operation %d of Go keeps the layouts and writes more than elements (%d)", op, e.writes)
+		}
+	}
+	if goEffectOf(0) != (goEffect{}) {
+		t.Error("something is said of no operation")
+	}
+	for _, op := range []GoOp{0, GoElemStore, GoPoll, GoTailTo, GoAddProp, goOps, 255} {
+		if shapeSafeGo(op) || (&CallSite{Go: op}).writes() != WritesAny {
+			t.Errorf("operation %d, of which nothing is said as a call, is not taken to write and change anything", op)
+		}
+	}
+	for _, c := range []struct {
+		op   GoOp
+		call bool
+	}{{GoHas, true}, {GoLeaf, true}, {GoElemStore, false}, {GoIterResult, false}} {
+		f := &Func{ThisSlot: -1}
+		call := f.newValue(f.newBlock(-1), OpCall, Tagged)
+		call.IC = &InlineCache{Calls: []*CallSite{{Go: c.op}}}
+		if err := checkGoCalls(f); (err == nil) != c.call {
+			t.Errorf("a call of operation %d of Go: %v", c.op, err)
 		}
 	}
 }

@@ -10,8 +10,14 @@ package ssa
 // cache's addition, or a megamorphic one's entry's; Go changes
 // them in a call of Go that writes or deletes properties, or runs code (a
 // call, a step of a generator, a leaf), not in one that only computes,
-// reads or makes something new (shapeSafeGo); a loop's poll, which mir
-// makes at a back edge, runs no script. An operation of the same shape on
+// reads or makes something new (shapeSafeGo, by what goCalls says of each);
+// a loop's poll, which mir makes at a back edge, runs no script. A search
+// of an object's chain, or a read by a key, may give an object a layout of
+// its own with the same keys at the same places (LayoutsOwn): it is still
+// what the check found, and the one operation that asks more of the layout
+// than where a key is, an addition, which names the layout to come, is
+// never taken for checked (checksShape): native code compares the object's
+// at each (mir's addAlong). An operation of the same shape on
 // the same object as one before it, with nothing between them that may
 // change that shape, checks nothing (Value's Known): knownFacts
 // (facts.go) finds them across the function's blocks. Which object is a
@@ -103,14 +109,9 @@ func changesShapes(v *Value) bool {
 	return false
 }
 
-// shapeSafeGo reports whether a call of Go of op changes no shape: it
-// computes, reads, or makes something new, and runs no code.
+// shapeSafeGo reports whether a call of Go of op changes no layout but to
+// give an object its own (LayoutsOwn), and runs no code.
 func shapeSafeGo(op GoOp) bool {
-	switch op {
-	case GoAdd, GoRefill, GoPow, GoMath, GoAtan2, GoHypot, GoMod, GoTypedRead, GoElemCell, GoStringAbsent, GoConcat, GoIndex, GoAppend,
-		GoCompare, GoRandom, GoNumber, GoEqual, GoCells, GoHas, GoClosure, GoIndexOf, GoNewArray, GoArith, GoBigString, GoArgument,
-		GoTypedView, GoIterClose, GoAwait, GoKeyFill, GoCharCode:
-		return true
-	}
-	return false
+	l := goEffectOf(op).layouts
+	return l == LayoutsKept || l == LayoutsOwn
 }

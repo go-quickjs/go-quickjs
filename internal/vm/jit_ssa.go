@@ -5151,27 +5151,27 @@ func (r *Runtime) jitSearchKind(o *Object) int {
 // String.prototype's codePointAt and at, Number's isNaN, isFinite,
 // isInteger and isSafeInteger, String and Number.prototype.toString; and
 // what the leaf's call writes (jitLeafWrites).
-func (fb *jitFeedback) LeafKind(fn uintptr) (ssa.LeafKind, ssa.LeafWrites) {
+func (fb *jitFeedback) LeafKind(fn uintptr) (ssa.LeafKind, ssa.Writes) {
 	o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&fn)))
 	switch o {
 	// A string and a RegExp, whose lastIndex alone they may write, a number
 	// over a number (their leaves' checks); join reads its array.
 	case fb.r.strReplaceFn:
-		return ssa.LeafRegExpReplace, ssa.LeafWritesNothing
+		return ssa.LeafRegExpReplace, ssa.WritesNothing
 	case fb.r.strReplaceAllFn:
-		return ssa.LeafRegExpReplaceAll, ssa.LeafWritesNothing
+		return ssa.LeafRegExpReplaceAll, ssa.WritesNothing
 	case fb.r.strMatchFn:
-		return ssa.LeafRegExpMatch, ssa.LeafWritesNothing
+		return ssa.LeafRegExpMatch, ssa.WritesNothing
 	case fb.r.strSplitFn:
-		return ssa.LeafRegExpSplit, ssa.LeafWritesNothing
+		return ssa.LeafRegExpSplit, ssa.WritesNothing
 	case fb.r.strSearchFn:
-		return ssa.LeafRegExpSearch, ssa.LeafWritesNothing
+		return ssa.LeafRegExpSearch, ssa.WritesNothing
 	case fb.r.arrJoinFn:
-		return ssa.LeafArrayJoin, ssa.LeafWritesNothing
+		return ssa.LeafArrayJoin, ssa.WritesNothing
 	}
 	fd := o.fn()
 	if fd == nil {
-		return ssa.LeafOther, ssa.LeafWritesUnsaid
+		return ssa.LeafOther, ssa.WritesUnsaid
 	}
 	writes := jitLeafWrites(fd.elemOp)
 	switch fd.elemOp {
@@ -5201,25 +5201,25 @@ func (fb *jitFeedback) LeafKind(fn uintptr) (ssa.LeafKind, ssa.LeafWrites) {
 
 // jitLeafWrites says what the call of the leaf of frameless application op
 // (elemOp) writes to, or moves, of what native code may have read a value
-// from before it (ssa.LeafWrites). A leaf it says nothing of counts as one
+// from before it (ssa.Writes). A leaf it says nothing of counts as one
 // that writes anything; a new one is to be said here
 // (TestJITLeafWritesSaid).
-func jitLeafWrites(op uint8) ssa.LeafWrites {
+func jitLeafWrites(op uint8) ssa.Writes {
 	if op >= elemViewFirst && op < elemStrAt {
 		// A DataView's getter or setter: its buffer's bytes, no value's
 		// cell, a BigInt's digits among them.
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	}
 	switch op {
 	case elemWeakMapSet:
 		// A key's first entry gives it a private property, which moves a
 		// table with no room for it (newWeakMapRefs).
-		return ssa.LeafWritesAny
+		return ssa.WritesAny
 	case elemPush, elemPop:
-		// A push with no room moves the elements (growElems), either those
-		// it shares with a literal (ownElems), and a pop writes the cell of
-		// the element it takes.
-		return ssa.LeafWritesElements
+		// A push moves the elements where it has no room (growElems) or
+		// shares them with a literal (ownElems), and a pop writes the cell
+		// of the element it takes.
+		return ssa.WritesElements
 	case elemMapGet, elemMapHas, elemMapSet, elemMapDelete, elemSetHas, elemSetAdd, elemSetDelete,
 		elemWeakMapGet, elemWeakMapHas, elemWeakMapDelete, elemWeakSetHas, elemWeakSetAdd, elemWeakSetDelete:
 		// The collection's own entries, which no value native code holds is
@@ -5227,9 +5227,9 @@ func jitLeafWrites(op uint8) ssa.LeafWrites {
 		// in its cursor's. A key gives a Map or a Set, a WeakSet's too, its
 		// address and is not written; a WeakMap's entries are in a record
 		// its key has already.
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	case elemRandom, elemDateNow, elemStringOf, elemNumberOf, elemBooleanOf:
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	case elemStrAt, elemStrCharAt, elemStrCharCodeAt, elemStrCodePointAt, elemStrIndexOf, elemStrLastIndexOf,
 		elemStrIncludes, elemStrStartsWith, elemStrEndsWith, elemStrSlice, elemStrSubstring, elemStrSubstr,
 		elemStrToUpperCase, elemStrToLowerCase, elemStrTrim, elemStrTrimStart, elemStrTrimEnd, elemStrIsWellFormed,
@@ -5237,32 +5237,32 @@ func jitLeafWrites(op uint8) ssa.LeafWrites {
 		elemStrLocaleCompare, elemStrFromCharCode, elemStrFromCodePoint:
 		// Primitives alone (leafStrArgs). A rope they flatten keeps its
 		// place, and no value is read from its halves.
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	case elemNumIsInteger, elemNumIsSafeInteger, elemNumIsFinite, elemNumIsNaN, elemIsNaN, elemIsFinite, elemParseInt,
 		elemParseFloat, elemNumToString, elemNumValueOf, elemNumToFixed, elemNumToExponential, elemNumToPrecision:
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	case elemArrIndexOf, elemArrLastIndexOf, elemArrIncludes, elemArrIsArray:
 		// They read.
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	case elemArrayNew:
 		// The new array's.
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	case elemRegExpExec, elemRegExpTest:
 		// lastIndex, a number over a number: their checks refuse any other
 		// (statefulCheck). An exec that makes its last array again is
 		// marked so (ssa.CallSite's Reuse).
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	case elemObjHasOwn:
 		// It puts none of what a function's table is yet to have in it
 		// (hasOwnProp), which would move the values there.
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	case elemObjCreate:
 		// The new object's. Its prototype may be given a layout of its own
 		// (optimizeAsPrototype), its values where they were: a slot that
 		// held its own prototype, no property, is the one cell cleared.
-		return ssa.LeafWritesNothing
+		return ssa.WritesNothing
 	}
-	return ssa.LeafWritesUnsaid
+	return ssa.WritesUnsaid
 }
 
 // jitSearch is the answer of the search of kind, one of jitSearches, on

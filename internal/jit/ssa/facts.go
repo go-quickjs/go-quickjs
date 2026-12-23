@@ -1090,13 +1090,14 @@ func cellReads(v *Value, fixed func(c int32), keyed func(key [2]uint64)) bool {
 }
 
 // writesElements reports whether a call of Go that changes no shape
-// writes elements: a sort's, which writes its sorted copy back to the
-// array (GoNewArray's NewArraySort with NewArrayFill). The other calls of
-// Go that change no shape write only their keep cells, or make what is
-// new.
+// writes elements (goCalls): a sort's, which writes its sorted copy back
+// to the array (GoNewArray's NewArraySort with NewArrayFill) -- its first,
+// which makes the copy, moves them at most, each its value still. The
+// other calls of Go that change no shape write only their keep cells, or
+// make what is new.
 func writesElements(v *Value) bool {
 	for _, s := range v.Calls() {
-		if s.Go == GoNewArray && s.Argc&NewArraySort != 0 && s.Argc&NewArrayFill != 0 {
+		if s.Go != 0 && s.writes() == WritesElements && !(sortsElements(s) && s.Argc&NewArrayFill == 0) {
 			return true
 		}
 	}

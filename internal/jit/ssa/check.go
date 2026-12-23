@@ -344,6 +344,9 @@ func (f *Func) checkPassNow(pass string) {
 	if err == nil {
 		err = checkHolders(f)
 	}
+	if err == nil {
+		err = checkGoCalls(f)
+	}
 	if err != nil {
 		panic(fmt.Sprintf("ssa: after %s: %v", pass, err))
 	}
@@ -374,6 +377,25 @@ func (b *builder) numbered() error {
 			return fmt.Errorf("the blocks at %d and at %d are both b%d", o.PC, blk.PC, blk.ID)
 		}
 		seen[blk.ID] = blk
+	}
+	return nil
+}
+
+// checkGoCalls checks that no call is of an operation of Go the backend
+// makes inside others alone (goWithin), of which the passes, that
+// take such an operation by the value it is in, would know nothing.
+func checkGoCalls(f *Func) error {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != OpCall {
+				continue
+			}
+			for _, c := range v.Calls() {
+				if uint64(goWithin)>>c.Go&1 != 0 {
+					return fmt.Errorf("v%d calls operation %d of Go, which is made inside others alone", v.ID, c.Go)
+				}
+			}
+		}
 	}
 	return nil
 }

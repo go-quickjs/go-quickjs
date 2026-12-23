@@ -2780,7 +2780,11 @@ kill makes new: a transition kills the objects of the shape it adds from
 alone, its own object then of the shape it adds to; a megamorphic write,
 whose cache's entry may add a property to an object of any shape, kills
 every shape; a call kills everything but a call of Go that runs nothing
-(`shapeSafeGo`); mir's poll at a back edge runs no script. A merge knows
+(`shapeSafeGo`, by what `goCalls` says of each operation of Go); mir's poll
+at a back edge runs no script. `in` and a read by any key may give an object
+a layout of its own, of the same keys at the same places: what was checked
+still holds, and an addition, which names the layout to come, always
+compares the object's. A merge knows
 what its dominator knew and no path to it killed, and what each of its
 predecessors established and ends with, met by intersection: exactly for
 an arm whose dominator is the merge's, by its own block's facts for a
@@ -5393,11 +5397,13 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   of the captured locals it closes, and for no other (`closesCells`): each
   takes a fresh cell holding the same value, and the old one is the
   collector's where no closure that captured it is left, so a value read
-  from the local and used past the scope is kept. Of each leaf
-  (`ssa.GoLeaf`) the VM says what its call writes (`jitLeafWrites`,
-  `ssa.LeafWrites`): nothing; an array's elements, a push native code does
-  not make itself; or anything, as `WeakMap.prototype.set`, whose key gets a
-  property of its own, and a leaf nothing is said of. An exec that makes its
+  from the local and used past the scope is kept. Of each operation of Go
+  `ssa`'s `goCalls` says what it writes (`ssa.Writes`) and whether it
+  changes an object's layout, and one nothing is said of counts as writing
+  and changing anything. A leaf's writes (`ssa.GoLeaf`) the VM says, by the
+  leaf (`jitLeafWrites`): nothing; an array's elements, a push native code
+  does not make itself; or anything, as `WeakMap.prototype.set`, whose key
+  gets a property of its own, and a leaf nothing is said of. An exec that makes its
   last array again is a store of anything too. A RegExp's `lastIndex` a leaf
   writes only where a number is there already, which has no pointer to lose,
   its check refusing any other. The holders are
