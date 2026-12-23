@@ -575,7 +575,7 @@ func simplify(f *Func, v *Value) *Value {
 		OpFloorF64, OpCeilF64, OpTruncF64, OpRoundF64, OpSignF64, OpFroundF64:
 		for _, a := range v.Args {
 			if a.Op != OpConstF64 {
-				return nil
+				return leavesOperand(v)
 			}
 		}
 		var x, y val
@@ -587,6 +587,64 @@ func simplify(f *Func, v *Value) *Value {
 		v.Op, v.Const, v.Args = OpConstF64, ir.Value{Kind: ir.Number, Bits: math.Float64bits(r.f)}, nil
 	}
 	return nil
+}
+
+// leavesOperand is the operand that v, arithmetic on doubles, gives as it is
+// whatever it is, the other a constant of the program's -- a constant
+// global, say: y - 0, y + -0, y * 1 and y / 1, and y + 0 where y is not -0,
+// which it would make 0. It is nil for any other.
+func leavesOperand(v *Value) *Value {
+	if len(v.Args) != 2 {
+		return nil
+	}
+	y, k := v.Args[0], v.Args[1]
+	if k.Op != OpConstF64 && (v.Op == OpAddF64 || v.Op == OpMulF64) {
+		y, k = k, y
+	}
+	if k.Op != OpConstF64 {
+		return nil
+	}
+	const minusZero = 1 << 63
+	switch bits := k.Const.Bits; v.Op {
+	case OpAddF64:
+		if bits == minusZero || bits == 0 && notMinusZero(y) {
+			return y
+		}
+	case OpSubF64:
+		if bits == 0 {
+			return y
+		}
+	case OpMulF64, OpDivF64:
+		if math.Float64frombits(bits) == 1 {
+			return y
+		}
+	}
+	return nil
+}
+
+// notMinusZero reports whether the double y is known not to be -0: a
+// constant, an integer's conversion, or a sum with one of those, since a
+// sum is -0 only of two; or a phi of such, a loop's sum = 0; sum += x + 0.
+func notMinusZero(y *Value) bool {
+	plain := func(a *Value) bool {
+		return a.Op == OpI32ToF64 || a.Op == OpU32ToF64 || a.Op == OpBoolToF64 ||
+			a.Op == OpConstF64 && a.Const.Bits != 1<<63
+	}
+	sum := func(a *Value) bool {
+		return plain(a) || a.Op == OpAddF64 && (plain(a.Args[0]) || plain(a.Args[1]))
+	}
+	if y.Op != OpPhi {
+		return sum(y)
+	}
+	if len(y.Args) > 4 {
+		return false
+	}
+	for _, a := range y.Args {
+		if a != y && !sum(a) {
+			return false
+		}
+	}
+	return true
 }
 
 // unboxPhis gives a phi that only ever carries numbers a Float64 phi, so a

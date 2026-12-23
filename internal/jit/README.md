@@ -3316,7 +3316,9 @@ site (`GlobalSite`'s `Valid`) answers a number as a constant and anything
 else as an address in the cell (`OpConstCell` with the cache's `Global`),
 which is never written, so that the load is found again across every call
 and write (`constantLoad`), and an object's or a function's guard of it
-folds (`constantObject`). The value is loaded, not in the code, since the
+folds (`constantObject`), and arithmetic a constant leaves as it was, a sum
+with a global that is 0, is its other operand (`leavesOperand`). The value
+is loaded, not in the code, since the
 collector does not see code's pointers; the code keeps the cell.
 
 The cells are on the side of the global object's layout and of the lexical

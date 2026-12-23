@@ -103,6 +103,16 @@ func beyondSlotIR(p *ir.Program, at ir.StateMap) bool {
 	return false
 }
 
+// oneNaN is v, a NaN the one the VM holds: every number it boxes is so, and
+// what arithmetic makes of another's bits, which neither evaluator boxes,
+// is no program's to see.
+func oneNaN(v ir.Value) ir.Value {
+	if v.Kind == ir.Number && math.IsNaN(math.Float64frombits(v.Bits)) {
+		v.Bits = canonicalNaN
+	}
+	return v
+}
+
 // compare runs p's slot IR evaluator and f's SSA evaluator from an entry and
 // requires the same exit and live slots. It returns false when the slot IR
 // does not finish within its budget, which the test skips.
@@ -170,7 +180,7 @@ func compare(t *testing.T, p *ir.Program, f *Func, pc int, slots []ir.Value, pol
 		// lowering (At).
 		entry = p.At(got.State.PC)
 	}
-	same := func(a, b ir.Value) bool { return a == b }
+	same := func(a, b ir.Value) bool { return oneNaN(a) == oneNaN(b) }
 	bad := got.Kind != want.Kind || got.Kind == ir.Returned && !same(got.Value, want.Value) ||
 		got.Kind != ir.Returned && got.State != want.State
 	if !bad && got.Kind != ir.Returned {

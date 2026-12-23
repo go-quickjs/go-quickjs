@@ -639,6 +639,67 @@ func TestJITGlobalCellsOtherRealm(t *testing.T) {
 	run(r.Realm, "'' + f(100)", "200")
 }
 
+// TestJITConstantGlobalLeavesOperand has arithmetic with constant globals
+// that leaves its other operand as it is (ssa's leavesOperand), of every
+// number that could tell: the interpreter's answers, and a loop that adds a
+// constant 0 adding nothing.
+func TestJITConstantGlobalLeavesOperand(t *testing.T) {
+	t.Parallel()
+	const src = `
+var ZERO = 0, MINUS = -0, ONE = 1;
+function add(x) { return x + ZERO } function add2(x) { return ZERO + x }
+function addm(x) { return x + MINUS } function sub(x) { return x - ZERO }
+function subm(x) { return x - MINUS } function mul(x) { return ONE * x }
+function div(x) { return x / ONE } function twice(x) { return (x + ZERO) + ZERO }
+function rsub(x) { return ZERO - x }
+function sum(n) { var s = 0; for (var i = 0; i < n; i++) { s += ZERO; s += ZERO } return s }
+function sumFrom(s, n) { for (var i = 0; i < n; i++) { s += ZERO; s += ZERO } return s }
+var fns = [add, add2, addm, sub, subm, mul, div, twice, rsub];
+var xs = [0, -0, 1, -1, 0.5, NaN, Infinity, -Infinity, 5e-324, -5e-324, 1e308, 4294967295];
+function show(v) { return Object.is(v, -0) ? '-0' : '' + v }
+function all() {
+	var out = '';
+	for (var f = 0; f < fns.length; f++) for (var i = 0; i < xs.length; i++) out += show(fns[f](xs[i])) + ' ';
+	for (var i = 0; i < xs.length; i++) for (var n = 0; n < 4; n++) out += show(sumFrom(xs[i], n)) + ' ';
+	return out + show(sum(0)) + show(sum(1000));
+}
+var last; for (var k = 0; k < 400; k++) last = all(); last`
+	var want string
+	for _, jit := range []bool{false, true} {
+		cfg := Config{}.withNative(false)
+		if jit {
+			cfg = Config{JIT: true}.withNative(true)
+		}
+		var l *int32Listings
+		if jit {
+			l = int32ListingsForTest(t, "sum")
+		}
+		r := newTestRuntime(t, cfg)
+		defer r.Close()
+		if jit {
+			jitDefaultsForTest(r)
+		}
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !jit {
+			want = v.String().Go()
+			continue
+		}
+		if got := v.String().Go(); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+		listing, n := l.of("sum")
+		if n == 0 {
+			t.Fatal("sum was not compiled")
+		}
+		if n := strings.Count(strings.Join(int32LoopBlock(listing), "\n"), "= add"); n != 1 { // its counter's
+			t.Errorf("sum's loop adds its zeros:\n%s", listing)
+		}
+	}
+}
+
 // TestJITGlobalCellsWriterKeepsNothing: the code of a loop that sets a
 // constant global to undefined, to let go of what it held, does not keep it:
 // collected while the loop runs on, in the code the write left invalid.
