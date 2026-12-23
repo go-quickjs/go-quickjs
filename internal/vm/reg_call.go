@@ -374,8 +374,11 @@ func (r *Runtime) regCallSlow(f *frame, c *regCode, w bytecode.RInstr, base, pc 
 				return r.regMarkedCall(f, c, base, argc, pc, m, regAuxAt(c, pc))
 			}
 		}
-		if e != nil && e.callee == o && e.kind != 0 && e.kind != regCallNative {
-			// A callee the site knows, whose call is not rhCallW's alone.
+		if e != nil && e.callee == o && e.cl != nil && e.kind&regCallThrough == 0 {
+			// A callee the site knows, whose call is not rhCallW's alone:
+			// a closure, and not one it called through
+			// Function.prototype.call (regCallThrough), whose kind says how
+			// that call enters it.
 			cl, rc, kind, this = e.cl, e.rc, e.kind&^regCallMarks, e.this
 		} else if fd := o.fn(); fd != nil && fd.closure != nil && !fd.bound {
 			var enter bool
@@ -628,7 +631,10 @@ const (
 	// and kind are f's, entered in the window one register on
 	// (regCallThrough): no kind's, so that neither rhCallW nor the call
 	// handler's hit takes it for a call of f, nor the JIT's feedback, and
-	// none a turn's end restores (regCallsRestored).
+	// none a turn's end restores (regCallsRestored). A reader that finds f
+	// itself the entry's callee and asks for no one kind asks for this
+	// mark: the entry says nothing of a call of f (regCallSlow,
+	// regTailRecordCall).
 	regCallThrough = 32
 	// regCallCross marks a callee whose code is of another kind than the
 	// site's, typed or ordinary: entered in a code entry of its own, by

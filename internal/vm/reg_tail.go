@@ -190,7 +190,7 @@ func (r *Runtime) regTailRecordCall(cl *closure, c *regCode, w bytecode.RInstr, 
 		}
 		return
 	}
-	if e.callee == o && e.kind != 0 {
+	if e.callee == o && e.kind != 0 && e.kind&regCallThrough == 0 {
 		return
 	}
 	fd := o.fn()
