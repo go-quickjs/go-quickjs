@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"slices"
+
 	"github.com/go-quickjs/go-quickjs/internal/ast"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -98,7 +100,7 @@ func (c *compiler) scopeOf(bindings []bytecode.EvalBinding) bytecode.EvalScope {
 // reach it once the enclosing frame has returned.
 func (c *compiler) visibleBindings() []bytecode.EvalBinding {
 	seen := make(map[string]bool, len(c.locals))
-	out := c.ownBindings(seen)
+	out, caught := c.ownBindings(seen)
 
 	capture := func(name string) {
 		if name == "" || seen[name] {
@@ -110,6 +112,28 @@ func (c *compiler) visibleBindings() []bytecode.EvalBinding {
 		}
 		seen[name] = true
 		out = append(out, upvalueBinding(name, idx, c.fn.Upvalues[idx]))
+	}
+
+	if c.parent == nil {
+		// Eval code's own bindings are its caller's, and what an eval in it
+		// declares meets them as what the eval itself declares does.
+		for _, b := range c.opts.EvalScope {
+			behind := slices.Contains(caught, b.Name)
+			if b.Behind || seen[b.Name] && !behind || !b.VarScoped && !b.Lexical && !b.Catch || c.evalOwnVars[b.Name] && !b.Catch {
+				continue
+			}
+			for _, o := range c.opts.EvalScope {
+				if o.Name != b.Name {
+					continue
+				}
+				idx := c.callerUpvalue(o)
+				u := upvalueBinding(o.Name, idx, c.fn.Upvalues[idx])
+				u.VarScoped, u.Lexical, u.Catch, u.Behind = o.VarScoped, o.Lexical, o.Catch, o.Behind || behind
+				out = append(out, u)
+			}
+			seen[b.Name] = true
+			caught = slices.DeleteFunc(caught, func(n string) bool { return n == b.Name })
+		}
 	}
 
 	root := c
@@ -141,15 +165,24 @@ func upvalueBinding(name string, idx uint32, u bytecode.UpvalueDesc) bytecode.Ev
 }
 
 // ownBindings lists the function's own bindings in scope, innermost first,
-// leaving out a name seen has and adding each to it.
-func (c *compiler) ownBindings(seen map[string]bool) []bytecode.EvalBinding {
-	var out []bytecode.EvalBinding
+// leaving out a name seen has and adding each to it. A catch clause's name
+// lists the binding behind it too (EvalBinding.Behind): caught are the names
+// the function has none behind of.
+func (c *compiler) ownBindings(seen map[string]bool) (out []bytecode.EvalBinding, caught []string) {
 	for i := len(c.locals) - 1; i >= 0; i-- {
 		l := &c.locals[i]
 		if l.name == "" || seen[l.name] {
 			continue
 		}
-		seen[l.name] = true
+		behind := slices.Contains(caught, l.name)
+		if l.kind != bindCatch {
+			seen[l.name] = true
+			if behind {
+				caught = slices.DeleteFunc(caught, func(n string) bool { return n == l.name })
+			}
+		} else if !behind {
+			caught = append(caught, l.name)
+		}
 		// The evaluated code may write to it from a closure of its own, so it
 		// has to be boxed like any other captured binding.
 		c.noteCaptured(l)
@@ -162,10 +195,15 @@ func (c *compiler) ownBindings(seen map[string]bool) []bytecode.EvalBinding {
 			TDZ:       !l.initialized,
 			VarScoped: l.varScoped() && !c.outsideBodyScope(l),
 			Lexical:   l.lexical() && !c.outsideBodyScope(l),
+			Catch:     l.kind == bindCatch,
+			Behind:    behind,
 			WithDepth: l.withDepth,
 		})
 	}
-	return out
+	for _, name := range caught {
+		seen[name] = true
+	}
+	return out, caught
 }
 
 // visiblePrivateNames lists the private names of the enclosing classes, which

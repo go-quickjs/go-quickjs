@@ -246,7 +246,7 @@ func (df *DebugFrame) SetVariable(name string, v Value) error {
 	}
 	f := df.f
 	for _, b := range df.fn.EvalScopes[st.Scope].Bindings {
-		if b.Name != name {
+		if b.Name != name || b.Behind {
 			continue
 		}
 		if !b.Mutable {

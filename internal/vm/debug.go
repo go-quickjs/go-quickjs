@@ -735,6 +735,9 @@ func (df *DebugFrame) Scopes() []DebugScope {
 	local.Kind, closure.Kind = ScopeLocal, ScopeClosure
 	if st := df.statement(); st != nil {
 		for _, b := range df.fn.EvalScopes[st.Scope].Bindings {
+			if b.Behind {
+				continue
+			}
 			var v Value
 			switch p := df.local(b.Index); {
 			case b.FromLocal && p != nil:

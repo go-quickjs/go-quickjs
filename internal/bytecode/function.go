@@ -146,6 +146,13 @@ type EvalBinding struct {
 	// evaluated code may not hoist over: one of the calling function's own
 	// refuses the declaration outright.
 	Lexical bool
+	// Catch marks a catch clause's binding. A var the evaluated code declares
+	// passes over it, to the variable scope, while the name, the var's own
+	// initializer's too, means it.
+	Catch bool
+	// Behind marks a binding a catch clause's binding of the same name hides:
+	// what a declaration of the name meets, and no reference to it.
+	Behind bool
 	// WithDepth is how many `with` bodies enclosed the binding's declaration,
 	// which says how many of the ones in scope at the call site can shadow it.
 	WithDepth int

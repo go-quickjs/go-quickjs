@@ -405,6 +405,27 @@ func TestDirectEvalVarShadowsAnOuterBinding(t *testing.T) {
 	}
 }
 
+// A var of an eval in a catch clause's pattern passes over the names of the
+// pattern, and its store writes one of them: a ReferenceError where the
+// pattern has not reached it yet.
+func TestDirectEvalInACatchPattern(t *testing.T) {
+	t.Parallel()
+	in := func(code string) string {
+		return `(function () { try { throw {} } catch ({ a = eval("` + code + `; 1"), b = 2 }) { return a + "," + b } })`
+	}
+	cases := []struct{ name, src, want string }{
+		{"declared", in("var b") + "()", "1,2"},
+		{"assigned", "try { " + in("var b = 3") + "() } catch (e) { e.name }", "ReferenceError"},
+		{"by a pattern", "try { " + in("var { b } = { b: 3 }") + "() } catch (e) { e.name }", "ReferenceError"},
+		{"by a loop", "try { " + in("for (var b of [3])") + "() } catch (e) { e.name }", "ReferenceError"},
+		{"by a loop's head", "try { " + in("for (var b in { k: 1 })") + "() } catch (e) { e.name }", "ReferenceError"},
+		{"after the pattern", `(function () { try { throw {} } catch ({ a = () => eval("var b = 3; b"), b = 2 }) { return a() + "," + b } })()`, "3,2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { t.Parallel(); checkEval(t, tc.src, tc.want) })
+	}
+}
+
 // Sloppy eval code declaring a function the calling function already binds
 // assigns to that binding rather than making one of its own, which is what lets
 // the evaluated code replace a var the caller declared.

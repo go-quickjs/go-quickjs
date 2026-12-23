@@ -223,12 +223,11 @@ func (c *compiler) predeclareFunction(h hoistedFunc) {
 		if b, known := c.callerBinding(h.name); known && b.VarScoped {
 			// The register form makes the store as the write of an
 			// identifier of its own (regcomp.TopOp's Id): the name's is
-			// an Annex B alias's where it has one.
+			// an Annex B alias's where it has one. It is the variable
+			// scope's binding, whatever the name means here: a catch
+			// clause's, or a with object's property.
 			id := &ast.Ident{Name: h.name, Start: h.fd.Fn.Name.Start}
-			saved := c.regIdent
-			c.regIdent = id
-			c.storeVar(h.name)
-			c.regIdent = saved
+			c.noteWrite(id, regcomp.Res{Kind: regcomp.ResUpval, Index: c.callerUpvalue(b)})
 			if c.reg != nil && c.parent == nil {
 				c.reg.NoteTop(regcomp.TopOp{Op: bytecode.OpSetUpvalue, Name: h.name, Pos: int32(h.fd.Start), Fn: h.fd.Fn, Id: id})
 			}
@@ -269,8 +268,7 @@ func (c *compiler) emitAnnexBFunctionAlias(id *ast.Ident) {
 	// Eval code's var is the calling function's: a binding it already had, or
 	// the one the eval made in its variable scope.
 	if b, known := c.callerBinding(name); known && b.VarScoped && !c.evalOwnVars[name] {
-		idx, _ := c.resolveUpvalue(name)
-		c.noteWrite(id, regcomp.Res{Kind: regcomp.ResUpval, Index: idx})
+		c.noteWrite(id, regcomp.Res{Kind: regcomp.ResUpval, Index: c.callerUpvalue(b)})
 		return
 	}
 	c.noteWrite(id, regcomp.Res{Kind: regcomp.ResGlobalVar})
@@ -652,7 +650,7 @@ func (c *compiler) storeVar(name string) {
 		if c.regIdent != nil {
 			res := regcomp.Res{Kind: regcomp.ResUpval, Index: idx}
 			if c.fn.Upvalues[idx].TDZ {
-				res = regcomp.Res{}
+				res.Kind = regcomp.ResUpvalCheck
 			}
 			c.noteWrite(c.regIdent, res)
 		}

@@ -78,7 +78,8 @@ func (c *compiler) debugMark(pos int, debugger uint32) {
 // The scope is the function's own bindings here; finishDebugScopes adds the
 // enclosing ones the function captured, once its code is compiled.
 func (c *compiler) debugScope() uint32 {
-	scope := c.scopeOf(c.ownBindings(make(map[string]bool, len(c.locals))))
+	own, _ := c.ownBindings(make(map[string]bool, len(c.locals)))
+	scope := c.scopeOf(own)
 	if n := len(c.fn.Debug.Statements); n > 0 {
 		last := c.fn.Debug.Statements[n-1].Scope
 		if sameEvalScope(&c.fn.EvalScopes[last], &scope) {

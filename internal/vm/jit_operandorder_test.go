@@ -96,6 +96,13 @@ func TestJITSelfNameBehindWithAndEval(t *testing.T) {
 	jitScriptAnswers(t, "self_name", "selfNames()")
 }
 
+// TestJITEvalDeclaresBesideBindings is TestEvalDeclaresBesideBindings in the
+// JIT's tiers.
+func TestJITEvalDeclaresBesideBindings(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "eval_names", "evalNames()")
+}
+
 // TestJITFinallyScope is TestFinallyScope in the JIT's tiers.
 func TestJITFinallyScope(t *testing.T) {
 	t.Parallel()

@@ -1249,14 +1249,23 @@ func (c *compiler) constLiteral(name string) ast.Expr {
 	return nil
 }
 
-// callerBinding finds what the call site of this eval binds a name to.
+// callerBinding finds what a declaration of name in this eval's code meets at
+// its call site: the innermost binding there but for a catch clause's, which
+// a declaration passes over.
 func (c *compiler) callerBinding(name string) (bytecode.EvalBinding, bool) {
 	for _, b := range c.opts.EvalScope {
-		if b.Name == name {
+		if b.Name == name && !b.Catch {
 			return b, true
 		}
 	}
 	return bytecode.EvalBinding{}, false
+}
+
+// callerUpvalue is this eval's upvalue for b, a binding of its call site's.
+func (c *compiler) callerUpvalue(b bytecode.EvalBinding) uint32 {
+	idx := c.addUpvalue(b.Name, b.Index, b.FromLocal, b.Mutable, b.TDZ, b.WithDepth)
+	c.fn.Upvalues[idx].FuncSelf = b.FuncSelf
+	return idx
 }
 
 // resolveLocal finds a binding in the current function.
@@ -1286,12 +1295,10 @@ func (c *compiler) resolveUpvalue(name string) (uint32, bool) {
 		// an enclosing frame. Its bindings are declared as upvalues by name,
 		// and the interpreter matches them to the frame's slots.
 		for _, b := range c.opts.EvalScope {
-			if b.Name != name || c.evalOwnVars[name] {
+			if b.Name != name || b.Behind || c.evalOwnVars[name] && !b.Catch {
 				continue
 			}
-			idx := c.addUpvalue(name, b.Index, b.FromLocal, b.Mutable, b.TDZ, b.WithDepth)
-			c.fn.Upvalues[idx].FuncSelf = b.FuncSelf
-			return idx, true
+			return c.callerUpvalue(b), true
 		}
 		return 0, false
 	}
@@ -1431,7 +1438,7 @@ func (c *compiler) hoistGlobals(body []ast.Stmt) {
 		}
 		kept := names[:0]
 		for _, n := range names {
-			if b, known := c.callerBinding(n); !real[n] && known && b.Lexical && b.FromLocal {
+			if b, known := c.callerBinding(n); !real[n] && known && b.Lexical {
 				for fd := range annexB {
 					if fd.Fn.Name.Name == n {
 						delete(annexB, fd)
@@ -1465,7 +1472,7 @@ func (c *compiler) hoistGlobals(body []ast.Stmt) {
 				// The function already binds the name, so the declaration
 				// creates nothing and a reference means that binding.
 				continue
-			case known && b.Lexical && b.FromLocal:
+			case known && b.Lexical:
 				// A lexical binding of the calling function stands between the
 				// evaluated code and the variable scope, and a var may not be
 				// hoisted over one.
