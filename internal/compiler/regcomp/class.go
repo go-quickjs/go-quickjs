@@ -1,6 +1,9 @@
 package regcomp
 
 import (
+	"math"
+	"slices"
+
 	"github.com/go-quickjs/go-quickjs/internal/ast"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jsnum"
@@ -332,38 +335,48 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 		install = g.classSlot(cr.Install)
 		g.cold(bytecode.RNewPrivateMethods, install, 0, 0)
 	}
-	for i, f := range cls.Fields {
-		if i >= len(cr.Keys) || cr.Keys[i] < 0 {
-			continue
-		}
-		r := g.classSlot(cr.Keys[i])
-		t := g.alloc()
-		g.into(f.Key, t)
-		g.at(f.Key.Pos())
-		g.cold(bytecode.RToPropertyKey, t, 0, 0)
-		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(r), r16(t), 0))
-	}
 	ctor := g.alloc()
 	g.closureConst(int(cr.Ctor), ctor)
 	if parent >= 0 {
 		g.at(cls.Start)
 		g.cold(bytecode.RNewClass, ctor, parent, 0)
 	}
-	if cr.Self >= 0 {
+	setSelf := func() {
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(g.classSlot(cr.Self)), r16(ctor), 0))
 	}
-	var proto int
+	if cr.Self >= 0 && !cr.LateSelf {
+		setSelf()
+	}
 	prototype := func() int {
 		p := g.alloc()
 		g.emit(bytecode.MakeR(bytecode.RGetProp, 0, r16(p), r16(ctor), g.propSite(bytecode.OpGetProp, g.nameIdx("prototype"))))
 		return p
 	}
-	if cr.Init >= 0 {
-		proto = prototype()
+	fieldInit := func() {
+		proto := prototype()
 		fn := g.alloc()
 		g.closureConst(int(cr.Init), fn)
 		g.cold(bytecode.RSetHomeObject, fn, proto, 0)
 		g.cold(bytecode.RSetFieldInit, ctor, fn, 0)
+	}
+	// The fields' computed keys are evaluated among the methods and their
+	// keys, in the order the elements are written, and the fields'
+	// initializer, which reads them, is made after them.
+	field, keyed := 0, slices.ContainsFunc(cr.Keys, func(slot int32) bool { return slot >= 0 })
+	fieldKeys := func(before int) {
+		for ; field < len(cls.Fields) && field < len(cr.Keys) && cls.Fields[field].Start < before; field++ {
+			if cr.Keys[field] < 0 {
+				continue
+			}
+			key, t := cls.Fields[field].Key, g.alloc()
+			g.into(key, t)
+			g.at(key.Pos())
+			g.cold(bytecode.RToPropertyKey, t, 0, 0)
+			g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(g.classSlot(cr.Keys[field])), r16(t), 0))
+		}
+	}
+	if cr.Init >= 0 && !keyed {
+		fieldInit()
 	}
 	for i, m := range cls.Members {
 		if g.err != "" {
@@ -372,7 +385,19 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 		if i >= len(cr.Members) || cr.Members[i] < 0 {
 			continue
 		}
+		if keyed {
+			fieldKeys(m.Start)
+		}
 		g.classMember(m, int(cr.Members[i]), ctor, install, prototype)
+	}
+	if keyed {
+		fieldKeys(math.MaxInt)
+	}
+	if cr.LateSelf {
+		setSelf()
+	}
+	if cr.Init >= 0 && keyed {
+		fieldInit()
 	}
 	for _, st := range cr.Statics {
 		if g.err != "" {

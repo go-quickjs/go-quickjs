@@ -51,3 +51,9 @@ func TestJITEarlyResult(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "early_result", "earlyResults()")
 }
+
+// TestJITClassOrder is TestClassOrder in the JIT's tiers.
+func TestJITClassOrder(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "class_order", "classOrder()")
+}

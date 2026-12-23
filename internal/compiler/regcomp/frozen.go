@@ -448,6 +448,11 @@ func (z *freezer) record(r *Record, near int32) {
 			z.int(int64(c.Install))
 			z.int(int64(c.Ctor))
 			z.int(int64(c.Init))
+			if c.LateSelf {
+				z.uint(1)
+			} else {
+				z.uint(0)
+			}
 			z.uint(uint64(len(c.Privates)))
 			for _, p := range c.Privates {
 				z.uint(uint64(p.Slot))
@@ -760,7 +765,7 @@ func (d *thawer) record(near int32) *Record {
 	}
 	if has&hasClasses != 0 {
 		x.classes = thawMap(d, near, func() *ClassRec {
-			c := &ClassRec{Self: int32(d.int()), Install: int32(d.int()), Ctor: int32(d.int()), Init: int32(d.int())}
+			c := &ClassRec{Self: int32(d.int()), Install: int32(d.int()), Ctor: int32(d.int()), Init: int32(d.int()), LateSelf: d.uint() != 0}
 			for range d.uint() {
 				c.Privates = append(c.Privates, ClassPrivate{Slot: index(), Name: d.string(near)})
 			}

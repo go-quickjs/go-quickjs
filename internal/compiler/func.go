@@ -822,7 +822,13 @@ func (c *compiler) compileClass(cls *ast.ClassLit, inferredName string) {
 	// zone. That binding is what lets a static block or a method refer to the
 	// class before the outer binding is initialized, and it shadows the outer
 	// one rather than being it: assigning to it is a TypeError.
-	if hasSelf {
+	//
+	// A computed key is evaluated before that, whichever element's it is, and
+	// finds the name in its dead zone, as does a closure of the heritage's
+	// where a key throws: where one may look, the methods are compiled with
+	// it there, and check it.
+	cr.LateSelf = hasSelf && keysSee(cls, cls.Name.Name)
+	if hasSelf && !cr.LateSelf {
 		c.markInitialized(cls.Name.Name)
 	}
 
@@ -840,12 +846,38 @@ func (c *compiler) compileClass(cls *ast.ClassLit, inferredName string) {
 		}
 		cr.Members[i] = int32(c.compileClassMember(m, fn, installName))
 	}
+	if cr.LateSelf {
+		c.markInitialized(cls.Name.Name)
+	}
 
 	// The static elements run once the class object exists, in the order they
 	// were written: a field and a block are the same kind of thing here, and a
 	// block between two fields runs between them.
 	cr.Statics = c.compileStaticElements(cls, keyNames)
 	c.endScope()
+}
+
+// keysSee reports whether a computed key of a class's elements, or code it
+// leaves to see it by throwing, may read name, the class's own: whether one
+// mentions the name, or the heritage does, or either has a direct eval.
+func keysSee(cls *ast.ClassLit, name string) bool {
+	w, keyed := argumentsScanner{seekName: name}, false
+	for _, f := range cls.Fields {
+		if f.Computed {
+			keyed = true
+			w.expr(f.Key)
+		}
+	}
+	for _, m := range cls.Members {
+		if m.Computed {
+			keyed = true
+			w.expr(m.Key)
+		}
+	}
+	if keyed && cls.Extends != nil {
+		w.expr(cls.Extends)
+	}
+	return w.found
 }
 
 // compileStaticElements runs a class's static fields and static blocks, in
