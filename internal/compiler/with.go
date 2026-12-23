@@ -72,21 +72,13 @@ func (c *compiler) emitProbe(op bytecode.Op, name string, limit int, b uint32) i
 // has to be probed against.
 func (c *compiler) withLimit(name string) int {
 	limit := c.withDepth
-	switch {
-	case limit == 0:
-		return 0
-	case name == c.selfName:
-		// A named function expression's own name is a binding of the function,
-		// which is inside every `with` its body is inside -- but outside the
-		// body's own scope for what a direct eval in it declares, where one
-		// is (bodyEvalScope), unless a var of the body's is the name.
-		if l, ok := c.resolveLocal(name); c.bodyScope && (!ok || c.inParamScope(l)) {
-			return 1
-		}
+	if limit == 0 {
 		return 0
 	}
 	if l, ok := c.resolveLocal(name); ok {
 		limit -= l.withDepth
+	} else if name == c.selfName {
+		limit -= c.selfDepth
 	} else if idx, ok := c.resolveUpvalue(name); ok {
 		limit -= c.fn.Upvalues[idx].WithDepth
 	}

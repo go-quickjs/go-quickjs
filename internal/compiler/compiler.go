@@ -417,6 +417,10 @@ type compiler struct {
 	// selfName is the name a named function expression uses to refer to
 	// itself, which resolves to the running closure rather than to a binding.
 	selfName string
+	// selfDepth is what withDepth was where the function starts: its own
+	// name's binding is outside the scope for what a direct eval in it
+	// declares, and so outside every with object of its body.
+	selfDepth int
 
 	// completionSlot holds the local that accumulates the program's completion
 	// value -- what eval returns -- or -1 inside a function, where the

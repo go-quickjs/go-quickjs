@@ -89,6 +89,13 @@ func TestJITParameterPatternNames(t *testing.T) {
 	jitScriptAnswers(t, "param_names", "paramNames()")
 }
 
+// TestJITSelfNameBehindWithAndEval is TestSelfNameBehindWithAndEval in the
+// JIT's tiers.
+func TestJITSelfNameBehindWithAndEval(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "self_name", "selfNames()")
+}
+
 // TestJITFinallyScope is TestFinallyScope in the JIT's tiers.
 func TestJITFinallyScope(t *testing.T) {
 	t.Parallel()

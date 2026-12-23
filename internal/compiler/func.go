@@ -128,6 +128,7 @@ func (c *compiler) compileFunctionBody(fn *ast.FuncLit) {
 	// this function. The answer is needed before anything is compiled: a frame
 	// needs somewhere to put such a binding, and every reference to a name
 	// this function does not bind has to be compiled to look there first.
+	c.selfDepth = c.withDepth
 	c.fn.HasDirectEval = !c.fn.Strict && !c.varScopeIsGlobal() && facts.directEval
 	if c.fn.HasDirectEval {
 		// Those bindings are reached the way a `with` object's properties are:
@@ -287,6 +288,7 @@ func (c *compiler) bindSelfName(fn *ast.FuncLit) {
 		return
 	}
 	c.reg.NoteSelf(c.declare(c.selfName, bindFuncSelf, fn.Start))
+	c.locals[len(c.locals)-1].withDepth = c.selfDepth
 	c.facts.callee = true
 	c.markInitialized(c.selfName)
 }
