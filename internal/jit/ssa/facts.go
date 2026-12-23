@@ -69,8 +69,9 @@ import (
 //     own or another closure's, so one class holds them all.
 //   - A call kills everything but a call of Go that runs nothing and
 //     writes nothing (shapeSafeGo), and a sort's write-back of its copy
-//     every element; an allocation kills nothing. A loop's poll runs no
-//     script.
+//     every element; an allocation kills nothing. A scope's end (GoClose),
+//     which gives captured locals fresh cells, kills what a write to a
+//     captured binding does. A loop's poll runs no script.
 //
 // A place's value is replaced only where its object's shape is known,
 // the check it would have made made before; an element stored into an
@@ -955,7 +956,8 @@ func (k *factScratch) kills(v *Value, bump bool) {
 // cellKills calls fixed with each fixed class (memoryClass to
 // anyPropWriteClass) and keyed with each interned class's key (shapeKey,
 // cellKey) v kills of what a property's or a binding's facts are held by:
-// a call that may change a shape, everything; a write to a property or a
+// a call that may change a shape, everything; a scope's end, the captured
+// bindings; a write to a property or a
 // binding, its cell's class and what its kind of write may reach. An
 // element's store, a push, a pop or a sort kill elements and lengths
 // alone, which kills adds. It is the one account of those kills: the
@@ -964,8 +966,14 @@ func (k *factScratch) kills(v *Value, bump bool) {
 func cellKills(v *Value, fixed func(c int32), keyed func(key [2]uint64)) {
 	switch v.Op {
 	case OpCall:
-		if !allocates(v) && !pushOrPop(v) && changesShapes(v) {
+		switch {
+		case allocates(v), pushOrPop(v):
+		case changesShapes(v):
 			fixed(memoryClass)
+		case closesCells(v):
+			// Captured locals' cells are others past it, which no property
+			// or element is in.
+			fixed(bindingsClass)
 		}
 	case OpCellNumStore:
 		// A module's binding, in a cell no property's walk tells apart, and

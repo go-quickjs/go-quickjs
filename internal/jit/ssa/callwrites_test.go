@@ -59,7 +59,8 @@ func TestCallsThatWriteCells(t *testing.T) {
 // said of is a call that may write and change anything. An operation that
 // keeps the layouts, or only gives an object its own, keeps what is known
 // of every property's and binding's cell with them (facts.go), so it may
-// write no more than elements.
+// write no more than elements, or the locals a scope's end closes, whose
+// bindings the facts forget by that (cellKills).
 func TestGoCallsSayWhatTheyWrite(t *testing.T) {
 	t.Parallel()
 	if len(goCalls) != int(goOps) {
@@ -70,8 +71,8 @@ func TestGoCallsSayWhatTheyWrite(t *testing.T) {
 		if e.writes == WritesUnsaid || e.layouts == LayoutsUnsaid {
 			t.Errorf("operation %d of Go: nothing is said of what it writes (%d) or does to layouts (%d)", op, e.writes, e.layouts)
 		}
-		if shapeSafeGo(op) && e.writes != WritesNothing && e.writes != WritesElements {
-			t.Errorf("operation %d of Go keeps the layouts and writes more than elements (%d)", op, e.writes)
+		if shapeSafeGo(op) && e.writes != WritesNothing && e.writes != WritesElements && e.writes != WritesLocals {
+			t.Errorf("operation %d of Go keeps the layouts and writes more than elements or closed locals (%d)", op, e.writes)
 		}
 	}
 	if goEffectOf(0) != (goEffect{}) {

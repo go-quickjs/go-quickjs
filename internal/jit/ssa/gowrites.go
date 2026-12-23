@@ -38,7 +38,8 @@ const (
 // (changesShapes). LayoutsUnsaid, the zero, counts as LayoutsAny. An
 // operation that keeps them keeps what is known of properties and
 // bindings with them (facts.go), so that one that writes such a cell says
-// LayoutsAny.
+// LayoutsAny -- but one that closes captured locals (WritesLocals), whose
+// kill is the bindings' own.
 type Layouts uint8
 
 const (
@@ -91,9 +92,9 @@ var goCalls = [...]goEffect{
 
 	// A scope's end: fresh cells for the captured locals it closes. Code
 	// whose captured locals are in the frame's slots reads them there,
-	// where closing leaves them. It changes no layout, but what is known
-	// past it (facts.go) is known of the cells too, which are others.
-	GoClose: {WritesLocals, LayoutsAny},
+	// where closing leaves them. Of what is known past it, the captured
+	// bindings' cells alone go (facts.go's cellKills).
+	GoClose: {WritesLocals, LayoutsKept},
 
 	// The frame given to another function, its captures closed: the code
 	// goes on in the callee's, reading nothing of its own again.

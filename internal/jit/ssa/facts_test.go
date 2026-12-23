@@ -270,6 +270,17 @@ func TestFactsLoops(t *testing.T) {
 		c.read(1, o, shape1, true)
 		c.check()
 	})
+	// A scope's end closes captured locals' cells and touches no object.
+	t.Run("scope end", func(t *testing.T) {
+		c := loop(t)
+		o := c.obj(0)
+		c.read(0, o, shape1, false)
+		c.read(1, o, shape1, true)
+		c.call(2, GoClose)
+		c.read(2, o, shape1, true)
+		c.read(3, o, shape1, true)
+		c.check()
+	})
 	t.Run("found in the body", func(t *testing.T) {
 		c := loop(t)
 		o := c.obj(0)
@@ -523,6 +534,23 @@ func TestFactsPropertyLoads(t *testing.T) {
 		c.prop(0, OpPropWrite, None, p, shape1, 1, c.box(0, c.num(0)))
 		r3 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
 		c.run(map[*Value]*Value{c.use(0, r1): r1, c.use(0, r2): r2, c.use(0, r3): r2})
+	})
+	// Past a scope's end a property's value is what it was, and a captured
+	// binding's is read again, of the cell it has now.
+	t.Run("scope end", func(t *testing.T) {
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		local := func() *Value {
+			cell := c.f.newValue(c.blocks[0], OpUpvalueCell, Source)
+			cell.Aux = 1
+			return c.f.newValue(c.blocks[0], OpLoadCell, Tagged, cell)
+		}
+		r1 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		local1, local2 := local(), local()
+		c.call(0, GoClose)
+		r2 := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		local3 := local()
+		c.run(map[*Value]*Value{c.use(0, r2): r1, c.use(0, local2): local1, c.use(0, local3): local3})
 	})
 	t.Run("call", func(t *testing.T) {
 		c := newLoadsCase(t, 1)

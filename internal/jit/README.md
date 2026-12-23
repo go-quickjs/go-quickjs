@@ -2795,8 +2795,10 @@ kill makes new: a transition kills the objects of the shape it adds from
 alone, its own object then of the shape it adds to; a megamorphic write,
 whose cache's entry may add a property to an object of any shape, kills
 every shape; a call kills everything but a call of Go that runs nothing
-(`shapeSafeGo`, by what `goCalls` says of each operation of Go); mir's poll
-at a back edge runs no script. `in` and a read by any key may give an object
+(`shapeSafeGo`, by what `goCalls` says of each operation of Go); a scope's
+end (`ssa.GoClose`), which a loop whose turns each make a closure of its
+variable has at every turn, kills the captured bindings and nothing of an
+object; mir's poll at a back edge runs no script. `in` and a read by any key may give an object
 a layout of its own, of the same keys at the same places: what was checked
 still holds, and an addition, which names the layout to come, always
 compares the object's. A merge knows
