@@ -5296,11 +5296,58 @@ the bridge's own cost, below).
     0.999, V8 -0.2%, Octane +0.3%, Web Tooling +0.7% steady and +0.4%
     first, `-jitcompile` per value -0.6 to +0.7%; the fix alone, micro
     1.000, escape_array_rare -23.3%.
-    *Open (A'):* a key's kind recorded at each element site, which V8's
-    keyed access feedback has and V8 takes an OSR entry's value's type
-    from. That would replace the loop-use evidence with the site's own,
-    but the interpreter's element handlers are hot code, so it needs its
-    own design.
+    *Open (A'):* a key's kind recorded at each element site, as V8's
+    keyed feedback records whether a site's keys were names or elements
+    (`FeedbackNexus::GetKeyType`). It would replace the loop-use evidence
+    with the site's own. The design, to be built once, as stage 7's step D
+    begins:
+
+    - *What is recorded today.* A read's lattice byte has a bit for a key
+      that was a string (`abi.ElemSeenKeyString`), set by the feedback
+      dispatcher's handler; the JIT takes it for how the read is made,
+      not for the key. A key of any other kind that is no number, a
+      number that is no index, and every key of a write are not recorded.
+    - *What to record.* Two facts for each site, reads and writes alike: a
+      key was no number, and a key was a number but no int32 index. That
+      a site met indexes alone is then its byte met and neither bit set.
+      A read's byte has the room: the string's bit widened to any key
+      that is no number, and 0x40, free where no typed array's type is
+      recorded, which such a key clears as a string's does now. A write's
+      has 0x10 and 0x20 free. A write into an Array records nothing, so
+      that its site met is, as now (`KeyedWriteFeedback`), its function
+      run to its end.
+    - *What it costs the hot code.* Nothing on the path of an index. The
+      read's feedback handler tests the key for a number already, and
+      only what is none goes on to the string's test, which goes. A
+      number that is no index, and a write's key, miss into Go, and Go's
+      slow path sets the bit. The plain handlers do not change. The
+      feedback handlers of both architectures, the baseline's templates
+      and the layout's pads are made again.
+    - *What it replaces.* An unboxing of a key at a site that met indexes
+      alone speculates, as arithmetic's does: it is a reason for a phi
+      that merges an entry's slot, wherever it is. The loop-use rule, its
+      walk of the loops and `Func.entryFailed` go. A key that fails the
+      entry's guard is recorded at its own site, so that one bad entry
+      no longer ends the speculation for the whole function.
+    - *Why with step D.* D chooses a value's representation by its uses,
+      and an element's key is the use that most often asks for an int32:
+      it needs the same two facts at the same sites, and changes the same
+      handlers and lattices for a result that was no int32. Step E
+      records what arrays hold, not their keys, and shares nothing with
+      this.
+    - *What it can bring before D.* Counted in instructions, 10 runs a
+      tool: with (B') off Permute runs 6.0% more, Gameboy 0.2% and
+      nothing else over 0.05%; with (B') speculating even where an entry
+      had failed, which is more than (A') would, nothing runs over 0.25%
+      fewer. So (B') has what today's code can take, and what is left is
+      the evidence's exactness: a function whose one entry failed unboxes
+      its keys at every turn, up to Permute's 6% of such a loop.
+    - *Gate.* A test each for a key that is a string, undefined, a
+      fraction and a negative number, at a read and at a write, in every
+      tier; a function with one failed entry whose loop still unboxes its
+      key once; Permute level with (B') gone; no deoptimization more in
+      `jitdiff` over every suite; the element rows of the
+      micro-benchmarks level in the interpreter.
 18. **Shapes the caches and code hold strongly:** a property cache, the
     code compiled for a shape and a megamorphic entry held their shapes
     for as long as their functions lived, where V8's feedback holds its
