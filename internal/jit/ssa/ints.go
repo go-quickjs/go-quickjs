@@ -257,8 +257,8 @@ func truncInts(f *Func) bool {
 // exiting to the entry's state otherwise, which then stops speculating
 // (Block's Generic), or a step: the sum or the difference of one of those
 // and an int32 constant at a site whose operands met int32s alone
-// (specInt32), which becomes an int32 operation exiting where it
-// overflows (OpAddI32Ov) -- a loop's counter, i++ or i += 2. A candidate
+// (specInt32), or of another such step, which becomes an int32
+// operation exiting where it overflows (OpAddI32Ov) -- a loop's counter, i++ or i += 2. A candidate
 // needs a reason: the conversion of an int32 or a step among its
 // arguments, or a candidate's that has one -- a loop variable assigned a
 // bitwise result or counted, not a phi that merges an entry's number
@@ -330,16 +330,23 @@ func intPhis(f *Func) bool {
 	// (stepOperands), which it takes as an int32 -- the unbox of a box
 	// being that box's value (unboxedBox): a loop's step reads its slot
 	// so until simplify folds it, and a double phi's step is no int32's.
+	// Or it is another step, up to three before it: the counter of
+	// for (i = n - 1; ...; i--), its loop's first turn peeled, starts at
+	// (n - 1) - 1.
 	step := func(a *Value) bool {
-		if !specStep(a) {
-			return false
+		for range 4 {
+			if !specStep(a) {
+				return false
+			}
+			x, _ := stepOperands(a)
+			if x == nil || stepState(a) == nil {
+				return false
+			}
+			if a = unboxedBox(x); base(a) || unboxed(a) {
+				return true
+			}
 		}
-		x, _ := stepOperands(a)
-		if x == nil || stepState(a) == nil {
-			return false
-		}
-		x = unboxedBox(x)
-		return base(x) || unboxed(x)
+		return false
 	}
 	accepted := func(a *Value) bool { return base(a) || step(a) }
 	// The candidates' users among the candidates, listed once, as

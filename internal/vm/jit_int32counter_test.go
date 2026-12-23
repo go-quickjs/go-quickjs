@@ -394,6 +394,51 @@ function sum(n) { var s = 0; for (var j = 0; j < n; j++) s += j & 7; return s }
 	}
 }
 
+// TestJITInt32CounterStepOfStep compiles a loop that counts down from
+// n - 1, whose first turn is peeled: its counter comes to the loop as a
+// step of a step, (n - 1) - 1, and is an int32 still, not a double
+// converted at every turn to key the array.
+func TestJITInt32CounterStepOfStep(t *testing.T) {
+	t.Parallel()
+	const src = `
+function down(a, n) { var x = 0; for (var i = n - 1; i >= 0; i--) x ^= a[i]; return x }
+var a = []; for (var k = 0; k < 100; k++) a[k] = k * 7 & 63;
+''`
+	l := int32ListingsForTest(t, "down")
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	jitDefaultsForTest(r)
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		v, err := r.Run(compileForTest(t, "var t = 0; for (var k = 0; k < 300; k++) t += down(a, 97 + (k & 3)); '' + t"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.String().Go(); got != "8100" {
+			t.Fatalf("%s, want 8100", got)
+		}
+	}
+	listing, n := l.of("down")
+	if n == 0 {
+		t.Fatal("down was not compiled")
+	}
+	block := strings.Join(int32LoopBlock(listing), "\n")
+	if !strings.Contains(block, "phi i32") || strings.Contains(block, "phi f64") {
+		t.Errorf("down's loop has a counter that is no int32:\n%s", listing)
+	}
+	// A counter that starts past the int32s, or at no integer, leaves for
+	// the interpreter's answer.
+	for code, want := range map[string]string{
+		"'' + down(a, 0)": "0", "'' + down(a, -2147483648)": "0", "'' + down(a, 2.5)": "0", "'' + down(a, 3)": "9",
+	} {
+		if v, err := r.Run(compileForTest(t, code)); err != nil || v.String().Go() != want {
+			t.Errorf("%s: %v %v, want %s", code, v, err, want)
+		}
+	}
+}
+
 // TestJITInt32CounterDoubleLoopStep runs two loops one counter goes on
 // through, as Octane's Game Boy loads its ROM: the first reads a string's
 // character at it, a double's use, so that its phi stays a double; the

@@ -2334,7 +2334,10 @@ unboxed, which a guard there checks are int32s and not -0 (`OpCheckI32`),
 the entry's state speculating nothing there once one fails, and steps --
 is an int32 phi where that pays (`intPhis`). A step is a loop's counter's:
 the sum or the difference of one of those, or of a number a guard
-unboxed, and an int32 constant, at a site whose operands met int32s alone
+unboxed, or of up to three other steps before it -- the counter of
+`for (i = n - 1; ...; i--)` comes to its loop as `(n - 1) - 1` where the
+loop's first turn is peeled -- and an int32 constant, at a site whose
+operands met int32s alone
 -- its lattice's byte, or, for a step made with the loop's test in one
 register instruction, its partner's -- which the builder marks
 (`specInt32`, no state of its own: one for every such sum had lived
