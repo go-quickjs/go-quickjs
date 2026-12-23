@@ -169,6 +169,10 @@ func (r *Runtime) legacyCaller(o *Object) Value {
 		return Null
 	}
 	here := frameRealm(r.frameAt(i))
+	if r.skippedConstructor(r.frameAt(i), i) != nil {
+		// Called by a constructor whose frame is not there, a class's.
+		return Null
+	}
 	for j := i - 1; j >= 0; j-- {
 		f := r.frameAt(j)
 		if re := frameRealm(f); re != nil && here != nil && re != here && (re.shadow || here.shadow) {

@@ -5984,7 +5984,11 @@ callee's register 1 as the interpreter has it, and in its context's
 `constructor(...args) { super(...args) }`, register code that starts with
 `super_forward` (`jitRegForwardsSuper`) -- with the code of the class it
 extends, its prototype checked to be still that class (`Parent`), as V8
-skips a default derived constructor. A class's constructor of either kind
+skips a default derived constructor. A frame Go makes of such a level has
+the class extended as its function and the class constructed as its
+`new.target`: the call's description names both (`abi.CallState`'s
+`Callees`, `CalleePair`), and a stack trace puts back the frame of the
+constructor that did not run (`skippedConstructor`). A class's constructor of either kind
 that reads `new.target` is constructed so as well: only ever constructed,
 its new.target is its context's, which the frames Go makes of its level
 and the stand-in of them read (`jitRegReadsNewTarget`). A derived

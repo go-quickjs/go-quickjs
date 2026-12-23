@@ -2,7 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 )
 
@@ -197,17 +196,13 @@ func TestFrameFunctions(t *testing.T) {
 }
 
 // frameFunctionsCheck runs every case n turns in r and compares what its
-// frames were, at each of them, with frameFunctionsWant; only the cases
-// only names, if it names any.
-func frameFunctionsCheck(t *testing.T, r *Runtime, n int, only ...string) {
+// frames were, at each of them, with frameFunctionsWant.
+func frameFunctionsCheck(t *testing.T, r *Runtime, n int) {
 	t.Helper()
 	if _, err := r.Run(compileForTest(t, frameFunctionsSrc+frameFunctionsAsm+frameFunctionsRun)); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range frameFunctionsWant {
-		if len(only) != 0 && !slices.Contains(only, c[0]) {
-			continue
-		}
 		v, err := r.Run(compileForTest(t, fmt.Sprintf("run(%q, %d)", c[0], n)))
 		if err != nil {
 			t.Errorf("%s: %v", c[0], err)

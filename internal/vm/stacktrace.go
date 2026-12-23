@@ -104,15 +104,34 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 	}
 	hidden := false
 	var framed []*Object
+	// constructed is the class a construction constructs with whose own
+	// frame native code left out (skippedConstructor): it goes in before
+	// the next.
+	var constructed *Object
 	// A trace made on one side of a ShadowRealm's boundary hides what is on
 	// the other: a CallSite's getThis and getFunction would otherwise hand
 	// code inside the realm objects of the realm outside, and back.
 	here := r.Realm
 	for i := r.frameDepth - 1; i >= 0 && len(st.frames) < limit; i-- {
+		if o := constructed; o != nil {
+			constructed = nil
+			if until != nil {
+				if o == until {
+					until = nil
+				}
+			} else {
+				hidden = true
+				st.frames = append(st.frames, stackFrame{this: Undefined, callee: o, fn: o.fn().closure.fn, flags: frameConstruct | frameHidden})
+				if len(st.frames) == limit {
+					break
+				}
+			}
+		}
 		f := r.frameAt(i)
 		if f.cl != nil && f.cl.fn.Kind == bytecode.KindDerivedConstructor && r.superSkips(f, i) {
 			continue
 		}
+		constructed = r.skippedConstructor(f, i)
 		if re := frameRealm(f); re != nil && re != here && (re.shadow || here.shadow) {
 			hidden = true
 		}
@@ -183,7 +202,7 @@ func (r *Runtime) captureTrace(until *Object, skipTop bool) stackTrace {
 // without one of its own, called by a super(). V8's super() constructs with
 // the class past it (FindNonDefaultConstructorOrConstruct), and the JIT's
 // does (jitRegSuperTarget), so that neither has a frame of it; the class
-// new names has its frame in V8 all the same.
+// new names has its frame in V8 all the same (skippedConstructor).
 func (r *Runtime) superSkips(f *frame, i int) bool {
 	if i == 0 || f.callee == nil || !defaultDerived(f.callee.fn()) {
 		return false
@@ -193,6 +212,25 @@ func (r *Runtime) superSkips(f *frame, i int) bool {
 		return true
 	}
 	return false
+}
+
+// skippedConstructor is the class whose constructor's frame is missing
+// below f, the frame at depth i, or nil: that of a class without a
+// constructor of its own which native code constructs with by the code of
+// the class it extends (jitRegDerivedBase). The frame below is the new's
+// then, and f's function not its new.target.
+func (r *Runtime) skippedConstructor(f *frame, i int) *Object {
+	if i == 0 || f.cl == nil || !isClassConstructorKind(f.cl.fn.Kind) && f.cl.fn.Kind != bytecode.KindNormal {
+		return nil
+	}
+	newTarget := f.newTarget
+	if f.regKind != 0 {
+		_, newTarget = r.regFrameThis(f)
+	}
+	if !newTarget.IsObject() || newTarget.Object() == f.callee || !defaultDerived(newTarget.Object().fn()) || r.regFrameOp(i-1) != bytecode.RNewW {
+		return nil
+	}
+	return newTarget.Object()
 }
 
 // defaultDerived reports whether fd is a class that extends another and has

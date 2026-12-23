@@ -4143,8 +4143,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// Register code's call of functions none of which reads its function
 	// object leaves it out of the callee's window, for Go to find where it
 	// makes a frame of the callee's level (windowCallees).
-	callees := c.windowCallees(site, sites, gen)
-	st.Callees, st.Which = callees, len(sites) > 1 || gen
+	callees, described := c.windowCallees(site, sites, gen)
+	st.Callees, st.Which = described, len(sites) > 1 || gen
 	recClobberedC := c.callRecords(v, recs)
 	c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(regCtx, abi.OffCallState, scratchA)

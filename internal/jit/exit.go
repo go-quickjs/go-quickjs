@@ -986,21 +986,58 @@ func CalledFunction(ctx *abi.Context) unsafe.Pointer {
 // st, made by a level whose operands' first is stack, whose header holds
 // what the call's checks kept (abi.HeaderWord): what a frame record of
 // the call's callee names, with no context of the level's.
+//
+// Of a construction with a class that has no constructor of its own, whose
+// callee runs the code of the class it extends (ssa.CallSite's Parent), it
+// is that class: the function the callee runs. ConstructedOf is the other.
 func CalledFunctionOf(st *abi.CallState, stack unsafe.Pointer) unsafe.Pointer {
-	if st == nil || st.Callees == nil {
+	k, ok := calleeOf(st, stack)
+	if !ok {
 		return nil
 	}
-	k := uint64(0)
+	if w := st.Callees[k]; w&abi.CalleePair != 0 {
+		k = uint64(w>>1) + 1
+	} else if w == 0 {
+		return *(*unsafe.Pointer)(unsafe.Pointer(abi.HeaderWord(stack, st.Frame, abi.LevelCallCallee)))
+	}
+	return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[k]))
+}
+
+// ConstructedOf is the class that the construction whose state is st, made
+// by a level whose operands' first is stack, constructs with, where its
+// callee runs another's code -- the class it extends, it having no
+// constructor of its own (CalledFunctionOf) -- and nil for any other call.
+func ConstructedOf(st *abi.CallState, stack unsafe.Pointer) unsafe.Pointer {
+	k, ok := calleeOf(st, stack)
+	if !ok || st.Callees[k]&abi.CalleePair == 0 {
+		return nil
+	}
+	return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[st.Callees[k]>>1]))
+}
+
+// Constructed is ConstructedOf of the native call ctx's code is making, as
+// CalledFunction is CalledFunctionOf.
+func Constructed(ctx *abi.Context) unsafe.Pointer {
+	at := &ctx.CallState
+	if *at == 0 {
+		at = &ctx.CallLast
+	}
+	if *at == 0 {
+		return nil
+	}
+	return ConstructedOf((*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(at)))), ctx.Stack)
+}
+
+// calleeOf is which of st's Callees the call's checks found, false where
+// it has none or found a function that is none of them.
+func calleeOf(st *abi.CallState, stack unsafe.Pointer) (k uint64, ok bool) {
+	if st == nil || st.Callees == nil {
+		return 0, false
+	}
 	if st.Which {
 		k = *abi.HeaderWord(stack, st.Frame, abi.LevelCallTarget)
 	}
-	if k >= uint64(len(st.Callees)) {
-		return nil
-	}
-	if st.Callees[k] != 0 {
-		return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[k]))
-	}
-	return *(*unsafe.Pointer)(unsafe.Pointer(abi.HeaderWord(stack, st.Frame, abi.LevelCallCallee)))
+	return k, k < uint64(len(st.Callees))
 }
 
 // ResumeGoCall restores the call site and result location from GoState

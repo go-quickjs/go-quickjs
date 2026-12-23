@@ -7996,27 +7996,48 @@ func genericVia(site *ssa.CallSite) bool {
 // the window's register 0: a callee that reads it (ReadsFunction), any
 // function past the sites (gen), a call through Function.prototype.call, a
 // super(). A forwarding call, f.apply(x, arguments) (Forward), leaves f out
-// as a plain call does its function: its sites are f's.
-func (c *core) windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool) []uintptr {
+// as a plain call does its function: its sites are f's. describe is the
+// same for the call's state: where the call writes the function and one of
+// its sites constructs with a class that has no constructor of its own
+// (Parent), the window holds the class it extends, and only the state
+// names the class constructed.
+func (c *core) windowCallees(site *ssa.CallSite, sites []*ssa.CallSite, gen bool) (callees, describe []uintptr) {
 	if site.Window == 0 || gen || len(sites) == 0 || site.Via != 0 || site.Super {
-		return nil
+		return nil, nil
 	}
+	written, pairs := false, 0
 	for _, t := range sites {
-		if t.ReadsFunction || t.Via != 0 || t.Super {
-			return nil
+		if t.Via != 0 || t.Super {
+			return nil, nil
+		}
+		written = written || t.ReadsFunction
+		if t.Parent != 0 {
+			pairs++
 		}
 	}
-	start := len(c.cs.callees)
-	c.cs.callees = slices.Grow(c.cs.callees, len(sites))[:start+len(sites)]
-	out := c.cs.callees[start : start+len(sites) : start+len(sites)]
+	if written && pairs == 0 {
+		return nil, nil
+	}
+	start, n := len(c.cs.callees), len(sites)+2*pairs
+	c.cs.callees = slices.Grow(c.cs.callees, n)[:start+n]
+	out := c.cs.callees[start : start+n : start+n]
+	at := len(sites)
 	for i, t := range sites {
-		if t.ByCode == 0 {
+		switch {
+		case t.Parent != 0:
+			out[i] = uintptr(at)<<1 | abi.CalleePair
+			out[at], out[at+1] = t.Callee, t.Parent
+			at += 2
+		case t.ByCode == 0:
 			out[i] = t.Callee
-		} else {
+		default:
 			out[i] = 0
 		}
 	}
-	return out
+	if written {
+		return nil, out
+	}
+	return out, out
 }
 
 // callShape is how native call v's code describes its state (callState):

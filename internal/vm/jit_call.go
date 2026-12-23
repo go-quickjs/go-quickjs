@@ -2685,8 +2685,10 @@ type jitRegLevel struct {
 	// called, for a level made from its frame record (jitRegLevelOfChain,
 	// jitRegNestedBeginRun), is the function its caller's call found it to
 	// be, by the caller's call's state and header (jit.CalledFunctionOf),
-	// or nil.
-	called *Object
+	// or nil; class the class it constructs with, where that has no
+	// constructor of its own and called is the one it extends
+	// (jit.ConstructedOf).
+	called, class *Object
 	// construct marks a construction's callee; inline marks an inlined
 	// callee's level; records marks a level made from its frame record.
 	construct, inline, records bool
@@ -2740,6 +2742,7 @@ func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
 	if !l.inline && l.gen == nil && !l.records && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
 		c := r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]
 		if o := (*Object)(jit.CalledFunction(c)); o != nil && runsClosure(o, l.cl) {
+			l.class = (*Object)(jit.Constructed(c))
 			r.stack[l.wb] = Obj(o)
 			return o
 		}
@@ -2877,7 +2880,7 @@ func (r *Runtime) jitRegLevelOfChain(x *jitChainLevel, callerStack uintptr, l *j
 	l.cl, l.c = cl, cl.reg
 	if ci, ok := r.jitStackIndex(callerStack); ok && x.callerSt != nil {
 		if o := jit.CalledFunctionOf(x.callerSt, unsafe.Pointer(&r.stack[ci])); o != nil {
-			l.called = (*Object)(o)
+			l.called, l.class = (*Object)(o), (*Object)(jit.ConstructedOf(x.callerSt, unsafe.Pointer(&r.stack[ci])))
 		}
 	}
 	if h := r.jitTest.levelFound; h != nil {
@@ -2936,6 +2939,8 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 			// frame layout at its operands' first.
 			if p := r.jitLevelHeader(l, abi.LevelNewTarget); p != nil && *p != 0 {
 				f.newTarget = Obj(*(**Object)(unsafe.Pointer(p)))
+			} else if l.class != nil {
+				f.newTarget = Obj(l.class)
 			} else if f.callee != nil {
 				f.newTarget = Obj(f.callee)
 			}
@@ -5131,7 +5136,9 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkLevel)
 	}
-	l.called = jitRegCalledBy(wst, cstack, cl)
+	if l.called = jitRegCalledBy(wst, cstack, cl); l.called != nil {
+		l.class = (*Object)(jit.ConstructedOf(wst, cstack))
+	}
 	rr.f.pc = uint32(cwSt.PC) + 1
 	r.jitRegConstructs(l, caller, at)
 	// A built-in loop's callback, its caller the level just below it, as
@@ -5244,7 +5251,7 @@ func jitRegCalledBy(st *abi.CallState, stack unsafe.Pointer, cl *closure) *Objec
 		return nil
 	}
 	var fp unsafe.Pointer
-	if !st.Which && st.Callees[0] != 0 {
+	if !st.Which && st.Callees[0] != 0 && st.Callees[0]&abi.CalleePair == 0 {
 		fp = *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[0]))
 	} else {
 		fp = jit.CalledFunctionOf(st, stack)

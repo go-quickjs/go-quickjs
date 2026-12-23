@@ -6751,8 +6751,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	st, recs := c.callState(v, ds, skipLo, skipHi, site.Window, operands)
 	// As amd64's: the function left out of the window where no callee
 	// reads it (windowCallees).
-	callees := c.windowCallees(site, sites, gen)
-	st.Callees, st.Which = callees, len(sites) > 1 || gen
+	callees, described := c.windowCallees(site, sites, gen)
+	st.Callees, st.Which = described, len(sites) > 1 || gen
 	recClobberedD := c.callRecords(v, recs)
 	c.movImm(a64A, uint64(uintptr(unsafe.Pointer(st))))
 	c.a.Store(a64Ctx, abi.OffCallState, a64A)

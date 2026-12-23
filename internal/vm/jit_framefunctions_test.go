@@ -43,7 +43,7 @@ func TestJITFrameFunctions(t *testing.T) {
 				case "baseline":
 					r.jitState().blOnly = true
 				}
-				frameFunctionsCheck(t, r, 400, "asm", "asmCallback")
+				frameFunctionsCheck(t, r, 400)
 				if mode == "baseline" {
 					return
 				}
@@ -53,7 +53,7 @@ func TestJITFrameFunctions(t *testing.T) {
 						native[fn.Name] += l.in
 					}
 				}
-				for _, name := range []string{"f"} {
+				for _, name := range []string{"A", "D", "T", "S", "target", "f"} {
 					if mode == "noinline" && native[name] == 0 {
 						t.Errorf("%s: never called natively (%v)", name, native)
 					}

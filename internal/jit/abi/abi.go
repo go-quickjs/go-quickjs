@@ -1433,6 +1433,10 @@ const (
 	GoRefKeep
 )
 
+// CalleePair, the low bit of a word of CallState's Callees, says the rest
+// is the index of a pair of them, one bit up; no function's address has it.
+const CalleePair = 1
+
 // CallState is a native call's state as data, as V8's deoptimization data
 // describes a call's frame where a safepoint table says what is where: the
 // state's PC, depth and site, and the records Go writes the frame with if
@@ -1469,7 +1473,12 @@ type CallState struct {
 	// object they keep in the context's CallCallee -- which the caller's
 	// code keeps alive: what Go gives a frame it makes of the callee's
 	// level, as V8 finds a frame's function where it needs it. Nil where
-	// the call writes the function to the window's register 0.
+	// the call writes the function to the window's register 0, but for a
+	// construction with a class whose code is the class's it extends
+	// (ssa.CallSite's Parent): the two do not fit a word, and are a pair
+	// past the functions, the class constructed, then the one whose code
+	// runs, its function's word here the first's index, CalleePair set
+	// (jit.CalledFunctionOf, jit.ConstructedOf).
 	Callees []uintptr
 	// InlineN of Frame.Inlines from InlineAt on are, for a call made from
 	// a callee the code inlined, the inlined frames it is in, the
