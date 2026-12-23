@@ -6711,6 +6711,96 @@ function relational_objects(n)
     return n;
 }
 
+/* An operator and a comparison of objects by each way an object converts, in
+   a callee: a valueOf that stores, Symbol.toPrimitive, toString, a Date's. */
+var extra_converted = 0;
+var extra_stores = { valueOf: function () { extra_converted = (extra_converted + 1) | 0; return 3; } };
+var extra_hinted = { [Symbol.toPrimitive]: function (hint) { return hint === "string" ? "x" : 4; } };
+function ExtraStringed(s) { this.s = s; }
+ExtraStringed.prototype.toString = function () { return this.s; };
+var extra_stringed = new ExtraStringed("bc");
+var extra_date1 = new Date(86400000), extra_date2 = new Date(3600000);
+function extra_op_sub(a, b) { return a - b; }
+function extra_op_add(a, b) { return a + b; }
+function extra_op_less(a, b) { return a < b ? 1 : 2; }
+function extra_op_step(a) { var x = a, y = x++; return y + x; }
+
+function operator_valueof_stores(n)
+{
+    var j, s = 0;
+    extra_converted = 0;
+    for (j = 0; j < n; j++)
+        s = (s + extra_op_sub(extra_stores, j & 7)) | 0;
+    global_res = s + ":" + extra_converted;
+    return n;
+}
+
+function operator_to_primitive(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s = (s + extra_op_sub(extra_hinted, j & 7)) | 0;
+    global_res = s;
+    return n;
+}
+
+function operator_to_string(n)
+{
+    var j, s = 0, r = "";
+    for (j = 0; j < n; j++) {
+        r = extra_op_add("a", extra_stringed);
+        s = (s + r.length) | 0;
+    }
+    global_res = r + s;
+    return n;
+}
+
+function operator_dates(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s = (s + extra_op_sub(extra_date1, extra_date2)) % 1000003;
+    global_res = s;
+    return n;
+}
+
+function operator_step_objects(n)
+{
+    var j, s = 0;
+    extra_converted = 0;
+    for (j = 0; j < n; j++)
+        s = (s + extra_op_step(extra_stores)) | 0;
+    global_res = s + ":" + extra_converted;
+    return n;
+}
+
+function relational_to_primitive(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s = (s + extra_op_less(extra_hinted, j & 7)) | 0;
+    global_res = s;
+    return n;
+}
+
+function relational_to_string(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s = (s + extra_op_less(j & 1 ? "a" : "c", extra_stringed)) | 0;
+    global_res = s;
+    return n;
+}
+
+function relational_dates(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s = (s + (j & 1 ? extra_op_less(extra_date1, extra_date2) : extra_op_less(extra_date2, extra_date1))) | 0;
+    global_res = s;
+    return n;
+}
+
 /* a closure of one line made at each turn and called by code the
    optimizing tier does not run -- a with statement keeps the caller the
    interpreter's or baseline code's -- as a page's data maker calls the

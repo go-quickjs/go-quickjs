@@ -4626,7 +4626,7 @@ func (r *Runtime) jitRegGoCallFromRun(run *abi.Context) (ok, handled bool) {
 	case 0, abi.GoCallMethod, abi.GoCallGet, abi.GoCallSet, abi.GoCallInstanceOf,
 		abi.GoCallNew, abi.GoCallStep, abi.GoCallFill, abi.GoCallForOf,
 		abi.GoCallTypeOf, abi.GoCallSuper, abi.GoCallRest, abi.GoCallOp,
-		abi.GoCallForIn, abi.GoCallWhole, abi.GoCallStepResult, abi.GoCallCompare:
+		abi.GoCallForIn, abi.GoCallWhole, abi.GoCallStepResult, abi.GoCallCompare, abi.GoCallOperate:
 		// Made on the level's frame from its records, with no view: every
 		// GoCall kind except GoCallForward, whose fallback reads ctx.Argc
 		// (Array.apply(null, arguments) is handled viewlessly by

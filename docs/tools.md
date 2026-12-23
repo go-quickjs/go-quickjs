@@ -204,6 +204,8 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
   every element type; reads whose sites meet two element types; elements
   updated by an expression of another array's; a DataView's getters and
   setters;
+- operators and comparisons of objects, by each way an object converts to a
+  primitive: a valueOf that stores, Symbol.toPrimitive, toString, a Date's;
 - Map's and Set's forEach; String.prototype.indexOf and
   Array.prototype.indexOf;
 - String's methods that run no script: at, codePointAt, toUpperCase, trim,
@@ -675,7 +677,8 @@ for its checks of what native code writes (`checkHalves`).
 
 **Tests of many cases.** `QUICKJS_JIT_FULL=1` runs every case of the JIT's
 largest tests in every mode, which otherwise run each case in some
-(`jitFullTests`; `TestJITCallStateLive`, `TestJITFunctionsInScopes`).
+(`jitFullTests`; `TestJITCallStateLive`, `TestJITConversionsBreakCode`,
+`TestJITFunctionsInScopes`).
 
 **Heavy tests.** No memory-heavy test (`heavy`) runs while a collector
 hold lasts, nor does one begin while a heavy test runs. How many heavy

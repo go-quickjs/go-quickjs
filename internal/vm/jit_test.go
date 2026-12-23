@@ -7807,12 +7807,25 @@ func TestJITSSAMathIntrinsics(t *testing.T) {
 // loop concatenating strings, numbers, booleans, null and undefined, and
 // Splay's GeneratePayloadTree, recursive, its leaves' strings so made, run
 // natively without leaving, under a collector running all the while. An
-// object's conversion runs its valueOf, and a symbol throws, both made by Go
-// after the code leaves -- from the frame as it was at the call, though Go
+// object's conversion runs its valueOf, called by the comparison's native
+// routine without leaving; a symbol throws, made by Go after the code
+// leaves -- from the frame as it was at the call, though Go
 // has taken every register (jitGoCallWork churns them, and collects
 // garbage now and then); a string too long throws its RangeError. Each
 // answer is the interpreter's.
 func TestJITSSAStringAddCallsGo(t *testing.T) {
+	for _, marking := range jitMarkingModes() {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			// Serial: the collector is held.
+			if marking {
+				jitMarkingForTest(t)
+			}
+			stringAddCallsGo(t)
+		})
+	}
+}
+
+func stringAddCallsGo(t *testing.T) {
 	jitOSRAtCompileForTest(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -7885,6 +7898,12 @@ func TestJITSSAStringAddCallsGo(t *testing.T) {
 			t.Fatalf("round %d: got %s, interpreter %s", i, got, want)
 		}
 		switch i {
+		case 8, 9, 10:
+			// The last string, of 299, and the lengths of the 300: an 'a'
+			// each, 678 digits of indexes and the object's 7 43 times.
+			if got := gv.String().Go(); got != "a299"+"1021" {
+				t.Fatalf("round %d: odd's answer %s, want a2991021", i, got)
+			}
 		case 3:
 			e := jitPortCode(r, cat)
 			if e == nil {
@@ -7911,11 +7930,17 @@ func TestJITSSAStringAddCallsGo(t *testing.T) {
 				t.Fatalf("tree left native code %d times of %d", n, calls)
 			}
 		case 11:
-			// Their objects and symbols left: Go made those.
-			for name, cl := range map[string]*closure{"odd": odd, "syms": syms} {
-				if e := jitPortCode(r, cl); e == nil || e.ssaStats.hosts == 0 {
-					t.Fatalf("%s did not run natively, leaving for Go: %+v", name, e)
-				}
+			// odd's objects, converted by the native routine, do not leave;
+			// syms' symbols do: Go throws for those.
+			most := uint64(0)
+			if !r.runNative {
+				most = 1 // the first object's, the Go table's code having no lattice
+			}
+			if e := jitPortCode(r, odd); e == nil || e.ssaStats.entries == 0 || e.ssaStats.hosts > most {
+				t.Fatalf("odd did not run natively without leaving: %+v", e)
+			}
+			if e := jitPortCode(r, syms); e == nil || e.ssaStats.hosts == 0 {
+				t.Fatalf("syms did not run natively, leaving for Go: %+v", e)
 			}
 		}
 	}

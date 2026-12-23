@@ -25,7 +25,7 @@ var (
 
 // Objects' classes and flags, and typed arrays' element types.
 var (
-	ClassObject, ClassArray, ClassTypedArray, ClassCursor, ClassGenerator, ClassProxy, ClassRegExp, ClassFunction Class
+	ClassObject, ClassArray, ClassDate, ClassTypedArray, ClassCursor, ClassGenerator, ClassProxy, ClassRegExp, ClassFunction Class
 
 	objExtensible, objHasExt, objHasData, objHasSparseElements, objSharedElems,
 	objPolyProto, objMappedArguments, objArrayLengthWritable, objHTMLDDA objFlags
@@ -129,7 +129,7 @@ func loadConsts() {
 	for _, c := range []struct {
 		p    *Class
 		name string
-	}{{&ClassObject, "ClassObject"}, {&ClassArray, "ClassArray"}, {&ClassTypedArray, "ClassTypedArray"}, {&ClassCursor, "ClassCursor"},
+	}{{&ClassObject, "ClassObject"}, {&ClassArray, "ClassArray"}, {&ClassDate, "ClassDate"}, {&ClassTypedArray, "ClassTypedArray"}, {&ClassCursor, "ClassCursor"},
 		{&ClassGenerator, "ClassGenerator"}, {&ClassProxy, "ClassProxy"}, {&ClassRegExp, "ClassRegExp"}, {&ClassFunction, "ClassFunction"}} {
 		*c.p = Class(k(c.name))
 	}

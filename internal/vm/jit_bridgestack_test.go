@@ -1443,3 +1443,105 @@ func bridgeLetGoForTest(t *testing.T, r *Runtime, b *jitBridgeEntry, background 
 	}
 	return true
 }
+
+// TestBridgeStackCheckConversions has the check asked while the conversions
+// of a comparison's two operands, and of an operator's, run, one of which
+// breaks what the calling level's code depends on (jitInLeave): of the words
+// as they are it says nothing, and of a wrong one it says so -- the context's
+// place to go on at anything's, the refusal while the conversion that broke
+// the code still runs, and the call's own place once it has returned.
+func TestBridgeStackCheckConversions(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, use := range []string{"if (v < w) m++", "m += v - w"} {
+		for _, first := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/first=%v", use, first), func(t *testing.T) {
+				t.Parallel()
+				// The turn before the one that breaks the code has Go take the
+				// level from the handlers' bridge, from whose levels the
+				// routine calls no conversion.
+				src := `
+					function A() { this.a = 1 } A.prototype.k = 1; A.prototype.j = 1;
+					function B() { this.a = 1 } B.prototype = Object.create(A.prototype); B.prototype.z = 3;
+					new A; new A; new B; new B;
+					var plain = {}, target = B.prototype;
+					class V { constructor(x, n) { this.x = x; this.n = n } valueOf() { this.x.k = 100; probe(this.n); return this.n } }
+					function live(o, x, y) { let s = 0, m = 0; for (let i = 0; i < 6; i++) { s += o.k; if (i < 2) { const v = new V(i ? x : plain, 1), w = new V(i ? y : plain, 2); ` + use + ` } } return s * 10 + m }
+					V.prototype.valueOf`
+				turns := `
+					for (let r = 0; r < 60; r++) live(new B, plain, plain);
+					on(); "" + live(new B, ` + map[bool]string{true: "target, plain", false: "plain, target"}[first] + `)`
+				var want string
+				for _, cfg := range []Config{{}, {JIT: true}} {
+					r := newTestRuntime(t, cfg.withNative(true))
+					if cfg.JIT {
+						r.SetJITWarmUp(8, 8)
+						r.SetJITBackground(false)
+					}
+					on, asked := false, 0
+					r.global.setOwnRaw(r.atoms.intern("on"), r.NewFunction("on", 0, func(*Runtime, Value, []Value) (Value, error) {
+						on = true
+						return Undefined, nil
+					}), propDefault)
+					r.global.setOwnRaw(r.atoms.intern("probe"), r.NewFunction("probe", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+						s := r.jit
+						if !on || s == nil || len(s.inLeft) == 0 {
+							return Undefined, nil
+						}
+						l := s.inLeft[0]
+						c := s.jitInCtx(uintptr(unsafe.Pointer(l.in)))
+						refusal := l.site + uintptr(int64((*abi.GoCallState)(nativePtr(&l.in.InCmpSt)).Fail))
+						right, wrong := l.site, refusal
+						if first && args[0].Number() == 2 {
+							right, wrong = refusal, l.site
+						}
+						if c.GoSite != right {
+							t.Errorf("operand %v: the level goes on at %#x, not at %#x", args[0], c.GoSite, right)
+						}
+						asked++
+						said := func() (why string) {
+							defer func() {
+								if p := recover(); p != nil {
+									why = fmt.Sprint(p)
+								}
+							}()
+							jitBridgeStackCheck(r, false)
+							return ""
+						}
+						if why := said(); why != "" {
+							t.Errorf("operand %v: the check said %q", args[0], why)
+						}
+						for _, at := range []uintptr{wrong, right + 1, 0} {
+							c.GoSite = at
+							if why := said(); !strings.Contains(why, "refusal") {
+								t.Errorf("operand %v, at %#x for %#x: the check said %q", args[0], at, right, why)
+							}
+						}
+						c.GoSite = right
+						return Undefined, nil
+					}), propDefault)
+					v, err := r.Run(compileForTest(t, src))
+					if err != nil {
+						t.Fatal(err)
+					}
+					// The conversion is the handlers' to run, as a function is
+					// till its own code is made.
+					v.Object().fn().closure.closureCode.jitRegRefused = true
+					if v, err = r.Run(compileForTest(t, turns)); err != nil {
+						t.Fatal(err)
+					}
+					if got := v.String().Go(); !cfg.JIT {
+						want = got
+					} else if got != want {
+						t.Errorf("compiled: %s, the interpreter: %s", got, want)
+					}
+					if n := map[bool]int{true: 2, false: 1}[first]; cfg.JIT && asked != n {
+						t.Errorf("asked in %d conversions past the break, not %d", asked, n)
+					}
+				}
+			})
+		}
+	}
+}

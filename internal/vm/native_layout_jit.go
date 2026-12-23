@@ -16,6 +16,8 @@ func init() {
 		reflect.TypeFor[jitShared](),
 		reflect.TypeFor[jitRegRun](),
 		reflect.TypeFor[jitCmpCache](),
+		reflect.TypeFor[jitCmpOperand](),
+		reflect.TypeFor[dateObject](),
 		reflect.TypeFor[jitBridgeEntry](),
 	)
 	nativeLayoutJITConsts = map[string]uint64{
@@ -30,5 +32,11 @@ func init() {
 		// A call site's count's note of a call in tail position met deep
 		// in the stack (jit_freq.go).
 		"jitCountDeep": jitCountDeep,
+		// What an operand of a comparison or an operator converts by
+		// (jitCmpWay).
+		"jitCmpValueOf":     uint64(jitCmpValueOf),
+		"jitCmpToPrimitive": uint64(jitCmpToPrimitive),
+		"jitCmpDate":        uint64(jitCmpDate),
+		"jitCmpToString":    uint64(jitCmpToString),
 	}
 }

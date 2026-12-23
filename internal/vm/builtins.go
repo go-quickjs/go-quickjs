@@ -104,13 +104,13 @@ func (r *Runtime) initObjectBuiltins() {
 		return rt.call(fn, this, nil)
 	})
 
-	r.defMethod(p, "valueOf", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
+	r.jitRecordObjectValueOf(r.defMethod(p, "valueOf", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		o, err := rt.toObject(this)
 		if err != nil {
 			return Undefined, err
 		}
 		return Obj(o), nil
-	})
+	}))
 
 	var ctor *Object
 	ctor = r.newCtor("Object", 1, p, func(rt *Runtime, this Value, args []Value) (Value, error) {

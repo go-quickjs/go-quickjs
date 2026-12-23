@@ -129,6 +129,27 @@ func regHints(rc *bytecode.RegCode, p *ir.Program, h Hints, after bool) []int32 
 			// An operator that met an object (Hints' WholeOps): run whole,
 			// a string's addition among them -- append's too.
 			if host := regHostAt(rc, int(rpc)); host.Whole {
+				if form, ok := regOperates(rc.Code[rpc]); ok && !rc.Typed {
+					// An operator of two values, which it says and passes:
+					// an append's, or a prepend's, the string its register
+					// alone holds among them (Form).
+					host.Operate, host.Operator, host.Form, host.Left, host.Right = true, ir.Add, form, in.Left, in.Right
+					if in.Op == ir.Binary {
+						host.Operator = in.Operator
+					}
+				}
+				*in = host
+			}
+		case !after && (in.Op == ir.Unary || in.Op == ir.Update && !in.Postfix) && regHinted(h.WholeOps, rpc, steps) && regSoleOrigin(p, pc):
+			// An operator of one operand that met an object, made as one of
+			// two (ir.Form); x | 0 as itself.
+			host := regHostAt(rc, int(rpc))
+			if s := regOneForm(rc.Code[rpc]); !rc.Typed && host.Whole && (s != ir.FormNone || in.Operator == ir.Int32) {
+				o, k := ir.BitOr, 0.0
+				if s != ir.FormNone {
+					o, k = s.Pair()
+				}
+				host.Operate, host.Operator, host.Form, host.Left, host.Right = true, o, s, in.Left, number(k)
 				*in = host
 			}
 		case !after && in.Op == ir.Branch && regHinted(h.WholeOps, rpc, steps) &&
@@ -1720,6 +1741,17 @@ func (l *regLowering) lower(pc int) {
 		if a == b {
 			extra = -1
 		}
+		if l.metObject(pc) {
+			// An object's old value its routine's, a number, then the step.
+			form := ir.FormPostInc
+			if op == bytecode.RPostDec {
+				form = ir.FormPostDec
+			}
+			old := l.temp()
+			l.operate(ir.Mul, form, reg(b), number(1), old)
+			l.emit(ir.Instruction{Op: ir.Update, Operator: o, Left: ir.Slot(old), Dest: int(b), Extra: extra, Postfix: true, Generic: true}, false)
+			break
+		}
 		l.emit(ir.Instruction{Op: ir.Update, Operator: o, Left: reg(b), Dest: int(b), Extra: extra, Postfix: true}, false)
 	case bytecode.RUnary:
 		var o ir.Operator
@@ -2002,6 +2034,10 @@ func (l *regLowering) lower(pc int) {
 		case op == bytecode.RAddII32:
 			right = number(float64(w.SC()))
 		}
+		if l.metObject(pc) {
+			l.operate(o, ir.FormInt32, reg(b), right, int(a))
+			break
+		}
 		sum := l.temp()
 		l.emit(ir.Instruction{Op: ir.Binary, Operator: o, Left: reg(b), Right: right, Dest: sum}, false)
 		l.emit(ir.Instruction{Op: ir.Unary, Operator: ir.Int32, Left: ir.Slot(sum), Dest: int(a)}, false)
@@ -2266,7 +2302,7 @@ func regHostAt(rc *bytecode.RegCode, pc int) ir.Instruction {
 	if all || len(reads) > 4 || len(writes) > 1 {
 		return ir.Instruction{Op: ir.Host}
 	}
-	in := ir.Instruction{Op: ir.Host, Whole: true, Arith: regArith(rc.Code[pc]), Extra: len(reads), Dest: -1}
+	in := ir.Instruction{Op: ir.Host, Whole: true, Extra: len(reads), Dest: -1}
 	for i, r := range reads {
 		switch i {
 		case 0:
@@ -2300,21 +2336,72 @@ func (l *regLowering) addOrStep(w bytecode.RInstr, old int, v ir.Operand, sum in
 	}
 }
 
-// regArith reports whether w is an arithmetic, bitwise or shift operator
-// of two operands, whose objects a valueOf converts (ir.Instruction's
-// Arith).
-func regArith(w bytecode.RInstr) bool {
+// regOperates reports whether w is an arithmetic, bitwise or shift operator
+// of two operands and one result, nothing else of the instruction read or
+// written (ir.Instruction's Operate). An addition that appends to an
+// upvalue's string in place (RAddAppend) is not one.
+func regOperates(w bytecode.RInstr) (ir.Form, bool) {
 	switch w.Op() {
-	case bytecode.RAdd, bytecode.RSub, bytecode.RMul,
+	case bytecode.RAdd:
+		if w.X()&bytecode.RAddAppend != 0 {
+			return ir.FormAppend, true
+		}
+		return ir.FormNone, true
+	case bytecode.RAppend:
+		if w.X() == bytecode.RAppendPrefix {
+			return ir.FormPrepend, true
+		}
+		return ir.FormAppend, true
+	case bytecode.RSub, bytecode.RMul,
 		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr,
 		bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
 		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
-		return true
+		return ir.FormNone, true
 	case bytecode.RBin:
 		op := bytecode.Op(w.X())
-		return op == bytecode.OpDiv || op == bytecode.OpMod || op == bytecode.OpPow
+		return ir.FormNone, op == bytecode.OpDiv || op == bytecode.OpMod || op == bytecode.OpPow
 	}
-	return false
+	return ir.FormNone, false
+}
+
+// operate emits the operator o, of form, of register instruction pc on
+// left and right for its routine to make (ir.Instruction's Operate), its
+// answer to dest.
+func (l *regLowering) operate(o ir.Operator, form ir.Form, left, right ir.Operand, dest int) {
+	n := 1
+	if right.Slot >= 0 {
+		n = 2
+	}
+	l.emit(ir.Instruction{Op: ir.Host, Whole: true, Extra: n, Operate: true, Operator: o, Form: form, Left: left, Right: right, Dest: dest}, false)
+}
+
+// metObject reports whether the operator at register pc met an object
+// (Hints' WholeOps), in code native code makes operators for.
+func (l *regLowering) metObject(pc int) bool {
+	return !l.rc.Typed && regHinted(l.m.hints.WholeOps, uint32(pc), &l.hintSteps)
+}
+
+// regOneForm is the operator of one operand w is that converts it to a
+// number (ir.Form), if it is one.
+func regOneForm(w bytecode.RInstr) ir.Form {
+	switch w.Op() {
+	case bytecode.RInc:
+		return ir.FormInc
+	case bytecode.RDec:
+		return ir.FormDec
+	case bytecode.RUnary:
+		switch bytecode.Op(w.X()) {
+		case bytecode.OpNeg:
+			return ir.FormNeg
+		case bytecode.OpPos:
+			return ir.FormPos
+		case bytecode.OpBitNot:
+			return ir.FormNot
+		case bytecode.OpToNumeric:
+			return ir.FormNumeric
+		}
+	}
+	return ir.FormNone
 }
 
 // liveRegs fills p's Live (ir.Program's): for each instruction, the
@@ -2793,9 +2880,12 @@ func regAccessInto(rc *bytecode.RegCode, pc int, reads, writes []int) (r, w []in
 			writes = append(writes, a, a+1)
 		}
 	case bytecode.RGetPrivate, bytecode.RInstanceOf, bytecode.RInstanceOfNext, bytecode.RPrivateIn,
-		bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin,
+		bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RAddI32, bytecode.RSubI32,
 		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr:
 		r0, r1, wr = b, c, a
+	case bytecode.RPostInc, bytecode.RPostDec:
+		writes = append(writes, a)
+		r0, wr = b, b
 	case bytecode.RSetPrivate, bytecode.RDefineIndex, bytecode.RDefineGetterIndex, bytecode.RDefineSetterIndex,
 		bytecode.RClassGetterIndex, bytecode.RClassSetterIndex, bytecode.RClassIndex,
 		bytecode.RAddPrivateMethod, bytecode.RAddPrivateGetter, bytecode.RAddPrivateSetter,
@@ -2824,7 +2914,7 @@ func regAccessInto(rc *bytecode.RegCode, pc int, reads, writes []int) (r, w []in
 		r0, r1, wr = a, b, a
 	case bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
 		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI,
-		bytecode.RTypeof, bytecode.RUnary, bytecode.RYield, bytecode.RForOfStart, bytecode.RForInStart, bytecode.RIterRest:
+		bytecode.RInc, bytecode.RDec, bytecode.RAddII32, bytecode.RTypeof, bytecode.RUnary, bytecode.RYield, bytecode.RForOfStart, bytecode.RForInStart, bytecode.RIterRest:
 		r0, wr = b, a
 	case bytecode.RThrow, bytecode.RJBool, bytecode.RSetUpvalCheck:
 		r0 = a

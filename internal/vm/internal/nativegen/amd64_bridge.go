@@ -1799,9 +1799,18 @@ func (g *nativeGen) jitBack() {
 // sSaved. Anything else is the call of Go. Laid at the block's end.
 func (g *nativeGen) jitInline() {
 	a := g.a
-	fail := g.jitInFailL
 	a.Align(16)
 	a.Bind(g.jitInlineL)
+	g.inlinedFrames(g.jitInFailL)
+	a.Jmp(g.jitInlineBackL)
+}
+
+// inlinedFrames is jitInline's check, and the native comparison's
+// (cmpConvert): the count of the inlined frames the call whose state is R8
+// is made from in the scratch's sSaved, or fail. It uses RAX, RCX, RDX and
+// R11.
+func (g *nativeGen) inlinedFrames(fail Label) {
+	a := g.a
 	a.Load(RCX, RDI, abi.OffCallState)
 	a.Op(Test, RCX, RCX, true)
 	a.Jcc(CondE, fail)
@@ -1823,7 +1832,6 @@ func (g *nativeGen) jitInline() {
 	a.CmpMem(R11, RDX, int32(unsafe.Offsetof(abi.ExitInline{}.PC)), true)
 	a.Jcc(CondNE, fail)
 	a.Store(R10, scr(sSaved), RAX)
-	a.Jmp(g.jitInlineBackL)
 }
 
 // bridgeAMD64 lays the feedback variant's bridge routines in its block

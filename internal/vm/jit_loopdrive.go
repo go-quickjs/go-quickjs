@@ -240,12 +240,13 @@ func (r *Runtime) JITLoopRunsBy() map[string]uint64 {
 
 // jitNeedsLoop reports whether code whose calls of Go are calls makes one
 // the handlers may make on a native loop's context: a call of a function
-// or a method (jitIn's, abi.GoCallMethod or plainer) or a comparison that
-// may run script (jitCompare's, abi.GoCallCompare).
+// or a method (jitIn's, abi.GoCallMethod or plainer) or a comparison or an
+// operator that may run script (jitCompare's, abi.GoCallCompare and
+// GoCallOperate).
 func jitNeedsLoop(calls []*abi.GoCallState) bool {
 	for _, st := range calls {
 		kind := st.Op >> abi.GoOpKindShift & 0xff
-		if uint8(st.Op) == uint8(ssa.GoCall) && kind <= abi.GoCallMethod || kind == abi.GoCallCompare {
+		if uint8(st.Op) == uint8(ssa.GoCall) && kind <= abi.GoCallMethod || kind == abi.GoCallCompare || kind == abi.GoCallOperate {
 			return true
 		}
 	}

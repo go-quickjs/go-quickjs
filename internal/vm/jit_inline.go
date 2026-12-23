@@ -327,7 +327,13 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			}
 		} else {
 			var next int
-			next, _, err = r.regFinishCall(f, x.cl.reg, x.wb, x.pc, v, err)
+			if k == n-1 && answer.whole {
+				// An operator's or a comparison's routine's answer, or
+				// what its operands' conversion threw (jitInlineOperated).
+				next, _, err = r.regFinishWhole(x.wb, answer)
+			} else {
+				next, _, err = r.regFinishCall(f, x.cl.reg, x.wb, x.pc, v, err)
+			}
 			if err == nil {
 				v, err = r.runRegFor(f, x.cl.reg, next)
 			}
@@ -485,12 +491,13 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		str := r.jitRegStringAddSeen(l, c, x.wb, pc)
 		// A loose equality of an object and a primitive, or a relational
 		// comparison of an object, learned as at the callee's own host exit
-		// (jitRegCompareSeen): Go compares it whole
-		// from the next lowering on, in the callee's own frame, which the
-		// code compiled again calls rather than inlines (ssa's InlineCalls).
+		// (jitRegCompareSeen): from the next lowering on its routine
+		// compares it, called from the inlined frame (ssa's wholeAt).
 		// Not learned, isEOF(x)'s x == EOF inlined had left native code at
 		// each call.
 		str = r.jitRegCompareSeen(l, x.cl, c, x.wb, pc) || str
+		// An operator that met an object, whose conversion may run script.
+		str = r.jitRegObjectArithSeen(l, c, x.wb, pc) || str
 		// An operator whose operands met what the callee's lattice had not
 		// (ssa.OperandFeedback), learned before Go makes it.
 		widened := r.jitLatticeWiden(x.cl, c, x.wb, pc)
@@ -836,7 +843,9 @@ func (r *Runtime) jitRegPopShown(frames []*frame, n int) []*frame {
 // inlined callee (abi.GoCallState's Inline) is a call of a function the
 // code makes from the inlined frame (ssa's frameCall), at a callee with no
 // code native callers call or none of the call's functions: a plain call,
-// a method's, a construction, whose state the call wrote (abi.Context's
+// a method's, a construction; or of an operator's or a comparison's
+// routine, whose operands' conversions may call one (ssa's operates) --
+// whose state the call wrote (abi.Context's
 // CallState), describing the frames it is made from, the innermost the
 // callee's.
 func jitGoFrameCall(ctx *abi.Context) bool {
@@ -845,7 +854,7 @@ func jitGoFrameCall(ctx *abi.Context) bool {
 		return false
 	}
 	switch ctx.GoOp >> abi.GoOpKindShift & 0xff {
-	case 0, abi.GoCallMethod, abi.GoCallNew:
+	case 0, abi.GoCallMethod, abi.GoCallNew, abi.GoCallOperate, abi.GoCallCompare:
 	default:
 		return false
 	}
@@ -871,6 +880,9 @@ func jitGoFrameCall(ctx *abi.Context) bool {
 func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) bool {
 	s := r.jit
 	st := jitGoCallState(ctx)
+	if jitGoStaged(ctx.GoOp) {
+		return r.jitRegOperatedInlined(ctx, idx, run)
+	}
 	ins, _ := jit.CallInlines(ctx)
 	in := jitInlineClosure(&ins[len(ins)-1])
 	if in == nil || in.reg == nil {

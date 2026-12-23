@@ -213,7 +213,7 @@ func (f *jitRegFeedback) Operands(pc int) (ssa.Operands, bool) {
 // that a lowering takes as hints, as exits and the interpreter's marks
 // had taught them: an addition that met a string, Go's addition
 // (StringAdds, which an append to an upvalue makes in place); an operator
-// that met an object, run whole by Go (WholeOps, as jitRegObjectArithSeen
+// that met an object, made by its routine (WholeOps, as jitRegObjectArithSeen
 // learns at a host exit). The hints only grow, and a lowering made before
 // they grew is made again (regLowering).
 func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8, steps *int) {
@@ -243,8 +243,13 @@ func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8, ste
 				jitHintAppend(&h.StringAdds, &seenAdds, n, int32(rpc), steps)
 			}
 		}
-		switch rc.Code[rpc].Op() {
-		case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin,
+		switch w := rc.Code[rpc]; w.Op() {
+		case bytecode.RUnary:
+			if k&uint8(abi.OperandOther) != 0 && regUnaryConverts(w) {
+				jitHintAppend(&h.WholeOps, &seenWhole, n, int32(rpc), steps)
+			}
+		case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RInc, bytecode.RDec,
+			bytecode.RPostInc, bytecode.RPostDec, bytecode.RAddI32, bytecode.RSubI32, bytecode.RAddII32,
 			bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr,
 			bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
 			bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:

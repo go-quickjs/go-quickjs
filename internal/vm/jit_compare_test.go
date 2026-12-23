@@ -111,8 +111,8 @@ func TestJITCompareNative(t *testing.T) {
 			}
 			rounds = append(rounds, "(function () { try { return throwsOut(200) } catch (e) { return e.message } })()")
 			r := jitAgreesForTest(t, compareNativeSetup, rounds...)
-			made, calls, given := r.JITCompareCounts()
-			t.Logf("comparisons made natively %d, calls %d, native contexts given %d; routines' calls of Go %d", made, calls, given, r.jit.goStub)
+			made, calls, plain := r.JITCompareCounts()
+			t.Logf("comparisons made natively %d, calls %d, by Go with no frame %d; routines' calls of Go %d", made, calls, plain, r.jit.goStub)
 			if r.jitInOn() && (made == 0 || calls == 0) {
 				t.Errorf("comparisons made natively %d, calls %d", made, calls)
 			}
@@ -484,7 +484,7 @@ var fns = (function () {
 						t.Errorf("%s: %d of %d collections freed the operand still to be converted", fn, lost, met)
 					}
 				}
-				if _, calls, _ := r.JITCompareCounts(); tier == "optimized" && strings.ContainsAny(op, "<>") && len(strings.Trim(op, "=")) == 1 && r.jitInOn() && calls == 0 {
+				if _, calls, _ := r.JITCompareCounts(); tier == "optimized" && r.jitInOn() && calls == 0 {
 					t.Error("no method called by the native routine")
 				}
 			})

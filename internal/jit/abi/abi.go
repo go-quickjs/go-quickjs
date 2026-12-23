@@ -1059,8 +1059,9 @@ const InSaveWords = 32
 // Go makes frames, the next free context, the stack's top, the native
 // context's level of its loop and the contexts' generation; InDepth, the
 // frame depth of the level's frame; InRunAt, the run's root context past
-// one; InLive, a call that came by JITInFast; InCmpSt and InCmpStage,
-// a native comparison's description and its stage; and InFramed, that the
+// one; InLive, a call that came by JITInFast; InCmpSt, InCmpStage and
+// InCmpWay, a native comparison's description, its stage and the method
+// the stage called (the VM's jitCmpWay); and InFramed, that the
 // level's frame -- one the bridge entered -- has no Go frame yet, which Go
 // makes where it reads one (the VM's jitInMakeFrames), the native context
 // counting it made while the call is under way; and InSnap, that the call
@@ -1084,6 +1085,7 @@ type InWords struct {
 	InDepth0, InDepth, InLazy0, InTop0     uintptr
 	InBaseTop, InJitCtx, InShared, InRunAt uintptr
 	InLive, InCmpSt, InCmpStage, InFramed  uintptr
+	InCmpWay                               uintptr
 	InSnap, InLinkRet, InLinkFail          uintptr
 	// InLevel holds the words of the level a call into the handlers is
 	// made from (the VM's jitIn, its native Call, linkIn and linkTail)
@@ -1310,11 +1312,11 @@ type GoCallState struct {
 	Op, Keep  uint64
 	PC, Depth uint32
 	SetsPC    bool
-	// Room, for a comparison's routine (GoStubCompare), is how many frames
-	// past the level's own the frames of a conversion it answers with none
-	// may be, for the routine to ask whether they are within the frame
-	// limit; 0 where the code's start has asked, once for the level
-	// (ssa.Func's FrameLevels).
+	// Room, for an operator's or a comparison's routine (GoStubCompare),
+	// is how many frames past the level's own the frames of a conversion
+	// it answers with none may be, for the routine to ask whether they are
+	// within the frame limit; 0 where the code's start has asked, once for
+	// the level (ssa.Func's FrameLevels).
 	Room  uint8
 	Fail  int32
 	Catch int32
@@ -1363,7 +1365,8 @@ type GoCallState struct {
 	// here, and the code passes no operand for it. LeafForm is the VM's
 	// own: what it made of the call at its first, which it keeps here for
 	// the calls after -- a leaf's form, or, for a comparison
-	// (GoCallCompare), its caches, which the VM's native comparison reads.
+	// or an operator's (GoCallCompare, GoCallOperate), its caches, which
+	// the VM's native routine of both reads.
 	Leaf     uintptr
 	LeafForm unsafe.Pointer
 	// Give, for a leaf's call of a RegExp literal's RegExp that nothing
@@ -2272,6 +2275,7 @@ var (
 	OffInLive      = int32(unsafe.Offsetof(InWords{}.InLive))
 	OffInCmpSt     = int32(unsafe.Offsetof(InWords{}.InCmpSt))
 	OffInCmpStage  = int32(unsafe.Offsetof(InWords{}.InCmpStage))
+	OffInCmpWay    = int32(unsafe.Offsetof(InWords{}.InCmpWay))
 	OffInFramed    = int32(unsafe.Offsetof(InWords{}.InFramed))
 	OffInSnap      = int32(unsafe.Offsetof(InWords{}.InSnap))
 	OffInLinkRet   = int32(unsafe.Offsetof(InWords{}.InLinkRet))
@@ -3016,7 +3020,10 @@ const NumberLimit = 0xFFF8000000000000
 // the iterator protocol on it, the result as GoCallStep's; or a branch's
 // comparison Go makes whole (GoCallCompare, ssa.CallSite's Compare) of its
 // two operands, its ir.Operator in the high half (GoOpIndexShift), its
-// result a boolean.
+// result a boolean; or an arithmetic, bitwise or shift operator of which an
+// operand was an object (GoCallOperate, ssa.CallSite's Operate), its two
+// operands -- an immediate among them -- and its operator as a
+// comparison's.
 // GoClosurePool is the kind of a closure's (ssa.GoClosure) whose native
 // code takes it from a pool, the pool's address the first operand's
 // pointer word: Go makes it, as it makes any, and fills the pool again if
@@ -3031,15 +3038,14 @@ const (
 	GoOpArgcShift  = 8
 	GoOpKindShift  = 16
 	GoOpIndexShift = 32
+	// GoOpFormShift is where an operator's (GoCallOperate) ir.Form is,
+	// past its ir.Operator.
+	GoOpFormShift = GoOpIndexShift + 8
 	// GoOpOwned is the bit in an addition's word (ssa.GoAdd) that says its
 	// result may be grown in place (ssa.CallSite's Owned).
 	GoOpOwned = 1 << GoOpIndexShift
 	// GoOpPrefix selects the right operand of an owned addition.
 	GoOpPrefix = 2 << GoOpIndexShift
-	// GoOpArith is the bit in the word of an instruction run whole
-	// (GoCallWhole) that says it is an arithmetic, bitwise or shift
-	// operator (ssa.CallSite's Arith).
-	GoOpArith = 1 << GoOpIndexShift
 	// GoOpWindow is the bit in a call's word, of a function, plain or a
 	// method's, or of a construction, that says its operands are not in
 	// GoArgs but in the callee's window past the VM's stack's top, where
@@ -3068,6 +3074,7 @@ const (
 	GoCallWhole      = 15
 	GoCallStepResult = 16
 	GoCallCompare    = 17
+	GoCallOperate    = 18
 	GoClosurePool    = 1
 )
 
@@ -3102,7 +3109,8 @@ const (
 // GoStubSet), a for...of's cursor (GoCallForOf, GoStubForOf), a
 // destructuring's rest (GoCallRest, GoStubRest), a loop's step
 // (GoCallStep, GoStubStep), a for...in's cursor (GoCallForIn, GoStubForIn),
-// a branch's comparison Go makes whole (GoCallCompare, GoStubCompare),
+// a branch's comparison Go makes whole and an operator that met an object
+// (GoCallCompare, GoCallOperate, GoStubCompare),
 // each made with its frame where it cannot be without.
 type GoStub int
 

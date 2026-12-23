@@ -92,6 +92,10 @@ func (p *Program) Validate() error {
 				// a property's read among them, which the builder makes
 				// committing nothing or not at all (regexp_lit's call).
 				continue
+			case in.Op == Host && !alone && p.WholeAlone(pc):
+				// An operator's routine that gives a postfix's old value,
+				// whose step, the rest of the expansion, never leaves
+				// (FormPostInc).
 			case in.Op == Host && !alone:
 				// Go runs the whole register instruction.
 				return fmt.Errorf("jit IR: pc %d: a host operation in an expansion", pc)

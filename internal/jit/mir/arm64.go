@@ -13301,6 +13301,12 @@ func (c *a64Compiler) goCallOp(v *ssa.Value, op uint64, saving bool) {
 
 // goCallWritten is amd64's.
 func (c *a64Compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
+	if framesOperator(v) {
+		cs, recs := c.callState(v, v.State, 0, 0, 0, -1)
+		c.callRecords(v, recs)
+		c.movImm(a64A, uint64(uintptr(unsafe.Pointer(cs))))
+		c.a.Store(a64Ctx, abi.OffCallState, a64A)
+	}
 	st, _ := c.goState(op, v.Index, v, nil)
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	c.goCatch = c.catchStub(v)

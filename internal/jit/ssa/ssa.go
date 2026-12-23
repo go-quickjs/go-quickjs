@@ -1748,7 +1748,8 @@ type Func struct {
 	// takes its loops' slots (LoopsEnd), its callees' frames past them.
 	HomesEnd int
 	// InlineCallsEnd is the slot past the inlined frames native calls of
-	// functions are made from (the builder's frameCall): the frame takes
+	// functions are made from (the builder's frameCall), or an operator's
+	// routine is called from (operatedFrom): the frame takes
 	// them too, so that such a call's callee's window, at the VM's
 	// stack's top, is past the slots Go writes their frames to. 0 for
 	// none.
@@ -1760,8 +1761,8 @@ type Func struct {
 	// FrameRoom is the room in slots past the operands' first that the
 	// code's exits write the inlined frames and the loops' slots to, and
 	// FrameLevels the contexts past its own they make them in, and the
-	// frames of the conversions a comparison's routine answers with none
-	// (CallSite's Compare), which the code checks once, at its start
+	// frames of the conversions an operator's routine answers with none
+	// (CallSite's Operate, Compare), which the code checks once, at its start
 	// (roomAtStart): the VM keeps FrameRoom below the end of the stack
 	// native calls check their room against, and checks both where it
 	// enters the code elsewhere. 0 for code that checks them where they are

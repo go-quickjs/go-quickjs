@@ -591,8 +591,9 @@ func TestWeakMapDeleteLiveMicrobenchmark(t *testing.T) {
 }
 
 // The rows of sites that met numbers or BigInts of the int64 range alone
-// meeting others, and of sums and comparisons that met other values meeting
-// numbers alone, give Node's answers.
+// meeting others, of sums and comparisons that met other values meeting
+// numbers alone, and of operators and comparisons by each way an object
+// converts, give Node's answers.
 func TestStaleSiteMicrobenchmarks(t *testing.T) {
 	t.Parallel()
 	rt := quickjs.New()
@@ -612,6 +613,14 @@ func TestStaleSiteMicrobenchmarks(t *testing.T) {
 		{"stale_compares_bigint", "32"},
 		{"stale_compares_bigint_shared", "32"},
 		{"relational_objects", "268"},
+		{"operator_valueof_stores", "-16:32"},
+		{"operator_to_primitive", "16"},
+		{"operator_to_string", "abc96"},
+		{"operator_dates", "592053"},
+		{"operator_step_objects", "224:32"},
+		{"relational_to_primitive", "52"},
+		{"relational_to_string", "48"},
+		{"relational_dates", "48"},
 	} {
 		v, err := rt.Eval(tc.name + "(32) + ':' + global_res")
 		if want := "32:" + tc.res; err != nil || v.String() != want {

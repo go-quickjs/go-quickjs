@@ -160,6 +160,19 @@ func init() {
 					left = &s.inLeft[i]
 				}
 			}
+			if left != nil && (left.compare || left.operate) && in.InLevel[slices.Index(abi.InLevelWords[:], int32(unsafe.Offsetof(c.GoResume)))] != left.resume {
+				// A comparison's or an operator's, whose first operand's
+				// conversion was under way as the level was sent, and has
+				// returned since: the second's is, called at another place
+				// of the routine's than the one the sending found. jitBack
+				// wrote the refusal into the context as the first returned,
+				// and the second's call its In words from the context: the
+				// two agree, at the refusal.
+				if refusal := left.site + uintptr(int64((*abi.GoCallState)(nativePtr(&in.InCmpSt)).Fail)); c.GoSite != refusal {
+					fail(fmt.Sprintf("level %d, back from the conversion that sent it to its call's refusal, goes on at %#x in its context, not at the refusal %#x", jitLevelOf(c).Index(), c.GoSite, refusal))
+				}
+				left = nil
+			}
 			for i, off := range abi.InLevelWords {
 				got, want := in.InLevel[i], *(*uintptr)(unsafe.Add(unsafe.Pointer(c), off))
 				if left != nil && (off == int32(unsafe.Offsetof(c.GoResume)) || off == int32(unsafe.Offsetof(c.GoSite))) {

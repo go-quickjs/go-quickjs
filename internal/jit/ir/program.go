@@ -366,6 +366,53 @@ const (
 	Pow
 )
 
+// Form is what an operator run by its routine (Instruction's Operate)
+// makes beside, or in place of, the plain Operator of Left and Right. An
+// operator of one operand is made as one of two: its operand converts as
+// the left one of the other does, to a number under the same hint, and of a
+// number the other's answer is its own (Pair). Of anything else the two
+// differ -- a string adds, a BigInt and a number throw -- and Go makes the
+// operator itself.
+type Form uint8
+
+const (
+	FormNone    Form = iota
+	FormInc          // x + 1 of ToNumeric's x, ++'s
+	FormDec          // x - 1, --'s
+	FormNeg          // -x
+	FormPos          // +x
+	FormNot          // ~x
+	FormNumeric      // ToNumeric, a postfix step's old value
+	// FormPostInc and FormPostDec are x++'s and x--'s old value, a number:
+	// native code steps it after the call. Of a BigInt Go finishes the
+	// instruction.
+	FormPostInc
+	FormPostDec
+	// FormInt32 is the operator's answer | 0.
+	FormInt32
+	// FormAppend and FormPrepend are a + b where a, or b, may be a string
+	// its register alone holds, grown in place (StringAdd's Owned, Prefix).
+	FormAppend
+	FormPrepend
+)
+
+// Pair is the operator and the right operand that make s, of one operand,
+// of a number: x - -1, x - 1, x * -1, x ^ -1 and x * 1, -0 and NaN among
+// them.
+func (s Form) Pair() (Operator, float64) {
+	switch s {
+	case FormInc:
+		return Sub, -1
+	case FormDec:
+		return Sub, 1
+	case FormNeg:
+		return Mul, -1
+	case FormNot:
+		return BitXor, -1
+	}
+	return Mul, 1
+}
+
 // Instruction reads Left and Right and writes Dest (and Extra for paired
 // operations). StoreLoad stores Left into Dest before reading Right into
 // Extra, so aliased locals match bytecode's sequential store/load behavior.
@@ -490,9 +537,16 @@ type Instruction struct {
 	// being the instruction's immediate, its result the comparison's,
 	// which the branch takes as its condition.
 	Whole bool
-	// Arith marks such a Host of an arithmetic, bitwise or shift operator
-	// (ssa.CallSite's Arith).
-	Arith bool
+	// Operate marks such a Host of an arithmetic, bitwise or shift operator
+	// whose native code passes the values of its operands, an immediate
+	// among them, to its routine (ssa.CallSite's Operate): Operator is the
+	// operator, Left and Right its operands, Right a literal past the
+	// registers Extra counts where it is the instruction's immediate, and
+	// Dest a scratch slot where a step of its expansion follows it
+	// (FormPostInc).
+	Operate bool
+	// Form is what an Operate makes beside its Operator, or in its place.
+	Form Form
 	// Generic marks a component of a register instruction's expansion
 	// (Program's Origin) that follows one that may have committed: it never
 	// leaves at its own state, which would run the instruction again from
@@ -627,7 +681,7 @@ func (in *Instruction) Writes() (int, int) {
 // compared whole -- a literal operand being the instruction's immediate, a
 // captured bound read into a scratch slot the instruction's own read (Program's
 // WholeAlone); ok is false for any other, or for a slot past the regs
-// registers.
+// registers, but an operator's result (Operate) in one, which is dest -1.
 func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, ok bool) {
 	// The operands' slots, -1 for a literal: no Operand copied, as Go asks
 	// at each such call.
@@ -658,7 +712,12 @@ func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, o
 		return reads, 0, -1, false
 	}
 	if dest >= regs {
-		return reads, 0, -1, false
+		if !in.Operate {
+			return reads, 0, -1, false
+		}
+		// A postfix's old value, for the step after it (FormPostInc): no
+		// register's.
+		dest = -1
 	}
 	k := 0
 	for _, slot := range slots[:n] {
@@ -689,7 +748,14 @@ func (in *Instruction) WholeOperands(regs int) (reads [4]int, n int, dest int, o
 // the register instruction reads itself and which commits nothing.
 func (p *Program) WholeAlone(pc int) bool {
 	o := p.Origin
-	if o == nil || pc < 0 || pc >= len(o) || pc+1 < len(o) && o[pc+1] == o[pc] {
+	if o == nil || pc < 0 || pc >= len(o) {
+		return false
+	}
+	if in := &p.Code[pc]; in.Operate && (in.Form == FormPostInc || in.Form == FormPostDec) {
+		// The step native code makes of the old value follows it.
+		return pc == 0 || o[pc-1] != o[pc]
+	}
+	if pc+1 < len(o) && o[pc+1] == o[pc] {
 		return false
 	}
 	if pc == 0 || o[pc-1] != o[pc] {

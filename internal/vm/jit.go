@@ -835,9 +835,15 @@ type jitRealmFields struct {
 	rx *jitRegExpRealm
 	// strSearchFn is String.prototype.search as the realm made it.
 	strSearchFn *Object
+	// objectValueOfFn is Object.prototype.valueOf as the realm made it,
+	// which tells an object that converts by no method of its own
+	// (chainConvertsPlain, jitCmpLearnOperand).
+	objectValueOfFn *Object
 }
 
 func (r *Runtime) jitRecordStrSearch(o *Object) { r.strSearchFn = o }
+
+func (r *Runtime) jitRecordObjectValueOf(o *Object) { r.objectValueOfFn = o }
 
 // jitPlainSlot is an address's bit in jitPlainSet.
 func jitPlainSlot(p uintptr) uint64 { return (uint64(p) >> 4) * 0x9e3779b97f4a7c15 >> 56 }
@@ -2019,10 +2025,11 @@ type jitState struct {
 	// that answered, which the comparison's call of Go takes in place of
 	// the operand's conversion (jitRegCompareMade). jitCmps and
 	// jitCmpCalls count the comparisons the routine made whole and the
-	// calls of script it made for them, counted natively
-	// (JITCompareCounts).
-	cmpResume            jitCmpResume
-	jitCmps, jitCmpCalls uint64
+	// calls of script it made for them, counted natively, and jitCmpPlain
+	// those Go made for it with no frame (jitGoStagedPlain;
+	// JITCompareCounts).
+	cmpResume                         jitCmpResume
+	jitCmps, jitCmpCalls, jitCmpPlain uint64
 	// jitInL is the level whose callee jitIn runs by the handlers, the
 	// address of its In words (an *abi.InWords), written natively (jitIn,
 	// jitBack), the one before it in them (InPrevL): the levels whose

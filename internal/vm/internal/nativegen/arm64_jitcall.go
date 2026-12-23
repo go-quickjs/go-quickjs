@@ -1,6 +1,8 @@
 package nativegen
 
 import (
+	"unsafe"
+
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
@@ -10,11 +12,11 @@ import (
 // Value, rK the level's context, rCtx its native context; on at cont with
 // x0 the level's context, as from jitBack; to leaf with r9 the callee's
 // register code and the flags of its kind's compare with regLeafArg; to
-// fail with rK the level's context.
-func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
+// getter with r9 it, r8 its closureCode and rD the cache site; to fail with
+// rK the level's context.
+func (g *armGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a := g.a
 	failN, plain, bridged, back := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.Store(rCtx, scr(sSaved), ZR)
 	a.Store(rCtx, scr(sV1), rC)
 	a.Load(r9, rC, 0)
 	g.cmpMem(r9, rCtx, ncObjBits)
@@ -47,6 +49,11 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.LoadU8(rD, r9, offRCLeaf)
 	a.CmpImm(rD, int64(regLeafArg), false)
 	a.BCond(HS, leaf)
+	a.Load(rT, r9, off("regCode.leafNative"))
+	a.Ubfx(rD, rT, 0, 16)
+	a.CmpImm(rD, int64(leafGetThis), false)
+	a.Ubfx(rD, rT, 16, 16)
+	a.BCond(EQ, getter)
 	a.LoadU8(rD, r9, off("regCode.callIn"))
 	a.Cbz(rD, fail, false)
 	a.LoadU8(rD, r8, ccRel(off("closureCode.asmTried")))
@@ -72,6 +79,7 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.BCond(HI, fail)
 	a.Load(rD, rK, abi.OffIn)
 	a.Load(rD, rD, abi.OffInDepth)
+	g.addMem(rD, rCtx, scr(sSaved))
 	g.cmpMem(rD, rS, offRtMaxFrames)
 	a.BCond(GE, fail)
 	g.cmpMemImm(rS, offRtInterrupt, 1)
@@ -98,7 +106,25 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 		a.Load(rC, rCtx, off("nativeCtx.jitL"))
 		a.AddImm(rC, rC, int64(s.recv), true)
 	})
-	a.Store(rCtx, scr(sArgc), ZR)
+	// Its argument, where it has a parameter for it, as amd64's.
+	noArg := a.NewLabel()
+	a.Load(rD, rCtx, off("nativeCtx.jitL"))
+	a.Load(rD, rD, abi.OffIn)
+	a.Load(rD, rD, s.way)
+	a.Ubfx(rD, rD, 0, 1)
+	a.Store(rCtx, scr(sArgc), rD)
+	a.Cbz(rD, noArg, true)
+	a.Load(r8, rCtx, scr(sRC))
+	a.LoadS32(rD, r8, offRCParams)
+	a.Cbz(rD, noArg, true)
+	g.jitCopy(2, func() {
+		a.Load(rC, rCtx, off("nativeCtx.jitL"))
+		a.Load(rC, rC, abi.OffIn)
+		a.Load(rC, rC, s.desc)
+		a.Load(rC, rC, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
+		a.AddImm(rC, rC, int64(s.arg), true)
+	})
+	a.Bind(noArg)
 	a.AddImm(rW, rCtx, int64(off("nativeCtx.jitE")+offECl), true)
 	a.Load(rC, rCtx, scr(sV0))
 	g.ptrTo()
@@ -113,7 +139,8 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 		a.AddImm(rC, rCtx, int64(off("nativeCtx.jitE")), true)
 		a.Load(rS, rCtx, scr(sWin))
 		a.MovImm(r9, uint64(regCallEnter))
-		a.MovImm(rW, 0)
+		a.Load(rW, rCtx, scr(sArgc))
+		a.ShiftImm(Lsl, rW, rW, 8, true)
 	}
 	// A function whose calls go to the JIT, as amd64's: by the bridge, or
 	// in place, or Go's.
@@ -125,6 +152,10 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	cc()
 	a.LoadU8(rD, r8, offCCJITEnters)
 	a.Cbz(rD, plain, false)
+	// A leaf's calls have no bridge, as amd64's.
+	a.Load(rD, rCtx, scr(sRC))
+	a.LoadU8(rD, rD, offRCLeaf)
+	a.Cbnz(rD, plain, false)
 	inputs()
 	a.Adr(rK, back)
 	a.Load(rJ, rCtx, off("nativeCtx.bridge"))
@@ -133,18 +164,41 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	// 1 by the bridge; 2 in place (the check's inPlaceCheck); 0 Go's.
 	a.CmpImm(rD, 1, true)
 	a.BCond(EQ, bridged)
-	a.Cbz(rD, failN, true)
+	unlinked := a.NewLabel()
+	a.Cbz(rD, unlinked, true)
 	a.Load(r8, rCtx, off("nativeCtx.inPlace"))
 	a.Store(rCtx, off("nativeCtx.inPlace"), ZR)
 	a.CmpImm(r8, 1, true)
 	a.BCond(EQ, plain)
 	g.incMem(r8, 0, 1)
+	a.B(plain)
+	// Code the bridge has no link to: in place, as amd64's.
+	a.Bind(unlinked)
+	cc()
+	a.Load(rD, r8, ccRel(off("closureCode.jitReg")))
+	a.Cbz(rD, failN, true)
+	for _, f := range []string{"jitRegEntry.code", "jitRegEntry.life"} {
+		a.Load(rT, rD, off(f))
+		a.Cbz(rT, failN, true)
+	}
+	for _, f := range []string{"jitRegEntry.in", "jitRegEntry.osrAt"} {
+		a.Load(rT, rD, off(f))
+		a.Cbnz(rT, failN, true)
+	}
+	for _, f := range []string{"jitRegEntry.invalid", "jitRegEntry.frameOnly"} {
+		a.LoadU8(rT, rD, off(f))
+		a.Cbnz(rT, failN, false)
+	}
+	a.Load(rD, rD, off("jitRegEntry.life"))
+	a.LoadU8(rT, rD, off("jitEntry.reopt"))
+	a.Cbnz(rT, failN, false)
 	a.Bind(plain)
 	inputs()
 	g.jitting, g.entFast, g.callCount = true, true, s.count
 	g.enter(enterCall, failN)
 	a.Bind(bridged)
-	a.MovImm(rW, 0)
+	a.Load(rW, rCtx, scr(sArgc))
+	a.ShiftImm(Lsl, rW, rW, 8, true)
 	g.bridging = true
 	g.enter(enterCall, failN)
 	g.jitting, g.entFast, g.bridging, g.callCount = false, false, false, 0

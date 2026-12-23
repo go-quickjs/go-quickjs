@@ -33,10 +33,11 @@ const jitWholeArithSetup = `
 	}`
 
 // Arithmetic on an object -- s += o, d - o, o * 2 -- whose conversion runs
-// its valueOf, is a call of Go that runs the operator whole on the
-// register frame once an exit has shown the object (Hints' WholeOps), as
-// V8's code calls its Add, Subtract or Multiply builtin for feedback any,
-// native code going on after it. Each had left native code at every turn:
+// its valueOf, is made out of line once an exit has shown the object
+// (Hints' WholeOps), as V8's code calls its Add, Subtract or Multiply
+// builtin for feedback any, native code going on after it: by the native
+// routine of the comparison (jitCompare) where the answers are numbers,
+// else finished by Go. Each had left native code at every turn:
 // 64 exits, the loop finishing 66 runs in the interpreter, until the code
 // was entered no more. Each answer is the interpreter's, the conversions
 // in their order, with the collector marking too.
@@ -59,14 +60,14 @@ func TestJITArithmeticOnObjects(t *testing.T) {
 				}
 				for i := range 3 {
 					st, gcs := r.RegNativeStats(), jitCollectionsForTest(r)
+					made, _, plain := r.JITCompareCounts()
 					run(src)
 					after := r.RegNativeStats()
 					if hosts, ended := after.Hosts-st.Hosts, after.Interpreted-st.Interpreted; (hosts != 0 || ended != 0) && gcs == jitCollectionsForTest(r) {
 						t.Errorf("warm call %d of %s: %d exits to Go (%v), %d invocations finished in the interpreter", i, src, hosts, after.HostOps, ended)
 					}
-					if after.GoCalls == st.GoCalls {
-						// The conversions are Go's, from native code.
-						t.Errorf("warm call %d of %s made no call of Go: not native", i, src)
+					if now, _, left := r.JITCompareCounts(); after.GoCalls == st.GoCalls && now == made && left == plain {
+						t.Errorf("warm call %d of %s made no operator out of line: not native", i, src)
 					}
 				}
 			})

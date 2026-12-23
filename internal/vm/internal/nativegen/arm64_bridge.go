@@ -1454,8 +1454,14 @@ func (g *armGen) jitBack() {
 // jitInline is amd64's: r8 the call's state, rK the level's context.
 func (g *armGen) jitInline() {
 	a := g.a
-	fail := g.jitInFailL
 	a.Bind(g.jitInlineL)
+	g.inlinedFrames(g.jitInFailL)
+	a.B(g.jitInlineBackL)
+}
+
+// inlinedFrames is amd64's: it uses rC, rD, rS, rW and rT.
+func (g *armGen) inlinedFrames(fail Label) {
+	a := g.a
 	a.Load(rC, rK, abi.OffCallState)
 	a.Cbz(rC, fail, true)
 	a.LoadU16(rW, rC, int32(unsafe.Offsetof(abi.CallState{}.InlineN)))
@@ -1474,7 +1480,6 @@ func (g *armGen) jitInline() {
 	g.cmpMem(rS, rD, int32(unsafe.Offsetof(abi.ExitInline{}.PC)))
 	a.BCond(NE, fail)
 	a.Store(rCtx, scr(sSaved), rW)
-	a.B(g.jitInlineBackL)
 }
 
 // frameSlot puts in dst the address of the frame at depth-1, depth in

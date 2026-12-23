@@ -2641,11 +2641,14 @@ type CallSite struct {
 	// result the one it writes, the code going on after it, as V8's code
 	// calls a runtime function for what it has no code of.
 	Whole bool
-	// Arith, of a Whole call of Go, says the instruction is an arithmetic,
-	// bitwise or shift operator, of whose operands one was an object: Go
-	// makes it before it looks for the level that calls where the object's
-	// conversion runs nothing that needs one (abi.GoOpArith).
-	Arith bool
+	// Operate, of a Whole call of Go, is an arithmetic, bitwise or shift
+	// operator (Operator) of whose operands one was an object
+	// (ir.Instruction's Operate): of its two operands' values, an immediate
+	// among them, as a comparison's (Compare), whose routine makes it too.
+	// V8-like: V8's code calls its Add, Subtract and other builtins,
+	// native code that calls an object's valueOf itself; ours is one
+	// routine for all of them, which calls Go for what it does not make.
+	Operate bool
 	// Compare, of a call of Go (GoCall), is a branch's comparison Go makes
 	// whole (ir's Whole on a Branch) -- a relational one, or a loose
 	// equality (Operator) -- of its two operands, the left and the right,
@@ -2658,6 +2661,9 @@ type CallSite struct {
 	// every kind of call of Go, nor the register instruction's decoding.
 	Compare  bool
 	Operator ir.Operator
+	// Form is what an Operate makes beside its Operator, or in its place
+	// (ir.Form).
+	Form ir.Form
 	// StringSelf, of an operation Go makes (Instr) of one operand, says its
 	// result is the operand itself where that is a string -- a computed
 	// key's conversion, to_property_key -- which native code tests,
@@ -3332,14 +3338,14 @@ var goOperands = [GoTailTo + 1]operandUse{
 
 // callOperands is until when a call of s reads its operands. A native
 // call's (Go 0) are in its callee's frame or argument area, which the
-// collector scans, before the callee runs. A comparison's routine (Compare)
-// has the second operand still to convert, once the first one's valueOf has
-// returned.
+// collector scans, before the callee runs. An operator's or a comparison's
+// routine (Operate, Compare) has the second operand still to convert, or
+// both to work with, once the first one's valueOf has returned.
 func callOperands(s *CallSite) operandUse {
 	switch {
 	case s.Go == 0:
 		return operandsFirst
-	case s.Compare:
+	case s.Operate, s.Compare:
 		return operandsAfterScript
 	case int(s.Go) < len(goOperands):
 		return goOperands[s.Go]
@@ -3775,8 +3781,8 @@ func inlineCallsWith(p *ir.Program, f *Func) ([]int, bool) {
 			}
 		case ir.Jump, ir.Branch:
 			if in.Whole {
-				// A comparison Go compares whole, which an inlined frame
-				// leaves to Go at.
+				// A comparison Go compares whole, by its routine where the
+				// inlined frame may call it (the builder's nativeHost).
 				if f != nil {
 					calls = f.appendInt(calls, pc)
 				} else {
@@ -4536,12 +4542,13 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 // contexts' check had been made at every turn of the loop, and with no
 // FrameLevels Go had made no contexts at the entry: the first turn to take
 // the deepest inlined path left there. The frame of an operand's
-// conversion that a comparison's routine answers with no frame (CallSite's
-// Compare) is among the levels too: a level's depth is one while it lives,
-// so that the routine need not ask at each conversion whether that frame
-// is within the frame limit (abi.GoCallState's Room). Code that suspends,
-// a generator's or an async function's, whose resumptions native code
-// enters past its start (Func's GenEntry), keeps the checks where they are.
+// conversion that an operator's or a comparison's routine answers with no
+// frame (CallSite's Operate, Compare) is among the levels too: a level's
+// depth is one while it lives, so that the routine need not ask at each
+// conversion whether that frame is within the frame limit
+// (abi.GoCallState's Room). Code that suspends, a generator's or an async
+// function's, whose resumptions native code enters past its start (Func's
+// GenEntry), keeps the checks where they are.
 func (b *builder) roomAtStart() {
 	poll := b.startPoll
 	var entry *Block
@@ -4574,7 +4581,7 @@ func (b *builder) roomAtStart() {
 				if v.Op == OpCall {
 					if sites := v.Calls(); len(sites) > 0 {
 						hasCall = hasCall || sites[0].Go == 0
-						if sites[0].Compare {
+						if sites[0].Operate || sites[0].Compare {
 							converts = max(converts, 1+v.State.InlineDepth())
 						}
 					}
@@ -7648,6 +7655,15 @@ func frameCallable(s *CallSite) bool {
 		!s.Derived && s.Parent == 0 && s.Table == 0 && !s.Receiver && !s.Literal && !s.Step
 }
 
+// FrameDescribed reports whether a call of s made from an inlined frame
+// describes the frames it is made from (abi.CallState's Inlines), for Go
+// to make them while script the call runs is under way: a call of a
+// function (frameCallable), and an operator's or a comparison's routine,
+// which calls its operands' conversions (operates).
+func (s *CallSite) FrameDescribed() bool {
+	return frameCallable(s) || s.Operate || s.Compare
+}
+
 // inlineAsked is what the feedback gave for a call of the root's to
 // inline (Feedback's Inline), asked once while planning orders the calls
 // (plan): whether it gave a site.
@@ -9421,8 +9437,14 @@ func (b *builder) goConcat(blk *Block, in ir.Instruction, operand func(ir.Operan
 // nativeHost reports whether native code makes the host operation at pc
 // itself: an intrinsic call or instanceof the VM knows.
 func (b *builder) nativeHost(pc int) bool {
-	if in := b.p.Code[pc]; (in.Frame || in.Whole && in.Extra <= 4) && b.cur == b.root && b.goCalls() {
-		// Go's from native code (GoHost).
+	if in := &b.p.Code[pc]; (in.Frame || in.Whole && b.wholeAt(pc)) && b.cur == b.root && b.goCalls() {
+		// Go's from native code (GoHost, whole): one whole does not make
+		// ends its block, with nothing after it to read what it wrote.
+		return true
+	}
+	if b.cur != b.root && b.wholeAt(pc) {
+		// An operator's or a comparison's routine, called from an inlined
+		// frame.
 		return true
 	}
 	if b.awaitAt(pc) {
@@ -12581,7 +12603,14 @@ func (b *builder) instruction(blk *Block, pc int) {
 	case ir.Update:
 		old := operand(in.Left)
 		generic := b.generic(pc)
-		x := numeric(in.Left, generic, false)
+		var x *Value
+		if pc > 0 && b.p.Code[pc-1].Operate && b.p.Origin[pc-1] == b.p.Origin[pc] {
+			// The old value an operator's routine gave (ir.FormPostInc), a
+			// number: nothing to check, once it may have run script.
+			generic, x = false, f.newValue(blk, OpNumberF64, Float64, old)
+		} else {
+			x = numeric(in.Left, generic, false)
+		}
 		if generic || oddballs {
 			// A postfix's value is the old one's number: an oddball's too.
 			old = boxF(x)
@@ -14178,7 +14207,8 @@ func (b *builder) instruction(blk *Block, pc int) {
 
 // whole makes register code's instruction at pc, in, which the builder
 // leaves to Go, a call of Go that runs it whole on the register frame
-// (CallSite's Whole), at the root, where it is its origin's only
+// (CallSite's Whole), at the root -- an operator (CallSite's Operate), in
+// an inlined frame too (wholeAt) -- where it is its origin's only
 // instruction and its operands are its registers (ir.Instruction's
 // WholeOperands): its operands the registers it reads, its result the one
 // it writes, and native code goes on after it. What Go refuses, or what
@@ -14193,13 +14223,18 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 	reads, n, dest, _ := in.WholeOperands(p.Regs)
 	f := b.f
 	var site *CallSite
-	if sites := b.fb.NativeCalls(pc); len(sites) == 1 && sites[0].Whole && sites[0].Argc == n {
+	if in.Operate {
+		// Its operands', in an inlined frame past the root's registers,
+		// which WholeOperands counts by; the second may be an immediate.
+		reads[0], reads[1], dest = in.Left.Slot, in.Right.Slot, in.Dest
+		site = f.callSite(CallSite{Go: GoCall, Whole: true, Operate: true, Operator: in.Operator, Form: in.Form, Argc: 2, ThisSlot: -1})
+	} else if sites := b.fb.NativeCalls(pc); len(sites) == 1 && sites[0].Whole && sites[0].Argc == n {
 		// What native code makes of it itself first, as of the stack
 		// form's operation's site (CallSite's ArrayIter, Append, Copies,
 		// ObjectRest).
 		site = &sites[0]
 	} else {
-		site = f.callSite(CallSite{Go: GoCall, Whole: true, Arith: in.Arith, Argc: n, ThisSlot: -1})
+		site = f.callSite(CallSite{Go: GoCall, Whole: true, Argc: n, ThisSlot: -1})
 	}
 	if site.StringSelf && n == 1 && dest == reads[0] {
 		// A computed key's conversion of its own register (StringSelf): a
@@ -14207,14 +14242,25 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		b.wholeStringSelf(blk, pc, site, dest)
 		return true
 	}
-	args := f.refsOf(n)
+	if in.Operate && b.operatesStrings(pc, in) {
+		b.operateStrings(blk, pc, in, site, dest)
+		return true
+	}
+	args := f.refsOf(site.Argc)
 	for i := range args {
+		if in.Operate && reads[i] < 0 {
+			// The instruction's immediate.
+			v := f.newValue(blk, OpConst, Tagged)
+			v.Const = in.Right.Literal
+			args[i] = v
+			continue
+		}
 		args[i] = b.read(reads[i], blk)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
 	f.cache(call).Calls, call.Index = f.siteOf(site), f.Keeps
 	f.Keeps++
-	f.HostsLeft = append(f.HostsLeft, pc)
+	b.operatedFrom(pc)
 	if dest >= 0 {
 		cell := f.newValue(blk, OpCallCell, Source, call)
 		r := f.newValue(blk, OpKept, Tagged, cell, call)
@@ -14230,7 +14276,7 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 
 // wholeEqual is the condition of a branch Go compares whole (ir's Whole on
 // a Branch) -- a loose equality's, a relational comparison's -- at the
-// root, where an operand's conversion to a primitive may run script: a
+// root or in an inlined frame (wholeAt), where an operand's conversion to a primitive may run script: a
 // call of Go of the comparison of its two operands (CallSite's Compare),
 // the immediate or the bound read from its cell among them, its result
 // the comparison's, which the branch takes. What Go refuses, or what does
@@ -14242,7 +14288,7 @@ func (b *builder) wholeEqual(blk *Block, pc int, in ir.Instruction, operand func
 	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
 	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoCall, Whole: true, Compare: true, Operator: in.Operator, Argc: 2, ThisSlot: -1}), f.Keeps
 	f.Keeps++
-	f.HostsLeft = append(f.HostsLeft, pc)
+	b.operatedFrom(pc)
 	cell := f.newValue(blk, OpCallCell, Source, call)
 	r := f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
@@ -14283,16 +14329,127 @@ func (b *builder) wholeStringSelf(blk *Block, pc int, site *CallSite, reg int) {
 	}
 }
 
-// wholeAt reports whether whole makes the instruction at pc a call of Go
-// that runs it whole: at the root, its origin's only instruction, its
-// operands its register instruction's own.
-func (b *builder) wholeAt(pc int) bool {
-	p := b.p
-	if b.cur != b.root || !b.goCalls() || p.Origin == nil || pc+1 >= len(p.Code) || !p.WholeAlone(pc) {
+// operatesStrings reports whether the operator at pc, in (ir.Instruction's
+// Operate), met strings beside its objects, by the lattice or for want of
+// one, and converts them to numbers itself: one of a register and an immediate that is no
+// addition of theirs, nor a remainder or a power, whose native code leaves
+// where it is not exact.
+func (b *builder) operatesStrings(pc int, in ir.Instruction) bool {
+	if in.Right.Slot >= 0 || in.Left.Slot < 0 || in.Right.Literal.Kind != ir.Number {
 		return false
 	}
-	_, _, _, ok := p.Code[pc].WholeOperands(p.Regs)
+	switch in.Form {
+	case ir.FormAppend, ir.FormPrepend:
+		return false
+	}
+	switch in.Operator {
+	case ir.Add, ir.Mod, ir.Pow:
+		return false
+	}
+	fb := b.operandFB()
+	if fb == nil {
+		return false
+	}
+	k, ok := fb.Operands(pc)
+	return !ok || k&abi.OperandString != 0
+}
+
+// operateStrings is whole's call of the routine of site, the operator at pc
+// of a register and an immediate (operatesStrings), beside the native
+// conversion of a string (OpOddballF64), told by its word, whose digits
+// native code reads: the routine makes an object's conversion natively and
+// leaves a string's to Go, so that a site that met one object had called
+// Go for each of its strings.
+func (b *builder) operateStrings(blk *Block, pc int, in ir.Instruction, site *CallSite, dest int) {
+	f := b.f
+	x := b.read(in.Left.Slot, blk)
+	st := b.state(blk, pc)
+	is := f.newValue(blk, OpTypeIs, Bool, x)
+	is.Index, is.Aux, is.State = int(ir.TypeString), int(ir.HostExit), st
+	st.addUse()
+	str, other, _ := b.split(blk, is, true)
+
+	n := f.newValue(str, OpOddballF64, Float64, x)
+	n.Aux, n.State = int(ir.HostExit), st
+	st.addUse()
+	if b.goCalls() {
+		// Go's conversion of what is no plain number's digits (GoNumber).
+		n.Index = 1
+	}
+	box := func(v *Value) *Value { return f.newValue(str, OpBoxF64, Tagged, v) }
+	var r *Value
+	if in.Operator == ir.Mul && in.Right.Literal.Bits == math.Float64bits(1) {
+		// The number itself: +x, a step's old value.
+		r = box(n)
+	} else {
+		y := f.newValue(str, OpConstF64, Float64)
+		y.Const = in.Right.Literal
+		r = b.binary(str, in.Operator, n, y, box, nil)
+	}
+	if in.Form == ir.FormInt32 {
+		i := f.newValue(str, OpToInt32, Int32, r.Args[0])
+		r = box(f.newValue(str, OpI32ToF64, Float64, i))
+	}
+	b.assign(dest, str, r)
+
+	k := f.newValue(other, OpConst, Tagged)
+	k.Const = in.Right.Literal
+	call := f.newValue(other, OpCall, Tagged, x, k)
+	f.cache(call).Calls, call.Index = f.siteOf(site), f.Keeps
+	f.Keeps++
+	call.Aux, call.State = int(ir.HostExit), st
+	st.addUse()
+	b.operatedFrom(pc)
+	kept := f.newValue(other, OpCallCell, Source, call)
+	r = f.newValue(other, OpKept, Tagged, kept, call)
+	r.Shadow = kept
+	b.assign(dest, other, r)
+	// What it runs may assign a captured binding.
+	if b.hasCells() {
+		b.reloadAfterCall(other)
+	}
+}
+
+// wholeAt reports whether whole, or wholeEqual, makes the instruction at pc
+// a call of Go that runs it whole: at the root, its origin's only
+// instruction, its operands its register instruction's own. In an inlined
+// frame, whose registers Go does not have, an operator or a branch's
+// comparison alone (operates), which its routine makes of its operands'
+// values, where the frame may be made by Go while an operand's conversion
+// runs (frame's noCalls), as a call of a function made from it has it made
+// (frameCall).
+func (b *builder) wholeAt(pc int) bool {
+	p := b.p
+	if !b.goCalls() || p.Origin == nil || pc+1 >= len(p.Code) || !p.WholeAlone(pc) {
+		return false
+	}
+	in := &p.Code[pc]
+	if b.cur != b.root && (!operates(in) || b.cur.noCalls) {
+		return false
+	}
+	_, _, _, ok := in.WholeOperands(p.Regs)
 	return ok
+}
+
+// operates reports whether in is an operator (ir.Instruction's Operate) or
+// a branch's comparison (its Whole) that its routine makes
+// (abi.GoStubCompare) of its two operands' values: what Go too makes
+// without the frame's registers.
+func operates(in *ir.Instruction) bool {
+	return in.Operate || in.Op == ir.Branch && in.Whole
+}
+
+// operatedFrom notes a call at pc of an operator's or a comparison's
+// routine: at the root, among the operations the code leaves to Go
+// (Func's HostsLeft); from an inlined frame, the frame's slots, which Go
+// writes the frame to while an operand's conversion runs, as a call of a
+// function's from it (windowCall).
+func (b *builder) operatedFrom(pc int) {
+	if fr := b.cur; fr != b.root {
+		b.f.InlineCallsEnd = max(b.f.InlineCallsEnd, fr.base+fr.p.Locals+fr.p.StackSize)
+		return
+	}
+	b.f.HostsLeft = append(b.f.HostsLeft, pc)
 }
 
 // windowCall makes register code's call at pc, in (ir.Instruction's

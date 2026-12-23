@@ -154,6 +154,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 
 		"ClassObject":     uint64(ClassObject),
 		"ClassArray":      uint64(ClassArray),
+		"ClassDate":       uint64(ClassDate),
 		"ClassTypedArray": uint64(ClassTypedArray),
 		"ClassCursor":     uint64(ClassCursor),
 		"ClassGenerator":  uint64(ClassGenerator),

@@ -118,6 +118,41 @@ func (r *Runtime) now() float64 {
 	return float64(time.Now().UnixMilli())
 }
 
+// datePrototypeValueOf is Date.prototype.valueOf.
+func datePrototypeValueOf(rt *Runtime, this Value, args []Value) (Value, error) {
+	t, err := rt.dateValueOf(this, "Date.prototype.valueOf")
+	if err != nil {
+		return Undefined, err
+	}
+	return Float(t), nil
+}
+
+// dateToPrimitive is Date.prototype[Symbol.toPrimitive].
+func dateToPrimitive(rt *Runtime, this Value, args []Value) (Value, error) {
+	if !this.IsObject() {
+		return Undefined, rt.throwTypeError("Date[Symbol.toPrimitive] requires an object")
+	}
+	// The hint is compared as given rather than coerced: a String
+	// object holding "number" is not the hint "number".
+	h := arg(args, 0)
+	if !h.IsString() {
+		return Undefined, rt.throwTypeError(
+			"invalid hint for Date[Symbol.toPrimitive]")
+	}
+	var want hint
+	switch h.String().Go() {
+	case "number":
+		want = hintNumber
+	case "string", "default":
+		// Date is the only built-in whose default is string.
+		want = hintString
+	default:
+		return Undefined, rt.throwTypeError(
+			"invalid hint %q for Date[Symbol.toPrimitive]", h.String().Go())
+	}
+	return rt.ordinaryToPrimitive(this, want)
+}
+
 func (r *Runtime) initDateBuiltins() {
 	r.proto.date = newObject(r.proto.object, ClassObject)
 	p := r.proto.date
@@ -200,13 +235,7 @@ func (r *Runtime) initDateBuiltins() {
 		}
 		return Float(t), nil
 	})
-	r.defMethod(p, "valueOf", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		t, err := rt.dateValueOf(this, "Date.prototype.valueOf")
-		if err != nil {
-			return Undefined, err
-		}
-		return Float(t), nil
-	})
+	r.defMethod(p, "valueOf", 0, datePrototypeValueOf)
 	r.defMethod(p, "toTemporalInstant", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		t, err := rt.dateValueOf(this, "Date.prototype.toTemporalInstant")
 		if err != nil {
@@ -415,31 +444,7 @@ func (r *Runtime) initDateBuiltins() {
 
 	// Date is the only built-in whose default coercion hint is string, which
 	// is why `date + ""` concatenates but `date - 0` subtracts.
-	r.defSymbolMethod(p, r.wellKnown.toPrimitive, "[Symbol.toPrimitive]", 1,
-		func(rt *Runtime, this Value, args []Value) (Value, error) {
-			if !this.IsObject() {
-				return Undefined, rt.throwTypeError("Date[Symbol.toPrimitive] requires an object")
-			}
-			// The hint is compared as given rather than coerced: a String
-			// object holding "number" is not the hint "number".
-			h := arg(args, 0)
-			if !h.IsString() {
-				return Undefined, rt.throwTypeError(
-					"invalid hint for Date[Symbol.toPrimitive]")
-			}
-			var want hint
-			switch h.String().Go() {
-			case "number":
-				want = hintNumber
-			case "string", "default":
-				// Date is the only built-in whose default is string.
-				want = hintString
-			default:
-				return Undefined, rt.throwTypeError(
-					"invalid hint %q for Date[Symbol.toPrimitive]", h.String().Go())
-			}
-			return rt.ordinaryToPrimitive(this, want)
-		})
+	r.defSymbolMethod(p, r.wellKnown.toPrimitive, "[Symbol.toPrimitive]", 1, dateToPrimitive)
 	// The method is not writable, which is how a script can tell it apart from
 	// one a program installed.
 	if pd := p.getOwn(r.atoms.internSymbol(r.wellKnown.toPrimitive)); pd.ok() {

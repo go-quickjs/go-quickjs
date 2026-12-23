@@ -580,20 +580,53 @@ type jitInLeft struct {
 	pc           int
 	inline       bool
 	// compare is a comparison's (abi.GoCallCompare), a branch's, whose
-	// answer is where it goes.
-	compare bool
-	cell    *Value
-	v       Value
-	_       [0]func()
+	// answer is where it goes; operate an operator's (abi.GoCallOperate),
+	// whose answer is its register's.
+	compare, operate bool
+	// inC and inPC are, of either made from a callee the code inlined, its place
+	// there: the callee's code and its register pc.
+	inC  *regCode
+	inPC int
+	cell *Value
+	v    Value
+	_    [0]func()
 }
 
 // pending is l's answer as the exit of its call, of the level in context
 // idx, whose register code is c, takes it.
-func (l *jitInLeft) pending(idx int, c *regCode) jitGoPending {
+func (l *jitInLeft) pending(r *Runtime, idx int, c *regCode) jitGoPending {
+	if (l.compare || l.operate) && l.inline {
+		x := jitInlineOperated{pc: l.inPC, at: l.pc}
+		if x.w, x.operate, x.v = regAt(l.inC.code, l.inPC), l.operate, l.v; l.compare {
+			x.res = l.v.BoolValue()
+		}
+		return x.pending(r, idx)
+	}
 	if l.compare && l.pc < len(c.rc.Code) {
 		return jitComparePending(regAt(c.code, l.pc), l.pc, idx, l.v.BoolValue(), nil)
 	}
+	if l.operate && l.pc < len(c.rc.Code) {
+		return r.jitOperatorPending(regAt(c.code, l.pc), l.pc, idx, l.v, nil)
+	}
 	return jitGoPending{set: true, pc: l.pc, ctx: idx, v: l.v, inline: l.inline, step: true}
+}
+
+// jitLeftAt is the call of Go st describes, made by the level whose In words
+// are in, its operands' first at stack and its own call's state call, 0 for
+// none: staged a comparison's or an operator's (abi.GoCallCompare,
+// abi.GoCallOperate), whose operands' conversions the routine calls.
+func jitLeftAt(in *abi.InWords, st *abi.GoCallState, stack, call uintptr, staged bool) jitInLeft {
+	l := jitInLeft{in: in, pc: int(st.PC), inline: st.Inline != 0,
+		compare: staged && !jitGoOperates(st.Op), operate: staged && jitGoOperates(st.Op),
+		cell: (*Value)(unsafe.Add(nativePtr(&stack), uintptr(st.Keep)*unsafe.Sizeof(Value{})))}
+	if l.inline && call != 0 {
+		// The code's own call the frames are inlined at (jit.CallPC).
+		l.pc = int((*abi.CallState)(nativePtr(&call)).PC)
+	}
+	if l.inline && staged {
+		l.inC, l.inPC = (*closure)(nativePtr(&st.Inline)).reg, int(st.InlinePC)
+	}
+	return l
 }
 
 // jitInLeave sends the level of e's code whose In words are in, if it is
@@ -603,27 +636,23 @@ func (l *jitInLeft) pending(idx int, c *regCode) jitGoPending {
 // callee broke what the code depends on had gone on in it. Where the call
 // goes on is among the words of the level's its In words keep, which
 // jitBack writes back (abi.InWords' InLevel); its refusal's exit then
-// finishes the call with the answer (jitInAnswered). A comparison whose
-// operand's valueOf the handlers run (jitCompare) goes on with the rest of
-// the comparison, and to its refusal once that is answered.
+// finishes the call with the answer (jitInAnswered). A comparison or an
+// operator whose operand's valueOf the handlers run (jitCompare) goes on
+// with the rest of it, and to its refusal once that is answered.
 func (r *Runtime) jitInLeave(in *abi.InWords, e *jitRegEntry) {
 	s := r.jit
 	w := &in.InLevel
 	at := &w[0]
-	compare := in.InCmpStage != 0
-	if compare {
+	staged := in.InCmpStage != 0
+	if staged {
 		at = &in.InCmpSt
 	}
 	if *at == 0 || !e.code.Contains(w[2]) || slices.ContainsFunc(s.inLeft, func(l jitInLeft) bool { return l.in == in }) {
 		return
 	}
 	st := (*abi.GoCallState)(nativePtr(at))
-	l := jitInLeft{in: in, resume: w[1], site: w[2], pc: int(st.PC), inline: st.Inline != 0, compare: compare,
-		cell: (*Value)(unsafe.Add(nativePtr(&w[5]), uintptr(st.Keep)*unsafe.Sizeof(Value{})))}
-	if l.inline && w[7] != 0 {
-		// The code's own call the frames are inlined at (jit.CallPC).
-		l.pc = int((*abi.CallState)(nativePtr(&w[7])).PC)
-	}
+	l := jitLeftAt(in, st, w[5], w[7], staged)
+	l.resume, l.site = w[1], w[2]
 	s.inLeft = append(s.inLeft, l)
 	w[2] += uintptr(int64(st.Fail))
 	if w[1] == l.site {

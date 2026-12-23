@@ -57,6 +57,12 @@ const relWholeSetup = `
 		eqm = function (a) { var x = a[0]; if (x == m) return 1; return 2 };
 	})();`
 
+// relWholeApart has each call more callbacks than its call's feedback
+// holds, so that it inlines none: pair, called by its link, has code of its
+// own.
+const relWholeApart = `
+	[t => true, t => t, t => 1, t => !0, t => "t", t => [t]].forEach(function (cb) { each(nodes, cb) });`
+
 // A relational comparison's branch that met an object, whose operands'
 // conversion may run script, is compared whole by Go from native code once
 // learned (Hints' WholeOps), as a loose equality's is, native code going on
@@ -75,50 +81,74 @@ func TestJITRelationalComparedWhole(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, native := range []bool{true, false} {
-		t.Run(fmt.Sprint("native=", native), func(t *testing.T) {
-			t.Parallel()
-			nativeForTest(t, native)
-			regBothMarking(t, func(t *testing.T) {
-				both := jitBothForTest(t, relWholeSetup)
-				both.jit.SetJITReport(true)
-				const run = `pairs() * 100 + under([nodes[2]]) + under([nodes[9]]) * 10`
-				for range 30 {
-					both.agree(t, run)
-				}
-				before := both.jit.RegNativeStats()
-				for range 10 {
-					both.agree(t, run)
-				}
-				after := both.jit.RegNativeStats()
-				for _, op := range []string{"jnlt_upval", "jnge", "jngt_imm"} {
-					if n := after.HostOps[op] - before.HostOps[op]; n != 0 {
-						t.Errorf("%s left native code %d times once learned", op, n)
-					}
-				}
-				// pair's code compares the three whole, under's its one.
-				whole := map[string]int{}
-				for k, e := range both.jit.jit.regCache {
-					if fn := k.Value(); fn == nil || fn.Name != "pair" && fn.Name != "under" || e.invalid || e.p == nil {
-						continue
-					}
-					for _, in := range e.p.Code {
-						if in.Op == ir.Branch && in.Whole {
-							whole[k.Value().Name]++
-						}
-					}
-				}
-				if whole["pair"] != 3 || whole["under"] != 1 {
-					t.Errorf("code compares branches whole %v, want pair 3 and under 1", whole)
-				}
-				var ended uint64
-				for why, n := range after.Ended {
-					ended += n - before.Ended[why]
-				}
-				if ended != 0 {
-					t.Errorf("runs ended in the interpreter %d times once learned: %v", ended, after.Ended)
-				}
+		for _, apart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("native=%t/apart=%t", native, apart), func(t *testing.T) {
+				t.Parallel()
+				nativeForTest(t, native)
+				regBothMarking(t, func(t *testing.T) { relComparedWhole(t, apart) })
 			})
-		})
+		}
+	}
+}
+
+// relComparedWhole is TestJITRelationalComparedWhole of one mode: pair
+// inlined in each, or, apart, in code of its own.
+func relComparedWhole(t *testing.T, apart bool) {
+	src := relWholeSetup
+	if apart {
+		src += relWholeApart
+	}
+	both := jitBothForTest(t, src)
+	both.jit.SetJITReport(true)
+	const run = `pairs() * 100 + under([nodes[2]]) + under([nodes[9]]) * 10`
+	for range 30 {
+		both.agree(t, run)
+	}
+	before := both.jit.RegNativeStats()
+	made, _, _ := both.jit.JITCompareCounts()
+	for range 10 {
+		both.agree(t, run)
+	}
+	after := both.jit.RegNativeStats()
+	now, _, _ := both.jit.JITCompareCounts()
+	for _, op := range []string{"jnlt_upval", "jnge", "jngt_imm"} {
+		if n := after.HostOps[op] - before.HostOps[op]; n != 0 {
+			t.Errorf("%s left native code %d times once learned", op, n)
+		}
+	}
+	// under's code compares its one branch whole, and pair's its three,
+	// where it has code of its own.
+	whole := map[string]int{}
+	for k, e := range both.jit.jit.regCache {
+		if fn := k.Value(); fn == nil || fn.Name != "pair" && fn.Name != "under" || e.invalid || e.p == nil {
+			continue
+		}
+		for _, in := range e.p.Code {
+			if in.Op == ir.Branch && in.Whole {
+				whole[k.Value().Name]++
+			}
+		}
+	}
+	pair := 0
+	if apart {
+		pair = 3
+	}
+	if whole["pair"] != pair || whole["under"] != 1 {
+		t.Errorf("code compares branches whole %v, want pair %d and under 1", whole, pair)
+	}
+	// Inlined, pair's three are each's code's, made out of line by the native
+	// routine or a call of Go at 15 of the 16 nodes of each of a run's four
+	// turns (t == m ends the other). Its own code may be judged slow, for the
+	// calls of Go its conversions make, and some of its runs interpreted.
+	if n := now - made + after.GoCalls - before.GoCalls; !apart && n < 10*4*15*3 {
+		t.Errorf("ten runs made %d comparisons out of line, want pair's %d", n, 10*4*15*3)
+	}
+	var ended uint64
+	for why, n := range after.Ended {
+		ended += n - before.Ended[why]
+	}
+	if ended != 0 {
+		t.Errorf("runs ended in the interpreter %d times once learned: %v", ended, after.Ended)
 	}
 }
 

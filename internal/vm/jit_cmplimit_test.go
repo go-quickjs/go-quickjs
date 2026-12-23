@@ -8,17 +8,18 @@ import (
 	"testing"
 )
 
-// A conversion that a comparison's native routine answers with no frame, a
-// leaf valueOf from its code, counts as the frame it would have: at the
-// frame limit the comparison throws where the interpreter's does. The register interpreter calls each
+// A conversion that a comparison's or an operator's native routine answers
+// with no frame -- a leaf valueOf from its code, a Date's own two methods --
+// counts as the frames it would have: at the frame limit the operation
+// throws where the interpreter's does. The register interpreter calls each
 // function at the limit itself, where no native call goes, its recursion
 // down to each depth a function of its own, too cold to have code.
 //
 // The code's start asks once for all of its level's conversions, an inlined
 // callee's deeper (ssa's roomAtStart), and Go where it enters the code at a
 // loop's header (late's, whose operand is an object from its later turns
-// on); a generator's code, resumed past its start, asks at each comparison
-// (abi.GoCallState's Room). A start that refuses
+// on); a generator's and an async function's code, resumed past its start,
+// asks at each operation (abi.GoCallState's Room). A start that refuses
 // leaves to the interpreter, which goes on: skips, at the deepest, reaches
 // no comparison and answers.
 func TestJITCompareLeafAtFrameLimit(t *testing.T) {
@@ -29,14 +30,19 @@ func TestJITCompareLeafAtFrameLimit(t *testing.T) {
 	// The native routine's calls, which the native handlers alone make.
 	nativeForTest(t, true)
 	const src = `
-		const o = { valueOf() { return 3 } }
+		const o = { valueOf() { return 3 } }, d = new Date(3)
 		function compare(x, y) { return x < y ? 1 : 2 }
 		function inner(x, y) { return x < y ? 1 : 2 }
 		function inlined(x, y) { let s = 0; for (let i = 0; i < 3; i++) s += inner(x, y); return s }
 		function skips(x, y) { return y == 5 ? 7 : x < y }
 		function late(x, y) { let s = 0; for (let i = 0; i < 9000; i++) s += (i < 8000 ? i : x) < y ? 1 : 0; return s }
-		function* compares(x, y) { let s = 0; for (let i = 0; i < 2000; i++) s += x < y ? 1 : 0; yield s }
-		function generator(x, y) { return compares(x, y).next().value }`
+		function sum(x, y) { return x + y }
+		function minus(x, y) { return x - y }
+		function* minuses(x, y) { let s = 0; for (let i = 0; i < 2000; i++) s += x - y; yield s }
+		function generator(x, y) { return minuses(x, y).next().value }
+		let done
+		async function awaited(x, y) { let s = 0; for (let i = 0; i < 2000; i++) s += x - y; done = s }
+		function async(x, y) { done = "RangeError"; awaited(x, y); return done }`
 	const limit, first = 40, 32
 	for _, c := range []struct{ name, f, args, warm, want string }{
 		{"left", "compare", "o, 5", "for (let i = 0; i < 300; i++) compare(o, 5)", "1"},
@@ -44,7 +50,10 @@ func TestJITCompareLeafAtFrameLimit(t *testing.T) {
 		{"inlined", "inlined", "o, 5", "for (let i = 0; i < 300; i++) inlined(o, 5)", "3"},
 		{"not reached", "skips", "o, 5", "for (let i = 0; i < 300; i++) skips(o, i & 1 ? 5 : 1)", "7"},
 		{"loop entry", "late", "o, 5", "late(o, 5)", "1005"},
-		{"generator", "generator", "o, 5", "generator(o, 5)", "2000"},
+		{"operator", "sum", "o, 5", "for (let i = 0; i < 300; i++) sum(o, 5)", "8"},
+		{"date", "minus", "d, 5", "for (let i = 0; i < 300; i++) minus(d, 5)", "-2"},
+		{"generator", "generator", "d, 5", "generator(d, 5)", "-4000"},
+		{"async", "async", "d, 5", "async(d, 5)", "-4000"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -79,7 +88,7 @@ func TestJITCompareLeafAtFrameLimit(t *testing.T) {
 					native = native || made() != before
 				}
 				if jit && !native && c.f != "skips" {
-					t.Error("the native routine made no comparison past the recursion")
+					t.Error("the native routine made no operation past the recursion")
 				}
 				return got.String()
 			}

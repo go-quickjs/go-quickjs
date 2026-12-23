@@ -3163,6 +3163,9 @@ func (r *Runtime) jitGoUnpin(idx int) {
 // level of the code that made it: a run's own, or a native callee's
 // (jitRegGoCallNested), which Go finishes at its exit (jitRegLeft).
 type jitGoPending struct {
+	// Nothing compares two: no equality function made for it among vm's
+	// code (layouteq.txt).
+	_   [0]func()
 	set bool
 	pc  int
 	ctx int
@@ -3172,6 +3175,11 @@ type jitGoPending struct {
 	// at register pc next, v written to register reg, if not -1.
 	whole     bool
 	next, reg int
+	// post marks a postfix step's answer: old, its operand's old value,
+	// written to register oldReg before v.
+	post   bool
+	oldReg int
+	old    Value
 	// step marks v and err as what a loop's step's iterator's next, which
 	// native code called (regStepSites), returned or threw: the step's
 	// answer is made of them (jitRegStepCalled) once the frame is written.
@@ -3239,9 +3247,6 @@ func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
 // is due to be compiled again, or the runtime stopped, is left for Go to
 // finish at its exit (goPending).
 func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
-	if ctx.GoOp&(0xff<<abi.GoOpKindShift|abi.GoOpArith) == abi.GoCallWhole<<abi.GoOpKindShift|abi.GoOpArith && r.jitGoConvert(ctx) {
-		return true
-	}
 	s := r.jit
 	idx := int(jitLevelOf(ctx).Index())
 	if ctx.ViewOf == 0 && jitLevelOf(ctx).Live() == 0 && s.jitBridgedCtx(ctx) == nil && s.viewRunsUp == 0 &&

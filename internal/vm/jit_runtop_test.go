@@ -84,7 +84,7 @@ function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 func TestJITGoCallFromRunTakesItsKindsAlone(t *testing.T) {
 	t.Parallel()
 	r := jitRuntimeForTest(t, Config{JIT: true})
-	for _, kind := range []uint64{abi.GoCallForward, 18, 255} {
+	for _, kind := range []uint64{abi.GoCallForward, 19, 255} {
 		// Refused by its kind alone: the context names no level at all.
 		ctx := &abi.Context{GoOp: kind<<abi.GoOpKindShift | uint64(ssa.GoCall)}
 		if ok, handled := r.jitRegGoCallFromRun(ctx); ok || handled {

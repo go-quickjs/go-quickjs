@@ -1,6 +1,9 @@
 package nativegen
 
 import (
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
@@ -22,6 +25,14 @@ import (
 // callee's frame it goes on with the builtin's work from where it stood
 // (vm's jitInEnd, the builtin's stage).
 
+// leafGetThis is the low half of a regCode's leafNative for `return this.k`
+// (vm's regGetterLeaf), whose next is the get_prop's cache site.
+const leafGetThis = int32(bytecode.RGetProp) | int32(bytecode.LeafGetThis)<<8
+
+// jitCmpConst is one of vm's jitCmpWay, the methods an operand of a
+// comparison or an operator converts by.
+func jitCmpConst(name string) int32 { return int32(lay.konst(name)) }
+
 // jitCallSpec is what a builtin's native Call (jitCall) is given: the
 // level's In word holding the builtin's call's description (an
 // abi.GoCallState, which jitBack takes as a call of Go's: its keep cell,
@@ -31,6 +42,9 @@ import (
 // done), and the jitState's count of the calls it made.
 type jitCallSpec struct {
 	desc, recv, stage, stageAs, count int32
+	// way is the level's In word whose low bit says the function is given
+	// one argument, the Value at arg past the description's LeafForm.
+	way, arg int32
 	// check says the level's native context was only taken (jitTake):
 	// once the callee is found to need a frame (no leaf), the level is
 	// checked as jitIn checks one (jitLevel), taken again with its depth,
@@ -39,20 +53,22 @@ type jitCallSpec struct {
 }
 
 // jitCall is the native Call of the function whose Value RCX addresses,
-// RDI the level's context and R10 its native context: its this the
-// level's Value at s.recv, no arguments, its answer in the description's
+// RDI the level's context and R10 its native context, the scratch's
+// sSaved the inlined frames it is made from (inlinedFrames): its this the
+// level's Value at s.recv, no arguments or one (s.way), its answer in the description's
 // keep cell and on at cont, RDI the level's context, as from jitBack. Its
 // callee: a closure's function, not bound and with nothing only some
 // functions have, of this realm, with no typed code, whose register code a
 // call may enter as a frame (regCode's callIn), its typed code tried. A
 // leaf the handlers answer from its code (regCode's leaf of regLeafArg or
 // past) goes to leaf, R9 its register code and the flags of its kind's
-// compare with regLeafArg, nothing written. Anything refused goes to fail,
-// RDI the level's context, with nothing written that Go reads.
-func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
+// compare with regLeafArg, nothing written; one that is `return this.k` to
+// getter, R9 its register code, R8 its closureCode and RDX the get_prop's
+// cache site. Anything refused goes to fail, RDI the level's context, with
+// nothing written that Go reads.
+func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a := g.a
 	failN, plain, bridged, back := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.StoreImm(R10, scr(sSaved), 0)
 	a.Store(R10, scr(sV1), RCX)
 	a.Load(R9, RCX, 0)
 	a.CmpMem(R9, R10, ncObjBits, true)
@@ -88,6 +104,12 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.LoadU8(RDX, R9, offRCLeaf)
 	a.OpImm(Cmp, RDX, regLeafArg, false)
 	a.Jcc(CondAE, leaf)
+	a.Load(RDX, R9, off("regCode.leafNative"))
+	a.MovRR(R11, RDX)
+	a.OpImm(And, R11, 0xffff, false)
+	a.ShiftImm(Shr, RDX, 16, true)
+	a.OpImm(Cmp, R11, leafGetThis, false)
+	a.Jcc(CondE, getter)
 	a.LoadU8(RDX, R9, off("regCode.callIn"))
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, fail)
@@ -113,6 +135,7 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Jcc(CondA, fail)
 	a.Load(RDX, RDI, abi.OffIn)
 	a.Load(RDX, RDX, abi.OffInDepth)
+	a.AddMem(RDX, R10, scr(sSaved))
 	a.CmpMem(RDX, RSI, offRtMaxFrames, true)
 	a.Jcc(CondGE, fail)
 	a.CmpMemImm8(RSI, offRtInterrupt, 1)
@@ -140,7 +163,26 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 		a.Load(RCX, RDI, off("nativeCtx.jitL"))
 		a.Lea(RCX, RCX, s.recv)
 	})
+	// Its argument, where it has a parameter for it.
+	noArg := a.NewLabel()
 	a.StoreImm(RDI, scr(sArgc), 0)
+	a.Load(RAX, RDI, off("nativeCtx.jitL"))
+	a.Load(RAX, RAX, abi.OffIn)
+	a.TestMem8(RAX, s.way, 1)
+	a.Jcc(CondE, noArg)
+	a.StoreImm(RDI, scr(sArgc), 1)
+	a.Load(R8, RDI, scr(sRC))
+	a.LoadS32(RCX, R8, offRCParams)
+	a.Op(Test, RCX, RCX, false)
+	a.Jcc(CondE, noArg)
+	g.jitCopy(2, func() {
+		a.Load(RCX, RDI, off("nativeCtx.jitL"))
+		a.Load(RCX, RCX, abi.OffIn)
+		a.Load(RCX, RCX, s.desc)
+		a.Load(RCX, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
+		a.Lea(RCX, RCX, s.arg)
+	})
+	a.Bind(noArg)
 	// The entry the frame is made from, through the barrier.
 	a.Lea(RAX, RDI, off("nativeCtx.jitE")+offECl)
 	a.Load(RCX, RDI, scr(sV0))
@@ -151,11 +193,16 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.Load(RAX, RDI, off("nativeCtx.jitL"))
 	a.Load(RAX, RAX, abi.OffIn)
 	a.StoreImm(RAX, s.stage, s.stageAs)
+	// The argument count where a call's instruction keeps it, RAX.
+	argc := func() {
+		a.Load(RAX, RDI, scr(sArgc))
+		a.ShiftImm(Shl, RAX, 8, true)
+	}
 	inputs := func() {
 		a.Lea(RCX, RDI, off("nativeCtx.jitE"))
 		a.Load(RSI, RDI, scr(sWin))
 		a.MovImm(R9, uint64(regCallEnter))
-		a.Op(Xor, RAX, RAX, false)
+		argc()
 	}
 	// A function whose calls go to the JIT: its optimized code by the
 	// bridge where the bridge may; else in place, where Go would decline
@@ -171,6 +218,12 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	a.LoadU8(RDX, R8, offCCJITEnters)
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, plain)
+	// A leaf's calls have no bridge (vm's jitBridgeLink): in place, the few
+	// instructions it is.
+	a.Load(RDX, RDI, scr(sRC))
+	a.LoadU8(RDX, RDX, offRCLeaf)
+	a.Op(Test, RDX, RDX, false)
+	a.Jcc(CondNE, plain)
 	inputs()
 	a.LeaLabel(R8, back)
 	a.JmpMem(RDI, off("nativeCtx.bridge"))
@@ -180,19 +233,48 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	// address), as the call handlers' bridge counts it; 0 Go's.
 	a.OpImm(Cmp, RDX, 1, false)
 	a.Jcc(CondE, bridged)
+	unlinked := a.NewLabel()
 	a.Op(Test, RDX, RDX, false)
-	a.Jcc(CondE, failN)
+	a.Jcc(CondE, unlinked)
 	a.Load(R8, RDI, off("nativeCtx.inPlace"))
 	a.StoreImm(RDI, off("nativeCtx.inPlace"), 0)
 	a.OpImm(Cmp, R8, 1, true)
 	a.Jcc(CondE, plain)
 	a.IncMem(R8, 0)
+	a.Jmp(plain)
+	// Refused: of code the bridge has no link to -- its captured registers
+	// closed by its frame's end in Go, its new.target read (vm's
+	// jitBridgeLink) -- the function runs in place, by the handlers, where
+	// Go had entered its code at each call, twice an operator, for more
+	// than the interpreter spends on both. Code that is invalid, due to be
+	// compiled again or for a frame's loop alone, or none yet, is Go's,
+	// which compiles it.
+	a.Bind(unlinked)
+	cc()
+	a.Load(RDX, R8, ccRel(off("closureCode.jitReg")))
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondE, failN)
+	for _, f := range []string{"jitRegEntry.code", "jitRegEntry.life"} {
+		a.CmpMemImm8(RDX, off(f), 0)
+		a.Jcc(CondE, failN)
+	}
+	for _, f := range []string{"jitRegEntry.in", "jitRegEntry.osrAt"} {
+		a.CmpMemImm8(RDX, off(f), 0)
+		a.Jcc(CondNE, failN)
+	}
+	for _, f := range []string{"jitRegEntry.invalid", "jitRegEntry.frameOnly"} {
+		a.TestMem8(RDX, off(f), 0xff)
+		a.Jcc(CondNE, failN)
+	}
+	a.Load(RDX, RDX, off("jitRegEntry.life"))
+	a.TestMem8(RDX, off("jitEntry.reopt"), 0xff)
+	a.Jcc(CondNE, failN)
 	a.Bind(plain)
 	inputs()
 	g.jitting, g.entFast, g.callCount = true, true, s.count
 	g.enter(enterCall, failN)
 	a.Bind(bridged)
-	a.Op(Xor, RAX, RAX, false)
+	argc()
 	g.bridging = true
 	g.enter(enterCall, failN)
 	g.jitting, g.entFast, g.bridging, g.callCount = false, false, false, 0

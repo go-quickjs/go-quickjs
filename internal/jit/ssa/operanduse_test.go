@@ -21,11 +21,12 @@ func TestGoOpOperands(t *testing.T) {
 		{CallSite{}, operandsFirst},
 		{CallSite{Go: GoCall}, operandsFirst},
 		{CallSite{Go: GoCall, Whole: true}, operandsFirst},
+		{CallSite{Go: GoCall, Whole: true, Operate: true}, operandsAfterScript},
 		{CallSite{Go: GoCall, Whole: true, Compare: true}, operandsAfterScript},
 		{CallSite{Go: GoTailTo + 1}, operandsUnsaid},
 	} {
 		if got := callOperands(&c.site); got != c.want {
-			t.Errorf("a call of Go %d (compare %t) reads its operands until %d, want %d", c.site.Go, c.site.Compare, got, c.want)
+			t.Errorf("a call of Go %d (operate %t, compare %t) reads its operands until %d, want %d", c.site.Go, c.site.Operate, c.site.Compare, got, c.want)
 		}
 	}
 }

@@ -1229,15 +1229,6 @@ a callback the call runs may grow and move. A throw never enters
 the level at its record's second address: Go meets every throw of the
 frame `jitIn` made.
 
-When native code asks Go to run arithmetic whole, a read-only
-conversion can finish before Go looks for the level that asked or makes
-any of these frames (`jitGoConvert`). The run's stack top can still be
-below a callee.
-Go gives a pure `valueOf` its registers above both that top and the end
-of the callee's frame, including its record room (`jitLevelTop`), and
-restores the top even where the conversion gives up. The depth in the
-level's header decides whether there is room for the call.
-
 **The frames below the callee's, where Go reads them.** A run's own level
 has its frame, Go's; a native callee's level has none, nor have the
 levels between it and its run's, whose room holds what earlier frames
@@ -1375,32 +1366,55 @@ entry of a function.
 - **Where its frames leave for Go.** They are the loop's frames, as
   jitIn's callees' are; where Go ends the callee's frame (`jitInEnd`) it
   goes on with the builtin's work from where it stood, which the builtin
-  says in a word of the level's context (`jitCallSpec`'s stage,
-  `abi.Context`'s `InCmpStage`): a comparison's, its operand whose
-  `valueOf` was called (`jitInCompared`). A throw from the callee's frames
+  says in words of the level's context (`jitCallSpec`'s stage and way,
+  `abi.Context`'s `InCmpStage` and `InCmpWay`): a comparison's or an
+  operator's, its operand whose method was called and which method
+  (`jitInCompared`). A throw from the callee's frames
   always ends in Go there, as jitIn's do.
 
 **The comparison's builtin.** A branch's comparison that may run script
-(`abi.GoCallCompare`; internal/jit/README.md, "Calls of Go") is
-made by the feedback block's `jitCompare` where the level has a native
-context, as V8's optimized code calls its `LessThan` or `Equal` builtin,
-whose `ToPrimitive` calls `valueOf` through `Call`: an object operand's
-`valueOf` found by the comparison's caches (`jitCmpCache`, kept in its
-description's `LeafForm`: for each operand's position, where an object of
-a shape finds `Symbol.toPrimitive` -- nowhere, a chain's cell -- and where
-it finds `valueOf`, as a site's cache answers a read), called by the
-native Call; a number its answer, the operand's; two numbers compared,
-the boolean to the call's keep cell. What it does not make it leaves to
-Go (`jitCompareRestGo`) with what it did: the operands it made numbers,
-and, past a `valueOf` that answered anything else, that answer, which Go
-goes on from in place of that operand's conversion (`jitCmpApply`) --
-`valueOf` is never called twice. Go fills the caches at the comparisons
-it makes (`jitCmpLearn`).
-A leaf's answer is read from its code with no frame, but that frame is still
-counted against the frame limit, so that the RangeError comes where the
-interpreter's does. A level's depth is one while it lives, so the code asks
-once, at its start, for every conversion it may make (`roomAtStart`,
-`FrameLevels`), and Go where it enters the code elsewhere; the routine asks at
-each comparison (`cmpDeep`) only for code that cannot, a generator's, which is
-resumed past its start (`abi.GoCallState`'s `Room`).
-`JITCompareCounts` counts the comparisons the builtin made and its calls.
+(`abi.GoCallCompare`), and an operator whose site met an object
+(`abi.GoCallOperate`; internal/jit/README.md, "Calls of Go"), are made by the
+feedback block's `jitCompare` where the level has a native context, as V8's
+optimized code calls its `LessThan`, `Equal` or `Add` builtin, whose
+`ToPrimitive` calls the method through `Call`. It converts each object
+operand, in order, by the *way* its caches say objects of its shape convert
+(`jitCmpCache`, kept in the description's `LeafForm`; `jitCmpOperand` for
+each operand's position):
+
+- `valueOf` (`jitCmpValueOf`): a chain's cell says the object finds no
+  `Symbol.toPrimitive`, and a site's cache where it finds `valueOf`;
+- `Symbol.toPrimitive` (`jitCmpToPrimitive`): called with the operator's
+  hint, its one argument;
+- `toString` (`jitCmpToString`): no `Symbol.toPrimitive`, and `valueOf` the
+  realm's `Object.prototype.valueOf`, which answers the object;
+- a Date whose two methods are the realm's own, under the number hint
+  (`jitCmpDate`): its time value read from the object, no method called.
+
+The method is called by the native Call, or, a leaf -- a constant, a
+parameter, an own property of `this` -- answered from its code with no frame.
+Before it, a string on the left that an append grows in place (`String`'s
+`building`) is taken from the append, as `Runtime.add` takes it: the method
+may append to the binding the string was read from, and what was read shows
+nothing of that.
+A frame not made is still counted against the frame limit, so that the
+RangeError comes where the interpreter's does. A level's depth is one while it
+lives, so the code asks once, at its start, for every conversion it may make
+(`roomAtStart`, `FrameLevels`), and Go where it enters the code elsewhere; the
+routine asks at each operation (`cmpDeep`) only for code that cannot, a
+generator's or an async function's, which is resumed past its start
+(`abi.GoCallState`'s `Room`). Two numbers are compared, or computed with (`cmpArith`),
+the answer to the call's keep cell; a remainder, a power and anything but two
+numbers are left to Go.
+
+What it does not make it leaves to Go (`jitCompareRestGo`) with what it did:
+the operands it made numbers, and, past a method that answered anything else,
+that answer, which Go goes on from in place of that operand's conversion
+(`jitCmpApply`) -- no method is ever called twice. The answer made, Go asks
+whether the level's code is still valid, which a conversion may have broken;
+the level goes on in it, or leaves it at the call's refusal with the answer.
+Go fills the caches at the comparisons and operators it makes
+(`jitCmpLearn`).
+`JITCompareCounts` counts what the builtin made, its calls, and what Go
+finished for it with no frame (`jitGoStagedPlain`), as a string's addition of
+a converted object.

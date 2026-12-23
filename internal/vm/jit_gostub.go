@@ -3,8 +3,10 @@
 package vm
 
 import (
+	"reflect"
 	"unsafe"
 
+	"github.com/go-quickjs/go-intl/date"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/fdlibm"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -768,7 +770,7 @@ func jitCompareGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	if r.jitGoComparePlain(ctx) {
+	if r.jitGoStagedPlain(ctx, jitGoArg(ctx, 0), jitGoArg(ctx, 1)) {
 		return jitStubDone(ctx, st, back, true, rare)
 	}
 	made := r.jit.viewsMade
@@ -792,20 +794,35 @@ func jitCompareOp(op ir.Operator) bytecode.Op {
 	return bytecode.OpEq
 }
 
-// jitGoComparePlain makes a branch's comparison (jitCompareGo) where
-// neither operand converts by running script and nothing throws -- two
-// primitives that are no symbol nor BigInt, or a loose equality of no
-// object and a primitive other than null and undefined -- as GoCompare and
-// GoEqual compare theirs: its boolean to the call's keep cell. It reports
-// whether it made it; what it does not make it leaves to the frame's call,
-// untouched. A BigInt's comparison is the frame's call's, which marks the
-// site for it (regBigOf).
-func (r *Runtime) jitGoComparePlain(ctx *abi.Context) bool {
-	a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
+// jitGoStagedPlain makes the comparison or the operator ctx's call is
+// (jitGoStaged) of a and b, its operands as far as they are converted,
+// where that needs no frame of the code's: neither converts by running
+// script and nothing throws. It reports whether it made it, its answer in
+// the call's keep cell; what it does not make it leaves to the frame's
+// call, untouched. A BigInt's is the frame's call's, which marks the site
+// for it (regBigOf).
+func (r *Runtime) jitGoStagedPlain(ctx *abi.Context, a, b Value) bool {
 	if a.IsBigInt() || b.IsBigInt() {
 		return false
 	}
-	op := jitCompareOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
+	op := ir.Operator(ctx.GoOp >> abi.GoOpIndexShift)
+	made := false
+	if jitGoOperates(ctx.GoOp) {
+		made = r.jitGoOperatePlain(ctx, a, b)
+	} else {
+		made = r.jitGoComparePlain(ctx, jitCompareOp(op), a, b)
+	}
+	if made {
+		r.jit.jitCmpPlain++
+	}
+	return made
+}
+
+// jitGoComparePlain is jitGoStagedPlain of a branch's comparison op: of two
+// primitives that are no symbol, or a loose equality of no object and a
+// primitive other than null and undefined, as GoCompare and GoEqual compare
+// theirs.
+func (r *Runtime) jitGoComparePlain(ctx *abi.Context, op bytecode.Op, a, b Value) bool {
 	if op == bytecode.OpEq {
 		if a.IsObject() != b.IsObject() && !a.IsNullish() && !b.IsNullish() || a.IsSymbol() || b.IsSymbol() {
 			return false
@@ -826,88 +843,152 @@ func (r *Runtime) jitGoComparePlain(ctx *abi.Context) bool {
 // feedback block's routine (nativegen's jitCompare) rather than by Go, as
 // V8's optimized code calls its LessThan or Equal builtin, whose
 // ToPrimitive calls valueOf through the Call builtin on the same stack:
-// two numbers compared natively; an object operand's conversion by its
-// valueOf, read by the comparison's own caches (jitCmpCache) -- no
-// Symbol.toPrimitive on its chain, valueOf a function's -- and called by
-// the routine's native Call, a frame of the handlers' pushed past the
-// level's, as jitIn pushes a call's, returning into the routine; its
-// number result the operand's. What it does not make it leaves to Go here,
-// with what it did: the operands it converted to numbers in GoArgs, and,
-// where an operand's valueOf answered other than a number, that answer in
-// the call's keep cell (abi.Context's InCmpStage), which Go goes on from
-// (jitCompareRestGo, jitInEnd), never calling valueOf again.
+// two numbers compared natively; an object operand converted by the
+// function that converts it (jitCmpWay) -- Symbol.toPrimitive's, valueOf's,
+// or toString's where valueOf is Object.prototype's -- read by the
+// comparison's own caches (jitCmpCache) and called by the routine's native
+// Call, a frame of the handlers' pushed past the level's, as jitIn pushes a
+// call's, returning into the routine; its number result the operand's. What
+// it does not make it leaves to Go here, with what it did: the operands it
+// converted in GoArgs, and, where an operand's method answered other than a
+// number, that answer in the call's keep cell (abi.Context's InCmpStage),
+// which Go goes on from (jitCompareRestGo, jitInEnd), never calling the
+// method again -- on no frame where what is left runs no script and throws
+// nothing (jitGoStagedPlain): a string's addition, two strings compared.
+//
+// An arithmetic, bitwise or shift operator whose site met an object
+// (abi.GoCallOperate) is made by the same routine, by the same rules: two
+// numbers, or an object's valueOf's, added, subtracted and the rest
+// natively, a remainder, a power and a number past 64 bits' integers left
+// to Go once converted (jit_operator.go).
 
-// jitCmpCache is a comparison's caches (abi.GoCallState's LeafForm, which
-// the VM keeps for a call of Go), of each operand's position: sym, where
-// an object of its shape finds Symbol.toPrimitive -- nowhere, the one
-// entry kept (a chain's cell and absentHolder) -- and val where it finds
-// valueOf, a data property: what the routine checks an object's shape,
-// prototypes and chain against, as a site's cache answers a read
-// (propCache.holder). Go fills them at the comparisons it makes
-// (jitCmpLearn).
+// The methods an operand's conversion may call (jitCmpOperand's way,
+// abi.Context's InCmpWay), whose low bit says it is given the hint:
+// valueOf; Symbol.toPrimitive's; and toString where valueOf is
+// Object.prototype's own, which answers the object, so that the conversion
+// goes on to toString; V8-like: V8's OrdinaryToPrimitive builtin calls that
+// valueOf too. A Date's, by its class's own Symbol.toPrimitive and valueOf
+// under the hint number, calls neither: its time value is read, where V8's
+// code calls both builtins.
+const (
+	jitCmpValueOf     = 0
+	jitCmpToPrimitive = 1
+	jitCmpToString    = 2
+	jitCmpDate        = 4
+)
+
+// jitCmpOperand is the caches of one operand's position (jitCmpCache),
+// each of objects of one shape: sym, where such an object finds
+// Symbol.toPrimitive -- nowhere, the one entry kept (a chain's cell and
+// absentHolder), or, way jitCmpToPrimitive, a data property -- val where it
+// finds valueOf, and str, for way jitCmpToString, toString, each a data
+// property: what the routine checks an object's shape, prototypes and chain
+// against, as a site's cache answers a read (propCache.holder). toPrim and
+// method are, for way jitCmpDate, the functions sym and val find: Date's
+// own, which the routine makes itself. none is the
+// shape of an object Go last found no function of a script's to convert by,
+// which it looks at again only now and then (skips): the search, which a
+// cache cannot answer, had cost each such operator a thousand instructions.
+type jitCmpOperand struct {
+	sym, val, str propCache
+	toPrim        *Object
+	method        *Object
+	none          *shape
+	way, skips    uint8
+}
+
+// jitCmpCache is a comparison's or an operator's caches (abi.GoCallState's
+// LeafForm, which the VM keeps for a call of Go), which Go fills at the
+// ones it makes (jitCmpLearn): each operand's, the hint its operator gives
+// Symbol.toPrimitive, and the function that is Object.prototype's own
+// valueOf, of the realm of the first operand that found it.
 type jitCmpCache struct {
-	sym0, val0, sym1, val1 propCache
+	op0, op1 jitCmpOperand
+	hint     Value
+	valueOf  *Object
+	_        [0]func()
 }
 
 // jitCmpResume is a comparison the routine began, which Go goes on with:
-// operand i's valueOf answered v (jitState's cmpResume).
+// operand i's method (way) answered v (jitState's cmpResume).
 type jitCmpResume struct {
-	set bool
-	i   int
-	v   Value
+	set    bool
+	i, way int
+	v      Value
 	// Never compared: no equality function made for it (layouteq.txt).
 	_ [0]func()
 }
 
+// jitCmpStaged is what ctx's native comparison or operator was doing when
+// it was left: its operand's method called, answered v; not set where it
+// had called none. The stage is taken.
+func jitCmpStaged(ctx *abi.Context, v Value) jitCmpResume {
+	in := ctx.Ins()
+	stage := in.InCmpStage
+	in.InCmpStage = 0
+	if stage == 0 {
+		return jitCmpResume{}
+	}
+	return jitCmpResume{set: true, i: int(stage - 1), way: int(in.InCmpWay), v: v}
+}
+
 // jitCompareRestGo is where the routine (jitCompare) leaves a comparison
-// to Go, through jitCompareRestStub: as jitCompareGo, but, where the
-// routine called an operand's valueOf (nativeCtx's jitCmpStage), going on
+// or an operator to Go, through jitCompareRestStub: as jitCompareGo, but, where the
+// routine called an operand's valueOf (abi.Context's InCmpStage), going on
 // with its answer, in the call's keep cell, in place of that operand's
 // conversion.
+//
+// However the answer was made -- on no frame, on the level's, after a
+// conversion the routine called or none -- it is in the call's keep cell,
+// and the level's code is asked once it is whether it is still valid: a
+// conversion, the routine's or Go's, may have broken what it depends on. A
+// level of code no longer valid goes to its call's refusal, whose exit takes
+// the answer from the cell for the level that left (jitInAnswered), as where
+// the routine makes the answer itself in such code (jitInLeave).
 func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 	r, rare := jitStubCall(ctx, st)
 	if rare {
 		ctx = jitStubRare(ctx, st, r)
 	}
-	made := r.jit.viewsMade
-	left := false
-	if len(r.jit.inLeft) != 0 {
-		// Its code invalid since it called a valueOf, and so left once the
-		// comparison is answered (jitInLeave), as it is made here.
-		if left = r.jitInUnleave(ctx); left {
-			back = ctx.GoSite
-		}
+	s := r.jit
+	made := s.viewsMade
+	// The level that called, while ctx holds it: a view made below puts the
+	// run's own level's words back in a run's context.
+	e, in, stack, call := r.jitCodeOf(ctx), ctx.Ins(), uintptr(jitLevelOf(ctx).Stack()), ctx.CallState
+	if len(s.inLeft) != 0 && r.jitInUnleave(ctx) {
+		back = ctx.GoSite
 	}
-	stage := ctx.Ins().InCmpStage
-	ctx.Ins().InCmpStage = 0
-	if stage == 0 {
-		return jitStubDoneViews(ctx, st, back, made, r.jitGoComparePlain(ctx) || r.jitGoCall(ctx))
+	p := jitCmpStaged(ctx, *jitGoKept(ctx))
+	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), p)
+	ok := after < 0 && r.jitGoStagedPlain(ctx, a, b)
+	switch {
+	case ok:
+	case p.set:
+		ok = r.jitCompareResumed(ctx, p)
+	default:
+		ok = r.jitGoCall(ctx)
 	}
-	v := *(*Value)(unsafe.Pointer(ctx.KeepAt(int(st.Keep))))
-	ok := r.jitCompareResumed(ctx, int(stage-1), v)
-	if ok && left {
-		if cl := r.jitCtxClosure(ctx); cl != nil {
-			r.jit.regPending = jitComparePending(regAt(cl.reg.code, int(st.PC)), int(st.PC), int(jitLevelOf(ctx).Index()), jitGoKept(ctx).BoolValue(), nil)
-			ok = false
-		}
+	if ok && (e == nil || e.invalid) {
+		s.inLeft = append(s.inLeft, jitLeftAt(in, st, stack, call, true))
+		back += uintptr(int64(st.Fail))
 	}
 	return jitStubDoneViews(ctx, st, back, made, ok)
 }
 
-// jitCompareResumed goes on with the comparison ctx's call makes whose
-// operand i's valueOf answered v: on the level's frame, as Go makes any
+// jitCompareResumed goes on with the comparison or operator ctx's call makes whose
+// operand's method answered (p): on the level's frame, as Go makes any
 // comparison (jitGoCall, jitRegCompareMade), or, where it finds none, on
-// none, a throw finished at the call's exit (regPending): valueOf, called
+// none, a throw finished at the call's exit (regPending): the method, called
 // once, is not called again.
-func (r *Runtime) jitCompareResumed(ctx *abi.Context, i int, v Value) bool {
+func (r *Runtime) jitCompareResumed(ctx *abi.Context, p jitCmpResume) bool {
 	if w := r.jitTopView(ctx); w != ctx {
 		// The level's view, which the comparison's frame and its throw
 		// read, made here for a routine's call (jitStubCall): it stands
 		// until the call ends (jitViewBackRun).
-		return r.jitCompareResumed(w, i, v)
+		return r.jitCompareResumed(w, p)
 	}
 	s := r.jit
-	s.cmpResume = jitCmpResume{set: true, i: i, v: v}
+	s.cmpResume = p
 	if r.jitGoCall(ctx) {
 		return true
 	}
@@ -915,52 +996,87 @@ func (r *Runtime) jitCompareResumed(ctx *abi.Context, i int, v Value) bool {
 		return false
 	}
 	s.cmpResume = jitCmpResume{}
-	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), jitCmpResume{set: true, i: i, v: v})
-	res, err := r.jitCompareOps(jitCompareOp(ir.Operator(ctx.GoOp>>abi.GoOpIndexShift)), a, b, after)
+	if idx := int(jitLevelOf(ctx).Index()); jitGoInline(ctx) {
+		// Past the call at its exit (jitInlineOperatedDone, of no code).
+		none := jitRegRun{}
+		return r.jitInlineOperatedDone(ctx, idx, &none, r.jitOperateInlined(ctx, idx, none, p, nil))
+	}
+	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), p)
+	rpc, op := int(ctx.ExitPC), ir.Operator(ctx.GoOp>>abi.GoOpIndexShift)
+	var res Value
+	var err error
+	if jitGoOperates(ctx.GoOp) {
+		res, err = r.jitOperate(jitOperateSite{}, ctx.GoOp, a, b, after)
+	} else {
+		var is bool
+		is, err = r.jitCompareOps(jitCompareOp(op), a, b, after)
+		res = Bool(is)
+	}
 	if err != nil {
-		rpc := int(ctx.ExitPC)
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: int(jitLevelOf(ctx).Index()), whole: true, next: rpc + 1, err: err, reg: -1}
 		s.wholeLeft++
 		return false
 	}
-	*jitGoKept(ctx) = Bool(res)
+	if cl := r.jitCtxClosure(ctx); cl != nil && res.IsBigInt() && jitPostBig(regAt(cl.reg.code, rpc), res) {
+		s.regPending = r.jitOperatorPending(regAt(cl.reg.code, rpc), rpc, int(jitLevelOf(ctx).Index()), res, nil)
+		return false
+	}
+	*jitGoKept(ctx) = res
 	return true
 }
 
 // jitCmpApply is a comparison's operands a and b once p, its operand p.i's
-// valueOf's answer, is taken: a primitive in its place, or, an object,
-// the operand left as it is and its conversion's toString still to make
-// (after, -1 for none).
-func jitCmpApply(a, b Value, p jitCmpResume) (Value, Value, int) {
-	if p.v.IsObject() {
-		return a, b, p.i
-	}
-	if p.i == 0 {
+// method's answer, is taken, if there is one: a primitive in its place, or,
+// an object, the operand left as it is and its conversion still to go on
+// (after, -1 for none; jitCmpConverted).
+func jitCmpApply(a, b Value, p jitCmpResume) (_, _ Value, after int) {
+	switch {
+	case !p.set:
+	case p.v.IsObject():
+		return a, b, p.i | p.way<<1
+	case p.i == 0:
 		return p.v, b, -1
+	default:
+		return a, p.v, -1
 	}
-	return a, p.v, -1
+	return a, b, -1
+}
+
+// jitCmpConverted is a comparison's operands once the one whose method
+// answered an object (after, jitCmpApply's) is converted: past its valueOf,
+// by its toString, as OrdinaryToPrimitive goes on; no further past any
+// other, a TypeError.
+func (r *Runtime) jitCmpConverted(a, b Value, after int) (_, _ Value, err error) {
+	if after < 0 {
+		return a, b, nil
+	}
+	x := [2]Value{a, b}
+	i := after & 1
+	switch after >> 1 {
+	case jitCmpToPrimitive:
+		err = r.throwTypeError("Symbol.toPrimitive returned an object")
+	case jitCmpToString:
+		err = r.throwTypeError("cannot convert an object to a primitive value")
+	default:
+		x[i], err = r.jitToPrimitiveAfterValueOf(x[i])
+	}
+	return x[0], x[1], err
 }
 
 // jitCompareOps compares a and b by op, as regCompare does, but where
-// after is an operand's index, that operand's conversion goes on past its
-// valueOf, which answered an object: its toString, as OrdinaryToPrimitive
-// goes on (jitToPrimitiveAfterValueOf), then the comparison, which
-// converts the other operand where it is an object still.
+// an operand's conversion goes on (after, jitCmpConverted), then the
+// comparison, which converts the other operand where it is an object
+// still.
 func (r *Runtime) jitCompareOps(op bytecode.Op, a, b Value, after int) (bool, error) {
-	if after >= 0 {
-		x := [2]Value{a, b}
-		p, err := r.jitToPrimitiveAfterValueOf(x[after])
-		if err != nil {
-			return false, err
-		}
-		x[after] = p
-		a, b = x[0], x[1]
+	a, b, err := r.jitCmpConverted(a, b, after)
+	if err != nil {
+		return false, err
 	}
 	return r.regCompare(op, a, b)
 }
 
 // jitToPrimitiveAfterValueOf is ordinaryToPrimitive of object v, with no
-// Symbol.toPrimitive (jitCmpCache's sym), past its valueOf, which
+// Symbol.toPrimitive (jitCmpOperand's sym), past its valueOf, which
 // answered an object: its toString's answer, where that is a primitive.
 func (r *Runtime) jitToPrimitiveAfterValueOf(v Value) (Value, error) {
 	m, err := r.getProp(v.Object(), atomToString, v)
@@ -979,87 +1095,145 @@ func (r *Runtime) jitToPrimitiveAfterValueOf(v Value) (Value, error) {
 	return Undefined, r.throwTypeError("cannot convert an object to a primitive value")
 }
 
-// jitCmpLearn is what Go learns at a comparison it makes of a and b, by
-// op, an operand an object, for the routine's comparisons after it (the
-// comparison's description in ctx's GoLast): each object operand's caches
-// (jitCmpFill) -- a loose equality's only of an object it converts, the
-// other neither an object nor null or undefined -- its valueOf's link for
-// the bridge, where its code may be entered so (jitBridgeLink), its typed
-// code linked or tried (regTypedOf).
+// jitCmpLearn is what Go learns at a comparison or an operator it makes of
+// a and b, by op, an operand an object, for the routine's after it (the
+// call's description in ctx's GoLast): what each object operand converts by
+// (jitCmpLearnOperand) -- a loose equality's only of an object it converts,
+// the other neither an object nor null or undefined.
 func (r *Runtime) jitCmpLearn(ctx *abi.Context, idx int, run *jitRegRun, op bytecode.Op, a, b Value) {
 	st := jitGoCallState(ctx)
-	if st == nil || st.Inline != 0 || !r.jitInOn() {
+	if st == nil || !r.jitInOn() {
 		return
 	}
 	c := (*jitCmpCache)(st.LeafForm)
 	if c == nil {
-		c = &jitCmpCache{}
+		h := hintNumber
+		if op == bytecode.OpAdd || op == bytecode.OpEq {
+			h = hintDefault
+		}
+		c = &jitCmpCache{hint: Str(NewString(h.String()))}
 		st.LeafForm = unsafe.Pointer(c)
 	}
-	sym := r.atoms.internSymbol(r.wellKnown.toPrimitive)
-	ops := [2]Value{a, b}
-	for i, v := range ops {
-		if !v.IsObject() {
-			continue
-		}
-		if w := ops[1-i]; op == bytecode.OpEq && (w.IsObject() || w.IsNullish()) {
-			continue
-		}
-		o := v.Object()
-		cs, cv := &c.sym0, &c.val0
-		if i == 1 {
-			cs, cv = &c.sym1, &c.val1
-		}
-		r.jitCmpFill(cs, o, sym, true)
-		r.jitCmpFill(cv, o, atomValueOf, false)
-		if h := cv.holder(o); h != nil && cv.shape != nil {
-			if m := h.vals()[cv.idx]; m.IsObject() {
-				if fd := m.Object().fn(); fd != nil && fd.closure != nil && fd.closure.reg != nil {
-					// Its typed code linked or tried, as a call handler's
-					// first call of it has it (regCallKind): the native
-					// Call enters a function only once it is.
-					r.regTypedOf(fd.closure)
-					r.jitBridgeLink(fd.closure, fd.closure.reg)
-				}
-			}
-		}
+	if a.IsObject() && (op != bytecode.OpEq || !b.IsObject() && !b.IsNullish()) {
+		r.jitCmpLearnOperand(c, &c.op0, op, a.Object())
+	}
+	if b.IsObject() && (op != bytecode.OpEq || !a.IsObject() && !a.IsNullish()) {
+		r.jitCmpLearnOperand(c, &c.op1, op, b.Object())
 	}
 }
 
-// jitCmpFill makes c the entry for key of objects of o's shape, where it
-// is not already: where o's chain has key nowhere, for absent, or has it as
-// a data property, for !absent -- else none, which the routine's check of
-// a shape meets no object with. A site's cache's own fill makes it
-// (fillPropCache), into an entry of no site's that is not empty, so that a
-// chain's entry is made too (fillChainCache); what it notes for the JIT's
-// code of a site it notes of none.
-func (r *Runtime) jitCmpFill(c *propCache, o *Object, key Atom, absent bool) {
-	if c.shape != nil && c.shape == o.shape {
+// jitCmpLearnOperand makes p, of c's operands, the caches of what o
+// converts by, where a function of a script's does, its way: that
+// function's link for the bridge, where its code may be entered so
+// (jitBridgeLink), its typed code linked or tried (regTypedOf).
+func (r *Runtime) jitCmpLearnOperand(c *jitCmpCache, p *jitCmpOperand, op bytecode.Op, o *Object) {
+	if o.shape == p.none {
+		if p.skips++; p.skips != 0 {
+			return
+		}
+	}
+	p.none = o.shape
+	var m Value
+	sym := r.atoms.internSymbol(r.wellKnown.toPrimitive)
+	switch {
+	case r.jitCmpFill(&p.sym, o, sym, true):
+		if !r.jitCmpFill(&p.val, o, atomValueOf, false) {
+			return
+		}
+		m, p.way = p.val.holder(o).vals()[p.val.idx], jitCmpValueOf
+		if m.IsObject() && m.Object() == r.objectValueOfFn {
+			if c.valueOf = m.Object(); !r.jitCmpFill(&p.str, o, atomToString, false) {
+				return
+			}
+			m, p.way = p.str.holder(o).vals()[p.str.idx], jitCmpToString
+		}
+	case r.jitCmpFill(&p.sym, o, sym, false):
+		m, p.way = p.sym.holder(o).vals()[p.sym.idx], jitCmpToPrimitive
+		if number := op != bytecode.OpAdd && op != bytecode.OpEq; number && o.class == ClassDate && isNativeFunc(m, dateToPrimitive) {
+			if !jitDateValueFirst() || !r.jitCmpFill(&p.val, o, atomValueOf, false) {
+				return
+			}
+			if v := p.val.holder(o).vals()[p.val.idx]; isNativeFunc(v, datePrototypeValueOf) {
+				p.toPrim, p.method, p.way, p.none = m.Object(), v.Object(), jitCmpDate, nil
+			}
+			return
+		}
+	default:
 		return
+	}
+	if !m.IsObject() {
+		return
+	}
+	if fd := m.Object().fn(); fd != nil && fd.closure != nil && fd.closure.reg != nil {
+		// Its typed code linked or tried, as a call handler's first call of
+		// it has it (regCallKind): the native Call enters a function only
+		// once it is.
+		r.regTypedOf(fd.closure)
+		r.jitBridgeLink(fd.closure, fd.closure.reg)
+		p.none = nil
+	}
+}
+
+// jitDateValueFirst reports whether a Date's time value is the first word of
+// go-intl's Date, where the routine reads it (jitCmpDate): of a go-intl laid
+// out otherwise no Date is read so.
+func jitDateValueFirst() bool {
+	f := reflect.TypeFor[date.Date]().Field(0)
+	return f.Name == "value" && f.Offset == 0 && f.Type.Kind() == reflect.Float64
+}
+
+// isNativeFunc reports whether v is a function object whose code is the
+// top-level Go function f, of whatever realm.
+func isNativeFunc(v Value, f NativeFunc) bool {
+	if !v.IsObject() {
+		return false
+	}
+	fd := v.Object().fn()
+	return fd != nil && fd.closure == nil && !fd.bound && sameNative(fd.native, f)
+}
+
+// sameNative reports whether f and g are the same top-level Go function.
+func sameNative(f, g NativeFunc) bool {
+	return f != nil && *(*unsafe.Pointer)(unsafe.Pointer(&f)) == *(*unsafe.Pointer)(unsafe.Pointer(&g))
+}
+
+// jitCmpFill makes c the entry for key of objects of o's shape, where it
+// is not already, and reports whether it is: where o's chain has key
+// nowhere, for absent, or has it as a data property, for !absent. It leaves
+// no entry otherwise. A site's cache's own fill makes it (fillPropCache),
+// into an entry of no site's that is not empty, so that a chain's entry is
+// made too (fillChainCache); what it notes for the JIT's code of a site it
+// notes of none.
+func (r *Runtime) jitCmpFill(c *propCache, o *Object, key Atom, absent bool) bool {
+	is := func(c *propCache) bool {
+		h := c.holder(o)
+		return c.shape != nil && h != nil && (h == absentHolder) == absent
+	}
+	if is(c) {
+		return true
 	}
 	n := propCache{shape: noShape}
 	r.fillScratch(&n, o, key, false)
 	n.poly = nil
-	ok := n.shape != nil && n.shape == o.shape && n.shape != noShape && n.shape != dictShape && !n.getter
-	found := n.cell == nil || n.p2 != absentHolder
-	if !ok || absent == found || absent && n.cell == nil {
+	if n.shape == noShape || n.shape == dictShape || n.getter || !is(&n) {
 		*c = propCache{}
-		return
+		return false
 	}
 	n.fills = 0
 	*c = n
+	return true
 }
 
-// JITCompareCounts is how many comparisons the native routine made whole
-// (jitCompare), how many calls of script it made for them, and how many
-// levels Go gave a native context at a comparison: none, every level's
-// comparisons made on its loop's.
-func (r *Runtime) JITCompareCounts() (made, calls, given uint64) {
+// JITCompareCounts is how many comparisons and operators the native routine
+// made whole (jitCompare), how many calls of script it made for them, and
+// how many it left to Go that needed no frame there, a string's addition
+// among them (jitGoStagedPlain).
+func (r *Runtime) JITCompareCounts() (made, calls, plain uint64) {
 	s := r.jit
 	if s == nil {
 		return 0, 0, 0
 	}
-	return s.jitCmps, s.jitCmpCalls, 0
+	return s.jitCmps, s.jitCmpCalls, s.jitCmpPlain
 }
 
 // jitGoIndexOf is a search of a string or an array (ssa.GoIndexOf,

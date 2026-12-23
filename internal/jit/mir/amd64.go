@@ -9908,6 +9908,13 @@ func (c *compiler) goCallOp(v *ssa.Value, op uint64, guard guardTo, saving bool)
 // goCallWritten is goCallOp of operands written to the context's GoArgs
 // already.
 func (c *compiler) goCallWritten(v *ssa.Value, op uint64, saving bool) {
+	if framesOperator(v) {
+		// The frames it is made from, as a native call's (call).
+		cs, recs := c.callState(v, v.State, 0, 0, 0, -1)
+		c.callRecords(v, recs)
+		c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(cs))))
+		c.a.Store(regCtx, abi.OffCallState, scratchA)
+	}
 	st, _ := c.goState(op, v.Index, v, nil)
 	// Refused, it leaves, as its guard does: Go sends it there.
 	stub := c.stubLabel(v.State, exitKind(v.Aux))

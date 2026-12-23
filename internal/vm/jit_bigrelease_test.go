@@ -422,14 +422,12 @@ func TestJITFramesGoOnThroughLeft(t *testing.T) {
 	}
 }
 
-// Go's whole run of such an operator for native code (jitRegWhole), on the
-// frame of the native code, gives its destination undefined where it is
-// no operand: the slot holds what the interpreter last wrote there, which
-// native code has replaced since. t = o * 3n, o's valueOf a call of Go:
-// run whole once the operator met an object, the destination, read
-// there, is undefined at every whole run, and the answers are the
-// interpreter's.
-func TestJITWholeRunOwnedDestination(t *testing.T) {
+// Such an operator that met an object is made for native code on its
+// operands' values (abi.GoCallOperate), of no register, and gives nothing
+// back: its destination's slot holds what the interpreter or native code
+// last kept there, which may be something else's by then. t = o * 3n, o's
+// valueOf a call of Go: the answers are the interpreter's.
+func TestJITOperatorOwnedDestination(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -446,7 +444,7 @@ function h(n) {
   return s;
 }`
 	var answers [2]string
-	whole, stale := 0, 0
+	made := 0
 	for k, jit := range []bool{false, true} {
 		r := newTestRuntime(t, Config{JIT: jit})
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
@@ -466,13 +464,9 @@ function h(n) {
 					continue
 				}
 				c := f.cl.reg
-				wb := f.base - int(c.locals)
 				for _, w := range c.rc.Code {
-					if reg, ok := regOwnedDest(w); ok {
-						whole++
-						if !r.stack[wb+reg].IsUndefined() {
-							stale++
-						}
+					if _, ok := regOwnedDest(w); ok {
+						made++
 					}
 				}
 			}
@@ -498,10 +492,7 @@ function h(n) {
 	if answers[0] != answers[1] {
 		t.Errorf("with the JIT %q, without %q", answers[1], answers[0])
 	}
-	if whole == 0 {
-		t.Fatal("no owned operator was run whole: the test no longer reaches jitRegWhole")
-	}
-	if stale != 0 {
-		t.Errorf("%d of %d whole runs read a destination native code had replaced", stale, whole)
+	if made == 0 {
+		t.Error("native code had Go make no owned operator")
 	}
 }

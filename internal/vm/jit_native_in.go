@@ -672,13 +672,13 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	// frames' to catch, at the exit the call's refusal goes to, which makes
 	// them (regPending's inline).
 	inline := lv.GoState != 0 && (*abi.GoCallState)(nativePtr(&lv.GoState)).Inline != 0
-	// The native comparison's call of an operand's valueOf (jitCompare):
-	// the comparison goes on in Go with its answer, on the level's frame.
-	stage := ctx.Ins().InCmpStage
-	ctx.Ins().InCmpStage = 0
+	// The native comparison's or operator's call of an operand's valueOf
+	// (jitCompare): it goes on in Go with its answer, on the level's frame.
+	staged := jitCmpStaged(ctx, v)
 	var cmp *jitInCompare
+	var icmp *jitInlineOperated
 	var crun *jitRegRun
-	if stage != 0 {
+	if staged.set {
 		// Keep the run across the comparison, which can call script.
 		// Ordinary returns need neither this copy nor the result.
 		saved := *run
@@ -688,8 +688,13 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 			// comparison made on none, of the code its context names.
 			saved = jitRegRun{c: r.jitCtxClosure(lv).reg, e: e}
 		}
-		result := r.jitInCompared(lv, saved, idx, int(stage-1), v, err)
-		cmp = &result
+		if inline {
+			result := r.jitOperateInlined(lv, idx, saved, staged, err)
+			icmp = &result
+		} else {
+			result := r.jitInCompared(lv, saved, idx, staged, err)
+			cmp = &result
+		}
 	}
 	if nest != nil && nest.f != nil {
 		r.jitRegNestedEnd(nest, nest.root)
@@ -710,8 +715,14 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	rpc := int(lv.ExitPC)
 	ok := false
 	switch {
-	case stage != 0:
-		ok = r.jitRegCompareDone(lv, idx, *crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
+	case icmp != nil:
+		ok = r.jitInlineOperatedDone(lv, idx, crun, *icmp)
+	case staged.set:
+		if cmp.operate {
+			ok = r.jitRegOperatorDone(lv, idx, *crun, rpc, cmp.w, cmp.v, cmp.err)
+		} else {
+			ok = r.jitRegCompareDone(lv, idx, *crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
+		}
 	case err != nil && !inline && r.jitRegCaught(lv, run, idx, rpc, err):
 	case err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx):
 		js.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, inline: inline, step: true, due: r.jitLeftForDue(run, err)}
@@ -854,36 +865,42 @@ func (r *Runtime) jitInEndClosed(n *nativeCtx) (Value, bool) {
 }
 
 // jitInCompare is what jitInCompared made of a comparison: its operands,
-// its register instruction, its answer or what it threw.
+// its register instruction, its answer or what it threw; or of an operator
+// (operate), whose answer is a value, v.
 type jitInCompare struct {
-	a, b Value
-	w    bytecode.RInstr
-	res  bool
-	err  error
+	a, b, v      Value
+	w            bytecode.RInstr
+	res, operate bool
+	err          error
 }
 
-// jitInCompared goes on with the comparison the native routine made on
-// run's frame (jitCompare), whose call of operand i's valueOf the
-// handlers' frames ran to its end in Go (jitInEnd), with what it
-// answered, v, or threw, err: the rest of the comparison made on the
-// frame, as Go makes one (jitCompareOps), which jitInEnd ends
-// (jitRegCompareDone).
-func (r *Runtime) jitInCompared(ctx *abi.Context, run jitRegRun, idx, i int, v Value, err error) jitInCompare {
+// jitInCompared goes on with the comparison or the operator the native
+// routine made on run's frame (jitCompare), whose call of an operand's
+// method the handlers' frames ran to its end in Go (jitInEnd), with what it
+// answered, p, or threw, err: the rest of it made on the frame, as Go
+// makes one (jitCompareOps, jitOperate), which jitInEnd ends
+// (jitRegCompareDone, jitRegOperatorDone).
+func (r *Runtime) jitInCompared(ctx *abi.Context, run jitRegRun, idx int, p jitCmpResume, err error) jitInCompare {
 	s := r.jit
 	rpc := int(jitGoCallStateOf(ctx).PC)
-	x := jitInCompare{w: regAt(run.c.code, rpc), err: err}
+	word := jitGoCallStateOf(ctx).Op
+	x := jitInCompare{w: regAt(run.c.code, rpc), err: err, operate: jitGoOperates(word)}
 	if err != nil {
 		return x
 	}
-	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), jitCmpResume{set: true, i: i, v: v})
+	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), p)
 	s.goCalls++
 	if run.f != nil {
 		run.f.pc = uint32(rpc) + 1
 	}
 	last, shared := s.ssaCtx, s.ssaSharedGen
-	op := jitCompareOp(ir.Operator(jitGoCallStateOf(ctx).Op >> abi.GoOpIndexShift))
+	op := ir.Operator(word >> abi.GoOpIndexShift)
 	x.a, x.b = a, b
-	x.res, x.err = r.jitCompareOps(op, a, b, after)
+	if x.operate {
+		x.v, x.err = r.jitOperate(jitOperateSite{run.c, rpc, jitGoArg(ctx, 0), jitGoArg(ctx, 1)}, word, a, b, after)
+	} else {
+		x.res, x.err = r.jitCompareOps(jitCompareOp(op), a, b, after)
+	}
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared && run.f != nil {
 		r.jitShareContexts(idx, run.f)

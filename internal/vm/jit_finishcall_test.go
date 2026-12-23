@@ -131,6 +131,9 @@ func TestJITFinishCallOps(t *testing.T) {
 		"jitRegGoCallInlined": others, "jitRegUnwindFrom": others, "jitRegTopExit": others,
 		"jitRegStretchEnd": others, "jitUnwindBegin": others, "jitUnwindTopBegin": others,
 		"jitUnwindCaller": others, "jitUnwindRoot": others, "jitInEnd": others, "jitLazyLeft": others,
+		// An operator's, whichever operation's: its answer made whole, a
+		// throw alone left to regFinishCall.
+		"jitRegOperatorDone": others, "jitOperatorPending": others,
 		// A callee left with its answer, handed on.
 		"pending": others,
 	}
@@ -141,7 +144,6 @@ func TestJITFinishCallOps(t *testing.T) {
 	}
 	// What an operation's answer is made of where regFinishCall has none.
 	elsewhere := map[string]string{
-		"RAdd":           "made whole, or a throw",
 		"RNewClass":      "made whole, or a throw",
 		"RCopyDataProps": "made whole, or a throw",
 		"RForOfStart":    "made whole",

@@ -907,8 +907,9 @@ anyway (`goArg`). The sum is a value of either kind to what follows, as Go's
 was: it is written to the call's keep cell, a string left there by a turn
 before cleared through the write barrier's routine while the collector marks
 (`refClearRoutine`). A NaN sum, an object, a boolean or null is the call. A
-BigInt's site is Go's, and an addition that met an object is made whole by
-Go (`WholeOps`). `TestJITAddNumbersOfStringSites` compares every form with
+BigInt's site is Go's, and an addition that met an object is the comparison's
+routine's (`WholeOps`; "Operators that met an object", below).
+`TestJITAddNumbersOfStringSites` compares every form with
 the interpreter in each tier, and `TestJITAddNumbersCallNoGo` counts the
 calls: none.
 
@@ -918,8 +919,9 @@ their bytes hold. The BigInt marks (below) stay beside the lattice: they
 know the operation's result, as V8's BigInt64 hint does, where the
 lattice knows its operands only. A lowering takes the lattice's strings
 and objects as hints too (`jitLatticeHints`): an addition that met a
-string Go's (`StringAdds`), an operator that met an object run whole
-(`WholeOps`), as the interpreter's marks and the exits had taught them.
+string Go's (`StringAdds`), an operator that met an object made by its
+routine (`WholeOps`), as the interpreter's marks and the exits had taught
+them.
 
 A compile made before the interpreter has run the function to a return
 `abi.OperandRuns` (8) times -- at an early call, entered at a loop of its
@@ -5430,8 +5432,8 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   references the collector sees: what an operand was read from holds its
   object until the call has made a value of it. Each call says until when it
   reads its operands (ssa's `operandUse`). Go makes values of them before it
-  runs any script, and a native callee has them in its frame; the
-  comparisons' routine (`jitCompare`) reads the second operand after the
+  runs any script, and a native callee has them in its frame; the operators'
+  and comparisons' routine (`jitCompare`) reads the second operand after the
   first one's `valueOf`, which may have dropped the property, the element or
   the binding it came from. Such a call's operands are live across it
   (`ReadsAfterScript`), so that they are kept in keep cells where script may
@@ -5890,32 +5892,48 @@ again. Which instructions are whole Hosts the registers each reads and
 writes say (compile's `RegAccess`): a using declaration's
 `new_dispose_capability`, `add_disposable` and `dispose` among them,
 whose disposal may run script, which would otherwise be host exits at every
-turn of a loop with a using declaration. So is an arithmetic operator --
-`+`, `-`, `*`, `/`, `%`, `**`, the bitwise ones, the comparisons `bin`
-makes -- that met an object at an exit or a deoptimization (the VM's
-`jitRegObjectArithSeen`, compile's `Hints`' `WholeOps`): its conversion
-(ToPrimitive, a `valueOf`) may run script, so the lowering makes it a whole
-Host from then on, as V8's code calls its Add, Subtract or Multiply builtin
-for feedback any and goes on after it. Each had left native code at every
-turn -- `s += o`, `new Date() - start`, `o * 2` -- 64 exits, the loop then
-run in the interpreter.
+turn of a loop with a using declaration.
 
-Whole arithmetic on an object need not find the level that asks nor make
-its frame (`jitGoConvert`, which `jitGoCall` asks first of an operator so
-marked by its lowering, `abi.GoOpArith`). Go takes numbers and objects whose conversion to a
-number it can finish without observable effects. The same lookup as
-the interpreter's (`plainConversion`) finds a data property `valueOf`
-and checks that the whole chain of ordinary objects lacks
-`Symbol.toPrimitive`. Failing that, `jitTableRead` can still answer
-both reads, as for an explicitly nullish symbol or an array. A script
-method that calls nothing can then answer through `pureInvoke` with
-stores forbidden. Only numeric answers count. A miss on either operand
-leaves both conversions to the frame, in order. The successful path
-charges the calls against the interrupt counter and writes the result to
-the keep cell. A due interrupt, metering or the frame limit takes the
-ordinary path. What it reads of the level is in the context and the code
-the context names (`CodeID`, `regSelves`): the instruction, and by the
-code's frame layout the depth and the frame's end.
+**Operators that met an object.** An arithmetic, bitwise or shift operator
+that met an object at an exit or a deoptimization, or by the lattice (the
+VM's `jitRegObjectArithSeen`, `jitLatticeHints`; compile's `Hints`'
+`WholeOps`), converts it by script (ToPrimitive, a `valueOf`), so from then
+on it is a call of the comparison's routine (ir's `Operate`,
+`ssa.CallSite`'s `Operate`, `abi.GoCallOperate`), which converts and
+computes natively and which native code goes on after, as V8's code calls
+its Add, Subtract or Multiply builtin for feedback any. V8-like: V8 has a
+builtin for each operator, and ours is one routine that branches on it.
+Before it is learned, each such operator leaves native code at every turn.
+The call passes the operands' values, an immediate among them, and its
+answer comes back in its keep cell, so it is made in an inlined frame too.
+The operators with one operand, and those register code folds with another,
+are a *form* of an operator of two (ir's `Form`): `++x`, `--x`, `-x`, `+x`
+and `~x` convert as the left operand of `x - -1`, `x - 1`, `x * -1`,
+`x * 1` and `x ^ -1` does, and of a number answer what it answers; `x++`
+and `x--` are the old value by the routine, to a scratch slot, and a step
+native code makes after it without a check; `(a + b) | 0` truncates the
+answer; and a local's `s += x` and `s = 'p' + s` leave a string to Go, which
+grows it in place. What does not take the route: an operator whose result
+the same register instruction stores to a property or an element
+(`add_prop`, `add_index`), whose expansion reads before the operator and
+writes after it; typed code's, which meets no object; and
+template literals and the `default` hint's Date, whose conversion Go makes.
+
+A site that also met strings converts them itself, where its other operand is
+an immediate and it is no addition, remainder or power: a string is told by
+its tag, and its digits read natively (`OpOddballF64`), beside the call
+(ssa's `operateStrings`). `+s` over strings is ordinary code, and one object
+among them would otherwise send each string to Go. Where the runtime runs no
+feedback dispatcher, the site is taken to have met strings.
+
+What the routine leaves, Go finishes on the values passed, from where the
+routine stood (`jitOperate`): without a frame, of numbers and other
+primitives (`jitGoOperatePlain`), and with the code's frame otherwise
+(`jitRegOperatorMade`), where it learns what the routine needs
+(`jitCmpLearn`). It marks the site by the operands as they came to it
+(`jitOperateSite`), not by the string or BigInt a conversion gave: such a mark
+would have Go make the numbers the site meets after it. A postfix step's BigInt is stepped in Go too
+(`jitOperatorPending`), both registers written at the exit.
 
 A loose equality's branch, `==` or `!=` (`jeq`,
 `jne` and their immediates), that compared an object with a primitive
@@ -5935,12 +5953,14 @@ comparison's own routine (`abi.GoStubCompare`), and branches on its
 boolean, as V8's code calls its Equal or LessThan builtin. Where the
 level has a native context (`abi.Context`'s `Region`), the routine sends the
 comparison to the feedback block's builtin (the VM's `jitCompare`,
-docs/calls.md, "The native Call"), which converts an object operand by its
-`valueOf` -- found by the comparison's caches, called by the native Call,
-a frame of the handlers' pushed past the level's -- and compares two
-numbers itself, as V8's `LessThan` builtin's `ToPrimitive` calls `valueOf`
-through its `Call` builtin; what it does not make it leaves to Go with what
-it did, never calling a `valueOf` twice. Go compares two
+docs/calls.md, "The native Call"), which converts an object operand by the
+method objects of its shape convert by -- `valueOf`, `Symbol.toPrimitive`
+or `toString`, found by the comparison's caches, called by the native Call,
+a frame of the handlers' pushed past the level's, or answered from its code
+where it is a leaf -- and compares two numbers itself, as V8's `LessThan`
+builtin's `ToPrimitive` calls `valueOf` through its `Call` builtin; what it
+does not make it leaves to Go with what it did, never calling a method
+twice. Go compares two
 primitives without a frame (`jitGoComparePlain`), and anything else with
 the code's frame (`jitRegCompareMade`): the frame's pc at the branch, the
 comparison made as the interpreter's slow function makes it (`regCompare`),
@@ -7537,13 +7557,16 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   leaves in `ResumeBase`). A native call of a function with no optimized
   code, whose frame the handlers run (`linkIn`), has its continuation in
   the level's In words (`InLinkRet`), sent to the lazy prefix alike. A call
-  of Go whose callee the handlers run (`jitIn`; an operand's `valueOf` that
-  a comparison calls, `jitCompare`) comes back at `jitBack`, which answers
+  of Go whose callee the handlers run (`jitIn`; an operand's method that a
+  comparison or an operator calls, `jitCompare`) comes back at `jitBack`, which answers
   the call in its keep cell and goes on where the In words say
   (`InLevel`'s `GoSite`): sent to the call's refusal (`jitInLeave`), whose
   exit finishes the call with that answer (`jitInAnswered`), the callee
   never called again; where Go ends the callee instead, it takes the
-  sending back and asks the code itself (`jitInEnd`). A level waiting
+  sending back and asks the code itself (`jitInEnd`). Go making the rest of
+  a comparison or an operator (`jitCompareRestGo`) asks the level's code once
+  the answer is made, on whatever way, and sends a level of code no longer
+  valid to that refusal, the answer in the keep cell. A level waiting
   on a call of Go with a frame (`jitRegGoCall`) needs nothing: the call's
   return path finds its code invalid and leaves at the call, what the call
   answered given to the exit (`regPending`), as it does at a refused call.
@@ -9654,15 +9677,16 @@ learns it, by its caller's site's call frequency (vm's
 `jitRegCalledOften`, `jitCallFrequency`). docs/calls.md, "Optimized
 code's calls by the handlers", is its design.
 
-**The native comparison.** A comparison whose operands may run script
-(their `valueOf`) is the feedback block's routine (`jitCompare`), which
-takes the loop's native context as `jitIn` does (`jitTake`, the call's
-state written whole), converts an object operand by its `valueOf`, called
-by the native Call -- a frame of the handlers' pushed past the level's,
-the level checked at the call as `jitIn` checks it (`jitCall`,
-`jitLevel`) -- compares two numbers itself, and leaves what it does not
-finish to Go with what it did (`jitCompareRestGo`): [Calls of
-Go](#calls-of-go), and docs/calls.md, "The native Call".
+**The native comparison, and operators.** A comparison or an operator
+whose operands may run script (their `valueOf`) is the feedback block's
+routine (`jitCompare`), which takes the loop's native context as `jitIn`
+does (`jitTake`, the call's state written whole), converts an object operand
+by its method, called by the native Call -- a frame of the handlers' pushed
+past the level's, the level checked at the call as `jitIn` checks it
+(`jitCall`, `jitLevel`) -- compares two numbers or computes with them
+itself, and leaves what it does not finish to Go with what it did
+(`jitCompareRestGo`): [Calls of Go](#calls-of-go), and docs/calls.md, "The
+native Call".
 
 **Unwound levels.** Where a native callee's level leaves native code in
 a stretch a native loop runs, the level alone becomes a frame of that

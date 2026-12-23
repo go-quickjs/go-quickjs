@@ -765,8 +765,9 @@ func (r *Runtime) jitRegStringAddSeen(l *jitEntry, c *regCode, wb, rpc int) bool
 // register code at register pc rpc of c, whose frame's window at wb holds
 // the state at the instruction's start, an arithmetic operator that met an
 // object -- add's, sub's, mul's, their immediates', the other binary
-// operators', a local's append -- whose conversion may run script: every lowering from here
-// has Go run it whole on the register frame (Hints' WholeOps), native code
+// operators', ++, -- and the unary ones that convert, a local's append --
+// whose conversion may run script: every lowering from here has the
+// comparison's routine make it (Hints' WholeOps, ir's Operate), native code
 // going on after it. It reports whether it learned one.
 func (r *Runtime) jitRegObjectArithSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
 	if rpc < 0 || rpc >= len(c.rc.Code) || jitHintHas(l.regHints.WholeOps, int32(rpc), &l.hintSteps) {
@@ -775,14 +776,19 @@ func (r *Runtime) jitRegObjectArithSeen(l *jitEntry, c *regCode, wb, rpc int) bo
 	w := c.rc.Code[rpc]
 	object := func(n uint16) bool { return wb+int(n) < len(r.stack) && r.stack[wb+int(n)].IsObject() }
 	switch w.Op() {
-	case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin,
+	case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RAddI32, bytecode.RSubI32,
 		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr:
 		if !object(w.B()) && !object(w.C()) {
 			return false
 		}
 	case bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
-		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI:
+		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI,
+		bytecode.RInc, bytecode.RDec, bytecode.RPostInc, bytecode.RPostDec, bytecode.RAddII32:
 		if !object(w.B()) {
+			return false
+		}
+	case bytecode.RUnary:
+		if !regUnaryConverts(w) || !object(w.B()) {
 			return false
 		}
 	case bytecode.RAppend:
@@ -795,6 +801,16 @@ func (r *Runtime) jitRegObjectArithSeen(l *jitEntry, c *regCode, wb, rpc int) bo
 	}
 	jitHintInsert(&l.regHints.WholeOps, int32(rpc), &l.hintSteps)
 	return true
+}
+
+// regUnaryConverts reports whether w, a unary operator's, converts its
+// operand to a number: -, +, ~ and a postfix step's ToNumeric.
+func regUnaryConverts(w bytecode.RInstr) bool {
+	switch bytecode.Op(w.X()) {
+	case bytecode.OpNeg, bytecode.OpPos, bytecode.OpBitNot, bytecode.OpToNumeric:
+		return true
+	}
+	return false
 }
 
 // jitRegCompareSeen learns, at a deoptimization or a host exit of register

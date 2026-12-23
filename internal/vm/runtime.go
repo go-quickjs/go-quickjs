@@ -792,8 +792,9 @@ type Realm struct {
 	ranCode, warmContext bool
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
-	// prototypes; see primProp. Last, being kilobytes long, and after the
-	// JIT's fields, so that an empty one adds no padding.
+	// prototypes; see primProp. Being kilobytes long, after what native
+	// code reads often, and after the JIT's fields, so that an empty one
+	// adds no padding.
 	primProps [64]primEntry
 }
 

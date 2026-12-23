@@ -528,11 +528,13 @@ func jitOSRAtCompileForTest(t *testing.T) {
 // call; the request's arming of its frames' back edges -- the work between
 // its urgency's raises -- goes with it, and they count as those of a
 // function with code do (jitRegCounted). Left armed, H's calls the code
-// was judged not to pay for (entrySlow: a call of Go at each other turn,
-// valueOf's), which Go leaves to the interpreter, raised the urgency of a
+// was judged not to pay for (entrySlow: a proxy's trap, called by Go at each
+// turn), which Go leaves to the interpreter, raised the urgency of a
 // request no longer there, and code for H's loop was compiled ("again+osr")
-// that nothing asked for. With the collector idle and marking, on the
-// native handlers and the Go table; every answer the interpreter's.
+// that nothing asked for. An operand converted by the object's valueOf
+// leaves the code worth its calls, which enter it. With the collector idle
+// and marking, on the native handlers and the Go table; every answer the
+// interpreter's.
 func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -540,14 +542,27 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 	const setup = `
 		let late = false
 		const o = { n: 0 }
-		// It stores, so that Go calls it on a frame: a pure one is made
-		// without (jitGoConvert), and H's code would pay.
-		const val = { valueOf() { o.v = 7; return 7 } }
-		function H(n, a, b) { let t = 0; for (let i = 0; i < n; i++) { o.n = i; if (late) t = (t + (i & 1 ? a : b) * 2) | 0; else t = (t + i) | 0 } return t }
+		const p3 = %s, p4 = %s, val = %s
+		function H(n, a, b) { let t = 0; for (let i = 0; i < n; i++) { o.n = i; if (late) t = (t + (i & 1 ? a : b)%s * 2) | 0; else t = (t + i) | 0 } return t }
 	`
-	for _, native := range []bool{true, false} {
-		for _, marking := range jitMarkingModes() {
-			t.Run(fmt.Sprintf("native=%v/marking=%v", native, marking), func(t *testing.T) {
+	for _, c := range []struct {
+		name, setup, last string
+		// slow is whether the code is judged not to pay; calls, where it
+		// pays, the calls of Go of ten turns, five of them an object's, on
+		// the native handlers and on the Go table, which runs the method.
+		slow  bool
+		calls [2]int
+	}{
+		{"trap", fmt.Sprintf(setup, "{ v: 3 }", "{ v: '4' }", "new Proxy({}, { get() { o.v = 7; return 7 } })", ".v"), "H(10, val, val)", true, [2]int{}},
+		{"number", fmt.Sprintf(setup, "3", "'4'", "{ valueOf() { o.v = 7; return 7 } }", ""), "H(10, 3, val)", false, [2]int{0, 10}},
+		{"string", fmt.Sprintf(setup, "3", "'4'", "{ valueOf() { o.v = 7; return '7' } }", ""), "H(10, 3, val)", false, [2]int{5, 10}},
+	} {
+		for _, mode := range [][2]bool{{true, false}, {true, true}, {false, false}, {false, true}} {
+			native, marking := mode[0], mode[1]
+			if !slices.Contains(jitMarkingModes(), marking) {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/native=%v/marking=%v", c.name, native, marking), func(t *testing.T) {
 				nativeForTest(t, native)
 				if marking {
 					jitMarkingForTest(t)
@@ -566,7 +581,7 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 						t.Fatalf("%s: got %v, %v; interpreter %v, %v", src, gv, gerr, wv, werr)
 					}
 				}
-				run(setup)
+				run(c.setup)
 				// Asked for at its loop's check, compiled at its next call:
 				// its back edges then count as a function's with code. On
 				// the Go table the code is invalidated at once, at an
@@ -574,7 +589,7 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 				cl := jitGlobalClosure(r, "H")
 				asked, answered := false, false
 				for range 40 {
-					run(`H(2, 3, '4')`)
+					run(`H(2, p3, p4)`)
 					life, re := jitNamedForTest(r, "H")
 					if life != nil && life.requested {
 						asked = true
@@ -591,14 +606,14 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 				}
 				run(`late = true`)
 				for range 120 {
-					run(`H(10, 3, '4')`)
+					run(`H(10, p3, p4)`)
 				}
 				// Its code judged not to pay, its calls run in the
 				// interpreter: no code for its loop is compiled for them.
 				life, slow, seen := jitRegLifeForTest(r, "H"), 0, len(*events)
 				for range 80 {
 					left, n := life.entrySlow, len(*events)
-					run(`H(10, 3, val)`)
+					run(c.last)
 					if !left {
 						continue
 					}
@@ -608,6 +623,25 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 							t.Errorf("code for H's loop compiled for a call the interpreter ran:\n%s", jitTierLines((*events)[seen:]))
 						}
 					}
+				}
+				if !c.slow {
+					// Its conversions made by the native routine, but a
+					// string answer's own, Go's: the code pays, its calls
+					// enter it, and its frames' back edges count as before.
+					wantCalls := c.calls[0]
+					if !native {
+						wantCalls = c.calls[1]
+					}
+					if _, calls := jitCountGoCalls(t, r, c.last); calls != wantCalls {
+						t.Errorf("%s made %d calls of Go, want %d", c.last, calls, wantCalls)
+					}
+					if slow != 0 || life.slowCalls != 0 {
+						t.Errorf("%d of H's calls left to the interpreter (%d slow calls), want none", slow, life.slowCalls)
+					}
+					if set := cl.closureCode.jitRegEdgesSet; set != jitRegCounted {
+						t.Errorf("H's back edges armed with %d, want %d (counted)", set, int64(jitRegCounted))
+					}
+					return
 				}
 				if slow == 0 || life.slowCalls == 0 {
 					t.Fatalf("H's calls never left to the interpreter (%d slow calls): the test tests nothing", life.slowCalls)

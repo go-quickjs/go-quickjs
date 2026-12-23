@@ -3681,7 +3681,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		if s.viewRunsUp == 0 && s.jitBridgedCtx(ctx) == nil && uint(wb) < uint(len(r.stack)) &&
 			uintptr(jitLevelOf(ctx).Locals()) == uintptr(unsafe.Pointer(&r.stack[wb])) {
 			if left != nil {
-				s.regPending = left.pending(idx, c)
+				s.regPending = left.pending(r, idx, c)
 			}
 			break
 		}
@@ -3691,7 +3691,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			if cl := r.jitCtxClosure(s.ssaCtxs[top]); cl != nil {
 				lc = cl.reg
 			}
-			s.regPending, left = left.pending(top, lc), nil
+			s.regPending, left = left.pending(r, top, lc), nil
 		}
 		if top == idx {
 			break
@@ -4568,11 +4568,12 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		// A branch's comparison of its operands (jitCompareGo).
 		return r.jitRegCompareMade(ctx, idx, *run, rpc, w)
 	}
-	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps ||
-		op == bytecode.RAdd && w.X() == 0 && !c.typed && (run.e != nil && run.e.code != nil && run.e.code.Frame().Header[abi.LevelCells] < 0 || r.jitHeaderRef(ctx, abi.LevelCells) == nil) && c.rc.HandlerAt(rpc) == nil &&
-			int(ctx.GoOp>>abi.GoOpArgcShift&0xff) == 2) {
-		// These operations can use the passed operands. Leave
-		// append, BigInt reuse, cells and local catches to regWhole.
+	if kind == abi.GoCallOperate {
+		// An operator that met an object, of its operands (jitCompareGo).
+		return r.jitRegOperatorMade(ctx, idx, *run, rpc, w)
+	}
+	if kind == abi.GoCallWhole && (op == bytecode.RNewClass || op == bytecode.RCopyDataProps) {
+		// These operations take the operands the code passed.
 		return r.jitRegOpMade(ctx, idx, run, rpc, w)
 	}
 	if kind == abi.GoCallWhole || kind == abi.GoCallStep && op == bytecode.RIterNext || kind == abi.GoCallForOf && op == bytecode.RForOfStart ||
@@ -5916,9 +5917,7 @@ func (r *Runtime) jitRegCaughtValue(ctx *abi.Context, run *jitRegRun, idx, rpc i
 // (abi.Context's GoArgs), with run's frame: new_class's link of a class to
 // its parent, which throws for one that is not a constructor, and
 // copy_data_props's spread that jitRegFrameless did not make, which may run
-// a getter. An unmarked addition takes the same operands and records
-// the same feedback as rsAdd. Its result goes to the keep cell, or to
-// the destination in the pending exit. What does not go on at the
+// a getter. What does not go on at the
 // next instruction Go finishes at the exit native code then takes
 // (regPending): a throw as a call's is (regFinishCall), to the frame's
 // handler; past the instruction where the runtime stopped or the code was
@@ -5935,12 +5934,7 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc in
 	r.noteRegGoCall(w, true, Value{})
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	var err error
-	v, dest := Undefined, -1
-	if w.Op() == bytecode.RAdd {
-		st := regState{r: r, c: run.c}
-		v, err = st.addMark(rpc, a, b, true)
-		dest = int(w.A())
-	} else if w.Op() == bytecode.RNewClass {
+	if w.Op() == bytecode.RNewClass {
 		err = r.linkClass(a, b)
 	} else if a.IsObject() && !b.IsNullish() {
 		t := a.Object()
@@ -5962,11 +5956,11 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc in
 		return false
 	}
 	if r.stopped != nil || run.e.invalid || run.leave {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: rpc + 1, reg: dest, v: v}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: rpc + 1, reg: -1, v: Undefined}
 		s.wholeLeft++
 		return false
 	}
-	*jitGoKept(ctx) = v
+	*jitGoKept(ctx) = Undefined
 	return true
 }
 
@@ -6023,6 +6017,9 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 func (r *Runtime) regFinishWhole(wb int, p jitGoPending) (next int, ok bool, _ error) {
 	if p.err != nil {
 		return 0, true, p.err
+	}
+	if p.post {
+		r.stack[wb+p.oldReg] = p.old
 	}
 	if p.reg >= 0 {
 		r.stack[wb+p.reg] = p.v

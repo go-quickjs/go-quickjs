@@ -8275,7 +8275,7 @@ func (c *core) recordShape(v *ssa.Value) (s *ssa.FrameState, lo, hi, win, ops in
 			return nil, 0, 0, 0, 0, false
 		}
 		s, lo, hi, win, ops = sh.ds, sh.skipLo, sh.skipHi, sh.window, sh.operands
-	case stepGens(v, c.enc) || genNexts(v, c.enc):
+	case stepGens(v, c.enc) || genNexts(v, c.enc) || framesOperator(v):
 	default:
 		return nil, 0, 0, 0, 0, false
 	}
@@ -8466,8 +8466,10 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 			// without a frame or not at all.
 			st.Inline, st.InlinePC = in.Closure, in.PC
 		}
-		if s := v.Calls(); len(s) != 0 && s[0].Compare {
-			// Its conversion's frame, one past the frames it is made from.
+		if s := v.Calls(); len(s) != 0 && (s[0].Operate || s[0].Compare) {
+			// Its conversion's frame, one past the frames it is made from:
+			// below the limit, not at it, which leaves the room a Date's
+			// second method's takes past it.
 			if n := 1 + v.State.InlineDepth(); c.f.GenEntry || c.f.FrameLevels < n {
 				st.Room = uint8(n)
 			}
@@ -9269,7 +9271,7 @@ func (c *core) goStub(st *abi.GoCallState) uint64 {
 			return c.enc.GoStubs[abi.GoStubStep]
 		case abi.GoCallForIn:
 			return c.enc.GoStubs[abi.GoStubForIn]
-		case abi.GoCallCompare:
+		case abi.GoCallCompare, abi.GoCallOperate:
 			return c.enc.GoStubs[abi.GoStubCompare]
 		case 0, abi.GoCallMethod:
 			// A call of a function: its routine makes a built-in's call at
@@ -9506,11 +9508,12 @@ func goOpWord(site *ssa.CallSite) uint64 {
 		case site.Compare:
 			// A branch's comparison, its operator in the high half.
 			op |= abi.GoCallCompare<<abi.GoOpKindShift | uint64(site.Operator)<<abi.GoOpIndexShift
+		case site.Operate:
+			// An operator, as a comparison's, and the one of one operand it
+			// makes.
+			op |= abi.GoCallOperate<<abi.GoOpKindShift | uint64(site.Operator)<<abi.GoOpIndexShift | uint64(site.Form)<<abi.GoOpFormShift
 		case site.Whole:
 			op |= abi.GoCallWhole << abi.GoOpKindShift
-			if site.Arith {
-				op |= abi.GoOpArith
-			}
 		case site.Instr != 0:
 			op |= abi.GoCallOp<<abi.GoOpKindShift | uint64(site.Instr)<<abi.GoOpIndexShift
 		case site.Accessor == ssa.AccessorGet:
@@ -9615,6 +9618,18 @@ func stepGens(v *ssa.Value, enc abi.Encoding) bool {
 	}
 	site := v.Calls()[0]
 	return len(site.Gens) != 0 && site.GenNext != 0
+}
+
+// framesOperator reports whether v is a call of an operator's or a
+// comparison's routine (ssa.CallSite's Operate, Compare) from an inlined
+// frame, which describes the frames it is made from as a call of a function
+// from one does (abi.CallState's Inlines): the routine calls an operand's
+// valueOf, past them, and Go makes them where the callee has it need them.
+func framesOperator(v *ssa.Value) bool {
+	if v.Op != ssa.OpCall || v.State == nil || v.State.Inline == nil || len(v.Calls()) != 1 {
+		return false
+	}
+	return v.Calls()[0].Operate || v.Calls()[0].Compare
 }
 
 // laterUse is a state allocate's uses meet, put off to its block's end:

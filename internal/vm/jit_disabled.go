@@ -184,6 +184,7 @@ func regGenNative(*bytecode.Function, *regCode) bool { return false }
 
 func (*Runtime) jitRegExpNative(*regexp.Regexp) {}
 func (*Runtime) jitRecordStrSearch(*Object)     {}
+func (*Runtime) jitRecordObjectValueOf(*Object) {}
 
 // JITStats is zero: a build without the JIT runs none of it.
 func (*Runtime) JITStats() JITStats { return JITStats{} }
