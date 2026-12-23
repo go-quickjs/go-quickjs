@@ -1716,6 +1716,59 @@ func TestStreams(t *testing.T) {
 	}
 }
 
+// TestStreamFailures runs testdata/streams/failures.js: what each promise of
+// a stream's two sides settles with where start, transform, flush, cancel or
+// a sink's method throws or rejects, where one side is cancelled or aborted,
+// and through pipeTo and pipeThrough. The answers in failures.txt are
+// Node's.
+func TestStreamFailures(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "failures")
+}
+
+// streamRows holds the rows the script name of testdata/streams prints to
+// those beside it.
+func streamRows(t *testing.T, name string) {
+	t.Helper()
+	src, err := os.ReadFile("testdata/streams/" + name + ".js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile("testdata/streams/" + name + ".txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errOut := run(t, stdlib.Config{}, string(src))
+	if errOut != "" {
+		t.Errorf("reported: %s", errOut)
+	}
+	got, want := strings.Split(out, "\n"), strings.Split(strings.TrimSpace(strings.ReplaceAll(string(text), "\r", "")), "\n")
+	if len(got) != len(want) {
+		t.Fatalf("%d rows, want %d:\n%s", len(got), len(want), out)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("got  %s\nwant %s", got[i], want[i])
+		}
+	}
+}
+
+// TestStreamOptionReads runs testdata/streams/reads.js: which members of a
+// source, a sink, a transformer and a strategy a constructor reads, how often
+// and in what order. The answers in reads.txt are Node's.
+func TestStreamOptionReads(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "reads")
+}
+
+// TestStreamPipeWrites runs testdata/streams/pipes.js: that a pipe writes a
+// chunk outside the source's enqueue, and what a reader and a writer are made
+// of. The answers in pipes.txt are Node's.
+func TestStreamPipeWrites(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "pipes")
+}
+
 // A slow consumer holds a fast producer back, which is the point of a stream
 // rather than an array.
 func TestStreamsBackpressure(t *testing.T) {

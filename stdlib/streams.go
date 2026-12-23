@@ -65,13 +65,13 @@ const streamsJS = `(function (host) {
 
   // A promise with its settling functions kept: how a stream hands a value to
   // whoever asked for it before it had one.
-  function deferred() {
-    let resolve, reject;
-    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-    // A rejection that is only reported later is not an unhandled one.
-    promise.catch(noop);
-    return {promise, resolve, reject};
-  }
+  const deferred = () => Promise.withResolvers();
+
+  // refuse rejects a deferred's promise that nobody need have asked for: its
+  // rejection is no unhandled one.
+  const refuse = (d, e) => { d.promise.catch(noop); d.reject(e); };
+  const refused = (e) => { const d = deferred(); refuse(d, e); return d; };
+  const granted = () => { const d = deferred(); d.resolve(undefined); return d; };
 
   const call = (fn, self, ...args) => {
     // A method the stream calls may be missing, may throw, or may return a
@@ -80,21 +80,49 @@ const streamsJS = `(function (host) {
     try { return Promise.resolve(fn.apply(self, args)); }
     catch (e) { return Promise.reject(e); }
   };
+  const settled = Promise.resolve(undefined);
+
+  // How much a strategy lets wait, by its highWaterMark, and what it counts a
+  // chunk as, by its size: 1, where sizerOf gives nothing. What a constructor
+  // is given it reads once, in the order Node does.
+  const highWaterOf = (highWaterMark, otherwise) => {
+    if (highWaterMark === undefined) return otherwise;
+    const n = Number(highWaterMark);
+    if (!(n >= 0)) throw new RangeError("a high water mark is a number of 0 or more");
+    return n;
+  };
+  const sizerOf = (size) => typeof size === "function" ? (chunk) => Number(size(chunk)) : null;
+  const checkSize = (n) => {
+    if (!(n >= 0) || n === Infinity) throw new RangeError("a chunk's size is a finite number of 0 or more");
+  };
 
   // --- ReadableStream -------------------------------------------------------
 
   class ReadableStreamDefaultController {
     constructor(stream, source, strategy) {
+      const {size, highWaterMark} = strategy || {};
       this._stream = stream;
       this._source = source;
       this._queue = [];
       this._queued = 0;
-      this._hwm = strategy.highWaterMark === undefined ? 1 : Number(strategy.highWaterMark);
-      this._sizeOf = typeof strategy.size === "function" ? strategy.size : () => 1;
+      this._hwm = highWaterOf(highWaterMark, 1);
+      this._sizeOf = sizerOf(size);
+      const {start, pull, cancel} = source;
+      this._start = start;
+      this._pull = pull;
+      this._cancel = cancel;
       this._closeRequested = false;
       this._pulling = false;
       this._pullAgain = false;
       this._started = false;
+      this._pulled = () => {
+        this._pulling = false;
+        if (this._pullAgain) {
+          this._pullAgain = false;
+          this._pullIfNeeded();
+        }
+      };
+      this._pullFailed = (e) => { this._pulling = false; this.error(e); };
     }
 
     get desiredSize() {
@@ -109,14 +137,15 @@ const streamsJS = `(function (host) {
       if (this._stream._state !== "readable") {
         throw new TypeError("this stream is not readable");
       }
-      const waiting = this._stream._reads.shift();
-      if (waiting) {
+      if (this._stream._reads.length > 0) {
         // Somebody is already waiting, so the chunk never joins the queue.
-        waiting.resolve({value: chunk, done: false});
+        this._stream._reads.shift().chunk(chunk);
       } else {
         let size = 1;
-        try { size = Number(this._sizeOf(chunk)); }
-        catch (e) { this.error(e); throw e; }
+        if (this._sizeOf) {
+          try { size = this._sizeOf(chunk); checkSize(size); }
+          catch (e) { this.error(e); throw e; }
+        }
         this._queue.push({chunk, size});
         this._queued += size;
       }
@@ -134,6 +163,8 @@ const streamsJS = `(function (host) {
 
     error(reason) { this._stream._error(reason); }
 
+    _open() { return !this._closeRequested && this._stream._state === "readable"; }
+
     _shouldPull() {
       if (this._stream._state !== "readable" || this._closeRequested) return false;
       if (!this._started) return false;
@@ -145,13 +176,12 @@ const streamsJS = `(function (host) {
       if (!this._shouldPull()) return;
       if (this._pulling) { this._pullAgain = true; return; }
       this._pulling = true;
-      call(this._source.pull, this._source, this).then(() => {
-        this._pulling = false;
-        if (this._pullAgain) {
-          this._pullAgain = false;
-          this._pullIfNeeded();
-        }
-      }, (e) => { this._pulling = false; this.error(e); });
+      let p = settled;
+      if (typeof this._pull === "function") {
+        try { p = Promise.resolve(this._pull.call(this._source, this)); }
+        catch (e) { p = Promise.reject(e); }
+      }
+      p.then(this._pulled, this._pullFailed);
     }
 
     _take() {
@@ -166,17 +196,18 @@ const streamsJS = `(function (host) {
   class ReadableStream {
     constructor(source = {}, strategy = {}) {
       host.cloneAs(this, "transfer");
-      this._source = source || {};
       this._state = "readable";
       this._storedError = undefined;
       this._reader = null;
       this._reads = [];
-      this._closedD = deferred();
-      this._controller = new ReadableStreamDefaultController(this, this._source, strategy);
+      this._controller = new ReadableStreamDefaultController(this, source || {}, strategy);
 
-      call(this._source.start, this._source, this._controller).then(() => {
-        this._controller._started = true;
-        this._controller._pullIfNeeded();
+      // What start throws is the constructor's to throw; what it rejects
+      // with is the stream's error.
+      const controller = this._controller, {_start: start} = controller;
+      Promise.resolve(typeof start === "function" ? start.call(controller._source, controller) : undefined).then(() => {
+        controller._started = true;
+        controller._pullIfNeeded();
       }, (e) => this._error(e));
     }
 
@@ -186,7 +217,6 @@ const streamsJS = `(function (host) {
       if (options && options.mode === "byob") {
         throw new TypeError("this runtime has no byob reader; read without a mode");
       }
-      if (this._reader) throw new TypeError("this stream is already locked to a reader");
       return new ReadableStreamDefaultReader(this);
     }
 
@@ -202,16 +232,15 @@ const streamsJS = `(function (host) {
       if (this._state === "errored") return Promise.reject(this._storedError);
       this._controller._queue = [];
       this._controller._queued = 0;
-      const done = call(this._source.cancel, this._source, reason);
       this._close();
-      return done.then(() => undefined);
+      return call(this._controller._cancel, this._controller._source, reason).then(() => undefined);
     }
 
     _close() {
       if (this._state !== "readable") return;
       this._state = "closed";
-      for (const r of this._reads.splice(0)) r.resolve({value: undefined, done: true});
-      this._closedD.resolve(undefined);
+      if (this._reader) this._reader._closedD.resolve(undefined);
+      for (const r of this._reads.splice(0)) r.end();
     }
 
     _error(reason) {
@@ -220,8 +249,20 @@ const streamsJS = `(function (host) {
       this._storedError = reason;
       this._controller._queue = [];
       this._controller._queued = 0;
-      for (const r of this._reads.splice(0)) r.reject(reason);
-      this._closedD.reject(reason);
+      if (this._reader) refuse(this._reader._closedD, reason);
+      for (const r of this._reads.splice(0)) r.fail(reason);
+    }
+
+    // _read answers request, now or once there is something to answer with: by
+    // its chunk, its end or its fail.
+    _read(request) {
+      if (this._controller._queue.length > 0) request.chunk(this._controller._take());
+      else if (this._state === "closed") request.end();
+      else if (this._state === "errored") request.fail(this._storedError);
+      else {
+        this._reads.push(request);
+        this._controller._pullIfNeeded();
+      }
     }
 
     // tee gives two streams that see the same chunks. A chunk is not copied,
@@ -278,39 +319,102 @@ const streamsJS = `(function (host) {
       return transform.readable;
     }
 
+    // pipeTo ends with whichever side ends first: this stream's error aborts
+    // the destination, the destination's error or end cancels this stream,
+    // and this stream's end closes the destination, each once what was read
+    // is written.
     async pipeTo(destination, options = {}) {
-      const {preventClose, preventAbort, preventCancel, signal} = options;
-      const reader = this.getReader();
-      const writer = destination.getWriter();
-      let aborted = null;
-      const onAbort = () => { aborted = signal.reason || new Error("aborted"); };
-      if (signal) {
-        if (signal.aborted) onAbort();
-        else if (typeof signal.addEventListener === "function") {
+      const {preventClose, preventAbort, preventCancel, signal} = options || {};
+      if (this.locked) throw new TypeError("this stream is already locked to a reader");
+      if (destination.locked) throw new TypeError("the destination is already locked to a writer");
+      const source = this;
+      const reader = source.getReader(), writer = destination.getWriter();
+      let onAbort = null;
+      return new Promise((resolve, reject) => {
+        // unwritten counts what was read and is not yet written, or refused;
+        // last is what waits for there to be none.
+        let ending = false, unwritten = 0, last = null;
+        const over = (finish) => {
+          if (onAbort) signal.removeEventListener("abort", onAbort);
+          writer.releaseLock();
+          reader.releaseLock();
+          finish();
+        };
+        // end does action, if there is one, and settles the pipe: with what
+        // action fails with, or as finish does.
+        const end = (action, finish) => {
+          if (ending) return;
+          ending = true;
+          const act = () => {
+            last = null;
+            if (!action) over(finish);
+            else action().then(() => over(finish), (e) => over(() => reject(e)));
+          };
+          if (destination._state !== "writable" || destination._closing()) act();
+          else if (unwritten > 0) last = act;
+          else settled.then(act);
+        };
+        const abort = (e) => destination._abort(e), cancel = (e) => source._cancel(e);
+
+        if (signal) {
+          onAbort = () => {
+            const e = signal.reason;
+            end(() => Promise.all([
+              !preventAbort && destination._state === "writable" ? abort(e) : undefined,
+              !preventCancel && source._state === "readable" ? cancel(e) : undefined,
+            ]), () => reject(e));
+          };
+          if (signal.aborted) { onAbort(); return; }
           signal.addEventListener("abort", onAbort);
         }
-      }
-      try {
-        for (;;) {
-          if (aborted) throw aborted;
-          await writer.ready;
-          const {value, done} = await reader.read();
-          if (done) break;
-          if (aborted) throw aborted;
-          await writer.write(value);
+
+        const sourceFailed = (e) => end(preventAbort ? null : () => abort(e), () => reject(e));
+        const destinationFailed = (e) => end(preventCancel ? null : () => cancel(e), () => reject(e));
+        const sourceEnded = () => end(preventClose ? null : () => writer._finish(), resolve);
+        if (source._state === "errored") sourceFailed(source._storedError);
+        else reader.closed.catch(sourceFailed);
+        if (destination._state === "errored") destinationFailed(destination._storedError);
+        else writer.closed.catch(destinationFailed);
+        if (source._state === "closed") sourceEnded();
+        else reader.closed.then(sourceEnded, noop);
+        if (destination._closing() || destination._state === "closed") {
+          destinationFailed(new TypeError("the destination is closed"));
         }
-        if (!preventClose) await writer.close();
-      } catch (e) {
-        if (!preventAbort) await writer.abort(e).catch(noop);
-        if (!preventCancel) await reader.cancel(e).catch(noop);
-        throw e;
-      } finally {
-        if (signal && typeof signal.removeEventListener === "function") {
-          signal.removeEventListener("abort", onAbort);
-        }
-        reader.releaseLock();
-        writer.releaseLock();
-      }
+
+        // A chunk is written as it is taken from the queue, and one the source
+        // hands over as it makes it in a job of its own, so that the sink does
+        // not run inside the source's enqueue. It counts as unwritten from
+        // the first, and the pipe does not end without it.
+        let queued = false, made;
+        const wrote = () => { if (--unwritten === 0 && last) last(); };
+        const write = {resolve: wrote, reject: wrote};
+        const next = () => { writer.ready.then(step, noop); };
+        const put = (chunk) => {
+          destination._write(chunk, writer, write);
+          next();
+        };
+        const putMade = () => {
+          const chunk = made;
+          made = undefined;
+          put(chunk);
+        };
+        const read = {
+          chunk: (chunk) => {
+            unwritten++;
+            if (queued) { put(chunk); return; }
+            made = chunk;
+            settled.then(putMade);
+          },
+          end: noop,
+          fail: noop,
+        };
+        const step = () => {
+          if (ending) return;
+          queued = source._controller._queue.length > 0;
+          source._read(read);
+        };
+        next();
+      });
     }
 
     values(options = {}) {
@@ -349,28 +453,26 @@ const streamsJS = `(function (host) {
 
   class ReadableStreamDefaultReader {
     constructor(stream) {
+      if (!(stream instanceof ReadableStream)) throw new TypeError("a reader is made of a ReadableStream");
+      if (stream._reader) throw new TypeError("this stream is already locked to a reader");
       this._stream = stream;
       stream._reader = this;
       this._closedD = deferred();
-      stream._closedD.promise.then(
-        () => this._closedD.resolve(undefined),
-        (e) => this._closedD.reject(e));
+      if (stream._state === "closed") this._closedD.resolve(undefined);
+      else if (stream._state === "errored") refuse(this._closedD, stream._storedError);
     }
 
     get closed() { return this._closedD.promise; }
 
     read() {
-      const stream = this._stream;
-      if (!stream) return Promise.reject(new TypeError("this reader has been released"));
-      if (stream._controller._queue.length > 0) {
-        return Promise.resolve({value: stream._controller._take(), done: false});
-      }
-      if (stream._state === "closed") return Promise.resolve({value: undefined, done: true});
-      if (stream._state === "errored") return Promise.reject(stream._storedError);
-      const request = deferred();
-      stream._reads.push(request);
-      stream._controller._pullIfNeeded();
-      return request.promise;
+      if (!this._stream) return Promise.reject(new TypeError("this reader has been released"));
+      const {promise, resolve, reject} = deferred();
+      this._stream._read({
+        chunk: (value) => resolve({value, done: false}),
+        end: () => resolve({value: undefined, done: true}),
+        fail: reject,
+      });
+      return promise;
     }
 
     cancel(reason) {
@@ -379,43 +481,154 @@ const streamsJS = `(function (host) {
     }
 
     releaseLock() {
-      if (!this._stream) return;
-      if (this._stream._reads.length > 0) {
-        throw new TypeError("this reader has reads that have not finished");
-      }
-      this._stream._reader = null;
+      const stream = this._stream;
+      if (!stream) return;
+      const e = new TypeError("this reader has been released");
+      if (stream._state === "readable") refuse(this._closedD, e);
+      else this._closedD = refused(e);
+      stream._reader = null;
       this._stream = null;
-      this._closedD.reject(new TypeError("this reader has been released"));
+      for (const r of stream._reads.splice(0)) r.fail(e);
     }
   }
 
   // --- WritableStream -------------------------------------------------------
 
+  // The states are the standard's: a stream that fails is "erroring" until the
+  // sink has finished what it is doing, and "errored" after; its writes, its
+  // close and its writer's closed are rejected then, and its writer's ready at
+  // once.
+
+  const closeSentinel = {};
+
+  class WritableStreamDefaultController {
+    constructor(stream, sink, strategy) {
+      const {size, highWaterMark} = strategy || {};
+      this._hwm = highWaterOf(highWaterMark, 1);
+      this._sizeOf = sizerOf(size);
+      this._stream = stream;
+      this._sink = sink;
+      const {start, write, close, abort} = sink;
+      this._start = start;
+      this._write = write;
+      this._close = close;
+      this._abort = abort;
+      this._queue = [];
+      this._queued = 0;
+      this._started = false;
+      this._aborter = typeof AbortController !== "undefined" ? new AbortController() : null;
+      this._wrote = () => {
+        const {_stream: stream, _queue: queue} = this;
+        stream._writing.resolve(undefined);
+        stream._writing = null;
+        this._queued = Math.max(0, this._queued - queue.shift().size);
+        if (stream._state === "writable" && !stream._closing()) stream._hold(this._desired <= 0);
+        if (queue.length > 0 || stream._state === "erroring") this._advance();
+      };
+      this._writeFailed = (e) => {
+        const {_stream: stream} = this;
+        stream._writing.reject(e);
+        stream._writing = null;
+        this._queue.shift();
+        stream._deal(e);
+      };
+    }
+
+    get signal() { return this._aborter ? this._aborter.signal : undefined; }
+
+    error(reason) {
+      if (this._stream._state === "writable") this._stream._startErroring(reason);
+    }
+
+    get _desired() { return this._hwm - this._queued; }
+
+    _begin() {
+      const stream = this._stream;
+      stream._hold(this._desired <= 0);
+      const first = typeof this._start === "function" ? this._start.call(this._sink, this) : undefined;
+      Promise.resolve(first).then(() => {
+        this._started = true;
+        this._advance();
+      }, (e) => {
+        this._started = true;
+        stream._deal(e);
+      });
+    }
+
+    // _sizeFor is what the strategy says of chunk; 1 where it throws, which
+    // fails the stream.
+    _sizeFor(chunk) {
+      try { return this._sizeOf(chunk); }
+      catch (e) { this.error(e); return 1; }
+    }
+
+    // _add puts entry in the queue, a chunk with what settles its write or the
+    // close. A size that is none fails the stream, and the write with it.
+    _add(entry) {
+      const stream = this._stream;
+      if (this._sizeOf && entry.chunk !== closeSentinel) {
+        try { checkSize(entry.size); }
+        catch (e) {
+          entry.size = 0;
+          this._queue.push(entry);
+          this.error(e);
+          return;
+        }
+      }
+      this._queue.push(entry);
+      if (entry.chunk !== closeSentinel) {
+        this._queued += entry.size;
+        if (stream._state === "writable") stream._hold(this._desired <= 0);
+      }
+      if (this._started && !stream._writing) this._advance();
+    }
+
+    // _advance has the sink take what is next, one thing at a time and none
+    // before the last is finished.
+    _advance() {
+      const stream = this._stream;
+      if (!this._started || stream._writing) return;
+      if (stream._state === "erroring") { stream._finishErroring(); return; }
+      if (stream._state !== "writable" || this._queue.length === 0) return;
+      const entry = this._queue[0];
+      if (entry.chunk === closeSentinel) {
+        stream._closingNow = stream._closeRequest;
+        stream._closeRequest = null;
+        this._queue.shift();
+        call(this._close, this._sink).then(() => stream._closed(), (e) => stream._closeFailed(e));
+        return;
+      }
+      // It stays in the queue, and counts, until the sink has taken it.
+      stream._writing = entry;
+      let p = settled;
+      if (typeof this._write === "function") {
+        try { p = Promise.resolve(this._write.call(this._sink, entry.chunk, this)); }
+        catch (e) { p = Promise.reject(e); }
+      }
+      p.then(this._wrote, this._writeFailed);
+    }
+  }
+
   class WritableStream {
     constructor(sink = {}, strategy = {}) {
       host.cloneAs(this, "transfer");
-      this._sink = sink || {};
       this._state = "writable";
       this._storedError = undefined;
       this._writer = null;
-      this._hwm = strategy.highWaterMark === undefined ? 1 : Number(strategy.highWaterMark);
-      this._sizeOf = typeof strategy.size === "function" ? strategy.size : () => 1;
-      this._queued = 0;
-      this._chain = Promise.resolve();
-      this._readyD = null;
-      this._closedD = deferred();
-      this._controller = {
-        error: (e) => this._fail(e),
-        signal: typeof AbortController !== "undefined" ? new AbortController().signal : undefined,
-      };
-      this._started = call(this._sink.start, this._sink, this._controller)
-        .catch((e) => { this._fail(e); });
+      // The write the sink is at, a close asked for and the one it is at, and
+      // an abort that waits for it.
+      this._writing = null;
+      this._closeRequest = null;
+      this._closingNow = null;
+      this._aborting = null;
+      this._held = false;
+      this._controller = new WritableStreamDefaultController(this, sink || {}, strategy);
+      this._controller._begin();
     }
 
     get locked() { return this._writer !== null; }
 
     getWriter() {
-      if (this._writer) throw new TypeError("this stream is already locked to a writer");
       return new WritableStreamDefaultWriter(this);
     }
 
@@ -433,116 +646,156 @@ const streamsJS = `(function (host) {
       return this._abort(reason);
     }
 
-    get _desired() {
-      if (this._state === "errored") return null;
-      if (this._state === "closed") return 0;
-      return this._hwm - this._queued;
+    // _closing is whether a close has been asked for and is not done.
+    _closing() { return this._closeRequest !== null || this._closingNow !== null; }
+
+    // _hold sets whether a writer is to wait before it writes more.
+    _hold(held) {
+      if (held === this._held) return;
+      this._held = held;
+      const writer = this._writer;
+      if (!writer) return;
+      if (held) writer._readyD = deferred();
+      else writer._readyD.resolve(undefined);
     }
 
-    _ready() {
-      if (this._state === "errored") return Promise.reject(this._storedError);
-      if (this._desired > 0 || this._state !== "writable") return Promise.resolve(undefined);
-      if (!this._readyD) this._readyD = deferred();
-      return this._readyD.promise;
-    }
-
-    _wake() {
-      if (this._readyD && (this._desired > 0 || this._state !== "writable")) {
-        this._readyD.resolve(undefined);
-        this._readyD = null;
+    // _write writes chunk for writer, and settles request as the write does.
+    _write(chunk, writer, request) {
+      const controller = this._controller;
+      const size = controller._sizeOf ? controller._sizeFor(chunk) : 1;
+      let e;
+      if (writer._stream !== this) e = new TypeError("this writer has been released");
+      else if (this._state === "errored") e = this._storedError;
+      else if (this._closing() || this._state === "closed") e = new TypeError("this stream is closed or closing");
+      else if (this._state === "erroring") e = this._storedError;
+      else {
+        controller._add({chunk, size, resolve: request.resolve, reject: request.reject});
+        return;
       }
-    }
-
-    // _write puts one chunk in the queue behind whatever is already there: a
-    // sink is called with one chunk at a time, and never before the last one
-    // has finished.
-    _write(chunk) {
-      if (this._state !== "writable") {
-        return Promise.reject(this._storedError ||
-          new TypeError("this stream is no longer writable"));
-      }
-      let size = 1;
-      try { size = Number(this._sizeOf(chunk)); }
-      catch (e) { this._fail(e); return Promise.reject(e); }
-      this._queued += size;
-
-      const done = this._chain
-        .then(() => this._started)
-        .then(() => {
-          if (this._state !== "writable") {
-            throw this._storedError || new TypeError("this stream is no longer writable");
-          }
-          return call(this._sink.write, this._sink, chunk, this._controller);
-        });
-      this._chain = done.then(noop, noop);
-      return done.then((v) => {
-        this._queued -= size;
-        this._wake();
-        return v;
-      }, (e) => {
-        this._queued -= size;
-        this._fail(e);
-        throw e;
-      });
+      request.reject(e);
     }
 
     _close() {
-      if (this._state !== "writable") {
-        return Promise.reject(this._storedError ||
-          new TypeError("this stream is already closed"));
+      if (this._closing() || this._state === "closed" || this._state === "errored") {
+        return Promise.reject(new TypeError("this stream is closed, closing or has failed"));
       }
-      const done = this._chain
-        .then(() => this._started)
-        .then(() => call(this._sink.close, this._sink));
-      this._chain = done.then(noop, noop);
-      return done.then(() => {
-        this._state = "closed";
-        this._wake();
-        this._closedD.resolve(undefined);
-      }, (e) => { this._fail(e); throw e; });
+      return new Promise((resolve, reject) => {
+        this._closeRequest = {resolve, reject};
+        if (this._writer && this._held && this._state === "writable") this._writer._readyD.resolve(undefined);
+        this._controller._add({chunk: closeSentinel, size: 0});
+      });
     }
 
     _abort(reason) {
-      if (this._state === "closed" || this._state === "errored") {
-        return Promise.resolve(undefined);
-      }
-      const done = call(this._sink.abort, this._sink, reason);
-      this._fail(reason);
-      return done.then(() => undefined);
+      const over = () => this._state === "closed" || this._state === "errored";
+      if (over()) return Promise.resolve(undefined);
+      // The signal's listeners may do anything to the stream.
+      if (this._controller._aborter) this._controller._aborter.abort(reason);
+      if (over()) return Promise.resolve(undefined);
+      if (this._aborting) return this._aborting.promise;
+      const late = this._state === "erroring";
+      let resolve, reject;
+      const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+      this._aborting = {promise, resolve, reject, reason, late};
+      if (!late) this._startErroring(reason);
+      return promise;
     }
 
-    _fail(reason) {
-      if (this._state === "errored" || this._state === "closed") return;
-      this._state = "errored";
+    _startErroring(reason) {
+      this._state = "erroring";
       this._storedError = reason;
-      this._wake();
-      this._closedD.reject(reason);
+      if (this._writer) this._writer._failReady(reason);
+      if (!this._writing && !this._closingNow && this._controller._started) this._finishErroring();
+    }
+
+    // _deal takes a failure of the sink's.
+    _deal(reason) {
+      if (this._state === "writable") this._startErroring(reason);
+      else if (this._state === "erroring") this._finishErroring();
+    }
+
+    _finishErroring() {
+      this._state = "errored";
+      const queue = this._controller._queue;
+      this._controller._queue = [];
+      this._controller._queued = 0;
+      for (const w of queue) if (w.chunk !== closeSentinel) w.reject(this._storedError);
+      const aborting = this._aborting;
+      this._aborting = null;
+      if (!aborting || aborting.late) {
+        if (aborting) aborting.reject(this._storedError);
+        this._failClosed();
+        return;
+      }
+      call(this._controller._abort, this._controller._sink, aborting.reason).then(() => {
+        aborting.resolve(undefined);
+        this._failClosed();
+      }, (e) => {
+        aborting.reject(e);
+        this._failClosed();
+      });
+    }
+
+    _failClosed() {
+      if (this._closeRequest) {
+        this._closeRequest.reject(this._storedError);
+        this._closeRequest = null;
+      }
+      if (this._writer) refuse(this._writer._closedD, this._storedError);
+    }
+
+    // _closed and _closeFailed take what the sink's close came to. One that
+    // succeeded has closed the stream, whatever failed as it ran.
+    _closed() {
+      this._closingNow.resolve(undefined);
+      this._closingNow = null;
+      if (this._state === "erroring") {
+        this._storedError = undefined;
+        if (this._aborting) this._aborting.resolve(undefined);
+        this._aborting = null;
+      }
+      this._state = "closed";
+      if (this._writer) this._writer._closedD.resolve(undefined);
+    }
+
+    _closeFailed(e) {
+      this._closingNow.reject(e);
+      this._closingNow = null;
+      if (this._aborting) this._aborting.reject(e);
+      this._aborting = null;
+      this._deal(e);
     }
   }
 
   class WritableStreamDefaultWriter {
     constructor(stream) {
+      if (!(stream instanceof WritableStream)) throw new TypeError("a writer is made of a WritableStream");
+      if (stream._writer) throw new TypeError("this stream is already locked to a writer");
       this._stream = stream;
       stream._writer = this;
-      this._closedD = deferred();
-      stream._closedD.promise.then(
-        () => this._closedD.resolve(undefined),
-        (e) => this._closedD.reject(e));
+      const state = stream._state;
+      if (state === "erroring" || state === "errored") this._readyD = refused(stream._storedError);
+      else if (state === "closed" || stream._closing() || !stream._held) this._readyD = granted();
+      else this._readyD = deferred();
+      if (state === "closed") this._closedD = granted();
+      else if (state === "errored") this._closedD = refused(stream._storedError);
+      else this._closedD = deferred();
     }
 
     get closed() { return this._closedD.promise; }
     get desiredSize() {
-      if (!this._stream) throw new TypeError("this writer has been released");
-      return this._stream._desired;
+      const stream = this._stream;
+      if (!stream) throw new TypeError("this writer has been released");
+      if (stream._state === "errored" || stream._state === "erroring") return null;
+      return stream._state === "closed" ? 0 : stream._controller._desired;
     }
-    get ready() {
-      if (!this._stream) return Promise.reject(new TypeError("this writer has been released"));
-      return this._stream._ready();
-    }
+    get ready() { return this._readyD.promise; }
 
     write(chunk) {
       if (!this._stream) return Promise.reject(new TypeError("this writer has been released"));
-      return this._stream._write(chunk);
+      const write = deferred();
+      this._stream._write(chunk, this, write);
+      return write.promise;
     }
     close() {
       if (!this._stream) return Promise.reject(new TypeError("this writer has been released"));
@@ -553,56 +806,134 @@ const streamsJS = `(function (host) {
       return this._stream._abort(reason);
     }
     releaseLock() {
-      if (!this._stream) return;
-      this._stream._writer = null;
+      const stream = this._stream;
+      if (!stream) return;
+      const e = new TypeError("this writer has been released");
+      this._failReady(e);
+      if (stream._state === "closed" || stream._state === "errored") this._closedD = refused(e);
+      else refuse(this._closedD, e);
+      stream._writer = null;
       this._stream = null;
-      this._closedD.reject(new TypeError("this writer has been released"));
+    }
+
+    // _failReady rejects ready: the promise a caller waits on, or a new one
+    // where that is settled.
+    _failReady(e) {
+      refuse(this._readyD, e);
+      this._readyD = refused(e);
+    }
+
+    // _finish closes the stream for a pipe, whose destination may have closed
+    // or failed by itself.
+    _finish() {
+      const stream = this._stream;
+      if (stream._closing() || stream._state === "closed") return Promise.resolve(undefined);
+      if (stream._state === "errored") return Promise.reject(stream._storedError);
+      return stream._close();
     }
   }
 
   // --- TransformStream ------------------------------------------------------
 
+  // The two sides fail together: what start, transform, flush or cancel throws
+  // or rejects with is the error of both, and an abort or a cancel of one side
+  // ends the other.
   class TransformStream {
     constructor(transformer = {}, writableStrategy = {}, readableStrategy = {}) {
       host.cloneAs(this, "transfer");
       transformer = transformer || {};
-      let inner = null;
-      let terminated = false;
+      const {start} = transformer;
+      const {highWaterMark: readableMark, size: readableSize} = readableStrategy || {};
+      const {highWaterMark: writableMark, size: writableSize} = writableStrategy || {};
+      const readableRoom = {highWaterMark: highWaterOf(readableMark, 0), size: readableSize};
+      const writableRoom = {highWaterMark: highWaterOf(writableMark, 1), size: writableSize};
+      const {transform, flush, cancel} = transformer;
+      const started = deferred();
+
+      // The writable side waits while held, until the readable side wants more:
+      // changed is a promise of when held is next set, made where it is asked
+      // for.
+      let held = true, turn = null;
+      const hold = (now) => {
+        held = now;
+        if (turn) { turn.resolve(undefined); turn = null; }
+      };
+      const changed = () => (turn || (turn = deferred())).promise;
+      const failWritable = (e) => {
+        writable._controller.error(e);
+        if (held) hold(false);
+      };
+      const fail = (e) => { readable._controller.error(e); failWritable(e); };
 
       const controller = {
-        enqueue: (chunk) => inner.enqueue(chunk),
-        error: (reason) => { inner.error(reason); },
-        terminate: () => {
-          terminated = true;
-          try { inner.close(); } catch (e) {}
+        get desiredSize() { return readable._controller.desiredSize; },
+        enqueue: (chunk) => {
+          const side = readable._controller, open = side._open();
+          try { side.enqueue(chunk); }
+          catch (e) {
+            // A size that throws has failed the readable side.
+            if (open) failWritable(e);
+            throw e;
+          }
+          if (!held && !side._shouldPull()) hold(true);
         },
-        get desiredSize() { return inner.desiredSize; },
+        error: fail,
+        terminate: () => {
+          if (readable._controller._open()) readable._controller.close();
+          failWritable(new TypeError("this stream has been terminated"));
+        },
+      };
+      const failed = (e) => { fail(e); throw e; };
+      const perform = (chunk) => {
+        let p = settled;
+        try {
+          if (typeof transform === "function") p = Promise.resolve(transform.call(transformer, chunk, controller));
+          else controller.enqueue(chunk);
+        } catch (e) { p = Promise.reject(e); }
+        return p.then(noop, failed);
+      };
+      const waited = () => {
+        if (writable._state === "erroring") throw writable._storedError;
+        return perform(writable._writing.chunk);
       };
 
-      const readable = new ReadableStream({
-        start: (c) => { inner = c; },
-        // The writable side drives this one, so there is nothing to pull: a
-        // transform produces output only when it is given input.
-        cancel: (reason) => call(transformer.cancel, transformer, reason),
-      }, readableStrategy);
+      // finish runs the last of transformer's methods, flush or cancel, of
+      // which only one ever runs: whoever ends the stream after it has its
+      // answer.
+      let finishing = null;
+      const finish = (method, arg, done, failed) => {
+        if (finishing) return finishing.promise;
+        const d = finishing = deferred();
+        d.promise.catch(noop);
+        call(method, transformer, arg).then(() => {
+          try { done(); d.resolve(undefined); } catch (e) { d.reject(e); }
+        }, (e) => { failed(e); d.reject(e); });
+        return d.promise;
+      };
+      const failReadable = (e) => readable._controller.error(e);
+      const unlessErrored = (side, then) => () => {
+        if (side()._state === "errored") throw side()._storedError;
+        then();
+      };
 
       const writable = new WritableStream({
-        start: () => call(transformer.start, transformer, controller),
-        write: (chunk) => {
-          if (typeof transformer.transform !== "function") {
-            controller.enqueue(chunk);
-            return undefined;
-          }
-          return call(transformer.transform, transformer, chunk, controller);
-        },
-        close: () => call(transformer.flush, transformer, controller).then(() => {
-          if (!terminated) { try { inner.close(); } catch (e) {} }
-        }),
-        abort: (reason) => { inner.error(reason); },
-      }, writableStrategy);
+        start: () => started.promise,
+        write: (chunk) => held ? changed().then(waited) : perform(chunk),
+        close: () => finish(flush, controller, unlessErrored(() => readable, () => {
+          if (readable._controller._open()) readable._controller.close();
+        }), failReadable),
+        abort: (reason) => finish(cancel, reason, unlessErrored(() => readable, () => failReadable(reason)), failReadable),
+      }, writableRoom);
+
+      const readable = new ReadableStream({
+        start: () => started.promise,
+        pull: () => { hold(false); return changed(); },
+        cancel: (reason) => finish(cancel, reason, unlessErrored(() => writable, () => failWritable(reason)), failWritable),
+      }, readableRoom);
 
       this.readable = readable;
       this.writable = writable;
+      started.resolve(typeof start === "function" ? start.call(transformer, controller) : undefined);
     }
   }
 

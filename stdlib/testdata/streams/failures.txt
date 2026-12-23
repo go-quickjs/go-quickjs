@@ -1,0 +1,124 @@
+TransformStream, start throws: write and close | threw boom
+TransformStream, transform throws: write and close | read !boom, write !boom, close !boom, then !boom, reader !boom, writer !boom, ready undefined
+TransformStream, transform throws: close | close undefined, read end, reader undefined, writer undefined
+TransformStream, transform throws: cancel | cancel undefined, reader undefined, writer !why, ready !why, write !why, read end
+TransformStream, transform throws: abort | abort undefined, reader !why, writer !why, ready !why, write !why, read !why
+TransformStream, transform throws: pipe | into !boom, out !boom, log [abort boom,cancel boom], locked [false,false,false,false]
+TransformStream, transform throws: pipeThrough | got [!boom]
+TransformStream, flush throws: write and close | read chunk a, write undefined, close !boom, then !boom, reader !boom, writer !boom, ready undefined
+TransformStream, flush throws: close | close !boom, read !boom, reader !boom, writer !boom
+TransformStream, flush throws: cancel | cancel undefined, reader undefined, writer !why, ready !why, write !why, read end
+TransformStream, flush throws: abort | abort undefined, reader !why, writer !why, ready !why, write !why, read !why
+TransformStream, flush throws: pipe | into !boom, out !boom, log [1,2,abort boom], locked [false,false,false,false]
+TransformStream, flush throws: pipeThrough | got [1,!boom]
+TransformStream, cancel throws: write and close | read chunk a, write undefined, close undefined, then end, reader undefined, writer undefined, ready undefined
+TransformStream, cancel throws: close | close undefined, read end, reader undefined, writer undefined
+TransformStream, cancel throws: cancel | cancel !boom, reader undefined, writer !boom, ready !boom, write !boom, read end
+TransformStream, cancel throws: abort | abort !boom, reader !boom, writer !why, ready !why, write !why, read !boom
+TransformStream, cancel throws: pipe | into undefined, out undefined, log [1,2,close], locked [false,false,false,false]
+TransformStream, cancel throws: pipeThrough | got [1]
+TransformStream, start rejects: write and close | read !boom, write !boom, close !boom, then !boom, reader !boom, writer !boom, ready undefined
+TransformStream, start rejects: close | close !boom, read !boom, reader !boom, writer !boom
+TransformStream, start rejects: cancel | cancel !boom, reader !boom, writer !boom, ready !boom, write !boom, read !boom
+TransformStream, start rejects: abort | abort undefined, reader !boom, writer !boom, ready !boom, write !boom, read !boom
+TransformStream, start rejects: pipe | into !boom, out !boom, log [cancel boom,abort boom], locked [false,false,false,false]
+TransformStream, start rejects: pipeThrough | got [!boom]
+TransformStream, transform rejects: write and close | read !boom, write !boom, close !boom, then !boom, reader !boom, writer !boom, ready undefined
+TransformStream, transform rejects: close | close undefined, read end, reader undefined, writer undefined
+TransformStream, transform rejects: cancel | cancel undefined, reader undefined, writer !why, ready !why, write !why, read end
+TransformStream, transform rejects: abort | abort undefined, reader !why, writer !why, ready !why, write !why, read !why
+TransformStream, transform rejects: pipe | into !boom, out !boom, log [abort boom,cancel boom], locked [false,false,false,false]
+TransformStream, transform rejects: pipeThrough | got [!boom]
+TransformStream, flush rejects: write and close | read chunk a, write undefined, close !boom, then !boom, reader !boom, writer !boom, ready undefined
+TransformStream, flush rejects: close | close !boom, read !boom, reader !boom, writer !boom
+TransformStream, flush rejects: cancel | cancel undefined, reader undefined, writer !why, ready !why, write !why, read end
+TransformStream, flush rejects: abort | abort undefined, reader !why, writer !why, ready !why, write !why, read !why
+TransformStream, flush rejects: pipe | into !boom, out !boom, log [1,2,abort boom], locked [false,false,false,false]
+TransformStream, flush rejects: pipeThrough | got [1,!boom]
+TransformStream, cancel rejects: write and close | read chunk a, write undefined, close undefined, then end, reader undefined, writer undefined, ready undefined
+TransformStream, cancel rejects: close | close undefined, read end, reader undefined, writer undefined
+TransformStream, cancel rejects: cancel | cancel !boom, reader undefined, writer !boom, ready !boom, write !boom, read end
+TransformStream, cancel rejects: abort | abort !boom, reader !boom, writer !why, ready !why, write !why, read !boom
+TransformStream, cancel rejects: pipe | into undefined, out undefined, log [1,2,close], locked [false,false,false,false]
+TransformStream, cancel rejects: pipeThrough | got [1]
+TransformStream, start late: write and close | read !boom, write !boom, close !boom, then !boom, reader !boom, writer !boom, ready undefined
+TransformStream, start late: close | close !boom, read !boom, reader !boom, writer !boom
+TransformStream, start late: cancel | cancel !boom, reader !boom, writer !boom, ready !boom, write !boom, read !boom
+TransformStream, start late: abort | abort undefined, reader !boom, writer !boom, ready !boom, write !boom, read !boom
+TransformStream, start late: pipe | into !boom, out !boom, log [cancel boom,abort boom], locked [false,false,false,false]
+TransformStream, start late: pipeThrough | got [!boom]
+TransformStream, transform late: write and close | read !boom, write !boom, close !boom, then !boom, reader !boom, writer !boom, ready undefined
+TransformStream, transform late: close | close undefined, read end, reader undefined, writer undefined
+TransformStream, transform late: cancel | cancel undefined, reader undefined, writer !why, ready !why, write !why, read end
+TransformStream, transform late: abort | abort undefined, reader !why, writer !why, ready !why, write !why, read !why
+TransformStream, transform late: pipe | into !boom, out !boom, log [abort boom,cancel boom], locked [false,false,false,false]
+TransformStream, transform late: pipeThrough | got [!boom]
+TransformStream, flush late: write and close | read chunk a, write undefined, close !boom, then !boom, reader !boom, writer !boom, ready undefined
+TransformStream, flush late: close | close !boom, read !boom, reader !boom, writer !boom
+TransformStream, flush late: cancel | cancel undefined, reader undefined, writer !why, ready !why, write !why, read end
+TransformStream, flush late: abort | abort undefined, reader !why, writer !why, ready !why, write !why, read !why
+TransformStream, flush late: pipe | into !boom, out !boom, log [1,2,abort boom], locked [false,false,false,false]
+TransformStream, flush late: pipeThrough | got [1,!boom]
+TransformStream, cancel late: write and close | read chunk a, write undefined, close undefined, then end, reader undefined, writer undefined, ready undefined
+TransformStream, cancel late: close | close undefined, read end, reader undefined, writer undefined
+TransformStream, cancel late: cancel | cancel !boom, reader undefined, writer !boom, ready !boom, write !boom, read end
+TransformStream, cancel late: abort | abort !boom, reader !boom, writer !why, ready !why, write !why, read !boom
+TransformStream, cancel late: pipe | into undefined, out undefined, log [1,2,close], locked [false,false,false,false]
+TransformStream, cancel late: pipeThrough | got [1]
+TransformStream, identity | size 1, ready undefined, unread (write pending, close pending), read chunk a, then end, write undefined, close undefined, writer undefined
+TransformStream, drops | size 1, ready undefined, unread (write pending, close pending), read end, then end, write undefined, close undefined, writer undefined
+TransformStream, ends | size 1, ready undefined, unread (write pending, close pending), read chunk a, then end, write undefined, close !TypeError, writer !TypeError
+TransformStream, fails | size 1, ready undefined, unread (write pending, close pending), read !own, then !own, write undefined, close !own, writer !own
+TransformStream, failsFirst | size null, ready !own, unread (write !own, close !own), read !own, then !own, write !own, close !own, writer !own
+TransformStream, failsLast | size 1, ready undefined, unread (write pending, close pending), read chunk a, then !own, write undefined, close !own, writer !own
+TransformStream, late | size 1, ready undefined, unread (write pending, close pending), read end, then end, write !TypeError, close !TypeError, writer !TypeError
+WritableStream, none rejects: write close | ready undefined, closed undefined, write1 undefined, close2 undefined, now undefined, log [a,close], aborted false
+WritableStream, none rejects: write abort | ready undefined, closed !why, write1 !why, abort2 undefined, now !why, log [abort why], aborted true
+WritableStream, none rejects: write write abort again | ready undefined, closed !why, write1 !why, write2 !why, abort3 undefined, again4 undefined, now !why, log [abort why], aborted true
+WritableStream, none rejects: write release | ready undefined, closed !TypeError, write1 undefined, now !TypeError, log [a], aborted false
+WritableStream, none rejects: close close | ready undefined, closed undefined, close1 undefined, close2 !TypeError, now undefined, log [close], aborted false
+WritableStream, start rejects: write close | ready undefined, closed !boom, write1 !boom, close2 !boom, now !boom, log [], aborted false
+WritableStream, start rejects: abort write | ready undefined, closed !why, abort1 undefined, write2 !why, now !why, log [abort why], aborted true
+WritableStream, write rejects: write write close | ready undefined, closed !boom, write1 !boom, write2 !boom, close3 !boom, now !boom, log [a], aborted false
+WritableStream, write rejects: write wait close | ready undefined, closed !boom, write1 !boom, close2 !boom, now !boom, log [a], aborted false
+WritableStream, write rejects: write abort | ready undefined, closed !why, write1 !why, abort2 undefined, now !why, log [abort why], aborted true
+WritableStream, close rejects: write close | ready undefined, closed !boom, write1 undefined, close2 !boom, now !boom, log [a,close], aborted false
+WritableStream, close rejects: close abort | ready undefined, closed !why, close1 !why, abort2 undefined, now !why, log [abort why], aborted true
+WritableStream, close rejects: close wait abort | ready undefined, closed !why, close1 !boom, abort2 !boom, now !why, log [close], aborted true
+WritableStream, abort rejects: write abort again | ready undefined, closed !why, write1 !why, abort2 !boom, again3 !boom, now !why, log [abort why], aborted true
+WritableStream, abort rejects: wait abort close | ready undefined, closed !why, abort1 !boom, close2 !TypeError, now !why, log [abort why], aborted true
+pipeTo, ends into takes  | pipe undefined, log [1,2,close], locked [false,false], from undefined, to undefined
+pipeTo, ends into takes keep | pipe undefined, log [1,2], locked [false,false], from undefined, to pending
+pipeTo, ends into takes signal | pipe !signal, log [abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, ends into slow  | pipe undefined, log [1,2,close], locked [false,false], from undefined, to undefined
+pipeTo, ends into slow keep | pipe undefined, log [1,2], locked [false,false], from undefined, to pending
+pipeTo, ends into slow signal | pipe !signal, log [abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, ends into fails  | pipe !sink, log [1,cancel sink], locked [false,false], from undefined, to !sink
+pipeTo, ends into fails keep | pipe !sink, log [1], locked [false,false], from pending, to !sink
+pipeTo, ends into fails signal | pipe !signal, log [abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, ends into failsLast  | pipe !sink, log [1,2,close], locked [false,false], from undefined, to !sink
+pipeTo, ends into failsLast keep | pipe undefined, log [1,2], locked [false,false], from undefined, to pending
+pipeTo, ends into failsLast signal | pipe !signal, log [abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, fails into takes  | pipe !source, log [1,abort source], locked [false,false], from !source, to !source
+pipeTo, fails into takes keep | pipe !source, log [1], locked [false,false], from !source, to pending
+pipeTo, fails into takes signal | pipe !signal, log [abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, fails into slow  | pipe !source, log [1,abort source], locked [false,false], from !source, to !source
+pipeTo, fails into slow keep | pipe !source, log [1], locked [false,false], from !source, to pending
+pipeTo, fails into slow signal | pipe !signal, log [abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, fails into fails  | pipe !sink, log [1,cancel sink], locked [false,false], from undefined, to !sink
+pipeTo, fails into fails keep | pipe !sink, log [1], locked [false,false], from !source, to !sink
+pipeTo, fails into fails signal | pipe !signal, log [abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, fails into failsLast  | pipe !source, log [1,abort source], locked [false,false], from !source, to !source
+pipeTo, fails into failsLast keep | pipe !source, log [1], locked [false,false], from !source, to pending
+pipeTo, fails into failsLast signal | pipe !signal, log [abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, waits into takes signal | pipe !signal, log [1,abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, waits into slow signal | pipe !signal, log [1,abort signal,cancel signal], locked [false,false], from undefined, to !signal
+pipeTo, waits into fails  | pipe !sink, log [1,cancel sink], locked [false,false], from undefined, to !sink
+pipeTo, waits into fails keep | pipe !sink, log [1], locked [false,false], from pending, to !sink
+pipeTo, waits into fails signal | pipe !sink, log [1,cancel sink], locked [false,false], from undefined, to !sink
+pipeTo, waits into failsLast signal | pipe !signal, log [1,abort signal,cancel signal], locked [false,false], from undefined, to !signal
+a size that is throws | write !size, closed !size, through !size, reader !size
+a size that is NaN | write !RangeError, closed !RangeError, through !RangeError, reader !RangeError
+a size that is -1 | write !RangeError, closed !RangeError, through !RangeError, reader !RangeError
+start throws | threw boom
+a reader let go of | read !TypeError, closed !TypeError, then !TypeError, locked false

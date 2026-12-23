@@ -1,0 +1,7 @@
+a pipe's write is not inside the source's enqueue: "enqueued 1 enqueued 2 write 1 write 2"
+nor inside a pull's: "enqueued 1 write 1 enqueued 2 write 2 enqueued 3 write 3"
+a chunk made as the source ends is written: undefined, "1 closed"
+a chunk made as the source fails is written: ! Error boo, "1 aborted boo"
+a reader of a locked stream: throws TypeError
+a reader of nothing: throws TypeError
+a writer of a locked stream: "TypeError", undefined, true
