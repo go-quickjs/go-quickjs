@@ -5965,7 +5965,9 @@ a keep cell of the frame other than the call's own (`ExitKeepWord` for
 its number word, `ExitKeepAddr` as its pointer word's source, and for a
 call of Go `GoRefKeep`); a shadow, the source of a value's pointer word,
 is named so too where it is such a place or a phi of such places
-(`CallRecord`'s `Shadow`). Of a state of more than `abi.MaxRecords` slots
+(`CallRecord`'s `Shadow`). A BigInt kept unboxed is both words of its
+value: the description names its spill or save slot (`ExitI64Spill`,
+`ExitU64Spill`), and Go makes the words. Of a state of more than `abi.MaxRecords` slots
 the calls share the records of values every call finds in the same place,
 by the nodes of the states' slots, as the exits' descriptions share theirs
 (`ExitFrame`'s `CallTree`, mir's `callShare`): what the descriptions take

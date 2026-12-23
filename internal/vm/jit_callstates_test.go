@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
@@ -29,7 +30,7 @@ func callStatesSource(n int) string {
 		function h(p, x, o) { const r = { v: p.v + 1 }; if (o.v % 5 === 3) junk(); if (x % 6 === 4) throw x; return r }
 		function junk() { const t = []; for (let i = 0; i < 300; i++) t.push({ v: -i, w: 'junk' + i }); return t.length }
 		function f(x, o) {
-			let c = 0, last = [x];
+			let c = 0, last = [x], X = BigInt(x);
 `)
 	kinds := []struct{ value, read string }{
 		{"(x + $) | 0", "v$"},
@@ -39,6 +40,8 @@ func callStatesSource(n int) string {
 		{"{ a: $, b: x }", "v$.a + v$.b"},
 		{"$", "v$"},
 		{"x > 3 ? last : [$]", "v$[0]"},
+		{"X - $n", "v$"},
+		{"BigInt.asUintN(64, X - $n)", "v$"},
 	}
 	at := func(s string, i int) string { return strings.ReplaceAll(s, "$", fmt.Sprint(i)) }
 	for i := range n {
@@ -173,5 +176,83 @@ func TestJITCallStatesShared(t *testing.T) {
 	// were 80 MB.
 	if b > 6*a || b > 4<<20 {
 		t.Errorf("the calls' records take %d bytes with 2000 values and calls, %d with 500", b, a)
+	}
+}
+
+// A BigInt native code keeps unboxed is in one place while calls are made,
+// its spill slot, and each call's description says so: a call that wrote
+// the words of every BigInt alive, its box's, had made 5 MB of code of 400
+// BigInts over 400 calls, and of 1,200 more than the runtime keeps.
+func TestJITCallStatesBigInts(t *testing.T) {
+	t.Parallel()
+	size := func(value string, n int) (bytes int) {
+		var b strings.Builder
+		// Its loop is work native code has where nothing taught it the
+		// BigInts yet (the Go handlers record no operator's operands).
+		b.WriteString("function g(x) { if (x === 1207) throw x; return x + 1 }\nfunction f(x) {\nlet X = BigInt(x), t = 0;\nfor (let i = 0; i < 3; i++) t += i;\ntry {\n")
+		for i := range n {
+			fmt.Fprintf(&b, "var v%d = %s;\nt += g(x);\n", i, strings.ReplaceAll(value, "$", fmt.Sprint(i)))
+		}
+		b.WriteString("} catch (e) { t -= e }\nlet s = '' + t;\n")
+		for i := range n {
+			fmt.Fprintf(&b, "s += v%d;\n", i)
+		}
+		// A callee that throws has Go make the caller's frame.
+		b.WriteString("return s }\nvar q = []; for (var i = 0; i < 40; i++) q.push(f(i)); q.push(f(1207), f(5)); q.join()")
+		want, r := newTestRuntime(t, Config{}), jitRuntimeForTest(t, Config{JIT: true})
+		r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
+		jitTestSwitch(t, func(jc *jitTestConfig) {
+			jc.ssaChecked = false
+			jc.codeHook = func(fn JITFunction, _ []byte, mc *mir.Code) {
+				if fn.Name != "f" {
+					return
+				}
+				bytes = len(mc.Bytes)
+				if len(mc.Calls) < n {
+					t.Errorf("%s: %d values: %d native calls", value, n, len(mc.Calls))
+				}
+				for _, st := range mc.Calls {
+					for _, rec := range st.Records {
+						if rec.At >= 0 {
+							t.Fatalf("%s: %d values: a call writes slot %d's words", value, n, rec.Slot)
+						}
+					}
+				}
+			}
+		})
+		var out [2]string
+		for i, rt := range []*Runtime{want, r} {
+			v, err := rt.Run(compileForTest(t, b.String()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[i] = v.String().Go()
+		}
+		if out[0] != out[1] {
+			t.Fatalf("%s: %d values: got %.300s, interpreter %.300s", value, n, out[1], out[0])
+		}
+		if e := jitRegOfForTest(r, jitGlobalClosureForTest(r, "f")); e == nil || e.code == nil {
+			t.Fatalf("%s: %d values: not compiled", value, n)
+		}
+		return bytes
+	}
+	// The code grows with the values, not with the values times the calls:
+	// of three times as many on amd64, where that would be nine times the
+	// code. On arm64 an unsigned offset reaches 32,760 bytes for a load of 64
+	// bits: a frame slot past them takes its offset in one move, past 65,535
+	// in two, and an addition besides. A conditional branch reaches 1 MB, past
+	// which it goes by a B. Code that long is longer a value than code of
+	// fewer, so it is compared from 1,000 values on, where both begin, with
+	// that of 2,000, which would be four times it.
+	few, many, most := 400, 1200, 3.2
+	if runtime.GOARCH == "arm64" {
+		few, many, most = 1000, 2000, 2.4
+	}
+	for _, value := range []string{"X + $n", "BigInt.asUintN(64, X - $n)"} {
+		a, b := size(value, few), size(value, many)
+		t.Logf("%s: %d values and calls: %d bytes; %d: %d, %.2f times", value, few, a, many, b, float64(b)/float64(a))
+		if float64(b) > most*float64(a) {
+			t.Errorf("%s: %d bytes of code with %d values and calls, %d with %d, more than %v times", value, b, many, a, few, most)
+		}
 	}
 }

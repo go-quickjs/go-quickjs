@@ -696,10 +696,14 @@ func CallSlotsOf(run *abi.Context, st *abi.CallState, locals, stack unsafe.Point
 }
 
 // callRecord is the words of native call record rec (abi.CallRecord):
-// its number word where Num says, or of the frame's slot the call wrote
-// it to (At); its pointer word of that slot if Ref, else from its
+// both of the BigInt Num finds unboxed; else its number word where Num
+// says, or of the frame's slot the call wrote it to (At); its pointer word of that slot if Ref, else from its
 // shadow's source, else its origin's.
 func (f *exitFrame) callRecord(rec *abi.CallRecord) (n uint64, r unsafe.Pointer) {
+	if big, _ := rec.Num.IsBig(); big {
+		num, ref := f.big(rec.Num)
+		return num, *(*unsafe.Pointer)(unsafe.Pointer(&ref))
+	}
 	if rec.Num.Kind != abi.ExitNone {
 		n = f.word(rec.Num)
 	} else {

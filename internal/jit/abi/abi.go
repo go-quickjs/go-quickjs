@@ -1595,7 +1595,8 @@ func (st *CallState) Inlines() []ExitInline {
 
 // CallRecord is a CallState's record of one slot, its i'th: its value's
 // number word where Num says -- or, for ExitNone, the number word of the
-// frame's slot At, which the call wrote -- and its pointer word that of
+// frame's slot At, which the call wrote --, both its words where Num is an
+// unboxed BigInt's (ExitLoc's IsBig), and its pointer word that of
 // slot At, which the call wrote, if Ref; else from the source Shadow
 // names (if Shadow is not ExitNone); else that of slot Origin, if Origin
 // is not -1 and that slot holds a reference, and the value is that slot's

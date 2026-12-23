@@ -8331,8 +8331,9 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 		}
 		var rec abi.CallRecord
 		var r callRecord
-		if operands >= 0 && i >= operands && i < own && bigKept(x) == nil {
-			rec, r = abi.CallRecord{Slot: int32(i), Origin: -1, At: -1, Ref: true}, callRecord{slot: i, x: x, at: -1, num: true, ref: true}
+		if operands >= 0 && i >= operands && i < own {
+			// The callee takes its words from the record.
+			rec, r = abi.CallRecord{Slot: int32(i), Origin: -1, At: -1, Ref: true}, callRecord{slot: i, x: x, at: -1, num: true, ref: true, big: bigKept(x) != nil}
 		} else {
 			rec, r = c.stateRecord(i, x, saves, callKeep)
 		}
@@ -8363,8 +8364,14 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 // cell it writes its result to, or -1.
 func (c *core) stateRecord(i int, x *ssa.Value, saves []saved, callKeep int) (abi.CallRecord, callRecord) {
 	rec, r := abi.CallRecord{Slot: int32(i), Origin: -1, At: -1}, callRecord{slot: i, x: x, at: -1}
-	if bigKept(x) != nil {
-		r.num, r.ref, r.big, rec.Ref = true, true, true, true
+	if b := bigKept(x); b != nil {
+		// Both its words are made of the BigInt unboxed, where that lies
+		// in memory past the call.
+		if l, ok := c.callBig(b, saves); ok {
+			rec.Num = l
+		} else {
+			r.num, r.ref, r.big, rec.Ref = true, true, true, true
+		}
 		return rec, r
 	}
 	if l, ok := c.callWord(x, saves, callKeep); ok {
@@ -8705,6 +8712,28 @@ func (c *core) callWord(x *ssa.Value, saves []saved, callKeep int) (abi.ExitLoc,
 			if o := sv.frame - 1; (l.Kind == abi.ExitReg || l.Kind == abi.ExitF64Reg) && c.stableSlot(o) && c.slotIsValue(o) {
 				return abi.ExitLoc{Kind: abi.ExitSlotWord, N: int32(o)}, true
 			}
+		}
+	}
+	return l, false
+}
+
+// callBig is where a call's description finds x, an unboxed BigInt of a
+// value of its state, after the call: its spill slot, or the one the call
+// saves its register in.
+func (c *core) callBig(x *ssa.Value, saves []saved) (abi.ExitLoc, bool) {
+	l, ok := c.exitBig(x)
+	if !ok || l.Kind == abi.ExitI64Spill || l.Kind == abi.ExitU64Spill {
+		return l, ok
+	}
+	for _, sv := range saves {
+		if sv.id == x.ID && sv.reg == int(l.N) && !sv.float && sv.frame == 0 {
+			l.N = int32(sv.slot)
+			if l.Kind == abi.ExitU64Reg {
+				l.Kind = abi.ExitU64Spill
+			} else {
+				l.Kind = abi.ExitI64Spill
+			}
+			return l, true
 		}
 	}
 	return l, false
