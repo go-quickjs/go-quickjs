@@ -2733,19 +2733,15 @@ func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
 // wrote it. Otherwise, or for an inlined callee or a generator's
 // resumption, the window's.
 func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
-	if o := l.called; o != nil && !l.inline && l.gen == nil {
-		if fd := o.fn(); fd != nil && fd.closure == l.cl {
-			r.stack[l.wb] = Obj(o)
-			return o
-		}
+	if o := l.called; o != nil && !l.inline && l.gen == nil && runsClosure(o, l.cl) {
+		r.stack[l.wb] = Obj(o)
+		return o
 	}
 	if !l.inline && l.gen == nil && !l.records && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
-		if p := jit.CalledFunction(r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]); p != nil {
-			o := (*Object)(p)
-			if fd := o.fn(); fd != nil && fd.closure == l.cl {
-				r.stack[l.wb] = Obj(o)
-				return o
-			}
+		c := r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]
+		if o := (*Object)(jit.CalledFunction(c)); o != nil && runsClosure(o, l.cl) {
+			r.stack[l.wb] = Obj(o)
+			return o
 		}
 	}
 	if v := r.stack[l.wb]; v.IsObject() {
@@ -5254,7 +5250,7 @@ func jitRegCalledBy(st *abi.CallState, stack unsafe.Pointer, cl *closure) *Objec
 		fp = jit.CalledFunctionOf(st, stack)
 	}
 	if fp != nil {
-		if o := (*Object)(fp); o.fn() != nil && o.fn().closure == cl {
+		if o := (*Object)(fp); runsClosure(o, cl) {
 			return o
 		}
 	}

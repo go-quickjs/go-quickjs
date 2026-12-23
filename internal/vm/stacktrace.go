@@ -209,6 +209,21 @@ func strictCode(fn *bytecode.Function) bool {
 	return fn.Strict || isClassConstructorKind(fn.Kind)
 }
 
+// runsClosure reports whether a call of function object o runs closure cl:
+// its own, or, of a linked asm.js function, its closure's twin (asmTwin),
+// which native code runs in its place.
+func runsClosure(o *Object, cl *closure) bool {
+	fd := o.fn()
+	if fd == nil || fd.closure == nil {
+		return false
+	}
+	if fd.closure == cl {
+		return true
+	}
+	t := fd.closure.regTyped
+	return t != nil && t.typedExt().twin == cl
+}
+
 // regFrameOp is the operation of register code the frame at depth i is at,
 // RNop where it runs none.
 func (r *Runtime) regFrameOp(i int) bytecode.ROp {

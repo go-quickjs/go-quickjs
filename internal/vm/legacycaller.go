@@ -147,7 +147,7 @@ func (r *Runtime) activationOf(o *Object) int {
 		return -1
 	}
 	for i := r.frameDepth - 1; i >= 0; i-- {
-		if f := r.frameAt(i); f.callee == o && f.cl != nil && f.cl.fn == fd.closure.fn && !f.cl.fn.TopLevel {
+		if f := r.frameAt(i); f.callee == o && f.cl != nil && (f.cl.fn == fd.closure.fn || runsClosure(o, f.cl)) && !f.cl.fn.TopLevel {
 			return i
 		}
 	}
@@ -186,7 +186,7 @@ func (r *Runtime) legacyCaller(o *Object) Value {
 			continue
 		}
 		fd := f.callee.fn()
-		if fd == nil || fd.closure == nil || fd.closure.fn != f.cl.fn {
+		if fd == nil || fd.closure == nil || fd.closure.fn != f.cl.fn && !runsClosure(f.callee, f.cl) {
 			continue
 		}
 		if strictCode(f.cl.fn) {

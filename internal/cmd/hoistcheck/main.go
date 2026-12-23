@@ -71,6 +71,11 @@ var known = map[string]string{
 	// would panic in extOf before the loop's first call.
 	"internal/vm/vm_object.go|(*Object).setElem|for uint(len(o.elemsOf())) < uint(i) {":          "o has side fields",
 	"internal/vm/vm_object.go|(*Object).setElem|o.extOf().elems = append(o.elemsOf(), elemHole)": "o has side fields",
+	// A function object: activationOf reads fd, o's data, before the loop
+	// and returns there if it is nil. runsClosure, inlined, reads it again.
+	// Without that return the sum is not safe, and the key, the line in
+	// the loop, would not change with it: keep the return.
+	"internal/vm/legacycaller.go|(*Runtime).activationOf|if f := r.frameAt(i); f.callee == o && f.cl != nil && (f.cl.fn == fd.closure.fn || runsClosure(o, f.cl)) && !f.cl.fn.TopLevel {": "o is a function: activationOf returns before the loop where o.fn() is nil",
 	// A runtime's counters, at their offsets in it.
 	"stopwatch.go|pokeEngine|*field(vm.OffsetInterruptCounter), *field(vm.OffsetBackEdges) = 0, 0":     "rt is never nil",
 	"stopwatch.go|pokeEngine|if *field(vm.OffsetFrameDepth) == 0 && *field(vm.OffsetHostCalls) == 0 {": "rt is never nil",
