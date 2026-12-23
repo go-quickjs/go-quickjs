@@ -10,11 +10,18 @@ type FunctionOptions struct {
 	// or yield: an arrow's parameters are parsed under them.
 	Await, Yield bool
 	// Skip are the spans, by their starts, of functions written in the
-	// function, declarations and expressions and arrows, whose bodies are
-	// not parsed: such a function is a FuncLit of its name, its start and
-	// its end alone (an arrow's of its parameters too, which are numbered
-	// as the code around it is).
+	// function, any but a class's constructor, whose bodies are not
+	// parsed: such a function is a FuncLit of its name, its kind, its start
+	// and its end alone (an arrow's of its parameters too, which are
+	// numbered as the code around it is).
 	Skip []Span
+	// ParamsStart is, for a method, an accessor or a constructor, where its
+	// parameters begin (FuncLit.ParamsStart), Kind which of them it is, and
+	// Async and Generator whether it is async and a generator: it is parsed
+	// from there. 0 for any other function, parsed from its start.
+	ParamsStart      int32
+	Kind             FuncKind
+	Async, Generator bool
 }
 
 // Span is the text src[Start:End].

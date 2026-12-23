@@ -534,24 +534,30 @@ arrow's parameters, numbered in the code around the arrow, by position and
 name. It keeps no node of an AST: an append's operand is kept as which side
 of the sum it is, a const's literal as a copy. The parse reads the text up
 to the function's end alone, and skips the bodies of the functions written
-in it, which are compiled already: the code compiled from it only makes
-their closures. A compile's functions are let go of together, a group each
+in it, a class's or an object's methods among them, which are compiled
+already: the code compiled from it only makes their closures, and where they
+end is their Functions' to say, so none is thawed for it (`appendSkips`). A
+class's constructor is not skipped, its text being the class's, but the
+functions in it are. A compile's functions are let go of together, a group each
 function keeps until then and the aging holds weakly; a call that compiles
 meanwhile is not waited for (`RegLater.DropAST`'s `TryLock`).
 
+A method, an accessor and a class's constructor are parsed again from their
+parameters' opening parenthesis, which the body keeps
+(`ast.FuncLit.ParamsStart`): what precedes it, a computed key, is the code
+around it. The parse takes any private name and `super`, which the
+program's judged, and the record says where each private name's key is.
+
 What cannot be parsed again as it was keeps its AST: code compiled for a
-debugger, a method, an accessor or a constructor, what the walk makes a
-function of (a class's field initializers and static blocks, a default
-constructor), an asm.js module's functions, whose typed code compiles from
-the AST too, and a function with an Annex B for-in initializer the walk
-declares in its place. The parser puts a method's, an accessor's, a
-constructor's, a field initializer's and a static block's nodes in blocks
-of their own (`arena.ownBlocks`): a block lives while any node in it does
-and keeps what its nodes point to, so a kept function sharing blocks with
-the code around it would keep nearly the whole program's AST. The node of
-such a function is not from the arena's block of functions either, which
-would keep every other function in the block, and their bodies, with it.
-The other functions share blocks, and let go of their ASTs together.
+debugger, what the walk makes a function of (a class's field initializers
+and static blocks, a default constructor), an asm.js module's functions,
+whose typed code compiles from the AST too, and a function with an Annex B
+for-in initializer the walk declares in its place. The parser puts a field
+initializer's and a static block's nodes in blocks of their own
+(`arena.ownBlocks`): a block lives while any node in it does and keeps what
+its nodes point to, so a kept function sharing blocks with the code around
+it would keep nearly the whole program's AST. The other functions share
+blocks, and let go of their ASTs together.
 `compilediff -reparse` compiles every function that can let go of its AST
 from its text parsed again; the output is the same as without.
 
@@ -1321,18 +1327,17 @@ a strict callee that keeps no arguments and does not suspend is given the
 frame in place (`regTailTo`): the arguments moved to the parameters, the
 bindings past them undefined, the frame record the callee's; natively the
 frame's native record stays as it is, its caller the same, so that the
-callee returns to the frame's caller. A chain of such calls runs in one frame however long
-it is. Go's give of a frame goes through one function (`regGive`), the
-only way a made frame comes to run another function's code, here and in
-the optimizing tier's gives by Go; the package's other writes of a
-frame's function are of frames being made
+callee returns to the frame's caller. A chain of such calls runs in one
+frame however long it is. Go's give of a frame goes through one function
+(`regGive`), the only way a made frame comes to run another function's code,
+here and in the optimizing tier's gives by Go; the package's other writes of
+a frame's function are of frames being made
 (`TestFrameGivesGoThroughRegGive`). The interpreter's give is made by an
-instruction of the giver's code, so the state the frame is run by -- the
-Go handlers' or the native loop's -- becomes the callee's as the
-instruction ends: where the loop goes on with the frame
-(`nativeRestart`, `nativeRestartDeep`) and where it ends the frame for
-Go to run the callee's native code (`nativeRestartEnds`, then
-`regRerun`).
+instruction of the giver's code, so the state the frame is run by -- the Go
+handlers' or the native loop's -- becomes the callee's as the instruction
+ends: where the loop goes on with the frame (`nativeRestart`,
+`nativeRestartDeep`) and where it ends the frame for Go to run the callee's
+native code (`nativeRestartEnds`, then `regRerun`).
 
 **Arguments.** `arguments.length` and `arguments[i]` of a function whose
 object is made only on demand are `args_len` and `args_index`, which reads

@@ -44,7 +44,7 @@ func sameFrozen(a, b *bytecode.Function, x, y *later) string {
 			}
 		}
 	}
-	if x.opts != y.opts || x.reparse != y.reparse || x.body.Apart != y.body.Apart {
+	if x.opts != y.opts || x.params != y.params || x.reparse != y.reparse || x.body.Apart != y.body.Apart {
 		return where("body", x.opts, y.opts)
 	}
 	if !reflect.DeepEqual(x.body.Locals, y.body.Locals) {
@@ -200,7 +200,7 @@ func TestFrozenFunctionsKeepEveryField(t *testing.T) {
 	function := func() *bytecode.Function {
 		f := &bytecode.Function{Script: script, Source: "s.js"}
 		fillBut(reflect.ValueOf(f).Elem(), functions)
-		x := &later{reparse: true, opts: 0x15, rec: &Record{}}
+		x := &later{reparse: true, opts: 0x15, params: 77, rec: &Record{}}
 		x.body.Lazy, x.body.Apart = x, true
 		fill(reflect.ValueOf(&x.body.Locals).Elem(), &n)
 		fillBut(reflect.ValueOf(x.rec).Elem(), append(records, "rare"))

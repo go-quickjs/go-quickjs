@@ -288,10 +288,9 @@ type nodeBlocks struct {
 // point to: a node kept in a block other functions' nodes share keeps
 // theirs, and through them nearly the whole program. A function whose AST
 // is let go of when it is not called (the compiler's regcomp.AgeASTs)
-// shares blocks with the code around it; what keeps its AST -- a method, an
-// accessor, a constructor, and the field initializers and static blocks
-// the compiler makes functions of -- is parsed into blocks of its own, and
-// keeps its own nodes alone.
+// shares blocks with the code around it; what keeps its AST -- the field
+// initializers and static blocks the compiler makes functions of -- is parsed
+// into blocks of its own, and keeps its own nodes alone.
 func (a *arena) ownBlocks() *nodeBlocks {
 	var b *nodeBlocks
 	if n := len(a.spare); n > 0 {

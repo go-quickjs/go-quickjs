@@ -206,6 +206,7 @@ func (z *freezer) own(f *bytecode.Function, x *later, bodies []uint32, heads, up
 	z.n++
 	at := uint32(len(z.b))
 	z.b = append(z.b, byte(x.opts))
+	z.uint(uint64(x.params))
 	z.table(len(x.body.Locals), x.body.Locals == nil)
 	for i := range x.body.Locals {
 		l := &x.body.Locals[i]
@@ -546,7 +547,7 @@ type thawed struct {
 
 // body reads the body d is at, f's.
 func (d *thawer) body(f *bytecode.Function) *later {
-	x := &later{opts: reparseOpts(d.byte()), reparse: true}
+	x := &later{opts: reparseOpts(d.byte()), reparse: true, params: int32(d.uint())}
 	x.body.Lazy, x.body.Apart = x, true
 	if n, some := d.table(); some {
 		x.body.Locals = make([]bytecode.LocalDesc, n)

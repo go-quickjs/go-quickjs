@@ -121,6 +121,17 @@ func TestReparsedFunctionsCompileAlike(t *testing.T) {
 			async function* ag2() { return () => function* () { yield 1 } }`},
 		{src: `function* gen() { const g = (a) => a; function h() { var yield = 3; return yield } yield [g, h] }`},
 		{src: "export async function m() { return () => 1 }\nconst t = await 1;\nexport const k = () => t;\nexport function n() { return (a = 2) => a }", module: true},
+		// Methods, accessors and constructors, parsed again from their
+		// parameters: a computed key before them, with functions in it,
+		// is the code's around them.
+		{src: `({ [(() => "k")()](a, b = () => a) { return [() => b, arguments, this] }, async *[Symbol.iterator]() { yield* await x },
+			get ["g" + function () { return 1 }()]() { return () => super.g }, set s({v}) { this.v = v }, async am(p) { await p; return async () => await p },
+			*gen(yields) { yield yields }, m(a, a2) { "use strict"; return () => a + a2 }, sloppy(o) { with (o) { return 010 + x } }, "q"() {}, 12() { return () => 12 } })`},
+		{src: `class A extends B { static async #p(x) { return #p in x } constructor(a, {b} = {}) { const s = () => super(a, b); s(); this.c = new.target }
+			static [(function () { return "k" })()]() { return super.k } yield() { return () => this.#q } await(a = 1) { return a } #q = () => 1
+			get constructor2() { return class { constructor() { this.x = 1 } } } "constructor3"() { return super.m } }`},
+		{src: `class C2 { "constructor"(a) { this.a = a; return () => a } } var o = { constructor() { return 1 }, get() { return 2 }, set(v) { return v }, async() { return 3 }, static() {} }`},
+		{src: "export class M { async m() { return await (async () => 1)() } static n(a = async () => await a) { return a } }", module: true},
 		{src: `class S { static { const f = () => this; function g() { var await = 1; return await } this.r = [f, g] } }`},
 	}
 	for _, tc := range cases {
@@ -149,9 +160,9 @@ func TestReparsedFunctionsCompileAlike(t *testing.T) {
 }
 
 // What cannot be parsed again as it was keeps its AST: code compiled for
-// a debugger, a function the walk made (a class's constructor, its field
-// initializers and static blocks), a method, and an asm.js module's
-// functions, whose typed code compiles from the AST too.
+// a debugger, a function the walk made (a class's default constructor, its
+// field initializers and static blocks), and an asm.js module's functions,
+// whose typed code compiles from the AST too.
 func TestFunctionsThatKeepTheirAST(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -160,8 +171,7 @@ func TestFunctionsThatKeepTheirAST(t *testing.T) {
 		keep  []string // the functions that keep their ASTs
 	}{
 		{src: `function f() { return () => 1 }`, debug: true, keep: []string{"f", ""}},
-		{src: `class C { x = 1; static { } m() { } }`, keep: []string{"C", "m"}},
-		{src: `({ o() { } })`, keep: []string{"o"}},
+		{src: `class C { x = 1; static { } m() { } }`, keep: []string{"C"}},
 		{src: `function M(stdlib, foreign, heap) { "use asm"; function add(a, b) { a = a | 0; b = b | 0; return (a + b) | 0 } return { add: add } }`,
 			keep: []string{"add"}},
 	}
@@ -188,10 +198,10 @@ func TestFunctionsThatKeepTheirAST(t *testing.T) {
 // then collected, and a function compiles from its text parsed again. The
 // records of the compile's walk keep no node of an AST: not an append's
 // operand, a finally clause's statement, nor a const's literal, which a
-// function written after it reads. What keeps its AST -- a method, a class's
-// field initializer and static block -- keeps its own nodes alone, which the
+// function written after it reads. What keeps its AST -- a class's field
+// initializer and static block -- keeps its own nodes alone, which the
 // parser puts in blocks of their own: not the nodes of the functions around
-// it.
+// it, a method's of the same class among them.
 func TestUncalledFunctionsLetGoOfTheirASTs(t *testing.T) {
 	// Serial: runs the collector, which ages every compile's ASTs.
 	src := `function big(a) {
@@ -221,9 +231,12 @@ func TestUncalledFunctionsLetGoOfTheirASTs(t *testing.T) {
 	hold("big", unsafe.Pointer(prog.Body[0].(*ast.FuncDecl).Fn))
 	hold("the append's operand", unsafe.Pointer(findNode[*ast.StringLit](prog, func(n *ast.StringLit) bool { return n.Value == "x" })))
 	hold("the finally clause", unsafe.Pointer(findNode[*ast.TryStmt](prog, func(*ast.TryStmt) bool { return true }).Finally[0].(*ast.ExprStmt)))
+	for _, text := range []string{"in a method", "in an object's method"} {
+		hold(text, unsafe.Pointer(findNode[*ast.StringLit](prog, func(n *ast.StringLit) bool { return n.Value == text })))
+	}
 	hold("the const's literal", unsafe.Pointer(findNode[*ast.NumberLit](prog, func(n *ast.NumberLit) bool { return n.Value == 4 })))
 	kept := map[string]weak.Pointer[byte]{}
-	for _, text := range []string{"in a method", "in a field", "in a static block", "in an object's method"} {
+	for _, text := range []string{"in a field", "in a static block"} {
 		n := findNode[*ast.StringLit](prog, func(n *ast.StringLit) bool { return n.Value == text })
 		if n == nil {
 			t.Fatalf("no %q in the AST", text)

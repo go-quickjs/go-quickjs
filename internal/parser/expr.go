@@ -1333,8 +1333,12 @@ func (p *parser) parseObjectProperty() ast.Property {
 }
 
 // checkAccessorArity enforces that a getter takes no parameters and a setter
-// takes exactly one non-rest parameter.
+// takes exactly one non-rest parameter. A function's text parsed again, whose
+// accessors may be skipped, parameters and all (skipBody), passed it before.
 func (p *parser) checkAccessorArity(kind ast.PropKind, fn *ast.FuncLit) {
+	if p.skip != nil {
+		return
+	}
 	if kind == ast.PropGet && len(fn.Params) != 0 {
 		p.errorf("a getter must have no parameters")
 	}

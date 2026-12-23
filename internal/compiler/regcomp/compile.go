@@ -71,7 +71,7 @@ func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, src Source) *by
 	if !reparseable(lit, fn, src) || rec.keepsAST() {
 		return l
 	}
-	x.reparse = true
+	x.reparse, x.params = true, lit.ParamsStart
 	if ReparseAlways {
 		l.DropAST()
 	} else if src.Group != nil {
@@ -95,6 +95,10 @@ type later struct {
 	rec     *Record
 	opts    reparseOpts
 	reparse bool
+	// params is where a method's, an accessor's or a constructor's
+	// parameters begin, from which it is parsed again
+	// (ast.FuncLit.ParamsStart), or 0.
+	params int32
 }
 
 // reparseOpts is what a function's text is parsed again under
@@ -143,7 +147,7 @@ func (x *later) Compile(fn *bytecode.Function, b *bytecode.Body) *bytecode.RegCo
 	}
 	lit := x.lit
 	if lit == nil {
-		if lit = reparse(fn, consts, x.opts.options()); lit == nil {
+		if lit = reparse(fn, consts, x.options(fn)); lit == nil {
 			Refuse(fn, "its text, parsed again")
 			return nil
 		}
@@ -186,21 +190,22 @@ func sharedOrCopy[T any](own, view, empty []T) []T {
 	return own[:len(own):len(own)]
 }
 
-// appendSkips appends to skip the spans of the function declarations and
-// expressions and arrows consts makes, a function's constants, and of those
-// written in the other functions it makes (methods, accessors,
-// constructors), whose text a parse of the function's text gives.
+// appendSkips appends to skip the spans of the functions consts makes, a
+// function's constants, that are written in its text as functions. In place of
+// one that is not -- a class's constructor, whose text is the class's, and
+// what the compiler makes of a class's fields and static blocks, which has
+// none -- it appends those of the functions it makes, which a parse of the
+// text comes to.
 func appendSkips(skip []ast.Span, consts []bytecode.Constant) []ast.Span {
 	for _, c := range consts {
 		if c.Kind != bytecode.ConstFunction || c.Fn == nil {
 			continue
 		}
-		switch c.Fn.Kind {
-		case bytecode.KindNormal, bytecode.KindArrow:
-			skip = append(skip, ast.Span{Start: c.Fn.Start, End: c.Fn.Start + int32(len(c.Fn.Text))})
+		switch fn := c.Fn; {
+		case fn.Text == "" || fn.Kind == bytecode.KindConstructor || fn.Kind == bytecode.KindDerivedConstructor:
+			skip = appendSkips(skip, fn.Pool())
 		default:
-			inner := c.Fn.Pool()
-			skip = appendSkips(skip, inner)
+			skip = append(skip, ast.Span{Start: fn.Start, End: fn.Start + int32(len(fn.Text))})
 		}
 	}
 	return skip
@@ -220,13 +225,38 @@ type Source struct {
 	Group *ASTGroup
 }
 
+// options is what fn's text is parsed again under.
+func (x *later) options(fn *bytecode.Function) ast.FunctionOptions {
+	o := x.opts.options()
+	if x.params > 0 {
+		// A class's code is strict whatever is around it; a body that says
+		// it is strict itself has parameters that read alike either way.
+		o.ParamsStart, o.Strict = x.params, fn.Strict
+		o.Async, o.Generator = fn.Async, fn.Generator
+		switch fn.Kind {
+		case bytecode.KindGetter:
+			o.Kind = ast.FuncGetter
+		case bytecode.KindSetter:
+			o.Kind = ast.FuncSetter
+		case bytecode.KindConstructor:
+			o.Kind = ast.FuncConstructor
+		case bytecode.KindDerivedConstructor:
+			o.Kind = ast.FuncDerivedConstructor
+		default:
+			o.Kind = ast.FuncMethod
+		}
+	}
+	return o
+}
+
 // reparseable reports whether lit, fn's AST, can be let go of and fn's
 // text parsed again in its place: a function declaration or expression,
-// or an arrow, that the parser made from the text, not the walk (a class's
-// constructor, field initializers and static blocks are the walk's), in
-// code not compiled for a debugger.
+// an arrow, or a method, an accessor or a class's constructor, that the
+// parser made from the text, not the walk (a class's default constructor,
+// field initializers and static blocks are the walk's), in code not compiled
+// for a debugger.
 func reparseable(lit *ast.FuncLit, fn *bytecode.Function, src Source) bool {
-	if src.Text == "" || fn.Debug != nil || lit.Kind != ast.FuncNormal && lit.Kind != ast.FuncArrow {
+	if src.Text == "" || fn.Debug != nil || lit.Kind != ast.FuncNormal && lit.Kind != ast.FuncArrow && lit.ParamsStart == 0 {
 		return false
 	}
 	if lit.Start < 0 || lit.End > len(src.Text) || lit.Start >= lit.End {

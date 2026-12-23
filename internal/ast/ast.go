@@ -260,7 +260,13 @@ type FuncLit struct {
 	// before it, are numbered as the code around the arrow is (Idents),
 	// which a parse of the arrow's text alone does not do.
 	ParamsEnd int32
-	Start     int
+	// ParamsStart is, for a method, an accessor or a class's constructor as
+	// it is written, the position of its parameters' opening parenthesis,
+	// from which its text is parsed again: what precedes it, a computed key,
+	// is the code's around it. 0 for any other function, and for one the
+	// compiler makes.
+	ParamsStart int32
+	Start       int
 	// End is the offset just past the function's last character, which is what
 	// lets Function.prototype.toString return the source as written.
 	End int

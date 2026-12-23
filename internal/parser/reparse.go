@@ -10,7 +10,9 @@ import (
 func init() { ast.ParseFunction = ParseFunction }
 
 // ParseFunction parses again the function, a function declaration or
-// expression, async or not, or an arrow, that is src[start:end] of src,
+// expression, async or not, an arrow, or, where opts says where its
+// parameters begin, a method, an accessor or a class's constructor, that is
+// src[start:end] of src,
 // the whole text it was parsed from, as Parse made it there: the same nodes,
 // at the same positions, its identifiers numbered alike (ast.Ident.ID).
 // A function declaration's or expression's own name is numbered as the
@@ -21,6 +23,12 @@ func init() { ast.ParseFunction = ParseFunction }
 func ParseFunction(src string, start, end int, opts ast.FunctionOptions) (fn *ast.FuncLit, err error) {
 	if start < 0 || end > len(src) || start >= end {
 		return nil, &Error{Msg: "no function at the position"}
+	}
+	if opts.ParamsStart > 0 {
+		if int(opts.ParamsStart) < start || int(opts.ParamsStart) >= end {
+			return nil, &Error{Msg: "no function at the position"}
+		}
+		return parseFunctionAt(src[:end], start, opts, false)
 	}
 	for _, decl := range [2]bool{false, true} {
 		fn, err = parseFunctionAt(src[:end], start, opts, decl)
@@ -66,6 +74,16 @@ func parseFunctionAt(src string, start int, opts ast.FunctionOptions, decl bool)
 	if !p.module {
 		p.lex.AllowHTMLComments()
 	}
+	if opts.ParamsStart > 0 {
+		// The parameters and the body are all of the function's that is
+		// compiled; its text is what its definition began with, a class's
+		// for a constructor, whose end the body's is not.
+		p.lex.Seek(int(opts.ParamsStart), 1, 0)
+		p.next()
+		fn := p.parseMethodBody(opts.Kind, opts.Async, opts.Generator, start)
+		fn.End = len(src)
+		return fn, nil
+	}
 	p.lex.Seek(start, 1, 0)
 	p.next()
 	var e ast.Expr
@@ -95,12 +113,12 @@ func parseFunctionAt(src string, start int, opts ast.FunctionOptions, decl bool)
 	return lit, nil
 }
 
-// skipBody skips the parameters and body of fn, whose name is parsed,
+// skipBody skips the parameters and body of fn, whose name or key is parsed,
 // where fn is one of the functions a parse of another function's text
 // leaves unparsed (ast.FunctionOptions.Skip), and reports whether it did. The
 // next token is the one after fn.
 func (p *parser) skipBody(fn *ast.FuncLit) bool {
-	if len(p.skip) == 0 || fn.Kind != ast.FuncNormal && fn.Kind != ast.FuncArrow {
+	if len(p.skip) == 0 {
 		return false
 	}
 	i := sort.Search(len(p.skip), func(i int) bool { return int(p.skip[i].Start) >= fn.Start })

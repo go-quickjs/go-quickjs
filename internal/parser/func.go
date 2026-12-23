@@ -84,27 +84,13 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 		p.allowSuperCall = false
 	}
 
-	var around *nodeBlocks
-	if ownsBlocks(fn.Kind) {
-		around = p.nodes.ownBlocks()
-	}
 	outer := p.nodes.beginIdents()
 	fn.Params = p.parseParams()
 	fn.Body = p.parseFunctionBody(fn)
 	fn.Idents = p.nodes.endIdents(outer)
-	if around != nil {
-		p.nodes.endOwnBlocks(around)
-	}
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
 	p.restoreContext(ctx)
-}
-
-// ownsBlocks reports whether a function of kind is parsed into blocks of
-// its own (arena.ownBlocks): a method, an accessor or a constructor, which
-// keeps its AST until it is called.
-func ownsBlocks(kind ast.FuncKind) bool {
-	return kind != ast.FuncNormal && kind != ast.FuncArrow
 }
 
 // checkParamNames rejects a parameter list that binds a name twice.
@@ -357,10 +343,8 @@ func (p *parser) checkStrictParams(params []ast.Expr) {
 // the source text Function.prototype.toString has to return. It excludes
 // `static`, which belongs to the class element rather than to the method.
 func (p *parser) parseMethodBody(kind ast.FuncKind, async, generator bool, start int) *ast.FuncLit {
-	// Not from the arena's block of functions: a method keeps its AST until
-	// it is called, and its node, kept in a block the program's other
-	// functions share, would keep theirs and their bodies (ownBlocks).
-	fn := &ast.FuncLit{Kind: kind, Async: async, Generator: generator, Start: start}
+	fn := p.nodes.funcLits.alloc()
+	fn.Kind, fn.Async, fn.Generator, fn.Start, fn.ParamsStart = kind, async, generator, start, int32(p.tok.Pos)
 	p.parseFunctionParamsAndBody(fn)
 	return fn
 }
