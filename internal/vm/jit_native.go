@@ -2379,6 +2379,37 @@ func (r *Runtime) jitRegOwnedDead(e *jitRegEntry, wb, rpc int) {
 	}
 }
 
+// jitRegInlineOwnedDead is jitRegOwnedDead for the frame Go makes of an
+// inlined callee's level, of closure cl, its window at wb, that goes on at
+// register pc rpc: the state wrote the registers live there, and the
+// others hold what the stack held. The code that inlined it says nothing of
+// its registers, so its lowering's liveness is asked, and only where a
+// register holds a BigInt's tag, which is all the interpreter gives back
+// (regBigRelease): a number's or an object's costs a look at each register.
+func (r *Runtime) jitRegInlineOwnedDead(cl *closure, wb, rpc int) {
+	c := cl.reg
+	var p *ir.Program
+	ipc := -1
+	for i := range min(int(c.numRegs), len(r.stack)-wb) {
+		if !r.stack[wb+i].isHeapBig() || !slices.ContainsFunc(c.rc.Code, func(w bytecode.RInstr) bool {
+			reg, ok := regOwnedDest(w)
+			return ok && reg == i
+		}) {
+			continue
+		}
+		if p == nil {
+			var err error
+			if p, err = r.jitRegLower(cl, c.rc, jitLowerInline); err != nil {
+				panic("vm: an inlined callee's code has no lowering: " + err.Error())
+			}
+			ipc = p.At(uint32(rpc))
+		}
+		if ipc >= 0 && !p.LiveAt(ipc, i) {
+			r.stack[wb+i] = Undefined
+		}
+	}
+}
+
 // regOwnedDest is the register an operator w gives back the old BigInt of
 // once it has made its result, its destination where marked
 // bytecode.RArithOwnA (regBigRelease), and whether it has one.

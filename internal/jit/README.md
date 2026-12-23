@@ -3430,6 +3430,14 @@ instruction the analysis does not know has the function none. The
 temporaries are fresh: `t = t * x` of a temporary gives the old one's block
 back as the product is made.
 
+The interpreter reads the register's old value there too, so a frame Go goes
+on with in the interpreter must not show it one the register does not hold.
+Where such a register is dead no frame state names it, and its slot holds
+whatever the stack held: Go writes undefined to it, in the frame of the
+code's own level (`jitRegOwnedDead`) and in each inlined callee's frame it
+makes (`jitRegInlineOwnedDead`, which asks the callee's lowering what is live
+once a register holds a BigInt's tag).
+
 ### Short decimal operands
 
 When arithmetic converts a tagged operand to a number, both backends read

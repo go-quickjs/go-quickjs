@@ -186,6 +186,10 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			r.stackTop = top
 			r.stackHigh = max(r.stackHigh, top)
 		}
+		r.jitRegInlineOwnedDead(x.cl, x.wb, x.pc)
+		if n := r.jitTest.inlineLeftNote; n != nil {
+			n(r, x.cl, x.wb, x.pc)
+		}
 		pc := uint32(x.pc)
 		if k < n-1 || called {
 			// Past the call it makes, as the interpreter's frame is during

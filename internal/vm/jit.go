@@ -420,6 +420,9 @@ type jitTestConfig struct {
 	// goes on with (jitRegLeft), once its state is written: e's code, its
 	// window at wb, register pc pc where it goes on.
 	leftNote func(r *Runtime, e *jitRegEntry, wb, pc int)
+	// inlineLeftNote is leftNote for the frame of an inlined callee's
+	// level, of closure cl (jitRegInlined).
+	inlineLeftNote func(r *Runtime, cl *closure, wb, pc int)
 	// keepLimit, if more than 0, is how many keep cells a compile's calls
 	// may hold (jitFeedback's keepLimit).
 	keepLimit int
