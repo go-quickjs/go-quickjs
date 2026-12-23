@@ -255,8 +255,8 @@ type Object struct {
 	// would be padding.
 	recRoom uint8
 	flags   objFlags
-	// mark is the memory meter's, which it sets on an object it has counted;
-	// it fills what would be padding.
+	// mark is the memory meter's, which it sets on an object it has counted
+	// (processMark on one it never counts); it fills what would be padding.
 	mark uint16
 	// recAt and recBlock are, on an object made with room for a record of
 	// its index keys in its own allocation (newRecordBlock), where that

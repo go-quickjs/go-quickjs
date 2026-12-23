@@ -331,7 +331,7 @@ var nullChain = &protoCell{valid: true}
 // 8 bytes from one to the other had moved the Go runtime's hot variables
 // (runtime.writeBarrier, gcController) in their cache lines.
 var absentHolder = &Object{
-	valp: &[]Value{Undefined}[0], valn: 1, valc: 1,
+	valp: &[]Value{Undefined}[0], valn: 1, valc: 1, mark: processMark,
 	shape: &shape{unique: true, n: 1, keys: []propKey{{key: atomEmpty, flags: propDeleted}}},
 }
 

@@ -17,8 +17,9 @@ import (
 // a poll's sweep cleared (jitTestConfig's pollSwept): an object by its tag,
 // whose class is none and which has no layout, so that Go that reads it as a
 // value faults and native code that does is sent to Go with it. Written over
-// it is no more than any stale value is.
-var jitSweptObject = Object{class: ^Class(0)}
+// it is no more than any stale value is. It is every runtime's, which a walk
+// of their heaps may meet (processMark).
+var jitSweptObject = Object{class: ^Class(0), mark: processMark}
 
 // jitSweptValue is the value of it, and jitSweptSlot that as native code
 // has it: made once, since a value whose address is taken at each sweep is

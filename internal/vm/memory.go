@@ -50,7 +50,8 @@ type memoryMeter struct {
 	sample   []metrics.Sample
 
 	// epoch marks what the walk now running has visited, so that an object
-	// or a string is counted once however many references it has.
+	// or a string is counted once however many references it has. It is
+	// neither 0, what is made is marked, nor processMark.
 	epoch uint16
 	total int64
 	// The walk's work lists, kept to be reused.
@@ -389,7 +390,7 @@ var (
 // walk measures the heap reachable from the runtime's roots.
 func (m *memoryMeter) walk(r *Runtime) int64 {
 	m.epoch++
-	if m.epoch == 0 {
+	if m.epoch == 0 || m.epoch == processMark {
 		m.epoch = 1
 	}
 	m.total = 0
@@ -492,8 +493,14 @@ func (m *memoryMeter) weakMapRefs(refs *weakMapRefs) {
 	}
 }
 
+// processMark is the mark of an object that is the process's, not a
+// runtime's (absentHolder): made with it, as a literal, and never marked
+// otherwise. No walk counts it or goes through it. Two runtimes' walks may
+// meet it at once, each with its own epoch.
+const processMark = ^uint16(0)
+
 func (m *memoryMeter) addObject(o *Object) {
-	if o != nil && o.mark != m.epoch {
+	if o != nil && o.mark != m.epoch && o.mark != processMark {
 		o.mark = m.epoch
 		m.objects = append(m.objects, o)
 	}
