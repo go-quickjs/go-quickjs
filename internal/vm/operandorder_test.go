@@ -165,27 +165,7 @@ func TestExpressionKinds(t *testing.T) {
 // structs of internal/ast an expression is made of, as Struct.Field.
 func expressionPlaces(t *testing.T) map[string]bool {
 	t.Helper()
-	file, err := goparser.ParseFile(token.NewFileSet(), "../ast/ast.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	structs, kinds := map[string]*goast.StructType{}, []string{}
-	for _, d := range file.Decls {
-		switch d := d.(type) {
-		case *goast.GenDecl:
-			for _, s := range d.Specs {
-				if s, ok := s.(*goast.TypeSpec); ok {
-					if st, ok := s.Type.(*goast.StructType); ok {
-						structs[s.Name.Name] = st
-					}
-				}
-			}
-		case *goast.FuncDecl:
-			if d.Name.Name == "exprNode" {
-				kinds = append(kinds, d.Recv.List[0].Type.(*goast.StarExpr).X.(*goast.Ident).Name)
-			}
-		}
-	}
+	structs, kinds := astKinds(t, "exprNode")
 	if len(kinds) < 30 {
 		t.Fatalf("%d kinds of expression in internal/ast", len(kinds))
 	}
@@ -216,6 +196,33 @@ func expressionPlaces(t *testing.T) map[string]bool {
 		}
 	}
 	return places
+}
+
+// astKinds is internal/ast's structs, and the names of those with method.
+func astKinds(t *testing.T, method string) (structs map[string]*goast.StructType, kinds []string) {
+	t.Helper()
+	file, err := goparser.ParseFile(token.NewFileSet(), "../ast/ast.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	structs = map[string]*goast.StructType{}
+	for _, d := range file.Decls {
+		switch d := d.(type) {
+		case *goast.GenDecl:
+			for _, s := range d.Specs {
+				if s, ok := s.(*goast.TypeSpec); ok {
+					if st, ok := s.Type.(*goast.StructType); ok {
+						structs[s.Name.Name] = st
+					}
+				}
+			}
+		case *goast.FuncDecl:
+			if d.Name.Name == method {
+				kinds = append(kinds, d.Recv.List[0].Type.(*goast.StarExpr).X.(*goast.Ident).Name)
+			}
+		}
+	}
+	return structs, kinds
 }
 
 // dropPlaces takes out of places the fields that lead from v to a name x,

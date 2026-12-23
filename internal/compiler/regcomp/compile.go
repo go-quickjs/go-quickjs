@@ -1765,20 +1765,29 @@ func (g *gen) enterBlockCases(cases []ast.SwitchCase) {
 	}
 }
 
+// enterBlockLexicals enters the bindings list's let, const, using and class
+// declarations make, as the walk declares them (hoistBlockDeclarations,
+// hoistSwitchDeclarations).
 func (g *gen) enterBlockLexicals(list []ast.Stmt) {
 	for _, s := range list {
-		vd, ok := s.(*ast.VarDecl)
-		if !ok || vd.Kind == ast.DeclVar {
-			continue
-		}
-		for _, d := range vd.Decls {
-			if id, ok := d.Target.(*ast.Ident); ok {
-				g.enterBlockIdent(id)
+		switch s := s.(type) {
+		case *ast.ClassDecl:
+			if s.Class.Name != nil {
+				g.enterBlockIdent(s.Class.Name)
+			}
+		case *ast.VarDecl:
+			if s.Kind == ast.DeclVar {
 				continue
 			}
-			var buf [8]*ast.Ident
-			for _, id := range patternNames(d.Target, buf[:0]) {
-				g.enterBlockIdent(id)
+			for _, d := range s.Decls {
+				if id, ok := d.Target.(*ast.Ident); ok {
+					g.enterBlockIdent(id)
+					continue
+				}
+				var buf [8]*ast.Ident
+				for _, id := range patternNames(d.Target, buf[:0]) {
+					g.enterBlockIdent(id)
+				}
 			}
 		}
 	}

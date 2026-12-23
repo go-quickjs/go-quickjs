@@ -1,0 +1,43 @@
+let	dead,dead,dead;10,10,11,11,12,12	dead,dead,RangeError,dead;10,10,dead,12,12	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+let without a value	dead,dead,dead;0,0,1,1,2,2	dead,dead,RangeError,dead;0,0,u,u,2,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+const	dead,dead,dead;0,0,1,1,2,2	dead,dead,RangeError,dead;0,0,dead,2,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+array pattern	dead,dead,dead;10,10,11,11,12,12	dead,dead,RangeError,dead;10,10,dead,12,12	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+object pattern	dead,dead,dead;0,0,0,1,1,1,2,2,2	dead,dead,RangeError,dead;0,0,0,dead,2,2,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+two names	dead,dead,dead;0,0,0,1,1,1,2,2,2	dead,dead,RangeError,dead;0,0,0,dead,2,2,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+using	dead,dead,dead;o0,o0,o1,o1,o2,o2	dead,dead,RangeError,dead;o0,o0,dead,o2,o2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+await using	dead,dead,dead;o0,o0,o1,o1,o2,o2	dead,dead,RangeError,dead;o0,o0,dead,o2,o2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+class	dead,dead,dead;f0,f0,f0,f1,f1,f1,f2,f2,f2	dead,dead,RangeError,dead;f0,f0,f0,dead,f2,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+class method	dead,dead,dead;f0,f0,f1,f1,f2,f2	dead,dead,RangeError,dead;f0,f0,dead,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+class extends	dead,dead,dead;f0,f0,f0,f0,f1,f1,f1,f1,f2,f2,f2,f2	dead,dead,RangeError,dead;f0,f0,f0,f0,dead,dead,f2,f2,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+class key	dead,dead,dead;f0,f0,f0,f0,f1,f1,f1,f1,f2,f2,f2,f2	dead,dead,RangeError,dead;f0,f0,f0,f0,dead,dead,f2,f2,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+class block	dead,dead,dead;f0,f0,f0,f1,f1,f1,f2,f2,f2	dead,dead,RangeError,dead;f0,f0,f0,dead,f,f2,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+class expression	dead,dead,dead;dead,f0,dead,f1,dead,f2	dead,dead,RangeError,dead;dead,f0,dead,dead,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+class expression extends	dead,dead,dead;dead,f0,dead,f1,dead,f2	dead,dead,RangeError,dead;dead,f0,dead,dead,dead,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+class private	dead,dead,dead;dead,false,3,dead,false,3,dead,false,3	dead,dead,RangeError,dead;dead,false,3,dead,false,3,dead,false,3	dead,dead,dead;dead,false,0,dead,false,1,dead,false,2	dead,dead,RangeError,dead;dead,false,0,dead,false,1,dead,false,2	dead,dead,dead;dead,false,3,dead,false,3,dead,false,3	dead,dead,RangeError,dead;dead,false,3,dead,false,3,dead,false,3	=	=	dead,dead,dead;dead,false,0,dead,false,1,dead,false,2	dead,dead,RangeError,dead;dead,false,0,dead,false,1,dead,false,2	=	=	dead,dead,dead;dead,false,3,dead,false,3,dead,false,3	dead,dead,RangeError,dead;dead,false,3,dead,false,3,dead,false,3	=	=	=	=	=	=
+class private method	dead,dead,dead;dead,3,dead,3,dead,3	dead,dead,RangeError,dead;dead,3,dead,dead,3	dead,dead,dead;dead,0,dead,1,dead,2	dead,dead,RangeError,dead;dead,0,dead,dead,2	dead,dead,dead;dead,3,dead,3,dead,3	dead,dead,RangeError,dead;dead,3,dead,dead,3	=	=	dead,dead,dead;dead,0,dead,1,dead,2	dead,dead,RangeError,dead;dead,0,dead,dead,2	=	=	dead,dead,dead;dead,3,dead,3,dead,3	dead,dead,RangeError,dead;dead,3,dead,dead,3	=	=	=	=	=	=
+function	f,f,f;f0,f0,f1,f1,f2,f2	f,f,RangeError,f;f0,f0,f1,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+function captures	f,f,f;f,0,f,1,f,2	f,f,RangeError,f;f,0,f,f,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+function assigned	f,f,f;0,0,1,1,2,2	f,f,RangeError,f;0,0,f,2,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+labelled function	f,f,f;f0,f0,f1,f1,f2,f2	f,f,f;f0,f0,f1,f1,f2,f2	SyntaxError	SyntaxError	f,f,f;f0,f0,f1,f1,f2,f2	f,f,f;f0,f0,f1,f1,f2,f2	SyntaxError	SyntaxError	f,f,f;f0,f0,f1,f1,f2,f2	f,f,f;f0,f0,f1,f1,f2,f2	SyntaxError	SyntaxError	f,f,f;f0,f0,f1,f1,f2,f2	f,f,f;f0,f0,f1,f1,f2,f2	SyntaxError	SyntaxError	f,f,f;f0,f0,f1,f1,f2,f2	f,f,f;f0,f0,f1,f1,f2,f2	SyntaxError	SyntaxError
+generator	f,f,f;f0,f0,f1,f1,f2,f2	f,f,RangeError,f;f0,f0,f1,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+async function	f,f,f;f0,f0,f1,f1,f2,f2	f,f,RangeError,f;f0,f0,f1,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+function expression	dead,dead,dead;dead,f0,f0,dead,f1,f1,dead,f2,f2	dead,dead,RangeError,dead;dead,f0,f0,dead,dead,f2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+var	u,0,1;2,2,2,2,2,2	u,0,RangeError,0;2,2,2,2,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+catch	dead,dead,dead;dead,10,dead,11,dead,12	dead,dead,dead;dead,10,dead,RangeError10,dead,12	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+catch pattern	dead,dead,dead;dead,0,0,dead,2,2,dead,4,4	dead,dead,RangeError,dead;dead,0,0,dead,1,1,dead,4,4	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+for of	dead,dead,dead;dead,0,5,dead,1,6,dead,2,7	dead,dead,RangeError,dead;dead,0,5,dead,dead,2,7	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+for of pattern	dead,dead,dead;dead,0,0,5,5,dead,1,1,6,6,dead,2,2,7,7	dead,dead,RangeError,dead;dead,0,0,5,5,dead,dead,2,2,7,7	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+for in	dead,dead,dead;dead,a0,b0,dead,a1,b1,dead,a2,b2	dead,dead,RangeError,dead;dead,a0,b0,dead,dead,a2,b2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+for let	dead,dead,dead;dead,0,0,0,1,dead,1,1,1,2,dead,2,2,2,3	dead,dead,RangeError,dead;dead,0,0,0,1,dead,dead,2,2,2,3	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+for body	dead,dead,dead;dead,f0,f1,dead,f10,f11,dead,f20,f21	dead,dead,RangeError,dead;dead,f0,f1,dead,f10,dead,f20,f21	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+for await	dead,dead,dead;dead,0,5,dead,1,6,dead,2,7	dead,dead,RangeError,dead;dead,0,5,dead,dead,2,7	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+with	dead,dead,dead;dead,0,0,dead,2,1,dead,4,2	dead,dead,RangeError,dead;dead,0,0,dead,dead,4,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+eval	dead,dead,dead;10,10,11,11,12,12	dead,dead,RangeError,dead;10,10,dead,12,12	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+nested block	dead,dead,dead;dead,0,f0,dead,1,f1,dead,2,f2	dead,dead,RangeError,dead;dead,0,f0,dead,dead,2,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+switch let	dead,dead,dead;dead,0,dead,dead,dead,dead	dead,dead,dead;dead,0,dead,dead,dead,dead	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+switch class	dead,dead,dead;dead,f0,dead,dead,dead,dead	dead,dead,dead;dead,f0,dead,dead,dead,dead	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+switch function	u,f0,f1;f1,f0,f0,f1,f1,f1,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	u,f0,f1;f1,f0,f0,f1,f1,f1,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f	dead,dead,dead;dead,f0,f0,dead,f1,dead,f
+switch const	dead,dead,dead;dead,0,dead,1,dead,2	dead,dead,RangeError,dead;dead,0,dead,dead,dead,2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+if class	dead,dead,dead;dead,f0,dead,f1,dead,f2	dead,dead,RangeError,dead;dead,f0,dead,dead,dead,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+try class	dead,dead,dead;dead,f0,f9,dead,f1,f9,dead,f2,f9	dead,dead,RangeError,dead;dead,f0,f9,dead,dead,f9,dead,f2,f9	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=
+finally class	dead,dead,dead;dead,f0,dead,f1,dead,f2	dead,dead,RangeError,dead;dead,f0,dead,f1,dead,f2	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=	=

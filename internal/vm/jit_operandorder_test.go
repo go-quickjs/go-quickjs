@@ -39,3 +39,9 @@ func jitScriptAnswers(t *testing.T, name, call string) {
 		})
 	}
 }
+
+// TestJITTurnBindings is TestTurnBindings in the JIT's tiers.
+func TestJITTurnBindings(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "turn_bindings", "turnBindings()")
+}
