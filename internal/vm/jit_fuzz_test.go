@@ -442,34 +442,55 @@ const jitTimedOut = "timed out"
 // jitRunWithin runs src in r, stopped once within has passed, as a host's
 // context deadline stops it -- at the next back edge or call, as the public
 // Runtime's is (watchStopForTest) -- and gives its result and how long it
-// took.
+// took. A run that times out logs why it may have (jitRunWatched).
 func jitRunWithin(t *testing.T, r *Runtime, src string, within time.Duration) (string, time.Duration) {
+	t.Helper()
+	got, took, why := jitRunWatched(t, r, src, within)
+	if got == jitTimedOut {
+		t.Logf("timed out after %v of %v: %s", took, within, why)
+	}
+	return got, took
+}
+
+// jitRunWatched is jitRunWithin's run, and, where it times out, an account
+// of it: what the process did meanwhile, which tells the collector, a
+// starved runner and a stall of the run's own apart (jitRunStats); what
+// the JIT did (jitRunCounts) and when it compiled and invalidated
+// (jitRunTier); and what a look from another goroutine at half the window
+// saw (jitRunWatch).
+func jitRunWatched(t *testing.T, r *Runtime, src string, within time.Duration) (got string, took time.Duration, why string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	r.SetContext(ctx)
 	defer watchStopForTest(r, ctx)()
-	before := jitRunSample()
+	tier := &jitRunTier{}
+	if r.jitTest.tierHook == nil {
+		r.jitTest.tierHook = tier.add
+		defer func() { r.jitTest.tierHook = nil }()
+	}
+	before, counts := jitRunSample(), jitRunCountsOf(r)
 	start := time.Now()
+	tier.start = start
+	watch := jitWatchRun(r, within/2)
 	v, err := r.Run(compileForTest(t, src))
 	var s *String
 	if err == nil {
 		s, err = r.ToString(v)
 	}
+	took = time.Since(start)
+	watch.end()
 	// A run past its time is timed out, though it finished: what stops it
 	// is checked at back edges and calls, not within one long operation
 	// -- a BigInt's toString -- which can carry it far past.
 	if ctx.Err() != nil {
-		took := time.Since(start)
-		// What the process did meanwhile, which tells the collector, a
-		// starved runner and a stall of the run's own apart.
-		t.Logf("timed out after %v of %v: %s", took, within, jitRunSample().since(before, took))
-		return jitTimedOut, took
+		why = fmt.Sprintf("%s\n\tJIT: %s\n\t%s\n\twatch %s", jitRunSample().since(before, took), jitRunCountsOf(r).since(counts), tier.report(took), watch.report())
+		return jitTimedOut, took, why
 	}
 	if err != nil {
-		return "uncaught: " + err.Error(), time.Since(start)
+		return "uncaught: " + err.Error(), took, ""
 	}
-	return s.Go(), time.Since(start)
+	return s.Go(), took, ""
 }
 
 // jitRunStats is what the process did during a run (jitRunSample):
@@ -479,7 +500,7 @@ func jitRunWithin(t *testing.T, r *Runtime, src string, within time.Duration) (s
 type jitRunStats struct {
 	cycles      uint64
 	pauses, lat *metrics.Float64Histogram
-	cpu         float64
+	user, sys   float64
 }
 
 // jitRunMetrics are the metrics jitRunSample reads.
@@ -502,21 +523,25 @@ func jitRunSample() jitRunStats {
 	if ms[2].Value.Kind() == metrics.KindFloat64Histogram {
 		st.lat = ms[2].Value.Float64Histogram()
 	}
-	st.cpu = processCPU()
+	st.user, st.sys = processCPU()
 	return st
 }
 
 // since describes what happened from b to st over wall time wall: the
 // collections, the collector's total pause (each pause at its bucket's
 // upper bound) and longest, the scheduler latencies' 99th percentile and
-// longest, GOMAXPROCS, and the process's CPU time against the wall time.
+// longest, GOMAXPROCS, and the process's CPU time against the wall time,
+// with its user and system parts: a spin in native code or in Go is user
+// time, a stall in the system's (faults, a write window's protection
+// changed again and again) system time.
 func (st jitRunStats) since(b jitRunStats, wall time.Duration) string {
 	pauseTotal, pauseMax := jitHistDelta(st.pauses, b.pauses, -1)
 	_, latMax := jitHistDelta(st.lat, b.lat, -1)
 	lat99, _ := jitHistDelta(st.lat, b.lat, 0.99)
-	cpu := st.cpu - b.cpu
-	return fmt.Sprintf("%d collections, pauses %.3gs in all, %.3gs longest; scheduler latency p99 %.3gs, longest %.3gs; GOMAXPROCS %d; process CPU %.3gs over %.3gs wall (%.1f CPUs)",
-		st.cycles-b.cycles, pauseTotal, pauseMax, lat99, latMax, runtime.GOMAXPROCS(0), cpu, wall.Seconds(), cpu/max(wall.Seconds(), 1e-9))
+	user, sys := st.user-b.user, st.sys-b.sys
+	cpu := user + sys
+	return fmt.Sprintf("%d collections, pauses %.3gs in all, %.3gs longest; scheduler latency p99 %.3gs, longest %.3gs; GOMAXPROCS %d; process CPU %.3gs over %.3gs wall (%.1f CPUs), user %.3gs, system %.3gs",
+		st.cycles-b.cycles, pauseTotal, pauseMax, lat99, latMax, runtime.GOMAXPROCS(0), cpu, wall.Seconds(), cpu/max(wall.Seconds(), 1e-9), user, sys)
 }
 
 // jitHistDelta is, of the samples histogram h has past b, the sum of each
