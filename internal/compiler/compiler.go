@@ -1292,8 +1292,9 @@ func (c *compiler) resolveUpvalue(name string) (uint32, bool) {
 		// -- is initialized whenever the function runs, and its reads need
 		// no check. A hoisted declaration is made at its block's start,
 		// before the block's own bindings are.
-		idx := c.addUpvalue(name, l.slot, true, !immutable,
-			(l.kind == bindLet || l.kind == bindConst) && !l.initialized, l.withDepth)
+		// A parameter or a catch clause's binding is in its dead zone while
+		// a default before it runs, as a let is before its declaration.
+		idx := c.addUpvalue(name, l.slot, true, !immutable, !l.initialized, l.withDepth)
 		c.fn.Upvalues[idx].FuncSelf = l.kind == bindFuncSelf
 		if !c.opts.Debug {
 			switch {
