@@ -176,11 +176,19 @@ const collectingStack = 1 << 14
 // round that runs out of stack fails the test.
 func jitAgreesForTestIn(t *testing.T, cfg Config, c jitStressConfig, setup string, rounds ...string) *Runtime {
 	t.Helper()
+	return jitAgreesForTestMade(t, cfg, c, func(*Runtime) {}, setup, rounds...)
+}
+
+// jitAgreesForTestMade is jitAgreesForTestIn with made told of both
+// runtimes before setup runs in them.
+func jitAgreesForTestMade(t *testing.T, cfg Config, c jitStressConfig, made func(*Runtime), setup string, rounds ...string) *Runtime {
+	t.Helper()
 	want := newTestRuntime(t, Config{StackSize: cfg.StackSize})
 	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
 	r := jitRuntimeForTest(t, Config{JIT: true, StackSize: cfg.StackSize})
 	r.jitStress = c
 	for _, rt := range []*Runtime{want, r} {
+		made(rt)
 		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
 			t.Fatal(err)
 		}

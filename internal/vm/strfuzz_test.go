@@ -368,6 +368,8 @@ func strFuzzRun(t *testing.T, r *Runtime, src string, debug bool) string {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, src)
 	}
+	// A sloppy program's evals.
+	r.SetEvaluator(captureEvaluator)
 	got, _ := func() (string, time.Duration) {
 		v, err := r.Run(fn)
 		if err != nil {

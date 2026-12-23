@@ -146,7 +146,7 @@ func TestRegLazyArguments(t *testing.T) {
 		{"conditional alias", `function f() { if (true) var a = arguments; return a[0] } f(3)`, "3", false},
 		{"captured alias", `function f() { var a = arguments; return (() => a[0])() } f(3)`, "3", false},
 		{"captured arguments", `function f() { var a = arguments; return (() => arguments[0])() + ":" + a.length } f(3)`, "3:1", false},
-		{"eval alias", `function f() { var a = arguments; try { eval("a = [9]") } catch (e) { if (e.name !== "ReferenceError") throw e } return a[0] } f(3)`, "3", false},
+		{"eval alias", `function f() { var a = arguments; try { eval("a = [9]") } catch (e) { if (e.name !== "ReferenceError") throw e } return a[0] } f(3)`, "9", false},
 		{"with alias", `function f() { var a = arguments; with ({a: [9]}) return a[0] } f(3)`, "9", false},
 		{"method receiver", `function f() { var a = arguments; return a[0]() } f(function () { return this.length })`, "1", false},
 		{"tag receiver", "function f() { var a = arguments; return a[0]`x` } f(function () { return this.length })", "1", false},
@@ -185,6 +185,7 @@ func TestRegLazyArguments(t *testing.T) {
 			}
 			for _, native := range []bool{false, true} {
 				r := newTestRuntime(t, Config{}.withNative(native))
+				r.SetEvaluator(captureEvaluator)
 				v, err := r.Run(fn)
 				var got *String
 				if err == nil {

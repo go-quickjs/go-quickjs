@@ -13,16 +13,17 @@ import (
 // run's context, with no view of their levels (jitRegGoCallFromRun):
 // constructions, a derived constructor's super() and another new.target
 // (fc), a function that keeps its arguments (fa), a forwarding call's
-// callee read as a caller (fcall), callers read through calls in tail
-// position, whose level runs another function than the one its record's
-// call found (ft), a throw a callee catches (g), one that
-// leaves its levels for the run's
-// own to catch (f2), a stack trace two native levels deep, whose levels
-// between Go makes as it takes it (jitRegMakeLazy), and the same calls
-// with a generator's resumption among the levels, which go their own way
-// (jitRegGoCallLevels).
+// callee read as a caller (fcall), callers read (ft), a level deep in the
+// stack whose frame a strict function's call in tail position gave it, so
+// that it runs another function than the one its record's call found (ftd,
+// by a stack trace's names), a throw a callee catches (g), one that leaves
+// its levels for the run's own to catch (f2), a stack trace through inlined
+// calls (fs) and one three native levels deep, whose levels Go makes as it
+// takes it (jitRegMakeLazy; fr), and the same calls with a generator's
+// resumption among the levels, which go their own way (jitRegGoCallLevels).
 const viewlessSetup = `
 	function h(x) { eval(''); if (x === 13) throw new RangeError('at ' + x); return x + 1 }
+	function hn(x) { eval(''); return x + 1 }
 	function hs(x) { eval(''); return new Error('s').stack.split('\n').slice(0, 7).map(l => l.trim()).join('|') + ':' + x }
 	function g(x) { try { return h(x) } catch (e) { return -e.message.length } }
 	function k(x) { return g(x) * 2 }
@@ -30,16 +31,25 @@ const viewlessSetup = `
 	function g2(x) { return h(x) }
 	function k2(x) { return g2(x) + 1 }
 	function f2(n) { let s = 0; for (let i = 0; i < n; i++) { try { s += k2(i % 20) } catch (e) { s -= 1000 } } return s }
-	function gs(x) { return hs(x) }
-	function ks(x) { return gs(x) }
+	function gs(x) {
+		return hs(x)
+	}
+	function ks(x) {
+		return gs(x)
+	}
 	function fs(n) { let s = ''; for (let i = 0; i < n; i++) s = ks(i); return s }
+	function rs(d, x) {
+		if (d > 0) return rs(d - 1, x) + '.'
+		return hs(x)
+	}
+	function fr(n) { let s = ''; for (let i = 0; i < n; i++) s = rs(3, i); return s }
 	function* gen(n) { for (let i = 0; i < n; i++) yield k(i % 20) }
 	function fg(n) { let s = 0; for (const v of gen(n)) s += v; return s }
-	class C { constructor(x) { this.c = h(x) + (new.target === C ? 1 : 2) } }
-	class D extends C { constructor(x) { super(x); this.d = h(x + 1) + (new.target === D ? 10 : 20) } }
+	class C { constructor(x) { this.c = hn(x) + (new.target === C ? 1 : 2) } }
+	class D extends C { constructor(x) { super(x); this.d = hn(x + 1) + (new.target === D ? 10 : 20) } }
 	function NT() {}
 	function fc(n) { let s = 0; for (let i = 0; i < n; i++) { const c = new C(i % 20), d = new D(i % 20), r = Reflect.construct(D, [i % 20], NT); s += c.c + d.c + d.d + r.d } return s }
-	function ga() { let t = 0; for (let i = 0; i < arguments.length; i++) t += h(arguments[i]); return t + arguments.length }
+	function ga() { let t = 0; for (let i = 0; i < arguments.length; i++) t += hn(arguments[i]); return t + arguments.length }
 	function fa(n) { let s = 0; for (let i = 0; i < n; i++) s += ga(i % 20, 1, 2) + ga(i % 20); return s }
 	function hc(x) { eval(''); return hc.caller === gc ? x : -x }
 	function gc(x, y) { return hc(x) + y }
@@ -50,6 +60,11 @@ const viewlessSetup = `
 	function tc(x) { return tt(x) }
 	function ta(x) { return x % 2 ? tb(x) : tc(x) }
 	function ft(n) { let s = ''; for (let i = 0; i < n; i++) s = ta(i) + s.length; return s }
+	function sb(x) { 'use strict'; return hs(x) + ':b' }
+	function sc(x) { 'use strict'; return hs(x) + ':c' }
+	function sa(x) { 'use strict'; return x % 2 ? sb(x) : sc(x) }
+	function sd(d, x) { return (d > 0 ? sd(d - 1, x) : sa(x)) + '.' }
+	function ftd(n) { let s = ''; for (let i = 0; i < n; i++) s = sd(i & 4 ? 60 : 0, i) + s.length; return s }
 `
 
 // TestJITViewlessCalls holds the calls of Go a native callee makes from
@@ -64,8 +79,8 @@ func TestJITViewlessCalls(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	rounds := []string{`f(200)`, `f2(200)`, `fs(60)`, `fg(200)`, `fc(200)`, `fa(200)`, `fcall(200)`, `ft(200)`,
-		`f(400)`, `f2(400)`, `fs(120)`, `fg(400)`, `fc(400)`, `fa(400)`, `fcall(400)`, `ft(400)`}
+	rounds := []string{`f(200)`, `f2(200)`, `fs(60)`, `fr(60)`, `fg(200)`, `fc(200)`, `fa(200)`, `fcall(200)`, `ft(200)`, `ftd(200)`,
+		`f(400)`, `f2(400)`, `fs(120)`, `fr(120)`, `fg(400)`, `fc(400)`, `fa(400)`, `fcall(400)`, `ft(400)`, `ftd(400)`}
 	for _, marking := range jitMarkingModes() {
 		for _, native := range []bool{true, false} {
 			for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}} {
@@ -101,6 +116,7 @@ func TestJITViewlessCalls(t *testing.T) {
 					r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
 					r.jitStress = c
 					for _, rt := range []*Runtime{want, r} {
+						rt.SetEvaluator(captureEvaluator)
 						if _, err := rt.Run(compileForTest(t, viewlessSetup)); err != nil {
 							t.Fatal(err)
 						}
@@ -109,10 +125,11 @@ func TestJITViewlessCalls(t *testing.T) {
 						src = "''+(" + src + ")"
 						wv, werr := want.Run(compileForTest(t, src))
 						gv, gerr := r.Run(compileForTest(t, src))
-						if (werr == nil) != (gerr == nil) || werr != nil && werr.Error() != gerr.Error() {
-							t.Fatalf("round %d (%s): error %v, interpreter's %v", i, src, gerr, werr)
+						if werr != nil || gerr != nil {
+							// Two runtimes that both throw show nothing.
+							t.Fatalf("round %d (%s): error %v, interpreter's %v; want an answer", i, src, gerr, werr)
 						}
-						if werr == nil && gv.String().Go() != wv.String().Go() {
+						if gv.String().Go() != wv.String().Go() {
 							t.Fatalf("round %d (%s): got %s, interpreter %s", i, src, gv.String().Go(), wv.String().Go())
 						}
 					}

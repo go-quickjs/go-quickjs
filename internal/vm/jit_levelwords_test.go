@@ -17,12 +17,17 @@ import (
 // that write the context over.
 
 // jitLevelWordsAgree runs setup and rounds with the JIT under the stress
-// settings, idle and marking, each answer the interpreter's.
+// settings, idle and marking, each answer the interpreter's. The runtimes
+// have eval, which some callees hold so that no native code runs them.
 func jitLevelWordsAgree(t *testing.T, setup string, rounds ...string) {
 	t.Helper()
 	regBothMarkingParallel(t, func(t *testing.T) {
 		for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
-			jitAgreesForTestWith(t, c, setup, rounds...)
+			r := jitAgreesForTestMade(t, Config{}, c, func(r *Runtime) { r.SetEvaluator(captureEvaluator) }, setup, rounds...)
+			// An answer, not a throw both runtimes agree on.
+			if _, err := r.Run(compileForTest(t, rounds[0])); err != nil {
+				t.Fatalf("%s: %v; want an answer", rounds[0], err)
+			}
 		}
 	})
 }
@@ -189,6 +194,7 @@ func TestJITNewTargetOfLevelFrames(t *testing.T) {
 	})
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	r.jitCallThreshold, r.jitICThreshold = 30, 30
+	r.SetEvaluator(captureEvaluator)
 	if _, err := r.Run(compileForTest(t, jitNewTargetBelowTopSrc)); err != nil {
 		t.Fatal(err)
 	}
