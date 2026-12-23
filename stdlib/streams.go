@@ -198,6 +198,7 @@ const streamsJS = `(function (host) {
       host.cloneAs(this, "transfer");
       this._state = "readable";
       this._storedError = undefined;
+      this._disturbed = false; // whether it has been read or cancelled
       this._reader = null;
       this._reads = [];
       this._controller = new ReadableStreamDefaultController(this, source || {}, strategy);
@@ -228,6 +229,7 @@ const streamsJS = `(function (host) {
     }
 
     _cancel(reason) {
+      this._disturbed = true;
       if (this._state === "closed") return Promise.resolve(undefined);
       if (this._state === "errored") return Promise.reject(this._storedError);
       this._controller._queue = [];
@@ -256,6 +258,7 @@ const streamsJS = `(function (host) {
     // _read answers request, now or once there is something to answer with: by
     // its chunk, its end or its fail.
     _read(request) {
+      this._disturbed = true;
       if (this._controller._queue.length > 0) request.chunk(this._controller._take());
       else if (this._state === "closed") request.end();
       else if (this._state === "errored") request.fail(this._storedError);

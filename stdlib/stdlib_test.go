@@ -1726,6 +1726,15 @@ func TestStreamFailures(t *testing.T) {
 	streamRows(t, "failures")
 }
 
+// TestResponseBody runs testdata/streams/body.js: whether a Response's body
+// is used, and what it still gives, after it was read, or looked at, or its
+// stream was read, looped over, cancelled, split, piped or let go of, and
+// after a clone. The answers in body.txt are Node's.
+func TestResponseBody(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "body")
+}
+
 // streamRows holds the rows the script name of testdata/streams prints to
 // those beside it.
 func streamRows(t *testing.T, name string) {

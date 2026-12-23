@@ -1,0 +1,78 @@
+text, text twice: ab; true; !TypeError
+text, bytes, text: buffer of 2; true; !TypeError
+text, blob: blob of 2; true
+text, json: !SyntaxError; true
+text, body, text: true; undefined; false; ab; true
+text, reader: true; false; !TypeError; !TypeError; next bytes ab; true; undefined; !TypeError; !TypeError
+text, reader let go: undefined; false; ab; true
+text, loop: [bytes ab]; true; !TypeError
+text, cancel: undefined; true; !TypeError
+text, clone: false; ab; false; ab; true
+text, text, clone: ab; !TypeError
+text, tee: true; [bytes ab]; [bytes ab]; true
+text, pipe: [ab]; true
+bytes, text twice: ab; true; !TypeError
+bytes, bytes, text: buffer of 2; true; !TypeError
+bytes, blob: blob of 2; true
+bytes, json: !SyntaxError; true
+bytes, body, text: true; undefined; false; ab; true
+bytes, reader: true; false; !TypeError; !TypeError; next bytes ab; true; undefined; !TypeError; !TypeError
+bytes, reader let go: undefined; false; ab; true
+bytes, loop: [bytes ab]; true; !TypeError
+bytes, cancel: undefined; true; !TypeError
+bytes, clone: false; ab; false; ab; true
+bytes, text, clone: ab; !TypeError
+bytes, tee: true; [bytes ab]; [bytes ab]; true
+bytes, pipe: [ab]; true
+empty, text twice: nothing; true; !TypeError
+empty, bytes, text: buffer of 0; true; !TypeError
+empty, blob: blob of 0; true
+empty, json: !SyntaxError; true
+empty, body, text: true; undefined; false; nothing; true
+empty, reader: true; false; !TypeError; !TypeError; done; true; undefined; !TypeError; !TypeError
+empty, reader let go: undefined; false; nothing; true
+empty, loop: []; true; !TypeError
+empty, cancel: undefined; true; !TypeError
+empty, clone: false; nothing; false; nothing; true
+empty, text, clone: nothing; !TypeError
+empty, tee: true; []; []; true
+empty, pipe: []; true
+none, text twice: nothing; false; nothing
+none, bytes, text: buffer of 0; false; nothing
+none, blob: blob of 0; false
+none, json: !SyntaxError; false
+none, body, text: true; undefined; false; nothing; false
+none, reader: false; false; nothing; false; undefined; false; undefined; nothing; false
+none, reader let go: undefined; false; nothing; false
+none, loop: null; false; nothing
+none, cancel: undefined; false; nothing
+none, clone: false; nothing; false; nothing; false
+none, text, clone: nothing; nothing
+none, tee: false; undefined; undefined; false
+none, pipe: null; false
+stream, text twice: ab; true; !TypeError
+stream, bytes, text: buffer of 2; true; !TypeError
+stream, blob: blob of 2; true
+stream, json: !SyntaxError; true
+stream, body, text: true; undefined; false; ab; true
+stream, reader: true; false; !TypeError; !TypeError; next bytes a; true; undefined; !TypeError; !TypeError
+stream, reader let go: undefined; false; ab; true
+stream, loop: [bytes a, bytes b]; true; !TypeError
+stream, cancel: undefined; true; !TypeError
+stream, clone: false; ab; false; ab; true
+stream, text, clone: ab; !TypeError
+stream, tee: true; [bytes a, bytes b]; [bytes a, bytes b]; true
+stream, pipe: [a, b]; true
+fails, text twice: !cut; true; !TypeError
+fails, bytes, text: !cut; true; !TypeError
+fails, blob: !cut; true
+fails, json: !cut; true
+fails, body, text: true; undefined; false; !cut; true
+fails, reader: true; false; !TypeError; !TypeError; next bytes a; true; undefined; !TypeError; !TypeError
+fails, reader let go: undefined; false; !cut; true
+fails, loop: !cut; true; !TypeError
+fails, cancel: undefined; true; !TypeError
+fails, clone: false; !cut; false; !cut; true
+fails, text, clone: !cut; !TypeError
+fails, tee: true; !cut; !cut; true
+fails, pipe: !cut; true

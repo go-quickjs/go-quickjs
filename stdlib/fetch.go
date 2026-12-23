@@ -538,11 +538,18 @@ const fetchJS = `(function (host) {
       Object.defineProperty(this, "_used", {value: false, writable: true});
       this.headers = headers;
     }
-    // A body is used once something has started reading it, which for a
-    // stream means a reader has been taken: the bytes may still be arriving,
-    // but they are somebody else's now.
+    // A body is used once something has started reading it, as itself or as a
+    // stream, or has cancelled the stream. One that is not there never is.
     get bodyUsed() {
-      return this._used || !!(this._stream && this._stream.locked);
+      return this._used || this._stream !== null && this._stream._disturbed;
+    }
+
+    // _usable throws where the body has been used, or its stream has a reader,
+    // whose bytes they are then.
+    _usable() {
+      if (this.bodyUsed || this._stream !== null && this._stream.locked) {
+        throw new TypeError("the body has already been read");
+      }
     }
 
     // body is the stream form, which is the same body seen the other way
@@ -558,7 +565,7 @@ const fetchJS = `(function (host) {
           if (bytes.length > 0) controller.enqueue(bytes);
           controller.close();
         },
-      });
+      }, {highWaterMark: 0});
       return this._stream;
     }
 
@@ -567,16 +574,16 @@ const fetchJS = `(function (host) {
     // locked to the reader doing the reading.
     _take() {
       if (this._used) throw new TypeError("the body has already been read");
+      if (this._bytes === null || this._bytes === undefined) return new Uint8Array(0);
       this._used = true;
-      return this._bytes === null || this._bytes === undefined
-        ? new Uint8Array(0) : this._bytes;
+      return this._bytes;
     }
 
     // _consume is _take for a body that has not arrived yet: the chunks are
     // gathered as they come, and joined once the stream ends.
     async _consume() {
+      this._usable();
       if (!this._stream || this._bytes !== undefined) return this._take();
-      if (this.bodyUsed) throw new TypeError("the body has already been read");
       this._used = true;
       const chunks = [];
       let total = 0;
@@ -622,9 +629,9 @@ const fetchJS = `(function (host) {
   // A body that is still a stream is split in two rather than read, since a
   // clone of something that has not arrived cannot be a copy of it.
   function cloneBody(body) {
+    body._usable();
     if (body._bytes !== undefined) return body._bytes;
     if (!body._stream) return null;
-    if (body.bodyUsed) throw new TypeError("the body has already been read");
     const [mine, theirs] = body._stream.tee();
     body._stream = mine;
     return theirs;
