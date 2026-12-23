@@ -40,7 +40,7 @@ func portableHandlerTables() []string {
 	var out []string
 	out = append(out, handlerTableLines("regTable", &regTableUnchecked)...)
 	out = append(out, handlerTableLines("regSlowTable", &regSlowTable)...)
-	out = append(out, handlerTableLines("regTypedTable", &regTypedTable)...)
+	out = append(out, handlerTableLines("regTypedTable", &regTypedTableUnchecked)...)
 	out = append(out, handlerTableLines("regTypedSlowTable", &regTypedSlowTable)...)
 	for op, f := range leafOps {
 		if f != nil {

@@ -168,15 +168,18 @@ closures, each 32-byte aligned, so adding, moving or renaming any code in
   relies on. To see what a change lost, diff the sorted `can inline` lines of
   `go build -gcflags=github.com/go-quickjs/go-quickjs/internal/vm=-m ./internal/vm`
   between the builds (`-m=2` runs out of memory on this package).
-- internal/vm's tests run every Go handler of `regTable` after two checks a
-  test init adds (`stacktop_check_test.go`): `checkStackTop` (the stack top
+- internal/vm's tests run every Go handler an instruction reaches -- by
+  `regTable`, by typed code's table, or called by native code through its
+  exit table or for a call its site has not cached -- after the checks test
+  inits add (`stacktop_check_test.go`, `stacktop_check_native_test.go`),
+  among them `checkStackTop` (the stack top
   is past the top frame's registers) and `checkTailToInvariants` (what lets
   nativegen's `tailTo` skip fields of a Go frame not yet made: a call's frame
   has no this binding, and `with_push`, which alone sets a frame's with and
   eval scopes, runs only where Go has made every frame;
   `TestNativeMakeTopClearsFrame` holds that `nativeMakeTop` sets none of the
   three). `TestHandlerTables` pins the table as the inits made it
-  (`regTableUnchecked`). A change to frames, calls or native handlers keeps
+  (`regTableUnchecked` and the like). A change to frames, calls or native handlers keeps
   these checks, and a new invariant of the kind gets one.
 
 ### Native code and design documents

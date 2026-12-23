@@ -6,45 +6,60 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
-// regTableUnchecked is regTable as the package's inits made it, before this
-// file's init put checkStackTop before each of its handlers, and the
-// verifier's build its own check (uninit_verify.go): what TestHandlerTables
+// regTableUnchecked and regTypedTableUnchecked are regTable and
+// regTypedTable as the package's inits made them, before this file's init
+// put its checks before each of their handlers, and the verifier's build
+// its own before regTable's (uninit_verify.go): what TestHandlerTables
 // pins.
-var regTableUnchecked [256]regHandler
+var regTableUnchecked, regTypedTableUnchecked [256]regHandler
 
-// The package's tests run every Go handler of regTable after
-// checkStackTop: the native handlers' exits to Go, and the Go table's
-// instructions, each with the runtime's stack top past the top frame's
-// registers, or the test fails there; and each for-in's start and step
-// check its cursor's atoms (checkForInAtoms). This file's name sorts after
+// The package's tests run every Go handler after checkedHandler's checks,
+// or fail there: the Go table's instructions and those the native
+// handlers leave to nativeDrive by regTable, typed code's by
+// regTypedTable, which copied regTable's handlers before this init, and
+// those native code calls without leaving by their own tables
+// (stacktop_check_native_test.go). This file's name sorts after
 // reg_tables.go's and reg_typed.go's, whose inits copy the table as it
 // was.
 func init() {
-	regTableUnchecked = regTableAsMade()
-	for op, h := range regTable {
-		if h == nil {
-			continue
+	regTableUnchecked, regTypedTableUnchecked = regTableAsMade(), regTypedTable
+	checkHandlers(&regTable)
+	checkHandlers(&regTypedTable)
+}
+
+// checkHandlers puts checkedHandler's checks before each handler of tab.
+func checkHandlers(tab *[256]regHandler) {
+	for op, h := range tab {
+		if h != nil {
+			tab[op] = checkedHandler(h)
 		}
-		regTable[op] = func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-			checkStackTop(st, w)
-			checkTailToInvariants(st, w)
-			checkTagWord(st)
-			if verifyWindows && st != nil && st.r != nil && st.native != nil {
-				// The native handlers left for it. Go's loop writes no slot
-				// by half, nor does it leave any to fill.
-				checkHalves(st.r, "an instruction Go runs")
-				fillFree(st.r)
-			}
-			switch w.Op() {
-			case bytecode.RIterNext:
-				checkForInAtoms(st, regs[w.B()], false)
-			case bytecode.RForInStart:
-				next := h(regs, w, pc, st)
-				checkForInAtoms(st, regs[w.A()], true)
-				return next
-			}
-			return h(regs, w, pc, st)
+	}
+}
+
+// checkedHandler is h after checkStackTop, with the runtime's stack top
+// past the top frame's registers, checkTailToInvariants and checkTagWord,
+// and in a build with quickjs_verify the stack's halves (checkHalves);
+// each for-in's start and step check its cursor's atoms (checkForInAtoms).
+func checkedHandler(h regHandler) regHandler {
+	return func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+		checkStackTop(st, w)
+		checkTailToInvariants(st, w)
+		checkTagWord(st)
+		if verifyWindows && st != nil && st.r != nil && st.native != nil {
+			// The native handlers left for it. Go's loop writes no slot
+			// by half, nor does it leave any to fill.
+			checkHalves(st.r, "an instruction Go runs")
+			fillFree(st.r)
 		}
+		switch w.Op() {
+		case bytecode.RIterNext:
+			checkForInAtoms(st, regs[w.B()], false)
+		case bytecode.RForInStart:
+			next := h(regs, w, pc, st)
+			checkForInAtoms(st, regs[w.A()], true)
+			return next
+		}
+		return h(regs, w, pc, st)
 	}
 }
 

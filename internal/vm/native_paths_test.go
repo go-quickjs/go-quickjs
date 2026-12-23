@@ -656,12 +656,12 @@ func TestRegNativeExitSlow(t *testing.T) {
 			t.Errorf("%s has no native handler", op)
 		}
 	}
-	for op := range nativeExitTable {
+	for op := range nativeExitTableUnchecked {
 		want, what := regTableUnchecked[op], "Go handler"
 		if slow[bytecode.ROp(op)] {
 			want, what = regSlowTable[op], "slow function"
 		}
-		if reflect.ValueOf(nativeExitTable[op]).Pointer() != reflect.ValueOf(want).Pointer() {
+		if reflect.ValueOf(nativeExitTableUnchecked[op]).Pointer() != reflect.ValueOf(want).Pointer() {
 			t.Errorf("%s: the exit table's entry is not its %s", bytecode.ROp(op), what)
 		}
 	}
