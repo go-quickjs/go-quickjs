@@ -10,7 +10,7 @@ const canReserve = true
 // reserve reserves size bytes of address space, inaccessible until
 // committed. The memory is the OS's, outside the Go heap.
 func reserve(size uint64) ([]byte, error) {
-	return unix.Mmap(-1, 0, int(size), unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_NORESERVE)
+	return unix.Mmap(-1, 0, int(size), unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANON|mapNoReserve)
 }
 
 // commit makes r[from:to] readable and writable; it reads as zeros.

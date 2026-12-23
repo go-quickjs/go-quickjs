@@ -214,10 +214,12 @@ jobs:
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E "spec:|scripts parsed|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
           go test -tags quickjs_wasm ./wasm/wasmjs -count=1
 
-  # Every target builds, plain and with the JIT's tag, whatever builds it
-  # natively: an int is 32 bits on 386 and arm, where a constant past it
-  # fails the build (the spill slots' heaps had packed a gap and an index
-  # into an int), and a length past an int32 is checked on 386. Then the
+  # Every target builds, plain, with the JIT's tag and with WebAssembly's
+  # beside it, whatever builds it natively: an int is 32 bits on 386 and
+  # arm, where a constant past it fails the build (the spill slots' heaps
+  # had packed a gap and an index into an int), and a length past an int32
+  # is checked on 386. FreeBSD, which no job runs on, lacks constants of
+  # the other systems' calls (MAP_NORESERVE). Then the
   # race detector's steps, which build with go.mod's Go too.
   portability:
     name: Portability builds and race detector
@@ -233,11 +235,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build every target, plain and with the JIT
+      - name: Build every target, plain, with the JIT and with WebAssembly
         run: |
           set -e
-          for target in linux/386 linux/arm windows/amd64 windows/arm64 darwin/arm64 linux/arm64; do
-            for tags in "" "quickjs_jit"; do
+          for target in linux/386 linux/arm windows/amd64 windows/arm64 darwin/arm64 linux/arm64 freebsd/amd64; do
+            for tags in "" "quickjs_jit" "quickjs_jit quickjs_wasm"; do
               echo "== $target ${tags:-plain}"
               GOOS=${target%/*} GOARCH=${target#*/} go build -tags "$tags" ./...
             done
