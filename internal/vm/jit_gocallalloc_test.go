@@ -46,21 +46,25 @@ function f(n) { let s = 0; for (let i = 0; i < n; i++) s += k(o); return s }`
 				t.Fatal(err)
 			}
 			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("f"))
-			call := func(n int) {
+			call := func(n int, want string) {
 				v, err := r.Call(fn, Undefined, []Value{Float(float64(n))})
-				if got := regNativeShow(r, v, err); got != fmt.Sprint(3*n) {
-					t.Fatalf("f(%d) = %s, want %d", n, got, 3*n)
+				if got := regNativeShow(r, v, err); got != want {
+					t.Fatalf("f(%d) = %s, want %s", n, got, want)
 				}
 			}
+			// Written before the counts: fmt takes its printers from a
+			// sync.Pool, which drops one in four under the race detector,
+			// and the next is two allocations.
+			want100, want300 := fmt.Sprint(3*100), fmt.Sprint(3*300)
 			for range 20 {
-				call(100)
+				call(100, want100)
 			}
 			// Under checkptr the getter's run allocates in every Value method its
 			// instrumentation moves to the heap: no count of the call's own.
 			skipUnlessAllocsOrdinary(t)
 			before := r.jit.viewlessCalls
-			small := testing.AllocsPerRun(20, func() { call(100) })
-			large := testing.AllocsPerRun(20, func() { call(300) })
+			small := testing.AllocsPerRun(20, func() { call(100, want100) })
+			large := testing.AllocsPerRun(20, func() { call(300, want300) })
 			if n := r.jit.viewlessCalls - before; n < 21*(100+300) {
 				t.Fatalf("%d calls of Go from the callee's level with no view, want %d", n, 21*(100+300))
 			}
