@@ -20,7 +20,10 @@ import (
 // nothing up its chain -- ordinary objects and arrays, no proxy among them
 // -- has the key as an accessor or a property not to be written, or an
 // element or a synthesized length to say anything about it. It reports false
-// for any other, which it leaves as it was, and Go stores after an exit.
+// for any other, which it leaves as it was, and Go stores after an exit: a
+// mapped arguments object's element among them, a store to its function's
+// parameter, a captured variable, which the code that called, holding the
+// variable's value, takes this for no store to.
 func (r *Runtime) jitKeyedWrite(o, k, v Value, store bool) bool {
 	if !o.IsObject() {
 		return false

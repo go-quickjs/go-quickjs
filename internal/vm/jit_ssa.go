@@ -4413,21 +4413,22 @@ func (r *Runtime) jitGlobalValue(cl *closure, name Atom) (Value, bool) {
 
 // jitKeyedClass reports whether o's elements by a number Go reads from
 // native code where an array's are not (ssa.GoIndex, jitKeyedRead): an
-// ordinary object's, and an arguments object's that aliases no parameter
-// -- EarleyBoyer's sc_list reads `var a = arguments` so, a[i], which had
-// left native code at each read.
+// ordinary object's, and an arguments object's: an unmapped one's, whose
+// reads by an index it has are native code's own once learned
+// (jitArgsRead), and a mapped one's, whose elements are its function's
+// parameters.
 func jitKeyedClass(o *Object) bool {
-	return o.class == ClassObject || o.class == ClassArguments && o.flags&objMappedArguments == 0
+	return o.class == ClassObject || o.class == ClassArguments
 }
 
 // jitKeyedRead is o[k] where reading it runs nothing (ssa.GoIndex): an
 // object's data property by a string key, which the realm's shared
 // property cache finds -- no getter, no proxy, no class that answers keys
-// itself -- or a dense array's element, or a typed array's, by an
-// integer, or a plain index held or absent along an ordinary prototype
-// chain (indexData), or a primitive's property by a name
-// (jitPrimitiveKeyedRead); and false for any other, which Go reads after
-// an exit.
+// itself -- or a dense array's element, or an arguments object's, or a
+// typed array's, by an integer, or a plain index held or absent along an
+// ordinary prototype chain (indexData), or a primitive's property by a
+// name (jitPrimitiveKeyedRead); and false for any other, which Go reads
+// after an exit.
 func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 	if !o.IsObject() {
 		return r.jitPrimitiveKeyedRead(o, k)
@@ -4435,8 +4436,14 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 	obj := o.Object()
 	if k.IsNumber() {
 		i := uint32(k.Number())
-		if float64(i) == k.Number() && uint(i) < uint(len(obj.elemsOf())) && obj.flags&objMappedArguments == 0 {
+		if float64(i) == k.Number() && uint(i) < uint(len(obj.elemsOf())) {
 			if v := obj.elemsOf()[i]; !isHole(v) {
+				if obj.flags&objMappedArguments != 0 {
+					if u := obj.argumentBinding(i); u != nil {
+						// The parameter's, as getElem reads it.
+						return u.get(), true
+					}
+				}
 				return v, true
 			}
 		}

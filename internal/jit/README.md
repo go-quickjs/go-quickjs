@@ -6066,9 +6066,17 @@ learn their receivers (`jitArgsRead`, `ssa.ArgumentsFeedback`): an element
 read that met an unmapped one reads it by its cell, as an Array's
 (`ssa.ArrayOfArguments`), and a `get_length` that met one of the shapes
 the realm's arguments objects have reads its own length from its table
-there, a number (`mir`'s `argumentsLength`); a mapped object's elements,
-which alias its parameters, and what the shapes do not describe -- a
-length deleted or made an accessor -- Go reads. An element write that met
+there, a number (`mir`'s `argumentsLength`); a mapped object's element,
+which is its function's parameter, Go reads from native code, by the
+parameter's cell (`jitKeyedRead`), at a site learned as one of any
+receiver's (`keyedReads`), where an unmapped one's are Go's too; an index
+the object has no plain element at -- a hole, one past them, one given
+attributes, which is in its property table -- leaves native code, and so
+does what the shapes do not describe, a length deleted or made an
+accessor. A write to a mapped object's element, which assigns the parameter,
+leaves too: `GoKeyedWrite` writes no captured variable, and code goes on
+after it with the variables it has read (`reloadAfterCall` is a call's
+alone). An element write that met
 an unmapped one, at an index it had an element at, is learned the same
 way and stores over such an element in place, as an Array's (`mir`'s
 `elemStore`, `argumentsOf`), as V8's keyed store handles an arguments
