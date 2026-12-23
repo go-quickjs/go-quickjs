@@ -5204,7 +5204,11 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   a holder's cell keeps the reference, or checks that cell too, as for the
   reference's own (`keepAcrossStores`, `storeChecks`): `x = o.p[0]; o.p =
   null` keeps `x`. Without that, a collection freed the object and the
-  code read the reference's words from freed memory. The holders are
+  code read the reference's words from freed memory. A push is such a call
+  for every element's cell, as a pop is (ssa's `movesElements`): with no
+  room it moves the array's elements to new memory, and the array holds
+  the old one no longer, so `t = a[i]; b.push(u)` keeps `t` if it is used
+  after, `b` being perhaps `a`. The holders are
   found once for a compile's pass, not for each value at each store:
   mir gathers the cells a keep cell may hold as it finds the uses
   (`heldCells`) and colors from them, and the SSA's passes find the

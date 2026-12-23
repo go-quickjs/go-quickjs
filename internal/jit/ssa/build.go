@@ -3184,20 +3184,23 @@ func RefillsPools(v *Value) bool {
 	return false
 }
 
-// popsElement reports whether a call is Array.prototype.pop's (CallSite's
-// Pop): it writes an element's cell, and its own result's.
-func popsElement(v *Value) bool {
+// movesElements reports whether a call is Array.prototype.pop's or push's
+// (CallSite's Pop and Push): it writes an element's cell, or, where the
+// array has no room, moves its elements to other memory (mir's pushGrow),
+// which leaves the cells they were in to the collector; and it writes its
+// own result's cell.
+func movesElements(v *Value) bool {
 	for _, c := range v.Calls() {
-		if !c.Pop {
+		if !c.Pop && !c.Push {
 			return false
 		}
 	}
 	return len(v.Calls()) != 0
 }
 
-// allocOnly reports whether a call runs nothing that can write the heap
-// but past what any value was read from: it makes a pool's object
-// (CallSite.Alloc), or adds an element past an array's last (Push).
+// allocOnly reports whether a call runs nothing that can write, or move,
+// what any value was read from: it makes a pool's object (CallSite.Alloc),
+// or what a call of Go answers.
 func allocOnly(v *Value) bool {
 	for _, c := range v.Calls() {
 		// A call of Go makes what it returns, and writes nothing else --
@@ -3208,7 +3211,7 @@ func allocOnly(v *Value) bool {
 		// last array again (Reuse), which writes that array's elements
 		// and its input: one a value used after it may have been read
 		// from.
-		if !c.Alloc && !c.Receiver && !c.Push && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0) {
+		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0) {
 			return false
 		}
 	}

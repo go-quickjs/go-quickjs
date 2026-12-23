@@ -642,7 +642,7 @@ func (a *aliases) leaf(sum *aliasSum, x *Value) {
 		sum.any = sum.any || x.Index < len(a.assigned) && a.assigned[x.Index]
 		sum.keys = append(sum.keys, localKey(x.Index))
 	default:
-		sum.all = true
+		sum.all, sum.elem = true, true
 	}
 	if len(sum.keys) > 2*aliasSetLimit || len(sum.calls) > 2*aliasSetLimit {
 		a.limit(sum)
@@ -785,18 +785,16 @@ func (a *aliases) mayElem(s *Value) bool {
 }
 
 // mayElemCell reports whether the cell at s may be an element's, or the
-// result cell of call, which pops an element (popsElement).
+// result cell of call, which pops an element or moves them (movesElements).
 func (a *aliases) mayElemCell(call, s *Value) bool {
 	switch s.Op {
-	case OpElemCell:
-		return true
 	case OpCallCell:
 		return s.Args[0] == call
 	case OpKeep, OpPhi:
 		sum := a.sum(s)
 		return sum.elem || sum.hasCall(call)
 	}
-	return false
+	return a.mayElem(s)
 }
 
 // Holder is the value whose object the cell at cell is in -- an element's

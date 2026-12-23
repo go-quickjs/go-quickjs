@@ -222,8 +222,9 @@ func (a *aliases) storeMay(s *Value, key uint32, sh *Value) bool {
 		// A pool's object made, a BigInt boxed: it writes its result's
 		// cell alone.
 		return a.mayOwnCell(s, sh)
-	case popsElement(s):
-		// An element popped: its cell, and the result's.
+	case movesElements(s):
+		// An element popped, or the elements moved by a push: any's cell,
+		// and the result's.
 		return a.mayElemCell(s, sh)
 	case s.Op == OpCall:
 		return a.mayCall(s, sh)

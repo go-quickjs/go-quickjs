@@ -1,0 +1,109 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"runtime"
+	"testing"
+)
+
+// TestJITPushKeepsElementsRead checks that a value read from an array's
+// element is still that value once the array's elements have moved to other
+// memory: a push with no room moves them (mir's pushGrow), and native code
+// read the value's pointer from where the element had been, which nothing
+// keeps from the collector. Each shape ends with a push of another array,
+// a call of Go before which the test collects, and fills the memory the
+// collection freed with arrays of an object whose answers are wrong. The
+// value is an object, a string, one read from an object in the array, one
+// pushed to the array it is from, and one an exit's frame alone has. The
+// other ways to move or drop elements are here too: a store at the length,
+// the length set, shift, unshift, splice, sort, and a store far past the
+// end.
+func TestJITPushKeepsElementsRead(t *testing.T) {
+	// Serial: forced collections.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+const last = 103, from = n => Array.from({ length: n }, (_, j) => j);
+const of = { 4: from(4), 8: from(8), 16: from(16), 32: from(32) };
+const arr = (n, x) => { const a = of[n].slice(); a[1] = x; return a };
+const O = i => ({ v: i }), I = i => i;
+const shapes = [
+	["one", (a, b, i) => { const t = a[1]; a.push(i); b.push(i); return t.v }, O, I],
+	["two", (a, b, i) => { const t = a[1]; a.push(i, i); b.push(i); return t.v }, O, I],
+	["three", (a, b, i) => { const t = a[1]; a.push(i, i, i); b.push(i); return t.v }, O, I],
+	["string", (a, b, i) => { const t = a[1]; a.push(i); b.push(i); return t + "" }, i => "s" + i, i => "s" + i],
+	["inner", (a, b, i) => { const t = a[1].w; a.push(i); b.push(i); return t.v }, i => ({ w: O(i) }), I],
+	["itself", (a, b, i) => { const t = a[1]; a.push(t); b.push(t); return t.v + b[b.length - 1].v - i }, O, I],
+	["exit", (a, b, i) => { const t = a[1]; a.push(i); b.push(i); if (i === last) return t.v + "!"; return i }, O, i => i === last ? i + "!" : i],
+	["atlength", (a, b, i) => { const t = a[1]; a[a.length] = i; b.push(i); return t.v }, O, I],
+	["objectatlength", (a, b, i) => { const t = a[1]; a[a.length] = of; b.push(i); return t.v }, O, I],
+	["fill", (a, b, i) => { const t = a[1]; for (let j = a.length, n = 2 * j; j < n; j++) a[j] = j; b.push(i); return t.v }, O, I],
+	["shorter", (a, b, i) => { const t = a[1]; a.length = 0; a.push(1, 2, 3); b.push(i); return t.v }, O, I],
+	["longer", (a, b, i) => { const t = a[1]; a.length = 100; b.push(i); return t.v }, O, I],
+	["shift", (a, b, i) => { const t = a[1]; a.shift(); a.shift(); b.push(i); return t.v }, O, I],
+	["unshift", (a, b, i) => { const t = a[1]; a.unshift(1, 2, 3); a[4] = 0; b.push(i); return t.v }, O, I],
+	["splice", (a, b, i) => { const t = a[1]; a.splice(0, 2, 7, 8, 9); b.push(i); return t.v }, O, I],
+	["sort", (a, b, i) => { const t = a[1]; a.sort((x, y) => (x | 0) - (y | 0)); a[0] = a[1] = 0; b.push(i); return t.v }, O, I],
+	["far", (a, b, i) => { const t = a[1]; a[1e7] = 1; b.push(i); return t.v }, O, I],
+];
+const run = (from, to) => {
+	const out = [];
+	for (const [name, f, of1, want] of shapes) for (const n of [4, 8, 16, 32]) {
+		for (let i = from; i <= to; i++) {
+			const a = arr(n, of1(i)), b = of[n].slice();
+			const got = f(a, b, i);
+			if (got !== want(i)) { out.push(name + " of " + n + ", " + i + ": " + got); break }
+		}
+	}
+	return out.join("\n");
+};
+`
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
+	junk, err := r.Run(compileForTest(t, `({ v: "another", w: { v: "another" } })`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held [][]Value
+	calls, collecting := 0, false
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noBaseline = true
+		jc.goCallWork = func() {
+			if !collecting {
+				return
+			}
+			calls++
+			held = held[:0]
+			runtime.GC()
+			for _, n := range []int{4, 8, 16, 32} {
+				for range 512 {
+					s := make([]Value, n)
+					for i := range s {
+						s[i] = junk
+					}
+					held = append(held, s)
+				}
+			}
+		}
+	})
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	// The first runs, which compile the shapes, need no collections.
+	for _, runs := range []string{"run(0, 99)", "run(100, last)"} {
+		v, err := r.Run(compileForTest(t, runs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.String().Go(); got != "" {
+			t.Error(got)
+		}
+		collecting = true
+	}
+	if calls == 0 {
+		t.Error("no call of Go from native code")
+	}
+	runtime.KeepAlive(held)
+}
