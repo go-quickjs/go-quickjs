@@ -536,7 +536,7 @@ func rhEndParams(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 // (jitAwaitResume).
 func rhAwait(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	err := st.r.regSuspend(st.at(pc), st.c, &st.kept, w, regs)
-	if err == nil && jitBuilt {
+	if err == nil && jitBuilt && !jitResumeSkipped(st.f.cl) {
 		return st.r.jitAwaitResume(st)
 	}
 	return st.done(err)

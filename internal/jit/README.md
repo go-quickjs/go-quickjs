@@ -1762,7 +1762,9 @@ at the handler, where it has an entry as for a throw Go catches at an
 exit: left to `gen_entry`, the interpreter caught it and ran the rest of
 the frame, an async function's loop that awaits a promise that may reject
 natively in its first run alone. A delegation's step is left to the
-interpreter, which goes on with the frame there. A synchronous generator's
+interpreter, which goes on with the frame there; the steps after its first,
+each a resumption's, `regGenRun` makes itself, before the code is entered
+(`regGenDelegate`). A synchronous generator's
 code a loop's step or a call of `next` resumed natively suspends it at a
 `yield` itself (see [Control flow](#control-flow), "Generators' steps"). A
 generator's or an async function's code is compiled at its loops' samples
@@ -1770,7 +1772,9 @@ and by the resumptions Go makes of it, each an invocation that spends its
 length of the budget (`jitRegResumed`, `jitRegHot`): an async function whose
 loop awaits at every turn is resumed at every turn, and its back edges may
 be too few for a sample. Code refused for host operations alone is asked
-again once its resumptions have done `jitHotWork` of it. Its entries are
+again once its resumptions have done `jitHotWork` of it, counted up to 255
+ahead (`jitResumeSkip`), so that the others are the interpreter's with no
+look at the function (`jitResumeSkipped`). Its entries are
 none OSR's -- none escape analysis may drop, for its resumptions' sake -- so
 its loops' headers are found from the program (`jitRegShape`).
 
@@ -1795,7 +1799,8 @@ its loops' headers are found from the program (`jitRegShape`).
   resumes through `regGenRun`: its frame had run its whole invocation in
   the interpreter until code for its loop was compiled apart for it, a
   second compile, where V8, whose every await suspends, enters the
-  function's code at the resumption;
+  function's code at the resumption. Code judged slow is not entered so
+  either, and the await counts toward its retry (`jitResumeSlow`);
 - at the next back edge of a frame whose valid code left it where it has
   no entry (`jitRegLeaveTo`), the interpreter's check made due there at
   once (`regGoOn`, `regForced`) and spending no budget: the interpreter runs
@@ -2093,7 +2098,9 @@ spends for a compile for what it learned (`jitRegSpent`'s `slowCalls`), as
 its native callees' work between their calls of Go does (`calleeWork`).
 A resumption of a generator's or an async function's code judged slow is
 declined the same way, and the next `jitSSAProbe` resumptions run in the
-interpreter without a look at the code (`jitResumeSkip`). `JITReport` shows
+interpreter without a look at the code (`jitResumeSkip`), whichever way
+they are made: by `regGenRun`, an async function's first run
+(`regAsyncRun`), or an await gone on past in place. `JITReport` shows
 it as slow, with the calls the interpreter made of it.
 
 ## The SSA build

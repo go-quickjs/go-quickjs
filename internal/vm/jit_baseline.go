@@ -480,6 +480,14 @@ func jitBLTable(ctx *nativeCtx, cc *closureCode) uintptr {
 	return ctx.disp.addr
 }
 
+// jitBLKeeps reports whether a frame of cc's template dispatches through
+// the table ctx has, the feedback table, as jitBLTable would find: no
+// baseline code. It is inlined into every entry of the handlers
+// (nativeSetTop), most of which it answers.
+func jitBLKeeps(ctx *nativeCtx, cc *closureCode) bool {
+	return ctx.table == nativeFeedback.addr && cc.jitBLMap == 0
+}
+
 // blHandlerSlot is the baseline table's slot of op's feedback handler
 // (nativegen's blSlotHandler): past the feedback table's slots.
 func blHandlerSlot(op bytecode.ROp) int32 {

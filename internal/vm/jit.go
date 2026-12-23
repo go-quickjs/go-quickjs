@@ -1042,8 +1042,10 @@ func (r *Runtime) jitSubstringOf(o *Object) (kind int, ok bool) {
 // Go's; and a function whose closures are each called a few times, AWFY
 // DeltaBlue's forEach callbacks, was never compiled, its calls each warm-up
 // of a closure of its own. jitResumeSkip is how many resumptions of a
-// generator's or an async function's code judged slow Go makes in the
-// interpreter without looking at the code again (jitRegEnter).
+// generator or an async function whose code is judged slow
+// (jitResumeSlow) or refused for host operations alone (jitRegResumed) Go
+// makes in the interpreter without looking at the code again
+// (jitResumeSkipped), what they count counted ahead.
 type jitCodeFields struct {
 	jitResumeSkip uint8
 	jitHint       [4]byte

@@ -89,6 +89,7 @@ func jitRegCalled(cl *closure, c *regCode) bool {
 // (jitRegArm), from where the code was let go of.
 func (cc *closureCode) setJITReg(e *jitRegEntry) {
 	cc.jitReg, cc.jitEnters = e, e != nil
+	cc.jitResumeSkip = 0
 	if e == nil {
 		cc.jitRegTick, cc.jitRegTickSet = 0, 0
 		cc.jitRegEdges, cc.jitRegEdgesSet = 0, 0
@@ -2298,24 +2299,12 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 	resume := start != 0 || c.suspends
 	if resume {
 		cc := cl.closureCode
-		if cc.jitResumeSkip != 0 {
+		if jitResumeSkipped(cl) {
 			// One of the resumptions counted at the last look (below).
-			cc.jitResumeSkip--
 			return r.runRegFor(f, c, start)
 		}
-		if e != nil && e.life.entrySlow && !e.invalid && !e.life.reopt {
-			// A resumption of a generator's or an async function's code
-			// judged slow (jitRegStretchWork), which Go does not enter
-			// until it retries it (jitRegRetrySlow): the next jitSSAProbe
-			// resumptions, counted now, run in the interpreter without a
-			// look at the code. Before, every resumption entered the code,
-			// which left at once at its yield or await.
-			e.life.slowCalls += jitSSAProbe
-			cc.jitResumeSkip = jitSSAProbe
-			r.jit.slowResumes++
-			if r.jitRegRetrySlow(e); e.life.entrySlow {
-				return r.runRegFor(f, c, start)
-			}
+		if e != nil && e.life.entrySlow && !e.invalid && !e.life.reopt && r.jitResumeSlow(cc, e) {
+			return r.runRegFor(f, c, start)
 		}
 	}
 	if fo := e != nil && e.frameOnly; (e == nil || fo) && start == 0 {
@@ -3096,6 +3085,35 @@ func (s *jitState) regForgetTopLevel(e *jitRegEntry) {
 	}
 }
 
+// jitResumeSlow is a resumption of a generator's or an async function's code
+// e, of template cc, judged slow (jitRegStretchWork), which Go does not
+// enter until it retries it (jitRegRetrySlow): the next jitSSAProbe
+// resumptions, counted now, run in the interpreter without a look at the
+// code (jitResumeSkipped). It reports whether the code is slow still.
+// Before, every resumption entered the code, which left at once at its
+// yield or await.
+func (r *Runtime) jitResumeSlow(cc *closureCode, e *jitRegEntry) bool {
+	e.life.slowCalls += jitSSAProbe
+	cc.jitResumeSkip = jitSSAProbe
+	r.jit.slowResumes++
+	r.jitRegRetrySlow(e)
+	return e.life.entrySlow
+}
+
+// jitResumeSkipped reports whether a resumption of cl's generator or async
+// function is one of those the JIT was counted at once for (jitResumeSkip):
+// the interpreter's, with no look at the function's code. What resumes one
+// asks it first: regGenRun, regAsyncRun's first run, an await gone on past
+// in place (rhAwait).
+func jitResumeSkipped(cl *closure) bool {
+	cc := cl.closureCode
+	if cc.jitResumeSkip == 0 {
+		return false
+	}
+	cc.jitResumeSkip--
+	return true
+}
+
 // runRegFor runs frame f's code c from start by the table of its kind:
 // typed code's or the ordinary code's -- for what goes on in the
 // interpreter after native code, which runs both (asmTwin).
@@ -3163,7 +3181,7 @@ func (r *Runtime) jitAwaitResume(st *regState) int {
 		return pc
 	}
 	e := cl.closureCode.jitReg
-	if e.invalid || e.code == nil || e.frameOnly || e.life == nil || !e.goesOn || e.life.entrySlow || !r.jitRegContextFree() {
+	if e.invalid || e.code == nil || e.frameOnly || e.life == nil || !e.goesOn || e.life.entrySlow && (e.life.reopt || r.jitResumeSlow(cl.closureCode, e)) || !r.jitRegContextFree() {
 		// Not entered where a resumption Go makes would not enter it: code
 		// for a frame's loop alone, whose one entry is its loop's header,
 		// and code judged slow, whose resumptions Go retries (jitRegEnter).

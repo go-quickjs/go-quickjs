@@ -597,7 +597,7 @@ func nativeSetTop(ctx *nativeCtx, regs uintptr, f *frame, c *regCode) {
 	if ctx.depth == 0 {
 		ctx.baseTop = int64(ctx.st.r.stackTop)
 	}
-	if jitBuilt {
+	if jitBuilt && !jitBLKeeps(ctx, cl.closureCode) {
 		// The template's tier: its baseline code's table where it has
 		// some (jit_baseline.go).
 		ctx.table = jitBLTable(ctx, cl.closureCode)

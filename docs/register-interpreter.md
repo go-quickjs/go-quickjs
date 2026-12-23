@@ -1512,7 +1512,9 @@ allocation; an async function reserves its promise pointer instead.
   generator was resumed with to the delegate, `iter_unpack_delegate` reads
   its result, `yield_star` suspends with it. A delegate its realm's next
   steps is stepped directly, with no result object at any level of a chain
-  of delegations.
+  of delegations. A generator resumed at its `yield_star` has its next
+  `iter_resume` made by Go as it is resumed (`regGenDelegate`), its code
+  entered only where the delegation ends, or throws into a handler.
 - **The drivers** -- next, return and throw, an async function's steps, an
   async generator's queue -- hand a generator's resumption to
   `regGenResume`. A call site of a

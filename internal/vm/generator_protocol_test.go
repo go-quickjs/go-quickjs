@@ -72,6 +72,46 @@ var generatorCases = []struct{ name, want, src string }{
 		`function* inner() { const x = yield 1; yield x } function* outer() { const r = yield* inner(); yield r } var s = []; for (const v of outer()) s.push(v); s.join()`},
 	{"treeStepSendsUndefined", `1,`,
 		`function* g() { var a = yield 1; yield a } var it = g(); var s = []; for (var v of it) s.push(v); s.join()`},
+	// A delegation resumed at its yield* by each kind of resumption, which
+	// makes its next turn before any of its code runs (regGenDelegate): what
+	// the delegate throws is the handler's around the yield*, an iterator
+	// with no throw a TypeError there.
+	{"delegateTurns", `{"value":0,"done":false} {"value":1,"done":false} {"value":7,"done":false} {"value":"a,f,b,f||fin","done":true} {"done":true}`,
+		`function log(g, steps) { var out = []; for (var s of steps) try { out.push(JSON.stringify(s.length > 1 ? g[s[0]](s[1]) : g[s[0]]())) } catch (e) { out.push("!" + (e.name || e)) } return out.join(" ") }
+		function* inner(n) { var got = []; for (var i = 0; i < n; i++) try { got.push(yield i) } catch (e) { got.push("c" + e); if (e === "out") throw "from inner" } finally { got.push("f") } return got.join() }
+		function* outer(n) {
+			var res = [];
+			try { res.push(yield* inner(n)); res.push(yield* [7]) } catch (e) { res.push("caught " + (e.name || e)); yield res.join("|") } finally { res.push("fin") }
+			return res.join("|")
+		}
+		log(outer(2), [["next"], ["next", "a"], ["next", "b"], ["next", "c"], ["next"]])`},
+	{"delegateTurnsThrow", `{"value":0,"done":false} {"value":1,"done":false} {"value":2,"done":false} {"value":"caught from inner","done":false} {"value":"caught from inner|fin","done":true} {"done":true}`,
+		`function log(g, steps) { var out = []; for (var s of steps) try { out.push(JSON.stringify(s.length > 1 ? g[s[0]](s[1]) : g[s[0]]())) } catch (e) { out.push("!" + (e.name || e)) } return out.join(" ") }
+		function* inner(n) { var got = []; for (var i = 0; i < n; i++) try { got.push(yield i) } catch (e) { got.push("c" + e); if (e === "out") throw "from inner" } finally { got.push("f") } return got.join() }
+		function* outer(n) {
+			var res = [];
+			try { res.push(yield* inner(n)); res.push(yield* [7]) } catch (e) { res.push("caught " + (e.name || e)); yield res.join("|") } finally { res.push("fin") }
+			return res.join("|")
+		}
+		log(outer(3), [["next"], ["throw", "in"], ["next", "b"], ["throw", "out"], ["next"], ["next"]])`},
+	{"delegateTurnsReturn", `{"value":0,"done":false} {"value":1,"done":false} {"value":"R","done":true} {"done":true}`,
+		`function log(g, steps) { var out = []; for (var s of steps) try { out.push(JSON.stringify(s.length > 1 ? g[s[0]](s[1]) : g[s[0]]())) } catch (e) { out.push("!" + (e.name || e)) } return out.join(" ") }
+		function* inner(n) { var got = []; for (var i = 0; i < n; i++) try { got.push(yield i) } catch (e) { got.push("c" + e); if (e === "out") throw "from inner" } finally { got.push("f") } return got.join() }
+		function* outer(n) {
+			var res = [];
+			try { res.push(yield* inner(n)); res.push(yield* [7]) } catch (e) { res.push("caught " + (e.name || e)); yield res.join("|") } finally { res.push("fin") }
+			return res.join("|")
+		}
+		log(outer(3), [["next"], ["next", 1], ["return", "R"], ["next"]])`},
+	{"delegateTurnsNoThrow", `{"value":0,"done":false} {"value":7,"done":false} {"value":",f|caught TypeError","done":false} {"value":",f|caught TypeError|fin","done":true} {"done":true}`,
+		`function log(g, steps) { var out = []; for (var s of steps) try { out.push(JSON.stringify(s.length > 1 ? g[s[0]](s[1]) : g[s[0]]())) } catch (e) { out.push("!" + (e.name || e)) } return out.join(" ") }
+		function* inner(n) { var got = []; for (var i = 0; i < n; i++) try { got.push(yield i) } catch (e) { got.push("c" + e); if (e === "out") throw "from inner" } finally { got.push("f") } return got.join() }
+		function* outer(n) {
+			var res = [];
+			try { res.push(yield* inner(n)); res.push(yield* [7]) } catch (e) { res.push("caught " + (e.name || e)); yield res.join("|") } finally { res.push("fin") }
+			return res.join("|")
+		}
+		log(outer(1), [["next"], ["next"], ["throw", "arr"], ["next"], ["next"]])`},
 	// What a suspension leaves besides its place -- the operands beneath
 	// the value, the handlers in force, the captures -- kept in the
 	// generator's saved part, made by the first that leaves any, and let

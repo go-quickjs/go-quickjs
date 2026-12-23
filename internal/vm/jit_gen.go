@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"slices"
 	"unsafe"
 
@@ -465,7 +466,12 @@ func (r *Runtime) jitRegResumed(cl *closure, c *regCode) {
 	}
 	cold := int64(cc.jitRegColdWork) + min(work, jitHotWork)
 	if cold < jitHotWork {
-		cc.jitRegColdWork = uint16(cold)
+		// The resumptions left to the next ask, as many as jitResumeSkip
+		// holds, counted now, each then the interpreter's at once
+		// (jitResumeSkipped).
+		skip := min((jitHotWork-1-cold)/work, math.MaxUint8)
+		cc.jitResumeSkip = uint8(skip)
+		cc.jitRegColdWork = uint16(cold + skip*work)
 		return
 	}
 	// Asked again, as the cache holds it now: refused so still, with the

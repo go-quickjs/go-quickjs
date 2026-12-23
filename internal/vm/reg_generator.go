@@ -191,6 +191,11 @@ func (r *Runtime) regGenResume(g *generator, sent Value, mode resumeMode) (resum
 			case bytecode.RYieldStar:
 				g.vals[a] = sent
 				g.vals[a+1] = Int(int(mode))
+				// The delegation's next turn: its iter_resume, which
+				// regGenRun makes, past the jump back to it.
+				if j := regAt(c.code, start); j.Op() == bytecode.RJmp {
+					start += 1 + int(regJumpOff(j))
+				}
 			}
 		}
 	}
@@ -305,11 +310,14 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	if r.frameDepth >= r.maxFrames {
 		return Undefined, nil, r.throwRangeError("maximum call stack size exceeded")
 	}
-	if r.jitOn() && !r.jitRegHas(g.cl) {
+	skip := jitResumeSkipped(g.cl)
+	has := jitBuilt && !skip && r.jitRegHas(g.cl)
+	if !has && !skip && r.jitOn() {
 		// A resumption Go makes of code that has none native, where the
 		// JIT runs: counted towards compiling it, one of no loop among
 		// them (jitRegResumed).
 		r.jitRegResumed(g.cl, c)
+		has = jitBuilt && r.jitRegHas(g.cl)
 	}
 	n := int(c.numRegs)
 	base := r.stackTop
@@ -365,17 +373,20 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 		g.awaitJob = false
 		f.regKind = regFrameAwaitJob
 	}
-	if jitBuilt && f.savedSP < 0 && r.debug == nil && r.jitRegHas(g.cl) {
+	if has && f.savedSP < 0 && r.debug == nil {
 		start = r.regGenCaught(f, c)
 	}
 	var v Value
 	var err error
-	if jitBuilt && start >= 0 && f.savedSP == 0 && r.jitRegHas(g.cl) && (start > 0 || regAt(c.code, 0).Op() == bytecode.RGenEntry) {
+	switch {
+	case g.delegating && start > 0 && r.debug == nil && regAt(c.code, start).Op() == bytecode.RIterResume:
+		v, err = r.regGenDelegate(f, c, start, has)
+	case has && start >= 0 && f.savedSP == 0 && (start > 0 || regAt(c.code, 0).Op() == bytecode.RGenEntry):
 		// Native code made from its register code, entered where the
 		// frame resumes (jitRegEnter); a first run past gen_entry, which
 		// does nothing there.
 		v, err = r.jitRegEnter(f, g.cl, c, base, max(start, 1))
-	} else {
+	default:
 		v, err = r.runReg(f, c, start)
 	}
 	var sig *suspendSignal
@@ -479,6 +490,32 @@ func (r *Runtime) regDelegateNext(f *frame, k *regKept, w bytecode.RInstr, regs 
 		return sig
 	}
 	return nil
+}
+
+// regGenDelegate runs frame f, a generator's of register code c resumed at
+// start, a yield*'s iter_resume, as regGenRun does the others: it makes that
+// instruction, and runs the rest of the frame, natively where has says it
+// has code, only where that ends the delegation or throws to a handler of
+// the frame's. Where the delegate gives another value the frame is
+// suspended again with it. The interpreter was entered for the one
+// instruction, and before that native code, which leaves at an iter_resume
+// at once, at every value a delegate gives.
+func (r *Runtime) regGenDelegate(f *frame, c *regCode, start int, has bool) (Value, error) {
+	if r.stopped != nil {
+		return Undefined, r.stopped
+	}
+	k := regKept{pc: start + 1}
+	f.pc = uint32(start) + 1
+	regs := regWindow(r.stack, f.base-int(c.locals))
+	if err := r.regIterResume(f, c, &k, regAt(c.code, start), regs); err != nil {
+		if k.pc = r.regCatch(f, c, &k, regs, err); k.pc < 0 {
+			return Undefined, err
+		}
+	}
+	if has {
+		return r.jitRegEnter(f, f.cl, c, f.base, k.pc)
+	}
+	return r.runReg(f, c, k.pc)
 }
 
 // regMoveUps points each of ups open on a register of window from at the
@@ -708,9 +745,12 @@ func (r *Runtime) regAsyncRun(o *Object, cl *closure, c *regCode, this Value, ba
 		r.rejectPromise(p, thrownValue(r.throwRangeError("maximum call stack size exceeded")))
 		return Obj(p)
 	}
-	if r.jitOn() && !r.jitRegHas(cl) {
+	skip := jitResumeSkipped(cl)
+	has := jitBuilt && !skip && r.jitRegHas(cl)
+	if !has && !skip && r.jitOn() {
 		// A run Go makes of code that has none native, as regGenRun's.
 		r.jitRegResumed(cl, c)
+		has = jitBuilt && r.jitRegHas(cl)
 	}
 	saved := r.stackTop
 	if top > saved {
@@ -746,7 +786,7 @@ func (r *Runtime) regAsyncRun(o *Object, cl *closure, c *regCode, this Value, ba
 	f.regKind = 0
 	var v Value
 	var err error
-	if jitBuilt && r.jitRegHas(cl) && regAt(c.code, 0).Op() == bytecode.RGenEntry {
+	if has && regAt(c.code, 0).Op() == bytecode.RGenEntry {
 		// Native code made from its register code, entered past
 		// gen_entry, as regGenRun enters a first run.
 		v, err = r.jitRegEnter(f, cl, c, base, 1)

@@ -166,6 +166,76 @@ func TestJITSlowResumptionsLookSeldom(t *testing.T) {
 	}
 }
 
+// The resumptions of a function refused for host operations alone are
+// counted toward the next ask ahead of time (jitResumeSkip), so that most
+// look at nothing: asked again at the resumption that has done jitHotWork
+// of its work, no sooner nor later than counted one by one.
+func TestJITRefusedResumptionsCountedAhead(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	cl := jitClosureOfForTest(t, r, `var leaf = async function (x) { return x * 2 }; leaf(1); leaf`)
+	c, cc := cl.reg, cl.closureCode
+	key := r.jitRegKeyOf(cl)
+	r.jitState().regCache = map[jitKey]*jitRegEntry{key: {hostOnly: true, key: key, life: &jitEntry{}}}
+	work := int(regWork(c))
+	looks, n := 0, 0
+	for asked := false; !asked; n++ {
+		if jitResumeSkipped(cl) {
+			continue
+		}
+		looks++
+		was := cc.jitRegColdWork
+		r.jitRegResumed(cl, c)
+		asked = cc.jitRegColdWork < was
+	}
+	if want := (jitHotWork + work - 1) / work; n != want {
+		t.Errorf("asked again after %d resumptions of work %d, want %d", n, work, want)
+	}
+	if most := n/256 + 2; looks > most {
+		t.Errorf("%d of %d resumptions looked at the function, want %d at most", looks, n, most)
+	}
+}
+
+// An await gone on past in place is a resumption of code judged slow too
+// (jitAwaitResume): counted toward Go's retrying it, a look at the code for
+// each jitSSAProbe more, though Go never resumes the function itself.
+func TestJITSlowAwaitsInPlaceCounted(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	run := func(src string, want float64) {
+		t.Helper()
+		_, err := r.Run(compileForTest(t, src))
+		if err == nil {
+			err = r.runMicrotasks()
+		}
+		if v, _ := r.Run(compileForTest(t, "got")); err != nil || v.Number() != want {
+			t.Fatalf("%s: got %v, %v; want %v", src, v, err, want)
+		}
+	}
+	run(`var got, leaf = async (x) => x + 1
+		async function drive(n) { var s = 0; for (var i = 0; i < n; i++) s += await leaf(i); return s }
+		drive(20000).then(v => got = v)`, 200010000)
+	e := jitRegLifeForTest(r, "drive")
+	if e == nil || !e.entrySlow {
+		t.Fatalf("drive's code is not judged slow: %+v", e)
+	}
+	looks, calls, backoff := r.jit.slowResumes, e.slowCalls, e.slowBackoff
+	const n = 20000
+	run("got = 0; drive(20000).then(v => got = v)", 200010000)
+	if l := r.jit.slowResumes - looks; l == 0 || l > n/jitSSAProbe+4 {
+		t.Errorf("%d awaits looked at drive's code %d times", n, l)
+	}
+	if c := e.slowCalls - calls; e.slowBackoff == backoff && (c < n-2*jitSSAProbe || c > n+2*jitSSAProbe) {
+		t.Errorf("%d awaits counted %d toward a retry", n, c)
+	}
+}
+
 // Code compiled again is judged afresh at its loops too (jitRegCached): a
 // loop whose code was found slow there (loopSlow) -- its stretches each a
 // turn, left at an inlined callee's exit, the inlining given up after 16 of
