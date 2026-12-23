@@ -864,7 +864,7 @@ func (e *escaper) classify() {
 				e.state(v.State, false)
 				lastState = v.State
 			}
-			if v.Op == OpCall && v.State != nil && v.State.Inline != nil && frameCallable(v.Calls()[0]) {
+			if v.Op == OpCall && v.State != nil && v.State.Inline != nil && len(v.Calls()) != 0 && frameCallable(v.Calls()[0]) {
 				// A call of a function from an inlined frame: Go makes the
 				// frames it is in while the callee runs (abi.CallState's
 				// Inlines), an object their slots name made -- but for a
