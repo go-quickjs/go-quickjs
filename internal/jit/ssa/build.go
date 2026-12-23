@@ -4535,9 +4535,13 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 // there, so the code checks neither; kept at each inlined call, the
 // contexts' check had been made at every turn of the loop, and with no
 // FrameLevels Go had made no contexts at the entry: the first turn to take
-// the deepest inlined path left there. Code that suspends, a generator's
-// or an async function's, whose resumptions native code enters past its
-// start (Func's GenEntry), keeps the checks where they are.
+// the deepest inlined path left there. The frame of an operand's
+// conversion that a comparison's routine answers with no frame (CallSite's
+// Compare) is among the levels too: a level's depth is one while it lives,
+// so that the routine need not ask at each conversion whether that frame
+// is within the frame limit (abi.GoCallState's Room). Code that suspends,
+// a generator's or an async function's, whose resumptions native code
+// enters past its start (Func's GenEntry), keeps the checks where they are.
 func (b *builder) roomAtStart() {
 	poll := b.startPoll
 	var entry *Block
@@ -4557,7 +4561,7 @@ func (b *builder) roomAtStart() {
 		}
 	}
 	f := b.f
-	room, levels := 0, 0
+	room, levels, converts := 0, 0, 0
 	var hasLoop, hasCall bool
 	for _, blk := range f.Blocks {
 		if blk.LoopHeader {
@@ -4568,8 +4572,11 @@ func (b *builder) roomAtStart() {
 		for _, v := range blk.Values {
 			if v.Op != OpFrameRoom {
 				if v.Op == OpCall {
-					if sites := v.Calls(); len(sites) > 0 && sites[0].Go == 0 {
-						hasCall = true
+					if sites := v.Calls(); len(sites) > 0 {
+						hasCall = hasCall || sites[0].Go == 0
+						if sites[0].Compare {
+							converts = max(converts, 1+v.State.InlineDepth())
+						}
 					}
 				}
 				if removed {
@@ -4631,14 +4638,13 @@ func (b *builder) roomAtStart() {
 				}
 				d := 1
 				if v.State != nil {
-					for in := v.State.Inline; in != nil; in = in.Parent {
-						d++
-					}
+					d += v.State.InlineDepth()
 				}
 				levels = max(levels, d)
 			}
 		}
 	}
+	levels = max(levels, converts)
 	f.FrameRoom, f.FrameLevels = room, levels
 	if levels == 0 || poll == nil && entry == nil {
 		return

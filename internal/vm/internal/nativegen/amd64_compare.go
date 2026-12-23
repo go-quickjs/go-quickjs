@@ -52,6 +52,9 @@ func (g *nativeGen) jitCompare() {
 	a.Jcc(CondNE, toGo)
 	a.CmpMemImm8(RCX, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)), 0)
 	a.Jcc(CondE, toGo)
+	deep, shallow := a.NewLabel(), a.NewLabel()
+	g.cmpLeafRoom(deep)
+	a.Bind(shallow)
 	// Each operand a number or an object; a loose equality's not both
 	// objects, which Go compares as they are.
 	objs := RSI
@@ -103,6 +106,8 @@ func (g *nativeGen) jitCompare() {
 	a.Load(RAX, RDI, abi.OffGoSite)
 	a.Load(R9, RDI, abi.OffRegion)
 	a.JmpMem(R9, off("jitState.inCmpGo"))
+	a.Bind(deep)
+	g.cmpDeep(shallow, toGo)
 }
 
 // jitTake is the native comparison's taking of the native context of the
@@ -148,8 +153,9 @@ func (g *nativeGen) cmpNumber(x, t Reg, fail Label) {
 // where propCache.holder finds it), a function's, called by the native
 // Call (jitCall) with the operand its this, no arguments. A leaf's answer
 // from its code -- a constant, or a parameter, undefined -- is read with no
-// frame. A number the answer, the operand's; anything else Go's, past the
-// call. Anything refused, before the call, to fail.
+// frame, the frame it would have within the limit (cmpLeafRoom). A number
+// the answer, the operand's; anything else Go's, past the call. Anything
+// refused, before the call, to fail.
 func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a := g.a
 	sym, val := off("jitCmpCache.sym0"), off("jitCmpCache.val0")
@@ -246,6 +252,43 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a.StoreImm(RDI, abi.OffGoArgs+16*int32(i)+8, 0)
 	a.Load(RAX, RDI, abi.OffGoSite)
 	a.Store(RDI, abi.OffGoResume, RAX)
+}
+
+// cmpLeafRoom goes on where a method the comparison answers with no frame
+// -- a leaf from its code -- may have the frame it would have,
+// to fail where that is at the frame limit, where the call throws. The code
+// says so once, for all of a level's comparisons (GoCallState's Room 0: its
+// start checked it, ssa's roomAtStart), the depth of a level being one
+// while it lives; any other code's is asked here, out of line (cmpDeep).
+// RCX is the comparison's description; it uses RSI.
+func (g *nativeGen) cmpLeafRoom(deep Label) {
+	a := g.a
+	a.LoadU8(RSI, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Room)))
+	a.Op(Test, RSI, RSI, false)
+	a.Jcc(CondNE, deep)
+}
+
+// cmpDeep is cmpLeafRoom's question asked of the level, back to in where
+// the frame is within the limit, to fail where not: the level RDI's depth
+// the runtime's for the run's own level, its core's for a native callee's,
+// as jitLevel finds it, and the description's Room past it. R10 is the
+// native context; it uses RDX, RSI, R8 and R11.
+func (g *nativeGen) cmpDeep(in, fail Label) {
+	a := g.a
+	have := a.NewLabel()
+	a.Load(R8, R10, ncRT)
+	a.Load(RDX, R8, offRtFrameDepth)
+	g.ownWindow(RSI)
+	a.Jcc(CondE, have)
+	g.levelEndAt(R11, RSI, R8)
+	a.Load(RDX, R11, coreNum)
+	a.ShiftImm(Shr, RDX, abi.DepthShift, true)
+	a.Bind(have)
+	a.LoadU8(RSI, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Room)))
+	a.Op(Add, RDX, RSI, true)
+	a.CmpMem(RDX, R8, offRtMaxFrames, true)
+	a.Jcc(CondL, in)
+	a.Jmp(fail)
 }
 
 // cmpNumbers compares the two numbers in GoArgs by the comparison's

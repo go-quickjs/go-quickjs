@@ -1396,4 +1396,11 @@ and, past a `valueOf` that answered anything else, that answer, which Go
 goes on from in place of that operand's conversion (`jitCmpApply`) --
 `valueOf` is never called twice. Go fills the caches at the comparisons
 it makes (`jitCmpLearn`).
+A leaf's answer is read from its code with no frame, but that frame is still
+counted against the frame limit, so that the RangeError comes where the
+interpreter's does. A level's depth is one while it lives, so the code asks
+once, at its start, for every conversion it may make (`roomAtStart`,
+`FrameLevels`), and Go where it enters the code elsewhere; the routine asks at
+each comparison (`cmpDeep`) only for code that cannot, a generator's, which is
+resumed past its start (`abi.GoCallState`'s `Room`).
 `JITCompareCounts` counts the comparisons the builtin made and its calls.

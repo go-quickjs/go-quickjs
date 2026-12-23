@@ -5981,13 +5981,7 @@ func goEachCall(v *ssa.Value) bool {
 // made from (ssa.FrameState's Inline): its callee's depth is that many
 // frames past the next (calleeDepth), as the interpreter's callee would
 // run that many frames deeper.
-func callSkipOf(s *ssa.FrameState) int {
-	n := 0
-	for in := s.Inline; in != nil; in = in.Parent {
-		n++
-	}
-	return n
-}
+func callSkipOf(s *ssa.FrameState) int { return s.InlineDepth() }
 
 // callsAgain reports a call that may read its operands, and its state's
 // values, after Go has had the registers: a call of Go, which Go may
@@ -8471,6 +8465,12 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 			// Inside an inlined callee: its instruction, which Go makes
 			// without a frame or not at all.
 			st.Inline, st.InlinePC = in.Closure, in.PC
+		}
+		if s := v.Calls(); len(s) != 0 && s[0].Compare {
+			// Its conversion's frame, one past the frames it is made from.
+			if n := 1 + v.State.InlineDepth(); c.f.GenEntry || c.f.FrameLevels < n {
+				st.Room = uint8(n)
+			}
 		}
 	}
 	if v != nil && v.State != nil && (ssa.GoOp(op&0xff) == ssa.GoClosure || ssa.GoOp(op&0xff) == ssa.GoClose) {

@@ -1310,8 +1310,14 @@ type GoCallState struct {
 	Op, Keep  uint64
 	PC, Depth uint32
 	SetsPC    bool
-	Fail      int32
-	Catch     int32
+	// Room, for a comparison's routine (GoStubCompare), is how many frames
+	// past the level's own the frames of a conversion it answers with none
+	// may be, for the routine to ask whether they are within the frame
+	// limit; 0 where the code's start has asked, once for the level
+	// (ssa.Func's FrameLevels).
+	Room  uint8
+	Fail  int32
+	Catch int32
 	// Enc is the encoding the code was compiled for, shared by its calls
 	// and exits (ExitFrame's Enc): Go reads the operands' words by it. A
 	// call's state had kept its offsets and constant words, 36 of its 144

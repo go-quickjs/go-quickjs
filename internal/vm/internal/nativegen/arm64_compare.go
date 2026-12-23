@@ -52,6 +52,9 @@ func (g *armGen) jitCompare() {
 	a.Cbnz(rT, toGo, true)
 	a.Load(rT, rC, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
 	a.Cbz(rT, toGo, true)
+	deep, shallow := a.NewLabel(), a.NewLabel()
+	g.cmpLeafRoom(deep)
+	a.Bind(shallow)
 	// Each operand a number or an object; a loose equality's not both
 	// objects.
 	a.MovImm(rS, 0)
@@ -97,6 +100,8 @@ func (g *armGen) jitCompare() {
 	a.Load(rK, rK, abi.OffInCmpSt)
 	a.Load(rJ, r9, off("jitState.inCmpGo"))
 	a.Br(rJ)
+	a.Bind(deep)
+	g.cmpDeep(shallow, toGo)
 }
 
 // cmpNumber is amd64's: on past it where x is a number's word, to fail
@@ -193,6 +198,33 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 	a.Store(rK, abi.OffGoArgs+16*int32(i)+8, ZR)
 	a.Load(rT, rK, abi.OffGoSite)
 	a.Store(rK, abi.OffGoResume, rT)
+}
+
+// cmpLeafRoom is amd64's: rC the comparison's description; it uses rT.
+func (g *armGen) cmpLeafRoom(deep Label) {
+	a := g.a
+	a.LoadU8(rT, rC, int32(unsafe.Offsetof(abi.GoCallState{}.Room)))
+	a.Cbnz(rT, deep, false)
+}
+
+// cmpDeep is amd64's: rK the level's context, rCtx its native context, rC
+// the comparison's description; it uses rD, rS, rT and r8.
+func (g *armGen) cmpDeep(in, fail Label) {
+	a := g.a
+	have := a.NewLabel()
+	a.Load(r8, rCtx, ncRT)
+	a.Load(rD, r8, offRtFrameDepth)
+	g.ownWindow(rS, rT)
+	a.BCond(EQ, have)
+	g.levelEndAt(rS, rT, r8)
+	a.Load(rD, rS, coreNum)
+	a.ShiftImm(Lsr, rD, rD, abi.DepthShift, true)
+	a.Bind(have)
+	a.LoadU8(rT, rC, int32(unsafe.Offsetof(abi.GoCallState{}.Room)))
+	a.Op(Add, rD, rD, rT, true)
+	g.cmpMem(rD, r8, offRtMaxFrames)
+	a.BCond(LT, in)
+	a.B(fail)
 }
 
 // cmpNumbers is amd64's: rK the level's context, rCtx its native

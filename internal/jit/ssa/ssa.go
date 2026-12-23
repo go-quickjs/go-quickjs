@@ -1327,6 +1327,15 @@ type FrameState struct {
 // past them (Virtual).
 func (s *FrameState) Own() int { return s.n - s.Virtual }
 
+// InlineDepth is how many inlined frames the state's is past the code's own.
+func (s *FrameState) InlineDepth() int {
+	n := 0
+	for in := s.Inline; in != nil; in = in.Parent {
+		n++
+	}
+	return n
+}
+
 // InlineState is an inlined callee's frame at an exit inside it, which,
 // as V8's deoptimizer does, makes the frame the callee would have had: the
 // exit writes the caller's state at the call and the callee's slots past
@@ -1750,11 +1759,13 @@ type Func struct {
 	InlinedSize int
 	// FrameRoom is the room in slots past the operands' first that the
 	// code's exits write the inlined frames and the loops' slots to, and
-	// FrameLevels the contexts past its own they make them in, which the
-	// code checks once, at its start (roomAtStart): the VM keeps FrameRoom
-	// below the end of the stack native calls check their room against, and
-	// checks both where it enters the code elsewhere. 0 for code that checks
-	// them where they are needed.
+	// FrameLevels the contexts past its own they make them in, and the
+	// frames of the conversions a comparison's routine answers with none
+	// (CallSite's Compare), which the code checks once, at its start
+	// (roomAtStart): the VM keeps FrameRoom below the end of the stack
+	// native calls check their room against, and checks both where it
+	// enters the code elsewhere. 0 for code that checks them where they are
+	// needed.
 	FrameRoom, FrameLevels int
 	// slotCount is how many slots the build numbered: the function's, its
 	// inlined callees', its loops' (the builder's nslots), past which
