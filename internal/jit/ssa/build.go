@@ -1091,7 +1091,8 @@ type LeafKindFeedback interface {
 // RegExp, LeafArrayJoin Array.prototype.join, and LeafSlice,
 // LeafSubstring and LeafSubstr String.prototype's slice, substring and
 // substr: leaves whose calls go to native routines of their own
-// (CallSite's LeafKind).
+// (CallSite's LeafKind). LeafWeakMapSet is WeakMap.prototype.set, whose
+// key a first entry gives a property (allocOnly).
 type LeafKind uint8
 
 const (
@@ -1115,6 +1116,7 @@ const (
 	LeafSlice
 	LeafSubstring
 	LeafSubstr
+	LeafWeakMapSet
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method
@@ -3207,11 +3209,14 @@ func allocOnly(v *Value) bool {
 		// but a call it makes (GoCall), which runs anything, a deletion
 		// (GoDelete), which clears the cell of the property it deletes,
 		// a store by a key (GoKeyedWrite), which writes that of the
-		// property or the element it names, and an exec that makes its
+		// property or the element it names, a WeakMap's set, which gives
+		// a new key a property of its own and, where the key's table has
+		// no room, moves what is in it and clears the cells it leaves
+		// (the VM's newWeakMapRefs), and an exec that makes its
 		// last array again (Reuse), which writes that array's elements
 		// and its input: one a value used after it may have been read
 		// from.
-		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0) {
+		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet) {
 			return false
 		}
 	}
