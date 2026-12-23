@@ -1746,6 +1746,16 @@ func TestStreamOverlaps(t *testing.T) {
 	streamRows(t, "overlap")
 }
 
+// TestStreamCodecs runs testdata/streams/codecs.js: text cut between the
+// halves of a surrogate pair through a TextEncoderStream, what a
+// TextDecoder and its stream take for bytes, and what a DecompressionStream
+// makes of data that is whole, cut, followed by more, or none. The answers
+// in codecs.txt are Node's.
+func TestStreamCodecs(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "codecs")
+}
+
 // TestResponseBody runs testdata/streams/body.js: whether a Response's body
 // is used, and what it still gives, after it was read, or looked at, or its
 // stream was read, looped over, cancelled, split, piped or let go of, and

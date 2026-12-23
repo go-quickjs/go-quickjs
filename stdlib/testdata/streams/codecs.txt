@@ -1,0 +1,101 @@
+encoded, a pair in two: f09f9880 | written
+encoded, a pair in two, among others: 61 f09f988062 | written
+encoded, a pair around nothing: f09f9880 | written
+encoded, a first half last: 61 efbfbd | written
+encoded, a first half alone: efbfbd | written
+encoded, a first half, then another: efbfbd f09f9880 | written
+encoded, a first half, then a letter: efbfbd61 | written
+encoded, a second half first: efbfbd 61 | written
+encoded, halves the wrong way: efbfbd efbfbd | written
+encoded, a pair in one: f09f9880 | written
+encoded, nothing: nothing | written
+encoded, an empty text: nothing | written
+encoded, empty texts among others: 61 62 | written
+encoded, no texts: 35 6e756c6c 756e646566696e6564 74727565 5b6f626a656374204f626a6563745d | written
+encoded, an object of a half: f09f9880 | written
+encoded, a text that throws: !RangeError | !RangeError
+decoded, a number: !TypeError | !TypeError
+decoded fatal, a number: !TypeError | !TypeError
+decoded, a zero: !TypeError | !TypeError
+decoded fatal, a zero: !TypeError | !TypeError
+decoded, a text: !TypeError | !TypeError
+decoded fatal, a text: !TypeError | !TypeError
+decoded, null: !TypeError | !TypeError
+decoded fatal, null: !TypeError | !TypeError
+decoded, undefined: !TypeError | !TypeError
+decoded fatal, undefined: !TypeError | !TypeError
+decoded, an array: !TypeError | !TypeError
+decoded fatal, an array: !TypeError | !TypeError
+decoded, an object: !TypeError | !TypeError
+decoded fatal, an object: !TypeError | !TypeError
+decoded, a number after bytes: !TypeError | !TypeError
+decoded fatal, a number after bytes: !TypeError | !TypeError
+decoded, a view: "ab" | written
+decoded fatal, a view: "ab" | written
+decoded, a buffer: "ab" | written
+decoded fatal, a buffer: "ab" | written
+decoded, words: "ab" | written
+decoded fatal, words: "ab" | written
+decoded, shared bytes: "ab" | written
+decoded fatal, shared bytes: "ab" | written
+decoded, a character in two: "é" | written
+decoded fatal, a character in two: "é" | written
+decoded, a cut character: "a" "�" | written
+decoded fatal, a cut character: !TypeError | !TypeError
+decode(5): !TypeError
+decode(0): !TypeError
+decode("ab"): !TypeError
+decode(null): !TypeError
+decode([97]): !TypeError
+decode({}): !TypeError
+decode(true): !TypeError
+another realm's, a buffer: "ab", "ab" | written, packed "ab" | written
+another realm's, bytes: "ab", "ab" | written, packed "ab" | written
+another realm's, words: "ab", "ab" | written, packed "ab" | written
+another realm's, a view: "ab", "ab" | written, packed "ab" | written
+another realm's, a shared buffer: "ab", "ab" | written
+another realm's, shared bytes: "ab", "ab" | written
+detached: "", nothing | written
+made on ArrayBuffer.prototype: !TypeError
+made on SharedArrayBuffer.prototype: !TypeError
+made on Uint8Array.prototype: !TypeError
+made on DataView.prototype: !TypeError
+gzip, whole: "hello, hello" | written
+gzip, a byte at a time: "hello, hello" | written
+gzip, cut in the data: !TypeError | !TypeError
+gzip, cut by a byte: !TypeError | !TypeError
+gzip, a byte more: !TypeError | !TypeError
+gzip, a zero more: !TypeError | !TypeError
+gzip, a byte more, apart: !TypeError | !TypeError
+gzip, nothing more, apart: "hello, hello" | written
+gzip, twice: !TypeError | !TypeError
+gzip, garbage: !TypeError | !TypeError
+gzip, nothing: !TypeError | !TypeError
+gzip, a number: !TypeError | !TypeError
+gzip, null: !TypeError | !TypeError
+deflate, whole: "hello, hello" | written
+deflate, a byte at a time: "hello, hello" | written
+deflate, cut in the data: !TypeError | !TypeError
+deflate, cut by a byte: !TypeError | !TypeError
+deflate, a byte more: !TypeError | !TypeError
+deflate, a zero more: !TypeError | !TypeError
+deflate, a byte more, apart: !TypeError | !TypeError
+deflate, nothing more, apart: "hello, hello" | written
+deflate, twice: !TypeError | !TypeError
+deflate, garbage: !TypeError | !TypeError
+deflate, nothing: !TypeError | !TypeError
+deflate, a number: !TypeError | !TypeError
+deflate, null: !TypeError | !TypeError
+deflate-raw, whole: "hello, hello" | written
+deflate-raw, a byte at a time: "hello, hello" | written
+deflate-raw, cut in the data: !TypeError | !TypeError
+deflate-raw, cut by a byte: !TypeError | !TypeError
+deflate-raw, a byte more: !TypeError | !TypeError
+deflate-raw, a zero more: !TypeError | !TypeError
+deflate-raw, a byte more, apart: !TypeError | !TypeError
+deflate-raw, nothing more, apart: "hello, hello" | written
+deflate-raw, twice: !TypeError | !TypeError
+deflate-raw, garbage: !TypeError | !TypeError
+deflate-raw, nothing: !TypeError | !TypeError
+deflate-raw, a number: !TypeError | !TypeError
+deflate-raw, null: !TypeError | !TypeError

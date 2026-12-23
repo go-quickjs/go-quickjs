@@ -1006,8 +1006,24 @@ const streamsJS = `(function (host) {
   class TextEncoderStream {
     constructor() {
       const encoder = new TextEncoder();
+      // A chunk can end in the middle of a character here too: the first half
+      // of a surrogate pair waits for the next chunk's text, and is a
+      // replacement where that does not start with the other.
+      let half = "";
       const inner = new TransformStream({
-        transform(chunk, controller) { controller.enqueue(encoder.encode(String(chunk))); },
+        transform(chunk, controller) {
+          let text = half + String(chunk);
+          half = "";
+          const last = text.charCodeAt(text.length - 1);
+          if (last >= 0xd800 && last <= 0xdbff) {
+            half = text.slice(-1);
+            text = text.slice(0, -1);
+          }
+          if (text !== "") controller.enqueue(encoder.encode(text));
+        },
+        flush(controller) {
+          if (half !== "") controller.enqueue(encoder.encode(half));
+        },
       });
       this.readable = inner.readable;
       this.writable = inner.writable;
@@ -1022,6 +1038,7 @@ const streamsJS = `(function (host) {
         // A chunk can end in the middle of a character, so what is left over
         // waits for the next one rather than becoming a replacement.
         transform(chunk, controller) {
+          if (chunk === undefined) throw new TypeError("a decoder takes an ArrayBuffer or a view of one");
           const text = decoder.decode(chunk, {stream: true});
           if (text) controller.enqueue(text);
         },

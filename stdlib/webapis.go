@@ -201,6 +201,18 @@ const webAPIsJS = `(function (host) {
     }
   }
 
+  // bufferLength is the length of an ArrayBuffer or a SharedArrayBuffer, 0 for
+  // a detached one, and undefined for anything else. Their own getters say
+  // which a value is, whatever realm it is of, where instanceof knows only
+  // this realm's.
+  const lengthsOf = [ArrayBuffer, SharedArrayBuffer].map((c) =>
+    Object.getOwnPropertyDescriptor(c.prototype, "byteLength").get);
+  const bufferLength = (v) => {
+    for (const get of lengthsOf) {
+      try { return get.call(v); } catch { /* not one of these */ }
+    }
+  };
+
   class TextDecoder {
     constructor(label = "utf-8", options = {}) {
       host.cloneAs(this, "opaque");
@@ -222,6 +234,9 @@ const webAPIsJS = `(function (host) {
     get fatal() { return this._fatal; }
     get ignoreBOM() { return !this._bom; }
     decode(input, options = {}) {
+      const view = ArrayBuffer.isView(input);
+      const length = input === undefined ? 0 : view ? input.byteLength : bufferLength(input);
+      if (length === undefined) throw new TypeError("a decoder takes an ArrayBuffer or a view of one");
       const streaming = !!options.stream;
       if (!this._streaming) {
         // A call after a whole decode, or the first, starts a stream anew.
@@ -229,9 +244,9 @@ const webAPIsJS = `(function (host) {
         this._started = false;
       }
       this._streaming = streaming;
-      let bytes = input === undefined ? new Uint8Array(0)
+      let bytes = length === 0 ? new Uint8Array(0)
         : input instanceof Uint8Array ? input
-        : ArrayBuffer.isView(input)
+        : view
           ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
           : new Uint8Array(input);
       if (this._pending) {

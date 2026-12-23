@@ -32,8 +32,13 @@ func Compression(rt *quickjs.Runtime) error {
 	host := rt.NewObject()
 	if err := setAll(host, map[string]any{
 		"deflate": c.deflate,
-		"inflate": c.inflate,
-		"packer":  c.packer,
+		"inflate": func(format string, data quickjs.Value) (quickjs.Value, error) {
+			return c.inflate(format, data, "Error", false)
+		},
+		"inflateStream": func(format string, data quickjs.Value) (quickjs.Value, error) {
+			return c.inflate(format, data, "TypeError", true)
+		},
+		"packer": c.packer,
 	}); err != nil {
 		return err
 	}
@@ -115,27 +120,41 @@ func (c *compressHost) deflate(format string, data quickjs.Value) (quickjs.Value
 	return c.rt.NewBytes(out.Bytes()), nil
 }
 
-func (c *compressHost) inflate(format string, data quickjs.Value) (quickjs.Value, error) {
+// inflate is what data decompresses to. What is no such data throws an error
+// of the class class, a TypeError for a DecompressionStream; so, with whole,
+// do bytes past its end, which zlib's functions leave.
+func (c *compressHost) inflate(format string, data quickjs.Value, class string, whole bool) (quickjs.Value, error) {
 	b, ok := data.Bytes()
 	if !ok {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",
 			"the data must be a typed array or an ArrayBuffer"))
 	}
-	r, err := readerFor(format, bytes.NewReader(b))
+	in := bytes.NewReader(b)
+	r, err := readerFor(format, in)
 	if err != nil {
-		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("Error", err.Error()))
+		return quickjs.Value{}, c.rt.Throw(c.rt.NewError(class, err.Error()))
 	}
 	defer r.Close()
+	if gz, ok := r.(*gzip.Reader); ok && whole {
+		// One member: a second is bytes past the end.
+		gz.Multistream(false)
+	}
 	// One more byte than the limit, so that reaching it is told apart from
 	// happening to end there.
 	out, err := io.ReadAll(io.LimitReader(r, maxInflated+1))
 	if err != nil {
-		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("Error",
+		return quickjs.Value{}, c.rt.Throw(c.rt.NewError(class,
 			"the data could not be decompressed: "+err.Error()))
 	}
 	if len(out) > maxInflated {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("RangeError",
 			"the decompressed data is larger than this runtime will produce at once"))
+	}
+	if whole && in.Len() != 0 {
+		// The readers take a byte at a time from one that gives them so, and
+		// none past the data's end.
+		return quickjs.Value{}, c.rt.Throw(c.rt.NewError(class,
+			"there are bytes after the end of the compressed data"))
 	}
 	return c.rt.NewBytes(out), nil
 }
@@ -196,13 +215,20 @@ func (c *compressHost) packer(format string) (quickjs.Value, error) {
 const compressJS = `(function (host) {
   "use strict";
 
+  // An ArrayBuffer's own getter says whether a value is one, whatever realm
+  // it is of, where instanceof knows only this realm's.
+  const lengthOf = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+  const isArrayBuffer = (v) => {
+    try { lengthOf.call(v); return true; } catch { return false; }
+  };
+
   const asBytes = (chunk) => {
     if (chunk instanceof Uint8Array) return chunk;
     if (ArrayBuffer.isView(chunk)) {
       return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     }
-    if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
     if (typeof chunk === "string") return new TextEncoder().encode(chunk);
+    if (isArrayBuffer(chunk)) return new Uint8Array(chunk);
     throw new TypeError("a compression stream takes bytes");
   };
 
@@ -242,7 +268,7 @@ const compressJS = `(function (host) {
           const all = new Uint8Array(total);
           let at = 0;
           for (const c of chunks) { all.set(c, at); at += c.length; }
-          const out = host.inflate(name, all);
+          const out = host.inflateStream(name, all);
           if (out.length > 0) controller.enqueue(out);
         },
       });
