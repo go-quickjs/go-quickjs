@@ -395,7 +395,8 @@ func TestJITPeeledStringBuilderFlat(t *testing.T) {
 // copied into a builder: a call of Go and a string more at every entry. A
 // start whose string the code keeps besides -- the first turn's, which
 // the loop's appends would grow under it -- is frozen where it is kept,
-// and the loop makes a builder of its own. Each loop steps by d, peeled
+// and the loop makes a builder of its own, as it does another where it
+// keeps its string on a later turn. Each loop steps by d, peeled
 // for its guard, as TestJITPeeledStringBuilderFlat's are.
 func TestJITPeeledStringBuilderStart(t *testing.T) {
 	if !jitSSABackend {
@@ -404,11 +405,12 @@ func TestJITPeeledStringBuilderStart(t *testing.T) {
 	setup := `
 		function start(p, x, n, d) { let s = p; for (let i = 0; i < n; i += d) s += x; return s }
 		function after(p, x, n, d) { let s = p; for (let i = 0; i < n; i += d) s += x; return p + "|" + s }
-		function first(p, x, n, d) { let s = p, f = ""; for (let i = 0; i < n; i += d) { s += x; if (i === 0) f = s } return f + "|" + s }`
+		function first(p, x, n, d) { let s = p, f = ""; for (let i = 0; i < n; i += d) { s += x; if (i === 0) f = s } return f + "|" + s }
+		function later(p, x, n, d) { let s = p, f = ""; for (let i = 0; i < n; i += d) { if (i === 3) f = s; s += x } return f + "|" + s }`
 	cases := []struct {
 		name    string
 		inPlace uint64
-	}{{"start", 15}, {"after", 15}, {"first", 14}}
+	}{{"start", 15}, {"after", 15}, {"first", 14}, {"later", 14}}
 	for _, native := range []bool{false, true} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("native=%v/marking=%v", native, marking), func(t *testing.T) {

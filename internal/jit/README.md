@@ -789,6 +789,19 @@ operand on the other side is already the result. A boxed floating-point
 result goes straight to the conversion call. For an operand of unknown
 type, native code checks the tag before choosing either path.
 
+A loop that builds a string, `s += x` each time round, grows one string in
+place (`ssa`'s stringBuilders): the additions are calls of Go that append
+(`GoAppend`), and the string is frozen where the loop hands it on. The
+values that carry it are a web -- the header's phi, the additions' results,
+the phis that merge them -- and any two of them may be the same string, so
+no value of the web but the append's own result may be live past an append
+(`appendsLast`), counted by its uses and by the frame states that name it,
+an inlined callee's and a handler's among them. A phi that is -- `t`'s, in
+`if (c) t = s; s += x` with `t` used later -- is taken out of the web, and
+takes the string frozen on the edge where `t` is assigned: the next append
+makes another string, which the loop builds on in. Any other value that is
+makes the web no builder's, and each of its additions a string.
+
 Native code converts a number to a string itself, as V8's NumberToString
 does, wherever a script converts one: `x + ""` and `"" + x`, `String(x)`,
 `x.toString()`, a template of one part, and a string's append of a number
