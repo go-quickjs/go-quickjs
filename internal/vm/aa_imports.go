@@ -5,8 +5,9 @@
 // the packages linked before vm in the order vm's files, in file-name
 // order, first import them, which no pad or placement moves; this file,
 // sorted before every other, keeps that order whatever the files are
-// called (docs/optimizing.md, "The layout lock"). Each import is a
-// group of its own, so that gofmt keeps the order.
+// called (docs/optimizing.md, "The layout lock"). No package of the
+// compiler is among them: it is linked after vm (TestCompilerApart). Each
+// import is a group of its own, so that gofmt keeps the order.
 
 package vm
 
@@ -90,8 +91,6 @@ import (
 	_ "github.com/go-quickjs/go-quickjs/internal/sourcemap"
 
 	_ "os"
-
-	_ "github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 
 	_ "maps"
 

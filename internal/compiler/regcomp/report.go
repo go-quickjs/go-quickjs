@@ -56,8 +56,12 @@ func Refuse(fn *bytecode.Function, why string) {
 	}
 }
 
-// Refusal is why fn has no register code, as Refuse recorded it, or "".
-func Refusal(fn *bytecode.Function) string {
+// The interpreter's report asks through package bytecode, since package vm
+// does not import the compiler.
+func init() { bytecode.Refusal = refusal }
+
+// refusal is why fn has no register code, as Refuse recorded it, or "".
+func refusal(fn *bytecode.Function) string {
 	if v, ok := refused.Load(fn); ok {
 		return v.(string)
 	}

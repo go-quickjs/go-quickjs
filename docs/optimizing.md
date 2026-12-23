@@ -139,6 +139,12 @@ about the code, the rest about where it and its data are.
   for every value, 64 bytes off its own cost them 1.2 to 9.0% more, and
   AP holds it. An anchor's offset is chosen on the Ryzen 5 3600, the
   reference, and counted on the other cores.
+- **The branch target buffer's corrections.** Where the instructions and
+  the decoder's share are level and the cycles are not, compare these next,
+  the first and the second level's, per 1,000 instructions. Corrections
+  that rose with no function at another offset in its page point at the
+  distance between packages, which the layout lock does not hold ("What the
+  lock does not hold", below).
 - **The hot functions.** `hotdiff` and `go tool nm` on the register
   interpreter's hot set: the loop, `runReg`; the calls, `rhCallW`,
   `regEnterW`, `regCallSlow`, `regRunFD` and `callObject`; the native
@@ -474,7 +480,17 @@ What each lever cannot move:
   `aa_imports_jit.go`, which sort before every other file and hold no
   code, import vm's packages in the order its files did before the
   renames, which keeps that order on Windows and Linux amd64; a package
-  vm newly imports comes after them. The functions that fill vm's long
+  vm newly imports comes after them. What any of them grows by moves vm
+  as much further from the runtime, which the pads round to whole pages
+  and cannot take back. So package vm imports none of the compiler's
+  packages, which are linked after it (`TestCompilerApart`), and what it
+  needs of them is a variable they set, as `bytecode.Refusal` is: with
+  `internal/compiler/regcomp` linked before vm, 13 pages more of it made
+  Are We Fast Yet's List without the JIT 3.9 to 4.7% slower at every
+  placement on a Ryzen 5 3600, and so did 13 pages of dead code there
+  (4.9%), where regcomp laid after vm left it level. Its instructions
+  were the same; its level 1 branch target buffer corrections went from
+  60 to 83 per 1,000 instructions. The functions that fill vm's long
   map literals (`map.init.N`) are laid out before A's pad too, with the
   code no pad of vm's moves: `jitSnapOps`, a map of 4,352 bytes of such
   code in the builds with the JIT, is an array for that, and the room it
@@ -643,7 +659,11 @@ decide four things, which AGENTS.md ("Working rules") states as rules:
   `native_typed_<arch>.s`.
 - The linker lays out the packages linked before vm in the order vm's
   files first import them, which `aa_imports.go` and `aa_imports_jit.go`,
-  sorted first, hold.
+  sorted first, hold. The compiler's packages are not among them
+  (`TestCompilerApart`), and follow vm because the root package's files
+  import vm first (`asyncwork.go`): a file sorted before it that imported
+  the compiler would put them before vm again, which the anchors'
+  recorded pages show.
 - Go runs a package's inits in file-name order. The Go handler tables are
   written by `reg_table.go` and each `reg_table_<name>.go`, then copied by
   `reg_tables.go`'s init into the native exit table, then by
@@ -698,6 +718,31 @@ non-comparable `_ [0]func()` field where nothing should compare it --
 or, where the new one is meant, record the lists with
 `go run ./internal/cmd/layoutpad -eq`, beside `-pages`, and say so in
 the commit.
+
+**What the lock does not hold: vm's distance from the runtime.** The lock
+holds offsets modulo 4 KB. How many pages lie between package vm and the
+Go runtime is what the packages linked between them come to; it records
+vm's pages, so that a change of them is seen, and cannot take one back. A
+move of whole pages leaves every hot function at its offset and can still
+cost a test time. On a Ryzen 5 3600, linking the compiler after vm brought vm
+127 pages nearer the runtime:
+
+| `json_stringify_varied`, no JIT | before | after | after, 127 pages of dead code before vm |
+|---|---:|---:|---:|
+| least time, 8 processes in turn | 110.2 ns | 114.7 ns | 110.4 ns |
+| cycles per 1,000 instructions | 373-388 | 383-398 | 371-379 |
+| second-level target corrections | 3.8 | 8.0 | 3.8 |
+
+First-level corrections, the decoder's share, mispredictions and the
+collector's work were level. That branches of vm's and the runtime's share
+entries of the predictor at one distance and not at the other is a reading
+of the counter, not something measured. The signs of such a row: its
+instructions, decoder share and hot functions' page offsets are those of
+the base, one level's target corrections are not, and dead code of whole
+pages before vm that restores the distance makes both level. It is
+accepted as placement on that proof, without the dead code: the distance
+that suits one test costs another (Are We Fast Yet's List was 4.9% slower
+13 pages further away).
 
 When a change lands, run `go generate ./internal/vm`. A change that adds
 hot code where no lever reaches it should add a position or an anchor

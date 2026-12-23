@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
-	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 )
 
 // The register interpreter's report (QJS_REGREPORT): the calls that cross
@@ -122,7 +121,7 @@ func regReportPrint() {
 				what += fmt.Sprintf(" (line %d)", l)
 			}
 			if fn.RegCode() == nil {
-				why := regcomp.Refusal(fn)
+				why := bytecode.Refusal(fn)
 				if why == "" {
 					why = "no register code"
 				}

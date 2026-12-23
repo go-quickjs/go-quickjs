@@ -103,7 +103,10 @@ closures, each 32-byte aligned, so adding, moving or renaming any code in
   `jit_l_layoutpad_*.s`, `native_a_layoutpad_*.s`,
   `native_ta_layoutpad_*.s`). `aa_imports.go` and `aa_imports_jit.go`,
   sorted first, fix the order vm first imports packages, which is the order
-  the linker lays them out before vm. Inits run in file-name order:
+  the linker lays them out before vm; vm imports no package of the compiler,
+  whose growth would move it against the runtime (`TestCompilerApart`):
+  what it needs of one is a variable the compiler sets (`bytecode.Refusal`).
+  Inits run in file-name order:
   `reg_table.go` and each `reg_table_<name>.go` write the Go handler tables,
   then `reg_tables.go`'s init copies them into the native exit table and
   `reg_typed.go`'s into the typed tables (`TestHandlerTables` pins every
