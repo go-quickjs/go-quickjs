@@ -54,7 +54,7 @@ func (f *Function) RegTypedCode() *RegCode {
 	if l == nil || l.typed == nil {
 		return nil
 	}
-	return l.typed.code()
+	return l.typed.code(f)
 }
 
 // TypedPC marks a pc of typed code where a stack trace keeps it apart

@@ -50,7 +50,7 @@ func TestUndefinedPushed(t *testing.T) {
 					pushes++
 				}
 			}
-			for _, k := range fn.Constants {
+			for _, k := range fn.Pool() {
 				if k.Kind == bytecode.ConstFunction {
 					walk(k.Fn)
 				}

@@ -181,8 +181,9 @@ func eachSite[_ any](p *programSites, fn *bytecode.Function, at, idx *int, visit
 		visit(fn, *at)
 		*at++
 	}
+	consts := fn.Pool()
 	for range f.inner {
-		eachSite[struct{}](p, fn.Constants[p.fns[*idx].constant].Fn, at, idx, visit)
+		eachSite[struct{}](p, consts[p.fns[*idx].constant].Fn, at, idx, visit)
 	}
 }
 
@@ -282,8 +283,9 @@ func listSites[_ any](p *programSites, fn *bytecode.Function, constant int) bool
 	}
 	p.fns = append(p.fns, programFn{constant: int32(constant), sites: int32(len(p.at) - at)})
 	inner := int32(0)
-	for i := range fn.Constants {
-		if c := &fn.Constants[i]; c.Kind == bytecode.ConstFunction && listSites[struct{}](p, c.Fn, i) {
+	consts := fn.Pool()
+	for i := range consts {
+		if c := &consts[i]; c.Kind == bytecode.ConstFunction && listSites[struct{}](p, c.Fn, i) {
 			inner++
 		}
 	}

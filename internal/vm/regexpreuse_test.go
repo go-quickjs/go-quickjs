@@ -177,7 +177,7 @@ func TestRegExpReuse(t *testing.T) {
 // their indices in the function's locals.
 func regexpReuseSiteOf(t *testing.T, fn *bytecode.Function, name string) *execReuseSite {
 	t.Helper()
-	for _, c := range fn.Constants {
+	for _, c := range fn.Pool() {
 		if c.Kind != bytecode.ConstFunction || c.Fn == nil || c.Fn.Name != name {
 			continue
 		}
@@ -297,7 +297,7 @@ function pat(n) { return new RegExp("x" + "(x)".repeat(n - 1)) }
 // (regReuseSlot).
 func regexpReuseSlotOf(t *testing.T, fn *bytecode.Function, name string) uint8 {
 	t.Helper()
-	for _, c := range fn.Constants {
+	for _, c := range fn.Pool() {
 		if c.Kind != bytecode.ConstFunction || c.Fn == nil || c.Fn.Name != name {
 			continue
 		}

@@ -64,7 +64,7 @@ func TestPureByTreeComparison(t *testing.T) {
 	var fs []*bytecode.Function
 	for _, k := range top.Constants {
 		if k.Fn != nil && k.Fn.Name == "f" {
-			for _, c := range k.Fn.Constants {
+			for _, c := range k.Fn.Pool() {
 				if c.Fn != nil {
 					fs = append(fs, c.Fn)
 				}

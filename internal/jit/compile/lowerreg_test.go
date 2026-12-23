@@ -28,7 +28,7 @@ func regCompiled(t *testing.T, source string) map[string]*bytecode.Function {
 	out := map[string]*bytecode.Function{}
 	var walk func(fn *bytecode.Function)
 	walk = func(fn *bytecode.Function) {
-		for _, c := range fn.Constants {
+		for _, c := range fn.Pool() {
 			if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 				if c.Fn.Reg == nil {
 					t.Fatalf("%s: no register code", c.Fn.Name)

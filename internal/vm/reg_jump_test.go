@@ -168,7 +168,7 @@ func TestRegLazyArguments(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fn := compileForTest(t, tt.src)
 			var code *bytecode.RegCode
-			for _, c := range fn.Constants {
+			for _, c := range fn.Pool() {
 				if c.Fn != nil && c.Fn.Name == "f" {
 					code = c.Fn.RegCode()
 				}

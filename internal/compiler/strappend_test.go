@@ -17,7 +17,7 @@ func regCount(fn *bytecode.Function, count func(bytecode.RInstr) (int, int)) (a,
 			a, b = a+x, b+y
 		}
 	}
-	for _, k := range fn.Constants {
+	for _, k := range fn.Pool() {
 		if k.Kind == bytecode.ConstFunction && k.Fn != nil {
 			x, y := regCount(k.Fn, count)
 			a, b = a+x, b+y

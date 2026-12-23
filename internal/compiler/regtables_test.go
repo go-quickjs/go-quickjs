@@ -38,14 +38,14 @@ func TestRegCodeSharesOnlyUnchangedTables(t *testing.T) {
 		_, top := compileText(t, src, false, false)
 		for _, fn := range functionsOf(top, nil) {
 			names := slices.Clone(fn.Names)
-			consts := slices.Clone(fn.Constants)
+			consts := slices.Clone(fn.Pool())
 			rc := fn.RegCode()
 			if rc == nil || fn.TopLevel {
 				// Top-level code is compiled with its function, into its
 				// tables (regcomp.CompileTop).
 				continue
 			}
-			if !reflect.DeepEqual(fn.Names, names) || !reflect.DeepEqual(fn.Constants, consts) {
+			if !reflect.DeepEqual(fn.Names, names) || !reflect.DeepEqual(fn.Pool(), consts) {
 				t.Errorf("%q: compiling %q's register code changed its function's tables", src, fn.Name)
 			}
 			if rc.Names == nil || rc.Constants == nil {

@@ -24,7 +24,7 @@ func regFunctions(t *testing.T, src string) map[string]*bytecode.Function {
 	var walk func(f *bytecode.Function)
 	walk = func(f *bytecode.Function) {
 		out[f.Name] = f
-		for _, c := range f.Constants {
+		for _, c := range f.Pool() {
 			if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 				walk(c.Fn)
 			}

@@ -157,8 +157,9 @@ func ownCode[_ any](f *bytecode.Function) {
 		}
 	}
 	own(f.Names)
-	for i := range f.Constants {
-		c := &f.Constants[i]
+	consts := f.Pool()
+	for i := range consts {
+		c := &consts[i]
 		c.Str = strings.Clone(c.Str)
 		// An empty slice of the source holds it as well as a long one does.
 		c.Flags = strings.Clone(c.Flags)

@@ -169,7 +169,7 @@ func inlineSizeOf(t *testing.T, name, src string) int {
 		if fn.Name == name {
 			return fn
 		}
-		for _, c := range fn.Constants {
+		for _, c := range fn.Pool() {
 			if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 				if f := find(c.Fn); f != nil {
 					return f

@@ -32,7 +32,7 @@ func TestRegCompiledLazily(t *testing.T) {
 	t.Parallel()
 	fn := compileForTest(t, regLazySrc)
 	byName := map[string]*bytecode.Function{}
-	for _, c := range fn.Constants {
+	for _, c := range fn.Pool() {
 		if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 			byName[c.Fn.Name] = c.Fn
 		}

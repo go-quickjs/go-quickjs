@@ -36,7 +36,7 @@ func compileText(t *testing.T, src string, module, debug bool) (*ast.Program, *b
 // functionsOf is fn's functions, fn's own last, in an order two compiles of
 // one text give alike.
 func functionsOf(fn *bytecode.Function, out []*bytecode.Function) []*bytecode.Function {
-	for _, c := range fn.Constants {
+	for _, c := range fn.Pool() {
 		if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 			out = functionsOf(c.Fn, out)
 		}

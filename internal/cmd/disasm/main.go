@@ -135,7 +135,8 @@ func (p *printer) function(fn *bytecode.Function, indent string) {
 		p.code(fn, indent)
 		next = indent + "    "
 	}
-	for _, c := range fn.Constants {
+	consts := fn.Pool()
+	for _, c := range consts {
 		if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 			if show && p.only != "" {
 				// What is nested in a function asked for is shown with it.

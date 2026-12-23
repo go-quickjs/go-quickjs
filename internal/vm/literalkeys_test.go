@@ -350,8 +350,8 @@ func testLiteralKeysCollision(t *testing.T, r *Runtime) {
 	}
 	force := func(fn *bytecode.Function) *bytecode.Function {
 		regKeys(fn)
-		for i := range fn.Constants {
-			if c := &fn.Constants[i]; c.Fn != nil {
+		for i := range fn.Pool() {
+			if c := &fn.Pool()[i]; c.Fn != nil {
 				regKeys(c.Fn)
 			}
 		}

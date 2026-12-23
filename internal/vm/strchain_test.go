@@ -102,7 +102,7 @@ func hasOp(fn *bytecode.Function, name string, op bytecode.ROp) bool {
 		}
 		return false
 	}
-	for _, k := range fn.Constants {
+	for _, k := range fn.Pool() {
 		if k.Fn != nil && hasOp(k.Fn, name, op) {
 			return true
 		}

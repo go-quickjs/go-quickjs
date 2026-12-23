@@ -27,7 +27,7 @@ func typedFuncs(t *testing.T, src string) map[string]*bytecode.RegCode {
 		if f.HasRegTyped() {
 			out[f.Name] = f.RegTypedCode()
 		}
-		for _, k := range f.Constants {
+		for _, k := range f.Pool() {
 			if k.Kind == bytecode.ConstFunction {
 				walk(k.Fn)
 			}

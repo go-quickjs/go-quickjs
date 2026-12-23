@@ -83,7 +83,7 @@ func TestRegStepAndBranch(t *testing.T) {
 				}
 			}
 		}
-		for _, c := range f.Constants {
+		for _, c := range f.Pool() {
 			if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 				walk(c.Fn)
 			}

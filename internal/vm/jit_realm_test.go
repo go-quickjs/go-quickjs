@@ -115,7 +115,7 @@ func TestJITRealmsHaveTheirOwnCode(t *testing.T) {
 		}
 		// Each realm compiled for itself: the same bytecode, code of each.
 		var object *bytecode.Function
-		for _, k := range fn.Constants {
+		for _, k := range fn.Pool() {
 			if k.Kind == bytecode.ConstFunction && k.Fn.Name == "object" {
 				object = k.Fn
 			}

@@ -65,7 +65,7 @@ func TestTypedEmitted(t *testing.T) {
 		}
 		var walk func(fn *bytecode.Function)
 		walk = func(fn *bytecode.Function) {
-			for _, c := range fn.Constants {
+			for _, c := range fn.Pool() {
 				if c.Kind != bytecode.ConstFunction {
 					continue
 				}

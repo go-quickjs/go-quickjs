@@ -410,7 +410,7 @@ ab----ghi|a-c-|TF|6
 // a boolean literal branch by jbool, loose ones do not.
 func TestRegBoolLiteralBranches(t *testing.T) {
 	fn := compileForTest(t, boolLiteralSrc)
-	for _, c := range fn.Constants {
+	for _, c := range fn.Pool() {
 		if c.Kind != bytecode.ConstFunction || c.Fn == nil {
 			continue
 		}

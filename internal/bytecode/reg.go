@@ -1140,24 +1140,57 @@ func ReuseAux(aux uint32) (l, s int, strs bool) {
 // RegLater is a function's register code, compiled when it is first asked
 // for: functions never called are never compiled, as V8 compiles lazily.
 // Top-level code's is compiled with the code, and given as one already
-// done (RegReady). It is safe for concurrent use: a Function is shared by the runtimes that
-// run its program.
+// done (RegReady). It is safe for concurrent use: a Function is shared by
+// the runtimes that run its program.
+//
+// Until the code is compiled the function's locals and constants may be in
+// body rather than in the Function (Body.Apart): Function.Tables finds them
+// wherever they are. The compile, whose done every reader of the code has
+// seen, writes them to the Function before it.
 type RegLater struct {
 	mu   sync.Mutex
 	done atomic.Bool
 	rc   *RegCode
-	// make compiles the code, holding what the compiler recorded until
-	// then; it is dropped once it has run.
-	make func() *RegCode
-	// drop, where not nil, lets go of what make holds that make can make
-	// again, the function's AST, parsed again at the first call
-	// (regcomp.Later); dropped with make.
-	drop func()
+	// body is what the code is compiled from, nil once it is.
+	body atomic.Pointer[Body]
 	// typed is the function's typed code, compiled when first asked for
 	// (RegTypedCode), or nil: kept here rather than in Function, which
 	// stays the size it was.
 	typed *RegLater
 }
+
+// Body is what a function's register code is compiled from, but for the
+// function's own description. It never changes once its Function is shared.
+type Body struct {
+	// Locals and Constants are the function's, where Apart says they are
+	// here: the Function's own are nil until its code is compiled, so that
+	// what reads them there before finds nothing, in every run.
+	Locals    []LocalDesc
+	Constants []Constant
+	Apart     bool
+	Lazy      Lazy
+}
+
+// Lazy compiles a function's register code at its first call, from what the
+// compiler recorded of it until then.
+type Lazy interface {
+	// Compile is f's register code, called once, under its RegLater's lock.
+	Compile(f *Function, b *Body) *RegCode
+	// DropAST lets go of what Compile can make again, the function's AST,
+	// parsed again at the first call, and reports whether it did. It is
+	// called under the RegLater's lock.
+	DropAST() bool
+	// KeepAST has DropAST do nothing from then on: what else compiles from
+	// the same AST (typed code) keeps it anyway.
+	KeepAST()
+}
+
+// lazyFunc is a Lazy that makes nothing again.
+type lazyFunc func() *RegCode
+
+func (f lazyFunc) Compile(*Function, *Body) *RegCode { return f() }
+func (lazyFunc) DropAST() bool                       { return false }
+func (lazyFunc) KeepAST()                            {}
 
 // RegNone is a RegLater with no code: top-level code's that the register
 // backend refused, whose run a runtime reports as an internal error.
@@ -1169,24 +1202,23 @@ func RegNone() *RegLater {
 
 // NewRegLater returns the register code that make compiles when first
 // asked for.
-func NewRegLater(make func() *RegCode) *RegLater { return &RegLater{make: make} }
-
-// NewRegLaterDropping is NewRegLater with drop, which lets go of what
-// make holds that it can make again (DropAST).
-func NewRegLaterDropping(make func() *RegCode, drop func()) *RegLater {
-	return &RegLater{make: make, drop: drop}
+func NewRegLater(make func() *RegCode) *RegLater {
+	return NewRegLaterBody(&Body{Lazy: lazyFunc(make)})
 }
 
-// KeepAST has l's make keep what it holds until it runs: DropAST does
-// nothing from then on. What else compiles from the same AST (typed code)
-// keeps it anyway.
-func (l *RegLater) KeepAST() {
-	l.mu.Lock()
-	l.drop = nil
-	l.mu.Unlock()
+// NewRegLaterBody returns the register code that b's Lazy compiles when
+// first asked for.
+func NewRegLaterBody(b *Body) *RegLater {
+	l := &RegLater{}
+	l.body.Store(b)
+	return l
 }
 
-// DropAST lets go of what l's make holds that make can make again -- the
+// KeepAST has l's body keep the function's AST until it is compiled, before
+// the function is shared (Lazy's KeepAST).
+func (l *RegLater) KeepAST() { l.body.Load().Lazy.KeepAST() }
+
+// DropAST lets go of what l's body holds that can be made again -- the
 // function's AST -- where l is not compiled yet nor being compiled, and
 // reports whether it did. It may be called from any goroutine.
 func (l *RegLater) DropAST() bool {
@@ -1194,12 +1226,8 @@ func (l *RegLater) DropAST() bool {
 		return false
 	}
 	defer l.mu.Unlock()
-	if l.done.Load() || l.drop == nil {
-		return false
-	}
-	l.drop()
-	l.drop = nil
-	return true
+	b := l.body.Load()
+	return b != nil && b.Lazy.DropAST()
 }
 
 // RegReady returns rc, register code compiled already, as a RegLater, or
@@ -1220,21 +1248,50 @@ func (f *Function) RegCode() *RegCode {
 	if l == nil {
 		return nil
 	}
-	return l.code()
+	return l.code(f)
 }
 
-// code is l's code, compiled now if it has not been.
-func (l *RegLater) code() *RegCode {
+// code is l's code, f's, compiled now if it has not been. A caller that
+// finds another goroutine compiling it waits for it, as long as it would
+// have taken to compile it itself.
+func (l *RegLater) code(f *Function) *RegCode {
 	if l.done.Load() {
 		return l.rc
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.done.Load() {
-		l.rc, l.make, l.drop = l.make(), nil, nil
+		b := l.body.Load()
+		l.rc = b.Lazy.Compile(f, b)
+		if b.Apart {
+			f.Locals, f.Constants = b.Locals, b.Constants
+		}
+		l.body.Store(nil)
 		l.done.Store(true)
 	}
 	return l.rc
+}
+
+// Tables is f's locals and constants, for what reads them of a function that
+// may not have been compiled; what has seen its register code reads them in
+// f.
+func (f *Function) Tables() ([]LocalDesc, []Constant) {
+	if l := f.Reg; l != nil && !l.done.Load() {
+		if b := l.body.Load(); b != nil && b.Apart {
+			return b.Locals, b.Constants
+		}
+		// Compiled since: the lock orders this after the Function's
+		// fields were written.
+		l.mu.Lock()
+		defer l.mu.Unlock()
+	}
+	return f.Locals, f.Constants
+}
+
+// Pool is f's constants wherever they are (Tables).
+func (f *Function) Pool() []Constant {
+	_, consts := f.Tables()
+	return consts
 }
 
 // RegCompiled is f's register code where it has been compiled, without

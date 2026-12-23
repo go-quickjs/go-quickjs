@@ -193,8 +193,9 @@ func compile(path, text string, module bool) (prog *ast.Program, fn *bytecode.Fu
 // walk calls visit for fn and every function compiled inside it.
 func walk(fn *bytecode.Function, visit func(*bytecode.Function)) {
 	visit(fn)
-	for i := range fn.Constants {
-		if c := &fn.Constants[i]; c.Kind == bytecode.ConstFunction && c.Fn != nil {
+	consts := fn.Pool()
+	for i := range consts {
+		if c := &consts[i]; c.Kind == bytecode.ConstFunction && c.Fn != nil {
 			walk(c.Fn, visit)
 		}
 	}

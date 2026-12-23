@@ -307,7 +307,10 @@ type Function struct {
 	// LocalCount is the size of the frame's local slice, covering parameters,
 	// declared variables and compiler temporaries.
 	LocalCount int
-	Constants  []Constant
+	// Constants and Locals are nil until the function's register code is
+	// compiled where that is at its first call, and in its Body meanwhile:
+	// Tables gives them wherever they are.
+	Constants []Constant
 	// Names holds the property and variable names referenced by instructions
 	// that take a name operand, kept separate from Constants so that the VM can
 	// pre-intern them all into atoms at load time.

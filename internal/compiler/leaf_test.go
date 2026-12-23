@@ -50,7 +50,7 @@ func TestArrowLeafKinds(t *testing.T) {
 
 // findArrow is the first arrow among fn's nested functions.
 func findArrow(fn *bytecode.Function) *bytecode.Function {
-	for _, c := range fn.Constants {
+	for _, c := range fn.Pool() {
 		if c.Fn == nil {
 			continue
 		}

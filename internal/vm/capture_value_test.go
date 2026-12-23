@@ -347,15 +347,15 @@ func TestCaptureByValueMarks(t *testing.T) {
 			if fn.CapturesByValue != (n != 0) {
 				t.Errorf("%s: %s CapturesByValue %v with %d by value", tt.name, fn.Name, fn.CapturesByValue, n)
 			}
-			for _, c := range fn.Constants {
+			for _, c := range fn.Pool() {
 				if c.Fn != nil {
 					walk(c.Fn)
 				}
 			}
 		}
-		for _, c := range fn.Constants {
+		for _, c := range fn.Pool() {
 			if c.Fn != nil && c.Fn.Name == "mk" {
-				for _, k := range c.Fn.Constants {
+				for _, k := range c.Fn.Pool() {
 					if k.Fn != nil {
 						walk(k.Fn)
 					}

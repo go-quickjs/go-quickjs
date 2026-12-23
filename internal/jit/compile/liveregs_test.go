@@ -214,7 +214,7 @@ func TestLiveRegsMatchesDense(t *testing.T) {
 					}
 				}
 			}
-			for _, c := range fn.Constants {
+			for _, c := range fn.Pool() {
 				if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 					walk(c.Fn)
 				}

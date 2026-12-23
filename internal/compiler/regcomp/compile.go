@@ -48,10 +48,10 @@ var (
 // Later is lit's register code -- lit's, whose tables the walk made in fn
 // and whose identifiers' resolution is rec -- compiled when it is first
 // asked for (bytecode.Function.RegCode), or nil where fn's kind
-// refuses it at once. The record and the AST are kept until then. The
-// code compiled so adds nothing to fn, whose tables are shared by the
-// runtimes running it by then: its names, constants and sites are the
-// RegCode's (RegCode.Names).
+// refuses it at once. The record, the AST and fn's locals and constants are
+// kept until then in a body (later). The code compiled so adds nothing to
+// fn's tables, which are shared by the runtimes running it by then: its
+// names, constants and sites are the RegCode's (RegCode.Names).
 //
 // Where the function's text can be parsed again (src, reparseable), the
 // AST is let go of at DropAST, and the text is parsed again at the first
@@ -61,50 +61,116 @@ func Later(lit *ast.FuncLit, fn *bytecode.Function, rec *Record, src Source) *by
 		Refuse(fn, w)
 		return nil
 	}
-	st := &laterAST{lit: lit}
-	make := func() *bytecode.RegCode {
-		lit := st.lit
-		if lit == nil {
-			if lit = reparse(fn, src); lit == nil {
-				Refuse(fn, "its text, parsed again")
-				return nil
-			}
-		}
-		sc := getScratch()
-		defer putScratch(sc)
-		// The view is the scratch's, which nothing compiled keeps.
-		sc.view = *fn
-		view := &sc.view
-		// Its names and constants, which the code's additions grow, in the
-		// scratch's: what the code is given is a copy of them where it
-		// added to them, and fn's own where it did not.
-		sc.viewNames = append(sc.viewNames[:0], fn.Names...)
-		sc.viewConsts = append(sc.viewConsts[:0], fn.Constants...)
-		view.Names, view.Constants = sc.viewNames, sc.viewConsts
-		rc := compile(lit, view, rec, fn, sc)
-		if rc != nil {
-			// Never nil, which says the code was compiled with its
-			// function (RegCode.Names). The code only appends to its view's
-			// tables, so a table of fn's length is fn's: shared, at no more
-			// capacity than its length, so that what appends to it copies it.
-			rc.Names = sharedOrCopy(fn.Names, view.Names, emptyNames)
-			rc.Constants = sharedOrCopy(fn.Constants, view.Constants, emptyConsts)
-			rc.PropSites = view.PropSites
-		}
-		sc.viewNames, sc.viewConsts = view.Names, view.Constants
-		return rc
+	x := &later{lit: lit, rec: rec, opts: optsOf(src.Opts)}
+	x.body.Lazy = x
+	l := bytecode.NewRegLaterBody(&x.body)
+	if fn.Debug == nil {
+		x.body.Locals, x.body.Constants, x.body.Apart = fn.Locals, fn.Constants, true
+		fn.Locals, fn.Constants = nil, nil
 	}
 	if !reparseable(lit, fn, src) || rec.keepsAST() {
-		return bytecode.NewRegLater(make)
+		return l
 	}
-	l := bytecode.NewRegLaterDropping(make, func() { st.lit, st.group = nil, nil })
+	x.reparse = true
 	if ReparseAlways {
 		l.DropAST()
 	} else if src.Group != nil {
-		st.group = src.Group
+		x.group = src.Group
 		src.Group.laters = append(src.Group.laters, l)
 	}
 	return l
+}
+
+// later is a function's body, and what compiles it at its first call: one
+// object, as a program has one for each of its functions that has not been
+// called, most of them.
+type later struct {
+	body bytecode.Body
+	// lit is the function's AST, nil once let go of, where reparse says its
+	// text can be parsed again (DropAST).
+	lit *ast.FuncLit
+	// group is the compile's functions whose ASTs are let go of together
+	// (AgeASTs), which each keeps until then.
+	group   *ASTGroup
+	rec     *Record
+	opts    reparseOpts
+	reparse bool
+}
+
+// reparseOpts is what a function's text is parsed again under
+// (ast.FunctionOptions, but for its Skip).
+type reparseOpts uint8
+
+const (
+	optStrict reparseOpts = 1 << iota
+	optModule
+	optNodeQuirks
+	optAwait
+	optYield
+)
+
+func optsOf(o ast.FunctionOptions) reparseOpts {
+	var x reparseOpts
+	for i, on := range [...]bool{o.Strict, o.Module, o.NodeQuirks, o.Await, o.Yield} {
+		if on {
+			x |= 1 << i
+		}
+	}
+	return x
+}
+
+func (x reparseOpts) options() ast.FunctionOptions {
+	return ast.FunctionOptions{Strict: x&optStrict != 0, Module: x&optModule != 0, NodeQuirks: x&optNodeQuirks != 0, Await: x&optAwait != 0, Yield: x&optYield != 0}
+}
+
+// DropAST lets go of x's AST, where its text can be parsed again.
+func (x *later) DropAST() bool {
+	if !x.reparse || x.lit == nil {
+		return false
+	}
+	x.lit, x.group = nil, nil
+	return true
+}
+
+// KeepAST has x keep its AST until it is compiled.
+func (x *later) KeepAST() { x.reparse = false }
+
+// Compile is fn's register code, of body b, x's.
+func (x *later) Compile(fn *bytecode.Function, b *bytecode.Body) *bytecode.RegCode {
+	names, consts, locals := fn.Names, fn.Constants, fn.Locals
+	if b.Apart {
+		consts, locals = b.Constants, b.Locals
+	}
+	lit := x.lit
+	if lit == nil {
+		if lit = reparse(fn, consts, x.opts.options()); lit == nil {
+			Refuse(fn, "its text, parsed again")
+			return nil
+		}
+	}
+	sc := getScratch()
+	defer putScratch(sc)
+	// The view is the scratch's, which nothing compiled keeps.
+	sc.view = *fn
+	view := &sc.view
+	// Its names and constants, which the code's additions grow, in the
+	// scratch's: what the code is given is a copy of them where it
+	// added to them, and fn's own where it did not.
+	sc.viewNames = append(sc.viewNames[:0], names...)
+	sc.viewConsts = append(sc.viewConsts[:0], consts...)
+	view.Names, view.Constants, view.Locals = sc.viewNames, sc.viewConsts, locals
+	rc := compile(lit, view, x.rec, fn, sc)
+	if rc != nil {
+		// Never nil, which says the code was compiled with its
+		// function (RegCode.Names). The code only appends to its view's
+		// tables, so a table of fn's length is fn's: shared, at no more
+		// capacity than its length, so that what appends to it copies it.
+		rc.Names = sharedOrCopy(names, view.Names, emptyNames)
+		rc.Constants = sharedOrCopy(consts, view.Constants, emptyConsts)
+		rc.PropSites = view.PropSites
+	}
+	sc.viewNames, sc.viewConsts = view.Names, view.Constants
+	return rc
 }
 
 // sharedOrCopy is the table the register code is given of fn's table own,
@@ -121,11 +187,11 @@ func sharedOrCopy[T any](own, view, empty []T) []T {
 }
 
 // appendSkips appends to skip the spans of the function declarations and
-// expressions and arrows written in fn, and in the other functions written
-// in it (methods, accessors, constructors), whose text a parse of fn's
-// text gives.
-func appendSkips(skip []ast.Span, fn *bytecode.Function) []ast.Span {
-	for _, c := range fn.Constants {
+// expressions and arrows consts makes, a function's constants, and of those
+// written in the other functions it makes (methods, accessors,
+// constructors), whose text a parse of the function's text gives.
+func appendSkips(skip []ast.Span, consts []bytecode.Constant) []ast.Span {
+	for _, c := range consts {
 		if c.Kind != bytecode.ConstFunction || c.Fn == nil {
 			continue
 		}
@@ -133,18 +199,11 @@ func appendSkips(skip []ast.Span, fn *bytecode.Function) []ast.Span {
 		case bytecode.KindNormal, bytecode.KindArrow:
 			skip = append(skip, ast.Span{Start: c.Fn.Start, End: c.Fn.Start + int32(len(c.Fn.Text))})
 		default:
-			skip = appendSkips(skip, c.Fn)
+			inner := c.Fn.Pool()
+			skip = appendSkips(skip, inner)
 		}
 	}
 	return skip
-}
-
-// laterAST is the AST Later's code is compiled from, nil once let go of,
-// and the group of the compile's functions it is let go of with
-// (AgeASTs), which the function keeps until then.
-type laterAST struct {
-	lit   *ast.FuncLit
-	group *ASTGroup
 }
 
 // ReparseAlways, a tool's switch (compilediff -reparse), has every function
@@ -176,18 +235,18 @@ func reparseable(lit *ast.FuncLit, fn *bytecode.Function, src Source) bool {
 	return src.Text[lit.Start:lit.End] == fn.Text && int(fn.Start) == lit.Start
 }
 
-// reparse parses fn's text again, nil where it cannot. The functions
+// reparse parses the text of fn, whose constants are consts, again, nil
+// where it cannot. The functions
 // written in it are compiled already, and their bodies are not parsed
 // (ast.FunctionOptions.Skip): the code compiled here makes their
 // closures and reads nothing else of them.
-func reparse(fn *bytecode.Function, src Source) *ast.FuncLit {
-	opts := src.Opts
-	opts.Skip = appendSkips(make([]ast.Span, 0, 8), fn)
+func reparse(fn *bytecode.Function, consts []bytecode.Constant, opts ast.FunctionOptions) *ast.FuncLit {
+	opts.Skip = appendSkips(make([]ast.Span, 0, 8), consts)
 	slices.SortFunc(opts.Skip, func(a, b ast.Span) int { return int(a.Start) - int(b.Start) })
 	if ast.ParseFunction == nil {
 		return nil
 	}
-	lit, err := ast.ParseFunction(src.Text, int(fn.Start), int(fn.Start)+len(fn.Text), opts)
+	lit, err := ast.ParseFunction(fn.Script.Text(), int(fn.Start), int(fn.Start)+len(fn.Text), opts)
 	if err != nil {
 		return nil
 	}

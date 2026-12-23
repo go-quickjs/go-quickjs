@@ -248,7 +248,7 @@ func lowered(t *testing.T, src string) []*ir.Program {
 	var out []*ir.Program
 	var walk func(fn *bytecode.Function)
 	walk = func(fn *bytecode.Function) {
-		for _, c := range fn.Constants {
+		for _, c := range fn.Pool() {
 			if c.Kind != bytecode.ConstFunction {
 				continue
 			}

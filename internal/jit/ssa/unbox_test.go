@@ -400,7 +400,7 @@ func TestBuildLoadsCapturedBindingsWhereRead(t *testing.T) {
 	src.WriteString("return s}}")
 	outer := compiledFunctionForTest(t, src.String())
 	var fn *bytecode.Function
-	for _, c := range outer.Constants {
+	for _, c := range outer.Pool() {
 		if c.Kind == bytecode.ConstFunction {
 			fn = c.Fn
 		}
@@ -464,7 +464,7 @@ func TestBuildEntriesLeaveCapturedBindingsInCells(t *testing.T) {
 	src.WriteString("return s}}")
 	outer := compiledFunctionForTest(t, src.String())
 	var fn *bytecode.Function
-	for _, c := range outer.Constants {
+	for _, c := range outer.Pool() {
 		if c.Kind == bytecode.ConstFunction {
 			fn = c.Fn
 		}
@@ -646,7 +646,7 @@ func TestRematerializeUpvaluesAsksTheSweep(t *testing.T) {
 	} {
 		outer := compiledFunctionForTest(t, c.src)
 		var fn *bytecode.Function
-		for _, k := range outer.Constants {
+		for _, k := range outer.Pool() {
 			if k.Kind == bytecode.ConstFunction {
 				fn = k.Fn
 			}

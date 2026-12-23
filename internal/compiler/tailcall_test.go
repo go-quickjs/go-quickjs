@@ -54,7 +54,7 @@ func TestHasTailCall(t *testing.T) {
 
 // findNamed finds the function of the given name compiled within fn.
 func findNamed(fn *bytecode.Function, name string) *bytecode.Function {
-	for _, c := range fn.Constants {
+	for _, c := range fn.Pool() {
 		if c.Fn == nil {
 			continue
 		}

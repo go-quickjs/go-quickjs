@@ -72,7 +72,7 @@ func TestDebugScopesCaptureWhatIsUsed(t *testing.T) {
 // constFunctions are the functions fn's constants hold, in order.
 func constFunctions(fn *bytecode.Function) []*bytecode.Function {
 	var out []*bytecode.Function
-	for _, c := range fn.Constants {
+	for _, c := range fn.Pool() {
 		if c.Kind == bytecode.ConstFunction && c.Fn != nil {
 			out = append(out, c.Fn)
 		}
