@@ -12,8 +12,12 @@
 # loop, a line each. The builder chooses as it builds, once a loop's own
 # blocks are; these are what only Optimize knows then. The list only
 # shrinks: a loop that no longer differs fails the test until its line is
-# taken off. It judges guards alone: what else a loop does at a turn that
-# its copy would do once is not seen here. The classes:
+# taken off, and one listed under a class the test does not find it of fails
+# too. first-turn's lines alone came in after: a branch of a known condition
+# has gone the one way since (ssa's foldBranch), which made the copies these
+# loops are judged by better, and left the loops, not peeled before either,
+# the code they had. The list judges guards alone: what else a loop does at a
+# turn that its copy would do once is not seen here. The classes:
 #
 # peeled, a guard of an invariant on every turn, which the copy's does not
 # take out, by what Optimize takes it out for:
@@ -41,6 +45,14 @@
 #                    the loop, peeled or not: no check leaves, but the
 #                    finding of its cell;
 #   inlined-argument a guard in a callee inlined, of a value passed to it;
+#   first-turn       a guard on the ways of a branch, or past one, which the
+#                    builder sees on no way that every turn takes, where the
+#                    copy's branch is known by what the loop is entered with
+#                    (a counter at 0): the way it takes guards before the
+#                    loop. Found by a build whose copy asks what it knows
+#                    (jitPeelFirstTurns), which takes none of the guards
+#                    out. The builder chooses before the first turn is
+#                    built: open (docs/jit-design.md);
 #   comparison       x === y of two values from before the loop, which the
 #                    builder, looking at guards of one operand, does not
 #                    see: open (docs/jit-design.md);
@@ -65,19 +77,22 @@ webtooling kind-known peeled cli.js:642586:collapse, the loop at 158
 webtooling kind-known peeled cli.js:642586:collapse, the loop at 190
 webtooling phi peeled cli.js:83865:_getTarget, the loop at 327
 webtooling address missed cli.js:116518:skipLineComment, the loop at 34
+webtooling first-turn missed cli.js:119993:parseSwitchStatement, the loop at 33
 webtooling address missed cli.js:157445:skipLineComment, the loop at 27
+webtooling first-turn missed cli.js:170346:(anonymous), the loop at 33
 webtooling address missed cli.js:170346:(anonymous), the loop at 38
 webtooling memory missed cli.js:213012:isType, the loop at 35
 webtooling memory missed cli.js:29765:(anonymous), the loop at 170
 webtooling memory missed cli.js:307775:wrapWithStateOrWrapper, the loop at 3
+webtooling first-turn missed cli.js:338851:(anonymous), the loop at 5
 webtooling address missed cli.js:370233:Lexer, the loop at 82
-webtooling excused missed cli.js:370860:scanNumericLiteral, the loop at 139
 webtooling memory missed cli.js:405697:setupTrackedPropertyAccessors, the loop at 1
-webtooling excused missed cli.js:638763:read_name, the loop at 7
 webtooling address missed cli.js:68346:skipLineComment, the loop at 34
 webtooling memory missed cli.js:83538:_emitObjectProperties, the loop at 18
 webtooling memory missed cli.js:83538:_emitObjectProperties, the loop at 67
 webtooling memory missed cli.js:84335:_serializeValueFunction, the loop at 97
+turns first-turn missed turns.js:2:known, the loop at 5
+turns comparison missed turns.js:3:same, the loop at 4
 octane/zlib phi peeled <eval>:1:a1, the loop at 4325
 octane/zlib phi peeled <eval>:1:a1, the loop at 4691
 octane/zlib phi peeled <eval>:1:a1, the loop at 6001
@@ -103,14 +118,15 @@ octane/mandreel repeated peeled mandreel.js:113112:__v_printf, the loop at 964
 octane/mandreel phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 1519
 octane/mandreel phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 3948
 octane/mandreel phi peeled mandreel.js:11372:_ZN13BenchmarkDemo11initPhysicsEv, the loop at 957
-octane/mandreel repeated peeled mandreel.js:115722:__mandreel_internal_init, the loop at 454
-octane/mandreel repeated peeled mandreel.js:115722:__mandreel_internal_init, the loop at 486
 octane/mandreel repeated peeled mandreel.js:24813:_ZN28btHashedOverlappingPairCache10growTablesEv, the loop at 294
 octane/mandreel repeated peeled mandreel.js:24813:_ZN28btHashedOverlappingPairCache10growTablesEv, the loop at 312
 octane/mandreel memory missed mandreel.js:39090:_ZN16btCollisionWorld18addCollisionObjectEP17btCollisionObjectss, the loop at 22
+octane/gbemu first-turn missed gbemu-part2.js:4447:(anonymous), the loop at 3
+octane/gbemu first-turn missed gbemu-part2.js:5982:(anonymous), the loop at 3
 octane/deltablue inlined-argument missed deltablue.js:834:projectionTest, the loop at 18
 octane/crypto phi peeled crypto.js:1098:bnModPow, the loop at 174
 octane/crypto excused missed crypto.js:1477:pkcs1pad2, the loop at 38
+octane/crypto first-turn missed crypto.js:203:bnpFromString, the loop at 36
 octane/box2d memory missed box2d.js:257:(anonymous), the loop at 412
 octane/box2d comparison missed box2d.js:59:(anonymous), the loop at 155
 octane phi peeled <eval>:1:a1, the loop at 4325
@@ -138,7 +154,10 @@ octane phi peeled typescript-compiler.js:14395:(anonymous), the loop at 12
 octane memory missed box2d.js:257:(anonymous), the loop at 412
 octane comparison missed box2d.js:59:(anonymous), the loop at 155
 octane excused missed crypto.js:1477:pkcs1pad2, the loop at 38
+octane first-turn missed crypto.js:203:bnpFromString, the loop at 36
 octane inlined-argument missed deltablue.js:834:projectionTest, the loop at 18
+octane first-turn missed gbemu-part2.js:4447:(anonymous), the loop at 3
+octane first-turn missed gbemu-part2.js:5982:(anonymous), the loop at 3
 octane address missed pdfjs.js:16752:decodeCharString, the loop at 31
 octane memory missed typescript-compiler.js:4989:(anonymous), the loop at 11
 micro phi peeled micro.js:6701:extra_carried_loops, the loop at 104

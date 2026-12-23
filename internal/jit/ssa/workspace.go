@@ -34,7 +34,13 @@ type Workspace struct {
 	CheckLearned bool
 	// Peel, for a test, says which loops the builds made in it peel
 	// (PeelMode): those peelable takes unless it says otherwise.
-	Peel           PeelMode
+	Peel PeelMode
+	// AskFirst, for a test, with PeelAll, names a loop whose peeled
+	// iteration asks each condition the build knows there (knownBool), as
+	// the loop does, whose turns know no more of what it changes than its
+	// header: what peeling takes out of the loop without it and not with it
+	// goes because the way into the loop decides a branch of its first turn.
+	AskFirst       *PeelLoop
 	values         arena.Arena[Value]
 	refs           arena.Arena[*Value]
 	states         arena.Arena[FrameState]

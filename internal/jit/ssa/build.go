@@ -4729,9 +4729,12 @@ func (b *builder) scratchUsed() {
 		clear(b.peels[:cap(b.peels)])
 		sc.peels = b.peels[:0]
 	}
+	if cap(b.dropped) != 0 {
+		sc.peelDropped = b.dropped[:0]
+	}
 	if len(b.peels) != 0 {
 		sc.peelIn, sc.peelFirst, sc.peelPos, sc.peelIdom = b.peelIn[:0], b.peelFirst[:0], b.peelPos[:0], b.peelIdom[:0]
-		sc.peelStack, sc.peelDropped, sc.peelKeys = b.peelStack[:0], b.dropped[:0], b.peelKeys[:0]
+		sc.peelStack, sc.peelKeys = b.peelStack[:0], b.peelKeys[:0]
 		clear(b.peelDom[:cap(b.peelDom)])
 		sc.peelDom, sc.peelSeen = b.peelDom[:0], b.peelSeen[:0]
 		clear(b.peelOuter[:cap(b.peelOuter)])
@@ -4858,7 +4861,16 @@ type builder struct {
 	peelIn, peelFirst, peelPos []int32
 	peelIdom                   []int32
 	dropped                    []bool
-	peelOrder                  []*Block
+	// literals are knownBool's operands that are literals; foldWork is
+	// reached's list, kept for the next, and reorder says the blocks'
+	// order is no longer one (reached).
+	literals  [2]Value
+	foldWork  []*Block
+	reorder   bool
+	peelOrder []*Block
+	// askFirst is the loop of Workspace's AskFirst, once its own blocks are
+	// filled (asksFirst).
+	askFirst *peeledLoop
 	// peelWork, peelStack and peelLatches are the walks' lists
 	// (peelRegions, peelGuard), peelKeys the classes a loop's writes
 	// kill (loopKills), and peelOuter what unwrittenIn found of the loops
@@ -5819,6 +5831,9 @@ type frame struct {
 	depth       int
 	inlined     map[int]*frame
 	copyInlined map[int]*frame
+	// unreached says no edge reaches its call, whose block a branch of a
+	// known condition took out (leaveUnreached): it is no part of the function.
+	unreached bool
 	// receiver is an inlined construction's object, its result, and keep
 	// the cell it is kept in, taken when the inlining was decided.
 	receiver *Value
@@ -7182,7 +7197,7 @@ func (b *builder) closureFrames() []*frame {
 	walk = func(at map[int]*frame) {
 		for _, pc := range sortedKeysInto(at, b.f.ints(len(at))[:0]) {
 			fr := at[pc]
-			if fr.given {
+			if fr.given && !fr.unreached {
 				out = append(out, fr)
 			}
 			walk(fr.inlined)
@@ -8376,6 +8391,9 @@ func (b *builder) inlineBlocks(fr *frame, from, to *Block) {
 	b.next = nil
 	b.filled[from.ID] = true
 	for _, blk := range order {
+		if b.peelDropped(blk) || !b.reached(blk) {
+			continue
+		}
 		b.trySeal(blk)
 		mark := len(b.splits)
 		b.enter(b.frameAt(blk))
@@ -11083,6 +11101,7 @@ func (b *builder) translate() {
 	// A loop planned peeled has its own blocks filled before its copy's,
 	// which translate meets first, and its copy dropped if they have no
 	// guard for it to take out (decidePeel).
+	b.dropped = sc.peelDropped[:0]
 	b.peelRegions(seen)
 	for i, blk := range order {
 		if b.filled[blk.ID] || b.peelDropped(blk) {
@@ -11094,6 +11113,9 @@ func (b *builder) translate() {
 				continue
 			}
 		}
+		if !b.reached(blk) {
+			continue
+		}
 		b.fillOne(blk)
 		b.splits = b.splits[:0]
 	}
@@ -11102,16 +11124,7 @@ func (b *builder) translate() {
 			b.seal(blk)
 		}
 	}
-	if len(b.dropped) != 0 {
-		kept := b.f.Blocks[:0]
-		for _, blk := range b.f.Blocks {
-			if !b.peelDropped(blk) {
-				kept = append(kept, blk)
-			}
-		}
-		clear(b.f.Blocks[len(kept):])
-		b.f.Blocks = kept
-	}
+	b.leaveUnreached()
 	// The function's own loops whose copy stayed (Func's Peeled).
 	for i := range b.peels {
 		if pl := &b.peels[i]; pl.fr == b.root && !b.peelDropped(pl.first) {
@@ -12539,6 +12552,10 @@ func (b *builder) instruction(blk *Block, pc int) {
 		b.assign(n+1, blk, x)
 		b.assign(n+2, blk, y)
 	case ir.Binary:
+		if t, ok := b.knownBool(blk, &in); ok {
+			b.assign(in.Dest, blk, b.boolean(blk, t))
+			break
+		}
 		if c := b.equality(blk, in, operand, gd); c != nil {
 			b.assign(in.Dest, blk, boxB(c))
 			break
@@ -12611,6 +12628,10 @@ func (b *builder) instruction(blk *Block, pc int) {
 		b.assign(in.Dest, blk, b.binary(blk, in.Operator, x, y, boxF, boxB))
 	case ir.Unary:
 		if in.Operator == ir.Not {
+			if t, ok := b.knownBool(blk, &in); ok {
+				b.assign(in.Dest, blk, b.boolean(blk, t))
+				break
+			}
 			t := gd.guard(OpTruth, Bool, ir.GuardExit, operand(in.Left))
 			b.assign(in.Dest, blk, boxB(f.newValue(blk, OpNot, Bool, t)))
 			break
@@ -12663,6 +12684,9 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.assign(in.Extra, blk, v)
 		}
 	case ir.Branch:
+		if t, ok := b.knownBool(blk, &in); ok && b.foldBranch(blk, t) {
+			break
+		}
 		var c *Value
 		if in.Whole && b.wholeAt(pc) {
 			x, y := operand(in.Left), operand(in.Right)
@@ -13812,6 +13836,10 @@ func (b *builder) instruction(blk *Block, pc int) {
 		w := gd.guard(OpPropWrite, None, ir.HostExit, object, operand(in.Right))
 		w.Key, b.f.cache(w).Add = add.Key, add
 	case ir.TypeTest:
+		if t, ok := b.knownBool(blk, &in); ok {
+			b.assign(in.Dest, blk, b.boolean(blk, t))
+			break
+		}
 		v := gd.guard(OpTypeIs, Bool, ir.HostExit, operand(in.Left))
 		v.Index = int(in.Key)
 		if !in.When {

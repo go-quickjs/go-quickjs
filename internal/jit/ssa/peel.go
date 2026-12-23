@@ -801,7 +801,7 @@ func (b *builder) peelRegions(seen []bool) {
 	// The tables, the compile's scratch's, given back by scratchUsed.
 	sc := b.f.scr()
 	b.peelIn, b.peelFirst, b.peelPos, b.peelIdom = sc.peelIn[:0], sc.peelFirst[:0], sc.peelPos[:0], sc.peelIdom[:0]
-	b.peelOrder, b.peelWork, b.peelLatches, b.dropped = sc.peelOrder[:0], sc.peelWork[:0], sc.peelLatches[:0], sc.peelDropped[:0]
+	b.peelOrder, b.peelWork, b.peelLatches = sc.peelOrder[:0], sc.peelWork[:0], sc.peelLatches[:0]
 	b.peelStack, b.peelKeys, b.peelOuter = sc.peelStack[:0], sc.peelKeys[:0], sc.peelOuter[:0]
 	b.peelDom, b.peelSeen, b.peelStamp = sc.peelDom[:0], sc.peelSeen[:0], 0
 	work := b.peelWork
@@ -846,6 +846,19 @@ func (b *builder) peelRegions(seen []bool) {
 	b.peelWork = work[:0]
 }
 
+// asksFirst reports whether blk is of the peeled iteration of the loop a test
+// has ask what it knows (Workspace's AskFirst), the callees inlined in it
+// among it.
+func (b *builder) asksFirst(blk *Block) bool {
+	pl := b.askFirst
+	for fr := b.frameAt(blk); fr != pl.fr; fr = fr.parent {
+		if blk = fr.callBlock; blk == nil {
+			return false
+		}
+	}
+	return b.roleOf(blk) == roleCopy && blk.PC >= pl.pc && blk.PC <= pl.end
+}
+
 // peelOf is one past the index of the loop planned peeled whose own
 // blocks blk is of, or 0.
 func (b *builder) peelOf(blk *Block) int32 {
@@ -855,7 +868,8 @@ func (b *builder) peelOf(blk *Block) int32 {
 	return 0
 }
 
-// peelDropped reports whether blk is of a copy dropped (unpeel).
+// peelDropped reports whether blk is of a copy dropped (unpeel), or is
+// reached by no edge (reached).
 func (b *builder) peelDropped(blk *Block) bool {
 	return blk.ID < len(b.dropped) && b.dropped[blk.ID]
 }
@@ -873,7 +887,7 @@ func (b *builder) decidePeel(k int, rest []*Block) {
 	pl := &b.peels[k]
 	mark := int32(k + 1)
 	for _, blk := range rest {
-		if b.peelOf(blk) == mark && !b.filled[blk.ID] {
+		if b.peelOf(blk) == mark && !b.filled[blk.ID] && !b.peelDropped(blk) && b.reached(blk) {
 			b.fillOne(blk)
 			b.splits = b.splits[:0]
 		}
@@ -889,6 +903,9 @@ func (b *builder) decidePeel(k int, rest []*Block) {
 			v.Before, v.Repeats, v.Proved = before.Op, repeats, proved
 		}
 		b.f.PeelVerdicts = append(b.f.PeelVerdicts, v)
+		if w.AskFirst != nil && v.Loop() == *w.AskFirst {
+			b.askFirst = pl
+		}
 		return
 	}
 	if g == nil {
@@ -1914,13 +1931,7 @@ func (b *builder) unpeel(pl *peeledLoop) {
 	}
 	h.Preds, h.Backedge = preds, back
 	first.Preds = nil
-	drop := func(x *Block) {
-		for len(b.dropped) <= x.ID {
-			b.dropped = append(b.dropped, false)
-		}
-		b.dropped[x.ID] = true
-	}
-	drop(first)
+	b.drop(first)
 	work := append(b.peelOrder[:0], first)
 	for len(work) > 0 {
 		x := work[len(work)-1]
@@ -1938,7 +1949,7 @@ func (b *builder) unpeel(pl *peeledLoop) {
 			}
 			s.Preds, s.Backedge = keep, kb
 			if len(s.Preds) == 0 {
-				drop(s)
+				b.drop(s)
 				work = append(work, s)
 			}
 		}

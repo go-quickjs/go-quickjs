@@ -508,6 +508,43 @@ operator takes the boolean as its number natively (`Instruction`'s
 began a block at their end, and Emscripten's `(a < b) | (c < d)`
 deoptimized at the `|`.
 
+**A branch of a known condition.** Where the build finds a branch's
+condition, a negation, a comparison or a `typeof` test known
+(`ssa/known.go`), it goes the one way: the edge not taken is cut and what
+only it reaches is not built (`foldBranch`, `reached`), so that where the
+ways meet a variable is the taken way's value and no phi. Known are
+constants and what is boxed from one, an inlined construction's receiver
+and its `new.target`, both objects, and a phi whose operands all answer
+alike; a phi of a loop's header, whose way around is not built yet, is not.
+It is inlined callees that have such branches: a parameter not given
+(`b === undefined`), an argument given as a constant, a parent that returns
+nothing in
+`Parent.call(this, x) || this`, or that with
+`_possibleConstructorReturn(this, ...)` around it, after which the
+constructor's variable is the receiver again and not a phi of it and the
+parent's result. A loop's test before its first turn that lets it in is
+kept: nothing is left out with it, and a loop that follows would find its
+guards made on every way to it and not be peeled, losing the loads its copy
+takes out. A peeled loop's own blocks are filled before its copy: where the
+copy never goes on to them, their header has its own way around as its one
+predecessor, and they are dropped there, with the edges out of them
+(`leaveLoop`), so that no read past the loop asks a slot of them, around and
+around. Any other block filled before its entry was found cut is taken out
+once all are filled (`leaveUnreached`).
+
+What is boxed from a number is neither undefined nor null, and `a[i] ===
+undefined`, `a[i] == null` or `typeof a[i]` of an element read for its number
+folds by that. The read is what makes it so: it leaves native code for
+anything but a number (mir's `elemread`: the index in range, the element's
+bits a number's), a hole, an element of another kind and a read past the end
+included, so that the value past it is a number whatever the array holds
+since. A read whose array has given another kind of value is a load of the
+element's cell and nothing is known of it, nor of an element Go reads, of a
+parameter, of a slot of the frame. Code entered at a loop builds nothing
+before it and takes its slots from the frame: a condition asked there before
+the loop is not folded in it, as the frame may come from the way the first
+build cut (`TestJITFoldsElementReads`, `TestJITFoldsNotWhereALoopIsEntered`).
+
 **What a call writes.** A register call, and an instruction Go runs whole,
 writes its result to a register, not to the operand stack: the choice of
 the element reads made as numbers (`selectNumericProperties`), backward
@@ -2728,7 +2765,8 @@ function a corpus compiled built with every loop peeled and with none,
 optimized, and the guards of invariants one has that the other does not
 -- with a list of the loops that differ (internal/vm's
 `testdata/jit_peel_residue.txt`), which only shrinks, each by its cause
-as the builder's verdict has it (`PeelVerdict`). Peeled for nothing: for
+as the builder's verdict has it (`PeelVerdict`); the test finds the cause of
+each itself, and fails on one listed under another. Peeled for nothing: for
 a guard one repeats that is made before, past where the builder looks;
 for a kind a guard of another op proves; for a guard of an object made
 before the loop; for an unboxing of a phi of numbers, which only Optimize
@@ -2736,9 +2774,13 @@ sees once the loops around are built. Missed: a guard that reads memory
 (a length, an element, a property's cell of a site of many shapes); a
 property's cell whose object's shape is known at the loop either way,
 where the finding of the cell leaves and no check; a guard in a callee
-inlined of a value passed to it; a comparison of two invariants; and a
-guard the builder takes to go without a copy that stays, of a constant or
-of an object kept made. The last two are open (docs/jit-design.md). Every
+inlined of a value passed to it; a guard behind a branch whose way the
+first turn alone knows, by what the loop is entered with (a counter at 0),
+which the test finds by a build whose copy asks that branch (Workspace's
+`AskFirst`) and so keeps the guard on each of its ways; a comparison of two
+invariants; and a guard the builder takes to go without a copy that stays,
+of a constant or of an object kept made. The last three are open
+(docs/jit-design.md). Every
 run judges the same functions: the test's runtime asks for a function by
 its own count alone and refuses each compile once noted (`noteOnly`), its
 scripts read a clock that steps at each look, and it collects between

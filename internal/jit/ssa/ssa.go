@@ -1651,6 +1651,9 @@ type Func struct {
 	// by what it may inline: a refused one asked again at no fewer slots,
 	// no shallower and with no less spent is not planned (inlineRefused).
 	InlinePlans int
+	// Folded are the branches the build made of a known condition
+	// (foldBranch).
+	Folded int
 	// HostsLeft are the PCs of the function's own host operations (ir.Host)
 	// the code leaves to Go -- at an exit, or a call Go makes from native
 	// code (GoCall) -- none it makes natively, nor a call it makes or

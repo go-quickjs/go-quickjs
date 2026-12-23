@@ -7446,9 +7446,15 @@ and may go before it; the projection counts it after.
       `TestJITPeelsWhereAGuardLeaves` holds it to a build of each loop
       peeled against one of none, with the loops that differ listed by
       cause (internal/vm's `testdata/jit_peel_residue.txt`, which only
-      shrinks): 6 of the micro-benchmarks' 564 loops, 29 of Octane's 674
-      and 24 of Web Tooling's 1,513, most of them an unboxing of a phi
-      of numbers that Optimize finds once the loops around are built. An
+      shrinks): 9 of the micro-benchmarks' 692 loops, 31 of Octane's 671
+      and 30 of Web Tooling's 1,514, most of them an unboxing of a phi
+      of numbers that Optimize finds once the loops around are built.
+      Open: the loops whose guards lie behind a branch that the first turn
+      knows (the list's first-turn, three of Octane's and three of Web
+      Tooling's), as `if (sh == 0)` of a sh that is 0 before the loop:
+      peeled, the copy goes the one way and takes the guard on it out, but
+      the builder chooses before it builds the copy. The conditions known
+      on the loop's entry edge would have to be asked first. An
       outer loop's phi whose slot
       no instruction of the outer loop may write is decided as the
       value on the way into that loop (ssa's `beforeLoops`), a phi of

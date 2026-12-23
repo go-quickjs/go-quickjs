@@ -35,8 +35,8 @@ import (
 // jitPeelResidue's list, where only Optimize knows what the choice needs,
 // each listed by its corpus, the way it differs and why (the list's
 // header). The test fails on a loop that differs and is not listed, either
-// way, and on one listed that no longer differs, so that the list only
-// shrinks; QUICKJS_JIT_PEEL_RESIDUE=update writes a corpus's entries
+// way, on one listed that no longer differs, so that the list only shrinks,
+// and on one listed under another class than it finds; QUICKJS_JIT_PEEL_RESIDUE=update writes a corpus's entries
 // anew, each classed by why Optimize needs no copy for it or what the
 // builder does not see, for a review of each class. A run of a corpus
 // judges the same functions as every other (jitPeelRun). The corpus is the
@@ -54,6 +54,27 @@ func TestJITPeelsWhereAGuardLeaves(t *testing.T) {
 	}
 	src, _ := microSuiteSrc(t)
 	jitPeelContract(t, "micro", jitPeelFirst, nil, [][2]string{{"micro.js", src}})
+}
+
+// TestJITPeelsWhereAGuardLeavesFirstTurn is TestJITPeelsWhereAGuardLeaves's
+// rule for two loops not peeled of which peeling takes guards out, told
+// apart by why: each way of a branch guards o, and the first turn's way is
+// known, so that the copy's guard is on every way to the loop
+// (jitPeelFirstTurns); and x === y, asked at every turn, whatever the first
+// turn knows.
+func TestJITPeelsWhereAGuardLeavesFirstTurn(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	if jitStressDefault != (jitStressConfig{}) {
+		t.Skip("the list is of the default runtime's feedback, not QJS_JIT_STRESS's")
+	}
+	jitPeelContract(t, "turns", jitPeelFirst, nil, [][2]string{{"turns.js", `
+		function known(o, n) { let at = 0, s = 0; for (let i = 0; i < n; i++) { if (at === 0) s += o.v; else s -= o.v; at = at + 1 & 3 } return s }
+		function same(x, y, n) { let s = 0; for (let i = 0; i < n; i++) { if (x === y) s++; else s += 2 } return s }
+		const o = { v: 2 };
+		for (let i = 0; i < 50; i++) { known(o, 20); same(o, o, 20) }`}})
 }
 
 // TestJITPeelsWhereAGuardLeavesInCorpora is TestJITPeelsWhereAGuardLeaves's
@@ -264,8 +285,8 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 		if err != nil || !jitHasLoop(p) {
 			continue
 		}
-		build := func(mode ssa.PeelMode) *ssa.Func {
-			f, err := ssa.BuildIn(&ssa.Workspace{Peel: mode}, p, r.jitRegFeedbackFor(cl, p))
+		build := func(mode ssa.PeelMode, ask *ssa.PeelLoop) *ssa.Func {
+			f, err := ssa.BuildIn(&ssa.Workspace{Peel: mode, AskFirst: ask}, p, r.jitRegFeedbackFor(cl, p))
 			if err != nil {
 				return nil
 			}
@@ -273,8 +294,8 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 			ssa.Optimize(f)
 			return f
 		}
-		fu := build(ssa.PeelNone)
-		fp := build(ssa.PeelAll)
+		fu := build(ssa.PeelNone, nil)
+		fp := build(ssa.PeelAll, nil)
 		if fu == nil || fp == nil {
 			continue
 		}
@@ -350,6 +371,8 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 				e.why = "not peeled, and peeling takes out " + strings.Join(gone, ", ")
 				e.class = "memory"
 				switch {
+				case jitPeelFirstTurns(gu[key], gp[key], build(ssa.PeelAll, &key), key):
+					e.class = "first-turn"
 				case inlined:
 					e.class = "inlined-argument"
 				case addresses == len(gone):
@@ -389,16 +412,20 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 		jitPeelResidueWrite(t, corpus, differ)
 		return
 	}
-	listed := map[[2]string]int{}
+	listed, classes := map[[2]string]int{}, map[[2]string]string{}
 	for _, e := range jitPeelResidueRead(t) {
 		if e.corpus == corpus {
 			listed[[2]string{e.way, e.where}]++
+			classes[[2]string{e.way, e.where}] = e.class
 		}
 	}
 	for _, e := range differ {
 		k := [2]string{e.way, e.where}
 		if listed[k] > 0 {
 			listed[k]--
+			if class := classes[k]; class != e.class && run != jitPeelHot {
+				t.Errorf("%s: %s: listed as %s in %s, and is %s", e.where, e.why, class, jitPeelResidue, e.class)
+			}
 			continue
 		}
 		if run == jitPeelHot {
@@ -420,6 +447,25 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 	for _, s := range stale {
 		t.Errorf("%s: listed in %s and no longer differs: take it off the list", s, jitPeelResidue)
 	}
+}
+
+// jitPeelFirstTurns reports whether every guard a loop, key, has built with
+// no loop peeled, whole, and not with every loop peeled, peeled, is back in
+// it where the peeled iteration asks each condition known there (ssa's
+// Workspace's AskFirst), of which asked is the build: whether they go because
+// a branch of the first turn is known on the way into the loop, and for
+// nothing else.
+func jitPeelFirstTurns(whole, peeled map[ssa.PeelGuard]int, asked *ssa.Func, key ssa.PeelLoop) bool {
+	if asked == nil {
+		return false
+	}
+	guards, _ := jitPeelGuardMap(asked)
+	for g, n := range whole {
+		if n > peeled[g] && guards[key][g] < n {
+			return false
+		}
+	}
+	return true
 }
 
 // jitHasLoop reports whether p has a loop.
@@ -490,6 +536,7 @@ var jitPeelClasses = map[string]string{
 	"inlined-argument": "missed",
 	"comparison":       "missed",
 	"excused":          "missed",
+	"first-turn":       "missed",
 }
 
 var jitPeelResidueMu sync.Mutex
