@@ -141,6 +141,13 @@ func (x *later) KeepAST() { x.reparse = false }
 
 // Compile is fn's register code, of body b, x's.
 func (x *later) Compile(fn *bytecode.Function, b *bytecode.Body) *bytecode.RegCode {
+	sc := getScratch()
+	defer putScratch(sc)
+	return x.compileIn(fn, b, sc)
+}
+
+// compileIn is Compile in scratch sc.
+func (x *later) compileIn(fn *bytecode.Function, b *bytecode.Body, sc *scratch) *bytecode.RegCode {
 	names, consts, locals := fn.Names, fn.Constants, fn.Locals
 	if b.Apart {
 		consts, locals = b.Constants, b.Locals
@@ -152,8 +159,6 @@ func (x *later) Compile(fn *bytecode.Function, b *bytecode.Body) *bytecode.RegCo
 			return nil
 		}
 	}
-	sc := getScratch()
-	defer putScratch(sc)
 	// The view is the scratch's, which nothing compiled keeps.
 	sc.view = *fn
 	view := &sc.view
@@ -335,6 +340,8 @@ type scratch struct {
 	table []bytecode.SourceLoc
 	g     gen
 	view  bytecode.Function
+	// tries is how often generate compiled the function last given s.
+	tries int
 	// The gen's tables, which finish copies out of at their sizes or
 	// reads and drops (gen's names, consts, marks, auxes, farNames,
 	// stores, caps, siteName), and the view's names and constants (Later):
@@ -431,8 +438,8 @@ func putScratch(sc *scratch) {
 // number (errSites) is compiled a second time with the sites of one key
 // shared, what the first made of the function's names, constants and
 // sites dropped. One with a jump of a 16-bit offset that does not reach
-// (errJumps) is compiled again with that jump far (gen.farJump), as an
-// assembler relaxes its branches: each try makes far those that did not
+// (gen.farNew) is compiled again with that jump far (gen.farJump), as an
+// assembler relaxes its branches: each try makes far all that did not
 // reach in the one before, whose longer form may take others out of
 // reach, until every jump reaches. Compiled again with every jump far,
 // as one had not reached, a function's every conditional had been three
@@ -441,7 +448,9 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 	sites, names, consts := fn.PropSites, len(fn.Names), len(fn.Constants)
 	var far []bool
 	nearCap := 0
+	s.tries = 0
 	for try := 0; ; try++ {
+		s.tries++
 		g := &s.g
 		mk(g)
 		g.s, g.code, g.pos = s, s.code[:0], s.pos[:0]
@@ -462,7 +471,7 @@ func generate(fn *bytecode.Function, s *scratch, mk func(*gen)) (*gen, bool) {
 		s.marks, s.auxes, s.farNames, s.stores = g.marks[:0], g.auxes[:0], g.farNames[:0], g.stores[:0]
 		s.backLive, s.loops = g.backLive[:0], g.loops[:0]
 		s.objKeySpans, s.objKeysFlat, s.objKeysHash = g.objKeySpans[:0], g.objKeysFlat[:0], g.objKeysHash[:0]
-		if g.err == errJumps && len(g.farNew) > 0 {
+		if g.err == "" && len(g.farNew) > 0 {
 			// Compiled again, as it was but with the jumps that did not
 			// reach far.
 			for _, k := range g.farNew {
@@ -1112,7 +1121,8 @@ func (g *gen) patch(ref jumpRef, target int) {
 	off := int64(target) - int64(ref.at+1)
 	if ref.short {
 		if off < -1<<15 || off >= 1<<15 {
-			g.fail(errJumps)
+			// The compile goes on, so that it finds every jump that does
+			// not reach, and is made again once.
 			g.farNew = append(g.farNew, ref.ord)
 			return
 		}
@@ -1167,10 +1177,6 @@ func (g *gen) site(name uint32) uint32 {
 // errSites is the failure of a site past 16 bits, which Compile meets
 // by compiling the function again with its sites shared (gen.shareSites).
 const errSites = "a site past 16 bits"
-
-// errJumps is the failure of a jump past a 16-bit offset, which Compile
-// meets by compiling the function again with that jump far (gen.farJump).
-const errJumps = "a jump past 16 bits"
 
 // siteKey is what a site an instruction's 16-bit operand names is shared
 // by, where a function has more sites than 16 bits number: the kind of

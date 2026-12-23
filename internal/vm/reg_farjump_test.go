@@ -120,3 +120,64 @@ func TestAsmFarBranches(t *testing.T) {
 		t.Errorf("%d far branches in its typed code, want 1 or 2", n)
 	}
 }
+
+// TestRegFarSwitch runs a switch of 9,000 cases that are calls, whose jumps
+// to the last cases do not reach as 16-bit offsets, by the native handlers
+// and by the Go table: the first case, one in the middle, the last and
+// none.
+func TestRegFarSwitch(t *testing.T) {
+	t.Parallel()
+	var cases strings.Builder
+	for i := range 9000 {
+		fmt.Fprintf(&cases, "case g(%d): r = %d; break;", i, i)
+	}
+	src := `
+		var calls = 0;
+		function g(x) { calls++; return x }
+		function f(v) { var r = -1; switch (v) {` + cases.String() + `} return r + ":" + calls }
+		[0, 4500, 8999, 9000].map(function (v) { calls = 0; return f(v) }).join()`
+	regFarAnswers(t, src, "0:1,4500:4501,8999:9000,-1:9000")
+}
+
+// TestRegJumpsAtTheLimit runs jumps of offsets either side of what 16 bits
+// hold, 32,767 forward and 32,768 back, each a few instructions nearer and
+// farther: an if over its body and its else, a loop's test and its jump
+// back, a continue and a break. A body is n statements of one instruction.
+func TestRegJumpsAtTheLimit(t *testing.T) {
+	t.Parallel()
+	var src strings.Builder
+	var want []string
+	src.WriteString("var out = [];\n")
+	for n := 32758; n <= 32769; n++ {
+		body := strings.Repeat("a=a+1|0;", n)
+		fmt.Fprintf(&src, `
+			out.push((function (x) { var a = 0; if (x) { %[1]s } else { a = -7 } return a })(1));
+			out.push((function (x) { var a = 0; if (x) { %[1]s } else { a = -7 } return a })(0));
+			out.push((function (x) { var a = 0; if (x) { a = -7 } else { %[1]s } return a })(1));
+			out.push((function (x) { var a = 0; do { %[1]s } while (--x); return a })(3));
+			out.push((function (x) { var a = 0; for (var i = 0; i < x; i++) { if (i == 1) continue; if (i == 3) break; %[1]s } return a + i })(5));
+		`, body)
+		for _, v := range []int{n, -7, -7, 3 * n, 2*n + 3} {
+			want = append(want, fmt.Sprint(v))
+		}
+	}
+	src.WriteString("out.join()")
+	regFarAnswers(t, src.String(), strings.Join(want, ","))
+}
+
+// regFarAnswers runs src by the native handlers and by the Go table, and
+// fails where its value, a string, is not want.
+func regFarAnswers(t *testing.T, src, want string) {
+	t.Helper()
+	for _, native := range []bool{true, false} {
+		r := newTestRuntime(t, Config{}.withNative(native))
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatalf("native %v: %v", native, err)
+		}
+		if got := v.String().Go(); got != want {
+			t.Errorf("native %v: got %s, want %s", native, got, want)
+		}
+		r.Close()
+	}
+}

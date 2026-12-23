@@ -22,3 +22,14 @@ func ReachByLabels(rc *bytecode.RegCode) int {
 	}
 	return n
 }
+
+// CompileTries compiles fn's register code, which nothing has asked for
+// yet, and returns it and how often it was made before every jump reached
+// (generate).
+func CompileTries(fn *bytecode.Function) (*bytecode.RegCode, int) {
+	b := fn.Reg.Body()
+	sc := getScratch()
+	defer putScratch(sc)
+	rc := b.Lazy.(*later).compileIn(fn, b, sc)
+	return rc, sc.tries
+}
