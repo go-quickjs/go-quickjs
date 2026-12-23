@@ -1893,3 +1893,29 @@ Paths are relative to this repository; `go-intl:` paths are in
   A change would go to exec's and the leaves' paths in Go; the JIT's
   native routines leave a RegExp whose `lastIndex` cannot be written to
   them.
+
+### KI-102 A NaN's bytes in a buffer depend on the tier that stored it
+- **Where:** a store of a double to a `Float64Array` or a `Float32Array` in
+  optimized code (`internal/jit/mir`, the element stores), and an asm.js
+  module's store to its heap in every tier (`internal/vm/reg_typed_ops.go`
+  and the typed native handlers and templates). Both write the bits the
+  register holds. The interpreter and the baseline tier store a value's
+  number, whose NaN is always `7ff8000000000000`.
+- **Effect:** the element is NaN either way, but a script that reads its
+  bytes through another view of the buffer can see them change once the
+  function is compiled: amd64's own NaN of `0 / 0` is negative, a NaN read
+  from a typed array keeps its sign and payload, and arithmetic hands on an
+  operand's. No value holds such bits: a double that becomes a value, a
+  property's or an argument, has the one NaN.
+- **Repro:** `var f = new Float64Array(1), u = new BigUint64Array(f.buffer);
+  function div(x, y) { f[0] = x / y }`: after one `div(0, 0)`,
+  `u[0].toString(16)` is `7ff8000000000000`, and after 100,000, compiled on
+  amd64, `fff8000000000000`.
+- **Expected:** either. The specification leaves a NaN's encoding to the
+  implementation at each store (NumericToRawBytes), and V8 does the same:
+  in Node 26.10 the bytes of this store change as the function moves between
+  its tiers, and are steady with `--jitless`.
+- **Status:** open, by choice. A store that compares its double with itself
+  and writes the one NaN costs a loop of such stores up to 6% more
+  instructions. A test that compares the tiers' bytes takes all NaNs as
+  equal, and nothing else.

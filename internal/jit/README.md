@@ -3520,6 +3520,10 @@ buffer's length, which another agent may grow under it -- which native code
 then leaves to Go. The element, the view, its copy's three words: two loads
 before the element's, none of the buffer's.
 
+A double is stored as its register holds it, as V8 stores it, so that a
+NaN's bytes in the buffer may not be the interpreter's: KI-102 in
+docs/known-issues.md.
+
 A site that has met Arrays alone -- the element lattice's word for a read, a
 write whose byte has no typed array's type once its function has run to its
 end, and nothing learned since (`ElementFeedback`, `KeyedWriteFeedback`) --
