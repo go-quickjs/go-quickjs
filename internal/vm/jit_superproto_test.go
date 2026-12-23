@@ -96,9 +96,15 @@ func TestJITSuperRetry(t *testing.T) {
 					r := jitRuntimeForTest(t, Config{JIT: true}.withNative(native))
 					r.jitStress = stress
 					return r
-				}, 400, func(t *testing.T, r *Runtime, form, parent string) {
-					if name == "plain" && jitDerivedCalls(jitDerivedForTest(t, r, "D")) == 0 {
-						t.Errorf("%s, %s: no native construction", form, parent)
+				}, 60, func(t *testing.T, r *Runtime, form string) {
+					native := 0
+					for k, x := range r.jit.regLearned {
+						if fn := k.Value(); fn != nil && fn.Name == "D" && jitDerivedCalls(x) != 0 {
+							native++
+						}
+					}
+					if name == "plain" && native != len(superRetryParents) {
+						t.Errorf("%s: a native construction of %d parents' classes, want %d", form, native, len(superRetryParents))
 					}
 					// Each run let go of its code where it left it, a super()
 					// that threw included: code held by a run that is over is
