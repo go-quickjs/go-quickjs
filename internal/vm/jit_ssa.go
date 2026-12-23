@@ -4272,7 +4272,7 @@ func (r *Runtime) jitKeyedRead(o, k Value) (Value, bool) {
 		// keyword table answers had left native code at every read.
 		return r.jitKeyedRead(o, Uint32(a.Index()))
 	}
-	if v, ok := r.sharedProp(obj, a); ok {
+	if v, ok := r.sharedProp(obj, a, false); ok {
 		return v, true
 	}
 	if jitAbsentKey(obj, a, true) {

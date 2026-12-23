@@ -365,7 +365,7 @@ func TestRealmCachesAreItsOwn(t *testing.T) {
 	r.InRealm(re, func() {
 		o := newObject(r.proto.object, ClassObject)
 		o.setOwnRaw(r.atoms.intern("x"), Int(1), propDefault)
-		if v, ok := r.sharedProp(o, r.atoms.intern("x")); !ok || v.Number() != 1 {
+		if v, ok := r.sharedProp(o, r.atoms.intern("x"), true); !ok || v.Number() != 1 {
 			t.Errorf("sharedProp: %v, %v", v, ok)
 		}
 	})

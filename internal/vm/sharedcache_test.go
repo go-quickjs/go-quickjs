@@ -108,7 +108,7 @@ func TestSharedCachePairKeepsBoth(t *testing.T) {
 			if round > 0 && !held(o) {
 				misses++
 			}
-			if v, ok := r.sharedProp(o, x); !ok || v != Int(7) {
+			if v, ok := r.sharedProp(o, x, true); !ok || v != Int(7) {
 				t.Fatalf("round %d: %v, %v; want 7, answered", round, v, ok)
 			}
 		}

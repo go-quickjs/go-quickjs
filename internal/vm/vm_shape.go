@@ -1737,7 +1737,7 @@ func (r *Runtime) cachedProp(c *propCache, o *Object, key Atom) (Value, bool) {
 		}
 	}
 	if c.fills >= maxCacheFills {
-		return r.sharedProp(o, key)
+		return r.sharedProp(o, key, true)
 	}
 	if e, h := c.polyEntry(o); e != nil && !e.getter {
 		if verifyShapes {
@@ -1785,7 +1785,7 @@ func (r *Runtime) cachedGet(c *propCache, o *Object, key Atom) (Value, bool, err
 	if c.fills >= maxCacheFills {
 		// A site that has given up: the runtime's cache answers, which
 		// has what its own entries had too.
-		v, ok := r.sharedProp(o, key)
+		v, ok := r.sharedProp(o, key, true)
 		return v, ok, nil
 	}
 	if e, h := c.polyEntry(o); e != nil {
@@ -1966,8 +1966,9 @@ func (e *sharedEntry) holder(o *Object) *Object {
 }
 
 // sharedProp is cachedProp for a read whose own cache has given up, answered
-// by the realm's shared cache, and filling it.
-func (r *Runtime) sharedProp(o *Object, key Atom) (Value, bool) {
+// by the realm's shared cache, and filling it. named says that the read's
+// site names key, o.x, rather than computing it, o[k] (fillCacheOf).
+func (r *Runtime) sharedProp(o *Object, key Atom, named bool) (Value, bool) {
 	s := r.ensureShape(o)
 	if s == nil || key.IsIndex() || o.flags&objPolyProto != 0 || r.dictObject(o) {
 		// Or a layout that says nothing of its prototype, or a
@@ -2000,7 +2001,9 @@ func (r *Runtime) sharedProp(o *Object, key Atom) (Value, bool) {
 	// which a render reads of every element -- found its way up each
 	// time.
 	c := propCache{shape: noShape, ownShape: noShape}
-	r.fillScratch(&c, o, key, false)
+	learns := r.jitLearnsNow()
+	r.fillCacheOf(&c, o, key, false, named)
+	r.jitLearnsBack(learns)
 	if c.fills == 0 {
 		return Undefined, false
 	}
@@ -2189,6 +2192,17 @@ func (r *Runtime) fillScratch(c *propCache, o *Object, key Atom, accessors bool)
 //
 // With accessors set, an accessor property is remembered too, for cachedGet.
 func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors bool) {
+	r.fillCacheOf(c, o, key, accessors, true)
+}
+
+// fillCacheOf is fillPropCache for a read whose site names key (named), or
+// one that computes it. What a read finds up o's chain, or nowhere, is put
+// in the JIT's megamorphic cache too (jitNoteChainRead), but not a computed
+// key's: native code probes that cache for the names its sites have alone,
+// and a program that looks every word it meets up in a table of the few it
+// knows filled the cache with the others, where they pushed out what sites
+// do read.
+func (r *Runtime) fillCacheOf(c *propCache, o *Object, key Atom, accessors, named bool) {
 	o.undrop()
 	if c.fills >= maxCacheFills || key.IsIndex() {
 		return
@@ -2269,7 +2283,7 @@ func (r *Runtime) fillPropCache(c *propCache, o *Object, key Atom, accessors boo
 			// The chain's cell first, which gives each prototype on it a
 			// layout of its own, so that the JIT notes the layouts the
 			// chain keeps.
-			r.fillChainCache(c, o, h, depth, key)
+			r.fillChainCache(c, o, h, depth, key, named)
 			if depth == 2 && h.proto() != nil && jitBuilt && r.jitOn() {
 				// Deeper than the cache holds: noted for the JIT's code.
 				r.jitNoteDeepRead(c, o, key)
@@ -2307,7 +2321,7 @@ const maxChainDepth = 32
 // looked in, depth up: by the validity cell of o's prototype chain, as
 // V8's loads of a property up a long chain, or of one nothing has, check
 // one cell rather than each holder (protoCell).
-func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, key Atom) {
+func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, key Atom, named bool) {
 	o.undrop()
 	if c.shape == nil {
 		// A cache of no site's, which the JIT fills to learn o's layout,
@@ -2345,7 +2359,7 @@ func (r *Runtime) fillChainCache(c *propCache, o *Object, h *Object, depth int, 
 	}
 	n := propCache{shape: rememberObj(o), idx: idx, fills: c.fills + 1, p1: o.proto(), p2: holder, cell: cell}
 	r.fillCache(c, n, false)
-	if jitBuilt && r.jitOn() {
+	if named && jitBuilt && r.jitOn() {
 		r.jitNoteChainRead(o, key)
 	}
 }
@@ -2517,7 +2531,7 @@ func (r *Runtime) cachedData(c *propCache, o *Object, key Atom) (Value, bool) {
 		return h.vals()[e.idx], true
 	}
 	if c.fills >= maxCacheFills {
-		return r.sharedProp(o, key)
+		return r.sharedProp(o, key, true)
 	}
 	return Undefined, false
 }

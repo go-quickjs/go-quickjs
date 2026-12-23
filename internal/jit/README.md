@@ -902,7 +902,11 @@ string's length, or what its realm's prototype's chain holds
 (`jitPrimitiveKeyedRead`); what it refuses leaves at a host exit. Refused,
 a null-prototype object used as a map (Web Tooling's chai, lebab) and a
 name read on strings (source-map's `aChunk[isSourceNode]`) had left native
-code at every read, 7,700 to 32,000 times a run.
+code at every read, 7,700 to 32,000 times a run. The realm's shared cache
+answers such a read, but its key goes in no megamorphic entry
+(`fillCacheOf`): native code looks there only for the names its sites have,
+and the words a tokenizer looks up in its table of keywords had been two
+thirds of what espree put there. `TestJITKeyedReadLeavesMegaAlone`.
 `TestJITKeyedReadTablesAndPrimitives`.
 An element write's byte (`set_index`, `set_index_imm`: bytecode's
 `ElemWriteLattice`) holds the element type of the typed arrays it stored

@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -88,5 +89,84 @@ func TestJITKeyedReadTablesAndPrimitives(t *testing.T) {
 				t.Fatal("nothing compiled")
 			}
 		})
+	}
+}
+
+// TestJITKeyedReadLeavesMegaAlone checks that a read by a computed key,
+// which native code never looks up in the megamorphic cache, puts nothing
+// there: words a table does not have, looked up as a tokenizer looks up
+// keywords, had each pushed an entry of a site's out. A site that names
+// its key and has given up its own cache fills it as before.
+func TestJITKeyedReadLeavesMegaAlone(t *testing.T) {
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	run := func(src string, want float64) {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil || v.Number() != want {
+			t.Fatalf("%s: got %v, %v, want %v", src, v, err, want)
+		}
+	}
+	run(`
+		var keywords = {if: 1, for: 2, while: 3}, words = ["if", "for", "while"], objects = [];
+		for (var i = 0; i < 40; i++) {
+			words.push("word" + i);
+			({})["word" + i] = 1;   // a name an atom has
+			var o = {}; o["p" + i] = i; objects.push(o);
+		}
+		function lookup() {
+			var s = 0;
+			for (var i = 0; i < words.length; i++) s += keywords[words[i]] === undefined ? 10 : keywords[words[i]];
+			return s;
+		}
+		function named() {
+			var s = 0;
+			for (var i = 0; i < objects.length; i++) s += objects[i].missing === undefined ? 1 : 0;
+			return s;
+		}
+		var s = 0;
+		for (var i = 0; i < 200; i++) s += lookup() + named();
+		s`, 200*(406+40))
+	if r.jit == nil {
+		return // The Go table's: no native code.
+	}
+	if n := r.jit.regHostOps[bytecode.RGetIndex]; n > 100 {
+		t.Errorf("%d element reads left native code at an exit", n)
+	}
+	table := globalObject(r, "keywords")
+	filled := func() (words, missing int) {
+		for i := range 40 {
+			if key, ok := r.atoms.lookup("word" + strconv.Itoa(i)); !ok {
+				t.Fatalf("no atom word%d", i)
+			} else if r.jit.megaAnswers(table, key) {
+				words++
+			}
+		}
+		key, _ := r.atoms.lookup("missing")
+		for _, v := range globalObject(r, "objects").elemsOf() {
+			if r.jit.megaAnswers(v.Object(), key) {
+				missing++
+			}
+		}
+		return words, missing
+	}
+	// A collection's cycle ending in the turn, or a flush, may have emptied
+	// the cache since the last read: the turns are run again until one shows
+	// the named site's.
+	for try := 0; ; try++ {
+		words, missing := filled()
+		if words != 0 {
+			t.Fatalf("%d of 40 computed keys are in the megamorphic cache", words)
+		}
+		if missing != 0 {
+			break
+		}
+		if try == 20 {
+			t.Fatal("a named key's read is not in the megamorphic cache")
+		}
+		run("lookup() + named()", 446)
 	}
 }
