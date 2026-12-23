@@ -5070,6 +5070,8 @@ func (fb *jitFeedback) LeafKind(fn uintptr) ssa.LeafKind {
 		return ssa.LeafRegExpTest
 	case elemWeakMapSet:
 		return ssa.LeafWeakMapSet
+	case elemPush:
+		return ssa.LeafArrayPush
 	}
 	return ssa.LeafOther
 }

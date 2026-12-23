@@ -1092,7 +1092,9 @@ type LeafKindFeedback interface {
 // LeafSubstring and LeafSubstr String.prototype's slice, substring and
 // substr: leaves whose calls go to native routines of their own
 // (CallSite's LeafKind). LeafWeakMapSet is WeakMap.prototype.set, whose
-// key a first entry gives a property (allocOnly).
+// key a first entry gives a property (allocOnly), and LeafArrayPush
+// Array.prototype.push, of none or of more than one value, which may move
+// the array's elements (movesElements).
 type LeafKind uint8
 
 const (
@@ -1117,6 +1119,7 @@ const (
 	LeafSubstring
 	LeafSubstr
 	LeafWeakMapSet
+	LeafArrayPush
 )
 
 // reads reports whether the leaf's answer is of its receiver's: a method
@@ -3187,14 +3190,15 @@ func RefillsPools(v *Value) bool {
 }
 
 // movesElements reports whether a call is Array.prototype.pop's or push's
-// (CallSite's Pop and Push) or a sort's of Go (sortsElements): it writes an
+// (CallSite's Pop and Push), a push made by its leaf's call of Go
+// (LeafArrayPush), or a sort's of Go (sortsElements): it writes an
 // element's cell, or moves an array's elements to other memory -- a push
 // where the array has no room (mir's pushGrow), a sort where the array
 // shares a literal's (the VM's ownElems) -- which leaves the cells they
 // were in to the collector; and it writes its own result's cell.
 func movesElements(v *Value) bool {
 	for _, c := range v.Calls() {
-		if !c.Pop && !c.Push && !sortsElements(c) {
+		if !c.Pop && !c.Push && c.LeafKind != LeafArrayPush && !sortsElements(c) {
 			return false
 		}
 	}
@@ -3218,14 +3222,14 @@ func allocOnly(v *Value) bool {
 		// property or the element it names, a WeakMap's set, which gives
 		// a new key a property of its own and, where the key's table has
 		// no room, moves what is in it and clears the cells it leaves
-		// (the VM's newWeakMapRefs), a sort's, which moves an array's
-		// elements or writes them in place (movesElements), and an exec
+		// (the VM's newWeakMapRefs), a sort's and a push's leaf, which
+		// move an array's elements or write them (movesElements), and an exec
 		// that makes its last array again (Reuse), which writes that array's elements
 		// and its input: one a value used after it may have been read
 		// from. Any other leaf (GoLeaf) writes no value of its receiver's
 		// or its arguments' but a RegExp's lastIndex, a number over a
 		// number: a leaf that would write more has to be counted here.
-		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet || sortsElements(c)) {
+		if !c.Alloc && !c.Receiver && (c.Go == 0 || c.Go == GoCall || c.Go == GoHost || c.Go == GoDelete || c.Go == GoDeleteStrict || c.Go == GoKeyedWrite || c.Reuse != 0 || c.LeafKind == LeafWeakMapSet || c.LeafKind == LeafArrayPush || sortsElements(c)) {
 			return false
 		}
 	}

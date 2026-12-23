@@ -15,6 +15,7 @@ func TestCallsThatWriteCells(t *testing.T) {
 		prop, elem bool
 	}{
 		{"push", CallSite{Push: true}, false, true},
+		{"a push of two", CallSite{Go: GoLeaf, LeafKind: LeafArrayPush}, false, true},
 		{"pop", CallSite{Pop: true}, false, true},
 		{"a sort's copy", CallSite{Go: GoNewArray, Argc: NewArraySort}, false, true},
 		{"a sort's write-back", CallSite{Go: GoNewArray, Argc: NewArraySort | NewArrayFill}, false, true},

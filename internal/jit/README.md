@@ -5212,7 +5212,8 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   for every element's cell, as a pop is (ssa's `movesElements`): with no
   room it moves the array's elements to new memory, and the array holds
   the old one no longer, so `t = a[i]; b.push(u)` keeps `t` if it is used
-  after, `b` being perhaps `a`. So are the calls of Go of a sort native code
+  after, `b` being perhaps `a`; so is the leaf's call of Go that pushes none
+  or more than one (`LeafArrayPush`). So are the calls of Go of a sort native code
   makes (`ssa.GoNewArray`'s `NewArraySort`), which write an array's elements
   back in place. A leaf's call (`ssa.GoLeaf`) writes no cell
   of what it is given, so what was read before it is not kept for it (ssa's
