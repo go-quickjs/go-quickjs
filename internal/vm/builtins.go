@@ -1553,17 +1553,18 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defMethod(p, "concat", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		o, err := rt.toObject(this)
 		if err != nil {
 			return Undefined, err
 		}
-		out, err := rt.arraySpeciesCreate(Obj(a.o), 0)
+		out, err := rt.arraySpeciesCreate(Obj(o), 0)
 		if err != nil {
 			return Undefined, err
 		}
 		// The receiver counts as the first argument: it is spread when it is an
-		// array and appended whole otherwise, just like the rest.
-		items := append([]Value{Obj(a.o)}, args...)
+		// array and appended whole otherwise, just like the rest: only what is
+		// spread is asked for its length.
+		items := append([]Value{Obj(o)}, args...)
 		for _, item := range items {
 			spread, err := rt.isConcatSpreadable(item)
 			if err != nil {

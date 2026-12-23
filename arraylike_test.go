@@ -28,6 +28,12 @@ func TestArrayMethodsAreGeneric(t *testing.T) {
 		{obj + `String(Array.prototype.includes.call(o, "c"))`, "true"},
 		{obj + `Array.prototype.concat.call([], o).length + "," +
 		        Array.prototype.concat.call([1], 2).join(",")`, "1,1,2"},
+		// Only what is spread is asked for its length, the receiver too.
+		{`var asked = 0, l = { get length() { asked++; return 2; }, 0: "a", 1: "b" }, r = [];
+		  r.push(Array.prototype.concat.call(l, 9).length, asked);
+		  l[Symbol.isConcatSpreadable] = true;
+		  r.push(Array.prototype.concat.call(l, 9).join(""), asked);
+		  r.push(Array.prototype.concat.call({ get length() { throw 1; } }).length); r.join()`, "2,0,ab9,1,1"},
 		{nums + `String(Array.prototype.reduce.call(o, (a, b) => a + b))`, "6"},
 		{nums + `String(Array.prototype.reduceRight.call(o, (a, b) => a + b))`, "6"},
 		{nums + `String(Array.prototype.every.call(o, x => x > 0))`, "true"},
