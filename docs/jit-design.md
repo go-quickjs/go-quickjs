@@ -4830,46 +4830,54 @@ the bridge's own cost, below).
    Fast Yet -0.2%, Web Tooling -0.9% steady and -0.1% first; without it,
    1.002, +0.1%, +0.8%, +0.1%, -0.3% and +0.1%.
 8. **The micro-benchmarks the JIT runs slower than the interpreter,**
-   each profiled and grouped by cause. *Mapped again at 6d10413b*: 32
-   rows 5% or more slower with the JIT than without (the JIT's time over
-   the interpreter's, a Threadripper PRO 9985WX).
-   - *Closed since the first map:* `string_indexOf` (a string routine of
-     its own, `RoutineIndexOf`: 27.5 to 14.8 ns a search against the
-     interpreter's 24.1; on the Ryzen 5 3600, 73.9 to 39.8 ns),
-     `loop_int32` (the budget weighed as any interval, 2.07 to 1.49 ns a
-     turn on the Ryzen 5 3600), `scope_chain`, `object_create_fresh`,
-     `proto_literal_fresh`, `json_stringify_proto_changes` and
-     `array_slice`. An Array's read at a negative index (uglify-js's
-     `get_index` exits) is mostly closed: 2,500 a run to 432.
-   - *Still open, by cause:*
+   each profiled and grouped by cause. *Counted again* over the 496
+   micro-benchmarks, each in fresh processes, in time and in user
+   instructions (the JIT's over the interpreter's, a Threadripper PRO
+   9985WX): 0.33 and 0.31 by the geometric mean. The JSON rows, whose
+   work is Go's in both builds and within 1% in instructions, run up to
+   1.27 in time as the linker places that code: `json_parse_strings` is
+   0.99 in one build of the JIT and 1.20 in the next.
+   - *Closed since the last map:*
+     - an object pattern's rest, made by its source's layout in native
+       code (mir's `restMake`): `object_rest` 1.14 to 0.81,
+       1,903 instructions to 525, and 1,741 to 985 in the interpreter;
+     - BigInt operators of two values and of results kept, by the BigInt
+       leaf: `typed_i64_read` 6,123 instructions to 5,342 against the
+       interpreter's 5,718, `stale_site_bigints` 1,527 to 1,293 against
+       1,798, `bigint64_pow` 746 to 594 against 1,247;
+     - a generator's delegation and its slow resumptions kept in one run
+       (`regWholeRuns`): `generator_delegate` 1.24 to 1.03, 297,672
+       instructions to 240,405, and 266,148 to 229,688 in the
+       interpreter; `async_call` 1.23 to 0.92;
+     - by other work, found level when profiled:
+       `map_from_entries_permuted`, `prop_delete_last`,
+       `weak_map_delete`, `json_stringify_getters`,
+       `local_append_read`, `typed_u64_read`, `set_proto_fresh`.
+   - *Slower in a process's first run alone,* the compile's cost, and
+     faster from then on: `string_pad_surrogate_joins` 1.72, then 0.92,
+     `string_pad_unicode_prefix` 1.11, then 0.71,
+     `array_map_tail_args` 1.37, then 0.77.
+   - *Still open, by cause* (time, instructions):
      - a throw from a callee jitIn entered, ending in Go (`jitInEnd`):
-       `try_throw_callee` 1.26;
+       `try_throw_callee` 1.42, 1.30;
      - an object's arithmetic, each addition Go's whole add calling
-       valueOf through Go's call path: `stale_site_objects` 1.26;
-     - a generator's delegation and the async rows' awaits, whose
-       iter_resume Go does not run whole (`regWholeRuns`):
-       `generator_delegate` 1.24, `async_call` 1.23, `async_generator`
-       1.10;
+       valueOf through Go's call path: `stale_site_objects` 1.12, 1.12;
      - the per-call work of a call of Go from native code (`jitGoDirect`,
        `jitRegGoCallMadeOf`, the levels' walk), F3's follow-ups:
-       `subclass_fresh` 1.24, `construct_new_target` 1.22,
-       `class_factory` 1.10;
-     - a megamorphic store to a layout no other object has, its miss
-       filling the cache for a layout never met again:
-       `set_proto_fresh` 1.14;
-     - `local_append_read` 1.08.
-   - *New, not yet profiled:* `string_pad_surrogate_joins` 1.45,
-     `string_pad_unicode_prefix` 1.40, `map_from_entries_permuted` 1.34,
-     `typed_from_iterable` 1.17, `prop_delete_last` 1.17,
-     `weak_map_delete` 1.15, `typed_i64_read` 1.15,
-     `json_stringify_getters` 1.15, `object_rest` 1.14,
-     `array_map_tail_args` 1.12 (1.32 with background compiles).
-   - *The rest, 5% to 12%:* `typed_static_from_array` 1.12,
-     `typed_u64_read` 1.09, `using_scope` 1.08, `json_stringify_varied`
-     1.08, `json_stringify_allow` 1.08, `array_slice_objects` 1.08,
-     `json_stringify_last_differs` 1.07, `json_stringify_small` 1.07,
-     `map_from_entries_duplicates` 1.06, `array_slice_fractional` 1.06,
-     `float_to_string` 1.05, `json_stringify_records` 1.05.
+       `subclass_fresh` 1.13, 1.14; `construct_new_target` 1.04, 0.99;
+     - what is left of the async rows' awaits: `async_generator` 1.07,
+       1.04, `async_chain` 0.90, 1.05;
+     - a generator that a built-in steps from Go, each step's frame
+       copied and set as native code's top (`nativeSetTop`):
+       `typed_from_iterable` 1.09, 1.06;
+     - the tier's checks at Go's calls of a comparator:
+       `typed_i64_sort` 1.07, 1.04. Of the 17 operations more a
+       comparison takes, its entry from Go is 28 and the feedback
+       dispatcher's `ret`, which counts the run and its work against
+       the tiers' budgets, 13, the comparator's own body 25 fewer;
+     - more instructions in no more time, and left as they are:
+       `string_switch_large` 0.36, 1.11, `string_build_large1` 0.99,
+       1.12.
 9. **The comparison's residue:** `relational_objects` about 5% over
    the one loop's base, from the `In` words' extra load. *Stale:* the
    JIT now takes 97 ns, below the 107 ns it was measured at.
