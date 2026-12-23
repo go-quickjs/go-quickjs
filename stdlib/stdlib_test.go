@@ -553,6 +553,134 @@ func TestTextCodec(t *testing.T) {
 	}
 }
 
+// TestEncodeInto is encodeInto's answer and what it writes for each room up
+// to past the whole: read counts the source's code units taken, a surrogate
+// pair two and a lone surrogate, three bytes of U+FFFD, one; a character
+// that does not fit whole is neither written nor read; and a destination
+// that is no Uint8Array throws. Node gives the same.
+func TestEncodeInto(t *testing.T) {
+	t.Parallel()
+	out, _ := run(t, stdlib.Config{}, `
+		const enc = new TextEncoder()
+		for (const s of ["", "aé€😀z", "\ud83d", "x\ude00", "\ud83dx", "\ude00\ud83d", "\ud83d\ud83d\ude00", "😀😀"]) {
+			const rows = []
+			for (let n = 0; n <= 12; n++) {
+				const d = new Uint8Array(n + 2).fill(7), r = enc.encodeInto(s, d.subarray(1, n + 1))
+				if (d[0] !== 7 || d.subarray(1 + r.written).some(b => b !== 7)) rows.push("stray")
+				if (String(enc.encode(s).subarray(0, r.written)) !== String(d.subarray(1, 1 + r.written))) rows.push("bytes")
+				rows.push(r.read + "/" + r.written)
+			}
+			console.log(rows.join(" "))
+		}
+		const gone = new Uint8Array(4)
+		gone.buffer.transfer()
+		console.log(JSON.stringify([enc.encodeInto("ab", gone), enc.encodeInto("aé", new Uint8Array(new SharedArrayBuffer(3)))]))
+		for (const d of [undefined, [], new ArrayBuffer(4), new Uint16Array(4), new DataView(new ArrayBuffer(4)), Object.create(Uint8Array.prototype)]) {
+			try { enc.encodeInto("a", d); console.log("taken") } catch (e) { console.log(e.name) }
+		}
+
+		// Another realm's array, one whose class says something else of itself
+		// than what it is, and one after a script has changed what all say.
+		class Other extends Uint8Array {
+			get length() { return 1 }
+			get byteLength() { return 0 }
+			get byteOffset() { return 0 }
+			get buffer() { return new ArrayBuffer(8) }
+			get [Symbol.toStringTag]() { return "Int8Array" }
+			fill() { throw new Error("filled") }
+			set() { throw new Error("set") }
+		}
+		class Sham extends Uint16Array { get [Symbol.toStringTag]() { return "Uint8Array" } }
+		const memory = new ArrayBuffer(8)
+		import("node:vm").then(({runInNewContext}) => {
+			const theirs = runInNewContext("new Uint8Array(4)")
+			console.log(theirs instanceof Uint8Array, JSON.stringify(enc.encodeInto("abc", theirs)), String(theirs))
+			console.log(JSON.stringify(enc.encodeInto("aé€", new Other(memory, 2, 5))), String(new Uint8Array(memory)))
+			try { enc.encodeInto("a", new Sham(4)); console.log("taken") } catch (e) { console.log(e.name) }
+			Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag, {get: () => "Int8Array"})
+			console.log(JSON.stringify(enc.encodeInto("ab", new Uint8Array(4))))
+		})
+	`)
+	want := strings.Join([]string{
+		"0/0 0/0 0/0 0/0 0/0 0/0 0/0 0/0 0/0 0/0 0/0 0/0 0/0",
+		"0/0 1/1 1/1 2/3 2/3 2/3 3/6 3/6 3/6 3/6 5/10 6/11 6/11",
+		"0/0 0/0 0/0 1/3 1/3 1/3 1/3 1/3 1/3 1/3 1/3 1/3 1/3",
+		"0/0 1/1 1/1 1/1 2/4 2/4 2/4 2/4 2/4 2/4 2/4 2/4 2/4",
+		"0/0 0/0 0/0 1/3 2/4 2/4 2/4 2/4 2/4 2/4 2/4 2/4 2/4",
+		"0/0 0/0 0/0 1/3 1/3 1/3 2/6 2/6 2/6 2/6 2/6 2/6 2/6",
+		"0/0 0/0 0/0 1/3 1/3 1/3 1/3 3/7 3/7 3/7 3/7 3/7 3/7",
+		"0/0 0/0 0/0 0/0 2/4 2/4 2/4 2/4 4/8 4/8 4/8 4/8 4/8",
+		`[{"read":0,"written":0},{"read":2,"written":3}]`,
+		"TypeError", "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+		`false {"read":3,"written":3} 97,98,99,0`,
+		`{"read":2,"written":3} 0,0,97,195,169,0,0,0`,
+		"TypeError",
+		`{"read":2,"written":2}`,
+	}, "\n")
+	if out != want {
+		t.Errorf("encodeInto output =\n%s\nwant\n%s", out, want)
+	}
+}
+
+// TestEncodeText holds encode and encodeInto to the bytes the standard's
+// steps, written out in the script, give for texts of every kind of character,
+// lone surrogates at every place, made whole and joined of halves; a text
+// encoded over and over is charged to the runtime's memory limit, and an
+// immutable buffer is not written.
+func TestEncodeText(t *testing.T) {
+	t.Parallel()
+	out, errOut := run(t, stdlib.Config{}, `
+		const enc = new TextEncoder()
+		const steps = (s) => {
+			const out = []
+			for (let i = 0; i < s.length; i++) {
+				let c = s.codePointAt(i)
+				if (c > 0xffff) i++
+				else if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd
+				if (c < 0x80) out.push(c)
+				else if (c < 0x800) out.push(0xc0 | c >> 6, 0x80 | c & 63)
+				else if (c < 0x10000) out.push(0xe0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63)
+				else out.push(0xf0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63)
+			}
+			return out
+		}
+		const units = ["a", "\u007f", "\u0080", "\u07ff", "\u0800", "\ud7ff", "\ud800", "\udbff", "\udc00", "\udfff", "\ue000", "\ufffd", "\uffff"]
+		let texts = 0, wrong = 0
+		const check = (s) => {
+			texts++
+			const want = steps(s), got = enc.encode(s), room = new Uint8Array(want.length + 1).fill(1)
+			const {read, written} = enc.encodeInto(s, room)
+			if (String(got) !== String(want) || String(room) !== String([...want, 1]) || read !== s.length || written !== want.length) wrong++
+		}
+		for (const a of units) for (const b of units) for (const c of units) {
+			check(a + b + c)
+			check([a, b, c].join("x"))
+		}
+		let long = ""
+		for (let i = 0; i < 20000; i++) long += units[i * 7 % 13]
+		check(long)
+		check(long.slice(7, 12345))
+		console.log(texts, wrong)
+		console.log(enc.encode().length, String(enc.encode(12)), String(enc.encode(undefined)), enc.encode("a") instanceof Uint8Array)
+		if (ArrayBuffer.prototype.transferToImmutable) {
+			const fixed = new Uint8Array(new ArrayBuffer(2).transferToImmutable())
+			try { enc.encodeInto("ab", fixed) } catch (e) { console.log(e.name, String(fixed)) }
+		}
+	`)
+	if want := "4396 0\n0 49,50  true\nTypeError 0,0"; out != want || errOut != "" {
+		t.Errorf("got\n%s\n%s\nwant\n%s", out, errOut, want)
+	}
+
+	rt := quickjs.New(quickjs.WithMemoryLimit(32 << 20))
+	defer rt.Close()
+	if err := stdlib.WebAPIs(rt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Eval(`const e = new TextEncoder(), s = "x".repeat(1 << 20), all = []; for (let i = 0; i < 100; i++) all.push(e.encode(s))`); !errors.Is(err, quickjs.ErrMemoryLimit) {
+		t.Errorf("100 MB of encoded text under a limit of 32: %v, want %v", err, quickjs.ErrMemoryLimit)
+	}
+}
+
 // TestTextDecoderMaximalSubpart holds the decoder to the Encoding Standard's
 // UTF-8 decoder, whose answers Node gives: each maximal start of a character
 // that is not completed is one U+FFFD, the byte after E0, ED, F0 and F4 has a

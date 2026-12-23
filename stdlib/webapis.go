@@ -92,6 +92,16 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 	}); err != nil {
 		return nil, err
 	}
+	if err := setAll(host, textHost(rt)); err != nil {
+		return nil, err
+	}
+	buffers, err := buffersOf(rt)
+	if err != nil {
+		return nil, err
+	}
+	if err := setAll(host, buffers.host(rt)); err != nil {
+		return nil, err
+	}
 	m := &messaging{rt: rt, loop: loop, ports: map[int]*portEnd{}}
 	if err := setAll(host, m.host()); err != nil {
 		return nil, err
@@ -168,43 +178,26 @@ const webAPIsJS = `(function (host) {
 
   // --- Text ---------------------------------------------------------------
 
+  const {getOwnPropertyDescriptor, getPrototypeOf} = Reflect;
+  const {fill} = Uint8Array.prototype;
+  const byteLength = getOwnPropertyDescriptor(getPrototypeOf(Uint8Array.prototype), "byteLength").get;
+
   // The encoder produces well-formed UTF-8, which means an unpaired surrogate
   // becomes U+FFFD: that is what the standard says, and what makes the result
   // safe to hand to anything expecting UTF-8.
   class TextEncoder {
     constructor() { host.cloneAs(this, "opaque"); }
     get encoding() { return "utf-8"; }
-    encode(input = "") {
-      const s = String(input);
-      const out = [];
-      for (let i = 0; i < s.length; i++) {
-        let c = s.charCodeAt(i);
-        if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-          const next = s.charCodeAt(i + 1);
-          if (next >= 0xdc00 && next <= 0xdfff) {
-            c = 0x10000 + ((c - 0xd800) << 10) + (next - 0xdc00);
-            i++;
-          }
-        }
-        if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
-        if (c < 0x80) out.push(c);
-        else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
-        else if (c < 0x10000) {
-          out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-        } else {
-          out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63),
-                   0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-        }
-      }
-      return new Uint8Array(out);
-    }
+    encode(input = "") { return host.encode(String(input)); }
     encodeInto(source, dest) {
-      const bytes = this.encode(source);
-      const n = Math.min(bytes.length, dest.length);
-      dest.set(bytes.subarray(0, n));
-      // read is in code units of the source; a partial write is reported by
-      // written alone, which is enough for the uses this has.
-      return {read: source.length, written: n};
+      const s = String(source);
+      if (host.bufferKind(dest) !== "Uint8Array") {
+        throw new TypeError('The "dest" argument must be an instance of Uint8Array');
+      }
+      if (apply(byteLength, dest, []) === 0) return {read: 0, written: 0};
+      // Filling none of it throws for an immutable buffer, as writing would.
+      apply(fill, dest, [0, 0, 0]);
+      return host.encodeInto(s, dest);
     }
   }
 
