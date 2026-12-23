@@ -150,8 +150,11 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 			endsHigh: x.endsHigh, startsLow: s.startsLow}
 	}
 	b.building, b.tailed, b.ropes = true, true, strJITBuilderMark
-	if len(j.builders) >= 64 {
-		// The ones native code has frozen since Go last froze them all.
+	if len(j.builders) >= max(64, j.buildersFull) {
+		// The ones native code has frozen since Go last froze them all are
+		// let go of, once the list is twice what the last look kept:
+		// looked through at each new one past 64, a loop that built 300
+		// strings looked at some 300 for each.
 		kept := j.builders[:0]
 		for _, s := range j.builders {
 			if s.building {
@@ -159,7 +162,7 @@ func (r *Runtime) jitAppend(s, x *String) (*String, bool) {
 			}
 		}
 		clear(j.builders[len(kept):])
-		j.builders = kept
+		j.builders, j.buildersFull = kept, 2*len(kept)
 	}
 	j.builders = append(j.builders, b)
 	return b, true
@@ -173,5 +176,5 @@ func (r *Runtime) jitFreezeBuilders() {
 		s.building = false
 	}
 	clear(j.builders)
-	j.builders = j.builders[:0]
+	j.builders, j.buildersFull = j.builders[:0], 0
 }

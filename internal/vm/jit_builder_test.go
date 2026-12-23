@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -595,5 +596,46 @@ func TestJITAppendStub(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The list of the strings loops are building is looked through for frozen
+// ones as often as it has doubled, not at each string begun past 64: 4,000
+// building at once are looked at some 4,000 times in all, and strings
+// frozen as others begin are let go of, the list no longer than 64.
+func TestJITBuildersLookedAtOnce(t *testing.T) {
+	t.Parallel()
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	j := r.jitState()
+	// begin begins a string, a frozen one put at the list's end before: a
+	// look lets go of it.
+	begin := func() (s *String, looked int) {
+		j.builders = append(j.builders, new(String))
+		n := len(j.builders)
+		s, ok := r.jitAppend(NewString("ab"), NewString("cd"))
+		if !ok || s.Go() != "abcd" || !s.building || j.builders[len(j.builders)-1] != s {
+			t.Fatalf("no builder: %v", s)
+		}
+		if n < len(j.builders) {
+			j.builders = slices.Delete(j.builders, n-1, n)
+			return s, 0
+		}
+		return s, n
+	}
+	total := 0
+	for range 4000 {
+		_, looked := begin()
+		total += looked
+	}
+	if len(j.builders) != 4000 || total > 2*4000 {
+		t.Errorf("%d strings listed, of 4,000 building; %d looked at", len(j.builders), total)
+	}
+	r.jitFreezeBuilders()
+	for range 4000 {
+		s, _ := begin()
+		s.building = false
+		if len(j.builders) > 64 {
+			t.Fatalf("%d frozen strings listed", len(j.builders))
+		}
 	}
 }

@@ -2552,6 +2552,9 @@ type jitState struct {
 	// the handlers' bridge entered, of operations that read their
 	// operands alone, which take none (jitGoTakes). Last, as tailGiven.
 	bridgeUntaken uint64
+	// buildersFull is the length of builders at which jitAppend next looks
+	// for the frozen ones to let go of, or 0 for its least.
+	buildersFull int
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
