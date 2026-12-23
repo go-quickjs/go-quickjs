@@ -769,3 +769,67 @@ func TestJITTailGiveJudgedByItsEntry(t *testing.T) {
 		regBothMarkingParallel(t, test)
 	})
 }
+
+// TestJITTailGiveAfterPoll checks which code a stretch that goes on after a
+// poll is counted for (jitSSAStats' resumed) where the frame is given away
+// in it: giver, calling itself in tail position, polls at its start, goes
+// on, and calls taker in tail position past tailCallDepth, whose code takes
+// the frame in place (jitRegTailTo). The entry that went on is giver's:
+// its stretches (stretches) are then Go's calls of it, one each -- none
+// where the handlers' bridge entered it, which adds no entry -- and taker's
+// none, which Go enters only after a poll of its own, and neither is judged
+// slow. An entry of giver's counted as taker's going on would take taker's
+// stretches below none, in a count without a sign.
+func TestJITTailGiveAfterPoll(t *testing.T) {
+	t.Parallel()
+	const src = `
+function giver(n) { "use strict"; return n < 0 ? giver(n + 1) : taker(n) }
+function taker(s) { "use strict"; return s + 1 }
+function deep(d, n) { with ({}) { if (d === 0) return giver(n) } var v = deep(d - 1, n); return v }
+function warm(k) { var s = 0; for (var j = 0; j < k; j++) s = (s + deep(j & 2 ? 40 : 0, -100)) | 0; return s }
+function run(k) { var s = 0; for (var j = 0; j < k; j++) s = (s + deep(40, -100)) | 0; return s }
+`
+	const calls = 200
+	test := func(entered int64) func(t *testing.T) {
+		return func(t *testing.T) {
+			regNoInline(t)
+			rts := regNativeRuntimes(t, src)
+			r := rts[0]
+			regProfitRun(t, rts, "warm", 20, "100", Float(100))
+			_, giver := regProfitEntry(t, r, "giver")
+			_, taker := regProfitEntry(t, r, "taker")
+			r.jitStress = jitStressConfig{budget: 3}
+			g, k, given := giver.life.ssaStats, taker.life.ssaStats, r.jit.tailsGiven
+			regProfitRun(t, rts, "run", 1, "200", Float(calls))
+			g1, k1 := giver.life.ssaStats, taker.life.ssaStats
+			if r.jit.tailsGiven == given || g1.entries == g.entries {
+				t.Fatalf("%d frames given away, %d entries of giver, want some of both", r.jit.tailsGiven-given, g1.entries-g.entries)
+			}
+			if g1.resumed == g.resumed {
+				t.Errorf("none of giver's %d entries counted as going on after a poll", g1.entries-g.entries)
+			}
+			if n := int64(g1.stretches() - g.stretches()); n != entered {
+				t.Errorf("giver's stretches rose by %d, want %d: entries %d, resumed %d", n, entered, g1.entries-g.entries, g1.resumed-g.resumed)
+			}
+			if n := int64(k1.stretches() - k.stretches()); n != 0 {
+				t.Errorf("taker's stretches rose by %d, want 0: entries %d, resumed %d", n, k1.entries-k.entries, k1.resumed-k.resumed)
+			}
+			if k1.resumed > k1.entries {
+				t.Errorf("%d of taker's %d entries went on after a poll", k1.resumed, k1.entries)
+			}
+			if giver.life.entrySlow || taker.life.entrySlow {
+				t.Errorf("judged slow at the entries: giver %v, taker %v", giver.life.entrySlow, taker.life.entrySlow)
+			}
+		}
+	}
+	t.Run("native", func(t *testing.T) {
+		t.Parallel()
+		nativeForTest(t, true)
+		regBothMarkingParallel(t, test(0))
+	})
+	t.Run("nonative", func(t *testing.T) {
+		t.Parallel()
+		nativeForTest(t, false)
+		regBothMarkingParallel(t, test(calls))
+	})
+}

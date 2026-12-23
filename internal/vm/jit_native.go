@@ -2934,6 +2934,7 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 // goes on.
 func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool, nc *regCode, ne *jitRegEntry) (pc int, v Value, done bool, err error, end bool) {
 	d.at, d.resume, d.due = -1, 0, false
+	entered := d.e
 	if ne != d.e && ne != nil {
 		// The frame given to another function's code meanwhile
 		// (jitRegTailTo), the stretch's hold on it.
@@ -2947,7 +2948,10 @@ func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool
 	r.jit.regUnhold(d.held)
 	d.held = nil
 	if d.polled {
-		d.e.life.ssaStats.resumed++
+		// The stretch went on with one a poll paused: the entry of the
+		// code it began in (jitRegStretchBegin), not of the code its
+		// frame was given to since.
+		entered.life.ssaStats.resumed++
 	}
 	due := r.jit.regPending.set && r.jit.regPending.due
 	next, pc, v, done, err, native := r.jitRegLeft(d.f, d.c, d.e, d.wb, ctx, ret)
