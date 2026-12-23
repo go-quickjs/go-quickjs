@@ -864,6 +864,9 @@ func init() {
 		if layoutPadNSH >= 0 {
 			layoutPadSH()
 		}
+		if layoutPadNWM >= 0 {
+			layoutPadWM()
+		}
 		if layoutPadNR >= 0 {
 			layoutPadR()
 		}

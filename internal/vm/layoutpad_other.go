@@ -169,6 +169,9 @@ const (
 	layoutPadNSH  = -1
 	layoutPadNGSH = -1
 	layoutPadNMSH = -1
+	layoutPadNWM  = -1
+	layoutPadNGWM = -1
+	layoutPadNMWM = -1
 	layoutPadNR   = -1
 	layoutPadNGR  = -1
 	layoutPadNMR  = -1
