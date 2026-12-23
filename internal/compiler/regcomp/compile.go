@@ -1379,17 +1379,6 @@ func (g *gen) body() {
 	for _, slot := range g.rec.Self() {
 		g.copyCallee(slot)
 	}
-	if lit.Name != nil && !declares(lit.Body, lit.Name.Name) {
-		for slot, l := range g.fn.Locals {
-			if slot < len(g.slotReg) && g.slotReg[slot] >= 0 && l.Name == lit.Name.Name && !g.declared(slot) {
-				if k := g.farOf(uint32(slot)); k >= 0 {
-					g.movToFar(k, regCallee)
-				} else {
-					g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(int(g.slotReg[slot])), regCallee, 0))
-				}
-			}
-		}
-	}
 	// The arguments object, made as the function starts, in its binding.
 	if (g.fn.UsesArguments || g.fn.MakesArguments) && !g.fn.ForwardsArguments && !g.lazyArgs {
 		named := false
@@ -1664,94 +1653,6 @@ func (g *gen) switchLit(e ast.Expr) (switchEntry, bool) {
 		return switchEntry{c: bytecode.SwitchCase{Kind: bytecode.SwitchNull}}, true
 	}
 	return switchEntry{}, false
-}
-
-// declares reports whether the statements of a function's body declare
-// name, with var or a function declaration anywhere but in a nested
-// function, or with let or const in the body itself: what shadows a
-// function expression's own name. A let or const of a nested block shadows
-// it only there, in a binding of its own.
-func declares(list []ast.Stmt, name string) bool { return declaresIn(list, name, true) }
-
-func declaresIn(list []ast.Stmt, name string, body bool) bool {
-	for _, s := range list {
-		if declaresInStmt(s, name, body) {
-			return true
-		}
-	}
-	return false
-}
-
-func declaresInStmt(s ast.Stmt, name string, body bool) bool {
-	switch n := s.(type) {
-	case *ast.VarDecl:
-		if !body && n.Kind != ast.DeclVar {
-			return false
-		}
-		for _, d := range n.Decls {
-			if id, ok := d.Target.(*ast.Ident); !ok || id.Name == name {
-				return true
-			}
-		}
-	case *ast.FuncDecl:
-		if n.Fn.Name != nil && n.Fn.Name.Name == name {
-			return true
-		}
-	case *ast.BlockStmt:
-		return declaresIn(n.Body, name, false)
-	case *ast.IfStmt:
-		return declaresInStmt(n.Cons, name, false) || n.Alt != nil && declaresInStmt(n.Alt, name, false)
-	case *ast.ForStmt:
-		return n.Init != nil && declaresInStmt(n.Init, name, false) || declaresInStmt(n.Body, name, false)
-	case *ast.WhileStmt:
-		return declaresInStmt(n.Body, name, false)
-	case *ast.DoWhileStmt:
-		return declaresInStmt(n.Body, name, false)
-	case *ast.LabeledStmt:
-		return declaresInStmt(n.Body, name, false)
-	case *ast.SwitchStmt:
-		for _, c := range n.Cases {
-			if declaresIn(c.Body, name, false) {
-				return true
-			}
-		}
-	case *ast.WithStmt:
-		return declaresInStmt(n.Body, name, false)
-	case *ast.TryStmt:
-		return declaresIn(n.Block, name, false) || n.Catch != nil && declaresIn(n.Catch.Body, name, false) ||
-			declaresIn(n.Finally, name, false)
-	case *ast.ForOfStmt:
-		if st, ok := n.Left.(ast.Stmt); ok && declaresInStmt(st, name, false) {
-			return true
-		}
-		return declaresInStmt(n.Body, name, false)
-	case *ast.ForInStmt:
-		if st, ok := n.Left.(ast.Stmt); ok && declaresInStmt(st, name, false) {
-			return true
-		}
-		return declaresInStmt(n.Body, name, false)
-	case *ast.ExprStmt, *ast.ReturnStmt, *ast.EmptyStmt, *ast.BreakStmt, *ast.ContinueStmt, *ast.ThrowStmt:
-	default:
-		// A statement the backend does not compile anyway.
-		return true
-	}
-	return false
-}
-
-// declared reports whether slot is a binding the record says the body
-// stores to or reads, which a self name is not.
-func (g *gen) declared(slot int) bool {
-	for res := range g.rec.Writes() {
-		if (res.Kind == ResLocal || res.Kind == ResLocalInit || res.Kind == ResLocalCheck) && int(res.Index) == slot {
-			return true
-		}
-	}
-	for _, s := range g.rec.Funcs {
-		if int(s) == slot {
-			return true
-		}
-	}
-	return slot < g.fn.ParamCount
 }
 
 func (g *gen) stmts(list []ast.Stmt) {

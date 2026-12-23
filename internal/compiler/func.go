@@ -276,7 +276,7 @@ func (c *compiler) bindSelfName(fn *ast.FuncLit) {
 	if !referencesName(fn, c.selfName) {
 		return
 	}
-	c.declare(c.selfName, bindFuncSelf, fn.Start)
+	c.reg.NoteSelf(c.declare(c.selfName, bindFuncSelf, fn.Start))
 	c.facts.callee = true
 	c.markInitialized(c.selfName)
 }

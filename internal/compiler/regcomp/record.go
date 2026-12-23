@@ -193,9 +193,8 @@ type recordRare struct {
 	// starts with its value, copied at the end of the prologue (the
 	// walk's bodyVar).
 	paramCopies [][2]uint32
-	// self is, where a body's var of the function's own name shadows the
-	// binding the parameter list's closures see, that binding's slot,
-	// which holds the function from the start.
+	// self is, where a function expression has a binding for its own name,
+	// that binding's slot, which holds the function from the start.
 	self []uint32
 	// arguments holds the walk's notes of possible arguments aliases, for
 	// a function with a candidate declaration (NoteArgumentsAliases).
@@ -332,8 +331,8 @@ func (r *Record) ParamCopies() [][2]uint32 {
 	return r.rare.paramCopies
 }
 
-// Self is the binding of the function's own name that a body's var
-// shadows (recordRare's self).
+// Self is the binding a function expression has for its own name, if it
+// has one (recordRare's self).
 func (r *Record) Self() []uint32 {
 	if r.rare == nil {
 		return nil
@@ -398,8 +397,8 @@ func (r *Record) NoteBodyScope() {
 	r.rareOf().bodyScope = true
 }
 
-// NoteSelf records slot as the function's own name's binding that a
-// body's var shadows (Self).
+// NoteSelf records slot as the binding of the function expression's own
+// name (Self): the walk alone decides whether there is one.
 func (r *Record) NoteSelf(slot uint32) {
 	if r == nil {
 		return

@@ -1154,8 +1154,7 @@ func (c *compiler) bodyVar(name string, l *localVar) {
 	if !copied {
 		// The function's own name is not a parameter: a var of its name
 		// starts undefined, and the closures of the parameter list see
-		// the function.
-		c.reg.NoteSelf(from)
+		// the function (bindSelfName).
 		return
 	}
 	c.noteStore(slot)
