@@ -15,7 +15,8 @@ import (
 // context, above the innermost run of Go's, as jitBridgeTakeAll finds it
 // -- claimed by no run: its slot holds no stretch of Go's (regBridge) and
 // no run's views reach past it (viewRuns' top), so that nothing Go reads
-// by the slot while the level runs untaken is another run's.
+// by the slot while the level runs untaken is another run's; and its frame
+// ends below the stack's top.
 func init() {
 	jitBridgeUntakenCheck = func(r *Runtime, ctx *abi.Context) {
 		s := r.jit
@@ -31,6 +32,14 @@ func init() {
 			}
 			if i < len(s.viewRuns) && s.viewRuns[i].top > i {
 				panic(fmt.Sprintf("vm: a call of Go passed over the level the bridge entered in context %d, past which a run's views reach (to %d)", i, s.viewRuns[i].top))
+			}
+			// Its frame below the stack's top, which the memory meter's walk
+			// reads the stack to (memoryMeter.walk): what the level holds is
+			// counted with the frames below it, its own not made.
+			if own, ok := r.jitBridgeOwn(s.ssaCtxs[i]); ok && own.si >= 0 && own.e != nil && own.e.code != nil {
+				if end := own.si + own.e.frameEnd(); end > r.stackTop {
+					panic(fmt.Sprintf("vm: a call of Go passed over the level the bridge entered in context %d, whose frame ends at %d past the stack's top %d", i, end, r.stackTop))
+				}
 			}
 			return
 		}

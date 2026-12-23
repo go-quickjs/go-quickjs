@@ -2558,12 +2558,16 @@ func (r *Runtime) jitHostArgDirect(ctx *abi.Context) (ok, handled bool) {
 
 // jitGoOperandsOnly is the set of the operations of Go (ssa.GoOp, a bit
 // each) whose Go reads their operands alone and runs no script: it reads no
-// frame and no level's words, makes no view and no error, and refuses --
-// the code leaving at the call, for Go to make at the exit (regPending) --
-// what would call a getter, a setter, a proxy's trap, a conversion's
-// valueOf or toString, throw, or pass a limit (the string length, the
-// memory meter's). A level the handlers' bridge entered that makes one is
-// not taken over (jitBridgeTake): Go needs nothing of the level that a
+// level's words, makes no view and no error, and refuses -- the code
+// leaving at the call, for Go to make at the exit (regPending) -- what
+// would call a getter, a setter, a proxy's trap, a conversion's valueOf
+// or toString, throw, or pass a limit (the string length, the memory
+// meter's). The frames it may read are the memory meter's walk's (a
+// search's interrupt check, a typed array's reservation), those below the
+// level, whose values the walk finds on the stack and the argument stack
+// (TestBridgeOperationsMeterWalk). A level the handlers' bridge entered
+// that makes one is not taken over (jitBridgeTake): Go needs nothing of
+// the level that a
 // native callee of a run of Go's, whose frame is not made either, does not
 // have, and the take, a Go run made of the level and its frame and ended
 // in Go, had been about 1,900 instructions of a call of a function the

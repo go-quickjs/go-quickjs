@@ -702,10 +702,14 @@ run and stretch, a call of Go its native callees made still pending).
 A call of an operation that reads its operands alone and runs no script
 (`jitGoOperandsOnly`: a read or a write by a key, a search, `in`,
 `delete`, a string's `+`, BigInt arithmetic, the Math functions, ...)
-takes nothing: it reads no frame and no level's words, and refuses, to
-an exit that takes the level, what would run script, throw or pass a
-limit, so the level's frame may stay unmade as a native callee's of a
-run of Go's does. Taken at such a call, a level had cost a call of a
+takes nothing: it reads no level's words, and refuses, to an exit that
+takes the level, what would run script, throw or pass a limit, so the
+level's frame may stay unmade as a native callee's of a run of Go's
+does. The one read of frames such a call can make is the memory meter's
+walk (an array search's interrupt check, a typed array's reservation),
+which reads the frames below the level and finds what the level holds on
+the stack and the argument stack; nothing makes the level's frame from
+its bridge stack entry later than its take (`TestBridgeOperationsMeterWalk`). Taken at such a call, a level had cost a call of a
 function the bridge entered that read a property by a key Go reads
 about 1,900 instructions more, and these calls had been three takes in
 five over Web Tooling.
