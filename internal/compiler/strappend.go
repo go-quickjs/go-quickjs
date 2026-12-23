@@ -159,7 +159,7 @@ func (c *compiler) ownedAppend(e ast.Expr) bool {
 	if l == nil || owner.lit == nil || owner.evalInside() {
 		return false
 	}
-	if l.kind != bindVar && l.kind != bindLet || l.copied || l.paramScoped || l.read && !l.appended {
+	if l.kind != bindVar && l.kind != bindLet && l.kind != bindParamName || l.copied || l.paramScoped || l.read && !l.appended {
 		return false
 	}
 	l.appended = true
@@ -252,7 +252,7 @@ func (c *compiler) localAppend(e ast.Expr) ast.Expr {
 		return nil
 	}
 	switch l.kind {
-	case bindVar, bindLet:
+	case bindVar, bindLet, bindParamName:
 	case bindParam:
 		// A plain parameter can be private to the frame too. arguments
 		// may alias it, and a sloppy function's f.arguments can read

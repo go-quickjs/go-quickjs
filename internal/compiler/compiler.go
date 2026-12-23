@@ -118,6 +118,9 @@ const (
 	bindLet
 	bindConst
 	bindParam
+	// bindParamName is a name a pattern in the parameter list binds: a
+	// parameter's in everything but its slot, which no argument fills.
+	bindParamName
 	bindFunction
 	// bindFunctionLexical is an async or generator function declared inside a
 	// block. Annex B's tolerance of a repeated function declaration covers only
@@ -183,7 +186,7 @@ type localVar struct {
 // eval can share and what a lexical one refuses.
 func (l *localVar) varScoped() bool {
 	switch l.kind {
-	case bindVar, bindParam:
+	case bindVar, bindParam, bindParamName:
 		return true
 	case bindFunction:
 		// A function declared at a function's top level is var-scoped; one in

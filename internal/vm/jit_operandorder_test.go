@@ -82,6 +82,13 @@ func TestJITDeadZoneReads(t *testing.T) {
 	jitScriptAnswers(t, "dead_zone", "deadZones()")
 }
 
+// TestJITParameterPatternNames is TestParameterPatternNames in the JIT's
+// tiers.
+func TestJITParameterPatternNames(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "param_names", "paramNames()")
+}
+
 // TestJITFinallyScope is TestFinallyScope in the JIT's tiers.
 func TestJITFinallyScope(t *testing.T) {
 	t.Parallel()

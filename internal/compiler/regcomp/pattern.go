@@ -2,6 +2,7 @@ package regcomp
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -331,6 +332,51 @@ func (g *gen) paramsAside() []int {
 		}
 	}
 	return args
+}
+
+// paramNamesDead has the names the parameter list's patterns bind start in
+// their dead zone (tdz) where a closure or a direct eval compiled ahead of
+// the pattern's unpacking could reach them: one the walk resolved to a
+// binding not yet initialized, whose accesses it checks.
+func (g *gen) paramNamesDead() {
+	var idBuf [8]*ast.Ident
+	ids := idBuf[:0]
+	for _, p := range g.lit.Params {
+		if t, ok := p.(*ast.AssignPattern); ok {
+			p = t.Target
+		} else if t, ok := p.(*ast.RestElement); ok {
+			p = t.Arg
+		}
+		if _, ok := p.(*ast.Ident); !ok {
+			ids = patternNames(p, ids)
+		}
+	}
+	var slotBuf [8]uint32
+	slots := slotBuf[:0]
+	for _, id := range ids {
+		if res := g.rec.writeRes(id); res.Kind == ResLocalInit && g.fn.Locals[res.Index].Captured && !g.tdz[res.Index] {
+			slots = append(slots, res.Index)
+		}
+	}
+	if len(slots) == 0 {
+		return
+	}
+	for i := range g.fn.Constants {
+		if k := &g.fn.Constants[i]; k.Kind == bytecode.ConstFunction && k.Fn != nil {
+			for _, u := range k.Fn.Upvalues {
+				if u.FromParent && u.TDZ && slices.Contains(slots, u.Index) {
+					g.tdz[u.Index] = true
+				}
+			}
+		}
+	}
+	for i := range g.fn.EvalScopes {
+		for _, b := range g.fn.EvalScopes[i].Bindings {
+			if b.FromLocal && b.TDZ && slices.Contains(slots, b.Index) {
+				g.tdz[b.Index] = true
+			}
+		}
+	}
 }
 
 // params binds a list of parameters with a default, a pattern or a rest,

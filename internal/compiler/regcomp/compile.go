@@ -1370,6 +1370,7 @@ func (g *gen) body() {
 	}
 	if lexical {
 		args = g.paramsAside()
+		g.paramNamesDead()
 	}
 	release := g.hold()
 	// The bindings whose dead zone a read checks or a closure may see start

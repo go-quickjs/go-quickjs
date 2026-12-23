@@ -24,6 +24,9 @@ function forhead: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R 
 function forofpat: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined .false R R R R R R
 function forheadc: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/- .-/string .-/T .-/- .false R R R R R R
 function param: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined .false R R R R R R
+function parampat: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 .false R R R R R R
+function parampat2: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 .false R R R R R R
+function parammethod: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 .false R R R R R R
 function paramself: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/- .-/string .-/s .-/- .false R R R R R R
 function paramrest: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/object .-/object .-/s .-/object .false R R R R R R
 function paramarrow: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined .false R R R R R R
@@ -68,6 +71,9 @@ strict forhead: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R 
 strict forofpat: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined S R R R R R R
 strict forheadc: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/- .-/string .-/T .-/- S R R R R R R
 strict param: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined S R R R R R R
+strict parampat: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 S R R R R R R
+strict parampat2: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 S R R R R R R
+strict parammethod: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 S R R R R R R
 strict paramself: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/- .-/string .-/s .-/- S R R R R R R
 strict paramrest: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/object .-/object .-/s .-/object S R R R R R R
 strict paramarrow: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined S R R R R R R
@@ -112,6 +118,9 @@ eval forhead: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R 
 eval forofpat: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined .false R R R R R R
 eval forheadc: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/- .-/string .-/T .-/- .false R R R R R R
 eval param: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined .false R R R R R R
+eval parampat: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 .false R R R R R R
+eval parampat2: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 .false R R R R R R
+eval parammethod: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/1 .-/number .-/s .-/1 .false R R R R R R
 eval paramself: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/- .-/string .-/s .-/- .false R R R R R R
 eval paramrest: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/object .-/object .-/s .-/object .false R R R R R R
 eval paramarrow: R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R .-/undefined .-/undefined .-/s .-/undefined .false R R R R R R

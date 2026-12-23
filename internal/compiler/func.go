@@ -219,7 +219,7 @@ func (c *compiler) compileFunctionBody(fn *ast.FuncLit) {
 	for fd := range annexB {
 		name := fd.Fn.Name.Name
 		l, ok := c.resolveLocal(name)
-		if ok && (l.kind == bindParam || name == "arguments" && !c.opts.NodeQuirks) {
+		if ok && (l.kind == bindParam || l.kind == bindParamName || name == "arguments" && !c.opts.NodeQuirks) {
 			delete(annexB, fd)
 			kept = append(kept, name)
 		}
@@ -369,6 +369,22 @@ func (c *compiler) bindParameters(fn *ast.FuncLit, materialize func(), wantArgs 
 		}
 	}
 
+	// A pattern's names are the list's as the others are: every default sees
+	// them, those before the pattern too, and none has a value until the
+	// pattern is unpacked.
+	bound := names
+	for _, p := range fn.Params {
+		switch param := p.(type) {
+		case *ast.AssignPattern:
+			p = param.Target
+		case *ast.RestElement:
+			p = param.Arg
+		}
+		if !isIdent(p) {
+			bound = c.declareParamNames(p, bound)
+		}
+	}
+
 	if c.fn.ParamsAreLexical {
 		// The parameters are bound one at a time from here on, so they all
 		// start in the dead zone. An argument that was passed is already
@@ -386,9 +402,9 @@ func (c *compiler) bindParameters(fn *ast.FuncLit, materialize func(), wantArgs 
 	// which binds these names.
 	if !c.fn.Strict {
 		saved := c.paramScopeNames
-		c.paramScopeNames = names
+		c.paramScopeNames = bound
 		if wantArgs {
-			c.paramScopeNames = append(names[:len(names):len(names)], "arguments")
+			c.paramScopeNames = append(bound[:len(bound):len(bound)], "arguments")
 		}
 		defer func() { c.paramScopeNames = saved }()
 	}
@@ -401,9 +417,6 @@ func (c *compiler) bindParameters(fn *ast.FuncLit, materialize func(), wantArgs 
 			// A parameter slot always exists; the default only applies when
 			// the argument was undefined. The binding is not initialized until
 			// the default has run, which is what makes `f(x = x)` an error.
-			if !isIdent(param.Target) {
-				c.declarePatternNames(param.Target)
-			}
 			c.compileExprNamed(param.Default, nameOf(param.Target))
 			if !isIdent(param.Target) {
 				c.compileDestructuring(param.Target, ast.DeclLet)
@@ -415,12 +428,10 @@ func (c *compiler) bindParameters(fn *ast.FuncLit, materialize func(), wantArgs 
 			// argument list rather than positionally.
 			c.fn.HasRest = true
 			if !isIdent(param.Arg) {
-				c.declarePatternNames(param.Arg)
 				c.compileDestructuring(param.Arg, ast.DeclLet)
 			}
 
 		default:
-			c.declarePatternNames(p)
 			c.compileDestructuring(p, ast.DeclLet)
 		}
 		if names[i] != "" {
@@ -447,16 +458,16 @@ func (c *compiler) anonymousParamSlot() uint32 {
 	return slot
 }
 
-// declarePatternNames declares the bindings a parameter pattern introduces,
-// which the destructuring code then initializes.
-func (c *compiler) declarePatternNames(target ast.Expr) {
-	var room [8]string
-	names := room[:0]
+// declareParamNames declares the names target, a pattern of the parameter
+// list, binds, each in its dead zone until the pattern's unpacking
+// initializes it, and returns names with them.
+func (c *compiler) declareParamNames(target ast.Expr, names []string) []string {
+	first := len(names)
 	names = appendPatternNames(names, target)
-	for _, n := range names {
-		c.declare(n, bindLet, target.Pos())
-		c.markInitialized(n)
+	for _, n := range names[first:] {
+		c.declare(n, bindParamName, target.Pos())
 	}
+	return names
 }
 
 func isIdent(e ast.Expr) bool {
