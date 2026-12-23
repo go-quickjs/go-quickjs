@@ -190,7 +190,13 @@ func (r *Runtime) jitRegOperand(p *ir.Program, wb int, o ir.Operand) Value {
 // to be stored to, where flags says the local holds its values alone
 // (treeOwnRes) and old is one such a store kept (bigSoleBit), for
 // bigInPlace to make another result in, but for one that is v, the
-// operator's result; and marks v as its local's alone. A 32-bit machine's
+// operator's result; and marks v as its local's alone. All of it rests on
+// an operator of BigInts never returning an operand itself, even one its
+// result equals -- x + 0n, x << 0n and x % a larger one are BigInts of
+// their own -- since whatever else holds the operand would see its digits
+// change (TestBigOperatorsMakeTheirOwn). A call may return its argument, as
+// BigInt.asIntN does: no mark says a call's result is held by nothing
+// else. A 32-bit machine's
 // BigInts have no room in their header for their room, and are not given
 // back.
 func (r *Runtime) bigRelease(v, a, b, old Value, flags int) {
