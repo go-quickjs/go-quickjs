@@ -202,6 +202,9 @@ func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skip
 		panic(&AllocationError{fmt.Sprintf("%v: ", v) + fmt.Sprintf(format, args...)})
 	}
 	recs, written := cs.records[rg.lo:rg.hi], cs.out[rg.wlo:rg.whi]
+	if cs.shared != rg.shared {
+		fail("the records of node %d decided shared, of %d now", rg.shared, cs.shared)
+	}
 	if len(cs.refRecs)+len(cs.restRecs) != len(recs) {
 		fail("%d records decided, %d now", len(recs), len(cs.refRecs)+len(cs.restRecs))
 	}

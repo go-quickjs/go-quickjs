@@ -1224,6 +1224,35 @@ func (c *Context) KeepAt(slot int) *Slot {
 // keep what they held alive until then.
 func (c *Context) ClearCallRecords(n int) { clear(c.RecordRef[:min(n, len(c.RecordRef))]) }
 
+// LongRecords are a level's records where they are more than the context
+// has room for (MaxRecords): RecordRef's first is their address, which the
+// collector sees, and which Go clears as it does the others.
+type LongRecords struct {
+	Record []Record
+	Ref    []unsafe.Pointer
+}
+
+// CallRecords are the level's Records records and their pointer words.
+func (c *Context) CallRecords() ([]Record, []unsafe.Pointer) {
+	if n := c.Records; n <= MaxRecords {
+		return c.Record[:n], c.RecordRef[:n]
+	}
+	l := (*LongRecords)(c.RecordRef[0])
+	return l.Record, l.Ref
+}
+
+// MakeCallRecords gives the level n records, for Go to write.
+func (c *Context) MakeCallRecords(n int) ([]Record, []unsafe.Pointer) {
+	c.Records = uint64(n)
+	if n <= MaxRecords {
+		c.RecordHigh = max(c.RecordHigh, uint64(n))
+		return c.Record[:n], c.RecordRef[:n]
+	}
+	l := &LongRecords{make([]Record, n), make([]unsafe.Pointer, n)}
+	c.RecordRef[0], c.RecordHigh = unsafe.Pointer(l), max(c.RecordHigh, 1)
+	return l.Record, l.Ref
+}
+
 // FrameOffset is where a word of the level's frame off bytes past its
 // operands' first (Context's Stack) is as GoCallArg's At and From say: the
 // complement of off, negative, apart from the offsets into the context
@@ -1533,6 +1562,27 @@ type CallState struct {
 	// finds the call's state (jit's SSACode.CallAt). Last, so that no
 	// offset native code reads moves.
 	Cont, Lazy uint32
+	// Shared is the node of Frame's CallTree with the records the call
+	// shares with others, besides Records, or 0: a state of more than
+	// MaxRecords slots has the values every call finds in one place there.
+	Shared uint32
+}
+
+// SharesSlot reports whether slot's record is among those st shares.
+func (st *CallState) SharesSlot(slot int) (shares bool) {
+	if st.Shared != 0 {
+		st.Frame.EachCall(st.Shared, func(rec *CallRecord) { shares = shares || int(rec.Slot) == slot })
+	}
+	return shares
+}
+
+// NumRecords is how many records st has, its own and those it shares.
+func (st *CallState) NumRecords() int {
+	n := len(st.Records)
+	if st.Shared != 0 {
+		st.Frame.EachCall(st.Shared, func(*CallRecord) { n++ })
+	}
+	return n
 }
 
 // Inlines are the inlined frames the call is made from (InlineN).
@@ -1713,6 +1763,25 @@ type ExitFrame struct {
 	// share. Left out of the frame's JSON, as a dump of the code's
 	// descriptions lists each one's (v8bench's -jitcode).
 	Inlines []ExitInline `json:"-"`
+	// CallRecs are the records native calls' states share, and CallTree
+	// the nodes that list them (CallState's Shared), as Tree lists Slots:
+	// both nil in a code whose calls' states have no more than MaxRecords
+	// slots, each of which lists its own.
+	CallRecs []CallRecord `json:"-"`
+	CallTree []uint32     `json:"-"`
+}
+
+// EachCall calls fn with each record of CallTree's node off.
+func (f *ExitFrame) EachCall(off uint32, fn func(*CallRecord)) {
+	h := f.CallTree[off]
+	n := h >> 1
+	for _, k := range f.CallTree[off+1 : off+1+n] {
+		if h&1 != 0 {
+			fn(&f.CallRecs[k])
+		} else {
+			f.EachCall(k, fn)
+		}
+	}
 }
 
 // LevelWord names a word of a level's header, which a level's code keeps

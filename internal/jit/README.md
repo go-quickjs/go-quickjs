@@ -5312,7 +5312,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 |---|---|
 | `Locals`, `Stack`, `Upvalues`, `This`, `Consts` | The frame: its first slot, its first operand past the window, its captured bindings' cells, its receiver, and constants native code compares and loads. |
 | `ExitKind`, `ExitPC`, `ExitDepth`, `ExitSite`, `ExitDesc`, `Ret`, `RetFrom`, `RetValue` | How the code left: the exit's kind and state, or a return's result. |
-| `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, room for `abi.MaxRecords` (320). |
+| `Records`, `Record`, `RecordRef`, `RecordHigh`, `RecordAt` | An exit's records, or a native call's expanded, room for `abi.MaxRecords` (320); a call's past them in memory of their own (`abi.LongRecords`). |
 | `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barrier's slow path (`refStoringCall`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
@@ -5965,7 +5965,12 @@ a keep cell of the frame other than the call's own (`ExitKeepWord` for
 its number word, `ExitKeepAddr` as its pointer word's source, and for a
 call of Go `GoRefKeep`); a shadow, the source of a value's pointer word,
 is named so too where it is such a place or a phi of such places
-(`CallRecord`'s `Shadow`). The call stores a record of its own only of
+(`CallRecord`'s `Shadow`). Of a state of more than `abi.MaxRecords` slots
+the calls share the records of values every call finds in the same place,
+by the nodes of the states' slots, as the exits' descriptions share theirs
+(`ExitFrame`'s `CallTree`, mir's `callShare`): what the descriptions take
+grows with the values and the calls, not with one times the other. The call
+stores a record of its own only of
 what is nowhere else, in a slot of its frame (`CallRecord`'s `At`,
 `abi.CallRecordAt`). The records are decided once, after the saves and
 the keep cells (mir's `decideRecords`, by `stateRecords`, the function
@@ -7413,9 +7418,12 @@ of a word (`abi.MaxSlot`, 65,536). The context has room for `abi.MaxRecords`
 records (320), which every state of a function of up to that many slots
 fits: inlined callees' frames, native loops' slots and the homes of objects
 escape analysis leaves unmade all stay below it. A function of more takes
-none of those, and each of its exits and native calls is counted where its
-code is made (mir's `recordRoom`, `callState`), the code refused if one
-would write more. Its spill slots are as many as its allocation takes
+none of those. Its exits are described (`abi.ExitDescriptor`), and Go writes
+the frame of the description with no record; one with none -- a value is
+where a description cannot say -- writes its records itself, and the code is
+refused if they are more than there is room for (mir's `recordRoom`). A
+native call's records Go makes of its description past the context's room in
+memory of their own (`abi.LongRecords`). Its spill slots are as many as its allocation takes
 (see Spill slots). Code of 300, 1,000 and 5,000 locals runs natively
 (`TestJITManySlots`), as does register code of 1,000 and 5,000 values
 live at once, in some 1,400 and 6,700 spill slots, and one of 10,000

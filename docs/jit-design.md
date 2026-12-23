@@ -3730,10 +3730,10 @@ frame record.
     within the rounds' noise (Typescript 462.5 to 458.2 ms, Mandreel
     79.3 to 77.0, zlib 68.1 to 67.6, PdfJS 57.9 to 56.5, Gameboy 89.8
     to 90.6), no phase a tenth slower. A frame whose calls write records
-    keeps their slots whether or not a save slot was free. Left: the
-    calls' descriptions shared between calls, as the exits' share their
-    nodes, which the description's form (`abi.CallState`) does not
-    allow. And the allocator's linear scan in a function of its own
+    keeps their slots whether or not a save slot was free. The calls'
+    descriptions share their nodes as the exits' do where a state has
+    more than `abi.MaxRecords` slots (`ExitFrame`'s `CallTree`); a
+    shorter state's records are its call's own. And the allocator's linear scan in a function of its own
     (mir's `scan`), its state in the core rather than on allocate's
     frame, which was past 8 KB: three of its stack slots 4,096 bytes
     apart had aliased on Zen 5, the scan phase 21% to 55% longer in one

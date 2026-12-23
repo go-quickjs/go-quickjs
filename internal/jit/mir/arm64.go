@@ -7681,6 +7681,9 @@ func (c *a64Compiler) callWords(st *abi.CallState, slot int) (nb arm64.Reg, nd i
 			return c.kvr(), c.spillDisp(at), c.kvr(), c.spillRefDisp(at)
 		}
 	}
+	if st.SharesSlot(slot) {
+		panic(fmt.Errorf("%w: a call's operand it wrote no word of", ErrLayout))
+	}
 	nb, nd = c.slotAddr(slot, false, a64C)
 	rb, rd = c.slotAddr(slot, true, a64C)
 	return nb, nd, rb, rd

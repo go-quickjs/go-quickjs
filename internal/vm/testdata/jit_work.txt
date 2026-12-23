@@ -335,7 +335,7 @@ spill400 amd64-sse2 scan bytes 158960
 spill400 amd64-sse2 saves steps 28
 spill400 amd64-sse2 saves bytes 103800
 spill400 amd64-sse2 records steps 0
-spill400 amd64-sse2 records bytes 46856
+spill400 amd64-sse2 records bytes 86184
 spill400 amd64-sse2 emit steps 123
 spill400 amd64-sse2 emit bytes 785152
 spill400 amd64-sse2 encode steps 793
@@ -355,7 +355,7 @@ spill400 amd64-sse41 scan bytes 158960
 spill400 amd64-sse41 saves steps 28
 spill400 amd64-sse41 saves bytes 103800
 spill400 amd64-sse41 records steps 0
-spill400 amd64-sse41 records bytes 46856
+spill400 amd64-sse41 records bytes 86184
 spill400 amd64-sse41 emit steps 123
 spill400 amd64-sse41 emit bytes 785152
 spill400 amd64-sse41 encode steps 793
@@ -375,7 +375,7 @@ spill400 amd64-avx scan bytes 158960
 spill400 amd64-avx saves steps 28
 spill400 amd64-avx saves bytes 103800
 spill400 amd64-avx records steps 0
-spill400 amd64-avx records bytes 46856
+spill400 amd64-avx records bytes 86184
 spill400 amd64-avx emit steps 123
 spill400 amd64-avx emit bytes 654080
 spill400 amd64-avx encode steps 793
@@ -395,7 +395,7 @@ spill400 amd64-avx-padjcc scan bytes 158960
 spill400 amd64-avx-padjcc saves steps 28
 spill400 amd64-avx-padjcc saves bytes 103800
 spill400 amd64-avx-padjcc records steps 0
-spill400 amd64-avx-padjcc records bytes 46856
+spill400 amd64-avx-padjcc records bytes 86184
 spill400 amd64-avx-padjcc emit steps 123
 spill400 amd64-avx-padjcc emit bytes 654080
 spill400 amd64-avx-padjcc encode steps 4976
@@ -415,7 +415,7 @@ spill400 arm64 scan bytes 192784
 spill400 arm64 saves steps 72
 spill400 arm64 saves bytes 108664
 spill400 arm64 records steps 0
-spill400 arm64 records bytes 46856
+spill400 arm64 records bytes 86184
 spill400 arm64 emit steps 123
 spill400 arm64 emit bytes 582544
 spill400 arm64 encode steps 0
@@ -435,7 +435,7 @@ spill400 arm64-jscvt scan bytes 192784
 spill400 arm64-jscvt saves steps 72
 spill400 arm64-jscvt saves bytes 108664
 spill400 arm64-jscvt records steps 0
-spill400 arm64-jscvt records bytes 46856
+spill400 arm64-jscvt records bytes 86184
 spill400 arm64-jscvt emit steps 123
 spill400 arm64-jscvt emit bytes 427152
 spill400 arm64-jscvt encode steps 0
@@ -2645,7 +2645,7 @@ slots1000 amd64-sse2 scan bytes 66304
 slots1000 amd64-sse2 saves steps 399
 slots1000 amd64-sse2 saves bytes 71408
 slots1000 amd64-sse2 records steps 0
-slots1000 amd64-sse2 records bytes 19648
+slots1000 amd64-sse2 records bytes 37488
 slots1000 amd64-sse2 emit steps 37
 slots1000 amd64-sse2 emit bytes 1081568
 slots1000 amd64-sse2 encode steps 891
@@ -2665,7 +2665,7 @@ slots1000 amd64-sse41 scan bytes 66304
 slots1000 amd64-sse41 saves steps 399
 slots1000 amd64-sse41 saves bytes 71408
 slots1000 amd64-sse41 records steps 0
-slots1000 amd64-sse41 records bytes 19648
+slots1000 amd64-sse41 records bytes 37488
 slots1000 amd64-sse41 emit steps 37
 slots1000 amd64-sse41 emit bytes 1081568
 slots1000 amd64-sse41 encode steps 891
@@ -2685,7 +2685,7 @@ slots1000 amd64-avx scan bytes 66304
 slots1000 amd64-avx saves steps 399
 slots1000 amd64-avx saves bytes 71408
 slots1000 amd64-avx records steps 0
-slots1000 amd64-avx records bytes 19648
+slots1000 amd64-avx records bytes 37488
 slots1000 amd64-avx emit steps 37
 slots1000 amd64-avx emit bytes 1081568
 slots1000 amd64-avx encode steps 891
@@ -2705,7 +2705,7 @@ slots1000 amd64-avx-padjcc scan bytes 66304
 slots1000 amd64-avx-padjcc saves steps 399
 slots1000 amd64-avx-padjcc saves bytes 71408
 slots1000 amd64-avx-padjcc records steps 0
-slots1000 amd64-avx-padjcc records bytes 19648
+slots1000 amd64-avx-padjcc records bytes 37488
 slots1000 amd64-avx-padjcc emit steps 37
 slots1000 amd64-avx-padjcc emit bytes 1081568
 slots1000 amd64-avx-padjcc encode steps 9959
@@ -2725,7 +2725,7 @@ slots1000 arm64 scan bytes 66528
 slots1000 arm64 saves steps 399
 slots1000 arm64 saves bytes 71408
 slots1000 arm64 records steps 0
-slots1000 arm64 records bytes 19648
+slots1000 arm64 records bytes 37488
 slots1000 arm64 emit steps 37
 slots1000 arm64 emit bytes 884312
 slots1000 arm64 encode steps 0
@@ -2745,7 +2745,7 @@ slots1000 arm64-jscvt scan bytes 66528
 slots1000 arm64-jscvt saves steps 399
 slots1000 arm64-jscvt saves bytes 71408
 slots1000 arm64-jscvt records steps 0
-slots1000 arm64-jscvt records bytes 19648
+slots1000 arm64-jscvt records bytes 37488
 slots1000 arm64-jscvt emit steps 37
 slots1000 arm64-jscvt emit bytes 884312
 slots1000 arm64-jscvt encode steps 0

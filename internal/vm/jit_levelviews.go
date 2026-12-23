@@ -627,7 +627,12 @@ func jitContextCopy(v, run *abi.Context) {
 	for _, off := range jitContextLayout.ptrs {
 		*(*unsafe.Pointer)(unsafe.Add(dst, off)) = *(*unsafe.Pointer)(unsafe.Add(src, off))
 	}
-	n := min(int(run.Records), len(run.Record))
+	n := int(run.Records)
+	if n > len(run.Record) {
+		// Apart from the context, at its first pointer word
+		// (abi.LongRecords).
+		n = 1
+	}
 	copy(v.Record[:n], run.Record[:n])
 	copy(v.RecordRef[:n], run.RecordRef[:n])
 	if held > n {

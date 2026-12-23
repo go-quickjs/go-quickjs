@@ -151,6 +151,9 @@ type core struct {
 	// makes them.
 	exitNodes []exitNodeInfo
 	exitKids  []uint32
+	// callShare is what native calls' long states share, nil until one
+	// has.
+	callShare *callShare
 	// header is, by abi.LevelWord, the slot past the operands' first that
 	// holds the level's header word, or -1 where the code keeps none, and
 	// headerSlots how many slots the header takes past the native calls'
@@ -8140,22 +8143,14 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 			c.exitView = was
 			panic(fmt.Errorf("%w: a call's records past those decided with the saves'", ErrLayout))
 		}
-		rg.lo, rg.wlo = int32(len(cs.records)), int32(len(cs.out))
+		rg.lo, rg.wlo, rg.shared = int32(len(cs.records)), int32(len(cs.out)), cs.shared
 		cs.records = append(append(cs.records, cs.refRecs...), cs.restRecs...)
 		rg.hi, rg.whi = int32(len(cs.records)), int32(len(cs.out))
 	} else if c.opts.CheckAllocations {
 		c.checkDecidedRecords(v, s, skipLo, skipHi, window, operands, rg)
 	}
 	lo, hi := int(rg.lo), int(rg.hi)
-	if hi-lo > abi.MaxRecords {
-		// Past the context's room for them (abi.MaxRecords): only a
-		// function of more slots than that, which nothing else bounds,
-		// has such a state. Not compiled: each call lists its own
-		// records, which for n values live across n calls are n squared of them.
-		c.exitView = was
-		panic(fmt.Errorf("%w: a call's state of %d records", ErrUnsupported, hi-lo))
-	}
-	st.Records = cs.records[lo:hi:hi]
+	st.Records, st.Shared = cs.records[lo:hi:hi], rg.shared
 	if s.Inline != nil {
 		// Made from an inlined frame: the frames it is in, which Go makes
 		// in the contexts between its caller's and its callee's, the
@@ -8203,7 +8198,7 @@ func (c *core) decideRecords() {
 			continue
 		}
 		c.stateRecords(v, s, lo, hi, win, ops)
-		rg := recRange{v: v, lo: int32(len(cs.records)), wlo: int32(len(cs.out))}
+		rg := recRange{v: v, lo: int32(len(cs.records)), wlo: int32(len(cs.out)), shared: cs.shared}
 		refs, nums := 0, 0
 		for i, r := range cs.refs {
 			// A ref record's slot, numbered from the records' first.
@@ -8249,10 +8244,11 @@ func (c *core) decideRecords() {
 // recRange is where native call v's records, decided once
 // (decideRecords), are in the call scratch's lists: their descriptions,
 // in records from lo to hi; those the call writes itself, in out from wlo
-// to whi.
+// to whi; shared is the node of the frame's CallTree with the others, or 0.
 type recRange struct {
 	v                *ssa.Value
 	lo, hi, wlo, whi int32
+	shared           uint32
 }
 
 // decidedRecords is where native call v's records decided by
@@ -8304,7 +8300,8 @@ func (c *core) recordSpill(rec *abi.CallRecord) int {
 // stateRecords decides the records of native call v's state s (callState):
 // cs's refs and rest, the records whose words the call writes or
 // describes, and refRecs and restRecs, their descriptions, in the core's
-// scratch. It writes nothing else.
+// scratch; shared the records it takes with other calls (callOwnSlots). It
+// writes nothing else.
 func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window, operands int) {
 	was := c.exitView
 	c.exitView = true
@@ -8315,43 +8312,30 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 	if v.WritesKeepCell() {
 		callKeep = v.Index
 	}
-	own := s.Own()
-	for i, x := range s.All() {
+	// The slots from apart up to own are what the call treats apart.
+	own, apart := s.Own(), s.Own()
+	if skipHi > skipLo {
+		apart = min(apart, skipLo)
+	}
+	if window != 0 {
+		apart = min(apart, window-1)
+	}
+	if operands >= 0 {
+		apart = min(apart, operands)
+	}
+	shared := cs.sharedBuf[:0]
+	for i, x := range c.callOwnSlots(s, apart, callKeep, &shared) {
 		if c.ownSlot(x, i) || c.captured(i) ||
 			i >= skipLo && i < skipHi || window != 0 && v.Consumes(i-(window-1)) {
 			continue
 		}
-		rec, r := abi.CallRecord{Slot: int32(i), Origin: -1, At: -1}, callRecord{slot: i, x: x, at: -1}
-		if bigKept(x) != nil {
-			r.num, r.ref, r.big, rec.Ref = true, true, true, true
-			refs, refRecs = append(refs, r), append(refRecs, rec)
-			continue
-		}
-		full := operands >= 0 && i >= operands && i < own
-		if full {
-			r.num = true
-			r.ref = true
+		var rec abi.CallRecord
+		var r callRecord
+		if operands >= 0 && i >= operands && i < own && bigKept(x) == nil {
+			rec, r = abi.CallRecord{Slot: int32(i), Origin: -1, At: -1, Ref: true}, callRecord{slot: i, x: x, at: -1, num: true, ref: true}
 		} else {
-			if l, ok := c.callWord(x, saves, callKeep); ok {
-				rec.Num = l
-			} else {
-				r.num = true
-			}
-			if x.Shadow != nil {
-				if sh, ok := c.callShadow(x.Shadow, callKeep, saves); ok {
-					rec.Shadow = sh
-				} else {
-					r.ref = true
-				}
-			} else if o, static := c.origin.Of(x); static && o >= 0 {
-				if c.stableSlot(o) {
-					rec.Origin, rec.Load = int32(o), x.Op == ssa.OpLoadSlot
-				} else {
-					r.ref = true
-				}
-			}
+			rec, r = c.stateRecord(i, x, saves, callKeep)
 		}
-		rec.Ref = r.ref
 		if r.ref {
 			// The record's slot is one of the VM's stack, which the memory
 			// meter reads as a value while the callee runs (spillRefDisp):
@@ -8366,7 +8350,43 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 		}
 	}
 	cs.refs, cs.rest, cs.refRecs, cs.restRecs = refs, rest, refRecs, restRecs
+	cs.sharedBuf, cs.shared = shared, 0
+	if len(shared) != 0 {
+		cs.shared = c.callSharedNode(shared)
+	}
 	c.exitView = was
+}
+
+// stateRecord is native call v's record of slot i of its state, whose value
+// is x, and which of its words the call writes, for want of a place that
+// holds them past it: saves are those the call saves, and callKeep the keep
+// cell it writes its result to, or -1.
+func (c *core) stateRecord(i int, x *ssa.Value, saves []saved, callKeep int) (abi.CallRecord, callRecord) {
+	rec, r := abi.CallRecord{Slot: int32(i), Origin: -1, At: -1}, callRecord{slot: i, x: x, at: -1}
+	if bigKept(x) != nil {
+		r.num, r.ref, r.big, rec.Ref = true, true, true, true
+		return rec, r
+	}
+	if l, ok := c.callWord(x, saves, callKeep); ok {
+		rec.Num = l
+	} else {
+		r.num = true
+	}
+	if x.Shadow != nil {
+		if sh, ok := c.callShadow(x.Shadow, callKeep, saves); ok {
+			rec.Shadow = sh
+		} else {
+			r.ref = true
+		}
+	} else if o, static := c.origin.Of(x); static && o >= 0 {
+		if c.stableSlot(o) {
+			rec.Origin, rec.Load = int32(o), x.Op == ssa.OpLoadSlot
+		} else {
+			r.ref = true
+		}
+	}
+	rec.Ref = r.ref
+	return rec, r
 }
 
 // finishCalls gives the code's calls' records, window callees and Go-call
@@ -8788,9 +8808,13 @@ func (c *core) finishExits() {
 			w.exitInlHeadBuf, w.exitInlRunsBuf = c.exitInlHead[:0], c.exitInlRuns[:0]
 			w.exitInlinesBuf = f.Inlines[:0]
 		}
+		if sh := c.callShare; sh != nil {
+			sh.recBuf, sh.callTreeBuf = f.CallRecs[:0], f.CallTree[:0]
+		}
 		// The code's own copies, which no buffer of the workspace's
 		// reaches.
 		f.Slots, f.Tree, f.Words, f.Inlines = exact(f.Slots), exact(f.Tree), exact(f.Words), exact(f.Inlines)
+		f.CallRecs, f.CallTree = exact(f.CallRecs), exact(f.CallTree)
 		f.RegHomes, _ = c.keptHomes()
 	}
 }

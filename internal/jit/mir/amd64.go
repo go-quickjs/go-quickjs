@@ -5260,6 +5260,9 @@ func (c *compiler) callWords(st *abi.CallState, slot int) (nb amd64.Reg, nd int3
 			return c.kvr(), c.spillDisp(at), c.kvr(), c.spillRefDisp(at)
 		}
 	}
+	if st.SharesSlot(slot) {
+		panic(fmt.Errorf("%w: a call's operand it wrote no word of", ErrLayout))
+	}
 	nb, nd = c.slotAddr(slot, false, scratchC)
 	rb, rd = c.slotAddr(slot, true, scratchC)
 	return nb, nd, rb, rd

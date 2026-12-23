@@ -348,12 +348,18 @@ func callViews(calls []*abi.CallState) []callView {
 		if f := st.Frame; f != nil {
 			v.Frame = &exitFrameView{f.FrameLocals, f.ThisSlot, f.Locals, f.Enc}
 		}
-		for _, r := range st.Records {
-			rv := callRecordView{CallRecord: r}
+		view := func(r *abi.CallRecord) {
+			rv := callRecordView{CallRecord: *r}
 			if r.Num.Kind == abi.ExitConst && r.Num.N >= 0 && st.Frame != nil {
 				rv.NumWord, rv.Num.N = st.Frame.Words[r.Num.N], 0
 			}
 			v.Records = append(v.Records, rv)
+		}
+		for i := range st.Records {
+			view(&st.Records[i])
+		}
+		if st.Shared != 0 {
+			st.Frame.EachCall(st.Shared, view)
 		}
 		views[i] = v
 	}

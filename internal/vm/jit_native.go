@@ -2325,10 +2325,11 @@ func (r *Runtime) jitRegApplyRecords(f *frame, p *ir.Program, kinds []uint8, wb 
 		src = make([]Value, 0, n)
 	}
 	src = src[:n]
+	records, refs := ctx.CallRecords()
 	for i := range n {
-		switch rec := &ctx.Record[i]; {
+		switch rec := &records[i]; {
 		case rec.Slot&abi.RecordDirect != 0:
-			slot := abi.Slot{Num: rec.Word, Ref: ctx.RecordRef[i]}
+			slot := abi.Slot{Num: rec.Word, Ref: refs[i]}
 			src[i] = *(*Value)(unsafe.Pointer(&slot))
 		case rec.Slot&abi.RecordScalar != 0:
 			src[i] = Value{num: math.Float64frombits(rec.Word)}
@@ -2345,7 +2346,7 @@ func (r *Runtime) jitRegApplyRecords(f *frame, p *ir.Program, kinds []uint8, wb 
 			src[i] = *r.jitRegSrcSlot(f, p, wb, ctx, int(rec.Arg))
 		}
 	}
-	for i, rec := range ctx.Record[:n] {
+	for i, rec := range records {
 		slot := int(rec.Slot &^ flags)
 		if slot < len(kinds) && kinds[slot] != abi.SlotValue {
 			// Typed code's raw slot, written raw (abi.RawWord).

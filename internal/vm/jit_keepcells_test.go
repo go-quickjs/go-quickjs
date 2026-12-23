@@ -69,8 +69,6 @@ var keepCellShapes = []struct {
 			fmt.Fprintf(b, "const f%d = () => x + %d; Array.of(f%d);\n", i, i, i)
 		}
 		b.WriteString("var c = '';\n")
-		// Called by a built-in: a script function's call has room to
-		// describe no more than 320 values alive over it (abi.MaxRecords).
 		for i := range n {
 			fmt.Fprintf(b, "c += Array.from(one, f%d)[0];\n", i)
 		}
@@ -179,25 +177,14 @@ func TestJITKeepCellsPerValue(t *testing.T) {
 
 // n arrays alive over a call and summed after it: one compile, and no run
 // of its code leaves it, at a count on either side of the 256 cells a
-// function had, and of the 320 values its exits' records had room for.
-// With 256 cells the code of 276 arrays left at each of the last twenty,
-// writing all the others to the frame each time, and ran several times
-// slower than the interpreter.
+// function had, and of the 320 values its exits' and calls' records had room
+// for. With 256 cells the code of 276 arrays left at each of the last
+// twenty, writing all the others to the frame each time, and ran several
+// times slower than the interpreter.
 func TestJITArraysAliveOverCall(t *testing.T) {
 	t.Parallel()
-	for _, call := range []struct {
-		name, expr string
-		most       int
-	}{
-		{"built-in", "Array.of(x)[0]", 400},
-		// A script function's call describes no more than abi.MaxRecords
-		// values alive over it: a function of more is not compiled.
-		{"script", "g(x)", 320},
-	} {
-		for _, n := range []int{268, 276, 320, 400} {
-			if n > call.most {
-				continue
-			}
+	for _, call := range []struct{ name, expr string }{{"built-in", "Array.of(x)[0]"}, {"script", "g(x)"}} {
+		for _, n := range []int{268, 276, 320, 400, 1200} {
 			t.Run(fmt.Sprintf("%s/%d", call.name, n), func(t *testing.T) {
 				t.Parallel()
 				var b strings.Builder

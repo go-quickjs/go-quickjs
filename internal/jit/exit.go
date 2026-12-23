@@ -520,8 +520,12 @@ func ExpandCall(ctx *abi.Context) {
 	f := exitFrame{ctx: ctx, d: st.Frame, enc: st.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack}
 	KeepHeader(ctx, ctx.Stack, st.Frame)
 	f.record, f.recorded = recordAt(st)
-	for i := range st.Records {
-		rec := &st.Records[i]
+	n := len(st.Records)
+	if st.Shared != 0 {
+		n = st.NumRecords()
+	}
+	records, refs := ctx.MakeCallRecords(n)
+	put := func(i int, rec *abi.CallRecord) {
 		n, r := f.callRecord(rec)
 		slot := uint64(rec.Slot) | abi.RecordDirect
 		if _, _, ok := abi.IsVirtualWord(n); ok && rec.Num.Kind == abi.ExitConst {
@@ -529,11 +533,18 @@ func ExpandCall(ctx *abi.Context) {
 			// names it (describedVirtual).
 			slot |= abi.RecordVirtual
 		}
-		ctx.Record[i] = abi.Record{Slot: slot, Word: n}
-		ctx.RecordRef[i] = r
+		records[i], refs[i] = abi.Record{Slot: slot, Word: n}, r
 	}
-	n := uint64(len(st.Records))
-	ctx.Records, ctx.RecordHigh = n, max(ctx.RecordHigh, n)
+	for i := range st.Records {
+		put(i, &st.Records[i])
+	}
+	if st.Shared != 0 {
+		i := len(st.Records)
+		st.Frame.EachCall(st.Shared, func(rec *abi.CallRecord) {
+			put(i, rec)
+			i++
+		})
+	}
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = abi.ExitHost, uint64(st.PC), uint64(st.Depth), uint64(int64(st.Site))
 	dst := dstStack(st.Frame, ctx.Locals, ctx.Stack)
 	clearCompact(ctx, st.Frame, ctx.Locals, ctx.Stack, dst)
@@ -670,13 +681,17 @@ func CallSlots(ctx *abi.Context, from int, fn func(slot int, num uint64, ref uns
 func CallSlotsOf(run *abi.Context, st *abi.CallState, locals, stack unsafe.Pointer, from int, fn func(slot int, num uint64, ref unsafe.Pointer)) {
 	f := exitFrame{ctx: run, d: st.Frame, enc: st.Frame.Enc, locals: locals, stack: stack}
 	f.record, f.recorded = recordAt(st)
-	for i := range st.Records {
-		rec := &st.Records[i]
-		if int(rec.Slot) < from {
-			continue
+	each := func(rec *abi.CallRecord) {
+		if int(rec.Slot) >= from {
+			n, r := f.callRecord(rec)
+			fn(int(rec.Slot), n, r)
 		}
-		n, r := f.callRecord(rec)
-		fn(int(rec.Slot), n, r)
+	}
+	for i := range st.Records {
+		each(&st.Records[i])
+	}
+	if st.Shared != 0 {
+		st.Frame.EachCall(st.Shared, each)
 	}
 }
 

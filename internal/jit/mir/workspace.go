@@ -58,8 +58,9 @@ type Workspace struct {
 	sched     schedule
 	// core is the compile's analysis, here for the size of it, and calls
 	// the lists its calls' states are built from.
-	core  core
-	calls callScratch
+	core      core
+	calls     callScratch
+	callShare callShare
 	// xuses is allocate's list of uses in other blocks, kept from compile
 	// to compile, and gpool its room for the phis' groups' members; of
 	// each, what the last compile used.
@@ -216,6 +217,10 @@ type callScratch struct {
 	// ranges are where each call's records are in records and out
 	// (decideRecords): out holds those the calls write themselves.
 	ranges []recRange
+	// shared is the last stateRecords' node of the frame's CallTree, and
+	// sharedBuf the nodes it is of.
+	shared    uint32
+	sharedBuf []uint32
 }
 
 // clearFuncs empties fs, dropping the closures it held, for reuse.
@@ -271,6 +276,7 @@ func (w *Workspace) Bytes() int {
 	n += len(w.exitWords) * 12
 	n += capBytes(w.exitSlotsBuf) + capBytes(w.exitTreeBuf) + capBytes(w.exitKidsBuf) + capBytes(w.exitWordsBuf) + capBytes(w.exitHeadBuf) + capBytes(w.exitNextBuf) + capBytes(w.exitInlHeadBuf) + capBytes(w.exitInlRunsBuf) + capBytes(w.exitInlinesBuf)
 	n += capBytes(w.goCallsBuf) + capBytes(w.callsBuf) + capBytes(w.cellsBuf) + capBytes(w.shadowSeen) + capBytes(w.rehomesBuf) + capBytes(w.rehomeRewire) + capBytes(w.rehomePinned) + capBytes(w.rehomeReached) + capBytes(w.rehomeStack) + capBytes(w.rehomeSlots) + capBytes(w.slotNodes)
+	n += w.callShare.bytes()
 	return n
 }
 
@@ -325,6 +331,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.goCallsBuf = w.goCallsBuf[:0]
 	clear(w.callsBuf[:cap(w.callsBuf)])
 	w.callsBuf = w.callsBuf[:0]
+	w.callShare.release()
 	w.core, w.amd64.c, w.arm64.c = core{}, compiler{}, a64Compiler{}
 	// The scratch tables -- the move schedule's, the uses', the groups',
 	// the exit descriptions' and the assemblers' -- go once they hold more
@@ -345,7 +352,7 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.rangesUsed = 0
 	if w.Bytes()-w.arenaBytes() > 2*max(w.need, w.needBefore) {
 		w.sched, w.xuses, w.states, w.kv, w.gpool, w.xusesUsed, w.gpoolUsed = schedule{}, nil, nil, nil, nil, 0, 0
-		w.calls = callScratch{}
+		w.calls, w.callShare = callScratch{}, callShare{}
 		w.live = ir.LiveBuilder{}
 		w.exitWords = nil
 		w.exitSlotsBuf, w.exitTreeBuf, w.exitWordsBuf, w.exitHeadBuf, w.exitNextBuf = nil, nil, nil, nil, nil
