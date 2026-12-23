@@ -650,12 +650,16 @@ func (f *jitRegFeedback) stringPropertyAt(rpc int, key Atom, cache *propCache) (
 //
 // An element read's by a key string, of one key whose getter it met
 // (jitKeyedAccessorSeen), is a read of that key's atom (keyedAccessorAt).
+// A private member's has a site of its own kind (privateAccessorAt).
 func (f *jitRegFeedback) Accessor(pc int) (ssa.AccessorSite, bool) {
 	rpc, key, cache, write, method, plain, ok := f.propertyAt(pc)
 	if !ok {
 		code := f.propCode()
 		if rpc, ok := code.keyedAccessorAt(pc); ok {
 			return f.keyedAccessorAt(rpc)
+		}
+		if rpc, write, ok := code.privateAccessorAt(pc); ok {
+			return f.privateAccessorAt(rpc, write)
 		}
 		return ssa.AccessorSite{}, false
 	}

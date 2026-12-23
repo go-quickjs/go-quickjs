@@ -11,7 +11,7 @@ func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 	if in.Op == ir.ArrayRead {
 		return b.keyedAccessor(pc)
 	}
-	if in.Op != ir.PropertyRead && in.Op != ir.PropertyWrite && in.Op != ir.ReferenceRead || in.Private || b.fb == nil {
+	if in.Op != ir.PropertyRead && in.Op != ir.PropertyWrite && in.Op != ir.ReferenceRead || b.fb == nil {
 		return nil, false
 	}
 	if in.Op == ir.ReferenceRead && in.Dest != in.Left.Slot && b.p.Origin == nil {
@@ -34,7 +34,7 @@ func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 	}
 	fr.asked[pc] = 1
 	var a *AccessorSite
-	if af := b.accessorFB(); af != nil {
+	if af := b.accessorFB(); af != nil && !(in.Private && b.fb.Generic(pc)) {
 		if s, ok := af.Accessor(pc); ok && s.Function != 0 && s.Property.Shape != 0 &&
 			s.Setter == (in.Op == ir.PropertyWrite) && !(!s.Setter && b.megamorphicByGo(pc)) {
 			if _, str := b.stringPropertyAt(pc); !str {
@@ -163,7 +163,7 @@ func (b *builder) accessorCalls(a *AccessorSite) []*CallSite {
 // found on a prototype checks it, and the accessor there checked to be the
 // one compiled for; then the getter or setter inlined, or called -- or,
 // where Go makes the read or write, nothing checked. A call's result is a
-// read's; a setter's is dropped.
+// read's; a setter's is dropped. A private member's key is checked first.
 func (b *builder) accessorOp(blk *Block, pc int, in ir.Instruction, a *AccessorSite, operand func(ir.Operand) *Value,
 	state func() *FrameState) {
 	f := b.f
@@ -209,8 +209,14 @@ func (b *builder) accessorOp(blk *Block, pc int, in ir.Instruction, a *AccessorS
 		blk.State.addUse()
 		return
 	}
-	object := b.guardOf(blk, state, OpObjectOf, Ptr, ir.HostExit, recv)
 	site := a.Property
+	if in.Private {
+		// The key the class's evaluation minted, the one the site's
+		// shapes have, as for a private field's read.
+		k := b.guardOf(blk, state, OpSameSymbol, None, ir.HostExit, operand(in.Third))
+		k.Const = ir.Value{Bits: uint64(site.Private)}
+	}
+	object := b.guardOf(blk, state, OpObjectOf, Ptr, ir.HostExit, recv)
 	var holders *HolderChain
 	if site.Holders[0].Object != 0 {
 		holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More})

@@ -4728,6 +4728,44 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		}
 		*jitGoKept(ctx) = v
 		return true
+	case op == bytecode.RGetPrivate && kind == abi.GoCallGet, op == bytecode.RSetPrivate && kind == abi.GoCallSet:
+		// A private accessor's read or write whose function has no code a
+		// native call enters yet: made as the interpreter makes it, of the
+		// key the code checked, the function called on the frame.
+		f.pc = uint32(rpc) + 1
+		last, shared := s.ssaCtx, s.ssaSharedGen
+		s.goCalls++
+		r.noteRegGoCall(w, false, Value{})
+		recv, key := jitGoArg(ctx, 0).Object(), Atom(ctx.GoOp>>abi.GoOpIndexShift)
+		name := regName(f.cl, c, rpc, uint16(c.rc.Aux[rpc]))
+		v, err := Undefined, error(nil)
+		if op == bytecode.RSetPrivate {
+			err = r.setPrivate(recv, key, name, jitGoArg(ctx, 1))
+		} else {
+			v, err = r.getPrivate(recv, key, name)
+		}
+		s.ssaCtx = last
+		if err == nil && !run.e.invalid {
+			// Its code for native callers, as an ordinary accessor's
+			// (jitRegAccessorSeen).
+			if site := int(c.rc.Aux[rpc] >> 16); site < len(f.cl.ic) {
+				if a, ok := jitCacheAccessor(&f.cl.ic[site], op == bytecode.RSetPrivate); ok {
+					r.jitRegKnownAccessor(f, a.fn)
+				}
+			}
+		}
+		if s.ssaSharedGen != shared {
+			r.jitShareContexts(idx, f)
+		}
+		if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
+			return false
+		}
+		if err != nil || r.stopped != nil || run.e.invalid || run.leave {
+			s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+			return false
+		}
+		*jitGoKept(ctx) = v
+		return true
 	case (op == bytecode.RInstanceOf || op == bytecode.RInstanceOfNext) && kind == abi.GoCallInstanceOf:
 		// As rsInstanceOf makes it, by the site's cache: it may run code.
 		aux := int(c.rc.Aux[rpc])
@@ -6151,7 +6189,7 @@ func (r *Runtime) regFinishCall(f *frame, c *regCode, wb, rpc int, v Value, err 
 		case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW, bytecode.RCallSpread, bytecode.RLit:
 			// R[B]'s: a call's, whose R[A] is its window. regexp_lit's
 			// is its method's call's.
-		case bytecode.RInstanceOf, bytecode.RInstanceOfNext, bytecode.RTypeof, bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RApplyArgs,
+		case bytecode.RInstanceOf, bytecode.RInstanceOfNext, bytecode.RTypeof, bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetPrivate, bytecode.RApplyArgs,
 			bytecode.RGetIndex, bytecode.RIterStep, bytecode.RIterRest:
 			// R[A]'s: a getter's, called for get_prop (an accessor
 			// inlined, jitRegInlined) or for get_index by the key its
@@ -6164,7 +6202,7 @@ func (r *Runtime) regFinishCall(f *frame, c *regCode, wb, rpc int, v Value, err 
 			// them.
 			dest = int(w.A())
 			r.stack[wb+dest+1] = r.stack[wb+int(w.B())]
-		case bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI:
+		case bytecode.RSetProp, bytecode.RSetPrivate, bytecode.RAddProp, bytecode.RAddPropI:
 			// A setter's result, dropped.
 			return k.pc, true, nil
 		case bytecode.RIterNext:

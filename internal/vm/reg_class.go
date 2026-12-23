@@ -395,16 +395,34 @@ func (r *Runtime) regGetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 			regs[w.A()] = ob.vals()[e.idx]
 			return nil
 		}
-		if p, h := e.polyEntry(ob); h == ob && ob.shape.keys[p.idx].key == key {
-			regs[w.A()] = ob.vals()[p.idx]
-			return nil
-		}
-		if i := ob.findOwn(key); i >= 0 && ob.shape.keys[i].flags&(propAccessor|propDeleted|propUninit) == 0 {
+		var fn *Object
+		if p, h := e.privateEntry(ob); h == ob && ob.shape.keys[p.idx].key == key {
+			if !p.getter {
+				regs[w.A()] = ob.vals()[p.idx]
+				return nil
+			}
+			fn = privateAccessorFn(ob, p.idx, false)
+		} else if i := ob.findOwn(key); i >= 0 {
 			learns := r.jitLearnsNow()
-			r.noteOwn(e, ob, i)
-			r.regFilled(f.cl, learns)
-			regs[w.A()] = ob.vals()[i]
-			return nil
+			switch ob.shape.keys[i].flags & (propAccessor | propDeleted | propUninit) {
+			case 0:
+				r.noteOwn(e, ob, i)
+				r.regFilled(f.cl, learns)
+				regs[w.A()] = ob.vals()[i]
+				return nil
+			case propAccessor:
+				r.notePrivateAccessor(e, ob, i, false)
+				r.regFilled(f.cl, learns)
+				fn = privateAccessorFn(ob, i, false)
+			}
+		}
+		if fn != nil {
+			f.pc = uint32(pc) + 1
+			v, err := r.call(Obj(fn), b, nil)
+			if err == nil {
+				regs[w.A()] = v
+			}
+			return err
 		}
 	}
 	f.pc = uint32(pc) + 1
@@ -436,21 +454,79 @@ func (r *Runtime) regSetPrivate(f *frame, c *regCode, k *regKept, regs *[1 << 16
 			ob.vals()[e.idx] = v
 			return nil
 		}
-		if p, h := e.polyEntry(ob); h == ob && ob.shape.keys[p.idx].key == key {
-			ob.vals()[p.idx] = v
-			return nil
-		}
-		if i := ob.findOwn(key); i >= 0 &&
-			ob.shape.keys[i].flags&(propAccessor|propDeleted|propUninit|propWritable) == propWritable {
+		var fn *Object
+		if p, h := e.privateEntry(ob); h == ob && ob.shape.keys[p.idx].key == key {
+			if !p.getter {
+				ob.vals()[p.idx] = v
+				return nil
+			}
+			fn = privateAccessorFn(ob, p.idx, true)
+		} else if i := ob.findOwn(key); i >= 0 {
 			learns := r.jitLearnsNow()
-			r.noteOwn(e, ob, i)
-			r.regFilled(f.cl, learns)
-			ob.vals()[i] = v
-			return nil
+			switch flags := ob.shape.keys[i].flags; {
+			case flags&(propAccessor|propDeleted|propUninit|propWritable) == propWritable:
+				r.noteOwn(e, ob, i)
+				r.regFilled(f.cl, learns)
+				ob.vals()[i] = v
+				return nil
+			case flags&(propAccessor|propDeleted|propUninit) == propAccessor:
+				r.notePrivateAccessor(e, ob, i, true)
+				r.regFilled(f.cl, learns)
+				fn = privateAccessorFn(ob, i, true)
+			}
+		}
+		if fn != nil {
+			f.pc = uint32(pc) + 1
+			_, err := r.call(Obj(fn), a, []Value{v})
+			return err
 		}
 	}
 	f.pc = uint32(pc) + 1
 	return r.setPrivate(ob, key, regName(f.cl, c, pc, uint16(aux)), v)
+}
+
+// privateEntry is the entry of a private member's site, whose cache is c,
+// that remembers a member for objects of o's shape, and o: an accessor's
+// (notePrivateAccessor) that c itself holds, or one of the site's others.
+// Or nil.
+func (c *propCache) privateEntry(o *Object) (*propCache, *Object) {
+	if c.getter && o.shape == c.shape {
+		return c, o
+	}
+	return c.polyEntry(o)
+}
+
+// privateAccessorFn is the getter, or write the setter, of the private
+// accessor o has at index i of its table, or nil where it has none.
+func privateAccessorFn(o *Object, i int32, write bool) *Object {
+	pair := o.vals()[i].accessorPair()
+	if pair == nil {
+		return nil
+	}
+	if write {
+		return pair.setter
+	}
+	return pair.getter
+}
+
+// notePrivateAccessor remembers, in the cache c of a private member's read
+// or write, the accessor o has at index i of its table, for objects of
+// o's shape: an entry marked an accessor's, which no fast path takes for
+// a value's, and the function for the JIT's code (jitNoteOwnAccessor).
+func (r *Runtime) notePrivateAccessor(c *propCache, o *Object, i int32, write bool) {
+	o.undrop()
+	if c.fills >= maxCacheFills || o.cacheShape() == nil {
+		return
+	}
+	n := propCache{shape: rememberObj(o), idx: i, getter: true, fills: c.fills + 1}
+	if write {
+		n.next = setterNext
+	}
+	jit := jitBuilt && r.jitOn()
+	r.fillCache(c, n, jit)
+	if jit {
+		jitNoteOwnAccessor(c, o, i, write)
+	}
 }
 
 // regPrivateKey is the key of the private name whose binding holds v, as

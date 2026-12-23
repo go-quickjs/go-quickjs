@@ -2497,7 +2497,7 @@ func (r *Runtime) fillCacheOf(c *propCache, o *Object, key Atom, accessors, name
 			if getter && depth == 0 && jitBuilt && r.jitOn() {
 				// The getter the entry names no object to read from,
 				// noted for the JIT's code.
-				jitNoteOwnGetter(c, o, i)
+				jitNoteOwnAccessor(c, o, i, false)
 			}
 			return
 		}

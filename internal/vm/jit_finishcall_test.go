@@ -198,7 +198,7 @@ func TestJITFinishCallOps(t *testing.T) {
 		rc := &bytecode.RegCode{Code: code}
 		want := map[int]string{}
 		switch op {
-		case "RSetProp", "RAddProp", "RAddPropI":
+		case "RSetProp", "RSetPrivate", "RAddProp", "RAddPropI":
 		case "RCallSpread":
 			want[b] = "answer"
 		default:

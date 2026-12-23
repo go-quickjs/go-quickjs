@@ -658,6 +658,14 @@ func (d *jitPropData) askedAt(s *jitSnapshot, fb *jitRegFeedback, rpc int, w byt
 			d.askKeyedAccessor(s, fb, rpc)
 		}
 		return
+	case bytecode.RGetPrivate, bytecode.RSetPrivate:
+		// A private member's, whose site met an accessor.
+		if rpc < len(fb.rc.Aux) {
+			if c := d.cache(int(fb.rc.Aux[rpc] >> 16)); c != nil && c.getter {
+				d.askPrivateAccessor(s, fb, rpc, w.Op() == bytecode.RSetPrivate)
+			}
+		}
+		return
 	case bytecode.RLit:
 		// regexp_lit's read of its method, of a cache of the code's own
 		// (regLitCache): a method's, which only StringProperty asks of.
@@ -743,6 +751,21 @@ func (d *jitPropData) askKeyedAccessor(s *jitSnapshot, fb *jitRegFeedback, rpc i
 	}
 }
 
+// askPrivateAccessor asks fb Accessor's answer for the private member's
+// read or write at register pc rpc, as askAccessor asks a property site's.
+func (d *jitPropData) askPrivateAccessor(s *jitSnapshot, fb *jitRegFeedback, rpc int, write bool) {
+	before := s.begin(fb.fb)
+	r0, r1 := fb.privateAccessorAt(rpc, write)
+	eff := s.end(fb.fb, before)
+	if r0.Inline != nil {
+		nested := s.nestReg(*r0.Inline)
+		r0.Inline = &nested
+	}
+	if r1 || eff != 0 {
+		d.accessors = append(d.accessors, jitPropAsked[jitSnapAnsAccessor]{rpc: int32(rpc), write: write, eff: eff, ok: r1, v: jitSnapAnsAccessor{r0: r0, r1: r1}})
+	}
+}
+
 // askString asks fb StringProperty's answer for the method's read of key
 // at register pc rpc, its cache c.
 func (d *jitPropData) askString(s *jitSnapshot, fb *jitRegFeedback, rpc int, key Atom, c *propCache) {
@@ -771,10 +794,11 @@ func bindPropertyAsked(s *jitSnapshot) {
 		rpc, _, _, write, _, _, ok := d.code.propertyAt(pc, d)
 		keyed := false
 		if !ok {
-			if rpc, ok = d.code.keyedAccessorAt(pc); !ok {
+			if rpc, ok = d.code.keyedAccessorAt(pc); ok {
+				keyed = true
+			} else if rpc, write, ok = d.code.privateAccessorAt(pc); !ok {
 				continue
 			}
-			keyed = true
 		}
 		if asks&(1<<snapAccessor) != 0 {
 			for i := range d.accessors {

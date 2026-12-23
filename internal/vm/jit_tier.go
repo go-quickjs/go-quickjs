@@ -2206,19 +2206,43 @@ func (r *Runtime) jitRegHostSeen(f *frame, c *regCode, wb, rpc int) jitRegWrite 
 // again is compiled for. A private_in of an object leaves for its key
 // alone, another evaluation's of the class than the site's shapes have: it
 // is Go's to answer, called from the code compiled again (ssa's privateIn).
+// An accessor's read or write leaves for a shape its site has not met,
+// which Go's run adds to the site for the code compiled again; or for a
+// key or a shape the site cannot hold, which makes it Go's.
 func (r *Runtime) jitRegPrivateSeen(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) {
 	if rpc < 0 || rpc >= len(c.rc.Code) {
 		return
 	}
 	w := c.rc.Code[rpc]
-	if w.Op() != bytecode.RGetPrivate && w.Op() != bytecode.RPrivateIn || wb+int(w.B()) >= len(r.stack) || wb+int(w.C()) >= len(r.stack) {
+	recv, write := int(w.B()), w.Op() == bytecode.RSetPrivate
+	if write {
+		recv = int(w.A())
+	}
+	if w.Op() != bytecode.RGetPrivate && !write && w.Op() != bytecode.RPrivateIn || wb+recv >= len(r.stack) || wb+int(w.C()) >= len(r.stack) {
 		return
 	}
-	o, k := r.stack[wb+int(w.B())], r.stack[wb+int(w.C())]
+	o, k := r.stack[wb+recv], r.stack[wb+int(w.C())]
 	if !o.IsObject() {
 		return
 	}
-	if w.Op() == bytecode.RGetPrivate {
+	if site := int(c.rc.Aux[rpc] >> 16); w.Op() != bytecode.RPrivateIn && site != 0 && site < len(f.cl.ic) && f.cl.ic[site].getter {
+		e0, ob, key := &f.cl.ic[site], o.Object(), regPrivateKey(f, k)
+		if i := ob.findOwn(key); i < 0 || !ob.shape.keys[i].isAccessor() {
+			// Without the member: it throws.
+			return
+		}
+		if cases, atom := jitPrivateAccessorCases(e0, write); key == atom {
+			if slices.ContainsFunc(cases, func(a jitAccessorCase) bool { return a.shape == ob.shape }) {
+				return
+			}
+			if len(cases) < jitPropertyCases && e0.fills < maxCacheFills && ob.cacheShape() != nil {
+				r.jitRegReopt(f.cl, e)
+				return
+			}
+		}
+	} else if write {
+		return
+	} else if w.Op() == bytecode.RGetPrivate {
 		ob := o.Object()
 		i := ob.findOwn(regPrivateKey(f, k))
 		if i < 0 || ob.shape == nil || i >= ob.shape.n || int(i) >= int(ob.valn) || ob.shape.keys[i].isAccessor() || ob.vals()[i].IsNumber() {

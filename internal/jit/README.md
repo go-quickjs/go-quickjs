@@ -279,8 +279,8 @@ Go](#calls-of-go)). So is what the builder leaves to Go of an operation
 whose operands are its register instruction's own, the only instruction
 of its origin (`ir.Instruction`'s `WholeOperands`): a literal's field
 whose definition the feedback does not plan, a destructuring's step or
-rest, a private member's read or write its site's cache holds no own field
-of, a `get_length` whose guard has failed -- a getter's, an arguments
+rest, a private member's read or write its site's cache holds neither a
+field nor an accessor of, a `get_length` whose guard has failed -- a getter's, an arguments
 object's of a shape the realm's arguments objects do not have. A private
 member's read or write (`get_private`, `set_private`) is a property's read
 or write of the key its register holds (`ir.Instruction`'s `Private`), made
@@ -3251,8 +3251,8 @@ reads or writes it from native code, or the code leaves there
 (`jitRegReadSeen`, `jitRegGoCallMade`, `jitPolySeenOp`,
 `jitDeoptSeenOp`); and a read's own getter where the interpreter's cache
 remembers it, whose entry names no object to read the getter from: the
-site notes the getter by the receiver's shape (`jitNoteOwnGetter`,
-`propSeen`'s `getters`), and a compile takes it from there
+site notes the getter by the receiver's shape (`jitNoteOwnAccessor`,
+`propSeen`'s `accessors`), and a compile takes it from there
 (`jitCacheAccessor`) as it takes a prototype's getter from the entry. One that meets a second function -- an object literal's getters, one pair to each object --
 or more shapes than its cases hold is megamorphic (`jitAddAccessorCase`),
 read and written by Go from native code from then on rather than compiled
@@ -3298,6 +3298,19 @@ the shapes its site met, as V8's inline caches learn a private name's maps.
 Two evaluations of a class share their methods' code, so the code checks
 that the binding holds the key it was compiled for (`ssa.OpSameSymbol`).
 
+A private accessor's read is a call of its getter and its write one of its
+setter, as an ordinary accessor's of the receiver's own is (Accessors,
+above): inlined where that would be, or called natively through the
+function's link, behind the check of the key. The interpreter's run of the
+operation leaves in the site's cache the shape and the slot, and the
+function beside it (`notePrivateAccessor`, `propSeen`'s `accessors`), so that
+the first compile has them (`jitPrivateAccessorCases`,
+`privateAccessorAt`). A shape the site had not met leaves for Go once and
+has the code compiled again with it; a shape past those a site holds, an
+object whose shape a cache cannot remember, or another evaluation's key
+makes the site Go's (`Generic`, `jitRegPrivateSeen`), which is a call of Go
+native code goes on after.
+
 `#x in o` (`private_in`, an `ir.HasProperty` marked `Private`) has a cache
 site of its own, which remembers the shapes of the objects found to have the
 member, of any kind: a field, a method or an accessor (`privateMet`). For
@@ -3312,8 +3325,8 @@ evaluation's member asked for another's leaves for Go, and the code compiled
 again calls Go for each (`Generic`, `jitRegPrivateSeen`). What is no object
 leaves for Go too, which throws.
 
-Go makes the rest -- a member's definition, an accessor, a key in a local, and a
-class's or an object literal's other members.
+Go makes the rest: a member's definition, a key in a local, and a class's or
+an object literal's other members.
 
 **Keyed stores.** `o[k] = v` (`ir.ArrayWrite`) and a computed key's define
 -- `{ [k]: v }`, a class's field, register code's `define_index`, a whole

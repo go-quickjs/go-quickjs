@@ -14,7 +14,9 @@ import (
 // array spreads, a spread call and a computed key's definition; a private
 // read into a binding a closure captures; a native callee's private read;
 // and a getter that changes a global the code was compiled to read as a
-// constant, which finds the code invalid after the call.
+// constant, which finds the code invalid after the call. An accessor is
+// Go's to call where the site has met objects of more layouts than it
+// holds (Q's, many), and native code's own where it has not (P's).
 const regWholeSrc = `
 var seen = 0;
 var K = 3;
@@ -57,6 +59,42 @@ function invalid(n) {
 	for (var i = 0; i < n; i++) { p.step(1); s += p.k() + K }
 	return s;
 }
+var L = 3, turn = 0;
+class Q {
+	get #g() { seen++; return turn }
+	get #t() { if (++turn % 37 == 36) throw new RangeError("t " + turn); return turn }
+	set #t(v) { if (v % 41 == 40) throw new RangeError("set " + v); turn += v & 1 }
+	get #k() { if (++turn == 400) L = 4; return turn }
+	g() { return this.#g }
+	t() { return this.#t }
+	set(v) { this.#t = v }
+	k() { return this.#k }
+}
+function layouts() {
+	var a = [];
+	for (var i = 0; i < 24; i++) { var q = new Q(); q["n" + i] = i; a.push(q) }
+	turn = 0;
+	return a;
+}
+function many(n) {
+	var a = layouts(), s = 0, e = "";
+	for (var i = 0; i < n; i++) {
+		s += a[i % 24].g();
+		try { s += a[i % 24].t() } catch (err) { e = err.message }
+		try { a[i % 24].set(i) } catch (err) { e += err.message }
+	}
+	return s + e;
+}
+function manyUncaught(n) {
+	var a = layouts(), s = 0;
+	for (var i = 0; i < n; i++) s += a[i % 24].t();
+	return s;
+}
+function manyInvalid(n) {
+	var a = layouts(), s = 0;
+	for (var i = 0; i < n; i++) s += a[i % 24].k() + L;
+	return s;
+}
 function forin(n) {
 	var o = { a: 1, b: 2, c: 3 }, s = 0, k;
 	for (var i = 0; i < n; i++) for (k in o) s += o[k];
@@ -95,7 +133,7 @@ func TestJITRegWholeGoCalls(t *testing.T) {
 				jitClobberCallsForTest(t)
 				rts := regNativeRuntimes(t, regWholeSrc)
 				rts[0].SetJITWarmUp(1, 1)
-				for _, name := range []string{"privates", "caught", "uncaught", "captured", "invalid", "forin", "spreads"} {
+				for _, name := range []string{"privates", "caught", "uncaught", "captured", "invalid", "many", "manyUncaught", "manyInvalid", "forin", "spreads"} {
 					var got [2]string
 					for i, r := range rts {
 						fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))

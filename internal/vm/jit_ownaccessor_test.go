@@ -460,7 +460,7 @@ func TestJITOwnSetterLearnedAtGoCompiledAgain(t *testing.T) {
 // receiver, called natively by a loop a built-in's call of Go entered. The
 // site's cache remembers the getter at the first read Go makes of it, and
 // notes the getter's function, which the entry names no object to read
-// from (jitNoteOwnGetter): the code compiled again calls the getter
+// from (jitNoteOwnAccessor): the code compiled again calls the getter
 // natively. Without the note the compile took no own getter from the
 // cache, and each of 3,000 reads a window was Go's.
 func TestJITOwnGetterFromCacheFirstCompile(t *testing.T) {

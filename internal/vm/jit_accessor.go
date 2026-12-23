@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -272,16 +273,16 @@ func jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
 // jitCacheAccessor is the accessor case a property cache's entry holds --
 // a getter's, or, write, a setter's (cachedGet, cachedSetter) -- found on a
 // prototype, or a getter the receiver has itself, which the site noted as
-// it filled the entry (jitNoteOwnGetter): the entry names no object to read
+// it filled the entry (jitNoteOwnAccessor): the entry names no object to read
 // the getter from. Or false.
 func jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
 	if !c.getter || c.shape == nil || c.shape == noShape || c.idx < 0 || write != (c.next == setterNext) || !write && c.next != nil {
 		return jitAccessorCase{}, false
 	}
 	if c.p1 == nil {
-		if s := c.seenOf(); !write && s != nil {
-			for _, a := range s.getters {
-				if a.shape == c.shape && a.idx == c.idx {
+		if s := c.seenOf(); s != nil {
+			for _, a := range s.accessors {
+				if a.shape == c.shape && a.idx == c.idx && a.set == write {
 					return a, true
 				}
 			}
@@ -307,18 +308,26 @@ func jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, bool) {
 	return a, a.fn != nil
 }
 
-// jitNoteOwnGetter notes, for a read's site whose cache c has just
+// jitNoteOwnAccessor notes, for a read's site whose cache c has just
 // remembered the getter o has itself at idx of its table, that getter by
-// o's shape (propSeen's getters), up to jitPropertyCases of them: the
+// o's shape (propSeen's accessors), up to jitPropertyCases of them: the
 // entry names no object, and code compiled for the site then calls the
 // getter natively from its first compile (jitCacheAccessor), where it had
 // read the property through Go until it learned the getter at that call.
-func jitNoteOwnGetter(c *propCache, o *Object, idx int32) {
+// For a write's site, a private member's, the setter.
+func jitNoteOwnAccessor(c *propCache, o *Object, idx int32, write bool) {
 	if int(idx) >= int(o.valn) {
 		return
 	}
 	pair := o.vals()[idx].accessorPair()
-	if pair == nil || pair.getter == nil {
+	if pair == nil {
+		return
+	}
+	fn := pair.getter
+	if write {
+		fn = pair.setter
+	}
+	if fn == nil {
 		return
 	}
 	s := c.seenOf()
@@ -326,27 +335,28 @@ func jitNoteOwnGetter(c *propCache, o *Object, idx int32) {
 		s = &propSeen{}
 		c.setSeen(s)
 	}
-	for i := range s.getters {
-		if a := &s.getters[i]; a.shape == o.shape && a.idx == idx {
-			a.fn = pair.getter
+	for i := range s.accessors {
+		if a := &s.accessors[i]; a.shape == o.shape && a.idx == idx {
+			a.fn = fn
 			return
 		}
 	}
-	if len(s.getters) >= jitPropertyCases {
+	if len(s.accessors) >= jitPropertyCases {
 		return
 	}
-	s.getters = append(s.getters, jitAccessorCase{shape: remember(o.shape), idx: idx, fn: pair.getter})
+	s.accessors = append(s.accessors, jitAccessorCase{shape: remember(o.shape), idx: idx, set: write, fn: fn})
 }
 
 // jitAccessorLive reports whether a case still holds as it was found: each
 // prototype of its shape, and its accessor's function the one it found
 // (or, for an own accessor with no prototypes, that the shape's slot is
-// still an accessor; OpAccessorIs checks the function identity at run time).
+// still an accessor; OpAccessorIs checks the function identity at run time;
+// a private member's slot is one only a private member's site meets).
 func jitAccessorLive(a *jitAccessorCase, write bool) bool {
 	if len(a.up) == 0 {
 		return a.shape != nil && a.shape != noShape && !a.shape.loose &&
 			a.idx >= 0 && int(a.idx) < int(a.shape.n) &&
-			a.shape.keys[a.idx].flags&(propAccessor|propPrivate|propDeleted|propUninit) == propAccessor &&
+			a.shape.keys[a.idx].flags&(propAccessor|propDeleted|propUninit) == propAccessor &&
 			a.fn != nil
 	}
 	for i, p := range a.up {
@@ -402,10 +412,8 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 				add(a)
 			}
 		}
-		if !write {
-			for _, a := range seen.getters {
-				add(a)
-			}
+		for _, a := range seen.accessors {
+			add(a)
 		}
 	}
 	if p != nil {
@@ -414,6 +422,81 @@ func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (s
 		}
 	}
 	return fb.accessorSiteOf(cases, key, write)
+}
+
+// jitPrivateAccessorCases are the accessors a private member's site, its
+// cache c, a read's or a write's, met (notePrivateAccessor), that code is
+// compiled for, and their key: those of the key it met last. An object
+// with another evaluation's member, whose key is another, is Go's.
+func jitPrivateAccessorCases(c *propCache, write bool) (cases []jitAccessorCase, atom Atom) {
+	add := func(a jitAccessorCase) {
+		if int(a.idx) >= int(a.shape.n) {
+			return
+		}
+		k := a.shape.keys[a.idx].key
+		if len(cases) == 0 {
+			atom = k
+		}
+		if k == atom {
+			cases = jitAccessorCaseTaken(cases, a, write)
+		}
+	}
+	if a, ok := jitCacheAccessor(c, write); ok {
+		add(a)
+	}
+	if seen := c.seenOf(); seen != nil {
+		for _, a := range seen.accessors {
+			add(a)
+		}
+	}
+	return cases, atom
+}
+
+// privateAccessorAt is the private member's site the program's instruction
+// pc reads or writes (get_private, set_private): its register pc and
+// whether it is a write.
+func (c *jitPropCode) privateAccessorAt(pc int) (rpc int, write, ok bool) {
+	w, op, ok := c.at(pc)
+	if !ok || !c.cl || !c.p.Code[pc].Private {
+		return 0, false, false
+	}
+	rpc = int(c.p.Origin[pc])
+	switch {
+	case rpc >= len(c.rc.Aux):
+	case w.Op() == bytecode.RGetPrivate && (op == ir.PropertyRead || op == ir.ReferenceRead):
+		return rpc, false, true
+	case w.Op() == bytecode.RSetPrivate && op == ir.PropertyWrite:
+		return rpc, true, true
+	}
+	return 0, false, false
+}
+
+// privateAccessorAt is Accessor's answer for the private member's read or
+// write at register pc rpc, whose site met an accessor
+// (jitPrivateAccessorCases): called by the code behind a check of the key
+// the instruction's register holds (ssa.PropertySite's Private). Where
+// neither inlined nor called natively there is none: the operation is
+// Go's, whole.
+func (f *jitRegFeedback) privateAccessorAt(rpc int, write bool) (ssa.AccessorSite, bool) {
+	cl, site := f.fb.cl, int(f.rc.Aux[rpc]>>16)
+	if cl == nil || site == 0 || site >= len(cl.ic) || !cl.ic[site].getter {
+		return ssa.AccessorSite{}, false
+	}
+	cases, atom := jitPrivateAccessorCases(&cl.ic[site], write)
+	if len(cases) == 0 {
+		return ssa.AccessorSite{}, false
+	}
+	sym := f.fb.r.atoms.symbol(atom)
+	if sym == nil {
+		return ssa.AccessorSite{}, false
+	}
+	a, callee, fn, ok := f.fb.accessorSiteOf(cases, atom, write)
+	a.Property.Private = uintptr(unsafe.Pointer(sym))
+	a, ok = f.accessorCalled(a, callee, fn, ok, write)
+	if !ok || a.Inline == nil && a.Call == nil {
+		return ssa.AccessorSite{}, false
+	}
+	return a, true
 }
 
 // jitAccessorCaseTaken is cases with a among them where a site compiled for
