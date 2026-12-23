@@ -705,9 +705,6 @@ func unboxPhis(f *Func) bool {
 	// speculate a receiver written to a property is a number, and fail
 	// every call.
 	phis, guarded, unboxes := f.scr().phis[:0], f.scr().work[:0], f.scr().boxes[:0]
-	// The unboxings that do not speculate of phis, whose blocks are looked
-	// up in the loops (pfLoopUse) once there are candidates.
-	var phiUnboxes []*Value
 	hasBox := false
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
@@ -769,9 +766,6 @@ func unboxPhis(f *Func) bool {
 						guarded = append(guarded, v.Args[0])
 					} else {
 						unboxes = append(unboxes, v.Args[0])
-						if v.Args[0].Op == OpPhi {
-							phiUnboxes = append(phiUnboxes, v)
-						}
 					}
 				}
 			}
@@ -784,9 +778,6 @@ func unboxPhis(f *Func) bool {
 						guarded = append(guarded, v.Args[0])
 					} else {
 						unboxes = append(unboxes, v.Args[0])
-						if v.Args[0].Op == OpPhi {
-							phiUnboxes = append(phiUnboxes, v)
-						}
 					}
 				}
 			}
@@ -826,21 +817,37 @@ func unboxPhis(f *Func) bool {
 	for _, a := range unboxes {
 		pf[a.ID] |= pfAnyUse
 	}
+	// loopUse reports whether a candidate is unboxed inside a loop, the
+	// loops and the unboxings in them found the first time one is asked
+	// for, which few rounds do.
 	// Not where an entry of the function failed its speculation before,
 	// at any state's PC, this compile's entry or not: no site learned the
 	// value is a number, which the entry's guard alone checks, and a
 	// failure at one entry says another's slot is no number either.
-	if len(phiUnboxes) != 0 && !f.entryFailed() {
-		ids := 0
-		for _, b := range f.Blocks {
-			ids = max(ids, b.ID+1)
-		}
-		inner, _ := markedLoops(f, ids)
-		for _, u := range phiUnboxes {
-			if a := u.Args[0]; a.ID < n && cand[a.ID] && (u.Block.LoopHeader || inner[u.Block.ID] != 0) {
-				pf[a.ID] |= pfLoopUse
+	loopsFound := false
+	loopUse := func(v *Value) bool {
+		if !loopsFound {
+			loopsFound = true
+			if f.entryFailed() {
+				return false
+			}
+			ids := 0
+			for _, b := range f.Blocks {
+				ids = max(ids, b.ID+1)
+			}
+			inner, _ := markedLoops(f, ids)
+			for _, b := range f.Blocks {
+				if !b.LoopHeader && inner[b.ID] == 0 {
+					continue
+				}
+				for _, u := range b.Values {
+					if u.Op == OpUnboxF64 && ir.ExitKind(u.Aux) != ir.GuardExit && u.Args[0].ID < n {
+						pf[u.Args[0].ID] |= pfLoopUse
+					}
+				}
 			}
 		}
+		return pf[v.ID]&pfLoopUse != 0
 	}
 	isCand := func(a *Value) bool { return a.ID < n && cand[a.ID] }
 	// entryNumbers reports whether v merges numbers on every way but an
@@ -1059,12 +1066,13 @@ func unboxPhis(f *Func) bool {
 		// every way but an entry's brings numbers, through candidates that
 		// do too, cycles through a loop's header included. A compile
 		// entered only at resumptions may make none of them: Permute's n1
-		// is its two entries' slots, merged through the loop's phis.
+		// is its two entries' slots, merged through the loop's phis. Not
+		// asked of one with a reason, whose arguments have it too.
 		for _, v := range live {
 			pf[v.ID] &^= pfLoopBoxed
 		}
 		for _, v := range live {
-			if cand[v.ID] && pf[v.ID]&pfLoopUse != 0 && entryNumbers(v) {
+			if cand[v.ID] && pf[v.ID]&(pfBoxed|pfAnyBoxed) == 0 && pf[v.ID]&pfAnyUse != 0 && entryNumbers(v) && loopUse(v) {
 				pf[v.ID] |= pfLoopBoxed
 				stack = append(stack, v)
 			}

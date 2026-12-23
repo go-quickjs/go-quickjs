@@ -5055,10 +5055,8 @@ the bridge's own cost, below).
     walks), keepAcrossStores' liveAcross 13%, shadowMerges 31%,
     compactValues 37%; knownFacts, intPhis and removeDead in step with
     the values. Testing a value's op before sinkLoopBoxes' candidate
-    lookup changed nothing measurable. Open, a regression
-    to be fixed: those passes' work per value back to the base's, about 5
-    points of the optimization's time, the rest being the code the rotated
-    loops add.
+    lookup changed nothing measurable. Counted by value below, the rest is
+    the code the rotated loops add and what single commits cost.
 
     *Measured per value* (`-jitcompile 200`, which now counts the values
     each build made: two revisions' runs of a program compile different
@@ -5139,6 +5137,28 @@ the bridge's own cost, below).
     18% fewer values); the whole compile +2.5% to +7.7%. The item is
     closed: its passes' cost within 5% by instructions but for
     7152fa5f4's accepted one, within a tenth by time.
+
+    *Counted again* after stage 7's steps B and C, the same way but a value
+    counted as `Optimize` is given it, over a7e053458:
+
+    | program | a3b5ff3bf | with step B | with step C | the loops looked for when asked |
+    |---|---|---|---|---|
+    | Mandreel | +10.5% | +10.5% | +3.6% | +1.2% |
+    | PdfJS | +6.2% | +6.0% | +6.7% | +4.3% |
+    | Typescript | +5.5% | +5.0% | +5.1% | +3.6% |
+    | zlib | +5.0% | +5.1% | +5.1% | +3.2% |
+    | Gameboy | +5.7% | +5.7% | +5.8% | +2.9% |
+
+    Of the twelve commits to the SSA passes since 7152fa5f4^, one had
+    grown them: item 17's (B'), 4d1800d69, 1.5 to 2.9% a value on every
+    program for code it left as it was. `unboxPhis` listed the unboxings
+    of phis and found the loops they are in at every round, for a
+    question few rounds ask. It now looks at the first candidate that has
+    no other reason, and makes the same code (`compilediff native`, the
+    V8 suite, Are We Fast Yet, ssr and the micro-benchmarks compile for
+    compile, Octane but for the one compile the base's two runs differ
+    in). Of the others 08b33c83e (item 15) adds 0.5%, the rest within
+    0.3% each.
 
     *Typescript's build, a stated cost* (the owner's decision of
     2026-12-20). The build's own instructions a value built, counted in

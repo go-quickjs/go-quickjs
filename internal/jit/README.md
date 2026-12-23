@@ -2631,12 +2631,11 @@ whichever of the site's calls fills it.
 What the loops cost to compile: rotated loops, the peeling decision and
 the boxes sunk past a loop's header made Mandreel's compiles' optimization
 9.4 to 11% longer and their build 8%, for 4.8% more values Optimize
-leaves and 6.0% more blocks. About half is that code; the rest is passes
-that walk frame states and blocks rather than values -- rewriteChain,
-sinkLoopBoxes' classing of its candidates' uses and `markedLoops`' walks,
-shadowMerges, compactValues -- grown faster than the values
-(docs/jit-design.md, "The loop passes' cost per
-value").
+leaves and 6.0% more blocks. Most is that code: counted in instructions a
+value built, the optimization is within 5% of what it was before them. What
+a pass asks of the loops it asks when a candidate needs the answer
+(`unboxPhis`), not at every round (docs/jit-design.md, "The loop passes'
+cost per value").
 
 **Loop-invariant code motion.** Once Optimize's rounds, escape analysis
 and the facts' walk are done, before the boxes are sunk, a loop's pure
