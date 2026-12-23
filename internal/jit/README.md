@@ -5196,7 +5196,10 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
 - A reference read from an object's cell keeps its pointer word there, so
   the object must stay reachable while the reference is used: it is the
   cell's holder (`ssa.Value.Holder`), and so on up to a frame's slot,
-  while nothing is written over it. A native call's frame record lies in
+  while nothing is written over it. So is the function a call called of the
+  cells of its captured bindings, where the call is inlined by the callee's
+  code: `x = o.f(); o.f = null` may leave nothing else that holds the cell
+  `x` was read from. A native call's frame record lies in
   the frame's last two slots, dead across the call, and its second word
   is a pointer word, the caller's window: the record is kept apart from
   the frame (`recordRoomOf`) where a holder of a value live across the

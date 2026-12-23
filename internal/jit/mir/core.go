@@ -257,10 +257,10 @@ type core struct {
 	// of the function found to leave their count by a way C2 does not
 	// charge (c2Check), which this one has poll without it.
 	c2Off []int
-	// heldCells are the cells, an element's, a property's, a cursor's,
-	// whose holder a keep cell may hold (keepHeld), in order, met with
-	// the uses: colorKeeps keeps those keep cells while what was read
-	// from the cells is live.
+	// heldCells are the cells, an element's, a property's, a cursor's, a
+	// captured binding's of a function called, whose holder a keep cell may
+	// hold (keepHeld), in order, met with the uses: colorKeeps keeps those
+	// keep cells while what was read from the cells is live.
 	heldCells []*ssa.Value
 	// steps counts the compile's steps in the loops whose length is not
 	// the item's own -- a block's predecessors, a loop's blocks -- for the
@@ -3824,7 +3824,7 @@ func (c *core) allocate() error {
 						callCellLive[w.ID] = true
 					}
 				}
-			case ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell:
+			case ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell, ssa.OpUpvalueCell:
 				if c.f.Keeps != 0 && keepHeld(v) {
 					c.heldCells = c.appendValue(c.heldCells, v)
 				}
@@ -4581,7 +4581,7 @@ func keepHeld(x *ssa.Value) bool {
 	switch sh.Op {
 	case ssa.OpKeep, ssa.OpCallCell, ssa.OpBigCell:
 		return true
-	case ssa.OpPhi, ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell:
+	case ssa.OpPhi, ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell, ssa.OpUpvalueCell:
 		budget := 32
 		return keepSource(sh, &budget)
 	}

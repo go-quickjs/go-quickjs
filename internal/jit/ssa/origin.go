@@ -823,7 +823,8 @@ func (a *aliases) mayClosedCell(call, s *Value) bool {
 }
 
 // Holder is the value whose object the cell at cell is in -- an element's
-// cell, a property's, a cursor's -- or nil where no value of the function
+// cell, a property's, a cursor's, a captured binding's of the function
+// called -- or nil where no value of the function
 // holds it: a frame's slot, the context's cells, a binding's, a constant.
 //
 // A value read from a heap cell keeps its pointer word there, so its
@@ -849,6 +850,14 @@ func (cell *Value) Holder() *Value {
 		switch p := cell.Args[0]; p.Op {
 		case OpObjectOf, OpArrayOf, OpIndexedOf:
 			return p.Args[0]
+		}
+	case OpUpvalueCell:
+		// A captured binding's of the function a call calls (Aux 3), whose
+		// closure alone may hold the binding's cell once the call is over
+		// and the function dropped: the function. Aux 2's closure the
+		// site's feedback holds, Aux 0's the frame.
+		if len(cell.Args) != 0 && cell.Args[0].Op == OpObjectOf {
+			return cell.Args[0].Args[0]
 		}
 	case OpCursorCell:
 		return cell.Args[0]

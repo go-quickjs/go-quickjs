@@ -308,7 +308,14 @@ func (c *core) rehomeFollow(u *ssa.Value, stamp []int32, gen int32, pinned []int
 				*reached = append(*reached, int32(w.Index))
 			}
 			continue
-		case ssa.OpGlobalCell, ssa.OpLexCell, ssa.OpBindingCell, ssa.OpConstCell, ssa.OpUpvalueCell, ssa.OpLocalCell,
+		case ssa.OpUpvalueCell:
+			if h := x.Holder(); h != nil {
+				// A captured binding's of the function a call called, which
+				// holds it.
+				stack = append(stack, h)
+			}
+			continue
+		case ssa.OpGlobalCell, ssa.OpLexCell, ssa.OpBindingCell, ssa.OpConstCell, ssa.OpLocalCell,
 			ssa.OpHolderCell, ssa.OpStringChar, ssa.OpCodeChar, ssa.OpCodeCharOr,
 			ssa.OpSubstringChar, ssa.OpStringAtOr, ssa.OpTypeofCell, ssa.OpStringMethod, ssa.OpStringProp, ssa.OpHeapBase, ssa.OpHeapLen:
 			// A cell the runtime, a closure or the context keeps, or one of
