@@ -104,9 +104,13 @@ func liveAfterRef(f *Func, points, cands []*Value, reads func(user *Value, i int
 				}
 				continue
 			}
+			at := 2 * i
+			if ReadsAfterScript(v) {
+				at++
+			}
 			for j, a := range v.Args {
 				if reads == nil || reads(v, j) {
-					add(a, b, 2*i, false)
+					add(a, b, at, false)
 				}
 			}
 			if v.State != nil {
@@ -410,6 +414,46 @@ func checkShadows(f *Func) {
 				if !ok {
 					panic(fmt.Sprintf("ssa: %v's shadow takes %v for %v, whose shadow is %v", v, s, a, a.Shadow))
 				}
+			}
+		}
+	}
+}
+
+// checkOperands panics where a call that reads its operands after script it
+// runs (ReadsAfterScript) has one whose object that script may drop: read
+// from a cell the call may write, or held by an object that is, and not
+// kept in a cell of the frame's own. The collector does not scan the words
+// the call was given, so the object, collected meanwhile, would be read.
+func checkOperands(f *Func) {
+	var calls, roots []*Value
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if !ReadsAfterScript(v) {
+				continue
+			}
+			calls = append(calls, v)
+			for _, x := range v.Args {
+				if x.Type == Tagged && x.Shadow != nil && x.Op != OpKept {
+					roots = append(roots, x.Shadow)
+				}
+			}
+		}
+	}
+	if len(roots) == 0 {
+		return
+	}
+	a, hs := newAliases(f), newHolderSets(f, roots, true, nil)
+	for _, v := range calls {
+		for i, x := range v.Args {
+			if x.Type != Tagged || x.Shadow == nil || x.Op == OpKept {
+				continue
+			}
+			may := a.storeMay(v, anyKey, x.Shadow)
+			for _, h := range hs.Of(x.Shadow) {
+				may = may || a.storeMay(v, anyKey, h.Shadow)
+			}
+			if may {
+				panic(fmt.Sprintf("ssa: %v reads its operand %d, %v, after script that may drop its object, kept nowhere", v, i, x))
 			}
 		}
 	}

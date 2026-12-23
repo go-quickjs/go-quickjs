@@ -338,9 +338,9 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 			}
 			again := callsAgain(v)
 			// A call whose pool Go fills reads its operands again after
-			// Go's call (allocate's uses).
+			// Go's call, as a routine does after script (allocate's uses).
 			pa := p
-			if !fused && ssa.RefillsPools(v) {
+			if !fused && (ssa.RefillsPools(v) || ssa.ReadsAfterScript(v)) {
 				pa = p + 1
 			}
 			for ai, a := range v.Args {

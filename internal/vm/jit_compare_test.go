@@ -4,7 +4,11 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
 	"testing"
+	"weak"
 )
 
 // compareNativeSetup's comparisons each meet an object whose valueOf
@@ -378,5 +382,112 @@ func TestJITCompareTakesItsStateWhole(t *testing.T) {
 				t.Errorf("comparisons' calls of valueOf made natively %d, of about 44,000", calls)
 			}
 		})
+	}
+}
+
+// An operand still to be converted is alive while the other one's valueOf
+// runs, though that drops the binding, the property or the element it was
+// read from and a collection comes: native code hands the routine an
+// operand's words, which the collector does not scan, and keeps the operand
+// itself in its frame (ssa's ReadsAfterScript). A branch's bound read from
+// a captured binding (`k < p`), which no register holds, had been kept
+// nowhere, and Go read a freed object's words. By the object itself, in
+// each tier, each operator that converts two operands, the comparison in its
+// function and in an inlined one; and so is what the first one answers, a
+// string or a BigInt, while the second one is converted.
+func TestJITCompareKeepsOperands(t *testing.T) {
+	// Serial: it forces collections.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+var at = 0, on = false;
+var fns = (function () {
+	var p = null;
+	const box = { a: null, b: null }, arr = [null, null];
+	function A(v) { this.v = v; }
+	A.prototype.valueOf = function () { p = null; box.b = null; arr[1] = null; if (on && (at & 7) == 0) collect(); return this.v; };
+	function B(v) { this.v = v; }
+	B.prototype.valueOf = function () { return this.v; };
+	function S(v) { this.v = v; }
+	S.prototype.valueOf = function () { const s = "0" + this.v + ".25000000000000000000"; if ((at & 7) == 0) hold(s); return s; };
+	function G(v) { this.v = v; }
+	G.prototype.valueOf = function () { const s = (1n << 90n) + BigInt(this.v); if ((at & 7) == 0) hold(s); return s; };
+	function C(v) { this.v = v; }
+	C.prototype.valueOf = function () { if (on && (at & 7) == 0) collect(); return this.v; };
+	function mk(v) { at = v; const b = new B(v + 1); if ((v & 7) == 0) hold(b); return b; }
+	function below(k) { if (k OP p) return 1; return 0; }
+	function set(v) { p = mk(v); }
+	function put(v) { box.a = new A(v); box.b = mk(v); arr[0] = new A(v); arr[1] = box.b; }
+	return {
+		bound(n) { let s = 0; for (let i = 0; i < n; i++) { apart(set, i); const k = new A(i); if (k OP p) s++; } return s; },
+		inlined(n) { let s = 0; for (let i = 0; i < n; i++) { apart(set, i); s += below(new A(i)); } return s; },
+		props(n) { let s = 0; for (let i = 0; i < n; i++) { apart(put, i); if (box.a OP box.b) s++; } return s; },
+		elems(n) { let s = 0; for (let i = 0; i < n; i++) { apart(put, i); if (arr[0] OP arr[1]) s++; } return s; },
+		strings(n) { let s = 0; for (let i = 0; i < n; i++) { at = i; const a = new S(i), b = new C(3); if (a OP b) s++; s += String(a OP b).length; } return s; },
+		bigs(n) { let s = 0; for (let i = 0; i < n; i++) { at = i; const a = new G(i), b = new C(1n); try { if (a OP b) s++; s += String(a OP b).length; } catch (e) { s += e.message.length; } } return s; },
+		value(n) { let s = 0; for (let i = 0; i < n; i++) { apart(set, i); s += +(new A(i) OP p); apart(put, i); s += +(box.a OP box.b); apart(put, i); s += +(arr[0] OP arr[1]); } return s; },
+	};
+})(); ""`
+	ops := []string{"<", "<=", ">", ">=", "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"}
+	for _, tier := range []string{"optimized", "baseline"} {
+		if tier == "baseline" {
+			// Its operands are in registers of the frame, whatever the operator.
+			ops = []string{"<", ">=", "+", "-"}
+		}
+		for _, op := range ops {
+			t.Run(tier+"/"+op, func(t *testing.T) {
+				// Serial: it forces collections.
+				setTestSwitch(t, func(c *testConfig) {
+					if tier == "baseline" {
+						c.jit.baselineTier, c.jit.baselineOnly, c.jit.baselineFirst = true, true, false
+					}
+				})
+				src := strings.ReplaceAll(setup, "OP", op)
+				var held weak.Pointer[byte]
+				met, lost := 0, 0
+				install := func(r *Runtime) {
+					native := func(name string, f func(args []Value)) {
+						r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+							f(args)
+							return Undefined, nil
+						})), propDefault)
+					}
+					native("hold", func(args []Value) { held = weak.Make((*byte)(args[0].ref)) })
+					// Called by Go, and what it left past the running frames, which
+					// the collector scans, cleared: no frame holds the operand but
+					// for the operator.
+					native("apart", func(args []Value) {
+						if _, err := r.Call(args[0], Undefined, args[1:]); err != nil {
+							t.Error(err)
+						}
+						if r.stackHigh > r.stackTop {
+							clear(r.stack[r.stackTop:r.stackHigh])
+						}
+					})
+					native("collect", func([]Value) {
+						runtime.GC()
+						if met++; held.Value() == nil {
+							lost++
+						}
+					})
+				}
+				r, run := jitTierRuntimeWithForTest(t, jitInvocationsForFeedback, src, install)
+				for _, fn := range []string{"bound", "inlined", "props", "elems", "value", "strings", "bigs"} {
+					met, lost = 0, 0
+					for i := range 6 {
+						// The code is compiled by then: the collections, which
+						// take the time, in the last run.
+						run(`(on = ` + strconv.FormatBool(i == 5) + `, fns.` + fn + `(32))`)
+					}
+					if lost != 0 || met == 0 {
+						t.Errorf("%s: %d of %d collections freed the operand still to be converted", fn, lost, met)
+					}
+				}
+				if _, calls, _ := r.JITCompareCounts(); tier == "optimized" && strings.ContainsAny(op, "<>") && len(strings.Trim(op, "=")) == 1 && r.jitInOn() && calls == 0 {
+					t.Error("no method called by the native routine")
+				}
+			})
+		}
 	}
 }

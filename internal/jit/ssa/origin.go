@@ -1245,9 +1245,11 @@ func readAfter(v *Value, use func(*Value)) {
 
 // liveAcross is every property store, and for each the values with a
 // shadow -- read from cells, and phis that may hold such -- used after it,
-// those a call's own exit reads after its callee ran among them
-// (exitsAfter): by bitsets over those values (liveBits), or by walks back
-// from each one's uses (liveWalks), whichever costs less (liveAcrossSets).
+// or by the store itself once it has run what writes cells: a call's own
+// exit after its callee ran (exitsAfter), and a call that reads its
+// operands after script it runs (ReadsAfterScript). By bitsets over those
+// values (liveBits), or by walks back from each one's uses (liveWalks),
+// whichever costs less (liveAcrossSets).
 func liveAcross(f *Func) ([]*Value, [][]*Value) {
 	if verifyLiveness {
 		// Each way, checked against the reference.
@@ -1630,6 +1632,11 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 				if exitsAfter(v) {
 					readAfter(v, func(x *Value) { add(cur, x) })
 				}
+				if ReadsAfterScript(v) {
+					for _, a := range v.Args {
+						add(cur, a)
+					}
+				}
 				from[next] = len(flat)
 				for j, x := range cur {
 					for x != 0 {
@@ -1845,6 +1852,11 @@ func liveWalks(f *Func, sc *scratch, nb int, stores, cands []*Value, live [][]*V
 			if v == stores[next] {
 				if exitsAfter(v) {
 					readAfter(v, add)
+				}
+				if ReadsAfterScript(v) {
+					for _, a := range v.Args {
+						add(a)
+					}
 				}
 				from[next] = len(flat)
 				emit = emit[:0]

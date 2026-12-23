@@ -320,6 +320,7 @@ rounds:
 	if verifyLiveness {
 		checkKeeps(f)
 		checkCallStates(f)
+		checkOperands(f)
 	}
 	recount(f)
 	compactValues(f)

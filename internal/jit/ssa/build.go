@@ -3285,6 +3285,75 @@ const (
 // search (IndexOfFeedback's).
 const IndexOfFrom = 1
 
+// operandUse is until when a call of Go (GoOp) reads its operands: the
+// words native code gives it (abi.Context's GoArgs), which the collector
+// does not scan. Until then what the operands were read from -- a cell, a
+// slot, a keep -- must hold their objects.
+type operandUse uint8
+
+const (
+	// operandsUnsaid is a call nobody has said it of, taken for
+	// operandsAfterScript; TestGoOpOperands fails for one.
+	operandsUnsaid operandUse = iota
+	// operandsFirst: Go has made values of them, which its stack holds,
+	// before it runs any script, or the call runs none: nothing writes
+	// where they came from before.
+	operandsFirst
+	// operandsAfterScript: they are read again after script the call ran,
+	// which may have dropped the property, the element or the binding they
+	// were read from.
+	operandsAfterScript
+)
+
+// goOperands is each call of Go's use of its operands. GoCall's is
+// callOperands'.
+var goOperands = [GoTailTo + 1]operandUse{
+	GoAdd: operandsFirst, GoRefill: operandsFirst, GoPow: operandsFirst, GoMath: operandsFirst, GoAtan2: operandsFirst,
+	GoHypot: operandsFirst, GoCall: operandsFirst, GoMod: operandsFirst, GoPoll: operandsFirst, GoElemWrite: operandsFirst,
+	GoElemCell: operandsFirst, GoConcat: operandsFirst, GoClosure: operandsFirst, GoClose: operandsFirst,
+	GoTypedRead: operandsFirst, GoElemStore: operandsFirst, GoIndex: operandsFirst, GoAppend: operandsFirst,
+	GoCompare: operandsFirst, GoRandom: operandsFirst, GoNumber: operandsFirst, GoEqual: operandsFirst, GoCells: operandsFirst,
+	GoHas: operandsFirst, GoDelete: operandsFirst, GoDeleteStrict: operandsFirst, GoNewArray: operandsFirst,
+	GoIndexOf: operandsFirst, GoArith: operandsFirst, GoKeyedWrite: operandsFirst, GoBigString: operandsFirst,
+	GoLeaf: operandsFirst, GoArgument: operandsFirst, GoHost: operandsFirst, GoStringAbsent: operandsFirst,
+	GoIterResult: operandsFirst, GoTypedSeen: operandsFirst, GoTypedView: operandsFirst, GoIterClose: operandsFirst,
+	GoAwait: operandsFirst, GoKeyFill: operandsFirst, GoCharCode: operandsFirst, GoTailTo: operandsFirst,
+}
+
+// callOperands is until when a call of s reads its operands. A native
+// call's (Go 0) are in its callee's frame or argument area, which the
+// collector scans, before the callee runs. A comparison's routine (Compare)
+// has the second operand still to convert, once the first one's valueOf has
+// returned.
+func callOperands(s *CallSite) operandUse {
+	switch {
+	case s.Go == 0:
+		return operandsFirst
+	case s.Compare:
+		return operandsAfterScript
+	case int(s.Go) < len(goOperands):
+		return goOperands[s.Go]
+	}
+	return operandsUnsaid
+}
+
+// ReadsAfterScript reports whether a call may read its operands after
+// script it runs (operandsAfterScript). They are live across it then:
+// kept, where the script may write the cell one was read from (keep.go),
+// and saved in the frame (mir's allocate). The build tagged quickjs_verify
+// checks that they are (checkOperands).
+func ReadsAfterScript(v *Value) bool {
+	if v.Op != OpCall {
+		return false
+	}
+	for _, c := range v.Calls() {
+		if callOperands(c) != operandsFirst {
+			return true
+		}
+	}
+	return false
+}
+
 // RefillsPools reports whether a call takes an object from a pool, which
 // a call of Go fills again when it runs out (GoRefill), the call made
 // again from its start after it: a construction's or a literal's, or a

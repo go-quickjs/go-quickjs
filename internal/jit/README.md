@@ -5391,6 +5391,19 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   slots of its frame past its spill slots (mir's `keepDisp`,
   `Context.KeepAt`), where the collector sees them as it sees the frame's
   other slots.
+- The words it gives a call of Go, or a routine, in `GoArgs` are no
+  references the collector sees: what an operand was read from holds its
+  object until the call has made a value of it. Each call says until when it
+  reads its operands (ssa's `operandUse`). Go makes values of them before it
+  runs any script, and a native callee has them in its frame; the
+  comparisons' routine (`jitCompare`) reads the second operand after the
+  first one's `valueOf`, which may have dropped the property, the element or
+  the binding it came from. Such a call's operands are live across it
+  (`ReadsAfterScript`), so that they are kept in keep cells where script may
+  write their cells; so are those of a kind of call nothing is said of. The
+  build tagged `quickjs_verify` fails a compile where one is not
+  (`checkOperands`), and `TestJITCallsKeepOperands` and
+  `TestJITCompareKeepsOperands` ask the objects themselves.
 - A reference read from an object's cell keeps its pointer word there, so
   the object must stay reachable while the reference is used: it is the
   cell's holder (`ssa.Value.Holder`), and so on up to a frame's slot,

@@ -3848,7 +3848,8 @@ func (c *core) allocate() error {
 			// literal's elements are in scratch slots no state names, and a string element's words,
 			// in registers, had been what Go's call left there.
 			pa := p
-			if !fused && ssa.RefillsPools(v) {
+			// So do the operands of a routine that reads them after script.
+			if !fused && (ssa.RefillsPools(v) || ssa.ReadsAfterScript(v)) {
 				pa = p + 1
 			}
 			args := v.Args

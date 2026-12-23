@@ -11,4 +11,6 @@ func checkKeeps(*Func) { panic("ssa: checkKeeps without quickjs_verify") }
 
 func checkCallStates(*Func) { panic("ssa: checkCallStates without quickjs_verify") }
 
+func checkOperands(*Func) { panic("ssa: checkOperands without quickjs_verify") }
+
 func checkShadows(*Func) { panic("ssa: checkShadows without quickjs_verify") }
