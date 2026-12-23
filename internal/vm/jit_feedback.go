@@ -1306,8 +1306,12 @@ func (q *jitCallCtx) nativeCalls(pc int) []ssa.CallSite {
 	// A call of the realm's next on generators the code resumes natively
 	// (regGenNextSite), or a generator function's call, its generator made
 	// natively (regGenMakeSite).
-	if !site.New && q.genAt(rpc) {
-		if q.genNextSite(rpc, &site); site.Pool == 0 {
+	if !site.New {
+		resumed, made := q.genAt(rpc)
+		if resumed {
+			q.genNextSite(rpc, &site)
+		}
+		if (resumed || made) && site.Pool == 0 {
 			q.genMakeSite(rpc, &site)
 		}
 	}
@@ -1455,26 +1459,28 @@ func (q *jitCallCtx) litAt(rpc int, w bytecode.RInstr) bool {
 	return w.Op() == bytecode.RCallMW && rpc < len(q.rc.Marks) && q.rc.Marks[rpc]&(bytecode.RMarkLitArg|bytecode.RMarkLitRecv) != 0
 }
 
-// genAt reports whether the code learned generators resumed or made at
-// register pc rpc (regGenNextSite, regGenMakeSite).
-func (q *jitCallCtx) genAt(rpc int) bool {
+// genAt reports whether the code learned generators resumed at register pc
+// rpc, and whether it learned one made there: apart, as a snapshot's gather
+// takes what each is asked for (jitTargetsGather).
+func (q *jitCallCtx) genAt(rpc int) (resumed, made bool) {
 	l := q.src.learned()
 	if l == nil {
-		return false
+		return false, false
 	}
 	for i := range l.genSteps {
 		if int(l.genSteps[i].pc) == rpc {
-			return true
+			resumed = true
+			break
 		}
 	}
 	for i := range l.genMakes {
 		// Its pc alone: its pool is made in place at its first ask
 		// (jitGenMakePool), on the runtime's goroutine.
 		if int(l.genMakes[i].pc) == rpc {
-			return true
+			return resumed, true
 		}
 	}
-	return false
+	return resumed, false
 }
 
 // regBuiltinSite is the call of a built-in native code makes itself whose

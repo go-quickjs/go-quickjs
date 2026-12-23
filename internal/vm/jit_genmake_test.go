@@ -45,3 +45,37 @@ func TestJITGenMakeCallsNoGo(t *testing.T) {
 		})
 	}
 }
+
+// A method call that makes a generator, of no argument or one -- what a call
+// of a generator's next is made with -- compiled by the worker, makes it
+// natively: the worker asked the gather for the generators the site resumes,
+// of which there are none, and the compile was given up, the function never
+// optimized.
+func TestJITGenMakeByMethodInBackground(t *testing.T) {
+	// Serial: counts the calls of Go, collections forced by the count.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	jitDefaultsForTest(r)
+	r.SetJITWarmUp(1, 1)
+	r.SetJITBackground(true)
+	r.jitStress.background = true
+	if _, err := r.Run(compileForTest(t, `const o = { *none() { yield 1 }, *one(a) { yield a } }
+		function f(n) { let s = 0; for (let j = 0; j < n; j++) { for (const v of o.none()) s += v; for (const v of o.one(j)) s += v } return s }`)); err != nil {
+		t.Fatal(err)
+	}
+	for range 12 {
+		if v, err := r.Run(compileForTest(t, "''+f(100)")); err != nil || v.String().Go() != "5050" {
+			t.Fatalf("f(100) = %v, %v", v, err)
+		}
+	}
+	v, calls := jitCountGoCalls(t, r, "''+f(10000)")
+	if v.String().Go() != "50005000" {
+		t.Fatalf("f(10000) = %v", v)
+	}
+	if calls > 20000/50 {
+		t.Errorf("a loop making 20000 generators by method calls made %d calls of Go", calls)
+	}
+}
