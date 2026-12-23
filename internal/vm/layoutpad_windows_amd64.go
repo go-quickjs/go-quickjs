@@ -186,10 +186,10 @@ const (
 	layoutPadNHJ  = -1
 	layoutPadNH   = 109
 	layoutPadNHT  = 16
-	layoutPadNDH  = 4
+	layoutPadNDH  = 5
 	layoutPadNDW  = 0
 	layoutPadNDG  = 2
-	layoutPadNDD  = 0
+	layoutPadNDD  = 4
 	layoutPadNDF  = 0
 )
 
