@@ -2532,26 +2532,42 @@ func (g *gen) targetWrites(target ast.Expr, slot int) bool {
 	return g.writes(target, slot)
 }
 
-// direct reports whether e may be compiled into a binding's register
-// itself: an operation that reads all its operands before it writes its
-// result, rather than one that builds its result in the register first.
-func direct(e ast.Expr) bool {
+// direct reports whether e may be compiled into the register dst of a
+// binding itself: an operation that reads all its operands, and runs what
+// code it runs, before it writes its result, rather than one that builds
+// its result in the register. A kind not listed is not known to be.
+func (g *gen) direct(e ast.Expr, dst int) bool {
 	switch n := e.(type) {
+	case *ast.Ident, *ast.NumberLit, *ast.StringLit, *ast.BigIntLit, *ast.BoolLit, *ast.NullLit, *ast.RegexpLit,
+		*ast.This, *ast.NewTarget, *ast.ImportMeta, *ast.FuncLit, *ast.Binary, *ast.Unary, *ast.Member,
+		*ast.OptionalChain, *ast.Call, *ast.New, *ast.TemplateLit, *ast.TaggedTemplate, *ast.Yield, *ast.Await,
+		*regExpr:
+		return true
 	case *ast.Assign:
 		// An element's store whose value is made in the register last
-		// (assign), after the store's object and key are read.
+		// (assign), after the store's object and key are read, and which
+		// nothing the store runs, or leaves for, reads there.
 		t, ok := n.Target.(*ast.Member)
-		return n.Op == ast.OpAssign && ok && t.Computed && !t.Optional && direct(n.Value)
-	case *ast.ObjectLit, *ast.ArrayLit, *ast.Logical, *ast.Conditional, *ast.Sequence, *ast.Update,
-		*ast.ClassLit:
-		return false
+		return n.Op == ast.OpAssign && ok && t.Computed && !t.Optional && g.unseen(dst) && g.direct(n.Value, dst)
 	}
-	return true
+	return false
+}
+
+// unseen reports whether what is in register r before the instructions of
+// an expression are done is read by them alone: r is a temporary, or a
+// binding's that no closure, eval, debugger or arguments object reaches,
+// where no handler of the function takes what they throw.
+func (g *gen) unseen(r int) bool {
+	if !g.isBinding(r) {
+		return true
+	}
+	slot := g.slotOf(r)
+	return slot >= 0 && !g.fn.Locals[slot].Captured && !g.mapped(slot) && g.fn.Debug == nil && g.innerHandler() == nil
 }
 
 // into compiles e into register dst.
 func (g *gen) into(e ast.Expr, dst int) {
-	if g.isBinding(dst) && !direct(e) {
+	if g.isBinding(dst) && !g.direct(e, dst) {
 		r := g.expr(e, -1)
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(dst), r16(r), 0))
 		return
@@ -3750,10 +3766,11 @@ func (g *gen) assign(n *ast.Assign, dst int, keep bool) int {
 				}
 				k := g.guard(g.expr(t.Property, -1), n.Value)
 				// The value made in the place the assignment's own value
-				// goes, where the store reads nothing there: lastX = x[i] =
-				// e, with no move after the store.
+				// goes, where the store reads nothing there and nothing sees
+				// it there early: lastX = x[i] = e, with no move after the
+				// store.
 				into := -1
-				if dst >= 0 && dst != o && dst != k && direct(n.Value) {
+				if dst >= 0 && dst != o && dst != k && g.unseen(dst) && g.direct(n.Value, dst) {
 					into = dst
 				}
 				v := g.kept(g.expr(n.Value, into), keep)

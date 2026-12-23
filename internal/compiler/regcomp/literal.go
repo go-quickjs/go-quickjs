@@ -50,13 +50,17 @@ func (g *gen) template(n *ast.TemplateLit, dst int) int {
 		return g.expr(&ast.StringLit{Value: parts[0].text}, dst)
 	}
 	if len(parts) == 1 {
-		// `${x}`: x converted, in a register of the template's own.
+		// `${x}`: x converted, in a register of the template's own, or in
+		// dst where nothing sees x there before it is.
 		v := g.expr(parts[0].expr, -1)
-		d := g.dest(dst)
+		d := dst
+		if d < 0 || !g.unseen(d) {
+			d = g.alloc()
+		}
 		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(d), r16(v), 0))
 		g.at(parts[0].expr.Pos())
 		g.emit(bytecode.MakeR(bytecode.RToString, 0, r16(d), 0, 0))
-		return d
+		return g.place(d, dst)
 	}
 	// Whether a part after each runs code, or reads what a conversion's may
 	// write: before anything else a conversion is not observable.

@@ -45,3 +45,9 @@ func TestJITTurnBindings(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "turn_bindings", "turnBindings()")
 }
+
+// TestJITEarlyResult is TestEarlyResult in the JIT's tiers.
+func TestJITEarlyResult(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "early_result", "earlyResults()")
+}

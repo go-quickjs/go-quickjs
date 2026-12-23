@@ -24,6 +24,13 @@ import (
 // debugger. TestJITOperandOrder runs it in the JIT's tiers.
 func TestOperandOrder(t *testing.T) {
 	t.Parallel()
+	interpreterAnswers(t, "operand_order", "operandOrder()")
+}
+
+// interpreterAnswers is scriptAnswers in the interpreter: on the native
+// handlers, on the Go table, and with code compiled for a debugger.
+func interpreterAnswers(t *testing.T, name, call string) {
+	t.Helper()
 	for _, c := range []struct {
 		name          string
 		native, debug bool
@@ -36,7 +43,7 @@ func TestOperandOrder(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, Config{Debug: c.debug}.withNative(c.native))
 			defer r.Close()
-			scriptAnswers(t, r, "operand_order", "operandOrder()", c.debug)
+			scriptAnswers(t, r, name, call, c.debug)
 		})
 	}
 }

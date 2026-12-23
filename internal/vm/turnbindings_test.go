@@ -14,21 +14,7 @@ import (
 // TestJITTurnBindings runs it in the JIT's tiers.
 func TestTurnBindings(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name          string
-		native, debug bool
-	}{
-		{name: "native", native: true},
-		{name: "table"},
-		{name: "debugger", native: true, debug: true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			r := newTestRuntime(t, Config{Debug: c.debug}.withNative(c.native))
-			defer r.Close()
-			scriptAnswers(t, r, "turn_bindings", "turnBindings()", c.debug)
-		})
-	}
+	interpreterAnswers(t, "turn_bindings", "turnBindings()")
 }
 
 // declaringKinds are the kinds of statement of internal/ast: those that
