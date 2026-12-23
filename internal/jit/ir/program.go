@@ -426,7 +426,8 @@ type Instruction struct {
 	Strict bool
 	// Reference marks an ArrayRead whose result no native operation takes
 	// as a number: the new pipeline reads the element's cell, whatever the
-	// element holds, as it reads a property's.
+	// element holds, as it reads a property's; and an ArrayWrite whose key
+	// none speculates a number.
 	Reference bool
 	// An IterStep with When is a destructuring's step, which goes on with
 	// undefined once the iterator is done rather than branching to Target.

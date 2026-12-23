@@ -58,7 +58,7 @@ func TestJITPropertyCreationAgreesWithNode(t *testing.T) {
 	if got, want := v.String().Go(), "11747500:0,1,2,3,4,5,6,7,8,9,a,b,c,d,e,f,g,h,i,j,s1"; got != want {
 		t.Errorf("sum(fill(500)) = %s, want %s", got, want)
 	}
-	if e := jitNativeForTest(t, r, "fill"); len(e.keyedWrites) == 0 {
+	if jitKeyedWritesForTest(t, r, "fill") == 0 {
 		t.Error("fill's keyed writes are not Go's from native code")
 	}
 }

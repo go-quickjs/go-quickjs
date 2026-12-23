@@ -42,9 +42,8 @@ var bridgeGivenCases = []struct {
 	name, src string
 	// native says a native callee of the level gives its frame, not the
 	// level its own; none, that no frame is given, as a generator
-	// function's code is not a call's; tier, that one is with baseline code
-	// first alone, the caller's then, optimized code's else.
-	native, none, tier bool
+	// function's code is not a call's.
+	native, none bool
 }{
 	{name: "a call by the handlers", src: `
 function Y(x) { "use strict"; var t = o[ks[x % 9]]; for (var j = 0; j < 2; j++) t += j; t += w(x); t += w(t); return "Y" + t + px.v }
@@ -93,7 +92,7 @@ function run(i) { mk(i); var s = X(i); return s }`},
 function Y(x) { "use strict"; var t = o[ks[x % 9]]; for (var j = 0; j < 2; j++) t += j; t += w(x); return "Y" + t + (new.target === undefined) + px.v }
 function X(x) { "use strict"; var t = 0; for (var j = 0; j < 2; j++) t += j; t += w(x); return Y(x + t) }
 function run(i) { mk(i); var s = X(i); return s }`},
-	{name: "a generator's call", tier: true, src: `
+	{name: "a generator's call", src: `
 function Y(x) { "use strict"; var t = o[ks[x % 9]]; for (var j = 0; j < 2; j++) t += j; t += w(x); return "Y" + t + px.v }
 function X(x) { "use strict"; var t = 0; for (var j = 0; j < 2; j++) t += j; t += w(x); return Y(x + t) }
 function* g(x) { "use strict"; yield X(x); return X(x + 1) }
@@ -168,7 +167,7 @@ func TestBridgeGivenFrame(t *testing.T) {
 				for _, marking := range []bool{false, true} {
 					t.Run(fmt.Sprintf("baseline=%v/marking=%v", baseline, marking), func(t *testing.T) {
 						t.Parallel()
-						bridgeGivenRun(t, setup, want, baseline, marking, c.native, c.none || c.tier && !baseline)
+						bridgeGivenRun(t, setup, want, baseline, marking, c.native, c.none)
 					})
 				}
 			}

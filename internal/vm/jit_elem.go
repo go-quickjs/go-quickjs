@@ -560,12 +560,42 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 		// Stored natively from here, by its cell (jitArgsRead).
 		learned = true
 	}
-	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && !jitHintHas(l.keyedWrites, int32(rpc), &l.hintSteps) &&
-		o.IsObject() && (o.Object().class != ClassArray && o.Object().class != ClassTypedArray || jitSparseStoreAt(o.Object(), k)) && r.jitKeyedWrite(o, k, v, false, false) {
+	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && !jitHintHas(l.keyedWrites, int32(rpc), &l.hintSteps) && r.jitKeyedStore(o, k, v) {
 		jitHintInsert(&l.keyedWrites, int32(rpc), &l.hintSteps)
 		learned = true
 	}
 	return learned
+}
+
+// jitKeyedStore reports whether o[k] = v is a store native code has Go make
+// (ssa.GoKeyedWrite), of all receivers and keys the ones whose store by
+// native code's own ways leaves: an object's property, or an array's
+// element far past its end.
+func (r *Runtime) jitKeyedStore(o, k, v Value) bool {
+	return o.IsObject() && (o.Object().class != ClassArray && o.Object().class != ClassTypedArray || jitSparseStoreAt(o.Object(), k)) && r.jitKeyedWrite(o, k, v, false, false)
+}
+
+// jitElemWroteSeen records, in the lattice byte of the element write at
+// register pc rpc of cl's code, that its store of v in o at k, which the
+// interpreter is to make, is one native code has Go make (jitKeyedStore;
+// abi.ElemWroteKeyed), as V8's keyed store records in its feedback slot that
+// it met one: the function's first compile then knows each such site
+// (jitNativeData's keyedWriteSite). Learned at the code's exits alone, a
+// function was compiled again for each, forty times for forty stores in a
+// new object.
+func (r *Runtime) jitElemWroteSeen(cl *closure, rpc int, o, k, v Value) {
+	if uint(rpc) >= uint(len(cl.jitRegOps)) {
+		return
+	}
+	b := &cl.jitRegOps[rpc]
+	switch {
+	case *b&(abi.ElemWroteKeyed|abi.ElemWroteTyped) != 0:
+	case k.IsString():
+		// Compiled by the site's cache (KeyedStore): its key alone.
+		*b |= abi.ElemWroteName
+	case r.jitKeyedStore(o, k, v):
+		*b |= abi.ElemWroteKeyed
+	}
 }
 
 // jitRegTypedReadSeen learns, at a deoptimization at register pc rpc of c,

@@ -45,6 +45,7 @@ func rsSetIndexKeyed(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSta
 				if keyedStore(c, o, k, v, r.shapes) {
 					return pc + 1
 				}
+				r.jitElemWroteSeen(st.cl, pc, obj, key, v)
 				st.at(pc)
 				learns := r.jitLearnsNow()
 				err := r.keyedSet(c, o, k, key, v, st.cl.fn.Strict)

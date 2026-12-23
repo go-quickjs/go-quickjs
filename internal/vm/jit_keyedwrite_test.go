@@ -5,6 +5,8 @@ package vm
 import (
 	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // keyedWriteSetup's functions write objects' properties by computed keys,
@@ -89,9 +91,28 @@ func TestJITKeyedWrites(t *testing.T) {
 		}
 	}
 	e := jitNativeForTest(t, r, "fill")
-	if e.ssaStats.hosts > 2 || len(e.keyedWrites) == 0 {
-		t.Errorf("fill left its code %d times, its keyed writes %v", e.ssaStats.hosts, e.keyedWrites)
+	if n := jitKeyedWritesForTest(t, r, "fill"); e.ssaStats.hosts > 2 || n == 0 {
+		t.Errorf("fill left its code %d times, %d of its writes Go's", e.ssaStats.hosts, n)
 	}
+}
+
+// jitKeyedWritesForTest is how many of the element writes of the global
+// function named name are known to be Go's to make (jitNativeData's
+// keyedWriteSite), learned by the interpreter's runs of it or at its
+// code's exits; the function has run natively.
+func jitKeyedWritesForTest(t *testing.T, r *Runtime, name string) int {
+	t.Helper()
+	e, cl, n := jitNativeForTest(t, r, name), jitGlobalClosureForTest(r, name), 0
+	for rpc, w := range cl.reg.rc.Code {
+		k := uint8(0)
+		if rpc < len(cl.jitRegOps) {
+			k = cl.jitRegOps[rpc]
+		}
+		if w.Op().ElemWriteLattice() && k&(abi.ElemWroteKeyed|abi.ElemWroteTyped) == abi.ElemWroteKeyed || jitListHas(e.keyedWrites, int32(rpc)) {
+			n++
+		}
+	}
+	return n
 }
 
 // A site whose stores Go makes, having met an ordinary object's, stores an
@@ -134,7 +155,7 @@ func TestJITKeyedWritesToArrays(t *testing.T) {
 				t.Errorf("marking %v: %s = %s, want %s", marking, round[0], got, round[1])
 			}
 		}
-		if e := jitNativeForTest(t, r, "put"); len(e.keyedWrites) == 0 {
+		if jitKeyedWritesForTest(t, r, "put") == 0 {
 			t.Fatalf("marking %v: put's stores are not Go's", marking)
 		}
 		_, calls := jitCountGoCalls(t, r, `put(arr, 10, 7)`)

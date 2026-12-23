@@ -1683,7 +1683,7 @@ diamonds2000 warm arm64-jscvt saves bytes 16
 diamonds2000 warm arm64-jscvt records bytes 0
 diamonds2000 warm arm64-jscvt emit bytes 1808
 diamonds2000 warm arm64-jscvt encode bytes 376
-hints400 lowering hint steps 30000
+hints400 lowering hint steps 26400
 hints400 recording hint steps 4688
 hints400 ssa build bytes 3523024
 hints400 ssa optimize bytes 5656592

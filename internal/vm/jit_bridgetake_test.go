@@ -46,7 +46,7 @@ func TestJITBridgeTakeByRecords(t *testing.T) {
 		rounds = append(rounds, fmt.Sprintf(`(() => { let s = 0; for (let i = 0; i < %d; i++) s += h(i) + f(i + 1); return s })()`, 200+100*k))
 	}
 	for _, marking := range jitMarkingModes() {
-		for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}} {
+		for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 5}} {
 			t.Run(fmt.Sprintf("marking=%v/stress=%+v", marking, c), func(t *testing.T) {
 				t.Parallel()
 				if marking {

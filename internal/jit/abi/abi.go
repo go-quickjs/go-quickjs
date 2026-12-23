@@ -271,8 +271,15 @@ func (k ElemSeen) TypedKind() (int, bool) {
 // JIT's first compile stores a type it says inline, which native code had
 // otherwise learned at the site's first typed array (ssa.GoTypedSeen),
 // and the code compiled again for it.
+//
+// ElemWroteKeyed says it stored what native code has only Go store
+// (ssa.GoKeyedWrite): an object's property, or an array's element its
+// dense storage does not hold; ElemWroteName that its key was a string or
+// a symbol. The interpreter's slow paths record both.
 const (
 	ElemWroteKind    = 0x0F
+	ElemWroteName    = 0x10
+	ElemWroteKeyed   = 0x20
 	ElemWroteSeveral = 0x40
 	ElemWroteTyped   = 0x80
 )

@@ -106,9 +106,10 @@ func regSoleOrigin(p *ir.Program, pc int) bool {
 }
 
 // regHints applies h, by register pc, to p: an addition that met a
-// string Go's, before the reads it takes are decided; then, after
-// them (selectNumericProperties), an element read that met what is no
-// number read as it is (ir's Reference). It returns the program pcs of the
+// string Go's, and an element access that met what is no number read as it
+// is (ir's Reference), before the reads each takes are decided
+// (selectNumericProperties); then, after them, an element read that met
+// strings read as it is too. It returns the program pcs of the
 // element reads that read strings (Hints' StringReads), whose additions
 // stringConcats has Go make. An addition the compiler marked an append to
 // an upvalue (RAdd's RAddAppend) may grow the string the
@@ -141,11 +142,12 @@ func regHints(rc *bytecode.RegCode, p *ir.Program, h Hints, after bool) []int32 
 			w := rc.Code[rpc]
 			*in = ir.Instruction{Op: ir.StringAdd, Left: in.Left, Right: in.Right, Dest: in.Dest, Generic: in.Generic,
 				Owned: w.Op() == bytecode.RAdd && w.X()&bytecode.RAddAppend != 0}
-		case after && in.Op == ir.ArrayRead && (regHinted(h.ElementReads, rpc, steps) || regHinted(h.StringReads, rpc, steps)):
+		case !after && (in.Op == ir.ArrayRead || in.Op == ir.ArrayWrite) && regHinted(h.ElementReads, rpc, steps):
+			// Read as it is, and the key of either.
 			in.Reference = true
-			if regHinted(h.StringReads, rpc, steps) {
-				strs = append(strs, int32(pc))
-			}
+		case after && in.Op == ir.ArrayRead && regHinted(h.StringReads, rpc, steps):
+			in.Reference = true
+			strs = append(strs, int32(pc))
 		}
 	}
 	return strs

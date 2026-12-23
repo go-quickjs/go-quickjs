@@ -721,6 +721,7 @@ func rsSetIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 	if r.regSetMiss(st.c, &st.kept, regs) {
 		return pc + 1
 	}
+	r.jitElemWroteSeen(st.cl, pc, regs[w.A()], regs[w.B()], regs[w.C()])
 	st.at(pc)
 	return st.done(r.setIndexed(regs[w.A()], regs[w.B()], regs[w.C()], st.cl.fn.Strict))
 }
@@ -772,6 +773,7 @@ func rsSetIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 	if regElemMiss(st.c, &st.kept, regs) {
 		return pc + 1
 	}
+	st.r.jitElemWroteSeen(st.cl, pc, regs[w.A()], Int32(int32(w.B())), regs[w.C()])
 	st.at(pc)
 	return st.done(st.r.setIndexed(regs[w.A()], Int32(int32(w.B())), regs[w.C()], st.cl.fn.Strict))
 }

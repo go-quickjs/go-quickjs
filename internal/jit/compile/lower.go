@@ -75,7 +75,11 @@ func HostOnly(err error) bool {
 // elements are no numbers, a string, or an object read by a name: each is
 // read as it is (ir's
 // Reference), whatever its uses take it for -- its first use that takes a
-// number then exits, and is a hint of its own. StringReads are those whose
+// number then exits, and is a hint of its own -- and its key is; and of
+// element writes that stored a property by a name or an object's by an
+// index, whose key is read as it is too: a property only a key, map[T.x],
+// had been read as a number, and each such site's function compiled again
+// once it had failed. StringReads are those whose
 // element was a string -- a string's, or an array's of strings -- read as
 // they are too, the additions their results reach Go's, as StringAdds'
 // (stringConcats): learned one at a time, a read and then each addition of
@@ -223,6 +227,12 @@ func selectNumericProperties(p *ir.Program, cells bool) {
 			continue
 		}
 		in := p.Code[pc]
+		// An element's key: a number, unless the access met others
+		// (regHints).
+		key := number
+		if in.Reference {
+			key = reference
+		}
 		switch in.Op {
 		case ir.PropertyRead, ir.BindingRead:
 			kind := take(in.Dest)
@@ -289,11 +299,11 @@ func selectNumericProperties(p *ir.Program, cells bool) {
 			}
 			read(in.Left, reference)
 			if in.Op != ir.ArrayLength {
-				read(in.Right, number)
+				read(in.Right, key)
 			}
 		case ir.ArrayWrite, ir.ArrayKey:
 			read(in.Left, reference)
-			read(in.Right, number)
+			read(in.Right, key)
 			if in.Op == ir.ArrayWrite {
 				if cells {
 					// The new pipeline stores any value, as a property's

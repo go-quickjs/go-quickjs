@@ -21,6 +21,10 @@ var siteKinds = []struct {
 	{name: "private method", stmt: `{ class C { #p() { return $ } static g(o) { return o.#p() } } t += C.g(new C()) }`},
 	{name: "private accessor", stmt: `{ class C { get #p() { return $ } set #p(v) { t += v } static g(o) { o.#p = 1; return o.#p } } t += C.g(new C()) }`},
 	{name: "private static", stmt: `{ class C { static #p = $; static #m() { return C.#p } static has(o) { return #p in o ? C.#m() : -1 } } t += C.has(C) + C.has(o) }`},
+	{name: "index of an object", stmt: `{ let q = {}; q[$] = k; q[7000 + $] = 2; t += q[$] + q[7000 + $] }`},
+	{name: "element far past the end", stmt: `{ let q = []; q[5000 + $] = 1; t += q.length; q[k + 9000] = 2; t += q.length }`},
+	{name: "symbol", stmt: `{ let q = {}; q[y] = $; t += q[y] + o[y] + (q[Symbol.iterator] === undefined ? 1 : 0) }`},
+	{name: "property for a key", stmt: `t += m[E.p] + m[E.sub.p]; m[E.p] = $; o[E.y] = 3; t += o[E.y];`},
 	{name: "symbol of a primitive", stmt: `if ('ab'[Symbol.iterator] === String.prototype[Symbol.iterator] && (k)[y] === undefined) t += $;`},
 	// Nothing says before the code leaves here that it will: what it
 	// constructs and calls is another function each time. Each statement's

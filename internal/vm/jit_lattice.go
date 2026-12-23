@@ -230,6 +230,9 @@ func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8, ste
 			case jitElemKeyed:
 				jitHintAppend(&h.ElementReads, &seenElemReads, n, int32(rpc), steps)
 			}
+			if rc.Code[rpc].Op().ElemWriteLattice() && k&(abi.ElemWroteKeyed|abi.ElemWroteName) != 0 && k&abi.ElemWroteTyped == 0 {
+				jitHintAppend(&h.ElementReads, &seenElemReads, n, int32(rpc), steps)
+			}
 		}
 		if k&uint8(abi.OperandString|abi.OperandOther) == 0 || rpc >= n {
 			continue

@@ -1069,7 +1069,9 @@ its key is a string (`abi.ElemSeen`), and the element type of the typed
 arrays it reads where that is all it reads but Arrays
 (`abi.ElemSeenKinded`), which the JIT's first compile reads natively, and
 each element write (`ElemWriteLatticeOps`) the element type
-of the typed arrays it stores into (`abi.ElemWroteTyped`). A variant's
+of the typed arrays it stores into (`abi.ElemWroteTyped`), beside which
+the write's slow paths in Go mark a key that was a string and a store of
+an object's property (`abi.ElemWroteName`, `ElemWroteKeyed`). A variant's
 block holds only the
 handlers it overrides (`native_handlers_feedback_<arch>.s`, sorted after
 plain's block so that the stubs before plain's lie where they do without

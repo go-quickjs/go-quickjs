@@ -961,6 +961,16 @@ first compile's site cell (`TypedKind`) knows that type, and the write is
 inline for it, where native code had learned it at its first typed
 array (`ssa.GoTypedSeen`) and had the function compiled again --
 Octane's Gameboy's DMAWrite among them. `TestJITElemWriteKindFirstCompile`.
+The byte also says that the write stored what native code has Go store
+(`KeyedWrite`) -- an object's property, an array's element far past its
+end -- or that its key was a string (`abi.ElemWroteKeyed`,
+`ElemWroteName`), marked by the interpreter's slow paths as they make the
+store (the VM's `jitElemWroteSeen`), so that the first compile calls Go
+there, where each such site had been learned at an exit of its own; and,
+as at a read whose byte says its receivers were objects, the key is read
+as it is (`Hints`' `ElementReads`): `map[T.x]`, a property read only for a
+key, had been read as a number, which failed, and the function was
+compiled again, once a site.
 A read records its typed arrays' element type in its own byte, as V8's
 keyed load records the receiver maps, whose elements kind is the type:
 while the byte has met typed arrays, and Arrays at most, with no string

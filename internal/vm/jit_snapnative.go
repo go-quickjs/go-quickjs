@@ -490,8 +490,17 @@ func (d *jitNativeData) typedReadSite(pc int) (typed, known bool) {
 }
 
 func (d *jitNativeData) keyedWriteSite(pc int) (keyed, known bool) {
-	keyed = d.elemIn(pc, ir.ArrayWrite, d.keyedWrites)
+	keyed = d.elemIn(pc, ir.ArrayWrite, d.keyedWrites) || d.wroteKeyed(pc)
 	return keyed, keyed || d.arrayElements(pc)
+}
+
+// wroteKeyed is whether the lattice byte of the element write at the
+// program's instruction pc says it met a store native code has Go make, and
+// no typed array (abi.ElemWroteKeyed).
+func (d *jitNativeData) wroteKeyed(pc int) bool {
+	rpc, ok := d.rpc(pc)
+	return ok && d.lattice && rpc < len(d.ops) && d.p.Code[pc].Op == ir.ArrayWrite && d.rc.Code[rpc].Op().ElemWriteLattice() &&
+		d.ops[rpc]&(abi.ElemWroteKeyed|abi.ElemWroteTyped) == abi.ElemWroteKeyed
 }
 
 // arrayElements is whether the element read or write at the program's
