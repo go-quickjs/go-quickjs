@@ -1,6 +1,7 @@
 package quickjs_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -402,6 +403,68 @@ func TestDirectEvalVarShadowsAnOuterBinding(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) { checkEval(t, tc.src, tc.want) })
+	}
+}
+
+// A lexical binding of a block stands between an eval in it and the variable
+// scope, a script's global object as a function's vars: a var may not pass
+// over it, and a function in a block stays the block's. Only a catch clause's
+// names, those of a pattern too, let it pass. Each program answers with what
+// the eval threw, the name in the block after it, and the name outside.
+func TestDirectEvalUnderALexicalBinding(t *testing.T) {
+	t.Parallel()
+	places := []struct{ name, src, b string }{
+		{"let", `{ let b = 1; E }`, "1"},
+		{"const", `{ const b = 1; E }`, "1"},
+		{"class", `{ class b { static toString() { return "1" } } E }`, "1"},
+		{"function", `{ function b() {} b = 1; E }`, "1"},
+		{"for-of", `for (let b of [1]) { E }`, "1"},
+		{"for-in", `for (const b in { 1: 0 }) { E }`, "1"},
+		{"for", `for (let b = 1; b; ) { E; break }`, "1"},
+		{"switch", `switch (1) { case 1: let b = 1; E }`, "1"},
+		{"nested block", `{ let b = 1; { { let c = 2; E } } }`, "1"},
+		{"catch in the block", `{ let b = 1; try { throw 0 } catch (e) { E } }`, "1"},
+		{"block in a catch", `try { throw 0 } catch (b) { let c; { let b = 1; E } }`, "1"},
+	}
+	codes := []struct{ name, code, threw string }{
+		{"var", `var b = 3`, "SyntaxError"},
+		{"var, no initializer", `var b`, "SyntaxError"},
+		{"function", `function b() {}`, "SyntaxError"},
+		{"pattern", `var { b } = { b: 3 }`, "SyntaxError"},
+		{"loop", `for (var b of [3]);`, "SyntaxError"},
+		{"eval", `eval("var b = 3")`, "SyntaxError"},
+		{"strict", `"use strict"; var b = 3`, "none"},
+		{"block's function", `{ function b() {} }`, "none"},
+		{"let", `let b = 3`, "none"},
+		{"arrow's var", `(() => { var b = 3 })()`, "none"},
+	}
+	for _, p := range places {
+		for _, c := range codes {
+			for _, in := range []string{"script", "function"} {
+				t.Run(in+"/"+p.name+"/"+c.name, func(t *testing.T) {
+					t.Parallel()
+					body := strings.Replace(p.src, "E", `try { eval(`+strconv.Quote(c.code)+`); o = "none" } catch (e) { o = e.name } o += "," + b;`, 1)
+					src := `var o; ` + body + ` o + "," + typeof b`
+					if in == "function" {
+						src = `(function () { var o; ` + body + ` return o + "," + typeof b })()`
+					}
+					out := "undefined"
+					if p.name == "function" {
+						out = "function"
+					}
+					checkEval(t, src, c.threw+","+p.b+","+out)
+				})
+			}
+		}
+	}
+	for _, tc := range []struct{ name, src, want string }{
+		{"let of the eval's code", `var o; eval('{ let b = 1; try { eval("var b = 3") } catch (e) { o = e.name + "," + b } }'); o + "," + typeof b`, "SyntaxError,1,undefined"},
+		{"let behind a catch", `var o; { let b = 1; try { throw 2 } catch (b) { try { eval("var b = 3") } catch (e) { o = e.name + "," + b } } o += "," + b } o`, "SyntaxError,2,1"},
+		{"catch", `var o; try { throw 1 } catch (b) { eval("var b = 3"); o = b } o + "," + typeof b + "," + ("b" in globalThis)`, "3,undefined,true"},
+		{"catch pattern", `var o; try { throw { b: 1 } } catch ({ b }) { eval("var b = 3"); o = b } o + "," + typeof b + "," + ("b" in globalThis)`, "3,undefined,true"},
+		{"catch pattern in a function", `(function () { try { throw { b: 1 } } catch ({ b }) { eval("var b = 3"); var o = b } return o + "," + typeof b })()`, "3,undefined"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { t.Parallel(); checkEval(t, tc.src, tc.want) })
 	}
 }
 

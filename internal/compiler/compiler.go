@@ -1429,7 +1429,7 @@ func (c *compiler) hoistGlobals(body []ast.Stmt) {
 	// Only Annex B asks for some of the names, and a lexical binding of the
 	// calling function between the eval and its variable scope stops the
 	// hoist rather than failing the eval.
-	if len(annexB) > 0 && c.opts.EvalOwnVarScope && !c.varScopeIsGlobal() {
+	if len(annexB) > 0 && c.opts.EvalOwnVarScope {
 		// Collected as strict code, the names are the ones without Annex B.
 		plain, _ := collectVarDecls(body, nil, true, false)
 		real := map[string]bool{}
@@ -1463,20 +1463,20 @@ func (c *compiler) hoistGlobals(body []ast.Stmt) {
 			c.declare(n, bindVar, 0)
 			continue
 		}
+		b, known := c.callerBinding(n)
+		if known && b.Lexical && c.opts.EvalOwnVarScope {
+			// A lexical binding of the calling code stands between the
+			// evaluated code and the variable scope, and a var may not be
+			// hoisted over one.
+			c.errorf(0, "%q is already declared as a lexical binding", n)
+		}
 		if c.opts.EvalOwnVarScope && !c.varScopeIsGlobal() {
 			// Sloppy eval code inside a function: what it declares belongs to
 			// that function's variable scope.
-			b, known := c.callerBinding(n)
-			switch {
-			case known && b.VarScoped:
+			if known && b.VarScoped {
 				// The function already binds the name, so the declaration
 				// creates nothing and a reference means that binding.
 				continue
-			case known && b.Lexical:
-				// A lexical binding of the calling function stands between the
-				// evaluated code and the variable scope, and a var may not be
-				// hoisted over one.
-				c.errorf(0, "%q is already declared as a lexical binding", n)
 			}
 			if c.evalOwnVars == nil {
 				c.evalOwnVars = map[string]bool{}
