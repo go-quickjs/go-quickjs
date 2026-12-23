@@ -9105,6 +9105,21 @@ func windowGoDisp(i int, method bool, vs int32) int32 {
 	return int32(i+1) * vs
 }
 
+// givesReceiver reports whether a call of sites may call a base
+// constructor, whose result, if not an object, is its receiver: a
+// construction or a super() of one of them, whichever, a derived
+// constructor's result being its own. The call's first function alone does
+// not say: a construction that has met a derived class and then a base one
+// constructs with either.
+func givesReceiver(sites []*ssa.CallSite) bool {
+	for _, t := range sites {
+		if (t.Pool != 0 || t.Super) && !t.Derived {
+			return true
+		}
+	}
+	return false
+}
+
 // derivedFunction is the function object whose code a derived
 // construction runs (abi.Context's Function): the class constructed, or,
 // for one with no constructor of its own, the class whose code it runs

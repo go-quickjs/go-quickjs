@@ -5991,7 +5991,13 @@ the class extended as its function and the class constructed as its
 constructor that did not run (`skippedConstructor`). A class's constructor of either kind
 that reads `new.target` is constructed so as well: only ever constructed,
 its new.target is its context's, which the frames Go makes of its level
-and the stand-in of them read (`jitRegReadsNewTarget`). A derived
+and the stand-in of them read (`jitRegReadsNewTarget`). A base
+constructor's result, where it is no object, is its receiver, which the
+caller reads from the ended window's register 1; a derived one's is its own.
+A site that has met both kinds constructs with either, so the caller tests
+the result unless every one of its functions is derived (`mir`'s
+`givesReceiver`), and the `quickjs_verify` build traps where a construction
+or a super() then gives no object. A derived
 constructor's register code has a this slot past its captured bindings
 (`ir.Program`'s `This`, the context's `This`), the binding: `this_bound`,
 `check_this_init` and a `derived_ret` of `undefined` -- what `ret_undef`

@@ -7001,7 +7001,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.restoreSaves(v)
 		return
 	}
-	if (site.Pool != 0 || site.Super) && !site.Derived {
+	if givesReceiver(sites) {
 		// As amd64's: a base constructor's result that is not an object
 		// is the receiver the call wrote in its window's register 1.
 		// Every return (returnTail, returnTailTo, retPop) leaves the ended
@@ -7012,6 +7012,15 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		c.a.BCond(arm64.EQ, object)
 		c.a.MovRR(a64RetNum, a64B)
 		c.a.Load(a64RetRef, arm64.Reg(4), c.enc.ValueSize+c.enc.RefOffset)
+		c.a.Bind(object)
+	}
+	if verifyResults && (site.Pool != 0 || site.Super) {
+		// As amd64's: whichever constructor ran, the result is an object.
+		object := c.a.NewLabel()
+		c.movImm(a64B, c.enc.Object)
+		c.a.Cmp(a64RetNum, a64B, true)
+		c.a.BCond(arm64.EQ, object)
+		c.a.Word(0xD4200000) // BRK
 		c.a.Bind(object)
 	}
 	// As amd64's: while the collector marks, the result's pointer word with

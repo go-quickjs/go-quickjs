@@ -4437,7 +4437,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.restoreSaves(v)
 		return
 	}
-	if (site.Pool != 0 || site.Super) && !site.Derived {
+	if givesReceiver(sites) {
 		// A base constructor's construction's result, if not an object,
 		// is its receiver -- a construction's new object, a super()'s
 		// instance -- which the call wrote in the callee's window's
@@ -4450,6 +4450,15 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.a.Jcc(amd64.CondE, object)
 		c.a.MovRR(retNum, scratchB)
 		c.a.Load(retRef, amd64.R8, c.enc.ValueSize+c.enc.RefOffset)
+		c.a.Bind(object)
+	}
+	if verifyResults && (site.Pool != 0 || site.Super) {
+		// Whichever constructor ran, the result is an object.
+		object := c.a.NewLabel()
+		c.movImm(scratchB, c.enc.Object)
+		c.a.Op(amd64.Cmp, retNum, scratchB, true)
+		c.a.Jcc(amd64.CondE, object)
+		c.a.Ud2()
 		c.a.Bind(object)
 	}
 	// While the collector marks, the result's pointer word is stored with
