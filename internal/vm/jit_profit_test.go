@@ -178,6 +178,49 @@ function run(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + heavy(i) + lig
 	})
 }
 
+// TestJITRegCalleePricedDeclined checks what a call in is worth in a native
+// callee's judgment (jitRegCalleeProfit): two and a half calls of Go
+// (jitDeclinedNum / jitDeclinedDen), what the call would cost through Go.
+// two, which makes two a call and no work, stays native; three, past the
+// price, is declined, and so is four; works, which makes four and the work
+// that pays for those past the price, stays native.
+func TestJITRegCalleePricedDeclined(t *testing.T) {
+	t.Parallel()
+	const src = `
+function two(x) { return Object(Object(x)) === x ? 3 : 0 }
+function three(x) { return Object(Object(Object(x))) === x ? 3 : 0 }
+function four(x) { return Object(Object(Object(Object(x)))) === x ? 3 : 0 }
+function works(x) { var s = 0; for (var i = 0; i < 40; i++) s = (s + i) & 3; return Object(Object(Object(Object(x)))) === x ? 3 + s - s : 0 }
+var o = {a: 1};
+function runTwo(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + two(o)) | 0; return s }
+function runThree(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + three(o)) | 0; return s }
+function runFour(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + four(o)) | 0; return s }
+function runWorks(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + works(o)) | 0; return s }
+`
+	regBothMarkingParallel(t, func(t *testing.T) {
+		regNoInline(t)
+		rts := regNativeRuntimes(t, src)
+		r := rts[0]
+		r.SetJITWarmUp(1, 1)
+		const n = 2000
+		for _, c := range []struct {
+			name, run string
+			calls     uint64
+			declined  bool
+		}{{"two", "runTwo", 2, false}, {"three", "runThree", 3, true}, {"four", "runFour", 4, true}, {"works", "runWorks", 4, false}} {
+			regProfitRun(t, rts, c.run, 3, "6000", Float(n))
+			_, e := regProfitEntry(t, r, c.name)
+			st := e.life.ssaStats
+			if e.life.notNative != c.declined {
+				t.Errorf("%s, %d calls of Go a call: declined %v, want %v (%d calls of Go, work %d)", c.name, c.calls, e.life.notNative, c.declined, st.calleeGoCalls, st.calleeWork)
+			}
+			if !c.declined && st.calleeGoCalls < n*c.calls {
+				t.Errorf("%s made %d calls of Go as a native callee, want %d or more", c.name, st.calleeGoCalls, n*c.calls)
+			}
+		}
+	})
+}
+
 // TestJITRegInlinedShapeMissCompiledAgain inlines a callee whose method
 // read met two classes' objects when its caller was compiled, then runs
 // the caller over a third's, and checks that the caller does not leave

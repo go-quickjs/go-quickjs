@@ -2125,8 +2125,10 @@ stack replacement's, a loop the first run kept native was found slow for
 its calls of Go once a deoptimization had sent its frame back through the
 interpreter. Judged slow there,
 the run leaves once that call is made (`jitRegRun`'s `leave`). A native
-callee's calls of Go are judged too, beyond its native callers' calls in
-(`jitRegCalleeProfit`), unless it calls functions natively, as for a run:
+callee's calls of Go are judged too, beyond what its native callers' calls
+in would cost declined, two and a half calls of Go each
+(`jitDeclinedNum` / `jitDeclinedDen`, where the prices stand;
+`jitRegCalleeProfit`), unless it calls functions natively, as for a run:
 code that does not pay is neither entered nor called natively
 (`notNative`). A call of Go the code learned to make natively since it
 was compiled -- its function among the calls learned past the code's own

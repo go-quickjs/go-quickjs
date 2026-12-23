@@ -4369,8 +4369,9 @@ type jitRegGoMark struct {
 // (jitSSAMinWork), against the work done since the run's native code last
 // went on from Go (jitRegRun's on) -- the back edges since, at e's loops'
 // mean length, and the distance from the last call, at a later pc in the
-// same stretch -- beyond its native callers' calls (its link's in), which
-// pay no entry. The edges are the run's, not e's alone, as nothing counts a
+// same stretch -- beyond what its native callers' calls (its link's in)
+// would cost through Go, the callee declined: jitDeclinedNum /
+// jitDeclinedDen calls of Go each. The edges are the run's, not e's alone, as nothing counts a
 // native call's: another level's of the run, or of a function the handlers
 // ran for one (jitIn), counts, but none Go ran, before the run's stretch or
 // in a call of Go. Code that does not pay Go no longer enters and native
@@ -4415,17 +4416,18 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 	if st.calleeGoCalls%jitSSAProbe != 0 {
 		return
 	}
-	// A judgment due: the calls in through the link, which the calls of
-	// Go must outnumber, asked only then.
+	// A judgment due: the calls in through the link, whose price declined
+	// the calls of Go must outnumber, asked only then.
 	l := s.regLinkFor(e)
 	in := uint64(0)
 	if l != nil {
 		in = l.in
 	}
-	if st.calleeGoCalls <= in {
+	calls, saved := st.calleeGoCalls*jitDeclinedDen, in*jitDeclinedNum
+	if calls <= saved {
 		return
 	}
-	if st.calleeWork < (st.calleeGoCalls-in)*jitSSAMinWork && !e.jitRegCodeCallsNatively() {
+	if st.calleeWork*jitDeclinedDen < (calls-saved)*jitSSAMinWork && !e.jitRegCodeCallsNatively() {
 		s.jitNoteSlow(life, 1)
 		life.entrySlow = true
 		life.notNative, life.nativeRetry, life.nativeFrom = true, 0, life.slowCalls

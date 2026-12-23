@@ -6937,6 +6937,50 @@ const (
 	jitSSAMinWork = 20
 )
 
+// jitDeclinedNum / jitDeclinedDen is what a native callee's call costs
+// where native callers no longer call it and Go runs it in the interpreter
+// (notNative), in calls of Go its native code makes: 2.5 of them, what a
+// call in saves in the callee's judgment (jitRegCalleeProfit). Counted as
+// user instructions, a Threadripper PRO 9985WX: a native loop calls a
+// callee that makes k = 1 to 8 calls of one kind, the callee called
+// natively against declined; the slopes over k are what one call of Go
+// costs in native code and in the interpreter, the intercepts' difference
+// what declining a call costs, and that over the slopes' difference the
+// calls of Go a call in is worth, with both tiers and with the optimizing
+// tier alone.
+//
+//	call of Go                    native  declined  a call declined  worth
+//	Object(x)                      1,263       569            1,846  2.7  2.9
+//	[1].forEach(Boolean)           2,399     1,681            1,888  2.6  3.1
+//	[1,2,3].slice                  2,758     2,165            1,809  3.1  3.7
+//	Object.keys                    2,274     1,754            1,759  3.4  4.0
+//	apply of a script function     3,581     3,036            1,820  3.3  4.3
+//	push and shift                 1,465       999            1,957  4.2  5.8
+//	instanceof, by a method        2,253       856            1,908  1.4  1.4
+//	an operator's toString         3,318     1,762            1,851  1.2  1.2
+//	a bound function               3,610     1,000            2,517  1.0  0.8
+//	new Map                        4,487     2,247            2,127  0.9  0.9
+//	a proxy's property             3,504     1,008            2,044  0.8  0.8
+//	a built-in getter              3,372       662            1,998  0.7  0.7
+//	a script getter                4,167     1,318            2,068  0.7  0.7
+//	new of a script function       4,430     1,399            2,094  0.7  0.7
+//	a Map's size                   3,837       612            1,929  0.6  0.6
+//
+// It fits the first six, a built-in's calls made with the caller's frame
+// put off (jitRegBuiltinPutOff), at the low end of their range. The others
+// are made on the level's own frame, which Go makes for them, and a call in
+// is worth 0.6 to 1.4 of those: a callee of one or two of them a call and
+// little else stays native at a loss. A price for each kind ran no fewer
+// instructions over Web Tooling than this one.
+//
+// arm64's prices are amd64's: counted alike, both under an emulator and
+// over the first calls, Object's and Object.keys' are within 12 in 100 of
+// each other's.
+const (
+	jitDeclinedNum = 5
+	jitDeclinedDen = 2
+)
+
 // jitShared is what every context native code runs in shares with the one
 // it was called from (abi.Context): where the global names are, the
 // VM's stack. How deep calls may go they share in one place

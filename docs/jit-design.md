@@ -1662,29 +1662,30 @@ What the work found that the architecture above does not yet place.
   generic -- and 35,000 the interpreter's. A string not ASCII cut natively
   would follow Go's rule, sharing the bytes only where `shareableStart`
   says and copying otherwise.
-- **A native callee's calls of Go, priced.** Open, measured, not
-  landed. The native callee's judgment (`jitRegCalleeProfit`) charges
-  every call of Go the code makes an exit and an entry, 20 units, and
-  credits each native call in the same, weighing a unit of work one for
-  one against them. Measured as lines (perf's instructions:u a call, a
-  Threadripper PRO 9985WX: a native loop calling a callee g that makes
-  k = 1 to 4 of one operation, g kept native against left to Go, the
-  difference's intercept the call in, its slope the operation's price),
-  the call in costs 3,080 to 3,420 instructions, a built-in's call made in
-  place 140 (Object.keys) to 465 (replace of a string), the same with its
-  levels' frames made for a read 2,670, an instanceof Go makes 1,170, a
-  property's get, a for-in's step, a construction or a built-in's call
-  not made in place 2,090 to 2,720, a call of a script function 3,620,
-  and a unit of work 21 to 32. Priced so, the judgment got six of the
-  seven Web Tooling functions right whose forced verdicts (native against
-  left, the tool's 20 runs) stood clear of the runs' spread, the unit
-  charge three: uglify-js's and terser's quote (two built-in calls a call)
-  native, +1.1% and +0.4% of their tools left, chai's transferFlags (for-in
-  steps and gets through Go) left, -5.8% native. Built over the current
-  call path, it moved Web Tooling's instructions by nothing in sum and
-  either way by up to 1.8% a tool, and was left out: the prices are the
-  current call path's, and are to be measured again on the one that
-  replaces it.
+- **A native callee's calls of Go, priced.** In part. The native
+  callee's judgment (`jitRegCalleeProfit`) charges a call of Go the code
+  makes an exit and an entry, 20 units of work, and credits each native
+  call in with what it would cost through Go, two and a half calls of Go
+  (`jitDeclinedNum` / `jitDeclinedDen`, where the prices of 15 kinds
+  stand). Declining a call costs 1,760 to 2,520 instructions; a built-in's
+  call made with the caller's frame put off costs 520 to 690 more from
+  native code than from the interpreter (push and shift 470), so that a
+  call in is worth 2.6 to 4.2 of them. Web Tooling's instructions, 20 runs
+  a tool, the mean over eight compile budgets, against those of the
+  judgment that credited stretches with work of others: 0.34% more with
+  the work credited right and a call in worth one call of Go, 0.03% more
+  worth 2.5; lebab's 3.46% and 0.14%. The price is on no slope: at 2, 2.5
+  and 3 the total is 0.02, 0.05 and 0.03% and lebab 0.16, 0.12 and 0.19%.
+  Prices by kind, read at the call, ran no fewer instructions than the
+  one.
+- **A native callee's calls of Go on its own frame.** Open, measured. A
+  call of Go for which the level's frame is made -- a getter's, a proxy's
+  trap, a construction, a bound function's, an operator's conversion --
+  costs 3,320 to 4,490 instructions from native code and 610 to 2,250 from
+  the interpreter, two to six times as many, and a call in is worth 0.6 to
+  1.2 of them. A callee of one or two such calls and little else stays
+  native at a loss of up to some 4,500 instructions a call: what the frame
+  made for the call costs is to be cut, not priced.
 - **Go's give of a frame to a call in tail position.** Open, measured.
   A call in tail position deep in the stack that optimized code makes in
   a frame Go entered is made by a call of Go that gives the frame to the
