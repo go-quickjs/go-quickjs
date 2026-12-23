@@ -828,7 +828,11 @@ func (g *nativeGen) ownWindow(r Reg) {
 // of it made it already (its bridge entry's framed), nothing. A whole
 // frame with one below it not made, or a frame past the block at hand or
 // the frames' limit: failEarly, Go's call, which makes it (vm's
-// jitBridgeTake). It uses RAX, RCX, RDX, RSI and R8.
+// jitBridgeTake), as it is for a level whose frame a call in tail position
+// gave natively to code that keeps its arguments or reads new.target,
+// which its entry, the entered function's, knows nothing of: Go makes its
+// frame, with the arguments in the level's area (jitBridgeGivenArgs). It
+// uses RAX, RCX, RDX, RSI and R8.
 func (g *nativeGen) levelFrame(failEarly Label) {
 	a := g.a
 	have, full, afterKind := a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -859,6 +863,13 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Jcc(CondNE, full)
 	a.CmpMemImm8(RCX, off("jitBridgeEntry.ctor"), 0)
 	a.Jcc(CondNE, full)
+	a.Load(RCX, RDI, abi.OffBase)
+	a.ShiftImm(Shl, RCX, 4, true)
+	a.AddMem(RCX, R8, offRtStack)
+	a.Load(RCX, RCX, 8)
+	a.Load(RCX, RCX, sizeObj+offExtData+8)
+	a.Load(RCX, RCX, off("funcData.closure"))
+	g.pastRecord(RCX, failEarly)
 	a.Op(Xor, RCX, RCX, false)
 	a.Store(RSI, offFOpenUp+8, RCX)
 	a.Store(RSI, offFArgs+8, RCX)
@@ -1017,9 +1028,24 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Load(RAX, RAX, off("funcData.closure"))
 	a.CmpMem(RAX, R10, ncCl, true)
 	a.Jcc(CondE, done)
+	g.pastRecord(RAX, failEarly)
 	a.StoreImm(R10, ncTopOK, 0)
 	g.levelFrameState()
 	a.Bind(done)
+}
+
+// pastRecord goes to yes where the code of the closure cl, of native
+// context R10, reads of its frame what a call's record does not hold: the
+// arguments it keeps or new.target (regCode's args, newTarget). It uses cl.
+func (g *nativeGen) pastRecord(cl Reg, yes Label) {
+	a := g.a
+	a.Load(cl, cl, offClCode)
+	a.AddMem(cl, R10, ncCCBase)
+	a.Load(cl, cl, offCCReg)
+	a.TestMem8(cl, offRCArgs, 0xFF)
+	a.Jcc(CondNE, yes)
+	a.TestMem8(cl, offRCNewTarget, 0xFF)
+	a.Jcc(CondNE, yes)
 }
 
 // levelFrameState makes the state of the top frame of native context R10,

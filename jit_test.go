@@ -859,3 +859,48 @@ const h = new H(), f = new F();
 		t.Errorf("native code never ran: %+v", st)
 	}
 }
+
+// A strict function's call in tail position gives its frame up once the
+// stack is deep; the function called reads the arguments of its own call,
+// whichever tier runs it and wherever its code leaves native code -- here
+// at a Proxy's property. Each round's recursion is a function of its own,
+// which has run no more than the once, so that the interpreter calls the
+// compiled site.
+func TestJITTailCallArguments(t *testing.T) {
+	t.Parallel()
+	for name, opts := range map[string][]quickjs.Option{
+		"interpreter":            nil,
+		"jit":                    jitOnTheSpot,
+		"jit in the background":  {quickjs.WithJIT()},
+		"jit with Node's quirks": append([]quickjs.Option{quickjs.WithNodeQuirks()}, jitOnTheSpot...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := quickjs.New(opts...)
+			defer r.Close()
+			if name != "interpreter" {
+				hostaccess.VM(r).SetJITWarmUp(8, 8)
+			}
+			evalString(t, r, `
+				var px = new Proxy({ v: 1 }, {})
+				var o = {
+					sloppy: function () { var k = px.v; return k + ":" + arguments.length + "," + arguments[0] + "," + arguments[1] },
+					strict: function (a) { "use strict"; var k = px.v; a = 0; return k + ":" + arguments.length + "," + arguments[0] + "," + arguments[1] },
+					rest: function (...r) { var k = px.v; return k + ":" + r.length + "," + r[0] + "," + r[1] },
+				}
+				function sloppy(x, y) { "use strict"; return o.sloppy(x, y) }
+				function strict(x, y) { "use strict"; return o.strict(x, y) }
+				function rest(x, y) { "use strict"; return o.rest(x, y) }
+				for (var i = 0; i < 100; i++) sloppy(i, 2) + strict(i, 2) + rest(i, 2)`)
+			for i := range 100 {
+				want := fmt.Sprintf("1:2,%d,z", i)
+				got := evalString(t, r, fmt.Sprintf(`(function deep(d) {
+					return d === 0 ? [sloppy(%[1]d, "z"), strict(%[1]d, "z"), rest(%[1]d, "z")].join(" ") : [deep(d - 1)][0]
+				})(40)`, i))
+				if want = want + " " + want + " " + want; got != want {
+					t.Fatalf("round %d: got %s, want %s", i, got, want)
+				}
+			}
+		})
+	}
+}

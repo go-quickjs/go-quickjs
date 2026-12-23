@@ -311,9 +311,11 @@ no fields to initialize, its object made first as the interpreter's
 construction makes it (`nativeNew`), the level a construction, whose
 result the level's end makes: what is not an object returned gives the
 object (`levelEnd`), as V8's `JSConstructStubGeneric` makes its result
-after whatever code a constructor has returns. A derived class's constructor, or one
-that reads `new.target`, is Go's, as before: the bridge's link is given
-to neither (`jitBridgeLink`), nor to a callee that keeps its arguments.
+after whatever code a constructor has returns. A derived class's constructor, a
+callee that reads `new.target` and one that hands its arguments on
+(`f.apply(x, arguments)`) are Go's: the bridge's link is given to none of
+them (`jitBridgeLink`). One that keeps its arguments only to read them the
+bridge enters, as it does any other.
 The plain handlers' `new_w` enters such a constructor by the bridge too:
 where the callee's calls go to the JIT (`closureCode.jitEnters`), a check
 out of line asks the bridge (`bridgeCheck`) before the object is made, so
@@ -553,8 +555,10 @@ the context's word `bridge`; a context made with the JIT off has
   entry sets the context's `TailFrame` as a native caller does (a call's
   frame that keeps no arguments, not a construction's), so that such a
   call deep in the stack gives the level's frame to the callee's code
-  natively, as a native callee's. The level's entry on the bridge stack
-  names its code (`jitBridgeEntry.e`, which the JIT's cache holds), not
+  natively, as a native callee's -- to code of any kind a native caller
+  may call, that the bridge's link refuses included. The level's entry on
+  the bridge stack stays the entered function's (its kept arguments, none,
+  and no construction), and names its code (`jitBridgeEntry.e`, which the JIT's cache holds), not
   its closure, which a frame given up no longer holds; what needs the
   level's closure reads its window's register 0. Go takes a bridged level
   over before it gives up any frame (every call of Go and every exit
@@ -652,6 +656,21 @@ frame at the depth, a call's, a construction's or an entered one's with
 the arguments the argument stack keeps, the depths one more, the native
 context's top frame the level's, which then ends as the handlers' frames
 end.
+
+The frame is made for the function the level runs, which the entry does
+not name once a call in tail position gave the level's frame away
+natively. Where that function's code keeps its arguments, the call wrote
+them in the level's argument area, as a native call does: the take copies
+them from there to the argument stack's top and the frame's `args`
+(`jitBridgeGivenArgs`), before an exit lays the interpreter's registers
+over the area, and, where the code hands them on, to the context, where
+code Go entered reads them (`jitForwardEntry`). `new.target` in it is
+undefined. `levelFrame` makes no frame for such a function (`pastRecord`):
+the call it is asked at is Go's, whose take makes it. The package's tests
+and the `quickjs_verify` build hold each frame made of a bridged level to
+the level's area (`jitVerifyFrameArgs`); `TestBridgeTailKeptArguments`
+calls pairs of sites and callees at depths on both sides of
+`tailCallDepth`, in every tier.
 
 A call the check refuses runs in place where Go would not enter the
 code either (`inPlaceCheck`): a copy of the call's entry of its own

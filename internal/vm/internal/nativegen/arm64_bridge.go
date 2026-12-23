@@ -688,6 +688,15 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Cbnz(rJ, full, true)
 	a.Load(rJ, rT, off("jitBridgeEntry.ctor"))
 	a.Cbnz(rJ, full, true)
+	// Given natively to code that keeps its arguments or reads
+	// new.target: Go's to make, as amd64's.
+	a.Load(rC, rK, abi.OffBase)
+	a.ShiftImm(Lsl, rC, rC, 4, true)
+	g.addMem(rC, r8, offRtStack)
+	a.Load(rC, rC, 8)
+	a.Load(rC, rC, sizeObj+offExtData+8)
+	a.Load(rC, rC, off("funcData.closure"))
+	g.pastRecord(rC, failEarly)
 	a.Store(rS, offFOpenUp+8, ZR)
 	a.Store(rS, offFArgs+8, ZR)
 	a.MovImm(rC, uint64(regFrameCall))
@@ -826,9 +835,23 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Load(rJ, rJ, off("funcData.closure"))
 	g.cmpMem(rJ, rCtx, ncCl)
 	a.BCond(EQ, done)
+	g.pastRecord(rJ, failEarly)
 	g.storeImm(rCtx, ncTopOK, 0)
 	g.levelFrameState()
 	a.Bind(done)
+}
+
+// pastRecord is amd64's: to yes where the code of the closure cl, of native
+// context rCtx, keeps its arguments or reads new.target. It uses cl and rT.
+func (g *armGen) pastRecord(cl Reg, yes Label) {
+	a := g.a
+	a.Load(cl, cl, offClCode)
+	g.addMem(cl, rCtx, ncCCBase)
+	a.Load(cl, cl, offCCReg)
+	a.LoadU8(rT, cl, offRCArgs)
+	a.Cbnz(rT, yes, false)
+	a.LoadU8(rT, cl, offRCNewTarget)
+	a.Cbnz(rT, yes, false)
 }
 
 // levelFrameState is amd64's: rC the level's window, rCtx the native

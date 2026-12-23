@@ -288,6 +288,11 @@ func (r *Runtime) jitInMakeFrames() {
 			if ctx.Ins().InFramed != 0 {
 				r.nativeMakeCall(f, cl, int((uintptr(jitLevelOf(ctx).Locals())-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{})))
 			}
+			if jitFrameArgsCheck != nil {
+				if own, ok := r.jitBridgeOwn(ctx); ok {
+					jitFrameArgsCheck(r, f, ctx, own, int(jitLevelOf(ctx).Base()), "made for a call the handlers run")
+				}
+			}
 			f.pc = gs.PC + 1
 			if gs.Inline != 0 {
 				r.jitInInlineFrames(ctx, int(ctx.Ins().InDepth), idx, cl.reg)

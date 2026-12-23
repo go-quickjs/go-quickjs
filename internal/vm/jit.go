@@ -2511,6 +2511,10 @@ type jitState struct {
 	// the stale slots for, and pollSweeps how many did (jitPollSweep).
 	pollEpoch  uint32
 	pollSweeps uint64
+	// bridgeGivenArgs counts the levels among bridgeTakes whose frame a
+	// call in tail position had given to code that keeps its arguments
+	// (jitBridgeGivenArgs).
+	bridgeGivenArgs uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

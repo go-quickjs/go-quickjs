@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"math"
 	"unsafe"
 
@@ -324,10 +325,17 @@ func (r *Runtime) jitBridgeTakeAll(ctx *abi.Context) {
 // keeps on the argument stack (the entry's kept); the native context's
 // depth one more, its top frame this one (nativeSetState). A level a call
 // of which by the handlers made a frame of theirs already (the entry's
-// framed) has it.
+// framed) has it. The entry's words are the entered function's: its kept
+// and ctor the level's too, as neither a construction nor code that keeps
+// its arguments gives its frame up. Code a call in tail position gave the
+// frame to natively may keep arguments the entry says nothing of, its own
+// call's, in the level's argument area (args), its closure's code saying
+// so: the frame's from there (jitBridgeGivenArgs). So may it read
+// new.target, undefined: the bridge enters no such code.
 //
 //go:nocheckptr
-func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, cl *closure, b jitBridgeEntry) {
+func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, own jitBridgeLevel, b jitBridgeEntry) {
+	cl := own.cl
 	if b.framed != 0 {
 		// A call it made by the handlers made it a frame of theirs
 		// (nativegen's levelFrame): the native context's top frame. A
@@ -342,6 +350,17 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, cl *closure, b ji
 			f := (*frame)(nativePtr(&n.nf))
 			r.regGive(f, (*Object)(r.stack[wb].ref), cl, cl.reg, wb, n)
 			f.pc = 0
+			if cl.reg.args {
+				// Made first, if Go has not made it (nativeMakeTop): a
+				// frame that keeps arguments is not one Go makes of its
+				// record.
+				r.nativeMakeTop(n)
+				r.jitBridgeGivenArgs(f, c, own, wb)
+			} else if cl.reg.newTarget {
+				// As the interpreter's give writes it (regTailTo): a call's
+				// frame made without one says nothing of it.
+				f.newTarget = Undefined
+			}
 		}
 		return
 	}
@@ -383,12 +402,136 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, cl *closure, b ji
 		f.regKind = regFrameConstruct
 		f.newTarget = Obj(f.callee)
 	}
+	if rc.args && b.kept == 0 {
+		r.jitBridgeGivenArgs(f, c, own, wb)
+	}
 	if n.framed == n.depth {
 		n.framed++
 	}
 	n.depth++
 	n.topOK = 0
 	nativeSetState(n, uintptr(unsafe.Pointer(&r.stack[wb])), f, cl, rc)
+}
+
+// jitBridgeGivenArgs gives f, the frame of the level whose context is c and
+// whose window is at wb, own its words, the arguments its code keeps, which
+// a call in tail position gave it with the frame of the function the bridge
+// entered (mir's windowTailJump): copied from the level's argument area,
+// which an exit lays the interpreter's registers over, to the argument
+// stack's top, where the frame's end takes them from as it takes those
+// regEnterW kept. Code that hands them on (ir.Program's Forwards), which
+// the bridge enters none of (jitBridgeLink), reads them, its level Go's from
+// here, where Go's entry puts them (mir's ownArgs): put there too.
+//
+// The area holds them all. Such a call stages its function, its receiver
+// and its arguments in the context (abi.Context's GoArgs), one of more than
+// abi.MaxGoArgs-1 operands leaving native code before it gives anything up
+// (mir's tailDeep, whose calls of every kind go through it: to a function
+// known or generic, through Function.prototype.call, by the VM's linkTail),
+// and Go gives no frame to code that keeps its arguments (regTailGives); a
+// give after a give is the same call. And a take reads the area before an
+// exit lays anything over it. There is no other place to read them from: a
+// level that breaks either rule panics.
+func (r *Runtime) jitBridgeGivenArgs(f *frame, c *abi.Context, own jitBridgeLevel, wb int) {
+	args, argc, ok := r.jitBridgeArgs(c, own, wb)
+	if !ok || len(args) != argc {
+		panic(fmt.Sprintf("vm: the frame of %q, given by a call in tail position: %d of its %d arguments in the level's area", own.cl.fn.Name, len(args), argc))
+	}
+	at := len(r.argStack)
+	r.argStack = append(r.argStack, args...)
+	f.args = r.argStack[at:len(r.argStack):len(r.argStack)]
+	p := int(own.cl.reg.params)
+	f.locals = r.stack[wb+2 : wb+2+p : wb+2+p]
+	f.regKind, f.newTarget = regFrameEnter, Undefined
+	if own.e.p.Forwards {
+		jitForwardEntry(c, f.args)
+	}
+	r.jit.bridgeGivenArgs++
+}
+
+// jitBridgeArgs is the arguments in the argument area of the level own, one
+// the bridge entered in context c, its window at wb (mir's argsEntry), and
+// their count in its header, which is more than the area's where the bridge
+// entered the code with more than abi.MaxGoArgs: found as jitArgArea finds
+// them by a context, false where its code keeps none or an exit has laid
+// the interpreter's frame over them.
+func (r *Runtime) jitBridgeArgs(c *abi.Context, own jitBridgeLevel, wb int) (area []Value, argc int, ok bool) {
+	if own.e == nil || own.e.code == nil || own.si < 0 {
+		return nil, 0, false
+	}
+	fr := own.e.code.Frame()
+	if own.ctx && jitExpanded(c, fr) {
+		return nil, 0, false
+	}
+	count, mark := jitStackHeaderAt(r, own.si, fr, abi.LevelArgc), jitStackHeaderAt(r, own.si, fr, abi.LevelArgcRef)
+	if count == nil || mark == nil || *(*unsafe.Pointer)(unsafe.Pointer(mark)) == unsafe.Pointer(&jitNoArgArea) {
+		return nil, 0, false
+	}
+	argc = int(*count)
+	at, n := wb+int(fr.CallRegs), min(argc, abi.MaxGoArgs)
+	if at+n > len(r.stack) {
+		return nil, argc, false
+	}
+	return r.stack[at : at+n : at+n], argc, true
+}
+
+// jitFrameArgsCheck, which the package's tests and the verifier's build set
+// (jitVerifyFrameArgs) and production code leaves nil, checks the arguments
+// of a frame made of a level the bridge entered: where Go has just taken
+// the level over (jitBridgeTake), and where Go makes the frames below a
+// callee the handlers run for it (jitInMakeFrames).
+var jitFrameArgsCheck func(r *Runtime, f *frame, c *abi.Context, own jitBridgeLevel, wb int, where string)
+
+// jitVerifyFrameArgs is jitFrameArgsCheck: frame f, of the level own in
+// context c, its window at wb, keeps arguments exactly where the code the
+// level runs does, as many as the level's header says, those in its argument
+// area word for word, and code that hands them on finds them, its level
+// Go's, where Go's entry puts them. A frame made with the arguments of
+// another function than the one that runs in it, the one the bridge entered
+// or one that gave the frame up, panics there, not at some later read of
+// arguments.
+func jitVerifyFrameArgs(r *Runtime, f *frame, c *abi.Context, own jitBridgeLevel, wb int, where string) {
+	fail := func(why string, got, want int) {
+		panic(fmt.Sprintf("vm: the frame of a bridged level of %q, %s: %s: %d arguments in the frame, %d in the level's area", own.cl.fn.Name, where, why, got, want))
+	}
+	if f.cl != own.cl {
+		fail("another function's", len(f.args), 0)
+	}
+	if own.cl.reg.newTarget && f.regKind != regFrameConstruct && !f.newTarget.IsUndefined() {
+		fail("a new.target no call gave", len(f.args), 0)
+	}
+	if !own.cl.reg.args {
+		if len(f.args) != 0 {
+			fail("arguments kept for code that keeps none", len(f.args), 0)
+		}
+		return
+	}
+	area, argc, ok := r.jitBridgeArgs(c, own, wb)
+	if !ok {
+		fail("no argument area", len(f.args), 0)
+	}
+	if f.regKind == regFrameCall {
+		fail("a call's frame, which keeps none", len(f.args), argc)
+	}
+	if len(f.args) != argc {
+		fail("their count differs", len(f.args), argc)
+	}
+	if own.e.p.Forwards && r.jit.jitBridgedCtx(c) == nil {
+		in := c.Ins()
+		if int(in.RootArgc) != len(f.args) {
+			fail("their count for the calls it hands them on to differs", int(in.RootArgc), len(area))
+		}
+		for i, x := range jitRootArgsView(c, len(area)) {
+			if math.Float64bits(x.num) != math.Float64bits(area[i].num) || x.ref != area[i].ref {
+				fail(fmt.Sprintf("argument %d it hands on differs", i), len(f.args), len(area))
+			}
+		}
+	}
+	for i := range area {
+		if math.Float64bits(f.args[i].num) != math.Float64bits(area[i].num) || f.args[i].ref != area[i].ref {
+			fail(fmt.Sprintf("argument %d differs", i), len(f.args), len(area))
+		}
+	}
 }
 
 // nativeStateCheck, which the package's tests set and production code
@@ -446,9 +589,12 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// their call makes one, the native context's top frame, which ends
 	// as their frames end (nativeEndFrame), its record the one the call
 	// wrote.
-	r.jitBridgeFrame(n, c, own.cl, b)
+	r.jitBridgeFrame(n, c, own, b)
 	top := r.nativeTop(n.st, n)
 	f, rc := top.f, top.c
+	if jitFrameArgsCheck != nil {
+		jitFrameArgsCheck(r, f, c, own, top.wb, "taken over by Go")
+	}
 	// The code the level runs, which its frame record names, or its
 	// context where it is the top (jitBridgeOwn), as a native call's
 	// level's is found: its function's may be other code, or none, where
