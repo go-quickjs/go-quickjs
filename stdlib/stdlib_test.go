@@ -1726,6 +1726,26 @@ func TestStreamFailures(t *testing.T) {
 	streamRows(t, "failures")
 }
 
+// TestStreamLoops runs testdata/streams/iterate.js: what a loop over a
+// stream comes to, and whether it lets go of the stream, where the stream
+// ends or fails and where the loop breaks, throws or returns, by what the
+// source's cancel does and with preventCancel. The answers in iterate.txt
+// are Node's.
+func TestStreamLoops(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "iterate")
+}
+
+// TestStreamOverlaps runs testdata/streams/overlap.js: calls of a stream's
+// iterator made one over another, among chunks, ends and turns, in 38 rows
+// written out and 400 random ones. The answers in overlap.txt are the
+// standard's steps', over Node's streams. The script says which sequences it
+// leaves out, and why.
+func TestStreamOverlaps(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "overlap")
+}
+
 // TestResponseBody runs testdata/streams/body.js: whether a Response's body
 // is used, and what it still gives, after it was read, or looked at, or its
 // stream was read, looped over, cancelled, split, piped or let go of, and

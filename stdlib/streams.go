@@ -96,6 +96,8 @@ const streamsJS = `(function (host) {
     if (!(n >= 0) || n === Infinity) throw new RangeError("a chunk's size is a finite number of 0 or more");
   };
 
+  const asyncIteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}).prototype);
+
   // --- ReadableStream -------------------------------------------------------
 
   class ReadableStreamDefaultController {
@@ -420,16 +422,63 @@ const streamsJS = `(function (host) {
       });
     }
 
+    // values gives the stream's chunks one after another, each asked for once
+    // the call before has been answered, and lets go of the stream where they
+    // end, by its own end or error or the loop's: return cancels the stream,
+    // unless preventCancel, and fails as the cancel does.
     values(options = {}) {
-      const reader = this.getReader();
-      return {
-        next: () => reader.read(),
-        async return(value) {
-          if (!options.preventCancel) await reader.cancel(value).catch(noop);
+      const reader = this.getReader(), preventCancel = !!(options && options.preventCancel);
+      // last is the call a new one waits for, if any: the latest, until a read
+      // is answered -- and where others of the calls made (unanswered counts
+      // them) are still to be, until the jobs queued before that answer have
+      // run, so that a call made in the turn of the answer goes behind them.
+      // With none it asks at once, where the standard has that job run first,
+      // which would cost every turn of a loop (KI-109).
+      let over = false, last = null, unanswered = 0, answered = false;
+      const forget = () => { last = null; };
+      const answer = () => {
+        answered = --unanswered === 0;
+        if (answered) last = null; else settled.then(forget);
+      };
+      const finish = () => { answer(); over = true; reader.releaseLock(); };
+      const next = () => {
+        if (over) {
+          unanswered--;
+          return Promise.resolve({value: undefined, done: true});
+        }
+        const {promise, resolve, reject} = deferred();
+        this._read({
+          chunk: (value) => { answer(); resolve({value, done: false}); },
+          end: () => { finish(); resolve({value: undefined, done: true}); },
+          fail: (e) => { finish(); reject(e); },
+        });
+        return promise;
+      };
+      const end = async (value) => {
+        if (!over) {
+          over = true;
+          const cancelled = preventCancel ? undefined : reader.cancel(value);
           reader.releaseLock();
-          return {value, done: true};
+          await cancelled;
+        }
+        return {value, done: true};
+      };
+      return {
+        __proto__: asyncIteratorPrototype,
+        next() {
+          unanswered++;
+          if (last) return last = last.then(next, next);
+          answered = false;
+          const promise = next();
+          if (!answered) last = promise;
+          return promise;
         },
-        [Symbol.asyncIterator]() { return this; },
+        return(value) {
+          if (!last) return last = end(value);
+          unanswered++;
+          const step = () => { unanswered--; return end(value); };
+          return last = last.then(step, step);
+        },
       };
     }
 

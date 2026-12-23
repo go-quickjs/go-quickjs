@@ -1972,3 +1972,24 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Expected:** the global object for both, as Node gives.
 - **Status:** open. `getThis` can make the binding from the frame's receiver
   and its function's mode, as the prologue does.
+
+### KI-109 A stream's iterator asks at once in the turn of an answer
+- **Where:** `next` and `return` of a ReadableStream's asynchronous iterator
+  (`stdlib/streams.go`, `values`). A call made in the turn an earlier one was
+  answered in waits, by the standard, for a job that answer queues. Here it
+  waits where other calls are unanswered, and otherwise asks at once: the job
+  would cost every turn of a `for await` some 4,700 instructions, more than a
+  tenth of it.
+- **Effect:** a `next` has the source's chunk where an error in the same turn
+  would have dropped it; one made before a `next` of the answer's own reaction
+  is answered before it, not after; and a `return` cancels before what the
+  source enqueues later in the turn, which is refused with a TypeError. A
+  `for await`, whose every call is made in a job after its last answer, sees
+  none of it.
+- **Repro:** with `c` the controller of a stream and `it` its `values()`, one
+  `next` answered before: `c.enqueue("b"); it.next(); const n = it.next();
+  c.enqueue("c"); c.error(e)` has `n` give `"c"`; and `c.enqueue("b");
+  it.next(); it.return(); c.enqueue("c")` throws.
+- **Expected:** `n` rejects with `e`, and the chunk is taken, to be dropped by
+  the cancel. Node's iterator is as here, but for its first call.
+- **Status:** open, kept for what the job costs.

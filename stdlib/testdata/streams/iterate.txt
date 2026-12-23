@@ -1,0 +1,85 @@
+end, cancel none, close  | undefined, , free, read done undefined
+end, cancel none, close preventCancel | undefined, , free, read done undefined
+end, cancel none, error  | !source, , free, read !source
+end, cancel none, error preventCancel | !source, , free, read !source
+end, cancel takes, close  | undefined, , free, read done undefined
+end, cancel takes, close preventCancel | undefined, , free, read done undefined
+end, cancel takes, error  | !source, , free, read !source
+end, cancel takes, error preventCancel | !source, , free, read !source
+end, cancel throws, close  | undefined, , free, read done undefined
+end, cancel throws, close preventCancel | undefined, , free, read done undefined
+end, cancel throws, error  | !source, , free, read !source
+end, cancel throws, error preventCancel | !source, , free, read !source
+end, cancel rejects, close  | undefined, , free, read done undefined
+end, cancel rejects, close preventCancel | undefined, , free, read done undefined
+end, cancel rejects, error  | !source, , free, read !source
+end, cancel rejects, error preventCancel | !source, , free, read !source
+break, cancel none, close  | undefined, , free, read done undefined
+break, cancel none, close preventCancel | undefined, , free, read next 3
+break, cancel none, error  | undefined, , free, read done undefined
+break, cancel none, error preventCancel | undefined, , free, read next 3
+break, cancel takes, close  | undefined, cancel undefined, free, read done undefined
+break, cancel takes, close preventCancel | undefined, , free, read next 3
+break, cancel takes, error  | undefined, cancel undefined, free, read done undefined
+break, cancel takes, error preventCancel | undefined, , free, read next 3
+break, cancel throws, close  | !cancel, cancel undefined, free, read done undefined
+break, cancel throws, close preventCancel | undefined, , free, read next 3
+break, cancel throws, error  | !cancel, cancel undefined, free, read done undefined
+break, cancel throws, error preventCancel | undefined, , free, read next 3
+break, cancel rejects, close  | !cancel, cancel undefined, free, read done undefined
+break, cancel rejects, close preventCancel | undefined, , free, read next 3
+break, cancel rejects, error  | !cancel, cancel undefined, free, read done undefined
+break, cancel rejects, error preventCancel | undefined, , free, read next 3
+throw, cancel none, close  | !loop, , free, read done undefined
+throw, cancel none, close preventCancel | !loop, , free, read next 3
+throw, cancel none, error  | !loop, , free, read done undefined
+throw, cancel none, error preventCancel | !loop, , free, read next 3
+throw, cancel takes, close  | !loop, cancel undefined, free, read done undefined
+throw, cancel takes, close preventCancel | !loop, , free, read next 3
+throw, cancel takes, error  | !loop, cancel undefined, free, read done undefined
+throw, cancel takes, error preventCancel | !loop, , free, read next 3
+throw, cancel throws, close  | !loop, cancel undefined, free, read done undefined
+throw, cancel throws, close preventCancel | !loop, , free, read next 3
+throw, cancel throws, error  | !loop, cancel undefined, free, read done undefined
+throw, cancel throws, error preventCancel | !loop, , free, read next 3
+throw, cancel rejects, close  | !loop, cancel undefined, free, read done undefined
+throw, cancel rejects, close preventCancel | !loop, , free, read next 3
+throw, cancel rejects, error  | !loop, cancel undefined, free, read done undefined
+throw, cancel rejects, error preventCancel | !loop, , free, read next 3
+return, cancel none, close  | returned, , free, read done undefined
+return, cancel none, close preventCancel | returned, , free, read next 3
+return, cancel none, error  | returned, , free, read done undefined
+return, cancel none, error preventCancel | returned, , free, read next 3
+return, cancel takes, close  | returned, cancel undefined, free, read done undefined
+return, cancel takes, close preventCancel | returned, , free, read next 3
+return, cancel takes, error  | returned, cancel undefined, free, read done undefined
+return, cancel takes, error preventCancel | returned, , free, read next 3
+return, cancel throws, close  | !cancel, cancel undefined, free, read done undefined
+return, cancel throws, close preventCancel | returned, , free, read next 3
+return, cancel throws, error  | !cancel, cancel undefined, free, read done undefined
+return, cancel throws, error preventCancel | returned, , free, read next 3
+return, cancel rejects, close  | !cancel, cancel undefined, free, read done undefined
+return, cancel rejects, close preventCancel | returned, , free, read next 3
+return, cancel rejects, error  | !cancel, cancel undefined, free, read done undefined
+return, cancel rejects, error preventCancel | returned, , free, read next 3
+next x5, cancel takes, close | next 1; next 2; next 3; done undefined; done undefined, , free, read done undefined
+next x5, cancel takes, error | next 1; next 2; next 3; !source; done undefined, , free, read !source
+next x5, cancel throws, close | next 1; next 2; next 3; done undefined; done undefined, , free, read done undefined
+next x5, cancel throws, error | next 1; next 2; next 3; !source; done undefined, , free, read !source
+return first, cancel takes, close | done r; done undefined; done s, cancel r, free, read done undefined
+return first, cancel takes, error | done r; done undefined; done s, cancel r, free, read done undefined
+return first, cancel throws, close | !cancel; done undefined; done s, cancel r, free, read done undefined
+return first, cancel throws, error | !cancel; done undefined; done s, cancel r, free, read done undefined
+next, return, cancel takes, close | next 1; done r; done undefined; done s, cancel r, free, read done undefined
+next, return, cancel takes, error | next 1; done r; done undefined; done s, cancel r, free, read done undefined
+next, return, cancel throws, close | next 1; !cancel; done undefined; done s, cancel r, free, read done undefined
+next, return, cancel throws, error | next 1; !cancel; done undefined; done s, cancel r, free, read done undefined
+return after the end, cancel takes, close | next 1; next 2; next 3; done undefined; done r, , free, read done undefined
+return after the end, cancel takes, error | next 1; next 2; next 3; !source; done r, , free, read !source
+return after the end, cancel throws, close | next 1; next 2; next 3; done undefined; done r, , free, read done undefined
+return after the end, cancel throws, error | next 1; next 2; next 3; !source; done r, , free, read !source
+waiting | next 1; next 2; done r; done undefined, locked true,cancel r, free, read done undefined
+a next from the first's reaction | a next 1,d next 2,b next 3,c next 4, locked
+calls while a return's cancel runs | cancel r,cancelled,return done r,next done undefined,return 2 done s, free
+true,true
+TypeError

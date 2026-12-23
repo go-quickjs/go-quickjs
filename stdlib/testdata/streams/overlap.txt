@@ -1,0 +1,438 @@
+nn+nw++ | a, b, c | locked
+nn+nw++ kept | a, b, c | locked
+nn+rw+ | a, b, done R2 | cancel R2, free
+nn+rw+ kept | a, b, done R2 | free
+nn++nw+ | a, b, c | locked
+nn++nw+ kept | a, b, c | locked
++nwnn+nw++ | a, b, c, d | locked
++nwnn+nw++ kept | a, b, c, d | locked
++nwnn+rw+ | a, b, c, done R3 | cancel R3, free
++nwnn+rw+ kept | a, b, c, done R3 | free
+nnxn | done undefined, done undefined, done undefined | free
+nnxn kept | done undefined, done undefined, done undefined | free
+nnxr | done undefined, done undefined, done R2 | free
+nnxr kept | done undefined, done undefined, done R2 | free
+nn!n | !E, done undefined, done undefined | free
+nn!n kept | !E, done undefined, done undefined | free
+nn!r | !E, done undefined, done R2 | free
+nn!r kept | !E, done undefined, done R2 | free
+nrn | waits, waits, waits | locked
+nrn kept | waits, waits, waits | locked
+nrr | waits, waits, waits | locked
+nrr kept | waits, waits, waits | locked
+nnrnw+ | a, waits, waits, waits | locked
+nnrnw+ kept | a, waits, waits, waits | locked
+nnrw+n+ | a, b, done R2, done undefined | cancel R2, free
+nnrw+n+ kept | a, b, done R2, done undefined | free
+Nnn+w+w+w+ | a, c, d, b | locked
+Nnn+w+w+w+ kept | a, c, d, b | locked
+++nn | a, b | locked
+++nn kept | a, b | locked
++nnw+ | a, b | locked
++nnw+ kept | a, b | locked
+n+n+ | a, b | locked
+n+n+ kept | a, b | locked
+n+nw+rw+ | a, b, done R2 | cancel R2, refused, free
+n+nw+rw+ kept | a, b, done R2 | free
++nrw | a, done R1 | cancel R1, free
++nrw kept | a, done R1 | free
+n+++wn+wrwn | a, b, done R2, done undefined | cancel R2, free
+xnw++nwrwN+ kept | done undefined, done undefined, done R2, done undefined, done undefined | refused, refused, refused, free
+nnrwwn+ kept | a, waits, waits, waits | locked
+++n!+wN | a, !E | refused, free
+!r+wr+wNwn+x | !E, done R1, done undefined, done undefined, done undefined | refused, refused, refused, refused, free
+nnw++wnn | a, b, waits, waits | locked
+rwrwr++wrwn kept | done R0, done R1, done R2, done R3, done undefined | free
+wwrwNwww!nwnwn | done R0, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R0, free
+nn!xw | !E, done undefined | refused, free
+wr+wr+!wn+xw! kept | done R0, done R1, done undefined | refused, refused, free
+N++wNn | a, b, waits, waits | locked
+wxNwN++w+ | done undefined, done undefined, done undefined, done undefined | refused, refused, refused, free
+n+wr+wx kept | a, done R1 | free
+nNn+nwnw | a, waits, waits, waits, waits | locked
+x+!x+w |  | refused, refused, refused, locked
++N+++wrwn+w+wx kept | a, b, done R2, done undefined | free
+++nwnwn+w++n | a, b, c, d | locked
+rwn+ww++ kept | done R0, done undefined | free
+ww++++nwNwxw+ | a, b, c | refused, locked
+nn+wNnnr | a, waits, waits, waits, waits, waits | locked
+n++xwxxww++! | a | refused, refused, refused, refused, locked
+nnwx | done undefined, done undefined | free
+wwrwnw+w+w | done R0, done undefined | cancel R0, refused, refused, free
+xn+wxnwx+ | done undefined, done undefined | refused, refused, refused, refused, free
+nwnnnwrrnn | waits, waits, waits, waits, waits, waits, waits, waits | locked
+nrnwnn | waits, waits, waits, waits, waits | locked
+wnww | waits | locked
+wnNw+++wnw+wn | a, b, c, d, waits | locked
+wNww+wnw+n kept | a, b, waits, waits | locked
+NN+++ww kept | a, c, b, waits | locked
+r!wnwr | done R0, done undefined, done R2 | cancel R0, free
+nrnwnN++wnwn | a, done R1, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R1, free
+wN+wrn+ | a, b, done R2, done undefined | cancel R2, free
+nrxwrx!wn | done undefined, done R1, done R2, done undefined | refused, free
+xnwn++xxwnwn+wN | done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | refused, refused, refused, refused, refused, free
+Nnw+wxwrwn+wn!wN kept | a, done undefined, done undefined, done R3, done undefined, done undefined, done undefined, done undefined | refused, free
++nwNnNrN+nrrn | a, b, waits, waits, waits, waits, waits, waits, waits, waits, waits | locked
++nw++xw!n+ | a, !E | refused, free
+N+wrxwn+wnwn+! | a, done undefined, done R2, done undefined, done undefined, done undefined | refused, refused, free
+wrwn+wn+wN+w+wn | done R0, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, refused, free
+++xrwn++wn+++ | done R0, done undefined, done undefined | cancel R0, refused, refused, refused, refused, refused, free
+w+nwN+wr | a, b, waits, waits | locked
+rwr++ | done R0, done R1 | cancel R0, refused, refused, free
+nwr+xwr++wn | a, done R1, done R2, done undefined | refused, refused, free
++r+wr | done R0, done R1 | cancel R0, refused, free
+Nn!wx++nwnwnwrwr | !E, done undefined, done undefined, done undefined, done undefined, done R5, done R6 | refused, refused, refused, free
+w+n+w++w | a | locked
+nwrx++wrw!r+x kept | done undefined, done R1, done R2, done R3 | refused, refused, refused, refused, free
+++!+n kept | !E | refused, free
+n+wnrx!wnwrw | a, done undefined, done R2, done undefined, done R4 | free
+!rwnwNwNwN+++wNwn kept | done R0, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | refused, refused, refused, free
+r++wnw | done R0, done undefined | cancel R0, refused, refused, free
+nrrwN++wxwn | a, done R1, done R2, done undefined, done undefined, done undefined | cancel R1, refused, free
++nww | a | locked
+++wNwrwr | a, b, done R2, done R3 | cancel R2, free
+x++w kept |  | refused, refused, locked
++nwnnrNn!wn+wN kept | a, !E, done undefined, done R3, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | refused, free
++n+wr+wnwnwn+ | a, done R1, done undefined, done undefined, done undefined | cancel R1, refused, refused, free
+wnwnw+ | a, waits | locked
+xwn+wN++ | done undefined, done undefined, done undefined | refused, refused, refused, free
+N+wNwnwwr+ | a, b, waits, waits, waits | locked
++nwnrw!w!n++ | a, !E, done R2, done undefined | refused, refused, free
+n+wnw | a, waits | locked
+nnwwrr+wNwNr | a, waits, waits, waits, waits, waits, waits | locked
+rwwrwnwr | done R0, done R1, done undefined, done R3 | cancel R0, free
+wn++ww++++w | a | locked
+++wrwn!+wn+w | done R0, done undefined, done undefined | cancel R0, refused, refused, free
+wrwnw+ | done R0, done undefined | cancel R0, refused, free
+n+x+ kept | a | refused, locked
+!w++nwnx+wnwrwr | !E, done undefined, done undefined, done R3, done R4 | refused, refused, refused, refused, free
+wn+xwnwr+wn | a, done undefined, done R2, done undefined | refused, free
+wnxwNwn++wn | done undefined, done undefined, done undefined, done undefined, done undefined | refused, refused, free
+++++nwnwn+wr+ | a, b, c, done R3 | cancel R3, refused, free
+w+rwr++wrwnwnwnw | done R0, done R1, done R2, done undefined, done undefined, done undefined | cancel R0, refused, refused, free
++N+wwwnwnwn | a, b, waits, waits, waits | locked
+rwn++wnwN+w!nwn+wn | done R0, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, refused, free
+ww++NwwnwNx | a, b, done undefined, done undefined, done undefined | free
++n+wn+wxxNwnwr kept | a, b, c, done undefined, done undefined, done R5 | refused, free
+nn++wn+ | a, b, c | locked
+wrwn++w | done R0, done undefined | cancel R0, refused, refused, free
+nwNn+ kept | a, waits, waits | locked
+n+wnnw | a, waits, waits | locked
++Nwwnnr | a, waits, waits, waits, waits | locked
+r+w+nwrwrwr+w | done R0, done undefined, done R2, done R3, done R4 | cancel R0, refused, refused, refused, free
+!Nwr++w | !E, done R1 | refused, refused, free
+n++ww+++ kept | a | locked
++nwn+ | a, b | locked
+nw+wr | a, done R1 | cancel R1, free
++w!+ |  | refused, locked
+wn!+ kept | !E | refused, free
+nnwnn+ kept | a, waits, waits, waits | locked
+wr+wnwn+wn kept | done R0, done undefined, done undefined, done undefined | free
+r+wn+wnw kept | done R0, done undefined, done undefined | free
+w++x |  | locked
+++rwnwr | done R0, done undefined, done R2 | cancel R0, free
+rwrwnxwnww++ | done R0, done R1, done undefined, done undefined | cancel R0, refused, refused, refused, free
++nwnn!w | a, !E, done undefined | free
+Nn++ww+! | a, c, b | locked
+wnNwrN+ kept | a, waits, waits, waits | locked
+!n!+w+ | !E | refused, refused, free
++!rwn | !E, done undefined | free
+rwnx+++wrwNw! | done R0, done undefined, done R2, done undefined, done undefined | cancel R0, refused, refused, refused, refused, free
+r+wnwN++ | done R0, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, free
+nnwnw | waits, waits, waits | locked
+++N++wn+xwrwww | a, b, c, done R3 | cancel R3, free
+nn+ww!wrwn | a, !E, done R2, done undefined | free
+n+wn++wnwN | a, b, c, waits | locked
+++!nwNwnwr+x | !E, done undefined, done undefined, done undefined, done R4 | refused, refused, free
+wnnnww+r+nnn | a, b, waits, waits, waits, waits, waits | locked
+x++w+x+++w |  | refused, refused, refused, refused, refused, refused, refused, locked
+++n+wnwr kept | a, b, done R2 | free
+nn+r!++wn+wn+ | a, !E, done R2, done undefined, done undefined | refused, refused, refused, refused, free
++nwn+ww | a, b | locked
+n+wn+wnN+n kept | a, b, c, waits, waits | locked
+n+++wnwrwNw++ | a, b, done R2, done undefined, done undefined | cancel R2, refused, refused, free
+++w++nwNwn+wnwnr kept | a, b, c, d, e, waits, waits | locked
+w!w+Nwn | !E, done undefined | refused, free
++!+xNwnw!+nwN | !E, done undefined, done undefined, done undefined, done undefined | refused, refused, refused, free
++wrwn | done R0, done undefined | cancel R0, free
+wNn++wnnw+w | a, c, b, waits, waits | locked
+nrxwnwnwN | done undefined, done R1, done undefined, done undefined, done undefined, done undefined | free
+nwnnN kept | waits, waits, waits, waits | locked
+nw+wN+++wrxwnwn | a, b, c, done R3, done undefined, done undefined | cancel R3, refused, free
+n++wN | a, b, waits | locked
+wnnrw++ kept | a, b, done R2 | free
+n!wn+wr! | !E, done undefined, done R2 | refused, free
+++nwnwrwwnx kept | a, b, done R2, done undefined | free
+rwr+wr | done R0, done R1, done R2 | cancel R0, refused, free
++w+!+wnwnwnwN kept | !E, done undefined, done undefined, done undefined, done undefined | refused, free
++nwnnr | a, waits, waits, waits | locked
+w!++wnwn+w kept | !E, done undefined | refused, refused, refused, free
+nwww+++wn | a, b | locked
++w+rwr+wrw | done R0, done R1, done R2 | cancel R0, refused, free
+nn++wn+wn | a, b, c, waits | locked
+n+wnnn | a, waits, waits, waits | locked
+r!wrwn+ | done R0, done R1, done undefined | cancel R0, refused, free
++nwn++wnwr+wn | a, b, c, done R3, done undefined | cancel R3, refused, free
+wnw+wrwNwrw+ | a, done R1, done undefined, done undefined, done R4 | cancel R1, refused, free
+wwnr! | !E, done R1 | free
+rwwx | done R0 | cancel R0, refused, free
+nn+!++wn+ kept | a, !E, done undefined | refused, refused, refused, free
+nw+xwnx+w | a, done undefined | refused, refused, free
+n+wr+wn kept | a, done R1, done undefined | free
+r++wrwn+wnwNwn++ | done R0, done R1, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, refused, refused, free
+w!+xn | !E | refused, refused, free
++n+xwnwN+++wnww | a, b, done undefined, done undefined, done undefined | refused, refused, refused, free
+ww+++ |  | locked
+n+wrwNwrw | a, done R1, done undefined, done undefined, done R4 | cancel R1, free
+n++wnwr++ | a, b, done R2 | cancel R2, refused, refused, free
+nnwwnr+r++ | a, b, c, done R3, done R4 | cancel R3, free
+++++rwnwnwnwr+ kept | done R0, done undefined, done undefined, done undefined, done R4 | free
++!++w+nw+n+ | !E, done undefined | refused, refused, refused, refused, refused, free
+nw!wrwrwr+w! | !E, done R1, done R2, done R3 | refused, free
+r!wnwN+ | done R0, done undefined, done undefined, done undefined | cancel R0, refused, free
+wn+x | a | locked
++w+rwnwNwwn+ | done R0, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, free
+w!+Nw+++n!+w kept | !E, done undefined | refused, refused, refused, refused, refused, free
+n++wn++wn+wN kept | a, b, c, d, e | locked
+n+wrwrw+w | a, done R1, done R2 | cancel R1, refused, free
++!++wxr+wn+wr | !E, done undefined, done R2 | refused, refused, refused, refused, refused, free
+n!wn++ | !E, done undefined | refused, refused, free
++nw+!xNwnwn | a, !E, done undefined, done undefined | refused, free
+nr++w | a, done R1 | cancel R1, free
+wnnwwnNrn+ | a, waits, waits, waits, waits, waits | locked
+nnnxwn+wnwNwrwn+ kept | done undefined, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined, done R7, done undefined | refused, refused, free
+wwxw+r+wn | done R0, done undefined | refused, refused, free
+wnnw+! | a, !E | free
+wwnnwn | waits, waits, waits | locked
+nnr+w | a, waits, waits | locked
+++wwwr!wn kept | done R0, done undefined | free
+Nwrw+wwn+wr | a, done R1, done undefined, done undefined, done R4 | cancel R1, refused, free
+!+++x+ |  | refused, refused, refused, refused, refused, locked
+w+nwnr+ | a, b, done R2 | cancel R2, free
+w+n++x++wnww | a, b | refused, refused, locked
+!+r++xw+n | !E, done undefined | refused, refused, refused, refused, refused, free
+rw+n | done R0, done undefined | cancel R0, refused, free
+xrw+nwwnwn | done R0, done undefined, done undefined, done undefined | refused, free
+wwwN+w | a, waits | locked
+ww+++ |  | locked
+n+wr | a, done R1 | cancel R1, free
+N!wxr+wnwrwnwn+++ | !E, done R1, done undefined, done R3, done undefined, done undefined | refused, refused, refused, refused, refused, free
+n+w!nwrwnwn!+ | a, !E, done R2, done undefined, done undefined | refused, free
+w+!w++ kept |  | refused, refused, locked
++r+wnwr+wrwrw | done R0, done undefined, done R2, done R3, done R4 | cancel R0, refused, refused, free
++wrwr++wnwnw+ kept | done R0, done R1, done undefined, done undefined | free
+nw+wrwnwnwn | a, done R1, done undefined, done undefined, done undefined | cancel R1, free
+n!wwww | !E | free
+nN++ | a, b, waits | locked
+!r+wn+wn+! kept | done R0, done undefined, done undefined | refused, refused, refused, free
++n+wrw kept | a, done R1 | free
+n+++w+N+++wnwn kept | a, b, c, d, e | locked
+w+nwnrnNnr | a, waits, waits, waits, waits, waits, waits | locked
+w++nwrw+ kept | a, done R1 | free
++x+rwn++w+Nwx | done R0, done undefined, done undefined, done undefined | refused, cancel R0, refused, refused, refused, refused, free
+wnwn | waits, waits | locked
++N+wnw+ | a, b, c | locked
+r+xw | done R0 | cancel R0, refused, refused, free
++w+nw++n+www | a, b | locked
+w+n+wnwrw | a, b, done R2 | cancel R2, free
+nn!wnwwwn | !E, done undefined, done undefined, done undefined | free
+x+++++n++ kept | done undefined | refused, refused, refused, refused, refused, refused, refused, free
+wwnnx+wn+!wn | done undefined, done undefined, done undefined, done undefined | refused, refused, free
+n+++wrwn!+ | a, done R1, done undefined | cancel R1, refused, free
+++w+wwnwr+w | a, done R1 | cancel R1, refused, free
+w++n+wNw | a, b, c | locked
+wnn+++wnxw | a, b, c | locked
+++n+ | a | locked
+nnn+n++ | a, b, c, waits | locked
++wnwnw+wn+wn | a, b, c, waits | locked
+w++nwnx+ | a, b | refused, locked
+rw+n+wn+ | done R0, done undefined, done undefined | cancel R0, refused, refused, refused, free
+nnNwwn+ | a, waits, waits, waits | locked
+r+wn+wnwn | done R0, done undefined, done undefined, done undefined | cancel R0, refused, refused, free
++w+n+wNwx | a, b, c | locked
+x++n+ | done undefined | refused, refused, refused, free
+w+++++ww |  | locked
+wwnw+wn+wn++wn! | a, b, c, d | locked
++rwNwn+ kept | done R0, done undefined, done undefined, done undefined | free
+!x+nxw!rwrxx | !E, done R1, done R2 | refused, refused, refused, refused, refused, free
++++wnwn+ kept | a, b | locked
+w+++n+ | a | locked
+n+wrwrw kept | a, done R1, done R2 | free
+++wn+wnw | a, b | locked
+!Nwnww++w+nwn | !E, done undefined, done undefined, done undefined | refused, refused, refused, free
++wNwrw+ | a, b, done R2 | cancel R2, free
+n+wnn+n!wN++ww | a, b, !E, done undefined, done undefined, done undefined | refused, refused, free
+xwn+wNwN++wn+ kept | done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | refused, refused, refused, refused, free
++r+wnwn+wnwN | done R0, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, refused, free
+nn++wn+!+wr kept | a, b, c, done R3 | refused, free
+w+wn!wn+x+ | a, !E | refused, refused, refused, free
+n+!+wr | a, !E | refused, free
+n+wnn | a, waits, waits | locked
+!+nwN+wNw!wwrwn kept | !E, done undefined, done undefined, done undefined, done undefined, done R5, done undefined | refused, refused, free
+n+wr+wnwn!!x+wNwN | a, done R1, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R1, refused, refused, refused, free
++rw+nwn+wnwnw+ | done R0, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, free
++wrwnwnwnw | done R0, done undefined, done undefined, done undefined | cancel R0, free
+xnwnwn | done undefined, done undefined, done undefined | free
+wwN+++wn+wnwN++ kept | a, b, c, d, e, f | locked
+nn+n | a, waits, waits | locked
+nwr++ kept | a, done R1 | free
+x+n+++w+++ | done undefined | refused, refused, refused, refused, refused, refused, refused, free
+wnwnrnw++wNwN | a, b, done R2, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R2, free
+Nw+ww!+wx+! kept | a, !E | refused, refused, refused, free
+nNn+nn+r kept | a, b, waits, waits, waits, waits, waits | locked
+ww+n+xwnwn+wnwNwn | a, b, done undefined, done undefined, done undefined, done undefined, done undefined | refused, free
+rwrwrwNwn++wxn | done R0, done R1, done R2, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, free
++nwnwx | a, done undefined | free
+nw+w | a | locked
+n+wn+wN+wn | a, b, c, waits, waits | locked
+Nr+wnwnwn+wn++wn | a, done R1, done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R1, refused, refused, refused, free
+w+w++nwnxwrwn+! | a, b, done R2, done undefined | cancel R2, refused, free
+wnr+wnwnw+w | a, done R1, done undefined, done undefined | cancel R1, refused, free
+xw+xn+wrwr+wn | done undefined, done R1, done R2, done undefined | refused, refused, refused, refused, free
++++nwn+ | a, b | locked
+nrnxwnwnwx+w+ | done undefined, done R1, done undefined, done undefined, done undefined | refused, refused, refused, free
+w++rwn | done R0, done undefined | cancel R0, free
+n++! kept | a | locked
+!+w!+wnwr++w | !E, done R1 | refused, refused, refused, refused, free
+n++!+wr!++x+ | a, !E | refused, refused, refused, refused, refused, free
+nrnNrnw kept | waits, waits, waits, waits, waits, waits | locked
++!xnwNwN | !E, done undefined, done undefined, done undefined, done undefined | refused, free
+!++wnww+wnwrw | !E, done undefined, done R2 | refused, refused, refused, free
+wwn+wnNnnrn++ | a, b, c, waits, waits, waits, waits, waits | locked
+rwrwnw++w+nw | done R0, done R1, done undefined, done undefined | cancel R0, refused, refused, refused, free
+wwww!nwn kept | !E, done undefined | free
+N!wr+wn | !E, done R1, done undefined | refused, free
++wrwnxw+nw+wN | done R0, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, free
+r+wNwN | done R0, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, free
+nw+wNnr!++ kept | a, !E, done undefined, done R3 | refused, refused, free
+wN+wrn | a, waits, waits, waits | locked
+r+wn++wnwrwn+wnwn | done R0, done undefined, done undefined, done R3, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, refused, free
++!+nwnwr kept | !E, done undefined, done R2 | refused, free
++w+nwrwn!wn | a, done R1, done undefined, done undefined | cancel R1, free
+++NwNw+wx+wnww kept | a, b, c, done undefined, done undefined | refused, free
+!!+n!wn+wnwwr | !E, done undefined, done undefined, done R3 | refused, refused, free
++w++ kept |  | locked
+nwrwn+wr | a, done R1, done undefined, done R3 | cancel R1, free
+wnw+wn++w | a, b | locked
+!Nwnwnw+r | !E, done undefined, done undefined, done R3 | refused, free
+wnwrrNwnxwnwn+ | done undefined, done R1, done R2, done undefined, done undefined, done undefined, done undefined, done undefined | refused, free
++wnwn!wnwN++++w | a, !E, done undefined, done undefined, done undefined | refused, refused, refused, refused, free
+++Nww | a, b | locked
+wrwN+w+++ kept | done R0, done undefined, done undefined | free
+++rwn+++wwn+ | done R0, done undefined, done undefined | cancel R0, refused, refused, refused, refused, free
+nrrNw kept | waits, waits, waits, waits | locked
++N++wx+n+wnwNw | a, b, c, done undefined, done undefined, done undefined | refused, refused, free
+wn+wnrn | a, waits, waits, waits | locked
+nnn++++wwn | a, b, c, d | locked
++nwxx | a | refused, locked
+n+++ kept | a | locked
+nwwxxwn | done undefined, done undefined | refused, free
+w!n!++ww | !E | refused, refused, free
+!r!wn+wnwN+ kept | done R0, done undefined, done undefined, done undefined, done undefined | refused, refused, free
+!++rxwNwx+ kept | done R0, done undefined, done undefined | refused, refused, refused, refused, refused, free
+!+wwrwrwn | !E, done R1, done undefined | refused, free
+rwnwnwrwnwnwN | done R0, done undefined, done undefined, done R3, done undefined, done undefined, done undefined, done undefined | cancel R0, free
+wN+wr kept | a, waits, waits | locked
+++w+wr+wnww++ | done R0, done undefined | cancel R0, refused, refused, refused, free
++nwnwwnnrr!+wn | a, !E, done undefined, done undefined, done R4, done R5, done undefined | refused, free
+++nwNw++ | a, b, c | locked
+rwn+++wr! | done R0, done undefined, done R2 | cancel R0, refused, refused, refused, free
+N!wn!+ kept | !E, done undefined | refused, free
+nrNn+w++nwrw | a, done R1, done undefined, done undefined, done undefined, done undefined, done R6 | cancel R1, refused, refused, free
+n++wrw | a, done R1 | cancel R1, free
+n+wnw | a, waits | locked
++wwwxw+ |  | refused, locked
+n+!wn kept | a, !E | free
+n+wN++wxn kept | a, b, c, done undefined | free
++nwrwnwnwNwnwr | a, done R1, done undefined, done undefined, done undefined, done undefined, done undefined, done R7 | cancel R1, free
+++rwnwr kept | done R0, done undefined, done R2 | free
++nxwnwn!!wnwnwn+ | a, done undefined, done undefined, done undefined, done undefined, done undefined | refused, free
+Nrr+w+ww kept | a, done R1, done R2, !TypeError | free
++rwr+w | done R0, done R1 | cancel R0, refused, free
+nnn!wrwn+wwN++ | !E, done undefined, done undefined, done R3, done undefined, done undefined, done undefined | refused, refused, refused, free
++r+wr! | done R0, done R1 | cancel R0, refused, free
++wNw | a, waits | locked
+nw!wrw kept | !E, done R1 | free
+r!+wrxwnw+rwrw | done R0, done R1, done undefined, done R3, done R4 | cancel R0, refused, refused, refused, free
+N+w!wr!+wNw+ | a, !E, done R2, done undefined, done undefined | refused, refused, free
+!x+n!wnwrwNwrwnwn kept | !E, done undefined, done R2, done undefined, done undefined, done R5, done undefined, done undefined | refused, refused, free
+r!+wn++wnxwnwnwn | done R0, done undefined, done undefined, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, refused, free
+n+++w+ kept | a | locked
+nwwnNn+ kept | a, waits, waits, waits | locked
+wrwrwrwN | done R0, done R1, done R2, done undefined, done undefined | cancel R0, free
++!++w+r+w++ | !E | refused, refused, refused, refused, refused, refused, free
+++rwnwnwrx kept | done R0, done undefined, done undefined, done R3 | free
+rwr++ | done R0, done R1 | cancel R0, refused, refused, free
+w+r!wnwxr+ | done R0, done undefined, done R2 | cancel R0, refused, refused, free
+nw++w | a | locked
++r!wrw!wn+ | done R0, done R1, done undefined | cancel R0, refused, free
+w++r+x++wnwr | done R0, done undefined, done R2 | cancel R0, refused, refused, refused, refused, free
+++rwrwrwn+ | done R0, done R1, done R2, done undefined | cancel R0, refused, free
+n++wnwnrn++ | a, b, c, done R3, done undefined | cancel R3, free
+nw+wnNnwrwn+ kept | a, b, waits, waits, waits, waits | locked
+N+++wxnwr++ | a, b, c, done R3 | refused, refused, free
+wnnr+rwn | a, waits, waits, waits, waits | locked
+nxw!wnwNwr | done undefined, done undefined, done undefined, done undefined, done R4 | free
+w++r+w++ww+r | done R0, done R1 | cancel R0, refused, refused, refused, refused, free
+N+wNwn | a, waits, waits, waits | locked
++www |  | locked
+N+w+wnnnr | a, b, waits, waits, waits, waits | locked
+wxxw+nxwr+w | done undefined, done R1 | refused, refused, refused, refused, free
++nwn++! | a, b | locked
+n+!wnw+n kept | a, !E, done undefined | refused, free
++nwN+wxwn!wnw | a, b, done undefined, done undefined, done undefined | free
+wnN+rnn | a, waits, waits, waits, waits | locked
++w++w+nwwrwn kept | a, done R1, done undefined | free
+++nwn!+wnwrw | a, b, !E, done R3 | refused, free
++rw!++++nwn! | done R0, done undefined, done undefined | cancel R0, refused, refused, refused, refused, free
+r+wwwn | done R0, done undefined | cancel R0, refused, free
+Nnw+wxw+++nwnw | a, done undefined, done undefined, done undefined, done undefined | refused, refused, refused, free
+w+Nwn+x+ww | a, b, done undefined | refused, free
+wwr+wnx+x kept | done R0, done undefined | refused, refused, free
+wn+wn | a, waits | locked
+nwnwrn+++wN kept | a, b, done R2, done undefined, done undefined, done undefined | free
+NrNN+wrwnwnwr | a, done R1, done undefined, done undefined, done undefined, done undefined, done undefined, done R7, done undefined, done undefined, done R10 | cancel R1, free
+rwwwnxwnwN+wr kept | done R0, done undefined, done undefined, done undefined, done undefined, done R5 | refused, free
++nwNn+wn | a, b, waits, waits, waits | locked
+r+wn++wnw!w+++ | done R0, done undefined, done undefined | cancel R0, refused, refused, refused, refused, refused, refused, free
+x+nwnwnwr++ | done undefined, done undefined, done undefined, done R3 | refused, refused, refused, free
+nww++wNw | a, b, waits | locked
+nww++wrwn+ | a, done R1, done undefined | cancel R1, refused, free
+n++wn+++wnw | a, b, c | locked
+wNNn++Nw!wnw | a, !E, done undefined, done undefined, b, done undefined, done undefined | free
+wrwnwn!x+!wn+w | done R0, done undefined, done undefined, done undefined | cancel R0, refused, refused, refused, free
++nxwnwr+ | a, done undefined, done R2 | refused, free
++!++Nw!nw++ | !E, done undefined | refused, refused, refused, refused, free
+wrwrwnwrwnw+w | done R0, done R1, done undefined, done R3, done undefined | cancel R0, refused, free
+++rwn+ | done R0, done undefined | cancel R0, refused, free
+nr++++w kept | a, done R1 | free
+nw+wnx!wr++ kept | a, done undefined, done R2 | refused, refused, free
+www+Nwxwn+wwn | a, done undefined, done undefined, done undefined | refused, free
+wnrwrw kept | waits, waits, waits | locked
+r+wrwNw!xrwn+! | done R0, done R1, done undefined, done undefined, done R4, done undefined | cancel R0, refused, refused, refused, free
+w+++n | a | locked
++nwrwnwrwrwn | a, done R1, done undefined, done R3, done R4, done undefined | cancel R1, free
+n+wn+w kept | a, b | locked
+r+wnwnwn+!w+r+ | done R0, done undefined, done undefined, done undefined, done R4 | cancel R0, refused, refused, refused, refused, free
+!wNwn+ | !E, done undefined | refused, free
+n+wwN!+++wn kept | a, !E, done undefined | refused, refused, refused, free
+wn+x+ | a | refused, locked
+n+ww+n!xwnwN | a, b, !E, done undefined, done undefined | refused, free
+w++!+nwn+wn+wnw | !E, done undefined, done undefined, done undefined | refused, refused, refused, free
+xn++wnwNwx+w | done undefined, done undefined, done undefined, done undefined | refused, refused, refused, refused, free
+n+wnnr | a, waits, waits, waits | locked
+nxwnxwnwnwwNw!wx | done undefined, done undefined, done undefined, done undefined, done undefined, done undefined | refused, refused, free
+nnx+wn++xx | done undefined, done undefined, done undefined | refused, refused, refused, refused, refused, free
+n+wn!wnwn+ kept | a, !E, done undefined, done undefined | refused, free
+wNnN++ | a, waits, waits, b | locked
+nw+wnN | a, waits, waits | locked
++rwn+xwr+++wr! | done R0, done undefined, done R2, done R3 | cancel R0, refused, refused, refused, refused, refused, free
+n!wwN+wrxwr | !E, done undefined, done undefined, done R3, done R4 | refused, refused, free
+!rww | !E | free
+wN!+wx+r+wr++ | !E, done R1, done R2 | refused, refused, refused, refused, refused, refused, free
+xN+wx+!ww kept | done undefined, done undefined | refused, refused, refused, free
+++wrwnwr++ | done R0, done undefined, done R2 | cancel R0, refused, refused, free
+ww++ |  | locked
+nxwnwr+w+ | done undefined, done undefined, done R2 | refused, refused, free
+++nwn!+wrwN+++w | a, b, !E, done undefined, done undefined | refused, refused, refused, refused, free
+nw+wrwwwn | a, done R1, done undefined | cancel R1, free
