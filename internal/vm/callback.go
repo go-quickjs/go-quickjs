@@ -227,13 +227,14 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 	var v Value
 	var err error
 	switch {
-	case jitBuilt && cb.cl.jitEnters && !jitRegSlowEntered(cb.cl):
+	case jitBuilt && cb.cl.jitEnters && !(jitRegSlowEntered(cb.cl) && r.jitRegDeclines(jitRegCode(cb.cl), 1)):
 		// Native code made from its register code, or its budget spent
 		// and the compile due, as regEnterW's call (jitRegEnter): a
 		// built-in's callback is a call like any other, its runs spending
 		// its budget and entering its code. Not code judged slow at its
-		// entries, which Go would not enter (jitRegEnter's entrySlow): the
-		// kept callback's handlers run it, as the interpreter would.
+		// entries, which Go would not enter (jitRegDeclines, as
+		// jitRegEnter asks): the kept callback's handlers run it, as the
+		// interpreter would, the call counted toward the code's retry.
 		r.jitNoteCallback(cb.cl)
 		v, err = r.jitRegEnter(f, cb.cl, c, cb.base, 0)
 		r.jitNoteDone()

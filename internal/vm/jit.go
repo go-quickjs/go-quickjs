@@ -1472,10 +1472,11 @@ type jitEntry struct {
 	// frequency is not made of (jitRegCalledOften). Its code keeps it
 	// (jitRegCompileFor). See invocations.
 	invoked int64
-	// slowSince is slowCalls when Go last stopped entering the code, and
-	// slowBackoff how many times it has: Go enters it again after
-	// jitNativeRetry<<slowBackoff calls, judging it afresh (jitRegRetrySlow).
-	slowSince   uint64
+	// slowFrom is the count, of slowCalls, jitNativeRetry calls before Go
+	// enters the code again, judging it afresh (jitRegRetrySlow), and
+	// slowBackoff how many times it has: jitNativeRetry<<slowBackoff calls
+	// are declined in between.
+	slowFrom    uint64
 	slowBackoff uint8
 	// reoptNow says the compile again its code is due for (reopt) waits
 	// on no budget (jitRegLearnedDue): asked for an inlined callee that

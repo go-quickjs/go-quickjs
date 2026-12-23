@@ -2357,14 +2357,12 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 			return r.runRegFor(f, c, start)
 		}
 	}
-	if e != nil && e.life.entrySlow && !resume && !e.life.reopt {
+	if !resume && jitRegSlowEntered(cl) && r.jitRegDeclines(e, 1) {
 		// Code that does not pay (jitRegStretchWork): the interpreter runs
 		// the call, until it is retried. Not code that learned what to be
 		// compiled again for, which, never entered, would never be compiled
 		// for it (below).
-		if r.jitRegRetrySlow(e); e.life.entrySlow {
-			return r.runRegFor(f, c, start)
-		}
+		return r.runRegFor(f, c, start)
 	}
 	if (e == nil || e.invalid || e.code == nil || !e.cached || !r.jitEnabled) &&
 		(e == nil || e.parked == nil || !r.jitEnabled || !r.jit.jitRegUnpark(e) || e.invalid) {
@@ -2408,12 +2406,10 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 				e = ne
 			}
 		}
-		if e.life.entrySlow {
+		if e.life.entrySlow && r.jitRegDeclines(e, 1) {
 			// Judged slow, its compile again not due yet: the
 			// interpreter's, as above.
-			if r.jitRegRetrySlow(e); e.life.entrySlow {
-				return r.runRegFor(f, c, start)
-			}
+			return r.runRegFor(f, c, start)
 		}
 	} else if ipc := e.ipc(start); e.code != nil && ipc >= 0 && e.code.HasEntry(ipc) {
 		r.jit.regResumes++
@@ -2600,10 +2596,8 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 	if e != nil && e.life.loopSlow && !forced {
 		// Code whose runs begun at a loop do not pay (loopSlow): the
 		// interpreter runs the loop, and Go enters it again once retried
-		// (jitRegRetrySlow), which counts the call (slowCalls): counted
-		// here too, each had been two, and the code retried at half the
-		// calls.
-		r.jitRegRetrySlow(e)
+		// (jitRegRetrySlow), its check counted.
+		r.jitRegDeclines(e, 1)
 	}
 	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || jitArgumentsAliased(e, f) {
 		return target
@@ -3120,17 +3114,15 @@ func (s *jitState) regForgetTopLevel(e *jitRegEntry) {
 
 // jitResumeSlow is a resumption of a generator's or an async function's code
 // e, of template cc, judged slow (jitRegStretchWork), which Go does not
-// enter until it retries it (jitRegRetrySlow): the next jitSSAProbe
-// resumptions, counted now, run in the interpreter without a look at the
-// code (jitResumeSkipped). It reports whether the code is slow still.
+// enter until it retries it (jitRegDeclines): this one and the next
+// jitSSAProbe, counted now, run in the interpreter, those without a look at
+// the code (jitResumeSkipped). It reports whether Go is not to enter it.
 // Before, every resumption entered the code, which left at once at its
 // yield or await.
 func (r *Runtime) jitResumeSlow(cc *closureCode, e *jitRegEntry) bool {
-	e.life.slowCalls += jitSSAProbe
 	cc.jitResumeSkip = jitSSAProbe
 	r.jit.slowResumes++
-	r.jitRegRetrySlow(e)
-	return e.life.entrySlow
+	return r.jitRegDeclines(e, jitSSAProbe+1)
 }
 
 // jitResumeSkipped reports whether a resumption of cl's generator or async
@@ -3159,12 +3151,15 @@ func (r *Runtime) runRegFor(f *frame, c *regCode, start int) (Value, error) {
 
 // jitRegSlowEntered reports whether cl's function's code is judged slow at
 // its entries (entrySlow), learning nothing it is to be compiled again for:
-// Go would not enter it (jitRegEnter), which a caller with a faster way
-// to run the function in the interpreter asks first (regCallback's call).
+// Go would not enter it (jitRegEnter). It counts no call: who runs one in
+// the interpreter for it counts it (jitRegDeclines).
 func jitRegSlowEntered(cl *closure) bool {
 	e := cl.closureCode.jitReg
 	return e != nil && e.life != nil && e.life.entrySlow && !e.life.reopt
 }
+
+// jitRegCode is cl's function's code, or nil.
+func jitRegCode(cl *closure) *jitRegEntry { return cl.closureCode.jitReg }
 
 // jitRegHostOnlySame reports whether cl's function, c its register code,
 // has a refusal for host operations alone (jitRegCompile's hostOnly) that
@@ -3217,7 +3212,7 @@ func (r *Runtime) jitAwaitResume(st *regState) int {
 	if e.invalid || e.code == nil || e.frameOnly || e.life == nil || !e.goesOn || e.life.entrySlow && (e.life.reopt || r.jitResumeSlow(cl.closureCode, e)) || !r.jitRegContextFree() {
 		// Not entered where a resumption Go makes would not enter it: code
 		// for a frame's loop alone, whose one entry is its loop's header,
-		// and code judged slow, whose resumptions Go retries (jitRegEnter).
+		// and code judged slow, this await counted toward its retry.
 		return pc
 	}
 	if ipc := e.ipc(pc); ipc < 0 || !e.code.HasEntry(ipc) {

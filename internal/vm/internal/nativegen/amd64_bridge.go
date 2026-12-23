@@ -223,13 +223,10 @@ func (g *nativeGen) inPlaceCheck() {
 	a.TestMem8(RDX, off("jitRegEntry.callee"), 0xff)
 	a.Jcc(CondNE, one)
 	a.MovRR(RDX, R8)
-	// slowCalls+1-slowSince < jitNativeRetry<<slowBackoff, then counted.
+	// slowCalls+1 < slowFrom+jitNativeRetry, then counted.
 	a.Load(RAX, RDX, off("jitEntry.slowCalls"))
-	a.Lea(RAX, RAX, 1)
-	a.OpMem(Sub, RAX, RDX, off("jitEntry.slowSince"), true)
-	a.LoadU8(RCX, RDX, off("jitEntry.slowBackoff"))
-	a.MovImm(R8, lay.konst("jitNativeRetry"))
-	a.ShiftCL(Shl, R8, true)
+	a.Load(R8, RDX, off("jitEntry.slowFrom"))
+	a.Lea(R8, R8, int32(lay.konst("jitNativeRetry"))-1)
 	a.Op(Cmp, RAX, R8, true)
 	a.Jcc(CondAE, none)
 	// Counted where the frame is made (bridgeIn): the count's address.

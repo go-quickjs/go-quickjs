@@ -98,12 +98,12 @@ func TestJITEntryWordEvents(t *testing.T) {
 		{"judged slow", func(_ *testing.T, r *Runtime, _ *closure, e *jitRegEntry) {
 			life := e.life
 			life.entrySlow = true
-			life.slowSince = life.slowCalls
+			life.retryAfterForTest(life.slowBackoff)
 			r.jit.jitBridgeWordOf(life)
 		}, func(_ *testing.T, r *Runtime, _ *closure, e *jitRegEntry) {
 			// Its retry due at the next call, Go's.
 			life := e.life
-			life.slowCalls = life.slowSince + jitNativeRetry<<life.slowBackoff - 1
+			life.slowCalls = life.slowFrom + jitNativeRetry - 1
 		}},
 		{"due again", func(_ *testing.T, r *Runtime, cl *closure, e *jitRegEntry) {
 			r.jitRegReopt(cl, e)
@@ -298,7 +298,7 @@ func TestJITEntryWordOneCodeOfALife(t *testing.T) {
 	}
 	life := ne.life
 	life.entrySlow = true
-	life.slowSince = life.slowCalls
+	life.retryAfterForTest(life.slowBackoff)
 	r.jit.jitBridgeWordOf(life)
 	if ne.bridgeWord != 0 || old.bridgeWord != 0 {
 		t.Fatalf("judged slow: words %#x (cached) and %#x (old)", ne.bridgeWord, old.bridgeWord)

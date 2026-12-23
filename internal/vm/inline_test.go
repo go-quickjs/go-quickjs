@@ -147,6 +147,10 @@ var intendedInliningJIT = []string{
 	// test is watching.
 	"jitRegTierMark",
 	"(*Runtime).jitMarkTaken",
+	// The count of a call Go declines for its code's verdict, made at each:
+	// called instead, it made each call of a callback judged slow a tenth
+	// dearer (map, forEach, reduce).
+	"(*Runtime).jitRegDeclines",
 }
 
 // intendedOnStack is what the JIT's calls of Go keep on the goroutine's

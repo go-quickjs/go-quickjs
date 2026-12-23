@@ -374,7 +374,7 @@ func TestJITLatticeSpeculates(t *testing.T) {
 	// Retried, as the interpreter retries it in time (jitRegRetrySlow).
 	if re := r.jit.regCache[r.jitRegKeyOf(cl)]; re != nil {
 		for i := 0; e.entrySlow && i < 1<<16; i++ {
-			r.jitRegRetrySlow(re)
+			r.jitRegDeclines(re, 1)
 		}
 	}
 	hosts, asks := e.ssaStats.hosts, e.reoptAsks

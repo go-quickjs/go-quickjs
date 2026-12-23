@@ -325,7 +325,7 @@ type nativeCtx struct {
 	// calls go to the JIT to run in place, by the handlers, rather than
 	// by its code or by Go: a leaf, or code judged slow at its entries.
 	// It is the address of the count the call counts toward the code's
-	// retry in (jitRegRetrySlow's slowCalls), or 1 for none. The bridge's
+	// retry in (jitRegDeclines), or 1 for none. The bridge's
 	// routine (bridgeIn) counts the call once the frame is made,
 	// dispatches its first instruction and clears it; the check clears
 	// it first.

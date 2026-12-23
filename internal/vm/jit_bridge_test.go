@@ -385,15 +385,16 @@ func TestBridgeRetryEntersAtOnce(t *testing.T) {
 	life := e.life
 	life.entrySlow = true
 	r.jitBridgeWordsForTest()
-	life.slowCalls = life.slowSince
+	life.retryAfterForTest(life.slowBackoff)
+	slow := life.slowCalls
 	if n := run(10); n != 0 {
 		t.Errorf("%d calls by the bridge of code judged slow", n)
 	}
-	if life.slowCalls-life.slowSince != 10 {
-		t.Errorf("%d calls counted toward the retry, want 10", life.slowCalls-life.slowSince)
+	if life.slowCalls-slow != 10 {
+		t.Errorf("%d calls counted toward the retry, want 10", life.slowCalls-slow)
 	}
 	// Its next call the retry's, the rest the bridge's.
-	life.slowCalls = life.slowSince + jitNativeRetry<<life.slowBackoff - 1
+	life.slowCalls = life.slowFrom + jitNativeRetry - 1
 	if n := run(100); life.entrySlow || e.in == nil || n < 99 {
 		t.Fatalf("retried: slow %v, link %v, %d of 100 calls by the bridge, want 99 at least", life.entrySlow, e.in != nil, n)
 	}

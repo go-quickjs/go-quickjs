@@ -100,7 +100,7 @@ func TestJITNotNativeRetryCountsDeclined(t *testing.T) {
 			l := e.life
 			link := r.jit.regLinkOf(fwdClosure(r, "g"), fwdClosure(r, "g").reg)
 			l.entrySlow, l.reopt = true, false
-			l.slowSince, l.slowBackoff = l.slowCalls, 0
+			l.retryAfterForTest(0)
 			r.jitBridgeWordsForTest()
 			calls(c.late)
 			l.notNative, l.nativeRetry, l.nativeBackoff, l.nativeFrom = true, 0, 1, l.slowCalls
@@ -149,7 +149,7 @@ function interp(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + fwd(i)) | 0
 	}
 	for _, l := range []*jitEntry{fwd.life, leaf.life} {
 		l.entrySlow, l.reopt = true, false
-		l.slowSince, l.slowBackoff = l.slowCalls, 0
+		l.retryAfterForTest(0)
 	}
 	l := leaf.life
 	l.notNative, l.nativeRetry, l.nativeBackoff, l.nativeFrom = true, 0, 1, l.slowCalls

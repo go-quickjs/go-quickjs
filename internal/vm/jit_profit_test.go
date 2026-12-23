@@ -74,7 +74,8 @@ function run(n) { var s = 0; for (var i = 0; i < n; i++) s += v(i); return s }
 		// jitRegCalleeProfit leaves it, its retry far off.
 		life := ve.life
 		life.notNative, life.nativeRetry, life.nativeBackoff = true, 0, 1
-		life.entrySlow, life.slowSince, life.slowBackoff = true, life.slowCalls, jitNativeBackoffs
+		life.entrySlow = true
+		life.retryAfterForTest(jitNativeBackoffs)
 		r.jitBridgeWordsForTest()
 		l.clearCode()
 		l.in = 0

@@ -70,7 +70,7 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 				if c.slow {
 					life.entrySlow = true
 					r.jitBridgeWordsForTest()
-					life.slowSince, life.slowBackoff = life.slowCalls, 2
+					life.retryAfterForTest(2)
 				}
 				run := func(n int) {
 					t.Helper()
@@ -106,11 +106,11 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 				}
 				// The retry, at its call (jitNativeRetry<<slowBackoff
 				// declines), Go's: two calls in place, the third Go's.
-				at := life.slowSince + jitNativeRetry<<life.slowBackoff
+				at := life.slowFrom + jitNativeRetry
 				life.slowCalls = at - 3
 				run(3)
-				if life.entrySlow || life.slowSince != at || life.slowBackoff != 3 {
-					t.Errorf("not retried at its call: slow %v, since %d, want %d, backoff %d", life.entrySlow, life.slowSince, at, life.slowBackoff)
+				if next := at + jitNativeRetry<<3; life.entrySlow || life.slowFrom+jitNativeRetry != next || life.slowBackoff != 3 {
+					t.Errorf("not retried at its call: slow %v, the next at %d, want %d, backoff %d", life.entrySlow, life.slowFrom+jitNativeRetry, next, life.slowBackoff)
 				}
 			})
 		})

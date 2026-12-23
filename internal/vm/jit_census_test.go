@@ -94,7 +94,7 @@ func TestJITCensusOnlyAtEntries(t *testing.T) {
 	}
 	e.life.entrySlow, e.life.loopSlow = true, true
 	r.jitBridgeWordsForTest()
-	e.life.slowSince, e.life.slowBackoff = e.life.slowCalls, jitNativeBackoffs
+	e.life.retryAfterForTest(jitNativeBackoffs)
 	before := r.jit.goEntries
 	s := r.jit
 	s.entryFrom, s.entryFromCl = jitFromCall, cl

@@ -256,6 +256,11 @@ func regEdgesOff(*closure) {}
 // jitRegSlowEntered reports nothing: there is no code.
 func jitRegSlowEntered(*closure) bool { return false }
 
+// jitRegCode and jitRegDeclines answer nothing: there is no code.
+func jitRegCode(*closure) *jitRegEntry { return nil }
+
+func (*Runtime) jitRegDeclines(*jitRegEntry, uint64) bool { return false }
+
 // jitBLTypedCompile makes nothing: no baseline tier without the JIT.
 func (*Runtime) jitBLTypedCompile(_, _ *closure, _ *regCode) bool { return false }
 

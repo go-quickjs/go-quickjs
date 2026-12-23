@@ -801,7 +801,7 @@ the caller's table (`inPlaceIn`), the call counted as the check's answer
   alone (`jitRegEntry.callee`);
 - code judged slow at its entries (`entrySlow`), not due to be compiled
   again, whose retry is not due: the call counted toward the retry as
-  Go counts the calls it declines (`jitRegRetrySlow`'s `slowCalls`),
+  Go counts the calls it declines (`jitRegDeclines`),
   once its frame is made, so that a call the frame's making leaves to Go
   is counted once, by Go; the retry's call is Go's. Code for native
   callers alone, which Go declines uncounted, runs uncounted.
@@ -1355,7 +1355,7 @@ entry of a function.
   bridge may (`bridgeCheck`); else, where Go would decline the code to the interpreter -- judged
   slow, not due to be compiled again, its retry not due -- its register
   code run by the handlers in place, the call counted toward the retry as
-  Go counts the calls it declines (`jitRegRetrySlow`'s `slowCalls`), code
+  Go counts the calls it declines (`jitRegDeclines`), code
   for native callers alone uncounted (the bridge's `inPlaceCheck`); else
   the builtin leaves the call to Go. A leaf whose answer the handlers read
   from its code, a constant, is answered by the builtin with no frame.

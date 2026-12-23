@@ -4439,11 +4439,27 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 	}
 }
 
-// jitRegRetrySlow counts a call Go made of e's code without entering it
-// (entrySlow), and has Go enter it again after jitNativeRetry such calls,
-// doubled each time it was found not to pay, judging it afresh: code judged
-// on its first stretches, its calls not yet decided, may pay once it has
-// learned.
+// jitRegDeclines counts n calls of e's function -- calls, resumptions,
+// awaits gone on past, a loop's check -- that Go makes in the interpreter
+// for its code's verdict (entrySlow, loopSlow), and reports whether e's
+// code is declined still: not where the last of them comes to its retry
+// (jitRegRetrySlow). Every way Go declines code asks here, having found it
+// judged slow; the handlers count the calls they make in place themselves
+// (the bridge's inPlaceCheck). Inlined, so that a call declined pays for
+// the count alone (TestIntendedInlining).
+func (r *Runtime) jitRegDeclines(e *jitRegEntry, n uint64) bool {
+	l := e.life
+	l.slowCalls += n
+	return l.slowCalls < l.slowFrom+jitNativeRetry || r.jitRegRetrySlow(e, n)
+}
+
+// jitRegRetrySlow has Go enter e's code, judged slow, again, at the last of
+// the n calls counted (jitRegDeclines) that it was to decline: judged
+// afresh, the next wait twice as long, up to jitNativeBackoffs times. Code
+// judged on its first stretches, its calls not yet decided, may pay once it
+// has learned. It reports whether the calls are declined: only those of
+// code for native callers alone (callee), which Go does not enter, or of
+// code gone, whose count stays short of the retry.
 //
 // Native callers kept from the code (notNative) call it again too once the
 // calls declined since are as many as jitRegRetryNative asks of Go's: the
@@ -4453,14 +4469,11 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 // code there at each entry, for want of the other's link, and is judged slow
 // for it; its calls of the other, made in place from then on, bring the link
 // no nearer.
-func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
+func (r *Runtime) jitRegRetrySlow(e *jitRegEntry, n uint64) bool {
 	life := e.life
 	if e.callee || e.code == nil {
-		// Code for native callers alone, which Go does not enter.
-		return
-	}
-	if life.slowCalls++; life.slowCalls-life.slowSince < jitNativeRetry<<life.slowBackoff {
-		return
+		life.slowCalls -= n
+		return true
 	}
 	st := &life.ssaStats
 	life.entrySlow, life.loopSlow = false, false
@@ -4468,10 +4481,12 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 		r.jitRegCallNatively(e)
 	}
 	r.jit.jitBridgeWordOf(life)
-	life.slowSince, life.slowBackoff = life.slowCalls, min(life.slowBackoff+1, jitNativeBackoffs)
+	life.slowBackoff = min(life.slowBackoff+1, jitNativeBackoffs)
+	life.slowFrom = life.slowCalls + jitNativeRetry<<life.slowBackoff - jitNativeRetry
 	st.judged = life.judgedStretches()
 	st.workBase, st.stretchBase = life.judgedWork(), st.judged
 	st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
+	return false
 }
 
 // jitRegDerivedContext gives the header of the level native code runs f

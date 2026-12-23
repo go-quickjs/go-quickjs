@@ -225,9 +225,8 @@ func init() {
 		unsafe.Offsetof((*jitEntry)(nil).bridgeWork) != 232 ||
 		unsafe.Offsetof((*jitEntry)(nil).entrySlow) != 502 ||
 		unsafe.Offsetof((*jitEntry)(nil).reopt) != 216 ||
-		unsafe.Offsetof((*jitEntry)(nil).slowBackoff) != 600 ||
 		unsafe.Offsetof((*jitEntry)(nil).slowCalls) != 576 ||
-		unsafe.Offsetof((*jitEntry)(nil).slowSince) != 592 ||
+		unsafe.Offsetof((*jitEntry)(nil).slowFrom) != 592 ||
 		unsafe.Offsetof((*jitRegEntry)(nil).bridgeWord) != 16 ||
 		unsafe.Offsetof((*jitRegEntry)(nil).cached) != 288 ||
 		unsafe.Offsetof((*jitRegEntry)(nil).callee) != 265 ||
