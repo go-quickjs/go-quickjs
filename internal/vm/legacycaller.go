@@ -81,6 +81,13 @@ func (r *Runtime) initLegacyReflection() {
 	}
 }
 
+// owesCaller reports whether o is a function whose own caller is not in its
+// table yet (materializeCaller).
+func (r *Runtime) owesCaller(o *Object) bool {
+	fd := o.fn()
+	return fd != nil && !fd.callerMade && !r.nodeQuirks && isLegacyFunc(fd)
+}
+
 // materializeCaller gives a sloppy ordinary function, in standards mode, the
 // own caller accessor the standard permits it, as a real property: the
 // function has it from its creation, but it is put in the table only when
@@ -93,10 +100,10 @@ func (r *Runtime) initLegacyReflection() {
 // before anything a script has added: a prototype built later goes before
 // it, as length and name, made later, go before both.
 func (r *Runtime) materializeCaller(o *Object) {
-	fd := o.fn()
-	if fd == nil || fd.callerMade || r.nodeQuirks || !isLegacyFunc(fd) {
+	if !r.owesCaller(o) {
 		return
 	}
+	fd := o.fn()
 	fd.callerMade = true
 	at := 0
 	for at < int(o.valn) {

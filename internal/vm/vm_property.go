@@ -894,8 +894,11 @@ func hasOwnGlobal(env *Object, site *propCache, name Atom) bool {
 
 // hasOwnProp reports whether the object itself has the property.
 func (r *Runtime) hasOwnProp(o *Object, key Atom) bool {
-	if key == atomCaller {
-		r.materializeFunctionProp(o, key)
+	if key == atomCaller && r.owesCaller(o) {
+		// Not put in the table for the asking, which would move the values
+		// there: native code asks (ssa.GoHas) by a call it takes to write
+		// nothing, and reads the cells of values it has read again after it.
+		return true
 	}
 	if o.class == ClassTypedArray {
 		// A numeric key is present exactly while it names an element, never in
