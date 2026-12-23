@@ -109,6 +109,12 @@ func TestJITFieldWithoutValue(t *testing.T) {
 	jitScriptAnswers(t, "bare_field", "bareFields()")
 }
 
+// TestJITSelfNameInParameters is TestSelfNameInParameters in the JIT's tiers.
+func TestJITSelfNameInParameters(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "self_name_params", "ownNames()")
+}
+
 // TestJITFinallyScope is TestFinallyScope in the JIT's tiers.
 func TestJITFinallyScope(t *testing.T) {
 	t.Parallel()

@@ -268,27 +268,26 @@ func (c *compiler) bindSelfName(fn *ast.FuncLit) {
 	if _, shadowed := c.resolveLocal(c.selfName); shadowed {
 		return
 	}
-	for _, n := range topLevelLexicalNames(fn.Body) {
-		if n == c.selfName {
-			return
-		}
-	}
-	// A var of the same name is a binding of the function's own scope, and it
-	// shadows the name the function was written with -- `function n() { var n }`
-	// reads undefined, not itself -- unless a closure of the parameter list
-	// sees the name, which the var does not shadow there (bodyVar).
+	// A declaration of the same name in the body is a binding of the
+	// function's own scope, and it shadows the name the function was written
+	// with -- `function n() { var n }` reads undefined, not itself -- unless
+	// a closure of the parameter list sees the name, which the body's
+	// declarations do not shadow there: a var (bodyVar), a let, const or
+	// class.
 	if !c.paramsClose(fn) {
-		for _, n := range c.varNames(fn.Body) {
-			if n == c.selfName {
-				return
-			}
+		if slices.Contains(topLevelLexicalNames(fn.Body), c.selfName) ||
+			slices.Contains(c.varNames(fn.Body), c.selfName) {
+			return
 		}
 	}
 	if !referencesName(fn, c.selfName) {
 		return
 	}
 	c.reg.NoteSelf(c.declare(c.selfName, bindFuncSelf, fn.Start))
-	c.locals[len(c.locals)-1].withDepth = c.selfDepth
+	self := &c.locals[len(c.locals)-1]
+	self.withDepth = c.selfDepth
+	// The body may declare the name itself.
+	self.paramScoped = true
 	c.facts.callee = true
 	c.markInitialized(c.selfName)
 }
