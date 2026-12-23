@@ -4,11 +4,16 @@ package vm
 
 import "testing"
 
-// TestJITOperandOrder is TestOperandOrder in the baseline tier and in the
-// optimizing tier, compiling at the first call, the latter also with its
-// code left part way and entered again.
+// TestJITOperandOrder is TestOperandOrder in the JIT's tiers.
 func TestJITOperandOrder(t *testing.T) {
 	t.Parallel()
+	jitScriptAnswers(t, "operand_order", "operandOrder()")
+}
+
+// jitScriptAnswers is scriptAnswers in the baseline tier and in the
+// optimizing tier, compiling at the first call, the latter also with its
+// code left part way and entered again.
+func jitScriptAnswers(t *testing.T, name, call string) {
 	for _, c := range []struct {
 		name     string
 		baseline bool
@@ -25,7 +30,7 @@ func TestJITOperandOrder(t *testing.T) {
 			if c.baseline {
 				r.SetJITBaselineFirst(true)
 			}
-			operandOrderRun(t, r, false)
+			scriptAnswers(t, r, name, call, false)
 			if s := r.JITStats(); s.Entries+s.Baseline == 0 {
 				t.Error("nothing ran native code")
 			} else {

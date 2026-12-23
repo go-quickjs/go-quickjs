@@ -287,8 +287,34 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 	}
 	var scope []int
 	if cr.Self >= 0 {
+		scope = append(scope, g.classSlot(cr.Self))
+	}
+	for _, p := range cr.Privates {
+		scope = append(scope, g.classSlot(int32(p.Slot)))
+	}
+	if cr.Install >= 0 {
+		scope = append(scope, g.classSlot(cr.Install))
+	}
+	for _, k := range cr.Keys {
+		if k >= 0 {
+			scope = append(scope, g.classSlot(k))
+		}
+	}
+	// Each evaluation's bindings are new ones, which its closures keep. In
+	// a loop those of the evaluation before are closed first, which one
+	// that threw left where it was.
+	closeScope := func() {
+		for _, r := range scope {
+			if g.capturedReg(r) {
+				g.cold(bytecode.RCloseRegs, r, 1, 0)
+			}
+		}
+	}
+	if g.inLoop() {
+		closeScope()
+	}
+	if cr.Self >= 0 {
 		r := g.classSlot(cr.Self)
-		scope = append(scope, r)
 		g.emit(bytecode.MakeR(bytecode.RLoadUninit, 0, r16(r), 0, 0))
 	}
 	parent := -1
@@ -298,14 +324,12 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 	}
 	for _, p := range cr.Privates {
 		r := g.classSlot(int32(p.Slot))
-		scope = append(scope, r)
 		g.at(cls.Start)
 		g.far(g.cold(bytecode.RPrivateName, r, int(g.name16(p.Name)), 0), p.Name)
 	}
 	install := -1
 	if cr.Install >= 0 {
 		install = g.classSlot(cr.Install)
-		scope = append(scope, install)
 		g.cold(bytecode.RNewPrivateMethods, install, 0, 0)
 	}
 	for i, f := range cls.Fields {
@@ -313,7 +337,6 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 			continue
 		}
 		r := g.classSlot(cr.Keys[i])
-		scope = append(scope, r)
 		t := g.alloc()
 		g.into(f.Key, t)
 		g.at(f.Key.Pos())
@@ -366,12 +389,8 @@ func (g *gen) class(cls *ast.ClassLit, dst int) int {
 		g.at(pos)
 		g.emit(bytecode.MakeR(bytecode.RCallMW, 0, r16(w), r16(w), g.callSite(bytecode.RCallMW)))
 	}
-	// The class scope's bindings closures keep are closed: the next
-	// evaluation of the class makes new ones.
-	for _, r := range scope {
-		if g.capturedReg(r) {
-			g.cold(bytecode.RCloseRegs, r, 1, 0)
-		}
+	if !g.inLoop() {
+		closeScope()
 	}
 	return g.place(ctor, dst)
 }

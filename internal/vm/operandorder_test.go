@@ -36,21 +36,21 @@ func TestOperandOrder(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, Config{Debug: c.debug}.withNative(c.native))
 			defer r.Close()
-			operandOrderRun(t, r, c.debug)
+			scriptAnswers(t, r, "operand_order", "operandOrder()", c.debug)
 		})
 	}
 }
 
-// operandOrderRun runs testdata/operand_order.js in r, compiled for a
-// debugger where debug is set, and fails t where an answer is not
-// testdata/operand_order.want's.
-func operandOrderRun(t *testing.T, r *Runtime, debug bool) {
+// scriptAnswers runs testdata/name.js in r, compiled for a debugger where
+// debug is set, and fails t where a line of what call then gives is not
+// testdata/name.want's.
+func scriptAnswers(t *testing.T, r *Runtime, name, call string, debug bool) {
 	t.Helper()
-	js, err := os.ReadFile("testdata/operand_order.js")
+	js, err := os.ReadFile("testdata/" + name + ".js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile("testdata/operand_order.want")
+	want, err := os.ReadFile("testdata/" + name + ".want")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func operandOrderRun(t *testing.T, r *Runtime, debug bool) {
 	lines := func(s string) []string {
 		return strings.Split(strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")), "\n")
 	}
-	got, wants := lines(run("operandOrder()").String().Go()), lines(string(want))
+	got, wants := lines(run(call).String().Go()), lines(string(want))
 	if len(got) != len(wants) {
 		t.Fatalf("%d lines, want %d", len(got), len(wants))
 	}
