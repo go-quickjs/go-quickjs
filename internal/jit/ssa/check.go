@@ -341,6 +341,9 @@ func (f *Func) checkPassNow(pass string) {
 	if err == nil {
 		err = checkDominance(f)
 	}
+	if err == nil {
+		err = checkHolders(f)
+	}
 	if err != nil {
 		panic(fmt.Sprintf("ssa: after %s: %v", pass, err))
 	}
@@ -500,4 +503,58 @@ func runsScript(v *Value) bool {
 		}
 	}
 	return len(sites) == 0
+}
+
+// checkHolders verifies that of every cell of f something is known to keep
+// the object it is in while a value read from it may be read there again: a
+// value of the function's, which Holder names and the passes and the backend
+// keep, or what heldBy names. A cell of neither is one nobody asked about: a
+// new operation, or a new form of one, whose object a store or a call may
+// drop with values read from it still in use.
+func checkHolders(f *Func) error {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Type == Source && v.Op != OpPhi && v.Holder() == nil && heldBy(v) == "" {
+				return fmt.Errorf("b%d %v (%v, Aux %d) is a cell nothing is known to hold: Holder names no value, heldBy no reason", b.ID, v, v.Op, v.Aux)
+			}
+		}
+	}
+	return nil
+}
+
+// heldBy says what keeps the object cell is in, where Holder names no value
+// of the function's that does, or "" where nothing is known to. Each is a
+// reason the object outlives the code's use of the cell whatever the code
+// stores or calls.
+func heldBy(cell *Value) string {
+	switch cell.Op {
+	case OpConstSource, OpLocalCell:
+		return "the frame"
+	case OpKeep, OpCallCell, OpBigCell:
+		return "the context, whose keep cell it is"
+	case OpUpvalueCell:
+		switch cell.Aux {
+		case 0:
+			return "the closure running"
+		case 1:
+			return "the context, whose cells they are until they are closed"
+		case 2:
+			return "the closure inlined, which the code holds"
+		}
+	case OpPropCell:
+		if len(cell.Args) == 0 {
+			return "the VM, whose binding's or global object it is"
+		}
+	case OpGlobalCell, OpLexCell, OpBindingCell:
+		return "the realm"
+	case OpHolderCell, OpStringProp:
+		return "the code, which holds the prototypes it reads"
+	case OpStringMethod:
+		return "the context, whose copy it is"
+	case OpConstCell:
+		return "the code or the VM, which holds the constant"
+	case OpStringChar, OpCodeChar, OpCodeCharOr, OpSubstringChar, OpStringAtOr, OpTypeofCell:
+		return "the VM, whose table it is"
+	}
+	return ""
 }
