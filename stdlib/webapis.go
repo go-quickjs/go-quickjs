@@ -28,6 +28,11 @@ import (
 // dispatched by the runtime's Loop if it has one, and otherwise when it next
 // runs its jobs; installed by Install, a port that is listening keeps the
 // Loop running, as node's does, until it is closed or unref'd.
+//
+// As Config.Random, which is this reader, random answers with bytes and does
+// nothing else: it must never run script or call into the runtime in any other
+// way. The engine calls it in the middle of a built-in and promises nothing
+// about script run from it.
 func WebAPIs(rt *quickjs.Runtime, random io.Reader) error {
 	_, err := webAPIs(rt, random, nil)
 	return err

@@ -28,7 +28,10 @@ import (
 // None of it reaches outside the process -- a hash is arithmetic -- so it needs
 // no capability. Randomness comes from the reader the host gave, which is
 // crypto/rand unless it said otherwise; a host that wants a program to run the
-// same way twice passes a reader that repeats.
+// same way twice passes a reader that repeats. As Config.Random, which is this
+// reader, random answers with bytes and does nothing else: it must never run
+// script or call into the runtime in any other way. The engine calls it in the
+// middle of a built-in and promises nothing about script run from it.
 //
 //	import {createHash, createHmac, randomBytes} from "crypto"
 //	createHash("sha256").update("hello").digest("hex")

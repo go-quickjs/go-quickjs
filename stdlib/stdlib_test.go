@@ -1604,8 +1604,9 @@ func TestCryptoOfADetachedBuffer(t *testing.T) {
 	}
 }
 
-// scriptingReader is a host's random source that runs a function before it
-// answers with sevens, and keeps what it was handed.
+// scriptingReader is a host's random source that breaks the rule of
+// Config.Random: it runs a function, which runs script, before it answers with
+// sevens, and keeps what it was handed.
 type scriptingReader struct {
 	before func() error
 	kept   []byte
@@ -1630,6 +1631,10 @@ func (r *scriptingReader) Read(b []byte) (int, error) {
 // freezes it, and close the runtime, or fail: what is there once it is done is
 // written, and where the view is not there any more, nothing is, wherever its
 // bytes have gone.
+//
+// It is a guard against a host that breaks the rule, no promise to one: a
+// random source must never run script or use the runtime in any other way
+// (Config.Random).
 func TestCryptoRandomReaderRunsScript(t *testing.T) {
 	t.Parallel()
 	fills := map[string]string{

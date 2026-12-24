@@ -58,6 +58,11 @@ type Config struct {
 	// Random is where crypto draws its entropy from, both the web's and the
 	// crypto module's. Nil uses the system source, which is what a program
 	// wants and a test may not.
+	//
+	// It is host code that answers with bytes and does nothing else: it must
+	// never run script or call into the runtime in any other way. The engine
+	// calls it in the middle of a built-in and promises nothing about script
+	// run from it.
 	Random io.Reader
 
 	// WindowsPaths makes the path module path.win32, as node's is on

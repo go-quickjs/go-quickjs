@@ -203,11 +203,11 @@ func (b *buffers) writable(v vm.Value) ([]byte, error) {
 // fill writes n bytes read from random into the memory of the buffer or view v,
 // from its byte from on.
 //
-// A host's reader is Go code, which may run script that detaches, transfers,
-// resizes or freezes the memory, or keep what it is handed. So it is handed
-// memory of the library's, and v's is looked up once it is done: what is gone,
-// immutable or too short by then is an error, with nothing written, and so is
-// what the reader fails with.
+// A host's reader must never run script (Config.Random), but is not trusted to
+// keep to it: script may detach, transfer, resize or freeze the memory, and the
+// reader may keep what it is handed. So it is handed memory of the library's,
+// and v's is looked up once it is done: what is gone, immutable or too short by
+// then is an error, with nothing written, and so is what the reader fails with.
 func (b *buffers) fill(v vm.Value, from, n int, random io.Reader) error {
 	if err := vm.HostChargeMemory(b.r, int64(n)); err != nil {
 		return err

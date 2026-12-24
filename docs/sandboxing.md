@@ -106,13 +106,14 @@ node's for the same seed (`node --random-seed=n`); the command-line
 equivalent is `--random-seed=n`.
 
 **A clock or a random source must never run script.** What a host gives
-`rt.SetClock` and `rt.SetRandomSource` is host code that answers with a time
-or a number and does nothing else. It must not call into the runtime in any
-way: no `Eval`, no call of a JavaScript function, no reading or setting of an
-object's properties. The engine calls it in the middle of a built-in such as
-`Date.now` or `Math.random` and promises nothing about script run from it. A
-host that wants script to decide the time or the numbers runs that script
-beforehand and has the clock or the source hand out the results.
+`rt.SetClock` and `rt.SetRandomSource`, and `stdlib` as `Config.Random`, is
+host code that answers with a time, a number or bytes and does nothing else.
+It must not call into the runtime in any way: no `Eval`, no call of a
+JavaScript function, no reading or setting of an object's properties. The
+engine calls it in the middle of a built-in such as `Date.now`, `Math.random`
+or `crypto.getRandomValues` and promises nothing about script run from it. A
+host that wants script to decide the time, the numbers or the bytes runs that
+script beforehand and has the clock or the source hand out the results.
 
 A host whose thread must not be suspended -- an event loop's, as a
 browser's main thread is -- says so with `rt.SetCanBlock(false)`:
