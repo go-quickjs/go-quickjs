@@ -1388,7 +1388,7 @@ What the work found that the architecture above does not yet place.
   `jitRegRetrySlow`), and native callers stop calling code whose own
   calls of Go cost more than its work as a callee, or that leaves too
   often (`notNative`, lifted after `jitNativeRetry<<(nativeBackoff-1)` of
-  Go's calls, `jitRegRetryNative`). Neither retry asks whether the cause
+  Go's calls, `jitRegRetryNative`, or as many declined ones). Neither retry asks whether the cause
   is still there, and each relapse doubles the wait. A verdict earned by
   calls of Go that learning has since removed would be stale; V8 keeps no
   such verdict (a feedback change re-triggers optimization; only too many

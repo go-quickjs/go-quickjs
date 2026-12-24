@@ -4168,7 +4168,7 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 	if st.calleeWork < (st.calleeGoCalls-in)*jitSSAMinWork && !e.jitRegCodeCallsNatively() {
 		s.jitNoteSlow(life, 1)
 		life.entrySlow = true
-		life.notNative, life.nativeRetry = true, 0
+		life.notNative, life.nativeRetry, life.nativeFrom = true, 0, life.slowCalls
 		s.jitBridgeWordOf(life)
 		if l != nil {
 			l.clearCode()
@@ -4182,6 +4182,15 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 // doubled each time it was found not to pay, judging it afresh: code judged
 // on its first stretches, its calls not yet decided, may pay once it has
 // learned.
+//
+// Native callers kept from the code (notNative) call it again too once the
+// calls declined since are as many as jitRegRetryNative asks of Go's: the
+// handlers make a declined call in place, where Go does not count it.
+// Counted by Go's calls alone, two functions keep each other's code out,
+// the waits doubling: one that calls the other in tail position leaves its
+// code there at each entry, for want of the other's link, and is judged slow
+// for it; its calls of the other, made in place from then on, bring the link
+// no nearer.
 func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 	life := e.life
 	if e.callee || e.code == nil {
@@ -4193,6 +4202,9 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry) {
 	}
 	st := &life.ssaStats
 	life.entrySlow, life.loopSlow = false, false
+	if life.notNative && life.slowCalls-life.nativeFrom >= jitNativeRetry<<(life.nativeBackoff-1) {
+		r.jitRegCallNatively(e)
+	}
 	r.jit.jitBridgeWordOf(life)
 	life.slowSince, life.slowBackoff = life.slowCalls, min(life.slowBackoff+1, jitNativeBackoffs)
 	st.judged = life.judgedStretches()

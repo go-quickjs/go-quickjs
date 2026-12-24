@@ -1471,6 +1471,10 @@ type jitEntry struct {
 	// code is judged by it beside the work done in its own (judgedWork).
 	// Laid last, past the fields the native handlers read (NativeLayout).
 	gaveWork uint64
+	// nativeFrom is slowCalls as it stood when notNative was last set: the
+	// calls declined since count toward native callers calling the code
+	// again, as nativeRetry's do (jitRegRetrySlow).
+	nativeFrom uint64
 	// tierChange is tierBudget as it stood when a cache of the function
 	// last changed state since the mark was taken (jitICChanged), and
 	// tierChanged says one did: the raise a moved mark asks for once the

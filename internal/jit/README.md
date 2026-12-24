@@ -2035,7 +2035,10 @@ callers call it again after `jitNativeRetry` of their calls, doubled each
 time it was found not to pay (`jitRegRetryNative`): each call a native
 caller makes of it through Go counts, whether Go enters it or not
 (`jitRegKnownCallee`, from `jitRegCallSeenOf`), as do Go's entries
-of it at its start. Compiled again, it is judged afresh: entered, and
+of it at its start; and at a retry of code judged slow at its entries the
+calls declined since native callers were kept from it are asked for the
+same number (`nativeFrom`), since the handlers make those in place, where
+Go does not count them. Compiled again, it is judged afresh: entered, and
 called natively, until the new code is found not to pay in turn
 (`jitRegCached`) -- at its loops too (`loopSlow`): judged there by the code
 before, a loop whose first code left at an inlined callee's exit at each

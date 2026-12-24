@@ -3740,7 +3740,7 @@ func (r *Runtime) jitRegUnwound(e *jitRegEntry) {
 		life.ssaStats.calleeGoCalls, life.ssaStats.calleeWork = 0, 0
 		return
 	}
-	life.notNative, life.nativeRetry = true, 0
+	life.notNative, life.nativeRetry, life.nativeFrom = true, 0, life.slowCalls
 	r.jit.jitBridgeWordOf(life)
 	l.clearCode()
 	life.nativeBackoff = min(life.nativeBackoff+1, jitNativeBackoffs)
@@ -3749,12 +3749,21 @@ func (r *Runtime) jitRegUnwound(e *jitRegEntry) {
 // jitRegRetryNative counts a call Go makes of e's code, which native
 // callers no longer call (notNative), and has them call it again after
 // jitNativeRetry such calls, doubled for each time it was found to leave
-// too often, its leaving counted afresh.
+// too often, its leaving counted afresh. The calls the interpreter makes of
+// code judged slow without coming to Go are counted apart
+// (jitRegRetrySlow).
 func (r *Runtime) jitRegRetryNative(e *jitRegEntry) {
 	life := e.life
 	if life.nativeRetry++; life.nativeRetry < jitNativeRetry<<(life.nativeBackoff-1) {
 		return
 	}
+	r.jitRegCallNatively(e)
+}
+
+// jitRegCallNatively has native callers call e's code, which they no longer
+// called (notNative), again.
+func (r *Runtime) jitRegCallNatively(e *jitRegEntry) {
+	life := e.life
 	life.notNative, life.nativeOut = false, 0
 	r.jit.jitBridgeWordOf(life)
 	// The code's age (jitRegAge) kept past the counts begun afresh.
