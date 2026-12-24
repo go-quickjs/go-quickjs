@@ -6604,6 +6604,85 @@ function stale_numbers_strings_shared(n)
     return n;
 }
 
+/* numbers alone, compared as a value and by a branch where the sites met one
+   string, one object or one BigInt, the BigInt in this runtime or in another
+   that ran the same code (shared: extra_stale_compares_elsewhere) */
+function extra_stale_compares_string(a, b, n)
+{
+    var j, s = 0, t = false;
+    for (j = 0; j < n; j++) {
+        t = a < b;
+        if (a > b)
+            s++;
+    }
+    return s + (t ? 1 : 0);
+}
+
+function extra_stale_compares_object(a, b, n)
+{
+    var j, s = 0, t = false;
+    for (j = 0; j < n; j++) {
+        t = a < b;
+        if (a > b)
+            s++;
+    }
+    return s + (t ? 1 : 0);
+}
+
+function extra_stale_compares_bigint(a, b, n)
+{
+    var j, s = 0, t = false;
+    for (j = 0; j < n; j++) {
+        t = a < b;
+        if (a > b)
+            s++;
+    }
+    return s + (t ? 1 : 0);
+}
+
+function extra_stale_compares_shared(a, b, n)
+{
+    var j, s = 0, t = false;
+    for (j = 0; j < n; j++) {
+        t = a < b;
+        if (a > b)
+            s++;
+    }
+    return s + (t ? 1 : 0);
+}
+
+function extra_stale_compares_elsewhere()
+{
+    extra_stale_compares_shared(7n, 3n, 1);
+}
+
+function stale_compares_string(n)
+{
+    extra_stale_compares_string("7", 3, 1);
+    global_res = extra_stale_compares_string(7, 3, n);
+    return n;
+}
+
+function stale_compares_object(n)
+{
+    extra_stale_compares_object({ valueOf() { return 7 } }, 3, 1);
+    global_res = extra_stale_compares_object(7, 3, n);
+    return n;
+}
+
+function stale_compares_bigint(n)
+{
+    extra_stale_compares_bigint(7n, 3n, 1);
+    global_res = extra_stale_compares_bigint(7, 3, n);
+    return n;
+}
+
+function stale_compares_bigint_shared(n)
+{
+    global_res = extra_stale_compares_shared(7, 3, n);
+    return n;
+}
+
 function stale_site_bigints(n)
 {
     var j, s = 0n, x = 2n ** 100n;

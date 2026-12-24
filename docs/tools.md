@@ -190,7 +190,9 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
   script's own;
 - numbers alone at a sum that met a string: before its code was compiled,
   in code compiled for numbers, and in another runtime that ran the same
-  code, which the driver compiles once for both;
+  code, which the driver compiles once for both; and at a comparison, as a
+  value and as a branch, that met one string, object or BigInt, or a BigInt
+  in the other runtime;
 - a closure's appends to a string it captures and the worst cases of
   growing one in place: reads between them, reads that keep the string, a
   few to a new binding;

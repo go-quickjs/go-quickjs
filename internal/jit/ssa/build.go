@@ -8803,8 +8803,8 @@ func addNumbers(args []*Value, owned, prefix bool) uint16 {
 
 // goCompare is in, a relational comparison whose guard has failed, by a
 // call of Go from native code (GoCompare): its result, a boolean.
-func (b *builder) goCompare(blk *Block, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
-	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
+func (b *builder) goCompare(blk *Block, in ir.Instruction, x, y *Value, gd *guarder) *Value {
+	call := gd.guard(OpCall, Tagged, ir.HostExit, x, y)
 	if b.f.Keeps < b.f.keepLimit() {
 		b.f.cache(call).Calls, call.Index = b.f.oneSite(CallSite{Go: GoCompare, Argc: int(in.Operator), ThisSlot: -1}), b.f.Keeps
 		b.f.Keeps++
@@ -8813,6 +8813,88 @@ func (b *builder) goCompare(blk *Block, in ir.Instruction, operand func(ir.Opera
 	r := b.f.newValue(blk, OpKept, Tagged, cell, call)
 	r.Shadow = cell
 	return r
+}
+
+// numbersFirst ends blk where the operands x and y of an operator, at a
+// site that met other values, are two numbers -- num, a NaN among them too
+// -- and where one is not, other, both of which go to cont, so that a site
+// that met another value once is no slower for the numbers after it. Each
+// operand that is no constant is tested, x first: other takes the first
+// that is no number. st is the instruction's state. It makes nothing, cont
+// nil, where an operand is a constant that is no number.
+func (b *builder) numbersFirst(blk *Block, x, y *Value, st *FrameState) (num, other, cont *Block) {
+	f := b.f
+	test := func(at *Block, v *Value) *Value {
+		is := f.newValue(at, OpTypeIs, Bool, v)
+		is.Index, is.Aux, is.State = int(ir.TypeNumber), int(ir.HostExit), st
+		st.addUse()
+		return is
+	}
+	for _, v := range [...]*Value{x, y} {
+		if v.Op == OpConst && v.Const.Kind != ir.Number {
+			return nil, nil, nil
+		}
+	}
+	if x.Op == OpConst {
+		x, y = y, x
+	}
+	if y.Op == OpConst || x == y {
+		return b.split(blk, test(blk, x), true)
+	}
+	// blk goes to second, y's test, or to other, which second goes to as
+	// well: no call is made twice.
+	second := b.blockAfter(blk)
+	num, other, cont = b.blockAfter(blk), b.blockAfter(blk), b.blockAfter(blk)
+	made := []*Block{second, num, other, cont}
+	b.placeAfter(blk, made, cont)
+	is := test(blk, x)
+	blk.Kind, blk.Control, blk.State, blk.ExitKind = BlockIf, is, nil, 0
+	is.Uses++
+	blk.Succs = f.blocksOf(second, other)
+	second.Preds, second.Backedge = f.blocksOf(blk), f.bools(1)
+	b.seal(second)
+	is = test(second, y)
+	second.Kind, second.Control = BlockIf, is
+	is.Uses++
+	second.Succs = f.blocksOf(num, other)
+	num.Kind, num.Succs, num.Preds, num.Backedge = BlockPlain, f.blocksOf(cont), f.blocksOf(second), f.bools(1)
+	other.Kind, other.Succs, other.Preds, other.Backedge = BlockPlain, f.blocksOf(cont), f.blocksOf(blk, second), f.bools(2)
+	cont.Preds, cont.Backedge = f.blocksOf(num, other), f.bools(2)
+	for _, m := range made[1:] {
+		b.seal(m)
+	}
+	if b.splits == nil {
+		b.splits = b.splitsBuf[:0]
+	}
+	b.splits = append(b.splits, made...)
+	b.next = cont
+	return num, other, cont
+}
+
+// compared is a comparison's answer, a boxed boolean, of x and y at a site
+// that met other values: of two numbers natively (numbersFirst), and by Go
+// of anything else (goCompare), the instruction's code going on past both in
+// the block it returns. A branch on it tests each answer where it is made
+// (threadBooleans).
+func (b *builder) compared(blk *Block, in ir.Instruction, x, y *Value, gd *guarder) (*Block, *Value) {
+	num, other, cont := b.numbersFirst(blk, x, y, gd.state())
+	if cont == nil {
+		return blk, b.goCompare(blk, in, x, y, gd)
+	}
+	number := func(v *Value) *Value {
+		if v.Op == OpConst {
+			c := b.f.newValue(num, OpConstF64, Float64)
+			c.Const = v.Const
+			return c
+		}
+		return b.f.newValue(num, OpNumberF64, Float64, v)
+	}
+	c := b.f.newValue(num, OpCmpF64, Bool, number(x), number(y))
+	c.Aux = int(in.Operator)
+	gd.blk = other
+	d := b.goCompare(other, in, x, y, gd)
+	gd.blk, b.next = cont, cont
+	return cont, b.f.newValue(cont, OpPhi, Tagged, b.f.newValue(num, OpBoxBool, Tagged, c), d)
 }
 
 // goArithAt reports whether in, the operator at pc of the frame being
@@ -12348,7 +12430,8 @@ func (b *builder) instruction(blk *Block, pc int) {
 			break
 		}
 		if relational(in.Operator) && b.generic(pc) && b.goCalls() {
-			b.assign(in.Dest, blk, b.goCompare(blk, in, operand, gd))
+			at, c := b.compared(blk, in, operand(in.Left), operand(in.Right), gd)
+			b.assign(in.Dest, at, c)
 			break
 		}
 		kind := ir.GuardExit
@@ -12450,7 +12533,8 @@ func (b *builder) instruction(blk *Block, pc int) {
 			c = v
 		} else if relational(in.Operator) && b.generic(pc) && b.goCalls() {
 			// Go's comparison's boolean, which native code branches on.
-			c = gd.guard(OpTruth, Bool, ir.GuardExit, b.goCompare(blk, in, operand, gd))
+			blk, c = b.compared(blk, in, operand(in.Left), operand(in.Right), gd)
+			c = gd.guard(OpTruth, Bool, ir.GuardExit, c)
 		} else {
 			kind := ir.GuardExit
 			if in.Operator == ir.Eq || in.Operator == ir.Ne || b.generic(pc) {

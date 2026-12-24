@@ -282,6 +282,10 @@ function seq(a, b) { return a === b }
 function sne(a, b) { return a !== b }
 function nle(a, b) { return !(a <= b) }
 function lti(a) { return a < 3 }
+function ltn(a, b) { return a < b }
+function seqn(a, b) { return a === b }
+function nlen(a, b) { return !(a <= b) }
+function ltb(a, b) { if (a < b) return 4; return 8 }
 function isNull(a) { return a == null }
 function notNull(a) { return a != null }
 var calls = 0;
@@ -297,6 +301,16 @@ function table() {
 			out.push(+lt(a, b), +le(a, b), +gt(a, b), +ge(a, b), +eq(a, b), +ne(a, b), +seq(a, b), +sne(a, b), +nle(a, b));
 		}
 	}
+	for (var i = 0; i < 7; i++) {
+		var a = values[i];
+		for (var j = 0; j < 7; j++) {
+			var b = values[j];
+			out.push(+ltn(a, b), +seqn(a, b), +nlen(a, b));
+		}
+	}
+	for (var i = 0; i < values.length; i++)
+		for (var j = 0; j < values.length; j++)
+			out.push(ltb(values[i], values[j]));
 	return out.join("") + ":" + calls;
 }
 function count(n, k) { var s = 0; for (var i = 0; i < n; i++) if (seq(i & 15, k)) s++; return s }
@@ -337,15 +351,51 @@ func TestJITRegComparisonValues(t *testing.T) {
 					got[k][1] = regNativeShow(r, v, err)
 				}
 			}
+			// Called from Go alone: compiled themselves, inlined nowhere.
+			for _, name := range []string{"ltn", "seqn", "nlen"} {
+				var last [2]string
+				for k, r := range rts {
+					fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+					for i := range 2000 {
+						v, err := r.Call(fn, Undefined, []Value{Float(float64(i & 7)), Float(3)})
+						last[k] += regNativeShow(r, v, err)
+					}
+				}
+				if last[0] != last[1] {
+					t.Errorf("%s of numbers differs with the JIT", name)
+				}
+			}
 			if got[0] != got[1] {
 				t.Fatalf("with the JIT %q, without %q", got[0], got[1])
 			}
 			if got[1][1] != "188" {
 				t.Errorf("count = %s, want 188", got[1][1])
 			}
-			for _, name := range []string{"lt", "seq", "nle"} {
-				if l, ok := listings[name]; ok && strings.Contains(l, " = phi ") {
-					t.Errorf("%s's boolean is a phi:\n%s", name, l)
+			// Of numbers alone, and a strict equality, whose site keeps no
+			// mark of what it met, no phi. A comparison's site that met
+			// other values has one, of the native answer of two numbers and
+			// the call's of anything else, and neither boolean's constant;
+			// a branch on such a site makes no boolean of two numbers.
+			for _, tc := range []struct {
+				name string
+				phis int
+			}{{"ltn", 0}, {"seqn", 0}, {"nlen", 0}, {"seq", 0}, {"lt", 1}, {"nle", 1}, {"ltb", 0}} {
+				l, ok := listings[tc.name]
+				if !ok {
+					if regNativeDefault {
+						t.Errorf("%s was not compiled", tc.name)
+					}
+					continue
+				}
+				// A value's phi has one of its source beside it.
+				if n := strings.Count(l, " = phi tagged "); n != tc.phis || strings.Count(l, " = phi ") != 2*n {
+					t.Errorf("%s has %d phis of values, want %d:\n%s", tc.name, n, tc.phis, l)
+				}
+				if strings.Contains(l, "const tagged [2:") {
+					t.Errorf("%s's boolean is made of its constants:\n%s", tc.name, l)
+				}
+				if tc.name == "ltb" && strings.Contains(l, " = boxb ") {
+					t.Errorf("%s branches on a boolean it makes:\n%s", tc.name, l)
 				}
 			}
 			if l := listings["count"]; strings.Contains(l, "const tagged [2:") {

@@ -235,6 +235,7 @@ var microWork = []struct {
 	{"array_fresh_pair", 1048576}, {"array_fresh_param", 2097152}, {"array_const_index", 2097152},
 	{"stale_site_strings", 1048576}, {"stale_site_objects", 524288}, {"stale_site_bigints", 262144},
 	{"stale_numbers_strings", 8388608}, {"stale_numbers_strings_late", 8388608}, {sharedSumsTest, 8388608},
+	{"stale_compares_string", 8388608}, {"stale_compares_object", 8388608}, {"stale_compares_bigint", 8388608}, {sharedComparesTest, 8388608},
 	{"relational_objects", 524288},
 	{"builtin_call_args1", 1048576}, {"builtin_call_args3", 1048576},
 	{"array_f64_read", 131072}, {"array_f64_read_up", 131072}, {"array_f64_read_down", 65536},
@@ -257,9 +258,12 @@ var microWork = []struct {
 	{"mega_late", 1048576}, {"dict_past_cap", 4194304}, {"dict_past_cap_inline", 4194304},
 }
 
-// sharedSumsTest is the test whose code another runtime has run before
-// (runMicro).
-const sharedSumsTest = "stale_numbers_strings_shared"
+// sharedSumsTest and sharedComparesTest are the tests whose code another
+// runtime has run before (runMicro).
+const (
+	sharedSumsTest     = "stale_numbers_strings_shared"
+	sharedComparesTest = "stale_compares_bigint_shared"
+)
 
 // microLoop is the driver's loop: each test of __work whose name begins with
 // one of __only -- or is one, where it ends in a $, left out -- or all of
@@ -267,11 +271,11 @@ const sharedSumsTest = "stale_numbers_strings_shared"
 // functions whether it runs as a script or as node's module. The loop is an
 // async function's, so that it can await what a test of async functions
 // returns. In the runtime runMicro has run the code first, it runs
-// extra_stale_sums_elsewhere alone.
+// extra_stale_sums_elsewhere and extra_stale_compares_elsewhere alone.
 const microLoop = `
 var __work = %s, __only = %s, __runs = %d;
 (async function () {
-	if (globalThis.__elsewhere) return extra_stale_sums_elsewhere();
+	if (globalThis.__elsewhere) return extra_stale_sums_elsewhere(), extra_stale_compares_elsewhere();
 	console.log(pad("TEST", 24) + pad_left("N", 10) + pad_left("TIME (ns)", 12));
 	for (var __i = 0; __i < __work.length; __i++) {
 		var __name = __work[__i][0], __n = __work[__i][1];
@@ -342,7 +346,7 @@ if (typeof performance === "undefined") globalThis.performance = { now: now };
 		fail(err)
 	}
 	run := func() error { return rt.Run("microbench.js", driver) }
-	if s, ok := rt.(sharingRuntime); ok && microSelected(only, sharedSumsTest) {
+	if s, ok := rt.(sharingRuntime); ok && (microSelected(only, sharedSumsTest) || microSelected(only, sharedComparesTest)) {
 		other := newRuntime(e, nil)
 		if err := other.Run("prelude.js", prelude+"globalThis.__elsewhere = true;\n"); err != nil {
 			fail(err)

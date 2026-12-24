@@ -789,7 +789,8 @@ V8's optimizer does on its BinaryOperation and CompareOperation hints:
   feedback says, below, which knows the operation's results;
 - **a string or anything else** -- an object, a symbol
   (`abi.Operands.Generic`) -- generic (`generic`), Go making what native
-  code does not, an addition by `GoAdd`, a comparison by `GoCompare`.
+  code does not, an addition by `GoAdd`, a comparison by `GoCompare` where
+  it is not of two numbers ("Two numbers first", below).
 
 When either operand of an addition is the constant empty string, a string
 operand on the other side is already the result. A boxed floating-point
@@ -9019,6 +9020,21 @@ indexed table), prototype reads, primitives' methods, appends and hole
 fills, typed arrays' reads and stores, string equality, the learning of
 a lattice byte, ToInt32 of a number past 2^63. A routine's way back is
 R14.
+
+**Two numbers first.** A relational comparison whose site met anything but
+numbers once -- a string, an object, null, or a BigInt, which another runtime
+of the same code may have met -- may meet numbers alone from then on. Native
+code compares two numbers itself there before it calls Go (ssa's
+`numbersFirst` and `compared`): each operand that is no constant is tested by
+its word against the numbers' limit, the left one first, and the first that is
+no number leads to the one call of `GoCompare`. A NaN is a number: the
+comparison answers it, false. A comparison's value is a phi of the two
+answers; a branch tests each where it is made (`threadBooleans`), so that two
+numbers make no boolean. A site of strings, objects or BigInts pays two
+instructions, or four where the left operand is a number.
+`TestJITCompareNumbersAfterOtherKinds` compares every form with the
+interpreter in each tier, and `TestJITCompareNumbersCallNoGo` counts the calls
+and the leaves: none. `==`, `!=`, `===` and `!==` keep no such mark.
 
 **Comparisons of objects.** A relational compare-and-branch whose
 operand lattice has met what is no number is a call of Go's comparison
