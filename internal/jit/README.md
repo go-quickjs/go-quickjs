@@ -9077,6 +9077,22 @@ their handlers through the **typed baseline table**
 map (`closureCode.jitBLTypedMap`). A linked module's functions are given
 it at the link (`jitBLTypedCompile`), before the optimizing tier's
 compile there.
+Its back edges spend the interrupt budget and count nothing
+(`countsEdges`): the optimizing tier compiles typed code at the link and
+asks for no count of its work.
+
+**No word of the process's is written.** Native code of any tier, the
+handlers and the routines write only what the context, the closure code or
+the template gives them, never a package variable: every runtime's threads
+would take its cache line from each other, at each turn of a loop. The
+addresses of the process's variables that code is given, to read or to
+compare with, are listed with their use in tests that fail for one more:
+`TestNativeCodeWritesNoProcessWord` (the encoding, the native contexts, the
+optimizing tier's constants on amd64; the WebAssembly engine has its own),
+`TestBaselineTemplatesShareNoAddress` and `TestAssemblyNamesNoVariable`.
+`BenchmarkTypedBaselineRuntimes` runs a loop in one runtime and in sixteen
+at once. What the instances of one WebAssembly module share is not covered:
+its baseline code counts calls in words of the module's (`TierCounter`).
 
 **Memory.** The code marks itself used at its entry from the table (the
 pc map's entry 0 is a mark before pc 0's code) and where a back edge

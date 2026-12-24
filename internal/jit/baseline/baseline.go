@@ -344,9 +344,8 @@ type Template struct {
 	// LatticeAddr its first byte's address, which the code records into.
 	Lattice     []uint8
 	LatticeAddr uintptr
-	// EdgesAddr is the address of the template's count of its back edges'
-	// work (closureCode's jitRegEdges); ICAddr its first cache entry's.
-	EdgesAddr, ICAddr uintptr
+	// ICAddr is the address of the template's first cache entry.
+	ICAddr uintptr
 	// ICSites is how many cache entries the template has.
 	ICSites int
 	// EpochsAddr is the address of the template's global sites' epochs
@@ -369,11 +368,12 @@ type Template struct {
 	// lattice, its counts, its back edges' work, its constants and its
 	// global sites' epochs -- is read through the context's closure code
 	// (Layout's CtxCC and CC offsets) as the code runs, not at the
-	// compiling template's addresses (LatticeAddr, CountsAddr, EdgesAddr,
-	// ConstsAddr and EpochsAddr, which it leaves 0). Lattice, ICKind and
-	// SiteKey are still the compiling template's: what the code makes of
-	// them is guarded, so that another template's feedback only misses.
-	// Counts, Consts and Epochs are how many every template has.
+	// compiling template's addresses (LatticeAddr, CountsAddr, ConstsAddr
+	// and EpochsAddr, which it leaves 0). Code not Shared counts no work
+	// of its back edges (countsEdges). Lattice, ICKind and SiteKey are
+	// still the compiling template's: what the code makes of them is
+	// guarded, so that another template's feedback only misses. Counts,
+	// Consts and Epochs are how many every template has.
 	Shared bool
 	// WantAt asks for the instructions' offsets in the code's own path
 	// (Stats' At).

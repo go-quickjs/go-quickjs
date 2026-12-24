@@ -29,7 +29,7 @@ func TestSetPropDictAsksRoutinesInOrder(t *testing.T) {
 	for _, kind := range []uint8{ICOwn, ICDict} {
 		tm := Template{
 			Code: code, CodeAddr: 0x6200000000, Lattice: make([]uint8, len(code)), LatticeAddr: 0x6300000000,
-			EdgesAddr: 0x6400000000, ICAddr: 0x6500000000, ICSites: 1, UsedAddr: 0x6100000000,
+			ICAddr: 0x6500000000, ICSites: 1, UsedAddr: 0x6100000000,
 			ICKinds: []uint8{kind}, SiteKeys: []uint32{77},
 		}
 		// Without stamps: the stamps are the process's, recorded for the

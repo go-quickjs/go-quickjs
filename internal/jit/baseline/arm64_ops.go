@@ -1107,19 +1107,12 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond Cond, s
 		a.BCond(cond.Invert(), skip)
 	}
 	spent, edgesEnd := a.NewLabel(), a.NewLabel()
-	if DebugX&1 == 0 {
-		if c.t.Shared {
-			// The running template's work.
-			a.Load(x5, ctx, c.l.CtxCC)
-			a.Load(x6, x5, c.l.CCEdges)
-			a.AddsImm(x6, x6, int64(target-pc-1), true)
-			a.Store(x5, c.l.CCEdges, x6)
-		} else {
-			c.lit(x5, uint64(c.t.EdgesAddr))
-			a.Load(x6, x5, 0)
-			a.AddsImm(x6, x6, int64(target-pc-1), true)
-			a.Store(x5, 0, x6)
-		}
+	if c.countsEdges() {
+		// The running template's work.
+		a.Load(x5, ctx, c.l.CtxCC)
+		a.Load(x6, x5, c.l.CCEdges)
+		a.AddsImm(x6, x6, int64(target-pc-1), true)
+		a.Store(x5, c.l.CCEdges, x6)
 		a.BCond(LE, edgesEnd)
 	}
 	a.SubsImm(bud, bud, 1, true)
@@ -1134,10 +1127,12 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond Cond, s
 func (c *Compiler) laySpent(k *coldItem) {
 	a := &c.a
 	spentPC := int(k.pc)
-	a.Bind(k.lab(0))
-	c.markUsed()
-	a.MovImm(bud, 1)
-	c.toHandler(spentPC, c.t.Code[spentPC])
+	if c.countsEdges() {
+		a.Bind(k.lab(0))
+		c.markUsed()
+		a.MovImm(bud, 1)
+		c.toHandler(spentPC, c.t.Code[spentPC])
+	}
 	a.Bind(k.lab(1))
 	c.markUsed()
 	a.AddImm(bud, bud, 1, true)

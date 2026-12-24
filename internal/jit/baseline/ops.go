@@ -418,6 +418,11 @@ type stepOp struct {
 // DebugX disables parts of the compiled code for experiments (QJS_BLX).
 var DebugX = func() int { n, _ := strconv.Atoi(os.Getenv("QJS_BLX")); return n }()
 
+// countsEdges says whether the code's back edges count their work in the
+// running template's closure code, for the tier's asks. Typed code's do
+// not: its tier-up is its module's link, and no tier reads their work.
+func (c *Compiler) countsEdges() bool { return DebugX&1 == 0 && c.t.Shared }
+
 // eqOps are the equality branches the compiler owns: loose (==) or
 // strict, the jump taken where equal (eq) or not, and whether the second
 // operand is the immediate SB.

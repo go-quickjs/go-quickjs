@@ -1038,15 +1038,10 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond bcond, 
 		c.jccNear(cond.invert().cc(), skip)
 	}
 	spent, edgesEnd := a.NewLabel(), a.NewLabel()
-	if DebugX&1 == 0 {
-		if c.t.Shared {
-			// The running template's work.
-			a.Load(R9, RDI, c.l.CtxCC)
-			a.AddMemImm(R9, c.l.CCEdges, int32(target-pc-1))
-		} else {
-			a.MovAddr(R9, uint64(c.t.EdgesAddr))
-			a.AddMemImm(R9, 0, int32(target-pc-1))
-		}
+	if c.countsEdges() {
+		// The running template's work.
+		a.Load(R9, RDI, c.l.CtxCC)
+		a.AddMemImm(R9, c.l.CCEdges, int32(target-pc-1))
 		a.Jcc(CondLE, edgesEnd)
 	}
 	a.OpImm(Sub, R11, 1, true)
@@ -1061,13 +1056,15 @@ func (c *Compiler) jumpSpent(pc int, w bytecode.RInstr, target int, cond bcond, 
 func (c *Compiler) laySpent(k *coldItem) {
 	a := &c.a
 	spentPC := int(k.pc)
-	// The template's work for back edges spent: the interrupt budget
-	// ended, as the feedback dispatcher's jumps end it, and the jump the
-	// handler's, which leaves the check to Go.
-	a.Bind(k.lab(0))
-	c.markUsed()
-	a.MovImm(R11, 1)
-	c.toHandler(spentPC, c.t.Code[spentPC])
+	if c.countsEdges() {
+		// The template's work for back edges spent: the interrupt budget
+		// ended, as the feedback dispatcher's jumps end it, and the jump
+		// the handler's, which leaves the check to Go.
+		a.Bind(k.lab(0))
+		c.markUsed()
+		a.MovImm(R11, 1)
+		c.toHandler(spentPC, c.t.Code[spentPC])
+	}
 	// The budget spent: the jump the handler's, the budget as it found
 	// it.
 	a.Bind(k.lab(1))

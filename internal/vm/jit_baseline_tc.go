@@ -522,10 +522,6 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 // slotExit, the first past the operations' (TestBaselineExitSlot).
 const blSlotExit = 256
 
-// blTypedEdges is the back-edge work typed baseline code counts down,
-// which no tier reads: typed code's tier-up is its module's link.
-var blTypedEdges int64 = math.MaxInt64 / 2
-
 // jitBLTypedCompile gives t, the typed code linked for cl, whose twin tw
 // typed call sites enter, baseline code of its own (the compiler's typed
 // mode), on the spot: cl's template's and tw's typed pc map, which the
@@ -546,13 +542,12 @@ func (r *Runtime) blTypedCompile(cl, tw *closure, t *regCode, u *blTypedUse) boo
 	t0 := clock()
 	tw.closureCode.jitBLUsed = 0
 	tm := baseline.Template{
-		Code:      t.rc.Code,
-		CodeAddr:  uintptr(t.code),
-		EdgesAddr: uintptr(unsafe.Pointer(&blTypedEdges)),
-		UsedAddr:  uintptr(unsafe.Pointer(&tw.closureCode.jitBLUsed)),
-		Typed:     true,
-		Floats:    t.rc.Floats,
-		WantAt:    blDebugDump != "",
+		Code:     t.rc.Code,
+		CodeAddr: uintptr(t.code),
+		UsedAddr: uintptr(unsafe.Pointer(&tw.closureCode.jitBLUsed)),
+		Typed:    true,
+		Floats:   t.rc.Floats,
+		WantAt:   blDebugDump != "",
 	}
 	if n := r.jitTest.blStress; n > 0 || n == 0 && blStressDefault > 0 {
 		if n == 0 {

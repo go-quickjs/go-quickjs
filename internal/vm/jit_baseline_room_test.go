@@ -124,7 +124,7 @@ func TestBaselinePieceRoom(t *testing.T) {
 		var r baseline.Room
 		tm := baseline.Template{
 			Code: code, CodeAddr: 0x6200000000, Lattice: lat, LatticeAddr: 0x6300000000,
-			EdgesAddr: 0x6400000000, ICAddr: 0x6500000000, ICSites: 8, EpochsAddr: 0x6600000000, Epochs: 8,
+			ICAddr: 0x6500000000, ICSites: 8, EpochsAddr: 0x6600000000, Epochs: 8,
 			CountsAddr: 0x6700000000, Counts: 8, ConstsAddr: 0x6800000000, Consts: 8,
 			UsedAddr: 0x6100000000, Plain: plain, Typed: typed, Floats: []float64{1.5, math.NaN()},
 			Room:    &r,
