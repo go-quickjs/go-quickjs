@@ -5905,6 +5905,10 @@ type frame struct {
 	// calls are an inlined callee's calls native code makes from its
 	// frame, by PC, each with the keep cell of its result (frameCall).
 	calls map[int]frameCall
+	// missCalls are, by PC, the generic calls past the checks of calls of
+	// several in tail position, every function they know inlined
+	// (polyThrough), made from the frame where the stack is shallow.
+	missCalls map[int]frameCall
 	// noCalls says no call of a function is made natively from the frame
 	// (frameCall): the frame of a getter or a setter, of a loop's
 	// callback, of a callee that keeps or hands on its arguments, an
@@ -6613,6 +6617,11 @@ func (b *builder) polyFits(pc int, total *inlineBudget, sites []InlineSite) bool
 // and adds the generic fallback where available, the generic call's fields
 // of the site's first function (its Generic, its environment and realm,
 // typed code's function table) kept where that function was inlined.
+//
+// A call in tail position in an inlined frame has its generic call apart
+// from the frame's calls (frame's missCalls): it is made where the stack is
+// shallow, the frame kept, where the call the frame may have at the same PC
+// is deep's, the frame left out (tailDeep).
 func (b *builder) polyThrough(pc int, allInlined bool, inlined []*frame) (through, ok bool) {
 	inlinedSite := func(c *CallSite) bool {
 		for _, fr := range inlined {
@@ -6682,6 +6691,21 @@ func (b *builder) polyThrough(pc int, allInlined bool, inlined []*frame) (throug
 		return rest, true
 	}
 	if fr := b.cur; fr != b.root {
+		if allInlined && b.p.Code[pc].Tail {
+			sites, built := []*CallSite(nil), false
+			if orig := b.nativeCalls(pc); len(orig) != 0 && orig[0].GenericMet && !fr.noCalls &&
+				!slices.ContainsFunc(orig, func(s *CallSite) bool { return !frameCallable(s) }) {
+				sites, built = buildSites(orig)
+			}
+			if built {
+				if fr.missCalls == nil {
+					fr.missCalls = b.allocFrameCallMap()
+				}
+				fr.missCalls[pc] = frameCall{sites: sites, keep: b.f.Keeps}
+				b.f.Keeps++
+			}
+			return built, true
+		}
 		fc, planned := fr.calls[pc]
 		if allInlined {
 			var orig []*CallSite
@@ -6695,7 +6719,7 @@ func (b *builder) polyThrough(pc int, allInlined bool, inlined []*frame) (throug
 			}
 		}
 		if !planned {
-			if allInlined && (fr.noCalls || !b.goCalls() || b.p.Code[pc].Tail) {
+			if allInlined && (fr.noCalls || !b.goCalls()) {
 				return false, true
 			}
 			if !b.frameCall(fr, pc) {
@@ -6846,6 +6870,9 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 			t := through(d, cont)
 			if fr.missGeneric {
 				t.Deferred = true
+				if caller != b.root && caller.missCalls[t.PC].sites != nil {
+					b.role[t.ID] |= roleMiss
+				}
 			}
 		}
 		if last {
@@ -7422,11 +7449,11 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				fr.inlined = b.allocFrameMap()
 			}
 			fr.inlined[at] = child
-			if in := &q.Code[at]; in.Tail && in.Window && (child.poly == nil || !child.through) && b.leavesOut(fr) && !b.inLoop(fr, at) && !child.site.TailDeep {
+			if in := &q.Code[at]; in.Tail && in.Window && (child.poly == nil || !child.through || child.missGeneric) && b.leavesOut(fr) && !b.inLoop(fr, at) && !child.site.TailDeep {
 				// No run made it deep: deeper, a deoptimization
 				// (tailUnmarked), not a path left out.
 				child.tailUnmarked = true
-			} else if in.Tail && in.Window && (child.poly == nil || !child.through) && b.leavesOut(fr) && !b.inLoop(fr, at) && b.frameCallTail(fr, at) {
+			} else if in.Tail && in.Window && (child.poly == nil || !child.through || child.missGeneric) && b.leavesOut(fr) && !b.inLoop(fr, at) && b.frameCallTail(fr, at) {
 				// A call in tail position: the callee inlined where the
 				// stack is shallow, where the interpreter makes the call as
 				// any call; deeper, where it gives fr up to the callee, the
@@ -7442,7 +7469,8 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				// code 13,800 times a run of every Web Tooling tool. Not
 				// one whose other functions the call makes natively past
 				// the checks (frame's through), whose call there would be
-				// taken for the deep path's.
+				// taken for the deep path's -- but where that is the
+				// generic call alone, planned apart (missCalls).
 				child.tailDeep = true
 			}
 		}
@@ -11020,18 +11048,26 @@ const (
 	// roleThrough is a bit on a block making a call of several natively
 	// past its checks of the functions it inlines (planInlined).
 	roleThrough uint8 = 1 << 7
+	// roleMiss is a bit on such a block of a call in tail position in an
+	// inlined frame, made with the frame kept (frame's missCalls).
+	roleMiss uint8 = 1 << 6
 )
 
 // roleOf is blk's role, or 0 for a block of a frame's instructions.
 func (b *builder) roleOf(blk *Block) uint8 {
 	if blk.ID < len(b.role) {
-		return b.role[blk.ID] &^ roleThrough
+		return b.role[blk.ID] &^ (roleThrough | roleMiss)
 	}
 	return 0
 }
 
 func (b *builder) isThrough(blk *Block) bool {
 	return blk.ID < len(b.role) && b.role[blk.ID]&roleThrough != 0
+}
+
+// isMiss reports whether blk makes the call of its frame's missCalls.
+func (b *builder) isMiss(blk *Block) bool {
+	return blk.ID < len(b.role) && b.role[blk.ID]&roleMiss != 0
 }
 
 func (b *builder) setThrough(blk *Block) {
@@ -14195,6 +14231,10 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.inlineCall(blk, pc, fr, gd, state)
 			break
 		}
+		if b.isMiss(blk) {
+			b.windowCall(blk, pc, in, b.cur.missCalls[pc].sites, gd)
+			break
+		}
 		if calls := b.callsAt(pc); calls != nil && in.Window {
 			b.windowCall(blk, pc, in, calls, gd)
 			break
@@ -14669,13 +14709,16 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 	if calls[0].Table != 0 {
 		calls = b.tableCall(blk, calls, b.read(a, blk))
 	}
-	if b.cur != b.root && frameCallable(calls[0]) && in.Tail && b.isThrough(blk) && len(b.madeCalls) != 0 {
+	if b.cur != b.root && frameCallable(calls[0]) && in.Tail && b.isThrough(blk) && !b.isMiss(blk) && len(b.madeCalls) != 0 {
 		// Made with its frame left out (below), of a closure the root
 		// gives a callee and does not make: made first.
 		b.leftOutMakes(blk, args, gd)
 	}
 	call := gd.guard(OpCall, Tagged, ir.HostExit, args...)
 	f.cache(call).Calls, call.Index = calls, b.callKeepAt(pc)
+	if b.isMiss(blk) {
+		call.Index = b.cur.missCalls[pc].keep
+	}
 	if !calls[0].InstanceOf && !calls[0].TypeOf && b.cur == b.root {
 		call.IC.Consumed = b.windowConsumed(pc, in)
 	}
@@ -14684,7 +14727,7 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 		// frame takes the inlined frames' slots, its callee's window past
 		// them.
 		f.InlineCallsEnd = max(f.InlineCallsEnd, fr.base+fr.p.Locals+fr.p.StackSize)
-		if in.Tail && b.isThrough(blk) {
+		if in.Tail && b.isThrough(blk) && !b.isMiss(blk) {
 			// In tail position where the stack is deep (frame's
 			// tailDeep): fr left out, as the interpreter gives it up,
 			// the call described by the state at fr's own call, whose

@@ -7255,7 +7255,13 @@ functions all inlined behind checks of the function (the builder's
 `poly`) branches on the depth before the checks, the call made natively
 with the frame left out past it (`planInlined`); one whose other
 functions the call makes natively past the checks (its `through`) is not
-left out, that call being the shallow path's. The call is described by
+left out, that call being the shallow path's -- but where that is the
+generic call alone, of a call that inlines every function it knows, which
+is planned apart from the deep path's (the frame's `missCalls`, a block of
+its own, `isMiss`): made from the frame, which stays, as a call not in tail
+position is, by Go too (`jitRegGoCallInlined`). Without it every function
+past those inlined left native code, and after 16 the call was no longer
+inlined. The call left out is described by
 the state at the frame's own call -- its caller waiting for the frame's
 answer, which is the callee's -- and its callee's level takes the
 depth the frame's would have (`mir`'s `callSkip`), so that the frames

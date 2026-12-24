@@ -909,6 +909,14 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 	op, argc, kind := w.Op(), int(w.X()), ctx.GoOp>>abi.GoOpKindShift&0xff
 	switch {
 	case op == bytecode.RCallW && kind == 0, op == bytecode.RCallMW && kind == abi.GoCallMethod, op == bytecode.RNewW && kind == abi.GoCallNew:
+	case op == bytecode.RCallWT && kind == 0, op == bytecode.RCallMWT && kind == abi.GoCallMethod:
+		// A call in tail position native code makes from the inlined frame
+		// while the stack is shallow (ssa's missCalls), as rhCallWT makes
+		// the ordinary call there: the frame's depth counts the inlined
+		// ones.
+		if r.frameDepth+len(ins) >= tailCallDepth {
+			return false
+		}
 	default:
 		return false
 	}
