@@ -241,6 +241,9 @@ func (g *gen) tryStmt(n *ast.TryStmt) {
 		g.unprotect(cat)
 		g.jump(bytecode.MakeR(bytecode.RJmp, 0, 0, 0, 0), after, false)
 		g.bind(cat.to)
+		// What the block produced before it threw is not the statement's
+		// value.
+		g.resetCompletion()
 		g.freshCatch(n.Catch, cat.reg)
 		if pat := n.Catch.Param; pat != nil {
 			if _, ok := pat.(*ast.Ident); !ok {

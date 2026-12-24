@@ -154,3 +154,10 @@ func TestJITFunctionTexts(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "function_texts", "functionTexts()")
 }
+
+// TestJITTryValue is TestTryValue in the
+// JIT's tiers.
+func TestJITTryValue(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "try_value", "tryValues()")
+}
