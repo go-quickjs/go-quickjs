@@ -942,7 +942,9 @@ type closureCode struct {
 	fwd *[fwdWays]propCache
 	// regSeen is what regCalls held as a turn's end let it go, each callee
 	// held weakly (regCallSeen), until regCallsRestored makes the entries
-	// again from it; nil when there is none.
+	// again from it; nil when there is none. A typed function's twin keeps
+	// none: its caches are its closure's, whose template keeps the record
+	// for both (regSeenOf).
 	regSeen []regCallSeen
 	// ctorInit is, for a template whose register code has an initializer's
 	// plan (regCode's initPlan), the layouts its last validated stores

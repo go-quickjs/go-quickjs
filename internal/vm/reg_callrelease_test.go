@@ -324,18 +324,11 @@ func TestRegCallsRestoredByEachCodesSites(t *testing.T) {
 				if cl == nil || cl.regTyped == nil || cl.reg == nil || cl.reg.typed {
 					t.Fatal("f has not both codes")
 				}
-				ask, other := cl, cl.regTyped.typedExt().twin
+				ask := cl
 				if twin {
-					if other == nil {
+					if ask = cl.regTyped.typedExt().twin; ask == nil {
 						t.Skip("no closure of the typed code's own without the JIT")
 					}
-					ask, other = other, ask
-				}
-				// The caches are both closures', and what the turn's end
-				// kept of them is on the one it came to first: the one
-				// asked has it here.
-				if ask.regSeen == nil && other != nil {
-					ask.regSeen, other.regSeen = other.regSeen, nil
 				}
 				own, ordinary, typed := cl.reg.rc.CallSites, 0, 0
 				got := r.regCallsRestored(ask, -1)

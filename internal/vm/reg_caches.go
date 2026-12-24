@@ -161,26 +161,37 @@ func (r *Runtime) releaseRegCalls() {
 	k := &r.weakMaps.calls
 	for _, cc := range k.held {
 		cc.regCallsHeld = false
+		// Kept where both codes of a function with typed code read it
+		// (regSeenOf): the twin's caches are its closure's.
+		h := cc.regSeenOf()
 		for i := range cc.regCalls {
 			e := &cc.regCalls[i]
 			if e.callee == nil {
 				continue
 			}
-			if len(cc.regSeen) < len(cc.regCalls) {
-				cc.regSeen = make([]regCallSeen, len(cc.regCalls))
+			if len(h.regSeen) < len(cc.regCalls) {
+				// Made longer, what it kept of other sites copied: the
+				// caches grow where typed code is linked after the
+				// ordinary code's sites were kept (asmLink), the
+				// typed code's sites past them.
+				seen := make([]regCallSeen, len(cc.regCalls))
+				copy(seen, h.regSeen)
+				h.regSeen = seen
 			}
 			// A function kept anew: what regCallsRestored left, the
-			// sites whose functions died, is restored from again.
-			cc.regSeen = cc.regSeen[:len(cc.regCalls)]
+			// sites whose functions died, is restored from again. What
+			// an earlier let-go kept of other sites, not restored since,
+			// stays with it.
+			h.regSeen = h.regSeen[:len(cc.regCalls)]
 			// The weak pointer the last let-go made, where the site called
 			// the same function since: a site that runs on calls the same
 			// one, cycle after cycle, and making one again costs Go's
 			// lookup of the object's weak handle under its lock.
-			w := cc.regSeen[i].callee
+			w := h.regSeen[i].callee
 			if w.Value() != e.callee {
 				w = weak.Make(e.callee)
 			}
-			cc.regSeen[i] = regCallSeen{callee: w, kind: e.kind &^ regCallMarks}
+			h.regSeen[i] = regCallSeen{callee: w, kind: e.kind &^ regCallMarks}
 		}
 		clear(cc.regCalls)
 	}
@@ -240,11 +251,12 @@ func (r *Runtime) releaseRegCallsAtCycle() {
 // (jitCallDied).
 func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 	calls := cl.regCalls
-	seen := cl.regSeen
+	h := cl.regSeenOf()
+	seen := h.regSeen
 	if seen == nil || len(seen) > len(calls) || i >= len(calls) || i >= 0 && calls[i].callee != nil {
 		return calls
 	}
-	cl.regSeen = nil
+	h.regSeen = nil
 	if !cl.regCallsHeld {
 		r.regCallsHold(cl.closureCode)
 	}
@@ -317,7 +329,25 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 		if len(seen) < n {
 			seen = append(seen, make([]regCallSeen, n-len(seen))...)
 		}
-		cl.regSeen = append(seen[:n], regCallSeen{})
+		h.regSeen = append(seen[:n], regCallSeen{})
 	}
 	return calls
+}
+
+// regSeenOf is the template whose regSeen keeps what a turn's end let go
+// of cc's call caches: cc, but for the twin of a function with typed code
+// (asmTwin), whose caches are its closure's, that closure's template, so
+// that both codes' compiles and the restores of either read one record,
+// whichever template the turn's end came to first -- the second finds the
+// shared caches empty and writes nothing. The two codes' sites are apart
+// in it as in the caches: the ordinary code's first, the typed code's past
+// them (regTypedCode's ownSites). The way there is the typed code's own
+// asmCl, which the typed code holds already: nothing new is kept alive.
+func (cc *closureCode) regSeenOf() *closureCode {
+	if t := cc.reg; t != nil && t.typed {
+		if x := t.typedExt(); x.twin != nil && x.twin.closureCode == cc && x.asmCl != nil {
+			return x.asmCl.closureCode
+		}
+	}
+	return cc
 }
