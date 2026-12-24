@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
@@ -14,10 +15,37 @@ import (
 
 // The package's tests' runtimes panic where a compile crashes (crash.Error,
 // jitTestConfig's crashPanics), so that a test fails on a crash a refusal
-// would have passed it by.
+// would have passed it by. A crash no check has met as the runtime is
+// released, or as the test ends, fails the test then (jitCrashesFail).
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.crashPanics = true })
+	testRuntimeMade = append(testRuntimeMade, jitCrashesFail)
 }
+
+// jitCrashesFail has tb fail, naming the first, on the crashes of r's
+// compiles as r releases its JIT, those in the background it lets go
+// uninstalled among them (JITCrashesAtEnd), or as tb ends, where r is not
+// released. A test that crashes compiles on purpose takes them back once it
+// has looked at them (jitCrashesTaken).
+func jitCrashesFail(tb testing.TB, r *Runtime) {
+	ask := func(r *Runtime) {
+		r.jitTest.crashPanics = false // told here, not panicked with
+		if n, list := r.JITCrashesAtEnd(); n != 0 {
+			tb.Errorf("the JIT's compilers crashed %d times, first the %s compiling %s: %s\n%s", n, list[0].Tier, list[0].Name, list[0].Message, list[0].Stack)
+			jitCrashesTaken(r)
+		}
+	}
+	r.test.releasing = ask
+	w := weak.Make(r)
+	tb.Cleanup(func() {
+		if r := w.Value(); r != nil {
+			ask(r)
+		}
+	})
+}
+
+// jitCrashesTaken has r forget the crashes it noted, made on purpose.
+func jitCrashesTaken(r *Runtime) { r.jit.crashes, r.jit.crashList = 0, nil }
 
 // TestJITNoteCrash: a compile's error that is a crash is counted and
 // described, once for its function, tier and message, a refusal's is not; and in a runtime with crashPanics the
@@ -64,6 +92,7 @@ func TestJITNoteCrash(t *testing.T) {
 			t.Errorf("panicked with %v", v)
 		}
 	}()
+	defer jitCrashesTaken(r)
 	r.jitNoteCrash("optimizing", fn, crashed)
 	t.Error("a crash did not panic")
 }
@@ -90,6 +119,7 @@ func jitSiteCrashForTest(t *testing.T, site int, optimize bool, fn string, mk fu
 				}
 			})
 			r := mk(t)
+			defer jitCrashesTaken(r)
 			if panics {
 				defer func() {
 					v := recover()
@@ -222,8 +252,10 @@ func TestJITCrashInBackgroundNoted(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	noted := func(t *testing.T, n int, list []JITCrash, tier, name string) {
+	noted := func(t *testing.T, r *Runtime, n int, list []JITCrash, tier, name string) {
 		t.Helper()
+		r.jit.abandonJobs()
+		jitCrashesTaken(r)
 		if n != 1 || len(list) != 1 || list[0].Tier != tier || list[0].Name != name || !strings.Contains(list[0].Message, "a test's") {
 			t.Fatalf("%d crashes, %+v; want one of the %s tier's, of %q", n, list, tier, name)
 		}
@@ -252,7 +284,7 @@ func TestJITCrashInBackgroundNoted(t *testing.T) {
 				t.Fatalf("%d compiles thrown away, want 1", r.jit.bgDiscarded)
 			}
 			n, list := r.JITCrashes()
-			noted(t, n, list, "optimizing", "sum")
+			noted(t, r, n, list, "optimizing", "sum")
 		})
 	}
 	t.Run("not installed", func(t *testing.T) {
@@ -271,7 +303,7 @@ func TestJITCrashInBackgroundNoted(t *testing.T) {
 		}
 		close(goOn)
 		n, list := r.JITCrashesAtEnd()
-		noted(t, n, list, "optimizing", "sum")
+		noted(t, r, n, list, "optimizing", "sum")
 	})
 	t.Run("baseline not installed", func(t *testing.T) {
 		t.Parallel()
@@ -281,6 +313,46 @@ func TestJITCrashInBackgroundNoted(t *testing.T) {
 		close(j.done)
 		r.jit.blJobs = append(r.jit.blJobs, j)
 		n, list := r.JITCrashesAtEnd()
-		noted(t, n, list, "baseline", "")
+		noted(t, r, n, list, "baseline", "")
 	})
+}
+
+// errorsForTest is a test whose errors are kept, not its failure.
+type errorsForTest struct {
+	testing.TB
+	errs []string
+}
+
+func (e *errorsForTest) Errorf(format string, args ...any) {
+	e.errs = append(e.errs, fmt.Sprintf(format, args...))
+}
+
+// A runtime released before a compile's install fails its test where the
+// worker crashed, the function named (jitCrashesFail). Outside a test the
+// release waits for no worker, which gives back what it holds itself.
+func TestJITReleasedWhileCompiling(t *testing.T) {
+	t.Parallel()
+	for _, asked := range []bool{true, false} {
+		r := jitBackgroundForTest(t, 100)
+		e := &errorsForTest{TB: t}
+		jitCrashesFail(e, r)
+		j := jitRegJobForTest(t, r, jitGlobalClosureForTest(r, "sum"))
+		begun, goOn := make(chan struct{}), make(chan struct{})
+		j.replayHook = func(*jitRegJob) { close(begun); <-goOn; panic("a test's") }
+		r.jitRegSubmit(j)
+		<-begun
+		if asked {
+			close(goOn)
+		} else {
+			r.test.releasing = nil
+		}
+		r.ReleaseClosed()
+		if !asked {
+			close(goOn)
+		}
+		<-j.done
+		if asked != (len(e.errs) == 1 && strings.Contains(e.errs[0], "optimizing compiling sum: a test's")) || asked != (j.state.Load() == jitJobDone) || j.w != nil {
+			t.Fatalf("asked %v: errors %q, state %d, workspace held %v", asked, e.errs, j.state.Load(), j.w != nil)
+		}
+	}
 }

@@ -3224,6 +3224,9 @@ func (r *Runtime) releaseJIT() {
 	if r.jit == nil {
 		return
 	}
+	if t := r.test; t != nil && t.releasing != nil {
+		t.releasing(r)
+	}
 	r.jit.abandonJobs()
 	r.jit.dropRegCode()
 	// The baseline code, whose chunks are unmapped (or kept as the

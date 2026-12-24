@@ -113,6 +113,9 @@ type testConfig struct {
 	// released, if set, is given the stack ReleaseClosed gives back, as
 	// the pool takes it: cleared, before another runtime may take it.
 	released func(stack []Value)
+	// releasing, if set, is called as the runtime releases its JIT, before
+	// its compiles in the background are let go.
+	releasing func(*Runtime)
 }
 
 // testSwitch is a switch of testConfig: the process's default, or on or

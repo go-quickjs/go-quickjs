@@ -28,6 +28,7 @@ func jitFinishCrashNoted(t *testing.T, r *Runtime) {
 	if n, list := r.JITCrashes(); n != 1 || len(list) != 1 || !strings.Contains(list[0].Message, "a crash of the snapshot's derivations") {
 		t.Fatalf("crashes %d, %+v; want the derivations' noted once", n, list)
 	}
+	jitCrashesTaken(r)
 }
 
 // A crash of the derivations a dropped compile's lowering runs on the
@@ -112,6 +113,7 @@ func TestJITMissedFinishCrash(t *testing.T) {
 	if gathered != 1 || derived != 1 || n != 2 || len(list) != 2 || !strings.Contains(list[1].Message, "a crash of the snapshot's derivations") {
 		t.Fatalf("gathers crashed %d, derivations %d; crashes %d, %+v: want one of each, noted", gathered, derived, n, list)
 	}
+	jitCrashesTaken(r)
 	cl := jitGlobalClosureForTest(r, "work")
 	if !jitHasCodeOfForTest(r, cl) {
 		t.Fatalf("work has no code once its finish crashed: %s", jitBackgroundStateForTest(r, cl))

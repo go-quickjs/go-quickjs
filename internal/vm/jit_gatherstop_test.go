@@ -168,6 +168,7 @@ func TestJITGatherStopped(t *testing.T) {
 							return
 						}
 						n, list := r.JITCrashes()
+						jitCrashesTaken(r)
 						if n == 0 || n != withProgram+without || len(list) == 0 || !strings.Contains(list[0].Message, "a crash of the gather") {
 							t.Fatalf("crashes %d (%d with the program, %d without), %+v; want each noted", n, withProgram, without, list)
 						}

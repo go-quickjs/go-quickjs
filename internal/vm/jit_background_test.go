@@ -169,8 +169,7 @@ func TestJITBackgroundClose(t *testing.T) {
 // backend's, not the end of the process; the code it would have replaced
 // runs on.
 func TestJITBackgroundWorkerPanic(t *testing.T) {
-	// Serial: the process's compile workers, which the job is handed to,
-	// and their count of panics (jitWorkerPanics), which it takes back.
+	t.Parallel()
 	// A crash on purpose, ended in a refusal as outside a test, not
 	// panicked with (jitTestConfig's crashPanics).
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.crashPanics = false })
@@ -199,7 +198,7 @@ func TestJITBackgroundWorkerPanic(t *testing.T) {
 		t.Errorf("crashes %d, %+v; want one, sum's, with its message and stack", n, list)
 	}
 	r.jit.backendPanics = 0
-	jitWorkerPanics.Add(-1)
+	jitCrashesTaken(r)
 	jitCallForTest(t, r, `sum(100)`, 4950)
 }
 

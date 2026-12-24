@@ -438,7 +438,6 @@ func (j *jitRegJob) workRecovering() {
 			} else {
 				j.err = crash.Of(v)
 			}
-			jitWorkerPanics.Add(1)
 		}
 	}()
 	if j.w == nil {

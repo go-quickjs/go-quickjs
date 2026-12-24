@@ -5,7 +5,6 @@ package vm
 import (
 	"runtime"
 	"sync"
-	"sync/atomic"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
@@ -194,8 +193,3 @@ func (p *jitWorkerPool) next() jitTask {
 	p.queue = p.queue[:len(p.queue)-1]
 	return j
 }
-
-// jitWorkerPanics counts the panics the process's workers made refusals
-// of, whatever runtime's: one whose runtime never installs it is counted
-// too, which the tests look for (TestMain).
-var jitWorkerPanics atomic.Int64
