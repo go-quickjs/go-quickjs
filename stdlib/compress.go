@@ -43,6 +43,9 @@ func Compression(rt *quickjs.Runtime) error {
 		return err
 	}
 
+	if err := setBuffers(rt, host); err != nil {
+		return err
+	}
 	api, err := evalWithHost(rt, "<compress>", compressJS, host)
 	if err != nil {
 		return err
@@ -101,7 +104,7 @@ func readerFor(format string, in io.Reader) (io.ReadCloser, error) {
 }
 
 func (c *compressHost) deflate(format string, data quickjs.Value) (quickjs.Value, error) {
-	b, ok := data.Bytes()
+	b, ok := bytesOf(data)
 	if !ok {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",
 			"the data must be a typed array or an ArrayBuffer"))
@@ -124,7 +127,7 @@ func (c *compressHost) deflate(format string, data quickjs.Value) (quickjs.Value
 // of the class class, a TypeError for a DecompressionStream; so, with whole,
 // do bytes past its end, which zlib's functions leave.
 func (c *compressHost) inflate(format string, data quickjs.Value, class string, whole bool) (quickjs.Value, error) {
-	b, ok := data.Bytes()
+	b, ok := bytesOf(data)
 	if !ok {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",
 			"the data must be a typed array or an ArrayBuffer"))
@@ -184,7 +187,7 @@ func (c *compressHost) packer(format string) (quickjs.Value, error) {
 				return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",
 					"this compressor has already finished"))
 			}
-			b, ok := data.Bytes()
+			b, ok := bytesOf(data)
 			if !ok {
 				return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",
 					"a compression stream takes bytes"))
@@ -215,21 +218,16 @@ func (c *compressHost) packer(format string) (quickjs.Value, error) {
 const compressJS = `(function (host) {
   "use strict";
 
-  // An ArrayBuffer's own getter says whether a value is one, whatever realm
-  // it is of, where instanceof knows only this realm's.
-  const lengthOf = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
-  const isArrayBuffer = (v) => {
-    try { lengthOf.call(v); return true; } catch { return false; }
-  };
-
   const asBytes = (chunk) => {
-    if (chunk instanceof Uint8Array) return chunk;
-    if (ArrayBuffer.isView(chunk)) {
-      return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-    }
-    if (typeof chunk === "string") return new TextEncoder().encode(chunk);
-    if (isArrayBuffer(chunk)) return new Uint8Array(chunk);
-    throw new TypeError("a compression stream takes bytes");
+    const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : host.heldBytes(chunk);
+    if (!bytes) throw new TypeError("a compression stream takes bytes");
+    return bytes;
+  };
+  // A stream takes no shared memory, as the standard has it; the functions of
+  // zlib do.
+  const chunkBytes = (chunk) => {
+    if (host.bufferShared(chunk)) throw new TypeError("a compression stream takes no shared memory");
+    return asBytes(chunk);
   };
 
   // A compressor is fed as the data arrives, so a stream through it never
@@ -240,7 +238,7 @@ const compressJS = `(function (host) {
       const packer = host.packer(String(format));
       const inner = new TransformStream({
         transform(chunk, controller) {
-          const out = packer.write(asBytes(chunk));
+          const out = packer.write(chunkBytes(chunk));
           if (out.length > 0) controller.enqueue(out);
         },
         flush(controller) {
@@ -261,7 +259,7 @@ const compressJS = `(function (host) {
       const name = String(format);
       const chunks = [];
       const inner = new TransformStream({
-        transform(chunk) { chunks.push(asBytes(chunk)); },
+        transform(chunk) { chunks.push(chunkBytes(chunk)); },
         flush(controller) {
           let total = 0;
           for (const c of chunks) total += c.length;

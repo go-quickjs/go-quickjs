@@ -14,6 +14,7 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/wsproto"
 )
 
@@ -340,12 +341,20 @@ func (s *servers) handle(dispatch quickjs.Value, ex *exchange) {
 		ex.answer <- &reply{err: err}
 		return
 	}
+	// The body is the script's from here on: nothing else has its memory.
+	r := hostaccess.VM(s.rt)
+	bytes, err := r.NewTypedArrayOf("Uint8Array", r.NewArrayBufferOf(ex.body, false, false))
+	if err != nil {
+		ex.answer <- &reply{err: err}
+		return
+	}
+	body := hostaccess.Wrap(s.rt, bytes)
 	req := s.rt.NewObject()
 	if err := errors.Join(
 		req.Set("method", ex.method),
 		req.Set("url", ex.url),
 		req.Set("headers", headers),
-		req.Set("body", s.rt.NewBytes(ex.body)),
+		req.Set("body", body),
 	); err != nil {
 		ex.answer <- &reply{err: err}
 		return
@@ -369,7 +378,7 @@ func (s *servers) handle(dispatch quickjs.Value, ex *exchange) {
 	if err := errors.Join(
 		sink.Set("push", func(chunk quickjs.Value) *quickjs.Promise {
 			p := s.rt.NewPromise()
-			b, ok := chunk.Bytes()
+			b, ok := bytesOf(chunk)
 			if !ok {
 				p.RejectError(errors.New("a response body is made of bytes"))
 				return p
@@ -494,7 +503,7 @@ func (s *servers) readReply(res quickjs.Value) *reply {
 		return out
 	}
 	if body, err := res.Get("body"); err == nil && !body.IsNullish() {
-		if b, ok := body.Bytes(); ok {
+		if b, ok := bytesOf(body); ok {
 			out.body = append([]byte(nil), b...)
 		} else {
 			out.body = []byte(body.String())
@@ -587,7 +596,7 @@ const serveJS = `(function (host) {
           done({
             status: response.status,
             headers,
-            body: new Uint8Array(await response.arrayBuffer()),
+            body: await response.bytes(),
           });
         } catch (e) {
           if (typeof options.onError === "function") {
@@ -597,7 +606,7 @@ const serveJS = `(function (host) {
                 done({
                   status: response.status,
                   headers: [...response.headers].map(([k, v]) => [k, v]),
-                  body: new Uint8Array(await response.arrayBuffer()),
+                  body: await response.bytes(),
                 });
                 return;
               }

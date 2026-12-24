@@ -181,7 +181,7 @@ func (w *fileWriter) write(chunk quickjs.Value) *quickjs.Promise {
 		p.RejectError(errors.New("this file has already been closed"))
 		return p
 	}
-	b, ok := chunk.Bytes()
+	b, ok := bytesOf(chunk)
 	if !ok {
 		b = []byte(chunk.String())
 	}

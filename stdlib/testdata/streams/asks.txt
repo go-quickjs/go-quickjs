@@ -1,0 +1,178 @@
+a buffer, isArrayBuffer: true
+a buffer, isTypedArray: false
+a buffer, Buffer.from: 6162636465666768696a6b6c6d6e6f70
+a buffer, Buffer.from of a part: 6263
+a buffer, Buffer.byteLength: 16
+a buffer, decode: abcdefghijklmnop
+another realm's, a buffer, isArrayBuffer: true
+another realm's, a buffer, isTypedArray: false
+another realm's, a buffer, Buffer.from: 6162636465666768696a6b6c6d6e6f70
+another realm's, a buffer, Buffer.from of a part: 6263
+another realm's, a buffer, Buffer.byteLength: 16
+another realm's, a buffer, decode: abcdefghijklmnop
+bytes, isArrayBuffer: false
+bytes, isTypedArray: true
+bytes, Buffer.from: 626364
+bytes, Buffer.from of a part: -
+bytes, Buffer.byteLength: 3
+bytes, decode: bcd
+another realm's, bytes, isArrayBuffer: false
+another realm's, bytes, isTypedArray: true
+another realm's, bytes, Buffer.from: 626364
+another realm's, bytes, Buffer.from of a part: -
+another realm's, bytes, Buffer.byteLength: 3
+another realm's, bytes, decode: bcd
+words, isArrayBuffer: false
+words, isTypedArray: true
+words, Buffer.from: 636567
+words, Buffer.from of a part: -
+words, Buffer.byteLength: 6
+words, decode: cdefgh
+another realm's, words, isArrayBuffer: false
+another realm's, words, isTypedArray: true
+another realm's, words, Buffer.from: 636567
+another realm's, words, Buffer.from of a part: -
+another realm's, words, Buffer.byteLength: 6
+another realm's, words, decode: cdefgh
+big words, isArrayBuffer: false
+big words, isTypedArray: true
+big words, Buffer.from: refused
+big words, Buffer.from of a part: -
+big words, Buffer.byteLength: 8
+big words, decode: ijklmnop
+another realm's, big words, isArrayBuffer: false
+another realm's, big words, isTypedArray: true
+another realm's, big words, Buffer.from: refused
+another realm's, big words, Buffer.from of a part: -
+another realm's, big words, Buffer.byteLength: 8
+another realm's, big words, decode: ijklmnop
+floats, isArrayBuffer: false
+floats, isTypedArray: true
+floats, Buffer.from: 00
+floats, Buffer.from of a part: -
+floats, Buffer.byteLength: 8
+floats, decode: ijklmnop
+another realm's, floats, isArrayBuffer: false
+another realm's, floats, isTypedArray: true
+another realm's, floats, Buffer.from: 00
+another realm's, floats, Buffer.from of a part: -
+another realm's, floats, Buffer.byteLength: 8
+another realm's, floats, decode: ijklmnop
+halves, isArrayBuffer: false
+halves, isTypedArray: true
+halves, Buffer.from: d2acb478
+halves, Buffer.from of a part: -
+halves, Buffer.byteLength: 8
+halves, decode: ijklmnop
+another realm's, halves, isArrayBuffer: false
+another realm's, halves, isTypedArray: true
+another realm's, halves, Buffer.from: d2acb478
+another realm's, halves, Buffer.from of a part: -
+another realm's, halves, Buffer.byteLength: 8
+another realm's, halves, decode: ijklmnop
+a view, isArrayBuffer: false
+a view, isTypedArray: false
+a view, Buffer.from: nothing
+a view, Buffer.from of a part: -
+a view, Buffer.byteLength: 3
+a view, decode: bcd
+another realm's, a view, isArrayBuffer: false
+another realm's, a view, isTypedArray: false
+another realm's, a view, Buffer.from: nothing
+another realm's, a view, Buffer.from of a part: -
+another realm's, a view, Buffer.byteLength: 3
+another realm's, a view, decode: bcd
+a shared buffer, isArrayBuffer: false
+a shared buffer, isTypedArray: false
+a shared buffer, Buffer.from: 6162636465666768696a6b6c6d6e6f70
+a shared buffer, Buffer.from of a part: 6263
+a shared buffer, Buffer.byteLength: 16
+a shared buffer, decode: abcdefghijklmnop
+another realm's, a shared buffer, isArrayBuffer: false
+another realm's, a shared buffer, isTypedArray: false
+another realm's, a shared buffer, Buffer.from: 6162636465666768696a6b6c6d6e6f70
+another realm's, a shared buffer, Buffer.from of a part: 6263
+another realm's, a shared buffer, Buffer.byteLength: 16
+another realm's, a shared buffer, decode: abcdefghijklmnop
+shared bytes, isArrayBuffer: false
+shared bytes, isTypedArray: true
+shared bytes, Buffer.from: 626364
+shared bytes, Buffer.from of a part: -
+shared bytes, Buffer.byteLength: 3
+shared bytes, decode: bcd
+another realm's, shared bytes, isArrayBuffer: false
+another realm's, shared bytes, isTypedArray: true
+another realm's, shared bytes, Buffer.from: 626364
+another realm's, shared bytes, Buffer.from of a part: -
+another realm's, shared bytes, Buffer.byteLength: 3
+another realm's, shared bytes, decode: bcd
+a shared view, isArrayBuffer: false
+a shared view, isTypedArray: false
+a shared view, Buffer.from: nothing
+a shared view, Buffer.from of a part: -
+a shared view, Buffer.byteLength: 3
+a shared view, decode: bcd
+another realm's, a shared view, isArrayBuffer: false
+another realm's, a shared view, isTypedArray: false
+another realm's, a shared view, Buffer.from: nothing
+another realm's, a shared view, Buffer.from of a part: -
+another realm's, a shared view, Buffer.byteLength: 3
+another realm's, a shared view, decode: bcd
+a class's bytes, isArrayBuffer: false
+a class's bytes, isTypedArray: true
+a class's bytes, Buffer.from of a part: -
+a class's bytes, decode: bcd
+another realm's, a class's bytes, isArrayBuffer: false
+another realm's, a class's bytes, isTypedArray: true
+another realm's, a class's bytes, Buffer.from of a part: -
+another realm's, a class's bytes, decode: bcd
+a detached buffer's, bytes, decode: nothing
+a detached buffer's, a view, decode: nothing
+buffer and buffer: true true, false false, false false
+buffer and view: false false, false false, false false
+buffer and part: false false, false false, false false
+buffer and shared: false false, false false, false false
+buffer and bytes: false false, false false, false false
+view and buffer: false false, false false, false false
+view and view: true true, false false, false false
+view and part: true true, false false, false false
+view and shared: false false, false false, false false
+view and bytes: false false, false false, false false
+part and buffer: false false, false false, false false
+part and view: true true, false false, false false
+part and part: true true, false false, false false
+part and shared: false false, false false, false false
+part and bytes: false false, false false, false false
+shared and buffer: false false, false false, false false
+shared and view: false false, false false, false false
+shared and part: false false, false false, false false
+shared and shared: true true, false false, false false
+shared and bytes: false false, false false, false false
+bytes and buffer: false false, false false, false false
+bytes and view: false false, false false, false false
+bytes and part: false false, false false, false false
+bytes and shared: false false, false false, false false
+bytes and bytes: true true, false false, false false
+deep, detached, empty: TypeError TypeError
+deep, empty, detached: TypeError TypeError
+deep, detached, detached: TypeError TypeError
+deep, detached, four: false AssertionError
+deep, four, detached: false AssertionError
+deep, detached view, empty: TypeError TypeError
+deep, empty view, detached: TypeError TypeError
+deep, detached view, four: TypeError TypeError
+deep, four, detached view: TypeError TypeError
+deep, detached bytes, empty: true equal
+deep, detached bytes, detached: true equal
+deep, shared, shared: true equal
+deep, shared, others: false AssertionError
+deep, shared, longer: false AssertionError
+deep, shared, none: true equal
+deep, shared, not: false AssertionError
+deep, views, of shared: true equal
+deep, a view with a property: false AssertionError
+deep, views with a property: true equal
+written to afterwards, bytes: ab ab
+written to afterwards, a buffer: ab ab
+written to afterwards, a view: ab ab
+with a property: false

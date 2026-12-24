@@ -29,6 +29,9 @@ func nodeModules(rt *quickjs.Runtime) (quickjs.Value, error) {
 	}); err != nil {
 		return quickjs.Value{}, err
 	}
+	if err := setBuffers(rt, host); err != nil {
+		return quickjs.Value{}, err
+	}
 	api, err := evalWithHost(rt, "<node>", nodeJS, host)
 	if err != nil {
 		return quickjs.Value{}, err
@@ -305,8 +308,8 @@ const nodeJS = `(function (host) {
     isMap: v => Object.prototype.toString.call(v) === "[object Map]",
     isSet: v => Object.prototype.toString.call(v) === "[object Set]",
     isPromise: v => Object.prototype.toString.call(v) === "[object Promise]",
-    isTypedArray: v => ArrayBuffer.isView(v) && !(v instanceof DataView),
-    isArrayBuffer: v => v instanceof ArrayBuffer,
+    isTypedArray: v => ArrayBuffer.isView(v) && host.bufferKind(v) !== "DataView",
+    isArrayBuffer: v => host.bufferKind(v) === "ArrayBuffer",
     isNativeError: v => v instanceof Error,
   };
 
@@ -383,7 +386,12 @@ const nodeJS = `(function (host) {
         return true;
       }
     }
-    if (ArrayBuffer.isView(a) || Array.isArray(a)) {
+    const kind = host.bufferKind(a);
+    if (kind !== host.bufferKind(b)) return false;
+    if (kind === "ArrayBuffer" || kind === "SharedArrayBuffer" || kind === "DataView") {
+      // Neither shows its bytes as properties.
+      if (!host.sameBytes(a, b)) return false;
+    } else if (ArrayBuffer.isView(a) || Array.isArray(a)) {
       if (a.length !== b.length) return false;
       for (let i = 0; i < a.length; i++) {
         if (!deepEqual(a[i], b[i], strict, seen)) return false;
@@ -504,16 +512,16 @@ const nodeJS = `(function (host) {
     static allocUnsafe(size) { return new Buffer(size); }
     static from(value, encodingOrOffset, length) {
       if (typeof value === "string") return fromString(value, encodingOrOffset || "utf8");
-      if (value instanceof ArrayBuffer) {
+      if (ArrayBuffer.isView(value) || Array.isArray(value)) {
+        const out = new Buffer(value.length);
+        out.set(value);
+        return out;
+      }
+      if (host.bufferKind(value)) {
         const view = new Uint8Array(value, encodingOrOffset || 0,
           length === undefined ? undefined : length);
         const out = new Buffer(view.length);
         out.set(view);
-        return out;
-      }
-      if (ArrayBuffer.isView(value) || Array.isArray(value)) {
-        const out = new Buffer(value.length);
-        out.set(value);
         return out;
       }
       throw new TypeError("Buffer.from needs a string, an array or a buffer");
@@ -536,7 +544,7 @@ const nodeJS = `(function (host) {
     }
     static isBuffer(v) { return v instanceof Buffer; }
     static byteLength(value, encoding = "utf8") {
-      if (typeof value !== "string") return value.length;
+      if (typeof value !== "string") return host.bufferKind(value) ? value.byteLength : value.length;
       return fromString(value, encoding).length;
     }
     toString(encoding = "utf8", start = 0, end = this.length) {

@@ -257,6 +257,14 @@ func TestFilesSync(t *testing.T) {
 			console.log(fs.existsSync("/copy.txt"))
 			fs.rmSync("/sub", {recursive: true})
 			console.log(fs.readdirSync("/"))
+
+			// A view's bytes, and none where its buffer is gone.
+			const b = new Uint8Array([97, 98, 99, 100]).buffer, view = new DataView(b, 1, 2)
+			fs.writeFileSync("/renamed.txt", view)
+			console.log(fs.readFileSync("/renamed.txt", "utf8"))
+			b.transfer()
+			fs.writeFileSync("/renamed.txt", view)
+			console.log(fs.statSync("/renamed.txt").size)
 		})
 	`)
 	want := strings.Join([]string{
@@ -270,6 +278,8 @@ func TestFilesSync(t *testing.T) {
 		"true",
 		"false",
 		"[ 'renamed.txt' ]",
+		"bc",
+		"0",
 	}, "\n")
 	if out != want {
 		t.Errorf("fs output =\n%s\nwant\n%s", out, want)
@@ -1914,6 +1924,47 @@ func TestStreamCodecs(t *testing.T) {
 func TestResponseBody(t *testing.T) {
 	t.Parallel()
 	streamRows(t, "body")
+}
+
+// TestBufferBytes runs testdata/streams/buffers.js: whether a Blob, a File, a
+// body, a compression stream and zlib take the bytes of a buffer or a view, of
+// this realm or of another, of shared memory, or detached. The answers in
+// buffers.txt are Node's.
+func TestBufferBytes(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "buffers")
+}
+
+// TestBufferAsks runs testdata/streams/asks.js: what Buffer, util.types, the
+// decoder and the deep comparisons make of a buffer or a view of this
+// realm, of another, or of a class that overrides what it says of itself. The
+// answers in asks.txt are Node's.
+func TestBufferAsks(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "asks")
+}
+
+// TestConsoleBuffers pins how the console prints a buffer and a view: the same
+// whatever realm it is of.
+func TestConsoleBuffers(t *testing.T) {
+	t.Parallel()
+	out, errOut := run(t, stdlib.Config{}, `
+		import("node:vm").then(({runInNewContext}) => {
+			for (const src of ["new ArrayBuffer(4)", "new SharedArrayBuffer(4)", "new DataView(new ArrayBuffer(4))", "new Uint16Array([1, 2])", "[new ArrayBuffer(2)]"]) {
+				console.log((0, eval)(src), runInNewContext(src))
+			}
+		})
+	`)
+	want := strings.Join([]string{
+		"ArrayBuffer { byteLength: 4 } ArrayBuffer { byteLength: 4 }",
+		"SharedArrayBuffer { byteLength: 4 } SharedArrayBuffer { byteLength: 4 }",
+		"DataView {} DataView {}",
+		"Uint16Array(2) [ 1, 2 ] Uint16Array(2) [ 1, 2 ]",
+		"[ ArrayBuffer { byteLength: 2 } ] [ ArrayBuffer { byteLength: 2 } ]",
+	}, "\n")
+	if out != want || errOut != "" {
+		t.Errorf("console output =\n%s\nwant\n%s\n%s", out, want, errOut)
+	}
 }
 
 // streamRows holds the rows the script name of testdata/streams prints to

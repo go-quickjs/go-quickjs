@@ -1,6 +1,7 @@
 package stdlib
 
 import (
+	"bytes"
 	"io"
 	"strings"
 
@@ -15,14 +16,15 @@ import (
 type buffers struct {
 	r *vm.Runtime
 	// typedTag is the getter that names a typed array's class,
-	// %TypedArray%.prototype's own.
-	typedTag vm.Value
+	// %TypedArray%.prototype's own, and typedBuffer and viewBuffer those of a
+	// typed array's and a DataView's buffer.
+	typedTag, typedBuffer, viewBuffer vm.Value
 	// host is what a script of the library's asks with; see setBuffers.
 	host map[string]any
 }
 
 // buffersOf is rt's buffers, made as the first of the library that asks is
-// installed, when no script has been at the getter, and kept on ArrayBuffer
+// installed, when no script has been at the getters, and kept on ArrayBuffer
 // where none sees them.
 func buffersOf(rt *quickjs.Runtime) (*buffers, error) {
 	r := hostaccess.VM(rt)
@@ -42,30 +44,40 @@ func buffersOf(rt *quickjs.Runtime) (*buffers, error) {
 		return b, nil
 	}
 	reflect := get(global, "Reflect")
-	describe, tag := get(reflect, "getOwnPropertyDescriptor"), get(get(global, "Symbol"), "toStringTag")
-	if err != nil {
-		return nil, err
+	describe := get(reflect, "getOwnPropertyDescriptor")
+	getter := func(proto, key vm.Value) vm.Value {
+		if err != nil {
+			return key
+		}
+		var d vm.Value
+		if d, err = r.Call(describe, reflect, []vm.Value{proto, key}); err != nil {
+			return key
+		}
+		return get(d, "get")
 	}
-	typed := r.NewUint8ArrayOf(nil).Object().Proto().Proto()
-	desc, err := r.Call(describe, reflect, []vm.Value{vm.Obj(typed), tag})
-	if err != nil {
-		return nil, err
+	typed := vm.Obj(r.NewUint8ArrayOf(nil).Object().Proto().Proto())
+	buffer := vm.Str(vm.NewString("buffer"))
+	b := &buffers{
+		r:           r,
+		typedTag:    getter(typed, get(get(global, "Symbol"), "toStringTag")),
+		typedBuffer: getter(typed, buffer),
+		viewBuffer:  getter(get(get(global, "DataView"), "prototype"), buffer),
 	}
-	b := &buffers{r: r, typedTag: get(desc, "get")}
 	ask := func(f func(v vm.Value) (vm.Value, error)) any {
 		return hostaccess.Wrap(rt, r.NewFunction("", 1, func(_ *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error) {
 			return f(args[0])
 		}))
 	}
-	b.host = map[string]any{"bufferKind": ask(b.kind), "heldBytes": ask(b.held)}
+	b.host = map[string]any{"bufferKind": ask(b.kind), "bufferShared": ask(b.shared), "bufferBytes": ask(b.bytes), "heldBytes": ask(b.held), "sameBytes": hostaccess.Wrap(rt, r.NewFunction("", 2, b.same))}
 	if err == nil && ctor.IsObject() {
 		vm.HostSetSlot(r, ctor.Object(), b)
 	}
 	return b, err
 }
 
-// setBuffers gives a script's host what it asks with: bufferKind and heldBytes,
-// which are kind and held.
+// setBuffers gives a script's host what it asks with: bufferKind, bufferShared,
+// bufferBytes, heldBytes and sameBytes, which are kind, shared, bytes, held and
+// same.
 func setBuffers(rt *quickjs.Runtime, host quickjs.Value) error {
 	b, err := buffersOf(rt)
 	if err != nil {
@@ -117,20 +129,59 @@ func elementSize(kind string) float64 {
 	return 1
 }
 
-// held is a Uint8Array with a copy of the bytes of the buffer or view v, and
-// undefined for anything else. One whose memory is gone is a TypeError.
-func (b *buffers) held(v vm.Value) (vm.Value, error) {
+// shared is whether v is a SharedArrayBuffer or a view of one.
+func (b *buffers) shared(v vm.Value) (vm.Value, error) {
+	if v.IsObject() {
+		var err error
+		switch v.Object().Class() {
+		case vm.ClassDataView:
+			v, err = b.r.Call(b.viewBuffer, v, nil)
+		case vm.ClassTypedArray:
+			v, err = b.r.Call(b.typedBuffer, v, nil)
+		}
+		if err != nil {
+			return vm.Undefined, err
+		}
+	}
+	if !v.IsObject() || v.Object().Class() != vm.ClassArrayBuffer {
+		return vm.Bool(false), nil
+	}
+	_, own := vm.HostBufferSource(v)
+	return vm.Bool(!own), nil
+}
+
+// bytes is a Uint8Array with a copy of the bytes of the buffer or view v, and
+// undefined for anything else. One whose memory is gone has none.
+func (b *buffers) bytes(v vm.Value) (vm.Value, error) {
 	if !isBuffer(v) {
 		return vm.Undefined, nil
 	}
-	mem, ok := b.r.Bytes(v)
-	if !ok {
-		return vm.Undefined, b.r.ThrowTypeError(goneBuffer)
-	}
+	mem, _ := b.r.Bytes(v)
 	if err := vm.HostChargeMemory(b.r, int64(len(mem))); err != nil {
 		return vm.Undefined, err
 	}
 	return b.r.NewUint8ArrayOf(mem), nil
+}
+
+// held is bytes, but a TypeError where v's memory is gone.
+func (b *buffers) held(v vm.Value) (vm.Value, error) {
+	if _, ok := b.r.Bytes(v); !ok && isBuffer(v) {
+		return vm.Undefined, b.r.ThrowTypeError(goneBuffer)
+	}
+	return b.bytes(v)
+}
+
+// same is whether two buffers, or two views, have the same bytes, read where
+// they are. A buffer whose memory is gone is as long as an empty one, and not the
+// same as one: like a view that has lost its memory, it is a TypeError.
+func (b *buffers) same(_ *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error) {
+	x, held := b.r.Bytes(args[0])
+	y, also := b.r.Bytes(args[1])
+	view := args[0].Object().Class() != vm.ClassArrayBuffer
+	if (!held || !also) && (view || len(x) == len(y)) {
+		return vm.Undefined, b.r.ThrowTypeError(goneBuffer)
+	}
+	return vm.Bool(bytes.Equal(x, y)), nil
 }
 
 // writable is the bytes of the buffer or view v, those it is looking at, for the
@@ -189,4 +240,11 @@ func isBuffer(v vm.Value) bool {
 		return true
 	}
 	return false
+}
+
+// bytesOf is the bytes of the buffer or view v, those it is looking at and not
+// a copy, and whether v is one. One whose memory is gone has none.
+func bytesOf(v quickjs.Value) ([]byte, bool) {
+	b, ok := v.Bytes()
+	return b, ok || isBuffer(hostaccess.Unwrap(v))
 }

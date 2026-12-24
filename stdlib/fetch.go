@@ -121,6 +121,9 @@ func Network(rt *quickjs.Runtime, cfg *Fetch) error {
 		return err
 	}
 
+	if err := setBuffers(rt, host); err != nil {
+		return err
+	}
 	api, err := evalWithHost(rt, "<fetch>", fetchJS, host)
 	if err != nil {
 		return err
@@ -195,7 +198,7 @@ func readRequest(req quickjs.Value) (*requestSpec, error) {
 		}
 	}
 	if body, err := req.Get("body"); err == nil && !body.IsNullish() {
-		if b, ok := body.Bytes(); ok {
+		if b, ok := bytesOf(body); ok {
 			spec.body = append([]byte(nil), b...)
 		} else {
 			spec.body = []byte(body.String())
@@ -812,11 +815,9 @@ const fetchJS = `(function (host) {
     // A stream is passed through: what it will carry is not known yet, and
     // guessing a content type from nothing is worse than leaving it out.
     if (isStream(body)) return body;
-    if (body instanceof Uint8Array) return body;
-    if (ArrayBuffer.isView(body)) {
-      return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
-    }
-    if (body instanceof ArrayBuffer) return new Uint8Array(body);
+    // Bytes are a buffer's or a view's as they are now, but not shared
+    // memory's, which the standard reads as text.
+    if (host.bufferKind(body) && !host.bufferShared(body)) return host.bufferBytes(body);
     if (body instanceof URLSearchParams) {
       if (!headers.has("content-type")) {
         headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8");

@@ -343,7 +343,7 @@ func optionInput(v quickjs.Value) []byte {
 	if err != nil || got.IsNullish() {
 		return nil
 	}
-	if b, ok := got.Bytes(); ok {
+	if b, ok := bytesOf(got); ok {
 		return append([]byte(nil), b...)
 	}
 	return []byte(got.String())

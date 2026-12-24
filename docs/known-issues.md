@@ -1993,3 +1993,16 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Expected:** `n` rejects with `e`, and the chunk is taken, to be dropped by
   the cancel. Node's iterator is as here, but for its first call.
 - **Status:** open, kept for what the job costs.
+
+### KI-110 Buffer.from of an ArrayBuffer is a copy
+- **Where:** `Buffer.from` (`stdlib/node.go`), of an ArrayBuffer or a
+  SharedArrayBuffer, with or without an offset and a length.
+- **Effect:** what is written to the Buffer is not seen in the ArrayBuffer,
+  nor the other way round, and the bytes are held twice. In Node the Buffer
+  is a view of the memory.
+- **Repro:** `const a = new ArrayBuffer(1); Buffer.from(a)[0] = 1;
+  new Uint8Array(a)[0]` is 0.
+- **Expected:** 1. `new Uint8Array(a, offset, length)` shares the memory
+  here as anywhere; `Buffer.from` of a typed array or an array is a copy in
+  Node too.
+- **Status:** open, since v0.1.0.

@@ -1,0 +1,146 @@
+a buffer, Blob: "<ab>"
+a buffer, File: "abab"
+a buffer, Response: ["ab",null]
+a buffer, Request: ["ab",null]
+a buffer, pack: "ab"
+a buffer, gzipSync: "ab"
+another realm's, a buffer, Blob: "<ab>"
+another realm's, a buffer, File: "abab"
+another realm's, a buffer, Response: ["ab",null]
+another realm's, a buffer, Request: ["ab",null]
+another realm's, a buffer, pack: "ab"
+another realm's, a buffer, gzipSync: "ab"
+bytes, Blob: "<ab>"
+bytes, File: "abab"
+bytes, Response: ["ab",null]
+bytes, Request: ["ab",null]
+bytes, pack: "ab"
+bytes, gzipSync: "ab"
+another realm's, bytes, Blob: "<ab>"
+another realm's, bytes, File: "abab"
+another realm's, bytes, Response: ["ab",null]
+another realm's, bytes, Request: ["ab",null]
+another realm's, bytes, pack: "ab"
+another realm's, bytes, gzipSync: "ab"
+a part, Blob: "<b>"
+a part, File: "bb"
+a part, Response: ["b",null]
+a part, Request: ["b",null]
+a part, pack: "b"
+a part, gzipSync: "b"
+another realm's, a part, Blob: "<b>"
+another realm's, a part, File: "bb"
+another realm's, a part, Response: ["b",null]
+another realm's, a part, Request: ["b",null]
+another realm's, a part, pack: "b"
+another realm's, a part, gzipSync: "b"
+words, Blob: "<ab>"
+words, File: "abab"
+words, Response: ["ab",null]
+words, Request: ["ab",null]
+words, pack: "ab"
+words, gzipSync: "ab"
+another realm's, words, Blob: "<ab>"
+another realm's, words, File: "abab"
+another realm's, words, Response: ["ab",null]
+another realm's, words, Request: ["ab",null]
+another realm's, words, pack: "ab"
+another realm's, words, gzipSync: "ab"
+a view, Blob: "<a>"
+a view, File: "aa"
+a view, Response: ["a",null]
+a view, Request: ["a",null]
+a view, pack: "a"
+a view, gzipSync: "a"
+another realm's, a view, Blob: "<a>"
+another realm's, a view, File: "aa"
+another realm's, a view, Response: ["a",null]
+another realm's, a view, Request: ["a",null]
+another realm's, a view, pack: "a"
+another realm's, a view, gzipSync: "a"
+a shared buffer, Blob: "<ab>"
+a shared buffer, File: "abab"
+a shared buffer, Response: ["[object SharedArrayBuffer]","text/plain;charset=UTF-8"]
+a shared buffer, Request: ["[object SharedArrayBuffer]","text/plain;charset=UTF-8"]
+a shared buffer, pack: !TypeError
+a shared buffer, gzipSync: "ab"
+another realm's, a shared buffer, Blob: "<ab>"
+another realm's, a shared buffer, File: "abab"
+another realm's, a shared buffer, Response: ["[object SharedArrayBuffer]","text/plain;charset=UTF-8"]
+another realm's, a shared buffer, Request: ["[object SharedArrayBuffer]","text/plain;charset=UTF-8"]
+another realm's, a shared buffer, pack: !TypeError
+another realm's, a shared buffer, gzipSync: "ab"
+shared bytes, Blob: "<ab>"
+shared bytes, File: "abab"
+shared bytes, Response: ["97,98","text/plain;charset=UTF-8"]
+shared bytes, Request: ["97,98","text/plain;charset=UTF-8"]
+shared bytes, pack: !TypeError
+shared bytes, gzipSync: "ab"
+another realm's, shared bytes, Blob: "<ab>"
+another realm's, shared bytes, File: "abab"
+another realm's, shared bytes, Response: ["97,98","text/plain;charset=UTF-8"]
+another realm's, shared bytes, Request: ["97,98","text/plain;charset=UTF-8"]
+another realm's, shared bytes, pack: !TypeError
+another realm's, shared bytes, gzipSync: "ab"
+shared words, Blob: "<ab>"
+shared words, File: "abab"
+shared words, Response: ["25185","text/plain;charset=UTF-8"]
+shared words, Request: ["25185","text/plain;charset=UTF-8"]
+shared words, pack: !TypeError
+shared words, gzipSync: "ab"
+another realm's, shared words, Blob: "<ab>"
+another realm's, shared words, File: "abab"
+another realm's, shared words, Response: ["25185","text/plain;charset=UTF-8"]
+another realm's, shared words, Request: ["25185","text/plain;charset=UTF-8"]
+another realm's, shared words, pack: !TypeError
+another realm's, shared words, gzipSync: "ab"
+a shared view, Blob: "<ab>"
+a shared view, File: "abab"
+a shared view, Response: ["[object DataView]","text/plain;charset=UTF-8"]
+a shared view, Request: ["[object DataView]","text/plain;charset=UTF-8"]
+a shared view, pack: !TypeError
+a shared view, gzipSync: "ab"
+another realm's, a shared view, Blob: "<ab>"
+another realm's, a shared view, File: "abab"
+another realm's, a shared view, Response: ["[object DataView]","text/plain;charset=UTF-8"]
+another realm's, a shared view, Request: ["[object DataView]","text/plain;charset=UTF-8"]
+another realm's, a shared view, pack: !TypeError
+another realm's, a shared view, gzipSync: "ab"
+no buffer, Blob: "<[object ArrayBuffer]>"
+no buffer, File: "[object ArrayBuffer][object ArrayBuffer]"
+no buffer, Response: ["[object ArrayBuffer]","text/plain;charset=UTF-8"]
+no buffer, Request: ["[object ArrayBuffer]","text/plain;charset=UTF-8"]
+no buffer, pack: !TypeError
+no buffer, gzipSync: !TypeError
+another realm's, no buffer, Blob: "<[object ArrayBuffer]>"
+another realm's, no buffer, File: "[object ArrayBuffer][object ArrayBuffer]"
+another realm's, no buffer, Response: ["[object ArrayBuffer]","text/plain;charset=UTF-8"]
+another realm's, no buffer, Request: ["[object ArrayBuffer]","text/plain;charset=UTF-8"]
+another realm's, no buffer, pack: !TypeError
+another realm's, no buffer, gzipSync: !TypeError
+a buffer's heir, Blob: "<[object ArrayBuffer]>"
+a buffer's heir, File: "[object ArrayBuffer][object ArrayBuffer]"
+a buffer's heir, Response: ["[object ArrayBuffer]","text/plain;charset=UTF-8"]
+a buffer's heir, Request: ["[object ArrayBuffer]","text/plain;charset=UTF-8"]
+a buffer's heir, gzipSync: !TypeError
+another realm's, a buffer's heir, Blob: "<[object ArrayBuffer]>"
+another realm's, a buffer's heir, File: "[object ArrayBuffer][object ArrayBuffer]"
+another realm's, a buffer's heir, Response: ["[object ArrayBuffer]","text/plain;charset=UTF-8"]
+another realm's, a buffer's heir, Request: ["[object ArrayBuffer]","text/plain;charset=UTF-8"]
+another realm's, a buffer's heir, gzipSync: !TypeError
+a detached buffer, Blob: !TypeError
+a detached buffer, File: !TypeError
+a detached buffer, Response: ["",null]
+a detached buffer, Request: ["",null]
+a detached buffer, pack: !TypeError
+a detached buffer, gzipSync: !TypeError
+another realm's, a detached buffer, Blob: !TypeError
+another realm's, a detached buffer, File: !TypeError
+another realm's, a detached buffer, Response: ["",null]
+another realm's, a detached buffer, Request: ["",null]
+another realm's, a detached buffer, pack: !TypeError
+another realm's, a detached buffer, gzipSync: !TypeError
+unpack, ArrayBuffer: "ab"
+unpack, ArrayBuffer's bytes: "ab"
+unpack, SharedArrayBuffer: !TypeError
+unpack, SharedArrayBuffer's bytes: !TypeError

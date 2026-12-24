@@ -38,6 +38,9 @@ func Console(rt *quickjs.Runtime, out, errOut io.Writer) error {
 	}); err != nil {
 		return err
 	}
+	if err := setBuffers(rt, host); err != nil {
+		return err
+	}
 	console, err := evalWithHost(rt, "<console>", consoleJS, host)
 	if err != nil {
 		return err
@@ -206,12 +209,15 @@ const consoleJS = `(function (host) {
       case "WeakSet": return "WeakSet { <items unknown> }";
       case "Promise": return "Promise { <state unknown> }";
     }
-    if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
+    const kind = host.bufferKind(v);
+    if (kind === "ArrayBuffer" || kind === "SharedArrayBuffer") {
+      return kind + " { byteLength: " + v.byteLength + " }";
+    }
+    if (kind && kind !== "DataView") {
       const parts = [];
       for (let i = 0; i < v.length; i++) parts.push(String(v[i]));
       return v.constructor.name + "(" + v.length + ") [ " + parts.join(", ") + " ]";
     }
-    if (v instanceof ArrayBuffer) return "ArrayBuffer { byteLength: " + v.byteLength + " }";
 
     // An ordinary object: its own enumerable properties, and the symbol-keyed
     // ones after them, which is the order Object.keys reports.

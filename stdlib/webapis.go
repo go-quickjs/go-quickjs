@@ -1,6 +1,7 @@
 package stdlib
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 // WebAPIs installs the things a browser has that the language does not, as far
@@ -74,6 +76,30 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 					"getRandomValues may not be asked for more than 65536 bytes"))
 			}
 			return buffers.fill(v, 0, len(b), random)
+		},
+		// joinBytes is one Uint8Array of the bytes of buffers and views, in order.
+		"joinBytes": func(parts quickjs.Value) (quickjs.Value, error) {
+			pieces, total := make([][]byte, parts.Len()), 0
+			for i := range pieces {
+				part, err := parts.Index(i)
+				if err != nil {
+					return quickjs.Value{}, err
+				}
+				b, ok := part.Bytes()
+				if !ok {
+					return quickjs.Value{}, rt.Throw(rt.NewError("TypeError", goneBuffer))
+				}
+				pieces[i] = b
+				if total += len(b); total < 0 {
+					return quickjs.Value{}, rt.Throw(rt.NewError("RangeError", "the parts are too long"))
+				}
+			}
+			if err := vm.HostChargeMemory(hostaccess.VM(rt), int64(total)); err != nil {
+				return quickjs.Value{}, err
+			}
+			r := hostaccess.VM(rt)
+			joined, err := r.NewTypedArrayOf("Uint8Array", r.NewArrayBufferOf(bytes.Join(pieces, nil), false, false))
+			return hostaccess.Wrap(rt, joined).(quickjs.Value), err
 		},
 		"btoa": func(s string) (string, error) {
 			// btoa works on bytes, spelled as a string of code units below 256.
@@ -218,18 +244,6 @@ const webAPIsJS = `(function (host) {
     }
   }
 
-  // bufferLength is the length of an ArrayBuffer or a SharedArrayBuffer, 0 for
-  // a detached one, and undefined for anything else. Their own getters say
-  // which a value is, whatever realm it is of, where instanceof knows only
-  // this realm's.
-  const lengthsOf = [ArrayBuffer, SharedArrayBuffer].map((c) =>
-    Object.getOwnPropertyDescriptor(c.prototype, "byteLength").get);
-  const bufferLength = (v) => {
-    for (const get of lengthsOf) {
-      try { return get.call(v); } catch { /* not one of these */ }
-    }
-  };
-
   class TextDecoder {
     constructor(label = "utf-8", options = {}) {
       host.cloneAs(this, "opaque");
@@ -251,9 +265,8 @@ const webAPIsJS = `(function (host) {
     get fatal() { return this._fatal; }
     get ignoreBOM() { return !this._bom; }
     decode(input, options = {}) {
-      const view = ArrayBuffer.isView(input);
-      const length = input === undefined ? 0 : view ? input.byteLength : bufferLength(input);
-      if (length === undefined) throw new TypeError("a decoder takes an ArrayBuffer or a view of one");
+      let bytes = input === undefined ? new Uint8Array(0) : host.bufferBytes(input);
+      if (bytes === undefined) throw new TypeError("a decoder takes an ArrayBuffer or a view of one");
       const streaming = !!options.stream;
       if (!this._streaming) {
         // A call after a whole decode, or the first, starts a stream anew.
@@ -261,11 +274,6 @@ const webAPIsJS = `(function (host) {
         this._started = false;
       }
       this._streaming = streaming;
-      let bytes = length === 0 ? new Uint8Array(0)
-        : input instanceof Uint8Array ? input
-        : view
-          ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-          : new Uint8Array(input);
       if (this._pending) {
         const joined = new Uint8Array(this._pending.length + bytes.length);
         joined.set(this._pending);
@@ -589,39 +597,22 @@ const webAPIsJS = `(function (host) {
 
   // --- Blob and FormData ---------------------------------------------------
 
+  // blobs are the Blobs this runtime made, which clone as Blobs.
+  const blobs = new WeakSet();
+
   // A Blob is bytes with a type. It is not a file on a disk and never becomes
   // one: what is here is the part of it a program uses to move bytes around --
   // building them out of pieces, cutting them up, and handing them to a
   // request or a response.
-  const bytesOfPart = (part) => {
-    if (part instanceof Blob) return part._bytes;
-    if (part instanceof Uint8Array) return part;
-    if (ArrayBuffer.isView(part)) {
-      return new Uint8Array(part.buffer, part.byteOffset, part.byteLength);
-    }
-    if (part instanceof ArrayBuffer) return new Uint8Array(part);
-    return new TextEncoder().encode(String(part));
-  };
-
-  function joinBytes(pieces) {
-    let total = 0;
-    for (const p of pieces) total += p.length;
-    const out = new Uint8Array(total);
-    let at = 0;
-    for (const p of pieces) { out.set(p, at); at += p.length; }
-    return out;
-  }
-
-  // blobs are the Blobs this runtime made, which clone as Blobs.
-  const blobs = new WeakSet();
-
   class Blob {
     constructor(parts = [], options = {}) {
       host.cloneAs(this, "host");
       blobs.add(this);
       const pieces = [];
-      for (const part of parts) pieces.push(bytesOfPart(part));
-      Object.defineProperty(this, "_bytes", {value: joinBytes(pieces)});
+      for (const part of parts) {
+        pieces.push(part instanceof Blob ? part._bytes : host.bufferKind(part) ? part : new TextEncoder().encode(String(part)));
+      }
+      Object.defineProperty(this, "_bytes", {value: host.joinBytes(pieces)});
       Object.defineProperty(this, "_type", {value: String((options && options.type) || "").toLowerCase()});
     }
     // What a Blob is lives in it, not in properties of its own, as in Node:
