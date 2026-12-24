@@ -194,8 +194,11 @@ func jitParkPoolsRuntime(t *testing.T, native, bg, framed bool, k jitParkPoolKin
 	if _, err := r.Run(compileForTest(t, jitParkPoolSource(k, framed))); err != nil {
 		t.Fatal(err)
 	}
+	// One script, run again: made anew at each round, each one's loop was
+	// compiled, 200 compiles a case for the few of the case's own.
+	round := compileForTest(t, `for (var i = 0; i < 4; i++) g(3); f(20) + h(5)`)
 	for i := 0; i < 200; i++ {
-		v, err := r.Run(compileForTest(t, `for (var i = 0; i < 4; i++) g(3); f(20) + h(5)`))
+		v, err := r.Run(round)
 		if err != nil || v.Number() != 0 {
 			t.Fatalf("round %d: %v, %v", i, v, err)
 		}
