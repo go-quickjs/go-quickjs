@@ -126,6 +126,28 @@ func (r *Runtime) jitRegSnapshotGuarded(rf *jitRegFeedback, p *ir.Program) (snap
 	return jitRegSnapshotOf(rf, p), nil
 }
 
+// jitRegGuarded runs f, a step of a compile in the background on the
+// runtime's goroutine that derives its snapshot's answers where no worker
+// has -- its root's lowering, which derives as it binds the program
+// (jitRegJob's lowerRoot, jitSnapshot's program), or its snapshot's
+// finish (finishSnap) -- a panic of it its error (crash.Of), for the
+// caller to note, the host's call going on, as jitRegSnapshotGuarded's.
+// A derivation stopped there has appended only to its snapshot's copies,
+// which nothing but the finish writes into the function's learning: the
+// caller finishes no snapshot whose derivations crashed. A finish stopped
+// there has written each family's finish of some snapshots whole, a list
+// or an entry at a time, and none of the rest: learning lost, none half
+// written.
+func (r *Runtime) jitRegGuarded(f func()) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = crash.Of(v)
+		}
+	}()
+	f()
+	return nil
+}
+
 // jitRefusalOf is the refusal a compile of fn's ended in, err (jitRefused's
 // form), err noted if it is a crash (jitNoteCrash).
 func (r *Runtime) jitRefusalOf(fn *bytecode.Function, err error) string {

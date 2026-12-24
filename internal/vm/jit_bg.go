@@ -333,9 +333,17 @@ func (r *Runtime) jitRegDropStale() {
 		if j.snap != nil && !j.key.gone() {
 			// Dropped, no worker having begun it: derived here for what its
 			// asking appends to the function's learning (finish), its
-			// program lowered here where it has none (lowerRoot).
-			j.lowerRoot()
-			j.finishSnap()
+			// program lowered here where it has none (lowerRoot). A crash
+			// of either is noted (jitRegGuarded); the compile is dropped
+			// all the same, its function neither refused nor held, asked
+			// for again once it has spent a budget.
+			err := r.jitRegGuarded(j.lowerRoot)
+			if err == nil {
+				err = r.jitRegGuarded(j.finishSnap)
+			}
+			if err != nil {
+				r.jitNoteCrash("optimizing", j.cl.fn, err)
+			}
 		}
 		j.snap = nil
 		// No code made: its id given back (jitRegSelf).
@@ -722,11 +730,18 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 	}()
 	e := j.e
 	e.took += j.took
+	// derived is false where the snapshot's derivations crashed here.
+	derived := true
 	if rt := j.root; rt != nil {
 		// Its program, lowered by its worker -- here where none ran --
 		// kept in the function's lowering as one lowered here is
 		// (regKeepLoweredAt), the entry's marks of its kind.
-		j.lowerRoot()
+		if err := r.jitRegGuarded(j.lowerRoot); err != nil {
+			// A crash of its derivations, which no worker ran: noted, the
+			// compile refused, its snapshot not finished.
+			e.refusal = r.jitRefusalOf(j.cl.fn, err)
+			derived = false
+		}
 		r.regKeepLoweredAt(j.cl, rt.rc, &rt.h, &rt.got)
 		e.p, e.callee, e.hostOnly = j.p, rt.asCallee, rt.asHostOnly
 		if rt.err != nil {
@@ -734,11 +749,15 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 			e.refusal = rt.err.Error()
 		}
 	}
-	if j.snap != nil && !j.key.gone() {
+	if j.snap != nil && !j.key.gone() && derived {
 		// What its derivations deferred of the function's learning, written
 		// whatever comes of the compile, as the asking had written it
-		// when the compile was prepared (jitSnapFinishers).
-		j.finishSnap()
+		// when the compile was prepared (jitSnapFinishers). A crash of the
+		// finish, or of the derivations it runs where the worker ran none,
+		// is noted; the install goes on with what the worker made.
+		if err := r.jitRegGuarded(j.finishSnap); err != nil {
+			r.jitNoteCrash("optimizing", j.cl.fn, err)
+		}
 	}
 	old := s.regCache[j.key]
 	if j.osrAt != 0 {
