@@ -1371,22 +1371,40 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 			cc.setJITReg(nil)
 		}
 		if c := cl.reg; c != nil {
-			life.invalid, life.warming, life.reopt, life.learning = true, true, false, false
-			// The function's code the cache holds, where the code
-			// invalidated was a loop's whose function code stays valid:
-			// its word from its state now.
-			r.jit.jitBridgeWordOf(life)
-			// A request goes with it, as the deoptimizer resets the
-			// function's tiering requests and its budget.
-			life.requested = false
-			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
-			jitRegTierMark(cl, life, jitFeedbackMark(cl))
-			r.jitMarkTaken(cl)
+			if s.jitInvalidatesLife(fe) {
+				life.invalid, life.warming, life.reopt, life.learning = true, true, false, false
+				// The function's code the cache holds, where the code
+				// invalidated was a loop's whose function code stays valid:
+				// its word from its state now.
+				r.jit.jitBridgeWordOf(life)
+				// A request goes with it, as the deoptimizer resets the
+				// function's tiering requests and its budget.
+				life.requested = false
+				life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
+				jitRegTierMark(cl, life, jitFeedbackMark(cl))
+				r.jitMarkTaken(cl)
+			}
 			if h := r.jitTierHook(); h != nil {
 				r.jitTierInvalidated(h, cl, c, e, why, at, life.tierBudget)
 			}
 		}
 	}
+}
+
+// jitInvalidatesLife reports whether invalidating fe, code of its
+// function's, puts the function back to warming (jitRegInvalidate): fe is
+// the code the cache holds for the function, or code for one of its loops
+// (its life's osr), or the cache holds no valid code for it. Not code that
+// newer code the cache holds has replaced, whose frames run on in it: that
+// newer code stays valid, entered by Go and called by native callers, and
+// the state its install set -- compiled again for what it learned while
+// it was compiled (the background install's learned) -- stays with it.
+// Reset by the old code's deoptimization, the newer code had run with
+// nothing asking it to be compiled again, its learning left unused: a
+// bundle's read of an export's getter Go made 300,000 times a run so.
+func (s *jitState) jitInvalidatesLife(fe *jitRegEntry) bool {
+	cur := s.regCache[fe.key]
+	return cur == nil || cur == fe || cur.invalid || cur.code == nil || fe.osrAt != 0 && slices.Contains(fe.loopCodes(), fe)
 }
 
 // jitRegReopt marks e, cl's function's code, to be compiled again for what
