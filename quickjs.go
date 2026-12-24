@@ -279,6 +279,14 @@ func WithJITBackground(on bool) Option {
 // function newly hot is not compiled, and runs in the interpreter, until
 // some is old.
 //
+// What the JIT learns of a function first run while its memory is full is
+// kept all the same, and counted from the function's compile or from the
+// JIT's next look at what it holds, within 50 ms of the program's running
+// (sooner after a collection). Until then it is held on top of the limit:
+// what one such stretch of running brings up, measured at up to 400 KB --
+// 224 functions' state -- with the Web Tooling benchmark's tools run under
+// a 2 MB limit, and 380 KB under 8 MB.
+//
 // A lower limit makes the JIT slower: with less room, hot code is dropped
 // and compiled again more often, or refused and interpreted, so a program
 // with many hot functions loses much of what the JIT gains it. A program

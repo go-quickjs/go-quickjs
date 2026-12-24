@@ -17,7 +17,11 @@ type Config struct {
 	// lowered, the contexts its code runs in, not its compiler's working
 	// memory -- apart from MemoryLimit, which never counts it. Zero or less
 	// selects the default: 64 MiB, or an eighth of MemoryLimit when that is
-	// set.
+	// set. What it learns of a function first run while the limit is
+	// reached is kept on top of it (regLearnedOf), counted from the
+	// function's compile or the cache's next look (regAge), within an epoch
+	// (jitEpochTime): what one epoch's running brings up, measured at up to
+	// 400 KB.
 	JITMemoryLimit int64
 	// JITNoBaseline turns the baseline tier off in a runtime with JIT: the
 	// optimizing tier compiles alone. The zero value runs both
