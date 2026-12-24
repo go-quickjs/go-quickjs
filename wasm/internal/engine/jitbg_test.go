@@ -102,9 +102,8 @@ func TestOptBackground(t *testing.T) {
 }
 
 // The optimized code is placed and published while native code of the
-// Code runs -- here a read of the run lock held throughout, as a call
-// running a long loop holds it -- since it goes on pages no running code
-// is in.
+// Code runs -- here an exec in the Code throughout, as a call running a
+// long loop is -- since it goes on pages no running code is in.
 func TestOptBackgroundPlacesWhileCodeRuns(t *testing.T) {
 	src := `(module
   (func $sq (export "sq") (param i64) (result i64) (i64.mul (local.get 0) (local.get 0)))
@@ -120,8 +119,9 @@ func TestOptBackgroundPlacesWhileCodeRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	cj := inst.Code.jit.Load()
-	cj.run.RLock()
-	defer cj.run.RUnlock()
+	x := execPool.New().(*exec)
+	x.jit.run.enter(cj)
+	defer x.jit.run.leave(cj)
 	got, err := call(t, inst, "sum", 1000)
 	if err != nil {
 		t.Fatal(err)

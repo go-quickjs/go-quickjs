@@ -1301,11 +1301,10 @@ own from the tier's pool, and a panic is a refusal (`Compile`). While a
 host times the compiles (`Timing`), which it does on one goroutine, they
 are made on the spot.
 
-**Placement.** Running native code holds the Code's run lock for reading
-for as long as it runs, so a placement taking the write lock would wait
-for the longest stretch between two exits of every goroutine running the
-Code, and stop each at its next entry meanwhile. A worker places apart
-(`internal/jit.PlaceRawApart`) instead, taking no lock running code holds:
+**Placement.** A placement that stops the threads running the Code
+(`codeJIT.stopRuns`) waits for the longest stretch between two exits of
+every goroutine running it, and stops each at its next entry meanwhile. A
+worker places apart (`internal/jit.PlaceRawApart`) instead, stopping none:
 from a page boundary past every code placed in the arena's last chunk, or
 in a new chunk, on pages no code is in (on darwin right after the code
 before it), written, sealed executable and flushed from the instruction

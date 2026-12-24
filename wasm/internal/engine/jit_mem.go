@@ -38,7 +38,7 @@ import (
 // Dropping is safe because nothing can run the code or return into it
 // after it is gone:
 //
-//   - The pass holds the Code's run lock for writing, so no thread runs the
+//   - The pass stops the execs (stopRuns, jit_run.go), so no thread runs the
 //     Code's native code: every native frame of the Code is in a level of
 //     an exec (jitLevel) that has exited to Go, and each goes on at an
 //     address the level holds -- on the exec's return stack, each frame's
@@ -50,20 +50,20 @@ import (
 //     state: an exec keeps the levels of each Code it runs in a chain of
 //     their own (codeLevels), which it changes -- beginning a level, ending
 //     one by its return, a tail call the interpreter makes for it or a
-//     panic out of it -- only holding the Code's run lock for reading. What else the pass reads is written holding the
-//     same lock -- a level's exit address and the frames' entries on the
-//     return stack, by its native code or by Go entering, resuming or
-//     catching in it -- or the exec's own lock, which the pass takes too:
-//     a move of the return stack, which rewrites where every level's
-//     entries are, and a change to the exec's list of chains. The run
-//     lock held for writing waits for every reader, so each of those
-//     writes happens before the pass, or after it; none is under way.
-//     Entering native code and returning from it, the exec takes no lock
-//     but the run lock, and makes no atomic write.
+//     panic out of it -- only while it is in the Code (execRun.enter). What
+//     else the pass reads is written there too -- a level's exit address and
+//     the frames' entries on the return stack, by its native code or by Go
+//     entering, resuming or catching in it -- or holding the exec's own
+//     lock, which the pass takes too: a move of the return stack, which
+//     rewrites where every level's entries are, and a change to the exec's
+//     list of chains. The pass has waited for every exec in the Code, so
+//     each of those writes happens before it, or after it; none is under
+//     way. Entering native code and returning from it, the exec takes no
+//     lock, and writes no memory another thread writes.
 //   - A code is entered only through the link table, which native calls
-//     read while they hold the run lock, and which the pass clears first;
+//     read while their exec is in the Code, and which the pass clears first;
 //     or from Go -- a call, a loop's entry, a tier-up, a tail call, a catch
-//     clause's landing pad -- which takes the run lock and checks that the
+//     clause's landing pad -- which enters the Code and checks that the
 //     code was not dropped (placedCode.dropped) before it enters it, links
 //     it again or changes the frames for it, and enters none where it was:
 //     the call runs in the interpreter, or goes on as it would without it.
@@ -79,9 +79,8 @@ type placedCode struct {
 	// code and record are the code's bytes in the arena and what its
 	// record holds, as charged.
 	code, record int64
-	// dropped is set once the code is dropped, under the run lock held for
-	// writing: under the read lock, a code not dropped stays until it is
-	// released.
+	// dropped is set once the code is dropped, the execs stopped: to an
+	// exec in the Code, a code not dropped stays until it leaves.
 	dropped atomic.Bool
 }
 
@@ -353,9 +352,12 @@ func (cj *codeJIT) reserve(need int64) bool {
 // which reserve has taken them from; it gives them back if the code cannot
 // be placed. cj.mu is held.
 func (cj *codeJIT) place(code []byte, record int64) (*placedCode, error) {
-	cj.run.Lock()
+	cj.stopRuns()
 	raw, err := ijit.PlaceRaw(cj.arena, code)
-	cj.run.Unlock()
+	if c := runChecks; c != nil && err == nil {
+		c.idle(cj, raw.Base(), raw.Base()+uintptr(raw.Size()))
+	}
+	cj.startRuns()
 	if err != nil {
 		return nil, err
 	}
@@ -393,11 +395,14 @@ func placedNeed(code []byte, record int64) int64 { return int64(alignCode(len(co
 // cache lines.
 func alignCode(n int) int { return (n + 63) &^ 63 }
 
-// drop gives code pc back to the arena and its bytes to the budget. The run
-// lock is held for writing and cj.mu.
+// drop gives code pc back to the arena and its bytes to the budget. The
+// execs are stopped (stopRuns), and cj.mu held.
 func (cj *codeJIT) drop(pc *placedCode) {
 	if pc.dropped.Swap(true) {
 		return
+	}
+	if c := runChecks; c != nil {
+		c.idle(cj, pc.raw.Base(), pc.raw.Base()+uintptr(pc.raw.Size()))
 	}
 	pc.raw.Close()
 	cj.codeBytes.Add(-pc.code)
@@ -412,7 +417,7 @@ func (cj *codeJIT) drop(pc *placedCode) {
 
 // pins returns, sorted, the addresses native frames of the code go on at:
 // each of its levels' frames' return addresses and its exit's address, in
-// every exec (jitExecs). The run lock is held for writing.
+// every exec (jitExecs). The execs are stopped (stopRuns).
 func (cj *codeJIT) pins() []uintptr {
 	var pins []uintptr
 	jitExecs.mu.Lock()
@@ -462,8 +467,8 @@ func (n *nativeFn) pinned(pins []uintptr) bool {
 // bytes fit the budget, as the policy above says: a pass at epoch now.
 // cj.mu is held.
 func (cj *codeJIT) reclaim(now uint64, need int64) {
-	cj.run.Lock()
-	defer cj.run.Unlock()
+	cj.stopRuns()
+	defer cj.startRuns()
 	pins := cj.pins()
 	type old struct {
 		idx  int
@@ -550,7 +555,7 @@ func (n *nativeFn) relinked(keep []*nativeFn) *nativeFn {
 }
 
 // dropFn drops function idx's code, which no frame is in: its next call
-// compiles it again. The run lock is held for writing and cj.mu.
+// compiles it again. The execs are stopped (stopRuns), and cj.mu held.
 func (cj *codeJIT) dropFn(idx int, f *fnJIT) {
 	nat := f.native.Load()
 	atomic.StoreUintptr(&cj.links[idx], 0)

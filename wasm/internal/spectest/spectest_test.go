@@ -22,6 +22,8 @@ import (
 	"github.com/go-quickjs/go-quickjs/wasm/internal/wast"
 )
 
+func init() { engine.CheckRunsForTest() }
+
 // hostValue is the host value (ref.extern n) or (ref.host n) passes.
 type hostValue struct {
 	n    uint32

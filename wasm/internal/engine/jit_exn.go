@@ -34,7 +34,7 @@ func exitAt(ctx *wjit.Ctx) (at uint32, gone bool) {
 
 // jitExitCatching is jitExit taking the exceptions out of its work to the
 // level's catch clauses: it returns the landing pad to enter where one
-// takes it, the run lock held for reading.
+// takes it, the exec in the Code.
 func (x *exec) jitExitCatching(lv *jitLevel) (next *nativeFn, off int, tail bool) {
 	at, gone := exitAt(&lv.ctx)
 	st := saveTry(x)
@@ -68,7 +68,7 @@ func (x *exec) jitExitCatching(lv *jitLevel) (next *nativeFn, off int, tail bool
 // exn, the innermost frame at offset at -- or, gone, not taking it -- and
 // the others at their calls. It drops the frames above the clause's,
 // stores the exception's values in the slots of the clause's label, and
-// returns the clause's landing pad, the run lock held for reading: the
+// returns the clause's landing pad, the exec in the Code: the
 // code it is in, its frame's function's, is kept by the frames it drops
 // until then (jit_mem.go).
 func (x *exec) jitCatch(lv *jitLevel, exn *Exception, at uint32, gone bool) (*nativeFn, int, bool) {
@@ -138,7 +138,7 @@ func (x *exec) jitCatch(lv *jitLevel, exn *Exception, at uint32, gone bool) (*na
 				if cl.Caught >= 0 {
 					f.r[cl.Caught] = ExnRef(exn)
 				}
-				lv.cj.run.RLock()
+				x.jit.run.enter(lv.cj)
 				ctx.L, ctx.R = l, rbase[k]
 				ctx.RSP = x.rsStart() + uintptr(entry(k))*8 + rsEntryBytes
 				return nat, cl.Pad, true

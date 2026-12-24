@@ -54,3 +54,6 @@ func (c *Code) setJITBudget(*JITBudget) {}
 func (c *Code) jitMemory() JITMemory { return JITMemory{} }
 
 func jitTrack(*exec) {}
+
+// CheckRunsForTest does nothing: there is no native code to check.
+func CheckRunsForTest() {}

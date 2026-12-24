@@ -24,7 +24,7 @@ import (
 // is published. A worker compiles it from what does not change while code
 // runs -- the module, the function's body and its record's frame -- and
 // places the code apart from the arena's code that may be running
-// (ijit.PlaceRawApart), without the Code's run lock; publishing it takes
+// (ijit.PlaceRawApart), stopping no thread; publishing it takes
 // the Code's compile lock for a moment, the one a first-call compile
 // takes, to store the function's native code and its link.
 

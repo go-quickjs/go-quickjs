@@ -45,14 +45,17 @@ type codeJIT struct {
 	// their first back edge: osrFirst its first call (WASM_JIT=eager),
 	// osrEvery every call (WASM_JIT=osr, EnterLoopsForTest).
 	osrCalls int8
-	// mu serializes compiles, and what drops code (jit_mem.go).
-	mu sync.Mutex
-	// run is held for reading while native code of the Code runs, and for
-	// writing while code is placed or dropped: placing makes pages of the
-	// arena writable, which no thread may be running then. Code placed
-	// apart from the running code (placeReady) does not take it.
-	run   sync.RWMutex
-	arena *ijit.Arena
+	// Every entry into the Code's native code and every exit from it reads
+	// the fields from here to the next pad, which no thread writes but a
+	// writer (jit_run.go), so they share no line with one a thread does.
+	_ [jitLineBytes]byte
+	// stop is set while code is placed or dropped, and left holds the
+	// token of an exec that left the code meanwhile (jit_run.go).
+	stop atomic.Bool
+	left chan struct{}
+	// catches says a function of the code has catch clauses: exits are
+	// handled under a recover that takes exceptions to them.
+	catches atomic.Bool
 	// links holds each function's native entry, or 0; native code reads
 	// it, so it is written atomically and never moves.
 	links []uintptr
@@ -65,6 +68,14 @@ type codeJIT struct {
 	// a callee that holds references by. Both are written atomically,
 	// before the link.
 	frames, rframes []uint64
+	_               [jitLineBytes]byte
+	// mu serializes compiles, and what drops code (jit_mem.go).
+	mu sync.Mutex
+	// gate is held while stop is set, and by an exec that waits for that to
+	// end; waits is stopRuns' list, empty but in it (jit_run.go).
+	gate  sync.Mutex
+	waits []*execRun
+	arena *ijit.Arena
 	// raws are the codes placed, which the Code holds until they are
 	// dropped or it is collected.
 	raws []*placedCode
@@ -72,9 +83,6 @@ type codeJIT struct {
 	// (ExitInstr), by its offset in the module and its operands' slots
 	// (instrExitKey, instrExit).
 	instrs sync.Map
-	// catches says a function of the code has catch clauses: exits are
-	// handled under a recover that takes exceptions to them.
-	catches atomic.Bool
 	// optThreshold is the number of calls of a function's baseline code
 	// -- a poll its code exits for counting optPollWeight of them -- after
 	// which the optimizing tier compiles it on the spot; 0 has the
@@ -329,6 +337,10 @@ type codeJITTest struct {
 	// code is compiled for (wjit.Request.Features).
 	exitAll  bool
 	features *wjit.Features
+	// stopped and walked, if set, are called by each writer of the code's
+	// (codeJIT.stopRuns): once it has set the flag, and once it has read
+	// the execs' words.
+	stopped, walked func()
 }
 
 // jitExec is an exec's native state: the levels entered, and the native
@@ -345,24 +357,30 @@ type jitExec struct {
 	last *codeLevels
 }
 
-// execRun is what a pass of a Code that drops code reads of an exec
-// (codeJIT.pins), which jitExecs lists. It leads to the exec only while the
-// exec has a level running.
+// execRun is what a writer of a Code's reads of an exec (codeJIT.stopRuns,
+// pins), which jitExecs lists. It leads to the exec only while the exec has
+// a level running.
 type execRun struct {
+	// in is the id of the Code whose native code the exec is in, or 0
+	// (jit_run.go). It is alone on its cache line, the record's size being
+	// one the allocator aligns so (TestJITRunWordsApart).
+	in atomic.Uint64
+	_  [jitLineBytes - 8]byte
 	// codes are the chains of the levels of each Code the exec entered
 	// lately.
 	codes []*codeLevels
 	// mu orders what the pass reads of the exec -- codes, the return stack
 	// and where its levels' entries are in it -- with the exec's changes to
 	// codes and moves of the return stack, which it makes holding mu, and
-	// only those: the exec changes its levels holding the run lock of their
-	// Code's for reading, which no pass of that Code shares (jit_mem.go).
+	// only those: the exec changes its levels while in their Code, where no
+	// pass of that Code finds it (jit_run.go).
 	mu sync.Mutex
+	_  [jitLineBytes - 32]byte
 }
 
 // codeLevels is the chain of the levels of one Code's running on an exec,
 // the innermost on top, each linked to the one below it (jitLevel.below).
-// The exec changes it holding the Code's run lock for reading.
+// The exec changes it while in the Code (execRun.enter).
 type codeLevels struct {
 	// id is the Code's (codeJIT.id).
 	id  uint64
@@ -388,22 +406,25 @@ func (x *exec) setJITLevel(n int) {
 func (x *exec) endLevels(n int) {
 	for x.jit.n > n {
 		lv := x.jit.levels[x.jit.n-1]
-		lv.cj.run.RLock()
+		if c := runChecks; c != nil && x.jit.run.in.Load() == lv.cj.id {
+			// Broken off inside the code.
+			c.leave(lv.cj)
+		}
+		x.jit.run.enter(lv.cj)
 		x.popLevel(lv)
-		lv.cj.run.RUnlock()
+		x.jit.run.leave(lv.cj)
 	}
 }
 
 // pushLevel begins lv as the innermost level, of cj's, in the exec's chain
-// ch of cj's levels. cj's run lock is held for reading.
+// ch of cj's levels. The exec is in cj.
 func (x *exec) pushLevel(lv *jitLevel, cj *codeJIT, ch *codeLevels) {
 	lv.cj, lv.chain, lv.below, lv.x = cj, ch, ch.top, x
 	ch.top = lv
 	x.jit.n++
 }
 
-// popLevel ends lv, the innermost level. Its Code's run lock is held for
-// reading.
+// popLevel ends lv, the innermost level. The exec is in its Code.
 func (x *exec) popLevel(lv *jitLevel) {
 	if lv.pools != nil {
 		lv.dropPools()
@@ -602,7 +623,7 @@ func (c *Code) enableJIT(threshold int) bool {
 		return true
 	}
 	n := max(len(c.Module.Functions), 1)
-	cj := &codeJIT{test: c.test, id: jitCodeIDs.Add(1), threshold: int32(threshold), arena: ijit.NewReusingArena(), links: make([]uintptr, n), frames: make([]uint64, n), rframes: make([]uint64, n), counters: make([]int64, n),
+	cj := &codeJIT{test: c.test, id: jitCodeIDs.Add(1), threshold: int32(threshold), left: make(chan struct{}, 1), arena: ijit.NewReusingArena(), links: make([]uintptr, n), frames: make([]uint64, n), rframes: make([]uint64, n), counters: make([]int64, n),
 		fns: make([]*fnJIT, n), tableBytes: tableBytes(n)}
 	cj.inline.base = wjit.InlineBase(len(c.Module.Bytes))
 	cj.joinBudget(NewJITBudget(jitMemEnv))
@@ -741,14 +762,15 @@ func newNative(pc *placedCode, code *wjit.Code, cd *compiled) *nativeFn {
 
 // relink stores function idx's native entry in the link table again, once
 // a pass that drops code has cleared it to see whether the function is
-// still called (jit_mem.go), and notes the call.
+// still called (jit_mem.go), and notes the call. It takes the lock a pass
+// holds from its start to its end.
 func (cj *codeJIT) relink(idx uint32, cd *compiled) {
-	cj.run.RLock()
+	cj.gate.Lock()
 	if nat := cd.native.Load(); nat != nil && !nat.place.dropped.Load() {
 		cd.used.Store(cj.epoch())
 		atomic.StoreUintptr(&cj.links[idx], nat.base+uintptr(nat.entry))
 	}
-	cj.run.RUnlock()
+	cj.gate.Unlock()
 }
 
 // compileOpt compiles function idx with the optimizing tier, placing the
@@ -1237,11 +1259,7 @@ func (x *exec) jitRoom(from uintptr, n int) uintptr {
 // the frame returns. It reports false, having run nothing, where the code
 // was dropped since the caller found it (jit_mem.go).
 func (x *exec) enterNative(cj *codeJIT, fn *Function, nat *nativeFn, l []uint64, r []Ref, entry int) (int32, bool) {
-	cj.run.RLock()
-	if nat.place.dropped.Load() {
-		cj.run.RUnlock()
-		return 0, false
-	}
+	run := x.jit.run
 	n := x.jit.n
 	if n == len(x.jit.levels) {
 		x.jit.levels = append(x.jit.levels, new(jitLevel))
@@ -1261,6 +1279,15 @@ func (x *exec) enterNative(cj *codeJIT, fn *Function, nat *nativeFn, l []uint64,
 	ch := x.jit.last
 	if ch == nil || ch.id != cj.id {
 		ch = x.chainOf(cj)
+	}
+	// From here the exec is in the Code but for the work of its exits, and
+	// the level ends in it. Nothing between here and pushLevel panics: an
+	// exec in a Code has a level of the Code's innermost, which a panic or
+	// a runtime.Goexit out of the Code ends (endLevels).
+	run.enter(cj)
+	if nat.place.dropped.Load() {
+		run.leave(cj)
+		return 0, false
 	}
 	x.pushLevel(lv, cj, ch)
 	inst := fn.Inst
@@ -1292,7 +1319,6 @@ func (x *exec) enterNative(cj *codeJIT, fn *Function, nat *nativeFn, l []uint64,
 	}
 	lv.r0 = ctx.R
 	if ctx.R < lv.rchunkBase || ctx.R >= ctx.RChunkEnd {
-		cj.run.RUnlock()
 		panic("wasm jit: a frame's references outside the exec's chunk")
 	}
 	// A native call at entry j of the level is at depth x.depth+j: the
@@ -1309,10 +1335,8 @@ func (x *exec) enterNative(cj *codeJIT, fn *Function, nat *nativeFn, l []uint64,
 	x.jit.rs[i+2] = wjit.Site(fn.Index, 0)
 	ctx.RSP = from + rsEntryBytes
 
-	// The run lock is held for reading from here to each exit, and again
-	// from the exit's work to the code's resumption, and the level ends
-	// under it.
 	off := entry
+	check := runChecks
 	for {
 		if len(inst.Memories) > 0 {
 			m := inst.Memories[0]
@@ -1325,14 +1349,20 @@ func (x *exec) enterNative(cj *codeJIT, fn *Function, nat *nativeFn, l []uint64,
 			}
 		}
 		ctx.Poll = int64(x.poll)
+		if check != nil {
+			check.enter(x, lv, nat, nat.base+uintptr(off))
+		}
 		nat.raw.EnterAt(off, unsafe.Pointer(ctx))
+		if check != nil {
+			check.leave(cj)
+		}
 		if ctx.Exit == wjit.ExitReturn {
 			x.popLevel(lv)
-			cj.run.RUnlock()
+			run.leave(cj)
 			x.poll = int32(ctx.Poll)
 			return 0, true
 		}
-		cj.run.RUnlock()
+		run.leave(cj)
 		x.poll = int32(ctx.Poll)
 		if t := cj.test; t != nil && t.counts != nil {
 			t.counts.exits.Add(1)
@@ -1357,21 +1387,21 @@ func (x *exec) enterNative(cj *codeJIT, fn *Function, nat *nativeFn, l []uint64,
 			return sigTail, true
 		}
 		if next != nil {
-			// The exit's work took the run lock, and found next not
+			// The exit's work entered the Code, and found next not
 			// dropped.
 			nat, off = next, o
 			continue
 		}
 		// The frame that exited goes on in the code it is in, which no pass
 		// drops while the level is in its exit.
-		cj.run.RLock()
+		run.enter(cj)
 		nat = inst.Code.get(uint32(ctx.ExitFn)).native.Load().holding(ctx.ExitAddr)
 		off = int(ctx.ExitAddr - nat.base)
 	}
 }
 
 // jitExit does the work native code exited for, in level lv: it returns
-// the code to enter and where, the run lock held for reading, or tail for a
+// the code to enter and where, the exec in the Code, or tail for a
 // tail call the interpreter makes in place of the frame Go entered, or
 // neither for the code to resume where it exited.
 func (x *exec) jitExit(lv *jitLevel) (next *nativeFn, off int, tail bool) {
@@ -1394,11 +1424,11 @@ func (x *exec) jitExit(lv *jitLevel) (next *nativeFn, off int, tail bool) {
 		if nat := lv.cj.tierUp(inst.Code, fn, inst.Code.get(fn)); nat != nil {
 			// The optimized code makes the call, from its start, unless
 			// it was dropped since.
-			lv.cj.run.RLock()
+			x.jit.run.enter(lv.cj)
 			if !nat.place.dropped.Load() {
 				return nat, nat.goEntry, false
 			}
-			lv.cj.run.RUnlock()
+			x.jit.run.leave(lv.cj)
 		}
 	case wjit.ExitCall:
 		callee := inst.Funcs[ctx.Arg0]
@@ -1633,7 +1663,7 @@ func (x *exec) jitCall(lv *jitLevel, fn *Function, ft *module.FuncType, f *exitF
 
 // jitTail makes a tail call of fn for the frame that exited: natively in
 // its place where fn has native code and room, returning the code to enter,
-// the run lock held for reading; as the interpreter's tail call (done) if
+// the exec in the Code; as the interpreter's tail call (done) if
 // the frame is the one Go entered; else by calling fn and returning its
 // results, the frame's code resumed at its return.
 func (x *exec) jitTail(lv *jitLevel, fn *Function, ft *module.FuncType, f *exitFrame, slot int, at uint32) (*nativeFn, int, bool) {
@@ -1653,7 +1683,7 @@ func (x *exec) jitTail(lv *jitLevel, fn *Function, ft *module.FuncType, f *exitF
 		start, rstart := f.top-len(f.l), f.rtop-len(f.r)
 		nchunk, rchunk := x.nchunks[lv.nc], x.rchunks[lv.rc]
 		if nat := lv.cj.native(lv.inst.Code, fn.Index, cd); nat != nil && start+cd.nslots <= len(nchunk) && rstart+cd.nativeRefSlots() <= len(rchunk) {
-			lv.cj.run.RLock()
+			x.jit.run.enter(lv.cj)
 			if !nat.place.dropped.Load() {
 				n := cd.nativeRefSlots()
 				putVals(nchunk[start:start+cd.nslots], rchunk[rstart:rstart+n], cd.params, args)
@@ -1661,16 +1691,16 @@ func (x *exec) jitTail(lv *jitLevel, fn *Function, ft *module.FuncType, f *exitF
 				x.jit.rs[e+2] = wjit.Site(fn.Index, uint32(x.jit.rs[e+2]))
 				return nat, nat.goEntry, false
 			}
-			lv.cj.run.RUnlock()
+			x.jit.run.leave(lv.cj)
 		}
 	}
 	if ctx.RSP-lv.rsBase == rsEntryBytes {
 		// The frame Go entered: the interpreter's tail call makes it.
 		x.tail = fn
 		x.tailArgs = append(x.tailArgs[:0], args...)
-		lv.cj.run.RLock()
+		x.jit.run.enter(lv.cj)
 		x.popLevel(lv)
-		lv.cj.run.RUnlock()
+		x.jit.run.leave(lv.cj)
 		return nil, 0, true
 	}
 	x.jitSync(lv, at)

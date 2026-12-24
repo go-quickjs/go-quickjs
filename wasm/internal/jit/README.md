@@ -1055,15 +1055,15 @@ collected. Placing code makes pages of the arena writable, and
 no thread runs code in pages being written, in one of two ways. A compile
 made by a goroutine running the Code -- a function's first, a tier-up on
 the spot -- places its code after the last placed, perhaps on a page
-holding code that runs: native code runs under a read lock of the Code's
-(`codeJIT.run`), and such a placement takes the write lock. A compile in
+holding code that runs: such a placement stops the threads from entering
+the Code's native code and waits for those in it (below). A compile in
 the background places its code apart (`internal/jit.PlaceRawApart`): from a
 page boundary past every code placed in the arena's last chunk, or in a
 new chunk, on pages no code is in and none ever ran from, which it seals
-executable before the code is published; it takes no lock running code
-holds, and so waits for none. The arena's own lock orders the two, so that
-a placement on the spot that shares a page with code placed apart writes
-it once that code is sealed, and under the write lock. Compiles are
+executable before the code is published; it stops no thread and waits for
+none. The arena's own lock orders the two, so that a placement on the spot
+that shares a page with code placed apart writes it once that code is
+sealed, the threads stopped. Compiles are
 serialized per Code (`codeJIT.mu`), but those in the background, which
 take it only to publish. The link table is written atomically, and read by
 native code.
@@ -1119,40 +1119,64 @@ inlining where it inlined. Either is a refusal for want of room, counted
 as `budget`, and the room its working sets needed is what its next compile
 makes room for.
 
-No frame can be in code a pass drops. The pass holds the run lock for
-writing, so every native frame of the Code is in a level (`jitLevel`) that
-exited to Go, and goes on at an address the level holds: its frames'
-return addresses on the exec's return stack, and its exit's address. The
-pass reads every level of the Code's in every exec, from the record of each
-exec made (`execRun`, listed in `jitExecs`), and keeps each code holding one
-of those addresses with its function's current code. The list holds the
-execs themselves weakly, and a pass does not ask it for them: to ask while
-the collector marks keeps an exec, whose frames' chunks are some 380 KB. An exec keeps the levels of
-each Code it runs in a chain of their own (`codeLevels`, each level linked
-to the one of the same Code's below it), and changes a Code's chain --
-beginning a level, ending one by its return, a tail call the interpreter
-makes or a panic out of it -- only holding that Code's run lock for
-reading; a level's exit address and its frames' entries are written
-holding it too, by its native code or by Go entering, resuming or catching
-in it. The rest the pass reads -- the exec's list of chains, which it lets
-go of those with no level running from once it has 16, and where the
+A placement on the spot and a pass that drops code, a Code's writers, keep
+its threads out of its native code (`engine/jit_run.go`). Each exec has a
+word that names the Code it is in, alone on its cache line (`execRun.in`),
+and each Code a flag (`codeJIT.stop`), which all its threads read and only a
+writer writes: instances of one module on several threads share no line that
+they write as they enter native code and leave it. An exec stores the word,
+then reads the flag; a writer sets the flag, then reads the word of every
+exec, and waits for those that name its Code. Both are sequentially
+consistent, so an exec that found the flag clear is waited for, and one that
+the writer did not find turns back, and waits for a lock the writer holds
+until it is done (`codeJIT.gate`), not for the compile lock. An exec is in
+one Code at a time: every exit leaves the Code before Go does its work, and
+native code calls another module's only through Go.
+
+A writer reads one word for each exec made and not yet collected: as many as
+the calls that ran at once and the pool's, whatever the number of instances.
+With 10,000 calls waiting in host functions, whose frames take 3.7 GB, the
+reading takes 6 us, and 65 us where the records are in no cache: a small
+function's compile and placement take 100 to 200.
+
+No frame can be in code a pass drops. No thread runs the Code's native code
+during the pass, so every native frame of the Code is in a level
+(`jitLevel`) that exited to Go, and goes on at an address the level holds:
+its frames' return addresses on the exec's return stack, and its exit's
+address. The pass reads every level of the Code's in every exec, from the
+record of each exec made (`execRun`, listed in `jitExecs`), and keeps each
+code holding one of those addresses with its function's current code. The
+list holds the execs themselves weakly, and no writer asks it for them: to
+ask while the collector marks keeps an exec, whose frames' chunks are some
+380 KB. An exec keeps the levels of each Code it runs in a chain of their
+own (`codeLevels`, each level linked to the one of the same Code's below
+it), and changes a Code's chain -- beginning a level, ending one by its
+return, a tail call the interpreter makes or a panic out of it -- only while
+it is in that Code; a level's exit address and its frames' entries are
+written there too, by its native code or by Go entering, resuming or
+catching in it. The rest the pass reads -- the exec's list of chains, which
+it lets go of those with no level running from once it has 16, and where the
 return stack is, which a level of any Code's may move -- the exec changes
 holding a lock of its own (`execRun.mu`), which the pass takes as it reads
-the exec. The write lock waits for every reader, so each of those writes
-is done before the pass reads, or waits for it to end: what the pass reads
-is every level of the Code's, as it is. Entering native code and
-returning from it take no lock but the run lock, and no atomic write. Go
-enters code -- a call, a loop's entry, a tier-up, a tail call made
-natively, a catch's landing pad -- only after taking the read lock and
-checking that the code was not dropped; where it was, the call runs in
-the interpreter, or goes on as it would without the code. A compile in
-the background publishes its code under the compile lock, which a pass
-holds, so the two never overlap: a function whose code a pass dropped
-while its optimizing compile was queued or running gets the optimized
-code when it is published, as its only code. A dropped code's space goes
-back to the arena, which places later code there -- a placement on the
-spot, under the write lock, never one apart, which takes only pages past
-every code placed -- and unmaps a chunk once nothing in it is held.
+the exec. The pass has waited for every exec in the Code, so each of those
+writes is done before it reads: what it reads is every level of the Code's,
+as it is. Go enters code -- a call, a loop's entry, a tier-up, a tail call
+made natively, a catch's landing pad -- only once it is in the Code and has
+checked that the code was not dropped; where it was, the call runs in the
+interpreter, or goes on as it would without the code. A compile in the
+background publishes its code under the compile lock, which a pass holds, so
+the two never overlap: a function whose code a pass dropped while its
+optimizing compile was queued or running gets the optimized code when it is
+published, as its only code. A dropped code's space goes back to the arena,
+which places later code there -- a placement on the spot, the threads
+stopped, never one apart, which takes only pages past every code placed --
+and unmaps a chunk once nothing in it is held.
+
+The tests of package engine and the spec suite run with checks of this
+(`engine.CheckRunsForTest`): as code is placed or dropped, that no thread is
+in the Code and no frame goes on in the bytes; at each entry, that the code
+and those its level's frames return into were not dropped; and that no
+writer waits longer than native code can run between exits.
 
 `WASM_JIT_MEMLIMIT`, read when the engine starts, gives each Code a budget
 of its own of that many bytes, for tests, and `WASM_JIT_CLOCK=step` makes
