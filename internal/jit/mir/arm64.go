@@ -283,6 +283,7 @@ const (
 	a64ColdIterClose
 	a64ColdWindowHighWater
 	a64ColdC2Poll
+	a64ColdAddRoom
 )
 
 // a64Cold is amd64's amd64Cold: a kind's fields are those of amd64's of
@@ -2023,6 +2024,10 @@ func (c *a64Compiler) runCold(i int) {
 	case a64ColdAddAlongMarking:
 		c.a.Bind(it.l0)
 		c.addAlongMarking(it.v, it.add, it.l1)
+	case a64ColdAddRoom:
+		c.a.Bind(it.l0)
+		c.addRoom(it.v, it.add, it.l2)
+		c.a.B(it.l1)
 	case a64ColdTypedStaleArray:
 		saved := c.budget
 		c.setCtx(int(it.i0))
@@ -5626,15 +5631,23 @@ func (c *a64Compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss arm64.La
 			}
 		}
 	}
+	// Room, or Go's call that gives it room (addRoom), as amd64's.
+	marked, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.LoadU32(a64B, o, c.enc.ObjectPropsLen)
 	c.a.LoadU32(a64C, o, c.enc.ObjectPropsCap)
 	c.a.Cmp(a64B, a64C, true)
-	c.a.BCond(arm64.HS, miss)
-	// As amd64's: while the collector marks, Go adds it. Not D, which may
-	// be the object's (o).
+	if v.RoomCall() && v.RoomAdd(add) && c.enc.CallGo != 0 {
+		full := c.a.NewLabel()
+		c.a.BCond(arm64.HS, full)
+		c.addCold(a64Cold{kind: a64ColdAddRoom, l0: full, l1: done, l2: c.stubLabel(v.State, exitKind(v.Aux)), v: v, add: add})
+	} else {
+		c.a.BCond(arm64.HS, miss)
+	}
+	// As amd64's: while the collector marks, the pointers are stored with
+	// Go's write barrier (addAlongMarking). Not D, which may be the
+	// object's (o).
 	c.movImm(a64A, c.enc.WriteBarrier)
 	c.a.LoadU8(a64A, a64A, 0)
-	marked, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Cbnz(a64A, marked, false)
 	c.addCold(a64Cold{kind: a64ColdAddAlongMarking, l0: marked, l1: done, v: v, add: add})
 	c.a.AddImm(a64C, a64B, 1, true)
@@ -5655,6 +5668,28 @@ func (c *a64Compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss arm64.La
 	c.a.Store(a64C, c.enc.RefOffset, a64B)
 	c.a.Store(a64C, c.enc.NumOffset, c.gpr(x, a64A))
 	c.a.Bind(done)
+}
+
+// addRoom is amd64's: Go's call that gives the object room and adds the
+// property, its operands where its description says, the value's pointer
+// word in F1 where the code writes it, or the exit at stub.
+func (c *a64Compiler) addRoom(v *ssa.Value, add *ssa.PropertyAdd, stub arm64.Label) {
+	recv := v.Args[0]
+	if recv.Op == ssa.OpObjectOf {
+		recv = recv.Args[0]
+	}
+	st, written := c.goState(uint64(ssa.GoAddProp)|uint64(v.Key)<<abi.GoOpIndexShift, 0, v, []*ssa.Value{recv, v.Args[1], v.Args[1]})
+	st.Args[2], written[2] = abi.GoCallArg{Kind: abi.GoArgConst, Word: uint64(add.Next)}, false
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	if written[1] {
+		c.a.FMovFromF(a64B, a64F1)
+		c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.RefOffset, a64B)
+		c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, c.gpr(v.Args[1], a64A))
+	}
+	if written[0] {
+		c.a.Store(a64Ctx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], a64C))
+	}
+	c.goCalling(st, &stub)
 }
 
 // addAlongMarking is amd64's: the table's length in B, the value's pointer

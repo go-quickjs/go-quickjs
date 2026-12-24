@@ -180,6 +180,31 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 	return true
 }
 
+// jitGoAddProp is ssa.GoAddProp: a write's addition of its property along
+// its transition to an object whose table native code found full, the
+// object of the transition's shape, extensible, its prototypes checked.
+// Go adds it as a megamorphic write's miss adds it (jitStoreProp): the
+// object given room by appendProp (outgrowProps), its values leaving the
+// room its allocation carries for a table of their own (leaveInlineProps)
+// where they were there, the root of its layout noting the room its
+// objects come to need (growRoom); refused, changing nothing, where that
+// would take an object's values out of it at a layout code relies on
+// keeping them there (jitAddApart), as anything jitStoreProp refuses is.
+// It refuses as well an object that is no ordinary one, or whose shape's
+// transition by the key is not to the next shape the code adds along,
+// which the code takes the object to have after the write.
+func (r *Runtime) jitGoAddProp(ctx *abi.Context) bool {
+	o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
+	if o == nil || o.class != ClassObject || o == r.global || o.shape == nil {
+		return false
+	}
+	key := Atom(uint32(ctx.GoOp >> abi.GoOpIndexShift))
+	if uintptr(unsafe.Pointer(o.shape.peek(shapeEdge{key, propDefault}))) != uintptr(ctx.GoArgs[2].Num) {
+		return false
+	}
+	return r.jitStoreProp(o, key, jitGoArg(ctx, 1), true, false, nil)
+}
+
 // jitKeyFill is ssa.GoKeyFill: a keyed store's test of its key, the string
 // in ctx's first operand, which keyAtoms has no entry for or one of none,
 // converted as a property read converts it (toPropertyName), which looks

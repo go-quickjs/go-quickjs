@@ -941,7 +941,9 @@ type Value struct {
 	Index int
 	Key   uint32
 	// Epoch, on an OpGlobalCell, is its site's (GlobalSite's Epoch), Const
-	// the global object: the cell is found by the count and the object.
+	// the global object: the cell is found by the count and the object. On
+	// an OpPropWrite that adds its property, it is 1 where the write calls
+	// Go to give the object room (RoomCall), 0 otherwise (storeChecks).
 	Epoch uint32
 	// IC is what a property access's or a call's cache saw beyond Const's
 	// shape (InlineCache), or nil: most values are neither, and leave it
@@ -1163,6 +1165,21 @@ func (v *Value) Cases() []PropertyCase {
 		return nil
 	}
 	return v.IC.Cases
+}
+
+// RoomCall reports whether v, an OpPropWrite that adds its property,
+// calls Go where the object has no room for it (GoAddProp): one after
+// which no reference live may have its pointer word in a property table's
+// cell, which the call moves (storeChecks).
+func (v *Value) RoomCall() bool { return v.Op == OpPropWrite && v.Epoch != 0 }
+
+// RoomAdd reports whether add, one of v's additions, may be given room
+// by Go (GoAddProp): an addition by a write's transition, not a literal's
+// field (Define), at a write that is no captured binding's or global
+// binding's, nor a megamorphic one's whose misses Go makes on a branch of
+// their own (OpPropWrite's Bool), which makes this one there.
+func (v *Value) RoomAdd(add *PropertyAdd) bool {
+	return add != nil && !add.Define && v.Op == OpPropWrite && !v.Upvalue && !v.Global && v.Type != Bool
 }
 
 // Add is how v's cache adds its property (InlineCache), or nil.

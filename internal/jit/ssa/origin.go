@@ -311,6 +311,15 @@ func clearShadows(f *Func) {
 // one it does not hold, a primitive's, is not lost -- and a cell a live
 // reference was read from cannot have changed since, every store to it
 // having left. They are its operands after the object and the value.
+//
+// A write that adds its property along a transition (Value's RoomAdd)
+// calls Go where the object has no room for it (RoomCall, GoAddProp),
+// which gives the object room and adds the property, moving the object's
+// values -- out of the room its allocation carries, which it clears, or
+// out of a table of its own, which nothing then holds. It does so only
+// where no reference live after it may have its pointer word in any
+// property table's cell (roomChecks): elsewhere its addition leaves the
+// code where the object has no room, as before.
 func storeChecks(f *Func) {
 	stores, live := liveAcross(f)
 	storeChecksAt(f, stores, live)
@@ -327,10 +336,12 @@ func checkStoreChecks(f *Func, anyOrder bool) {
 	// are not the compile's (TestJITCompileWork holds them in any build).
 	defer func(steps int) { f.HolderSteps = steps }(f.HolderSteps)
 	var made [][]*Value
+	var epochs []uint32
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			if storeChecked(v) != 0 {
 				made = append(made, slices.Clone(v.Args))
+				epochs = append(epochs, v.Epoch)
 			}
 		}
 	}
@@ -347,8 +358,8 @@ func checkStoreChecks(f *Func, anyOrder bool) {
 					slices.SortFunc(want[n:], byID)
 					slices.SortFunc(args[n:], byID)
 				}
-				if !slices.Equal(args, want) {
-					panic(fmt.Sprintf("ssa: %v's checks %v, made afresh %v", v, made[i][n:], v.Args[n:]))
+				if !slices.Equal(args, want) || v.Epoch != epochs[i] {
+					panic(fmt.Sprintf("ssa: %v's checks %v (%d), made afresh %v (%d)", v, made[i][n:], epochs[i], v.Args[n:], v.Epoch))
 				}
 				// The same checks, put back in the order Optimize made
 				// them: a verify build compiles what an ordinary one does.
@@ -399,6 +410,11 @@ func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
 	}
 	for i, s := range stores {
 		n := storeChecked(s)
+		room := roomWrite(s)
+		if room {
+			// No check but the store's own yet.
+			s.Epoch = 1
+		}
 		if n == 0 || len(live[i]) == 0 {
 			continue
 		}
@@ -450,7 +466,53 @@ func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
 				}
 			}
 		}
+		if room {
+			roomChecks(a, s, n, live[i], hs)
+		}
 	}
+}
+
+// roomWrite reports whether s, a store, is a write one of whose additions
+// Go may give the object room for (Value's RoomAdd, GoAddProp).
+func roomWrite(s *Value) bool {
+	if s.Op != OpPropWrite || s.Upvalue || s.Global || s.IC == nil {
+		return false
+	}
+	if s.RoomAdd(s.IC.Add) {
+		return true
+	}
+	return slices.ContainsFunc(s.IC.Adds, s.RoomAdd)
+}
+
+// roomChecks says whether s, the i'th store, a write roomWrite says may be
+// given room, makes the call of Go that gives it (Epoch 1) or not (0): only
+// where no reference live after it, of live, may have its pointer word in
+// a property table's cell (mayTable), nor any cell of an object that holds
+// one (Holder), which the call would move. Such references are not made
+// the write's operands, which the call alone would compare: as operands
+// they are live at the write in registers they need not have been in,
+// and the code around every such write was allocated anew.
+func roomChecks(a *aliases, s *Value, n int, live []*Value, hs HolderSets) {
+	s.Epoch = 0
+	for _, x := range s.Args[n:] {
+		if a.mayTable(x) {
+			return
+		}
+	}
+	for _, c := range live {
+		if a.mayTable(c.Shadow) {
+			return
+		}
+		if len(hs.at) == 0 {
+			continue
+		}
+		for _, r := range hs.Of(c.Shadow) {
+			if a.mayTable(r.Shadow) {
+				return
+			}
+		}
+	}
+	s.Epoch = 1
 }
 
 // aliases says which sources a property store may write: a property's cell
@@ -489,13 +551,13 @@ type aliases struct {
 // are: all, a cell any store may write; any, one a store of anyKey -- a
 // call's -- may write, other than a call's result cell; anyCall, a call's
 // result cell; elem, an element's cell; own, a captured local's of the
-// code's own cells; keys, the keys of the cells only
+// code's own cells; prop, a property table's (mayTable); keys, the keys of the cells only
 // stores of those keys write, sorted; calls, the IDs of the calls whose
 // result cells they are, sorted, or every call's if allCalls.
 type aliasSum struct {
-	all, any, anyCall, elem, own, allCalls bool
-	keys                                   []uint32
-	calls                                  []int32
+	all, any, anyCall, elem, own, allCalls, prop bool
+	keys                                         []uint32
+	calls                                        []int32
 }
 
 // aliasSetLimit bounds a summary's sets: past it, a summary says any key,
@@ -627,7 +689,7 @@ func (a *aliases) search(s *Value) {
 func (a *aliases) leaf(sum *aliasSum, x *Value) {
 	switch x.Op {
 	case OpPropCell, OpHolderCell, OpGlobalCell, OpLexCell, OpBindingCell, OpStringProp:
-		sum.any = true
+		sum.any, sum.prop = true, true
 		sum.keys = append(sum.keys, x.Key)
 	case OpElemCell:
 		sum.any, sum.elem = true, true
@@ -654,6 +716,7 @@ func (a *aliases) leaf(sum *aliasSum, x *Value) {
 func (a *aliases) merge(sum, from *aliasSum) {
 	sum.all, sum.any, sum.anyCall = sum.all || from.all, sum.any || from.any, sum.anyCall || from.anyCall
 	sum.elem, sum.own, sum.allCalls = sum.elem || from.elem, sum.own || from.own, sum.allCalls || from.allCalls
+	sum.prop = sum.prop || from.prop
 	sum.keys = append(sum.keys, from.keys...)
 	sum.calls = append(sum.calls, from.calls...)
 	if len(sum.keys) > 2*aliasSetLimit || len(sum.calls) > 2*aliasSetLimit {
@@ -736,6 +799,26 @@ func (a *aliases) may(key uint32, s *Value) bool {
 		}
 		_, ok := slices.BinarySearch(sum.keys, key)
 		return ok
+	}
+	return true
+}
+
+// mayTable reports whether the cell at s may be in a property table -- an
+// object's values, in its allocation or in a table of its own -- which a
+// call of Go that gives the object room moves (GoAddProp): a property's
+// cell, a holder's, a global binding's, a primitive's prototype's; not an
+// element's, a captured binding's or a local's, nor a cell of the code's
+// own. Through a phi or a keep, any of the cells it reaches.
+func (a *aliases) mayTable(s *Value) bool {
+	switch s.Op {
+	case OpPropCell, OpHolderCell, OpGlobalCell, OpLexCell, OpBindingCell, OpStringProp:
+		return true
+	case OpElemCell, OpUpvalueCell, OpLocalCell, OpCallCell, OpBigCell,
+		OpStringMethod, OpStringChar, OpCodeChar, OpCodeCharOr, OpTypeofCell, OpSubstringChar, OpStringAtOr, OpConstSource, OpConstCell, OpCursorCell:
+		return false
+	case OpKeep, OpPhi:
+		sum := a.sum(s)
+		return sum.all || sum.prop
 	}
 	return true
 }
@@ -1805,6 +1888,9 @@ func clearStoreChecks(f *Func) {
 					a.Uses--
 				}
 				v.Args = v.Args[:n]
+				if v.Op == OpPropWrite {
+					v.Epoch = 0
+				}
 			}
 		}
 	}

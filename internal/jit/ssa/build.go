@@ -3101,6 +3101,20 @@ type GoOp uint8
 // (the VM's regSettled), which Go writes to the call's keep cell. It runs
 // no script, and refuses anything else, which leaves for Go to suspend the
 // frame at the await after an exit.
+//
+// GoAddProp is a write's addition of its property along its transition
+// (OpPropWrite's PropertyAdd) to an object whose table has no room for
+// it, the code having checked all else the addition asks -- the object of
+// the shape it adds to, extensible, its prototypes those of the
+// transition: Go gives the object room and adds the property as the
+// interpreter's write does, the object the first operand's pointer word,
+// the value the second's words, the next shape's address the third's
+// number word and the key's atom the operation's index. It refuses, changing
+// nothing, where the object is no ordinary one, where its shape's
+// transition by the key is not to that shape, or where the room would take
+// values out of an object at a layout code relies on keeping them there
+// (the VM's jitAddApart); the code then leaves at the write, for Go to
+// make it after the exit. It runs nothing and throws nothing.
 const (
 	GoAdd GoOp = 1 + iota
 	GoRefill
@@ -3145,6 +3159,7 @@ const (
 	GoKeyFill
 	GoCharCode
 	GoTailTo
+	GoAddProp
 )
 
 // TailToOp is GoTailTo's operation for a call at register pc of the code

@@ -379,6 +379,7 @@ const (
 	amd64ColdIterClose
 	amd64ColdWindowHighWater
 	amd64ColdC2Poll
+	amd64ColdAddRoom
 )
 
 // amd64Cold is a cold path as data, added (addCold) in place of a closure,
@@ -1771,6 +1772,10 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdAddAlongMarking:
 		c.a.Bind(it.l0)
 		c.addAlongMarking(it.v, it.add, it.l1)
+	case amd64ColdAddRoom:
+		c.a.Bind(it.l0)
+		c.addRoom(it.v, it.add, it.l2)
+		c.a.Jmp(it.l1)
 	case amd64ColdTypedStaleArray:
 		saved := c.budget
 		c.setCtx(int(it.i0))
@@ -14582,7 +14587,10 @@ func (c *compiler) protoChain(chain []ssa.Holder, guard guardTo, null bool) {
 // miss otherwise, before it writes anything. It writes the length, the
 // next shape, a pointer, and the entry past the last, the value's pointer
 // word from xScratch1: while the collector marks, the pointers with Go's
-// write barrier (addAlongMarking). It uses every scratch register.
+// write barrier (addAlongMarking). An object that may take it but for the
+// room Go gives room and adds it to where the write may call Go so
+// (ssa.Value's RoomCall, addRoom), which leaves at the write's exit
+// where Go does not. It uses every scratch register.
 func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label) {
 	x := v.Args[1]
 	if c.enc.ValueSize != 16 {
@@ -14613,15 +14621,24 @@ func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label
 			}
 		}
 	}
-	// Room: the table's length below its capacity.
+	// Room: the table's length below its capacity. Where it has none, the
+	// write's call of Go gives it room and adds the property (addRoom),
+	// or else it misses, as for any other object.
+	marked, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.LoadU32(scratchB, o, c.enc.ObjectPropsLen)
 	c.a.LoadU32(scratchC, o, c.enc.ObjectPropsCap)
 	c.a.Op(amd64.Cmp, scratchB, scratchC, true)
-	c.a.Jcc(amd64.CondAE, miss)
-	// The collector not marking; while it marks, Go adds it.
+	if v.RoomCall() && v.RoomAdd(add) && c.enc.CallGo != 0 {
+		full := c.a.NewLabel()
+		c.a.Jcc(amd64.CondAE, full)
+		c.addCold(amd64Cold{kind: amd64ColdAddRoom, l0: full, l1: done, l2: c.stubLabel(v.State, exitKind(v.Aux)), v: v, add: add})
+	} else {
+		c.a.Jcc(amd64.CondAE, miss)
+	}
+	// The collector not marking; while it marks, the pointers are stored
+	// with Go's write barrier (addAlongMarking).
 	c.movImm(scratchC, c.enc.WriteBarrier)
 	c.markingLoaded(scratchC)
-	marked, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Jcc(amd64.CondNE, marked)
 	c.addCold(amd64Cold{kind: amd64ColdAddAlongMarking, l0: marked, l1: done, v: v, add: add})
 	// The length, then the shape, which has the key, then the value, at
@@ -14648,6 +14665,41 @@ func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label
 	c.a.Store(scratchC, c.enc.RefOffset, scratchB)
 	c.a.Store(scratchC, c.enc.NumOffset, c.gpr(x, scratchA))
 	c.a.Bind(done)
+}
+
+// addRoom is addAlong's addition, add, to an object that has no room for
+// it, every other check made: Go gives the object room and adds the
+// property (ssa.GoAddProp), whether or not the collector marks, and the
+// code goes on past the write, the object of the next shape. The call's
+// description says where Go reads its operands (goState) -- the receiver,
+// the value, where the code keeps them, and the next shape, a constant,
+// the key in the operation's index -- so that the call is the routine's
+// jump and little more; one it cannot say, the code writes to the
+// context's GoArgs itself, the value's pointer word from xScratch1. No
+// reference live after the write was read from a property table, which
+// Go moves (ssa's roomChecks). Where Go refuses, the code leaves at stub,
+// the write's exit, nothing changed: the interpreter adds the property
+// there, once.
+func (c *compiler) addRoom(v *ssa.Value, add *ssa.PropertyAdd, stub amd64.Label) {
+	recv := v.Args[0]
+	if recv.Op == ssa.OpObjectOf {
+		// The receiver as a value, whose pointer word is the object.
+		recv = recv.Args[0]
+	}
+	st, written := c.goState(uint64(ssa.GoAddProp)|uint64(v.Key)<<abi.GoOpIndexShift, 0, v, []*ssa.Value{recv, v.Args[1], v.Args[1]})
+	st.Args[2], written[2] = abi.GoCallArg{Kind: abi.GoArgConst, Word: uint64(add.Next)}, false
+	size := int32(unsafe.Sizeof(abi.GoArg{}))
+	if written[1] {
+		// The pointer word first: making a lazy value's number word may
+		// use xScratch1.
+		c.a.MovQFromX(scratchB, xScratch1)
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.RefOffset, scratchB)
+		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, c.gpr(v.Args[1], scratchA))
+	}
+	if written[0] {
+		c.a.Store(regCtx, abi.OffGoArgs+c.enc.RefOffset, c.gpr(v.Args[0], scratchC))
+	}
+	c.goCalling(st, &stub)
 }
 
 // addAlongMarking is addAlong's add while the collector marks, the table's

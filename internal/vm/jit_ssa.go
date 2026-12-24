@@ -2632,7 +2632,7 @@ const jitGoOperandsOnly = 1<<ssa.GoAdd | 1<<ssa.GoRefill | 1<<ssa.GoPow | 1<<ssa
 	1<<ssa.GoTypedRead | 1<<ssa.GoElemStore | 1<<ssa.GoIndex | 1<<ssa.GoAppend | 1<<ssa.GoRandom |
 	1<<ssa.GoHas | 1<<ssa.GoDelete | 1<<ssa.GoDeleteStrict | 1<<ssa.GoNewArray | 1<<ssa.GoIndexOf |
 	1<<ssa.GoArith | 1<<ssa.GoKeyedWrite | 1<<ssa.GoBigString | 1<<ssa.GoStringAbsent | 1<<ssa.GoCharCode |
-	1<<ssa.GoKeyFill | 1<<ssa.GoTypedSeen | 1<<ssa.GoTypedView
+	1<<ssa.GoKeyFill | 1<<ssa.GoTypedSeen | 1<<ssa.GoTypedView | 1<<ssa.GoAddProp
 
 // jitGoTakes reports whether a call of Go of the operation op (a
 // context's GoOp, abi.GoCallState's Op) takes over the levels the handlers'
@@ -2873,6 +2873,8 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		return r.jitGoIndexOf(ctx)
 	case ssa.GoKeyedWrite:
 		return r.jitGoKeyedWrite(ctx)
+	case ssa.GoAddProp:
+		return r.jitGoAddProp(ctx)
 	case ssa.GoBigString:
 		// x.toString() of a BigInt, its radix if the call gives one.
 		var argv [1]Value
