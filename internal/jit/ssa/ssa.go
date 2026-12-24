@@ -1622,6 +1622,10 @@ type Func struct {
 	// (newHolderSets): each cell or phi of cells looked at, each holder
 	// added, in each round, for the test that a compile's work is linear.
 	HolderSteps int
+	// RoomSteps are the values asked, each holder's cell among them, of
+	// whether a write may call Go for room (roomChecks), for the test that
+	// they do not grow as the writes by the values live across them.
+	RoomSteps int
 	// BuilderSteps are the steps of the loops' string builders
 	// (stringBuilders): each use of a web's value followed, each value and
 	// each node of the states' slots read for the places of the webs'
@@ -1638,6 +1642,10 @@ type Func struct {
 	// flow), for the test that their count does not grow with the objects
 	// a function leaves unmade.
 	EscapeRounds int
+	// LiveSets is how often the values live across its stores were found
+	// as persistent sets because they cost less (liveAcrossSets), for the
+	// test that runs code made so.
+	LiveSets int
 	// InlinePlans are the frames the build planned to inline (inlineFrame),
 	// taken or refused, for the test that what a build plans is bounded
 	// by what it may inline: a refused one asked again at no fewer slots,
@@ -1900,26 +1908,26 @@ type scratch struct {
 	// indexes past their first and last in guards, 0 for none.
 	first, last []int32
 	guards      []guardSeen
-	// liveStores, liveCands, liveFlat, live and liveFrom are
-	// liveAcrossSets's, what it returns lasting until it runs again; the
-	// others its tables: liveBits' bitsets, and liveWalks' tables by value
-	// ID, by candidate, by block ID.
-	liveStores, liveCands, liveFlat []*Value
-	live                            [][]*Value
-	liveFrom                        []int
-	liveWords                       []uint64
+	// liveStores is liveAcrossSets's, what it returns lasting until it runs
+	// again; the others its tables: liveBits' bitsets, liveHeld and liveLeft
+	// rows of its candidates' (held, row).
+	liveStores         liveStores
+	liveWords          []uint64
+	liveHeld, liveLeft []uint64
 	// liveNodeWords and liveNodeAt are liveBits' bitsets of the states'
 	// nodes, and where each is, by node ID.
-	liveNodeWords             []uint64
-	liveNodeAt                []int32
-	liveCand, liveAt          []int32
-	liveIn, liveOut, liveHead []int32
-	liveCur, liveListed       []int32
-	liveMembers, liveEmit     []int32
-	liveFlags                 []uint8
-	liveUses                  []liveUse
-	liveNodes                 []liveNode
-	liveStack                 []*Block
+	liveNodeWords []uint64
+	liveNodeAt    []int32
+	// liveSets' tables: the sets and their builder, by store, by block ID
+	// and by node ID; and lists by value ID, by block ID and by node ID.
+	liveBuilder                          ir.LiveBuilder
+	liveSets, liveLeafSets, liveLeaves   []ir.LiveSet
+	liveUseSets, liveInSets, liveOutSets []ir.LiveSet
+	liveCand, liveNodeMet                []int32
+	liveDefAt, liveDefN, livePhiAt       []int32
+	liveDirty                            []bool
+	livePhis                             []livePhi
+	liveOps                              []ir.LiveOp
 	// nesting is plan's loop nesting by PC;
 	// cands, order and pend its queue's (inlineQueue): its candidates,
 	// their heap and those offered while a callee is planned.

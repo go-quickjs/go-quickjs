@@ -179,3 +179,49 @@ func TestLivenessReset(t *testing.T) {
 		t.Errorf("after Reset: %v, %d words of nodes", got, len(b.nodes))
 	}
 }
+
+// AppendMasked is the set's slots in both rows, in order, at every height
+// of a tree, and Meets says whether it has any in a row.
+func TestLivenessMasked(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{40, 700, 5000} {
+		b := NewLiveBuilder(n)
+		rng := rand.New(rand.NewSource(int64(n)))
+		for range 50 {
+			var ops []LiveOp
+			p, q := make([]uint64, (n+63)/64), make([]uint64, (n+63)/64)
+			in := map[int]bool{}
+			for range rng.Intn(60) {
+				i := rng.Intn(n)
+				ops, in[i] = append(ops, LiveOp{Slot: int32(i)}), true
+				if rng.Intn(2) == 0 {
+					p[i>>6] |= 1 << (i & 63)
+				}
+				if rng.Intn(2) == 0 {
+					q[i>>6] |= 1 << (i & 63)
+				}
+			}
+			s := b.Apply(b.Empty(), ops)
+			for _, rows := range [][2][]uint64{{nil, nil}, {p, nil}, {nil, q}, {p, q}} {
+				want := []int32{-1}
+				for i := range n {
+					if in[i] && (rows[0] == nil || rows[0][i>>6]>>(i&63)&1 != 0) && (rows[1] == nil || rows[1][i>>6]>>(i&63)&1 != 0) {
+						want = append(want, int32(i))
+					}
+				}
+				if got := b.AppendMasked([]int32{-1}, s, rows[0], rows[1]); !slices.Equal(got, want) {
+					t.Fatalf("%d slots: %v, want %v", n, got, want)
+				}
+			}
+			for _, row := range [][]uint64{p, q, make([]uint64, len(p))} {
+				want := false
+				for i := range in {
+					want = want || row[i>>6]>>(i&63)&1 != 0
+				}
+				if got := b.Meets(s, row); got != want {
+					t.Fatalf("%d slots: %v and a row of %v meet: %v", n, ops, row, got)
+				}
+			}
+		}
+	}
+}

@@ -321,8 +321,7 @@ func clearShadows(f *Func) {
 // property table's cell (roomChecks): elsewhere its addition leaves the
 // code where the object has no room, as before.
 func storeChecks(f *Func) {
-	stores, live := liveAcross(f)
-	storeChecksAt(f, stores, live)
+	storeChecksAt(f, liveAcross(f))
 }
 
 // checkStoreChecks panics unless the stores' checks are those storeChecks
@@ -333,8 +332,9 @@ func storeChecks(f *Func) {
 // Optimize's checks, as an ordinary build's does.
 func checkStoreChecks(f *Func, anyOrder bool) {
 	// The checks made afresh are the verifier's: their holder sets' steps
-	// are not the compile's (TestJITCompileWork holds them in any build).
-	defer func(steps int) { f.HolderSteps = steps }(f.HolderSteps)
+	// are not the compile's (TestJITCompileWork holds them in any build),
+	// nor those of the writes' calls for room.
+	defer func(holders, rooms int) { f.HolderSteps, f.RoomSteps = holders, rooms }(f.HolderSteps, f.RoomSteps)
 	var made [][]*Value
 	var epochs []uint32
 	for _, b := range f.Blocks {
@@ -387,39 +387,32 @@ func storeChecked(v *Value) int {
 }
 
 // storeChecksAt is storeChecks with what is live across the stores.
-func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
+func storeChecksAt(f *Func, live *liveStores) {
 	a := newAliases(f)
 	// added marks, by value ID, the checks the store being made has, as 1
 	// plus its index: each is made once. hs are the holders, a kept one
 	// -- its keep cell holds it, which no store writes -- ending a walk.
 	var added []int
-	var roots []*Value
-	for i, s := range stores {
-		if storeChecked(s) == 0 || len(live[i]) == 0 {
-			continue
-		}
-		for _, c := range live[i] {
-			if mayBeHeld(c.Shadow) {
-				roots = f.appendValue(roots, c.Shadow)
-			}
-		}
-	}
+	roots := live.held(f, false, func(s *Value) bool { return storeChecked(s) != 0 })
 	var hs HolderSets
 	if len(roots) != 0 {
 		hs = newHolderSets(f, roots, true, nil)
 	}
-	for i, s := range stores {
+	var filter storeFilter
+	for i, s := range live.stores {
 		n := storeChecked(s)
 		room := roomWrite(s)
 		if room {
 			// No check but the store's own yet.
 			s.Epoch = 1
 		}
-		if n == 0 || len(live[i]) == 0 {
+		if n == 0 || !live.any(i) {
 			continue
 		}
 		if added == nil {
 			added = f.ints(f.nextID)
+			filter = newStoreFilter(live, a)
+			filter.hold(hs)
 		}
 		for _, c := range s.Args[n:] {
 			if c.ID < len(added) {
@@ -429,8 +422,8 @@ func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
 		isElem := s.Op == OpElemStore || s.Op == OpElemWrite
 		isProp := s.Op == OpPropWrite
 		key := s.Key
-		for _, c := range live[i] {
-			sh := c.Shadow
+		for _, k := range filter.among(i, nil) {
+			sh := live.cands[k].Shadow
 			if isElem && a.mayElem(sh) || isProp && a.may(key, sh) {
 				if !(sh.ID < len(added) && added[sh.ID] == i+1 || sh.ID >= len(added) && slices.Contains(s.Args[n:], sh)) {
 					s.Args = f.appendValue(s.Args, sh)
@@ -467,7 +460,7 @@ func storeChecksAt(f *Func, stores []*Value, live [][]*Value) {
 			}
 		}
 		if room {
-			roomChecks(a, s, n, live[i], hs)
+			f.RoomSteps += roomChecks(a, s, n, live, i, filter.tables, hs)
 		}
 	}
 }
@@ -486,33 +479,51 @@ func roomWrite(s *Value) bool {
 
 // roomChecks says whether s, the i'th store, a write roomWrite says may be
 // given room, makes the call of Go that gives it (Epoch 1) or not (0): only
-// where no reference live after it, of live, may have its pointer word in
-// a property table's cell (mayTable), nor any cell of an object that holds
-// one (Holder), which the call would move. Such references are not made
-// the write's operands, which the call alone would compare: as operands
-// they are live at the write in registers they need not have been in,
-// and the code around every such write was allocated anew.
-func roomChecks(a *aliases, s *Value, n int, live []*Value, hs HolderSets) {
+// where no reference live after it may have its pointer word in a property
+// table's cell (mayTable), nor any cell of an object that holds one
+// (Holder), which the call would move. That is asked of all that live has
+// after the store, whatever their keys: a storeFilter's answer is of what
+// the store itself writes, its own key's cells. Where the sets are
+// persistent, each store would walk values that other stores walk too:
+// only those that may be in a table are asked (tables, storeFilter's), and
+// any of them is the answer. Such references are not made the write's
+// operands, which the call alone would compare: as operands they are live
+// at the write in registers they need not have been in, and the code
+// around every such write was allocated anew.
+//
+// steps is how many values it looked at (Func's RoomSteps).
+func roomChecks(a *aliases, s *Value, n int, live *liveStores, i int, tables []uint64, hs HolderSets) (steps int) {
 	s.Epoch = 0
 	for _, x := range s.Args[n:] {
+		steps++
 		if a.mayTable(x) {
-			return
+			return steps
 		}
 	}
-	for _, c := range live {
+	if tables != nil {
+		if !live.lb.Meets(live.sets[i], tables) {
+			s.Epoch = 1
+		}
+		return steps + 1
+	}
+	for _, k := range live.among(i, nil) {
+		steps++
+		c := live.cands[k]
 		if a.mayTable(c.Shadow) {
-			return
+			return steps
 		}
 		if len(hs.at) == 0 {
 			continue
 		}
 		for _, r := range hs.Of(c.Shadow) {
+			steps++
 			if a.mayTable(r.Shadow) {
-				return
+				return steps
 			}
 		}
 	}
 	s.Epoch = 1
+	return steps
 }
 
 // aliases says which sources a property store may write: a property's cell
@@ -1230,17 +1241,27 @@ func exitsAfter(v *Value) bool {
 	return !c.Literal && !c.Alloc && !c.Receiver && !c.Push && !c.Pop && !v.LeavesFrame()
 }
 
-// readAfter calls use with each value of v's state that v's exit after its
-// callee ran (exitsAfter) may read: every slot's but those of its window
-// the call consumes (Consumes), which nothing reads past the call.
-func readAfter(v *Value, use func(*Value)) {
-	window := v.Calls()[0].Window
-	for i, x := range v.State.All() {
-		if window != 0 && v.Consumes(i-(window-1)) {
-			continue
-		}
-		use(x)
+// readAfter reads the values of v's state that v's exit after its callee
+// ran (exitsAfter) may read: every slot's but those of its window the call
+// consumes (Consumes), which nothing reads past the call. The slots' nodes
+// with none of the window's 64 slots Consumes knows in them go to nodes
+// whole, each with its height, and of the others each value to use.
+func readAfter(v *Value, nodes func(nd *slotNode, h int), use func(*Value)) {
+	st := v.State
+	if st.slots == nil {
+		return
 	}
+	window := v.Calls()[0].Window
+	if window == 0 || v.IC == nil || v.IC.Consumed == 0 {
+		nodes(st.slots, st.height)
+		return
+	}
+	lo := window - 1
+	st.slots.around(st.height, 0, lo, lo+64, nodes, func(i int, x *Value) {
+		if !v.Consumes(i - lo) {
+			use(x)
+		}
+	})
 }
 
 // liveAcross is every property store, and for each the values with a
@@ -1248,20 +1269,24 @@ func readAfter(v *Value, use func(*Value)) {
 // or by the store itself once it has run what writes cells: a call's own
 // exit after its callee ran (exitsAfter), and a call that reads its
 // operands after script it runs (ReadsAfterScript). By bitsets over those
-// values (liveBits), or by walks back from each one's uses (liveWalks),
-// whichever costs less (liveAcrossSets).
-func liveAcross(f *Func) ([]*Value, [][]*Value) {
+// values (liveBits), or by persistent sets of them (liveSets), whichever
+// costs less (liveAcrossSets).
+func liveAcross(f *Func) *liveStores {
 	if verifyLiveness {
 		// Each way, checked against the reference.
 		refStores, refLive := liveAcrossRef(f)
-		for _, how := range []int{liveByBits, liveByWalks} {
-			stores, live := liveAcrossSets(f, how)
-			if !slices.Equal(stores, refStores) {
+		for _, how := range []int{liveByBits, liveBySets} {
+			l := liveAcrossSets(f, how)
+			if !slices.Equal(l.stores, refStores) {
 				panic("ssa: liveAcross's stores differ from the reference's")
 			}
-			for i := range live {
-				if !slices.Equal(live[i], refLive[i]) {
-					panic(fmt.Sprintf("ssa: live across %v (%d): %v, the reference %v", stores[i], how, live[i], refLive[i]))
+			for i := range l.stores {
+				var live []*Value
+				for _, k := range l.among(i, nil) {
+					live = append(live, l.cands[k])
+				}
+				if !slices.Equal(live, refLive[i]) {
+					panic(fmt.Sprintf("ssa: live across %v (%d): %v, the reference %v", l.stores[i], how, live, refLive[i]))
 				}
 			}
 		}
@@ -1270,85 +1295,61 @@ func liveAcross(f *Func) ([]*Value, [][]*Value) {
 }
 
 // How liveAcrossSets finds what is live: by what costs less, by bitsets
-// (liveBits), by walks (liveWalks).
+// (liveBits), by persistent sets (liveSets).
 const (
 	liveByCost = iota
 	liveByBits
-	liveByWalks
-)
-
-// liveUse is a use of one of liveAcrossSets' candidates: the block it is
-// in, or, for a phi's argument (phi), the predecessor it comes from, at
-// whose end it is used; and the candidate's next use's index plus one, or
-// 0.
-type liveUse struct {
-	b    *Block
-	next int32
-	phi  bool
-}
-
-// liveNode is an entry of a block's list of the candidates live out of it
-// (liveAcrossSets): the candidate, and the next entry's index plus one, or
-// 0.
-type liveNode struct {
-	cand, next int32
-}
-
-// liveAcrossSets' marks of blocks, by block ID.
-const (
-	liveBlock = 1 << iota // a block of the Func's
-	liveStore             // with a store in it
+	liveBySets
 )
 
 // liveAcrossSets is liveAcross, found how says. What it returns is the
 // Func's scratch's, until it runs again.
-func liveAcrossSets(f *Func, how int) ([]*Value, [][]*Value) {
+func liveAcrossSets(f *Func, how int) *liveStores {
 	sc := f.scr()
-	stores, cands := sc.liveStores[:0], sc.liveCands[:0]
-	defer func() { sc.liveStores, sc.liveCands = stores[:0], cands[:0] }()
-	for _, b := range f.Blocks {
-		for _, v := range b.Values {
-			switch {
-			case v.Op == OpPropWrite, v.Op == OpElemStore, v.Op == OpElemWrite, v.Op == OpCall && v.Calls() != nil, v.Op == OpBigBox:
-				stores = append(stores, v)
-			case v.Type == Tagged && v.Shadow != nil:
-				// A kept value's too: while the collector marks, it is still
-				// read from its cell (OpKeep).
-				cands = append(cands, v)
-			}
-		}
-	}
-	live := sc.live[:0]
-	for range stores {
-		live = append(live, nil)
-	}
-	sc.live = live
-	if len(stores) == 0 || len(cands) == 0 {
-		return stores, live
-	}
+	l := &sc.liveStores
+	*l = liveStores{stores: l.stores[:0], cands: l.cands[:0], list: l.list[:0], from: l.from, to: l.to, buf: l.buf, atRoom: l.atRoom}
 	nb, values := 0, 0
 	for _, b := range f.Blocks {
 		nb = max(nb, b.ID+1)
 		values += len(b.Values)
+		for _, v := range b.Values {
+			switch {
+			case v.Op == OpPropWrite, v.Op == OpElemStore, v.Op == OpElemWrite, v.Op == OpCall && v.Calls() != nil, v.Op == OpBigBox:
+				l.stores = append(l.stores, v)
+			case v.Type == Tagged && v.Shadow != nil:
+				// A kept value's too: while the collector marks, it is still
+				// read from its cell (OpKeep).
+				l.cands = append(l.cands, v)
+			}
+		}
 	}
-	// Bitsets over the candidates for every block cost their words, five
-	// tables of them, cleared and walked to a fixed point; the walks from
-	// each use cost the uses, each a block's and its predecessors' lists
-	// followed, far more than a word's or-ing: the bitsets where their
-	// words are no more than sixteen a value -- some 128 bytes, about what
-	// each value takes itself -- the walks past that. At a word a value,
-	// the walks had been taken for Typescript's larger functions, whose
-	// optimize took 3% longer for them. Asked for the bitsets past that, as
-	// liveAcross's check asks for both, the walks answer: the bitsets'
-	// words are blocks by candidates, which the cost bounds here, and
-	// TestJITLongCode's longest function's had been 1.3 GB.
-	bits := 5*nb*((len(cands)+63)/64) <= 16*values
-	if bits && how != liveByWalks {
-		liveBits(f, sc, stores, cands, live, values)
-	} else {
-		liveWalks(f, sc, nb, stores, cands, live)
+	l.w = (len(l.cands) + 63) / 64
+	if len(l.stores) == 0 || len(l.cands) == 0 {
+		return l
 	}
-	return stores, live
+	// Bitsets over the candidates for every block and every store cost
+	// their words, five tables of the blocks', cleared and walked to a
+	// fixed point; the persistent sets cost what the blocks and the values
+	// change, each change far more than a word's or-ing: the bitsets where
+	// their words are no more than sixteen a value -- some 128 bytes, about
+	// what each value takes itself -- the sets past that. At a word a
+	// value, Typescript's larger functions' optimize had taken 3% longer.
+	// Asked for the bitsets past that, as liveAcross's check asks for both,
+	// the sets answer: the bitsets' words are blocks by candidates, which
+	// the cost bounds here, and TestJITLongCode's longest function's had
+	// been 1.3 GB.
+	// So are the lists made of them, which are bounded so too: past it, the
+	// bitsets' work, linear in the values, was for nothing.
+	if (5*nb+len(l.stores))*l.w <= 16*values && how != liveBySets && liveBits(f, sc, l, values) {
+		return l
+	}
+	if how == liveByCost {
+		f.LiveSets++
+	}
+	sc.liveSets = idTable(sc.liveSets, len(l.stores))
+	l.sets = sc.liveSets
+	liveSets(f, sc, nb, l)
+	return l
 }
 
 // liveBits is liveAcrossSets by bitsets over the candidates: each block's,
@@ -1361,8 +1362,11 @@ func liveAcrossSets(f *Func, how int) ([]*Value, [][]*Value) {
 // for each state, each guard's and each value's of the walk back: 5% of
 // Optimize's time over Octane's larger compiles. Their words, the nodes' by the
 // candidates', are bounded as the blocks' are (liveAcrossSets), by the
-// values; past that, the slots are read state by state.
-func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, values int) {
+// values; past that, the slots are read state by state. It reports whether
+// the stores' lists are no longer than 32 numbers a value, 128 bytes, as
+// the bitsets' words are.
+func liveBits(f *Func, sc *scratch, l *liveStores, values int) bool {
+	stores, cands := l.stores, l.cands
 	nb := 0
 	for _, b := range f.Blocks {
 		nb = max(nb, b.ID+1)
@@ -1449,18 +1453,22 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 			return at
 		}
 	}
-	states := func(s []uint64, st *FrameState) {
-		switch {
-		case st == nil || st.slots == nil:
-		case memo:
-			at := nodeBits(st.slots, st.height)
+	nodeAdd := func(s []uint64, nd *slotNode, h int) {
+		if memo {
+			at := nodeBits(nd, h)
 			for j, x := range nodeWords[at : at+w] {
 				s[j] |= x
 			}
-		default:
-			for _, x := range st.All() {
-				add(s, x)
-			}
+			return
+		}
+		nd.each(h, 0, func(_ int, x *Value) bool {
+			add(s, x)
+			return true
+		})
+	}
+	states := func(s []uint64, st *FrameState) {
+		if st != nil && st.slots != nil {
+			nodeAdd(s, st.slots, st.height)
 		}
 	}
 	// Each block's uses, definitions and phis' arguments.
@@ -1603,12 +1611,9 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 			}
 		}
 	}
-	// Back through each block with a store: what is live after each value,
-	// each store's in one list, from liveFrom[i] on.
-	flat, from := sc.liveFlat[:0], sc.liveFrom[:0]
-	for range stores {
-		from = append(from, 0)
-	}
+	// Back through each block with a store: what is live after each value.
+	l.from, l.to = idTable(l.from, len(stores)), idTable(l.to, len(stores))
+	sc.liveNodeWords = nodeWords[:0]
 	k := 0
 	for _, b := range f.Blocks {
 		first := k
@@ -1630,22 +1635,23 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 			v := b.Values[i]
 			if v == stores[next] {
 				if exitsAfter(v) {
-					readAfter(v, func(x *Value) { add(cur, x) })
+					readAfter(v, func(nd *slotNode, h int) { nodeAdd(cur, nd, h) }, func(x *Value) { add(cur, x) })
 				}
 				if ReadsAfterScript(v) {
 					for _, a := range v.Args {
 						add(cur, a)
 					}
 				}
-				from[next] = len(flat)
+				l.from[next] = int32(len(l.list))
 				for j, x := range cur {
-					for x != 0 {
-						bit := bits.TrailingZeros64(x)
-						x &= x - 1
-						flat = append(flat, cands[j*64+bit])
+					for ; x != 0; x &= x - 1 {
+						l.list = append(l.list, int32(j*64+bits.TrailingZeros64(x)))
 					}
 				}
-				live[next] = flat[from[next]:len(flat):len(flat)]
+				l.to[next] = int32(len(l.list))
+				if len(l.list) > 32*values {
+					return false
+				}
 				next--
 			}
 			if v.ID < len(cand) && cand[v.ID] != 0 {
@@ -1664,231 +1670,8 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 			}
 		}
 	}
-	sc.liveFlat, sc.liveFrom = flat[:0], from[:0]
 	sc.liveNodeWords = nodeWords[:0]
-}
-
-// liveWalks is liveAcrossSets by walks back from each candidate's uses:
-// what is live out of each block with a store found so, then the walk back
-// through each such block that liveBits makes.
-func liveWalks(f *Func, sc *scratch, nb int, stores, cands []*Value, live [][]*Value) {
-	cand := idTable(sc.liveCand, f.nextID)
-	sc.liveCand = cand
-	for k, c := range cands {
-		cand[c.ID] = int32(k + 1)
-	}
-	flags := idTable(sc.liveFlags, nb)
-	sc.liveFlags = flags
-	for _, b := range f.Blocks {
-		flags[b.ID] = liveBlock
-	}
-	for _, v := range stores {
-		flags[v.Block.ID] |= liveStore
-	}
-	// Each candidate's uses, by the block each is in -- a phi's argument by
-	// the predecessor it comes from: a list by candidate, from uses[at[k]-1]
-	// through each one's next.
-	at := idTable(sc.liveAt, len(cands))
-	sc.liveAt = at
-	uses := sc.liveUses[:0]
-	for _, b := range f.Blocks {
-		if st := b.Header; st != nil {
-			for _, x := range st.All() {
-				if x.ID < len(cand) && cand[x.ID] != 0 {
-					k := cand[x.ID] - 1
-					uses = append(uses, liveUse{b, at[k], false})
-					at[k] = int32(len(uses))
-				}
-			}
-		}
-		var last *FrameState
-		for _, v := range b.Values {
-			if v.Op == OpPhi {
-				for j, a := range v.Args {
-					if a != nil && a.ID < len(cand) && cand[a.ID] != 0 {
-						k := cand[a.ID] - 1
-						uses = append(uses, liveUse{b.Preds[j], at[k], true})
-						at[k] = int32(len(uses))
-					}
-				}
-				continue
-			}
-			for _, a := range v.Args {
-				if a != nil && a.ID < len(cand) && cand[a.ID] != 0 {
-					k := cand[a.ID] - 1
-					uses = append(uses, liveUse{b, at[k], false})
-					at[k] = int32(len(uses))
-				}
-			}
-			// The guards of an instruction share its state, met once.
-			if st := v.State; st != last && st != nil {
-				last = st
-				for _, x := range st.All() {
-					if x.ID < len(cand) && cand[x.ID] != 0 {
-						k := cand[x.ID] - 1
-						uses = append(uses, liveUse{b, at[k], false})
-						at[k] = int32(len(uses))
-					}
-				}
-			}
-		}
-		if x := b.Control; x != nil && x.ID < len(cand) && cand[x.ID] != 0 {
-			k := cand[x.ID] - 1
-			uses = append(uses, liveUse{b, at[k], false})
-			at[k] = int32(len(uses))
-		}
-		if st := b.State; st != nil {
-			for _, x := range st.All() {
-				if x.ID < len(cand) && cand[x.ID] != 0 {
-					k := cand[x.ID] - 1
-					uses = append(uses, liveUse{b, at[k], false})
-					at[k] = int32(len(uses))
-				}
-			}
-		}
-	}
-	// Each candidate is live into a block from which a use of it is reached
-	// without passing its definition, and out of each predecessor of such a
-	// block, and out of the block a phi's argument of it comes from: found
-	// from each use backwards through the predecessors, a block once for
-	// each candidate (in and out, 1 plus the candidate it was last found
-	// live into or out of), as V8's and the backend's liveness is, rather
-	// than by bitsets over every candidate for every block -- which for
-	// Mandreel's initPhysics, 4,718 blocks and tens of thousands of
-	// candidates, were 24 MB, cleared and walked to a fixed point. A block
-	// with a store keeps the list of those live out of it (head, nodes).
-	in, out, head := idTable(sc.liveIn, nb), idTable(sc.liveOut, nb), idTable(sc.liveHead, nb)
-	sc.liveIn, sc.liveOut, sc.liveHead = in, out, head
-	nodes, stack := sc.liveNodes[:0], sc.liveStack[:0]
-	for k, c := range cands {
-		mark, def := int32(k+1), c.Block
-		for i := at[k]; i != 0; {
-			u := &uses[i-1]
-			i = u.next
-			b := u.b
-			if b.ID >= nb || flags[b.ID]&liveBlock == 0 {
-				continue
-			}
-			if u.phi && out[b.ID] != mark {
-				out[b.ID] = mark
-				if flags[b.ID]&liveStore != 0 {
-					nodes = append(nodes, liveNode{int32(k), head[b.ID]})
-					head[b.ID] = int32(len(nodes))
-				}
-			}
-			if b != def && in[b.ID] != mark {
-				in[b.ID] = mark
-				stack = append(stack, b)
-			}
-		}
-		for len(stack) > 0 {
-			s := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			for _, p := range s.Preds {
-				if p.ID >= nb || flags[p.ID]&liveBlock == 0 {
-					continue
-				}
-				if out[p.ID] != mark {
-					out[p.ID] = mark
-					if flags[p.ID]&liveStore != 0 {
-						nodes = append(nodes, liveNode{int32(k), head[p.ID]})
-						head[p.ID] = int32(len(nodes))
-					}
-				}
-				if p != def && in[p.ID] != mark {
-					in[p.ID] = mark
-					stack = append(stack, p)
-				}
-			}
-		}
-	}
-	sc.liveUses, sc.liveNodes, sc.liveStack = uses[:0], nodes[:0], stack[:0]
-	// Back through each block with a store, from what is live out of it:
-	// what is live after each value, each store's in one list, from
-	// liveFrom[i] on, in the candidates' order. A candidate is in the walk's
-	// set while its mark (cur) is the block's walk's (gen), and is in the
-	// walk's list (members) once (listed).
-	cur, listed := idTable(sc.liveCur, len(cands)), idTable(sc.liveListed, len(cands))
-	sc.liveCur, sc.liveListed = cur, listed
-	members, emit := sc.liveMembers[:0], sc.liveEmit[:0]
-	gen := int32(0)
-	add := func(v *Value) {
-		if v != nil && v.ID < len(cand) && cand[v.ID] != 0 {
-			c := cand[v.ID] - 1
-			cur[c] = gen
-			if listed[c] != gen {
-				listed[c] = gen
-				members = append(members, c)
-			}
-		}
-	}
-	flat, from := sc.liveFlat[:0], sc.liveFrom[:0]
-	for range stores {
-		from = append(from, 0)
-	}
-	k := 0
-	for _, b := range f.Blocks {
-		first := k
-		for k < len(stores) && stores[k].Block == b {
-			k++
-		}
-		if first == k {
-			continue
-		}
-		gen++
-		members = members[:0]
-		for n := head[b.ID]; n != 0; n = nodes[n-1].next {
-			add(cands[nodes[n-1].cand])
-		}
-		add(b.Control)
-		if st := b.State; st != nil {
-			for _, x := range st.All() {
-				add(x)
-			}
-		}
-		next := k - 1
-		for i := len(b.Values) - 1; i >= 0 && next >= first; i-- {
-			v := b.Values[i]
-			if v == stores[next] {
-				if exitsAfter(v) {
-					readAfter(v, add)
-				}
-				if ReadsAfterScript(v) {
-					for _, a := range v.Args {
-						add(a)
-					}
-				}
-				from[next] = len(flat)
-				emit = emit[:0]
-				for _, c := range members {
-					if cur[c] == gen {
-						emit = append(emit, c)
-					}
-				}
-				slices.Sort(emit)
-				for _, c := range emit {
-					flat = append(flat, cands[c])
-				}
-				live[next] = flat[from[next]:len(flat):len(flat)]
-				next--
-			}
-			if v.ID < len(cand) && cand[v.ID] != 0 {
-				cur[cand[v.ID]-1] = 0
-			}
-			if v.Op != OpPhi {
-				for _, a := range v.Args {
-					add(a)
-				}
-				if st := v.State; st != nil {
-					for _, x := range st.All() {
-						add(x)
-					}
-				}
-			}
-		}
-	}
-	sc.liveMembers, sc.liveEmit = members[:0], emit[:0]
-	sc.liveFlat, sc.liveFrom = flat[:0], from[:0]
+	return true
 }
 
 // clearStoreChecks drops the stores' checks, for storeChecks to remake.

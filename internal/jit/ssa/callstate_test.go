@@ -70,18 +70,80 @@ func TestCallStateLiveAcross(t *testing.T) {
 			}
 		}
 		want = append(want, used)
-		for how, name := range []string{liveByBits: "bits", liveByWalks: "walks"} {
+		for how, name := range []string{liveByBits: "bits", liveBySets: "sets"} {
 			if name == "" {
 				continue
 			}
-			stores, live := liveAcrossSets(f, how)
-			if len(stores) != 1 || stores[0] != call {
-				t.Fatalf("%s: stores %v", c.name, stores)
+			l := liveAcrossSets(f, how)
+			if len(l.stores) != 1 || l.stores[0] != call {
+				t.Fatalf("%s: stores %v", c.name, l.stores)
 			}
-			got := slices.Clone(live[0])
+			var got []*Value
+			for _, k := range l.among(0, nil) {
+				got = append(got, l.cands[k])
+			}
 			slices.SortFunc(got, func(a, b *Value) int { return a.ID - b.ID })
 			if !slices.Equal(got, want) {
 				t.Errorf("%s, by %s: live across it %v, want %v", c.name, name, got, want)
+			}
+		}
+	}
+}
+
+// A state's slots are read by their nodes, of 64 slots each, and a window
+// lies where it likes: of 300 slots, those its call consumes, on both sides
+// of a node's end, are not live across the call, but one another slot names
+// too, and each other one is. An earlier call that consumes none has all of
+// them live across it.
+func TestCallStateLiveAcrossNodes(t *testing.T) {
+	t.Parallel()
+	const slots, window = 300, 100
+	consumed := func(i int) bool { return i >= window && i < window+64 && i%3 != 0 }
+	f := &Func{ThisSlot: -1}
+	blk := f.newBlock(-1)
+	st := f.newState(FrameState{n: slots})
+	var ys, want []*Value
+	for i := range slots {
+		cell := f.newValue(blk, OpPropCell, Source)
+		cell.Key = uint32(i + 1)
+		y := f.newValue(blk, OpLoadCell, Tagged, cell)
+		y.Shadow = cell
+		if i == slots-1 {
+			y = ys[window+1]
+		}
+		ys = append(ys, y)
+		f.setSlot(st, i, y)
+		if i < slots-1 && (!consumed(i) || i == window+1) {
+			want = append(want, y)
+		}
+	}
+	mask := uint64(0)
+	for i := range 64 {
+		if consumed(window + i) {
+			mask |= 1 << i
+		}
+	}
+	for _, m := range []uint64{0, mask} {
+		call := f.newValue(blk, OpCall, Tagged)
+		call.IC = &InlineCache{Calls: []*CallSite{{Go: GoCall, Window: window + 1}}, Consumed: m}
+		call.State = st
+	}
+	for how, name := range []string{liveByBits: "bits", liveBySets: "sets"} {
+		if name == "" {
+			continue
+		}
+		l := liveAcrossSets(f, how)
+		if len(l.stores) != 2 {
+			t.Fatalf("by %s: stores %v", name, l.stores)
+		}
+		for i, want := range [][]*Value{ys[:slots-1], want} {
+			var got []*Value
+			for _, k := range l.among(i, nil) {
+				got = append(got, l.cands[k])
+			}
+			slices.SortFunc(got, func(a, b *Value) int { return a.ID - b.ID })
+			if !slices.Equal(got, want) {
+				t.Errorf("by %s, call %d: %d values live across it, want %d: %v, want %v", name, i, len(got), len(want), got, want)
 			}
 		}
 	}

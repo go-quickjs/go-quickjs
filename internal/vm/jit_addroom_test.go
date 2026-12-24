@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"unsafe"
 	"weak"
@@ -83,6 +84,78 @@ func TestJITAddRoom(t *testing.T) {
 				}
 				if left != c.left || r.jit.reoptimized != c.reopts || r.jit.topDeopts != 0 {
 					t.Errorf("left native code %d times, compiled again %d, want %d and %d", left, r.jit.reoptimized, c.left, c.reopts)
+				}
+			})
+		}
+	}
+}
+
+// TestJITAddRoomInSets is TestJITAddRoom's "own" in a function of so many
+// values live across so many calls that the compiler keeps them as
+// persistent sets by its own choice (ssa's liveSets): a write makes no call
+// for room while a reference read from another of its object's properties is
+// live, though that is none the write itself could change. Without the
+// reference the same function's writes make the call.
+func TestJITAddRoomInSets(t *testing.T) {
+	// Serial: its subtests hold the collector.
+	if !regNativeDefault {
+		t.Skip("no native code: the Go table adds every property")
+	}
+	const cells, calls = 400, 400
+	var decl, write, read, use strings.Builder
+	for i := range cells {
+		fmt.Fprintf(&decl, "let p%d = { v: %d };\n", i, i)
+		fmt.Fprintf(&write, "p%d = { v: %d };\n", i, i)
+		fmt.Fprintf(&read, "const c%d = p%d;\n", i, i)
+		fmt.Fprintf(&use, "s += c%d.v;\n", i)
+	}
+	// rewrite, never called, keeps the cells from being constants.
+	setup := decl.String() + "let ticks = 0; function tick() { ticks++ } function rewrite() {" + write.String() + "}\nconst K = [];\n"
+	body := read.String() + strings.Repeat("tick();\n", calls) + "o.q0 = i; o.q1 = i; o.q2 = i; o.q3 = i; o.q4 = i; o.q5 = i; o.q6 = i; o.q7 = i; let s = 0;\n" + use.String()
+	for _, c := range []struct {
+		name, first, last string
+		rooms             bool
+	}{
+		{"own", "const r = o.ref;", "return s + r.v + o.q7", false},
+		{"none", "", "return s + o.ref.v + o.q7", true},
+	} {
+		src := fmt.Sprintf(`%s function f(o, i) { %s
+			%s %s }
+			function drive(n) { let out = 0; for (let r = 0; r < n; r++) out += f(K[r & 7] = Object.assign(new Object(), { ref: { v: r } }), r); return out }
+			var few = Infinity; let out = []; for (let k = 0; k < 40; k++) { out.push(drive(20)); if (k > 30) few = Math.min(few, sets(f)) }
+			out.join()`, setup, c.first, body, c.last)
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/marking=%v", c.name, marking), func(t *testing.T) {
+				// Serial: the collector is held.
+				holdCollector(t)
+				if marking {
+					jitMarkingForTest(t)
+				}
+				want, err := callStateRuntime(t, Config{}).Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := callStateRuntime(t, Config{JIT: true})
+				rooms := 0
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.goCallWork = func() {
+						if ssa.GoOp(r.jit.ssaCtxs[0].GoOp&0xff) == ssa.GoAddProp {
+							rooms++
+						}
+					}
+				})
+				got, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.String().Go() != want.String().Go() {
+					t.Errorf("%s, the interpreter %s", got.String().Go(), want.String().Go())
+				}
+				if few, _ := r.GetProp(Obj(r.Global()), r.Intern("few")); !(few.Number() > 0) {
+					t.Errorf("the values live across f's stores were kept as persistent sets %v times", few.Number())
+				}
+				if rooms > 0 != c.rooms {
+					t.Errorf("%d calls for room, want any: %v", rooms, c.rooms)
 				}
 			})
 		}

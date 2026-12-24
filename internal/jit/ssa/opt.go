@@ -288,10 +288,10 @@ rounds:
 	returnInitStates(f)
 	shadowMerges(f)
 	f.checkPass("shadowMerges")
-	if kept, stores, live := keepAcrossStores(f); kept && stores != nil {
+	if kept, live := keepAcrossStores(f); kept && live != nil {
 		// The phis' shadows mended (keepAcrossStores), and what was live
 		// across the stores live still.
-		storeChecksAt(f, stores, live)
+		storeChecksAt(f, live)
 		if verifyLiveness {
 			checkShadows(f)
 			checkStoreChecks(f, true)
@@ -304,7 +304,7 @@ rounds:
 		shadowMerges(f)
 		storeChecks(f)
 	} else {
-		storeChecksAt(f, stores, live)
+		storeChecksAt(f, live)
 		if verifyLiveness {
 			checkStoreChecks(f, false)
 		}

@@ -57,7 +57,7 @@ func TestCheckCallStates(t *testing.T) {
 		if got := found(); !strings.Contains(got, c.want) || got != "" && c.want == "" {
 			t.Errorf("%s: found %q, want %q", c.name, got, c.want)
 		}
-		if kept, _, _ := keepAcrossStores(f); kept != (c.want != "") {
+		if kept, _ := keepAcrossStores(f); kept != (c.want != "") {
 			t.Errorf("%s: kept %v", c.name, kept)
 		}
 		if got := found(); got != "" {

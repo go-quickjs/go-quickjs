@@ -5486,7 +5486,12 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   a holder's cell keeps the reference, or checks that cell too, as for the
   reference's own (`keepAcrossStores`, `storeChecks`): `x = o.p[0]; o.p =
   null` keeps `x`. Without that, a collection freed the object and the
-  code read the reference's words from freed memory. A push is such a call
+  code read the reference's words from freed memory. Which references are
+  used after each store or call is a set each (ssa's `liveStores`): a list
+  where the lists are short for the function's values, else the persistent
+  sets the registers' liveness is made of, which share what one store and
+  the next have in common, and of which a store asks only the references
+  whose cells its kind may write (`storeFilter`). A push is such a call
   for every element's cell, as a pop is (ssa's `movesElements`): with no
   room it moves the array's elements to new memory, and the array holds
   the old one no longer, so `t = a[i]; b.push(u)` keeps `t` if it is used

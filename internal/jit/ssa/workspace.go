@@ -152,19 +152,17 @@ func (w *Workspace) scratchBytes() int {
 	s := &w.scratch
 	n := capBytes(s.flags) + capBytes(s.vals) + capBytes(s.phis) + capBytes(s.ordered) + capBytes(s.compact) + capBytes(s.front) +
 		capBytes(s.boxes) + capBytes(s.rest) + capBytes(s.work) + capBytes(s.first) + capBytes(s.last) +
-		capBytes(s.guards) + capBytes(s.liveStores) + capBytes(s.liveCands) + capBytes(s.liveFlat) +
-		capBytes(s.live) + capBytes(s.liveFrom) + capBytes(s.liveWords) + capBytes(s.liveNodeWords) + capBytes(s.liveNodeAt) + capBytes(s.liveCand) + capBytes(s.liveAt) + capBytes(s.liveIn) + capBytes(s.liveOut) +
-		capBytes(s.liveHead) + capBytes(s.liveCur) + capBytes(s.liveListed) + capBytes(s.liveMembers) + capBytes(s.liveEmit) + capBytes(s.liveFlags) +
-		capBytes(s.liveUses) + capBytes(s.liveNodes) + capBytes(s.liveStack) + capBytes(s.subst) + capBytes(s.originPhis) + capBytes(s.states) + capBytes(s.resumeStates) + capBytes(s.slotOrder) + capBytes(s.slotWalk) + capBytes(s.nesting) +
+		capBytes(s.guards) + s.liveStores.bytes() + s.liveBuilder.Bytes() +
+		capBytes(s.liveWords) + capBytes(s.liveHeld) + capBytes(s.liveLeft) + capBytes(s.liveNodeWords) + capBytes(s.liveNodeAt) +
+		capBytes(s.liveSets) + capBytes(s.liveLeafSets) + capBytes(s.liveLeaves) + capBytes(s.liveUseSets) + capBytes(s.liveInSets) + capBytes(s.liveOutSets) +
+		capBytes(s.liveCand) + capBytes(s.liveNodeMet) + capBytes(s.liveDefAt) + capBytes(s.liveDefN) + capBytes(s.livePhiAt) + capBytes(s.liveDirty) +
+		capBytes(s.livePhis) + capBytes(s.liveOps) + capBytes(s.subst) + capBytes(s.originPhis) + capBytes(s.states) + capBytes(s.resumeStates) + capBytes(s.slotOrder) + capBytes(s.slotWalk) + capBytes(s.nesting) +
 		capBytes(s.phiIdx) + capBytes(s.phiFill) + capBytes(s.phiUsers) +
 		capBytes(s.upvalueCand) + capBytes(s.keepUsers) + capBytes(s.keepNext) +
 		capBytes(s.incomplete) + capBytes(s.frameOf) + capBytes(s.defEntries) + capBytes(s.defSpare) + capBytes(s.marks) + capBytes(s.phiArgs) + capBytes(s.dirtyLists) + capBytes(s.mergeDiff) + capBytes(s.named) + capBytes(s.intTouched) + capBytes(s.sbUses) + capBytes(s.checkAt) + capBytes(s.checkDefined) +
 		capBytes(s.inlineAsked) + capBytes(s.entryPCs) + capBytes(s.stale) + capBytes(s.heapKills) +
 		capBytes(s.escPlans) + capBytes(s.escUses) + capBytes(s.escSnaps) + capBytes(s.escNodeObjs) + capBytes(s.escStateObjs) + capBytes(s.escKeys) + capBytes(s.escAdds) + capBytes(s.escCur) + capBytes(s.escWork) + capBytes(s.escEntries) + capBytes(s.escUnresumed) + capBytes(s.escUnentered) + capBytes(s.escMatNodes) +
 		capBytes(s.holderAt) + capBytes(s.holderIDs) + capBytes(s.holderVals) + capBytes(s.holderSets)
-	for _, l := range s.live {
-		n += capBytes(l)
-	}
 	for _, l := range s.holderSets[:cap(s.holderSets)] {
 		n += capBytes(l)
 	}

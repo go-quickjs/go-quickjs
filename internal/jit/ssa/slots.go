@@ -111,6 +111,29 @@ func (nd *slotNode) each(h, base int, yield func(int, *Value) bool) bool {
 	return true
 }
 
+// around calls whole with each of the largest nodes of nd, of height h
+// with its first slot at base, that have none of the slots from lo to hi
+// (not included) in them, with the node's height, and part with each value,
+// and its slot, of the leaves that do.
+func (nd *slotNode) around(h, base, lo, hi int, whole func(*slotNode, int), part func(int, *Value)) {
+	if base >= hi || base+1<<(slotShift*(h+1)) <= lo {
+		whole(nd, h)
+		return
+	}
+	m := nd.mask
+	if h == 0 {
+		for _, v := range nd.vals {
+			part(base+bits.TrailingZeros64(m), v)
+			m &= m - 1
+		}
+		return
+	}
+	for _, kid := range nd.kids {
+		kid.around(h-1, base+bits.TrailingZeros64(m)<<(slotShift*h), lo, hi, whole, part)
+		m &= m - 1
+	}
+}
+
 func (nd *slotNode) count(h int) int {
 	if h == 0 {
 		return len(nd.vals)

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // jitFullTests, set by QUICKJS_JIT_FULL in the environment, has the tests
@@ -89,11 +91,20 @@ var callStateHows = []string{"none", "throws", "broken", "due", "slow"}
 // asked the same after the call, which the code knows: after it, only the
 // call's own state holds y. It leaves the calls' answers joined.
 func callStateSrc(way int) string {
+	return callStatePadded(way, callStateHows, callStatePad{})
+}
+
+// callStatePad is what a function of callStateSrc's has besides: made
+// before the function, and done before it reads y.
+type callStatePad struct{ decl, before string }
+
+// callStatePadded is callStateSrc of hows alone, each function with pad.
+func callStatePadded(way int, hows []string, pad callStatePad) string {
 	w := callStateWays[way]
 	var b strings.Builder
 	b.WriteString("var out = [];\n")
 	for vi, v := range callStateValues {
-		for hi, how := range callStateHows {
+		for hi, how := range hows {
 			c := callStateCells[(vi+hi)%len(callStateCells)]
 			act := "const i = turn++; " + c.cell + " = " + v.other + "; if (i === when) { if (how === 'broken') B.prototype.k = 2; else if (how === 'throws') throw 1; else leave(how, f) }"
 			use := w.use
@@ -108,10 +119,12 @@ func callStateSrc(way int) string {
 	%s
 	%s
 	const set = i => { %s = %s };
+	%s
 	function f(n) {
 		let s = 0; turn = 0;
 		for (let i = 0; i < n; i++) {
 			Reflect.apply(set, null, [i]);
+			%s
 			const y = %s;
 			if (!(%s)) return "not one";
 			s += dep.k;
@@ -122,7 +135,7 @@ func callStateSrc(way int) string {
 	}
 	out.push(f(100)); when = 50; out.push(f(100)); when = 99; out.push(f(100)); when = 3; out.push(f(100));
 })();
-`, how, c.decl, strings.ReplaceAll(w.decl, "ACT", act), c.cell, v.value, c.cell, v.is, strings.ReplaceAll(use, "ACT", act), v.is)
+`, how, c.decl, strings.ReplaceAll(w.decl, "ACT", act), c.cell, v.value, pad.decl, pad.before, c.cell, v.is, strings.ReplaceAll(use, "ACT", act), v.is)
 		}
 	}
 	b.WriteString("out.join()")
@@ -140,6 +153,7 @@ func callStateRuntime(t *testing.T, cfg Config) *Runtime {
 		r.SetJITWarmUp(8, 8)
 		r.SetJITBackground(false)
 	}
+	r.global.setOwnRaw(r.atoms.intern("sets"), r.NewFunction("sets", 1, callStateSets), propDefault)
 	r.global.setOwnRaw(r.atoms.intern("leave"), r.NewFunction("leave", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
 		e := args[1].Object().fn().closure.closureCode.jitReg
 		if r.jit == nil || e == nil || e.life == nil {
@@ -213,6 +227,81 @@ func TestJITCallStateLive(t *testing.T) {
 							t.Error("nothing ran natively")
 						}
 					}
+				}
+			})
+		}
+	}
+}
+
+// callStateSets is how often the values live across its argument's stores
+// and calls are kept as persistent sets in its code, by their cost (ssa's
+// LiveSets), or undefined without the JIT.
+func callStateSets(r *Runtime, _ Value, args []Value) (Value, error) {
+	if r.jit == nil {
+		return Undefined, nil
+	}
+	cl := args[0].Object().fn().closure
+	e := r.jit.regCache[r.jitRegKeyOf(cl)]
+	if e == nil || e.p == nil {
+		return Undefined, fmt.Errorf("%s was not compiled", cl.fn.Name)
+	}
+	f, err := ssa.BuildWith(e.p, r.jitRegFeedbackFor(cl, e.p))
+	if err != nil {
+		return Undefined, err
+	}
+	jitRegShape(f, e.p, cl, cl.reg)
+	ssa.Optimize(f)
+	return Float(float64(f.LiveSets)), nil
+}
+
+// TestJITCallStateLiveInSets is TestJITCallStateLive's rule in functions of
+// so many values live across so many calls that the compiler keeps them as
+// persistent sets by its own choice (ssa's liveSets), as no function under
+// a thousand statements has it do: what a call's exit reads after the
+// callee ran is live across the call there too (exitsAfter).
+func TestJITCallStateLiveInSets(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const cells, calls = 400, 400
+	var decl, write, read, use strings.Builder
+	for i := range cells {
+		fmt.Fprintf(&decl, "let p%d = { v: %d };\n", i, i)
+		fmt.Fprintf(&write, "p%d = { v: %d };\n", i, i)
+		fmt.Fprintf(&read, "const q%d = p%d;\n", i, i)
+		fmt.Fprintf(&use, "s += q%d.v;\n", i)
+	}
+	// rewrite, never called, keeps the cells from being constants.
+	decl.WriteString("let ticks = 0; function tick() { ticks++ } function rewrite() {" + write.String() + "}")
+	src := callStatePadded(0, []string{"due"}, callStatePad{decl.String(), read.String() + strings.Repeat("tick();\n", calls) + use.String()})
+	src = strings.ReplaceAll(src, "out.push(f(300)); when = 150;", "out.push(f(300)); few = Math.min(few, sets(f)); when = 150;")
+	src = "var few = Infinity;\n" + src
+	run := func(t *testing.T, cfg Config, noInline bool) ([]string, float64) {
+		if noInline {
+			regNoInline(t)
+		}
+		r := callStateRuntime(t, cfg)
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		few, _ := r.GetProp(Obj(r.Global()), r.Intern("few"))
+		return strings.Split(v.String().Go(), ","), few.Number()
+	}
+	want, _ := run(t, Config{}, false)
+	for _, noInline := range []bool{false, true} {
+		for _, cfg := range []Config{{JIT: true}, {JIT: true, JITNoBaseline: true}} {
+			t.Run(fmt.Sprintf("noinline=%v,baseline=%v", noInline, !cfg.JITNoBaseline), func(t *testing.T) {
+				t.Parallel()
+				got, few := run(t, cfg, noInline)
+				for k := range want {
+					if got[k] != want[k] {
+						t.Errorf("%s, call %d: %s, the interpreter %s", callStateValues[k/4].name, k%4, got[k], want[k])
+					}
+				}
+				if !(few >= 1) {
+					t.Errorf("a function's values live across its calls were kept as sets %v times: it is too small to show their rule", few)
 				}
 			})
 		}

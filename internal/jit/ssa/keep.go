@@ -49,8 +49,9 @@ package ssa
 // a call is then made by Go, a property store checks its cell against
 // theirs (storeChecks), and a BigInt's box makes the function unsafe. A
 // deep call's path whose copies do not fit is cut (joinChecks).
-func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
-	stores, live := liveAcross(f)
+func keepAcrossStores(f *Func) (bool, *liveStores) {
+	live := liveAcross(f)
+	stores := live.stores
 	a := newAliases(f)
 	// kept marks, by value ID, the values kept, which order lists in the
 	// order they were found; joins, the deep calls checked, with what each
@@ -68,15 +69,10 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	// then, as one kept already is, whose keep cell holds it while what
 	// was read from it is used (mir's colorKeeps) and which no store
 	// writes, and what holds it is no value's holder (newHolderSets' stopKept).
-	var roots []*Value
-	for i := range stores {
-		for _, c := range live[i] {
-			if c.Op != OpKept && mayBeHeld(c.Shadow) {
-				roots = f.appendValue(roots, c.Shadow)
-			}
-		}
-	}
+	roots := live.held(f, true, nil)
 	var hs HolderSets
+	filter := newStoreFilter(live, a)
+	left := live.row(f)
 	if len(roots) != 0 {
 		// Walk from roots stopping only at OpKept to find the candidate
 		// holders that newHolderSets can ever ask about, then test storeMay
@@ -84,18 +80,29 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 		hasBackEdge, wantOwn, wantCount := holderBFS(f, roots, true, nil, true)
 		var own []bool
 		if wantCount > 0 {
+			if left != nil {
+				for k, c := range live.cands {
+					if c.ID < len(wantOwn) && wantOwn[c.ID] {
+						putBit(left, int32(k))
+					}
+				}
+			}
 		ownScan:
 			for i, s := range stores {
 				if checkedJoin(s) {
 					continue
 				}
 				key := storeKey(s)
-				for _, c := range live[i] {
+				for _, k := range filter.among(i, left) {
+					c := live.cands[k]
 					if c.ID < len(wantOwn) && wantOwn[c.ID] && (own == nil || !own[c.ID]) && a.storeMay(s, key, c.Shadow) {
 						if own == nil {
 							own = f.bools(f.nextID)
 						}
 						own[c.ID] = true
+						if left != nil {
+							clearBit(left, k)
+						}
 						wantCount--
 						if wantCount == 0 {
 							break ownScan
@@ -103,11 +110,21 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 					}
 				}
 			}
+			clear(left)
 		}
 		if own == nil {
 			hs = holderPropagate(f, hasBackEdge, true, nil)
 		} else {
 			hs = newHolderSets(f, roots, true, own)
+		}
+		filter.hold(hs)
+	}
+	if left != nil {
+		// The candidates not kept, now or before.
+		for k, c := range live.cands {
+			if c.Op != OpKept {
+				putBit(left, int32(k))
+			}
 		}
 	}
 	for i, s := range stores {
@@ -115,7 +132,8 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 		from := len(order)
 		checked := checkedJoin(s)
 		var saves []*Value
-		for _, c := range live[i] {
+		for _, k := range filter.among(i, left) {
+			c := live.cands[k]
 			if c.Op == OpKept || kept != nil && kept[c.ID] {
 				continue
 			}
@@ -154,6 +172,13 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 		}
 		order = ph.add(f, kept, order, from)
 		if len(order) <= room {
+			if left != nil {
+				for _, c := range order[from:] {
+					if k := live.index(c); k >= 0 {
+						clearBit(left, k)
+					}
+				}
+			}
 			continue
 		}
 		// Past the cells left: none of them kept for this store.
@@ -177,12 +202,12 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 	}
 	if len(order) == 0 {
 		if len(joins) == 0 {
-			return false, stores, live
+			return false, live
 		}
 		if joinChecks(f, kept, joins) {
-			return true, nil, nil
+			return true, nil
 		}
-		return true, stores, live
+		return true, live
 	}
 	// Where every phi kept was a merge of two sources (OriginAmbiguous) --
 	// a loaded value's origin is a cell's, as a copy's is -- no other
@@ -201,10 +226,10 @@ func keepAcrossStores(f *Func) (bool, []*Value, [][]*Value) {
 		mend = false
 	}
 	if !mend {
-		return true, nil, nil
+		return true, nil
 	}
 	mendShadows(f, kept, order, made)
-	return true, stores, live
+	return true, live
 }
 
 // storeKey is the key of what store s writes: a property's, or any.

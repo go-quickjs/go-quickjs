@@ -267,6 +267,10 @@ type linearCompile struct {
 	// licm is the steps of Optimize's licm (ssa.Func's LicmSteps), and
 	// escapeRounds its escape analysis' walks (EscapeRounds).
 	licm, escapeRounds int
+	// rooms is the values asked at the writes that may call Go for room
+	// (RoomSteps), and liveSets how often the values live across the
+	// stores were found as persistent sets (LiveSets).
+	rooms, liveSets int
 	// values is how many values Optimize leaves (ssa.Func's NumValues).
 	values int
 	// lowerHints, recordHints and feedback are the steps of the lowering's
@@ -341,6 +345,7 @@ func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value
 	ab := alloc()
 	ssa.Optimize(f)
 	c.licm, c.escapeRounds = f.LicmSteps, f.EscapeRounds
+	c.rooms, c.liveSets = f.RoomSteps, f.LiveSets
 	c.values = f.NumValues()
 	a2 := alloc()
 	opts := mir.Settings()
@@ -606,6 +611,90 @@ func TestJITCompileLinear(t *testing.T) {
 			t.Errorf("escape analysis walked %d times for 200 objects alive at once, %d for 25: the objects past an exit's records escape one a walk", rounds[1], rounds[0])
 		}
 	})
+	// Closures a function makes and calls, each live across the calls of
+	// those before it and named by every state between: which of them a
+	// store or call may write is kept as sets the stores share
+	// (ssa's liveStores), where a list for each store was the closures
+	// times the calls, 140 times the memory for eight times both.
+	t.Run("called", func(t *testing.T) {
+		var bytes [2]uint64
+		for k, n := range []int{150, 1200} {
+			name := fmt.Sprintf("called%d", n)
+			bytes[k] = linearCompileOf(t, linearCalledSource(name, n), name, plain, true).optimize
+		}
+		t.Logf("Optimize: %.1f MB at 150 closures, %.1f MB at 1,200", float64(bytes[0])/(1<<20), float64(bytes[1])/(1<<20))
+		// The verifier compares the sets with those lists, made beside them:
+		// 63.8 times the memory there, 15.7 MB to 1,003.9 MB, as the
+		// closures times the calls are 64 times as many. More is growth of
+		// the check's own, or under it.
+		bound := uint64(16)
+		if verifyWindows {
+			bound = 72
+		}
+		if bytes[1] > bound*bytes[0] {
+			t.Errorf("Optimize: eight times the closures took %.1f times the memory", float64(bytes[1])/float64(bytes[0]))
+		}
+	})
+	// Values read from other functions' variables, each live across as many
+	// writes that add a property, whose object may need room for it: which
+	// of them such a write's call of Go could move is asked of a mask of
+	// the sets (ssa's roomChecks), where a look at each at each write was
+	// the values times the writes, 361,726 looks at 600 and 5,766,976 at
+	// 2,400. Both sizes are past what a function's sets are lists for,
+	// whose lengths together are bounded by the values.
+	t.Run("rooms", func(t *testing.T) {
+		var cs [2]linearCompile
+		sizes := [2]int{600, 2400}
+		for k, n := range sizes {
+			name := fmt.Sprintf("rooms%d", n)
+			cs[k] = linearCompileOf(t, linearRoomsSource(name, n), name, plain, true)
+			if cs[k].liveSets == 0 {
+				t.Fatalf("%d values live across %d writes are not kept as persistent sets: the test tests nothing", n, n)
+			}
+		}
+		t.Logf("the writes' values asked: %d at %d, %d at %d", cs[0].rooms, sizes[0], cs[1].rooms, sizes[1])
+		if cs[0].rooms < sizes[0]/2 {
+			t.Fatalf("%d values asked at %d writes: they do not ask whether they may call for room", cs[0].rooms, sizes[0])
+		}
+		if cs[1].rooms > 8*cs[0].rooms {
+			t.Errorf("four times the values and the writes asked %.1f times the values", float64(cs[1].rooms)/float64(cs[0].rooms))
+		}
+	})
+}
+
+// linearRoomsSource is a function that reads n variables other functions
+// write, then adds n properties, twelve to an object, each past the room
+// it was made with, and then uses what it read.
+func linearRoomsSource(name string, n int) string {
+	var decl, write, read, adds, use strings.Builder
+	for i := range n {
+		fmt.Fprintf(&decl, "let p%d = { v: %d };\n", i, i)
+		fmt.Fprintf(&write, "\tp%d = { v: %d };\n", i, i)
+		fmt.Fprintf(&read, "\tconst c%d = p%d;\n", i, i)
+		if i%12 == 0 {
+			adds.WriteString("\to = K[1] = new Object();\n")
+		}
+		fmt.Fprintf(&adds, "\to.q%d = x;\n", i%12)
+		fmt.Fprintf(&use, "\ts += c%d.v;\n", i)
+	}
+	// rewrite, never called, keeps the variables from being constants.
+	return fmt.Sprintf("%sconst K = [];\nfunction rewrite() {\n%s}\nfunction %s(x, y) {\n\tlet o, s = 0;\n%s%s%s\treturn s;\n}\n",
+		&decl, &write, name, &read, &adds, &use)
+}
+
+// linearCalledSource is a loop whose body makes n closures over a parameter
+// and then calls each.
+func linearCalledSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %s(x, y) {\n\tlet t = 0;\n\tfor (let i = 0; i < y; i++) {\n", name)
+	for i := range n {
+		fmt.Fprintf(&b, "\t\tconst v%d = () => x + %d;\n", i, i)
+	}
+	for i := range n {
+		fmt.Fprintf(&b, "\t\tt += v%d();\n", i)
+	}
+	b.WriteString("\t}\n\treturn t;\n}\n")
+	return b.String()
 }
 
 // A function is compiled at the default budget whatever its size, up to

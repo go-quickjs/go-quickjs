@@ -401,6 +401,71 @@ func liveAdded(nodes []uint32, leaves []uint64, h int, a, b uint64, base int, yi
 	return true
 }
 
+// AppendMasked is dst with s's slots appended, in order, those whose bits
+// are set in the rows p and q, each nil for every slot.
+func (b *LiveBuilder) AppendMasked(dst []int32, s LiveSet, p, q []uint64) []int32 {
+	if s == 0 {
+		return dst
+	}
+	return liveMasked(b.nodes, b.leaves, b.height, uint64(s), 0, p, q, dst)
+}
+
+// liveMasked is AppendMasked of s, a set of height h whose first word is
+// word at.
+func liveMasked(nodes []uint32, leaves []uint64, h int, s uint64, at int, p, q []uint64, dst []int32) []int32 {
+	if h == 0 {
+		if p != nil {
+			s &= p[at]
+		}
+		if q != nil {
+			s &= q[at]
+		}
+		for ; s != 0; s &= s - 1 {
+			dst = append(dst, int32(at*64+bits.TrailingZeros64(s)))
+		}
+		return dst
+	}
+	off := int(s)
+	m := nodes[off]
+	for k := 1; m != 0; k++ {
+		c := bits.TrailingZeros32(m)
+		m &= m - 1
+		kid := uint64(nodes[off+k])
+		if h == 1 {
+			kid = leaves[kid]
+		}
+		dst = liveMasked(nodes, leaves, h-1, kid, at+c<<(liveFanShift*(h-1)), p, q, dst)
+	}
+	return dst
+}
+
+// Meets reports whether s has a slot whose bit is set in the row p. It
+// makes no list of them, and ends at the first.
+func (b *LiveBuilder) Meets(s LiveSet, p []uint64) bool {
+	return s != 0 && liveMeets(b.nodes, b.leaves, b.height, uint64(s), 0, p)
+}
+
+// liveMeets is Meets of s, a set of height h whose first word is word at.
+func liveMeets(nodes []uint32, leaves []uint64, h int, s uint64, at int, p []uint64) bool {
+	if h == 0 {
+		return s&p[at] != 0
+	}
+	off := int(s)
+	m := nodes[off]
+	for k := 1; m != 0; k++ {
+		c := bits.TrailingZeros32(m)
+		m &= m - 1
+		kid := uint64(nodes[off+k])
+		if h == 1 {
+			kid = leaves[kid]
+		}
+		if liveMeets(nodes, leaves, h-1, kid, at+c<<(liveFanShift*(h-1)), p) {
+			return true
+		}
+	}
+	return false
+}
+
 // Edit begins an edit: the sets made until the next one may share the
 // nodes it makes, which they change in place, and no set made before
 // does. A set made in an edit is one that the edit's next operations may
