@@ -330,9 +330,17 @@ const jitAddDepth = 6
 // jitDeepAddOf is the addition of key a write just made to o, of shape
 // before then, if it took a shared transition along a chain of plain
 // prototypes up to jitAddDepth that none intercepts, as fillStoreCache
-// requires of a cache's -- or false.
+// requires of a cache's -- or false, as for before a layout that does not
+// say o's prototype (jitChainLayout).
 func (r *Runtime) jitDeepAddOf(o *Object, before *shape, key Atom) (jitDeepAdd, bool) {
-	return r.jitDeepAddFrom(before, o.shape, o.proto(), key)
+	a, ok := r.jitDeepAddFrom(before, o.shape, o.proto(), key)
+	if !ok {
+		return jitDeepAdd{}, false
+	}
+	if _, ok := jitChainLayout(o, before); !ok {
+		return jitDeepAdd{}, false
+	}
+	return a, true
 }
 
 // jitDeepAddFrom is jitDeepAddOf's addition of key, from shape before to
@@ -492,10 +500,13 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 			return
 		}
 	}
-	if op.plain() || op.method {
+	if p := jitPolyAt(e.poly, pc); (op.plain() || op.method) && (p == nil || !p.mega || recv.Object().flags&objPolyProto == 0) {
 		// A getter on the receiver or its prototypes, which the code calls
 		// once compiled again for the receiver's shape too (jitFeedback's
-		// Accessor).
+		// Accessor). Not on those of a receiver that keeps its prototype in
+		// its table at a megamorphic site, which takes no case
+		// (jitAddAccessorCase): looking had given each such receiver a
+		// layout of its own (jitChainLayout), a factory's objects each one.
 		if a, ok := r.jitAccessorCaseOf(recv.Object(), recv.Object().shape, op.key, false); ok {
 			if jitAddAccessorCase(jitPolySiteAt(e, pc), a) {
 				e.polyReopt = true
@@ -509,7 +520,7 @@ func (r *Runtime) jitPolySeenOp(e *jitEntry, pc int, op jitPropOp) {
 	r.fillScratch(&c, recv.Object(), op.key, false)
 	if c.shape == nil {
 		// One a cache cannot hold, found past its two prototypes.
-		if d, ok := r.jitDeepReadOf(recv.Object(), op.key); ok && jitAddDeepRead(jitPolySiteAt(e, pc), d) {
+		if r.jitAddDeepReadOf(jitPolySiteAt(e, pc), recv.Object(), op.key) {
 			e.polyReopt = true
 		} else if p := jitPolySiteAt(e, pc); absent && !p.mega {
 			// None its cases could hold -- a property nothing has, a leaf's
@@ -706,7 +717,7 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	if c.holder(o) == nil {
 		// One a cache cannot hold: past its two prototypes, or none of
 		// them has it, or not of a shape the cache may hold.
-		if d, ok := r.jitDeepReadOf(o, key); ok && jitAddDeepRead(p, d) {
+		if r.jitAddDeepReadOf(p, o, key) {
 			return
 		}
 		r.jit.megaFill(o, key)
@@ -1361,7 +1372,8 @@ type jitDeepRead struct {
 // does not answer the key itself, as fillPropCache requires of a cache's
 // -- or false. A typed array, whose reads no cache holds, its key no
 // numeric one, which names its elements, is read so at any depth: its
-// methods, on its type's prototype and %TypedArray%.prototype.
+// methods, on its type's prototype and %TypedArray%.prototype. It is
+// noted for the layout jitChainLayout gives o.
 func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
 	typed := o.class == ClassTypedArray && r.jitTypedNamed(o, key)
 	if key.IsIndex() || o.shape == nil || o.shape == noShape || !shapeClass(o.class) && !typed || synthesized(o.class, key) || o.findOwn(key) >= 0 {
@@ -1378,6 +1390,9 @@ func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
 		n++
 		if i := p.findOwn(key); i >= 0 {
 			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || n <= 2 && !typed {
+				return jitDeepRead{}, false
+			}
+			if _, ok := jitChainLayout(o, o.shape); !ok {
 				return jitDeepRead{}, false
 			}
 			d := jitDeepRead{
@@ -1437,6 +1452,18 @@ func (r *Runtime) jitNoteDeepRead(c *propCache, o *Object, key Atom) {
 	}
 	s.reads = append(s.reads, d)
 	r.jitCacheLearned()
+}
+
+// jitAddDeepReadOf adds to p, a read's site, the read of key from o past
+// the prototypes a cache holds (jitDeepReadOf), where p has room for it,
+// and reports whether it did: one p cannot take is not looked for, which
+// would give o a layout of its own for nothing (jitChainLayout).
+func (r *Runtime) jitAddDeepReadOf(p *jitPolySite, o *Object, key Atom) bool {
+	if len(p.cases)+len(p.reads) >= jitPropertyCases {
+		return false
+	}
+	d, ok := r.jitDeepReadOf(o, key)
+	return ok && jitAddDeepRead(p, d)
 }
 
 // jitAddDeepRead adds d to a read's deep cases (jitPolySite.reads), up to

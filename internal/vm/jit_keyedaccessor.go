@@ -47,6 +47,11 @@ func (r *Runtime) jitKeyedAccessorSeen(l *jitEntry, rpc int, o *Object, k Value)
 	if sh == nil {
 		return false
 	}
+	if p := jitPolyAt(l.poly, rpc); p != nil && p.mega {
+		// Before the case is looked for, which may give o a layout of its
+		// own (jitChainLayout): a factory's objects had each been given one.
+		return false
+	}
 	a, ok := r.jitAccessorCaseOf(o, sh, atom, false)
 	if !ok {
 		return false

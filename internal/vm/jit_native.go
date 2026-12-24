@@ -4544,7 +4544,7 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		} else if err == nil && op == bytecode.RSetProp && before != nil && !run.e.invalid && int(w.C()) < len(f.cl.ic) && f.cl.ic[w.C()].getter && f.cl.ic[w.C()].p1 == nil {
 			l := r.jitRegLearnedFor(f, run.e)
 			if !r.jitRegSiteMegamorphic(f.cl, c, l, rpc) {
-				if a, ok := r.jitAccessorCaseOf(recv.Object(), before, key, true); ok && len(a.up) == 0 {
+				if a, ok := r.jitOwnAccessorCaseOf(recv.Object(), before, key, true); ok {
 					if jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
 						r.jitRegReopt(f.cl, run.e)
 					}

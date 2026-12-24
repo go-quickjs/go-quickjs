@@ -767,7 +767,7 @@ func (r *Runtime) jitRegReadSeen(f *frame, c *regCode, run jitRegRun, rpc int, r
 	if !r.jitRegSiteMegamorphic(f.cl, c, l, rpc) {
 		if (op.plain() || op.method) && recv.IsObject() {
 			o := recv.Object()
-			if a, ok := r.jitAccessorCaseOf(o, o.shape, op.key, false); ok && len(a.up) == 0 {
+			if a, ok := r.jitOwnAccessorCaseOf(o, o.shape, op.key, false); ok {
 				if jitAddAccessorCase(jitPolySiteAt(l, rpc), a) {
 					r.jitRegReopt(f.cl, run.e)
 				}

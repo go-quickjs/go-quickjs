@@ -382,6 +382,7 @@ func jitPropertyOf(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback) (
 	}
 	if ok {
 		jitInsideShapes(&site, src)
+		jitVerifyChainLayouts(&site)
 	}
 	return site, ok
 }

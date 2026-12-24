@@ -31,7 +31,21 @@ type jitAccessorCase struct {
 // it -- a getter for a read, a setter for a write -- or false. An own
 // accessor has up and shapes nil; native code guards on the receiver's
 // shape and checks the slot's accessor function identity (OpAccessorIs).
+// One on the prototypes is noted for the layout jitChainLayout gives,
+// which may change o's.
 func (r *Runtime) jitAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) (jitAccessorCase, bool) {
+	return r.jitAccessorCaseUp(o, sh, key, write, true)
+}
+
+// jitOwnAccessorCaseOf is jitAccessorCaseOf's case of an accessor o has
+// itself, or false: it walks no prototype and changes nothing.
+func (r *Runtime) jitOwnAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) (jitAccessorCase, bool) {
+	return r.jitAccessorCaseUp(o, sh, key, write, false)
+}
+
+// jitAccessorCaseUp is jitAccessorCaseOf's case, of o's prototypes too
+// where up says so.
+func (r *Runtime) jitAccessorCaseUp(o *Object, sh *shape, key Atom, write, up bool) (jitAccessorCase, bool) {
 	if key.IsIndex() || sh == nil || sh == noShape || sh.loose || !shapeClass(o.class) || synthesized(o.class, key) {
 		return jitAccessorCase{}, false
 	}
@@ -52,6 +66,9 @@ func (r *Runtime) jitAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) 
 		}
 		return jitAccessorCase{shape: remember(sh), idx: i, fn: fn, set: write}, true
 	}
+	if !up {
+		return jitAccessorCase{}, false
+	}
 	// The holder found first, the prototypes only kept for one that has
 	// the accessor: a read of a property nothing has -- React's
 	// children.$$typeof of an array, at every call Go made of it -- had
@@ -68,6 +85,10 @@ func (r *Runtime) jitAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) 
 			}
 			break
 		}
+	}
+	sh, ok := jitChainLayout(o, sh)
+	if !ok {
+		return jitAccessorCase{}, false
 	}
 	a := jitAccessorCase{shape: sh, set: write, up: make([]*Object, 0, depth), shapes: make([]*shape, 0, depth)}
 	for p := o.proto(); p != nil; p = p.proto() {
@@ -97,6 +118,74 @@ func (r *Runtime) jitAccessorCaseOf(o *Object, sh *shape, key Atom, write bool) 
 		return a, true
 	}
 	return jitAccessorCase{}, false
+}
+
+// jitChainLayout is the layout a case of o and its prototypes -- an
+// accessor of theirs (jitAccessorCaseOf), a property read past the
+// prototypes a cache holds (jitDeepReadOf), an addition along them
+// (jitDeepAddOf) -- is noted for, sh being the layout o had at the
+// operation; or false, where none may be. The code compiled for the case
+// guards on the receiver's layout alone, which must say the prototype the
+// walk began at.
+//
+// The layout of an object that keeps its prototype in its table
+// (objPolyProto, polyLayout) says none and is every such object's,
+// whatever their prototypes (polyproto.go): a case of it with the
+// prototypes found from o passes the guard for another such object, whose
+// prototypes are others. So where sh is o's layout, o is given a layout
+// of its own, which holds its prototype (depoly), and the case is noted
+// for that. Where sh is an earlier one -- an addition's, from the layout
+// before it, a write's, from before a setter -- nothing is noted and o is
+// left as it is, which no case would then be noted for. A layout of such
+// an object that o no longer has gives none either.
+//
+// It changes o, and runs only where the runtime's goroutine learns -- at
+// an exit, at a call of Go from native code, as the interpreter fills a
+// cache -- never as a compile's feedback is asked or a snapshot derived:
+// the feedback reads the cases it noted.
+func jitChainLayout(o *Object, sh *shape) (*shape, bool) {
+	if o.flags&objPolyProto != 0 {
+		if sh != o.shape {
+			return nil, false
+		}
+		depoly[struct{}](o)
+		return o.shape, true
+	}
+	return sh, !polyLayout(sh)
+}
+
+// polyLayout reports whether sh is a layout of objects that keep their
+// prototype in their table (newPolyObject, polySetProto): shared, of no
+// prototype, its first key the slot. A layout depoly gives keeps the slot's
+// key, but is an object's own and holds the prototype.
+func polyLayout(sh *shape) bool {
+	return sh != nil && sh != noShape && !sh.unique && sh.proto == nil && sh.n > 0 && sh.keys[0].key == atomProtoSlot
+}
+
+// jitVerifyChainLayouts, in the verifier's build, panics where site, a
+// compile's property or accessor site, takes a prototype chain on a
+// receiver's layout that does not say its prototype (polyLayout): a case
+// noted past jitChainLayout, which native code would take for every
+// object of the layout, whatever its prototype.
+func jitVerifyChainLayouts(site *ssa.PropertySite) {
+	if !verifyShapes || site.Primitive != 0 {
+		return
+	}
+	check := func(s uintptr, h ssa.Holder, what string) {
+		if s != 0 && h.Object != 0 && polyLayout(*(**shape)(unsafe.Pointer(&s))) {
+			panic("jit: " + what + " takes a prototype chain on a layout that does not say the prototype")
+		}
+	}
+	check(site.Shape, site.Holders[0], "a property site")
+	for i := range site.Cases {
+		check(site.Cases[i].Shape, site.Cases[i].Holders[0], "a property site's case")
+	}
+	if a := site.Add; a != nil {
+		check(a.From, a.Protos[0], "an addition")
+	}
+	for _, a := range site.Adds {
+		check(a.From, a.Protos[0], "an addition")
+	}
 }
 
 // jitAddAccessorCase adds a to a site's accessors -- a getter's among the
@@ -325,6 +414,7 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write b
 	}
 	callee := cases[0].fn
 	k.holders = append(k.holders, callee)
+	jitVerifyChainLayouts(&site)
 	a := ssa.AccessorSite{Property: site, Function: uintptr(unsafe.Pointer(callee)), Setter: write}
 	fd := callee.fn()
 	if fd == nil || fd.native != nil || fd.bound || fd.closure == nil || fd.closure.realm != fb.r.Realm {
