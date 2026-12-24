@@ -2724,8 +2724,8 @@ func (r *Runtime) jitRegGoOn(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) 
 // frame's level of a native call Go finished the callee of (jitRegUnwind),
 // the call's result in the next context's RetValue.
 func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at int, resume uintptr) (pc int, v Value, done bool, err error) {
-	run, gives := r.jit.regGoOnRun, r.jit.regGives
-	r.jit.regGoOnRun, r.jit.regGives = 0, false
+	run, gives, due := r.jit.regGoOnRun, r.jit.regGives, r.jit.regGoOnDue
+	r.jit.regGoOnRun, r.jit.regGives, r.jit.regGoOnDue = 0, false, false
 	if resume == 0 && !r.jitRegThisBound(f, wb) {
 		return rpc, Undefined, false, nil
 	}
@@ -2760,7 +2760,7 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 	// ends: code the cache let go of while the frame ran in it stays open
 	// for the frame to go on in, never closed, flushed or its arena's room
 	// used again between two of its stretches.
-	d := &jitDrive{f: f, c: c, e: e, wb: wb, rpc: rpc, at: at, resume: resume, loop: loop, fixed: fixed, polled: polled, gives: gives}
+	d := &jitDrive{f: f, c: c, e: e, wb: wb, rpc: rpc, at: at, resume: resume, loop: loop, fixed: fixed, polled: polled, gives: gives, due: due}
 	for {
 		if pc, v, done, err, end := r.jitDriveStep(d); end {
 			return pc, v, done, err

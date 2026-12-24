@@ -65,7 +65,8 @@ func (r *Runtime) jitRegRunLoopAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc,
 	s := r.jit
 	// As jitRegGoOnAt begins a run.
 	run := s.regGoOnRun
-	s.regGoOnRun, s.regGives = 0, false
+	due := s.regGoOnDue
+	s.regGoOnRun, s.regGoOnDue, s.regGives = 0, false, false
 	if resume == 0 && !r.jitRegThisBound(f, wb) {
 		return r.runRegFor(f, c, rpc)
 	}
@@ -77,7 +78,7 @@ func (r *Runtime) jitRegRunLoopAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc,
 	}
 	cl := f.cl
 	d := s.jitDriveNew()
-	*d = jitDrive{f: f, c: c, e: e, wb: wb, rpc: rpc, at: at, resume: resume, loop: run == 2, fixed: run != 0, polled: resume == 0 && s.regPaused == f, gives: gives, entered: true}
+	*d = jitDrive{f: f, c: c, e: e, wb: wb, rpc: rpc, at: at, resume: resume, loop: run == 2, fixed: run != 0, polled: resume == 0 && s.regPaused == f, gives: gives, entered: true, due: due}
 	st := r.regEnter(f, c)
 	n := st.native
 	if n == nil {
@@ -571,9 +572,11 @@ func (r *Runtime) jitUnwindFinish(u *jitUnwind, k int, ctx *abi.Context) (Value,
 		s.regPaused = f
 	}
 	s.walkLevel = l.ctx + 1
+	due := s.regPending.set && s.regPending.due
 	next, pc, v, done, err, native := r.jitRegLeft(f, l.c, l.e, l.wb, ctx, Undefined)
 	s.walkLevel = 0
 	if native {
+		s.regGoOnDue = due && !s.regPending.set
 		if ctx.ExitKind == abi.ExitPoll {
 			s.regGoOnRun = 1
 		}
@@ -608,7 +611,8 @@ func (r *Runtime) jitUnwindDrive(u *jitUnwind, k, rpc, at int, resume uintptr, h
 	s := r.jit
 	f, l, n := u.frames[k], &u.levels[k], u.n
 	run := s.regGoOnRun
-	s.regGoOnRun, s.regGives = 0, false
+	due := s.regGoOnDue
+	s.regGoOnRun, s.regGoOnDue, s.regGives = 0, false, false
 	if resume == 0 && !r.jitRegThisBound(f, l.wb) {
 		return r.jitUnwindInPlace(n, f, l.c, rpc)
 	}
@@ -619,7 +623,7 @@ func (r *Runtime) jitUnwindDrive(u *jitUnwind, k, rpc, at int, resume uintptr, h
 		r.jitDrain()
 	}
 	d := s.jitDriveNew()
-	*d = jitDrive{f: f, c: l.c, e: l.e, wb: l.wb, rpc: rpc, at: at, resume: resume, loop: run == 2, fixed: run != 0, polled: resume == 0 && s.regPaused == f, entered: true}
+	*d = jitDrive{f: f, c: l.c, e: l.e, wb: l.wb, rpc: rpc, at: at, resume: resume, loop: run == 2, fixed: run != 0, polled: resume == 0 && s.regPaused == f, entered: true, due: due}
 	for {
 		ipc, pc, v, done, err, end, enter := r.jitDriveStepBegin(d)
 		if enter {

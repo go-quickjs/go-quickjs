@@ -2131,9 +2131,17 @@ where it is inside a loop the code peeled (`Func.Peeled`), past its
 header: the frame goes on in the interpreter to the loop's back edge,
 whose check enters the loop's code at its header (`jitDriveStepBegin`),
 and the report names the run's end "left for a compile, in a peeled
-loop". An entry there would leave the loop's copy unmade in that compile
-and every one after ([The SSA build](#the-ssa-build), "Loop peeling", `peelGuard`), for
-the one frame that left; the rest of that turn in the interpreter is the
+loop". It holds however the frame goes on: from the loop that drove its
+code; from a native callee's level, which Go finishes as the call left and
+hands on with the reason (`regGoOnDue`, taken by the frame's next run, as
+`regGoOnRun` is); and for a frame that waits, in a call of Go, while the
+function is compiled again inside that call: the compile learns where the
+waiting frames go on, but for a place inside a loop the code they ran
+peeled (`jitRegReoptimize`). An exit, a throw or a call whose answer the
+code cannot take has its entry learned as before. An entry there would
+leave the loop's copy unmade in that compile and every one after
+([The SSA build](#the-ssa-build), "Loop peeling", `peelGuard`), for the one
+frame that left; the rest of that turn in the interpreter is the
 cost, once for each such compile. Across the suites, at the change, such
 leaves were 112 runs' ends, 110 of them micro-benchmarks' that ended in
 the interpreter there before too, and the loops left unpeeled for an

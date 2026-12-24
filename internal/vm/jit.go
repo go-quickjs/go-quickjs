@@ -1596,12 +1596,15 @@ type jitState struct {
 	// for one begun at a loop, 0 for a run of its own. regGoOnDepth is the
 	// frames' depth when it was left: a back edge of a frame above it, a
 	// callee the rest of its turn calls, is no check of it (jitRegLoop).
+	// regGoOnDue hands on, as regGoOnRun its run, that a level's frame left
+	// only for a compile due (jitDrive's due).
 	regGoOn      *frame
 	regGoOnFrom  *jitRegEntry
 	regGoOnDepth int
 	regForced    bool
 	regGoOnOSR   bool
 	regGoOnRun   uint8
+	regGoOnDue   bool
 	// regGives says the run jitRegRun is about to go on with
 	// (jitRegGoOnAt) may have its frame given to another function's code
 	// by a call in tail position (jitRegTailTo): its continuation in the

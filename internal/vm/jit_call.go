@@ -4495,9 +4495,11 @@ func (r *Runtime) jitRegFinishLevelAt(f *frame, l *jitRegLevel, c *abi.Context, 
 		s.regPaused = f
 	}
 	s.walkLevel = l.ctx + 1
+	due := s.regPending.set && s.regPending.due
 	next, pc, v, done, err, native := r.jitRegLeft(f, l.c, l.e, l.wb, c, Undefined)
 	s.walkLevel = 0
 	if native {
+		s.regGoOnDue = due && !s.regPending.set
 		if c.ExitKind == abi.ExitPoll {
 			s.regGoOnRun = 1
 		}
@@ -5024,7 +5026,7 @@ func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, c
 		return false
 	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueMaybe(run) && r.jitRegCompileDueNow(run, idx) {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err}
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(run, err)}
 		return false
 	}
 	*jitGoKept(ctx) = v

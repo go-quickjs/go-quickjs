@@ -1574,14 +1574,19 @@ func (r *Runtime) jitRegReoptimize(cl *closure, c *regCode, e *jitRegEntry, at i
 	// their calls of Go, where e has no entry. Not a loop's header, which
 	// the function's code has no entry at (ssa.Func's Unentered): a frame
 	// there goes on in the code for on-stack replacement at that loop
-	// (jitRegLoopCode).
+	// (jitRegLoopCode). Nor inside a loop e's code peeled, past its header,
+	// where one of those runs waits: its native code goes on after the call
+	// without an entry, and an entry there would leave the loop unpeeled in
+	// this compile and every one after (jitDriveStepBegin's gone).
 	if life != nil && at >= 0 && !slices.Contains(life.resumed, uint32(at)) && (at == 0 || regLoopAround(c, at) != at) {
 		life.resumed = append(life.resumed, uint32(at))
 	}
 	s := r.jit
 	for k := 0; k < s.ctxTop && k < len(s.regRuns) && k < len(s.ssaCtxs); k++ {
 		if run := &s.regRuns[k]; run.e == e && run.f != nil && jitLevelOf(s.ssaCtxs[k]).Live() == 0 {
-			e.resumeAt(int(s.ssaCtxs[k].ExitPC) + 1)
+			if at := int(s.ssaCtxs[k].ExitPC) + 1; !e.peeledAround(c, at) {
+				e.resumeAt(at)
+			}
 		}
 	}
 	// Code for a frame's loop alone, its function's code asked for and not
