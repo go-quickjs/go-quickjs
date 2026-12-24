@@ -1773,7 +1773,8 @@ func (s *jitState) regHoldLinks(fb *jitFeedback, d int) {
 func (s *jitState) regVictims(v []jitVictim, now uint64) []jitVictim {
 	for key, l := range s.regLowered {
 		if n := s.regLoweringSpare(key, l); n > 0 {
-			v = append(v, jitVictim{key: key, l: l, reg: true, class: jitVictimLowering, used: l.used, serial: s.regVictimSerial(key, l.made), bytes: n})
+			serial, _ := s.regVictimSerial(key, l.made)
+			v = append(v, jitVictim{key: key, l: l, reg: true, class: jitVictimLowering, used: l.used, serial: serial, bytes: n})
 		}
 	}
 	called := s.regCalledFns()
@@ -1801,11 +1802,11 @@ func (s *jitState) regVictims(v []jitVictim, now uint64) []jitVictim {
 				n += max(l.bytes-jitEntryFixed, 0) / 2
 			}
 		}
-		serial := uint64(e.serial)
+		serial, compiled := uint64(e.serial), true
 		if class == jitVictimRefusal {
-			serial = s.regVictimSerial(key, serial)
+			serial, compiled = s.regVictimSerial(key, serial)
 		}
-		v = append(v, jitVictim{key: key, re: e, reg: true, class: class, used: e.used, serial: serial, bytes: n})
+		v = append(v, jitVictim{key: key, re: e, reg: true, compiled: compiled, class: class, used: e.used, serial: serial, bytes: n})
 	}
 	// The state kept of functions the cache holds nothing for -- warming
 	// up, or their code let go of -- reclaimed with the refusals.
@@ -1825,12 +1826,15 @@ func (s *jitState) regVictims(v []jitVictim, now uint64) []jitVictim {
 // other; or, with none, or, the cache's own, its own. Ties had been broken
 // by the order the cache's maps gave them, which is the process's, and
 // which of two programs or two warming states went first had a full
-// budget's compiles differ from one run to the next.
-func (s *jitState) regVictimSerial(key jitKey, own uint64) uint64 {
+// budget's compiles differ from one run to the next. It reports whether
+// the serial is its own (own), which a refusal's is where its function
+// has no state: a compile's (jitState's regSerial), whose numbers are not
+// the states' (jitVictim's compiled).
+func (s *jitState) regVictimSerial(key jitKey, own uint64) (uint64, bool) {
 	if l := s.regLearned[key]; l != nil && l.serial != 0 {
-		return l.serial
+		return l.serial, false
 	}
-	return own
+	return own, true
 }
 
 // regLoweringHeld is the kind of l's program that the code the cache holds

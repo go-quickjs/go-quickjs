@@ -744,7 +744,8 @@ func (s *jitState) jitRegParkSome(n int) {
 			e == s.regGoOnFrom || e == s.regGoMark.e || e.life != nil && e.life.osrJob != nil {
 			continue
 		}
-		cands = append(cands, jitParkCand{key, e, s.regUsedAt(e), s.regVictimSerial(key, uint64(e.serial))})
+		serial, _ := s.regVictimSerial(key, uint64(e.serial))
+		cands = append(cands, jitParkCand{key, e, s.regUsedAt(e), serial})
 	}
 	if len(cands) > n {
 		sort.Sort(cands)

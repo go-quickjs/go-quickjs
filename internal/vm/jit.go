@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"cmp"
 	"encoding/binary"
 	"os"
 	"runtime"
@@ -2780,13 +2779,49 @@ type jitVictim struct {
 	bl weak.Pointer[regCode]
 	tu *blTypedUse
 	// e is the register state of a state's victim (regReclaim).
-	e            *jitEntry
-	re           *jitRegEntry
-	l            *jitLowering
-	reg          bool
-	class        uint8
-	used, serial uint64
-	bytes        int
+	e  *jitEntry
+	re *jitRegEntry
+	l  *jitLowering
+	// serial numbers the victim among those of its class and epoch: a
+	// state's or a lowering's (jitState's serial), or a compile's
+	// (jitState's regSerial) where compiled says so -- two counts, whose
+	// numbers meet (regVictimSerial).
+	reg, compiled bool
+	class         uint8
+	used, serial  uint64
+	bytes         int
+}
+
+// jitVictimCompare orders what makeRoom reclaims (jitVictim): by class,
+// the least recently used first, then the least recently made, a state's
+// or a lowering's serial before a compile's that has the same number. It
+// is a total order -- no two victims of a listing compare equal -- so that
+// what the cache lets go of never rests on the order its maps gave: two
+// refusals, one numbered by its state and one by its compile, had tied.
+func jitVictimCompare(a, b *jitVictim) int {
+	if a.class != b.class {
+		return int(a.class) - int(b.class)
+	}
+	// Small enough to inline into the sort's and the heap's comparisons:
+	// the serial and whether it is a compile's as one number, which no
+	// count reaches the top bit of.
+	x, y := a.used, b.used
+	if x == y {
+		x, y = a.serial<<1, b.serial<<1
+		if a.compiled {
+			x++
+		}
+		if b.compiled {
+			y++
+		}
+	}
+	if x < y {
+		return -1
+	}
+	if x > y {
+		return 1
+	}
+	return 0
 }
 
 // The classes of what the cache reclaims, in the order it does: a
@@ -2898,15 +2933,7 @@ func (s *jitState) listVictims(now uint64, need int) bool {
 		s.victims, s.victimsAt, s.victimPos, s.victimLeft = nil, 0, 0, 0
 		return false
 	}
-	slices.SortFunc(v, func(a, b jitVictim) int {
-		if a.class != b.class {
-			return int(a.class) - int(b.class)
-		}
-		if a.used != b.used {
-			return cmp.Compare(a.used, b.used)
-		}
-		return cmp.Compare(a.serial, b.serial)
-	})
+	slices.SortFunc(v, func(a, b jitVictim) int { return jitVictimCompare(&a, &b) })
 	s.victims, s.victimsAt, s.victimPos, s.victimLeft = v, now+1, 0, reclaimable
 	return true
 }
