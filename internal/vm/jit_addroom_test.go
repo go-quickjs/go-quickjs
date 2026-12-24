@@ -265,3 +265,106 @@ func TestJITAddRoomRefuses(t *testing.T) {
 		})
 	}
 }
+
+// A compiled write adds along its transition to an object without room
+// that is another's prototype: a reader of the child sees each property at
+// once, where it had found it absent or further up, and the code that took
+// the chain as it was is broken.
+//
+//   - fresh: no read has gone up the chain before the writes, so that the
+//     prototype still has the layout its likes share, and Go's call for
+//     room (ssa.GoAddProp) makes the additions that find none.
+//   - read: compiled reads went up each chain before the writes, whose
+//     additions are made as fresh's.
+//   - held: one chain, whose cell the reader's code depends on, the
+//     properties found on Object.prototype until the writes: the prototype
+//     has a layout of its own, which no compiled write adds along, so that
+//     Go's call for room is never asked for it.
+func TestJITAddRoomToAPrototype(t *testing.T) {
+	// Serial: counts calls of Go.
+	if !regNativeDefault {
+		t.Skip("no native code: the Go table adds every property")
+	}
+	const setup = `
+		for (let i = 0; i < 10; i++) Object.defineProperty(Object.prototype, "p" + i, { value: -1, writable: true, configurable: true });
+		function fill(o, i) { o.p0 = i; o.p1 = i; o.p2 = i; o.p3 = i; o.p4 = i; o.p5 = i; o.p6 = i; o.p7 = i; o.p8 = i; o.p9 = i }
+		function read(c) { return c.p0 + c.p1 + c.p2 + c.p3 + c.p4 + c.p5 + c.p6 + c.p7 + c.p8 + c.p9 }
+		const child = o => Object.create(o), K = [];
+		let proto;
+		function fresh(n) { let bad = 0; for (let i = 0; i < n; i++) { const o = K[0] = new Object(), c = child(o); fill(o, i); if (read(c) !== 10 * i) bad++ } return bad }
+		function read2(n) { let bad = 0; for (let i = 0; i < n; i++) { const o = K[0] = new Object(), c = child(o); if (read(c) !== -10) bad++; fill(o, i); if (read(c) !== 10 * i) bad++ } return bad }
+		function reads(c, n) { let s = 0; for (let i = 0; i < n; i++) s += read(c); return s }
+		function fills(n) { for (let i = 0; i < n; i++) fill(K[0] = new Object(), i) }
+	`
+	for _, marking := range []bool{false, true} {
+		for _, name := range []string{"fresh", "read", "held"} {
+			t.Run(fmt.Sprintf("%s/marking=%v", name, marking), func(t *testing.T) {
+				// Serial: counts calls of Go.
+				holdCollector(t)
+				if marking {
+					jitMarkingForTest(t)
+				}
+				r := newTestRuntime(t, Config{JIT: true})
+				jitDefaultsForTest(r)
+				run := func(src string) Value {
+					t.Helper()
+					v, err := r.Run(compileForTest(t, src))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return v
+				}
+				// The additions Go's call for room makes to o.
+				rooms := func(o *Object, src string) (Value, int) {
+					t.Helper()
+					n := 0
+					jitTestSwitch(t, func(jc *jitTestConfig) {
+						jc.goCallWork = func() {
+							ctx := r.jit.ssaCtxs[0]
+							if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoAddProp && (o == nil || uintptr(unsafe.Pointer(o)) == ctx.GoArgs[0].Ref) {
+								n++
+							}
+						}
+					})
+					defer jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
+					return run(src), n
+				}
+				run(setup + "fills(4000)")
+				switch name {
+				case "fresh", "read":
+					f := map[string]string{"fresh": "fresh", "read": "read2"}[name]
+					if v := run(fmt.Sprintf("let bad = 0; for (let k = 0; k < 40; k++) bad += %s(100); bad", f)); v.num != 0 {
+						t.Errorf("%v turns read another value than the last written", v.num)
+					}
+					v, n := rooms(nil, f+"(100)")
+					if v.num != 0 {
+						t.Errorf("%v turns of 100 read another value than the last written", v.num)
+					}
+					if n == 0 {
+						t.Error("no addition to a prototype by Go's call for room")
+					}
+				case "held":
+					run("function H() { }; H.prototype = proto = new Object(); var held = new H(); for (let k = 0; k < 40; k++) reads(held, 100)")
+					fn := run("reads").Object()
+					e := fn.fn().closure.closureCode.jitReg
+					if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
+						t.Fatal("the reader has no valid code taking a chain by its cell")
+					}
+					if v := run("reads(held, 100)"); v.num != -1000 {
+						t.Fatalf("before the writes: %v, want -1000", v.num)
+					}
+					v, n := rooms(run("proto").Object(), "fill(proto, 7); reads(held, 100)")
+					if v.num != 7000 {
+						t.Errorf("after the writes: %v, want 7000", v.num)
+					}
+					if n != 0 {
+						t.Errorf("%d additions by Go's call for room, which has no frame, to an object code depends on", n)
+					}
+					if !e.invalid && e.code != nil {
+						t.Error("the additions left the reader's code valid")
+					}
+				}
+			})
+		}
+	}
+}
