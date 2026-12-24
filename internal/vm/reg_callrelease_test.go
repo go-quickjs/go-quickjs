@@ -299,11 +299,14 @@ func TestRegCallsRestoredAsTheSiteFillsThem(t *testing.T) {
 // had held typed code with no mark of its crossing, and its next call ran
 // typed instructions by the ordinary handlers.
 func TestRegCallsRestoredByEachCodesSites(t *testing.T) {
-	t.Parallel()
+	// Serial: holds the collector, at whose cycles a turn lets the caches
+	// go (releaseRegCallsAtCycle), so that they are read as filled.
+	holdCollector(t)
+	nativeSettled()
 	for _, jit := range []bool{false, true} {
 		for _, twin := range []bool{false, true} {
 			t.Run(fmt.Sprintf("jit=%v/twin=%v", jit, twin), func(t *testing.T) {
-				t.Parallel()
+				// Serial: runs with the collector held.
 				r := newTestRuntime(t, Config{JIT: jit})
 				defer r.Close()
 				var cl *closure
@@ -321,14 +324,18 @@ func TestRegCallsRestoredByEachCodesSites(t *testing.T) {
 				if cl == nil || cl.regTyped == nil || cl.reg == nil || cl.reg.typed {
 					t.Fatal("f has not both codes")
 				}
-				ask := cl
+				ask, other := cl, cl.regTyped.typedExt().twin
 				if twin {
-					if ask = cl.regTyped.typedExt().twin; ask == nil {
+					if other == nil {
 						t.Skip("no closure of the typed code's own without the JIT")
 					}
-					// What the closure kept is what its typed code's, whose
-					// caches they are too, is asked for.
-					ask.regSeen, cl.regSeen = cl.regSeen, nil
+					ask, other = other, ask
+				}
+				// The caches are both closures', and what the turn's end
+				// kept of them is on the one it came to first: the one
+				// asked has it here.
+				if ask.regSeen == nil && other != nil {
+					ask.regSeen, other.regSeen = other.regSeen, nil
 				}
 				own, ordinary, typed := cl.reg.rc.CallSites, 0, 0
 				got := r.regCallsRestored(ask, -1)

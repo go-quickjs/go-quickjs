@@ -13,6 +13,9 @@ func TestJITLooseObjectsWriteIsNative(t *testing.T) {
 	for _, object := range []string{"[1]", "new Map()", "new Date(0)", "function () {}"} {
 		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 		defer r.Close()
+		// What this counts, the stress modes' deoptimizations and budgets
+		// change.
+		r.jitStress = jitStressConfig{}
 		r.SetJITReport(true)
 		run := func(src string) Value {
 			t.Helper()
