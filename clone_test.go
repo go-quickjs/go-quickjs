@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"sync"
 	"testing"
 
@@ -246,6 +247,85 @@ func TestForeignValueRefused(t *testing.T) {
 	}
 	if _, err := fnB.CallWithThis(objB, objB, quickjs.Value{}); err != nil {
 		t.Errorf("own arguments: %v", err)
+	}
+}
+
+// A symbol is refused as an object is, whatever its kind: it remembers its
+// place in the table of the first runtime to use it as a key, so that one
+// shared by two would be written by both. With each door closed to it, a
+// symbol is always one runtime's. SetAsyncContext and a codec's Revive, which
+// return no error for it, take a foreign one as undefined.
+func TestForeignSymbolRefused(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{`Symbol("own")`, `Symbol.for("registered")`, `Symbol.iterator`} {
+		a, b := quickjs.New(), quickjs.New()
+		defer a.Close()
+		defer b.Close()
+		eval := func(rt *quickjs.Runtime, src string) quickjs.Value {
+			t.Helper()
+			v, err := rt.Eval(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		sym := eval(a, src)
+		objB, fnB := eval(b, `globalThis.o = {}`), eval(b, `(function (k) { globalThis.o[k] = 1 })`)
+		promiseB := b.NewPromise()
+		realmB, err := b.NewRealm()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, do := range map[string]func() error{
+			"Set":              func() error { return b.Set("s", sym) },
+			"Realm.Set":        func() error { return realmB.Set("s", sym) },
+			"Value.Set":        func() error { return objB.Set("s", sym) },
+			"Encode":           func() error { _, err := b.Encode(sym); return err },
+			"Encode a pointer": func() error { _, err := b.Encode(&sym); return err },
+			"Encode a slice":   func() error { _, err := b.Encode([]quickjs.Value{sym}); return err },
+			"Encode an any":    func() error { _, err := b.Encode([]any{sym}); return err },
+			"Encode a map":     func() error { _, err := b.Encode(map[string]quickjs.Value{"s": sym}); return err },
+			"Encode a struct":  func() error { _, err := b.Encode(struct{ S any }{sym}); return err },
+			"NewArray":         func() error { _, err := b.NewArray(sym); return err },
+			"Call":             func() error { _, err := fnB.Call(sym); return err },
+			"CallContext":      func() error { _, err := fnB.CallContext(context.Background(), sym); return err },
+			"CallWithThis":     func() error { _, err := fnB.CallWithThis(sym); return err },
+			"New":              func() error { _, err := fnB.New(sym); return err },
+			"Equal":            func() error { _, err := objB.Equal(sym); return err },
+			"SetModule":        func() error { return b.SetModule("m1", map[string]any{"s": sym}) },
+			"SetModuleValues": func() error {
+				return b.SetModuleValues("m2", map[string]quickjs.Value{"s": sym})
+			},
+			"Throw":     func() error { return b.Throw(sym) },
+			"Serialize": func() error { _, err := b.Serialize(sym, nil); return err },
+			"Resolve":   func() error { return promiseB.Resolve(sym) },
+			"Reject":    func() error { return promiseB.Reject(sym) },
+			"a Go function's result": func() error {
+				if err := b.Set("leak", func() any { return sym }); err != nil {
+					return err
+				}
+				_, err := b.Eval(`leak()`)
+				return err
+			},
+		} {
+			if err := do(); !errors.Is(err, quickjs.ErrForeignValue) {
+				t.Errorf("%s of %s: %v, want ErrForeignValue", name, src, err)
+			}
+		}
+		// A sequence's value is refused where script asks for it.
+		if err := b.Set("seq", iter.Seq[any](func(yield func(any) bool) { yield(sym) })); err != nil {
+			t.Fatal(err)
+		}
+		if got := eval(b, `try { for (const s of seq) o[s] = 1; "taken" } catch (e) { String(e) }`).String(); got != "TypeError: "+quickjs.ErrForeignValue.Error() {
+			t.Errorf("a Go sequence's value of %s: %s", src, got)
+		}
+		b.SetAsyncContext(sym)
+		if v := b.AsyncContext(); v.Kind() != quickjs.KindUndefined {
+			t.Errorf("SetAsyncContext of %s took it: %v", src, v)
+		}
+		if n := eval(b, `Reflect.ownKeys(o).length`).Int(); n != 0 {
+			t.Errorf("%s: o has %d keys", src, n)
+		}
 	}
 }
 
