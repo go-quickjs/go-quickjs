@@ -178,9 +178,11 @@ func polyLayout(sh *shape) bool {
 // compile's property or accessor site, takes a prototype chain on a
 // receiver's layout that does not say its prototype (polyLayout): a case
 // noted past jitChainLayout, which native code would take for every
-// object of the layout, whatever its prototype.
+// object of the layout, whatever its prototype. A read off a primitive's
+// prototypes, whose first link is the primitive's kind and not a layout,
+// is jitVerifyPrimitiveChain's.
 func jitVerifyChainLayouts(site *ssa.PropertySite) {
-	if !verifyShapes || site.Primitive != 0 {
+	if !verifyShapes {
 		return
 	}
 	check := func(s uintptr, h ssa.Holder, what string) {
@@ -197,6 +199,40 @@ func jitVerifyChainLayouts(site *ssa.PropertySite) {
 	}
 	for _, a := range site.Adds {
 		check(a.From, a.Protos[0], "an addition")
+	}
+}
+
+// jitVerifyPrimitiveChain, in the verifier's build, panics where site, a
+// read off the prototypes of a primitive's kind (primitiveSiteOf), names a
+// holder whose shape is not the one it has, or does not say the prototype
+// the chain goes on to (a layout that keeps it in the table, polyLayout,
+// or another object), or a property shape other than its last holder's:
+// native code checks the holders' shapes alone, the chain's first link
+// fixed by the kind.
+func jitVerifyPrimitiveChain(site *ssa.PropertySite) {
+	if !verifyShapes {
+		return
+	}
+	n := 0
+	for n < len(site.Holders) && site.Holders[n].Object != 0 {
+		n++
+	}
+	all := append(site.Holders[:n:n], site.More...)
+	obj := func(p uintptr) *Object { return *(**Object)(unsafe.Pointer(&p)) }
+	shp := func(p uintptr) *shape { return *(**shape)(unsafe.Pointer(&p)) }
+	for j, h := range all {
+		sh := shp(h.Shape)
+		switch {
+		case sh != obj(h.Object).shape:
+			panic("jit: a primitive's chain names a holder by a shape it has not")
+		case polyLayout(sh):
+			panic("jit: a primitive's chain takes a holder on a layout that does not say its prototype")
+		case j+1 < len(all) && sh.proto != obj(all[j+1].Object):
+			panic("jit: a primitive's chain goes on past a holder to an object its shape does not name")
+		}
+	}
+	if len(all) > 0 && site.Shape != all[len(all)-1].Shape {
+		panic("jit: a primitive's read names a shape other than its holder's")
 	}
 }
 

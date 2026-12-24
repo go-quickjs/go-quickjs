@@ -6393,6 +6393,7 @@ func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.Proper
 			site.More = append(site.More, h)
 		}
 	}
+	jitVerifyPrimitiveChain(&site)
 	return site, true
 }
 
