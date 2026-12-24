@@ -1158,6 +1158,50 @@ the clock advance at each reading, so that every compile that finds its
 budget full makes a pass and every function not called since the last is
 old: the spec suite and `TestJITDifferential` run so (Validation).
 
+### The calls baseline code counts
+
+Baseline code counts each call in a word of the Code's
+(`codeJIT.counters`, eight bytes a function), whose address is in the code
+(`Request.TierCounter`): `tierCount` takes one from it at the entry, and
+the call that finds it spent exits (`ExitTierUp`). The word is the
+module's, so the calls of all its instances reach the threshold together,
+and the workers' queue takes first the function called most since it was
+queued, which the same word says. A function queued counts on until its
+optimized code is placed; one the optimizing tier refused has the word set
+to the largest int64, and its baseline code counts on for good; one it had
+no room for counts the threshold again before it is asked for again.
+
+Instances of one module running on several threads write that word at each
+call, and take its cache line from each other. A function of a few
+instructions kept in baseline code by a budget without room for its
+optimized code took 12 ms for 10,000,000 calls in one instance, 420 ms in
+each of sixteen at once, 18 ms in sixteen instances of as many modules, and
+18 ms in the sixteen of one with the count left out of its code. By default
+the function is optimized and the word is written no more. How long the
+stretch before that is, from the threshold to the placement, was counted
+over wasmbench's workloads, one instance each: 258 functions made
+1,139,364 calls in it, half of them under 180, nine in ten under 3,921,
+one 522,563. V8 has the same words, an array a module whose address each
+instance holds, and its baseline code goes on writing them until it is
+replaced.
+
+Weighed, and not built, since no program at the default settings has been
+shown to lose by it:
+
+- An int32 a function in each instance, its address in the context, which
+  baseline code loads in place of the constant. It is given a sixteenth of
+  the threshold at a time, by Go, which adds each to the module's count and
+  asks for the compile once that reaches the threshold: at the same call as
+  now in one instance, and in N at most N sixteenths of the threshold
+  later. It costs 17 exits a function and instance where there is one a
+  function now, and four bytes a function in each instance.
+- A second entry of the baseline code, past the count, which a refused
+  function's link and its Go entry are set to: baseline calls go through
+  the link table, so the code counts no more and no code is patched. For a
+  function refused for want of room, something else than its count must
+  then ask again: the poll exits, which sample the function that runs, once
+  the epoch has passed.
+
 ## References and the collector
 
 A reference is two words, a pointer and a payload (an i31's value), and
