@@ -167,3 +167,48 @@ func TestNewTypedArray(t *testing.T) {
 		t.Errorf("closed: %v", err)
 	}
 }
+
+// TestValueBytes holds Bytes to the bytes a value looks at: a buffer's, a
+// typed array's, a DataView's, of a fixed length or following its buffer's;
+// and none where the buffer is detached or the view past its end.
+func TestValueBytes(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	for _, c := range []struct {
+		src, want string
+		ok        bool
+	}{
+		{`b`, "abcdef", true},
+		{`new Uint8Array(b, 1, 2)`, "bc", true},
+		{`new Uint16Array(b, 2, 2)`, "cdef", true},
+		{`new DataView(b)`, "abcdef", true},
+		{`new DataView(b, 1, 2)`, "bc", true},
+		{`new DataView(b, 6)`, "", true},
+		{`(() => { const v = new DataView(b, 2); b.resize(5); return v })()`, "cde", true},
+		{`(() => { const v = new DataView(b, 2, 4); b.resize(5); return v })()`, "", false},
+		{`(() => { const v = new DataView(b, 2); b.resize(1); return v })()`, "", false},
+		{`(() => { const v = new DataView(b); b.transfer(); return v })()`, "", false},
+		{`(() => { const s = new SharedArrayBuffer(2); new Uint8Array(s).set(new Uint8Array(b, 0, 2)); return new DataView(s, 1) })()`, "b", true},
+		{`[1, 2]`, "", false},
+		{`Object.create(DataView.prototype)`, "", false},
+	} {
+		v, err := rt.Eval(`{ const b = new ArrayBuffer(6, {maxByteLength: 8}); new Uint8Array(b).set([97, 98, 99, 100, 101, 102]); ` + c.src + ` }`)
+		if err != nil {
+			t.Fatal(c.src, err)
+		}
+		if b, ok := v.Bytes(); string(b) != c.want || ok != c.ok {
+			t.Errorf("%s: Bytes() = %q, %v, want %q, %v", c.src, b, ok, c.want, c.ok)
+		}
+	}
+	// What is written to them the script sees.
+	v, err := rt.Eval(`globalThis.kept = new DataView(new ArrayBuffer(4), 1, 2)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := v.Bytes()
+	copy(b, "hi")
+	if got, err := rt.Eval(`String(new Uint8Array(kept.buffer))`); err != nil || got.String() != "0,104,105,0" {
+		t.Errorf("written through Bytes: %v, %v", got, err)
+	}
+}

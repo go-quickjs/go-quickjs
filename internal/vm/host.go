@@ -204,6 +204,11 @@ func (r *Runtime) Bytes(v Value) ([]byte, bool) {
 			return nil, false
 		}
 		return storage.bytes[start:end], true
+	case *dataViewData:
+		if data.outOfBounds() {
+			return nil, false
+		}
+		return data.storage().bytes[data.byteOffset:][:data.viewByteLength()], true
 	}
 	return nil, false
 }
