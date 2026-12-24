@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"os"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1878,13 +1877,14 @@ type jitState struct {
 	// each instruction of its function's bytecode, from the last compiles:
 	// how much room a compile is likely to need (makeRoom).
 	perInstr int
-	// victims is makeRoom's list of what it may reclaim, in the order it
-	// does, made at victimsAt (1 plus the epoch) and taken from at
-	// victimPos by the looks after it in the epoch; victimLeft is what the
-	// rest held when listed.
+	// victims is makeRoom's list of what it may reclaim, made at victimsAt
+	// (1 plus the epoch): its first victimHeap are a heap in the order it
+	// reclaims them (jitVictimCompare), which the looks after it in the
+	// epoch take from the top of (victimTake); victimLeft is what those
+	// held when listed.
 	victims     []jitVictim
 	victimsAt   uint64
-	victimPos   int
+	victimHeap  int
 	victimLeft  int
 	hosts       uint64
 	entries     uint64
@@ -2891,16 +2891,15 @@ func (s *jitState) makeRoom(need int) bool {
 	// Code a run has pinned is closed once all that goes is known: its
 	// room is made by then.
 	retired := s.regRetiredBytes
-	for s.victimPos < len(s.victims) && s.held()-(s.regRetiredBytes-retired)+need > s.budget {
-		x := &s.victims[s.victimPos]
-		s.victimPos++
+	for s.victimHeap > 0 && s.held()-(s.regRetiredBytes-retired)+need > s.budget {
+		x := s.victimTake()
 		s.victimLeft -= x.bytes
-		s.reclaim(x, now)
+		s.reclaim(&x, now)
 	}
 	if s.regRetiredBytes != retired {
 		s.regUnpinLeft()
 	}
-	if s.victimPos == len(s.victims) {
+	if s.victimHeap == 0 {
 		// Let go, not kept empty: it is listed anew at the next look, and
 		// what it held counted against the budget meanwhile.
 		s.victims, s.victimsAt, s.victimLeft = nil, 0, 0
@@ -2930,12 +2929,62 @@ func (s *jitState) listVictims(now uint64, need int) bool {
 	// refused with room for it.
 	if floor := s.held() - jitCapBytes(s.victims) - reclaimable; floor+need > s.budget {
 		s.floor, s.floorAt = floor, now+1
-		s.victims, s.victimsAt, s.victimPos, s.victimLeft = nil, 0, 0, 0
+		s.victims, s.victimsAt, s.victimHeap, s.victimLeft = nil, 0, 0, 0
 		return false
 	}
-	slices.SortFunc(v, func(a, b jitVictim) int { return jitVictimCompare(&a, &b) })
-	s.victims, s.victimsAt, s.victimPos, s.victimLeft = v, now+1, 0, reclaimable
+	// A heap, not a sorted list: a look takes only what makes its room,
+	// and the default budget's listings, of some 11,000 victims each, were
+	// mostly their sort. Taken from the top, it gives them in the sorted
+	// order, the order being total.
+	jitVictimsHeap(v)
+	if jitVictimsCheck != nil {
+		jitVictimsCheck(v)
+	}
+	s.victims, s.victimsAt, s.victimHeap, s.victimLeft = v, now+1, len(v), reclaimable
 	return true
+}
+
+// jitVictimsCheck, set in the verifier's build, panics unless v, a heap
+// listVictims made, gives its victims in the order of jitVictimCompare, no
+// two of them equal.
+var jitVictimsCheck func(v []jitVictim)
+
+// jitVictimsHeap orders v as a heap whose top is the first victim in
+// makeRoom's order (jitVictimCompare).
+func jitVictimsHeap(v []jitVictim) {
+	for i := len(v)/2 - 1; i >= 0; i-- {
+		jitVictimsDown(v, i)
+	}
+}
+
+// jitVictimsDown moves v[i] down the heap v to where it belongs.
+func jitVictimsDown(v []jitVictim, i int) {
+	for {
+		c := 2*i + 1
+		if c >= len(v) {
+			return
+		}
+		if c+1 < len(v) && jitVictimCompare(&v[c+1], &v[c]) < 0 {
+			c++
+		}
+		if jitVictimCompare(&v[c], &v[i]) >= 0 {
+			return
+		}
+		v[i], v[c] = v[c], v[i]
+		i = c
+	}
+}
+
+// victimTake takes the first victim in makeRoom's order from the heap of
+// victims (victimHeap), and clears its place, which holds nothing then.
+func (s *jitState) victimTake() jitVictim {
+	n := s.victimHeap - 1
+	v := s.victims
+	x := v[0]
+	v[0], v[n] = v[n], jitVictim{}
+	s.victimHeap = n
+	jitVictimsDown(v[:n], 0)
+	return x
 }
 
 // reclaim drops x, a victim makeRoom listed, if it is still one at epoch
@@ -3088,12 +3137,12 @@ func (s *jitState) settle() {
 		return
 	}
 	s.settling = true
-	s.floorAt, s.victims, s.victimsAt, s.victimPos, s.victimLeft = 0, nil, 0, 0, 0
+	s.floorAt, s.victims, s.victimsAt, s.victimHeap, s.victimLeft = 0, nil, 0, 0, 0
 	s.makeRoom(0)
 	// Its list and its floor, which counted young code as reclaimable,
 	// are not the next look's.
 	s.settling = false
-	s.floorAt, s.victims, s.victimsAt, s.victimPos, s.victimLeft = 0, nil, 0, 0, 0
+	s.floorAt, s.victims, s.victimsAt, s.victimHeap, s.victimLeft = 0, nil, 0, 0, 0
 }
 
 // keepWithin has the JIT hold no more than its budget once a look of the

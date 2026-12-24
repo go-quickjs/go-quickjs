@@ -56,14 +56,21 @@ func TestJITVictimsTotalOrder(t *testing.T) {
 			t.Fatal("nothing listed")
 		}
 		var got []int
-		for _, x := range s.victims[s.victimPos:] {
+		for s.victimHeap > 0 {
+			x := s.victimTake()
 			if x.re != nil {
 				got = append(got, name[x.re])
 			} else if x.e != nil {
 				got = append(got, name[x.e])
 			}
 		}
-		s.victims, s.victimsAt, s.victimPos, s.victimLeft = nil, 0, 0, 0
+		// What was taken holds nothing of the cache's in the list.
+		for i := range s.victims {
+			if s.victims[i] != (jitVictim{}) {
+				t.Fatalf("victim %d taken is still in the list", i)
+			}
+		}
+		s.victims, s.victimsAt, s.victimHeap, s.victimLeft = nil, 0, 0, 0
 		return got
 	}
 	first := order()

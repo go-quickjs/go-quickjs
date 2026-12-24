@@ -324,9 +324,10 @@ func TestJITVictimsTieByMade(t *testing.T) {
 		if !s.listVictims(8, 0) {
 			t.Fatal("nothing listed")
 		}
+		// In the order makeRoom takes them, from the heap's top.
 		var made []uint64
-		for _, v := range s.victims {
-			if v.class == jitVictimLowering && !v.reg {
+		for s.victimHeap > 0 {
+			if v := s.victimTake(); v.class == jitVictimLowering && !v.reg {
 				made = append(made, v.l.made)
 			}
 		}

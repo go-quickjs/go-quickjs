@@ -718,7 +718,7 @@ func (s *jitState) jitRegParkSome(n int) {
 		// small scripts, each run once -- had made the look's maps and
 		// lists at every return to it, about 1% of SmallEval's run. The
 		// list of what makeRoom may reclaim is let go of as at any look.
-		s.victims, s.victimsAt, s.victimPos, s.victimLeft = nil, 0, 0, 0
+		s.victims, s.victimsAt, s.victimHeap, s.victimLeft = nil, 0, 0, 0
 		return
 	}
 	if s.inFlight() || len(s.regBuilds) != 0 {
@@ -732,7 +732,7 @@ func (s *jitState) jitRegParkSome(n int) {
 	// makeRoom's list of what it may reclaim, an epoch's, is made again at
 	// its next look: kept, it held the entries it listed and what they
 	// hold, dropped since or not.
-	s.victims, s.victimsAt, s.victimPos, s.victimLeft = nil, 0, 0, 0
+	s.victims, s.victimsAt, s.victimHeap, s.victimLeft = nil, 0, 0, 0
 	tick := s.flushNow()
 	if len(s.regParked) == 0 {
 		s.parkedOldest = tick
