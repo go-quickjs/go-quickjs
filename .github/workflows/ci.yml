@@ -29,10 +29,11 @@ concurrency:
 # same Go and runner, not a job of its own -- the formatting, vet, the loop
 # hoists and the fuzzing one job, the race detector with the portability
 # builds, the 386 spec scripts with the newest Go's tests, the WebAssembly
-# spec with the JIT's test262 -- and the run is 21 jobs, the one past
-# 20 starting when the first ends, after some 8 minutes. The job that took
-# longest, the native boundary's, is two but on arm64 Linux: its lanes
-# (below) each a job of its own.
+# spec with the JIT's test262 -- and the run is 22 jobs, the two past
+# 20 starting when the first end, after some 8 minutes. The job that took
+# longest, the native boundary's, is two but on arm64 Linux, its lanes
+# (below) each a job of its own, and three on macOS, which has all five of
+# its jobs then.
 jobs:
   # Format, vet, the loop-invariant pointer sums and the JIT's differential
   # fuzzing: the newest Go's checks of the module, about 15 minutes in all.
@@ -281,7 +282,8 @@ jobs:
   # On arm64 Linux both lanes (below) run in one job; on amd64 Linux, Windows
   # and macOS, whose jobs took the longest, each lane is a job of its own:
   # "native" the native execution lane, the cross-checks, vet and the
-  # encodings, "checkptr" native pointer lifetimes.
+  # encodings, "checkptr" native pointer lifetimes. On macOS "native" is two,
+  # "execution" and "cross-checks".
   native-boundary:
     name: Native boundary (${{ matrix.os }}, ${{ matrix.lanes }})
     runs-on: ${{ matrix.os }}
@@ -295,7 +297,8 @@ jobs:
           - { os: ubuntu-24.04-arm, lanes: both }
           - { os: windows-latest, lanes: native }
           - { os: windows-latest, lanes: checkptr }
-          - { os: macos-15, lanes: native }
+          - { os: macos-15, lanes: execution }
+          - { os: macos-15, lanes: cross-checks }
           - { os: macos-15, lanes: checkptr }
     env:
       CGO_ENABLED: "0"
@@ -324,7 +327,7 @@ jobs:
           cache: true
 
       - name: Check native code and assembly
-        if: matrix.lanes != 'checkptr'
+        if: matrix.lanes != 'checkptr' && matrix.lanes != 'cross-checks'
         run: go vet -tags quickjs_jit ./internal/jit/... ./internal/vm
 
       # Native execution; the compiler's cross-checks -- liveness against
@@ -351,10 +354,15 @@ jobs:
       # their own, took each of macOS's three vm commands past 30 minutes
       # on its three CPUs. Two lanes at once then ran out of the 40 minutes
       # each on a slow one, twice at one commit, where another took 1,270
-      # and 1,485 seconds: one lane a job there since.) A lane stops at its
-      # first failing command, as bash -e had the step stop; each lane's
-      # output goes to a file, printed in full once both are done, so that
-      # a failure reads as it did. The checkptr lane leaves out the vm
+      # and 1,485 seconds: one lane a job there since. The native lane's two
+      # vm commands, one after the other, grew with the tests from 1,515
+      # seconds to 2,999 and then past the job's 60 minutes, so that each is
+      # a job there.) A lane stops at its first failing command, as bash -e
+      # had the step stop; each lane's output goes to a file, printed in
+      # full once both are done, so that a failure reads as it did.
+      # Cancelled at the job's limit, the step interrupts its lanes and
+      # prints what they have: the tests that had not ended and the slowest
+      # of those that had. The checkptr lane leaves out the vm
       # tests whose cost is not native code's pointers -- the native
       # handlers' generation, the compile's growth with a function's size,
       # arm64's encoding of long code, the JIT's budget over many runtimes
@@ -371,36 +379,66 @@ jobs:
       - name: Exercise native execution, cross-check the compiler and native pointer lifetimes
         shell: bash
         run: |
-          # LANES: both, native or checkptr, the matrix's.
-          native=running lifetimes=running
-          [ "$LANES" = checkptr ] && native=skipped
-          [ "$LANES" = native ] && lifetimes=skipped
-          touch "$RUNNER_TEMP/native.log" "$RUNNER_TEMP/checkptr.log"
-          show() {
-            if [ "$native" != skipped ]; then
-              echo "=== Native execution, then the compiler's cross-checks: exit $native"
-              cat "$RUNNER_TEMP/native.log"
-            fi
-            if [ "$lifetimes" != skipped ]; then
-              echo "=== Native pointer lifetimes: exit $lifetimes"
-              cat "$RUNNER_TEMP/checkptr.log"
-            fi
+          # LANES: both, native, execution, cross-checks or checkptr, the
+          # matrix's. Each lane is a job of the shell's (set -m), with a
+          # process group to interrupt.
+          set -m
+          log="$RUNNER_TEMP"
+          go build -o "$log/testslow" ./internal/cmd/testslow
+          execution() {
+            go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit &&
+              go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native &&
+              "$log/testslow" -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native'
           }
-          # Cancelled at the job's timeout, the lanes' output so far.
-          trap 'show; exit 1' INT TERM
-          [ "$lifetimes" = skipped ] || go run ./internal/cmd/testslow -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=40m ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked' > "$RUNNER_TEMP/checkptr.log" 2>&1 &
-          checkptr=$!
-          if [ "$native" = skipped ]; then :; elif { (go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit && go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native && go run ./internal/cmd/testslow -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native') && go run ./internal/cmd/testslow -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } > "$RUNNER_TEMP/native.log" 2>&1; then native=0; else native=$?; fi
-          if [ "$lifetimes" = skipped ]; then :; elif wait $checkptr; then lifetimes=0; else lifetimes=$?; fi
+          cross_checks() {
+            "$log/testslow" -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+          }
+          checkptr() {
+            "$log/testslow" -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=40m ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+          }
+          case "$LANES" in
+            native) native="execution cross_checks" lifetimes= ;;
+            execution) native=execution lifetimes= ;;
+            cross-checks) native=cross_checks lifetimes= ;;
+            checkptr) native= lifetimes=checkptr ;;
+            both) native="execution cross_checks" lifetimes=checkptr ;;
+            *) echo "no lanes $LANES"; exit 1 ;;
+          esac
+          lane() { for c in "$@"; do echo "--- $c"; "$c" || return; done; }
+          pids=() names=() ends=()
+          start() {
+            [ -n "$2" ] || return 0
+            lane $2 > "$log/$1.log" 2>&1 &
+            pids+=($!) names+=("$1") ends+=(running)
+          }
+          show() {
+            for i in "${!names[@]}"; do
+              echo "=== ${names[i]}: exit ${ends[i]}"
+              cat "$log/${names[i]}.log"
+            done
+          }
+          cancelled() {
+            trap '' INT TERM
+            for p in "${pids[@]}"; do kill -INT -- "-$p" 2>/dev/null; done
+            sleep 3
+            show
+            exit 1
+          }
+          trap cancelled INT TERM
+          start native "$native"
+          start checkptr "$lifetimes"
+          failed=0
+          for i in "${!pids[@]}"; do
+            if wait "${pids[i]}"; then ends[i]=0; else ends[i]=$?; failed=1; fi
+          done
           trap - INT TERM
           show
-          case "$native" in 0|skipped) ;; *) exit 1 ;; esac
-          case "$lifetimes" in 0|skipped) ;; *) exit 1 ;; esac
+          exit $failed
 
       # Both emitters' code, for every target, against golang.org/x/arch's
       # disassemblers: a module of its own, so go-quickjs never depends on it.
       - name: Check encodings
-        if: matrix.lanes != 'checkptr'
+        if: matrix.lanes != 'checkptr' && matrix.lanes != 'cross-checks'
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
 

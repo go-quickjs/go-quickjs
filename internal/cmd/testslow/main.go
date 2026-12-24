@@ -16,7 +16,9 @@
 // resident set of the command and every process it waited for, the test
 // binaries among them, as wait4 reports it to /usr/bin/time (-v on Linux,
 // -l on macOS); on other systems none is given. testslow exits as the
-// command did.
+// command did. An interrupt sent to their process group ends the command,
+// and testslow prints what it had relayed: the tests that had not ended,
+// with their output so far, and the slowest of those that had.
 package main
 
 import (
@@ -28,6 +30,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"sort"
 	"strings"
 )
@@ -61,6 +64,9 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	// Caught, not ignored, which the command would inherit: the interrupt is
+	// the command's to end at, and its output's end testslow's.
+	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
 	code, err := run(exec.Command(flag.Arg(0), flag.Args()[1:]...), *n, *title, *verbose, os.Stdout, os.Getenv("GITHUB_STEP_SUMMARY"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testslow:", err)
