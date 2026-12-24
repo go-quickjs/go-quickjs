@@ -65,6 +65,14 @@ func TestJITClassOrder(t *testing.T) {
 }
 
 // TestJITBindingCopies is TestBindingCopies in the JIT's tiers.
+//
+// Its deopt run fills the JIT's budget with code that stays young (the
+// test's clocks are held), and then takes one of two forms by a small
+// difference in what it keeps. If a look at the cache once finds too
+// little to reclaim, every later one is refused at the floor, and the run
+// is quick. Otherwise each new function's state takes the room of the
+// last one made, and each look lists all the cache holds to find it: four
+// times as long. Its time says which form it took, not what a change did.
 func TestJITBindingCopies(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "binding_copies", "bindingCopies()")
