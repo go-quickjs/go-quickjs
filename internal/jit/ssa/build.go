@@ -7125,20 +7125,25 @@ func (b *builder) givenSite(pc, pc0 int) (InlineSite, bool) {
 // inlined (calledSite): their slots hold their templates, which only frame
 // states name, as a loop's callback the function makes (MadeCallback).
 func (b *builder) unmakeCalled() {
+	if len(b.madeCalls) == 0 {
+		return
+	}
+	// The closures a call of which was not inlined, by the PCs that make
+	// them.
+	left := map[int]bool{}
+	for pc, at := range b.called {
+		if fr := b.inlined[pc]; fr == nil || !fr.given {
+			left[at] = true
+		}
+	}
+	for path, at := range b.given {
+		// And a call of one a callee it is given makes.
+		if fr := b.frameAtPath(path); fr == nil || !fr.given || fr.givenPC0 != at {
+			left[at] = true
+		}
+	}
 	for pc0, made := range b.madeCalls {
-		all := true
-		for pc, at := range b.called {
-			if fr := b.inlined[pc]; at == pc0 && (fr == nil || !fr.given) {
-				all = false
-			}
-		}
-		for path, at := range b.given {
-			// And every call of it a callee it is given makes.
-			if fr := b.frameAtPath(path); at == pc0 && (fr == nil || !fr.given || fr.givenPC0 != pc0) {
-				all = false
-			}
-		}
-		if !all || b.made[pc0] != 0 {
+		if left[pc0] || b.made[pc0] != 0 {
 			delete(b.madeCalls, pc0)
 			continue
 		}

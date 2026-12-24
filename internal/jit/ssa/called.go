@@ -193,14 +193,28 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		}
 		return st.Slot(at), true
 	}
-	// inLoop reports whether a backward branch's loop holds pc.
-	inLoop := func(pc int) bool {
-		for q, in := range p.Code {
-			if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc && pc <= q {
-				return true
+	ix := newCalledIndex(f, p)
+	// The host operations that may call a value, by its ID: hostAt[id] is 1
+	// plus the first's index in hostCalls, whose next is the one after it.
+	type hostCall struct{ pc, next int32 }
+	// Found at the first ask.
+	var hostCalls []hostCall
+	var hostAt []int32
+	findHosts := func() {
+		hostAt = f.int32List(n)
+		for pc, in := range p.Code {
+			if in.Op != ir.Host || !reachable(p, pc) {
+				continue
+			}
+			for _, st := range statesAt(pc) {
+				v, ok := callee(st, pc)
+				if !ok || v == nil || v.ID >= n || hostAt[v.ID] != 0 && int(hostCalls[hostAt[v.ID]-1].pc) == pc {
+					continue
+				}
+				hostCalls = append(hostCalls, hostCall{int32(pc), hostAt[v.ID]})
+				hostAt[v.ID] = int32(len(hostCalls))
 			}
 		}
-		return false
 	}
 	// The given calls' callees, by exit: the callee's slot in the state, and
 	// the root's call the callee's frame is inlined at, that of the frame
@@ -209,8 +223,12 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		path   string
 		callee *Value
 		root   int
+		// next is 1 plus the index in givens of another of its callee's.
+		next int32
 	}
 	var givens []givenCall
+	// 1 plus the index in givens of a value's last, by its ID.
+	givenAt := f.int32List(n)
 	for _, gs := range b.givenStates {
 		at, ok := gs.fr.fb.(CalledClosureFeedback)
 		if !ok {
@@ -234,11 +252,18 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 			// planned after the closures are (unmakeCalled).
 			continue
 		}
-		givens = append(givens, givenCall{path: givenPath(gs.fr.path, gs.pc), callee: gs.state.Slot(slot), root: top.at})
+		v := gs.state.Slot(slot)
+		if v.ID >= n {
+			continue
+		}
+		givens = append(givens, givenCall{path: givenPath(gs.fr.path, gs.pc), callee: v, root: top.at, next: givenAt[v.ID]})
+		givenAt[v.ID] = int32(len(givens))
 	}
 	var called map[int]int
 	var given map[string]int
 	setStamp, sameStamp := f.int32List(n), f.int32List(n)
+	// The calls of the closure looked at, by PC, marked with its stamp.
+	callStamp := f.int32List(ncode)
 	var stamp int32
 	var setListBuf, workBuf [16]*Value
 	setList, work := setListBuf[:0], workBuf[:0]
@@ -257,10 +282,8 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		// The entry after it, which the second build drops (unmakeCalled):
 		// the closure the slot it loads holds is the one made.
 		var after *Block
-		for _, e := range f.Entries {
-			if e.PC == c.pc+1 && !looped(p, e.PC) {
-				after = e.Block
-			}
+		if e := ix.entry(c.pc + 1); e != nil && !ix.header(c.pc+1) {
+			after = e.Block
 		}
 		// set is its values: it, and the phis that merge it with nothing
 		// but itself, the slot the entry after it loads, the slot an entry
@@ -368,7 +391,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 				}
 			}
 		}
-		if !good || phis && (home < 0 || p.IsCaptured(home) || inLoop(c.pc)) {
+		if !good || phis && (home < 0 || p.IsCaptured(home) || ix.inLoop(c.pc)) {
 			continue
 		}
 		made, _, ok := cf.CalledClosure(c.pc)
@@ -379,6 +402,9 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		// it, as its callee, and only so; and the calls Go makes at an exit
 		// whose state names it as the callee.
 		var calls []int
+		if hostAt == nil {
+			findHosts()
+		}
 		for _, x := range setList {
 			for _, u := range users(x) {
 				if u.Op != OpCall || u == c.call {
@@ -392,26 +418,22 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 					good = false
 					continue
 				}
-				if !containsInt(calls, pc) {
+				if callStamp[pc] != stamp {
+					callStamp[pc] = stamp
 					calls = append(calls, pc)
 				}
 			}
-		}
-		for pc, in := range p.Code {
-			if in.Op != ir.Host || !reachable(p, pc) || containsInt(calls, pc) {
-				continue
-			}
-			for _, st := range statesAt(pc) {
-				if v, ok := callee(st, pc); ok && v != nil && v.ID < len(setStamp) && setStamp[v.ID] == stamp {
+			for at := hostAt[x.ID]; at != 0; at = hostCalls[at-1].next {
+				if pc := int(hostCalls[at-1].pc); callStamp[pc] != stamp {
+					callStamp[pc] = stamp
 					calls = append(calls, pc)
-					break
 				}
 			}
 		}
 		var mine []givenCall
-		for _, g := range givens {
-			if g.callee != nil && g.callee.ID < len(setStamp) && setStamp[g.callee.ID] == stamp {
-				mine = append(mine, g)
+		for _, x := range setList {
+			for at := givenAt[x.ID]; at != 0; at = givens[at-1].next {
+				mine = append(mine, givens[at-1])
 			}
 		}
 		if !good || len(calls) == 0 && len(mine) == 0 {
@@ -424,12 +446,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 			if v == nil || sameStamp[v.ID] != stamp || pc < c.pc {
 				lo, hi = 0, len(p.Code)
 			}
-			for q := lo; q < hi; q++ {
-				if in := p.Code[q]; in.Op == ir.CloseUpvalues && closesCaptured(int(in.Key), in.Extra, made.Captures) && reachable(p, q) {
-					return true
-				}
-			}
-			return false
+			return ix.closes(made.Captures, lo, hi)
 		}
 		for _, pc := range calls {
 			// Each state at the call whose callee is one of it: a loop's
@@ -483,18 +500,6 @@ func calledHome(p *ir.Program, pc, frameLocals int) int {
 	return -1
 }
 
-// closesCaptured reports whether a scope's end closing the locals from key
-// on -- n of them, register code's close_regs, where n is not 0 -- closes
-// any of captures (MadeCallback's Captures): a local's, index<<1|1.
-func closesCaptured(key, n int, captures []int32) bool {
-	for _, c := range captures {
-		if at := int(c >> 1); c&1 != 0 && at >= key && (n == 0 || at < key+n) {
-			return true
-		}
-	}
-	return false
-}
-
 // countOf is how many of vs are x.
 func countOf(vs []*Value, x *Value) int {
 	n := 0
@@ -506,14 +511,108 @@ func countOf(vs []*Value, x *Value) int {
 	return n
 }
 
-// containsInt reports whether xs has x.
-func containsInt(xs []int, x int) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
+// calledIndex answers what calledClosures and unmadeAlone ask of the program
+// and its entries for each closure, each found in one walk of them, whatever
+// the closures.
+type calledIndex struct {
+	f *Func
+	p *ir.Program
+	// loops counts, at a PC, the backward branches' loops that hold it;
+	// headers marks those a backward branch goes to.
+	loops   []int32
+	headers []bool
+	// entries is 1 plus the index in Entries of the last at a PC.
+	entries []int32
+	// closers[closerAt[r]:closerAt[r+1]] are the PCs of the scopes' ends
+	// closing local r (CloseUpvalues), in order; closing, made at the first
+	// ask.
+	closerAt []int32
+	closers  []int32
+}
+
+func newCalledIndex(f *Func, p *ir.Program) *calledIndex {
+	ncode := len(p.Code)
+	x := &calledIndex{f: f, p: p, loops: f.int32List(ncode + 1), headers: f.bools(ncode + 1), entries: f.int32List(ncode + 2)}
+	for q, in := range p.Code {
+		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= q {
+			x.loops[in.Target]++
+			x.loops[q+1]--
+			x.headers[in.Target] = true
+		}
+	}
+	for pc := range ncode {
+		x.loops[pc+1] += x.loops[pc]
+	}
+	for i, e := range f.Entries {
+		if e.PC >= 0 && e.PC < len(x.entries) {
+			x.entries[e.PC] = int32(i + 1)
+		}
+	}
+	return x
+}
+
+// inLoop reports whether a backward branch's loop holds pc.
+func (x *calledIndex) inLoop(pc int) bool { return x.loops[pc] != 0 }
+
+// header reports whether a backward branch goes to pc (looped).
+func (x *calledIndex) header(pc int) bool { return pc < len(x.headers) && x.headers[pc] }
+
+// entry is the last of the function's entries at pc, nil for none.
+func (x *calledIndex) entry(pc int) *Entry {
+	if i := x.entries[pc]; i != 0 {
+		return &x.f.Entries[i-1]
+	}
+	return nil
+}
+
+// closes reports whether a scope's end from PC lo on, before hi, closes any
+// of captures (MadeCallback's Captures): a local's, index<<1|1.
+func (x *calledIndex) closes(captures []int32, lo, hi int) bool {
+	if x.closerAt == nil {
+		x.closing()
+	}
+	for _, c := range captures {
+		if at := int(c >> 1); c&1 != 0 && at+1 < len(x.closerAt) {
+			pcs := x.closers[x.closerAt[at]:x.closerAt[at+1]]
+			if i, _ := slices.BinarySearch(pcs, int32(lo)); i < len(pcs) && int(pcs[i]) < hi {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// closing finds the PCs of the scopes' ends closing each local: those from
+// Key on, Extra of them, or all where that is 0.
+func (x *calledIndex) closing() {
+	p := x.p
+	locals := max(p.Locals, p.Regs)
+	each := func(do func(r, pc int)) {
+		for pc, in := range p.Code {
+			if in.Op != ir.CloseUpvalues || !reachable(p, pc) {
+				continue
+			}
+			end := locals
+			if in.Extra != 0 {
+				end = min(int(in.Key)+in.Extra, locals)
+			}
+			for r := int(in.Key); r < end; r++ {
+				do(r, pc)
+			}
+		}
+	}
+	x.closerAt = x.f.int32List(locals + 1)
+	each(func(r, _ int) { x.closerAt[r+1]++ })
+	for r := range locals {
+		x.closerAt[r+1] += x.closerAt[r]
+	}
+	x.closers = x.f.int32List(int(x.closerAt[locals]))
+	fill := x.f.int32List(locals)
+	copy(fill, x.closerAt[:locals])
+	each(func(r, pc int) {
+		x.closers[fill[r]] = int32(pc)
+		fill[r]++
+	})
 }
 
 // resumeCopies answers, for register code, which slots its entries load
