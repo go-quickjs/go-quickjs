@@ -846,8 +846,13 @@ tooling").
   2.2% cheaper at one threshold was from 7.2% cheaper to 6.8% dearer,
   0.3% cheaper at the median. `schedules` (docs/tools.md) runs each build
   at 20 thresholds, pairs the builds threshold by threshold, and gives the
-  median with the least and the most; quote all three. Two questions, two
-  measures:
+  median with the least and the most; quote all three. Any row compared at a
+  boundary, a release or an integration, is taken over the 20 thresholds,
+  run as well as compile, since a program can have separate states by
+  threshold alone: Are We Fast Yet's DeltaBlue stands at one of three, up to
+  4.3% apart over eight runs, on one and the same build. `schedules` gives
+  the first run and the mean of the five after it beside the compiles
+  (`-bench awfy -suite DeltaBlue`). Two questions, two measures:
   - *Is the compiler dearer for the same work?* The table's cost by value
     built, and `TestJITCompileWork`, whose functions are compiled from the
     same feedback whatever the change.
