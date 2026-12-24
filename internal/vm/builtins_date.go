@@ -110,6 +110,9 @@ func (r *Runtime) parseDate(s *String) float64 {
 // supplied.
 func (r *Runtime) now() float64 {
 	if r.clock != nil {
+		if verifyWindows {
+			verifyScriptEntered(r, "the host's clock")
+		}
 		return float64(r.clock().UnixMilli())
 	}
 	return float64(time.Now().UnixMilli())

@@ -3203,6 +3203,9 @@ func (r *Runtime) random() float64 {
 func (r *Runtime) refillRandom() *mathRandom {
 	m := r.mathRandom()
 	if m.source != nil {
+		if verifyWindows {
+			verifyScriptEntered(r, "the host's random source")
+		}
 		// A host source advances once per call, including calls from native code.
 		m.numbers[0] = m.source.Float64()
 		m.count = 1

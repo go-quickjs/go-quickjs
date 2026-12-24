@@ -749,6 +749,9 @@ func regMadeClosure(o *Object) *Object {
 //
 //go:noinline
 func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Value, callee *Object, fd *funcData) (Value, error, bool) {
+	if verifyWindows {
+		verifyScriptEntered(r, "script")
+	}
 	c := cl.reg
 	if c == nil {
 		if c = r.regOf(cl); c == nil {

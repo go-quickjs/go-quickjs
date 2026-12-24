@@ -2699,8 +2699,24 @@ func (r *Runtime) jitRunViewsStand(ctx *abi.Context) bool {
 	return idx < len(r.jit.ssaCtxs) && r.jit.ssaCtxs[idx] == ctx && r.jitViewsTop(idx) > idx
 }
 
+// jitHostCallScriptFree is jitHostCallOf of a Go operation op, which native
+// code's build takes to run no script (ssa's runsScript: all but a call
+// and an instruction of the frame's), held so in the verifier's build:
+// script entered under it, or a callback of the host's made, panics
+// (verifyScriptEntered).
+func (r *Runtime) jitHostCallScriptFree(ctx *abi.Context, op ssa.GoOp) bool {
+	verifyScriptFreeHold(r, "Go operation "+string([]byte{'0' + byte(op)/100%10, '0' + byte(op)/10%10, '0' + byte(op)%10}))
+	defer verifyScriptFreeRelease(r)
+	return r.jitHostCallOf(ctx)
+}
+
 // jitHostCallOf is jitHostCall's work, for runtime r.
 func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
+	if verifyWindows && !verifyScriptFreeHeld(r) {
+		if op := ssa.GoOp(ctx.GoOp & 0xff); op != ssa.GoCall && op != ssa.GoHost {
+			return r.jitHostCallScriptFree(ctx, op)
+		}
+	}
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkGoCall)
 	}
