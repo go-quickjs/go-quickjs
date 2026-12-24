@@ -263,8 +263,8 @@ jobs:
       - name: Test the WebAssembly JIT compiling in the background
         run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'OptBackground|PlaceRawApart|OptTierUp' ./wasm/internal/engine ./internal/jit
 
-  # On Linux and macOS both lanes (below) run in one job; on Windows, whose
-  # job took the longest, each lane is a job of its own: "native" the
+  # On Linux both lanes (below) run in one job; on Windows and macOS, whose
+  # jobs took the longest, each lane is a job of its own: "native" the
   # native execution lane, the cross-checks, vet and the encodings,
   # "checkptr" native pointer lifetimes.
   native-boundary:
@@ -279,7 +279,8 @@ jobs:
           - { os: ubuntu-24.04-arm, lanes: both }
           - { os: windows-latest, lanes: native }
           - { os: windows-latest, lanes: checkptr }
-          - { os: macos-15, lanes: both }
+          - { os: macos-15, lanes: native }
+          - { os: macos-15, lanes: checkptr }
     env:
       CGO_ENABLED: "0"
       QUICKJS_REQUIRE_JIT: "1"
@@ -313,7 +314,7 @@ jobs:
       # Native execution; the compiler's cross-checks -- liveness against
       # its reference, the origins and stores' checks it keeps against
       # those made afresh -- and native pointer lifetimes, in two lanes at
-      # once, or on Windows one lane a job (the matrix's lanes):
+      # once, or on Windows and macOS one lane a job (the matrix's lanes):
       # native pointer lifetimes (checkptr), the longest, beside
       # native execution and then the cross-checks, about as long
       # together. The vm package's tests run mostly one at a time -- its
@@ -330,7 +331,9 @@ jobs:
       # run on the 7763 had both Windows jobs cancelled at the job's limit
       # with every test passed. (Three lanes, the cross-checks a lane of
       # their own, took each of macOS's three vm commands past 30 minutes
-      # on its three CPUs.) A lane stops at its
+      # on its three CPUs. Two lanes at once then ran out of the 40 minutes
+      # each on a slow one, twice at one commit, where another took 1,270
+      # and 1,485 seconds: one lane a job there since.) A lane stops at its
       # first failing command, as bash -e had the step stop; each lane's
       # output goes to a file, printed in full once both are done, so that
       # a failure reads as it did. The checkptr lane leaves out the vm
