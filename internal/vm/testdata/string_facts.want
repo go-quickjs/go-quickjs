@@ -1,0 +1,118 @@
+for-in	string 7	string a
+for-of	string 7	string a
+for-of generator	string 7	string a
+for-of continue	string a	string 7
+for-of outer	string a	string 7
+for	string 7	string a
+while	string 7	string a
+do	string 7	string a
+catch	string a	string 7
+catch a call's	string a	string 7
+catch after	string b	string 7
+catch twice	string a	string 7
+catch in a loop	string stringastring	string astringa
+finally	string a	string 7
+finally break	string a	string 7
+switch	string 7	string a
+switch table	string 7	string a
+switch strings	string 7	string a
+switch typeof	string 7	string a
+switch through	string a	string 7
+optional call	string 7	string a
+optional member	string 7	string a
+optional chain	string 7	string a
+and	string 7	string a
+nullish	string 7	string a
+and assign	string 7	string a
+conditional	string 7	string a
+label	string a	string 7
+default	string a	string 7
+destructuring	string a	string 7
+iterator step	string b	string 7
+iterator rest	string 7,0	string 7,1
+parameter	string 7	string a
+yield	string 7,number 8	string a,number 8
+yield loop	string 7,number 8	string 7,number 8
+yield finally	string b,string 7	string b,string 7
+yield star	string a,string 7	string a,string 7
+await	string a	string 7
+for await	string 7	string a
+call	string 5	string 5
+call throws	string b	string 5
+call in a loop	string a	string 5
+call through	string 5	string 5
+new	string 5	string 5
+getter	string 5	string 5
+index getter	string 5	string 5
+setter	string 5	string 5
+index setter	string 5	string 5
+valueOf +	string 5	string 5
+valueOf -	string 5	string 5
+valueOf <	string 5	string 5
+valueOf ==	string 5	string 5
+valueOf ++	string 5	string 5
+toString	string 5	string 5
+toString between	string aq5	string aq5
+toString key	string 5	string 5
+toString string add	string 5	string 5
+hasInstance	string 5	string 5
+proxy in	string 5	string 5
+proxy delete	string 5	string 5
+iterator	string 5	string 5
+iterator next	string 5	string 5
+iterator return	string 5	string 5
+spread	string 5	string 5
+global getter	string 5	string 5
+eval	string 5	string 5
+arguments	string 5	string 5
+arguments passed	string 5	string 5
+await assigned	string 5	string 5
+yield assigned	string 5,number 8	string 5,number 8
+concat	string 5string	string 5string
+for-in, +=	number 14	string a7
+call, +=	number 12	number 12
+catch, +=	string a	number 14
+for-in, + chain	number 21	string a77
+call, + chain	number 19	number 19
+catch, + chain	string a	number 21
+for-in, + chain before	number 21	string 7a7
+call, + chain before	number 19	number 19
+catch, + chain before	string a	number 21
+for-in, + a string	string 7b7	string ab7
+call, + a string	string 5b7	string 5b7
+catch, + a string	string a	string 7b7
+for-in, tagged template	string x,ynumber7	string x,ystringa
+call, tagged template	string x,ynumber5	string x,ynumber5
+catch, tagged template	string a	string x,ynumber7
+for-in, String	string 7	string a
+call, String	string 5	string 5
+catch, String	string a	string 7
+for-in, typeof	string number	string string
+call, typeof	string number	string number
+catch, typeof	string a	string number
+for-in, parts	string 7-7	string a-a
+call, parts	string 5-5	string 5-5
+catch, parts	string a	string 7-7
+for-in, ===	boolean true	boolean false
+call, ===	boolean true	boolean true
+catch, ===	string a	boolean true
+for-in, ++	number 8	number NaN
+call, ++	number 6	number 6
+catch, ++	string a	number 8
+for-in, length	undefined undefined	number 1
+call, length	undefined undefined	undefined undefined
+catch, length	string a	undefined undefined
+for-in, key	number 1	number 3
+call, key	number 2	number 2
+catch, key	string a	number 1
+a number in a loop	string string7string0string1string2	string string7string0string1string2
+a number in a loop by turns	string string7stringastring1stringa	string string7string0stringastring2
+a number in a loop, a call's	string string0string1string2string3	string string0string1string2string3
+a number in a for-in	string string7string1string1	string string7stringastringb
+a concatenation	string numberstring	string stringstring
+boolean for-in	number 3	number 1
+boolean catch	boolean true	number 6
+boolean valueOf +	number 5	number 5
+boolean valueOf -	number 6	number 6
+boolean valueOf <	number -5	number -5
+boolean arguments	number 5	number 5

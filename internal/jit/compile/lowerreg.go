@@ -1126,19 +1126,19 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 		return nil
 	}
 	regHints(rc, p, m.hints, false)
+	regCaptured(p, rc, fn)
+	if fn.MappedArguments && fn.ParamCount > 0 && (fn.AssignsParams || paramCaptured(fn)) {
+		p.ArgumentParams = min(fn.ParamCount, rc.Params)
+	}
 	selectNumericProperties(p, true)
 	stringConcats(p, regHints(rc, p, m.hints, true))
 	markBools(p)
 	p.FrameArgs = fn.HasRest || fn.UsesArguments || fn.MappedArguments || fn.SuperForwards
 	p.FrameCallee = fn.FrameCallee
 	p.NewTarget = fn.UsesNewTarget
-	if fn.MappedArguments && fn.ParamCount > 0 && (fn.AssignsParams || paramCaptured(fn)) {
-		p.ArgumentParams = min(fn.ParamCount, rc.Params)
-	}
 	if forwardsNatively(fn) && !m.forward && slices.ContainsFunc(rc.Code, func(w bytecode.RInstr) bool { return w.Op() == bytecode.RApplyArgs }) {
 		p.Forwards = true
 	}
-	regCaptured(p, rc, fn)
 	p.ParamsHome = !fn.AssignsParams && !fn.MappedArguments && !fn.HasDirectEval && len(fn.EvalScopes) == 0 &&
 		!fn.Generator && !fn.Async && !paramCaptured(fn)
 	p.HomeParams = m.hints.KeepParams && fn.AssignsParams
@@ -1173,15 +1173,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 // them leaves the register the primitive it was, which the interpreter's
 // concat converts the same. It runs on p's liveness (liveRegs).
 func regStringParts(p *ir.Program) {
-	targets := make([]bool, len(p.Code)+1)
-	for _, in := range p.Code {
-		if in.Op == ir.Jump || in.Op == ir.Branch || in.Op == ir.IterStep {
-			targets[in.Target] = true
-		}
-	}
-	for _, e := range p.Entries {
-		targets[e] = true
-	}
+	joins := joined(p)
 	for pc := range p.Code {
 		in := p.Code[pc]
 		if in.Op != ir.StringConcat || in.Extra != 1 || p.Maps[pc].Depth < 0 || in.Dest < 0 || in.Dest >= p.Regs {
@@ -1194,7 +1186,7 @@ func regStringParts(p *ir.Program) {
 		}
 		for k := pc + 1; k < len(p.Code); k++ {
 			c := p.Code[k]
-			if targets[k] || p.Maps[k].Depth < 0 {
+			if joins[k] || p.Maps[k].Depth < 0 {
 				break
 			}
 			if reads(c) {

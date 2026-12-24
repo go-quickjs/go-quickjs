@@ -338,6 +338,44 @@ func selectNumericProperties(p *ir.Program, cells bool) {
 	}
 }
 
+// joined marks the instructions of p that are not reached from the one
+// before them alone, where a pass that goes forward over the code forgets
+// what it knows: a jump's, a branch's and a loop step's target -- a
+// destructuring's step has none -- a handler's first, reached from anywhere
+// in what it covers, every entry (Program's Entries), and the one after a
+// jump or a return, which does not go on to it.
+func joined(p *ir.Program) []bool {
+	joins := make([]bool, len(p.Code)+1)
+	joins[0] = true
+	mark := func(pc int) {
+		if pc >= 0 && pc < len(joins) {
+			joins[pc] = true
+		}
+	}
+	for _, e := range p.Entries {
+		mark(e)
+	}
+	for _, h := range p.Handlers {
+		mark(int(h.PC))
+	}
+	for pc, in := range p.Code {
+		switch in.Op {
+		case ir.Jump:
+			mark(in.Target)
+			mark(pc + 1)
+		case ir.Branch:
+			mark(in.Target)
+		case ir.IterStep:
+			if !in.When {
+				mark(in.Target)
+			}
+		case ir.Return:
+			mark(pc + 1)
+		}
+	}
+	return joins
+}
+
 // stringConcats has Go make an addition an operand of which is a string
 // constant, such an addition's result -- 'key ' + tag + ' in leaf' -- or
 // the result of an element read at one of reads, which have read strings
@@ -345,8 +383,12 @@ func selectNumericProperties(p *ir.Program, cells bool) {
 // constant read natively
 // (ir.StringConst) made the code take every such operand for a number, at
 // the entry too, and leave there at every call. What a slot holds is
-// followed forward through straight code: a jump's target, a host
-// operation's results and anything else written forget it.
+// followed forward through straight code: what is reached from elsewhere
+// too (joined), a host operation's results and anything else written forget
+// it. A register other code may assign, one a closure captures or a
+// parameter the arguments object shares (Program's Captured and
+// ArgumentParams), is sure to hold a string only until an instruction that
+// may run code.
 func stringConcats(p *ir.Program, reads []int32) {
 	// str is what is taken for a string, which decides who makes an addition
 	// and is right if it is wrong; sure what cannot be anything else, which
@@ -354,45 +396,54 @@ func stringConcats(p *ir.Program, reads []int32) {
 	// string once (Hints' StringAdds) may be given two numbers now.
 	str := make([]bool, p.Locals+p.StackSize)
 	sure := make([]bool, p.Locals+p.StackSize)
-	targets := make([]bool, len(p.Code)+1)
-	for _, in := range p.Code {
-		if in.Op == ir.Jump || in.Op == ir.Branch {
-			targets[in.Target] = true
-		}
-	}
+	joins := joined(p)
 	slot := func(o ir.Operand) bool { return o.Slot >= 0 && o.Slot < len(str) && str[o.Slot] }
-	proven := func(o ir.Operand) bool { return o.Slot >= 0 && o.Slot < len(sure) && sure[o.Slot] }
-	set := func(i int, v bool) {
-		if i >= 0 && i < len(str) {
-			str[i], sure[i] = v, v
+	// Of a register other code may assign, shared, sure holds until ran, how
+	// many instructions that may run code there have been, is no longer
+	// what it was as the register was written, at.
+	var shared []bool
+	var at []int
+	ran := 0
+	if p.Captured != nil || p.ArgumentParams > 0 {
+		shared, at = make([]bool, len(str)), make([]int, len(str))
+		copy(shared, p.Captured)
+		for k := range p.ArgumentParams {
+			shared[p.ParamBase+k] = true
 		}
 	}
+	proven := func(o ir.Operand) bool {
+		return o.Slot >= 0 && o.Slot < len(sure) && sure[o.Slot] && (shared == nil || !shared[o.Slot] || at[o.Slot] == ran)
+	}
+	put := func(i int, taken, known bool) {
+		if i >= 0 && i < len(str) {
+			str[i], sure[i] = taken, known
+			if at != nil {
+				at[i] = ran
+			}
+		}
+	}
+	set := func(i int, v bool) { put(i, v, v) }
 	// madeBy is set for the result at i of an addition of l and r.
 	madeBy := func(i int, l, r ir.Operand) {
 		// Before the write: i is the left operand's slot, as often as not.
-		known := proven(l) || proven(r)
-		set(i, true)
-		if i >= 0 && i < len(sure) {
-			sure[i] = known
-		}
+		put(i, true, proven(l) || proven(r))
 	}
 	for pc, in := range p.Code {
-		if targets[pc] {
+		if joins[pc] {
 			clear(str)
 			clear(sure)
 		}
 		if p.Maps[pc].Depth < 0 {
 			continue
 		}
+		if in.MayRunCode() {
+			ran++
+		}
 		switch in.Op {
 		case ir.StringConst:
 			set(in.Dest, true)
 		case ir.Copy:
-			taken, known := slot(in.Left), proven(in.Left)
-			set(in.Dest, taken)
-			if in.Dest >= 0 && in.Dest < len(sure) {
-				sure[in.Dest] = known
-			}
+			put(in.Dest, slot(in.Left), proven(in.Left))
 		case ir.Binary:
 			if in.Operator == ir.Add && (slot(in.Left) || slot(in.Right)) {
 				// A register instruction's component keeps its Generic
@@ -422,10 +473,7 @@ func stringConcats(p *ir.Program, reads []int32) {
 			// Go's, but it proves nothing: it reads whatever the element
 			// is -- a number, or undefined past a string's end -- so a
 			// conversion of what it read stays.
-			set(in.Dest, false)
-			if in.Reference && slices.Contains(reads, int32(pc)) && in.Dest >= 0 && in.Dest < len(str) {
-				str[in.Dest] = true
-			}
+			put(in.Dest, in.Reference && slices.Contains(reads, int32(pc)), false)
 		case ir.Host, ir.Call:
 			if in.Op == ir.Host {
 				if in.Window || in.Frame || in.Whole || in.Await {
@@ -547,26 +595,9 @@ func operator(raw uint32) (ir.Operator, bool) {
 // each operand found, a walk as long as its block, which had made a block
 // of n instructions take n² steps.
 func markBools(p *ir.Program) {
-	starts := make([]bool, len(p.Code)+1)
-	starts[0] = true
-	for _, e := range p.Entries {
-		if e >= 0 && e < len(starts) {
-			starts[e] = true
-		}
-	}
-	for _, h := range p.Handlers {
-		if int(h.PC) < len(starts) {
-			starts[h.PC] = true
-		}
-	}
+	starts := joined(p)
 	for pc, in := range p.Code {
-		switch in.Op {
-		case ir.Jump, ir.Branch:
-			if in.Target >= 0 && in.Target < len(starts) {
-				starts[in.Target] = true
-			}
-			starts[pc+1] = true
-		case ir.Return:
+		if in.Op == ir.Branch {
 			starts[pc+1] = true
 		}
 	}

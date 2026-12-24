@@ -524,6 +524,12 @@ func (in *Instruction) MayExit() bool {
 	return true
 }
 
+// MayRunCode reports whether running in may run code of the program's
+// besides p's: Go's, which a Generic instruction calls, and an exit, whose
+// instruction the interpreter runs, may be a conversion's, an accessor's
+// or a call's. One it does not know of may.
+func (in *Instruction) MayRunCode() bool { return in.Generic || in.MayExit() }
+
 // Commits reports whether in, where it does not leave, may do what running
 // its register instruction again would do twice: write one of the frame's
 // first regs slots, a register; change memory a script can see; or run
