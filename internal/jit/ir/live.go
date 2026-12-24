@@ -70,19 +70,36 @@ func (l *Liveness) Has(pc, i int) bool {
 }
 
 func liveHas(nodes []uint32, leaves []uint64, h int, s uint64, i int) bool {
+	return liveWord(nodes, leaves, h, s, i)&(1<<(i&63)) != 0
+}
+
+// liveWord is the leaf slot i is in, 0 where the set has none of its slots.
+func liveWord(nodes []uint32, leaves []uint64, h int, s uint64, i int) uint64 {
 	for ; h > 0; h-- {
 		off := int(s)
 		bit := uint32(1) << liveChunk(h, i)
 		m := nodes[off]
 		if m&bit == 0 {
-			return false
+			return 0
 		}
 		s = uint64(nodes[off+1+bits.OnesCount32(m&(bit-1))])
 		if h == 1 {
 			s = leaves[s]
 		}
 	}
-	return s&(1<<(i&63)) != 0
+	return s
+}
+
+// Word is slots 64w to 64w+63 of pc's set, a bit each, none for those past
+// N: what Has says of each, found once for the 64.
+func (l *Liveness) Word(pc, w int) uint64 {
+	if w < 0 || w<<6 >= l.N {
+		return 0
+	}
+	if l.rows != nil {
+		return l.rows[pc*l.words+w]
+	}
+	return liveWord(l.nodes, l.leaves, l.height, uint64(l.roots[pc]), w<<6)
 }
 
 // Slots is pc's set, in order.

@@ -3,7 +3,9 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
+	"strings"
 	"testing"
 	"weak"
 )
@@ -141,6 +143,67 @@ func TestJITDeadRegistersClearedAtEntry(t *testing.T) {
 	for _, name := range []string{"mapped", "later", "traced"} {
 		if e := jitRegLifeForTest(r, name); e == nil || e.ssaStats.entries == 0 {
 			t.Errorf("%s never ran natively", name)
+		}
+	}
+}
+
+// TestJITClearDeadIsLiveness has jitRegClearDead clear a window full of
+// numbers at every instruction of functions of a few registers, a few
+// hundred and some thousands: what is cleared is each register past the parameters that is dead there and
+// captured by no closure, asked one by one, and no other.
+func TestJITClearDeadIsLiveness(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{3, 59, 60, 61, 62, 63, 64, 130, 700, 5000} {
+		var src strings.Builder
+		src.WriteString("function f(x, y) { var g = function () { return v1 }; ")
+		for i := range n {
+			fmt.Fprintf(&src, "var v%d = x + %d; ", i, i)
+		}
+		src.WriteString("var s = 0; for (var i = 0; i < y; i++) s += v0 + i; return s")
+		for i := range n {
+			if i%3 != 0 {
+				fmt.Fprintf(&src, " + v%d", i)
+			}
+		}
+		src.WriteString(" + g() }")
+		r := newTestRuntime(t, Config{JIT: true})
+		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+		r.SetJITWarmUp(1, 1)
+		if _, err := r.Run(compileForTest(t, src.String()+"; for (var k = 0; k < 40; k++) f(k, 3)")); err != nil {
+			t.Fatal(err)
+		}
+		cl := jitClosureOfForTest(t, r, "f")
+		e, c := cl.closureCode.jitReg, cl.reg
+		if e == nil || e.p == nil || e.p.Live == nil {
+			t.Fatalf("%d variables: no program", n)
+		}
+		p := e.p
+		wb := r.stackTop
+		if wb+p.Regs > len(r.stack) {
+			t.Fatalf("%d variables: a stack of %d, %d registers at %d", n, len(r.stack), p.Regs, wb)
+		}
+		win := r.stack[wb : wb+p.Regs]
+		cleared, kept := 0, 0
+		for ipc := 0; ipc < len(p.Code); ipc += 1 + len(p.Code)/400 {
+			for i := range win {
+				win[i] = Float(1)
+			}
+			r.jitRegClearDead(c, e, wb, ipc)
+			for reg := range win {
+				want := reg >= 2+int(c.params) && reg < p.Live.N && !p.LiveAt(ipc, reg) && !p.IsCaptured(reg)
+				if got := win[reg].IsUndefined(); got != want {
+					t.Fatalf("%d variables, instruction %d: register %d cleared %v, want %v", n, ipc, reg, got, want)
+				}
+				if want {
+					cleared++
+				} else {
+					kept++
+				}
+			}
+		}
+		clear(win)
+		if cleared == 0 || kept == 0 {
+			t.Fatalf("%d variables: %d registers cleared, %d kept: the test wants both", n, cleared, kept)
 		}
 	}
 }

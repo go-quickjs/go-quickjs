@@ -93,6 +93,17 @@ func TestLivenessSets(t *testing.T) {
 					t.Fatalf("n %d pcs %d, %d: equal %v, %d differ", n, pc, q, eq, len(diff))
 				}
 			}
+			for pc := range m {
+				for w := -1; w <= words; w++ {
+					want := uint64(0)
+					if w >= 0 && w < words {
+						want = rows[pc][w]
+					}
+					if got := l.Word(pc, w); got != want {
+						t.Fatalf("n %d pc %d: word %d is %#x, want %#x", n, pc, w, got, want)
+					}
+				}
+			}
 			if l.Has(0, n) || l.Has(0, -1) {
 				t.Fatalf("n %d: a slot past the sets is had", n)
 			}

@@ -4,6 +4,7 @@ package vm
 
 import (
 	"math"
+	"math/bits"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -804,9 +805,22 @@ func (r *Runtime) jitRegClearDead(c *regCode, e *jitRegEntry, wb, ipc int) {
 		return
 	}
 	end := min(p.Regs, p.Live.N, len(r.stack)-wb)
-	for reg := 2 + int(c.params); reg < end; reg++ {
-		if v := &r.stack[wb+reg]; !v.IsUndefined() && !p.LiveAt(ipc, reg) && !p.IsCaptured(reg) {
-			*v = Undefined
+	// The liveness asked once for the 64 registers of a word, not for each:
+	// in a large frame each asking goes down the set's tree (ir.Liveness).
+	first := 2 + int(c.params)
+	for w := first >> 6; w<<6 < end; w++ {
+		dead := ^p.Live.Word(ipc, w)
+		if w == first>>6 {
+			dead &= ^uint64(0) << (first & 63)
+		}
+		for ; dead != 0; dead &= dead - 1 {
+			reg := w<<6 + bits.TrailingZeros64(dead)
+			if reg >= end {
+				return
+			}
+			if v := &r.stack[wb+reg]; !v.IsUndefined() && !p.IsCaptured(reg) {
+				*v = Undefined
+			}
 		}
 	}
 }
