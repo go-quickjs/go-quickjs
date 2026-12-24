@@ -2589,8 +2589,8 @@ func (r *Runtime) setPropCached(c *propCache, o *Object, key Atom, v Value, stri
 		return nil
 	}
 	before := o.shape
-	if !gaveUp && (before == nil || before.loose && before.generic) {
-		before = r.ensureShape(o)
+	if !gaveUp && (before == nil || before.loose) {
+		before = storeShape[struct{}](r, o, key)
 	}
 	if _, err := r.setProp(o, key, v, Obj(o), strict); err != nil {
 		return err
@@ -2731,12 +2731,38 @@ func (r *Runtime) ensureShape(o *Object) *shape {
 	return o.cacheShape()
 }
 
+// storeShape is the shape of o, which has none or a loose one, as a write of
+// key to o is about to be made that a site's cache may remember: ensureShape's
+// for an object of an empty table, and, for a property o has already, one of
+// its own that a cache may remember (ensureProtoShape), which an object of a
+// class other than an ordinary one's -- those a cache remembers as
+// dictionaries (dictSite) -- is given once, so that a loop writing it is
+// answered by the cache and by the JIT's code. An addition leaves the loose
+// shape, which it and a deletion then change in place, and is remembered by
+// no cache (fillStoreCache). A site that meets a new object of a loose shape
+// at each write gives up, and gives no more of them a shape.
+//
+//go:noinline
+func storeShape[_ any](r *Runtime, o *Object, key Atom) *shape {
+	s := o.shape
+	if s == nil || s.generic {
+		return r.ensureShape(o)
+	}
+	if o.class != ClassObject && shapeClass(o.class) && !key.IsIndex() && o.findOwn(key) >= 0 {
+		if s := r.ensureProtoShape(o); s != nil {
+			return s
+		}
+	}
+	return s
+}
+
 // ensureProtoShape is ensureShape for an object a cache meets as a prototype.
 // One that has a loose shape got its first property while its own prototype
 // had none -- as %MapIteratorPrototype% did, made in the realm before
 // %IteratorPrototype% was filled in -- and is given a layout a cache may
 // remember, of its own, which changes with its table, so that the methods on
-// it can be remembered. A receiver is not: an object with a loose shape, such
+// it can be remembered. A receiver is not, but by a write of a
+// property it has already (storeShape): an object with a loose shape, such
 // as one with a null prototype used as a dictionary, would then pay for a new
 // layout at every key added to it.
 func (r *Runtime) ensureProtoShape(o *Object) *shape {
@@ -2775,7 +2801,9 @@ func passesWrite(p *Object, key Atom) bool {
 func (r *Runtime) fillStoreCache(c *propCache, o *Object, before *shape, key Atom) {
 	const plain = propAccessor | propPrivate | propDeleted | propUninit
 	if o.shape == before {
-		if i := o.findOwn(key); i >= 0 && o.shape.keys[i].flags&(plain|propWritable) == propWritable {
+		if i := o.findOwn(key); i >= 0 && !before.loose && before.keys[i].flags&(plain|propWritable) == propWritable {
+			// A loose layout changes in place, as the property is deleted too:
+			// an entry of one would go on answering for it.
 			if jitBuilt && !globalVaries(o, key) {
 				// Written once: a constant binding, whose next write Go
 				// makes (globalCells).
