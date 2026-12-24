@@ -3190,10 +3190,11 @@ const (
 
 // GoHost is an instruction of a function's own code that reads only its
 // Argc operands and the frame Go entered the code with (ir.Instruction's
-// Frame) -- a super reference's read or write, a rest parameter's array,
-// the arguments object -- which Go makes there, as the interpreter does,
-// from native code: it may run anything, a getter or a setter, as a call
-// Go makes (GoCall) may. Its result, where the instruction pushes one.
+// Frame) -- new.target, a rest parameter's array, the arguments object --
+// which Go makes there, as the interpreter does, from native code, running
+// nothing, and refuses for any other instruction. What was read before it is
+// kept as across a call that writes anything (allocOnly), out of caution.
+// Its result, where the instruction pushes one.
 
 // IndexOfFrom is GoIndexOf's Argc's low bit, where the call gives a
 // position, its second argument; the bits above it are the VM's kind of

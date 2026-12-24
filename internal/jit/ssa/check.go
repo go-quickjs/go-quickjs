@@ -458,8 +458,9 @@ func (f *Func) bindingHolds(b *Block, a *Value, binding int32) (holds bool, by *
 
 // runsScript reports whether call v may run script, which may write any
 // captured binding a closure assigns: one of a function native code calls,
-// or of Go's making a call (GoCall, but a typeof's) or what may run
-// anything (GoHost). Go refuses, before it does anything, whatever else
+// or of Go's making a call (GoCall, but a typeof's). An instruction on the
+// frame (GoHost) runs none, as exitReadsRef has it, and is taken for one that
+// does out of caution. Go refuses, before it does anything, whatever else
 // would, and a scope's end (GoClose) gives the locals closures captured new
 // cells that hold what theirs hold.
 func runsScript(v *Value) bool {

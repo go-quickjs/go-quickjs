@@ -1121,10 +1121,50 @@ func (s HolderSets) Of(shadow *Value) []HolderRef {
 	return s.sets[s.at[shadow.ID]-1]
 }
 
+// exitsAfter reports whether v's own exit may be taken once v has run
+// script, its state read then: v is a call Go makes (GoCall), or may make
+// in place of a native one -- past the deepest context, of a function with
+// no code -- which leaves the code at the call with the answer where it
+// threw or where the code is invalid or due to be compiled again. What the
+// state names is then live across the call, not only at it: for a value
+// whose pointer word is read from a cell the callee wrote, the exit would
+// put in the frame the whole value written there, where that is a
+// reference, or else the number word alone, with no pointer. Every other
+// operation's exit is taken before it has written anything: a guard's, a
+// store's, a built-in's push or pop, a pool's object's, a call of Go that
+// runs no script, which refuses what it does not do. So is that of a call
+// with its frame left out (LeavesFrame), which Go never makes in its place;
+// and a native callee that leaves its code has the caller's words found by
+// what the call recorded before it ran (mir's callState).
+func exitsAfter(v *Value) bool {
+	if v.Op != OpCall || v.State == nil || len(v.Calls()) == 0 {
+		return false
+	}
+	c := v.Calls()[0]
+	if c.Go != 0 {
+		return c.Go == GoCall
+	}
+	return !c.Literal && !c.Alloc && !c.Receiver && !c.Push && !c.Pop && !v.LeavesFrame()
+}
+
+// readAfter calls use with each value of v's state that v's exit after its
+// callee ran (exitsAfter) may read: every slot's but those of its window
+// the call consumes (Consumes), which nothing reads past the call.
+func readAfter(v *Value, use func(*Value)) {
+	window := v.Calls()[0].Window
+	for i, x := range v.State.All() {
+		if window != 0 && v.Consumes(i-(window-1)) {
+			continue
+		}
+		use(x)
+	}
+}
+
 // liveAcross is every property store, and for each the values with a
-// shadow -- read from cells, and phis that may hold such -- used after it:
-// by bitsets over those values (liveBits), or by walks back from each
-// one's uses (liveWalks), whichever costs less (liveAcrossSets).
+// shadow -- read from cells, and phis that may hold such -- used after it,
+// those a call's own exit reads after its callee ran among them
+// (exitsAfter): by bitsets over those values (liveBits), or by walks back
+// from each one's uses (liveWalks), whichever costs less (liveAcrossSets).
 func liveAcross(f *Func) ([]*Value, [][]*Value) {
 	if verifyLiveness {
 		// Each way, checked against the reference.
@@ -1504,6 +1544,9 @@ func liveBits(f *Func, sc *scratch, stores, cands []*Value, live [][]*Value, val
 		for i := len(b.Values) - 1; i >= 0 && next >= first; i-- {
 			v := b.Values[i]
 			if v == stores[next] {
+				if exitsAfter(v) {
+					readAfter(v, func(x *Value) { add(cur, x) })
+				}
 				from[next] = len(flat)
 				for j, x := range cur {
 					for x != 0 {
@@ -1717,6 +1760,9 @@ func liveWalks(f *Func, sc *scratch, nb int, stores, cands []*Value, live [][]*V
 		for i := len(b.Values) - 1; i >= 0 && next >= first; i-- {
 			v := b.Values[i]
 			if v == stores[next] {
+				if exitsAfter(v) {
+					readAfter(v, add)
+				}
 				from[next] = len(flat)
 				emit = emit[:0]
 				for _, c := range members {

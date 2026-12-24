@@ -11,6 +11,9 @@ const verifyLiveness = true
 // liveAcrossRef is liveAcross as it was first written, per candidate:
 // the reference the bitset liveness is checked against. It is every property store, and for each the values with a
 // shadow -- read from cells, and phis that may hold such -- used after it.
+// A use is after a store where it is met past the store, or where the
+// store itself makes it once it has run what writes the cells
+// (exitReadsRef).
 func liveAcrossRef(f *Func) ([]*Value, [][]*Value) {
 	var stores, cands []*Value
 	for _, b := range f.Blocks {
@@ -31,6 +34,10 @@ func liveAcrossRef(f *Func) ([]*Value, [][]*Value) {
 // liveAfterRef is, for each of points, the candidates live after it: used
 // after it, where reads, if not nil, says an operand's use reads its value
 // (an operand of user, its i'th).
+//
+// A place in a block is twice a value's index, and one more past what the
+// value does: where a call's exit reads its state once the callee has run
+// (exitReadsRef).
 //
 // It takes the candidates one at a time, each from its uses back to where
 // it is defined, with marks by block stamped with the candidate's number
@@ -53,7 +60,7 @@ func liveAfterRef(f *Func, points, cands []*Value, reads func(user *Value, i int
 	pos, cand := make([]int, f.nextID), make([]int, f.nextID)
 	for _, b := range f.Blocks {
 		for i, v := range b.Values {
-			pos[v.ID] = i
+			pos[v.ID] = 2 * i
 		}
 	}
 	for k, c := range cands {
@@ -66,8 +73,8 @@ func liveAfterRef(f *Func, points, cands []*Value, reads func(user *Value, i int
 		b := stores[i].Block.ID
 		next[i], first[b] = first[b], i+1
 	}
-	// Each candidate's uses: the block, and the place in it -- a value's
-	// index, the block's length for its end, -1 for its header -- or, for a
+	// Each candidate's uses: the block, and the place in it -- a value's,
+	// twice the block's length for its end, -1 for its header -- or, for a
 	// phi's argument, the predecessor it is used at the end of (end).
 	type use struct {
 		b        *Block
@@ -99,21 +106,26 @@ func liveAfterRef(f *Func, points, cands []*Value, reads func(user *Value, i int
 			}
 			for j, a := range v.Args {
 				if reads == nil || reads(v, j) {
-					add(a, b, i, false)
+					add(a, b, 2*i, false)
 				}
 			}
 			if v.State != nil {
-				for _, s := range v.State.All() {
-					add(s, b, i, false)
+				ran := exitReadsRef(v)
+				for k, s := range v.State.All() {
+					at := 2 * i
+					if ran && !windowDeadRef(v, k) {
+						at++
+					}
+					add(s, b, at, false)
 				}
 			}
 		}
 		if b.Control != nil {
-			add(b.Control, b, len(b.Values), false)
+			add(b.Control, b, 2*len(b.Values), false)
 		}
 		if b.State != nil {
 			for _, s := range b.State.All() {
-				add(s, b, len(b.Values), false)
+				add(s, b, 2*len(b.Values), false)
 			}
 		}
 	}
@@ -180,6 +192,132 @@ func liveAfterRef(f *Func, points, cands []*Value, reads func(user *Value, i int
 		}
 	}
 	return live
+}
+
+// exitReadsRef reports whether v may leave the code with its own state once
+// it has run script: the rule liveAcross is checked by, each operation Go
+// makes decided by name, so that a new one is.
+//
+// Go leaves the code after a call it made (GoCall) that threw, that the
+// runtime stopped in, or after which the code is invalid or to be compiled
+// again (the VM's regPending). A call of a function's code Go makes where
+// native code does not, as a GoCall; the calls below that make or move
+// objects in place leave before they write. Every other call of Go does what
+// it is asked, running no script, or refuses it with nothing done, and the
+// code leaves only where it is refused:
+//
+//   - an operator, a string's making or search, a new array, an index or a
+//     key read (GoAdd to GoNewArray, GoIndex, GoHas) take primitives and
+//     plain objects alone: no key or operand an object converts, no accessor,
+//     no proxy;
+//   - GoLeaf asks the built-in's check first, which refuses what would
+//     convert an operand by a call, reach a proxy or throw; what still fails
+//     past it, a match out of its budget, has written nothing;
+//   - GoKeyedWrite and GoDelete find the property first, and refuse an
+//     accessor, a proxy, a key that is an object, and what is not to be
+//     written or deleted;
+//   - GoHost makes new.target, a rest parameter's array or the arguments
+//     object of the frame's own arguments, and refuses any other instruction;
+//     GoArgument reads one of them;
+//   - GoClosure, GoClose and GoCells make or close the frame's cells;
+//   - GoAwait reads the value a promise of the realm's own is fulfilled with,
+//     its constructor a data property, or refuses: the frame suspends at the
+//     exit, not in the call;
+//   - GoIterResult makes an object.
+//
+// What calls Go but is no OpCall -- a math function, a refill of
+// Math.random's numbers, whose source may not enter the runtime -- runs none
+// either.
+func exitReadsRef(v *Value) bool {
+	if v.Op != OpCall || len(v.Calls()) == 0 {
+		return false
+	}
+	switch c := v.Calls()[0]; c.Go {
+	case 0:
+		inPlace := c.Literal || c.Alloc || c.Receiver || c.Push || c.Pop
+		// Left out, its frame is none Go could make the call from: each
+		// way it is not made natively leaves before it.
+		return !inPlace && !v.LeavesFrame()
+	case GoCall:
+		return true
+	case GoAdd, GoAppend, GoArith, GoCompare, GoConcat, GoBigString, GoIndexOf, GoNewArray, GoLeaf,
+		GoIndex, GoHas, GoKeyedWrite, GoDelete, GoDeleteStrict,
+		GoClosure, GoClose, GoCells, GoArgument, GoHost, GoAwait, GoIterResult:
+		return false
+	default:
+		panic(fmt.Sprintf("ssa: whether %v leaves after it has run is not decided for Go's operation %d", v, c.Go))
+	}
+}
+
+// windowDeadRef reports whether slot k of call v's state is a register of
+// its window nothing reads past it (InlineCache's Consumed, whose bits
+// count from the window's first).
+func windowDeadRef(v *Value, k int) bool {
+	first := v.Calls()[0].Window - 1
+	return first >= 0 && k >= first && k < first+64 && v.IC.Consumed>>(k-first)&1 != 0
+}
+
+// checkCallStates panics where a call that may leave with its own state
+// once it has run script (exitReadsRef) has a value there whose pointer
+// word its exit would read from a cell the call may write: one neither
+// kept nor in a cell nothing writes. It holds of the function whatever
+// found its keeps.
+//
+// Nor may the call write the cell that holds the object such a cell is in
+// (Holder), found as the keeps are, which would let the collector take the
+// object, and the word with it.
+func checkCallStates(f *Func) {
+	// The compile's count of its work is not the check's.
+	defer func(steps int) { f.HolderSteps = steps }(f.HolderSteps)
+	a := newAliases(f)
+	var roots []*Value
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Type == Tagged && v.Shadow != nil {
+				roots = append(roots, v.Shadow)
+			}
+		}
+	}
+	hs := newHolderSets(f, roots, true, nil)
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.State == nil || !exitReadsRef(v) {
+				continue
+			}
+			for k, x := range v.State.All() {
+				if x.Type != Tagged || windowDeadRef(v, k) {
+					continue
+				}
+				seen := map[*Value]bool{}
+				var check func(s *Value)
+				check = func(s *Value) {
+					if s == nil || seen[s] || s.Op == OpKeep {
+						// A keep's cell no callee writes.
+						return
+					}
+					seen[s] = true
+					if s.Op == OpPhi {
+						for _, y := range s.Args {
+							check(y)
+						}
+						return
+					}
+					if a.storeMay(v, storeKey(v), s) {
+						panic(fmt.Sprintf("ssa: %v may write %v, which its exit reads slot %d's %v from after it", v, s, k, x))
+					}
+				}
+				check(x.Shadow)
+				if x.Op == OpKept {
+					continue
+				}
+				for _, h := range hs.Of(x.Shadow) {
+					if a.storeMay(v, storeKey(v), h.Shadow) {
+						panic(fmt.Sprintf("ssa: %v may write %v, which holds slot %d's %v its exit reads after it", v, h.Shadow, k, x))
+					}
+				}
+			}
+		}
+	}
 }
 
 // checkKeeps panics where a keep writes a keep cell that a value used

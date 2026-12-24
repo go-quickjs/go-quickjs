@@ -282,8 +282,7 @@ of its origin (`ir.Instruction`'s `WholeOperands`): a literal's field
 whose definition the feedback does not plan, a destructuring's step or
 rest, a private member's read or write its site's cache holds no own field
 of, a `get_length` whose guard has failed -- a getter's, an arguments
-object's of a shape the realm's arguments objects do not have -- read by a
-call of Go on its frame (`ssa.GoHost`). A private
+object's of a shape the realm's arguments objects do not have. A private
 member's read or write (`get_private`, `set_private`) is a property's read
 or write of the key its register holds (`ir.Instruction`'s `Private`), made
 natively for the shapes its site's cache holds of the key. A call,
@@ -5239,6 +5238,27 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   holder sets of the values live across stores that may be held
   (ssa's `newHolderSets`). A walk for each value at each store had made
   zlib's compiles half again as long.
+- What a call's own state names is used after the call, not only at it,
+  where the code may leave there once the callee has run (ssa's
+  `exitsAfter`): Go makes the call, or may make it in a native call's place
+  -- past the deepest context, of a function with no code -- and the code
+  leaves with its answer where it threw, broke what the code depends on, or
+  has the code due to be compiled again or judged slow. The exit then reads
+  the state's references from their cells, which the callee may have
+  written: the frame would have what it wrote, or, where that is no
+  reference, a number word with no pointer. So a value whose last use the
+  build folded away, `typeof y` past a guard of `y`'s type, is kept across
+  the call for that exit alone. A slot of the call's window the call consumes
+  nothing reads past it. Every other
+  exit leaves before anything is written: a guard's, a store's, a pool's
+  object's, that of a call of Go that runs no script, which Go refuses with
+  nothing done, and that of a call with its frame left out, which Go never
+  makes in its place. A native callee that leaves its own code has the
+  caller's words found by what the call recorded before it ran. A build with
+  `quickjs_verify` checks both the liveness, against a reference that decides
+  each of Go's operations by name (`exitReadsRef`), and that no such state is
+  left reading a cell the call may write, or one of an object only such a cell
+  holds (`checkCallStates`).
 - It keeps no address between entries.
 
 ## Calls of Go

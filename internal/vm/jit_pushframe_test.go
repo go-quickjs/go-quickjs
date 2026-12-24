@@ -13,7 +13,8 @@ import (
 // calls of a function that makes one, and a generator's loop of them. And
 // where the array's own push or pop is another function, which takes no
 // frame either -- a bound built-in that writes the property y was read from
-// -- y is still what was read. Each answer is the interpreter's.
+// -- y is still what was read, given back or stored, which takes its pointer
+// word from its cell only then. Each answer is the interpreter's.
 func TestJITPushDeepestFrame(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -36,6 +37,7 @@ func TestJITPushDeepestFrame(t *testing.T) {
 		}{
 			{"a call's", "function p(a, i) { let t = i, u = 0;" + pad.String() + "a." + op + "; return u } function g(a) { let u = 0; for (let i = 0; i < 1000; i++) u += p(a, i); return a.length + ':' + u }", "many()", false},
 			{"a generator's", "function* p(a) { for (let i = 0; i < 1000; i++) a." + op + "; yield 1 } function g(a) { p(a).next(); return a.length }", "many()", false},
+			{"its own, y stored after it", "const h = { p: 1 }, to = { q: 1 }, mine = Object.assign.bind(null, h, { p: 'abcdefgh'.repeat(3) }); function p(a, i) { let t = i, u = 0;" + pad.String() + "const y = h.p; a." + op + "; to.q = y; return u } function g(a) { let s = ''; for (let i = 0; i < 9; i++) { h.p = { v: i }; p(a, i); s += typeof to.q + to.q.v } return s }", "Object.assign(many(), { " + own + ": mine })", true},
 			{"its own", "const h = { p: 1 }, mine = Object.assign.bind(null, h, { p: () => 2 }); function p(a, i) { let t = i, u = 0;" + pad.String() + "const y = h.p; a." + op + "; return u === 1.5 ? 0 : y } function g(a) { let s = ''; for (let i = 0; i < 9; i++) { h.p = { v: 1 }; s += typeof p(a, i) } return s }", "Object.assign(many(), { " + own + ": mine })", true},
 		} {
 			t.Run(own+"/"+w.name, func(t *testing.T) {

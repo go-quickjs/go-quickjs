@@ -319,6 +319,7 @@ rounds:
 	boxLoopObjects(f, dom, &sc.facts.loops)
 	if verifyLiveness {
 		checkKeeps(f)
+		checkCallStates(f)
 	}
 	recount(f)
 	compactValues(f)
