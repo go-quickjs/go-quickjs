@@ -753,23 +753,26 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		// Asked ahead here, built on a worker (jit_bg.go).
 		snap, err := r.jitRegSnapshotGuarded(rf, p)
 		if err != nil {
-			// A crash of its gather, noted: built here on the spot from
-			// feedback asked anew, as a snapshot's miss is
-			// (jitRegInstall's), not from rf, whose question the crash
-			// stopped before it took back its effects, its answer kept
-			// (askedOf) without them.
+			// A crash of its gather, noted.
 			r.jitNoteCrash("optimizing", cl.fn, err)
-			rf = r.jitRegFeedbackFor(cl, p)
-		} else if !snap.s.bad {
+		}
+		if err == nil && !snap.s.bad {
 			j := r.jitRegJobOf(cl, c, key, e, rf, snap, callee, frameAt, osrAt)
 			j.p = p
 			r.jitRegSubmit(j)
 			handed = true
 			return nil
 		}
-		// What the questions took back cannot be put back: built here,
-		// from the feedback as it is now, its lists as the asking left
-		// them.
+		// A crash of its gather, or a question whose lists shrank, whose
+		// effects the snapshot cannot take back (jitSnapshot's bad):
+		// built here on the spot from feedback asked anew, as a
+		// snapshot's miss is (jitRegInstall's), not from rf, which keeps
+		// the answers its questions gave (askedOf) -- Inline's,
+		// NativeCalls', InlineTargets' -- without the effects they took
+		// back: built from them, the code's keep had lacked the closures
+		// it inlines, the objects and cells it reads, the links it calls
+		// through.
+		rf = r.jitRegFeedbackFor(cl, p)
 	}
 	// What its feedback asks made in the runtime's compile scratch, where
 	// no other compile holds it (jitCompileScratch): given back as soon as

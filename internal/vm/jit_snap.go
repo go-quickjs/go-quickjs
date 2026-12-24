@@ -53,6 +53,9 @@ func jitRegSnapshotOf(fb *jitRegFeedback, p *ir.Program) *jitRegSnapshot {
 		return nil
 	}
 	s.askReg(fb, p)
+	if h := fb.fb.r.jitTest.snapBad; h != nil && h(s) {
+		s.bad = true
+	}
 	// The callees its inline sites may take, asked of their gathers'
 	// copies, gathered in turn (jit_snapwalk.go).
 	s.gatherNodes(fb)

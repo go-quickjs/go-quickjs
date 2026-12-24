@@ -506,6 +506,11 @@ type jitTestConfig struct {
 	// runtime's goroutine before it asks the copies of each call of s's
 	// register code at register pc rpc (discover).
 	snapWalked func(s *jitSnapshot, rpc int)
+	// snapBad, where set, is asked of each snapshot jitRegSnapshotOf
+	// gathers whether to take it for one whose questions' effects it
+	// cannot take back (jitSnapshot's bad), which no question makes it
+	// now.
+	snapBad func(s *jitSnapshot) bool
 	// snapKeepsFeedback has a snapshot keep the register feedback it was
 	// asked of (jitSnapshot's rf) past its asking, for a test to ask it
 	// again.
