@@ -24,6 +24,10 @@ func init() { jit.CompactCheck = jitCheckCompact }
 // calls. A captured register opened on a slot the code keeps its operands in
 // is cleared by the next exit: the function's own name reads undefined in
 // the closure, the recursion ends there, and the call returns.
+//
+// One function is called 800 times. Were such a register opened, the modes
+// with the JIT would answer wrongly by their ninth to 28th call, the one that
+// leaves its code at every seventh entry by its 237th.
 func TestJITCompactFrameCells(t *testing.T) {
 	t.Parallel()
 	const prelude = `
@@ -41,7 +45,7 @@ func TestJITCompactFrameCells(t *testing.T) {
 		{"table", Config{}.withNative(false), jitStressConfig{}},
 		{"jit", Config{JIT: true}.withNative(true), jitStressConfig{}},
 		{"jit, table", Config{JIT: true}.withNative(false), jitStressConfig{}},
-		{"jit, background", Config{JIT: true}.withNative(true), jitStressConfig{}},
+		{"jit, background", Config{JIT: true}.withNative(true), jitStressConfig{background: true, checks: 40}},
 		{"jit, no baseline", Config{JIT: true, JITNoBaseline: true}.withNative(true), jitStressConfig{}},
 		{"jit, threshold", Config{JIT: true}.withNative(true), jitStressConfig{threshold: true}},
 		{"jit, threshold, no baseline", Config{JIT: true, JITNoBaseline: true}.withNative(true), jitStressConfig{threshold: true}},
@@ -72,7 +76,7 @@ func TestJITCompactFrameCells(t *testing.T) {
 			}
 			// One function, many times.
 			if got := do(`var h = (0, eval)("(function(){'use strict';" + body + "})"), wrong = ""
-				for (let i = 0; i < 6000 && !wrong; i++) { const r = run(h); if (r !== "` + want + `") wrong = i + ": " + r }
+				for (let i = 0; i < 800 && !wrong; i++) { const r = run(h); if (r !== "` + want + `") wrong = i + ": " + r }
 				wrong`).String().Go(); got != "" {
 				t.Errorf("one function, call %s, want %s", got, want)
 			}

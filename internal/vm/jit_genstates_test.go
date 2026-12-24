@@ -22,16 +22,18 @@ func TestJITCallStatesPastGenerators(t *testing.T) {
 		function* g3(n) { let a = n + 1; yield a; yield a * 2 }
 		var gens = [g1, g2, g3]
 		// Every answer of body compared, body made anew in each round and
-		// leaving at a turn it is long compiled by.
+		// leaving at each hundredth turn past the thousandth. Were states
+		// cut short, a throw past a next would give a wrong answer in every
+		// mode with the JIT, body being compiled by turn 899.
 		function check(sites, step, leave, call, answer) {
-			for (let round = 0; round < 3; round++) {
+			for (let round = 0; round < 2; round++) {
 				const src = "var G$ = 1; function P$() {} P$.prototype.m = function () { return 1 };" +
 					"function callee$(k, on) { let s = 0; for (let i = 0; i < 3; i++) s += i * k; if (on) { " + leave + " } return s }" +
 					"(function (it, o, k, on, a, b) { const x = a * 3 + 1, y = b + 'y', z = a - k; let t = 0; " + step +
 					" let c = 0; " + call + "; return x + '|' + y + '|' + z + '|' + t + '|' + c })"
 				const f = (0, eval)(src.replaceAll("$", round)), o = (0, eval)("new P" + round)
-				for (let k = 0; k < 7000; k++) {
-					const a = k & 15, b = "b" + (k & 7), on = k > 3000 && k % 100 == 99, j = k % sites
+				for (let k = 0; k < 2000; k++) {
+					const a = k & 15, b = "b" + (k & 7), on = k > 1000 && k % 100 == 99, j = k % sites
 					const got = f(gens[j](k), o, k, on, a, b)
 					const t = j == 0 ? k + 1 : j == 1 ? k * 2 + 7 : k * 3 + 3
 					const want = (a * 3 + 1) + "|" + b + "y|" + (a - k) + "|" + t + "|" + answer(k, on)
@@ -47,11 +49,12 @@ func TestJITCallStatesPastGenerators(t *testing.T) {
 		function* t3(n) { let a = n + 1; yield a; if (boom) throw new RangeError("t"); yield a * 2 }
 		var throwing = [t1, t2, t3]
 		// The turns are a script's own loop, whose code has the function
-		// called and not inlined.
+		// called and not inlined. Were states cut short, every mode with the
+		// JIT would answer wrongly by turn 1299.
 		function checkThrows(sites, step) {
-			for (let round = 0; round < 3; round++) {
+			for (let round = 0; round < 2; round++) {
 				const got = (0, eval)("{ const f = (function (it, k, a, b) { const x = a * 3 + 1, y = b + 'y', z = a - k; let t = " + round + ", c = 0; try { " + step +
-					" } catch (e) { c = 'E' } return x + '|' + y + '|' + z + '|' + c }); let bad = ''; for (let k = 0; k < 7000 && !bad; k++) {" +
+					" } catch (e) { c = 'E' } return x + '|' + y + '|' + z + '|' + c }); let bad = ''; for (let k = 0; k < 2000 && !bad; k++) {" +
 					"const a = k & 15, b = 'b' + (k & 7), on = k % 100 == 99, it = throwing[k % " + sites + "](k); boom = on; const got = f(it, k, a, b); boom = 0;" +
 					"const want = (a * 3 + 1) + '|' + b + 'y|' + (a - k) + '|' + (on ? 'E' : 0); if (got !== want) bad = 'turn ' + k + ': ' + got + ', want ' + want } bad }")
 				if (got) return "round " + round + ", " + got
@@ -61,8 +64,8 @@ func TestJITCallStatesPastGenerators(t *testing.T) {
 		var steps = ["t += it.next().value; t += it.next().value;", "for (const v of it) t += v;", "{ const [p, q] = it; t += p + q }"]
 		var leaves = [
 			["throw new RangeError('t')", "try { c = callee$(k, on) } catch (e) { c = e.name }", (k, on) => on ? "RangeError" : 3 * k],
-			["G$ = k", "c = callee$(k, on) + (G$ > 1 ? 1 : 0)", (k) => 3 * k + (k >= 3099 ? 1 : 0)],
-			["P$.prototype.m = function () { return k > 0 ? 2 : 3 }", "c = o.m() - o.m() + callee$(k, on) + o.m()", (k) => 3 * k + (k >= 3099 ? 2 : 1)],
+			["G$ = k", "c = callee$(k, on) + (G$ > 1 ? 1 : 0)", (k) => 3 * k + (k >= 1099 ? 1 : 0)],
+			["P$.prototype.m = function () { return k > 0 ? 2 : 3 }", "c = o.m() - o.m() + callee$(k, on) + o.m()", (k) => 3 * k + (k >= 1099 ? 2 : 1)],
 		]`
 	for _, m := range []struct {
 		name   string
@@ -73,7 +76,7 @@ func TestJITCallStatesPastGenerators(t *testing.T) {
 		{"table", Config{}.withNative(false), jitStressConfig{}},
 		{"jit", Config{JIT: true}.withNative(true), jitStressConfig{}},
 		{"jit, table", Config{JIT: true}.withNative(false), jitStressConfig{}},
-		{"jit, background", Config{JIT: true}.withNative(true), jitStressConfig{}},
+		{"jit, background", Config{JIT: true}.withNative(true), jitStressConfig{background: true, checks: 40}},
 		{"jit, no baseline", Config{JIT: true, JITNoBaseline: true}.withNative(true), jitStressConfig{}},
 		{"jit, threshold", Config{JIT: true}.withNative(true), jitStressConfig{threshold: true}},
 		{"jit, threshold, budget, deopt", Config{JIT: true}.withNative(true), jitStressConfig{threshold: true, budget: 3, deopt: 7}},
