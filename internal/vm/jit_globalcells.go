@@ -330,9 +330,10 @@ type randomCell = globalCell
 
 // jitRandomSourced has the validity of m, Math.random's cache, follow its
 // source: a host's ends it, invalidating the code that draws from the cache
-// itself, which the host's Go, run from native code's refill (ssa.GoRandom),
-// may have run script under; without one, code compiled from then on draws
-// from the cache again.
+// itself. The host's Go must not run script, but is not trusted to keep to
+// that (hostRandom), and native code's refill (ssa.GoRandom) would run it
+// where the code reads nothing again; without one, code compiled from then
+// on draws from the cache again.
 func jitRandomSourced(m *mathRandom) {
 	if m.source == nil {
 		if !m.cell.valid {

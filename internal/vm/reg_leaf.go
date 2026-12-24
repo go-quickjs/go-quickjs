@@ -228,8 +228,8 @@ func init() {
 	}
 	leafOps[elemDateNow] = func(r *Runtime, _ Value, _ []Value, _ bool) (Value, bool) {
 		if r.clock != nil {
-			// A host's clock, whose Go may run script: the built-in's call
-			// (hostRandom). The machine's otherwise, as now reads it, the
+			// A host's clock, not trusted to run no script: the built-in's
+			// call (hostRandom). The machine's otherwise, as now reads it, the
 			// leaf asking nothing more than now did.
 			return Undefined, false
 		}

@@ -1300,8 +1300,9 @@ func jitRegGenericSeen(l *jitEntry, rpc int, o *Object) bool {
 
 // leafOfHost reports whether the leaf of op reaches a function of the
 // host's -- Date.now a clock (SetClock), Math.random a random source
-// (hostRandom) -- which may run script: refused at every call while it is
-// installed, the call is the built-in's.
+// (hostRandom) -- which must not run script, but is not trusted to keep to
+// that: refused at every call while it is installed, the call is the
+// built-in's.
 func (r *Runtime) leafOfHost(op uint8) bool {
 	return op == elemDateNow && r.clock != nil || op == elemRandom && r.hostRandom()
 }

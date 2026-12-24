@@ -25,8 +25,8 @@ func (r *Runtime) collectionOp(op uint8, this Value, args []Value, mayStore bool
 			return Float(m.numbers[m.count]), true
 		}
 		if r.hostRandom() {
-			// A host's source, whose Go may run script: the built-in's
-			// call.
+			// A host's source, not trusted to run no script: the
+			// built-in's call.
 			return Undefined, false
 		}
 		return Float(r.random()), true

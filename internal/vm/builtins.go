@@ -3171,17 +3171,18 @@ type mathRandom struct {
 	source  *rand.Rand
 	// cell is the validity of the code that takes its numbers from the
 	// cache itself (ssa.OpRandomF64, Intrinsic's Valid): a host's source,
-	// whose Go may run script, ends it (jitRandomSourced), the code
-	// compiled again to call the built-in.
+	// not trusted to run no script (hostRandom), ends it
+	// (jitRandomSourced), the code compiled again to call the built-in.
 	cell randomCell
 }
 
 // hostRandom reports whether Math.random draws from a source of the host's
-// (SetRandomSource), whose Go may call into the runtime and run script, as
-// a host's clock may (SetClock): then no leaf draws a number -- the
+// (SetRandomSource). It must never run script or use the runtime in any
+// other way, nor may a host's clock (SetClock); the engine does not trust
+// either to keep to that. So no leaf draws a number then -- the
 // interpreter's, native code's (ssa.GoRandom) -- and the call is the
-// built-in's, with a frame, after which compiled code reads what the
-// script may have written again.
+// built-in's, with a frame, after which compiled code reads again what
+// script run against the rule had written.
 func (r *Runtime) hostRandom() bool { return r.rnd != nil && r.rnd.source != nil }
 
 // random returns a pseudo-random number in [0, 1): the next in the cache,
@@ -3269,7 +3270,8 @@ func murmurMix(h uint64) uint64 {
 }
 
 // SetRandomSource changes the generator without moving the cache that native
-// code holds. Discard any numbers drawn before the switch.
+// code holds. Discard any numbers drawn before the switch. src must never run
+// script or use the runtime in any other way (hostRandom).
 func (r *Runtime) SetRandomSource(src rand.Source) {
 	if src == nil && r.rnd == nil {
 		return

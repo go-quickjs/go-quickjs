@@ -15,7 +15,8 @@ import (
 // new Date(), Date() and Temporal.Now.instant() the clock too -- and reads
 // the binding again: a captured local a closure assigns (f), a global (fg),
 // a local in a loop (loop), a callee inlined in its caller (outer). The
-// host's function runs callback() now and then, which writes them all.
+// host's function runs callback() now and then, which writes them all: what
+// a clock or a random source must never do, and is not trusted not to.
 const hostCallbackSrc = `
 var writer, G = 1.5, hits = 0;
 function callback() { hits++; if (writer) writer(); G = G + 1 }
@@ -34,7 +35,8 @@ function installed(n) { var s = 0; for (var i = 0; i < n; i++) { if (i == n >> 1
 // code by a function of the host's the loop calls; in every tier, each
 // answer the table interpreter's. Without the host's functions the
 // built-ins are leaves, which the code takes to run no script; with them,
-// calls whose script may have written what the code reads after.
+// calls, whose script, run against the rule (SetClock, SetRandomSource), may
+// have written what the code reads after. No promise to hosts: a guard.
 func TestJITHostCallbackLeaves(t *testing.T) {
 	t.Parallel()
 	leaves := []struct{ name, leaf string }{
@@ -83,7 +85,7 @@ func TestJITHostCallbackLeaves(t *testing.T) {
 }
 
 // hostRandomSource is a random source of the host's that runs hook at each
-// number, as a host's Go may.
+// number, script among it, as a host's source must never.
 type hostRandomSource struct {
 	n    uint64
 	hook func()
@@ -162,8 +164,9 @@ func hostCallbackRun(t *testing.T, leaf string, cfg Config, set func(*Runtime)) 
 }
 
 // TestJITHostCallbackEnds has a host's clock, from under Date.now in
-// compiled code, panic, end its goroutine, and close the runtime: what each
-// does is the table interpreter's in every tier.
+// compiled code, panic, end its goroutine, and close the runtime, the last
+// against the rule (SetClock): what each does is the table interpreter's in
+// every tier.
 func TestJITHostCallbackEnds(t *testing.T) {
 	t.Parallel()
 	modes := []Config{Config{}.withNative(false), Config{}.withNative(true), {JIT: true, JITNoBaseline: true}, {JIT: true}}

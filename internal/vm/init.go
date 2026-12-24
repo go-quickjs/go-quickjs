@@ -199,7 +199,9 @@ func New(cfg Config) *Runtime {
 }
 
 // SetClock installs the source of the current time, which Date and Date.now
-// read. A nil clock means the process clock.
+// read. A nil clock means the process clock. fn must never run script or use
+// the runtime in any other way; the engine does not trust it to keep to that
+// (leafOfHost).
 func (r *Runtime) SetClock(fn func() time.Time) { r.clock, r.dates = fn, nil }
 
 // SetTimeZone installs the zone local time is expressed in. A nil zone, or
