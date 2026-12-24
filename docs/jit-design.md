@@ -4010,6 +4010,44 @@ Follow-ups, each separable:
   frame-making path that pinned an outer run's levels after an inner
   run's at once, where Web Tooling's tools met it only as a panic much
   later.
+- **A pool of literals shared by a function's sites** (*accepted, after
+  this series*). Every array or object literal's site keeps a pool of its
+  own of what its native code makes next, so that a function of hundreds
+  of sites, each run a few times a turn, touches as many cold pools: the
+  misses, not the instructions, are its cost. Measured with one pool for
+  a function's array literals of one length, in a function of N of them,
+  millions of cycles on an AMD Ryzen Threadripper PRO 9985WX:
+
+  | array literals | a pool a site | one pool |
+  |---:|---:|---:|
+  | 200 | 3,920 | 3,520 |
+  | 400 | 9,917 | 8,203 |
+  | 800 | 15,422 | 12,969 |
+
+  At 400 the instructions rose by 4% and the misses fell from 90 to 34
+  million; the suites were within 0.1% either way. To be settled as it is
+  built: a pool learns from its site how much room an array comes to need,
+  which sites that share a pool would mix. Its micro-benchmark rows are
+  `literal_sites_branch`, `literal_sites_read` and `literal_sites_spill`;
+  `array_literal_empty` and `object_literal_fixed`, whose one site has its
+  pool warm already, are not to be slower.
+- **Whether code need be pinned at all** (*a question*). A call of Go
+  from a native callee's level pins the level's code to the run
+  (`jitRegPinLevel`), so that code let go of meanwhile is not closed
+  under it. Since what is closed is decided by a walk of the levels
+  (`regUnpinLeft`), and code no level runs is closed at once whatever
+  call is under way, the walk may do alone. The experiment that settles
+  it: a build with no pins, in which `regClose` asks the walk only, run
+  as the walk was proved -- a cached code let go of at every chance,
+  closed code filled with trapping instructions at once and not used
+  again, over the package's tests each in a process of its own, the
+  suites with and without the baseline tier, and the generated
+  operators' scripts, on both architectures. A fault says what the walk
+  does not see, and the pins stay for that alone. If there is none, the
+  cost decides: a walk at each end of a run with retired code against
+  the pins' own work at each call of Go, by instruction counts over Web
+  Tooling (esprima, whose looks at retired code were once 9% of its
+  time), Typescript and the micro-benchmarks' calls of Go.
 - **A background compile's timing in a test under emulation.**
   `TestJITCalleeCallingNativelyIsNotJudgedByItsCallsOfGo`'s background
   case counts the calls made through Go before the background compile
