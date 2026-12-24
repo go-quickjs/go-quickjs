@@ -57,6 +57,11 @@ type globalCell struct {
 	// it keeps the functions it inlined, until it is let go of or parked
 	// (globalsLetGo).
 	value Value
+	// recorded says, in the verifier's build, that same holds a value's
+	// words, which checkGlobalCells holds the binding to: +0's are all
+	// zero, as no value's are. Elsewhere it has no size, and the check
+	// takes words all zero for none.
+	recorded verifyMark
 	// same is the value's words, which the code that writes the binding
 	// compares with: no pointer, as the binding holds the value while they
 	// are read. Code that sets a global to undefined, to let go of what it
@@ -136,6 +141,7 @@ func (g *globalCells) vary(key Atom) {
 		g.cells[key] = brokenCell
 	}
 	c.valid, c.same = false, notSame
+	c.recorded.set(false)
 	if d := c.deps; d != nil {
 		c.deps = nil
 		g.r.jitDepsBreak(d, "global")
@@ -237,6 +243,7 @@ func globalConstant(o *Object, i int32, reads bool) *globalCell {
 		panic("a constant global's value has changed: " + g.r.atoms.name(p.key))
 	}
 	c.same = bitsOf(v)
+	c.recorded.set(true)
 	if reads {
 		c.value = v
 	}
@@ -307,7 +314,7 @@ func checkGlobalCells(o *Object) {
 		return
 	}
 	for key, c := range g.cells {
-		if c.varies() || !c.valid || c.same == (globalBits{}) {
+		if c.varies() || !c.valid || !c.recorded.on() && (verifyShapes || c.same == (globalBits{})) {
 			continue
 		}
 		if i := o.findOwn(key); i < 0 || bitsOf(o.vals()[i]) != c.same || !c.value.IsUndefined() && !o.vals()[i].sameBits(c.value) {

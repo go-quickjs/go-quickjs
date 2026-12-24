@@ -824,3 +824,47 @@ func TestJITGlobalCellsSameAddress(t *testing.T) {
 		t.Logf("%s: the address given out again: %d", way, reused)
 	}
 }
+
+// TestJITGlobalCellsCheckedAtZero has compiled code take two globals to be
+// constant, one holding +0, whose words are all zero, and one holding 1,
+// then changes each in the global object's table with nothing told, as a
+// write that missed globalWritten would: checkGlobalCells panics for both
+// in the verifier's build. It had taken a cell whose words were zero for
+// one that recorded none, and passed over a constant +0.
+func TestJITGlobalCellsCheckedAtZero(t *testing.T) {
+	t.Parallel()
+	if !verifyShapes {
+		t.Skip("the check is the verifier's build's (quickjs_verify)")
+	}
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	r.jitCallThreshold, r.jitICThreshold = 1, 1
+	r.jitStress = jitStressConfig{threshold: true}
+	if _, err := r.Run(compileForTest(t, "var Z = 0, O = 1\nfunction f(n) { let s = 0; for (let i = 0; i < n; i++) s += Z + O; return s }\nfor (let i = 0; i < 50; i++) f(100)")); err != nil {
+		t.Fatal(err)
+	}
+	if e := jitRegEntryForTest(r, "f"); e == nil || e.code == nil || len(e.code.Bindings()) < 2 {
+		t.Fatalf("f has no code that takes Z and O to be constant: %+v", e)
+	}
+	checkGlobalCells(r.global)
+	for _, name := range []string{"Z", "O"} {
+		i := r.global.findOwn(r.Intern(name))
+		if i < 0 {
+			t.Fatalf("no %s in the global object", name)
+		}
+		was := r.global.vals()[i]
+		r.global.vals()[i] = Int(5)
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s changed with nothing told: checkGlobalCells did not panic", name)
+				}
+			}()
+			checkGlobalCells(r.global)
+		}()
+		r.global.vals()[i] = was
+	}
+}
