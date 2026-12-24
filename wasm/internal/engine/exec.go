@@ -302,11 +302,12 @@ func invoke(ctx context.Context, fn *Function, args []Val, t *Trace) (results []
 		outer = fn.Inst.budget
 		outer.enter(x)
 	}
+	// What the call held is given back however it ends. The exec is used
+	// again only where the call returned, or its panic became an error: a
+	// panic that recovered lets through, or a runtime.Goexit, may have left
+	// Go's code anywhere.
+	ended := false
 	defer func() {
-		if r := recover(); r != nil {
-			err = recovered(x, r)
-			results = nil
-		}
 		if outer != nil {
 			outer.leave(x)
 		}
@@ -329,10 +330,20 @@ func invoke(ctx context.Context, fn *Function, args []Val, t *Trace) (results []
 		x.dropPools()
 		x.nc, x.nsp, x.rc, x.rsp = 0, 0, 0, 0
 		x.ctx = nil
-		execPool.Put(x)
+		if ended {
+			execPool.Put(x)
+		}
+	}()
+	defer func() {
+		if r := recover(); r != nil {
+			err = recovered(x, r)
+			results = nil
+			ended = true
+		}
 	}()
 	results = make([]Val, len(fn.Sig.Results))
 	x.callGeneric(fn, args, results)
+	ended = true
 	return results, nil
 }
 
