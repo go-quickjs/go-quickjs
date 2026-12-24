@@ -2,6 +2,7 @@ package vm
 
 import (
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -148,8 +149,58 @@ func testEntryOf(tb testing.TB) *testSwitchEntry {
 			break
 		}
 	}
-	tb.Cleanup(func() { testSwitches.CompareAndDelete(name, e) })
+	tb.Cleanup(func() {
+		testSwitches.CompareAndDelete(name, e)
+		dropCleanups(tb, len(e.runtimes))
+	})
 	return e
+}
+
+// dropCleanups has tb, which made n runtimes, let go of the functions given
+// its Cleanup since the one that calls this, all of which have run.
+// Package testing takes a function that has run off the end of tb's list
+// and leaves it in the list's memory, and a test that ran in parallel is
+// kept by its parent until every test beside it has ended: each runtime a
+// test closes in a Cleanup, as most here do, would stay with what it holds
+// to the end of the package's run. Functions that do nothing are put over
+// them, more than there can be for n runtimes: newTestRuntime gives three
+// for each, the helpers above it and the tests a few more.
+func dropCleanups(tb testing.TB, n int) {
+	for range 16 * (n + 1) {
+		tb.Cleanup(func() {})
+	}
+}
+
+// TestEndedTestLetsRuntimeGo pins that a runtime closed in a Cleanup of a
+// test that ran in parallel can be collected once that test has ended,
+// though its parent has not (dropCleanups).
+func TestEndedTestLetsRuntimeGo(t *testing.T) {
+	// Serial: forces collections to see the runtimes go.
+	var made []weak.Pointer[Runtime]
+	t.Cleanup(func() {
+		held := 0
+		for range 10 {
+			runtime.GC()
+			held = 0
+			for _, w := range made {
+				if w.Value() != nil {
+					held++
+				}
+			}
+			if held == 0 {
+				return
+			}
+		}
+		t.Errorf("%d of %d runtimes of a test that has ended are held", held, len(made))
+	})
+	t.Run("made", func(t *testing.T) {
+		t.Parallel()
+		for range 5 {
+			r := newTestRuntime(t, Config{})
+			t.Cleanup(r.Close)
+			made = append(made, weak.Make(r))
+		}
+	})
 }
 
 // setTestSwitch has the runtimes tb and its subtests make from now on
