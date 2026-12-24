@@ -749,6 +749,72 @@ func TestJITDropConcurrent(t *testing.T) {
 	}
 }
 
+// A function that finds no room for its native code counts its calls to the
+// threshold and no further, but for those of other threads under way as the
+// count got there: every instance's calls read the count, and none writes
+// it. The call past the threshold still asks for the compile.
+func TestJITHotCountStops(t *testing.T) {
+	t.Parallel()
+	const threads, calls, threshold = 8, 2000, 50
+	code := budgetCode(t, `(module (func (export "f") (param i32) (result i32)
+		(i32.add (i32.mul (local.get 0) (i32.const 3)) (i32.const 1))))`, NewJITBudget(1))
+	code.jit.Load().threshold = threshold
+	cd := code.get(0)
+	var wg sync.WaitGroup
+	errs := make(chan error, threads)
+	call := func(inst *Instance, n int) error {
+		ext, _ := inst.Export("f")
+		for i := range n {
+			if res, err := Invoke(context.Background(), ext.Func, []Val{{N: uint64(i)}}); err != nil || res[0].N != uint64(3*i+1) {
+				return fmt.Errorf("f(%d) = %v, %v, want %d", i, res, err, 3*i+1)
+			}
+		}
+		return nil
+	}
+	// One thread first: the count is exact, and the compile asked for at
+	// the first call past the threshold.
+	inst := instantiateCode(t, code)
+	for range threshold + 1 {
+		if cd.noRoom.Load() != 0 {
+			t.Fatalf("a compile was asked for after %d calls, want %d", cd.hot.Load(), threshold+1)
+		}
+		if err := call(inst, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if hot := cd.hot.Load(); cd.noRoom.Load() == 0 || hot != threshold+1 {
+		t.Fatalf("after %d calls: %d counted, a compile asked for: %v", threshold+1, hot, cd.noRoom.Load() != 0)
+	}
+	if err := call(inst, calls); err != nil {
+		t.Fatal(err)
+	}
+	if hot := cd.hot.Load(); hot != threshold+1 {
+		t.Errorf("%d calls counted in one thread, want %d", hot, threshold+1)
+	}
+	cd.hot.Store(0)
+	for range threads {
+		inst := instantiateCode(t, code)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := call(inst, calls); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if hot := cd.hot.Load(); hot <= threshold || hot > threshold+threads {
+		t.Errorf("%d calls counted by %d threads, want %d to %d", hot, threads, threshold+1, threshold+threads)
+	}
+	if cd.native.Load() != nil {
+		t.Error("the function has native code, which its budget has no room for")
+	}
+}
+
 // Codes sharing a budget make room in each other's code: a compile of one
 // drops the other's old code when its own has none to drop.
 func TestJITBudgetShared(t *testing.T) {

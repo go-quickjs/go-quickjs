@@ -61,8 +61,9 @@ refusal (`internal`), never a crash.
 
 A Code given a threshold above 0 (`EnableJIT(n)`, `WASM_JIT=N`) runs a
 function in the interpreter first, its body compiled at its first call and
-its frame the interpreter's: `run` counts its calls (`fnJIT.hot`) and past
-the threshold the baseline compiles it. The JIT's state of a function
+its frame the interpreter's: `run` counts its calls (`fnJIT.hot`), to the
+threshold and no further (`calledPast`), and past it the baseline compiles
+it. The JIT's state of a function
 (`fnJIT`) is shared by its records: building the body stores a new record,
 with the old one's frame and state, so that a record never changes once
 stored but for that state. Concurrent first calls make one record (a

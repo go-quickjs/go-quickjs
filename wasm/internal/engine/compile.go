@@ -127,7 +127,8 @@ type compiled struct {
 // fnJIT is the state of a function's native code, which its records share.
 type fnJIT struct {
 	// native is the function's native code, once compiled; hot counts its
-	// calls until then, and refused says the JIT will not compile it.
+	// calls until then, to the JIT's threshold (calledPast), and refused
+	// says the JIT will not compile it.
 	native  atomic.Pointer[nativeFn]
 	hot     atomic.Int32
 	refused atomic.Bool

@@ -643,7 +643,7 @@ func (cj *codeJIT) native(c *Code, idx uint32, cd *compiled) *nativeFn {
 		}
 		return nat
 	}
-	if cd.refused.Load() || cd.hot.Add(1) <= cj.threshold || cj.waitsForRoom(cd) {
+	if cd.refused.Load() || !cd.calledPast(cj.threshold) || cj.waitsForRoom(cd) {
 		return nil
 	}
 	nat := cj.compile(c, idx, cd)
@@ -652,6 +652,15 @@ func (cj *codeJIT) native(c *Code, idx uint32, cd *compiled) *nativeFn {
 		return nil
 	}
 	return nat
+}
+
+// calledPast counts a call of the function, which has no native code, and
+// reports whether it had threshold calls before it. Past them it counts no
+// more: a function that stays without native code is called by every
+// instance of its module, and each count would take the line the function's
+// state is on from the others' threads.
+func (f *fnJIT) calledPast(threshold int32) bool {
+	return f.hot.Load() > threshold || f.hot.Add(1) > threshold
 }
 
 func (cj *codeJIT) compile(c *Code, idx uint32, cd *compiled) (nat *nativeFn) {
