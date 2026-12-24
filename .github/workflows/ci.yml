@@ -106,7 +106,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -151,14 +151,16 @@ jobs:
       # and puts in the step's summary the ten slowest tests and the peak
       # memory of the command's processes (on Linux and macOS, as
       # /usr/bin/time gives it), so that where a job's time and memory go
-      # shows without its log read through.
+      # shows without its log read through. macOS's runners differ in
+      # speed by more than half: the step takes 20 to 30 minutes there, and
+      # more on the slowest, which its limit leaves room for.
       - name: Run the VM's tests, compiling in the background
         shell: bash
         env:
           CGO_ENABLED: "0"
           QUICKJS_REQUIRE_JIT: "1"
           QJS_JIT_STRESS: threshold,budget=3,deopt=7,background=3
-        run: go run ./internal/cmd/testslow -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 30m ./internal/vm .
+        run: go run ./internal/cmd/testslow -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm .
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
