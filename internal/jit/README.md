@@ -7255,7 +7255,12 @@ handed them on (`jitRegInlineArgs`). A callee that would leave native code
 at a call it has never made -- one its own code leaves to Go and has not
 been seen to make in runs enough to tell, or one whose result it throws --
 is inlined all the same, the call an exit (`InlineExit`, of the calls Go
-made for its code by register pc, `regCallsMade`).
+made for its code by register pc, `regCallsMade`). A call is made whichever
+way Go makes it: at an exit of the callee's own code, by a call of Go, with
+a frame or without one (`jitPlainMade`), and at the exit in the inlined
+frame, so that the caller compiled again to go on after that exit calls the
+callee natively, and is not compiled again at its next site of it. One whose
+result is thrown stays an exit when an inlined callee makes it.
 
 **Its exits.** An exit inside an inlined callee writes the caller's state at
 the call -- a host exit there -- and the callee's window past the caller's

@@ -87,7 +87,11 @@ func (r *Runtime) jitGoCallPlain(ctx *abi.Context) bool {
 		return r.jitForwardPlain(ctx)
 	case abi.GoCallNew:
 		// new TypedArray(length) (jitNewPlain), made without a frame.
-		return r.jitNewPlain(ctx)
+		if !r.jitNewPlain(ctx) {
+			return false
+		}
+		r.jitLeafSeen(ctx)
+		return true
 	case 0, abi.GoCallMethod:
 		at := 0
 		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
@@ -540,15 +544,54 @@ func (r *Runtime) jitLeafCall(ctx *abi.Context) bool {
 	return true
 }
 
-// jitLeafSeen marks a call of a leaf jitGoCallPlain has just made seen
-// (abi.GoCallState's LeafSeen): register code learns its calls' leaves
-// from its sites' caches (jitRegFeedback's Leaf), not at its calls of Go.
+// jitLeafSeen marks a call jitGoCallPlain has just made, a function's own
+// code's, seen (abi.GoCallState's LeafSeen), and, the first time, made
+// (jitPlainMade). Register code learns its calls' leaves from its sites'
+// caches (jitRegFeedback's Leaf), not at its calls of Go.
 func (r *Runtime) jitLeafSeen(ctx *abi.Context) {
 	if ctx.GoLast == 0 {
 		return
 	}
 	st := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&ctx.GoLast)))
-	st.LeafSeen = true
+	if !st.LeafSeen {
+		st.LeafSeen = true
+		r.jitPlainMade(ctx, st)
+	}
+}
+
+// jitPlainMade marks the call of Go st describes, made without a frame by
+// the code of ctx's run or of a native callee of it, a call its function's
+// code has made (jitEntry's regCallMade), as the learning at a call Go makes
+// with one does (jitRegCallSeen): no more one seldom made, which native code
+// leaves to an exit where it inlines the function (InlineExit). Unmarked,
+// hasOwn.call(options, key), made so at every call of a function its caller
+// inlined at 19 sites, left native code at each of them, and the caller was
+// compiled again at each to go on after it.
+func (r *Runtime) jitPlainMade(ctx *abi.Context, st *abi.GoCallState) {
+	s, idx := r.jit, int(jitLevelOf(ctx).Index())
+	if st.Inline != 0 || !st.SetsPC || idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
+		return
+	}
+	if jitLevelOf(ctx).Live() != 0 {
+		// Go's view of a native callee's level (jitTopView): its code is
+		// the one it names. regRuns has no run of its own at its index.
+		if r.jitRegRootOf(idx) >= 0 {
+			if e := r.jitRegCodeNamed(ctx); e != nil && e.life != nil {
+				e.life.regCallMade(len(e.rc.Code), int(st.PC))
+			}
+		}
+		return
+	}
+	if r.jitRegCodeIn(ctx, idx) && r.jitRunOwnTop(ctx, idx) {
+		if run := &s.regRuns[idx]; run.e != nil {
+			r.jitRegLearnedFor(run.f, run.e).regCallMade(len(run.c.rc.Code), int(st.PC))
+		}
+		return
+	}
+	var l jitRegLevel
+	if _, _, ok := r.jitRegRunTop(ctx, idx, &l); ok && l.e.life != nil {
+		l.e.life.regCallMade(len(l.c.rc.Code), int(st.PC))
+	}
 }
 
 // jitPlainRead makes in, a megamorphic site's read of obj Go makes inside

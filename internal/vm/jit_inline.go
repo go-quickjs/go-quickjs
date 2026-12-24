@@ -558,6 +558,14 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		if !ran {
 			break
 		}
+		if at := regAt(c.code, pc); jitRegCallExits(c.rc, pc, at) {
+			// Made: no more a call seldom made (InlineExit), as at the
+			// callee's own exit (jitRegCallSeenOf). Unmarked, the first
+			// invocation of a caller to reach it at n sites was compiled
+			// again at each to go on after it, each time with an exit at
+			// every other.
+			l.regCallMade(len(c.rc.Code), pc)
+		}
 		if seen.write && err == nil {
 			r.jitRegWriteSeen(f, c, owner, pc, seen)
 		}

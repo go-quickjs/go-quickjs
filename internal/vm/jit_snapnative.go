@@ -648,8 +648,7 @@ func (d *jitNativeData) inlineExit(pc int) bool {
 	case bytecode.RThrow, bytecode.RThrowRef:
 		return true
 	case bytecode.RCallW, bytecode.RCallMW, bytecode.RNewW:
-		next := rpc + 1
-		if next < len(d.rc.Code) && d.rc.Code[next].Op() == bytecode.RThrow && d.rc.Code[next].A() == w.B() {
+		if !jitRegCallExits(d.rc, rpc, w) {
 			// What it makes is thrown: as seldom as the throw, unless its
 			// own code has been seen to make it, a throw taken often.
 			return !made
@@ -658,6 +657,20 @@ func (d *jitNativeData) inlineExit(pc int) bool {
 		// seen to make in runs enough to tell (jitRegCodeRan), as V8's
 		// code deoptimizes at a call that has no feedback.
 		return d.learned && !made && slices.Contains(d.hostsLeft, int32(rpc)) && d.codeRan
+	}
+	return false
+}
+
+// jitRegCallExits reports whether w, at register pc rpc of rc, is a call or
+// a construction that code inlining its function leaves to an exit only
+// while the function has not been seen to make it (InlineExit): not one
+// whose result the next instruction throws, which goes on being left to
+// one however often an inlined callee left there.
+func jitRegCallExits(rc *bytecode.RegCode, rpc int, w bytecode.RInstr) bool {
+	switch jitRegCallOp(w.Op()) {
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RNewW:
+		next := rpc + 1
+		return next >= len(rc.Code) || rc.Code[next].Op() != bytecode.RThrow || rc.Code[next].A() != w.B()
 	}
 	return false
 }
