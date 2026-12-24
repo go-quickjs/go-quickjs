@@ -3,7 +3,9 @@ package vm_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
@@ -437,4 +439,162 @@ func TestHostStackOverflow(t *testing.T) {
 			t.Errorf("%s: marked %v, want %v", tc.src, got, tc.want)
 		}
 	}
+}
+
+// TestHostKeysAreHidden checks that nothing that lists an object's
+// properties shows the key a host's data is under, nor the one the global
+// object keeps the host's module compiler under: each object lists what one
+// of its kind without the data does, to script, to structured clone and to
+// a debugger. And a property of a script's own that is spelled as the key's
+// name is prints is another property.
+func TestHostKeysAreHidden(t *testing.T) {
+	t.Parallel()
+	const list = `(o => {
+		const show = k => typeof k === "symbol" ? k.toString() : k;
+		const seen = [];
+		for (const k in o) seen.push(k);
+		return JSON.stringify([
+			Reflect.ownKeys(o).map(show), Object.getOwnPropertyNames(o), Object.getOwnPropertySymbols(o).map(show),
+			Object.keys(o), Object.entries(o).length, Object.values(o).length, seen,
+			Reflect.ownKeys(Object.getOwnPropertyDescriptors(o)).map(show),
+			Reflect.ownKeys(Object.assign({}, o)).map(show), Reflect.ownKeys({...o}).map(show),
+			Reflect.ownKeys((({...rest}) => rest)(o)).map(show), Reflect.ownKeys(new Proxy(o, {})).map(show),
+			o === globalThis ? "" : JSON.stringify(o) ?? "none",
+			["[[HostSlot]]", "[[HostModuleCompiler]]"].map(k => [k in o, Object.hasOwn(o, k), typeof o[k]]),
+		]);
+	})`
+	const own = `(o => {
+		const out = [];
+		for (const k of ["[[HostSlot]]", "[[HostModuleCompiler]]"]) {
+			o[k] = 1;
+			out.push(o[k], Object.keys(o).includes(k), delete o[k], k in o);
+		}
+		return out.join();
+	})`
+	rt, r := hostRuntime(t)
+	call := func(f string, o vm.Value) string {
+		t.Helper()
+		setGlobal(r, "subject", o)
+		return hostEval(t, rt, f+"(subject)")
+	}
+	debug := func(o vm.Value) string {
+		props, internal := r.DebugProperties(o.Object())
+		var b strings.Builder
+		for _, p := range props {
+			fmt.Fprintf(&b, "%s ", p.Name)
+		}
+		for _, p := range internal {
+			fmt.Fprintf(&b, "%s ", p.Name)
+		}
+		return b.String()
+	}
+	const want = "1,true,true,false,1,true,true,false"
+	for _, src := range []string{
+		`({})`, `({b: 1, a: 2, [Symbol("s")]: 3})`, `[1, 2, 3]`, `new Error("x")`, `new Date(5)`,
+		`(function f(a) {})`, `(class C { static x = 1 })`, `new Uint8Array(2)`, `Object("ab")`, `new Map([[1, 2]])`,
+	} {
+		bare, err := rt.Eval(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := rt.Eval(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, h := hostaccess.Unwrap(bare), hostaccess.Unwrap(held)
+		vm.HostSetSlot(r, h.Object(), 7)
+		if got, want := call(list, h), call(list, b); got != want {
+			t.Errorf("%s with a slot lists\n%s\nwant\n%s", src, got, want)
+		}
+		if got, want := debug(h), debug(b); got != want {
+			t.Errorf("%s with a slot shows a debugger %q, want %q", src, got, want)
+		}
+		if s, err := r.Serialize(h, nil, nil); err == nil {
+			c, err := r.Deserialize(s, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := call(list, c), call(list, b); !strings.Contains(src, "Symbol") && !strings.Contains(src, "Error") && got != want {
+				t.Errorf("%s cloned lists\n%s\nwant\n%s", src, got, want)
+			}
+			if vm.HostSlot(r, c) != nil {
+				t.Errorf("%s cloned has the slot", src)
+			}
+		}
+		if got := call(own, h); got != want {
+			t.Errorf("%s: a script's own properties of the names: %s, want %s", src, got, want)
+		}
+		if vm.HostSlot(r, h) != 7 {
+			t.Errorf("%s: the slot holds %v", src, vm.HostSlot(r, h))
+		}
+	}
+	global := vm.Obj(r.Global())
+	setGlobal(r, "subject", global)
+	script, debugger := call(list, global), debug(global)
+	asked := 0
+	vm.HostSetModuleCompiler(r, func(name, source string) (*vm.Module, bool, error) {
+		asked++
+		return nil, false, nil
+	})
+	vm.HostSetSlot(r, r.Global(), 7)
+	if got := call(list, global); got != script {
+		t.Errorf("the global object lists\n%s\nwant\n%s", got, script)
+	}
+	if got := debug(global); got != debugger {
+		t.Errorf("the global object shows a debugger %q, want %q", got, debugger)
+	}
+	if got := call(own, global); got != want {
+		t.Errorf("a script's own globals of the names: %s, want %s", got, want)
+	}
+	rt.SetModuleLoader(func(specifier, _ string) (string, string, error) { return `export default 1`, specifier, nil })
+	if _, err := rt.EvalModule("main", `import "x"`); err != nil || asked == 0 {
+		t.Errorf("the module compiler was asked %d times, %v", asked, err)
+	}
+}
+
+// TestHostKeysInManyRuntimes checks that a host's data is under a key of
+// its own in every runtime, whatever names each has met before and however
+// many attach their first at once: the names of a runtime's script keep
+// their values, and the data is found. Under the race detector it fails if
+// runtimes share a key one of them writes, where no test run before it in
+// the process has a runtime attach data.
+func TestHostKeysInManyRuntimes(t *testing.T) {
+	t.Parallel()
+	const runtimes = 8
+	var wg, ready sync.WaitGroup
+	ready.Add(runtimes)
+	for k := range runtimes {
+		wg.Go(func() {
+			rt := quickjs.New()
+			defer rt.Close()
+			r := hostaccess.VM(rt)
+			_, err := rt.Eval(fmt.Sprintf(`for (let i = 0; i < %d; i++) globalThis["own" + i] = i`, 5*k))
+			o := r.NewPlainObject()
+			ready.Done()
+			ready.Wait()
+			vm.HostSetSlot(r, o, k)
+			asked := 0
+			vm.HostSetModuleCompiler(r, func(name, source string) (*vm.Module, bool, error) {
+				asked++
+				return nil, false, nil
+			})
+			vm.HostSetSlot(r, r.Global(), -k)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			v, err := rt.Eval(`Object.entries(globalThis).filter(([k, v]) => k === "own" + v).length`)
+			if err != nil || v.String() != fmt.Sprint(5*k) {
+				t.Errorf("runtime %d: %v of its script's %d globals are left, %v", k, v, 5*k, err)
+			}
+			if a, b := vm.HostSlot(r, vm.Obj(o)), vm.HostSlot(r, vm.Obj(r.Global())); a != k || b != -k {
+				t.Errorf("runtime %d finds the data %v and %v", k, a, b)
+			}
+			rt.SetModuleLoader(func(specifier, _ string) (string, string, error) { return `export default 1`, specifier, nil })
+			if _, err := rt.EvalModule("main", `import "x"`); err != nil || asked == 0 {
+				t.Errorf("runtime %d: the module compiler was asked %d times, %v", k, asked, err)
+			}
+		})
+	}
+	wg.Wait()
 }

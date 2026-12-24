@@ -94,6 +94,13 @@ const (
 	// the one an ordinary object keeps the record of its index keys under
 	// (ordelems.go, objElemRecord).
 	atomElemsSlot
+	// atomHostSlot is, as atomWeakMapRefs, a private key no name maps to:
+	// the one an object keeps the data HostSetSlot attached under.
+	atomHostSlot
+	// atomHostModuleCompiler is, as atomWeakMapRefs, a private key no name
+	// maps to: the one the global object keeps the host's module compiler
+	// under (HostSetModuleCompiler).
+	atomHostModuleCompiler
 	atomStaticAtomCount
 )
 
@@ -106,13 +113,15 @@ var staticAtomNames = [...]string{
 	"message", "stack", "__proto__", "next", "done", "return", "throw", "raw",
 	"index", "input", "groups", "lastIndex", "source", "flags", "global",
 	"toJSON", "then", "default", "exec", "[[WeakMapRefs]]", "[[CloneBrand]]",
-	"[[Prototype]]", "[[Elements]]",
+	"[[Prototype]]", "[[Elements]]", "[[HostSlot]]", "[[HostModuleCompiler]]",
 }
 
 // hiddenAtom reports whether a is one of the static atoms no name maps to,
-// the keys of the VM's own private properties.
+// the keys of the VM's own private properties: the last ones, from
+// atomWeakMapRefs on. Such a key is one number in every runtime's table,
+// which a symbol held in a package variable is not: its atom is a runtime's.
 func hiddenAtom(a Atom) bool {
-	return a == atomWeakMapRefs || a == atomCloneBrand || a == atomProtoSlot || a == atomElemsSlot
+	return a >= atomWeakMapRefs && a < atomStaticAtomCount
 }
 
 // atomEntry is one interned key: either a string or a symbol.

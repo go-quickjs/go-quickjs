@@ -82,10 +82,6 @@ var (
 	hostModuleSource func(r *Runtime, m *Module) (Value, error)
 )
 
-// hostModuleCompilerSymbol is the key the global object keeps the host's
-// module compiler under, where script cannot reach it.
-var hostModuleCompilerSymbol = NewSymbol("host module compiler", true)
-
 // moduleSourceBinding is the binding a host's module keeps its module source
 // in: a name no identifier can be, as the compiler's own are.
 const moduleSourceBinding = "*source*"
@@ -94,10 +90,10 @@ func init() {
 	HostSetModuleCompiler = func(r *Runtime, compile func(name, source string) (*Module, bool, error)) {
 		holder := newObjectExt(nil, ClassObject, 0)
 		holder.setData(compile)
-		r.global.setOwnRaw(r.atoms.internSymbol(hostModuleCompilerSymbol), Obj(holder), propPrivate)
+		r.global.setOwnRaw(atomHostModuleCompiler, Obj(holder), propPrivate)
 	}
 	hostCompileModule = func(r *Runtime, name, source string) (*Module, error) {
-		p := r.global.getOwn(r.atoms.internSymbol(hostModuleCompilerSymbol))
+		p := r.global.getOwn(atomHostModuleCompiler)
 		if p.ok() && p.flags()&propPrivate != 0 && p.value().IsObject() {
 			if compile, ok := p.value().Object().dataOf().(func(string, string) (*Module, bool, error)); ok {
 				var m *Module

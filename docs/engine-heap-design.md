@@ -2644,11 +2644,8 @@ by themselves, so the program does not list them:
 
 ### Package variables
 
-Four hold objects of every runtime at once:
-`emptyString` ([string.go](../internal/vm/string.go#L91)), `hostSlotSymbol`
-([host_hooks.go](../internal/vm/host_hooks.go#L197)),
-`hostModuleCompilerSymbol`
-([host_hooks_modules.go](../internal/vm/host_hooks_modules.go#L87)) and
+Two hold objects of every runtime at once:
+`emptyString` ([string.go](../internal/vm/string.go#L91)) and
 `absentHolder` ([vm_shape.go](../internal/vm/vm_shape.go#L349)). They become
 constants in the [immortal pages](#immortal-pages).
 `Undefined`, `Null`, `True`, `False`, `uninitialized`, `deletedKey`,

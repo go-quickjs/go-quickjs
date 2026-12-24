@@ -193,9 +193,6 @@ var meterData func(m *memoryMeter, d any)
 // one a script makes with the same message, without running script.
 type HostStackOverflow struct{}
 
-// hostSlotSymbol is the key of the data HostSetSlot attaches.
-var hostSlotSymbol = NewSymbol("host slot", true)
-
 func init() {
 	HostSetCanBlock = func(r *Runtime, canBlock bool) { r.cannotBlock = !canBlock }
 	HostConstructor = func(r *Runtime, name string, length int, proto *Object, fn NativeFunc) *Object {
@@ -307,13 +304,13 @@ func init() {
 		}
 		holder := newObjectExt(nil, ClassObject, objExtensible)
 		holder.setData(data)
-		o.setOwnRaw(r.atoms.internSymbol(hostSlotSymbol), Obj(holder), propPrivate)
+		o.setOwnRaw(atomHostSlot, Obj(holder), propPrivate)
 	}
 	HostSlot = func(r *Runtime, v Value) any {
 		if !v.IsObject() {
 			return nil
 		}
-		p := v.Object().getOwn(r.atoms.internSymbol(hostSlotSymbol))
+		p := v.Object().getOwn(atomHostSlot)
 		if p.ok() && p.flags()&propPrivate != 0 && p.value().IsObject() {
 			return p.value().Object().dataOf()
 		}
