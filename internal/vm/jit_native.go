@@ -6022,25 +6022,31 @@ func (r *Runtime) jitRegIterMade(ctx *abi.Context, idx int, run jitRegRun, rpc i
 // register pc rpc of c that Go made for native code (jitRegGoCall) with v
 // or err as its answer, as rhCallW finishes one: its value to its register,
 // its exception to the frame's handlers (regCatch). It reports as regWhole
-// does.
+// does. Each operation whose call may be pending is named in its switch, by
+// the register its value goes to (TestJITFinishCallOps).
 func (r *Runtime) regFinishCall(f *frame, c *regCode, wb, rpc int, v Value, err error) (next int, ok bool, _ error) {
 	w := regAt(c.code, rpc)
 	k := regKept{pc: rpc + 1}
 	if err == nil {
 		dest := int(w.B())
 		switch w.Op() {
+		case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW, bytecode.RCallSpread, bytecode.RLit:
+			// R[B]'s: a call's, whose R[A] is its window. regexp_lit's
+			// is its method's call's.
 		case bytecode.RInstanceOf, bytecode.RInstanceOfNext, bytecode.RTypeof, bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RApplyArgs,
-			bytecode.RIterStep, bytecode.RIterRest:
+			bytecode.RGetIndex, bytecode.RIterStep, bytecode.RIterRest:
 			// R[A]'s: a getter's, called for get_prop (an accessor
-			// inlined, jitRegInlined), as typeof's and instanceof's, and a
-			// destructuring's step's and rest's (jitRegIterMade).
+			// inlined, jitRegInlined) or for get_index by the key its
+			// site met (jitKeyedAccessorSeen), whose R[B] is the object it
+			// read; typeof's and instanceof's; and a destructuring's
+			// step's and rest's (jitRegIterMade).
 			dest = int(w.A())
 		case bytecode.RGetMethodW:
 			// R[A]'s, and the receiver to R[A+1], as get_method_w puts
 			// them.
 			dest = int(w.A())
 			r.stack[wb+dest+1] = r.stack[wb+int(w.B())]
-		case bytecode.RSetProp:
+		case bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI:
 			// A setter's result, dropped.
 			return k.pc, true, nil
 		case bytecode.RIterNext:
@@ -6062,6 +6068,10 @@ func (r *Runtime) regFinishCall(f *frame, c *regCode, wb, rpc int, v Value, err 
 			dest = int(w.A())
 			if f.cl.fn.Kind == bytecode.KindDerivedConstructor {
 				r.stack[wb+1] = v
+			}
+		default:
+			if verifyShapes {
+				panic(fmt.Sprintf("vm: %v's pending answer has no register", w.Op()))
 			}
 		}
 		r.stack[wb+dest] = v
