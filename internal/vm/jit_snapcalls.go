@@ -435,8 +435,10 @@ func (d *jitCallsData) intrinsic(pc int, k *jitFeedback) (ssa.Intrinsic, bool) {
 		k.holders = append(k.holders, o)
 		return in, true
 	}
-	if d.r != nil && n == 0 && o == d.realm.randomFn && d.random == nil {
-		// Made now, as the live question makes it.
+	if d.r != nil && n == 0 && o == d.realm.randomFn && d.random == nil && !d.r.hostRandom() {
+		// Made now, as the live question makes it. Not of a host's source,
+		// whose numbers no native code draws (hostRandom): the call is the
+		// built-in's.
 		d.random = d.r.mathRandom()
 	}
 	return d.realm.mathIntrinsic(o, n, plain, d.random, k)
@@ -457,7 +459,7 @@ func (c *jitRealmCallees) mathIntrinsic(o *Object, n int, plain bool, random *ma
 		if o != c.randomFn || random == nil {
 			return ssa.Intrinsic{}, false
 		}
-		in.Op, in.Random = ssa.OpRandomF64, uintptr(unsafe.Pointer(random))
+		in.Op, in.Random, in.Valid = ssa.OpRandomF64, uintptr(unsafe.Pointer(random)), unsafe.Pointer(&random.cell)
 	case o == c.powFn && n == 2:
 		in.Op = ssa.OpPowF64
 	case o == c.atan2Fn && n == 2:

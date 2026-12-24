@@ -1,6 +1,9 @@
 package vm
 
-import "math"
+import (
+	"math"
+	"time"
+)
 
 // Leaves: built-ins the interpreter and native code call without a frame,
 // where they call nothing and cannot throw (elemOp past elemRandom), as V8's
@@ -224,7 +227,13 @@ func init() {
 		return Bool(arg(args, 0).Truthy()), true
 	}
 	leafOps[elemDateNow] = func(r *Runtime, _ Value, _ []Value, _ bool) (Value, bool) {
-		return Float(r.now()), true
+		if r.clock != nil {
+			// A host's clock, whose Go may run script: the built-in's call
+			// (hostRandom). The machine's otherwise, as now reads it, the
+			// leaf asking nothing more than now did.
+			return Undefined, false
+		}
+		return Float(float64(time.Now().UnixMilli())), true
 	}
 	leafOps[elemStringOf] = func(r *Runtime, _ Value, args []Value, _ bool) (Value, bool) {
 		// As String called converts it, of a primitive: a symbol its

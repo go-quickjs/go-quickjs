@@ -353,3 +353,10 @@ func (*Runtime) jitCountHeld(*propCache, *jitHeld) {}
 // (fillCache, fillKeyed).
 func (*Runtime) jitFillCache(c *propCache, n propCache, jit bool) { c.refill(n, jit) }
 func (*Runtime) jitFillKeyed(c *propCache, n propCache)           { c.refillKeyed(n) }
+
+// randomCell is nothing without the JIT: no code draws from Math.random's
+// cache itself.
+type randomCell struct{}
+
+// jitRandomSourced has no code to invalidate without the JIT.
+func jitRandomSourced(*mathRandom) {}

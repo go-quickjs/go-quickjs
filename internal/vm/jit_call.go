@@ -1298,6 +1298,14 @@ func jitRegGenericSeen(l *jitEntry, rpc int, o *Object) bool {
 	return true
 }
 
+// leafOfHost reports whether the leaf of op reaches a function of the
+// host's -- Date.now a clock (SetClock), Math.random a random source
+// (hostRandom) -- which may run script: refused at every call while it is
+// installed, the call is the built-in's.
+func (r *Runtime) leafOfHost(op uint8) bool {
+	return op == elemDateNow && r.clock != nil || op == elemRandom && r.hostRandom()
+}
+
 // jitRegLeafMissed learns in l, at an exit at register pc rpc of c, f's
 // window at wb holding the state at the instruction's start, that the call
 // there, compiled as the call of the leaf its site's cache held (Leaf, a
@@ -1335,15 +1343,16 @@ func (r *Runtime) jitRegLeafMissed(f *frame, c *regCode, l *jitEntry, wb, rpc in
 	if fd == nil || fd.native == nil || fd.bound {
 		return false
 	}
-	if e.callee == o && (r.meter == nil || fd.elemOp < elemNativeFirst) {
+	if e.callee == o && (r.meter == nil || fd.elemOp < elemNativeFirst) && !r.leafOfHost(fd.elemOp) {
 		// The leaf's own built-in, which refused for a reason of this
 		// call's alone.
 		return false
 	}
 	// Another built-in -- or the leaf's own, which a runtime with a memory
-	// meter has refuse at every call (jitLeafOf): a metered runtime's loop
-	// calling x.toUpperCase() left native code at each call, the rest of
-	// each turn the interpreter's (TestJITMeteredLeafGoesToGo).
+	// meter has refuse at every call (jitLeafOf), or a host's clock or
+	// random source (leafOfHost): a metered runtime's loop calling
+	// x.toUpperCase() left native code at each call, the rest of each turn
+	// the interpreter's (TestJITMeteredLeafGoesToGo).
 	l.leafMissed = append(l.leafMissed, int32(rpc))
 	return true
 }

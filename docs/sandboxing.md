@@ -100,7 +100,11 @@ rt.SetTimeZone(time.UTC)   // and the zone its local-time methods use
 
 `Math.random` draws from a generator of the runtime's own, seeded from the
 process's source; `rt.SetRandomSource(src)` gives it a `math/rand/v2`
-source of the host's instead, one number drawn from it at each call.
+source of the host's instead, one number drawn from it at each call. The
+host's source, like a clock it installs (`rt.SetClock`), may call into the
+runtime and run script: `Math.random` and `Date.now` are then ordinary calls
+of the built-ins, after which compiled code reads what that script may have
+written.
 `quickjs.WithRandomSeed(n)` makes the sequence the same on every run, and
 node's for the same seed (`node --random-seed=n`); the command-line
 equivalent is `--random-seed=n`.

@@ -18,6 +18,17 @@ func (r *Runtime) collectionOp(op uint8, this Value, args []Value, mayStore bool
 			r.pureRefused = true
 			return Undefined, false
 		}
+		if m := r.rnd; m != nil && m.count > 0 {
+			// The cache's next, as random takes it: a host's source leaves
+			// it empty (refillRandom takes one number at a time).
+			m.count--
+			return Float(m.numbers[m.count]), true
+		}
+		if r.hostRandom() {
+			// A host's source, whose Go may run script: the built-in's
+			// call.
+			return Undefined, false
+		}
 		return Float(r.random()), true
 	}
 	if op > elemRandom {

@@ -3169,7 +3169,20 @@ type mathRandom struct {
 	s0, s1  uint64
 	numbers [mathRandomCache]float64
 	source  *rand.Rand
+	// cell is the validity of the code that takes its numbers from the
+	// cache itself (ssa.OpRandomF64, Intrinsic's Valid): a host's source,
+	// whose Go may run script, ends it (jitRandomSourced), the code
+	// compiled again to call the built-in.
+	cell randomCell
 }
+
+// hostRandom reports whether Math.random draws from a source of the host's
+// (SetRandomSource), whose Go may call into the runtime and run script, as
+// a host's clock may (SetClock): then no leaf draws a number -- the
+// interpreter's, native code's (ssa.GoRandom) -- and the call is the
+// built-in's, with a frame, after which compiled code reads what the
+// script may have written again.
+func (r *Runtime) hostRandom() bool { return r.rnd != nil && r.rnd.source != nil }
 
 // random returns a pseudo-random number in [0, 1): the next in the cache,
 // filled again when it is empty.
@@ -3224,6 +3237,7 @@ func (r *Runtime) mathRandom() *mathRandom {
 		for m.s0 == 0 && m.s1 == 0 {
 			m.s0, m.s1 = rand.Uint64(), rand.Uint64()
 		}
+		jitRandomSourced(m)
 		r.rnd = m
 	}
 	return r.rnd
@@ -3235,7 +3249,9 @@ func (r *Runtime) mathRandom() *mathRandom {
 // and of its complement, which are never both zero. Its cache starts
 // empty, so that the first number is the first the state makes.
 func (r *Runtime) seedRandom(seed uint64) {
-	r.rnd = &mathRandom{s0: murmurMix(seed), s1: murmurMix(^seed)}
+	m := &mathRandom{s0: murmurMix(seed), s1: murmurMix(^seed)}
+	jitRandomSourced(m)
+	r.rnd = m
 }
 
 // murmurMix is MurmurHash3's 64-bit finalizer, V8's
@@ -3262,6 +3278,7 @@ func (r *Runtime) SetRandomSource(src rand.Source) {
 	} else {
 		m.source = rand.New(src)
 	}
+	jitRandomSourced(m)
 }
 
 // initArrayExtras defines the array methods that take a relative index or are

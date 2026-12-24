@@ -73,6 +73,11 @@ type Intrinsic struct {
 	// the code takes its numbers from (Encoding's RandomCount and
 	// RandomNumbers).
 	Random uintptr
+	// Valid, for OpRandomF64, is the VM's cell of the cache's validity,
+	// which a host's random source ends: the code depends on it (Func's
+	// Bindings), compiled again once the numbers are no longer the
+	// cache's alone to draw.
+	Valid unsafe.Pointer
 	// Plain marks a call that is no method's, of no receiver: BigInt(x)'s
 	// (OpBigOfF64), or one of Math's functions kept in a binding, P(x) of
 	// P = Math.clz32. BigInt.asUintN(n, x) and asIntN's are OpZextW's and
@@ -9807,6 +9812,9 @@ func (b *builder) intrinsicCall(blk *Block, pc int, k Intrinsic, gd *guarder, bo
 	case OpRandomF64:
 		r = b.f.newValue(blk, OpRandomF64, Float64)
 		r.Const = ir.Value{Bits: uint64(k.Random)}
+		if k.Valid != nil && !slices.Contains(b.f.Bindings, k.Valid) {
+			b.f.Bindings = append(b.f.Bindings, k.Valid)
+		}
 	default:
 		r = b.f.newValue(blk, k.Op, Float64, xs[0])
 	}

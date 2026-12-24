@@ -315,3 +315,28 @@ func checkGlobalCells(o *Object) {
 		}
 	}
 }
+
+// randomCell is Math.random's cache's validity (mathRandom's cell), a cell
+// of the kind a constant global's is, which the code that draws numbers
+// from the cache itself depends on (ssa.Intrinsic's Valid, Func's Bindings).
+type randomCell = globalCell
+
+// jitRandomSourced has the validity of m, Math.random's cache, follow its
+// source: a host's ends it, invalidating the code that draws from the cache
+// itself, which the host's Go, run from native code's refill (ssa.GoRandom),
+// may have run script under; without one, code compiled from then on draws
+// from the cache again.
+func jitRandomSourced(m *mathRandom) {
+	if m.source == nil {
+		if !m.cell.valid {
+			m.cell = globalCell{protoCell: protoCell{valid: true}, value: Undefined}
+		}
+		return
+	}
+	if m.cell.valid {
+		m.cell.valid = false
+		if d := m.cell.deps; d != nil {
+			d.r.jitDepsBreak(d, "random source")
+		}
+	}
+}

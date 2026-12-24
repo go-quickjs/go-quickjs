@@ -2447,6 +2447,9 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r.jitTest.topCheck == nil && r.jitTest.goCallWork == nil && (r.jitTest.noForcedViews || r.jitTest.walkCheck == nil) {
 		switch op {
 		case ssa.GoRandom:
+			if verifyShapes && r.hostRandom() {
+				panic("vm: native code draws Math.random's numbers from a host's source (jitRandomSourced)")
+			}
 			ctx.GoArgs[0].Num = math.Float64bits(r.random())
 			return true
 		case ssa.GoPow, ssa.GoMath, ssa.GoAtan2, ssa.GoHypot, ssa.GoMod:
@@ -3019,7 +3022,11 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		return true
 	case ssa.GoRandom:
 		// Math.random's cache, found empty: filled again, its next number
-		// the result.
+		// the result -- never from a host's source, which invalidates the
+		// code that draws from the cache (jitRandomSourced).
+		if verifyShapes && r.hostRandom() {
+			panic("vm: native code draws Math.random's numbers from a host's source (jitRandomSourced)")
+		}
 		ctx.GoArgs[0].Num = math.Float64bits(r.random())
 		return true
 	case ssa.GoPow, ssa.GoMath, ssa.GoAtan2, ssa.GoHypot, ssa.GoMod:
