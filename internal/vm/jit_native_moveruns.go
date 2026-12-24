@@ -3,7 +3,9 @@
 package vm
 
 import (
+	"bytes"
 	"strconv"
+	"sync"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -26,8 +28,17 @@ type jitMovedRun struct {
 	ctx   *abi.Context
 }
 
-// jitMovePoison is the byte the words of a context moved aside hold.
-const jitMovePoison = 0xa5
+// jitMovePoison is what the words without pointers of a context moved aside
+// hold, for the longest run of them (jitContextLayout): written and compared
+// as blocks, since each run Go begins past another, and that run's end, goes
+// over all of them.
+var jitMovePoison = sync.OnceValue(func() []byte {
+	n := uintptr(0)
+	for _, b := range jitContextLayout.bytes {
+		n = max(n, b[1])
+	}
+	return bytes.Repeat([]byte{0xa5}, int(n))
+})
 
 // jitMoveRuns moves aside the contexts of the runs under way below slot
 // idx, where Go begins a run (jitRegStretchBegin), for the tests' runtimes
@@ -92,12 +103,9 @@ func (r *Runtime) jitMoveBack(idx int) {
 // jitMovePoisonCtx poisons c, a context moved aside: its words without
 // pointers jitMovePoison's bytes, its pointers nil.
 func jitMovePoisonCtx(c *abi.Context) {
-	p := unsafe.Pointer(c)
+	p, poison := unsafe.Pointer(c), jitMovePoison()
 	for _, b := range jitContextLayout.bytes {
-		w := unsafe.Slice((*byte)(unsafe.Add(p, b[0])), b[1])
-		for i := range w {
-			w[i] = jitMovePoison
-		}
+		copy(unsafe.Slice((*byte)(unsafe.Add(p, b[0])), b[1]), poison)
 	}
 	for _, off := range jitContextLayout.ptrs {
 		*(*unsafe.Pointer)(unsafe.Add(p, off)) = nil
@@ -107,10 +115,14 @@ func jitMovePoisonCtx(c *abi.Context) {
 // jitMoveWritten is how c, poisoned by jitMovePoisonCtx, was written
 // since, or "" for not at all.
 func jitMoveWritten(c *abi.Context) string {
-	p := unsafe.Pointer(c)
+	p, poison := unsafe.Pointer(c), jitMovePoison()
 	for _, b := range jitContextLayout.bytes {
-		for i, v := range unsafe.Slice((*byte)(unsafe.Add(p, b[0])), b[1]) {
-			if v != jitMovePoison {
+		w := unsafe.Slice((*byte)(unsafe.Add(p, b[0])), b[1])
+		if bytes.Equal(w, poison[:len(w)]) {
+			continue
+		}
+		for i, v := range w {
+			if v != poison[i] {
 				return "written at offset " + strconv.Itoa(int(b[0])+i)
 			}
 		}
