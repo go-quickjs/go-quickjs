@@ -94,6 +94,13 @@ func TestGoCallsSayWhatTheyWrite(t *testing.T) {
 			t.Errorf("a call of operation %d of Go: %v", c.op, err)
 		}
 	}
+	for name, ic := range map[string]*InlineCache{"no site": nil, "a site that calls nothing": {}} {
+		f := &Func{ThisSlot: -1}
+		f.newValue(f.newBlock(-1), OpCall, Tagged).IC = ic
+		if err := checkGoCalls(f); err == nil {
+			t.Errorf("a call with %s passes", name)
+		}
+	}
 }
 
 // TestScopeEndLeavesCells asks which of the cells a value may be read from

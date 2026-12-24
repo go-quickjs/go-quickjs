@@ -381,14 +381,18 @@ func (b *builder) numbered() error {
 	return nil
 }
 
-// checkGoCalls checks that no call is of an operation of Go the backend
-// makes inside others alone (goWithin), of which the passes, that
+// checkGoCalls checks that every call says what it calls, whose first callee
+// the passes read (classify), and that none is of an operation of Go the
+// backend makes inside others alone (goWithin), of which the passes, that
 // take such an operation by the value it is in, would know nothing.
 func checkGoCalls(f *Func) error {
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			if v.Op != OpCall {
 				continue
+			}
+			if len(v.Calls()) == 0 {
+				return fmt.Errorf("v%d is a call with no callee", v.ID)
 			}
 			for _, c := range v.Calls() {
 				if uint64(goWithin)>>c.Go&1 != 0 {
