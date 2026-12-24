@@ -755,6 +755,11 @@ tests check the walk against the contexts and, at each turn's end, that
 nothing lies on the stack past the high water, code against what it depends
 on after each call, and the cached codes' entry words at every look: CI's JIT
 stress jobs set the first two, on Linux all three.
+`QUICKJS_OPERATOR_SWEEP=1` has `TestJITOperatorSweep` run every operator
+in every place, warmed with every kind of value, where it otherwise takes
+one form in four of each place, warmed with one kind: some minutes of all
+CPUs, by hand, for a change to how the JIT compiles or leaves an operator;
+no CI job sets it.
 `QUICKJS_TEST_FAST_CLOCKS=1` runs fast the clocks a test lets run.
 `QJS_ESCAPE_FIRST` and `QJS_ESCAPE_PROGRAMS` choose the programs of
 `TestJITEscapeRandom` and of the other tests that generate theirs from a
