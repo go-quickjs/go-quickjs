@@ -186,7 +186,6 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 			}
 			cl := jitGlobalClosure(r, "get")
 			e := cl.closureCode.jitReg
-			r.jit.megaBack()
 			if e == nil || e.code == nil {
 				t.Fatalf("get has no native code: no test of its misses\n%s", jitTierLines(*events))
 			}
@@ -204,19 +203,35 @@ func TestJITMegaMissTeachesNothing(t *testing.T) {
 				}
 				objs = append(objs, v.Object())
 			}
-			for _, o := range objs {
-				set := r.jit.mega[abi.MegaSet(o.shape.number(), uint32(atom)):][:abi.MegaWays]
-				for w := range set {
-					set[w] = abi.MegaEntry{Shape: other, Key: uint32(atom)}
-				}
-			}
 			*events = (*events)[:0]
 			goCalls, st := e.life.ssaStats.goCalls, r.RegNativeStats()
-			run("sum()")
+			// The turn's end lets go of the cache, and what takes it back
+			// finds a new one, empty, where a cycle of the collector's was
+			// counted meanwhile (turnCachesTake): one under way as the
+			// collector was held is, late. The run is made again then, its
+			// entries being in the cache that went; what it must not do is
+			// asked of every run.
+			for try := 0; ; try++ {
+				cycle := gcEpoch.Load()
+				r.jit.megaBack()
+				cache := r.jit.mega
+				for _, o := range objs {
+					set := cache[abi.MegaSet(o.shape.number(), uint32(atom)):][:abi.MegaWays]
+					for w := range set {
+						set[w] = abi.MegaEntry{Shape: other, Key: uint32(atom)}
+					}
+				}
+				run("sum()")
+				if r.jit.megaBack(); r.jit.mega == cache && gcEpoch.Load() == cycle {
+					break
+				}
+				if try == 5 {
+					t.Fatal("the megamorphic cache went in each of six runs, with the collector held")
+				}
+			}
 			after := r.RegNativeStats()
 			// The receivers of shapes the code has no case for missed, and
 			// their entries are filled again.
-			r.jit.megaBack()
 			filled := 0
 			for _, o := range objs {
 				if r.jit.megaAnswers(o, atom) {
