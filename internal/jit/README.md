@@ -645,6 +645,25 @@ from the cache and what the code learned (`megamorphicOf`, `deepCasesOf`,
 `accessorOf`, `stringPropertyOf`). A call's site answers its callee from its
 first compile, a leaf's (`Leaf`) included.
 
+`instanceof`'s site is its read of the constructor's `Symbol.hasInstance`,
+and `InstanceOf` answers from it as `Property` does from a read's, where no
+global or captured binding names the constructor (`regDefined`): a
+parameter's, as in the `_classCallCheck` of a class compiled to a function.
+It gives the layouts the site has met, up to `jitPropertyCases`
+(`instanceOfLayouts`), each of a constructor with a plain `prototype` of its
+own and the realm's `Symbol.hasInstance` found on its prototypes. The code
+checks the constructor has one of them and is a function not bound
+(`OpUnbound`, which no layout says: an object made on `Function.prototype`
+and a bound function may be laid out as a function is), that the function
+found is still the realm's, reads the prototype property anew, and walks the
+value's prototypes. A check that fails deoptimizes, as a property read's of
+its receiver's layout does (`jitRegInstanceOp`): the site learns the layout,
+or, past `jitPropertyCases` of them, for a layout it had, or for a
+constructor that is no function or is bound, is Go's, called from native
+code, from the next compile on. A site compiled before it met anything is
+Go's too, and compiled again once its cache holds a layout it answers for
+(`jitInstanceOfLearned`).
+
 **Call caches across turns.** A call site's cache holds its callee strongly,
 and so a turn's end, and the first back-edge check after each of the
 collector's cycles (`releaseRegCallsAtCycle`), empties the call caches of
@@ -1087,7 +1106,7 @@ speculates nothing: it builds the site generically, or leaves it to Go.
 | elements' kinds learned at exits or met in the interpreter (the element lattice), captured typed arrays | `TypedRead`, `TypedBigRead`, `KeyedRead`, `KeyedWrite`, `StringRead`, `UpvalueTyped` |
 | a pure body (`bytecode.LeafPure`, the compiler's fact), whose operators take BigInts native code holds as such | `PureBody` |
 | closures and captured registers' cells from pools, an arrow's this its maker's register 1 (`ssa.ClosureSite`'s `LexThisReg`) | `Closure`, `CellsPool` |
-| `instanceof` of the constructor a global or a captured binding read just before holds, the searches, `parseInt`, BigInts' strings, by the built-in its site's cache holds | `InstanceOf`, `IndexOf`, `ParseInt`, `BigString` |
+| `instanceof` of the constructor a global or a captured binding read just before holds, or of those of the layouts its site has met, the searches, `parseInt`, BigInts' strings, by the built-in its site's cache holds | `InstanceOf`, `IndexOf`, `ParseInt`, `BigString` |
 | generators a loop's step or a call of `next` resumes natively, learned at the calls of Go that stepped them (`jitRegGenSeen`) | `GenSteps` |
 | a loop's step's iterator's `next` written in script, called natively, and its results' layout, learned at the calls of Go that stepped it (`jitRegStepNextSeen`) | `NativeCalls` |
 

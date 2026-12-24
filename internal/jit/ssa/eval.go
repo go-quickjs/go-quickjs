@@ -934,8 +934,8 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 				vals[v.ID] = val{b: true}
 			case OpJoinCheck:
 				// Past a call, which the evaluator does not make: never met.
-			case OpSameCode:
-				// A function's closure, which the evaluator does not know.
+			case OpSameCode, OpUnbound:
+				// A function's data, which the evaluator does not know.
 				return exit(v.State, ir.ExitKind(v.Aux))
 			case OpCodeIs:
 				// Nor here: none is.

@@ -745,6 +745,10 @@ const (
 	// function, in the environment and realm, of its site (Calls' first),
 	// as OpSameCode checks it.
 	OpCodeIs // ptr -> bool
+	// OpUnbound guards that an object is a function, and not one
+	// Function.prototype.bind made: that instanceof asks the object's own
+	// prototype property (InstanceOfSite), which its layout does not say.
+	OpUnbound // ptr -> none
 	// OpJoinCheck is the check of a deep call's path that joins the
 	// frame's code where the stack is shallow (deepJoin), past the call
 	// (Args[0]): each value read from a cell that is live across the call,
@@ -840,7 +844,7 @@ var opNames = [...]string{
 	OpCursorCell: "cursorcell", OpHeapLoad: "heapload", OpHeapStore: "heapstore",
 	OpDivI32: "divi", OpDivU32: "divu", OpRemI32: "remi", OpRemU32: "remu",
 	OpCellNumLoad: "cellnum", OpCellNumStore: "cellnumstore", OpNumberF64: "numberf", OpForInDone: "forindone",
-	OpKeyIs: "keyis", OpHeapBase: "heapbase", OpHeapLen: "heaplen", OpTableCallee: "tablecallee", OpSameCode: "samecode", OpCodeIs: "codeis",
+	OpKeyIs: "keyis", OpHeapBase: "heapbase", OpHeapLen: "heaplen", OpTableCallee: "tablecallee", OpSameCode: "samecode", OpCodeIs: "codeis", OpUnbound: "unbound",
 }
 
 func (o Op) String() string {
@@ -928,7 +932,7 @@ func (o Op) isGuard() bool {
 		OpSameObject, OpSameSymbol, OpSameBits, OpIterClosed, OpFrameRoom, OpTailRoom, OpTailSelf, OpPoll, OpAwaitReady, OpCall, OpInstanceOf, OpTypeIs, OpCheckTrue, OpPowF64, OpAccessorIs, OpPrimitive,
 		OpBigUnbox, OpAddI64, OpSubI64, OpMulI64,
 		OpBigUnboxU64, OpBigLow, OpBigSign, OpAddU64, OpSubU64, OpMulU64, OpShlI64, OpShlU64, OpDivI64, OpModI64, OpDivU64, OpModU64, OpBigOfF64, OpPowI64,
-		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32, OpSameCode, OpAddI32Ov, OpSubI32Ov, OpCursorOf:
+		OpHolderCell, OpChainCheck, OpProtoIs, OpCheckI32, OpSameCode, OpUnbound, OpAddI32Ov, OpSubI32Ov, OpCursorOf:
 		return true
 	}
 	return false

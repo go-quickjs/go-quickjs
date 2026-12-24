@@ -2713,7 +2713,9 @@ type Encoding struct {
 	// first cell at ClosureUpvalues and its realm at ClosureRealm; its
 	// shared template at ClosureCode holds its environment at CodeEnv --
 	// what a native call that checks the function, not the object
-	// (ssa.CallSite's ByCode), reads.
+	// (ssa.CallSite's ByCode), reads. The byte at FuncBound in the data is
+	// not 0 for a function Function.prototype.bind made.
+	FuncBound                                                      uint16
 	FuncData                                                       uint64
 	FuncClosure, ClosureFn, ClosureUpvalues, ClosureRealm, CodeEnv int32
 	// A function answers its name and length itself, whatever its layout,

@@ -15747,6 +15747,12 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		// As amd64's: byCode's check, as a guard.
 		c.codeIs(c.gpr(arg(0), a64C), v.Calls()[0], guard)
 		guard.jump(arm64.NE)
+	case ssa.OpUnbound:
+		// As amd64's.
+		c.objectData(a64B, c.gpr(arg(0), a64C), a64C, c.enc.FuncData, guard)
+		c.a.LoadU8(a64B, a64B, int32(c.enc.FuncBound))
+		c.a.CmpImm(a64B, 0, false)
+		guard.jump(arm64.NE)
 	case ssa.OpHolderCell:
 		// As amd64's: the chain from the prototype on, then the last one's
 		// table.

@@ -4991,7 +4991,13 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		ic := &f.cl.ic[aux]
 		learns := r.jitLearnsNow()
 		yes, err := r.instanceOfAt(ic, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
+		learned := r.jitLearnsNow() != learns
 		r.regFilled(f.cl, learns)
+		if learned && err == nil && !run.e.invalid && r.jitInstanceOfLearned(f, run.e, ic, rpc) {
+			// A constructor's layout the code answers for natively once
+			// compiled again.
+			r.jitRegReopt(f.cl, run.e)
+		}
 		s.ssaCtx = last
 		if s.ssaSharedGen != shared {
 			r.jitShareContexts(idx, f)

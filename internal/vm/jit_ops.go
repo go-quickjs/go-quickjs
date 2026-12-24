@@ -77,8 +77,10 @@ func (f *jitRegFeedback) regChainValue(rpc, reg, n int) (Value, bool) {
 
 // InstanceOf is ssa.InstanceOfFeedback's: the instanceof at the program's
 // instruction pc (instanceof's Window Host), of the constructor the
-// register instruction before it reads (regDefined), made natively along
-// the value's prototypes: checked to have that constructor, its
+// register instruction before it reads (regDefined), or, where that is
+// none, of the layouts of the constructors its site has met
+// (instanceOfLayouts), made natively along the value's prototypes: checked
+// to have that constructor, or one of those layouts, its
 // Symbol.hasInstance the realm's.
 func (f *jitRegFeedback) InstanceOf(pc int) (ssa.InstanceOfSite, bool) {
 	w, op, ok := f.at(pc)
@@ -95,11 +97,18 @@ func (f *jitRegFeedback) instanceOfAt(rpc int, w bytecode.RInstr) (ssa.InstanceO
 	if w.Op() != bytecode.RInstanceOf && w.Op() != bytecode.RInstanceOfNext || f.fb.r.hasInstanceFn == nil {
 		return ssa.InstanceOfSite{}, false
 	}
-	v, ok := f.regDefined(rpc, int(w.C()))
-	if !ok || !v.IsObject() {
+	if v, ok := f.regDefined(rpc, int(w.C())); ok && v.IsObject() {
+		return f.fb.instanceOfSite(v.Object())
+	}
+	cl := f.fb.cl
+	if cl == nil || rpc >= len(f.rc.Aux) || int(f.rc.Aux[rpc]) >= len(cl.ic) {
 		return ssa.InstanceOfSite{}, false
 	}
-	return f.fb.instanceOfSite(v.Object())
+	var p *jitPolySite
+	if e := f.fb.e; e != nil {
+		p = jitPolyAt(e.poly, rpc)
+	}
+	return f.fb.instanceOfLayouts(&cl.ic[f.rc.Aux[rpc]], p)
 }
 
 // IndexOf is ssa.IndexOfFeedback's: the search -- String.prototype's or
@@ -952,7 +961,7 @@ func (r *Runtime) jitRegSitePrimitives(l *jitEntry, rpc int) bool {
 // its cache met more shapes than a polymorphic site holds
 // (jitCacheMegamorphic), or the code met more than its cases hold.
 func (r *Runtime) jitRegSiteMegamorphic(cl *closure, c *regCode, l *jitEntry, rpc int) bool {
-	if site := int(c.rc.Code[rpc].C()); site < len(cl.ic) && jitCacheMegamorphic(&cl.ic[site]) {
+	if jitRegSiteGaveUp(cl, c, rpc) {
 		return true
 	}
 	for i := range l.poly {
@@ -961,6 +970,18 @@ func (r *Runtime) jitRegSiteMegamorphic(cl *closure, c *regCode, l *jitEntry, rp
 		}
 	}
 	return false
+}
+
+// jitRegSiteGaveUp reports whether the cache of the property site at rpc of
+// cl's code c has given up: an instanceof's its read of
+// Symbol.hasInstance's, any other's the instruction's C.
+func jitRegSiteGaveUp(cl *closure, c *regCode, rpc int) bool {
+	w := c.rc.Code[rpc]
+	site := int(w.C())
+	if w.Op() == bytecode.RInstanceOf || w.Op() == bytecode.RInstanceOfNext {
+		site = int(c.rc.Aux[rpc])
+	}
+	return site < len(cl.ic) && jitCacheMegamorphic(&cl.ic[site])
 }
 
 // PureBody is ssa.PureBodyFeedback's: the function is a pure body

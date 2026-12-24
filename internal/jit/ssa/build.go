@@ -95,6 +95,11 @@ const maxIntrinsicArgs = 8
 // checks it has (the VM keeps it alive); where its Symbol.hasInstance is,
 // on Function.prototype, and the realm's function there, which it checks
 // is still what that read finds; and where its own prototype property is.
+//
+// Ctor is 0 where the VM knows the constructors by their layouts alone, as
+// a parameter's: the operator then checks the constructor is a function
+// not bound (OpUnbound) of one of the layouts HasInstance and Prototype
+// have, the same ones in the same order, the first's and their Cases'.
 type InstanceOfSite struct {
 	Ctor          uintptr
 	HasInstance   PropertySite
@@ -10006,7 +10011,10 @@ func (b *builder) instanceOf(pc int) (InstanceOfSite, bool) {
 // its constructor, whose Symbol.hasInstance is still the realm's, read
 // through its shape and Function.prototype's, and whose prototype property,
 // read through its shape, is an object, the answer is found along the
-// value's prototypes -- any check failing, Go makes it.
+// value's prototypes -- any check failing, Go makes it. A constructor known
+// by its layouts alone is checked by them, and that it is a function not
+// bound; a check of it failing deoptimizes, as a property read's of its
+// receiver's layout does, the site learning the layout.
 func (b *builder) instanceOfOp(blk *Block, pc int, k InstanceOfSite, gd *guarder, boxB func(*Value) *Value) {
 	f := b.f
 	// Its operands, the value and the constructor, and its result:
@@ -10017,24 +10025,35 @@ func (b *builder) instanceOfOp(blk *Block, pc int, k InstanceOfSite, gd *guarder
 	if in := &b.p.Code[pc]; in.Window {
 		value, ctorSlot, dest = b.cur.base+in.Left.Slot, b.cur.base+in.Right.Slot, b.cur.base+in.Dest
 	}
-	ctor := gd.guard(OpObjectOf, Ptr, ir.HostExit, b.read(ctorSlot, blk))
-	same := gd.guard(OpSameObject, None, ir.HostExit, ctor)
-	same.Const = ir.Value{Bits: uint64(k.Ctor)}
+	kind := ir.HostExit
+	if k.Ctor == 0 {
+		kind = ir.GuardExit
+	}
+	ctor := gd.guard(OpObjectOf, Ptr, kind, b.read(ctorSlot, blk))
+	if k.Ctor != 0 {
+		same := gd.guard(OpSameObject, None, kind, ctor)
+		same.Const = ir.Value{Bits: uint64(k.Ctor)}
+	}
 	read := func(site PropertySite) *Value {
-		cell := gd.guard(OpPropCell, Source, ir.HostExit, ctor)
+		cell := gd.guard(OpPropCell, Source, kind, ctor)
 		cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
+		var holders *HolderChain
 		if site.Holders[0].Object != 0 {
-			b.f.cache(cell).Holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More})
+			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More})
 		}
+		f.setProperty(cell, holders, site.Cases, nil, nil)
 		v := f.newValue(blk, OpLoadCell, Tagged, cell)
 		v.Shadow = cell
 		return v
 	}
-	has := gd.guard(OpObjectOf, Ptr, ir.HostExit, read(k.HasInstance))
-	fn := gd.guard(OpSameObject, None, ir.HostExit, has)
+	has := gd.guard(OpObjectOf, Ptr, kind, read(k.HasInstance))
+	fn := gd.guard(OpSameObject, None, kind, has)
 	fn.Const = ir.Value{Bits: uint64(k.HasInstanceFn)}
-	proto := gd.guard(OpObjectOf, Ptr, ir.HostExit, read(k.Prototype))
-	yes := gd.guard(OpInstanceOf, Bool, ir.HostExit, b.read(value, blk), proto)
+	if k.Ctor == 0 {
+		gd.guard(OpUnbound, None, kind, ctor)
+	}
+	proto := gd.guard(OpObjectOf, Ptr, kind, read(k.Prototype))
+	yes := gd.guard(OpInstanceOf, Bool, kind, b.read(value, blk), proto)
 	b.assign(dest, blk, boxB(yes))
 }
 

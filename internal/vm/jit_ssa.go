@@ -218,6 +218,7 @@ var jitEncoding = abi.Encoding{
 	FuncOwnProps:       int32(unsafe.Offsetof(funcData{}.propsMaterialized)),
 	FuncLength:         int32(unsafe.Offsetof(funcData{}.length)),
 	FuncName:           int32(unsafe.Offsetof(funcData{}.name)),
+	FuncBound:          uint16(unsafe.Offsetof(funcData{}.bound)),
 	ClosureFn:          int32(unsafe.Offsetof(closure{}.fn)),
 	ClosureUpvalues:    int32(unsafe.Offsetof(closure{}.upvalues)),
 	CodeEnv:            int32(unsafe.Offsetof(closureCode{}.env)),
@@ -427,6 +428,10 @@ type jitPropOp struct {
 	recv                  Value
 	c                     *propCache
 	write, method, update bool
+	// operator marks the read of Symbol.hasInstance an instanceof makes
+	// (jitRegInstanceOp), no value of the program's: that it is no number
+	// says nothing of the operator's code.
+	operator bool
 	// caught marks an operation a handler of its frame is in force at,
 	// which takes what it throws: of undefined or null too, Go's from
 	// native code, whose throw native code goes on at the handler with
@@ -769,7 +774,7 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	} else if c.p1 != nil {
 		holder = c.p1
 	}
-	if c.idx < int32(holder.valn) && !holder.vals()[c.idx].IsNumber() {
+	if c.idx < int32(holder.valn) && !holder.vals()[c.idx].IsNumber() && !op.operator {
 		jitNumberMissed(e, pc)
 	}
 }
@@ -2312,6 +2317,128 @@ func (fb *jitFeedback) instanceOfSite(ctor *Object) (ssa.InstanceOfSite, bool) {
 	k.holders = append(k.holders, ctor, r.hasInstanceFn)
 	return ssa.InstanceOfSite{Ctor: uintptr(unsafe.Pointer(ctor)), HasInstance: has,
 		HasInstanceFn: uintptr(unsafe.Pointer(r.hasInstanceFn)), Prototype: proto}, true
+}
+
+// instanceOfLayouts is InstanceOf's site of an instanceof whose
+// constructors are known by the layouts its site has met: those its cache
+// c, the operator's read of Symbol.hasInstance, holds or held, and p, what
+// the code learned at its exits (jitRegInstanceOp), nil for nothing -- as a
+// property read's cases are. Each is of a constructor whose prototype
+// property is its own and plain, and whose Symbol.hasInstance the realm's,
+// found on its prototypes; the operator checks the rest, that the
+// constructor is a function and not bound. A site that met one of any other
+// constructor, or more than jitPropertyCases, is Go's, and so is one whose
+// checks failed for a layout it has (mega).
+func (fb *jitFeedback) instanceOfLayouts(c *propCache, p *jitPolySite) (ssa.InstanceOfSite, bool) {
+	none := ssa.InstanceOfSite{}
+	if jitCacheMegamorphic(c) || p != nil && (p.mega || len(p.accessors) != 0) {
+		return none, false
+	}
+	r := fb.r
+	k := fb.keep()
+	shapes, holders := len(k.shapes), len(k.holders)
+	var cases []ssa.PropertyCase
+	bad := false
+	add := func(x ssa.PropertyCase, last *Object, idx int32) {
+		if bad || slices.ContainsFunc(cases, func(y ssa.PropertyCase) bool { return y.Shape == x.Shape }) {
+			return
+		}
+		if len(cases) == jitPropertyCases || last == nil || int(idx) >= int(last.valn) {
+			bad = true
+			return
+		}
+		if v := last.vals()[idx]; !v.IsObject() || v.Object() != r.hasInstanceFn {
+			bad = true
+			return
+		}
+		cases = append(cases, x)
+	}
+	entry := func(e *propCache) {
+		if e.shape == nil || e.shape == noShape || e.cell != nil ||
+			e.p1 != nil && e.p1.shape != e.s1 || e.p2 != nil && e.p2.shape != e.s2 {
+			// None; one past the two prototypes an entry holds, which the
+			// reads the site noted have (jitDeepRead); or one of prototypes
+			// that have changed since, which the site meets anew.
+			return
+		}
+		site, _ := fb.siteOf(r.hasInstanceAtom, false, e)
+		if site.Shape == 0 || e.p1 == nil {
+			bad = true
+			return
+		}
+		last := e.p1
+		if e.p2 != nil {
+			last = e.p2
+		}
+		add(ssa.PropertyCase{Shape: site.Shape, Index: site.Index, Holders: site.Holders}, last, e.idx)
+	}
+	deep := func(d *jitDeepRead) {
+		for i, up := range d.up {
+			if up.shape != d.shapes[i] {
+				return
+			}
+		}
+		add(fb.deepCase(d), d.up[len(d.up)-1], d.idx)
+	}
+	entry(c)
+	if c.poly != nil {
+		for i := range c.poly.n {
+			entry(&c.poly.entries[i])
+		}
+	}
+	if s := c.seenOf(); s != nil {
+		for i := range s.n {
+			entry(&s.entries[i])
+		}
+		for i := range s.reads {
+			deep(&s.reads[i])
+		}
+		bad = bad || len(s.accessors) != 0
+	}
+	if p != nil {
+		for i := range p.cases {
+			entry(&p.cases[i])
+		}
+		for i := range p.reads {
+			deep(&p.reads[i])
+		}
+	}
+	protos := make([]ssa.PropertyCase, 0, len(cases))
+	for i := range cases {
+		s := *(**shape)(unsafe.Pointer(&cases[i].Shape))
+		at := slices.IndexFunc(s.keys[:s.n], func(k propKey) bool { return k.key == atomPrototype && k.flags&propDeleted == 0 })
+		if at < 0 || s.keys[at].flags&(propAccessor|propPrivate|propUninit) != 0 {
+			bad = true
+			break
+		}
+		protos = append(protos, ssa.PropertyCase{Shape: cases[i].Shape, Index: int32(at)})
+	}
+	if bad || len(cases) == 0 {
+		k.shapes, k.holders = k.shapes[:shapes], k.holders[:holders]
+		return none, false
+	}
+	k.holders = append(k.holders, r.hasInstanceFn)
+	first := cases[0]
+	return ssa.InstanceOfSite{
+		HasInstance: ssa.PropertySite{Key: uint32(r.hasInstanceAtom), Shape: first.Shape, Index: first.Index,
+			Holders: first.Holders, More: first.More, Cases: cases[1:]},
+		HasInstanceFn: uintptr(unsafe.Pointer(r.hasInstanceFn)),
+		Prototype:     ssa.PropertySite{Key: uint32(atomPrototype), Shape: first.Shape, Index: protos[0].Index, Cases: protos[1:]},
+	}, true
+}
+
+// jitInstanceOfLearned reports whether native code answers the instanceof
+// at register pc rpc of f's function, whose code e is and whose site's
+// cache ic has just learned something, for what the site knows now
+// (instanceOfLayouts): Go made it, called from code compiled knowing less.
+func (r *Runtime) jitInstanceOfLearned(f *frame, e *jitRegEntry, ic *propCache, rpc int) bool {
+	l := r.jitRegLearnedFor(f, e)
+	if jitListHas(l.failed, int32(rpc)) {
+		return false
+	}
+	fb := jitFeedback{r: r, cl: f.cl}
+	_, ok := fb.instanceOfLayouts(ic, jitPolyAt(l.poly, rpc))
+	return ok
 }
 
 // jitForwardFrame is the construction a forwarding constructor

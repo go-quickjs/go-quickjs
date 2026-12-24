@@ -18218,6 +18218,12 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		// Loads alone.
 		c.codeIs(c.gpr(arg(0), scratchC), v.Calls()[0], guard)
 		guard.jump(amd64.CondNE)
+	case ssa.OpUnbound:
+		// A function whose data does not say it is bound.
+		c.objectData(scratchB, c.gpr(arg(0), scratchC), scratchC, c.enc.FuncData, guard)
+		c.a.LoadU8(scratchB, scratchB, int32(c.enc.FuncBound))
+		c.a.Op(amd64.Test, scratchB, scratchB, false)
+		guard.jump(amd64.CondNE)
 	case ssa.OpHolderCell:
 		// A prototype's property, of the receiver the code does not make
 		// (ssa's escape.go): the chain from its prototype on, as a read's

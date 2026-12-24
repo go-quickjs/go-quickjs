@@ -376,7 +376,8 @@ func (r *Runtime) jitRegLeftAtSite(x *jitRegInlineLevel) bool {
 	w := rc.Code[x.pc]
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(x.cl))
 	switch w.Op() {
-	case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI:
+	case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI,
+		bytecode.RInstanceOf, bytecode.RInstanceOfNext:
 		return r.jitRegShapeMiss(x)
 	case bytecode.RNewW:
 		for _, t := range jitTargets(l) {
@@ -391,11 +392,12 @@ func (r *Runtime) jitRegLeftAtSite(x *jitRegInlineLevel) bool {
 // jitRegShapeMiss reports whether the innermost inlined level x left at a
 // host exit at a property's read or write whose site is not megamorphic: a
 // shape its cases lack, a site that knew none, a receiver whose read
-// throws. It is a map check's failure, as a guard at a site of the code's
-// own is (jitRegDeoptSeen), learned as one, the code that inlined the
-// callee invalidated, compiled again with the site's cases once the
-// interpreter has spent a budget. Taken for the callee's site alone, not
-// the owner's code's, AWFY's Dictionary.at, compiled while DeltaBlue ran
+// throws; or at an instanceof whose constructor is of such a shape. It is a
+// map check's failure, as a guard at a site of the code's own is
+// (jitRegDeoptSeen), learned as one, the code that inlined the callee
+// invalidated, compiled again with the site's cases once the interpreter
+// has spent a budget. Taken for the callee's site alone, not the owner's
+// code's, AWFY's Dictionary.at, compiled while DeltaBlue ran
 // with hashFn inlined for its keys' customHash, left at its read for
 // Havlak's keys at every call, never compiled again; its native callers
 // stopped calling it (jitRegUnwound), and the interpreter ran it, two
@@ -408,10 +410,13 @@ func (r *Runtime) jitRegShapeMiss(x *jitRegInlineLevel) bool {
 	w := rc.Code[x.pc]
 	switch w.Op() {
 	case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI:
+	case bytecode.RInstanceOf, bytecode.RInstanceOfNext:
+		// Its read of its constructor's Symbol.hasInstance
+		// (jitRegInstanceOp).
 	default:
 		return false
 	}
-	if site := int(w.C()); site < len(x.cl.ic) && jitCacheMegamorphic(&x.cl.ic[site]) {
+	if jitRegSiteGaveUp(x.cl, x.cl.reg, x.pc) {
 		return false
 	}
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(x.cl))

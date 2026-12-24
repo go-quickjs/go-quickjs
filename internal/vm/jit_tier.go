@@ -1762,6 +1762,28 @@ func (r *Runtime) jitRegPropOp(f *frame, c *regCode, wb, rpc int) (jitPropOp, bo
 	return op, true
 }
 
+// jitRegInstanceOp is the read of Symbol.hasInstance the instanceof at
+// register pc rpc of c makes of its constructor, on the frame whose window
+// is at wb, as the JIT's learning sees a property's read (jitRegPropOp): its
+// site's cache is the operator's, and the layouts it met what the operator
+// is compiled for (jitFeedback's instanceOfLayouts). False for any other
+// instruction, and for a constructor that is no function or is bound, which
+// the operator's code answers for by no layout.
+func (r *Runtime) jitRegInstanceOp(f *frame, c *regCode, wb, rpc int) (jitPropOp, bool) {
+	if rpc < 0 || rpc >= len(c.rc.Code) || rpc >= len(c.rc.Aux) {
+		return jitPropOp{}, false
+	}
+	w := c.rc.Code[rpc]
+	site, ctor := int(c.rc.Aux[rpc]), wb+int(w.C())
+	if w.Op() != bytecode.RInstanceOf && w.Op() != bytecode.RInstanceOfNext || site >= len(f.cl.ic) || ctor >= len(r.stack) || !r.stack[ctor].IsObject() {
+		return jitPropOp{}, false
+	}
+	if fd := r.stack[ctor].Object().fn(); fd == nil || fd.bound {
+		return jitPropOp{}, false
+	}
+	return jitPropOp{operator: true, key: r.hasInstanceAtom, recv: r.stack[ctor], c: &f.cl.ic[site], caught: c.rc.HandlerAt(rpc) != nil}, true
+}
+
 // jitRegSeenFeedback adds to what cl's register code c learned (regLearned)
 // what its property sites' caches have seen besides their entries, at each
 // compile: the shapes the interpreter met at each, which the code is
@@ -1844,7 +1866,11 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 		// (jitRegSiteDeopted): what it met, that taught already. A
 		// property site's is a shape's deoptimization all the same.
 		r.jit.siteStale = false
-		if _, ok := r.jitRegPropOp(f, c, wb, rpc); ok {
+		_, ok := r.jitRegPropOp(f, c, wb, rpc)
+		if !ok {
+			_, ok = r.jitRegInstanceOp(f, c, wb, rpc)
+		}
+		if ok {
 			r.jit.shapeDeopts++
 		}
 		return
@@ -1863,7 +1889,11 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	r.jitRegStringAddSeen(l, c, wb, rpc)
 	r.jitRegObjectArithSeen(l, c, wb, rpc)
 	r.jitRegCompareSeen(l, f.cl, c, wb, rpc)
-	if op, ok := r.jitRegPropOp(f, c, wb, rpc); ok {
+	op, ok := r.jitRegPropOp(f, c, wb, rpc)
+	if !ok {
+		op, ok = r.jitRegInstanceOp(f, c, wb, rpc)
+	}
+	if ok {
 		r.jit.shapeDeopts++
 		// The site's cache, f's, learning the shape is a change of f's
 		// feedback, as the interpreter's fill is (regFilled).
