@@ -316,6 +316,22 @@ backend phase's steps (`mir.Times`' Steps, the loops whose length is not
 the item's own) and bytes, with the collector off. A phase whose loops
 count no steps shows its growth only in its bytes.
 
+### The loops whose peeling is misjudged: TestJITPeelsWhereAGuardLeaves
+
+internal/vm/testdata/jit_peel_residue.txt lists the loops the SSA's builder
+peels, or leaves, otherwise than a build of each way shows to be right.
+`TestJITPeelsWhereAGuardLeaves` holds the list to the micro-benchmarks'
+functions, and `TestJITPeelsWhereAGuardLeavesInCorpora` to Octane's and Web
+Tooling's, which it skips where no directory is named. The list names a loop
+by its header's PC, which an instruction more or less before the loop moves,
+so a front-end change that changes register code also runs the second, on
+Octane's files (`v8bench -bench octane -fetch`) and Web Tooling's `cli.js`:
+
+```sh
+QUICKJS_JIT_CORPUS=/tmp/octane QUICKJS_JIT_CORPUS_WEBTOOLING=/tmp/webtooling \
+  go test -tags quickjs_jit ./internal/vm -run '^TestJITPeelsWhereAGuardLeavesInCorpora$' -count=1 -v
+```
+
 ## placements
 
 `internal/cmd/v8bench/placements` compares two builds. One build of each
