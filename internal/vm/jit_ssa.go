@@ -3164,9 +3164,6 @@ func (r *Runtime) jitGoUnpin(idx int) {
 	if h := r.jitTest.pinsCheck; h != nil {
 		h(r)
 	}
-	if len(s.retired) != 0 {
-		r.jitCloseRetired()
-	}
 }
 
 // jitGoPending is a call Go made from native code and left native code
@@ -3224,28 +3221,6 @@ const (
 	jitLazyDone
 	jitLazyMade
 )
-
-// jitRetired is code compiled again or dropped while a call of Go that put
-// native levels off was under way, with what it holds (closeSSA).
-type jitRetired struct {
-	code *jit.SSACode
-	keep any
-}
-
-// closeSSA closes code, which no run has pinned (regClose), unless a call
-// of Go that put native levels off, or a callee jitIn runs, is under way,
-// which may return there: then code and keep, what it holds -- the shapes
-// it compares, the objects and pools it reads -- stay until none is.
-func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
-	if code != nil && (len(s.lazy) != 0 || s.jitInL != 0) {
-		if len(s.lazy) != 0 {
-			s.lazyHeld++
-		}
-		s.retired = append(s.retired, jitRetired{code, keep})
-		return nil
-	}
-	return code.Close()
-}
 
 // jitGoCall makes, for native code, the call at its exit PC, from the
 // operands it passed (ssa.GoCall), as an exit there would have Go make it:
@@ -3899,23 +3874,6 @@ func (r *Runtime) jitStringAbsent(s *String, n float64) bool {
 		return false
 	}
 	return p.proto() == nil || jitElemAbsent(p.proto(), n)
-}
-
-// jitCloseRetired closes the retired code, where no call of Go is suspended
-// in any.
-func (r *Runtime) jitCloseRetired() {
-	s := r.jit
-	if len(s.lazy) != 0 || s.jitInL != 0 {
-		// Native levels whose frames a call of Go put off, whose code is
-		// not pinned (jitLazyLevels), or below a callee jitIn runs
-		// (jitInMakeFrames): until they go on, none is closed.
-		return
-	}
-	for _, x := range s.retired {
-		x.code.Close()
-	}
-	clear(s.retired)
-	s.retired = s.retired[:0]
 }
 
 // jitConcatAdd is native code's + (ssa.GoAdd) of two strings, or of a

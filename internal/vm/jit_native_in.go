@@ -254,8 +254,7 @@ func (r *Runtime) jitInWhyNot(ctx *abi.Context, idx int) int {
 // past them. The frames stay where they are
 // made, which nothing writes but another such making, until the level's
 // call is done; their code stays as the level's calls do, the contexts
-// naming them (regInUse), none closed while jitIn runs a level's callee
-// (closeSSA). A level whose call is made from callees its code inlined
+// naming them (regInUse). A level whose call is made from callees its code inlined
 // has their frames made past its own too (jitInInlineFrames), the run's
 // own level's among them.
 func (r *Runtime) jitInMakeFrames() {

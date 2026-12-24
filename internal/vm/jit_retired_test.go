@@ -109,3 +109,69 @@ function long(n, m) { let s = 0; for (let q = 0; q < m; q++) { s += many(n); s +
 		t.Errorf("%d codes retired at once under one run, of %d functions", most, n)
 	}
 }
+
+// Code let go of while the handlers run a native level's callee, or a call
+// of Go has put levels' frames off, is closed at once if no level runs its
+// function: it had waited for the end of a run that had pinned code, and
+// held its realm until one came.
+func TestJITRetiredBelowACall(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, c := range []struct{ name, src string }{
+		{"callee", `function call(i) { return drop(i) + 1 } function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += call(i); return s }`},
+		{"tail", `function call(i) { return drop(i) } function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += call(i); return s }`},
+		{"map", `const a = [1, 2, 3]; function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += a.map(x => drop(x)).length; return s }`},
+		{"handlers", `const w = {}; function cold(i) { with (w) { return drop(i) + 1 } } function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += cold(i); return s }`},
+		{"getter", `const o = { get p() { return drop(1) } }; function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += o.p; return s }`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var on bool
+			dropped, open, under := 0, 0, 0
+			r, run := jitTierRuntimeWithForTest(t, 8, `const gs = [x => x + 1, x => x * 2, x => x - 3];
+function warm() { let s = 0; for (let i = 0; i < 3000; i++) for (const g of gs) s += g(i); return s }
+`+c.src, func(rt *Runtime) {
+				rt.global.setOwnRaw(rt.atoms.intern("drop"), rt.NewFunction("drop", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+					s := rt.jit
+					if !on || s == nil || s.ctxTop == 0 {
+						return Int(1), nil
+					}
+					called, hot := s.regCalledFns(), regEntryNamedForTest(rt, "hot")
+					for key, e := range s.regCache {
+						if e.code != nil && e != hot && !s.regInUseOf(e, called) {
+							code := e.code
+							s.regLetGo(key, e)
+							dropped++
+							if code.Size() != 0 {
+								open++
+							}
+							if len(s.lazy) != 0 || s.jitInL != 0 {
+								under++
+							}
+						}
+					}
+					return Int(1), nil
+				}), propDefault)
+			})
+			run("hot(3000)")
+			run("hot(3000)")
+			for range 5 {
+				run("warm()")
+				on = true
+				run("hot(5)")
+				on = false
+			}
+			s := r.jit
+			t.Logf("%d codes let go of, %d under a call's levels, %d left open", dropped, under, open)
+			// Only native handlers run a native level's callee.
+			if under == 0 && (c.name != "handlers" || r.jitInOn()) {
+				t.Errorf("no code let go of under a call's levels: the test tests nothing")
+			}
+			if open+len(s.regRetired) != 0 {
+				t.Errorf("%d codes no level runs left open, %d entries retired at the end", open, len(s.regRetired))
+			}
+		})
+	}
+}

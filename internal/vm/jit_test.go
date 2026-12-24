@@ -8207,7 +8207,7 @@ func TestJITSSAInlineBudgetCallsNatively(t *testing.T) {
 // that throws, its message and stack the interpreter's, the call made
 // once; one that runs the caller again, for objects of shapes that have it
 // compiled again while the outer call is suspended in its old code, which
-// stays until that returns (closeSSA); and the collector running at each
+// stays until that returns (regInUse); and the collector running at each
 // call.
 func TestJITSSAGoCalls(t *testing.T) {
 	if !jitSSABackend {
@@ -9212,8 +9212,8 @@ func TestJITSSAGoCallsFromNativeCalleesCallBack(t *testing.T) {
 	if recompiled != 0 || kept == 0 {
 		t.Fatalf("a level's code compiled again under its call of Go %d times, kept due %d", recompiled, kept)
 	}
-	if len(r.jit.goPinned) != 0 || len(r.jit.retired) != 0 || len(r.jit.regRetired) != 0 {
-		t.Fatalf("calls of Go left %d pinned, %d retired", len(r.jit.goPinned), len(r.jit.retired)+len(r.jit.regRetired))
+	if len(r.jit.goPinned) != 0 || len(r.jit.regRetired) != 0 {
+		t.Fatalf("calls of Go left %d pinned, %d retired", len(r.jit.goPinned), len(r.jit.regRetired))
 	}
 }
 
@@ -9690,8 +9690,8 @@ func TestJITSSAGoCallPinsALevelsNewCode(t *testing.T) {
 	if recompiled == 0 || open != recompiled {
 		t.Fatalf("leaf's pinned code compiled again %d times under calls of Go, left open %d", recompiled, open)
 	}
-	if len(r.jit.goPinned) != 0 || len(r.jit.retired) != 0 || len(r.jit.regRetired) != 0 {
-		t.Fatalf("calls of Go left %d pinned, %d retired", len(r.jit.goPinned), len(r.jit.retired)+len(r.jit.regRetired))
+	if len(r.jit.goPinned) != 0 || len(r.jit.regRetired) != 0 {
+		t.Fatalf("calls of Go left %d pinned, %d retired", len(r.jit.goPinned), len(r.jit.regRetired))
 	}
 }
 

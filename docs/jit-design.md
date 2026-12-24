@@ -3998,12 +3998,11 @@ Follow-ups, each separable:
   (constructions and method calls Go serves). Each such call kind served
   natively removes the judgment's reason, which is the fix, not the
   judgment's threshold.
-- **Retired code waits for the pins of every run.** Code a compile set
-  aside while still running (`s.retired`) is closed only where a run
-  gives back its pins (`jitGoUnpin`). Since making a `jitIn` call's
-  frames pins nothing, that is only at a call's own end, so retired code
-  can outlive its last use by as long as an outer run stays in native
-  code. Closing it where its last level ends would bound that.
+- **Retired code waits for the pins of every run** (*done*): code let
+  go of under a run is closed at the cache's next look at which no level
+  runs its function (`regUnpinLeft`), and at once where none does,
+  though calls of Go or the handlers' callees are under way. What
+  retired code holds counts against the budget.
 - **A check of the pins' order in test builds** (*done*): the package's
   tests check at each pin and unpin (`pinsCheck`, `jitPinsCheck`) that
   every pinned run's mark (`pinnedAt`) lies within the list and after
@@ -4812,10 +4811,9 @@ the bridge's own cost, below).
    once a run they were found used among has ended (`usedAtTop`), where
    every end of a run had walked for each -- Web Tooling's esprima 9% of
    its CPU in `jitRegCloseRetired` with the JIT, now below pprof's
-   threshold (Threadripper PRO 9985WX). Left: closing the retired SSA
-   code (`s.retired`) where its last level ends -- a jitIn call's end
-   is no such place, its calling level going on in the code unpinned --
-   the realm kept per level, and the leaf calls' count, a choice for
+   threshold (Threadripper PRO 9985WX). Retired code closed once no
+   level is in it, not with the run (`regUnpinLeft`). Left: the realm
+   kept per level, and the leaf calls' count, a choice for
    timing. Done since: the background test bounded by its compiles'
    arrival, and the baseline compile's steps counted (`Stats.Steps`).
 7. **Call feedback** (*closed*): what the handlers meet at a call read

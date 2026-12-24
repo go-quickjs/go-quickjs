@@ -16,9 +16,9 @@ import "fmt"
 // have been.
 //
 // While the call runs, the levels' code is pinned by none of it (the
-// calling level's is): while any call has put frames off, no code is
-// closed (closeSSA, jitCloseRetired), so that what the levels return to
-// stays. The call's end pins it (jitRegLazyDone).
+// calling level's is): it stays because the records say what each level
+// runs, where its callee returns to (regLevelsOf), so that the cache lets
+// what the levels return to go but does not close it. The call's end pins it (jitRegLazyDone).
 //
 // It holds no pointer: the levels are made in their run's realm
 // (jitLazyRealm), not one the record keeps, so that a call writes it in

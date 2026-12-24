@@ -3231,7 +3231,7 @@ func (r *Runtime) jitRegNestedEnd(n *jitNestedCall, root int) {
 // the inner run's unpinning, which cuts goPinned back to where its own
 // began, would leave the outer run's mark past goPinned's end. Its levels
 // stay in use until the call ends as long as the call is under way
-// (regCalled, closeSSA), and the call's end pins them in the order the
+// (regCalled), and the call's end pins them in the order the
 // runs end (jitRegGoCallNested, jitInEnd).
 func (r *Runtime) jitRegNestedEndPin(n *jitNestedCall, root int, pin bool) {
 	s := r.jit

@@ -1946,9 +1946,7 @@ type jitState struct {
 	ssaCtx  *abi.Context
 	// goRuns are, by context, what a run of native code began there has
 	// pinned (jitRegPinLevel); goPinned the code calls of Go are suspended
-	// in, innermost last, and retired the code compiled again or dropped
-	// meanwhile, closed once none is (closeSSA). goCalls counts the calls
-	// of Go native code made.
+	// in, innermost last. goCalls counts the calls of Go native code made.
 	goCalls uint64
 	// regGoMark is goMark for register code: the last call of Go a native
 	// callee's code made (jitRegCalleeProfit).
@@ -1957,10 +1955,10 @@ type jitState struct {
 	// innermost call's last; the Runtime's jitLazyTop is the depth below
 	// which they are (jitLazyLevels).
 	lazy []jitLazyLevels
-	// lazyCalls counts the calls that put frames off, lazyMade the times
-	// frames put off were made, and lazyHeld the codes not closed for them.
-	lazyCalls, lazyMade, lazyHeld uint64
-	goRuns                        []jitGoRun
+	// lazyCalls counts the calls that put frames off, and lazyMade the
+	// times frames put off were made.
+	lazyCalls, lazyMade uint64
+	goRuns              []jitGoRun
 	// calleeOpen is, by context, what closures a native callee made
 	// captured of its locals, not closed yet (abi.Context's Open), and
 	// calleeFrame the frame a callee's context stands for while Go makes
@@ -1968,7 +1966,6 @@ type jitState struct {
 	calleeOpen  [][]*upvalue
 	calleeFrame frame
 	goPinned    []*jitRegEntry
-	retired     []jitRetired
 	// regRuns are the register frames native code made from register
 	// code runs on, by context (jitRegStretch), which its calls of Go
 	// make theirs on (jitRegGoCall); regPending is a call of Go one made
@@ -2721,9 +2718,8 @@ func (s *jitState) ctxCounted() int { return min(len(s.ssaCtxs), jitContexts) }
 // and lowerings: its state; the first chunk of the contexts native code
 // runs in, with their places in what is kept by context (ctxCounted) --
 // not the native levels' stack past it, which the VM's depth limit
-// bounds, as V8's stack is not of its code space; its hint table and
-// links; and code compiled again or dropped that a call of Go is
-// still suspended in (retired). Not the workspace a compile is made in,
+// bounds, as V8's stack is not of its code space; and its hint table and
+// links. Not the workspace a compile is made in,
 // which is the process's, the runtime's only while it compiles
 // (jit.Workspace), a compile's working memory as V8's compile zones are
 // not its code space: they hold what the recent compiles needed
@@ -2735,10 +2731,7 @@ func (s *jitState) ctxCounted() int { return min(len(s.ssaCtxs), jitContexts) }
 func (s *jitState) sharedBytes() int {
 	n := int(unsafe.Sizeof(*s)) + s.ctxCounted()*jitContextShare + jitCapBytes(s.hints) +
 		jitCapBytes(s.hintFree) + jitCapBytes(s.victims) +
-		jitCapBytes(s.goPinned) + jitCapBytes(s.retired) + jitCapBytes(s.arrayRooms)
-	for _, x := range s.retired {
-		n += x.code.Footprint()
-	}
+		jitCapBytes(s.goPinned) + jitCapBytes(s.arrayRooms)
 	if s.regexpHost != nil {
 		if s.seesCollections() {
 			n += s.regexpHost.Held()

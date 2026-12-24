@@ -2179,7 +2179,7 @@ func (s *jitState) regCloseUnused(e *jitRegEntry) {
 		s.jitBridgeForget(e)
 	}
 	s.regCodeDrop(e)
-	_ = s.closeSSA(e.code, e.keep)
+	_ = e.code.Close()
 	s.regHoldLinks(e.keep, -1)
 	// What the code read by address, and the calls' targets it was
 	// compiled for, go with it: the entry stays where its function's
@@ -2369,8 +2369,7 @@ func (s *jitState) jitRegCloseRetired() {
 //     a stretch of its own (nativeCalleeIn);
 //   - a level of a call of Go under way, that Go has found or taken over, or
 //     whose frame it put off: levels (regLevelsOf), and runs once taken over
-//     (jitBridgeTake). Code put off or below a callee jitIn runs is not
-//     closed until that call ends, whatever holds it (closeSSA);
+//     (jitBridgeTake);
 //   - a run Go entered, an entry at a loop's header among them: runs, from
 //     before the entry (jitRegStretch) until its exit has been read by the
 //     code's description (jitDriveStepBegin); a tail call's caller, until
