@@ -6550,6 +6550,60 @@ function stale_site_objects(n)
     return n;
 }
 
+/* numbers alone, at a sum that met a string: before its code is compiled,
+   in the code compiled for numbers (late), and in another runtime that ran
+   the same code (shared: runMicro has one run extra_stale_sums_elsewhere) */
+function extra_stale_sums(a, b, n)
+{
+    var j, s = a;
+    for (j = 0; j < n; j++)
+        s = a + b;
+    return s;
+}
+
+function extra_stale_sums_late(a, b, n)
+{
+    var j, s = a;
+    for (j = 0; j < n; j++)
+        s = a + b;
+    return s;
+}
+
+function extra_stale_sums_shared(a, b, n)
+{
+    var j, s = a;
+    for (j = 0; j < n; j++)
+        s = a + b;
+    return s;
+}
+
+function extra_stale_sums_elsewhere()
+{
+    extra_stale_sums_shared("a", "b", 4);
+}
+
+function stale_numbers_strings(n)
+{
+    extra_stale_sums("a", "b", 4);
+    global_res = extra_stale_sums(1, 7, n);
+    return n;
+}
+
+function stale_numbers_strings_late(n)
+{
+    for (var j = 0; j < 64; j++)
+        extra_stale_sums_late(1, 7, 1000);
+    extra_stale_sums_late("a", "b", 4);
+    global_res = extra_stale_sums_late(1, 7, n);
+    return n;
+}
+
+function stale_numbers_strings_shared(n)
+{
+    global_res = extra_stale_sums_shared(1, 7, n);
+    return n;
+}
+
 function stale_site_bigints(n)
 {
     var j, s = 0n, x = 2n ** 100n;

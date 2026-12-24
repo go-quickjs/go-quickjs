@@ -405,7 +405,8 @@ func (c *compiler) c2Want(catch, kept bool) {
 // c2Routine reports whether l is the entry of a routine the code's paths
 // share that goes back to where it was entered from and neither calls Go
 // nor reads the counter -- the store of a reference, the megamorphic
-// probes, a number's string, a short string's addition --: a jump into it
+// probes, a number's string, a short string's addition, a keep cell's
+// clearing --: a jump into it
 // from a C2 loop's code leaves no way out uncharged (c2Check). Their ways
 // back, through a register or memory, are bound where no count is charged
 // in.
@@ -413,7 +414,7 @@ func (c *compiler) c2Routine(l amd64.Label) bool {
 	return c.refStoringUsed && l == c.refStoring ||
 		c.probeUsed[0] && l == c.probe[0] || c.probeUsed[1] && l == c.probe[1] ||
 		c.numberUsed && (l == c.numberStr || l == c.numberInt32) ||
-		c.stringAddUsed && l == c.stringAddStr || c.c2RtOf(l)
+		c.stringAddUsed && l == c.stringAddStr || c.refClearUsed && l == c.refClear || c.c2RtOf(l)
 }
 
 // c2RtOf reports whether l is a C2 loop's routine (c2Rt), whose way on

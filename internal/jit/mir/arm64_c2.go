@@ -327,7 +327,7 @@ func (c *a64Compiler) c2Routine(l arm64.Label) bool {
 	return c.refStoringUsed && l == c.refStoring ||
 		c.probeUsed[0] && l == c.probe[0] || c.probeUsed[1] && l == c.probe[1] ||
 		c.numberUsed && (l == c.numberStr || l == c.numberInt32) ||
-		c.stringAddUsed && l == c.stringAddStr || c.c2RtOf(l)
+		c.stringAddUsed && l == c.stringAddStr || c.refClearUsed && l == c.refClear || c.c2RtOf(l)
 }
 
 // c2RtOf is amd64's.

@@ -2177,6 +2177,11 @@ func (a *Asm) LoadSD(dst XReg, base Reg, disp int32) {
 	a.mem2(0xF2, false, 0x10, byte(dst), base, disp)
 }
 
+// AddSDMem is dst += the double at [base + disp].
+func (a *Asm) AddSDMem(dst XReg, base Reg, disp int32) {
+	a.mem2(0xF2, false, byte(AddSD), byte(dst), base, disp)
+}
+
 // StoreSD is [base + disp] = the double in src.
 func (a *Asm) StoreSD(base Reg, disp int32, src XReg) {
 	a.mem2(0xF2, false, 0x11, byte(src), base, disp)

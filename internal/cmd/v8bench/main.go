@@ -208,6 +208,24 @@ func (r runtimeOf) Program(name, src string) (run func() (string, error), err er
 	}, nil
 }
 
+// RunShared runs src, compiled once, in other and then in r: the code
+// other has run is the code r runs.
+func (r runtimeOf) RunShared(other v8bench.Runtime, name, src string) error {
+	p, err := r.rt.Compile(name, src)
+	if err != nil {
+		return err
+	}
+	for _, rt := range []*quickjs.Runtime{other.(runtimeOf).rt, r.rt} {
+		if err := padded(stackPad, func() error {
+			_, err := rt.RunProgram(p)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ShapeReport is what the runtime's tree of object layouts did over the
 // run (vm.ShapeStats).
 func (r runtimeOf) ShapeReport() string {

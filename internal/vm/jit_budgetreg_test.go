@@ -54,6 +54,8 @@ const jitBudgetSource = `
 	function latchA(n) { let i = 0, s = 0; while (true) { i++; if (i >= n) break; if (i & 1) { s = (s + 1) | 0; continue } out = Date.now() } return s }
 	function orNow(n) { let i = 0; while (i < n && ((i & 3) != 1 || Date.now() > 0)) i++; return i }
 	function latchB(n) { let i = 0, s = 0; while (true) { i++; if (i >= n) break; if (i & 1) { out = Date.now(); continue } s = (s + 1) | 0 } return s }
+	function sums(a, n) { let s = 0; for (let i = 0; i < n; i++) if ((i & 7) > 3) s = a[i & 3] + 1; return s }
+	const mixed = ["x".repeat(400), 3, "y", 2.5]
 	const arr = []; for (let i = 0; i < 5000; i++) arr.push(i)
 	const odd = arr.slice(); odd.push("x")`
 
@@ -93,6 +95,9 @@ var jitBudgetCases = []jitBudgetCase{
 	{"joinNow", "joinNow(50)", "joinNow(20000)", 20000, true},
 	{"latchA", "latchA(50)", "latchA(20000)", 19998, false},
 	{"latchB", "latchB(50)", "latchB(20000)", 19998, false},
+	// Additions of strings and of numbers at one site, on some turns: a
+	// sum of numbers clears the string its cell held.
+	{"sums", "sums(mixed, 50)", "sums(mixed, 20000)", 20000, false},
 	{"orNow", "orNow(50)", "orNow(20000)", 19999, false},
 }
 

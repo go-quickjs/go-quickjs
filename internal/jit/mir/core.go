@@ -9287,6 +9287,23 @@ func numberParts(site *ssa.CallSite, argc int, enc abi.Encoding) (k int, replace
 	return k, replace, true
 }
 
+// numbersAdd reports whether a call of Go, site, of operands args, is an
+// addition native code makes itself of two numbers (addNumbers), before
+// anything else is asked where nothing asks an operand's kind (addCall): a
+// sum or an append whose site met a string, neither of its operands a
+// string's constant. A BigInt's site is Go's.
+func numbersAdd(site *ssa.CallSite, args []*ssa.Value, enc abi.Encoding) bool {
+	if site.Go != ssa.GoAdd && site.Go != ssa.GoAppend || site.Big || len(args) != 2 || enc.ValueSize != 16 || enc.WriteBarrier == 0 || enc.CallGo == 0 {
+		return false
+	}
+	for _, x := range args {
+		if _, ok := constString(x); ok || x.Op == ssa.OpConst && x.Const.Kind != ir.Number {
+			return false
+		}
+	}
+	return true
+}
+
 // stringAdds reports whether a call of Go, site, of argc operands, is an
 // addition native code makes where its sum is a short string, of two
 // strings or of a string and an int32 (CallSite's Numbers, both operands;

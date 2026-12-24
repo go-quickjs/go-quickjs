@@ -868,6 +868,26 @@ words go through `storeRef` while the collector marks, as the
 conversion's do. Anything else -- a longer sum, a rope, a fraction -- is
 the call of Go, which makes a rope or a longer flat string.
 
+Two numbers at such a site are added in native code too (mir's
+`addNumbers`). An addition is made Go's for a string its site met once
+(`StringAdds`, which another runtime of the same code may have met), or for
+an element read that met strings or named keys (`stringConcats`), and may
+meet numbers alone from then on: `this.indexes[id] += 1` is one. Out of line,
+where the left operand is no string, the operands' words are added as
+doubles: a value that is no number has a NaN's word, so the sum is ordered of
+two numbers alone, and one test does for both operands. A string's site
+tests nothing more than it did: the left operand's test for a string leads
+there, or, where nothing in line asks what the operands are -- an append, a
+string put before a binding's --, the test the call's operand writing makes
+anyway (`goArg`). The sum is a value of either kind to what follows, as Go's
+was: it is written to the call's keep cell, a string left there by a turn
+before cleared through the write barrier's routine while the collector marks
+(`refClearRoutine`). A NaN sum, an object, a boolean or null is the call. A
+BigInt's site is Go's, and an addition that met an object is made whole by
+Go (`WholeOps`). `TestJITAddNumbersOfStringSites` compares every form with
+the interpreter in each tier, and `TestJITAddNumbersCallNoGo` counts the
+calls: none.
+
 A pure body's runs pureCall answers without a frame, numbers alone,
 which the dispatcher never sees: its sites answer numbers besides what
 their bytes hold. The BigInt marks (below) stay beside the lattice: they

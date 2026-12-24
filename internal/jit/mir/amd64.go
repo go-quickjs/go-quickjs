@@ -83,6 +83,10 @@ type compiler struct {
 	numberStr, numberInt32 amd64.Label
 	numberUsed             bool
 	numberAt               *ssa.Value
+	// addAt is the addition whose left operand goArg sends to the code of
+	// two numbers where it is one (addCall), which goes on at addDone.
+	addAt   *ssa.Value
+	addDone amd64.Label
 	// cursorGuard is the last cursor's guard made (cursorOf), and
 	// cursorEnd the code's length where its code ended, its pointer word
 	// left in scratchB.
@@ -92,6 +96,10 @@ type compiler struct {
 	// (stringAddRoutine), once stringAddUsed.
 	stringAddStr  amd64.Label
 	stringAddUsed bool
+	// refClear is the routine that clears the pointer word of a sum's keep
+	// cell (refClearRoutine), once refClearUsed.
+	refClear     amd64.Label
+	refClearUsed bool
 	// callV is the call being emitted, callTop where it starts: a pool it
 	// takes from that ran out is filled by a call of Go, and the call made
 	// again from there (refillOnEmpty).
@@ -361,6 +369,8 @@ const (
 	amd64ColdTailGenericRoot
 	amd64ColdStringAddSite
 	amd64ColdStringAddRoutine
+	amd64ColdAddNumbers
+	amd64ColdRefClear
 	amd64ColdNumberSite
 	amd64ColdPushMarked
 	amd64ColdCellsTakeMarking
@@ -470,6 +480,8 @@ const (
 //	                   budget; flags&1 the receiver undefined
 //	StringAddSite      v; l1 call, l2 done
 //	StringAddRoutine   l0 stringAddStr
+//	AddNumbers         v; l1 call, l2 done
+//	RefClear           l0 refClear
 //	NumberSite         v, site; l1 call, l2 done; i0 operand index; flags != 0 replace
 //	PushMarked         v; l1 done; flags != 0 reload result
 //	CellsTakeMarking   site; l1 done, l2 slow, l3 empty
@@ -2589,6 +2601,12 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdStringAddSite:
 		c.a.Bind(it.l0)
 		c.stringAddSite(it.v, it.l1, it.l2)
+	case amd64ColdAddNumbers:
+		c.a.Bind(it.l0)
+		c.addNumbers(it.v, it.l1, it.l2)
+	case amd64ColdRefClear:
+		c.a.Bind(it.l0)
+		c.refClearRoutine()
 	case amd64ColdStringAddRoutine:
 		c.a.Bind(it.l0)
 		c.mark("routine stringAdd")
@@ -2732,7 +2750,7 @@ func (c *compiler) coldPath(i int) {
 // amd64Routine reports whether a cold item of kind k is a routine the code's
 // paths share (coldPath).
 func amd64Routine(k amd64ColdKind) bool {
-	return k == amd64ColdMegaProbe || k == amd64ColdStringAddRoutine || k == amd64ColdNumberRoutine
+	return k == amd64ColdMegaProbe || k == amd64ColdStringAddRoutine || k == amd64ColdNumberRoutine || k == amd64ColdRefClear
 }
 
 // giveCold gives the cold paths a cold path has appended since coldFrom
@@ -5261,6 +5279,10 @@ func (c *compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
 		c.stringAddCall(v, site, guard)
 		return
 	}
+	if numbersAdd(site, v.Args, c.enc) && c.numberAt != v {
+		c.addCall(v, site, guard)
+		return
+	}
 	if (site.Copies != 0 || site.DefineNext || site.ArrayIter != 0 || site.Append) && len(v.Args) == 2 && c.enc.ValueSize == 16 && c.enc.WriteBarrier != 0 && c.enc.ShapeNext != 0 {
 		// An object spread by the layouts where the VM has made one so
 		// (copyProps), a literal's field along its shape's first
@@ -5761,7 +5783,15 @@ func (c *compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replace b
 			w = c.gpr(v.Args[0], scratchB)
 		}
 		c.cmpWord(w, c.enc.String)
-		c.a.Jcc(amd64.CondNE, call)
+		if numbersAdd(site, v.Args, c.enc) {
+			// Two numbers, their sum (addNumbers).
+			str := c.a.NewLabel()
+			c.a.Jcc(amd64.CondE, str)
+			c.addNumbers(v, call, done)
+			c.a.Bind(str)
+		} else {
+			c.a.Jcc(amd64.CondNE, call)
+		}
 		c.numberInt(call)
 		convert()
 	}
@@ -5861,6 +5891,49 @@ func (c *compiler) blockTake(marking bool, ret1, ret2 amd64.Label) {
 	c.a.MovQToX(xScratch0, scratchA)
 }
 
+// wordIn is a register the word of x, a value, is in to be read: its own,
+// or scratch.
+func (c *compiler) wordIn(x *ssa.Value, scratch amd64.Reg) amd64.Reg {
+	if remat(x) {
+		c.materialize(x, scratch)
+		return scratch
+	}
+	return c.gpr(x, scratch)
+}
+
+// wordX is dst = the word of x, a value, as a double, or with add dst += it:
+// from its spill slot or the entry slot it is read from (isLazy) where it is
+// in no register. It uses scratchA, and xScratch0 to add a register's.
+func (c *compiler) wordX(dst amd64.XReg, x *ssa.Value, add bool) {
+	if !remat(x) && !c.tableCell(x) {
+		if c.isLazy(x) {
+			if x.Op == ssa.OpLoadSlot {
+				base, disp := c.slotAddr(x.Aux, false, scratchA)
+				if add {
+					c.a.AddSDMem(dst, base, disp)
+				} else {
+					c.a.LoadSD(dst, base, disp)
+				}
+				return
+			}
+		} else if l, ok := c.loc(x); ok && l.reg < 0 {
+			if add {
+				c.a.AddSDMem(dst, c.spillBase(), c.spillDisp(l.spill))
+			} else {
+				c.spillLoadSD(dst, l.spill)
+			}
+			return
+		}
+	}
+	w := c.wordIn(x, scratchA)
+	if add {
+		c.a.MovQToX(xScratch0, w)
+		c.a.SSEOp(amd64.AddSD, dst, xScratch0)
+	} else {
+		c.a.MovQToX(dst, w)
+	}
+}
+
 // stringAddCall makes v, an addition of Go's of two operands that are no
 // empty string's constant (stringAdds), as V8's StringAdd_CheckNone makes
 // a short one: two flat strings, or a string and an int32, whose sum is
@@ -5887,15 +5960,13 @@ func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo
 		c.numberAt = nil
 		return
 	}
-	// The operand's word in scratchA.
+	// The operand's word in scratchA, and in a register to read alone.
 	word := func(i int) {
-		x := v.Args[i]
-		if remat(x) {
-			c.materialize(x, scratchA)
-		} else if w := c.gpr(x, scratchA); w != scratchA {
+		if w := c.wordIn(v.Args[i], scratchA); w != scratchA {
 			c.a.MovRR(scratchA, w)
 		}
 	}
+	wordIn := func(i int) amd64.Reg { return c.wordIn(v.Args[i], scratchA) }
 	// The string operand i's length in code units in scratchA, its word in
 	// scratchA at first; the pointer word read where it came from.
 	length := func(i int) {
@@ -5950,11 +6021,9 @@ func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo
 		c.a.Jmp(colds[0])
 	default:
 		left, num := c.a.NewLabel(), c.a.NewLabel()
-		word(0)
-		c.cmpWord(scratchA, c.enc.String)
+		c.cmpWord(wordIn(0), c.enc.String)
 		c.a.Jcc(amd64.CondNE, left)
-		word(1)
-		c.cmpWord(scratchA, c.enc.String)
+		c.cmpWord(wordIn(1), c.enc.String)
 		c.a.Jcc(amd64.CondNE, num)
 		// Two strings: their lengths' sum at most the room.
 		word(0)
@@ -5969,7 +6038,11 @@ func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo
 		c.a.Jmp(colds[0])
 		c.a.Bind(num)
 		strNum(0, 1, colds[1])
-		c.a.Bind(left)
+		// No string on the left: two numbers, out of line, or a number and
+		// a string.
+		other := c.a.NewLabel()
+		c.addCold(amd64Cold{kind: amd64ColdAddNumbers, l0: left, l1: other, l2: done, v: v})
+		c.a.Bind(other)
 		strNum(1, 0, colds[2])
 	}
 	for k := range colds {
@@ -5980,6 +6053,71 @@ func (c *compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard guardTo
 	c.goCall(v, site, guard)
 	c.numberAt = nil
 	c.a.Bind(done)
+}
+
+// addCall makes v, an addition of Go's no other of whose native forms asks
+// what its operands are (numbersAdd) -- a string put before the one a
+// binding holds --, the call, whose operands' writing asks of the left one
+// whether it is a number (goArg): two numbers' sum then, out of line
+// (addNumbers), for no test more.
+func (c *compiler) addCall(v *ssa.Value, site *ssa.CallSite, guard guardTo) {
+	done := c.a.NewLabel()
+	c.numberAt, c.addAt, c.addDone = v, v, done
+	c.goCall(v, site, guard)
+	c.numberAt, c.addAt = nil, nil
+	c.a.Bind(done)
+}
+
+// addNumbers makes v, an addition of Go's (numbersAdd), of two numbers: the
+// site met a string once, and may meet none again. One test does for both
+// operands: the word of a value that is no number is a NaN, so that the sum
+// of the two words is ordered of two numbers alone -- anything else, and a
+// NaN, is the call. The sum goes to v and, its pointer word nil, to its
+// keep cell, as Go writes it, a string left there by a turn before cleared
+// (refClearRoutine). It is entered with nothing in the scratch registers,
+// goes on at done or at call, the call in line, and uses every scratch
+// register.
+func (c *compiler) addNumbers(v *ssa.Value, call, done amd64.Label) {
+	keep := c.keepDisp(v.Index)
+	c.wordX(xScratch2, v.Args[0], false)
+	c.wordX(xScratch2, v.Args[1], true)
+	c.a.SSEOp(amd64.UcomiSD, xScratch2, xScratch2)
+	c.a.Jcc(amd64.CondP, call)
+	w := scratchA
+	if l := c.locAt(v); l.reg >= 0 {
+		w = amd64.Reg(l.reg)
+	}
+	c.a.MovQFromX(w, xScratch2)
+	c.a.Store(c.kvr(), keep+c.enc.NumOffset, w)
+	c.setG(v, w)
+	c.a.CmpMemImm8(c.kvr(), keep+c.enc.RefOffset, 0)
+	c.a.Jcc(amd64.CondE, done)
+	if !c.refClearUsed {
+		c.refClear, c.refClearUsed = c.a.NewLabel(), true
+		c.addCold(amd64Cold{kind: amd64ColdRefClear, l0: c.refClear})
+	}
+	c.a.Lea(scratchA, c.kvr(), keep+c.enc.RefOffset)
+	c.a.LeaLabel(scratchB, done)
+	c.a.Jmp(c.refClear)
+}
+
+// refClearRoutine is the routine the code's sums of numbers share
+// (addNumbers) where the keep cell holds a string from before: it stores nil
+// at scratchA, a pointer word's address, and goes on at scratchB.
+func (c *compiler) refClearRoutine() {
+	marked, back := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Store(regCtx, abi.OffNumberBack, scratchB)
+	c.movImm(scratchC, 0)
+	c.movImm(scratchB, c.enc.WriteBarrier)
+	c.a.TestMem8(scratchB, 0, 0xFF)
+	c.a.Jcc(amd64.CondNE, marked)
+	c.a.Store(scratchA, 0, scratchC)
+	c.a.Jmp(back)
+	c.a.Bind(marked)
+	c.refStore()
+	c.a.Bind(back)
+	c.a.Load(scratchC, regCtx, abi.OffNumberBack)
+	c.a.JmpReg(scratchC)
 }
 
 // stringAddSite is stringAddCall's code out of line: the operands to the
@@ -9684,7 +9822,7 @@ func (c *compiler) goArg(v *ssa.Value, at int32, x *ssa.Value) {
 	if x.Shadow != nil || c.origin.At(x) >= 0 {
 		number, have := c.a.NewLabel(), c.a.NewLabel()
 		c.cmpWord(w, abi.NumberLimit)
-		c.a.Jcc(amd64.CondB, number)
+		c.a.Jcc(amd64.CondB, c.addLeft(v, at, number))
 		c.pointerWord(x, w)
 		c.a.Jmp(have)
 		c.a.Bind(number)
@@ -9694,6 +9832,25 @@ func (c *compiler) goArg(v *ssa.Value, at int32, x *ssa.Value) {
 		return
 	}
 	c.storeImm(regCtx, at+c.enc.RefOffset, 0, scratchB)
+	if v != nil && c.addAt == v {
+		number := c.a.NewLabel()
+		c.cmpWord(w, abi.NumberLimit)
+		c.a.Jcc(amd64.CondB, c.addLeft(v, at, number))
+		c.a.Bind(number)
+	}
+}
+
+// addLeft is where goArg goes with the operand at at of v, a call of Go, a
+// number: on at number, or, with the left operand of the addition addCall
+// makes, to the code of two numbers, which goes on there with any other.
+func (c *compiler) addLeft(v *ssa.Value, at int32, number amd64.Label) amd64.Label {
+	if v == nil || c.addAt != v || at != abi.OffGoArgs {
+		return number
+	}
+	c.addAt = nil
+	nums := c.a.NewLabel()
+	c.addCold(amd64Cold{kind: amd64ColdAddNumbers, l0: nums, l1: number, l2: c.addDone, v: v})
+	return nums
 }
 
 // tailSelf is a call in tail position (ssa.OpTailSelf). Where the stack is

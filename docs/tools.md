@@ -188,6 +188,9 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
   callbacks varied: made once or anew, a function expression or an arrow,
   reading `this`, writing what they captured, called by a loop of the
   script's own;
+- numbers alone at a sum that met a string: before its code was compiled,
+  in code compiled for numbers, and in another runtime that ran the same
+  code, which the driver compiles once for both;
 - a closure's appends to a string it captures and the worst cases of
   growing one in place: reads between them, reads that keep the string, a
   few to a new binding;

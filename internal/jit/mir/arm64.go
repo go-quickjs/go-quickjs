@@ -67,12 +67,18 @@ type a64Compiler struct {
 	numberStr, numberInt32 arm64.Label
 	numberUsed             bool
 	numberAt               *ssa.Value
+	// addAt and addDone are amd64's.
+	addAt   *ssa.Value
+	addDone arm64.Label
 	// cursorGuard and cursorEnd are amd64's, the word left in B.
 	cursorGuard *ssa.Value
 	cursorEnd   int
 	// stringAddStr and stringAddUsed are amd64's.
 	stringAddStr  arm64.Label
 	stringAddUsed bool
+	// refClear and refClearUsed are amd64's.
+	refClear     arm64.Label
+	refClearUsed bool
 	// callV, callTop and allocDone are amd64's.
 	callV     *ssa.Value
 	callTop   arm64.Label
@@ -265,6 +271,8 @@ const (
 	a64ColdTailGenericRoot
 	a64ColdStringAddSite
 	a64ColdStringAddRoutine
+	a64ColdAddNumbers
+	a64ColdRefClear
 	a64ColdNumberSite
 	a64ColdPushMarked
 	a64ColdCellsTakeMarking
@@ -2692,6 +2700,12 @@ func (c *a64Compiler) runCold(i int) {
 	case a64ColdStringAddSite:
 		c.a.Bind(it.l0)
 		c.stringAddSite(it.v, it.l1, it.l2)
+	case a64ColdAddNumbers:
+		c.a.Bind(it.l0)
+		c.addNumbers(it.v, it.l1, it.l2)
+	case a64ColdRefClear:
+		c.a.Bind(it.l0)
+		c.refClearRoutine()
 	case a64ColdStringAddRoutine:
 		c.a.Bind(it.l0)
 		c.stringAddRoutine()
@@ -2840,7 +2854,7 @@ func (c *a64Compiler) coldPath(i int) {
 // a64Routine reports whether a cold item of kind k is a routine the code's
 // paths share (coldPath).
 func a64Routine(k a64ColdKind) bool {
-	return k == a64ColdMegaProbe || k == a64ColdStringAddRoutine || k == a64ColdNumberRoutine
+	return k == a64ColdMegaProbe || k == a64ColdStringAddRoutine || k == a64ColdNumberRoutine || k == a64ColdRefClear
 }
 
 // giveCold gives the cold paths a cold path has appended since coldFrom
@@ -8400,6 +8414,10 @@ func (c *a64Compiler) goCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
 		c.stringAddCall(v, site, guard)
 		return
 	}
+	if numbersAdd(site, v.Args, c.enc) && c.numberAt != v {
+		c.addCall(v, site, guard)
+		return
+	}
 	if (site.Copies != 0 || site.DefineNext || site.ArrayIter != 0 || site.Append) && len(v.Args) == 2 && c.enc.ValueSize == 16 && c.enc.WriteBarrier != 0 && c.enc.ShapeNext != 0 {
 		// As amd64's: an object spread by the layouts where the VM has
 		// made one so, a literal's field along its shape's first
@@ -10630,7 +10648,14 @@ func (c *a64Compiler) numberSite(v *ssa.Value, site *ssa.CallSite, k int, replac
 		}
 		c.movImm(a64C, c.enc.String)
 		c.a.Cmp(w, a64C, true)
-		c.a.BCond(arm64.NE, call)
+		if numbersAdd(site, v.Args, c.enc) {
+			str := c.a.NewLabel()
+			c.a.BCond(arm64.EQ, str)
+			c.addNumbers(v, call, done)
+			c.a.Bind(str)
+		} else {
+			c.a.BCond(arm64.NE, call)
+		}
 		c.numberInt(call)
 		convert()
 	}
@@ -10782,7 +10807,9 @@ func (c *a64Compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard a64G
 		c.a.B(colds[0])
 		c.a.Bind(num)
 		strNum(0, 1, colds[1])
-		c.a.Bind(left)
+		other := c.a.NewLabel()
+		c.addCold(a64Cold{kind: a64ColdAddNumbers, l0: left, l1: other, l2: done, v: v})
+		c.a.Bind(other)
 		strNum(1, 0, colds[2])
 	}
 	for k := range colds {
@@ -10793,6 +10820,66 @@ func (c *a64Compiler) stringAddCall(v *ssa.Value, site *ssa.CallSite, guard a64G
 	c.goCall(v, site, guard)
 	c.numberAt = nil
 	c.a.Bind(done)
+}
+
+// addCall is amd64's: v's call, but two numbers' sum where goArg finds the
+// left operand one.
+func (c *a64Compiler) addCall(v *ssa.Value, site *ssa.CallSite, guard a64Guard) {
+	done := c.a.NewLabel()
+	c.numberAt, c.addAt, c.addDone = v, v, done
+	c.goCall(v, site, guard)
+	c.numberAt, c.addAt = nil, nil
+	c.a.Bind(done)
+}
+
+// addNumbers is amd64's: v's sum of two numbers, ordered of them alone, to
+// v and its keep cell, its pointer word nil.
+func (c *a64Compiler) addNumbers(v *ssa.Value, call, done arm64.Label) {
+	keep := c.keepDisp(v.Index)
+	for i, f := range [...]arm64.FReg{a64F2, a64F0} {
+		w := a64A
+		if x := v.Args[i]; remat(x) {
+			c.materialize(x, a64A)
+		} else {
+			w = c.gpr(x, a64A)
+		}
+		c.a.FMovToF(f, w)
+	}
+	c.a.FArith(arm64.FAdd, a64F2, a64F2, a64F0)
+	c.a.FCmp(a64F2, a64F2)
+	c.a.BCond(arm64.VS, call)
+	c.a.FMovFromF(a64A, a64F2)
+	c.a.Store(c.kvr(), keep+c.enc.NumOffset, a64A)
+	c.setG(v, a64A)
+	old := c.a.NewLabel()
+	c.a.Load(a64B, c.kvr(), keep+c.enc.RefOffset)
+	c.a.Cbnz(a64B, old, true)
+	c.a.B(done)
+	c.a.Bind(old)
+	if !c.refClearUsed {
+		c.refClear, c.refClearUsed = c.a.NewLabel(), true
+		c.addCold(a64Cold{kind: a64ColdRefClear, l0: c.refClear})
+	}
+	c.a.AddImm(a64A, c.kvr(), int64(keep+c.enc.RefOffset), true)
+	c.a.Adr(a64B, done)
+	c.a.B(c.refClear)
+}
+
+// refClearRoutine is amd64's: nil at a64A, on at a64B.
+func (c *a64Compiler) refClearRoutine() {
+	marked, back := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Store(a64Ctx, abi.OffNumberBack, a64B)
+	c.movImm(a64C, 0)
+	c.movImm(a64B, c.enc.WriteBarrier)
+	c.a.LoadU8(a64B, a64B, 0)
+	c.a.Cbnz(a64B, marked, false)
+	c.a.Store(a64A, 0, a64C)
+	c.a.B(back)
+	c.a.Bind(marked)
+	c.refStore()
+	c.a.Bind(back)
+	c.a.Load(a64C, a64Ctx, abi.OffNumberBack)
+	c.a.Br(a64C)
 }
 
 // stringAddSite is amd64's.
@@ -12086,7 +12173,7 @@ func (c *a64Compiler) goArg(v *ssa.Value, at int32, x *ssa.Value) {
 		number, have := c.a.NewLabel(), c.a.NewLabel()
 		c.movImm(a64B, abi.NumberLimit)
 		c.a.Cmp(w, a64B, true)
-		c.a.BCond(arm64.LO, number)
+		c.a.BCond(arm64.LO, c.addLeft(v, at, number))
 		c.pointerWord(x, w)
 		c.a.B(have)
 		c.a.Bind(number)
@@ -12096,6 +12183,24 @@ func (c *a64Compiler) goArg(v *ssa.Value, at int32, x *ssa.Value) {
 		return
 	}
 	c.a.Store(a64Ctx, at+c.enc.RefOffset, arm64.ZR)
+	if v != nil && c.addAt == v {
+		number := c.a.NewLabel()
+		c.movImm(a64B, abi.NumberLimit)
+		c.a.Cmp(w, a64B, true)
+		c.a.BCond(arm64.LO, c.addLeft(v, at, number))
+		c.a.Bind(number)
+	}
+}
+
+// addLeft is amd64's.
+func (c *a64Compiler) addLeft(v *ssa.Value, at int32, number arm64.Label) arm64.Label {
+	if v == nil || c.addAt != v || at != abi.OffGoArgs {
+		return number
+	}
+	c.addAt = nil
+	nums := c.a.NewLabel()
+	c.addCold(a64Cold{kind: a64ColdAddNumbers, l0: nums, l1: number, l2: c.addDone, v: v})
+	return nums
 }
 
 // tailSelf is a call in tail position, as amd64's: deep in the stack, a
