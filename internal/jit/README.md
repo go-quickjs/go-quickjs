@@ -7207,7 +7207,7 @@ instruction built generic (`Generic`), at the first failure. An
 operator's operand lattice learns the kinds it met (`jitLatticeWiden`).
 Each of those ladders ends, so a site deoptimizes a bounded number of
 times; and lest one go on past its ladder -- what a site learned forgotten
-while its code was parked (`regForget`), say -- each site's
+as its code was let go of (`regForget`), say -- each site's
 deoptimizations are counted by register pc, an entry's apart, in what its
 function learned (`jitLearned`'s `siteDeopts`, `jitRegSiteDeopted`): one
 that invalidates the code counts at the site of the function whose
@@ -7221,15 +7221,20 @@ generic Call builtin. A function's deoptimizations are so at most
 `jitSiteDeopts` times its sites, its inlined callees' among them, which is
 what ends a loop of deoptimizations: there is no limit on a function's
 own, as V8 has none for JavaScript, and refusal is for bailouts alone --
-a compiler's panic, `abi.MaxSlot`, the debugger. A deoptimization at a site
-already at its top widens nothing and counts in `topDeopts`, which
-`-jitreport` prints and jitdiff flags at the first; the tier trace marks it
-(`JITTierEvent`'s `Top`). None should be: the package's tests' runtimes
-panic at one (`jitTestConfig`'s `boundStrict`), and
-`TestJITDeoptsBoundedBySites` and `TestJITSiteDeoptsForceTheTop`
-deoptimize a function over and over. In the V8 suite, Octane, Are We Fast
-Yet and ssr, no site reaches the bound: the most deoptimizations at one
-site are 3, of one function 14 (Typescript's).
+a compiler's panic, `abi.MaxSlot`, the debugger. A site at its top stays
+there once the function's code is let go of, for its age or for room, or
+parked: the count and the site's mark are both kept (`regForgotten`). With
+both let go of, each flush would allow the site its eight deoptimizations
+again; kept, a site that has come to meet one shape alone reads it through
+the megamorphic cache. A deoptimization at a site already at its top, of
+code compiled since it got there, widens nothing and counts in `topDeopts`,
+which `-jitreport` prints and jitdiff flags at the first; the tier trace
+marks it (`JITTierEvent`'s `Top`). None should be: the package's tests'
+runtimes panic at one (`jitTestConfig`'s `boundStrict`), and
+`TestJITDeoptsBoundedBySites` and `TestJITSiteDeoptsForceTheTop` deoptimize
+a function over and over. In the V8 suite, Octane, Are We Fast Yet and ssr,
+no site reaches the bound: the most deoptimizations at one site are 3, of
+one function 14 (Typescript's).
 
 The bound holds only if the builder builds what a site learned. An
 operation given a deoptimizing guard whatever `Generic` answers fails again
@@ -7901,8 +7906,8 @@ had otherwise made every compile list the cache again. Code let go of so has
 its function warm up anew (`regLetGo`), and compiled again it is compiled
 with what its function learned that holds no object, which outlives its code
 (`regLearned`): the sites whose speculation failed, the reads and the
-arithmetic that met other kinds, where Go went on, the lowerings' hints.
-The
+arithmetic that met other kinds, where Go went on, the lowerings' hints,
+the sites' deoptimizations and which sites are at their top for them. The
 callees its calls met, the closures it inlined, the pools its constructions
 and literals took objects from go (`regForget`): a pool keeps every object
 it handed out, and a closure everything it captured, so kept with a

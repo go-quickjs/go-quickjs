@@ -601,11 +601,33 @@ func (s *jitState) regPoolsLetGo() {
 }
 
 // regForgotten is a copy of o that holds no object: what regForget keeps.
+// A site's count of deoptimizations (siteDeopts) and its mark as one at the
+// top of its ladder (topSites) are kept together: with the count alone, the
+// site was compiled again for the shape it met next, and failed past its
+// bound in the code made so.
 func regForgotten(o *jitLearned) *jitLearned {
 	return &jitLearned{reg: o.reg, regLink: o.regLink,
 		failed: o.failed, failedEntries: o.failedEntries, siteDeopts: o.siteDeopts, bigints: o.bigints, bigwide: o.bigwide, resumed: o.resumed,
 		typedReads: o.typedReads, stringReads: o.stringReads, keyedReads: o.keyedReads, keyedWrites: o.keyedWrites,
-		regHints: o.regHints}
+		regHints: o.regHints, poly: o.topSites()}
+}
+
+// topSites are o's property sites at the top of their ladder, which
+// jitSiteDeopts deoptimizations took there (jitRegSiteTop): megamorphic,
+// and the primitives' too where they met one, without what they met.
+func (o *jitLearned) topSites() (top []jitPolySite) {
+	for i := range o.poly {
+		p := &o.poly[i]
+		if !p.mega {
+			continue
+		}
+		for _, d := range o.siteDeopts {
+			if d.at == int32(p.pc) && d.n >= jitSiteDeopts {
+				top = append(top, jitPolySite{pc: p.pc, mega: true, prim: p.prim})
+			}
+		}
+	}
+	return top
 }
 
 // regRemembered has o, a learned state regForgotten copied, take up what
@@ -615,6 +637,10 @@ func regRemembered(o, f *jitLearned) {
 	o.failed, o.failedEntries, o.siteDeopts, o.bigints, o.bigwide, o.resumed = f.failed, f.failedEntries, f.siteDeopts, f.bigints, f.bigwide, f.resumed
 	o.typedReads, o.stringReads, o.keyedReads, o.keyedWrites = f.typedReads, f.stringReads, f.keyedReads, f.keyedWrites
 	o.regHints = f.regHints
+	for _, t := range f.topSites() {
+		p := jitPolySiteAt(&jitEntry{jitLearned: o}, int(t.pc))
+		p.mega, p.prim = true, p.prim || t.prim
+	}
 }
 
 // regAgeParked lets go of the code parked a flush age before tick, as

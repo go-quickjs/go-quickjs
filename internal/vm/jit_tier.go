@@ -1943,7 +1943,7 @@ func (r *Runtime) jitRegSiteDeopted(f *frame, c *regCode, e *jitRegEntry, wb, rp
 			panic(fmt.Sprintf("vm: the global read at register pc %d, %v, deoptimizes again: its site built generic still fails", rpc, c.rc.Code[rpc].Op()))
 		}
 	}
-	r.jit.siteTop = d.n >= jitSiteDeopts
+	r.jit.siteTop = d.n >= jitSiteDeopts && !stale
 	switch {
 	case r.jit.siteTop:
 		r.jit.topDeopts++

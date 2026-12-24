@@ -2073,27 +2073,23 @@ func (s *jitState) regLetGo(key jitKey, e *jitRegEntry) {
 // regForget has l, what a function's register code learned (regLearned),
 // keep only what holds no object, once the cache let its code go: the sites
 // whose speculation failed, the reads and the arithmetic it met others at,
-// where Go went on, and its lowerings' hints. The rest -- the callees its
-// calls met, the closures it inlined, the pools its constructions and
-// literals took their objects from, the generators its loops met -- holds
-// the objects its code was compiled for, and the pools every object they
-// handed out, the program's: kept with the function, whose bytecode
-// outlives them, they had kept a benchmark's whole heap alive after it
-// ended, which every later collection marked again -- AWFY DeltaBlue's 35
-// MB through Havlak, whose collections took half as long again. The
-// function relearns them once it runs again. Its link stays (regLink):
+// where Go went on, its lowerings' hints, and which sites deoptimized how
+// often and are at the top of their ladder for it (regForgotten). The rest
+// -- the callees its calls met, the closures it inlined, the pools its
+// constructions and literals took their objects from, the generators its
+// loops met -- holds the objects its code was compiled for, and the pools
+// every object they handed out, the program's: kept with the function,
+// whose bytecode outlives them, they had kept a benchmark's whole heap
+// alive after it ended, which every later collection marked again -- AWFY
+// DeltaBlue's 35 MB through Havlak, whose collections took half as long
+// again. The function relearns them once it runs again. Its link stays:
 // native callers call the function through it whatever code it has,
 // regLinks keeps it by the function's key, and it holds no object of the
 // program.
 func regForget(l *jitEntry) {
-	o := l.jitLearned
-	if o == nil {
-		return
+	if o := l.jitLearned; o != nil {
+		l.jitLearned = regForgotten(o)
 	}
-	l.jitLearned = &jitLearned{reg: o.reg, regLink: o.regLink,
-		failed: o.failed, failedEntries: o.failedEntries, siteDeopts: o.siteDeopts, bigints: o.bigints, bigwide: o.bigwide, resumed: o.resumed,
-		typedReads: o.typedReads, stringReads: o.stringReads, keyedReads: o.keyedReads, keyedWrites: o.keyedWrites,
-		regHints: o.regHints}
 }
 
 // dropReg closes e's code, or, while a run or a native call is in it, has
