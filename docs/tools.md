@@ -624,6 +624,95 @@ runtimes' clocks itself (`jitTestSwitch`'s `epochNow`, `flushNow`) or
 lets a runtime's run (`jitRunClocksForTest`). `QUICKJS_TEST_FAST_CLOCKS=1`
 runs the clocks it lets run fast.
 
+### The variables tests read
+
+A test that needs what the repository does not hold, or that takes too long
+for every run, reads a variable, and without it is skipped or runs a part
+of its cases: a passing suite does not say so. Every variable a test reads
+is listed here (`TestEnvironmentVariablesAreListed`).
+
+**Programs from outside.** CI sets none of these but `WASM_SPEC_DIR` and
+`WASM_THREADS_DIR`, so an integration runs them by hand, with
+`-tags quickjs_jit`.
+
+| Variable | What it names | Tests |
+|---|---|---|
+| `QUICKJS_JIT_CORPUS` | Octane's files (`v8bench -bench octane -fetch`) | internal/vm: `TestJITRegCompileCorpus`; with Octane's functions beside their own programs', `TestJITTwoRuntimesCompileAlike`, `TestJITSnapshotWalkMissesNothing`, `TestJITSnapshotAnswersAsAsked`, `TestJITLowerRegAnInstructionAPC`, `TestJITSnapshotCalleeWalk`, `TestJITSnapshotBuildsTheSame`, `TestJITSnapshotDerivesFromItsCopy`, `TestJITSnapshotOfNoProgram`; `TestJITPeelsWhereAGuardLeavesInCorpora/octane` |
+| `QUICKJS_JIT_CORPUS_WEBTOOLING` | the directory of Web Tooling's `cli.js` ([Building Web Tooling](#building-web-tooling)) | internal/vm: `TestJITPeelsWhereAGuardLeavesInCorpora`'s tools, `TestJITWebToolingChecks` |
+| `QUICKJS_JIT_V8_DIR` | the V8 suite's files | internal/vm: `TestJITCryptoCorpus` |
+| `QUICKJS_PARK_PLAN_DIRS` | directories of Octane's and the V8 suite's files | internal/vm: `TestJITParkPlanMatchesWalk` over their benchmarks |
+| `QUICKJS_OCTANE_DIR` | Octane's files | internal/compiler/asmjs: `TestValidateZlib`; internal/compiler: `TestAsmTypedZlib` |
+| `QUICKJS_SCAN_CORPUS` | directories of scripts | internal/compiler: `TestScanFunctionMatchesTheWalks` over them |
+| `QUICKJS_JIT_LIVE_CORPUS` | directories of scripts | internal/jit/compile: `TestLiveRegsMatchesDense` over them |
+| `V8BENCH_SSR_DIR` | React's builds (`v8bench -bench ssr -fetch`) | internal/v8bench: `TestSSRReact` |
+| `V8BENCH_WEBTOOLING_DIR` | the directory of Web Tooling's `cli.js` | internal/v8bench: `TestWebtoolingRuns` |
+| `WASM_SPEC_DIR`, `WASM_THREADS_DIR` | the WebAssembly spec and its threads proposal | the spec's tests under wasm (docs/wasm.md) |
+| `WASI_TESTSUITE_DIR` | wasi-testsuite's `tests` | wasm/wasi: `TestWASITestsuite` |
+
+```sh
+O=/tmp/octane V=/tmp/v8-v7 S=/tmp/ssr W=/tmp/webtooling
+QUICKJS_JIT_CORPUS=$O QUICKJS_JIT_CORPUS_WEBTOOLING=$W QUICKJS_JIT_V8_DIR=$V QUICKJS_PARK_PLAN_DIRS=$O:$V \
+  go test -tags quickjs_jit ./internal/vm -count=1 -timeout 60m -v \
+  -run 'Corpus|Corpora|TwoRuntimesCompileAlike|JITSnapshot|LowerRegAnInstructionAPC|ParkPlanMatchesWalk|WebToolingChecks'
+QUICKJS_OCTANE_DIR=$O QUICKJS_SCAN_CORPUS=$O:$V:$S:$W QUICKJS_JIT_LIVE_CORPUS=$O:$V:$S:$W \
+  go test -tags quickjs_jit ./internal/compiler/... ./internal/jit/compile -count=1 -timeout 30m -v \
+  -run 'Zlib|ScanFunctionMatchesTheWalks|LiveRegsMatchesDense'
+V8BENCH_SSR_DIR=$S V8BENCH_WEBTOOLING_DIR=$W go test -tags quickjs_jit ./internal/v8bench -count=1 -timeout 30m -v \
+  -run 'SSRReact|WebtoolingRuns'
+```
+
+**Node beside the engine.** `QUICKJS_COMPARE_NODE_TEMPORAL=1` turns on
+`TestTemporalMatchesNodeAcrossLocalesAndTimeZones` (AGENTS.md, "Intl, dates
+and test262"), whose locales, zones and shards
+`QUICKJS_NODE_TEMPORAL_LOCALES`, `QUICKJS_NODE_TEMPORAL_ZONES` and
+`QUICKJS_NODE_TEMPORAL_PARALLEL` set and whose Node `NODE_BINARY` names;
+`QUICKJS_COMPARE_NODE_WASM=1` turns on the WebAssembly engine's comparisons
+(docs/wasm.md), `QUICKJS_WASM_MUTATIONS` and `QUICKJS_WASM_SEED` the
+modules changed at random among them. CI runs neither: they run for a
+change to what they compare, and before a release.
+
+**More cases and more checks.** `QUICKJS_JIT_FULL=1` runs every case of the
+JIT's largest tests in every mode (above). `QJS_TEST_VIEWCHECKS=1`,
+`QJS_TEST_BROKENCHECKS=1` and `QJS_TEST_WORDCHECKS=1` have internal/vm's
+tests check the walk against the contexts, code against what it depends on
+after each call, and the cached codes' entry words at every look: CI's JIT
+stress jobs set the first two, on Linux all three.
+`QUICKJS_TEST_FAST_CLOCKS=1` runs fast the clocks a test lets run.
+`QJS_ESCAPE_FIRST` and `QJS_ESCAPE_PROGRAMS` choose
+`TestJITEscapeRandom`'s programs, `QJS_STRFUZZ` the random string
+programs'.
+
+**The process's modes, which tests ask about.** `QJS_JIT_STRESS`
+(above); `WASM_JIT`, how the WebAssembly engine compiles
+(docs/wasm.md); `QUICKJS_REQUIRE_JIT=1` fails where the JIT does not run,
+and `QUICKJS_EXPECT_JIT_DENIED=1` where the system lets it;
+`QUICKJS_VM_HEAVY` and `QUICKJS_VM_MEMORY` size the heavy tests.
+
+**Measuring, by hand.** Of internal/vm: `QUICKJS_JIT_CORPUS_SUITES`,
+`QUICKJS_JIT_CORPUS_RUNS`, `QUICKJS_JIT_CORPUS_OUT` and
+`QUICKJS_JIT_CORPUS_WANT` (`TestJITRegCompileCorpus`'s benchmarks, runs and
+files of hashes), `QUICKJS_JIT_PEEL_HOT`, `QUICKJS_BLDIFF_LIST`,
+`QUICKJS_SHAPE_SWEEP_LIVE`, `KEYED_STORE_DUMP`, and the operation mixes'
+`QJS_NATIVE_MIX`, `QJS_NATIVE_FILES` and `QJS_NATIVE_EXPR`; of
+internal/jit, `QUICKJS_STOREREF_RAW`. Of the WebAssembly engine:
+`WASM_COMPILE_COST`, `WASM_COMPILE_N` and `WASM_COMPILE_HASHES`;
+`WASM_OPT_CORPUS`, `WASM_OPT_REPS`, `WASM_OPT_ONLY`, `WASM_OPT_HASHES` and
+`WASM_OPT_BASE`; `WASM_FIRSTRUN`, `WASM_FIRSTRUN_ARGS` and
+`WASM_FIRSTRUN_ENGINE`; `QUICKJS_WASM_STREAM_TIMING`; and `WASM_SPEC_ONLY`,
+the spec scripts to run.
+
+**Writing a test's record anew.** `QUICKJS_JIT_WORK`,
+`QUICKJS_JIT_PEEL_RESIDUE` and `WASM_REG_GOLDEN`, each `update`;
+`QUICKJS_WASM_UPDATE_GOLDEN=1` and `QUICKJS_ESM_UPDATE=1`; and
+`QJS_REGFORMS_RECORD`, the file to write.
+
+**Set by a test for its own children.** `CPUSET_PINNED_CHILD`,
+`GO_QUICKJS_HEARTBEAT`, `QJS_TEST_CACHE_NUM_CHILD`,
+`QJS_TEST_CACHE_NUM_NATIVE`, `QJS_TEST_GENLEVEL_CHILD`,
+`QJS_TEST_NATIVE_CLOBBER_CHILD`, `QJS_TEST_REHOME_CLOBBER_CHILD`,
+`QUICKJS_STOREREF_CHILD`, `QUICKJS_WASM_COST_SIZE` and
+`QUICKJS_WASM_GCCHECK_CHILD`.
+
 ## faultcheck
 
 `go run ./internal/cmd/faultcheck` (from the repository root, on Linux or
