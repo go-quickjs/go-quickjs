@@ -1545,7 +1545,7 @@ const webAPIsJS = `(function (host) {
   }
 
   // --- The rest ------------------------------------------------------------
-
+` + bytesOfJS + `
   const performance = {
     now: () => host.now(),
     timeOrigin: host.timeOrigin,
@@ -1554,12 +1554,11 @@ const webAPIsJS = `(function (host) {
 
   const crypto = {
     getRandomValues(view) {
-      if (!ArrayBuffer.isView(view) || view instanceof DataView ||
-          view instanceof Float32Array || view instanceof Float64Array) {
+      if (!/^(Big)?(Ui|I)nt/.test(kindOf(view))) {
         throw new TypeError("an integer typed array is required");
       }
-      const bytes = host.randomBytes(view.byteLength);
-      new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(bytes);
+      const bytes = bytesOf(view);
+      bytes.set(host.randomBytes(bytes.length));
       return view;
     },
     randomUUID() {
@@ -1577,8 +1576,7 @@ const webAPIsJS = `(function (host) {
         const name = typeof algorithm === "string" ? algorithm : algorithm && algorithm.name;
         return new Promise((resolve, reject) => {
           try {
-            const view = ArrayBuffer.isView(data) ? data : new Uint8Array(data);
-            resolve(host.digest(String(name).toUpperCase(), view).buffer);
+            resolve(host.digest(String(name).toUpperCase(), octetsOf(data)).buffer);
           } catch (e) { reject(e); }
         });
       },

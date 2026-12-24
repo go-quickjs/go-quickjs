@@ -253,10 +253,52 @@ func (c *cryptoHost) hkdf(name string, key, salt, info quickjs.Value, length int
 	return c.rt.NewBytes(out), nil
 }
 
+// bytesOfJS declares, in a script of the library's, what reads the bytes a
+// program hands to crypto and what fills them. The classes' own getters say
+// what a value is and which bytes it has, whatever realm it is of and whatever
+// a class of it overrides.
+const bytesOfJS = `
+  const {apply} = Reflect;
+  const getter = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
+  const typedProto = Object.getPrototypeOf(Uint8Array.prototype);
+  const typedKind = getter(typedProto, Symbol.toStringTag), typedLength = getter(typedProto, "length");
+  const [typedParts, viewParts] = [typedProto, DataView.prototype].map((proto) =>
+    ["buffer", "byteOffset", "byteLength"].map((key) => getter(proto, key)));
+  const bufferLengths = [ArrayBuffer, SharedArrayBuffer].map((c) => getter(c.prototype, "byteLength"));
+
+  // kindOf is the name of a typed array's class, and undefined for all else.
+  const kindOf = (v) => apply(typedKind, v, []);
+  // bytesOf is a Uint8Array over the memory of v, a buffer or a view of one, and
+  // undefined for anything else. A buffer that is detached throws.
+  const bytesOf = (v) => {
+    if (ArrayBuffer.isView(v)) {
+      const parts = kindOf(v) ? typedParts : viewParts;
+      return new Uint8Array(apply(parts[0], v, []), apply(parts[1], v, []), apply(parts[2], v, []));
+    }
+    for (const length of bufferLengths) {
+      try { apply(length, v, []); } catch { continue; }
+      return new Uint8Array(v);
+    }
+    return undefined;
+  };
+  // elementSize is how many bytes an element of v is: one of a buffer or a
+  // DataView, and of an array that has none.
+  const elementSize = (v) => {
+    const n = kindOf(v) ? apply(typedLength, v, []) : 0;
+    return n === 0 ? 1 : bytesOf(v).length / n;
+  };
+  // octetsOf is bytesOf where text is not taken: of an array of numbers, those.
+  const octetsOf = (v) => {
+    const bytes = bytesOf(v) ?? (Array.isArray(v) ? new Uint8Array(v) : undefined);
+    if (bytes === undefined) throw new TypeError("the data must be a buffer or a view of one");
+    return bytes;
+  };
+`
+
 // cryptoJS is the shape a program written for node expects around them.
 const cryptoJS = `(function (host) {
   "use strict";
-
+` + bytesOfJS + `
   const HEX = "0123456789abcdef";
 
   function encode(bytes, encoding) {
@@ -289,10 +331,19 @@ const cryptoJS = `(function (host) {
   // what the code being run expects to be handed.
   const wrap = (bytes) => typeof Buffer !== "undefined" ? Buffer.from(bytes) : bytes;
 
+  // dataOf is what the host reads as v's bytes: text, or a Uint8Array over the
+  // memory of a buffer or a view. Anything else has none, and a text made of it
+  // would be the same for any two.
+  const dataOf = (v) => {
+    const data = typeof v === "string" ? v : bytesOf(v);
+    if (data === undefined) throw new TypeError("the data must be a string, a buffer or a view of one");
+    return data;
+  };
+
   // Hash and Hmac are the same face: something you feed, and then ask once.
   function faceOf(state) {
     return {
-      update(data) { state.update(data); return this; },
+      update(data) { state.update(dataOf(data)); return this; },
       digest(encoding) {
         const bytes = state.digest();
         return encoding === undefined ? wrap(bytes) : encode(bytes, encoding);
@@ -301,7 +352,7 @@ const cryptoJS = `(function (host) {
   }
 
   const createHash = (algorithm) => faceOf(host.createHash(String(algorithm)));
-  const createHmac = (algorithm, key) => faceOf(host.createHmac(String(algorithm), key));
+  const createHmac = (algorithm, key) => faceOf(host.createHmac(String(algorithm), dataOf(key)));
 
   function randomBytes(size, callback) {
     if (typeof callback === "function") {
@@ -316,9 +367,17 @@ const cryptoJS = `(function (host) {
     return wrap(host.randomBytes(size));
   }
 
-  function randomFillSync(view, offset = 0, size = view.length - offset) {
-    const bytes = host.randomBytes(size);
-    new Uint8Array(view.buffer, view.byteOffset + offset, size).set(bytes);
+  // offset and size are in elements of a typed array, and in bytes of a buffer
+  // or a DataView.
+  function randomFillSync(view, offset = 0, size) {
+    const bytes = bytesOf(view);
+    if (bytes === undefined) throw new TypeError("a buffer or a view of one is required");
+    const unit = elementSize(view);
+    const from = offset * unit, n = size === undefined ? bytes.length - from : size * unit;
+    if (!(from >= 0 && n >= 0 && from + n <= bytes.length)) {
+      throw new RangeError("the offset or the size is past the end of the view");
+    }
+    bytes.subarray(from, from + n).set(host.randomBytes(n));
     return view;
   }
 
@@ -335,7 +394,7 @@ const cryptoJS = `(function (host) {
   }
 
   const pbkdf2Sync = (password, salt, iterations, keylen, digest = "sha1") =>
-    wrap(host.pbkdf2(password, salt, iterations, keylen, String(digest)));
+    wrap(host.pbkdf2(dataOf(password), dataOf(salt), iterations, keylen, String(digest)));
 
   const pbkdf2 = (password, salt, iterations, keylen, digest, callback) => {
     if (typeof digest === "function") { callback = digest; digest = "sha1"; }
@@ -348,7 +407,7 @@ const cryptoJS = `(function (host) {
   };
 
   const hkdfSync = (digest, key, salt, info, keylen) =>
-    wrap(host.hkdf(String(digest), key, salt, info, keylen));
+    wrap(host.hkdf(String(digest), dataOf(key), dataOf(salt), dataOf(info), keylen));
 
   const hkdf = (digest, key, salt, info, keylen, callback) => {
     queueMicrotask(() => {
@@ -358,10 +417,11 @@ const cryptoJS = `(function (host) {
   };
 
   function timingSafeEqual(a, b) {
-    if (a.length !== b.length) {
+    const x = dataOf(a), y = dataOf(b);
+    if (x.length !== y.length) {
       throw new RangeError("the two arguments must be the same length");
     }
-    return host.timingSafeEqual(a, b);
+    return host.timingSafeEqual(x, y);
   }
 
   // The web's crypto.subtle asks for the same primitives under different
@@ -392,8 +452,6 @@ const cryptoJS = `(function (host) {
     if (!bytes) throw new TypeError("that is not a key this runtime made");
     return bytes;
   };
-  const view = (data) => data instanceof ArrayBuffer ? new Uint8Array(data) : data;
-
   const subtleExtras = {
     async importKey(format, data, algorithm, extractable, usages) {
       if (String(format).toLowerCase() !== "raw") {
@@ -406,7 +464,7 @@ const cryptoJS = `(function (host) {
       const key = new CryptoKey(
         name === "HMAC" ? {name, hash: {name: hashOf(algorithm)}} : {name},
         !!extractable, usages || []);
-      raw.set(key, new Uint8Array(view(data)));
+      raw.set(key, new Uint8Array(octetsOf(data)));
       return key;
     },
     async exportKey(format, key) {
@@ -421,12 +479,12 @@ const cryptoJS = `(function (host) {
         throw new TypeError("unsupported signing algorithm: " + named(algorithm));
       }
       const state = host.createHmac(String(hashOf(key.algorithm)), keyBytes(key));
-      state.update(view(data));
+      state.update(dataOf(data));
       return state.digest().buffer;
     },
     async verify(algorithm, key, signature, data) {
       const expected = new Uint8Array(await subtleExtras.sign(algorithm, key, data));
-      const given = new Uint8Array(view(signature));
+      const given = octetsOf(signature);
       if (given.length !== expected.length) return false;
       return host.timingSafeEqual(given, expected);
     },
@@ -434,12 +492,12 @@ const cryptoJS = `(function (host) {
       const bytes = Math.ceil(length / 8);
       const name = named(algorithm);
       if (name === "PBKDF2") {
-        return host.pbkdf2(keyBytes(key), view(algorithm.salt),
+        return host.pbkdf2(keyBytes(key), dataOf(algorithm.salt),
           algorithm.iterations, bytes, String(hashOf(algorithm))).buffer;
       }
       if (name === "HKDF") {
         return host.hkdf(String(hashOf(algorithm)), keyBytes(key),
-          view(algorithm.salt), view(algorithm.info || new Uint8Array(0)), bytes).buffer;
+          dataOf(algorithm.salt), dataOf(algorithm.info || new Uint8Array(0)), bytes).buffer;
       }
       throw new TypeError("unsupported derivation: " + name);
     },

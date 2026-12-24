@@ -1331,6 +1331,69 @@ func TestCrypto(t *testing.T) {
 	}
 }
 
+// Crypto takes the bytes of every kind of view, of either realm, at the view's
+// own offset, and fills those and no others. The rows are Node's answers.
+func TestCryptoBytes(t *testing.T) {
+	t.Parallel()
+	src, err := os.ReadFile("testdata/crypto/bytes.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile("testdata/crypto/bytes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errOut := run(t, stdlib.Config{}, string(src))
+	if errOut != "" {
+		t.Errorf("reported: %s", errOut)
+	}
+	got, want := strings.Split(out, "\n"), strings.Split(strings.TrimSpace(strings.ReplaceAll(string(text), "\r", "")), "\n")
+	if len(got) != len(want) {
+		t.Fatalf("%d rows, want %d:\n%s", len(got), len(want), out)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("got  %s\nwant %s", got[i], want[i])
+		}
+	}
+}
+
+// A buffer that has been given away has no bytes to hash or to fill, and is
+// refused rather than taken for some other text.
+func TestCryptoOfADetachedBuffer(t *testing.T) {
+	t.Parallel()
+	out, _ := run(t, stdlib.Config{}, `
+		;(async () => {
+			const c = await import("node:crypto"), {subtle} = globalThis.crypto
+			const key = await subtle.importKey("raw", new Uint8Array([1]), {name: "HMAC", hash: "SHA-256"}, true, ["sign"])
+			const calls = {
+				update: (v) => c.createHash("sha256").update(v), createHmac: (v) => c.createHmac("sha256", v),
+				pbkdf2Sync: (v) => c.pbkdf2Sync(v, "s", 1, 8, "sha256"), hkdfSync: (v) => c.hkdfSync("sha256", v, "s", "i", 8),
+				timingSafeEqual: (v) => c.timingSafeEqual(v, v), randomFillSync: (v) => c.randomFillSync(v),
+				getRandomValues: (v) => globalThis.crypto.getRandomValues(v), digest: (v) => subtle.digest("SHA-256", v),
+				importKey: (v) => subtle.importKey("raw", v, "HKDF", false, ["deriveBits"]), sign: (v) => subtle.sign("HMAC", key, v),
+			}
+			for (const name in calls) {
+				const said = []
+				for (const make of [(b) => b, (b) => new Uint8Array(b), (b) => new Uint16Array(b), (b) => new DataView(b)]) {
+					const b = new ArrayBuffer(8), v = make(b)
+					b.transfer()
+					try { await calls[name](v); said.push("taken") } catch (e) { said.push(e.constructor.name) }
+				}
+				console.log(name, ...said)
+			}
+		})()
+	`)
+	var want []string
+	for _, name := range []string{"update", "createHmac", "pbkdf2Sync", "hkdfSync", "timingSafeEqual", "randomFillSync",
+		"getRandomValues", "digest", "importKey", "sign"} {
+		want = append(want, name+strings.Repeat(" TypeError", 4))
+	}
+	if out != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", out, strings.Join(want, "\n"))
+	}
+}
+
 // The entropy is the host's, so a host that wants a program to run the same way
 // twice can arrange it.
 func TestCryptoUsesTheHostsRandomness(t *testing.T) {
