@@ -757,7 +757,8 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcD
 // jitCompareGo is a branch's comparison Go makes whole (abi.GoCallCompare,
 // ssa.CallSite's Compare) for its routine (abi.GoStubCompare,
 // jitCompareStub), of its two operands in GoArgs: without a frame where
-// neither converts by running script (jitGoComparePlain), with the code's
+// neither converts by running script (jitGoComparePlain), an object neither
+// it nor its prototypes give a conversion among them, with the code's
 // frame where one may (jitGoCall, jitRegCompareMade). V8-like: V8's code
 // calls its LessThan or Equal builtin, native code that calls an object's
 // valueOf itself, where here Go does. Through jitRegWhole -- the register
@@ -819,13 +820,31 @@ func (r *Runtime) jitGoStagedPlain(ctx *abi.Context, a, b Value) bool {
 }
 
 // jitGoComparePlain is jitGoStagedPlain of a branch's comparison op: of two
-// primitives that are no symbol, or a loose equality of no object and a
-// primitive other than null and undefined, as GoCompare and GoEqual compare
-// theirs.
+// primitives that are no symbol, as GoCompare and GoEqual compare theirs, or
+// of an object that converts with no script's running (jitConvertsPlain) and
+// another or such a primitive. Two of them are two equal strings, which are
+// not made.
 func (r *Runtime) jitGoComparePlain(ctx *abi.Context, op bytecode.Op, a, b Value) bool {
-	if op == bytecode.OpEq {
-		if a.IsObject() != b.IsObject() && !a.IsNullish() && !b.IsNullish() || a.IsSymbol() || b.IsSymbol() {
+	if op == bytecode.OpEq && (a.IsObject() == b.IsObject() || a.IsNullish() || b.IsNullish()) {
+		// No operand converts, but a primitive to a number.
+		if a.IsSymbol() || b.IsSymbol() {
 			return false
+		}
+	} else if a.IsObject() || b.IsObject() {
+		// A symbol beside an object throws, and a BigInt marks its site,
+		// with the code's frame: neither is asked further here, though
+		// regCompare would answer or refuse them alike.
+		if !a.IsObject() && !jitPlainOperand(a) || !b.IsObject() && !jitPlainOperand(b) || !r.jitConvertsPlain(ctx, a, b) {
+			return false
+		}
+		if a.IsObject() && b.IsObject() {
+			*jitGoKept(ctx) = Bool(op == bytecode.OpLe || op == bytecode.OpGe)
+			return true
+		}
+		if text := Str(NewString("[object Object]")); a.IsObject() {
+			a = text
+		} else {
+			b = text
 		}
 	} else if !jitPlainOperand(a) || !jitPlainOperand(b) {
 		return false
@@ -836,6 +855,107 @@ func (r *Runtime) jitGoComparePlain(ctx *abi.Context, op bytecode.Op, a, b Value
 	}
 	*jitGoKept(ctx) = Bool(res)
 	return true
+}
+
+// jitConvertsPlain reports whether each object of a and b, the operands of
+// the comparison ctx's call is, converts to "[object Object]" by
+// Object.prototype's own valueOf and toString, no script run and no property
+// read that one could answer: an ordinary object with no conversion of its own
+// (convertsPlain), on a chain whose first valueOf and toString are those two
+// (chainConvertsPlain). It is asked of the objects as they are at each
+// comparison, so that nothing need be told of a change to one.
+//
+// Not where the two methods' calls would show: where memory is metered, which
+// their strings are charged to, and near the frame limit, where their frames
+// throw -- the calling level's depth and jitPlainRoom for the frames of the
+// callees its code inlined. The depth is the level's depth word's where it is
+// a native callee's: r.frameDepth is then the run's own, any number of levels
+// above it. That no native level is so near the limit that this alone decides
+// is not relied on.
+func (r *Runtime) jitConvertsPlain(ctx *abi.Context, a, b Value) bool {
+	if r.meter != nil || max(r.frameDepth, int(r.jitHeaderWord(ctx, abi.LevelDepth)>>abi.DepthShift))+jitPlainRoom >= r.maxFrames {
+		return false
+	}
+	keys := conversionKeys{sym: r.atoms.internSymbol(r.wellKnown.toPrimitive), tag: r.atoms.internSymbol(r.wellKnown.toStringTag)}
+	var asked *Object
+	for _, v := range [2]Value{a, b} {
+		if !v.IsObject() {
+			continue
+		}
+		o := v.Object()
+		if !convertsPlain[struct{}](o, &keys) {
+			return false
+		}
+		if p := o.proto(); p == nil || p != asked {
+			if !chainConvertsPlain[struct{}](r, p, &keys) {
+				return false
+			}
+			asked = p
+		}
+	}
+	return true
+}
+
+// jitPlainRoom is more frames than the deepest of the callees a level's code
+// inlined has below it, and a method's.
+const jitPlainRoom = ssa.MaxInlineDepth + 2
+
+// conversionKeys are the symbols an object's conversion to a primitive reads
+// beside valueOf and toString: Symbol.toPrimitive, and Symbol.toStringTag,
+// which Object.prototype.toString reads.
+type conversionKeys struct {
+	sym, tag Atom
+}
+
+// convertsPlain reports whether o is an ordinary object with no property of
+// its own that its conversion to a primitive reads.
+func convertsPlain[_ any](o *Object, k *conversionKeys) bool {
+	if o.class != ClassObject {
+		return false
+	}
+	if o.shapeIndex() != nil {
+		return o.findOwn(k.sym) < 0 && o.findOwn(k.tag) < 0 && o.findOwn(atomValueOf) < 0 && o.findOwn(atomToString) < 0
+	}
+	for _, p := range o.keys() {
+		if (p.key == k.sym || p.key == k.tag || p.key == atomValueOf || p.key == atomToString) && p.flags&propDeleted == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// chainConvertsPlain reports whether an object with no conversion of its own
+// converts to "[object Object]" by its prototypes, p the first: each an
+// ordinary object, none with a Symbol.toPrimitive or a Symbol.toStringTag, the
+// first valueOf and the first toString data properties, Object.prototype's own
+// functions of the realm.
+func chainConvertsPlain[_ any](r *Runtime, p *Object, k *conversionKeys) bool {
+	value, text := false, false
+	for ; p != nil; p = p.proto() {
+		if p.class != ClassObject || p.findOwn(k.sym) >= 0 || p.findOwn(k.tag) >= 0 {
+			return false
+		}
+		if !value {
+			if i := p.findOwn(atomValueOf); i >= 0 {
+				if q := p.propAt(i); q.flags&(propAccessor|propPrivate|propUninit) != 0 || !q.value.IsObject() || q.value.Object() != r.objectValueOfFn {
+					return false
+				}
+				value = true
+			}
+		}
+		if !text {
+			if i := p.findOwn(atomToString); i >= 0 {
+				// The flags are asked as valueOf's are, though an accessor's
+				// value, its pair, is no function: what a slot holds that is
+				// not a plain value is not looked into.
+				if q := p.propAt(i); q.flags&(propAccessor|propPrivate|propUninit) != 0 || !q.value.IsObject() || q.value.Object() != r.objectToStringFn {
+					return false
+				}
+				text = true
+			}
+		}
+	}
+	return value && text
 }
 
 // A comparison that may run script (abi.GoCallCompare) is made, where a

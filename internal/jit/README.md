@@ -6005,8 +6005,9 @@ where it is a leaf -- and compares two numbers itself, as V8's `LessThan`
 builtin's `ToPrimitive` calls `valueOf` through its `Call` builtin; what it
 does not make it leaves to Go with what it did, never calling a method
 twice. Go compares two
-primitives without a frame (`jitGoComparePlain`), and anything else with
-the code's frame (`jitRegCompareMade`): the frame's pc at the branch, the
+primitives, and objects that convert by `Object.prototype`'s own methods
+(`jitConvertsPlain`), without a frame (`jitGoComparePlain`), and anything else
+with the code's frame (`jitRegCompareMade`): the frame's pc at the branch, the
 comparison made as the interpreter's slow function makes it (`regCompare`),
 its registers neither read nor written nor its cells opened, a throw sent to
 the frame's handler as `regCatch` sends it; there it learns what the

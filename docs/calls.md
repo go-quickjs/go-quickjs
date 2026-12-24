@@ -1416,4 +1416,10 @@ Go fills the caches at the comparisons and operators it makes
 (`jitCmpLearn`).
 `JITCompareCounts` counts what the builtin made, its calls, and what Go
 finished for it with no frame (`jitGoStagedPlain`), as a string's addition of
-a converted object.
+a converted object, and a comparison of an object that converts by
+`Object.prototype`'s own `valueOf` and `toString`: ordinary, with no
+conversion nor `Symbol.toStringTag` of its own or on its prototypes
+(`jitConvertsPlain`). It reads as `"[object Object]"` with no script run, two
+of them as equal strings that are not made. This is asked of the objects at
+each comparison, before Go looks for the level that calls; where memory is
+metered or the frame limit is near, the methods are called as any are.

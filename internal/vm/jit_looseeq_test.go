@@ -75,8 +75,9 @@ const jitLooseEqSetup = `
 
 // A loose equality of an object and a primitive neither null nor
 // undefined -- v == 3, prim != "k", isEOF(x)'s x == EOF -- whose
-// conversion may run script, is a call of Go that compares it whole on the
-// register frame once an exit has shown the object (Hints' WholeOps),
+// conversion may run script, is a call of Go that compares it whole once an
+// exit has shown the object (Hints' WholeOps) -- on the register frame, or
+// with none where the object converts by no script (jitConvertsPlain) --
 // native code going on at the branch's target or after it. Native code's
 // comparison had left each to Go at an exit, at every turn until the code
 // was entered no more. Each answer is the interpreter's, the conversions in
@@ -102,12 +103,14 @@ func TestJITLooseEqualityOfObjects(t *testing.T) {
 				}
 				for i := range 3 {
 					st, gcs := r.RegNativeStats(), jitCollectionsForTest(r)
+					_, _, plain := r.JITCompareCounts()
 					run(src)
 					after := r.RegNativeStats()
+					_, _, plainAfter := r.JITCompareCounts()
 					if hosts, ended := after.Hosts-st.Hosts, after.Interpreted-st.Interpreted; (hosts != 0 || ended != 0) && gcs == jitCollectionsForTest(r) {
 						t.Errorf("warm call %d of %s: %d exits to Go (%v), %d invocations finished in the interpreter", i, src, hosts, after.HostOps, ended)
 					}
-					if after.GoCalls == st.GoCalls {
+					if after.GoCalls == st.GoCalls && plainAfter-plain < 5900 {
 						// The comparisons are Go's, from native code.
 						t.Errorf("warm call %d of %s made no call of Go: not native", i, src)
 					}
