@@ -506,9 +506,11 @@ func (r *Runtime) jitRegNativeCalleeN(cl *closure, c *regCode, calls int64, call
 // (jitBudgetForFeedback), each run its length, as V8 allocates a
 // function's feedback vector once its budget for it is spent: before it,
 // a compile for its native callers (jitRegNativeCalleeN) had next to no
-// feedback of its own.
+// feedback of its own. So too where its sites' caches were emptied since,
+// until they are fed again (jitRegFedAgain).
 func jitRegFedOwn(cl *closure, c *regCode, life *jitEntry) bool {
-	return jitRegInvoked(cl, life)*regWork(c) >= jitBudgetForFeedback
+	n, w := jitRegInvoked(cl, life), regWork(c)
+	return n*w >= jitBudgetForFeedback && (life.unfed == 0 || jitRegFedAgain(cl.closureCode, (n-life.unfed)*w))
 }
 
 // jitRegInlineSize is the size of c's function in the unit inlining's
@@ -965,7 +967,12 @@ func (r *Runtime) jitRegArmFed(cl *closure, c *regCode, life *jitEntry) {
 	life.fedArmed = true
 	life.invoked = jitRegInvoked(cl, life)
 	n := regWork(c)
-	jitRegArmTicks(cc, max(jitBudgetForFeedback-life.invoked*n, 1))
+	left := jitBudgetForFeedback - life.invoked*n
+	if left <= 0 {
+		// Emptied since, and not fed again: asked after each run.
+		left = n
+	}
+	jitRegArmTicks(cc, left)
 	cc.jitEnters = cc.jitReg != nil || r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil
 	if cc.jitEnters && r.jitRegQueuedByJitIn(cl, false) {
 		r.jitRegArmQueued(cl, life)
@@ -1060,6 +1067,11 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		// counted (jitRegEdgeWork).
 		life.warming = true
 		life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
+		if cc.jitFedWas != 0 {
+			// Its caches emptied before it: fed again as it is spent
+			// (idleRefeed).
+			life.refeed = life.tierBudget
+		}
 		jitRegTierMark(cl, life, jitFeedbackMark(cl))
 		r.jitMarkTaken(cl)
 		if r.jitCallThreshold > 1 && !r.jitRegWarmUp(cl, c, life, work) {
@@ -1249,7 +1261,27 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 	if h := r.jitTest.markCheck; h != nil {
 		h(cl)
 	}
-	if m := jitFeedbackMark(cl); jitRegMarkMoved(cl, life, m) && !r.jitTest.noteOnly {
+	m, refeed := jitFeedbackMark(cl), life.refeed
+	if refeed != 0 {
+		// Emptied since (idleRefeed).
+		if !jitRegFedAgain(cl.closureCode, refeed-life.tierBudget) {
+			// Asked again after a run's work more.
+			more := regWork(c) - life.tierBudget
+			life.tierBudget += more
+			life.refeed += more
+			life.tierChange += more
+			return false
+		}
+		life.refeed = 0
+		if life.tierChanged && m == life.tierChangeMark && refeed-life.tierChange <= jitBudgetForFeedback {
+			// All its caches learned after was in the work that feeds them
+			// again.
+			jitRegTierMark(cl, life, m)
+			r.jitMarkTaken(cl)
+			return true
+		}
+	}
+	if jitRegMarkMoved(cl, life, m) && !r.jitTest.noteOnly {
 		left := jitRegBudget(r.jitICThreshold, c)
 		if life.tierChanged && m == life.tierChangeMark {
 			// The work done since the change, tierBudget then less now.

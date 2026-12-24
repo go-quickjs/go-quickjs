@@ -639,9 +639,24 @@ of its sites too, has none of its own. It is kept by the function's key, for
 all its templates, of which a host's program makes one each time it is run:
 it is forgotten once none of them runs or is inlined. The rule is the
 interpreter's: a function that ran between two looks keeps its caches.
+
+A function's count toward its compile is of all its runs, those before its
+caches were emptied too; its feedback is of the runs since (`idleRefeed`).
+It is compiled -- at its next call, at a loop's check or for a native caller
+(`jitRegFedOwn`) -- once its caches are fed again (`jitRegFedAgain`): once
+they hold as many layouts as when they were emptied, or it has run the
+feedback's budget since (`jitBudgetForFeedback`). What they learn until then
+is no change its compile waits for. One due for its compile keeps its caches
+for the call that makes it where it is known to come back: until it has not
+run for twice as many looks as it ever did before it ran again. A function
+called in bursts, however short, idle between them, is so compiled at the
+run at which one that never idles is, or, its compile due as it first
+idled, a call later.
 There is no look while the cache's clocks are held (`seesCollections`).
 `TestJITIdleFunctionsLetGo`, `TestJITIdleLearnedLetGo`,
-`TestJITIdleBusyFunctionsKeep`, `TestJITIdleLearnedKeptAcrossRuns`.
+`TestJITIdleBusyFunctionsKeep`, `TestJITIdleLearnedKeptAcrossRuns`,
+`TestJITIdleBurstsCompile`, `TestJITIdleDueLetsGo`,
+`TestJITIdleLongRunCompiles`, `TestJITIdleManyFunctions`.
 
 **What native code learns at its exits.** What a function's code learned is
 kept by register pc across its compiles, in an entry of its own

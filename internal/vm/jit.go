@@ -1067,7 +1067,11 @@ type jitCodeFields struct {
 	// jitRan says the function was run without a frame, which no budget
 	// counts, since the last look for functions that no longer run
 	// (jitIdleLook).
-	jitRan         bool
+	jitRan bool
+	// jitFedWas is how many layouts the caches of the property sites held,
+	// up to 255, as they were last emptied while the function idled
+	// (jitIdleLook), 0 if they never were.
+	jitFedWas      uint8
 	jitRegColdWork uint16
 	// jitLearned counts what the template's caches have learned: a new
 	// entry, an entry's holder or index changed, an entry forgotten, a
@@ -1516,6 +1520,12 @@ type jitEntry struct {
 	// change since that no fill noted, and the raise is counted from the
 	// check (jitRegWarmUp).
 	tierChangeMark uint64
+	// refeed is tierBudget as it stood once the function's sites' caches
+	// were emptied (idleRefeed), until the compile's check that finds them
+	// fed again (jitRegFedAgain), 0 where they were not; unfed the runs
+	// invoked counted before it, which left its caches nothing
+	// (jitRegFedOwn).
+	refeed, unfed int64
 }
 
 // judgedWork is the work l's code is judged by (jitRegStretchWork): the
