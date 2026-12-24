@@ -161,3 +161,10 @@ func TestJITTryValue(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "try_value", "tryValues()")
 }
+
+// TestJITEvalDeclaresOverFunctions is TestEvalDeclaresOverFunctions in the
+// JIT's tiers.
+func TestJITEvalDeclaresOverFunctions(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "eval_functions", "evalFunctions()")
+}

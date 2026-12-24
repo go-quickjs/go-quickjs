@@ -189,9 +189,10 @@ func (l *localVar) varScoped() bool {
 	switch l.kind {
 	case bindVar, bindParam, bindParamName:
 		return true
-	case bindFunction:
-		// A function declared at a function's top level is var-scoped; one in
-		// a block is a lexical binding that Annex B also aliases to a var.
+	case bindFunction, bindFunctionLexical:
+		// A function declared at a function's top level is var-scoped, an
+		// async one and a generator too; one in a block is a lexical
+		// binding, which Annex B also aliases a plain one's to a var.
 		return l.depth == 0
 	}
 	return false
@@ -200,9 +201,9 @@ func (l *localVar) varScoped() bool {
 // lexical reports whether a binding is one a var may not be hoisted over.
 func (l *localVar) lexical() bool {
 	switch l.kind {
-	case bindLet, bindConst, bindFunctionLexical:
+	case bindLet, bindConst:
 		return true
-	case bindFunction:
+	case bindFunction, bindFunctionLexical:
 		return l.depth > 0
 	}
 	return false
