@@ -47,10 +47,34 @@ func TestJITFrameFunctions(t *testing.T) {
 				if mode == "baseline" {
 					return
 				}
+				// The calls each function's link counts, and those it counted
+				// before the function was compiled again (calledIn).
 				native := map[string]uint64{}
 				for key, l := range r.jit.regLinks {
 					if fn := key.Value(); fn != nil {
 						native[fn.Name] += l.in
+						if e := r.jit.regCache[key]; e != nil && e.life != nil {
+							native[fn.Name] += e.life.calledIn
+						}
+					}
+				}
+				if mode == "noinline" {
+					// The base classes' additions fail a guard at the first
+					// object of each further subclass, four at the most
+					// (TestJITChainAdditionLayouts).
+					guards := map[string]uint64{"A": 4, "T": 1, "S": 1}
+					for key, l := range r.jit.regLearned {
+						fn := key.Value()
+						if fn == nil || guards[fn.Name] == 0 {
+							continue
+						}
+						if l.ssaStats.guards != guards[fn.Name] {
+							t.Errorf("%s: %d guards failed, want %d", fn.Name, l.ssaStats.guards, guards[fn.Name])
+						}
+						delete(guards, fn.Name)
+					}
+					if len(guards) != 0 {
+						t.Errorf("no guards counted of %v", guards)
 					}
 				}
 				for _, name := range []string{"A", "D", "T", "S", "target", "f"} {

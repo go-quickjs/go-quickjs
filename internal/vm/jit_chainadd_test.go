@@ -1,0 +1,177 @@
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
+
+package vm
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
+)
+
+// chainAddSetup makes, for sup superclasses, a class whose topmost
+// constructor adds x and y to the object, and what the tests ask of it: as
+// constructors calling theirs through call, or as classes.
+func chainAddSetup(sup int, class bool) string {
+	var b strings.Builder
+	b.WriteString("'use strict'\n")
+	if class {
+		b.WriteString("class T0 { constructor(v) { this.x = v; this.y = v + 1 } }\n")
+	} else {
+		b.WriteString("function T0(v) { this.x = v; this.y = v + 1 }\n")
+	}
+	for i := 1; i <= sup; i++ {
+		if class {
+			fmt.Fprintf(&b, "class T%d extends T%d { constructor(v) { super(v) } }\n", i, i-1)
+		} else {
+			fmt.Fprintf(&b, "function T%d(v) { T%d.call(this, v) }\nT%d.prototype = Object.create(T%d.prototype)\n", i, i-1, i, i-1)
+		}
+	}
+	fmt.Fprintf(&b, "const Top = T0.prototype, C = T%d\n", sup)
+	b.WriteString(`
+		class Bare {} Object.setPrototypeOf(Bare.prototype, C.prototype)
+		let set = 0, at = -1, out = ''
+		function add(o, v) { for (let i = 0; i < 2; i++) v += i; o.x = v; return o }
+		function adds(n) { let s = 0; for (let i = 0; i < n; i++) s += add(new Bare(), i).x; return s }
+		function make(n) {
+			const got = new Set()
+			set = 0
+			for (let i = 0; i < n; i++) {
+				if (i === at) Object.defineProperty(Top, 'y', { set(v) { set += v }, configurable: true })
+				try { const o = new C(i); got.add(Object.keys(o).join('') + (o.x - i) + ((o.y ?? 0) - i > 0)) } catch (e) { got.add(e.constructor.name) }
+			}
+			return [...got].join('/') + ' ' + set
+		}`)
+	return b.String()
+}
+
+// A write that adds one property past a prototype chain longer than a
+// site's cache holds, which the interpreter remembers by the chain's
+// validity cell (fillChainStore), is compiled for that addition alone, as
+// one past two prototypes is: not megamorphic, with the search of the
+// object's table and the megamorphic cache behind it, for the chain's
+// length. The native code neither leaves nor deoptimizes there.
+func TestJITChainAdditionIsNotMegamorphic(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for sup := range 4 {
+		both := jitBothForTest(t, chainAddSetup(sup, true))
+		r := both.jit
+		for range 6 {
+			both.agree(t, `adds(2000)`)
+		}
+		// add's own code, compiled at the call, asked what its site knows:
+		// adds inlines it. Its loop keeps it from being a leaf.
+		o, err := r.Run(compileForTest(t, `new Bare()`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("add"))
+		if res := r.RegNativeCall(fn, []Value{o, Float(1)}, false); res.Skipped != "" {
+			t.Fatal(res.Skipped)
+		}
+		site := regLearnSite(t, r, "add", ir.PropertyWrite)
+		if site.Add == nil || site.Megamorphic || len(site.Adds) != 0 {
+			t.Errorf("%d superclasses: the site has addition %v, %d more, megamorphic %v", sup, site.Add != nil, len(site.Adds), site.Megamorphic)
+		}
+		e := jitNativeForTest(t, r, "adds")
+		stats := e.ssaStats
+		both.agree(t, `adds(2000)`)
+		if e.ssaStats.entries == stats.entries || e.ssaStats.hosts != stats.hosts || e.ssaStats.guards != stats.guards {
+			t.Errorf("%d superclasses: %d entries, %d exits, %d guards failed", sup, e.ssaStats.entries-stats.entries, e.ssaStats.hosts-stats.hosts, e.ssaStats.guards-stats.guards)
+		}
+	}
+}
+
+// Code compiled for such an addition depends on the chain's cell, which any
+// change of the chain breaks: a setter or a read-only property of the name
+// put on any prototype, Object.prototype included, before the code runs or
+// in the middle of its loop; a prototype replaced; a Proxy on the chain.
+// Each write is then what the interpreter makes it, and the addition again
+// once the chain is as it was. The answers are Node's.
+func TestJITChainAdditionFollowsTheChain(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	steps := []struct{ change, want string }{
+		{``, "xy0true 0"},
+		{`Object.defineProperty(Top, 'x', { set(v) { set++ }, configurable: true })`, "yNaNtrue 1000"},
+		{`delete Top.x`, "xy0true 0"},
+		{`Object.defineProperty(Object.prototype, 'y', { value: 0, writable: false, configurable: true })`, "TypeError 0"},
+		{`delete Object.prototype.y`, "xy0true 0"},
+		{`at = 700`, "xy0true/x0false 255150"},
+		{`at = -1; delete Top.y`, "xy0true 0"},
+		{`Object.setPrototypeOf(Top, { set y(v) { set++ } })`, "x0false 1000"},
+		{`Object.setPrototypeOf(Top, new Proxy({}, { set(t, k, v, o) { set++; return Reflect.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }) } }))`, "xy0true 2000"},
+		{`Object.setPrototypeOf(Top, Object.prototype)`, "xy0true 0"},
+	}
+	for _, class := range []bool{false, true} {
+		for sup := 1; sup < 4; sup++ {
+			t.Run(fmt.Sprintf("class=%v/%d", class, sup), func(t *testing.T) {
+				t.Parallel()
+				both := jitBothForTest(t, chainAddSetup(sup, class))
+				for range 6 {
+					both.agree(t, `make(1000)`)
+				}
+				jitNativeForTest(t, both.jit, "make")
+				for _, s := range steps {
+					both.script(t, s.change+"\nout = make(1000)")
+					v, err := both.jit.Run(compileForTest(t, `out`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := v.String().Go(); got != s.want {
+						t.Errorf("after %q: %s, want %s", s.change, got, s.want)
+					}
+					both.agree(t, `out`, `make(1000)`, `make(1000)`)
+				}
+			})
+		}
+	}
+}
+
+// A base class's additions, compiled for the layouts they have met, fail a
+// guard at the first object of a further subclass, and are compiled again:
+// four times (jitPropertyCases), however many subclasses come after, since
+// the site is megamorphic then. The count is held after each subclass, whose
+// objects are enough for the code to be compiled again before the next
+// one's.
+func TestJITChainAdditionLayouts(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	regNoInline(t)
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	jitDefaultsForTest(r)
+	r.SetJITBackground(false)
+	if _, err := r.Run(compileForTest(t, `
+		function work(x) { let s = 0; for (let i = 0; i < 3; i++) s += x * i; return s }
+		class T { constructor(v) { this.a = v; this.b = v + 1; this.c = v + 2; this.w = work(v) } }
+		function make(C, n) { let s = 0; for (let i = 0; i < n; i++) { const o = new C(i); s += o.a + o.b + o.c + o.w } return s }`)); err != nil {
+		t.Fatal(err)
+	}
+	for sub := range 32 {
+		v, err := r.Run(compileForTest(t, `make(class extends T {}, 4000)`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Number() != 48_000_000 {
+			t.Errorf("subclass %d: %v, want 48000000", sub, v.Number())
+		}
+		guards := ^uint64(0)
+		for k, l := range r.jit.regLearned {
+			if fn := k.Value(); fn != nil && fn.Name == "T" {
+				guards = l.ssaStats.guards
+			}
+		}
+		if want := uint64(min(sub, jitPropertyCases)); guards != want {
+			t.Errorf("after subclass %d: %d guards of the base's constructor failed, want %d", sub, guards, want)
+		}
+	}
+}

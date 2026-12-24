@@ -624,12 +624,17 @@ func megamorphicOf(x *jitPropCtx, p *jitPolySite, c *propCache, write bool, site
 				return true
 			}
 		}
-		if c.shape == dictShape || c.cell != nil {
+		if c.shape == dictShape || c.cell != nil && !(write && site.Add != nil) {
 			// A cache of dictionary objects (dictShape), or of a chain's
 			// cell (protoCell) -- a property up a long chain, or one
 			// nothing has: native code reads the receiver's own table and
 			// the megamorphic cache, whose entries name a chain's holder,
 			// or that the chain has none (abi.MegaChain, MegaAbsent).
+			//
+			// Not a write's of one addition past a long chain
+			// (fillChainStore), which the site has (Add): one layout, as
+			// an addition past two prototypes is, compiled for it alone,
+			// the chain's cell the code's dependency (jitChainCells).
 			return true
 		}
 	}
