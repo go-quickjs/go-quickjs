@@ -122,6 +122,9 @@ func (r *Runtime) evalLinked(caller *frame, cl *closure) (Value, error) {
 		}
 	}
 	callee.setData(fd)
+	if verifyShapes {
+		checkScopes(cl.fn, fd.extra)
+	}
 	return r.run(cl, caller.this, caller.args, caller.newTarget, callee)
 }
 

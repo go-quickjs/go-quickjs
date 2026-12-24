@@ -348,6 +348,9 @@ type compiler struct {
 	// While it is non-zero every name is probed against the objects before the
 	// binding it would otherwise resolve to.
 	withDepth int
+	// scoped says the function is itself inside one, its own scopes aside:
+	// its function objects keep the scopes around it (NeedsScopes).
+	scoped bool
 
 	// privateScopes is the stack of class bodies enclosing the code being
 	// compiled, innermost last, each holding the private names it declares. A
@@ -494,6 +497,7 @@ func Compile(prog *ast.Program, opts Options) (fn *bytecode.Function, err error)
 	// Eval code is inside whatever `with` bodies its call site is inside, so a
 	// name it mentions is probed against their objects first.
 	c.withDepth = opts.EvalWithDepth
+	c.scoped = c.withDepth > 0
 	if opts.InFieldInit && containsArgumentsInStmts(prog.Body) {
 		return nil, &Error{Msg: "\"arguments\" is not allowed in a class field initializer"}
 	}
@@ -623,6 +627,7 @@ func newCompiler(parent *compiler, opts Options) *compiler {
 		// A function written inside a `with` body resolves the names in its own
 		// body against the objects too, so it is compiled the same way.
 		c.withDepth = parent.withDepth
+		c.scoped = c.withDepth > 0
 		c.withStatements = parent.withStatements
 		c.litNames = parent.litNames
 	} else {
@@ -680,14 +685,15 @@ type codeFacts struct {
 // it (reads): new.target, super(); whether it has a direct eval, makes
 // its arguments object or hands it on (makesArgs, argsEscape for a use
 // but apply's of a function whose object is made on demand), has a
-// yield*, or a super(...) of the call's own arguments.
+// yield*, or a super(...) of the call's own arguments; and whether it
+// looks a name up in the scopes around it (probes).
 type walkFacts struct {
 	written               uint64
 	lowest                uint32
 	stored, callee, reads bool
 	eval, makesArgs       bool
 	argsEscape, yieldStar bool
-	superForwards         bool
+	superForwards, probes bool
 	// applyArgs is the arguments of the call of apply being compiled,
 	// f.apply(x, arguments), whose object is made for nothing else.
 	applyArgs *ast.Ident
@@ -742,7 +748,7 @@ func (c *compiler) noteLazyArguments(id *ast.Ident) {
 // recordFacts records what the JIT and the VM's native calls ask of the
 // function, from what the walk noted of it (walkFacts) and of its
 // closures: bytecode.Function's FrameCallee, ReadsMaker, AssignsParams,
-// MakesArguments, SuperForwards and HasYieldStar, and its upvalues'
+// MakesArguments, SuperForwards, HasYieldStar and NeedsScopes, and its upvalues'
 // Assigned. Its closures' were recorded as their compiles ended, before
 // its own.
 func (c *compiler) recordFacts() (f codeFacts) {
@@ -775,11 +781,13 @@ func (c *compiler) recordFacts() (f codeFacts) {
 	// bindings each may assign, its own locals' and those it forwards of
 	// the function's upvalues.
 	makes := false
+	scopes := w.probes || len(fn.EvalScopes) != 0
 	for i := range fn.Constants {
 		k := &fn.Constants[i]
 		if k.Kind != bytecode.ConstFunction || k.Fn == nil {
 			continue
 		}
+		scopes = scopes || k.Fn.NeedsScopes
 		makes = makes || k.Fn.ReadsMaker
 		ups := k.Fn.Upvalues
 		for j := range ups {
@@ -796,6 +804,7 @@ func (c *compiler) recordFacts() (f codeFacts) {
 	}
 	fn.FrameCallee = callee || makes
 	fn.ReadsMaker = arrow && (reads || makes)
+	fn.NeedsScopes = c.scoped && scopes
 	return f
 }
 

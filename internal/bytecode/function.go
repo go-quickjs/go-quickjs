@@ -481,6 +481,18 @@ type Function struct {
 	ReadsMaker bool
 	// HasYieldStar says the code has a yield*.
 	HasYieldStar bool
+	// NeedsScopes says a frame of the function must have the scopes its
+	// function object keeps, the objects of the with statements it is
+	// written inside and the variables a direct eval declares in a function
+	// around it: it is written inside one, and looks a name up in them, or
+	// has a direct eval, which hands them on to its code, or makes a
+	// function that does either, itself or through those it makes. Native
+	// code's frames have none, so such a function is Go's to call and never
+	// compiled; one written inside a scope that nothing in it asks is any
+	// other function. The compiler counts the scopes around a function to
+	// know how many a name is looked up in, so that they are its code's,
+	// every closure of it made inside as many.
+	NeedsScopes bool
 	// Reg is the code's register code (docs/register-interpreter.md),
 	// read with RegCode: a function's, compiled when it is first asked
 	// for; a script's or a module's, which the register backend compiled

@@ -544,7 +544,12 @@ code's are compiled too, and entered only where they can be (see [Tier-up
 and on-stack replacement](#tier-up-and-on-stack-replacement)).
 
 **Refusals.** `LowerReg` refuses a function kind it does not take, direct
-eval, an arguments object the frame cannot own (`compile`'s
+eval, a function that needs the scopes it was made inside -- the objects of
+`with` statements, the variables a direct eval declares -- which no native
+frame has (`bytecode.Function`'s `NeedsScopes`: it looks a name up in them,
+or makes a function that does; no link lets a generic call make it, and it
+is no call's target, known by its object or by its code alone:
+`jitRegLinkFlags`, `jitRegTargetFree`), an arguments object the frame cannot own (`compile`'s
 `argumentsOwn`), an instruction it has no lowering for, a function of host
 operations alone at its entry (`HostOnly`) -- a call in tail position
 counts as a loop, since native code may make it

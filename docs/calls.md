@@ -267,7 +267,17 @@ scopes, runs only in frames Go has made. A closure or a direct eval that
 captures the chain moves the object to a slice of its own first
 (`captureScopes`); a frame that suspends -- a generator's, an async
 function's -- keeps a slice of its own from the first push, which the
-suspension saves.
+suspension saves. A function object keeps the chain it was made in, and Go
+gives it to each frame it makes for a call of it (`regRunFD`,
+`regEnterScoped`), whose code the native handlers leave to Go for that. A
+native frame has none: a function that looks a name up in the chain, has a
+direct eval, or makes a function that does either, itself or through those
+it makes (`bytecode.Function`'s `NeedsScopes`, which the compiler counts),
+is never native code's -- not compiled, neither for its calls nor for a
+loop or a resumption entered in the middle, and no call's target
+(`internal/jit/README.md`, "Refusals"). In the verifier's build each
+function object made is checked to have scopes exactly where its code says
+it needs them (`checkScopes`).
 
 ## Exits during calls
 

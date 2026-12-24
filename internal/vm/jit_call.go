@@ -102,7 +102,8 @@ func (s *jitState) regLinkFor(e *jitRegEntry) *jitLink {
 // make (abi.LinkNotGeneric) is one native callers do not call natively at
 // a call compiled for it either (jitRegCallable): a class's constructor, a
 // getter's, a setter's; one whose call is not its body, a generator's or an
-// async function's; one that reads new.target, or runs a direct eval;
+// async function's; one that reads new.target, or runs a direct eval; one
+// whose frame must have the scopes it was made inside (NeedsScopes);
 // top-level code; and, under WithNodeQuirks, a sloppy function, whose
 // f.arguments reads arguments past its parameters a native call does not
 // keep. One that keeps its arguments (abi.LinkArgs) a generic call makes
@@ -124,7 +125,7 @@ func (r *Runtime) jitRegLinkFlags(cl *closure, c *regCode) uint64 {
 		f |= abi.LinkArgs
 	}
 	if fn.Kind != bytecode.KindNormal && fn.Kind != bytecode.KindArrow && fn.Kind != bytecode.KindMethod ||
-		!jitRegCalled(cl, c) || c.newTarget || fn.HasDirectEval || len(fn.EvalScopes) != 0 || r.nodeQuirks && !fn.Strict {
+		!jitRegCalled(cl, c) || c.newTarget || fn.HasDirectEval || len(fn.EvalScopes) != 0 || fn.NeedsScopes || r.nodeQuirks && !fn.Strict {
 		f |= abi.LinkNotGeneric
 	}
 	return f
@@ -2241,10 +2242,13 @@ func (r *Runtime) jitRegTarget(o *Object, cl *closure, rc *regCode, argc int) bo
 }
 
 // jitRegTargetFree is jitRegTarget's checks that no argument count
-// decides, of fd, o's function data (jitCallFacts' ok).
+// decides, of fd, o's function data (jitCallFacts' ok) -- or fd made of the
+// closure alone, for a function known by its code with no object of it left:
+// what its objects keep that its code needs is asked of the code too
+// (bytecode.Function's NeedsScopes).
 func (r *Runtime) jitRegTargetFree(fd *funcData, cl *closure, rc *regCode) bool {
 	if fd.closure != cl && !jitTypedTwinOf(fd.closure, cl) || fd.bound || cl.realm != r.Realm || rc == nil || rc != cl.reg || !jitRegCalled(cl, rc) ||
-		cl.fn.HasDirectEval {
+		cl.fn.HasDirectEval || cl.fn.NeedsScopes {
 		return false
 	}
 	if cc := cl.closureCode; cc == nil || cc.jitRegRefused {

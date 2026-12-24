@@ -967,6 +967,10 @@ func regFunctionRefusal(rc *bytecode.RegCode, fn *bytecode.Function, m lowering)
 		return "special function kind"
 	case fn.HasDirectEval || len(fn.EvalScopes) != 0:
 		return "direct eval"
+	case fn.NeedsScopes:
+		// Its frame must have the scopes its function object keeps, which
+		// neither a native call's nor one Go makes of its level has.
+		return "with or eval scope"
 	case (fn.UsesArguments || fn.MappedArguments) && !argumentsOwn(fn):
 		return "arguments object"
 	case len(rc.Code) == 0:

@@ -711,7 +711,11 @@ func (r *Runtime) regClosure(f *frame, c *regCode, w bytecode.RInstr, wb int) *O
 		}
 		captured[i] = up
 	}
-	return regMadeClosure(r.finishClosure(f, t, o, fd, child, captured, extra))
+	made := r.finishClosure(f, t, o, fd, child, captured, extra)
+	if verifyShapes {
+		checkScopes(t.fn, fd.extra)
+	}
+	return regMadeClosure(made)
 }
 
 // regMadeClosure is closure_w's closure o, its function's code planned

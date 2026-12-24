@@ -75,6 +75,9 @@ func (r *Runtime) evalIn(caller *frame, fn *bytecode.Function) (Value, error) {
 		}
 	}
 	callee.setData(fd)
+	if verifyShapes {
+		checkScopes(cl.fn, fd.extra)
+	}
 	return r.run(cl, caller.this, caller.args, caller.newTarget, callee)
 }
 

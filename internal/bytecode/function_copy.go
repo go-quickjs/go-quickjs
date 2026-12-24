@@ -61,6 +61,7 @@ func (f *Function) CopyWithoutVMCode() *Function {
 		FrameCallee:       f.FrameCallee,
 		ReadsMaker:        f.ReadsMaker,
 		HasYieldStar:      f.HasYieldStar,
+		NeedsScopes:       f.NeedsScopes,
 		Reg:               f.Reg,
 	}
 }

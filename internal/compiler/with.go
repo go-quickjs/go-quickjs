@@ -64,6 +64,7 @@ func (c *compiler) withProbe(op bytecode.Op, name string) int {
 // name, for the register form (regWith), and returns 0, a probe's handle.
 func (c *compiler) emitProbe(op bytecode.Op, name string, limit int, b uint32) int {
 	c.probe = regcomp.WithProbe{Op: op, Limit: uint16(limit)}
+	c.facts.probes = true
 	return 0
 }
 

@@ -145,6 +145,9 @@ func newClosureByValue[_ any](r *Runtime, f *frame, tmpl *closure, caps []uint16
 		extra.rare = f.captureScopes()
 	}
 	fd.extra = extra
+	if verifyShapes {
+		checkScopes(tmpl.fn, extra)
+	}
 	if arrow {
 		// An arrow captures its surroundings rather than receiving them from
 		// the call. Nesting works because an arrow created inside another has

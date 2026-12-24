@@ -320,7 +320,11 @@ func (r *Runtime) newClosureIn(f *frame, c Value, cells []*upvalue) *Object {
 		upvalues[i] = u
 	}
 
-	return r.finishClosure(f, tmpl, o, fd, child, upvalues, extra)
+	made := r.finishClosure(f, tmpl, o, fd, child, upvalues, extra)
+	if verifyShapes {
+		checkScopes(tmpl.fn, fd.extra)
+	}
+	return made
 }
 
 // finishClosure installs the function state after its captures are ready.
@@ -404,6 +408,40 @@ func (r *Runtime) finishClosure(f *frame, tmpl *closure, o *Object, fd *funcData
 		fd.setHomeObject(proto)
 	}
 	return o
+}
+
+// checkScopes panics, in the verifier's build, where a function object of
+// fn's is made with extra and its scopes are not what fn's NeedsScopes
+// says: none for a function that must have them -- the frame that made it
+// had lost its own, as native code's have none -- or some for one that
+// asks them, by the test of its code, and is not said to: native code
+// would call it with none. What the functions it makes ask, their own
+// facts say, checked as they are made. The functions native code takes from
+// a pool (jitFillClosures) are made before there is a frame, and not asked:
+// code that would make one of scopes is not compiled.
+func checkScopes(fn *bytecode.Function, extra *funcExtra) {
+	given := extra != nil && (len(extra.with()) != 0 || extra.evalVars() != nil)
+	if fn.NeedsScopes {
+		if !given {
+			panic("vm: " + fn.Name + " is made with none of the scopes it needs")
+		}
+		return
+	}
+	if !given {
+		return
+	}
+	asks := fn.HasDirectEval || len(fn.EvalScopes) != 0
+	for i := range fn.Constants {
+		asks = asks || fn.Constants[i].Kind == bytecode.ConstFunction && fn.Constants[i].Fn != nil && fn.Constants[i].Fn.NeedsScopes
+	}
+	if rc := fn.RegCode(); rc != nil {
+		for _, w := range rc.Code {
+			asks = asks || w.Op() >= bytecode.RWithGet && w.Op() <= bytecode.RWithWrite
+		}
+	}
+	if asks {
+		panic("vm: " + fn.Name + " asks the scopes it is made with, and its code does not say so")
+	}
 }
 
 // materializeFunctionProto creates the .prototype an ordinary function was

@@ -6,12 +6,12 @@ import (
 )
 
 // TestRecordedFactsInPadding holds the facts the compiler records for the
-// JIT (Function's FrameCallee and the five like it, UpvalueDesc's
+// JIT (Function's FrameCallee and the six like it, UpvalueDesc's
 // Assigned) and RegCode's SkipInit and Reach to their padding on every
 // architecture.
 // Each structure is the size it was, and the fields the interpreter reads did
 // not move. Three after Anonymous end where Script, a pointer, begins;
-// three after ArrowThisValue, and Assigned after ByValue, end each
+// four after ArrowThisValue, and Assigned after ByValue, end each
 // structure.
 func TestRecordedFactsInPadding(t *testing.T) {
 	var f Function
@@ -30,7 +30,8 @@ func TestRecordedFactsInPadding(t *testing.T) {
 		{"FrameCallee", unsafe.Offsetof(f.FrameCallee), unsafe.Offsetof(f.ArrowThisValue) + 1},
 		{"ReadsMaker", unsafe.Offsetof(f.ReadsMaker), unsafe.Offsetof(f.ArrowThisValue) + 2},
 		{"HasYieldStar", unsafe.Offsetof(f.HasYieldStar), unsafe.Offsetof(f.ArrowThisValue) + 3},
-		{"Reg", unsafe.Offsetof(f.Reg), align(unsafe.Offsetof(f.HasYieldStar)+1, ptr)},
+		{"NeedsScopes", unsafe.Offsetof(f.NeedsScopes), unsafe.Offsetof(f.ArrowThisValue) + 4},
+		{"Reg", unsafe.Offsetof(f.Reg), align(unsafe.Offsetof(f.NeedsScopes)+1, ptr)},
 		{"Function's size", unsafe.Sizeof(f), unsafe.Offsetof(f.Reg) + ptr},
 		{"Assigned", unsafe.Offsetof(u.Assigned), unsafe.Offsetof(u.ByValue) + 1},
 		{"UpvalueDesc's size", unsafe.Sizeof(u), align(unsafe.Offsetof(u.ByValue)+1, unsafe.Alignof(u))},

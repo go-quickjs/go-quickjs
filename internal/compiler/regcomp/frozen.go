@@ -80,7 +80,7 @@ func functionFlags(f *bytecode.Function) uint64 {
 		f.ForwardsArguments, f.ParamsAreLexical, f.CapturesByValue, f.UsesThis, f.UsesNewTarget,
 		f.CoerceThis, f.DirectCall, f.ReturnsReceiver, f.HasTailCall, f.IsExprBody, f.IsModule,
 		f.AssignsParams, f.MakesArguments, f.SuperForwards, f.ArrowThisValue, f.FrameCallee, f.ReadsMaker,
-		f.HasYieldStar)
+		f.HasYieldStar, f.NeedsScopes)
 }
 
 // setFunctionFlags sets what functionFlags reads, in its order.
@@ -91,7 +91,7 @@ func setFunctionFlags(f *bytecode.Function, on uint64) {
 	f.CoerceThis, f.DirectCall, f.ReturnsReceiver, f.HasTailCall = on&(1<<12) != 0, on&(1<<13) != 0, on&(1<<14) != 0, on&(1<<15) != 0
 	f.IsExprBody, f.IsModule, f.AssignsParams, f.MakesArguments = on&(1<<16) != 0, on&(1<<17) != 0, on&(1<<18) != 0, on&(1<<19) != 0
 	f.SuperForwards, f.ArrowThisValue, f.FrameCallee, f.ReadsMaker = on&(1<<20) != 0, on&(1<<21) != 0, on&(1<<22) != 0, on&(1<<23) != 0
-	f.HasYieldStar = on&(1<<24) != 0
+	f.HasYieldStar, f.NeedsScopes = on&(1<<24) != 0, on&(1<<25) != 0
 }
 
 // upvalueFlags are u's facts that are true or false, upvalueBits of them,
