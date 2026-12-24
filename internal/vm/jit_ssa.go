@@ -337,7 +337,7 @@ func (r *Runtime) jitDeepAddOf(o *Object, before *shape, key Atom) (jitDeepAdd, 
 	if !ok {
 		return jitDeepAdd{}, false
 	}
-	if _, ok := jitChainLayout(o, before); !ok {
+	if _, ok := r.jitChainLayout(o, before); !ok {
 		return jitDeepAdd{}, false
 	}
 	return a, true
@@ -663,7 +663,11 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		// the cache has it, and the code compiled again will.
 		return
 	}
-	p.missed = append(p.missed, jitMissed{rememberObj(o), max(serial, r.jit.regSerial)})
+	// A loose layout of o's own, which nothing remembers, only says here that
+	// the site met it.
+	o.undrop()
+	remember(o.cacheShape())
+	p.missed = append(p.missed, jitMissed{o.shape, max(serial, r.jit.regSerial)})
 	if a, ok := r.jitAccessorCaseOf(o, o.shape, key, write); ok {
 		// A getter, or a setter, on its prototypes, which the code calls
 		// once compiled again for the receiver's shape too (Accessor).
@@ -1392,7 +1396,7 @@ func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
 			if p.shape.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) != 0 || n <= 2 && !typed {
 				return jitDeepRead{}, false
 			}
-			if _, ok := jitChainLayout(o, o.shape); !ok {
+			if _, ok := r.jitChainLayout(o, o.shape); !ok {
 				return jitDeepRead{}, false
 			}
 			d := jitDeepRead{

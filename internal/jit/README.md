@@ -4128,7 +4128,9 @@ which native code makes itself of a result of the layout the step learned
 whose `done` is false or true (mir's `stepResult`): its `value`, or, done,
 the uninitialized value and the cursor's state marked done. A getter, a
 `done` no boolean, a result no object are Go's, which throws as the
-interpreter does. Where the `next` leaves native code, Go finishes it and
+interpreter does. A result of a layout of its own that changes in place (a
+loose one) is given one that does not as the step learns it, once
+(`keptShape`), so that `done` and `value` are where it says. Where the `next` leaves native code, Go finishes it and
 the step from what it returned (`jitGoPending`'s `step`,
 `jitRegStepCalled`), never calling it again: native code where the code
 the call returns to is valid, Go's protocol on the result otherwise; a
@@ -7327,7 +7329,11 @@ of its own already and changes none (`jitStableCell`), where taking the
 cell had given a prototype of a shared layout one of its own while the
 compile's feedback was asked, past the layouts its other answers named. A
 loose layout stays loose, and an object with no layout has none, until a
-cell is first taken for its chain (`chainCell`).
+cell is first taken for its chain (`chainCell`). A receiver's stays loose
+until a read of a key past the prototypes a cache holds, or off a typed
+array, is learned for it (`jitChainLayout`): the code compares the layout
+to say that the object has not the key itself, which one that changes in
+place does not say, so the object is given one that does.
 
 The second is the realm's *no-elements protector* (`elemsWatch`), V8's
 `NoElementsProtector`: the realm's Array.prototype and Object.prototype

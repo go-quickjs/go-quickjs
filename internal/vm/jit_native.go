@@ -5086,6 +5086,13 @@ func (r *Runtime) jitRegStepNextSeen(f *frame, e *jitRegEntry, rpc int, st *iter
 		if p := res.Object(); p.shape != nil && p.class == ClassObject {
 			done, value := p.findOwn(atomDone), p.findOwn(atomValue)
 			if keys := p.keys(); done >= 0 && value >= 0 && keys[done].flags&propAccessor == 0 && keys[value].flags&propAccessor == 0 {
+				if s := p.shape; s.loose && s.unique && !r.shapes.building {
+					// A result of a layout of its own that changes in place,
+					// its done and value among what may move: given one that
+					// does not, once, as a step learns one result, so that a
+					// result every step returns is read natively.
+					keptShape[struct{}](r, p)
+				}
 				l.stepResults = append(l.stepResults, jitStepResult{pc: int32(rpc), shape: rememberObj(p), done: done, value: value})
 				learned = true
 			}

@@ -1241,6 +1241,11 @@ func redefinedSlow[_ any](o *Object, i int32) {
 // against its parent's fanout the first time (keptOut), and put back in the
 // tree if a sweep had dropped it (rememberSlow).
 func remember(s *shape) *shape {
+	if verifyShapes && s != nil && s.loose && s.unique {
+		// Of one object, changed in place under whatever keeps it. A loose
+		// template, which its objects leave to change, may be kept.
+		panic("vm: a layout that changes in place is kept")
+	}
 	if s != nil && s.marks&(shapeSeen|shapeDropped) != shapeSeen {
 		rememberSlow[struct{}](s)
 	}
@@ -2806,20 +2811,29 @@ func (r *Runtime) ensureProtoShape(o *Object) *shape {
 		depoly[struct{}](o)
 	}
 	if s := o.shape; s != nil && s.loose && shapeClass(o.class) && !r.shapes.building {
-		keys := s.keys[:s.n]
-		if !s.unique {
-			keys = slices.Clone(keys)
-		}
-		ns := newUniqueShape(r.shapes, s.proto, keys, s.index)
-		ns.borrowed = s.borrowed || !s.unique && s.index != nil
-		if s.unique {
-			// As passSide; s, loose, is in no cache, and is garbage.
-			ns.parent, ns.side = s.protoRoot(), s.side
-		}
-		o.shape = ns
-		return ns
+		return keptShape[struct{}](r, o)
 	}
 	return r.ensureShape(o)
+}
+
+// keptShape gives o, of a loose shape, one of its own of the same keys that
+// a cache may remember, and returns it.
+//
+//go:noinline
+func keptShape[_ any](r *Runtime, o *Object) *shape {
+	s := o.shape
+	keys := s.keys[:s.n]
+	if !s.unique {
+		keys = slices.Clone(keys)
+	}
+	ns := newUniqueShape(r.shapes, s.proto, keys, s.index)
+	ns.borrowed = s.borrowed || !s.unique && s.index != nil
+	if s.unique {
+		// As passSide; s, loose, is in no cache, and is garbage.
+		ns.parent, ns.side = s.protoRoot(), s.side
+	}
+	o.shape = ns
+	return ns
 }
 
 // passesWrite reports whether a prototype lets an assignment of key to an

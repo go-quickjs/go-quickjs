@@ -86,7 +86,7 @@ func (r *Runtime) jitAccessorCaseUp(o *Object, sh *shape, key Atom, write, up bo
 			break
 		}
 	}
-	sh, ok := jitChainLayout(o, sh)
+	sh, ok := r.jitChainLayout(o, sh)
 	if !ok {
 		return jitAccessorCase{}, false
 	}
@@ -139,17 +139,29 @@ func (r *Runtime) jitAccessorCaseUp(o *Object, sh *shape, key Atom, write, up bo
 // left as it is, which no case would then be noted for. A layout of such
 // an object that o no longer has gives none either.
 //
+// A loose layout of o's own changes in place, a key o is given or loses
+// after the case is noted included, and proves nothing: o is given one that
+// does not (keptShape), a typed array too, once, and the case is noted for
+// that one. A loose template its objects share stays as it is (typed arrays
+// of no properties have one), each of them leaving it as it changes.
+//
 // It changes o, and runs only where the runtime's goroutine learns -- at
 // an exit, at a call of Go from native code, as the interpreter fills a
 // cache -- never as a compile's feedback is asked or a snapshot derived:
 // the feedback reads the cases it noted.
-func jitChainLayout(o *Object, sh *shape) (*shape, bool) {
+func (r *Runtime) jitChainLayout(o *Object, sh *shape) (*shape, bool) {
 	if o.flags&objPolyProto != 0 {
 		if sh != o.shape {
 			return nil, false
 		}
 		depoly[struct{}](o)
 		return o.shape, true
+	}
+	if sh != nil && sh.loose && sh.unique {
+		if sh != o.shape || r.shapes.building {
+			return nil, false
+		}
+		return keptShape[struct{}](r, o), true
 	}
 	return sh, !polyLayout(sh)
 }
