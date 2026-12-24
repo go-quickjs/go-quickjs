@@ -3,6 +3,8 @@
 package vm
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -170,4 +172,231 @@ func TestJITCompactFrameCloseRegs(t *testing.T) {
 	if closed == 0 {
 		t.Error("no captured register closed")
 	}
+}
+
+// TestJITCompactFrameFullArguments calls functions that keep their
+// arguments and capture locals natively, with each count of arguments from
+// 1 to 19, under the stress settings, so that their frames are expanded at
+// exits and their code goes on, below, at and past the count where the
+// call gave as many arguments as the code has registers past its
+// parameters; past its exits one (args) reads its arguments' count and one
+// past its parameters and forwards them all (apply). At that count a
+// compact frame's operands are where a full frame's are, and
+// only the header tells the two apart. Go marks the frame it expands as
+// one with every register (jitRegExpanded); the verifier's build panics
+// where a frame Go expanded is taken for a compact one, which without the
+// mark it was, in this test and in TestJITCalleeArgumentsStress, and Go
+// then kept the cells of its captured registers closed after the exit.
+// The answers are the interpreter's.
+func TestJITCompactFrameFullArguments(t *testing.T) {
+	t.Parallel()
+	jitDifferential(t, compactFullArgumentsProgram(fullArgumentsTurns))
+}
+
+// fullArgumentsTurns is how many turns each of
+// compactFullArgumentsProgram's runs takes but its short one. A runtime
+// with a memory limit, as jitDifferential's are, walks its whole heap at
+// a poll once enough has been allocated (checkMemory), which in a full
+// suite is at nearly every poll, and the stress settings poll at every
+// back edge or few: the test's time is its polls times its live heap.
+// The code is compiled at its first call there, and each run leaves it
+// once with a changed shape, so a few turns are enough.
+const fullArgumentsTurns = 15
+
+// compactFullArgumentsProgram is TestJITCompactFrameFullArguments' program,
+// whose two long runs take turns turns each.
+func compactFullArgumentsProgram(turns int) string {
+	var b strings.Builder
+	b.WriteString(`'use strict'
+	function late(a, b) { const o = arguments; let x = a; let w = a + 1; const g = () => x * 7 + w; const u = o[o.length - 1]; let z = 0; for (let q = 0; q < 2; q++) z += o[q] === u ? 0 : 1; x = x + u.k + z * 0; w = 3; x = x + 2; return g() * 10 + o.length }
+	function args(a, b) { const o = arguments; let x = a; const g = () => x; x = x + o[o.length - 1].k; return g() * 10 + o.length * 1000 + (o.length > 2 ? o[2] : 0) + fwd.apply(null, arguments) }
+	function fwd(...xs) { let s = xs.length * 100000; for (let i = 0; i < xs.length - 1; i++) s += xs[i]; return s }
+	const one = { k: 1 }
+	`)
+	var calls []string
+	for argc := 1; argc <= 19; argc++ {
+		args := make([]string, argc)
+		for i := range args {
+			args[i] = strconv.Itoa(i + 1)
+		}
+		args[argc-1] = "last"
+		calls = append(calls, "late("+strings.Join(args, ",")+")", "args("+strings.Join(args, ",")+")")
+	}
+	b.WriteString("function run(n) { let s = 0; for (let i = 0; i < n; i++) { const last = i === n - 3 ? { k: 1.5 } : one; s += " + strings.Join(calls, " + ") + " } return s }\n")
+	n := strconv.Itoa(turns)
+	b.WriteString(";[run(" + n + "), run(" + strconv.Itoa(min(turns, 50)) + "), run(" + n + ")].join()")
+	return b.String()
+}
+
+// expandedCellsCaught is a function that keeps its arguments, a closure of
+// its captured local escaping, called natively with as many arguments as
+// its code has registers past its parameters (16 registers, 4 the call's,
+// 12 arguments), whose one call's callee throws, caught in the frame, after
+// which it writes the local. Each call's closure reads it after run ends.
+const expandedCellsCaught = `'use strict'
+const K = []
+function T(u) { if (u.k !== 1) throw new Error("e"); return 0 }
+function F(a, b) { const o = arguments; let x = a; const g = () => x; K.push(g); const u = o[o.length - 1]; try { T(u) } catch (e) { x = x + 100 } x = x + o.length; return g() + o.length }
+const one = { k: 1 }, two = { k: 2 }
+function run(n, bad) { let s = 0; for (let i = 0; i < n; i++) s += F(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, i === bad ? two : one); return s }
+for (let r = 0; r < 40; r++) run(500, -1)
+K.length = 0
+const s = run(500, 250)
+let t = 0
+for (const h of K) t += h()
+s + " " + t`
+
+// expandedCellsShape is a function that keeps its arguments, a closure of
+// its captured local escaping, called natively with as many arguments as
+// its code has registers past its parameters (9 arguments), whose one
+// call is given an object of a shape its code has not met, after which it
+// writes the local: no throw, an ordinary program at the ordinary
+// settings. Each run's closures are let go of when the next begins.
+// Without Go's mark of the frame it expands (jitRegExpanded) it answered
+// "19/0" in the optimizing tier and in both tiers compiling on the spot,
+// every time; compiling in the background, which depends on what is
+// compiled first, and with baseline code first, it was right in ten runs.
+const expandedCellsShape = `'use strict'
+const later = []
+function add(item) {
+  let total = 0
+  later.push(() => total)
+  total = total + item.price
+  total = total + arguments.length
+}
+function run(times, odd) {
+  later.length = 0
+  for (let i = 0; i < times; i++) {
+    const item = i === odd ? { name: 'x', price: 10 } : { price: 10 }
+    add(item, 2, 3, 4, 5, 6, 7, 8, 9)
+  }
+}
+for (let i = 0; i < 40; i++) run(500, -1)
+run(500, 250)
+later[249]() + '/' + later[250]()`
+
+// expandedCellsForms are shapes of such a function, each writing its
+// captured locals after an exit: once, in a loop, a captured parameter, a
+// callee's throw caught in the frame, a long loop's poll; called with 2 to
+// 19 arguments, the full-arguments count among them, every fiftieth call
+// with what leaves the code there.
+var expandedCellsForms = map[string]string{
+	"once":  `function F(a, b) { const o = arguments; let x = a; let w = a + 1; const g = () => x * 7 + w; K.push(g); const u = o[o.length - 1]; let z = 0; for (let q = 0; q < 2; q++) z += o[q] === u ? 0 : 1; x = x + u.k + z * 0; w = 3; x = x + 2; return g() * 10 + o.length }`,
+	"loop":  `function F(a, b) { const o = arguments; let x = a; const g = () => x; K.push(g); const u = o[o.length - 1]; let y = u.k + 0; for (let q = 0; q < 3; q++) { x = x + q + y } return g() + o.length }`,
+	"param": `function F(a, b) { const o = arguments; const g = () => a * 3; K.push(g); const u = o[o.length - 1]; a = a + u.k; for (let q = 0; q < 3; q++) a = a + 1; return g() + o.length }`,
+	"throw": `function T(u) { if (u.k !== 1) throw new Error("e"); return 0 } function F(a, b) { const o = arguments; let x = a; const g = () => x; K.push(g); const u = o[o.length - 1]; try { T(u) } catch (e) { x = x + 100 } x = x + o.length; return g() + o.length }`,
+	"poll":  `function F(a, b) { const o = arguments; let x = a; const g = () => x; K.push(g); const u = o[o.length - 1]; let s = 0; for (let q = 0; q < (u.k === 1 ? 2 : POLL); q++) s += q; x = x + (s & 7) + o.length; return g() + o.length }`,
+}
+
+// expandedCellsTiers are the settings TestJITExpandedFrameCells runs each
+// program at, beside the interpreter.
+var expandedCellsTiers = []struct {
+	name string
+	cfg  Config
+	set  func(r *Runtime)
+}{
+	{"optimizing", Config{JIT: true, JITNoBaseline: true}, nil},
+	{"tiers", Config{JIT: true}, nil},
+	{"background", Config{JIT: true}, func(r *Runtime) { r.SetJITBackground(true) }},
+	{"baseline first", Config{JIT: true}, func(r *Runtime) { r.SetJITBaselineFirst(true) }},
+}
+
+// expandedCellsRun is src's answer in a runtime of cfg, set by set.
+func expandedCellsRun(t *testing.T, src string, cfg Config, set func(*Runtime)) string {
+	t.Helper()
+	r := newTestRuntime(t, cfg.withNative(true))
+	defer r.Close()
+	if cfg.JIT {
+		jitDefaultsForTest(r)
+	}
+	if set != nil {
+		set(r)
+	}
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.String().Go()
+}
+
+// TestJITExpandedFrameCells runs functions that keep their arguments and
+// whose closures escape, their frames entered natively with their
+// parameters alone and expanded by Go at an exit: the cells of their
+// captured registers open on the frame Go has written whole, which the
+// interpreter writes and the closures read. Where the call gave as many
+// arguments as the code has registers past its parameters, Go had taken
+// the frame it expanded for a compact one and left the cells closed, the
+// closures made before the exit reading what the locals held then:
+// expandedCellsCaught answered "12488 6488" for "12600 6600" with the JIT
+// at its ordinary settings, compiling in the background or on the spot,
+// and every form below differed from the interpreter under the stress
+// settings. Each answer is the interpreter's.
+func TestJITExpandedFrameCells(t *testing.T) {
+	t.Parallel()
+	tiers, run := expandedCellsTiers, expandedCellsRun
+	for _, c := range []struct{ name, src, want string }{
+		{"caught", expandedCellsCaught, "12600 6600"},
+		{"shape", expandedCellsShape, "19/19"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := run(t, c.src, Config{}, nil); got != c.want {
+				t.Fatalf("interpreter: %s, want %s", got, c.want)
+			}
+			for _, m := range tiers {
+				if got := run(t, c.src, m.cfg, m.set); got != c.want {
+					t.Errorf("%s: %s, the interpreter's %s", m.name, got, c.want)
+				}
+			}
+		})
+	}
+	for name, body := range expandedCellsForms {
+		src := expandedCellsProgram(body, expandedCellsTurns, expandedCellsPoll)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			want := run(t, src, Config{}, nil)
+			for _, m := range tiers {
+				if got := run(t, src, m.cfg, m.set); got != want {
+					t.Errorf("%s: %s, the interpreter's %s", m.name, got, want)
+				}
+			}
+			jitDifferential(t, src)
+		})
+	}
+}
+
+// expandedCellsTurns is how many turns each of expandedCellsProgram's
+// runs takes, and expandedCellsPoll the turns of the poll form's loop where
+// it leaves, past the stress settings' budgets of back edges between polls.
+// A runtime with a memory limit, as jitDifferential's are, walks its whole
+// heap at a poll once enough has been allocated since its last walk
+// (checkMemory), which in a full suite is at nearly every poll, and the
+// stress settings poll at every back edge or every few: a program's time
+// there is its back edges times its live heap. So each turn reads and lets
+// go of the closures it made, the forms' loops are short and the runs few.
+const (
+	expandedCellsTurns = 50
+	expandedCellsPoll  = 8
+)
+
+// expandedCellsProgram is TestJITExpandedFrameCells' program of the form
+// body, called with 2 to 19 arguments in each turn, every fiftieth turn
+// with what leaves the code; its long runs take turns turns, and the poll
+// form's loop where it leaves poll turns.
+func expandedCellsProgram(body string, turns, poll int) string {
+	var b strings.Builder
+	b.WriteString("'use strict'\nconst K = []\n" + strings.ReplaceAll(body, "POLL", strconv.Itoa(poll)) + "\nconst one = { k: 1 }\n")
+	var calls []string
+	for argc := 2; argc <= 19; argc++ {
+		args := make([]string, argc)
+		for i := range args {
+			args[i] = strconv.Itoa(i + 1)
+		}
+		args[argc-1] = "last"
+		calls = append(calls, "F("+strings.Join(args, ",")+")")
+	}
+	b.WriteString("function run(n) { let s = 0; for (let i = 0; i < n; i++) { const last = i % 50 === 47 ? { k: 1.5 } : one; s += " + strings.Join(calls, " + ") + "; for (const h of K) s += h(); K.length = 0 } return s }\n")
+	n := strconv.Itoa(turns)
+	b.WriteString(";[run(" + n + "), run(" + n + "), run(" + n + ")].join()")
+	return b.String()
 }

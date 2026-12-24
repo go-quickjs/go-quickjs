@@ -456,6 +456,28 @@ func (r *Runtime) jitRegExpanded(ctx *abi.Context, e *jitRegEntry, wb int) {
 	if need := wb + p.Regs + e.scratch + e.frameEnd(); need > r.stackTop && need <= len(r.stack) {
 		r.stackTop, r.stackHigh = need, max(r.stackHigh, need)
 	}
+	if fr := e.code.Frame(); fr != nil && fr.Header[abi.LevelArgcRef] >= 0 && jitExpanded(ctx, fr) {
+		// Code that keeps its arguments: its header, the copy the
+		// expansion kept (which jitHeaderIn reads while jitExpanded),
+		// marked as a frame Go entered marks it, with every register and
+		// no argument area (jitNoArgArea), which every reader of the
+		// area (jitArgArea, jitLevelArgs, jitBridgeArgs, the forwards)
+		// refuses past an expansion anyway.
+		// Where the call gave as many arguments as the code has
+		// registers past its parameters, the operands of a compact frame
+		// are where a full one has them, and the count and the mark the
+		// native call's entry wrote would read compact
+		// (jitLevelCompactOf): Go would keep the cells of the frame's
+		// captured registers closed (jitRegUnwindLevelsTo,
+		// jitRegTopBegin) on a frame whose every register it has
+		// written.
+		ctx.Ins().Kept.Refs[abi.LevelArgcRef] = unsafe.Pointer(&jitNoArgArea)
+	}
+	if verifyWindows && jitLevelCompactOf(ctx, e) {
+		// Made a frame with every register, it is read as one: by its
+		// operands' place, and where that cannot tell, by its header.
+		panic("vm: a frame Go expanded taken for a compact one")
+	}
 }
 
 // jitExpandHook, which the package's tests set, is told of each frame
