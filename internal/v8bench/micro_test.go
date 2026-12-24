@@ -594,3 +594,60 @@ func TestPermutedCollectionMicrobenchmarks(t *testing.T) {
 		t.Fatalf("permuted collections: got %v, %v", v, err)
 	}
 }
+
+// TestArrayElementMicrobenchmarks checks the results of the tests of arrays
+// of doubles, of arrays that hold more than numbers and of arrays of doubles
+// a string is stored in, Node's: a hole read is NaN to arithmetic and
+// undefined to anything else, and no sum has the string in it.
+func TestArrayElementMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ src, want string }{
+		{`array_f64_read(3) + ':' + global_res`, "300:7450"},
+		{`array_f64_read_up(2) + ':' + global_res`, "200:7450"},
+		{`array_f64_read_down(2) + ':' + global_res`, "200:7450"},
+		{`array_f64_read_holes(2) + ':' + global_res`, "200:13014"},
+		{`array_f64_write(2) + ':' + global_res`, "20:0.1"},
+		{`array_f64_write_up(2) + ':' + global_res`, "20:0.1"},
+		{`array_f64_write_down(2) + ':' + global_res`, "20:0.1"},
+		{`array_f64_write_holes(2) + ':' + global_res`, "20:0.1"},
+		{`array_f64_copy(2) + ':' + [global_res.length, global_res[6], global_res[7], global_res.at(-1)]`, "200:100,9.25,10.75,148.75"},
+		{`array_f64_copy_up(2) + ':' + [global_res.length, global_res[6], global_res[7], global_res.at(-1)]`, "200:100,9.25,10.75,148.75"},
+		{`array_f64_copy_down(2) + ':' + [global_res.length, global_res[6], global_res[7], global_res.at(-1)]`, "200:100,9.25,10.75,148.75"},
+		{`array_f64_copy_holes(2) + ':' + [global_res.length, global_res[6], global_res[7], global_res.at(-1)]`, "200:100,9.25,,148.75"},
+		{`array_f64_keep_up(2) + ':' + global_res`, "200:148.75"},
+		{`array_f64_defined_down(2) + ':' + global_res`, "200:7450"},
+		{`array_f64_update(2) + ':' + global_res`, "20:13.85"},
+		{`array_f64_axpy(2) + ':' + global_res`, "200:148.75000029749998"},
+		{`array_f64_grid(2) + ':' + global_res`, "512:24.455624999999998"},
+		{`array_f64_matmul(2) + ':' + global_res`, "1024:473"},
+		{`array_f64_push_sum(2) + ':' + global_res`, "4000:199000"},
+		{`array_f64_preset_sum(2) + ':' + global_res`, "4000:199000"},
+		{`array_store_objects(17) + ':' + global_res`, "34:15"},
+		{`array_store_objects_up(17) + ':' + global_res`, "34:15"},
+		{`array_store_objects_down(17) + ':' + global_res`, "34:15"},
+		{`array_store_objects_holes(17) + ':' + global_res`, "34:15"},
+		{`array_store_booleans(17) + ':' + global_res`, "850:0"},
+		{`array_preset_objects(17) + ':' + global_res`, "68:17"},
+		{`array_store_number_over(17) + ':' + global_res`, "34:8"},
+		{`array_mixed_write(17) + ':' + global_res`, "17:65"},
+		{`array_mixed_typeof(17) + ':' + global_res`, "17:76.75"},
+		{`array_holes_read(17) + ':' + global_res`, "17:74.75"},
+		{`array_late_string_once(4) + ':' + global_res`, "400:9900"},
+		{`array_late_string_fresh(2) + ':' + global_res`, "1024:16128"},
+		{`array_late_string_fresh_up(2) + ':' + global_res`, "1024:16128"},
+		{`array_late_string_fresh_down(2) + ':' + global_res`, "1024:16128"},
+		{`array_late_string_fresh_holes(2) + ':' + global_res`, "1024:27776"},
+		{`array_late_string_copy(2) + ':' + [global_res.length, global_res[6], global_res[7], global_res.at(-1)]`, "1024:64,3,3.5,31.5"},
+		{`array_late_string_live(2) + ':' + global_res`, "128:2016"},
+	} {
+		v, err := rt.Eval(tc.src)
+		if err != nil || v.String() != tc.want {
+			t.Errorf("%s = %v, %v; want %q", tc.src, v, err, tc.want)
+		}
+	}
+}

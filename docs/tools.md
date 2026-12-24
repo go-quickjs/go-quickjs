@@ -216,7 +216,26 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
   dictionaries and layouts that vary, with a reviver, a replacer and
   toJSON;
 - arrays made at each turn and an array given, read and written in one
-  loop, and an Array's elements at constant indexes stored at others.
+  loop, and an Array's elements at constant indexes stored at others;
+- arrays of doubles read, written, updated and copied, a grid relaxed in
+  place and a matrix product (`array_f64_`): over arrays appended to,
+  made by `new Array(n)` and filled upwards (`_up`), filled from the last
+  element down (`_down`) and with holes left (`_holes`), what is read going
+  to arithmetic, or to where a hole has to be undefined (`array_f64_copy`,
+  `array_f64_keep_up`, `array_f64_defined_down`);
+- arrays that hold more than numbers: objects and booleans stored, a number
+  stored over an object, elements told apart by `typeof`, holes read;
+- arrays of doubles a string is stored in once loops have run over them
+  (`array_late_string_`): once in a run, in a fresh array each turn, and by
+  a function the summing loop calls.
+
+What the first run alone pays, the fastest of several does not show.
+`array_late_string_once` stores its string half way through every run, but
+only in the first has its code yet to meet one: compare `-n 1` with
+`-n 5`, a process each. Its work is a few milliseconds, so that a
+deoptimization and a compile show in it; with the JIT, `-jittier FILE`
+writes a line for each, and prints their counts. The other tests that end
+in a string store one at every turn, and any run shows what it costs.
 
 ### Profiling native code: jitprof
 

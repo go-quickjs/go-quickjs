@@ -6696,3 +6696,727 @@ function builtin_call_args3(n)
     global_res = s;
     return n;
 }
+
+/* Arrays of doubles: elements read, written, copied and updated,
+   typed_f64_axpy's loop over Arrays, a grid relaxed in place, a product of
+   matrices whose rows are arrays, and arrays made by push and by their
+   length. Reads, writes and copies are timed over arrays made in four
+   ways: appended to (no suffix), so that they never had a hole; new
+   Array(n) filled upwards (_up); filled from the last element down, as a
+   big number's digits are (_down); and with one element in eight left out
+   (_holes). What a read gives goes to arithmetic alone, to which a hole is
+   NaN; a copy, a value kept in an object (_keep_up) and one compared with
+   undefined (_defined_down) need the undefined it is. Elements are read at
+   a loop's index: a loop that stores none reads those at constant indexes
+   once, before it */
+function extra_doubles(len)
+{
+    var r = [], i;
+    for (i = 0; i < len; i++)
+        r[i] = i * 1.5 + 0.25;
+    return r;
+}
+
+function extra_doubles_up(len)
+{
+    var r = new Array(len), i;
+    for (i = 0; i < len; i++)
+        r[i] = i * 1.5 + 0.25;
+    return r;
+}
+
+function extra_doubles_down(len)
+{
+    var r = [], i;
+    for (i = len - 1; i >= 0; i--)
+        r[i] = i * 1.5 + 0.25;
+    return r;
+}
+
+function extra_doubles_holes(len)
+{
+    var r = new Array(len), i;
+    for (i = 0; i < len; i++) {
+        if ((i & 7) != 7)
+            r[i] = i * 1.5 + 0.25;
+    }
+    return r;
+}
+
+function array_f64_read(n)
+{
+    var r, i, j, sum, len = 100;
+    r = extra_doubles(len);
+    for (j = 0; j < n; j++) {
+        sum = 0;
+        for (i = 0; i < len; i++)
+            sum += r[i];
+        global_res = sum;
+    }
+    return n * len;
+}
+
+function array_f64_read_up(n)
+{
+    var r, i, j, sum, len = 100;
+    r = extra_doubles_up(len);
+    for (j = 0; j < n; j++) {
+        sum = 0;
+        for (i = 0; i < len; i++)
+            sum += r[i];
+        global_res = sum;
+    }
+    return n * len;
+}
+
+function array_f64_read_down(n)
+{
+    var r, i, j, sum, len = 100;
+    r = extra_doubles_down(len);
+    for (j = 0; j < n; j++) {
+        sum = 0;
+        for (i = 0; i < len; i++)
+            sum += r[i];
+        global_res = sum;
+    }
+    return n * len;
+}
+
+function array_f64_read_holes(n)
+{
+    var r, i, j, sum, len = 100;
+    r = extra_doubles_holes(len);
+    for (j = 0; j < n; j++) {
+        sum = 0;
+        for (i = 0; i < len; i++)
+            sum += (r[i] * 2) | 0;
+        global_res = sum;
+    }
+    return n * len;
+}
+
+function array_f64_write(n)
+{
+    var tab, j, v = 0, len = 10;
+    tab = extra_doubles(len);
+    for (j = 0; j < n; j++) {
+        v = j * 0.1;
+        tab[0] = v;
+        tab[1] = v;
+        tab[2] = v;
+        tab[3] = v;
+        tab[4] = v;
+        tab[5] = v;
+        tab[6] = v;
+        tab[7] = v;
+        tab[8] = v;
+        tab[9] = v;
+    }
+    global_res = tab[9];
+    return len * n;
+}
+
+function array_f64_write_up(n)
+{
+    var tab, j, v = 0, len = 10;
+    tab = extra_doubles_up(len);
+    for (j = 0; j < n; j++) {
+        v = j * 0.1;
+        tab[0] = v;
+        tab[1] = v;
+        tab[2] = v;
+        tab[3] = v;
+        tab[4] = v;
+        tab[5] = v;
+        tab[6] = v;
+        tab[7] = v;
+        tab[8] = v;
+        tab[9] = v;
+    }
+    global_res = tab[9];
+    return len * n;
+}
+
+function array_f64_write_down(n)
+{
+    var tab, j, v = 0, len = 10;
+    tab = extra_doubles_down(len);
+    for (j = 0; j < n; j++) {
+        v = j * 0.1;
+        tab[0] = v;
+        tab[1] = v;
+        tab[2] = v;
+        tab[3] = v;
+        tab[4] = v;
+        tab[5] = v;
+        tab[6] = v;
+        tab[7] = v;
+        tab[8] = v;
+        tab[9] = v;
+    }
+    global_res = tab[9];
+    return len * n;
+}
+
+function array_f64_write_holes(n)
+{
+    var tab, j, v = 0, len = 10;
+    tab = extra_doubles_holes(len + 1);
+    for (j = 0; j < n; j++) {
+        v = j * 0.1;
+        tab[0] = v;
+        tab[1] = v;
+        tab[2] = v;
+        tab[3] = v;
+        tab[4] = v;
+        tab[5] = v;
+        tab[6] = v;
+        tab[8] = v;
+        tab[9] = v;
+        tab[10] = v;
+    }
+    global_res = tab[9];
+    return len * n;
+}
+
+function array_f64_copy(n)
+{
+    var r, to, i, j, len = 100;
+    r = extra_doubles(len);
+    to = extra_doubles(len);
+    for (j = 0; j < n; j++) {
+        for (i = 0; i < len; i++)
+            to[i] = r[i];
+    }
+    global_res = to;
+    return n * len;
+}
+
+function array_f64_copy_up(n)
+{
+    var r, to, i, j, len = 100;
+    r = extra_doubles_up(len);
+    to = extra_doubles_up(len);
+    for (j = 0; j < n; j++) {
+        for (i = 0; i < len; i++)
+            to[i] = r[i];
+    }
+    global_res = to;
+    return n * len;
+}
+
+function array_f64_copy_down(n)
+{
+    var r, to, i, j, len = 100;
+    r = extra_doubles_down(len);
+    to = extra_doubles_down(len);
+    for (j = 0; j < n; j++) {
+        for (i = 0; i < len; i++)
+            to[i] = r[i];
+    }
+    global_res = to;
+    return n * len;
+}
+
+function array_f64_copy_holes(n)
+{
+    var r, to, i, j, len = 100;
+    r = extra_doubles_holes(len);
+    to = extra_doubles_holes(len);
+    for (j = 0; j < n; j++) {
+        for (i = 0; i < len; i++)
+            to[i] = r[i];
+    }
+    global_res = to;
+    return n * len;
+}
+
+function array_f64_keep_up(n)
+{
+    var r, o = { x: 0 }, i, j, len = 100;
+    r = extra_doubles_up(len);
+    for (j = 0; j < n; j++) {
+        for (i = 0; i < len; i++)
+            o.x = r[i];
+    }
+    global_res = o.x;
+    return n * len;
+}
+
+function array_f64_defined_down(n)
+{
+    var r, i, j, x, c, len = 100;
+    r = extra_doubles_down(len);
+    for (j = 0; j < n; j++) {
+        c = 0;
+        for (i = 0; i < len; i++) {
+            x = r[i];
+            if (x !== undefined)
+                c += x;
+        }
+        global_res = c;
+    }
+    return n * len;
+}
+
+function array_f64_update(n)
+{
+    var tab, j, v = 0, len = 10;
+    tab = extra_doubles(len);
+    for (j = 0; j < n; j++) {
+        v = j * 0.1;
+        tab[0] += v;
+        tab[1] += v;
+        tab[2] += v;
+        tab[3] += v;
+        tab[4] += v;
+        tab[5] += v;
+        tab[6] += v;
+        tab[7] += v;
+        tab[8] += v;
+        tab[9] += v;
+    }
+    global_res = tab[9];
+    return len * n;
+}
+
+/* typed_f64_axpy with Arrays for its Float64Arrays */
+function array_f64_axpy(n)
+{
+    var x, y, i, j, len = 100;
+    x = extra_doubles(len);
+    y = extra_doubles(len);
+    for (j = 0; j < n; j++) {
+        for (i = 0; i < len; i++)
+            x[i] += 1e-9 * y[i];
+    }
+    global_res = x[len - 1];
+    return n * len;
+}
+
+/* a fluid solver's step: the inner cells of a grid kept in one array, row
+   after row, each made of its four neighbours' and another grid's, the
+   three rows it reads walked by an index each. An operation is a cell */
+function array_f64_grid(n)
+{
+    var x, y, i, j, k, up, at, down, last, size = 16, row = size + 2;
+    x = extra_doubles(row * row);
+    y = extra_doubles(row * row);
+    for (j = 0; j < n; j++) {
+        for (k = 1; k <= size; k++) {
+            up = (k - 1) * row;
+            at = k * row;
+            down = (k + 1) * row;
+            last = x[at];
+            ++at;
+            for (i = 1; i <= size; i++)
+                last = x[at] = (y[at] + 0.5 * (last + x[++at] + x[++up] + x[++down])) * 0.3;
+        }
+    }
+    global_res = x[row + 1];
+    return n * size * size;
+}
+
+/* a matrix product, each matrix an array of rows. An operation is a
+   product added */
+function array_f64_matmul(n)
+{
+    var a = [], b = [], c = [], i, j, k, m, sum, len = 8;
+    for (i = 0; i < len; i++) {
+        a[i] = extra_doubles(len);
+        b[i] = extra_doubles(len);
+        c[i] = extra_doubles(len);
+    }
+    for (m = 0; m < n; m++) {
+        for (i = 0; i < len; i++) {
+            for (j = 0; j < len; j++) {
+                sum = 0;
+                for (k = 0; k < len; k++)
+                    sum += a[i][k] * b[k][j];
+                c[i][j] = sum;
+            }
+        }
+    }
+    global_res = c[len - 1][len - 1];
+    return n * len * len * len;
+}
+
+/* an array of doubles made by push, and one made at its length and filled,
+   each then summed ten times over: reads of an array made so, its making a
+   small part. An operation is an element read */
+function array_f64_push_sum(n)
+{
+    var a, i, j, k, sum = 0, len = 200;
+    for (j = 0; j < n; j++) {
+        a = [];
+        for (i = 0; i < len; i++)
+            a.push(i * 0.5);
+        for (k = 0; k < 10; k++) {
+            for (i = 0; i < len; i++)
+                sum += a[i];
+        }
+    }
+    global_res = sum;
+    return n * len * 10;
+}
+
+function array_f64_preset_sum(n)
+{
+    var a, i, j, k, sum = 0, len = 200;
+    for (j = 0; j < n; j++) {
+        a = new Array(len);
+        for (i = 0; i < len; i++)
+            a[i] = i * 0.5;
+        for (k = 0; k < 10; k++) {
+            for (i = 0; i < len; i++)
+                sum += a[i];
+        }
+    }
+    global_res = sum;
+    return n * len * 10;
+}
+
+/* Arrays that hold more than numbers: objects stored over objects, in
+   arrays made in the four ways, the holes left where no store goes;
+   booleans stored over booleans, a sieve's; arrays made at their length
+   and filled with objects; a number stored over an object and the object
+   back; numbers stored and read beside a string; elements told apart by
+   typeof, one in eight a string; and reads that meet a hole one time in
+   eight */
+function array_store_objects(n)
+{
+    var a = [], o = { x: 1 }, p = { x: 2 }, j, s = 0;
+    for (j = 0; j < 8; j++)
+        a[j] = o;
+    for (j = 0; j < n; j++) {
+        a[j & 7] = p;
+        a[(j + 1) & 7] = o;
+    }
+    for (j = 0; j < 8; j++)
+        s += a[j].x;
+    global_res = s;
+    return n * 2;
+}
+
+function array_store_objects_up(n)
+{
+    var a = new Array(8), o = { x: 1 }, p = { x: 2 }, j, s = 0;
+    for (j = 0; j < 8; j++)
+        a[j] = o;
+    for (j = 0; j < n; j++) {
+        a[j & 7] = p;
+        a[(j + 1) & 7] = o;
+    }
+    for (j = 0; j < 8; j++)
+        s += a[j].x;
+    global_res = s;
+    return n * 2;
+}
+
+function array_store_objects_down(n)
+{
+    var a = [], o = { x: 1 }, p = { x: 2 }, j, s = 0;
+    for (j = 7; j >= 0; j--)
+        a[j] = o;
+    for (j = 0; j < n; j++) {
+        a[j & 7] = p;
+        a[(j + 1) & 7] = o;
+    }
+    for (j = 0; j < 8; j++)
+        s += a[j].x;
+    global_res = s;
+    return n * 2;
+}
+
+function array_store_objects_holes(n)
+{
+    var a = new Array(16), o = { x: 1 }, p = { x: 2 }, j, s = 0;
+    for (j = 0; j < 8; j++)
+        a[j] = o;
+    for (j = 0; j < n; j++) {
+        a[j & 7] = p;
+        a[(j + 1) & 7] = o;
+    }
+    for (j = 0; j < 8; j++)
+        s += a[j].x;
+    global_res = s;
+    return n * 2;
+}
+
+function array_store_booleans(n)
+{
+    var flags, i, j, c = 0, len = 100;
+    flags = new Array(len);
+    for (i = 0; i < len; i++)
+        flags[i] = true;
+    for (j = 0; j < n; j++) {
+        for (i = j & 1; i < len; i += 2)
+            flags[i] = false;
+    }
+    for (i = 0; i < len; i++) {
+        if (flags[i])
+            c++;
+    }
+    global_res = c;
+    return n * (len / 2);
+}
+
+function array_preset_objects(n)
+{
+    var a, o = { x: 1 }, j, s = 0;
+    for (j = 0; j < n; j++) {
+        a = new Array(4);
+        a[0] = o;
+        a[1] = o;
+        a[2] = o;
+        a[3] = o;
+        s += a[j & 3].x;
+    }
+    global_res = s;
+    return n * 4;
+}
+
+function array_store_number_over(n)
+{
+    var a = [], o = { x: 1 }, j, s = 0;
+    for (j = 0; j < 8; j++)
+        a[j] = o;
+    for (j = 0; j < n; j++) {
+        a[j & 7] = j;
+        a[j & 7] = o;
+    }
+    for (j = 0; j < 8; j++)
+        s += a[j].x;
+    global_res = s;
+    return n * 2;
+}
+
+function array_mixed_write(n)
+{
+    var a = extra_doubles(8), j, s = 0;
+    a[7] = "seven";
+    for (j = 0; j < n; j++) {
+        a[j & 3] = j * 0.5;
+        s += a[j & 1];
+    }
+    global_res = s + a[7].length;
+    return n;
+}
+
+function array_mixed_typeof(n)
+{
+    var a = extra_doubles(8), j, x, s = 0, c = 0;
+    a[7] = "seven";
+    for (j = 0; j < n; j++) {
+        x = a[j & 7];
+        if (typeof x === "number")
+            s += x;
+        else
+            c += x.length;
+    }
+    global_res = s + c;
+    return n;
+}
+
+function array_holes_read(n)
+{
+    var a = extra_doubles(8), j, x, s = 0, c = 0;
+    delete a[5];
+    for (j = 0; j < n; j++) {
+        x = a[j & 7];
+        if (x === undefined)
+            c++;
+        else
+            s += x;
+    }
+    global_res = s + c;
+    return n;
+}
+
+/* Arrays of doubles that turn: a string stored in the last element, which
+   no loop here reads, once the loops have run over them. Once, in an array
+   summed ever since the run began: what the change costs is in the test's
+   first run alone, which is short so that it shows. In a fresh array each
+   turn, all made at one place, summed four times before it and four after,
+   the array made in the four ways, or copied and not summed. And by a
+   function the summing loop itself calls, which has a loop with a call in
+   it, so that nothing inlines it. An operation is an element read */
+function extra_late_once(a)
+{
+    var i, s = 0, m = a.length - 1;
+    for (i = 0; i < m; i++)
+        s += a[i];
+    return s;
+}
+
+function array_late_string_once(n)
+{
+    var a = [], j, s = 0, len = 101;
+    for (j = 0; j < len; j++)
+        a.push(j * 0.5);
+    for (j = 0; j < n; j++) {
+        if (j == n >> 1)
+            a[len - 1] = "late";
+        s += extra_late_once(a);
+    }
+    global_res = s;
+    return n * (len - 1);
+}
+
+function extra_late_fresh(a)
+{
+    var i, s = 0, m = a.length - 1;
+    for (i = 0; i < m; i++)
+        s += a[i];
+    return s;
+}
+
+function array_late_string_fresh(n)
+{
+    var a, i, j, k, s = 0, len = 65;
+    for (j = 0; j < n; j++) {
+        a = [];
+        for (i = 0; i < len; i++)
+            a.push(i * 0.5);
+        for (k = 0; k < 4; k++)
+            s += extra_late_fresh(a);
+        a[len - 1] = "late";
+        for (k = 0; k < 4; k++)
+            s += extra_late_fresh(a);
+    }
+    global_res = s;
+    return n * 8 * (len - 1);
+}
+
+function extra_late_fresh_up(a)
+{
+    var i, s = 0, m = a.length - 1;
+    for (i = 0; i < m; i++)
+        s += a[i];
+    return s;
+}
+
+function array_late_string_fresh_up(n)
+{
+    var a, i, j, k, s = 0, len = 65;
+    for (j = 0; j < n; j++) {
+        a = new Array(len);
+        for (i = 0; i < len; i++)
+            a[i] = i * 0.5;
+        for (k = 0; k < 4; k++)
+            s += extra_late_fresh_up(a);
+        a[len - 1] = "late";
+        for (k = 0; k < 4; k++)
+            s += extra_late_fresh_up(a);
+    }
+    global_res = s;
+    return n * 8 * (len - 1);
+}
+
+function extra_late_fresh_down(a)
+{
+    var i, s = 0, m = a.length - 1;
+    for (i = 0; i < m; i++)
+        s += a[i];
+    return s;
+}
+
+function array_late_string_fresh_down(n)
+{
+    var a, i, j, k, s = 0, len = 65;
+    for (j = 0; j < n; j++) {
+        a = [];
+        for (i = len - 1; i >= 0; i--)
+            a[i] = i * 0.5;
+        for (k = 0; k < 4; k++)
+            s += extra_late_fresh_down(a);
+        a[len - 1] = "late";
+        for (k = 0; k < 4; k++)
+            s += extra_late_fresh_down(a);
+    }
+    global_res = s;
+    return n * 8 * (len - 1);
+}
+
+function extra_late_fresh_holes(a)
+{
+    var i, s = 0, m = a.length - 1;
+    for (i = 0; i < m; i++)
+        s += (a[i] * 2) | 0;
+    return s;
+}
+
+function array_late_string_fresh_holes(n)
+{
+    var a, i, j, k, s = 0, len = 65;
+    for (j = 0; j < n; j++) {
+        a = new Array(len);
+        for (i = 0; i < len; i++) {
+            if ((i & 7) != 7)
+                a[i] = i * 0.5;
+        }
+        for (k = 0; k < 4; k++)
+            s += extra_late_fresh_holes(a);
+        a[len - 1] = "late";
+        for (k = 0; k < 4; k++)
+            s += extra_late_fresh_holes(a);
+    }
+    global_res = s;
+    return n * 8 * (len - 1);
+}
+
+function extra_late_copy(a, to)
+{
+    var i, m = a.length - 1;
+    for (i = 0; i < m; i++)
+        to[i] = a[i];
+}
+
+function array_late_string_copy(n)
+{
+    var a, i, j, k, to = extra_doubles(64), len = 65;
+    for (j = 0; j < n; j++) {
+        a = [];
+        for (i = 0; i < len; i++)
+            a.push(i * 0.5);
+        for (k = 0; k < 4; k++)
+            extra_late_copy(a, to);
+        a[len - 1] = "late";
+        for (k = 0; k < 4; k++)
+            extra_late_copy(a, to);
+    }
+    global_res = to;
+    return n * 8 * (len - 1);
+}
+
+function extra_late_store(a, k)
+{
+    var i;
+    for (i = k; i < 0; i++)
+        extra_late_store(a, 0);
+    a[k] = "late";
+}
+
+function extra_late_live(a)
+{
+    var i, s = 0, m = a.length - 1, half = m >> 1;
+    for (i = 0; i < m; i++) {
+        if (i == half)
+            extra_late_store(a, m);
+        s += a[i];
+    }
+    return s;
+}
+
+function array_late_string_live(n)
+{
+    var a, i, j, s = 0, len = 65;
+    for (j = 0; j < n; j++) {
+        a = [];
+        for (i = 0; i < len; i++)
+            a.push(i * 0.5);
+        s += extra_late_live(a);
+    }
+    global_res = s;
+    return n * (len - 1);
+}
