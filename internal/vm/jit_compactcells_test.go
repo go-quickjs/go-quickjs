@@ -400,3 +400,79 @@ func expandedCellsProgram(body string, turns, poll int) string {
 	b.WriteString(";[run(" + n + "), run(" + n + "), run(" + n + ")].join()")
 	return b.String()
 }
+
+// expandedKindsForms are functions that keep their arguments in the other
+// ways code does (lowerreg's FrameArgs) -- a rest parameter, a sloppy
+// function's mapped arguments object, a rest parameter reached through a
+// derived class's default constructor, which forwards its arguments to
+// super -- each writing a captured local after a failed guard (the last
+// argument's shape changes) or a callee's throw caught in the frame. The
+// strict arguments object is expandedCellsForms'. The default constructor
+// gets no native code of its own, its super(...) an operation for Go, so
+// the constructor it forwards to is entered by Go's call, every register
+// laid: the super forms hold the forward's answers, not a compact frame's.
+// Each answer is the interpreter's and Node's.
+var expandedKindsForms = map[string]struct {
+	strict bool
+	body   string
+	want   string
+}{
+	"rest guard":   {true, `function F(a, ...r) { let x = 1; const g = () => x; K.push(g); const u = r.length ? r[r.length - 1] : a; let t = u.k === 1 ? 1 : 2; x = x + t + r.length; return g() }`, "20938,20938,20938"},
+	"rest throw":   {true, `function F(a, ...r) { let x = 1; const g = () => x; K.push(g); const u = r.length ? r[r.length - 1] : a; try { T(u) } catch (e) { x = x + 100 } x = x + r.length; return g() }`, "22800,22800,22800"},
+	"mapped guard": {false, `function F() { const o = arguments; let x = 1; const g = () => x; K.push(g); const u = o[o.length - 1]; let t = u.k === 1 ? 1 : 2; x = x + t + o.length; return g() }`, "22838,22838,22838"},
+	"mapped throw": {false, `function F() { const o = arguments; let x = 1; const g = () => x; K.push(g); const u = o[o.length - 1]; try { T(u) } catch (e) { x = x + 100 } x = x + o.length; return g() }`, "24700,24700,24700"},
+	"super guard":  {true, `class B { constructor(...r) { let x = 1; const g = () => x; K.push(g); const u = r[r.length - 1]; let t = u.k === 1 ? 1 : 2; x = x + t + r.length; this.v = g() } } class D extends B {} function F(...r) { return new D(...r).v }`, "22838,22838,22838"},
+	"super throw":  {true, `class B { constructor(...r) { let x = 1; const g = () => x; K.push(g); const u = r[r.length - 1]; try { T(u) } catch (e) { x = x + 100 } x = x + r.length; this.v = g() } } class D extends B {} function F(...r) { return new D(...r).v }`, "24700,24700,24700"},
+}
+
+// TestJITExpandedFrameKinds is TestJITExpandedFrameCells of
+// expandedKindsForms, each count of arguments from 1 to 19 calling a copy
+// of the function of its own, so that each copy's code first leaves at
+// its count: the copy called with as many arguments as its code has
+// registers past its parameters is among them. Go took that frame,
+// expanded, for a compact one and left its captured registers' cells
+// closed, the closures reading what the locals held before the exit: the
+// rest and mapped forms differed from the interpreter under the stress
+// settings. Each turn lets go of the closures it made and the runs are
+// expandedCellsTurns long, for expandedCellsTurns' reason.
+func TestJITExpandedFrameKinds(t *testing.T) {
+	t.Parallel()
+	for name, f := range expandedKindsForms {
+		var b strings.Builder
+		if f.strict {
+			b.WriteString("'use strict'\n")
+		}
+		b.WriteString("const K = []\nfunction T(u) { if (u.k !== 1) throw new Error(\"e\"); return 0 }\nconst one = { k: 1 }\n")
+		var calls []string
+		for argc := 1; argc <= 19; argc++ {
+			n := strconv.Itoa(argc)
+			b.WriteString("const F" + n + " = (() => { " + f.body + "; return F })()\n")
+			args := make([]string, argc)
+			for i := range args {
+				args[i] = strconv.Itoa(i + 1)
+			}
+			args[argc-1] = "last"
+			calls = append(calls, "F"+n+"("+strings.Join(args, ",")+")")
+		}
+		bad := "{ q: 0, k: 1.5 }"
+		if strings.HasSuffix(name, "throw") {
+			bad = "{ k: 2 }"
+		}
+		b.WriteString("function run(n) { let s = 0; for (let i = 0; i < n; i++) { const last = i % 50 === 47 ? " + bad + " : one; s += " + strings.Join(calls, " + ") + "; for (const h of K) s += h(); K.length = 0 } return s }\n")
+		n := strconv.Itoa(expandedCellsTurns)
+		b.WriteString(";[run(" + n + "), run(" + n + "), run(" + n + ")].join()")
+		src := b.String()
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := expandedCellsRun(t, src, Config{}, nil); got != f.want {
+				t.Fatalf("interpreter: %s, want %s", got, f.want)
+			}
+			for _, m := range expandedCellsTiers {
+				if got := expandedCellsRun(t, src, m.cfg, m.set); got != f.want {
+					t.Errorf("%s: %s, want %s", m.name, got, f.want)
+				}
+			}
+			jitDifferential(t, src)
+		})
+	}
+}
