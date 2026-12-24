@@ -6009,7 +6009,11 @@ TypeScript's `_super.call(this, ...)` -- calls G natively: learned at its
 calls of Go (`jitRegViaSeen`), the call checks the method is `call` and its
 receiver G (`ssa.CallSite`'s `Via`) and writes G's window from G, x and the
 rest, a G that keeps its arguments given them past x in its context
-(`FrameArgs`, `windowArgs`); never inlined. Such a site that has met more
+(`FrameArgs`, `windowArgs`); never inlined. An arrow G that reads no this
+is called so too, x in its register 1, which none of its code reads; the
+frame Go makes of its level has the this the arrow captured, as the
+interpreter's call gives it, which a stack trace's `getThis` shows
+(`jitRegPushLevel`). Such a site that has met more
 than one function, or one native callers never call, is made by Go from
 native code (the VM's `nativeCalls`), as a call it learned nothing of is:
 native code calls it of its one function alone, and had left native code

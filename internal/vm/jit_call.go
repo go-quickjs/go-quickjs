@@ -2921,6 +2921,18 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 	f := &r.cur[off]
 	f.cl = l.cl
 	f.callee = r.jitRegLevelCallee(l)
+	if o := f.callee; o != nil {
+		if fd := o.fn(); fd != nil && fd.arrow && fd.extra != nil && fd.extra.lexThisRef == nil {
+			// An arrow's receiver is the this it captured, as the
+			// interpreter's call gives it (regCallThis): an arrow that
+			// reads none, called natively by Function.prototype.call
+			// (ssa.CallSite's Via), had the call's receiver in its
+			// register 1, which no code of its reads -- a stack trace's
+			// CallSite's getThis does, of a sloppy one. One that reads
+			// its this has it there already.
+			r.stack[l.wb+1] = fd.extra.lexThis
+		}
+	}
 	f.base = l.wb + int(l.c.locals)
 	f.pc = pc
 	if len(f.openUpvalues) != 0 {
