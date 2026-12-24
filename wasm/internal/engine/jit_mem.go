@@ -416,17 +416,14 @@ func (cj *codeJIT) drop(pc *placedCode) {
 func (cj *codeJIT) pins() []uintptr {
 	var pins []uintptr
 	jitExecs.mu.Lock()
-	for _, w := range jitExecs.list {
-		x := w.Value()
-		if x == nil {
-			continue
-		}
-		x.jit.mu.Lock()
-		rs := x.jit.rs
-		for _, ch := range x.jit.codes {
-			if ch.id != cj.id || len(rs) == 0 {
+	for _, e := range jitExecs.list {
+		e.run.mu.Lock()
+		for _, ch := range e.run.codes {
+			if ch.id != cj.id || ch.top == nil {
 				continue
 			}
+			x := ch.top.x
+			rs := x.jit.rs
 			start := uintptr(unsafe.Pointer(&rs[0]))
 			for lv := ch.top; lv != nil; lv = lv.below {
 				pins = append(pins, lv.ctx.ExitAddr, lv.ctx.Resume)
@@ -447,7 +444,7 @@ func (cj *codeJIT) pins() []uintptr {
 				}
 			}
 		}
-		x.jit.mu.Unlock()
+		e.run.mu.Unlock()
 	}
 	jitExecs.mu.Unlock()
 	slices.Sort(pins)
@@ -571,33 +568,44 @@ func (cj *codeJIT) dropFn(idx int, f *fnJIT) {
 	jitStats.dropped.Add(1)
 }
 
-// jitExecs are the execs made, held weakly: those a pass that drops code
-// reads the chains of levels of (pins). An exec is made when none is free for a call,
-// so those alive are as many as the calls that ran at once, at most, and
-// the pool's; one the collector freed ran nothing. Those freed are swept
-// out once the list has doubled since the last sweep (sweepAt), so that
-// making execs costs no more than a constant each however many the pool
-// lets go of.
+// jitExecs are the execs made, held weakly, and their records, those a pass
+// that drops code reads the chains of levels of (pins). An exec is made when
+// none is free for a call, so those alive are as many as the calls that ran
+// at once, at most, and the pool's; one the collector freed ran nothing.
+// Those freed are swept out once the list has doubled since the last sweep
+// (sweepAt), so that making execs costs no more than a constant each however
+// many the pool lets go of.
+//
+// A pass reads the records alone. Asking a weak pointer for its exec while
+// the collector marks keeps the exec, with the chunks its frames were in,
+// until the next collection, so that passes that did would keep every exec
+// of the process for as long as they go on.
 var jitExecs struct {
 	mu      sync.Mutex
-	list    []weak.Pointer[exec]
+	list    []trackedExec
 	sweepAt int
 }
 
-// jitTrack adds a new exec to jitExecs.
+type trackedExec struct {
+	run *execRun
+	x   weak.Pointer[exec]
+}
+
+// jitTrack gives a new exec its record and adds it to jitExecs.
 func jitTrack(x *exec) {
+	x.jit.run = new(execRun)
 	jitExecs.mu.Lock()
 	if len(jitExecs.list) >= jitExecs.sweepAt {
 		list := jitExecs.list[:0]
-		for _, w := range jitExecs.list {
-			if w.Value() != nil {
-				list = append(list, w)
+		for _, e := range jitExecs.list {
+			if e.x.Value() != nil {
+				list = append(list, e)
 			}
 		}
 		clear(jitExecs.list[len(list):])
 		jitExecs.list = list
 		jitExecs.sweepAt = max(64, 2*len(list))
 	}
-	jitExecs.list = append(jitExecs.list, weak.Make(x))
+	jitExecs.list = append(jitExecs.list, trackedExec{x.jit.run, weak.Make(x)})
 	jitExecs.mu.Unlock()
 }

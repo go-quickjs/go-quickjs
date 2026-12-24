@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/wasm/internal/decoder"
@@ -580,6 +581,7 @@ func TestJITDropKeepsInterleavedFrames(t *testing.T) {
 // with one stay, each the one chain of its Code's.
 func TestJITChainsKept(t *testing.T) {
 	x := new(exec)
+	jitTrack(x)
 	cjs := make([]*codeJIT, 50)
 	running := map[*codeLevels]bool{}
 	for i := range cjs {
@@ -593,8 +595,8 @@ func TestJITChainsKept(t *testing.T) {
 			running[ch] = true
 		}
 	}
-	if len(x.jit.codes) > jitChainsKept+len(running) {
-		t.Fatalf("%d chains kept, %d with a level running", len(x.jit.codes), len(running))
+	if len(x.jit.run.codes) > jitChainsKept+len(running) {
+		t.Fatalf("%d chains kept, %d with a level running", len(x.jit.run.codes), len(running))
 	}
 	for i, cj := range cjs {
 		ch := x.chainOf(cj)
@@ -602,7 +604,7 @@ func TestJITChainsKept(t *testing.T) {
 			t.Fatalf("code %d, with a level running, has another chain", i)
 		}
 		ids := 0
-		for _, c := range x.jit.codes {
+		for _, c := range x.jit.run.codes {
 			if c.id == cj.id {
 				ids++
 			}
@@ -964,6 +966,50 @@ func TestJITExecsSwept(t *testing.T) {
 	jitExecs.mu.Unlock()
 	if n > 20000 {
 		t.Fatalf("%d execs listed after 200,000 made and collected", n)
+	}
+}
+
+// Passes that drop code keep no exec that is free: those a burst of calls
+// left are collected though passes go on all the while, as under a full
+// budget they do.
+func TestJITPassesKeepNoExec(t *testing.T) {
+	// Serial: it forces collections, and counts what they leave.
+	cj := budgetCode(t, manyWAT(1), NewJITBudget(0)).jit.Load()
+	const n = 200
+	made := make([]weak.Pointer[exec], n)
+	for i := range made {
+		x := new(exec)
+		jitTrack(x)
+		x.chainOf(cj)
+		made[i] = weak.Make(x)
+	}
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-quit:
+				return
+			default:
+				cj.mu.Lock()
+				cj.reclaim(cj.epoch(), 1)
+				cj.mu.Unlock()
+			}
+		}
+	}()
+	for range 5 {
+		runtime.GC()
+	}
+	close(quit)
+	<-done
+	alive := 0
+	for _, w := range made {
+		if w.Value() != nil {
+			alive++
+		}
+	}
+	if alive != 0 {
+		t.Errorf("%d of %d free execs alive after five collections beside passes", alive, n)
 	}
 }
 

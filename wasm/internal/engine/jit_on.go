@@ -339,11 +339,19 @@ type jitExec struct {
 	rs     []uint64
 	// entries is jitSync's list of a level's return stack entries.
 	entries []int
-	// codes are the exec's chains of the levels of each Code it entered
-	// lately (codeLevels), which a pass of a Code that drops code reads
-	// (codeJIT.pins), and last the one entered last.
+	// run is the exec's record, and last the chain in it of the Code
+	// entered last.
+	run  *execRun
+	last *codeLevels
+}
+
+// execRun is what a pass of a Code that drops code reads of an exec
+// (codeJIT.pins), which jitExecs lists. It leads to the exec only while the
+// exec has a level running.
+type execRun struct {
+	// codes are the chains of the levels of each Code the exec entered
+	// lately.
 	codes []*codeLevels
-	last  *codeLevels
 	// mu orders what the pass reads of the exec -- codes, the return stack
 	// and where its levels' entries are in it -- with the exec's changes to
 	// codes and moves of the return stack, which it makes holding mu, and
@@ -407,26 +415,27 @@ func (x *exec) popLevel(lv *jitLevel) {
 // chainOf returns the exec's chain of cj's levels, made if it has none,
 // where the last it entered is another Code's.
 func (x *exec) chainOf(cj *codeJIT) *codeLevels {
-	for _, ch := range x.jit.codes {
+	r := x.jit.run
+	for _, ch := range r.codes {
 		if ch.id == cj.id {
 			x.jit.last = ch
 			return ch
 		}
 	}
 	ch := &codeLevels{id: cj.id}
-	x.jit.mu.Lock()
-	if len(x.jit.codes) >= jitChainsKept {
-		keep := x.jit.codes[:0]
-		for _, c := range x.jit.codes {
+	r.mu.Lock()
+	if len(r.codes) >= jitChainsKept {
+		keep := r.codes[:0]
+		for _, c := range r.codes {
 			if c.top != nil {
 				keep = append(keep, c)
 			}
 		}
-		clear(x.jit.codes[len(keep):])
-		x.jit.codes = keep
+		clear(r.codes[len(keep):])
+		r.codes = keep
 	}
-	x.jit.codes = append(x.jit.codes, ch)
-	x.jit.mu.Unlock()
+	r.codes = append(r.codes, ch)
+	r.mu.Unlock()
 	x.jit.last = ch
 	return ch
 }
@@ -1200,7 +1209,7 @@ func (x *exec) hasRoom(from uintptr, n int) bool {
 
 // jitRoom makes room for n more entries past the active level's, growing
 // the return stack -- and moving every level's pointers into it -- if it
-// has none. The exec's lock (jitExec.mu) is held where it may move it.
+// has none. The exec's lock (execRun.mu) is held where it may move it.
 func (x *exec) jitRoom(from uintptr, n int) uintptr {
 	if x.hasRoom(from, n) {
 		return from
@@ -1244,9 +1253,9 @@ func (x *exec) enterNative(cj *codeJIT, fn *Function, nat *nativeFn, l []uint64,
 		from = x.rsStart()
 	}
 	if !x.hasRoom(from, 2) {
-		x.jit.mu.Lock()
+		x.jit.run.mu.Lock()
 		from = x.jitRoom(from, 2)
-		x.jit.mu.Unlock()
+		x.jit.run.mu.Unlock()
 	}
 	lv := x.jit.levels[n]
 	ch := x.jit.last
@@ -1610,9 +1619,9 @@ func (x *exec) jitCall(lv *jitLevel, fn *Function, ft *module.FuncType, f *exitF
 	x.takeFrom(lv, f)
 	// A native call finding the return stack full came here: make it room.
 	if !x.hasRoom(lv.ctx.RSP, 64) {
-		x.jit.mu.Lock()
+		x.jit.run.mu.Lock()
 		x.jitRoom(lv.ctx.RSP, 64)
-		x.jit.mu.Unlock()
+		x.jit.run.mu.Unlock()
 	}
 	x.callGeneric(fn, args, res)
 	for i, t := range ft.Results {
