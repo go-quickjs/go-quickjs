@@ -258,7 +258,12 @@ func TestJITRunWaitBound(t *testing.T) {
 func TestJITRunExcludes(t *testing.T) {
 	t.Parallel()
 	cj := budgetCode(t, manyWAT(1), NewJITBudget(0)).jit.Load()
-	const threads, writes = 4, 50_000
+	const threads = 4
+	writes := 50_000
+	if raceDetector {
+		// It finds what is not ordered in any two that meet.
+		writes = 1000
+	}
 	// written is odd during a write; it is not atomic, so the race detector
 	// finds an entry not ordered with the writes.
 	var inside [threads]struct {
@@ -308,7 +313,8 @@ func TestJITRunExcludes(t *testing.T) {
 	noneIn(t, cj)
 }
 
-// Linking a function again waits for the pass that cleared its link.
+// Linking a function again waits for the pass that cleared its link, and
+// where an exec in a Code would do it, the test's binary says so.
 func TestJITRunRelinkWaits(t *testing.T) {
 	t.Parallel()
 	code := budgetCode(t, manyWAT(2), NewJITBudget(0))
@@ -321,7 +327,7 @@ func TestJITRunRelinkWaits(t *testing.T) {
 	cj.stopRuns()
 	entry := atomic.SwapUintptr(&cj.links[idx], 0)
 	linked := make(chan struct{})
-	go func() { cj.relink(idx, code.get(idx)); close(linked) }()
+	go func() { cj.relink(execPool.New().(*exec), idx, code.get(idx)); close(linked) }()
 	select {
 	case <-linked:
 		t.Error("a function linked again while a pass runs")
@@ -336,6 +342,18 @@ func TestJITRunRelinkWaits(t *testing.T) {
 	if got := atomic.LoadUintptr(&cj.links[idx]); got != entry {
 		t.Errorf("linked to %#x, want %#x", got, entry)
 	}
+	x := execPool.New().(*exec)
+	x.jit.run.enter(cj)
+	want := fmt.Sprintf("wasm jit: exec %p waits for a writer in code %d", x, cj.id)
+	func() {
+		defer func() {
+			if said := recover(); said != want {
+				t.Errorf("linking from inside the code said %v, want %q", said, want)
+			}
+		}()
+		cj.relink(x, idx, code.get(idx))
+	}()
+	x.jit.run.leave(cj)
 	// Its Code's cleanup drops every code.
 	runtime.KeepAlive(inst)
 }
@@ -561,7 +579,7 @@ func TestJITRunStress(t *testing.T) {
 		}
 	}
 	turns := 1500
-	if testing.Short() {
+	if testing.Short() || raceDetector {
 		turns = 200
 	}
 	threads := 8

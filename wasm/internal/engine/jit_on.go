@@ -662,11 +662,12 @@ func (cj *codeJIT) close() {
 }
 
 // native returns function idx's native code, compiling it once it has been
-// called often enough, or nil.
-func (cj *codeJIT) native(c *Code, idx uint32, cd *compiled) *nativeFn {
+// called often enough, or nil. Exec x, which calls the function, is in no
+// Code.
+func (cj *codeJIT) native(x *exec, c *Code, idx uint32, cd *compiled) *nativeFn {
 	if nat := cd.native.Load(); nat != nil {
 		if atomic.LoadUintptr(&cj.links[idx]) == 0 {
-			cj.relink(idx, cd)
+			cj.relink(x, idx, cd)
 		}
 		if cj.osrCalls == osrEvery && len(nat.loopCode().loops) > 0 {
 			return nil
@@ -763,8 +764,12 @@ func newNative(pc *placedCode, code *wjit.Code, cd *compiled) *nativeFn {
 // relink stores function idx's native entry in the link table again, once
 // a pass that drops code has cleared it to see whether the function is
 // still called (jit_mem.go), and notes the call. It takes the lock a pass
-// holds from its start to its end.
-func (cj *codeJIT) relink(idx uint32, cd *compiled) {
+// holds from its start to its end, so exec x, which calls the function, is
+// in no Code: a pass that waited for it would wait for ever.
+func (cj *codeJIT) relink(x *exec, idx uint32, cd *compiled) {
+	if c := runChecks; c != nil {
+		c.outside(x)
+	}
 	cj.gate.Lock()
 	if nat := cd.native.Load(); nat != nil && !nat.place.dropped.Load() {
 		cd.used.Store(cj.epoch())
@@ -1083,7 +1088,7 @@ func (x *exec) runNative(fn *Function, code *compiled, l []uint64, r []Ref) (int
 	if cj == nil || x.nearDepthLimit(x.depth) {
 		return 0, false
 	}
-	nat := cj.native(fn.Inst.Code, fn.Index, code)
+	nat := cj.native(x, fn.Inst.Code, fn.Index, code)
 	if nat == nil {
 		return 0, false
 	}
@@ -1143,7 +1148,7 @@ func (x *exec) osr(f *frame, idx, at uint32) (int32, bool) {
 			return 0, false
 		}
 	} else if atomic.LoadUintptr(&cj.links[idx]) == 0 {
-		cj.relink(idx, cd)
+		cj.relink(x, idx, cd)
 	}
 	if nat.opt && nat.prev == nil {
 		// The optimized code has no loop entries: the baseline's has.
@@ -1682,7 +1687,7 @@ func (x *exec) jitTail(lv *jitLevel, fn *Function, ft *module.FuncType, f *exitF
 		cd := lv.inst.Code.getIn(fn.Index, lv.inst)
 		start, rstart := f.top-len(f.l), f.rtop-len(f.r)
 		nchunk, rchunk := x.nchunks[lv.nc], x.rchunks[lv.rc]
-		if nat := lv.cj.native(lv.inst.Code, fn.Index, cd); nat != nil && start+cd.nslots <= len(nchunk) && rstart+cd.nativeRefSlots() <= len(rchunk) {
+		if nat := lv.cj.native(x, lv.inst.Code, fn.Index, cd); nat != nil && start+cd.nslots <= len(nchunk) && rstart+cd.nativeRefSlots() <= len(rchunk) {
 			x.jit.run.enter(lv.cj)
 			if !nat.place.dropped.Load() {
 				n := cd.nativeRefSlots()

@@ -341,10 +341,12 @@ jobs:
         run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential|ConcurrentRuntimes|ManyRuntimes' ./internal/vm .
 
       # The WebAssembly JIT's optimizing tier compiling on the process's
-      # workers, its code placed while other code runs; and instances on
-      # goroutines of their own, storing as while the collector marks.
+      # workers, its code placed while other code runs; code placed on the
+      # spot and dropped while other goroutines enter and leave it; and
+      # instances on goroutines of their own, storing as while the collector
+      # marks.
       - name: Test the WebAssembly JIT compiling in the background
-        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'OptBackground|PlaceRawApart|OptTierUp|ManyInstances' ./wasm/internal/engine ./internal/jit
+        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'OptBackground|PlaceRawApart|OptTierUp|ManyInstances|JITRun' ./wasm/internal/engine ./internal/jit
 
       # The WebAssembly namespace, all its tests: runtimes on goroutines of
       # their own share what the engine and the bridge keep for the process.

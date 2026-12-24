@@ -77,6 +77,14 @@ func (c *runChecker) enter(x *exec, lv *jitLevel, nat *nativeFn, at uintptr) {
 	}
 }
 
+// outside fails unless exec x is in no Code, as whatever waits for a writer
+// has to be.
+func (c *runChecker) outside(x *exec) {
+	if id := x.jit.run.in.Load(); id != 0 {
+		panic(fmt.Sprintf("wasm jit: exec %p waits for a writer in code %d", x, id))
+	}
+}
+
 // leave notes that an exec is out of the native code enter saw it into.
 func (c *runChecker) leave(cj *codeJIT) { c.count(cj).Add(-1) }
 
