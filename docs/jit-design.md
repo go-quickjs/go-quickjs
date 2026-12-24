@@ -6985,6 +6985,23 @@ and cut differently for it.
   int32, as V8 tells kSignedSmall from kSignedSmallInputs; and an int32's
   spill is one word, not a Value's two, am3 wanting more than the seven
   registers amd64 has for it.
+- **The tests that watch D.** `loop_arith` leaves the int32s on its
+  thirteenth turn and ends at -Infinity, and `int_arith` is one sum of one
+  product. So there are five micro-benchmarks more, each for one part of the
+  pass. `int_sums_bounded`: values made by sums, a difference and
+  a product that nothing truncates, whose uses are more of the same and
+  comparisons, chosen as int32s together, their phis too.
+  `int_across_call`: two such values live across a call nothing inlines,
+  their saves a word each and no conversion on either side of it.
+  `int_spilled`: twelve in one loop, more than amd64's registers, so that
+  the one-word spill is seen apart from am3's other work.
+  `int_div_fraction`: a site whose operands are int32s and whose result is
+  none, which the lattice's new bit has to keep a double from its first
+  compile. `int_mul_negative_zero`: a product that is -0 one time in four
+  and is kept, which takes the site down the new rung, to number, once, and
+  not to generic nor again; its result shows a -0 lost. D is to make the
+  first three faster, and the last two no slower and with no
+  deoptimization more than the one the rung costs.
 - **Not taken now:** elements stored as int32s and doubles in memory the
   collector does not scan. It buys the cache and the marking, and of what
   the collector scans in Web Tooling, 187 to 224 MB, arrays of int32s are

@@ -651,3 +651,26 @@ func TestArrayElementMicrobenchmarks(t *testing.T) {
 		}
 	}
 }
+
+// TestIntegerMicrobenchmarks checks the results of the tests of integers as
+// doubles or int32s, Node's: the last product is -0.
+func TestIntegerMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ src, want string }{
+		{`int_sums_bounded(1000) + ':' + global_res`, "1000:254727"},
+		{`int_across_call(1000) + ':' + global_res`, "1000:5000"},
+		{`int_spilled(7) + ':' + global_res`, "7:428"},
+		{`int_div_fraction(10) + ':' + global_res`, "10:15"},
+		{`int_mul_negative_zero(8) + ':' + global_res`, "8:-60:-Infinity"},
+	} {
+		v, err := rt.Eval(tc.src)
+		if err != nil || v.String() != tc.want {
+			t.Errorf("%s = %v, %v; want %q", tc.src, v, err, tc.want)
+		}
+	}
+}

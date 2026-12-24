@@ -35,7 +35,8 @@ import (
 // forward their arguments, f.apply(this, arguments), the kernels of an
 // asm.js module and a call shaped as one's export is called, elements of
 // arrays of doubles made in four ways, of arrays that hold more than numbers
-// and of arrays that come to --
+// and of arrays that come to, and integers an int32 holds and results it
+// does not --
 // written as its tests are. A test of
 // async functions returns a promise of its count, which the loop awaits, so
 // its time takes in the jobs it queued; every runner runs a script's jobs
@@ -248,7 +249,8 @@ var microWork = []struct {
 	{"array_late_string_once", 32768}, {"array_late_string_fresh", 16384},
 	{"array_late_string_fresh_up", 16384}, {"array_late_string_fresh_down", 8192},
 	{"array_late_string_fresh_holes", 8192}, {"array_late_string_copy", 16384},
-	{"array_late_string_live", 32768},
+	{"array_late_string_live", 32768}, {"int_sums_bounded", 4194304}, {"int_across_call", 4194304},
+	{"int_spilled", 2097152}, {"int_div_fraction", 16777216}, {"int_mul_negative_zero", 8388608},
 	// The dict_past_cap tests fill the runtime's tree of layouts: the last.
 	{"mega_late", 1048576}, {"dict_past_cap", 4194304}, {"dict_past_cap_inline", 4194304},
 }

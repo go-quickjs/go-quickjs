@@ -7420,3 +7420,88 @@ function array_late_string_live(n)
     global_res = s;
     return n * (len - 1);
 }
+
+/* Integers as doubles or as int32s: sums and products that stay within an
+   int32 with nothing truncating them; two kept across a call nothing
+   inlines; twelve in one loop, more than there are registers for;
+   quotients of integers that are none; and products that are -0 one time
+   in four, the last of them kept */
+function int_sums_bounded(n)
+{
+    var j, a = 1, b = 0, c, top = 0;
+    for (j = 0; j < n; j++) {
+        a += j & 255;
+        if (a >= 65521)
+            a -= 65521;
+        b += a;
+        if (b >= 65521)
+            b -= 65521;
+        c = a * 3 - b;
+        if (c > top)
+            top = c;
+    }
+    global_res = top + a + b;
+    return n;
+}
+
+function extra_low_bits(x)
+{
+    var i;
+    for (i = x; i < 0; i++)
+        extra_low_bits(0);
+    return x & 3;
+}
+
+function int_across_call(n)
+{
+    var j, a = 0, s = 0;
+    for (j = 0; j < n; j++) {
+        a += j & 7;
+        if (a > 100000)
+            a -= 100000;
+        s += extra_low_bits(j);
+    }
+    global_res = s + a;
+    return n;
+}
+
+function int_spilled(n)
+{
+    var j, a = 0, b = 1, c = 2, d = 3, e = 4, f = 5, g = 6, h = 7, i = 8, k = 9, l = 10, m = 11;
+    for (j = 0; j < n; j++) {
+        a = b + 1;
+        b = c - 1;
+        c = d + 1;
+        d = e - 1;
+        e = f + 1;
+        f = g - 1;
+        g = h + 1;
+        h = i - 1;
+        i = k + 1;
+        k = l - 1;
+        l = m + 1;
+        m = a - 1;
+    }
+    global_res = a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + k * 10 + l * 11 + m * 12;
+    return n;
+}
+
+function int_div_fraction(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += j / 3;
+    global_res = s;
+    return n;
+}
+
+function int_mul_negative_zero(n)
+{
+    var j, x = 0, s = 0, m = -5;
+    for (j = 1; j <= n; j++) {
+        x = (j & 3) * m;
+        s += x;
+    }
+    global_res = s + ":" + 1 / x;
+    return n;
+}

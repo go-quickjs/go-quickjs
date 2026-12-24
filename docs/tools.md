@@ -227,7 +227,10 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
   stored over an object, elements told apart by `typeof`, holes read;
 - arrays of doubles a string is stored in once loops have run over them
   (`array_late_string_`): once in a run, in a fresh array each turn, and by
-  a function the summing loop calls.
+  a function the summing loop calls;
+- integers whose sums stay within an int32, that live across a call or
+  outnumber the registers, and whose quotients and products are no int32
+  (`int_`).
 
 What the first run alone pays, the fastest of several does not show.
 `array_late_string_once` stores its string half way through every run, but
