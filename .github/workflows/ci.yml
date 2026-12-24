@@ -248,15 +248,16 @@ jobs:
       - name: Test lengths past an int32 on 386
         run: GOARCH=386 go test . -run TestLengthsPastAnInt32
 
-      - name: Test runtimes sharing go-intl's data
-        run: go test -race -count=1 -run TestIntlConcurrentRuntimes .
+      # Runtimes that share go-intl's data, and that share one Program.
+      - name: Test runtimes sharing go-intl's data and a program
+        run: go test -race -count=1 -run 'TestIntlConcurrentRuntimes|TestProgramRunsOnManyRuntimes' .
 
       # The JIT's compiles on the process's workers, which share a compile
       # with the runtime's goroutine (WithJITBackground): its tests, and the
       # differential tests that compile in the background among their
       # settings; and runtimes that run one program at once.
       - name: Test compiling in the background
-        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential|ConcurrentRuntimes' ./internal/vm .
+        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential|ConcurrentRuntimes|ManyRuntimes' ./internal/vm .
 
       # The WebAssembly JIT's optimizing tier compiling on the process's
       # workers, its code placed while other code runs.
