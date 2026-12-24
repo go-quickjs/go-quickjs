@@ -289,9 +289,9 @@ type PeelLoop struct {
 	Inline string
 }
 
-// PeelGuard names a guard: its op and the operation it guards, by the
-// PC its state names (FrameState's Site) and the calls it is inlined at
-// (PeelLoop's Inline).
+// PeelGuard names a guard: its op and the operation it guards, by its PC in
+// the function it is of (siteOf) and the calls that is inlined at (PeelLoop's
+// Inline).
 type PeelGuard struct {
 	Op     Op
 	Site   int
@@ -364,7 +364,7 @@ func (f *Func) PeelGuards() []PeelGuardCount {
 						}
 					}
 				}
-				g := PeelGuard{Op: v.Op, Site: v.State.Site, Inline: inlineKey(v.State)}
+				g := PeelGuard{Op: v.Op, Site: siteOf(v.State), Inline: inlineKey(v.State)}
 				for i := range out {
 					if c := &out[i]; c.Loop.PC == key.PC && c.Loop.Inline == key.Inline &&
 						c.Guard.Op == g.Op && c.Guard.Site == g.Site && c.Guard.Inline == g.Inline {
@@ -408,17 +408,29 @@ func inLoop(lf *loopForest, id, l int) bool {
 	return false
 }
 
-// inlineKey is s's calls inlined, outermost first (PeelLoop's Inline).
+// inlineKey is the calls s's frame is inlined at, outermost first (PeelLoop's
+// Inline): the function's own, where s is at it, then each inlined callee's
+// but the innermost, whose place is siteOf's. Two calls of one function
+// inlined in one caller differ in them alone.
 func inlineKey(s *FrameState) string {
 	if s == nil || s.Inline == nil {
 		return ""
 	}
 	var pcs []string
-	for in := s.Inline; in != nil; in = in.Parent {
+	for in := s.Inline.Parent; in != nil; in = in.Parent {
 		pcs = append(pcs, strconv.Itoa(in.Site)+"/"+strconv.Itoa(int(in.PC)))
 	}
+	pcs = append(pcs, strconv.Itoa(s.Site)+"/"+strconv.Itoa(int(s.PC)))
 	slices.Reverse(pcs)
 	return strings.Join(pcs, ",")
+}
+
+// siteOf is the PC of the operation s is of, in its own frame's program.
+func siteOf(s *FrameState) int {
+	if s.Inline != nil {
+		return s.Inline.Site
+	}
+	return s.Site
 }
 
 // calleeBytes is the size of fr, a callee inlined -- with, at a call of
@@ -883,7 +895,7 @@ func (b *builder) decidePeel(k int, rest []*Block) {
 	if w := b.f.ws; w != nil && w.Peel == PeelAll {
 		v := PeelVerdict{Header: pl.header, PC: pl.pc, Guard: g != nil}
 		if g != nil {
-			v.Op, v.Arg, v.Site = g.Op, g.Args[0].Op, g.State.Site
+			v.Op, v.Arg, v.Site = g.Op, g.Args[0].Op, siteOf(g.State)
 			v.Before, v.Repeats, v.Proved = before.Op, repeats, proved
 		}
 		b.f.PeelVerdicts = append(b.f.PeelVerdicts, v)

@@ -286,9 +286,15 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 		for _, pc := range jitLoopsNotBuilt(p, fu) {
 			unbuilt = append(unbuilt, fmt.Sprintf("%s:%d:%s at %d", j.Script, j.Line, j.Name, pc))
 		}
+		named := map[ssa.PeelLoop]bool{}
 		for _, v := range fp.PeelVerdicts {
 			loops++
 			key := v.Loop()
+			if named[key] {
+				// Each would be judged by the other's guards too.
+				t.Errorf("%s:%d:%s: two loops at %d%s", j.Script, j.Line, j.Name, key.PC, inlinedAt(key.Inline))
+			}
+			named[key] = true
 			var gone []string
 			inlined, compares, values, addresses := false, 0, 0, 0
 			for g, n := range gu[key] {
