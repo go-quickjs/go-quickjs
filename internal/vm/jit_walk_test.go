@@ -123,12 +123,14 @@ func jitWalkRoot(s *jitState) int {
 // call makes and one level, its low bit clear; and the view Go has of it,
 // where it has one, the level's window, operands' first and code.
 func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
-	return jitWalkCheckRunN(r, i, n, len(r.stack))
+	return jitWalkCheckRunN(r, i, n, len(r.stack), 0)
 }
 
 // jitWalkCheckRunN is jitWalkCheckRun of the top limit levels of the run's
-// native calls, each visit counted (jitTestConfig's walkVisits).
-func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
+// native calls, each visit counted (jitTestConfig's walkVisits): where level
+// is not 0 (jitState's walkLevel), from the level in context level-1 down,
+// if Go has a view of it.
+func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int) error {
 	s := r.jit
 	run := s.ssaCtxs[i]
 	if run.ViewOf != 0 || run.Native == 0 && (jitLevelOf(run).Live() != 0 || i >= len(s.regRuns) || s.regRuns[i].f == nil) {
@@ -140,7 +142,25 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit int) error {
 	}
 	var l jitScanLevel
 	topCtx := run
-	if k := r.jitViewsTop(i); k > i {
+	k := i
+	if n := level - 1; level != 0 && n > i && n < len(s.ssaCtxs) && s.ssaCtxs[n].ViewOf == uint64(i)+1 && jitLevelOf(s.ssaCtxs[n]).Live() == abi.LiveCall {
+		k = n
+	} else {
+		if level != 0 && i < len(s.viewRuns) {
+			// The top is looked for past the contexts of the levels ended
+			// before. In an unwinding of many, that at each level would
+			// grow with the square of its depth: at 64 levels or more of
+			// it, evenly apart, instead.
+			if span := s.viewRuns[i].top - i; span >= 128 && level%(span/64) != 0 {
+				return nil
+			}
+		}
+		k = r.jitViewsTop(i)
+		if i < len(s.viewRuns) {
+			r.jitTest.walkVisits += max(0, s.viewRuns[i].top-k)
+		}
+	}
+	if k > i {
 		v := s.ssaCtxs[k]
 		topCtx = v
 		l = jitScanLevel{region: uintptr(jitLevelOf(v).Stack()), window: uintptr(jitLevelOf(v).Locals()), e: r.jitRegCodeNamed(v)}
@@ -515,7 +535,9 @@ var jitViewChecksLane = os.Getenv("QJS_TEST_VIEWCHECKS") == "1"
 // at every point -- up to 8,191 once a recursion reached the VM's depth,
 // each run among them walked -- the check had made the package's tests
 // with the JIT a fifth longer, and some tests forty times as long.
-func jitWalkCheckRecords(r *Runtime, limit int, all bool) (n jitWalkStats, err error) {
+//
+// level is walkLevel's (jitWalkCheckRunN).
+func jitWalkCheckRecords(r *Runtime, limit, level int, all bool) (n jitWalkStats, err error) {
 	s := r.jit
 	if s == nil {
 		return n, nil
@@ -529,7 +551,7 @@ func jitWalkCheckRecords(r *Runtime, limit int, all bool) (n jitWalkStats, err e
 		if s.regRuns[i].f == nil {
 			continue
 		}
-		if err := jitWalkCheckRunN(r, i, &n, limit); err != nil {
+		if err := jitWalkCheckRunN(r, i, &n, limit, level); err != nil {
 			return n, err
 		}
 	}
@@ -555,13 +577,15 @@ func jitNextNoView(r *Runtime) error {
 // another run's level (abi.Context's ViewOf), from the newest run Go or the
 // handlers' bridge entered down to the first that is none: what a call of
 // Go from such a run writes goes to the run the view is of (jitViewBack),
-// which goes on with it.
+// which goes on with it. Each context passed is counted (jitTestConfig's
+// walkVisits): below a deep recursion's levels the run is thousands down.
 func jitRunsNotViews(r *Runtime) error {
 	s := r.jit
 	if s == nil {
 		return nil
 	}
 	for i := min(s.ctxTop, len(s.ssaCtxs)) - 1; i >= 0; i-- {
+		r.jitTest.walkVisits++
 		c := s.ssaCtxs[i]
 		if c.Native == 0 && (i >= len(s.regRuns) || s.regRuns[i].f == nil) {
 			continue
@@ -668,8 +692,14 @@ func init() {
 			// levels at (jitWalkTraced).
 			var traced jitWalkTraced
 			c.jit.walkCheck = func(r *Runtime, at int) {
-				if err := jitRunsNotViews(r); err != nil {
-					panic("vm: " + err.Error())
+				// But for a level of an unwinding (walkLevel), where no
+				// native code runs until the next run begun or call of Go
+				// asks: asked at each, an unwinding's checks grew with the
+				// square of its depth.
+				if r.jit.walkLevel == 0 {
+					if err := jitRunsNotViews(r); err != nil {
+						panic("vm: " + err.Error())
+					}
 				}
 				if at == jitWalkEnter {
 					if err := jitNextNoView(r); err != nil {
@@ -685,8 +715,8 @@ func init() {
 				// (TestJITWalkCheckLinearInUnwinding). Of the innermost run
 				// and past it, but at a trace and a patch, which read every
 				// run's levels: of every run.
-				limit := len(r.stack)
-				if k := r.jit.walkLevel; k != 0 {
+				limit, level := len(r.stack), r.jit.walkLevel
+				if level != 0 {
 					r.jit.walkLevel = 0
 					limit = 1
 				} else if len(r.jit.unwinds) != 0 || at == jitWalkGoCall {
@@ -695,15 +725,17 @@ func init() {
 				if at == jitWalkTrace && traced.seen(r) {
 					return
 				}
-				if _, err := jitWalkCheckRecords(r, limit, at == jitWalkTrace || at == jitWalkPatch); err != nil {
+				if _, err := jitWalkCheckRecords(r, limit, level, at == jitWalkTrace || at == jitWalkPatch); err != nil {
 					panic("vm: the frame records name no levels as they are: " + err.Error())
 				}
 			}
 			return
 		}
 		c.jit.walkCheck = func(r *Runtime, at int) {
-			if err := jitRunsNotViews(r); err != nil {
-				panic("vm: " + err.Error())
+			if r.jit.walkLevel == 0 {
+				if err := jitRunsNotViews(r); err != nil {
+					panic("vm: " + err.Error())
+				}
 			}
 			if at == jitWalkEnter {
 				if err := jitNextNoView(r); err != nil {
