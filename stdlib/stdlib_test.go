@@ -1522,6 +1522,157 @@ func TestCryptoOfADetachedBuffer(t *testing.T) {
 	}
 }
 
+// scriptingReader is a host's random source that runs a function before it
+// answers with sevens, and keeps what it was handed.
+type scriptingReader struct {
+	before func() error
+	kept   []byte
+}
+
+func (r *scriptingReader) Read(b []byte) (int, error) {
+	if f := r.before; f != nil {
+		r.before = nil
+		if err := f(); err != nil {
+			return 0, err
+		}
+	}
+	r.kept = b
+	for i := range b {
+		b[i] = 7
+	}
+	return len(b), nil
+}
+
+// TestCryptoRandomReaderRunsScript has the host's random source run script
+// that takes the memory being filled away, moves it, shrinks it, grows it or
+// freezes it, and close the runtime, or fail: what is there once it is done is
+// written, and where the view is not there any more, nothing is, wherever its
+// bytes have gone.
+func TestCryptoRandomReaderRunsScript(t *testing.T) {
+	t.Parallel()
+	fills := map[string]string{
+		"randomFillSync":  `c.randomFillSync(v)`,
+		"getRandomValues": `crypto.getRandomValues(v)`,
+	}
+	const gone, sevens = "TypeError the buffer is detached, or no longer holds the view", "7,7,7,7"
+	for _, c := range []struct{ name, view, before, want, holds string }{
+		{"nothing", `new Uint8Array(b, 1, 4)`, ``, "filled", "0," + sevens + ",0,0,0"},
+		{"transfer", `new Uint8Array(b)`, `held = b.transfer()`, gone, "0,0,0,0,0,0,0,0"},
+		{"transferToImmutable", `new Uint8Array(b)`, `held = b.transferToImmutable()`, gone, "0,0,0,0,0,0,0,0"},
+		{"structuredClone", `new Uint8Array(b)`, `held = structuredClone(b, {transfer: [b]})`, gone, "0,0,0,0,0,0,0,0"},
+		{"shrunk below the view", `new Uint8Array(b, 0, 4)`, `b.resize(2)`, gone, "0,0"},
+		{"shrunk under the view", `new Uint8Array(b)`, `b.resize(2)`, "RangeError the view became too short as it was filled", "0,0"},
+		{"shrunk beside the view", `new Uint8Array(b, 0, 4)`, `b.resize(4)`, "filled", sevens},
+		{"shrunk and grown", `new Uint8Array(b, 0, 4)`, `b.resize(0); b.resize(5)`, "filled", sevens + ",0"},
+		{"grown to other memory", `new Uint8Array(b, 0, 4)`, `b.resize(4096); held = b.slice(0, 8)`, "filled", ""},
+		{"filled meanwhile", `new Uint8Array(b, 0, 4)`, `c.randomFillSync(new Uint8Array(b))`, "filled", sevens + "," + sevens},
+		{"thrown", `new Uint8Array(b)`, `throw new EvalError("no entropy")`, "EvalError no entropy", "0,0,0,0,0,0,0,0"},
+	} {
+		for name, fill := range fills {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				rt := quickjs.New()
+				defer rt.Close()
+				random := &scriptingReader{}
+				if err := stdlib.Install(rt, stdlib.Config{Random: random, Loop: stdlib.NewLoop(rt)}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rt.EvalModule("<setup>", `import * as c from "node:crypto"; globalThis.c = c`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rt.Eval(`const b = new ArrayBuffer(8, {maxByteLength: 8192}), v = ` + c.view + `; let held = b`); err != nil {
+					t.Fatal(err)
+				}
+				random.before = func() error { _, err := rt.Eval(c.before); return err }
+				got, err := rt.Eval(`(() => { try { return ` + fill + ` === v ? "filled" : "?" } catch (e) { return e.name + " " + e.message } })()`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.String() != c.want {
+					t.Errorf("%s, want %s", got, c.want)
+				}
+				if c.name == "grown to other memory" {
+					got, err = rt.Eval(`String(new Uint8Array(b, 0, 8)) + " " + b.byteLength`)
+					c.holds = sevens + ",0,0,0,0 4096"
+				} else {
+					got, err = rt.Eval(`String(new Uint8Array(held))`)
+				}
+				if err != nil || got.String() != c.holds {
+					t.Errorf("the memory holds %s, %v, want %s", got, err, c.holds)
+				}
+				// What the reader was handed is no memory of the script's.
+				for i := range random.kept {
+					random.kept[i] = 9
+				}
+				if got, err = rt.Eval(`new Uint8Array(held).includes(9) || !b.detached && new Uint8Array(b).includes(9)`); err != nil || got.Bool() {
+					t.Errorf("the reader still writes to the script's memory (%v)", err)
+				}
+			})
+		}
+	}
+	for name, fill := range fills {
+		t.Run("closed/"+name, func(t *testing.T) {
+			t.Parallel()
+			rt := quickjs.New()
+			defer rt.Close()
+			random := &scriptingReader{}
+			if err := stdlib.Install(rt, stdlib.Config{Random: random, Loop: stdlib.NewLoop(rt)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.EvalModule("<setup>", `import * as c from "node:crypto"; globalThis.c = c`); err != nil {
+				t.Fatal(err)
+			}
+			random.before = func() error { rt.Close(); return nil }
+			if _, err := rt.Eval(`const v = new Uint8Array(8); ` + fill); err == nil {
+				t.Error("no error of a runtime closed as it filled")
+			}
+		})
+	}
+}
+
+// TestHostWritesNoImmutableBuffer pins that what the host writes into a script's
+// memory, random bytes and encodeInto's text, refuses an immutable buffer, the
+// host's read-only memory too, and that a random fill asks a size's valueOf
+// before it looks at the memory.
+func TestHostWritesNoImmutableBuffer(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if err := stdlib.Install(rt, stdlib.Config{Loop: stdlib.NewLoop(rt)}); err != nil {
+		t.Fatal(err)
+	}
+	memory := make([]byte, 8)
+	if err := rt.Set("host", rt.NewArrayBuffer(memory, quickjs.ShareMemoryReadOnly)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.EvalModule("<setup>", `import * as c from "node:crypto"; globalThis.c = c`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := rt.Eval(`{
+		const said = [], step = (f) => { try { f(); said.push("taken") } catch (e) { said.push(e.name) } }
+		const kept = new ArrayBuffer(8).transferToImmutable()
+		for (const b of [host, kept]) {
+			step(() => crypto.getRandomValues(new Uint8Array(b)))
+			step(() => c.randomFillSync(new Uint8Array(b)))
+			step(() => c.randomFillSync(new DataView(b)))
+			step(() => c.randomFillSync(b))
+			step(() => new TextEncoder().encodeInto("a", new Uint8Array(b)))
+		}
+		const b = new ArrayBuffer(8, {maxByteLength: 8})
+		step(() => c.randomFillSync(new Uint8Array(b), 0, {valueOf() { b.resize(2); return 8 }}))
+		step(() => c.randomFillSync(new Uint8Array(b), 0, {valueOf() { throw new EvalError() }}))
+		said.push(new Uint8Array(kept).some(x => x), new Uint8Array(b).some(x => x))
+		said.join(" ")
+	}`)
+	want := strings.Repeat("TypeError ", 10) + "RangeError EvalError false false"
+	if err != nil || got.String() != want {
+		t.Errorf("got  %v, %v\nwant %s", got, err, want)
+	}
+	if !bytes.Equal(memory, make([]byte, 8)) {
+		t.Errorf("the host's read-only memory was written: %v", memory)
+	}
+}
+
 // The entropy is the host's, so a host that wants a program to run the same way
 // twice can arrange it.
 func TestCryptoUsesTheHostsRandomness(t *testing.T) {

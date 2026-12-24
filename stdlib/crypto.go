@@ -18,6 +18,8 @@ import (
 	"crypto/sha3"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 // Crypto installs the "crypto" module: hashing, message authentication, key
@@ -38,15 +40,20 @@ func Crypto(rt *quickjs.Runtime, random io.Reader) error {
 	if random == nil {
 		random = rand.Reader
 	}
-	c := &cryptoHost{rt: rt, random: random}
+	buffers, err := buffersOf(rt)
+	if err != nil {
+		return err
+	}
+	c := &cryptoHost{rt: rt, random: random, buffers: buffers}
 
 	host := rt.NewObject()
 	if err := setAll(host, map[string]any{
 		"createHash":      c.createHash,
 		"createHmac":      c.createHmac,
 		"randomBytes":     c.randomBytes,
+		"randomFill":      c.randomFill,
 		"randomInt":       c.randomInt,
-		"timingSafeEqual": c.timingSafeEqual,
+		"timingSafeEqual": hostaccess.Wrap(rt, buffers.r.NewFunction("", 2, c.timingSafeEqual)),
 		"pbkdf2":          c.pbkdf2,
 		"hkdf":            c.hkdf,
 		"hashes":          hashNames,
@@ -54,6 +61,9 @@ func Crypto(rt *quickjs.Runtime, random io.Reader) error {
 		return err
 	}
 
+	if err := setBuffers(rt, host); err != nil {
+		return err
+	}
 	api, err := evalWithHost(rt, "<crypto>", cryptoJS, host)
 	if err != nil {
 		return err
@@ -69,8 +79,9 @@ func Crypto(rt *quickjs.Runtime, random io.Reader) error {
 }
 
 type cryptoHost struct {
-	rt     *quickjs.Runtime
-	random io.Reader
+	rt      *quickjs.Runtime
+	random  io.Reader
+	buffers *buffers
 }
 
 // hashNames are the algorithms this runtime knows, under the names node uses.
@@ -131,13 +142,21 @@ func canonicalHashName(name string) string {
 	return string(out)
 }
 
-// bytesOf reads what script passed as data: bytes as bytes, anything else as
-// the text of it.
-func (c *cryptoHost) bytesOf(v quickjs.Value) []byte {
-	if b, ok := v.Bytes(); ok {
-		return b
+// bytesOf reads what script passed as data: a string's text, or the bytes a
+// buffer or a view looks at. Anything else has none, and a text made of it
+// would be the same for any two.
+func (c *cryptoHost) bytesOf(v quickjs.Value) ([]byte, error) {
+	if v.IsString() {
+		return []byte(v.String()), nil
 	}
-	return []byte(v.String())
+	if b, ok := v.Bytes(); ok {
+		return b, nil
+	}
+	why := "the data must be a string, a buffer or a view of one"
+	if isBuffer(hostaccess.Unwrap(v)) {
+		why = goneBuffer
+	}
+	return nil, c.rt.Throw(c.rt.NewError("TypeError", why))
 }
 
 // createHash hands back an object holding a running hash. The state lives in
@@ -156,7 +175,11 @@ func (c *cryptoHost) createHmac(name string, key quickjs.Value) (quickjs.Value, 
 	if err != nil {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("Error", err.Error()))
 	}
-	return c.hashObject(hmac.New(make, c.bytesOf(key)))
+	k, err := c.bytesOf(key)
+	if err != nil {
+		return quickjs.Value{}, err
+	}
+	return c.hashObject(hmac.New(make, k))
 }
 
 // hashFactory is newHash as the constructor hmac and the derivations want.
@@ -179,8 +202,11 @@ func (c *cryptoHost) hashObject(h hash.Hash) (quickjs.Value, error) {
 				return c.rt.Throw(c.rt.NewError("Error",
 					"this hash has already produced its digest"))
 			}
-			h.Write(c.bytesOf(data))
-			return nil
+			b, err := c.bytesOf(data)
+			if err == nil {
+				h.Write(b)
+			}
+			return err
 		},
 		"digest": func() quickjs.Value {
 			done = true
@@ -205,6 +231,30 @@ func (c *cryptoHost) randomBytes(n int) (quickjs.Value, error) {
 	return c.rt.NewBytes(b), nil
 }
 
+// randomFill writes random bytes into the memory of the buffer or view v: size
+// elements of a typed array from offset, or bytes of a buffer or a DataView,
+// and all from offset where size, undefined or a number, is undefined.
+func (c *cryptoHost) randomFill(v quickjs.Value, offset float64, size quickjs.Value) error {
+	b, err := c.buffers.writable(hostaccess.Unwrap(v))
+	if err != nil {
+		return err
+	}
+	kind, err := c.buffers.name(v)
+	if err != nil {
+		return err
+	}
+	unit := elementSize(kind)
+	from := float64(offset * unit)
+	n := float64(len(b)) - from
+	if !size.IsUndefined() {
+		n = float64(size.Float() * unit)
+	}
+	if !(from >= 0 && n >= 0 && from+n <= float64(len(b))) {
+		return c.rt.Throw(c.rt.NewError("RangeError", "the offset or the size is past the end of the view"))
+	}
+	return c.buffers.fill(hostaccess.Unwrap(v), int(from), int(n), c.random)
+}
+
 // randomInt is uniform over [min, max), which is what makes it worth asking a
 // host for rather than scaling a float.
 func (c *cryptoHost) randomInt(min, max int64) (int64, error) {
@@ -221,8 +271,23 @@ func (c *cryptoHost) randomInt(min, max int64) (int64, error) {
 
 // timingSafeEqual compares in a time that does not depend on where the first
 // difference is, which is the whole point of comparing a signature this way.
-func (c *cryptoHost) timingSafeEqual(a, b quickjs.Value) bool {
-	return subtle.ConstantTimeCompare(c.bytesOf(a), c.bytesOf(b)) == 1
+func (c *cryptoHost) timingSafeEqual(r *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error) {
+	var bytes [2][]byte
+	var length [2]int
+	for i, v := range args[:2] {
+		b, err := c.bytesOf(hostaccess.Wrap(c.rt, v).(quickjs.Value))
+		if err != nil {
+			return vm.Undefined, err
+		}
+		bytes[i], length[i] = b, len(b)
+		if v.IsString() {
+			length[i] = v.String().Len()
+		}
+	}
+	if length[0] != length[1] {
+		return vm.Undefined, r.ThrowRangeError("the two arguments must be the same length")
+	}
+	return vm.Bool(subtle.ConstantTimeCompare(bytes[0], bytes[1]) == 1), nil
 }
 
 func (c *cryptoHost) pbkdf2(password, salt quickjs.Value, iterations, length int, name string) (quickjs.Value, error) {
@@ -234,7 +299,15 @@ func (c *cryptoHost) pbkdf2(password, salt quickjs.Value, iterations, length int
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("RangeError",
 			"the iteration count and length must be positive"))
 	}
-	key, err := pbkdf2.Key(make, string(c.bytesOf(password)), c.bytesOf(salt), iterations, length)
+	p, err := c.bytesOf(password)
+	if err != nil {
+		return quickjs.Value{}, err
+	}
+	s, err := c.bytesOf(salt)
+	if err != nil {
+		return quickjs.Value{}, err
+	}
+	key, err := pbkdf2.Key(make, string(p), s, iterations, length)
 	if err != nil {
 		return quickjs.Value{}, err
 	}
@@ -246,59 +319,23 @@ func (c *cryptoHost) hkdf(name string, key, salt, info quickjs.Value, length int
 	if err != nil {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("Error", err.Error()))
 	}
-	out, err := hkdf.Key(make, c.bytesOf(key), c.bytesOf(salt), string(c.bytesOf(info)), length)
+	var from [3][]byte
+	for i, v := range []quickjs.Value{key, salt, info} {
+		if from[i], err = c.bytesOf(v); err != nil {
+			return quickjs.Value{}, err
+		}
+	}
+	out, err := hkdf.Key(make, from[0], from[1], string(from[2]), length)
 	if err != nil {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("Error", err.Error()))
 	}
 	return c.rt.NewBytes(out), nil
 }
 
-// bytesOfJS declares, in a script of the library's, what reads the bytes a
-// program hands to crypto and what fills them. The classes' own getters say
-// what a value is and which bytes it has, whatever realm it is of and whatever
-// a class of it overrides.
-const bytesOfJS = `
-  const {apply} = Reflect;
-  const getter = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
-  const typedProto = Object.getPrototypeOf(Uint8Array.prototype);
-  const typedKind = getter(typedProto, Symbol.toStringTag), typedLength = getter(typedProto, "length");
-  const [typedParts, viewParts] = [typedProto, DataView.prototype].map((proto) =>
-    ["buffer", "byteOffset", "byteLength"].map((key) => getter(proto, key)));
-  const bufferLengths = [ArrayBuffer, SharedArrayBuffer].map((c) => getter(c.prototype, "byteLength"));
-
-  // kindOf is the name of a typed array's class, and undefined for all else.
-  const kindOf = (v) => apply(typedKind, v, []);
-  // bytesOf is a Uint8Array over the memory of v, a buffer or a view of one, and
-  // undefined for anything else. A buffer that is detached throws.
-  const bytesOf = (v) => {
-    if (ArrayBuffer.isView(v)) {
-      const parts = kindOf(v) ? typedParts : viewParts;
-      return new Uint8Array(apply(parts[0], v, []), apply(parts[1], v, []), apply(parts[2], v, []));
-    }
-    for (const length of bufferLengths) {
-      try { apply(length, v, []); } catch { continue; }
-      return new Uint8Array(v);
-    }
-    return undefined;
-  };
-  // elementSize is how many bytes an element of v is: one of a buffer or a
-  // DataView, and of an array that has none.
-  const elementSize = (v) => {
-    const n = kindOf(v) ? apply(typedLength, v, []) : 0;
-    return n === 0 ? 1 : bytesOf(v).length / n;
-  };
-  // octetsOf is bytesOf where text is not taken: of an array of numbers, those.
-  const octetsOf = (v) => {
-    const bytes = bytesOf(v) ?? (Array.isArray(v) ? new Uint8Array(v) : undefined);
-    if (bytes === undefined) throw new TypeError("the data must be a buffer or a view of one");
-    return bytes;
-  };
-`
-
 // cryptoJS is the shape a program written for node expects around them.
 const cryptoJS = `(function (host) {
   "use strict";
-` + bytesOfJS + `
+
   const HEX = "0123456789abcdef";
 
   function encode(bytes, encoding) {
@@ -331,19 +368,10 @@ const cryptoJS = `(function (host) {
   // what the code being run expects to be handed.
   const wrap = (bytes) => typeof Buffer !== "undefined" ? Buffer.from(bytes) : bytes;
 
-  // dataOf is what the host reads as v's bytes: text, or a Uint8Array over the
-  // memory of a buffer or a view. Anything else has none, and a text made of it
-  // would be the same for any two.
-  const dataOf = (v) => {
-    const data = typeof v === "string" ? v : bytesOf(v);
-    if (data === undefined) throw new TypeError("the data must be a string, a buffer or a view of one");
-    return data;
-  };
-
   // Hash and Hmac are the same face: something you feed, and then ask once.
   function faceOf(state) {
     return {
-      update(data) { state.update(dataOf(data)); return this; },
+      update(data) { state.update(data); return this; },
       digest(encoding) {
         const bytes = state.digest();
         return encoding === undefined ? wrap(bytes) : encode(bytes, encoding);
@@ -352,7 +380,7 @@ const cryptoJS = `(function (host) {
   }
 
   const createHash = (algorithm) => faceOf(host.createHash(String(algorithm)));
-  const createHmac = (algorithm, key) => faceOf(host.createHmac(String(algorithm), dataOf(key)));
+  const createHmac = (algorithm, key) => faceOf(host.createHmac(String(algorithm), key));
 
   function randomBytes(size, callback) {
     if (typeof callback === "function") {
@@ -370,14 +398,7 @@ const cryptoJS = `(function (host) {
   // offset and size are in elements of a typed array, and in bytes of a buffer
   // or a DataView.
   function randomFillSync(view, offset = 0, size) {
-    const bytes = bytesOf(view);
-    if (bytes === undefined) throw new TypeError("a buffer or a view of one is required");
-    const unit = elementSize(view);
-    const from = offset * unit, n = size === undefined ? bytes.length - from : size * unit;
-    if (!(from >= 0 && n >= 0 && from + n <= bytes.length)) {
-      throw new RangeError("the offset or the size is past the end of the view");
-    }
-    bytes.subarray(from, from + n).set(host.randomBytes(n));
+    host.randomFill(view, +offset, size === undefined ? size : +size);
     return view;
   }
 
@@ -394,7 +415,7 @@ const cryptoJS = `(function (host) {
   }
 
   const pbkdf2Sync = (password, salt, iterations, keylen, digest = "sha1") =>
-    wrap(host.pbkdf2(dataOf(password), dataOf(salt), iterations, keylen, String(digest)));
+    wrap(host.pbkdf2(password, salt, iterations, keylen, String(digest)));
 
   const pbkdf2 = (password, salt, iterations, keylen, digest, callback) => {
     if (typeof digest === "function") { callback = digest; digest = "sha1"; }
@@ -407,7 +428,7 @@ const cryptoJS = `(function (host) {
   };
 
   const hkdfSync = (digest, key, salt, info, keylen) =>
-    wrap(host.hkdf(String(digest), dataOf(key), dataOf(salt), dataOf(info), keylen));
+    wrap(host.hkdf(String(digest), key, salt, info, keylen));
 
   const hkdf = (digest, key, salt, info, keylen, callback) => {
     queueMicrotask(() => {
@@ -416,13 +437,7 @@ const cryptoJS = `(function (host) {
     });
   };
 
-  function timingSafeEqual(a, b) {
-    const x = dataOf(a), y = dataOf(b);
-    if (x.length !== y.length) {
-      throw new RangeError("the two arguments must be the same length");
-    }
-    return host.timingSafeEqual(x, y);
-  }
+  const timingSafeEqual = (a, b) => host.timingSafeEqual(a, b);
 
   // The web's crypto.subtle asks for the same primitives under different
   // names. Only digest is there without this module, since only digest can be
@@ -452,6 +467,14 @@ const cryptoJS = `(function (host) {
     if (!bytes) throw new TypeError("that is not a key this runtime made");
     return bytes;
   };
+  // octetsOf is a copy of v's bytes where text is not taken: a buffer's or a
+  // view's, or an array of numbers.
+  const octetsOf = (v) => {
+    const bytes = host.heldBytes(v) ?? (Array.isArray(v) ? new Uint8Array(v) : undefined);
+    if (bytes === undefined) throw new TypeError("the data must be a buffer or a view of one");
+    return bytes;
+  };
+
   const subtleExtras = {
     async importKey(format, data, algorithm, extractable, usages) {
       if (String(format).toLowerCase() !== "raw") {
@@ -464,7 +487,7 @@ const cryptoJS = `(function (host) {
       const key = new CryptoKey(
         name === "HMAC" ? {name, hash: {name: hashOf(algorithm)}} : {name},
         !!extractable, usages || []);
-      raw.set(key, new Uint8Array(octetsOf(data)));
+      raw.set(key, octetsOf(data));
       return key;
     },
     async exportKey(format, key) {
@@ -479,7 +502,7 @@ const cryptoJS = `(function (host) {
         throw new TypeError("unsupported signing algorithm: " + named(algorithm));
       }
       const state = host.createHmac(String(hashOf(key.algorithm)), keyBytes(key));
-      state.update(dataOf(data));
+      state.update(data);
       return state.digest().buffer;
     },
     async verify(algorithm, key, signature, data) {
@@ -492,12 +515,12 @@ const cryptoJS = `(function (host) {
       const bytes = Math.ceil(length / 8);
       const name = named(algorithm);
       if (name === "PBKDF2") {
-        return host.pbkdf2(keyBytes(key), dataOf(algorithm.salt),
+        return host.pbkdf2(keyBytes(key), algorithm.salt,
           algorithm.iterations, bytes, String(hashOf(algorithm))).buffer;
       }
       if (name === "HKDF") {
         return host.hkdf(String(hashOf(algorithm)), keyBytes(key),
-          dataOf(algorithm.salt), dataOf(algorithm.info || new Uint8Array(0)), bytes).buffer;
+          algorithm.salt, algorithm.info || new Uint8Array(0), bytes).buffer;
       }
       throw new TypeError("unsupported derivation: " + name);
     },

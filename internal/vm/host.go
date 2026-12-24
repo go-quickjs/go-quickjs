@@ -213,6 +213,25 @@ func (r *Runtime) Bytes(v Value) ([]byte, bool) {
 	return nil, false
 }
 
+// ImmutableBytes is whether the bytes Bytes returns of v are an immutable
+// buffer's, which a host must not write.
+func (r *Runtime) ImmutableBytes(v Value) bool {
+	if !v.IsObject() {
+		return false
+	}
+	switch data := v.Object().dataOf().(type) {
+	case *arrayBufferData:
+		return data.immutable
+	case *typedArrayData:
+		storage := data.storage()
+		return storage != nil && storage.immutable
+	case *dataViewData:
+		storage := data.storage()
+		return storage != nil && storage.immutable
+	}
+	return false
+}
+
 // HostPromise is a promise the host settles.
 //
 // Resolve and Reject queue the reactions rather than running them, exactly as

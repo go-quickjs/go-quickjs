@@ -8,9 +8,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // WebAPIs installs the things a browser has that the language does not, as far
@@ -36,6 +38,10 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 		random = rand.Reader
 	}
 	started := time.Now()
+	buffers, err := buffersOf(rt)
+	if err != nil {
+		return nil, err
+	}
 
 	host := rt.NewObject()
 	if err := setAll(host, map[string]any{
@@ -43,16 +49,31 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 			return float64(time.Since(started).Nanoseconds()) / 1e6
 		},
 		"timeOrigin": float64(started.UnixNano()) / 1e6,
-		"randomBytes": func(r *quickjs.Runtime, n float64) (quickjs.Value, error) {
-			if n < 0 || n > 65536 {
-				return quickjs.Value{}, rt.Throw(rt.NewError("QuotaExceededError",
-					"getRandomValues may not be asked for more than 65536 bytes"))
-			}
-			b := make([]byte, int(n))
+		"randomBytes": func(r *quickjs.Runtime, n int) (quickjs.Value, error) {
+			b := make([]byte, n)
 			if _, err := io.ReadFull(random, b); err != nil {
 				return quickjs.Value{}, err
 			}
 			return r.NewBytes(b), nil
+		},
+		"getRandomValues": func(view quickjs.Value) error {
+			kind, err := buffers.name(view)
+			if err != nil {
+				return err
+			}
+			if !strings.Contains(strings.ToLower(kind), "int") {
+				return rt.Throw(rt.NewError("TypeError", "an integer typed array is required"))
+			}
+			v := hostaccess.Unwrap(view)
+			b, err := buffers.writable(v)
+			if err != nil {
+				return err
+			}
+			if len(b) > 65536 {
+				return rt.Throw(rt.NewError("QuotaExceededError",
+					"getRandomValues may not be asked for more than 65536 bytes"))
+			}
+			return buffers.fill(v, 0, len(b), random)
 		},
 		"btoa": func(s string) (string, error) {
 			// btoa works on bytes, spelled as a string of code units below 256.
@@ -95,11 +116,7 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 	if err := setAll(host, textHost(rt)); err != nil {
 		return nil, err
 	}
-	buffers, err := buffersOf(rt)
-	if err != nil {
-		return nil, err
-	}
-	if err := setAll(host, buffers.host(rt)); err != nil {
+	if err := setBuffers(rt, host); err != nil {
 		return nil, err
 	}
 	m := &messaging{rt: rt, loop: loop, ports: map[int]*portEnd{}}
@@ -178,7 +195,7 @@ const webAPIsJS = `(function (host) {
 
   // --- Text ---------------------------------------------------------------
 
-  const {getOwnPropertyDescriptor, getPrototypeOf} = Reflect;
+  const {apply, getOwnPropertyDescriptor, getPrototypeOf} = Reflect;
   const {fill} = Uint8Array.prototype;
   const byteLength = getOwnPropertyDescriptor(getPrototypeOf(Uint8Array.prototype), "byteLength").get;
 
@@ -1553,7 +1570,7 @@ const webAPIsJS = `(function (host) {
   }
 
   // --- The rest ------------------------------------------------------------
-` + bytesOfJS + `
+
   const performance = {
     now: () => host.now(),
     timeOrigin: host.timeOrigin,
@@ -1562,11 +1579,7 @@ const webAPIsJS = `(function (host) {
 
   const crypto = {
     getRandomValues(view) {
-      if (!/^(Big)?(Ui|I)nt/.test(kindOf(view))) {
-        throw new TypeError("an integer typed array is required");
-      }
-      const bytes = bytesOf(view);
-      bytes.set(host.randomBytes(bytes.length));
+      host.getRandomValues(view);
       return view;
     },
     randomUUID() {
@@ -1584,7 +1597,7 @@ const webAPIsJS = `(function (host) {
         const name = typeof algorithm === "string" ? algorithm : algorithm && algorithm.name;
         return new Promise((resolve, reject) => {
           try {
-            resolve(host.digest(String(name).toUpperCase(), octetsOf(data)).buffer);
+            resolve(host.digest(String(name).toUpperCase(), Array.isArray(data) ? new Uint8Array(data) : data).buffer);
           } catch (e) { reject(e); }
         });
       },
