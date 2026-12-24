@@ -578,6 +578,14 @@ func (a *Asm) Finish() ([]byte, error) {
 	if a.Sized && !a.aligned {
 		return a.finishSized()
 	}
+	if a.PadJCC {
+		// A core with the JCC erratum (abi.CPU's PadJCC): its hot jumps
+		// are shortened with room to spare and padded (finishPadded).
+		// Decided here once, the rest of Finish holds no padding's work.
+		if code, done, err := a.finishPadded(); done {
+			return code, err
+		}
+	}
 	fixups := a.fixups
 	labels := a.labels
 	n := len(fixups)
@@ -599,13 +607,6 @@ func (a *Asm) Finish() ([]byte, error) {
 	open := a.open[:0]
 	long := a.Long
 	anyShort := false
-	padN := n
-	if a.padJCCFixups > 0 && a.padJCCFixups-1 < n {
-		padN = a.padJCCFixups - 1
-	}
-	// Only run PadJCC on functions with a loop/self-tail-call, small hot
-	// bodies (<= 16 fixups), or when MarkPadJCCEnd was not called (tests).
-	padActive := a.PadJCC && (a.padJCCFixups == 0 || a.padJCCLoop || padN <= 16)
 	for i, f := range fixups {
 		lb := labels[f.label]
 		at := int(lb.pos)
@@ -616,17 +617,13 @@ func (a *Asm) Finish() ([]byte, error) {
 		if uint(k-fixJmp) > 1 || long {
 			continue
 		}
-		shortLo, shortSpan := 128, uint(255)
-		if padActive && i < padN {
-			shortLo, shortSpan = 112, uint(223)
-		}
 		start := int(f.start)
 		d := at - (start + 2)
 		sh := int(k) + 2
 		if at > start {
 			d -= sh
 		}
-		if uint(d+shortLo) <= shortSpan {
+		if uint(d+128) <= 255 {
 			short[i] = true
 			anyShort = true
 			continue
@@ -636,7 +633,7 @@ func (a *Asm) Finish() ([]byte, error) {
 		if dist < 0 {
 			dist, between = -dist, i-past
 		}
-		if dist-4*max(between, 0)-4 <= shortLo-1 {
+		if dist-4*max(between, 0)-4 <= 127 {
 			open = append(open, int32(i))
 		}
 	}
@@ -710,11 +707,7 @@ func (a *Asm) Finish() ([]byte, error) {
 				// A label past it comes nearer by what it loses itself.
 				d -= int(f.kind()) + 2
 			}
-			shortLo, shortSpan := 128, uint(255)
-			if padActive && i < padN {
-				shortLo, shortSpan = 112, uint(223)
-			}
-			if uint(d+shortLo) <= shortSpan {
+			if uint(d+128) <= 255 {
 				short[i] = true
 				news[last] = q
 				last++
@@ -753,11 +746,7 @@ func (a *Asm) Finish() ([]byte, error) {
 						a.Steps++
 					}
 				}
-				shortLo, shortSpan := 128, uint(255)
-				if padActive && i < padN {
-					shortLo, shortSpan = 112, uint(223)
-				}
-				if uint(d+shortLo) <= shortSpan {
+				if uint(d+128) <= 255 {
 					short[i] = true
 					news[made] = q
 					made++
@@ -772,11 +761,17 @@ func (a *Asm) Finish() ([]byte, error) {
 		a.openQ = cand[:0]
 	}
 	a.open = open[:0]
-	if padActive {
-		if code, ok, err := a.finishPadJCC(short, false); ok || err != nil {
-			return code, err
-		}
-	}
+	return a.lay(short, anyShort)
+}
+
+// lay is Finish's last step: the code laid with the jumps short marks
+// shortened (anyShort: any is), every displacement written.
+func (a *Asm) lay(short []bool, anyShort bool) ([]byte, error) {
+	fixups := a.fixups
+	labels := a.labels
+	n := len(fixups)
+	// Of the fixups' length: one check of it here, none in the walks.
+	short = short[:n]
 	if !anyShort && !a.aligned {
 		// No jump shortened and no padding: no code moves, nothing is
 		// removed (Moved), and each displacement is written where it is.
@@ -888,6 +883,205 @@ func (a *Asm) Finish() ([]byte, error) {
 	}
 	a.buf, a.finished = buf[:w], true
 	return a.buf, nil
+}
+
+// finishPadded is Finish where PadJCC is set: done false where the
+// function pads nothing (no loop and more than 16 hot jumps), Finish's
+// own path then making it. Its hot jumps, those before MarkPadJCCEnd's
+// mark (padN), are shortened only with 16 bytes to spare, which the
+// padding may take; the rest as Finish's are, by the same rounds, which
+// TestFinishPaddedShortensAsFinish holds to Finish's answer where no jump
+// is hot.
+func (a *Asm) finishPadded() (code []byte, done bool, err error) {
+	fixups := a.fixups
+	labels := a.labels
+	n := len(fixups)
+	padN := n
+	if a.padJCCFixups > 0 && a.padJCCFixups-1 < n {
+		padN = a.padJCCFixups - 1
+	}
+	// Only run PadJCC on functions with a loop/self-tail-call, small hot
+	// bodies (<= 16 fixups), or when MarkPadJCCEnd was not called (tests).
+	padActive := a.PadJCC && (a.padJCCFixups == 0 || a.padJCCLoop || padN <= 16)
+	if !padActive {
+		return nil, false, nil
+	}
+	short := grow(a.short, n)
+	a.short = short
+	open := a.open[:0]
+	long := a.Long
+	anyShort := false
+	for i, f := range fixups {
+		lb := labels[f.label]
+		at := int(lb.pos)
+		if at < 0 {
+			panic(fmt.Sprintf("amd64: label %d never bound", f.label))
+		}
+		k := f.kind()
+		if uint(k-fixJmp) > 1 || long {
+			continue
+		}
+		shortLo, shortSpan := 128, uint(255)
+		if i < padN {
+			shortLo, shortSpan = 112, uint(223)
+		}
+		start := int(f.start)
+		d := at - (start + 2)
+		sh := int(k) + 2
+		if at > start {
+			d -= sh
+		}
+		if uint(d+shortLo) <= shortSpan {
+			short[i] = true
+			anyShort = true
+			continue
+		}
+		past := int(lb.first)
+		dist, between := at-(start+2), past-i-1
+		if dist < 0 {
+			dist, between = -dist, i-past
+		}
+		if dist-4*max(between, 0)-4 <= shortLo-1 {
+			open = append(open, int32(i))
+		}
+	}
+	if anyShort && len(open) > 0 {
+		// The rounds look at the jumps that remove bytes or may (cand, by
+		// fixup, in openQ's memory): those shortened and those open, which
+		// open holds from here by place in cand, each until it is
+		// shortened. Only they remove bytes: what is removed before a
+		// fixup is what those before it remove, a sum over them alone
+		// (sums, by place in cand), and before is, for each fixup, how
+		// many of them are before it, a label's by its first fixup. A
+		// round shortens what fits as the round before left them; the
+		// last shortens none.
+		//
+		// The first round takes each open jump's displacement from the
+		// sums, made once; each round after takes off it only what the
+		// jumps the round before shortened between the jump and its label
+		// remove (dists), and so walks the jumps open and those just
+		// shortened, not every jump shortened again: the sums made anew
+		// at each round had made a round as long as cand, and code whose
+		// jumps shorten in chains -- an addition's tests of its operands,
+		// each a conditional jump to the one call, the farther fitting
+		// only once the nearer are shortened -- took three of them, three
+		// times the encoding's work of code that takes one. Each round
+		// decides what the rounds as they had been decided, in the same
+		// order: the code is the same.
+		cand := a.openQ[:0]
+		before := growUnclear(a.before, n+1)
+		a.before = before
+		oi := 0
+		for i := range n {
+			before[i] = int32(len(cand))
+			if short[i] {
+				cand = append(cand, int32(i))
+			} else if oi < len(open) && int(open[oi]) == i {
+				open[oi] = int32(len(cand))
+				cand = append(cand, int32(i))
+				oi++
+			}
+		}
+		m := len(cand)
+		before[n] = int32(m)
+		sums := growUnclear(a.sums, m+1)
+		a.sums = sums
+		a.Steps += m + len(open)
+		sum := int32(0)
+		for q, j := range cand {
+			sums[q] = sum
+			if short[j] {
+				sum += int32(fixups[j].kind()) + 2
+			}
+		}
+		sums[m] = sum
+		// dists holds each open jump's displacement, by its place in open,
+		// and past them the jumps the last round shortened, by place in
+		// cand, in order, and after those the ones this round shortens:
+		// no jump is shortened twice, so both lists fit in open's length.
+		dists := growUnclear(a.dists, 2*len(open))
+		a.dists = dists
+		news := dists[len(open):]
+		last := 0
+		kept := open[:0]
+		for _, q := range open {
+			i := int(cand[q])
+			f := fixups[i]
+			start := int(f.start)
+			from := start + 2 - int(sums[q])
+			to := int(labels[f.label].pos)
+			d := to - int(sums[before[labels[f.label].first]]) - from
+			if to > start {
+				// A label past it comes nearer by what it loses itself.
+				d -= int(f.kind()) + 2
+			}
+			shortLo, shortSpan := 128, uint(255)
+			if i < padN {
+				shortLo, shortSpan = 112, uint(223)
+			}
+			if uint(d+shortLo) <= shortSpan {
+				short[i] = true
+				news[last] = q
+				last++
+			} else {
+				dists[len(kept)] = int32(d)
+				kept = append(kept, q)
+			}
+		}
+		open = kept
+		for last > 0 && len(open) > 0 {
+			// The jumps the last round shortened, by place in cand: k is
+			// the first past the open jump's place q. A jump's label past
+			// it (a place in cand past q) comes nearer by what those
+			// between q and it remove, one before it by what those
+			// between it and q remove.
+			was := news[:last]
+			made := last
+			a.Steps += len(open) + last
+			kept := open[:0]
+			k := 0
+			for x, q := range open {
+				for k < len(was) && was[k] < q {
+					k++
+				}
+				i := int(cand[q])
+				f := fixups[i]
+				d := int(dists[x])
+				if to := before[labels[f.label].first]; to > q {
+					for j := k; j < len(was) && was[j] < to; j++ {
+						d -= int(fixups[cand[was[j]]].kind()) + 2
+						a.Steps++
+					}
+				} else {
+					for j := k - 1; j >= 0 && was[j] >= to; j-- {
+						d += int(fixups[cand[was[j]]].kind()) + 2
+						a.Steps++
+					}
+				}
+				shortLo, shortSpan := 128, uint(255)
+				if i < padN {
+					shortLo, shortSpan = 112, uint(223)
+				}
+				if uint(d+shortLo) <= shortSpan {
+					short[i] = true
+					news[made] = q
+					made++
+				} else {
+					dists[len(kept)] = int32(d)
+					kept = append(kept, q)
+				}
+			}
+			open = kept
+			last = copy(news, news[last:made])
+		}
+		a.openQ = cand[:0]
+	}
+	a.open = open[:0]
+	if code, ok, err := a.finishPadJCC(short, false); ok || err != nil {
+		return code, true, err
+	}
+	code, err = a.lay(short, anyShort)
+	return code, true, err
 }
 
 // finishPadJCC is Finish with PadJCC enabled: every hot jump and conditional
