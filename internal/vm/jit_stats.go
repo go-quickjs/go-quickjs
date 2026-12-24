@@ -24,7 +24,10 @@ package vm
 // deeper recursion took, which Held does not count. Parkings counts the
 // times the runtime parked its code as it returned to its host, Parked the
 // functions' code it parked, and Unparked the code put back as it was at
-// its next use; code parked and not put back was let go of.
+// its next use; code parked and not put back was let go of. Retired is how
+// many functions' code the cache has let go of but keeps, a run or a native
+// call in it still, RetiredHeld what it holds, which Held counts, and
+// RetiredMost the most it has held.
 type JITStats struct {
 	Compiled, Entries, Guards, Hosts, Budgets, Interpreted, SSAEntries, SSARecords uint64
 	Held, Budget, Pooled                                                           int64
@@ -34,6 +37,8 @@ type JITStats struct {
 	Contexts, ContextsMost                                                         int
 	ContextsShrunk                                                                 uint64
 	Parkings, Parked, Unparked                                                     uint64
+	Retired                                                                        int
+	RetiredHeld, RetiredMost                                                       int64
 	// Baseline is how many templates the baseline tier gave code, and
 	// InBaseline how many of Interpreted's invocations had baseline code
 	// to go on in, which the native dispatcher's table finds (jitBLTableOf).

@@ -386,6 +386,11 @@ func microRan(o []byte) bool {
 // their bound (vm's JITTopDeopts), none in a build that learns from each.
 const topDeopts = "deoptimizations at sites past their bound"
 
+// retiredMost is the most the code the cache had let go of but kept, in use,
+// held at once in a benchmark: code compiled again and again under one run
+// of native code, the old never closed, shows there first.
+const retiredMost = "KiB of code let go of but in use, at most"
+
 // shapeCounters are the counts of objects given a layout of their own that
 // -jitreport's shapes line gives, by why (vm.ShapeStats).
 var shapeCounters = []string{"layouts of their own: full tree", "layouts of their own: too deep", "layouts of their own: past a fanout", "layouts of their own: dictionaries"}
@@ -424,6 +429,7 @@ var (
 	reStats     = regexp.MustCompile(`^  jit: (\d+) compiled, (\d+) compiled again, (\d+) entries, (\d+) guard failures, (\d+) exits to Go, (\d+) finished in the interpreter`)
 	reInlined   = regexp.MustCompile(`^  jit: (\d+) callees inlined, (\d+) instructions`)
 	reWentOn    = regexp.MustCompile(`, (\d+) went on natively at their loop`)
+	reRetired   = regexp.MustCompile(`^  jit: \d+ codes let go of but in use, \d+ KiB, (\d+) KiB at most`)
 	reRoom      = regexp.MustCompile(`^  jit: (\d+) dropped to make room, (\d+) compiles refused it; (\d+) flushed unused`)
 	reNested    = regexp.MustCompile(`^  jit: register calls of Go from native callees (\d+), levels found (\d+), put off (\d+), made for a read (\d+) times`)
 	reBuiltin   = regexp.MustCompile(`^  jit: built-ins' frames put off (\d+), made for a read (\d+)`)
@@ -549,6 +555,10 @@ func parseFile(b bench, path string) *report {
 			r.counters["dropped to make room"] += num(m[1])
 			r.counters["compiles refused room"] += num(m[2])
 			r.counters["flushed unused"] += num(m[3])
+			continue
+		}
+		if m := reRetired.FindStringSubmatch(l); m != nil {
+			r.counters[retiredMost] = max(r.counters[retiredMost], num(m[1]))
 			continue
 		}
 		if m := reNested.FindStringSubmatch(l); m != nil {
@@ -983,7 +993,7 @@ func flags(b bench, base, tip *report) []flagRow {
 	// call (Web Tooling's lebab, levels found 301,874 to 630,534 at 9 to
 	// 17% more instructions).
 	for _, c := range []string{"finished in the interpreter", "calls of Go from native callees", "exits to Go", "guard failures", "learned entries pruned",
-		"levels found", "levels made for a read", "built-ins' frames made for a read"} {
+		"levels found", "levels made for a read", "built-ins' frames made for a read", retiredMost} {
 		if grew(base.counters[c], tip.counters[c]) {
 			add("total", c, strconv.FormatUint(base.counters[c], 10), fmt.Sprintf("%d (%s)", tip.counters[c], ratio(base.counters[c], tip.counters[c])))
 		}

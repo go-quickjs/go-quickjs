@@ -700,7 +700,7 @@ func (r *Runtime) JITStats() JITStats {
 		Hosts: s.hosts, Budgets: s.budgets, Interpreted: s.interpreted, InBaseline: s.inBaseline, SSAEntries: s.ssaEntries, SSARecords: s.ssaRecords,
 		Held: int64(s.held()), Budget: int64(r.jitBudget()), Evicted: s.evicted, Refused: s.refusedRoom,
 		Reoptimized: s.reoptimized, Inlined: s.inlined, InlinedCode: s.inlinedCode,
-		Pooled: jit.PooledWorkspaceBytes(), Contexts: len(s.ssaCtxs), ContextsMost: s.ctxMost, ContextsShrunk: s.ctxShrunk,
+		Pooled: jit.PooledWorkspaceBytes(), Retired: len(s.regRetired), RetiredHeld: int64(s.regRetiredBytes), RetiredMost: int64(s.regRetiredMost), Contexts: len(s.ssaCtxs), ContextsMost: s.ctxMost, ContextsShrunk: s.ctxShrunk,
 		Parkings: s.parkings, Parked: s.parkedCount, Unparked: s.unparked, Baseline: uint64(s.blCompiles), WentOn: s.wentOn}
 }
 
@@ -2586,6 +2586,9 @@ type jitState struct {
 	regDue, regDueSpare []*jitRegEntry
 	regUsed             []retiredUse
 	regRetiredLooks     uint64
+	// regRetiredBytes is what the retired entries hold, which the budget
+	// counts (held), and regRetiredMost the most they have held.
+	regRetiredBytes, regRetiredMost int
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -2699,12 +2702,13 @@ func jitPoolBytes(pool *abi.ObjectPool) int {
 }
 
 // held is what the JIT holds for the runtime: its register code and its
-// functions' state (regHeld), the programs it has lowered (jitRegLower),
-// and what it holds besides (sharedBytes). The baseline tier's code is
+// functions' state (regHeld), the code the cache let go of while it was in
+// use (regRetired), the programs it has lowered (jitRegLower), and what it
+// holds besides (sharedBytes). The baseline tier's code is
 // not of it: it is bounded apart (blBudget), and never takes the
 // optimizing tier's room.
 func (s *jitState) held() int {
-	return s.lowerBytes + s.sharedBytes() + s.regHeld
+	return s.lowerBytes + s.sharedBytes() + s.regHeld + s.regRetiredBytes
 }
 
 // ctxCounted is how many of the contexts the budget counts: the first
@@ -2847,11 +2851,17 @@ func (s *jitState) makeRoom(need int) bool {
 			return false
 		}
 	}
-	for s.victimPos < len(s.victims) && s.held()+need > s.budget {
+	// Code a run has pinned is closed once all that goes is known: its
+	// room is made by then.
+	retired := s.regRetiredBytes
+	for s.victimPos < len(s.victims) && s.held()-(s.regRetiredBytes-retired)+need > s.budget {
 		x := &s.victims[s.victimPos]
 		s.victimPos++
 		s.victimLeft -= x.bytes
 		s.reclaim(x, now)
+	}
+	if s.regRetiredBytes != retired {
+		s.regUnpinLeft()
 	}
 	if s.victimPos == len(s.victims) {
 		// Let go, not kept empty: it is listed anew at the next look, and

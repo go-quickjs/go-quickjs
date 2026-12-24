@@ -551,6 +551,7 @@ func (r runtimeOf) Report(name string) {
 	fmt.Printf("  jit: %d dropped to make room, %d compiles refused it; %d flushed unused; holds %.1f of %.1f MiB\n",
 		st.Evicted-was.Evicted, st.Refused-was.Refused, flushed-jitReport.flushed,
 		float64(st.Held)/(1<<20), float64(st.Budget)/(1<<20))
+	fmt.Printf("  jit: %d codes let go of but in use, %d KiB, %d KiB at most\n", st.Retired, st.RetiredHeld>>10, st.RetiredMost>>10)
 	fmt.Printf("  jit: %d contexts, %d at most, given back %d times\n", st.Contexts, st.ContextsMost, st.ContextsShrunk-was.ContextsShrunk)
 	ins, noCtx, goNoCtx := v.JITBridgeCounts()
 	fmt.Printf("  jit: %d calls entered code by the bridge, %d left to Go for no context free, %d runs Go did not enter for none\n",

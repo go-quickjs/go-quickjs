@@ -547,7 +547,9 @@ native levels' and the built-ins', and the levels Go found, each grown
 more than twofold: a frame read at every call makes them at every call,
 which no compile or exit count shows. A deoptimization at a site past its
 bound (`-jitreport`'s "past their bound") is flagged at the first the base
-had not: it is code compiled again for nothing. A table gives, by suite,
+had not: it is code compiled again for nothing. The most memory held by code
+the cache let go of while something ran in it is flagged where it grew more
+than twofold ("let go of but in use"). A table gives, by suite,
 the layouts the tip's code relied on for values inside their objects
 (internal/jit/README.md, "Properties"), how many of them
 broke, and the cases of properties compiled without a load of the values'

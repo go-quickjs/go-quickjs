@@ -19,6 +19,7 @@ Json              312.2 ms     312.4 cpu       65.4 MB      768180 allocs
   jit: 31 compiled, 10 compiled again, 6264 entries, 0 guard failures, 21 exits to Go, 17 finished in the interpreter
   jit: 14 callees inlined, 220 instructions of them
   jit: 0 deoptimizations at sites past their bound
+  jit: 0 codes let go of but in use, 0 KiB, 12 KiB at most
   jit: register host exits: new_w 17 get_prop 1
   jit: register calls of Go: new_w->function 6; call_method_w->function 1702;
   jit: register calls of Go from native callees 17999, levels found 18062, put off 0, made for a read 0 times
@@ -43,6 +44,7 @@ Json              312.2 ms     312.4 cpu       65.4 MB      768180 allocs
   jit: 21 compiled, 8 compiled again, 9572 entries, 3 guard failures, 37 exits to Go, 37 finished in the interpreter
   jit: 54 callees inlined, 2600 instructions of them
   jit: 1 deoptimizations at sites past their bound
+  jit: 3 codes let go of but in use, 30 KiB, 9000 KiB at most
   jit: register host exits: call_method_w 18 new_w 17 get_prop 1
   jit: register calls of Go: new_w->function 276526; call_method_w->function 1702;
   jit: register calls of Go from native callees 279278, levels found 279352, put off 0, made for a read 0 times
@@ -95,6 +97,7 @@ func TestFlags(t *testing.T) {
 		"total: calls of Go from native callees: 17999 -> 279278 (15.5x)",
 		"total: levels found: 18062 -> 279352 (15.5x)",
 		"total: built-ins' frames made for a read: 12 -> 5000 (416.7x)",
+		"total: KiB of code let go of but in use, at most: 12 -> 9000 (750.0x)",
 		"deopts: deoptimizations at sites past their bound: 0 -> 1",
 		"slow: slow functions, their entries not entered: 0, 0 -> 1, 276335",
 		"slow entries: awfy.js:2912 JsonValue: 0 -> 276335 (new)",

@@ -1506,10 +1506,12 @@ func (s *jitState) regDropGone() {
 // look (jitRegEntry's used), and which functions' kept state
 // (regLearned) was, and counts again what each function's state holds
 // (regAccount); and lets go of what belonged to functions that are gone
-// (regDropGone), and of the links no code calls through of functions the
-// cache holds nothing for (regPruneLinks).
+// (regDropGone), of retired code only pins hold (regUnpinLeft), and of the
+// links no code calls through of functions the cache holds nothing for
+// (regPruneLinks).
 func (s *jitState) regAge(now uint64) {
 	s.regDropGone()
+	s.regUnpinLeft()
 	for key, e := range s.regCache {
 		if key.gone() {
 			continue
@@ -2033,6 +2035,7 @@ func (s *jitState) regFlush(tick, now uint64) {
 		}
 		s.dropReg(key, e)
 	}
+	s.regUnpinLeft()
 	// Programs asked for since the last look were found used then
 	// (jitLowering's used, the cache's age at the ask, regLowering).
 	last := s.regLowerLook
@@ -2160,6 +2163,8 @@ func (s *jitState) regClose(e *jitRegEntry) {
 			e.usedAtTop = 0
 			s.regRetired = append(s.regRetired, e)
 			e.retiredAt = int32(len(s.regRetired))
+			s.regRetiredBytes += e.bytes
+			s.regRetiredMost = max(s.regRetiredMost, s.regRetiredBytes)
 			s.regRetiredDue(e)
 		}
 		return
@@ -2193,6 +2198,9 @@ func (s *jitState) regCloseUnused(e *jitRegEntry) {
 		s.regRetired[i-1].retiredAt = i
 		s.regRetired[last] = nil
 		s.regRetired = s.regRetired[:last]
+		// Room made (makeRoom's floor).
+		s.regRetiredBytes -= e.bytes
+		s.floorAt = 0
 		switch at := e.waitAt; {
 		case e.retiredWait == retiredDue && int(at) < len(s.regDue) && s.regDue[at] == e:
 			s.regDue[at] = nil
@@ -2337,6 +2345,88 @@ func (s *jitState) jitRegCloseRetired() {
 		}
 	}
 	s.regDueSpare = due[:0]
+}
+
+// regUnpinLeft closes the retired code only pins hold: no native call of
+// its function is under way any longer, nor anything else in it (regInUse).
+// A pin is the run's until its native code leaves (jitRegPinLevel), which
+// need not be soon: a level that goes on natively after its call of Go
+// returns without telling Go. The code a flush let go of under a loop that
+// stays in native code, of functions the loop had not called for a while,
+// had been kept until the loop ended, one more for each flush and compile.
+// It runs where the cache looks (regAge), the flush has let code go
+// (regFlush) and room is made (makeRoom): V8-like, as V8's collector frees
+// code by a visit of the stack's frames, but by the function a level runs
+// and not by its code: old code of a function that runs stays until a later
+// look.
+//
+// What may still go into e's code, each by an address of it, and where it
+// is seen:
+//   - a native call's level, which its callee or a call of Go returns into:
+//     every one is walked (regCalledFns, jitScanLevels), from the top of
+//     each stretch of levels by their frame records. A level the handlers'
+//     bridge entered, or the handlers called for one (jitIn), is the root of
+//     a stretch of its own (nativeCalleeIn);
+//   - a level of a call of Go under way, that Go has found or taken over, or
+//     whose frame it put off: levels (regLevelsOf), and runs once taken over
+//     (jitBridgeTake). Code put off or below a callee jitIn runs is not
+//     closed until that call ends, whatever holds it (closeSSA);
+//   - a run Go entered, an entry at a loop's header among them: runs, from
+//     before the entry (jitRegStretch) until its exit has been read by the
+//     code's description (jitDriveStepBegin); a tail call's caller, until
+//     the stretch ends (regGiveHeld);
+//   - code just compiled, which its caller is about to enter: the cache
+//     holds it, and it is not retired; let go of to settle the budget, it is
+//     busy (settleKeeping);
+//   - a compile on a worker: it is asked for by the function's key, whose
+//     entries stay while it is under way (regPendingJobs), and what it makes
+//     names other code by its links;
+//   - other code, and the handlers: they call through the link and the entry
+//     word, which are cleared as the cache lets the code go (regLinkUpdate,
+//     setBridgeWord), before it is retired; a site that knows its callee by
+//     its code (ssa.CallSite's ByCode) knows the function, not the machine
+//     code;
+//   - a suspended generator or async function: it keeps a register pc
+//     (Place), and is resumed in the code its function has then. One that
+//     runs is a level, or a run.
+func (s *jitState) regUnpinLeft() {
+	if len(s.goPinned) == 0 || len(s.regRetired) == 0 {
+		return
+	}
+	called, left := s.regCalledFns(), false
+	for _, e := range s.regRetired {
+		if e.pins != 0 && !s.regInUseOf(e, called) {
+			// Its stamp too: a call of Go from a level of it would pin it
+			// again.
+			e.pins, e.pinnedGen, left = 0, 0, true
+			s.regRetiredDue(e)
+		}
+	}
+	if !left {
+		return
+	}
+	// The list's order and the runs' marks in it stay (jitGoRun).
+	kept, at := s.goPinned[:0], 0
+	keep := func(to int) {
+		for ; at < to; at++ {
+			if e := s.goPinned[at]; e.pins != 0 {
+				kept = append(kept, e)
+			}
+		}
+	}
+	for i := range s.goRuns {
+		if run := &s.goRuns[i]; run.pinned {
+			keep(run.pinnedAt)
+			run.pinnedAt = len(kept)
+		}
+	}
+	keep(len(s.goPinned))
+	clear(s.goPinned[len(kept):])
+	s.goPinned = kept
+	if h := s.rt.jitTest.pinsCheck; h != nil {
+		h(s.rt)
+	}
+	s.jitRegCloseRetired()
 }
 
 // retiredUse is an entry of regUsed: a retired entry a walk found a native

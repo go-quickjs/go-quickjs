@@ -6678,7 +6678,13 @@ in native code while the functions it calls are compiled again pays for each
 once and not at every call: code a run has pinned is looked at once the run
 unpins it (the entry counts its `pins`), and code a walk found a native call
 using once fewer runs are under way than at that walk (`usedAtTop`,
-`regUsed`). The pins nest as the runs do, each run's
+`regUsed`). A run that does not leave would hold its pins for good, a level
+that went on natively returning without telling Go: where the cache looks,
+makes room or flushes, one walk of the levels answers for all the retired
+code, and what no level runs loses its pins and is closed (`regUnpinLeft`,
+whose comment lists what may still go into code and where each is seen). What
+the retired code holds counts against the budget (`held`), and `-jitreport`
+gives it and the most it was. The pins nest as the runs do, each run's
 from its mark (`pinnedAt`) on, which the package's tests check at every
 pin and unpin (`pinsCheck`). A frame Go makes
 of an inlined callee a plain call called is given the receiver the
