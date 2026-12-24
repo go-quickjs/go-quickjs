@@ -2629,7 +2629,11 @@ inlined (`inlineCallback`), is peeled as it is made (`peelForEach`), by the
 same rule: its first turn, at the index it starts from where that is below
 the length, is filled before the loop, the callback's frame planned again
 for it (`cloneFrame`), and goes on at the loop's header, whose phis meet
-it; an empty loop goes past it. The turn is the loop's own, its exits
+it; an empty loop goes past it. The blocks made so, while the code's others
+are filled, the checks of a call of several functions in the callback among
+them (`planInlined`), take their numbers past every table the builder keeps
+by them (`blockAfter`; `checkNumbers`, in tests and the verifier's build,
+holds them apart). The turn is the loop's own, its exits
 writing the loop's slots at its index for Go to go on from, so what the
 built-in does -- its length read once, an index past a length the callback
 shrank or a hole it made skipped, an element it appended not visited, its

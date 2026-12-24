@@ -6588,8 +6588,16 @@ func (b *builder) planInlined(fr *frame, cont *Block) {
 	call := fr.callBlock
 	caller := b.frameAt(call)
 	d := call
+	// A block of the caller's, whose frame and role it has.
 	block := func(pc int) *Block {
-		next := b.f.newBlock(pc)
+		var next *Block
+		if b.translating {
+			// Made while the blocks are filled, as planInline's are.
+			next = b.blockAfter(call)
+			next.PC = pc
+		} else {
+			next = b.f.newBlock(pc)
+		}
 		next.Kind = BlockPlain
 		for len(b.frameOf) <= next.ID {
 			b.frameOf = append(b.frameOf, nil)
@@ -8138,6 +8146,7 @@ func (b *builder) inlineBlocks(fr *frame, from, to *Block) {
 	f := b.f
 	first := len(f.Blocks)
 	b.planInline(fr, from, to)
+	b.checkNumbers()
 	made := slices.Clone(f.Blocks[first:])
 	f.Blocks = f.Blocks[:first]
 	in := make(map[*Block]bool, len(made))
@@ -10805,6 +10814,7 @@ func (b *builder) translate() {
 	}
 	// Each block's frame and role are planning's, by the number the block
 	// has until the blocks are numbered in their order, next.
+	b.checkNumbers()
 	b.keepsApart()
 	for i, blk := range b.f.Blocks {
 		blk.ID = i

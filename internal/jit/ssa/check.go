@@ -346,6 +346,35 @@ func (f *Func) checkPassNow(pass string) {
 	}
 }
 
+// checkNumbers checks the numbers of the blocks while they are filled, in a
+// build that checks what it learns (checksLearned): that no two blocks have
+// one, and that none's is past the tables. What the builder knows of a
+// block -- its frame, its role, whether it is filled, the values its slots
+// have at its end -- is in tables by the block's number, where one block
+// would be taken for another.
+func (b *builder) checkNumbers() {
+	if b.checksLearned() {
+		if err := b.numbered(); err != nil {
+			panic(fmt.Sprintf("ssa: while the blocks are filled: %v", err))
+		}
+	}
+}
+
+// numbered is checkNumbers' check.
+func (b *builder) numbered() error {
+	seen := make([]*Block, len(b.filled))
+	for _, blk := range b.f.Blocks {
+		if blk.ID >= min(len(b.filled), len(b.sealed), len(b.last), len(b.incomplete)) {
+			return fmt.Errorf("the block at %d is b%d, past the tables' %d", blk.PC, blk.ID, len(b.filled))
+		}
+		if o := seen[blk.ID]; o != nil {
+			return fmt.Errorf("the blocks at %d and at %d are both b%d", o.PC, blk.PC, blk.ID)
+		}
+		seen[blk.ID] = blk
+	}
+	return nil
+}
+
 // checkBindings is checkBindingPhis where checkPass checks, panicking with
 // what it finds after pass: of every marked phi once the function is built,
 // while each operand is the very value the binding was given, and of those

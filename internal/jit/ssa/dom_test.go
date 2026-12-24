@@ -70,3 +70,29 @@ func TestOptimizeDropsDominatedInitChecks(t *testing.T) {
 		}
 	}
 }
+
+// numbered tells two blocks of one number, and a block's past the
+// builder's tables, from blocks numbered apart.
+func TestBlocksNumberedApart(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		ids  []int
+		want string
+	}{
+		{[]int{0, 2, 1}, ""},
+		{[]int{0, 1, 1}, "the blocks at 11 and at 12 are both b1"},
+		{[]int{0, 1, 3}, "the block at 12 is b3, past the tables' 3"},
+	} {
+		b := &builder{f: &Func{}, filled: make([]bool, 3), sealed: make([]bool, 3), last: make([]lastState, 3), incomplete: make([][]slotPhi, 3)}
+		for i, id := range c.ids {
+			b.f.Blocks = append(b.f.Blocks, &Block{ID: id, PC: 10 + i})
+		}
+		got := ""
+		if err := b.numbered(); err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("blocks %v: %q, want %q", c.ids, got, c.want)
+		}
+	}
+}
