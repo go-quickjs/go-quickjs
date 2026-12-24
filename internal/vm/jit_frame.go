@@ -398,8 +398,9 @@ func jitLevelCompactOf(ctx *abi.Context, e *jitRegEntry) bool {
 		// Its operands' first where an area of a arguments puts it -- no
 		// pointer made of a place not yet known to be the frame's, the
 		// stack's end maybe past it (an expanded frame's, or Go's) -- then
-		// its header's count and mark (jitHeaderIn: or the copy an
-		// expansion kept), within the VM's stack, to say it is one.
+		// its header's mark (jitHeaderIn: or the copy an expansion kept),
+		// within the VM's stack, to say which it is, the place checked
+		// against the header's count in the verifier's build.
 		vs := unsafe.Sizeof(Value{})
 		locals, stack := uintptr(jitLevelOf(ctx).Locals()), uintptr(jitLevelOf(ctx).Stack())
 		regs := int(fr.CallRegs)
@@ -421,11 +422,23 @@ func jitLevelCompactOf(ctx *abi.Context, e *jitRegEntry) bool {
 			}
 		}
 		n, mark := jitHeaderIn(ctx, fr, abi.LevelArgc), jitHeaderIn(ctx, fr, abi.LevelArgcRef)
-		if n == nil || mark == nil || *(*unsafe.Pointer)(unsafe.Pointer(mark)) == unsafe.Pointer(&jitNoArgArea) {
-			// No area: a frame Go entered (jitRegContextFor).
+		if n == nil || mark == nil {
 			return false
 		}
-		return min(int(*n), abi.MaxGoArgs) == a
+		// The mark says which: nil where a native call entered the code
+		// (mir's argsEntry), jitNoArgArea where Go laid the frame whole
+		// (jitRegContextFor) or expanded it (jitRegExpanded). The count
+		// alone does not: a call that gave as many arguments as the code
+		// has registers past its parameters has its operands where a frame
+		// with every register has them.
+		compact := *(*unsafe.Pointer)(unsafe.Pointer(mark)) != unsafe.Pointer(&jitNoArgArea)
+		if verifyWindows && compact && min(int(*n), abi.MaxGoArgs) != a {
+			panic("vm: a frame a native call entered has its operands past another count of arguments")
+		}
+		if verifyWindows && !compact && a != e.p.Regs-regs {
+			panic("vm: a frame Go laid whole has its operands short of its registers")
+		}
+		return compact
 	}
 	return params < e.p.Regs && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(params+e.scratch)*unsafe.Sizeof(Value{})
 }
