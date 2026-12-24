@@ -1242,3 +1242,59 @@ function drive(n) { var s = 0; for (var i = 0; i < n; i++) s += outer(i, i * 2, 
 		})
 	}
 }
+
+// TestBridgeStackCheckInWords puts wrong In words into the contexts of a
+// runtime with several chunks of them: the bridge stack's check, which
+// runs at every take in every test of the package, must fail on each, and
+// on none once they are mended.
+func TestBridgeStackCheckInWords(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitAgreesForTest(t, "function f(n) { return n + 1 }", "f(1)", "f(2)", "f(3)")
+	s := r.jit
+	for len(s.inBlocks) < 3 {
+		if !r.jitGrowContexts() {
+			t.Fatalf("%d chunks of contexts, and no more to be had", len(s.inBlocks))
+		}
+	}
+	failure := func() (why string) {
+		defer func() {
+			if p := recover(); p != nil {
+				why = fmt.Sprint(p)
+			}
+		}()
+		jitBridgeStackCheck(r, true)
+		return ""
+	}
+	ctxs, blocks := s.ssaCtxs, s.inBlocks
+	last := len(ctxs) - 1
+	apart := new(abi.InWords)
+	for _, c := range []struct {
+		name string
+		put  func()
+	}{
+		{"none", func() { ctxs[2].In = 0 }},
+		{"another context's", func() { ctxs[last].In = ctxs[1].In }},
+		{"the next context's", func() { ctxs[1].In = ctxs[2].In }},
+		{"exchanged", func() { ctxs[1].In, ctxs[last].In = ctxs[last].In, ctxs[1].In }},
+		{"held by nothing", func() { ctxs[last].SetIns(apart) }},
+		{"the runtime context's", func() { ctxs[1].SetIns(&s.rtIn) }},
+		{"a chunk let go of", func() { s.inBlocks = blocks[:len(blocks)-1] }},
+		{"a first chunk let go of", func() { s.inBlocks = blocks[1:] }},
+		{"a chunk too many", func() { s.inBlocks = append(slices.Clone(blocks), make([]abi.InWords, 4)) }},
+	} {
+		first, second, end := ctxs[1].In, ctxs[2].In, ctxs[last].In
+		c.put()
+		why := failure()
+		ctxs[1].In, ctxs[2].In, ctxs[last].In, s.inBlocks = first, second, end, blocks
+		if !strings.Contains(why, "In words") {
+			t.Errorf("%s: the check said %q", c.name, why)
+		}
+		if why := failure(); why != "" {
+			t.Fatalf("%s: mended, the check said %q", c.name, why)
+		}
+	}
+	runtime.KeepAlive(apart)
+}

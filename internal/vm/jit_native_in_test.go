@@ -712,12 +712,10 @@ func TestJITFrameStrideAndDepthWord(t *testing.T) {
 	if deepest < 20 {
 		t.Fatalf("no recursion of native calls walked deeper than %d levels", deepest)
 	}
-	seen := map[uintptr]bool{}
+	if why := jitInsOwn(r.jit); why != "" {
+		t.Fatal(why)
+	}
 	for i, c := range r.jit.ssaCtxs {
-		if c.In == 0 || seen[c.In] || !jitInsHeld(r, c.In) {
-			t.Fatalf("context %d: In words %#x, nil, another context's or not held", i, c.In)
-		}
-		seen[c.In] = true
 		if at := c.In; at >= uintptr(unsafe.Pointer(c)) && at < uintptr(unsafe.Pointer(c))+unsafe.Sizeof(abi.Context{}) {
 			t.Fatalf("context %d: its In words inside it", i)
 		}

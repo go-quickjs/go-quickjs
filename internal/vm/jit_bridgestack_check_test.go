@@ -21,7 +21,7 @@ import (
 // its low bit clear, as its code reads a native caller's; and the stack is
 // empty as the turn ends, every level that ended -- returned, taken,
 // thrown through, left by an interrupt -- having popped its entry. Each
-// context's In words are its own and held (jitInsHeld), and each level
+// context's In words are its own and held (jitInsOwn), and each level
 // whose callee jitIn runs keeps its words in them as its context holds
 // them (abi.InWords' InLevel). Each entry's window holds the
 // function its level runs, and its code (jitBridgeEntry's e) is the
@@ -100,14 +100,8 @@ func init() {
 		if returned && len(s.bridges) != 0 {
 			fail("entries left as the turn ends")
 		}
-		// Every context's In words are its own and held for the
-		// collector (jitState's inBlocks): no two contexts share one.
-		seen := map[uintptr]bool{}
-		for i, c := range s.ssaCtxs {
-			if c.In == 0 || seen[c.In] || !jitInsHeld(r, c.In) {
-				fail(fmt.Sprintf("context %d's In words %#x nil, shared or not held", i, c.In))
-			}
-			seen[c.In] = true
+		if why := jitInsOwn(s); why != "" {
+			fail(why)
 		}
 		// Each level whose callee jitIn runs: its In words hold its words
 		// as its context does (InLevel), which the call's end writes back.
@@ -127,21 +121,28 @@ func init() {
 	}
 }
 
-// jitInsHeld says whether the In words at in are among those r's JIT holds
-// for the collector.
-func jitInsHeld(r *Runtime, in uintptr) bool {
-	s := r.jit
-	if in == uintptr(unsafe.Pointer(&s.rtIn)) {
-		return true
-	}
+// jitInsOwn says what is wrong with s's contexts' In words, or nothing:
+// each context's are those of its slot in inBlocks, which holds them for
+// the collector, a chunk for each chunk of ssaCtxs, as jitInCtx finds a
+// context by them. Two contexts so share none. One pass, a comparison a
+// context: it runs at every take, and a deep recursion has thousands.
+func jitInsOwn(s *jitState) string {
+	at := 0
 	for _, b := range s.inBlocks {
+		if at+len(b) > len(s.ssaCtxs) {
+			return fmt.Sprintf("In words of %d contexts or more, and %d contexts", at+len(b), len(s.ssaCtxs))
+		}
 		for i := range b {
-			if in == uintptr(unsafe.Pointer(&b[i])) {
-				return true
+			if in := s.ssaCtxs[at+i].In; in != uintptr(unsafe.Pointer(&b[i])) {
+				return fmt.Sprintf("context %d's In words %#x not its slot's, %p", at+i, in, &b[i])
 			}
 		}
+		at += len(b)
 	}
-	return false
+	if at != len(s.ssaCtxs) {
+		return fmt.Sprintf("In words held of %d contexts of %d", at, len(s.ssaCtxs))
+	}
+	return ""
 }
 
 // Every test of the package runs with the state a native loop keeps of a
