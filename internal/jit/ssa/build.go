@@ -3135,10 +3135,12 @@ type GoOp uint8
 // the value the second's words, the next shape's address the third's
 // number word and the key's atom the operation's index. It refuses, changing
 // nothing, where the object is no ordinary one, where its shape's
-// transition by the key is not to that shape, or where the room would take
-// values out of an object at a layout code relies on keeping them there
-// (the VM's jitAddApart); the code then leaves at the write, for Go to
-// make it after the exit. It runs nothing and throws nothing.
+// transition by the key is not to that shape, where code depends on the
+// object's layout, or where the room would take values out of an object at
+// a layout code relies on keeping them there (the VM's jitBreaksCode and
+// jitApartBreaks); the code then leaves at the write, for Go to make it
+// after the exit. It looks for the key nowhere, the code having compared
+// the shapes that say it is not there. It runs nothing and throws nothing.
 const (
 	GoAdd GoOp = 1 + iota
 	GoRefill

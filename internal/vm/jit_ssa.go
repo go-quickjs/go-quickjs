@@ -2493,6 +2493,13 @@ func jitHostCall(ctx *abi.Context) bool {
 				}
 				bop, ok := jitArithOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
 				return ok && r.jitGoBig(ctx, bop, jitGoArg(ctx, 0), jitGoArg(ctx, 1))
+			case ssa.GoAddProp:
+				// An addition along a write's transition: reads operands alone,
+				// makes no frames or views.
+				if r.gcYield.on && r.gcMarking() {
+					r.gcYieldNow()
+				}
+				return r.jitGoAddProp(ctx)
 			case ssa.GoArgument:
 				if ok, handled := r.jitHostArgDirect(ctx); handled {
 					return ok

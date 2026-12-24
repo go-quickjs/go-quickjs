@@ -2796,28 +2796,34 @@ compiled each way.
 
 **Room for an addition.** A write that adds its property along its
 transition (`PropertyAdd`) checks the object's shape, that it may be
-extended, its prototypes and the room in its table. Where all but the
-room hold, the code calls Go (`ssa.GoAddProp`, mir's `addRoom`), which
-gives the object room and adds the property as a megamorphic write's miss
-adds it (the VM's `jitGoAddProp`, `jitStoreProp`): its values out of the
-room its allocation carries into a table of their own, or its table
-grown, the layout's root noting the room its objects came to need
-(`outgrowProps`); and the code goes on past the write. The call moves the
-object's values, so a write makes it only where no reference live after
-it may have its pointer word in a property table's cell (`ssa.Value`'s
-`RoomCall`, storeChecks' `roomChecks` and `mayTable`), and leaves at the
-write as before elsewhere. It leaves too, nothing changed, where Go
-refuses -- an object that is no ordinary one, a transition by the key to
-another shape than the code's, or an addition that would take an
-object's values out of it at a layout code relies on (`jitAddApart`) --
-the interpreter then adding the property once. The call's description
-says where Go reads its operands, the key in its operation, so that each
-write's call is the routine's jump and little more. The
-call is the same whether or not the collector marks, Go storing with its
-write barrier. A megamorphic write's misses, which Go makes on a branch
-of their own, and a literal's field (`Define`) are made as before. A full
-table had missed as a wrong shape does: the code left, was compiled
-again, left again and took the site for a megamorphic one.
+extended, its prototypes and the room in its table. Where all but the room
+hold, the code calls Go (`ssa.GoAddProp`, mir's `addRoom`), which gives the
+object room and adds the property along the transition the code names, as a
+cached write of the interpreter's does (the VM's `jitGoAddProp`,
+`appendTransition`): its values out of the room its allocation carries into
+a table of their own, or its table grown, the layout's root noting the room
+its objects came to need (`outgrowProps`); and the code goes on past the
+write. Go does not look for the key again, on the object or up its chain:
+the object's shape and its prototypes', or the chain's cell, are what the
+code compared just before, as for an addition with room, and nothing has run
+since (builds with `quickjs_verify` look, `verifyStoreCache`). Nor does it
+fill the megamorphic cache, whose entry an object without room could not
+use. The call moves the object's values, so a write makes it only where no
+reference live after it may have its pointer word in a property table's cell
+(`ssa.Value`'s `RoomCall`, storeChecks' `roomChecks` and `mayTable`), and
+leaves at the write as before elsewhere. It leaves too, nothing changed,
+where Go refuses -- an object that is no ordinary one or may not be
+extended, a transition by the key to another shape than the code's, a change
+to an object code depends on (`jitBreaksCode`), or an addition that would
+take an object's values out of it at a layout code relies on
+(`jitApartBreaks`) -- the interpreter then adding the property once. The
+call's description says where Go reads its operands, the key in its
+operation, so that each write's call is the routine's jump and little more.
+The call is the same whether or not the collector marks, Go storing with its
+write barrier. A megamorphic write's misses, which Go makes on a branch of
+their own, and a literal's field (`Define`) are made as before. A full table
+had missed as a wrong shape does: the code left, was compiled again, left
+again and took the site for a megamorphic one.
 
 How many layouts qualify is a matter of the room objects are made with
 (`shape.roomFor`), up to 78 values in one allocation with the object

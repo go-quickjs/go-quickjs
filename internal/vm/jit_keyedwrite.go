@@ -184,28 +184,47 @@ func (r *Runtime) jitStoreProp(obj *Object, key Atom, v Value, store, keyed bool
 }
 
 // jitGoAddProp is ssa.GoAddProp: a write's addition of its property along
-// its transition to an object whose table native code found full, the
-// object of the transition's shape, extensible, its prototypes checked.
-// Go adds it as a megamorphic write's miss adds it (jitStoreProp): the
-// object given room by appendProp (outgrowProps), its values leaving the
-// room its allocation carries for a table of their own (leaveInlineProps)
-// where they were there, the root of its layout noting the room its
-// objects come to need (growRoom); refused, changing nothing, where that
-// would take an object's values out of it at a layout code relies on
-// keeping them there (jitAddApart), as anything jitStoreProp refuses is.
-// It refuses as well an object that is no ordinary one, or whose shape's
+// its transition to an object whose table native code found full. The code
+// has checked what an addition to one with room asks, and nothing has run
+// since: the object is of the transition's shape, which has not the key,
+// is extensible, and its prototypes are those the write's cache found to
+// let the key pass. So the property goes along the transition as a cached
+// write of the interpreter's puts it (appendTransition): the object given
+// room (outgrowProps), its values leaving the room its allocation carries
+// for a table of their own where they were there, the root of its layout
+// noting the room its objects come to need. The key is not looked for
+// again, on it or up its chain, and the megamorphic cache is given no
+// entry, which would not serve the next object of the shape: it has no
+// room either.
+//
+// It refuses, changing nothing, an object that is no ordinary one, a key
+// that is an index, which goes to an object's elements, a shape whose
 // transition by the key is not to the next shape the code adds along,
-// which the code takes the object to have after the write.
+// which the code takes the object to have after the write, and what would
+// break code that the call, without a frame, may go back into: a change to
+// an object code depends on (jitBreaksCode), or an object's values leaving
+// it at a layout code relies on (jitApartBreaks), as jitAddApart answers.
 func (r *Runtime) jitGoAddProp(ctx *abi.Context) bool {
 	o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))
-	if o == nil || o.class != ClassObject || o == r.global || o.shape == nil {
+	if o == nil || o.class != ClassObject || o.flags&objExtensible == 0 || o == r.global {
 		return false
 	}
-	key := Atom(uint32(ctx.GoOp >> abi.GoOpIndexShift))
-	if uintptr(unsafe.Pointer(o.shape.peek(shapeEdge{key, propDefault}))) != uintptr(ctx.GoArgs[2].Num) {
+	s, edge := o.shape, shapeEdge{Atom(uint32(ctx.GoOp >> abi.GoOpIndexShift)), propDefault}
+	if s == nil || s.unique || s.loose || edge.key.IsIndex() {
 		return false
 	}
-	return r.jitStoreProp(o, key, jitGoArg(ctx, 1), true, false, nil)
+	next := s.peek(edge)
+	if next == nil || uintptr(unsafe.Pointer(next)) != uintptr(ctx.GoArgs[2].Num) || s.marks&shapeDropped != 0 || jitBreaksCode(o) || jitApartBreaks(next) {
+		return false
+	}
+	if verifyShapes {
+		r.verifyStoreCache(&propCache{shape: s, next: next}, o, edge.key)
+		if o.findOwn(edge.key) >= 0 {
+			panic("native code adds " + r.atoms.name(edge.key) + " to an object that has it")
+		}
+	}
+	o.appendTransition(jitGoArg(ctx, 1), next)
+	return true
 }
 
 // jitKeyFill is ssa.GoKeyFill: a keyed store's test of its key, the string
