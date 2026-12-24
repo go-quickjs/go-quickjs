@@ -2272,7 +2272,8 @@ func (f *jitRegFeedback) typedKindAt(rpc int) (ssa.TypedSite, bool) {
 	}
 	k := f.fb.keep()
 	k.cells = append(k.cells, cell)
-	return ssa.TypedSite{Kinds: uint16(math.Float64bits(cell.num)), Cell: uintptr(unsafe.Pointer(cell))}, true
+	met := math.Float64bits(cell.num)
+	return ssa.TypedSite{Kinds: uint16(met), Cell: uintptr(unsafe.Pointer(cell)), Over: met&abi.TypedCellOver != 0}, true
 }
 
 // elemWrote is the element type the write at register pc rpc stored into

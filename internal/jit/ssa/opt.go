@@ -460,7 +460,9 @@ func simplify(f *Func, v *Value) *Value {
 		// what it leaves to Go may write over a reference's cell.
 		// Keep StoreFresh: a loop defines its result's elements even
 		// past a setter on the prototype.
-		if x := arg(2); x.Op == OpBoxF64 {
+		// Nor one at a site whose numbers have gone over other values
+		// (StoreOver), which stays a store of both words.
+		if x := arg(2); x.Op == OpBoxF64 && v.Index != StoreOver {
 			array, key := arg(0), arg(1)
 			v.Op, v.Args = OpElemWrite, f.refsOf(3)
 			v.Args[0], v.Args[1], v.Args[2] = array, key, x.Args[0]

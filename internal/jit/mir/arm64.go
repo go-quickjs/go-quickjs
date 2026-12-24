@@ -2088,6 +2088,9 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, a64A)
 		c.a.FMovFromF(a64A, c.fpr(it.v.Args[2], a64F0))
 		c.a.Store(a64Ctx, abi.OffGoArgs+2*size+c.enc.NumOffset, a64A)
+		// The site's cell, as amd64's.
+		c.movImm(a64A, uint64(ssa.TypedCellOf(it.v)))
+		c.a.Store(a64Ctx, abi.OffGoArgs+3*size+c.enc.RefOffset, a64A)
 		if it.v.Index != ssa.StoreFresh && c.f.ArrayProtos[0].Object != 0 && c.enc.ValueSize == 16 {
 			c.goAppending(&stub)
 		} else {

@@ -5,7 +5,9 @@ package vm
 import (
 	"math"
 	"unsafe"
+	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -51,6 +53,74 @@ func (r *Runtime) jitTypedSeen(ctx *abi.Context) bool {
 		}
 	}
 	return true
+}
+
+// An element write's cell says one thing more: that a number the site
+// stored has gone over an element that was no number (abi.TypedCellOver) --
+// an object, a string, a boolean, undefined. Native code's store of a number
+// writes the element's number word alone, and Go had made each such store,
+// from native code: a loop that puts an object and then a number in one
+// element took three times the interpreter's instructions. With the bit the
+// site's store is one of any value (ssa.StoreOver), which writes both words,
+// the old pointer through the write barrier. The bit is set once and stays:
+// the site's history decides, not what it met last.
+
+// jitElemOver reports whether o is an Array with an element at index n that
+// is no number and no hole.
+func jitElemOver(o *Object, n float64) bool {
+	if o == nil || o.class != ClassArray {
+		return false
+	}
+	i := uint32(n)
+	e := o.elemsOf()
+	return float64(i) == n && uint(i) < uint(len(e)) && !e[i].IsNumber() && !isHole(e[i])
+}
+
+// jitOverSeen learns, at a number native code had Go store over an element
+// that was none (ssa.GoElemWrite), that the site, whose cell is cell (nil
+// for none), stores so, and marks the code the call was made from to be
+// compiled again. Code that calls Go so where the bit is set was compiled
+// before it was: another function's, which inlines the site's, compiled
+// again for it too, but once (jitEntry's overAsked), as a refusal leaves
+// it calling.
+func (r *Runtime) jitOverSeen(ctx *abi.Context, cell *Value) {
+	if cell == nil {
+		return
+	}
+	first := jitOverSet(cell)
+	e := r.jitRegCtxEntry(ctx)
+	if e == nil || e.life == nil || !first && e.life.overAsked {
+		return
+	}
+	e.life.overAsked = true
+	r.jitRegReopt(nil, e)
+}
+
+// jitOverSet sets abi.TypedCellOver in cell, and reports whether it was
+// not set.
+func jitOverSet(cell *Value) bool {
+	bits := math.Float64bits(cell.num)
+	cell.num = math.Float64frombits(bits | abi.TypedCellOver)
+	return bits&abi.TypedCellOver == 0
+}
+
+// jitOverExitSeen learns what jitOverSeen does at a host exit of the
+// element write at register pc rpc of c, of v to o at key k, not made yet:
+// a store with a reference live after it that was read from the array
+// leaves where Go would make it (ssa's storeChecks). An addition to an
+// element is none: what it stores is not made yet. It reports whether the
+// site had not learned it.
+func (r *Runtime) jitOverExitSeen(c *regCode, rpc int, o, k, v Value) bool {
+	if op := c.rc.Code[rpc].Op(); op != bytecode.RSetIndex && op != bytecode.RSetIndexI ||
+		!v.IsNumber() || !k.IsNumber() || !o.IsObject() || !jitElemOver(o.Object(), k.num) {
+		return false
+	}
+	l := r.jit.lowered[weak.Make(c.fn)]
+	if l == nil {
+		return false
+	}
+	cell := l.typedCells[-1-int32(rpc)]
+	return cell != nil && jitOverSet(cell)
 }
 
 // jitTypedView is ssa.GoTypedView: the typed array in the first operand,

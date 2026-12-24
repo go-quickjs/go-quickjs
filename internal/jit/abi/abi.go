@@ -281,6 +281,12 @@ const (
 	ElemWroteTyped   = 0x80
 )
 
+// TypedCellOver is the bit of an element write's cell -- whose lower bits
+// are the element types of the typed arrays it met, 1<<ElemInt8 and on --
+// that says a number it stored has gone over an element that was no number
+// and no hole (ssa.TypedSite's Over).
+const TypedCellOver = 1 << 16
+
 // The lattice's points, as the builder speculates on them: what the bits
 // met allow, the least that holds them all.
 const (

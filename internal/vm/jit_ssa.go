@@ -2923,7 +2923,14 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		if ctx.GoOp>>abi.GoOpIndexShift&ssa.StoreFresh != 0 {
 			return o != nil && jitAppendFresh(o, k, v)
 		}
-		return o != nil && jitStoreElem(o, k, v)
+		over := jitElemOver(o, k)
+		if o == nil || !jitStoreElem(o, k, v) {
+			return false
+		}
+		if over {
+			r.jitOverSeen(ctx, *(**Value)(unsafe.Pointer(&ctx.GoArgs[3].Ref)))
+		}
+		return true
 	case ssa.GoElemStore:
 		// Any value, by its words, which its source keeps alive.
 		o := *(**Object)(unsafe.Pointer(&ctx.GoArgs[0].Ref))

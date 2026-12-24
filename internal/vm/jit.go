@@ -1246,6 +1246,9 @@ type jitEntry struct {
 	ssaStats jitSSAStats
 	reopt    bool
 	reopts   uint8
+	// overAsked says the code was marked to be compiled again for a number
+	// stored over an element that was none (jitOverSeen).
+	overAsked bool
 	// calledIn counts native callers' calls of the code that its links
 	// counted (jitLink's in) before they counted afresh or were let go
 	// of: the calls its report counts (JITReport's Native) went down at

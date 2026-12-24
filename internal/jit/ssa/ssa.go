@@ -864,6 +864,14 @@ const ElemPresent = 1
 // or GoElemWrite).
 const StoreFresh = 1
 
+// StoreOver marks an OpElemStore whose site has stored a number over an
+// element that was none -- an object, a string, a boolean -- as its cell
+// has it (TypedSite's Over): one whose value is a number stays OpElemStore,
+// which writes both the element's words, the old pointer through the write
+// barrier. OpElemWrite writes the number word alone, so that over such an
+// element it is a call of Go.
+const StoreOver = 2
+
 // OpSubstringChar's Aux: SubstrLength for String.prototype.substr, whose
 // second argument is a length, and SubstrAt for String.prototype.charAt,
 // which has none; 0 for substring and SubstrSlice for slice, whose second

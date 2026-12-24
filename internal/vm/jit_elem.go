@@ -553,7 +553,7 @@ func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference
 	if !reference {
 		return learned
 	}
-	if o, _, _, ok := r.jitRegElemWrite(c, wb, rpc); ok && r.jitTypedWriteSeen(c, rpc, o) {
+	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && (r.jitTypedWriteSeen(c, rpc, o) || r.jitOverExitSeen(c, rpc, o, k, v)) {
 		learned = true
 	}
 	if o, k, _, ok := r.jitRegElemWrite(c, wb, rpc); ok && jitRegArgsElemSeen(l, rpc, o, k) {

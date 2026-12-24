@@ -2097,8 +2097,15 @@ type TypedKindFeedback interface {
 // learned as its code runs, native code being the first to see most of
 // them.
 type TypedSite struct {
+	// Nothing compares two sites: the compiler makes no equality function
+	// of the struct, which has a hole.
+	_     [0]func()
 	Kinds uint16
 	Cell  uintptr
+	// Over says that a number the site stored has gone over an element
+	// that was no number and no hole (abi.TypedCellOver, which GoElemWrite
+	// sets): the site's store writes both words (StoreOver).
+	Over bool
 }
 
 // typedSite gives v, an element read or write of a number at pc (OpElemRead,
@@ -2116,6 +2123,9 @@ func (b *builder) typedSite(pc int, v *Value) {
 		return
 	}
 	v.Const = ir.Value{Kind: ir.Opaque, Bits: uint64(s.Cell)}
+	if s.Over && v.Op == OpElemStore {
+		v.Index = StoreOver
+	}
 	if s.Kinds == 0 {
 		// A site that has learned nothing, of what a global read, or a
 		// captured binding's, found holding a typed array: compiled for
@@ -2153,6 +2163,17 @@ func (b *builder) typedBigWrite(pc int) (unsigned, ok bool) {
 		return true, true
 	}
 	return false, false
+}
+
+// storesOver reports whether the element write at pc has stored a number
+// over an element that was none (TypedSite's Over).
+func (b *builder) storesOver(pc int) bool {
+	f := b.typedKindFB()
+	if f == nil {
+		return false
+	}
+	s, ok := f.TypedKind(pc)
+	return ok && s.Over
 }
 
 // typedAny is a builder's typedArrays' mark of a typed array whose element
@@ -2873,7 +2894,10 @@ type GoOp uint8
 // as V8's code calls its grow stub; or to a typed array's element where
 // native code does not find the view in its buffer -- before Go has looked
 // at it -- or does not convert to the element's type. The operands are the
-// array's pointer word, the key's and the value's number words; Go refuses
+// array's pointer word, the key's and the value's number words, and the
+// site's cell (TypedCellOf), or 0, a pointer word, in which Go sets
+// abi.TypedCellOver where the number went over an element that was none, for
+// the code to be compiled again to store it natively (StoreOver); Go refuses
 // a store that could run a script or throw. Not a write with checks
 // (storeChecks): Go's store writes over any element and grows the array,
 // moving its elements, under a reference live after it that was read from
@@ -12671,7 +12695,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// as a number (simplify). Go stores what native code does not.
 		array := b.elementsOf(pc, gd, ir.HostExit, operand(in.Left))
 		key := number(in.Right, ir.HostExit)
-		if o := in.Third; o.Slot < 0 && o.Literal.Kind == ir.Number {
+		if o := in.Third; o.Slot < 0 && o.Literal.Kind == ir.Number && !b.storesOver(pc) {
 			b.typedSite(pc, gd.guard(OpElemWrite, None, ir.HostExit, array, key, number(o, ir.HostExit)))
 			break
 		}

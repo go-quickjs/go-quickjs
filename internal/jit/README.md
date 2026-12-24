@@ -3692,6 +3692,17 @@ unboxed folds to its word); any other array or value leaves for Go, whose
 exit sets the other type's bit in the cell (`jitTypedWriteSeen`) for the
 code compiled again to tell them apart.
 
+A write's cell also says whether a number the site stored has gone over an
+element that was none -- an object, a string, a boolean, undefined
+(`abi.TypedCellOver`). A number's store (`ssa.OpElemWrite`) writes the
+element's number word alone, and leaves such an element to Go
+(`ssa.GoElemWrite`), which sets the bit as it stores (the VM's
+`jitOverSeen`) and marks the code to be compiled again: the site's numbers
+are then stored as any value is (`ssa.StoreOver`), both words written, the
+old pointer through the write barrier. The bit is set once and never taken
+back, so a site that meets both stays with the store that serves both.
+`TestJITNumberOverOtherElementNatively`.
+
 ### Array loops
 
 A call of `Array.prototype`'s `forEach`, `reduce`, `map`, `filter`, `some`,

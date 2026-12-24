@@ -1837,6 +1837,10 @@ func (c *compiler) runCold(i int) {
 		c.a.Store(regCtx, abi.OffGoArgs+size+c.enc.NumOffset, scratchA)
 		c.a.MovQFromX(scratchA, c.xmm(it.v.Args[2], xScratch0))
 		c.a.Store(regCtx, abi.OffGoArgs+2*size+c.enc.NumOffset, scratchA)
+		// The site's cell, or 0, which Go learns in that the number went
+		// over what is none (abi.TypedCellOver).
+		c.movImm(scratchA, uint64(ssa.TypedCellOf(it.v)))
+		c.a.Store(regCtx, abi.OffGoArgs+3*size+c.enc.RefOffset, scratchA)
 		if it.v.Index != ssa.StoreFresh && c.f.ArrayProtos[0].Object != 0 && c.enc.ValueSize == 16 {
 			c.goAppending(&stub)
 		} else {
