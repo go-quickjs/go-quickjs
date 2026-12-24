@@ -636,6 +636,9 @@ func (r *Runtime) Close() error {
 		if rt.Running() {
 			rt.Halt(ErrClosed)
 		}
+		if h := hostaccess.Closing; h != nil {
+			h(r)
+		}
 		rt.Close()
 		// What was posted to an AsyncWork and has not run is told now.
 		rt.CloseHostJobs()

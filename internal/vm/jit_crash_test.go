@@ -210,3 +210,77 @@ func TestJITCrashSnapshotMissBuilt(t *testing.T) {
 		})
 	}
 }
+
+// A compile that crashes in the background is a crash of its runtime's
+// wherever it ends: installed, its refusal notes it
+// (TestJITBackgroundWorkerPanic); thrown away at its install, for the
+// function's loop or for the function deoptimized since, the install does;
+// and not installed as the runtime closes, JITCrashesAtEnd does, which
+// waits for a worker still at it. Each had gone unseen but the first.
+func TestJITCrashInBackgroundNoted(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	noted := func(t *testing.T, n int, list []JITCrash, tier, name string) {
+		t.Helper()
+		if n != 1 || len(list) != 1 || list[0].Tier != tier || list[0].Name != name || !strings.Contains(list[0].Message, "a test's") {
+			t.Fatalf("%d crashes, %+v; want one of the %s tier's, of %q", n, list, tier, name)
+		}
+	}
+	// A crash as outside a test, counted rather than panicked with.
+	background := func(t *testing.T, checks uint16) (*Runtime, *jitRegJob) {
+		jitTestSwitch(t, func(jc *jitTestConfig) { jc.crashPanics = false })
+		r := jitBackgroundForTest(t, checks)
+		return r, jitRegJobForTest(t, r, jitGlobalClosureForTest(r, "sum"))
+	}
+	for _, loop := range []bool{false, true} {
+		t.Run(map[bool]string{false: "thrown away/function", true: "thrown away/loop"}[loop], func(t *testing.T) {
+			t.Parallel()
+			r, j := background(t, 1)
+			j.replayHook = func(*jitRegJob) { panic("a crash of a worker's compile, a test's") }
+			if loop {
+				// For a loop of a function that has no code of its own.
+				j.osrAt = 1
+			}
+			r.jitRegSubmit(j)
+			if !loop {
+				j.e.life.deopts++
+			}
+			jitCallForTest(t, r, `sum(10)`, 45)
+			if r.jit.bgDiscarded != 1 {
+				t.Fatalf("%d compiles thrown away, want 1", r.jit.bgDiscarded)
+			}
+			n, list := r.JITCrashes()
+			noted(t, n, list, "optimizing", "sum")
+		})
+	}
+	t.Run("not installed", func(t *testing.T) {
+		t.Parallel()
+		r, j := background(t, 100)
+		begun, goOn := make(chan struct{}), make(chan struct{})
+		j.replayHook = func(*jitRegJob) {
+			close(begun)
+			<-goOn
+			panic("a crash of a worker's compile, a test's")
+		}
+		r.jitRegSubmit(j)
+		<-begun
+		if n, _ := r.JITCrashes(); n != 0 {
+			t.Fatalf("%d crashes before one", n)
+		}
+		close(goOn)
+		n, list := r.JITCrashesAtEnd()
+		noted(t, n, list, "optimizing", "sum")
+	})
+	t.Run("baseline not installed", func(t *testing.T) {
+		t.Parallel()
+		r, _ := background(t, 100)
+		j := &blJob{crashed: []error{crash.Of("a crash of a batch's compile, a test's")}, done: make(chan struct{})}
+		j.state.Store(blJobDone)
+		close(j.done)
+		r.jit.blJobs = append(r.jit.blJobs, j)
+		n, list := r.JITCrashesAtEnd()
+		noted(t, n, list, "baseline", "")
+	})
+}

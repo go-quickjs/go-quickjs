@@ -325,6 +325,25 @@ func (r *Runtime) JITSlowJudged() (byStretches, byCallers uint64) { return 0, 0 
 // JIT.
 func (r *Runtime) jitScopeChanged(*Realm) {}
 
+// CrashJITForTest does nothing without the JIT, which crashes nothing.
+func (r *Runtime) CrashJITForTest() {}
+
+// JITCrash is a crash of a compiler of the JIT's, which there is none of
+// without it.
+type JITCrash struct {
+	_                  [0]func()
+	Tier, Name, Script string
+	Line, Column       int
+	Message, Stack     string
+	Count              int
+}
+
+// JITCrashes is none without the JIT.
+func (r *Runtime) JITCrashes() (int, []JITCrash) { return 0, nil }
+
+// JITCrashesAtEnd is none without the JIT.
+func (r *Runtime) JITCrashesAtEnd() (int, []JITCrash) { return 0, nil }
+
 // jitSweepNote tells no test anything: no JIT.
 func (r *Runtime) jitSweepNote(int) {}
 

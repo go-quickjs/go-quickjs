@@ -313,6 +313,18 @@ func reportJIT(t *testing.T, byArea map[string]*areaStats) {
 	}
 }
 
+// jitCrashOutcome is the outcome res, reason of a test run in rt, or a
+// failure naming the first crash of a compiler of the JIT's where rt
+// noted one (vm.Runtime's JITCrashesAtEnd): a compile a panic ended in is a
+// refusal outside package vm's tests, which a test that passed had passed
+// by, under -conformance.jit unseen.
+func jitCrashOutcome(rt *quickjs.Runtime, res result, reason string) (result, string) {
+	if n, list := hostaccess.VM(rt).JITCrashesAtEnd(); n != 0 {
+		return resultFail, hostaccess.JITCrashesError(n, list)
+	}
+	return res, reason
+}
+
 // areaOf groups a test path into a reportable area, which is the first two
 // path segments.
 func areaOf(path string) string {
@@ -326,7 +338,7 @@ func areaOf(path string) string {
 // runOne executes a single test and classifies the outcome. It sets
 // *jitStats to what the JIT did in the test.
 func runOne(suite *conformance.Suite, tc *conformance.Test,
-	forcedFeatures map[string]bool, jitStats *vm.JITStats) (result, string) {
+	forcedFeatures map[string]bool, jitStats *vm.JITStats) (res result, reason string) {
 	for _, f := range tc.Meta.Features {
 		if reason, unsupported := unsupportedFeatures[f]; unsupported &&
 			reason != "" && !forcedFeatures[f] {
@@ -375,6 +387,7 @@ func runOne(suite *conformance.Suite, tc *conformance.Test,
 	}
 	rt := newRuntime()
 	defer rt.Close()
+	defer func() { res, reason = jitCrashOutcome(rt, res, reason) }()
 	if tc.Meta.Flags["CanBlockIsFalse"] {
 		rt.SetCanBlock(false)
 	}

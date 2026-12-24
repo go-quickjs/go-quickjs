@@ -769,6 +769,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 			// go of; or compiled since from more than this learned:
 			// frames in the function's loops are that code's to learn
 			// of.
+			r.jitNoteJobCrash(j)
 			s.bgDiscarded++
 			return
 		}
@@ -778,6 +779,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		// native call under way whose context names no code, which finds
 		// its code in the cache (jitRegLevelAt), asked again for what it
 		// learned once that is due.
+		r.jitNoteJobCrash(j)
 		s.bgDiscarded++
 		if called && old.code != nil && !old.invalid {
 			r.jitRegReopt(j.cl, old)

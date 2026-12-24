@@ -7,7 +7,11 @@
 // the package's, passed as any because this package cannot import it.
 package hostaccess
 
-import "github.com/go-quickjs/go-quickjs/internal/vm"
+import (
+	"fmt"
+
+	"github.com/go-quickjs/go-quickjs/internal/vm"
+)
 
 var (
 	// VM is the VM runtime of a *quickjs.Runtime.
@@ -22,4 +26,30 @@ var (
 	// it, and runs it as fast as any other runtime would. It returns a
 	// quickjs.Value.
 	EvalInternal func(rt any, name, src string) (any, error)
+	// Closing, where a test package of the module sets it in an init, is
+	// called with each *quickjs.Runtime its Close closes, before the VM
+	// runtime under it is closed: JITCrashesFail, for the packages whose
+	// tests fail on a crash of the JIT's compiler.
+	Closing func(rt any)
 )
+
+// JITCrashesFail panics, naming the first, where the VM runtime of rt, a
+// *quickjs.Runtime, noted a crash of a compiler of the JIT's (vm.Runtime's
+// JITCrashesAtEnd): a compile a panic ended in is a refusal outside a test,
+// which a test that passed had passed by. A test of the module's that
+// closes such a runtime fails on it.
+func JITCrashesFail(rt any) {
+	if n, list := VM(rt).JITCrashesAtEnd(); n != 0 {
+		panic(JITCrashesError(n, list))
+	}
+}
+
+// JITCrashesError describes n crashes of a runtime's JIT compilers, list
+// the first of them (vm.Runtime's JITCrashesAtEnd).
+func JITCrashesError(n int, list []vm.JITCrash) string {
+	if len(list) == 0 {
+		return fmt.Sprintf("the JIT's compilers crashed %d times", n)
+	}
+	c := list[0]
+	return fmt.Sprintf("the JIT's compilers crashed %d times, first the %s compiling %s (%s:%d): %s\n%s", n, c.Tier, c.Name, c.Script, c.Line, c.Message, c.Stack)
+}

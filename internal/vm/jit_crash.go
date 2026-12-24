@@ -148,6 +148,52 @@ func (r *Runtime) jitRegGuarded(f func()) (err error) {
 	return nil
 }
 
+// JITCrashesAtEnd is JITCrashes of a runtime about to be closed, which runs
+// nothing after: with the crashes of its compiles in the background no
+// check has installed, whose noting is the install's, so that the close
+// lets them go unseen. A compile no worker has begun is taken back, as the
+// close would (jitRegAbandonJobs), and crashes nowhere; one a worker has
+// begun is waited for. So is each baseline batch, which a worker begins
+// whatever is queued before it: submit bounds no queue, and a worker ends
+// only once none is queued (jitWorkerPool).
+func (r *Runtime) JITCrashesAtEnd() (int, []JITCrash) {
+	if s := r.jit; s != nil {
+		for _, j := range s.regJobs {
+			if j.state.CompareAndSwap(jitJobQueued, jitJobAbandoned) || j.state.Load() == jitJobAbandoned {
+				continue
+			}
+			<-j.done
+			if j.root != nil {
+				r.jitNoteCrash("optimizing", j.cl.fn, j.root.err)
+			}
+			r.jitNoteJobCrash(j)
+		}
+		for _, j := range s.blJobs {
+			<-j.done
+			for _, err := range j.crashed {
+				r.jitNoteCrash("baseline", nil, err)
+			}
+		}
+	}
+	return r.JITCrashes()
+}
+
+// jitNoteJobCrash notes the crash j's worker ended in, if it did, where no
+// refusal of j's says it: its install throws it away, or it has none.
+func (r *Runtime) jitNoteJobCrash(j *jitRegJob) {
+	r.jitNoteCrash("optimizing", j.cl.fn, j.buildErr)
+	r.jitNoteCrash("optimizing", j.cl.fn, j.err)
+}
+
+// CrashJITForTest has each compile of r's optimizing compiler crash, on the
+// runtime's goroutine (jitTestConfig's ssaCrash) and on a worker
+// (bgReplayed): for a test of another package that its runner fails on a
+// crash (JITCrashesAtEnd), wherever the process's switches have it compile.
+func (r *Runtime) CrashJITForTest() {
+	r.jitTest.ssaCrash = func(int, bool) bool { return true }
+	r.jitTest.bgReplayed = func(*jitRegJob) { panic("a crash of a worker's compile, a test's") }
+}
+
 // jitRefusalOf is the refusal a compile of fn's ended in, err (jitRefused's
 // form), err noted if it is a crash (jitNoteCrash).
 func (r *Runtime) jitRefusalOf(fn *bytecode.Function, err error) string {
