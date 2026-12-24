@@ -78,3 +78,26 @@ func TestPathMatchesNode(t *testing.T) {
 		t.Errorf("%d of %d answers differ from node's:\n%s", len(diffs), len(want), strings.Join(shown, "\n"))
 	}
 }
+
+// TestPathIsNotURLs pins that the path url's functions ask is not the module's:
+// a program that replaces every function of path, of both its flavors, changes
+// what path answers and not what pathToFileURL and fileURLToPath do.
+func TestPathIsNotURLs(t *testing.T) {
+	t.Parallel()
+	out, errOut := run(t, stdlib.Config{}, `
+		;(async () => {
+			const {default: path} = await import("node:path"), {pathToFileURL, fileURLToPath} = await import("node:url")
+			const answers = () => [false, true].map((windows) =>
+				pathToFileURL("/a/../b c", {windows}).href + " " + fileURLToPath("file:///C:/b%20c", {windows})).join(" ")
+			const before = answers()
+			for (const flavor of [path.posix, path.win32]) {
+				for (const k of Object.keys(flavor)) if (typeof flavor[k] === "function") flavor[k] = () => "replaced"
+			}
+			console.log(path.resolve("a"), path.win32.join("a"), answers() === before)
+			console.log(fileURLToPath("file:///C:/b%20c", {windows: true}))
+		})()
+	`)
+	if want := "replaced replaced true\nC:\\b c"; out != want || errOut != "" {
+		t.Errorf("got\n%s\n%s\nwant\n%s", out, errOut, want)
+	}
+}

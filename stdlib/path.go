@@ -22,16 +22,22 @@ import (
 // process.cwd(), read when they are called, as node's do; with no process,
 // against the root.
 func Path(rt *quickjs.Runtime) error {
-	return installPath(rt, false)
-}
-
-// installPath installs path, as path.win32 if windows is set.
-func installPath(rt *quickjs.Runtime, windows bool) error {
-	f, err := evalInternal(rt, "<eval>", pathJS)
+	make, err := pathMaker(rt)
 	if err != nil {
 		return err
 	}
-	both, err := f.Call(windows)
+	return installPath(rt, make, false)
+}
+
+// pathMaker is pathJS's function, which makes the module anew each call: path
+// is a program's to change, and url's functions have one of their own.
+func pathMaker(rt *quickjs.Runtime) (quickjs.Value, error) {
+	return evalInternal(rt, "<eval>", pathJS)
+}
+
+// installPath installs path, which make makes, as path.win32 if windows is set.
+func installPath(rt *quickjs.Runtime, make quickjs.Value, windows bool) error {
+	both, err := make.Call(windows)
 	if err != nil {
 		return err
 	}

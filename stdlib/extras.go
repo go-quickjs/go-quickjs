@@ -19,18 +19,19 @@ import (
 //
 // The timer modules are only installed when there is a loop to run them on.
 func Extras(rt *quickjs.Runtime, hasTimers bool) error {
-	return installExtras(rt, hasTimers, false)
+	make, err := pathMaker(rt)
+	if err != nil {
+		return err
+	}
+	return installExtras(rt, make, hasTimers, false)
 }
 
 // installExtras installs them, url's functions taking a path as path.win32
 // does where windows is set, as node's do on Windows (Config.WindowsPaths),
-// and as path.posix does otherwise.
-func installExtras(rt *quickjs.Runtime, hasTimers, windows bool) error {
-	pathFn, err := evalInternal(rt, "<eval>", pathJS)
-	if err != nil {
-		return err
-	}
-	paths, err := pathFn.Call(windows)
+// and as path.posix does otherwise. The path they ask is one makePath, a
+// pathMaker's function, makes for them.
+func installExtras(rt *quickjs.Runtime, makePath quickjs.Value, hasTimers, windows bool) error {
+	paths, err := makePath.Call(windows)
 	if err != nil {
 		return err
 	}

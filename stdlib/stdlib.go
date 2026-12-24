@@ -126,6 +126,10 @@ func Install(rt *quickjs.Runtime, cfg Config) error {
 			return err
 		}
 	}
+	makePath, err := pathMaker(rt)
+	if err != nil {
+		return err
+	}
 	if !cfg.NoWebAPIs {
 		m, err := webAPIs(rt, cfg.Random, cfg.Loop)
 		if err != nil {
@@ -163,7 +167,7 @@ func Install(rt *quickjs.Runtime, cfg Config) error {
 		}
 		// And the smaller modules, which are mostly what is already here
 		// under the names node gives it.
-		if err := installExtras(rt, cfg.Loop != nil, cfg.WindowsPaths); err != nil {
+		if err := installExtras(rt, makePath, cfg.Loop != nil, cfg.WindowsPaths); err != nil {
 			return err
 		}
 		// A context is a realm of the runtime, and reaches nothing the code
@@ -172,7 +176,7 @@ func Install(rt *quickjs.Runtime, cfg Config) error {
 			return err
 		}
 	}
-	if err := installPath(rt, cfg.WindowsPaths); err != nil {
+	if err := installPath(rt, makePath, cfg.WindowsPaths); err != nil {
 		return err
 	}
 	if cfg.FS != nil {
