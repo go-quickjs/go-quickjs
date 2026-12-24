@@ -2057,7 +2057,7 @@ func TestSymbolIsNoText(t *testing.T) {
 
 // streamRows holds the rows the script name of testdata/streams prints to
 // those beside it.
-func streamRows(t *testing.T, name string) {
+func streamRows(t *testing.T, name string, cfg ...stdlib.Config) {
 	t.Helper()
 	src, err := os.ReadFile("testdata/streams/" + name + ".js")
 	if err != nil {
@@ -2067,7 +2067,7 @@ func streamRows(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, errOut := run(t, stdlib.Config{}, string(src))
+	out, errOut := run(t, append(cfg, stdlib.Config{})[0], string(src))
 	if errOut != "" {
 		t.Errorf("reported: %s", errOut)
 	}

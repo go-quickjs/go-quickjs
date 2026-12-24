@@ -160,6 +160,7 @@ func nodeDefault(rt *quickjs.Runtime, d any, named map[string]quickjs.Value) (qu
 // nodeJS is the four modules, in script.
 const nodeJS = `(function (host) {
   "use strict";
+` + abortErrorJS + `
 
   // --- events -------------------------------------------------------------
 
@@ -239,13 +240,36 @@ const nodeJS = `(function (host) {
   }
 
   // once(emitter, name) waits for one event, which is how an emitter is used
-  // from an async function.
-  function once(emitter, name) {
+  // from an async function. The emitter may be an EventTarget. Nothing listens
+  // once it has settled.
+  async function once(emitter, name, options = {}) {
+    const signal = signalOf(options);
+    if (signal?.aborted) throw abortErrorOf(signal);
+    const emits = typeof emitter?.on === "function";
+    if (!emits && typeof emitter?.addEventListener !== "function") {
+      throw codedError(TypeError, "ERR_INVALID_ARG_TYPE",
+        'The "emitter" argument must be an instance of EventEmitter.' + received(emitter));
+    }
     return new Promise((resolve, reject) => {
-      emitter.once(name, (...args) => resolve(args));
-      if (name !== "error" && typeof emitter.once === "function") {
-        emitter.once("error", reject);
+      const over = () => {
+        if (emits) {
+          emitter.removeListener(name, happened);
+          if (name !== "error") emitter.removeListener("error", failed);
+        } else {
+          emitter.removeEventListener(name, happened);
+        }
+        signal?.removeEventListener("abort", aborted);
+      };
+      const happened = (...args) => { over(); resolve(args); };
+      const failed = (e) => { over(); reject(e); };
+      const aborted = () => { over(); reject(abortErrorOf(signal)); };
+      if (emits) {
+        emitter.once(name, happened);
+        if (name !== "error") emitter.once("error", failed);
+      } else {
+        emitter.addEventListener(name, happened, {once: true});
       }
+      signal?.addEventListener("abort", aborted, {once: true});
     });
   }
 

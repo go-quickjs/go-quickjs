@@ -101,6 +101,19 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 			joined, err := r.NewTypedArrayOf("Uint8Array", r.NewArrayBufferOf(bytes.Join(pieces, nil), false, false))
 			return hostaccess.Wrap(rt, joined).(quickjs.Value), err
 		},
+		// after calls fn in ms milliseconds without keeping the loop running
+		// for it. A host with no loop may have a setTimeout of its own.
+		"after": func(ms float64, fn quickjs.Value) error {
+			if loop != nil {
+				loop.arm(fn, ms, timerIdle, nil)
+				return nil
+			}
+			if set, err := rt.Get("setTimeout"); err == nil && set.IsFunction() {
+				_, err := set.Call(fn, ms)
+				return err
+			}
+			return nil
+		},
 		"btoa": func(s string) (string, error) {
 			// btoa works on bytes, spelled as a string of code units below 256.
 			b := make([]byte, 0, len(s))
@@ -1058,6 +1071,9 @@ const webAPIsJS = `(function (host) {
 
   // --- Events and abortion -------------------------------------------------
 
+  // trusted holds the events dispatched here rather than by a script.
+  const trusted = new WeakSet();
+
   class Event {
     constructor(type, init = {}) {
       host.cloneAs(this, "opaque");
@@ -1066,6 +1082,7 @@ const webAPIsJS = `(function (host) {
       this.cancelable = !!init.cancelable;
       this.target = null;
     }
+    get isTrusted() { return trusted.has(this); }
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
     stopPropagation() {}
     stopImmediatePropagation() {}
@@ -1147,43 +1164,123 @@ const webAPIsJS = `(function (host) {
     addListener.call(target, type, h.listener);
   }
 
+  // A signal any made follows the ones it was made of: sourcesOf has the
+  // signals of a controller or a timeout behind it, and followersOf, for one of
+  // those, what follows it. A source does not keep a follower alive (weak),
+  // until something listens to it for the abort (held); weak is swept of those
+  // that went each time it has grown to twice what the last sweep left.
+  const sourcesOf = new WeakMap(), followersOf = new WeakMap();
+
+  function follow(source, signal) {
+    let f = followersOf.get(source);
+    if (f === undefined) followersOf.set(source, f = {weak: [], held: new Set(), full: 16});
+    if (f.weak.length >= f.full) {
+      f.weak = f.weak.filter((r) => r.deref() !== undefined);
+      f.full = Math.max(16, 2 * f.weak.length);
+    }
+    f.weak.push(new WeakRef(signal));
+  }
+
+  // hold keeps a follower alive while it has a listener for its abort.
+  function hold(signal) {
+    const sources = sourcesOf.get(signal);
+    if (sources === undefined) return;
+    const heard = (signal._listeners.get("abort") || []).length > 0;
+    for (const source of sources) {
+      const {held} = followersOf.get(source);
+      if (heard) held.add(signal); else held.delete(signal);
+    }
+  }
+
+  // abortSignal aborts a signal and those that follow it: all have their reason
+  // before the first event is dispatched.
+  function abortSignal(signal, reason) {
+    if (signal.aborted) return;
+    if (reason === undefined) reason = new DOMException("This operation was aborted", "AbortError");
+    const aborted = [signal], f = followersOf.get(signal);
+    if (f !== undefined) {
+      followersOf.delete(signal);
+      for (const r of f.weak) {
+        const s = r.deref();
+        if (s !== undefined && !s.aborted) aborted.push(s);
+      }
+    }
+    for (const s of aborted) {
+      s.aborted = true;
+      s.reason = reason;
+      for (const source of sourcesOf.get(s) || []) followersOf.get(source)?.held.delete(s);
+      sourcesOf.delete(s);
+    }
+    for (const s of aborted) {
+      const event = new Event("abort");
+      trusted.add(event);
+      dispatch.call(s, event);
+    }
+  }
+
+  function badArgument(Ctor, code, message) {
+    const e = new Ctor(message);
+    e.code = code;
+    return e;
+  }
+
   class AbortSignal extends EventTarget {
     constructor() {
       super();
       this.aborted = false;
       this.reason = undefined;
-      this.onabort = null;
     }
+    get onabort() { return getHandler(this, "abort"); }
+    set onabort(fn) { setHandler(this, "abort", fn); hold(this); }
+    addEventListener(type, fn, options) { super.addEventListener(type, fn, options); hold(this); }
+    removeEventListener(type, fn) { super.removeEventListener(type, fn); hold(this); }
     throwIfAborted() { if (this.aborted) throw this.reason; }
     static abort(reason) {
       const s = new AbortSignal();
-      s.aborted = true;
-      s.reason = reason === undefined ? new Error("This operation was aborted") : reason;
+      abortSignal(s, reason);
       return s;
     }
-    static timeout(ms) {
-      const s = new AbortSignal();
-      if (typeof setTimeout === "function") {
-        setTimeout(() => {
-          if (s.aborted) return;
-          s.aborted = true;
-          s.reason = new Error("The operation timed out");
-          s.dispatchEvent(new Event("abort"));
-        }, ms);
+    // The wait does not keep a program running.
+    static timeout(delay) {
+      if (typeof delay !== "number") {
+        throw badArgument(TypeError, "ERR_INVALID_ARG_TYPE", 'The "delay" argument must be of type number');
       }
+      if (!Number.isInteger(delay) || delay < 0 || delay > 4294967295) {
+        throw badArgument(RangeError, "ERR_OUT_OF_RANGE", 'The value of "delay" is out of range. It must be ' +
+          (Number.isInteger(delay) ? ">= 0 && <= 4294967295" : "an integer") + ". Received " + delay);
+      }
+      const s = new AbortSignal();
+      host.after(delay, () => {
+        abortSignal(s, new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      });
+      return s;
+    }
+    static any(signals) {
+      if (signals === null || typeof signals !== "object" || typeof signals[Symbol.iterator] !== "function") {
+        throw badArgument(TypeError, "ERR_INVALID_ARG_TYPE", 'The "signals" argument must be an iterable of AbortSignals');
+      }
+      const all = [...signals], s = new AbortSignal();
+      for (const from of all) {
+        if (!(from instanceof AbortSignal)) {
+          throw badArgument(TypeError, "ERR_INVALID_ARG_TYPE", 'The "signals" argument must hold only instances of AbortSignal');
+        }
+      }
+      const first = all.find((from) => from.aborted);
+      if (first !== undefined) {
+        abortSignal(s, first.reason);
+        return s;
+      }
+      const sources = new Set();
+      for (const from of all) for (const source of sourcesOf.get(from) || [from]) sources.add(source);
+      sourcesOf.set(s, sources);
+      for (const source of sources) follow(source, s);
       return s;
     }
   }
 
   class AbortController {
     constructor() { host.cloneAs(this, "opaque"); this.signal = new AbortSignal(); }
-    abort(reason) {
-      const s = this.signal;
-      if (s.aborted) return;
-      s.aborted = true;
-      s.reason = reason === undefined ? new Error("This operation was aborted") : reason;
-      s.dispatchEvent(new Event("abort"));
-    }
+    abort(reason) { abortSignal(this.signal, reason); }
   }
 
   // --- DOMException --------------------------------------------------------

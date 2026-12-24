@@ -85,9 +85,57 @@ func installExtras(rt *quickjs.Runtime, makePath quickjs.Value, hasTimers, windo
 	return rt.SetModuleValues("node:timers/promises", exports)
 }
 
+// abortErrorJS declares, in a script of the library's, codedError, and what
+// node's own modules do with a signal: signalOf(options) is the signal the
+// options give, checked, and abortErrorOf(signal) the error a wait it aborts
+// ends with, which is of node's own class, the signal's reason its cause.
+const abortErrorJS = `
+  function codedError(Ctor, code, message) {
+    const e = new Ctor(message);
+    e.code = code;
+    return e;
+  }
+
+  function received(v) {
+    if (v === null || v === undefined) return " Received " + v;
+    if (typeof v === "function") return " Received function " + (v.name || "<anonymous>");
+    if (typeof v === "object") {
+      if (v.constructor && v.constructor.name) return " Received an instance of " + v.constructor.name;
+      return " Received " + String(v);
+    }
+    let shown = typeof v === "string" ? "'" + v + "'" : typeof v === "bigint" ? v + "n" : String(v);
+    if (shown.length > 28) shown = shown.slice(0, 25) + "...";
+    return " Received type " + typeof v + " (" + shown + ")";
+  }
+
+  class AbortError extends Error {
+    constructor(message, options) {
+      super(message, options);
+      this.code = "ABORT_ERR";
+      this.name = "AbortError";
+    }
+  }
+
+  const abortErrorOf = (signal) => new AbortError("The operation was aborted", {cause: signal.reason});
+
+  function signalOf(options) {
+    if (options === null || typeof options !== "object") {
+      throw codedError(TypeError, "ERR_INVALID_ARG_TYPE",
+        'The "options" argument must be of type object.' + received(options));
+    }
+    const {signal} = options;
+    if (signal !== undefined && (signal === null || typeof signal !== "object" || !("aborted" in signal))) {
+      throw codedError(TypeError, "ERR_INVALID_ARG_TYPE",
+        'The "options.signal" property must be an instance of AbortSignal.' + received(signal));
+    }
+    return signal;
+  }
+`
+
 // extrasJS is the four of them.
 const extrasJS = `(function (host) {
   "use strict";
+` + abortErrorJS + `
 
   // --- querystring ----------------------------------------------------------
 
@@ -173,24 +221,6 @@ const extrasJS = `(function (host) {
   // same checks made, with node's errors.
   const paths = host.paths;
   const windowsPaths = host.windows === true;
-
-  function codedError(Ctor, code, message) {
-    const e = new Ctor(message);
-    e.code = code;
-    return e;
-  }
-
-  function received(v) {
-    if (v === null || v === undefined) return " Received " + v;
-    if (typeof v === "function") return " Received function " + (v.name || "<anonymous>");
-    if (typeof v === "object") {
-      if (v.constructor && v.constructor.name) return " Received an instance of " + v.constructor.name;
-      return " Received " + String(v);
-    }
-    let shown = typeof v === "string" ? "'" + v + "'" : typeof v === "bigint" ? v + "n" : String(v);
-    if (shown.length > 28) shown = shown.slice(0, 25) + "...";
-    return " Received type " + typeof v + " (" + shown + ")";
-  }
 
   // quoted is a string as an error shows the value it refused: quoted, its
   // backslashes, quotes and line breaks escaped.
@@ -343,31 +373,45 @@ const extrasJS = `(function (host) {
   const timersPromises = {
     setTimeout(ms, value, options = {}) {
       return new Promise((resolve, reject) => {
-        const id = setTimeout(() => resolve(value), ms);
-        watch(options.signal, id, reject, clearTimeout);
+        const signal = signalOf(options);
+        if (signal?.aborted) throw abortErrorOf(signal);
+        const abort = () => {
+          clearTimeout(id);
+          reject(abortErrorOf(signal));
+        };
+        const id = setTimeout(() => {
+          signal?.removeEventListener("abort", abort);
+          resolve(value);
+        }, ms);
+        signal?.addEventListener("abort", abort, {once: true});
       });
     },
     setImmediate(value, options = {}) {
       return timersPromises.setTimeout(0, value, options);
     },
     // An interval as something to iterate, which is the only shape an interval
-    // has that an await can use.
+    // has that an await can use. An abort ends it with an AbortError, once the
+    // ticks there were have been given.
     async *setInterval(ms, value, options = {}) {
+      const signal = signalOf(options);
+      if (signal?.aborted) throw abortErrorOf(signal);
       let waiting = null;
       let ticks = 0;
-      const id = setInterval(() => {
-        ticks++;
+      const wake = () => {
         if (waiting) { const w = waiting; waiting = null; w(); }
-      }, ms);
+      };
+      const id = setInterval(() => { ticks++; wake(); }, ms);
+      const abort = () => { clearInterval(id); wake(); };
       try {
-        for (;;) {
-          if (options.signal && options.signal.aborted) return;
+        signal?.addEventListener("abort", abort, {once: true});
+        while (!signal?.aborted) {
           if (ticks === 0) await new Promise((resolve) => { waiting = resolve; });
-          ticks--;
-          yield value;
+          for (; ticks > 0; ticks--) yield value;
         }
+        throw abortErrorOf(signal);
       } finally {
         clearInterval(id);
+        signal?.removeEventListener("abort", abort);
       }
     },
     scheduler: {
@@ -376,21 +420,6 @@ const extrasJS = `(function (host) {
     },
   };
   timersPromises.default = timersPromises;
-
-  function watch(signal, id, reject, cancel) {
-    if (!signal) return;
-    if (signal.aborted) {
-      cancel(id);
-      reject(signal.reason || new Error("This operation was aborted"));
-      return;
-    }
-    if (typeof signal.addEventListener === "function") {
-      signal.addEventListener("abort", () => {
-        cancel(id);
-        reject(signal.reason || new Error("This operation was aborted"));
-      }, {once: true});
-    }
-  }
 
   return {querystring, string_decoder, url, timers, timersPromises};
 })`

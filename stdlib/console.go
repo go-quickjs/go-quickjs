@@ -185,6 +185,12 @@ const consoleJS = `(function (host) {
         const stack = v.stack;
         return typeof stack === "string" && stack !== "" ? stack : String(v);
       }
+      // Its class first, as an Error's stack has it first, and its name.
+      case "DOMException":
+        if (Error.isError(v) && typeof v.stack === "string" && v.stack.startsWith(v.name)) {
+          return "DOMException [" + v.name + "]" + v.stack.slice(v.name.length);
+        }
+        break;
       case "Date": return isNaN(v.getTime()) ? "Invalid Date" : v.toISOString();
       case "RegExp": return String(v);
       case "String": return "[String: " + quote(String(v)) + "]";

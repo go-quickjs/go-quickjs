@@ -1,0 +1,156 @@
+0, reason: number 0, kept true, abort,true,true,true on
+0, throwIfAborted throws it: true
+0, AbortSignal.abort: true number 0
+0, setTimeout: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: number 0
+0, setImmediate: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: number 0
+0, scheduler.wait: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: number 0
+0, setInterval: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: number 0
+0, once: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: number 0
+0, once, of a target: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: number 0
+0, fetch: ! number 0
+0, fetch of a request: ! number 0
+0, pipeTo: ! number 0
+before: false, undefined, gives undefined
+none, reason: DOMException AbortError 20 "This operation was aborted" true no cause, kept true, abort,true,true,true on
+none, throwIfAborted throws it: true
+none, AbortSignal.abort: true DOMException AbortError 20 "This operation was aborted" true no cause
+none, setTimeout: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+none, setImmediate: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+none, scheduler.wait: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+none, setInterval: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+none, once: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+none, once, of a target: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+none, fetch: ! DOMException AbortError 20 "This operation was aborted" true no cause
+none, fetch of a request: ! DOMException AbortError 20 "This operation was aborted" true no cause
+none, pipeTo: ! DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, reason: DOMException AbortError 20 "This operation was aborted" true no cause, kept true, abort,true,true,true on
+undefined, throwIfAborted throws it: true
+undefined, AbortSignal.abort: true DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, setTimeout: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, setImmediate: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, scheduler.wait: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, setInterval: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, once: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, once, of a target: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, fetch: ! DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, fetch of a request: ! DOMException AbortError 20 "This operation was aborted" true no cause
+undefined, pipeTo: ! DOMException AbortError 20 "This operation was aborted" true no cause
+null, reason: null, kept true, abort,true,true,true on
+null, throwIfAborted throws it: true
+null, AbortSignal.abort: true null
+null, setTimeout: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: null
+null, setImmediate: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: null
+null, scheduler.wait: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: null
+null, setInterval: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: null
+null, once: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: null
+null, once, of a target: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: null
+null, fetch: ! null
+null, fetch of a request: ! null
+null, pipeTo: ! null
+"", reason: string "", kept true, abort,true,true,true on
+"", throwIfAborted throws it: true
+"", AbortSignal.abort: true string ""
+"", setTimeout: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string ""
+"", setImmediate: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string ""
+"", scheduler.wait: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string ""
+"", setInterval: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string ""
+"", once: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string ""
+"", once, of a target: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string ""
+"", fetch: ! string ""
+"", fetch of a request: ! string ""
+"", pipeTo: ! string ""
+error, reason: RangeError RangeError  "mine" false no cause, kept true, abort,true,true,true on
+error, throwIfAborted throws it: true
+error, AbortSignal.abort: true RangeError RangeError  "mine" false no cause
+error, setTimeout: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: RangeError RangeError  "mine" false no cause
+error, setImmediate: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: RangeError RangeError  "mine" false no cause
+error, scheduler.wait: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: RangeError RangeError  "mine" false no cause
+error, setInterval: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: RangeError RangeError  "mine" false no cause
+error, once: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: RangeError RangeError  "mine" false no cause
+error, once, of a target: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: RangeError RangeError  "mine" false no cause
+error, fetch: ! RangeError RangeError  "mine" false no cause
+error, fetch of a request: ! RangeError RangeError  "mine" false no cause
+error, pipeTo: ! RangeError RangeError  "mine" false no cause
+text, reason: string "why", kept true, abort,true,true,true on
+text, throwIfAborted throws it: true
+text, AbortSignal.abort: true string "why"
+text, setTimeout: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string "why"
+text, setImmediate: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string "why"
+text, scheduler.wait: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string "why"
+text, setInterval: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string "why"
+text, once: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string "why"
+text, once, of a target: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: string "why"
+text, fetch: ! string "why"
+text, fetch of a request: ! string "why"
+text, pipeTo: ! string "why"
+fetch rejects with the reason itself: true
+printed: AbortError: This operation was aborted
+a sink's signal: true DOMException AbortError 20 "This operation was aborted" true no cause
+a sink's signal: true string "why"
+setInterval, aborted in its loop: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause after 14
+setInterval, aborted and never begun: {"value":3,"done":true}
+once: [1,2], listeners 0 0
+once, an error: ! RangeError RangeError  "mine" false no cause, listeners 0 0
+once, aborted: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException AbortError 20 "This operation was aborted" true no cause, listeners 0 0
+once of error: [5], listeners 0 0
+once of a target: x
+setTimeout, the signal null: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received null" false no cause
+setTimeout, the options null: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received null" false no cause
+setImmediate, the signal null: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received null" false no cause
+setImmediate, the options null: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received null" false no cause
+setInterval, the signal null: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received null" false no cause
+setInterval, the options null: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received null" false no cause
+once, the signal null: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received null" false no cause
+once, the options null: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received null" false no cause
+setTimeout, the signal 1: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type number (1)" false no cause
+setTimeout, the options 1: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type number (1)" false no cause
+setImmediate, the signal 1: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type number (1)" false no cause
+setImmediate, the options 1: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type number (1)" false no cause
+setInterval, the signal 1: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type number (1)" false no cause
+setInterval, the options 1: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type number (1)" false no cause
+once, the signal 1: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type number (1)" false no cause
+once, the options 1: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type number (1)" false no cause
+setTimeout, the signal "x": ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type string ('x')" false no cause
+setTimeout, the options "x": ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type string ('x')" false no cause
+setImmediate, the signal "x": ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type string ('x')" false no cause
+setImmediate, the options "x": ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type string ('x')" false no cause
+setInterval, the signal "x": ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type string ('x')" false no cause
+setInterval, the options "x": ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type string ('x')" false no cause
+once, the signal "x": ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type string ('x')" false no cause
+once, the options "x": ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received type string ('x')" false no cause
+setTimeout, the signal {}: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received an instance of Object" false no cause
+setImmediate, the signal {}: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received an instance of Object" false no cause
+setInterval, the signal {}: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received an instance of Object" false no cause
+once, the signal {}: ! TypeError TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received an instance of Object" false no cause
+fetch, the signal 1: ! TypeError TypeErro
+fetch, the signal x: ! TypeError TypeErro
+a null signal over a request's: ! TypeError TypeError  "fetch failed"
+timeout, before: false undefined
+timeout: true DOMException TimeoutError 23 "The operation was aborted due to timeout" true no cause abort,true
+timeout, a wait: ! AbortError AbortError ABORT_ERR "The operation was aborted" false cause: DOMException TimeoutError 23 "The operation was aborted due to timeout" true no cause
+timeout, a pipe: ! DOMException TimeoutError 23 "The operation was aborted due to timeout" true no cause
+timeout of undefined: TypeError ERR_INVALID_ARG_TYPE
+timeout of null: TypeError ERR_INVALID_ARG_TYPE
+timeout of 5: TypeError ERR_INVALID_ARG_TYPE
+timeout of -1: RangeError ERR_OUT_OF_RANGE
+timeout of 1.5: RangeError ERR_OUT_OF_RANGE
+timeout of NaN: RangeError ERR_OUT_OF_RANGE
+timeout of Infinity: RangeError ERR_OUT_OF_RANGE
+timeout of 4294967296: RangeError ERR_OUT_OF_RANGE
+any, before: false undefined true
+any: true DOMException AbortError 20 "This operation was aborted" true no cause, its source's true, b, and any is aborted: true, any true true, a
+any, one aborted already: string "x"
+any of none: false
+any of a set: number 3
+any of any: true null, events 1
+any with a timeout: DOMException TimeoutError 23 "The operation was aborted due to timeout" true no cause
+any, a fetch: ! string "stop"
+any of undefined: TypeError ERR_INVALID_ARG_TYPE
+any of null: TypeError ERR_INVALID_ARG_TYPE
+any of 1: TypeError ERR_INVALID_ARG_TYPE
+any of "ab": TypeError ERR_INVALID_ARG_TYPE
+any of {}: TypeError ERR_INVALID_ARG_TYPE
+any of [1]: TypeError ERR_INVALID_ARG_TYPE
+any of [null]: TypeError ERR_INVALID_ARG_TYPE
+any of [{}]: TypeError ERR_INVALID_ARG_TYPE
+abort inside its event: string "outer"

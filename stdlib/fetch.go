@@ -651,7 +651,12 @@ const fetchJS = `(function (host) {
       super(body, headers);
       this.url = url;
       this.method = toText(init.method || (from ? from.method : "GET")).toUpperCase();
-      this.signal = init.signal || (from ? from.signal : undefined);
+      // null, given over a request's own signal, is none.
+      const signal = init.signal === undefined && from ? from.signal : init.signal;
+      if (signal !== undefined && signal !== null && typeof signal.addEventListener !== "function") {
+        throw new TypeError('RequestInit: Expected signal ("' + String(signal) + '") to be an instance of AbortSignal.');
+      }
+      this.signal = signal === null ? undefined : signal;
       this.redirect = init.redirect || "follow";
       this.credentials = init.credentials || "same-origin";
       this.mode = init.mode || "cors";
@@ -841,52 +846,71 @@ const fetchJS = `(function (host) {
     const request = input instanceof Request && init === undefined
       ? input : new Request(input, init);
     const signal = request.signal;
-    if (signal && signal.aborted) {
-      throw signal.reason || new Error("This operation was aborted");
+    if (signal && signal.aborted) throw signal.reason;
+
+    // An abort races the request: whichever settles first is the answer. It
+    // stops the request wherever that has got to, and fails a body that is
+    // still arriving. Nothing listens for it once the request is over.
+    let cancel = () => {}, arriving = null, stop = () => {};
+    const aborted = signal ? new Promise((_, reject) => {
+      const abort = () => {
+        const {reason} = signal;
+        reject(reason);
+        if (arriving) arriving.error(reason ?? new DOMException("The operation was aborted.", "AbortError"));
+        cancel();
+      };
+      signal.addEventListener("abort", abort, {once: true});
+      stop = () => signal.removeEventListener("abort", abort);
+    }) : null;
+    const orAborted = (p) => aborted ? Promise.race([p, aborted]) : p;
+
+    let raw;
+    try {
+      // A request body that is still arriving is gathered first: what goes out
+      // is one request, and its length is part of it.
+      const body = request._stream && request._bytes === undefined
+        ? await orAborted(request._consume()) : request._bytes;
+
+      // A request that fails -- refused, unreachable, cut off -- rejects with a
+      // TypeError, as the standard has it, and as Node words it: "fetch
+      // failed", with what went wrong as its cause.
+      raw = await orAborted(host.send({
+        method: request.method,
+        url: request.url,
+        headers: [...request.headers._list],
+        body,
+      }, (how) => { cancel = how; }).catch((cause) => { throw new TypeError("fetch failed", {cause}); }));
+    } catch (e) {
+      stop();
+      throw e;
     }
-
-    // A request body that is still arriving is gathered first: what goes out
-    // is one request, and its length is part of it.
-    const body = request._stream && request._bytes === undefined
-      ? await request._consume() : request._bytes;
-
-    // A request that fails -- refused, unreachable, cut off -- rejects with a
-    // TypeError, as the standard has it, and as Node words it: "fetch
-    // failed", with what went wrong as its cause.
-    const sent = host.send({
-      method: request.method,
-      url: request.url,
-      headers: [...request.headers._list],
-      body,
-    }, (cancel) => {
-      if (signal) signal.addEventListener("abort", cancel, {once: true});
-    }).catch((cause) => { throw new TypeError("fetch failed", {cause}); });
-
-    // An abort races the request: whichever settles first is the answer.
-    const raw = signal
-      ? await Promise.race([sent, new Promise((_, reject) => {
-          signal.addEventListener("abort", () => {
-            reject(signal.reason || new Error("This operation was aborted"));
-          }, {once: true});
-        })])
-      : await sent;
 
     // A body still on the connection is read through a stream, a chunk at a
     // time; one that arrived whole is already bytes.
-    const incoming = typeof raw.read === "function"
-      ? new ReadableStream({
-          async pull(controller) {
-            // A body cut off part way is a TypeError too, which Node calls
-            // "terminated".
-            const chunk = await raw.read().catch((cause) => {
-              throw new TypeError("terminated", {cause});
-            });
-            if (chunk === null || chunk === undefined) controller.close();
-            else controller.enqueue(chunk);
-          },
-          cancel() { raw.cancel(); },
-        })
-      : raw.body;
+    let incoming = raw.body;
+    if (typeof raw.read === "function") {
+      incoming = new ReadableStream({
+        start(controller) { arriving = controller; },
+        async pull(controller) {
+          // A body cut off part way is a TypeError too, which Node calls
+          // "terminated".
+          const chunk = await raw.read().catch((cause) => {
+            stop();
+            throw new TypeError("terminated", {cause});
+          });
+          if (signal && signal.aborted) return;
+          if (chunk === null || chunk === undefined) {
+            stop();
+            controller.close();
+          } else {
+            controller.enqueue(chunk);
+          }
+        },
+        cancel() { stop(); raw.cancel(); },
+      });
+    } else {
+      stop();
+    }
 
     const response = new Response(incoming, {
       status: raw.status,

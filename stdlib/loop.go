@@ -262,8 +262,9 @@ func (l *Loop) Run(ctx context.Context) error {
 
 		// Nothing is ready, so the loop waits for whichever comes first: work
 		// from another goroutine, the next timer, or the context ending.
-		if _, ok := l.timers.next(); !ok && !l.Pending() && !l.rt.Busy() {
-			// No timers, no host work, nothing queued: the program is over.
+		if len(l.timers.byID) == 0 && !l.Pending() && !l.rt.Busy() {
+			// No timer but idle ones, no host work, nothing queued: the
+			// program is over.
 			return nil
 		}
 		if _, err := l.wait(ctx, nil); err != nil {
@@ -388,6 +389,40 @@ var ErrLoopClosed = errors.New("stdlib: the event loop has stopped")
 // The timer queue
 // ---------------------------------------------------------------------------
 
+// timerKind says how a timer runs.
+type timerKind int
+
+const (
+	timerOnce timerKind = iota
+	timerRepeats
+	// timerIdle is a timer that runs once and does not keep Run running.
+	timerIdle
+)
+
+// arm has the loop call fn with args in delayMS milliseconds.
+func (l *Loop) arm(fn quickjs.Value, delayMS float64, kind timerKind, args []any) int64 {
+	if !(delayMS >= 0) || delayMS > maxTimeoutMS {
+		// A negative or missing delay means as soon as possible, which is
+		// what a browser does with it; so does one past what the web's
+		// 32-bit timeout and node's TIMEOUT_MAX hold, which both run at
+		// once. Infinity made a Duration is implementation-defined: on
+		// arm64 such a timer never fired.
+		delayMS = 0
+	}
+	d := time.Duration(delayMS * float64(time.Millisecond))
+	l.nextID++
+	// The callback runs in the async context that armed it, as node's
+	// does: an AsyncLocalStorage's store survives a setTimeout.
+	t := &timer{id: l.nextID, idle: kind == timerIdle, at: time.Now().Add(d), fn: fn, args: args, actx: l.rt.AsyncContext()}
+	if kind == timerRepeats {
+		// An interval of nothing would spin; the web clamps it to a
+		// millisecond and so does this.
+		t.repeat = max(d, time.Millisecond)
+	}
+	l.timers.add(t)
+	return t.id
+}
+
 // timer is one armed callback.
 type timer struct {
 	id     int64
@@ -400,6 +435,8 @@ type timer struct {
 	actx  quickjs.Value
 	index int
 	dead  bool
+	// idle is set for a timer that does not keep the loop running.
+	idle bool
 }
 
 // timerQueue keeps the armed timers in the order they are due.
@@ -407,16 +444,21 @@ type timer struct {
 // A cancelled timer is marked rather than removed, because a script cancels by
 // an identifier it was given and the queue is a heap: marking costs nothing and
 // the entry falls out when its turn comes.
+//
+// byID has those that keep the loop running, which are all but the idle ones:
+// no script has an idle timer's identifier.
 type timerQueue struct {
 	entries []*timer
 	byID    map[int64]*timer
 }
 
 func (q *timerQueue) add(t *timer) {
-	if q.byID == nil {
-		q.byID = make(map[int64]*timer)
+	if !t.idle {
+		if q.byID == nil {
+			q.byID = make(map[int64]*timer)
+		}
+		q.byID[t.id] = t
 	}
-	q.byID[t.id] = t
 	heap.Push((*timerHeap)(q), t)
 }
 

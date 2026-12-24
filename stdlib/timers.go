@@ -1,8 +1,6 @@
 package stdlib
 
 import (
-	"time"
-
 	quickjs "github.com/go-quickjs/go-quickjs"
 )
 
@@ -20,46 +18,23 @@ import (
 const maxTimeoutMS = 1<<31 - 1
 
 func Timers(rt *quickjs.Runtime, loop *Loop) error {
-	arm := func(fn quickjs.Value, delayMS float64, repeat bool, args []any) (float64, error) {
-		if !fn.IsFunction() {
-			return 0, rt.Throw(rt.NewError("TypeError",
-				"the first argument must be a function"))
-		}
-		if !(delayMS >= 0) || delayMS > maxTimeoutMS {
-			// A negative or missing delay means as soon as possible, which is
-			// what a browser does with it; so does one past what the web's
-			// 32-bit timeout and node's TIMEOUT_MAX hold, which both run at
-			// once. Infinity made a Duration is implementation-defined: on
-			// arm64 such a timer never fired.
-			delayMS = 0
-		}
-		d := time.Duration(delayMS * float64(time.Millisecond))
-		loop.nextID++
-		// The callback runs in the async context that armed it, as node's
-		// does: an AsyncLocalStorage's store survives a setTimeout.
-		t := &timer{id: loop.nextID, at: time.Now().Add(d), fn: fn, args: args, actx: rt.AsyncContext()}
-		if repeat {
-			// An interval of nothing would spin; the web clamps it to a
-			// millisecond and so does this.
-			t.repeat = max(d, time.Millisecond)
-		}
-		loop.timers.add(t)
-		return float64(t.id), nil
-	}
-
-	set := func(name string, repeat bool) error {
+	set := func(name string, kind timerKind) error {
 		return rt.Set(name, func(r *quickjs.Runtime, fn quickjs.Value, delay quickjs.Value, rest ...quickjs.Value) (float64, error) {
+			if !fn.IsFunction() {
+				return 0, rt.Throw(rt.NewError("TypeError",
+					"the first argument must be a function"))
+			}
 			args := make([]any, len(rest))
 			for i, v := range rest {
 				args[i] = v
 			}
-			return arm(fn, delay.Float(), repeat, args)
+			return float64(loop.arm(fn, delay.Float(), kind, args)), nil
 		})
 	}
-	if err := set("setTimeout", false); err != nil {
+	if err := set("setTimeout", timerOnce); err != nil {
 		return err
 	}
-	if err := set("setInterval", true); err != nil {
+	if err := set("setInterval", timerRepeats); err != nil {
 		return err
 	}
 
