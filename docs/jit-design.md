@@ -1837,6 +1837,26 @@ What the work found that the architecture above does not yet place.
     does not touch it. A closure's realm is fixed when it is made, and
     the same code in another realm is another closure with a number of
     its own.
+- **Functions' states displacing each other at a full budget.** Open.
+  What the JIT learns of a function is made at its first sample
+  (`regLearnedOf`), in room `makeRoom` makes for it. Once the budget is
+  full of code too young to drop, what it may reclaim is the states of
+  functions with no code and the lowerings compiles leave, the least
+  recently made first: a new state takes the room of the state made just
+  before it, whose function runs again, makes a new state and takes the
+  next one's. The runtime churns through its functions' states, each
+  losing what it learned, and every look lists all the cache holds to
+  find the one or two victims made since the last. Web Tooling's tools in
+  one process under a 2 MiB budget (`WithMemoryLimit` of 16 MiB gives the
+  JIT 2) reclaim 114,000 to 149,000 victims in 39,000 to 54,000 listings
+  of 130 to 150 entries each: in one such run `makeRoom` is 6.3% of the
+  instructions, its listing 4.8%, against 10.4% for the compiles; under
+  8 MiB, 30,000 to 33,000 reclaimed, `makeRoom` 1.4%. With the clocks held, as in the vm tests, a
+  run of `TestJITBindingCopies`' deopt case makes 210,000 states for
+  2,400 functions and lets 208,000 go. The question to answer first:
+  whether a new state should displace one of the same age at all, or
+  stay unmade, its function run as it is, until something has aged, as
+  young code is never dropped for another function's.
 
 ## The stages
 
