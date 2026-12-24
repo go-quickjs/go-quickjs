@@ -544,9 +544,15 @@ jobs:
           # production does, the walk checked by the frame records alone.
           # Their code also asks, after each call it made, whether what it
           # depends on has broken meanwhile (QJS_TEST_BROKENCHECKS): a run
-          # that then goes on in it fails its test.
+          # that then goes on in it fails its test. On Linux, amd64 and
+          # arm64, they check the entry words of all the cached code at each
+          # of the cache's looks (QJS_TEST_WORDCHECKS); every other run of
+          # these tests, here and in the other jobs, at one look in 16: these
+          # two jobs are the only ones that look always.
+          words=
+          if [ "$RUNNER_OS" = Linux ]; then words="QJS_TEST_WORDCHECKS=1"; fi
           bash .github/lanes.sh \
-            "the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
+            "the VM's tests under stress" "$stress $words QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
             "test262 under stress, then the spec scripts" "
           $stress go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
           go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'

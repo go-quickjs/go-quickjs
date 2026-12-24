@@ -280,8 +280,9 @@ var jitBoundsCheck func(*Runtime)
 // code's state (jitBridgeEnters), as the runtime's turn ends, a compile
 // in the background is installed and the cache is looked at: an event
 // that changed the state and left the word as it was fails every test
-// that reaches it.
-var jitBridgeWordsCheck func(*jitState)
+// that reaches it. look says the cache is looked at (flush), which a loop
+// asks for at every poll.
+var jitBridgeWordsCheck func(s *jitState, look bool)
 
 // jitBridgeStackCheck, which the package's tests set
 // (jit_bridgestack_check_test.go) and production code leaves nil, checks

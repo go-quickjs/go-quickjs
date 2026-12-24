@@ -327,6 +327,9 @@ type jitTestConfig struct {
 	// an unwinding checks each of its levels once and the whole walk at
 	// its start (jitState's walkLevel): the tests' measure of its work.
 	walkVisits int
+	// wordLooks counts the cache's looks (flush) at which the entry words'
+	// check was asked for (jitBridgeWordsCheck).
+	wordLooks int
 	// topCheck, if set, is called as native code calls Go (jitHostCall),
 	// with the calling level's context: to check that its frame ends at
 	// the stack's top, where the handlers find its core: the package's
@@ -2934,7 +2937,7 @@ func (s *jitState) flushNow() uint64 {
 // its host (jitReturned).
 func (s *jitState) flush() {
 	if jitBridgeWordsCheck != nil {
-		defer jitBridgeWordsCheck(s)
+		defer jitBridgeWordsCheck(s, true)
 	}
 	if g := jitGCEpoch.Load(); g != s.flushGC {
 		// A collection ended since the last look: the megamorphic cache

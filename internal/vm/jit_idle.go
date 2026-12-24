@@ -39,7 +39,7 @@ func jitReturned(r *Runtime) {
 	s.jitBridgeClean()
 	r.jitEntriesClean()
 	if jitBridgeWordsCheck != nil {
-		jitBridgeWordsCheck(s)
+		jitBridgeWordsCheck(s, false)
 	}
 	if jitBoundsCheck != nil {
 		jitBoundsCheck(r)

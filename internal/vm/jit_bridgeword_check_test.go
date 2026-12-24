@@ -2,18 +2,45 @@
 
 package vm
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
+
+// jitWordLooksAll and jitWordLooksEach are the looks of a runtime's cache
+// the entry words are checked at (jitBridgeWordsCheck): checked at each, a
+// check of every code held had been a twentieth of the JIT stress job's time.
+const (
+	jitWordLooksAll  = 256
+	jitWordLooksEach = 16
+)
+
+// jitWordChecksLane is QJS_TEST_WORDCHECKS=1, read once: the entry words are
+// checked at every look. CI's JIT stress jobs on Linux, amd64 and arm64, set
+// it (.github/workflows/ci.yml), and nothing else of CI's: without them no
+// run looks always.
+var jitWordChecksLane = os.Getenv("QJS_TEST_WORDCHECKS") == "1"
 
 // Every test of the package runs with the entry words checked
 // (jitBridgeWordsCheck): each code the cache holds has the word its state
 // makes (jitBridgeEnters, the predicate setBridgeWord sets it by), and
 // each it has parked none. A word an event left stale -- the bridge
 // entering code invalidated, judged slow or let go of, or declining code
-// it may enter -- panics where it is found.
+// it may enter -- panics where it is found: as a turn ends and as code
+// compiled in the background is installed, always, and at the cache's looks,
+// which a loop under stress makes at every poll, at a runtime's first
+// jitWordLooksAll and one in jitWordLooksEach after, or at every one
+// (jitWordChecksLane).
 func init() {
-	jitBridgeWordsCheck = func(s *jitState) {
+	jitBridgeWordsCheck = func(s *jitState, look bool) {
 		if s == nil {
 			return
+		}
+		if look && !jitWordChecksLane && s.rt != nil {
+			n := &s.rt.jitTest.wordLooks
+			if *n++; *n > jitWordLooksAll && *n%jitWordLooksEach != 0 {
+				return
+			}
 		}
 		check := func(e *jitRegEntry, where string) {
 			want := uintptr(0)

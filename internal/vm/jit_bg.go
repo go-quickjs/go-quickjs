@@ -694,7 +694,7 @@ func (s *jitState) jitRegAbandonJobs() {
 // the code, as jitRegHot gives it, where it has none meanwhile.
 func (r *Runtime) jitRegInstall(j *jitRegJob) {
 	if jitBridgeWordsCheck != nil {
-		defer jitBridgeWordsCheck(r.jit)
+		defer jitBridgeWordsCheck(r.jit, false)
 	}
 	s := r.jit
 	// Ended with no more than the budget held, whatever came of it: a look
