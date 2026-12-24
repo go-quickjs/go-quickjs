@@ -158,6 +158,45 @@ func TestWorkspaceBytesCountsEveryArena(t *testing.T) {
 	}
 }
 
+// A generator's call at a site that met several functions is laid once for
+// each, every one a call of its own state with the records decided once for
+// them all: each state, and each of the calls laid after them, keeps its
+// whole lists.
+func TestFinishCallsSharedLists(t *testing.T) {
+	t.Parallel()
+	cs := &callScratch{}
+	for i := range 12 {
+		cs.records = append(cs.records, abi.CallRecord{Slot: int32(i)})
+		cs.callees = append(cs.callees, uintptr(100+i))
+		cs.goArgs = append(cs.goArgs, abi.GoCallArg{Word: uint64(i)})
+	}
+	c := &core{cs: cs}
+	ranges := [][2]int{{0, 5}, {5, 9}, {5, 9}, {5, 9}, {9, 12}, {12, 12}, {0, 5}}
+	for _, r := range ranges {
+		c.calls = append(c.calls, &abi.CallState{Records: cs.records[r[0]:r[1]:r[1]], Callees: cs.callees[r[0]:r[1]:r[1]]})
+		c.goCalls = append(c.goCalls, &abi.GoCallState{Args: cs.goArgs[r[0]:r[1]:r[1]]})
+	}
+	c.finishCalls()
+	for i, r := range ranges {
+		n := r[1] - r[0]
+		st, gst := c.calls[i], c.goCalls[i]
+		if len(st.Records) != n || len(st.Callees) != n || len(gst.Args) != n {
+			t.Fatalf("call %d keeps %d records, %d callees and %d arguments, want %d of each", i, len(st.Records), len(st.Callees), len(gst.Args), n)
+		}
+		for k := range n {
+			if at := r[0] + k; st.Records[k].Slot != int32(at) || st.Callees[k] != uintptr(100+at) || gst.Args[k].Word != uint64(at) {
+				t.Errorf("call %d: element %d is %d, %d, %d, want %d's", i, k, st.Records[k].Slot, st.Callees[k], gst.Args[k].Word, at)
+			}
+		}
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("a list past its room was cut")
+		}
+	}()
+	ownList(make([]uintptr, 1), cs.callees[:2])
+}
+
 // The lists of a compile's calls' states are the code's own, an empty one
 // nil: none is a slice of the workspace's buffers, which go back to it for
 // the next compile, so the code keeps none of them alive. A call with no

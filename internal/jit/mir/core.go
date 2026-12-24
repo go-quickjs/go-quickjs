@@ -8375,47 +8375,53 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 }
 
 // finishCalls gives the code's calls' records, window callees and Go-call
-// argument lists arrays of their own, as long as all they hold: they are
-// built in the workspace, as a call's state's address is in the code but
-// not its slices'.
+// argument lists arrays of their own, as long as all the calls hold: they
+// are built in the workspace, as a call's state's address is in the code but
+// not its slices'. The calls' own lists are counted, not the workspace's: a
+// generator's call is laid once for each function its site met, each a call
+// of its own state with the records decided once for them all.
 func (c *core) finishCalls() {
-	// Each list of the code's own, one array of each kind for all; an
-	// empty one nil, which would otherwise keep the workspace's buffer
-	// it was sliced from alive with the code.
-	var records []abi.CallRecord
-	var callees []uintptr
-	if len(c.cs.records) > 0 {
-		records = make([]abi.CallRecord, len(c.cs.records))
-	}
-	if len(c.cs.callees) > 0 {
-		callees = make([]uintptr, len(c.cs.callees))
-	}
+	nrec, ncallee, narg := 0, 0, 0
 	for _, st := range c.calls {
-		if len(st.Records) == 0 {
-			st.Records = nil
-		} else {
-			n := copy(records, st.Records)
-			st.Records, records = records[:n:n], records[n:]
-		}
-		if len(st.Callees) == 0 {
-			st.Callees = nil
-		} else {
-			n := copy(callees, st.Callees)
-			st.Callees, callees = callees[:n:n], callees[n:]
-		}
-	}
-	var args []abi.GoCallArg
-	if len(c.cs.goArgs) > 0 {
-		args = make([]abi.GoCallArg, len(c.cs.goArgs))
+		nrec += len(st.Records)
+		ncallee += len(st.Callees)
 	}
 	for _, st := range c.goCalls {
-		if len(st.Args) == 0 {
-			st.Args = nil
-		} else {
-			n := copy(args, st.Args)
-			st.Args, args = args[:n:n], args[n:]
-		}
+		narg += len(st.Args)
 	}
+	records, callees, args := listRoom[abi.CallRecord](nrec), listRoom[uintptr](ncallee), listRoom[abi.GoCallArg](narg)
+	for _, st := range c.calls {
+		st.Records, records = ownList(records, st.Records)
+		st.Callees, callees = ownList(callees, st.Callees)
+	}
+	for _, st := range c.goCalls {
+		st.Args, args = ownList(args, st.Args)
+	}
+}
+
+// listRoom is an array for n elements, nil for none.
+func listRoom[T any](n int) []T {
+	if n == 0 {
+		return nil
+	}
+	return make([]T, n)
+}
+
+// ownList copies list to the start of room, and returns the copy and the
+// room past it: nil for an empty list, which would otherwise keep the
+// workspace's buffer it was sliced from alive with the code. It panics where
+// the room is too short, for Go would write a frame from a cut list as from
+// a whole one, the registers past the cut left as they were.
+func ownList[T any](room, list []T) (own, rest []T) {
+	n := len(list)
+	if n == 0 {
+		return nil, room
+	}
+	if n > len(room) {
+		panic("mir: a call's list past the room counted for it")
+	}
+	copy(room, list)
+	return room[:n:n], room[n:]
 }
 
 // goState describes a call of Go, op, with Go's result to keep cell keep
