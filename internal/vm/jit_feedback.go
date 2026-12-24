@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"math"
 	"math/bits"
 	"slices"
@@ -900,14 +901,35 @@ func (f *jitRegFeedback) callsItself(rpc int) bool {
 			q.callTargets(&t, rpc, w, int(w.X()), op == bytecode.RCallMW)
 		}
 	}
-	for _, x := range jitTargets(fb.e) {
-		// Its function's, by the template's address, which the closure
-		// has whether it lives or not (jitWeakClosure).
-		if int(x.pc) == rpc && x.cl.fn == uintptr(unsafe.Pointer(fb.fn)) {
-			return true
+	// What the learning holds past what was looked at before: a compile's
+	// questions append to its lists, and write an entry anew only as another
+	// closure's of the same function (jitLearnedByCode). Searched whole for
+	// each call, the lists had cost a function of 1,200 calls 1,200 times
+	// their length.
+	for i, list := range [2][]jitInline{fb.e.nativeCalls, fb.e.inlines} {
+		for k := min(fb.selfSeen[i], len(list)); k < len(list); k++ {
+			// Its function's, by the template's address, which the closure
+			// has whether it lives or not (jitWeakClosure).
+			if x := &list[k]; x.cl.fn == uintptr(unsafe.Pointer(fb.fn)) && x.pc >= 0 && int(x.pc) < len(f.rc.Code) {
+				if fb.self == nil {
+					fb.self = make([]bool, len(f.rc.Code))
+				}
+				fb.self[x.pc] = true
+			}
+		}
+		fb.selfSeen[i] = len(list)
+	}
+	itself := fb.self != nil && fb.self[rpc]
+	if verifyWindows {
+		held := false
+		for _, x := range jitTargets(fb.e) {
+			held = held || int(x.pc) == rpc && x.cl.fn == uintptr(unsafe.Pointer(fb.fn))
+		}
+		if held != itself {
+			panic(fmt.Sprintf("vm: the call at register pc %d calls its own function: %v by the learning, %v as noted", rpc, held, itself))
 		}
 	}
-	return false
+	return itself
 }
 
 // targetsFound reports whether a question of the compile has found the

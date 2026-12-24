@@ -2136,7 +2136,12 @@ type jitFeedback struct {
 	// what it finds to the learning: Resumed finds a call's before it
 	// answers after it.
 	found []bool
-	r     *Runtime
+	// self marks, by register pc, the calls that call the function itself,
+	// nil where none does, of the first selfSeen of the learning's native
+	// calls and its inlined ones (callsItself).
+	self     []bool
+	selfSeen [2]int
+	r        *Runtime
 	// live is siteOf's source, the heap as it is, of the cache alone (its
 	// f always nil): a field, so that siteFrom is given a pointer to it
 	// and no copy is made on the heap for each question.

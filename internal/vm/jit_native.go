@@ -1382,7 +1382,7 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	// the compile's marks of the calls whose targets it found.
 	e.keep = rf.fb.keep()
 	e.keep.detachScratch()
-	e.keep.cl, e.keep.fn, e.keep.prog, e.keep.regSeen, e.keep.regCallees, e.keep.found = nil, nil, nil, nil, nil, nil
+	e.keep.cl, e.keep.fn, e.keep.prog, e.keep.regSeen, e.keep.regCallees, e.keep.found, e.keep.self = nil, nil, nil, nil, nil, nil, nil
 	e.keep.plainLinks = jitRegPlainLinks(f, e.keep.links)
 	// Its code calls through its links from now on, until it is closed
 	// (regClose).
