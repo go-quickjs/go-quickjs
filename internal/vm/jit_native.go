@@ -254,6 +254,12 @@ type jitRegEntry struct {
 	// using its code (regCalled, regLevelsOf); 0 where none has
 	// (jitRegCloseRetired). Past the fields the handlers read.
 	usedAtTop int
+	// pins is how many runs have the code pinned (jitState's goPinned),
+	// retiredAt its place in regRetired, from 1, retiredWait what its
+	// closing waits for there and waitAt its place in the list of that
+	// (regDue, regUsed). Past the fields the handlers read.
+	pins, retiredAt, waitAt int32
+	retiredWait             retiredWait
 	// peeled are the headers, register pcs, of the function's own loops
 	// whose copy the code kept (ssa.Func's Peeled): where a call of Go left
 	// only for a compile due inside one, Go going on there learns no entry
@@ -2145,14 +2151,16 @@ func (s *jitState) regClose(e *jitRegEntry) {
 	if !e.dropped || e.code == nil {
 		return
 	}
-	if len(s.goPinned) != 0 && slices.Contains(s.goPinned, e.code) || s.regInUse(e) {
+	if e.pins != 0 || s.regInUse(e) {
 		// In use: kept where a level running it finds it (jitRegLevelAt)
 		// -- a native call of it under way, which a call of Go from its
 		// level returned to (jitRegPinLevel), say -- and closed once the
 		// last use is done (jitRegCloseRetired).
-		if !slices.Contains(s.regRetired, e) {
+		if e.retiredAt == 0 {
 			e.usedAtTop = 0
 			s.regRetired = append(s.regRetired, e)
+			e.retiredAt = int32(len(s.regRetired))
+			s.regRetiredDue(e)
 		}
 		return
 	}
@@ -2177,10 +2185,51 @@ func (s *jitState) regCloseUnused(e *jitRegEntry) {
 	e.setBridgeWord()
 	// No context names it now: none runs the code (regInUse).
 	s.regSelfFree(e)
-	if len(s.regRetired) != 0 {
-		if i := slices.Index(s.regRetired, e); i >= 0 {
-			s.regRetired = slices.Delete(s.regRetired, i, i+1)
+	if i := e.retiredAt; i != 0 {
+		// Its place goes to the last, and the list its closing waits on
+		// lets go of it, whose realm it holds.
+		last := len(s.regRetired) - 1
+		s.regRetired[i-1] = s.regRetired[last]
+		s.regRetired[i-1].retiredAt = i
+		s.regRetired[last] = nil
+		s.regRetired = s.regRetired[:last]
+		switch at := e.waitAt; {
+		case e.retiredWait == retiredDue && int(at) < len(s.regDue) && s.regDue[at] == e:
+			s.regDue[at] = nil
+			for n := len(s.regDue); n != 0 && s.regDue[n-1] == nil; n-- {
+				s.regDue = s.regDue[:n-1]
+			}
+		case e.retiredWait == retiredUsed:
+			s.regUsed[at].e = nil
+			for n := len(s.regUsed); n != 0 && s.regUsed[n-1].e == nil; n-- {
+				s.regUsed = s.regUsed[:n-1]
+			}
 		}
+		e.retiredAt, e.retiredWait = 0, retiredHeld
+	}
+}
+
+// retiredWait is what the closing of a retired entry (regRetired) waits for.
+type retiredWait uint8
+
+const (
+	// retiredHeld is an entry a run has pinned, which its unpinning
+	// (jitGoUnpin) makes due; or one not retired.
+	retiredHeld retiredWait = iota
+	// retiredDue is one on regDue, looked at at the next jitRegCloseRetired.
+	retiredDue
+	// retiredUsed is one on regUsed, due once fewer runs are under way.
+	retiredUsed
+)
+
+// regRetiredDue has the next jitRegCloseRetired look at e, retired.
+func (s *jitState) regRetiredDue(e *jitRegEntry) {
+	if e.retiredWait == retiredUsed {
+		s.regUsed[e.waitAt].e = nil
+	}
+	if e.retiredWait != retiredDue {
+		e.retiredWait, e.waitAt = retiredDue, int32(len(s.regDue))
+		s.regDue = append(s.regDue, e)
 	}
 }
 
@@ -2201,14 +2250,15 @@ func (r *Runtime) jitRegPinLevel(root int, e *jitRegEntry) {
 		run.pinned, run.pinnedAt, run.pinGen = true, len(s.goPinned), s.pinGen
 	} else if e.pinnedGen == run.pinGen {
 		return
-	} else if slices.Contains(s.goPinned[run.pinnedAt:], e.code) {
+	} else if e.pins != 0 && slices.Contains(s.goPinned[run.pinnedAt:], e) {
 		// Pinned by this run already, its stamp since a nested run's: the
 		// list holds each code once, whatever runs pin it in turn.
 		e.pinnedGen = run.pinGen
 		return
 	}
 	e.pinnedGen = run.pinGen
-	s.goPinned = append(s.goPinned, e.code)
+	s.goPinned = append(s.goPinned, e)
+	e.pins++
 	if h := r.jitTest.pinsCheck; h != nil {
 		h(r)
 	}
@@ -2235,37 +2285,65 @@ func (r *Runtime) jitRegLevelKept(root int, e *jitRegEntry) bool {
 	return uint(root) < uint(len(runs)) && runs[root].pinned && e.pinnedGen == runs[root].pinGen && !e.dropped
 }
 
-// jitRegCloseRetired closes the entries dropped while their code was
-// pinned (regRetired) that no run pins any longer, nor uses (regInUse).
-// What their counts say is asked first. The native calls a walk finds
-// using an entry's code (regCalled, regLevelsOf) are calls under a run,
-// and a walk that finds one notes how many runs are under way
-// (usedAtTop): the entry is walked for again only once fewer are, a run
-// it was found among having ended. Walked for at the end of every run
-// that had pinned code, every entry once, Web Tooling's esprima, which
-// keeps a few entries retired while an outer run uses them, spent 9% of
-// its time there.
+// jitRegCloseRetired closes the entries dropped while their code was in use
+// (regRetired) that no run pins any longer, nor uses (regInUse). It looks at
+// those that may have come free alone (regDue), so that what it does goes by
+// the entries that wait on it and not by all that are retired: one a run has
+// pinned is due once the run unpins it (jitGoUnpin), and one a run is in, or
+// a walk finds a native call using (regCalled, regLevelsOf), a call under a
+// run, once fewer runs are under way (usedAtTop, regUsed) -- a run it was
+// found among has ended. Only an entry held by a call of Go or a compile
+// under way, or by a run whose native code has left for Go, stays due, of
+// which there are as many as those. Looked at at each run's or call's end,
+// each searched for in the list of the pins, a loop of native code that had
+// called some thousands of functions, compiled again meanwhile, spent most
+// of its time here.
 func (s *jitState) jitRegCloseRetired() {
-	for i := len(s.regRetired) - 1; i >= 0; i-- {
-		if i >= len(s.regRetired) {
-			continue
+	for n := len(s.regUsed); n != 0 && s.regUsed[n-1].top > s.ctxTop; n-- {
+		// Those found used under more runs than there are now, which are
+		// the last: each was put there with as many runs under way as any
+		// before it or more.
+		e := s.regUsed[n-1].e
+		s.regUsed[n-1].e = nil
+		s.regUsed = s.regUsed[:n-1]
+		if e != nil {
+			e.retiredWait = retiredHeld
+			s.regRetiredDue(e)
 		}
-		e := s.regRetired[i]
-		if !e.dropped || e.code == nil {
-			s.regClose(e)
-			continue
-		}
-		if e.runs != 0 || e.busy != 0 || e.levels != 0 || s.regPendingJobs[e.key] != nil ||
-			len(s.goPinned) != 0 && slices.Contains(s.goPinned, e.code) ||
-			e.usedAtTop != 0 && s.ctxTop >= e.usedAtTop {
-			continue
-		}
-		if s.regLevelsOf(e) != 0 || s.regCalled(e) {
-			e.usedAtTop = s.ctxTop
-			continue
-		}
-		s.regCloseUnused(e)
 	}
+	if len(s.regDue) == 0 {
+		return
+	}
+	// Closing one may retire others, which are due next time.
+	due := s.regDue
+	s.regDue, s.regDueSpare = s.regDueSpare[:0], nil
+	for i, e := range due {
+		due[i] = nil
+		if e == nil || e.retiredAt == 0 {
+			// Closed meanwhile.
+			continue
+		}
+		s.regRetiredLooks++
+		e.retiredWait = retiredHeld
+		switch {
+		case e.pins != 0:
+		case e.busy != 0 || e.levels != 0 || e.runs != 0 && s.ctxTop == 0 || s.regPendingJobs[e.key] != nil:
+			s.regRetiredDue(e)
+		case e.runs != 0 || s.regLevelsOf(e) != 0 || s.regCalled(e):
+			e.usedAtTop, e.retiredWait, e.waitAt = s.ctxTop, retiredUsed, int32(len(s.regUsed))
+			s.regUsed = append(s.regUsed, retiredUse{e, s.ctxTop})
+		default:
+			s.regCloseUnused(e)
+		}
+	}
+	s.regDueSpare = due[:0]
+}
+
+// retiredUse is an entry of regUsed: a retired entry a walk found a native
+// call using with top runs under way.
+type retiredUse struct {
+	e   *jitRegEntry
+	top int
 }
 
 // dropRegCode drops every entry of the register code's cache, as the

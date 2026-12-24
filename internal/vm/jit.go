@@ -1967,7 +1967,7 @@ type jitState struct {
 	// one or closes them (jitCalleeFrame).
 	calleeOpen  [][]*upvalue
 	calleeFrame frame
-	goPinned    []*jit.SSACode
+	goPinned    []*jitRegEntry
 	retired     []jitRetired
 	// regRuns are the register frames native code made from register
 	// code runs on, by context (jitRegStretch), which its calls of Go
@@ -2578,6 +2578,14 @@ type jitState struct {
 	// buildersFull is the length of builders at which jitAppend next looks
 	// for the frozen ones to let go of, or 0 for its least.
 	buildersFull int
+	// regDue are the retired entries (regRetired) jitRegCloseRetired looks
+	// at next, and regUsed those a walk found used, with the runs under way
+	// then, fewest first; regDueSpare is the room regDue's last look
+	// leaves, and regRetiredLooks counts the entries looked at. Past the
+	// fields the handlers read.
+	regDue, regDueSpare []*jitRegEntry
+	regUsed             []retiredUse
+	regRetiredLooks     uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

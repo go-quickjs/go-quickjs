@@ -3153,7 +3153,13 @@ func (r *Runtime) jitGoUnpin(idx int) {
 	s := r.jit
 	s.goRuns[idx].pinned = false
 	s.goRuns[idx].pinGen = 0
-	clear(s.goPinned[s.goRuns[idx].pinnedAt:])
+	for i := s.goRuns[idx].pinnedAt; i < len(s.goPinned); i++ {
+		e := s.goPinned[i]
+		s.goPinned[i] = nil
+		if e.pins--; e.pins == 0 && e.retiredAt != 0 {
+			s.regRetiredDue(e)
+		}
+	}
 	s.goPinned = s.goPinned[:s.goRuns[idx].pinnedAt]
 	if h := r.jitTest.pinsCheck; h != nil {
 		h(r)
@@ -3219,18 +3225,19 @@ const (
 	jitLazyMade
 )
 
-// jitRetired is code compiled again or dropped while a call of Go was
-// suspended in it, with what it holds (closeSSA).
+// jitRetired is code compiled again or dropped while a call of Go that put
+// native levels off was under way, with what it holds (closeSSA).
 type jitRetired struct {
 	code *jit.SSACode
 	keep any
 }
 
-// closeSSA closes code, unless a call of Go is suspended in it, which
-// returns there: then code and keep, what it holds -- the shapes it
-// compares, the objects and pools it reads -- stay until none is.
+// closeSSA closes code, which no run has pinned (regClose), unless a call
+// of Go that put native levels off, or a callee jitIn runs, is under way,
+// which may return there: then code and keep, what it holds -- the shapes
+// it compares, the objects and pools it reads -- stay until none is.
 func (s *jitState) closeSSA(code *jit.SSACode, keep any) error {
-	if code != nil && (len(s.lazy) != 0 || s.jitInL != 0 || slices.Contains(s.goPinned, code)) {
+	if code != nil && (len(s.lazy) != 0 || s.jitInL != 0) {
 		if len(s.lazy) != 0 {
 			s.lazyHeld++
 		}
@@ -3894,7 +3901,8 @@ func (r *Runtime) jitStringAbsent(s *String, n float64) bool {
 	return p.proto() == nil || jitElemAbsent(p.proto(), n)
 }
 
-// jitCloseRetired closes the retired code no call of Go is suspended in.
+// jitCloseRetired closes the retired code, where no call of Go is suspended
+// in any.
 func (r *Runtime) jitCloseRetired() {
 	s := r.jit
 	if len(s.lazy) != 0 || s.jitInL != 0 {
@@ -3903,16 +3911,11 @@ func (r *Runtime) jitCloseRetired() {
 		// (jitInMakeFrames): until they go on, none is closed.
 		return
 	}
-	kept := s.retired[:0]
 	for _, x := range s.retired {
-		if slices.Contains(s.goPinned, x.code) {
-			kept = append(kept, x)
-			continue
-		}
 		x.code.Close()
 	}
-	clear(s.retired[len(kept):])
-	s.retired = kept
+	clear(s.retired)
+	s.retired = s.retired[:0]
 }
 
 // jitConcatAdd is native code's + (ssa.GoAdd) of two strings, or of a

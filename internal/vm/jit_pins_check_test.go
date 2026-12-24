@@ -5,8 +5,6 @@ package vm
 import (
 	"fmt"
 	"testing"
-
-	"github.com/go-quickjs/go-quickjs/internal/jit"
 )
 
 // jitPinsCheck checks the pins Go holds for the runs it entered
@@ -58,7 +56,7 @@ func TestJITPinsCheck(t *testing.T) {
 	s := r.jitState()
 	saved, savedPins := s.goRuns, s.goPinned
 	defer func() { s.goRuns, s.goPinned = saved, savedPins }()
-	s.goPinned = make([]*jit.SSACode, 3)
+	s.goPinned = make([]*jitRegEntry, 3)
 	for _, c := range []struct {
 		marks []int
 		ok    bool

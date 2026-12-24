@@ -9152,7 +9152,7 @@ func TestJITSSAGoCallsFromNativeCalleesCallBack(t *testing.T) {
 				// call of it is under way (regCalled), as jitRegLearnedDue
 				// has it.
 				e := jitPortRegEntry(rt, cl)
-				if e == nil || e.code == nil || !slices.Contains(rt.jit.goPinned, e.code) {
+				if e == nil || e.code == nil || !slices.Contains(rt.jit.goPinned, e) {
 					return Str(NewString("")), nil
 				}
 				rt.jitRegReopt(cl, e)
@@ -9641,7 +9641,7 @@ func TestJITSSAGoCallPinsALevelsNewCode(t *testing.T) {
 					return Str(NewString("")), nil
 				}
 				code := e.code
-				pinned := slices.Contains(rt.jit.goPinned, code)
+				pinned := slices.Contains(rt.jit.goPinned, e)
 				rt.jitRegReopt(cl, e)
 				if !rt.jit.regCalled(e) {
 					rt.jitRegReoptimize(cl, cl.reg, e, -1)
