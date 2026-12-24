@@ -843,8 +843,8 @@ func rsAdd(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	if w.X()&bytecode.RAddAppend != 0 {
 		// An append to an upvalue: R[B] the string the binding alone
 		// holds, grown in place where it can be (strAppend).
+		st.stringSeen(pc, regs[w.B()], regs[w.C()])
 		v, err := strAppendOp[struct{}](st.r, regs[w.B()], regs[w.C()])
-		st.stringSeen(pc, v)
 		return st.put(regs, w, v, err)
 	}
 	var v Value

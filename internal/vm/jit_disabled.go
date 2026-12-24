@@ -120,7 +120,7 @@ func (*Runtime) regColdWrapJIT(*closure, *regCode, *regKept, bytecode.RInstr, *O
 }
 
 func (st *regState) addMark(pc int, a, b Value, big bool) (Value, error) { return st.r.add(a, b) }
-func (*regState) stringMark(int, Value)                                  {}
+func (*regState) stringMark(int, Value, Value)                           {}
 func (st *regState) addImmMark(pc int, op bytecode.Op, a Value, imm int32) (Value, error) {
 	return st.r.regBinImm(op, a, imm)
 }

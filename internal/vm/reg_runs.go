@@ -15,20 +15,20 @@ import (
 // (docs/register-interpreter.md, "The loop").
 
 // The slow paths' additions -- add's and add_i32's, add_imm's and
-// add_imm_i32's, add_prop's -- mark, with the JIT on, a result that is a
-// string, or add_prop's addition of a string (regStringAddOf), for its
-// first compile; stringSeen marks an append's result (an error's is
-// undefined). Each slow path tests jitOn inline, before any call, so that
-// a runtime without the JIT -- in a build with it, too -- pays a
+// add_imm_i32's, add_prop's -- mark, with the JIT on, an addition of a
+// string (regStringAddOf), for its first compile; stringSeen marks an
+// append's. Each slow path tests jitOn inline, before any call, so that a
+// runtime without the JIT -- in a build with it, too -- pays a
 // predictable branch and makes the call it made before there were marks,
 // and only one that runs the JIT calls the marking form out of line
 // (addMark, addImmMark, addPropMark, stringMark, jit_elem.go's, and a
-// build without the JIT's stubs), which makes that call too. The test is written at each slow path, not in a function of its
-// own: one that made either call would be too large to inline. In a build
-// without the JIT the test is false and nothing else is left.
-func (st *regState) stringSeen(pc int, v Value) {
+// build without the JIT's stubs), which makes that call too. The test is
+// written at each slow path, not in a function of its own: one that made
+// either call would be too large to inline. In a build without the JIT the
+// test is false and nothing else is left.
+func (st *regState) stringSeen(pc int, a, b Value) {
 	if st.r.jitOn() {
-		st.stringMark(pc, v)
+		st.stringMark(pc, a, b)
 	}
 }
 

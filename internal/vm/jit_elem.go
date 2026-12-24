@@ -1075,36 +1075,36 @@ func jitKeyedStoreAt(code *jitPropCode, rpc int, define bool, src jitPropSrc, fb
 // additions' marking forms (reg_runs.go's stringSeen), which they call
 // where the JIT runs: here, with the JIT's files, so that none lies among
 // the interpreter's code in a build with the JIT. addMark is a + b,
-// marked: a string's result, and, if big, a BigInt's (regBigOf), add's;
-// add_i32's marks no BigInt, which its | 0 throws for.
+// marked: of a string, and, if big, a BigInt's result (regBigOf), add's;
+// add_i32's marks no BigInt, which its | 0 throws for. Each marks by its
+// operands, as an exit learns the site (jitRegStringAddSeen), not by the
+// result: an object's may be a string -- a Date's always is -- and says
+// nothing of the values the site meets after it, which, marked, would be
+// Go's to add, two numbers too.
 //
 //go:noinline
 func (st *regState) addMark(pc int, a, b Value, big bool) (Value, error) {
+	st.stringMark(pc, a, b)
 	v, err := st.r.add(a, b)
-	if err == nil {
-		if v.IsString() {
-			regStringAddOf(st.c, pc)
-		} else if big && v.IsBigInt() {
-			st.r.regBigOf(st.c, pc, a, b, v)
-		}
+	if err == nil && big && v.IsBigInt() {
+		st.r.regBigOf(st.c, pc, a, b, v)
 	}
 	return v, err
 }
 
 //go:noinline
-func (st *regState) stringMark(pc int, v Value) {
-	if v.IsString() {
+func (st *regState) stringMark(pc int, a, b Value) {
+	if a.IsString() || b.IsString() {
 		regStringAddOf(st.c, pc)
 	}
 }
 
 //go:noinline
 func (st *regState) addImmMark(pc int, op bytecode.Op, a Value, imm int32) (Value, error) {
-	v, err := st.r.regBinImm(op, a, imm)
-	if err == nil && v.IsString() {
+	if a.IsString() {
 		regStringAddOf(st.c, pc)
 	}
-	return v, err
+	return st.r.regBinImm(op, a, imm)
 }
 
 //go:noinline

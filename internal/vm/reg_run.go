@@ -137,7 +137,7 @@ type regCode struct {
 	// marking is an optimization of a call's, not another body. In the
 	// padding after initNew, so that regCode keeps its size.
 	callIn bool
-	// stringAdds marks additions that produced strings in a runtime
+	// stringAdds marks additions that met a string in a runtime
 	// running the JIT. Shared code keeps only atomic speculation hints.
 	stringAdds atomic.Pointer[[]atomic.Uint32]
 }

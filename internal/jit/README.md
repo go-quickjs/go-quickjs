@@ -718,9 +718,11 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   pc, `jitRegLower`): the read made by its cell (ir's `Reference`), the
   addition Go's (`StringAdd`), the additions of an element read of strings
   too (`stringConcats`), but those reached where typeof has said the
-  element is a number (`numberPast`), which add numbers. The interpreter's slow paths also mark string
-  results of `add`, `add_imm` and their int32 forms, before the first
-  compile (`regCode.stringAdds`). They gate the feedback call with
+  element is a number (`numberPast`), which add numbers. The interpreter's
+  slow paths also mark the additions of a string of `add`, `add_imm` and
+  their int32 forms, before the first compile (`regCode.stringAdds`): by an
+  operand, not by a string an object's conversion made, which says nothing
+  of the site's other values. They gate the feedback call with
   `jitOn`, which inlines to false in a build without the JIT. The marks
   are atomic and shared by runtimes running the same code. `jitRegLower`
   takes them into the hints before lowering, including an inlined callee.

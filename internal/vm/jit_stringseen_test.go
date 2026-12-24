@@ -74,6 +74,146 @@ function f(a,b,n){let s;for(let i=0;i<n;i++)s=`+tc.expr+`;return s}`)
 	}
 }
 
+// An addition is marked a string's for a string it met, not for one an
+// object's conversion gave it: in the interpreter and where Go makes it for
+// native code, before and after the object's method has answered. The mark
+// is the code's, for every runtime that runs it, and makes the addition Go's
+// for its numbers too.
+func TestJITStringAddsOfObjects(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, body string
+			op         bytecode.ROp
+			append     bool
+		}{
+			{"add", "s=a+b", bytecode.RAdd, false},
+			{"add, the object second", "s=b+a", bytecode.RAdd, false},
+			{"add, two objects", "s=a+a", bytecode.RAdd, false},
+			{"add constant", "s=a+1", bytecode.RAddI, false},
+			{"add int32", "s=(a+b)|0", bytecode.RAddI32, false},
+			{"add constant int32", "s=(a+1)|0", bytecode.RAddII32, false},
+			{"append", "u=b;u+=a;s=u", bytecode.RAdd, true},
+		} {
+			for _, met := range []struct{ name, value string }{
+				{"date", "new Date(3)"}, {"toString", "{toString(){return '4'}}"}, {"valueOf", "{valueOf(){return '4'}}"},
+				{"toPrimitive", "{[Symbol.toPrimitive](){return '4'}}"}, {"string", "'4'"},
+				// A method that ends in Go, which goes on with the addition.
+				{"tail call", "{toString(){'use strict';return four()}}"},
+			} {
+				for _, inlined := range []bool{false, true} {
+					t.Run(fmt.Sprintf("native=%v/%s/%s/inlined=%v", native, tc.name, met.name, inlined), func(t *testing.T) {
+						t.Parallel()
+						nativeForTest(t, native)
+						add := `const f=(()=>{let u=0;return function(a,b,n){let s=0;for(let i=0;i<n;i++){` + tc.body + `}return s}})(),add=f`
+						if inlined {
+							add = `const add=(()=>{let u=0;return function(a,b){let s;` + tc.body + `;return s}})();
+function f(a,b,n){let s=0;for(let i=0;i<n;i++)s=add(a,b);return s}`
+						}
+						r, run := jitTierRuntimeForTest(t, 100, "function four(){return '4'}\nconst met="+met.value+";\n"+add)
+						fn, err := r.Run(compileForTest(t, "add"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						cl := fn.Object().fn().closure
+						marked := func() bool {
+							t.Helper()
+							found, got := false, false
+							marks := cl.reg.stringAdds.Load()
+							for pc, w := range cl.reg.rc.Code {
+								if w.Op() == tc.op && (w.Op() == bytecode.RAdd && w.X()&bytecode.RAddAppend != 0) == tc.append {
+									found = true
+									got = got || marks != nil && (*marks)[pc>>5].Load()&(uint32(1)<<(pc&31)) != 0
+								}
+							}
+							if !found {
+								t.Fatalf("no %s in the function", tc.op)
+							}
+							return got
+						}
+						for range 3 {
+							run("f(met,5,20)")
+						}
+						if met.name == "string" {
+							if !marked() {
+								t.Error("the interpreter did not mark a string's addition")
+							}
+							return
+						}
+						if marked() {
+							t.Error("the interpreter marked an object's addition a string's")
+						}
+						for range 2 {
+							run("f(7,3,4000)")
+						}
+						for range 3 {
+							run("f(met,5,200)")
+						}
+						if marked() {
+							t.Error("native code's calls marked an object's addition a string's")
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// The marks are the register code's, shared by the runtimes that run it: an
+// object one runtime's addition met does not make Go add another's numbers,
+// which never met it.
+func TestJITStringAddsOfObjectsSharedCode(t *testing.T) {
+	t.Parallel()
+	const n = 4000
+	for _, native := range []bool{false, true} {
+		for _, met := range []string{"5", "new Date(3)"} {
+			t.Run(fmt.Sprintf("native=%v/%s", native, met), func(t *testing.T) {
+				t.Parallel()
+				nativeForTest(t, native)
+				calls := 0
+				jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
+				prog := compileForTest(t, `function f(a,b,n){let s=0;for(let i=0;i<n;i++)s=a+b;return s} f`)
+				call := func(r *Runtime, fn, a Value, n int32) string {
+					v, err := r.Call(fn, Undefined, []Value{a, Int32(3), Int32(n)})
+					return regNativeShow(r, v, err)
+				}
+				load := func() (*Runtime, Value) {
+					r := jitRuntimeForTest(t, Config{JIT: true})
+					r.jitCallThreshold, r.jitICThreshold = 100, 100
+					fn, err := r.Run(prog)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return r, fn
+				}
+				first, fn1 := load()
+				v, err := first.Run(compileForTest(t, met))
+				if err != nil {
+					t.Fatal(err)
+				}
+				call(first, fn1, v, 20)
+				r, fn := load()
+				if r == first || fn.Object().fn().closure.reg != fn1.Object().fn().closure.reg {
+					t.Fatal("the runtimes do not share the register code")
+				}
+				call(r, fn, Int32(7), n)
+				calls = 0
+				made, _, left := r.JITCompareCounts()
+				if got := call(r, fn, Int32(7), n); got != "10" {
+					t.Fatalf("got %s, want 10", got)
+				}
+				if calls == 0 {
+					t.Error("the interpreter ran the numbers")
+				}
+				madeNow, _, leftNow := r.JITCompareCounts()
+				if calls += int(madeNow - made + leftNow - left); calls > n/20 {
+					t.Errorf("%d calls in %d turns of two numbers", calls, n)
+				}
+			})
+		}
+	}
+}
+
 func TestJITStringAddsSharedCode(t *testing.T) {
 	prog := compileForTest(t, `
 function f(a,b,n){let s;for(let i=0;i<n;i++)s=a+b;return s}
