@@ -2006,3 +2006,33 @@ Paths are relative to this repository; `go-intl:` paths are in
   here as anywhere; `Buffer.from` of a typed array or an array is a copy in
   Node too.
 - **Status:** open, since v0.1.0.
+
+### KI-111 The streams accept, and show, what the standard's do not
+- **Where:** `stdlib/streams.go`. Found with the web platform's own tests of
+  streams, of which Node passes all but one of those run.
+- **Effect:** none for a program that gives a stream what the standard asks
+  for. Otherwise:
+  - a source, sink, transformer or strategy of the wrong type is taken as if
+    it were not there: a null source, a member that is no function, a `type`
+    no stream has, a size that is no function; `getReader` takes any mode but
+    `"byob"`, and that one throws, since there is no reader into a buffer of
+    the caller's;
+  - `ReadableStream.from` takes a string, waits for no promise in an array or
+    a synchronous iterable but gives it as the chunk, calls `next` once before
+    the first read, and does not refuse an iterator, a result or an answer of
+    `return` that is no object;
+  - `CountQueuingStrategy` and `ByteLengthQueuingStrategy` keep a
+    `highWaterMark` as given, not as a number, need no argument, and make a
+    `size` of their own, without a name, for each instance;
+  - an asynchronous iterator's prototype is not of the standard's shape, and
+    its `next()` followed by `return()` asks the source once where the
+    standard asks twice (see KI-109);
+  - the members kept for the library's own use, whose names begin with `_`,
+    are seen on a controller's prototype, and a TransformStream's `readable`
+    and `writable` are its own properties;
+  - a program that replaces `Promise.prototype.then`, `getReader` or `call`
+    sees the library use them, and `pipeThrough` takes an object made with
+    the prototype of a ReadableStream for one.
+- **Repro:** `new ReadableStream(null)` makes a stream; the standard's
+  constructor throws a TypeError.
+- **Status:** open.

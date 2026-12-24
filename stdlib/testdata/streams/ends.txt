@@ -1,0 +1,46 @@
+tee, the source fails while no branch reads: ! Error boo, ! Error boo, [1,false], [1,false]
+tee, pull throws: ["a",false], ["b",false], ["a",false], ! Error boo, ! Error boo
+tee, one is cancelled: waits, undefined, waits
+tee, one is cancelled, then the source ends: undefined, [null,true], undefined
+tee, one is cancelled, then the source fails: undefined, ! Error boo, ! Error boo
+tee, both are cancelled, and the source's cancel ends: undefined, undefined, [1,2]
+tee, both are cancelled, and the source's cancel throws: ! Error boo, ! Error boo, [1,2]
+tee, both are cancelled, and the source's cancel waits: waits, waits, [1,2]
+size calls close: [null,true], undefined
+a transform's size calls terminate: undefined, [null,true], ! TypeError
+size calls error: ! Error boo, ! Error boo
+a transform's size calls error: undefined, ! Error boo, ! Error boo
+size fails the stream, then throws: throws Error first
+what is left of 1e-16 and 1: true
+cancel, then error: undefined, ! Error boo
+cancel, then terminate: undefined, ! TypeError
+abort, then cancel: undefined, undefined, ! Error abort
+ready of a full stream that fails: ! Error boo, true
+ready of a full stream let go of: ! TypeError, ! TypeError, true
+ready of one with room let go of: undefined, ! TypeError, ! TypeError, false
+closed, let go of while the abort goes on: undefined, ! TypeError, true
+pipeTo's options, none throws: waits, "preventAbort preventCancel preventClose signal"
+pipeThrough's options, none throws: "preventAbort preventCancel preventClose signal"
+pipeTo's options, preventAbort throws: ! Error preventAbort, "preventAbort"
+pipeThrough's options, preventAbort throws: throws Error preventAbort
+pipeTo's options, preventCancel throws: ! Error preventCancel, "preventAbort preventCancel"
+pipeThrough's options, preventCancel throws: throws Error preventCancel
+pipeTo's options, preventClose throws: ! Error preventClose, "preventAbort preventCancel preventClose"
+pipeThrough's options, preventClose throws: throws Error preventClose
+pipeTo's options, signal throws: ! Error signal, "preventAbort preventCancel preventClose signal"
+pipeThrough's options, signal throws: throws Error signal
+pipeTo, the signal null: ! TypeError
+pipeThrough, the signal null: throws TypeError
+pipeTo, the signal 0: ! TypeError
+pipeThrough, the signal 0: throws TypeError
+pipeTo, the signal true: ! TypeError
+pipeThrough, the signal true: throws TypeError
+pipeTo, the signal "x": ! TypeError
+pipeThrough, the signal "x": throws TypeError
+pipeTo, the signal {}: ! TypeError
+pipeThrough, the signal {}: throws TypeError
+pipeThrough of a locked stream: throws TypeError
+pipeThrough to a locked one: throws TypeError
+pipeThrough to no stream: throws TypeError
+pipeThrough from no stream: throws TypeError
+pipeTo no stream: ! TypeError, false

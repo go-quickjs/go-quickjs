@@ -2098,6 +2098,13 @@ func TestStreamPipeWrites(t *testing.T) {
 	streamRows(t, "pipes")
 }
 
+// TestStreamEnds runs testdata/streams/ends.js: how a stream's failure, end and
+// cancel reach whoever waits for them. The answers in ends.txt are Node's.
+func TestStreamEnds(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "ends")
+}
+
 // A slow consumer holds a fast producer back, which is the point of a stream
 // rather than an array.
 func TestStreamsBackpressure(t *testing.T) {
