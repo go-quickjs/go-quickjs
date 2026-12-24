@@ -7912,7 +7912,7 @@ func (c *core) recordRoom(s *ssa.FrameState) {
 // callRecord is how call v records a slot of its state (callState): the
 // slot, its value x, and whether the call writes its number word (num) and
 // its pointer word (ref) -- what a description cannot find where the
-// caller's code keeps it.
+// caller's code keeps it, and with a pointer word always its number word.
 type callRecord struct {
 	slot int
 	x    *ssa.Value
@@ -8358,6 +8358,13 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 		}
 		rec.Ref = r.ref
 		if r.ref {
+			// The record's slot is one of the VM's stack, which the memory
+			// meter reads as a value while the callee runs (spillRefDisp):
+			// a pointer word is written with its number word, though the
+			// description finds the number word elsewhere, or the meter
+			// would follow the pointer by the kind of whatever the slot
+			// held before.
+			r.num = true
 			refs, refRecs = append(refs, r), append(refRecs, rec)
 		} else {
 			rest, restRecs = append(rest, r), append(restRecs, rec)

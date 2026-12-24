@@ -1660,6 +1660,9 @@ func (r *Runtime) checkInterruptPoll() error {
 // put a branch on nativeDrive's loop, which is layout-locked hot code,
 // for no measured gain.
 func (r *Runtime) checkInterruptNow() error {
+	if verifyWindows {
+		checkHalves(r, "a poll")
+	}
 	r.interruptCounter = interruptCheckInterval
 	if jitBuilt {
 		// The templates whose baseline budget the handlers spent (blDue),

@@ -336,6 +336,9 @@ func (r *Runtime) regSetMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool 
 // with the JIT, where native code entered there left it (jitRegLoop); the
 // fail tail's where the check or the code threw.
 func (r *Runtime) regBackEdge(st *regState, pc, target int) int {
+	if verifyWindows {
+		fillFree(r)
+	}
 	f, c := st.f, st.c
 	st.kept.pc = pc + 1
 	r.backEdges = backEdgeCheckInterval

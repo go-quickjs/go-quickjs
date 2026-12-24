@@ -28,6 +28,12 @@ func init() {
 			checkStackTop(st, w)
 			checkTailToInvariants(st, w)
 			checkTagWord(st)
+			if verifyWindows && st != nil && st.r != nil && st.native != nil {
+				// The native handlers left for it. Go's loop writes no slot
+				// by half, nor does it leave any to fill.
+				checkHalves(st.r, "an instruction Go runs")
+				fillFree(st.r)
+			}
 			switch w.Op() {
 			case bytecode.RIterNext:
 				checkForInAtoms(st, regs[w.B()], false)

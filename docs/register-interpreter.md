@@ -2009,7 +2009,7 @@ generated files' staleness tests.
 
 | | |
 |---|---|
-| `QJS_NONATIVE=1` | register code on the Go table on amd64 and arm64 |
+| `QJS_NONATIVE=1` | register code on the Go table on amd64 and arm64; `0` in a `quickjs_verify` build, on the native handlers there |
 | `QJS_REGREPORT` | at a runtime's close, the calls into and out of register code, by kind and by callee |
 | `QJS_REGTRACE` | print why a function has no register code |
 | `QJS_REGDUMP` | print each function's register code as it is made |

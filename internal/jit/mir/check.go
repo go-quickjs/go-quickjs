@@ -157,8 +157,8 @@ func (c *core) checkAllocation(iv []interval, rec []useRec, spillCount int) {
 // saves' slots and the keep cells: a ref record's among the ref records'
 // own, a number-only record's among theirs, so that no slot a spill, a
 // save or a number-only record writes the number word of holds a pointer
-// word a record left; and a call's records each in a slot of its own,
-// which its description names.
+// word a record left; a ref record written with its number word; and a
+// call's records each in a slot of its own, which its description names.
 func (c *core) checkRecordSlots() {
 	fail := func(format string, args ...any) {
 		panic(&AllocationError{fmt.Sprintf(format, args...)})
@@ -173,6 +173,8 @@ func (c *core) checkRecordSlots() {
 				fail("%v records in spill or save slot %d", v, at)
 			case at < first:
 				fail("%v records in keep cell %d", v, at-c.spills)
+			case r.ref && !r.num:
+				fail("%v records the pointer word of slot %d without its number word", v, r.slot)
 			case r.ref && at >= first+c.recRefs:
 				fail("%v has a ref record in slot %d, past the ref records' %d", v, at, c.recRefs)
 			case !r.ref && (at < first+c.recRefs || at >= first+c.recRefs+c.recNums):

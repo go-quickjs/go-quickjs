@@ -598,6 +598,14 @@ Tools (internal/cmd) set the process's defaults for their runs
 (`JITCodeHook`, `JITCompileRepeat`, `JITHoldClocks`, `mir.Timing`,
 `jit.LayoutSeed`).
 
+A `quickjs_verify` build runs register code on the Go table, where its
+checks of shapes are; with `QJS_NONATIVE=0` it runs the native handlers,
+for its checks of what native code writes (`checkHalves`).
+
+**Tests of many cases.** `QUICKJS_JIT_FULL=1` runs every case of the JIT's
+largest tests in every mode, which otherwise run each case in some
+(`jitFullTests`; `TestJITCallStateLive`).
+
 **Heavy tests.** No memory-heavy test (`heavy`) runs while a collector
 hold lasts, nor does one begin while a heavy test runs. How many heavy
 tests run at once, and the package's memory limit, come from the machine:

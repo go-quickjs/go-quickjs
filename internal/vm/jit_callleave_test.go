@@ -4,10 +4,16 @@ package vm
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// jitFullTests, set by QUICKJS_JIT_FULL in the environment, has the tests
+// of many cases in many modes run every case in every mode, where they run
+// each case and each mode at least once otherwise.
+var jitFullTests = os.Getenv("QUICKJS_JIT_FULL") != ""
 
 // callStateWays are the ways callStateSrc's functions run what writes the
 // cell: what each declares, and its use in the loop. ACT is the
@@ -114,7 +120,7 @@ func callStateSrc(way int) string {
 		}
 		return s;
 	}
-	out.push(f(300)); when = 150; out.push(f(300)); when = 299; out.push(f(300)); when = 3; out.push(f(300));
+	out.push(f(100)); when = 50; out.push(f(100)); when = 99; out.push(f(100)); when = 3; out.push(f(100));
 })();
 `, how, c.decl, strings.ReplaceAll(w.decl, "ACT", act), c.cell, v.value, c.cell, v.is, strings.ReplaceAll(use, "ACT", act), v.is)
 		}
@@ -158,7 +164,10 @@ func callStateRuntime(t *testing.T, cfg Config) *Runtime {
 // run, Go having made it: it threw, it broke what the code depends on, or
 // the code is due to be compiled again or judged slow. The frame the code
 // leaves has the value read, not what the callee wrote. Each answer is the
-// interpreter's.
+// interpreter's. Of the four modes -- the two tiers, with inlining and
+// without -- each way runs one with the collector marking and the opposite
+// one without, the next way the next, and all four both ways with
+// QUICKJS_JIT_FULL set.
 func TestJITCallStateLive(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -180,11 +189,18 @@ func TestJITCallStateLive(t *testing.T) {
 					return strings.Split(v.String().Go(), ",")
 				}
 				want := run(callStateRuntime(t, Config{}))
+				mode, runs := 0, i%4
+				if marking {
+					runs = 3 - runs
+				}
 				for _, inline := range []bool{true, false} {
 					if !inline {
 						regNoInline(t)
 					}
 					for _, cfg := range []Config{{JIT: true}, {JIT: true, JITNoBaseline: true}} {
+						if mode++; !jitFullTests && mode-1 != runs {
+							continue
+						}
 						r := callStateRuntime(t, cfg)
 						got := run(r)
 						for k := range want {

@@ -4714,11 +4714,29 @@ Each entry writes the core's two words and `Upvalues` and `Open`, and
 (`headerAt`), the slot holding the closure's pointer, so that it reads as a
 valid value to the memory meter and the stack's walks. The pointer words
 of the header's slots that hold none are cleared with the spill slots'
-(`clearSpillRefs`). A call in tail position leaves the closure in the
-context's `CallClosure` and its callee's tail entry makes its own header;
-a call whose callee Go runs (`enterExit`) makes none, Go finding the
-callee's closure through `EnterCallee`. The record never lies over the
-frame's values: every frame keeps its two slots.
+(`clearSpillRefs`). `Cells` is written with `CellsKept`, its slot's number
+word, in every code, the code that never reads `CellsKept` too. A call in
+tail position leaves the closure in the context's `CallClosure` and its
+callee's tail entry makes its own header; a call whose callee Go runs
+(`enterExit`) makes none, Go finding the callee's closure through
+`EnterCallee`. The record never lies over the frame's values: every frame
+keeps its two slots.
+
+**A slot is written whole.** Of a frame's slots, and of the window a call
+makes of its callee's, native code writes both words, or a number word that
+is no reference's beside a nil pointer word: never a pointer word alone,
+even where nothing of the code's or of a description's reads the number word
+from there. The memory meter walks every slot below the stack's top at a
+poll, with the frames of native callers among them, and follows a pointer
+word by the kind its number word gives; beside the kind of what the stack
+held there before, a string's pointer is read as an object. A build with
+`quickjs_verify` looks for it: it keeps the free stack past the top filled
+with a value no code makes (`fillFree`: where Go enters native code, at a
+call of Go whose operands are not past the top, at the interpreter's back
+edges), and at each poll and call of Go and where native code leaves a slot
+below the top holding one word of that value panics (`checkHalves`; `TestJITFrameSlotsWhole`,
+`TestJITFrameSlotsUnderALimit`). `checkRecordSlots` says it of the calls'
+records.
 
 An interval whose uses but frame states' are all behind the new interval's
 start, each in its own block, none past a call that saves the registers nor
@@ -5764,10 +5782,11 @@ slot a spill, a save or a number-only record writes the number word of
 holds a pointer word a record left (the allocation's check,
 `checkRecordSlots`). A record's slot is its call's alone while the call
 runs, and each call's records begin again at the first; a number-only
-record clears its slot's pointer word as it is stored. Sized inside the
-saves' loop and taking their free slots, the records had been decided
-twice, once for their slots and once for the description, two walks of
-every call's state. A ref record's slot keeps its
+record clears its slot's pointer word as it is stored, and a ref record
+stores its number word too, where the description finds that word
+elsewhere as well. Sized inside the saves' loop and taking their free
+slots, the records had been decided twice, once for their slots and once
+for the description, two walks of every call's state. A ref record's slot keeps its
 object until a later call's record or the frame's end replaces it, as
 the context's `RecordRef` words had until the run's end. Records are
 rare: a value a call's state needs is live across it, so saved, or found
@@ -6051,7 +6070,8 @@ callee's register 1 as the interpreter has it, and in its context's
 `constructor(...args) { super(...args) }`, register code that starts with
 `super_forward` (`jitRegForwardsSuper`) -- with the code of the class it
 extends, its prototype checked to be still that class (`Parent`), as V8
-skips a default derived constructor. A frame Go makes of such a level has
+skips a default derived constructor; the callee's register 0 is then the
+class extended, as its `Function` is. A frame Go makes of such a level has
 the class extended as its function and the class constructed as its
 `new.target`: the call's description names both (`abi.CallState`'s
 `Callees`, `CalleePair`), and a stack trace puts back the frame of the

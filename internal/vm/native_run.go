@@ -70,7 +70,7 @@ import (
 // environment, read once, leaves them to the Go table's loop, to compare
 // the two and as an escape hatch; a test chooses for each runtime
 // (testConfig). The quickjs_verify tag's shape checks are the Go
-// handlers' alone.
+// handlers' alone, whose build runs the native ones for QJS_NONATIVE=0.
 var regNativeDefault = os.Getenv("QJS_NONATIVE") == "" && !verifyShapes
 
 // regNativeBuilt is whether the build has native handlers.

@@ -3454,6 +3454,11 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// No inlined frames a stretch before left described and Go did not
 	// read, an error having ended it (abi.Context's ExitInlines).
 	ctx.ExitInlines = 0
+	if verifyWindows && resume == 0 {
+		// The frame's slots past its registers, which its code writes before
+		// it reads them where it does not go on.
+		fillFrom(r, max(r.stackTop, min(wb+e.p.Regs, len(r.stack))))
+	}
 	si := r.jitRegContextFor(ctx, idx, f, c, e, wb, resume)
 	// The run's own level's words, which Go's views of its native calls'
 	// levels give back to its context (jitTopViews).
@@ -3502,6 +3507,9 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 		// with its parameters alone, resumed here, has the registers of
 		// its frame of Go's.
 		r.stackTop, r.stackHigh, raised = end, max(r.stackHigh, end), end
+	}
+	if verifyWindows {
+		fillFree(r)
 	}
 	edges := r.backEdges - s.pollCredit
 	// The run calls of Go from its native callees' code are of
@@ -3575,6 +3583,9 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		left = r.jitInAnswered()
 	}
 	for err == nil {
+		if verifyWindows {
+			checkHalves(r, "an end of native code")
+		}
 		if run := &s.regRuns[idx]; run.given {
 			// Given to another function's code meanwhile (jitRegTailTo):
 			// the stretch is that code's from the call on.

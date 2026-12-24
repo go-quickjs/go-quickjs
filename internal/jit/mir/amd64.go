@@ -3653,8 +3653,8 @@ func (c *compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 		}
 		w := scratchA
 		switch {
-		case !r.num && (!r.ref || r.x.Shadow != nil):
-			// Its pointer word from its source, which needs no number word.
+		case !r.num:
+			// Nothing to write: the description finds both words.
 		case remat(r.x) && !c.held(r.x, v):
 			c.materialize(r.x, scratchA)
 		default:
@@ -4629,6 +4629,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 					c.movImm(tmp, uint64(t.Parent))
 					c.a.Store(calleeCtx, abi.OffFunction, tmp)
 					c.a.Store(locals, c.enc.RefOffset, tmp)
+					c.storeImm(locals, c.enc.NumOffset, c.enc.Object, tmp)
 				} else {
 					c.a.Store(calleeCtx, abi.OffFunction, top)
 				}
@@ -4639,6 +4640,7 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 				c.a.Store(locals, cs.vs+c.enc.NumOffset, tmp)
 				c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
 				if t.Parent != 0 {
+					c.a.Store(locals, c.enc.NumOffset, tmp)
 					c.storeImm(locals, c.enc.RefOffset, uint64(t.Parent), tmp)
 				}
 			}
@@ -7182,10 +7184,10 @@ func (c *compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
 	c.storeImm(scratchB, abi.OffPoolObjects, 0, scratchA)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelCells), scratchC)
-	if c.f.CellsKept {
-		// Fresh: nothing holds them yet.
-		c.storeImm(c.kvr(), c.hvo(abi.LevelCellsKept), 0, scratchA)
-	}
+	// Fresh: nothing holds them yet. Written in every code, those that
+	// never read it too: it is the slot's number word, by which the memory
+	// meter reads the pointer beside it.
+	c.storeImm(c.kvr(), c.hvo(abi.LevelCellsKept), 0, scratchA)
 	vs, n := c.enc.ValueSize, int32(len(site.Captures))
 	for k, x := range site.Captures {
 		at := 8*n + int32(k)*c.enc.UpvalueSize + c.enc.UpvalueClosed
@@ -7341,9 +7343,7 @@ func (c *compiler) cellsTakeMarking(site *ssa.CallSite, slow, empty amd64.Label)
 	c.a.Op(amd64.Add, scratchB, scratchA, true)
 	c.a.Load(scratchC, scratchB, abi.OffPoolObjects)
 	c.a.Store(c.kvr(), c.hvo(abi.LevelCells), scratchC)
-	if c.f.CellsKept {
-		c.storeImm(c.kvr(), c.hvo(abi.LevelCellsKept), 0, scratchA)
-	}
+	c.storeImm(c.kvr(), c.hvo(abi.LevelCellsKept), 0, scratchA)
 	c.a.Lea(scratchA, scratchB, abi.OffPoolObjects)
 	c.movImm(scratchC, 0)
 	c.refStore()

@@ -2400,6 +2400,13 @@ func jitHostCall(ctx *abi.Context) bool {
 	if r == nil || ctx.GoKeep == abi.NoKeep {
 		return false
 	}
+	if verifyWindows {
+		checkHalves(r, "a call of Go")
+		if ctx.GoOp&abi.GoOpWindow == 0 {
+			// Else its operands are past the top.
+			fillFree(r)
+		}
+	}
 	if ctx.GoOp&abi.GoOpWindow != 0 {
 		// Operands native code wrote to the callee's window, read back to
 		// the context where they fit (jitGoWindowArgs).

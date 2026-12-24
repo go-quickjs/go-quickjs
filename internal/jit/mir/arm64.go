@@ -6095,7 +6095,7 @@ func (c *a64Compiler) callRecords(v *ssa.Value, recs []callRecord) bool {
 		}
 		w := a64A
 		switch {
-		case !r.num && (!r.ref || r.x.Shadow != nil):
+		case !r.num:
 		case remat(r.x) && !c.held(r.x, v):
 			c.materialize(r.x, a64A)
 		default:
@@ -7177,6 +7177,8 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 					c.movImm(tmp, uint64(t.Parent))
 					c.a.Store(calleeCtx, abi.OffFunction, tmp)
 					c.a.Store(locals, c.enc.RefOffset, tmp)
+					c.movImm(tmp, c.enc.Object)
+					c.a.Store(locals, c.enc.NumOffset, tmp)
 				} else {
 					c.a.Store(calleeCtx, abi.OffFunction, top)
 				}
@@ -7188,6 +7190,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 				c.movImm(top, uint64(t.Callee))
 				c.a.Store(calleeCtx, abi.OffNewTarget, top)
 				if t.Parent != 0 {
+					c.a.Store(locals, c.enc.NumOffset, tmp)
 					c.movImm(tmp, uint64(t.Parent))
 					c.a.Store(locals, c.enc.RefOffset, tmp)
 				}
@@ -8708,6 +8711,19 @@ func (c *a64Compiler) leafRestore(v *ssa.Value, refused bool) {
 	c.restoreSavesOf(v, refused)
 }
 
+// storeCells makes the block in r the level's cells, nothing holding them
+// yet: both words of their header slot, in every code (amd64's cellsTake),
+// by one store where the pair is in reach.
+func (c *a64Compiler) storeCells(r arm64.Reg) {
+	num, ref := c.hvo(abi.LevelCellsKept), c.hvo(abi.LevelCells)
+	if ref == num+8 && num >= -512 && num <= 504 && num%8 == 0 {
+		c.a.StorePair(c.kvr(), num, arm64.ZR, r)
+		return
+	}
+	c.a.Store(c.kvr(), ref, r)
+	c.a.Store(c.kvr(), num, arm64.ZR)
+}
+
 // closureTake is amd64's: a closure taken from its pool, its captured
 // bindings' cells and an arrow's this written. It uses A, B and C.
 // cellsTake is amd64's: an entry's cells from the function's pool, where
@@ -8733,10 +8749,7 @@ func (c *a64Compiler) cellsTake(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
 	c.a.Load(a64C, a64B, abi.OffPoolObjects)
 	c.a.Store(a64B, abi.OffPoolObjects, arm64.ZR)
-	c.a.Store(c.kvr(), c.hvo(abi.LevelCells), a64C)
-	if c.f.CellsKept {
-		c.a.Store(c.kvr(), c.hvo(abi.LevelCellsKept), arm64.ZR)
-	}
+	c.storeCells(a64C)
 	vs, n := c.enc.ValueSize, int32(len(site.Captures))
 	for k, x := range site.Captures {
 		at := 8*n + int32(k)*c.enc.UpvalueSize + c.enc.UpvalueClosed
@@ -8863,10 +8876,7 @@ func (c *a64Compiler) cellsTakeMarking(site *ssa.CallSite, slow, empty arm64.Lab
 	c.a.ShiftImm(arm64.Lsl, a64B, a64B, 3, true)
 	c.a.Op(arm64.Add, a64B, a64B, a64A, true)
 	c.a.Load(a64C, a64B, abi.OffPoolObjects)
-	c.a.Store(c.kvr(), c.hvo(abi.LevelCells), a64C)
-	if c.f.CellsKept {
-		c.a.Store(c.kvr(), c.hvo(abi.LevelCellsKept), arm64.ZR)
-	}
+	c.storeCells(a64C)
 	c.a.AddImm(a64A, a64B, int64(abi.OffPoolObjects), true)
 	c.movImm(a64C, 0)
 	c.refStore()
