@@ -329,6 +329,36 @@ func jitWalkCheckTop(r *Runtime, n *jitWalkStats) error {
 	return nil
 }
 
+// jitWalkCheckBridged is jitWalkCheckAt's check of context i, whose level
+// the handlers' bridge entered and Go has not taken over: at a call of Go
+// that takes none (jitGoTakes) the context's closure, window and operands
+// are the top level's, cl's, which may be a native callee's of that level's,
+// and its Base is the bridged level's own. The records from the top level
+// down name each a call of optimized code until the one at Base, whose
+// caller is the handlers'.
+func jitWalkCheckBridged(r *Runtime, i int, cl *closure) error {
+	c := r.jit.ssaCtxs[i]
+	lv := jitLevelOf(c)
+	l := jitScanLevel{region: uintptr(lv.Stack()), window: uintptr(lv.Locals()), e: r.jitRegCodeNamed(c)}
+	for k := 0; ; k++ {
+		at, in := r.jitScanRecordAt(l)
+		if !in {
+			return fmt.Errorf("context %d (%s): level %d above the one the bridge entered, at %d, has no record", i, cl.fn.Name, k, c.Base)
+		}
+		w, ok := r.jitRegWalk(at)
+		if at == int(c.Base) {
+			if ok {
+				return fmt.Errorf("context %d (%s): the record of the level the bridge entered, at %d, names a call of optimized code", i, cl.fn.Name, at)
+			}
+			return nil
+		}
+		if !ok || at < int(c.Base) {
+			return fmt.Errorf("context %d (%s): the record at %d, %d levels above the one the bridge entered, at %d, names no call of optimized code", i, cl.fn.Name, at, k, c.Base)
+		}
+		l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
+	}
+}
+
 // jitWalkCheckAt is jitWalkCheck's check of the level in context i, if it
 // holds one: what an unwinding checks of each level it makes a frame of,
 // or ends, the whole walk once at its start (jitState's walkLevel).
@@ -344,6 +374,9 @@ func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 		return nil
 	}
 	n.levels++
+	if c.ViewOf == 0 && s.jitBridgedCtx(c) != nil {
+		return jitWalkCheckBridged(r, i, cl)
+	}
 	// The contexts' order's caller, which the record's must be
 	// (callerByRecord, callerCtxOf).
 	j := s.callerCtxByIndex(i)
