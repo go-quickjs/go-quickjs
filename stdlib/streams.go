@@ -60,7 +60,7 @@ func Streams(rt *quickjs.Runtime) error {
 // Go and handing the pieces over.
 const streamsJS = `(function (host) {
   "use strict";
-
+` + toTextJS + `
   const noop = () => {};
 
   // A promise with its settling functions kept: how a stream hands a value to
@@ -1012,7 +1012,7 @@ const streamsJS = `(function (host) {
       let half = "";
       const inner = new TransformStream({
         transform(chunk, controller) {
-          let text = half + String(chunk);
+          let text = half + toText(chunk);
           half = "";
           const last = text.charCodeAt(text.length - 1);
           if (last >= 0xd800 && last <= 0xdbff) {

@@ -335,7 +335,7 @@ func (c *cryptoHost) hkdf(name string, key, salt, info quickjs.Value, length int
 // cryptoJS is the shape a program written for node expects around them.
 const cryptoJS = `(function (host) {
   "use strict";
-
+` + toTextJS + `
   const HEX = "0123456789abcdef";
 
   function encode(bytes, encoding) {
@@ -461,7 +461,7 @@ const cryptoJS = `(function (host) {
     return name;
   };
   const named = (algorithm) =>
-    String(typeof algorithm === "string" ? algorithm : algorithm.name).toUpperCase();
+    toText(algorithm && typeof algorithm === "object" ? algorithm.name : algorithm).toUpperCase();
   const keyBytes = (key) => {
     const bytes = raw.get(key);
     if (!bytes) throw new TypeError("that is not a key this runtime made");
@@ -477,7 +477,7 @@ const cryptoJS = `(function (host) {
 
   const subtleExtras = {
     async importKey(format, data, algorithm, extractable, usages) {
-      if (String(format).toLowerCase() !== "raw") {
+      if (toText(format).toLowerCase() !== "raw") {
         throw new TypeError("only raw keys can be imported here: " + format);
       }
       const name = named(algorithm);
@@ -491,7 +491,7 @@ const cryptoJS = `(function (host) {
       return key;
     },
     async exportKey(format, key) {
-      if (String(format).toLowerCase() !== "raw") {
+      if (toText(format).toLowerCase() !== "raw") {
         throw new TypeError("only raw keys can be exported here: " + format);
       }
       if (!key.extractable) throw new TypeError("this key may not be exported");

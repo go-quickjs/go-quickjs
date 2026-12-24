@@ -218,7 +218,7 @@ func digest(name string, data []byte) ([]byte, error) {
 // their getters and setters, and the parsing.
 const webAPIsJS = `(function (host) {
   "use strict";
-
+` + toTextJS + `
   // --- Text ---------------------------------------------------------------
 
   const {apply, getOwnPropertyDescriptor, getPrototypeOf} = Reflect;
@@ -231,9 +231,9 @@ const webAPIsJS = `(function (host) {
   class TextEncoder {
     constructor() { host.cloneAs(this, "opaque"); }
     get encoding() { return "utf-8"; }
-    encode(input = "") { return host.encode(String(input)); }
+    encode(input = "") { return host.encode(toText(input)); }
     encodeInto(source, dest) {
-      const s = String(source);
+      const s = toText(source);
       if (host.bufferKind(dest) !== "Uint8Array") {
         throw new TypeError('The "dest" argument must be an instance of Uint8Array');
       }
@@ -247,7 +247,7 @@ const webAPIsJS = `(function (host) {
   class TextDecoder {
     constructor(label = "utf-8", options = {}) {
       host.cloneAs(this, "opaque");
-      const enc = String(label).toLowerCase();
+      const enc = toText(label).toLowerCase();
       if (enc !== "utf-8" && enc !== "utf8" && enc !== "unicode-1-1-utf-8") {
         throw new RangeError("only utf-8 is supported, not " + label);
       }
@@ -468,7 +468,7 @@ const webAPIsJS = `(function (host) {
   class URLPattern {
     constructor(input = {}, baseURL) {
       let init = input;
-      if (typeof input === "string") {
+      if (typeof input === "string" || typeof input === "symbol") {
         // A whole URL as a pattern: its parts are taken apart the way a URL's
         // are, which is why a base is allowed here too.
         init = patternFromString(input, baseURL);
@@ -492,10 +492,11 @@ const webAPIsJS = `(function (host) {
     test(input, baseURL) { return this.exec(input, baseURL) !== null; }
 
     exec(input, baseURL) {
+      if (typeof input === "symbol") toText(input);
       let url;
       try {
         url = typeof input === "string" ? new URL(input, baseURL)
-          : new URL(input.href !== undefined ? input.href : String(input), baseURL);
+          : new URL(input.href !== undefined ? input.href : toText(input), baseURL);
       } catch (e) {
         return null;
       }
@@ -529,7 +530,7 @@ const webAPIsJS = `(function (host) {
   // what is between them is a pattern and not a URL.
   function patternFromString(text, baseURL) {
     const init = {};
-    let rest = String(text);
+    let rest = toText(text);
     if (baseURL !== undefined) {
       const base = new URL(baseURL);
       init.protocol = base.protocol.replace(/:$/, "");
@@ -610,10 +611,10 @@ const webAPIsJS = `(function (host) {
       blobs.add(this);
       const pieces = [];
       for (const part of parts) {
-        pieces.push(part instanceof Blob ? part._bytes : host.bufferKind(part) ? part : new TextEncoder().encode(String(part)));
+        pieces.push(part instanceof Blob ? part._bytes : host.bufferKind(part) ? part : new TextEncoder().encode(toText(part)));
       }
       Object.defineProperty(this, "_bytes", {value: host.joinBytes(pieces)});
-      Object.defineProperty(this, "_type", {value: String((options && options.type) || "").toLowerCase()});
+      Object.defineProperty(this, "_type", {value: toText((options && options.type) || "").toLowerCase()});
     }
     // What a Blob is lives in it, not in properties of its own, as in Node:
     // Object.keys and a clone see none.
@@ -642,7 +643,7 @@ const webAPIsJS = `(function (host) {
   class File extends Blob {
     constructor(parts, name, options = {}) {
       super(parts, options);
-      Object.defineProperty(this, "_name", {value: String(name)});
+      Object.defineProperty(this, "_name", {value: toText(name)});
       Object.defineProperty(this, "_lastModified", {value: options && options.lastModified !== undefined
         ? Number(options.lastModified) : Date.now()});
     }
@@ -659,10 +660,10 @@ const webAPIsJS = `(function (host) {
       Object.defineProperty(this, "_entries", {value: [], writable: true});
     }
     append(name, value, filename) {
-      this._entries.push([String(name), wrapEntry(value, filename)]);
+      this._entries.push([toText(name), wrapEntry(value, filename)]);
     }
     set(name, value, filename) {
-      const key = String(name);
+      const key = toText(name);
       const at = this._entries.findIndex(e => e[0] === key);
       const entry = [key, wrapEntry(value, filename)];
       if (at < 0) this._entries.push(entry);
@@ -672,15 +673,21 @@ const webAPIsJS = `(function (host) {
       }
     }
     get(name) {
-      const found = this._entries.find(e => e[0] === String(name));
+      const key = toText(name);
+      const found = this._entries.find(e => e[0] === key);
       return found ? found[1] : null;
     }
     getAll(name) {
-      return this._entries.filter(e => e[0] === String(name)).map(e => e[1]);
+      const key = toText(name);
+      return this._entries.filter(e => e[0] === key).map(e => e[1]);
     }
-    has(name) { return this._entries.some(e => e[0] === String(name)); }
+    has(name) {
+      const key = toText(name);
+      return this._entries.some(e => e[0] === key);
+    }
     delete(name) {
-      this._entries = this._entries.filter(e => e[0] !== String(name));
+      const key = toText(name);
+      this._entries = this._entries.filter(e => e[0] !== key);
     }
     *entries() { for (const e of this._entries) yield [e[0], e[1]]; }
     *keys() { for (const e of this._entries) yield e[0]; }
@@ -698,9 +705,9 @@ const webAPIsJS = `(function (host) {
       if (filename === undefined) {
         return value instanceof File ? value : new File([value], "blob", {type: value.type});
       }
-      return new File([value], String(filename), {type: value.type});
+      return new File([value], toText(filename), {type: value.type});
     }
-    return String(value);
+    return toText(value);
   }
 
   // --- URL ----------------------------------------------------------------
@@ -753,12 +760,12 @@ const webAPIsJS = `(function (host) {
   function invalidURL(input) {
     const e = new TypeError("Invalid URL");
     e.code = "ERR_INVALID_URL";
-    e.input = String(input);
+    e.input = toText(input);
     return e;
   }
 
   function parseURL(input, base) {
-    let rest = String(input).trim().replace(/[\t\n\r]/g, "");
+    let rest = toText(input).trim().replace(/[\t\n\r]/g, "");
     // authority says the URL has one, "//" and a host, empty or not, which
     // only a special scheme's URL always has.
     const url = {scheme: "", username: "", password: "", host: "", port: "",
@@ -903,42 +910,48 @@ const webAPIsJS = `(function (host) {
       } else if (init instanceof URLSearchParams) {
         pairs = internal.get(init).pairs.map(p => p.slice());
       } else if (Array.isArray(init)) {
-        pairs = init.map(p => [String(p[0]), String(p[1])]);
-      } else if (init && typeof init === "object") {
-        pairs = Object.entries(init).map(([k, v]) => [String(k), String(v)]);
+        pairs = init.map(p => [toText(p[0]), toText(p[1])]);
+      } else if (init && (typeof init === "object" || typeof init === "function")) {
+        for (const k of Reflect.ownKeys(init)) {
+          if (getOwnPropertyDescriptor(init, k)?.enumerable) pairs.push([toText(k), toText(init[k])]);
+        }
+      } else {
+        pairs = parseQuery(toText(init));
       }
       internal.set(this, {pairs, url: null});
     }
     get size() { return internal.get(this).pairs.length; }
     append(name, value) {
-      internal.get(this).pairs.push([String(name), String(value)]);
+      internal.get(this).pairs.push([toText(name), toText(value)]);
       update(this);
     }
     delete(name, value) {
       const state = internal.get(this);
-      const n = String(name);
-      state.pairs = state.pairs.filter(
-        ([k, v]) => k !== n || (value !== undefined && v !== String(value)));
+      const n = toText(name), of = value === undefined ? value : toText(value);
+      state.pairs = state.pairs.filter(([k, v]) => k !== n || (of !== undefined && v !== of));
       update(this);
     }
     get(name) {
-      const hit = internal.get(this).pairs.find(([k]) => k === String(name));
+      const n = toText(name);
+      const hit = internal.get(this).pairs.find(([k]) => k === n);
       return hit === undefined ? null : hit[1];
     }
     getAll(name) {
-      return internal.get(this).pairs.filter(([k]) => k === String(name)).map(([, v]) => v);
+      const n = toText(name);
+      return internal.get(this).pairs.filter(([k]) => k === n).map(([, v]) => v);
     }
     has(name, value) {
+      const n = toText(name), of = value === undefined ? value : toText(value);
       return internal.get(this).pairs.some(
-        ([k, v]) => k === String(name) && (value === undefined || v === String(value)));
+        ([k, v]) => k === n && (of === undefined || v === of));
     }
     set(name, value) {
       const state = internal.get(this);
-      const n = String(name);
+      const n = toText(name);
       const at = state.pairs.findIndex(([k]) => k === n);
-      if (at < 0) state.pairs.push([n, String(value)]);
+      if (at < 0) state.pairs.push([n, toText(value)]);
       else {
-        state.pairs[at] = [n, String(value)];
+        state.pairs[at] = [n, toText(value)];
         state.pairs = state.pairs.filter(([k], i) => k !== n || i === at);
       }
       update(this);
@@ -963,7 +976,7 @@ const webAPIsJS = `(function (host) {
 
   function parseQuery(s) {
     const out = [];
-    for (const part of String(s).replace(/^\?/, "").split("&")) {
+    for (const part of toText(s).replace(/^\?/, "").split("&")) {
       if (part === "") continue;
       const eq = part.indexOf("=");
       const k = eq < 0 ? part : part.slice(0, eq);
@@ -996,16 +1009,16 @@ const webAPIsJS = `(function (host) {
       host.cloneAs(this, "unsupported");
       let parsedBase = null;
       if (base !== undefined) {
-        parsedBase = base instanceof URL ? internal.get(base).url : parseURL(String(base));
+        parsedBase = base instanceof URL ? internal.get(base).url : parseURL(toText(base));
       }
-      const url = parseURL(String(input), parsedBase);
+      const url = parseURL(toText(input), parsedBase);
       const params = new URLSearchParams(url.query === null ? "" : url.query);
       internal.set(this, {url, params});
       internal.get(params).url = this;
     }
     get href() { return serialize(internal.get(this).url); }
     set href(v) {
-      const url = parseURL(String(v));
+      const url = parseURL(toText(v));
       const state = internal.get(this);
       state.url = url;
       const params = new URLSearchParams(url.query === null ? "" : url.query);
@@ -1014,19 +1027,19 @@ const webAPIsJS = `(function (host) {
     }
     get protocol() { return internal.get(this).url.scheme; }
     set protocol(v) {
-      const s = String(v).replace(/:*$/, "") + ":";
+      const s = toText(v).replace(/:*$/, "") + ":";
       if (/^[A-Za-z][A-Za-z0-9+\-.]*:$/.test(s)) internal.get(this).url.scheme = s.toLowerCase();
     }
     get username() { return internal.get(this).url.username; }
-    set username(v) { internal.get(this).url.username = encodeSet(String(v), ":@/?#"); }
+    set username(v) { internal.get(this).url.username = encodeSet(toText(v), ":@/?#"); }
     get password() { return internal.get(this).url.password; }
-    set password(v) { internal.get(this).url.password = encodeSet(String(v), ":@/?#"); }
+    set password(v) { internal.get(this).url.password = encodeSet(toText(v), ":@/?#"); }
     get host() {
       const u = internal.get(this).url;
       return u.port === "" ? u.host : u.host + ":" + u.port;
     }
     set host(v) {
-      const s = String(v);
+      const s = toText(v);
       const colon = s.lastIndexOf(":");
       const u = internal.get(this).url;
       if (colon > 0 && !s.endsWith("]")) {
@@ -1037,25 +1050,25 @@ const webAPIsJS = `(function (host) {
       }
     }
     get hostname() { return internal.get(this).url.host; }
-    set hostname(v) { internal.get(this).url.host = String(v).toLowerCase(); }
+    set hostname(v) { internal.get(this).url.host = toText(v).toLowerCase(); }
     get port() { return internal.get(this).url.port; }
     set port(v) {
       const u = internal.get(this).url;
-      const s = String(v);
+      const s = toText(v);
       if (s === "") { u.port = ""; return; }
       if (/^\d+$/.test(s)) u.port = s === specialPorts[u.scheme] ? "" : s;
     }
     get pathname() { return internal.get(this).url.path; }
     set pathname(v) {
       const u = internal.get(this).url;
-      u.path = normalizePath(encodeSet(String(v), "?#"), u.scheme === "file:");
+      u.path = normalizePath(encodeSet(toText(v), "?#"), u.scheme === "file:");
     }
     get search() {
       const q = internal.get(this).url.query;
       return q === null || q === "" ? "" : "?" + q;
     }
     set search(v) {
-      const s = String(v).replace(/^\?/, "");
+      const s = toText(v).replace(/^\?/, "");
       const state = internal.get(this);
       state.url.query = s === "" ? null : encodeSet(s, "#");
       const params = new URLSearchParams(s);
@@ -1068,7 +1081,7 @@ const webAPIsJS = `(function (host) {
       return f === null || f === "" ? "" : "#" + f;
     }
     set hash(v) {
-      const s = String(v).replace(/^#/, "");
+      const s = toText(v).replace(/^#/, "");
       internal.get(this).url.fragment = s === "" ? null : encodeSet(s, "");
     }
     get origin() {
@@ -1078,12 +1091,14 @@ const webAPIsJS = `(function (host) {
     }
     toString() { return this.href; }
     toJSON() { return this.href; }
-    static canParse(input, base) {
-      try { new URL(input, base); return true; } catch (e) { return false; }
-    }
-    static parse(input, base) {
-      try { return new URL(input, base); } catch (e) { return null; }
-    }
+    static canParse(input, base) { return parsed(input, base) !== null; }
+    static parse(input, base) { return parsed(input, base); }
+  }
+
+  // parsed is the URL of the two, or null; what is no text throws all the same.
+  function parsed(input, base) {
+    const text = toText(input), from = base === undefined ? base : toText(base);
+    try { return new URL(text, from); } catch (e) { return null; }
   }
 
   // --- Events and abortion -------------------------------------------------
@@ -1091,7 +1106,7 @@ const webAPIsJS = `(function (host) {
   class Event {
     constructor(type, init = {}) {
       host.cloneAs(this, "opaque");
-      this.type = String(type);
+      this.type = toText(type);
       this.defaultPrevented = false;
       this.cancelable = !!init.cancelable;
       this.target = null;
@@ -1107,13 +1122,13 @@ const webAPIsJS = `(function (host) {
       Object.defineProperty(this, "_listeners", {value: new Map()});
     }
     addEventListener(type, fn, options = {}) {
+      const key = toText(type);
       if (typeof fn !== "function" && (!fn || typeof fn.handleEvent !== "function")) return;
-      const key = String(type);
       if (!this._listeners.has(key)) this._listeners.set(key, []);
       this._listeners.get(key).push({fn, once: !!options.once});
     }
     removeEventListener(type, fn) {
-      const list = this._listeners.get(String(type));
+      const list = this._listeners.get(toText(type));
       if (!list) return;
       const at = list.findIndex(l => l.fn === fn);
       if (at >= 0) list.splice(at, 1);
@@ -1253,14 +1268,14 @@ const webAPIsJS = `(function (host) {
       super();
       let name = "Error";
       if (options !== null && typeof options === "object") {
-        if (options.name !== undefined) name = String(options.name);
+        if (options.name !== undefined) name = toText(options.name);
         if ("cause" in options) {
           Object.defineProperty(this, "cause", {value: options.cause, writable: true, configurable: true});
         }
       } else {
-        name = String(options);
+        name = toText(options);
       }
-      domState.set(this, {name, message: String(message)});
+      domState.set(this, {name, message: toText(message)});
     }
     get name() { return domOf(this).name; }
     get message() { return domOf(this).message; }
@@ -1301,7 +1316,7 @@ const webAPIsJS = `(function (host) {
       host.cloneAs(this, "unsupported");
       const {data = null, origin = "", lastEventId = "", source = null, ports = []} = init || {};
       messageEventState.set(this, {
-        data, origin: String(origin), lastEventId: String(lastEventId), source,
+        data, origin: toText(origin), lastEventId: toText(lastEventId), source,
         ports: Object.freeze(messagePorts(ports)),
       });
     }
@@ -1508,7 +1523,7 @@ const webAPIsJS = `(function (host) {
         throw e;
       }
       super();
-      const s = {name: String(name)};
+      const s = {name: toText(name)};
       broadcastState.set(this, s);
       s.id = host.broadcastOpen(s.name, this);
     }
@@ -1585,10 +1600,10 @@ const webAPIsJS = `(function (host) {
     },
     subtle: {
       digest(algorithm, data) {
-        const name = typeof algorithm === "string" ? algorithm : algorithm && algorithm.name;
         return new Promise((resolve, reject) => {
           try {
-            resolve(host.digest(String(name).toUpperCase(), Array.isArray(data) ? new Uint8Array(data) : data).buffer);
+            const name = algorithm && typeof algorithm === "object" ? algorithm.name : algorithm;
+            resolve(host.digest(toText(name).toUpperCase(), Array.isArray(data) ? new Uint8Array(data) : data).buffer);
           } catch (e) { reject(e); }
         });
       },
@@ -1601,8 +1616,8 @@ const webAPIsJS = `(function (host) {
 
   return {
     URL, URLSearchParams, TextEncoder, TextDecoder,
-    atob: (s) => host.atob(String(s)),
-    btoa: (s) => host.btoa(String(s)),
+    atob: (s) => host.atob(toText(s)),
+    btoa: (s) => host.btoa(toText(s)),
     structuredClone, performance, crypto,
     AbortController, AbortSignal, Event, EventTarget,
     Blob, File, FormData, URLPattern,

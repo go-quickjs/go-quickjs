@@ -1,0 +1,86 @@
+encode: TypeError
+encodeInto: TypeError
+encodeInto, no destination: TypeError
+TextDecoder: TypeError
+TextDecoderStream: TypeError
+atob: TypeError
+btoa: TypeError
+Blob part: TypeError
+Blob type: TypeError
+Blob slice type: TypeError
+File name: TypeError
+FormData append name: TypeError
+FormData append value: TypeError
+FormData append filename: TypeError
+FormData set name: TypeError
+FormData set value: TypeError
+FormData get: TypeError
+FormData getAll: TypeError
+FormData has: TypeError
+FormData delete: TypeError
+URL: TypeError
+URL base: TypeError
+URL.canParse: TypeError
+URL.canParse base: TypeError
+URL.parse: TypeError
+URLSearchParams: TypeError
+URLSearchParams pair name: TypeError
+URLSearchParams pair value: TypeError
+URLSearchParams record key: TypeError
+URLSearchParams record value: TypeError
+Headers name: TypeError
+Headers value: TypeError
+Headers record value: TypeError
+Request: TypeError
+Request method: TypeError
+Request body: TypeError
+Response body: TypeError
+Response statusText: TypeError
+Response.redirect: TypeError
+CompressionStream: TypeError
+DecompressionStream: TypeError
+Event: TypeError
+MessageEvent: TypeError
+DOMException message: TypeError
+DOMException name: TypeError
+addEventListener: TypeError
+removeEventListener: TypeError
+BroadcastChannel: TypeError
+URLPattern: TypeError
+URLPattern base: TypeError
+URLPattern test: TypeError
+digest: TypeError
+digest name: TypeError
+importKey format: TypeError
+URLSearchParams get: TypeError
+URLSearchParams getAll: TypeError
+URLSearchParams has: TypeError
+URLSearchParams delete: TypeError
+URLSearchParams append: TypeError
+URLSearchParams set: TypeError
+URLSearchParams append value: TypeError
+URLSearchParams set value: TypeError
+URLSearchParams has value: TypeError
+URLSearchParams delete value: TypeError
+Headers get: TypeError
+Headers has: TypeError
+Headers delete: TypeError
+Headers append: TypeError
+Headers set: TypeError
+Headers append value: TypeError
+Headers set value: TypeError
+URL href: TypeError
+URL protocol: TypeError
+URL username: TypeError
+URL password: TypeError
+URL host: TypeError
+URL hostname: TypeError
+URL port: TypeError
+URL pathname: TypeError
+URL search: TypeError
+URL hash: TypeError
+URLSearchParams of null: "null="
+URLSearchParams of 5: "5="
+URLSearchParams of true: "true="
+URLSearchParams of a=b: "a=b"
+URLSearchParams of () => {}: ""

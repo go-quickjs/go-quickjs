@@ -1967,6 +1967,22 @@ func TestConsoleBuffers(t *testing.T) {
 	}
 }
 
+// TestSymbolIsNoText runs testdata/streams/symbols.js: an interface that takes a
+// string throws a TypeError of a symbol. The answers in symbols.txt are Node's,
+// but for TextEncoderStream, which there takes one where the standard has none.
+func TestSymbolIsNoText(t *testing.T) {
+	t.Parallel()
+	streamRows(t, "symbols")
+	out, errOut := run(t, stdlib.Config{}, `
+		const {readable, writable} = new TextEncoderStream()
+		readable.getReader().read().catch(() => {})
+		writable.getWriter().write(Symbol()).then(() => console.log("taken"), (e) => console.log(e.name))
+	`)
+	if out != "TypeError" || errOut != "" {
+		t.Errorf("TextEncoderStream of a symbol: %q %q", out, errOut)
+	}
+}
+
 // streamRows holds the rows the script name of testdata/streams prints to
 // those beside it.
 func streamRows(t *testing.T, name string) {

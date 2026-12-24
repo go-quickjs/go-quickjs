@@ -657,13 +657,13 @@ func isHeaderToken(s string) bool {
 // webSocketJS is the interface a program written for a browser expects.
 const webSocketJS = `(function (host) {
   "use strict";
-
+` + toTextJS + `
   const CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
 
   class WebSocket extends EventTarget {
     constructor(url, protocols) {
       super();
-      this.url = url === null ? "" : String(url);
+      this.url = url === null ? "" : toText(url);
       this.readyState = CONNECTING;
       this.protocol = "";
       this.extensions = "";
@@ -677,7 +677,7 @@ const webSocketJS = `(function (host) {
       this.onclose = null;
       if (url !== null) {
         this._drive(host.connect(this.url, protocols === undefined ? []
-          : (Array.isArray(protocols) ? protocols : [String(protocols)])));
+          : (Array.isArray(protocols) ? protocols : [toText(protocols)])));
       }
     }
 
@@ -733,7 +733,7 @@ const webSocketJS = `(function (host) {
         throw new DOMException_("the socket is not open yet");
       }
       if (this.readyState !== OPEN) return;
-      this._handle.send(data);
+      this._handle.send(typeof data === "symbol" ? toText(data) : data);
     }
 
     close(code, reason) {
@@ -741,7 +741,7 @@ const webSocketJS = `(function (host) {
       this.readyState = CLOSING;
       this._closing = {
         code: code === undefined ? 1000 : Number(code),
-        reason: reason === undefined ? "" : String(reason),
+        reason: reason === undefined ? "" : toText(reason),
         clean: true,
       };
       this._handle.close(this._closing.code, this._closing.reason);

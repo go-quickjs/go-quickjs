@@ -83,3 +83,13 @@ func replaceSurrogates(b []byte) {
 		b = b[i+3:]
 	}
 }
+
+// toTextJS declares toText(v) in a script of the library's: the string an
+// interface makes of what it is given for one, String(v), but a TypeError of a
+// symbol.
+const toTextJS = `
+  const toText = (v) => {
+    if (typeof v === "symbol") throw new TypeError("Cannot convert a Symbol value to a string");
+    return String(v);
+  };
+`

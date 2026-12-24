@@ -463,7 +463,7 @@ func deliver(rt *quickjs.Runtime, p *quickjs.Promise, res *fetchResult, err erro
 // fetchJS is the web's shape over the host's one operation.
 const fetchJS = `(function (host) {
   "use strict";
-
+` + toTextJS + `
   const forbidden = new Set(["set-cookie2"]);
 
   class Headers {
@@ -480,7 +480,7 @@ const fetchJS = `(function (host) {
     }
     append(name, value) {
       const n = normalizeName(name);
-      this._list.push([n, String(value).trim()]);
+      this._list.push([n, toText(value).trim()]);
     }
     delete(name) {
       const n = normalizeName(name);
@@ -501,7 +501,7 @@ const fetchJS = `(function (host) {
     set(name, value) {
       const n = normalizeName(name);
       this.delete(n);
-      this._list.push([n, String(value).trim()]);
+      this._list.push([n, toText(value).trim()]);
     }
     forEach(fn, thisArg) {
       for (const [k, v] of this.entries()) fn.call(thisArg, v, k, this);
@@ -519,7 +519,7 @@ const fetchJS = `(function (host) {
   }
 
   function normalizeName(name) {
-    const n = String(name).toLowerCase().trim();
+    const n = toText(name).toLowerCase().trim();
     if (n === "" || /[^!#$%&'*+\-.^_` + "`" + `|~0-9a-z]/.test(n)) {
       throw new TypeError("invalid header name: " + name);
     }
@@ -643,14 +643,14 @@ const fetchJS = `(function (host) {
   class Request extends Body {
     constructor(input, init = {}) {
       const from = input instanceof Request ? input : null;
-      const url = from ? from.url : String(input instanceof URL ? input.href : input);
+      const url = from ? from.url : toText(input instanceof URL ? input.href : input);
       const headers = new Headers(init.headers || (from ? from.headers : undefined));
       let body = init.body !== undefined && init.body !== null
         ? encodeBody(init.body, headers)
         : (from ? from._bytes : null);
       super(body, headers);
       this.url = url;
-      this.method = String(init.method || (from ? from.method : "GET")).toUpperCase();
+      this.method = toText(init.method || (from ? from.method : "GET")).toUpperCase();
       this.signal = init.signal || (from ? from.signal : undefined);
       this.redirect = init.redirect || "follow";
       this.credentials = init.credentials || "same-origin";
@@ -672,8 +672,8 @@ const fetchJS = `(function (host) {
       const headers = new Headers(init.headers);
       super(body === null ? null : encodeBody(body, headers), headers);
       this.status = init.status === undefined ? 200 : Number(init.status);
-      this.statusText = init.statusText === undefined ? "" : String(init.statusText);
-      this.url = init.url === undefined ? "" : String(init.url);
+      this.statusText = init.statusText === undefined ? "" : toText(init.statusText);
+      this.url = init.url === undefined ? "" : toText(init.url);
       this.redirected = false;
       this.type = "basic";
     }
@@ -692,7 +692,7 @@ const fetchJS = `(function (host) {
     }
     static error() { return new Response(null, {status: 0}); }
     static redirect(url, status = 302) {
-      return new Response(null, {status, headers: {location: String(url)}});
+      return new Response(null, {status, headers: {location: toText(url)}});
     }
   }
 
@@ -827,7 +827,7 @@ const fetchJS = `(function (host) {
     if (!headers.has("content-type")) {
       headers.set("content-type", "text/plain;charset=UTF-8");
     }
-    return new TextEncoder().encode(String(body));
+    return new TextEncoder().encode(toText(body));
   }
 
   function randomTag() {

@@ -217,7 +217,7 @@ func (c *compressHost) packer(format string) (quickjs.Value, error) {
 // compressJS is the two stream classes and the zlib module.
 const compressJS = `(function (host) {
   "use strict";
-
+` + toTextJS + `
   const asBytes = (chunk) => {
     const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : host.heldBytes(chunk);
     if (!bytes) throw new TypeError("a compression stream takes bytes");
@@ -235,7 +235,7 @@ const compressJS = `(function (host) {
   class CompressionStream {
     constructor(format) {
       host.cloneAs(this, "opaque");
-      const packer = host.packer(String(format));
+      const packer = host.packer(toText(format));
       const inner = new TransformStream({
         transform(chunk, controller) {
           const out = packer.write(chunkBytes(chunk));
@@ -256,7 +256,7 @@ const compressJS = `(function (host) {
   class DecompressionStream {
     constructor(format) {
       host.cloneAs(this, "opaque");
-      const name = String(format);
+      const name = toText(format);
       const chunks = [];
       const inner = new TransformStream({
         transform(chunk) { chunks.push(chunkBytes(chunk)); },
