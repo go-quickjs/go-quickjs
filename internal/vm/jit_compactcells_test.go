@@ -21,10 +21,9 @@ func init() { jit.CompactCheck = jitCheckCompact }
 // captured by its own closures, called natively -- its frame with its
 // parameters alone -- and gone on with after Go finished a call for it. It
 // calls itself through a closure until rd throws at the sixty-first of its
-// calls. Go had taken its frame for one with every register, opened the
-// captured registers on the slots the code keeps its operands in, and the
-// next exit cleared them: the function's own name read undefined in the
-// closure, the recursion ended there, and the call returned.
+// calls. A captured register opened on a slot the code keeps its operands in
+// is cleared by the next exit: the function's own name reads undefined in
+// the closure, the recursion ends there, and the call returns.
 func TestJITCompactFrameCells(t *testing.T) {
 	t.Parallel()
 	const prelude = `
@@ -84,8 +83,7 @@ func TestJITCompactFrameCells(t *testing.T) {
 // TestJITCompactFrameCloseRegs has Go make close_regs on a frame made by
 // hand as no program is known to have it: the run's own, and with its
 // parameters alone. The registers closed take cells of their own, closed,
-// and nothing is written where the code keeps its operands. They had been
-// opened there.
+// and nothing is written where the code keeps its operands.
 func TestJITCompactFrameCloseRegs(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))

@@ -6750,10 +6750,10 @@ func (r *Runtime) jitRegHeaderFor(ctx *abi.Context, si int, f *frame, e *jitRegE
 		// Code that keeps its arguments: its frame here has no argument
 		// area (jitNoArgArea), its count of them in its header for its
 		// forwards (ssa.CallSite's Forward). A frame a native call entered
-		// has the count and the area its entry laid: marked as having
-		// none, it was taken for one with every register (jitLevelCompact),
-		// and Go opened its captured registers on the slots the code keeps
-		// its operands and spills in.
+		// keeps the count and the area its entry laid: marked as having
+		// none it would be one with every register to jitLevelCompact,
+		// and Go would open its captured registers on the slots the code
+		// keeps its operands and spills in.
 		if k := si + int(slot); uint(k) < uint(len(st)) {
 			st[k].num = math.Float64frombits(uint64(len(f.args)))
 		}

@@ -9,11 +9,11 @@ import "testing"
 // that Go writes their frame at: its callee throws into their handler, or
 // ends what their code depends on, a constant global or a prototype's
 // method, so that it returns to the code's lazy exit. Such a site's call is
-// laid once for each generator function, each with a state of its own, and
-// the code's array for the states' records had room for one: the calls laid
-// last had theirs cut, and Go went on with registers nothing had written,
-// or an older frame's. The generator that throws in its step leaves by the
-// step's own call, whose state is as long.
+// laid once for each generator function, each with a state of its own. Go
+// writes every register of the frame from the state of the call it is at,
+// whichever was laid last: a register the state lacks keeps what an older
+// frame left. A generator that throws in its step leaves by the step's own
+// call.
 func TestJITCallStatesPastGenerators(t *testing.T) {
 	t.Parallel()
 	const prelude = `
