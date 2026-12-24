@@ -385,7 +385,9 @@ func joined(p *ir.Program) []bool {
 // the entry too, and leave there at every call. What a slot holds is
 // followed forward through straight code: what is reached from elsewhere
 // too (joined), a host operation's results and anything else written forget
-// it. A register other code may assign, one a closure captures or a
+// it. So does what is reached where typeof has found the slot to hold a
+// number (numberPast): of an array of numbers and strings, the numbers are
+// added as such. A register other code may assign, one a closure captures or a
 // parameter the arguments object shares (Program's Captured and
 // ArgumentParams), is sure to hold a string only until an instruction that
 // may run code.
@@ -504,11 +506,28 @@ func stringConcats(p *ir.Program, reads []int32) {
 			for i := in.Dest; i >= 0 && i <= in.Dest+3; i++ {
 				set(i, false)
 			}
-		case ir.Branch, ir.Jump, ir.Return, ir.Nop, ir.ArrayWrite, ir.PropertyWrite, ir.BindingWrite, ir.FieldDefine, ir.UpvalueWrite, ir.Rethrow, ir.CloseUpvalues:
+		case ir.Branch:
+			if x := numberPast(p, pc); x >= 0 && !joins[pc] {
+				set(x, false)
+			}
+		case ir.Jump, ir.Return, ir.Nop, ir.ArrayWrite, ir.PropertyWrite, ir.BindingWrite, ir.FieldDefine, ir.UpvalueWrite, ir.Rethrow, ir.CloseUpvalues:
 		default:
 			set(in.Dest, false)
 		}
 	}
+}
+
+// numberPast is the slot that holds a number where the branch at pc of p is
+// not taken, as the test of its type before it says (ir.TypeTest), or -1.
+func numberPast(p *ir.Program, pc int) int {
+	if pc == 0 {
+		return -1
+	}
+	in, test := p.Code[pc], p.Code[pc-1]
+	if test.Op != ir.TypeTest || test.Key != ir.TypeNumber || in.Operator != ir.Truth || in.Left.Slot != test.Dest || in.When == test.When {
+		return -1
+	}
+	return test.Left.Slot
 }
 
 // typeNames are the strings typeof answers, each type's name, which a
