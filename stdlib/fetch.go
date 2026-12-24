@@ -870,6 +870,9 @@ const fetchJS = `(function (host) {
       // is one request, and its length is part of it.
       const body = request._stream && request._bytes === undefined
         ? await orAborted(request._consume()) : request._bytes;
+      // An abort that comes between the body's end and here had no request to
+      // cancel: none is sent.
+      if (signal && signal.aborted) throw signal.reason;
 
       // A request that fails -- refused, unreachable, cut off -- rejects with a
       // TypeError, as the standard has it, and as Node words it: "fetch

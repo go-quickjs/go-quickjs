@@ -2,10 +2,13 @@ package stdlib_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,6 +104,50 @@ func TestAbortedRequestBody(t *testing.T) {
 	`)
 	if out != "true AbortError" {
 		t.Errorf("got %q", out)
+	}
+}
+
+// TestAbortAsTheRequestBodyEnds aborts a fetch whose own body ends, so many jobs
+// after the end as it takes to reach the moments between the last chunk and the
+// request: whenever the abort comes, the fetch rejects with its reason, and no
+// request goes on at the server.
+func TestAbortAsTheRequestBodyEnds(t *testing.T) {
+	t.Parallel()
+	const most = 24
+	var wentOn [most]atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.URL.Path[1:])
+		io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(20 * time.Second):
+			wentOn[n].Store(true)
+		}
+	}))
+	defer srv.Close()
+	out, errOut := run(t, stdlib.Config{Fetch: &stdlib.Fetch{}}, `
+		const url = "`+srv.URL+`/"
+		Promise.all(Array.from({length: `+strconv.Itoa(most)+`}, async (_, jobs) => {
+			const c = new AbortController()
+			const body = new ReadableStream({
+				async pull(controller) {
+					controller.enqueue(new Uint8Array([1]))
+					controller.close()
+					for (let i = 0; i < jobs; i++) await null
+					c.abort("why " + jobs)
+				},
+			})
+			const p = fetch(url + jobs, {method: "POST", body, duplex: "half", signal: c.signal})
+			return p.then(() => jobs + " answered", (e) => e === "why " + jobs ? "" : jobs + " " + e)
+		})).then((all) => console.log(all.join("") || "each its reason"))
+	`)
+	if out != "each its reason" || errOut != "" {
+		t.Errorf("got %q %q", out, errOut)
+	}
+	for n := range most {
+		if wentOn[n].Load() {
+			t.Errorf("aborted %d jobs after its body's end: the request went on at the server", n)
+		}
 	}
 }
 
