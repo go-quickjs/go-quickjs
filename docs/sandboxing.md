@@ -100,14 +100,19 @@ rt.SetTimeZone(time.UTC)   // and the zone its local-time methods use
 
 `Math.random` draws from a generator of the runtime's own, seeded from the
 process's source; `rt.SetRandomSource(src)` gives it a `math/rand/v2`
-source of the host's instead, one number drawn from it at each call. The
-host's source, like a clock it installs (`rt.SetClock`), may call into the
-runtime and run script: `Math.random` and `Date.now` are then ordinary calls
-of the built-ins, after which compiled code reads what that script may have
-written.
+source of the host's instead, one number drawn from it at each call.
 `quickjs.WithRandomSeed(n)` makes the sequence the same on every run, and
 node's for the same seed (`node --random-seed=n`); the command-line
 equivalent is `--random-seed=n`.
+
+**A clock or a random source must never run script.** What a host gives
+`rt.SetClock` and `rt.SetRandomSource` is host code that answers with a time
+or a number and does nothing else. It must not call into the runtime in any
+way: no `Eval`, no call of a JavaScript function, no reading or setting of an
+object's properties. The engine calls it in the middle of a built-in such as
+`Date.now` or `Math.random` and promises nothing about script run from it. A
+host that wants script to decide the time or the numbers runs that script
+beforehand and has the clock or the source hand out the results.
 
 A host whose thread must not be suspended -- an event loop's, as a
 browser's main thread is -- says so with `rt.SetCanBlock(false)`:

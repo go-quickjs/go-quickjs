@@ -3387,7 +3387,8 @@ layout (`checkGlobalCells`).
 **Built-ins.** As V8 reduces calls of built-ins it knows, some are made by
 the code itself, each call checking it calls the realm's function: `Math`'s
 functions of numbers and `Math.random` (`ssa.Intrinsic`; not where the host
-gave a random source of its own, `SetRandomSource`, whose Go may run script:
+gave a random source of its own, `SetRandomSource`, whose Go must not run
+script but is not trusted to keep to it:
 the code that draws from the runtime's cache depends on the cache's cell,
 `Intrinsic.Valid`, which a host's source invalidates), called as methods
 or kept in a global's or a closure's binding and called plainly (`P =
@@ -3455,7 +3456,8 @@ their edges with the instruction and without it.
 
 **Leaves.** A built-in that runs no script where its check passes -- a leaf:
 String's methods, Number's, a Map's or a Set's operations, `Date.now` (but
-with a clock of the host's, `SetClock`, which may run script: its leaf
+with a clock of the host's, `SetClock`, which must not run script but is not
+trusted to keep to it: its leaf
 refuses, a refusal the exit learns, and the call is Go's from then on),
 `Object.prototype.hasOwnProperty` and `Array.isArray` of what is neither a
 proxy nor a module namespace (`hasOwnProperty` of a primitive too, but

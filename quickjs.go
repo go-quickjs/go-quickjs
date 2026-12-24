@@ -1037,6 +1037,10 @@ func (r *Runtime) wrapError(err error) error {
 // A sandboxed runtime should not be able to read the wall clock unless the host
 // allows it, and a test should be able to pin time, so the clock is injectable.
 // Passing nil restores the process clock.
+//
+// fn is host code that answers with a time and does nothing else: it must
+// never run script or call into the runtime in any other way. The engine calls
+// it in the middle of a built-in and promises nothing about script run from it.
 func (r *Runtime) SetClock(fn func() time.Time) {
 	if r.closed {
 		return
@@ -1046,7 +1050,11 @@ func (r *Runtime) SetClock(fn func() time.Time) {
 
 // SetRandomSource installs the source for Math.random across the runtime's
 // realms. Each call draws one value as rand.New(src).Float64 would. Passing
-// nil restores the default generator. The source must not reenter the runtime.
+// nil restores the default generator.
+//
+// src is host code that answers with a number and does nothing else: it must
+// never run script or call into the runtime in any other way. The engine calls
+// it in the middle of a built-in and promises nothing about script run from it.
 func (r *Runtime) SetRandomSource(src rand.Source) {
 	if !r.closed {
 		r.rt.SetRandomSource(src)
