@@ -9334,15 +9334,16 @@ func (b *builder) typeofAt(pc int) (uintptr, bool) {
 // cells (OpTypeofCell), with nothing made or called, as V8's code loads a
 // type's name from its roots; what native code cannot tell, a proxy's, a
 // call of Go (the site's GoCall) makes, on a branch of its own (split),
-// native code going on after either.
+// native code going on after either. Register code's is windowTypeof's,
+// whose result's register may be a captured variable's (assign).
 func (b *builder) typeofCall(blk *Block, pc int, cells uintptr) {
-	f := b.f
-	src := b.p.Locals + b.p.Maps[pc].Depth - 1
-	slot := src
 	if in := &b.p.Code[pc]; in.Window {
-		src, slot = in.Left.Slot, in.Dest
+		b.windowTypeof(blk, pc, *in, cells)
+		return
 	}
-	x := b.read(src, blk)
+	f := b.f
+	slot := b.p.Locals + b.p.Maps[pc].Depth - 1
+	x := b.read(slot, blk)
 	cell := f.newValue(blk, OpTypeofCell, Source, x)
 	cell.Const = ir.Value{Bits: uint64(cells)}
 	none := f.newValue(blk, OpCellNone, Bool, cell)
