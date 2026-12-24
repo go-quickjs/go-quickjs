@@ -29,6 +29,7 @@ var operatorForms = []struct{ name, expr, reg string }{
 	{"addi32", "(x + 3) | 0", "add_imm_i32"}, {"subi32", "(x - 3) | 0", "add_imm_i32"},
 	{"append", "(z = 'q', z += y, z += x, z)", "append"}, {"prepend", "(z = 'q', z = y, z = 'p' + x + z, z)", "append"}, {"upvalue", "(up = x, up += y, up)", "add"},
 	{"lt", "(x < y ? 1 : 2)", ""}, {"le", "(x <= y ? 1 : 2)", ""}, {"gt", "(x > y ? 1 : 2)", ""}, {"ge", "(x >= y ? 1 : 2)", ""}, {"eq", "(x == y ? 1 : 2)", ""},
+	{"ltvalue", "x < y", ""}, {"gevalue", "x >= y", ""}, {"lti", "(x < 6 ? 1 : 2)", ""}, {"gei", "x >= 6", ""},
 }
 
 // operatorSetup has each operator in a function of its own (own_NAME, in a
@@ -44,7 +45,7 @@ V.prototype.valueOf = function () { log += "v" + typeof this.v + ";"; return thi
 V.prototype.toString = function () { log += "s;"; return "str" };
 var swap = { v: 6, valueOf() { return this.v } };
 var kinds = {
-	number: 5, minus: -7.5, string: "12", word: "x", nil: null, undef: undefined, yes: true, big: 10n, symbol: Symbol("q"),
+	number: 5, minus: -7.5, nan: NaN, zero: -0, inf: -Infinity, huge: 2 ** 70, string: "12", word: "x", nil: null, undef: undefined, yes: true, big: 10n, symbol: Symbol("q"),
 	counts: new V(3), counts2: new V(-2.5), givesString: new V("21"), givesBig: new V(4n), givesNil: new V(null), givesSymbol: new V(Symbol("z")),
 	pure: { valueOf() { return 9 } },
 	object: { valueOf() { log += "o;"; return {} }, toString() { log += "t;"; return "8" } },
@@ -90,18 +91,26 @@ function all(f, a) { var out = a; for (var i = 0; i < names.length; i++) out += 
 // Every operator of every pair of operands answers, throws and converts in
 // order as the interpreter does -- in a callee's level, in the run's own,
 // and in one that catches -- with the code compiled for objects that
-// convert by a method that stores, the collector idle and marking.
+// convert by a method that stores, the collector idle and marking, and with
+// every third exit made a deoptimization.
 func TestJITOperators(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	setup := operatorSetup()
-	for _, marking := range jitMarkingModes() {
+	for _, mode := range []struct {
+		name    string
+		marking bool
+		stress  jitStressConfig
+	}{{name: "marking=false"}, {name: "marking=true", marking: true}, {name: "deopt=3", stress: jitStressConfig{deopt: 3}}} {
+		if mode.marking && !slices.Contains(jitMarkingModes(), true) {
+			continue
+		}
 		for _, o := range operatorForms {
-			t.Run(fmt.Sprintf("%s/marking=%v", o.name, marking), func(t *testing.T) {
+			t.Run(o.name+"/"+mode.name, func(t *testing.T) {
 				t.Parallel()
-				if marking {
+				if mode.marking {
 					jitMarkingForTest(t)
 				}
 				var rounds []string
@@ -113,7 +122,7 @@ func TestJITOperators(t *testing.T) {
 						rounds = append(rounds, "names.map(a => all("+form+"_"+o.name+", a)).join('\\n')")
 					}
 				}
-				r := jitAgreesForTest(t, setup, rounds...)
+				r := jitAgreesForTestWith(t, mode.stress, setup, rounds...)
 				if n := r.RegNativeStats().Entries; n == 0 {
 					t.Error("no native code ran")
 				}

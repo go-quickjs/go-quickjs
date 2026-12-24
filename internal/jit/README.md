@@ -5919,6 +5919,16 @@ the same register instruction stores to a property or an element
 writes after it; typed code's, which meets no object; and
 template literals and the `default` hint's Date, whose conversion Go makes.
 
+**Numbers at an operator's site.** An operator whose routine a site calls
+since it met an object makes two numbers itself before that call, by the test
+a comparison's site has (ssa's `operateNumbers`, over `numbersFirst`; "Two
+numbers first", below), and so does a branch on a loose equality before its
+routine's (`compared`). One object at a site so leaves the numbers after it
+native. The routine is given no two numbers of a site's own: those it
+compares or operates on are what it converted, a NaN's integer, 0, among them
+(nativegen's `cmpNumbers`). A remainder or a power that is not exact leaves
+as an ordinary site's does. Not covered are a BigInt's operators (`GoArith`).
+
 A site that also met strings converts them itself, where its other operand is
 an immediate and it is no addition, remainder or power: a string is told by
 its tag, and its digits read natively (`OpOddballF64`), beside the call

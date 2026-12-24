@@ -8934,28 +8934,32 @@ func (b *builder) numbersFirst(blk *Block, x, y *Value, st *FrameState) (num, ot
 	return num, other, cont
 }
 
+// numberOf is the number v is known to be in blk, where numbersFirst found
+// it one or it is a constant.
+func (b *builder) numberOf(blk *Block, v *Value) *Value {
+	if v.Op == OpConst {
+		c := b.f.newValue(blk, OpConstF64, Float64)
+		c.Const = v.Const
+		return c
+	}
+	return b.f.newValue(blk, OpNumberF64, Float64, v)
+}
+
 // compared is a comparison's answer, a boxed boolean, of x and y at a site
-// that met other values: of two numbers natively (numbersFirst), and by Go
-// of anything else (goCompare), the instruction's code going on past both in
-// the block it returns. A branch on it tests each answer where it is made
+// that met other values: of two numbers natively (numbersFirst), and as call
+// makes it of anything else, in the block it is given (goCompare,
+// wholeEqual), the instruction's code going on past both in the block it
+// returns. A branch on it tests each answer where it is made
 // (threadBooleans).
-func (b *builder) compared(blk *Block, in ir.Instruction, x, y *Value, gd *guarder) (*Block, *Value) {
+func (b *builder) compared(blk *Block, in ir.Instruction, x, y *Value, gd *guarder, call func(blk *Block) *Value) (*Block, *Value) {
 	num, other, cont := b.numbersFirst(blk, x, y, gd.state())
 	if cont == nil {
-		return blk, b.goCompare(blk, in, x, y, gd)
+		return blk, call(blk)
 	}
-	number := func(v *Value) *Value {
-		if v.Op == OpConst {
-			c := b.f.newValue(num, OpConstF64, Float64)
-			c.Const = v.Const
-			return c
-		}
-		return b.f.newValue(num, OpNumberF64, Float64, v)
-	}
-	c := b.f.newValue(num, OpCmpF64, Bool, number(x), number(y))
+	c := b.f.newValue(num, OpCmpF64, Bool, b.numberOf(num, x), b.numberOf(num, y))
 	c.Aux = int(in.Operator)
 	gd.blk = other
-	d := b.goCompare(other, in, x, y, gd)
+	d := call(other)
 	gd.blk, b.next = cont, cont
 	return cont, b.f.newValue(cont, OpPhi, Tagged, b.f.newValue(num, OpBoxBool, Tagged, c), d)
 }
@@ -12535,7 +12539,10 @@ func (b *builder) instruction(blk *Block, pc int) {
 			break
 		}
 		if relational(in.Operator) && b.generic(pc) && b.goCalls() {
-			at, c := b.compared(blk, in, operand(in.Left), operand(in.Right), gd)
+			x, y := operand(in.Left), operand(in.Right)
+			at, c := b.compared(blk, in, x, y, gd, func(blk *Block) *Value {
+				return b.goCompare(blk, in, x, y, gd)
+			})
 			b.assign(in.Dest, at, c)
 			break
 		}
@@ -12632,7 +12639,11 @@ func (b *builder) instruction(blk *Block, pc int) {
 	case ir.Branch:
 		var c *Value
 		if in.Whole && b.wholeAt(pc) {
-			c = b.wholeEqual(blk, pc, in, operand, gd)
+			x, y := operand(in.Left), operand(in.Right)
+			blk, c = b.compared(blk, in, x, y, gd, func(blk *Block) *Value {
+				return b.wholeEqual(blk, pc, in, x, y, gd)
+			})
+			c = gd.guard(OpTruth, Bool, ir.GuardExit, c)
 		} else if in.Operator == ir.Truth {
 			c = gd.guard(OpTruth, Bool, ir.GuardExit, operand(in.Left))
 		} else if in.Operator == ir.Nullish {
@@ -12645,7 +12656,10 @@ func (b *builder) instruction(blk *Block, pc int) {
 			c = v
 		} else if relational(in.Operator) && b.generic(pc) && b.goCalls() {
 			// Go's comparison's boolean, which native code branches on.
-			blk, c = b.compared(blk, in, operand(in.Left), operand(in.Right), gd)
+			x, y := operand(in.Left), operand(in.Right)
+			blk, c = b.compared(blk, in, x, y, gd, func(blk *Block) *Value {
+				return b.goCompare(blk, in, x, y, gd)
+			})
 			c = gd.guard(OpTruth, Bool, ir.GuardExit, c)
 		} else {
 			kind := ir.GuardExit
@@ -14242,9 +14256,16 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 		b.wholeStringSelf(blk, pc, site, dest)
 		return true
 	}
-	if in.Operate && b.operatesStrings(pc, in) {
-		b.operateStrings(blk, pc, in, site, dest)
-		return true
+	if in.Operate {
+		// Two numbers natively, the routine's call beside them.
+		if other, cont := b.operateNumbers(blk, in, dest, gd); cont != nil {
+			blk, gd.blk = other, other
+			defer func() { b.next, gd.blk = cont, cont }()
+		}
+		if b.operatesStrings(pc, in) {
+			b.operateStrings(blk, pc, in, site, dest, gd.state())
+			return true
+		}
 	}
 	args := f.refsOf(site.Argc)
 	for i := range args {
@@ -14283,9 +14304,9 @@ func (b *builder) whole(blk *Block, pc int, in ir.Instruction, gd *guarder) bool
 // not go on at the branch's target or after it -- a throw, code found
 // invalid -- leaves at the call, Go finishing it there. The result is a
 // boolean, whose truth never leaves.
-func (b *builder) wholeEqual(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
+func (b *builder) wholeEqual(blk *Block, pc int, in ir.Instruction, x, y *Value, gd *guarder) *Value {
 	f := b.f
-	call := gd.guard(OpCall, Tagged, ir.HostExit, operand(in.Left), operand(in.Right))
+	call := gd.guard(OpCall, Tagged, ir.HostExit, x, y)
 	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoCall, Whole: true, Compare: true, Operator: in.Operator, Argc: 2, ThisSlot: -1}), f.Keeps
 	f.Keeps++
 	b.operatedFrom(pc)
@@ -14296,7 +14317,7 @@ func (b *builder) wholeEqual(blk *Block, pc int, in ir.Instruction, operand func
 	if b.hasCells() {
 		b.reloadAfterCall(blk)
 	}
-	return gd.guard(OpTruth, Bool, ir.GuardExit, r)
+	return r
 }
 
 // wholeStringSelf is whole's call of Go of site, the operation at pc of
@@ -14327,6 +14348,60 @@ func (b *builder) wholeStringSelf(blk *Block, pc int, site *CallSite, reg int) {
 	if b.hasCells() {
 		b.reloadAfterCall(other)
 	}
+}
+
+// operated is the answer of in, an operator (ir.Instruction's Operate) but
+// a remainder or a power, of the numbers x and y, in its form (ir.Form).
+func (b *builder) operated(blk *Block, in ir.Instruction, x, y *Value) *Value {
+	f := b.f
+	box := func(v *Value) *Value { return f.newValue(blk, OpBoxF64, Tagged, v) }
+	var r *Value
+	if in.Operator == ir.Mul && in.Right.Slot < 0 && in.Right.Literal.Bits == math.Float64bits(1) {
+		// The number itself: +x, a step's old value.
+		r = box(x)
+	} else {
+		r = b.binary(blk, in.Operator, x, y, box, nil)
+	}
+	if in.Form == ir.FormInt32 {
+		r = box(f.newValue(blk, OpI32ToF64, Float64, f.newValue(blk, OpToInt32, Int32, r.Args[0])))
+	}
+	return r
+}
+
+// operateNumbers makes in, an operator its routine makes (ir.Instruction's
+// Operate), of two numbers in blk (numbersFirst), its answer to dest: the
+// routine is other's to call, and the code goes on in cont.
+func (b *builder) operateNumbers(blk *Block, in ir.Instruction, dest int, gd *guarder) (other, cont *Block) {
+	if dest < 0 {
+		return nil, nil
+	}
+	gd.state()
+	x := b.read(in.Left.Slot, blk)
+	var y *Value
+	if in.Right.Slot >= 0 {
+		y = b.read(in.Right.Slot, blk)
+	} else {
+		y = b.f.newValue(blk, OpConst, Tagged)
+		y.Const = in.Right.Literal
+	}
+	num, other, cont := b.numbersFirst(blk, x, y, gd.state())
+	if cont == nil {
+		return nil, nil
+	}
+	n, m := b.numberOf(num, x), b.numberOf(num, y)
+	switch in.Operator {
+	case ir.Mod, ir.Pow:
+		// As an ordinary site's: Go's at an exit where not exact.
+		op := OpModF64
+		if in.Operator == ir.Pow {
+			op = OpPowF64
+		}
+		gd.blk = num
+		b.assign(dest, num, b.f.newValue(num, OpBoxF64, Tagged, gd.guard(op, Float64, ir.HostExit, n, m)))
+	default:
+		b.assign(dest, num, b.operated(num, in, n, m))
+	}
+	return other, cont
 }
 
 // operatesStrings reports whether the operator at pc, in (ir.Instruction's
@@ -14360,10 +14435,9 @@ func (b *builder) operatesStrings(pc int, in ir.Instruction) bool {
 // native code reads: the routine makes an object's conversion natively and
 // leaves a string's to Go, so that a site that met one object had called
 // Go for each of its strings.
-func (b *builder) operateStrings(blk *Block, pc int, in ir.Instruction, site *CallSite, dest int) {
+func (b *builder) operateStrings(blk *Block, pc int, in ir.Instruction, site *CallSite, dest int, st *FrameState) {
 	f := b.f
 	x := b.read(in.Left.Slot, blk)
-	st := b.state(blk, pc)
 	is := f.newValue(blk, OpTypeIs, Bool, x)
 	is.Index, is.Aux, is.State = int(ir.TypeString), int(ir.HostExit), st
 	st.addUse()
@@ -14376,21 +14450,9 @@ func (b *builder) operateStrings(blk *Block, pc int, in ir.Instruction, site *Ca
 		// Go's conversion of what is no plain number's digits (GoNumber).
 		n.Index = 1
 	}
-	box := func(v *Value) *Value { return f.newValue(str, OpBoxF64, Tagged, v) }
-	var r *Value
-	if in.Operator == ir.Mul && in.Right.Literal.Bits == math.Float64bits(1) {
-		// The number itself: +x, a step's old value.
-		r = box(n)
-	} else {
-		y := f.newValue(str, OpConstF64, Float64)
-		y.Const = in.Right.Literal
-		r = b.binary(str, in.Operator, n, y, box, nil)
-	}
-	if in.Form == ir.FormInt32 {
-		i := f.newValue(str, OpToInt32, Int32, r.Args[0])
-		r = box(f.newValue(str, OpI32ToF64, Float64, i))
-	}
-	b.assign(dest, str, r)
+	y := f.newValue(str, OpConstF64, Float64)
+	y.Const = in.Right.Literal
+	b.assign(dest, str, b.operated(str, in, n, y))
 
 	k := f.newValue(other, OpConst, Tagged)
 	k.Const = in.Right.Literal
@@ -14401,7 +14463,7 @@ func (b *builder) operateStrings(blk *Block, pc int, in ir.Instruction, site *Ca
 	st.addUse()
 	b.operatedFrom(pc)
 	kept := f.newValue(other, OpCallCell, Source, call)
-	r = f.newValue(other, OpKept, Tagged, kept, call)
+	r := f.newValue(other, OpKept, Tagged, kept, call)
 	r.Shadow = kept
 	b.assign(dest, other, r)
 	// What it runs may assign a captured binding.

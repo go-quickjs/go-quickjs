@@ -4859,6 +4859,10 @@ the bridge's own cost, below).
        `toString` 2,286, 3,634 and 959; the difference of two Dates 4,813,
        7,311 and 373; `-x` 1,764, 4,583 and 888; `x++` 1,895, 4,664 and 897;
        `stale_site_objects` 1,225, 1,372 and 280;
+     - numbers at an operator's site that met an object before, which went
+       to the operator's routine for every pair, by the comparisons' test for
+       two numbers before the call (ssa's `operateNumbers`;
+       `stale_numbers_objects`);
      - by other work, found level when profiled:
        `map_from_entries_permuted`, `prop_delete_last`,
        `weak_map_delete`, `json_stringify_getters`,

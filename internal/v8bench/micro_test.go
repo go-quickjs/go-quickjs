@@ -612,6 +612,7 @@ func TestStaleSiteMicrobenchmarks(t *testing.T) {
 		{"stale_compares_object", "32"},
 		{"stale_compares_bigint", "32"},
 		{"stale_compares_bigint_shared", "32"},
+		{"stale_numbers_objects", "-220"},
 		{"relational_objects", "268"},
 		{"operator_valueof_stores", "-16:32"},
 		{"operator_to_primitive", "16"},

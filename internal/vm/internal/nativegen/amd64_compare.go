@@ -519,11 +519,19 @@ func (g *nativeGen) cmpNumbers(toGo Label) {
 	a.MovImm(R8, 1<<63)
 	a.Cvttsd2si(R9, 0)
 	a.Op(Cmp, R9, R8, true)
-	a.Jcc(CondE, toGo)
+	far, near := a.NewLabel(), a.NewLabel()
+	a.Jcc(CondE, far)
+	a.Bind(near)
 	a.Movsxd(R9, R9)
 	a.Cvtsi2sd(0, R9, true)
 	a.MovQFromX(R9, 0)
 	a.Jmp(store)
+	// A NaN's integer is 0.
+	a.Bind(far)
+	a.SSEOp(UcomiSD, 0, 0)
+	a.Jcc(CondNP, toGo)
+	a.Op(Xor, R9, R9, false)
+	a.Jmp(near)
 }
 
 // cmpBothNumbers goes on where both operands in GoArgs are numbers, to
@@ -541,8 +549,8 @@ func (g *nativeGen) cmpBothNumbers(fail Label) {
 // cmpArith makes in R9 the number the operator in RDX has of the numbers in
 // X0 and X1, R10 the native context: a sum, a difference, a product or a
 // quotient, a NaN the canonical one; or a bitwise operator's or a shift's
-// of integers of 64 bits. A remainder, a power, a NaN and a number past 64
-// bits' integers are Go's, at toGo. RCX, the call's description, stays; it
+// of integers of 64 bits, a NaN's 0. A remainder, a power and a number past
+// 64 bits' integers are Go's, at toGo. RCX, the call's description, stays; it
 // uses R8 and R11.
 func (g *nativeGen) cmpArith(toGo Label) {
 	a := g.a
@@ -571,15 +579,19 @@ func (g *nativeGen) cmpArith(toGo Label) {
 	g.cmpBothNumbers(toGo)
 	a.Load(R9, R10, ncNaN)
 	a.Jmp(done)
-	// An operand that is no number, a NaN's word, has no such integer.
+	// An operand that is no number, a NaN's word, has no such integer; a
+	// NaN's is 0.
 	a.Bind(bits)
 	a.MovImm(R8, 1<<63)
-	a.Cvttsd2si(R9, 0)
-	a.Op(Cmp, R9, R8, true)
-	a.Jcc(CondE, toGo)
-	a.Cvttsd2si(R11, 1)
-	a.Op(Cmp, R11, R8, true)
-	a.Jcc(CondE, toGo)
+	ints := [2]Reg{R9, R11}
+	var far, near [2]Label
+	for i, x := range ints {
+		far[i], near[i] = a.NewLabel(), a.NewLabel()
+		a.Cvttsd2si(x, XReg(i))
+		a.Op(Cmp, x, R8, true)
+		a.Jcc(CondE, far[i])
+		a.Bind(near[i])
+	}
 	// The count of a shift in CL, the description kept in R8.
 	a.MovRR(R8, RCX)
 	a.MovRR(RCX, R11)
@@ -608,6 +620,16 @@ func (g *nativeGen) cmpArith(toGo Label) {
 	}
 	a.MovRR(RCX, R8)
 	a.Jmp(toGo)
+	for i, x := range ints {
+		a.Bind(far[i])
+		a.SSEOp(UcomiSD, XReg(i), XReg(i))
+		a.Jcc(CondNP, toGo)
+		a.Load(R11, RDI, abi.OffGoArgs+16*int32(i))
+		g.cmpNumber(R11, R8, toGo)
+		a.MovImm(R8, 1<<63)
+		a.Op(Xor, x, x, false)
+		a.Jmp(near[i])
+	}
 	a.Bind(signed)
 	a.Movsxd(R9, R9)
 	a.Bind(unsigned)

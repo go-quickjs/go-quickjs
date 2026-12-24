@@ -554,8 +554,8 @@ func TestJITRegRequestAnsweredCountsAsCode(t *testing.T) {
 		calls [2]int
 	}{
 		{"trap", fmt.Sprintf(setup, "{ v: 3 }", "{ v: '4' }", "new Proxy({}, { get() { o.v = 7; return 7 } })", ".v"), "H(10, val, val)", true, [2]int{}},
-		{"number", fmt.Sprintf(setup, "3", "'4'", "{ valueOf() { o.v = 7; return 7 } }", ""), "H(10, 3, val)", false, [2]int{0, 10}},
-		{"string", fmt.Sprintf(setup, "3", "'4'", "{ valueOf() { o.v = 7; return '7' } }", ""), "H(10, 3, val)", false, [2]int{5, 10}},
+		{"number", fmt.Sprintf(setup, "3", "'4'", "{ valueOf() { o.v = 7; return 7 } }", ""), "H(10, 3, val)", false, [2]int{0, 5}},
+		{"string", fmt.Sprintf(setup, "3", "'4'", "{ valueOf() { o.v = 7; return '7' } }", ""), "H(10, 3, val)", false, [2]int{5, 5}},
 	} {
 		for _, mode := range [][2]bool{{true, false}, {true, true}, {false, false}, {false, true}} {
 			native, marking := mode[0], mode[1]

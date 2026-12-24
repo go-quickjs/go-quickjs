@@ -6550,6 +6550,26 @@ function stale_site_objects(n)
     return n;
 }
 
+/* numbers alone at operators that met an object before: a sum, a remainder
+   and the difference of a property */
+function extra_stale_numbers(a, b, o, n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++) {
+        a = (a + b) % 1000;
+        s = o.p - a;
+    }
+    return s;
+}
+
+function stale_numbers_objects(n)
+{
+    var o = { valueOf: function () { return 3; } };
+    extra_stale_numbers(o, o, { p: o }, 4);
+    global_res = extra_stale_numbers(1, 7, { p: 5 }, n);
+    return n;
+}
+
 /* numbers alone, at a sum that met a string: before its code is compiled,
    in the code compiled for numbers (late), and in another runtime that ran
    the same code (shared: runMicro has one run extra_stale_sums_elsewhere) */

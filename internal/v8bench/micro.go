@@ -236,6 +236,7 @@ var microWork = []struct {
 	{"stale_site_strings", 1048576}, {"stale_site_objects", 524288}, {"stale_site_bigints", 262144},
 	{"stale_numbers_strings", 8388608}, {"stale_numbers_strings_late", 8388608}, {sharedSumsTest, 8388608},
 	{"stale_compares_string", 8388608}, {"stale_compares_object", 8388608}, {"stale_compares_bigint", 8388608}, {sharedComparesTest, 8388608},
+	{"stale_numbers_objects", 1048576},
 	{"relational_objects", 524288},
 	{"operator_valueof_stores", 524288}, {"operator_to_primitive", 524288}, {"operator_to_string", 524288},
 	{"operator_dates", 524288}, {"operator_step_objects", 524288},
