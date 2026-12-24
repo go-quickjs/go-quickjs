@@ -73,6 +73,11 @@ type instanceTest struct {
 	// simdTable, if not 0, is rSIMD's native table, in place of
 	// nativeSIMDTable.
 	simdTable uintptr
+	// storeRef, if not 0, is the barrier routine, in place of
+	// nativeStoreRefAddr: wasmNativeStoreRefCounted's address, whose
+	// stores for the instance stores counts.
+	storeRef uintptr
+	stores   int64
 	// allocHook, if set, is called by the allocation stub's Go
 	// (nativeAllocGo) as it begins.
 	allocHook func()
@@ -134,12 +139,8 @@ func sliceAddr[T any](s []T) uintptr {
 // nativeStoreRefGo is the barrier routine's store (nativeStoreRef): a
 // pointer stored with Go's write barrier.
 func nativeStoreRefGo(p *unsafe.Pointer, v unsafe.Pointer) {
-	nativeStoreRefs++
 	*p = v
 }
-
-// nativeStoreRefs counts the barrier routine's stores, for the tests.
-var nativeStoreRefs int64
 
 // nativeCall reports whether native code may call code's functions itself:
 // not where the JIT runs code, whose calls Go's run makes, entering native

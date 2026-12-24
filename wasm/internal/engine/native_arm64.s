@@ -84,6 +84,27 @@ TEXT ·wasmNativeStoreRef(SB), NOSPLIT|NOFRAME, $0-0
 	ADD $160, RSP
 	JMP (R16)
 
+// wasmNativeStoreRefCounted counts a store in the instance's test
+// (instanceTest's stores) and goes on as wasmNativeStoreRef, everything as
+// that routine is given it but R6, which it may change as that
+// routine does: for tests alone.
+TEXT ·wasmNativeStoreRefCounted(SB), NOSPLIT|NOFRAME, $0-0
+	SUB $16, RSP
+	MOVD R17, 0(RSP)
+	MOVD nativeCtx_inst(R25), R6
+	MOVD Instance_test(R6), R6
+	MOVD instanceTest_stores(R6), R17
+	ADD $1, R17
+	MOVD R17, instanceTest_stores(R6)
+	MOVD 0(RSP), R17
+	ADD $16, RSP
+	JMP ·wasmNativeStoreRef(SB)
+
+TEXT ·wasmNativeStoreRefCountedAddr(SB), NOSPLIT, $0-8
+	MOVD $·wasmNativeStoreRefCounted(SB), R0
+	MOVD R0, ret+0(FP)
+	RET
+
 // wasmNativeAlloc calls nativeAllocGo for native code, which jumps here
 // with the context in R25, the request in R4 and its way back in R16: it
 // leaves the answer in R4, every general register native code uses but

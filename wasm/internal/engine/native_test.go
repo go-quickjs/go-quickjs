@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"unsafe"
 
@@ -883,7 +884,8 @@ func matchNative(t *testing.T, src string, calls []regCall) (marked, unmarked in
 	return matchNativeWith(t, src, calls, func(*Instance) {})
 }
 
-// matchNativeWith is matchNative, its native instances made so by set.
+// matchNativeWith is matchNative, its native instances made so by set, and
+// their stores while marking made by the barrier routine that counts them.
 func matchNativeWith(t *testing.T, src string, calls []regCall, set func(*Instance)) (marked, unmarked int64) {
 	t.Helper()
 	insts := [3]*Instance{instantiateReg(t, src), instantiateReg(t, src), instantiateReg(t, src)}
@@ -891,6 +893,9 @@ func matchNativeWith(t *testing.T, src string, calls []regCall, set func(*Instan
 	// the third runs on the Go table.
 	clear, marking := uint8(0), uint8(1)
 	testOf(insts[0]).mark, testOf(insts[1]).mark = &clear, &marking
+	if nativeBuilt {
+		testOf(insts[0]).storeRef, testOf(insts[1]).storeRef = storeRefCounted(), storeRefCounted()
+	}
 	set(insts[0])
 	set(insts[1])
 	for _, c := range calls {
@@ -901,14 +906,7 @@ func matchNativeWith(t *testing.T, src string, calls []regCall, set func(*Instan
 			if !ok {
 				t.Fatalf("no export %q", c.name)
 			}
-			before := nativeStoreRefs
 			withNative(inst, k < 2, func() { res[k], errs[k] = Invoke(context.Background(), ext.Func, c.args) })
-			switch k {
-			case 0:
-				unmarked += nativeStoreRefs - before
-			case 1:
-				marked += nativeStoreRefs - before
-			}
 		}
 		for k := 0; k < 2; k++ {
 			got, gerr := res[k], errs[k]
@@ -938,7 +936,7 @@ func matchNativeWith(t *testing.T, src string, calls []regCall, set func(*Instan
 			}
 		}
 	}
-	return marked, unmarked
+	return testOf(insts[1]).stores, testOf(insts[0]).stores
 }
 
 // TestNativeCalls checks the calls native code makes itself, and those it
@@ -1116,6 +1114,38 @@ func TestNativeRefsMarking(t *testing.T) {
 	if marked == 0 || unmarked != 0 {
 		t.Fatalf("the barrier routine stored %d times marking and %d not, want some and none", marked, unmarked)
 	}
+}
+
+// TestNativeStoresInManyInstances checks that instances on goroutines of
+// their own, each reading the collector's flag as set, store by the barrier
+// routine with nothing written that they share: the race detector finds
+// what the routine's Go writes. The routine is the one every run has, not
+// the tests' that counts.
+func TestNativeStoresInManyInstances(t *testing.T) {
+	t.Parallel()
+	nativeOnly(t)
+	const instances = 4
+	var wg, ready sync.WaitGroup
+	ready.Add(instances)
+	for range instances {
+		inst := instantiateReg(t, nativeGCSrc)
+		marking := uint8(1)
+		testOf(inst).mark = &marking
+		wg.Go(func() {
+			ext, _ := inst.Export("structs")
+			// All at once, and for long enough to overlap: one after
+			// another, the pool of execs would order their writes.
+			ready.Done()
+			ready.Wait()
+			withNative(inst, true, func() {
+				got, err := Invoke(context.Background(), ext.Func, []Val{{N: 20000}, {N: 7}})
+				if err != nil || len(got) != 1 {
+					t.Errorf("structs(20000, 7) = %v, %v", got, err)
+				}
+			})
+		})
+	}
+	wg.Wait()
 }
 
 // TestNativeSIMDWithout runs SIMD operators natively with rSIMD's table

@@ -33,6 +33,11 @@ var (
 func wasmNativeStoreRef()
 func wasmNativeStoreRefAddr() uintptr
 
+// The barrier routine that counts, for tests (instanceTest's storeRef): no
+// other build refers to it, so none holds it.
+func wasmNativeStoreRefCounted()
+func wasmNativeStoreRefCountedAddr() uintptr
+
 var nativeStoreRefAddr = wasmNativeStoreRefAddr()
 
 func wasmNativeAlloc()
@@ -72,6 +77,9 @@ func nativeRun(f *frame, rc *regCode, pc int32) {
 		}
 		if t.simdTable != 0 {
 			c.simdTable = t.simdTable
+		}
+		if t.storeRef != 0 {
+			c.storeRef = t.storeRef
 		}
 	}
 	// The allocations' table is the instance's the code runs for, while

@@ -64,6 +64,23 @@ TEXT ·wasmNativeStoreRef(SB), NOSPLIT|NOFRAME, $0-0
 	ADJSP $-112
 	JMP AX
 
+// wasmNativeStoreRefCounted counts a store in the instance's test
+// (instanceTest's stores) and goes on as wasmNativeStoreRef, everything as
+// that routine is given it but the flags, which it may change as that
+// routine does: for tests alone.
+TEXT ·wasmNativeStoreRefCounted(SB), NOSPLIT|NOFRAME, $0-0
+	PUSHQ AX
+	MOVQ nativeCtx_inst(DI), AX
+	MOVQ Instance_test(AX), AX
+	INCQ instanceTest_stores(AX)
+	POPQ AX
+	JMP ·wasmNativeStoreRef(SB)
+
+TEXT ·wasmNativeStoreRefCountedAddr(SB), NOSPLIT, $0-8
+	LEAQ ·wasmNativeStoreRefCounted(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
 // wasmNativeAlloc calls nativeAllocGo for native code, which jumps here
 // with the context in DI, the request in R8 and its way back in AX: it
 // leaves the answer in R8, every general register but AX, R8 and R9 as it
