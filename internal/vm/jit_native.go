@@ -2440,6 +2440,29 @@ func (r *Runtime) checkCompactSlots(c *regCode, rpc, at int, kept [][2]uint64) {
 	}
 }
 
+// checkCompactCells panics if a cell of one of the VM's frames is open on a
+// slot from from up to end, those past the parameters of a compact frame
+// (jitLevelCompact): native code keeps its own values there, and an exit
+// clears them.
+func (r *Runtime) checkCompactCells(from, end unsafe.Pointer) {
+	// The frames made: one put off has opened none (jitLazyTop).
+	for i := r.jitLazyTop; i < r.frameDepth; i++ {
+		for _, u := range r.frameAt(i).openUpvalues {
+			if p := uintptr(unsafe.Pointer(u.slot)); p >= uintptr(from) && p < uintptr(end) {
+				panic("vm: a cell open on a register a compact frame has not")
+			}
+		}
+	}
+}
+
+// jitCheckCompact is jit.CompactCheck for the package's tests and the
+// verifier's build.
+func jitCheckCompact(ctx *abi.Context, from, end unsafe.Pointer) {
+	if r := (*Runtime)(ctx.Host); r != nil {
+		r.checkCompactCells(from, end)
+	}
+}
+
 // slotBits is the bits of the slots, which may be raw values of native code.
 func slotBits(slots []Value) [][2]uint64 {
 	bits := make([][2]uint64, len(slots))
@@ -5568,6 +5591,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 	}
 	if verifyWindows && compact {
 		r.checkCompactSlots(c, rpc, run.wb+e.p.ParamBase+e.p.Params, kept)
+		r.checkCompactCells(unsafe.Pointer(&r.stack[run.wb+e.p.ParamBase+e.p.Params]), unsafe.Pointer(&r.stack[win]))
 	}
 	next, _, err := r.regWhole(f, c, win, rpc)
 	if compact {
@@ -6591,8 +6615,8 @@ func (r *Runtime) jitRegLevelsFit(idx int, e *jitRegEntry) bool {
 // and the level's header in its frame (jitRegHeaderFor). Its operands'
 // first, where the header is laid from.
 func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCode, e *jitRegEntry, wb int, resume uintptr) int {
-	si := r.jitRegContextWords(ctx, idx, f, c, e, wb, resume)
-	r.jitRegHeaderFor(ctx, si, f, e, resume)
+	si, compact := r.jitRegContextWords(ctx, idx, f, c, e, wb, resume)
+	r.jitRegHeaderFor(ctx, si, f, e, resume, compact)
 	return si
 }
 
@@ -6601,8 +6625,10 @@ func (r *Runtime) jitRegContextFor(ctx *abi.Context, idx int, f *frame, c *regCo
 // tail position (jitRegTailTo) needs too, whose callee's tail entry lays
 // its own header (mir's tailEntry), past its call's registers, where this
 // would have laid it past all of them, words no code read. Its operands'
-// first, by the code's whole frame.
-func (r *Runtime) jitRegContextWords(ctx *abi.Context, idx int, f *frame, c *regCode, e *jitRegEntry, wb int, resume uintptr) int {
+// first, by the code's whole frame, and whether the frame is one a native
+// call entered with its parameters alone (jitLevelCompact), which the code
+// goes on in.
+func (r *Runtime) jitRegContextWords(ctx *abi.Context, idx int, f *frame, c *regCode, e *jitRegEntry, wb int, resume uintptr) (si int, compact bool) {
 	r.jitShareContexts(idx, f)
 	p := e.p
 	// The window's base, which a call in tail position checks the room
@@ -6611,10 +6637,10 @@ func (r *Runtime) jitRegContextWords(ctx *abi.Context, idx int, f *frame, c *reg
 	// A frame a native call entered with its parameters alone
 	// (jitLevelCompact) keeps its operands where its code has them when the
 	// code goes on in it (resume): only an entry lays the frame anew.
-	compact := resume != 0 && jitLevelOf(ctx).Locals() == unsafe.Pointer(&r.stack[wb]) && jitLevelCompact(ctx, e)
+	compact = resume != 0 && jitLevelOf(ctx).Locals() == unsafe.Pointer(&r.stack[wb]) && jitLevelCompact(ctx, e)
 	jitLevelOf(ctx).SetBase(uint64(wb))
 	jitLevelOf(ctx).SetLocals(unsafe.Pointer(&r.stack[wb]))
-	si := wb + p.Regs + e.scratch
+	si = wb + p.Regs + e.scratch
 	if !compact {
 		jitLevelOf(ctx).SetStack(unsafe.Pointer(&r.stack[si]))
 	} else {
@@ -6655,15 +6681,16 @@ func (r *Runtime) jitRegContextWords(ctx *abi.Context, idx int, f *frame, c *reg
 		// (ssa.CallSite's Forward), from its context (jitForwardEntry).
 		jitForwardEntry(ctx, f.args)
 	}
-	return si
+	return si, compact
 }
 
 // jitRegHeaderFor lays, for jitRegContextFor, the level's header in f's
 // frame, its operands' first at si, where e's code lays it: its closure,
 // its captured bindings, no cells and no built-in's loop where it starts,
 // what closures captured of its locals, its depth, and what its entry
-// would take from the context (jitRegContextWords).
-func (r *Runtime) jitRegHeaderFor(ctx *abi.Context, si int, f *frame, e *jitRegEntry, resume uintptr) {
+// would take from the context (jitRegContextWords); compact is
+// jitRegContextWords' answer.
+func (r *Runtime) jitRegHeaderFor(ctx *abi.Context, si int, f *frame, e *jitRegEntry, resume uintptr, compact bool) {
 	fr := e.code.Frame()
 	st := r.stack
 	st[si+int(fr.Header[abi.LevelClosure])].ref = unsafe.Pointer(f.cl)
@@ -6719,10 +6746,14 @@ func (r *Runtime) jitRegHeaderFor(ctx *abi.Context, si int, f *frame, e *jitRegE
 		// context has them (ssa.CallSite's Super).
 		jitRegDerivedContext(r, si, fr, f)
 	}
-	if slot := fr.Header[abi.LevelArgc]; slot >= 0 {
+	if slot := fr.Header[abi.LevelArgc]; slot >= 0 && !compact {
 		// Code that keeps its arguments: its frame here has no argument
 		// area (jitNoArgArea), its count of them in its header for its
-		// forwards (ssa.CallSite's Forward).
+		// forwards (ssa.CallSite's Forward). A frame a native call entered
+		// has the count and the area its entry laid: marked as having
+		// none, it was taken for one with every register (jitLevelCompact),
+		// and Go opened its captured registers on the slots the code keeps
+		// its operands and spills in.
 		if k := si + int(slot); uint(k) < uint(len(st)) {
 			st[k].num = math.Float64frombits(uint64(len(f.args)))
 		}
@@ -6871,7 +6902,7 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	// (jitInNCFor): the next stretch names it for the callee's.
 	s.inNC = 0
 	s.regPending = jitGoPending{}
-	si := r.jitRegContextWords(ctx, idx, f, rc, e, wb, 0)
+	si, _ := r.jitRegContextWords(ctx, idx, f, rc, e, wb, 0)
 	if fr := e.code.Frame(); fr != nil {
 		// tailEntry lays the callee's frame at CallRegs + scratch (plus its
 		// argument area for FrameArgs callees), not at full Regs.

@@ -2,6 +2,12 @@
 
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/jit"
+
 // The verifier's build checks the arguments of each frame made of a level
-// the bridge entered (jitVerifyFrameArgs).
-func init() { jitFrameArgsCheck = jitVerifyFrameArgs }
+// the bridge entered (jitVerifyFrameArgs), and that no cell is open on a slot
+// of a compact frame Go writes (jitCheckCompact).
+func init() {
+	jitFrameArgsCheck = jitVerifyFrameArgs
+	jit.CompactCheck = jitCheckCompact
+}

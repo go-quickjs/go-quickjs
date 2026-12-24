@@ -133,7 +133,7 @@ func (s *ExitScratch) Apply(ctx *abi.Context, notes *ExitNotes) (refs int) {
 	if d.Root != 0 {
 		writes = f.readNode(d.Root, writes)
 	}
-	clearCompact(d.Frame, f.locals, f.stack, f.dst)
+	clearCompact(ctx, d.Frame, f.locals, f.stack, f.dst)
 	for _, x := range writes {
 		refs += f.write(x.at, x.num, x.ref)
 		switch {
@@ -536,7 +536,7 @@ func ExpandCall(ctx *abi.Context) {
 	ctx.Records, ctx.RecordHigh = n, max(ctx.RecordHigh, n)
 	ctx.ExitKind, ctx.ExitPC, ctx.ExitDepth, ctx.ExitSite = abi.ExitHost, uint64(st.PC), uint64(st.Depth), uint64(int64(st.Site))
 	dst := dstStack(st.Frame, ctx.Locals, ctx.Stack)
-	clearCompact(st.Frame, ctx.Locals, ctx.Stack, dst)
+	clearCompact(ctx, st.Frame, ctx.Locals, ctx.Stack, dst)
 	// A call made from an inlined frame: the frames it is in, as an exit
 	// inside them has them described, the innermost left at the call
 	// (abi.ExitCalled).
@@ -547,8 +547,11 @@ func ExpandCall(ctx *abi.Context) {
 // its expanded frame (and through d.SnapAt past stack) before Go writes the
 // live frame slots, so stale spill/keep/header/record words (e.g. a header
 // holding an *Object pointer beside a stale template tag) never remain in dead
-// register or operand slots of the expanded frame.
-func clearCompact(d *abi.ExitFrame, locals, stack, dst unsafe.Pointer) {
+// register or operand slots of the expanded frame. A captured register is
+// in none of them: its cell is closed while the frame is compact, and opened
+// on its slot once the frame is written (the VM's jitRegReopenCells), as no
+// description names a captured register. CompactCheck holds that.
+func clearCompact(ctx *abi.Context, d *abi.ExitFrame, locals, stack, dst unsafe.Pointer) {
 	if dst == stack {
 		return
 	}
@@ -564,12 +567,28 @@ func clearCompact(d *abi.ExitFrame, locals, stack, dst unsafe.Pointer) {
 	if uintptr(end) <= uintptr(from) {
 		return
 	}
+	if CompactCheck != nil {
+		CompactCheck(ctx, from, end)
+	}
 	n := int((uintptr(end) - uintptr(from)) / size)
 	for i := range n {
 		p := unsafe.Add(from, i*int(size))
 		*(*uint64)(unsafe.Add(p, int(d.Enc.NumOffset))) = d.Enc.Undefined
 		*(*unsafe.Pointer)(unsafe.Add(p, int(d.Enc.RefOffset))) = nil
 	}
+}
+
+// CompactCheck, which the VM's tests and its verifier's build set, is told
+// of the slots of each compact frame Go is about to clear and write, from
+// and up to end: none may hold a value a cell is open on.
+var CompactCheck func(ctx *abi.Context, from, end unsafe.Pointer)
+
+// Compact reports whether an exit takes the frame d lays out, its window at
+// locals and its operands at stack, for one a native call entered with its
+// parameters alone (dstStack), whose registers past them it clears and
+// writes.
+func Compact(d *abi.ExitFrame, locals, stack unsafe.Pointer) bool {
+	return d != nil && dstStack(d, locals, stack) != stack
 }
 
 // setInlines says in ctx which inlined frames the exit or the call

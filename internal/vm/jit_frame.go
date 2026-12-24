@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -362,6 +363,22 @@ func jitRegCapturedRegsInto(p []bool, dst []int) []int {
 // (abi.Context's Stack) rather than past every register. A frame Go
 // entered has every register; so has a generator's, its own values.
 func jitLevelCompact(ctx *abi.Context, e *jitRegEntry) bool {
+	compact := jitLevelCompactOf(ctx, e)
+	if verifyWindows && !compact && e != nil && e.p != nil && e.code != nil &&
+		jit.Compact(e.code.Frame(), jitLevelOf(ctx).Locals(), jitLevelOf(ctx).Stack()) {
+		// An exit goes by where the operands are, and would lay every
+		// register over what the code keeps there.
+		panic("vm: a compact frame taken for one with every register")
+	}
+	return compact
+}
+
+// jitLevelCompactOf is jitLevelCompact's answer, which that checks against
+// the exits' (jit.Compact) in the verifier's build. The place of the
+// operands alone does not tell: a call that gave as many arguments as the
+// code has registers past its parameters has its operands where a frame
+// with every register has them, and the header's mark says which it is.
+func jitLevelCompactOf(ctx *abi.Context, e *jitRegEntry) bool {
 	if e == nil || e.p == nil {
 		return false
 	}
@@ -508,10 +525,11 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 	var regsBuf [16]int
 	regs := jitRegCapturedRegsInto(e.p.Captured, regsBuf[:0])
 	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
-	if verifyWindows && !level && jitLevelCompact(ctx, e) {
-		panic("vm: cells opened on the registers a compact frame has not")
-	}
 	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClose {
+		// A frame a native call entered with its parameters alone, which
+		// Go has made the run's own since, has no register to open a cell
+		// on: its cells are closed ones, as a level's are.
+		closed := level || jitLevelCompact(ctx, e)
 		// Its registers, close_regs's: no other is closed.
 		rpc := int(ctx.ExitPC)
 		if rpc >= len(c.rc.Code) {
@@ -522,7 +540,7 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 		if w.Op() != bytecode.RCloseRegs || int(w.A()) != i || end > e.p.Regs {
 			return false
 		}
-		if !level && len(f.openUpvalues) != 0 {
+		if !closed && len(f.openUpvalues) != 0 {
 			regCloseRegs(f, regWindow(r.stack, wb), i, end-i)
 		}
 		for k, reg := range regs {
@@ -530,7 +548,7 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 				continue
 			}
 			v := *cells[k].slot
-			if level {
+			if closed {
 				u := &upvalue{closed: v}
 				u.slot = &u.closed
 				cells[k] = u

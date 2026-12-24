@@ -7059,8 +7059,14 @@ of arguments laid by `argsEntry`, which it leaves as they are) up to the
 expanded frame's operands or the snapshot, whichever is further
 (`clearCompact`): a number word undefined and a nil pointer word in each,
 then the live values written over them. A slot the description does not
-name is dead, but Go's frame is a stack of values the collector and the
-memory meter walk, and a word the code left there -- a header's pointer
+name is dead: a captured register, which no description names, has its
+cell closed while the frame is compact, and Go opens a cell on a register
+only in a frame with every register (`jitRegReopenCells`,
+`jitRegMakeCells`, `jitRegCellsClosure`). The `quickjs_verify` build panics
+where a cell is open on a slot about to be cleared (`jit.CompactCheck`), and
+where Go takes a frame the exit takes for compact (`jit.Compact`) for one
+with every register (`jitLevelCompact`). Go's frame is a stack of values the
+collector and the memory meter walk, though, and a word the code left there -- a header's pointer
 beside a stale tag -- had read as an object template, which checkptr
 caught (`TestCompactExitClearsDeadSlots`). Nothing goes on from what was
 cleared: native code entered again reads the frame Go wrote.
