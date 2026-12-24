@@ -1307,21 +1307,23 @@ for the longest stretch between two exits of every goroutine running the
 Code, and stop each at its next entry meanwhile. A worker places apart
 (`internal/jit.PlaceRawApart`) instead, taking no lock running code holds:
 from a page boundary past every code placed in the arena's last chunk, or
-in a new chunk, on pages no code is in and none ran from, written, sealed
-executable and flushed from the instruction cache before the code is
-published. No core has fetched from those pages, which were never
-executable, and other threads reach the code only through the link or the
-function's native code, stored after (atomically, sequentially
-consistent). The compiles a Code finished meanwhile are placed together,
-one worker at a time (`placeReady`): the rest of the page before a batch
-(16 KiB pages on darwin/arm64; where pages are 64 KiB, as large as a
-chunk, each batch maps a chunk of its own) is left to code placed on the
-spot later, which the Code's reusing arena places in such space, and what
-is placed on the spot after it packs after its end too. Each code takes
-its room in the Code's JIT budget as the batch is placed (the JIT's
-README, Concurrency and memory). On json's first run 38 batches of
-one function were placed, and the arena mapped 8.85 MB with 7.40 MB of
-code in it, the chunks' ends included.
+in a new chunk, on pages no code is in (on darwin right after the code
+before it), written, sealed executable and flushed from the instruction
+cache before the code is published. Other threads reach the code only
+through the link or the function's native code, stored after (atomically,
+sequentially consistent). On arm64 that does not reach instructions
+another core fetched from those pages before the flush, where they were
+executable before (`internal/jit/README.md`, the flush). The compiles a
+Code finished meanwhile are placed together, one worker at a time
+(`placeReady`): the rest of the page before a batch (16 KiB pages on
+darwin/arm64; where pages are 64 KiB, as large as a chunk, each batch
+maps a chunk of its own) is left to code placed on the spot later, which
+the Code's reusing arena places in such space, and what is placed on the
+spot after it packs after its end too. Each code takes its room in the
+Code's JIT budget as the batch is placed (the JIT's README, Concurrency
+and memory). On json's first run 38 batches of one function were placed,
+and the arena mapped 8.85 MB with 7.40 MB of code in it, the chunks'
+ends included.
 
 **Publishing.** Under the Code's compile lock (`codeJIT.mu`), held for the
 stores alone, so that the first-call compiles of the program's goroutines

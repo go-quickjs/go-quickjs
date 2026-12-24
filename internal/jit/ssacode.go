@@ -102,11 +102,10 @@ func NewSSACode(a *Arena, c *mir.Code) (*SSACode, error) {
 	return newSSACode(a, code, c), nil
 }
 
-// NewSSACodeApart publishes compiled code in a as NewSSACode does, on pages
-// no code placed before it shares and that were never executable
-// (PlaceRawApart), so that the arena's other code may run on other threads
-// meanwhile: a compile in the background is placed so by its worker, while
-// the runtime's goroutine runs on.
+// NewSSACodeApart publishes compiled code in a as NewSSACode does, but apart
+// from the code placed before it (PlaceRawApart), so that the arena's other
+// code may run on other threads meanwhile: a compile in the background is
+// placed so by its worker, while the runtime's goroutine runs on.
 func NewSSACodeApart(a *Arena, c *mir.Code) (*SSACode, error) {
 	placed, err := a.placeApart([][]byte{c.Bytes})
 	if err != nil {

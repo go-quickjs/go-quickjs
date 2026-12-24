@@ -305,15 +305,22 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 }
 
 // placeApart copies each of list into the arena, as place does, on pages
-// that hold no code placed before them and were never executable: a
-// batch's first code starts at a page boundary past everything placed in
-// the chunk code is packed into, or in a new chunk, and the batch's later
-// codes follow it; code longer than a chunk has one of its own, as place
-// gives it. Code of the arena may run on other threads meanwhile, since none of
-// it is in the pages written, and no core can hold instructions fetched
-// from them before they are sealed. Code placed later never shares those
-// pages while they are written, the arena being locked; place may later
-// share the batch's last page, under its own rule. The slices it returns
+// that hold no code placed before them: a batch's first code starts at a
+// page boundary past everything placed in the chunk code is packed into, or
+// in a new chunk, and the batch's later codes follow it; code longer than a
+// chunk has one of its own, as place gives it. Where code is written in a
+// thread's window (writeWindows), which leaves every page executable for the
+// other threads, the batch starts right after the code before it. Code of
+// the arena may run on other threads meanwhile, since writing the batch
+// takes none of it from them. Code placed later never shares those pages
+// while they are written, the arena being locked; place may later share the
+// batch's last page, under its own rule.
+//
+// The pages may have been executable before: a chunk may have held code
+// since released, and MAP_JIT memory is executable from its making. On
+// arm64 another core may then hold instructions it fetched from them before
+// the flush, until it has a context synchronization event of its own.
+// Nothing here gives it one (flushCode). The slices it returns
 // are as place's; on an error none is placed. A reusing arena keeps the
 // space between its chunk's code and the batch's first page for later
 // code, and ignores FirstOffset and LineOffset, as its place does.

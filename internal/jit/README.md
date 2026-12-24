@@ -7808,8 +7808,10 @@ executable memory, the runtime marks the JIT unavailable for good.
   arena runs on other threads, for the WebAssembly JIT's compiles in the
   background and the workers' of register code: from a page boundary past
   everything placed in the last chunk, or in a new chunk, on pages no code
-  is in and none was ever executable, the codes of one call together;
-  code placed after packs after them as usual. Under `LayoutSeed` a
+  is in, the codes of one call together (on darwin right after the code
+  before them); code placed after packs after them as usual. Those pages
+  may have been executable before: a chunk used again held code, and
+  MAP_JIT memory is executable from its making. Under `LayoutSeed` a
   batch begins a drawn offset under 4 KiB past its page boundary, as a
   chunk's first code does, so that a benchmark's placements move the code
   compiled in the background too.
@@ -7829,9 +7831,16 @@ executable memory, the runtime marks the JIT unavailable for good.
   keeps alive (`runtime.AddCleanup`). Placements and releases take the
   same lock.
 - Windows flushes the instruction cache with `FlushInstructionCache`.
-- Darwin uses `ic ivau` with barriers, over 64-byte lines: Apple's data
-  caches are coherent with instruction fetch, and reading `CTR_EL0` traps
-  there (`flush_darwin_arm64.s`).
+- Darwin calls libSystem's `sys_icache_invalidate`, once a placing
+  (`memory_darwin.go`). The routine of `flush_darwin_arm64.s`, `ic ivau`
+  with barriers over 64-byte lines, is kept for a test's comparison of the
+  two.
+- On arm64 either flush makes every core's caches right, and drops what the
+  core that placed the code had fetched ahead. It does not reach the
+  instructions another core has fetched already from that memory, which it
+  drops at a context synchronization event of its own (an `isb`). Nothing
+  gives the other cores one before they enter the code: a known gap,
+  wherever the memory was executable before.
 - Linux on arm64 does what libgcc's `__clear_cache` does
   (`flush_linux_arm64.s`): `CTR_EL0`, which Linux lets user space read,
   gives the smallest data and instruction lines and whether either step is

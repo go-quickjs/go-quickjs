@@ -72,11 +72,11 @@ func PlaceRaw(a *Arena, code []byte) (*RawCode, error) {
 }
 
 // PlaceRawApart publishes codes in a, as PlaceRaw does each, on pages no
-// code placed before them shares and that were never executable, so that
-// the arena's other code may run on other threads while they are placed;
-// where code is written in a thread's window (darwin's MAP_JIT), which
-// leaves every page executable for the other threads, right after the code
-// before them.
+// code placed before them shares, so that the arena's other code may run on
+// other threads while they are placed; where code is written in a thread's
+// window (darwin's MAP_JIT), which leaves every page executable for the
+// other threads, right after the code before them. The pages may have been
+// executable before (placeApart).
 // The codes are placed together, one after another; on an error none is.
 func PlaceRawApart(a *Arena, codes ...[]byte) ([]*RawCode, error) {
 	placed, err := a.placeApart(codes)
