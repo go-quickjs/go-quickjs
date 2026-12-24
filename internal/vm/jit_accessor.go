@@ -421,9 +421,13 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, key Atom, write b
 		return a, callee, nil, true
 	}
 	cl := fd.closure
-	if cl.fn.Kind == bytecode.KindArrow || isGeneratorTemplate(cl.fn) || isClassConstructorKind(cl.fn.Kind) {
-		// An arrow's this is the one it captured; a generator's call
-		// makes its object.
+	if cl.fn.Kind == bytecode.KindArrow && cl.fn.UsesThis || isGeneratorTemplate(cl.fn) || isClassConstructorKind(cl.fn.Kind) {
+		// An arrow that reads its this reads the one it captured, not the
+		// receiver the call gives it; a generator's call makes its object.
+		// An arrow that reads no this -- nor super, nor a direct eval, in
+		// itself or an arrow in it (the compiler's usesThis) -- is any
+		// getter's call: an export's () => (name) is one. Frames Go makes
+		// of its level give it the this it captured (jitRegPushLevel).
 		return a, callee, nil, true
 	}
 	return a, callee, cl, true

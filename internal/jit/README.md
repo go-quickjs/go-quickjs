@@ -3189,9 +3189,15 @@ read and written by Go from native code from then on rather than compiled
 again for each. An inlined callee's read whose getter its caller could not
 inline leaves native code there by design, and does not count as a shape
 the callee's site missed (`jitRegShapeMiss`). The receiver is the
-getter's this; a setter's result is dropped. Frames Go makes for such a call
-show the accessor as the interpreter's do. A register read or write calls
-an accessor it does not inline -- one past inlining's bounds, a getter's
+getter's this; a setter's result is dropped. An arrow that reads no this
+-- an export's getter, `() => (name)`, as bundlers define them -- is an
+accessor as any function is, the receiver in its register 1 unread; one
+that reads its this, a super or a direct eval, in itself or an arrow in it
+(the compiler's `usesThis`), is called by Go, its this the one it captured
+(`accessorOf`). Frames Go makes for such a call show the accessor as the
+interpreter's do, an arrow's with the this it captured
+(`jitRegPushLevel`). A register read or write calls an accessor it does
+not inline -- one past inlining's bounds, a getter's
 loop -- natively through its function's link (`AccessorSite`'s `Call`,
 `jitRegFeedback`'s `accessorCall`), as any register call is made: the
 read or write has no window of its own registers, so the call makes its
@@ -6384,9 +6390,10 @@ an inlined frame (`LowerRegInline`, `jitRegFeedback`'s `Inline`,
 `ssa.InlineSite`'s `Window`), asked by its own register feedback, what its
 sites' caches have seen added first (`jitRegSeenFeedback`), the root's keep
 holding what its sites name. A getter or setter a register read or write
-calls (`jitRegFeedback`'s `Accessor`, `accessorOf`) is offered the same way
-(`AccessorSite`'s `Inline`), once the receiver and the accessor are checked
-(`accessorOp`). A callee whose read at a megamorphic site has met a
+calls (`jitRegFeedback`'s `Accessor`, `accessorOf`) is offered the same way,
+an arrow that reads no this among them, whose register 1 the receiver
+fills unread (`AccessorSite`'s `Inline`), once the receiver and the
+accessor are checked (`accessorOp`). A callee whose read at a megamorphic site has met a
 getter on its receivers' prototypes, and receivers of more than one
 shape, is not offered (`jitMegaGetter`): inlined, the read has no frame
 for Go to call the getter on, and native code leaves there, the

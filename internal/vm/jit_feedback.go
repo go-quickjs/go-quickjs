@@ -680,7 +680,8 @@ func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, callee *Object, cl *
 // function object, a register read or write makes where it is not inlined
 // (AccessorSite's Call), through its function's link, as a method's call
 // of it is (regCallSite): register code native callers may call, not an
-// arrow. The read or write has no window of its registers; the call makes
+// arrow that reads its this, which the receiver in its register 1 is not
+// (accessorOf). The read or write has no window of its registers; the call makes
 // its callee's past the VM's stack's top, as every register call does --
 // the function in its register 0 where it reads it, the receiver in 1, a
 // setter's value in 2 (mir's windowAccessor) -- Window marking it register
@@ -690,7 +691,7 @@ func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, callee *Object, cl *
 func (f *jitRegFeedback) accessorCall(callee *Object, cl *closure, write bool) (ssa.CallSite, bool) {
 	r := f.fb.r
 	argc := jitB2i(write)
-	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || callee.fn().arrow {
+	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || callee.fn().arrow && cl.fn.UsesThis {
 		return ssa.CallSite{}, false
 	}
 	rc := cl.reg
@@ -715,8 +716,8 @@ func (f *jitRegFeedback) accessorCall(callee *Object, cl *closure, write bool) (
 // accessorInline is the getter or setter callee, cl's function object, of
 // a register read or write, to inline (AccessorSite's Inline), as a
 // method's call of it is (Inline): register code native callers may call,
-// not the compiled function's, nor an arrow, nor one that keeps its
-// arguments (regCode's args): the builder leaves such a callee's
+// not the compiled function's, nor an arrow that reads its this
+// (accessorOf), nor one that keeps its arguments (regCode's args): the builder leaves such a callee's
 // arguments.length and arguments[k] to an exit, whose frame of the
 // inlined level is given the arguments of a call's window alone
 // (jitRegInlineArgs) -- a setter's, inlined, counted none. Its window the
@@ -725,7 +726,7 @@ func (f *jitRegFeedback) accessorCall(callee *Object, cl *closure, write bool) (
 func (f *jitRegFeedback) accessorInline(callee *Object, cl *closure, write bool) (ssa.InlineSite, bool) {
 	r := f.fb.r
 	argc := jitB2i(write)
-	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || callee.fn().arrow || cl.fn == f.fb.fn || cl.fn == f.fb.keep().fn ||
+	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || callee.fn().arrow && cl.fn.UsesThis || cl.fn == f.fb.fn || cl.fn == f.fb.keep().fn ||
 		r.jitNoInlined(cl.fn) || cl.reg.args || r.jitMegaGetter(cl) {
 		return ssa.InlineSite{}, false
 	}
