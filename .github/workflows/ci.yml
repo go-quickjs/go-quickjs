@@ -263,9 +263,20 @@ jobs:
         run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'Background|Differential|ConcurrentRuntimes|ManyRuntimes' ./internal/vm .
 
       # The WebAssembly JIT's optimizing tier compiling on the process's
-      # workers, its code placed while other code runs.
+      # workers, its code placed while other code runs; and instances on
+      # goroutines of their own, storing as while the collector marks.
       - name: Test the WebAssembly JIT compiling in the background
-        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'OptBackground|PlaceRawApart|OptTierUp' ./wasm/internal/engine ./internal/jit
+        run: go test -tags quickjs_jit -race -count=1 -timeout 15m -run 'OptBackground|PlaceRawApart|OptTierUp|ManyInstances' ./wasm/internal/engine ./internal/jit
+
+      # The WebAssembly namespace, all its tests: runtimes on goroutines of
+      # their own share what the engine and the bridge keep for the process.
+      # The first run is of the test whose runtimes are the process's first:
+      # a write only a first use makes is raced for by no later test.
+      - name: Test the WebAssembly namespace
+        run: |
+          go test -tags quickjs_wasm -race -count=1 -timeout 15m -run InstallInManyRuntimes ./wasm/wasmjs
+          go test -tags quickjs_wasm -race -count=1 -timeout 15m ./wasm/wasmjs
+          go test -tags 'quickjs_jit quickjs_wasm' -race -count=1 -timeout 15m ./wasm/wasmjs
 
   # On arm64 Linux both lanes (below) run in one job; on amd64 Linux, Windows
   # and macOS, whose jobs took the longest, each lane is a job of its own:
