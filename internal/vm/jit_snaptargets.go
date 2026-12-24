@@ -254,6 +254,17 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 	l := t.live
 	live := jitCallLive{fb}
 	pushes := false
+	// Each closure a call's learning may name is taken of no object too,
+	// beside its object: callTargets learns a call by its code in place
+	// (jitLearnedByCode) -- with the closure of the cache or the
+	// feedback that is another closure of a function the call learned by
+	// its object, or keeping the entry's own where the feedback's is of
+	// no object -- and appends what the cache, the feedback, the
+	// binding's function and the seen callees name, which a later
+	// question of the call may learn so; its last loop asks the facts of
+	// an entry learned by its code with no object. Of the learning as the
+	// derivations have it -- copied after the PCs' questions, appended to
+	// by their own -- not as here, so of every such closure.
 	for _, at := range t.rpcs {
 		rpc := int(at)
 		w := rc.Code[rpc]
@@ -279,6 +290,9 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 					// Only what callTargets takes of the cache: a callee
 					// the call enters, or G of G.call(...).
 					t.target(s, r, e.callee, e.cl, e.rc, argc)
+					if jitRegCallKind(e) && e.cl != nil {
+						t.target(s, r, nil, e.cl, e.cl.reg, argc)
+					}
 				} else if method && argc >= 1 && e.callee != nil && e.kind&^regCallMarks == regCallNative {
 					if fd := e.callee.fn(); fd != nil && fd.elemOp == elemPush {
 						pushes = true
@@ -291,15 +305,20 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 					fe := &fb.entries[k]
 					if fe.cl != nil && (!fe.via || method && argc >= 1) {
 						t.target(s, r, fe.o, fe.cl, fe.cl.reg, argc)
+						if !fe.via {
+							t.target(s, r, nil, fe.cl, fe.cl.reg, argc)
+						}
 					}
 				}
 			}
 			if x := t.site(rpc, w); x != nil {
 				for _, c := range x.seen {
 					t.target(s, r, c.o, c.cl, c.cl.reg, argc)
+					t.target(s, r, nil, c.cl, c.cl.reg, argc)
 				}
 				if x.cl != nil && x.rc != nil {
 					t.target(s, r, x.now, x.cl, x.rc, argc)
+					t.target(s, r, nil, x.cl, x.cl.reg, argc)
 				}
 			}
 			if op == bytecode.RCallMW && rpc < len(rc.Marks) && rc.Marks[rpc]&(bytecode.RMarkLitArg|bytecode.RMarkLitRecv) != 0 {
@@ -407,6 +426,9 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			continue
 		}
 		t.target(s, r, o, xcl, xcl.reg, argc)
+		if o != nil && !x.via {
+			t.target(s, r, nil, xcl, xcl.reg, argc)
+		}
 	}
 	for i := range l.viaLeaves {
 		// A leaf called through call, whose kind the snapshot asks ahead

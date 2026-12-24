@@ -545,8 +545,12 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 			if !have {
 				// Where its exits are counted (jitInlineLeft); the call's
 				// learning of a closure of it by its object goes at the next
-				// compile's start (jitLearnedLive): a compile's derivations only
-				// append.
+				// compile's start (jitLearnedLive). A compile's derivations
+				// append, and its finish writes only what they appended
+				// (jitTargetsFinish): a call's entry callTargets learns by
+				// its code in place (jitLearnedByCode) stays as it was in
+				// the function's learning, learned by its code again at
+				// the next call of Go there or derived again.
 				x := jitLearn(rpc, cl, o)
 				x.byCode = true
 				l.inlines = append(l.inlines, x)
