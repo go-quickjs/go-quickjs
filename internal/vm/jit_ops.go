@@ -495,6 +495,8 @@ func (r *Runtime) jitRegClosureLiteral(e *jitEntry, cl *closure, rpc, k int) *ji
 		}
 	}
 	tmpl := cl.consts[k]
+	// A pool holds closures of it by the several.
+	tmpl.template().made.Store(2)
 	e.literals = append(e.literals, jitLiteral{pc: int32(rpc), pool: new(abi.ObjectPool), fn: cl.fn, tmpl: tmpl, env: cl.env})
 	l := &e.literals[len(e.literals)-1]
 	l.pool.Source = unsafe.Pointer(&jitPoolSource{tmpl: tmpl, fn: cl.fn, env: cl.env})

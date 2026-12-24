@@ -353,9 +353,13 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 					// (below).
 				case u.Op == OpObjectOf:
 					// A call's check of its callee, which the calls' inlining
-					// makes of the closure (below).
+					// makes of the closure (below): by its object, or by its
+					// code (InlineSite's ByCode), the inlined callee's
+					// captured bindings read from it (upvalueCell) -- the
+					// closure's own, the function's slots where the second
+					// build inlines the call (calledSite).
 					for _, w := range users(u) {
-						if w.Op != OpSameObject {
+						if w.Op != OpSameObject && w.Op != OpSameCode && (w.Op != OpUpvalueCell || w.Aux != 3) {
 							good = false
 						}
 					}

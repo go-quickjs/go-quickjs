@@ -6710,8 +6710,8 @@ Neither waits for the other.
   starts by checking whether the code before this landing shares it.
 - *A target learned by its code is called, not inlined.* Done, both
   steps at once. A call learns its target by its code at the second
-  closure of one function it meets, of any template instance
-  (`jitRegSameTemplate`), and inlines it behind a check of the code
+  closure of one function it meets, of any template instance, the caller's
+  own among them (`jitLearnsByCode`), and inlines it behind a check of the code
   (`ssa.OpSameCode`, `OpCodeIs` among a polymorphic call's), its captured
   bindings read from the cells of the function the call calls
   (`OpUpvalueCell`'s Aux 3), as V8's TurboFan inlines a target its

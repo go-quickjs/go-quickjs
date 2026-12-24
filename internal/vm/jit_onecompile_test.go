@@ -18,6 +18,7 @@ var siteKinds = []struct {
 	// each is how many times f may be compiled for each statement.
 	each int
 }{
+	{name: "private name", stmt: `{ class C { #p = $; static g(o) { return #p in o ? 1 : 0 } } t += C.g(C) + C.g(o) }`},
 	{name: "private method", stmt: `{ class C { #p() { return $ } static g(o) { return o.#p() } } t += C.g(new C()) }`},
 	{name: "private accessor", stmt: `{ class C { get #p() { return $ } set #p(v) { t += v } static g(o) { o.#p = 1; return o.#p } } t += C.g(new C()) }`},
 	{name: "private static", stmt: `{ class C { static #p = $; static #m() { return C.#p } static has(o) { return #p in o ? C.#m() : -1 } } t += C.has(C) + C.has(o) }`},

@@ -327,8 +327,18 @@ func (r *Runtime) newClosureIn(f *frame, c Value, cells []*upvalue) *Object {
 	return made
 }
 
+// closureMade counts a closure made of the template cl, up to two, for the
+// JIT, which reads it from another goroutine too: whether a function the
+// calling code makes is another at each of its runs (jitMadeAnew).
+func (cl *closure) closureMade() {
+	if n := cl.made.Load(); n < 2 {
+		cl.made.Store(n + 1)
+	}
+}
+
 // finishClosure installs the function state after its captures are ready.
 func (r *Runtime) finishClosure(f *frame, tmpl *closure, o *Object, fd *funcData, child *closure, upvalues []*upvalue, extra *funcExtra) *Object {
+	tmpl.closureMade()
 	*child = closure{
 		fn: tmpl.fn, closureCode: tmpl.closureCode,
 		realm: r.Realm, upvalues: upvalues,

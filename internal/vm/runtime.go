@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 	"weak"
@@ -935,7 +936,12 @@ type closureCode struct {
 	// regTaken says a look for functions that no longer run took reg back,
 	// which the function had and its next call finds again (idleLook).
 	regTaken bool
-	_        [6]byte
+	// constAt is, for a template of a function's constants, its index
+	// among them, 65,535 for one past it; made is how many closures of the
+	// template have been made, 2 for more than one (closureMade). In the
+	// padding before reg.
+	constAt uint16
+	made    atomic.Uint32
 	// reg is the template's register code, once a call has found it has
 	// some, for the register interpreter's calls (see reg_call.go).
 	reg *regCode

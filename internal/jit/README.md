@@ -4056,7 +4056,11 @@ Register code's are answered by `closure_w`'s register pc
 the instruction names, what it captures by the register code's `Caps` -- a
 register of the maker's, or one of its own captured bindings -- and its
 function lowered for an inlined frame (`madeInline`), called plainly, its
-window the call's. One that keeps its arguments only to read them by index
+window the call's. A closure whose call is refused there -- one that calls
+a function from its frame, which a frame of a closure not made may not
+(the builder's `noCalls`), a comparison of objects its routine makes among
+them -- is made, and its call inlined by what the call's feedback says of
+it, as any other's. One that keeps its arguments only to read them by index
 and count them (`jitRegReadsArguments`) reads the call's (`InlineSite`'s
 `ReadsArguments`), as an inlined call's callee does; any other that keeps
 them is made and called. An exit inside the inlined closure that teaches
@@ -4158,19 +4162,44 @@ code: a callback made anew at each call of its maker is a new object, the
 same function. Of an arrow that reads its maker's new.target the check is of
 what it captured too (`MakersNewTarget`): native code gives one made in a call
 undefined, and one made in a construction, the same function, is Go's to call.
-A call of a closure of one of the caller's own templates --
-one its code makes, anew at each invocation -- in a caller that recurses
-(a call cache of its own code has met it) is checked by its code from the
-first compile (`jitRegMadeBy`), as V8's call feedback holds a closure's
-feedback cell and its graph knows a call's target the code made by its
-`SharedFunctionInfo`: checked by its object, it met another at every
-level but the one learned, a recursion leaving native code at every
-level. Any other call is learned by its function's object until it meets a
+A call is learned by its function's object until it meets a
 second closure of the function, of the same template's environment and
 realm (`jitRegSameTemplate`): a callback made anew at each call of its maker,
-a kept program's functions made again at each run. From then on it is
+a function its caller makes at each of its runs, a kept program's functions
+made again at each run. From then on it is
 learned and checked by its code, as V8's call feedback goes from the
-closure to its feedback cell. Code checked so keeps nothing of the closure
+closure to its feedback cell, and so is every other call of the caller
+that meets the function; or from the first closure, where the caller makes
+it itself and more than one of it has been made (`jitMadeAnew`: a template
+counts its closures up to two, `closureMade`, as V8's feedback cell says
+whether its function has one closure or many). It is one rule, whoever
+makes the closure and wherever it is met (`jitLearnsByCode`): in the interpreter, whose handlers'
+misses the call's feedback notes, at a call of Go, at an exit or a
+deoptimization at the call. (A closure the code itself makes and only calls
+needs no check at all: "Closures the code only calls", above.) The
+environment is the template's, which holds no captured binding: two
+closures over different scopes are one function here, each call reading the
+bindings of the one it calls. The interpreter's call handler hits by the
+code too and notes nothing of a second closure it calls so: a first compile
+may know a function made elsewhere by one closure, leaves native code there
+once and learns it for all the caller's calls together. Learned by
+its object at each closure met, a function a caller makes at each run had
+been a target more a run until the call held its four, all dead: a function
+of 40 such calls was compiled 7 to 12 times.
+
+A construction goes the same way, but that V8's own construction feedback
+has no feedback cell to go to and turns megamorphic at a site's second
+constructor: ours holds up to `jitCallTargets` constructors of different
+codes, each by its object, since a construction takes its object's shape
+from the constructor's own prototype (its pool); a second constructor of one
+code -- a class or a function made anew -- makes the site Go's
+(`jitRegGenericNew`), whether the interpreter meets it, which notes it on
+the site's feedback for the next compile (`regNewMet`, `jitFeedNewMet`,
+`jitRegNewsMet`), or native code does (`jitRegCallSeenOf`). A function of
+40 sites that each derive a class and construct with it had learned one
+constructor a site, dead by the next run, and was compiled 49 times.
+
+Code checked by its callee's code keeps nothing of the closure
 it was learned from but its function, which it compares callees' with ("What
 code holds") -- neither the object nor the closure is read, and the keep
 holds neither -- so that code compiled in one run of a kept program does
@@ -6813,9 +6842,8 @@ before (`jitRegCallSeen`): up to four
 (`jitCallTargets`), each held weakly, by its object and its closure; a
 second closure of one function's code turns the first's target into the
 function's by its code (`byCode`, with its template), as V8's slot goes
-from the closure to its feedback cell -- but a closure the caller makes
-itself, which a compile learns by its code where it is made
-(`jitRegMadeByIn`), takes the place of the one it made before; and a
+from the closure to its feedback cell, one the caller makes anew at each
+run as any other; and a
 call through `Function.prototype.call` keeps its functions apart (`via`).
 A fifth function, the dead ones dropped first, marks the site
 megamorphic (`jitFeedMega`); a built-in, a bound function or another

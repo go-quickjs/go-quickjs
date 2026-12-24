@@ -95,6 +95,7 @@ func newClosureByValue[_ any](r *Runtime, f *frame, tmpl *closure, caps []uint16
 	} else {
 		o, fd, child, upvalues, extra = newScriptFuncObject(proto, ClassFunction, len(descs), arrow)
 	}
+	tmpl.closureMade()
 	*child = closure{
 		fn: tmpl.fn, closureCode: tmpl.closureCode,
 		realm: r.Realm, upvalues: upvalues,

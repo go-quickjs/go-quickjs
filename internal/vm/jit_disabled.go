@@ -241,6 +241,9 @@ func (*Runtime) regTickTailAt(*closureCode, int) {}
 // regNewRan notes nothing: there is no call feedback.
 func (*Runtime) regNewRan(*closure, *regCode, uint16) {}
 
+// regNewMet notes nothing: there is no call feedback.
+func (*Runtime) regNewMet(*closure, *regCode, uint16, *Object) {}
+
 // regTailRan notes nothing: there is no call feedback.
 func (*Runtime) regTailRan(*closure, *regCode, bytecode.RInstr) {}
 

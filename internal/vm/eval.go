@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"math"
 	"strings"
 	"weak"
 
@@ -87,6 +88,9 @@ func (r *Runtime) makeTables(cl *closure, names []string, consts []bytecode.Cons
 				c.Str, c.Flags = r.ownText(c.Str), r.ownText(c.Flags)
 			}
 			made[i] = r.materialize(c, cl)
+			if t := made[i].template(); t != nil {
+				t.constAt = uint16(min(i, math.MaxUint16))
+			}
 		}
 		cl.consts = made
 	}

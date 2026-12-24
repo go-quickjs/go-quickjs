@@ -135,7 +135,11 @@ func jitNativeOfForTest(r *Runtime, names ...string) uint64 {
 // left native code past the site's four targets, 64 times a call of 64
 // classes, the exit teaching nothing. A class whose constructor does
 // more, a derived one, and one whose instances' method the loop reads
-// and calls, as microbench's class_factory and subclass_fresh do. Each
+// and calls, as microbench's class_factory and subclass_fresh do, the
+// derived one's loop working enough beside its two calls of Go a turn that
+// its native code is not judged slow for them (jitSSAMinWork), as nothing
+// the site learned keeps it from the judgment: a site that meets a second
+// constructor of one code learns none (regNewMet). Each
 // answer is the interpreter's, with the collector idle and marking.
 func TestJITGenericConstruction(t *testing.T) {
 	t.Parallel()
@@ -159,6 +163,7 @@ func TestJITGenericConstruction(t *testing.T) {
 				const D = class extends Base { constructor(a) { super(a); this.b = 1 } }
 				const o = new D(j)
 				s += o.a + o.b
+				for (let k = 0; k < 8; k++) s += k & j
 			}
 			return s
 		}`

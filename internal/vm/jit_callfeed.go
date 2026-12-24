@@ -61,6 +61,11 @@ const (
 	// one, so that the site is fed (jitCallCtx's unfed) though its cache
 	// holds no constructor.
 	jitFeedNew
+	// jitFeedNewMet says the construction at the site met a second
+	// constructor of one function's code, a class or a function made anew
+	// (regNewMet): Go's from native code, whatever it constructs with
+	// (jitRegGenericNew), from the function's next compile on.
+	jitFeedNewMet
 	// jitFeedDeep says a call in tail position at the site ran where the
 	// stack was deep, where the interpreter gives the caller's frame up
 	// (regTailRan; the native handlers' jitCountDeep, read into it): such
@@ -135,9 +140,20 @@ func (s *jitCallFeed) view() jitCallFeedView {
 	return v
 }
 
+// byCode reports whether the handlers met two closures of cl's code at the
+// site (jitCallTarget's byCode).
+func (v *jitCallFeedView) byCode(cl *closure) bool {
+	for i := range v.entries[:v.n] {
+		if e := &v.entries[i]; e.byCode && !e.via && jitRegSameClosureCode(e.cl, cl) {
+			return true
+		}
+	}
+	return false
+}
+
 // addTarget records (o, cl) in s's targets, promoting a second closure of
 // the same template to byCode and marking jitFeedMega past jitCallTargets.
-func (s *jitCallFeed) addTarget(caller *closure, o *Object, cl *closure, via bool) {
+func (s *jitCallFeed) addTarget(o *Object, cl *closure, via bool) {
 	if s.flags&jitFeedMega != 0 || o == nil || cl == nil {
 		return
 	}
@@ -156,21 +172,11 @@ func (s *jitCallFeed) addTarget(caller *closure, o *Object, cl *closure, via boo
 		if t.obj.at == at && t.obj.is(o) {
 			return
 		}
-		if !via && t.cl.sameCode(cl) && jitRegOwnTemplate(caller, cl) {
-			// A closure the caller makes itself, anew at each of its
-			// runs: one of them, in place of one that has died.
-			// A compile learns such a call by its code (jitRegMadeByIn);
-			// a target for each closure had made the site megamorphic
-			// at its fifth run, before the collector found the first
-			// four dead, and never inlined. One still alive stands for
-			// this one too, by its code: a weak pointer to each run's
-			// closure had cost the call more than making the closure.
-			if t.cl.dead() || t.obj.dead() {
-				t.cl, t.obj = jitWeakClosureOf(cl), jitWeakObjOf(o)
-			}
-			return
-		}
 		if !via && t.cl.sameCode(cl) {
+			// A second closure of the code -- one the caller makes anew
+			// at each of its runs among them -- by its code from now on,
+			// as a compile learns it (jitLearnsByCode). A target for each
+			// closure had made the site megamorphic at its fifth run.
 			t.byCode = true
 			t.cl = jitWeakClosureOf(cl)
 			t.obj = jitWeakObjOf(o)
@@ -245,6 +251,56 @@ func (r *Runtime) regNewRan(caller *closure, c *regCode, site uint16) {
 	}
 }
 
+// regNewMet notes that the construction at call site site of caller's
+// register code c, whose cache held prev, constructed with another
+// constructor of the same function's code (jitFeedNewMet): a class or a
+// function made anew, as V8's construction feedback goes megamorphic at a
+// site's second constructor -- where the site holds constructors of codes
+// apart, as many as it constructs natively (jitCallTargets). It is the rule
+// of a call that meets a second closure of a code (jitLearnsByCode), but
+// that a construction by its code is Go's: its objects are of each
+// constructor's own prototype.
+func (r *Runtime) regNewMet(caller *closure, c *regCode, site uint16, prev *Object) {
+	if prev == nil || !r.jitEnabled || caller == nil || c == nil || c.typed || uint(site) >= uint(len(caller.regCalls)) {
+		return
+	}
+	cc := caller.closureCode
+	if int(site) < len(cc.jitCallFB) && cc.jitCallFB[site].flags&jitFeedNewMet != 0 {
+		return
+	}
+	if o := caller.regCalls[site].callee; o == nil || o == prev || !jitSameFunction(o, prev) {
+		return
+	}
+	if cc.jitCallFB == nil {
+		cc.jitCallFB = make([]jitCallFeed, c.rc.CallSites)
+	}
+	if int(site) < len(cc.jitCallFB) {
+		cc.jitCallFB[site].flags |= jitFeedNewMet
+	}
+}
+
+// jitSameFunction reports whether a and b are closures of one function's
+// code, of one environment and realm -- of a derived class with no
+// constructor of its own, whose construction is its base's, the class's own.
+func jitSameFunction(a, b *Object) bool {
+	x, y := a.fn(), b.fn()
+	return x != nil && y != nil && x.closure != nil && y.closure != nil && jitRegSameClosureCode(x.closure, y.closure)
+}
+
+// jitRegNewsMet has the constructions of c, cl's register code, that met a
+// second constructor of one code in the interpreter (jitFeedNewMet) Go's in
+// the code compiled next (jitRegGenericNew).
+func jitRegNewsMet(cl *closure, c *regCode, l *jitEntry) {
+	if !slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return s.flags&jitFeedNewMet != 0 }) {
+		return
+	}
+	for rpc := range c.rc.Code {
+		if w := regAt(c.code, rpc); w.Op() == bytecode.RNewW && int(w.C()) < len(cl.jitCallFB) && cl.jitCallFB[w.C()].flags&jitFeedNewMet != 0 {
+			jitRegGenericNew(l, rpc)
+		}
+	}
+}
+
 // regTailRan notes that the call in tail position w, at a call site of
 // caller's register code c, ran where the stack was deep, where the
 // interpreter gives the caller's frame up (regTailCallW), or arrived there
@@ -306,9 +362,9 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 	if len(slot.targets) == 0 && slot.flags&^(jitFeedNew|jitFeedDeep) == 0 && prev != nil && prev.callee != nil && prev.callee != o {
 		switch {
 		case jitRegCallKind(prev):
-			slot.addTarget(caller, prev.callee, prev.cl, false)
+			slot.addTarget(prev.callee, prev.cl, false)
 		case prev.kind&regCallThrough != 0 && prev.cl != nil:
-			slot.addTarget(caller, prev.callee, prev.cl, true)
+			slot.addTarget(prev.callee, prev.cl, true)
 		default:
 			slot.flags |= jitFeedGeneric
 		}
@@ -317,7 +373,7 @@ func (r *Runtime) jitNoteCallFeed(caller *closure, c *regCode, site int, prev *r
 		slot.flags |= jitFeedGeneric
 		return
 	}
-	slot.addTarget(caller, o, cl, via)
+	slot.addTarget(o, cl, via)
 }
 
 // jitNoteCallMet notes, at the call w's site, a callee o the native call

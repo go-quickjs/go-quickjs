@@ -87,7 +87,12 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 		}
 		if !x.cbObj.is(cb.Object()) && (!x.byCode || x.callback() == nil) {
 			// Another callback of its code: the loop's, by its code, from
-			// now on -- or, learned so of one that died, of this one.
+			// now on -- or, learned so of one that died, of this one --
+			// as a call learns the second closure of a code it meets
+			// (jitLearnsByCode), a callback made anew at each call of
+			// the loop's caller among them. A loop's entry is its own,
+			// its callback's object and code beside the built-in's
+			// (jitInline's forEach), which the rule's search passes over.
 			byCode := x.byCode
 			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, cb.Object())
 			if !byCode {

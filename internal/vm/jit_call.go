@@ -349,28 +349,30 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 	// A site whose cache the interpreter has not filled, or not made yet
 	// (jitCallUnfilled).
 	unfilled := !newW && w.Op() != bytecode.RApplyArgs && uint(w.C()) >= uint(len(calls))
-	// The site's cache's closure where the caller makes it itself.
-	var made *closure
+	// Targets observed by the handlers (interpreter misses and jitIn's
+	// Go fallbacks) in the template's shared call feedback vector.
+	var fb jitCallFeedView
+	if !newW && w.Op() != bytecode.RApplyArgs {
+		fb = src.callFeed(int(w.C()))
+	}
 	if !newW && w.Op() != bytecode.RApplyArgs && uint(w.C()) < uint(len(calls)) {
 		if e := &calls[w.C()]; jitRegCallKind(e) {
-			// A closure the code makes itself is called by its code
-			// (jitRegMadeBy); so is another closure of a function the call
-			// has learned, of the same code, environment and realm -- its
-			// template's function made anew, as a kept program's run again
-			// makes its functions (jitRegSameTemplate). V8-like: V8's call
-			// feedback goes from the closure to its feedback cell once a
-			// site meets a second closure of it.
-			byCode := jitRegMadeByIn(q.cl, e.cl, calls) || l != nil && jitLearnedTemplateByCode(l.nativeCalls, e.cl)
-			same := -1
-			if jitRegOwnTemplate(q.cl, e.cl) {
-				made = e.cl
-			} else if !byCode && l != nil {
-				// Not one the caller makes itself, whose own run of the
-				// code calls the closure it made, which a check of its
-				// object holds for, inlined where it is made (madeInline).
-				same = jitRegSameTemplate(l.nativeCalls, rpc, e.callee, e.cl)
-				byCode = same >= 0
+			// By its object or its code (jitLearnsByCode). Where another
+			// site of the function says by its code, the closure the cache
+			// holds is learned anew, by its code, and the site's entry of
+			// its code is let go of at the next prune (jitLearnedLive's
+			// superseded), not raised in place: raised, Web Tooling's
+			// postcss ran 0.29% more instructions, its checker and
+			// cloneNode compiled once more each.
+			byCode, same := jitLearnsByCode(q.cl, l, rpc, e.callee, e.cl)
+			if l != nil && jitLearnedTemplateByCode(l.nativeCalls, e.cl) {
+				same = -1
 			}
+			// By its code too where the handlers met two closures of it,
+			// from this first asking on: learned by the object the cache
+			// holds, to be raised by the feedback below, it was a target
+			// twice over and the code kept the object, one run's closure.
+			byCode = byCode || fb.byCode(e.cl)
 			if !q.addTarget(t, pc, argc, method, e.callee, e.cl, e.rc, nil, nil, byCode, false) {
 				t.generic = true
 			}
@@ -405,11 +407,10 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 		}
 	}
 	if !newW && w.Op() != bytecode.RApplyArgs {
-		// Targets observed by the handlers (interpreter misses and jitIn's
-		// Go fallbacks) in the template's shared call feedback vector:
-		// read so the next compile knows every target the handlers saw, not
-		// only the last one left in the monomorphic regCalls cache.
-		if fb := src.callFeed(int(w.C())); fb.n != 0 {
+		// The handlers' targets: read so the next compile knows every
+		// target the handlers saw, not only the last one left in the
+		// monomorphic regCalls cache.
+		if fb.n != 0 {
 			for k := range int(fb.n) {
 				fe := &fb.entries[k]
 				rc := src.reg(fe.cl)
@@ -433,25 +434,19 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 					}
 					continue
 				}
-				if made != nil && !fe.byCode && jitRegSameClosureCode(made, fe.cl) {
-					// Another run's closure of the function the cache's is
-					// of, which the feedback keeps for all of them
-					// (jitCallFeed.addTarget): one target, the cache's.
-					continue
-				}
-				same := -1
-				if l != nil && !jitRegOwnTemplate(q.cl, fe.cl) {
-					same = jitRegSameTemplate(l.nativeCalls, rpc, fe.o, fe.cl)
-					if same < 0 && fe.byCode {
-						for i := range l.nativeCalls {
-							if x := &l.nativeCalls[i]; x.pc == rpc && x.pool == nil && !x.via && !x.forEach && x.sameCode(fe.cl) {
-								same = i
-								break
-							}
+				// By its object or its code (jitLearnsByCode), or by its
+				// code where the handlers met two closures of it (jitCallFeed's
+				// byCode).
+				byCode, same := jitLearnsByCode(q.cl, l, rpc, fe.o, fe.cl)
+				if same < 0 && fe.byCode && l != nil {
+					for i := range l.nativeCalls {
+						if x := &l.nativeCalls[i]; x.pc == rpc && x.pool == nil && !x.via && !x.forEach && x.sameCode(fe.cl) {
+							same = i
+							break
 						}
 					}
 				}
-				byCode := fe.byCode || same >= 0 || jitRegMadeByIn(q.cl, fe.cl, calls) || l != nil && jitLearnedTemplateByCode(l.nativeCalls, fe.cl)
+				byCode = byCode || fe.byCode || same >= 0
 				n := t.n
 				if !q.addTarget(t, pc, argc, method, fe.o, fe.cl, rc, nil, nil, byCode, false) {
 					t.generic = true
@@ -786,51 +781,53 @@ func jitRegSameClosureCode(a, b *closure) bool {
 	return a.fn == b.fn && a.env == b.env && a.realm == b.realm
 }
 
-// jitRegMadeBy reports whether cl is a closure of one of caller's own
-// templates, of its realm, and caller recurses -- a call of it its caches
-// have seen: a function caller's code makes (closure_w), a new object at
-// each of its invocations, which nest. A call of one is checked by its
-// code (a site's ByCode), as V8's call feedback holds a closure's feedback
-// cell once its site has met more than one closure of it: checked by its
-// object, it met another object at every level but the one learned, and a
-// recursion's every level left native code at the call at once, each then
-// finished by the interpreter, as AWFY's Havlak and EarleyBoyer recurse
-// over the callbacks they make. Outside a recursion an invocation's own
-// run of the code, a loop's, calls the closure it made, which a check of
-// the object -- and inlining it, which needs one -- holds for.
-func jitRegMadeBy(caller, cl *closure) bool {
-	if caller == nil {
-		return false
+// jitLearnsByCode is how a call at register pc rpc, whose function's
+// learning is l, learns cl, function object o: by its code (byCode,
+// ssa.CallSite's ByCode), any closure of it called so, from the second
+// closure of a code the site meets (jitRegSameTemplate), as V8's call
+// feedback goes from the closure to its feedback cell once a site meets a
+// second closure of it; or from the first where another site of the
+// function learned the code so (jitLearnedTemplateByCode), or where the
+// calling function, caller, makes the closure itself and more than one of
+// it has been made (jitMadeAnew): the site has met the others, though the
+// interpreter's call handler, which hits by the code, said nothing of
+// them. same is the site's entry of that code, by its object or by its
+// code, which the call raises to by its code (jitLearnedByCode), -1 for
+// none. It is the one rule of every place a call's closure is learned, whoever makes the closure:
+// the call's caches and the handlers' feedback a compile reads
+// (callTargets, jitCallFeed's addTarget), a call of Go (jitRegCallSeenOf),
+// an exit or a deoptimization at the call. A closure the caller makes and
+// calls where it is made is called as that closure, with no check, however
+// the site learned it (ssa's calledClosures). Learned by its object at each
+// closure met, a function made at each run of its caller had been a target
+// more each run, the code compiled again for each until the site held its
+// four, dead ones, and missed at every call. Not a construction's, its
+// objects from a pool (jitInline's pool), nor a call through call's (via)
+// or a loop's (forEach), which jitRegSameTemplate passes over.
+func jitLearnsByCode(caller *closure, l *jitEntry, rpc int32, o *Object, cl *closure) (byCode bool, same int) {
+	if l == nil || l.jitLearned == nil {
+		return false, -1
 	}
-	return jitRegMadeByIn(caller, cl, caller.regCalls)
+	same = jitRegSameTemplate(l.nativeCalls, rpc, o, cl)
+	return same >= 0 || jitMadeAnew(caller, cl) || jitLearnedTemplateByCode(l.nativeCalls, cl), same
 }
 
-// jitRegMadeByIn is jitRegMadeBy of calls, caller's call caches as the
-// question finds them: live, or a snapshot's copy.
-func jitRegMadeByIn(caller, cl *closure, calls []regCallCache) bool {
-	if !jitRegOwnTemplate(caller, cl) {
+// jitMadeAnew reports whether cl is a closure of one of caller's own
+// templates, of its realm -- one caller's code makes (closure_w) -- and one
+// of several made of it: another at each of caller's runs, or at each turn
+// of a loop of it. V8's feedback cell says as much of a function's closures
+// (one closure, or many). One made once and kept (a closure made where a
+// binding is still empty) is not.
+func jitMadeAnew(caller, cl *closure) bool {
+	if caller == nil || cl == nil || cl.closureCode == nil || cl.made.Load() < 2 || cl.realm != caller.realm {
 		return false
 	}
-	for i := range calls {
-		if c := calls[i].cl; c != nil && c.fn == caller.fn {
-			return true
-		}
-	}
-	return false
-}
-
-// jitRegOwnTemplate reports whether cl is a closure of one of caller's own
-// templates, of its realm: one caller's code makes (closure_w).
-func jitRegOwnTemplate(caller, cl *closure) bool {
-	if caller == nil || cl == nil || cl.realm != caller.realm || cl.closureCode == nil {
+	k := int(cl.constAt)
+	if k >= len(caller.consts) {
 		return false
 	}
-	for _, k := range caller.consts {
-		if t := k.template(); t != nil && t.closureCode == cl.closureCode {
-			return true
-		}
-	}
-	return false
+	t := caller.consts[k].template()
+	return t != nil && t.closureCode == cl.closureCode
 }
 
 // jitRegSameTemplate is the index in list, a function's learned native
@@ -1050,6 +1047,17 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 	default:
 		return false
 	}
+	if w.Op() == bytecode.RNewW {
+		// A second constructor of one code: Go's from here on (regNewMet).
+		for i := range l.nativeCalls {
+			if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.pool != nil && !x.obj.is(o) {
+				if p := x.object(); p != nil && jitSameFunction(o, p) && jitRegGenericNew(l, rpc) {
+					r.jitRegReopt(f.cl, e)
+					return true
+				}
+			}
+		}
+	}
 	n := 0
 	for i := range l.nativeCalls {
 		x := &l.nativeCalls[i]
@@ -1132,9 +1140,14 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 		}
 		return false
 	}
-	// One the code makes itself, by its code from the first (jitRegMadeBy).
+	// The first closure of its code the site learns (a second was raised
+	// above): by its object, or by its code where the rule says so
+	// (jitLearnsByCode). A construction's by its object (its pool's).
 	x := jitLearn(int32(rpc), cl, o)
-	x.parent, x.byCode = jitWeakObjOf(parent), w.Op() != bytecode.RNewW && jitRegMadeBy(f.cl, cl)
+	x.parent = jitWeakObjOf(parent)
+	if w.Op() != bytecode.RNewW {
+		x.byCode, _ = jitLearnsByCode(f.cl, l, int32(rpc), o, cl)
+	}
 	if n == 0 && w.Op() != bytecode.RNewW {
 		// A call that has learned no function yet: settling, the functions
 		// it meets in its first jitCallsToInline calls of Go are decided
@@ -1161,7 +1174,8 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 				return int(y.pc) == rpc && y.pool == nil && y.sameCode(mcl)
 			}); k >= 0 {
 				// Another object of a function it met, called by its code
-				// (ssa.CallSite's ByCode), as below.
+				// (ssa.CallSite's ByCode), as below: the second closure of
+				// a code the call meets (jitLearnsByCode), whoever made it.
 				l.nativeCalls = jitLearnedByCode(l.nativeCalls, k, mcl, m.object())
 				continue
 			}
@@ -1432,10 +1446,7 @@ func (r *Runtime) jitRegPolyMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	met := slices.ContainsFunc(l.nativeCalls, func(x jitInline) bool {
 		return x.pc == at && (x.obj.is(o) || x.byCode && x.sameCode(cl))
 	})
-	same := -1
-	if !jitRegOwnTemplate(f.cl, cl) {
-		same = jitRegSameTemplate(l.nativeCalls, at, o, cl)
-	}
+	_, same := jitLearnsByCode(f.cl, l, at, o, cl)
 	switch {
 	case met:
 		// A function it learned that the code still did not inline: the
@@ -1506,10 +1517,7 @@ func (r *Runtime) jitRegInlinePolyMissed(f *frame, c *regCode, wb, rpc int) bool
 		// guards failed, which jitRegDeoptSeen learns.
 		return false
 	}
-	same := -1
-	if !jitRegOwnTemplate(f.cl, cl) {
-		same = jitRegSameTemplate(l.nativeCalls, at, o, cl)
-	}
+	_, same := jitLearnsByCode(f.cl, l, at, o, cl)
 	switch {
 	case same >= 0:
 		l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, cl, o)

@@ -262,6 +262,39 @@ func jitLearnedLive(list []jitInline) []jitInline {
 	return list
 }
 
+// jitInlinedLive is list, a function's inlined calls, as jitLearnedLive has
+// it, one of a closure by its object by its code where calls, its native
+// calls, learned the call's code so since: inlined before the call met a
+// second closure, it had stayed by its object until the collector found
+// that closure dead.
+func jitInlinedLive(list, calls []jitInline) []jitInline {
+	var codes map[jitByCodeKey]bool
+	if len(list) != 0 {
+		for i := range calls {
+			if y := &calls[i]; y.byCode && !y.forEach && y.cl.set() {
+				if codes == nil {
+					codes = map[jitByCodeKey]bool{}
+				}
+				codes[y.byCodeKey()] = true
+			}
+		}
+	}
+	if codes != nil {
+		cloned := false
+		for i := range list {
+			x := &list[i]
+			if x.byCode || x.forEach || x.pool != nil || x.via || !x.cl.set() || !codes[x.byCodeKey()] {
+				continue
+			}
+			if !cloned {
+				list, cloned = slices.Clone(list), true
+			}
+			list[i].byCode = true
+		}
+	}
+	return jitLearnedLive(list)
+}
+
 // jitByCodeKey is a learned call's site and the code it calls, of a call
 // learned by its code (jitInline's byCode): its closures' function,
 // environment and realm.
@@ -322,7 +355,7 @@ func (l *jitEntry) pruneTargets(s *jitState) {
 	s.learnedPrunes++
 	s.learnedPruneSteps += uint64(len(l.nativeCalls) + len(l.inlines) + len(l.settling))
 	l.nativeCalls = jitLearnedLive(l.nativeCalls)
-	l.inlines = jitLearnedLive(l.inlines)
+	l.inlines = jitInlinedLive(l.inlines, l.nativeCalls)
 	l.settling = jitLearnedLive(l.settling)
 	l.pruned.of(l, l.pruned.epoch)
 }

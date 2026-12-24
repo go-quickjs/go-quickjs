@@ -5,6 +5,9 @@ package vm
 import (
 	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
 // calledSetup's functions each make a closure that nothing but their own
@@ -177,4 +180,51 @@ func TestJITMadeInLeavesRawSlots(t *testing.T) {
 		return
 	}
 	t.Fatal("no code with an unmade closure and raw slots past its values")
+}
+
+// A function its maker only calls, whose own calls may not be made from a
+// frame of a closure not made (ssa's calledClosures, frame's noCalls) -- a
+// comparison of objects its routine makes, a call of what it is given, which
+// it has met closures of two functions of -- is made, and inlined by what
+// the call's feedback says of it, as any other call's callee is: planned as
+// a closure only called and then refused, it had been called natively, in
+// the code entered at the function's start and in a loop's.
+func TestJITCalledClosureKeptInlined(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	compiles, without := map[string]int{}, map[string]int{}
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			compiles[fn.Name]++
+			if len(f.Inlined) == 0 {
+				without[fn.Name]++
+			}
+		}
+	})
+	_, run := jitTierRuntimeForTest(t, 32, `
+	const o = { valueOf() { return 3 } }, p = { valueOf() { return 5 } };
+	function compares(n) {
+		let s = 0;
+		function inner(k) { return k < p ? 1 : 2 }
+		for (let j = 0; j < n; j++) s += inner(j & 7) + (o < p ? 1 : 0);
+		return s;
+	}
+	function given(n) {
+		function invoke(f) { const v = f(); return v }
+		function first(x) { return function () { return x } }
+		function second(x) { return function () { return x + 1 } }
+		let s = 0;
+		for (let i = 0; i < n; i++) s += invoke(i & 1 ? first(i) : second(i));
+		return s;
+	}`)
+	for range 8 {
+		run(`compares(6000) + ":" + given(6000)`)
+	}
+	for _, name := range []string{"compares", "given"} {
+		if compiles[name] == 0 || without[name] != 0 {
+			t.Errorf("%s: %d of %d compiles inline nothing, want none of at least one", name, without[name], compiles[name])
+		}
+	}
 }

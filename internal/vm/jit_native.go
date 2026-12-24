@@ -679,6 +679,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	// The calls learned whose targets died go before the compile reads
 	// them, and before the entry counts them (learnedCalls).
 	life.pruneTargets(s)
+	jitRegNewsMet(cl, c, life)
 	e := &jitRegEntry{key: key, life: life, used: s.epoch(), osrAt: osrAt, frameOnly: osrAt == 0 && frameAt != 0 && jitRegCalled(cl, c),
 		learnedCalls: len(life.nativeCalls), learnedSteps: jitGenStepsCount(life.genSteps), fed: jitRegFed(life)}
 	// Its id (jitRegSelf), taken for its compile, given back where the

@@ -367,3 +367,139 @@ func TestJITByCodeWriteBreaksAsker(t *testing.T) {
 		}
 	})
 }
+
+// byCodeCases are functions, outer, that make a closure, h, at each of
+// their invocations and call it from their own code, h captured by
+// another closure of theirs so that the code cannot call it as the
+// closure it made (ssa's calledClosures): outer only ever a native callee
+// of drive's code, and only ever a level the handlers' bridge entered
+// (drive's with statement keeps drive from the JIT); and a site that
+// calls h or g, a function of the script's, two codes, one of them made
+// anew.
+var byCodeCases = []struct{ name, src string }{
+	{"native callee", `
+function outer(n, k) {
+	function h(x) { return x * 2 + k }
+	function other() { return h(1) }
+	var s = other() & 1;
+	for (var i = 0; i < n; i++) s = (s + h(i)) | 0;
+	return s
+}
+function drive(m) { var t = 0; for (var j = 0; j < m; j++) t = (t + outer(40, j)) | 0; return t }`},
+	{"bridged level", `
+function outer(n, k) {
+	function h(x) { return x * 2 + k }
+	function other() { return h(1) }
+	var s = other() & 1;
+	for (var i = 0; i < n; i++) s = (s + h(i)) | 0;
+	return s
+}
+function drive(m) { with ({}) {} var t = 0; for (var j = 0; j < m; j++) t = (t + outer(40, j)) | 0; return t }`},
+	{"two codes", `
+function g(x) { return x + 3 }
+function outer(n, k) {
+	function h(x) { return x * 2 + k }
+	function other() { return h(1) }
+	var s = other() & 1;
+	for (var i = 0; i < n; i++) s = (s + (i & 1 ? h : g)(i)) | 0;
+	return s
+}
+function drive(m) { var t = 0; for (var j = 0; j < m; j++) t = (t + outer(40, j)) | 0; return t }`},
+}
+
+// TestJITByCodeFromTheSecondClosure has each byCodeCases outer, run for
+// a thousand invocations, learn h, a closure it makes anew at each, by its
+// code once its call has met a second closure of it (jitLearnsByCode),
+// wherever it learns it: one entry of h's code at the call, by its code,
+// among its native calls and among its inlined ones as the next compile
+// reads them (jitLearnedLive) -- g's beside it in the two codes' -- and no
+// compile of outer in its last 500 invocations.
+// Learned by their objects, each closure met had been an entry more, a
+// compile again and a copy more inlined. The answers are the
+// interpreter's. Idle and while the collector marks.
+func TestJITByCodeFromTheSecondClosure(t *testing.T) {
+	// Serial: the write-barrier flag (jitMarkingForTest) in its marking
+	// runs.
+	for _, marking := range []bool{false, true} {
+		for _, c := range byCodeCases {
+			t.Run(fmt.Sprintf("%s/marking=%v", c.name, marking), func(t *testing.T) {
+				// Serial: the write-barrier flag, as above.
+				if marking {
+					jitMarkingForTest(t)
+				}
+				want := byCodeRun(t, Config{}, c.src, nil)
+				byCodeRun(t, Config{JIT: true}.withNative(true), c.src, func(r *Runtime, got string, compiles uint32) {
+					if got != want {
+						t.Fatalf("got %.200s, want the interpreter's %.200s", got, want)
+					}
+					e := jitRegEntryNamedForTest(r, "outer")
+					if e == nil || e.life == nil || e.life.jitLearned == nil {
+						t.Fatal("outer has no code")
+					}
+					if e.life.ssaSerial != compiles {
+						t.Errorf("outer compiled %d times in its last 500 invocations", e.life.ssaSerial-compiles)
+					}
+					for _, list := range []struct {
+						name string
+						l    []jitInline
+					}{{"native calls", jitLearnedLive(e.life.nativeCalls)}, {"inlined calls", jitInlinedLive(e.life.inlines, e.life.nativeCalls)}} {
+						// As the next compile reads them, an entry by its
+						// object that one by its code superseded gone.
+						hs, gs := 0, 0
+						for _, x := range list.l {
+							cl := x.closure()
+							if cl == nil || cl.fn == nil {
+								continue
+							}
+							switch cl.fn.Name {
+							case "h":
+								hs++
+								if !x.byCode {
+									t.Errorf("outer's %s: h learned by its object", list.name)
+								}
+							case "g":
+								gs++
+							}
+						}
+						if hs > 1 || list.name == "native calls" && hs != 1 {
+							t.Errorf("outer's %s: %d entries of h's code, want one", list.name, hs)
+						}
+						if c.name == "two codes" && list.name == "native calls" && gs != 1 {
+							t.Errorf("outer's %s: %d entries of g, want one", list.name, gs)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+// byCodeRun runs src's drive(50) 20 times in a runtime made by cfg, the
+// answers its answer, and then, if not nil, calls then with the runtime,
+// the answer and outer's compiles after the first ten runs.
+func byCodeRun(t *testing.T, cfg Config, src string, then func(r *Runtime, got string, compiles uint32)) string {
+	t.Helper()
+	r := newTestRuntime(t, cfg)
+	defer r.Close()
+	if _, err := r.Run(compileForTest(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	var ans string
+	var compiles uint32
+	for i := 0; i < 20; i++ {
+		if i == 10 && cfg.JIT {
+			if e := jitRegEntryNamedForTest(r, "outer"); e != nil && e.life != nil {
+				compiles = e.life.ssaSerial
+			}
+		}
+		v, err := r.Run(compileForTest(t, "drive(50)"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans += fmt.Sprintf(",%v", v.Number())
+	}
+	if then != nil {
+		then(r, ans, compiles)
+	}
+	return ans
+}

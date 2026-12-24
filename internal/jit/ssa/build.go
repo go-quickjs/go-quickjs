@@ -7128,7 +7128,7 @@ func (b *builder) unmakeCalled() {
 	for pc0, made := range b.madeCalls {
 		all := true
 		for pc, at := range b.called {
-			if at == pc0 && b.inlined[pc] == nil {
+			if fr := b.inlined[pc]; at == pc0 && (fr == nil || !fr.given) {
 				all = false
 			}
 		}
@@ -8014,8 +8014,20 @@ func (b *builder) inlineQueued(total *inlineBudget) {
 		k := q.cands[at].k
 		inlined := len(b.f.Inlined)
 		fr, ok := b.inlineSiteAt(pc, total, &k)
-		if pc0, called := b.called[pc]; ok && called {
+		if pc0, called := b.called[pc]; ok && called && k.site.Captured != nil {
 			fr.given, fr.givenPC0 = true, pc0
+		} else if !ok && called {
+			// The closure's calls are not made from a frame of a closure
+			// not made (frame's noCalls), nor may what it calls be known:
+			// made, and inlined as any other call, by what the call's
+			// feedback says of it, the calls it makes made natively from
+			// its frame. Called natively for its being only called, a
+			// function nested in a loop that compares objects had lost the
+			// inlining the first build gave it.
+			k.site, k.ok, k.poly = InlineSite{}, false, nil
+			if b.askInline(pc, &k); k.ok || k.poly != nil {
+				fr, ok = b.inlineSiteAt(pc, total, &k)
+			}
 		}
 		if ok && !b.host(pc) {
 			// Not a call native code makes itself (nativeHost) -- an
@@ -8031,6 +8043,17 @@ func (b *builder) inlineQueued(total *inlineBudget) {
 			}
 			b.inlined[pc] = fr
 		}
+	}
+}
+
+// askInline has k ask the feedback which callee, or callees, the root's
+// call at pc inlines.
+func (b *builder) askInline(pc int, k *inlineAsked) {
+	if b.fb == nil || b.fb.Generic(pc) {
+		return
+	}
+	if k.site, k.ok = b.fb.Inline(pc); !k.ok {
+		k.poly = b.polySites(pc)
 	}
 }
 
@@ -10258,11 +10281,9 @@ func (b *builder) plan() error {
 		}
 		if pc0, ok := b.called[pc]; ok {
 			k.site, k.ok = b.calledSite(pc, pc0)
-		} else if b.fb != nil && op == ir.Host && !isAccessor && !b.fb.Generic(pc) {
-			k.site, k.ok = b.fb.Inline(pc)
-			if !k.ok {
-				k.poly = b.polySites(pc)
-			}
+		}
+		if !k.ok && op == ir.Host && !isAccessor {
+			b.askInline(pc, &k)
 		}
 		if !k.ok && !isAccessor && k.poly == nil {
 			// Nothing to inline (inlineSiteAt).

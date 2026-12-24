@@ -916,7 +916,7 @@ and none has since v0.45.1. What closed them:
   captures none of a native callee's registers made on its level.
 - `TestJITArgumentsInRecursion`: an inlined call's arguments read by a key
   no constant picked natively (ssa's `argumentSelect`); a closure the
-  caller's own code makes called by its code from the first compile.
+  caller's own code makes called by its code (`jitLearnsByCode`).
 - `TestJITAccessorsNative`: register code's reference reads find their
   accessors; an accessor not inlined called natively, its window made
   past the VM's stack's top (mir's `windowAccessor`).

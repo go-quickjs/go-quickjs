@@ -419,11 +419,22 @@ func jitSnapInlineNormal(v any, own, kept jitSnapLists) any {
 		}
 		this, fn := cell(in.ThisCell), cell(in.FunctionCell)
 		in.Feedback, in.Late, in.ThisCell, in.FunctionCell = nil, nil, 0, 0
+		// The closure of its template that stands for the callee of a site
+		// checked by its code (jitTemplateClosure), which each asking makes
+		// anew and its effect keeps: by what it is.
+		var stand *closure
+		if in.ByCode != 0 {
+			for _, c := range slices.Concat(own.inlined, kept.inlined) {
+				if uintptr(unsafe.Pointer(c)) == in.Closure {
+					stand, in.Closure = c, 0
+				}
+			}
+		}
 		return struct {
 			In        ssa.InlineSite
-			Cl        *closure
+			Cl, Stand *closure
 			This, Fun any
-		}{in, cl, this, fn}
+		}{in, cl, stand, this, fn}
 	}
 	made := func(m *ssa.MadeCallback) any {
 		if m == nil {

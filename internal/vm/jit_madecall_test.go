@@ -17,7 +17,7 @@ const madeCallSetup = `
 	function run(n) { let s = 0; for (let i = 0; i < n; i++) s += mk(12); return s }`
 
 // A call of a closure the calling function's own code makes is checked by
-// the closure's code from the first compile (jitRegMadeBy): each
+// the closure's code from the first compile (jitMadeAnew): each
 // invocation makes a new object, which a call checked by the object it
 // learned misses at every invocation but that one's. Each of mk's sites
 // had learned the code at a compile of its own, the first left native code
