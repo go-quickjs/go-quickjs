@@ -259,6 +259,11 @@ type jitRegEntry struct {
 	// only for a compile due inside one, Go going on there learns no entry
 	// (jitDriveStepBegin). Past the fields the handlers read.
 	peeled []int
+	// captured are p's captured registers in their cells' order, and
+	// cellAt each register's cell among them, -1 for none, made as first
+	// asked (capturedRegs). Last, so that no
+	// field the native code reads moves.
+	captured, cellAt []int32
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -5636,9 +5641,14 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 			// Up to the window, which starts where the frame ends.
 			kept = slotBits(r.stack[wb+params : max(wb+params, min(wb+e.p.Regs, win))])
 		}
-		for k := win + params; k < win+e.p.Regs; k++ {
-			r.stack[k] = Undefined
-		}
+		// The registers between, which the instruction does not read (its
+		// operands are given it below, compile.RegAccess): cleared, as the
+		// slots hold what native frames popped since left there, spills and
+		// halves of values among it, and what walks the stack below its top
+		// -- the meter, the sweep -- takes each for a value. Zero, not
+		// undefined, written slot by slot: a function of 40 classes has
+		// 340 at each such instruction.
+		clear(r.stack[win+params : win+e.p.Regs])
 		// Past the high water too, where every slot is clear until a
 		// frame raises it (Runtime's stackHigh): the turn's end clears
 		// below it, and what the window held is let go of then.

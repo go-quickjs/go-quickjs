@@ -357,6 +357,26 @@ func jitRegCapturedRegsInto(p []bool, dst []int) []int {
 	return dst
 }
 
+// capturedRegs are the registers of e's program closures capture, in the
+// order of their cells, and each register's cell among them, -1 for one
+// none captures; nil where they capture none. Kept: asked at each closure
+// and each scope's end Go makes for the code and at each instruction it
+// runs whole on the frame, found again in the program's registers each
+// time, making a class had cost more in a function of many.
+func (e *jitRegEntry) capturedRegs() (regs, cellAt []int32) {
+	if e.captured == nil && len(e.p.Captured) != 0 {
+		e.cellAt = make([]int32, len(e.p.Captured))
+		for reg, c := range e.p.Captured {
+			e.cellAt[reg] = -1
+			if c {
+				e.cellAt[reg] = int32(len(e.captured))
+				e.captured = append(e.captured, int32(reg))
+			}
+		}
+	}
+	return e.captured, e.cellAt
+}
+
 // jitLevelCompact reports whether the frame of the level ctx runs, of e's
 // code, is one a native call entered with its window's parameters alone
 // (mir's callEntry, ssa.Func's ParamsOnly): its registers past them have
@@ -530,14 +550,14 @@ var jitExpandHook func(ctx *abi.Context)
 // closures opened before among them; for a native callee's, level, closed,
 // each holding its register's value.
 func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb int, level bool) bool {
-	var regsBuf [16]int
-	regs := jitRegCapturedRegsInto(e.p.Captured, regsBuf[:0])
+	regs, _ := e.capturedRegs()
 	if len(regs) == 0 || wb+e.p.Regs > len(r.stack) {
 		return false
 	}
 	cells, room := jitNewCells(len(regs))
 	params := e.p.ParamBase + e.p.Params
 	for k, reg := range regs {
+		reg := int(reg)
 		slot := &r.stack[wb+reg]
 		if level {
 			// At the level's start: a register past its parameters is
@@ -583,8 +603,7 @@ func (r *Runtime) jitRegMakeCells(ctx *abi.Context, f *frame, e *jitRegEntry, wb
 // natively.
 func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *jitRegEntry, wb int, level bool, i int) bool {
 	jitCellsHeld(ctx)
-	var regsBuf [16]int
-	regs := jitRegCapturedRegsInto(e.p.Captured, regsBuf[:0])
+	regs, cellAt := e.capturedRegs()
 	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
 	if ssa.GoOp(ctx.GoOp&0xff) == ssa.GoClose {
 		// A frame a native call entered with its parameters alone, which
@@ -604,8 +623,9 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 		if !closed && len(f.openUpvalues) != 0 {
 			regCloseRegs(f, regWindow(r.stack, wb), i, end-i)
 		}
-		for k, reg := range regs {
-			if reg < i || reg >= end {
+		for reg := i; reg < min(end, len(cellAt)); reg++ {
+			k := cellAt[reg]
+			if k < 0 {
 				continue
 			}
 			v := *cells[k].slot
@@ -667,25 +687,22 @@ func (r *Runtime) jitRegCellsClosure(ctx *abi.Context, f *frame, c *regCode, e *
 	// assigning, and an upvalue left open on a register a later entry took
 	// for the register's cell (jitRegMakeCells): two iterations' closures
 	// shared a let.
-	byLocal := make([]*upvalue, max(int(c.ncap), 1))
-	for k, u := range t.fn.Upvalues {
-		if !u.FromParent || k >= len(caps) {
-			continue
-		}
-		at := -1
-		for j, reg := range regs {
-			if reg == int(caps[k]) {
-				at = j
-				break
-			}
-		}
-		n := cellOfLocal(f.cl.fn, int(u.Index))
-		if at < 0 || n >= len(byLocal) {
+	ups := t.fn.Upvalues
+	for k, u := range ups {
+		if u.FromParent && (k >= len(caps) || int(caps[k]) >= len(cellAt) || cellAt[caps[k]] < 0) {
 			return false
 		}
-		byLocal[n] = cells[at]
 	}
-	keepClosure(ctx, Obj(regMadeClosure(r.newClosureIn(f, tmpl, byLocal))))
+	o, fd, child, captured, extra := newScriptFuncObject(
+		r.funcProtoFor(t.fn), ClassFunction, len(ups), t.fn.Kind == bytecode.KindArrow)
+	for k, u := range ups {
+		if u.FromParent {
+			captured[k] = cells[cellAt[caps[k]]]
+		} else {
+			captured[k] = f.cl.upvalues[u.Index]
+		}
+	}
+	keepClosure(ctx, Obj(regMadeClosure(r.finishClosure(f, t, o, fd, child, captured, extra))))
 	if !level {
 		r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 	}
@@ -721,28 +738,15 @@ func (r *Runtime) jitRegReopenCells(f *frame, e *jitRegEntry, wb int, ctx *abi.C
 		clear(f.openUpvalues[len(kept):])
 		f.openUpvalues = kept
 	}
-	// The captured registers in their cells' order (jitRegCapturedRegs),
-	// walked without making their list: a call of Go run whole on the
-	// frame asks this at each call (jitRegWhole).
-	n := 0
-	for _, captured := range e.p.Captured {
-		if captured {
-			n++
-		}
-	}
-	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), n)
-	k := 0
-	for reg, captured := range e.p.Captured {
-		if !captured {
-			continue
-		}
-		slot := &r.stack[wb+reg]
+	regs, _ := e.capturedRegs()
+	cells := unsafe.Slice((**upvalue)(r.jitHeaderRef(ctx, abi.LevelCells)), len(regs))
+	for k, reg := range regs {
+		slot := &r.stack[wb+int(reg)]
 		if u := cells[k]; u.slot != slot {
 			*slot = *u.slot
 			u.slot = slot
 			f.openUpvalues = append(f.openUpvalues, u)
 		}
-		k++
 	}
 	r.jitSetHeader(ctx, abi.LevelOpen, uint64(len(f.openUpvalues)))
 }
