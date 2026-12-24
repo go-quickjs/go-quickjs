@@ -3438,7 +3438,9 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkEnter)
 	}
-	if idx >= len(s.ssaCtxs)-1 && !r.jitGrowContexts() {
+	// The context, and one past it, made where two chunks make them
+	// (jitRunContexts).
+	if idx >= len(s.ssaCtxs)-1 && !r.jitRunContexts(idx) {
 		s.regEndWhy = "no context"
 		s.noContext++
 		return jitStretch{}, false

@@ -2807,8 +2807,53 @@ func (s *jitState) regDropLoopCode(o *jitRegEntry) {
 // edge.
 func (r *Runtime) jitRegContextFree() bool {
 	s := r.jit
-	return s.ctxTop < len(s.ssaCtxs)-1 || r.jitGrowContexts()
+	return s.ctxTop < len(s.ssaCtxs)-1 || r.jitRunContexts(s.ctxTop)
 }
+
+// jitRunContexts makes the contexts a run Go begins at context idx needs,
+// idx and one past it (jitContextsMost), where at most jitRunChunks chunks
+// make them, and reports whether they are there; where more would, it makes
+// none and reports false, and the interpreter runs the frame. Its callers,
+// on every entry of native code, test first whether the contexts are there
+// and call it only where they are not.
+//
+// idx may lie past the contexts made by any number of chunks: a call native
+// code makes into the handlers moves ctxTop past its run's levels and past
+// as many more as the frames from the run's to the level's (the native
+// jitSetUp), for Go's views of the levels while the call is under way
+// (jitLevelViews), which grow the contexts as they make them; a run Go
+// begins beneath the call, where its callee gives the frame to another's
+// code in a tail call (regRestartRun), begins at that ctxTop. The frames
+// counted include the handlers' frames below the run that Go has not made,
+// so that past an interpreted recursion thousands of frames deep the count
+// is thousands, and as many contexts would be made -- abi.Context's size and
+// its In words', with a pointer in each slice kept by context, each -- for
+// a run that needs one.
+func (r *Runtime) jitRunContexts(idx int) bool {
+	s := r.jit
+	if idx < len(s.ssaCtxs)-1 {
+		return true
+	}
+	// The contexts jitRunChunks chunks make (jitGrowContexts' add).
+	n, most := len(s.ssaCtxs), r.jitContextsMost()
+	for range jitRunChunks {
+		n += max(0, min(max(n, jitContexts), most-n))
+	}
+	if idx >= n-1 {
+		return false
+	}
+	for idx >= len(s.ssaCtxs)-1 {
+		if !r.jitGrowContexts() {
+			return false
+		}
+	}
+	return true
+}
+
+// jitRunChunks is how many chunks of contexts a run Go begins may have
+// made for it (jitRunContexts): two, as many as the entry's check
+// (jitRegContextFree) and the stretch's had made between them, each one.
+const jitRunChunks = 2
 
 // findReturns finds the returns of e's register code rc that a frame the
 // code returned from goes on at in the interpreter (jitRegLoop): a
