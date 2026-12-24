@@ -297,7 +297,7 @@ func TestJITBridgeModuleScope(t *testing.T) {
 			out = append(out, v.String())
 		}
 		ins, _, _ := hostaccess.VM(rt).JITBridgeCounts()
-		if hostaccess.VM(rt).JITStats().Compiled == 0 || os.Getenv("QJS_NONATIVE") != "" {
+		if hostaccess.VM(rt).JITStats().Compiled == 0 || !hostaccess.VM(rt).RunsNativeHandlers() {
 			// No JIT built, or no native handlers, whose calls the bridge
 			// makes.
 			ins = 1

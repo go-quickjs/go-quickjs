@@ -12,9 +12,6 @@ import (
 // over live keys or values.
 func TestRegNativeMapStep(t *testing.T) {
 	// Serial: nativeCounting holds the collector.
-	if verifyShapes {
-		t.Skip("the shape checks are the Go handlers' alone")
-	}
 	nativeCheck(t, `
 		let m = new Map(), s = new Set(), out = [];
 		for (let i = 0; i < 100; i++) {

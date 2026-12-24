@@ -1469,6 +1469,11 @@ func (r *Runtime) EndNestedStop() { r.stopped = nil }
 // from a Go function halts the script.
 func (r *Runtime) Running() bool { return r.frameDepth > 0 || r.hostCalls > 0 }
 
+// RunsNativeHandlers reports whether r runs register frames by the native
+// handlers rather than the Go handler table: the build's default
+// (QJS_NONATIVE, the verifier's build), or what a test chose.
+func (r *Runtime) RunsNativeHandlers() bool { return r.runNative }
+
 // hostCall calls fn, a host's callback made while the runtime loads modules,
 // with the runtime counted as running meanwhile: a Close from fn halts what
 // called it -- which looks at r.stopped when fn returns -- rather than freeing

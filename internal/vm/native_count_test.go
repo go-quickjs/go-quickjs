@@ -24,9 +24,6 @@ function f(n) { var s = 0; for (var i = 0; i < n; i++) { delete o.x; o.y = i; s 
 // array of the process's, and one exit of 1,728 a test counted had once
 // been another's.
 func TestRegNativeCountsPerRuntime(t *testing.T) {
-	if verifyShapes {
-		t.Skip("the shape checks are the Go handlers' alone")
-	}
 	// Native whatever QJS_NONATIVE says, as nativeRunSrc runs it.
 	prog := compileForTest(t, nativeCountSrc+"String(f(1000))")
 	run := func(r *Runtime) {
