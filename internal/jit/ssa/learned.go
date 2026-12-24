@@ -70,8 +70,40 @@ func (b *builder) markLearned(s *FrameState, pc int) {
 	}
 }
 
+// fixedRefails reports whether v is the guard that finds a fixed global's
+// binding at a site whose check has failed before (Value's FixedChecked),
+// which may deoptimize at the site built generic: nothing fails it again.
+// The read has the binding's constant, a data property neither writable
+// nor configurable whose value is undefined or a number (GlobalSite's
+// Fixed). Its first check, of the global object's count of changes but
+// appends (GlobalSite's Epoch), fails at any delete or redefinition of
+// another binding; built generic, the site is checked by its binding
+// alone (the VM's globalAt drops the count): the scope's object is the
+// realm's (code is compiled for one realm, and inlines no callee of
+// another), the key at its index, data, initialized, and no script-level
+// lexical binding of the name. Then:
+//   - the binding cannot be deleted, nor its attributes or value changed,
+//     being neither writable nor configurable;
+//   - a delete of another binding leaves a tombstone in the table, and
+//     every other binding keeps its index;
+//   - a script's let, const or class of the name throws a SyntaxError, the
+//     name being a property of the global object that cannot be removed;
+//   - a module's binding (OpBindingCell) is read in an object that keeps
+//     its bindings where they are once linked.
+//
+// What remains is the realm made a context of an object after its code was
+// compiled, whose scope then has no binding at the index, once: the next
+// compile finds no site in it. No public path does it (the VM's NewRealm
+// makes the context before any code of the realm runs); the VM's verifier
+// build panics where it is done, and at a second deoptimization of such a
+// site, but where a test says it makes the context of a realm that has run
+// code on purpose.
+func fixedRefails(v *Value) bool {
+	return v.FixedChecked && (v.Op == OpGlobalCell || v.Op == OpBindingCell)
+}
+
 // checkLearned panics where f deoptimizes at a site built generic
-// (learnedExempt).
+// (learnedExempt, fixedRefails).
 func checkLearned(f *Func) {
 	var bad []string
 	note := func(what string, s *FrameState) {
@@ -79,7 +111,7 @@ func checkLearned(f *Func) {
 	}
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
-			if v.State != nil && v.State.learned && v.Op.isGuard() && ir.ExitKind(v.Aux) == ir.GuardExit && !exempt(v.Op, false, v.State.learnedAt) {
+			if v.State != nil && v.State.learned && v.Op.isGuard() && ir.ExitKind(v.Aux) == ir.GuardExit && !exempt(v.Op, false, v.State.learnedAt) && !fixedRefails(v) {
 				note(v.Op.String(), v.State)
 			}
 		}

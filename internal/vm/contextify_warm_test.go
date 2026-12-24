@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+// contextifyAfterRunning is Contextify of a realm whose code has run, which
+// no public path makes (NewRealm makes a context as it makes the realm, and
+// the verifier's build panics at Contextify after code of the realm has
+// been prepared to run): for the tests of what code compiled, or sites
+// learned, before the context do once it is made. The realm is marked so
+// (Realm's warmContext): the check of a fixed global that failed once may
+// fail again in it, at the context's scope (jitRegSiteDeopted).
+func (r *Runtime) contextifyAfterRunning(re *Realm, sandbox *Object) {
+	re.warmContext = true
+	r.contextify(re, sandbox)
+}
+
 // contextifyWarmSrc is global code whose functions run, each often enough
 // that its sites and its code know where the realm's globals are, before
 // the realm becomes a context.
@@ -68,7 +80,9 @@ func TestContextifyAfterRunning(t *testing.T) {
 				}
 				box := sandbox.Object()
 				global := r.Global()
-				r.Contextify(r.Realm, box)
+				// After its code has run, on purpose: what that code's
+				// sites and compiled code do once the sandbox answers.
+				r.contextifyAfterRunning(r.Realm, box)
 				own := func(o *Object, name string) string {
 					t.Helper()
 					i := o.findOwn(r.Intern(name))
@@ -118,5 +132,30 @@ func TestContextsCountOnceEach(t *testing.T) {
 	}
 	if n := r.shapes.globalEpoch - was; n != 5 {
 		t.Errorf("5 contexts moved the count by %d, want 5", n)
+	}
+}
+
+// TestContextifyAfterCodePanics holds the verifier's build to what the JIT's
+// fixed globals take of Contextify (ssa's fixedRefails): it makes a context
+// of a realm before any code of the realm runs, and panics after.
+func TestContextifyAfterCodePanics(t *testing.T) {
+	t.Parallel()
+	if !verifyShapes {
+		t.Skip("a check of the verifier's build (quickjs_verify)")
+	}
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	box, err := r.Run(compileForTest(t, "({ K: 2 })"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Contextify(r.NewRealm(), box.Object())
+	msg := func() (msg string) {
+		defer func() { msg = fmt.Sprint(recover()) }()
+		r.Contextify(r.Realm, box.Object())
+		return ""
+	}()
+	if !strings.Contains(msg, "after its code has run") {
+		t.Errorf("a context made of a realm whose code has run: %q, want the panic", msg)
 	}
 }

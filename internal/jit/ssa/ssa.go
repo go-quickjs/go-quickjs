@@ -963,6 +963,11 @@ type Value struct {
 	// element's read or write (OpElemRead, OpElemWrite, OpElemStore) whose
 	// receiver is known to be an Array, which tests its class no more.
 	Known bool
+	// FixedChecked marks the guard that finds a fixed global's binding
+	// (GlobalSite's Fixed) at a site whose check has failed before
+	// (Feedback's Generic): a deoptimizing guard checkLearned lets stand,
+	// for the reason fixedRefails gives.
+	FixedChecked bool
 	// Binding, on a phi, is the captured binding, or the captured local in
 	// a cell of its own, that the phi is: 1 + 2*Index + Aux of the binding's
 	// cell (OpUpvalueCell of Aux 0 or 1). The builder sets it on a phi it

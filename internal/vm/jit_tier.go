@@ -1916,6 +1916,15 @@ func (r *Runtime) jitRegSiteDeopted(f *frame, c *regCode, e *jitRegEntry, wb, rp
 	if d == nil {
 		return
 	}
+	if kind == jitSiteGuard && !stale && d.n != 0 && (verifyShapes || r.jitTest.boundStrict) && r.jitStress.deopt == 0 && !r.Realm.warmContext {
+		// A global's read fails once at most: built generic, a site that
+		// may change leaves to Go, and a fixed one's check of its binding's
+		// place fails at nothing a realm's code or host can do
+		// (ssa's fixedRefails).
+		if _, write, check, ok := jitGlobalAt(c.rc.Code[rpc]); ok && !write && !check {
+			panic(fmt.Sprintf("vm: the global read at register pc %d, %v, deoptimizes again: its site built generic still fails", rpc, c.rc.Code[rpc].Op()))
+		}
+	}
 	r.jit.siteTop = d.n >= jitSiteDeopts
 	switch {
 	case r.jit.siteTop:

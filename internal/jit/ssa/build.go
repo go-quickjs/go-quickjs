@@ -12644,8 +12644,11 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// cache then has it. As a host exit, it had left native code at
 		// that read for good, with nothing at the exit to learn from. A
 		// site that goes on failing is generic (Generic), and Go's, which
-		// goes on after it; a fixed one never fails, and has no entry
-		// after it to go on at.
+		// goes on after it. A fixed one has no entry after it to go on at,
+		// what follows having its constant: once generic, its check is of
+		// the binding's place alone, which nothing fails again
+		// (fixedRefails), and stays a deoptimization, marked so
+		// (FixedChecked).
 		kind := ir.GuardExit
 		if !site.Fixed && b.fb.Generic(pc) {
 			kind = ir.HostExit
@@ -12654,6 +12657,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		switch {
 		case site.Valid == nil:
 			cell = b.globalCell(site, gd, kind)
+			cell.FixedChecked = site.Fixed && b.fb.Generic(pc)
 		case !site.Fixed:
 			cell = f.newValue(blk, OpConstCell, Source)
 			cell.Const = ir.Value{Bits: uint64(site.Value)}

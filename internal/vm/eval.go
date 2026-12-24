@@ -46,6 +46,9 @@ func (r *Runtime) prepareIn(fn *bytecode.Function, env *Object) *closure {
 	if r.debug != nil && fn.TopLevel && fn.Debug != nil {
 		r.debugLoad(fn)
 	}
+	if verifyShapes {
+		r.Realm.ranCode = true
+	}
 	cl := newTemplate(fn, r.Realm, env)
 	r.makeTables(cl, fn.Names, fn.Constants, fn.PropSites)
 	return cl

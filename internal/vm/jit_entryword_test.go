@@ -475,7 +475,9 @@ func TestJITBridgeSharedRealm(t *testing.T) {
 		return func() {
 			sandbox := r.NewObject()
 			sandbox.setOwnRaw(r.atoms.intern("H"), Int(1000), propDefault)
-			r.Contextify(r.Realm, sandbox)
+			// Between two bridged calls of the realm's callee, on
+			// purpose: the shared scope let go of as the context is made.
+			r.contextifyAfterRunning(r.Realm, sandbox)
 		}
 	}
 	steps := []int{50, 200, -1, 200, 200}

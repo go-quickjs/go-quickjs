@@ -278,8 +278,10 @@ func TestJITGlobalCellsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Contextify(r.Realm, sandbox.Object())
-	ref.Contextify(ref.Realm, box.Object())
+	// After the code has run, on purpose: the constant binding's code must
+	// be let go of once the sandbox answers for K.
+	r.contextifyAfterRunning(r.Realm, sandbox.Object())
+	ref.contextifyAfterRunning(ref.Realm, box.Object())
 	v, err := ref.Run(compileForTest(t, "'' + f(100)"))
 	if err != nil {
 		t.Fatal(err)

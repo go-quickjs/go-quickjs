@@ -18,8 +18,21 @@ package vm
 // about a property in ways no handler could be allowed to report.
 
 // Contextify makes realm re a context of sandbox: its global names are the
-// sandbox's, and then its own.
+// sandbox's, and then its own. It is called before any code of re runs (the
+// public NewRealm calls it as it makes the realm): the JIT's fixed globals
+// hold to that (ssa's fixedRefails), and the verifier's build panics where
+// code of re has been prepared to run. A test that makes a context of a
+// realm that has run code says so (contextifyAfterRunning).
 func (r *Runtime) Contextify(re *Realm, sandbox *Object) {
+	if verifyShapes && re.ranCode {
+		panic("vm: a realm made a context after its code has run, which no public path does")
+	}
+	r.contextify(re, sandbox)
+}
+
+// contextify is Contextify's, and that of the tests' contextifyAfterRunning
+// (contextify_warm_test.go).
+func (r *Runtime) contextify(re *Realm, sandbox *Object) {
 	scope := newObject(nil, ClassProxy)
 	scope.setData(&proxyData{target: re.global, sandbox: sandbox})
 	re.scope = scope

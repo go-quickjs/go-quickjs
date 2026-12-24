@@ -64,3 +64,89 @@ func TestCheckLearned(t *testing.T) {
 	}
 	Optimize(f)
 }
+
+// globalSite is a read of a global whose speculation has failed, or not:
+// fixed, its value undefined and its place in the global object checked, or
+// a binding that may change.
+type globalSite struct {
+	knowsNothing
+	fixed, failed bool
+}
+
+func (s globalSite) Generic(int) bool { return s.failed }
+
+func (s globalSite) Global(int) (GlobalSite, bool) {
+	return GlobalSite{Key: 7, Index: 2, Fixed: s.fixed, Constant: ir.Value{Kind: ir.Undefined}}, true
+}
+
+// The check of a fixed global's place stays a deoptimization once its site
+// has failed, marked as the one checkLearned lets stand (fixedRefails); a
+// site that may change leaves to Go once it has failed; and the check
+// unmarked, or the mark on another guard, is the panic it was.
+func TestFixedGlobalLearned(t *testing.T) {
+	t.Parallel()
+	build := func(fb globalSite) (*Func, *Value) {
+		t.Helper()
+		p := &ir.Program{Locals: 1, Code: []ir.Instruction{
+			{Op: ir.BindingRead, Dest: 0},
+			{Op: ir.Return, Left: ir.Slot(0)},
+		}, Maps: []ir.StateMap{{PC: 0}, {PC: 1}}}
+		f, err := BuildInAt(&Workspace{CheckLearned: true}, p, fb, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cell *Value
+		for _, b := range f.Blocks {
+			for _, v := range b.Values {
+				if v.Op == OpGlobalCell {
+					if cell != nil {
+						t.Fatalf("%+v: two checks of the global's place", fb)
+					}
+					cell = v
+				}
+			}
+		}
+		if cell == nil {
+			t.Fatalf("%+v: no check of the global's place", fb)
+		}
+		return f, cell
+	}
+	panics := func(f *Func) (msg string) {
+		defer func() {
+			if v := recover(); v != nil {
+				msg = v.(string)
+			}
+		}()
+		checkLearned(f)
+		return ""
+	}
+	for _, c := range []struct {
+		fb     globalSite
+		exit   ir.ExitKind
+		marked bool
+	}{
+		{globalSite{fixed: true}, ir.GuardExit, false},
+		{globalSite{fixed: true, failed: true}, ir.GuardExit, true},
+		{globalSite{}, ir.GuardExit, false},
+		{globalSite{failed: true}, ir.HostExit, false},
+	} {
+		f, cell := build(c.fb)
+		if got := ir.ExitKind(cell.Aux); got != c.exit || cell.FixedChecked != c.marked {
+			t.Errorf("%+v: the check exits %v, marked %v; want %v, %v", c.fb, got, cell.FixedChecked, c.exit, c.marked)
+		}
+		if msg := panics(f); msg != "" {
+			t.Errorf("%+v: %s", c.fb, msg)
+		}
+		Optimize(f)
+	}
+	f, cell := build(globalSite{fixed: true, failed: true})
+	cell.FixedChecked = false
+	if msg := panics(f); !strings.Contains(msg, "globalcell") {
+		t.Errorf("the fixed check unmarked at a site built generic: %q, want the panic", msg)
+	}
+	f, cell = build(globalSite{fixed: true, failed: true})
+	cell.Op = OpLexCell
+	if msg := panics(f); !strings.Contains(msg, "lexcell") {
+		t.Errorf("the mark on another guard at a site built generic: %q, want the panic", msg)
+	}
+}

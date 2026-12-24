@@ -778,6 +778,11 @@ type Realm struct {
 	// caches are what shared, deep and has are, while the realm holds them,
 	// else nil (realm_caches.go).
 	caches *realmTables
+	// ranCode, in the verifier's build (verifyShapes), says code of the
+	// realm has been prepared to run (prepareIn): Contextify panics after
+	// it. warmContext says a test made the realm a context after its code
+	// ran (contextifyAfterRunning), which no public path does.
+	ranCode, warmContext bool
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Last, being kilobytes long, and after the
