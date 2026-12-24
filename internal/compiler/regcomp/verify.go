@@ -154,7 +154,7 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 		case bytecode.RAddIndex:
 			ok = reg(a) && reg(b) && reg(c)
 		case bytecode.RAddIndexK, bytecode.RAddIndexI:
-			ok = reg(a) && reg(b)
+			ok = reg(a) && reg(b) && w.X() <= bytecode.RAddIndexKDec
 		case bytecode.RNewArrayE:
 			ok = reg(a)
 		case bytecode.RNewArray:

@@ -1867,7 +1867,7 @@ func (l *regLowering) lower(pc int) {
 		key := l.siteName(c)
 		old, sum := l.temp(), l.temp()
 		l.emit(ir.Instruction{Op: ir.PropertyRead, Left: reg(a), Dest: old, Key: key}, false)
-		l.emit(ir.Instruction{Op: ir.Binary, Operator: ir.Add, Left: ir.Slot(old), Right: v, Dest: sum, Generic: true}, false)
+		l.addOrStep(w, old, v, sum, true)
 		l.emit(ir.Instruction{Op: ir.PropertyWrite, Left: reg(a), Right: ir.Slot(sum), Key: key, Generic: true}, false)
 	case bytecode.RAddIndex, bytecode.RAddIndexK, bytecode.RAddIndexI:
 		// a[k] += v: the element's read and the addition into scratch
@@ -1881,7 +1881,7 @@ func (l *regLowering) lower(pc int) {
 		}
 		old, sum := l.temp(), l.temp()
 		l.emit(ir.Instruction{Op: ir.ArrayRead, Left: reg(a), Right: key, Dest: old}, false)
-		l.emit(ir.Instruction{Op: ir.Binary, Operator: ir.Add, Left: ir.Slot(old), Right: v, Dest: sum}, false)
+		l.addOrStep(w, old, v, sum, false)
 		l.emit(ir.Instruction{Op: ir.ArrayWrite, Left: reg(a), Right: key, Third: ir.Slot(sum)}, false)
 	case bytecode.RGetLength:
 		l.emit(ir.Instruction{Op: ir.ArrayLength, Left: reg(b), Dest: int(a)}, false)
@@ -2279,6 +2279,21 @@ func regHostAt(rc *bytecode.RegCode, pc int) ir.Instruction {
 	return in
 }
 
+// addOrStep emits the operator of w, o.k += v or o[k] += v, into the scratch
+// slot sum: the addition of v to old, the slot the read before it gave, or,
+// where w is ++ or --, a step (bytecode's UpdateStep), which converts a
+// string to a number where + would join it to one.
+func (l *regLowering) addOrStep(w bytecode.RInstr, old int, v ir.Operand, sum int, generic bool) {
+	switch bytecode.UpdateStep(w) {
+	case 1:
+		l.emit(ir.Instruction{Op: ir.Update, Operator: ir.Add, Left: ir.Slot(old), Dest: sum, Extra: -1, Generic: generic}, false)
+	case -1:
+		l.emit(ir.Instruction{Op: ir.Update, Operator: ir.Sub, Left: ir.Slot(old), Dest: sum, Extra: -1, Generic: generic}, false)
+	default:
+		l.emit(ir.Instruction{Op: ir.Binary, Operator: ir.Add, Left: ir.Slot(old), Right: v, Dest: sum, Generic: generic}, false)
+	}
+}
+
 // liveRegs fills p's Live (ir.Program's): for each instruction, the
 // registers the code from there may read before it writes them, a backward
 // dataflow over the program, each Host's registers by its register
@@ -2426,6 +2441,13 @@ func liveRegsWithScratch(p *ir.Program, rc *bytecode.RegCode, keepParams bool, l
 			}
 			if ins.Op == ir.ArgumentRead {
 				aliased(rc.Code[p.Origin[i]].Op())
+			}
+			if ins.Op == ir.Update {
+				if w := rc.Code[p.Origin[i]]; w.Op() == bytecode.RAddIndexK {
+					// The step of o[1]++ is its operation's own (addOrStep),
+					// and in a register too, which Go's reads at an exit.
+					gen(int(w.B()))
+				}
 			}
 			if ins.Check {
 				if w := rc.Code[p.Origin[i]]; w.Op() == bytecode.RDerivedRet {

@@ -144,6 +144,29 @@ func (w RInstr) SC() int32 { return int32(int16(w >> 48)) }
 // SB is B read as a signed 16-bit immediate.
 func (w RInstr) SB() int32 { return int32(int16(w >> 32)) }
 
+// RAddIndexKDec is the X of an add_index_k that is --, whose ++'s is 1.
+const RAddIndexKDec = 2
+
+// UpdateStep is what w, an add_prop's or an add_index's form, steps by where
+// it is ++ or --, 1 or -1, and 0 where it adds as + does.
+func UpdateStep(w RInstr) int {
+	if w.X() == 0 {
+		return 0
+	}
+	switch w.Op() {
+	case RAddPropI:
+		return int(w.SB())
+	case RAddIndexI:
+		return int(w.SC())
+	case RAddIndexK:
+		if w.X() == RAddIndexKDec {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 // WithSC is w with C replaced by the signed offset off, which the caller
 // has checked fits in 16 bits.
 func (w RInstr) WithSC(off int32) RInstr {
@@ -421,7 +444,8 @@ const (
 	// element update, its value unused, read where the value's evaluation
 	// cannot change what the read sees, as RAddProp's. X, in K and I, says
 	// an update, ++ or --, which converts by ToNumeric where += adds as +
-	// does. The key is converted once.
+	// does, and in K, whose step is in a register, which of them
+	// (RAddIndexKDec). The key is converted once.
 	RAddIndex
 	RAddIndexK
 	RAddIndexI

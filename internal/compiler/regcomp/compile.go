@@ -3962,6 +3962,10 @@ func (g *gen) addIndex(m *ast.Member, value ast.Expr, imm int32, pos int) bool {
 	var v int
 	if valImm {
 		v = g.number(float64(imm), -1)
+		if x != 0 && imm < 0 {
+			// --: its step is in a register (bytecode's UpdateStep).
+			x = bytecode.RAddIndexKDec
+		}
 	} else {
 		v = g.expr(value, -1)
 	}

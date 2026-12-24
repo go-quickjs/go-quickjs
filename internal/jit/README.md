@@ -232,8 +232,8 @@ origin (`ir.Program.Origin`):
 
 | Register instruction | Its expansion |
 |---|---|
-| `add_prop` | the property's read, the addition and the store |
-| `add_index*` | the element's read, the addition and the store |
+| `add_prop` | the property's read, the addition, or the step of a `++`, and the store |
+| `add_index*` | the element's read, the addition, or the step of a `++`, and the store |
 | `get_index_pre`, `get_index_post` | the step and the read into scratch slots, then both registers written |
 | `get_method_w` | the method's read, then the receiver and the method copied into the call's window |
 | `char_code_at` | the method's permission and the code unit |
