@@ -832,6 +832,29 @@ tooling").
   too. The few left at one P are Go maps' per-map random seeds. So compare
   allocation counts at GOMAXPROCS=1 when they must match to the unit, and
   read a difference of tens with more Ps as noise.
+- **One schedule of compiles is one draw.** A build compiles a program the
+  same in every process, whatever Math.random's seed: Octane's Typescript
+  made 553 compiles at each of 20 seeds, their cost within 0.04%. So more
+  runs, or seeds, repeat one figure. What moves it is when each function is
+  compiled: one compiled a little later has met other layouts, leaves its
+  code once less for one it had not, and is compiled once less for that.
+  Any change that moves a compile moves the rest after it, and three
+  compiles fewer, one of them Typescript's largest function's, were 1.9% of
+  the cost of them all. At compile
+  thresholds from 390 to 409 invocations the same build's compiles cost
+  from 2.6% less to 4.6% more than the median, and a change that looked
+  2.2% cheaper at one threshold was from 7.2% cheaper to 6.8% dearer,
+  0.3% cheaper at the median. `schedules` (docs/tools.md) runs each build
+  at 20 thresholds, pairs the builds threshold by threshold, and gives the
+  median with the least and the most; quote all three. Two questions, two
+  measures:
+  - *Is the compiler dearer for the same work?* The table's cost by value
+    built, and `TestJITCompileWork`, whose functions are compiled from the
+    same feedback whatever the change.
+  - *Does the program compile more?* The table's compiles and values: a
+    change of what is inlined, learned or thrown away. What that buys is in
+    the later run's column, and the first run's says whether one run pays
+    for it.
 - **An idle machine.** Check per-process CPU before a comparison, and run
   nothing else during one. `-parallel` gives each label its own level-3
   group; compare a label with itself first on a machine new to it.

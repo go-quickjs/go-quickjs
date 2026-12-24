@@ -257,6 +257,24 @@ nothing else.
 go run -tags quickjs_jit ./internal/cmd/v8bench -jit -bench octane -dir /tmp/octane -suite Typescript -mode fixed -n 1 -jitcompile 10
 ```
 
+One such figure is of one schedule of the program's compiles, which any
+change moves (optimizing.md, "Builds and the machine").
+`internal/cmd/v8bench/schedules` compares builds over 20: it runs each at
+compile thresholds from 390 to 409 invocations (`-jitwarmup`), and prints
+for each program the compiles, the values they build, their cost, that by
+value, and the first and the later runs' -- the median, the least and the
+most of each build, then of each build's difference from the first at the
+same threshold, and at how many it is lower. The costs are user
+instructions where Linux's `perf` counts them, which other work on the
+machine hardly moves, and user time elsewhere. `-suite` and `-n` choose
+programs and thresholds, `-p` how many processes run at once.
+
+```sh
+go build -tags quickjs_jit -o /tmp/base ./internal/cmd/v8bench    # at the base
+go build -tags quickjs_jit -o /tmp/change ./internal/cmd/v8bench  # at the change
+go run ./internal/cmd/v8bench/schedules -dir /tmp/octane base=/tmp/base change=/tmp/change
+```
+
 `TestJITCompileWork` (internal/vm/jit_work_test.go) holds the compiler's
 work to a record, internal/vm/testdata/jit_work.txt. Its corpus is a
 function of each of `TestJITCompileLinear`'s shapes at 400 values (2,000
