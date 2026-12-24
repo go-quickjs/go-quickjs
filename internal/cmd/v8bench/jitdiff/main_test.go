@@ -147,3 +147,53 @@ func TestCrashes(t *testing.T) {
 		t.Errorf("crashes %d, problems %q", r.crashes, r.problems)
 	}
 }
+
+// The runs' seed is v8bench's argument and the table's line, 0 is none, and
+// runs that resume others keep theirs.
+func TestRandomSeed(t *testing.T) {
+	t.Parallel()
+	if got := strings.Join(seedArgs(5), " "); got != "-randomseed 5" {
+		t.Errorf("arguments of seed 5: %q", got)
+	}
+	if got := seedArgs(0); got != nil {
+		t.Errorf("arguments of seed 0: %q", got)
+	}
+	if *seedFlag != 1 {
+		t.Errorf("the default seed is %d, want 1", *seedFlag)
+	}
+	dir := t.TempDir()
+	line := func(want string) {
+		t.Helper()
+		if got := seedLine(dir); got != want {
+			t.Errorf("line %q, want %q", got, want)
+		}
+	}
+	line("Math.random: the runs' seed was not recorded.")
+	old := t.TempDir()
+	if err := os.Mkdir(filepath.Join(old, "base"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := keepSeed(old, 1, true); err == nil || !strings.HasSuffix(err.Error(), "had an unrecorded one") {
+		t.Errorf("resuming runs of no recorded seed: %v", err)
+	}
+	for _, c := range []struct {
+		seed   int64
+		resume bool
+		err    string
+		line   string
+	}{
+		{1, false, "", "Math.random: seed 1 in every run (-randomseed)."},
+		{1, true, "", "Math.random: seed 1 in every run (-randomseed)."},
+		{0, true, "-resume with -randomseed 0: the runs in " + dir + " had 1", "Math.random: seed 1 in every run (-randomseed)."},
+		{0, false, "", "Math.random: no seed (-randomseed 0); what it steers differs from run to run."},
+	} {
+		got := ""
+		if err := keepSeed(dir, c.seed, c.resume); err != nil {
+			got = err.Error()
+		}
+		if got != c.err {
+			t.Errorf("seed %d, resume %v: error %q, want %q", c.seed, c.resume, got, c.err)
+		}
+		line(c.line)
+	}
+}

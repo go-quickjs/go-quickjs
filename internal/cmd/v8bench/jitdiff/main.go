@@ -42,14 +42,14 @@
 // revision), and a test the other build does not have is said to be absent.
 //
 // A run is made with -n 1 and -jitheld, which holds the JIT's clocks and
-// turns the collector off, so that two runs of one build compile the same.
-// What Math.random or the clock steers still differs: the benchmarks of
-// -repeat (Crypto, Typescript and the micro-benchmarks by default) are run a
-// second time on each build, and a flag that the two runs of one build
-// show as well is marked noise. -randomseed N passes v8bench's -randomseed,
-// so that Math.random gives every run of both builds the same numbers --
-// other numbers than an unseeded run's -- and what it steers is the same
-// from run to run; both builds' v8bench must know the flag.
+// turns the collector off, and with v8bench's -randomseed, which has
+// Math.random give every run of both builds the same numbers, so that two
+// runs of one build compile the same. -randomseed N takes another seed than
+// 1, and -randomseed 0 none, for a build whose v8bench does not know the
+// flag; the table says which seed its runs had. What the clock steers still
+// differs: the benchmarks of -repeat (Crypto, Typescript and the
+// micro-benchmarks by default) are run a second time on each build, and a
+// flag that the two runs of one build show as well is marked noise.
 //
 // The binaries run with V8BENCH_JITREPORTALL=1, which has -jitreport list
 // every function and every kind of exit and call. A binary older than it
@@ -90,7 +90,7 @@ var (
 	microFlag  = flag.String("micro", "internal/v8bench/micro.go", "the micro.go the micro-benchmarks' names are read from")
 	heldFlag   = flag.Bool("held", true, "run with -jitheld")
 	forceFlag  = flag.Bool("force", false, "run a -base or -tip binary not built as the layout lock is measured (lockbuild)")
-	seedFlag   = flag.Int64("randomseed", 0, "run with v8bench's -randomseed of this seed; 0, the default, for none")
+	seedFlag   = flag.Int64("randomseed", 1, "run with v8bench's -randomseed of this seed, the same Math.random in every run; 0 for none")
 	diffFlag   = flag.Bool("diff", false, "make the table from the runs in -out, running nothing")
 	resumeFlag = flag.Bool("resume", false, "run only the benchmarks -out has no complete run of")
 	minFlag    = flag.Uint64("min", 100, "a count is flagged only if it grew by at least this much")
@@ -111,6 +111,9 @@ func main() {
 		fatal(err)
 	}
 	if !*diffFlag {
+		if err := keepSeed(*outFlag, *seedFlag, *resumeFlag); err != nil {
+			fatal(err)
+		}
 		base := binary("base", *baseFlag)
 		tip := binary("tip", *tipFlag)
 		benches := benchmarks()
@@ -137,6 +140,49 @@ func main() {
 		// noise allowed: the run fails.
 		fmt.Fprintf(os.Stderr, "jitdiff: %d compiles crashed\n", crashed)
 		os.Exit(1)
+	}
+}
+
+// seedArgs are v8bench's arguments for a seed of Math.random, none for 0.
+func seedArgs(seed int64) []string {
+	if seed == 0 {
+		return nil
+	}
+	return []string{"-randomseed", strconv.FormatInt(seed, 10)}
+}
+
+// seedFile is the file of -out that holds the seed its runs had, which a
+// table made later (-diff) names and -resume must go on with.
+const seedFile = "randomseed.txt"
+
+// keepSeed records the seed of the runs about to be made in dir. Runs that
+// resume others must have theirs: numbers drawn at two seeds do not compare.
+func keepSeed(dir string, seed int64, resume bool) error {
+	path := filepath.Join(dir, seedFile)
+	if resume {
+		had := "an unrecorded one"
+		if b, err := os.ReadFile(path); err == nil {
+			had = strings.TrimSpace(string(b))
+		} else if _, err := os.Stat(filepath.Join(dir, "base")); err != nil {
+			had = "" // no runs yet
+		}
+		if had != "" && had != strconv.FormatInt(seed, 10) {
+			return fmt.Errorf("-resume with -randomseed %d: the runs in %s had %s", seed, dir, had)
+		}
+	}
+	return os.WriteFile(path, []byte(strconv.FormatInt(seed, 10)+"\n"), 0o644)
+}
+
+// seedLine is the table's line on the seed of the runs in dir.
+func seedLine(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, seedFile))
+	switch seed := strings.TrimSpace(string(b)); {
+	case err != nil:
+		return "Math.random: the runs' seed was not recorded."
+	case seed == "0":
+		return "Math.random: no seed (-randomseed 0); what it steers differs from run to run."
+	default:
+		return "Math.random: seed " + seed + " in every run (-randomseed)."
 	}
 }
 
@@ -285,9 +331,7 @@ func run(label, bin string, b bench, i int) {
 		if *heldFlag {
 			args = append(args, "-jitheld")
 		}
-		if *seedFlag != 0 {
-			args = append(args, "-randomseed", strconv.FormatInt(*seedFlag, 10))
-		}
+		args = append(args, seedArgs(*seedFlag)...)
 		switch b.suite {
 		case "v8":
 			args = append(args, "-dir", *v8Flag)
@@ -1062,6 +1106,7 @@ func table(w io.Writer) (crashed uint64) {
 	benches := listedBenchmarks()
 	fmt.Fprintf(w, "# jitdiff: base %s, tip %s\n\n", sideName("base"), sideName("tip"))
 	fmt.Fprintf(w, "A count is flagged where it grew more than twofold and by %d or more. Noise: the two runs of one build differ there too.\n", *minFlag)
+	fmt.Fprintf(w, "%s\n", seedLine(*outFlag))
 	var problems []string
 	var all []flagRow
 	var notes []string

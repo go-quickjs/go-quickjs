@@ -478,10 +478,9 @@ the layouts the tip's code relied on for values inside their objects
 (internal/jit/README.md, "Properties"), how many of them
 broke, and the cases of properties compiled without a load of the values'
 pointer.
-`-randomseed N` passes v8bench's `-randomseed` to every run, so that
-Math.random draws the same numbers in each run of both builds and what it
-steers -- Web Tooling's and Octane's base-against-base differences -- is
-the same; those numbers are not an unseeded run's.
+Every run has the same seed for Math.random (v8bench's `-randomseed`), 1
+unless `-randomseed N` names another or `-randomseed 0` none, and the table
+names it, so a count that differs is the change's or the clock's.
 
 ## Package vm's generators
 
