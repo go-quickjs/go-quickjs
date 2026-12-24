@@ -129,7 +129,7 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s *String, spans []int, whol
 	err := r.pushNativeFrame(r.regexpExecFn, rx, r.argStack[i:i+1:i+1], Undefined)
 	if err == nil {
 		var check func() error
-		if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
+		if r.abort != nil || r.ctxDone != nil {
 			check = r.checkInterruptNow
 		}
 		first := len(spans)

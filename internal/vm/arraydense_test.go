@@ -107,7 +107,8 @@ func TestArrayFillPolls(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		r.ctx, r.interruptCounter = ctx, 10
+		r.SetContext(ctx)
+		r.interruptCounter = 10
 		if start, err := r.fillArray(o, 25, n, Float(2)); start != 35 || err == nil || at(34).Number() != 2 || !isHole(at(35)) {
 			t.Errorf("new Array(%d): a stopped fill from 25 is at %d, %v, want 35", n, start, err)
 		}

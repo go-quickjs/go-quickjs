@@ -236,7 +236,7 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead *Obje
 		return l.stateful(r, o, d, s, dead == o, reuse)
 	}
 	var check func() error
-	if (r.abort != nil || r.ctx != nil && r.ctx.Done() != nil) && !re.NeverFails(s.ascii) {
+	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
 		check = r.checkInterruptNow
 	}
 	if check == nil && l.spent.s != nil && l.spends(re, s, 0) {
@@ -315,7 +315,7 @@ func (l *regexpLeaf[_]) stateful(r *Runtime, o *Object, d *regexpData, s *String
 			start--
 		}
 		var check func() error
-		if (r.abort != nil || r.ctx != nil && r.ctx.Done() != nil) && !re.NeverFails(s.ascii) {
+		if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
 			check = r.checkInterruptNow
 		}
 		if check == nil && l.spent.s != nil && l.spends(re, s, start) {

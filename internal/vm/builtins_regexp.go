@@ -579,7 +579,7 @@ func (r *Runtime) regexpMatch(this Value, s *String) ([]int, *regexp.Regexp, err
 	// backtrack would hang the host for good, so the matcher's step budget
 	// bounds it instead.
 	var check func() error
-	if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
+	if r.abort != nil || r.ctxDone != nil {
 		check = r.checkInterruptNow
 	}
 	// The indices are read into the legacy statics' spare buffer, which
@@ -716,7 +716,7 @@ func (r *Runtime) execMatchAllFrom(o *Object, s *String, fullUnicode bool, spans
 	d := o.dataOf().(*regexpData)
 	re := d.re
 	var check func() error
-	if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
+	if r.abort != nil || r.ctxDone != nil {
 		check = r.checkInterruptNow
 	}
 	first, next := len(spans), 0
@@ -783,7 +783,7 @@ func (r *Runtime) splitBuiltinFrom(d *regexpData, j *subject, limit int64, fullU
 	s := j.s
 	size := j.len()
 	var check func() error
-	if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
+	if r.abort != nil || r.ctxDone != nil {
 		check = r.checkInterruptNow
 	}
 	// Where the pieces are is gathered first, in the runtime's room for

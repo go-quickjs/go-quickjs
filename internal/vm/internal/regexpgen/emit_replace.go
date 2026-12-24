@@ -288,8 +288,8 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.Jcc(condE, e.bail)
 	m.Bind(repAllOK)
 
-	// Interrupt / deadline check: when r.abort != nil or r.ctx is cancellable,
-	// tick between global matches.
+	// Interrupt / deadline check: when r.abort or r.ctxDone is not nil, tick
+	// between global matches.
 	e.emitInterruptSetup(true, loopIfGlobal)
 	replaceStopped := m.NewLabel()
 	e.stopTo = replaceStopped

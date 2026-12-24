@@ -12,7 +12,7 @@ const (
 	flagWide       = 1 << 2 // subject is UTF-16 (subj.ascii == 0)
 	flagReuse      = 1 << 3 // RMarkReuse entry hit
 	flagStateful   = 1 << 4 // global or sticky flag set on pattern
-	flagHasInt     = 1 << 5 // r.abort != nil or cancellable r.ctx
+	flagHasInt     = 1 << 5 // r.abort or r.ctxDone not nil
 	flagReplaceAll = 1 << 6 // String.prototype.replaceAll (requires FlagGlobal)
 	flagStopped    = 1 << 7 // a global loop found the runtime stopped (emitStopped)
 )
@@ -73,7 +73,7 @@ type emitter struct {
 	offRTJIT          int32
 	offRTRealm        int32
 	offRTAbort        int32
-	offRTCtx          int32
+	offRTCtxDone      int32
 	offRTStopped      int32
 	offRTIntCtr       int32
 	offRTDebug        int32
@@ -174,8 +174,6 @@ type emitter struct {
 	offRxLeafFast    int32
 	offRxEmptyStr    int32
 	offRxRefill      int32
-	offRxBgCtx       int32
-	offRxTodoCtx     int32
 	offRxAnnexType   int32
 	offRxSaveCtx     int32
 	offRxSaveSt      int32
@@ -338,7 +336,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRTJIT = r.off("Runtime.jit")
 	e.offRTRealm = r.off("Runtime.Realm")
 	e.offRTAbort = r.off("Runtime.abort")
-	e.offRTCtx = r.off("Runtime.ctx")
+	e.offRTCtxDone = r.off("Runtime.ctxDone")
 	e.offRTStopped = r.off("Runtime.stopped")
 	e.offRTIntCtr = r.off("Runtime.interruptCounter")
 	e.offRTDebug = r.off("Runtime.debug")
@@ -448,8 +446,6 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offRxLeafFast = r.off("jitRegExpScratch.leafFast")
 	e.offRxEmptyStr = r.off("jitRegExpScratch.emptyStr")
 	e.offRxRefill = r.off("jitRegExpScratch.refillMatch")
-	e.offRxBgCtx = r.off("jitRegExpScratch.bgCtxItab")
-	e.offRxTodoCtx = r.off("jitRegExpScratch.todoCtxItab")
 	e.offRxAnnexType = r.off("jitRegExpScratch.annexType")
 	e.offRxSaveCtx = r.off("jitRegExpScratch.saveCtx")
 	e.offRxSaveSt = r.off("jitRegExpScratch.saveSt")
@@ -713,14 +709,8 @@ func (e *emitter) emitInterruptSetup(flagInR7 bool, loop loopKind) {
 	m.Load(r8, r2, e.offRTAbort)
 	m.Op(aluTest, r8, r8, true)
 	m.Jcc(condNE, hasInt)
-	m.Load(r6, r2, e.offRTCtx) // interface itab word of r.ctx
+	m.Load(r6, r2, e.offRTCtxDone) // the context's Done(), nil where it never ends
 	m.Op(aluTest, r6, r6, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxBgCtx)
-	m.Op(aluCmp, r6, r8, true)
-	m.Jcc(condE, noInt)
-	m.Load(r8, rRX, e.offRxTodoCtx)
-	m.Op(aluCmp, r6, r8, true)
 	m.Jcc(condNE, hasInt)
 	m.Bind(noInt)
 	bail := e.bail
@@ -1181,8 +1171,8 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Load(r10, rRX, e.offRxSaveFast)
 	m.Bind(liveShapeOK)
 
-	// Interrupt / deadline check: if r.abort != nil or r.ctx has a
-	// cancellation channel, go to Go where the runtime is stopped already.
+	// Interrupt / deadline check: if r.abort or r.ctxDone is not nil, go to
+	// Go where the runtime is stopped already.
 	e.emitInterruptSetup(true, loopNone)
 
 	// Check lastIndex (o.valp[0]) is a number (num < numberLimit).

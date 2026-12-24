@@ -130,7 +130,8 @@ func TestDenseArgumentListPoll(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	r.ctx, r.interruptCounter = ctx, 2
+	r.SetContext(ctx)
+	r.interruptCounter = 2
 	if _, err := r.callArgumentList(args[0], Undefined, args[1]); err == nil {
 		t.Fatal("missed cancellation within the argument list")
 	}

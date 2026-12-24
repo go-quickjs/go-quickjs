@@ -475,16 +475,16 @@ func TestJITBigLeafLeavesLongOperations(t *testing.T) {
 			runtime.KeepAlive(&frame)
 			return made
 		}
-		r.ctx = nil
+		r.SetContext(nil)
 		if !call() {
 			t.Errorf("operator %v: not made where nothing can stop it", o)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		r.ctx = ctx
+		r.SetContext(ctx)
 		if made := call(); made != (o == ir.Add) {
 			t.Errorf("operator %v: made %v where the host can stop it", o, made)
 		}
 		cancel()
-		r.ctx = nil
+		r.SetContext(nil)
 	}
 }

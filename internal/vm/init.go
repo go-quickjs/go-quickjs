@@ -248,8 +248,17 @@ func defaultLocale(host intl.Locale) string {
 }
 
 // SetContext installs the context the interpreter checks for cancellation.
+//
+// Its Done() is asked once, here, and its Err() once after that has closed
+// (ctxEnded): a context whose Done() gives another channel later is checked
+// on the first, and a context whose Done() is nil, which never ends, is not
+// checked at all. A long BigInt operation alone asks Done() again, whether
+// it is nil (bigStoppable), and is checked on the first.
 func (r *Runtime) SetContext(ctx context.Context) {
-	r.ctx = ctx
+	r.ctx, r.ctxDone, r.ctxErr = ctx, nil, nil
+	if ctx != nil {
+		r.ctxDone = ctx.Done()
+	}
 	r.ClearStop()
 }
 
@@ -267,14 +276,33 @@ func (r *Runtime) aborted() error {
 		default:
 		}
 	}
-	if r.ctx != nil {
-		return r.ctx.Err()
+	return r.ctxEnded()
+}
+
+// ctxEnded is the error the host's context ended with, nil while it has
+// not: its Err(), asked once its Done() has closed, and kept.
+func (r *Runtime) ctxEnded() error {
+	if r.ctxDone == nil {
+		return nil
 	}
-	return nil
+	select {
+	case <-r.ctxDone:
+		if r.ctxErr == nil {
+			r.ctxErr = r.ctx.Err()
+		}
+		return r.ctxErr
+	default:
+		return nil
+	}
 }
 
 // Context returns the context the running code stops for, or nil for none.
 func (r *Runtime) Context() context.Context { return r.ctx }
+
+// ContextDone is the Done() of the context the running code stops for,
+// asked once, where SetContext installed it: nil where there is none, or
+// where it never ends.
+func (r *Runtime) ContextDone() <-chan struct{} { return r.ctxDone }
 
 // Global returns the global object.
 func (r *Runtime) Global() *Object { return r.global }

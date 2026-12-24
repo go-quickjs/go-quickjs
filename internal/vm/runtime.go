@@ -460,6 +460,12 @@ type runtimeTail struct {
 	// sweep of a collector's cycle finds those running among
 	// (endedStatesLetGo).
 	nativeCtxs []*nativeCtx
+	// ctxDone is ctx's Done(), asked once where SetContext installs ctx:
+	// what every check of it reads, nil for a context that never ends
+	// (context.Background's) or none. ctxErr is ctx's Err() once ctxDone
+	// has closed, asked once and kept (ctxEnded).
+	ctxDone <-chan struct{}
+	ctxErr  error
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1700,11 +1706,9 @@ func (r *Runtime) checkInterruptNow() error {
 		default:
 		}
 	}
-	if r.ctx != nil {
-		select {
-		case <-r.ctx.Done():
-			return r.stop(r.ctx.Err())
-		default:
+	if r.ctxDone != nil {
+		if err := r.ctxEnded(); err != nil {
+			return r.stop(err)
 		}
 	}
 	if r.debug != nil {

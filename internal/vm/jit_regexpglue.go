@@ -73,7 +73,7 @@ const (
 	jitRxRefillPrepMatch    = 50 // match may search a wide string by byte
 	jitRxRefillPrepReplace  = 51 // likewise for a plain replacement
 	jitRxRefillAlloc0       = jitRxStrRoom5 + 1
-	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort != nil or cancellable r.ctx
+	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort or r.ctxDone not nil
 	jitRxFlagStopped        = 1 << 7 // saveFlag bit: a global loop found the runtime stopped (jitRxStopped)
 )
 
@@ -149,8 +149,6 @@ type jitRegExpScratch struct {
 	leafFast    uintptr
 	emptyStr    uintptr
 	refillMatch uintptr
-	bgCtxItab   uintptr // itab word of context.Background() (Done() == nil)
-	todoCtxItab uintptr // itab word of context.TODO() (Done() == nil)
 	annexType   uintptr // type word of any((*regexpAnnex)(nil))
 
 	// Saved caller and in-flight state across pattern code / storeRef / refill
@@ -283,15 +281,12 @@ func (r *Runtime) jitRegExpEnsure() {
 		return
 	}
 	if s.rx == nil {
-		bgCtx, todoCtx := context.Background(), context.TODO()
 		var annexIface any = (*regexpAnnex)(nil)
 		rx := &jitRegExpScratch{
 			rt:          r,
 			leafFast:    jitLeafFastAddr(),
 			emptyStr:    uintptr(unsafe.Pointer(emptyString)),
 			refillMatch: jitRegExpRefillStubAddr(),
-			bgCtxItab:   *(*uintptr)(unsafe.Pointer(&bgCtx)),
-			todoCtxItab: *(*uintptr)(unsafe.Pointer(&todoCtx)),
 			annexType:   *(*uintptr)(unsafe.Pointer(&annexIface)),
 			spansCap:    jitRxSpansMax,
 		}
@@ -828,7 +823,7 @@ func (jitMatchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 		return Undefined, r.jitRxStopped(o, d, s)
 	}
 	var check func() error
-	if (r.abort != nil || r.ctx != nil && r.ctx.Done() != nil) && !re.NeverFails(s.ascii) {
+	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
 		check = r.checkInterruptNow
 	}
 	if re.Flags()&regexp.FlagGlobal == 0 {
@@ -928,7 +923,7 @@ func (jitSplitLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, erro
 	}
 	j := subjectOf(s)
 	var check func() error
-	if r.abort != nil || r.ctx != nil && r.ctx.Done() != nil {
+	if r.abort != nil || r.ctxDone != nil {
 		check = r.checkInterruptNow
 	}
 	size := j.len()
@@ -1023,7 +1018,7 @@ func (jitSearchLeaf[_]) native(r *Runtime, this Value, args []Value) (Value, err
 	d := o.dataOf().(*regexpData)
 	re := d.re
 	var check func() error
-	if (r.abort != nil || r.ctx != nil && r.ctx.Done() != nil) && !re.NeverFails(s.ascii) {
+	if (r.abort != nil || r.ctxDone != nil) && !re.NeverFails(s.ascii) {
 		check = r.checkInterruptNow
 	}
 	j := subjectOf(s)

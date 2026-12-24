@@ -343,11 +343,7 @@ func (r *Runtime) initAtomicsBuiltins() {
 		if rt.cannotBlock {
 			return Undefined, rt.throwTypeError("Atomics.wait cannot be called in this context")
 		}
-		var done <-chan struct{}
-		if rt.ctx != nil {
-			done = rt.ctx.Done()
-		}
-		waited, notified := t.storage().block.wait(at, t.info().size, v, timeout, done, rt.abort)
+		waited, notified := t.storage().block.wait(at, t.info().size, v, timeout, rt.ctxDone, rt.abort)
 		switch {
 		case !waited:
 			return Str(NewString("not-equal")), nil

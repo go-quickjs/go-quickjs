@@ -2,7 +2,6 @@ package vm
 
 import (
 	"cmp"
-	"context"
 	"encoding/binary"
 	"math"
 	"slices"
@@ -768,7 +767,7 @@ func (r *Runtime) denseTypedSource(kind elemType, src, method Value) ([]Value, b
 // The type parameter lays the walk out with typedFromList.
 func checkTypedSource[_ any](r *Runtime, kind elemType, list []Value) ([]Value, bool) {
 	elems := list
-	if kind == typedSnapshot || r.debug != nil || r.ctx != nil && r.ctx != context.Background() {
+	if kind == typedSnapshot || r.debug != nil || r.ctxDone != nil {
 		return nil, false
 	}
 	budget := r.interruptCounter
