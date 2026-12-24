@@ -6486,7 +6486,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			defer c.a.Bind(join)
 		}
 	}
-	if c.f.GenEntry || c.f.FrameLevels < 1+c.callSkip {
+	// As amd64's: a push or a pop takes no context.
+	if !site.Push && !site.Pop && (c.f.GenEntry || c.f.FrameLevels < 1+c.callSkip) {
 		if generic && c.callSkip == 0 && leftOut == nil {
 			// As amd64's: none past the deepest context, the call Go's; one
 			// made from an inlined frame leaves it.

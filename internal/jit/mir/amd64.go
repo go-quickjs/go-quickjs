@@ -3802,8 +3802,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		}
 	}
 	// A context, unless entry's OpFrameRoom (FrameLevels) already proved room
-	// for this call's depth.
-	if c.f.GenEntry || c.f.FrameLevels < 1+c.callSkip {
+	// for this call's depth. A push or a pop takes none, native code making it
+	// itself: any other function met there fails its check and leaves, where
+	// Go's call at the deepest frame would run it, after which the code takes
+	// no cell but an element's to have been written (ssa's movesElements).
+	if !site.Push && !site.Pop && (c.f.GenEntry || c.f.FrameLevels < 1+c.callSkip) {
 		if generic && c.callSkip == 0 && leftOut == nil {
 			// None past the deepest the runtime has: the call is Go's, from
 			// native code, which runs the callee in the existing tiers, the

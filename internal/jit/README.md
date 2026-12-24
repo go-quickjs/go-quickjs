@@ -3382,7 +3382,8 @@ number, an array's `push` of any number of values, none included, and its
 several, grown by `push`'s leaf (below), native code going on after it;
 an empty array's `pop` undefined, its writable length's 0 written as it
 was (`popEmpty`), an array whose length may not be written left to Go,
-which throws;
+which throws; either made at the deepest frame as anywhere, for it takes none,
+and any other function there leaving the code before it is called;
 a receiver known to be an Array (`Known`) not checked again, a value known
 to be no reference stored with no pointer word nor barrier, the capacity
 past an array's length holding none, and a result nothing reads not
