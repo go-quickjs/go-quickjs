@@ -249,6 +249,18 @@ jobs:
             done
           done
 
+      # vet type-checks the test files too, which a build leaves out: one that
+      # names the JIT's code with no more than its tag does not compile on
+      # these, which build with the tag and have no such code. The platforms
+      # that have it are vetted by the native boundary's jobs.
+      - name: Vet the targets the JIT's tag adds no code to
+        run: |
+          set -e
+          for target in linux/386 linux/arm windows/arm64 freebsd/amd64; do
+            echo "== $target"
+            GOOS=${target%/*} GOARCH=${target#*/} go vet -tags quickjs_jit ./...
+          done
+
       - name: Test lengths past an int32 on 386
         run: GOARCH=386 go test . -run TestLengthsPastAnInt32
 
