@@ -443,6 +443,31 @@ func jitLevelCompactOf(ctx *abi.Context, e *jitRegEntry) bool {
 	return params < e.p.Regs && uintptr(jitLevelOf(ctx).Stack()) == uintptr(jitLevelOf(ctx).Locals())+uintptr(params+e.scratch)*unsafe.Sizeof(Value{})
 }
 
+// jitCellsOnRegisters panics, in the verifier's build, where a captured
+// register of e's code, its frame on the window at wb left to the
+// interpreter in ctx, has a cell in the level's header that is not open on
+// the register: the interpreter would write the register and the closures
+// made before the exit read the cell.
+func (r *Runtime) jitCellsOnRegisters(e *jitRegEntry, wb int, ctx *abi.Context) {
+	if e == nil || e.p == nil {
+		return
+	}
+	regs := jitRegCapturedRegsInto(e.p.Captured, nil)
+	if len(regs) == 0 {
+		return
+	}
+	p := r.jitHeaderRef(ctx, abi.LevelCells)
+	if p == nil {
+		return
+	}
+	cells := unsafe.Slice((**upvalue)(p), len(regs))
+	for k, reg := range regs {
+		if wb+reg < len(r.stack) && cells[k] != nil && cells[k].slot != &r.stack[wb+reg] {
+			panic("vm: a frame left to the interpreter with a captured register's cell not on it")
+		}
+	}
+}
+
 // jitNoArgArea is what the pointer word of the argument count in the
 // header of a frame Go entered holds (abi.LevelArgcRef): that frame has
 // no argument area, every register in its place, whatever its count says

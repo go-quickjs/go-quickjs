@@ -3137,6 +3137,9 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 	// for the interpreter, gone with the stretch: Go's next entry of the
 	// code makes the header anew.
 	defer jitHeaderGone(ctx)
+	if verifyWindows {
+		r.jitCellsOnRegisters(e, wb, ctx)
+	}
 	s := r.jit
 	exitPC := int(ctx.ExitPC)
 	// The frame as the interpreter may read it from here, its state
