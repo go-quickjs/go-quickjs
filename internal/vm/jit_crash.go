@@ -98,6 +98,34 @@ func (r *Runtime) jitSSAOptimize(site int, f *ssa.Func) (err error) {
 	return nil
 }
 
+// jitRegSnapshotGuarded is jitRegSnapshotOf of rf for p on the runtime's
+// goroutine, a panic of its asking or its gathers -- a derivation of their
+// copies in the walk among them (discover) -- its error (crash.Of), which
+// the caller notes (jitNoteCrash), as jitSSABuild's: unrecovered, it had
+// ended the host's call and closed its runtime. A crash of the hand-over's
+// gather (jitRegHandOver) has the compile lower the function and gather
+// again with its program, for a compile in the background still; a crash
+// of that gather has it built on the spot from feedback asked anew
+// (jitRegCompile). A gather stopped there leaves nothing half made the
+// compile on the spot reads: the snapshot and the feedback it asked are
+// its own, let go of, the question's effects with them; what the asking
+// wrote of the function's learning, its pools and links, it wrote a whole
+// entry, pool or link at a time, as that compile's asking writes it again
+// and passes over once there. The walk's room for the targets it finds
+// (keptFound) is cleared, holding nothing the stopped walk put there.
+func (r *Runtime) jitRegSnapshotGuarded(rf *jitRegFeedback, p *ir.Program) (snap *jitRegSnapshot, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			snap, err = nil, crash.Of(v)
+			if s := r.jit; s != nil {
+				clear(s.keptFound[:cap(s.keptFound)])
+				s.keptFound = s.keptFound[:0]
+			}
+		}
+	}()
+	return jitRegSnapshotOf(rf, p), nil
+}
+
 // jitRefusalOf is the refusal a compile of fn's ended in, err (jitRefused's
 // form), err noted if it is a crash (jitNoteCrash).
 func (r *Runtime) jitRefusalOf(fn *bytecode.Function, err error) string {

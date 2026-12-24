@@ -751,8 +751,16 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	defer s.regBuilding(&rf)()
 	if background {
 		// Asked ahead here, built on a worker (jit_bg.go).
-		snap := jitRegSnapshotOf(rf, p)
-		if !snap.s.bad {
+		snap, err := r.jitRegSnapshotGuarded(rf, p)
+		if err != nil {
+			// A crash of its gather, noted: built here on the spot from
+			// feedback asked anew, as a snapshot's miss is
+			// (jitRegInstall's), not from rf, whose question the crash
+			// stopped before it took back its effects, its answer kept
+			// (askedOf) without them.
+			r.jitNoteCrash("optimizing", cl.fn, err)
+			rf = r.jitRegFeedbackFor(cl, p)
+		} else if !snap.s.bad {
 			j := r.jitRegJobOf(cl, c, key, e, rf, snap, callee, frameAt, osrAt)
 			j.p = p
 			r.jitRegSubmit(j)

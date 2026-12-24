@@ -796,6 +796,9 @@ func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, 
 		default:
 			continue
 		}
+		if h := r.jitTest.snapWalked; h != nil {
+			h(s, rpc)
+		}
 		pre, t, ok := jitInlineCall(&ctx, rpc, src)
 		if w.eager != jitWalkDerived {
 			return nestBuf, direct

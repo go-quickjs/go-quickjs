@@ -502,6 +502,10 @@ type jitTestConfig struct {
 	// ahead (jitRegSnapshotOf), its results as the feedback gave them, and
 	// whether they answer something.
 	snapAsked func(s *jitSnapshot, m jitSnapMethod, arg int64, answered bool, results []any)
+	// snapWalked, where set, is called by a snapshot's walk on the
+	// runtime's goroutine before it asks the copies of each call of s's
+	// register code at register pc rpc (discover).
+	snapWalked func(s *jitSnapshot, rpc int)
 	// snapKeepsFeedback has a snapshot keep the register feedback it was
 	// asked of (jitSnapshot's rf) past its asking, for a test to ask it
 	// again.

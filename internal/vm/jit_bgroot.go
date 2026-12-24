@@ -121,7 +121,14 @@ func (r *Runtime) jitRegHandOver(cl *closure, c *regCode, key jitKey, e *jitRegE
 	// The links its feedback asks for, which no code holds until it is
 	// placed, are let go of by none meanwhile (regUnlink).
 	defer s.regBuilding(&rf)()
-	snap := jitRegSnapshotOf(rf, nil)
+	snap, err := r.jitRegSnapshotGuarded(rf, nil)
+	if err != nil {
+		// A crash of its gather, noted: lowered and gathered again with
+		// its program (jitRegCompile), built on the spot where that
+		// gather crashes too.
+		r.jitNoteCrash("optimizing", cl.fn, err)
+		return false
+	}
 	if snap == nil || snap.s.bad {
 		return false
 	}
