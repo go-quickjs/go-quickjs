@@ -1226,6 +1226,21 @@ func (r *Runtime) jitRegOSRBudget(c *regCode) int64 {
 // often the function deoptimized, it is compiled again: what ends a loop of
 // deoptimizations is each one's widening of the site it failed at
 // (jitRegSiteDeopted).
+//
+// Counting the raise from the change compiles a function whose caches
+// changed early in its budget sooner than a raise from the check would. In
+// a large program that is less code run in the interpreter: Octane's
+// Typescript compiles more in its first run, about what it saves there in
+// the interpreter, and runs fewer instructions over its first six and
+// twenty runs and over the twenty after them; Gameboy runs about 1% fewer
+// over six. It costs programs whose functions then meet shapes their code
+// was compiled without: their deoptimizations and compiles again make Web
+// Tooling's coffeescript, typescript and babel-minify run 1% to 2% more
+// instructions, about as much as espree, buble and others save. A
+// function whose sites first fill early and settle -- source-map's
+// eachMapping, its callbacks' shapes met in its first runs -- is
+// compiled sooner, and the program gains little for it: under half a per
+// cent of its instructions, no more than its runs vary by.
 func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int64) bool {
 	if life.tierBudget -= work; life.tierBudget > 0 {
 		return false
