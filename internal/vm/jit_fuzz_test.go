@@ -36,6 +36,17 @@ type jitProgram struct {
 	// their own, so that the programs the other bytes make -- the fuzzers'
 	// corpus's -- stay as they were.
 	callbacks bool
+	// kept has f call kp in its loop, a small function that keeps its
+	// arguments -- a rest parameter, a sloppy function's mapped arguments
+	// object or a strict one's -- and pushes a closure of its local, which
+	// it writes after a call that may throw and an operation whose operand
+	// may change type; run reads the closures once f has returned or
+	// thrown. Each program's call gives kp 0 to 16 arguments past its two,
+	// so that some programs' calls give as many as its code has registers
+	// past its parameters, where a frame Go expands at an exit had been taken for
+	// one a native call entered with its parameters alone. Its choices,
+	// too, are made only for it.
+	kept bool
 }
 
 func (g *jitProgram) next() int {
@@ -202,14 +213,37 @@ func (g *jitProgram) source() string {
 		// (names' throw) on some of its calls, and throws at one.
 		fmt.Fprintf(b, "function cbk(x,i){if(i%%%d===1)log.push(names(),cbk.caller?cbk.caller.name:String(cbk.caller));if(i===%d)throw new RangeError('cbk'+i);return x}\n", 2+g.pick(5), 5+g.pick(40))
 	}
-	b.WriteString("function f(a,o,n){let s=" + g.number() + ",t=" + g.value() + ";for(let i=0;i<n;i++){")
+	if g.kept {
+		b.WriteString("var K=[];\n")
+		body := "let v=s;K.push(()=>v);try{v=h(v,i)}catch(e){v=-1}v=v+r.length;return v}\n"
+		switch g.pick(3) {
+		case 0:
+			b.WriteString("function kp(s,i,...r){" + body)
+		case 1:
+			b.WriteString("function kp(s,i){const r=arguments;" + body)
+		default:
+			b.WriteString("function kp(s,i){'use strict';const r=arguments;" + body)
+		}
+		call := "s=kp(s,i"
+		for j := g.pick(17); j > 0; j-- {
+			call += ",x[" + fmt.Sprint(j%4) + "]"
+		}
+		b.WriteString("function f(a,o,n,x){let s=" + g.number() + ",t=" + g.value() + ";for(let i=0;i<n;i++){" + call + ");")
+	} else {
+		b.WriteString("function f(a,o,n){let s=" + g.number() + ",t=" + g.value() + ";for(let i=0;i<n;i++){")
+	}
 	for k := 1 + g.pick(5); k > 0; k-- {
 		b.WriteString(g.statement(0))
 	}
 	b.WriteString("}return [s,t]}\n")
 	b.WriteString("function show(v){return typeof v==='number'&&Object.is(v,-0)?'-0':String(v)}\n")
-	b.WriteString("function run(a,o,n){try{let r=f(a,o,n);log.push(show(r[0])+','+show(r[1]))}catch(e){log.push(e.name+':'+e.message)}" +
-		"log.push(a.length+':'+Array.from(a,show).join(','),show(o.x))}\n")
+	if g.kept {
+		b.WriteString("function run(a,o,n,x){try{let r=f(a,o,n,x);log.push(show(r[0])+','+show(r[1]))}catch(e){log.push(e.name+':'+e.message)}" +
+			"log.push(a.length+':'+Array.from(a,show).join(','),show(o.x),K.map(c=>show(c())).join(' '));K.length=0}\n")
+	} else {
+		b.WriteString("function run(a,o,n){try{let r=f(a,o,n);log.push(show(r[0])+','+show(r[1]))}catch(e){log.push(e.name+':'+e.message)}" +
+			"log.push(a.length+':'+Array.from(a,show).join(','),show(o.x))}\n")
+	}
 	if g.repeat > 0 {
 		fmt.Fprintf(b, "for(var rep=0;rep<%d;rep++){log=[];\n", g.repeat)
 	}
@@ -226,6 +260,14 @@ func (g *jitProgram) source() string {
 		obj := "{x:" + g.value() + "}"
 		if g.pick(4) == 0 {
 			obj = "{_x:" + g.value() + ",get x(){log.push('g');return this._x},set x(v){log.push('s');this._x=v}}"
+		}
+		if g.kept {
+			var extra []string
+			for j := g.pick(5); j > 0; j-- {
+				extra = append(extra, g.value())
+			}
+			fmt.Fprintf(b, "run([%s],%s,%d,[%s]);\n", strings.Join(elems, ","), obj, n, strings.Join(extra, ","))
+			continue
 		}
 		fmt.Fprintf(b, "run([%s],%s,%d);\n", strings.Join(elems, ","), obj, n)
 	}
@@ -741,5 +783,34 @@ func TestJITRunWithinSaysWhy(t *testing.T) {
 	}
 	if s := jitRunSample(); s.pauses == nil || s.lat == nil {
 		t.Errorf("runtime/metrics gave no %s or %s histogram", jitRunMetrics[1], jitRunMetrics[2])
+	}
+}
+
+// TestJITDifferentialKeptRandom runs a fixed set of programs whose f calls
+// a function that keeps its arguments and lets a closure of its local
+// escape (jitProgram's kept), in every ordinary test run, and checks that
+// they reach native code.
+func TestJITDifferentialKeptRandom(t *testing.T) {
+	// Serial: each run is timed against the fuzzer's windows
+	// (jitFuzzWindows), as TestJITDifferentialRandom's are.
+	var total JITStats
+	native := 0
+	const programs = 60
+	for i := 0; i < programs; i++ {
+		data := make([]byte, 96)
+		r := rand.New(rand.NewPCG(uint64(i), 107))
+		for j := range data {
+			data[j] = byte(r.Uint32())
+		}
+		st := jitDifferentialGenerated(t, (&jitProgram{data: data, kept: true}).source())
+		if st.SSAEntries != 0 {
+			native++
+		}
+		total.Entries += st.Entries
+		total.SSAEntries += st.SSAEntries
+	}
+	t.Logf("%d of %d programs ran natively: %+v", native, programs, total)
+	if jitSSABackend && native < programs/2 {
+		t.Fatalf("kept-arguments programs no longer reach native code: %d of %d, %+v", native, programs, total)
 	}
 }
