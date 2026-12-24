@@ -218,14 +218,13 @@ func (s *scopeChecker) block(body []ast.Stmt, extra []lexName) {
 
 // blockIn walks a statement list, the scope of kind.
 //
-// A block and a function's top level differ in what an async function or
-// generator declaration binds: a block makes one lexical, so it collides
-// with a var of the same name, while at the top level it is var-scoped like
-// a plain function declaration. A static block's are lexical to the var
-// check and var-scoped to the duplicate check. A function's top level is
+// A block and a function's top level differ in what a function declaration
+// binds: a block makes one lexical, so it collides with a var of the same
+// name, while at the top level, and at a class's static block's, it is
+// var-scoped, async functions and generators too. A function's top level is
 // walked with s.params its parameters.
 func (s *scopeChecker) blockIn(body []ast.Stmt, extra []lexName, kind scopeKind) {
-	inBlock := kind == scopeBlock || kind == scopeStatic
+	inBlock := kind == scopeBlock
 	scope := lexScope{names: extra}
 	// Every lexical name in the list is in scope throughout it, so they are all
 	// collected before any statement is walked.
@@ -258,7 +257,7 @@ func (s *scopeChecker) checkScope(body []ast.Stmt, names []lexName, kind scopeKi
 			walkPatternNames(p, func(name string) { pre = append(pre, lexName{name: name}) })
 		}
 	}
-	if kind != scopeBlock && kind != scopeStatic {
+	if kind != scopeBlock {
 		for _, st := range body {
 			if _, name, ok := hoistableFunction(st); ok {
 				pre = append(pre, lexName{name: name})
@@ -307,13 +306,8 @@ func (s *scopeChecker) findDuplicate(pre, names []lexName, from int, kind scopeK
 		}
 		for j := range names {
 			*looks++
-			// A static block's functions are bound before its lexical
-			// declarations, a block's after them.
-			before := j < i
-			if names[j].fn != notFunc {
-				before = kind == scopeStatic
-			}
-			if before && names[j].name == e.name {
+			// A block's functions are bound after its lexical declarations.
+			if j < i && names[j].fn == notFunc && names[j].name == e.name {
 				s.duplicate(e, kind)
 				return
 			}
@@ -357,7 +351,7 @@ func (s *scopeChecker) checkDuplicatesIndexed(pre, names []lexName, from int, ki
 		bound[pre[i].name] = notFunc
 	}
 	for i := range names {
-		if i < from && names[i].fn == notFunc || kind == scopeStatic && names[i].fn != notFunc {
+		if i < from && names[i].fn == notFunc {
 			bound[names[i].name] = notFunc
 		}
 	}

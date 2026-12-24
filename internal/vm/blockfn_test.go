@@ -51,3 +51,33 @@ func TestFunctionNamedAsMappedParameter(t *testing.T) {
 	t.Parallel()
 	interpreterAnswers(t, "args_param_function", "argsParamFunctions()")
 }
+
+// TestStaticBlockFunctionAndVar holds that a function at the top level of a
+// class's static block and a var of its name are one binding, as in a
+// function's body.
+func TestStaticBlockFunctionAndVar(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ src, want string }{
+		{"function g() { return 1 } var g; r = g()", "1"},
+		{"var g = 2; function g() {} r = g", "2"},
+		{"r = typeof g; var g = 3; function g() {}", "function"},
+		{"async function g() {} var g = 4; r = g", "4"},
+		{"function* g() {} { var g = 5 } r = g", "5"},
+		{"for (var g of [6]); function g() {} r = g", "6"},
+		{"function g() { return 7 } eval('var g = 8'); r = g()", "7"}, // strict code: the eval's own var
+		{"function g() { return 9 } { let g = 1 } r = g()", "9"},
+	} {
+		for _, native := range []bool{true, false} {
+			r := newTestRuntime(t, Config{}.withNative(native))
+			r.SetEvaluator(captureEvaluator)
+			v, err := r.Run(compileForTest(t, "var r; class C { static { "+tt.src+" } } '' + r"))
+			if err != nil {
+				t.Fatalf("%s: %v", tt.src, err)
+			}
+			if got := v.String().Go(); got != tt.want {
+				t.Errorf("%s: got %s, want %s", tt.src, got, tt.want)
+			}
+			r.Close()
+		}
+	}
+}

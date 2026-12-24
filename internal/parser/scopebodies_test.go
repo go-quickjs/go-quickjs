@@ -32,7 +32,7 @@ func TestScopeErrorsInEachBody(t *testing.T) {
 		{"var o = { m() { { let x; var x } } }", 30},
 		{"var o = { get m() { { let x; var x } } }", 34},
 		{"var c = class { static { let x; var x } }", 37},
-		{"var c = class { static { function x() {} var x } }", 46},
+		{"var c = class { static { { function x() {} var x } } }", 48},
 		{"var c = class { static { { function x() {} } let x; let x } }", 53},
 		{"function f(x) { let x }", 17},
 		{"function f() { { let x; let x } }", 25},
@@ -47,6 +47,49 @@ func TestScopeErrorsInEachBody(t *testing.T) {
 		}
 		if pe.Msg != msg || pe.Line != 1 || pe.Col != tc.col {
 			t.Errorf("%q: got %q at %d:%d, want %q at 1:%d", tc.src, pe.Msg, pe.Line, pe.Col, msg, tc.col)
+		}
+	}
+}
+
+// TestStaticBlockFunctionsAreVars holds that the functions a class's static
+// block declares at its top level are var-scoped, as a function body's are:
+// a var may have such a function's name, and a lexical declaration may not.
+func TestStaticBlockFunctionsAreVars(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{"function x() {} var x", true},
+		{"var x; function x() {}", true},
+		{"async function x() {} var x", true},
+		{"function* x() {} var x", true},
+		{"async function* x() {} { var x }", true},
+		{"function x() {} function x() {} var x", true},
+		{"async function x() {} function x() {}", true},
+		{"function x() {} for (var x of y);", true},
+		{"function x() {} { let x }", true},
+		{"function x() {} try {} catch (x) { var x }", true},
+		{"function x() {} var [x] = y", true},
+		{"function x() {} let x", false},
+		{"let x; function x() {}", false},
+		{"const x = 1; async function x() {}", false},
+		{"function* x() {} class x {}", false},
+		{"let x; var x", false},
+		{"function x() {} { let x; var x }", false},
+		{"{ function x() {} var x }", false},
+		{"{ async function x() {} function x() {} }", false},
+		{"{ function x() {} function x() {} }", false},
+		{"switch (0) { case 0: function x() {} var x }", false},
+	} {
+		_, err := Parse("class C { static { "+tc.body+" } }", Options{})
+		if (err == nil) != tc.ok {
+			t.Errorf("static { %s }: %v, want it accepted: %v", tc.body, err, tc.ok)
+		}
+		// A function's body takes and refuses the same, being strict too.
+		_, err = Parse("function f() { 'use strict'; "+tc.body+" }", Options{})
+		if (err == nil) != tc.ok {
+			t.Errorf("function f() { %s }: %v, want it accepted: %v", tc.body, err, tc.ok)
 		}
 	}
 }
