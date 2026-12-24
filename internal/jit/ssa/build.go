@@ -4275,6 +4275,12 @@ func buildChosen(w *Workspace, p *ir.Program, fb Feedback, at int, n *buildTally
 		}
 	}
 	f, plan, provisional, err := buildCalls(w, p, fb, nil, at, n)
+	if err == errFindsNothing {
+		// Its plan held something back and it could find nothing: the
+		// build that is the code, made at once.
+		f, _, _, err = buildCalls(w, p, fb, &calledPlan{}, at, n)
+		return f, err
+	}
 	if err != nil {
 		return f, err
 	}
@@ -4362,9 +4368,12 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	sc := f.scr()
 	*b = builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize, depth: InlineDepth(),
 		named: sc.named[:0], inlineAsked: sc.inlineAsked[:0], inlineFailed: sc.inlineFailed[:0], entryPCs: sc.entryPCs[:0], heapKills: sc.heapKills[:0]}
+	stopped := false
 	defer func() {
-		n.builds++
-		n.values += f.NumValues()
+		if !stopped {
+			n.builds++
+			n.values += f.NumValues()
+		}
 		b.scratchUsed()
 		if w != nil {
 			*b = builder{}
@@ -4384,6 +4393,15 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	}
 	if err := b.plan(); err != nil {
 		return nil, calledPlan{}, false, err
+	}
+	if b.heldBack && !b.pendingAny && !b.callsPlainly() {
+		// A first build whose plan holds something back (polySites) is
+		// never the code, and it finds nothing to inline: no callee it
+		// inlines calls what it is given (pendingAny), and no call of the
+		// root's own can call a closure it makes (calledClosures). It is
+		// not made.
+		stopped = true
+		return nil, calledPlan{}, false, errFindsNothing
 	}
 	b.cellsBack()
 	b.translate()
@@ -4700,6 +4718,32 @@ func (b *builder) allocPeeledMap() map[int]*Block {
 	}
 	sc.peeledMap = map[int]*Block{}
 	return sc.peeledMap
+}
+
+// errFindsNothing is a first build's (buildCalls) that is not made: its
+// plan held something back, so that it is not the code, and it can find
+// no closure to inline.
+var errFindsNothing = errors.New("ssa: a first build that finds nothing")
+
+// callsPlainly reports whether the root has a call that is no method's
+// (CalledClosureFeedback's CallShape, of a call to Go, ir.Host): the only
+// calls calledClosures takes for those of a closure the function makes,
+// as their callee.
+func (b *builder) callsPlainly() bool {
+	cf, ok := b.fb.(CalledClosureFeedback)
+	if !ok {
+		return false
+	}
+	p := b.root.p
+	for pc, in := range p.Code {
+		if in.Op != ir.Host || !reachable(p, pc) {
+			continue
+		}
+		if _, method, ok := cf.CallShape(pc); ok && !method {
+			return true
+		}
+	}
+	return false
 }
 
 // makesClosure reports whether p makes a closure (ir.Closure) where it

@@ -6801,7 +6801,11 @@ inlines, and a call of several functions inlined behind checks. It is the
 code only where it found no closure to inline, left no call to an exit and
 held none of the three back (the builder's `heldBack`); otherwise, with no
 second build, the function is built once more as one that makes no closure
-is. A loop in an inlined frame has its own header, whose state is the
+is. Where its plan already held a call of several functions back, no callee
+it inlines calls what it is given and the root has no call that is no
+method's -- the only calls of its own that can call a closure it makes -- it
+can find nothing: it stops after its plan, and that build is made at once
+(`errFindsNothing`). A loop in an inlined frame has its own header, whose state is the
 frame's: its poll and its exits make the inlined frames.
 
 **The inlined frame.** The callee's frame is its window, laid in the
