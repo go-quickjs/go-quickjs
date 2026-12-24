@@ -7731,8 +7731,12 @@ with the verifier checks them where a cell is taken and where a cache
 hits by one (`verifyChain`). The receiver's own
 layout is still compared: it says the first holder. A megamorphic site
 compares its chains still, to search where they changed, and so does a
-chain past what the interpreter's caches hold, which their cells, not
-their holders, answer; a chain whose first holder has no cell (a
+read past the two prototypes the interpreter's caches hold, which their
+cells, not their holders, answer: its site is megamorphic
+(`megamorphicOf`). A write's addition past two, as every subclass's
+instance is given its properties, which a cache remembers by the chain's
+cell too (`fillChainStore`), is compiled as one past fewer: for the layout
+the site met, on the cell. A chain whose first holder has no cell (a
 prototype the runtime gives no layout of its own) is compared too. An
 object is given a layout of its own as it becomes a prototype of a second
 object, and so is each object on its chain (the VM's

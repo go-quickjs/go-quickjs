@@ -236,6 +236,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"deoptlists", linearElemListsSource, linearElemListsArgs, false},
 		{"objects", linearObjectsSource, plain, false},
 		{"builders", linearBuildersSource, linearElemListsArgs, true},
+		{"subclasses", jitWorkSubclassesSource, plain, false},
 		// The heavy compile tests' functions: TestJITLongCode's shorter,
 		// some 3 MB of code, and TestJITManySlots' of 1,000 locals.
 		{"long", longCodeSource, func(r *Runtime) []Value {
@@ -250,8 +251,9 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 	// of every block (intPhiUses) had been half again Optimize's bytes
 	// there and a tenth at 400; and the objects alive at once at 200,
 	// below the slots past which every object is made without escape
-	// analysis' walk (abi.MaxRecords).
-	sizes := map[string]int{"diamonds": 2000, "long": longCodeSizes[0], "slots": 1000, "objects": 200}
+	// analysis' walk (abi.MaxRecords); and the subclasses' base constructor
+	// at twelve, past the layouts a site of it is compiled for.
+	sizes := map[string]int{"diamonds": 2000, "long": longCodeSizes[0], "slots": 1000, "objects": 200, "subclasses": 12}
 	var items []jitWorkItem
 	for _, sh := range shapes {
 		n := 400
@@ -294,6 +296,18 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 			}
 		}
 		l := r.jit.regLearned[key]
+		if sh.name == "subclasses" {
+			base, _ := r.GetProp(Obj(r.Global()), r.Intern("Base"))
+			met := 0
+			for i := range base.Object().fn().closure.ic {
+				if jitCacheMegamorphic(&base.Object().fn().closure.ic[i]) {
+					met++
+				}
+			}
+			if met != 10 {
+				t.Fatalf("%s: %d of the base's ten writes met more layouts than a site is compiled for", name, met)
+			}
+		}
 		if sh.name == "hints" && (l == nil || len(l.regHints.StringAdds) < 400 || len(l.regHints.StringReads) < 400 || len(l.regHints.ElementReads) < 400) {
 			t.Fatalf("%s: not hinted from the lattice", name)
 		}
@@ -390,6 +404,32 @@ func jitWorkBranchesSource(name string, n int) string {
 		fmt.Fprintf(&b, "if (a + r > %d) t = t + %d; else t = t - r;\n", i%7, i)
 	}
 	b.WriteString("}\nreturn t;\n}\n")
+	return b.String()
+}
+
+// jitWorkSubclassesSource is n subclasses of one constructor of ten fields,
+// each calling it on its new object through Function.prototype.call, as
+// classes compiled to functions do, and one object of each made in a loop.
+// All have run before, so that the base's writes have met more layouts
+// than a site is compiled for: what a compile does with a write to an
+// object it made itself, where the site's feedback names no layout. No
+// other item has a constructor that writes to its object.
+func jitWorkSubclassesSource(name string, n int) string {
+	var b strings.Builder
+	b.WriteString("function Base(x) {\n")
+	for i := range 10 {
+		fmt.Fprintf(&b, "this.f%d = x + %d;\n", i, i)
+	}
+	b.WriteString("}\n")
+	for i := range n {
+		fmt.Fprintf(&b, "function Sub%d(x) { Base.call(this, x); this.own%d = x; }\n", i, i)
+		fmt.Fprintf(&b, "Sub%d.prototype = Object.create(Base.prototype);\n", i)
+	}
+	fmt.Fprintf(&b, "function %s(a, rounds) {\nvar t = 0;\nfor (var r = 0; r < rounds; r++) {\n", name)
+	for i := range n {
+		fmt.Fprintf(&b, "HELD[%d] = new Sub%d(a);\n", i, i)
+	}
+	fmt.Fprintf(&b, "t = t + HELD[r].f3;\n}\nreturn t;\n}\nvar HELD = [];\nfor (var i = 0; i < 4; i++) %s(1, 2);\n", name)
 	return b.String()
 }
 
