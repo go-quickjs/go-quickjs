@@ -161,7 +161,7 @@ func (w *Workspace) scratchBytes() int {
 		capBytes(s.upvalueCand) + capBytes(s.keepUsers) + capBytes(s.keepNext) +
 		capBytes(s.incomplete) + capBytes(s.frameOf) + capBytes(s.defEntries) + capBytes(s.defSpare) + capBytes(s.marks) + capBytes(s.phiArgs) + capBytes(s.dirtyLists) + capBytes(s.mergeDiff) + capBytes(s.named) + capBytes(s.intTouched) + capBytes(s.sbUses) + capBytes(s.checkAt) + capBytes(s.checkDefined) +
 		capBytes(s.inlineAsked) + capBytes(s.entryPCs) + capBytes(s.stale) + capBytes(s.heapKills) +
-		capBytes(s.escPlans) + capBytes(s.escUses) + capBytes(s.escSnaps) + capBytes(s.escNodeObjs) + capBytes(s.escStateObjs) + capBytes(s.escKeys) + capBytes(s.escAdds) + capBytes(s.escCur) + capBytes(s.escWork) + capBytes(s.escEntries) + capBytes(s.escUnresumed) + capBytes(s.escUnentered) + capBytes(s.escMatNodes) +
+		capBytes(s.escPlans) + capBytes(s.escUses) + capBytes(s.escSnaps) + capBytes(s.escNodeObjs) + capBytes(s.escStateObjs) + capBytes(s.escKeys) + capBytes(s.escAdds) + capBytes(s.escCur) + capBytes(s.escWork) + capBytes(s.escLeft) + capBytes(s.escEntries) + capBytes(s.escUnresumed) + capBytes(s.escUnentered) + capBytes(s.escMatNodes) +
 		capBytes(s.holderAt) + capBytes(s.holderIDs) + capBytes(s.holderVals) + capBytes(s.holderSets)
 	for _, l := range s.holderSets[:cap(s.holderSets)] {
 		n += capBytes(l)

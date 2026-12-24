@@ -507,6 +507,8 @@ type escaper struct {
 	cur         []*vstate
 	used, seen  []bool
 	work        []*Block
+	// left is classify's: the values that may take a role and have none.
+	left []*Value
 }
 
 // scalarReplace is escape analysis (above): it reports whether it left any
@@ -536,6 +538,7 @@ func scalarReplace(f *Func, dom *domTree) (bool, *domTree) {
 		addBuf:      sc.escAdds[:0],
 		cur:         sc.escCur[:0],
 		work:        sc.escWork[:0],
+		left:        sc.escLeft[:0],
 		matNodes:    sc.escMatNodes[:0],
 	}
 	defer func() {
@@ -555,6 +558,8 @@ func scalarReplace(f *Func, dom *domTree) (bool, *domTree) {
 		sc.escCur = e.cur[:0]
 		clear(e.work)
 		sc.escWork = e.work[:0]
+		clear(e.left[:cap(e.left)])
+		sc.escLeft = e.left[:0]
 		clear(e.entries)
 		sc.escEntries = e.entries[:0]
 		sc.escUnresumed = e.unresumed[:0]
@@ -817,33 +822,39 @@ func (e *escaper) classify() {
 	for _, o := range e.objs {
 		o.holds, o.held = o.holds[:0], false
 	}
-	nrole := len(e.role)
+	// The values that may take a role and have none, in the blocks' order:
+	// what the scans below look at again, not the whole function.
+	left := e.left[:0]
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if takesRole(v.Op) && v.ID < len(e.role) && e.role[v.ID] == roleNone {
+				left = append(left, v)
+			}
+		}
+	}
+	e.left = left
 	for final := true; final; {
 		for changed := true; changed; {
 			changed = false
-			for _, b := range f.Blocks {
-				for _, v := range b.Values {
-					if v.ID >= nrole || e.role[v.ID] != roleNone {
-						continue
-					}
-					if v.Op == OpPhi && e.alias(v, false) || v.Op != OpPhi && e.assign(v) {
-						changed = true
-					}
+			n := 0
+			for _, v := range left {
+				if v.Op == OpPhi && e.alias(v, false) || v.Op != OpPhi && e.assign(v) {
+					changed = true
+				}
+				if e.role[v.ID] == roleNone {
+					left[n] = v
+					n++
 				}
 			}
+			left = left[:n]
 		}
 		// The phis left: one merging an object with what no entry loads,
 		// or a loop's phis merging objects with each other (mergeAt); the
 		// values of those that are objects then have their roles too.
 		final = false
-		for _, b := range f.Blocks {
-			for _, v := range b.Values {
-				if v.Op != OpPhi {
-					break
-				}
-				if v.ID < nrole && e.role[v.ID] == roleNone && e.alias(v, true) {
-					final = true
-				}
+		for _, v := range left {
+			if v.Op == OpPhi && e.role[v.ID] == roleNone && e.alias(v, true) {
+				final = true
 			}
 		}
 	}
@@ -924,6 +935,16 @@ func (e *escaper) returnCheck(b *Block, o *virtual) *Value {
 		}
 	}
 	return nil
+}
+
+// takesRole reports whether a value of op may be given a role by a scan of
+// classify's: a phi by alias, the others by assign.
+func takesRole(op Op) bool {
+	switch op {
+	case OpPhi, OpCallCell, OpKept, OpObjectOf, OpArrayOf, OpIndexedOf, OpKeep, OpPropCell, OpElemCell:
+		return true
+	}
+	return false
 }
 
 // assign gives v, no phi, its role, if it has one, and reports whether it

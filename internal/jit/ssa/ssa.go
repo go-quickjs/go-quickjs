@@ -2018,6 +2018,7 @@ type scratch struct {
 	escAdds      []*PropertyAdd
 	escCur       []*vstate
 	escWork      []*Block
+	escLeft      []*Value
 	escEntries   []Entry
 	escUnresumed []int
 	escUnentered []int
