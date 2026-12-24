@@ -396,7 +396,7 @@ func (b *builder) heapMerge(blk *Block, slot int, phi, mark *Value, args []*Valu
 			return one
 		}
 		if phi == nil || phi == mark {
-			phi = b.newPhiID(blk, mark.ID)
+			phi = b.newPhiID(blk, mark.ID, slot)
 		}
 		phi.Type = Ptr
 		phi.Args = b.f.refsOf(len(args))[:0]

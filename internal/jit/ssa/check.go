@@ -345,3 +345,129 @@ func (f *Func) checkPassNow(pass string) {
 		panic(fmt.Sprintf("ssa: after %s: %v", pass, err))
 	}
 }
+
+// checkBindings is checkBindingPhis where checkPass checks, panicking with
+// what it finds after pass: of every marked phi once the function is built,
+// while each operand is the very value the binding was given, and of those
+// about to be read again (rematerializeUpvalues), all of whose operands are
+// reads. Between, a phi that is a number has become one of the numbers
+// themselves, boxed anew where it is, a value nothing stored.
+func (f *Func) checkBindings(pass string, phis []*Value) {
+	if verifyLiveness || f.CheckPasses {
+		if err := checkBindingPhis(f, phis); err != nil {
+			panic(fmt.Sprintf("ssa: after %s: %v", pass, err))
+		}
+	}
+}
+
+// checkBindingPhis reports a phi, of those marked as a captured binding's
+// (Value's Binding) or, if phis is not nil, of phis, that may not be what
+// the binding's cell holds where it is: an edge whose operand is neither
+// read from the cell, as a load or such a phi, nor written to it, after
+// everything that may have written the cell on every path to the edge. It
+// follows the operations, not the builder's account of the slots that made
+// the marks.
+func checkBindingPhis(f *Func, phis []*Value) error {
+	seen := make([]int, 0, len(f.Blocks))
+	for _, b := range f.Blocks {
+		seen = append(seen, make([]int, max(0, b.ID+1-len(seen)))...)
+	}
+	stamp := 0
+	var work []*Block
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != OpPhi {
+				break
+			}
+			if v.Type != Tagged || v.Binding == 0 || phis != nil && !slices.Contains(phis, v) {
+				continue
+			}
+			for i, a := range v.Args {
+				stamp++
+				work = append(work[:0], b.Preds[i])
+				seen[b.Preds[i].ID] = stamp
+				for len(work) > 0 {
+					p := work[len(work)-1]
+					work = work[:len(work)-1]
+					holds, by := f.bindingHolds(p, a, v.Binding)
+					if by != nil {
+						return fmt.Errorf("%v of binding %d merges %v from b%d, which %v (%v in b%d) may have written over", v, v.Binding, a, b.Preds[i].ID, by, by.Op, p.ID)
+					}
+					if holds {
+						continue
+					}
+					if len(p.Preds) == 0 {
+						return fmt.Errorf("%v of binding %d merges %v from b%d, which the binding was never given on the way", v, v.Binding, a, b.Preds[i].ID)
+					}
+					for _, q := range p.Preds {
+						if seen[q.ID] != stamp {
+							seen[q.ID] = stamp
+							work = append(work, q)
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// bindingHolds reports whether b, walked from its end, reads a from the
+// cell of binding or writes a to it, or the operation it meets before,
+// which may write another value there; neither, where b does nothing to
+// the cell.
+func (f *Func) bindingHolds(b *Block, a *Value, binding int32) (holds bool, by *Value) {
+	for i := len(b.Values) - 1; i >= 0; i-- {
+		v := b.Values[i]
+		if v == a && bindingRead(a) == binding {
+			return true, nil
+		}
+		if v.Op == OpPropWrite && v.Upvalue || v.Op == OpCellNumStore {
+			c := v.Args[0]
+			if c.Op != OpUpvalueCell {
+				continue
+			}
+			switch {
+			case int32(2*c.Index+c.Aux)+1 == binding && c.Aux < 2:
+				if v.Args[1] == a {
+					return true, nil
+				}
+				return false, v
+			case c.Aux < 2:
+				// Another binding of the function's, in another cell.
+				continue
+			case v.Op == OpCellNumStore:
+				// A module variable's number, of an inlined callee's: typed
+				// code reads such a variable as a number (OpCellNumLoad),
+				// and a phi of tagged values is none's.
+				continue
+			}
+			// An inlined callee's binding, which may be this one.
+			return false, v
+		}
+		if v.Op == OpCall && runsScript(v) {
+			if k := int(binding-1) / 2; binding%2 == 0 && (k >= len(f.assignedCells) || !f.assignedCells[k]) {
+				// A captured local no closure assigns, which no call does.
+				continue
+			}
+			return false, v
+		}
+	}
+	return false, nil
+}
+
+// runsScript reports whether call v may run script, which may write any
+// captured binding a closure assigns: one of a function native code calls,
+// or of Go's making a call (GoCall, but a typeof's) or what may run
+// anything (GoHost). Go refuses, before it does anything, whatever else
+// would, and a scope's end (GoClose) gives the locals closures captured new
+// cells that hold what theirs hold.
+func runsScript(v *Value) bool {
+	sites := v.Calls()
+	for _, s := range sites {
+		if s.Go == 0 && !s.Alloc && !s.Receiver && !s.Push && !s.Pop || s.Go == GoCall && !s.TypeOf || s.Go == GoHost {
+			return true
+		}
+	}
+	return len(sites) == 0
+}

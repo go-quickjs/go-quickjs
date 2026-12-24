@@ -4321,6 +4321,16 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 		f.KeyAtoms, f.IntStrings = kf.KeyAtoms()
 	}
 	f.written = f.bools(p.Locals + p.StackSize)
+	if p.Cells && p.Assigned != nil {
+		f.assignedCells = f.bools(cellIndex(p, p.UpvalueBase))
+		k := 0
+		for i, c := range p.Captured {
+			if c && i < p.UpvalueBase {
+				f.assignedCells[k] = p.IsAssigned(i)
+				k++
+			}
+		}
+	}
 	f.assigned = p.Assigned
 	var b *builder
 	if w != nil {
@@ -10980,7 +10990,7 @@ func (b *builder) readVar(slot int, blk *Block) *Value {
 		if cv.Block == &markBlock {
 			// Reached again while its predecessors are read: a loop's,
 			// whose phi this is, its arguments those reads find.
-			cv = b.newPhiID(blk, cv.ID)
+			cv = b.newPhiID(blk, cv.ID, slot)
 			b.found(slot, blk, cv)
 		}
 		return cv
@@ -10998,7 +11008,7 @@ func (b *builder) readVar(slot int, blk *Block) *Value {
 	var v *Value
 	switch {
 	case !b.sealed[blk.ID]:
-		v = b.newPhi(blk)
+		v = b.newPhi(blk, slot)
 		b.incomplete[blk.ID] = b.f.appendSlotPhi(b.incomplete[blk.ID], slotPhi{slot, v})
 	case len(blk.Preds) == 1:
 		v = b.readVar(slot, blk.Preds[0])
@@ -11080,7 +11090,7 @@ func (b *builder) mergeVar(slot int, blk *Block) *Value {
 			b.markDepth--
 			return v
 		}
-		phi = b.newPhiID(blk, mark.ID)
+		phi = b.newPhiID(blk, mark.ID, slot)
 		if slot < 0 {
 			phi.Type = Ptr
 		}
@@ -11095,15 +11105,33 @@ func (b *builder) mergeVar(slot int, blk *Block) *Value {
 	return phi
 }
 
-func (b *builder) newPhi(blk *Block) *Value {
-	v := b.f.alloc(Value{Op: OpPhi, Type: Tagged, Block: blk})
+// newPhi is a phi of slot at the start of blk, marked with the captured
+// binding the slot is, if it is one (Value's Binding).
+func (b *builder) newPhi(blk *Block, slot int) *Value {
+	v := b.f.alloc(Value{Op: OpPhi, Type: Tagged, Binding: b.bindingOf(slot), Block: blk})
 	prepend(b.f, blk, v)
 	return v
 }
 
+// bindingOf is Value's Binding for a phi of slot: which binding's cell
+// (cellOf) the slot is the value of, or 0 for a slot that is no captured
+// binding's, or a captured local's without a cell of its own. The
+// bindings' slots are the root frame's: a heap's are below 0 (heapSlot),
+// an inlined frame's past them all.
+func (b *builder) bindingOf(slot int) int32 {
+	p := b.root.p
+	switch {
+	case slot >= p.UpvalueBase && slot < p.UpvalueBase+p.Upvalues:
+		return int32(2*(slot-p.UpvalueBase)) + 1
+	case p.Cells && slot >= 0 && slot < p.UpvalueBase && p.IsCaptured(slot):
+		return int32(2*cellIndex(p, slot)) + 2
+	}
+	return 0
+}
+
 // newPhiID is newPhi numbered id, an ID taken before (mergeVar).
-func (b *builder) newPhiID(blk *Block, id int) *Value {
-	v := b.newPhi(blk)
+func (b *builder) newPhiID(blk *Block, id, slot int) *Value {
+	v := b.newPhi(blk, slot)
 	b.f.nextID--
 	v.ID = id
 	return v

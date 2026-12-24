@@ -1,0 +1,1133 @@
+do while	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+do while	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+do while, write first	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, write first	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, write first	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+do while, write first	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+do while, logical	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+do while, logical	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+do while, logical	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+do while, logical	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+for break	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+for break	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+for break before the write	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for break before the write	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for break before the write	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+for break before the write	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+two breaks	captured	call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	call not inlined	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	call's call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	Function.prototype.call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	callback	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	made callback	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	getter	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	valueOf	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	assignment	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	captured	call, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	captured	callback, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	captured	assignment, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	own, captured	call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	call not inlined	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	call's call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	Function.prototype.call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	callback	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	made callback	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	getter	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	valueOf	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	assignment	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	own, captured	call, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	own, captured	callback, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	own, captured	assignment, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	global	call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	global	callback, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	global object's	call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	global object's	callback, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	field	call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	field	callback, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	element	call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7	a a11 a1111 a111111 a a11 a1111 a111111 a a11 a1111 a111111
+two breaks	element	callback, another kind	1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5} 1.5 {s1.5} 2.5 {s2.5}	1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5} 1 {s1} 2.5 {s2.5}	a 12345678901234567890 s2.5 - a - s2.5 - a - s2.5 -
+two breaks	typed element	call	1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5 1.5 3.5 5.5 7.5	1 3 5 7 1 3 5 7 1 3 5 7
+two breaks	typed element	callback, another kind	1.5 NaN = = 1.5 - = = 1.5 - = =	1 NaN = = 1 - = = 1 - = =
+while	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+while	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+while	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+while	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+for	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+for	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+for	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+for	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+for continue	captured	call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	call not inlined	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	call's call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	Function.prototype.call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	callback	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	made callback	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	getter	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	valueOf	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	assignment	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	captured	call, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	captured	callback, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	captured	assignment, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	own, captured	call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	call not inlined	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	call's call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	Function.prototype.call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	callback	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	made callback	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	getter	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	valueOf	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	assignment	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	own, captured	call, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	own, captured	callback, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	own, captured	assignment, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	global	call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	global	callback, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	global object's	call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	global object's	callback, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	field	call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	field	callback, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	element	call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =	a111,a1111 = = = = = = = = = = =
+for continue	element	callback, another kind	12345678901234567890,2.5 = = = = = = = = = = =	12345678901234567890,2.5 = = = = = = = = = = =	2.5,s2.5 = = = = = = = = = = =
+for continue	typed element	call	4.5,5.5 = = = = = = = = = = =	4,5 = = = = = = = = = = =
+for continue	typed element	callback, another kind	NaN,NaN = = = = = = = = = = =	NaN,NaN = = = = = = = = = = =
+loop in a loop	captured	call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	call not inlined	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	call's call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	Function.prototype.call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	callback	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	made callback	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	getter	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	valueOf	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	assignment	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	captured	call, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	captured	callback, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	captured	assignment, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	own, captured	call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	call not inlined	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	call's call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	Function.prototype.call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	callback	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	made callback	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	getter	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	valueOf	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	assignment	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	own, captured	call, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	own, captured	callback, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	own, captured	assignment, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	global	call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	global	callback, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	global object's	call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	global object's	callback, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	field	call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	field	callback, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	element	call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =	a1111111111111,a1111111111111 = = = = = = = = = = =
+loop in a loop	element	callback, another kind	s2.5,s2.5 = = = = = = = = = = =	s2.5,s2.5 = = = = = = = = = = =	{s2.5},{s2.5} = = = = = = = = = = =
+loop in a loop	typed element	call	14.5,14.5 = = = = = = = = = = =	14,14 = = = = = = = = = = =
+loop in a loop	typed element	callback, another kind	NaN,NaN = = = = = = = = = = =	NaN,NaN = = = = = = = = = = =
+the turn before's	captured	call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	call not inlined	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	call's call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	Function.prototype.call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	callback	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	made callback	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	getter	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	valueOf	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	assignment	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	captured	call, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	captured	callback, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	captured	assignment, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	own, captured	call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	call not inlined	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	call's call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	Function.prototype.call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	callback	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	made callback	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	getter	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	valueOf	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	assignment	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	own, captured	call, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	own, captured	callback, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	own, captured	assignment, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	global	call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	global	callback, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	global object's	call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	global object's	callback, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	field	call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	field	callback, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	element	call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =	a1111,a111 = = = = = = = = = = =
+the turn before's	element	callback, another kind	2.5,12345678901234567890 = = = = = = = = = = =	2.5,12345678901234567890 = = = = = = = = = = =	s2.5,2.5 = = = = = = = = = = =
+the turn before's	typed element	call	5.5,4.5 = = = = = = = = = = =	5,4 = = = = = = = = = = =
+the turn before's	typed element	callback, another kind	NaN,NaN = = = = = = = = = = =	NaN,NaN = = = = = = = = = = =
+carried unchanged	captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	own, captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	global	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	global	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	global object's	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	global object's	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	field	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	field	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+carried unchanged	typed element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+carried unchanged	typed element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+if else	captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	own, captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	global	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	global	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	global object's	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	global object's	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	field	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	field	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if else	typed element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+if else	typed element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+if	captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	own, captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	global	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	global	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	global object's	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	global object's	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	field	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	field	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+if	typed element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+if	typed element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+switch	captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	own, captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	global	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	global	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	global object's	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	global object's	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	field	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	field	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+switch	typed element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+switch	typed element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+conditional	captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	own, captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	global	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	global	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	global object's	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	global object's	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	field	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	field	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+conditional	typed element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+conditional	typed element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+labelled	captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	own, captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	global	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	global	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	global object's	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	global object's	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	field	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	field	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+labelled	typed element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+labelled	typed element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+try catch	captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	own, captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	global	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	global	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	global object's	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	global object's	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	field	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	field	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+try catch	typed element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+try catch	typed element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+try finally	captured	call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	call not inlined	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	call's call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	Function.prototype.call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	callback	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	made callback	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	getter	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	valueOf	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	assignment	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	call, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	callback, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	captured	assignment, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	call not inlined	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	call's call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	Function.prototype.call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	callback	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	made callback	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	getter	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	valueOf	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	assignment	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	call, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	callback, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	own, captured	assignment, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	global	call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	global	callback, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	global object's	call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	global object's	callback, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	field	call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	field	callback, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	element	call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	element	callback, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -	a,a a - - - - - - - - - -
+try finally	typed element	call	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -
+try finally	typed element	callback, another kind	1.5,1.5 1.5 - - - - - - - - - -	1,1 1 - - - - - - - - - -
+written straight	captured	call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	call not inlined	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	call's call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	Function.prototype.call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	callback	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	made callback	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	getter	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	valueOf	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	assignment	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	call, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	callback, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	captured	assignment, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	call not inlined	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	call's call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	Function.prototype.call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	callback	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	made callback	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	getter	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	valueOf	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	assignment	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	call, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	callback, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	own, captured	assignment, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	global	call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	global	callback, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	global object's	call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	global object's	callback, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	field	call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	field	callback, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	element	call	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	element	callback, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	typed element	call	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written straight	typed element	callback, another kind	4 = = = = = = = = = = =	4 = = = = = = = = = = =
+written in one arm	captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	call not inlined	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	call's call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	Function.prototype.call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	made callback	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	getter	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	valueOf	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	assignment	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	call, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	own, captured	assignment, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	global	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	global	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	global object's	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	global object's	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	field	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	field	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =	a = = = = = = = = = = =
+written in one arm	typed element	call	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+written in one arm	typed element	callback, another kind	1.5 = = = = = = = = = = =	1 = = = = = = = = = = =
+written back	captured	call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	call not inlined	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	call's call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	Function.prototype.call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	callback	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	made callback	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	getter	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	valueOf	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	assignment	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	call, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	callback, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	captured	assignment, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	call not inlined	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	call's call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	Function.prototype.call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	callback	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	made callback	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	getter	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	valueOf	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	assignment	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	call, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	callback, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	own, captured	assignment, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	global	call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	global	callback, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	global object's	call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	global object's	callback, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	field	call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	field	callback, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	element	call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	element	callback, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =	a,a = = = = = = = = = = =
+written back	typed element	call	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =
+written back	typed element	callback, another kind	1.5,1.5 = = = = = = = = = = =	1,1 = = = = = = = = = = =
+one place to another	captured	call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	call not inlined	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	call's call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	Function.prototype.call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	callback	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	made callback	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	getter	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	valueOf	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	assignment	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	call, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	callback, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	captured	assignment, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	call not inlined	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	call's call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	Function.prototype.call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	callback	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	made callback	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	getter	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	valueOf	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	assignment	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	call, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	callback, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	own, captured	assignment, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	global	call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	global	callback, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	global object's	call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	global object's	callback, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	field	call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	field	callback, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	element	call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	element	callback, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -	b,b11 b,b1 - - - - - - - - - -
+one place to another	typed element	call	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -
+one place to another	typed element	callback, another kind	2.5,4.5 2.5,3.5 - - - - - - - - - -	20,22 20,21 - - - - - - - - - -
+one place to another in a loop	captured	call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	call not inlined	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	call's call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	Function.prototype.call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	callback	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	made callback	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	getter	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	valueOf	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	assignment	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	call, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	callback, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	captured	assignment, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	call not inlined	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	call's call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	Function.prototype.call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	callback	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	made callback	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	getter	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	valueOf	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	assignment	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	call, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	callback, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	own, captured	assignment, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	global	call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	global	callback, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	global object's	call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	global object's	callback, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	field	call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	field	callback, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	element	call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	element	callback, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =	b1111,b11111 = = = = = = = = = = =
+one place to another in a loop	typed element	call	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =
+one place to another in a loop	typed element	callback, another kind	6.5,7.5 = = = = = = = = = = =	24,25 = = = = = = = = = = =
+exchanged	captured	call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	call not inlined	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	call's call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	Function.prototype.call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	callback	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	made callback	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	getter	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	valueOf	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	assignment	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	captured	call, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	captured	callback, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	captured	assignment, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	own, captured	call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	call not inlined	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	call's call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	Function.prototype.call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	callback	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	made callback	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	getter	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	valueOf	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	assignment	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	own, captured	call, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	own, captured	callback, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	own, captured	assignment, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	global	call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	global	callback, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	global object's	call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	global object's	callback, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	field	call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	field	callback, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	element	call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =	a11,b111,a11 = = = = = = = = = = =
+exchanged	element	callback, another kind	{s1.5},12345678901234567890,{s1.5} = = = = = = = = = = =	{s1},12345678901234567890,{s1} = = = = = = = = = = =	12345678901234567890,2.5,12345678901234567890 = = = = = = = = = = =
+exchanged	typed element	call	3.5,5.5,3.5 = = = = = = = = = = =	3,23,3 = = = = = = = = = = =
+exchanged	typed element	callback, another kind	NaN,NaN,NaN = = = = = = = = = = =	NaN,NaN,NaN = = = = = = = = = = =
+in a condition	captured	call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	call not inlined	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	call's call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	Function.prototype.call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	callback	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	made callback	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	getter	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	valueOf	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	assignment	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	call, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	callback, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	captured	assignment, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	call not inlined	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	call's call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	Function.prototype.call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	callback	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	made callback	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	getter	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	valueOf	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	assignment	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	call, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	callback, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	own, captured	assignment, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	global	call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	global	callback, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	global object's	call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	global object's	callback, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	field	call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	field	callback, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	element	call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	element	callback, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =	yes string = = = = = = = = = = =
+in a condition	typed element	call	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =
+in a condition	typed element	callback, another kind	yes number = = = = = = = = = = =	yes number = = = = = = = = = = =
+used in arithmetic	captured	call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	call not inlined	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	call's call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	Function.prototype.call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	callback	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	made callback	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	getter	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	valueOf	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	assignment	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	captured	call, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	captured	callback, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	captured	assignment, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	own, captured	call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	call not inlined	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	call's call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	Function.prototype.call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	callback	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	made callback	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	getter	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	valueOf	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	assignment	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	own, captured	call, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	own, captured	callback, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	own, captured	assignment, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	global	call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	global	callback, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	global object's	call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	global object's	callback, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	field	call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	field	callback, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	element	call	11 = = = = = = = = = = =	10 = = = = = = = = = = =	a1111a1111 = = = = = = = = = = =
+used in arithmetic	element	callback, another kind	5 = = = = = = = = = = =	5 = = = = = = = = = = =	s2.5s2.5 = = = = = = = = = = =
+used in arithmetic	typed element	call	11 = = = = = = = = = = =	10 = = = = = = = = = = =
+used in arithmetic	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+used by a call	captured	call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	call not inlined	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	call's call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	Function.prototype.call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	callback	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	made callback	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	getter	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	valueOf	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	assignment	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	captured	call, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	captured	callback, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	captured	assignment, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	own, captured	call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	call not inlined	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	call's call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	Function.prototype.call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	callback	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	made callback	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	getter	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	valueOf	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	assignment	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	own, captured	call, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	own, captured	callback, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	own, captured	assignment, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	global	call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	global	callback, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	global object's	call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	global object's	callback, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	field	call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	field	callback, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	element	call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =	a1111:a1111 = = = = = = = = = = =
+used by a call	element	callback, another kind	2.5:2.5 = = = = = = = = = = =	2.5:2.5 = = = = = = = = = = =	s2.5:s2.5 = = = = = = = = = = =
+used by a call	typed element	call	5.5:5.5 = = = = = = = = = = =	5:5 = = = = = = = = = = =
+used by a call	typed element	callback, another kind	NaN:NaN = = = = = = = = = = =	NaN:NaN = = = = = = = = = = =
+given to a closure	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+given to a closure	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+given to a closure	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+given to a closure	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+kept in an object	captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	own, captured	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	call not inlined	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	call's call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	Function.prototype.call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	made callback	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	getter	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	valueOf	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	assignment	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	own, captured	call, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	own, captured	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	own, captured	assignment, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	global	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	global	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	global object's	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	global object's	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	field	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	field	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =	a1111 = = = = = = = = = = =
+kept in an object	element	callback, another kind	2.5 = = = = = = = = = = =	2.5 = = = = = = = = = = =	s2.5 = = = = = = = = = = =
+kept in an object	typed element	call	5.5 = = = = = = = = = = =	5 = = = = = = = = = = =
+kept in an object	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+left with	captured	call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	call not inlined	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	call's call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	Function.prototype.call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	callback	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	made callback	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	getter	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	valueOf	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	assignment	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	captured	call, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	captured	callback, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	captured	assignment, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	own, captured	call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	call not inlined	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	call's call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	Function.prototype.call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	callback	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	made callback	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	getter	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	valueOf	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	assignment	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	own, captured	call, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	own, captured	callback, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	own, captured	assignment, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	global	call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	global	callback, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	global object's	call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	global object's	callback, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	field	call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	field	callback, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	element	call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3	a1111,1 = = = = = = = = = = = a1111,3
+left with	element	callback, another kind	2.5,1 = = = = = = = = = = = 2.5,3	2.5,1 = = = = = = = = = = = 2.5,3	s2.5,1 = = = = = = = = = = = s2.5,3
+left with	typed element	call	5.5,1 = = = = = = = = = = = 5.5,3	5,1 = = = = = = = = = = = 5,3
+left with	typed element	callback, another kind	NaN,1 = = = = = = = = = = = NaN,3	NaN,1 = = = = = = = = = = = NaN,3
+left with, both arms	captured	call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	call not inlined	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	call's call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	Function.prototype.call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	callback	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	made callback	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	getter	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	valueOf	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	assignment	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	call, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	callback, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	captured	assignment, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	call not inlined	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	call's call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	Function.prototype.call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	callback	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	made callback	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	getter	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	valueOf	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	assignment	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	call, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	callback, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	own, captured	assignment, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	global	call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	global	callback, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	global object's	call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	global object's	callback, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	field	call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	field	callback, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	element	call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	element	callback, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3	a,1 = = = = = = = = = = = a,3
+left with, both arms	typed element	call	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3
+left with, both arms	typed element	callback, another kind	1.5,1 = = = = = = = = = = = 1.5,3	1,1 = = = = = = = = = = = 1,3
+an iteration	captured	call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	call not inlined	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	call's call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	Function.prototype.call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	callback	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	made callback	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	getter	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	valueOf	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	assignment	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	captured	call, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	captured	callback, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	captured	assignment, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	own, captured	call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	call not inlined	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	call's call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	Function.prototype.call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	callback	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	made callback	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	getter	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	valueOf	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	assignment	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	own, captured	call, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	own, captured	callback, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	own, captured	assignment, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	global	call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	global	callback, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	global object's	call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	global object's	callback, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	field	call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	field	callback, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	element	call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -	a11 a1 - - - - - - - - - -
+an iteration	element	callback, another kind	{s1.5} s1.5 - - - - - - - - - -	{s1} s1 - - - - - - - - - -	12345678901234567890 {a} - - - - - - - - - -
+an iteration	typed element	call	3.5 2.5 - - - - - - - - - -	3 2 - - - - - - - - - -
+an iteration	typed element	callback, another kind	NaN = = = = = = = = = = =	NaN = = = = = = = = = = =
+let, closure	1.5:3.5,3.5,3.5,3.5,3.5 1.5:2.5,2.5,2.5,2.5,2.5 - - - - - - - - - -	1:3,3,3,3,3 1:2,2,2,2,2 - - - - - - - - - -	a:a11,a11,a11,a11,a11 a:a1,a1,a1,a1,a1 - - - - - - - - - -
+let, inner loop	3.5:4.5,4.5,4.5,4.5,4.5 = = = = = = = = = = =	3:4,4,4,4,4 = = = = = = = = = = =	a11:a111,a111,a111,a111,a111 = = = = = = = = = = =
+let, inner loop, another kind	{s1.5}:12345678901234567890,12345678901234567890,12345678901234567890,12345678901234567890,12345678901234567890 = = = = = = = = = = =	{s1}:12345678901234567890,12345678901234567890,12345678901234567890,12345678901234567890,12345678901234567890 = = = = = = = = = = =	12345678901234567890:2.5,2.5,2.5,2.5,2.5 = = = = = = = = = = =
+let, written straight	1.5:0,-1,-2,-3,-4 1.5:0,1,2,3,4 - - - - - - - - - -	1:0,-1,-2,-3,-4 1:0,1,2,3,4 - - - - - - - - - -	a:0,-1,-2,-3,-4 a:0,1,2,3,4 - - - - - - - - - -
+let, one to another	4:0,2,1,3,2,4,3,5,4,6 4:0,1,1,2,2,3,3,4,4,5 - - - - - - - - - -	4:0,2,1,3,2,4,3,5,4,6 4:0,1,1,2,2,3,3,4,4,5 - - - - - - - - - -	4:0,2,1,3,2,4,3,5,4,6 4:0,1,1,2,2,3,3,4,4,5 - - - - - - - - - -
+let, the turn before's	2.52.5:3.5,3.5,3.5,3.5,3.5 = = = = = = = = = = =	22:3,3,3,3,3 = = = = = = = = = = =	a1a1:a11,a11,a11,a11,a11 = = = = = = = = = = =
+let, left by a break	1.5:2.5,2.5,2.5,2.5,2.5 = = = = = = = = = = =	1:2,2,2,2,2 = = = = = = = = = = =	a:a1,a1,a1,a1,a1 = = = = = = = = = = =
+for let	4:0,1,2,3,4 4:1,3,5 - - - - - - - - - -	4:0,1,2,3,4 4:1,3,5 - - - - - - - - - -	4:0,1,2,3,4 4:1,3,5 - - - - - - - - - -
+for let, a turn's closure later	4:0,1,2,3,4 4:3,1,2,3,4 - - - - - - - - - -	4:0,1,2,3,4 4:3,1,2,3,4 - - - - - - - - - -	4:0,1,2,3,4 4:3,1,2,3,4 - - - - - - - - - -
+for of	2.5:3.5,2.5,3.5 = = = = = = = = = = =	2:3,2,3 = = = = = = = = = = =	a1:a11,a1,a11 = = = = = = = = = = =
+catch	1.5:3.5,3.5,3.5,3.5,3.5 1.5:2.5,2.5,2.5,2.5,2.5 - - - - - - - - - -	1:3,3,3,3,3 1:2,2,2,2,2 - - - - - - - - - -	a:a11,a11,a11,a11,a11 a:a1,a1,a1,a1,a1 - - - - - - - - - -

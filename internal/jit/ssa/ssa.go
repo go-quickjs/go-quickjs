@@ -963,6 +963,16 @@ type Value struct {
 	// element's read or write (OpElemRead, OpElemWrite, OpElemStore) whose
 	// receiver is known to be an Array, which tests its class no more.
 	Known bool
+	// Binding, on a phi, is the captured binding, or the captured local in
+	// a cell of its own, that the phi is: 1 + 2*Index + Aux of the binding's
+	// cell (OpUpvalueCell of Aux 0 or 1). The builder sets it on a phi it
+	// makes for the binding's own slot, and on no other: 0 says a local's,
+	// which may have copied the binding before it was assigned. A phi so
+	// marked is at its block's start what the cell holds there, on every
+	// edge: each write of the cell has the slot be the value written, and
+	// what may write it unseen leaves the slot stale, read from the cell
+	// again (builder.reloadUpvalues). checkBindingPhis proves it.
+	Binding int32
 	// State is the frame to exit to, for guards.
 	State *FrameState
 	// Shadow is a tagged value's origin at run time, where no compiler can
@@ -1438,6 +1448,10 @@ type Func struct {
 	// (ir.Program's Cells): its native callers' call clears the context's
 	// (abi.Context's Cells), which its entries' call of Go makes (GoCells).
 	Cells bool
+	// assignedCells marks, by its cell's index, each captured local in a
+	// cell of its own that a closure assigns (ir.Program's Assigned), or is
+	// nil for none: a call may write its cell, and no other such local's.
+	assignedCells []bool
 	// CallEntry asks for a call entry, where native callers jump, which
 	// makes the frame and the context of a call of the function, once for
 	// all its callers (mir's Code.CallEntry, abi.Context's ReturnTo).

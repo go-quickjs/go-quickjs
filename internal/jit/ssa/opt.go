@@ -86,6 +86,7 @@ func optimize(f *Func) {
 	// leaves: a property's value read where it was stored, its box's
 	// unboxing.
 	f.checkPass("the build")
+	f.checkBindings("the build", nil)
 	escaped := false
 	substDirty := true
 rounds:
@@ -1694,28 +1695,29 @@ func candUsers(f *Func, phis []*Value, cand []bool, n int) (idx []int32, list []
 	return idx, list
 }
 
-// rematerializeUpvalues replaces each tagged phi that only merges reads of
-// one captured binding's cell -- at entries, after calls, through other
-// such phis -- with a read of the cell where the phi is. Native code's
-// binding is its cell's value throughout: it assigns both, and reads the
-// cell again after a call (builder.reloadUpvalues). Carried through a loop,
-// such a phi held a register and its pointer word another, and its loads
-// at every entry stayed live; read again, it holds nothing until used, as
-// a slot loaded at an entry does in mir. What unboxPhis made a number is no
-// longer a tagged phi, and stays as it is.
+// rematerializeUpvalues replaces each tagged phi of a captured binding
+// (Value's Binding) that only merges reads of the binding's cell -- at
+// entries, after calls, through other such phis -- with a read of the cell
+// where the phi is. Native code's binding is its cell's value throughout:
+// it assigns both, and reads the cell again after a call
+// (builder.reloadUpvalues). Carried through a loop, such a phi held a
+// register and its pointer word another, and its loads at every entry
+// stayed live; read again, it holds nothing until used, as a slot loaded
+// at an entry does in mir. What unboxPhis made a number is no longer a
+// tagged phi, and stays as it is.
+//
+// A phi of a local that copied the binding stays a phi, though all it
+// merges are reads of the one cell: the binding may have been assigned
+// since the copy, and the cell read where the phi is has the later value.
 //
 // It reports whether the sweep after it (Optimize's removeDead) runs:
 // wherever the function has a tagged phi and reads a captured binding's
 // cell, whether or not a phi was rewritten, so that what the rounds
 // before left dead goes in every such function alike.
 func rematerializeUpvalues(f *Func) bool {
-	// cand, by ID, is a phi's cell -- its captured binding's index plus
-	// one -- or pending, for one whose arguments so far are such phis, or
-	// none or failed.
-	const none, failed, pending = 0, -1, -2
 	sc := f.scr()
 	phis := sc.phis[:0]
-	hasLoad, tagged := false, false
+	tagged := false
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {
 			if v.Op != OpPhi {
@@ -1725,44 +1727,28 @@ func rematerializeUpvalues(f *Func) bool {
 				continue
 			}
 			tagged = true
-			want := int32(pending)
-			ok := true
-			for _, a := range v.Args {
-				if a.Op == OpLoadCell && a.Args[0].Op == OpUpvalueCell && a.Args[0].Aux < 2 {
-					k := int32(2*a.Args[0].Index+a.Args[0].Aux) + 1
-					if want != pending && want != k {
-						ok = false
-						break
-					}
-					want = k
-				} else if a.Op != OpPhi || a.Type != Tagged {
-					ok = false
-					break
-				}
-			}
-			if ok {
+			if v.Binding != 0 && !slices.ContainsFunc(v.Args, func(a *Value) bool { return bindingRead(a) != v.Binding }) {
 				phis = append(phis, v)
-				if want != pending {
-					hasLoad = true
-				}
 			}
 		}
 	}
 	sc.phis = phis[:0]
-	if !hasLoad {
-		// No phi merges a cell's reads: nothing to rewrite. The sweep
-		// after (Optimize) still runs where the function has a tagged
-		// phi and reads a captured binding's cell, as wherever a phi
-		// may be rewritten.
+	if len(phis) == 0 {
+		// Nothing to rewrite. The sweep after (Optimize) still runs where
+		// the function has a tagged phi and reads a captured binding's
+		// cell, as wherever a phi may be rewritten.
 		return tagged && readsUpvalueCell(f)
 	}
+	// cand, by ID, is a phi's binding, or failed for one that stays, or
+	// none.
+	const none, failed = 0, -1
 	cand := idTable(sc.upvalueCand, f.nextID)
 	sc.upvalueCand = cand
 	for _, v := range phis {
-		cand[v.ID] = pending
+		cand[v.ID] = v.Binding
 	}
-	// One a loop header's state names, for a local that copied the
-	// binding, is there before the read would be.
+	// One a loop header's state names, for a local that is the binding's
+	// value, is there before the read would be.
 	var prevBlk *Block
 	for _, v := range phis {
 		b := v.Block
@@ -1776,9 +1762,7 @@ func rematerializeUpvalues(f *Func) bool {
 			}
 		}
 	}
-	// A phi of loads of another cell, or of anything else, fails, and so
-	// does every phi that merges it: until nothing changes, the phis met
-	// pending taken for the same cell.
+	// A phi that merges one that stays does too, until nothing changes.
 	for changed := true; changed; {
 		changed = false
 		w := 0
@@ -1786,51 +1770,21 @@ func rematerializeUpvalues(f *Func) bool {
 			if cand[v.ID] == failed {
 				continue
 			}
-			want := cand[v.ID]
-			for _, a := range v.Args {
-				var k int32
-				switch {
-				case a.Op == OpLoadCell && a.Args[0].Op == OpUpvalueCell && a.Args[0].Aux < 2:
-					// A binding's cell, or a captured local's of the code's
-					// own (Aux 1), each its own; not an inlined callee's
-					// (Aux 2), which the code reads anew each time.
-					k = int32(2*a.Args[0].Index+a.Args[0].Aux) + 1
-				case a.Op == OpPhi && a.ID < len(cand) && cand[a.ID] != none:
-					k = cand[a.ID]
-				default:
-					k = failed
-				}
-				if k == pending {
-					continue
-				}
-				if k == failed || want != pending && want != k {
-					want = failed
-					break
-				}
-				want = k
+			if slices.ContainsFunc(v.Args, func(a *Value) bool { return a.Op == OpPhi && cand[a.ID] <= 0 }) {
+				cand[v.ID], changed = failed, true
+				continue
 			}
-			if want != cand[v.ID] {
-				cand[v.ID], changed = want, true
-			}
-			if want != failed {
-				phis[w] = v
-				w++
-			}
+			phis[w] = v
+			w++
 		}
 		phis = phis[:w]
 	}
-	any := false
-	for _, v := range phis {
-		if cand[v.ID] > 0 {
-			any = true
-			break
-		}
-	}
-	if !any {
+	if len(phis) == 0 {
 		// Swept all the same (Optimize): what the rounds left dead goes
 		// wherever a phi may have been rewritten.
 		return true
 	}
+	f.checkBindings("sinkLoopBoxes", phis)
 	// Each phi of a cell's loads becomes a load of the cell itself, after
 	// the block's phis, its users its own still: a load made beside it,
 	// and every use rewritten, had walked every value and state of the
@@ -1854,7 +1808,7 @@ func rematerializeUpvalues(f *Func) bool {
 			}
 			k := int(cand[v.ID] - 1)
 			cell := f.alloc(Value{Op: OpUpvalueCell, Type: Source, Index: k / 2, Aux: k % 2, Block: b})
-			v.Op, v.Args, v.Shadow, v.ID, v.Uses = OpLoadCell, f.refsOf(1), cell, f.nextID, 0
+			v.Op, v.Args, v.Shadow, v.ID, v.Uses, v.Binding = OpLoadCell, f.refsOf(1), cell, f.nextID, 0, 0
 			f.nextID++
 			v.Args[0] = cell
 			reads = f.appendValue(f.appendValue(reads, cell), v)
@@ -1873,6 +1827,23 @@ func rematerializeUpvalues(f *Func) bool {
 		b.Values = append(values, b.Values[at:]...)
 	}
 	return true
+}
+
+// bindingRead is the binding (Value's Binding) whose cell v reads, or whose
+// phi v is, or 0. An inlined callee's captured binding, whose cell the code
+// reads anew each time (OpUpvalueCell's Aux 2 and 3), is none.
+func bindingRead(v *Value) int32 {
+	switch v.Op {
+	case OpLoadCell:
+		if c := v.Args[0]; c.Op == OpUpvalueCell && c.Aux < 2 {
+			return int32(2*c.Index+c.Aux) + 1
+		}
+	case OpPhi:
+		if v.Type == Tagged {
+			return v.Binding
+		}
+	}
+	return 0
 }
 
 // readsUpvalueCell reports whether f reads a captured binding's cell or a

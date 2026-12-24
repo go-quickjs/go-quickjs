@@ -63,3 +63,9 @@ func TestJITClassOrder(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "class_order", "classOrder()")
 }
+
+// TestJITBindingCopies is TestBindingCopies in the JIT's tiers.
+func TestJITBindingCopies(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "binding_copies", "bindingCopies()")
+}
