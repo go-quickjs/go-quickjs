@@ -238,7 +238,7 @@ func elemsBroken[_ any](o *Object) {
 // jitBreaksCode reports whether a change of o's layout or elements would
 // break code listed on a dependency: o one of the prototypes the realm's
 // no-elements protector watches, a global object, or one whose chain's
-// cell, or the cell of a chain through it, has code (protoInfo.hasCode). A
+// cell, or the cell of a chain through it, has code (chainHasCode). A
 // call of Go without a frame refuses such a change, which Go's call with a
 // frame makes.
 func jitBreaksCode(o *Object) bool {
@@ -246,7 +246,7 @@ func jitBreaksCode(o *Object) bool {
 		return true
 	}
 	s := o.shape
-	return s != nil && s.side != nil && s.side.info != nil && s.side.info.hasCode()
+	return s != nil && s.side != nil && s.side.info != nil && chainHasCode(o)
 }
 
 // jitWriteBreaks reports whether writing o's property key would break code
@@ -266,7 +266,7 @@ func jitWriteBreaks(o *Object, key Atom) bool {
 
 // jitDeleteBreaks reports whether deleting the property key of o, whose
 // layout has a protoInfo, would break code listed on a dependency: the
-// chain's cell, or that of a chain through o, has code (hasCode), and key is
+// chain's cell, or that of a chain through o, has code (chainHasCode), and key is
 // a property o has, one a function's delete makes to delete it
 // (materializeFunctionProp), or one its record of elements may hold.
 // Deleting a name o has not changes nothing, however often it is asked, and
@@ -281,19 +281,28 @@ func jitDeleteBreaks(o *Object, key Atom) bool {
 	default:
 		return false
 	}
-	return o.shape.side.info.hasCode()
+	return chainHasCode(o)
 }
 
-// hasCode reports whether code is listed on the cell of the chain from
-// info's object, or of a chain through it, which its invalidation breaks.
-func (info *protoInfo) hasCode() bool {
-	if d := info.cell.deps; d != nil && !d.broken && slices.ContainsFunc(d.code, func(c jitDepCode) bool { return c.e.Value() != nil }) {
-		return true
-	}
-	for _, w := range info.users {
-		if u := w.Value(); u != nil {
-			if ui := infoOf[struct{}](u.shape); ui != nil && ui.hasCode() {
-				return true
+// chainHasCode reports whether code is listed on the cell of the chain from
+// o, whose layout has a protoInfo, or of a chain through it, which its
+// invalidation breaks: a list of the objects below, not a recursion, as
+// invalidate's is. An object o was the prototype of may be on o's list
+// still, and is not below it.
+func chainHasCode(o *Object) bool {
+	var buf [8]*Object
+	for below := append(buf[:0], o); len(below) != 0; {
+		o, below = below[len(below)-1], below[:len(below)-1]
+		info := infoOf[struct{}](o.shape)
+		if info == nil {
+			continue
+		}
+		if d := info.cell.deps; d != nil && !d.broken && slices.ContainsFunc(d.code, func(c jitDepCode) bool { return c.e.Value() != nil }) {
+			return true
+		}
+		for _, w := range info.users {
+			if u := w.Value(); u != nil && u.proto() == o {
+				below = append(below, u)
 			}
 		}
 	}

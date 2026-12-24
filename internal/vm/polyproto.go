@@ -210,10 +210,25 @@ func polyReread[_ any](c *propCache, o *Object) {
 //
 //go:noinline
 func depoly[_ any](o *Object) {
-	p := o.proto()
-	if p != nil && p.flags&objPolyProto != 0 {
-		depoly[struct{}](p)
+	// The prototypes that need it: a list, not a recursion, as a chain is
+	// as long as a program makes it.
+	var buf [8]*Object
+	chain := buf[:0]
+	for p := o.proto(); p != nil && p.flags&objPolyProto != 0; p = p.proto() {
+		chain = append(chain, p)
 	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		depolyOne[struct{}](chain[i])
+	}
+	depolyOne[struct{}](o)
+}
+
+// depolyOne is depoly of o alone, whose prototype's layout holds the
+// prototype's own.
+//
+//go:noinline
+func depolyOne[_ any](o *Object) {
+	p := o.proto()
 	s := o.shape
 	s.protoChanged()
 	keys := s.keys[:s.n]

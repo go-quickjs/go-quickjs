@@ -325,8 +325,11 @@ type protoCell struct {
 type protoInfo struct {
 	cell  *protoCell
 	users []weak.Pointer[Object]
-	// up is the prototype the object is registered with as a user, which
-	// a change of its prototype leaves behind.
+	// up is the prototype the object is registered with as a user, nil for
+	// none: a change of its prototype leaves it behind, and one on the
+	// chain above ends the registration (invalidate). While it is the
+	// object's prototype, every object further up is registered too, so
+	// that a change of any reaches the object's cell.
 	up *Object
 }
 
@@ -350,26 +353,34 @@ var absentHolder = &Object{
 
 // invalidate makes the cell of the chain from info's object, and of every
 // chain through it, invalid, each object given a new one: what an entry
-// checked no longer holds.
+// checked no longer holds. The chains through it are registered no more, as
+// they go on from the object by what it comes to be: chainCell registers
+// each again as it is next asked for, up to the first object whose own
+// registration holds. Each list is emptied as it is read, so that objects
+// each once on the other's chain end there; and the objects below are a list,
+// not a recursion, as a chain is as long as a program makes it.
 func (info *protoInfo) invalidate() {
-	info.cell.valid = false
-	if d := info.cell.deps; d != nil {
-		cellBroken[struct{}](d)
-	}
-	info.cell = &protoCell{valid: true}
-	users := info.users[:0]
-	for _, w := range info.users {
-		u := w.Value()
-		if u == nil {
-			continue
+	var buf [8]*protoInfo
+	for below := append(buf[:0], info); len(below) != 0; {
+		info, below = below[len(below)-1], below[:len(below)-1]
+		info.cell.valid = false
+		if d := info.cell.deps; d != nil {
+			cellBroken[struct{}](d)
 		}
-		users = append(users, w)
-		if ui := infoOf[struct{}](u.shape); ui != nil {
-			ui.invalidate()
+		info.cell = &protoCell{valid: true}
+		users := info.users
+		info.users = nil
+		for _, w := range users {
+			if u := w.Value(); u != nil {
+				if ui := infoOf[struct{}](u.shape); ui != nil {
+					ui.up = nil
+					below = append(below, ui)
+				}
+			}
 		}
+		clear(users)
+		info.users = users[:0]
 	}
-	clear(info.users[len(users):])
-	info.users = users
 }
 
 // protoChanged is called before o's layout or prototype changes: the cells
@@ -382,43 +393,62 @@ func (s *shape) protoChanged() {
 
 // chainCell is the validity cell of the prototype chain from p up, or nil
 // if one cannot be kept: each object on it given a layout of its own and
-// its info, and registered with the one above it.
+// its info, and registered with the one above it, up to one registered
+// already (protoInfo's up).
 func (r *Runtime) chainCell(p *Object) *protoCell {
+	var buf [8]*Object
+	chain := buf[:0]
+	for q := p; q != nil; q = q.proto() {
+		if !r.chainLayout(q) {
+			return nil
+		}
+		if info := infoOf[struct{}](q.shape); info != nil && info.up == q.proto() {
+			break
+		}
+		chain = append(chain, q)
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		q := chain[i]
+		info := infoOf[struct{}](q.shape)
+		if info == nil {
+			info = newProtoInfo[struct{}](q.shape)
+		}
+		up := q.proto()
+		if up != nil {
+			u := protoUser[struct{}](up, q)
+			up.shape.side.info.users = append(up.shape.side.info.users, u)
+		}
+		info.up = up
+	}
+	if verifyShapes {
+		verifyChain[struct{}](p, nil)
+	}
 	if p == nil {
 		return nullChain
 	}
+	return infoOf[struct{}](p.shape).cell
+}
+
+// chainLayout gives p, an object of a chain chainCell is asked for, a layout
+// of its own that holds its prototype, and reports whether it can.
+func (r *Runtime) chainLayout(p *Object) bool {
 	if p.flags&objPolyProto != 0 {
 		depoly[struct{}](p)
 	}
-	s := p.shape
-	switch {
+	switch s := p.shape; {
 	case s == nil:
 		if !shapeClass(p.class) || r.shapes.building {
-			return nil
+			return false
 		}
 		p.shape = newUniqueShape(r.shapes, nil, nil, nil)
 	case s.loose:
 		if r.ensureProtoShape(p); p.shape.loose {
-			return nil
+			return false
 		}
 	case !s.unique:
 		p.layoutChanged()
 	}
-	s = p.shape
-	if info := infoOf[struct{}](s); info == nil || info.up != p.proto() {
-		if r.chainCell(p.proto()) == nil {
-			return nil
-		}
-		if info == nil {
-			info = newProtoInfo[struct{}](s)
-		}
-		if q := p.proto(); q != nil {
-			u := protoUser[struct{}](q, p)
-			q.shape.side.info.users = append(q.shape.side.info.users, u)
-		}
-		info.up = p.proto()
-	}
-	return infoOf[struct{}](s).cell
+	return true
 }
 
 // forInKeys is the keys a for-in loop visits, as the strings it hands out
@@ -2067,6 +2097,9 @@ func (c *propCache) holder(o *Object) *Object {
 		if !c.cell.valid {
 			return nil
 		}
+		if verifyShapes {
+			verifyChain[struct{}](o.proto(), c.cell)
+		}
 		return c.p2
 	}
 	p := c.p1
@@ -2119,6 +2152,9 @@ func (e *sharedEntry) holder(o *Object) *Object {
 	if e.cell != nil {
 		if !e.cell.valid {
 			return nil
+		}
+		if verifyShapes {
+			verifyChain[struct{}](o.proto(), e.cell)
 		}
 		return e.p2
 	}

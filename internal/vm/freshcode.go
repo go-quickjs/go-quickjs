@@ -56,18 +56,64 @@ func newTemplateSites[_ any](re *Realm, table map[uintptr]*templateSites, fn *by
 }
 
 // protoUser is p's entry for q's list of the prototypes whose chains go
-// through it, which is about to take it. The list is cut down when q changes,
-// which a realm's Object.prototype does not: each class
-// new code made stayed on it as a dead entry for as long as the realm. So it is
-// looked through as it fills, and left room for as many again as live, for
-// that to be paid for.
+// through it, which is about to take it. A change of q empties the list,
+// but a realm's Object.prototype does not change: each class new code made
+// stayed on it as a dead entry for as long as the realm. And an object
+// given another prototype stays on the list, and is on it twice once it is
+// given q again. So it is looked through as it fills, one entry kept for
+// each object registered with q, and left room for as many again, for that
+// to be paid for.
 func protoUser[_ any](q, p *Object) weak.Pointer[Object] {
 	info := q.shape.side.info
 	if n := len(info.users); n >= 32 && n == cap(info.users) {
-		info.users = slices.DeleteFunc(info.users, func(w weak.Pointer[Object]) bool { return w.Value() == nil })
+		// The up of an object kept is cleared until all are looked at, for
+		// another entry of it to go.
+		info.users = slices.DeleteFunc(info.users, func(w weak.Pointer[Object]) bool {
+			u := w.Value()
+			if u == nil {
+				return true
+			}
+			ui := infoOf[struct{}](u.shape)
+			if ui == nil || ui.up != q {
+				return true
+			}
+			ui.up = nil
+			return false
+		})
+		for _, w := range info.users {
+			if u := w.Value(); u != nil {
+				infoOf[struct{}](u.shape).up = q
+			}
+		}
 		info.users = slices.Grow(info.users, len(info.users)+1)
 	}
 	return weak.Make(p)
+}
+
+// verifyChain is, in a build with the verifier, the check of a cell of the
+// chain from p up that chainCell answers, with cell nil, or that an entry
+// hits: the cell is p's, and each object of the chain is registered with
+// the one above, on whose list it is as chainCell answers.
+//
+//go:noinline
+func verifyChain[_ any](p *Object, cell *protoCell) {
+	if p == nil {
+		if cell != nil && cell != nullChain {
+			panic("vm: an entry of the empty chain's has another's cell")
+		}
+		return
+	}
+	for q := p; q != nil; q = q.proto() {
+		info := infoOf[struct{}](q.shape)
+		switch {
+		case info == nil || info.up != q.proto():
+			panic("vm: a chain with a cell has an object not registered with its prototype")
+		case !info.cell.valid || q == p && cell != nil && cell != info.cell:
+			panic("vm: an entry's cell is not its chain's")
+		case cell == nil && info.up != nil && !slices.Contains(info.up.shape.side.info.users, weak.Make(q)):
+			panic("vm: an object registered with its prototype is not on its list")
+		}
+	}
 }
 
 // sourceMapSeen is what sm has of script s: its map, nil for one that could

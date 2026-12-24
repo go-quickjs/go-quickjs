@@ -7266,7 +7266,7 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   the framed call's: what would change the layout of a prototype whose
   chain's cell, or the cell of a chain through it, has code, or the
   elements, the length or the indexes of the protector's prototypes
-  (`jitBreaksCode`, `protoInfo.hasCode`) -- `jitStoreProp`'s additions
+  (`jitBreaksCode`, `chainHasCode`) -- `jitStoreProp`'s additions
   (`jitWriteBreaks`), a WeakMap's first entry of a key (which adds to its
   layout), a class's field defined on the object its base's constructor
   returned (`define_index`), a property such a prototype has deleted
@@ -7305,7 +7305,13 @@ the install lists the code on it, or refuses it where it is invalid. The
 cell is invalidated before any object on its chain changes its layout or
 its prototype (`protoChanged`: `shapeAdded`, `layoutChanged` -- a delete,
 an attribute or an accessor defined, an insertion -- `setProto`,
-polyproto's), which breaks its code (`cellBroken`). The receiver's own
+polyproto's), which breaks its code (`cellBroken`): each object on a
+chain with a cell is registered with the one above it (`protoInfo`'s
+`up` and `users`), so that a change finds every chain through the
+object. The invalidation ends the registrations it walked, and the next
+cell asked for makes them again along the chain as it then is; a build
+with the verifier checks them where a cell is taken and where a cache
+hits by one (`verifyChain`). The receiver's own
 layout is still compared: it says the first holder. A megamorphic site
 compares its chains still, to search where they changed, and so does a
 chain past what the interpreter's caches hold, which their cells, not
