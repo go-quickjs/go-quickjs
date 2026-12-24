@@ -42,3 +42,12 @@ func TestFunctionNamedArguments(t *testing.T) {
 	t.Parallel()
 	interpreterAnswers(t, "args_function", "argsFunctions()")
 }
+
+// TestFunctionNamedAsMappedParameter runs testdata/args_param_function.js: a
+// function that a sloppy body declares by the name of a plain parameter is
+// the parameter's value, and the arguments object's index shows it.
+// TestJITFunctionNamedAsMappedParameter runs it in the JIT's tiers.
+func TestFunctionNamedAsMappedParameter(t *testing.T) {
+	t.Parallel()
+	interpreterAnswers(t, "args_param_function", "argsParamFunctions()")
+}

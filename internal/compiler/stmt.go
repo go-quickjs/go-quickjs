@@ -135,13 +135,31 @@ func (c *compiler) hoistBlockDeclarations(body []ast.Stmt, inOrder bool) {
 			if fd.Fn.Async || fd.Fn.Generator {
 				kind = bindFunctionLexical
 			}
-			h.slot, h.local = c.declare(name, kind, fd.Start), true
+			if h.slot, h.local = c.mappedParameter(name); !h.local {
+				h.slot, h.local = c.declare(name, kind, fd.Start), true
+			}
 		}
 		hoisted = append(hoisted, h)
 	}
 	for _, h := range hoisted {
 		c.predeclareFunction(h)
 	}
+}
+
+// mappedParameter returns the slot of the parameter called name whose value
+// the arguments object's index is, and whether there is one: a function the
+// body declares by that name is the parameter's new value, which the object
+// shows, and not a binding of its own. Without the object the two cannot be
+// told apart.
+func (c *compiler) mappedParameter(name string) (uint32, bool) {
+	if c.depth > 0 || !c.fn.MappedArguments {
+		return 0, false
+	}
+	l, ok := c.resolveLocal(name)
+	if !ok || l.kind != bindParam {
+		return 0, false
+	}
+	return l.slot, true
 }
 
 // hoistSwitchDeclarations hoists the lexical and function declarations of all

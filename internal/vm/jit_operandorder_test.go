@@ -122,6 +122,13 @@ func TestJITFunctionNamedArguments(t *testing.T) {
 	jitScriptAnswers(t, "args_function", "argsFunctions()")
 }
 
+// TestJITFunctionNamedAsMappedParameter is TestFunctionNamedAsMappedParameter
+// in the JIT's tiers.
+func TestJITFunctionNamedAsMappedParameter(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "args_param_function", "argsParamFunctions()")
+}
+
 // TestJITFinallyScope is TestFinallyScope in the JIT's tiers.
 func TestJITFinallyScope(t *testing.T) {
 	t.Parallel()
