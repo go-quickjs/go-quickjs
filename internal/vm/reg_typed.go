@@ -395,6 +395,10 @@ type regTypedCode struct {
 	// floats is the first of rc.Floats, which TFConst's native handler
 	// reads, or nil where the code has none.
 	floats unsafe.Pointer
+	// ownSites is how many of the closure's call caches, the first, are
+	// the ordinary code's sites': both codes run by the same caches, the
+	// typed code's sites numbered past them.
+	ownSites int
 }
 
 // typedExt is typed code c's regTypedCode, c.typed set.
@@ -405,7 +409,7 @@ func (c *regCode) typedExt() *regTypedCode { return (*regTypedCode)(unsafe.Point
 // -- a typed call is entered with a frame -- and no call in tail position
 // taking a frame in place.
 func newRegTypedCode(fn *bytecode.Function, rc *bytecode.RegCode, g *regCode) *regCode {
-	x := &regTypedCode{}
+	x := &regTypedCode{ownSites: g.rc.CallSites}
 	x.regCode = regCode{
 		code: unsafe.Pointer(unsafe.SliceData(rc.Code)), siteName: rc.SiteName,
 		numRegs: int32(rc.NumRegs), locals: g.locals, params: int32(rc.Params), inits: int32(rc.Inits - int(rc.SkipInit)),

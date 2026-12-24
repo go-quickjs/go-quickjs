@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"testing"
 	"time"
@@ -289,3 +290,82 @@ func TestRegCallsRestoredAsTheSiteFillsThem(t *testing.T) {
 			got.callee, got.cl, got.rc, got.kind, want.callee, want.cl, want.rc, want.kind)
 	}
 }
+
+// TestRegCallsRestoredByEachCodesSites: the call caches of a function with
+// typed code are both its codes', the ordinary code's sites first
+// (TypedTwin): each site's entry made again from what a release kept is
+// what the site's own code made, asked by the closure or by its typed
+// code's (asmTwin). Made as the typed code's all of them, an ordinary site
+// had held typed code with no mark of its crossing, and its next call ran
+// typed instructions by the ordinary handlers.
+func TestRegCallsRestoredByEachCodesSites(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		for _, twin := range []bool{false, true} {
+			t.Run(fmt.Sprintf("jit=%v/twin=%v", jit, twin), func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{JIT: jit})
+				defer r.Close()
+				var cl *closure
+				var filled []regCallCache
+				r.global.setOwnRaw(r.atoms.intern("snap"), Obj(r.newNativeFunc("snap", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+					cl = args[0].Object().fn().closure
+					filled = append([]regCallCache(nil), cl.regCalls...)
+					return Undefined, nil
+				})), propDefault)
+				if _, err := r.Run(compileForTest(t, asmBothWays+`
+					for (var i = 0; i < 4; i++) { m.f(5); [5].map(m.f); m.g(5); [5].map(m.g) }
+					snap(m.f);`)); err != nil {
+					t.Fatal(err)
+				}
+				if cl == nil || cl.regTyped == nil || cl.reg == nil || cl.reg.typed {
+					t.Fatal("f has not both codes")
+				}
+				ask := cl
+				if twin {
+					if ask = cl.regTyped.typedExt().twin; ask == nil {
+						t.Skip("no closure of the typed code's own without the JIT")
+					}
+					// What the closure kept is what its typed code's, whose
+					// caches they are too, is asked for.
+					ask.regSeen, cl.regSeen = cl.regSeen, nil
+				}
+				own, ordinary, typed := cl.reg.rc.CallSites, 0, 0
+				got := r.regCallsRestored(ask, -1)
+				for i, want := range filled {
+					if want.callee == nil {
+						continue
+					}
+					if i < own {
+						ordinary++
+					} else {
+						typed++
+					}
+					g := got[i]
+					if g.callee != want.callee || g.cl != want.cl || g.rc != want.rc || g.kind != want.kind {
+						t.Errorf("site %d of %d, %d the ordinary code's, restored as callee %p closure %p code %p kind %#x; filled as %p %p %p %#x",
+							i, len(filled), own, g.callee, g.cl, g.rc, g.kind, want.callee, want.cl, want.rc, want.kind)
+					}
+				}
+				if ordinary != 2 || !jit && typed != 2 {
+					t.Errorf("%d ordinary sites and %d typed ones filled, want 2 and 2", ordinary, typed)
+				}
+			})
+		}
+	}
+}
+
+// asmBothWays is an asm.js module whose functions a call from JavaScript
+// runs as typed code and a built-in's callback as ordinary code.
+const asmBothWays = `
+	function M(stdlib, foreign, heap) {
+		"use asm";
+		function f(n) {
+			n = n | 0;
+			if ((n | 0) < 2) { return n | 0 }
+			return ((f((n - 1) | 0) | 0) + (f((n - 2) | 0) | 0)) | 0;
+		}
+		function g(n) { n = n | 0; return f(n | 0) | 0; }
+		return { f: f, g: g };
+	}
+	var m = M(globalThis, {}, new ArrayBuffer(65536));`

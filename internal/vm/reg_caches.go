@@ -248,11 +248,19 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 	if !cl.regCallsHeld {
 		r.regCallsHold(cl.closureCode)
 	}
-	// The code whose sites these are: a template's typed code where it has
-	// some (regTyped), which runs its sites, else its own.
-	caller := cl.reg
-	if cl.regTyped != nil {
-		caller = cl.regTyped
+	// The code whose site each is: of a function with typed code, whose two
+	// codes' closures (asmTwin) run by the same caches, the first are the
+	// ordinary code's and those past them the typed code's.
+	ordinary, own := cl.reg, len(calls)
+	typed := cl.regTyped
+	if typed == nil && ordinary != nil && ordinary.typed {
+		typed = ordinary
+	}
+	if typed != nil {
+		own = typed.typedExt().ownSites
+		if ordinary.typed {
+			ordinary = nil
+		}
 	}
 	died := false
 	for j := range seen {
@@ -282,11 +290,17 @@ func (r *Runtime) regCallsRestored(cl *closure, i int) []regCallCache {
 			if fd == nil || fd.closure == nil || fd.bound {
 				continue
 			}
-			// As the site's own code fills it (regCallSlow): of a typed
-			// function's site, typed code's, its callee's typed code and
-			// its crossing marked as that code's calls are -- made as no
-			// code's, a typed site's entry had been an ordinary call's,
-			// whose code its next call ran in the typed table.
+			// As the site's own code fills it (regCallSlow), its crossing
+			// from ordinary code to typed or back marked as that code's
+			// calls are: made as no code's, a typed site's entry had been
+			// an ordinary call's, whose code its next call ran in the
+			// typed table; made as the typed code's, an ordinary site's
+			// had been a typed call's, whose code its next call ran in the
+			// ordinary table where the callee had no native code left.
+			caller := ordinary
+			if j >= own {
+				caller = typed
+			}
 			if ecl, rc, kind, this, enter := r.regCallKind(fd, x.kind != regCallThis, caller); kind != 0 && enter {
 				regCacheCallee(&calls[j], o, ecl, rc, this, kind, caller)
 			}

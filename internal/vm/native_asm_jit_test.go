@@ -716,3 +716,53 @@ func firstDiff(got, want string) string {
 	}
 	return fmt.Sprintf("%d lines against %d", len(gl), len(wl))
 }
+
+// TestJITAsmBothWaysCodeLetGo: an asm.js function run as typed code by its
+// calls from JavaScript and as ordinary code as a built-in's callback, turn
+// after turn, answers the same once the cache has let go of its native code,
+// as the flush of a second unused does. The call caches each turn's end
+// empties are made again as the JIT reads them, an ordinary site's as the
+// ordinary code's (regCallsRestored): made as typed code's, the site's next
+// call, its callee without native code now, ran typed instructions by the
+// ordinary handlers, which threw or read through nil.
+func TestJITAsmBothWaysCodeLetGo(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, warm := range []int{1, 5, 20, 40, 60} {
+		t.Run(fmt.Sprint(warm), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			jitDefaultsForTest(r)
+			r.SetJITBackground(false)
+			r.SetJITWarmUp(warm, warm)
+			run := func(src string) string {
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					return err.Error()
+				}
+				return v.String().Go()
+			}
+			run(asmBothWays + `
+				var turn = 0;
+				function go() {
+					var a = [];
+					turn++;
+					for (var i = 0; i < 24; i++) a.push(turn % 5 == 0 ? String(i % 12) : i % 12);
+					return a.map(m.f).join();
+				}
+				""`)
+			const fib = "0,1,1,2,3,5,8,13,21,34,55,89"
+			for turn := range 60 {
+				if turn%9 == 8 {
+					r.jit.dropRegCode()
+				}
+				if got, want := run("go()"), fib+","+fib; got != want {
+					t.Fatalf("turn %d: %s, want %s", turn, got, want)
+				}
+			}
+		})
+	}
+}
