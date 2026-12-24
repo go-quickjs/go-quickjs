@@ -1,7 +1,8 @@
 // Command testslow runs a `go test -json` command, writes the tests'
 // output to its standard output as `go test` would have printed it --
 // without -v, the output of the tests that failed and the packages'; with
-// testslow's -v, every test's -- and then the slowest tests, as a Markdown table, and the peak memory of the
+// testslow's -v, every test's; with -each, a line as each test ends, and
+// all of it as it comes -- and then the slowest tests, as a Markdown table, and the peak memory of the
 // command's processes to the file $GITHUB_STEP_SUMMARY names -- a CI
 // step's summary -- or, where it names none, to its standard error. It is
 // how CI shows where a job's time and memory go without a log read
@@ -55,8 +56,9 @@ func main() {
 	n := flag.Int("n", 10, "how many of the slowest tests to list")
 	title := flag.String("title", "", "the table's heading: the step's command, say")
 	verbose := flag.Bool("v", false, "write every test's output, as go test -v does")
+	each := flag.Bool("each", false, "write a line as each top-level test ends, and everything as it comes: what a job cut short was at")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] -- go test -json ...")
+		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] -- go test -json ...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -67,7 +69,7 @@ func main() {
 	// Caught, not ignored, which the command would inherit: the interrupt is
 	// the command's to end at, and its output's end testslow's.
 	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
-	code, err := run(exec.Command(flag.Arg(0), flag.Args()[1:]...), *n, *title, *verbose, os.Stdout, os.Getenv("GITHUB_STEP_SUMMARY"))
+	code, err := run(exec.Command(flag.Arg(0), flag.Args()[1:]...), *n, *title, *verbose, *each, os.Stdout, os.Getenv("GITHUB_STEP_SUMMARY"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testslow:", err)
 		os.Exit(1)
@@ -75,11 +77,11 @@ func main() {
 	os.Exit(code)
 }
 
-// run runs cmd, its output relayed to stdout (relay, verbose or not) and
+// run runs cmd, its output relayed to stdout (relay's verbose and each) and
 // its n slowest tests and peak memory summarised under title, in the file
 // summaryPath, appended to, or on the standard error where it is "". It
 // returns the command's exit code.
-func run(cmd *exec.Cmd, n int, title string, verbose bool, stdout io.Writer, summaryPath string) (int, error) {
+func run(cmd *exec.Cmd, n int, title string, verbose, each bool, stdout io.Writer, summaryPath string) (int, error) {
 	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -88,7 +90,7 @@ func run(cmd *exec.Cmd, n int, title string, verbose bool, stdout io.Writer, sum
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
-	results, rerr := relay(out, stdout, verbose)
+	results, rerr := relay(out, stdout, verbose, each)
 	if rerr != nil {
 		io.Copy(stdout, out)
 	}
@@ -123,15 +125,23 @@ func run(cmd *exec.Cmd, n int, title string, verbose bool, stdout io.Writer, sum
 // relay copies the tests' output in r to w, as go test without -json
 // prints it -- verbose, as go test -v does: every test's; else a test's
 // only where it fails or never ends, a panic's or a timeout's, each kept
-// apart until then -- and returns how each top-level test ended.
-func relay(r io.Reader, w io.Writer, verbose bool) ([]result, error) {
+// apart until then -- and returns how each top-level test ended. With each,
+// a top-level test that passes or is skipped is a line too, as one that fails
+// is, and what is written is not kept back for more.
+func relay(r io.Reader, w io.Writer, verbose, each bool) ([]result, error) {
 	var results []result
 	held := map[[2]string]*strings.Builder{}
 	var order [][2]string
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<16), 1<<26)
 	bw := bufio.NewWriter(w)
-	for sc.Scan() {
+	for {
+		if each {
+			bw.Flush()
+		}
+		if !sc.Scan() {
+			break
+		}
 		line := sc.Bytes()
 		var e event
 		if len(line) == 0 || line[0] != '{' || json.Unmarshal(line, &e) != nil {
@@ -161,6 +171,9 @@ func relay(r io.Reader, w io.Writer, verbose bool) ([]result, error) {
 				delete(held, k)
 			}
 			if e.Test != "" && !strings.Contains(e.Test, "/") {
+				if each && !verbose && e.Action != "fail" {
+					fmt.Fprintf(bw, "--- %s: %s (%.2fs)\n", strings.ToUpper(e.Action), e.Test, e.Elapsed)
+				}
 				results = append(results, result{pkg: e.Package, test: e.Test, action: e.Action, elapsed: e.Elapsed})
 			}
 		}

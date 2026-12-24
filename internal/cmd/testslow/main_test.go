@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,7 +32,7 @@ func TestRelayAndSlowest(t *testing.T) {
 		`{"Action":"pass","Package":"p","Elapsed":10}`,
 	}, "\n")
 	var out strings.Builder
-	results, err := relay(strings.NewReader(in), &out, true)
+	results, err := relay(strings.NewReader(in), &out, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestRelayQuiet(t *testing.T) {
 		`{"Action":"fail","Package":"p","Elapsed":0.1}`,
 	}, "\n")
 	var out strings.Builder
-	if _, err := relay(strings.NewReader(in), &out, false); err != nil {
+	if _, err := relay(strings.NewReader(in), &out, false, false); err != nil {
 		t.Fatal(err)
 	}
 	const want = "=== RUN   TestB\n    b_test.go:3: bad\n--- FAIL: TestB (0.00s)\nFAIL\tp\t0.1s\npanic: boom\n"
@@ -83,6 +84,44 @@ func TestRelayQuiet(t *testing.T) {
 		t.Errorf("output %q, want %q", out.String(), want)
 	}
 }
+
+// With -each, a top-level test is a line as it ends, which is written before
+// the next event is read: the reader below hands out an event only once what
+// the one before it writes is there.
+func TestRelayEach(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	steps := []struct{ in, want string }{
+		{`{"Action":"output","Package":"p","Test":"TestA","Output":"=== RUN   TestA\n"}`, ""},
+		{`{"Action":"pass","Package":"p","Test":"TestA/sub","Elapsed":1}`, ""},
+		{`{"Action":"pass","Package":"p","Test":"TestA","Elapsed":1.25}`, "--- PASS: TestA (1.25s)\n"},
+		{`{"Action":"skip","Package":"p","Test":"TestB","Elapsed":0}`, "--- SKIP: TestB (0.00s)\n"},
+		{`{"Action":"output","Package":"p","Test":"TestC","Output":"--- FAIL: TestC (0.50s)\n"}`, ""},
+		{`{"Action":"fail","Package":"p","Test":"TestC","Elapsed":0.5}`, "--- FAIL: TestC (0.50s)\n"},
+		{`{"Action":"output","Package":"p","Output":"FAIL\tp\t2s\n"}`, "FAIL\tp\t2s\n"},
+		{`# p [p.test]`, "# p [p.test]\n"},
+	}
+	var want string
+	n := 0
+	r := readerFunc(func(b []byte) (int, error) {
+		if out.String() != want {
+			t.Errorf("after %d events the output is %q, want %q", n, out.String(), want)
+		}
+		if n == len(steps) {
+			return 0, io.EOF
+		}
+		want += steps[n].want
+		n++
+		return copy(b, steps[n-1].in+"\n"), nil
+	})
+	if results, err := relay(r, &out, false, true); err != nil || len(results) != 3 {
+		t.Errorf("%d results, %v; want 3", len(results), err)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(b []byte) (int, error) { return f(b) }
 
 // testslowChild is the environment variable that has the test binary act
 // as the command testslow runs (TestRunsTheCommand).
@@ -113,7 +152,7 @@ func TestRunsTheCommand(t *testing.T) {
 	var out strings.Builder
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), testslowChild+"=1")
-	code, err := run(cmd, 10, "child", true, &out, path)
+	code, err := run(cmd, 10, "child", true, false, &out, path)
 	if err != nil {
 		t.Fatal(err)
 	}

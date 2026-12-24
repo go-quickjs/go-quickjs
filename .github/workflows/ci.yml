@@ -355,11 +355,13 @@ jobs:
       # are now the slowest: on Windows' EPYC 7763 and on Linux the native
       # execution lane's vm command took up to 1,553 seconds, its
       # cross-checks up to 875, and checkptr's up to 1,488, where the
-      # arm64 Linux runner took 590 to 873 and macOS 535 to 1,320. So each
-      # vm command has 40 minutes, about half again the most seen, and the
-      # job 60: the native lane, up to about 41 minutes with its setup,
-      # and half of that again. Both lanes in one job on amd64 Linux took 28
-      # to 53 minutes in 13 runs that passed, by the runner, and
+      # arm64 Linux runner took 590 to 873 and macOS 535 to 1,320, with
+      # checkptr's at 2,134 since. So each vm command has 40 minutes, about
+      # half again the most seen elsewhere, and macOS's checkptr, a job of
+      # its own, 50, and the job 60: the native lane, up to about 41 minutes
+      # with its setup, and half of that again. Both lanes in one job on
+      # amd64 Linux took 28 to 53 minutes in 13 runs that passed, by the
+      # runner, and
       # then checkptr's vm command ran out of its 40. At 30 and 45 minutes a
       # run on the 7763 had both Windows jobs cancelled at the job's limit
       # with every test passed. (Three lanes, the cross-checks a lane of
@@ -370,11 +372,11 @@ jobs:
       # vm commands, one after the other, grew with the tests from 1,515
       # seconds to 2,999 and then past the job's 60 minutes, so that each is
       # a job there.) A lane stops at its first failing command, as bash -e
-      # had the step stop; each lane's output goes to a file, printed in
-      # full once both are done, so that a failure reads as it did.
-      # Cancelled at the job's limit, the step interrupts its lanes and
-      # prints what they have: the tests that had not ended and the slowest
-      # of those that had. The checkptr lane leaves out the vm
+      # had the step stop. Its output is shown as it comes, each line after
+      # the lane's name, a test's end a line (testslow's -each), so that a
+      # job cut short shows how far it came. Cancelled at the job's limit,
+      # the step interrupts its lanes, and testslow then names the tests that
+      # had not ended. The checkptr lane leaves out the vm
       # tests whose cost is not native code's pointers -- the native
       # handlers' generation, the compile's growth with a function's size,
       # arm64's encoding of long code, the JIT's budget over many runtimes
@@ -394,19 +396,19 @@ jobs:
           # LANES: both, native, execution, cross-checks or checkptr, the
           # matrix's. Each lane is a job of the shell's (set -m), with a
           # process group to interrupt.
-          set -m
-          log="$RUNNER_TEMP"
-          go build -o "$log/testslow" ./internal/cmd/testslow
+          set -m -o pipefail
+          testslow="$RUNNER_TEMP/testslow"
+          go build -o "$testslow" ./internal/cmd/testslow
           execution() {
             go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit &&
               go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native &&
-              "$log/testslow" -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native'
+              "$testslow" -each -title "native execution, the VM's (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout=40m ./internal/vm . -run 'JIT|Native'
           }
           cross_checks() {
-            "$log/testslow" -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+            "$testslow" -each -title "the compiler's cross-checks (${{ matrix.os }})" -- go test -json -tags quickjs_jit,quickjs_verify -count=1 -timeout=40m ./internal/jit/... ./internal/vm -run 'JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates' -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           checkptr() {
-            "$log/testslow" -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=40m ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+            "$testslow" -each -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=${{ matrix.os == 'macos-15' && '50m' || '40m' }} ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           case "$LANES" in
             native) native="execution cross_checks" lifetimes= ;;
@@ -416,24 +418,26 @@ jobs:
             both) native="execution cross_checks" lifetimes=checkptr ;;
             *) echo "no lanes $LANES"; exit 1 ;;
           esac
-          lane() { for c in "$@"; do echo "--- $c"; "$c" || return; done; }
-          pids=() names=() ends=()
+          # A lane's exit is its commands' (pipefail). What shows their
+          # output outlives the interrupt they end at.
+          lane() {
+            local name=$1 line
+            shift
+            for c in "$@"; do echo "--- $c"; "$c" || return; done 2>&1 | {
+              trap '' INT TERM
+              while IFS= read -r line || [ -n "$line" ]; do printf '%s: %s\n' "$name" "$line"; done
+            }
+          }
+          pids=() names=()
           start() {
             [ -n "$2" ] || return 0
-            lane $2 > "$log/$1.log" 2>&1 &
-            pids+=($!) names+=("$1") ends+=(running)
-          }
-          show() {
-            for i in "${!names[@]}"; do
-              echo "=== ${names[i]}: exit ${ends[i]}"
-              cat "$log/${names[i]}.log"
-            done
+            lane "$1" $2 &
+            pids+=($!) names+=("$1")
           }
           cancelled() {
             trap '' INT TERM
             for p in "${pids[@]}"; do kill -INT -- "-$p" 2>/dev/null; done
             sleep 3
-            show
             exit 1
           }
           trap cancelled INT TERM
@@ -441,10 +445,11 @@ jobs:
           start checkptr "$lifetimes"
           failed=0
           for i in "${!pids[@]}"; do
-            if wait "${pids[i]}"; then ends[i]=0; else ends[i]=$?; failed=1; fi
+            end=0
+            wait "${pids[i]}" || end=$? failed=1
+            echo "=== ${names[i]}: exit $end"
           done
           trap - INT TERM
-          show
           exit $failed
 
       # Both emitters' code, for every target, against golang.org/x/arch's
