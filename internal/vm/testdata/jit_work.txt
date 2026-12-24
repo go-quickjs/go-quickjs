@@ -1540,6 +1540,160 @@ branches400 warm arm64-jscvt saves bytes 0
 branches400 warm arm64-jscvt records bytes 0
 branches400 warm arm64-jscvt emit bytes 1008
 branches400 warm arm64-jscvt encode bytes 176
+natives400 lowering hint steps 0
+natives400 recording hint steps 0
+natives400 ssa build bytes 1707616
+natives400 ssa optimize bytes 2376560
+natives400 ssa values 1342
+natives400 ssa blocks 329
+natives400 ssa discarded builds 0
+natives400 ssa discarded values 0
+natives400 ssa holder steps 0
+natives400 ssa feedback steps 0
+natives400 ssa builder steps 0
+natives400 ssa escape rounds 1
+natives400 amd64-sse2 prepare steps 1639
+natives400 amd64-sse2 prepare bytes 78736
+natives400 amd64-sse2 uses steps 1397
+natives400 amd64-sse2 uses bytes 303624
+natives400 amd64-sse2 liveness steps 3388
+natives400 amd64-sse2 liveness bytes 113288
+natives400 amd64-sse2 intervals steps 140
+natives400 amd64-sse2 intervals bytes 12288
+natives400 amd64-sse2 hints steps 0
+natives400 amd64-sse2 hints bytes 51648
+natives400 amd64-sse2 scan steps 10909
+natives400 amd64-sse2 scan bytes 96656
+natives400 amd64-sse2 saves steps 143
+natives400 amd64-sse2 saves bytes 61000
+natives400 amd64-sse2 records steps 0
+natives400 amd64-sse2 records bytes 261760
+natives400 amd64-sse2 emit steps 89
+natives400 amd64-sse2 emit bytes 1021048
+natives400 amd64-sse2 encode steps 718
+natives400 amd64-sse2 encode bytes 135120
+natives400 amd64-sse41 prepare steps 1639
+natives400 amd64-sse41 prepare bytes 78736
+natives400 amd64-sse41 uses steps 1397
+natives400 amd64-sse41 uses bytes 303624
+natives400 amd64-sse41 liveness steps 3388
+natives400 amd64-sse41 liveness bytes 113288
+natives400 amd64-sse41 intervals steps 140
+natives400 amd64-sse41 intervals bytes 12288
+natives400 amd64-sse41 hints steps 0
+natives400 amd64-sse41 hints bytes 51648
+natives400 amd64-sse41 scan steps 10909
+natives400 amd64-sse41 scan bytes 96656
+natives400 amd64-sse41 saves steps 143
+natives400 amd64-sse41 saves bytes 61000
+natives400 amd64-sse41 records steps 0
+natives400 amd64-sse41 records bytes 261760
+natives400 amd64-sse41 emit steps 89
+natives400 amd64-sse41 emit bytes 939128
+natives400 amd64-sse41 encode steps 690
+natives400 amd64-sse41 encode bytes 134480
+natives400 amd64-avx prepare steps 1639
+natives400 amd64-avx prepare bytes 78736
+natives400 amd64-avx uses steps 1397
+natives400 amd64-avx uses bytes 303624
+natives400 amd64-avx liveness steps 3388
+natives400 amd64-avx liveness bytes 113288
+natives400 amd64-avx intervals steps 140
+natives400 amd64-avx intervals bytes 12288
+natives400 amd64-avx hints steps 0
+natives400 amd64-avx hints bytes 51648
+natives400 amd64-avx scan steps 10909
+natives400 amd64-avx scan bytes 96656
+natives400 amd64-avx saves steps 143
+natives400 amd64-avx saves bytes 61000
+natives400 amd64-avx records steps 0
+natives400 amd64-avx records bytes 261760
+natives400 amd64-avx emit steps 89
+natives400 amd64-avx emit bytes 939128
+natives400 amd64-avx encode steps 690
+natives400 amd64-avx encode bytes 134480
+natives400 amd64-avx-padjcc prepare steps 1639
+natives400 amd64-avx-padjcc prepare bytes 78736
+natives400 amd64-avx-padjcc uses steps 1397
+natives400 amd64-avx-padjcc uses bytes 303624
+natives400 amd64-avx-padjcc liveness steps 3388
+natives400 amd64-avx-padjcc liveness bytes 113288
+natives400 amd64-avx-padjcc intervals steps 140
+natives400 amd64-avx-padjcc intervals bytes 12288
+natives400 amd64-avx-padjcc hints steps 0
+natives400 amd64-avx-padjcc hints bytes 51648
+natives400 amd64-avx-padjcc scan steps 10909
+natives400 amd64-avx-padjcc scan bytes 96656
+natives400 amd64-avx-padjcc saves steps 143
+natives400 amd64-avx-padjcc saves bytes 61000
+natives400 amd64-avx-padjcc records steps 0
+natives400 amd64-avx-padjcc records bytes 261760
+natives400 amd64-avx-padjcc emit steps 89
+natives400 amd64-avx-padjcc emit bytes 939128
+natives400 amd64-avx-padjcc encode steps 6418
+natives400 amd64-avx-padjcc encode bytes 230848
+natives400 arm64 prepare steps 1639
+natives400 arm64 prepare bytes 78736
+natives400 arm64 uses steps 1397
+natives400 arm64 uses bytes 303624
+natives400 arm64 liveness steps 3388
+natives400 arm64 liveness bytes 113288
+natives400 arm64 intervals steps 140
+natives400 arm64 intervals bytes 12288
+natives400 arm64 hints steps 0
+natives400 arm64 hints bytes 51648
+natives400 arm64 scan steps 10903
+natives400 arm64 scan bytes 96880
+natives400 arm64 saves steps 143
+natives400 arm64 saves bytes 61000
+natives400 arm64 records steps 0
+natives400 arm64 records bytes 261760
+natives400 arm64 emit steps 89
+natives400 arm64 emit bytes 708304
+natives400 arm64 encode steps 0
+natives400 arm64 encode bytes 157312
+natives400 arm64-jscvt prepare steps 1639
+natives400 arm64-jscvt prepare bytes 78736
+natives400 arm64-jscvt uses steps 1397
+natives400 arm64-jscvt uses bytes 303624
+natives400 arm64-jscvt liveness steps 3388
+natives400 arm64-jscvt liveness bytes 113288
+natives400 arm64-jscvt intervals steps 140
+natives400 arm64-jscvt intervals bytes 12288
+natives400 arm64-jscvt hints steps 0
+natives400 arm64-jscvt hints bytes 51648
+natives400 arm64-jscvt scan steps 10903
+natives400 arm64-jscvt scan bytes 96880
+natives400 arm64-jscvt saves steps 143
+natives400 arm64-jscvt saves bytes 61000
+natives400 arm64-jscvt records steps 0
+natives400 arm64-jscvt records bytes 261760
+natives400 arm64-jscvt emit steps 89
+natives400 arm64-jscvt emit bytes 708304
+natives400 arm64-jscvt encode steps 0
+natives400 arm64-jscvt encode bytes 157312
+natives400 warm ssa build bytes 112792
+natives400 warm ssa optimize bytes 136528
+natives400 warm amd64-avx-padjcc prepare bytes 2120
+natives400 warm amd64-avx-padjcc uses bytes 256
+natives400 warm amd64-avx-padjcc liveness bytes 16
+natives400 warm amd64-avx-padjcc intervals bytes 0
+natives400 warm amd64-avx-padjcc hints bytes 0
+natives400 warm amd64-avx-padjcc scan bytes 0
+natives400 warm amd64-avx-padjcc saves bytes 0
+natives400 warm amd64-avx-padjcc records bytes 8544
+natives400 warm amd64-avx-padjcc emit bytes 38560
+natives400 warm amd64-avx-padjcc encode bytes 102016
+natives400 warm arm64-jscvt prepare bytes 2120
+natives400 warm arm64-jscvt uses bytes 256
+natives400 warm arm64-jscvt liveness bytes 16
+natives400 warm arm64-jscvt intervals bytes 0
+natives400 warm arm64-jscvt hints bytes 0
+natives400 warm arm64-jscvt scan bytes 0
+natives400 warm arm64-jscvt saves bytes 0
+natives400 warm arm64-jscvt records bytes 8544
+natives400 warm arm64-jscvt emit bytes 38560
+natives400 warm arm64-jscvt encode bytes 102016
 diamonds2000 lowering hint steps 0
 diamonds2000 recording hint steps 0
 diamonds2000 ssa build bytes 19388736

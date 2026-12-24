@@ -229,6 +229,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"held", jitWorkHeldSource, plain, false},
 		{"holders", jitWorkHoldersSource, jitWorkHoldersArgs, false},
 		{"branches", jitWorkBranchesSource, plain, false},
+		{"natives", jitWorkNativesSource, plain, false},
 		{"diamonds", linearDiamondsSource, plain, false},
 		{"hints", linearHintsSource, plain, true},
 		{"elemlists", linearElemListsSource, linearElemListsArgs, false},
@@ -276,6 +277,20 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		if sh.name == "called" || sh.name == "held" {
 			if f, _ := build(nil); f.Discarded == 0 {
 				t.Fatalf("%s: no build thrown away", name)
+			}
+		}
+		if sh.name == "natives" {
+			f, _ := build(nil)
+			calls := 0
+			for _, b := range f.Blocks {
+				for _, v := range b.Values {
+					if v.Calls() != nil {
+						calls++
+					}
+				}
+			}
+			if calls < n/8 {
+				t.Fatalf("%s: %d native calls, want %d", name, calls, n/8)
 			}
 		}
 		l := r.jit.regLearned[key]
@@ -461,6 +476,29 @@ func jitWorkHeldSource(name string, n int) string {
 		b.WriteString("s = s * 2 - a;\n")
 	}
 	fmt.Fprintf(&b, "return %s_last(s);\n}\n", name)
+	return b.String()
+}
+
+// jitWorkNativesSource is n/4 calls of a script function, most of them not
+// inlined but native calls, with a dozen numbers and objects alive over each:
+// the records of the calls' states, decided a call at a time, each in the
+// compile's own lists.
+func jitWorkNativesSource(name string, n int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "function %s_sum() { var t = 0; for (var k = 0; k < arguments.length; k++) t += arguments[k]; return t }\n", name)
+	fmt.Fprintf(&b, "function %s(a, rounds) {\nvar s = 0;\n", name)
+	for i := range 6 {
+		fmt.Fprintf(&b, "var x%d = a + %d, o%d = {k: a};\n", i, i, i)
+	}
+	b.WriteString("for (var r = 0; r < rounds; r++) {\n")
+	for i := range n / 4 {
+		fmt.Fprintf(&b, "s = %s_sum(s, r, %d);\n", name, i)
+	}
+	b.WriteString("}\nreturn s")
+	for i := range 6 {
+		fmt.Fprintf(&b, " + x%d + o%d.k", i, i)
+	}
+	b.WriteString(";\n}\n")
 	return b.String()
 }
 

@@ -118,18 +118,23 @@ func chainAt(t *[]int32, i int) *int32 {
 	return &(*t)[i]
 }
 
-// callOwnSlots are the slots of state s of a native call that the call's
-// own records describe, or leave out, in order: all of a state of up to
-// abi.MaxRecords slots; of a longer one those the others' records cannot
-// say (callShare), and the leaves' that have a slot from from up to s's
-// own end, which the call treats apart. The others' nodes it adds to
-// *shared. callKeep is the keep cell the call writes its result to, or -1:
-// what a value has there is not what the call's records may name.
+// callSharesSlots is whether native calls share the records of state s's
+// slots (callOwnSlots): one of more than abi.MaxRecords. Of a shorter state
+// a call's own records describe them all.
+func callSharesSlots(s *ssa.FrameState) bool {
+	root, _ := s.Tree()
+	return s.Len() > abi.MaxRecords && root != nil
+}
+
+// callOwnSlots are, of a native call's state s whose slots the calls share
+// (callSharesSlots), those the call's own records describe, or leave out,
+// in order: those the others' records cannot say (callShare), and the
+// leaves' that have a slot from from up to s's own end, which the call
+// treats apart. The others' nodes it adds to *shared. callKeep is the keep
+// cell the call writes its result to, or -1: what a value has there is not
+// what the call's records may name.
 func (c *core) callOwnSlots(s *ssa.FrameState, from, callKeep int, shared *[]uint32) iter.Seq2[int, *ssa.Value] {
 	root, height := s.Tree()
-	if s.Len() <= abi.MaxRecords || root == nil {
-		return s.All()
-	}
 	sh := c.shareCalls()
 	// The slots the call treats apart: a short run at the end of the
 	// frame's own, and any whose value the call's own cell holds.
@@ -223,7 +228,8 @@ func (c *core) callNode(nd *ssa.SlotNode, h, base int) callNode {
 				k = sh.recs[k-1].next
 			}
 			if k == 0 {
-				rec, r := c.stateRecord(i, v, nil, -1)
+				rec, r := abi.CallRecord{Slot: int32(i), Origin: -1, At: -1}, callRecord{slot: i, x: v, at: -1}
+				c.stateRecord(&rec, &r, nil, -1)
 				if r.num || r.ref {
 					x.own = true
 					break

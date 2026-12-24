@@ -8302,63 +8302,95 @@ func (c *core) stateRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, win
 	c.exitView = true
 	saves := c.savesOf(v)
 	cs := c.cs
-	refs, rest, refRecs, restRecs := cs.refs[:0], cs.rest[:0], cs.refRecs[:0], cs.restRecs[:0]
-	callKeep := -1
+	cs.refs, cs.rest, cs.refRecs, cs.restRecs = cs.refs[:0], cs.rest[:0], cs.refRecs[:0], cs.restRecs[:0]
+	cs.shared = 0
+	at := recordsOf{v: v, saves: saves, callKeep: -1, skipLo: skipLo, skipHi: skipHi, window: window, operands: operands, own: s.Own()}
 	if v.WritesKeepCell() {
-		callKeep = v.Index
+		at.callKeep = v.Index
 	}
-	// The slots from apart up to own are what the call treats apart.
-	own, apart := s.Own(), s.Own()
-	if skipHi > skipLo {
-		apart = min(apart, skipLo)
-	}
-	if window != 0 {
-		apart = min(apart, window-1)
-	}
-	if operands >= 0 {
-		apart = min(apart, operands)
-	}
-	shared := cs.sharedBuf[:0]
-	for i, x := range c.callOwnSlots(s, apart, callKeep, &shared) {
-		if c.ownSlot(x, i) || c.captured(i) ||
-			i >= skipLo && i < skipHi || window != 0 && v.Consumes(i-(window-1)) {
-			continue
+	if callSharesSlots(s) {
+		c.sharedStateRecords(at, s)
+	} else {
+		for i, x := range s.All() {
+			c.slotRecord(&at, i, x)
 		}
-		var rec abi.CallRecord
-		var r callRecord
-		if operands >= 0 && i >= operands && i < own {
-			// The callee takes its words from the record.
-			rec, r = abi.CallRecord{Slot: int32(i), Origin: -1, At: -1, Ref: true}, callRecord{slot: i, x: x, at: -1, num: true, ref: true, big: bigKept(x) != nil}
-		} else {
-			rec, r = c.stateRecord(i, x, saves, callKeep)
-		}
-		if r.ref {
-			// The record's slot is one of the VM's stack, which the memory
-			// meter reads as a value while the callee runs (spillRefDisp):
-			// a pointer word is written with its number word, though the
-			// description finds the number word elsewhere, or the meter
-			// would follow the pointer by the kind of whatever the slot
-			// held before.
-			r.num = true
-			refs, refRecs = append(refs, r), append(refRecs, rec)
-		} else {
-			rest, restRecs = append(rest, r), append(restRecs, rec)
-		}
-	}
-	cs.refs, cs.rest, cs.refRecs, cs.restRecs = refs, rest, refRecs, restRecs
-	cs.sharedBuf, cs.shared = shared, 0
-	if len(shared) != 0 {
-		cs.shared = c.callSharedNode(shared)
 	}
 	c.exitView = was
 }
 
-// stateRecord is native call v's record of slot i of its state, whose value
-// is x, and which of its words the call writes, for want of a place that
-// holds them past it: saves are those the call saves, and callKeep the keep
-// cell it writes its result to, or -1.
-func (c *core) stateRecord(i int, x *ssa.Value, saves []saved, callKeep int) (abi.CallRecord, callRecord) {
+// recordsOf is what native call v's records of its state's slots are made
+// with (stateRecords): the registers the call saves, the keep cell it
+// writes its result to, or -1, and where the slots it treats apart are, up
+// to the frame's own end.
+type recordsOf struct {
+	v                                               *ssa.Value
+	saves                                           []saved
+	callKeep, skipLo, skipHi, window, operands, own int
+}
+
+// sharedStateRecords is stateRecords of a state whose slots the calls
+// share. What the body of its loop uses lies in the heap, callOwnSlots
+// returning the walk that calls it: a function of its own, so that a call
+// of a shorter state, which most are, allocates nothing here.
+func (c *core) sharedStateRecords(at recordsOf, s *ssa.FrameState) {
+	// The slots from apart up to own are what the call treats apart.
+	apart := at.own
+	if at.skipHi > at.skipLo {
+		apart = min(apart, at.skipLo)
+	}
+	if at.window != 0 {
+		apart = min(apart, at.window-1)
+	}
+	if at.operands >= 0 {
+		apart = min(apart, at.operands)
+	}
+	shared := c.cs.sharedBuf[:0]
+	for i, x := range c.callOwnSlots(s, apart, at.callKeep, &shared) {
+		c.slotRecord(&at, i, x)
+	}
+	c.cs.sharedBuf = shared
+	if len(shared) != 0 {
+		c.cs.shared = c.callSharedNode(shared)
+	}
+}
+
+// slotRecord adds to the call scratch the record of slot i, whose value is
+// x, of the state at says, unless the frame holds it as it is or the call
+// skips it.
+func (c *core) slotRecord(at *recordsOf, i int, x *ssa.Value) {
+	if c.ownSlot(x, i) || c.captured(i) ||
+		i >= at.skipLo && i < at.skipHi || at.window != 0 && at.v.Consumes(i-(at.window-1)) {
+		return
+	}
 	rec, r := abi.CallRecord{Slot: int32(i), Origin: -1, At: -1}, callRecord{slot: i, x: x, at: -1}
+	if at.operands >= 0 && i >= at.operands && i < at.own {
+		// The callee takes its words from the record.
+		rec.Ref, r.num, r.ref, r.big = true, true, true, bigKept(x) != nil
+	} else {
+		c.stateRecord(&rec, &r, at.saves, at.callKeep)
+	}
+	cs := c.cs
+	if r.ref {
+		// The record's slot is one of the VM's stack, which the memory
+		// meter reads as a value while the callee runs (spillRefDisp):
+		// a pointer word is written with its number word, though the
+		// description finds the number word elsewhere, or the meter
+		// would follow the pointer by the kind of whatever the slot
+		// held before.
+		r.num = true
+		cs.refs, cs.refRecs = append(cs.refs, r), append(cs.refRecs, rec)
+	} else {
+		cs.rest, cs.restRecs = append(cs.rest, r), append(cs.restRecs, rec)
+	}
+}
+
+// stateRecord completes rec, a native call's record of a slot of its state
+// that says no place yet, and r, which says the slot and its value: where
+// the value's words are, and which of them the call writes, for want of a
+// place that holds them past it. saves are those the call saves, and
+// callKeep the keep cell it writes its result to, or -1.
+func (c *core) stateRecord(rec *abi.CallRecord, r *callRecord, saves []saved, callKeep int) {
+	x := r.x
 	if b := bigKept(x); b != nil {
 		// Both its words are made of the BigInt unboxed, where that lies
 		// in memory past the call.
@@ -8367,7 +8399,7 @@ func (c *core) stateRecord(i int, x *ssa.Value, saves []saved, callKeep int) (ab
 		} else {
 			r.num, r.ref, r.big, rec.Ref = true, true, true, true
 		}
-		return rec, r
+		return
 	}
 	if l, ok := c.callWord(x, saves, callKeep); ok {
 		rec.Num = l
@@ -8388,7 +8420,6 @@ func (c *core) stateRecord(i int, x *ssa.Value, saves []saved, callKeep int) (ab
 		}
 	}
 	rec.Ref = r.ref
-	return rec, r
 }
 
 // finishCalls gives the code's calls' records, window callees and Go-call
