@@ -115,6 +115,13 @@ func TestJITSelfNameInParameters(t *testing.T) {
 	jitScriptAnswers(t, "self_name_params", "ownNames()")
 }
 
+// TestJITFunctionNamedArguments is TestFunctionNamedArguments in the JIT's
+// tiers.
+func TestJITFunctionNamedArguments(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "args_function", "argsFunctions()")
+}
+
 // TestJITFinallyScope is TestFinallyScope in the JIT's tiers.
 func TestJITFinallyScope(t *testing.T) {
 	t.Parallel()

@@ -33,3 +33,12 @@ func TestBlockFunctionNamedAsParameter(t *testing.T) {
 		}
 	}
 }
+
+// TestFunctionNamedArguments runs testdata/args_function.js: a function named
+// arguments that the body declares is what the body's uses of the name mean,
+// an element, its length and what apply is given among them, beside any
+// parameter list. TestJITFunctionNamedArguments runs it in the JIT's tiers.
+func TestFunctionNamedArguments(t *testing.T) {
+	t.Parallel()
+	interpreterAnswers(t, "args_function", "argsFunctions()")
+}

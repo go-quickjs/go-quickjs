@@ -248,6 +248,11 @@ func (w *argumentsScanner) stmt(s ast.Stmt) {
 			w.found = true
 			return
 		}
+		if w.applyOnly && n.Fn.Name != nil && n.Fn.Name.Name == "arguments" {
+			// The declaration writes the binding the object is in.
+			w.found = true
+			return
+		}
 		// A nested function declaration has its own arguments object, but a
 		// name search still descends into it.
 		if w.seekName != "" {

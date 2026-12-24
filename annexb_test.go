@@ -193,6 +193,9 @@ func TestNodeQuirksLanguage(t *testing.T) {
 		{`(function (x) { var a = typeof arguments; { function arguments() {} } return a + "," + typeof arguments; })(1)`,
 			"object,object", "object,function"},
 		{`(function (...x) { { function arguments() {} } return typeof arguments; })()`, "object", "function"},
+		{`(function (...x) { { function arguments() {} } return arguments.length; })(5, 6)`, "2", "0"},
+		{`(function (x) { if (1) function arguments() {} return typeof arguments[0]; })(5)`, "number", "undefined"},
+		{`(function (x) { { function arguments() {} } return Math.max.apply(null, arguments); })(5)`, "5", "-Infinity"},
 		// A parameter of the name still stops the hoist.
 		{`(function (arguments) { { function arguments() {} } return typeof arguments; })(1)`, "number", "number"},
 		// A function nested in a block that already declares one of its name
