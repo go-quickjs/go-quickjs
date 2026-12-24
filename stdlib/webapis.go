@@ -139,7 +139,11 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 	}); err != nil {
 		return nil, err
 	}
-	if err := setAll(host, textHost(rt)); err != nil {
+	text, err := textHost(rt)
+	if err != nil {
+		return nil, err
+	}
+	if err := setAll(host, text); err != nil {
 		return nil, err
 	}
 	if err := setBuffers(rt, host); err != nil {
@@ -265,8 +269,7 @@ const webAPIsJS = `(function (host) {
     get fatal() { return this._fatal; }
     get ignoreBOM() { return !this._bom; }
     decode(input, options = {}) {
-      let bytes = input === undefined ? new Uint8Array(0) : host.bufferBytes(input);
-      if (bytes === undefined) throw new TypeError("a decoder takes an ArrayBuffer or a view of one");
+      if (input !== undefined && !host.bufferKind(input)) throw new TypeError("a decoder takes an ArrayBuffer or a view of one");
       const streaming = !!options.stream;
       if (!this._streaming) {
         // A call after a whole decode, or the first, starts a stream anew.
@@ -274,63 +277,15 @@ const webAPIsJS = `(function (host) {
         this._started = false;
       }
       this._streaming = streaming;
-      if (this._pending) {
-        const joined = new Uint8Array(this._pending.length + bytes.length);
-        joined.set(this._pending);
-        joined.set(bytes, this._pending.length);
-        bytes = joined;
-        this._pending = null;
-      }
-      // The Encoding Standard's UTF-8 decoder: a lead byte says how many
-      // continuation bytes follow and the range of the first, which is
-      // narrower after E0, ED, F0 and F4 so that no overlong form, surrogate
-      // or value past U+10FFFF is begun. A byte out of its range ends the
-      // sequence: what came before it -- the longest start of a character --
-      // is one U+FFFD, and the byte is read again as the next one's lead.
-      let out = "";
-      let i = 0;
-      const n = bytes.length;
-      while (i < n) {
-        const b = bytes[i];
-        if (b < 0x80) { out += String.fromCharCode(b); i++; continue; }
-        let c, need, lower = 0x80, upper = 0xbf;
-        if (b >= 0xc2 && b <= 0xdf) { c = b & 0x1f; need = 1; }
-        else if (b >= 0xe0 && b <= 0xef) {
-          if (b === 0xe0) lower = 0xa0;
-          else if (b === 0xed) upper = 0x9f;
-          c = b & 0x0f; need = 2;
-        } else if (b >= 0xf0 && b <= 0xf4) {
-          if (b === 0xf0) lower = 0x90;
-          else if (b === 0xf4) upper = 0x8f;
-          c = b & 0x07; need = 3;
-        } else { out += this._bad(); i++; continue; }
-        let j = i + 1;
-        while (j <= i + need && j < n) {
-          const cont = bytes[j];
-          if (cont < lower || cont > upper) break;
-          lower = 0x80; upper = 0xbf;
-          c = (c << 6) | (cont & 63);
-          j++;
-        }
-        if (j === i + need + 1) { out += String.fromCodePoint(c); i = j; continue; }
-        if (j === n && streaming) {
-          // The chunk ended in the middle of a character, whose rest is in
-          // the next one.
-          this._pending = bytes.slice(i);
-          break;
-        }
-        out += this._bad();
-        i = j;
-      }
+      const pending = this._pending;
+      this._pending = null;
+      // The host leaves what the chunk ends in the middle of in _pending.
+      let out = host.decode(this, input, pending, streaming, this._fatal);
       if (out.length > 0 && !this._started) {
         this._started = true;
         if (this._bom && out.charCodeAt(0) === 0xfeff) out = out.slice(1);
       }
       return out;
-    }
-    _bad() {
-      if (this._fatal) throw new TypeError("the input is not valid utf-8");
-      return "�";
     }
   }
 

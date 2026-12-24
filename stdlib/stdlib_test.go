@@ -691,6 +691,78 @@ func TestEncodeText(t *testing.T) {
 	}
 }
 
+// TestTextDecoderChunks holds the decoder to Node's answers over chunks of
+// bytes that begin, go on and break off characters, decoded whole and as
+// streams, fatal and not, and with the byte order mark kept and not: a digest
+// of them all.
+func TestTextDecoderChunks(t *testing.T) {
+	t.Parallel()
+	out, errOut := run(t, stdlib.Config{}, `
+		let seed = 7
+		const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, (seed >> 8) % n)
+		const some = [0x41, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc2, 0xdf, 0xe0, 0xe2,
+			0xed, 0xef, 0xf0, 0xf3, 0xf4, 0xf5, 0xff, 0xbb, 0xbf, 0xef]
+		let sum = 0, texts = 0, thrown = 0
+		const add = f => {
+			let s
+			try { s = f(); texts++ } catch (e) { s = e.name; thrown++ }
+			for (let i = 0; i < s.length; i++) sum = (sum * 31 + s.charCodeAt(i) + 1) | 0
+			sum = (sum * 31 + 7) | 0
+		}
+		for (let t = 0; t < 5000; t++) {
+			const d = new TextDecoder("utf-8", {fatal: rnd(4) === 0, ignoreBOM: rnd(3) === 0})
+			for (let c = rnd(6) + 1; c > 0; c--) {
+				const b = new Uint8Array(rnd(9))
+				for (let i = 0; i < b.length; i++) b[i] = some[rnd(some.length)]
+				if (rnd(5) === 0 && b.length > 2) b.set([0xef, 0xbb, 0xbf])
+				const stream = rnd(4) !== 0
+				add(() => d.decode(b, {stream}))
+			}
+			add(() => d.decode())
+		}
+		console.log(texts, thrown, sum)
+	`)
+	if want := "18794 3703 1023705872"; out != want || errOut != "" {
+		t.Errorf("got %q, %q, want %q", out, errOut, want)
+	}
+}
+
+// TestTextDecoderReadsMemory pins what the decoder reads where the memory is
+// the script's to change: the bytes as they are once its options are read,
+// none of a buffer they detached, the bytes of shared memory, and a text that
+// is its own from then on. The answers are Node's.
+func TestTextDecoderReadsMemory(t *testing.T) {
+	t.Parallel()
+	out, errOut := run(t, stdlib.Config{}, `
+		const bytes = (...x) => Uint8Array.from(x), d = new TextDecoder()
+		const b = bytes(97, 98, 99)
+		console.log(d.decode(b, {get stream() { b[1] = 0x78; return false }}))
+		console.log(JSON.stringify(d.decode(b, {get stream() { b.buffer.transfer(); return false }})))
+		const kept = bytes(100, 101), text = d.decode(kept)
+		kept.fill(0x78)
+		console.log(text, d.decode(new DataView(bytes(1, 102, 103, 1).buffer, 1, 2)))
+		const shared = new Uint8Array(new SharedArrayBuffer(4))
+		shared.set([0xc3, 0xa9, 0x61, 0xc3])
+		for (const v of [shared, shared.buffer, new DataView(shared.buffer)]) console.log(JSON.stringify(d.decode(v)))
+		console.log(JSON.stringify([d.decode(shared, {stream: true}), d.decode(bytes(0xa8))]))
+		const long = new TextEncoder().encode("aé漢😀".repeat(10000))
+		console.log(d.decode(long) === "aé漢😀".repeat(10000), d.decode(long.subarray(0, 9), {stream: true}), d.decode(long.subarray(9, 12)))
+	`)
+	want := "axc\n\"\"\nde fg\n\"éa\ufffd\"\n\"éa\ufffd\"\n\"éa\ufffd\"\n[\"éa\",\"è\"]\ntrue aé漢 😀a\ufffd"
+	if out != want || errOut != "" {
+		t.Errorf("got\n%s\n%s\nwant\n%s", out, errOut, want)
+	}
+
+	rt := quickjs.New(quickjs.WithMemoryLimit(32 << 20))
+	defer rt.Close()
+	if err := stdlib.WebAPIs(rt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Eval(`const d = new TextDecoder(), b = new Uint8Array(1 << 20), all = []; for (let i = 0; i < 100; i++) all.push(d.decode(b))`); !errors.Is(err, quickjs.ErrMemoryLimit) {
+		t.Errorf("100 MB of decoded text under a limit of 32: %v, want %v", err, quickjs.ErrMemoryLimit)
+	}
+}
+
 // TestTextDecoderMaximalSubpart holds the decoder to the Encoding Standard's
 // UTF-8 decoder, whose answers Node gives: each maximal start of a character
 // that is not completed is one U+FFFD, the byte after E0, ED, F0 and F4 has a
