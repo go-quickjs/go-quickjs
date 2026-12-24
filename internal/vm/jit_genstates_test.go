@@ -12,7 +12,8 @@ import "testing"
 // laid once for each generator function, each with a state of its own, and
 // the code's array for the states' records had room for one: the calls laid
 // last had theirs cut, and Go went on with registers nothing had written,
-// or an older frame's.
+// or an older frame's. The generator that throws in its step leaves by the
+// step's own call, whose state is as long.
 func TestJITCallStatesPastGenerators(t *testing.T) {
 	t.Parallel()
 	const prelude = `
@@ -39,7 +40,25 @@ func TestJITCallStatesPastGenerators(t *testing.T) {
 			}
 			return ""
 		}
-		var steps = ["t += it.next().value; t += it.next().value;", "for (const v of it) t += v;"]
+		// The generators' own throws, in a step in the function's handler.
+		var boom = 0
+		function* t1(n) { yield n; if (boom) throw new RangeError("t"); yield 1 }
+		function* t2(n) { yield n * 2; if (boom) throw new RangeError("t"); yield 7 }
+		function* t3(n) { let a = n + 1; yield a; if (boom) throw new RangeError("t"); yield a * 2 }
+		var throwing = [t1, t2, t3]
+		// The turns are a script's own loop, whose code has the function
+		// called and not inlined.
+		function checkThrows(sites, step) {
+			for (let round = 0; round < 3; round++) {
+				const got = (0, eval)("{ const f = (function (it, k, a, b) { const x = a * 3 + 1, y = b + 'y', z = a - k; let t = " + round + ", c = 0; try { " + step +
+					" } catch (e) { c = 'E' } return x + '|' + y + '|' + z + '|' + c }); let bad = ''; for (let k = 0; k < 7000 && !bad; k++) {" +
+					"const a = k & 15, b = 'b' + (k & 7), on = k % 100 == 99, it = throwing[k % " + sites + "](k); boom = on; const got = f(it, k, a, b); boom = 0;" +
+					"const want = (a * 3 + 1) + '|' + b + 'y|' + (a - k) + '|' + (on ? 'E' : 0); if (got !== want) bad = 'turn ' + k + ': ' + got + ', want ' + want } bad }")
+				if (got) return "round " + round + ", " + got
+			}
+			return ""
+		}
+		var steps = ["t += it.next().value; t += it.next().value;", "for (const v of it) t += v;", "{ const [p, q] = it; t += p + q }"]
 		var leaves = [
 			["throw new RangeError('t')", "try { c = callee$(k, on) } catch (e) { c = e.name }", (k, on) => on ? "RangeError" : 3 * k],
 			["G$ = k", "c = callee$(k, on) + (G$ > 1 ? 1 : 0)", (k) => 3 * k + (k >= 3099 ? 1 : 0)],
@@ -76,7 +95,10 @@ func TestJITCallStatesPastGenerators(t *testing.T) {
 			}
 			do(prelude)
 			for _, sites := range []string{"2", "3"} {
-				for i, step := range []string{"next", "for...of"} {
+				for i, step := range []string{"next", "for...of", "destructuring"} {
+					if got := do("checkThrows(" + sites + ", steps[" + string(rune('0'+i)) + "])").String().Go(); got != "" {
+						t.Errorf("%s of %s functions' generators, one of which throws: %s", step, sites, got)
+					}
 					for j, leave := range []string{"a throw", "a global's second value", "a prototype's new method"} {
 						is, js := string(rune('0'+i)), string(rune('0'+j))
 						if got := do("check(" + sites + ", steps[" + is + "], leaves[" + js + "][0], leaves[" + js + "][1], leaves[" + js + "][2])").String().Go(); got != "" {
