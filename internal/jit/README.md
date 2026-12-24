@@ -9726,7 +9726,9 @@ frame that context's top frame, whose Go frame is counted made while the
 call is under way and made only where Go reads one (`In`'s
 `InFramed`). It is not typed code, a native callee of a level the bridge
 entered that Go has not taken over, or a native callee's with a generator's resumption from it
-down to the run's, as its depth word says (`abi.DepthGens`). A level whose function makes
+down to the run's, as its depth word says (`abi.DepthGens`; a
+`quickjs_verify` build holds the bit to the kind of the level's function
+and its caller's word, `verifyGens`). A level whose function makes
 calls in tail position may call so too: a frame given to another
 function's code natively has that function's header, which `jitLevel`
 reads its closure from (docs/calls.md). A callee's runs count toward its compile as any call's do

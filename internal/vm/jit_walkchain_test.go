@@ -36,7 +36,7 @@ func (r *Runtime) jitRegChainCtx(root int) []jitChainLevel {
 // same order, each with the same context, window, operands' first and
 // code.
 func jitChainCheck(r *Runtime, root int, chain []jitChainLevel) error {
-	if jitViewlessForTest(r, root) {
+	if jitViewless(r, root) {
 		// A call of Go a native callee made from the run's context, with
 		// no view of any level (jitRegGoCallFromRun): the contexts name
 		// none of them, the records alone do, which the walk's check
@@ -141,23 +141,6 @@ function run(x) { var s = 0; for (var k = 0; k < 200; k++) for (var v of g(10, k
 	}
 }
 
-// jitGensWalkTop is the level jitRegGensIn is asked of: the one in context
-// idx of the run in context root, or, where the run's context holds a
-// native callee's words and Go has no view of it (jitViewlessForTest),
-// that callee.
-func jitGensWalkTop(r *Runtime, root, idx int) jitScanLevel {
-	s := r.jit
-	c := s.ssaCtxs[root]
-	if !jitViewlessForTest(r, root) {
-		c = s.ssaCtxs[idx]
-	}
-	l := jitScanLevel{region: uintptr(jitLevelOf(c).Stack()), window: uintptr(jitLevelOf(c).Locals())}
-	if id := c.CodeID(); id != 0 && id < uint64(len(s.regSelves)) {
-		l.e = s.regSelves[id]
-	}
-	return l
-}
-
 // jitGensWalked is what jitRegGensIn answers, found by the frame records:
 // whether a level from the one in context idx down to the last before the
 // run's own, of root, runs a generator's code, and the levels walked. ok is
@@ -194,49 +177,6 @@ func jitGensWalked(r *Runtime, root, idx int) (gens bool, levels int, ok bool) {
 	return false, levels, false
 }
 
-// jitGensCheck checks what jitRegGensIn answered, got, against the level
-// asked of and its caller alone, whatever the depth: a generator's code's
-// level, or one whose caller's word says a generator is among its levels.
-// The words of the levels below are checked where the whole walk is
-// (jitWalkCheckRunN).
-func jitGensCheck(r *Runtime, root, idx int, got bool) error {
-	rootWin, ok := r.jitRunWindow(root)
-	if !ok {
-		return nil
-	}
-	l := jitGensWalkTop(r, root, idx)
-	if l.window == rootWin || l.e == nil {
-		return nil
-	}
-	fn := l.e.key.Value()
-	if fn == nil {
-		return nil
-	}
-	want := fn.Generator
-	if !want {
-		at, in := r.jitScanRecordAt(l)
-		if !in {
-			return nil
-		}
-		w, ok := r.jitRegWalk(at)
-		if !ok {
-			return nil
-		}
-		if w.window != rootWin {
-			si, ok := r.jitStackIndex(w.stack)
-			if !ok {
-				return nil
-			}
-			p := jitStackHeaderAt(r, si, w.e.code.Frame(), abi.LevelDepth)
-			want = p != nil && *p&abi.DepthGens != 0
-		}
-	}
-	if got != want {
-		return fmt.Errorf("a generator's resumption among the levels between contexts %d and %d (%s): the depth word says %v, its code and its caller's word %v", root, idx, fn.Name, got, want)
-	}
-	return nil
-}
-
 // regLevelsInCtx is regLevelsIn by the contexts: each from root+1 to
 // idx-1.
 func (s *jitState) regLevelsInCtx(e *jitRegEntry, root, idx int) int {
@@ -256,7 +196,7 @@ func jitLevelsCheck(r *Runtime, what, root, idx int, e *jitRegEntry, got int) er
 	if what == jitLevelsGens {
 		return jitGensCheck(r, root, idx, got != 0)
 	}
-	if jitViewlessForTest(r, root) {
+	if jitViewless(r, root) {
 		// The contexts name none of the levels (jitChainCheck).
 		return nil
 	}
@@ -276,6 +216,18 @@ func init() {
 	})
 }
 
+// jitGensRefuses reports whether verifyGens refuses the level in context idx
+// of the run in context root a depth word whose generators' bit is gens.
+func jitGensRefuses(r *Runtime, root, idx int, gens bool) (refused bool) {
+	defer func() { refused = recover() != nil }()
+	var depth uint64
+	if gens {
+		depth = abi.DepthGens
+	}
+	r.verifyGens(root, idx, depth)
+	return
+}
+
 // TestJITRegLevelCountsMatchContexts holds the answers about the levels
 // between a run's and a level's -- whether a generator's resumption is
 // among them (jitRegGensIn, by the level's depth word), how many run a code
@@ -283,18 +235,22 @@ func init() {
 // generators resumed natively, and deep under a call of Go whose levels'
 // frames are put off while the cache looks at what it holds. Each count
 // must have been made past a run's own level; idle and while the
-// collector marks.
+// collector marks. A depth word with the generators' bit wrong is refused by
+// the verifier's check of it (verifyGens), set and clear.
 func TestJITRegLevelCountsMatchContexts(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	regBothMarking(t, func(t *testing.T) {
-		var made [2]int
+		var made, told [2]int
 		jitTestSwitch(t, func(jc *jitTestConfig) {
 			jc.levelsCheck = func(r *Runtime, what, root, idx int, e *jitRegEntry, got int) {
 				if err := jitLevelsCheck(r, what, root, idx, e, got); err != nil {
 					panic("vm: the frame records and the contexts count other levels: " + err.Error())
+				}
+				if what == jitLevelsGens && jitGensRefuses(r, root, idx, got == 0) {
+					told[got]++
 				}
 				if idx > root+1 {
 					made[what]++
@@ -325,15 +281,9 @@ var t = 0; for (var j = 0; j < 300; j++) t += q(12); t`)); err != nil {
 		if made[jitLevelsGens] == 0 {
 			t.Errorf("no count of generators' resumptions made past a run's level: %v", made)
 		}
+		if told[0] == 0 || told[1] == 0 {
+			t.Errorf("a depth word with its generators' bit wrong is refused %d times where the bit is clear, %d where it is set: want both", told[0], told[1])
+		}
 		t.Logf("counts made past a run's level: %v", made)
 	})
-}
-
-// jitViewlessForTest reports whether run root is in a call of Go a native
-// callee made from the run's context, with no view of any level
-// (jitRegGoCallFromRun): its context holds the callee's words, and no
-// view stands.
-func jitViewlessForTest(r *Runtime, root int) bool {
-	w, ok := r.jitRunWindow(root)
-	return ok && r.jitViewsTop(root) == root && uintptr(jitLevelOf(r.jit.ssaCtxs[root]).Locals()) != w
 }

@@ -3254,8 +3254,13 @@ func (r *Runtime) jitRegNestedEndPin(n *jitNestedCall, root int, pin bool) {
 // resumption (jitRegGenLevel), which has a frame of its next's below its
 // own and its registers, and so where its record lies, elsewhere than its
 // window: as the level's own depth word, depth, says (abi.DepthGens), which
-// native code made from its caller's, with no walk of the levels.
+// native code made from its caller's, with no walk of the levels. The
+// verifier's build holds the word to the kind of the level's function and
+// its caller's word (verifyGens).
 func (r *Runtime) jitRegGensIn(root, idx int, depth uint64) bool {
+	if verifyWindows {
+		r.verifyGens(root, idx, depth)
+	}
 	if r.jitTest.levelsCheck != nil {
 		r.jitRegGensTold(root, idx, depth)
 	}

@@ -91,7 +91,7 @@ func TestJITViewlessCalls(t *testing.T) {
 					}
 					// The walk's records-only check, the one guard on the
 					// levels while a call is made with no view, which the
-					// contexts' checks stand aside for (jitViewlessForTest):
+					// contexts' checks stand aside for (jitViewless):
 					// what it checked during such calls.
 					var mu sync.Mutex
 					var viewless jitWalkStats
@@ -102,7 +102,7 @@ func TestJITViewlessCalls(t *testing.T) {
 								panic("vm: the frame records and the contexts differ: " + err.Error())
 							}
 							for i := range r.jit.regRuns {
-								if r.jit.regRuns[i].f != nil && jitViewlessForTest(r, i) {
+								if r.jit.regRuns[i].f != nil && jitViewless(r, i) {
 									mu.Lock()
 									viewless.add(n)
 									mu.Unlock()
