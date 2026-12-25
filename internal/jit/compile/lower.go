@@ -126,7 +126,9 @@ type lowering struct {
 // parameters were given, or, where the code or a closure assigns them,
 // the parameters as they are (ir.Program's ArgumentParams). The object Go
 // makes at an exit there -- for a key past the arguments -- the
-// interpreter reads at the exits after it, its frame written.
+// interpreter reads at the exits after it, its frame written; a getter up
+// the object's chain is given it, and may keep it: the VM enters the code
+// no more with such a frame (jitArgumentsAliased).
 func argumentsOwn(fn *bytecode.Function) bool {
 	if rc := fn.RegCompiled(); rc != nil && rc.Leaf == bytecode.LeafForward || fn.ForwardsArguments && fn.MakesArguments {
 		// A forwarding function's -- f.apply(x, arguments), its object
@@ -135,7 +137,10 @@ func argumentsOwn(fn *bytecode.Function) bool {
 		// MakesArguments says) -- whose apply_arguments native code makes
 		// itself, a native call of f with the arguments its context holds
 		// (ir.Program's Forwards), as V8's CallForwardVarargs copies its
-		// caller's arguments: where it may (forwardsNatively). Its callers
+		// caller's arguments: where it may (forwardsNatively). Any other
+		// apply is the interpreter's, given the object; one that aliases
+		// parameters may be kept and written through, so the VM enters the
+		// code no more with its frame (jitArgumentsAliased). Its callers
 		// inline it where they know what it forwards to
 		// (LowerRegForwardWith). One that only reads its arguments by
 		// index, which the compiler marks so too, is its own.
@@ -144,7 +149,7 @@ func argumentsOwn(fn *bytecode.Function) bool {
 	if !fn.MappedArguments || fn.ParamCount == 0 {
 		return true
 	}
-	if fn.MakesArguments {
+	if fn.LetsArgumentsOut() {
 		// The object made and let out -- to a call, to a store through
 		// it, which writes the parameter it aliases -- while native code
 		// holds the parameters as values. The compiler records it of the

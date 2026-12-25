@@ -5836,7 +5836,23 @@ callee's, which has none of the VM's -- a stand-in of its closure, function
 object and receiver, its window at its context's `Base`, cleared only of
 what an earlier use left in it (`standIn`). Left to an exit: a
 mapped arguments object, which aliases the registers; a native callee's rest
-parameters and arguments, which its calls keep none of. A closure a
+parameters and arguments, which its calls keep none of. A frame whose mapped
+object has been given away -- a forwarder's, `f.apply(x, arguments)`, to an
+apply that is not the built-in, or a reader's, `arguments[k]`, to a getter on
+`Object.prototype`, either of which may keep it -- is the interpreter's from
+there on: a write through the object is to a parameter, which native code
+holds as a value, so no way from Go into the code takes such a frame
+(`jitArgumentsAliased`, asked by `jitDriveStepBegin` and `jitRegLoop`). The
+frame is marked where the object is made (`letArgumentsOut`, by
+`newArgumentsObject`). One made for the frame's own reads of `arguments[k]`
+alone (`newPrivateArguments`) keeps no frame from its code: the frame is
+marked before the first of them that is answered by more than the object's
+own plain element or nothing at all, up a chain of ordinary objects
+(`readArguments`), and before an apply is given it (`regApplyArgs`). Only an
+instruction of the frame itself makes the object or gives it away, and the
+code has left for the interpreter before it runs, so none of the frame's code
+is further up; the baseline tier's reads the frame again after each such
+instruction, which its handler runs. A closure a
 native callee makes that captures by value shares the callee's closed cells
 of its registers in place of copies of them: what it takes by value is
 never assigned once it is made. Where the code's captured registers are the frame's own slots,

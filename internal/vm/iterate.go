@@ -1097,7 +1097,88 @@ type argumentsData struct {
 //
 // The aliases are the ordinary captured-binding cells, so they keep working
 // after the call returns -- which they must, since the object can outlive it.
+//
+// Whoever is given a mapped object may keep it and write the parameters
+// through it, or read them: f is marked so (letArgumentsOut).
 func (r *Runtime) newArgumentsObject(f *frame) *Object {
+	o := r.newPrivateArguments(f)
+	f.letArgumentsOut(o)
+	return o
+}
+
+// argumentsOut is where the cell is open that marks a frame whose mapped
+// arguments object others than the frame's own reads may have
+// (letArgumentsOut). Nothing writes it.
+var argumentsOut Value
+
+// letArgumentsOut marks f, whose arguments object o is given away, where o
+// is mapped: f's parameters may be read and written through it from here
+// on, by whoever has it, so that native code, which holds them as values,
+// may not go on with the frame (jitArgumentsAliased). The mark is a cell,
+// the first of the frame's open ones: it lives as long as they do and goes
+// with them where a generator's frame is moved; the end of a scope, which
+// closes the cells open on the scope's registers and keeps the others in
+// their order, leaves it; closed with them, it is no mark. A function that
+// makes the object as a value of its own has no native code, and its frame
+// needs none.
+func (f *frame) letArgumentsOut(o *Object) {
+	if jitBuilt && o.flags&objMappedArguments != 0 && !f.cl.fn.LetsArgumentsOut() && !f.argumentsAreOut() {
+		ups := append(f.openUpvalues, &upvalue{slot: &argumentsOut})
+		ups[0], ups[len(ups)-1] = ups[len(ups)-1], ups[0]
+		f.openUpvalues = ups
+	}
+}
+
+// argumentsAreOut reports whether f is marked (letArgumentsOut).
+func (f *frame) argumentsAreOut() bool {
+	return len(f.openUpvalues) != 0 && f.openUpvalues[0].slot == &argumentsOut
+}
+
+// readArguments is arguments[key] of f, whose arguments object o no one
+// else has (newPrivateArguments) until a read is answered by more than the
+// object's own plain element or nothing at all: a getter up its chain, or
+// whatever else answers there, may be given it, so f is marked before the
+// read. What converts the key runs before, with no way to the object.
+func (r *Runtime) readArguments(f *frame, o *Object, key Value) (Value, error) {
+	if i := uint32(key.num); key.IsNumber() && float64(i) == key.num && uint(i) < uint(len(o.elemsOf())) && !isHole(o.elemsOf()[i]) ||
+		o.flags&objMappedArguments == 0 {
+		return r.getIndexed(Obj(o), key)
+	}
+	n, err := r.toPropertyName(key)
+	if err != nil {
+		return Undefined, err
+	}
+	k, ok := r.keyFor(o, n)
+	if !ok {
+		return Undefined, nil
+	}
+	if !argumentsLack(o, k) {
+		f.letArgumentsOut(o)
+	}
+	return r.getProp(o, k, Obj(o))
+}
+
+// argumentsLack reports whether neither o, an arguments object, nor
+// anything up its chain has k, all of the chain ordinary objects, which
+// nothing answers for.
+func argumentsLack(o *Object, k Atom) bool {
+	for p := o; p != nil; p = p.proto() {
+		if p != o && p.class != ClassObject || p.findOwn(k) >= 0 {
+			return false
+		}
+		if k.IsIndex() {
+			if _, ok := p.getElem(k.Index()); ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// newPrivateArguments is newArgumentsObject of an object f alone has, one
+// its reads of arguments[k] are made from (rsArgsIndex), until a getter
+// (readArguments) or an apply (regApplyArgs) is given it.
+func (r *Runtime) newPrivateArguments(f *frame) *Object {
 	// Its length, callee and Symbol.iterator are carried in the object's own
 	// allocation, rather than in a table grown as each is added, and so are
 	// its first few elements.

@@ -566,3 +566,11 @@ func (c Constant) String() string {
 	}
 	return "?"
 }
+
+// LetsArgumentsOut reports whether f makes a mapped arguments object as a
+// value of its own, to go anywhere: such a function is the interpreter's
+// alone. One that reads its arguments by index and counts them, or hands
+// them on to apply, makes one only where it must.
+func (f *Function) LetsArgumentsOut() bool {
+	return f.MappedArguments && f.ParamCount != 0 && f.MakesArguments && !f.ForwardsArguments
+}

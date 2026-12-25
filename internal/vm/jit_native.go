@@ -170,6 +170,10 @@ type jitRegEntry struct {
 	unentered  []int
 	osrAt      int
 	osrUrgency uint8
+	// mapsArgs marks the code of a function that may give a mapped object
+	// made of its arguments away: one with a parameter that reads
+	// arguments[k] (RArgsIndex) or hands them on (jitArgumentsAliased).
+	mapsArgs bool
 	// osrRaised is its function's osrWork (jitEntry's) at the urgency's
 	// last raise, which a check of the runtime's interrupt budget raises
 	// again only past a budget more of it (jitRegLoopCode).
@@ -1251,7 +1255,11 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	e.unentered = slices.Clone(f.Unentered)
 	var ownedBuf [8]uint16
 	owned := ownedBuf[:0]
+	mapped := c.fn.MappedArguments && c.fn.ParamCount != 0
 	for _, w := range c.rc.Code {
+		if w.Op() == bytecode.RApplyArgs || w.Op() == bytecode.RArgsIndex {
+			e.mapsArgs = mapped
+		}
 		if reg, ok := regOwnedDest(w); ok && !slices.Contains(owned, uint16(reg)) {
 			owned = append(owned, uint16(reg))
 		}
@@ -1284,7 +1292,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
 	e.rc, e.at, e.returns, e.loopMean, e.callsNative, e.loopCalls = x.rc, x.at, x.returns, x.loopMean, x.callsNative, x.loopCalls
 	e.inlineWork = x.inlineWork
-	e.unresumed, e.unentered, e.kinds, e.peeled = x.unresumed, x.unentered, x.kinds, x.peeled
+	e.unresumed, e.unentered, e.kinds, e.peeled, e.mapsArgs = x.unresumed, x.unentered, x.kinds, x.peeled, x.mapsArgs
 	e.unfedGuards, e.owned = x.unfedGuards, x.owned
 }
 
@@ -2828,6 +2836,14 @@ func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err err
 // neither says d holds where it goes on and the step is to be begun again.
 func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done bool, err error, end, enter bool) {
 	ipc = 0
+	if d.resume == 0 && jitArgumentsAliased(d.e, d.f) {
+		if r.jit.reporting {
+			r.jit.regEndWhy = "arguments object made"
+		}
+		pc := r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
+		r.jit.regUnhold(d.held)
+		return 0, pc, Undefined, false, nil, true, false
+	}
 	// gone: Go goes on inside a loop d's code peeled, after a call of Go
 	// that left only for a compile due (jitGoPending's due). An entry
 	// there, learned, would leave the loop unpeeled in every compile after
@@ -3052,6 +3068,21 @@ func (r *Runtime) jitRegThisBound(f *frame, wb int) bool {
 	return true
 }
 
+// jitArgumentsAliased reports whether a mapped arguments object of f's has
+// been given away (letArgumentsOut): the interpreter alone runs such a frame
+// from there on. A function that forwards its arguments, or reads them by
+// index, has code (compile's argumentsOwn) though an apply that is not the
+// built-in, or a getter on Object.prototype, is given the object, and may
+// keep it: a write through it is to the parameter it aliases, in the frame,
+// and native code holds the parameters as values. Every way into the code
+// from Go but the return to a native call it made asks (jitDriveStepBegin);
+// such a call was made with the object not given away, its code entered so,
+// and code gives none away itself. e, the frame's code, says whether its
+// function can: another's frames are asked nothing more.
+func jitArgumentsAliased(e *jitRegEntry, f *frame) bool {
+	return e.mapsArgs && f.argumentsAreOut()
+}
+
 // jitRegLeaveTo leaves f, whose run of e's code left it, to the interpreter
 // at register pc rpc, and returns rpc. Valid code the frame goes on in at
 // the next back edge of the interpreter's, whose check is made due at once
@@ -3079,7 +3110,8 @@ func (r *Runtime) jitRegLeaveTo(f *frame, c *regCode, e *jitRegEntry, rpc int, o
 		life.ssaStats.ended++
 	}
 	if cc := f.cl.closureCode; !e.invalid && cc != nil && cc.jitReg != nil && cc.jitReg.code != nil && !cc.jitReg.invalid &&
-		(len(cc.jitReg.loops) != 0 || len(cc.jitReg.unentered) != 0) && !jitRunSlow(cc.jitReg.life, osr) && !regEndsFrame(f.cl.reg, rpc) {
+		(len(cc.jitReg.loops) != 0 || len(cc.jitReg.unentered) != 0) && !jitRunSlow(cc.jitReg.life, osr) && !regEndsFrame(f.cl.reg, rpc) &&
+		!jitArgumentsAliased(cc.jitReg, f) {
 		// Code with a loop to go on at -- an entry it has, or none
 		// (unentered), whose frames go on in the code kept for them
 		// (jitRegLoopCode). One with no loop, the frame's

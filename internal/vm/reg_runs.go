@@ -638,9 +638,10 @@ func (r *Runtime) regApplyArgs(f *frame, target, apply, this Value, slot *Value)
 	if !apply.IsObject() || apply.Object() != r.applyFn {
 		o := *slot
 		if !o.IsObject() {
-			o = Obj(r.newArgumentsObject(f))
+			o = Obj(r.newPrivateArguments(f))
 			*slot = o
 		}
+		f.letArgumentsOut(o.Object())
 		return r.call(apply, target, []Value{this, o})
 	}
 	if jitBuilt && target.IsObject() && r.jitBLTierOn() {

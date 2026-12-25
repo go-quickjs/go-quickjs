@@ -2555,7 +2555,7 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		// calls.
 		r.jitRegRetrySlow(e)
 	}
-	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) {
+	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || jitArgumentsAliased(e, f) {
 		return target
 	}
 	r.jitLoopShared = shared

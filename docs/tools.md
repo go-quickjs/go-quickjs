@@ -739,9 +739,9 @@ tests check the walk against the contexts, code against what it depends on
 after each call, and the cached codes' entry words at every look: CI's JIT
 stress jobs set the first two, on Linux all three.
 `QUICKJS_TEST_FAST_CLOCKS=1` runs fast the clocks a test lets run.
-`QJS_ESCAPE_FIRST` and `QJS_ESCAPE_PROGRAMS` choose
-`TestJITEscapeRandom`'s programs, `QJS_STRFUZZ` the random string
-programs'.
+`QJS_ESCAPE_FIRST` and `QJS_ESCAPE_PROGRAMS` choose the programs of
+`TestJITEscapeRandom` and of the other tests that generate theirs from a
+seed, `QJS_STRFUZZ` the random string programs'.
 
 **The process's modes, which tests ask about.** `QJS_JIT_STRESS`
 (above); `WASM_JIT`, how the WebAssembly engine compiles
@@ -770,6 +770,7 @@ the spec scripts to run.
 **Set by a test for its own children.** `CPUSET_PINNED_CHILD`,
 `GO_QUICKJS_HEARTBEAT`, `QJS_TEST_CACHE_NUM_CHILD`,
 `QJS_TEST_CACHE_NUM_NATIVE`, `QJS_TEST_GENLEVEL_CHILD`,
+`QJS_TEST_KEPT_ARGS_CHILD`,
 `QJS_TEST_NATIVE_CLOBBER_CHILD`, `QJS_TEST_REHOME_CLOBBER_CHILD`,
 `QUICKJS_STOREREF_CHILD`, `QUICKJS_WASM_COST_SIZE` and
 `QUICKJS_WASM_GCCHECK_CHILD`.

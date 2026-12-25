@@ -216,6 +216,24 @@ func (g *escapeGen) statement() {
 	}
 }
 
+// escapeSeedsForTest is the first seed of a test of generated programs and
+// how many it runs: QJS_ESCAPE_FIRST's and QJS_ESCAPE_PROGRAMS's, or 1 and
+// programs. Under checkptr, CI's native boundary, whose budget the
+// programs' compiles would take, a few say what its checks can say.
+func escapeSeedsForTest(programs uint64) (first, n uint64) {
+	first, n = 1, programs
+	if !allocsOrdinary() {
+		n = 10
+	}
+	if s := os.Getenv("QJS_ESCAPE_FIRST"); s != "" {
+		first, _ = strconv.ParseUint(s, 10, 64)
+	}
+	if s := os.Getenv("QJS_ESCAPE_PROGRAMS"); s != "" {
+		n, _ = strconv.ParseUint(s, 10, 64)
+	}
+	return first, n
+}
+
 // Generated programs, each compiled under every setting of the boundary's
 // stress: objects merged, carried, held by others, made late, and made by
 // Go at an exit, every answer the interpreter's. QJS_ESCAPE_PROGRAMS says
@@ -225,18 +243,7 @@ func TestJITEscapeRandom(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	first, programs := uint64(1), uint64(60)
-	if !allocsOrdinary() {
-		// Under checkptr, CI's native boundary, whose budget the programs'
-		// compiles would take: a few say what its checks can say.
-		programs = 10
-	}
-	if s := os.Getenv("QJS_ESCAPE_FIRST"); s != "" {
-		first, _ = strconv.ParseUint(s, 10, 64)
-	}
-	if s := os.Getenv("QJS_ESCAPE_PROGRAMS"); s != "" {
-		programs, _ = strconv.ParseUint(s, 10, 64)
-	}
+	first, programs := escapeSeedsForTest(60)
 	rounds := escapeRandomRounds()
 	var mu sync.Mutex
 	virtuals, materialized, learned := 0, uint64(0), uint64(0)
