@@ -15316,6 +15316,19 @@ func (c *compiler) scanTable(v *ssa.Value, guard guardTo, found, mega amd64.Labe
 	c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassObject), false)
 	if v.Op == ssa.OpPropWrite {
 		guard.jump(amd64.CondNE)
+		if n := addsUnder(v); n != 0 && c.enc.Mega && v.Megamorphic() {
+			// An addition, by its receiver's few properties: the
+			// megamorphic cache's first, since the receiver's keys,
+			// searched, have none of the name.
+			table := c.a.NewLabel()
+			c.a.LoadU32(scratchB, p, c.enc.ObjectPropsLen)
+			c.a.OpImm(amd64.Cmp, scratchB, n, false)
+			c.a.Jcc(amd64.CondAE, table)
+			c.megaLook(v)
+			c.a.Jcc(amd64.CondNE, found)
+			c.a.Bind(table)
+			p = c.gpr(v.Args[0], scratchA)
+		}
 	} else {
 		object := c.a.NewLabel()
 		c.a.Jcc(amd64.CondE, object)
@@ -15398,6 +15411,14 @@ func (c *compiler) scanTable(v *ssa.Value, guard guardTo, found, mega amd64.Labe
 // scratchA, or fails: Go fills the entry at the exit. A probe of its own
 // at every site, unrolled, had been a few hundred bytes of each read's.
 func (c *compiler) mega(v *ssa.Value, guard guardTo, found amd64.Label) {
+	c.megaLook(v)
+	guard.jump(amd64.CondE)
+	c.a.Jmp(found)
+}
+
+// megaLook is mega's probe: the address of the value in scratchA, or 0, which
+// the flags say.
+func (c *compiler) megaLook(v *ssa.Value) {
 	write := b2i(v.Op == ssa.OpPropWrite)
 	if !c.probeUsed[write] {
 		c.probe[write], c.probeUsed[write] = c.a.NewLabel(), true
@@ -15414,8 +15435,6 @@ func (c *compiler) mega(v *ssa.Value, guard guardTo, found amd64.Label) {
 	c.a.Jmp(c.probe[write])
 	c.a.Bind(back)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
-	guard.jump(amd64.CondE)
-	c.a.Jmp(found)
 }
 
 // megaProbe is the probe of the megamorphic cache a function's sites share

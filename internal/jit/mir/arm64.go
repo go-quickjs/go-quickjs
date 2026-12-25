@@ -5157,6 +5157,14 @@ func (c *a64Compiler) arrowThis(t *ssa.CallSite, next arm64.Label) {
 // mega is amd64's: v's property looked up by the probe the code's sites
 // share (megaProbe), its value's address in A, or a failure.
 func (c *a64Compiler) mega(v *ssa.Value, guard a64Guard, found arm64.Label) {
+	c.megaLook(v)
+	guard.jump(arm64.EQ)
+	c.a.B(found)
+}
+
+// megaLook is mega's probe: the address of the value in A, or 0, which
+// the flags say.
+func (c *a64Compiler) megaLook(v *ssa.Value) {
 	write := b2i(v.Op == ssa.OpPropWrite)
 	if !c.probeUsed[write] {
 		c.probe[write], c.probeUsed[write] = c.a.NewLabel(), true
@@ -5175,8 +5183,6 @@ func (c *a64Compiler) mega(v *ssa.Value, guard a64Guard, found arm64.Label) {
 	c.a.B(c.probe[write])
 	c.a.Bind(back)
 	c.a.CmpImm(a64A, 0, true)
-	guard.jump(arm64.EQ)
-	c.a.B(found)
 }
 
 // megaProbe is amd64's: the probe a function's sites share, the receiver in
@@ -5933,6 +5939,17 @@ func (c *a64Compiler) scanTable(v *ssa.Value, guard a64Guard, found, mega arm64.
 	c.a.CmpImm(a64B, int64(c.enc.ClassObject), false)
 	if v.Op == ssa.OpPropWrite {
 		guard.jump(arm64.NE)
+		if n := addsUnder(v); n != 0 && c.enc.Mega && v.Megamorphic() {
+			// As amd64's: likely an addition, the megamorphic cache's.
+			table := c.a.NewLabel()
+			c.a.LoadU32(a64B, p, c.enc.ObjectPropsLen)
+			c.a.CmpImm(a64B, int64(n), false)
+			c.a.BCond(arm64.HS, table)
+			c.megaLook(v)
+			c.a.BCond(arm64.NE, found)
+			c.a.Bind(table)
+			p = c.gpr(v.Args[0], a64A)
+		}
 	} else {
 		// As amd64's: a read searches a function's table too.
 		object := c.a.NewLabel()

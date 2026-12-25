@@ -1844,6 +1844,22 @@ func additionAgain(v *ssa.Value, i int) bool {
 	return slices.ContainsFunc(v.Adds()[i:], func(a *ssa.PropertyAdd) bool { return a.From == from })
 }
 
+// addsUnder is, for v, a write whose site has met only objects without
+// the property, the fewest properties one of them had once given it (of
+// the additions the site has learned): an object of fewer is likely
+// another to give it to. It is 0 for any other write: a site that has met
+// objects that had the property, too, is as likely to meet them again.
+func addsUnder(v *ssa.Value) int32 {
+	if v.Add() == nil || v.Const.Bits != 0 || len(v.Cases()) != 0 {
+		return 0
+	}
+	n := v.Add().Slot
+	for _, a := range v.Adds() {
+		n = min(n, a.Slot)
+	}
+	return n
+}
+
 func (c *core) insideShape(shape uintptr) {
 	c.insideCases[0]++
 	if !slices.Contains(c.inside, shape) {

@@ -230,3 +230,69 @@ func TestJITAdditionsToOneLayout(t *testing.T) {
 		t.Errorf("%d entries, want 30; %d guards failed, want 0", e.ssaStats.entries-stats.entries, e.ssaStats.guards-stats.guards)
 	}
 }
+
+// A write whose site has met more layouts than it is compiled for adds its
+// property to an object of a further one by the megamorphic cache's entry,
+// looked for before the object's own keys are searched. What the entry does
+// not name, or an object is no longer fit for, is made as the interpreter
+// makes it: a function or an array with the prototype of the others; an
+// object that has the property, writable, read-only or a setter's; one
+// closed to new properties; a setter put on a prototype and taken off; a
+// table with no room. The answers are Node's.
+func TestJITMegamorphicAdditionFirst(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	both := jitBothForTest(t, `
+		let set = 0, out
+		class Made {}
+		function put(o, v) { for (let i = 0; i < 2; i++) v += i; o.x = v; return o }
+		function made(k) { const o = new Made(); for (let j = 0; j < k; j++) o['a' + j] = j; return o }
+		function warm(n) { let s = 0; for (let i = 0; i < n; i++) for (let k = 11; k >= 0; k--) s += put(made(k), i).x; return s }
+		function times(n, make) { let o; for (let i = 0; i < n; i++) o = put(make(), 1); return o }
+		function show(o) {
+			const d = Object.getOwnPropertyDescriptor(o, 'x')
+			return Object.getOwnPropertyNames(o).join() + ' ' + (d && String(d.value) + d.writable + d.enumerable + d.configurable) + ' ' + set
+		}`)
+	for range 6 {
+		both.agree(t, `warm(300)`)
+	}
+	jitNativeForTest(t, both.jit, "warm")
+	fn, _ := both.jit.GetProp(Obj(both.jit.Global()), both.jit.Intern("put"))
+	o, err := both.jit.Run(compileForTest(t, `made(6)`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := both.jit.RegNativeCall(fn, []Value{o, Float(1)}, false); res.Skipped != "" {
+		t.Fatal(res.Skipped)
+	}
+	if site := regLearnSite(t, both.jit, "put", ir.PropertyWrite); site.Add == nil || site.Shape != 0 || len(site.Cases) != 0 || !site.Megamorphic || site.Add.Slot <= 7 {
+		t.Fatalf("the site has addition %+v, %d cases, megamorphic %v: want additions alone, to objects of more than 6 properties", site.Add, len(site.Cases), site.Megamorphic)
+	}
+	for _, s := range []struct{ src, want string }{
+		{`show(put(made(6), 1))`, "a0,a1,a2,a3,a4,a5,x 2truetruetrue 0"},
+		{`show(put(Object.setPrototypeOf(function () { 'use strict' }, Made.prototype), 1))`, "length,name,prototype,x 2truetruetrue 0"},
+		{`show(put(Object.setPrototypeOf([7], Made.prototype), 1))`, "0,length,x 2truetruetrue 0"},
+		{`show(put(put(made(6), 1), 5))`, "a0,a1,a2,a3,a4,a5,x 6truetruetrue 0"},
+		{`show(put(Object.defineProperty(made(6), 'x', { value: 9 }), 5))`, "a0,a1,a2,a3,a4,a5,x 9falsefalsefalse 0"},
+		{`show(put(Object.defineProperty(made(6), 'x', { set(v) { set += v } }), 5))`, "a0,a1,a2,a3,a4,a5,x undefinedundefinedfalsefalse 6"},
+		{`show(put(Object.preventExtensions(made(6)), 1))`, "a0,a1,a2,a3,a4,a5 undefined 6"},
+		{`(Object.defineProperty(Object.prototype, 'x', { set(v) { set += v }, configurable: true }), show(times(2000, () => made(6))))`, "a0,a1,a2,a3,a4,a5 undefined 4006"},
+		{`(delete Object.prototype.x, show(times(2000, () => made(6))))`, "a0,a1,a2,a3,a4,a5,x 2truetruetrue 4006"},
+		{`show(times(2000, () => Object.setPrototypeOf({ b0: 0, b1: 1, b2: 2, b3: 3 }, Made.prototype)))`, "b0,b1,b2,b3,x 2truetruetrue 4006"},
+		{`show(put(made(40), 1)).slice(-30)`, "7,a38,a39,x 2truetruetrue 4006"},
+		{`'' + warm(300)`, "541800"},
+	} {
+		both.script(t, "out = "+s.src)
+		for i, r := range []*Runtime{both.want, both.jit} {
+			v, err := r.Run(compileForTest(t, `out`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != s.want {
+				t.Errorf("JIT %v: %s: %s, want %s", i == 1, s.src, got, s.want)
+			}
+		}
+	}
+}

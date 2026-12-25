@@ -3322,8 +3322,12 @@ next shape (`abi.MegaEntry`'s `Next`), as the VM's appendTransition adds it
 collector marks. Go fills such an entry when it makes an addition along a
 shared transition for native code (the VM's `jitMegaFillAdd`): a loop
 adding `o.y` to objects `Object.create` makes of a prototype each call of
-its function makes anew, which had had Go make every addition. A
-megamorphic site's write that neither the receiver's own table nor the
+its function makes anew, which had had Go make every addition. A write
+whose site has met only objects without the property looks there before it
+searches the receiver's keys, where the receiver has fewer properties than
+any of them had once given it (`addsUnder`): a constructor's additions had
+each searched the keys added before it. A megamorphic site's write that
+neither the receiver's own table nor the
 megamorphic cache has -- an addition it has no entry for, a shape it never
 met -- is a call of Go (`ssa.GoCall`) on a branch the builder makes
 within the instruction (`splitOn`), the write true where it stored nothing,
