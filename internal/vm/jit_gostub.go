@@ -1110,6 +1110,11 @@ var jitNoFrameTest func(r *Runtime) bool
 // taking what the routine left of it (jitCompareFramed).
 var jitCmpUntakenTest func(r *Runtime)
 
+// jitUnframedTest, which the package's tests set and nothing else does, is
+// told of each comparison or operator Go finds no frame for, staged where the
+// routine had an operand's method's answer (jitCompareLeft).
+var jitUnframedTest func(r *Runtime, staged bool)
+
 // jitCompareFramed makes what the routine left of the comparison or the
 // operator ctx's call, st, is -- with an operand's method's answer in hand
 // (p), or none -- on the level's frame, as Go makes any call (jitGoCall),
@@ -1158,9 +1163,18 @@ func (r *Runtime) jitCompareFramed(ctx *abi.Context, st *abi.GoCallState, p jitC
 // operand whose conversion goes on (jitCmpApply), and the call's word --
 // no conversion the routine made is made again. The exit makes the rest,
 // once the frame is written or, for a call from an inlined callee, that
-// callee's is made (jitCompareRest).
+// callee's is made (jitCompareRest). JITStats counts them (Unframed).
 func (r *Runtime) jitCompareLeft(ctx *abi.Context, st *abi.GoCallState, p jitCmpResume) jitGoPending {
 	r.jit.wholeLeft++
+	staged := p.i >= 0
+	if staged {
+		r.jit.unframed[1]++
+	} else {
+		r.jit.unframed[0]++
+	}
+	if jitUnframedTest != nil {
+		jitUnframedTest(r, staged)
+	}
 	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), p)
 	left := jitGoPending{set: true, pc: int(st.PC), ctx: int(jitLevelOf(ctx).Index()), whole: true, rest: true,
 		next: int(st.Op), v: a, old: b, oldReg: after}

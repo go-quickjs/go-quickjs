@@ -97,17 +97,20 @@ func TestJITCompareLeftToItsExit(t *testing.T) {
 						t.Fatal(err)
 					}
 					asked, refused := 0, 0
-					jitNoFrames.Store(r, func() bool {
+					jitNoFrames.Store(r, &jitNoFrame{ask: func() bool {
 						if asked++; every || asked%2 == 0 {
 							refused++
 							return true
 						}
 						return false
-					})
+					}})
 					defer jitNoFrames.Delete(r)
 					v, err := r.Run(compileForTest(t, `go()`))
 					if err != nil {
 						t.Fatal(err)
+					}
+					if n := r.JITStats().Unframed; n[0]+n[1] != uint64(refused) {
+						t.Errorf("%d counted as found no frame, %d refused one", n[0]+n[1], refused)
 					}
 					return v.String().Go(), refused
 				}

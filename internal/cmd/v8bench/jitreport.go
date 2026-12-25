@@ -564,6 +564,8 @@ func (r runtimeOf) Report(name string) {
 	jitReport.newToGo = newToGo
 	fmt.Printf("  jit: parked %d times as the runtime returned to its host, %d functions' code, %d put back as it was\n",
 		st.Parkings-was.Parkings, st.Parked-was.Parked, st.Unparked-was.Unparked)
+	fmt.Printf("  jit: %d comparisons and operators left to Go found no frame, %d of them past an operand's method\n",
+		st.Unframed[0]-was.Unframed[0]+st.Unframed[1]-was.Unframed[1], st.Unframed[1]-was.Unframed[1])
 	// What the tree of object layouts did over the benchmark: an object
 	// given a layout of its own because the tree was full is a cliff
 	// every later object falls off too, which jitdiff flags.

@@ -197,6 +197,8 @@ func TestConformance(t *testing.T) {
 			st.jit.SSARecords += js.SSARecords
 		}
 		st.jit.Compiled += outcomes[i].jit.Compiled
+		st.jit.Unframed[0] += outcomes[i].jit.Unframed[0]
+		st.jit.Unframed[1] += outcomes[i].jit.Unframed[1]
 
 		switch res {
 		case resultSkip:
@@ -284,6 +286,7 @@ type areaStats struct {
 func reportJIT(t *testing.T, byArea map[string]*areaStats) {
 	areas := make([]string, 0, len(byArea))
 	var native, compiled, entries, guards, interpreted, records, baseline uint64
+	var unframed [2]uint64
 	for a, st := range byArea {
 		areas = append(areas, a)
 		native += uint64(st.native)
@@ -293,10 +296,13 @@ func reportJIT(t *testing.T, byArea map[string]*areaStats) {
 		interpreted += st.jit.Interpreted
 		records += st.jit.SSARecords
 		baseline += st.jit.Baseline
+		unframed[0] += st.jit.Unframed[0]
+		unframed[1] += st.jit.Unframed[1]
 	}
 	sort.Strings(areas)
 	t.Logf("native code ran in %d tests: %d programs compiled, %d entries, %d guard failures, %d finished in the interpreter, %d slots left to Go at exits",
 		native, compiled, entries, guards, interpreted, records)
+	t.Logf("%d comparisons and operators left to Go found no frame, %d of them past an operand's method", unframed[0]+unframed[1], unframed[1])
 	if *blFlag {
 		t.Logf("baseline code made for %d templates", baseline)
 	}

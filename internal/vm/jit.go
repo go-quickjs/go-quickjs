@@ -698,7 +698,7 @@ func (r *Runtime) JITStats() JITStats {
 		return JITStats{}
 	}
 	return JITStats{Compiled: s.compiled, Entries: s.entries, Guards: s.guards,
-		Hosts: s.hosts, Budgets: s.budgets, Interpreted: s.interpreted, InBaseline: s.inBaseline, SSAEntries: s.ssaEntries, SSARecords: s.ssaRecords,
+		Hosts: s.hosts, Budgets: s.budgets, Interpreted: s.interpreted, InBaseline: s.inBaseline, SSAEntries: s.ssaEntries, SSARecords: s.ssaRecords, Unframed: s.unframed,
 		Held: int64(s.held()), Budget: int64(r.jitBudget()), Evicted: s.evicted, Refused: s.refusedRoom,
 		Reoptimized: s.reoptimized, Inlined: s.inlined, InlinedCode: s.inlinedCode,
 		Pooled: jit.PooledWorkspaceBytes(), Retired: len(s.regRetired), RetiredHeld: int64(s.regRetiredBytes), RetiredMost: int64(s.regRetiredMost), Contexts: len(s.ssaCtxs), ContextsMost: s.ctxMost, ContextsShrunk: s.ctxShrunk,
@@ -2617,6 +2617,11 @@ type jitState struct {
 	// (jitTakePaused): a pause, as a poll is, the stretch and the native
 	// call it ended going on with the next. Last, as noEntryRefusals.
 	codePaused bool
+	// unframed counts the comparisons and operators their routine left to
+	// Go for which Go found no frame of the calling level's: [1] those
+	// with an operand's method's answer in hand, [0] the rest
+	// (jitCompareLeft).
+	unframed [2]uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

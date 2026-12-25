@@ -195,19 +195,38 @@ func conversionAnswers(t *testing.T, r *Runtime, setup, read string, cases []con
 	return strings.Split(run("answers.join('|')").String().Go(), "|"), left
 }
 
-// jitNoFrames has whether Go is to find no frame of the calling level's for
-// a comparison or an operator left to it, asked at each, by the runtime.
+// jitNoFrame says, asked at each comparison or operator left to Go, whether
+// Go is to find no frame of the calling level's for it, and has what it
+// answered last.
+type jitNoFrame struct {
+	ask     func() bool
+	refused bool
+}
+
+// jitNoFrames has the jitNoFrame of each runtime a test gave one.
 var jitNoFrames sync.Map
 
-// What makes a comparison or an operator left to Go takes what the routine
-// left of it: the package's tests panic where it does not.
+// Go finds the frame of every comparison and operator left to it but where a
+// test refuses it, and what makes one takes what the routine left of it: the
+// package's tests panic where either is not so.
 func init() {
-	jitNoFrameTest = func(r *Runtime) bool {
-		f, ok := jitNoFrames.Load(r)
-		return ok && f.(func() bool)()
-	}
 	jitCmpUntakenTest = func(r *Runtime) {
 		panic("vm: a comparison or an operator answered for with what its routine left of it not taken")
+	}
+	jitNoFrameTest = func(r *Runtime) bool {
+		x, ok := jitNoFrames.Load(r)
+		if !ok {
+			return false
+		}
+		f := x.(*jitNoFrame)
+		f.refused = f.ask()
+		return f.refused
+	}
+	jitUnframedTest = func(r *Runtime, staged bool) {
+		if x, ok := jitNoFrames.Load(r); ok && x.(*jitNoFrame).refused {
+			return
+		}
+		panic(fmt.Sprintf("vm: no frame found for a comparison or an operator native code left to Go, past an operand's method: %v", staged))
 	}
 }
 
@@ -284,7 +303,7 @@ func TestJITConversionsBreakCode(t *testing.T) {
 							}
 							var turned func()
 							if mode == "no frame" {
-								turned = func() { jitNoFrames.Store(r, func() bool { frameless.Add(1); return true }) }
+								turned = func() { jitNoFrames.Store(r, &jitNoFrame{ask: func() bool { frameless.Add(1); return true }}) }
 							}
 							got, left := conversionAnswers(t, r, br.setup, br.read, group, mode != "background" && mode != "own code", turned)
 							jitNoFrames.Delete(r)

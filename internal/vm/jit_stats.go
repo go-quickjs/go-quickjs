@@ -47,4 +47,9 @@ type JITStats struct {
 	// loop, went on natively at the loop's next back edge (jitRegLeaveTo,
 	// jitRegLoop), the rest of their invocation not the interpreter's.
 	WentOn uint64
+	// Unframed is how many comparisons and operators native code's routine
+	// left to Go found no frame of the calling level's to be made on, and
+	// were made at the call's exit: [0] with none of the operands' methods
+	// called, or their answers taken, [1] with one's answer in hand.
+	Unframed [2]uint64
 }
