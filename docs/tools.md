@@ -350,6 +350,15 @@ code.
   `-tags quickjs_jit` builds them with the JIT; `-k N` makes only the
   placements a `-k N` compare runs. It builds as the layout lock
   measures, with `CGO_ENABLED=0` and `-buildvcs=false`.
+  The pads are code and initialized data; they add nothing to the zeroed
+  data, where the Go runtime's hot variables are.
+- Both commands check the layout lock's anchors (`internal/vm/layoutlock.txt`)
+  by `go tool nm`, code modulo 4 KB and the Go runtime's variables modulo
+  64: `build` refuses a build with an anchor off its target, moved by the
+  placement's own pads and phase and no more, and `compare` also one that
+  lies elsewhere in one label than in the other, before it times anything.
+  Each such anchor is named with its distance. `-force` goes on. An anchor
+  apart at every placement would show as a difference at every placement.
 - `compare A B` runs two labels' placements in turn and reports each
   side's mean: of a benchmark under a second, its steady time a run, the
   warm-up runs left out; of a longer one, its one run. `-steady` runs a

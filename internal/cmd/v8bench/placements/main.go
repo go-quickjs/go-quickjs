@@ -125,6 +125,14 @@
 // process from a fresh copy of its build (-freshcopy), and a placement's
 // fastest round is the fastest of as many copies.
 //
+// Both commands check by nm that the layout lock's anchors, package vm's
+// hot code and the Go runtime's hot variables (internal/vm/layoutlock.txt),
+// are at their targets, moved by what the placement moves them by and no
+// more, and compare that they are at the same places in both labels'
+// builds, before it times anything. They refuse, naming each anchor and
+// how far off it is; -force goes on. An anchor that lies apart in the two
+// labels at every placement would show as a difference at every placement.
+//
 // Build both sides in the same directory, one after the other: the same
 // source built in another checkout has measured differently.
 //
@@ -333,6 +341,7 @@ func buildCmd(args []string) error {
 	out := fs.String("out", defaultOut(), "where the builds go")
 	tags := fs.String("tags", "", "build tags, as go build's -tags: quickjs_jit for the JIT (GOFLAGS' are taken too)")
 	fixed := fs.Bool("fixedbase", fixedbase.Default, "clear DYNAMICBASE and HIGH_ENTROPY_VA in the builds' PE headers, so that Windows loads each at its image base (windows/amd64)")
+	force := fs.Bool("force", false, "keep a build that has an anchor of the layout lock off its target")
 	fs.Parse(args)
 	if *label == "" {
 		return errors.New("-label is required")
@@ -342,6 +351,14 @@ func buildCmd(args []string) error {
 	}
 	if _, err := os.Stat("internal/vm/vm_call.go"); err != nil {
 		return fmt.Errorf("%w: run from the repository's root", err)
+	}
+	lockFile, err := os.ReadFile(lockPath)
+	if err != nil {
+		return err
+	}
+	locked, err := parseLock(lockFile)
+	if err != nil {
+		return err
 	}
 	for _, p := range pads {
 		if _, err := os.Stat(p); err == nil {
@@ -381,6 +398,21 @@ func buildCmd(args []string) error {
 		}
 		if !phasesMatch(got, n) {
 			return fmt.Errorf("placement %d: phases %v, want %v (pads %v)", n, phases(got), design(n), counts)
+		}
+		at, err := readLayout(exe)
+		if err != nil {
+			return err
+		}
+		note, err := checkLock(locked, at, exe, n)
+		if err != nil {
+			if !*force {
+				os.Remove(exe)
+				return err
+			}
+			fmt.Fprintln(os.Stderr, "placements: forced:", err)
+		}
+		if note != "" {
+			fmt.Println(note)
 		}
 		loads := ""
 		if *fixed {
@@ -477,17 +509,19 @@ func padFile(p, m, data int) []byte {
 	var b strings.Builder
 	b.WriteString("package vm\n\n")
 	if p == order[0] {
-		b.WriteString("var padSink int\n\n")
 		// The data's phase: the initialized data, which the zeroed data
-		// follows, data bytes more (dataPhase).
-		fmt.Fprintf(&b, "var padData = [%d]byte{1}\n\n", padDataBase+data)
+		// follows, data bytes more (dataPhase). The pads' functions read
+		// it and their init writes it, so that they need no zeroed
+		// variable: one of 8 bytes would move the Go runtime's hot
+		// variables after it by 0 to 32, as the alignment of those between
+		// takes it up or not, differently in two builds.
+		fmt.Fprintf(&b, "var padData = [%d]int{1}\n\n", (padDataBase+data)/8)
 		var all []string
 		for q := range nPads {
 			all = append(all, fmt.Sprintf("padFuncs%d[:]", q))
 		}
-		fmt.Fprintf(&b, "func init() {\n\tpadSink += int(padData[len(padData)-1])\n"+
-			"\tfor _, fs := range [][]func() int{%s} {\n"+
-			"\t\tfor _, f := range fs {\n\t\t\tif f != nil {\n\t\t\t\tpadSink += f()\n\t\t\t}\n\t\t}\n\t}\n}\n\n",
+		fmt.Fprintf(&b, "func init() {\n\tfor _, fs := range [][]func() int{%s} {\n"+
+			"\t\tfor _, f := range fs {\n\t\t\tif f != nil {\n\t\t\t\tpadData[0] += f()\n\t\t\t}\n\t\t}\n\t}\n}\n\n",
 			strings.Join(all, ", "))
 	}
 	if p == closurePad {
@@ -498,7 +532,7 @@ func padFile(p, m, data int) []byte {
 		// grown with them, and moved the assembly by more than 32*m.
 		lits := make([]string, m)
 		for i := range m {
-			lits[i] = fmt.Sprintf("func() int { return padSink*3 + %d }", i+1)
+			lits[i] = fmt.Sprintf("func() int { return padData[0]*3 + %d }", i+1)
 		}
 		fmt.Fprintf(&b, "var padFuncs%d = [%d]func() int{%s}\n", p, padSlots, strings.Join(lits, ", "))
 		return []byte(b.String())
@@ -508,7 +542,7 @@ func padFile(p, m, data int) []byte {
 		names[i] = fmt.Sprintf("padF%d_%d", p, i)
 		// A constant-return leaf occupies only 16 bytes on arm64. Loading a
 		// global and computing from it fills a 32-byte slot on both CPUs.
-		fmt.Fprintf(&b, "//go:noinline\nfunc %s() int { return padSink*3 + %d }\n\n", names[i], i+1)
+		fmt.Fprintf(&b, "//go:noinline\nfunc %s() int { return padData[0]*3 + %d }\n\n", names[i], i+1)
 	}
 	// An array of padSlots whatever m is, so that the pads' data is the
 	// same size in every placement and in both labels' builds and only
@@ -553,7 +587,7 @@ func compareCmd(args []string) error {
 	out := fs.String("out", defaultOut(), "where the builds are")
 	fresh := fs.Bool("freshcopy", fixedbase.Default, "run each process from a fresh copy of its build, so that its speed is not its file's (windows/amd64)")
 	micro := fs.Bool("micro", false, "run v8bench's micro mode, QuickJS's micro-benchmarks and ours, rather than a suite: -suite names tests by the start of their names, and -dir is not needed")
-	force := fs.Bool("force", false, "compare builds not made as the layout lock is measured (lockbuild): VCS-stamped, with cgo or another GOAMD64, put by hand where the builds go")
+	force := fs.Bool("force", false, "compare builds not made as the layout lock is measured (lockbuild): VCS-stamped, with cgo or another GOAMD64, put by hand where the builds go; and builds with an anchor of the layout lock off its target, or at different places in the two labels")
 	steadyAll := fs.Bool("steady", false, "run every benchmark again, a long one twice, and report each one's steady time a run and its one run, first+steady")
 	var reps repsTable
 	fs.Func("reps", "NAME=N[,NAME=N...]: run benchmark NAME again N times (0: its one run is its figure), rather than as many as its first run says; repeatable", reps.pin)
@@ -597,6 +631,9 @@ func compareCmd(args []string) error {
 				return err
 			}
 		}
+	}
+	if err := checkLabels(*out, labels, ns, *force); err != nil {
+		return err
 	}
 	// Whether the builds print their runs' times: both labels', or
 	// neither's figures are taken from them.
