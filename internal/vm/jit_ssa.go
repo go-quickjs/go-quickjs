@@ -7204,7 +7204,7 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 		if sh.charCodeAt != nil {
 			*(*Value)(unsafe.Pointer(&c.CharCodeAt)) = Obj(sh.charCodeAt)
 		}
-		c.StringProto, c.StringShape, c.CharCodeAtOffset = unsafe.Pointer(sh.strProto), uint64(uintptr(unsafe.Pointer(sh.strShape))), sh.ccOffset
+		c.StringProto, c.StringShape, c.CharCodeAtOffset = unsafe.Pointer(sh.strProto), unsafe.Pointer(sh.strShape), sh.ccOffset
 	}
 	for _, c := range s.ssaCtxs[idx:] {
 		share(c)

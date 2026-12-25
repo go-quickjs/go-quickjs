@@ -682,14 +682,15 @@ type Context struct {
 	// (ssa.OpStringChar) and String.fromCharCode (ssa.OpCodeChar) make, or
 	// nil. Go sets it as it makes the context; no one writes them.
 	CharStrings unsafe.Pointer
-	// StringProto is String.prototype, StringShape the address of the
-	// shape it had, which Go keeps alive, and CharCodeAtOffset where its
-	// charCodeAt's value is in its table, in bytes, when Go found the
-	// intrinsic there: native code reads the method where it is now, its
-	// shape checked, and compares it with CharCodeAt, so that a method
-	// replaced meanwhile -- by a call native code made -- is found.
-	StringProto                   unsafe.Pointer
-	StringShape, CharCodeAtOffset uint64
+	// StringProto is String.prototype, StringShape the shape it had, held
+	// so that no other is made at its address while a context has it, and
+	// CharCodeAtOffset where its charCodeAt's value is in its table, in
+	// bytes, when Go found the intrinsic there: native code reads the
+	// method where it is now, its shape checked, and compares it with
+	// CharCodeAt, so that a method replaced meanwhile -- by a call native
+	// code made -- is found.
+	StringProto, StringShape unsafe.Pointer
+	CharCodeAtOffset         uint64
 	// This is the receiver, laid out as a VM value, which Go sets before
 	// every entry of a function that reads it; uninitialized in a derived
 	// constructor before super() returns.

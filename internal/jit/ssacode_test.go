@@ -1329,7 +1329,7 @@ func nativeMismatch(c *compiled, pc int, slots []ir.Value, poll int, heap testHe
 		ctx.Global, ctx.LexNames = unsafe.Pointer(&nh.objects[4]), unsafe.Pointer(&nh.lexNames)
 		*(*testValue)(unsafe.Pointer(&ctx.CharCodeAt)) = nh.intrinsic
 		if nh.intrinsic.ref != nil {
-			ctx.StringProto, ctx.StringShape = unsafe.Pointer(&nh.strProto), uint64(uintptr(unsafe.Pointer(testStringShape)))
+			ctx.StringProto, ctx.StringShape = unsafe.Pointer(&nh.strProto), unsafe.Pointer(testStringShape)
 			ctx.CharCodeAtOffset = 0
 		}
 	}

@@ -55,13 +55,13 @@ func jitLetRealmsGo[_ any](s *jitState) {
 		}
 		c.RetValue, c.This, c.Instance, c.CharCodeAt = abi.Slot{}, abi.Slot{}, abi.Slot{}, abi.Slot{}
 		c.Global, c.GlobalLex, c.LexNames, c.StringMethods = nil, nil, nil, nil
-		c.StringProto, c.StringShape, c.CharCodeAtOffset = nil, 0, 0
+		c.StringProto, c.StringShape, c.CharCodeAtOffset = nil, nil, 0
 		c.ClearCallRecords(len(c.RecordRef))
 		c.RecordHigh = 0
 	}
 	if rt := s.rtCtx; rt != nil {
 		rt.Global, rt.GlobalLex, rt.LexNames, rt.StringMethods = nil, nil, nil, nil
-		rt.StringProto, rt.StringShape, rt.CharCodeAtOffset, rt.CharCodeAt = nil, 0, 0, abi.Slot{}
+		rt.StringProto, rt.StringShape, rt.CharCodeAtOffset, rt.CharCodeAt = nil, nil, 0, abi.Slot{}
 	}
 }
 
