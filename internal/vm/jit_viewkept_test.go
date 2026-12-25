@@ -155,6 +155,10 @@ func jitAnswerUnderAView(t *testing.T, src, how string, stress bool, level strin
 		jitTestSwitch(t, func(jc *jitTestConfig) {
 			jc.noInline = func(fn *bytecode.Function) bool { return true }
 		})
+		if how == "left" || how == "twice" {
+			jitViewsLeft.Store(r, func(*abi.Context) {})
+			defer jitViewsLeft.Delete(r)
+		}
 		if jit {
 			r.jitBackground = jitOnSpot
 			if stress {

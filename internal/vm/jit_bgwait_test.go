@@ -107,8 +107,9 @@ func TestJITBackgroundInstallNotHeldByNamedCalls(t *testing.T) {
 		}
 		probed = true
 		s := r.jit
-		// The check, in sumP's call of Go: its level the top's view.
-		named = r.jitRegCodeNamed(r.jitTopView(s.ssaCtxs[0])) == e
+		// The check, in sumP's call of Go: its level the top's view, ended
+		// before the call goes on.
+		jitInViewForTest(r, s.ssaCtxs[0], func(v *abi.Context) { named = r.jitRegCodeNamed(v) == e })
 		reoptimized = s.reoptimized
 		r.jitStress.checks = 1
 		r.jitDrain()

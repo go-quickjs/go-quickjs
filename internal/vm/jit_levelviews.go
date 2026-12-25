@@ -806,6 +806,12 @@ func jitViewRunCtx(v *abi.Context) *abi.Context {
 	return nil
 }
 
+// jitViewLeftTest, which the package's tests set and nothing else does, is
+// called where a call of Go native code made in run's context ends with a
+// view of one of the run's levels standing (jitViewBackRun), before the view
+// is ended.
+var jitViewLeftTest func(r *Runtime, run *abi.Context)
+
 // jitViewBackRun ends a view of run's levels that stands as a call of Go
 // native code made with none ends (jitStubCall, jitHostCall): what makes one
 // for the call ends it itself (jitGoCall, jitCompareResumed), so that one
@@ -826,6 +832,9 @@ func (r *Runtime) jitViewBackRun(run *abi.Context) {
 	}
 	if idx < len(r.jit.ssaCtxs) && r.jit.ssaCtxs[idx] == run {
 		if k := r.jitViewsTop(idx); k > idx {
+			if jitViewLeftTest != nil {
+				jitViewLeftTest(r, run)
+			}
 			v := jitLevelOf(r.jit.ssaCtxs[k])
 			jitLevelOf(run).SetLocals(v.Locals())
 			jitOperandsTo(run, v.Stack())
