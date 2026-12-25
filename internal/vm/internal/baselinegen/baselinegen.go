@@ -63,6 +63,7 @@ func Read(goarch string, tags []string) (*Routines, error) {
 		all = append(all, "quickjs_blgen_"+goarch)
 	}
 	cmd := exec.Command(gotool, "run", "-tags", strings.Join(all, ","), helper)
+	cmd.Env = append(os.Environ(), "GOARCH="+runtime.GOARCH) // this program's, whatever the go command's own is
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

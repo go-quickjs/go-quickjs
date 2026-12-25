@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -26,6 +28,7 @@ func ReadLayout(tags []string) (*Layout, error) {
 	}
 	all := append([]string{"quickjs_nativelayout"}, tags...)
 	cmd := exec.Command(gotool, "run", "-tags", strings.Join(all, ","), layoutHelper)
+	cmd.Env = append(os.Environ(), "GOARCH="+runtime.GOARCH) // this program's, whatever the go command's own is
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
