@@ -53,21 +53,21 @@ func (g *nativeGen) sharedMix(idx, s, key, tmp Reg) {
 func (g *nativeGen) megaReadSlot() {
 	a := g.a
 	miss, indexed := a.NewLabel(), a.NewLabel()
-	name := miss
-	if g.s == nil {
-		// The name of a function first, at a site that reads them
-		// (ownName); a stencil leaves it to the handler.
-		name = a.NewLabel()
-	}
-	g.megaMiss = name
-	g.noteMegaEntry(name)
+	g.megaMiss = miss
+	g.noteMegaEntry(miss)
 	g.readSlot()
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
-	if name != miss {
-		g.final = append(g.final, func() { g.ownName(name, miss, ret) })
+	name := g.exit
+	if g.s == nil {
+		// A function's name last, of an object megaRead has found to be
+		// no ordinary one (ownName): a read of an ordinary object that
+		// megaRead answers asks nothing for it. A stencil leaves it to
+		// the handler.
+		name = a.NewLabel()
+		g.final = append(g.final, func() { g.ownName(name, ret) })
 	}
-	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed) })
+	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed, name) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaReadIndexed(indexed, ret) })
 }
 
@@ -101,8 +101,12 @@ func (g *nativeGen) noteMegaEntry(l Label) {
 // entries for the object's shape and the key, the entry's holder found as
 // its holder method finds it, or, where it has none, by the object's own
 // table, back at ret with the value's address in RCX, as readSlot leaves
-// it. Anything else exits. R8, R9, RDX and RSI are its scratch.
-func (g *nativeGen) megaRead(miss, ret, indexed Label) {
+// it. An object that is no ordinary one, or has no layout, and that the
+// cache has no entry for goes to name (ownName), RSI and RAX as they were:
+// the cache has none for a function's name while the function answers it
+// itself (vm's synthesizes). Anything else exits. R8, R9, RDX and RSI are
+// its scratch.
+func (g *nativeGen) megaRead(miss, ret, indexed, name Label) {
 	a := g.a
 	found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	own := a.NewLabel()
@@ -121,7 +125,7 @@ func (g *nativeGen) megaRead(miss, ret, indexed Label) {
 	a.Jcc(CondNE, g.exit)
 	a.Load(R8, RSI, off("Object.shape"))
 	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, g.exit)
+	a.Jcc(CondE, name)
 	g.sharedMix(R9, R8, RDX, RCX)
 	a.ShiftImm(Shr, R9, 64-sharedCacheBits, true)
 	a.OpImm(And, R9, -2, true)
@@ -188,8 +192,10 @@ func (g *nativeGen) megaRead(miss, ret, indexed Label) {
 	// property, of an ordinary object's table of no index, found by its
 	// keys as plainOwnAt finds it -- a site's own reads, which the shared
 	// cache never holds (vm's ownScan answers them first).
-	g.props().Own(own, indexed, func() { a.Jmp(ret) })
-	g.dictRead(dict, own, ret)
+	e := g.props()
+	e.Fail = name
+	e.Own(own, indexed, func() { a.Jmp(ret) })
+	g.dictRead(dict, own, ret, name)
 }
 
 // dictRead is megaRead's read at a site that has not given up, whose entry
@@ -199,13 +205,16 @@ func (g *nativeGen) megaRead(miss, ret, indexed Label) {
 // where the entry names prototypes, the object having no property of the
 // key, the property the entry found on them, each of its shape. The site
 // in RCX, the object in RSI and the instruction in RAX; back at ret with
-// the value's address in RCX. Anything else exits, Go's dictRead then
-// answering as before. R8, R9 and RDX are its scratch.
-func (g *nativeGen) dictRead(dict, own, ret Label) {
+// the value's address in RCX. A site with no such entry, and an object that
+// is no dictionary, go to name (megaRead). Anything else exits, Go's
+// dictRead then answering as before. R8, R9 and RDX are its scratch.
+func (g *nativeGen) dictRead(dict, own, ret, name Label) {
 	a := g.a
 	e := g.props()
 	a.Bind(dict)
+	e.Fail = name
 	e.DictObject(RCX)
+	e.Fail = g.exit
 	g.siteKey(RDX)
 	a.Load(R9, RCX, off("propCache.p1"))
 	a.Op(Test, R9, R9, true)

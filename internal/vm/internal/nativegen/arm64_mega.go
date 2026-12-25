@@ -41,13 +41,13 @@ func (g *armGen) megaReadSlot() {
 	a := g.a
 	miss, indexed := a.NewLabel(), a.NewLabel()
 	name := a.NewLabel()
-	g.megaMiss = name
-	g.noteMegaEntry(name)
+	g.megaMiss = miss
+	g.noteMegaEntry(miss)
 	g.readSlot()
 	ret := g.megaRet
 	g.megaMiss, g.megaRet = 0, 0
-	g.final = append(g.final, func() { g.ownName(name, miss, ret) })
-	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed) })
+	g.final = append(g.final, func() { g.ownName(name, ret) })
+	g.mega = append(g.mega, func() { g.megaRead(miss, ret, indexed, name) })
 	g.megaIdx = append(g.megaIdx, func() { g.megaReadIndexed(indexed, ret) })
 }
 
@@ -69,9 +69,10 @@ func (g *armGen) noteMegaEntry(l Label) {
 
 // megaRead is amd64's: get_prop's miss at a site that has given up, the
 // object in rS, answered by the realm's shared cache or the object's own
-// table, back at ret with the value's address in rC; anything else exits. rW keeps the instruction;
-// r8, r9, rD, rT and rK are its scratch.
-func (g *armGen) megaRead(miss, ret, indexed Label) {
+// table, back at ret with the value's address in rC; an object that is no
+// ordinary one goes to name, and anything else exits. rW keeps the
+// instruction; r8, r9, rD, rT and rK are its scratch.
+func (g *armGen) megaRead(miss, ret, indexed, name Label) {
 	a := g.a
 	found, nocell, p1, have := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	own := a.NewLabel()
@@ -86,7 +87,7 @@ func (g *armGen) megaRead(miss, ret, indexed Label) {
 	a.ShiftImm(Lsr, r9, rD, 31, false)
 	a.Cbnz(r9, g.exit, false)
 	a.Load(r8, rS, off("Object.shape"))
-	a.Cbz(r8, g.exit, true)
+	a.Cbz(r8, name, true)
 	g.sharedMix(r9, r8, rD, rK)
 	a.ShiftImm(Lsr, r9, r9, 64-sharedCacheBits, true)
 	a.AndImm(r9, r9, ^uint64(1), true)
@@ -145,8 +146,10 @@ func (g *armGen) megaRead(miss, ret, indexed Label) {
 	a.B(ret)
 	// As amd64's: none for the shape and the key, the object's own plain
 	// data property of a table of no index.
-	g.props().Own(own, indexed, func() { a.B(ret) })
-	g.dictRead(dict, own, ret)
+	e := g.props()
+	e.Fail = name
+	e.Own(own, indexed, func() { a.B(ret) })
+	g.dictRead(dict, own, ret, name)
 }
 
 // dictRead is amd64's: megaRead's read at a site that has not given up,
@@ -154,13 +157,16 @@ func (g *armGen) megaRead(miss, ret, indexed Label) {
 // dictRead makes it -- its own plain data property (own's scan), or the
 // property the entry found on its prototypes, the object having none of
 // the key. The site in rC, the object in rS, the instruction in rW; back at
-// ret with the value's address in rC. r8, r9, rD, rT and rK are its
+// ret with the value's address in rC. A site with no such entry, and an
+// object that is no dictionary, go to name. r8, r9, rD, rT and rK are its
 // scratch.
-func (g *armGen) dictRead(dict, own, ret Label) {
+func (g *armGen) dictRead(dict, own, ret, name Label) {
 	a := g.a
 	e := g.props()
 	a.Bind(dict)
+	e.Fail = name
 	e.DictObject(rC)
+	e.Fail = g.exit
 	g.siteKey(rD)
 	a.Load(r9, rC, off("propCache.p1"))
 	a.Cbz(r9, own, true)

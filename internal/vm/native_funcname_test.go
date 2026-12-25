@@ -58,3 +58,34 @@ func funcNameExits(t *testing.T, cfg Config, warmed func(r *Runtime, fn string))
 		}
 	}
 }
+
+// TestMegamorphicNameExits reads names at a site that has given up: neither a
+// function's that it answers itself nor an object's own exits to Go.
+func TestMegamorphicNameExits(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector.
+	if r := newTestRuntime(t, nativeConfig(true)); !r.runNative {
+		t.Skip("no native handlers in this build")
+	}
+	nativeCounting(t)
+	const n = 2000
+	for _, src := range []string{`f`, `own`, `i & 1 ? f : own`, `i & 1 ? g : many[i % 40]`} {
+		r := newTestRuntime(t, nativeConfig(true))
+		if _, err := r.Run(compileForTest(t, funcNameMega+`function run(n) { var x; for (var i = 0; i < n; i++) x = gn(`+src+`); return x }`)); err != nil {
+			t.Fatal(err)
+		}
+		run := compileForTest(t, fmt.Sprintf("run(%d)", n))
+		for range 3 {
+			if _, err := r.Run(run); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := nativeExitOps(t)
+		if _, err := r.Run(run); err != nil {
+			t.Fatal(err)
+		}
+		if got := nativeExitOps(t)[bytecode.RGetProp] - before[bytecode.RGetProp]; got != 0 {
+			t.Errorf("%s: %d exits to Go in %d reads", src, got, n)
+		}
+	}
+}

@@ -4,15 +4,15 @@ import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 
 // ownName is amd64's: the object in rS, back at ret with the name's address in
 // rC. r8 and r9 are its scratch.
-func (g *armGen) ownName(name, other, ret Label) {
+func (g *armGen) ownName(name, ret Label) {
 	a := g.a
 	a.Bind(name)
 	g.site(rC)
 	a.LoadU16(r8, rC, off("propCache.instanceProto"))
 	a.MovImm(r9, uint64(siteOwnNames))
 	a.Cmp(r8, r9, false)
-	a.BCond(NE, other)
-	g.ownPropsFunc(r9, rS, r8, other, other)
+	a.BCond(NE, g.exit)
+	g.ownPropsFunc(r9, rS, r8, g.exit, g.exit)
 	a.Load(r8, r9, offFDName)
 	g.cmpMem(r8, rCtx, ncStrBits)
 	a.BCond(NE, g.exit)

@@ -6,21 +6,20 @@ import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 // of its table (vm's funcData.propsMaterialized): the same for a function of
 // any layout, so that no cache has an entry for each.
 
-// ownName is where a read's site goes whose entries say nothing of the
-// object, from readSlot at name, the object in RSI and the instruction in
+// ownName is where a read goes that neither its site's entries nor megaRead
+// answer, from megaRead at name, the object in RSI and the instruction in
 // RAX: at a site that has read a function's name (vm's siteOwnNames), the
 // name of a function that answers it itself and has made its string (vm's
-// funcName), back at ret with its address in RCX. A name not made yet exits,
-// and Go makes it; any other object, and another site, goes on at other
-// (megaRead). RCX, R8 and R9 are its scratch.
-func (g *nativeGen) ownName(name, other, ret Label) {
+// funcName), back at ret with its address in RCX. Anything else exits; Go
+// makes a name not made yet. RCX, R8 and R9 are its scratch.
+func (g *nativeGen) ownName(name, ret Label) {
 	a := g.a
 	a.Bind(name)
 	g.site(RCX)
 	a.LoadU16(R8, RCX, off("propCache.instanceProto"))
 	a.OpImm(Cmp, R8, siteOwnNames, false)
-	a.Jcc(CondNE, other)
-	g.ownPropsFunc(R9, RSI, R8, other, other)
+	a.Jcc(CondNE, g.exit)
+	g.ownPropsFunc(R9, RSI, R8, g.exit, g.exit)
 	a.Load(R8, R9, offFDName)
 	a.CmpMem(R8, RDI, ncStrBits, true)
 	a.Jcc(CondNE, g.exit)

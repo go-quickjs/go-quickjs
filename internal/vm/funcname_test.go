@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -210,6 +211,73 @@ var f = function f(a) {}, before = both(f), others = both(() => 1);
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 		r.Close()
+	}
+}
+
+// funcNameMega is a site, gn's, that has given up before it meets a function
+// (maxCacheFills), and at, which reads each of what it is given there, all in
+// turn, 60 times, and answers the last turn's reads -- or says which turn's
+// differed.
+const funcNameMega = `
+var gn = o => o.name, many = [];
+for (var i = 0; i < 40; i++) { var o = {}; o["k" + i] = i; o.name = "m" + i; many.push(o) }
+for (var j = 0; j < 4; j++) for (var i = 0; i < many.length; i++) gn(many[i]);
+function at(...os) {
+	var first;
+	for (var j = 0; j < 60; j++) {
+		var now = os.map(o => String(gn(o))).join();
+		if (first === undefined) first = now;
+		if (now !== first) return "turn " + j + ": " + now + ", the first " + first;
+	}
+	return first;
+}
+var f = function f(a) {}, g = () => 1, own = { name: "own" }, bare = { q: 1 };
+`
+
+// TestFunctionNameAtMegamorphicSite reads names at a site that has given up,
+// where a function's is looked for after the realm's shared cache and the
+// object's own table have been asked: a function that answers its name
+// itself among functions that do not, and among objects whose name the cache
+// holds under layouts near a function's.
+func TestFunctionNameAtMegamorphicSite(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, src, want string }{
+		{"functions", `at(f, gn, class C {}, Object.keys, f)`, "f,gn,C,keys,f"},
+		{"deleted", `delete f.name; at(f, function h() {}, f)`, ",h,"},
+		{"deleted, Function.prototype's changed", `delete f.name; Object.defineProperty(Function.prototype, "name", { value: "P" }); at(f, gn, f)`, "P,gn,P"},
+		{"deleted between reads", `var was = at(f, gn); delete f.name; was + " " + at(f, gn)`, "f,gn ,gn"},
+		{"value", `Object.defineProperty(f, "name", { value: "v" }); at(f, gn, f)`, "v,gn,v"},
+		{"accessor", `Object.defineProperty(f, "name", { get() { return this === f ? "own" : "sub" } }); at(f, gn, Object.create(f))`, "own,gn,sub"},
+		{"a static method", `class A { static name() {} } class B {} String(typeof gn(A)) + " " + at(B, gn) + " " + (gn(A) === A.name)`, "function B,gn true"},
+		{"a static name", `class A { static name = "s" } class B {} at(A, B, A)`, "s,B,s"},
+		{"with objects of a name", `at(own, f, own, many[3], f, bare)`, "own,f,own,m3,f,undefined"},
+		{"with a dictionary", `var d = { name: "d" }; for (var i = 0; i < 2000; i++) d["x" + i] = i; for (var i = 0; i < 1500; i++) delete d["x" + i]; at(d, f, d)`, "d,f,d"},
+		// An object whose name is Function.prototype's has a function's
+		// prototype and, with no key, its layout's keys: neither's answer
+		// is the other's, whichever the site meets first.
+		{"an object made on Function.prototype", `var o = Object.create(Function.prototype), p = Object.setPrototypeOf({}, Function.prototype); at(o, g, p, f, o)`, ",g,,f,"},
+		{"a function, then such an object", `var o = Object.create(Function.prototype); at(g) + " " + at(g, o, g)`, "g g,,g"},
+		{"such an object, Function.prototype's changed", `Object.defineProperty(Function.prototype, "name", { value: "P" }); var o = Object.create(Function.prototype); at(o, g, o)`, "P,g,P"},
+		{"an object made on a function", `at(Object.create(f), f, Object.create(g), g)`, "f,f,g,g"},
+		{"no prototype", `Object.setPrototypeOf(f, null); at(f, gn) + " " + (delete f.name, at(f, gn))`, "f,gn undefined,gn"},
+		{"a bound function", `at(f.bind(), f, f.bind())`, "bound f,f,bound f"},
+	} {
+		for _, native := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/native=%v", c.name, native), func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, nativeConfig(native))
+				if _, err := r.Run(compileForTest(t, funcNameMega)); err != nil {
+					t.Fatal(err)
+				}
+				cl := r.global.getOwn(r.atoms.intern("gn")).value().Object().fn().closure
+				if !slices.ContainsFunc(cl.ic, func(ic propCache) bool { return ic.fills >= maxCacheFills }) {
+					t.Fatal("the site has not given up")
+				}
+				if got := funcNameEval(t, r, c.src); got != c.want {
+					t.Errorf("%q, want %q", got, c.want)
+				}
+			})
+		}
 	}
 }
 
