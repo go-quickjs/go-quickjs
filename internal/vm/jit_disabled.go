@@ -310,6 +310,9 @@ func (r *Runtime) JITGoEntries() map[string]uint64 { return nil }
 // JITBridgeTakes is none: no JIT.
 func (r *Runtime) JITBridgeTakes() (atCall, atExit uint64) { return 0, 0 }
 
+// jitLevelsRecord: no frame record of a call of optimized code's.
+func jitLevelsRecord(uintptr) bool { return false }
+
 // jitInEnd ends nothing: no level's callee is run by the handlers
 // without the JIT.
 func (r *Runtime) jitInEnd(*regState, *nativeCtx, *frame, uint8, int, Value) (Value, bool) {

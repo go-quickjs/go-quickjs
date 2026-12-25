@@ -373,6 +373,14 @@ func (r *Runtime) jitInMakeFrames() {
 	r.jitLazyTop = 0
 }
 
+// jitLevelsRecord reports whether ret, a frame record's continuation, is
+// one a level of optimized code's call goes on at (jitBack, linkBack): the
+// record's closure and window are the level's run's, its call the start of
+// that frame's code (nativegen's record).
+func jitLevelsRecord(ret uintptr) bool {
+	return ret == nativeJITBack || ret == nativeJITLinkBack
+}
+
 // jitInCalleeLevel reports whether the level jitIn made a call for in
 // the context ctx of run root, a run of Go's (not the bridge's), is a
 // native callee's level of the run, on top while the call is under way,

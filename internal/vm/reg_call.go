@@ -1887,7 +1887,12 @@ func (r *Runtime) regFrameThis(f *frame) (this, newTarget Value) {
 }
 
 // directCatch recognizes a direct window call
-// whose caller has a handler at the recorded instruction.
+// whose caller has a handler at the recorded instruction: the frame below f
+// is the one f's frame record names, by its closure and window, at a call.
+// A level of optimized code's call (jitIn) records the code of its run's
+// frame for the call's address, not the call's: the caller where the level
+// is the run's own, whose window the record names, while a native callee's
+// level, or a callee inlined, has a frame of its own window below f.
 func (r *Runtime) directCatch(f *frame) bool {
 	if f.regKind != regFrameCall || r.frameDepth < 2 || f.base < bytecode.RFrameRecRegs {
 		return false
@@ -1905,8 +1910,12 @@ func (r *Runtime) directCatch(f *frame) bool {
 	switch regAt(c.code, pc).Op() {
 	case bytecode.RCallW, bytecode.RCallMW:
 		rec := regWindow(r.stack, f.base-bytecode.RFrameRecRegs)
+		at := uintptr(c.code) + uintptr(pc)*8
+		if jitBuilt && jitLevelsRecord(uintptr(math.Float64bits(rec[0].num))) {
+			at = uintptr(c.code)
+		}
 		return rec[0].ref == unsafe.Pointer(cl) &&
-			uintptr(math.Float64bits(rec[1].num)) == uintptr(c.code)+uintptr(pc)*8 &&
+			uintptr(math.Float64bits(rec[1].num)) == at &&
 			rec[1].ref == unsafe.Pointer(regWindow(r.stack, caller.base-int(c.locals))) &&
 			c.rc.HandlerAt(pc) != nil
 	}

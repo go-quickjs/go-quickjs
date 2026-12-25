@@ -1279,14 +1279,11 @@ func (g *armGen) jitSetUp() {
 	a.Load(rT, rCtx, scr(sBase))
 	a.SubsImm(rT, rT, 2, true)
 	a.Store(rD, abi.OffInBaseTop, rT)
-	// The handlers' state the loop's top frame's; rIP its call, the
-	// pinned registers the context's.
+	// The handlers' state the loop's top frame's; rIP its code's start, as
+	// amd64's RBX, the pinned registers the context's.
 	a.Load(rRegs, rCtx, ncRegs)
 	a.Load(rIC, rCtx, ncIC)
-	a.Load(rW, rCtx, ncCodeBase)
-	a.Load(rC, rK, abi.OffGoState)
-	a.LoadU32(rIP, rC, int32(unsafe.Offsetof(abi.GoCallState{}.PC)))
-	a.AddLsl(rIP, rW, rIP, 3)
+	a.Load(rIP, rCtx, ncCodeBase)
 	a.Store(rCtx, ncIP, rIP)
 	a.Load(rBud, r9, offRtBackEdges)
 	a.Store(rCtx, ncBudget, rBud)

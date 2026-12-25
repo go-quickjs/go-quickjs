@@ -1621,13 +1621,29 @@ func (g *nativeGen) popDepth() {
 // continuation of the caller its mode's (contB, contA, contSuper), the
 // caller's closure (the context's), the call's address and the caller's
 // window, each pointer word where it differs; then the depth one more.
+//
+// For a call a level of optimized code makes (jitting) the pc is the
+// call's description's, and RBX, which the record keeps, the start of the
+// frame's code (jitSetUp): an address in it, but no call's. No number is
+// taken from it: the frame's return goes on in the level's code (jitBack,
+// linkBack), and Go ends it by the level's context (vm's jitInEnd, before
+// nativePop's pc is read).
 func (g *nativeGen) record(mode int, win int32) {
 	a := g.a
 	// The caller's pc, which a stack trace reads, as rhCallW writes it
 	// before runReg.
-	a.MovRR(RCX, RBX)
-	a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
-	a.ShiftImm(Shr, RCX, 3, true)
+	if g.jitting {
+		// The run's own level's, whose frame this is; a native callee's
+		// level's is of the callee's code, and Go gives the run's frame
+		// its own call's before it reads it (vm's jitInMakeFrames).
+		a.Load(RCX, RDI, off("nativeCtx.jitL"))
+		a.Load(RCX, RCX, abi.OffGoState)
+		a.LoadU32(RCX, RCX, offGoCallPC)
+	} else {
+		a.MovRR(RCX, RBX)
+		a.OpMem(Sub, RCX, RDI, ncCodeBase, true)
+		a.ShiftImm(Shr, RCX, 3, true)
+	}
 	a.OpImm(Add, RCX, 1, false)
 	a.Load(RSI, RDI, ncNF)
 	a.Store32(RSI, offFPC, RCX)

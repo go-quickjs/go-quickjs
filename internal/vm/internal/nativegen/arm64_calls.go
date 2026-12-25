@@ -1319,10 +1319,17 @@ func (g *armGen) popDepth() {
 // amd64's.
 func (g *armGen) record(mode int, win int32) {
 	a := g.a
-	// The caller's pc, which a stack trace reads.
-	a.Load(rC, rCtx, ncCodeBase)
-	a.Op(Sub, rC, rIP, rC, true)
-	a.ShiftImm(Lsr, rC, rC, 3, true)
+	// The caller's pc, which a stack trace reads: a level's call's from its
+	// description.
+	if g.jitting {
+		a.Load(rC, rCtx, off("nativeCtx.jitL"))
+		a.Load(rC, rC, abi.OffGoState)
+		a.LoadU32(rC, rC, offGoCallPC)
+	} else {
+		a.Load(rC, rCtx, ncCodeBase)
+		a.Op(Sub, rC, rIP, rC, true)
+		a.ShiftImm(Lsr, rC, rC, 3, true)
+	}
 	a.AddImm(rC, rC, 1, false)
 	a.Load(rS, rCtx, ncNF)
 	a.Store32(rS, offFPC, rC)

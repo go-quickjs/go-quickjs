@@ -2,6 +2,8 @@ package vm
 
 import (
 	"fmt"
+	"math"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
@@ -51,6 +53,9 @@ func checkedHandler(h regHandler) regHandler {
 		checkStackTop(st, w)
 		checkTailToInvariants(st, w)
 		checkTagWord(st)
+		if checkThrow != nil && w.Op() == bytecode.RThrow {
+			checkThrow(st)
+		}
 		if verifyWindows && st != nil && st.r != nil && st.native != nil {
 			// The native handlers left for it. Go's loop writes no slot
 			// by half, nor does it leave any to fill.
@@ -83,6 +88,61 @@ func checkTagWord(st *regState) {
 	}
 	if c := st.native; c.tagHi != tagBase || c.tagBase&^0xff != c.tagHi || c.tagBase&0xff > 1 {
 		panic(fmt.Sprintf("vm: the native context's tag word %#x is not tagHi %#x with the barrier's flag", c.tagBase, c.tagHi))
+	}
+}
+
+// loopOf, set by an init of the JIT's tests, is the native context of the
+// loop that runs the callees of the optimizing tier's levels where st is its
+// top frame's state, or nil. Only a loop's base frame's state names its
+// context itself (regState.native).
+var loopOf func(st *regState) *nativeCtx
+
+// checkThrow, set by an init of the JIT's tests, checks what a throw's Go
+// handler finds of the frame st's caller (directCatch).
+var checkThrow func(st *regState)
+
+// checkLoopsCode panics where the native context whose top frame st is has
+// another code than the frame's for its codeBase, or an ip outside it -- the
+// handlers and Go read an instruction at ip, and take its place by codeBase
+// -- or where the call one of its two topmost frames' records names lies
+// outside the code of the closure it names (checkRecordsCall).
+func checkLoopsCode(st *regState) {
+	if st == nil || st.r == nil || st.c == nil {
+		return
+	}
+	c := st.native
+	if c == nil || c.depth != 0 {
+		if c = nil; loopOf != nil {
+			c = loopOf(st)
+		}
+	}
+	if c == nil {
+		return
+	}
+	base := uintptr(st.c.code)
+	if c.codeBase != base || c.ip < base || c.ip >= base+uintptr(len(st.c.rc.Code))*8 {
+		panic(fmt.Sprintf("vm: the native context's code %#x and ip %#x, the top frame's code at %#x, %d instructions", c.codeBase, c.ip, base, len(st.c.rc.Code)))
+	}
+	for wb, d := st.wb, c.depth; d > max(0, c.depth-2); d-- {
+		checkRecordsCall(st.r, wb)
+		wb = int((uintptr(st.r.stack[wb-1].ref) - uintptr(unsafe.Pointer(&st.r.stack[0]))) / unsafe.Sizeof(Value{}))
+	}
+}
+
+// checkRecordsCall panics where the call the frame record of the window at
+// wb names lies outside the code of the closure it names.
+func checkRecordsCall(r *Runtime, wb int) {
+	cl := (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref)
+	if cl == nil || cl.closureCode == nil {
+		return
+	}
+	at := uintptr(math.Float64bits(r.stack[wb-1].num))
+	in := false
+	for _, c := range []*regCode{cl.reg, cl.regTyped} {
+		in = in || c != nil && at >= uintptr(c.code) && at < uintptr(c.code)+uintptr(len(c.rc.Code))*8
+	}
+	if !in {
+		panic(fmt.Sprintf("vm: a frame record's call at %#x, not in the code of %s, which it names", at, cl.fn.Name))
 	}
 }
 

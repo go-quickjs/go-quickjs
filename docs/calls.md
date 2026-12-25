@@ -52,6 +52,12 @@ and not at all where the word is already the window, as a recursion's
 calls from one depth find it. The record lies in its caller's frame's
 last two slots, past every value of it (internal/jit/README.md, "The
 frame record"); a call whose callee Go runs writes it in the routine that makes the callee's frame.
+The record of a callee the handlers run for a level of optimized code
+(nativegen's `jitIn`, `jitCall`, `linkIn`) has for its call the start of
+the code of the frame it names, not the call's place: the call may be a
+native callee's level's, in another function's code. Its pc is the call's
+description's, which goes into the frame
+(`TestNativeEntriesReadTheirCode`).
 An optimized frame a native call entered has its window's parameters
 alone, its operands, its registers' homes and its record past them
 (internal/jit/README.md, "A frame a native call enters"), its native
@@ -604,8 +610,11 @@ its frames. Where the value thrown is no Error, no debugger is attached,
 and the throwing frame has a handler at the instruction, `rhThrow`
 writes the value straight to its register and goes on at the handler.
 Where the caller has one at the call -- which `directCatch` reads from
-the frame's record: the caller's closure, the call's continuation and
-the caller's window, against the frame below and its handler table --
+the frame's record: the caller's closure, the call and the caller's
+window, against the frame below and its handler table; the record of a
+callee the handlers run for a level of optimized code (its continuation
+`jitBack` or `linkBack`) names the run's frame at no call, so that it is
+the caller's only where the level is the run's own --
 the frame ends without its own table asked again, and the throw borrows
 the runtime's empty `Thrown` (`Runtime.caught`, `Thrown.local`), which the
 handler gives back once its value is in the handler's register: the

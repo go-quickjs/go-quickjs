@@ -1501,6 +1501,10 @@ func (g *nativeGen) jitIn() {
 	g.jitFail()
 }
 
+// offGoCallPC is where a call's description (abi.GoCallState) holds its
+// place in its function's code.
+const offGoCallPC = int32(unsafe.Offsetof(abi.GoCallState{}.PC))
+
 // jitSetUp is jitIn's, and the native Call's (jitCall), making of the
 // handlers' state for the callee, R10 the native context, its jitL the
 // level's context, and the scratch's sBase the callee's window and sSaved
@@ -1512,11 +1516,17 @@ func (g *nativeGen) jitIn() {
 // handlers'), Go's quiet of regexp results' reuse, and the stack's top --
 // each as it found it kept in the level's context (its In words), which
 // jitBack, a refusal and Go's end of the call (vm's jitInEnd) put back
-// (jitRestore); RBX the level's call, from its description (GoState), in
-// the top frame's code -- the loop's top frame's state the native
-// context's, the level's or its run's, which the callee's record keeps;
-// RDI the native context, R9 the runtime, and the pinned registers the
-// handlers', the barrier's flag read again.
+// (jitRestore); RBX the start of the top frame's code -- the loop's top
+// frame's state the native context's, the level's or its run's, which the
+// callee's record keeps; RDI the native context, R9 the runtime, and the
+// pinned registers the handlers', the barrier's flag read again.
+//
+// RBX is not the level's call: a native callee's level's is in the callee's
+// code, and its place past the start of the run's frame's code is no
+// address of either's -- past the end of a short function's, whatever lies
+// there, where the bridge's check reads the instruction at RBX on its way
+// back (bridgeCheck). The call's place is a number alone, which record
+// takes from the call's description (GoState).
 func (g *nativeGen) jitSetUp() {
 	a := g.a
 	a.MovRR(RDI, R10)
@@ -1589,14 +1599,10 @@ func (g *nativeGen) jitSetUp() {
 	a.Lea(RAX, RAX, -2)
 	a.Store(RSI, abi.OffInBaseTop, RAX)
 	// The handlers' state: the loop's top frame's, the native context's;
-	// RBX the level's call.
+	// RBX in its code, at its start.
 	a.Load(R12, RDI, ncRegs)
 	a.Load(R15, RDI, ncIC)
-	a.Load(RAX, RDI, ncCodeBase)
-	a.Load(RCX, RDX, abi.OffGoState)
-	a.LoadU32(RBX, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.PC)))
-	a.ShiftImm(Shl, RBX, 3, true)
-	a.Op(Add, RBX, RAX, true)
+	a.Load(RBX, RDI, ncCodeBase)
 	a.Store(RDI, ncIP, RBX)
 	a.Load(R11, R9, offRtBackEdges)
 	a.Store(RDI, ncBudget, R11)

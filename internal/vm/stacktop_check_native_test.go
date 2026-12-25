@@ -22,8 +22,21 @@ var nativeExitTableUnchecked [256]regHandler
 func init() {
 	nativeExitTableUnchecked = nativeExitTable
 	checkHandlers(&nativeExitTable)
-	nativeCallMissFn = checkedHandler(nativeCallMissFn)
-	nativeCallMissTypedFn = checkedHandler(nativeCallMissTypedFn)
+	for op, h := range nativeExitTable {
+		if h != nil {
+			nativeExitTable[op] = checkedExit(h)
+		}
+	}
+	nativeCallMissFn = checkedExit(checkedHandler(nativeCallMissFn))
+	nativeCallMissTypedFn = checkedExit(checkedHandler(nativeCallMissTypedFn))
+}
+
+// checkedExit is h after checkLoopsCode, whose context has just left.
+func checkedExit(h regHandler) regHandler {
+	return func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+		checkLoopsCode(st)
+		return h(regs, w, pc, st)
+	}
 }
 
 // The checks run at the exits native code calls itself: an exit's handler

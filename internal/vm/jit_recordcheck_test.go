@@ -14,12 +14,14 @@ import (
 
 // The check of every frame record Go reads the closure and call words of
 // (nativeRecordCheck): its continuation is no optimized code's, whose
-// calls write no closure and, for the call, their operands' first.
+// calls write no closure and, for the call, their operands' first; and its
+// call lies in the code of the closure it names (checkRecordsCall).
 func init() {
 	nativeRecordCheck = func(r *Runtime, wb int) {
 		if r.jit != nil && jitRecordIn(r, wb) {
 			panic("vm: Go read the closure and call words of a frame record an optimized call wrote, which writes no closure and its operands' first for the call")
 		}
+		checkRecordsCall(r, wb)
 	}
 }
 
