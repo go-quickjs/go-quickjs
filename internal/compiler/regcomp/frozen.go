@@ -123,6 +123,9 @@ type freezer struct {
 	// found.
 	base uintptr
 	n    int
+	// wait says that body waits for a function's lock (FreezeNow), rather
+	// than leave a function whose lock is held as it is.
+	wait bool
 }
 
 func newFreezer(text string) *freezer {
@@ -192,7 +195,11 @@ func (z *freezer) body(f *bytecode.Function, x *later) (at uint32, ok bool) {
 		}
 		bodies = append(bodies, body)
 	}
-	ok = f.Reg.Hold(&x.body, func() {
+	hold := f.Reg.Hold
+	if z.wait {
+		hold = f.Reg.HoldWaiting
+	}
+	ok = hold(&x.body, func() {
 		at = z.own(f, x, bodies, heads, upvalues)
 		x.group = nil
 	})

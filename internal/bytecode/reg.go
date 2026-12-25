@@ -1309,6 +1309,18 @@ func (l *RegLater) Hold(b *Body, f func()) bool {
 	if !l.mu.TryLock() {
 		return false
 	}
+	return l.held(b, f)
+}
+
+// HoldWaiting is Hold that waits for the lock where something else holds it:
+// false says that b is l's body no more.
+func (l *RegLater) HoldWaiting(b *Body, f func()) bool {
+	l.mu.Lock()
+	return l.held(b, f)
+}
+
+// held is Hold once the lock is held, which it gives back.
+func (l *RegLater) held(b *Body, f func()) bool {
 	defer l.mu.Unlock()
 	if l.done.Load() || l.body.Load() != b {
 		return false
@@ -1321,10 +1333,18 @@ func (l *RegLater) Hold(b *Body, f func()) bool {
 // whether it did: not where the function has run meanwhile, or is running
 // for the first time, which it does not wait for.
 func (l *RegLater) Freeze(b *Body, block *Block, at uint32) bool {
-	return l.Hold(b, func() {
-		l.block, l.at = block, at
-		l.body.Store(nil)
-	})
+	return l.Hold(b, func() { l.letGo(block, at) })
+}
+
+// FreezeWaiting is Freeze that waits for what holds l's lock.
+func (l *RegLater) FreezeWaiting(b *Body, block *Block, at uint32) bool {
+	return l.HoldWaiting(b, func() { l.letGo(block, at) })
+}
+
+// letGo has l's body be its bytes at at in block. The lock is held.
+func (l *RegLater) letGo(block *Block, at uint32) {
+	l.block, l.at = block, at
+	l.body.Store(nil)
 }
 
 // SetFrozen makes l, a new RegLater, one whose body is at at in block.

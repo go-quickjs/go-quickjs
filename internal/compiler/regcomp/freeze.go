@@ -39,6 +39,10 @@ type freezeQueue struct {
 	mu      sync.Mutex
 	queue   []weak.Pointer[ASTGroup]
 	running bool
+	// work is held while functions are written and let go of, by the worker,
+	// a block at a time, or by FreezeNow: of two at once, each would leave
+	// alone what the other holds the lock of.
+	work sync.Mutex
 }
 
 // freezes is the process's queue.
@@ -83,7 +87,9 @@ func (q *freezeQueue) run() {
 				break
 			}
 			start := time.Now()
+			q.work.Lock()
 			more := g.freeze(freezeBytes)
+			q.work.Unlock()
 			g = nil
 			if !more {
 				break
@@ -151,18 +157,31 @@ func (g *ASTGroup) freeze(bytes int) bool {
 	return len(g.fns) > 0
 }
 
-// FreezeNow, a tool's (compilediff -freeze), freezes f, or, where it cannot
-// be, those of the functions it makes that can, at once.
+// FreezeNow, a tool's (compilediff -freeze) and the tests', freezes f, or,
+// where it cannot be, those of the functions it makes that can, at once. It
+// waits for a function's lock, which the aging of its compile takes for a
+// moment (AgeASTs), and leaves one the aging has frozen already as it is.
 func FreezeNow(f *bytecode.Function) {
+	freezes.work.Lock()
+	defer freezes.work.Unlock()
+	freezeNow(f)
+}
+
+// freezeNow is FreezeNow, the queue's work held.
+func freezeNow(f *bytecode.Function) {
 	if x := freezable(f); x != nil {
 		z := newFreezer(f.Script.Text())
-		if at, ok := z.body(f, x); ok && f.Reg.Freeze(&x.body, z.seal(), at) {
-			return
+		z.wait = true
+		if at, ok := z.body(f, x); ok {
+			f.Reg.FreezeWaiting(&x.body, z.seal(), at)
 		}
+	}
+	if f.Frozen() {
+		return
 	}
 	for _, c := range f.Pool() {
 		if c.Fn != nil {
-			FreezeNow(c.Fn)
+			freezeNow(c.Fn)
 		}
 	}
 }

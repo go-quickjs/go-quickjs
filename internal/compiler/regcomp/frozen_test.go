@@ -24,6 +24,13 @@ func thawAll(f *bytecode.Function) *later {
 	return x
 }
 
+// freezableThawed is freezable of f, thawed first where its compile's aging
+// has frozen it. The queue's work is held.
+func freezableThawed(f *bytecode.Function) *later {
+	f.Pool()
+	return freezable(f)
+}
+
 // sameFrozen says how functions a and b, b thawed, and those they make
 // differ, or is empty.
 func sameFrozen(a, b *bytecode.Function, x, y *later) string {
@@ -78,6 +85,14 @@ func sameFrozen(a, b *bytecode.Function, x, y *later) string {
 // how many it could not, and their bytes.
 func FreezeAll(t testing.TB, main *bytecode.Function) (frozen, kept, bytes int) {
 	t.Helper()
+	freezes.work.Lock()
+	defer freezes.work.Unlock()
+	return freezeAll(t, main)
+}
+
+// freezeAll is FreezeAll, the queue's work held.
+func freezeAll(t testing.TB, main *bytecode.Function) (frozen, kept, bytes int) {
+	t.Helper()
 	type made struct {
 		fn *bytecode.Function
 		x  *later
@@ -85,26 +100,27 @@ func FreezeAll(t testing.TB, main *bytecode.Function) (frozen, kept, bytes int) 
 	}
 	var done []made
 	z := newFreezer(main.Script.Text())
+	z.wait = true
 	for _, c := range main.Constants {
 		if c.Fn == nil {
 			continue
 		}
-		x := freezable(c.Fn)
+		x := freezableThawed(c.Fn)
 		if x == nil {
 			kept++
-			f, k, b := FreezeAll(t, &bytecode.Function{Script: main.Script, Constants: c.Fn.Pool()})
+			f, k, b := freezeAll(t, &bytecode.Function{Script: main.Script, Constants: c.Fn.Pool()})
 			frozen, kept, bytes = frozen+f, kept+k, bytes+b
 			continue
 		}
 		at, ok := z.body(c.Fn, x)
 		if !ok {
-			t.Fatalf("%s (%d) is locked", c.Fn.Name, c.Fn.Start)
+			t.Fatalf("%s (%d) is not written", c.Fn.Name, c.Fn.Start)
 		}
 		done = append(done, made{c.Fn, x, at})
 	}
 	block := z.seal()
 	for _, m := range done {
-		if !m.fn.Reg.Freeze(&m.x.body, block, m.at) || !m.fn.Frozen() {
+		if !m.fn.Reg.FreezeWaiting(&m.x.body, block, m.at) || !m.fn.Frozen() {
 			t.Fatalf("%s (%d) is not frozen", m.fn.Name, m.fn.Start)
 		}
 		if s := sameFrozen(m.fn, m.fn, m.x, thawAll(m.fn)); s != "" {
@@ -119,11 +135,13 @@ func FreezeAll(t testing.TB, main *bytecode.Function) (frozen, kept, bytes int) 
 // the locals it had.
 func ThawedAsItWas(t testing.TB, f *bytecode.Function) (diff string, locals []bytecode.LocalDesc) {
 	t.Helper()
-	x := freezable(f)
+	freezes.work.Lock()
+	defer freezes.work.Unlock()
+	x := freezableThawed(f)
 	if x == nil {
 		t.Fatalf("%s cannot be frozen", f.Name)
 	}
-	FreezeNow(f)
+	freezeNow(f)
 	if !f.Frozen() {
 		t.Fatalf("%s is not frozen", f.Name)
 	}

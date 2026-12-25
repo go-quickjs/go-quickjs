@@ -138,3 +138,27 @@ func TestFreezeLeavesAFunctionRunMeanwhile(t *testing.T) {
 	}
 	runtime.KeepAlive(g)
 }
+
+// FreezeNow waits for a function whose lock another goroutine holds, as the
+// aging of its compile does for a moment, and leaves a function that is
+// frozen already as it is.
+func TestFreezeNowWaitsForTheLock(t *testing.T) {
+	t.Parallel()
+	main, g := frozenProgramForTest(2)
+	for _, c := range main.Constants {
+		f := c.Fn
+		held, release := make(chan bool), make(chan bool)
+		go f.Reg.Hold(f.Reg.Body(), func() { held <- true; <-release })
+		<-held
+		time.AfterFunc(10*time.Millisecond, func() { release <- true })
+		FreezeNow(f)
+		if !f.Frozen() {
+			t.Fatal("f is not frozen, its lock held as FreezeNow was called")
+		}
+		FreezeNow(f)
+		if !f.Frozen() {
+			t.Fatal("f, frozen already, was thawed")
+		}
+	}
+	runtime.KeepAlive(g)
+}
