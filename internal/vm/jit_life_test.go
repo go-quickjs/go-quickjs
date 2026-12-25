@@ -291,6 +291,8 @@ function sum(n) { var s = { v: n - n }, i = 0; do { s.v = s.v + i; i++ } while (
 		if kept == nil || kept.code == nil || kept.isLoop(header) || len(kept.unentered) != 1 {
 			t.Fatalf("a compile for a frame at the header has an entry there: %+v", kept)
 		}
+		// The test's own, never the function's: closed here.
+		r.jit.dropReg(key, kept)
 		r.jitRegCached(cl, key, e)
 		cl.closureCode.setJITReg(e)
 		// A frame found at the header with no entry: compiled apart.
