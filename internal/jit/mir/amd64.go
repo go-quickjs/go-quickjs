@@ -2157,7 +2157,8 @@ func (c *compiler) runCold(i int) {
 		c.a.Load(scratchB, scratchC, c.enc.ObjectExt+c.enc.ObjectData+8)
 		c.typedView(scratchB, scratchA, stale, guard)
 		// Where the copy's is no length to give -- a view detached or out
-		// of its buffer, one another agent may grow -- Go's.
+		// of its buffer, one another agent may grow, one with a length
+		// property of its own -- Go's.
 		c.a.TestMem8(scratchB, c.enc.TypedKind+2, 1)
 		guard.jump(amd64.CondNE)
 		c.a.Load(scratchC, scratchB, c.enc.TypedLength)

@@ -970,7 +970,7 @@ func (h *asmHeap) at(r *Runtime) {
 		r.cacheView(t)
 	}
 	h.base, h.len = t.data, uintptr(t.length)*h.size
-	if h.base == nil || t.noLength {
+	if h.base == nil || t.gone {
 		h.base, h.len = unsafe.Pointer(&asmNoHeap), 0
 	}
 	h.epoch = r.typedEpoch + 1

@@ -19,10 +19,20 @@ func (t *typedArrayData) cacheView(epoch uint64) {
 	}
 	t.length = n
 	t.readonly = b != nil && b.immutable
-	t.noLength = b == nil || b.detached || t.byteOffset > len(b.bytes) ||
+	t.gone = b == nil || b.detached || t.byteOffset > len(b.bytes) ||
 		!t.tracking && t.byteOffset+t.fixedLength*elemInfos[t.kind].size > len(b.bytes) ||
 		t.tracking && b.block != nil
+	t.noLength = t.gone || t.ownLength
 	t.epoch = epoch
+}
+
+// ownLengthAdded notes on o, a typed array, that it is given a property of
+// its own named length: native code asks Go for its length from here
+// (typedArrayData's noLength), whatever the copy of its view is as of.
+func ownLengthAdded(o *Object) {
+	if t, ok := o.dataOf().(*typedArrayData); ok {
+		t.ownLength, t.noLength = true, true
+	}
 }
 
 // cacheView is t.cacheView as of r's typedEpoch.

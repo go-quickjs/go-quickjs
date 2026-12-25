@@ -1,0 +1,184 @@
+read value	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+read fixed	5*60	3*60 5*120	3*40/5*40/2*40/4*40
+read getter	6*60	3*60 6*60 3*60	3*40/6*40/2*40/4*40
+read properties	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+read reflect	2*60	3*60 2*60 3*60	3*40/2*40/2*40/4*40
+read receiver	7*60	3*60 7*60 3*60	3*40/7*40/2*40/4*40
+read none	3*60	3*180	3*40/3*40/2*40/4*40
+read assign	3*60	3*180	3*40/3*40/2*40/4*40
+read onNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+read keyedOnPlain	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+read assignOnNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+keyed value	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+keyed fixed	5*60	3*60 5*120	3*40/5*40/2*40/4*40
+keyed getter	6*60	3*60 6*60 3*60	3*40/6*40/2*40/4*40
+keyed properties	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+keyed reflect	2*60	3*60 2*60 3*60	3*40/2*40/2*40/4*40
+keyed receiver	7*60	3*60 7*60 3*60	3*40/7*40/2*40/4*40
+keyed none	3*60	3*180	3*40/3*40/2*40/4*40
+keyed assign	3*60	3*180	3*40/3*40/2*40/4*40
+keyed onNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+keyed keyedOnPlain	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+keyed assignOnNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+pattern value	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+pattern fixed	5*60	3*60 5*120	3*40/5*40/2*40/4*40
+pattern getter	6*60	3*60 6*60 3*60	3*40/6*40/2*40/4*40
+pattern properties	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+pattern reflect	2*60	3*60 2*60 3*60	3*40/2*40/2*40/4*40
+pattern receiver	7*60	3*60 7*60 3*60	3*40/7*40/2*40/4*40
+pattern none	3*60	3*180	3*40/3*40/2*40/4*40
+pattern assign	3*60	3*180	3*40/3*40/2*40/4*40
+pattern onNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+pattern keyedOnPlain	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+pattern assignOnNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+twice value	505*60	303*60 505*60 303*60	303*40/505*40/202*40/404*40
+twice fixed	505*60	303*60 505*120	303*40/505*40/202*40/404*40
+twice getter	606*60	303*60 606*60 303*60	303*40/606*40/202*40/404*40
+twice properties	505*60	303*60 505*60 303*60	303*40/505*40/202*40/404*40
+twice reflect	202*60	303*60 202*60 303*60	303*40/202*40/202*40/404*40
+twice receiver	707*60	303*60 707*60 303*60	303*40/707*40/202*40/404*40
+twice none	303*60	303*180	303*40/303*40/202*40/404*40
+twice assign	303*60	303*180	303*40/303*40/202*40/404*40
+twice onNull	808*60	303*60 808*60 303*60	303*40/808*40/202*40/404*40
+twice keyedOnPlain	808*60	303*60 808*60 303*60	303*40/808*40/202*40/404*40
+twice assignOnNull	808*60	303*60 808*60 303*60	303*40/808*40/202*40/404*40
+bound value	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+bound fixed	5*60	3*60 5*120	3*40/5*40/2*40/4*40
+bound getter	6*60	3*60 6*60 3*60	3*40/6*40/2*40/4*40
+bound properties	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+bound reflect	2*60	3*60 2*60 3*60	3*40/2*40/2*40/4*40
+bound receiver	7*60	3*60 7*60 3*60	3*40/7*40/2*40/4*40
+bound none	3*60	3*180	3*40/3*40/2*40/4*40
+bound assign	3*60	3*180	3*40/3*40/2*40/4*40
+bound onNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+bound keyedOnPlain	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+bound assignOnNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+down value	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+down fixed	5*60	3*60 5*120	3*40/5*40/2*40/4*40
+down getter	6*60	3*60 6*60 3*60	3*40/6*40/2*40/4*40
+down properties	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+down reflect	2*60	3*60 2*60 3*60	3*40/2*40/2*40/4*40
+down receiver	7*60	3*60 7*60 3*60	3*40/7*40/2*40/4*40
+down none	3*60	3*180	3*40/3*40/2*40/4*40
+down assign	3*60	3*180	3*40/3*40/2*40/4*40
+down onNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+down keyedOnPlain	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+down assignOnNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+inlined value	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+inlined fixed	5*60	3*60 5*120	3*40/5*40/2*40/4*40
+inlined getter	6*60	3*60 6*60 3*60	3*40/6*40/2*40/4*40
+inlined properties	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+inlined reflect	2*60	3*60 2*60 3*60	3*40/2*40/2*40/4*40
+inlined receiver	7*60	3*60 7*60 3*60	3*40/7*40/2*40/4*40
+inlined none	3*60	3*180	3*40/3*40/2*40/4*40
+inlined assign	3*60	3*180	3*40/3*40/2*40/4*40
+inlined onNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+inlined keyedOnPlain	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+inlined assignOnNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+method value	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+method fixed	5*60	3*60 5*120	3*40/5*40/2*40/4*40
+method getter	6*60	3*60 6*60 3*60	3*40/6*40/2*40/4*40
+method properties	5*60	3*60 5*60 3*60	3*40/5*40/2*40/4*40
+method reflect	2*60	3*60 2*60 3*60	3*40/2*40/2*40/4*40
+method receiver	7*60	3*60 7*60 3*60	3*40/7*40/2*40/4*40
+method none	3*60	3*180	3*40/3*40/2*40/4*40
+method assign	3*60	3*180	3*40/3*40/2*40/4*40
+method onNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+method keyedOnPlain	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+method assignOnNull	8*60	3*60 8*60 3*60	3*40/8*40/2*40/4*40
+summed value	2006*60	6*60 2006*60 6*60	6*40/2006*40/3*40/0abcd*40
+summed fixed	2006*60	6*60 2006*120	6*40/2006*40/3*40/0abcd*40
+summed getter	3006*60	6*60 3006*60 6*60	6*40/3006*40/3*40/0abcd*40
+summed properties	2006*60	6*60 2006*60 6*60	6*40/2006*40/3*40/0abcd*40
+summed reflect	3*60	6*60 3*60 6*60	6*40/3*40/3*40/0abcd*40
+summed receiver	4006*60	6*60 4006*60 6*60	6*40/4006*40/3*40/0abcd*40
+summed none	6*60	6*180	6*40/6*40/3*40/0abcd*40
+summed assign	6*60	6*180	6*40/6*40/3*40/0abcd*40
+summed onNull	5006*60	6*60 5006*60 6*60	6*40/5006*40/3*40/0abcd*40
+summed keyedOnPlain	5006*60	6*60 5006*60 6*60	6*40/5006*40/3*40/0abcd*40
+summed assignOnNull	5006*60	6*60 5006*60 6*60	6*40/5006*40/3*40/0abcd*40
+inside value	5*3	3 5*79	3*41 5*39	3*79 5	3*41 5*39
+inside fixed	5*3	3 5*79	3*41 5*39	3*79 5	3*41 5*39
+inside getter	6*3	3 6*79	3*41 6*39	3*79 6	3*41 6*39
+inside properties	5*3	3 5*79	3*41 5*39	3*79 5	3*41 5*39
+inside reflect	2*2 3	3 2*79	3*41 2*39	3*79 2	3*41 2*39
+inside receiver	7*3	3 7*79	3*41 7*39	3*79 7	3*41 7*39
+inside none	3*3	3*80	3*80	3*80	3*80
+inside assign	3*3	3*80	3*80	3*80	3*80
+inside onNull	8*3	3 8*79	3*41 8*39	3*79 8	3*41 8*39
+inside keyedOnPlain	8*3	3 8*79	3*41 8*39	3*79 8	3*41 8*39
+inside assignOnNull	8*3	3 8*79	3*41 8*39	3*79 8	3*41 8*39
+Int8Array 2	9,10,3:8:11:1|910119,10,1191011*40 9true,10true,11true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,5,6,7,8,7,7,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64
+Int8Array 9	9,10,11,undefined,undefined,undefined,undefined,undefined,undefined,3:8:11:1|910119,10,1191011*40 9true,10true,11true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,5,6,7,8,7,7,7,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64
+Uint8Array 2	9,10,3:8:11:1|910119,10,1191011*40 9true,10true,11true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,5,6,7,8,7,7,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64
+Uint8Array 9	9,10,11,undefined,undefined,undefined,undefined,undefined,undefined,3:8:11:1|910119,10,1191011*40 9true,10true,11true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,5,6,7,8,7,7,7,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64
+Uint8ClampedArray 2	9,10,3:8:11:1|910119,10,1191011*40 9true,10true,11true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,5,6,7,8,7,7,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64
+Uint8ClampedArray 9	9,10,11,undefined,undefined,undefined,undefined,undefined,undefined,3:8:11:1|910119,10,1191011*40 9true,10true,11true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,5,6,7,8,7,7,7,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64
+Int16Array 2	5,6,6:8:7:2|5675,6,7567*40 5true,6true,7true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,7,7,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+Int16Array 9	5,6,7,undefined,undefined,undefined,undefined,undefined,undefined,6:8:7:2|5675,6,7567*40 5true,6true,7true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,7,7,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+Uint16Array 2	5,6,6:8:7:2|5675,6,7567*40 5true,6true,7true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,7,7,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+Uint16Array 9	5,6,7,undefined,undefined,undefined,undefined,undefined,undefined,6:8:7:2|5675,6,7567*40 5true,6true,7true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,3,4,7,7,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+Int32Array 2	3,4,12:8:5:4|3453,4,5345*40 3true,4true,5true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,7,7,5,6,7,8,9,10,11,12,13,14,15,16
+Int32Array 9	3,4,5,undefined,undefined,undefined,undefined,undefined,undefined,12:8:5:4|3453,4,5345*40 3true,4true,5true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,7,7,7,6,7,8,9,10,11,12,13,14,15,16
+Uint32Array 2	3,4,12:8:5:4|3453,4,5345*40 3true,4true,5true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,7,7,5,6,7,8,9,10,11,12,13,14,15,16
+Uint32Array 9	3,4,5,undefined,undefined,undefined,undefined,undefined,undefined,12:8:5:4|3453,4,5345*40 3true,4true,5true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,7,7,7,6,7,8,9,10,11,12,13,14,15,16
+Float32Array 2	3,4,12:8:5:4|3453,4,5345*40 3true,4true,5true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,7,7,5,6,7,8,9,10,11,12,13,14,15,16
+Float32Array 9	3,4,5,undefined,undefined,undefined,undefined,undefined,undefined,12:8:5:4|3453,4,5345*40 3true,4true,5true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,2,7,7,7,6,7,8,9,10,11,12,13,14,15,16
+Float64Array 2	2,3,24:8:4:8|2342,3,4234*40 2true,3true,4true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,7,7,4,5,6,7,8
+Float64Array 9	2,3,4,undefined,undefined,undefined,undefined,undefined,undefined,24:8:4:8|2342,3,4234*40 2true,3true,4true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,7,7,7,5,6,7,8
+BigInt64Array 2	2,3,24:8:4:8|2342,3,4234*40 2true,3true,4true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,7,7,4,5,6,7,8
+BigInt64Array 9	2,3,4,undefined,undefined,undefined,undefined,undefined,undefined,24:8:4:8|2342,3,4234*40 2true,3true,4true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,7,7,7,5,6,7,8
+BigUint64Array 2	2,3,24:8:4:8|2342,3,4234*40 2true,3true,4true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,7,7,4,5,6,7,8
+BigUint64Array 9	2,3,4,undefined,undefined,undefined,undefined,undefined,undefined,24:8:4:8|2342,3,4234*40 2true,3true,4true,undefinedfalse,undefinedfalse,undefinedfalse*40 7*40	1,7,7,7,5,6,7,8
+set value	0,1,2,3,0,0,0,0,0,0*80
+set getter	0,1,2,3,0,0,0,0,0,0*80
+set reflect	0,1,2,3,0,0,0,0,0,0*80
+setInto value	RangeError4,5,6*80
+setInto getter	RangeError4,5,6*80
+setInto reflect	RangeError4,5,6*80
+copied value	1,2,3*80
+copied getter	1,2,3*80
+copied reflect	1,2,3*80
+subarray value	2:2*80
+subarray getter	2:2*80
+subarray reflect	2:2*80
+sort value	3,2,12false9,9,9*80
+sort getter	3,2,12false9,9,9*80
+sort reflect	3,2,12false9,9,9*80
+reduce value	6|true3*80
+reduce getter	6|true3*80
+reduce reflect	6|true3*80
+arrayJoin value	1,2,3*40 1,2,3,,*40
+arrayJoin getter	1,2,3*40 1,2,3,,,*40
+arrayJoin reflect	1,2,3*40 1,2*40
+arrayMap value	3*80
+arrayMap getter	3*80
+arrayMap reflect	3*40 2*40
+arrayIndexOf value	2|false*40 2|true*40
+arrayIndexOf getter	2|false*40 2|true*40
+arrayIndexOf reflect	2|false*40 -1|false*40
+arraySlice value	3*40 5*40
+arraySlice getter	3*40 6*40
+arraySlice reflect	3*40 2*40
+arrayFrom value	1,2,3*40 1,2,3,,*40
+arrayFrom getter	1,2,3*40 1,2,3,,,*40
+arrayFrom reflect	1,2,3*40 1,2*40
+concat value	4*40 6*40
+concat getter	4*40 7*40
+concat reflect	4*40 3*40
+json value	{"0":1,"1":2,"2":3}*80
+json getter	{"0":1,"1":2,"2":3}*80
+json reflect	{"0":1,"1":2,"2":3}*80
+keys value	0,1,2|0,1,2*40 0,1,2|0,1,2,length*40
+keys getter	0,1,2|0,1,2*40 0,1,2|0,1,2,length*40
+keys reflect	0,1,2|0,1,2*40 0,1,2|0,1,2,length*40
+field	3*80 7*80 3*80
+computed field	3*80 7*80 3*80
+field onto another	3*80 4*80 3*80
+species	3*240
+among others	3*80 5*80 11 11*80 11 11*80 false 11*80 3*80
+again a getter	3*80 5*80 6 6*80 3 3*80 2 2*80 3*80
+another prototype	3*80 5*80 5 5*80 5 5*80 3*80
+resized	4*80 5*80 9 5*80 2 5*80 2*80
+detached	4*80 5*80 0 5*80 0*80
+shared	4*80 5*80 4*80

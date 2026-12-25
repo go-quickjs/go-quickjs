@@ -2695,10 +2695,11 @@ type Encoding struct {
 	// byte is at TypedKind (the Elem constants), and the byte after it is
 	// set when its bytes may not be written, so that the 16-bit word at
 	// TypedKind is the element type only for a view that may be written;
-	// the byte after that is set when TypedLength is no length to give: a
-	// view detached or out of its buffer, whose methods throw, and one that
-	// tracks a shared buffer's length, which another agent may grow under
-	// it. TypedEpoch is 0 for an encoding with no typed arrays.
+	// the byte after that is set when TypedLength is no answer to a read of
+	// the typed array's length: a view detached or out of its buffer, whose
+	// methods throw, one that tracks a shared buffer's length, which another
+	// agent may grow under it, and one given a property of its own named
+	// length. TypedEpoch is 0 for an encoding with no typed arrays.
 	ClassTypedArray                                uint8
 	TypedKind, TypedElems, TypedLength, TypedEpoch int32
 	// An arguments object is an object of class ClassArguments, its

@@ -1725,6 +1725,11 @@ func (o *Object) setOwnRaw(key Atom, value Value, flags propFlags) {
 		// this index in dense storage afterwards and finds a second answer.
 		o.markSparse()
 	}
+	if key == atomLength && o.class == ClassTypedArray {
+		// Here, where every way to give it one comes: no layout holds a
+		// typed array's properties for a cache or native code to add one.
+		ownLengthAdded(o)
+	}
 	o.appendProp(Property{key: key, flags: flags, value: value})
 }
 

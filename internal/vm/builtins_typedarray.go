@@ -144,13 +144,20 @@ type typedArrayData struct {
 	// code reads kind and readonly as one 16-bit word, the kind's alone
 	// where it may store.
 	readonly bool
-	// noLength is set, as of epoch, where length is no length to give:
-	// for a view detached or out of its buffer, whose length Go gives and
-	// whose methods throw, and for one that tracks the length of a shared
-	// buffer, which another agent may grow at any moment, so that length
-	// is no more than its count. Native code then reads elements up to
-	// length, but leaves the view's length to Go.
+	// noLength is set, as of epoch, where length is no answer to a read of
+	// the typed array's length: where gone or ownLength is. Native code then
+	// reads elements up to length, but leaves a read of the length to Go.
 	noLength bool
+	// gone is set, as of epoch, for a view detached or out of its buffer,
+	// whose length Go gives and whose methods throw, and for one that
+	// tracks the length of a shared buffer, which another agent may grow at
+	// any moment, so that length is no more than its count.
+	gone bool
+	// ownLength is set once the typed array has been given a property of
+	// its own named length (ownLengthAdded), which a read of its length
+	// finds before its prototype's getter. It holds whatever the epoch, and
+	// stays where the property is deleted: Go answers either way.
+	ownLength bool
 
 	buffer     *Object
 	byteOffset int
