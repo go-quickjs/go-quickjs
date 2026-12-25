@@ -880,7 +880,9 @@ func (r *Runtime) jitLinkInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8,
 	if err != nil || r.stopped != nil || e.invalid {
 		// The call finished in the interpreter, from its lazy prefix: the
 		// level's frame written from the call's state there, the answer --
-		// or the throw -- the call's (jitLazyLeft).
+		// or the throw -- the call's (jitLazyLeft). Where a dependency of
+		// the code broke, back is there already: jitLazyFrames, which
+		// nothing else that makes code invalid calls, put it there.
 		if st := e.code.CallAt(back); st != nil {
 			back = e.code.Start() + uintptr(st.Lazy)
 		} else {

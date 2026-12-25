@@ -307,7 +307,9 @@ func (e *jitRegEntry) peeledAround(c *regCode, rpc int) bool {
 
 // jitLeftForDue reports whether a call of Go that leaves run's native code
 // with err leaves only because a compile is due (jitRegCompileDueNow): no
-// error, no stop, the code valid and the run not leaving for its own sake.
+// error, no stop, the code valid and the run not leaving for its own sake. It
+// only says where Go goes on: that this is not in code invalid by now,
+// jitDriveStepBegin asks itself.
 func (r *Runtime) jitLeftForDue(run *jitRegRun, err error) bool {
 	return err == nil && r.stopped == nil && !run.e.invalid && !run.leave
 }
