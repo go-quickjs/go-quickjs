@@ -149,8 +149,7 @@ func TestJITPrologueEnter(t *testing.T) {
 	// The register form's native callers leave a call of code they may
 	// not call to Go, a call of Go (jitLink's clearCode) -- here of
 	// more operands than abi.MaxGoArgs -- which enters the code at its
-	// start (jitRegEnter), with no exit of the callee's for it
-	// (abi.ExitEnter).
+	// start (jitRegEnter), with no exit of the callee's for it.
 	entries := e.ssaStats.entries
 	both.agree(t, `wides17(300, { x: 2 })`, `wides17(30, getter)`)
 	if e.ssaStats.entries == entries {
@@ -224,7 +223,7 @@ func TestJITPrologueArgsFromState(t *testing.T) {
 // other through its link (ssa.CallSite's Generic), callees with defaults
 // and patterns among them: their frames are their arguments in their
 // parameters, which their prologues bind them from, and a frame Go makes
-// of one -- one with no code yet (abi.ExitEnter), one that leaves inside
+// of one -- one with no code yet (a call of Go), one that leaves inside
 // its prologue -- is given them.
 func TestJITPrologueGenericCalls(t *testing.T) {
 	if !jitSSABackend {

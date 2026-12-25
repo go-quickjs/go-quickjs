@@ -116,8 +116,8 @@ func TestJITLengths(t *testing.T) {
 }
 
 // A native call links to its callee before the callee has code: native code
-// calls it with abi.ExitEnter, Go running it from the frame native code
-// made, until it is compiled, and natively from then on, the caller not
+// has Go run it (a call of Go from native code) until it is compiled, and
+// calls it natively from then on, the caller not
 // compiled again. Not a callee whose frame is more than its arguments in
 // its parameters -- an arguments object, a rest parameter, defaults,
 // destructuring -- which that frame would lose: Go makes those calls. Each

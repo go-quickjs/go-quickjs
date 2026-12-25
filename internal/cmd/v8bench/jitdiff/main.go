@@ -451,7 +451,7 @@ var (
 	reShapes    = regexp.MustCompile(`^  shapes: (\d+) objects given a layout of their own by a full tree; by their own: (\d+) too deep, (\d+) past a fanout, (\d+) dictionaries`)
 	reInside    = regexp.MustCompile(`^  jit: (\d+) layouts relied on for values inside their objects, (\d+) of them broken; (\d+) cases of properties compiled without the values' pointer, (\d+) with it`)
 	reJudged    = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
-	reUnnamed   = regexp.MustCompile(`^  jit: native calls' contexts read that named no code of theirs: (\d+)`)
+	reUnnamed   = regexp.MustCompile(`^  jit: native calls' contexts read that named no code of theirs: (\d+)(?:; compiles refused a call whose callee may have no call entry: (\d+))?`)
 	reGather    = regexp.MustCompile(`^  jit tier: (\d+) callees not inlined: not gathered`)
 	reUsed      = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
 	reCrashed   = regexp.MustCompile(`^  CRASHED: (\d+) compiles`)
@@ -649,6 +649,7 @@ func parseFile(b bench, path string) *report {
 				r.counters[unnamedLevels] += n
 				r.problems = append(r.problems, fmt.Sprintf("%s: %d", unnamedLevels, n))
 			}
+			r.counters["compiles refused a call whose callee may have no call entry"] += num(m[2])
 			continue
 		}
 		if s, ok := strings.CutPrefix(l, "  jit: register host exits:"); ok {

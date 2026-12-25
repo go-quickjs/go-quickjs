@@ -49,7 +49,6 @@ func jitLetRealmsGo[_ any](s *jitState) {
 		jitLevelOf(c).SetStack(nil)
 		c.FrameThis = nil
 		jitLevelOf(c).SetCode(0)
-		c.EnterCallee = 0
 		if c.In != 0 {
 			c.Ins().Kept = abi.HeaderKept{}
 		}

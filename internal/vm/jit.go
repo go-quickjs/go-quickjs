@@ -371,7 +371,9 @@ type jitTestConfig struct {
 	// (jitRegLoop).
 	osrAtCompile bool
 	// layoutStrict has a compile refused for a word its frame's layout did
-	// not lay (mir.ErrLayout) panic: the package's tests' runtimes'.
+	// not lay (mir.ErrLayout), or for a native call whose callee may have
+	// no call entry (mir.ErrNoCallEntry), panic: the package's tests'
+	// runtimes'.
 	layoutStrict bool
 	// selfStrict has a native call's context whose Code names no entry of
 	// its function's, Code 0 among them, panic (jitRegCodeNamed): the
@@ -1542,7 +1544,7 @@ func (l *jitEntry) judgedWork() uint64 {
 // the address of the code's entry at its start, which they jump to (mir's
 // native calls, ssa.CallSite's Entry), or 0 while there is none they may
 // -- no code, code that leaves too often (notNative), code the cache
-// dropped -- when Go runs the function (abi.ExitEnter); and the calls they
+// dropped -- when a native call of it is Go's (mir's goCall); and the calls they
 // made to it since its code was last compiled, which they count
 // (CallSite's Count). It outlives the function's entries: the cache may
 // drop an entry, its code with it, and compile the function again, and
@@ -1581,8 +1583,8 @@ type jitLink struct {
 // setCode has native callers call code through l: its call entry, which
 // makes the callee's frame (abi.Context's ReturnTo), and its start, where
 // a call in tail position goes on; and a generator's steps its generator
-// entry. Code with no call entry has Go run the function at each native
-// call (abi.ExitEnter).
+// entry. Code with no call entry has each native call of it made by Go
+// (mir's goCall).
 func (l *jitLink) setCode(code *jit.SSACode) {
 	l.entry, l.body, l.gen = code.CallEntry(), code.EntryAddress(0), code.GenEntry()
 	if l.entry == 0 {
@@ -2604,11 +2606,16 @@ type jitState struct {
 	// that ended in a tail call Go made; nestGiven the frames given while a
 	// loop at a header ran them (nativeCtx's nested). Last, as tailGiven.
 	levelGivenRuns, levelTailCalls, nestGiven uint64
+	// noEntryRefusals counts the compiles refused for a native call whose
+	// callee may have no call entry (jitNoEntryRefused), 0 in every run.
+	// Last, so that no field native code reads moves.
+	noEntryRefusals uint64
+
 	// codePaused says that the last exit was at a call of a function the
 	// code knows by its code whose template had none yet (jitCodeWanting),
 	// set as Go goes on after the call and taken by what counts the exit
 	// (jitTakePaused): a pause, as a poll is, the stretch and the native
-	// call it ended going on with the next. Last, as tailGiven.
+	// call it ended going on with the next. Last, as noEntryRefusals.
 	codePaused bool
 }
 

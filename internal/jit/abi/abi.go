@@ -652,8 +652,8 @@ type Context struct {
 	// resumption -- as V8's frame says what runs in it, so that Go reads
 	// a level's code here rather than asking its function for its code
 	// now. The VM's id of the code, a small number stored as an
-	// immediate; 0 where Go is to run the callee (ExitEnter). Read only
-	// while Live is LiveCall. CodeKept marks it while the level's header
+	// immediate, never 0 for a native call. Read only while Live is
+	// LiveCall. CodeKept marks it while the level's header
 	// is kept apart from its frame (HeaderKept): CodeID is the id alone.
 	Code       uint64
 	Bounds     *Bounds
@@ -746,10 +746,9 @@ type Context struct {
 	// the frames it makes of the callee's level.
 	Instance Slot
 	Function uint64
-	// EnterCallee is the function object a native call called that had no
-	// native code for native callers to call (ExitEnter), which its
-	// caller's code keeps alive.
-	EnterCallee uintptr
+	// The room of a word no longer written, kept so that no offset past it
+	// moves.
+	_ uintptr
 	// The room CallCallee had, the level's header word now in its frame
 	// (LevelWord), kept so that no offset past it moves until the
 	// contexts go. CallClosure and CallUpvalues are the closure and the
@@ -2238,7 +2237,6 @@ var (
 	OffProbeKey     = int32(unsafe.Offsetof(Context{}.ProbeKey))
 	OffProbeHash    = int32(unsafe.Offsetof(Context{}.ProbeHash))
 	OffProbeBack    = int32(unsafe.Offsetof(Context{}.ProbeBack))
-	OffEnterCallee  = int32(unsafe.Offsetof(Context{}.EnterCallee))
 	OffNewTarget    = int32(unsafe.Offsetof(Context{}.NewTarget))
 	OffInstance     = int32(unsafe.Offsetof(Context{}.Instance))
 	OffFunction     = int32(unsafe.Offsetof(Context{}.Function))
@@ -2408,11 +2406,9 @@ const (
 	// ExitDesc and the registers it saved; Go then puts the exit's own
 	// kind here. No one but the code that runs native code sees it.
 	ExitTable
-	// ExitEnter: a native call's callee, EnterCallee, had no native code
-	// its native callers may call: its frame is made, its arguments in it,
-	// and Go runs it from its start, as the call would have; its caller's
-	// code goes on after the call (ReturnTo), as after a callee that left.
-	ExitEnter
+	// The value of a kind no longer made, kept so that the kinds after it
+	// keep theirs.
+	_
 	// ExitCalled is the kind of the innermost of the inlined frames a
 	// native call's state describes (CallState's Inlines) once Go expands
 	// it (ExpandCall): the frame left at the call, which its callee

@@ -2603,7 +2603,7 @@ function half(h,phases){const n=tops.length>>1;let t=0;for(let p=0;p<phases;p++)
 // A hot core of native call chains stays native while a stream of cold
 // functions, more than the cache holds, comes and goes (makeRoom, jitLink):
 // each chain's functions are cached with code at the end of every round,
-// and no call of them leaves for Go (abi.ExitEnter). The cache had dropped
+// and no call of them leaves for Go. The cache had dropped
 // a random entry, hot or not, and native callers had called dropped ones
 // through Go at every call.
 func TestJITCacheKeepsHotCode(t *testing.T) {
@@ -2659,8 +2659,7 @@ func TestJITCacheKeepsHotCode(t *testing.T) {
 	// The calls native callers made of each chain's mid and leaf through
 	// their links: where they run register code, a native call of a
 	// callee whose code the cache dropped is a call of Go (regLinkOf),
-	// not the stack form's exit (abi.ExitEnter, entered), and is not made
-	// through the link. A round runs ten phases, each calling each top
+	// not an exit, and is not made through the link. A round runs ten phases, each calling each top
 	// once: 2,000 calls of its mid, two of its leaf each.
 	linked := func() []uint64 {
 		var in []uint64
@@ -7169,7 +7168,7 @@ func TestJITSSANativeCallTargets(t *testing.T) {
 // compiles again is called natively again by its callers' code, compiled
 // before, through the function's link (jitLink), as V8's code calls a
 // function through the code it holds now: no caller is compiled again for
-// it, nor leaves for Go at every call (abi.ExitEnter) for want of the
+// it, nor leaves for Go at every call for want of the
 // target its code was compiled with, which had made EarleyBoyer's slow
 // runs. While the function has no code, a call has Go run it. A link
 // outlives its entries only while code calls through it.

@@ -106,7 +106,7 @@ func TestJITCallLeftToGoDecidedAgain(t *testing.T) {
 // A native callee's call of a function native callers no longer call
 // (notNative) is Go's, native code going on after it (mir's call):
 // no native level is unwound, where Go had run the callee from its start
-// (abi.ExitEnter) and made and finished the frame of every native level
+// and made and finished the frame of every native level
 // below -- AWFY's Json, its readValue native, at each null, eight levels
 // deep. Each answer is the interpreter's.
 func TestJITCallsOfNotNativeCalleesAreGos(t *testing.T) {

@@ -37,14 +37,12 @@ const (
 
 // A native call's registers (abi.Context's ReturnTo): at its callee's call
 // entry (callEntry), where it returns to, the callee's closure and its
-// link -- and, for enterExit, the callee's function object in callObject;
-// at its return (returnNative), the result's words, and where it goes on in
-// callLink.
+// link; at its return (returnNative), the result's words, and where it goes
+// on in callLink.
 const (
 	callRet     = scratchA
 	callClosure = scratchC
 	callLink    = scratchB
-	callObject  = amd64.R9
 	retNum      = scratchA
 	retRef      = scratchC
 )
@@ -130,10 +128,6 @@ type compiler struct {
 	table     amd64.Label
 	tableUsed bool
 	exits     []*abi.ExitDescriptor
-	// enter is where native calls to callees with no native code go
-	// (enterExit), if any does.
-	enter     amd64.Label
-	enterUsed bool
 	// ret is the code's return (returnNative), which its first return
 	// makes and every other jumps to; resume is where Go goes on after a
 	// native call it finished (resumeCall), if the code makes any.
@@ -608,9 +602,10 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			if e, ok := v.(*AllocationError); ok {
 				panic(e)
 			}
-			if e, ok := v.(error); ok && errors.Is(e, ErrLayout) {
-				// A word the frame's layout did not lay: the emitter's bug,
-				// which the VM's tests fail on (ErrLayout).
+			if e, ok := v.(error); ok && (errors.Is(e, ErrLayout) || errors.Is(e, ErrNoCallEntry)) {
+				// A word the frame's layout did not lay, or a call whose
+				// callee may have no call entry: refused, which the VM's
+				// tests fail on.
 				code, err = nil, fmt.Errorf("%w: %w", ErrUnsupported, e)
 				return
 			}
@@ -867,11 +862,6 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Bind(c.keepHdr)
 		c.mark("routine keep")
 		c.keepRoutine()
-	}
-	if c.enterUsed {
-		c.a.Bind(c.enter)
-		c.mark("routine enter")
-		c.enterExit()
 	}
 	lazyAt := -1
 	if c.resumeUsed {
@@ -3320,10 +3310,10 @@ func (c *compiler) callEntry() {
 }
 
 // frameRecord writes the frame record of a level the code's call entry
-// (callEntry), or Go's call of a callee with no entry (enterExit), makes
-// below its window, w -- in its caller's frame's last two slots, past
-// every value of it (recordBase) -- in the shape the handlers' records
-// have, as V8's prologue writes its frame's linkage: the continuation, where the call returns to (ret), in the
+// (callEntry) makes below its window, w -- in its caller's frame's last
+// two slots, past every value of it (recordBase) -- in the shape the
+// handlers' records have, as V8's prologue writes its frame's linkage: the
+// continuation, where the call returns to (ret), in the
 // first slot's number word; the call (call) in the second's, for an
 // optimized caller its operands' first (callWord), its call being the
 // state its continuation names; and
@@ -3340,7 +3330,7 @@ func (c *compiler) callEntry() {
 // with their record written, gives the entry the words that record holds
 // (the VM's bridgeIn), which the writes leave as they are. The store while
 // the collector marks is a cold path, or, in a routine laid past the cold
-// paths (enterExit), inline. That store keeps only the registers the code
+// paths (genFrame), inline. That store keeps only the registers the code
 // allocates; reload, where not nil, reads again past it what the entry
 // goes on with.
 func (c *compiler) frameRecord(w, ret, call, win amd64.Reg, inline bool, reload func()) {
@@ -4034,8 +4024,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			continue
 		}
 		// No code native callers may call (abi.Context's nativeEntry 0) is
-		// no reason to leave: Go runs the callee once its frame is made
-		// (enterExit).
+		// met at the call itself (below): Go's call where the call may call
+		// Go, and none compiled where it may not (ErrNoCallEntry).
 		if t.Coerce {
 			// A receiver that is not an object is coerced, which Go does:
 			// the method call's, or the first argument of a call through
@@ -4355,8 +4345,8 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// native code going on after it at join -- entered from Go at its
 	// start instead, the callee
 	// had Go make the frame of every native level below it and finish each,
-	// a call a few levels deep costing what all of them do; otherwise, and
-	// for a generic call's, once its frame is made (enterExit).
+	// a call a few levels deep costing what all of them do. A call that may
+	// not call Go is not compiled (ErrNoCallEntry).
 	back := c.a.NewLabel()
 	c.resumeUsed = true
 	cs := amd64CallSetup{
@@ -4418,46 +4408,35 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.Bind(next)
 			continue
 		}
+		if !generic {
+			// A callee that may have no call entry, at a call that may not
+			// call Go: not compiled (ErrNoCallEntry).
+			panic(fmt.Errorf("%w: %v", ErrNoCallEntry, v))
+		}
 		c.movImm(callLink, uint64(t.Entry)-uint64(c.enc.LinkEntry))
 		c.a.Load(scratchA, callLink, c.enc.LinkEntry)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
-		if generic {
-			if lkp != nil {
-				c.a.Jcc(amd64.CondE, c.linkTo(lkp, t, goCall))
-			} else {
-				c.a.Jcc(amd64.CondE, noEntry())
-			}
-			c.callSetupSite(&cs, t)
-			c.calleeDepth()
-			c.a.JmpMem(callLink, c.enc.LinkEntry)
-			c.a.Bind(next)
-			continue
+		if lkp != nil {
+			c.a.Jcc(amd64.CondE, c.linkTo(lkp, t, goCall))
+		} else {
+			c.a.Jcc(amd64.CondE, noEntry())
 		}
-		none := c.a.NewLabel()
-		c.a.Jcc(amd64.CondE, none)
 		c.callSetupSite(&cs, t)
 		c.calleeDepth()
 		c.a.JmpMem(callLink, c.enc.LinkEntry)
-		// A callee with no call entry: Go enters it (callEnter), its
-		// setup emitted again from the cold path's own copy.
-		csCopy := cs
-		csCopy.inPlace = false
-		c.cold = append(c.cold, func() {
-			c.a.Bind(none)
-			c.callSetupSite(&csCopy, t)
-			if t.ByCode != 0 {
-				c.a.Load(callObject, c.kvr(), c.hvo(abi.LevelCallCallee))
-			} else {
-				c.movImm(callObject, uint64(t.Callee))
-			}
-			c.callEnter()
-		})
 		c.a.Bind(next)
 	}
 	if gen {
 		// A function none of them is (genericCheck): its frame made as its
-		// link says, read from its link at run time.
-		none := c.a.NewLabel()
+		// link says, read from its link at run time; a callee with no call
+		// entry Go's call, from native code, as a site's of a callee with
+		// none is register code's -- no entry from Go of its own, which
+		// nothing would jump to -- or the handlers' linkIn's first. Only
+		// register code's calls (Window) are checked so; another is not
+		// compiled (ErrNoCallEntry).
+		if !win {
+			panic(fmt.Errorf("%w: %v", ErrNoCallEntry, v))
+		}
 		if c.callSkip != 0 && leftOut == nil {
 			// A function the generic check did not take, from an inlined
 			// frame: Go's call, its state written (above).
@@ -4468,35 +4447,16 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		c.a.Load(callLink, regCtx, abi.OffCallLink)
 		c.a.Load(scratchA, callLink, c.enc.LinkEntry)
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
-		if win {
-			// No code: Go's call, from native code, as a site's of a
-			// callee with none is register code's -- no entry from Go of
-			// its own, which nothing would jump to -- or the handlers'
-			// linkIn's first.
-			var noEntryLabel amd64.Label
-			if lkp != nil {
-				noEntryLabel = c.linkTo(lkp, nil, goCall)
-			} else {
-				noEntryLabel = noEntry()
-			}
-			c.a.Jcc(amd64.CondE, noEntryLabel)
-			c.callSetupGen(&cs)
-			c.calleeDepth()
-			c.a.JmpMem(callLink, c.enc.LinkEntry)
+		var noEntryLabel amd64.Label
+		if lkp != nil {
+			noEntryLabel = c.linkTo(lkp, nil, goCall)
 		} else {
-			c.a.Jcc(amd64.CondE, none)
-			c.callSetupGen(&cs)
-			c.calleeDepth()
-			c.a.JmpMem(callLink, c.enc.LinkEntry)
-			// No call entry: Go enters it, as a site's (above).
-			csCopy := cs
-			c.cold = append(c.cold, func() {
-				c.a.Bind(none)
-				c.callSetupGen(&csCopy)
-				c.a.Load(callObject, c.kvr(), c.hvo(abi.LevelCallCallee))
-				c.callEnter()
-			})
+			noEntryLabel = noEntry()
 		}
+		c.a.Jcc(amd64.CondE, noEntryLabel)
+		c.callSetupGen(&cs)
+		c.calleeDepth()
+		c.a.JmpMem(callLink, c.enc.LinkEntry)
 	}
 	// The callee returned (returnNative), its result's words in retNum and
 	// retRef: v, its pointer word kept (OpCallCell).
@@ -5269,14 +5229,6 @@ func (c *compiler) callWords(st *abi.CallState, slot int) (nb amd64.Reg, nd int3
 	nb, nd = c.slotAddr(slot, false, scratchC)
 	rb, rd = c.slotAddr(slot, true, scratchC)
 	return nb, nd, rb, rd
-}
-
-// callEnter branches to the shared fallback that enters a callee through Go.
-func (c *compiler) callEnter() {
-	if !c.enterUsed {
-		c.enter, c.enterUsed = c.a.NewLabel(), true
-	}
-	c.a.Jmp(c.enter)
 }
 
 // callFrame computes the callee's frame address past the stack's top.
@@ -13050,55 +13002,6 @@ func (c *compiler) tableExit() {
 	c.a.Ret()
 }
 
-// enterExit is where a native call goes whose callee has no call entry
-// (callEntry): with the call entry's registers, and the callee's function
-// object in callObject, it makes the callee's frame and context as a call
-// entry does, from the callee's link, its frame record too (frameRecord),
-// and returns to Go with
-// abi.ExitEnter, for Go to run the callee and resume the caller after the
-// call (ReturnTo) -- not a host exit, which writes the caller's frame and
-// has Go make the call.
-func (c *compiler) enterExit() {
-	const base, at, top = amd64.R8, amd64.R10, amd64.R12
-	c.a.MovRR(regCtx, regCtx)
-	c.a.Store(regCtx, abi.OffReturnTo, callRet)
-	// The callee, whose closure Go finds through it: the level has no
-	// code, so no header (layHeader).
-	c.a.Store(regCtx, abi.OffEnterCallee, callObject)
-	c.a.Load(at, regCtx, abi.OffStackTop)
-	c.a.Load(base, at, 0)
-	c.a.Store(regCtx, abi.OffBase, base)
-	c.a.Load(top, callLink, c.enc.LinkFrame)
-	c.a.Op(amd64.Add, top, base, true)
-	c.a.Store(at, 0, top)
-	same := c.a.NewLabel()
-	c.a.Load(at, regCtx, abi.OffStackHigh)
-	c.a.CmpMem(top, at, 0, true)
-	c.a.Jcc(amd64.CondBE, same)
-	c.a.Store(at, 0, top)
-	c.a.Bind(same)
-	c.a.ShiftImm(amd64.Shl, base, 4, true)
-	c.a.AddMem(base, regCtx, abi.OffStackBase)
-	c.a.Store(regCtx, abi.OffLocals, base)
-	c.a.Load(at, callLink, c.enc.LinkLocals)
-	c.a.ShiftImm(amd64.Shl, at, 4, true)
-	c.a.Op(amd64.Add, at, base, true)
-	c.a.Store(regCtx, abi.OffStack, at)
-	// No code runs the call: Go runs its callee (abi.Context's Code).
-	c.a.StoreImm(regCtx, abi.OffCode, 0)
-	c.a.IncMem(callLink, c.enc.LinkIn)
-	// Its record, as the call entry writes it, the call's word in RBX,
-	// which the call set.
-	c.frameRecord(base, callRet, amd64.RBX, regLocals, true, nil)
-	c.movImm(scratchA, 0)
-	for _, off := range []int32{abi.OffRecords, abi.OffExitPC, abi.OffExitDepth} {
-		c.a.Store(regCtx, off, scratchA)
-	}
-	c.storeImm(regCtx, abi.OffExitSite, ^uint64(0), scratchA)
-	c.storeImm(regCtx, abi.OffExitKind, abi.ExitEnter, scratchA)
-	c.a.Ret()
-}
-
 // isReference falls through when v, whose word is in w, is the reference
 // slot o held at entry, and jumps to primitive when it is not: when the
 // slot held none, or when v is not a load of it and its word is not the
@@ -14402,7 +14305,7 @@ func (c *compiler) refStoringCall() {
 	c.a.Bind(work)
 	// The frame's registers in the save area, not the context's Locals and
 	// Stack, which an entry or an exit may hold for Go there meanwhile
-	// (genFrame's, enterExit's).
+	// (genFrame's).
 	c.a.Store(regCtx, abi.OffRegs+int32(regLocals)*8, regLocals)
 	c.a.Store(regCtx, abi.OffRegs+int32(regStack)*8, regStack)
 	for _, r := range c.usedRegs(c.gprs, false) {

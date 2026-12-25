@@ -620,8 +620,8 @@ func TestMirEmitted(t *testing.T) {
 		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
 		Mega: true, UndefinedCell: 0x60000,
 		// Never run: an address for the stores to jump to while the
-		// collector marks.
-		StoreRef: 0x70000}
+		// collector marks, and one to jump to for a call of Go.
+		StoreRef: 0x70000, CallGo: 0x72000}
 	cells := map[ssa.Op]int{}
 	primProps := map[ssa.Primitive]int{}
 	// hasCalls counts the in operators Go answers from native code, with

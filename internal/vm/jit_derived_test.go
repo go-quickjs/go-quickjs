@@ -462,7 +462,7 @@ func TestJITDerivedNativeSuperTwice(t *testing.T) {
 
 // A construction with the code of the class a class of no constructor of
 // its own extends (ssa.CallSite's Parent), whose code native callers may
-// not call (abi.ExitEnter), is run by Go from its start, in a frame whose
+// not call, is run by Go from its start (a call of Go), in a frame whose
 // function is the one whose code it is (abi.Context's Function), which its
 // super() reads its parent from: not the class constructed, its callee,
 // whose parent is that function, which super() would construct again with

@@ -131,8 +131,9 @@ type jitReportState struct {
 	goEntries map[string]uint64
 	takes     [2]uint64
 	judged    [2]uint64
-	// unnamed is the runtime's JITUnnamedLevels at the last report.
-	unnamed uint64
+	// unnamed and noEntry are the runtime's JITUnnamedLevels and
+	// JITNoEntryRefusals at the last report.
+	unnamed, noEntry uint64
 	// loopRuns and loopRunsBy are the runtime's JITLoopRuns and
 	// JITLoopRunsBy at the last report.
 	loopRuns   uint64
@@ -1128,7 +1129,8 @@ func reportEntries(v *vm.Runtime) {
 	fmt.Printf("  jit: code judged slow: %d times by its stretches, %d by its native callers' calls of Go\n",
 		byStretches-jitReport.judged[0], byCallers-jitReport.judged[1])
 	jitReport.judged = [2]uint64{byStretches, byCallers}
-	unnamed := v.JITUnnamedLevels()
-	fmt.Printf("  jit: native calls' contexts read that named no code of theirs: %d\n", unnamed-jitReport.unnamed)
-	jitReport.unnamed = unnamed
+	unnamed, noEntry := v.JITUnnamedLevels(), v.JITNoEntryRefusals()
+	fmt.Printf("  jit: native calls' contexts read that named no code of theirs: %d; compiles refused a call whose callee may have no call entry: %d\n",
+		unnamed-jitReport.unnamed, noEntry-jitReport.noEntry)
+	jitReport.unnamed, jitReport.noEntry = unnamed, noEntry
 }

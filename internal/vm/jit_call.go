@@ -4365,11 +4365,10 @@ func (r *Runtime) jitRegTopExit(idx, k int) (handled, resumed bool, rerr error, 
 // jitRegTopFits reports whether the top level of run idx's native calls,
 // in context k past the run's own callee's, which left native code, may be
 // finished alone (jitRegTopExit), and the code its caller runs: an exit of
-// a level of register code, not a callee Go is to enter (abi.ExitEnter)
-// nor one the handlers ran (abi.ExitNative), whose caller's code is open,
-// no interrupt stopping the run, and no generator's resumption among the
-// levels, whose frames are two, made with every level's
-// (jitRegGoCallLevels).
+// a level of register code, not one the handlers ran (abi.ExitNative),
+// whose caller's code is open, no interrupt stopping the run, and no
+// generator's resumption among the levels, whose frames are two, made with
+// every level's (jitRegGoCallLevels).
 func (r *Runtime) jitRegTopFits(idx, k int) (*jitRegEntry, bool) {
 	s := r.jit
 	t := s.ssaCtxs[k]

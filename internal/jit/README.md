@@ -2479,7 +2479,11 @@ callee with no code, one past those it calls, a context past the deepest
 VM's stack's top rather than to the context, the room checked first, the
 window's layout the frame Go makes the call of (`mir`'s `windowGoCall`,
 the VM's `jitRegWideCall`), the call's word saying so (`abi.GoOpWindow`).
-Such a call with no native callee is left to an exit.
+Such a call with no native callee is left to an exit. Every native call
+whose callee may have no call entry at run time thus goes on through Go;
+one that may not call Go, which no register code makes, is not compiled
+(`mir.ErrNoCallEntry`), a refusal the VM counts in `-jitreport` and its
+tests panic at.
 
 **Steps.** A loop's step (`iter_next`) writes its register only where the
 loop goes on: the builder assigns the step's value in the block after it
@@ -5100,9 +5104,7 @@ of the header's slots that hold none are cleared with the spill slots'
 (`clearSpillRefs`). `Cells` is written with `CellsKept`, its slot's number
 word, in every code, the code that never reads `CellsKept` too. A call in
 tail position leaves the closure in the context's `CallClosure` and its
-callee's tail entry makes its own header; a call whose callee Go runs
-(`enterExit`) makes none, Go finding the callee's closure through
-`EnterCallee`. The record never lies over the frame's values: every frame
+callee's tail entry makes its own header. The record never lies over the frame's values: every frame
 keeps its two slots.
 
 **A slot is written whole.** Of a frame's slots, and of the window a call
@@ -6316,7 +6318,7 @@ callable: its frame fits past any window the check found room for. That
 counts the room its exits write its inlined callees' frames and its
 loops' slots to (`ssa.Func`'s `FrameRoom`), so that no inlined call checks
 the stack (see [Inlining](#inlining), "The frame's room"). The
-link's room (`LinkFrame`) is what Go's entries and `enterExit` make. The call's state leaves out the window's
+link's room (`LinkFrame`) is what Go's entries make. The call's state leaves out the window's
 registers the call consumes (`ssa.Value`'s `Consumes`): those the
 interpreter's frame does not read past the call, normally or at a handler
 (`ir.Program`'s `LiveAt`), and the result's -- a callee that leaves native
@@ -6724,7 +6726,7 @@ What Go does at a native callee's level:
   was let go meanwhile), and the levels below the caller never left native
   code: an exit's work is its own level's whatever the depth. Where the
   level may not be finished alone -- a generator's resumption among the
-  levels, a callee Go enters (`ExitEnter`) or the handlers ran
+  levels, a callee the handlers ran
   (`ExitNative`) -- and where its caller may not go on natively after it
   -- it threw, an interrupt stops the run -- Go finishes every native level
   below (`jitRegUnwind`, `jitRegUnwindFrom` below a level it finished): each
@@ -7598,7 +7600,6 @@ cleared: native code entered again reads the frame Go wrote.
 | `ExitHost` | The instruction is Go's. | Go runs the whole register instruction at the exit's pc by the interpreter's own handlers (`regWhole`: its handler from `regTable`, its slow function from `regSlowTable`, as `runReg` and the native handlers' exit stub run them), an exception to the frame's handlers by `regCatch`; native code goes on at the entry of the register pc the instruction went on to, and where the code has none, the interpreter goes on to the frame's next back edge, where native code goes on (`jitRegLeaveTo`). |
 | `ExitPoll` | `BackEdges` ran out at a loop's header. | The interpreter's back-edge check; the code compiled again if what it learned is due; native code goes on at the loop's header. |
 | `ExitReturn` | The code returned. | `Ret` holds the result's number word, or `RetFrom` where the result is. |
-| `ExitEnter` | A native call's callee had no code native callers may call. | Its frame is made, its arguments in it, and Go runs it from its start; its caller's code goes on after the call. |
 | `ExitTable` | The exit left its frame to Go to write. | Go writes it from the exit's description (`abi.ExitDescriptor`, `jit.ApplyExit`) and the registers it saved, then reads the exit's own kind. |
 | `ExitLazy` | A native callee returned into code invalidated while the call was under way (a dependency broke), or a deep call in tail position returned (`LazyReturn`), at the code's lazy exit. | Go finds the call's state by the address the return went to (`ExitSite`, `SSACode.CallAt`), writes the level's frame from it (`jit.ExpandCall`) and finishes the call in the interpreter with the callee's answer (`jitLazyLeft`). |
 | `ExitJoinLeft` | A deep call's path that joins the code found, past the call, a cell the callee wrote that a value the code holds was read from (`ssa.OpJoinCheck`), and left by the lazy exit's routine. | As at `ExitLazy`; the code stays valid. |
@@ -9104,8 +9105,7 @@ entry writes the record last, once the frame's registers are in the
 context, which the barrier's routine reads again. The call site writes
 none of it: written by each caller, the stores had been at every call
 site, the window kept in an SSE register for them, and asm_fib's calls
-7.5% slower on a Zen 2. Go's call of a callee with no call entry writes
-it where it makes the callee's frame (enterExit); the bridge, which
+7.5% slower on a Zen 2. The bridge, which
 enters a level from the handlers with their record written, gives the
 call entry the words that record holds -- the handlers' continuation,
 call and caller's window -- which the writes leave as they are. The handlers' records also hold the caller's closure (- 24); an
@@ -9174,7 +9174,7 @@ context's otherwise; amd64.go, arm64 alike):
 | upvalues, cells, closure, loop, depth | everywhere | header words only |
 | a generator's sent value, entry | genFrame, genCall | the context, at the step's entry, before any call |
 | a callee's this (CallThis) | windowSetup, windowForward, callSetupGen | written by the caller just before the call, read at entry |
-| Locals, Stack, Base, Code, Regs, ReturnTo, ResumeBase, RetValue, RetFrom, EnterCallee, In, the GoArgs family | the exits, calls of Go and returns | transit: written just before Go or the callee reads them; a level takes its window back from its record or registers after a call |
+| Locals, Stack, Base, Code, Regs, ReturnTo, ResumeBase, RetValue, RetFrom, In, the GoArgs family | the exits, calls of Go and returns | transit: written just before Go or the callee reads them; a level takes its window back from its record or registers after a call |
 | BackEdges | the polls | the run's interrupt budget, shared by design |
 | new.target | super()'s setup (LevelNewTarget); Go's frames and new_target | header: laid for a derived constructor and for any code that reads new.target or makes an arrow that does (bytecode.Function's UsesNewTarget, ssa.Func's NewTarget), taken from the context at entry (derivedEntry) |
 

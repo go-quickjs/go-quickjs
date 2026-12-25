@@ -850,6 +850,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 		if errors.Is(err, mir.ErrLayout) && r.jitTest.layoutStrict {
 			panic(fmt.Sprintf("vm: %v", err))
 		}
+		r.jitNoEntryRefused(err)
 		e.refusal = r.jitRefusalOf(cl.fn, err)
 		return e
 	}
@@ -4091,7 +4092,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	}
 	for i := idx + 1; i < len(s.ssaCtxs); i++ {
 		c := s.ssaCtxs[i]
-		if jitLevelOf(c).Code() == 0 && c.EnterCallee == 0 {
+		if jitLevelOf(c).Code() == 0 {
 			// No call ran in it since the last clearing: the header
 			// words a level keeps are its frame's, stale past the stack's
 			// top as any frame's slots are.
@@ -4102,7 +4103,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 			c.RecordHigh = 0
 		}
 		jitLevelOf(c).SetCode(0)
-		c.EnterCallee, c.ExitInlines = 0, 0
+		c.ExitInlines = 0
 		c.This, c.RetValue, c.Instance = abi.Slot{}, abi.Slot{}, abi.Slot{}
 	}
 	s.goRuns[idx] = jitGoRun{}
@@ -6898,8 +6899,7 @@ func (s *jitState) regSelfFree(e *jitRegEntry) {
 // caller's frame record, below where the level's frame begins (its Base):
 // below the callee's window (mir's frameRecord), or, a generator's level a
 // step resumed, whose registers are the generator's own values, below the
-// room past the step's frame (mir's genFrame). A call whose callee Go runs
-// (mir's enterExit) writes the context's ReturnTo too.
+// room past the step's frame (mir's genFrame).
 func (r *Runtime) jitCallBack(c *abi.Context) *uintptr {
 	return r.jitRecordBack(jitLevelOf(c).Base())
 }
@@ -6909,6 +6909,20 @@ func (r *Runtime) jitCallBack(c *abi.Context) *uintptr {
 func (r *Runtime) jitRecordBack(wb uint64) *uintptr {
 	const vs = unsafe.Sizeof(Value{})
 	return (*uintptr)(unsafe.Add(unsafe.Pointer(&r.stack[0]), uintptr(wb)*vs-2*vs+unsafe.Offsetof(Value{}.num)))
+}
+
+// jitNoEntryRefused counts a compile refused for a native call whose
+// callee may have no call entry at a call that may not call Go
+// (mir.ErrNoCallEntry), err its refusal or another's: no register code
+// makes such a call, and the package's tests panic at one (layoutStrict).
+func (r *Runtime) jitNoEntryRefused(err error) {
+	if !errors.Is(err, mir.ErrNoCallEntry) {
+		return
+	}
+	r.jit.noEntryRefusals++
+	if r.jitTest.layoutStrict {
+		panic(fmt.Sprintf("vm: %v", err))
+	}
 }
 
 // jitRegCodeNamed is the code the native call in context c runs, as its

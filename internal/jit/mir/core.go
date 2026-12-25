@@ -1544,6 +1544,15 @@ func (c *core) keepRun(v *ssa.Value) int {
 // ErrUnsupported reports a function the backend does not compile yet.
 var ErrUnsupported = errors.New("mir: unsupported")
 
+// ErrNoCallEntry reports a native call whose callee may have no call entry
+// at run time -- its link's entry 0, one not compiled yet or that native
+// callers no longer call -- where the call may not call Go (ssa.CallSite's
+// Window, abi.Encoding's CallGo): code has no way to go on past such a
+// callee, and the function is not compiled. Register code's calls may
+// call Go, and no compile meets it; a compile refused for it is counted
+// (in the VM's -jitreport) and a panic in the VM's tests.
+var ErrNoCallEntry = errors.New("mir: a native call whose callee may have no call entry, which may not call Go")
+
 // Code is a compiled function: its bytes, and the offset of the entry for
 // each slot IR PC that has one.
 type Code struct {

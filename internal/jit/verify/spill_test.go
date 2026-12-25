@@ -583,7 +583,9 @@ func TestMirStartLoadsUnboxed(t *testing.T) {
 	enc := abi.Encoding{ValueSize: 16, NumOffset: 0, RefOffset: 8,
 		Undefined: 0xFFF8000000000001, Null: 0xFFF8000000000002, True: 0xFFF8000000000103,
 		False: 0xFFF8000000000003, Uninitialized: 0xFFF8000000000008, CanonicalNaN: 0x7FF8000000000000,
-		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000}
+		Object: 0xFFF8000000000007, Mega: true, UndefinedCell: 0x60000, StoreRef: 0x70000, WriteBarrier: 0x71000,
+		// As the VM's: a getter's call may meet a callee with no call entry.
+		CallGo: 0x72000}
 	checked := map[string]int{}
 	check := func(name, kind string, f *ssa.Func, p *ir.Program) {
 		regShape(f, p)

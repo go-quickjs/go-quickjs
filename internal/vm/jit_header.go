@@ -18,9 +18,9 @@ import (
 // its Code, or its run's entry.
 
 // jitFrameOf is the frame layout of the code whose level runs in context
-// c, nil where none does: a native call whose callee Go runs
-// (abi.ExitEnter), an inlined callee's frame's description, a context no
-// level runs in.
+// c, nil where none does: an inlined callee's frame's description, a
+// context no level runs in, one that names no code of its (a breach,
+// jitRegCodeNamed).
 func (r *Runtime) jitFrameOf(c *abi.Context) *abi.ExitFrame {
 	if e := r.jitCodeOf(c); e != nil {
 		return e.code.Frame()
@@ -333,21 +333,11 @@ func (r *Runtime) jitSetHeaderValue(c *abi.Context, num, ref abi.LevelWord, v Va
 	*(*unsafe.Pointer)(unsafe.Pointer(p)) = s.Ref
 }
 
-// jitCtxClosure is the closure of the level in context c: its header's,
-// or, for a native call whose callee Go runs (abi.ExitEnter), the
-// callee's; nil where none.
+// jitCtxClosure is the closure of the level in context c, its header's;
+// nil where none.
 func (r *Runtime) jitCtxClosure(c *abi.Context) *closure {
 	if p := r.jitHeaderRef(c, abi.LevelClosure); p != nil {
 		return (*closure)(p)
-	}
-	if jitLevelOf(c).Live() == abi.LiveCall && jitLevelOf(c).Code() == 0 && c.EnterCallee != 0 {
-		// The word read as the pointer it is: the caller's code keeps the
-		// object alive.
-		if o := (*Object)(*(*unsafe.Pointer)(unsafe.Pointer(&c.EnterCallee))); o != nil {
-			if fd := o.fn(); fd != nil {
-				return fd.closure
-			}
-		}
 	}
 	return nil
 }

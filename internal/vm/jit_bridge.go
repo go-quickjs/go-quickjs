@@ -1005,7 +1005,7 @@ func (s *jitState) jitBridgeClean() {
 	}
 	s.bridgeCleaned = s.bridgeIns
 	for _, c := range s.ssaCtxs {
-		if jitLevelOf(c).Code() == 0 && c.EnterCallee == 0 && c.FrameThis == nil && c.RecordHigh == 0 && (c.In == 0 || c.Ins().Kept.Valid == 0) {
+		if jitLevelOf(c).Code() == 0 && c.FrameThis == nil && c.RecordHigh == 0 && (c.In == 0 || c.Ins().Kept.Valid == 0) {
 			// Nothing ran in it since the last clearing: a level's header
 			// words are its frame's, stale past the stack's top as any
 			// frame's slots are.
@@ -1016,7 +1016,7 @@ func (s *jitState) jitBridgeClean() {
 			c.RecordHigh = 0
 		}
 		jitLevelOf(c).SetCode(0)
-		c.EnterCallee, c.FrameThis = 0, nil
+		c.FrameThis = nil
 		if c.In != 0 {
 			// A header an expansion kept, read no more: nothing runs.
 			c.Ins().Kept = abi.HeaderKept{}

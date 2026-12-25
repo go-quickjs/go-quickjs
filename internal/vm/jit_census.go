@@ -149,6 +149,17 @@ func (r *Runtime) JITUnnamedLevels() uint64 {
 	return 0
 }
 
+// JITNoEntryRefusals is how many compiles were refused for a native call
+// whose callee may have no call entry at a call that may not call Go
+// (mir.ErrNoCallEntry): none in every run, no register code making such
+// a call.
+func (r *Runtime) JITNoEntryRefusals() uint64 {
+	if s := r.jit; s != nil {
+		return s.noEntryRefusals
+	}
+	return 0
+}
+
 // JITSlowJudged is how many times code was judged slow, Go entering it no
 // more until it is retried: by its stretches' work against their crossings
 // (byStretches), and by its native callers' calls of Go of it (byCallers).

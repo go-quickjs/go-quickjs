@@ -113,8 +113,8 @@ func TestJITForwardingConstructors(t *testing.T) {
 		t.Errorf("build inlines %d forwarding constructions of 3: %+v", inlined, e.inlines)
 	}
 	// It leaves native code only to fill the pools again, and Go makes
-	// none of its constructions, nor runs a constructor native code called
-	// (abi.ExitEnter).
+	// none of its constructions, nor runs a constructor native code
+	// called.
 	hosts, calls, entries := e.ssaStats.hosts, e.ssaStats.goCalls, e.ssaStats.entries
 	if _, err := r.Run(compileForTest(t, `build(300, 1)`)); err != nil {
 		t.Fatal(err)

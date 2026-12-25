@@ -60,13 +60,13 @@ func (fb *jitFeedback) GenNext() uintptr { return uintptr(unsafe.Pointer(fb.r.ge
 // of closure cl that left as kind says, runs, where it is a loop's step's
 // resumption of it or a call of next's (mir's genEntry), or nil: no other
 // native call runs a generator's code -- a call of a generator function
-// makes its object, which Go does (abi.ExitEnter). The generator and the
+// makes its object. The generator and the
 // step's cursor are the level's header's (abi.LevelGenObject,
 // LevelGenCursor, mir's genFrame): a level runs in its run's context, which
 // holds no level's words of its own, and Go's views of the levels are made
 // from their frames (jitLevelViews).
 func jitGenLevel(c *abi.Context, cl *closure, kind uint64) *generator {
-	if jitLevelOf(c).Live() != abi.LiveCall || kind == abi.ExitEnter || cl == nil || !cl.fn.Generator {
+	if jitLevelOf(c).Live() != abi.LiveCall || cl == nil || !cl.fn.Generator {
 		return nil
 	}
 	r := (*Runtime)(c.Host)

@@ -32,14 +32,12 @@ const (
 )
 
 // A native call's registers, as amd64's (callRet...): at its callee's call
-// entry, where it returns to, the callee's closure and its link, and, for
-// enterExit, the callee's function object; at its return, the result's
-// words, and where it goes on in a64CallLink.
+// entry, where it returns to, the callee's closure and its link; at its
+// return, the result's words, and where it goes on in a64CallLink.
 const (
 	a64CallRet     = a64A
 	a64CallClosure = a64C
 	a64CallLink    = a64B
-	a64CallObject  = arm64.Reg(9)
 	// a64Depth is amd64's regDepth: a native call's callee's depth.
 	a64Depth  = arm64.Reg(20)
 	a64RetNum = a64A
@@ -103,10 +101,6 @@ type a64Compiler struct {
 	table     arm64.Label
 	tableUsed bool
 	exits     []*abi.ExitDescriptor
-	// enter is where native calls to callees with no native code go
-	// (enterExit), if any does.
-	enter     arm64.Label
-	enterUsed bool
 	// probe and probeUsed are amd64's.
 	probe     [2]arm64.Label
 	probeUsed [2]bool
@@ -405,9 +399,8 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			if e, ok := v.(*AllocationError); ok {
 				panic(e)
 			}
-			if e, ok := v.(error); ok && errors.Is(e, ErrLayout) {
-				// A word the frame's layout did not lay: the emitter's bug,
-				// which the VM's tests fail on (ErrLayout).
+			if e, ok := v.(error); ok && (errors.Is(e, ErrLayout) || errors.Is(e, ErrNoCallEntry)) {
+				// As amd64's: refused, which the VM's tests fail on.
 				code, off, err = nil, nil, fmt.Errorf("%w: %w", ErrUnsupported, e)
 				return
 			}
@@ -611,10 +604,6 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	if c.keepHdrUsed {
 		c.a.Bind(c.keepHdr)
 		c.keepRoutine()
-	}
-	if c.enterUsed {
-		c.a.Bind(c.enter)
-		c.enterExit()
 	}
 	lazyAt := -1
 	if c.resumeUsed {
@@ -1412,59 +1401,6 @@ func (c *a64Compiler) exitScalars(scalars []exitSlot, then arm64.Label) {
 	}
 }
 
-// tableExit is where exits that leave their frames to Go go, as amd64's:
-// with the description's address in A, it saves the registers a
-// description may name and returns to Go with an abi.ExitTable exit.
-// enterExit is where a native call goes whose callee has no call entry,
-// as amd64's: with the call entry's registers, and the callee's function
-// object in a64CallObject.
-func (c *a64Compiler) enterExit() {
-	const base, at, top = arm64.Reg(4), arm64.Reg(5), arm64.Reg(6)
-	// Where the call returns to, for the frame record, past the high
-	// water's test, which uses a64A.
-	const recRet = arm64.Reg(7)
-	c.a.MovRR(a64Ctx, a64Ctx)
-	c.a.Store(a64Ctx, abi.OffReturnTo, a64CallRet)
-	c.a.MovRR(recRet, a64CallRet)
-	// As amd64's: the callee, whose closure Go finds through it, the level
-	// having no code and no header.
-	c.a.Store(a64Ctx, abi.OffEnterCallee, a64CallObject)
-	c.a.Load(at, a64Ctx, abi.OffStackTop)
-	c.a.Load(base, at, 0)
-	c.a.Store(a64Ctx, abi.OffBase, base)
-	c.a.Load(top, a64CallLink, c.enc.LinkFrame)
-	c.a.Op(arm64.Add, top, top, base, true)
-	c.a.Store(at, 0, top)
-	same := c.a.NewLabel()
-	c.a.Load(at, a64Ctx, abi.OffStackHigh)
-	c.a.Load(a64A, at, 0)
-	c.a.Cmp(top, a64A, true)
-	c.a.BCond(arm64.LS, same)
-	c.a.Store(at, 0, top)
-	c.a.Bind(same)
-	c.a.Load(at, a64Ctx, abi.OffStackBase)
-	c.a.AddLsl(base, at, base, 4)
-	c.a.Store(a64Ctx, abi.OffLocals, base)
-	c.a.Load(at, a64CallLink, c.enc.LinkLocals)
-	c.a.AddLsl(at, base, at, 4)
-	c.a.Store(a64Ctx, abi.OffStack, at)
-	// No code runs the call: Go runs its callee (abi.Context's Code).
-	c.a.Store(a64Ctx, abi.OffCode, arm64.ZR)
-	c.a.Load(at, a64CallLink, c.enc.LinkIn)
-	c.a.AddImm(at, at, 1, true)
-	c.a.Store(a64CallLink, c.enc.LinkIn, at)
-	// Its record, as amd64's, the call's word in X19, which the call set.
-	c.frameRecord(base, recRet, arm64.Reg(19), a64Locals, true, nil)
-	for _, off := range []int32{abi.OffRecords, abi.OffExitPC, abi.OffExitDepth} {
-		c.a.Store(a64Ctx, off, arm64.ZR)
-	}
-	c.movImm(a64A, ^uint64(0))
-	c.a.Store(a64Ctx, abi.OffExitSite, a64A)
-	c.movImm(a64A, abi.ExitEnter)
-	c.a.Store(a64Ctx, abi.OffExitKind, a64A)
-	c.a.Ret()
-}
-
 // storeCode names the code in ctx, the context of the native call that
 // runs it (abi.Context's Code, ssa.Func's Self), by way of scratch, as
 // amd64's entries do.
@@ -1501,6 +1437,9 @@ func (c *a64Compiler) movImm(dst arm64.Reg, v uint64) {
 	c.a.MovImm(dst, v)
 }
 
+// tableExit is where exits that leave their frames to Go go, as amd64's:
+// with the description's address in A, it saves the registers a
+// description may name and returns to Go with an abi.ExitTable exit.
 func (c *a64Compiler) tableExit() {
 	c.frameOut()
 	c.a.Store(a64Ctx, abi.OffExitDesc, a64A)
@@ -4600,7 +4539,7 @@ func (c *a64Compiler) refStoringCall() {
 	c.a.Cbz(a64B, none, true)
 	// The frame's registers in the save area, not the context's Locals and
 	// Stack, which an entry or an exit may hold for Go there meanwhile
-	// (genFrame's, enterExit's).
+	// (genFrame's).
 	c.a.Store(a64Ctx, abi.OffRegs+int32(a64Locals)*8, a64Locals)
 	c.a.Store(a64Ctx, abi.OffRegs+int32(a64Stack)*8, a64Stack)
 	for _, r := range c.usedRegs(c.gprs, false) {
@@ -6824,8 +6763,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			done()
 			continue
 		}
-		// No code native callers may call is no reason to leave: Go runs
-		// the callee once its frame is made (enterExit).
+		// No code native callers may call is met at the call itself, as
+		// amd64's (ErrNoCallEntry).
 		if t.Coerce {
 			recv := v.Args[0]
 			if t.Via != 0 || t.Forward {
@@ -7085,8 +7024,8 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	// As amd64's: the callee makes its own frame and context at its call
 	// entry, the call writing what only it knows; a callee with none Go
-	// makes, from native code in code that calls Go, or once its frame is
-	// made (enterExit).
+	// makes, from native code in code that calls Go; a call that may not
+	// call Go is not compiled (ErrNoCallEntry).
 	const tmp = arm64.Reg(6)
 	back := c.a.NewLabel()
 	c.resumeUsed = true
@@ -7142,44 +7081,29 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.Bind(next)
 			continue
 		}
+		if !generic {
+			// As amd64's: a callee that may have no call entry, at a call
+			// that may not call Go, is not compiled.
+			panic(fmt.Errorf("%w: %v", ErrNoCallEntry, v))
+		}
 		c.movImm(a64CallLink, uint64(t.Entry)-uint64(c.enc.LinkEntry))
 		c.a.Load(a64D, a64CallLink, c.enc.LinkEntry)
-		if generic {
-			if lkp != nil {
-				c.a.Cbz(a64D, c.linkTo(lkp, t, goCall), true)
-			} else {
-				c.a.Cbz(a64D, noEntry(), true)
-			}
-			c.callSetupSite(&cs, t)
-			c.calleeDepth()
-			c.a.Br(a64D)
-			c.a.Bind(next)
-			continue
+		if lkp != nil {
+			c.a.Cbz(a64D, c.linkTo(lkp, t, goCall), true)
+		} else {
+			c.a.Cbz(a64D, noEntry(), true)
 		}
-		none := c.a.NewLabel()
-		c.a.Cbz(a64D, none, true)
 		c.callSetupSite(&cs, t)
 		c.calleeDepth()
 		c.a.Br(a64D)
-		// As amd64's: no call entry, Go enters it, from the cold path's
-		// own copy (a64CallSetup).
-		csCopy := cs
-		csCopy.inPlace = false
-		c.cold = append(c.cold, func() {
-			c.a.Bind(none)
-			c.callSetupSite(&csCopy, t)
-			if t.ByCode != 0 {
-				c.a.Load(a64CallObject, c.kvr(), c.hvo(abi.LevelCallCallee))
-			} else {
-				c.movImm(a64CallObject, uint64(t.Callee))
-			}
-			c.callEnter()
-		})
 		c.a.Bind(next)
 	}
 	if gen {
-		// As amd64's: its frame made as its link says.
-		none := c.a.NewLabel()
+		// As amd64's: its frame made as its link says, and register
+		// code's calls (Window) alone checked so.
+		if !win {
+			panic(fmt.Errorf("%w: %v", ErrNoCallEntry, v))
+		}
 		if c.callSkip != 0 && leftOut == nil {
 			// As amd64's: one the generic check did not take, Go's.
 			c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallTarget))
@@ -7188,32 +7112,18 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 		c.a.Load(a64CallLink, a64Ctx, abi.OffCallLink)
 		c.a.Load(a64D, a64CallLink, c.enc.LinkEntry)
-		if win {
-			// As amd64's: no code, Go's call, with no entry from Go of its
-			// own, or the handlers' linkIn's first.
-			var noEntryLabel arm64.Label
-			if lkp != nil {
-				noEntryLabel = c.linkTo(lkp, nil, goCall)
-			} else {
-				noEntryLabel = noEntry()
-			}
-			c.a.Cbz(a64D, noEntryLabel, true)
+		// As amd64's: no code, Go's call, with no entry from Go of its own,
+		// or the handlers' linkIn's first.
+		var noEntryLabel arm64.Label
+		if lkp != nil {
+			noEntryLabel = c.linkTo(lkp, nil, goCall)
 		} else {
-			c.a.Cbz(a64D, none, true)
+			noEntryLabel = noEntry()
 		}
+		c.a.Cbz(a64D, noEntryLabel, true)
 		c.callSetupGen(&cs)
 		c.calleeDepth()
 		c.a.Br(a64D)
-		if !win {
-			// No call entry: Go enters it, as a site's (above).
-			csCopy := cs
-			c.cold = append(c.cold, func() {
-				c.a.Bind(none)
-				c.callSetupGen(&csCopy)
-				c.a.Load(a64CallObject, c.kvr(), c.hvo(abi.LevelCallCallee))
-				c.callEnter()
-			})
-		}
 	}
 	// As amd64's: the callee returned, its result's words in a64RetNum and
 	// a64RetRef.
@@ -7727,14 +7637,6 @@ func (c *a64Compiler) callWords(st *abi.CallState, slot int) (nb arm64.Reg, nd i
 	nb, nd = c.slotAddr(slot, false, a64C)
 	rb, rd = c.slotAddr(slot, true, a64C)
 	return nb, nd, rb, rd
-}
-
-// callEnter branches to the shared fallback that enters a callee through Go.
-func (c *a64Compiler) callEnter() {
-	if !c.enterUsed {
-		c.enter, c.enterUsed = c.a.NewLabel(), true
-	}
-	c.a.B(c.enter)
 }
 
 // callFrame computes the callee's frame address past the stack's top.

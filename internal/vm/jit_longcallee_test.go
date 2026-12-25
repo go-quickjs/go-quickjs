@@ -85,7 +85,7 @@ func TestJITLongCalleeCalledThroughLink(t *testing.T) {
 		t.Fatal("long's calls were never made natively")
 	}
 	// While long warmed up, Go made its calls from native code: none left
-	// native code (abi.ExitEnter), which would have been a host exit or a
+	// native code, which would have been a host exit or a
 	// finish in the interpreter at each of some 2,000 calls a round.
 	if st := r.JITStats(); st.Hosts > 4 || st.Interpreted > 4 || ce.ssaStats.goCalls == 0 {
 		t.Fatalf("calls of long while it warmed: %d exits to Go, %d finished in the interpreter, %d calls of Go", st.Hosts, st.Interpreted, ce.ssaStats.goCalls)

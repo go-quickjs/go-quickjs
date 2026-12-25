@@ -836,6 +836,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 	learned := e.life.reoptAsks != j.asks
 	if e.refusal == "" {
 		if j.err != nil {
+			r.jitNoEntryRefused(j.err)
 			e.refusal = r.jitRefusalOf(j.cl.fn, j.err)
 		} else if !r.jitRegPlaceWith(e, j.c, j.rf, j.f, j.mc, j.looped, s.jitRegReplaced(j.key, j.osrAt), j.takePlaced(), j.shaped) {
 			// No room: asked again at a later sample.

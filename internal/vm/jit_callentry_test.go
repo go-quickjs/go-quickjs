@@ -9,9 +9,9 @@ import (
 // A callee's locals past its parameters are undefined when a native call
 // enters it, though register code's start is no place to make them so
 // (ssa.Func's StartOnly, false for register code): its call entry makes
-// them undefined (mir's callEntry), and Go, which runs a callee with no
-// call entry from its start (abi.ExitEnter), does so too -- no call
-// writes them now. Each callee here reads such a local before it assigns it,
+// them undefined (mir's callEntry), and Go, which a native call has run a
+// callee with no call entry from its start (mir's goCall), does so too --
+// no call writes them now. Each callee here reads such a local before it assigns it,
 // in a frame where the call before wrote its third argument, the same slot,
 // past the VM's stack's top: left as it was, it reads 777.
 func TestJITCallEntryClearsLocals(t *testing.T) {
@@ -57,10 +57,11 @@ func TestJITCallEntryClearsLocals(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		run, callee string
-		// enter has the callee have no code native callers may call, which
-		// Go runs from its start (abi.ExitEnter): its operands are more than
-		// a call of Go takes (abi.MaxGoArgs).
-		enter bool
+		// byGo has the callee have no code native callers may call, which
+		// the call has Go run from its start: its operands more than a call
+		// of Go takes in registers (abi.MaxGoArgs), the call's window gives
+		// them (mir's windowGoCall).
+		byGo bool
 	}{
 		{"String(run(300))", "f", false},
 		{"String(run16(300))", "f16", false},
@@ -85,7 +86,7 @@ func TestJITCallEntryClearsLocals(t *testing.T) {
 		if v.code.CallEntry() == 0 {
 			t.Fatalf("%s: no call entry", tc.callee)
 		}
-		if tc.enter {
+		if tc.byGo {
 			e.notNative, link.entry, link.body, e.nativeRetry = true, 0, 0, 0
 			r.jitBridgeWordsForTest()
 		}
@@ -103,9 +104,9 @@ func TestJITCallEntryClearsLocals(t *testing.T) {
 			t.Fatalf("%s = %s; interpreter %s", tc.run, gv.String().Go(), wv.String().Go())
 		}
 		switch {
-		case tc.enter && entries() == entered:
+		case tc.byGo && entries() == entered:
 			t.Fatalf("%s: Go never ran %s from its start", tc.run, tc.callee)
-		case !tc.enter && link.in-in < 300:
+		case !tc.byGo && link.in-in < 300:
 			t.Fatalf("%s: %s was called natively %d times of 300", tc.run, tc.callee, link.in-in)
 		}
 	}
