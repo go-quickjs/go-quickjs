@@ -90,6 +90,9 @@ func TestJITFusedBranches(t *testing.T) {
 	forced := jitRuntimeForTest(t, Config{JIT: true})
 	learned := newTestRuntime(t, Config{JIT: true})
 	t.Cleanup(func() { learned.Close(); learned.ReleaseClosed() })
+	// Compiled on the spot, so that each function's runs meet its code
+	// however soon they end.
+	forced.jitStress.background, learned.jitStress.background = false, false
 	for _, rt := range []*Runtime{want, forced, learned} {
 		dda := rt.NewObject()
 		dda.MarkHTMLDDA()

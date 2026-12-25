@@ -105,6 +105,9 @@ func keyedGetterWarmed(t *testing.T, warm string) *Runtime {
 	t.Cleanup(func() { want.Close() })
 	r := newTestRuntime(t, Config{JIT: true})
 	t.Cleanup(func() { r.Close() })
+	// Compiled on the spot, so that it is warm once it is returned, with no
+	// code still to come while a test counts calls.
+	r.jitStress.background = false
 	for _, src := range append([]string{keyedGetterSetup}, slices.Repeat([]string{"''+(" + warm + ")"}, 12)...) {
 		wv, werr := want.Run(compileForTest(t, src))
 		gv, gerr := r.Run(compileForTest(t, src))

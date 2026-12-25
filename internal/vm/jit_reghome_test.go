@@ -86,6 +86,8 @@ func TestJITHomedRegisterFromKeepCellAtCatch(t *testing.T) {
 		}
 		exercise()`
 	r := newTestRuntime(t, Config{JIT: true})
+	// Its one run is to enter code compiled during it.
+	r.jitStress.background = false
 	v, err := r.Run(compileForTest(t, src))
 	if err != nil || !v.IsNumber() || v.Number() != 0 {
 		t.Fatalf("got %v mismatches, %v; want 0", v.Number(), err)
