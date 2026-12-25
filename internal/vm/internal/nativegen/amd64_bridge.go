@@ -1009,16 +1009,27 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	g.levelFrameState()
 	g.bridgeTop(RCX, RAX, R8)
 	a.StoreImm(RCX, off("jitBridgeEntry.framed"), 1)
+	a.StoreImm(RDI, abi.OffGiven, 0)
 	done := a.NewLabel()
 	a.Jmp(done)
 	// A frame of theirs already (have): its state made where a call of the
 	// level made it, of the function whose code the level ran then. A call
 	// in tail position deep in the stack may have given the frame to
 	// another function's code natively since (bridgeIn's TailFrame), its
-	// window's callee then: the state made again of that one, so that the
-	// handlers' call, and the frames Go makes of it, find the code the
-	// level runs, as a take makes it (vm's jitBridgeFrame).
+	// window's callee then, which the context's Given says: the state made
+	// again of that one, so that the handlers' call, and the frames Go
+	// makes of it, find the code the level runs, as a take makes it (vm's
+	// jitBridgeFrame). The closure's address in the state does not say
+	// whether the frame was given, and is not asked. A construction's level
+	// and one that keeps its arguments (the entry's ctor and kept) give no
+	// frame up: a native callee of theirs set Given.
 	a.Bind(have)
+	a.CmpMemImm8(RDI, abi.OffGiven, 0)
+	a.Jcc(CondE, done)
+	a.CmpMemImm8(RCX, off("jitBridgeEntry.kept"), 0)
+	a.Jcc(CondNE, done)
+	a.CmpMemImm8(RCX, off("jitBridgeEntry.ctor"), 0)
+	a.Jcc(CondNE, done)
 	a.Load(R8, R10, ncRT)
 	a.Load(RCX, RDI, abi.OffBase)
 	a.ShiftImm(Shl, RCX, 4, true)
@@ -1026,11 +1037,10 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	a.Load(RAX, RCX, 8)
 	a.Load(RAX, RAX, sizeObj+offExtData+8)
 	a.Load(RAX, RAX, off("funcData.closure"))
-	a.CmpMem(RAX, R10, ncCl, true)
-	a.Jcc(CondE, done)
 	g.pastRecord(RAX, failEarly)
 	a.StoreImm(R10, ncTopOK, 0)
 	g.levelFrameState()
+	a.StoreImm(RDI, abi.OffGiven, 0)
 	a.Bind(done)
 }
 

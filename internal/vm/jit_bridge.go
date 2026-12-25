@@ -384,11 +384,16 @@ func (r *Runtime) jitBridgeFrame(n *nativeCtx, c *abi.Context, own jitBridgeLeve
 		// (nativegen's levelFrame): the native context's top frame. A
 		// call in tail position deep in the stack may have given the
 		// frame to another function's code natively since (bridgeIn's
-		// TailFrame), after which the frame's state, which levelFrame made,
-		// names the function the bridge entered: the state of the one
-		// whose closure the frame holds now, cl, as Go's give of a run's
-		// frame makes it (jitRegTailTo).
-		if n.cl != uintptr(unsafe.Pointer(cl)) {
+		// TailFrame; the context's Given), after which the frame's state,
+		// which levelFrame made, names the function the bridge entered: the
+		// state of the one whose closure the frame holds now, cl, as Go's
+		// give of a run's frame makes it (jitRegTailTo). The closure's
+		// address in the state is not asked (levelFrame); where only a
+		// native callee gave its frame, the state is made what it was.
+		// The frame's pc is none there: the call of Go or the exit the level
+		// is taken at writes it before anything reads it.
+		if c.Given != 0 && b.kept == 0 && b.ctor == 0 {
+			c.Given = 0
 			wb := int(jitLevelOf(c).Base())
 			f := (*frame)(nativePtr(&n.nf))
 			r.regGive(f, (*Object)(r.stack[wb].ref), cl, cl.reg, wb, n)

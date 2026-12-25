@@ -918,10 +918,16 @@ type Context struct {
 	// function table of typed code calls (ssa's OpTableCallee), which the
 	// call's checks read (ssa.CallSite's Table).
 	CallTable uintptr
-	// The room AwaitJob had, the level's header word now in its frame
-	// (LevelWord), kept so that no offset past it moves until the
-	// contexts go.
-	_ uint64
+	// Given is not 0 once native code gave a level's frame in the context
+	// to another function's code, by a call in tail position: that code's
+	// tail entry (Code's TailEntry), where every such call goes on, sets
+	// it. The VM clears it as it makes the state its handlers keep of the
+	// frame of a level its bridge entered (nativegen's levelFrame, vm's
+	// jitBridgeFrame), and makes the state again, of the function whose
+	// code the level runs now, where it finds it set. One set by a native
+	// callee's give, or left by a level before in the context, has the
+	// state made again as it is.
+	Given uint64
 	// JobHead and JobCount are the VM's job queue's next job's index and
 	// its length, which no job is queued while they are equal.
 	JobHead  *int
@@ -2090,6 +2096,7 @@ var (
 	OffCode        = int32(unsafe.Offsetof(Context{}.Code))
 	OffBounds      = int32(unsafe.Offsetof(Context{}.Bounds))
 	OffTailFrame   = int32(unsafe.Offsetof(Context{}.TailFrame))
+	OffGiven       = int32(unsafe.Offsetof(Context{}.Given))
 	OffFrameThis   = int32(unsafe.Offsetof(Context{}.FrameThis))
 	OffJobHead     = int32(unsafe.Offsetof(Context{}.JobHead))
 	OffJobCount    = int32(unsafe.Offsetof(Context{}.JobCount))

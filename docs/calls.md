@@ -685,6 +685,39 @@ the level's area (`jitVerifyFrameArgs`); `TestBridgeTailKeptArguments`
 calls pairs of sites and callees at depths on both sides of
 `tailCallDepth`, in every tier.
 
+A level's frame that a call made the handlers' already may be given to
+another function's code after it, and the state the native context keeps
+of its top frame (its closure, caches and register code) is then to be
+made that function's. Who gives a frame says so:
+
+- Native code gives one by a call in tail position past `tailCallDepth`:
+  to a callee the site learned, called itself or by
+  `Function.prototype.call` (mir's `windowTailJump`), or to any register
+  function through its link (`genericWindowTailJump`). Both go on at the
+  callee's tail entry (`tailEntry`, `Code.TailEntry`), which sets the
+  context's `Given`. A call of the level's own closure goes on at the
+  code's start (`tailSelf`), the state's function the same.
+- Go gives one by `regGive` (`regTailTo`, `jitRegTailTo`), which makes
+  the state itself (`nativeGiven`); the levels the bridge entered it has
+  taken over before. `TestFrameGivesGoThroughRegGive` holds that there is
+  no other.
+- `linkTail` ends a native callee's level, whose frame is no frame of the
+  handlers', and calls for its caller, whose own frame stays.
+
+`levelFrame`, at the level's next call by the handlers, and
+`jitBridgeFrame`, at a take, make the state again of the window's
+function where `Given` is set, and clear it; the state's closure is not
+compared with the window's, whose address may be the same for another
+function. `levelFrame` clears it too as it makes a level's frame, so a
+mark a level left that returned, or a native callee's of the level, which
+sets the same context's, costs one making of the state as it is. A
+construction's level and one that keeps its arguments give no frame up:
+theirs is not made again whatever `Given` says. The package's tests check
+at each take, and where Go makes the frames below a call by the handlers,
+that a level whose context has no mark runs its state's function
+(`jitGivenUnmarked`); `TestBridgeGivenFrame` gives frames in each of
+these ways.
+
 A call the check refuses runs in place where Go would not enter the
 code either (`inPlaceCheck`): a copy of the call's entry of its own
 makes the frame as for any call and dispatches its first instruction by

@@ -820,12 +820,19 @@ func (g *armGen) levelFrame(failEarly Label) {
 	g.levelFrameState()
 	g.bridgeTop(rS, rJ, r8)
 	g.storeImm(rS, off("jitBridgeEntry.framed"), 1)
+	a.Store(rK, abi.OffGiven, ZR)
 	done := a.NewLabel()
 	a.B(done)
 	// As amd64's: a frame of theirs already, its state made again of its
 	// window's callee where a call in tail position gave the frame to
-	// another function's code natively since.
+	// another function's code natively since (the context's Given).
 	a.Bind(have)
+	a.Load(rJ, rK, abi.OffGiven)
+	a.Cbz(rJ, done, true)
+	a.Load(rJ, rS, off("jitBridgeEntry.kept"))
+	a.Cbnz(rJ, done, true)
+	a.Load(rJ, rS, off("jitBridgeEntry.ctor"))
+	a.Cbnz(rJ, done, true)
 	a.Load(r8, rCtx, ncRT)
 	a.Load(rC, rK, abi.OffBase)
 	a.ShiftImm(Lsl, rC, rC, 4, true)
@@ -833,11 +840,10 @@ func (g *armGen) levelFrame(failEarly Label) {
 	a.Load(rJ, rC, 8)
 	a.Load(rJ, rJ, sizeObj+offExtData+8)
 	a.Load(rJ, rJ, off("funcData.closure"))
-	g.cmpMem(rJ, rCtx, ncCl)
-	a.BCond(EQ, done)
 	g.pastRecord(rJ, failEarly)
 	g.storeImm(rCtx, ncTopOK, 0)
 	g.levelFrameState()
+	a.Store(rK, abi.OffGiven, ZR)
 	a.Bind(done)
 }
 

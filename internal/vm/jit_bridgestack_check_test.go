@@ -8,6 +8,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -31,7 +32,9 @@ import (
 // callees (jitInMakeFrames) too. And where code is closed that an entry
 // names, the level is asked for the code it runs, by its context and the
 // frame records (jitBridgeOwn), which must be other code
-// (jitBridgeForgetCheck).
+// (jitBridgeForgetCheck). And a level whose frame is the handlers' runs the
+// function its frame's state is of, unless its context says that the frame
+// was given to another (jitGivenUnmarked).
 func init() {
 	jitBridgeForgetCheck = func(s *jitState, b *jitBridgeEntry) {
 		r := s.rt
@@ -135,6 +138,9 @@ func init() {
 		if why := jitInsOwn(s); why != "" {
 			fail(why)
 		}
+		if why := jitGivenUnmarked(r); why != "" {
+			fail(why)
+		}
 		// Each level whose callee jitIn runs: its In words hold its words
 		// as its context does (InLevel), which the call's end writes back.
 		for at := s.jitInL; at != 0; {
@@ -179,6 +185,49 @@ func init() {
 			at = in.InPrevL
 		}
 	}
+}
+
+// jitGivenUnmarked says which level the bridge entered runs another
+// function than the one its frame's state is of, or nothing: each level
+// whose frame a call by the handlers made theirs (the entry's framed). The
+// frame its native context's top, the state's closure and code are its
+// window's function's, or the context's Given is set, for the next of
+// levelFrame and jitBridgeFrame to make the state again. A call of its made
+// by the handlers under way, levelFrame has made it so already: the closure
+// the callee's frame record holds for its caller is the window's
+// function's. So a give nobody marks is found at the next call by the
+// handlers under which Go makes the frames, and at the next take.
+func jitGivenUnmarked(r *Runtime) string {
+	s := r.jit
+	for i := range s.bridges {
+		b := &s.bridges[i]
+		if b.framed == 0 {
+			continue
+		}
+		own := (*Object)(r.stack[b.base].ref).fn().closure
+		n := (*nativeCtx)(nativePtr(&b.nc))
+		wb := int((n.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
+		if wb == int(b.base) {
+			if s.ssaCtxs[b.slot].Given != 0 && b.kept == 0 && b.ctor == 0 {
+				continue
+			}
+			if cl, c := (*closure)(nativePtr(&n.cl)), (*regCode)(nativePtr(&n.rc)); cl != own || c.fn != own.fn {
+				return fmt.Sprintf("the level at window %d runs %q, its frame's state of %q with the code of %q, its context not marked", wb, own.fn.Name, cl.fn.Name, c.fn.Name)
+			}
+			continue
+		}
+		for d := n.depth; d > 0; d-- {
+			_, cwb := r.nativeRecord(wb)
+			if cl := (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref); cwb == int(b.base) {
+				if cl != own {
+					return fmt.Sprintf("the level at window %d runs %q, its call by the handlers made as %q's", cwb, own.fn.Name, cl.fn.Name)
+				}
+				break
+			}
+			wb = cwb
+		}
+	}
+	return ""
 }
 
 // jitInsOwn says what is wrong with s's contexts' In words, or nothing:

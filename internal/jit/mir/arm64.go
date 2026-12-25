@@ -12535,7 +12535,9 @@ func (c *a64Compiler) tailEntry() {
 		c.areaArgc(arm64.Reg(6))
 		c.a.AddLsl(a64Stack, a64Stack, arm64.Reg(6), 4)
 	}
-	// As amd64's: its header, of the closure its caller's call found.
+	// As amd64's: the frame given, its header, of the closure its caller's
+	// call found.
+	c.a.Store(a64Ctx, abi.OffGiven, a64Ctx)
 	c.a.Load(a64B, a64Ctx, abi.OffCallClosure)
 	c.headerAt(a64Stack, a64B, a64B)
 	c.derivedEntry(a64A, a64B, a64C)

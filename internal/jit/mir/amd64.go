@@ -10290,6 +10290,9 @@ func (c *compiler) tailEntry() {
 		c.a.ShiftImm(amd64.Shl, scratchA, 4, true)
 		c.a.Op(amd64.Add, regStack, scratchA, true)
 	}
+	// The frame is another function's now (abi.Context's Given): any
+	// nonzero word says so.
+	c.a.Store(regCtx, abi.OffGiven, regCtx)
 	// Its header, of the closure its caller's call found (windowTailJump).
 	c.a.Load(scratchA, regCtx, abi.OffCallClosure)
 	c.headerAt(regStack, scratchA, scratchA)
