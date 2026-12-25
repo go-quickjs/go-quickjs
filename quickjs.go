@@ -157,6 +157,11 @@ type config struct {
 // Runtimes made with WithDebugger run their code in the interpreter.
 // This is independent of WithoutCodeGeneration.
 //
+// On Windows a memory fault inside native code, which only a bug in the
+// engine causes, ends the process: it cannot be returned as ErrInternal
+// there. Run untrusted code on Windows without the JIT, or in a process of
+// its own.
+//
 // The JIT compiles in the background by default, where GOMAXPROCS is more
 // than 1, the Runtime running on meanwhile, so which code runs, and how
 // fast, may differ from one run to the next; WithJITBackground(false) has
@@ -740,6 +745,12 @@ var ErrForeignValue = errors.New("quickjs: a value of another runtime cannot be 
 // the boundary and returned as an error instead. It is deliberately not a
 // JavaScript exception: a script cannot catch one, because after an internal
 // failure the runtime's invariants are no longer known to hold.
+//
+// On Windows this does not hold for the code the JIT makes (WithJIT): a memory
+// fault inside it ends the process and cannot be returned as an error, since
+// Go recovers a fault there only in the program's own code. A host that runs
+// untrusted code on Windows should run it without the JIT, or in a process of
+// its own.
 //
 // Seeing one is always a bug worth reporting.
 var ErrInternal = errors.New("quickjs: internal error")

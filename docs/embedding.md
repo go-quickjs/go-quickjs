@@ -235,7 +235,7 @@ The errors that are not exceptions are:
 | wraps `context.DeadlineExceeded` or `context.Canceled` | `CallContext`'s context, or the script's, ended |
 | `quickjs.ErrMemoryLimit` | the script went over `WithMemoryLimit` |
 | `quickjs.ErrClosed` | the runtime was closed |
-| `quickjs.ErrInternal` | a bug in the engine; please report it |
+| `quickjs.ErrInternal` | a bug in the engine; please report it (with the JIT on Windows some end the process instead: see [Sandboxing](sandboxing.md)) |
 | `quickjs: … is not a function` | the value called isn't a function |
 
 The script can't catch any of these. A Go function's own deadline error is
