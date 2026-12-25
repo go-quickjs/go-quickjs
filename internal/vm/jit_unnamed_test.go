@@ -3,6 +3,8 @@
 package vm
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -165,4 +167,57 @@ function twice(n) { return 2 * sum(n) }`)); err != nil {
 		}
 	}
 	jitCallForTest(t, r, `twice(1000)`, 999000)
+}
+
+// A level the handlers' bridge entered whose context names no code of its
+// is the same breach, met where Go takes the level over: the engine stops
+// there, with selfStrict on or off -- an ErrInternal to a host, its runtime
+// closed -- and never goes on with its function's code now. The test takes
+// the code's name away as Go is about to take a level at a loop's poll.
+func TestJITBridgeTakeOfAnUnnamedLevel(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		strict bool
+		breach func(jitLevel)
+		want   string
+	}{
+		{"code 0", false, func(l jitLevel) { l.SetCode(0) }, "a level the bridge entered names no code"},
+		{"code 0, strict", true, func(l jitLevel) { l.SetCode(0) }, "a native call's context names code 0"},
+		{"not marked", false, func(l jitLevel) { l.SetCode(0); l.SetLive(0) }, "a level the bridge entered names no code"},
+		{"not marked, strict", true, func(l jitLevel) { l.SetCode(0); l.SetLive(0) }, "a level's context is marked 0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			r.SetJITWarmUp(1, 1)
+			if _, err := r.Run(compileForTest(t, `
+function f(x) { var s = 0; for (var i = 0; i < 2000; i++) s += i & x; return s }
+function caller(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i); return s }`)); err != nil {
+				t.Fatal(err)
+			}
+			jitClosureOfForTest(t, r, "caller").closureCode.jitRegRefused = true
+			if _, err := r.Run(compileForTest(t, `caller(50)`)); err != nil {
+				t.Fatal(err)
+			}
+			took := 0
+			r.jitTest.selfStrict = c.strict
+			r.jitTest.takeOp = func(uint64) {
+				s := r.jit
+				took++
+				c.breach(jitLevelOf(s.ssaCtxs[s.bridges[len(s.bridges)-1].slot]))
+			}
+			var said any
+			func() {
+				defer func() { said = recover() }()
+				r.Run(compileForTest(t, `caller(50)`))
+			}()
+			if took != 1 {
+				t.Fatalf("Go took %d levels, want the first to stop the engine: the test tests nothing", took)
+			}
+			if !strings.Contains(fmt.Sprint(said), c.want) {
+				t.Errorf("the take says %v, want %q", said, c.want)
+			}
+		})
+	}
 }

@@ -628,6 +628,15 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 		r.jitLevelViews(idx)
 		own = r.jitBridgeCtxLevel(c)
 	}
+	if own.e == nil {
+		// A breach (jitRegLevelCode). The level goes on in native code
+		// after the take, and what Go makes of it from here -- its stack's
+		// top, its records at an exit, its end -- is its code's: there is
+		// none to go on with, and its function's code now would be a
+		// guess. As where the bridge stack does not name the level
+		// (jitBridgePop), the engine stops before it writes anything.
+		panic("vm: a level the bridge entered names no code of its")
+	}
 	c.Native = 0
 	s.bridged--
 	// Its entry on the bridge stack, the top: what the level is, from
@@ -650,9 +659,6 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// Go invalidated or let go of it while the level was under way -- a
 	// call of Go the handlers made for it (jitIn) runs any code.
 	e := own.e
-	if e == nil {
-		e = f.cl.closureCode.jitReg
-	}
 	e.runs++
 	e.life.takes++
 	// From here a stretch of Go's, but no entry of the function's: the
@@ -1151,9 +1157,10 @@ func (r *Runtime) jitBridgeOwn(c *abi.Context) (jitBridgeLevel, bool) {
 }
 
 // jitBridgeCtxLevel is the words of the level c holds as its own: its
-// operands' first, the code it names, its closure.
+// operands' first, the code it names -- nil a breach (jitRegLevelCode) --
+// and its closure.
 func (r *Runtime) jitBridgeCtxLevel(c *abi.Context) jitBridgeLevel {
-	own := jitBridgeLevel{si: -1, e: r.jitRegCodeNamed(c), cl: r.jitCtxClosure(c), ctx: true}
+	own := jitBridgeLevel{si: -1, e: r.jitRegLevelCode(c), cl: r.jitCtxClosure(c), ctx: true}
 	if si, ok := r.jitStackIndex(uintptr(jitLevelOf(c).Stack())); ok {
 		own.si = si
 	}
