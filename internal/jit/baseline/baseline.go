@@ -264,11 +264,12 @@ type Layout struct {
 	ExitSlot int32
 	// A call of Go with no exit, as the handlers' light calls make one:
 	// the context's callH routine and the word of the code's address it
-	// goes on at; BLBigFn the func value of the BigInt operators' call
-	// (vm's nativeBLBig), 0 where there is none; BLCompareFn that of a
-	// comparison of what is no number (vm's nativeBLCompare); BLPropFn
-	// that of a megamorphic site's read or write its probes found nothing
-	// for (vm's nativeBLProp).
+	// goes on at, which the code clears as it goes on: while it is set, the
+	// runtime keeps the code (vm's blOnStack); BLBigFn the func value of the
+	// BigInt operators' call (vm's nativeBLBig), 0 where there is none;
+	// BLCompareFn that of a comparison of what is no number (vm's
+	// nativeBLCompare); BLPropFn that of a megamorphic site's read or write
+	// its probes found nothing for (vm's nativeBLProp).
 	CtxCallH, CtxAfter int32
 	BLBigFn            uint64
 	BLCompareFn        uint64

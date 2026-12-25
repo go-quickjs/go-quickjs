@@ -9270,7 +9270,13 @@ the interpreter, and the template is given code again once hot again.
 Code a frame record's return address points into -- a call its code
 made whose callee has not returned -- is kept by both (`blOnStack`, a
 look at the number words of the stack in use), as a collector keeps the
-code a frame on the stack runs.
+code a frame on the stack runs. So is code that waits for a call of Go
+made with no exit (`nativeBLProp`, `nativeBLCompare`): its context's
+`after` holds the address it goes on at, until the code, gone on with,
+clears it, whatever the call came to
+(`TestBaselineHeldAcrossGoCalls`, `TestBaselineHeldAcrossGoThrow`).
+Every way to drop baseline code asks, a collected module's code among
+them (`TestBaselineDeadCodeHeld`).
 
 **Typed code's memory.** Typed baseline code is tracked apart
 (`blTypedCodes`, an entry for each typed code, holding its typed
@@ -9282,9 +9288,10 @@ least recently used first (`blTypedVictims`), and a collected module's
 code is given back as the tier next looks. A frame record's return
 address keeps it, as it keeps ordinary code (`blOnStack`); no frame
 holds a native pc in it otherwise, across an exit or a call of Go of its
-own -- a frame goes on through the typed baseline table's resume stub,
-which reads its template's map at every dispatch. Let go of while its
-module lives, the code is made again at its next call: its templates'
+own that may run script, of which it makes none
+(`TestTypedMakesNoScriptCall`) -- a frame goes on through the typed
+baseline table's resume stub, which reads its template's map at every
+dispatch. Let go of while its module lives, the code is made again at its next call: its templates'
 map holds `blTypedDueMap` (1); the resume stub, meeting it, notes the
 template in the due ring (`Runtime.blDue`, through the barrier's routine
 while the collector marks), clears the word, and the frame goes on in the

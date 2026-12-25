@@ -200,6 +200,7 @@ func (c *Compiler) lightCall(pc int, w bytecode.RInstr, fn uint64, fail, end Lab
 	a.Load(x16, ctx, l.CtxCallH)
 	a.Br(x16)
 	a.Bind(after)
+	a.Store(ctx, l.CtxAfter, xzr)
 	a.Load(rgs, ctx, l.CtxRegs)
 	a.Load(tab, ctx, l.CtxTable)
 	a.Load(icr, ctx, l.CtxIC)

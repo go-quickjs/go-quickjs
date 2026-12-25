@@ -261,6 +261,7 @@ func (c *Compiler) lightCall(pc int, w bytecode.RInstr, fn uint64, fail, end Lab
 	a.MovAddr(RDX, fn)
 	a.JmpMem(RDI, l.CtxCallH)
 	a.Bind(after)
+	a.StoreImm(RDI, l.CtxAfter, 0)
 	a.Load(R12, RDI, l.CtxRegs)
 	a.Load(R13, RDI, l.CtxTable)
 	a.Load(R15, RDI, l.CtxIC)

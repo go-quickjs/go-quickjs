@@ -129,7 +129,9 @@ type nativeCtx struct {
 	scratch [16]uint64
 	// The exit's call of Go (nativeCallH): the Go table's and the slow
 	// table's addresses, the trampoline's, where the code goes on after
-	// the call, the exits' counters' address where a test counts, and
+	// the call -- in baseline code only while its call is under way, the
+	// code clearing it as it goes on (blOnStack) -- the exits' counters'
+	// address where a test counts, and
 	// ended, set where a handler ended the top frame, which the code
 	// leaves to nativeRun.
 	goTable   uintptr

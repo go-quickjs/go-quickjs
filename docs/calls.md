@@ -366,6 +366,12 @@ while a callee runs. The JIT's flush, the cache's victims when it makes
 room and the memory limit's settle keep code a live record returns into
 (`blOnStack`): Go scans the value stack's number words up to its high
 water for addresses in the code's range, and keeps what one falls in.
+Baseline code that waits for a call of Go it makes with no exit -- a
+megamorphic read or write, a comparison, a BigInt operator -- is gone on
+with at an address no record holds: its native context's `after`, which
+the code clears as it goes on, and which `blOnStack` looks at in every
+context. The first two may run script (a getter, a proxy's trap, a
+valueOf), under which the flush and the room are made.
 
 ## The optimizing tier's driver
 

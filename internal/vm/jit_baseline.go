@@ -716,16 +716,20 @@ type blTypedUse struct {
 	_                   [0]func()
 }
 
-// blOnStack reports whether a frame's record holds a return address in
-// baseline code b: a call its code made, whose callee has not returned,
-// returns into it (the owned calls' continuations). Such code is kept --
-// its template's reference to it, which its pages' cleanup waits on, and
-// so the code itself -- by every way the tier lets code go (the flush,
-// makeRoom's victims), as V8's collector keeps the code a frame on the
-// stack is in and its flushing skips it. A record's return address is the
+// blOnStack reports whether an address in baseline code b is held that Go
+// returns to: by a frame's record, where a call the code made, whose callee
+// has not returned, returns into it (the owned calls' continuations), or by
+// a native context, where the code waits for a call of Go it makes with no
+// exit (nativeCtx's after). Such code is kept -- its template's reference to
+// it, which its pages' cleanup waits on, and so the code itself -- by every
+// way the tier lets code go (the flush, makeRoom's victims, the drops of a
+// typed layout's code and of dead code). A record's return address is the
 // number word of the register two below a window; every such word of the
 // stack in use is looked at, a number that happens to fall in the code's
-// range keeping it a while longer, which is harmless.
+// range keeping it a while longer, which is harmless. A context's is that of
+// the call under way: the code clears it as it goes on, and each run under
+// the call, which may be a script's -- a getter's, a proxy's trap's, a
+// valueOf's -- has a context of its own.
 func (s *jitState) blOnStack(b *jitBaseline) bool {
 	r := s.rt
 	if b == nil || r == nil || b.code == nil {
@@ -739,14 +743,19 @@ func (s *jitState) blOnStack(b *jitBaseline) bool {
 			return true
 		}
 	}
+	for _, c := range r.nativeCtxs {
+		if w := uint64(c.after); w >= lo && w < hi {
+			return true
+		}
+	}
 	return false
 }
 
 // jitBLDrop drops the baseline code u of the function whose register code
 // is k's: the templates given it run in the interpreter from their frames'
-// next dispatch (the resume stub's), and no frame is in the code
-// meanwhile, which holds no native pc across an exit or a call of Go that
-// runs script.
+// next dispatch (the resume stub's). No frame is in the code meanwhile,
+// nor waits to go on in it: blOnStack, which every way to drop it asks,
+// finds each address in it that is held while Go runs.
 func (s *jitState) jitBLDrop(k weak.Pointer[regCode], u *blUse) {
 	b := u.b
 	if b == nil {
@@ -797,8 +806,15 @@ func (s *jitState) blRearm(c *regCode, users []weak.Pointer[closureCode]) {
 }
 
 // blDropDead gives back what the baseline code u of a collected register
-// code, k's, held: no template of it is left, nor a frame in it.
+// code, k's, held: no template of it is left, nor a frame in it, whose
+// state would hold the register code. It asks blOnStack all the same, as
+// every way to drop baseline code does; a word that ended frames left in
+// the stack keeps the code until a look after the turn's end, which clears
+// the stack.
 func (s *jitState) blDropDead(k weak.Pointer[regCode], u *blUse) {
+	if s.blOnStack(u.b) {
+		return
+	}
 	delete(s.blCodes, k)
 	delete(s.blAt, u.at)
 	if b := u.b; b != nil {
@@ -895,7 +911,7 @@ func (s *jitState) blBudget() int { return s.rt.jitBudget() / jitBLShare }
 // own bound (blBudget), and reports whether it did: the code the cache may
 // reclaim (blVictims) -- unused for jitCodeAge epochs, which count the
 // collector's cycles (V8-like: V8's bytecode ages at its full collections),
-// and none a frame record returns into -- the least recently used first, as
+// and none that is held (blOnStack) -- the least recently used first, as
 // the flush ages the rest away (blFlush).
 func (s *jitState) blMakeRoom(need int) bool {
 	bound := s.blBudget()

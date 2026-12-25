@@ -406,9 +406,10 @@ func (u *blTypedUse) blTypedDead() bool {
 // go on in the typed table from their frames' next dispatch through the
 // typed baseline table (its resume stub's), its bytes and pages given
 // back. No frame is in the code meanwhile (blOnStack), which holds no
-// native pc across an exit or a call of Go. Where due, the module lives
-// and the templates are marked so (blTypedDueMap), to be given the code
-// again at their next call; otherwise u goes from blTypedCodes.
+// native pc across an exit or a call of Go that runs script. Where due,
+// the module lives and the templates are marked so (blTypedDueMap), to be
+// given the code again at their next call; otherwise u goes from
+// blTypedCodes.
 func (s *jitState) blDropTyped(u *blTypedUse, due bool) {
 	b := u.b
 	if b == nil {
@@ -560,6 +561,18 @@ func (s *jitState) blReleaseTyped() {
 	}
 }
 
+// blDropTypedDead lets go of u, whose module or templates were collected,
+// and its typed baseline code, if it still has it and no frame returns into
+// it (blDropDead's rule).
+func (s *jitState) blDropTypedDead(u *blTypedUse) {
+	switch {
+	case u.b == nil:
+		s.blForgetTyped(u)
+	case !s.blOnStack(u.b):
+		s.blDropTyped(u, false)
+	}
+}
+
 // blFlushTyped drops, at the flush's look (blFlush), typed baseline code
 // whose module was collected, and lets go of typed baseline code that
 // went unused for flushAge ticks and that no frame returns into, its
@@ -568,11 +581,7 @@ func (s *jitState) blFlushTyped(tick uint64) {
 	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
 		u := s.blTypedCodes[i]
 		if u.blTypedDead() {
-			if u.b != nil {
-				s.blDropTyped(u, false)
-			} else {
-				s.blForgetTyped(u)
-			}
+			s.blDropTypedDead(u)
 			continue
 		}
 		if u.b == nil {
@@ -595,11 +604,7 @@ func (s *jitState) blTypedVictims(v []jitVictim, last, now uint64) []jitVictim {
 	for i := len(s.blTypedCodes) - 1; i >= 0; i-- {
 		u := s.blTypedCodes[i]
 		if u.blTypedDead() {
-			if u.b != nil {
-				s.blDropTyped(u, false)
-			} else {
-				s.blForgetTyped(u)
-			}
+			s.blDropTypedDead(u)
 			continue
 		}
 		if u.b == nil {
