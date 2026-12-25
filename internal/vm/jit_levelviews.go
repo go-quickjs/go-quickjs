@@ -570,6 +570,23 @@ func jitViewEnded(v *abi.Context) {
 	clear(v.Args[:])
 	v.Argc = 0
 	clear(v.GoArgs[:])
+	jitWindowLetGo(v)
+}
+
+// jitWindowLetGo has c, a context no level is in, name no window but the
+// VM's stack's. A generator's window is its values, which hold its function:
+// named there until another level ran in the context, it kept a finished
+// generator, and all it reaches. The words are the stack's first slot's
+// rather than none, since a context whose Locals are set is one a level has
+// run in since the last look for contexts to give back (jitShrinkContexts).
+func jitWindowLetGo(c *abi.Context) {
+	r, l := (*Runtime)(c.Host), jitLevelOf(c)
+	if w := l.Locals(); w != nil {
+		if _, ok := r.jitStackIndex(uintptr(w)); !ok {
+			l.SetLocals(unsafe.Pointer(unsafe.SliceData(r.stack)))
+			l.SetStack(unsafe.Pointer(unsafe.SliceData(r.stack)))
+		}
+	}
 }
 
 // jitViewIn copies into the top level's view v the transit words native

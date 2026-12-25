@@ -70,13 +70,11 @@ func TestJITCodeHoldsFunctionsCalledByCode(t *testing.T) {
 			if le := r.jit.regCache[learner]; learner != key && le != nil {
 				r.jit.regLetGo(learner, le)
 			}
-			// Another function's run writes over the calls' registers, and
-			// the contexts' levels are forgotten.
+			// Another function's run writes over the calls' registers.
 			for range 3 {
 				if _, err := r.Run(compileForTest(t, `(function deep(n) { var a = n, b = n, c = n, d = n; return n ? deep(n - 1) + a - b + c - d : 0 })(300)`)); err != nil {
 					t.Fatal(err)
 				}
-				heldFnsForgetLevels(r)
 				runtime.GC()
 			}
 			if e.code == nil || r.jit.regCache[key] != e || e.invalid {
@@ -96,22 +94,6 @@ func TestJITCodeHoldsFunctionsCalledByCode(t *testing.T) {
 				t.Fatal("the function is alive, its last caller's code closed")
 			}
 		})
-	}
-}
-
-// heldFnsForgetLevels clears the word the engine leaves in each context of
-// r's: the window (Locals, and Stack in it) of the last level the context
-// was for, a run's own or a native callee's Go had a view of, which has
-// ended. The engine writes it anew where the context is used again, and
-// clears it only as it lets go of a realm or looks for contexts to give
-// back (jitLetRealmsGo, jitShrinkContexts). A generator's window is its
-// values, which hold its function: left there, the word keeps the function
-// whether the code the test asks about holds it or not.
-func heldFnsForgetLevels(r *Runtime) {
-	for _, c := range r.jit.ssaCtxs {
-		l := jitLevelOf(c)
-		l.SetLocals(nil)
-		l.SetStack(nil)
 	}
 }
 

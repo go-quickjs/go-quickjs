@@ -693,8 +693,9 @@ func jitResumesInFrame(r *Runtime, run *abi.Context, base int) error {
 }
 
 // jitLeftNoView checks that c, the context of a level Go finished, is left
-// no view and holds none of the level's argument words, which the collector
-// does not scan and may free the objects of (jitViewEnded).
+// no view, holds none of the level's argument words, which the collector
+// does not scan and may free the objects of (jitViewEnded), and names no
+// window outside the VM's stack (jitWindowLetGo).
 func jitLeftNoView(c *abi.Context) error {
 	switch {
 	case c.ViewOf != 0:
@@ -703,6 +704,11 @@ func jitLeftNoView(c *abi.Context) error {
 		return fmt.Errorf("context %d, whose level ended, holds its arguments, %d of them", c.Level, c.Argc)
 	case c.GoArgs != [len(c.GoArgs)]abi.GoArg{}:
 		return fmt.Errorf("context %d, whose level ended, holds its call of Go's operands", c.Level)
+	}
+	if w := jitLevelOf(c).Locals(); w != nil {
+		if _, ok := (*Runtime)(c.Host).jitStackIndex(uintptr(w)); !ok {
+			return fmt.Errorf("context %d, whose level ended, names a window outside the VM's stack", c.Level)
+		}
 	}
 	return nil
 }

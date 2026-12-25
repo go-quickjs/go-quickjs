@@ -117,12 +117,19 @@ func TestJITEndedViewHoldsNoWords(t *testing.T) {
 		jitLevelOf(v).SetLive(abi.LiveCall)
 		v.ViewOf, v.Argc = jitLevelOf(run).Index()+1, 1
 		v.Args[0], v.GoArgs[len(v.GoArgs)-1] = abi.GoArg{Num: 1}, abi.GoArg{Num: 1}
+		// A generator's window, its values in the heap.
+		vals := make([]Value, 4)
+		jitLevelOf(v).SetLocals(unsafe.Pointer(&vals[0]))
+		jitLevelOf(v).SetStack(unsafe.Pointer(&vals[2]))
 		if jitLeftNoView(v) == nil {
 			t.Fatal("a view passes for none")
 		}
 		end()
 		if err := jitLeftNoView(v); err != nil || jitLevelOf(v).Live() != 0 {
 			t.Errorf("%s: %v, live %d", name, err, jitLevelOf(v).Live())
+		}
+		if at, ok := r.jitStackIndex(uintptr(jitLevelOf(v).Stack())); !ok || at != 0 || jitLevelOf(v).Locals() == nil {
+			t.Errorf("%s: the context's operands at %d, %v; the context no longer one a level ran in: %v", name, at, ok, jitLevelOf(v).Locals() == nil)
 		}
 	}
 }
