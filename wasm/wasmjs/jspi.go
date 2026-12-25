@@ -58,7 +58,8 @@ type jspiState struct {
 type stackLife struct {
 	once     sync.Once
 	canceled chan struct{}
-	// ended is closed when the goroutine has returned.
+	// ended is closed as the goroutine's last act, its call of wasm
+	// returned: nothing but its own return follows.
 	ended chan struct{}
 }
 
@@ -83,7 +84,7 @@ func (j *jspiState) started(qrt any, l *stackLife) {
 	j.live[l] = struct{}{}
 }
 
-// ended records a stack's goroutine returning.
+// ended records a stack's goroutine about to return: its last act.
 func (j *jspiState) ended(l *stackLife) {
 	j.mu.Lock()
 	delete(j.live, l)
@@ -92,7 +93,9 @@ func (j *jspiState) ended(l *stackLife) {
 }
 
 // closeAll cancels every stack left, when the runtime closes, and waits
-// for their goroutines to return.
+// for the last act of each one's goroutine (stackLife's ended), after which
+// it touches nothing of the runtime's. The goroutine itself may be a moment
+// longer in returning.
 func (j *jspiState) closeAll() {
 	j.mu.Lock()
 	live := j.live

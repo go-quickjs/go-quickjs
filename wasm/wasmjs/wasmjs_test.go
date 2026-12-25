@@ -146,17 +146,55 @@ func TestJSTagRoundTrip(t *testing.T) {
 	}
 }
 
-// promisingStacks counts the goroutines running promising calls' stacks.
-// Other tests' goroutines start and end meanwhile, so the process's count
-// says nothing of them.
-func promisingStacks() int {
+// promisingStacks counts the goroutines running promising calls' stacks,
+// and inWasm those of them whose call of wasm has not returned. Other
+// tests' goroutines start and end meanwhile, so the process's count says
+// nothing of them.
+//
+// A goroutine whose call has returned says so -- to its runtime's
+// goroutine, or to the runtime's closing (stackLife's ended) -- and returns
+// itself a moment later, so stacks may still count it where inWasm no more
+// does: what is to hold at once is asked of inWasm, and of stacks what is to
+// come (awaitStacks).
+func promisingStacks() (stacks, inWasm int) {
 	buf := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			return strings.Count(string(buf[:n]), "wasmjs.(*api).callPromising.func")
-		}
+	n := runtime.Stack(buf, true)
+	for n == len(buf) {
 		buf = make([]byte, 2*len(buf))
+		n = runtime.Stack(buf, true)
+	}
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		if strings.Contains(g, "wasmjs.(*api).callPromising.func") {
+			stacks++
+			if strings.Contains(g, "engine.InvokeTraced(") {
+				inWasm++
+			}
+		}
+	}
+	return stacks, inWasm
+}
+
+// callsInWasm is promisingStacks' inWasm.
+func callsInWasm() int {
+	_, n := promisingStacks()
+	return n
+}
+
+// awaitStacks waits until no more than want promising stacks' goroutines are
+// left, running again, if it is not nil, before each look but the first.
+func awaitStacks(t *testing.T, want int, again func()) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		n, _ := promisingStacks()
+		if n <= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d promising stacks remain, %d before", n, want)
+		}
+		if again != nil {
+			again()
+		}
 	}
 }
 
@@ -164,7 +202,7 @@ func promisingStacks() int {
 // never resume ends its goroutine once nothing holds the suspension.
 func TestPromisingStackEnds(t *testing.T) {
 	rt := newRuntime(t)
-	before := promisingStacks()
+	before := callsInWasm()
 	// (import "m" "f" (func (result i32))) (func (export "run") (result i32) (call 0))
 	// Each suspension's promise is kept until its stack is counted: a
 	// collection after the call suspends could otherwise end it first.
@@ -177,20 +215,13 @@ func TestPromisingStackEnds(t *testing.T) {
 		for (let i = 0; i < 20; i++) WebAssembly.promising(e.run)();
 		var out = "";`)
 	runtime.GC()
-	if n := promisingStacks(); n != before+20 {
+	if n := callsInWasm(); n != before+20 {
 		t.Fatalf("%d promising stacks, want the 20 suspended calls' too (%d before)", n, before)
 	}
 	if _, err := rt.Eval(`pending = null`); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for promisingStacks() > before {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d promising stacks remain, %d before", promisingStacks(), before)
-		}
-		runtime.GC()
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitStacks(t, before, runtime.GC)
 }
 
 // TestInterruptWasm pins that a context ending stops wasm as it stops

@@ -15,10 +15,10 @@ import (
 // goroutines of its suspended promising calls, which nothing else would: a
 // promise the script still holds, or one only the suspending function holds
 // -- which the suspended goroutine itself keeps reachable -- may yet settle
-// for all the collector can tell. Close returns with none of them left, and
-// what the collector does after is harmless.
+// for all the collector can tell. Close returns once each one's call of wasm
+// has, and what the collector does after is harmless.
 func TestPromisingStackEndsOnClose(t *testing.T) {
-	before := promisingStacks()
+	before := callsInWasm()
 	rt := quickjs.New()
 	if err := wasmjs.Install(rt); err != nil {
 		t.Fatal(err)
@@ -46,27 +46,27 @@ func TestPromisingStackEndsOnClose(t *testing.T) {
 	if err := rt.RunJobs(); err != nil {
 		t.Fatal(err)
 	}
-	if n := promisingStacks(); n != before+20 {
+	if n := callsInWasm(); n != before+20 {
 		t.Fatalf("%d promising stacks, want the 20 suspended calls' too (%d before)", n, before)
 	}
 	for range 3 {
 		runtime.GC()
 	}
 	time.Sleep(10 * time.Millisecond)
-	if n := promisingStacks(); n != before+20 {
+	if n := callsInWasm(); n != before+20 {
 		t.Fatalf("%d promising stacks after collecting, want 20 more than the %d before", n, before)
 	}
 	rt.Close()
-	if n := promisingStacks(); n != before {
-		t.Fatalf("%d promising stacks after Close, %d before", n, before)
+	// Close has waited for each stack's call to have returned, and nothing
+	// but its goroutine's own return is left of any.
+	if n := callsInWasm(); n != before {
+		t.Fatalf("%d promising calls still in wasm after Close, %d before", n, before)
 	}
+	awaitStacks(t, before, nil)
 	for range 3 {
 		runtime.GC()
 	}
-	time.Sleep(10 * time.Millisecond)
-	if n := promisingStacks(); n != before {
-		t.Fatalf("%d promising stacks after collecting, %d before", n, before)
-	}
+	awaitStacks(t, before, nil)
 }
 
 // TestPromisingStackEndsCollectedAfterResuming pins that a stack that has
@@ -74,7 +74,7 @@ func TestPromisingStackEndsOnClose(t *testing.T) {
 // collector finds that, the runtime open: each suspension is a cleanup of
 // its own.
 func TestPromisingStackEndsCollectedAfterResuming(t *testing.T) {
-	before := promisingStacks()
+	before := callsInWasm()
 	rt := newRuntime(t)
 	mod := watBytes(t, `(module (import "m" "f" (func $f (result i32)))
 		(func (export "run") (result i32) (drop (call $f)) (call $f)))`)
@@ -99,18 +99,11 @@ func TestPromisingStackEndsCollectedAfterResuming(t *testing.T) {
 	// Keep each second suspension reachable until its stack is counted;
 	// otherwise a collection during RunJobs can already end some of them.
 	runtime.GC()
-	if n := promisingStacks(); n != before+10 {
+	if n := callsInWasm(); n != before+10 {
 		t.Fatalf("%d promising stacks, want 10 more than the %d before", n, before)
 	}
 	if _, err := rt.Eval(`pending = null`); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for promisingStacks() > before {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d promising stacks remain, %d before", promisingStacks(), before)
-		}
-		runtime.GC()
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitStacks(t, before, runtime.GC)
 }
