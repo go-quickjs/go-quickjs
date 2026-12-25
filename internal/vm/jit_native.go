@@ -4503,8 +4503,7 @@ func (r *Runtime) jitRegDeclines(e *jitRegEntry, n uint64) bool {
 // afresh, the next wait twice as long, up to jitNativeBackoffs times. Code
 // judged on its first stretches, its calls not yet decided, may pay once it
 // has learned. It reports whether the calls are declined: only those of
-// code for native callers alone (callee), which Go does not enter, or of
-// code gone, whose count stays short of the retry.
+// code for native callers alone (callee), which Go does not enter.
 //
 // Native callers kept from the code (notNative) call it again too once the
 // calls declined since are as many as jitRegRetryNative asks of Go's: the
@@ -4516,10 +4515,15 @@ func (r *Runtime) jitRegDeclines(e *jitRegEntry, n uint64) bool {
 // no nearer.
 func (r *Runtime) jitRegRetrySlow(e *jitRegEntry, n uint64) bool {
 	life := e.life
-	if e.callee || e.code == nil {
+	if e.callee && e.code != nil {
+		// Code for native callers alone, which Go does not enter.
 		life.slowCalls -= n
 		return true
 	}
+	// An entry whose code the cache has let go of is counted alike: once
+	// its wait is out the template gives the entry up and the function
+	// warms up anew, the wait doubled each time so that a function whose
+	// code does not pay is not compiled again at every flush.
 	st := &life.ssaStats
 	life.entrySlow, life.loopSlow = false, false
 	if life.notNative && life.slowCalls-life.nativeFrom >= jitNativeRetry<<(life.nativeBackoff-1) {
