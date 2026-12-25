@@ -23,6 +23,12 @@ import (
 // asks of cold calls built other code. Two runtimes alike, asked in two
 // orders, answer alike.
 func TestJITFeedbackAnswersInAnyOrder(t *testing.T) {
+	// Serial: the collector's percent. A cycle within a runtime's run
+	// empties its sites' records of what they called
+	// (releaseRegCallsAtCycle), so that one of the two would have learned
+	// less than the other, whatever the order.
+	holdCollector(t)
+	nativeSettled()
 	src := `
 		function Box(v) { this.v = v }
 		Box.prototype.get = function () { return this.v }

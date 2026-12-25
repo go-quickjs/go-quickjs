@@ -753,7 +753,6 @@ internal/vm/jit_argspast_test.go TestJITArgumentsPastTheirCount
 internal/vm/jit_argsrecursion_test.go TestJITArgumentsInRecursion
 internal/vm/jit_argswrite_test.go TestJITArgumentsElementWrites
 internal/vm/jit_arrowthis_test.go TestJITArrowThisAllocate
-internal/vm/jit_askorder_test.go TestJITFeedbackAnswersInAnyOrder
 internal/vm/jit_asmheap_test.go TestJITAsmHeapNotKept
 internal/vm/jit_asynchot_test.go TestJITAsyncHotResumptions
 internal/vm/jit_awaitresume_test.go TestJITAwaitResumesInCode
