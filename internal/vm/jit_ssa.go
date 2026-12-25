@@ -2750,8 +2750,8 @@ func jitHostCall(ctx *abi.Context) bool {
 		r.stackTop = top
 	}
 	if v == ctx && r.jit.viewRunsUp != 0 {
-		// A view what the call read made (jitGoCall), back in the run's
-		// context (jitViewBackRun): none where no run's views stand.
+		// A view what the call ran left, ended (jitViewBackRun): none where
+		// no run's views stand.
 		r.jitViewBackRun(ctx)
 	}
 	jitViewBack(v)
@@ -3421,9 +3421,11 @@ func (r *Runtime) jitGoCall(ctx *abi.Context) bool {
 	}
 	if v := r.jitTopView(ctx); v != ctx {
 		// The level's view, which Go reads making the call, made here for a
-		// call of Go that made none (jitStubCall, jitHostNeedsView): it
-		// stands until the call ends (jitViewBackRun).
-		return r.jitGoCall(v)
+		// call of Go that made none (jitStubCall, jitHostNeedsView), and
+		// ended here, its words the run's again (jitViewBack).
+		ok := r.jitGoCall(v)
+		jitViewBack(v)
+		return ok
 	}
 	if jitGoInline(ctx) && !jitGoFrameCall(ctx) {
 		// Inside an inlined callee, which has no frame for what Go would

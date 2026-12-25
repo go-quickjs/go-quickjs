@@ -156,12 +156,19 @@ from its frame record, in the contexts past the run's that its index
 says (`jitTopViews`), whatever the depth; the views of the levels below,
 from the caller's record down, only where Go reads them -- an unwinding,
 a stack trace's frames, a count of a code's levels
-(`jitLevelViewsWhole`). Go names a run's context by its slot wherever it
+(`jitLevelViewsWhole`). While views stand, the run's context holds the run's
+own level's window and operands' first again, and the place its call of Go
+under way answers at, which counts from the operands' first (`GoKeep`), is
+moved with them, there and back (`jitOperandsTo`): it is the calling level's
+cell throughout. What makes a view for a call of Go ends it before the call
+does (`jitViewBack`); one what the call ran left ends as the call returns,
+the call's status and answers the run's context's (`jitViewBackRun`;
+`TestJITAnswerUnderAView`). Go names a run's context by its slot wherever it
 keeps it across a run past it (a view's `ViewOf` is its run's index plus
-one), never by a pointer it reads there, so that one context may hold
-every run's words, an outer run's in Go's copy while another runs. The
-package's tests hold the rule: at each run Go begins past others, the
-contexts of those under way are moved aside, each slot given a copy and
+one), never by a pointer it reads there, so that one context may hold every
+run's words, an outer run's in Go's copy while another runs. The package's
+tests hold the rule: at each run Go begins past others, the contexts of
+those under way are moved aside, each slot given a copy and
 the context poisoned, and checked unwritten as the run ends
 (`jitMoveRuns`). The chain of the levels whose callees `jitIn` runs,
 which names them by their contexts, is not moved. The frame's end is the stack's

@@ -5017,7 +5017,10 @@ that slot (`abi.GoCallState`'s `Keep`, the context's `GoKeep`, `abi.NoKeep`
 for none), and Go, the native handlers' bridge and comparison and the
 string and RegExp routines write the answer there, from the context's
 `Stack` (`Context.KeepAt`), before Go readies a frame a native call
-entered with its parameters alone for the interpreter. A level's cells
+entered with its parameters alone for the interpreter. Where Go makes a view
+of the calling level meanwhile, which has the context name the run's own
+level's operands, the slot is counted from those (vm's `jitOperandsTo`), so
+that it names the same cell. A level's cells
 are slots of its frame below the stack's top while it runs, which the
 memory meter walks with the stack; once it returns they are stale slots
 past the top, which the stack's sweeps clear as any frame's are, rather

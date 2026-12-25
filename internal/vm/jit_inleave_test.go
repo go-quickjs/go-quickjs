@@ -17,7 +17,9 @@ import (
 // comparison, from a native callee's level, one below another, one that
 // throws -- breaks a prototype chain's cell, or the no-elements protector,
 // in the middle of a loop that reads by it, and answers with an object. Each
-// answer is the interpreter's.
+// answer is the interpreter's. The conversions the comparison's and the
+// operators' own routine calls (jitCompare) are
+// TestJITConversionsBreakCode's.
 func TestJITInLeavesBrokenCode(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {

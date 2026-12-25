@@ -220,17 +220,15 @@ func jitStubDone(ctx *abi.Context, st *abi.GoCallState, back uintptr, ok, rare b
 
 // jitStubDoneViews is jitStubDone where views of the levels may stand --
 // ctx a view the call went on in (jitStubRare's take of the bridge's
-// levels), or one what the operation read made (jitGoCall,
-// jitCompareResumed; jitViewBackRun), whose words go back to the run's
-// context, the view's before the call's status is written there, and the
-// run's after -- and for a call Go did not make. The routines whose
+// levels), whose words go back to the run's context after the call's status
+// is written, or one what the operation ran left (jitViewBackRun), ended
+// before it is -- and for a call Go did not make. The routines whose
 // operation makes no view end in jitStubDone, inlined.
 func jitStubDoneViews(ctx *abi.Context, st *abi.GoCallState, back uintptr, made uint64, ok bool) uintptr {
 	ctx.C2Give()
 	if ctx.ViewOf == 0 {
 		// Views made since the call began (jitState's viewsMade, which
-		// made counts as it began): the level's view what the operation
-		// read made.
+		// made counts as it began): one of the level's may stand.
 		if r := (*Runtime)(ctx.Host); r.jit.viewsMade != made {
 			r.jitViewBackRun(ctx)
 		}
@@ -1104,9 +1102,11 @@ func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 func (r *Runtime) jitCompareResumed(ctx *abi.Context, p jitCmpResume) bool {
 	if w := r.jitTopView(ctx); w != ctx {
 		// The level's view, which the comparison's frame and its throw
-		// read, made here for a routine's call (jitStubCall): it stands
-		// until the call ends (jitViewBackRun).
-		return r.jitCompareResumed(w, p)
+		// read, made here for a routine's call (jitStubCall), and ended
+		// here, its words the run's again (jitViewBack).
+		ok := r.jitCompareResumed(w, p)
+		jitViewBack(w)
+		return ok
 	}
 	s := r.jit
 	s.cmpResume = p

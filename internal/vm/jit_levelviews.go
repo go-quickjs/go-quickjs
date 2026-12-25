@@ -373,7 +373,7 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 	}
 	// The run's own level's words its own again (jitLevelViewsWalk).
 	jitLevelOf(run).SetLocals(unsafe.Pointer(&r.stack[vr.locals]))
-	jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[vr.stack]))
+	jitOperandsTo(run, unsafe.Pointer(&r.stack[vr.stack]))
 	jitLevelOf(run).SetCode(uint64(cw.e.self))
 	s.viewTop = max(s.viewTop, k+1)
 	s.viewsMade += uint64(k + 1 - vr.from)
@@ -453,7 +453,7 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 	out := chain[n-1].base
 	if ri, ok := r.jitStackIndex(uintptr(math.Float64bits(r.stack[out-1].num))); ok {
 		jitLevelOf(run).SetLocals(r.stack[out-1].ref)
-		jitLevelOf(run).SetStack(unsafe.Pointer(&r.stack[ri]))
+		jitOperandsTo(run, unsafe.Pointer(&r.stack[ri]))
 		r.jitViewOwn(idx, run)
 	}
 	if rootCode != nil {
@@ -772,9 +772,25 @@ func jitViewBack(v *abi.Context) {
 	// it there on.
 	run.GoArgs = v.GoArgs
 	jitLevelOf(run).SetLocals(jitLevelOf(v).Locals())
-	jitLevelOf(run).SetStack(jitLevelOf(v).Stack())
+	jitOperandsTo(run, jitLevelOf(v).Stack())
 	// Native code goes on: the levels are its own again, not the views'.
 	(*Runtime)(run.Host).jitViewsGone(run)
+}
+
+// jitOperandsTo makes at the operands' first run's context names, where the
+// views of the levels past the run's are made (jitTopViews,
+// jitLevelViewsWalk) and where they end (jitViewBack), and has the place
+// the call of Go under way writes its answer to (GoKeep), which counts from
+// there (abi.Context's KeepAt), name the cell it named: the calling
+// level's, whichever level's words the context holds as the answer is
+// written. Both are in the VM's stack, which never moves, so that the
+// distance is one of its slots', and the way back is the way there.
+func jitOperandsTo(run *abi.Context, at unsafe.Pointer) {
+	lv := jitLevelOf(run)
+	if run.GoKeep != abi.NoKeep {
+		run.GoKeep += uint64(int64(uintptr(lv.Stack())-uintptr(at)) / int64(unsafe.Sizeof(Value{})))
+	}
+	lv.SetStack(at)
 }
 
 // jitViewRunCtx is the context of the run whose level v is Go's view of
@@ -790,13 +806,13 @@ func jitViewRunCtx(v *abi.Context) *abi.Context {
 	return nil
 }
 
-// jitViewBackRun is jitViewBack of the views Go made of run's levels
-// during a call of Go native code made with none (jitStubCall,
-// jitHostCall): made where what the call does read the level, they
-// stand until the call ends, so that what reads it again reads the same
-// view -- made anew, the run's kept header had gone to the first
-// (jitViewIn), and the second read the level's depth from its frame,
-// where the kept header was not.
+// jitViewBackRun ends a view of run's levels that stands as a call of Go
+// native code made with none ends (jitStubCall, jitHostCall): what makes one
+// for the call ends it itself (jitGoCall, jitCompareResumed), so that one
+// that stands is what the call ran left. The call was made in the run's
+// context, where its status and its answers are: only the level's window
+// and operands' first go back there, not the view's copies of the call's
+// words, made before it answered.
 func (r *Runtime) jitViewBackRun(run *abi.Context) {
 	if r.jit.viewRunsUp == 0 {
 		// No run's views reach past its context (setViewTop).
@@ -810,7 +826,10 @@ func (r *Runtime) jitViewBackRun(run *abi.Context) {
 	}
 	if idx < len(r.jit.ssaCtxs) && r.jit.ssaCtxs[idx] == run {
 		if k := r.jitViewsTop(idx); k > idx {
-			jitViewBack(r.jit.ssaCtxs[k])
+			v := jitLevelOf(r.jit.ssaCtxs[k])
+			jitLevelOf(run).SetLocals(v.Locals())
+			jitOperandsTo(run, v.Stack())
+			r.jitViewsGone(run)
 		}
 	}
 }
@@ -852,7 +871,12 @@ func (r *Runtime) jitResumeIn(run, callee *abi.Context) *abi.Context {
 
 // jitTopView is the context Go reads the level that called it from: the
 // top level's view where the run's context ctx holds a native callee's
-// (jitLevelViews), else ctx.
+// (jitLevelViews), else ctx. A view made again for the same call is the
+// view the one before was. What making one takes from the run's context,
+// a header of the level's kept apart from its frame (jitViewIn), is not
+// there at a call of Go: exits keep it, and native code goes on in a level
+// with it put back (abi.HeaderKept). A copy there is another window's,
+// which jitViewIn passes over (the package's tests: jitNoOldExit).
 func (r *Runtime) jitTopView(ctx *abi.Context) *abi.Context {
 	if ctx.ViewOf != 0 {
 		return ctx
