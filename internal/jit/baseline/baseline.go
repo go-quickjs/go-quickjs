@@ -57,6 +57,7 @@ import (
 // in the native context, the objects and the caches, and the table's
 // slots, which vm fills from its types.
 type Layout struct {
+	_ [0]func() // not comparable: no equality function (docs/optimizing.md)
 	// The native context's fields (vm's nativeCtx).
 	CtxIP, CtxRegs, CtxTable, CtxIC, CtxBudget, CtxTagBase, CtxStore, CtxObjBits, CtxNF int32
 	// CtxStrBits and CtxEmptyStr are the context's words of a string's

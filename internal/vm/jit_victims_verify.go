@@ -33,7 +33,7 @@ func jitVerifyVictims(v []jitVictim) {
 		h[0] = h[n]
 		h = h[:n]
 		jitVictimsDown(h, 0)
-		if x != sorted[i] {
+		if jitVictimCompare(&x, &sorted[i]) != 0 {
 			panic(fmt.Sprintf("vm: makeRoom's heap gives victim %d of %d out of order: class %d, used %d, serial %d where the sorted list has class %d, used %d, serial %d",
 				i, len(sorted), x.class, x.used, x.serial, sorted[i].class, sorted[i].used, sorted[i].serial))
 		}

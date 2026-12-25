@@ -635,6 +635,7 @@ type freezeKey struct{ web, block, value int }
 // (phis), or before the value user, at index at -- at the block's end, where
 // nil. order is its place among those asked for, made the freeze.
 type freeze struct {
+	_         [0]func() // not comparable: no equality function (docs/optimizing.md)
 	block     int
 	phis      bool
 	v, user   *Value

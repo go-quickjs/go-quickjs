@@ -220,6 +220,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 	// the root's call the callee's frame is inlined at, that of the frame
 	// the root inlined.
 	type givenCall struct {
+		_      [0]func() // not comparable: no equality function (docs/optimizing.md)
 		path   string
 		callee *Value
 		root   int

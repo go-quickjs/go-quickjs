@@ -2787,6 +2787,7 @@ func (s *jitState) seesCollections() bool {
 // jitVictim is what the cache may reclaim to make room (makeRoom): a
 // lowering or an entry, by its class.
 type jitVictim struct {
+	_   [0]func() // not comparable: no equality function (docs/optimizing.md)
 	key jitKey
 	// bl is an ordinary baseline code victim's register code, and tu a
 	// typed one's entry (blTypedVictims).

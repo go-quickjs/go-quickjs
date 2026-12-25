@@ -66,7 +66,10 @@ func TestJITVictimsTotalOrder(t *testing.T) {
 		}
 		// What was taken holds nothing of the cache's in the list.
 		for i := range s.victims {
-			if s.victims[i] != (jitVictim{}) {
+			// Field by field: the type is compared by nothing else.
+			v := &s.victims[i]
+			if v.key != (jitKey{}) || v.bl != (weak.Pointer[regCode]{}) || v.tu != nil || v.e != nil || v.re != nil || v.l != nil ||
+				v.reg || v.compiled || v.class != 0 || v.used != 0 || v.serial != 0 || v.bytes != 0 {
 				t.Fatalf("victim %d taken is still in the list", i)
 			}
 		}
