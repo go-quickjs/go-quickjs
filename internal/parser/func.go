@@ -96,10 +96,11 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 // checkParamNames rejects a parameter list that binds a name twice.
 //
 // Two parameters may share a name only where the list is simple and the code
-// is sloppy -- which is what makes the arguments object's mapping well defined,
-// since only the last of them is mapped. Everywhere else the names must be
-// unique: in strict mode, in a list with a default, a pattern or a rest
-// element, and in every method and arrow, whose grammar demands it outright.
+// is sloppy, an async function's or a generator's too -- which is what makes
+// the arguments object's mapping well defined, since only the last of them is
+// mapped. Everywhere else the names must be unique: in strict mode, in a list
+// with a default, a pattern or a rest element, and in every method and arrow,
+// whose grammar demands it outright.
 //
 // It runs after the body, because a "use strict" directive there applies to the
 // parameter list too.
@@ -108,7 +109,7 @@ func (p *parser) checkParamNames(fn *ast.FuncLit) {
 		return
 	}
 	simple := simpleParams(fn.Params)
-	unique := fn.Strict || fn.Async || !simple
+	unique := fn.Strict || !simple
 	if !unique {
 		switch fn.Kind {
 		case ast.FuncArrow, ast.FuncMethod, ast.FuncGetter, ast.FuncSetter,

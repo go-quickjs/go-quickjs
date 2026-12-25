@@ -142,3 +142,9 @@ func TestJITFinallyScope(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "finally_scope", "finallyScopes()")
 }
+
+// TestJITDuplicateParameters is TestDuplicateParameters in the JIT's tiers.
+func TestJITDuplicateParameters(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "duplicate_params", `errors().concat(log).join("\n")`)
+}

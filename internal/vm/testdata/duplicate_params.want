@@ -1,0 +1,32 @@
+function f(a, a) {}: function
+function f(a, b, a, b) {}: function
+function f(a, a) { 'use strict' }: SyntaxError
+function f(a, a = 1) {}: SyntaxError
+function f(a, ...a) {}: SyntaxError
+function f(a, {a}) {}: SyntaxError
+function* f(a, a) {}: function
+function* f(a, b, a, b) {}: function
+function* f(a, a) { 'use strict' }: SyntaxError
+function* f(a, a = 1) {}: SyntaxError
+function* f(a, ...a) {}: SyntaxError
+function* f(a, {a}) {}: SyntaxError
+async function f(a, a) {}: function
+async function f(a, b, a, b) {}: function
+async function f(a, a) { 'use strict' }: SyntaxError
+async function f(a, a = 1) {}: SyntaxError
+async function f(a, ...a) {}: SyntaxError
+async function f(a, {a}) {}: SyntaxError
+async function* f(a, a) {}: function
+async function* f(a, b, a, b) {}: function
+async function* f(a, a) { 'use strict' }: SyntaxError
+async function* f(a, a = 1) {}: SyntaxError
+async function* f(a, ...a) {}: SyntaxError
+async function* f(a, {a}) {}: SyntaxError
+{ m(a, a) {} }: SyntaxError
+{ async m(a, a) {} }: SyntaxError
+{ async* m(a, a) {} }: SyntaxError
+(a, a) => a: SyntaxError
+async (a, a) => a: SyntaxError
+class { async m(a, a) {} }: SyntaxError
+async (a) => async function (b, b) {}: function
+2/1/3 undefined/undefined/1 1,wxx 1ww 8 function3 7 5 1

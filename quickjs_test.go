@@ -3133,7 +3133,6 @@ func TestMappedArguments(t *testing.T) {
 		`"use strict"; throw 0; function f(a, a) {}`,
 		`throw 0; (a, a) => {}`,
 		`throw 0; function f(a, a = 1) {}`,
-		`throw 0; async function f(a, a) {}`,
 		`throw 0; ({ m(a, a) {} })`,
 	} {
 		rt := quickjs.New()
