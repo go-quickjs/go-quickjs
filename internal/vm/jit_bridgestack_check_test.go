@@ -229,7 +229,18 @@ func jitGivenUnmarked(r *Runtime) string {
 			}
 			continue
 		}
-		for d := n.depth; d > 0; d-- {
+		for d := n.depth; d > 0; {
+			if jitRecordIn(r, wb) {
+				// The window of a level an optimized call entered, which the
+				// frame above it is of: one Go finishes alone
+				// (jitUnwindTopBegin), whose record names its caller, a
+				// level still native. No frame of the loop's: not counted,
+				// and its record holds its caller's window, no closure.
+				if wb = jitRecordCaller(r, wb); wb == int(b.base) {
+					break
+				}
+				continue
+			}
 			_, cwb := r.nativeRecord(wb)
 			if cl := (*closure)(r.stack[wb-bytecode.RFrameRecRegs].ref); cwb == int(b.base) {
 				if cl != own {
@@ -238,6 +249,7 @@ func jitGivenUnmarked(r *Runtime) string {
 				break
 			}
 			wb = cwb
+			d--
 		}
 	}
 	return ""
