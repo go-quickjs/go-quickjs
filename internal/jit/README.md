@@ -8444,8 +8444,13 @@ writes through one, is held for it, strongly, for as long as the code may be
 entered, returned to or left through an exit: were it collected, its address
 could be a new object's, which the comparison would take for it. Code made
 invalid runs on where a run is in it, and compares again; so what it holds
-goes when it is closed (`regCloseUnused`), not when it is invalidated. A new
-kind of site that names an address adds what holds it here:
+goes when it is closed (`regCloseUnused`), not when it is invalidated. The
+VM's tests look at each code in the cache as a runtime's turn ends, and fail
+where it has an address nothing of these holds (jit_heldcheck_test.go). They
+take each constant that looks like an object's address for one, but the
+numbers the compiler tells them (`mir.NumberWord`): two offsets packed in a
+word are told, and so is a new kind of such a number. A new kind of site that
+names an address adds what holds it here, and there:
 
 - its keep (`jitFeedback`, the entry's `keep`): the shapes (`shapes`); the
   objects guards and calls compare with or read, prototypes and callees

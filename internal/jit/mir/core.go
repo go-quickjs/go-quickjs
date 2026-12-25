@@ -9474,8 +9474,20 @@ func frameSlot(disp int32, tagged bool) int32 {
 // NumberSlots): the offsets of the value converted and of where its string
 // goes, each the context's or the frame's (frameSlot).
 func numberSlots(in, out int32) uint64 {
-	return uint64(uint32(in)) | uint64(uint32(out))<<32
+	w := uint64(uint32(in)) | uint64(uint32(out))<<32
+	if NumberWord != nil {
+		NumberWord(w)
+	}
+	return w
 }
+
+// NumberWord, where a test sets it, is told each constant of a code that is
+// a number but may look like the address of an object: two offsets packed in
+// a word, say. A test that looks for the addresses code has (package vm's of
+// what the code holds) takes every other constant that looks like one for
+// one, so that a new kind of such a number fails it until it is told here.
+// Codes are compiled in several goroutines at once, which all call it.
+var NumberWord func(w uint64)
 
 // goOpWord is the word a call of Go, site, passes Go (abi.Context's GoOp).
 // forInStarts reports whether a call of Go of argc operands, of site, is a
