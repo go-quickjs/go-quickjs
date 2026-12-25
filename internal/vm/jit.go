@@ -373,8 +373,9 @@ type jitTestConfig struct {
 	// layoutStrict has a compile refused for a word its frame's layout did
 	// not lay (mir.ErrLayout) panic: the package's tests' runtimes'.
 	layoutStrict bool
-	// selfStrict has a context's Code that names no entry of its
-	// function's panic (jitRegCodeNamed): the package's tests' runtimes'.
+	// selfStrict has a native call's context whose Code names no entry of
+	// its function's, Code 0 among them, panic (jitRegCodeNamed): the
+	// package's tests' runtimes'.
 	selfStrict bool
 	// viewsStrict has jitLevelViews panic where it can make no view of a
 	// level that left native code (jitViewsFailed), which production
@@ -2081,12 +2082,13 @@ type jitState struct {
 	regRetired []*jitRegEntry
 	// regSelves are the entries that have code or are compiled, by their
 	// ids (jitRegSelf), which native calls' contexts name them by;
-	// regSelfIdle the ids given back, taken again first; regSelfStale how
-	// many times Go read a context's id that named no entry of its
-	// function's (jitRegCodeNamed).
-	regSelves    []*jitRegEntry
-	regSelfIdle  []uint32
-	regSelfStale int
+	// regSelfIdle the ids given back, taken again first; regUnnamed how
+	// many times Go read a native call's context that named no entry of
+	// its function's (jitRegCodeNamed), or a level's that was marked no
+	// native call's (jitRegLevelCode): a breach, 0 in every run.
+	regSelves   []*jitRegEntry
+	regSelfIdle []uint32
+	regUnnamed  uint64
 	// regJobs are the register compiles in the background, in the order
 	// they were handed over, and regPendingJobs each by its function's
 	// key (jit_bg.go).

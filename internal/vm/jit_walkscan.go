@@ -16,16 +16,21 @@ import (
 // records (jitRegWalk) down from the top of each stretch of them
 // (jitRegLevelTops), as a debugger walks a machine's stack by its return
 // addresses and frame pointers: what each level runs is the code its
-// callee's record returns into, and the top's, what Go knows of it.
+// callee's record returns into, and the top's, what Go knows of it. A top
+// whose context names no code of its (jitRegCodeNamed's breach) is a level
+// the walk does not know (unnamed): every function is called while it
+// stands, and the walk goes on below it by its record.
 
 // jitRegTop is the top level of a stretch of levels of native calls: the
 // level no callee's record names, from which the walk goes down to the
 // stretch's root. region is its operands' first, window its locals' (its
 // window in the VM's stack, or a generator's own values), e the code it
-// runs.
+// runs; unnamed where it is a native call's whose context names no code
+// of its (jitRegCodeNamed), e nil.
 type jitRegTop struct {
 	region, window uintptr
 	e              *jitRegEntry
+	unnamed        bool
 }
 
 // jitRegLevelTops gives visit the top of each stretch of levels of native
@@ -38,14 +43,10 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 		t := jitRegTop{region: uintptr(lv.Stack()), window: uintptr(lv.Locals())}
 		switch lv.Live() {
 		case abi.LiveCall:
-			cl := r.jitCtxClosure(c)
-			if cl == nil {
-				continue
-			}
-			if t.e = r.jitRegCodeNamed(c); t.e == nil {
-				// Go runs the callee (abi.ExitEnter): the cache's code.
-				t.e = r.jitRegCodeNow(cl)
-			}
+			// Unnamed, a breach (jitRegCodeNamed): the level is visited as
+			// one whose function and code Go does not know.
+			t.e = r.jitRegCodeNamed(c)
+			t.unnamed = t.e == nil
 		case 0:
 			if i >= len(s.regRuns) || s.regRuns[i].f == nil {
 				continue
@@ -104,12 +105,14 @@ func (s *jitState) nativeCalleeIn(k int) bool {
 // walk finds it: its operands' first and its window, as its top or its
 // callee's record names them, the code it runs, and where its return goes
 // (back): its frame record's continuation, nil for a run's own, whose
-// return goes to Go.
+// return goes to Go. unnamed is a top whose context names no code of its
+// (jitRegTop's), e nil: any function's.
 type jitScanLevel struct {
 	region, window uintptr
 	e              *jitRegEntry
 	back           *uintptr
 	root           bool
+	unnamed        bool
 }
 
 // jitScanLevels gives visit every level of the native calls under way and
@@ -118,7 +121,7 @@ type jitScanLevel struct {
 func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
 	s := r.jit
 	r.jitRegLevelTops(func(t jitRegTop) bool {
-		l := jitScanLevel{region: t.region, window: t.window, e: t.e}
+		l := jitScanLevel{region: t.region, window: t.window, e: t.e, unnamed: t.unnamed}
 		for {
 			wb, in := r.jitScanRecordAt(l)
 			if in {
@@ -241,7 +244,7 @@ type jitScan struct {
 	e       *jitRegEntry
 	limit   int
 	called  bool
-	fns     map[*bytecode.Function]bool
+	fns     jitCalled
 	patches []jitLazyPatch
 }
 
@@ -273,7 +276,15 @@ func (s *jitState) regCalledBelowWalk(fn *bytecode.Function, limit int) bool {
 	}
 	found := false
 	r.jitScanLevels(func(l jitScanLevel) bool {
-		if !l.root && l.e != nil && l.e.key.Value() == fn && r.jitScanLevelAt(l) < bound {
+		if l.root {
+			return true
+		}
+		if l.unnamed {
+			// Any function's: called, where it is below the limit or
+			// cannot be placed.
+			at := r.jitScanLevelAt(l)
+			found = at < bound || at == math.MaxInt
+		} else if l.e != nil && l.e.key.Value() == fn && r.jitScanLevelAt(l) < bound {
 			found = true
 		}
 		return !found
@@ -281,22 +292,38 @@ func (s *jitState) regCalledBelowWalk(fn *bytecode.Function, limit int) bool {
 	return found
 }
 
+// jitCalled is the functions native calls under way run, found once for
+// a look at all the cache holds (regCalledFns): fns, or every function
+// (all) where a level among them names no code of its (jitRegTop's
+// unnamed), the walk's careful answer to a breach.
+type jitCalled struct {
+	fns map[*bytecode.Function]bool
+	all bool
+}
+
+// has reports whether a native call under way runs fn, by c.
+func (c jitCalled) has(fn *bytecode.Function) bool { return c.all || c.fns[fn] }
+
 // regCalledFnsWalk is regCalledFns by the walk.
-func (s *jitState) regCalledFnsWalk() map[*bytecode.Function]bool {
-	var fns map[*bytecode.Function]bool
+func (s *jitState) regCalledFnsWalk() jitCalled {
+	var c jitCalled
 	s.rt.jitScanLevels(func(l jitScanLevel) bool {
+		if l.unnamed {
+			c.all = true
+			return false
+		}
 		if l.root || l.e == nil {
 			return true
 		}
 		if fn := l.e.key.Value(); fn != nil {
-			if fns == nil {
-				fns = map[*bytecode.Function]bool{}
+			if c.fns == nil {
+				c.fns = map[*bytecode.Function]bool{}
 			}
-			fns[fn] = true
+			c.fns[fn] = true
 		}
 		return true
 	})
-	return fns
+	return c
 }
 
 // jitLazyPatches is what jitLazyFrames sends to e's code's lazy prefixes,

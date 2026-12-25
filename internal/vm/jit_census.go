@@ -137,6 +137,18 @@ func (r *Runtime) JITTopDeopts() uint64 {
 	return r.jit.topDeopts
 }
 
+// JITUnnamedLevels is how many times Go read a native call's context that
+// named no code of its, or a level's marked no native call's: a breach of
+// the rule that every one is marked and names its code, which
+// the package's tests panic at and every run's report shows; 0 in every
+// run, a context standing so for good having held all code for good.
+func (r *Runtime) JITUnnamedLevels() uint64 {
+	if s := r.jit; s != nil {
+		return s.regUnnamed
+	}
+	return 0
+}
+
 // JITSlowJudged is how many times code was judged slow, Go entering it no
 // more until it is retried: by its stretches' work against their crossings
 // (byStretches), and by its native callers' calls of Go of it (byCallers).

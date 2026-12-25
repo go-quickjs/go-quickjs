@@ -5,41 +5,46 @@ package vm
 import (
 	"math"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
-// A compile in the background that is done while the code it replaces is
-// the callee of a native call under way whose context names no code (Go
-// runs the callee) waits for its install (jitRegInstallWaits)
-// -- kept, no longer counted among the compiles the background has room
-// for -- and is installed at the first check after that call is done, not
-// thrown away and asked again, built a second time and as often thrown
+// A compile in the background that is done while a native call under way
+// stands in a context that names no code of its -- a breach of the rule
+// that every one does (jitRegCodeNamed), which this test builds by hand,
+// its runtime's selfStrict off so that the breach is counted, not a panic
+// -- waits for its install (jitRegInstallWaits): Go knows neither that
+// level's function nor its code, which may be the code the compile
+// replaces. Kept, no longer counted among the compiles the background has
+// room for, it is installed at the first check after the breach is gone,
+// not thrown away and asked again, built a second time and as often thrown
 // away: AWFY's DeltaBlue had thrown away 77 of its 201 compiles so.
 func TestJITBackgroundInstallWaitsForNativeCalls(t *testing.T) {
 	r := jitBackgroundForTest(t, 1)
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.selfStrict = false })
 	e, j := jitRegPendingRecompileForTest(t, r)
 	cl := jitGlobalClosureForTest(r, "sum")
 	<-j.done
 	s := r.jit
-	// A native call of sum's code under way, its context naming no code
-	// (regCalledUnnamed).
+	// The breach: a native call's context, a run under way, that names no
+	// code (Code 0).
 	if len(s.ssaCtxs) == 0 {
 		s.ssaCtxs = append(s.ssaCtxs, new(abi.Context))
 	}
 	ctx := s.ssaCtxs[0]
-	fn, _ := r.GetProp(Obj(r.Global()), r.Intern("sum"))
-	top, live, called, code := s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code
-	s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code = 1, abi.LiveCall, uintptr(unsafe.Pointer(fn.Object())), 0
-	reoptimized := s.reoptimized
+	top, live, code := s.ctxTop, ctx.Live, ctx.Code
+	s.ctxTop, ctx.Live, ctx.Code = 1, abi.LiveCall, 0
+	reoptimized, unnamed := s.reoptimized, s.regUnnamed
 	r.jitDrain()
 	if !j.waiting || len(s.regJobs) != 1 || s.regPendingJobs[e.key] != j || s.jobsFull() || s.bgDiscarded != 0 || jitRegOfForTest(r, cl) != e {
 		t.Errorf("under way: waiting %v, jobs %d, pending %v, full %v, discarded %d, replaced %v: want the compile kept, waiting, its room given back",
 			j.waiting, len(s.regJobs), s.regPendingJobs[e.key] == j, s.jobsFull(), s.bgDiscarded, jitRegOfForTest(r, cl) != e)
 	}
-	s.ctxTop, ctx.Live, ctx.EnterCallee, ctx.Code = top, live, called, code
+	if s.regUnnamed == unnamed {
+		t.Error("the breach read and not counted (regUnnamed)")
+	}
+	s.ctxTop, ctx.Live, ctx.Code = top, live, code
 	jitCallForTest(t, r, `sum(10)`, 45)
 	if len(s.regJobs) != 0 || s.regPendingJobs[e.key] != nil || s.bgDiscarded != 0 || s.reoptimized != reoptimized+1 || jitRegOfForTest(r, cl) == e {
 		t.Errorf("done: jobs %d, pending %v, discarded %d, reoptimized %d, replaced %v: want the compile installed at the next check",

@@ -557,6 +557,7 @@ func (j *jitRegJob) takePlaced() *jit.SSACode {
 // check after it was handed over.
 func (r *Runtime) jitRegDrainJobs(stress bool, k int) {
 	s := r.jit
+	unnamed := -1
 	for i := 0; i < len(s.regJobs); {
 		j := s.regJobs[i]
 		if stress {
@@ -569,7 +570,7 @@ func (r *Runtime) jitRegDrainJobs(stress bool, k int) {
 			i++
 			continue
 		}
-		if r.jitRegInstallWaits(j) {
+		if r.jitRegInstallWaits(j, &unnamed) {
 			j.waiting = true
 			i++
 			continue
@@ -608,48 +609,53 @@ func (r *Runtime) jitRegDrainJobs(stress bool, k int) {
 
 // jitRegInstallWaits reports whether j, a compile in the background that is
 // done, is to wait for its install: the code it replaces, which the cache
-// holds still, is the callee of a native call under way whose context names
-// no code (regCalledUnnamed), which Go finds in the cache (jitRegLevelAt)
-// -- the function neither gone nor deoptimized since, which would throw it
-// away. A compile on the spot is not made meanwhile (jitRegForAs); one in
-// the background had been thrown away and asked again, built a second time
-// and as often thrown away again: Are We Fast Yet's DeltaBlue, whose
-// functions are mostly under way in recursive native calls, threw away 77
-// of its 201 compiles, a third longer in the background than on the spot.
-// A native call whose context names the code it runs (abi.Context's Code)
-// is no reason to wait: it goes on in that code, which is kept until it
-// returns (regInUse), and the calls after the install run the new code.
-// Waiting for every native call of the code, the install waited for a
-// loop's callee called natively to its end, the frame in the code it
-// replaces never leaving it (jitRegReplacedBy): a constructor's code
-// compiled again for the arrays it made made 48,748 of 200,000 through Go
-// in the background, 281 on the spot.
-func (r *Runtime) jitRegInstallWaits(j *jitRegJob) bool {
+// holds still, may be what a native call under way runs whose context
+// names no code of its (regUnnamedLevel) -- the function neither gone nor
+// deoptimized since, which would throw it away. unnamed holds that answer
+// for the drain, asked once whatever the jobs (-1 until then). A compile on
+// the spot is not made meanwhile (jitRegForAs); one in the background had
+// been thrown away and asked again, built a second time and as often
+// thrown away again: Are We Fast Yet's DeltaBlue, whose functions are
+// mostly under way in recursive native calls, threw away 77 of its 201
+// compiles, a third longer in the background than on the spot. A native
+// call whose context names the code it runs (abi.Context's Code) is no
+// reason to wait: it goes on in that code, which is kept until it returns
+// (regInUse), and the calls after the install run the new code. Waiting
+// for every native call of the code, the install waited for a loop's
+// callee called natively to its end, the frame in the code it replaces
+// never leaving it (jitRegReplacedBy): a constructor's code compiled again
+// for the arrays it made made 48,748 of 200,000 through Go in the
+// background, 281 on the spot.
+func (r *Runtime) jitRegInstallWaits(j *jitRegJob, unnamed *int) bool {
 	s := r.jit
-	if j.osrAt != 0 || j.key.gone() || j.e.life.deopts != j.deopts {
+	if j.osrAt != 0 || j.key.gone() || j.e.life.deopts != j.deopts || s.regCache[j.key] == nil {
 		return false
 	}
-	old := s.regCache[j.key]
-	return old != nil && s.regCalledUnnamed(old)
+	if *unnamed < 0 {
+		*unnamed = 0
+		if s.regUnnamedLevel() {
+			*unnamed = 1
+		}
+	}
+	return *unnamed == 1
 }
 
-// regCalledUnnamed reports whether a native call of e's function is under
-// way in a context that names no code (abi.Context's Code 0: Go runs the
-// callee, abi.ExitEnter), whose level Go finds by the cache's code now
-// (jitRegCodeNow) rather than by its own.
-func (s *jitState) regCalledUnnamed(e *jitRegEntry) bool {
+// regUnnamedLevel reports whether a native call's context names no code
+// of its (jitRegCodeNamed), a breach of the rule that every one does, in
+// which Go knows neither the level's function nor its code: the careful
+// answer is that it may be any function's, and code the cache holds is
+// neither replaced (jitRegInstallWaits, jitRegInstall) nor compiled again
+// for (jitRegForAs) while it stands. Every context is looked at, past the
+// contexts' top too, where no native call's may stand
+// (TestBridgedLevelEndsItsContext): one standing there wrongly shows as
+// the breach it is, a panic in the package's tests and regUnnamed's count
+// elsewhere, never a guess.
+func (s *jitState) regUnnamedLevel() bool {
 	if s.ctxTop == 0 {
 		return false
 	}
-	fn := e.key.Value()
-	if fn == nil {
-		return false
-	}
 	for _, c := range s.ssaCtxs {
-		if jitLevelOf(c).Live() == abi.LiveCall && jitLevelOf(c).Code() == 0 {
-			if cl := s.rt.jitCtxClosure(c); cl == nil || cl.fn != fn {
-				continue
-			}
+		if jitLevelOf(c).Live() == abi.LiveCall && s.rt.jitRegCodeNamed(c) == nil {
 			return true
 		}
 	}
@@ -772,12 +778,12 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 			s.bgDiscarded++
 			return
 		}
-	} else if called := old != nil && s.regCalledUnnamed(old); j.key.gone() || e.life.deopts != j.deopts || called {
+	} else if called := old != nil && s.regUnnamedLevel(); j.key.gone() || e.life.deopts != j.deopts || called {
 		// Gone; or deoptimized since, compiled for what it has learned
-		// once a budget is spent (jitRegInvalidate); or the callee of a
-		// native call under way whose context names no code, which finds
-		// its code in the cache (jitRegLevelAt), asked again for what it
-		// learned once that is due.
+		// once a budget is spent (jitRegInvalidate); or code a native call
+		// under way may run whose context names no code of its
+		// (regUnnamedLevel), asked again for what it learned once that is
+		// due.
 		r.jitNoteJobCrash(j)
 		s.bgDiscarded++
 		if called && old.code != nil && !old.invalid {

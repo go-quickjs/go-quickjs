@@ -367,8 +367,8 @@ func selvesChecked(t *testing.T, r *Runtime, when string) {
 	if n := len(s.regSelves); n != 0 && taken+len(idle) != n-1 {
 		t.Errorf("%s: %d ids taken and %d given back of a table of %d", when, taken, len(idle), n)
 	}
-	if s.regSelfStale != 0 {
-		t.Errorf("%s: %d contexts' ids read that named no entry of their function's", when, s.regSelfStale)
+	if s.regUnnamed != 0 {
+		t.Errorf("%s: %d contexts' ids read that named no entry of their function's", when, s.regUnnamed)
 	}
 }
 

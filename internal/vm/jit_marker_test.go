@@ -228,8 +228,7 @@ func jitLevelReadCheck(r *Runtime, l *jitRegLevel) error {
 	}
 	c := r.jit.ssaCtxs[l.ctx]
 	if jitLevelOf(c).Live() != abi.LiveCall || r.jitRegCodeNamed(c) != l.e {
-		// Not a view of the level's code: Go runs its callee
-		// (abi.ExitEnter), its code the cache's now.
+		// Not a view of the level's code.
 		return nil
 	}
 	for _, w := range []abi.LevelWord{abi.LevelNewTarget, abi.LevelFunction, abi.LevelThis, abi.LevelThisNum,
@@ -278,9 +277,7 @@ func jitLazyLevelCheck(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64)
 	cl := r.jitCtxClosure(c)
 	var e *jitRegEntry
 	if cl != nil && cl.reg != nil {
-		if e = r.jitRegCodeNamed(c); e == nil {
-			e = r.jitRegCodeNow(cl)
-		}
+		e = r.jitRegCodeNamed(c)
 	}
 	want := cl != nil && cl.reg != nil && e != nil && e.code != nil && e.p != nil
 	if found != want {

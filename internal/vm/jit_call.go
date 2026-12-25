@@ -2944,21 +2944,18 @@ func (r *Runtime) jitRegForwardReceiver(cl *closure, wb int, this Value) {
 // frame says what runs in it -- not its function's code now, asked of its
 // template, the realm and the cache, and, for code the cache had let go of
 // while the call ran it, guessed among the retired by where its callee
-// returns. A context names nothing where Go runs the callee
-// (abi.ExitEnter): its level goes on in its function's code now, if any
-// (jitRegCodeNow).
+// returns. A context that is no native call's, or names no code of its, is
+// a breach (jitRegLevelCode), a level Go does not know: none is found, and
+// what asked ends there, never with a frame of a guessed code.
 func (r *Runtime) jitRegLevelAt(i int, l *jitRegLevel) bool {
 	s := r.jit
 	c := s.ssaCtxs[i]
-	cl := r.jitCtxClosure(c)
-	if cl == nil || cl.reg == nil {
+	e := r.jitRegLevelCode(c)
+	if e == nil || e.code == nil || e.p == nil {
 		return false
 	}
-	e := r.jitRegCodeNamed(c)
-	if e == nil {
-		e = r.jitRegCodeNow(cl)
-	}
-	if e == nil || e.code == nil || e.p == nil {
+	cl := r.jitCtxClosure(c)
+	if cl == nil || cl.reg == nil {
 		return false
 	}
 	if h := r.jitTest.levelFound; h != nil {
@@ -3766,7 +3763,10 @@ func (s *jitState) regLevelsOf(e *jitRegEntry) int {
 // Counted as levels instead, every level of a recursion Go was finishing
 // kept its function from being compiled again: Octane Typescript's
 // AstWalker.walk left its code at the visitors it had learned of some
-// 285,000 times a run, never compiled for them.
+// 285,000 times a run, never compiled for them. A level whose context names
+// no code of its (jitRegCodeNamed's breach) may be any function's: every
+// entry is called while it stands, nothing closed, the answer the walk's
+// own look at the context gives, no look added.
 func (s *jitState) regCalled(e *jitRegEntry) bool {
 	return s.regCalledBelow(e, len(s.ssaCtxs))
 }

@@ -19,11 +19,14 @@ import (
 // scans' checks finds it (jitLevelsForTest): its function, the code it
 // runs, where its frame record is (its window's index), and the context
 // its index in its run says (abi.LevelDepth), -1 where it says none.
+// unnamed is a native call's context that names no code of its
+// (jitRegCodeNamed's breach): any function's, in context ctx, at -1.
 type jitTestLevel struct {
-	fn  *bytecode.Function
-	e   *jitRegEntry
-	at  int
-	ctx int
+	fn      *bytecode.Function
+	e       *jitRegEntry
+	at      int
+	ctx     int
+	unnamed bool
 }
 
 // jitLevelsForTest is every level of a native call under way, the oracle
@@ -36,9 +39,18 @@ type jitTestLevel struct {
 // (its depth word's, in its header). Go's views are the top
 // level's and its caller's alone (jitTopViews), and a run whose levels
 // call by the handlers (jitIn) has none, so the contexts hold no others.
+// A native call's context anywhere that names no code of its is an
+// unnamed level of its own.
 func (r *Runtime) jitLevelsForTest() []jitTestLevel {
 	s := r.jit
 	var out []jitTestLevel
+	if s.ctxTop != 0 {
+		for i, c := range s.ssaCtxs {
+			if jitLevelOf(c).Live() == abi.LiveCall && r.jitRegCodeNamed(c) == nil {
+				out = append(out, jitTestLevel{at: -1, ctx: i, unnamed: true})
+			}
+		}
+	}
 	end := min(len(s.ssaCtxs), max(s.ctxTop, s.viewTop)+1)
 	for i := 0; i < end; i++ {
 		run := s.ssaCtxs[i]
@@ -104,7 +116,7 @@ func (r *Runtime) jitLevelsForTest() []jitTestLevel {
 func (s *jitState) regCalledBelowCtx(fn *bytecode.Function, limit int) bool {
 	all := limit >= len(s.ssaCtxs)
 	for _, l := range s.rt.jitLevelsForTest() {
-		if l.fn == fn && l.ctx >= 0 && (all || l.ctx < limit) {
+		if (l.unnamed || l.fn == fn) && l.ctx >= 0 && (all || l.ctx < limit) {
 			return true
 		}
 	}
@@ -112,18 +124,21 @@ func (s *jitState) regCalledBelowCtx(fn *bytecode.Function, limit int) bool {
 }
 
 // regCalledFnsCtx is regCalledFns by the oracle (jitLevelsForTest).
-func (s *jitState) regCalledFnsCtx() map[*bytecode.Function]bool {
-	var fns map[*bytecode.Function]bool
+func (s *jitState) regCalledFnsCtx() jitCalled {
+	var c jitCalled
 	for _, l := range s.rt.jitLevelsForTest() {
+		if l.unnamed {
+			return jitCalled{all: true}
+		}
 		if l.fn == nil {
 			continue
 		}
-		if fns == nil {
-			fns = map[*bytecode.Function]bool{}
+		if c.fns == nil {
+			c.fns = map[*bytecode.Function]bool{}
 		}
-		fns[l.fn] = true
+		c.fns[l.fn] = true
 	}
-	return fns
+	return c
 }
 
 // jitLazyPatchesCtx is jitLazyPatches by the oracle (jitLevelsForTest):
@@ -158,8 +173,8 @@ func jitScanCheck(r *Runtime, sc jitScan) error {
 		}
 	case jitScanCalledFns:
 		want := s.regCalledFnsCtx()
-		if !maps.Equal(sc.fns, want) {
-			return fmt.Errorf("regCalledFns: the walk finds %s, the contexts %s", jitFnNamesForTest(sc.fns), jitFnNamesForTest(want))
+		if sc.fns.all != want.all || !want.all && !maps.Equal(sc.fns.fns, want.fns) {
+			return fmt.Errorf("regCalledFns: the walk finds %s (every function %v), the contexts %s (%v)", jitFnNamesForTest(sc.fns.fns), sc.fns.all, jitFnNamesForTest(want.fns), want.all)
 		}
 	case jitScanLazyFrames:
 		want := r.jitLazyPatchesCtx(sc.e)
@@ -390,7 +405,7 @@ function outer(n) { var s = 0; for (var i = 0; i < n; i++) s += mid(i) + work(i)
 			}
 			bridged++
 			names := map[string]bool{}
-			for fn := range rt.jit.regCalledFns() {
+			for fn := range rt.jit.regCalledFns().fns {
 				names[fn.Name] = true
 			}
 			if names["mid"] && names["leaf"] {

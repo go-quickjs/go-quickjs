@@ -20,12 +20,7 @@ func (r *Runtime) jitRegChainCtx(root int) []jitChainLevel {
 	var chain []jitChainLevel
 	for i := s.calleeCtxOf(root); i < len(s.ssaCtxs) && s.ssaCtxs[i].Live == abi.LiveCall && s.ssaCtxs[i].Native == 0; i = s.calleeCtxOf(i) {
 		c := s.ssaCtxs[i]
-		x := jitChainLevel{ctx: i, window: uintptr(c.Locals), stack: uintptr(c.Stack)}
-		if x.e = r.jitRegCodeNamed(c); x.e == nil {
-			if cl := r.jitCtxClosure(c); cl != nil {
-				x.e = r.jitRegCodeNow(cl)
-			}
-		}
+		x := jitChainLevel{ctx: i, window: uintptr(c.Locals), stack: uintptr(c.Stack), e: r.jitRegCodeNamed(c)}
 		chain = append(chain, x)
 	}
 	return chain

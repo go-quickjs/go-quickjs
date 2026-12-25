@@ -20,7 +20,8 @@
 //
 // Each benchmark's answer is checked as it runs: a run that exits with an
 // error, prints one, or does not print its benchmark's line is reported
-// first, as a failure.
+// first, as a failure, as is one whose report counts reads of native calls'
+// contexts that named no code of theirs (a breach, which holds all code).
 //
 //	go build -tags quickjs_jit -o base.exe ./internal/cmd/v8bench   # at the base
 //	go build -tags quickjs_jit -o tip.exe ./internal/cmd/v8bench    # at the change
@@ -391,6 +392,10 @@ const topDeopts = "deoptimizations at sites past their bound"
 // of native code, the old never closed, shows there first.
 const retiredMost = "KiB of code let go of but in use, at most"
 
+// unnamedLevels is the count of reads of native calls' contexts that named
+// no code of theirs (vm's JITUnnamedLevels), 0 in a run without a breach.
+const unnamedLevels = "native calls' contexts that named no code"
+
 // shapeCounters are the counts of objects given a layout of their own that
 // -jitreport's shapes line gives, by why (vm.ShapeStats).
 var shapeCounters = []string{"layouts of their own: full tree", "layouts of their own: too deep", "layouts of their own: past a fanout", "layouts of their own: dictionaries"}
@@ -446,6 +451,7 @@ var (
 	reShapes    = regexp.MustCompile(`^  shapes: (\d+) objects given a layout of their own by a full tree; by their own: (\d+) too deep, (\d+) past a fanout, (\d+) dictionaries`)
 	reInside    = regexp.MustCompile(`^  jit: (\d+) layouts relied on for values inside their objects, (\d+) of them broken; (\d+) cases of properties compiled without the values' pointer, (\d+) with it`)
 	reJudged    = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
+	reUnnamed   = regexp.MustCompile(`^  jit: native calls' contexts read that named no code of theirs: (\d+)`)
 	reGather    = regexp.MustCompile(`^  jit tier: (\d+) callees not inlined: not gathered`)
 	reUsed      = regexp.MustCompile(`^    (\S+)\s+(\d+) native\s+(\d+) not entered\s+(\d+) exits(?:\s+(\d+) go calls)?  (\S+:\d+) (.*)$`)
 	reCrashed   = regexp.MustCompile(`^  CRASHED: (\d+) compiles`)
@@ -634,6 +640,15 @@ func parseFile(b bench, path string) *report {
 		if m := reJudged.FindStringSubmatch(l); m != nil {
 			r.counters["judged slow by stretches"] += num(m[1])
 			r.counters["judged slow by native callers"] += num(m[2])
+			continue
+		}
+		if m := reUnnamed.FindStringSubmatch(l); m != nil {
+			// A breach whatever the base did, as a crash is: a context
+			// standing so holds all code.
+			if n := num(m[1]); n != 0 {
+				r.counters[unnamedLevels] += n
+				r.problems = append(r.problems, fmt.Sprintf("%s: %d", unnamedLevels, n))
+			}
 			continue
 		}
 		if s, ok := strings.CutPrefix(l, "  jit: register host exits:"); ok {

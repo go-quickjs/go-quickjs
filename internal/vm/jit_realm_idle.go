@@ -145,7 +145,7 @@ func (s *jitState) idleForget(cc *closureCode) {
 		return
 	}
 	key := cc.jitRegKey
-	if l := s.regLearned[key]; l != nil && s.regLifeSpare(key, l, nil) {
+	if l := s.regLearned[key]; l != nil && s.regLifeSpare(key, l, jitCalled{}) {
 		regForget(l)
 		s.regAccount(l)
 	}

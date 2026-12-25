@@ -1639,12 +1639,14 @@ until the install but the links a compile under way holds (`holdsLink`,
 made on the goroutine alone, never by a derivation. Put back at the
 install, they had been about 12 of its 40 us on Octane's Typescript. A question the snapshot was not asked
 is a miss (`jitSnapMiss`): the compile is built at the install instead
-(`regSnapMisses` counts them). A compile done while the code it replaces is
-the callee of a native call under way whose context names no code -- Go
-runs the callee (`abi.ExitEnter`), and finds that level's code in the
-cache -- waits (`jitRegInstallWaits`, `regCalledUnnamed`): kept, no
+(`regSnapMisses` counts them). A compile done while a native call under way
+stands in a context that names no code of its -- a breach of the rule that
+every one does (`jitRegCodeNamed`, below), in which Go knows neither the
+level's function nor its code, which may be the code the compile replaces
+-- waits (`jitRegInstallWaits`, `regUnnamedLevel`, asked once a drain
+whatever the function): kept, no
 longer one of the `jitJobsMax` compiles the background has room for, it is
-installed at the first check after that call is done, as a compile on the
+installed at the first check after the breach is gone, as a compile on the
 spot is not made meanwhile (`jitRegForAs`), rather than thrown away and asked
 again. A native call whose context names the code it runs (`abi.Context`'s
 `Code`) holds no install back: it goes on in that code, which is kept until
@@ -6634,9 +6636,17 @@ id only while the context's call is (`LiveCall`), and checks that it names
 an entry of the context's function (`jitRegCodeNamed`, a panic in the
 package's tests). `TestJITLevelCodeLetGo` lets the code go under its
 levels with the collector at work, and `TestJITSelfIdsGivenBack` holds the
-table to the entries with code. A call that leaves for Go to run its
-callee (`ExitEnter`) names none, and its level goes on in its function's
-code now (`jitRegCodeNow`):
+table to the entries with code. A native call's context that names no
+code of its -- Code 0, an id given back, another function's -- is a breach
+of that rule, which Go answers with care: it counts each read
+(`regUnnamed`, which `-jitreport` prints and `jitdiff` fails on) and
+panics in the package's tests (`selfStrict`); the walk visits the level as
+one it does not know, every function called while it stands, so that
+nothing is closed or let go of (`regCalled`, `regCalledFns`' `all`); an
+install waits (`regUnnamedLevel`); and a walk that gives frames
+(`jitRegChain`, `jitRegLevelAt`) ends there, making no frame of a guessed
+code. `TestJITUnnamedLevelHoldsEveryFunction` builds the breach by hand.
+What Go does at a native callee's level:
 
 - a call of Go a native callee makes (`jitRegGoCallNested`) is made on its
   level's frame, the one level Go finds the code of for the call, whatever
@@ -8448,7 +8458,9 @@ whose next context holds no native call it made (`jitRegLevelTops`):
 - one marked `abi.LiveCall`, which optimized code never writes: the
   handlers' bridge marks the level it enters (`bridgeIn`), the root of a
   stretch of its own, and clears the mark at the level's end (`levelEnd`);
-  Go marks the views it makes of levels;
+  Go marks the views it makes of levels. One whose context names no code
+  of its own is a breach (`jitRegCodeNamed`), visited as a level of any
+  function: every function is called while it stands;
 - a run's own, whose code is the run's, or, where a native callee's call
   of Go wrote the context (mir's `frameOut`), the code the context names.
   Every way native code leaves for Go writes the window, the operands'

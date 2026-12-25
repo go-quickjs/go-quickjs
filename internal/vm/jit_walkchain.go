@@ -61,12 +61,11 @@ func (r *Runtime) jitRegChain(root int, dst []jitChainLevel) []jitChainLevel {
 		// below it.
 		for i := root + 1; i <= k; i++ {
 			c := s.ssaCtxs[i]
-			x := jitChainLevel{ctx: i, window: uintptr(jitLevelOf(c).Locals()), stack: uintptr(jitLevelOf(c).Stack())}
-			if x.e = r.jitRegCodeNamed(c); x.e == nil {
-				if cl := r.jitCtxClosure(c); cl != nil {
-					x.e = r.jitRegCodeNow(cl)
-				}
-			}
+			// e nil where the view's context is no native call's or names
+			// no code of its (jitRegLevelCode's breach): a level Go does
+			// not know, which makes no frame (jitRegLevelOfChain,
+			// jitRegLevelAt).
+			x := jitChainLevel{ctx: i, window: uintptr(jitLevelOf(c).Locals()), stack: uintptr(jitLevelOf(c).Stack()), e: r.jitRegLevelCode(c)}
 			// The call that made it, by its record.
 			if at, in := r.jitScanRecordAt(jitScanLevel{region: x.stack, window: x.window, e: x.e}); in {
 				if w, ok := r.jitRegWalk(at); ok {

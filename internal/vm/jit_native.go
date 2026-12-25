@@ -402,11 +402,12 @@ func (r *Runtime) jitRegForAs(cl *closure, c *regCode, callee bool) *jitRegEntry
 			// replaces with the function's (jitRegEntry's frameOnly).
 			return e
 		}
-		if s.regCalledUnnamed(e) {
-			// Run by an unnamed native call under way (abi.ExitEnter, Code 0),
-			// which finds its code in the cache (jitRegCodeNow): compiled again
-			// once it is done. Named native calls find their own retired code
-			// by CodeID / Arena.CodeWord, kept alive while regInUse(e).
+		if s.regUnnamedLevel() {
+			// Code a native call under way may run whose context names no
+			// code of its (regUnnamedLevel): compiled again once it is
+			// done. Native calls that name their code find it, retired too,
+			// by their contexts and frame records, which keep it while they
+			// run (regInUse).
 			return nil
 		}
 	}
@@ -1465,11 +1466,11 @@ func (s *jitState) regRunning(e *jitRegEntry) bool {
 }
 
 // regCalledFns is the functions native calls under way run (regCalled),
-// found once for a look at all the cache holds; nil while no run's native
+// found once for a look at all the cache holds; none while no run's native
 // code is.
-func (s *jitState) regCalledFns() map[*bytecode.Function]bool {
+func (s *jitState) regCalledFns() jitCalled {
 	if s.ctxTop == 0 {
-		return nil
+		return jitCalled{}
 	}
 	fns := s.regCalledFnsWalk()
 	if h := s.rt.jitTest.scanCheck; h != nil {
@@ -1480,8 +1481,8 @@ func (s *jitState) regCalledFns() map[*bytecode.Function]bool {
 
 // regInUseOf is regInUse for a look at all the cache holds, the functions
 // native calls under way run found once (regCalledFns).
-func (s *jitState) regInUseOf(e *jitRegEntry, called map[*bytecode.Function]bool) bool {
-	return s.regRunning(e) || called != nil && called[e.key.Value()]
+func (s *jitState) regInUseOf(e *jitRegEntry, called jitCalled) bool {
+	return s.regRunning(e) || called.has(e.key.Value())
 }
 
 // regDropGone lets go of what belonged to functions that are gone, whose
@@ -1594,7 +1595,7 @@ func regLifeUses(l *jitEntry) uint64 {
 // function has no code in the cache -- code's state goes with it
 // (regLetGo) -- none is being compiled for it, and no code let go of
 // still runs it (regRetired).
-func (s *jitState) regLifeSpare(key jitKey, l *jitEntry, called map[*bytecode.Function]bool) bool {
+func (s *jitState) regLifeSpare(key jitKey, l *jitEntry, called jitCalled) bool {
 	if e := s.regCache[key]; e != nil && (e.code != nil || s.regInUseOf(e, called)) {
 		return false
 	}
@@ -6912,18 +6913,26 @@ func (r *Runtime) jitRecordBack(wb uint64) *uintptr {
 
 // jitRegCodeNamed is the code the native call in context c runs, as its
 // entry named it (abi.Context's Code), or nil for none: nil too where c runs
-// no native call (abi.LiveCall), whose Code nothing keeps. An id that names
-// no entry, or another function's, is a breach of the ids' lifetime
-// (jitRegSelf): counted (regSelfStale), and a panic in the package's tests
-// (jitTestConfig's selfStrict); the level is then found by its function's
-// code now (jitRegCodeNow).
+// no native call (abi.LiveCall), whose Code nothing keeps: who asks of a
+// level, which only a native call's context holds, asks jitRegLevelCode,
+// to which that is a breach. A native call's
+// context always names its code: every entry that makes a native call's
+// frame stores its id (ssa.Func's Self, never 0), and an id names its entry
+// until no context can name it (jitRegSelf). A context that names none --
+// Code 0, an id given back, another function's -- is a breach of that rule,
+// in which Go knows neither the level's function nor its code: counted
+// (regUnnamed, reported beside the compiles), a panic in the package's
+// tests (jitTestConfig's selfStrict), and answered with care elsewhere --
+// every function called while it stands (jitRegLevelTops), every install
+// waiting (regUnnamedLevel), a walk that gives frames ending there as at a
+// level it does not know.
 func (r *Runtime) jitRegCodeNamed(c *abi.Context) *jitRegEntry {
-	id := c.CodeID()
-	if jitLevelOf(c).Live() != abi.LiveCall || id == 0 {
+	if jitLevelOf(c).Live() != abi.LiveCall {
 		return nil
 	}
+	id := c.CodeID()
 	s := r.jit
-	if id < uint64(len(s.regSelves)) {
+	if id != 0 && id < uint64(len(s.regSelves)) {
 		// The entry, if the closure its code keeps in the level's header is
 		// its function's.
 		if e := s.regSelves[id]; e != nil && e.code != nil {
@@ -6934,11 +6943,27 @@ func (r *Runtime) jitRegCodeNamed(c *abi.Context) *jitRegEntry {
 			}
 		}
 	}
-	s.regSelfStale++
+	s.regUnnamed++
 	if r.jitTest.selfStrict {
 		panic(fmt.Sprintf("vm: a native call's context names code %d, which is no entry of its function's", id))
 	}
 	return nil
+}
+
+// jitRegLevelCode is jitRegCodeNamed of a context that holds a level of a
+// run's native calls, as who asks knows it to: one not marked a native
+// call's (abi.LiveCall) is a breach too, counted and answered as one whose
+// Code names no entry, where jitRegCodeNamed, asked of any context, says
+// nil and no more.
+func (r *Runtime) jitRegLevelCode(c *abi.Context) *jitRegEntry {
+	if live := jitLevelOf(c).Live(); live != abi.LiveCall {
+		r.jit.regUnnamed++
+		if r.jitTest.selfStrict {
+			panic(fmt.Sprintf("vm: a level's context is marked %d, no native call's", live))
+		}
+		return nil
+	}
+	return r.jitRegCodeNamed(c)
 }
 
 // jitKeyIsFn reports whether k is a key of cl's function: by the weak
@@ -6967,8 +6992,8 @@ func (r *Runtime) jitRegInlinedOf(cl *closure) int {
 }
 
 // jitRegCodeNow is the code of cl's function now, for this realm, or nil:
-// for a native call Go runs the callee of (abi.ExitEnter), which runs no
-// code its context could name.
+// what a compile prices an inlining with (jitRegInlinedOf), never the code
+// a level runs, which its context names (jitRegCodeNamed).
 func (r *Runtime) jitRegCodeNow(cl *closure) *jitRegEntry {
 	if cc := cl.closureCode; cc != nil {
 		if e := cc.jitReg; e != nil && e.cached && e.key.realm == r.jitRealmKey() {
