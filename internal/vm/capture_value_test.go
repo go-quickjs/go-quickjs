@@ -250,7 +250,7 @@ var captureCases = []captureCase{
 // captureEvaluator compiles eval's and the Function constructor's code as
 // the public package does (quickjs.go's compileEval).
 func captureEvaluator(source string, req EvalRequest) (*bytecode.Function, error) {
-	popts := parser.Options{Eval: true}
+	popts := parser.Options{Eval: true, ParamsEnd: req.ParamsEnd}
 	copts := compiler.Options{Source: "<eval>", Text: source, EvalConfigurable: true, EvalOwnVarScope: true}
 	if req.Direct {
 		popts.Strict = req.Scope.Strict

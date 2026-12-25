@@ -61,8 +61,8 @@ func scriptAnswers(t *testing.T, r *Runtime, name, call string, debug bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compile := func(src string) (*bytecode.Function, error) {
-		prog, err := parser.Parse(src, parser.Options{})
+	compile := func(src string, paramsEnd int) (*bytecode.Function, error) {
+		prog, err := parser.Parse(src, parser.Options{ParamsEnd: paramsEnd})
 		if err != nil {
 			return nil, err
 		}
@@ -72,10 +72,10 @@ func scriptAnswers(t *testing.T, r *Runtime, name, call string, debug bool) {
 		if req.Direct {
 			return captureEvaluator(source, req)
 		}
-		return compile(source)
+		return compile(source, req.ParamsEnd)
 	})
 	run := func(src string) Value {
-		fn, err := compile(src)
+		fn, err := compile(src, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

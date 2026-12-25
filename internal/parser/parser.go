@@ -52,6 +52,15 @@ type Options struct {
 	// Eval says the code is an eval's, or a Function's: its top-level
 	// lexical declarations are its own, not a script's.
 	Eval bool
+	// ParamsEnd, where not 0, says that the source is one function
+	// expression in parentheses put together from parameters and a body that
+	// each came as a text of its own: `(function (`, the parameters, `) {`,
+	// the body, `})`. It is the position of the parenthesis that closes the
+	// parameters. Neither text may end what it is put in: parameters that
+	// close the list themselves, or run past its end, and a body that closes
+	// the function are SyntaxErrors, as they are where each text is parsed
+	// alone (CreateDynamicFunction).
+	ParamsEnd int
 	// looks, where not nil, is given the count of the names the scope
 	// check looked at (TestScopeCheckLinear).
 	looks *uint64
@@ -75,6 +84,9 @@ type parser struct {
 	module bool
 	// nodeQuirks is Options.NodeQuirks.
 	nodeQuirks bool
+	// paramsEnd is Options.ParamsEnd until the function it is of begins its
+	// parameters, and 0 after.
+	paramsEnd int
 
 	// Context flags controlling which productions are legal at this point.
 	// They are saved and restored around function bodies rather than kept on a
@@ -344,6 +356,7 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 
 		evalPrivateNames: opts.PrivateNames,
 		evalCode:         opts.Eval,
+		paramsEnd:        opts.ParamsEnd,
 	}
 	p.nodes.takeScratch()
 	defer p.nodes.giveScratch()
@@ -372,6 +385,9 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 	// not: nothing would dispose of them before the next script ran.
 	p.parseStatementListInto(endEOF, p.module)
 	body := p.nodes.stmts.finish(mark)
+	if opts.ParamsEnd != 0 {
+		p.checkOneFunction(body, len(src)-1)
+	}
 
 	if p.module {
 		p.checkModule(body)

@@ -1,0 +1,92 @@
+["a //","return a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a","return a //"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a","return a /* b */"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["/*a","b*/c","return c"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a  ","return a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a <!--","return a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a","<!-- x\nreturn a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a","return a <!-- x"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a\n-->","return a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a","--> x\nreturn a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a","\n--> x\nreturn a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["-->",""]: SyntaxError
+[]: function 0 anonymous true undefined | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["return 7"]: function 0 anonymous true 7 | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["a","","return a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["","a","return a"]: SyntaxError
+["a, b","c","return a + b"]: function 3 anonymous true 7 | function 3 anonymous true | function 3 anonymous true | function 3 anonymous true
+["a,","return a"]: function 1 anonymous true 3 | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["...a","return a.length"]: function 0 anonymous true 2 | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["...a,",""]: SyntaxError
+["{a}, [b] = [1]","return b"]: TypeError | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["a = ')'","return a"]: function 0 anonymous true 3 | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["a = function (b) { return b }","return typeof a"]: function 0 anonymous true number | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["a = (b, c) => { return ')' }","return typeof a"]: function 0 anonymous true number | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["a, a","return a"]: function 2 anonymous true 4 | function 2 anonymous true | function 2 anonymous true | function 2 anonymous true
+["a, a","'use strict'"]: SyntaxError
+["a = 1","'use strict'"]: SyntaxError
+["{a}","'use strict'"]: SyntaxError
+["a","'use strict'; return this"]: function 1 anonymous true undefined | function 1 anonymous true | function 1 anonymous true | function 1 anonymous true
+["eval","'use strict'"]: SyntaxError
+["","return this === globalThis"]: function 0 anonymous true true | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["","return new.target"]: function 0 anonymous true undefined | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["a = new.target","return a"]: function 0 anonymous true 3 | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["","super.x"]: SyntaxError
+["a = super.x",""]: SyntaxError
+["","super()"]: SyntaxError
+["a = super()",""]: SyntaxError
+["await","return 1"]: function 1 anonymous true 1 | function 1 anonymous true | SyntaxError | SyntaxError
+["a = await 1",""]: SyntaxError: Arg string terminates parameters early | SyntaxError: Arg string terminates parameters early | SyntaxError | SyntaxError
+["","await 1"]: SyntaxError | SyntaxError | function 0 anonymous true | function 0 anonymous true
+["yield","return 1"]: function 1 anonymous true 1 | SyntaxError | function 1 anonymous true | SyntaxError
+["a = yield",""]: function 0 anonymous true undefined | SyntaxError | function 0 anonymous true | SyntaxError
+["","yield 1"]: SyntaxError | function 0 anonymous true | SyntaxError | function 0 anonymous true
+["a = async () => await 1",""]: function 0 anonymous true undefined | function 0 anonymous true | function 0 anonymous true | function 0 anonymous true
+["","return #x"]: SyntaxError
+["","import.meta"]: SyntaxError
+["","break"]: SyntaxError
+["","let a; let a"]: SyntaxError
+["a","let a"]: SyntaxError
+["#!x",""]: SyntaxError
+["","#!x"]: SyntaxError
+["","}), (globalThis.ran = 1), (function () {"]: SyntaxError: Single function literal required
+["","}); globalThis.ran = 1; (function () {"]: SyntaxError: Single function literal required
+["","}, globalThis.ran = 1, function () {"]: SyntaxError: Single function literal required
+["","}) + (function () {"]: SyntaxError: Single function literal required
+["","}) || (function () {"]: SyntaxError: Single function literal required
+["","}) && (function () {"]: SyntaxError: Single function literal required
+["","}).call(globalThis.ran = 1), (function () {"]: SyntaxError: Single function literal required
+["","}.x = function () {"]: SyntaxError: Single function literal required
+["","})(function () {"]: SyntaxError: Single function literal required
+["","}/x/{"]: SyntaxError: Single function literal required
+["","}) ? 1 : (function () {"]: SyntaxError: Single function literal required
+[""," }), (function () {"]: SyntaxError: Single function literal required
+["","})\n(function () {"]: SyntaxError: Single function literal required
+["","}) || (() => { globalThis.ran = 1"]: SyntaxError: Single function literal required
+["","}), class { static {"]: SyntaxError
+["","}"]: SyntaxError
+["","{"]: SyntaxError
+["","})"]: SyntaxError
+["","}), ("]: SyntaxError
+["","}) }"]: SyntaxError
+["","} /*"]: SyntaxError
+["","} //"]: SyntaxError
+["","return a /*"]: SyntaxError
+["","return `"]: SyntaxError
+["","function f() {}} function g() {"]: SyntaxError
+["","\\u007d"]: SyntaxError
+["a) {}, (globalThis.ran = 1), function (",""]: SyntaxError: Arg string terminates parameters early
+["a) { return 7 }, function (",""]: SyntaxError: Arg string terminates parameters early
+["a){","}"]: SyntaxError: Arg string terminates parameters early
+["a){}), ((b","return b"]: SyntaxError: Arg string terminates parameters early
+["a)",""]: SyntaxError: Arg string terminates parameters early
+["a","b) { //",""]: SyntaxError: Arg string terminates parameters early
+["(a",""]: SyntaxError
+["a =",""]: SyntaxError
+["=>",""]: SyntaxError
+["a /*","*/ return a"]: SyntaxError: Unexpected end of arg string
+["a = 1 /*","*/) {"]: SyntaxError: Unexpected end of arg string
+["*/","/*"]: SyntaxError
+["a = `","`) { return a"]: SyntaxError: Unexpected end of arg string
+["a = [","]) {"]: SyntaxError
+["a = /[","]/) {"]: SyntaxError

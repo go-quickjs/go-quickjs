@@ -1,6 +1,10 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"strings"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
 
 // Direct eval.
 //
@@ -22,6 +26,11 @@ type EvalRequest struct {
 	// where none of the rest applies.
 	Direct bool
 	Scope  bytecode.EvalScope
+	// ParamsEnd is, for a function made of parameters and a body given as
+	// strings, the position in the source of the parenthesis that closes the
+	// parameters, and 0 for any other code: neither string may end what it
+	// was put in (parser.Options.ParamsEnd).
+	ParamsEnd int
 }
 
 // Evaluator compiles source text, which eval and the Function constructor need.
@@ -82,10 +91,34 @@ func (r *Runtime) evalIn(caller *frame, fn *bytecode.Function) (Value, error) {
 }
 
 // evalDynamicFunction makes the function the Function constructor, or one of
-// its kin, was asked for. A stack trace calls it eval rather than by the name
-// its name property has, as V8's does.
-func (r *Runtime) evalDynamicFunction(src string) (Value, error) {
-	v, err := r.evalIndirect(src)
+// its kin, was asked for: head up to its parameters' opening parenthesis, args
+// the parameters and, last, the body (CreateDynamicFunction). A stack trace
+// calls it eval rather than by the name its name property has, as V8's does.
+func (r *Runtime) evalDynamicFunction(head string, args []Value) (Value, error) {
+	if r.evaluator == nil {
+		return Undefined, r.throwTypeError("code generation from strings is disabled")
+	}
+	// The parameters are converted first, in order, and the body last, which
+	// is what a toString with a side effect sees. They are joined with commas
+	// exactly as written.
+	var params []string
+	for _, a := range args[:max(0, len(args)-1)] {
+		s, err := r.toString(a)
+		if err != nil {
+			return Undefined, err
+		}
+		params = append(params, s.Go())
+	}
+	body := ""
+	if len(args) > 0 {
+		s, err := r.toString(args[len(args)-1])
+		if err != nil {
+			return Undefined, err
+		}
+		body = s.Go()
+	}
+	list := strings.Join(params, ",")
+	v, err := r.evalSource("("+head+list+"\n) {\n"+body+"\n})", EvalRequest{ParamsEnd: len("(") + len(head) + len(list) + len("\n")})
 	if err == nil && v.IsObject() {
 		if fd := v.Object().fn(); fd != nil && fd.closure != nil {
 			fd.closure.fn.Anonymous = true
@@ -95,12 +128,18 @@ func (r *Runtime) evalDynamicFunction(src string) (Value, error) {
 }
 
 // evalIndirect runs code in global scope, which is what eval reached through
-// anything but a plain call does, and what the Function constructor does.
+// anything but a plain call does.
 func (r *Runtime) evalIndirect(src string) (Value, error) {
+	return r.evalSource(src, EvalRequest{})
+}
+
+// evalSource runs code in global scope: an indirect eval's, or the function
+// expression of the Function constructor.
+func (r *Runtime) evalSource(src string, req EvalRequest) (Value, error) {
 	if r.evaluator == nil {
 		return Undefined, r.throwTypeError("code generation from strings is disabled")
 	}
-	fn, err := r.evaluator(src, EvalRequest{})
+	fn, err := r.evaluator(src, req)
 	if err != nil {
 		return Undefined, r.wrapEvalError(err)
 	}

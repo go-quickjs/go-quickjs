@@ -375,31 +375,7 @@ func (r *Runtime) installEval() {
 		length:   1,
 		ctorKind: ctorBase,
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
-			if rt.evaluator == nil {
-				return Undefined, rt.throwTypeError("code generation from strings is disabled")
-			}
-			// The last argument is the body; the rest are parameter lists,
-			// which are joined with commas exactly as written. The parameters
-			// are converted first, in order, and the body last -- which is
-			// what a toString with a side effect sees.
-			var params []string
-			for _, a := range args[:max(0, len(args)-1)] {
-				s, err := rt.toString(a)
-				if err != nil {
-					return Undefined, err
-				}
-				params = append(params, s.Go())
-			}
-			body := ""
-			if len(args) > 0 {
-				s, err := rt.toString(args[len(args)-1])
-				if err != nil {
-					return Undefined, err
-				}
-				body = s.Go()
-			}
-			src := "(function anonymous(" + joinComma(params) + "\n) {\n" + body + "\n})"
-			return rt.evalDynamicFunction(src)
+			return rt.evalDynamicFunction("function anonymous(", args)
 		},
 	}
 
@@ -408,24 +384,14 @@ func (r *Runtime) installEval() {
 	// Object.getPrototypeOf(function* () {}).constructor, which is precisely
 	// what makes them worth defining -- code that reaches for one is
 	// introspecting, and finding Function there is wrong.
-	r.defDerivedFunctionCtor("GeneratorFunction", r.genFuncProto, ctor,
-		func(params, body string) string {
-			return "(function* anonymous(" + params + "\n) {\n" + body + "\n})"
-		})
-	r.defDerivedFunctionCtor("AsyncFunction", r.asyncFuncProto, ctor,
-		func(params, body string) string {
-			return "(async function anonymous(" + params + "\n) {\n" + body + "\n})"
-		})
-	r.defDerivedFunctionCtor("AsyncGeneratorFunction", r.asyncGenFuncProto, ctor,
-		func(params, body string) string {
-			return "(async function* anonymous(" + params + "\n) {\n" + body + "\n})"
-		})
+	r.defDerivedFunctionCtor("GeneratorFunction", r.genFuncProto, ctor, "function* anonymous(")
+	r.defDerivedFunctionCtor("AsyncFunction", r.asyncFuncProto, ctor, "async function anonymous(")
+	r.defDerivedFunctionCtor("AsyncGeneratorFunction", r.asyncGenFuncProto, ctor, "async function* anonymous(")
 }
 
 // defDerivedFunctionCtor builds one of the intrinsic constructors that sit
-// alongside Function.
-func (r *Runtime) defDerivedFunctionCtor(name string, proto *Object, base *Object,
-	source func(params, body string) string) {
+// alongside Function, whose functions' texts begin with head.
+func (r *Runtime) defDerivedFunctionCtor(name string, proto *Object, base *Object, head string) {
 	if proto == nil {
 		return
 	}
@@ -433,28 +399,7 @@ func (r *Runtime) defDerivedFunctionCtor(name string, proto *Object, base *Objec
 	*c.dataSlot() = &funcData{
 		name: nameOf(name), length: 1, ctorKind: ctorBase, realm: r.Realm,
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
-			if rt.evaluator == nil {
-				return Undefined, rt.throwTypeError("code generation from strings is disabled")
-			}
-			// The parameters are converted first and the body last, as in
-			// the Function constructor these stand in for.
-			var params []string
-			for _, a := range args[:max(0, len(args)-1)] {
-				s, err := rt.toString(a)
-				if err != nil {
-					return Undefined, err
-				}
-				params = append(params, s.Go())
-			}
-			body := ""
-			if len(args) > 0 {
-				s, err := rt.toString(args[len(args)-1])
-				if err != nil {
-					return Undefined, err
-				}
-				body = s.Go()
-			}
-			return rt.evalDynamicFunction(source(joinComma(params), body))
+			return rt.evalDynamicFunction(head, args)
 		},
 	}
 	c.setOwnRaw(atomPrototype, Obj(proto), 0)
@@ -473,10 +418,6 @@ func (r *Runtime) wrapEvalError(err error) error {
 	msg := strings.TrimPrefix(err.Error(), "quickjs: ")
 	msg = strings.TrimPrefix(msg, "SyntaxError: ")
 	return r.throwError(errSyntax, "%s", msg)
-}
-
-func joinComma(parts []string) string {
-	return strings.Join(parts, ",")
 }
 
 // constString is the string of a string constant of text s: the one the

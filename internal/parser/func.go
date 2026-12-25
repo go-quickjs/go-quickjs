@@ -199,8 +199,13 @@ func boundNames(e ast.Expr, out []string) []string {
 
 // parseParams parses a parenthesized formal parameter list.
 func (p *parser) parseParams() []ast.Expr {
+	end := p.paramsEnd
+	p.paramsEnd = 0
 	p.expect(lexer.TokLParen, "(")
 	if p.tok.Code == lexer.TokRParen {
+		if end != 0 {
+			p.checkParamsEnd(end)
+		}
 		p.next()
 		return nil
 	}
@@ -232,8 +237,37 @@ func (p *parser) parseParams() []ast.Expr {
 		}
 	}
 	p.inParams = saved
+	if end != 0 {
+		p.checkParamsEnd(end)
+	}
 	p.expect(lexer.TokRParen, ")")
 	return p.nodes.exprs.finish(mark)
+}
+
+// checkParamsEnd rejects parameters given as a text of their own
+// (Options.ParamsEnd) that are not over where the text is, at end: the
+// current token is what follows the last.
+func (p *parser) checkParamsEnd(end int) {
+	if p.tok.Pos < end {
+		p.errorf("Arg string terminates parameters early")
+	}
+	if p.tok.Pos > end {
+		p.errorf("Unexpected end of arg string")
+	}
+}
+
+// checkOneFunction rejects a source put together around a body given as a
+// text of its own (Options.ParamsEnd) that is anything but the one function,
+// up to end: a body that closed the function went on after it.
+func (p *parser) checkOneFunction(body []ast.Stmt, end int) {
+	if len(body) == 1 {
+		if s, ok := body[0].(*ast.ExprStmt); ok {
+			if fn, ok := s.X.(*ast.FuncLit); ok && fn.End == end {
+				return
+			}
+		}
+	}
+	p.errorf("Single function literal required")
 }
 
 // parseBindingTarget parses an identifier or a destructuring pattern in a

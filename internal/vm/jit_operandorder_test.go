@@ -148,3 +148,9 @@ func TestJITDuplicateParameters(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "duplicate_params", `errors().concat(log).join("\n")`)
 }
+
+// TestJITFunctionTexts is TestFunctionTexts in the JIT's tiers.
+func TestJITFunctionTexts(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "function_texts", "functionTexts()")
+}
