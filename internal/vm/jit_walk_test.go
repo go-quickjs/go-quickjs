@@ -639,8 +639,12 @@ func jitNextNoView(r *Runtime) error {
 	if s.ctxTop >= len(s.ssaCtxs) {
 		return nil
 	}
-	if run := jitViewRunCtx(s.ssaCtxs[s.ctxTop]); run != nil {
+	c := s.ssaCtxs[s.ctxTop]
+	if run := jitViewRunCtx(c); run != nil {
 		return fmt.Errorf("context %d, the next free one, is a view of a level of the run in context %d", s.ctxTop, jitLevelOf(run).Index())
+	}
+	if jitAtCall(c) {
+		return fmt.Errorf("context %d, the next free one, has the kind of an exit before it, %d", s.ctxTop, c.ExitKind)
 	}
 	return nil
 }
@@ -668,6 +672,43 @@ func jitRunsNotViews(r *Runtime) error {
 		}
 		return fmt.Errorf("context %d, which native code runs in (bridged %v), is a view of a level of the run in context %d",
 			i, c.Native != 0, jitLevelOf(run).Index())
+	}
+	return nil
+}
+
+// jitAtCall reports whether c holds the kind of an exit that left at a
+// native call its level made (abi.ExitLazy, abi.ExitJoinLeft), by whose
+// ExitSite Go finds the call (jitTopCall): true of the exit until Go has
+// taken it (jitLazyLeft), and in no context native code runs in.
+func jitAtCall(c *abi.Context) bool {
+	return c.ExitKind == abi.ExitLazy || c.ExitKind == abi.ExitJoinLeft
+}
+
+// jitNoOldExit checks, at a call of Go, that the context of the run that
+// made it holds no word of an exit before it: a kind that says where a
+// native call returned to leave (jitTopCall), nor a kept header
+// (abi.InWords' Kept), which a view made for the call would take
+// (jitViewIn) and a second one not find.
+func jitNoOldExit(r *Runtime) error {
+	s := r.jit
+	if s == nil {
+		return nil
+	}
+	for i := min(s.ctxTop, len(s.ssaCtxs)) - 1; i >= 0; i-- {
+		c := s.ssaCtxs[i]
+		if c.Native == 0 && (i >= len(s.regRuns) || s.regRuns[i].f == nil) {
+			continue
+		}
+		if jitAtCall(c) {
+			return fmt.Errorf("a call of Go in context %d finds the kind of an exit before it, %d", i, c.ExitKind)
+		}
+		if c.In == 0 {
+			return nil
+		}
+		if k := &c.Ins().Kept; k.Valid != 0 && k.Locals == uintptr(jitLevelOf(c).Locals()) {
+			return fmt.Errorf("a call of Go in context %d finds its level's header kept by an exit before it, of code %#x, the level's %#x", i, k.Code, jitLevelOf(c).Code())
+		}
+		return nil
 	}
 	return nil
 }
@@ -719,6 +760,9 @@ func init() {
 			err := jitResumesInFrame(r, run, int(jitLevelOf(callee).Base()))
 			if err == nil {
 				err = jitLeftNoView(callee)
+			}
+			if err == nil && jitAtCall(run) {
+				err = fmt.Errorf("context %d goes on with the kind of an exit Go took, %d", run.Level, run.ExitKind)
 			}
 			if err != nil {
 				panic("vm: " + err.Error())
@@ -779,6 +823,11 @@ func init() {
 						panic("vm: " + err.Error())
 					}
 				}
+				if at == jitWalkGoCall {
+					if err := jitNoOldExit(r); err != nil {
+						panic("vm: " + err.Error())
+					}
+				}
 				if at == jitWalkEnter {
 					if err := jitNextNoView(r); err != nil {
 						panic("vm: " + err.Error())
@@ -812,6 +861,11 @@ func init() {
 		c.jit.walkCheck = func(r *Runtime, at int) {
 			if r.jit.walkLevel == 0 {
 				if err := jitRunsNotViews(r); err != nil {
+					panic("vm: " + err.Error())
+				}
+			}
+			if at == jitWalkGoCall {
+				if err := jitNoOldExit(r); err != nil {
 					panic("vm: " + err.Error())
 				}
 			}

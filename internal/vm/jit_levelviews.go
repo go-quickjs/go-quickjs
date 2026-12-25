@@ -224,21 +224,35 @@ func (r *Runtime) jitViewArgs(v *abi.Context) {
 	}
 }
 
+// jitTopCallTest, which the package's tests set and nothing else does, is
+// given the state of the call the view of run's top level is made with
+// (jitTopCall) and answers the one to use.
+var jitTopCallTest func(r *Runtime, run *abi.Context, st uintptr) uintptr
+
 // jitTopCall is the state of the call the top level, running e's code,
-// makes, for the top's view. Where it left at one -- a return into its
-// code made invalid (abi.ExitLazy), a deep call's path's check that
-// failed (abi.ExitJoinLeft) -- not the run context's CallState, which the
-// call's callees wrote over: found by the address the call's return went
-// to, or by its continuation (mir's lazyExit, joinCheck), in ExitSite.
-// Where it makes a call by the handlers from native code -- linkIn's, or
-// linkTail's in the place of a callee that gave its frame up, whose own
-// calls wrote the run context's CallState last -- the call whose
-// continuation the call goes on at (InLinkRet). Elsewhere the run
-// context's, where it is a state of e's code: a call of
-// Go from the frames its code inlined writes it there as it leaves (mir's
-// frameCallOut), which Go makes the frames of (jitGoFrameCall). Given 0,
-// every such call was refused, and the code left the inlined frame. 0 for
-// another code's state.
+// makes, for the top's view. Where it left at one -- a return to its code's
+// lazy exit, the code made invalid under the call or, still valid, one a
+// deep call in tail position always returns to (abi.ExitLazy), or a deep
+// call's path's check that failed (abi.ExitJoinLeft) -- not the run
+// context's CallState, which the call's callees wrote over: found by the
+// address the call's return went to, or by its continuation (mir's
+// lazyExit, joinCheck), in ExitSite. The kind says so only until Go has
+// taken the exit (jitLazyLeft). Nothing asks again while Go finishes it:
+// the run's context has its own level's words until native code goes on,
+// and jitLevelViews answers the views that stand, or the run. Where it
+// makes a call by the handlers from native code -- linkIn's, or linkTail's
+// in the place of a callee that gave its frame up, whose own calls wrote
+// the run context's CallState last -- the call whose continuation the call
+// goes on at (InLinkRet, 0 at any other call of Go: the way back into the
+// level clears it). Elsewhere the run context's, where it is a state of
+// e's code: a call of Go from the frames its code inlined writes it there
+// as it leaves (mir's frameCallOut), which Go makes the frames of
+// (jitGoFrameCall). Given 0, every such call was refused, and the code left
+// the inlined frame. A call of Go from the code's own frame writes no
+// state, and what is given for it is that of the last call the run's
+// levels made, if e's code's: nothing Go does for such a call reads its
+// view's (the package's tests give it an address of no state,
+// jitTopCallTest). 0 for another code's state.
 func jitTopCall(run *abi.Context, e *jitRegEntry) uintptr {
 	if e == nil || e.code == nil {
 		return 0
@@ -341,6 +355,9 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 	}
 	// The top's call's state, read before the run's own is put back.
 	topCall := jitTopCall(run, e)
+	if jitTopCallTest != nil {
+		topCall = jitTopCallTest(r, run, topCall)
+	}
 	run.CallState = uintptr(unsafe.Pointer(cw.st))
 	jitSetView(s.ssaCtxs[k], run, top, topCall)
 	vr.from = k
@@ -412,6 +429,9 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 	run = s.ssaCtxs[idx]
 	// The run's own level's call: the outermost's record's.
 	topCall := jitTopCall(run, chain[0].e)
+	if jitTopCallTest != nil {
+		topCall = jitTopCallTest(r, run, topCall)
+	}
 	run.CallState = uintptr(unsafe.Pointer(sts[n-1]))
 	for i := 0; i < n; i++ {
 		// The state of the call each level makes: its callee's record's,
@@ -841,6 +861,9 @@ func (r *Runtime) jitTopView(ctx *abi.Context) *abi.Context {
 	s := r.jit
 	if idx >= len(s.ssaCtxs) || s.ssaCtxs[idx] != ctx {
 		return ctx
+	}
+	if h := r.jitTest.walkCheck; h != nil {
+		h(r, jitWalkGoCall)
 	}
 	return s.ssaCtxs[r.jitLevelViews(idx)]
 }

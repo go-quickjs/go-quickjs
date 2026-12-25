@@ -566,7 +566,9 @@ type Context struct {
 	// is in the word Upvalues had, C2Base in Open's and C2Due in Loop's.
 	C2Turn uint64
 	// ExitKind is the exit record's kind, which every exit writes; the rest
-	// of the record is past the constants.
+	// of the record is past the constants. An exit at a native call
+	// (ExitLazy, ExitJoinLeft) has its kind here until Go has taken it, and
+	// no longer: while the run's levels run on, none is here.
 	ExitKind uint64
 	// Ret is a return's number word. RetFrom is 0 when that is the result,
 	// or the address of the value, a reference, that is: a source (ssa's

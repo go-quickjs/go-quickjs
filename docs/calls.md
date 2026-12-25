@@ -571,6 +571,12 @@ the function at the callee's pc. Three ways come there:
   valid. The check gives the routine the call's continuation as the
   return's address, by which Go finds the call's state as above.
 
+Both kinds name the call the level left at only until Go has taken the
+exit. The run's levels below it then run on in the same context, and
+their calls of Go write no kind: `jitLazyLeft`, which every such exit
+passes, clears the run's, so that `jitTopCall` finds a later call of Go
+from inlined frames by the state that call wrote.
+
 They compose: a checked call under way in code that is invalidated
 meanwhile has its continuation rewritten like any other and returns to
 the routine directly, the check skipped -- past the call nothing of the

@@ -753,4 +753,13 @@ func (r *Runtime) jitLazyLeft(idx int, ctx *abi.Context) {
 	}
 	s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: err, step: true, lazy: lazy}
 	s.lazyExits++
+	if run != ctx {
+		// The exit is taken: its kind, which the view has a copy of, is the
+		// run's no more. It would stand until the levels below left or
+		// ended, over every call of Go they make meanwhile, which writes
+		// none, and name the exit's call as the one the calling level is at
+		// (jitTopCall). ExpandCall wrote a host exit's kind over it in ctx:
+		// the view's, or, for the run's own level, the run's.
+		run.ExitKind = abi.ExitReturn
+	}
 }

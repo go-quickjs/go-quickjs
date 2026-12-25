@@ -877,7 +877,9 @@ func (r *Runtime) jitRegPopShown(frames []*frame, n int) []*frame {
 // routine, whose operands' conversions may call one (ssa's operates) --
 // whose state the call wrote (abi.Context's
 // CallState), describing the frames it is made from, the innermost the
-// callee's.
+// callee's. It compares the innermost frame alone, which another call of
+// the same code may have too, below other frames: the state has to be the
+// call's own (jitTopCall).
 func jitGoFrameCall(ctx *abi.Context) bool {
 	st := jitGoCallState(ctx)
 	if st == nil || st.Inline == 0 || ctx.CallState == 0 {
