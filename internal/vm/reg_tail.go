@@ -78,6 +78,9 @@ func (r *Runtime) regMissEnd(err error, dst int) error {
 // r.pendingTail), made where the frame's caller would have had its value:
 // by regCall, whose loop makes every later call of the chain in place.
 func (r *Runtime) regTailRest() (Value, error) {
+	if givenRunCheck != nil {
+		givenRunCheck(r)
+	}
 	tc := r.pendingTail
 	r.pendingTail = tailCall{}
 	return r.regCall(tc.callee, tc.this, tc.args)
@@ -271,6 +274,9 @@ func (r *Runtime) regRerun(f *frame, kind uint8, saved int) (Value, error) {
 func (r *Runtime) regRestartRun(f *frame) (Value, error) {
 	v, err := Undefined, errRegRestart
 	for err == errRegRestart {
+		if givenRunCheck != nil {
+			givenRunCheck(r)
+		}
 		rc := r.regRestart
 		r.regRestart = nil
 		if r.interruptCounter--; r.interruptCounter <= 0 {
@@ -293,6 +299,11 @@ func (r *Runtime) regRestartRun(f *frame) (Value, error) {
 }
 
 var errRegRestart = errors.New("register frame restarted")
+
+// givenRunCheck, which the package's tests set, checks as Go runs a frame a
+// call in tail position gave to another function, or makes the call a frame
+// ended in, that no native loop names a frame whose state is not its own.
+var givenRunCheck func(r *Runtime)
 
 // regTailInPlace is a call in tail position, the stack deep, of a function
 // of this realm whose register code is of the form's own layout and needs

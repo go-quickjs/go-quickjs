@@ -229,6 +229,11 @@ func jitGivenUnmarked(r *Runtime) string {
 			}
 			continue
 		}
+		if n.nf == 0 {
+			// The loop names no frame while Go runs one it gave up
+			// (jitGoesOn).
+			continue
+		}
 		for d := n.depth; d > 0; {
 			if jitRecordIn(r, wb) {
 				// The window of a level an optimized call entered, which the
@@ -283,7 +288,8 @@ func jitInsOwn(s *jitState) string {
 // frame of its own checked (nativeStateCheck) where Go takes a level the
 // bridge entered, where a stretch of a level the loop runs ends, where Go
 // gives such a frame to another function's code, and as Go makes the
-// frames calls of Go put off for a read of the stack (stackWalkCheck): the state's closure
+// frames calls of Go put off for a read of the stack (stackWalkCheck) and
+// runs a frame given to another function (givenRunCheck): the state's closure
 // is the frame's, its code the frame's function's, and the window's
 // register 0, where it holds a function, that closure, but at a give,
 // whose callee native code writes there after it. A frame given to
@@ -291,17 +297,19 @@ func jitInsOwn(s *jitState) string {
 // given from's (nativeGiven) fails it.
 func init() {
 	nativeStateCheck = checkNativeState
-	stackWalkCheck = func(r *Runtime) {
+	walk := func(r *Runtime, where string) {
 		s := r.jit
 		if s == nil {
 			return
 		}
 		for i := range s.regBridge {
 			if b := &s.regBridge[i]; b.f != nil && b.nc != nil {
-				checkNativeState(r, b.nc, nil, "stack walk")
+				checkNativeState(r, b.nc, nil, where)
 			}
 		}
 	}
+	stackWalkCheck = func(r *Runtime) { walk(r, "stack walk") }
+	givenRunCheck = func(r *Runtime) { walk(r, "a given frame's run") }
 }
 
 // checkNativeState is nativeStateCheck: of state s, or else native
@@ -311,6 +319,10 @@ func checkNativeState(r *Runtime, n *nativeCtx, s *regState, where string) {
 	var c *regCode
 	var cl *closure
 	wb := -1
+	if s == nil && n.nf == 0 {
+		// It names no frame: Go or another loop runs the one it had.
+		return
+	}
 	switch {
 	case s != nil:
 		f, c, cl, wb = s.f, s.c, s.cl, s.wb

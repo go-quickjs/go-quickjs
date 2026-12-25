@@ -54,6 +54,8 @@ type nativeCtx struct {
 	// codeBase is the top frame's code's first instruction, rc its
 	// regCode and nf its frame record, as addresses: what they point to
 	// is kept alive elsewhere (the closure, the runtime's frame blocks).
+	// nf is 0 while Go runs what a frame the loop ended was given to, or
+	// the call it ended in (jitGoesOn): the words are of no frame then.
 	codeBase uintptr
 	rc       uintptr
 	nf       uintptr
@@ -320,7 +322,12 @@ type nativeCtx struct {
 	tagHi uint64
 	// Words no code reads, which keep the words after them where the
 	// handlers read them.
-	_ [14]uint64
+	_ [13]uint64
+	// nested says the loop is one of a frame at a loop's header, which the
+	// loop the frame runs in has on top too (jitRegLoopNest): it ends where
+	// its base frame is given to another function (nativeRestart). In the
+	// place of one of those words.
+	nested bool
 	// inPlace says the bridge's check (bridgeCheck) found a callee whose
 	// calls go to the JIT to run in place, by the handlers, rather than
 	// by its code or by Go: a leaf, or code judged slow at its entries.

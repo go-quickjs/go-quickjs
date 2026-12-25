@@ -572,19 +572,11 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	r.stackTop = baseTop
 	err := s.err
 	s.err = nil
-	if err == errRegRestart || err == errTailCall {
-		r.jit.jitInEndRuns++
+	if err == errRegRestart && kind == regFrameEnter {
+		u := uint(r.frameDepth)
+		nf = &r.frames[u/frameBlockSize][u%frameBlockSize]
 	}
-	if err == errRegRestart {
-		if kind == regFrameEnter {
-			u := uint(r.frameDepth)
-			nf = &r.frames[u/frameBlockSize][u%frameBlockSize]
-		}
-		v, err = r.regRerun(nf, kind, baseTop)
-	}
-	if err == errTailCall {
-		v, err = r.regTailRest()
-	}
+	v, err = r.jitGoesOn(n, nf, kind, baseTop, v, err)
 	if err != nil {
 		v = Undefined
 	}
@@ -767,6 +759,44 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	return Undefined, false
 }
 
+// jitGoesOn makes what frame f, which native context n's loop has ended with
+// v or err, left to be run in its place: f's own frame again, where a call
+// in tail position gave it to another function (errRegRestart), of kind kind
+// and popped, the stack's top saved then -- or of kind 0, a frame of the
+// loop's still open, whose own such call its caller makes once it has popped
+// it -- and the call in tail position the frame ended in (errTailCall). It
+// is the one way an end of a loop's frame outside nativeEndFrame, which pops
+// the frame first, runs either.
+//
+// The loop names no frame meanwhile (nativeCtx's nf 0): what its context
+// keeps of its top frame is the giver's, or the function's that made the
+// call, and the frame, given on as often as its functions call in tail
+// position, is another's. Its caller makes the loop's top frame again, and
+// its state with it, as it goes on.
+func (r *Runtime) jitGoesOn(n *nativeCtx, f *frame, kind uint8, saved int, v Value, err error) (Value, error) {
+	if err != errRegRestart && err != errTailCall {
+		return v, err
+	}
+	n.nf, n.topOK = 0, 0
+	if kind != 0 {
+		r.jit.jitInEndRuns++
+	}
+	if err == errRegRestart {
+		if kind == 0 {
+			r.jit.levelGivenRuns++
+			return r.regRestartRun(f)
+		}
+		v, err = r.regRerun(f, kind, saved)
+	}
+	if err == errTailCall {
+		if kind == 0 {
+			r.jit.levelTailCalls++
+		}
+		v, err = r.regTailRest()
+	}
+	return v, err
+}
+
 // jitLinkInEnd ends, as jitInEnd ends the frame of a call jitIn made, nf,
 // the frame linkIn made for a native call of the level in native context
 // n's jitL -- of kind kind, popped, Go having ended it: returned v, or
@@ -788,19 +818,11 @@ func (r *Runtime) jitLinkInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8,
 	err := s.err
 	s.err = nil
 	js := r.jit
-	if err == errRegRestart || err == errTailCall {
-		js.jitInEndRuns++
+	if err == errRegRestart && kind == regFrameEnter {
+		u := uint(r.frameDepth)
+		nf = &r.frames[u/frameBlockSize][u%frameBlockSize]
 	}
-	if err == errRegRestart {
-		if kind == regFrameEnter {
-			u := uint(r.frameDepth)
-			nf = &r.frames[u/frameBlockSize][u%frameBlockSize]
-		}
-		v, err = r.regRerun(nf, kind, baseTop)
-	}
-	if err == errTailCall {
-		v, err = r.regTailRest()
-	}
+	v, err = r.jitGoesOn(n, nf, kind, baseTop, v, err)
 	if err != nil {
 		v = Undefined
 	}

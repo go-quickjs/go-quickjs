@@ -377,7 +377,7 @@ func (r *Runtime) nativeCallbackRun(cb *regCallback, f *frame, regs *[1 << 16]Va
 // from its register code, whose caller's regRestartRun runs the frame in
 // it (jitRegEnter), as regEnterW runs a call's.
 func (r *Runtime) nativeRestart(st *regState, ctx *nativeCtx) bool {
-	if r.nativeRestartJIT(st.f) {
+	if ctx.nested || r.nativeRestartJIT(st.f) {
 		r.nativeRestartEnds(st, ctx)
 		return false
 	}

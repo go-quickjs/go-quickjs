@@ -141,8 +141,11 @@ func (r *Runtime) jitRegRunLoopAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc,
 // each of its stretches entered by the loop (nativeLevelGoOn) and each of
 // its exits the loop's (nativeJITExit) -- its calls by the handlers made on
 // that loop (jitIn) -- until its code leaves it, where the run gives back
-// the pc it left it at (jitDrive's nest), or it ends. It returns the pc
-// the dispatcher goes on at, as jitRegLoopGoOn does.
+// the pc it left it at (jitDrive's nest), or it ends. Given to another
+// function by a call in tail position, the frame ends the loop too
+// (nativeCtx's nested), and goes on in the loop st is a state of, which
+// keeps a state of it of its own. It returns the pc the dispatcher goes on
+// at, as jitRegLoopGoOn does.
 func (r *Runtime) jitRegLoopNest(st *regState, e *jitRegEntry, target int, osr bool) int {
 	s := r.jit
 	f, c, wb := st.f, st.c, st.wb
@@ -173,7 +176,12 @@ func (r *Runtime) jitRegLoopNest(st *regState, e *jitRegEntry, target int, osr b
 			if r.nativeLevelGoOn(n, d, ipc) {
 				s.loopRuns[jitLoopRunHeader]++
 				s.nestLeft = false
+				n.nested = true
 				v, err = r.nativeDrive(ns, n, false)
+				n.nested = false
+				if err == errRegRestart {
+					s.nestGiven++
+				}
 				r.nativeLeave(ns, n)
 				if s.nestLeft {
 					// Left for good at register pc nestPC: the
@@ -693,9 +701,9 @@ func (r *Runtime) jitUnwindEnd(n *nativeCtx, v Value, err error) (Value, bool) {
 func (r *Runtime) jitLevelEnd(s *regState, n *nativeCtx, v Value) (Value, bool) {
 	err := s.err
 	s.err = nil
-	f := s.f
+	f, wb := s.f, s.wb
 	if err == errRegRestart {
-		v, err = r.regRestartRun(f)
+		v, err = r.jitGoesOn(n, f, 0, 0, v, err)
 	}
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
@@ -716,7 +724,7 @@ func (r *Runtime) jitLevelEnd(s *regState, n *nativeCtx, v Value) (Value, bool) 
 		n.framed = min(n.framed, n.depth)
 		n.topOK = 0
 	} else {
-		r.nativePop(n, s.wb)
+		r.nativePop(n, wb)
 	}
 	return r.jitLevelEnded(n, v, err)
 }
@@ -775,7 +783,7 @@ func (r *Runtime) jitLevelEnded(n *nativeCtx, v Value, err error) (Value, bool) 
 		r.jitRegReoptimize(l.cl, l.c, l.e, -1)
 	}
 	if err == errTailCall {
-		v, err = r.regTailRest()
+		v, err = r.jitGoesOn(n, nil, 0, 0, v, err)
 	}
 	switch {
 	case l.construct && l.cl.fn.Kind == bytecode.KindDerivedConstructor:

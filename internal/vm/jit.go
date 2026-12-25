@@ -2594,6 +2594,11 @@ type jitState struct {
 	// regRetiredBytes is what the retired entries hold, which the budget
 	// counts (held), and regRetiredMost the most they have held.
 	regRetiredBytes, regRetiredMost int
+	// levelGivenRuns and levelTailCalls are the frames of levels Go unwound
+	// (jitLevelEnd) that Go ran again, given to another function, and those
+	// that ended in a tail call Go made; nestGiven the frames given while a
+	// loop at a header ran them (nativeCtx's nested). Last, as tailGiven.
+	levelGivenRuns, levelTailCalls, nestGiven uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

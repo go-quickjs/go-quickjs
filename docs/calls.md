@@ -1058,6 +1058,32 @@ frame's state at the call, which notes the site and invalidates the
 code; the interpreter gives the frame up, and the code compiled again
 plans the path.
 
+**A frame the loop has given up.** A frame deep in the stack goes from
+function to function by calls in tail position, and Go may have to run it,
+or the call it ended in: where its new function has native code of its own,
+or none the loop may enter. Go then runs it outside the loop, which waits
+with the frame's words in its context (`nativeCtx`'s `nf`, closure, code
+and window) -- the words of the function that had it when the loop ended it,
+or of the level that called it, while the frame goes on to others without
+the loop. The loop therefore names no frame meanwhile: `jitGoesOn`, through
+which every end of a loop's frame but `nativeEndFrame`'s own has Go run
+either, sets `nf` 0 first. What the frame runs may throw, leave native code,
+stop at the host's interrupt or give the frame on: the loop is not asked,
+and whichever way Go comes back, the end that called `jitGoesOn` makes the
+loop's top frame and its state again -- `jitInEnd` and `jitLinkInEnd` the
+level's, `jitLevelEnded` its caller's or the run's (`jitUnwindCaller`,
+`jitUnwindTopEnd`, `jitUnwindRoot`) -- before the value or the throw goes
+on. `nativeEndFrame` pops the frame first, so that the loop's words are its
+caller's as Go runs it. The other ends of a given frame go on in the loop
+with the new function's words: `nativeRestart` and `nativeRestartDeep`, and
+Go's give of a level's frame (`regGive`'s `nativeGiven`). A loop of a frame
+at a loop's header (`jitRegLoopNest`) runs the top frame of the loop it was
+begun in, which has words of it too: given to another function, the frame
+ends the inner loop (`nativeCtx`'s `nested`), and goes on in the outer one,
+whose words `nativeRestart` makes the new function's. The package's tests
+check, each time Go runs a given frame or a call a frame ended in, that no
+loop names a frame with another function's words (`givenRunCheck`).
+
 **The native context: the loop's.** Every level that makes calls by the
 handlers runs in a native loop -- a run Go enters is the base frame of a
 run of the handlers' own (`jitRegRunLoop`) where its code makes a call a
