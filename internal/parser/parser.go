@@ -61,6 +61,13 @@ type Options struct {
 	// the function are SyntaxErrors, as they are where each text is parsed
 	// alone (CreateDynamicFunction).
 	ParamsEnd int
+	// FunctionBody says that the source is one function expression in
+	// parentheses put together around a body that came as a text of its own:
+	// `(function (`, parameters, `) {`, the body, `})`. The function must
+	// close with the source's last brace. A body that closes it before is a
+	// SyntaxError at the brace that does, as it is where the body is parsed
+	// alone, which is how V8 compiles a function's body (CompileFunction).
+	FunctionBody bool
 	// looks, where not nil, is given the count of the names the scope
 	// check looked at (TestScopeCheckLinear).
 	looks *uint64
@@ -87,6 +94,9 @@ type parser struct {
 	// paramsEnd is Options.ParamsEnd until the function it is of begins its
 	// parameters, and 0 after.
 	paramsEnd int
+	// bodyEnd is, with Options.FunctionBody, the position of the brace that
+	// closes the function the source is, and 0 without.
+	bodyEnd int
 
 	// Context flags controlling which productions are legal at this point.
 	// They are saved and restored around function bodies rather than kept on a
@@ -357,6 +367,9 @@ func Parse(src string, opts Options) (prog *ast.Program, err error) {
 		evalPrivateNames: opts.PrivateNames,
 		evalCode:         opts.Eval,
 		paramsEnd:        opts.ParamsEnd,
+	}
+	if opts.FunctionBody {
+		p.bodyEnd = len(src) - len("})")
 	}
 	p.nodes.takeScratch()
 	defer p.nodes.giveScratch()

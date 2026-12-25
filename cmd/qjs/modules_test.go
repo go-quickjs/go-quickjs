@@ -127,6 +127,78 @@ console.log(out.join("\n"));
 	}
 }
 
+// bodyTree is CommonJS files at the edges of the function each is the body
+// of, and a program that requires them and logs what each gave.
+var bodyTree = map[string]string{
+	"main.js": `const files = ["closes", "comma", "arrow", "closed", "open", "comment", "hashbang", "old", "returns", "braces", "sloppy", "strict", "text", "stack", "call"];
+for (const name of files) {
+  globalThis.ran = "";
+  let got;
+  try { got = String(require("./" + name + ".js").v) }
+  catch (e) { got = e.name + " " + /\w+\.js:\d+/.exec(e.message + "\n" + e.stack)[0] + " " + /^Unexpected token '}'/.test(e.message) }
+  console.log(name + ": " + got + (globalThis.ran && ", ran " + globalThis.ran));
+}
+`,
+	"closes.js":   "exports.v = 1;\n}); globalThis.ran = 'closes'; (function () {",
+	"comma.js":    "exports.v = 1 }), (globalThis.ran = 'comma'), (function () {",
+	"arrow.js":    "\n\nexports.v = 1; }, globalThis.ran = 'arrow', () => {",
+	"closed.js":   "exports.v = 1;\n}\n",
+	"open.js":     "exports.v = 1;\nif (exports.v) {\n",
+	"comment.js":  "exports.v = 'comment'; // }); globalThis.ran = 1; (function () {",
+	"hashbang.js": "#!/usr/bin/env node })\nexports.v = 'hashbang ' + /hashbang\\.js:\\d+:\\d+/.exec(new Error().stack)[0];",
+	"old.js":      "<!-- })\nexports.v = 'old';\n--> })",
+	"returns.js":  "exports.v = 'returns';\nif (exports.v) return;\nexports.v = 'went on';",
+	"braces.js":   "exports.v = '})' + `})${'}'}` + /}\\)/.source + function () { return {} }; /* }) */",
+	"sloppy.js":   "exports.v = [arguments.length, (function () { return this === globalThis })(), typeof exports, typeof require, typeof module, typeof __filename, typeof __dirname].join();",
+	"strict.js":   "'use strict';\nexports.v = [arguments.length, (function () { return this === undefined })()].join();",
+	"text.js":     "exports.v = JSON.stringify(arguments.callee.toString()); // }",
+	"stack.js":    "exports.v = 0;\nfunction f() { return new Error().stack }\n  exports.v = f().match(/stack\\.js:\\d+:\\d+/g).join();",
+	"call.js":     "'use strict';\nexports.v = 'call';\nfunction f() { g() = 1 }",
+}
+
+// TestCommonJSBody runs files at the edges of the function a CommonJS file is
+// the body of. One that closes the function is a SyntaxError at the brace
+// that does, and nothing of it runs; what a body may hold, its lines and
+// columns, its five parameters and its text are as node has them. The answers
+// are node's, but for call.js, whose assignment to a call only V8 takes in
+// strict code, and for the line of open.js, which leaves a brace open: node
+// names the file's last, and this the one past it.
+func TestCommonJSBody(t *testing.T) {
+	t.Parallel()
+	dir := writeTree(t, bodyTree)
+	for _, quirks := range []bool{false, true} {
+		argv, call := []string{filepath.Join(dir, "main.js")}, "SyntaxError call.js:3 false"
+		if quirks {
+			argv, call = append([]string{"--node-quirks"}, argv...), "call"
+		}
+		code, out, errOut := exec(t, "", argv...)
+		want := strings.Join([]string{
+			"closes: SyntaxError closes.js:2 true",
+			"comma: SyntaxError comma.js:1 true",
+			"arrow: SyntaxError arrow.js:3 true",
+			"closed: SyntaxError closed.js:2 true",
+			"open: SyntaxError open.js:4 false",
+			"comment: comment",
+			"hashbang: hashbang hashbang.js:2:55",
+			"old: old",
+			"returns: returns",
+			`braces: })})}}\)function () { return {} }`,
+			"sloppy: 5,true,object,function,object,string,string",
+			"strict: 5,true",
+			`text: "function (exports, require, module, __filename, __dirname) {\nexports.v = JSON.stringify(arguments.callee.toString()); // }\n}"`,
+			"stack: stack.js:2:23,stack.js:3:15",
+			"call: " + call,
+		}, "\n") + "\n"
+		if code != 0 || out != want {
+			t.Errorf("node quirks %v: code=%d err=%q\ngot:\n%s\nwant:\n%s", quirks, code, errOut, out, want)
+		}
+	}
+	code, _, errOut := exec(t, "", filepath.Join(dir, "closes.js"))
+	if code == 0 || !strings.Contains(errOut, "closes.js:2:1") {
+		t.Errorf("closes.js: code=%d err=%q", code, errOut)
+	}
+}
+
 // TestImportCommonJS runs an ES module that imports CommonJS -- its default
 // and its names, in the order the graph names it -- a package by its import
 // condition, JSON, a .js file a package's type makes a module, and requires

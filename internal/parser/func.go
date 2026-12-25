@@ -317,6 +317,9 @@ func (p *parser) parseFunctionBody(fn *ast.FuncLit) []ast.Stmt {
 	}
 	p.lexical, p.blockDepth = lexical, depth
 	body := p.nodes.stmts.finish(mark)
+	if p.bodyEnd != 0 && fn.Start == len("(") && p.tok.Pos != p.bodyEnd && p.is(lexer.TokRBrace) {
+		p.errorf("Unexpected token '}'")
+	}
 	// The closing brace has not been consumed yet, so its position plus one is
 	// where the function ends.
 	fn.End = p.tok.Pos + 1

@@ -17,9 +17,7 @@ import (
 // assigning to a call -- does not compile, and is run with EvalFile instead.
 type Program struct {
 	name, src string
-	strict    bool
-	// line and column place the source within the file it is named for.
-	line, column int
+	compileConfig
 	// forms is the script as each kind of runtime compiles it, by
 	// programForm: as the standard has it, made by Compile, or as a
 	// runtime WithNodeQuirks compiles it. Each is made the first time a
@@ -47,8 +45,14 @@ func programForm(quirks bool) int {
 type CompileOption func(*compileConfig)
 
 type compileConfig struct {
-	strict       bool
+	strict bool
+	// line and column place the source within the file it is named for.
 	line, column int
+	// functionBody says that the source is a function put together around a
+	// body that came as a text of its own, and paramsEnd, where not 0, where
+	// its parameters end that came as another (hostaccess.FunctionBody).
+	functionBody bool
+	paramsEnd    int
 }
 
 // WithOffset places the source within a larger file -- a script in an HTML
@@ -73,11 +77,11 @@ func Compile(name, src string, opts ...CompileOption) (*Program, error) {
 	for _, o := range opts {
 		o(&c)
 	}
-	fn, err := compileScript(src, name, c.line, c.column, c.strict, false, false)
+	fn, err := compileScript(src, name, c, false, false)
 	if err != nil {
 		return nil, err
 	}
-	p := &Program{name: name, src: src, strict: c.strict, line: c.line, column: c.column}
+	p := &Program{name: name, src: src, compileConfig: c}
 	p.forms[programForm(false)].set(fn)
 	return p, nil
 }
@@ -97,11 +101,11 @@ func (r *Runtime) Compile(name, src string, opts ...CompileOption) (*Program, er
 	for _, o := range opts {
 		o(&c)
 	}
-	fn, err := compileScript(src, name, c.line, c.column, c.strict, r.nodeQuirks, false)
+	fn, err := compileScript(src, name, c, r.nodeQuirks, false)
 	if err != nil {
 		return nil, err
 	}
-	p := &Program{name: name, src: src, strict: c.strict, line: c.line, column: c.column}
+	p := &Program{name: name, src: src, compileConfig: c}
 	p.forms[programForm(r.nodeQuirks)].set(fn)
 	return p, nil
 }
@@ -119,11 +123,11 @@ func (p *Program) code(r *Runtime) (*bytecodeFunc, error) {
 	if r.debug {
 		// Code compiled for a debugger is the runtime's own, so the
 		// program is compiled for it each time it runs.
-		return compileScript(p.src, p.name, p.line, p.column, p.strict, r.nodeQuirks, true)
+		return compileScript(p.src, p.name, p.compileConfig, r.nodeQuirks, true)
 	}
 	c := &p.forms[programForm(r.nodeQuirks)]
 	c.once.Do(func() {
-		c.fn, c.err = compileScript(p.src, p.name, p.line, p.column, p.strict, r.nodeQuirks, false)
+		c.fn, c.err = compileScript(p.src, p.name, p.compileConfig, r.nodeQuirks, false)
 	})
 	return c.fn, c.err
 }

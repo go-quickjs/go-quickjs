@@ -26,6 +26,13 @@ var (
 	// it, and runs it as fast as any other runtime would. It returns a
 	// quickjs.Value.
 	EvalInternal func(rt any, name, src string) (any, error)
+	// FunctionBody is the quickjs.CompileOption for a source that is one
+	// function expression in parentheses, `(function (`, parameters, `) {`, a
+	// body and `})`, whose body came as a text of its own: one that closes
+	// the function itself is a SyntaxError. paramsEnd, where not 0, is the
+	// position of the parenthesis that closes the parameters, which then came
+	// as a text of their own too and must be over there.
+	FunctionBody func(paramsEnd int) any
 	// Closing, where a test package of the module sets it in an init, is
 	// called with each *quickjs.Runtime its Close closes, before the VM
 	// runtime under it is closed: JITCrashesFail, for the packages whose

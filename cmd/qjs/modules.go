@@ -628,7 +628,8 @@ func readSource(filename string) (string, error) {
 
 // compile compiles a CommonJS file as node does, in a function of the five
 // names a module has; the wrapper's line is placed above the file's first,
-// so that stack traces and syntax errors give the file's own positions.
+// so that stack traces and syntax errors give the file's own positions. A
+// file that closes the function itself is a SyntaxError.
 func (m *nodeModules) compile(filename string) (quickjs.Value, error) {
 	src, err := readSource(filename)
 	if err != nil {
@@ -639,7 +640,7 @@ func (m *nodeModules) compile(filename string) (quickjs.Value, error) {
 	}
 	p, err := m.rt.Compile(filename,
 		"(function (exports, require, module, __filename, __dirname) {\n"+src+"\n})",
-		quickjs.WithOffset(-1, 0))
+		quickjs.WithOffset(-1, 0), hostaccess.FunctionBody(0).(quickjs.CompileOption))
 	if err != nil {
 		return quickjs.Value{}, err
 	}

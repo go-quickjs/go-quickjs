@@ -810,7 +810,7 @@ func (r *Runtime) evalInternal(name, src string) (result Value, err error) {
 		return Value{}, ErrClosed
 	}
 	defer r.guard(&err)
-	fn, err := compileScript(src, name, 0, 0, false, r.nodeQuirks, false)
+	fn, err := compileScript(src, name, compileConfig{}, r.nodeQuirks, false)
 	if err != nil {
 		return Value{}, err
 	}
@@ -823,6 +823,9 @@ func init() {
 	hostaccess.Unwrap = func(v any) vm.Value { return v.(Value).v }
 	hostaccess.EvalInternal = func(rt any, name, src string) (any, error) {
 		return rt.(*Runtime).evalInternal(name, src)
+	}
+	hostaccess.FunctionBody = func(paramsEnd int) any {
+		return CompileOption(func(c *compileConfig) { c.functionBody, c.paramsEnd = true, paramsEnd })
 	}
 }
 
@@ -957,24 +960,27 @@ func (r *Runtime) compile(src, name string) (*bytecodeFunc, error) {
 // compileAt is compile for source placed within a larger file, whose first
 // line is lineOffset lines down and columnOffset columns in.
 func (r *Runtime) compileAt(src, name string, lineOffset, columnOffset int) (*bytecodeFunc, error) {
-	return compileScript(src, name, lineOffset, columnOffset, false, r.nodeQuirks, r.debug)
+	return compileScript(src, name, compileConfig{line: lineOffset, column: columnOffset}, r.nodeQuirks, r.debug)
 }
 
-// compileScript parses and compiles a script, strict throughout if strict is
-// set, and as V8 has it where it departs from the standard if nodeQuirks is.
+// compileScript parses and compiles a script as c has it, and as V8 has it
+// where it departs from the standard if nodeQuirks is set.
 // It depends on no runtime: what it returns any runtime may run, but for
 // code compiled for a debugger, which only the runtime it is for may.
-func compileScript(src, name string, lineOffset, columnOffset int, strict, nodeQuirks, debug bool) (*bytecodeFunc, error) {
-	prog, err := parser.Parse(src, parser.Options{Strict: strict, NodeQuirks: nodeQuirks})
+func compileScript(src, name string, c compileConfig, nodeQuirks, debug bool) (*bytecodeFunc, error) {
+	prog, err := parser.Parse(src, parser.Options{
+		Strict: c.strict, NodeQuirks: nodeQuirks,
+		FunctionBody: c.functionBody, ParamsEnd: c.paramsEnd,
+	})
 	if err != nil {
-		return nil, newSyntaxError(err, name, lineOffset, columnOffset)
+		return nil, newSyntaxError(err, name, c.line, c.column)
 	}
 	fn, err := compiler.Compile(prog, compiler.Options{
 		Source: name, Text: src, NodeQuirks: nodeQuirks, Debug: debug,
-		LineOffset: lineOffset, ColumnOffset: columnOffset,
+		LineOffset: c.line, ColumnOffset: c.column,
 	})
 	if err != nil {
-		return nil, newSyntaxError(err, name, lineOffset, columnOffset)
+		return nil, newSyntaxError(err, name, c.line, c.column)
 	}
 	return fn, nil
 }
