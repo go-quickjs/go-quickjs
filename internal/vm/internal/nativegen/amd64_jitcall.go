@@ -48,13 +48,15 @@ type jitCallSpec struct {
 	// check says the level's native context was only taken (jitTake):
 	// once the callee is found to need a frame (no leaf), the level is
 	// checked as jitIn checks one (jitLevel), taken again with its depth,
-	// failing where it may not call by the handlers.
+	// failing where it may not call by the handlers; and the inlined frames
+	// it is made from are counted there, by its description (inlinedFrames).
 	check bool
 }
 
 // jitCall is the native Call of the function whose Value RCX addresses,
 // RDI the level's context and R10 its native context, the scratch's
-// sSaved the inlined frames it is made from (inlinedFrames): its this the
+// sSaved the inlined frames it is made from (inlinedFrames; s.check has it
+// written once a frame is needed): its this the
 // level's Value at s.recv, no arguments or one (s.way), its answer in the description's
 // keep cell and on at cont, RDI the level's context, as from jitBack. Its
 // callee: a closure's function, not bound and with nothing only some
@@ -118,6 +120,17 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a.Jcc(CondE, fail)
 	a.Store(R10, scr(sRC), R9)
 	if s.check {
+		// Made from a callee the level's code inlined, the method's frame is
+		// past the inlined ones, which Go makes where it needs them, as a
+		// call's from one is (jitIn's jitInline).
+		own := a.NewLabel()
+		a.StoreImm(R10, scr(sSaved), 0)
+		a.Load(R8, RDI, abi.OffIn)
+		a.Load(R8, R8, s.desc)
+		a.CmpMemImm8(R8, int32(unsafe.Offsetof(abi.GoCallState{}.Inline)), 0)
+		a.Jcc(CondE, own)
+		g.inlinedFrames(fail)
+		a.Bind(own)
 		g.jitUnlevel()
 		a.Load(R11, RDI, abi.OffIn)
 		a.StoreImm(R11, abi.OffInSnap, 0)
@@ -163,11 +176,13 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 		a.Load(RCX, RDI, off("nativeCtx.jitL"))
 		a.Lea(RCX, RCX, s.recv)
 	})
-	// Its argument, where it has a parameter for it.
+	// What the builtin is doing, from here to jitBack or failN, and its
+	// argument, where it has a parameter for it.
 	noArg := a.NewLabel()
 	a.StoreImm(RDI, scr(sArgc), 0)
 	a.Load(RAX, RDI, off("nativeCtx.jitL"))
 	a.Load(RAX, RAX, abi.OffIn)
+	a.StoreImm(RAX, s.stage, s.stageAs)
 	a.TestMem8(RAX, s.way, 1)
 	a.Jcc(CondE, noArg)
 	a.StoreImm(RDI, scr(sArgc), 1)
@@ -190,9 +205,6 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a.Lea(RAX, RDI, off("nativeCtx.jitE")+offERC)
 	a.Load(RCX, RDI, scr(sRC))
 	g.ptrTo()
-	a.Load(RAX, RDI, off("nativeCtx.jitL"))
-	a.Load(RAX, RAX, abi.OffIn)
-	a.StoreImm(RAX, s.stage, s.stageAs)
 	// The argument count where a call's instruction keeps it, RAX.
 	argc := func() {
 		a.Load(RAX, RDI, scr(sArgc))

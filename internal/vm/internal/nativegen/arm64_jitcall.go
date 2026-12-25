@@ -60,6 +60,15 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a.Cbz(rD, fail, false)
 	a.Store(rCtx, scr(sRC), r9)
 	if s.check {
+		// The inlined frames it is made from, as amd64's.
+		own := a.NewLabel()
+		a.Store(rCtx, scr(sSaved), ZR)
+		a.Load(r8, rK, abi.OffIn)
+		a.Load(r8, r8, s.desc)
+		a.Load(rT, r8, int32(unsafe.Offsetof(abi.GoCallState{}.Inline)))
+		a.Cbz(rT, own, true)
+		g.inlinedFrames(fail)
+		a.Bind(own)
 		// x0 the level's context again for jitUnlevel and jitLevel.
 		a.MovRR(Reg(0), rK)
 		g.jitUnlevel()
@@ -106,10 +115,12 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 		a.Load(rC, rCtx, off("nativeCtx.jitL"))
 		a.AddImm(rC, rC, int64(s.recv), true)
 	})
-	// Its argument, where it has a parameter for it, as amd64's.
+	// What the builtin is doing, and its argument, where it has a parameter
+	// for it, as amd64's.
 	noArg := a.NewLabel()
 	a.Load(rD, rCtx, off("nativeCtx.jitL"))
 	a.Load(rD, rD, abi.OffIn)
+	g.storeImm(rD, s.stage, int64(s.stageAs))
 	a.Load(rD, rD, s.way)
 	a.Ubfx(rD, rD, 0, 1)
 	a.Store(rCtx, scr(sArgc), rD)
@@ -131,10 +142,6 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a.AddImm(rW, rCtx, int64(off("nativeCtx.jitE")+offERC), true)
 	a.Load(rC, rCtx, scr(sRC))
 	g.ptrTo()
-	// The level's context again: the barrier's slow path (ptrTo) uses rK.
-	a.Load(rD, rCtx, off("nativeCtx.jitL"))
-	a.Load(rD, rD, abi.OffIn)
-	g.storeImm(rD, s.stage, int64(s.stageAs))
 	inputs := func() {
 		a.AddImm(rC, rCtx, int64(off("nativeCtx.jitE")), true)
 		a.Load(rS, rCtx, scr(sWin))

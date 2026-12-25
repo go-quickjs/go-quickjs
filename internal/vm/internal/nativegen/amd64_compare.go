@@ -74,6 +74,9 @@ func (g *nativeGen) jitCompare() {
 		g.cmpNumber(R8, R9, prim)
 		a.Jmp(next)
 		a.Bind(prim)
+		if i == 0 {
+			g.cmpFreeze()
+		}
 		a.MovImm(R9, tagBase|uint64(KindSymbol))
 		a.Op(Cmp, R8, R9, true)
 		a.Jcc(CondE, toGo)
@@ -120,6 +123,28 @@ func (g *nativeGen) jitCompare() {
 	a.JmpMem(R9, off("jitState.inCmpGo"))
 	a.Bind(deep)
 	g.cmpDeep(shallow, toGo)
+}
+
+// cmpFreeze has a string on the left, R8 the operand's word, that an append
+// owns (building) no longer grown in place, as Runtime.add leaves it, where
+// the operand on the right is an object: what converts that one may append
+// to the binding the string was read from. Its flag is a byte of no pointer,
+// written where it is set (str_freeze). It uses R9 and R11.
+func (g *nativeGen) cmpFreeze() {
+	a := g.a
+	frozen := a.NewLabel()
+	a.MovImm(R9, tagBase|uint64(KindString))
+	a.Op(Cmp, R8, R9, true)
+	a.Jcc(CondNE, frozen)
+	a.Load(R9, RDI, abi.OffGoArgs+16)
+	a.CmpMem(R9, R10, ncObjBits, true)
+	a.Jcc(CondNE, frozen)
+	a.Load(R9, RDI, abi.OffGoArgs+8)
+	a.TestMem8(R9, offStrBuilding, 0xff)
+	a.Jcc(CondE, frozen)
+	a.Op(Xor, R11, R11, false)
+	a.Store8(R9, offStrBuilding, R11)
+	a.Bind(frozen)
 }
 
 // jitTake is the native comparison's taking of the native context of the
@@ -171,7 +196,8 @@ func (g *nativeGen) cmpNumber(x, t Reg, fail Label) {
 // this. A leaf's answer from its code -- a constant, a parameter,
 // undefined, or an own data property of the operand where the callee's
 // cache names its shape -- is read with no frame, the frame it would have
-// within the limit (cmpLeafRoom). A number the answer, the operand's;
+// within the limit (cmpLeafRoom); one with a frame is made past the frames
+// of the callees the level's code inlined (jitCall). A number the answer, the operand's;
 // anything else Go's, past the call. Anything refused, before the call, to fail.
 func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a := g.a
@@ -180,39 +206,10 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 		at = off("jitCmpCache.op1")
 	}
 	sym, val, str := at+off("jitCmpOperand.sym"), at+off("jitCmpOperand.val"), at+off("jitCmpOperand.str")
-	// Made from a callee the level's code inlined, the method's frame is
-	// past the inlined ones, which Go makes where it needs them, as a call's
-	// from one is (jitIn's jitInline).
-	own := a.NewLabel()
-	a.StoreImm(R10, scr(sSaved), 0)
-	a.Load(R8, RDI, abi.OffIn)
-	a.Load(R8, R8, abi.OffInCmpSt)
-	a.CmpMemImm8(R8, int32(unsafe.Offsetof(abi.GoCallState{}.Inline)), 0)
-	a.Jcc(CondE, own)
-	g.inlinedFrames(fail)
-	a.Bind(own)
-	if i == 1 {
-		// A string on the left that an append owns (building) is no longer
-		// grown in place, as Runtime.add leaves it: what converts the right
-		// operand may append to the binding it was read from. Its flag is a
-		// byte of no pointer, written where it is set (str_freeze).
-		frozen := a.NewLabel()
-		a.MovImm(R9, tagBase|uint64(KindString))
-		a.CmpMem(R9, RDI, abi.OffGoArgs, true)
-		a.Jcc(CondNE, frozen)
-		a.Load(RSI, RDI, abi.OffGoArgs+8)
-		a.CmpMemImm8(RSI, offStrBuilding, 0)
-		a.Jcc(CondE, frozen)
-		a.Op(Xor, RCX, RCX, false)
-		a.Store8(RSI, offStrBuilding, RCX)
-		a.Bind(frozen)
-	}
 	a.Load(RSI, RDI, abi.OffGoArgs+16*int32(i)+8)
 	a.Load(RCX, RDI, abi.OffIn)
 	a.Load(R11, RCX, abi.OffInCmpSt)
 	a.Load(R11, R11, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
-	a.LoadU8(RDX, R11, at+off("jitCmpOperand.way"))
-	a.Store(RCX, abi.OffInCmpWay, RDX)
 	a.Load(R8, RSI, off("Object.shape"))
 	a.Op(Test, R8, R8, true)
 	a.Jcc(CondE, fail)
@@ -228,12 +225,18 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	}
 	other, more, toString, call := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	got, date := a.NewLabel(), a.NewLabel()
-	a.OpImm(Cmp, RDX, jitCmpConst("jitCmpValueOf"), false)
+	if jitCmpConst("jitCmpValueOf") != 0 {
+		panic("nativegen: jitCmpValueOf is not 0")
+	}
+	a.TestMem8(R11, at+off("jitCmpOperand.way"), 0xff)
 	a.Jcc(CondNE, other)
+	a.StoreImm(RCX, abi.OffInCmpWay, 0)
 	absent()
 	g.cmpHolder(val, fail)
 	a.Jmp(call)
 	a.Bind(other)
+	a.LoadU8(RDX, R11, at+off("jitCmpOperand.way"))
+	a.Store(RCX, abi.OffInCmpWay, RDX)
 	a.OpImm(Cmp, RDX, jitCmpConst("jitCmpToPrimitive"), false)
 	a.Jcc(CondNE, more)
 	g.cmpHolder(sym, fail)
@@ -442,7 +445,8 @@ func (g *nativeGen) cmpDeep(in, fail Label) {
 // taken as Go's would be (GoLast), and on in the code where it goes on.
 func (g *nativeGen) cmpNumbers(toGo Label) {
 	a := g.a
-	yes, no, store, arith, unordered := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	yes, no, store, unordered := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	arith, bits, lt, eq := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadSD(0, RDI, abi.OffGoArgs)
 	a.LoadSD(1, RDI, abi.OffGoArgs+16)
 	a.Load(RCX, RDI, abi.OffIn)
@@ -450,10 +454,14 @@ func (g *nativeGen) cmpNumbers(toGo Label) {
 	a.Load(RDX, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Op)))
 	a.ShiftImm(Shr, RDX, uint8(abi.GoOpIndexShift), true)
 	a.MovZX8(RDX, RDX)
+	// The operators in order: the arithmetic ones, Lt, Le, Gt, Ge, Eq, the
+	// bitwise ones and the shifts.
 	a.OpImm(Cmp, RDX, int32(ir.Lt), false)
 	a.Jcc(CondB, arith)
+	a.Jcc(CondE, lt)
 	a.OpImm(Cmp, RDX, int32(ir.Eq), false)
-	a.Jcc(CondA, arith)
+	a.Jcc(CondA, bits)
+	a.Jcc(CondE, eq)
 	for _, c := range []struct {
 		op       ir.Operator
 		dst, src XReg
@@ -461,24 +469,27 @@ func (g *nativeGen) cmpNumbers(toGo Label) {
 	}{
 		// a < b is b > a, a <= b b >= a; an unordered pair sets CF, which
 		// neither A nor AE holds for.
-		{ir.Lt, 1, 0, CondA}, {ir.Le, 1, 0, CondAE}, {ir.Gt, 0, 1, CondA}, {ir.Ge, 0, 1, CondAE},
+		{ir.Le, 1, 0, CondAE}, {ir.Gt, 0, 1, CondA}, {ir.Ge, 0, 1, CondAE}, {ir.Lt, 1, 0, CondA},
 	} {
 		next := a.NewLabel()
-		a.OpImm(Cmp, RDX, int32(c.op), false)
-		a.Jcc(CondNE, next)
+		switch c.op {
+		case ir.Le, ir.Gt:
+			a.OpImm(Cmp, RDX, int32(c.op), false)
+			a.Jcc(CondNE, next)
+		case ir.Lt:
+			a.Bind(lt)
+		}
 		a.SSEOp(UcomiSD, c.dst, c.src)
-		a.Jcc(CondP, unordered)
 		a.Jcc(c.cond, yes)
+		a.Jcc(CondP, unordered)
 		a.Jmp(no)
 		a.Bind(next)
 	}
 	// A loose equality: equal and ordered.
+	a.Bind(eq)
 	a.SSEOp(UcomiSD, 0, 1)
 	a.Jcc(CondP, unordered)
 	a.Jcc(CondE, yes)
-	a.Jmp(no)
-	a.Bind(unordered)
-	g.cmpBothNumbers(toGo)
 	a.Bind(no)
 	a.Load(R9, R10, ncFalse)
 	a.Jmp(store)
@@ -508,8 +519,11 @@ func (g *nativeGen) cmpNumbers(toGo Label) {
 	a.StoreImm(RDI, abi.OffGoStatus, 0)
 	g.jitUnlevel()
 	a.JmpMem(RDI, abi.OffGoSite)
-	a.Bind(arith)
-	g.cmpArith(toGo)
+	// A NaN, or a primitive that is no number, whose word is one's.
+	a.Bind(unordered)
+	g.cmpBothNumbers(toGo)
+	a.Jmp(no)
+	g.cmpArith(arith, bits, toGo)
 	// The answer | 0 (ir.FormInt32), of a number past 64 bits' integers
 	// Go's.
 	a.LoadU8(RDX, RCX, int32(unsafe.Offsetof(abi.GoCallState{}.Op))+abi.GoOpFormShift/8)
@@ -549,14 +563,13 @@ func (g *nativeGen) cmpBothNumbers(fail Label) {
 // cmpArith makes in R9 the number the operator in RDX has of the numbers in
 // X0 and X1, R10 the native context: a sum, a difference, a product or a
 // quotient, a NaN the canonical one; or a bitwise operator's or a shift's
-// of integers of 64 bits, a NaN's 0. A remainder, a power and a number past
-// 64 bits' integers are Go's, at toGo. RCX, the call's description, stays; it
-// uses R8 and R11.
-func (g *nativeGen) cmpArith(toGo Label) {
+// of integers of 64 bits, a NaN's 0: entered at arith for the first, at bits
+// for the others. A remainder, a power and a number past 64 bits' integers
+// are Go's, at toGo. RCX, the call's description, stays; it uses R8 and R11.
+func (g *nativeGen) cmpArith(arith, bits, toGo Label) {
 	a := g.a
-	bits, num, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.OpImm(Cmp, RDX, int32(ir.Eq), false)
-	a.Jcc(CondA, bits)
+	num, done := a.NewLabel(), a.NewLabel()
+	a.Bind(arith)
 	for _, c := range []struct {
 		op  ir.Operator
 		sse SSE

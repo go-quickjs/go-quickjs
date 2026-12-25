@@ -69,6 +69,9 @@ func (g *armGen) jitCompare() {
 		g.cmpNumber(r8, r9, prim)
 		a.B(next)
 		a.Bind(prim)
+		if i == 0 {
+			g.cmpFreeze()
+		}
 		a.MovImm(r9, tagBase|uint64(KindSymbol))
 		a.Cmp(r8, r9, true)
 		a.BCond(EQ, toGo)
@@ -112,6 +115,24 @@ func (g *armGen) jitCompare() {
 	g.cmpDeep(shallow, toGo)
 }
 
+// cmpFreeze is amd64's: r8 the left operand's word, rK the level's context
+// and rCtx its native context; it uses r9 and rT.
+func (g *armGen) cmpFreeze() {
+	a := g.a
+	frozen := a.NewLabel()
+	a.MovImm(r9, tagBase|uint64(KindString))
+	a.Cmp(r8, r9, true)
+	a.BCond(NE, frozen)
+	a.Load(r9, rK, abi.OffGoArgs+16)
+	g.cmpMem(r9, rCtx, ncObjBits)
+	a.BCond(NE, frozen)
+	a.Load(r9, rK, abi.OffGoArgs+8)
+	a.LoadU8(rT, r9, offStrBuilding)
+	a.Cbz(rT, frozen, false)
+	a.Store8(r9, offStrBuilding, ZR)
+	a.Bind(frozen)
+}
+
 // cmpNumber is amd64's: on past it where x is a number's word, to fail
 // where not, t its scratch, rCtx the native context.
 func (g *armGen) cmpNumber(x, t Reg, fail Label) {
@@ -132,28 +153,6 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 		at = off("jitCmpCache.op1")
 	}
 	sym, val, str := at+off("jitCmpOperand.sym"), at+off("jitCmpOperand.val"), at+off("jitCmpOperand.str")
-	// The inlined frames it is made from, as amd64's.
-	own := a.NewLabel()
-	a.Store(rCtx, scr(sSaved), ZR)
-	a.Load(r8, rK, abi.OffIn)
-	a.Load(r8, r8, abi.OffInCmpSt)
-	a.Load(rT, r8, int32(unsafe.Offsetof(abi.GoCallState{}.Inline)))
-	a.Cbz(rT, own, true)
-	g.inlinedFrames(fail)
-	a.Bind(own)
-	if i == 1 {
-		// A string on the left no longer grown in place, as amd64's.
-		frozen := a.NewLabel()
-		a.Load(r9, rK, abi.OffGoArgs)
-		a.MovImm(rD, tagBase|uint64(KindString))
-		a.Cmp(r9, rD, true)
-		a.BCond(NE, frozen)
-		a.Load(rS, rK, abi.OffGoArgs+8)
-		a.LoadU8(rC, rS, offStrBuilding)
-		a.Cbz(rC, frozen, false)
-		a.Store8(rS, offStrBuilding, ZR)
-		a.Bind(frozen)
-	}
 	a.Load(rS, rK, abi.OffGoArgs+16*int32(i)+8)
 	a.Load(rC, rK, abi.OffIn)
 	a.Load(rJ, rC, abi.OffInCmpSt)
@@ -172,8 +171,10 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 	}
 	other, more, toString, call := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	got := a.NewLabel()
-	a.CmpImm(rD, int64(jitCmpConst("jitCmpValueOf")), true)
-	a.BCond(NE, other)
+	if jitCmpConst("jitCmpValueOf") != 0 {
+		panic("nativegen: jitCmpValueOf is not 0")
+	}
+	a.Cbnz(rD, other, true)
 	absent()
 	g.cmpHolder(val, fail)
 	a.B(call)
@@ -354,17 +355,21 @@ func (g *armGen) cmpDeep(in, fail Label) {
 // context.
 func (g *armGen) cmpNumbers(toGo Label) {
 	a := g.a
-	yes, no, store, arith, unordered := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	yes, no, store, unordered := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	arith, bits, lt, eq := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.LoadF(0, rK, abi.OffGoArgs)
 	a.LoadF(1, rK, abi.OffGoArgs+16)
 	a.Load(rC, rK, abi.OffIn)
 	a.Load(rC, rC, abi.OffInCmpSt)
 	a.Load(rD, rC, int32(unsafe.Offsetof(abi.GoCallState{}.Op)))
 	a.Ubfx(rD, rD, uint8(abi.GoOpIndexShift), 8)
+	// The operators in order, as amd64's.
 	a.CmpImm(rD, int64(ir.Lt), true)
 	a.BCond(LO, arith)
+	a.BCond(EQ, lt)
 	a.CmpImm(rD, int64(ir.Eq), true)
-	a.BCond(HI, arith)
+	a.BCond(HI, bits)
+	a.BCond(EQ, eq)
 	for _, c := range []struct {
 		op   ir.Operator
 		n, m FReg
@@ -372,23 +377,26 @@ func (g *armGen) cmpNumbers(toGo Label) {
 	}{
 		// After FCMP an unordered pair is below and not equal, which
 		// neither GT nor GE holds for.
-		{ir.Lt, 1, 0, GT}, {ir.Le, 1, 0, GE}, {ir.Gt, 0, 1, GT}, {ir.Ge, 0, 1, GE},
+		{ir.Le, 1, 0, GE}, {ir.Gt, 0, 1, GT}, {ir.Ge, 0, 1, GE}, {ir.Lt, 1, 0, GT},
 	} {
 		next := a.NewLabel()
-		a.CmpImm(rD, int64(c.op), true)
-		a.BCond(NE, next)
+		switch c.op {
+		case ir.Le, ir.Gt:
+			a.CmpImm(rD, int64(c.op), true)
+			a.BCond(NE, next)
+		case ir.Lt:
+			a.Bind(lt)
+		}
 		a.FCmp(c.n, c.m)
-		a.BCond(VS, unordered)
 		a.BCond(c.cond, yes)
+		a.BCond(VS, unordered)
 		a.B(no)
 		a.Bind(next)
 	}
+	a.Bind(eq)
 	a.FCmp(0, 1)
-	a.BCond(VS, unordered)
 	a.BCond(EQ, yes)
-	a.B(no)
-	a.Bind(unordered)
-	g.cmpBothNumbers(toGo)
+	a.BCond(VS, unordered)
 	a.Bind(no)
 	a.Load(r9, rCtx, ncFalse)
 	a.B(store)
@@ -419,8 +427,10 @@ func (g *armGen) cmpNumbers(toGo Label) {
 	g.jitUnlevel()
 	a.Load(rT, Reg(0), abi.OffGoSite)
 	a.Br(rT)
-	a.Bind(arith)
-	g.cmpArith(toGo)
+	a.Bind(unordered)
+	g.cmpBothNumbers(toGo)
+	a.B(no)
+	g.cmpArith(arith, bits, toGo)
 	// The answer | 0 (ir.FormInt32), as amd64's: a NaN's is 0.
 	a.LoadU8(rD, rC, int32(unsafe.Offsetof(abi.GoCallState{}.Op))+abi.GoOpFormShift/8)
 	a.CmpImm(rD, int64(ir.FormInt32), false)
@@ -445,11 +455,10 @@ func (g *armGen) cmpBothNumbers(fail Label) {
 // cmpArith is amd64's: in r9 the number the operator in rD has of the
 // numbers in F0 and F1, rCtx the native context; it uses rS, rT and r8. A
 // NaN's integer is 0, as ToInt32's is.
-func (g *armGen) cmpArith(toGo Label) {
+func (g *armGen) cmpArith(arith, bits, toGo Label) {
 	a := g.a
-	bits, num, done := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	a.CmpImm(rD, int64(ir.Eq), true)
-	a.BCond(HI, bits)
+	num, done := a.NewLabel(), a.NewLabel()
+	a.Bind(arith)
 	for _, c := range []struct {
 		op ir.Operator
 		f  FOp
