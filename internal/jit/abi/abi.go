@@ -1731,7 +1731,10 @@ const (
 	LevelCallTarget
 	// LevelCallCallee is the function object a native call that checks
 	// its function (ssa.CallSite's ByCode) found, its address in a number
-	// word, which the callee's operands keep alive.
+	// word: the caller's operands keep the object alive while the checks
+	// and the call read it, its closure, which the callee's level keeps,
+	// from then on. A callee that has given its frame to another function
+	// keeps neither (jit.CalledFunction).
 	LevelCallCallee
 	// LevelAwaitJob is 1 where the frame Go entered an async function's
 	// code with is its await's job resumed, 0 otherwise: Go sets it

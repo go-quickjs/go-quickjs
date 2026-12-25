@@ -5925,7 +5925,11 @@ code, whose object the checks keep in the context's `CallCallee`), and Go
 gives a frame it makes of the callee's level that one, written to the
 register too (`jitRegLevelCallee`, `jit.CalledFunction`), where its closure
 is the level's -- past a call in tail position that gave the frame to
-another, whose call wrote it, the register's. It checks
+another, whose call wrote it, the register's. The word for a closure checked
+by its code is an address, no pointer: past such a call nothing need keep
+the object, so it is compared with the address of the object the level's
+closure was allocated with before anything is read through it
+(`jitCalledObject`). The call checks
 the room for the callee's window, or for its arguments where they are more
 than its registers (`CallSite`'s `LocalCount`): one check of a constant,
 the VM's stack's top it leaves kept for the window's address where the call

@@ -983,19 +983,25 @@ func CallPC(ctx *abi.Context) (pc, depth uint64) {
 	return ctx.ExitPC, ctx.ExitDepth
 }
 
-// CalledFunction is the address of the function object that the native
-// call ctx's code is making found its callee to be, where the call left
-// it out of the callee's window (abi.CallState's Callees): its site's, or
-// one checked by its code, which its checks kept (abi.Context's
-// CallCallee). Nil where the call wrote it there, or none was found. The
-// words are read as pointers, which the caller's code keeps alive.
-func CalledFunction(ctx *abi.Context) unsafe.Pointer {
+// CalledFunction is the function object that the native call ctx's code is
+// making found its callee to be, where the call left it out of the
+// callee's window (abi.CallState's Callees): its site's, held, which the
+// caller's code keeps alive, or the address of one checked by its code,
+// word, which its checks kept (abi.LevelCallCallee). Neither where the call
+// wrote it there, or none was found.
+//
+// The address is no pointer. The callee's closure, which its level keeps,
+// keeps its object -- until the callee gives its frame to another function
+// by a call in tail position, from when on nothing need: the object may be
+// gone, and its memory be anything's. It is to be compared with the address
+// of an object known to live, and read as no other.
+func CalledFunction(ctx *abi.Context) (held unsafe.Pointer, word uintptr) {
 	at := &ctx.CallState
 	if *at == 0 {
 		at = &ctx.CallLast
 	}
 	if *at == 0 {
-		return nil
+		return nil, 0
 	}
 	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(at))))
 	return CalledFunctionOf(st, ctx.Stack)
@@ -1009,17 +1015,17 @@ func CalledFunction(ctx *abi.Context) unsafe.Pointer {
 // Of a construction with a class that has no constructor of its own, whose
 // callee runs the code of the class it extends (ssa.CallSite's Parent), it
 // is that class: the function the callee runs. ConstructedOf is the other.
-func CalledFunctionOf(st *abi.CallState, stack unsafe.Pointer) unsafe.Pointer {
+func CalledFunctionOf(st *abi.CallState, stack unsafe.Pointer) (held unsafe.Pointer, word uintptr) {
 	k, ok := calleeOf(st, stack)
 	if !ok {
-		return nil
+		return nil, 0
 	}
 	if w := st.Callees[k]; w&abi.CalleePair != 0 {
 		k = uint64(w>>1) + 1
 	} else if w == 0 {
-		return *(*unsafe.Pointer)(unsafe.Pointer(abi.HeaderWord(stack, st.Frame, abi.LevelCallCallee)))
+		return nil, uintptr(*abi.HeaderWord(stack, st.Frame, abi.LevelCallCallee))
 	}
-	return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[k]))
+	return *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[k])), 0
 }
 
 // ConstructedOf is the class that the construction whose state is st, made

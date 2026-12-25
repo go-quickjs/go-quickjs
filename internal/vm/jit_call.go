@@ -2747,18 +2747,19 @@ func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
 // jitRegLevelCallee is the function object of l's level, a native call's
 // callee, which it writes to its window's register 0 where the call left it
 // out (ssa.CallSite's ReadsFunction): the function its call's checks found
-// (jit.CalledFunction), if its closure is the one running -- not where the
+// (jitCalledObject), if its closure is the one running -- not where the
 // callee's own call in tail position gave its frame to another, whose call
 // wrote it. Otherwise, or for an inlined callee or a generator's
 // resumption, the window's.
 func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
-	if o := l.called; o != nil && !l.inline && l.gen == nil && runsClosure(o, l.cl) {
+	if o := l.called; o != nil && !l.inline && l.gen == nil {
 		r.stack[l.wb] = Obj(o)
 		return o
 	}
 	if !l.inline && l.gen == nil && !l.records && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
 		c := r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]
-		if o := (*Object)(jit.CalledFunction(c)); o != nil && runsClosure(o, l.cl) {
+		held, word := jit.CalledFunction(c)
+		if o := jitCalledObject(held, word, l.cl); o != nil {
 			l.class = (*Object)(jit.Constructed(c))
 			r.stack[l.wb] = Obj(o)
 			return o
@@ -2896,9 +2897,9 @@ func (r *Runtime) jitRegLevelOfChain(x *jitChainLevel, callerStack uintptr, l *j
 	}
 	l.cl, l.c = cl, cl.reg
 	if ci, ok := r.jitStackIndex(callerStack); ok && x.callerSt != nil {
-		if o := jit.CalledFunctionOf(x.callerSt, unsafe.Pointer(&r.stack[ci])); o != nil {
-			l.called, l.class = (*Object)(o), (*Object)(jit.ConstructedOf(x.callerSt, unsafe.Pointer(&r.stack[ci])))
-		}
+		held, word := jit.CalledFunctionOf(x.callerSt, unsafe.Pointer(&r.stack[ci]))
+		l.called = jitCalledObject(held, word, cl)
+		l.class = (*Object)(jit.ConstructedOf(x.callerSt, unsafe.Pointer(&r.stack[ci])))
 	}
 	if h := r.jitTest.levelFound; h != nil {
 		h(r, x.ctx, e)
@@ -5291,18 +5292,49 @@ func jitRegCalledBy(st *abi.CallState, stack unsafe.Pointer, cl *closure) *Objec
 	if st == nil || len(st.Callees) == 0 {
 		return nil
 	}
-	var fp unsafe.Pointer
 	if !st.Which && st.Callees[0] != 0 && st.Callees[0]&abi.CalleePair == 0 {
-		fp = *(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[0]))
-	} else {
-		fp = jit.CalledFunctionOf(st, stack)
+		return jitCalledObject(*(*unsafe.Pointer)(unsafe.Pointer(&st.Callees[0])), 0, cl)
 	}
-	if fp != nil {
-		if o := (*Object)(fp); runsClosure(o, cl) {
-			return o
+	held, word := jit.CalledFunctionOf(st, stack)
+	return jitCalledObject(held, word, cl)
+}
+
+// jitCalledObject is the function object a native call found its callee to
+// be, as jit.CalledFunctionOf has it -- held, or the address word alone --
+// where that function is the one closure cl, which the callee's level runs,
+// is of, and nil otherwise: the callee gave its frame to another function
+// by a call in tail position, whose object is in the window's register 0
+// where it is needed.
+//
+// The address is compared, before anything is read through it, with that of
+// the object cl was allocated with (closureObject), which cl keeps alive:
+// the object the call found may have been collected since the callee gave its
+// frame away, its memory freed or another object's.
+func jitCalledObject(held unsafe.Pointer, word uintptr, cl *closure) *Object {
+	o := (*Object)(held)
+	if o == nil {
+		if o = closureObject(cl, word); o == nil {
+			return nil
 		}
 	}
-	return nil
+	if !runsClosure(o, cl) {
+		return nil
+	}
+	return o
+}
+
+// closureObject is the function object closure cl was allocated with
+// (scriptFuncObject), where that object is at address at, and nil where it
+// is not. Every function with a body of its own is made so
+// (TestClosureObject). A closure made with no object -- a program's own, a
+// template's, a linked asm.js function's twin (asmTwin) -- is never what a
+// call that checks its callee's code runs, whose callee's level runs the
+// closure of the object it checked (mir's byCode).
+func closureObject(cl *closure, at uintptr) *Object {
+	if at == 0 || uintptr(unsafe.Pointer(cl))-unsafe.Offsetof(scriptFuncObject{}.cl) != at {
+		return nil
+	}
+	return &(*scriptFuncObject)(unsafe.Add(unsafe.Pointer(cl), -int(unsafe.Offsetof(scriptFuncObject{}.cl)))).Object
 }
 
 // jitRegNoGensBelow reports whether the k levels from the one whose window

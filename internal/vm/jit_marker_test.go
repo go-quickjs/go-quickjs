@@ -297,8 +297,12 @@ func jitLazyLevelCheck(r *Runtime, j int, l *jitRegLevel, found bool, pc uint64)
 		return fmt.Errorf("context %d (%s): call pc %d by the records, %d by the context", j, l.cl.fn.Name, pc, want)
 	}
 	if l.gen == nil && l.called != nil {
-		if want := jit.CalledFunction(s.ssaCtxs[s.callerCtxOf(j)]); want != nil && unsafe.Pointer(l.called) != want {
-			return fmt.Errorf("context %d (%s): function %p by the records, %p by the context", j, l.cl.fn.Name, l.called, want)
+		held, word := jit.CalledFunction(s.ssaCtxs[s.callerCtxOf(j)])
+		if word == 0 {
+			word = uintptr(held)
+		}
+		if word != 0 && uintptr(unsafe.Pointer(l.called)) != word {
+			return fmt.Errorf("context %d (%s): function %p by the records, %#x by the context", j, l.cl.fn.Name, l.called, word)
 		}
 	}
 	return nil
