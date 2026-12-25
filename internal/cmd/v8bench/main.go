@@ -42,7 +42,15 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
-func main() { v8bench.Main("go-quickjs", engine{}) }
+func main() {
+	v8bench.Main("go-quickjs", engine{})
+	if msg := crashesAtEnd(); msg != "" {
+		// A crashed compile is a bug, which the results being right hide:
+		// it fails the run, a -want check's and jitdiff's included.
+		fmt.Fprintln(os.Stderr, "v8bench:", msg)
+		os.Exit(1)
+	}
+}
 
 type engine struct{}
 
@@ -171,6 +179,7 @@ func (engine) NewRuntime(host v8bench.Host) (v8bench.Runtime, error) {
 		return err
 	})
 	reportStart(runtimeOf{rt})
+	crashesWatch(rt)
 	return runtimeOf{rt}, err
 }
 
@@ -178,7 +187,10 @@ type runtimeOf struct{ rt *quickjs.Runtime }
 
 // Close closes the runtime, as the ssr suite's FirstRender closes each
 // run's.
-func (r runtimeOf) Close() { r.rt.Close() }
+func (r runtimeOf) Close() {
+	crashesClosing(r.rt)
+	r.rt.Close()
+}
 
 func (r runtimeOf) Run(name, src string) error {
 	return padded(stackPad, func() error {

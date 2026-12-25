@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -24,3 +25,9 @@ func (runtimeOf) Report(string) { vm.RegReport() }
 
 // baselineSwitches sets nothing: no JIT, no baseline tier.
 func baselineSwitches() {}
+
+// crashesWatch, crashesClosing and crashesAtEnd watch nothing: no JIT, no
+// compile to crash.
+func crashesWatch(*quickjs.Runtime)   {}
+func crashesClosing(*quickjs.Runtime) {}
+func crashesAtEnd() string            { return "" }

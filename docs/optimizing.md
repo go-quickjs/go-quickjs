@@ -669,7 +669,12 @@ decide four things, which AGENTS.md ("Working rules") states as rules:
   (`TestCompilerApart`), and follow vm because the root package's files
   import vm first (`asyncwork.go`): a file sorted before it that imported
   the compiler would put them before vm again, which the anchors'
-  recorded pages show.
+  recorded pages show. In internal/cmd/v8bench, whose `main.go` imports
+  internal/v8bench, and with it encoding/json, before vm,
+  `main_crashes.go`, which imports vm, sorts after `main.go`: named
+  `crashes.go`, before it, it laid encoding/json after vm and every
+  anchor of the builds with the JIT some 59 pages toward the text's
+  start, which only the anchors' recorded pages showed.
 - Go runs a package's inits in file-name order. The Go handler tables are
   written by `reg_table.go` and each `reg_table_<name>.go`, then copied by
   `reg_tables.go`'s init into the native exit table, then by

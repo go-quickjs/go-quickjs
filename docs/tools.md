@@ -102,7 +102,11 @@ go run -tags quickjs_jit ./internal/cmd/v8bench -jit -jitreport -bench awfy -dir
 fails a process one of whose runs answered otherwise than the same run in
 the file, or that makes more runs than the file holds: babel's answer grows
 with each run in a runtime. A file of one run serves processes of one run.
-AGENTS.md ("Validation") gives the Web Tooling runs that use them.
+AGENTS.md ("Validation") gives the Web Tooling runs that use them. With
+`-jit`, a compile that crashed fails the process however right its answers
+(it names the first on stderr and exits 1): the crashes a runtime noted by
+its close, and at the end those of the runtimes still open, the compiles
+their workers began among them.
 
 ### Web Tooling, many runs a process
 
@@ -549,7 +553,8 @@ own time, or of compiling in the background.
 `-jitreport` over every suite -- the V8 suite, Octane, Are We Fast Yet,
 the micro-benchmarks, ssr and Web Tooling (`-webtooling DIR`), each
 benchmark in a process of its own -- at both revisions, and lists each
-difference AGENTS.md ("Validation") says a JIT change accounts for. Among
+difference AGENTS.md ("Validation") says a JIT change accounts for; a
+compile that crashed, at either revision, fails it. Among
 its flags are the frames calls of Go put off and then made for a read, the
 native levels' and the built-ins', and the levels Go found, each grown
 more than twofold: a frame read at every call makes them at every call,

@@ -144,6 +144,9 @@ func TestWebtoolingRuns(t *testing.T) {
 	}
 	for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
 		rt := quickjs.New(opts...)
+		// Closed, so that a compile that crashed fails the test
+		// (hostaccess.Closing).
+		defer rt.Close()
 		if _, err := rt.Eval(`globalThis.print = function () {}; globalThis.now = () => Date.now();` + webtoolingQuiet); err != nil {
 			t.Fatal(err)
 		}
