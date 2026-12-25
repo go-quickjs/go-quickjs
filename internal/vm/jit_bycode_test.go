@@ -503,3 +503,91 @@ func byCodeRun(t *testing.T, cfg Config, src string, then func(r *Runtime, got s
 	}
 	return ans
 }
+
+// A call of several functions, each checked by its code, loads the closure
+// it is given once and compares its function with each (mir's byCode):
+// whichever of them it is, at whatever place of the list, the call gives it
+// its own closure and this, and what is none of them -- another function,
+// another realm's closure of one of them, an arrow a construction made that
+// reads new.target, a bound function, a built-in, a proxy, no function at
+// all -- is called as the interpreter calls it, in tail position too.
+func TestJITCallsCompareOneClosure(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		function add(k) { return function (x) { return x + k } }
+		function mul(k) { return function (x) { return x * k + this.z } }
+		function xor(k) { return x => x ^ k }
+		class Box {
+			constructor(k) { this.k = k; this.nt = () => new.target === undefined ? 'call' : new.target.name }
+			sub() { return x => x - this.k }
+		}
+		function late(k) { return x => x + '/' + k }
+		function made() { return x => new.target === undefined ? x : new.target.name + x }
+		var z = 100
+		function drive(f, x) { const y = f(x); return y + 1 }
+		function tail(f, x) { return f(x) }
+		const makers = [add, mul, xor, k => new Box(k).sub(), () => made()]
+		function rounds(n, from) {
+			let s = 0
+			for (let i = 0; i < n; i++) for (let j = 0; j < 4; j++) {
+				const f = makers[(from + j) % makers.length](i & 7)
+				s = (s + drive(f, i) + tail(f, i + 1)) | 0
+			}
+			return s
+		}
+		const others = [() => late(3), () => add(1).bind(null, 5), () => Math.abs, () => new Proxy(add(9), {}),
+			() => new made(), () => new Box(2).nt, () => ({}), () => undefined, () => 7, () => Foreign.add4, () => Foreign.mul4]
+		function odd(i) {
+			const out = []
+			for (const go of [drive, tail]) for (const m of [...makers, others[i], ...makers]) {
+				try { out.push(go(m(3), 11)) } catch (e) { out.push(e.name + e.message) }
+			}
+			return out.join()
+		}`
+	for from := range 5 {
+		t.Run(fmt.Sprint("from=", from), func(t *testing.T) {
+			t.Parallel()
+			most := map[string]int{}
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				jc.noInline = func(*bytecode.Function) bool { return true }
+				jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+					for _, b := range f.Blocks {
+						for _, v := range b.Values {
+							n := 0
+							for _, s := range v.Calls() {
+								if s.ByCode != 0 {
+									n++
+								}
+							}
+							most[fn.Name] = max(most[fn.Name], n)
+						}
+					}
+				}
+			})
+			both := jitBothForTest(t, setup)
+			for _, r := range []*Runtime{both.want, both.jit} {
+				other := r.NewRealm()
+				if _, err := r.RunIn(other, compileForTest(t, "var z = 1000; function add(k) { return function (x) { return x + k } }\nfunction mul(k) { return function (x) { return x * k + this.z } }\nvar add4 = add(4), mul4 = mul(4)")); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.SetProp(Obj(r.Global()), r.Intern("Foreign"), Obj(other.Global())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 30 {
+				both.agree(t, fmt.Sprintf("rounds(200, %d)", from))
+			}
+			if most["drive"] < 3 || most["tail"] < 2 {
+				t.Fatalf("calls check %v functions by their code, want 3 or more in drive, 2 in tail", most)
+			}
+			for range 3 {
+				for i := range 11 {
+					both.agree(t, fmt.Sprintf("odd(%d)", i), fmt.Sprintf("rounds(20, %d)", from))
+				}
+			}
+		})
+	}
+}

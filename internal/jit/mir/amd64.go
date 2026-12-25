@@ -3961,6 +3961,9 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	if forwardGo && site.Generic {
 		miss = goCall()
 	}
+	// Where a check of the function by its code goes on from the one before
+	// it (byCode).
+	var again amd64.Label
 	for k, t := range sites {
 		if genOnly {
 			break
@@ -3983,7 +3986,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			want = t.Via
 		}
 		if t.ByCode != 0 {
-			c.byCode(t, next)
+			again = c.byCode(t, again, byCodeNext(sites, k), next)
 		} else if !(t.Super && len(sites) == 1) {
 			c.cmpWord(scratchC, uint64(want))
 			c.a.Jcc(amd64.CondNE, next)
@@ -10331,7 +10334,8 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 		// first (windowTailJump).
 		guard.jump(c.testNativeCaller())
 	}
-	for _, t := range sites {
+	var again amd64.Label
+	for k, t := range sites {
 		next := c.a.NewLabel()
 		c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
 		if t.Via != 0 {
@@ -10346,7 +10350,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 		if t.ByCode != 0 {
 			if t.Via != 0 {
 				byMiss, byHit := c.a.NewLabel(), c.a.NewLabel()
-				c.byCode(t, byMiss)
+				c.byCode(t, 0, false, byMiss)
 				c.a.Jmp(byHit)
 				c.a.Bind(byMiss)
 				c.movImm(scratchA, uint64(t.Via))
@@ -10354,7 +10358,7 @@ func (c *compiler) tailDeep(v *ssa.Value, guard guardTo, shallow amd64.Label) {
 				c.a.Jmp(next)
 				c.a.Bind(byHit)
 			} else {
-				c.byCode(t, next)
+				again = c.byCode(t, again, byCodeNext(sites, k), next)
 			}
 		} else {
 			c.cmpWord(scratchC, uint64(t.Callee))
@@ -11068,7 +11072,13 @@ func (c *compiler) tailJump(t *ssa.CallSite, n int, this bool, guard guardTo) {
 // and its captured bindings' first cell in the context (abi.Context's
 // CallCallee), for the call to give its callee. It uses every scratch
 // register.
-func (c *compiler) byCode(t *ssa.CallSite, next amd64.Label) {
+//
+// Of a call of several functions, the closure is loaded once: where more
+// says that the site after t is checked so too (byCodeNext), a closure of
+// another function goes on at that one's compare, not at next, the closure
+// in scratchB and its function in scratchA still. The label it goes to is
+// returned, for the next site's check to be given as again; 0 at the last.
+func (c *compiler) byCode(t *ssa.CallSite, again amd64.Label, more bool, next amd64.Label) (other amd64.Label) {
 	// A miss has the callee in scratchC again, for the next site to check.
 	miss, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), scratchC)
@@ -11077,8 +11087,16 @@ func (c *compiler) byCode(t *ssa.CallSite, next amd64.Label) {
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, miss)
 	c.a.Load(scratchA, scratchB, c.enc.ClosureFn)
+	if again != 0 {
+		c.a.Bind(again)
+	}
 	c.cmpWord(scratchA, uint64(t.ByCode))
-	c.a.Jcc(amd64.CondNE, miss)
+	if more {
+		other = c.a.NewLabel()
+		c.a.Jcc(amd64.CondNE, other)
+	} else {
+		c.a.Jcc(amd64.CondNE, miss)
+	}
 	// Its environment, its template's, and its realm.
 	for _, f := range [...]struct {
 		off  int32
@@ -11116,6 +11134,13 @@ func (c *compiler) byCode(t *ssa.CallSite, next amd64.Label) {
 	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelCallCallee))
 	c.a.Jmp(next)
 	c.a.Bind(done)
+	return other
+}
+
+// byCodeNext reports whether the function after k's of a call's, sites, is
+// checked by its code as k's is, of the same callee.
+func byCodeNext(sites []*ssa.CallSite, k int) bool {
+	return k+1 < len(sites) && sites[k+1].ByCode != 0 && (sites[k+1].Via != 0) == (sites[k].Via != 0)
 }
 
 // arrowThis has a call of site t, an arrow that reads this, which the

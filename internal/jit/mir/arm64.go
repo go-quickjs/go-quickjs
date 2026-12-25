@@ -5021,8 +5021,9 @@ func (c *a64Compiler) catchJump(k a64CatchStub) {
 
 // byCode is amd64's: the callee's function checked, its pointer word in C,
 // and the object, its closure and its captured bindings kept in the
-// context. It uses A, B and C.
-func (c *a64Compiler) byCode(t *ssa.CallSite, next arm64.Label) {
+// context; the closure loaded once for the sites checked so in turn, in B,
+// its function in A. It uses A, B and C.
+func (c *a64Compiler) byCode(t *ssa.CallSite, again arm64.Label, more bool, next arm64.Label) (other arm64.Label) {
 	// A miss has the callee in C again, for the next site to check.
 	miss, done := c.a.NewLabel(), c.a.NewLabel()
 	c.a.Store(c.kvr(), c.hvo(abi.LevelCallCallee), a64C)
@@ -5030,9 +5031,17 @@ func (c *a64Compiler) byCode(t *ssa.CallSite, next arm64.Label) {
 	c.a.Load(a64B, a64B, c.enc.FuncClosure)
 	c.a.Cbz(a64B, miss, true)
 	c.a.Load(a64A, a64B, c.enc.ClosureFn)
+	if again != 0 {
+		c.a.Bind(again)
+	}
 	c.movImm(a64C, uint64(t.ByCode))
 	c.a.Cmp(a64A, a64C, true)
-	c.a.BCond(arm64.NE, miss)
+	if more {
+		other = c.a.NewLabel()
+		c.a.BCond(arm64.NE, other)
+	} else {
+		c.a.BCond(arm64.NE, miss)
+	}
 	// Its environment, its template's, and its realm.
 	for _, f := range [...]struct {
 		off  int32
@@ -5068,6 +5077,7 @@ func (c *a64Compiler) byCode(t *ssa.CallSite, next arm64.Label) {
 	c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
 	c.a.B(next)
 	c.a.Bind(done)
+	return other
 }
 
 // codeIs is amd64's: p's closure compared with t's function, environment
@@ -6752,6 +6762,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	}
 	var grow arm64.Label
 	growUsed := false
+	var again arm64.Label // as amd64's
 	for k, t := range sites {
 		if genOnly {
 			break
@@ -6773,7 +6784,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			want = t.Via
 		}
 		if t.ByCode != 0 {
-			c.byCode(t, next)
+			again = c.byCode(t, again, byCodeNext(sites, k), next)
 		} else if !(t.Super && len(sites) == 1) {
 			c.movImm(a64B, uint64(want))
 			c.a.Cmp(a64C, a64B, true)
@@ -12706,7 +12717,8 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 		// frame Go entered too (windowTailJump).
 		c.nativeCaller(a64A, stub, false)
 	}
-	for _, t := range sites {
+	var again arm64.Label
+	for k, t := range sites {
 		next := c.a.NewLabel()
 		c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelCallCallee))
 		if t.Via != 0 {
@@ -12723,7 +12735,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 		if t.ByCode != 0 {
 			if t.Via != 0 {
 				byMiss, byHit := c.a.NewLabel(), c.a.NewLabel()
-				c.byCode(t, byMiss)
+				c.byCode(t, 0, false, byMiss)
 				c.a.B(byHit)
 				c.a.Bind(byMiss)
 				c.movImm(a64A, uint64(t.Via))
@@ -12731,7 +12743,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 				c.a.B(next)
 				c.a.Bind(byHit)
 			} else {
-				c.byCode(t, next)
+				again = c.byCode(t, again, byCodeNext(sites, k), next)
 			}
 		} else {
 			c.movImm(a64B, uint64(t.Callee))

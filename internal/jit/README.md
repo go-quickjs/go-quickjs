@@ -4274,6 +4274,9 @@ code: a callback made anew at each call of its maker is a new object, the
 same function. Of an arrow that reads its maker's new.target the check is of
 what it captured too (`MakersNewTarget`): native code gives one made in a call
 undefined, and one made in a construction, the same function, is Go's to call.
+Of a call of several functions the closure is loaded once: each function
+checked so after the first is a compare of the closure's function with its
+own, not the object's class, data and closure read again (`mir`'s `byCode`).
 A call is learned by its function's object until it meets a
 second closure of the function, of the same template's environment and
 realm (`jitRegSameTemplate`): a callback made anew at each call of its maker,
