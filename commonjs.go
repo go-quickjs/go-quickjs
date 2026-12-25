@@ -28,9 +28,9 @@ func CommonJSExports(name, source string) (exports, reexports []string, err erro
 		source = "//" + source[2:]
 	}
 	// The source is a function body, as node runs it: a return at its top
-	// level is allowed.
+	// level is allowed, and a brace that closes the function is not.
 	wrapped := "(function (exports, require, module, __filename, __dirname) {\n" + source + "\n})"
-	prog, perr := parser.Parse(wrapped, parser.Options{})
+	prog, perr := parser.Parse(wrapped, parser.Options{FunctionBody: true})
 	if perr != nil {
 		return nil, nil, newSyntaxError(perr, name, -1, 0)
 	}

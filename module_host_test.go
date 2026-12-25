@@ -42,6 +42,21 @@ func TestCommonJSExports(t *testing.T) {
 	if !errors.As(err, &se) || !strings.HasSuffix(err.Error(), "(/bad.js:2:9)") {
 		t.Errorf("syntax error: %v", err)
 	}
+	// A file is the body of one function: it may not close it.
+	for _, c := range []struct{ src, at string }{
+		{"exports.a = 1;\n}); exports.b = 2; (function () {", "(/bad.js:2:1)"},
+		{"exports.a = 1 }, exports.b = 2, () => {", "(/bad.js:1:15)"},
+		{"#!/bin/node\nif (1) {\n}\n}", "(/bad.js:4:1)"},
+	} {
+		names, _, err := quickjs.CommonJSExports("/bad.js", c.src)
+		if !errors.As(err, &se) || !strings.HasSuffix(err.Error(), c.at) || names != nil {
+			t.Errorf("%q: exports %q, error %v, want a SyntaxError %s", c.src, names, err, c.at)
+		}
+	}
+	names, _, err := quickjs.CommonJSExports("/f.js", "exports.a = '})'; if (1) return; // })")
+	if err != nil || strings.Join(names, " ") != "a" {
+		t.Errorf("a file that ends in a line comment: exports %q, error %v", names, err)
+	}
 }
 
 // TestSyntheticModule pins a module a host defines: its exports are there to
