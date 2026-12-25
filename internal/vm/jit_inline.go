@@ -253,6 +253,10 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 	}
 	var v Value
 	var err error
+	// wanting says the innermost left at a call of a function whose
+	// template had no register code (jitCodeWanting): once a template,
+	// which counts against nothing.
+	wanting := false
 	for k := n - 1; k >= 0; k-- {
 		x, f := &levels[k], frames[k]
 		if k == n-1 && called {
@@ -262,7 +266,8 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		if k == n-1 && !called {
 			// Told before Go runs the instruction, which may fill the pool
 			// it finds empty.
-			atSite := r.jitRegLeftAtSite(x)
+			wanting = x.kind == abi.ExitHost && r.jitCodeWantingAt(owner, x.cl.reg, x.wb, x.pc)
+			atSite := wanting || r.jitRegLeftAtSite(x)
 			miss := r.jitRegShapeMiss(x)
 			why := "inlined"
 			if (x.kind == abi.ExitDeopt || miss) && r.jitTierHook() != nil {
@@ -357,6 +362,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		}
 	}
 	r.stackTopBack(saved)
+	s.codePaused = wanting
 	return v, err, true
 }
 

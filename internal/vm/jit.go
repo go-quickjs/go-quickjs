@@ -1668,10 +1668,11 @@ type jitState struct {
 	// (jitRegCompile's hostOnly), which a refusal not made again is not
 	// (jitRegHostOnlySame).
 	hostRefusals uint64
-	// regPaused is the frame of a native call a poll unwound, which Go goes
-	// on with in its code (jitRegFinishLevel): a poll is a pause, and the
+	// regPaused is the frame of a native call a poll unwound, or a call of a
+	// function whose template had no register code (codePaused), which Go
+	// goes on with in its code (jitRegFinishLevel): each is a pause, and the
 	// call leaves native code, as its native callers count it
-	// (jitRegUnwound), at the first exit after it that is no poll nor its
+	// (jitRegUnwound), at the first exit after it that is neither nor its
 	// return.
 	regPaused *frame
 	// regHeld is what the register code in regCache takes (held), and
@@ -2599,6 +2600,12 @@ type jitState struct {
 	// that ended in a tail call Go made; nestGiven the frames given while a
 	// loop at a header ran them (nativeCtx's nested). Last, as tailGiven.
 	levelGivenRuns, levelTailCalls, nestGiven uint64
+	// codePaused says that the last exit was at a call of a function the
+	// code knows by its code whose template had none yet (jitCodeWanting),
+	// set as Go goes on after the call and taken by what counts the exit
+	// (jitTakePaused): a pause, as a poll is, the stretch and the native
+	// call it ended going on with the next. Last, as tailGiven.
+	codePaused bool
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

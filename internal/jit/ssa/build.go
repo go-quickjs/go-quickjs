@@ -2444,13 +2444,15 @@ type CallSite struct {
 	// it, as super() reads it, and constructs as a construction with it
 	// does, its receiver from Pool, made as the callee makes one.
 	Parent uintptr
-	// ByCode, where not 0, has the call check the function the callee's
-	// closure runs, the address of its bytecode, and that the closure's
-	// environment and realm are Env and Realm, rather than that the callee
-	// is the object Callee: the closure, and its captured bindings, are the
-	// callee's at run time. A closure an enclosing function makes at each
-	// of its calls is a new object each time, the same function, as V8's
-	// calls check the function's code, not the closure.
+	// ByCode, where not 0, has the call check the register code the
+	// callee's closure's template has, its address, one a function, and
+	// that the closure's environment and realm are Env and Realm, rather
+	// than that the callee is the object Callee: the closure, and its
+	// captured bindings, are the callee's at run time. A template that has
+	// no register code yet is none's: the call is Go's. A closure an
+	// enclosing function makes at each of its calls is a new object each
+	// time, the same function, as V8's calls check the function's code, not
+	// the closure.
 	ByCode, Env, Realm uintptr
 	// MakersNewTarget, with ByCode, says the function is an arrow that
 	// reads new.target, its maker's: undefined for one made in a call,

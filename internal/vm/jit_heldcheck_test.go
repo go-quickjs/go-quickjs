@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 )
 
@@ -92,12 +94,20 @@ func (h heldSet) add(p unsafe.Pointer) {
 	}
 }
 
+// function adds fn and its register code, which fn holds from the first call
+// of it anywhere for as long as it lives (firstReg) and whose address is what
+// code knows fn by (jitCodeWord).
+func (h heldSet) function(fn *bytecode.Function) {
+	h.add(unsafe.Pointer(fn))
+	h.add(atomic.LoadPointer(&fn.VMCode))
+}
+
 func (h heldSet) closure(cl *closure) {
 	if cl == nil {
 		return
 	}
 	h.add(unsafe.Pointer(cl))
-	h.add(unsafe.Pointer(cl.fn))
+	h.function(cl.fn)
 	h.add(unsafe.Pointer(cl.realm))
 	h.add(unsafe.Pointer(unsafe.SliceData(cl.upvalues)))
 	if cl.closureCode != nil {
@@ -151,7 +161,7 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 	re := e.key.realm.Value()
 	h.add(unsafe.Pointer(re))
 	if fn := e.key.Value(); fn != nil {
-		h.add(unsafe.Pointer(fn))
+		h.function(fn)
 		h.heap((*regCode)(fn.VMCode))
 	}
 	if k := e.keep; k != nil {
@@ -180,7 +190,7 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 			h.add(unsafe.Pointer(unsafe.SliceData(x)))
 		}
 		for _, x := range k.fns {
-			h.add(unsafe.Pointer(x))
+			h.function(x)
 		}
 	}
 	for _, x := range e.code.Bindings() {

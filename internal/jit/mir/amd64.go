@@ -11067,16 +11067,16 @@ func (c *compiler) tailJump(t *ssa.CallSite, n int, this bool, guard guardTo) {
 }
 
 // byCode checks that the callee, the function object whose pointer word is
-// in scratchC, runs t's function, in t's environment and realm, jumping to
-// next if not (ssa.CallSite's ByCode); and keeps the object, its closure
+// in scratchC, runs t's register code, in t's environment and realm, jumping
+// to next if not (ssa.CallSite's ByCode); and keeps the object, its closure
 // and its captured bindings' first cell in the context (abi.Context's
 // CallCallee), for the call to give its callee. It uses every scratch
 // register.
 //
 // Of a call of several functions, the closure is loaded once: where more
 // says that the site after t is checked so too (byCodeNext), a closure of
-// another function goes on at that one's compare, not at next, the closure
-// in scratchB and its function in scratchA still. The label it goes to is
+// another function goes on at that one's compare, not at next, with what
+// templateCode loaded. The label it goes to is
 // returned, for the next site's check to be given as again; 0 at the last.
 func (c *compiler) byCode(t *ssa.CallSite, again amd64.Label, more bool, next amd64.Label) (other amd64.Label) {
 	// A miss has the callee in scratchC again, for the next site to check.
@@ -11086,32 +11086,17 @@ func (c *compiler) byCode(t *ssa.CallSite, again amd64.Label, more bool, next am
 	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	c.a.Jcc(amd64.CondE, miss)
-	c.a.Load(scratchA, scratchB, c.enc.ClosureFn)
+	c.templateCode()
 	if again != 0 {
 		c.a.Bind(again)
 	}
-	c.cmpWord(scratchA, uint64(t.ByCode))
+	differs := miss
 	if more {
 		other = c.a.NewLabel()
-		c.a.Jcc(amd64.CondNE, other)
-	} else {
-		c.a.Jcc(amd64.CondNE, miss)
+		differs = other
 	}
-	// Its environment, its template's, and its realm.
-	for _, f := range [...]struct {
-		off  int32
-		code bool
-		want uintptr
-	}{{c.enc.CodeEnv, true, t.Env}, {c.enc.ClosureRealm, false, t.Realm}} {
-		from := scratchB
-		if f.code {
-			c.a.Load(scratchA, scratchB, c.enc.ClosureCode)
-			from = scratchA
-		}
-		c.a.Load(scratchA, from, f.off)
-		c.cmpWord(scratchA, uint64(f.want))
-		c.a.Jcc(amd64.CondNE, miss)
-	}
+	c.sameCode(t, guardLabel(c, differs), guardLabel(c, miss))
+	c.a.Jcc(amd64.CondNE, miss)
 	if t.MakersNewTarget {
 		// An arrow a construction made, whose new.target it captured, is
 		// Go's to call.
@@ -11438,7 +11423,7 @@ func (c *compiler) objectData(dst, obj, t amd64.Reg, typ uint64, fail guardTo) {
 }
 
 // codeIs compares the closure of p, a function object's pointer, with t's
-// function, its template's environment and its realm (ssa.CallSite's
+// register code, its template's environment and its realm (ssa.CallSite's
 // ByCode, Env and Realm), as byCode checks a native call's callee: it
 // goes to fail where the object is no function of a closure, or one of
 // them differs, and leaves the last compare's flags, equal where the
@@ -11448,10 +11433,27 @@ func (c *compiler) codeIs(p amd64.Reg, t *ssa.CallSite, fail guardTo) {
 	c.a.Load(scratchB, scratchB, c.enc.FuncClosure)
 	c.a.Op(amd64.Test, scratchB, scratchB, true)
 	fail.jump(amd64.CondE)
-	c.a.Load(scratchA, scratchB, c.enc.ClosureFn)
-	c.cmpWord(scratchA, uint64(t.ByCode))
-	fail.jump(amd64.CondNE)
+	c.templateCode()
+	c.sameCode(t, fail, fail)
+}
+
+// templateCode loads the template of the closure in scratchB into scratchA
+// and its register code into scratchC, for sameCode. A template with no
+// register code, its functions called by none in the runtime yet, has 0
+// there, which is no site's: the call is Go's, which gives it the code.
+func (c *compiler) templateCode() {
 	c.a.Load(scratchA, scratchB, c.enc.ClosureCode)
+	c.a.Load(scratchC, scratchA, c.enc.CodeReg)
+}
+
+// sameCode compares what templateCode loaded, the template's environment and
+// the closure's realm with t's (ssa.CallSite's ByCode, Env and Realm): it
+// goes to other where the register code differs, with what templateCode
+// loaded in place still, to fail where the environment does, and leaves the
+// last compare's flags. It uses scratchA.
+func (c *compiler) sameCode(t *ssa.CallSite, other, fail guardTo) {
+	c.cmpWord(scratchC, uint64(t.ByCode))
+	other.jump(amd64.CondNE)
 	c.a.Load(scratchA, scratchA, c.enc.CodeEnv)
 	c.cmpWord(scratchA, uint64(t.Env))
 	fail.jump(amd64.CondNE)

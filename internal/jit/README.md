@@ -4267,16 +4267,29 @@ site's cache holds and the call learns from the function it called
 (`mir`'s `arrowBound`) -- as V8's code checks the hole of the this its
 context holds.
 
-A call of a closure that captures bindings checks the function the callee
-runs, in its environment and realm, not the object (`ssa.CallSite`'s
-`ByCode`), and gives the callee the closure it finds, as V8 checks a call's
-code: a callback made anew at each call of its maker is a new object, the
-same function. Of an arrow that reads its maker's new.target the check is of
+A call of a closure that captures bindings checks the register code the
+callee's template holds, its environment and its realm, not the object
+(`ssa.CallSite`'s `ByCode`), and gives the callee the closure it finds, as V8
+checks a call's code: a callback made anew at each call of its maker is a new
+object, the same function. A function has one register code for the process,
+from its first call on (`jitCodeWord`); a template holds it once a closure of
+its own has been called in the runtime, or its code asked for, none before
+(`closureCode`'s `reg`). So the one compare says both that the callee runs
+the function and that native code may enter it: a closure of another run of
+the same program, which has a template of its own, no function of which has
+been called, is not taken. That call is Go's, once a template, and says
+nothing of the caller's code (`jitCodeWanting`): an exit there is a pause, as
+a poll's is (`jitState`'s `codePaused`) -- no stretch it is judged by, no
+exit counted against inlining the callee, no deoptimization -- and a call of
+Go there is not counted against the code; Go makes the call, which gives the
+template its code, and the frame goes on natively. Such code may have been
+built with no entry past the call, one of functions it knows alone: it is
+compiled again with one, once (`jitRegResumeSeen`). Of an arrow that reads its maker's new.target the check is of
 what it captured too (`MakersNewTarget`): native code gives one made in a call
 undefined, and one made in a construction, the same function, is Go's to call.
 Of a call of several functions the closure is loaded once: each function
-checked so after the first is a compare of the closure's function with its
-own, not the object's class, data and closure read again (`mir`'s `byCode`).
+checked so after the first is a compare of the template's register code with
+its own, not the object's class, data and closure read again (`mir`'s `byCode`).
 A call is learned by its function's object until it meets a
 second closure of the function, of the same template's environment and
 realm (`jitRegSameTemplate`): a callback made anew at each call of its maker,
@@ -4315,8 +4328,8 @@ the site's feedback for the next compile (`regNewMet`, `jitFeedNewMet`,
 constructor a site, dead by the next run, and was compiled 49 times.
 
 Code checked by its callee's code keeps nothing of the closure
-it was learned from but its function, which it compares callees' with ("What
-code holds") -- neither the object nor the closure is read, and the keep
+it was learned from but its function, whose register code it compares callees'
+with ("What code holds") -- neither the object nor the closure is read, and the keep
 holds neither -- so that code compiled in one run of a kept program does
 not keep that run's state, which its functions' captured bindings hold, for
 as long as the code lives; the learning holds its targets weakly
@@ -6828,7 +6841,8 @@ of Go there rather than have Go finish their levels at each call. A poll
 that unwinds the call is not the callee leaving (see [Polls](#polls)): Go
 goes on with the callee in its code as the call it was, and counts it as
 leaving at the first exit after the poll that is no poll nor its return
-(`jitState`'s `regPaused`). An exit
+(`jitState`'s `regPaused`); so too after an exit at a call of a function
+whose template had no register code yet (`jitPauseLevel`). An exit
 inside an inlined callee at a property's read or write whose site is not
 megamorphic is a map check's failure (`jitRegShapeMiss`): the site learns
 the shape as at a guard of the callee's own (`jitRegDeoptSeen`) and the code
@@ -8509,9 +8523,10 @@ names an address adds what holds it here, and there:
   objects guards and calls compare with or read, prototypes and callees
   (`holders`); the cells of bindings and of prototype chains' validity
   (`cells`, `chainCells`); the links it calls through (`links`), and the
-  functions of those links (`fns`), which a call or a generator's step known
-  by its code compares (`ssa.CallSite`'s `ByCode`, `ssa.GenStep`'s `Fn`): a
-  link names its function weakly; the closures of the callees it inlined, or
+  functions of those links (`fns`), whose register code a call known by its
+  code compares (`ssa.CallSite`'s `ByCode`) and whose own address a
+  generator's step does (`ssa.GenStep`'s `Fn`): a link names its function
+  weakly; the closures of the callees it inlined, or
   makes in an exit's frames, or called before they had code (`inlined`,
   `made`, `linked`); its pools; typed code's function tables;
 - the code itself (`jit.SSACode`): its exits' and calls' descriptions and the

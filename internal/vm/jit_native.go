@@ -2935,10 +2935,11 @@ func (r *Runtime) jitRegGoOnAt(f *frame, c *regCode, e *jitRegEntry, wb, rpc, at
 		// below.
 		r.jitDrain()
 	}
-	// polled says the last stretch ended at a poll -- or, for a native call a
-	// poll paused (regPaused), the call -- which the run goes on after as
-	// the stretch it paused: no new one, nor one begun at the loop it polled
-	// at.
+	// polled says the last stretch ended at a poll, or at a call whose
+	// function's template had no register code (codePaused) -- or, for a
+	// native call either paused (regPaused), the call -- which the run goes
+	// on after as the stretch it paused: no new one, nor one begun at the
+	// loop it polled at.
 	polled := resume == 0 && r.jit.regPaused == f
 	// held is the code of the stretch before, which the run holds (its
 	// runs) until the next stretch has taken its own hold, or the run
@@ -3163,12 +3164,13 @@ func (r *Runtime) jitDriveRest(d *jitDrive, ctx *abi.Context, ret Value, ok bool
 	}
 	due := r.jit.regPending.set && r.jit.regPending.due
 	next, pc, v, done, err, native := r.jitRegLeft(d.f, d.c, d.e, d.wb, ctx, ret)
-	if s := r.jit; s.regPaused == d.f && ctx.ExitKind != abi.ExitPoll && ctx.ExitKind != abi.ExitReturn && !jitRegTailLeave(d.e, ctx) {
+	paused := r.jit.jitTakePaused()
+	if s := r.jit; s.regPaused == d.f && ctx.ExitKind != abi.ExitPoll && ctx.ExitKind != abi.ExitReturn && !paused && !jitRegTailLeave(d.e, ctx) {
 		// A native call a poll paused (jitRegFinishLevel), left now.
 		s.regPaused = nil
 		r.jitRegUnwound(d.e)
 	}
-	d.polled = ctx.ExitKind == abi.ExitPoll
+	d.polled = ctx.ExitKind == abi.ExitPoll || paused
 	// The run's hold on e (jitRegStretch): let go of where the frame
 	// leaves native code -- code the cache let go of while it was in
 	// it closed now if no other run is -- and kept for its next
@@ -3415,6 +3417,14 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 		s.guards++
 		e.life.ssaStats.guards++
 		r.jitRegMaterialize(f, e, wb)
+		if int64(ctx.ExitSite) >= 0 && r.jitCodeWantingAt(e, c, wb, exitPC) {
+			// The check of the functions a call's code inlined, which took
+			// the callee but for its template's register code: the
+			// interpreter makes the call, which gives it, and the code
+			// stands.
+			s.regEndWhy = "callee's template without register code"
+			return 0, exitPC, Undefined, false, nil, false
+		}
 		why := "guard"
 		if r.jitTierHook() != nil {
 			// What its cache held before the failure taught it the shape.
@@ -3486,6 +3496,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				r.jitRegReopt(f.cl, e)
 			}
 			seen := r.jitRegHostSeen(f, c, wb, exitPC)
+			wanting := r.jitCodeWantingAt(e, c, wb, exitPC)
 			r.jitRegPrivateSeen(f, c, e, wb, exitPC)
 			unlearned := r.jitTest.callUnlearned != nil && r.jitTest.callUnlearned()
 			if !unlearned {
@@ -3527,6 +3538,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				r.jitRegReopt(f.cl, e)
 			}
 			next, ran, err = r.regWhole(f, c, wb, exitPC)
+			s.codePaused = wanting
 			if err != nil && mcallee.IsObject() && !e.invalid {
 				// A loop's built-in's call whose callback threw: learned
 				// all the same -- a loop whose callback throws at every
@@ -7328,6 +7340,20 @@ func (r *Runtime) jitRegStretchDid(e *jitRegEntry, ctx *abi.Context, ipc, edges 
 	return work
 }
 
+// jitRegGoCallee is the function the call of Go ctx describes, a call's or a
+// construction's, calls: its first operand, or, a method call's, the one
+// past its receiver; the first of the window past the stack's top where the
+// operands are more than the context holds (jitRegGoCallMade).
+func (r *Runtime) jitRegGoCallee(ctx *abi.Context) Value {
+	if jitRegWideCall(ctx.GoOp) {
+		return r.stack[r.stackTop]
+	}
+	if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
+		return jitGoArg(ctx, 1)
+	}
+	return jitGoArg(ctx, 0)
+}
+
 // jitRegGoLearned reports whether the call of Go at register pc rpc of e's
 // code, c's, as ctx describes it, is one e's code has learned to make
 // natively -- its function among the calls it learned (nativeCalls), or
@@ -7345,7 +7371,18 @@ func (r *Runtime) jitRegStretchDid(e *jitRegEntry, ctx *abi.Context, ipc, edges 
 // compile or an invalidation on, the calls count again.
 func (r *Runtime) jitRegGoLearned(e *jitRegEntry, c *regCode, ctx *abi.Context, rpc int) bool {
 	l := e.life
-	if l == nil || !l.reopt || l.reoptStuck || e.invalid || e.code == nil || c == nil || uint(rpc) >= uint(len(c.rc.Code)) {
+	if l == nil || e.invalid || e.code == nil || c == nil || uint(rpc) >= uint(len(c.rc.Code)) {
+		return false
+	}
+	switch regAt(c.code, rpc).Op() {
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
+		// Or one the code makes natively but for its function's template,
+		// which has no register code yet: once a template.
+		if fn := r.jitRegGoCallee(ctx); fn.IsObject() && jitCodeWanting(e, fn.Object()) {
+			return true
+		}
+	}
+	if !l.reopt || l.reoptStuck {
 		return false
 	}
 	// Only what was learned since the code was compiled: what it learned
@@ -7355,14 +7392,7 @@ func (r *Runtime) jitRegGoLearned(e *jitRegEntry, c *regCode, ctx *abi.Context, 
 		// The function, past a method call's receiver, or in the window
 		// past the stack's top where the operands are more than the
 		// context holds (jitRegGoCallMade).
-		at := 0
-		if ctx.GoOp>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
-			at = 1
-		}
-		fn := jitGoArg(ctx, at)
-		if jitRegWideCall(ctx.GoOp) {
-			fn = r.stack[r.stackTop]
-		}
+		fn := r.jitRegGoCallee(ctx)
 		if !fn.IsObject() || e.learnedCalls >= len(l.nativeCalls) {
 			return false
 		}

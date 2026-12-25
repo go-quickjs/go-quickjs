@@ -158,16 +158,17 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 
 // holdFns has fb, the keep of code being installed for the function whose
 // key is own, hold the functions of its links (fns), and reports whether
-// each lives. The code compares a callee's function with the address of the
-// one it calls or resumes by its code (ssa.CallSite's ByCode, ssa.GenStep's
-// Fn), and goes on into that one's link: were the function collected while
-// the code may run, the address could be that of a function made since,
-// which the link's code is not. Nothing else holds it for the code: a link
-// names it weakly, and what a compile learned of its callees is the learning
-// function's, let go of when that goes unused (regForget). One collected
-// between the compile's questions and the install has the code refused: the
-// links' keys, made while the functions were asked about (regLinkOf), say
-// so whatever is at the address now.
+// each lives. The code compares a callee's register code with the address of
+// that of the function it calls by its code (ssa.CallSite's ByCode), which
+// the function holds (jitCodeWord), or a generator's function with the one
+// it resumes (ssa.GenStep's Fn), and goes on into that one's link: were the
+// function collected while the code may run, the address could be that of
+// another's, made since, which the link's code is not. Nothing else holds it
+// for the code: a link names it weakly, and what a compile learned of its
+// callees is the learning function's, let go of when that goes unused
+// (regForget). One collected between the compile's questions and the install
+// has the code refused: the links' keys, made while the functions were asked
+// about (regLinkOf), say so whatever is at the address now.
 //
 // The code's own function is left out, not forgotten: the frame that runs
 // the code holds it, and held by its own code, a recursive function would

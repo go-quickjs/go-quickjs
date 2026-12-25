@@ -222,6 +222,7 @@ var jitEncoding = abi.Encoding{
 	ClosureFn:          int32(unsafe.Offsetof(closure{}.fn)),
 	ClosureUpvalues:    int32(unsafe.Offsetof(closure{}.upvalues)),
 	CodeEnv:            int32(unsafe.Offsetof(closureCode{}.env)),
+	CodeReg:            int32(unsafe.Offsetof(closureCode{}.reg)),
 	ClosureRealm:       int32(unsafe.Offsetof(closure{}.realm)),
 	ClosureCode:        int32(unsafe.Offsetof(closure{}.closureCode)),
 	ClosureHint:        int32(unsafe.Offsetof(closureCode{}.jitHint)),
@@ -2214,10 +2215,10 @@ type jitFeedback struct {
 	// or the scratch's release; nil otherwise, and for a callee's, which
 	// reaches it through its root (jitRegFeedback's scratch).
 	scratch *jitCompileScratch
-	// fns are the functions of links, which the code compares callees'
-	// functions with where it knows them by their code (ssa.CallSite's
-	// ByCode, ssa.GenStep's Fn), held from its install until it is closed
-	// (holdFns).
+	// fns are the functions of links, whose register code, or whose own
+	// address, the code compares callees with where it knows them by their
+	// code (ssa.CallSite's ByCode, ssa.GenStep's Fn), held from its install
+	// until it is closed (holdFns).
 	fns []*bytecode.Function
 }
 

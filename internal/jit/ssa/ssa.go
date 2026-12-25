@@ -734,16 +734,16 @@ const (
 	// function table, right after it, whose checks read it. The index is
 	// masked to the table's length. It never exits.
 	OpTableCallee // i32 -> none
-	// OpSameCode guards that a function object's closure runs the
-	// function, in the template's environment and the realm, its site's
+	// OpSameCode guards that a function object's closure's template has the
+	// register code, in the environment and the realm, of its site
 	// (Calls' first: CallSite's ByCode, Env and Realm): an inlined call's
 	// function checked by its code (InlineSite's ByCode), the closure the
 	// callee's at run time, as the native call's check (mir's byCode).
 	OpSameCode // ptr -> none
 	// OpCodeIs is OpObjectIs of a callee checked by its code (InlineSite's
-	// ByCode): whether the object is a function whose closure runs the
-	// function, in the environment and realm, of its site (Calls' first),
-	// as OpSameCode checks it.
+	// ByCode): whether the object is a function whose closure's template has
+	// the register code, the environment and the realm of its site (Calls'
+	// first), as OpSameCode checks it.
 	OpCodeIs // ptr -> bool
 	// OpUnbound guards that an object is a function, and not one
 	// Function.prototype.bind made: that instanceof asks the object's own

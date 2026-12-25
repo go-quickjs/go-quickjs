@@ -263,7 +263,11 @@ func (r *Runtime) jitRegLoopLeft(f *frame, c *regCode, e *jitRegEntry, wb int, c
 	if a := wb + int(w.A()); a+2 < len(r.stack) {
 		callee, recv, cb = r.stack[a], r.stack[a+1], r.stack[a+2]
 	}
+	// Left for a callback whose template has no register code yet
+	// (jitCodeWanting), which Go's calls of it give it.
+	wanting := ctx.ExitKind == abi.ExitHost && !after && cb.IsObject() && jitCodeWanting(e, cb.Object())
 	res, lerr = r.jitRegLoopFinish(f, c, e, wb, exitPC, loop, after, res, lerr)
+	s.codePaused = wanting
 	if lerr == nil && r.stopped == nil {
 		// What the loop was given, which the code learns as at a call of
 		// Go that made it (jitRegForEachSeen): a callback made anew at

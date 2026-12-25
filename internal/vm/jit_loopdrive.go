@@ -588,6 +588,7 @@ func (r *Runtime) jitUnwindFinish(u *jitUnwind, k int, ctx *abi.Context) (Value,
 		if ctx.ExitKind == abi.ExitPoll {
 			s.regGoOnRun = 1
 		}
+		r.jitPauseLevel(f, l.e)
 		// A stretch of its code runs in a context past the levels', or,
 		// the top Go finishes alone, in its own (jitRegTopFree).
 		at := -1

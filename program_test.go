@@ -160,3 +160,51 @@ func TestProgramNodeQuirks(t *testing.T) {
 		rt.Close()
 	}
 }
+
+// TestProgramRunsAgainKeptFunctions pins what a function a run of a program
+// left behind answers where a hot function of the runtime's, which has
+// called those earlier runs of the same program left, is the first to call
+// it, and a branch it takes no call has taken before: its own run's
+// bindings, with the JIT as without it.
+func TestProgramRunsAgainKeptFunctions(t *testing.T) {
+	t.Parallel()
+	const kept = `(function () {
+		var id = ++turn, k = id * 2;
+		gs.push(function (x) { if (x > 100) return (() => id * 1000 + k)(); return x + id - id });
+	})()`
+	for _, c := range []struct{ name, hot string }{
+		{"call", `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) s += g(a[i]); return s }`},
+		{"map", `function hot(g, a) { return a.map(g)[a.length - 1] + 3 }`},
+	} {
+		for _, opts := range [][]quickjs.Option{nil, {quickjs.WithJIT()}} {
+			t.Run(fmt.Sprintf("%s/jit=%v", c.name, len(opts) != 0), func(t *testing.T) {
+				t.Parallel()
+				rt := quickjs.New(opts...)
+				defer rt.Close()
+				p, err := rt.Compile("kept.js", kept)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rt.Eval(`var gs = [], turn = 0; ` + c.hot); err != nil {
+					t.Fatal(err)
+				}
+				for range 5 {
+					if _, err := rt.RunProgram(p); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 30 {
+					if _, err := rt.Eval(`for (var i = 0; i < 2000; i++) hot(gs[i & 1], [1, 2, 3])`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for n := 2; n < 5; n++ {
+					want := float64((n+1)*1000 + (n+1)*2 + 3)
+					if v, err := rt.Eval(fmt.Sprintf(`hot(gs[%d], [1, 2, 1000])`, n)); err != nil || v.Float() != want {
+						t.Fatalf("run %d's function: %v, %v, want %v", n+1, v, err, want)
+					}
+				}
+			})
+		}
+	}
+}

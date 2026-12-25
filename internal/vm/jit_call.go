@@ -4,7 +4,9 @@ package vm
 
 import (
 	"slices"
+	"sync/atomic"
 	"unsafe"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -861,10 +863,95 @@ func jitRegSameTemplate(list []jitInline, rpc int32, o *Object, cl *closure) int
 	return -1
 }
 
+// jitCodeWord is what native code knows fn by, a function it calls or
+// inlines by its code (ssa.CallSite's ByCode): the address of its register
+// code, which the first call of it anywhere builds, one for every runtime
+// for as long as fn lives (firstReg). It is the word a template of fn holds
+// once it has its code in this runtime (closureCode's reg, which regOf,
+// regBindPlan and asmTwin set to it, its tables made before), nil until
+// then: that native code compares it with the template's is the one rule
+// that a closure it enters by its code, or whose body it runs inlined, has
+// register code, its names, its constants and its caches, however its
+// function came to be known -- by a closure of another run of the same
+// program, among them, whose template has its own.
+func jitCodeWord(fn *bytecode.Function) uintptr {
+	return uintptr(atomic.LoadPointer(&fn.VMCode))
+}
+
+// jitCodeWanting reports whether o is a function e's code knows by its code
+// (jitCodeWord), its own or one it holds for that (jitFeedback's fns), whose
+// template has no register code yet: a closure of another run of the
+// program, or of another evaluation of its text, none of whose template's
+// has been called in the runtime. Native code that would have called it, or
+// run its body inlined, leaves the call to Go for that alone. Asked before
+// Go makes the call, which gives the template its code: the exit, or the
+// call of Go, comes once a template, whatever the caller's code is, and says
+// nothing of that code -- neither that the call met what it was not compiled
+// for, nor that it does not pay, nor that the callee is not one to inline:
+// counted, sixteen such calls, the handlers sixteen runs of a program left,
+// would have the function that makes them inline the callee no more.
+//
+// Asked of the code, not of what its function learned (nativeCalls): an
+// inlined callee's learning is let go of while the code that inlined it
+// lives.
+func jitCodeWanting(e *jitRegEntry, o *Object) bool {
+	if o == nil {
+		return false
+	}
+	fd := o.fn()
+	if fd == nil || fd.closure == nil || fd.bound || fd.closure.reg != nil || e == nil || e.keep == nil {
+		return false
+	}
+	fn := fd.closure.fn
+	return slices.Contains(e.keep.fns, fn) || e.key.Pointer == weak.Make(fn)
+}
+
+// jitCodeWantingAt is jitCodeWanting of the call at register pc rpc of c,
+// its frame's window at wb, before it is made: the callee in the window's
+// first register, the function a forward calls in its second's.
+func (r *Runtime) jitCodeWantingAt(e *jitRegEntry, c *regCode, wb, rpc int) bool {
+	if rpc < 0 || rpc >= len(c.rc.Code) {
+		return false
+	}
+	w := regAt(c.code, rpc)
+	at := wb + int(w.A())
+	switch jitRegCallOp(w.Op()) {
+	case bytecode.RCallW, bytecode.RCallMW:
+	case bytecode.RApplyArgs:
+		at = wb + int(w.B())
+	default:
+		return false
+	}
+	return at < len(r.stack) && r.stack[at].IsObject() && jitCodeWanting(e, r.stack[at].Object())
+}
+
+// jitTakePaused reports whether the exit just gone on from was a pause for
+// a template's register code (jitState's codePaused), which it takes.
+func (s *jitState) jitTakePaused() bool {
+	p := s.codePaused
+	s.codePaused = false
+	return p
+}
+
+// jitPauseLevel has the native call Go finishes in frame f, e's code's,
+// which jitRegUnwound counted as it left, counted as paused where the exit
+// was a pause for a template's register code (jitTakePaused): on in its
+// code as the call it was, as after a poll.
+func (r *Runtime) jitPauseLevel(f *frame, e *jitRegEntry) {
+	s := r.jit
+	if !s.jitTakePaused() {
+		return
+	}
+	if e.life != nil && e.life.nativeOut != 0 {
+		e.life.nativeOut--
+	}
+	s.regPaused, s.regGoOnRun = f, 1
+}
+
 // jitRegSameCode reports whether site, checked by its function's code,
 // calls cl's.
 func jitRegSameCode(site ssa.CallSite, cl *closure) bool {
-	return site.ByCode == uintptr(unsafe.Pointer(cl.fn)) && site.Env == uintptr(unsafe.Pointer(cl.env)) && site.Realm == uintptr(unsafe.Pointer(cl.realm))
+	return site.ByCode == jitCodeWord(cl.fn) && site.Env == uintptr(unsafe.Pointer(cl.env)) && site.Realm == uintptr(unsafe.Pointer(cl.realm))
 }
 
 // jitRegCallKind reports whether e, a call site's cache, holds a callee the
@@ -2429,11 +2516,12 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		// Nothing of the closure the call was learned from is the code's:
 		// neither it nor its object is read, and the keep holds neither --
 		// held, a function a run made had kept that run's state, through
-		// what it captured, for as long as the code lived. Its function,
-		// whose address the code compares, the code holds itself from its
-		// install (holdFns, which says why its environment and its realm
-		// need no hold).
-		site.ByCode, site.Env, site.Realm = uintptr(unsafe.Pointer(cl.fn)), uintptr(unsafe.Pointer(cl.env)), uintptr(unsafe.Pointer(cl.realm))
+		// what it captured, for as long as the code lived. Its register
+		// code, whose address the code compares, is its function's for good
+		// (jitCodeWord), which the code holds itself from its install
+		// (holdFns, which says why its environment and its realm need no
+		// hold).
+		site.ByCode, site.Env, site.Realm = jitCodeWord(cl.fn), uintptr(unsafe.Pointer(cl.env)), uintptr(unsafe.Pointer(cl.realm))
 		site.Callee, site.Closure = 0, 0
 		// One made in a construction captured its new.target
 		// (jitRegTargetFree refuses it by its object).
@@ -4532,6 +4620,7 @@ func (r *Runtime) jitRegFinishLevelAt(f *frame, l *jitRegLevel, c *abi.Context, 
 		if c.ExitKind == abi.ExitPoll {
 			s.regGoOnRun = 1
 		}
+		r.jitPauseLevel(f, l.e)
 		if !l.c.typed && r.jitInOn() {
 			// Its run a frame of a native loop of its own, as a run Go
 			// enters is (jitRegRunLoop).

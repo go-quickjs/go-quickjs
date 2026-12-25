@@ -5019,10 +5019,10 @@ func (c *a64Compiler) catchJump(k a64CatchStub) {
 	c.a.B(c.labels[k.to.ID])
 }
 
-// byCode is amd64's: the callee's function checked, its pointer word in C,
-// and the object, its closure and its captured bindings kept in the
-// context; the closure loaded once for the sites checked so in turn, in B,
-// its function in A. It uses A, B and C.
+// byCode is amd64's: the callee's register code checked, its pointer word in
+// C, and the object, its closure and its captured bindings kept in the
+// context; the closure loaded once for the sites checked so in turn, with
+// what templateCode loads. It uses every scratch register.
 func (c *a64Compiler) byCode(t *ssa.CallSite, again arm64.Label, more bool, next arm64.Label) (other arm64.Label) {
 	// A miss has the callee in C again, for the next site to check.
 	miss, done := c.a.NewLabel(), c.a.NewLabel()
@@ -5030,34 +5030,17 @@ func (c *a64Compiler) byCode(t *ssa.CallSite, again arm64.Label, more bool, next
 	c.objectData(a64B, a64C, a64C, c.enc.FuncData, a64GuardLabel(c, miss))
 	c.a.Load(a64B, a64B, c.enc.FuncClosure)
 	c.a.Cbz(a64B, miss, true)
-	c.a.Load(a64A, a64B, c.enc.ClosureFn)
+	c.templateCode()
 	if again != 0 {
 		c.a.Bind(again)
 	}
-	c.movImm(a64C, uint64(t.ByCode))
-	c.a.Cmp(a64A, a64C, true)
+	differs := miss
 	if more {
 		other = c.a.NewLabel()
-		c.a.BCond(arm64.NE, other)
-	} else {
-		c.a.BCond(arm64.NE, miss)
+		differs = other
 	}
-	// Its environment, its template's, and its realm.
-	for _, f := range [...]struct {
-		off  int32
-		code bool
-		want uintptr
-	}{{c.enc.CodeEnv, true, t.Env}, {c.enc.ClosureRealm, false, t.Realm}} {
-		from := a64B
-		if f.code {
-			c.a.Load(a64A, a64B, c.enc.ClosureCode)
-			from = a64A
-		}
-		c.a.Load(a64A, from, f.off)
-		c.movImm(a64C, uint64(f.want))
-		c.a.Cmp(a64A, a64C, true)
-		c.a.BCond(arm64.NE, miss)
-	}
+	c.sameCode(t, a64GuardLabel(c, differs), a64GuardLabel(c, miss))
+	c.a.BCond(arm64.NE, miss)
 	if t.MakersNewTarget {
 		// As amd64's: an arrow a construction made is Go's to call.
 		free := c.a.NewLabel()
@@ -5080,19 +5063,32 @@ func (c *a64Compiler) byCode(t *ssa.CallSite, again arm64.Label, more bool, next
 	return other
 }
 
-// codeIs is amd64's: p's closure compared with t's function, environment
-// and realm, to fail where one differs, the last compare's flags left. It
-// uses A, B and C.
+// codeIs is amd64's: p's closure compared with t's register code,
+// environment and realm, to fail where one differs, the last compare's flags
+// left. It uses every scratch register.
 func (c *a64Compiler) codeIs(p arm64.Reg, t *ssa.CallSite, fail a64Guard) {
 	c.objectData(a64B, p, a64C, c.enc.FuncData, fail)
 	c.a.Load(a64B, a64B, c.enc.FuncClosure)
 	c.a.CmpImm(a64B, 0, true)
 	fail.jump(arm64.EQ)
-	c.a.Load(a64A, a64B, c.enc.ClosureFn)
-	c.movImm(a64C, uint64(t.ByCode))
-	c.a.Cmp(a64A, a64C, true)
-	fail.jump(arm64.NE)
+	c.templateCode()
+	c.sameCode(t, fail, fail)
+}
+
+// templateCode is amd64's: the template of the closure in B in A, its
+// register code in D.
+func (c *a64Compiler) templateCode() {
 	c.a.Load(a64A, a64B, c.enc.ClosureCode)
+	c.a.Load(a64D, a64A, c.enc.CodeReg)
+}
+
+// sameCode is amd64's: what templateCode loaded, the template's environment
+// and the closure's realm compared with t's, to other where the register
+// code differs. It uses A and C.
+func (c *a64Compiler) sameCode(t *ssa.CallSite, other, fail a64Guard) {
+	c.movImm(a64C, uint64(t.ByCode))
+	c.a.Cmp(a64D, a64C, true)
+	other.jump(arm64.NE)
 	c.a.Load(a64A, a64A, c.enc.CodeEnv)
 	c.movImm(a64C, uint64(t.Env))
 	c.a.Cmp(a64A, a64C, true)

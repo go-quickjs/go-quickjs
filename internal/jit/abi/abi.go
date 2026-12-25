@@ -2453,6 +2453,9 @@ type Encoding struct {
 	// ValueSize is the bytes per slot; NumOffset and RefOffset locate the
 	// number and pointer words in a slot.
 	ValueSize, NumOffset, RefOffset int32
+	// CodeReg is where a script function's template (ClosureCode, below)
+	// holds the address of its register code, 0 until it has it.
+	CodeReg int32
 	// Number words: a word whose top 13 bits are not all set is a number.
 	// These are the words for the primitives that are not numbers.
 	Undefined, Null, True, False, Uninitialized uint64
@@ -2712,10 +2715,12 @@ type Encoding struct {
 	// FuncData: the pointer at FuncClosure, in the data, is its closure,
 	// whose function's address is at ClosureFn, its captured bindings'
 	// first cell at ClosureUpvalues and its realm at ClosureRealm; its
-	// shared template at ClosureCode holds its environment at CodeEnv --
-	// what a native call that checks the function, not the object
-	// (ssa.CallSite's ByCode), reads. The byte at FuncBound in the data is
-	// not 0 for a function Function.prototype.bind made.
+	// shared template at ClosureCode holds its environment at CodeEnv and
+	// the address of its register code at CodeReg (above) -- what a native
+	// call that checks the function, not the object (ssa.CallSite's
+	// ByCode), reads.
+	// The byte at FuncBound in the data is not 0 for a function
+	// Function.prototype.bind made.
 	FuncBound                                                      uint16
 	FuncData                                                       uint64
 	FuncClosure, ClosureFn, ClosureUpvalues, ClosureRealm, CodeEnv int32
