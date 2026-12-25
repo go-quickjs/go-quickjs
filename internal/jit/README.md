@@ -4065,10 +4065,11 @@ realm (`jitRegSameTemplate`): a callback made anew at each call of its maker,
 a kept program's functions made again at each run. From then on it is
 learned and checked by its code, as V8's call feedback goes from the
 closure to its feedback cell. Code checked so keeps nothing of the closure
-it was learned from -- neither the object nor the closure is read, and the
-keep holds neither -- so that code compiled in one run of a kept program
-does not keep that run's state, which its functions' captured bindings
-hold, for as long as the code lives; the learning holds its targets weakly
+it was learned from but its function, which it compares callees' with ("What
+code holds") -- neither the object nor the closure is read, and the keep
+holds neither -- so that code compiled in one run of a kept program does
+not keep that run's state, which its functions' captured bindings hold, for
+as long as the code lives; the learning holds its targets weakly
 (`jitInline`, `jitTarget`), as V8's feedback does, and lets go of one that
 died -- but for what the JIT learns must not depend on when the collector
 runs: a call keeps, for each function it met, a closure of the template
@@ -8052,11 +8053,56 @@ told under the tier-up above (`jitRegLongWarming`, `jitRegCalledOften`);
 otherwise it warms up as any function does, so that long functions run
 once a frame, as Mandreel's are, do not take the budget.
 
+**What code holds.** An address in code -- a constant of its instructions, a
+word of its descriptions of exits and calls -- is no reference to the
+collector. Every object code compares a value with by address, or reads or
+writes through one, is held for it, strongly, for as long as the code may be
+entered, returned to or left through an exit: were it collected, its address
+could be a new object's, which the comparison would take for it. Code made
+invalid runs on where a run is in it, and compares again; so what it holds
+goes when it is closed (`regCloseUnused`), not when it is invalidated. A new
+kind of site that names an address adds what holds it here:
+
+- its keep (`jitFeedback`, the entry's `keep`): the shapes (`shapes`); the
+  objects guards and calls compare with or read, prototypes and callees
+  (`holders`); the cells of bindings and of prototype chains' validity
+  (`cells`, `chainCells`); the links it calls through (`links`), and the
+  functions of those links (`fns`), which a call or a generator's step known
+  by its code compares (`ssa.CallSite`'s `ByCode`, `ssa.GenStep`'s `Fn`): a
+  link names its function weakly; the closures of the callees it inlined, or
+  makes in an exit's frames, or called before they had code (`inlined`,
+  `made`, `linked`); its pools; typed code's function tables;
+- the code itself (`jit.SSACode`): its exits' and calls' descriptions and the
+  constant global bindings it reads;
+- its realm's intrinsics, and its runtime's cells and strings, which a run of
+  the code has; a private member's key, which the runtime's atoms hold; the
+  heap of typed code, which its register code holds.
+
+Three addresses are compared and not held. The code's own function: the frame
+that runs the code holds it, and held by its own code, a recursive function
+would live for as long as the cache keeps the code. A callee's environment
+and realm, compared with its function's: code runs in the one realm it was
+compiled for (`jitKey`), and a function has one environment for good, its
+module's -- a module's body is compiled for the one module, an eval's at each
+eval, and a script's has none -- so that the function held answers for both;
+held, they would keep a dropped realm. And what Go learned of a call's
+callees (`abi.GoCallState`'s `JITInSeen`), where a match with another only
+has Go make the call without learning.
+
+A function is held for a call at the code's install (`holdFns`), from the
+link's key, whose weak pointer was made as the compile asked about the
+function (`regLinkOf`): one collected since, in a background compile, has the
+code refused, whatever is at its address by then. It keeps its register code,
+its constants and the functions inside it, and no object of a realm; the
+aging of functions' ASTs, which goes by their compile (`regcomp.ASTGroup`),
+does not ask who holds them. Two functions whose codes call each other hold
+each other until one's code is let go of, unused or for room.
+
 **Parking** (`jitRegPark`, `jitRegUnpark`, internal/vm/jit_idle.go). Code
 holds strongly what it reads by address -- its calls' targets, the
-prototypes and shapes its checks compare, the closures it inlined, the
-cells and pools it reads, and its own function and closure -- and so does
-what its function learned (`jitLearned`): held so, code compiled while a
+prototypes and shapes its checks compare, the functions and closures it
+calls and inlined, the cells and pools it reads ("What code holds") -- and
+so does what its function learned (`jitLearned`): held so, code compiled while a
 program ran kept that program's objects alive as long as the code lived,
 and the cache, which holds code by its function's key, kept the code
 whether or not anything else reached the function. A library function's

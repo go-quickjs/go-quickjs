@@ -2416,9 +2416,10 @@ func (q *jitCallCtx) callSite(pc int, o *Object, cl *closure, rc *regCode, argc 
 		// Nothing of the closure the call was learned from is the code's:
 		// neither it nor its object is read, and the keep holds neither --
 		// held, a function a run made had kept that run's state, through
-		// what it captured, for as long as the code lived. Its template,
-		// its environment (closureCode's env, the template's) and its
-		// realm the program keeps.
+		// what it captured, for as long as the code lived. Its function,
+		// whose address the code compares, the code holds itself from its
+		// install (holdFns, which says why its environment and its realm
+		// need no hold).
 		site.ByCode, site.Env, site.Realm = uintptr(unsafe.Pointer(cl.fn)), uintptr(unsafe.Pointer(cl.env)), uintptr(unsafe.Pointer(cl.realm))
 		site.Callee, site.Closure = 0, 0
 		// One made in a construction captured its new.target

@@ -84,13 +84,15 @@ func (d *jitDeps) add(e *jitRegEntry, cl *closure) {
 // that broke while the code was compiled makes the code invalid at its
 // install (jitRegCached), as V8's CompilationDependencies::Commit refuses
 // the code. A test's dependency (jitTestConfig's deps) is the code's too.
+// From here on the code holds the functions it calls (holdFns); one that
+// died while it was compiled makes it invalid as well.
 func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 	if h := r.jitTest.deps; h != nil {
 		if d := h(cl); d != nil {
 			e.deps = append(e.deps, d)
 		}
 	}
-	ok := true
+	ok := e.keep.holdFns(e.key)
 	direct, loaded := e.code.InsideCases()
 	r.jit.insideDirect += uint64(direct)
 	r.jit.insideLoaded += uint64(loaded)
@@ -152,6 +154,46 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 		d.add(e, cl)
 	}
 	return ok
+}
+
+// holdFns has fb, the keep of code being installed for the function whose
+// key is own, hold the functions of its links (fns), and reports whether
+// each lives. The code compares a callee's function with the address of the
+// one it calls or resumes by its code (ssa.CallSite's ByCode, ssa.GenStep's
+// Fn), and goes on into that one's link: were the function collected while
+// the code may run, the address could be that of a function made since,
+// which the link's code is not. Nothing else holds it for the code: a link
+// names it weakly, and what a compile learned of its callees is the learning
+// function's, let go of when that goes unused (regForget). One collected
+// between the compile's questions and the install has the code refused: the
+// links' keys, made while the functions were asked about (regLinkOf), say
+// so whatever is at the address now.
+//
+// The code's own function is left out, not forgotten: the frame that runs
+// the code holds it, and held by its own code, a recursive function would
+// outlive its closures for as long as the cache keeps the code. Nor are the
+// environment and the realm held that such a comparison reads too
+// (jitRegSameClosureCode), which would keep a dropped realm: code runs in
+// the one realm it was compiled for (jitKey), and a function has one
+// environment for good, that of the module, the script or the eval it was
+// compiled in (prepareIn), so that the function held answers for it. What a
+// function holds is code and constants, no object of any realm's.
+func (fb *jitFeedback) holdFns(own jitKey) bool {
+	if fb == nil || len(fb.links) == 0 {
+		return true
+	}
+	fb.fns = make([]*bytecode.Function, 0, len(fb.links))
+	for _, l := range fb.links {
+		if l.key.Pointer == own.Pointer {
+			continue
+		}
+		fn := l.key.Value()
+		if fn == nil {
+			return false
+		}
+		fb.fns = append(fb.fns, fn)
+	}
+	return true
 }
 
 // jitDepsBreak breaks d: every code listed on it invalidated, and its

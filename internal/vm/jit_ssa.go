@@ -2174,6 +2174,11 @@ type jitFeedback struct {
 	// or the scratch's release; nil otherwise, and for a callee's, which
 	// reaches it through its root (jitRegFeedback's scratch).
 	scratch *jitCompileScratch
+	// fns are the functions of links, which the code compares callees'
+	// functions with where it knows them by their code (ssa.CallSite's
+	// ByCode, ssa.GenStep's Fn), held from its install until it is closed
+	// (holdFns).
+	fns []*bytecode.Function
 }
 
 // mathIntrinsic is the intrinsic a call of o, of n arguments, a plain
