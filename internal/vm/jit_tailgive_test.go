@@ -733,7 +733,8 @@ function runW(k) { var s = 0; for (var j = 0; j < k; j++) s = (s + deepW(40, j &
 // still, toward its next compile and its own judgment (ssaStats' work).
 func TestJITTailGiveJudgedByItsEntry(t *testing.T) {
 	t.Parallel()
-	life := func(r *Runtime, name string) *jitEntry {
+	life := func(t *testing.T, r *Runtime, name string) *jitEntry {
+		t.Helper()
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
 		e := fn.Object().fn().closure.closureCode.jitReg
 		if e == nil || e.code == nil || e.life == nil {
@@ -752,7 +753,7 @@ func TestJITTailGiveJudgedByItsEntry(t *testing.T) {
 		if given == 0 {
 			t.Fatal("no frame given natively: the test makes no call it is about")
 		}
-		w, k := life(rts[0], "wrap"), life(rts[0], "work")
+		w, k := life(t, rts[0], "wrap"), life(t, rts[0], "work")
 		if w.slowJudged != 0 {
 			t.Errorf("wrap judged slow %d times; want never: its stretches' work %d over %d entries", w.slowJudged, w.judgedWork(), w.ssaStats.entries)
 		}

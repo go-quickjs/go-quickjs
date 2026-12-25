@@ -406,6 +406,112 @@ func TestTestsRunInParallelOrSaySerial(t *testing.T) {
 	}
 }
 
+// TestParallelSubtestsKeepToTheirOwnT fails for a parallel subtest that
+// uses the test it is a subtest of, itself or through a function that test
+// made in a variable. Such a runtime is counted and closed as the outer
+// test's, which every one of its subtests shares, and a Fatal there ends the
+// subtest's goroutine as though it had run off its end. The function takes
+// the subtest's t as a parameter instead.
+func TestParallelSubtestsKeepToTheirOwnT(t *testing.T) {
+	t.Parallel()
+	found, err := parser.ParseFile(token.NewFileSet(), "planted.go", `package p
+		func TestA(t *testing.T) {
+			mk := func() { t.Fatal() }
+			own := func(t *testing.T) { in := func() { t.Fatal() }; in() }
+			t.Run("a", func(t *testing.T) { t.Parallel(); mk(); own(t) })
+			t.Run("b", func(_ *testing.T) { heavy.Parallel(); t.Log() })
+			t.Run("c", func(t *testing.T) { mk() })
+		}`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(outerTestUses(found)); n != 2 {
+		t.Fatalf("%d uses of an outer test found in the planted file, want 2", n)
+	}
+	err = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); path != "." && (strings.HasPrefix(name, ".") || name == "testdata" || strings.HasPrefix(name, "zz")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return nil // a newer Go's file; that Go's run checks it
+		}
+		for _, u := range outerTestUses(f) {
+			t.Errorf("%s: a parallel subtest uses the test it is a subtest of (%s): give it, or the function it calls, the subtest's own t", fset.Position(u.at), fset.Position(u.use))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// outerTestUse is a use of an outer test's t: where the subtest makes it, or
+// calls the function that does, and the use itself.
+type outerTestUse struct{ at, use token.Pos }
+
+// outerTestUses are the uses the parallel subtests of file f, given in
+// place, make of a test's t that is not theirs, directly or through the
+// functions the test gave a variable.
+func outerTestUses(f *ast.File) []outerTestUse {
+	made := map[*ast.Object]*ast.FuncLit{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok && len(a.Lhs) == len(a.Rhs) {
+			for i, l := range a.Lhs {
+				if id, ok := l.(*ast.Ident); ok && id.Obj != nil {
+					if lit, ok := a.Rhs[i].(*ast.FuncLit); ok {
+						made[id.Obj] = lit
+					}
+				}
+			}
+		}
+		return true
+	})
+	within := func(p token.Pos, n ast.Node) bool { return n.Pos() <= p && p < n.End() }
+	var uses []outerTestUse
+	ast.Inspect(f, func(n ast.Node) bool {
+		sub := subtestFunc(n)
+		if sub == nil || !callsParallel(sub.Body, nil) {
+			return true
+		}
+		seen := map[*ast.Object]bool{}
+		var walk func(lit *ast.FuncLit, at token.Pos)
+		walk = func(lit *ast.FuncLit, at token.Pos) {
+			ast.Inspect(lit.Body, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok || id.Obj == nil {
+					return true
+				}
+				p := at
+				if !p.IsValid() {
+					p = id.Pos()
+				}
+				if fl, ok := id.Obj.Decl.(*ast.Field); ok && isTestingT(fl.Type) && !within(fl.Pos(), lit) {
+					uses = append(uses, outerTestUse{p, id.Pos()})
+				}
+				if l := made[id.Obj]; l != nil && !within(l.Pos(), lit) && !seen[id.Obj] {
+					seen[id.Obj] = true
+					walk(l, p)
+				}
+				return true
+			})
+		}
+		walk(sub, token.NoPos)
+		return true
+	})
+	return uses
+}
+
 // collectionForcers are the functions of a directory's test files, its
 // tests' helpers, that force a collection when called or that make a
 // function that does -- a host function a test's script calls, as

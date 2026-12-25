@@ -64,7 +64,7 @@ func TestJITRehomeKeepsEntryCopies(t *testing.T) {
 	jitTestSwitch(t, func(jc *jitTestConfig) {
 		jc.noInline = func(fn *bytecode.Function) bool { return fn.Name == "g" }
 	})
-	mk := func(jit bool) *Runtime {
+	mk := func(t *testing.T, jit bool) *Runtime {
 		r := newTestRuntime(t, Config{JIT: jit})
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		if jit {
@@ -92,7 +92,7 @@ func TestJITRehomeKeepsEntryCopies(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			r, want := mk(true), mk(false)
+			r, want := mk(t, true), mk(t, false)
 			for i := range 30 {
 				src, w := c.name+"(5, objs, 1000, false)", c.plain
 				if i == 29 {
