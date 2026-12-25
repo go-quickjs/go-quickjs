@@ -3361,6 +3361,11 @@ type jitGoPending struct {
 	// of the function is due (jitRegCompileDueNow), not for anything the
 	// call or its answer needs (jitDrive's due).
 	due bool
+	// rest marks a comparison or an operator still to be made
+	// (jitCompareLeft): its word in next, its operands in v and old, the
+	// one whose conversion goes on in oldReg (jitCmpApply's after), and,
+	// with inline, pc the innermost inlined callee's.
+	rest bool
 }
 
 // jitLazyAnswer is how a native call that returned to its lazy prefix was

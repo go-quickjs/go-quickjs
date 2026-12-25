@@ -200,7 +200,7 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 	// and writes its answer in the run's context, which holds the top
 	// level's words as it left; what reads the level takes its view
 	// itself -- a call that makes frames, a comparison's valueOf
-	// (jitGoCall, jitCompareResumed), the take of the levels the
+	// (jitGoCall, jitCompareFramed), the take of the levels the
 	// handlers' bridge entered (jitStubRare).
 	r.jit.goStub++
 	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0 || ctx.C2Turn != 0
@@ -1029,7 +1029,9 @@ type jitCmpCache struct {
 }
 
 // jitCmpResume is a comparison the routine began, which Go goes on with:
-// operand i's method (way) answered v (jitState's cmpResume).
+// operand i's method (way) answered v (jitState's cmpResume), or, i -1,
+// none did: from the operands as GoArgs has them, any the routine
+// converted a number there.
 type jitCmpResume struct {
 	set    bool
 	i, way int
@@ -1049,6 +1051,16 @@ func jitCmpStaged(ctx *abi.Context, v Value) jitCmpResume {
 		return jitCmpResume{}
 	}
 	return jitCmpResume{set: true, i: int(stage - 1), way: int(in.InCmpWay), v: v}
+}
+
+// jitCmpTaken is what Go, making a comparison or an operator on the level's
+// frame, goes on with, taken from cmpResume: not set where no operand's
+// method answered.
+func (s *jitState) jitCmpTaken() jitCmpResume {
+	p := s.cmpResume
+	s.cmpResume = jitCmpResume{}
+	p.set = p.set && p.i >= 0
+	return p
 }
 
 // jitCompareRestGo is where the routine (jitCompare) leaves a comparison
@@ -1080,13 +1092,7 @@ func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	p := jitCmpStaged(ctx, *jitGoKept(ctx))
 	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), p)
 	ok := after < 0 && r.jitGoStagedPlain(ctx, a, b)
-	switch {
-	case ok:
-	case p.set:
-		ok = r.jitCompareResumed(ctx, p)
-	default:
-		ok = r.jitGoCall(ctx)
-	}
+	ok = ok || r.jitCompareFramed(ctx, st, p)
 	if ok && (e == nil || e.invalid) {
 		s.inLeft = append(s.inLeft, jitLeftAt(in, st, stack, call, true))
 		back += uintptr(int64(st.Fail))
@@ -1094,56 +1100,93 @@ func jitCompareRestGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintp
 	return jitStubDoneViews(ctx, st, back, made, ok)
 }
 
-// jitCompareResumed goes on with the comparison or operator ctx's call makes whose
-// operand's method answered (p): on the level's frame, as Go makes any
-// comparison (jitGoCall, jitRegCompareMade), or, where it finds none, on
-// none, a throw finished at the call's exit (regPending): the method, called
-// once, is not called again.
-func (r *Runtime) jitCompareResumed(ctx *abi.Context, p jitCmpResume) bool {
-	if w := r.jitTopView(ctx); w != ctx {
+// jitNoFrameTest, which the package's tests set and nothing else does, says
+// that Go is to find no frame of the calling level's for the comparison or
+// the operator the routine left to it (jitCompareFramed, jitInEnd).
+var jitNoFrameTest func(r *Runtime) bool
+
+// jitCmpUntakenTest, which the package's tests set and nothing else does, is
+// told of a comparison or an operator a call of Go answered for without
+// taking what the routine left of it (jitCompareFramed).
+var jitCmpUntakenTest func(r *Runtime)
+
+// jitCompareFramed makes what the routine left of the comparison or the
+// operator ctx's call, st, is -- with an operand's method's answer in hand
+// (p), or none -- on the level's frame, as Go makes any call (jitGoCall),
+// and reports whether it did. Where Go finds no frame of the level's --
+// its frame record not found, an inlined callee's call whose state names
+// no such callee -- it runs nothing: the level leaves at the call's exit,
+// which writes the frame, and the rest is made there (jitCompareLeft).
+func (r *Runtime) jitCompareFramed(ctx *abi.Context, st *abi.GoCallState, p jitCmpResume) bool {
+	if !p.set {
+		p = jitCmpResume{set: true, i: -1}
+	} else if w := r.jitTopView(ctx); w != ctx {
 		// The level's view, which the comparison's frame and its throw
 		// read, made here for a routine's call (jitStubCall), and ended
 		// here, its words the run's again (jitViewBack).
-		ok := r.jitCompareResumed(w, p)
+		ok := r.jitCompareFramed(w, st, p)
 		jitViewBack(w)
 		return ok
 	}
 	s := r.jit
 	s.cmpResume = p
-	if r.jitGoCall(ctx) {
+	ok := (jitNoFrameTest == nil || !jitNoFrameTest(r)) && r.jitGoCall(ctx)
+	// What makes it takes p (jitCmpTaken) before any script runs, so that p
+	// still there is one nothing made. It is none's past here, whatever the
+	// call answered: a comparison this one runs under looks there too.
+	left := s.cmpResume.set
+	s.cmpResume = jitCmpResume{}
+	if ok {
+		if left && jitCmpUntakenTest != nil {
+			jitCmpUntakenTest(r)
+		}
 		return true
 	}
-	if !s.cmpResume.set {
-		return false
+	if left {
+		w := r.jitTopView(ctx)
+		s.regPending = r.jitCompareLeft(w, st, p)
+		if w != ctx {
+			jitViewBack(w)
+		}
 	}
-	s.cmpResume = jitCmpResume{}
-	if idx := int(jitLevelOf(ctx).Index()); jitGoInline(ctx) {
-		// Past the call at its exit (jitInlineOperatedDone, of no code).
-		none := jitRegRun{}
-		return r.jitInlineOperatedDone(ctx, idx, &none, r.jitOperateInlined(ctx, idx, none, p, nil))
-	}
+	return false
+}
+
+// jitCompareLeft is what the exit of the call st, a comparison's or an
+// operator's of the level in ctx, finishes it with where Go found no frame
+// to make it on: the operands as far as they are converted, with the
+// operand whose conversion goes on (jitCmpApply), and the call's word --
+// no conversion the routine made is made again. The exit makes the rest,
+// once the frame is written or, for a call from an inlined callee, that
+// callee's is made (jitCompareRest).
+func (r *Runtime) jitCompareLeft(ctx *abi.Context, st *abi.GoCallState, p jitCmpResume) jitGoPending {
+	r.jit.wholeLeft++
 	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), p)
-	rpc, op := int(ctx.ExitPC), ir.Operator(ctx.GoOp>>abi.GoOpIndexShift)
-	var res Value
-	var err error
-	if jitGoOperates(ctx.GoOp) {
-		res, err = r.jitOperate(jitOperateSite{}, ctx.GoOp, a, b, after)
+	left := jitGoPending{set: true, pc: int(st.PC), ctx: int(jitLevelOf(ctx).Index()), whole: true, rest: true,
+		next: int(st.Op), v: a, old: b, oldReg: after}
+	if st.Inline != 0 {
+		left.pc, left.inline = int(st.InlinePC), true
+	}
+	return left
+}
+
+// jitCompareRest makes the rest of the comparison or the operator p left
+// (jitCompareLeft), at register pc rpc of c, whose frame is the top one,
+// and returns how the instruction ends: past it, or thrown, to the frame's
+// handlers. Its site is marked for no operand: what came to it is not
+// known any more, but what an object converted to is no operand of it.
+func (r *Runtime) jitCompareRest(c *regCode, rpc int, p jitGoPending) jitGoPending {
+	w, word := regAt(c.code, rpc), uint64(p.next)
+	var end jitGoPending
+	if jitGoOperates(word) {
+		v, err := r.jitOperate(jitOperateSite{c: c, rpc: rpc}, word, p.v, p.old, p.oldReg)
+		end = r.jitOperatorPending(w, rpc, p.ctx, v, err)
 	} else {
-		var is bool
-		is, err = r.jitCompareOps(jitCompareOp(op), a, b, after)
-		res = Bool(is)
+		res, err := r.jitCompareOps(jitCompareOp(ir.Operator(word>>abi.GoOpIndexShift)), p.v, p.old, p.oldReg)
+		end = jitComparePending(w, rpc, p.ctx, res, err)
 	}
-	if err != nil {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: int(jitLevelOf(ctx).Index()), whole: true, next: rpc + 1, err: err, reg: -1}
-		s.wholeLeft++
-		return false
-	}
-	if cl := r.jitCtxClosure(ctx); cl != nil && res.IsBigInt() && jitPostBig(regAt(cl.reg.code, rpc), res) {
-		s.regPending = r.jitOperatorPending(regAt(cl.reg.code, rpc), rpc, int(jitLevelOf(ctx).Index()), res, nil)
-		return false
-	}
-	*jitGoKept(ctx) = res
-	return true
+	end.whole = end.err == nil
+	return end
 }
 
 // jitCmpApply is a comparison's operands a and b once p, its operand p.i's
@@ -1152,7 +1195,7 @@ func (r *Runtime) jitCompareResumed(ctx *abi.Context, p jitCmpResume) bool {
 // (after, -1 for none; jitCmpConverted).
 func jitCmpApply(a, b Value, p jitCmpResume) (_, _ Value, after int) {
 	switch {
-	case !p.set:
+	case !p.set || p.i < 0:
 	case p.v.IsObject():
 		return a, b, p.i | p.way<<1
 	case p.i == 0:

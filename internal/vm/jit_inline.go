@@ -103,9 +103,10 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 	}
 	n := len(levels)
 	called := levels[n-1].kind == abi.ExitCalled
-	if levels[n-1].kind == abi.ExitHost && answer.set && answer.inline && answer.ctx == idx && answer.pc == at {
+	if levels[n-1].kind == abi.ExitHost && answer.set && answer.inline && answer.ctx == idx && (answer.pc == at || answer.rest && answer.pc == levels[n-1].pc) {
 		// Left after a call Go made for it, which answered
-		// (jitRegGoCallInlined): on with that, not the call made again.
+		// (jitRegGoCallInlined): on with that, not the call made again;
+		// or with what is left of an operator's (jitCompareLeft).
 		called = true
 	}
 	if idx+n == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && levels[n-1].kind == abi.ExitHost {
@@ -251,6 +252,9 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		x, f := &levels[k], frames[k]
 		if k == n-1 && called {
 			// Left at a native call it made: on with its callee's answer.
+			if answer.rest {
+				answer = r.jitCompareRest(x.cl.reg, x.pc, answer)
+			}
 			v, err = r.jitPendingAnswer(f, x.cl.reg, x.wb, x.pc, answer)
 		}
 		if k == n-1 && !called {
@@ -890,6 +894,13 @@ func jitGoFrameCall(ctx *abi.Context) bool {
 	default:
 		return false
 	}
+	return jitStateInlined(ctx, st)
+}
+
+// jitStateInlined reports whether the state of the call ctx's code makes
+// describes frames of inlined callees, the innermost the one st says the
+// call is from.
+func jitStateInlined(ctx *abi.Context, st *abi.GoCallState) bool {
 	ins, _ := jit.CallInlines(ctx)
 	if len(ins) == 0 {
 		return false

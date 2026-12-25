@@ -1465,6 +1465,12 @@ that answer, which Go goes on from in place of that operand's conversion
 (`jitCmpApply`) -- no method is ever called twice. The answer made, Go asks
 whether the level's code is still valid, which a conversion may have broken;
 the level goes on in it, or leaves it at the call's refusal with the answer.
+What is left runs on the calling frame, which its throw and its calls read.
+Where Go finds no such frame -- the level's record not found, or an inlined
+callee's call whose state names no callee -- it runs nothing: the level leaves
+at the call's exit, given the operands as converted so far and the conversion
+still to go on (`jitCompareLeft`), and the exit, which writes the frame, makes
+the rest on it (`jitCompareRest`).
 Go fills the caches at the comparisons and operators it makes
 (`jitCmpLearn`).
 `JITCompareCounts` counts what the builtin made, its calls, and what Go

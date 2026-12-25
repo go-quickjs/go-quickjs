@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -142,8 +144,9 @@ func conversionCases(level string, two bool) []conversionCase {
 // many conversions ran, and what it makes after -- and whether a level left
 // its code as it was made: at its call's refusal, or with an answer pending.
 // With handled, each conversion's function is the handlers' to run, as one is
-// till its own code is made: the operator's routine calls it.
-func conversionAnswers(t *testing.T, r *Runtime, setup, read string, cases []conversionCase, handled bool) (answers []string, left []bool) {
+// till its own code is made: the operator's routine calls it. turned, if
+// set, is called between the warming up and the turns that break the code.
+func conversionAnswers(t *testing.T, r *Runtime, setup, read string, cases []conversionCase, handled bool, turned func()) (answers []string, left []bool) {
 	t.Helper()
 	var src strings.Builder
 	src.WriteString("var conversions = [], firsts = [], seconds = [], answers = [];")
@@ -181,12 +184,31 @@ func conversionAnswers(t *testing.T, r *Runtime, setup, read string, cases []con
 		}
 		return 0
 	}
+	if turned != nil {
+		turned()
+	}
 	for i := range cases {
 		was := count()
 		run(fmt.Sprintf("seconds[%d]()", i))
 		left = append(left, count() != was)
 	}
 	return strings.Split(run("answers.join('|')").String().Go(), "|"), left
+}
+
+// jitNoFrames has whether Go is to find no frame of the calling level's for
+// a comparison or an operator left to it, asked at each, by the runtime.
+var jitNoFrames sync.Map
+
+// What makes a comparison or an operator left to Go takes what the routine
+// left of it: the package's tests panic where it does not.
+func init() {
+	jitNoFrameTest = func(r *Runtime) bool {
+		f, ok := jitNoFrames.Load(r)
+		return ok && f.(func() bool)()
+	}
+	jitCmpUntakenTest = func(r *Runtime) {
+		panic("vm: a comparison or an operator answered for with what its routine left of it not taken")
+	}
 }
 
 // An operand's conversion that breaks what the calling code depends on has
@@ -201,7 +223,8 @@ func conversionAnswers(t *testing.T, r *Runtime, setup, read string, cases []con
 // them breaking the code; in the run's own level, a native callee's, one
 // below others, and from an inlined callee; in both tiers and the optimizing
 // one alone; the collector idle and marking; compiled on the spot and in the
-// background; the conversions the handlers' to run and with code of their own.
+// background; the conversions the handlers' to run and with code of their
+// own; and where Go finds no frame of the level's to make the rest on.
 //
 // Where the conversions are the handlers' and the code depends on what they
 // break, a level is seen to leave its code in every program that throws
@@ -214,7 +237,13 @@ func TestJITConversionsBreakCode(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	for _, mode := range []string{"", "marking", "background", "own code"} {
+	var frameless atomic.Uint64
+	t.Cleanup(func() {
+		if frameless.Load() == 0 {
+			t.Error("nothing made with no frame")
+		}
+	})
+	for _, mode := range []string{"", "marking", "background", "own code", "no frame"} {
 		for _, br := range conversionBreaks {
 			for li, level := range conversionLevels {
 				t.Run(strings.TrimPrefix(fmt.Sprintf("%s/%s/%s", mode, br.name, level.name), "/"), func(t *testing.T) {
@@ -253,7 +282,12 @@ func TestJITConversionsBreakCode(t *testing.T) {
 								r.SetJITWarmUp(8, 8)
 								r.SetJITBackground(mode == "background")
 							}
-							got, left := conversionAnswers(t, r, br.setup, br.read, group, mode == "" || mode == "marking")
+							var turned func()
+							if mode == "no frame" {
+								turned = func() { jitNoFrames.Store(r, func() bool { frameless.Add(1); return true }) }
+							}
+							got, left := conversionAnswers(t, r, br.setup, br.read, group, mode != "background" && mode != "own code", turned)
+							jitNoFrames.Delete(r)
 							if i == 0 {
 								want = got
 							}

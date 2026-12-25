@@ -814,7 +814,7 @@ var jitViewLeftTest func(r *Runtime, run *abi.Context)
 
 // jitViewBackRun ends a view of run's levels that stands as a call of Go
 // native code made with none ends (jitStubCall, jitHostCall): what makes one
-// for the call ends it itself (jitGoCall, jitCompareResumed), so that one
+// for the call ends it itself (jitGoCall, jitCompareFramed), so that one
 // that stands is what the call ran left. The call was made in the run's
 // context, where its status and its answers are: only the level's window
 // and operands' first go back there, not the view's copies of the call's

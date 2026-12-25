@@ -91,8 +91,7 @@ func (r *Runtime) jitRegOperatorMade(ctx *abi.Context, idx int, run jitRegRun, r
 	a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
 	op := ir.Operator(ctx.GoOp >> abi.GoOpIndexShift)
 	at, after := jitOperateSite{run.c, rpc, a, b}, -1
-	if p := s.cmpResume; p.set {
-		s.cmpResume = jitCmpResume{}
+	if p := s.jitCmpTaken(); p.set {
 		a, b, after = jitCmpApply(a, b, p)
 	} else if a.IsObject() || b.IsObject() {
 		r.jitCmpLearn(ctx, idx, &run, jitOperatorOps[op], a, b)
@@ -283,7 +282,6 @@ type jitInlineOperated struct {
 // call: the site the innermost's. Where an operand's method the routine
 // called has answered (p), or thrown err, it goes on with that
 // (jitCmpApply); else it learns first what the routine needs (jitCmpLearn).
-// A run of no frame shows none.
 func (r *Runtime) jitOperateInlined(ctx *abi.Context, idx int, run jitRegRun, p jitCmpResume, err error) jitInlineOperated {
 	s := r.jit
 	st := jitGoCallStateOf(ctx)
@@ -303,11 +301,8 @@ func (r *Runtime) jitOperateInlined(ctx *abi.Context, idx int, run jitRegRun, p 
 	a, b, after := jitCmpApply(a, b, p)
 	s.goCalls++
 	r.noteRegGoCall(x.w, true, Value{})
-	var shown []*frame
-	if run.f != nil {
-		run.f.pc = uint32(at) + 1
-		shown = r.jitRegCallFrames(idx, run.c, nil)
-	}
+	run.f.pc = uint32(at) + 1
+	shown := r.jitRegCallFrames(idx, run.c, nil)
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	if x.operate {
 		x.v, x.err = r.jitOperate(site, st.Op, a, b, after)
@@ -319,7 +314,7 @@ func (r *Runtime) jitOperateInlined(ctx *abi.Context, idx int, run jitRegRun, p 
 	}
 	r.jitRegPopShown(shown, len(shown))
 	s.ssaCtx = last
-	if s.ssaSharedGen != shared && run.f != nil {
+	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, run.f)
 	}
 	return x
@@ -371,7 +366,5 @@ func (x *jitInlineOperated) pending(r *Runtime, idx int) jitGoPending {
 // routine and left after an operand's valueOf (jitState's cmpResume), gone
 // on with.
 func (r *Runtime) jitRegOperatedInlined(ctx *abi.Context, idx int, run jitRegRun) bool {
-	p := r.jit.cmpResume
-	r.jit.cmpResume = jitCmpResume{}
-	return r.jitInlineOperatedDone(ctx, idx, &run, r.jitOperateInlined(ctx, idx, run, p, nil))
+	return r.jitInlineOperatedDone(ctx, idx, &run, r.jitOperateInlined(ctx, idx, run, r.jit.jitCmpTaken(), nil))
 }

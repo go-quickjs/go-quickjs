@@ -677,14 +677,20 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	var cmp *jitInCompare
 	var icmp *jitInlineOperated
 	var crun *jitRegRun
-	if staged.set {
+	// left is what the call's exit finishes it with where the level has no
+	// frame for the rest of it to run on.
+	var left jitGoPending
+	if staged.set && err == nil && !r.jitInFramed(lv, idx == root || nest.f != nil, inline) {
+		left = r.jitCompareLeft(lv, jitGoCallStateOf(lv), staged)
+	} else if staged.set {
 		// Keep the run across the comparison, which can call script.
 		// Ordinary returns need neither this copy nor the result.
 		saved := *run
 		crun = &saved
 		if idx != root && nest.f == nil {
-			// The level's frame not made (jitRegNestedBegin): the
-			// comparison made on none, of the code its context names.
+			// The level's frame not made (jitRegNestedBegin), of the code
+			// its context names: an operand's method threw, and nothing
+			// more runs.
 			saved = jitRegRun{c: r.jitCtxClosure(lv).reg, e: e}
 		}
 		if inline {
@@ -714,6 +720,8 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	rpc := int(lv.ExitPC)
 	ok := false
 	switch {
+	case left.set:
+		js.regPending = left
 	case icmp != nil:
 		ok = r.jitInlineOperatedDone(lv, idx, crun, *icmp)
 	case staged.set:
@@ -765,6 +773,17 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	lc.LevelAt, lc.Ins().LevelArg = resume, uintptr(unsafe.Pointer(ctx))
 	n.enterAt = jitLevelEnterAddr()
 	return Undefined, false
+}
+
+// jitInFramed reports whether Go has the frame a comparison or an operator
+// of lv's level is gone on with on (jitInEnd): the level's own, framed, and,
+// for a call from a callee its code inlined, that callee's, which the
+// call's state names.
+func (r *Runtime) jitInFramed(lv *abi.Context, framed, inline bool) bool {
+	if jitNoFrameTest != nil && jitNoFrameTest(r) {
+		return false
+	}
+	return framed && (!inline || jitStateInlined(lv, jitGoCallStateOf(lv)))
 }
 
 // jitGoesOn makes what frame f, which native context n's loop has ended with
@@ -919,9 +938,7 @@ func (r *Runtime) jitInCompared(ctx *abi.Context, run jitRegRun, idx int, p jitC
 	}
 	a, b, after := jitCmpApply(jitGoArg(ctx, 0), jitGoArg(ctx, 1), p)
 	s.goCalls++
-	if run.f != nil {
-		run.f.pc = uint32(rpc) + 1
-	}
+	run.f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	op := ir.Operator(word >> abi.GoOpIndexShift)
 	x.a, x.b = a, b
@@ -931,7 +948,7 @@ func (r *Runtime) jitInCompared(ctx *abi.Context, run jitRegRun, idx int, p jitC
 		x.res, x.err = r.jitCompareOps(jitCompareOp(op), a, b, after)
 	}
 	s.ssaCtx = last
-	if s.ssaSharedGen != shared && run.f != nil {
+	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, run.f)
 	}
 	return x

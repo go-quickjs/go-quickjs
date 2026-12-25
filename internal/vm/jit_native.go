@@ -3471,6 +3471,9 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 			// (jitRegUnwind): what it answered goes to the frame, as the
 			// call's register instruction would have it.
 			s.regPending = jitGoPending{}
+			if p.rest {
+				p = r.jitCompareRest(c, exitPC, p)
+			}
 			p.v, p.err = r.jitPendingAnswer(f, c, wb, exitPC, p)
 			if p.whole {
 				next, ran, err = r.regFinishWhole(wb, p)
@@ -6101,8 +6104,7 @@ func (r *Runtime) jitRegCompareMade(ctx *abi.Context, idx int, run jitRegRun, rp
 	a, b := jitGoArg(ctx, 0), jitGoArg(ctx, 1)
 	op := jitCompareOp(ir.Operator(ctx.GoOp >> abi.GoOpIndexShift))
 	after := -1
-	if p := s.cmpResume; p.set {
-		s.cmpResume = jitCmpResume{}
+	if p := s.jitCmpTaken(); p.set {
 		a, b, after = jitCmpApply(a, b, p)
 	} else if a.IsObject() || b.IsObject() {
 		r.jitCmpLearn(ctx, idx, &run, op, a, b)

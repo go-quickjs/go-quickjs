@@ -7797,7 +7797,10 @@ each code listed on it in two ways, as V8's `DeoptimizeMarkedCode` does:
   sending back and asks the code itself (`jitInEnd`). Go making the rest of
   a comparison or an operator (`jitCompareRestGo`) asks the level's code once
   the answer is made, on whatever way, and sends a level of code no longer
-  valid to that refusal, the answer in the keep cell. A level waiting
+  valid to that refusal, the answer in the keep cell; where it finds no frame
+  of the level's to make the rest on, it makes nothing and sends the level to
+  that refusal with the operands as converted, whose exit makes the rest
+  (`jitCompareLeft`, `jitCompareRest`). A level waiting
   on a call of Go with a frame (`jitRegGoCall`) needs nothing: the call's
   return path finds its code invalid and leaves at the call, what the call
   answered given to the exit (`regPending`), as it does at a refused call.
