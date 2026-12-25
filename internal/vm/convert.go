@@ -407,16 +407,27 @@ func keySetOf(p uint64) uint64 {
 	return (p >> keyAddrShift) * keySlotMul >> keySetShift << keyWaysLog
 }
 
-// keyFind is s's entry in keyAtoms, or nil where it has none.
+// keyFind is s's entry in keyAtoms, or nil where it has none. The way an
+// entry has follows from the addresses of the strings remembered before it,
+// which differ from process to process: each way is compared by itself, not
+// in a loop, so that a way further costs a load and a compare alone.
 func (r *Runtime) keyFind(s *String) *keyAtom {
 	w := (*[keyWays]keyAtom)(r.keyAtoms[keySet(s):])
-	for i := range w {
-		if w[i].s == s {
-			return &w[i]
-		}
+	switch s {
+	case w[0].s:
+		return &w[0]
+	case w[1].s:
+		return &w[1]
+	case w[2].s:
+		return &w[2]
+	case w[3].s:
+		return &w[3]
 	}
 	return nil
 }
+
+// keyFind compares every way of a set.
+var _ [0]struct{} = [keyWays - 4]struct{}{}
 
 // keyPut remembers k in keyAtoms: in the entry of its string, where it has
 // one, or in the way its set's next new entry takes, the oldest's, which

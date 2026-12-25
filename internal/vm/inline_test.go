@@ -60,6 +60,7 @@ var intendedInlining = []string{
 	"(*Runtime).tick",
 	"copyJoinPart",
 	"(*Runtime).intString",
+	"(*Runtime).keyFind",
 	"(*Runtime).jitOn",
 	"Value.IsObject",
 	"Value.Object",
