@@ -272,6 +272,11 @@ func TestParseDigitKeysRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	holdCollector(t)
+	// Room for each program run below in the lists of the code whose sites
+	// may be let go of (idleNote), which a look swaps: a list's growth fell
+	// in a run counted, or in none, by what had run before the last look.
+	idle := &r.weakMapRegistry().idle
+	idle.ran, idle.taken = slices.Grow(idle.ran, 128), slices.Grow(idle.taken, 128)
 	measure := func(first string, n int) (room uint32, bytes uint64) {
 		if _, err := r.Run(compileForTest(t, fmt.Sprintf("var s = doc(%q, %d); parse(s); parse(s)", first, n))); err != nil {
 			t.Fatal(err)
