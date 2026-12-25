@@ -23,8 +23,17 @@ import (
 // order its entries came in.
 func jitFeedbackSumForTest(cl *closure) uint64 {
 	var m uint64
+	generic := genericSitesForTest(cl)
 	for i := range cl.ic {
 		c := &cl.ic[i]
+		if generic[i] {
+			// Compiled megamorphic whatever it holds: the sum has that,
+			// not its entries, which change only which shapes the code
+			// checks first, nor whether it gave up, which no compile of
+			// it reads.
+			m += 0xc2b2ae3d27d4eb4f * uint64(i+1)
+			continue
+		}
 		if c.fills >= maxCacheFills {
 			m += 0x9e3779b97f4a7c15 * uint64(i+1)
 		}
@@ -74,6 +83,36 @@ func jitFeedbackSumForTest(cl *closure) uint64 {
 		}
 	}
 	return m
+}
+
+// genericSitesForTest is the sites of cl's function whose code the
+// compile makes megamorphic whatever their entries hold
+// (jitCacheMegamorphic): a named property's read or write, through
+// megamorphicOf, and instanceof's read of Symbol.hasInstance, Go's
+// (instanceOfLayouts). Every other site -- a private member's, a keyed
+// one's, a literal's -- the sum takes by its entries, however often it
+// filled.
+func genericSitesForTest(cl *closure) map[int]bool {
+	out := map[int]bool{}
+	if cl.reg == nil {
+		return out
+	}
+	rc := cl.reg.rc
+	for pc, w := range rc.Code {
+		site := -1
+		switch w.Op() {
+		case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI:
+			site = int(w.C())
+		case bytecode.RInstanceOf, bytecode.RInstanceOfNext:
+			if pc < len(rc.Aux) {
+				site = int(rc.Aux[pc])
+			}
+		}
+		if site >= 0 && site < len(cl.ic) && jitCacheMegamorphic(&cl.ic[site]) {
+			out[site] = true
+		}
+	}
+	return out
 }
 
 // learnOracle watches the tier's checks of r's functions' marks
@@ -300,13 +339,15 @@ var learnCases = []learnCase{
 		function mk(i) { var o = new D(); o["p" + i] = 1; return o }`,
 		prime: `for (var i = 0; i < 4; i++) f(mk(i))`, learn: `f(mk(4))`},
 	{name: "keyed define own", src: `function f(k) { return {a: 0, b: 0, [k]: 1} }`, prime: `f("a"); f("a")`, learn: `f("b")`},
-	// A site gives up at its maxCacheFills-th fill: a fill no entry holds,
-	// counted alone, past a fresh prototype's object's layout, which says
-	// no prototype (polyproto.go).
-	{name: "given up reading", src: `function f(o) { return o.x }`,
-		prime: `f({x: 1}); for (var i = 0; i < 15; i++) f(Object.create({x: 1}))`, learn: `f(Object.create({x: 1}))`},
-	{name: "given up writing", src: `function f(o) { o.y = 1 }`,
-		prime: `for (var i = 0; i < 15; i++) f(Object.create({}))`, learn: `f(Object.create({}))`},
+	// A named site is compiled megamorphic from the fill that takes it past
+	// its cases (jitCacheMegamorphic): a fill no entry holds, counted
+	// alone, past a fresh prototype's object's layout, which says no
+	// prototype (polyproto.go). A keyed site is compiled from its entries
+	// until it gives up, at its maxCacheFills-th fill.
+	{name: "past its cases reading", src: `function f(o) { return o.x }`,
+		prime: `f({x: 1}); for (var i = 0; i < 4; i++) f(Object.create({x: 1}))`, learn: `f(Object.create({x: 1}))`},
+	{name: "past its cases writing", src: `function f(o) { o.y = 1 }`,
+		prime: `for (var i = 0; i < 4; i++) f(Object.create({}))`, learn: `f(Object.create({}))`},
 	{name: "given up keyed writing", src: `function f(o, k) { o[k] = 1 }`,
 		prime: `for (var i = 0; i < 15; i++) f(Object.create({}), "y")`, learn: `f(Object.create({}), "y")`},
 	{name: "given up keyed defining", src: `function f(k) { return {__proto__: {}, [k]: 1} }`,
@@ -500,9 +541,12 @@ func learnCancelForTest(t *testing.T, r *Runtime) (*closure, func()) {
 	protos := make([]Object, 16)
 	protoLayouts := make([]shape, 16)
 	const base = 5
+	// Each fill counted as the first of its shape's: a site that has met
+	// three shapes, within its cases (jitCacheMegamorphic), whose every
+	// change its compile reads.
 	fill := func(i, at int) {
 		learns := r.jitLearnsNow()
-		r.fillCache(c, propCache{shape: &layouts[i], idx: 1, fills: c.fills + 1, p1: &protos[base+at], s1: &protoLayouts[base+at]}, true)
+		r.fillCache(c, propCache{shape: &layouts[i], idx: 1, fills: uint8(i + 1), p1: &protos[base+at], s1: &protoLayouts[base+at]}, true)
 		r.regFilled(cl, learns)
 	}
 	for i, at := range []int{6, 7, -4} {

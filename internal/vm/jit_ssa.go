@@ -2080,12 +2080,41 @@ func (r *Runtime) jitCountHeld(c *propCache, before *jitHeld) {
 }
 
 // jitFillCache is fillCache with the JIT's feedback on: c made n, what
-// c learns by it counted (jitCacheLearned).
+// c learns by it counted (jitCacheLearned) where a compile reads it. A
+// site that has met more shapes than its cases hold is compiled
+// megamorphic whatever it holds (jitCacheMegamorphic, megamorphicOf): a
+// fill there changes which shapes the code checks before the megamorphic
+// cache, never whether the code leaves, and its function's mark
+// (jitLearned) moves at the fill that takes the site past its cases,
+// whatever it holds after, and at none after it. A private member's site
+// is compiled from its entries however often it filled
+// (jitPrivatePropertyOf): each of its fills that changes them counts.
 func (r *Runtime) jitFillCache(c *propCache, n propCache, jit bool) {
+	private := jitPrivateEntry(c) || jitPrivateEntry(&n)
+	if !private && jitCacheMegamorphic(c) {
+		c.refill(n, jit)
+		return
+	}
 	var before jitHeld
 	jitHeldOf(c, &before)
 	c.refill(n, jit)
+	if !private && jitCacheMegamorphic(c) {
+		r.jitCacheLearned()
+		return
+	}
 	r.jitCountHeld(c, &before)
+}
+
+// jitPrivateEntry reports whether e is a private member's site's entry:
+// of a property of its shape whose key is private. A dictionary's entry
+// is none: no compile of a private member's site reads one
+// (jitPrivateCase), so its fills past the site's cases teach nothing. A
+// private_in site whose last receivers are all dictionaries so gives up
+// (maxCacheFills) uncounted, its compile megamorphic only when its
+// function learns something else.
+func jitPrivateEntry(e *propCache) bool {
+	s := e.shape
+	return s != nil && s != noShape && s != dictShape && e.idx >= 0 && e.idx < s.n && s.keys[e.idx].flags&propPrivate != 0
 }
 
 // jitFillKeyed is fillKeyed with the JIT's feedback on: keyed site c

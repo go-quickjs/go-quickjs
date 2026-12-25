@@ -1073,9 +1073,11 @@ type jitCodeFields struct {
 	jitRegColdWork uint16
 	// jitLearned counts what the template's caches have learned: a new
 	// entry, an entry's holder or index changed, an entry forgotten, a
-	// site given up, a read or an addition noted past what an entry holds,
-	// a literal's root or layout (siteLearned) -- never a hit, nor a fill
-	// with what a cache held before (jitCacheLearned). It is the
+	// named site taken past its cases, a keyed site given up, a read or
+	// an addition noted past what an entry holds, a literal's root or
+	// layout (siteLearned) -- never a hit, a fill with what a cache held
+	// before, nor a fill of a named site past its cases, compiled
+	// megamorphic whatever it holds (jitCacheLearned, jitFillCache). It is the
 	// mark the tier compares (jitFeedbackMark). In the padding before
 	// jitReg.
 	jitLearned uint32

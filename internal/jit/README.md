@@ -1269,13 +1269,18 @@ edge's -- begins its budget, notes its caches' feedback
 (`jitFeedbackMark`), and spends its own work of it at once: a call's
 first, the run its return counted. The feedback's mark is a count of what
 the template's caches have learned (`closureCode`'s `jitLearned`): a new
-entry, an entry's holder or index changed, an entry forgotten, a site
-given up, a read or an addition noted past what an entry holds, an
-object literal's site's root or layout (`siteLearned`), from which a
-compile plans the literal: compiled without them, the code makes the
-site's objects through Go. A fill compares what its cache
-holds before and after it (`jitHeld`, `jitFillCache`), a hit and a fill
-with what the cache held being none; the learnings are counted on the
+entry, an entry's holder or index changed, an entry forgotten, a named
+site taken past its cases, a keyed site given up, a read or an addition
+noted past what an entry holds, an object literal's site's root or
+layout (`siteLearned`), from which a compile plans the literal: compiled
+without them, the code makes the site's objects through Go. A fill
+compares what its cache holds before and after it (`jitHeld`,
+`jitFillCache`), a hit and a fill with what the cache held being none. A
+named site past its cases (`jitCacheMegamorphic`) is compiled megamorphic
+whatever it holds: a fill there changes which shapes the code checks
+before the megamorphic cache, never whether the code leaves, and is no
+learning; a private member's site, compiled from its entries at any count,
+learns at each. The learnings are counted on the
 runtime (`jitLearns`) and told to the function at the fill's caller
 (`regFilled`), which read the count before the fill and puts it back, so
 that what a getter or a setter run meanwhile learned is its own

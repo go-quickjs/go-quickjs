@@ -1073,7 +1073,14 @@ func TestJITMegamorphicReadsByGo(t *testing.T) {
 		t.Fatal("look's site learned megamorphic before the last run: no test of what the last run teaches")
 	}
 	code, asks := p.closureCode.jitReg, e.reoptAsks
+	var learned uint64
+	r.jitTest.tierHook = func(ev JITTierEvent) {
+		if ev.Func.Name == "look" && !ev.Deopt && ev.Reason == "learned" {
+			learned++
+		}
+	}
 	run(`JSON.stringify(shapes.map(o=>look(o)))`)
+	r.jitTest.tierHook = nil
 	// The last run's receivers, the shapes themselves rather than copies,
 	// take look's getter cases past what its site holds: the read Go makes
 	// of shapes[2] and shapes[5] adds a case each, two asks for look to be
@@ -1081,15 +1088,16 @@ func TestJITMegamorphicReadsByGo(t *testing.T) {
 	// that of shapes[11] one past them, which makes the site megamorphic
 	// (jitAddAccessorCase), a third. A call of Go leaves for the compile
 	// they ask for once it is due (jitRegCompileDueNow), as every call of
-	// Go does. Those asks, that one leave, and the code compiled again are
-	// the test's; any other leave is not. The asks had never been acted
-	// on: look, which only native code called there, kept the cases it had
-	// outgrown.
+	// Go does: each leave is followed by look's compile for what it
+	// learned, at most one for each ask. Those asks, those leaves, and the
+	// code compiled again are the test's; any other leave is not. The asks
+	// had never been acted on: look, which only native code called there,
+	// kept the cases it had outgrown.
 	if n := e.reoptAsks - asks; n != 3 {
 		t.Errorf("look was asked to be compiled again %d times in the last run, want 3", n)
 	}
-	if n := e.ssaStats.hosts - hosts + ee.ssaStats.hosts - ehosts; n > 1 {
-		t.Errorf("look, or each calling it, left native code %d times, want at most once", n)
+	if n := e.ssaStats.hosts - hosts + ee.ssaStats.hosts - ehosts; n > learned || learned > 3 {
+		t.Errorf("look, or each calling it, left native code %d times, compiled for what it learned %d times: want a leave for each compile, at most one for each of 3 asks", n, learned)
 	}
 	if c := p.closureCode.jitReg; c == nil || c == code {
 		t.Errorf("look was not compiled again for what its read learned: code %p, before %p", c, code)

@@ -160,7 +160,7 @@ func (r *Runtime) keyedSet(c *propCache, o *Object, k Atom, key, v Value, strict
 			return nil
 		}
 	}
-	r.countFill(c)
+	r.countKeyedFill(c)
 	return nil
 }
 
@@ -205,7 +205,7 @@ func (r *Runtime) keyedDefine(c *propCache, o *Object, k Atom, v Value) error {
 			return nil
 		}
 	}
-	r.countFill(c)
+	r.countKeyedFill(c)
 	return nil
 }
 

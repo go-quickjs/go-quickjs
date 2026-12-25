@@ -1837,9 +1837,20 @@ func (r *Runtime) fillCache(c *propCache, n propCache, jit bool) {
 	c.refill(n, jit)
 }
 
-// countFill counts a fill of c that made no entry: a miss no entry can
-// hold. The one that gives the site up is a learning (jitCacheLearned).
+// countFill counts a fill of c, a named site's, that made no entry: a
+// miss no entry can hold. The one that takes the site past its cases is a
+// learning (jitCacheLearned): from it the site is compiled megamorphic
+// (jitCacheMegamorphic), and no later fill changes its code's compile.
 func (r *Runtime) countFill(c *propCache) {
+	c.fills++
+	if jitBuilt && c.fills == 2+maxPolyEntries && r.jitOn() {
+		r.jitCacheLearned()
+	}
+}
+
+// countKeyedFill is countFill for a keyed site, compiled from its entries
+// until it gives up: the fill that gives it up is the learning.
+func (r *Runtime) countKeyedFill(c *propCache) {
 	c.fills++
 	if jitBuilt && c.fills == maxCacheFills && r.jitOn() {
 		r.jitCacheLearned()
