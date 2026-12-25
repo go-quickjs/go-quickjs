@@ -603,7 +603,19 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 // longer held. Code no longer the cache's, or invalid, has none compiled
 // beside it: frames in its loops are the code compiled in its place's to
 // learn of.
+//
+// The compile runs in cl's realm, whichever asks for it: what the code is
+// made with -- the pools of its literals and of the closures it makes, the
+// prototypes, the global object and the built-ins it holds, which of its
+// callees it may inline -- is read of the current realm (r.Realm), and the
+// code runs in cl's. A native caller of another realm asks for its callee's
+// compile once the callee has returned (jitRegKnownCallee).
 func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool, frameAt int, beside *jitRegEntry) (made *jitRegEntry) {
+	if re := cl.realm; re != nil && re != r.Realm {
+		prev := r.Realm
+		r.Realm = re
+		defer func() { r.Realm = prev }()
+	}
 	s := r.jit
 	defer s.jitHintsOnce()()
 	if clock := r.jitCompileClock(); clock != nil && !s.timingGoroutine {

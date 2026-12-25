@@ -7713,7 +7713,9 @@ the room it makes is the collector's timing's.
 context's (`jitKey`): its pools hold that realm's objects, and it is
 compiled against that realm's prototypes and functions. A program run in two
 realms warms up and compiles twice, and a call of another realm's function
-leaves native code for Go to switch the realm. Code never meets a realm it
+leaves native code for Go to switch the realm. A function of another realm
+compiled because native code calls it is compiled in its own realm, not the
+caller's (`jitRegCompile`). Code never meets a realm it
 was not compiled for, so that nothing in it checks.
 
 A realm a host drops is reachable from what the JIT keeps of it -- the pools

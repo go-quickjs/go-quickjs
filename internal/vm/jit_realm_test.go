@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"testing"
 	"weak"
 
@@ -457,6 +458,173 @@ func TestJITRegRealmsWithinTheBudgetClocked(t *testing.T) {
 			}
 			r.Close()
 			r.ReleaseClosed()
+		}
+	}
+}
+
+// jitRealmMakers are functions that make what a realm's code makes ahead of
+// time or reads of its realm, each a function of the realm that runs this.
+const jitRealmMakers = `
+var z = __tag;
+var protos = { Object: Object.prototype, Array: Array.prototype, RegExp: RegExp.prototype, Function: Function.prototype,
+	TypeError: TypeError.prototype, ReferenceError: ReferenceError.prototype, String: String.prototype };
+var self = this;
+function closure(k) { return function () { return this; }; }
+function closureOf(k) { return function () { return function () { return this; }; }; }
+function arrow(k) { return () => this; }
+function receiver() { return this; }
+function construct(k) { return function () { this.k = k; }; }
+function throwing(k) { return function () { return k.missing.x; }; }
+function unbound(k) { return function () { return notDeclared; }; }
+function object(i) { return { a: i }; }
+function array(i) { return [i, 2]; }
+function constants() { return [1, 2, 3]; }
+function empty() { return []; }
+function regexp() { return /x/g; }
+function rest(...r) { return r; }
+function args() { return arguments; }
+function newObject() { return new Object(); }
+function newArray(n) { return new Array(n); }
+function primitive(s) { return s.constructor; }
+function inner(i) { return receiver(); }
+function literals(i) { return function () { return [{ i }, [i], /y/, function () {}]; }; }
+`
+
+// jitRealmCallers calls the makers of the realm whose global Other is, of
+// this one's functions, n times, and names what came out of a realm other
+// than the maker's.
+const jitRealmCallers = `
+function callers(n) {
+	const O = Other, P = O.protos, proto = Object.getPrototypeOf, bad = new Set();
+	const own = (name, i, was, want) => { if (was !== want) bad.add(name + (i < 16 ? ":first" : ":later")); };
+	const thrown = f => { try { f(); } catch (e) { return e; } };
+	const closure = i => O.closure(i), closureOf = i => O.closureOf(i), arrow = i => O.arrow(i), construct = i => O.construct(i);
+	const throwing = i => O.throwing({}), unbound = i => O.unbound(i), object = i => O.object(i), array = i => O.array(i);
+	const constants = () => O.constants(), empty = () => O.empty(), regexp = () => O.regexp(), rest = i => O.rest(i), args = i => O.args(i);
+	const newObject = () => O.newObject(), newArray = i => O.newArray(i & 3), primitive = () => O.primitive("s");
+	const inner = i => { const f = O.inner; return f(i); }, literals = i => O.literals(i);
+	for (let i = 0; i < n; i++) {
+		const f = closure(i);
+		own("this", i, f(), O.self);
+		own("this, Reflect.apply", i, Reflect.apply(f, undefined, []), O.self);
+		own("this, a call of null", i, f.call(null), O.self);
+		own("closure's prototype", i, proto(f), P.Function);
+		own("closure's prototype object's", i, proto(f.prototype), P.Object);
+		const g = closureOf(i)();
+		own("closure in a closure", i, g(), O.self);
+		own("its prototype", i, proto(g), P.Function);
+		const a = arrow(i);
+		own("arrow", i, a(), O.self);
+		own("arrow's prototype", i, proto(a), P.Function);
+		const C = construct(i), o = new C();
+		own("new", i, proto(o), C.prototype);
+		own("new's prototype's", i, proto(proto(o)), P.Object);
+		if (o.k !== i) bad.add("new's field");
+		own("TypeError", i, proto(thrown(throwing(i))), P.TypeError);
+		own("ReferenceError", i, proto(thrown(unbound(i))), P.ReferenceError);
+		own("object", i, proto(object(i)), P.Object);
+		own("array", i, proto(array(i)), P.Array);
+		own("constants", i, proto(constants()), P.Array);
+		own("empty", i, proto(empty()), P.Array);
+		own("regexp", i, proto(regexp()), P.RegExp);
+		own("rest", i, proto(rest(i)), P.Array);
+		own("arguments", i, proto(args(i)), P.Object);
+		own("new Object", i, proto(newObject()), P.Object);
+		own("new Array", i, proto(newArray(i)), P.Array);
+		own("a primitive's", i, primitive(), P.String.constructor);
+		own("an inlined callee's this", i, inner(i), O.self);
+		const l = literals(i)();
+		own("a closure's object", i, proto(l[0]), P.Object);
+		own("a closure's array", i, proto(l[1]), P.Array);
+		own("a closure's regexp", i, proto(l[2]), P.RegExp);
+		own("a closure's function", i, proto(l[3]), P.Function);
+	}
+	return [...bad].join(", ");
+}
+callers(400)`
+
+// A function's code is its realm's whichever realm's code has it compiled:
+// what a native caller of another realm calls was compiled in the caller's,
+// so that the closures it made had the caller's global object for their this
+// and what they made the caller's prototypes, and so its literals. Each of
+// two realms calls the other's functions, in every tier: the maker's this,
+// prototypes, errors and constructed objects, from what a pool held first
+// and from what it was filled with again.
+func TestJITCodeIsOfItsFunctionsRealm(t *testing.T) {
+	t.Parallel()
+	const asked = "closure"
+	run := func(t *testing.T, r *Runtime, native bool) {
+		realms := jitRealmsForTest(t, r, 2)
+		makers, callers := compileForTest(t, jitRealmMakers), compileForTest(t, jitRealmCallers)
+		for _, re := range realms {
+			if _, err := r.RunIn(re, makers); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, re := range realms {
+			r.InRealm(re, func() {
+				r.global.setOwnRaw(r.atoms.intern("Other"), Obj(realms[1-i].global), propDefault)
+			})
+		}
+		for round := range 4 {
+			for i, re := range realms {
+				v, err := r.RunIn(re, callers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s := v.String().Go(); s != "" {
+					t.Errorf("round %d: realm %d calls realm %d's: of another realm than its maker's: %s", round, i, 1-i, s)
+				}
+			}
+		}
+		if !native {
+			return
+		}
+		// The code a caller of the other realm had compiled is kept as the
+		// maker's realm's, and as no other's.
+		for i, re := range realms {
+			cl := re.global.getOwn(r.atoms.intern(asked)).value().Object().fn().closure
+			if cl.realm != re {
+				t.Fatalf("realm %d's %s is of another realm", i, asked)
+			}
+			e := cl.closureCode.jitReg
+			if e == nil || e.code == nil || e.key.realm.Value() != re {
+				t.Errorf("realm %d's %s has no code of its realm", i, asked)
+			}
+			for key := range r.jit.regCache {
+				if key.Value() == cl.fn && key.realm.Value() != realms[0] && key.realm.Value() != realms[1] {
+					t.Errorf("%s has code of a realm that has no such function", asked)
+				}
+			}
+		}
+	}
+	t.Run("interpreter", func(t *testing.T) {
+		t.Parallel()
+		for _, native := range []bool{false, true} {
+			r := newTestRuntime(t, Config{}.withNative(native))
+			run(t, r, false)
+		}
+	})
+	if !jitSSABackend {
+		return
+	}
+	for _, baseline := range []bool{false, true} {
+		for _, inline := range []bool{false, true} {
+			for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7},
+				{background: true, checks: 2}, {threshold: true, budget: 3, deopt: 7, background: true, checks: 3}} {
+				t.Run(fmt.Sprintf("baseline=%v/inline=%v/%+v", baseline, inline, c), func(t *testing.T) {
+					t.Parallel()
+					setTestSwitch(t, func(tc *testConfig) {
+						tc.jit.baselineTier, tc.jit.baselineFirst = baseline, baseline
+						if !inline {
+							tc.jit.noInline = func(*bytecode.Function) bool { return true }
+						}
+					})
+					r := jitRuntimeForTest(t, Config{JIT: true})
+					r.jitStress = c
+					run(t, r, !c.background && c.deopt == 0)
+				})
+			}
 		}
 	}
 }

@@ -1186,7 +1186,8 @@ func (k jitKey) gone() bool { return k.Value() == nil || k.realm.Value() == nil 
 
 // jitRealmKey is the current realm's half of a jitKey. Native code runs in
 // the realm it was compiled for, and a call of a function of another
-// switches r.Realm before it gets here, so that is the running function's.
+// switches r.Realm before it gets here, so that is the running function's,
+// or, in a compile, the compiled function's (jitRegCompile).
 func (r *Runtime) jitRealmKey() weak.Pointer[Realm] {
 	re := r.Realm
 	if re.jitSelf == (weak.Pointer[Realm]{}) {
@@ -1205,11 +1206,14 @@ func (r *Runtime) jitKeyOf(fn *bytecode.Function) jitKey {
 // (jitCodeFields' jitRegKey), not found by the function's address:
 // weak.Make finds or makes the runtime's handle of fn at each call -- a
 // search of its span's specials -- a sixth of AWFY's CD under the register
-// JIT. A closure of another realm than the running one's has its key made.
+// JIT. A closure of another realm than the running one's -- the callee of a
+// native caller's call of Go, asked to be compiled once the call has
+// returned (jitRegKnownCallee) -- has its own realm's (regKeyOfClosure):
+// its code, and what is learned of it, are that realm's, whoever asks.
 func (r *Runtime) jitRegKeyOf(cl *closure) jitKey {
 	cc := cl.closureCode
 	if cc == nil || cl.realm != r.Realm {
-		return r.jitKeyOf(cl.fn)
+		return r.jitState().regKeyOfClosure(cl)
 	}
 	if cc.jitRegKey.Pointer == (weak.Pointer[bytecode.Function]{}) {
 		cc.jitRegKey = r.jitKeyOf(cl.fn)
