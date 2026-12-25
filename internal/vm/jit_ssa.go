@@ -3246,6 +3246,22 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		}
 		r.jitRegRehome(ctx)
 		r.jitPollSweep(ctx)
+		// The loop goes on without asking whether its code still holds, as
+		// a call of Go that may run script does (jitLazyFrames): nothing a
+		// poll does breaks a dependency of code (jitDepsBreak) -- neither
+		// the budgets, the baseline tier's batches, the memory limit's walk
+		// and the flush, nor a compile asked for or finished here, which
+		// may give a prototype a layout of its own, one no chain's cell is
+		// kept of yet. No script and no host's function runs but the
+		// context's Err, which ends the run. A poll may leave the code
+		// marked invalid all the same, with code for one of its loops a
+		// dependency of which broke while it was compiled
+		// (jitRegInvalidate): the loop goes on, rightly, as what its own
+		// code depends on holds, and leaves at its next call of Go that may
+		// run script.
+		if jitPollCheck != nil {
+			jitPollCheck(r, ctx)
+		}
 		return true
 	case ssa.GoRandom:
 		// Math.random's cache, found empty: filled again, its next number

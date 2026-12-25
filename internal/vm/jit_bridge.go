@@ -317,6 +317,11 @@ var jitBoundsCheck func(*Runtime)
 // asks for at every poll.
 var jitBridgeWordsCheck func(s *jitState, look bool)
 
+// jitPollCheck, which the package's tests set (jit_poll_check_test.go) and
+// production code leaves nil, checks that the code of the level whose loop
+// polled in ctx still holds once Go has answered the poll (ssa.GoPoll).
+var jitPollCheck func(r *Runtime, ctx *abi.Context)
+
 // jitBridgeStackCheck, which the package's tests set
 // (jit_bridgestack_check_test.go) and production code leaves nil, checks
 // the bridge stack (jitState's bridges) against the levels the bridge
