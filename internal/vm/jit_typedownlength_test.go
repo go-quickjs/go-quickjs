@@ -15,3 +15,9 @@ func TestJITTypedOwnLength(t *testing.T) {
 		jitScriptAnswers(t, "typed_own_length", "typedOwnLength()")
 	})
 }
+
+// TestJITTypedIterate is TestTypedIterate in the JIT's tiers.
+func TestJITTypedIterate(t *testing.T) {
+	t.Parallel()
+	jitScriptAnswers(t, "typed_iterate", "typedIterate()")
+}

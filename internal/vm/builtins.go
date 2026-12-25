@@ -2317,16 +2317,20 @@ func (r *Runtime) arrayIterStep(d *arrayIterData) (Value, bool, error) {
 	if d.done {
 		return Undefined, false, nil
 	}
-	// A typed array whose buffer was detached mid-iteration is a TypeError
-	// rather than a silent end: its length reads as zero, which would
-	// otherwise look like exhaustion.
+	var n int64
+	var err error
 	if d.a.o.class == ClassTypedArray {
-		if _, err := r.typedArrayOf(Obj(d.a.o), "Array Iterator.prototype.next"); err != nil {
-			d.done = true
-			return Undefined, false, err
+		// A typed array's is how many elements its view has, whatever its
+		// length property says. One whose buffer was detached mid-iteration
+		// is a TypeError rather than a silent end: its count is zero, which
+		// would otherwise look like exhaustion.
+		var t *typedArrayData
+		if t, err = r.typedArrayOf(Obj(d.a.o), "Array Iterator.prototype.next"); err == nil {
+			n = int64(t.count())
 		}
+	} else {
+		n, err = r.lengthOf(d.a.o)
 	}
-	n, err := r.lengthOf(d.a.o)
 	if err != nil {
 		d.done = true
 		return Undefined, false, err
