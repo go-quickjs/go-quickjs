@@ -2629,7 +2629,8 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		// (jitRegRetrySlow), its check counted.
 		r.jitRegDeclines(e, 1)
 	}
-	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || jitArgumentsAliased(e, f) {
+	if e == nil || !e.goesOn || jitRunSlow(e.life, osr) || jitArgumentsAliased(e, f) ||
+		e.handsOn != 0 && r.jitArgumentsMade(e, st.wb, e.ipc(target)) {
 		return target
 	}
 	if jitRegUnmade(f) {

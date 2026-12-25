@@ -206,7 +206,9 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	r := ctx.st.r
 	b := int(w.B())
 	target, apply, this := regs[b], regs[b+1], regs[b+2]
-	if !apply.IsObject() || apply.Object() != r.applyFn || !target.IsObject() {
+	if !apply.IsObject() || apply.Object() != r.applyFn || !target.IsObject() || regs[w.C()].IsObject() {
+		// An object made of the arguments, which may have been changed,
+		// is regApplyArgs's too.
 		return 0
 	}
 	o := target.Object()

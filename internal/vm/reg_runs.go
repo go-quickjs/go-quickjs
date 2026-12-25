@@ -637,7 +637,8 @@ func (r *Runtime) regMarkedCall(f *frame, c *regCode, base, argc, pc int, m uint
 // regApplyArgs is apply_args: target.apply(this, the frame's arguments),
 // which the built-in apply makes with the arguments as passed, no object
 // made; any other apply is given one, made once and kept in the arguments
-// binding's register, slot, so that every call is given the same one.
+// binding's register, slot, so that every call is given the same one -- the
+// built-in too from then on, as what was given it may have changed it.
 func (r *Runtime) regApplyArgs(f *frame, target, apply, this Value, slot *Value) (Value, error) {
 	if !apply.IsObject() || apply.Object() != r.applyFn {
 		o := *slot
@@ -647,6 +648,9 @@ func (r *Runtime) regApplyArgs(f *frame, target, apply, this Value, slot *Value)
 		}
 		f.letArgumentsOut(o.Object())
 		return r.call(apply, target, []Value{this, o})
+	}
+	if slot.IsObject() {
+		return r.call(apply, target, []Value{this, *slot})
 	}
 	if jitBuilt && target.IsObject() && r.jitBLTierOn() {
 		if fd := target.Object().fn(); fd != nil && fd.closure != nil && fd.closure.jitEnters && fd.closure.reg != nil {

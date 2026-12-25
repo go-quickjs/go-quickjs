@@ -174,6 +174,10 @@ type jitRegEntry struct {
 	// made of its arguments away: one with a parameter that reads
 	// arguments[k] (RArgsIndex) or hands them on (jitArgumentsAliased).
 	mapsArgs bool
+	// handsOn, where it is not 0, is one past the register that keeps the
+	// object made of the arguments its function hands on (RApplyArgs), in
+	// the frames that have one (jitArgumentsMade).
+	handsOn int32
 	// osrRaised is its function's osrWork (jitEntry's) at the urgency's
 	// last raise, which a check of the runtime's interrupt budget raises
 	// again only past a budget more of it (jitRegLoopCode).
@@ -1247,7 +1251,10 @@ func jitRegShapeOf(c *regCode, p *ir.Program, f *ssa.Func, mc *mir.Code, code *j
 	owned := ownedBuf[:0]
 	mapped := c.fn.MappedArguments && c.fn.ParamCount != 0
 	for _, w := range c.rc.Code {
-		if w.Op() == bytecode.RApplyArgs || w.Op() == bytecode.RArgsIndex {
+		switch w.Op() {
+		case bytecode.RApplyArgs:
+			e.handsOn, e.mapsArgs = int32(w.C())+1, mapped
+		case bytecode.RArgsIndex:
 			e.mapsArgs = mapped
 		}
 		if reg, ok := regOwnedDest(w); ok && !slices.Contains(owned, uint16(reg)) {
@@ -1281,7 +1288,7 @@ func (e *jitRegEntry) takeShape(sh *jitRegShaped) {
 	e.retPC, e.retReg, e.retUndef, e.goesOn = x.retPC, x.retReg, x.retUndef, x.goesOn
 	e.rc, e.at, e.returns, e.loopMean, e.callsNative, e.loopCalls = x.rc, x.at, x.returns, x.loopMean, x.callsNative, x.loopCalls
 	e.inlineWork = x.inlineWork
-	e.unresumed, e.unentered, e.kinds, e.peeled, e.mapsArgs = x.unresumed, x.unentered, x.kinds, x.peeled, x.mapsArgs
+	e.unresumed, e.unentered, e.kinds, e.peeled, e.mapsArgs, e.handsOn = x.unresumed, x.unentered, x.kinds, x.peeled, x.mapsArgs, x.handsOn
 	e.unfedGuards, e.owned = x.unfedGuards, x.owned
 }
 
@@ -2992,12 +2999,7 @@ func (r *Runtime) jitDriveStep(d *jitDrive) (pc int, v Value, done bool, err err
 func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done bool, err error, end, enter bool) {
 	ipc = 0
 	if d.resume == 0 && jitArgumentsAliased(d.e, d.f) {
-		if r.jit.reporting {
-			r.jit.regEndWhy = "arguments object made"
-		}
-		pc := r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
-		r.jit.regUnhold(d.held)
-		return 0, pc, Undefined, false, nil, true, false
+		return r.jitDriveArgumentsMade(d)
 	}
 	if d.resume == 0 && jitRegUnmade(d.f) {
 		// At the handler of a super() that threw.
@@ -3117,7 +3119,22 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 	if d.resume == 0 && ipc != 0 {
 		r.jitRegClearDead(d.c, d.e, d.wb, ipc)
 	}
+	if d.resume == 0 && d.e.handsOn != 0 && r.jitArgumentsMade(d.e, d.wb, ipc) {
+		return r.jitDriveArgumentsMade(d)
+	}
 	return ipc, 0, Undefined, false, nil, false, true
+}
+
+// jitDriveArgumentsMade ends d's run where its frame's arguments object
+// keeps it from its code (jitArgumentsAliased, jitArgumentsMade), as
+// jitDriveStepBegin ends one: the interpreter goes on with it.
+func (r *Runtime) jitDriveArgumentsMade(d *jitDrive) (ipc, pc int, v Value, done bool, err error, end, enter bool) {
+	if r.jit.reporting {
+		r.jit.regEndWhy = "arguments object made"
+	}
+	pc = r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
+	r.jit.regUnhold(d.held)
+	return 0, pc, Undefined, false, nil, true, false
 }
 
 // jitDriveRest is jitDriveStep past its stretch, which left with ctx
@@ -3258,6 +3275,18 @@ func jitRegUnmade(f *frame) bool {
 	return b != nil && !b.init && !b.value.IsObject()
 }
 
+// jitArgumentsMade reports whether the frame whose window is at wb has had
+// an object made of its arguments, given to an apply that is not the
+// built-in, and may hand them on again from ipc of e's program on. e's code
+// hands on the arguments as they were passed (ssa.CallSite's Forward); the
+// object may have been changed since, and the interpreter, which hands on
+// what it holds (regApplyArgs), runs the frame for as long as it may. Code
+// makes no such object itself: a frame entered without one has none until
+// it leaves. e's handsOn is not 0.
+func (r *Runtime) jitArgumentsMade(e *jitRegEntry, wb, ipc int) bool {
+	return r.stack[wb+int(e.handsOn)-1].IsObject() && (e.p.Live == nil || e.p.Live.Has(ipc, int(e.handsOn)-1))
+}
+
 // jitRegLeaveTo leaves f, whose run of e's code left it, to the interpreter
 // at register pc rpc, and returns rpc. Valid code the frame goes on in at
 // the next back edge of the interpreter's, whose check is made due at once
@@ -3286,7 +3315,7 @@ func (r *Runtime) jitRegLeaveTo(f *frame, c *regCode, e *jitRegEntry, rpc int, o
 	}
 	if cc := f.cl.closureCode; !e.invalid && cc != nil && cc.jitReg != nil && cc.jitReg.code != nil && !cc.jitReg.invalid &&
 		(len(cc.jitReg.loops) != 0 || len(cc.jitReg.unentered) != 0) && !jitRunSlow(cc.jitReg.life, osr) && !regEndsFrame(f.cl.reg, rpc) &&
-		!jitArgumentsAliased(cc.jitReg, f) {
+		!jitArgumentsAliased(cc.jitReg, f) && (cc.jitReg.handsOn == 0 || !r.jitArgumentsMade(cc.jitReg, f.base-int(c.locals), cc.jitReg.ipc(rpc))) {
 		// Code with a loop to go on at -- an entry it has, or none
 		// (unentered), whose frames go on in the code kept for them
 		// (jitRegLoopCode). One with no loop, the frame's

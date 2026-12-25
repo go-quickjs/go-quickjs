@@ -6171,7 +6171,10 @@ own plain element or nothing at all, up a chain of ordinary objects
 instruction of the frame itself makes the object or gives it away, and the
 code has left for the interpreter before it runs, so none of the frame's code
 is further up; the baseline tier's reads the frame again after each such
-instruction, which its handler runs. A closure a
+instruction, which its handler runs. An object that aliases nothing may have
+been changed all the same, and the code hands on the arguments as they were
+passed: a frame that has one is the interpreter's for as long as it may hand
+them on again (`jitArgumentsMade`). A closure a
 native callee makes that captures by value shares the callee's closed cells
 of its registers in place of copies of them: what it takes by value is
 never assigned once it is made. Where the code's captured registers are the frame's own slots,

@@ -641,3 +641,27 @@ func TestJITArgcInPlace(t *testing.T) {
 		})
 	}
 }
+
+// The functions of applyMadeSrc, whose apply_args hands on an arguments
+// object a program's own apply was given and changed: the code hands on the
+// frame's arguments only while no object of them was made.
+func TestJITForwardOfAMadeArgumentsObject(t *testing.T) {
+	t.Parallel()
+	jitOSRAtCompileForTest(t)
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, stress := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}} {
+		t.Run(fmt.Sprintf("stress=%v", stress != jitStressConfig{}), func(t *testing.T) {
+			t.Parallel()
+			r := jitAgreesForwardForTest(t, stress, applyMadeSrc, "made(40)", "made(40)", "made(3)")
+			v, err := r.Run(compileForTest(t, "made(40)"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != applyMadeWant {
+				t.Errorf("got  %s\nwant %s", got, applyMadeWant)
+			}
+		})
+	}
+}

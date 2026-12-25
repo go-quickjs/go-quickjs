@@ -14664,7 +14664,9 @@ func (b *builder) windowCall(blk *Block, pc int, in ir.Instruction, calls []*Cal
 	if calls[0].Forward {
 		// f.apply(x, arguments) (CallSite's Forward): f, apply and x, its
 		// window's first three registers; the realm's apply checked, any
-		// other the interpreter's.
+		// other the interpreter's, which may make an object of the
+		// arguments: no frame that has one runs this code (the VM's
+		// jitArgumentsMade).
 		args = append(args, b.read(a, blk), b.read(a+1, blk), b.read(a+2, blk))
 		apply := gd.guard(OpObjectOf, Ptr, ir.HostExit, args[1])
 		same := gd.guard(OpSameObject, None, ir.HostExit, apply)

@@ -1891,8 +1891,8 @@ func (l *regLowering) lower(pc int) {
 		// f.apply(x, arguments): R[B] f, R[B+1] apply, R[B+2] x, a call of
 		// f with the frame's arguments where apply is the realm's, natively
 		// or by Go (ssa.CallSite's Forward); anything else the
-		// interpreter's.
-		l.emit(ir.Instruction{Op: ir.Host, Extra: 2, Window: true, Left: reg(b), Dest: int(a)}, false)
+		// interpreter's, as where the arguments' object, R[C], was made.
+		l.emit(ir.Instruction{Op: ir.Host, Extra: 2, Window: true, Left: reg(b), Third: reg(c), Dest: int(a)}, false)
 	case bytecode.RAddProp, bytecode.RAddPropI:
 		// o.k += v: the read, which may run a getter, so that the addition
 		// and the store after it are Generic.
