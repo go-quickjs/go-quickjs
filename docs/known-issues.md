@@ -2066,3 +2066,19 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Repro:** `new ReadableStream(null)` makes a stream; the standard's
   constructor throws a TypeError.
 - **Status:** open.
+
+### KI-112 A typed array's length ignores a getter of a subclass or of the prototype
+- **Where:** `internal/vm/vm_property.go`, `getExoticNamed`.
+- **Effect:** `length` is an accessor of `%TypedArray%.prototype`. A getter
+  a subclass defines (`class V extends Uint8Array { get length() { ... } }`),
+  or one put in its place on the prototype, is not asked by reads of the
+  property: `v.length` and `Reflect.get` answer the array's own number of
+  elements. Iteration goes by the elements and is right. In every version,
+  in the interpreter and with the JIT alike. An own property of the array
+  named `length` is answered as defined.
+- **Repro:** `class V extends Uint8Array { get length() { return 7 } }
+  new V(2).length` is 2.
+- **Expected:** 7, as in Node.
+- **Note:** give the subclass a method or a getter of another name, or
+  define `length` on the object itself.
+- **Status:** open.
