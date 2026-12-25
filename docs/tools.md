@@ -736,8 +736,8 @@ for its checks of what native code writes (`checkHalves`).
 
 **Tests of many cases.** `QUICKJS_JIT_FULL=1` runs every case of the JIT's
 largest tests in every mode, which otherwise run each case in some
-(`jitFullTests`; `TestJITCallStateLive`, `TestJITConversionsBreakCode`,
-`TestJITFunctionsInScopes`).
+(`jitFullTests`; `TestJITBreakingUses`, `TestJITCallStateLive`,
+`TestJITConversionsBreakCode`, `TestJITFunctionsInScopes`).
 
 **Heavy tests.** No memory-heavy test (`heavy`) runs while a collector
 hold lasts, nor does one begin while a heavy test runs. How many heavy
