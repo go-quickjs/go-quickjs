@@ -45,10 +45,15 @@ func (r *Runtime) jitLevelsForTest() []jitTestLevel {
 		if run.ViewOf != 0 {
 			continue
 		}
-		bridged := run.Native != 0
-		if bridged {
-			if cl := r.jitCtxClosure(run); cl != nil {
-				out = append(out, jitTestLevel{fn: cl.fn, e: r.jitRegCodeNamed(run), at: int(jitLevelOf(run).Base()), ctx: i})
+		if run.Native != 0 {
+			// The level the bridge entered: its window its Base, whose
+			// register 0 holds the function it runs. Its context's words
+			// are a native callee's of it where one left native code
+			// last, a level of its own, found below.
+			if wb := int(jitLevelOf(run).Base()); wb >= 0 && wb < len(r.stack) && r.stack[wb].IsObject() {
+				if fd := r.stack[wb].object().fn(); fd != nil && fd.closure != nil {
+					out = append(out, jitTestLevel{fn: fd.closure.fn, e: fd.closure.closureCode.jitReg, at: wb, ctx: i})
+				}
 			}
 		} else if jitLevelOf(run).Live() != 0 || i >= len(s.regRuns) || s.regRuns[i].f == nil {
 			continue
