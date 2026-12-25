@@ -2806,7 +2806,8 @@ type jitRegLevel struct {
 	// be, by the caller's call's state and header (jit.CalledFunctionOf),
 	// or nil; class the class it constructs with, where that has no
 	// constructor of its own and called is the one it extends
-	// (jit.ConstructedOf).
+	// (jit.ConstructedOf). Of an inlined callee's level, called is the
+	// function its caller's call called (jitInlineCallee), or nil.
 	called, class *Object
 	// construct marks a construction's callee; inline marks an inlined
 	// callee's level; records marks a level made from its frame record.
@@ -2851,14 +2852,23 @@ func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
 // out (ssa.CallSite's ReadsFunction): the function its call's checks found
 // (jitCalledObject), if its closure is the one running -- not where the
 // callee's own call in tail position gave its frame to another, whose call
-// wrote it. Otherwise, or for an inlined callee or a generator's
-// resumption, the window's.
+// wrote it. Otherwise, or for a generator's resumption, the window's. An
+// inlined callee's is the one its caller's call called (jitInlineCallee),
+// and none where that is not known: its window's register 0, which inlined
+// code writes only where the callee reads it, may hold another function or
+// a value left there.
 func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
-	if o := l.called; o != nil && !l.inline && l.gen == nil {
+	if l.inline {
+		if l.called != nil {
+			r.stack[l.wb] = Obj(l.called)
+		}
+		return l.called
+	}
+	if o := l.called; o != nil && l.gen == nil {
 		r.stack[l.wb] = Obj(o)
 		return o
 	}
-	if !l.inline && l.gen == nil && !l.records && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
+	if l.gen == nil && !l.records && l.ctx > 0 && l.ctx-1 < len(r.jit.ssaCtxs) {
 		c := r.jit.ssaCtxs[r.jit.callerCtxOf(l.ctx)]
 		held, word := jit.CalledFunction(c)
 		if o := jitCalledObject(held, word, l.cl); o != nil {
@@ -2882,11 +2892,11 @@ func (r *Runtime) jitRegLevelCallee(l *jitRegLevel) *Object {
 // for a stack trace: left as the window held it, the trace named the frame
 // a method of whatever was there, "String.boom". A native callee's level
 // has the one its call wrote (jitRegConstructs).
-func (r *Runtime) jitRegPlainReceiver(callee Value, cl *closure, wb int) {
-	if !callee.IsObject() || cl == nil || cl.reg == nil {
+func (r *Runtime) jitRegPlainReceiver(callee *Object, cl *closure, wb int) {
+	if callee == nil || cl == nil || cl.reg == nil {
 		return
 	}
-	fd := callee.Object().fn()
+	fd := callee.fn()
 	if fd == nil || fd.closure != cl {
 		return
 	}

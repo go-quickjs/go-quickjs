@@ -4201,6 +4201,10 @@ registers' cells open on the frame by then, and gives it to every register
 and inlined window naming its template (`jitRegMadeIn`); an inlined level
 named by a template is the closure its caller's call's window holds -- or
 the loop's callback slot, for a callback inlined in a loop (`jitRegInlined`).
+The level's frame has its function object from there too (`jitInlineCallee`),
+not from its own window's register 0, which the code writes only where the
+callee reads it; where no function of the level's closure is found, the frame
+has none.
 
 ### Closures and cells
 
@@ -4368,8 +4372,10 @@ known cells), as V8's TurboFan inlines a target its feedback cell names,
 taking the context from the call's target. The frame's states hold its
 register 0 whether its code reads it or not, and the exits and the calls
 of Go it makes name the level by a closure of the template that captures
-nothing (`jitTemplateClosure`): Go makes the level's frame of the closure
-in its register 0 (`jitRegInlined`, `jitRegCallFrames`).
+nothing (`jitTemplateClosure`): Go makes the level's frame of the function
+its caller's call called, at an exit the one in the call's window
+(`jitRegInlined`), during a call the one in its register 0
+(`jitRegCallFrames`).
 
 ### Control flow
 

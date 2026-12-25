@@ -37,12 +37,12 @@ type jitRegInlineLevel struct {
 	// holds: the construction's result where the callee returns no object.
 	construct bool
 	this      Value
-	// callee is the function its caller's call called, where it is one,
-	// for a plain call's receiver: the object the code inlined it for
-	// (abi.ExitInline's Callee), else the call's window's. known is
-	// the former, nil where the code has none: a closure it makes.
-	callee Value
-	known  *Object
+	// callee is the function object the level runs, which its caller's call
+	// called: known, the one the code inlined it for (abi.ExitInline's
+	// Callee), or, where the code has none -- a closure it makes, one it
+	// checked by its code -- the call's window's or the loop's callback
+	// slot's. Nil where that is no function of the closure cl.
+	callee, known *Object
 	// threw marks the innermost level whose operation Go made at its host
 	// exit threw (jitRegInlineLeft), callMiss the one whose call met a
 	// function the code's checks of it do not have.
@@ -150,20 +150,10 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		}
 		if o := levels[k].known; o != nil {
 			// The function object the code inlined the callee for, which
-			// its call's checks found (abi.ExitInline's Callee): the
-			// window's register, which inlined code writes only where the
-			// callee reads it, held whatever was there -- a stack trace
-			// named the frame by the function a call made after the
-			// window's last use had there.
+			// its call's checks found (abi.ExitInline's Callee).
 			called = Obj(o)
-			r.stack[levels[k].wb] = called
 		}
-		if called.IsObject() {
-			if fd := called.Object().fn(); fd != nil && fd.closure != nil && fd.closure.fn == levels[k].cl.fn && fd.closure.reg != nil {
-				levels[k].cl = fd.closure
-			}
-		}
-		levels[k].callee = called
+		levels[k].cl, levels[k].callee = r.jitInlineCallee(called, levels[k].cl)
 		if kp := owner.keep; kp != nil && slices.Contains(kp.made, levels[k].cl) {
 			panic("vm: an inlined closure the code did not make is not where its call is")
 		}
@@ -210,7 +200,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 			// stack trace shows: "at Array.forEach". Neither had been made,
 			// the callback named "Number.throwAt" by what its window's
 			// register 1 held, and the built-in left out.
-			if x.callee.IsObject() && x.callee.Object().fn() != nil && x.callee.Object().fn().arrow {
+			if x.callee != nil && x.callee.fn().arrow {
 				r.jitRegPlainReceiver(x.callee, x.cl, x.wb)
 			} else {
 				r.jitRegForwardReceiver(x.cl, x.wb, r.stack[x.wb+1])
@@ -231,7 +221,7 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 				r.jitRegForwardReceiver(x.cl, x.wb, r.stack[x.wb+1])
 			}
 		}
-		lv := jitRegLevel{cl: x.cl, c: rc, wb: x.wb, construct: x.construct, inline: true}
+		lv := jitRegLevel{cl: x.cl, c: rc, wb: x.wb, construct: x.construct, inline: true, called: x.callee}
 		if rc.args {
 			// Its call's arguments, which it keeps (ssa.InlineSite's
 			// ReadsArguments and Arguments): its caller's call's window's,
@@ -751,6 +741,32 @@ func jitInlineClosure(in *abi.ExitInline) *closure {
 	return *(**closure)(unsafe.Pointer(&in.Closure))
 }
 
+// jitInlineCallee is the closure an inlined level runs and its function
+// object: of the value its caller's call called, a function of the template
+// cl's code -- cl itself, or the closure made in its place. A value that is
+// not has the frame made with cl and no function object, and is a fault,
+// which a test's runtime panics at.
+//
+// The function's template has register code, always: the check that took the
+// call into the inlined body compared it (jitCodeWord), or the function
+// itself, which had it as the code was compiled for it. One without is a
+// fault as any other value is.
+func (r *Runtime) jitInlineCallee(called Value, cl *closure) (*closure, *Object) {
+	if called.IsObject() && called.Object() != nil {
+		o := called.Object()
+		if fd := o.fn(); fd != nil && fd.closure != nil && fd.closure.fn == cl.fn && fd.closure.reg != nil {
+			cl = fd.closure
+		}
+		if runsClosure(o, cl) {
+			return cl, o
+		}
+	}
+	if r.test != nil {
+		panic("vm: an inlined callee's function is not where its call is")
+	}
+	return cl, nil
+}
+
 // jitRegCallFrames pushes, past the frames below, the VM's frames of the
 // inlined frames the native call the code in context i makes is made from
 // (jit.CallInlines), the outermost first, as the interpreter's frames are
@@ -824,20 +840,15 @@ func (r *Runtime) jitRegInlinedFrames(ins []abi.ExitInline, first int, c *regCod
 		called := r.stack[wb]
 		if in.Callee != 0 {
 			called = Obj(*(**Object)(unsafe.Pointer(&in.Callee)))
-			r.stack[wb] = called
 		}
-		if called.IsObject() {
-			if fd := called.Object().fn(); fd != nil && fd.closure != nil && fd.closure.fn == cl.fn && fd.closure.reg != nil {
-				cl = fd.closure
-			}
-		}
-		lv := jitRegLevel{cl: cl, c: cl.reg, wb: wb, inline: true}
+		cl, callee := r.jitInlineCallee(called, cl)
+		lv := jitRegLevel{cl: cl, c: cl.reg, wb: wb, inline: true, called: callee}
 		if caller != nil && at < len(caller.rc.Code) {
 			switch regAt(caller.code, at).Op() {
 			case bytecode.RNewW:
 				lv.construct, lv.this = true, r.stack[wb+1]
 			case bytecode.RCallW, bytecode.RCallWT:
-				r.jitRegPlainReceiver(called, cl, wb)
+				r.jitRegPlainReceiver(callee, cl, wb)
 			}
 		}
 		frames = append(frames, r.jitRegPushLevel(&lv, uint32(in.PC)+1))
