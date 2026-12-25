@@ -1149,11 +1149,19 @@ func (f *frame) argumentsAreOut() bool {
 // else has (newPrivateArguments) until a read is answered by more than the
 // object's own plain element or nothing at all: a getter up its chain, or
 // whatever else answers there, may be given it, so f is marked before the
-// read. What converts the key runs before, with no way to the object.
+// read. What converts the key runs before, with no way to the object. An
+// index that aliases a parameter is the parameter's cell.
 func (r *Runtime) readArguments(f *frame, o *Object, key Value) (Value, error) {
-	if i := uint32(key.num); key.IsNumber() && float64(i) == key.num && uint(i) < uint(len(o.elemsOf())) && !isHole(o.elemsOf()[i]) ||
-		o.flags&objMappedArguments == 0 {
+	if o.flags&objMappedArguments == 0 {
 		return r.getIndexed(Obj(o), key)
+	}
+	if i := uint32(key.num); key.IsNumber() && float64(i) == key.num {
+		if u := o.argumentBinding(i); u != nil {
+			return u.get(), nil
+		}
+		if es := o.elemsOf(); uint(i) < uint(len(es)) && !isHole(es[i]) {
+			return es[i], nil
+		}
 	}
 	n, err := r.toPropertyName(key)
 	if err != nil {
@@ -1163,7 +1171,7 @@ func (r *Runtime) readArguments(f *frame, o *Object, key Value) (Value, error) {
 	if !ok {
 		return Undefined, nil
 	}
-	if !argumentsLack(o, k) {
+	if r.jitCounting() && !argumentsLack(o, k) {
 		f.letArgumentsOut(o)
 	}
 	return r.getProp(o, k, Obj(o))

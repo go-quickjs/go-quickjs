@@ -2258,11 +2258,7 @@ func rsArgsIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 		}
 		regs[w.B()] = Obj(r.newPrivateArguments(f))
 	}
-	if r.jitCounting() {
-		v, err := r.readArguments(f, regs[w.B()].Object(), key)
-		return st.put(regs, w, v, err)
-	}
-	v, err := r.getIndexed(regs[w.B()], key)
+	v, err := r.readArguments(f, regs[w.B()].Object(), key)
 	return st.put(regs, w, v, err)
 }
 
