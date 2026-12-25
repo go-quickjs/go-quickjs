@@ -3652,10 +3652,11 @@ func (s *jitState) regLevelsOf(e *jitRegEntry) int {
 }
 
 // regCalled reports whether a native call of e's function has not returned:
-// a context a native call's callee runs in (abi.LiveCall) is its closure's
-// -- native code marks the context, its closure stored, before the call,
-// and clears it as the callee returns -- a callee that called Go, or called
-// a function that did, those whose levels a call of Go put off
+// a level of a native call, not a run's own, that runs it, as the walk of
+// the levels finds them (regCalledBelowWalk, jitScanLevels) -- down from
+// the top of each stretch by the frame records the call entries write,
+// native code marking no context -- a callee that called Go, or called a
+// function that did, those whose levels a call of Go put off
 // (jitLazyLevels) among them. None is while no run's native code is
 // (ctxTop). Go finds the code of such a call by its function's
 // (jitRegLevelAt), which is the code it runs only while the function is not

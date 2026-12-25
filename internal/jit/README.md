@@ -5497,7 +5497,7 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | `SpillTemp`, `Regs`, `XRegs` | A word amd64's code keeps a scratch register in, and the registers an exit's stub and the barrier's slow path (`refStoringCall`) save. A call of Go's routine saves them on the stack (see The register snapshot); spill slots and keep cells are the frame's (see Spill slots). |
 | `BackEdges` | The interpreter's back-edge counter, which every back edge decrements and, with the runtime's credit, is the clock work is counted by. |
 | `GoOp`, `GoArgs` and the call's words | A call of Go: the operation, its arguments' count and kind (see [Calls of Go](#calls-of-go)). |
-| `Next`, `Prev`, `Live`, `Level`, `Base`, `Closure`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls: the callee's context, which runs a call's callee (`LiveCall`), its window, closure, the code it runs and its function object, where it returns to, the arguments its frame keeps. |
+| `Next`, `Prev`, `Live`, `Level`, `Base`, `Code`, `Function`, `NewTarget`, `ReturnTo`, `Args` | Native calls' levels: the contexts' chain, which Go keeps and native code never reads (`Next`, `Prev`); a level the handlers' bridge entered, or a view Go made of one (`LiveCall`); its window, the code it runs and its function object; where its caller goes on after a call Go makes (`ReturnTo`); the arguments its frame keeps. A native call takes no context of its own: its callee runs in its caller's, its own words in its frame and its record. |
 | `StackBase`, `StackEnd`, `StackTop`, `StackHigh`, `HighSeen` | The VM's stack, for the room a callee's frame needs. |
 | `Global`, `GlobalLex`, `LexNames`, `GlobalEpoch` | A script's global and lexical bindings, and the count of changes to the global object's table. |
 | `AwaitJob`, `JobHead`, `JobCount` | Whether an async function's frame is one its await's job resumed, and the VM's job queue's next index and length, which an await that goes on in place reads (`ssa.OpAwaitReady`). |
@@ -6773,9 +6773,9 @@ drop it until the level is done. A level Go found the code of pins it
 context, which names it (`Code`), which the cache counts only when it asks
 -- before it lets the code go (`regLevelsOf`) -- so that a call of Go pins
 nothing for the levels below it. The function is not compiled again while a
-native call of it has not returned -- a context a native call runs in
-(`abi.LiveCall`) is its function's (`regCalled`, a look at every context by
-the function). A level Go unwinds is no such call: its context is cleared
+native call of it has not returned -- a level of a native call that runs
+it, as the walk of the levels finds them by their frame records
+(`regCalled`, `jitScanLevels`). A level Go unwinds is no such call: its context is cleared
 as Go takes it (`jitRegUnwind`), and it goes on in the code it holds,
 natively where its call returns to, kept until it is done. So a recursion's
 function is compiled again while Go finishes its levels, as V8 installs new
@@ -8396,10 +8396,10 @@ Go.
 Code is in use, and never let go of, while it runs as Go knows it -- a run
 of it, a level of a native call of it Go found, a compile of its function
 in the background (`regRunning`) -- or while a native call of it has not
-returned, which the contexts say: native code marks a callee's context
-(`abi.LiveCall`, its closure stored) before the call and clears it as the
-callee returns, and the cache looks for the function among them
-(`regCalled`, `regCalledFns`). So code
+returned, which the frame records say: the call entries write them, native
+code marking no context, and the cache looks for the function among the
+levels the walk finds by them, down from the top of each stretch
+(`regCalled`, `regCalledFns`, `jitScanLevels`). So code
 under a native frame that is not running -- a program's functions after the
 program, which native callers call -- is let go of for a compile asked under
 another program's native frame, or flushed there. Code replaced while a run
@@ -9029,9 +9029,10 @@ The callee returns through the record as every tier returns, the
 handlers' retPop too (returnTail): the window that ended in R8, the
 continuation from it - 32, the caller's window into the code's window
 register, RSI, the value in retNum and retRef (RAX and RCX; on arm64 X4,
-X1, the value in X15 and X17), the caller's context its own's Prev, where
-the call waits for it (its context `LiveCall`; a level Go entered returns
-to Go) -- two loads of the record, as before it had the handlers' shape.
+X1, the value in X15 and X17), the context its own, the caller's too,
+copied into R9 (X5) for the handlers' continuations (a level Go entered
+returns to Go) -- two loads of the record, as before it had the
+handlers' shape.
 An optimized continuation takes the value and the window from the
 registers and reads nothing else of the record; a handlers' one, the
 interpreter's, `blCont`, `jitBack`, `levelBack`, keeps the value in the
