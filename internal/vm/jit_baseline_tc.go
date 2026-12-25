@@ -36,6 +36,9 @@ import (
 
 // JITBaselineStencils has the baseline tier copy the stencils rather than
 // compile its templates: a tool's switch (v8bench's -jitbaselinestencils).
+//
+// TODO: to be removed, with the stencils: the tier's first design, which no
+// runtime uses (docs/jit-design.md, "To be removed: the stencils").
 var JITBaselineStencils bool
 
 // blLayout is the compiler's view of the package's layout (baseline.Layout).

@@ -490,6 +490,10 @@ func blHandlerSlot(op bytecode.ROp) int32 {
 // gives the template it. It reports whether it did: not where the
 // architecture has no stencils, nor where the arena or the budget has no
 // room.
+//
+// TODO: all but its call of jitBLCompileTC, which compiles every runtime's
+// baseline code, is to be removed with the stencils (docs/jit-design.md, "To
+// be removed: the stencils").
 func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 	if !JITBaselineStencils {
 		return r.jitBLCompileTC(cc, c)

@@ -6079,6 +6079,25 @@ evidence for it and, where it has one, V8's mechanism. The first group's
 two items are worked on at the same time; the groups after it are listed
 as they stand.
 
+#### To be removed: the stencils
+
+The tier's first design, copy and patch ("The baseline compiler: copy and
+patch"), is still in the tree and no runtime uses it: the template
+compiler, `internal/jit/baseline`, makes all baseline code. Only v8bench's
+`-jitbaselinestencils` copies the stencils, on amd64; arm64 has none. They
+are 59 KB of each amd64 binary built with the JIT. To go:
+
+- `JITBaselineStencils` and the flag, and the part of `jitBLCompile` past
+  its call of `jitBLCompileTC`, with what only that part uses;
+- `blStencilCode`, `blStencilHoles` and `blStencils` in
+  `jit_stencils_<arch>.go`, and nativegen's stencil mode that writes them
+  (`stencil.go`, `amd64_stencil.go`).
+
+What stays: `blHandlerBase`, `blTypedHandlerBase` and `blUnfused`, which
+the same files hold and the template compiler's layout reads, and the
+handlers' table. `-jitreport`'s share of "stencils" counts the
+instructions the template compiler owns, and is to be named so.
+
 #### Next: two items worked on at the same time
 
 Neither waits for the other.

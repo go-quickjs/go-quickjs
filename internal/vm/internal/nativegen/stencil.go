@@ -9,6 +9,10 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
+// TODO: to be removed (docs/jit-design.md, "To be removed: the stencils"):
+// no runtime copies the stencils. The constants and blUnfused written with
+// them are used and stay.
+//
 // The baseline tier's stencils (internal/jit/README.md, "The baseline
 // tier"): each operation's handler of the feedback dispatcher -- its
 // feedback variant's part and plain's body -- emitted again by the same
