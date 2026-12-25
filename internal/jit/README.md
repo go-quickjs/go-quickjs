@@ -8396,15 +8396,68 @@ Go.
 Code is in use, and never let go of, while it runs as Go knows it -- a run
 of it, a level of a native call of it Go found, a compile of its function
 in the background (`regRunning`) -- or while a native call of it has not
-returned, which the frame records say: the call entries write them, native
-code marking no context, and the cache looks for the function among the
-levels the walk finds by them, down from the top of each stretch
-(`regCalled`, `regCalledFns`, `jitScanLevels`). So code
+returned, which the frame records say: the call entries write them,
+optimized code marking no context, and the cache looks for the function
+among the levels the walk finds by them, down from the top of each
+stretch (`regCalled`, `regCalledFns`, `jitScanLevels`). So code
 under a native frame that is not running -- a program's functions after the
 program, which native callers call -- is let go of for a compile asked under
 another program's native frame, or flushed there. Code replaced while a run
 or a call is in it is closed once the last leaves it (`dropped`,
 `regClose`).
+
+**What keeps optimized code under native calls.** Code is let go of only
+where no level runs it (`regInUse`): Go knows of none itself
+(`regRunning`), and the walk finds none (`regCalled`).
+
+Go knows itself of the runs it entered or took over (`regRuns`; an
+entry's `runs` and `busy`), of the levels it found and holds (`levels`,
+through `jitRegLevelAt` and each unwinding), of those a call of Go put off
+(`regLevelsOf` over the lazy levels), of a compile in the background, and
+of code a frame was given away from by a tail call, held until its stretch
+ends (`regGiveHeld`).
+
+The walk (`jitScanLevels`) starts at the top of each stretch, a context
+whose next context holds no native call it made (`jitRegLevelTops`):
+
+- one marked `abi.LiveCall`, which optimized code never writes: the
+  handlers' bridge marks the level it enters (`bridgeIn`), the root of a
+  stretch of its own, and clears the mark at the level's end (`levelEnd`);
+  Go marks the views it makes of levels;
+- a run's own, whose code is the run's, or, where a native callee's call
+  of Go wrote the context (mir's `frameOut`), the code the context names.
+  Every way native code leaves for Go writes the window, the operands'
+  first and the code's id there first.
+
+From the top it goes down by the frame records the call entries write
+below each window (`jitRegWalk`), to a run's own window or to a record no
+optimized code wrote, whose level the handlers or Go called. A caller's
+code is found by the marker before the address its callee's record returns
+to, so the walk relies on that code not being let go of, which is what it
+answers. A frame given away by a tail call keeps its record: the walk goes
+from it to the giver's caller. A record's address stays the level's, since
+the VM's stack never moves.
+
+Optimized code writes the records, the headers and the context's words,
+no mark: a native call shares its caller's context. In Go a level's words are
+written through `jitLevel` alone (`TestLevelWordsThroughLevelView`), its
+mark cleared only where Go takes the level over or its caller goes on in
+its own context. The function a level runs is that of the closure in its
+frame's header, which a native entry, and Go for a run, write; in the
+package's tests a context whose code is another function's panics
+(`selfStrict`).
+
+`TestJITWalkScans`, `TestJITWalkScansPastABridgedLevel` and
+`TestJITWalkScansThroughGenerators` compare the walk with the levels'
+contexts, as every test of the package does at each question
+(`scanCheck`, `walkCheck`); `TestJITRunContextNamesTheTop`,
+`TestJITLevelNamesItsCode`, `TestJITLevelCodeLetGo` and
+`TestJITSelfIdsGivenBack` hold the rest.
+
+Baseline code is kept by a rule of its own (`blOnStack`, "Memory" of the
+baseline tier): an address in it that a frame's record holds, or that a
+native context holds while the code waits for a call of Go it makes with
+no exit.
 
 A link (`regLinks`) is counted by the code that calls through it
 (`jitLink`'s `refs`, `regHoldLinks`: once for each entry's keep, as it is
