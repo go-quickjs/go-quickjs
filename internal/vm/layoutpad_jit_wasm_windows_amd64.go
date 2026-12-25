@@ -8,7 +8,7 @@ package vm
 // stores (the assembly pad's 32-byte slots), -1 for a pad left out, or a
 // data lever's variables.
 const (
-	layoutPadNA   = 249
+	layoutPadNA   = 834
 	layoutPadNGA  = -1
 	layoutPadNMA  = -1
 	layoutPadNAN  = 521
@@ -17,12 +17,12 @@ const (
 	layoutPadNI   = 819
 	layoutPadNGI  = -1
 	layoutPadNMI  = -1
-	layoutPadNE   = 723
+	layoutPadNE   = 732
 	layoutPadNGE  = -1
 	layoutPadNME  = 1387
 	layoutPadNT   = 569
 	layoutPadNGT  = -1
-	layoutPadNMT  = 357
+	layoutPadNMT  = 371
 	layoutPadNAP  = 404
 	layoutPadNGAP = -1
 	layoutPadNMAP = -1
@@ -56,13 +56,13 @@ const (
 	layoutPadNBM  = 582
 	layoutPadNGBM = -1
 	layoutPadNMBM = -1
-	layoutPadNTA  = 337
+	layoutPadNTA  = 378
 	layoutPadNGTA = -1
 	layoutPadNMTA = -1
-	layoutPadNTR  = 147
+	layoutPadNTR  = 732
 	layoutPadNGTR = -1
 	layoutPadNMTR = -1
-	layoutPadNCB  = 773
+	layoutPadNCB  = 188
 	layoutPadNGCB = -1
 	layoutPadNMCB = -1
 	layoutPadNC   = 21
@@ -77,7 +77,7 @@ const (
 	layoutPadNHO  = 317
 	layoutPadNGHO = -1
 	layoutPadNMHO = -1
-	layoutPadNIN  = 28
+	layoutPadNIN  = 563
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
 	layoutPadNL   = 403
@@ -86,34 +86,34 @@ const (
 	layoutPadNB   = 430
 	layoutPadNGB  = -1
 	layoutPadNMB  = -1
-	layoutPadNJB  = 373
+	layoutPadNJB  = 368
 	layoutPadNGJB = -1
 	layoutPadNMJB = 436
-	layoutPadNJU  = 431
+	layoutPadNJU  = 399
 	layoutPadNGJU = -1
 	layoutPadNMJU = -1
-	layoutPadNJF  = 614
+	layoutPadNJF  = 541
 	layoutPadNGJF = -1
 	layoutPadNMJF = -1
 	layoutPadNJG  = 436
 	layoutPadNGJG = -1
 	layoutPadNMJG = -1
-	layoutPadNJ   = 756
+	layoutPadNJ   = 450
 	layoutPadNGJ  = -1
 	layoutPadNMJ  = -1
 	layoutPadNJL  = 350
 	layoutPadNGJL = -1
 	layoutPadNMJL = -1
-	layoutPadNJN  = 824
+	layoutPadNJN  = 285
 	layoutPadNGJN = -1
 	layoutPadNMJN = -1
 	layoutPadNJR  = -1
 	layoutPadNGJR = 581
 	layoutPadNMJR = -1
-	layoutPadNJS  = 256
+	layoutPadNJS  = 157
 	layoutPadNGJS = -1
 	layoutPadNMJS = -1
-	layoutPadNKO  = 564
+	layoutPadNKO  = 367
 	layoutPadNGKO = -1
 	layoutPadNMKO = -1
 	layoutPadNCC  = 390
@@ -128,7 +128,7 @@ const (
 	layoutPadNCN  = 449
 	layoutPadNGCN = -1
 	layoutPadNMCN = -1
-	layoutPadNP   = 432
+	layoutPadNP   = 391
 	layoutPadNGP  = -1
 	layoutPadNMP  = -1
 	layoutPadNQ   = 455
@@ -154,8 +154,8 @@ const (
 	layoutPadNMV  = -1
 	layoutPadNVT  = 330
 	layoutPadNGVT = -1
-	layoutPadNMVT = 350
-	layoutPadNK   = 439
+	layoutPadNMVT = 391
+	layoutPadNK   = 448
 	layoutPadNGK  = 276
 	layoutPadNMK  = -1
 	layoutPadNVA  = 554
@@ -163,7 +163,7 @@ const (
 	layoutPadNMVA = -1
 	layoutPadNO   = 802
 	layoutPadNGO  = -1
-	layoutPadNMO  = 550
+	layoutPadNMO  = 513
 	layoutPadNPR  = 385
 	layoutPadNGPR = -1
 	layoutPadNMPR = -1
@@ -176,20 +176,20 @@ const (
 	layoutPadNR   = 221
 	layoutPadNGR  = -1
 	layoutPadNMR  = -1
-	layoutPadNS   = 125
+	layoutPadNS   = 134
 	layoutPadNGS  = -1
 	layoutPadNMS  = -1
 	layoutPadNZ   = 715
 	layoutPadNGZ  = -1
 	layoutPadNMZ  = -1
-	layoutPadNCZ  = 495
-	layoutPadNHJ  = 15
+	layoutPadNCZ  = 458
+	layoutPadNHJ  = 8
 	layoutPadNH   = 166
 	layoutPadNHT  = 105
-	layoutPadNDH  = 1
-	layoutPadNDW  = 0
+	layoutPadNDH  = 0
+	layoutPadNDW  = 1
 	layoutPadNDG  = 0
-	layoutPadNDD  = 4
+	layoutPadNDD  = 0
 	layoutPadNDF  = 56
 )
 
