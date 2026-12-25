@@ -119,7 +119,7 @@ func TestFreshCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(c) != dir || c == path || filepath.Ext(c) != ".exe" {
+	if filepath.Dir(c) != filepath.Clean(dir) || c == path || filepath.Ext(c) != ".exe" {
 		t.Fatalf("copy %s", c)
 	}
 	if b, err := os.ReadFile(c); err != nil || string(b) != "MZ and the rest" {
