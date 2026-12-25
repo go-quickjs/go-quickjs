@@ -225,6 +225,11 @@ type jitTestConfig struct {
 	// goCallWork, if set, is called at each of native code's calls of Go
 	// but a leaf's, which it sends through jitHostCall's dispatch.
 	goCallWork func()
+	// stubWork says the calls of Go of the routines and of their stubs have
+	// work of a test's to do (jitStubRare): goCallWork's, or breaks's. It
+	// follows them (jitStubWorks). goCallWork alone has the native
+	// routines leave to Go what they make themselves otherwise.
+	stubWork bool
 	// checkBroken has the code count each call it goes on after once a
 	// dependency of it has broken (mir.Options' CheckBroken), which it
 	// never may.
@@ -328,6 +333,9 @@ type jitTestConfig struct {
 	// wordLooks counts the cache's looks (flush) at which the entry words'
 	// check was asked for (jitBridgeWordsCheck).
 	wordLooks int
+	// breaks is QJS_JIT_STRESS's break=N at work in the runtime, or nil:
+	// a test sets its n for the runtimes it makes (jitBreakStart).
+	breaks *jitBreaks
 	// topCheck, if set, is called as native code calls Go (jitHostCall),
 	// with the calling level's context: to check that its frame ends at
 	// the stack's top, where the handlers find its core: the package's
@@ -594,6 +602,9 @@ func (r *Runtime) jitCrossHook() func(f JITFunction, code *mir.Code, err error) 
 	return JITCrossHook
 }
 
+// jitStubWorks sets stubWork by what it follows.
+func (c *jitTestConfig) jitStubWorks() { c.stubWork = c.goCallWork != nil || c.breaks != nil }
+
 // jitStressConfig drives the JIT harder than ordinary use, so that tests and
 // test262 reach the paths ordinary thresholds rarely do. QJS_JIT_STRESS holds
 // a comma-separated list:
@@ -627,6 +638,18 @@ func (r *Runtime) jitCrossHook() func(f JITFunction, code *mir.Code, err error) 
 //	           go of the code still parked then, so that code is unparked,
 //	           or let go of for an object that died or for going unused,
 //	           at the first use after every host's call
+//	break=N    break the code of levels waiting in native code, at about
+//	           every Nth place script may run above them, as what the code
+//	           depends on breaks it, and check that they leave where their
+//	           calls return, each answered for once (jitBreaks). It is not
+//	           part of this config, which every runtime copies
+//	           (never: at none, for a run to compare with)
+//	gc=M       with break, run a collection at every Mth such place
+//	mark=K     with break, have about one function in K run by the handlers
+//	           and come to Go at each of its statements (regcomp's
+//	           StressMark), a place to break its callers' code at
+//	polls=own  with break, leave the polls the pace they have without it,
+//	           for tests whose counts more of them change
 //
 // It is read once, as QJS_NONATIVE is, and each runtime takes a copy.
 type jitStressConfig struct {
@@ -2634,6 +2657,10 @@ func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
 	if t := r.test; t != nil {
 		r.jitTest = t.jit
 	}
+	if r.jitEnabled {
+		r.jitBreakStart()
+	}
+	r.jitTest.jitStubWorks()
 	r.jitBaseline = r.jitEnabled && !noBaseline && !r.jitTest.noBaseline
 	r.jitFeed = r.jitEnabled && !JITBaselineOnly && !r.jitTest.baselineOnly
 	if r.jitEnabled {
@@ -3376,6 +3403,9 @@ func (r *Runtime) releaseJIT() bool {
 		return false
 	}
 	optimized := len(r.jit.regSelves) != 0
+	if b := r.jitTest.breaks; b != nil {
+		b.turnEnd(r.jit)
+	}
 	if t := r.test; t != nil && t.releasing != nil {
 		t.releasing(r)
 	}
@@ -3535,6 +3565,9 @@ func (s *jitState) backEdgeBudget() int {
 	s.flush()
 	if s.stressBudget != 0 {
 		return s.stressBudget
+	}
+	if s.rt.jitTest.breaks != nil && !jitBreakOwnPolls() {
+		return jitBreakPolls
 	}
 	// xorshift32, never 0.
 	x := s.budgetSeed

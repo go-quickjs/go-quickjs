@@ -470,7 +470,7 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 			_ = r.stop(context.Canceled)
 			return
 		}
-		_ = r.checkInterruptNow()
+		_ = r.checkInterruptWithin()
 		return
 	case jitRxRefillShrinkSpans:
 		rx.spansBuf = nil

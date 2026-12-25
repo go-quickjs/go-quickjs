@@ -221,12 +221,14 @@ func bridgeGivenRun(t *testing.T, setup, want string, baseline, marking, native,
 			n.cl = uintptr(unsafe.Pointer(cl))
 		}
 	}
+	r.jitTest.jitStubWorks()
 	args := len(r.argStack)
 	v, err := r.Run(compileForTest(t, `drive(200)`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.jitTest.goCallWork = nil
+	r.jitTest.jitStubWorks()
 	if got := v.String().Go(); got != want {
 		t.Errorf("got %.400s, want %.400s", got, want)
 	}

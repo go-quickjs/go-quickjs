@@ -3528,7 +3528,7 @@ func (r *Runtime) searchElems(o *Object, n, from int64, target Value, back, zero
 			return lo + i, nil
 		}
 		if r.interruptCounter -= int(k); r.interruptCounter <= 0 {
-			if err := r.checkInterruptNow(); err != nil {
+			if err := r.checkInterruptWithin(); err != nil {
 				return -1, err
 			}
 		}
@@ -3693,7 +3693,7 @@ func (r *Runtime) fillElems(o *Object, start, end int64, v Value) (int64, error)
 		fillValues(e[start:start+k], v)
 		start += k
 		if r.interruptCounter -= int(k); r.interruptCounter <= 0 {
-			if err := r.checkInterruptNow(); err != nil {
+			if err := r.checkInterruptWithin(); err != nil {
 				return start, err
 			}
 		}

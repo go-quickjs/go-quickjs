@@ -109,6 +109,9 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		// or with what is left of an operator's (jitCompareLeft).
 		called = true
 	}
+	if called && r.jitTest.breaks != nil {
+		s.regPending.read = true
+	}
 	if idx+n == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && levels[n-1].kind == abi.ExitHost {
 		// The innermost level's state in the last context, which the
 		// contexts, not the frames the VM allows, limited: an inlined

@@ -4051,6 +4051,7 @@ func jitTestSwitch(t testing.TB, set func(*jitTestConfig)) {
 	for _, r := range testRuntimesOf(t) {
 		was := r.jitTest
 		set(&r.jitTest)
+		r.jitTest.jitStubWorks()
 		if r.jit != nil {
 			r.jit.jitSetEncoding()
 		}

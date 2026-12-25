@@ -385,7 +385,11 @@ func coldOK(rc *bytecode.RegCode, fn *bytecode.Function, pc int, w bytecode.RIns
 	case bytecode.RAssignConst, bytecode.RThrowRef:
 		return nameOK(rc, fn, pc, b)
 	case bytecode.RDebug:
-		return b <= 1 && fn.Debug != nil && pc < len(rc.Aux) && int(rc.Aux[pc]) < len(fn.Debug.Statements)
+		if fn.Debug == nil {
+			// One of StressMark's.
+			return StressMark != nil && b == 0
+		}
+		return b <= 1 && pc < len(rc.Aux) && int(rc.Aux[pc]) < len(fn.Debug.Statements)
 	case bytecode.RCheckGlobalRef:
 		return reg(a) && nameOK(rc, fn, pc, b) && site(w.C())
 	case bytecode.RAssertResolved:

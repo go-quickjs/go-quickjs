@@ -265,6 +265,9 @@ type compiler struct {
 	asm *asmjs.Module
 	// lengthRead says the name being compiled is x of x.length (compiledRead).
 	lengthRead bool
+	// stressMarked is whether the function is one QJS_JIT_STRESS's mark
+	// has debug instructions in: 0 not yet asked, 1 no, 2 yes.
+	stressMarked uint8
 	// mentioned is, of the names asked about, whether a function or a
 	// class inside this one mentions them.
 	mentioned map[string]bool

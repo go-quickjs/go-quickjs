@@ -42,7 +42,7 @@ const (
 // its operation, as jitHostCall does before its: a runtime that waits while
 // the collector marks (WithGCYield) waits at the top of every call of Go
 // from native code made while it marks, and a test's work at each call of
-// Go (jitTestConfig's goCallWork) is done, both out of line (jitStubRare);
+// Go (jitTestConfig's stubWork) is done, both out of line (jitStubRare);
 // the call is counted (jitState's goStub). The marking is read as
 // gcMarking reads it, but for the call: the flag, or a test's answer
 // there is one (jitStubMarking). It returns ctx's runtime -- every context's Host is
@@ -53,7 +53,7 @@ const (
 func jitStubEnter(ctx *abi.Context) (*Runtime, bool) {
 	r := (*Runtime)(ctx.Host)
 	r.jit.goStub++
-	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0 || ctx.C2Turn != 0
+	return r, r.jitStubMarking() || r.jitTest.stubWork || r.jit.bridged != 0 || ctx.C2Turn != 0
 }
 
 // jitStubMarking reports whether a call of Go from native code is one the
@@ -108,6 +108,9 @@ func jitStubRare(ctx *abi.Context, st *abi.GoCallState, r *Runtime) *abi.Context
 	}
 	if w := r.jitTest.goCallWork; w != nil {
 		w()
+	}
+	if b := r.jitTest.breaks; b != nil {
+		b.call(r, ctx, st)
 	}
 	if st == nil {
 		ctx.C2Give()
@@ -203,7 +206,7 @@ func jitStubCall(ctx *abi.Context, st *abi.GoCallState) (*Runtime, bool) {
 	// (jitGoCall, jitCompareFramed), the take of the levels the
 	// handlers' bridge entered (jitStubRare).
 	r.jit.goStub++
-	return r, r.jitStubMarking() || r.jitTest.goCallWork != nil || r.jit.bridged != 0 || ctx.C2Turn != 0
+	return r, r.jitStubMarking() || r.jitTest.stubWork || r.jit.bridged != 0 || ctx.C2Turn != 0
 }
 
 // jitStubDone is where a routine's call goes on: back, its status cleared,
@@ -1135,6 +1138,9 @@ func (r *Runtime) jitCompareFramed(ctx *abi.Context, st *abi.GoCallState, p jitC
 	}
 	s := r.jit
 	s.cmpResume = p
+	if b := r.jitTest.breaks; b != nil {
+		b.visit(r, jitBreakRest)
+	}
 	ok := (jitNoFrameTest == nil || !jitNoFrameTest(r)) && r.jitGoCall(ctx)
 	// What makes it takes p (jitCmpTaken) before any script runs, so that p
 	// still there is one nothing made. It is none's past here, whatever the

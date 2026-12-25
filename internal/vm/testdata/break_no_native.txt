@@ -1,0 +1,117 @@
+TestBaselineAdoptMakesNoHandle: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineCallCounts: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineDroppedComesBack: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineDueLeavesNoCall: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineDueRingFull: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineFeedbackSame: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineOneShotLoopsHoldNothing: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineReturnsCountRuns: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineSitesFill: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineStateHasBudget: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineTierBudget: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBaselineTierLeavesOptimizingChecks: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestBridgeConstructQueuedMakesOneObject: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestDeepTailCallAfterThrough: what the interpreter records and when it asks for a compile, before any
+TestJITAddRoomRefuses: calls the runtime's own functions, no script's code
+TestJITArrayIteratorCacheChangesRealm: calls the runtime's own functions, no script's code
+TestJITBackgroundDropsStale: compiles that are dropped, refused, crash or wait, so none is entered
+TestJITBackgroundFrameOnlyNotTakenBack: compiles that are dropped, refused, crash or wait, so none is entered
+TestJITBackgroundLowersACalleeAtItsFirstRun: compiles that are dropped, refused, crash or wait, so none is entered
+TestJITBackgroundWaitCountsABudget: what the interpreter records and when it asks for a compile, before any
+TestJITBigLeafLeavesLongOperations: calls the runtime's own functions, no script's code
+TestJITBigLeafOwn: calls the runtime's own functions, no script's code
+TestJITBuilderInlineTail: calls the runtime's own functions, no script's code
+TestJITBuildersLookedAtOnce: calls the runtime's own functions, no script's code
+TestJITCallFeedbackGenericMet: what the interpreter records and when it asks for a compile, before any
+TestJITCallFeedbackOwnClosureKept: what the interpreter records and when it asks for a compile, before any
+TestJITCallFeedbackThrough: what the interpreter records and when it asks for a compile, before any
+TestJITCallFeedbackWeakRetention: what the interpreter records and when it asks for a compile, before any
+TestJITCallbackBaselinePoll: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestJITCallbackCountsOnce: what the interpreter records and when it asks for a compile, before any
+TestJITCallsOfWarmingLeavesNative: holds the compiles off by a long warm-up
+TestJITClosureRemembersRefusal: what the interpreter records and when it asks for a compile, before any
+TestJITCrashOnTheSpot: compiles that are dropped, refused, crash or wait, so none is entered
+TestJITDepthBoundsAreDepthWords: calls the runtime's own functions, no script's code
+TestJITDroppedFinishCrash: compiles that are dropped, refused, crash or wait, so none is entered
+TestJITEndedViewHoldsNoWords: calls the runtime's own functions, no script's code
+TestJITFeedbackMarkLeavesSiteRecords: what the interpreter records and when it asks for a compile, before any
+TestJITFinishCallOps: calls the runtime's own functions, no script's code
+TestJITFlushDiscardsFreedPages: calls the runtime's own functions, no script's code
+TestJITFlushKeepsTheRunningRealm: holds the compiles off by a long warm-up
+TestJITGoCallFromRunTakesItsKindsAlone: calls the runtime's own functions, no script's code
+TestJITGoOnCheckOutlivesCallees: calls the runtime's own functions, no script's code
+TestJITHostOnlyAskedOnNewHints: what the interpreter records and when it asks for a compile, before any
+TestJITICChangesNoted: what the interpreter records and when it asks for a compile, before any
+TestJITIdleDueLetsGo: runs its functions too few times for a compile
+TestJITIdleFunctionsLetGo: runs its functions too few times for a compile
+TestJITInlineFeedbackOnlyWhereInlined: builds code, snapshots or lowerings and looks at them, running none
+TestJITInlineabilityFollowsTheCode: builds code, snapshots or lowerings and looks at them, running none
+TestJITInstallAsksForItsFunctions: compiles that are dropped, refused, crash or wait, so none is entered
+TestJITKeepLoweredAt: builds code, snapshots or lowerings and looks at them, running none
+TestJITKeptHeaderEndsAtNativeEntry: calls the runtime's own functions, no script's code
+TestJITLattice: what the interpreter records and when it asks for a compile, before any
+TestJITLatticeBigMarks: what the interpreter records and when it asks for a compile, before any
+TestJITLatticeStepPartner: what the interpreter records and when it asks for a compile, before any
+TestJITLeafWritesSaid: calls the runtime's own functions, no script's code
+TestJITLearnedByCodeAtEverySite: what the interpreter records and when it asks for a compile, before any
+TestJITLearnedCallsGuard: calls the runtime's own functions, no script's code
+TestJITLearnedCopyCut: builds code, snapshots or lowerings and looks at them, running none
+TestJITLearningCancelsNoSum: what the interpreter records and when it asks for a compile, before any
+TestJITLearningCancelsWarmUpWithheld: what the interpreter records and when it asks for a compile, before any
+TestJITLearningCrossingCounted: what the interpreter records and when it asks for a compile, before any
+TestJITLearningPastCases: what the interpreter records and when it asks for a compile, before any
+TestJITLearningPureMethodRead: what the interpreter records and when it asks for a compile, before any
+TestJITLowerRegAnInstructionAPC: builds code, snapshots or lowerings and looks at them, running none
+TestJITMegamorphicCacheFills: what the interpreter records and when it asks for a compile, before any
+TestJITNoteCrash: compiles that are dropped, refused, crash or wait, so none is entered
+TestJITParkEmptyCacheAllocatesNothing: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestJITPinsCheck: calls the runtime's own functions, no script's code
+TestJITPlainSetHoldsEveryLeaf: calls the runtime's own functions, no script's code
+TestJITPromotionKeepsFramelessCalls: builds code, snapshots or lowerings and looks at them, running none
+TestJITPropertyMadeNotesAFillBeforeAThrow: calls the runtime's own functions, no script's code
+TestJITPropertyMadeNotesEachFillOnce: calls the runtime's own functions, no script's code
+TestJITRefusedResumptionsCountedAhead: what the interpreter records and when it asks for a compile, before any
+TestJITRegBoolWholeRun: builds code, snapshots or lowerings and looks at them, running none
+TestJITRegDeferredWarmsUpAgain: what the interpreter records and when it asks for a compile, before any
+TestJITRegExpNativeCollectedCountedOut: the code of regular expressions alone
+TestJITRegExpNativeConcurrentRuntimes: the code of regular expressions alone
+TestJITRegExpNativeRuntimeCollected: the code of regular expressions alone
+TestJITRegFramedMissCountedOnce: what the interpreter records and when it asks for a compile, before any
+TestJITRegFrequency: what the interpreter records and when it asks for a compile, before any
+TestJITRegFrequencyPastFrameRoom: what the interpreter records and when it asks for a compile, before any
+TestJITRegLeafMissCountedOnce: what the interpreter records and when it asks for a compile, before any
+TestJITRegLoopMeanInProgramUnits: builds code, snapshots or lowerings and looks at them, running none
+TestJITReleasedWhileCompiling: compiles that are dropped, refused, crash or wait, so none is entered
+TestJITResumesInFrame: calls the runtime's own functions, no script's code
+TestJITReturnWorkIsItsSite: calls the runtime's own functions, no script's code
+TestJITSlowCodeJudgedAgain: skips: its function is no longer judged slow on empty calls
+TestJITSnapshotAnswersAsAsked: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotBoundedGather: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotBuildsTheSame: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotCalleeWalk: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotCompileWide: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotConstructionSeed: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotDerivesFromItsCopy: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotEagerTargetsNested: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotFinishWritesTheAsking: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotHoldsNoLiveFeedback: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotLearnsByCode: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotOfNoProgram: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotPropertyUniqueShape: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotWalkMissesNothing: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotWalkSkipsRefusedCallees: builds code, snapshots or lowerings and looks at them, running none
+TestJITStringConcatMetered: calls the runtime's own functions, no script's code
+TestJITTailBuiltinFeedback: what the interpreter records and when it asks for a compile, before any
+TestJITVictimsTieByMade: calls the runtime's own functions, no script's code
+TestJITVictimsTotalOrder: calls the runtime's own functions, no script's code
+TestJITViewBackTakesTheDescription: calls the runtime's own functions, no script's code
+TestMappedArgumentsAreMarked: calls the runtime's own functions, no script's code
+TestMemoryWalksShareNoMark: runs its functions too few times for a compile
+TestNoSiteLeft: runs its functions too few times for a compile
+TestRegNativeFeedbackSelected: what the interpreter records and when it asks for a compile, before any
+TestRetainedCallbackArguments: runs its functions too few times for a compile
+TestRunsCountedAcrossARelease: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestSharedSites: runs its functions too few times for a compile
+TestSuperRetryAwait: runs its functions too few times for a compile
+TestTierWordsChecked: runs the interpreter and the baseline tier alone, short of the optimizing tier's compile
+TestUsingScopeReuse: runs its functions too few times for a compile

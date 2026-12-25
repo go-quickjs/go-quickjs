@@ -686,6 +686,50 @@ Tools (internal/cmd) set the process's defaults for their runs
 (`JITCodeHook`, `JITCompileRepeat`, `JITHoldClocks`, `mir.Timing`,
 `jit.LayoutSeed`).
 
+**Code broken under its calls.** `QJS_JIT_STRESS=break=N` breaks compiled
+code while levels of it wait for a call: at one in about N of the places
+script may run above them (a poll, a call of Go, the rest of an operation
+whose operand's method was called), the code of the innermost, of the next
+or of all of them loses a dependency of the switch's own, by the way every
+broken dependency takes. Each level must leave native code where its call
+returns, and be answered for once. Every kind of place is counted apart, so
+that a rare one is broken as often as a frequent one, and the turns come
+from N and the runtime's own visits. It looks at the innermost 64 levels:
+code of a level deeper than those is not broken while it waits there.
+`mark=K` beside it has about one function in K come to Go at each of its
+statements (regcomp's `StressMark`), for breaks under functions that would
+never go to Go; the JIT compiles none of these, so that a test that reads
+such a function's code fails. Two checks run with it, which panic where they
+find something: that no broken code goes on past a call of its, and that an
+answer Go left for an exit is taken by the frame that left there. What they
+do not see only the program's answer shows, so compare that with a run
+without the switch. An exit's kind left in a run's context is checked by the
+walk check of internal/vm's tests alone: test262, Web Tooling and the suites
+have their answers for it.
+
+The report at the run's end -- internal/vm's tests', `-conformance.jit`'s
+and v8bench's -- has the visits and breaks by place, the levels broken by
+what they waited for and the entries of native code; internal/vm's has a line
+a test (`break stress: TestName: E entries, V visits, B breaks`). A run that
+broke nothing fails, but for one of a few tests (`-run`), and so does a test
+of internal/vm whose runtimes entered no native code, unless
+`testdata/break_no_native.txt` gives its reason, and one listed there that
+entered some: the list only shrinks. A break changes how much is compiled
+and how often native code calls Go: a test that counts those, or that asks
+for code to be kept, fails under the switch and says nothing. Run a lane at
+several N, with and without marks: what is broken depends on where the
+breaks fall.
+
+`break=never` makes the visits and the checks and breaks nothing: the lane to
+compare one with breaks to, as the polls and the marks change counts by
+themselves. `polls=own` beside either leaves the polls their ordinary pace,
+where the switch makes one every 31 back edges: a test that fails at
+`break=never` for that is compared so.
+
+What a failure prints repeats it with the collector off (`GOGC=off`, under a
+memory limit), since what a runtime visits also depends on when the collector
+runs; where the fault needs a collection, `gc=M` runs one at every Mth visit.
+
 A `quickjs_verify` build runs register code on the Go table, where its
 checks of shapes are; with `QJS_NONATIVE=0` it runs the native handlers,
 for its checks of what native code writes (`checkHalves`).

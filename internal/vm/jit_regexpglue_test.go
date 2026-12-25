@@ -2043,6 +2043,7 @@ func TestJITRegExpStopState(t *testing.T) {
 							r.SetJITWarmUp(1, 1)
 							if leaves {
 								r.jitTest.goCallWork = func() {}
+								r.jitTest.jitStubWorks()
 							}
 							err, got := regexpStopRun(t, r, src, `run("a1b2c3", 4); run("é1b2", 4)`, `run(s, 1)`, k, setJIT)
 							if err != context.Canceled.Error() || got != want {

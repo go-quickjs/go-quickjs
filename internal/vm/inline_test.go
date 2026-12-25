@@ -58,6 +58,7 @@ var intendedInlining = []string{
 	"(*propCache).own",
 	"(*propCache).holder",
 	"(*Runtime).tick",
+	"(*Runtime).countWalk",
 	"copyJoinPart",
 	"(*Runtime).intString",
 	"(*Runtime).keyFind",

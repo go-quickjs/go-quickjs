@@ -1389,7 +1389,7 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 	if life == nil || e.code == nil {
 		return
 	}
-	if life.deopts < ^uint16(0) {
+	if life.deopts < ^uint16(0) && why != jitBreakWhy {
 		life.deopts++
 	}
 	s := r.jit

@@ -92,6 +92,9 @@ func (r *Runtime) jitDepsCommit(cl *closure, e *jitRegEntry) bool {
 			e.deps = append(e.deps, d)
 		}
 	}
+	if b := r.jitTest.breaks; b != nil {
+		b.depend(r, e)
+	}
 	ok := e.keep.holdFns(e.key)
 	direct, loaded := e.code.InsideCases()
 	r.jit.insideDirect += uint64(direct)

@@ -775,7 +775,7 @@ func checkTypedSource[_ any](r *Runtime, kind elemType, list []Value) ([]Value, 
 	for 2*len(elems)+2 >= left {
 		// One tick for values, then two per element for next and the read.
 		n := (left - 1) / 2
-		if !kind.acceptsPrimitives(elems[:n]) || r.checkInterruptNow() != nil {
+		if !kind.acceptsPrimitives(elems[:n]) || r.checkInterruptWithin() != nil {
 			// A stop leaves the counter at zero, so the iterator's
 			// first call returns the interrupt.
 			return nil, false

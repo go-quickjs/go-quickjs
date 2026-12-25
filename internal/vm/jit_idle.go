@@ -33,6 +33,9 @@ func jitReturned(r *Runtime) {
 	if s == nil {
 		return
 	}
+	if b := r.jitTest.breaks; b != nil {
+		b.turnEnd(s)
+	}
 	if s.unavailable {
 		return
 	}

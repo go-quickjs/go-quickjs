@@ -287,6 +287,9 @@ func (r *Runtime) regWithResolve(f *frame, c *regCode, pc int, w bytecode.RInstr
 // (regStatementAt), and its this the one in register 1.
 func (r *Runtime) regDebug(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
 	d := r.debug
+	if d == nil && jitBuilt {
+		r.jitBreakMarked()
+	}
 	if d == nil || !d.armed && w.B() == 0 {
 		return nil
 	}

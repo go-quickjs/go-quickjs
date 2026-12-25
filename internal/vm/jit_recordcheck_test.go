@@ -127,6 +127,10 @@ function drive(n) { var s = 0; for (var j = 0; j < n; j++) s = (s + lvl(j)) | 0;
 				n := (*nativeCtx)(nativePtr(&b.nc))
 				wb := int((n.regs - uintptr(unsafe.Pointer(&r.stack[0]))) / unsafe.Sizeof(Value{}))
 				for wb > int(b.base) && b.framed != 0 {
+					if wb > len(r.stack) {
+						t.Errorf("a record's caller has its window at %d, past the stack's %d", wb, len(r.stack))
+						break
+					}
 					if jitRecordIn(r, wb) {
 						met++
 						break

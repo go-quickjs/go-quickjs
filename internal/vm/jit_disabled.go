@@ -232,6 +232,14 @@ func (*Runtime) blTick(*closureCode, int64) {}
 // jitBLDrainDue asks for nothing: there is no baseline tier.
 func (*Runtime) jitBLDrainDue() {}
 
+// JITBreakReport is empty: there is no JIT.
+func JITBreakReport() (report string, ok bool) { return "", true }
+
+// jitBreakPolled and the others break nothing: there is no JIT.
+func (*Runtime) jitBreakPolled()   {}
+func (*Runtime) jitBreakMarked()   {}
+func (*Runtime) jitBreakHold(bool) {}
+
 func (cb *regCallback) poll() error { return cb.r.checkInterruptNow() }
 
 // regTickTail counts nothing: there is no budget.

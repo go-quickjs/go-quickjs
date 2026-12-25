@@ -407,6 +407,8 @@ func (c *compiler) compileStatement(s ast.Stmt) {
 	defer func() { c.leaves = fold.Leaves(s, c.leaves) }()
 	if c.opts.Debug {
 		c.debugStatement(s)
+	} else if regcomp.StressMark != nil {
+		c.stressStatement(s)
 	}
 
 	switch n := s.(type) {

@@ -261,17 +261,20 @@ func TestJITTailGiveRefused(t *testing.T) {
 		name, entry string
 		// set makes the refusal, once both functions are warm, and
 		// returns the code it invalidated, if any.
-		set func(r *Runtime) *jitRegEntry
+		set func(t *testing.T, r *Runtime) *jitRegEntry
 	}{
 		{"sloppy", "deepRG", nil},
 		{"arguments", "deepAAG", nil},
-		{"invalid", "deepAG", func(r *Runtime) *jitRegEntry {
+		{"invalid", "deepAG", func(t *testing.T, r *Runtime) *jitRegEntry {
 			cl := closureOf(r, "aTwo")
 			e := cl.closureCode.jitReg
+			if e == nil {
+				t.Fatal("aTwo has no code to make invalid")
+			}
 			r.jitRegInvalidate(cl, e, "test", jitTierSite{})
 			return e
 		}},
-		{"room", "deepAG", func(r *Runtime) *jitRegEntry { r.jit.regRoom = uint64(len(r.stack)); return nil }},
+		{"room", "deepAG", func(_ *testing.T, r *Runtime) *jitRegEntry { r.jit.regRoom = uint64(len(r.stack)); return nil }},
 	}
 	test := func(t *testing.T) {
 		regNoInline(t)
@@ -287,7 +290,7 @@ func TestJITTailGiveRefused(t *testing.T) {
 				}
 				var invalid *jitRegEntry
 				if tc.set != nil {
-					invalid = tc.set(r)
+					invalid = tc.set(t, r)
 				}
 				before, entries := r.RegNativeStats().HostOps, tailGoEntries(r)
 				_, given := tailGiveRun(t, rts, "both", Str(NewString(tc.entry)), Float(8))

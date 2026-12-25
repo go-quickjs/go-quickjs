@@ -1553,6 +1553,16 @@ var ErrUnsupported = errors.New("mir: unsupported")
 // (in the VM's -jitreport) and a panic in the VM's tests.
 var ErrNoCallEntry = errors.New("mir: a native call whose callee may have no call entry, which may not call Go")
 
+// BrokenSite is what amd64 code notes of a call it went on past, broken
+// (Code's Broken): of a call of Go, its description st's operation and the
+// low 16 bits of its PC, and of a native call, st nil, no operation.
+func BrokenSite(st *abi.GoCallState) uint32 {
+	if st == nil {
+		return 1 << 30
+	}
+	return 1<<30 | uint32(st.Op&0xff) | st.PC&0xffff<<8
+}
+
 // Code is a compiled function: its bytes, and the offset of the entry for
 // each slot IR PC that has one.
 type Code struct {
@@ -1607,7 +1617,9 @@ type Code struct {
 	InsideCases [2]int32
 	// Broken, of a compile with Options' CheckBroken, is what the code
 	// asks: the VM sets the first as a dependency of the code breaks, and
-	// the code counts the calls it goes on after since in the second.
+	// the code, where it goes on after a call since, writes the second:
+	// what BrokenSite says of the first such call, or, on arm64, a word
+	// that is not 0.
 	Broken *[2]uint32
 	// TailEntry is the offset of the entry another function's call in
 	// tail position jumps to (ssa.Func's TailEntry), or -1 for none: a
@@ -7373,7 +7385,7 @@ type Options struct {
 	CheckBudgets bool
 	// CheckBroken has the code ask, where a call it made has returned to it
 	// -- a native callee, the handlers, Go -- whether what it depends on
-	// has broken (Code's Broken), and count each time it has: a test's,
+	// has broken (Code's Broken), and note where it has: a test's,
 	// that every activation of such code under way leaves at the return.
 	CheckBroken bool
 	// Timing is what the compile's phases are timed in (the package's

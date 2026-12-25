@@ -76,6 +76,16 @@ func jitRunFirstSourceForTest(t *testing.T, r *Runtime, source string) (Value, e
 	return jitRunFirstForTest(r, compileForTest(t, source))
 }
 
+// jitOnAgainForTest turns the JIT of r on again, which a test turned off
+// (jitEnabled) and ran code without. The contexts the handlers ran in
+// meanwhile go: they are those of a runtime without the JIT, whose handler
+// table has no baseline code past it (jitBLTableOf), and native code would
+// be given them.
+func jitOnAgainForTest(r *Runtime) {
+	r.jitEnabled = true
+	r.regFree, r.regFreeTyped, r.cbFree, r.nativeCtxs = nil, nil, nil, nil
+}
+
 // jitWarmForTest runs source in r, a runtime with the JIT, with its JIT
 // off, as tests that fill their sites' caches before the JIT compiles do,
 // and returns a function that turns the JIT on again. The functions
@@ -90,7 +100,7 @@ func jitWarmForTest(t *testing.T, r *Runtime, source string) func() {
 		t.Fatal(err)
 	}
 	return func() {
-		r.jitEnabled = true
+		jitOnAgainForTest(r)
 		jitEnterFirstForTest(cl)
 	}
 }

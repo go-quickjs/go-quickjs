@@ -119,35 +119,39 @@ type jitScanLevel struct {
 // of the runs they are made from, each stretch's from its top down, until
 // visit returns false.
 func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
+	r.jitRegLevelTops(func(t jitRegTop) bool { return r.jitScanStretch(t, visit) })
+}
+
+// jitScanStretch gives visit every level of the stretch of top t, from the
+// top down, until visit returns false, which it returns then.
+func (r *Runtime) jitScanStretch(t jitRegTop, visit func(l jitScanLevel) bool) bool {
 	s := r.jit
-	r.jitRegLevelTops(func(t jitRegTop) bool {
-		l := jitScanLevel{region: t.region, window: t.window, e: t.e, unnamed: t.unnamed}
-		for {
-			wb, in := r.jitScanRecordAt(l)
-			if in {
-				l.root = s.isRegRunWindow(wb)
-				if !l.root && wb >= 2 {
-					// A native call's level, its record the two values
-					// below its window. A run's own has none there: one
-					// at the stack's first value, an address made below
-					// it, outside the stack, is one checkptr rejects and
-					// the collector may meet in the visit's argument.
-					l.back = r.jitRecordBack(uint64(wb))
-				}
+	l := jitScanLevel{region: t.region, window: t.window, e: t.e, unnamed: t.unnamed}
+	for {
+		wb, in := r.jitScanRecordAt(l)
+		if in {
+			l.root = s.isRegRunWindow(wb)
+			if !l.root && wb >= 2 {
+				// A native call's level, its record the two values
+				// below its window. A run's own has none there: one
+				// at the stack's first value, an address made below
+				// it, outside the stack, is one checkptr rejects and
+				// the collector may meet in the visit's argument.
+				l.back = r.jitRecordBack(uint64(wb))
 			}
-			if !visit(l) {
-				return false
-			}
-			if !in || l.root {
-				return true
-			}
-			w, ok := r.jitRegWalk(wb)
-			if !ok {
-				return true
-			}
-			l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
 		}
-	})
+		if !visit(l) {
+			return false
+		}
+		if !in || l.root {
+			return true
+		}
+		w, ok := r.jitRegWalk(wb)
+		if !ok {
+			return true
+		}
+		l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
+	}
 }
 
 // jitScanRecordAt is where in the VM's stack the frame record of the level

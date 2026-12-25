@@ -44,6 +44,15 @@ import (
 
 func main() {
 	v8bench.Main("go-quickjs", engine{})
+	// Under QJS_JIT_STRESS's break=N, a run in which no code was broken
+	// has tried nothing, and fails.
+	if report, ok := vm.JITBreakReport(); report != "" {
+		fmt.Println(report)
+		if !ok {
+			fmt.Fprintln(os.Stderr, "v8bench: QJS_JIT_STRESS's break=N broke no code, or its checks found a fault")
+			os.Exit(1)
+		}
+	}
 	if msg := crashesAtEnd(); msg != "" {
 		// A crashed compile is a bug, which the results being right hide:
 		// it fails the run, a -want check's and jitdiff's included.

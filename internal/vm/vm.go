@@ -238,7 +238,7 @@ func (r *Runtime) unnest() { r.nesting-- }
 func (r *Runtime) tick() error {
 	r.interruptCounter--
 	if r.interruptCounter <= 0 {
-		return r.checkInterruptNow()
+		return r.checkInterruptWithin()
 	}
 	return nil
 }

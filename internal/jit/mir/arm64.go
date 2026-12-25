@@ -2898,7 +2898,7 @@ func (c *a64Compiler) nativeCaller(r arm64.Reg, to arm64.Label, waits bool) {
 	}
 }
 
-// returned is amd64's.
+// returned is amd64's, but notes that a call was gone on past, not which.
 func (c *a64Compiler) returned() {
 	if !c.opts.CheckBroken {
 		return

@@ -314,6 +314,12 @@ func reportJIT(t *testing.T, byArea map[string]*areaStats) {
 	if *blFlag && jit.Supported() && baseline == 0 {
 		t.Errorf("-conformance.baseline: no template was given baseline code")
 	}
+	if report, ok := vm.JITBreakReport(); report != "" {
+		t.Log(report)
+		if !ok {
+			t.Errorf("QJS_JIT_STRESS's break=N broke no code, or its checks found a fault")
+		}
+	}
 	if jit.Supported() && native == 0 {
 		t.Errorf("-conformance.jit: no test ran native code; the JIT fell back everywhere")
 	}

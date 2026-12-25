@@ -1737,6 +1737,22 @@ func (r *Runtime) checkInterruptPoll() error {
 	return err
 }
 
+// checkInterruptWithin is checkInterruptNow at a poll of a built-in's own
+// work, which runs no script: no place for the JIT's break stress. It is not
+// inlined, so that its callers (tick, countWalk) stay cheap enough to be.
+//
+//go:noinline
+func (r *Runtime) checkInterruptWithin() error {
+	if jitBuilt {
+		r.jitBreakHold(true)
+	}
+	err := r.checkInterruptNow()
+	if jitBuilt {
+		r.jitBreakHold(false)
+	}
+	return err
+}
+
 // checkInterruptNow performs the actual check and rearms the counter.
 //
 // It is separate from the decrement so that the interpreter can inline the
@@ -1765,6 +1781,7 @@ func (r *Runtime) checkInterruptNow() error {
 		// The templates whose baseline budget the handlers spent (blDue),
 		// asked for at this poll, as V8's tick enqueues them.
 		r.jitBLDrainDue()
+		r.jitBreakPolled()
 	}
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()

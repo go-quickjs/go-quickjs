@@ -3072,10 +3072,11 @@ func (c *compiler) tailReturn(v *ssa.Value, st *abi.CallState, back amd64.Label)
 }
 
 // returned is laid where a call the code made has returned to it, with
-// Options' CheckBroken: a count of the times something the code depends on
-// had broken by then (Code's Broken). It keeps every register, in a word of
+// Options' CheckBroken: the first call the code goes on past after
+// something it depends on has broken is noted (Code's Broken), site saying
+// which it is (BrokenSite). It keeps every register, in a word of
 // the context's no call holds past its own (abi.Context's ProbeBack).
-func (c *compiler) returned() {
+func (c *compiler) returned(site uint32) {
 	if !c.opts.CheckBroken {
 		return
 	}
@@ -3087,7 +3088,9 @@ func (c *compiler) returned() {
 	c.movImm(scratchB, uint64(uintptr(unsafe.Pointer(c.broken))))
 	c.a.CmpMemImm8(scratchB, 0, 0)
 	c.a.Jcc(amd64.CondE, whole)
-	c.a.StoreImm(scratchB, 4, 1)
+	c.a.CmpMemImm8(scratchB, 4, 0)
+	c.a.Jcc(amd64.CondNE, whole)
+	c.a.StoreImm(scratchB, 4, int32(site))
 	c.a.Bind(whole)
 	c.a.Load(scratchB, regCtx, abi.OffProbeBack)
 }
@@ -3132,7 +3135,7 @@ func (c *compiler) bindCont(back amd64.Label) {
 		}
 	}
 	c.a.Bind(back)
-	c.returned()
+	c.returned(BrokenSite(nil))
 }
 
 // amd64Cont is a native call's continuation, where its callee returns to
@@ -14496,7 +14499,7 @@ func (c *compiler) goCalling(st *abi.GoCallState, stub *amd64.Label) {
 	c.a.LeaLabel(scratchA, back)
 	c.a.Jmp(c.calling)
 	c.a.Bind(back)
-	c.returned()
+	c.returned(BrokenSite(st))
 	c.goBack(left)
 	if stub != nil {
 		// Go sends a refusal straight to the exit's own stub: the budget
@@ -14589,7 +14592,7 @@ func (c *compiler) goCallingLive(v *ssa.Value, st *abi.GoCallState, stub amd64.L
 		c.a.Jmp(*routine)
 	}
 	c.a.Bind(back)
-	c.returned()
+	c.returned(BrokenSite(st))
 	c.goRestoreSaves(v, direct, false)
 	c.goBack(left)
 	var df uint8

@@ -88,7 +88,9 @@ func TestJITGeneratorRecursionDepth(t *testing.T) {
 							before := steps()
 							run(`top(1000)`)
 							if n := steps() - before; (n >= 1000) != c.native {
-								t.Fatalf("%d generators resumed natively 1,000 deep, native %v", n, c.native)
+								// Of what runs where, not of an answer: the
+								// depths are compared all the same.
+								t.Errorf("%d generators resumed natively 1,000 deep, native %v", n, c.native)
 							}
 						}
 						got[i] = run(deepest)

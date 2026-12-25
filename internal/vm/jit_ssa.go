@@ -2768,6 +2768,9 @@ func (r *Runtime) jitHostCallDirect(ctx *abi.Context) bool {
 	top := r.stackTop
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkGoCall)
+		if b := r.jitTest.breaks; b != nil {
+			b.call(r, ctx, b.describedCall(ctx))
+		}
 	}
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
@@ -2923,6 +2926,9 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	}
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkGoCall)
+		if b := r.jitTest.breaks; b != nil {
+			b.call(r, ctx, b.describedCall(ctx))
+		}
 	}
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
@@ -3382,6 +3388,9 @@ type jitGoPending struct {
 	// one whose conversion goes on in oldReg (jitCmpApply's after), and,
 	// with inline, pc the innermost inlined callee's.
 	rest bool
+	// read marks, for the break stress alone (jitBreaks.pending), an answer
+	// its exit has gone on with and left pending (jitRegInlined).
+	read bool
 }
 
 // jitLazyAnswer is how a native call that returned to its lazy prefix was

@@ -156,7 +156,7 @@ func TestJITLongCode(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				rts[0].jitEnabled = true
+				jitOnAgainForTest(rts[0])
 				call(0, Float(7), Float(5), Float(1))
 				fn0, _ := rts[0].GetProp(Obj(rts[0].Global()), rts[0].Intern(name))
 				cl := fn0.Object().fn().closure

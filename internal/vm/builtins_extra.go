@@ -1734,7 +1734,7 @@ func (r *Runtime) sliceDense(this Value, args []Value) (Value, bool, error) {
 // build with the race detector.
 func (r *Runtime) countWalk(n int64) error {
 	if r.interruptCounter -= int(min(max(n, 0), interruptCheckInterval)); r.interruptCounter <= 0 {
-		return r.checkInterruptNow()
+		return r.checkInterruptWithin()
 	}
 	return nil
 }
