@@ -7,7 +7,17 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
+
+// functionHead begins the source of a function compileFunction makes, and
+// functionSource is that source: one of the parameters and the body, each a
+// text of its own.
+const functionHead = "(function ("
+
+func functionSource(params, body string) string {
+	return functionHead + params + ") {\n" + body + "\n})"
+}
 
 // VM installs node:vm: contexts to run code in, each a realm of its own whose
 // global names are an object the caller supplies, and scripts to run there.
@@ -21,17 +31,22 @@ func VM(rt *quickjs.Runtime) error {
 	host := rt.NewObject()
 	// compile compiles what the script hands node:vm, which a runtime made
 	// without code generation refuses, as it refuses eval.
-	compile := func(r *quickjs.Runtime, src, filename string, lineOffset, columnOffset int) (*quickjs.Program, error) {
+	compile := func(r *quickjs.Runtime, src, filename string, lineOffset, columnOffset int, opts ...quickjs.CompileOption) (*quickjs.Program, error) {
 		if !r.CodeGenerationAllowed() {
 			return nil, r.ThrowEvalError("code generation from strings is disabled")
 		}
-		return r.Compile(filename, src, quickjs.WithOffset(lineOffset, columnOffset))
+		return r.Compile(filename, src, append(opts, quickjs.WithOffset(lineOffset, columnOffset))...)
+	}
+	// ofTexts says that a source is functionSource's: parameters that close
+	// their list, or a body that closes the function, are SyntaxErrors.
+	ofTexts := func(params string) quickjs.CompileOption {
+		return hostaccess.FunctionBody(len(functionHead) + len(params)).(quickjs.CompileOption)
 	}
 	// run runs src in realm, or in the realm running now when realm is nil,
 	// under a timeout of its own: running out of it stops this run alone, and
 	// is an Error the caller can catch, with node's code.
-	run := func(r *quickjs.Runtime, realm *quickjs.Realm, src, filename string, lineOffset, columnOffset int, timeout float64) (quickjs.Value, error) {
-		p, err := compile(r, src, filename, lineOffset, columnOffset)
+	run := func(r *quickjs.Runtime, realm *quickjs.Realm, src, filename string, lineOffset, columnOffset int, timeout float64, opts ...quickjs.CompileOption) (quickjs.Value, error) {
+		p, err := compile(r, src, filename, lineOffset, columnOffset, opts...)
 		if err != nil {
 			return quickjs.Value{}, err
 		}
@@ -75,11 +90,27 @@ func VM(rt *quickjs.Runtime) error {
 			err = handle.Set("run", func(r *quickjs.Runtime, src, filename string, lineOffset, columnOffset int, timeout float64) (quickjs.Value, error) {
 				return run(r, re, src, filename, lineOffset, columnOffset, timeout)
 			})
+			if err != nil {
+				return quickjs.Value{}, err
+			}
+			err = handle.Set("makeFunction", func(r *quickjs.Runtime, params, body, filename string, lineOffset, columnOffset int) (quickjs.Value, error) {
+				return run(r, re, functionSource(params, body), filename, lineOffset, columnOffset, 0, ofTexts(params))
+			})
 			return handle, err
 		},
 		// run runs code in the realm running now.
 		"run": func(r *quickjs.Runtime, src, filename string, lineOffset, columnOffset int, timeout float64) (quickjs.Value, error) {
 			return run(r, nil, src, filename, lineOffset, columnOffset, timeout)
+		},
+		// makeFunction is a function of parameters and a body, each a text of
+		// its own, in the realm running now.
+		"makeFunction": func(r *quickjs.Runtime, params, body, filename string, lineOffset, columnOffset int) (quickjs.Value, error) {
+			return run(r, nil, functionSource(params, body), filename, lineOffset, columnOffset, 0, ofTexts(params))
+		},
+		// checkFunction compiles what makeFunction would run.
+		"checkFunction": func(r *quickjs.Runtime, params, body, filename string, lineOffset, columnOffset int) error {
+			_, err := compile(r, functionSource(params, body), filename, lineOffset, columnOffset, ofTexts(params))
+			return err
 		},
 		// check compiles code, which is when a Script reports a SyntaxError.
 		"check": func(r *quickjs.Runtime, src, filename string, lineOffset, columnOffset int) error {
@@ -232,17 +263,20 @@ const vmJS = `(function (host) {
       throw codedError(TypeError, "ERR_INVALID_ARG_TYPE", 'The "params" argument must be an instance of Array. Received ' + describe(params));
     }
     const { filename = "", parsingContext, contextExtensions = [], lineOffset = 0, columnOffset = 0 } = options || {};
-    const handle = parsingContext === undefined ? null : contextOf(parsingContext);
+    const compiler = parsingContext === undefined ? host : contextOf(parsingContext);
+    const list = params.map(String).join(", ");
+    // The body starts on the source's second line, which is the caller's
+    // first.
+    const file = String(filename), line = (lineOffset | 0) - 1, column = columnOffset | 0;
+    if (contextExtensions.length === 0) return compiler.makeFunction(list, code, file, line, column);
+    // The parameters and the body are checked alone before they are put
+    // among code of this function's own.
+    host.checkFunction(list, code, file, line, column);
     const names = contextExtensions.map((_, i) => "__vmContextExtension" + i + "__");
     const src = "(function (" + names.join(", ") + ") { " +
       names.map(n => "with (" + n + ") ").join("") +
-      "return function (" + params.map(String).join(", ") + ") {\n" + code + "\n}; })";
-    // The body starts on the wrapper's second line, which is the caller's
-    // first.
-    const factory = handle === null
-      ? host.run(src, String(filename), (lineOffset | 0) - 1, columnOffset | 0, 0)
-      : handle.run(src, String(filename), (lineOffset | 0) - 1, columnOffset | 0, 0);
-    return factory(...contextExtensions);
+      "return function (" + list + ") {\n" + code + "\n}; })";
+    return compiler.run(src, file, line, column, 0)(...contextExtensions);
   }
 
   function measureMemory() {

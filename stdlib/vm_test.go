@@ -139,6 +139,74 @@ func TestVMCompileFunction(t *testing.T) {
 	)
 }
 
+// TestVMCompileFunctionTexts pins that the parameters and the body given to
+// compileFunction end where their strings do, with context extensions, in a
+// context and without either: a body that closes the function, or parameters
+// that close their list, are SyntaxErrors and nothing of them runs. The rest
+// of what the strings may hold, the function's text and the places errors
+// give are node's, but for the line of a body that leaves a brace open, which
+// is the one past it. Node ends the process at parameters that are no names,
+// which are SyntaxErrors here, or what a list of parameters may be.
+func TestVMCompileFunctionTexts(t *testing.T) {
+	t.Parallel()
+	checkLines(t, vmLines(t, `
+		globalThis.ran = [];
+		const context = vm.createContext({ ran });
+		const ways = [{}, { contextExtensions: [{ x: 1 }, { y: 2 }] }, { parsingContext: context },
+			{ parsingContext: context, contextExtensions: [{ x: 1 }] }];
+		for (const [body, params, ...args] of [
+			["}); ran.push(1); (function () {"],
+			["}; }), ran.push(2), (function () { return function () {"],
+			["}, ran.push(3), () => {"],
+			["return 1 }"],
+			["if (1) {"],
+			["return a /* }) */ + '})' // })", ["a"], 1],
+			["<!-- })\nreturn '})'\n--> })"],
+			["'use strict'; return [this === undefined, arguments.length].join()", ["a", "b"], 1, 2, 3],
+			["return [this === globalThis, a].join()", ["a", "a"], 1, 2],
+			["return new Error().stack.match(/f\\.js:\\d+:\\d+/)[0]"],
+			["\n  let x = ;"],
+			["return a + b", ["a, b = 2"], 1],
+			["return b", ["{ a: [b] }"], { a: [3] }],
+			["return 1", ["a) { ran.push(4) }), (function (b"]],
+			["*/) { return 1", ["a /*"]],
+			["return 1", ["a //"]],
+			["return 1", ["a", ") { } + function ("]],
+		]) {
+			const got = ways.map(way => {
+				try {
+					const f = vm.compileFunction(body, params, { filename: "f.js", lineOffset: 10, ...way });
+					if (f.toString() !== "function (" + (params || []).join(", ") + ") {\n" + body + "\n}") return f.toString();
+					return String(f(...args));
+				} catch (e) {
+					return e.name + " " + (/f\.js:\d+/.exec(e.message + e.stack) || [])[0];
+				}
+			});
+			console.log(new Set(got).size === 1 ? got[0] : got.join(" | "));
+		}
+		console.log(ran.length);
+	`),
+		"SyntaxError f.js:11",
+		"SyntaxError f.js:11",
+		"SyntaxError f.js:11",
+		"SyntaxError f.js:11",
+		"SyntaxError f.js:12",
+		"1})",
+		"})",
+		"true,3",
+		"true,2",
+		"f.js:11:8",
+		"SyntaxError f.js:12",
+		"3",
+		"3",
+		"SyntaxError f.js:10",
+		"SyntaxError f.js:11",
+		"SyntaxError f.js:11",
+		"SyntaxError f.js:10",
+		"0",
+	)
+}
+
 // TestVMRespectsNoCodeGeneration pins that node:vm compiles nothing in a
 // runtime made without code generation, as eval compiles nothing there.
 func TestVMRespectsNoCodeGeneration(t *testing.T) {
