@@ -103,8 +103,10 @@ var goCalls = [...]goEffect{
 	// The stack past the level's frame cleared, and the contexts of levels
 	// that have ended, and the run's frame written from the registers:
 	// what native code holds past a poll lies below, or is pinned where the
-	// poll writes (mir's rehomeFollow). No script runs.
-	GoPoll: {WritesNothing, LayoutsKept},
+	// poll writes (mir's rehomeFollow). No script runs. The function's code
+	// for the loop may be asked for there, whose snapshot gives a
+	// constructor's prototype a layout of its own.
+	GoPoll: {WritesNothing, LayoutsOwn},
 
 	// A key searched for up an object's chain, and an element or a property
 	// found by a key: each asks functions for the properties they make when
