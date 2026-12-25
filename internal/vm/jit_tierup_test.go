@@ -1007,19 +1007,27 @@ func TestJITMegamorphicWritesByGo(t *testing.T) {
 		run(`each(64)`)
 	}
 	e := jitNativeForTest(t, r, "mark")
-	// The register form inlines mark in each from the first compile, its
-	// write's misses calls of Go there too (jitRegPlainSet's inlined
-	// callee): the site, which no exit teaches, keeps its cases and its
-	// misses Go's, which is what the test is of.
-	if p := r.global.getOwn(r.atoms.intern("mark")).value().Object().fn().closure; !true && !jitSiteMegamorphicForTest(t, r, p, e, bytecode.OpSetProp, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI) {
+	// mark's write met the eight shapes in the interpreter before its
+	// first compile, more than its cases hold: megamorphic from that
+	// compile (jitCacheMegamorphic). The register form inlines mark in
+	// each, its write's misses calls of Go there too (jitRegPlainSet's
+	// inlined callee).
+	p := r.global.getOwn(r.atoms.intern("mark")).value().Object().fn().closure
+	if !jitSiteMegamorphicForTest(t, r, p, e, bytecode.OpSetProp, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI) {
 		t.Fatal("mark's write is not megamorphic: no test of its misses")
 	}
 	ee := jitNativeForTest(t, r, "each")
-	hosts, ehosts, interpreted := e.ssaStats.hosts, ee.ssaStats.hosts, r.jit.interpreted
+	goCalls := func() uint64 {
+		return e.ssaStats.goCalls + e.ssaStats.nestedGoCalls + ee.ssaStats.goCalls + ee.ssaStats.nestedGoCalls
+	}
+	hosts, ehosts, interpreted, calls := e.ssaStats.hosts, ee.ssaStats.hosts, r.jit.interpreted, goCalls()
 	run(`each(400)`)
 	run(`JSON.stringify(shapes.map(o=>mark(Object.assign({},o),1)))`)
 	if n := e.ssaStats.hosts - hosts + ee.ssaStats.hosts - ehosts; n != 0 {
 		t.Errorf("mark, or each calling it, left native code %d times", n)
+	}
+	if goCalls() == calls {
+		t.Error("mark's write made no call of Go: no test of its misses")
 	}
 	if n := r.jit.interpreted - interpreted; n != 0 {
 		t.Errorf("the interpreter finished %d invocations", n)
