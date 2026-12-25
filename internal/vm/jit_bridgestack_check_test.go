@@ -25,10 +25,30 @@ import (
 // whose callee jitIn runs keeps its words in them as its context holds
 // them (abi.InWords' InLevel). Each entry's window holds the
 // function its level runs, and its code (jitBridgeEntry's e) is the
-// cache's or, let go of while the level runs it, the retired list's. It
-// runs where Go makes the frames below those callees (jitInMakeFrames)
-// too.
+// cache's or, let go of while the level runs it, the retired list's, or
+// none where the level gave its frame to another function's code and the
+// first's was closed. It runs where Go makes the frames below those
+// callees (jitInMakeFrames) too. And where code is closed that an entry
+// names, the level is asked for the code it runs, by its context and the
+// frame records (jitBridgeOwn), which must be other code
+// (jitBridgeForgetCheck).
 func init() {
+	jitBridgeForgetCheck = func(s *jitState, b *jitBridgeEntry) {
+		r := s.rt
+		e := (*jitRegEntry)(nativePtr(&b.e))
+		if b.kept != 0 || b.ctor != 0 {
+			panic("vm: the code of a bridged level that cannot give its frame up closed")
+		}
+		n := s.takesOwnByRecords
+		own, ok := r.jitBridgeOwn(s.ssaCtxs[b.slot])
+		s.takesOwnByRecords = n
+		if !ok {
+			panic("vm: the code a bridge stack entry names closed, its level not found by the records")
+		}
+		if own.e == nil || own.e == e {
+			panic("vm: the code a bridged level runs closed")
+		}
+	}
 	jitBridgeStackCheck = func(r *Runtime, returned bool) {
 		s := r.jit
 		if s == nil {
@@ -78,9 +98,18 @@ func init() {
 				fail("an entry's window holds no function")
 			}
 			// Its code the JIT's: the cache's, or, let go of while the
-			// level runs it, the retired list's (regClose), its code open.
+			// level runs it, the retired list's (regClose), its code open;
+			// or none, closed once the level had given its frame to
+			// another function's code (jitBridgeForget), which one that
+			// never gives it up keeps.
 			e := (*jitRegEntry)(nativePtr(&b.e))
-			if e == nil || e.code == nil || (!e.cached || s.regCache[e.key] != e) && !slices.Contains(s.regRetired, e) {
+			if e == nil {
+				if b.kept != 0 || b.ctor != 0 {
+					fail("the code of a level that cannot give its frame up let go of")
+				}
+				continue
+			}
+			if e.code == nil || (!e.cached || s.regCache[e.key] != e) && !slices.Contains(s.regRetired, e) {
 				fail("an entry's code neither the cache's nor kept while it runs")
 			}
 			if (b.kept != 0 || b.ctor != 0) && o.fn().closure.closureCode.jitReg != e {

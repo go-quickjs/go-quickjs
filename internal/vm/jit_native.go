@@ -2171,6 +2171,9 @@ func (s *jitState) regClose(e *jitRegEntry) {
 // regCloseUnused is regClose of e, dropped and with code, which nothing
 // pins or uses.
 func (s *jitState) regCloseUnused(e *jitRegEntry) {
+	if len(s.bridges) != 0 {
+		s.jitBridgeForget(e)
+	}
 	s.regCodeDrop(e)
 	_ = s.closeSSA(e.code, e.keep)
 	s.regHoldLinks(e.keep, -1)

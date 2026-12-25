@@ -9,8 +9,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
@@ -1297,4 +1299,147 @@ func TestBridgeStackCheckInWords(t *testing.T) {
 		}
 	}
 	runtime.KeepAlive(apart)
+}
+
+// TestBridgeEntryOfClosedCode lets go of the code a bridge stack entry
+// names while the level goes on in other code: f, which the bridge
+// entered deeper than tailCallDepth frames, gave its frame to h's code by
+// a call in tail position, natively, and h calls the interpreter, whose
+// host function finds f's code run by nobody and lets go of it -- the
+// host itself, or an install of f's code compiled again in the
+// background. The entry named the code still, an address the collector
+// does not see: collected, its memory was another entry's by the time the
+// level ended, natively, and the level's back edges were added to a word
+// of the object that entry named as its function's state. The host fills
+// the freed memory with entries of its own, whose word must stay as it
+// was; the entry's address is cleared, and the script's answer the
+// interpreter's.
+func TestBridgeEntryOfClosedCode(t *testing.T) {
+	// Serial: forces collections (runtime.GC), which it waits for.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+function w(x, z) { var env = { x: x }; with (env) { if (z) letGo(); return x + 1 } }
+function h(y, z) { "use strict"; var t = 0; for (var j = 0; j < 3; j++) t += j; return w(y, z) + t }
+function f(x, z) { "use strict"; var t = 0; for (var j = 0; j < 50; j++) t += j; return h(x + t, z) }
+function down(n, d, z) { if (d > 0) return 1 + down(n, d - 1, z); var s = 0; for (var i = 0; i < n; i++) s += f(i, z); return s }`
+	for _, background := range []bool{false, true} {
+		t.Run(fmt.Sprintf("background=%v", background), func(t *testing.T) {
+			// Serial: as the test.
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+			defer r.Close()
+			r.jitStress = jitStressConfig{}
+			r.SetJITWarmUp(1, 1)
+			r.SetJITBackground(background)
+			other := &jitEntry{}
+			var others []*jitRegEntry
+			var collected atomic.Bool
+			done, taken := false, false
+			r.global.setOwnRaw(r.atoms.intern("letGo"), Obj(r.newNativeFunc("letGo", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				s := r.jit
+				if done || s == nil || len(s.bridges) == 0 {
+					return Undefined, nil
+				}
+				b := &s.bridges[len(s.bridges)-1]
+				at := b.e
+				if !bridgeLetGoForTest(t, r, b, background, &collected) {
+					return Undefined, nil
+				}
+				done = true
+				for i := 0; i < 200 && !collected.Load(); i++ {
+					runtime.GC()
+					time.Sleep(time.Millisecond)
+				}
+				if !collected.Load() {
+					t.Error("the entry let go of was not collected")
+					return Undefined, nil
+				}
+				// Its finalizer has run: the next collection frees it.
+				for range 3 {
+					runtime.GC()
+				}
+				for len(others) < 1<<18 && !taken {
+					x := &jitRegEntry{loopMean: 1, life: other}
+					others = append(others, x)
+					taken = uintptr(unsafe.Pointer(x)) == at
+				}
+				if b.e != 0 {
+					t.Errorf("the entry of a level names closed code (its memory another's: %v)", taken)
+				}
+				return Undefined, nil
+			})), propDefault)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"down", "w"} {
+				jitClosureOfForTest(t, r, name).closureCode.jitRegRefused = true
+			}
+			for range 5 {
+				if _, err := r.Run(compileForTest(t, `down(200, 40, false)`)); err != nil {
+					t.Fatal(err)
+				}
+				jitWaitDrainForTest(r)
+			}
+			args := len(r.argStack)
+			v, err := r.Run(compileForTest(t, `"" + down(200, 40, true)`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := v.String().Go(); got != "265740" {
+				t.Errorf("got %s, want 265740", got)
+			}
+			if !done {
+				t.Fatal("no level that had given its frame away found")
+			}
+			if !taken {
+				t.Log("the freed entry's memory was given to no entry of the test's")
+			}
+			if other.bridgeWork != 0 {
+				t.Errorf("the level's end wrote %d to another object", other.bridgeWork)
+			}
+			bridgeStackEmptyForTest(t, r, args)
+			runtime.KeepAlive(others)
+		})
+	}
+}
+
+// bridgeLetGoForTest lets go of f's code, which the bridge stack's top
+// entry b names and no level runs, by its function's code compiled again
+// and installed in the background, or by dropping it, and reports whether
+// it did; collected is set once the collector finds the entry unreachable.
+func bridgeLetGoForTest(t *testing.T, r *Runtime, b *jitBridgeEntry, background bool, collected *atomic.Bool) bool {
+	s := r.jit
+	e := (*jitRegEntry)(nativePtr(&b.e))
+	cl := jitClosureOfForTest(t, r, "f")
+	o := (*Object)(r.stack[b.base].ref)
+	if e == nil || cl.closureCode.jitReg != e || o.fn().closure.fn.Name != "h" {
+		return false
+	}
+	if s.regInUse(e) {
+		t.Error("f's code in use, its level's frame h's")
+		return false
+	}
+	runtime.SetFinalizer(e, func(*jitRegEntry) { collected.Store(true) })
+	if background {
+		jobs := len(s.regJobs)
+		r.jitRegReoptimize(cl, cl.reg, e, -1)
+		if len(s.regJobs) != jobs+1 {
+			t.Error("no compile in the background asked for")
+			return false
+		}
+		<-s.regJobs[jobs].done
+		r.jitDrain()
+		if ne := cl.closureCode.jitReg; ne == nil || ne == e {
+			t.Error("the code compiled in the background not installed")
+			return false
+		}
+	} else {
+		cl.closureCode.setJITReg(nil)
+		s.dropReg(e.key, e)
+	}
+	if e.code != nil {
+		t.Error("f's code not closed")
+	}
+	return true
 }

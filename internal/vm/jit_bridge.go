@@ -51,8 +51,12 @@ var JITBridgeOff bool
 // level runs -- a call the level made by the handlers running on below
 // it, the level not taken -- the retired list holds it, its code open,
 // as it holds any a context runs (regClose, regInUse) until no level
-// runs it. levelEnd reads it for the function's work
-// (bridgeWork). Not the level's closure: a call in tail position deep in
+// runs it. A level that gave its frame to another function's code (below)
+// runs it no more, and nothing holds it for the level: as its code is
+// closed, before anything lets go of the entry itself, the word is cleared
+// (jitBridgeForget). levelEnd reads it, where it is not 0, for the
+// function's work (bridgeWork), and writes that to the function's state,
+// which the entry holds (life). Not the level's closure: a call in tail position deep in
 // the stack gives the level's frame to another function's code natively,
 // as a native callee's (bridgeIn sets the context's TailFrame as a native
 // caller does), after which the window's register 0, the callee, holds
@@ -151,6 +155,35 @@ func (s *jitState) jitBridgePop(base int) jitBridgeEntry {
 	s.bridges = s.bridges[:n-1]
 	return b
 }
+
+// jitBridgeForget clears e, whose code is about to close, from the entries of the
+// bridge stack that name it: of levels that gave their frames to another
+// function's code in tail position, natively, and run e's no more. Every
+// way the JIT lets go of an entry the bridge entered closes its code first
+// (regCloseUnused) -- replaced in the cache or by an install, dropped for
+// room, by the flush, parked and gone, its function or its realm gone, the
+// JIT released -- and until then the cache, the parked code or the retired
+// list holds it. Kept, the word outlived the entry, which the collector
+// freed, and the level's native end (nativegen's levelEnd) read the freed
+// memory and added the level's work to a word of whatever its life's place
+// held by then. What the level's back edges count toward is lost with the
+// code.
+func (s *jitState) jitBridgeForget(e *jitRegEntry) {
+	for i := range s.bridges {
+		if b := &s.bridges[i]; b.e == uintptr(unsafe.Pointer(e)) {
+			if jitBridgeForgetCheck != nil {
+				jitBridgeForgetCheck(s, b)
+			}
+			b.e = 0
+		}
+	}
+}
+
+// jitBridgeForgetCheck, which the package's tests set
+// (jit_bridgestack_check_test.go) and production code leaves nil, checks
+// that the level of a bridge stack entry whose code is about to close does
+// not run that code.
+var jitBridgeForgetCheck func(s *jitState, b *jitBridgeEntry)
 
 // jitBridgeLink gives cl's code, its register code rc, the link the
 // handlers' bridge enters it by (jitRegEntry's in), where nothing of the

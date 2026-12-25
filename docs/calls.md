@@ -568,7 +568,10 @@ the context's word `bridge`; a context made with the JIT off has
   natively, as a native callee's -- to code of any kind a native caller
   may call, that the bridge's link refuses included. The level's entry on
   the bridge stack stays the entered function's (its kept arguments, none,
-  and no construction), and names its code (`jitBridgeEntry.e`, which the JIT's cache holds), not
+  and no construction), and names its code (`jitBridgeEntry.e`, which the JIT's cache holds, or,
+  let go of while the level runs it, its retired list; the word is
+  cleared as the code closes, once the level has given its frame up,
+  `jitBridgeForget`), not
   its closure, which a frame given up no longer holds; what needs the
   level's closure reads its window's register 0. Go takes a bridged level
   over before it gives up any frame (every call of Go and every exit
