@@ -13344,7 +13344,7 @@ func (c *a64Compiler) windowShade(v *ssa.Value, method bool, snap int32) {
 // callGo is a call of Go, as amd64's is.
 func (c *a64Compiler) callGo(v *ssa.Value, op uint64, keep int) {
 	c.frameOut()
-	c.movImm(a64A, op)
+	c.movImm(a64A, numberConst(op))
 	c.a.Store(a64Ctx, abi.OffGoOp, a64A)
 	c.movImm(a64A, c.keepSlot(keep))
 	c.a.Store(a64Ctx, abi.OffGoKeep, a64A)
@@ -15572,7 +15572,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.bigElemWrite(v, c.guardFor(v))
 	case ssa.OpConstI64:
 		d := c.gdst(v)
-		c.movImm(d, v.Const.Bits)
+		c.movImm(d, numberConst(v.Const.Bits))
 		c.setG(v, d)
 	case ssa.OpBigCell:
 		c.cellAddr(v, c.keepDisp(v.Args[0].Index))
@@ -15827,7 +15827,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.BCond(arm64.LS, unshadowed)
 			c.a.Load(a64B, a64B, 0)
 			c.a.Load(a64B, a64B, int32(word*8))
-			c.movImm(a64A, 1<<(v.Key&63))
+			c.movImm(a64A, numberConst(1<<(v.Key&63)))
 			c.a.Tst(a64B, a64A, true)
 			guard.jump(arm64.NE)
 			c.a.Bind(unshadowed)
@@ -15947,7 +15947,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.cursorCell(v)
 	case ssa.OpLoopMark:
 		// As amd64's: abi.Context's Loop.
-		c.movImm(a64A, v.Const.Bits)
+		c.movImm(a64A, numberConst(v.Const.Bits))
 		c.a.Store(c.kvr(), c.hvo(abi.LevelLoop), a64A)
 	case ssa.OpFreeze:
 		c.freeze(v)
@@ -16549,7 +16549,7 @@ func (c *a64Compiler) divide32(v *ssa.Value) {
 			if m, sh, ok := u32DivMagic(d); ok {
 				x := c.gpr(v.Args[0], a64C)
 				c.a.MovRR32(a64C, x)
-				c.movImm(a64B, m)
+				c.movImm(a64B, numberConst(m))
 				c.a.Mul(a64A, a64C, a64B)
 				c.a.ShiftImm(arm64.Lsr, a64A, a64A, sh, true)
 				if rem {

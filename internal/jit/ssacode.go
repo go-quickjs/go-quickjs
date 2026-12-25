@@ -135,8 +135,17 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 	}
 	s.footprint = footprint(len(code), cap(entries), c)
 	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
+	if CodePlaced != nil {
+		CodePlaced(s, c)
+	}
 	return s
 }
+
+// CodePlaced, where a test sets it, is given each code as it is placed, and
+// what it was placed from, which says where in its bytes its constants and
+// its data are (mir.Code's Text and Data). Codes are placed in several
+// goroutines at once, which all call it.
+var CodePlaced func(s *SSACode, c *mir.Code)
 
 // Text is the code where it runs, its constants past its instructions
 // (mir.Code's Text): for a profiler of native code, which maps an address

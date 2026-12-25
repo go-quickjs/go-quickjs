@@ -5,6 +5,7 @@ package vm
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"reflect"
 	"runtime"
 	"slices"
@@ -16,6 +17,8 @@ import (
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 )
 
@@ -36,11 +39,19 @@ func runtimeFindObject(p, refBase, refOff uintptr) (base uintptr, span unsafe.Po
 // learn nothing. And the code's own function (jitFeedback's holdFns) is held
 // by the frame that runs it.
 //
-// A constant is taken for an address by its value, so a number that looks
-// like one has to be told by the compiler (mir.NumberWord), and a word told
-// once is a number in every code: an address equal to it is not looked at.
+// A constant is taken for an address by its value, so a number that may be
+// one, by its size, has to be told by the compiler (mir.NumberWord), and a
+// word told once is a number in every code: an address equal to it is not
+// looked at. A word of such a size that is neither told nor in the program,
+// the heap or the codes' memory fails the check too, wherever the heap lies:
+// where it lay over the number, Go's runtime would stop the process at it.
 func init() {
 	mir.NumberWord = func(w uint64) { jitNumberWords.LoadOrStore(w, true) }
+	jit.CodePlaced = func(s *jit.SSACode, c *mir.Code) {
+		at := weak.Make(s)
+		jitConstants.Store(at, jitConstantsOf(c, runtime.GOARCH))
+		runtime.AddCleanup(s, func(at weak.Pointer[jit.SSACode]) { jitConstants.Delete(at) }, at)
+	}
 	stack := jitBridgeStackCheck
 	jitBridgeStackCheck = func(r *Runtime, returned bool) {
 		stack(r, returned)
@@ -73,17 +84,34 @@ var jitNumberWords sync.Map
 // jitHeldSeen are the codes the check has passed.
 var jitHeldSeen sync.Map
 
-// heapPage is the 64 GB of addresses the heap's arenas start in: the
-// addresses the check looks for.
-var heapPage = uint64(uintptr(unsafe.Pointer(new([64]*int)))) >> 36
+// jitConstants has the constants of each code placed, by its jit.SSACode's
+// weak pointer, until the code is gone: a collection, which some tests force
+// at every call, would look at those of every code of the run.
+var jitConstants sync.Map
+
+// jitConstant is a constant of a code, and where in its bytes it is.
+type jitConstant struct {
+	at int
+	v  uint64
+}
+
+// addressSized reports whether v may be an address by its size: below 1<<32
+// is no heap of Go's, and from 1<<47 on no program's.
+func addressSized(v uintptr) bool { return v>>32 != 0 && v>>47 == 0 }
+
+// near reports whether v is within d bytes of at.
+func near(v, at, d uintptr) bool { return v-at+d < 2*d }
 
 // heldSet is a set of heap objects, by their first address.
 type heldSet map[uintptr]bool
 
+// heapBase is the first address of the object of the heap p is in, or 0
+// where p is in none: Go's runtime knows its arenas, wherever they lie, and
+// nothing here bounds them -- the heap may start anywhere, and go on in
+// another place. The runtime stops the process where p is in a page of the
+// heap no longer in use: it is asked of no word the compiler told is a
+// number.
 func heapBase(p uintptr) uintptr {
-	if uint64(p)>>36 != heapPage {
-		return 0
-	}
 	base, _, _ := runtimeFindObject(p, 0, 0)
 	return base
 }
@@ -208,17 +236,22 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 		h.add(exits.Index(i).UnsafePointer())
 	}
 	more := false
+	code := uintptr(unsafe.Pointer(unsafe.SliceData(e.code.Text())))
 	look := func(v uintptr, where string) {
-		if uint64(v)>>36 != heapPage {
+		if !addressSized(v) {
 			return
 		}
-		// Asked first: Go's runtime stops the process at a word that names
-		// a page of the heap no longer in use, as a number's may.
 		if _, number := jitNumberWords.Load(uint64(v)); number {
 			return
 		}
 		b := heapBase(v)
-		if b == 0 || h[b] { // of no object, or of one held
+		if h[b] {
+			return
+		}
+		if b == 0 {
+			if !near(v, uintptr(unsafe.Pointer(&jitNumberWords)), 1<<28) && !near(v, code, 1<<31) { // in the program, or in the codes' memory
+				bad = append(bad, fmt.Sprintf("%s has %#x, no address and no number the compiler told (mir.NumberWord)", where, v))
+			}
 			return
 		}
 		if !more && re != nil {
@@ -241,7 +274,13 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 		}
 		bad = append(bad, fmt.Sprintf("%s has %#x, of the object at %#x", where, v, b))
 	}
-	jitCodeAddresses(e.code.Text(), look)
+	constants, ok := jitConstants.Load(weak.Make(e.code))
+	if !ok {
+		return []string{"constants the check was not told of"}
+	}
+	for _, x := range constants.([]jitConstant) {
+		look(uintptr(x.v), fmt.Sprintf("the constant at %#x", x.at))
+	}
 	for _, x := range e.code.GoCallStates() {
 		look(x.Inline, "a call of Go's Inline")
 		look(x.Leaf, "a call of Go's Leaf")
@@ -271,53 +310,60 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 	return bad
 }
 
-// jitCodeAddresses has look see each constant of text, an SSA code's
-// bytes, that may be an address: on amd64 movabs's, and the code's own
-// constants, past its instructions at multiples of eight bytes, where a
-// load or a compare names one by its distance; on arm64 what a MOVZ and
-// the MOVKs of its register after it make. Not what is in the last 63
-// bytes, which may be past the code: it is placed at multiples of 64, and
-// what other code left there stays. On amd64 the bytes are not decoded: any
-// that read as a movabs are taken for one and its eight bytes of immediate
-// are stepped over, which may themselves read as another's start; bytes of
-// another instruction that read as a movabs so hide what starts in the
-// eight after them.
-func jitCodeAddresses(text []byte, look func(v uintptr, where string)) {
-	end := len(text) - 63
-	if runtime.GOARCH == "arm64" {
-		for i := 0; i < end; i += 4 {
-			w := binary.LittleEndian.Uint32(text[i:])
-			if w&0xFF800000 != 0xD2800000 {
-				continue
-			}
-			v := uint64(w>>5&0xFFFF) << (w >> 21 & 3 * 16)
-			for j := i + 4; j+4 <= len(text); j += 4 {
-				k := binary.LittleEndian.Uint32(text[j:])
-				if k&0xFF800000 != 0xF2800000 || k&31 != w&31 {
-					break
-				}
-				v |= uint64(k>>5&0xFFFF) << (k >> 21 & 3 * 16)
-			}
-			look(uintptr(v), fmt.Sprintf("the instruction at %#x", i))
-		}
-		return
-	}
-	word := func(at int) uintptr { return uintptr(binary.LittleEndian.Uint64(text[at:])) }
-	for i := 0; i < end; i++ {
-		if text[i]&0xF8 != 0x48 {
-			continue // no REX.W
-		}
-		switch op := text[i+1]; {
-		case op&0xF8 == 0xB8:
-			look(word(i+2), fmt.Sprintf("the movabs at %#x", i))
-			i += 9
-		case (op == 0x8B || op == 0x3B) && text[i+2]&0xC7 == 5:
-			at := i + 7 + int(int32(binary.LittleEndian.Uint32(text[i+3:])))
-			if at > i && at&7 == 0 && at+8 <= len(text) {
-				look(word(at), fmt.Sprintf("the constant at %#x", at))
-			}
+// jitConstantsOf is each constant of c, code for arch, that may be an
+// address: on amd64 the words past its instructions (mir's movImm, cmpWord);
+// on arm64 what a MOVZ and the MOVKs of its register after it make, between
+// which a long code may have a pool of branches, a B over it. Among the
+// instructions lie the call markers, no addresses, and the addresses of
+// calls' descriptions before some of them (mir.Code's Data). An exit's
+// description, which amd64 names in an instruction, is of the code's own
+// exits (mir's exitThen).
+func jitConstantsOf(c *mir.Code, arch string) (out []jitConstant) {
+	add := func(at int, v uint64) {
+		if addressSized(uintptr(v)) {
+			out = append(out, jitConstant{at, v})
 		}
 	}
+	text, data := c.Bytes, map[int]bool{}
+	for _, at := range c.Data() {
+		data[at] = true
+	}
+	word := func(at int) uint64 { return binary.LittleEndian.Uint64(text[at:]) }
+	for at := range data {
+		if data[at+abi.CallLinkSize] && abi.CallMarkerHasLink(word(at+abi.CallLinkSize)) {
+			add(at, word(at))
+		}
+	}
+	if arch == "amd64" {
+		for at := (c.Text + 7) &^ 7; at+8 <= len(text); at += 8 {
+			add(at, word(at))
+		}
+		return out
+	}
+	for i := 0; i+4 <= len(text); i += 4 {
+		if data[i] {
+			i += 4
+			continue
+		}
+		w := binary.LittleEndian.Uint32(text[i:])
+		if w&0xFF800000 != 0xD2800000 {
+			continue
+		}
+		v := uint64(w>>5&0xFFFF) << (w >> 21 & 3 * 16)
+		for j := i + 4; j+4 <= len(text) && !data[j]; j += 4 {
+			k := binary.LittleEndian.Uint32(text[j:])
+			if over := j + int(k&0xFFFFFF)*4; k&0xFF000000 == 0x14000000 && over > j && over+4 <= len(text) {
+				j = over
+				k = binary.LittleEndian.Uint32(text[j:])
+			}
+			if k&0xFF800000 != 0xF2800000 || k&31 != w&31 {
+				break
+			}
+			v |= uint64(k>>5&0xFFFF) << (k >> 21 & 3 * 16)
+		}
+		add(i, v)
+	}
+	return out
 }
 
 // TestHeldCheckFindsFunctions holds the check to its word: use's code, whose
@@ -351,25 +397,97 @@ func TestHeldCheckFindsFunctions(t *testing.T) {
 	}
 }
 
-// TestHeldCheckReadsConstants holds what the check reads of a code's bytes:
-// a movabs's immediate and no word that starts inside it, and a constant a
-// load names by its distance.
+// TestHeldCheckAsksOfEveryObject holds that the check finds the object of a
+// constant wherever it lies in the heap: of objects of many sizes, to 8 MB,
+// each passes where the code's keep holds it, by its first address and by
+// its last word's, and is reported by its object where nothing does. A word
+// of an address's size in none of the heap is reported as no address.
+func TestHeldCheckAsksOfEveryObject(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r, _, _ := heldFnsWarm(t, heldFnsCases[0])
+	e := r.jit.regCache[r.jitRegKeyOf(jitGlobalClosure(r, "use"))]
+	if e == nil || e.code == nil {
+		t.Fatal("use has no code")
+	}
+	at := weak.Make(e.code)
+	was, _ := jitConstants.Load(at)
+	tables := e.keep.tables
+	defer func() { jitConstants.Store(at, was); e.keep.tables = tables }()
+	for _, n := range []int{1, 2, 5, 40, 300, 5000, 1 << 18} {
+		table := make([]abi.TableEntry, n)
+		first := uintptr(unsafe.Pointer(&table[0]))
+		for _, v := range []uintptr{first, uintptr(unsafe.Pointer(&table[n-1].Link))} {
+			jitConstants.Store(at, []jitConstant{{8, uint64(v)}})
+			e.keep.tables = [][]abi.TableEntry{table}
+			if bad := jitUnheld(r, e); len(bad) != 0 {
+				t.Errorf("%#x, in a table of %d the code's keep holds, is reported: %v", v, n, bad)
+			}
+			e.keep.tables = nil
+			want := fmt.Sprintf("the constant at 0x8 has %#x, of the object at %#x", v, first)
+			if bad := jitUnheld(r, e); !slices.Equal(bad, []string{want}) {
+				t.Errorf("%#x, in a table of %d nothing holds, is reported as %q, want %q", v, n, bad, want)
+			}
+		}
+		runtime.KeepAlive(table)
+	}
+	// In no object, and no number any code of the run has: the compiler
+	// tells of numbers for the whole process (jitNumberWords), those of
+	// other tests' codes too, compiled beside this one, so a round word may
+	// be told at any moment. This one is in no script.
+	none := uintptr(0x2B5D_93D1_6A2F)
+	for heapBase(none) != 0 || near(none, uintptr(unsafe.Pointer(&jitNumberWords)), 1<<30) || near(none, uintptr(unsafe.Pointer(unsafe.SliceData(e.code.Text()))), 1<<32) {
+		none += 1 << 36
+	}
+	jitConstants.Store(at, []jitConstant{{8, uint64(none)}})
+	if bad := jitUnheld(r, e); len(bad) != 1 || !strings.Contains(bad[0], "no address and no number") {
+		t.Errorf("%#x, in none of the heap, is reported as %q", none, bad)
+	}
+}
+
+// TestHeldCheckReadsConstants holds what the check reads of amd64's code: the
+// words past its instructions, and the address before a linked call marker;
+// no marker, and nothing in the instructions that reads as a load of one or
+// as a constant.
 func TestHeldCheckReadsConstants(t *testing.T) {
 	t.Parallel()
-	if runtime.GOARCH != "amd64" {
-		t.Skip("amd64's bytes")
+	word := binary.LittleEndian.AppendUint64
+	text := []byte{0x48, 0x8B, 0x0D, 0x11, 0, 0, 0, 0xE9} // mov rcx, [the marker at 24]; jmp
+	text = append(text, 0x48, 0xB8, 0x48, 0xBF, 0x35, 0x81, 0x3C, 0x02)
+	text = word(text, 0xC002605040)
+	text = word(text, abi.CallMarker(1, 4|abi.CallMarkerLinked))
+	text = word(text, 0xC3)
+	text = word(text, abi.CallMarker(1, 4))
+	text = append(text, 0xC3) // and seven bytes to the constants
+	n := len(text)
+	text = append(text, make([]byte, 7)...)
+	text = word(word(word(text, 0x40), 0xC002605080), math.Float64bits(1.5))
+	c := &mir.Code{Bytes: text, Text: n, Calls: []*abi.CallState{{Cont: 32, Lazy: 48}}}
+	if got, want := jitConstantsOf(c, "amd64"), []jitConstant{{16, 0xC002605040}, {64, 0xC002605080}}; !slices.Equal(got, want) {
+		t.Errorf("read %#x, want %#x", got, want)
 	}
-	text := []byte{
-		0x48, 0xB8, 0x48, 0xBF, 0x35, 0x81, 0x3C, 0x02, 0, 0, // movabs rax, 0x23c8135bf48
-		0xE9, 0xB1, 0x37, 0, 0, // jmp
-		0x48, 0x8B, 0x0D, 0x0A, 0, 0, 0, // mov rcx, [rip+10]
-		0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
-		0x40, 0x50, 0x60, 0x02, 0xC0, 0, 0, 0, // the constant at 32
+}
+
+// TestHeldCheckReadsMoves holds what the check reads of arm64's code: what a
+// MOVZ and its MOVKs make, those past a pool of branches between them too,
+// and nothing of a call marker that reads as a MOVZ.
+func TestHeldCheckReadsMoves(t *testing.T) {
+	t.Parallel()
+	const movz, movk, b, ret = 0xD2800000, 0xF2800000, 0x14000000, 0xD65F03C0
+	var text []byte
+	for _, w := range []uint32{
+		movz | 0x5040<<5 | 1, movk | 1<<21 | 0x0260<<5 | 1, movk | 2<<21 | 0xC0<<5 | 1, // x1 = 0xC002605040
+		movz | 0x5080<<5 | 2, b | 3, b | 9, b | 9, movk | 1<<21 | 0x0260<<5 | 2, b | 2, b | 9, movk | 2<<21 | 0xC0<<5 | 2, // x2 = 0xC002605080, two pools in it
+		movz | 2<<21 | 0x6680<<5 | 3, b | 2, b | 9, movk | 3<<21 | 0x40C9<<5 | 3, // x3 = 13005.0
+		ret,
+	} {
+		text = binary.LittleEndian.AppendUint32(text, w)
 	}
-	text = append(text, make([]byte, 63)...)
-	var got []uintptr
-	jitCodeAddresses(text, func(v uintptr, _ string) { got = append(got, v) })
-	if want := []uintptr{0x23C8135BF48, 0xC002605040}; !slices.Equal(got, want) {
+	text = binary.LittleEndian.AppendUint64(text, abi.CallMarker(movz|2<<21|0xC0<<5|4, 7))
+	c := &mir.Code{Bytes: text, Text: len(text), Calls: []*abi.CallState{{Cont: uint32(len(text))}}}
+	if got, want := jitConstantsOf(c, "arm64"), []jitConstant{{0, 0xC002605040}, {12, 0xC002605080}}; !slices.Equal(got, want) {
 		t.Errorf("read %#x, want %#x", got, want)
 	}
 }
@@ -392,11 +510,12 @@ func TestHeldCheckKnowsNumbers(t *testing.T) {
 		t.Fatal("f has no code")
 	}
 	told := 0
-	jitCodeAddresses(e.code.Text(), func(v uintptr, _ string) {
-		if _, ok := jitNumberWords.Load(uint64(v)); ok {
+	constants, _ := jitConstants.Load(weak.Make(e.code))
+	for _, x := range constants.([]jitConstant) {
+		if _, ok := jitNumberWords.Load(x.v); ok {
 			told++
 		}
-	})
+	}
 	if told == 0 {
 		t.Error("f's code has no constant the compiler told is a number")
 	}

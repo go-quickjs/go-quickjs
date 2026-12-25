@@ -8544,10 +8544,14 @@ invalid runs on where a run is in it, and compares again; so what it holds
 goes when it is closed (`regCloseUnused`), not when it is invalidated. The
 VM's tests look at each code in the cache as a runtime's turn ends, and fail
 where it has an address nothing of these holds (jit_heldcheck_test.go). They
-take each constant that looks like an object's address for one, but the
-numbers the compiler tells them (`mir.NumberWord`): two offsets packed in a
-word are told, and so is a new kind of such a number. A new kind of site that
-names an address adds what holds it here, and there:
+read the constants where the code has them, among its data and, on arm64, in
+its moves (`mir.Code`'s `Text` and `Data`), and take each of an address's
+size, from 2^32 up to 2^47, for one, but the numbers the compiler tells them
+(`mir.NumberWord`): two offsets packed in a word, an operation's word, a
+loop's mark, the bits of a BigInt or of a set of names. One neither told nor
+in the program, the heap or the codes' memory fails them too, so that a new
+kind of such a number is found wherever the heap lies. A new kind of site
+that names an address adds what holds it here, and there:
 
 - its keep (`jitFeedback`, the entry's `keep`): the shapes (`shapes`); the
   objects guards and calls compare with or read, prototypes and callees

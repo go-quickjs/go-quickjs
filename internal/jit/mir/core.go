@@ -9483,7 +9483,11 @@ func frameSlot(disp int32, tagged bool) int32 {
 // NumberSlots): the offsets of the value converted and of where its string
 // goes, each the context's or the frame's (frameSlot).
 func numberSlots(in, out int32) uint64 {
-	w := uint64(uint32(in)) | uint64(uint32(out))<<32
+	return numberConst(uint64(uint32(in)) | uint64(uint32(out))<<32)
+}
+
+// numberConst is w, a constant that is a number whatever its size (NumberWord).
+func numberConst(w uint64) uint64 {
 	if NumberWord != nil {
 		NumberWord(w)
 	}
@@ -9491,11 +9495,13 @@ func numberSlots(in, out int32) uint64 {
 }
 
 // NumberWord, where a test sets it, is told each constant of a code that is
-// a number but may look like the address of an object: two offsets packed in
-// a word, say. A test that looks for the addresses code has (package vm's of
-// what the code holds) takes every other constant that looks like one for
-// one, so that a new kind of such a number fails it until it is told here.
-// Codes are compiled in several goroutines at once, which all call it.
+// a number but may be an address by its size (numberConst): two offsets
+// packed in a word, an operation's word, a loop's mark, the bits of a BigInt
+// or of a set of names, a divisor's reciprocal. A test that looks for the
+// addresses code has (package vm's of what the code holds) takes every other
+// constant of such a size for one, so that a new kind of such a number fails
+// it until it is told here. Codes are compiled in several goroutines at
+// once, which all call it.
 var NumberWord func(w uint64)
 
 // goOpWord is the word a call of Go, site, passes Go (abi.Context's GoOp).

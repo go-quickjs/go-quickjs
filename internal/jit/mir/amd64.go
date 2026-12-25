@@ -10074,7 +10074,7 @@ func (c *compiler) depthPast(n, off int32, a, b amd64.Reg) {
 	if d := abi.DepthFrames(int64(n)); d == int64(int32(d)) && d != 0 {
 		c.a.OpImm(amd64.Add, a, int32(d), true)
 	} else if d != 0 {
-		c.movImm(b, uint64(d))
+		c.movImm(b, numberConst(uint64(d)))
 		c.a.Op(amd64.Add, a, b, true)
 	}
 	c.a.Load(b, regCtx, abi.OffBounds)
@@ -11419,7 +11419,7 @@ func (c *compiler) sameCode(t *ssa.CallSite, other, fail guardTo) {
 // here; the frame's registers read again, what was live restored. The
 // caller tests GoStatus.
 func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
-	c.storeImm(regCtx, abi.OffGoOp, op, scratchA)
+	c.storeImm(regCtx, abi.OffGoOp, numberConst(op), scratchA)
 	c.storeImm(regCtx, abi.OffGoKeep, c.keepSlot(keep), scratchA)
 	// No description (jit.ExpandGoCall takes GoOp and GoKeep as they are):
 	// the run's context is every level's, and a description another
@@ -18262,7 +18262,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.bigElemWrite(v, c.guardFor(v))
 	case ssa.OpConstI64:
 		d := c.gdst(v)
-		c.movImm(d, v.Const.Bits)
+		c.movImm(d, numberConst(v.Const.Bits))
 		c.setG(v, d)
 	case ssa.OpBigCell:
 		c.cellAddr(v, c.keepDisp(v.Args[0].Index))
@@ -18454,7 +18454,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.a.Jcc(amd64.CondBE, unshadowed)
 			c.a.Load(scratchB, scratchB, 0)
 			c.a.Load(scratchB, scratchB, word*8)
-			c.movImm(scratchA, 1<<(v.Key&63))
+			c.movImm(scratchA, numberConst(1<<(v.Key&63)))
 			c.a.Op(amd64.Test, scratchB, scratchA, true)
 			guard.jump(amd64.CondNE)
 			c.a.Bind(unshadowed)
@@ -18578,7 +18578,7 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpLoopMark:
 		// A loop of a built-in's call under way, or done (abi.Context's
 		// Loop).
-		c.storeImm(c.kvr(), c.hvo(abi.LevelLoop), v.Const.Bits, scratchA)
+		c.storeImm(c.kvr(), c.hvo(abi.LevelLoop), numberConst(v.Const.Bits), scratchA)
 	case ssa.OpFreeze:
 		c.freeze(v)
 	case ssa.OpForInDone:
@@ -19532,7 +19532,7 @@ func (c *compiler) divide32(v *ssa.Value) {
 				c.a.MovRR32(scratchA, c.gpr(v.Args[0], scratchA))
 				if rem {
 					c.a.MovRR32(scratchB, scratchA)
-					c.movImm(scratchC, m)
+					c.movImm(scratchC, numberConst(m))
 					c.a.Imul(scratchB, scratchC)
 					c.a.ShiftImm(amd64.Shr, scratchB, sh, true)
 					if d <= math.MaxInt32 {
@@ -19543,7 +19543,7 @@ func (c *compiler) divide32(v *ssa.Value) {
 					}
 					c.a.Op(amd64.Sub, scratchA, scratchB, false)
 				} else {
-					c.movImm(scratchB, m)
+					c.movImm(scratchB, numberConst(m))
 					c.a.Imul(scratchA, scratchB)
 					c.a.ShiftImm(amd64.Shr, scratchA, sh, true)
 				}
