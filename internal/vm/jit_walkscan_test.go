@@ -98,10 +98,13 @@ func (r *Runtime) jitLevelsForTest() []jitTestLevel {
 }
 
 // regCalledBelowCtx is regCalledBelow by the oracle (jitLevelsForTest): a
-// native call's level of fn whose context is below limit.
+// native call's level of fn whose context is below limit, or any where
+// limit is past every context: the contexts are made as Go needs one, and a
+// level its native caller made may lie deeper in its run than there are.
 func (s *jitState) regCalledBelowCtx(fn *bytecode.Function, limit int) bool {
+	all := limit >= len(s.ssaCtxs)
 	for _, l := range s.rt.jitLevelsForTest() {
-		if l.fn == fn && l.ctx >= 0 && l.ctx < limit {
+		if l.fn == fn && l.ctx >= 0 && (all || l.ctx < limit) {
 			return true
 		}
 	}
@@ -284,6 +287,67 @@ func TestJITWalkScans(t *testing.T) {
 		}
 		t.Logf("scans made with levels %v, patches %v", made, patched)
 	})
+}
+
+// TestJITWalkScansPastTheContexts asks whether a function's native call is
+// under way (regCalled) whose one level lies deeper in its run than there
+// are contexts: the native calls of a recursion take none, and the handlers
+// run its last callee (cold, which is never compiled), whose loop's check
+// asks before Go has made any for them. The walk finds the level, as the
+// contexts' answer it is checked against says (scanCheck).
+func TestJITWalkScansPastTheContexts(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	var r *Runtime
+	var last *closure
+	asked := 0
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noInline = func(fn *bytecode.Function) bool { return fn.Name != "" }
+		// Asked at each back edge's check, before anything else of Go's.
+		jc.flushNow = func() uint64 {
+			if last == nil || last.closureCode.jitReg == nil {
+				return 1000
+			}
+			for _, l := range r.jitLevelsForTest() {
+				if l.fn == last.fn && l.ctx >= len(r.jit.ssaCtxs) {
+					asked++
+					if !r.jit.regCalled(last.closureCode.jitReg) {
+						t.Error("regCalled does not find the level past the contexts")
+					}
+				}
+			}
+			return 1000
+		}
+	})
+	r = newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	jitDefaultsForTest(r)
+	if _, err := r.Run(compileForTest(t, `
+		function cold(x) { let s = x; for (let i = 0; i < 300; i++) s = (s * 7 + i) % 1009; return s }
+		function last(x) { let s = 0; for (let i = 0; i < 40; i++) s += i * x; for (let j = 0; j < 30; j++) s += cold(x + j); return s }
+		function down(n, x) { if (n === 0) { const a = last(x); return a } const b = down(n - 1, x); return b + 1 }`)); err != nil {
+		t.Fatal(err)
+	}
+	jitClassForTest(t, r, "cold").closureCode.jitRegRefused = true
+	want := 0.0
+	for i := range 400 {
+		v, err := r.Run(compileForTest(t, "down(3, 1) - 3"))
+		if err != nil || i != 0 && v.Number() != want {
+			t.Fatalf("down(3, 1) - 3: %v, %v, want %v", v, err, want)
+		}
+		want = v.Number()
+	}
+	last = jitClassForTest(t, r, "last")
+	for range 3 {
+		if v, err := r.Run(compileForTest(t, "down(20, 1) - 20")); err != nil || v.Number() != want {
+			t.Fatalf("down(20, 1) - 20: %v, %v, want %v", v, err, want)
+		}
+	}
+	if asked == 0 {
+		t.Error("never asked with a level past the contexts")
+	}
 }
 
 // TestJITWalkScansPastABridgedLevel has a run's native callee (mid) call
