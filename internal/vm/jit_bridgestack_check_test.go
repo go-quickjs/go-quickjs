@@ -87,7 +87,7 @@ func init() {
 			}
 			// The window's register 0 the function whose code the level
 			// runs, which the frame holds; the entry's code the cache's
-			// (jitBridgeEntry's e), the window's function's where the
+			// (jitBridgeEntry's e), code of the window's function where the
 			// level is a construction's or keeps its arguments, which
 			// never give the frame up.
 			if int(b.base) >= len(r.stack) {
@@ -112,7 +112,10 @@ func init() {
 			if e.code == nil || (!e.cached || s.regCache[e.key] != e) && !slices.Contains(s.regRetired, e) {
 				fail("an entry's code neither the cache's nor kept while it runs")
 			}
-			if (b.kept != 0 || b.ctor != 0) && o.fn().closure.closureCode.jitReg != e {
+			// The code of the window's function and its realm, not always
+			// the function's newest: a level goes on in the code it was
+			// entered in while other code of the function is installed.
+			if (b.kept != 0 || b.ctor != 0) && e.key != r.jitRegKeyOf(o.fn().closure) {
 				fail("a level that cannot give its frame up runs another function's code than its entry's")
 			}
 		}
@@ -140,8 +143,36 @@ func init() {
 				fail(fmt.Sprintf("jitIn's chain names In words %#x of a context whose In is %#x", at, c.In))
 			}
 			in := c.Ins()
+			// A level sent to its call's refusal, a dependency of its code
+			// broken since (jitInLeave): where the call goes on is changed
+			// in the In words alone, to the refusal its description names
+			// past where the call went on before, which the context holds
+			// still.
+			var left *jitInLeft
+			for i := range s.inLeft {
+				if s.inLeft[i].in == in {
+					left = &s.inLeft[i]
+				}
+			}
 			for i, off := range abi.InLevelWords {
-				if got, want := in.InLevel[i], *(*uintptr)(unsafe.Add(unsafe.Pointer(c), off)); got != want {
+				got, want := in.InLevel[i], *(*uintptr)(unsafe.Add(unsafe.Pointer(c), off))
+				if left != nil && (off == int32(unsafe.Offsetof(c.GoResume)) || off == int32(unsafe.Offsetof(c.GoSite))) {
+					was := left.site
+					if off == int32(unsafe.Offsetof(c.GoResume)) {
+						was = left.resume
+					}
+					if want != was {
+						fail(fmt.Sprintf("level %d, sent to its call's refusal, has word %d %#x in its context, not the call's %#x", jitLevelOf(c).Index(), i, want, was))
+					}
+					if was == left.site {
+						st := in.InLevel[0]
+						if left.compare {
+							st = in.InCmpSt
+						}
+						want += uintptr(int64((*abi.GoCallState)(nativePtr(&st)).Fail))
+					}
+				}
+				if got != want {
 					fail(fmt.Sprintf("level %d's In words hold word %d (offset %d) %#x, its context %#x", jitLevelOf(c).Index(), i, off, got, want))
 				}
 			}
