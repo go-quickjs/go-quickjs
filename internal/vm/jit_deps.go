@@ -721,16 +721,26 @@ func (r *Runtime) jitLazyLeft(idx int, ctx *abi.Context) {
 	v := *(*Value)(unsafe.Pointer(&ctx.RetValue))
 	rpc, _ := jit.CallPC(ctx)
 	returned := ctx.ExitKind == abi.ExitLazy
+	run := ctx
+	if ctx.ViewOf != 0 {
+		// A view has not the word, which the run's levels share.
+		run = s.ssaCtxs[ctx.ViewOf-1]
+	}
+	if returned && !v.IsObject() {
+		// The receiver, from the window that ended, before the level's
+		// frame is written over it (jit.ExpandCall).
+		if at := (uintptr(run.ResumeBase)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{}) + 1; at < uintptr(len(r.stack)) {
+			s.lazyRecv = r.stack[at]
+		}
+	}
+	if jitLazyCheck != nil {
+		jitLazyCheck(r, ctx)
+	}
 	jit.ExpandCall(ctx)
 	err := s.linkThrow
 	s.linkThrow = nil
 	if err != nil {
 		v = Undefined
-	}
-	run := ctx
-	if ctx.ViewOf != 0 {
-		// A view has not the word, which the run's levels share.
-		run = s.ssaCtxs[ctx.ViewOf-1]
 	}
 	lazy := jitNotLazy
 	if returned {
@@ -744,11 +754,6 @@ func (r *Runtime) jitLazyLeft(idx int, ctx *abi.Context) {
 			lazy = jitLazyMade
 		default:
 			lazy = jitLazyYielded
-		}
-		if !v.IsObject() {
-			if at := (uintptr(run.ResumeBase)-uintptr(unsafe.Pointer(&r.stack[0])))/unsafe.Sizeof(Value{}) + 1; at < uintptr(len(r.stack)) {
-				s.lazyRecv = r.stack[at]
-			}
 		}
 	}
 	s.regPending = jitGoPending{set: true, pc: int(rpc), ctx: idx, v: v, err: err, step: true, lazy: lazy}

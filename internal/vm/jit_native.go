@@ -5670,6 +5670,16 @@ func (r *Runtime) jitRegStepCalled(f *frame, c *regCode, wb, rpc int, v Value, e
 	return r.jitRegStepAnswer(st, v, err)
 }
 
+// jitAnswerCheck, which the package's tests set (jit_lazyanswer_test.go) and
+// production code leaves nil, checks the answer p that Go finishes the call
+// at register pc rpc of c with (jitPendingAnswer): a construction's is an
+// object.
+var jitAnswerCheck func(r *Runtime, c *regCode, rpc int, p jitGoPending)
+
+// jitLazyCheck, the tests' too, is given the context of each level that left
+// at its code's lazy exit (jitLazyLeft), before its frame is written.
+var jitLazyCheck func(r *Runtime, ctx *abi.Context)
+
 // jitPendingAnswer is what the call at register pc rpc of c, on f, its
 // window at wb, written, answers its instruction with, of p, what its
 // callee answered.
@@ -5706,9 +5716,12 @@ func (r *Runtime) jitPendingAnswer(f *frame, c *regCode, wb, rpc int, p jitGoPen
 			}
 		case bytecode.RNewW:
 			if p.err == nil && !p.v.IsObject() {
-				return recv, nil
+				p.v = recv
 			}
 		}
+	}
+	if jitAnswerCheck != nil {
+		jitAnswerCheck(r, c, rpc, p)
 	}
 	if p.step {
 		return r.jitRegStepCalled(f, c, wb, rpc, p.v, p.err)

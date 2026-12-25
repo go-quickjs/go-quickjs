@@ -493,6 +493,11 @@ func asPointer(w *uint64) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Poin
 // them -- and the exit's kind (abi.ExitHost), PC, depth and site. Go
 // expands every context below the one native code left from before it
 // reads any of them. It does nothing for a context already expanded.
+//
+// A frame a native call entered with its parameters alone has its other
+// registers written past them, where its callee's window lay (clearCompact):
+// what Go reads of the window of a callee that ended -- a construction's
+// receiver (the VM's jitLazyLeft) -- it reads before.
 func ExpandCall(ctx *abi.Context) {
 	if ctx.CallState == 0 {
 		return

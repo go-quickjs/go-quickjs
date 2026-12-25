@@ -546,7 +546,10 @@ address the return went to in `ExitSite`, and leaves with
 lazy prefix or continuation (`SSACode.CallAt`, the VM's `jitTopCall`),
 writes the level's frame from it (`jit.ExpandCall`) and finishes the
 call's instruction with the answer in the interpreter (`jitLazyLeft`):
-nothing of the code past the call runs. Not by the context's
+nothing of the code past the call runs. A construction whose constructor
+returned no object answers the object it made, which lies in the window
+that ended: Go reads it before it writes the level's frame, whose
+registers may lie over that window. Not by the context's
 `CallState`: every level of a run runs in the run's context, and the
 callee's own native calls wrote it over; read so, at the run's own
 level, Go wrote the frame from the callee's call's state and went on in
