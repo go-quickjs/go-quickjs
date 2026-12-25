@@ -7812,7 +7812,11 @@ cells, not their holders, answer: its site is megamorphic
 (`megamorphicOf`). A write's addition past two, as every subclass's
 instance is given its properties, which a cache remembers by the chain's
 cell too (`fillChainStore`), is compiled as one past fewer: for the layout
-the site met, on the cell. A chain whose first holder has no cell (a
+the site met, on the cell. The additions of a site that has met more are
+tried in turn, the object's layout loaded once for all of them; two may be
+of one layout, along the chain its prototype had and the one it has, and
+the code goes on to the second where the first's is not the object's
+(`additionAgain`). A chain whose first holder has no cell (a
 prototype the runtime gives no layout of its own) is compared too. An
 object is given a layout of its own as it becomes a prototype of a second
 object, and so is each object on its chain (the VM's

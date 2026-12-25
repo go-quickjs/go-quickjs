@@ -14197,18 +14197,24 @@ func (c *compiler) propStore(v *ssa.Value, guard guardTo) {
 	if hasAdd {
 		// A property the cache adds, along the transition of the object's
 		// shape among those the site met, or else one the object has.
-		if add := v.Add(); add != nil {
+		end, loaded := c.a.NewLabel(), false
+		for i := range 1 + len(v.Adds()) {
+			add := additionAt(v, i)
+			if add == nil {
+				continue
+			}
 			next := c.a.NewLabel()
-			c.addAlong(v, add, next)
+			again := additionAgain(v, i)
+			miss := end
+			if again {
+				miss = next
+			}
+			c.addAlong(v, add, loaded, next, miss)
 			c.a.Jmp(added)
 			c.a.Bind(next)
+			loaded = !again
 		}
-		for _, add := range v.Adds() {
-			next := c.a.NewLabel()
-			c.addAlong(v, add, next)
-			c.a.Jmp(added)
-			c.a.Bind(next)
-		}
+		c.a.Bind(end)
 		if v.Add() != nil && v.Add().Define {
 			// A literal's field: added so, or by Go -- on the branch its
 			// result controls, where it has one.
@@ -15002,24 +15008,33 @@ func (c *compiler) protoChain(chain []ssa.Holder, guard guardTo, null bool) {
 // the VM's appendTransition does, when the object may take it -- of the
 // shape it is added to, extensible, its prototypes those the cache found
 // nothing on that intercepts the write, room in its table -- and goes to
-// miss otherwise, before it writes anything. It writes the length, the
+// miss otherwise, before it writes anything -- to other where the object is
+// of another shape, which is left in scratchB, and where loaded says it
+// was already: a site's additions, tried in turn, load it once, and
+// scratchA is as it was. It writes the length, the
 // next shape, a pointer, and the entry past the last, the value's pointer
 // word from xScratch1: while the collector marks, the pointers with Go's
 // write barrier (addAlongMarking). An object that may take it but for the
 // room Go gives room and adds it to where the write may call Go so
 // (ssa.Value's RoomCall, addRoom), which leaves at the write's exit
 // where Go does not. It uses every scratch register.
-func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss amd64.Label) {
+func (c *compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bool, other, miss amd64.Label) {
 	x := v.Args[1]
 	if c.enc.ValueSize != 16 {
 		// The offset is a shift.
 		c.a.Jmp(miss)
 		return
 	}
-	o := c.gpr(v.Args[0], scratchA)
-	c.a.Load(scratchB, o, c.enc.ObjectShape)
+	var o amd64.Reg
+	if !loaded {
+		o = c.gpr(v.Args[0], scratchA)
+		c.a.Load(scratchB, o, c.enc.ObjectShape)
+	}
 	c.cmpWord(scratchB, uint64(add.From))
-	c.a.Jcc(amd64.CondNE, miss)
+	c.a.Jcc(amd64.CondNE, other)
+	if loaded {
+		o = c.gpr(v.Args[0], scratchA)
+	}
 	c.a.LoadU8(scratchB, o, c.enc.ObjectFlags)
 	c.a.OpImm(amd64.And, scratchB, int32(c.enc.FlagExtensible), false)
 	c.a.Jcc(amd64.CondE, miss)

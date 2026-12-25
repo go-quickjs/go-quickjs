@@ -4444,18 +4444,24 @@ func (c *a64Compiler) propStore(v *ssa.Value, guard a64Guard) {
 	added := c.a.NewLabel()
 	if hasAdd {
 		// As amd64's: along each transition the site met.
-		if add := v.Add(); add != nil {
+		end, loaded := c.a.NewLabel(), false
+		for i := range 1 + len(v.Adds()) {
+			add := additionAt(v, i)
+			if add == nil {
+				continue
+			}
 			next := c.a.NewLabel()
-			c.addAlong(v, add, next)
+			again := additionAgain(v, i)
+			miss := end
+			if again {
+				miss = next
+			}
+			c.addAlong(v, add, loaded, next, miss)
 			c.a.B(added)
 			c.a.Bind(next)
+			loaded = !again
 		}
-		for _, add := range v.Adds() {
-			next := c.a.NewLabel()
-			c.addAlong(v, add, next)
-			c.a.B(added)
-			c.a.Bind(next)
-		}
+		c.a.Bind(end)
 		if v.Add() != nil && v.Add().Define {
 			// As amd64's: a literal's field is added so, or by Go.
 			if v.Type == ssa.Bool {
@@ -5687,18 +5693,25 @@ func (c *a64Compiler) savingCall(stub bool) {
 }
 
 // addAlong adds the property a write's cache adds, as amd64's does, or
-// goes to miss. It uses A, B, C and D.
-func (c *a64Compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, miss arm64.Label) {
+// goes to miss, or to other, the object's shape left in B, where it is not
+// the one the property is added to. It uses A, B, C and D.
+func (c *a64Compiler) addAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bool, other, miss arm64.Label) {
 	x := v.Args[1]
 	if c.enc.ValueSize != 16 {
 		c.a.B(miss)
 		return
 	}
-	o := c.gpr(v.Args[0], a64D)
-	c.a.Load(a64B, o, c.enc.ObjectShape)
+	var o arm64.Reg
+	if !loaded {
+		o = c.gpr(v.Args[0], a64D)
+		c.a.Load(a64B, o, c.enc.ObjectShape)
+	}
 	c.movImm(a64C, uint64(add.From))
 	c.a.Cmp(a64B, a64C, true)
-	c.a.BCond(arm64.NE, miss)
+	c.a.BCond(arm64.NE, other)
+	if loaded {
+		o = c.gpr(v.Args[0], a64D)
+	}
 	c.a.LoadU8(a64B, o, c.enc.ObjectFlags)
 	c.movImm(a64C, uint64(c.enc.FlagExtensible))
 	c.a.Tst(a64B, a64C, false)

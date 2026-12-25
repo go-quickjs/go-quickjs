@@ -1826,6 +1826,24 @@ func (c *core) insideAdd(add *ssa.PropertyAdd) bool {
 	return true
 }
 
+// additionAt is the i'th of the additions of v, a write, which its code
+// tries in turn: its cache's own (ssa.Value's Add, nil for none), then the
+// others its site met (Adds).
+func additionAt(v *ssa.Value, i int) *ssa.PropertyAdd {
+	if i == 0 {
+		return v.Add()
+	}
+	return v.Adds()[i-1]
+}
+
+// additionAgain reports whether an addition of v's after the i'th is made
+// to objects of the same shape: along a prototype chain that has changed
+// since, which the object may be of where the i'th's is not.
+func additionAgain(v *ssa.Value, i int) bool {
+	from := additionAt(v, i).From
+	return slices.ContainsFunc(v.Adds()[i:], func(a *ssa.PropertyAdd) bool { return a.From == from })
+}
+
 func (c *core) insideShape(shape uintptr) {
 	c.insideCases[0]++
 	if !slices.Contains(c.inside, shape) {

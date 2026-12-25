@@ -175,3 +175,58 @@ func TestJITChainAdditionLayouts(t *testing.T) {
 		}
 	}
 }
+
+// A site may know two additions to objects of one layout: along the
+// prototype chain it met first, and along the one the prototype was given
+// after. The code, which loads an object's layout once for all of a site's
+// additions, goes on to the second where the first's chain is no longer the
+// object's, and fails no guard there.
+func TestJITAdditionsToOneLayout(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	both := jitBothForTest(t, `
+		class A {} class B {} class C {}
+		const K = [A, B, C]
+		function add(o, v) { for (let i = 0; i < 2; i++) v += i; o.x = v; return o }
+		function run(k, n) { let s = 0; for (let i = 0; i < n; i++) s += add(new K[k](), i).x; return s }`)
+	r := both.jit
+	call := func(k int) {
+		t.Helper()
+		o, err := r.Run(compileForTest(t, fmt.Sprintf(`new K[%d]()`, k)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("add"))
+		if res := r.RegNativeCall(fn, []Value{o, Float(1)}, false); res.Skipped != "" {
+			t.Fatal(res.Skipped)
+		}
+	}
+	for _, src := range []string{`run(0, 2000)`, `run(1, 2000)`, `(Object.setPrototypeOf(A.prototype, Object.create(Object.create({}))), run(0, 2000))`, `run(1, 2000)`, `run(2, 2000)`} {
+		both.agree(t, src)
+		call(1)
+	}
+	site := regLearnSite(t, r, "add", ir.PropertyWrite)
+	same := 0
+	for i, a := range site.Adds {
+		for _, b := range site.Adds[i+1:] {
+			if a.From == b.From {
+				same++
+			}
+		}
+	}
+	if same != 1 || site.Megamorphic {
+		t.Fatalf("%d pairs of the site's %d further additions are to one layout, want 1 (megamorphic %v)", same, len(site.Adds), site.Megamorphic)
+	}
+	e := jitNativeForTest(t, r, "add")
+	stats := e.ssaStats
+	for range 10 {
+		for k := range 3 {
+			call(k)
+		}
+	}
+	if e.ssaStats.entries-stats.entries != 30 || e.ssaStats.guards != stats.guards {
+		t.Errorf("%d entries, want 30; %d guards failed, want 0", e.ssaStats.entries-stats.entries, e.ssaStats.guards-stats.guards)
+	}
+}
