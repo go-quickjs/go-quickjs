@@ -69,7 +69,15 @@ context holds, or a built-in's its site learned, which Go calls on the
 window in place, its stack's top past the window while the built-in
 runs (`jitRegBuiltinMade`; internal/jit/README.md, "Calls of Go") -- so
 that the turn's end clears what the window held
-(`TestJITCallWindowRaisesHighWater`, `TestJITBuiltinCallWindow`).
+(`TestJITCallWindowRaisesHighWater`, `TestJITBuiltinCallWindow`). So does
+a call that finds, its window written, that its callee has no call entry
+(mir's `windowLeft`), and a handler that goes back to optimized code
+without the frame it wrote the arguments of (nativegen's `windowLeft`):
+who writes past the stack's top and leaves without the callee's entry
+raises the high water first (`TestJITWindowLeftIsCleared`). A closed
+runtime's stack goes to the next one clear whole, what lies past the high
+water looked at too (`ReleaseClosed`,
+`TestClosedRuntimeLeavesNothing`).
 A sweep of the stale slots while frames run -- at an interpreted back
 edge's check or a native poll -- leaves the high water where it is: a
 caller's registers past its callee's frame are written again once the

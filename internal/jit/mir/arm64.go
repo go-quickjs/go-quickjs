@@ -258,6 +258,7 @@ const (
 	a64ColdStoreByFlag
 	a64ColdPoolShade
 	a64ColdLinkTo
+	a64ColdWindowLeft
 	a64ColdFrameRecord
 	a64ColdStrictRope
 	a64ColdPropScan
@@ -2534,8 +2535,13 @@ func (c *a64Compiler) runCold(i int) {
 		c.refStore()
 		c.a.Bind(empty)
 		c.a.B(it.l1)
+	case a64ColdWindowLeft:
+		c.a.Bind(it.l0)
+		c.windowLeftRaise(it.i0)
+		c.a.B(it.l1)
 	case a64ColdLinkTo:
 		c.a.Bind(it.l0)
+		c.windowLeftRaise(it.i0)
 		c.a.Load(a64A, a64Ctx, abi.OffRegion)
 		c.a.Cbz(a64A, it.l1, true)
 		if it.flags != 0 {
@@ -3308,6 +3314,30 @@ func (c *a64Compiler) windowHighWater(n int) {
 	c.a.Load(a64A, a64Ctx, abi.OffStackBase)
 	c.a.Op(arm64.Sub, a64A, a64D, a64A, true)
 	c.a.ShiftImm(arm64.Lsr, a64A, a64A, 4, true)
+	c.a.AddImm(a64A, a64A, int64(n), true)
+	kept := c.a.NewLabel()
+	c.a.Load(a64B, a64Ctx, abi.OffStackHigh)
+	c.a.Load(a64C, a64B, 0)
+	c.a.Cmp(a64A, a64C, true)
+	c.a.BCond(arm64.LS, kept)
+	c.a.Store(a64B, 0, a64A)
+	c.a.Bind(kept)
+}
+
+// windowLeft is amd64's: the cold path to to of a native call that wrote n
+// slots of its callee's window and leaves without the callee's call entry,
+// the high water raised past them.
+func (c *a64Compiler) windowLeft(n int, to arm64.Label) arm64.Label {
+	l := c.a.NewLabel()
+	c.addCold(a64Cold{kind: a64ColdWindowLeft, l0: l, l1: to, i0: int32(n)})
+	return l
+}
+
+// windowLeftRaise raises the VM's stack's high water n slots past the
+// stack's top. It uses A, B and C.
+func (c *a64Compiler) windowLeftRaise(n int32) {
+	c.a.Load(a64A, a64Ctx, abi.OffStackTop)
+	c.a.Load(a64A, a64A, 0)
 	c.a.AddImm(a64A, a64A, int64(n), true)
 	kept := c.a.NewLabel()
 	c.a.Load(a64B, a64Ctx, abi.OffStackHigh)
@@ -6957,6 +6987,19 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		receiver:   receiver,
 		inPlace:    true,
 	}
+	// As amd64's: where the call goes from its written window for a callee
+	// with no call entry.
+	noEntry := goCall
+	if win {
+		var left arm64.Label
+		made := false
+		noEntry = func() arm64.Label {
+			if !made {
+				left, made = c.windowLeft(windowSlots(site), goCall()), true
+			}
+			return left
+		}
+	}
 	// As amd64's: a callee with no call entry, the handlers' linkIn first
 	// (linkTo).
 	var lk a64LinkIn
@@ -6989,7 +7032,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			if lkp != nil {
 				c.a.Cbz(a64D, c.linkTo(lkp, t, goCall), true)
 			} else {
-				c.a.Cbz(a64D, goCall(), true)
+				c.a.Cbz(a64D, noEntry(), true)
 			}
 			c.callSetupSite(&cs, t)
 			c.calleeDepth()
@@ -7025,7 +7068,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			// As amd64's: one the generic check did not take, Go's.
 			c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallTarget))
 			c.a.CmpImm(a64A, int64(genTargets+1), true)
-			c.a.BCond(arm64.EQ, goCall())
+			c.a.BCond(arm64.EQ, noEntry())
 		}
 		c.a.Load(a64CallLink, a64Ctx, abi.OffCallLink)
 		c.a.Load(a64D, a64CallLink, c.enc.LinkEntry)
@@ -7036,7 +7079,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			if lkp != nil {
 				noEntryLabel = c.linkTo(lkp, nil, goCall)
 			} else {
-				noEntryLabel = goCall()
+				noEntryLabel = noEntry()
 			}
 			c.a.Cbz(a64D, noEntryLabel, true)
 		} else {
@@ -7167,6 +7210,7 @@ func (c *a64Compiler) linkTo(lk *a64LinkIn, t *ssa.CallSite, goCall func() arm64
 		l2:    lk.back,
 		op:    uint64(uintptr(unsafe.Pointer(lk.gs))),
 		site:  t,
+		i0:    int32(windowSlots(lk.site)),
 	})
 	return l
 }

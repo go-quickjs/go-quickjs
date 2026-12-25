@@ -744,8 +744,9 @@ change to what they compare, and before a release.
 **More cases and more checks.** `QUICKJS_JIT_FULL=1` runs every case of the
 JIT's largest tests in every mode (above). `QJS_TEST_VIEWCHECKS=1`,
 `QJS_TEST_BROKENCHECKS=1` and `QJS_TEST_WORDCHECKS=1` have internal/vm's
-tests check the walk against the contexts, code against what it depends on
-after each call, and the cached codes' entry words at every look: CI's JIT
+tests check the walk against the contexts and, at each turn's end, that
+nothing lies on the stack past the high water, code against what it depends
+on after each call, and the cached codes' entry words at every look: CI's JIT
 stress jobs set the first two, on Linux all three.
 `QUICKJS_TEST_FAST_CLOCKS=1` runs fast the clocks a test lets run.
 `QJS_ESCAPE_FIRST` and `QJS_ESCAPE_PROGRAMS` choose the programs of
@@ -781,8 +782,8 @@ the spec scripts to run.
 `QJS_TEST_CACHE_NUM_NATIVE`, `QJS_TEST_GENLEVEL_CHILD`,
 `QJS_TEST_KEPT_ARGS_CHILD`,
 `QJS_TEST_NATIVE_CLOBBER_CHILD`, `QJS_TEST_REHOME_CLOBBER_CHILD`,
-`QUICKJS_STOREREF_CHILD`, `QUICKJS_WASM_COST_SIZE` and
-`QUICKJS_WASM_GCCHECK_CHILD`.
+`QUICKJS_STOREREF_CHILD`, `QUICKJS_TEST_RELEASED_STACK`,
+`QUICKJS_WASM_COST_SIZE` and `QUICKJS_WASM_GCCHECK_CHILD`.
 
 ## faultcheck
 

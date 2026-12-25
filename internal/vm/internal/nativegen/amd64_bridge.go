@@ -1535,6 +1535,7 @@ func (g *nativeGen) jitIn() {
 	}
 	g.exits = nil
 	a.Bind(failN)
+	g.windowLeft()
 	g.jitRestore()
 	a.Load(RDI, RDI, off("nativeCtx.jitL"))
 	a.Bind(fail)
@@ -1677,6 +1678,24 @@ func (g *nativeGen) jitRestore() {
 	a.Load(RCX, RDX, abi.OffInJitCtx)
 	a.Store(RDI, off("nativeCtx.jitCtx"), RCX)
 	a.StoreImm(RDI, ncRetDone, 3)
+}
+
+// windowLeft raises the stack's high water past the frame of the callee
+// whose window the scratch's sBase is, sRC its register code, for a call
+// left after its operands were written there and before its frame was made:
+// as far as enter would have, since a turn's end clears no slot past the
+// high water. RDI the native context; it uses RAX and R8.
+func (g *nativeGen) windowLeft() {
+	a := g.a
+	kept := a.NewLabel()
+	a.Load(R8, RDI, scr(sRC))
+	a.LoadS32(RAX, R8, offRCNumRegs)
+	a.AddMem(RAX, RDI, scr(sBase))
+	a.Load(R8, RDI, ncRT)
+	a.CmpMem(RAX, R8, offRtStackHigh, true)
+	a.Jcc(CondLE, kept)
+	a.Store(R8, offRtStackHigh, RAX)
+	a.Bind(kept)
 }
 
 // jitCopy writes the operand whose address src puts in RCX to register r

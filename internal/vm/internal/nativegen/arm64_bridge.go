@@ -1236,6 +1236,7 @@ func (g *armGen) jitIn() {
 	}
 	g.exits = nil
 	a.Bind(failN)
+	g.windowLeft()
 	g.jitRestore()
 	a.Bind(fail)
 	a.Load(Reg(0), rCtx, off("nativeCtx.jitL"))
@@ -1351,6 +1352,23 @@ func (g *armGen) jitRestore() {
 	a.Load(rC, rD, abi.OffInJitCtx)
 	a.Store(rCtx, off("nativeCtx.jitCtx"), rC)
 	g.storeImm(rCtx, ncRetDone, 3)
+}
+
+// windowLeft is amd64's: the stack's high water raised past the frame of
+// a callee whose window is written and whose frame is not made. It uses rC,
+// rD, r8 and cmpMem's.
+func (g *armGen) windowLeft() {
+	a := g.a
+	kept := a.NewLabel()
+	a.Load(r8, rCtx, scr(sRC))
+	a.LoadS32(rD, r8, offRCNumRegs)
+	a.Load(rC, rCtx, scr(sBase))
+	a.Op(Add, rD, rD, rC, true)
+	a.Load(r8, rCtx, ncRT)
+	g.cmpMem(rD, r8, offRtStackHigh)
+	a.BCond(LE, kept)
+	a.Store(r8, offRtStackHigh, rD)
+	a.Bind(kept)
 }
 
 // jitCopy and jitCopyAt are amd64's: the operand whose address src puts in

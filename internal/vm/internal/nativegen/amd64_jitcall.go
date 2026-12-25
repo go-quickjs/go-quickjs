@@ -211,6 +211,7 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	}
 	g.exits = nil
 	a.Bind(failN)
+	g.windowLeft()
 	g.jitRestore()
 	a.Load(RDI, RDI, off("nativeCtx.jitL"))
 	a.Load(RAX, RDI, abi.OffIn)

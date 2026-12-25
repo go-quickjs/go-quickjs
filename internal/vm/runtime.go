@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 	"weak"
 
 	intl "github.com/go-quickjs/go-intl"
@@ -1580,17 +1581,20 @@ func (r *Runtime) regEnterRefused(base, argc int, err error) error {
 // and does nothing while a script is running -- one closing its own runtime
 // from a Go function it called, which runs on to its next interrupt check
 // and must find its stack and its WeakMaps as they were; its caller calls
-// this again once it has stopped. Every slot past stackHigh is clear
-// already, endTurn having cleared back to where the frames reached -- what
-// writes past the stack's top raises stackHigh past what it writes first --
-// so only those below it are cleared. A script that runs after this, from a function
-// the host kept, finds no room on the stack and throws a RangeError.
+// this again once it has stopped. The stack goes back clear whole: below
+// stackHigh it is cleared, and past it endTurn's clearing leaves nothing,
+// as what writes past the stack's top raises stackHigh past what it writes.
+// Where optimized code may have run, which writes there with no frame made,
+// that is looked at too (clearLeft): the next runtime counts what lies
+// below its own frames' tops for its script's memory, and holds it. A
+// script that runs after this, from a function the host kept, finds no
+// room on the stack and throws a RangeError.
 func (r *Runtime) ReleaseClosed() {
 	if r.frameDepth > 0 || r.hostCalls > 0 {
 		return
 	}
 	r.releaseAllWeakMaps()
-	r.releaseJIT()
+	optimized := r.releaseJIT()
 	if r.stack == nil {
 		return
 	}
@@ -1606,7 +1610,33 @@ func (r *Runtime) ReleaseClosed() {
 	// test package's finished tests, whose cleanups the testing package
 	// keeps, held some 1,600 of them, 9.6 GB.
 	r.regFree, r.regFreeTyped, r.cbFree, r.nativeCtxs = nil, nil, nil, nil
+	if optimized {
+		clearLeft(s)
+	}
 	stackPool(len(s)).Put(&s)
+}
+
+// clearLeft clears whatever s, a closed runtime's stack cleared to its high
+// water, holds past it: nothing where all that wrote there raised the high
+// water first, and nothing goes to another runtime where something did not.
+// It reads the stack a block at a time and writes only the blocks that
+// hold anything: on Linux a page that is only read takes no memory.
+func clearLeft(s []Value) {
+	for len(s) != 0 {
+		n := min(len(s), len(emptySlots))
+		if b := s[:n]; string(valueMemory(b)) != string(valueMemory(emptySlots[:n])) {
+			clear(b)
+		}
+		s = s[n:]
+	}
+}
+
+// emptySlots is a block of clear slots (clearLeft).
+var emptySlots [256]Value
+
+// valueMemory is the memory of v's elements, at least one.
+func valueMemory(v []Value) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), len(v)*int(unsafe.Sizeof(v[0])))
 }
 
 // Stop is stop, for a host function that reports its context cancelled.

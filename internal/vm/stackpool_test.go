@@ -34,21 +34,36 @@ func compileTypedForTest(t testing.TB, src string, typed []string) *bytecode.Fun
 
 // withReleaseCheck is cfg with its runtime's ReleaseClosed failing t
 // where the stack it gives back holds anything: read as the pool takes it
-// (testConfig's released), before a runtime another test makes at the same
-// time may take it and write to it. *seen is set once it has been read.
+// (testConfig's released), cleared to the high water and not yet past it
+// (clearLeft), and before a runtime another test makes at the same time may
+// take it and write to it. *seen is set once it has been read.
 func (cfg Config) withReleaseCheck(t testing.TB, seen *bool) Config {
 	tc := cfg.testing()
 	tc.released = func(stack []Value) {
 		*seen = true
-		for i, v := range stack {
-			if v != (Value{}) {
-				t.Errorf("slot %d of the released stack holds %v", i, v)
-				return
-			}
+		if i := stackPast(stack, 0); i >= 0 {
+			t.Errorf("slot %d of the released stack holds %v", i, stack[i])
 		}
 	}
 	cfg.test = tc
 	return cfg
+}
+
+// stackPast is the first slot of stack from from on that holds anything but
+// the free stack's fill (stackFilled), or -1 for none.
+func stackPast(stack []Value, from int) int {
+	for from < len(stack) {
+		n := min(len(stack)-from, len(emptySlots))
+		if b := stack[from : from+n]; string(valueMemory(b)) != string(valueMemory(emptySlots[:n])) {
+			for i, v := range b {
+				if v != (Value{}) && !stackFilled(v) {
+					return from + i
+				}
+			}
+		}
+		from += n
+	}
+	return -1
 }
 
 // releaseChecked closes r, made withReleaseCheck, and releases it, failing
@@ -59,6 +74,24 @@ func releaseChecked(t testing.TB, r *Runtime, seen *bool) {
 	r.ReleaseClosed()
 	if r.stack != nil || !*seen {
 		t.Fatal("the stack was not released")
+	}
+}
+
+// TestClearLeft pins that a closed runtime's stack is given back clear
+// whatever lies past the high water and wherever: in the first and the last
+// slot of a block, in every block, and past the last whole one.
+func TestClearLeft(t *testing.T) {
+	t.Parallel()
+	n := len(emptySlots)
+	for _, at := range [][]int{nil, {0}, {n - 1}, {n}, {3*n - 1, 3 * n}, {3*n + 6}, {0, n, 2 * n, 3 * n}} {
+		stack := make([]Value, 3*n+7)
+		for _, i := range at {
+			stack[i] = Int(1)
+		}
+		clearLeft(stack)
+		if i := stackPast(stack, 0); i >= 0 {
+			t.Errorf("filled at %v: slot %d still holds %v", at, i, stack[i])
+		}
 	}
 }
 

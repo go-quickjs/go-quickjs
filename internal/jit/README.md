@@ -5881,7 +5881,9 @@ callee's return hands the result back in registers, to where the call's
 frame record says ("The frame record"). A call that gives more arguments
 than its callee's parameters, or than the argument area of a callee that
 keeps them holds (`abi.MaxGoArgs`), writes a window that may reach past
-that frame, and raises the high water past it itself (`windowHighWater`).
+that frame, and raises the high water past it itself (`windowHighWater`),
+as one whose callee turns out to have no call entry does on its way out
+(`windowLeft`).
 The call's state is a static description (`abi.CallState`),
 every register the window does not hold as it is, which Go expands only
 where it needs the caller's frame (`jit.ExpandCall`). Its

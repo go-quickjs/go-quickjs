@@ -3224,10 +3224,14 @@ func jitArmEpoch() {
 	})
 }
 
-func (r *Runtime) releaseJIT() {
+// releaseJIT releases a closed runtime's compiled code, and reports whether
+// it may have run optimized code: whether a function's compile by the
+// optimizing tier was ever given an id (regSelves, which only grows).
+func (r *Runtime) releaseJIT() bool {
 	if r.jit == nil {
-		return
+		return false
 	}
+	optimized := len(r.jit.regSelves) != 0
 	if t := r.test; t != nil && t.releasing != nil {
 		t.releasing(r)
 	}
@@ -3254,6 +3258,7 @@ func (r *Runtime) releaseJIT() {
 		r.jit.arena.ReleaseEmpty()
 		r.jit = nil
 	}
+	return optimized
 }
 
 // jitBudget bounds what the JIT holds (jitState.held): its code and all

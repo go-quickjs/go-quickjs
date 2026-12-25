@@ -356,6 +356,7 @@ const (
 	amd64ColdStoreByFlag
 	amd64ColdPoolShade
 	amd64ColdLinkTo
+	amd64ColdWindowLeft
 	amd64ColdFrameRecord
 	amd64ColdStrictRope
 	amd64ColdPropScan
@@ -454,7 +455,10 @@ const (
 //	LinkTo             site, nil for the callee the generic check found; op
 //	                   the call's GoCallState (linkIn's description); l1
 //	                   goCall's call of Go, l2 the call's continuation;
-//	                   flags != 0 the callee written to the window's register 0
+//	                   flags != 0 the callee written to the window's register
+//	                   0; i0 the slots the call wrote to the window
+//	WindowLeft         i0 the slots the call wrote to the window; l1 where it
+//	                   goes
 //	FrameRecord        r the window, i0 the offset from it of the record's
 //	                   pointer word, flags the register of the caller's window
 //	                   stored there; l1 done
@@ -2436,8 +2440,13 @@ func (c *compiler) runCold(i int) {
 		c.refStore()
 		c.a.Bind(empty)
 		c.a.Jmp(it.l1)
+	case amd64ColdWindowLeft:
+		c.a.Bind(it.l0)
+		c.windowLeftRaise(it.i0)
+		c.a.Jmp(it.l1)
 	case amd64ColdLinkTo:
 		c.a.Bind(it.l0)
+		c.windowLeftRaise(it.i0)
 		c.a.CmpMemImm8(regCtx, abi.OffRegion, 0)
 		c.a.Jcc(amd64.CondE, it.l1)
 		if it.flags != 0 {
@@ -4358,6 +4367,20 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		lkp = &lk
 		c.linkCont(lkp)
 	}
+	// noEntry is where the call goes from its written window for a callee
+	// with no call entry: goCall's, the high water raised past the window
+	// first (windowLeft).
+	noEntry := goCall
+	if win {
+		var left amd64.Label
+		made := false
+		noEntry = func() amd64.Label {
+			if !made {
+				left, made = c.windowLeft(windowSlots(site), goCall()), true
+			}
+			return left
+		}
+	}
 	// Which one the checks found (abi.Context's CallTarget).
 	for i, t := range sites {
 		if genOnly {
@@ -4383,7 +4406,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			if lkp != nil {
 				c.a.Jcc(amd64.CondE, c.linkTo(lkp, t, goCall))
 			} else {
-				c.a.Jcc(amd64.CondE, goCall())
+				c.a.Jcc(amd64.CondE, noEntry())
 			}
 			c.callSetupSite(&cs, t)
 			c.calleeDepth()
@@ -4421,7 +4444,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			// frame: Go's call, its state written (above).
 			c.a.Load(scratchA, c.kvr(), c.hvo(abi.LevelCallTarget))
 			c.a.OpImm(amd64.Cmp, scratchA, int32(genTargets+1), true)
-			c.a.Jcc(amd64.CondE, goCall())
+			c.a.Jcc(amd64.CondE, noEntry())
 		}
 		c.a.Load(callLink, regCtx, abi.OffCallLink)
 		c.a.Load(scratchA, callLink, c.enc.LinkEntry)
@@ -4435,7 +4458,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			if lkp != nil {
 				noEntryLabel = c.linkTo(lkp, nil, goCall)
 			} else {
-				noEntryLabel = goCall()
+				noEntryLabel = noEntry()
 			}
 			c.a.Jcc(amd64.CondE, noEntryLabel)
 			c.callSetupGen(&cs)
@@ -4576,6 +4599,8 @@ func (c *compiler) linkCont(lk *amd64LinkIn) {
 // description in scratchC; else goCall's call of Go. The window's address
 // is in xScratch2 (frameInX), the allocatable registers as at the call of
 // Go, which linkIn goes on to with them where it does not make the call.
+// The VM's stack's high water is raised past the window first
+// (windowLeft's).
 func (c *compiler) linkTo(lk *amd64LinkIn, t *ssa.CallSite, goCall func() amd64.Label) amd64.Label {
 	l := c.a.NewLabel()
 	var fl uint8
@@ -4590,6 +4615,7 @@ func (c *compiler) linkTo(lk *amd64LinkIn, t *ssa.CallSite, goCall func() amd64.
 		l2:    lk.back,
 		op:    uint64(uintptr(unsafe.Pointer(lk.gs))),
 		site:  t,
+		i0:    int32(windowSlots(lk.site)),
 	})
 	return l
 }
@@ -12107,6 +12133,32 @@ func (c *compiler) windowHighWater(n int) {
 	c.a.Op(amd64.Sub, scratchA, scratchB, true)
 	c.a.ShiftImm(amd64.Shr, scratchA, 4, true)
 	c.a.OpImm(amd64.Add, scratchA, int32(n), true)
+	kept := c.a.NewLabel()
+	c.a.Load(scratchB, regCtx, abi.OffStackHigh)
+	c.a.CmpMem(scratchA, scratchB, 0, true)
+	c.a.Jcc(amd64.CondBE, kept)
+	c.a.Store(scratchB, 0, scratchA)
+	c.a.Bind(kept)
+}
+
+// windowLeft is the cold path to to of a native call that wrote n slots of
+// its callee's window past the VM's stack's top and leaves without the
+// callee's call entry, which would have raised the high water past them:
+// raised here, whatever the call of Go or the exit at to does. A turn's end
+// clears up to the high water alone, and what lies past it stays on the
+// stack.
+func (c *compiler) windowLeft(n int, to amd64.Label) amd64.Label {
+	l := c.a.NewLabel()
+	c.addCold(amd64Cold{kind: amd64ColdWindowLeft, l0: l, l1: to, i0: int32(n)})
+	return l
+}
+
+// windowLeftRaise raises the VM's stack's high water n slots past the
+// stack's top. It uses scratchA and scratchB.
+func (c *compiler) windowLeftRaise(n int32) {
+	c.a.Load(scratchA, regCtx, abi.OffStackTop)
+	c.a.Load(scratchA, scratchA, 0)
+	c.a.OpImm(amd64.Add, scratchA, n, true)
 	kept := c.a.NewLabel()
 	c.a.Load(scratchB, regCtx, abi.OffStackHigh)
 	c.a.CmpMem(scratchA, scratchB, 0, true)

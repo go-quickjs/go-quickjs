@@ -462,6 +462,7 @@ func (g *nativeGen) linkFail(tail bool, fail, failN, failEarly Label) {
 	}
 	g.exits = nil
 	a.Bind(failN)
+	g.windowLeft()
 	g.jitRestore()
 	a.Load(RDI, RDI, off("nativeCtx.jitL"))
 	a.Bind(fail)

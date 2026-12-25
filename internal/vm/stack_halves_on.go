@@ -47,27 +47,23 @@ var (
 )
 
 // fillFree fills the free stack past the top, which nothing reads before
-// writing it, and raises the high water over the fill, for the stack's
-// release to clear it.
+// writing it. The high water stays where the frames raised it: what the
+// fill leaves past it, a turn's end leaves there too, ReleaseClosed clears
+// (clearLeft), and the tests that look past the high water for what was
+// written there know (stackFilled).
 func fillFree(r *Runtime) { fillFrom(r, r.stackTop) }
 
 // fillFrom is fillFree for the slots from from on, none of which holds
 // anything.
 func fillFrom(r *Runtime, from int) {
 	end := min(len(r.stack), from+halvesRoom)
-	r.stackHigh = max(r.stackHigh, end)
 	for free := r.stack[from:end]; len(free) != 0; {
 		n := min(len(free), len(halvesRun))
-		if string(valueBytes(free[:n])) != string(valueBytes(halvesRun[:n])) {
+		if string(valueMemory(free[:n])) != string(valueMemory(halvesRun[:n])) {
 			copy(free, halvesRun[:n])
 		}
 		free = free[n:]
 	}
-}
-
-// valueBytes is the memory of v's elements, at least one.
-func valueBytes(v []Value) []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), len(v)*int(unsafe.Sizeof(v[0])))
 }
 
 // checkHalves panics where a slot below the stack's top holds the fill's

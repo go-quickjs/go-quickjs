@@ -160,6 +160,7 @@ func (g *armGen) jitCall(s jitCallSpec, cont, leaf, fail Label) {
 	}
 	g.exits = nil
 	a.Bind(failN)
+	g.windowLeft()
 	g.jitRestore()
 	a.Load(rK, rCtx, off("nativeCtx.jitL"))
 	a.Load(rT, rK, abi.OffIn)

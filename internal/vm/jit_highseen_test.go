@@ -49,10 +49,8 @@ func TestJITCallEntryHighWater(t *testing.T) {
 						t.Fatalf("turn %d: context %d still finds the high water at %d, past %d", turn, k, c.HighSeen, r.stackHigh)
 					}
 				}
-				for i := r.stackTop; i < len(r.stack); i++ {
-					if r.stack[i] != (Value{}) {
-						t.Fatalf("turn %d: slot %d past the stack's top (%d, high water %d) still holds %v", turn, i, r.stackTop, r.stackHigh, r.stack[i])
-					}
+				if i := stackPast(r.stack, r.stackTop); i >= 0 {
+					t.Fatalf("turn %d: slot %d past the stack's top (%d, high water %d) still holds %v", turn, i, r.stackTop, r.stackHigh, r.stack[i])
 				}
 			}
 		})

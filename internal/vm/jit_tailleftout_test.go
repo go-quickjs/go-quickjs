@@ -249,10 +249,8 @@ func TestJITTailCallLeftOutSweptBelow(t *testing.T) {
 				if werr != nil || gerr != nil || gv.String().Go() != wv.String().Go() {
 					t.Fatalf("%+v %s: %v, %v; the interpreter's %v, %v", c, src, gv, gerr, wv, werr)
 				}
-				for i := max(r.stackHigh, r.stackTop); i < len(r.stack); i++ {
-					if r.stack[i] != (Value{}) {
-						t.Fatalf("%+v %s: slot %d past the high water %d holds %v", c, src, i, r.stackHigh, r.stack[i])
-					}
+				if i := stackPast(r.stack, max(r.stackHigh, r.stackTop)); i >= 0 {
+					t.Fatalf("%+v %s: slot %d past the high water %d holds %v", c, src, i, r.stackHigh, r.stack[i])
 				}
 			}
 		}
@@ -305,6 +303,75 @@ func TestJITTailCallLeftOutAtRunLevel(t *testing.T) {
 	}
 	for _, c := range []jitStressConfig{{threshold: true, budget: 3}, {threshold: true, budget: 3, deopt: 7}} {
 		jitAgreesForTestWith(t, c, tailLeftOutRunSetup, rounds...)
+	}
+}
+
+// TestJITWindowLeftIsCleared pins that a native call that writes its
+// callee's window and leaves without the callee's call entry -- the callee
+// has no code of its own -- leaves nothing past the stack's high water: a
+// call in tail position with its inlined frame left out, which exits, and a
+// plain call, each of a callee that keeps its arguments too. The whole stack
+// is looked at after each turn, deep in the stack, where the window lies
+// past all that any other frame of the turn reaches, and as a closed runtime
+// gives it back.
+func TestJITWindowLeftIsCleared(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	params, args := "", ""
+	for i := range 12 {
+		params += ", a" + strconv.Itoa(i)
+		args += ", " + []string{"o", "k"}[i&1]
+	}
+	for _, tc := range []struct {
+		name, call, more string
+		exits            bool // the deep rounds leave native code at the call
+	}{
+		{"left out", "return h(o, k + 1" + args + ")", "", true},
+		{"left out, keeps arguments", "return h(o, k + 1" + args + ")", " + arguments.length", true},
+		{"plain", "const r = h(o, k + 1" + args + "); return r", "", false},
+		{"plain, keeps arguments", "const r = h(o, k + 1" + args + "); return r", " + arguments.length", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var seen bool
+			setup := `
+				"use strict"
+				function h(o, k` + params + `) { let t = k * 3 + 1; if (t > 5000) { t = t * 3 % 1013 + o.y; o.y = t } return { v: t + o.y` + tc.more + ` } }
+				function g(o, k) { ` + tc.call + ` }
+				function f(o, k) { return g(o, k).v }
+				function down(n, o, k) { if (n === 0) { const s = Reflect.apply(f, undefined, [o, k]); return s } const r = down(n - 1, o, k); return r }
+				function deep(n) { const o = { y: 2 }; let r = 0; for (let i = 0; i < 6; i++) r += down(n, o, i); return r }
+			`
+			want := newTestRuntime(t, Config{})
+			r := jitRuntimeForTest(t, Config{JIT: true}.withReleaseCheck(t, &seen))
+			for _, rt := range []*Runtime{want, r} {
+				if _, err := rt.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tailDeepMarkForTest(t, r, "g")
+			before := 0
+			for i, src := range []string{`(() => { const o = { y: 3 }; let r = 0; for (let i = 0; i < 4000; i++) r += f(o, i); return r })()`,
+				"deep(0)", "deep(4)", "deep(8)", "deep(36)", "deep(40)", "deep(44)", "deep(36)"} {
+				if i == 4 {
+					before = int(r.jit.regHostOps[bytecode.RCallWT])
+				}
+				wv, werr := want.Run(compileForTest(t, src))
+				gv, gerr := r.Run(compileForTest(t, src))
+				if werr != nil || gerr != nil || gv.Number() != wv.Number() {
+					t.Fatalf("%s: %v, %v; the interpreter's %v, %v", src, gv, gerr, wv, werr)
+				}
+				if i := stackPast(r.stack, r.stackTop); i >= 0 {
+					t.Fatalf("%s left slot %d of the stack, past its top %d, holding %v", src, i, r.stackTop, r.stack[i])
+				}
+			}
+			if n := int(r.jit.regHostOps[bytecode.RCallWT]) - before; tc.exits && n == 0 {
+				t.Error("the deep rounds did not leave native code at the call in tail position")
+			}
+			releaseChecked(t, r, &seen)
+		})
 	}
 }
 

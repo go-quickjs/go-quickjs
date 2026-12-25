@@ -354,6 +354,7 @@ func (g *armGen) linkFail(tail bool, fail, failN, failEarly Label) {
 	}
 	g.exits = nil
 	a.Bind(failN)
+	g.windowLeft()
 	g.jitRestore()
 	a.Bind(fail)
 	a.Load(Reg(0), rCtx, off("nativeCtx.jitL"))
