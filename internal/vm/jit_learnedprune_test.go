@@ -47,11 +47,12 @@ func learnedPruneSetup(sites int) string {
 }
 
 // learnedPruneState is what r's prunes of learned calls have done, the
-// collector's cycle, and the lengths of a function's learned lists: its
-// native calls, inlined calls and calls settling.
+// collector's cycle, the cycle a function's last prune was of (its
+// jitPruneMark's), and the lengths of its learned lists: its native
+// calls, inlined calls and calls settling.
 type learnedPruneState struct {
 	prunes, steps uint64
-	epoch         uint32
+	epoch, mark   uint32
 	lists         [3]int
 }
 
@@ -62,6 +63,7 @@ func learnedPruneStateOf(r *Runtime, name string) learnedPruneState {
 	cl := r.global.getOwn(r.atoms.intern(name)).value().Object().fn().closure
 	if l := r.jit.regLearned[r.jitRegKeyOf(cl)]; l != nil && l.jitLearned != nil {
 		st.lists = [3]int{len(l.nativeCalls), len(l.inlines), len(l.settling)}
+		st.mark = l.pruned.epoch
 	}
 	s := r.RegNativeStats()
 	st.prunes, st.steps, st.epoch = s.LearnedPrunes, s.LearnedPruneSteps, gcEpoch.Load()
@@ -94,15 +96,34 @@ func learnedPruneRuns(t *testing.T, sites, runs int, at func(run int, r *Runtime
 	jitNativeForTest(t, r, "big")
 }
 
+// learnedPrunesDue reports what is wrong with the prunes from settled to
+// st, the state after a run of a function whose learning is settled, or
+// "": none, or one of a cycle of the collector, which the prune's mark
+// names. Whether a cycle came is told by the mark the engine left, not by
+// the collector's count, which a cycle may tick after a run's last ask
+// and before the state is read: its prune comes at the next run's first.
+func learnedPrunesDue(settled, st learnedPruneState) string {
+	n := st.prunes - settled.prunes
+	switch {
+	case n == 0 && st.steps == settled.steps:
+		return ""
+	case n == 1 && st.mark != settled.mark:
+		return ""
+	}
+	return fmt.Sprintf("%d prunes of %d entries, the last of the cycle the one before it was of (%d), nothing learned",
+		n, st.steps-settled.steps, st.mark)
+}
+
 // A function's learned calls are pruned of targets gone once the
 // collector has run or what it learned has changed, not at each call
 // that asks: with the collector held, the runs after the code has
-// settled learn nothing and prune nothing, however many, and the
-// function keeps an entry for each of its sites, in each list it learned
-// it in. A call's ask had pruned the lists at each, each entry walking
-// them again for what superseded it (jitLearnedLive): prettier's steady
-// runs spent a third of their time there; this program's had pruned a
-// hundred times a run.
+// settled learn nothing and prune nothing, however many, but for one
+// prune of a cycle the hold let by (a test before it started, its
+// finalizer late), and the function keeps an entry for each of its
+// sites, in each list it learned it in. A call's ask had pruned the
+// lists at each, each entry walking them again for what superseded it
+// (jitLearnedLive): prettier's steady runs spent a third of their time
+// there; this program's had pruned a hundred times a run.
 func TestJITLearnedCallsPrunedOncePerChange(t *testing.T) {
 	// Serial: holds the collector, whose cycles are what a prune waits for.
 	if !jitSSABackend {
@@ -122,18 +143,56 @@ func TestJITLearnedCallsPrunedOncePerChange(t *testing.T) {
 		if st.lists != lists {
 			t.Fatalf("run %d: learned lists %v, want %v", i, st.lists, lists)
 		}
-		switch {
-		case i == 9:
-			settled = st
-		case st.epoch != settled.epoch:
-			// A cycle the hold let by (a test before it started, its
-			// finalizer late): a prune is due.
-			settled = st
-		case st.prunes != settled.prunes || st.steps != settled.steps:
-			t.Fatalf("run %d: %d prunes of %d entries since the 10th run, of no cycle and nothing learned",
-				i, st.prunes-settled.prunes, st.steps-settled.steps)
+		if i > 9 {
+			if why := learnedPrunesDue(settled, st); why != "" {
+				t.Fatalf("run %d: %s", i, why)
+			}
 		}
+		settled = st
 	})
+}
+
+// learnedPrunesDue allows a prune where a cycle comes between a run's
+// last ask and the read of its state, the prune made at the next run, and
+// no other: a list made anew at the same length, with no cycle, is still
+// a prune not due.
+func TestJITLearnedPrunesDueOfTheirCycle(t *testing.T) {
+	// Serial: holds the collector and runs a cycle of it (nativeSettled).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	holdCollector(t)
+	var settled learnedPruneState
+	var why [3]string
+	var after uint64 // the prunes of run 11, the cycle's count read already
+	learnedPruneRuns(t, 40, 16, func(i int, r *Runtime) {
+		switch i {
+		case 10:
+			nativeSettled()
+		case 13:
+			cl := r.global.getOwn(r.atoms.intern("big")).value().Object().fn().closure
+			l := r.jit.regLearned[r.jitRegKeyOf(cl)]
+			l.nativeCalls = slices.Clone(l.nativeCalls)
+		}
+		st := learnedPruneStateOf(r, "big")
+		switch i {
+		case 11, 12, 14:
+			why[min(i-11, 2)] = learnedPrunesDue(settled, st)
+		}
+		if i == 11 && st.epoch == settled.epoch {
+			after = st.prunes - settled.prunes
+		}
+		settled = st
+	})
+	if after != 1 {
+		t.Fatalf("%d prunes at the run after the cycle, its count read before: want 1, the case this tests", after)
+	}
+	if why[0] != "" || why[1] != "" {
+		t.Errorf("the prune of a cycle that came after a run's last ask is not allowed: %q, %q", why[0], why[1])
+	}
+	if why[2] == "" {
+		t.Error("a prune of a list made anew, with no cycle, is allowed")
+	}
 }
 
 // The detector: the same program run many times in one process, the
