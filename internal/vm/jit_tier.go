@@ -1835,12 +1835,14 @@ func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, name
 // runs while it builds, which asks an inlined callee's sites at each of
 // its calls and at each of its asks of a call (ssa's plan, inlineSiteAt).
 // Asked again at each, the scans of its code had been a ninth of a
-// register build's time.
+// register build's time. A parked callee is brought back before its caches
+// are read (jitCalleeLearned).
 func (r *Runtime) jitRegSeenInlined(k *jitFeedback, cl *closure) {
 	if slices.Contains(k.regSeen, cl) {
 		return
 	}
 	k.regSeen = append(k.regSeen, cl)
+	r.jitCalleeLearned(cl)
 	r.jitRegSeenFeedback(cl, cl.reg)
 }
 

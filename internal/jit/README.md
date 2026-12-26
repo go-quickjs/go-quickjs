@@ -8680,7 +8680,12 @@ into the structures the entry owns alone (`jitParkInto`) and no other --
 but for the package's own static objects, the caches' sentinels and
 `absentHolder` (`jitParkStatic`), which are the binary's data rather than
 the heap's, which a weak pointer cannot be made to, and never die: their
-slots keep them. The walk goes by plans (`jitParkPlan`), one a type, made
+slots keep them. What a function learned is its own to clear: a record it
+takes from a site's cache, which goes on being read, is copied whole, its
+lists arrays in it (`jitDeepRead`, `jitDeepAdd`), and the package's tests
+look after a parking that no slot it cleared lies in memory a cache,
+another function's state or cached code reaches (`jitParkedCheck`). The
+walk goes by plans (`jitParkPlan`), one a type, made
 once for the process at its first parking from the types' fields, each
 the offsets of what a value of the type holds, walks into or empties, so
 that a parking reads no type's description; and a parking makes each
@@ -8713,7 +8718,8 @@ parking waits for the background's. The first use after -- Go's call of
 the function (`jitRegEnter`, `jitRegHot`), a native caller's call of it,
 which leaves for Go (`jitRegLetGoOf`), a compile asked for it
 (`jitRegForAs`), a caller's compile that reads what it learned
-(`jitRegCalleeOf`) -- unparks it: every weak pointer's `Value`, nil from
+(`jitCalleeLearned`, which every callee's feedback is made through,
+`jitCalleeFeedback`) -- unparks it: every weak pointer's `Value`, nil from
 before its object's memory can be reused, is read once, the pools' with
 the entry's, into a list that holds what they point to until the last slot
 is written (`jitParked`'s `take` and `put`); all alive, the slots

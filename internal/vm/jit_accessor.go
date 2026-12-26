@@ -359,8 +359,13 @@ func jitAccessorLive(a *jitAccessorCase, write bool) bool {
 			a.shape.keys[a.idx].flags&(propAccessor|propDeleted|propUninit) == propAccessor &&
 			a.fn != nil
 	}
+	if a.shape == nil {
+		return false
+	}
 	for i, p := range a.up {
-		if p.shape != a.shapes[i] {
+		// One that lost a prototype is no case, as of a deep read
+		// (deepCase).
+		if p == nil || p.shape == nil || p.shape != a.shapes[i] {
 			return false
 		}
 	}

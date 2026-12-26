@@ -505,7 +505,7 @@ func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
 			cache(&p.cases[j])
 		}
 		for j := range p.reads {
-			note(p.reads[j].up...)
+			note(p.reads[j].up[:p.reads[j].n]...)
 		}
 		for j := range p.adds {
 			note(p.adds[j].up[:p.adds[j].n]...)

@@ -1119,14 +1119,7 @@ func (r *Runtime) jitRegCalleeOf(k *jitFeedback, cl *closure, p *ir.Program) *ji
 			return c
 		}
 	}
-	s, key := r.jitState(), r.jitRegKeyOf(cl)
-	if e := s.regParked[key]; e != nil {
-		// A callee whose code was parked as the runtime returned to its
-		// host: back with what it learned, which its parked state holds,
-		// before the caller is compiled from it (jitRegUnpark).
-		s.jitRegUnpark(e)
-	}
-	fb := jitFeedback{r: r, fn: cl.fn, cl: cl, e: s.regLearnedOf(key), root: k}
+	fb := r.jitCalleeFeedback(k, cl)
 	var c *jitRegFeedback
 	if sc := k.scratch; sc != nil {
 		pair := sc.newCalleePair()
@@ -1138,6 +1131,27 @@ func (r *Runtime) jitRegCalleeOf(k *jitFeedback, cl *closure, p *ir.Program) *ji
 	}
 	k.regCallees = append(k.regCallees, c)
 	return c
+}
+
+// jitCalleeLearned is what the code of cl, a callee a compile asks to
+// inline, learned (regLearnedOf), asked by whatever reads it for a compile
+// of its caller. A callee whose code was parked as the runtime returned to
+// its host is brought back first (jitRegUnpark): what it learned is in its
+// parked state, whose objects it may hold no longer, and until then its
+// function has only the copy that names none (regForgotten).
+func (r *Runtime) jitCalleeLearned(cl *closure) *jitEntry {
+	s, key := r.jitState(), r.jitRegKeyOf(cl)
+	if e := s.regParked[key]; e != nil {
+		s.jitRegUnpark(e)
+	}
+	return s.regLearnedOf(key)
+}
+
+// jitCalleeFeedback is the feedback of cl's code for the compile whose
+// root's is k, which inlines it: every callee's is made here, so that none
+// is asked while its code is parked (jitCalleeLearned).
+func (r *Runtime) jitCalleeFeedback(k *jitFeedback, cl *closure) jitFeedback {
+	return jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitCalleeLearned(cl), root: k}
 }
 
 // inline is Inline's answer, found, of the live state (jitInlineOf).
@@ -2368,7 +2382,7 @@ func (r *Runtime) jitMegaGetter(cl *closure) bool {
 	if c == nil {
 		return false
 	}
-	return r.jitMegaGetterIn(cl, c, r.jitState().regLearnedOf(r.jitRegKeyOf(cl)))
+	return r.jitMegaGetterIn(cl, c, r.jitCalleeLearned(cl))
 }
 
 // jitMegaGetterIn is jitMegaGetter's answer of cl, whose register code is

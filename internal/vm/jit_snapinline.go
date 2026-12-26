@@ -135,7 +135,7 @@ func (l jitInlineLive) calleeOf(cl *closure, p *ir.Program, fwd *jitForwardFrame
 	if fwd == nil {
 		return r.jitRegCalleeOf(k, cl, p)
 	}
-	fb := jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl)), root: k}
+	fb := r.jitCalleeFeedback(k, cl)
 	if sc := k.scratch; sc != nil {
 		pair := sc.newCalleePair()
 		pair.fb = fb
@@ -149,7 +149,7 @@ func (l jitInlineLive) calleeOf(cl *closure, p *ir.Program, fwd *jitForwardFrame
 
 func (l jitInlineLive) madeOf(cl *closure, rc *bytecode.RegCode, p *ir.Program) ssa.Feedback {
 	r, k := l.f.fb.r, l.f.fb.keep()
-	fb := jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitState().regLearnedOf(r.jitRegKeyOf(cl)), root: k}
+	fb := r.jitCalleeFeedback(k, cl)
 	if sc := k.scratch; sc != nil {
 		pair := sc.newCalleePair()
 		pair.fb = fb

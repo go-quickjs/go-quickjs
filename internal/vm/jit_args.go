@@ -201,7 +201,7 @@ func (f *jitRegFeedback) forwardInline(pc int) (ssa.InlineSite, bool) {
 	r.jitRegSeenInlined(fb.keep(), tc)
 	k := fb.keep()
 	sc := k.scratch
-	cfb := jitFeedback{r: r, fn: tc.fn, cl: tc, e: r.jitState().regLearnedOf(r.jitRegKeyOf(tc)), root: k}
+	cfb := r.jitCalleeFeedback(k, tc)
 	var callee *jitRegFeedback
 	if sc != nil {
 		pair := sc.newCalleePair()

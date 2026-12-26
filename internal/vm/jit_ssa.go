@@ -1400,13 +1400,33 @@ func (c *propCache) jitPrimWriteSeen() bool {
 
 // jitDeepRead is a read of a plain data property an object of shape found
 // on a prototype further up than a cache holds (jitDeepReadOf): at idx in
-// the table of the last of up, the prototypes from the object's on, each
-// of the shape in shapes when it was found, which the code checks.
+// the table of the last of up[:n], the prototypes from the object's on,
+// each of the shape at its index in shapes when it was found, which the
+// code checks. Arrays, as jitDeepAdd's are, so that a copy of a read is
+// all its own: a function's learned state takes what its sites' caches
+// hold, and a parking clears what the state holds (jitParked), which the
+// caches go on being read for.
 type jitDeepRead struct {
+	_      [0]func()
 	shape  *shape
+	up     [jitAddDepth]*Object
+	shapes [jitAddDepth]*shape
 	idx    int32
-	up     []*Object
-	shapes []*shape
+	n      uint8
+}
+
+// whole reports whether d names all it was found by: its object's shape,
+// each prototype and each prototype's shape.
+func (d *jitDeepRead) whole() bool {
+	if d.shape == nil || d.n == 0 {
+		return false
+	}
+	for i := range d.up[:d.n] {
+		if d.up[i] == nil || d.shapes[i] == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // jitDeepReadOf is the read of key from o, if o's prototype chain answers
@@ -1438,15 +1458,9 @@ func (r *Runtime) jitDeepReadOf(o *Object, key Atom) (jitDeepRead, bool) {
 			if _, ok := r.jitChainLayout(o, o.shape); !ok {
 				return jitDeepRead{}, false
 			}
-			d := jitDeepRead{
-				shape:  rememberObj(o),
-				idx:    int32(i),
-				up:     make([]*Object, n),
-				shapes: make([]*shape, n),
-			}
-			copy(d.up, up[:n])
-			for j := range n {
-				d.shapes[j] = remember(shapes[j])
+			d := jitDeepRead{shape: rememberObj(o), up: up, shapes: shapes, idx: int32(i), n: uint8(n)}
+			for _, s := range shapes[:n] {
+				remember(s)
 			}
 			return d, true
 		}
@@ -2403,12 +2417,16 @@ func (fb *jitFeedback) instanceOfLayouts(c *propCache, p *jitPolySite) (ssa.Inst
 		add(ssa.PropertyCase{Shape: site.Shape, Index: site.Index, Holders: site.Holders}, last, e.idx)
 	}
 	deep := func(d *jitDeepRead) {
-		for i, up := range d.up {
+		c, ok := fb.deepCase(d)
+		if !ok {
+			return
+		}
+		for i, up := range d.up[:d.n] {
 			if up.shape != d.shapes[i] {
 				return
 			}
 		}
-		add(fb.deepCase(d), d.up[len(d.up)-1], d.idx)
+		add(c, d.up[d.n-1], d.idx)
 	}
 	entry(c)
 	if c.poly != nil {
@@ -6858,26 +6876,36 @@ func (fb *jitFeedback) cases(p *jitPolySite, first uintptr) []ssa.PropertyCase {
 	}
 	for i := range p.reads {
 		if d := &p.reads[i]; uintptr(unsafe.Pointer(d.shape)) != first {
-			cases = append(cases, fb.deepCase(d))
+			if k, ok := fb.deepCase(d); ok {
+				cases = append(cases, k)
+			}
 		}
 	}
 	return cases
 }
 
 // deepCase is a read's case past what a cache holds (jitDeepRead), whose
-// shapes and prototypes the code keeps.
-func (fb *jitFeedback) deepCase(d *jitDeepRead) ssa.PropertyCase {
+// shapes and prototypes the code keeps, or false for a read that does not
+// name all of them (whole): a case without holders is one of a property
+// the object has itself, so a read that lost its prototypes is no case.
+// None does while what a parking clears is the parked state's own;
+// jitDeepReadsRefused counts them, which the package's tests hold at none.
+func (fb *jitFeedback) deepCase(d *jitDeepRead) (ssa.PropertyCase, bool) {
+	if !d.whole() {
+		jitDeepReadsRefused.Add(1)
+		return ssa.PropertyCase{}, false
+	}
 	k := ssa.PropertyCase{Shape: uintptr(unsafe.Pointer(d.shape)), Index: d.idx}
 	keep := fb.keep()
 	keep.shapes = append(keep.shapes, d.shape)
-	if len(d.up) > len(k.Holders) {
+	if n := int(d.n) - len(k.Holders); n > 0 {
 		if sc := keep.scratch; sc != nil {
-			k.More = sc.allocHolders(len(d.up) - len(k.Holders))
+			k.More = sc.allocHolders(n)
 		} else {
-			k.More = make([]ssa.Holder, 0, len(d.up)-len(k.Holders))
+			k.More = make([]ssa.Holder, 0, n)
 		}
 	}
-	for i, up := range d.up {
+	for i, up := range d.up[:d.n] {
 		h := ssa.Holder{Object: uintptr(unsafe.Pointer(up)), Shape: uintptr(unsafe.Pointer(d.shapes[i]))}
 		keep.shapes, keep.holders = append(keep.shapes, d.shapes[i]), append(keep.holders, up)
 		if i < len(k.Holders) {
@@ -6886,8 +6914,11 @@ func (fb *jitFeedback) deepCase(d *jitDeepRead) ssa.PropertyCase {
 			k.More = append(k.More, h)
 		}
 	}
-	return k
+	return k, true
 }
+
+// jitDeepReadsRefused counts the reads deepCase refused, on any goroutine.
+var jitDeepReadsRefused atomic.Int64
 
 // deepCasesOf is the cases of the read whose learned site is p (nil for
 // none), its cache c (nil for none), whose property is past the two
@@ -6903,7 +6934,9 @@ func (fb *jitFeedback) deepCasesOf(x *jitPropCtx, p *jitPolySite, c *propCache) 
 		for i := range reads {
 			d := &reads[i]
 			if len(cases) < jitPropertyCases && !slices.ContainsFunc(cases, func(k ssa.PropertyCase) bool { return k.Shape == uintptr(unsafe.Pointer(d.shape)) }) {
-				cases = append(cases, fb.deepCase(d))
+				if k, ok := fb.deepCase(d); ok {
+					cases = append(cases, k)
+				}
 			}
 		}
 	}

@@ -794,6 +794,9 @@ func (s *jitState) jitRegParkSome(n int) {
 	for _, c := range cands {
 		s.regParkEntry(c.key, c.e, tick, weaks, inUse)
 	}
+	if jitParkedCheck != nil {
+		jitParkedCheck(s)
+	}
 	if len(cands) == 0 {
 		// A look that parked nothing costs what it did besides what the
 		// last parking cost, and the running since that parking goes on
@@ -805,6 +808,18 @@ func (s *jitState) jitRegParkSome(n int) {
 	s.parkedLast = len(cands)
 	s.parkRun = s.parkClock()
 }
+
+// jitParkedCheck, which the package's tests set, is asked after each parking
+// that no slot it cleared is another's: a parking clears what the parked
+// entries own, which nothing that goes on being read holds.
+var jitParkedCheck func(s *jitState)
+
+// jitGatheredCheck, which the package's tests set, is asked at each callee
+// a compile's walk makes the feedback of (gatherNode) that its code is not
+// parked: found so by prepareNode, it stays so to the walk's end, as no
+// parking runs while a compile's feedback is asked (jitRegParkSome, by
+// regBuilds).
+var jitGatheredCheck func(s *jitState, key jitKey)
 
 // jitParkCand is an entry a parking may park, with the epoch the cache
 // last saw it used at (regUsedAt), and its function's state's serial

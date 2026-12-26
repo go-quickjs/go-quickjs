@@ -948,6 +948,9 @@ func (s *jitSnapshot) gatherNode(r *Runtime, n *jitWalkNode, depth int) *jitSnap
 		f  jitRegFeedback
 		fb jitFeedback
 	}{}
+	if jitGatheredCheck != nil {
+		jitGatheredCheck(r.jit, n.key)
+	}
 	x.fb = jitFeedback{r: r, fn: cl.fn, cl: cl, e: n.e, root: k}
 	x.f = jitRegFeedback{fb: &x.fb, rc: n.rc}
 	f, cs := &x.f, &x.s

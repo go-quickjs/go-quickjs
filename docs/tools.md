@@ -811,8 +811,9 @@ JIT's largest tests in every mode (above). `QJS_TEST_VIEWCHECKS=1`,
 `QJS_TEST_BROKENCHECKS=1` and `QJS_TEST_WORDCHECKS=1` have internal/vm's
 tests check the walk against the contexts and, at each turn's end, that
 nothing lies on the stack past the high water, code against what it depends
-on after each call, and the cached codes' entry words at every look: CI's JIT
-stress jobs set the first two, on Linux all three.
+on after each call, and the cached codes' entry words at every look and
+what every parking cleared, not one parking in 16 past the first ones: CI's
+JIT stress jobs set the first two, on Linux all three.
 `QUICKJS_OPERATOR_SWEEP=1` has `TestJITOperatorSweep` run every operator
 in every place, warmed with every kind of value, where it otherwise takes
 one form in four of each place, warmed with one kind: some minutes of all
