@@ -158,8 +158,9 @@ type jitFields struct {
 	jitNumbers *abi.ObjectPool
 	// jitTest is what a test made the runtime's JIT with (testConfig's
 	// jit), which the test may change while the runtime lives: zero but in
-	// a test's runtime. Last, past every field native code reads, so that
-	// a switch added to it moves none of their offsets.
+	// a test's runtime. It is past what the native handlers read; the
+	// RegExp routines read two of its fields and Runtime.ctxDone after it,
+	// so that a switch added here changes the generated routines.
 	jitTest jitTestConfig
 }
 
