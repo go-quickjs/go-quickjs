@@ -119,3 +119,18 @@ func TestJITLearnedCallsGuard(t *testing.T) {
 		}
 	}
 }
+
+// TestJITGoCallsFunction holds which calls of Go jitRegGoLearned looks at
+// though no compile is asked for: those a call's instruction makes, of any
+// form, a function's among their operands.
+func TestJITGoCallsFunction(t *testing.T) {
+	t.Parallel()
+	for kind := range uint64(abi.GoCallOperate + 1) {
+		want := kind == 0 || kind == abi.GoCallMethod || kind == abi.GoCallWhole
+		for _, more := range []uint64{0, abi.GoOpWindow, 3 << abi.GoOpArgcShift} {
+			if got := jitGoCallsFunction(kind<<abi.GoOpKindShift | more); got != want {
+				t.Errorf("kind %d, %#x: %v, want %v", kind, more, got, want)
+			}
+		}
+	}
+}

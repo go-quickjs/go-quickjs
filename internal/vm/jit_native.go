@@ -4832,6 +4832,9 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 	op := w.Op()
 	argc := int(w.X())
 	kind := ctx.GoOp >> abi.GoOpKindShift & 0xff
+	if kind == abi.GoCallGet || kind == abi.GoCallSet {
+		goto made // a property's, which none of those up to it takes
+	}
 	if op == bytecode.RIterNext && (kind == abi.GoCallStepResult || kind == abi.GoCallMethod) {
 		// A loop's step that calls its iterator's next natively
 		// (regStepSites): the call of Go of its answer, or of the next.
@@ -4883,6 +4886,7 @@ func (r *Runtime) jitRegGoCallMadeOf(ctx *abi.Context, idx int, run *jitRegRun, 
 		*jitGoKept(ctx) = Str(r.typeofString(jitGoArg(ctx, 0)))
 		return true
 	}
+made:
 	switch {
 	case op == bytecode.RCallW && kind == 0, op == bytecode.RCallMW && kind == abi.GoCallMethod, op == bytecode.RNewW && kind == abi.GoCallNew:
 	case op == bytecode.RCallWT && kind == 0, op == bytecode.RCallMWT && kind == abi.GoCallMethod:
@@ -7429,7 +7433,26 @@ func (r *Runtime) jitRegGoCallee(ctx *abi.Context) Value {
 // feedback changes (tiering-manager.cc's NotifyICChanged), judging its code
 // by what it learned once compiled for it. From a refusal, an abandoned
 // compile or an invalidation on, the calls count again.
+//
+// Asked at every call of Go of an optimized frame's, it answers here for
+// most of them: with no compile asked for, only a call of a function may
+// be one the code makes natively but for the function's template.
 func (r *Runtime) jitRegGoLearned(e *jitRegEntry, c *regCode, ctx *abi.Context, rpc int) bool {
+	if l := e.life; l == nil || !l.reopt && !jitGoCallsFunction(ctx.GoOp) {
+		return false
+	}
+	return r.jitRegGoLearnedAt(e, c, ctx, rpc)
+}
+
+// jitGoCallsFunction reports whether op, the word of a call of Go, may be
+// that of a call of the function among its operands.
+func jitGoCallsFunction(op uint64) bool {
+	kind := op >> abi.GoOpKindShift & 0xff
+	return kind <= abi.GoCallMethod || kind == abi.GoCallWhole
+}
+
+// jitRegGoLearnedAt is jitRegGoLearned past what the call's word answers.
+func (r *Runtime) jitRegGoLearnedAt(e *jitRegEntry, c *regCode, ctx *abi.Context, rpc int) bool {
 	l := e.life
 	if l == nil || e.invalid || e.code == nil || c == nil || uint(rpc) >= uint(len(c.rc.Code)) {
 		return false
@@ -7437,7 +7460,9 @@ func (r *Runtime) jitRegGoLearned(e *jitRegEntry, c *regCode, ctx *abi.Context, 
 	switch regAt(c.code, rpc).Op() {
 	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
 		// Or one the code makes natively but for its function's template,
-		// which has no register code yet: once a template.
+		// which has no register code yet: once a template. Their kinds of
+		// call are jitGoCallsFunction's: another instruction's here is
+		// one more there.
 		if fn := r.jitRegGoCallee(ctx); fn.IsObject() && jitCodeWanting(e, fn.Object()) {
 			return true
 		}
