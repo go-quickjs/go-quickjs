@@ -23,11 +23,13 @@ TestJITArrowThisAllocate 52 own
 TestJITCallsKeepOperands 49 own
 TestJITCallStateLiveInSets 43
 TestJITLazyAnswersOfCalls 43
+TestJITKeepCellsPerValue 42 big
 TestEdgeClockFallsByEdgesRun 39
 TestJITAnswerUnderAView 33 own
 TestJITBreakingFirstCalls 32
 TestJITConversionsBreakCode 32
 TestRegNativeGenerated 31 source
+TestRegNativePlainSameWithJIT 31 source
 TestJITShownFrameClosures 30 own
 TestJITMixedConstructors 29
 TestJITPushKeepsElementsRead 29 own
@@ -50,6 +52,7 @@ TestJITFrameRoomAtLoopStart 19 own
 TestBridgeStackClosureHeld 18
 TestAsmJITInlinedExits 17
 TestJITSuperRetry 17 own
+TestRegNativeLinked 17
 TestJITRehomeAtPolls 16 own
 TestTypedArrayFromEndlessIterable 16 big
 TestJITCallStatesPastRecords 15 own
@@ -65,6 +68,7 @@ TestJITGenLevelReadsGeneratorLevelsAlone 14
 TestJITIdleBurstsCompile 14 own
 TestJITInlinedCalleesFunction 14
 TestJITPrototypeElementUnderNumberLoop 14
+TestJITKeepCellsRecursionDepth 14 big
 TestJITCallThroughAndDirect 13
 TestJITDeepTailLeafViaGeneric 13
 TestJITNumberElemsTurnUnderLoop 13
@@ -143,7 +147,6 @@ TestJITExpandedFrameKinds 4
 TestJITFramesLeave 4 own
 TestJITGeneratorsAmongLevels 4
 TestJITKeepCellsLetGo 4 own
-TestJITKeepCellsPerValue 4
 TestJITLearningOracle 4
 TestJITLiteralHoldsWhatItReplaces 4 own
 TestJITRegArgumentsInlined 4 own
