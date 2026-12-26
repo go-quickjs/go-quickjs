@@ -7614,7 +7614,18 @@ nor one of code to be compiled again, nor one whose operation threw, which the c
 called natively leaves native code for just the same. A call in tail
 position that Go gave the frame to its callee for (`errRegRestart`), or
 gave it up for (`errTailCall`), as it does deep in the stack, is no
-throw: it counts.
+throw: it counts where the function's own code, called natively, makes
+the call (`jitRegTailTaken`). That code makes none where it does not give
+up its own frame (`ir.Program`'s `GivesFrame`), as of a function that
+reads `arguments`. Where it does, it jumps to each function it was
+compiled to call, and to any other through its link, but for those whose
+link forbids it (`abi.LinkNoTail`, which the emitters test and the VM
+asks) -- an arrow, a function a generic call does not make -- and those
+with no link, a built-in or a bound function.
+An exit at a call of one of those counts nothing, nor one at a call of
+more functions than the code knows (`jitCallTargets`) of which one known
+is such. The code that inlines the function makes a generic call there,
+the inlined frame left out, which calls an arrow too once it has code.
 Past `jitInlineExits` such exits the compile again is due at once
 (`jitRegInlineDue`, the entry's `reoptNow`), not after the learned
 budget, since there is no feedback to settle: the code leaves native code

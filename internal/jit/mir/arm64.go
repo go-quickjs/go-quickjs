@@ -12994,9 +12994,8 @@ func (c *a64Compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int
 	c.a.Cbz(a64C, stub, true)
 	c.a.Load(a64A, a64C, c.enc.LinkBody)
 	c.a.Cbz(a64A, stub, true)
-	const forbid = abi.LinkNotGeneric | abi.LinkArrow
 	c.a.Load(a64A, a64C, c.enc.LinkFlags)
-	c.movImm(a64D, forbid)
+	c.movImm(a64D, abi.LinkNoTail)
 	c.a.Tst(a64A, a64D, true)
 	c.a.BCond(arm64.NE, stub)
 	c.movImm(a64D, abi.LinkCoerce)

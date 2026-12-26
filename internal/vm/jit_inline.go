@@ -9,6 +9,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 )
 
 // Register callees inlined (jitRegFeedback's Inline, ssa's InlineSite's
@@ -44,9 +45,11 @@ type jitRegInlineLevel struct {
 	// slot's. Nil where that is no function of the closure cl.
 	callee, known *Object
 	// threw marks the innermost level whose operation Go made at its host
-	// exit threw (jitRegInlineLeft; a call in tail position that gave up its
-	// frame, or gave it to its callee, did not), callMiss the one whose call
-	// met a function the code's checks of it do not have.
+	// exit threw, which its function's own code would leave for just the
+	// same (jitRegInlineLeft) -- as it would at a call in tail position that
+	// gave its frame up, or to its callee, where that code does not make the
+	// call (jitRegTailTaken) -- callMiss the one whose call met a function
+	// the code's checks of it do not have.
 	threw, callMiss bool
 }
 
@@ -560,6 +563,8 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 				x.callMiss = miss
 			}
 		}
+		// Asked before Go makes the call, whose callee may take the window.
+		tailTaken := jitRegTailCallAt(c, pc) && r.jitRegTailTaken(x, l)
 		next, ran, err := r.regWhole(f, c, x.wb, pc)
 		if !ran {
 			break
@@ -602,8 +607,9 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		learned = !before && l.polyReopt || len(l.failed) != failed || seen.elem || str || called || widened
 		if err != nil {
 			// A call in tail position that gave its frame to its callee, or
-			// gave it up, is no throw: it counts as any other exit does.
-			x.threw = err != errRegRestart && err != errTailCall
+			// gave it up, is no throw: it counts as any other exit does,
+			// where the function's own code, called natively, makes the call.
+			x.threw = !tailTaken || err != errRegRestart && err != errTailCall
 			return Undefined, err, learned
 		}
 		if r.stopped != nil {
@@ -627,6 +633,62 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 	}
 	v, err = r.runRegFor(f, c, pc)
 	return v, err, learned
+}
+
+// jitRegTailTaken reports whether the code of x's function itself, called
+// natively, makes the call in tail position at x's exit, deep in the stack:
+// l is what the function learned. An exit that code would make too is not
+// the inlining's cost.
+//
+// The code makes no such call where it does not give up its own frame
+// (jitcompile.GivesFrame), as of a function that reads arguments: called
+// natively from then on, one inlined at a call run deep for a while left
+// native code there all the same, and its calls where the stack is shallow
+// took five times the instructions.
+//
+// Where it does, it jumps to a function it was compiled to call (mir's
+// windowTailJump), and to any other through its link
+// (genericWindowTailJump), unless the link's flags forbid it
+// (abi.LinkNoTail): a call of several arrows, whose inlined code calls each
+// natively once it has code, was made natively and left at most of them
+// from then on. So too where the call has met more functions than its code
+// calls by their sites (jitCallTargets) and one of those known is of such
+// flags: the next may be another such, whichever this exit's is.
+func (r *Runtime) jitRegTailTaken(x *jitRegInlineLevel, l *jitEntry) bool {
+	if !jitcompile.GivesFrame(x.cl.fn) {
+		return false
+	}
+	w := regAt(x.cl.reg.code, x.pc)
+	at := x.wb + int(w.A())
+	if at+1 >= len(r.stack) || !r.stack[at].IsObject() {
+		return false
+	}
+	o := r.stack[at].Object()
+	fd := o.fn()
+	if fd == nil || fd.closure == nil || fd.closure.reg == nil || !r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X())) {
+		return false
+	}
+	n, known, forbids := 0, false, false
+	for i := range l.nativeCalls {
+		y := &l.nativeCalls[i]
+		if int(y.pc) != x.pc || y.forEach || y.via || !y.learned() {
+			continue
+		}
+		n++
+		known = known || y.obj.is(o) || y.byCode && y.sameCode(fd.closure)
+		if cl := y.closure(); cl != nil && cl.reg != nil && r.jitRegLinkFlags(cl, cl.reg)&abi.LinkNoTail != 0 {
+			forbids = true
+		}
+	}
+	if n < jitCallTargets && jitCallFeedOf(x.cl, int(w.C())).flags&jitFeedMega == 0 {
+		if known {
+			return true
+		}
+	} else if forbids {
+		return false
+	}
+	flags := r.jitRegLinkFlags(fd.closure, fd.closure.reg)
+	return flags&abi.LinkNoTail == 0 && (flags&abi.LinkCoerce == 0 || w.Op().MethodCall() && r.stack[at+1].IsObject())
 }
 
 // calleeCtxOf is the context the callee of the native call the code in

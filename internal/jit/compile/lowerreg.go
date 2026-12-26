@@ -1097,9 +1097,8 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 		UpvalueBase: rc.NumRegs, Upvalues: len(fn.Upvalues),
 		ArrowThis:        fn.Kind == bytecode.KindArrow && fn.UsesThis,
 		ClassConstructor: fn.Kind == bytecode.KindConstructor,
-		TailOwn: fn.Strict && (fn.Kind == bytecode.KindNormal || fn.Kind == bytecode.KindMethod || fn.Kind == bytecode.KindArrow ||
-			fn.Kind == bytecode.KindGetter || fn.Kind == bytecode.KindSetter),
-		This: derived, DerivedConstructor: derived,
+		TailOwn:          tailOwn(fn),
+		This:             derived, DerivedConstructor: derived,
 	}
 	for i := range p.Maps {
 		p.Maps[i] = ir.StateMap{PC: l.origin[i]}
@@ -1160,7 +1159,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	selectNumericProperties(p, true)
 	stringConcats(p, regHints(rc, p, m.hints, true))
 	markBools(p)
-	p.FrameArgs = fn.HasRest || fn.UsesArguments || fn.MappedArguments || fn.SuperForwards
+	p.FrameArgs = frameArgs(fn)
 	p.FrameCallee = fn.FrameCallee
 	p.NewTarget = fn.UsesNewTarget
 	if forwardsNatively(fn) && !m.forward && slices.ContainsFunc(rc.Code, func(w bytecode.RInstr) bool { return w.Op() == bytecode.RApplyArgs }) {
@@ -1473,6 +1472,23 @@ func handlerIndex(hs []bytecode.RHandler, h *bytecode.RHandler) int {
 	}
 	panic("handler not in the code's")
 }
+
+// tailOwn is ir.Program's TailOwn of fn's register code.
+func tailOwn(fn *bytecode.Function) bool {
+	return fn.Strict && (fn.Kind == bytecode.KindNormal || fn.Kind == bytecode.KindMethod || fn.Kind == bytecode.KindArrow ||
+		fn.Kind == bytecode.KindGetter || fn.Kind == bytecode.KindSetter)
+}
+
+// frameArgs is ir.Program's FrameArgs of fn's register code.
+func frameArgs(fn *bytecode.Function) bool {
+	return fn.HasRest || fn.UsesArguments || fn.MappedArguments || fn.SuperForwards
+}
+
+// GivesFrame is ir.Program's GivesFrame of the program register code of fn
+// is lowered to, for one who has no program of it: whether fn's own native
+// code gives its frame to a callee at a call in tail position deep in the
+// stack.
+func GivesFrame(fn *bytecode.Function) bool { return tailOwn(fn) && !frameArgs(fn) }
 
 // regCaptured marks the registers closures the code makes capture
 // (Program's Captured), and of those the ones a closure assigns.

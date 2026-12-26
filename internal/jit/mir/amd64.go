@@ -10794,9 +10794,8 @@ func (c *compiler) genericWindowTailJump(v *ssa.Value, g *ssa.CallSite, n int, f
 	c.a.Load(scratchA, scratchC, c.enc.LinkBody)
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	c.a.Jcc(amd64.CondE, stub)
-	const forbid = abi.LinkNotGeneric | abi.LinkArrow
 	c.a.Load(scratchA, scratchC, c.enc.LinkFlags)
-	c.a.TestImm(scratchA, forbid, false)
+	c.a.TestImm(scratchA, abi.LinkNoTail, false)
 	c.a.Jcc(amd64.CondNE, stub)
 	if !this && n >= 2 {
 		noCoerce := c.a.NewLabel()

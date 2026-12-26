@@ -14253,7 +14253,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 				// it. An inlined pop_node's this.stack.pop() had left native
 				// code at each call deep in uglify-js's walk, 18,000 times a
 				// run.
-			} else if p := b.root.p; b.cur == b.root && p.TailOwn && (p.Captured == nil || p.Cells && (len(b.given) == 0 && !b.provisional || b.inlinedAt(blk, pc) == nil)) && !p.FrameArgs {
+			} else if p := b.root.p; b.cur == b.root && p.GivesFrame() && (p.Captured == nil || len(b.given) == 0 && !b.provisional || b.inlinedAt(blk, pc) == nil) {
 				a := in.Left.Slot
 				args := f.refsOf(in.Extra + 3)[:0]
 				fn := b.read(a, blk)
@@ -14349,7 +14349,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 						Argc: c0.Argc, Method: c0.Method, ThisSlot: -1})
 				}
 			} else if !b.tailLeftOut(blk, pc) {
-				if p := b.root.p; b.provisional && b.cur == b.root && p.TailOwn && p.Captured != nil && p.Cells && !p.FrameArgs {
+				if p := b.root.p; b.provisional && b.cur == b.root && p.GivesFrame() && p.Captured != nil {
 					b.heldBack = true // the frame given up here, by another build
 				}
 				var room *Value

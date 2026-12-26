@@ -533,6 +533,15 @@ const (
 	LinkArgs
 )
 
+// LinkNoTail are the flags of a function whose code a generic call in tail
+// position, deep in the stack, does not jump to in its frame's place (mir's
+// genericWindowTailJump): the call leaves for Go, at each call, as it does
+// for one of LinkCoerce whose receiver is no object. A call compiled for
+// the function jumps to its code all the same. The VM asks it of an inlined
+// function's call before it holds the call's exit against the inlining
+// (jitRegTailTaken).
+const LinkNoTail = LinkNotGeneric | LinkArrow
+
 // Offsets of Bounds' fields.
 const (
 	OffBoundsLevelLimit = int32(unsafe.Offsetof(Bounds{}.LevelLimit))

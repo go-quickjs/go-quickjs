@@ -1061,6 +1061,15 @@ func (p *Program) Homed(slot int) bool {
 	return k >= 0 && k < len(p.HomeParams) && p.HomeParams[k]
 }
 
+// GivesFrame reports whether the code of p, called itself, may give its
+// frame to the callee of a call in tail position deep in the stack (ssa's
+// OpTailSelf): not one that keeps its arguments, whose calls there leave
+// for Go. Registers a closure captures are no hindrance in cells of their
+// own (Cells), as register code's are.
+func (p *Program) GivesFrame() bool {
+	return p.TailOwn && !p.FrameArgs && (p.Captured == nil || p.Cells)
+}
+
 // IsCaptured reports whether local i is one an inner closure captures
 // (Captured).
 func (p *Program) IsCaptured(i int) bool { return i >= 0 && i < len(p.Captured) && p.Captured[i] }
