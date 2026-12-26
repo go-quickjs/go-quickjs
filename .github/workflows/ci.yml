@@ -30,15 +30,16 @@ concurrency:
 # fuzzing one job, the race detector with the portability builds, the 386
 # spec scripts with the newest Go's tests, the WebAssembly spec with the
 # JIT's test262 -- and the run is 34 jobs, those past 20 starting when the
-# first end, after 5 to 15 minutes, in no order of the file's: one of 34
+# first end, after 5 to 18 minutes, in no order of the file's: one of 34
 # minutes once began after 12. So the shorter jobs, of less than 18 minutes
-# but on macOS, ask for their machines a minute after the long ones, by
-# needing the job of that minute, the formatting; they run whatever it
-# finds. The native boundary, which took longest, is three jobs a runner,
-# its lanes (below) each a job of its own, but two on arm64 Linux; macOS has
-# all five of its jobs then. The VM's tests under the JIT's stress are two
-# jobs a runner, but on macOS, and two of the three CPU variants two jobs
-# each.
+# but on macOS, ask for their machines after the long ones, by needing the
+# formatting, which has ended within half a minute; they run whatever it
+# finds. The long ones then start at once, and the run is as long as the
+# longest of them: 32 minutes, but for macOS. The native boundary, which
+# took longest, is three jobs a runner, its lanes (below) each a job of
+# its own, but two on arm64 Linux; macOS has all five of its jobs then.
+# The VM's tests under the JIT's stress are two jobs a runner, but on
+# macOS, and two of the three CPU variants two jobs each.
 jobs:
   # The formatting, which the shorter jobs need, so that the longer have the
   # first machines (above): kept to a minute, with no cache to fetch.
