@@ -32,6 +32,7 @@ TestJITCallsOfWarmingLeavesNative: holds the compiles off by a long warm-up
 TestJITClosureRemembersRefusal: what the interpreter records and when it asks for a compile, before any
 TestJITCrashOnTheSpot: compiles that are dropped, refused, crash or wait, so none is entered
 TestJITDepthBoundsAreDepthWords: calls the runtime's own functions, no script's code
+TestJITDepthLimitNeedsViews: skips: the stress has the levels leave elsewhere
 TestJITDroppedFinishCrash: compiles that are dropped, refused, crash or wait, so none is entered
 TestJITEndedViewHoldsNoWords: calls the runtime's own functions, no script's code
 TestJITFeedbackMarkLeavesSiteRecords: what the interpreter records and when it asks for a compile, before any
@@ -85,6 +86,7 @@ TestJITRegLoopMeanInProgramUnits: builds code, snapshots or lowerings and looks 
 TestJITReleasedWhileCompiling: compiles that are dropped, refused, crash or wait, so none is entered
 TestJITResumesInFrame: calls the runtime's own functions, no script's code
 TestJITReturnWorkIsItsSite: calls the runtime's own functions, no script's code
+TestJITRunBeginsPastViews: skips: the stress throws away the code it looks at
 TestJITShownFrameClosuresMade: skips: the stress throws away the code it looks at
 TestJITSlowCodeJudgedAgain: skips: its function is no longer judged slow on empty calls
 TestJITSnapshotAnswersAsAsked: builds code, snapshots or lowerings and looks at them, running none

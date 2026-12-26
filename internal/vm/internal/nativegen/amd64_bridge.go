@@ -84,7 +84,8 @@ func (g *nativeGen) bridgeCheck() {
 	a.Jcc(CondE, fail)
 	// The JIT on, and a context free: the next, and as many past it as
 	// its inlined frames take (jitRegLevelsFit) within the VM's frames'
-	// limit, the callee's frame counted.
+	// limit, the callee's frame counted; of the contexts for runs (vm's
+	// jitState runCtxs), not those past them, for Go's views alone.
 	a.Load(RSI, RDI, ncRT)
 	a.TestMem8(RSI, rtRel(off("Runtime.jitEnabled")), 0xff)
 	a.Jcc(CondE, fail)
@@ -96,7 +97,7 @@ func (g *nativeGen) bridgeCheck() {
 	a.CmpMem(RAX, R9, off("jitState.bridges")+16, true)
 	a.Jcc(CondAE, fail)
 	a.Load(R8, R9, off("jitState.ctxTop"))
-	a.Load(RCX, R9, off("jitState.ssaCtxs")+8)
+	a.Load(RCX, R9, off("jitState.runCtxs"))
 	noCtx := a.NewLabel()
 	a.Lea(RAX, R8, 1)
 	a.Op(Cmp, RAX, RCX, true)

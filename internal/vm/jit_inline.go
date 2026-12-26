@@ -113,12 +113,9 @@ func (r *Runtime) jitRegInlined(idx int, f *frame, owner *jitRegEntry, at, wb in
 		s.regPending.read = true
 	}
 	if idx+n == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && levels[n-1].kind == abi.ExitHost {
-		// The innermost level's state in the last context, which the
-		// contexts, not the frames the VM allows, limited: an inlined
-		// frame's room check (ssa.OpFrameRoom) left for want of contexts
-		// past it: more are made. Left so at every call, the code had been
-		// compiled again with the call not inlined, the closures it gives
-		// the callee made.
+		// The innermost level's state in the last context, of a level the
+		// frames the VM allows leave room past: more are made, for the runs
+		// Go begins there.
 		r.jitGrowContexts()
 	}
 	if owner.frame != 0 || owner.keep != nil && len(owner.keep.made) != 0 {

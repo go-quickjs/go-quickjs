@@ -391,10 +391,6 @@ type jitTestConfig struct {
 	// its function's, Code 0 among them, panic (jitRegCodeNamed): the
 	// package's tests' runtimes'.
 	selfStrict bool
-	// viewsStrict has jitLevelViews panic where it can make no view of a
-	// level that left native code (jitViewsFailed), which production
-	// code counts.
-	viewsStrict bool
 	// moveRuns has Go, at each run it begins past another, move the
 	// contexts of the runs under way below it aside until the run ends:
 	// each slot given a copy of its context, the context itself poisoned
@@ -1787,8 +1783,8 @@ type jitState struct {
 	sharedLooks   uint64
 	// bounds are how deep the contexts' native calls may go, which they
 	// all point to (abi.Bounds), and jitShareContexts writes; levelBound
-	// the LevelLimit the VM's frames alone would give, which the contexts
-	// grow to (jitGrowContexts).
+	// the LevelLimit the VM's frames alone would give, which more contexts
+	// raise it to (jitAddContexts).
 	bounds     abi.Bounds
 	levelBound uint64
 	// rtCtx is the runtime context (F3-DESIGN 3): the one context native
@@ -1976,8 +1972,8 @@ type jitState struct {
 	wentOn      uint64
 	stressExits uint64
 	// ssaCtxs are the contexts native code runs in, one for each run of
-	// native code (jitRegStretch) and each native call (abi.Context's
-	// Level), ctxTop the
+	// native code (jitRegStretch), and those Go makes its views of native
+	// callees' levels in (jitLevelViews), ctxTop the
 	// first free; ssaCtx is the one Go entered last, whose exit it reads.
 	// They are made jitContexts at a time, linked (abi.Context.Next), and
 	// never move: more are added while native code runs in them
@@ -1985,10 +1981,16 @@ type jitState struct {
 	ssaCtxs []*abi.Context
 	ctxTop  int
 	ssaCtx  *abi.Context
+	// runCtxs is how many of the contexts are for runs: all there are, up to
+	// jitContextsMost, past which they are for Go's views alone
+	// (jitViewsMost). A run begins in one of them that has another past it,
+	// which its start needs: Go's entries and the handlers' bridge each
+	// compare ctxTop+1 with this one number, so it lies by ctxTop. Written
+	// where contexts are added and given back.
+	runCtxs int
 	// goRuns are, by context, what a run of native code began there has
 	// pinned (jitRegPinLevel); goPinned the code calls of Go are suspended
-	// in, innermost last. goCalls counts the calls of Go native code made.
-	goCalls uint64
+	// in, innermost last.
 	// regGoMark is goMark for register code: the last call of Go a native
 	// callee's code made (jitRegCalleeProfit).
 	regGoMark jitRegGoMark
@@ -2487,11 +2489,10 @@ type jitState struct {
 	// never left (jitRegTopExit). Past the fields the handlers read.
 	resumedTops uint64
 	// viewsMade counts the levels Go made views of (jitLevelViews), and
-	// viewsFailed the times it could make no view of a level that left
-	// native code (jitViewsFailed); viewRuns is, by run, what views of its
-	// levels Go has (jitViewRun).
-	viewsMade, viewsFailed uint64
-	viewRuns               []jitViewRun
+	// goCalls the calls of Go native code made; viewRuns is, by run, what
+	// views of its levels Go has (jitViewRun).
+	viewsMade, goCalls uint64
+	viewRuns           []jitViewRun
 	// inlineGoLeft counts the calls of Go from frames the code inlined that
 	// Go did not make, for want of the state of the frames they are made
 	// from (jitGoFrameCall): each left the inlined frame to an exit.
@@ -2658,6 +2659,15 @@ type jitState struct {
 	// with an operand's method's answer in hand, [0] the rest
 	// (jitCompareLeft).
 	unframed [2]uint64
+	// noContextFor and resumedAt are tests', set on a runtime's state
+	// (jitState); last, as noEntryRefusals. noContextFor is asked where Go
+	// makes the contexts up to one a native level needs (jitContextsFor) --
+	// where it has them too, in the build with the checks -- and has it
+	// panic, as for one no level's, where it answers true. resumedAt is told
+	// the code of each level Go goes on with natively, at the level's depth,
+	// in that build alone (jitResumeDepth).
+	noContextFor func(r *Runtime, k int) bool
+	resumedAt    func(r *Runtime, e *jitRegEntry)
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

@@ -4073,8 +4073,9 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 			r.jitRegUnwound(levels[n-1].e)
 		}
 		// A call from the last context, or a start whose inlined frames'
-		// contexts were past it (ssa.Func's FrameLevels), which the
-		// contexts, not the frames the VM allows, limited: more of them.
+		// contexts were past it (ssa.Func's FrameLevels), of a level the
+		// frames the VM allows leave room past: more of them, for the runs
+		// Go begins there.
 		if l := &levels[n-1]; (l.ctx == len(s.ssaCtxs)-1 || l.e.inlineLevels != 0 && l.ctx+l.e.inlineLevels >= len(s.ssaCtxs)) &&
 			s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) && s.ssaCtxs[l.ctx].ExitKind == abi.ExitHost {
 			r.jitGrowContexts()
@@ -4948,11 +4949,7 @@ func (r *Runtime) jitRegBuiltinPutOffMade(run *abi.Context, root int, rootWin ui
 	if given && !r.jitRegGivesUp(root, rootWin, l) {
 		return false, true
 	}
-	for len(s.ssaCtxs) <= idx {
-		if !r.jitGrowContexts() {
-			return false, false
-		}
-	}
+	r.jitContextsFor(idx)
 	s.regNestedCalls++
 	s.viewlessCalls++
 	e := l.e
@@ -5170,11 +5167,7 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 	}
 	l := &n.l
 	e, idx := l.e, l.ctx
-	for len(s.ssaCtxs) <= idx {
-		if !r.jitGrowContexts() {
-			return false
-		}
-	}
+	r.jitContextsFor(idx)
 	if r.jitRegGensIn(root, idx, depth) {
 		// A generator's level among those between, which its own way
 		// makes (jitRegGoCallLevels).

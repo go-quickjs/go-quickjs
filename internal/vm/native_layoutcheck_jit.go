@@ -265,6 +265,7 @@ func init() {
 		unsafe.Offsetof((*jitState)(nil).linkTails) != 8072 ||
 		unsafe.Offsetof((*jitState)(nil).regRoom) != 8352 ||
 		unsafe.Offsetof((*jitState)(nil).regRunAt) != 7968 ||
+		unsafe.Offsetof((*jitState)(nil).runCtxs) != 7392 ||
 		unsafe.Offsetof((*jitState)(nil).ssaCtxs) != 7352 ||
 		unsafe.Offsetof((*jitState)(nil).ssaShared) != 2328 ||
 		unsafe.Offsetof((*jitState)(nil).ssaSharedFrom) != 2416 ||

@@ -2938,15 +2938,15 @@ func (s *jitState) regDropLoopCode(o *jitRegEntry) {
 // edge.
 func (r *Runtime) jitRegContextFree() bool {
 	s := r.jit
-	return s.ctxTop < len(s.ssaCtxs)-1 || r.jitRunContexts(s.ctxTop)
+	return s.ctxTop+1 < s.runCtxs || r.jitRunContexts(s.ctxTop)
 }
 
 // jitRunContexts makes the contexts a run Go begins at context idx needs,
 // idx and one past it (jitContextsMost), where at most jitRunChunks chunks
-// make them, and reports whether they are there; where more would, it makes
-// none and reports false, and the interpreter runs the frame. Its callers,
-// on every entry of native code, test first whether the contexts are there
-// and call it only where they are not.
+// make them, and reports whether they are there; where more would, or idx is
+// past the frames' limit, it makes none and reports false, and the
+// interpreter runs the frame. Its callers, on every entry of native code,
+// test first whether idx+1 is below runCtxs and call it only where it is not.
 //
 // idx may lie past the contexts made by any number of chunks: a call native
 // code makes into the handlers moves ctxTop past its run's levels and past
@@ -2955,25 +2955,31 @@ func (r *Runtime) jitRegContextFree() bool {
 // (jitLevelViews), which grow the contexts as they make them; a run Go
 // begins beneath the call, where its callee gives the frame to another's
 // code in a tail call (regRestartRun), begins at that ctxTop. The frames
-// counted include the handlers' frames below the run that Go has not made,
-// so that past an interpreted recursion thousands of frames deep the count
-// is thousands, and as many contexts would be made -- abi.Context's size and
-// its In words', with a pointer in each slice kept by context, each -- for
-// a run that needs one.
+// counted are the run's native levels', the frames their code inlined with
+// them, and no others: the handlers count each frame of theirs in the
+// runtime's frame depth as they make it, the bridge the level it enters
+// before that level calls them, so the depth the count begins at is the
+// run's own level's, whether Go has made that level's frame and those below
+// it or not. So the spans of the runs under way do not overlap; past a
+// native recursion thousands of levels deep the count is thousands, and as
+// many contexts would be made -- abi.Context's size and its In words', with
+// a pointer in each slice kept by context, each -- for a run that needs one.
 func (r *Runtime) jitRunContexts(idx int) bool {
 	s := r.jit
-	if idx < len(s.ssaCtxs)-1 {
+	if idx+1 < s.runCtxs {
 		return true
 	}
-	// The contexts jitRunChunks chunks make (jitGrowContexts' add).
-	n, most := len(s.ssaCtxs), r.jitContextsMost()
+	// The contexts jitRunChunks chunks make (jitGrowContexts' add), of those
+	// runs may begin in.
+	most := r.jitContextsMost()
+	n := min(len(s.ssaCtxs), most)
 	for range jitRunChunks {
 		n += max(0, min(max(n, jitContexts), most-n))
 	}
 	if idx >= n-1 {
 		return false
 	}
-	for idx >= len(s.ssaCtxs)-1 {
+	for idx+1 >= s.runCtxs {
 		if !r.jitGrowContexts() {
 			return false
 		}

@@ -70,7 +70,7 @@ func (g *armGen) bridgeCheck() {
 	a.Cmp(rW, rC, true)
 	a.BCond(HS, fail)
 	a.Load(r8, r9, off("jitState.ctxTop"))
-	a.Load(rC, r9, off("jitState.ssaCtxs")+8)
+	a.Load(rC, r9, off("jitState.runCtxs"))
 	a.AddImm(rW, r8, 1, true)
 	a.Cmp(rW, rC, true)
 	a.BCond(HS, noCtx)

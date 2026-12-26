@@ -3755,14 +3755,27 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkEnter)
 	}
-	// The context, and one past it, made where two chunks make them
-	// (jitRunContexts).
-	if idx >= len(s.ssaCtxs)-1 && !r.jitRunContexts(idx) {
-		s.regEndWhy = "no context"
-		s.noContext++
-		return jitStretch{}, false
+	if verifyWindows && resume != 0 {
+		r.jitResumeDepth(idx, e)
 	}
-	if !r.jitRegLevelsFit(idx, e) {
+	// The context, and one past it, made where two chunks make them
+	// (jitRunContexts). A level Go goes on with has its context (at), which
+	// may lie past those runs begin in (runCtxs): the one past it is made.
+	fits := true
+	if idx+1 >= s.runCtxs {
+		if at >= 0 {
+			r.jitContextsFor(idx + 1)
+		} else {
+			fits = r.jitRunContexts(idx)
+		}
+	}
+	if !fits || !r.jitRegLevelsFit(idx, e) {
+		if resume != 0 {
+			// The code is half run: the interpreter, which the frame is
+			// given to where a run does not begin, would run what it did
+			// again. Its start had the room this asks for (jitViewsMost).
+			panic("vm: no room to go on with a native level its code began with room for")
+		}
 		s.regEndWhy = "no context"
 		s.noContext++
 		return jitStretch{}, false
@@ -5131,10 +5144,8 @@ made:
 		return false
 	}
 	if idx == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) {
-		// A call native code made by Go for want of a context past this one
-		// (mir's native calls): more of them, for the calls after it to be
-		// native -- a recursion of native calls had gone through Go every
-		// fourth level.
+		// A call of Go from the last context: more of them, for the runs
+		// Go begins beneath it.
 		r.jitGrowContexts()
 	}
 	if (op == bytecode.RCallW || op == bytecode.RCallMW || op == bytecode.RCallWT || op == bytecode.RCallMWT) &&
@@ -7111,25 +7122,32 @@ func (r *Runtime) jitRegCodeNow(cl *closure) *jitRegEntry {
 // jitRegLevelsFit reports whether e's code, entered in context idx, has
 // the contexts its inlined frames take past it.
 func (r *Runtime) jitRegLevelsFit(idx int, e *jitRegEntry) bool {
-	s := r.jit
 	if e.inlineLevels == 0 {
 		return true
 	}
 	// The contexts its exits make its inlined frames in, which its
 	// code checks at its start alone (ssa.Func's FrameLevels): more of
-	// them where the contexts, not the frames the VM allows
-	// (jitShareContexts' levelBound), limit them, or the interpreter
-	// goes on.
-	need, bound := uint64(idx+e.inlineLevels), uint64(idx+max(0, r.maxFrames-r.frameDepth))
-	for need >= uint64(len(s.ssaCtxs)) && need < bound {
-		if !r.jitGrowContexts() {
-			break
-		}
-	}
-	if need >= min(uint64(len(s.ssaCtxs)), bound) {
+	// them where the frames the VM allows leave room for the inlined ones,
+	// or the interpreter goes on.
+	if e.inlineLevels >= r.maxFrames-r.frameDepth {
 		return false
 	}
+	r.jitContextsFor(idx + e.inlineLevels)
 	return true
+}
+
+// jitResumeDepth checks, in the build with the checks (verifyWindows), that
+// the level in context idx, which Go goes on with in e's code, is at the
+// frame depth its code began at (abi.LevelDepth): the one its start's check
+// of the frames its inlined callees take counted from, on whose word
+// jitRegStretchBegin has the level go on.
+func (r *Runtime) jitResumeDepth(idx int, e *jitRegEntry) {
+	if d := int(abi.DepthOf(r.jitHeaderWord(r.jit.ssaCtxs[idx], abi.LevelDepth))); d != r.frameDepth {
+		panic(fmt.Sprintf("vm: a native level goes on at depth %d, begun at %d", r.frameDepth, d))
+	}
+	if h := r.jit.resumedAt; h != nil {
+		h(r, e)
+	}
 }
 
 // jitRegContextFor writes what context ctx, at idx, needs of f's frame,

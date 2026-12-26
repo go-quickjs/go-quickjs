@@ -10,6 +10,7 @@ import (
 	"math/bits"
 	"runtime/metrics"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"unsafe"
@@ -7241,8 +7242,8 @@ type jitShared struct {
 // written once for them all (abi.Bounds).
 func (r *Runtime) jitShareContexts(idx int, f *frame) {
 	s := r.jit
-	// The level past the deepest the VM's frames allow, which the contexts
-	// made so far may limit further: they grow (jitGrowContexts) to it.
+	// The level past the deepest the VM's frames allow, and how many of the
+	// levels have contexts so far (abi.Bounds' LevelLimit).
 	// The level whose frame is tailCallDepth deep, the run's frame at
 	// idx, the tail level (jitBoundsFor).
 	bounds, levelBound := r.jitBoundsFor(idx, r.frameDepth)
@@ -7314,7 +7315,7 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 // jitContexts is how many contexts are made first: one for each run of
 // native code (jitRegStretch), each native call another (abi.Context.Level);
 // and as many more as there are each time they run out, as a stack grows, as
-// deep as the VM's frames may go (jitContextsMost). A context is some 17 KB:
+// deep as the VM's frames may go (jitContextsMost). A context is some 22 KB:
 // the first jitContexts are of the JIT's budget (jitBudget), which every
 // runtime that runs native code holds; the rest are the native levels'
 // stack, as V8's optimized frames are on the machine stack and not in its
@@ -7325,13 +7326,55 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 // Go with no more than 24.
 const jitContexts = 4
 
-// jitContextsMost is how many contexts the runtime's native levels may
-// take: one for each frame the VM allows (Config.MaxCallDepth), as each
-// level is a frame of the VM's to the depth limit (abi.Bounds'
-// LevelLimit), and one past the deepest, which a run Go begins there
-// needs (jitRegStretch). A call past the limit is Go's, which throws the
-// interpreter's RangeError.
+// jitContextsMost is how many contexts there may be for runs to begin in:
+// one for each frame the VM allows (Config.MaxCallDepth), and one past the
+// last a run begins in, which its start needs (jitRegStretch). Where there
+// is none for it the interpreter runs the frame (jitRunContexts). A native
+// call takes no context and asks for none: the frames' depth alone limits
+// it (abi.Bounds' DepthLimit), and past it the call is Go's, which throws
+// the interpreter's RangeError.
 func (r *Runtime) jitContextsMost() int { return r.maxFrames + 2 }
+
+// jitViewsMost is how many contexts there may be in all, those past
+// jitContextsMost for Go's views of native levels alone (jitContextsFor). A
+// run begins in a context up to the frames' limit N (runCtxs), at a frame
+// d deep, and its levels are the frames past d: the deepest, N deep, has its
+// view N-d contexts past the run's, so in one below 2N. A level Go goes on
+// with is a run in the context its view was in, its own levels as far past
+// it as their frames are past its frame, inside the same bound; the contexts
+// its code's inlined frames are asked for (jitRegLevelsFit) are of frames
+// too, and a generator's resumption is a level of two frames.
+func (r *Runtime) jitViewsMost() int { return 2*r.maxFrames + 2 }
+
+// jitViewsChunk is the most contexts a chunk past jitContextsMost has.
+const jitViewsChunk = 1024
+
+// jitContextsFor makes the contexts up to context k, where Go makes its view
+// of a native level or finds a level's own: a level that runs has its frame
+// inside the limit, so its context is one there may be (jitViewsMost). One
+// past that is no level's, and what named it is wrong. Asked at every start
+// of code that inlines and at every call of Go from a native callee, it
+// inlines, and calls only where there are fewer -- and, in the build with the
+// checks, for the test's hook.
+func (r *Runtime) jitContextsFor(k int) {
+	if k >= len(r.jit.ssaCtxs) || verifyWindows && r.jit.noContextFor != nil {
+		r.jitMakeContexts(k)
+	}
+}
+
+// jitMakeContexts is jitContextsFor where context k is not made, or the
+// test's hook is asked first.
+func (r *Runtime) jitMakeContexts(k int) {
+	s := r.jit
+	if h := s.noContextFor; h != nil && h(r, k) {
+		panic("vm: no context for a native level, a test's")
+	}
+	for len(s.ssaCtxs) <= k {
+		if n := len(s.ssaCtxs); !r.jitGrowContexts() && !r.jitAddContexts(min(jitViewsChunk, r.jitViewsMost()-n)) {
+			panic("vm: a native level's context past those the frames allow: " + strconv.Itoa(k) + " of " + strconv.Itoa(n))
+		}
+	}
+}
 
 // jitGrowTo is s with room for n elements, its length as it is.
 func jitGrowTo[T any](s []T, n int) []T {
@@ -7341,19 +7384,24 @@ func jitGrowTo[T any](s []T, n int) []T {
 	return append(make([]T, 0, n), s...)
 }
 
-// jitGrowContexts adds a chunk of contexts, linked to the last --
-// jitContexts, or as many as there are -- if there are fewer than the
-// VM's frames need (jitContextsMost), and reports whether it did: the
+// jitGrowContexts adds a chunk of contexts -- jitContexts, or as many as
+// there are -- if there are fewer than runs may take (jitContextsMost), and
+// reports whether it did.
+func (r *Runtime) jitGrowContexts() bool {
+	n := len(r.jit.ssaCtxs)
+	return r.jitAddContexts(min(max(n, jitContexts), r.jitContextsMost()-n))
+}
+
+// jitAddContexts adds a chunk of add contexts, linked to the last, and
+// reports whether it did: none if add is not above 0, and the
 // first chunk if the JIT's budget has the room for it, the others
 // whatever the budget holds, as a deeper recursion needs them. The others
 // stay where they are, and native code may be running in them, its
-// callers' ReturnTo and Prev pointing at them: each one whose calls the
-// contexts limited may go as deep as the new ones allow, and each new one
-// holds what they share (jitShareContexts).
-func (r *Runtime) jitGrowContexts() bool {
+// callers' ReturnTo and Prev pointing at them; each new one holds what they
+// share (jitShareContexts).
+func (r *Runtime) jitAddContexts(add int) bool {
 	s := r.jit
 	old := len(s.ssaCtxs)
-	add := min(max(old, jitContexts), r.jitContextsMost()-old)
 	if add <= 0 {
 		return false
 	}
@@ -7424,6 +7472,7 @@ func (r *Runtime) jitGrowContexts() bool {
 		s.ssaCtxs[0].Prev = unsafe.Pointer(stub)
 	}
 	s.ctxMost = max(s.ctxMost, len(s.ssaCtxs))
+	s.runCtxs = min(len(s.ssaCtxs), r.jitContextsMost())
 	if old == 0 {
 		return true
 	}
@@ -7438,8 +7487,7 @@ func (r *Runtime) jitGrowContexts() bool {
 		c.StringProto, c.StringShape, c.CharCodeAtOffset = last.StringProto, last.StringShape, last.CharCodeAtOffset
 	}
 	if s.bounds.LevelLimit == uint64(old) && s.levelBound > uint64(old) {
-		// Calls the contexts limited may go as deep as the new ones allow,
-		// to the VM's frames' limit.
+		// The levels that have contexts now, to the VM's frames' limit.
 		s.bounds.LevelLimit = min(n, s.levelBound)
 		s.ssaSharedGen++
 		s.jitBoundsWritten()
@@ -7461,8 +7509,9 @@ func (r *Runtime) jitGrowContexts() bool {
 // since if its frame's locals were set (Locals), which a run's entry and
 // every native call's callee (mir's callEntry) set, and which the look
 // clears in every context past those running, for the next to see. What
-// stays is a chunk's end, one past the deepest kept, for a run begun
-// there; none of what native code runs in moves.
+// stays ends where a chunk ends (inBlocks), one past the deepest kept, for a
+// run begun there: a chunk is one array, kept whole or let go of whole.
+// None of what native code runs in moves.
 func (s *jitState) jitShrinkContexts() {
 	n := len(s.ssaCtxs)
 	if n <= jitContexts {
@@ -7482,10 +7531,10 @@ func (s *jitState) jitShrinkContexts() {
 			jitLevelOf(c).SetLocals(nil)
 		}
 	}
-	// The chunks end at jitContexts doubled, and at the last's end.
-	end := jitContexts
-	for end < keep {
-		end *= 2
+	end, blocks := 0, 0
+	for end < min(keep, n) {
+		end += len(s.inBlocks[blocks])
+		blocks++
 	}
 	if end >= n {
 		return
@@ -7495,15 +7544,9 @@ func (s *jitState) jitShrinkContexts() {
 	}
 	s.ssaCtxs[end-1].Next = nil
 	s.ssaCtxs = append([]*abi.Context(nil), s.ssaCtxs[:end]...)
-	at := 0
-	for k, b := range s.inBlocks {
-		if at >= end {
-			clear(s.inBlocks[k:])
-			s.inBlocks = s.inBlocks[:k]
-			break
-		}
-		at += len(b)
-	}
+	clear(s.inBlocks[blocks:])
+	s.inBlocks = s.inBlocks[:blocks]
+	s.runCtxs = min(s.runCtxs, end)
 	s.goRuns = jitShrinkTo(s.goRuns, end, s.ctxTop == 0)
 	s.regRuns = jitShrinkTo(s.regRuns, end, s.ctxTop == 0)
 	s.calleeOpen = jitShrinkTo(s.calleeOpen, end, s.ctxTop == 0)

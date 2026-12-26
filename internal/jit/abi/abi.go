@@ -376,8 +376,11 @@ func GenDepthAdd(n int64) int64 { return CallDepthAdd(n) - DepthEntered }
 // every entry, once for every context, all of which point here
 // (Context.Bounds): rewritten in each, an entry from code the interpreter
 // runs recursively, its depth another at each call, would write the fields
-// of every context there is -- 96 after a deep recursion. LevelLimit is the
-// level past the last a native call may run in. TailLevel is the first
+// of every context there is -- 96 after a deep recursion. LevelLimit is how
+// far the run's levels have contexts for Go's views of them: the contexts
+// there are, or the level past the last the VM's frames allow where that is
+// less. It limits no native call, which takes no context; Go reads it, to
+// tell whether more contexts would serve the run. TailLevel is the first
 // level whose code's calls in tail position give up its frame, as the
 // interpreter's do from tailCallDepth frames deep: native code makes them
 // as calls below it, and leaves for Go to make them at it and past
@@ -586,8 +589,7 @@ type Context struct {
 	// a native call runs in; Closure, Base and Level say whose
 	// frame it is -- the VM's closure, the frame's index in the VM's stack,
 	// and the context's in the array -- for Go to make the VM's frames from
-	// when a callee leaves native code; Level stays below Bounds'
-	// LevelLimit.
+	// when a callee leaves native code.
 	// StackBase is the VM's stack's first value and StackEnd the end a
 	// call's room is checked against: its length, less the most any
 	// register code takes past its window, so that a call checks the room

@@ -141,6 +141,9 @@ var intendedInliningJIT = []string{
 	// Whether a generator is among a level's levels, one test of its depth
 	// word at every call of Go of a native callee's and every exit.
 	"(*Runtime).jitRegGensIn",
+	// Whether a level's context is made, one compare at every start of code
+	// that inlines and every call of Go from a native callee.
+	"(*Runtime).jitContextsFor",
 	// The walk's read of a record's continuation, in jitRegWalk at every
 	// level a walk reads.
 	"jitSlotWord",

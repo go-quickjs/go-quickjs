@@ -298,9 +298,6 @@ func TestJITStandInFrameClear(t *testing.T) {
 // that names no entry of its function's (jitRegCodeNamed).
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.selfStrict = true })
-	// And jitLevelViews' failure to make a view of a level that left
-	// native code a panic, which production code counts (jitViewsFailed).
-	testDefaults = append(testDefaults, func(c *testConfig) { c.jit.viewsStrict = true })
 	// And the contexts of the runs under way moved aside while a run past
 	// them runs (jitMoveRuns): no run's context read or written through a
 	// pointer held across a run past it.

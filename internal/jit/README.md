@@ -5571,35 +5571,41 @@ field at its offset (`abi.Off*`), never by the VM's types.
 | `AwaitJob`, `JobHead`, `JobCount` | Whether an async function's frame is one its await's job resumed, and the VM's job queue's next index and length, which an await that goes on in place reads (`ssa.OpAwaitReady`). |
 | `TypedEpoch`, `Mega`, `Hints`, `Loop`, `Shade`, `Bounds`, `TailFrame` | The typed arrays' epoch, the megamorphic cache, the hint table, an array loop's index, the marking's shading cell, the levels' limits (`abi.Bounds`' `LevelLimit`, `TailLevel`), and a frame a tail call gives up. |
 
-The contexts are the runtime's, a native call's callee in the next, as V8's
-optimized frames are on the machine stack: 4 at first, and a chunk of as
-many more as there are each time a call finds none past its own, some 17 KB
-a context. A chunk is allocated apart and linked to the last (`Next`,
-`Prev`), and no context ever moves: native code, its callers' `Prev`, and the levels Go pins and puts off hold their addresses. They
-grow as deep as the VM's frames may go (`Config.MaxCallDepth`, the VM's
-`jitContextsMost`), and `Bounds`' `LevelLimit` stops a call at the frames'
-limit as well as at the last context: a call past the last context is a
-call of Go, which grows them for the calls after it, and one past the
-frames' limit is a call of Go too, which throws the interpreter's
-RangeError at the interpreter's depth. The first chunk counts against the
+The contexts are the runtime's, one for each run of native code Go or the
+handlers' bridge begins, and those past a run's Go makes its views of the run's
+levels in (`jitLevelViews`), a level's as far past the run's as the level is
+deep in it: 4 at first, and a chunk of as many more as there are each time one
+past the last is needed, some 22 KB a context. A native call takes none. A
+chunk is allocated apart and linked to the last (`Next`, `Prev`), and no
+context ever moves: native code, its callers' `Prev`, and the levels Go pins
+and puts off hold their addresses. How deep native calls go the VM's frames
+alone limit (`Config.MaxCallDepth`, N here; `Bounds`' `DepthLimit`): a call
+past it is a call of Go, which throws the interpreter's RangeError at the
+interpreter's depth. A run begins in a context up to N (`jitContextsMost`), and
+past that the interpreter runs the frame: Go's entries and the bridge's check
+ask one number, `runCtxs`. Views have contexts past those, made 1,024 at a time
+at most (`jitContextsFor`): the levels of a run begun d frames deep are at most
+N-d past it, so every level that runs has its context below 2N+2
+(`jitViewsMost`). A level Go can make no view of is then one its records name
+wrongly, and the host's call ends with `ErrInternal` (`jitViewsFailed`): no
+level is there to go on from or to throw at. The first chunk counts against the
 JIT's budget; the rest are the native levels' stack, which the depth limit
-bounds, as V8's stack is not of its code space. A runtime's first compile
-asks for the first chunk's room beside its code's (`jitRegRoomAhead`): code
-that the budget leaves no contexts for never runs, and a compile refused
-room is deferred until the cache lets code go, where compiled code had
-asked for the contexts in vain at every call and loop's check. They are given back as Go
+bounds, as V8's stack is not of its code space. A runtime's first compile asks
+for the first chunk's room beside its code's (`jitRegRoomAhead`): code that the
+budget leaves no contexts for never runs, and a compile refused room is
+deferred until the cache lets code go, where compiled code had asked for the
+contexts in vain at every call and loop's check. They are given back as Go
 shrinks a goroutine's stack: at each of the cache's flush ticks
-(`jitShrinkContexts`), the chunks past every context in use -- below the
-VM's `ctxTop`, which every run and call of Go moves past the levels it is
-under, or `Live` -- and past every one native code has entered since the
-last tick, which a frame's `Locals` set at its entry marks and the tick
-clears, are dropped. An unwinding gives back the contexts of its levels as
-they end (`jitUnwindContexts`): what Go runs to finish a level runs in the
-contexts past that level's own, so a frame holds two at most, one as a level
-of the run that called it and one as the frame of a run of its own. The
-collector scans them as Go memory: a chunk made
-while it marks is allocated marked, and every pointer stored into it after
-is stored with the write barrier, Go's or native code's.
+(`jitShrinkContexts`), the chunks past every context in use -- below the VM's
+`ctxTop`, which every run and call of Go moves past the levels it is under, or
+`Live` -- and past every one native code has entered since the last tick, which
+a frame's `Locals` set at its entry marks and the tick clears, are dropped,
+each whole. An unwinding gives back the contexts of its levels as they end
+(`jitUnwindContexts`): what Go runs to finish a level runs in the contexts past
+that level's own, so a frame holds two at most, one as a level of the run that
+called it and one as the frame of a run of its own. The collector scans them as
+Go memory: a chunk made while it marks is allocated marked, and every pointer
+stored into it after is stored with the write barrier, Go's or native code's.
 
 **The value encoding** (`abi.Encoding`) is given to the backend as data, so
 that `mir` never imports the VM. A VM value is `ValueSize` bytes, a number

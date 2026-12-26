@@ -76,11 +76,11 @@ type jitViewLevel struct {
 // the state of its own call (CallState), the top's view the exit's or the
 // call of Go's words; each view between, its window, operands' first,
 // code and the state of its call, from its callee's record. Where no view
-// can be made, it says so (jitViewsFailed) and returns idx.
+// can be made, it panics (jitViewsFailed).
 func (r *Runtime) jitLevelViews(idx int) int {
 	s := r.jit
 	if idx < 0 || idx >= len(s.ssaCtxs) {
-		return idx
+		panic(jitViewsFailed(idx, "no such run"))
 	}
 	run := s.ssaCtxs[idx]
 	// Made already since native code left -- a take of a level the
@@ -96,7 +96,10 @@ func (r *Runtime) jitLevelViews(idx int) int {
 	}
 	root, ok := r.jitRunWindow(idx)
 	topWin := jitLevelOf(run).Locals()
-	if !ok || topWin == nil || uintptr(topWin) == root {
+	if !ok || topWin == nil {
+		panic(jitViewsFailed(idx, "no window of the run's level, or of the one that left"))
+	}
+	if uintptr(topWin) == root {
 		return idx
 	}
 	if k, ok := r.jitTopViews(idx, root); ok {
@@ -105,19 +108,16 @@ func (r *Runtime) jitLevelViews(idx int) int {
 	return r.jitLevelViewsWalk(idx, root, topWin)
 }
 
-// jitViewsFailed is what jitLevelViews does where a native callee's level
-// left native code and Go can make no view of it -- no context for it, a
-// frame record that names no caller: counted (viewsFailed), and a panic in
-// the package's tests (jitTestConfig's viewsStrict). Go then reads the
-// run's level as the one that left, which it is not: a run whose views
-// could not be made, for want of contexts, had gone on from the wrong
-// level at every exit, each a turn of a loop that made no progress.
-func (r *Runtime) jitViewsFailed(idx int, why string) int {
-	r.jit.viewsFailed++
-	if r.jitTest.viewsStrict {
-		panic("vm: no view of the level that left native code past run " + strconv.Itoa(idx) + ": " + why)
-	}
-	return idx
+// jitViewsFailed is what jitLevelViews panics with where a native callee's
+// level left native code and Go can make no view of it: its frame records
+// name no caller, or not the run's level. Every level's context is one there
+// may be (jitContextsFor), so what Go knows of the frames is wrong, and
+// there is no level to go on from: the run's own, taken for the one that
+// left, is not where the code was, and an error thrown there would skip the
+// handlers of the levels between. The host's call ends with ErrInternal, and
+// the runtime is closed.
+func jitViewsFailed(idx int, why string) string {
+	return "vm: no view of the level that left native code past run " + strconv.Itoa(idx) + ": " + why
 }
 
 // jitViewRun is what Go has of run idx's views (jitState's viewRuns):
@@ -304,11 +304,7 @@ func (r *Runtime) jitTopViews(idx int, root uintptr) (int, bool) {
 		return 0, false
 	}
 	k := idx + n
-	for len(s.ssaCtxs) <= k {
-		if !r.jitGrowContexts() {
-			return r.jitViewsFailed(idx, "no context for its level"), true
-		}
-	}
+	r.jitContextsFor(k)
 	run = s.ssaCtxs[idx]
 	top := jitViewLevel{window: jitLevelOf(run).Locals(), region: jitLevelOf(run).Stack(), e: e}
 	at, in := r.jitScanRecordAt(jitScanLevel{region: uintptr(top.region), window: uintptr(top.window), e: e})
@@ -398,11 +394,11 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 	for range len(r.stack) {
 		at, in := r.jitScanRecordAt(jitScanLevel{region: uintptr(cur.region), window: uintptr(cur.window), e: cur.e})
 		if !in {
-			return r.jitViewsFailed(idx, "a level whose frame record is not found")
+			panic(jitViewsFailed(idx, "a level whose frame record is not found"))
 		}
 		w, ok := r.jitRegWalk(at)
 		if !ok {
-			return r.jitViewsFailed(idx, "a frame record that names no caller")
+			panic(jitViewsFailed(idx, "a frame record that names no caller"))
 		}
 		cur.base = at
 		chain = append(chain, cur)
@@ -413,19 +409,15 @@ func (r *Runtime) jitLevelViewsWalk(idx int, root uintptr, topWin unsafe.Pointer
 		}
 		ri, ok := r.jitStackIndex(w.stack)
 		if !ok {
-			return r.jitViewsFailed(idx, "a caller's operands off the stack")
+			panic(jitViewsFailed(idx, "a caller's operands off the stack"))
 		}
 		cur = jitViewLevel{window: r.stack[at-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: w.e}
 	}
 	if len(chain) == 0 || uintptr(r.stack[chain[len(chain)-1].base-1].ref) != root {
-		return r.jitViewsFailed(idx, "no frame record names the run's level")
+		panic(jitViewsFailed(idx, "no frame record names the run's level"))
 	}
 	n := len(chain)
-	for len(s.ssaCtxs) < idx+1+n {
-		if !r.jitGrowContexts() {
-			return r.jitViewsFailed(idx, "no context for its levels")
-		}
-	}
+	r.jitContextsFor(idx + n)
 	run = s.ssaCtxs[idx]
 	// The run's own level's call: the outermost's record's.
 	topCall := jitTopCall(run, chain[0].e)
@@ -489,26 +481,26 @@ func (r *Runtime) jitLevelViewsWhole(idx int) int {
 	for j := vr.from; ; j-- {
 		w, ok := r.jitRegWalk(int(jitLevelOf(s.ssaCtxs[j]).Base()))
 		if !ok {
-			return r.jitViewsFailed(idx, "a frame record that names no caller")
+			panic(jitViewsFailed(idx, "a frame record that names no caller"))
 		}
 		if j == idx+1 {
 			if w.window != root {
-				return r.jitViewsFailed(idx, "more levels than the top's index says")
+				panic(jitViewsFailed(idx, "more levels than the top's index says"))
 			}
 			break
 		}
 		if w.window == root {
-			return r.jitViewsFailed(idx, "fewer levels than the top's index says")
+			panic(jitViewsFailed(idx, "fewer levels than the top's index says"))
 		}
 		ri, ok := r.jitStackIndex(w.stack)
 		if !ok {
-			return r.jitViewsFailed(idx, "a caller's operands off the stack")
+			panic(jitViewsFailed(idx, "a caller's operands off the stack"))
 		}
 		base := int(jitLevelOf(s.ssaCtxs[j]).Base())
 		l := jitViewLevel{window: r.stack[base-1].ref, region: unsafe.Pointer(&r.stack[ri]), e: w.e}
 		at, in := r.jitScanRecordAt(jitScanLevel{region: w.stack, window: w.window, e: w.e})
 		if !in {
-			return r.jitViewsFailed(idx, "a level whose frame record is not found")
+			panic(jitViewsFailed(idx, "a level whose frame record is not found"))
 		}
 		l.base = at
 		jitSetView(s.ssaCtxs[j-1], run, l, uintptr(unsafe.Pointer(w.st)))

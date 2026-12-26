@@ -731,7 +731,7 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcD
 	}
 	if idx == len(s.ssaCtxs)-1 && s.bounds.LevelLimit == uint64(len(s.ssaCtxs)) {
 		// As jitRegGoCallMadeOf: a call from the last context, more of them
-		// for the native calls after it.
+		// for the runs beneath it.
 		r.jitGrowContexts()
 	}
 	// What the call's end reads of the run, as it was when the call
