@@ -222,7 +222,14 @@ exit runs reflection too, while the parameters are in machine
 registers: where such a function assigns a parameter
 (`ir.Program.HomeParams`), each assignment is written to the
 parameter's frame slot as well, as a captured local's is where it has no
-cell of its own, and Function.arguments reads it there.
+cell of its own, and Function.arguments reads it there. An entry reads such
+a parameter as it does such a local too, from its slot as from a cell
+(`loadHome`): a reference read there has its pointer word in the slot, and
+one copied before the assignment and still used after it is kept
+in a keep cell, as any whose cell a store may write is. An entry's plain
+load of a slot has its pointer word there for good. A `quickjs_verify` build
+panics where a value read so is in a slot the code writes
+(`checkSlotStores`).
 
 **One register instruction, one or more IR instructions.** Most register
 instructions are one IR instruction with their operands named: `add r4, r2,

@@ -1001,13 +1001,15 @@ type Program struct {
 	// closure captured one -- and Go answers a key that is one's alias
 	// with it, the call's argument otherwise, as the object would.
 	ArgumentParams int
-	// HomeParams marks a sloppy function under WithNodeQuirks that
-	// assigns its parameters: legacy Function.arguments, which any call
-	// may run, reads them from the frame's slots of another activation,
-	// so native code writes each assignment of one there too, as the
-	// interpreter's register does (the ssa builder's assign), rather than
-	// only at its exits. It reads them as ever.
-	HomeParams bool
+	// HomeParams marks, by parameter, those a sloppy function under
+	// WithNodeQuirks assigns, or is nil for none: legacy
+	// Function.arguments, which any call may run, reads them from the
+	// frame's slots of another activation, so native code writes each
+	// assignment of one there too, as the interpreter's register does (the
+	// ssa builder's assign), rather than only at its exits. An entry reads
+	// one from its slot as from a cell (Homed): a reference read there
+	// keeps its pointer word in the slot, which the assignment writes.
+	HomeParams []bool
 	// ShownParams marks a sloppy function under WithNodeQuirks, whose
 	// parameters any call it makes may read through legacy
 	// Function.arguments: Live has them live throughout.
@@ -1050,6 +1052,13 @@ func (p *Program) PrologueAt(pc int) (n int, inSlots, ok bool) {
 		return 0, false, false
 	}
 	return p.PrologueArgs, pc <= p.PrologueStart, true
+}
+
+// Homed reports whether slot is a parameter's whose assignments the code
+// writes to the frame too (HomeParams).
+func (p *Program) Homed(slot int) bool {
+	k := slot - p.ParamBase
+	return k >= 0 && k < len(p.HomeParams) && p.HomeParams[k]
 }
 
 // IsCaptured reports whether local i is one an inner closure captures

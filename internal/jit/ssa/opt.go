@@ -322,6 +322,7 @@ rounds:
 		checkCallStates(f)
 		checkOperands(f)
 		checkUnmade(f)
+		checkSlotStores(f)
 	}
 	recount(f)
 	compactValues(f)

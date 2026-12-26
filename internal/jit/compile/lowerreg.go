@@ -1168,7 +1168,10 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	}
 	p.ParamsHome = !fn.AssignsParams && !fn.MappedArguments && !fn.HasDirectEval && len(fn.EvalScopes) == 0 &&
 		!fn.Generator && !fn.Async && !paramCaptured(fn)
-	p.HomeParams = m.hints.KeepParams && fn.AssignsParams
+	p.HomeParams = nil
+	if m.hints.KeepParams && fn.AssignsParams {
+		p.HomeParams = make([]bool, p.Params)
+	}
 	p.ShownParams = m.hints.KeepParams
 	liveRegsWithScratch(p, rc, m.hints.KeepParams, ls)
 	regStringParts(p)
@@ -2457,6 +2460,9 @@ func liveRegsWithScratch(p *ir.Program, rc *bytecode.RegCode, keepParams bool, l
 	all := growBools(&ls.all, m)
 	ops = ops[:0]
 	kill := func(r int) {
+		if k := r - p.ParamBase; k >= 0 && k < len(p.HomeParams) {
+			p.HomeParams[k] = true
+		}
 		if r >= 0 && r < n && !captured(r) && !keptParam(r) {
 			ops = append(ops, ir.LiveOp{Slot: int32(r), Clear: true})
 		}
@@ -2539,6 +2545,9 @@ func liveRegsWithScratch(p *ir.Program, rc *bytecode.RegCode, keepParams bool, l
 				// register is taken out of what the next instruction's
 				// set has alone (transfer): a register no code past the loop reads is not live at the
 				// step, nor kept alive across it for a state there.
+				if k := a - p.ParamBase; k >= 0 && k < len(p.HomeParams) {
+					p.HomeParams[k] = true
+				}
 				if a >= 0 && a < n && !captured(a) {
 					stepped[i] = int32(a)
 				}

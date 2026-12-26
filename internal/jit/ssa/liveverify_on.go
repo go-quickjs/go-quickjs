@@ -429,6 +429,57 @@ func checkUnmade(f *Func) {
 	}
 }
 
+// checkSlotStores panics where a value's pointer word lies in a slot of the
+// frame that the code writes -- a parameter's (storeHome), a captured
+// local's without a cell of its own (storeCaptured): a slot's own load, or
+// a phi of nothing else, reads it there whenever it is used, after the
+// write too. Such a slot is read as a cell (OpLocalCell), whose stores the
+// keeps know. A header's state alone may name the load: an entry's, whose
+// exits leave the slot as it is.
+func checkSlotStores(f *Func) {
+	stored := map[int]bool{}
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == OpPropWrite && v.Args[0].Op == OpLocalCell {
+				stored[v.Args[0].Index] = true
+			}
+		}
+	}
+	if len(stored) == 0 {
+		return
+	}
+	origin := origins(f)
+	check := func(user any, x *Value) {
+		if x == nil || x.Type != Tagged {
+			return
+		}
+		if k, ok := origin.Of(x); ok && k >= 0 && x.Shadow == nil && stored[k] {
+			panic(fmt.Sprintf("ssa: %v reads %v in slot %d, which the code writes", user, x, k))
+		}
+	}
+	state := func(user any, s *FrameState) {
+		if s != nil {
+			for _, x := range s.All() {
+				check(user, x)
+			}
+		}
+	}
+	for _, b := range f.Blocks {
+		check(b, b.Control)
+		if b.State != b.Header {
+			state(b, b.State)
+		}
+		for _, v := range b.Values {
+			for _, a := range v.Args {
+				check(v, a)
+			}
+			if v.State != b.Header {
+				state(v, v.State)
+			}
+		}
+	}
+}
+
 // checkOperands panics where a call that reads its operands after script it
 // runs (ReadsAfterScript) has one whose object that script may drop: read
 // from a cell the call may write, or held by an object that is, and not

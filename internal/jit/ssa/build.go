@@ -11421,7 +11421,7 @@ func (b *builder) assign(slot int, blk *Block, v *Value) {
 	}
 	if b.cur == b.root && b.p.IsCaptured(slot) {
 		b.storeCaptured(blk, slot, v)
-	} else if b.cur == b.root && b.p.HomeParams && slot >= b.p.ParamBase && slot < b.p.ParamBase+b.p.Params {
+	} else if b.cur == b.root && b.p.Homed(slot) {
 		b.storeHome(blk, slot, v)
 	}
 	b.write(slot, blk, v)
@@ -11431,7 +11431,8 @@ func (b *builder) assign(slot int, blk *Block, v *Value) {
 // the frame as well (ir.Program's HomeParams), where legacy
 // Function.arguments reads it from another activation while this code
 // runs: the frame slot of a captured local without cells of its own
-// (cellOf), exiting, if it must, to the root frame's state.
+// (cellOf), exiting, if it must, to the root frame's state. What was read
+// of the slot before is a cell's (loadHome), kept where it is still used.
 func (b *builder) storeHome(blk *Block, slot int, v *Value) {
 	st := b.rootState()
 	cell := b.f.newValue(blk, OpLocalCell, Source)
@@ -11440,6 +11441,16 @@ func (b *builder) storeHome(blk *Block, slot int, v *Value) {
 	w.Aux, w.State = int(ir.HostExit), st
 	st.addUse()
 	w.Key, w.Upvalue = localKey(slot), true
+}
+
+// loadHome is parameter slot, one the code writes to the frame as it
+// assigns it (storeHome), read from there at an entry, blk.
+func (b *builder) loadHome(blk *Block, slot int) *Value {
+	cell := b.f.newValue(blk, OpLocalCell, Source)
+	cell.Index = slot
+	v := b.f.newValue(blk, OpLoadCell, Tagged, cell)
+	v.Shadow = cell
+	return v
 }
 
 func (b *builder) write(slot int, blk *Block, v *Value) {
@@ -11565,7 +11576,11 @@ func (b *builder) readVar(slot int, blk *Block) *Value {
 	case len(blk.Preds) == 0 && blk.PC < 0 && slot < blk.Header.Len():
 		// A local an entry did not load, as the interpreter's liveness has
 		// it dead there (fill): the frame's, as an entry loads it.
-		v = b.entryLoad(blk, slot)
+		if b.root.p.Homed(slot) {
+			v = b.loadHome(blk, slot)
+		} else {
+			v = b.entryLoad(blk, slot)
+		}
 	case len(blk.Preds) == 0:
 		// A slot read where nothing defined it: an operand slot past an
 		// entry's depth. The slot IR never reads one; this keeps the form
@@ -12214,6 +12229,17 @@ func (b *builder) fill(blk *Block) {
 				}
 			}
 			f.cache(call).Calls, call.Index = f.siteOf(site), 0
+		}
+		if b.cur == b.root && b.p.HomeParams != nil {
+			// A parameter the code writes to its slot as it assigns it
+			// (storeHome) is read as a captured local is, from the slot as a
+			// cell: a reference used past the assignment is kept then, where
+			// a slot's own load has its pointer word there for good.
+			for _, ix := range l {
+				if i := int(ix); b.p.Homed(i) && !b.p.IsCaptured(i) {
+					b.write(i, blk, b.loadHome(blk, i))
+				}
+			}
 		}
 		// A captured binding is what its cell holds, which native code
 		// assigns (ir.UpvalueWrite), with its pointer word there.
