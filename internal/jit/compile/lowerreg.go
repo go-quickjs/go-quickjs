@@ -1169,6 +1169,7 @@ func lowerRegLits(rc *bytecode.RegCode, fn *bytecode.Function, ms []lowering, li
 	p.ParamsHome = !fn.AssignsParams && !fn.MappedArguments && !fn.HasDirectEval && len(fn.EvalScopes) == 0 &&
 		!fn.Generator && !fn.Async && !paramCaptured(fn)
 	p.HomeParams = m.hints.KeepParams && fn.AssignsParams
+	p.ShownParams = m.hints.KeepParams
 	liveRegsWithScratch(p, rc, m.hints.KeepParams, ls)
 	regStringParts(p)
 	if live := l.litsLive(p, start); len(live) != 0 {

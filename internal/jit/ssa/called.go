@@ -44,7 +44,8 @@ type CalledClosureFeedback interface {
 // local it is kept in: that local holds nothing else at an entry, the
 // closure being all it is ever given but its dead zone's marker. Any other
 // use -- an argument, a store, a comparison, a return, a copy kept across a
-// loop's header -- has it made. A call of a value of it a phi merges, made
+// loop's header, a frame's slot script may read while a call made from
+// the frame runs (shownValues) -- has it made. A call of a value of it a phi merges, made
 // past a loop's header, is of the one closure; one of a closure made in a
 // loop's turn is of that turn's own. And the captured bindings the inlined
 // code reads in the function's slots must be the ones the closure took: no
@@ -84,7 +85,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 	// i are all[start[i]:start[i+1]] -- and the values blocks branch on
 	// or return.
 	n := f.nextID
-	start, controls := f.int32List(n+1), f.bools(n)
+	start, controls, shown := f.int32List(n+1), f.bools(n), f.shownValues(n)
 	for _, blk := range f.Blocks {
 		for _, v := range blk.Values {
 			for _, a := range v.Args {
@@ -367,7 +368,7 @@ func (b *builder) calledClosures() (map[int]int, map[string]int) {
 		}
 		phis, good := sameCount != len(setList), true
 		for _, x := range setList {
-			if controls[x.ID] {
+			if controls[x.ID] || shown[x.ID] {
 				good = false
 			}
 			for _, u := range users(x) {

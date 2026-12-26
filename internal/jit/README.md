@@ -4179,7 +4179,17 @@ and the second inlining their calls with no check of the callee and leaving
 the closures unmade, as a callback the caller makes is (`MadeCallback`):
 what they capture is read and assigned as the caller's slots, a frame state
 names the template, Go makes the closure at an exit, and an exit inside the
-inlined call has Go make its frame calling that closure. The entry after the
+inlined call has Go make its frame calling that closure. A closure that
+script may find in the frame of a function it is given to is made, though the
+frame's code only calls it: while a call made from an inlined frame runs, Go
+has the frames of the call's state (`jitRegCallFrames`), the receiver of each
+a call site's `getThis` and, under `WithNodeQuirks`, a sloppy function's
+parameters its `arguments` (`InlineState`'s `Shown`), and could make there
+only another closure than the one the code goes on with (`shownValues`), as
+an object escape analysis would leave unmade is made for such a call
+(`inlineCallState`). Both ask it of the calls `FrameDescribed` names; a
+`quickjs_verify` build panics where another's state describes inlined
+frames. The entry after the
 closure, there for Go to go on after making it, is dropped. Where it makes
 no other closure, its cells go back to their pool too (`CellsBack`).
 

@@ -85,6 +85,7 @@ TestJITRegLoopMeanInProgramUnits: builds code, snapshots or lowerings and looks 
 TestJITReleasedWhileCompiling: compiles that are dropped, refused, crash or wait, so none is entered
 TestJITResumesInFrame: calls the runtime's own functions, no script's code
 TestJITReturnWorkIsItsSite: calls the runtime's own functions, no script's code
+TestJITShownFrameClosuresMade: skips: the stress throws away the code it looks at
 TestJITSlowCodeJudgedAgain: skips: its function is no longer judged slow on empty calls
 TestJITSnapshotAnswersAsAsked: builds code, snapshots or lowerings and looks at them, running none
 TestJITSnapshotBoundedGather: builds code, snapshots or lowerings and looks at them, running none

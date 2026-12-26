@@ -1358,6 +1358,11 @@ func (s *FrameState) InlineDepth() int {
 // Base the first of them is, among the caller's slots at the call; or 0.
 // Go gives the frame them (the VM's f.args), which its apply_arguments
 // hands on.
+//
+// Shown is how many slots past Base's script may read of the frame while a
+// call made from it runs, which the frame's own code need not read: its
+// receiver, a stack trace's, and, of a sloppy function under
+// WithNodeQuirks, its parameters after it, legacy Function.arguments'.
 type InlineState struct {
 	Parent   *InlineState
 	Closure  uintptr
@@ -1369,6 +1374,7 @@ type InlineState struct {
 	Depth    int
 	Site     int
 	Args     uint64
+	Shown    int
 }
 
 // Kind is how a block ends.

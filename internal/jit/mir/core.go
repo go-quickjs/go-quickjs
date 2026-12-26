@@ -8205,6 +8205,9 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 		// Made from an inlined frame: the frames it is in, which Go makes
 		// in the contexts between its caller's and its callee's, the
 		// innermost left at the call (abi.ExitCalled).
+		if cs := v.Calls(); verifyDescribed && (len(cs) == 0 || !cs[0].FrameDescribed()) {
+			panic(fmt.Sprintf("mir: %v describes the inlined frames it is made from, which ssa's FrameDescribed does not have", v))
+		}
 		at, n := c.exitInlines(s.Inline, abi.ExitCalled, false)
 		st.InlineAt, st.InlineN = uint32(at), uint16(n)
 		c.exitInlineLast = -1

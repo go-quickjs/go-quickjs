@@ -1008,6 +1008,10 @@ type Program struct {
 	// interpreter's register does (the ssa builder's assign), rather than
 	// only at its exits. It reads them as ever.
 	HomeParams bool
+	// ShownParams marks a sloppy function under WithNodeQuirks, whose
+	// parameters any call it makes may read through legacy
+	// Function.arguments: Live has them live throughout.
+	ShownParams bool
 	// Forwards marks code whose apply_arguments -- f.apply(x, arguments),
 	// a Host -- hands on the arguments its frame was given, which it reads
 	// natively from its context (abi.Context's Args): a native call writes

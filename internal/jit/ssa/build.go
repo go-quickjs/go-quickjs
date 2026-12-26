@@ -7290,8 +7290,9 @@ var errUnmadeSeen = errors.New("ssa: a closure not made is seen")
 // template its slot holds, and phis merging nothing but those and the
 // closure made where a call left out takes it (leftOutMakes), which may
 // be used as any object is -- are used by nothing but frame states and
-// its initialization's check, and every call inlined of it with no check
-// of its callee (closureFrames) calls one of them. The first build found so, but where it left a callee's
+// its initialization's check, and are nothing script reads of a frame a
+// call is made from (shownValues), and every call inlined of it with no
+// check of its callee (closureFrames) calls one of them. The first build found so, but where it left a callee's
 // calls of what it is given to exits, it built nothing past them -- a
 // parameter assigned after its call, a closure given on to another call
 // in the loop's turn -- which this one does.
@@ -7305,6 +7306,7 @@ func (b *builder) unmadeAlone() error {
 	// stamp, so that the tables are made once, whatever the closures.
 	var set, also, made []int32
 	stamp := int32(0)
+	var shown []bool
 	for pc0 := range b.madeCalls {
 		tmpl := b.made[pc0]
 		var closes []*frame
@@ -7336,6 +7338,9 @@ func (b *builder) unmadeAlone() error {
 			if m.pc0 == pc0 && m.v.ID < len(made) {
 				made[m.v.ID] = stamp
 			}
+		}
+		if shown == nil {
+			shown = b.f.shownValues(b.f.nextID)
 		}
 		var phis []*Value
 		for _, blk := range b.f.Blocks {
@@ -7373,6 +7378,9 @@ func (b *builder) unmadeAlone() error {
 				return errUnmadeSeen
 			}
 			for _, v := range blk.Values {
+				if set[v.ID] == stamp && shown[v.ID] {
+					return errUnmadeSeen
+				}
 				if set[v.ID] == stamp && v.Op == OpPhi || v.Op == OpCheckInit {
 					continue
 				}
@@ -7410,7 +7418,8 @@ func (b *builder) callbackSeen() bool {
 // unmadeUse is a value that reads one of templates -- closures' the code
 // does not make, by their cells' addresses -- or a phi that may be one, or
 // the block's control that is; nil where none does. Phis hand it on, and
-// a frame state may name it, and the check that a binding is initialized
+// a frame state may name it, but where script reads it of the frame while
+// a call runs (shownValues), and the check that a binding is initialized
 // may read it, which looks for the dead zone's marker alone; anything else
 // is a use of the closure: a store, a call's operand, a comparison, a
 // guard, a return.
@@ -7433,6 +7442,7 @@ func (f *Func) unmadeUse(templates []uintptr) *Value {
 	if !any {
 		return nil
 	}
+	shown := f.shownValues(f.nextID)
 	for changed := true; changed; {
 		changed = false
 		for _, v := range phis {
@@ -7446,6 +7456,9 @@ func (f *Func) unmadeUse(templates []uintptr) *Value {
 			return blk.Control
 		}
 		for _, v := range blk.Values {
+			if may[v.ID] && shown[v.ID] {
+				return v
+			}
 			if v.Op == OpPhi || v.Op == OpCheckInit {
 				continue
 			}
@@ -7457,6 +7470,37 @@ func (f *Func) unmadeUse(templates []uintptr) *Value {
 		}
 	}
 	return nil
+}
+
+// shownValues marks, by ID below n, the values script may read of an
+// inlined frame while a call made from it runs (InlineState's Shown),
+// whether or not the frame's code does: Go makes the frames of the call's
+// state while the callee runs (FrameDescribed), a slot of theirs a stack
+// trace's receiver or an element of f.arguments, and what it read there is
+// the value the code goes on with. Go could make no closure there from a
+// template: the code would go on with another. A call made with its
+// innermost frame left out (LeavesFrame) shows the others.
+func (f *Func) shownValues(n int) []bool {
+	shown := f.bools(n)
+	for _, blk := range f.Blocks {
+		for _, v := range blk.Values {
+			if v.Op != OpCall || v.State == nil || v.State.Inline == nil || !v.Calls()[0].FrameDescribed() {
+				continue
+			}
+			in := v.State.Inline
+			if v.LeavesFrame() {
+				in = in.Parent
+			}
+			for ; in != nil; in = in.Parent {
+				for k := in.Base + 1; k <= in.Base+in.Shown; k++ {
+					if x := v.State.Slot(k); x != nil && x.ID < n {
+						shown[x.ID] = true
+					}
+				}
+			}
+		}
+	}
+	return shown
 }
 
 // inlineFrame is the frame of site inlined in the frame being translated,
@@ -12076,6 +12120,12 @@ func (b *builder) frameState(blk *Block, pc int) *FrameState {
 		b.markLearned(s, pc)
 		if fr.site.Arguments || fr.site.ReadsArguments {
 			s.Inline.Args = uint64(len(fr.args)+1)<<32 | uint64(fr.base-fr.argSlot)
+		}
+		if fr.site.Window {
+			s.Inline.Shown = 1
+			if b.p.ShownParams {
+				s.Inline.Shown += b.p.Params
+			}
 		}
 		b.prologueArgs(s, fr, pc)
 		return s
