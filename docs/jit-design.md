@@ -1111,113 +1111,43 @@ What the work found that the architecture above does not yet place.
   to -13%, which measured level, its loop judged slow for its calls of
   the async callee. Suspensions made by Go at once, and for await's and
   yield*'s steps as calls of Go, measured within 1.3% and were left out.
-- **A loop's compile decided by a bridged level's take.** Closed. A call
-  of Go from levels the handlers' bridge entered has Go take those
-  levels (`jitBridgeTakeAll`), and each take forces a back-edge check on
-  the interpreter's frame below; where a loop compiles for its frame is
-  then decided by which calls of Go happened to be made, not by its
-  own work. Native number-to-string conversion took 33 such calls a
-  render out of ssr's renders, and the shared budget, no longer forced
-  on an `aa` frame, ran out in an interpreted `Za`'s loop, which
-  compiled for it: one compile more a render, about 0.7 ms, FirstRender
-  +0.9%, steady Render level. A take should not force the check that
-  decides when a loop compiles. A second instance, with short string
-  sums made natively: Typescript's ForStatement.prototype.emit lost its
-  callee compile, which its caller's megamorphic `ast.emit` had asked
-  for from a level with a native context (`jitRegCalledOften`); with
-  fewer calls of Go taking the bridge's levels, the call reached the
-  code-less callee from a level with none, a call of Go that runs it in
-  the interpreter and asks nothing, and its 234 runs a run stayed under
-  its own first compile's 399. A function's tier-up should count every
-  invocation whatever its caller's level, as V8's interrupt budget on
-  the function's own FeedbackCell does.
-
-  Closed by three rules (internal/jit/README.md). A call of Go from
-  native code of a callee with no code asks the callee rule as the
-  handlers' calls do (`jitRegCalleeAsk`), whatever the site's cache and
-  the caller's level. A callee is compiled for its native callers only
-  once its own runs, each its work, are past V8's budget for feedback
-  allocation (`jitBudgetForFeedback`, `jitRegFedOwn`), on every route,
-  run by jitIn meanwhile (`jitInKnown`, `jitRegArmFed`). And a
-  function with code raises a loop's urgency where its own frames spent
-  their OSR budget (`jitRegArmEdges`), a check of the runtime's
-  interrupt budget only once that much of its own work is done since
-  the last raise. Projected: the base's callee compiles back,
-  ForStatement.emit's among them, loops compiled by their own work, and
-  a small change in the number of compiles. Measured: ForStatement.emit
-  compiled for its callers at its 12th run, whichever level calls it,
-  where the base compiled it at its third (and its tests: a callee
-  compiled at the same run from a level with a native context and
-  without); Za's loop compiled once in the server rendering, at its
-  own budget, every run. The feedback minimum leaves callees that run
-  fewer times than it uncompiled: 89 compiles fewer over Octane's first
-  runs (1416 to 1327), 2345 over the micro-benchmarks' (12293 to 9948,
-  their file's load in each), most of them functions run under a
-  hundred times -- Gameboy's rarely run opcode handlers, PdfJS's font
-  set-up, the micro-benchmarks' set-up lambdas -- and deoptimizations
-  fall with them, Octane's 337 to 323, the micro-benchmarks' 1506 to
-  1036. The compiles' time, each phase over Typescript, Mandreel, zlib,
-  PdfJS and Gameboy, fell 2.2% in all, Typescript's 2.9%. Run by jitIn
-  while unfed, such a callee's calls cost no call of Go: Gameboy's first
-  run in the background, 2.7% longer with each a call of Go, is the
-  base's again.
+- **A loop's compile decided by a bridged level's take.** Closed. A
+  function's tier-up counts its own runs, whatever its caller's level, by
+  three rules (internal/jit/README.md). A call of Go from native code of
+  a callee with no code asks the callee rule as the handlers' calls do
+  (`jitRegCalleeAsk`), whatever the site's cache and the caller's level.
+  A callee is compiled for its native callers only once its own runs,
+  each its work, are past V8's budget for feedback allocation
+  (`jitBudgetForFeedback`, `jitRegFedOwn`), on every route, run by jitIn
+  meanwhile (`jitInKnown`, `jitRegArmFed`). And a function with code
+  raises a loop's urgency where its own frames spent their OSR budget
+  (`jitRegArmEdges`), a check of the runtime's interrupt budget only once
+  that much of its own work is done since the last raise. Measured: 89
+  compiles fewer over Octane's first runs (1416 to 1327), 2345 over the
+  micro-benchmarks' (12293 to 9948), most of them of functions run under
+  a hundred times; deoptimizations 337 to 323 and 1506 to 1036; the
+  compiles' time over Typescript, Mandreel, zlib, PdfJS and Gameboy 2.2%
+  less.
 - **Optimized code's calls of a callee's baseline code.** Closed. A call
   optimized code makes of a function with no optimized code is jitIn's,
-  by the feedback table's handlers, or a call of Go, which enters the
-  callee's baseline code at its entry word; never the baseline code
-  from the optimized code, as TurboFan's and Maglev's calls enter
-  Sparkplug's code through the function's code entry. jitIn runs the
-  handlers because baseline code's returns count no runs, so a callee
-  run by it was never compiled (Gameboy's opcodes' functions). In
-  Gameboy's first run in the background, 20,776 calls by jitIn ran
-  their callees by the handlers, and 6,952 calls of Go entered a
-  callee's baseline code. The change: baseline code's returns count the
-  runs as the feedback dispatcher's do (`regTickRet`'s count and
-  `jitEnters`), on both architectures, and jitIn dispatches to the
-  callee's entry word (`jitBLEntry`) where it has one, as the owned
-  variant's calls do.
-
-  Closed: baseline code's returns already counted the runs -- they are
-  the feedback dispatcher's handlers (`TestBaselineReturnsCountRuns`)
-  -- and jitIn had run the feedback table because the context's table,
-  as a return's dispatch left it, was the calling level's tier. jitIn
-  now sets the table at each call by the callee's tier and enters its
-  baseline code at its entry word (nativegen's `jitEnter`). It takes
-  the callees it took before, no more: what changes is what runs for
-  them. Projected: 30-50 ns a call of a short body, Gameboy 0.3-0.8%,
-  Typescript 0.15%. Measured on the Ryzen 5 3600 with the queued
-  callees' change beside it (placements, k = 4): the micro-benchmarks'
-  geomean 1.000 with the JIT and without; the V8 suite 75.7 to 75.4 ms
-  steady, Octane's first runs RayTrace -8.1%, PdfJS -3.3%, Box2D -3.1%
-  (with the baseline negation's lattice, which the entry's runs of
-  baseline code exposed), Octane's total steady 1837.5 to 1853.6 ms,
-  Typescript +1.9% (faster at one placement), AWFY and ssr level; the
-  interpreter's hot code the same, the feedback handlers 30 instructions
-  longer.
-- **jitIn for callees whose compile is queued.** Closed. A function whose
-  compile is under way in the background has `jitEnters` set until its
-  code is installed, and jitIn takes no such callee: each of its native
-  callers' calls is a call of Go for the whole of the queue's wait,
-  about 250 ns of it a call. Gameboy's first run in the background
-  makes 5,000 to 7,000 such calls, at the base as at the change (5,254
-  and 7,323 in two runs). jitIn could take a callee whose only reason
-  for `jitEnters` is its queued compile, its runs counted as before,
-  and leave its calls to Go again at the install.
-
-  Closed: a callee with no code whose compile for its native callers is
-  queued, or one they know, stays jitIn's while it waits
-  (`jitRegQueuedByJitIn`, `jitRegArmQueued`); its returns count
-  `jitQueuedPeriod` (16) runs between the calls of Go that look at the
-  compile, count the period's work toward it, and install it once done.
-  Projected: Typescript's first run in the background about 0.5% less,
-  Gameboy's about 1.3%, Box2D's about 0.4%. Measured on the Ryzen 5 3600
+  by the feedback table's handlers, or a call of Go. Either enters the
+  callee's baseline code, where it has some, at its entry word
+  (`jitBLEntry`, nativegen's `jitEnter`): jitIn sets the context's
+  handler table at each call by the callee's tier. Measured on the Ryzen
+  5 3600 with the next item beside it (placements, k = 4): the
+  micro-benchmarks' geomean 1.000, the V8 suite 75.7 to 75.4 ms steady,
+  Octane's first runs RayTrace -8.1%, PdfJS -3.3%, Box2D -3.1%, its
+  total steady 1837.5 to 1853.6 ms, Typescript +1.9% (faster at one
+  placement), Are We Fast Yet and ssr level.
+- **jitIn for callees whose compile is queued.** Closed. A callee with no
+  code whose compile for its native callers is queued, or one they know,
+  stays jitIn's while it waits (`jitRegQueuedByJitIn`,
+  `jitRegArmQueued`); its returns count `jitQueuedPeriod` (16) runs
+  between the calls of Go that look at the compile, count the period's
+  work toward it, and install it once done. Measured on the Ryzen 5 3600
   with direct entry beside it, Octane's Typescript, PdfJS, Gameboy and
   Box2D with compiles in the background: 1145.4 to 1116.2 ms steady
-  (-2.6%), 2154.1 to 2118.0 first and steady (-1.7%); Gameboy's first
-  run 183.1 to 173.3 (-5.3%, faster at every placement), Typescript's
-  steady run 964.4 to 933.7 (-3.2%), its first 1678.9 to 1652.0 --
-  more than projected, the queue's waits longer on six cores than the
-  Threadripper's counts were taken on.
+  (-2.6%), 2154.1 to 2118.0 first and steady (-1.7%).
 - **Functions left invalid after a deoptimization at an inlined copy.**
   Closed, with no change: its premise was wrong. Typescript's
   walk*Children functions inline the walker's walk, and a guard of that
@@ -1265,65 +1195,19 @@ What the work found that the architecture above does not yet place.
   (prettier +22.7%, coffeescript +10.8%) and Octane 1.8% more. Counting
   every raise from the check, as before 0b462d923, was 1.4% faster over
   first runs and 2.3% slower steady, buble +32%.
-- **jitIn's levels.** Open in part (its last paragraph). jitIn took a
-  callee only from a level whose native context was its own and current
-  (`jitInAttach`, `jitIn`'s checks). In Typescript's first run in the
-  background about 54,000 calls of Go were of callees jitIn takes,
-  refused at the level: its
-  native context stale (missed: stale code, 38,525 calls in the
-  foreground run's counts), the call made from an inlined frame (13,688),
-  or attached to another code's level (26,460). Each is about 250 ns, a
-  few per cent of the run. Rebinding a stale context natively, as
-  `jitRebind` does for a later run of the same code, and calls from
-  inlined frames are the two to look at first.
-
-  Measured since, jitRebind's checks replayed in Go at each of the
-  foreground run's misses: of the same code's (stale run and stale
-  locals), 13,300 are not refusals at all -- every check passes; the
-  call reached Go for another reason, its callee not jitIn's yet, and
-  became so at the call's own ask (`jitInGoCall` runs after the call),
-  Go attaching the level then -- and 9,400 are refused because the
-  run's frame is not the runtime's top frame. So rebinding the same code
-  at another window or run, as first projected for about 33,000 calls,
-  has about 9,400 to win. The lever is the top-frame check: 36,400 calls
-  across the kinds, 27,100 of them a level of other code, where Go has
-  made the frames of native callees' levels past the run's
-  (`jitRegNestedBegin`, `jitInMakeFrames`); 11,300 more are a level of
-  other code whose closure's register code is not the state's.
-
-  Measured again at the frame depth native code runs the level at (the
-  replay above had run inside Go's call, past the frames Go makes for
-  it): no miss fails the top-frame check; 39,161 were levels of other
-  code, which jitIn then rebound natively (`jitRebind`, gone since), and 23,254 the
-  same code's whose checks all pass. With the rebinding, Typescript's
-  misses of other code fall from 39,093 to 21,333 and its attaches from
-  62,523 to 43,140. What is left, counted natively: 24,464 of jitIn's
-  entries are refused at their first check, the level one the bridge
-  entered from the handlers' frames (abi.Context's Native), which Go
-  takes over (`jitBridgeTake`) before it gives it a native context --
-  stage 6's one loop removes that; and about 18,500 misses, of either
-  code, whose calls reached Go without entering jitIn, not classified
-  yet. Calls from inlined frames (16,754) are still Go's.
-
-  The rebinding of other code: projected, about 39,000 calls of Go
-  fewer, Typescript -0.4% to -0.7%. Measured on the Ryzen 5 3600
-  (placements, k = 4), 17,700 of them recovered: Typescript's run 2010.9
-  to 1991.5 ms first and steady (-1.0%, its first run faster at every
-  placement), 1047.2 to 1041.0 steady; with compiles in the background
-  1646.1 to 1629.1 (-1.0%), 975.1 to 962.1 steady (-1.3%); at
-  GOMAXPROCS=1 its steady run -1.5%. The micro-benchmarks' geomean
-  1.000, the V8 suite, Octane's total, Are We Fast Yet and ssr level,
-  the compiles' time 0.9% less. Open still: the bridged levels and the
-  misses that do not enter jitIn, above.
-
-  Closed in part by stage 6's one loop ("One loop", below): every level's
-  calls by the handlers are made on its loop's native context, so that
-  no level is attached or rebound and none misses a stale context, and a
-  level the bridge entered makes them too. In Typescript's run on the
-  spot, the calls of Go of callees jitIn takes that are left to Go are
-  now those made from an inlined frame (9,026), from a native callee of
-  a level the bridge entered (29,327), and those jitIn finds it may not
-  make there (11,586 "left: other", 739 for want of a frame block).
+- **jitIn's levels.** Open in part, and stage 6's: jitIn is to go, a
+  callback a call through the entry word ("What is left after the one
+  loop, and in what order", item 1's R3). A level's calls by the handlers
+  are made on its loop's native context ("One loop", below), a level the
+  bridge entered makes them too, and so does one whose call an inlined
+  callee makes; in a run of Typescript no call jitIn could make is left
+  to Go for an inlined frame, a frame block or another reason (item 5
+  there). jitIn makes no call, among others, where no native loop runs
+  the run, for a native callee of a level the bridge entered or one of
+  typed code, past a frame Go has not made or a generator's resumption,
+  or where an interrupt is due (`jitInWhyNot` and `jitInWhyLeft` say
+  which, counted by `JITInRefusals`). Where Go reads the frames below a
+  callee it runs, Go makes them then (`jitInMakeFrames`).
 - **Unmade objects at exits that write the frame themselves.** Open.
   Go makes the objects escape analysis left unmade of the slots the
   exits' descriptions and the call states' records name so
@@ -1351,14 +1235,21 @@ What the work found that the architecture above does not yet place.
   hardened runtime and the entitlement (`codesign --options runtime
   --entitlements`), as `TestDarwinHardenedRuntimeRefused` signs one
   without it.
-- **Megamorphic named reads and writes in Go.** Open, sized only. A
-  property read or write that native code leaves to Go -- a megamorphic
-  site's miss (ssa's megamorphic read), or an accessor the code does not
-  inline nor call natively -- is a call of Go at each run (`get_prop`,
-  `set_prop` among `-jitreport`'s register calls of Go). One run of Web
-  Tooling's 18 tools, a process each: 465,687 `get_prop` and 140,084
-  `set_prop`; Octane's 15 benchmarks: 69 `get_prop`. Which of the two
-  each is, and how many a native path would keep, is not yet counted.
+- **Megamorphic named reads and writes in Go.** Open, to be counted
+  again. A property read or write native code leaves to Go -- a
+  megamorphic site's miss, or an accessor the code does not inline nor
+  call natively -- is a call of Go at each run (`get_prop`, `set_prop`
+  among `-jitreport`'s register calls of Go). Native code serves a read
+  past `abi.MegaDepth` prototypes by the validity cell of the receiver's
+  chain and a primitive's by its realm's prototype; a store Go makes for
+  want of an entry of the megamorphic cache fills the entry, so that the
+  next of the layout is native code's; and an addition at a site that has
+  met only objects without the property is looked for in that cache
+  before the receiver's keys are searched. Before the stores and the
+  additions, one run of Web Tooling's 18 tools, a process each, made
+  465,687 `get_prop` and 140,084 `set_prop`, and Octane's 15 benchmarks
+  69 `get_prop`. How many are left, which of the two kinds each is, and
+  how many a native path would keep, is not counted.
 - **Valid code's holds within a long turn.** Open. Code the cache keeps
   holds strongly what its guards compare with and what it inlined, while
   it may run (internal/jit/README.md, "The code cache, budgets and
@@ -1380,7 +1271,8 @@ What the work found that the architecture above does not yet place.
   instructions, its code taking Go's property paths after unparkings and
   compiles again of code whose inlined closures and holders, a turn's,
   had died.
-- **Slow verdicts that outlive their cause.** Measured, not built. Four
+- **Slow verdicts that outlive their cause.** Closed, a stated cost: the
+  verdict pays and is kept, with no rule that lifts it early. Four
   verdicts take a function's code away until a count of calls has passed:
   Go stops entering code whose stretches' work does not pay for its
   entries (`jitRegJudge`, the loops' and runs' checks; lifted after
@@ -1408,9 +1300,9 @@ What the work found that the architecture above does not yet place.
   34,800 reads of Go's a run) is judged by its stretches and judged
   rightly: its keyed read of another own getter is Go's by design, so each
   entry ends at a call of Go. That keyed read is the next item.
-  A stated cost, not a regression: the stretch verdict pays and is kept.
-  Counted in instructions (medians of 3, `-n 3` with the JIT, on a
-  Threadripper PRO 9985WX) with the verdict turned off, Web Tooling's
+  What the stretch verdict saves, counted in instructions (medians of 3,
+  `-n 3` with the JIT, on a Threadripper PRO 9985WX): with it turned off,
+  Web Tooling's
   prepack runs 2.82% more, babel-minify 4.27%, babel 2.46%, prettier 1.42%
   and terser 1.34%, the other tools -0.45% to +0.99%, the V8 suite, Octane
   and Are We Fast Yet within 0.24%. A relapse, the verdict earned again
@@ -1481,39 +1373,14 @@ What the work found that the architecture above does not yet place.
   4,469 calls of Go in one run of the 18 tools, 32 a run in `extend`'s
   code; whether these are the calls made before the callback has code
   is not yet shown.
-- **One failure of TestJITSameWorkWhileMarking.** Cause found; the
-  learning counter closes it. A CI run on Windows (an AMD EPYC 9V74) at
-  bdb779c38 had three of the register form's tests differ by one or two
-  calls of Go while marking -- prop_create 963 against 962,
-  random_shuffle 26 against 27, regexp_replace 96,093 against 96,095 --
-  with their exits, entries and deoptimizations equal. The warm-up asks
-  whether a function's caches learned while it spent its budget
-  (jitRegWarmUp) by a mark, jitFeedbackMark: a linear sum of each cache
-  entry's shape, holder and chain addresses, each times a prime, weighted
-  by its cache's index plus one. Where a run allocates its shapes at one
-  stride -- a shape for each prototype, 0x150 bytes apart, in
-  `mega_add`, the first test of its group -- the entries a fill drops and
-  those it adds can sum the same: shapes at low bits 0xd650, 0xd7a0 and
-  0xc930 left a cache and shapes at 0xd3b0, 0xd110 and 0xd260 entered
-  it, 161,568 either way. The mark did not move, the warm-up compiled at
-  once where it raises the budget, the test's loop entered native code
-  six iterations early, and the counts of the tests after it differed
-  from that. Whether shapes line up so follows where the heap puts them.
-  On a Ryzen 9 9950X3D2, in batches run beside a load of other tests, it
-  failed in 2 of 20, about 4 of 40 and 8 of 98, then in 0 to 2 of 80
-  from one build to another, and in 0 of 160 once the logging build
-  formatted its records after each run, which changes the heap the next
-  run starts from; 20 runs without the load failed in none, and an
-  earlier 388 repeats at bdb779c38, a9f450aed and d150b23aa, 200 of them
-  four processes at once, in none. The race detector was clean in 8 runs
-  under load on an AMD Ryzen Threadripper PRO 9985WX, and the
-  cancellation above was seen with the cache entries logged. The
-  learning counter -- a count of a
-  function's caches' learnings, bumped where a fill learns -- replaces
-  the sum, and the warm-up decides by no address. The test's holds also
-  wait for the JIT's own count of cycles (jitGCEpoch), which a finalizer
-  makes some time after its cycle: in one hold of 1,280, the runtime's
-  count had moved and the JIT's not yet.
+- **One failure of TestJITSameWorkWhileMarking.** Closed. Whether a
+  function's caches learned while it spent its budget (`jitRegWarmUp`) is
+  told by a count of their learnings (`closureCode`'s `jitLearned`),
+  bumped where a fill learns, so that the warm-up decides by no address:
+  a mark that summed the entries' addresses can stand still while shapes
+  allocated at one stride replace others. The test's holds also wait for
+  the JIT's own count of cycles (`jitGCEpoch`), which a finalizer makes
+  some time after its cycle.
 - **Octane Typescript's later iterations after a return's charge.**
   Closed, a stated price. c3a0a0b07 charges a return its position plus
   one, not its function's whole reach, so a function that mostly returns
@@ -4631,7 +4498,9 @@ the bridge's own cost, below).
    site's fixed answers, the built-in's frame made only for one flagged
    as reading its caller's; R7 the levels found and put off, read from
    the record chain once R2 to R4 make every level a frame of the loop;
-   R8 the docs and the census. Counted before them (one run of every Web
+   R8 the docs and the census. R1 is done; R2, R4 and R6 have their
+   first steps, below; the rest of those three, R3, R5, R7 and R8 are
+   open. Counted before them (one run of every Web
    Tooling tool, a process each, at `1568f7bb0`): 264,000 host exits at
    calls in tail position over the 18 tools -- 93,100 from inlined
    frames, 92,100 of a frame's own call of a function with no code,
@@ -4813,14 +4682,15 @@ the bridge's own cost, below).
    inlining would need and the inliner inlined nothing it lacked; here
    the walk gathers by the inliner's own order and bounds, which the
    callees the build turns away for their programs spend too, so that it
-   may stop short of one the build would inline. The goroutine's time
-   preparing and the compiles' cost are to be measured as it lands.
-   Open: some 8% of typescript's background inlines not made for want
-   of a gather (409 to 510 of some 6,000), which the walk could reach
-   only by deciding as the build does, of the build's own program of
-   each callee and the site's resolved answer -- the runtime's programs
-   lowered for inlining are not the build's, and judged by them the walk
-   refused 343 callees the builds took. Left: item 13.
+   may stop short of one the build would inline. What the preparing
+   costs the goroutine is in item 13.
+   Open: the walk's budget (`jitWalkBudget`) is charged for callees the
+   build then refuses, so that some 8% of typescript's background inlines
+   are not made for want of a gather (409 to 510 of some 6,000). The walk
+   could tell them only by deciding as the build does, of the build's own
+   program of each callee and the site's resolved answer: the runtime's
+   programs lowered for inlining are not the build's, and judged by them
+   the walk refused 343 callees the builds took.
 5. **Calls native code still leaves to Go:** *Done.* The plain
    handlers' `new_w` enters an optimized base constructor by the bridge,
    its object made first, as the owned handlers' does; a construction's
@@ -4842,11 +4712,7 @@ the bridge's own cost, below).
    "left: frame block" 712 to 0, "left: other" 11,019 to 0,
    `call_method_w->function` calls of Go 46,290 to 33,132, code judged
    slow 15 to 12; ssr `Render`'s "left: other" 37 to 0 and "left: frame
-   block" 20 to 0. Left, as follow-ups: an object literal made natively
-   inside a construction the code now runs natively, which leaves for Go
-   at its `new_object_lit` (Web Tooling's babylon, 14,611 such exits a run
-   to 29,214; since none, the literal planned from its site's root --
-   `literalRootMoved`); and host-only callees -- lodash's createCtor and
+   block" 20 to 0. Left: host-only callees -- lodash's createCtor and
    createHybrid (`Vr`, `Jr`, 190 and 126 entries a run), Babel's
    `reference`, lebab's `leave`, terser's `push_uniq` -- which native
    callers now reach through jitIn rather than by a call of Go that
@@ -4855,26 +4721,18 @@ the bridge's own cost, below).
    `-jitreport -jitheld` on an AMD Ryzen Threadripper PRO 9985WX).
    Timed as it landed, with items 2 and 10, on the project's Ryzen 5
    3600: item 10's *Done*.
-6. **Hygiene:** retired code closed where its last level ends, a
-   test-build check of the pins' order, the background test's count
-   bounded by its compile's arrival, the realm kept per level for one
-   code called from two realms, a baseline compile's work counted,
-   leaf calls made without a frame counted; and whether background
-   baseline installs should make room through the optimizing tier's
-   routine where on-the-spot batches use the baseline tier's (to be
-   checked, and fixed on its own if wrong). Typed baseline code
-   flushed when unused: closed in 4591ffc63. The background installs:
-   checked, already made room within the baseline tier's own bound
-   (b6913ad5e). The pins' order: checked in the tests at every pin and
-   unpin (`pinsCheck`). The retired register entries' cost: walked for
-   once a run they were found used among has ended (`usedAtTop`), where
-   every end of a run had walked for each -- Web Tooling's esprima 9% of
-   its CPU in `jitRegCloseRetired` with the JIT, now below pprof's
-   threshold (Threadripper PRO 9985WX). Retired code closed once no
-   level is in it, not with the run (`regUnpinLeft`). Left: the realm
-   kept per level, and the leaf calls' count, a choice for
-   timing. Done since: the background test bounded by its compiles'
-   arrival, and the baseline compile's steps counted (`Stats.Steps`).
+6. **Hygiene.** Open: the realm kept per level, for one code called from
+   two realms, and the count of leaf calls made without a frame, a choice
+   for timing. *Done:* retired code closed once no level is in it, not
+   with the run (`regUnpinLeft`), and the retired register entries walked
+   for once a run they were found used among has ended (`usedAtTop`):
+   Web Tooling's esprima from 9% of its CPU in `jitRegCloseRetired` with
+   the JIT to below pprof's threshold (Threadripper PRO 9985WX); the
+   pins' order checked in the tests at every pin and unpin (`pinsCheck`);
+   the background test bounded by its compiles' arrival; a baseline
+   compile's steps counted (`Stats.Steps`); typed baseline code flushed
+   when unused; background baseline installs make room within the
+   baseline tier's own bound, as on-the-spot batches do.
 7. **Call feedback** (*closed*): what the handlers meet at a call read
    by the next compile (`closureCode`'s `jitCallFB`), V8-like but four
    functions a site where V8's call feedback holds one; an inlined
@@ -4930,7 +4788,8 @@ the bridge's own cost, below).
      `array_map_tail_args` 1.37, then 0.77.
    - *Still open, by cause* (time, instructions):
      - a throw from a callee jitIn entered, ending in Go (`jitInEnd`):
-       `try_throw_callee` 1.42, 1.30;
+       `try_throw_callee` 1.42, 1.30, counted before such an end set up
+       nothing for an operator (1,769 instructions a turn to 1,726);
      - an object added to a property or an element (`o.t += x`,
        `a[i] += x`): one register instruction reads, adds and writes, and
        its operator is not yet its routine's: 5,129 and 5,384 instructions
@@ -4950,17 +4809,18 @@ the bridge's own cost, below).
        copied and set as native code's top (`nativeSetTop`):
        `typed_from_iterable` 1.09, 1.06;
      - the tier's checks at Go's calls of a comparator:
-       `typed_i64_sort` 1.07, 1.04. Of the 17 operations more a
+       `typed_i64_sort` 1.07, 1.04, counted before a callback judged
+       slow asked for its code's verdict once in 64 calls, which took
+       3.3% off its time (a Ryzen 5 3600). Of the 17 operations more a
        comparison takes, its entry from Go is 28 and the feedback
        dispatcher's `ret`, which counts the run and its work against
        the tiers' budgets, 13, the comparator's own body 25 fewer;
      - more instructions in no more time, and left as they are:
        `string_switch_large` 0.36, 1.11, `string_build_large1` 0.99,
        1.12.
-9. **The comparison's residue:** `relational_objects` about 5% over
-   the one loop's base, from the `In` words' extra load. *Stale:* the
-   JIT now takes 97 ns, below the 107 ns it was measured at.
-
+9. **The comparison's residue** (*closed*): `relational_objects`, once
+   about 5% over the one loop's base from the `In` words' extra load,
+   takes 97 ns with the JIT, below the 107 ns it was measured at.
 10. **The optimizing tier's code against Maglev's** (DeltaBlue's list,
     "Follow-ups after the baseline tier's first landing"): values stored
     for exits and loaded again, where V8's frame states are the
@@ -5539,19 +5399,6 @@ Parked, with why:
   again sooner than a whole budget after, or not invalidated late in its
   run: Gameboy's opcodes deoptimize late and wait out their budget in the
   interpreter.
-- *uglify-js's steady runs 4.4% slower with the soft deoptimization at a
-  call no run has made* (item 1): its first deoptimizations come at the
-  calls of `check` and another function rather than at the method reads
-  before them, so the interpreter's caches, the compiles after and their
-  order differ from there -- the same way in each of twelve processes a
-  side (`-jitheld` off). `AST_Node.print` then inlines `add_source_map`,
-  leaves once at its call of the generator and is compiled again, and
-  ends native rather than judged slow by its runs, leaving at the calls
-  in tail position its inlined `doit` makes (item 1's calls in tail
-  position deep in the stack that still leave): 64,200 such exits a run
-  against 59,500. Taken back by the deep calls in tail position from
-  inlined frames and of built-ins (below): uglify-js's steady runs 13.9%
-  faster than at `d59451634`, at every placement.
 
 #### Timed together at fe206661b
 
