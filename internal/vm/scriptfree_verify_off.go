@@ -7,7 +7,7 @@ package vm
 
 func verifyScriptFreeHeld(*Runtime) bool { return false }
 
-func verifyScriptFreeHold(*Runtime, string) {}
+func verifyScriptFreeHold(*Runtime, uint8) {}
 
 func verifyScriptFreeRelease(*Runtime) {}
 

@@ -2932,9 +2932,11 @@ func (r *Runtime) jitRunViewsStand(ctx *abi.Context) bool {
 // code's build takes to run no script (ssa's runsScript: all but a call
 // and an instruction of the frame's), held so in the verifier's build:
 // script entered under it, or a callback of the host's made, panics
-// (verifyScriptEntered).
+// (verifyScriptEntered). The hold keeps the operation's number alone, so
+// that it allocates nothing: the counts of allocations of the verifier's
+// build are the engine's.
 func (r *Runtime) jitHostCallScriptFree(ctx *abi.Context, op ssa.GoOp) bool {
-	verifyScriptFreeHold(r, "Go operation "+string([]byte{'0' + byte(op)/100%10, '0' + byte(op)/10%10, '0' + byte(op)%10}))
+	verifyScriptFreeHold(r, uint8(op))
 	defer verifyScriptFreeRelease(r)
 	return r.jitHostCallOf(ctx)
 }

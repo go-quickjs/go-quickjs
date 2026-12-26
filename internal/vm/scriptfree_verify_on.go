@@ -16,7 +16,7 @@ import "sync"
 // which newNativeFunc never sets (TestJITHostFunctionNoLeaf).
 var verifyScriptFree struct {
 	sync.Mutex
-	held map[*Runtime]string
+	held map[*Runtime]uint8
 }
 
 // verifyScriptFreeHeld reports whether r runs such an operation.
@@ -27,15 +27,17 @@ func verifyScriptFreeHeld(r *Runtime) bool {
 	return ok
 }
 
-// verifyScriptFreeHold says r runs what, an operation taken to run no
-// script, until verifyScriptFreeRelease.
-func verifyScriptFreeHold(r *Runtime, what string) {
+// verifyScriptFreeHold says r runs Go operation op (ssa.GoOp), taken to
+// run no script, until verifyScriptFreeRelease. It allocates nothing once
+// r has held one, for the map takes again the slot r's release left, and
+// the panic's text is made only where the check fails.
+func verifyScriptFreeHold(r *Runtime, op uint8) {
 	verifyScriptFree.Lock()
 	defer verifyScriptFree.Unlock()
 	if verifyScriptFree.held == nil {
-		verifyScriptFree.held = map[*Runtime]string{}
+		verifyScriptFree.held = map[*Runtime]uint8{}
 	}
-	verifyScriptFree.held[r] = what
+	verifyScriptFree.held[r] = op
 }
 
 // verifyScriptFreeRelease ends verifyScriptFreeHold's.
@@ -52,6 +54,6 @@ func verifyScriptEntered(r *Runtime, what string) {
 	op, ok := verifyScriptFree.held[r]
 	verifyScriptFree.Unlock()
 	if ok {
-		panic("vm: " + what + " entered under " + op + ", which native code takes to run no script")
+		panic("vm: " + what + " entered under Go operation " + string([]byte{'0' + op/100%10, '0' + op/10%10, '0' + op%10}) + ", which native code takes to run no script")
 	}
 }
