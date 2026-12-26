@@ -67,6 +67,16 @@ helper threads, so one thread is the fair comparison with it.
 Each Go runner ends with the live heap after a collection, the runtime
 still alive: one that grows with `-n` is a leak.
 
+`-nodequirks` makes every runtime `WithNodeQuirks`, in whose sloppy functions
+`caller` and `arguments` can be read from outside, state the JIT keeps in
+that mode alone. Compare answers taken so (`-want`) with an interpreter's
+taken so (`-hashes`), and through jitdiff with `-args -nodequirks`.
+test262's runner has it as `-conformance.nodequirks`, where the tests fail
+in which V8 departs from the standard: with `-conformance.jit
+-conformance.compare` each test runs in the interpreter too, and only one
+whose two outcomes differ, a failure's message included, fails the run. Few
+of its tests read what the mode alone keeps.
+
 ### The JIT's flags
 
 With `-jit` (a build with `-tags quickjs_jit`):

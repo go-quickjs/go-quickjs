@@ -45,6 +45,8 @@ var (
 	jitBgFlag  = flag.Bool("conformance.jitbackground", false, "with -conformance.jit, compile in the background (WithJITBackground(true)) rather than on the spot")
 	noBlFlag   = flag.Bool("conformance.nobaseline", false, "with -conformance.jit, the optimizing tier alone, the baseline tier off (WithJITBaseline(false))")
 	blFlag     = flag.Bool("conformance.baseline", false, "with -conformance.jit, give every function baseline code at its first run, the optimizing tier off (each runtime's SetJITBaselineFirst)")
+	quirksFlag = flag.Bool("conformance.nodequirks", false, "make every runtime WithNodeQuirks, which fails the tests where V8 departs from the standard: with -conformance.compare, those are the interpreter's and the JIT's alike")
+	compareTo  = flag.Bool("conformance.compare", false, "with -conformance.jit, run each test in the interpreter too, and fail where the two outcomes differ; a test both fail alike is no error under -conformance.nodequirks")
 	reportPath = flag.String("conformance.report", "",
 		"write the list of failing tests to this file")
 	subdirFlag = flag.String("conformance.dir", "",
@@ -153,6 +155,12 @@ func TestConformance(t *testing.T) {
 		res    result
 		reason string
 		jit    vm.JITStats
+		// interp says how the interpreter's outcome differs, under
+		// -conformance.compare.
+		interp string
+	}
+	if *compareTo && !*jitFlag {
+		t.Fatal("-conformance.compare compares the JIT's outcomes with the interpreter's: give -conformance.jit too")
 	}
 	outcomes := make([]outcome, len(tests))
 	next := int64(-1)
@@ -184,21 +192,26 @@ func TestConformance(t *testing.T) {
 					if d := after.TotalAlloc - before.TotalAlloc; d > uint64(*allocReport) {
 						t.Logf("ALLOC %s: %d MB", tests[i].Name(), d/(1<<20))
 					}
-					outcomes[i] = outcome{res, reason, jitStats}
+					outcomes[i] = outcome{res: res, reason: reason, jit: jitStats}
 					continue
 				}
 				var jitStats vm.JITStats
 				res, reason := runOne(suite, tests[i], forcedFeatures, &jitStats)
-				outcomes[i] = outcome{res, reason, jitStats}
+				outcomes[i] = outcome{res: res, reason: reason, jit: jitStats}
+				if *compareTo {
+					var none vm.JITStats
+					ires, ireason := runWith(suite, tests[i], forcedFeatures, &none, false)
+					outcomes[i].interp = differs(res, reason, ires, ireason)
+				}
 			}
 		}()
 	}
 	wg.Wait()
 
 	var (
-		pass, fail, skip int
-		failures         []string
-		byArea           = map[string]*areaStats{}
+		pass, fail, skip, differ int
+		failures                 []string
+		byArea                   = map[string]*areaStats{}
 	)
 
 	// The tally is done afterwards and in order, so that the report reads the
@@ -224,6 +237,10 @@ func TestConformance(t *testing.T) {
 		st.jit.Unframed[0] += outcomes[i].jit.Unframed[0]
 		st.jit.Unframed[1] += outcomes[i].jit.Unframed[1]
 
+		if d := outcomes[i].interp; d != "" {
+			differ++
+			t.Errorf("DIFFERS %s: %s", tc.Name(), d)
+		}
 		switch res {
 		case resultSkip:
 			skip++
@@ -237,7 +254,8 @@ func TestConformance(t *testing.T) {
 			}
 			// A failure that is not one of the named differences is a
 			// regression, and is reported as one.
-			if _, known := knownDifferences[tc.Path]; !known {
+			_, known := knownDifferences[tc.Path]
+			if !known && !(*compareTo && *quirksFlag) {
 				t.Errorf("FAIL %s: %s", tc.Name(), reason)
 			}
 		case resultPass:
@@ -258,6 +276,13 @@ func TestConformance(t *testing.T) {
 	}
 	t.Logf("test262: %d passed, %d failed, %d skipped (%.2f%% of executed)",
 		pass, fail, skip, rate)
+	if *compareTo {
+		t.Logf("the interpreter against the JIT: %d of %d outcomes differ", differ, len(tests))
+		if fail*100 > total {
+			// V8 departs from the standard in far fewer.
+			t.Errorf("%d of %d tests fail in both", fail, total)
+		}
+	}
 	// The memory the run took: the most the process had resident, and the
 	// collector's work over it (memstat), which a change that keeps memory
 	// longer moves however the tests come out.
@@ -371,10 +396,31 @@ func areaOf(path string) string {
 	return parts[0]
 }
 
-// runOne executes a single test and classifies the outcome. It sets
-// *jitStats to what the JIT did in the test.
+// differs says how a test's outcome with the JIT differs from the
+// interpreter's, or nothing.
+func differs(res result, reason string, ires result, ireason string) string {
+	if res == ires && reason == ireason {
+		return ""
+	}
+	say := func(res result, reason string) string {
+		if res == resultPass {
+			return "passes"
+		}
+		return "fails or is skipped: " + reason
+	}
+	return "with the JIT it " + say(res, reason) + "; in the interpreter it " + say(ires, ireason)
+}
+
+// runOne executes a single test, with the JIT under -conformance.jit, and
+// classifies the outcome. It sets *jitStats to what the JIT did in the test.
 func runOne(suite *conformance.Suite, tc *conformance.Test,
-	forcedFeatures map[string]bool, jitStats *vm.JITStats) (res result, reason string) {
+	forcedFeatures map[string]bool, jitStats *vm.JITStats) (result, string) {
+	return runWith(suite, tc, forcedFeatures, jitStats, *jitFlag)
+}
+
+// runWith is runOne with the JIT or without it.
+func runWith(suite *conformance.Suite, tc *conformance.Test, forcedFeatures map[string]bool,
+	jitStats *vm.JITStats, withJIT bool) (res result, reason string) {
 	for _, f := range tc.Meta.Features {
 		if reason, unsupported := unsupportedFeatures[f]; unsupported &&
 			reason != "" && !forcedFeatures[f] {
@@ -405,7 +451,10 @@ func runOne(suite *conformance.Suite, tc *conformance.Test,
 		if *debugger {
 			opts = append(opts, quickjs.WithDebugger())
 		}
-		if *jitFlag {
+		if *quirksFlag {
+			opts = append(opts, quickjs.WithNodeQuirks())
+		}
+		if withJIT {
 			opts = append(opts, quickjs.WithJIT())
 			// On the spot unless told otherwise, as before.
 			opts = append(opts, quickjs.WithJITBackground(*jitBgFlag))
@@ -414,7 +463,7 @@ func runOne(suite *conformance.Suite, tc *conformance.Test,
 			}
 		}
 		rt := quickjs.New(opts...)
-		if *blFlag {
+		if *blFlag && withJIT {
 			// Every template's code the baseline tier's from its first
 			// run, before the runtime runs any code.
 			hostaccess.VM(rt).SetJITBaselineFirst(true)
