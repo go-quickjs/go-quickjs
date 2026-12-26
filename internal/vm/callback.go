@@ -41,6 +41,12 @@ type regCallback struct {
 	// ownThis says the callee's this is the one a call gives it, where an
 	// arrow's is its own (callWith).
 	ownThis bool
+	// declines is how many more calls the interpreter makes for the verdict
+	// on the function's code before the code is looked at again, of the
+	// batch the last look gave, and declined the state they are counted in
+	// once made (jitCallbackDeclined).
+	declines, batch uint8
+	declined        *jitEntry
 	// next is the next of the runtime's callbacks not in use (cbFree).
 	next *regCallback
 }
@@ -224,17 +230,23 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 	if c.args {
 		cb.keepArgs(f, args)
 	}
+	enters := jitBuilt && cb.cl.jitEnters
+	if jitBuilt && cb.declines != 0 {
+		cb.declines--
+		enters = false
+	}
 	var v Value
 	var err error
 	switch {
-	case jitBuilt && cb.cl.jitEnters && !(jitRegSlowEntered(cb.cl) && r.jitRegDeclines(jitRegCode(cb.cl), 1)):
+	case enters && !(jitRegSlowEntered(cb.cl) && r.jitCallbackDeclined(cb)):
 		// Native code made from its register code, or its budget spent
 		// and the compile due, as regEnterW's call (jitRegEnter): a
 		// built-in's callback is a call like any other, its runs spending
 		// its budget and entering its code. Not code judged slow at its
-		// entries, which Go would not enter (jitRegDeclines, as
-		// jitRegEnter asks): the kept callback's handlers run it, as the
-		// interpreter would, the call counted toward the code's retry.
+		// entries, which Go would not enter (jitCallbackDeclined, as
+		// jitRegEnter asks jitRegDeclines): the kept callback's handlers
+		// run it, as the interpreter would, the call counted toward the
+		// code's retry.
 		r.jitNoteCallback(cb.cl)
 		v, err = r.jitRegEnter(f, cb.cl, c, cb.base, 0)
 		r.jitNoteDone()
@@ -269,6 +281,9 @@ func (cb *regCallback) callWith(this Value, args []Value) (Value, error) {
 // to the runtime (cbFree), holding nothing.
 func (cb *regCallback) end() {
 	r := cb.r
+	if jitBuilt && cb.declined != nil {
+		cb.jitDeclinesMade()
+	}
 	if cb.st != nil {
 		nativeReset(cb.ctx)
 		r.regLeave(cb.st)

@@ -269,6 +269,10 @@ func jitRegCode(*closure) *jitRegEntry { return nil }
 
 func (*Runtime) jitRegDeclines(*jitRegEntry, uint64) bool { return false }
 
+func (*Runtime) jitCallbackDeclined(*regCallback) bool { return false }
+
+func (*regCallback) jitDeclinesMade() {}
+
 // jitBLTypedCompile makes nothing: no baseline tier without the JIT.
 func (*Runtime) jitBLTypedCompile(_, _ *closure, _ *regCode) bool { return false }
 

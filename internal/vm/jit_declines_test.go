@@ -184,3 +184,161 @@ function awaits(n) { with ({}) {} for (var i = 8, p = a(0); i < n; i += 8) p = p
 		})
 	})
 }
+
+// TestJITDeclinedBatches holds the count of the calls a built-in's callback
+// makes for its code's verdict, which it looks at once in jitSSAProbe calls
+// (jitCallbackDeclined): each call counts, once, where the callback throws
+// inside a batch, where it sorts with itself, calls itself or is called
+// beside it while one is open, and where one is open for a state the
+// function has no longer; the count never goes back; and the retry comes at
+// the call it is due at, or, where other batches are open, before each of
+// them has ended.
+func TestJITDeclinedBatches(t *testing.T) {
+	t.Parallel()
+	const src = `
+var made = 0, arr = [], stop = -1, nest = 0, each = null;
+function f(a, b) {
+	made++;
+	if (made === stop) throw made;
+	if (nest > 0) { nest--; var n = nest; nest = 0; if (n & 1) f(a, b); else [3, 1, 2].sort(f); nest = n }
+	if (each !== null) each();
+	for (var i = 0, s = 0; i < 2; i++) s += a - b;
+	return s;
+}
+function fill(n) { arr.length = 0; for (var i = 0; i < n; i++) arr.push(i * 7 % n); return arr }
+function sort(n) { with ({}) {} fill(n).sort(f) }
+function throws(n, at) { with ({}) {} stop = made + at; try { fill(n).sort(f) } catch (e) { if (e !== stop) throw e } stop = -1 }
+function nested(n, k) { with ({}) {} nest = k; fill(n).sort(f); nest = 0 }
+function watched(n, g) { with ({}) {} each = g; fill(n).sort(f); each = null }
+`
+	regFourParallel(t, func(t *testing.T) {
+		regNoInline(t)
+		r := regNativeRuntimes(t, src)[0]
+		r.SetJITWarmUp(1, 1)
+		prop := func(name string) Value {
+			v, err := r.GetProp(Obj(r.Global()), r.Intern(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		run := func(name string, args ...Value) uint64 {
+			t.Helper()
+			before := prop("made").Number()
+			if _, err := r.Call(prop(name), Undefined, args); err != nil {
+				t.Fatal(name, err)
+			}
+			return uint64(prop("made").Number() - before)
+		}
+		num := func(n int) Value { return Float(float64(n)) }
+		// Every way first, so that nothing below is new to f's code, and no
+		// compile after.
+		calls := uint64(0)
+		var watching func()
+		watch := r.NewFunction("watch", 0, func(*Runtime, Value, []Value) (Value, error) {
+			if calls++; watching != nil {
+				watching()
+			}
+			return Undefined, nil
+		})
+		for range 20 {
+			run("sort", num(20))
+			run("throws", num(20), num(9))
+			run("nested", num(20), num(8))
+			run("watched", num(20), watch)
+		}
+		r.SetJITWarmUp(0xffff, 0xffff)
+		var life *jitEntry
+		slow := func(left uint64) {
+			t.Helper()
+			e := jitRegCode(prop("f").Object().fn().closure)
+			if e == nil || e.code == nil || e.invalid || e.life == nil {
+				t.Fatal("f not compiled")
+			}
+			life = e.life
+			life.entrySlow, life.loopSlow, life.reopt = true, false, false
+			r.jitBridgeWordsForTest()
+			life.retryAfterForTest(0)
+			life.slowCalls = life.slowFrom + jitNativeRetry - left
+		}
+		counted := func(name string, args ...Value) {
+			t.Helper()
+			slow(jitNativeRetry)
+			before := life.slowCalls
+			made := run(name, args...)
+			if got := life.slowCalls - before; got != made || made == 0 || !life.entrySlow {
+				t.Errorf("%s%v: %d of %d calls counted, slow %v", name, args, got, made, life.entrySlow)
+			}
+		}
+		counted("sort", num(40))
+		for _, at := range []int{1, 2, 64, 65, 100} {
+			counted("throws", num(60), num(at))
+		}
+		for _, k := range []int{1, 2, 3, 8} {
+			counted("nested", num(40), num(k))
+		}
+		// Watched at each call: the count goes up, and what is not counted
+		// yet is a batch at most.
+		slow(jitNativeRetry)
+		start, last := life.slowCalls, life.slowCalls
+		calls, watching = 0, func() {
+			if at := life.slowCalls; at < last || at-start > calls || calls-(at-start) >= jitSSAProbe {
+				t.Errorf("at call %d the count went from %d to %d", calls, last-start, at-start)
+			}
+			last = life.slowCalls
+		}
+		run("watched", num(40), watch)
+		if watching = nil; calls == 0 {
+			t.Error("no call watched")
+		}
+		// The retry at its call, and with batches open within them.
+		for _, left := range []uint64{1, 2, 63, 64, 65, 130} {
+			slow(left)
+			before := life.slowCalls
+			run("sort", num(60))
+			if at := life.slowFrom + jitNativeRetry - jitNativeRetry<<1; life.slowBackoff != 1 || at-before != left {
+				t.Errorf("due after %d calls, retried after %d, backoff %d", left, at-before, life.slowBackoff)
+			}
+			slow(left)
+			if run("nested", num(60), num(6)); life.slowBackoff != 1 {
+				t.Errorf("due after %d calls, not retried in a nested sort", left)
+			}
+		}
+		// Code for native callers alone has no retry of Go's: its count,
+		// brought past the call one would come at by the handlers' own,
+		// stays where it is, whatever is asked for it.
+		slow(1)
+		e := jitRegCode(prop("f").Object().fn().closure)
+		e.callee = true
+		life.slowCalls += 5
+		before := life.slowCalls
+		if run("sort", num(60)); life.slowCalls != before || !life.entrySlow {
+			t.Errorf("for native callers alone, %d calls counted past the retry, slow %v", life.slowCalls-before, life.entrySlow)
+		}
+		e.callee = false
+		// f's code and its state let go of inside a batch: the calls made of
+		// it count in the state it was given for, none in the one made since.
+		slow(jitNativeRetry)
+		old, fresh := life, (*jitEntry)(nil)
+		before = old.slowCalls
+		calls, watching = 0, func() {
+			if calls != 5 {
+				return
+			}
+			cl := prop("f").Object().fn().closure
+			key := r.jitRegKeyOf(cl)
+			cl.closureCode.setJITReg(nil)
+			r.jit.dropReg(key, e)
+			r.jit.regDropLife(key, old)
+			fresh = r.jit.regLearnedOf(key)
+		}
+		made := run("watched", num(10), watch)
+		watching = nil
+		if made <= 5 || made > jitSSAProbe || fresh == nil || fresh == old {
+			t.Fatalf("%d calls, f's state let go of inside their batch: %v", made, fresh != nil && fresh != old)
+		}
+		if got := old.slowCalls - before; got != made || fresh.slowCalls != 0 {
+			t.Errorf("of %d calls %d counted in the state let go of and %d in the new one", made, got, fresh.slowCalls)
+		}
+	})
+}

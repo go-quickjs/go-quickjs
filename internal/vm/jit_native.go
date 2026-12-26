@@ -4505,6 +4505,42 @@ func (r *Runtime) jitRegDeclines(e *jitRegEntry, n uint64) bool {
 	return l.slowCalls < l.slowFrom+jitNativeRetry || r.jitRegRetrySlow(e, n)
 }
 
+// jitCallbackDeclined is jitRegDeclines for a call of cb, whose function's
+// code is judged slow: where it is declined, so are cb's next calls, short
+// of the one that comes to the retry, jitSSAProbe with this one at most. cb
+// makes those without a look at the code (regCallback's declines), and they
+// are counted once made, at the next look or as cb ends (jitDeclinesMade):
+// a call that declines the function in another way meanwhile finds the
+// count that much short, never past what was made.
+//
+//go:noinline
+func (r *Runtime) jitCallbackDeclined(cb *regCallback) bool {
+	cb.jitDeclinesMade()
+	e := jitRegCode(cb.cl)
+	if !r.jitRegDeclines(e, 1) {
+		return false
+	}
+	l := e.life
+	// None past the retry, where the count of code for native callers alone
+	// stays (jitRegRetrySlow).
+	n, next := uint64(0), l.slowCalls+1
+	if due := l.slowFrom + jitNativeRetry; next < due {
+		n = min(due-next, jitSSAProbe-1)
+	}
+	cb.declines, cb.batch, cb.declined = uint8(n), uint8(n), l
+	return true
+}
+
+// jitDeclinesMade counts the calls cb has made of the batch
+// jitCallbackDeclined gave it, in the state it gave it for, and ends the
+// batch.
+func (cb *regCallback) jitDeclinesMade() {
+	if l := cb.declined; l != nil {
+		l.slowCalls += uint64(cb.batch - cb.declines)
+		cb.declines, cb.batch, cb.declined = 0, 0, nil
+	}
+}
+
 // jitRegRetrySlow has Go enter e's code, judged slow, again, at the last of
 // the n calls counted (jitRegDeclines) that it was to decline: judged
 // afresh, the next wait twice as long, up to jitNativeBackoffs times. Code

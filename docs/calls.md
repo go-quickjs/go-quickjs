@@ -829,7 +829,10 @@ the caller's table (`inPlaceIn`), the call counted as the check's answer
   Go counts the calls it declines (`jitRegDeclines`),
   once its frame is made, so that a call the frame's making leaves to Go
   is counted once, by Go; the retry's call is Go's. Code for native
-  callers alone, which Go declines uncounted, runs uncounted.
+  callers alone, which Go declines uncounted, runs uncounted. A
+  built-in's callback, which Go runs, asks for the verdict once in
+  `jitSSAProbe` calls and counts those in between once made, as it asks
+  again or ends (`jitCallbackDeclined`).
 
 The native Call (below) takes the same answer of code judged slow. Any other call the check
 refuses is Go's (`nativeJITCall`), which applies every policy. In
