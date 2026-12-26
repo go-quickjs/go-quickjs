@@ -1536,6 +1536,41 @@ Paths are relative to this repository; `go-intl:` paths are in
   collector marks, written into while its pool still holds it
   (`TestJITLiteralHoldsWhatItReplaces`).
 
+### KI-113 A deep recursion runs out of the value stack early with the JIT
+- **Where:** the JIT's native frames (`internal/jit/mir`, `internal/vm`'s
+  `StackEnd`). Recursion is bounded by the number of frames
+  (`WithMaxCallDepth`, 8,192 by default) and by the value stack all frames
+  share (`WithStackSize`, 262,144 slots by default). A native frame holds the
+  slots of the callees its code inlined, and one with many of them takes far
+  more than the interpreter's frame of the same function: some 325 slots
+  against 9 in a function with 11 to 14 inlined callees.
+- **Effect:** with the JIT, such a recursion throws `RangeError: maximum call
+  stack size exceeded` well before the depth it reaches in the interpreter:
+  after about 1,670 calls of the function below, and after 825 of the one
+  with 325 slots, where the interpreter makes some 8,185 of either. The
+  error can be caught, and the depth is there again after it. Of 13 ordinary
+  recursions measured -- over lists, trees and graphs, a parser, a deep copy
+  -- the other 12 reach the interpreter's depth. v0.49.3 does the same.
+- **Repro:** with `--jit`:
+  ```js
+  function V(x, y) { this.x = x; this.y = y }
+  V.prototype.add = function (o) { return new V(this.x + o.x, this.y + o.y) }
+  V.prototype.scale = function (k) { return new V(this.x * k, this.y * k) }
+  function go(n, p) {
+    if (n === 0) return p
+    var q = p.add(new V(1, 2)).scale(0.5)
+    return go(n - 1, q).add(q).scale(0.5).add(new V(n, 1)).scale(0.25)
+  }
+  for (var i = 0; i < 3000; i++) go(30, new V(0, 0))
+  go(3000, new V(0, 0)).x
+  ```
+- **Expected:** 857.178231292517, as without the JIT.
+- **Note:** give the runtime a longer value stack: `WithStackSize(1572864)`
+  (`qjs --stack-size 1572864`) is enough for the function above to reach the
+  default depth, and 3,145,728 slots for the one that took 325 a frame. A slot
+  is 16 bytes on a 64-bit machine, 50 MB for the larger, for each runtime.
+- **Status:** open.
+
 ## P3: small divergences
 
 ### KI-56 Intl details
