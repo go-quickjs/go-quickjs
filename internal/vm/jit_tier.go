@@ -1082,8 +1082,10 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 	}
 	if !frameOnly && r.jitRegHostOnlySame(cl, c) {
 		// Refused for host operations alone, and nothing it was judged on
-		// has changed: its budget begins again, and nothing is asked.
-		life.warming = false
+		// has changed: its budget begins again, and nothing is asked. The
+		// budget an invalidation began is spent too: held invalid still,
+		// the function would find that one spent at its every call.
+		life.warming, life.invalid = false, false
 		return nil
 	}
 	if !jitRegTakes(cl, c) {

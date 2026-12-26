@@ -204,3 +204,130 @@ func TestJITHostOnlyKnownCallee(t *testing.T) {
 		t.Fatalf("big, known to its native caller, has no code for it: %+v", e)
 	}
 }
+
+// reaskHostOnlyInvalidatedForTest has the global function name refused for
+// host operations alone by calls from the host, call; then, if invalidated,
+// compiled for the native caller its global caller is, invalidated, and
+// refused again by calls from the host. It returns the function's state,
+// whose code is refused for host operations alone.
+func reaskHostOnlyInvalidatedForTest(t *testing.T, r *Runtime, name string, invalidated bool, call func(n int)) *jitEntry {
+	t.Helper()
+	refused := func(when string) {
+		t.Helper()
+		if e := reaskEntryForTest(r, name); e == nil || e.code != nil || !e.hostOnly {
+			t.Fatalf("%s, %s, was not refused for host operations alone: the test's shape changed: %+v", name, when, e)
+		}
+	}
+	cl := jitGlobalClosureForTest(r, name)
+	call(64)
+	refused("called by the host")
+	if invalidated {
+		reaskCallForTest(t, r, "caller", 1, Int(40))
+		e := reaskEntryForTest(r, name)
+		if e == nil || e.code == nil || !e.callee || e.invalid {
+			t.Fatalf("%s has no code for its native caller: the test's shape changed: %+v", name, e)
+		}
+		r.jitRegInvalidate(cl, e, "test", jitTierSite{cl, -1, -1})
+		if !r.jitRegLifeOf(cl).invalid {
+			t.Fatalf("%s is not invalidated: the test's shape changed", name)
+		}
+		call(64)
+		refused("called by the host once invalidated")
+	}
+	return r.jitRegLifeOf(cl)
+}
+
+// A function whose code was invalidated, refused for host operations alone
+// since, is checked again at each budget's end, not at every call: its
+// budget begins again at the refusal as any refused function's does.
+func TestJITHostOnlyInvalidatedCheckedOnceABudget(t *testing.T) {
+	t.Parallel()
+	for _, invalidated := range []bool{false, true} {
+		r, s := reaskRuntimeForTest(t, `
+			var o = { n: 0 };
+			function put(x) { `+strings.Repeat("o.n = o.n + x; ", 150)+` }
+			function caller(n) {
+				var s = 0;
+				for (var i = 0; i < n; i++) { s += i; if ((i & 15) === 15) put(i); }
+				return s;
+			}
+		`)
+		call := func(n int) { reaskCallForTest(t, r, "put", n, Int32(1)) }
+		life := reaskHostOnlyInvalidatedForTest(t, r, "put", invalidated, call)
+		checks, cl := 0, jitGlobalClosureForTest(r, "put")
+		r.jitTest.markCheck = func(c *closure) {
+			if c.closureCode == cl.closureCode {
+				checks++
+			}
+		}
+		refusals := s.hostRefusals
+		call(400)
+		// A budget is four runs, and a check spends the run it is made at.
+		if checks < 40 || checks > 100 {
+			t.Errorf("invalidated %v: %d checks in 400 calls, a budget being four; want one a budget, 100 at most", invalidated, checks)
+		}
+		if s.hostRefusals != refusals {
+			t.Errorf("invalidated %v: asked again %d times with nothing changed", invalidated, s.hostRefusals-refusals)
+		}
+		if life.invalid {
+			t.Errorf("invalidated %v: still waiting for the budget its invalidation began", invalidated)
+		}
+		// Its native caller's first call has it compiled for it, refused no
+		// more: its calls after run that code, and check nothing.
+		checks = 0
+		compiled := s.compiled + s.reoptimized
+		reaskCallForTest(t, r, "caller", 1, Int(6400))
+		if e := reaskEntryForTest(r, "put"); e == nil || e.code == nil || !e.callee || e.invalid {
+			t.Errorf("invalidated %v: put has no code for its native caller: %+v", invalidated, e)
+		}
+		if n := s.compiled + s.reoptimized - compiled; checks > 1 || n > 3 || s.hostRefusals != refusals {
+			t.Errorf("invalidated %v: %d checks, %d compiles and %d refusals in 400 calls by a native caller; want put's compile alone and caller's own", invalidated, checks, n, s.hostRefusals-refusals)
+		}
+	}
+}
+
+// A function refused for host operations alone is asked again once what it
+// was judged on has changed, and compiled, whether its code was invalidated
+// before or not: pick, once work, which it calls, has code.
+func TestJITHostOnlyInvalidatedAskedOnNativeCall(t *testing.T) {
+	t.Parallel()
+	for _, invalidated := range []bool{false, true} {
+		r, s := reaskRuntimeForTest(t, `
+			var o = { n: 0 };
+			function step(i) { return (i * 3 + 1) | 0 }
+			function work(x) {
+				var s = 0;
+				for (var i = 0; i < 4; i++) s = (s + step(i)) | 0;
+				return (s + x) | 0;
+			}
+			function pick(x) { `+strings.Repeat("o.n = x; ", 150)+` return x & 1 ? work(x) : x }
+			function caller(n) {
+				var s = 0;
+				for (var i = 0; i < n; i++) { s += i; if ((i & 15) === 15) s += pick(i - 15); }
+				return s;
+			}
+		`)
+		// work warms, so that pick's call of it is not native yet.
+		reaskCallForTest(t, r, "work", 2, Int32(1))
+		reaskHostOnlyInvalidatedForTest(t, r, "pick", invalidated, func(n int) {
+			reaskCallForTest(t, r, "pick", n, Int32(2))
+		})
+		refusals := s.hostRefusals
+		reaskCallForTest(t, r, "work", 64, Int32(1))
+		if e := reaskEntryForTest(r, "work"); e == nil || e.code == nil {
+			t.Fatal("work has no code")
+		}
+		for i := range 64 {
+			want := float64(i)
+			if i&1 == 1 {
+				want += 22
+			}
+			if v := reaskCallForTest(t, r, "pick", 1, Int32(int32(i))); v.Number() != want {
+				t.Fatalf("invalidated %v: pick(%d) = %v, want %v", invalidated, i, v, want)
+			}
+		}
+		if e := reaskEntryForTest(r, "pick"); e == nil || e.code == nil || e.invalid {
+			t.Errorf("invalidated %v: pick, whose call of work is native now, has no code (%d refusals since): %+v", invalidated, s.hostRefusals-refusals, e)
+		}
+	}
+}
