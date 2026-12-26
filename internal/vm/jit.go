@@ -2685,6 +2685,9 @@ type jitState struct {
 	// blHeld is what a look at all the baseline code reads of the stack
 	// (blOnStack). Last, as noEntryRefusals.
 	blHeld blHeldLook
+	// regCalls is what a look at the register code knows of the native
+	// calls under way (regCalled).
+	regCalls regCallsLook
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -2957,6 +2960,7 @@ func (s *jitState) makeRoom(need int) bool {
 		s.refusedRoom++
 		return false
 	}
+	defer s.regLookEnd(s.regLookBegin())
 	s.age(now)
 	if held = s.held(); held+need <= s.budget {
 		return true
@@ -3197,6 +3201,7 @@ func (s *jitState) flush() {
 	if tick < s.flushedAt+s.flushAge() {
 		return
 	}
+	defer s.regLookEnd(s.regLookBegin())
 	s.flushedAt = tick
 	// The process's workspaces no compile has given back since the last
 	// such look go, a flush age idle as the code the flush lets go of, and

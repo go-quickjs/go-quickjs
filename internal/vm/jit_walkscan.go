@@ -30,6 +30,7 @@ import (
 type jitRegTop struct {
 	region, window uintptr
 	e              *jitRegEntry
+	at             int // its context
 	unnamed        bool
 }
 
@@ -40,7 +41,7 @@ func (r *Runtime) jitRegLevelTops(visit func(jitRegTop) bool) {
 	s := r.jit
 	for i, c := range s.ssaCtxs {
 		lv := jitLevelOf(c)
-		t := jitRegTop{region: uintptr(lv.Stack()), window: uintptr(lv.Locals())}
+		t := jitRegTop{region: uintptr(lv.Stack()), window: uintptr(lv.Locals()), at: i}
 		switch lv.Live() {
 		case abi.LiveCall:
 			// Unnamed, a breach (jitRegCodeNamed): the level is visited as
@@ -125,12 +126,12 @@ func (r *Runtime) jitScanLevels(visit func(l jitScanLevel) bool) {
 // jitScanStretch gives visit every level of the stretch of top t, from the
 // top down, until visit returns false, which it returns then.
 func (r *Runtime) jitScanStretch(t jitRegTop, visit func(l jitScanLevel) bool) bool {
-	s := r.jit
+	s, run := r.jit, t.at
 	l := jitScanLevel{region: t.region, window: t.window, e: t.e, unnamed: t.unnamed}
 	for {
 		wb, in := r.jitScanRecordAt(l)
 		if in {
-			l.root = s.isRegRunWindow(wb)
+			l.root, run = s.regRunDownTo(wb, run)
 			if !l.root && wb >= 2 {
 				// A native call's level, its record the two values
 				// below its window. A run's own has none there: one
@@ -140,6 +141,7 @@ func (r *Runtime) jitScanStretch(t jitRegTop, visit func(l jitScanLevel) bool) b
 				l.back = r.jitRecordBack(uint64(wb))
 			}
 		}
+		s.regCalls.read++
 		if !visit(l) {
 			return false
 		}
@@ -199,6 +201,7 @@ func (r *Runtime) jitStackIndex(addr uintptr) (int, bool) {
 // isRegRunWindow reports whether wb is the window index of any active run.
 func (s *jitState) isRegRunWindow(wb int) bool {
 	for i := range s.regRuns {
+		s.regCalls.read++
 		if run := &s.regRuns[i]; run.f != nil && run.wb == wb {
 			return true
 		}

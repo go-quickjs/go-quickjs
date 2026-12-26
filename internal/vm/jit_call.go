@@ -3738,6 +3738,9 @@ func (s *jitState) regLevelsOf(e *jitRegEntry) int {
 	if len(s.lazy) == 0 || e.code == nil {
 		return n
 	}
+	if s.regCalls.under {
+		return n + s.regLevelsInLook(e)
+	}
 	for j := range s.lazy {
 		if lz := &s.lazy[j]; !lz.made {
 			n += s.regLevelsIn(e, lz.root, lz.idx)
@@ -3768,6 +3771,9 @@ func (s *jitState) regLevelsOf(e *jitRegEntry) int {
 // entry is called while it stands, nothing closed, the answer the walk's
 // own look at the context gives, no look added.
 func (s *jitState) regCalled(e *jitRegEntry) bool {
+	if s.regCalls.under {
+		return s.regCalledFnInLook(e)
+	}
 	return s.regCalledBelow(e, len(s.ssaCtxs))
 }
 
@@ -3799,6 +3805,7 @@ func (s *jitState) regLevelsIn(e *jitRegEntry, root, idx int) int {
 	n := 0
 	if e.self != 0 {
 		s.chainScratch = r.jitRegChain(root, s.chainScratch[:0])
+		s.regCalls.read += uint64(len(s.chainScratch))
 		for _, x := range s.chainScratch {
 			if x.ctx >= idx {
 				break

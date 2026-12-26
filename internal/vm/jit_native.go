@@ -1475,6 +1475,9 @@ func (s *jitState) regRunning(e *jitRegEntry) bool {
 // found once for a look at all the cache holds; none while no run's native
 // code is.
 func (s *jitState) regCalledFns() jitCalled {
+	if s.regCalls.under {
+		return s.regCalledInLook()
+	}
 	if s.ctxTop == 0 {
 		return jitCalled{}
 	}
@@ -1499,6 +1502,7 @@ func (s *jitState) regInUseOf(e *jitRegEntry, called jitCalled) bool {
 // each look (regAge) and once a collector's cycle, as the cache first
 // looks after it (flush), since a cycle is what collects a function.
 func (s *jitState) regDropGone() {
+	defer s.regLookEnd(s.regLookBegin())
 	for key, e := range s.regCache {
 		if key.gone() && !s.regInUse(e) {
 			s.dropReg(key, e)
@@ -2340,6 +2344,7 @@ func (s *jitState) jitRegCloseRetired() {
 	if len(s.regDue) == 0 {
 		return
 	}
+	defer s.regLookEnd(s.regLookBegin())
 	// Closing one may retire others, which are due next time.
 	due := s.regDue
 	s.regDue, s.regDueSpare = s.regDueSpare[:0], nil
@@ -2456,6 +2461,7 @@ type retiredUse struct {
 // dropRegCode drops every entry of the register code's cache, as the
 // runtime releases its JIT.
 func (s *jitState) dropRegCode() {
+	defer s.regLookEnd(s.regLookBegin())
 	for key, e := range s.regParked {
 		s.regUnparkFailed(key, e)
 	}

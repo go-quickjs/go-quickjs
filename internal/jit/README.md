@@ -8580,7 +8580,11 @@ or a call is in it is closed once the last leaves it (`dropped`,
 
 **What keeps optimized code under native calls.** Code is let go of only
 where no level runs it (`regInUse`): Go knows of none itself
-(`regRunning`), and the walk finds none (`regCalled`).
+(`regRunning`), and the walk finds none (`regCalled`). A look that may let
+go of many codes -- the flush, the room made, the retired code closed, the
+state's release (`regLookBegin`) -- walks the levels once for all it asks
+of: it runs no script and enters no native code, so that no call begins or
+ends under it.
 
 Go knows itself of the runs it entered or took over (`regRuns`; an
 entry's `runs` and `busy`), of the levels it found and holds (`levels`,
