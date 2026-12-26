@@ -214,9 +214,19 @@ func TestBridgeTailKeptArguments(t *testing.T) {
 			}
 			args := len(r.argStack)
 			var got string
-			for range 3 {
+			drive := func() {
 				got = run(fmt.Sprintf("drive(0, %d, %d)", all, n))
 				bridgeStackEmptyForTest(t, r, args)
+			}
+			for range 3 {
+				drive()
+			}
+			// In the background a busy worker may have had none of the code
+			// ready yet that gives levels away: the rounds go on, each after
+			// the compiles asked for so far are in.
+			for more := 0; m.bg && more < 20 && r.jit.bridgeGivenArgs == 0; more++ {
+				jitWaitDrainForTest(r)
+				drive()
 			}
 			bad := 0
 			g, w := strings.Split(got, "\n"), strings.Split(want, "\n")
