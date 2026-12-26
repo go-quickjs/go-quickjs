@@ -262,8 +262,8 @@ func TestJITConversionsBreakCode(t *testing.T) {
 			t.Error("nothing made with no frame")
 		}
 	})
-	for _, mode := range []string{"", "marking", "background", "own code", "no frame"} {
-		for _, br := range conversionBreaks {
+	for mi, mode := range []string{"", "marking", "background", "own code", "no frame"} {
+		for bi, br := range conversionBreaks {
 			for li, level := range conversionLevels {
 				t.Run(strings.TrimPrefix(fmt.Sprintf("%s/%s/%s", mode, br.name, level.name), "/"), func(t *testing.T) {
 					t.Parallel()
@@ -271,22 +271,25 @@ func TestJITConversionsBreakCode(t *testing.T) {
 						jitMarkingForTest(t)
 					}
 					cases := append(conversionCases(level.src, false), conversionCases(level.src, true)...)
-					// One program in so many, begun elsewhere at each level:
-					// a step prime to the operators' counts.
-					step := 11
+					// One program in so many, a step prime to the operators'
+					// counts, begun elsewhere in each subtest: by 7 from one
+					// break or mode to the next, the begins go through every
+					// remainder of 29, so that each program runs in one or
+					// another.
+					step := 29
 					switch {
 					case br.alone:
 						step = 53
 					case jitFullTests:
 						step = 1
 					case br.name == conversionBreaks[0].name && mode == "":
-						step = 5
+						step = 13
 					}
 					if jitFullTests && br.alone {
 						step = 5
 					}
 					var part []conversionCase
-					for i := li % step; i < len(cases); i += step {
+					for i := (li + 7*(bi+len(conversionBreaks)*mi)) % step; i < len(cases); i += step {
 						part = append(part, cases[i])
 					}
 					size := 24
