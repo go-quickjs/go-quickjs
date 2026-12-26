@@ -95,13 +95,13 @@ const (
 	layoutPadNJU  = 40
 	layoutPadNGJU = -1
 	layoutPadNMJU = -1
-	layoutPadNJF  = 379
+	layoutPadNJF  = 319
 	layoutPadNGJF = -1
 	layoutPadNMJF = -1
 	layoutPadNJG  = 324
 	layoutPadNGJG = -1
 	layoutPadNMJG = -1
-	layoutPadNJ   = 214
+	layoutPadNJ   = 164
 	layoutPadNGJ  = -1
 	layoutPadNMJ  = -1
 	layoutPadNJL  = 351

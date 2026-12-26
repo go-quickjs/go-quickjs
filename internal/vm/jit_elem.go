@@ -1261,8 +1261,9 @@ func (r *Runtime) jitRegOddRuns(e *jitRegEntry) uint64 {
 // as one Go makes from native code, where it would make the one there on the
 // frame whose window is at wb: an Array's read by a number that is none of
 // its dense elements -- a sparse array's, a hole's that its prototypes have
-// an index for -- as a read of a property by its name is (KeyedRead). It
-// reports whether it did.
+// an index for -- as a read of a property by its name is (KeyedRead); and
+// an Array's write by a name, as an object's is (KeyedWrite). It reports
+// whether it did.
 func (r *Runtime) jitRegOddLearned(l *jitEntry, c *regCode, wb, rpc int) bool {
 	pc, steps := int32(rpc), &l.hintSteps
 	if o, k, ok := r.jitRegElemRead(c, wb, rpc); ok && o.IsObject() && o.Object().class == ClassArray && k.IsNumber() &&
@@ -1271,6 +1272,11 @@ func (r *Runtime) jitRegOddLearned(l *jitEntry, c *regCode, wb, rpc int) bool {
 			jitHintInsert(&l.keyedReads, pc, steps)
 			return true
 		}
+	}
+	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && o.IsObject() && o.Object().class == ClassArray && !k.IsNumber() &&
+		!jitHintHas(l.keyedWrites, pc, steps) && r.jitKeyedWrite(o, k, v, false, false) {
+		jitHintInsert(&l.keyedWrites, pc, steps)
+		return true
 	}
 	return false
 }

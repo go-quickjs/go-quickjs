@@ -13,7 +13,8 @@ import (
 // (ssa.GoKeyedWrite), made if store is set, or only asked: an array's or a
 // typed array's element as native code's call of Go stores it
 // (jitStoreElem), and an Array's that its dense storage does not hold, in
-// its table (jitStoreSparse), asked as well; or an ordinary object's
+// its table (jitStoreSparse), asked as well; or an Array's property by a
+// name (jitArrayName); or an ordinary object's
 // property by a key that is a number, a string or a symbol -- converted with
 // nothing called -- as setIndexed stores it: its own element or writable
 // data property, or a new property of an object that may be extended, where
@@ -34,6 +35,9 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store, named bool) bool {
 	obj := o.Object()
 	if obj.class == ClassArray && k.IsNumber() {
 		return store && jitStoreElem(obj, k.num, v) || jitStoreSparse(obj, k.num, v, store)
+	}
+	if key, ok := r.jitArrayName(obj, k); ok {
+		return r.jitStoreProp(obj, key, v, store, true, nil)
 	}
 	if obj.class == ClassArray || obj.class == ClassTypedArray {
 		return store && k.IsNumber() && jitStoreElem(obj, k.num, v)
@@ -84,7 +88,24 @@ func (r *Runtime) jitKeyedWrite(o, k, v Value, store, named bool) bool {
 	return true
 }
 
-// jitStoreProp is obj.key = v, obj an ordinary object (ClassObject) whose
+// jitArrayName is the name k, a string or a symbol, gives a property of o,
+// an Array, that is one like an ordinary object's (jitStoreProp): any but
+// length, which is no property of its table, and an index, however it is
+// spelled, which is an element's.
+func (r *Runtime) jitArrayName(o *Object, k Value) (Atom, bool) {
+	if o.class != ClassArray || !k.IsString() && !k.IsSymbol() {
+		return 0, false
+	}
+	key, err := r.toPropertyKey(k)
+	if err != nil || key == atomLength {
+		return 0, false
+	}
+	_, index := r.atoms.arrayIndex(key)
+	return key, !index
+}
+
+// jitStoreProp is obj.key = v, obj an Array and key a name (jitArrayName),
+// or an ordinary object (ClassObject) whose
 // elements jitKeyedWrite has asked for an index key, where storing it runs
 // nothing and throws nothing, made if store is set, or only asked, as
 // jitKeyedWrite says: its own writable data property, or a new property of

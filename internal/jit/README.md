@@ -1095,15 +1095,19 @@ What a site is not learned for at its first exit, since Go's making of it
 would cost every other access there, is learned once it is met often
 (`jitRegOddKeySeen`): an Array's read by a number that native code leaves
 and `jitKeyedRead` answers -- a sparse Array's element, or a hole its
-prototypes have an index for. The code counts its exits at each such site
+prototypes have an index for -- and an Array's write by a name or a symbol
+(`jitKeyedWrite`, `jitArrayName`), which is stored as an ordinary object's
+is: not `length`, nor an index however it is spelled, nor what a setter, a
+property not to be written or an Array that may not be extended has a say
+in, which leave. The code counts its exits at each such site
 (`jitRegEntry`'s `odd`, sorted, a site each), and learns the site as a
-`KeyedRead` at the 16th, or, where that one met nothing to learn, at each
-17th from there, if it was reached at most 128 times for each. How often
-it was reached is counted no lower than it was: the runs of the function
-since the count began, and, for a site in a loop, every back edge the
-runtime ran meanwhile. A count past that begins again, so that a site that
-meets one odd key in a thousand reads the others natively however long it
-runs. The site is not learned back.
+`KeyedRead` or a `KeyedWrite` at the 16th, or, where that one met nothing
+to learn, at each 17th from there, if it was reached at most 128 times for
+each. How often it was reached is counted no lower than it was: the runs
+of the function since the count began, and, for a site in a loop, every
+back edge the runtime ran meanwhile. A count past that begins again, so
+that a site that meets one odd key in a thousand makes the others natively
+however long it runs. The site is not learned back.
 
 What learning costs is the Array's dense elements, which native code still
 reads at the site but as part of a call of Go: 8 to 10 instructions more in
@@ -1118,12 +1122,15 @@ read Go makes in its place 460, so that learning pays from one exit in 200
 (10,440 over 52), and from fewer in every other loop measured; 128 is the
 power of two below. A site whose odd keys stop once it is learned loses the
 52, six tenths of that loop's turn; the most measured is 36 on 46, in a loop
-of the read alone.
+of the read alone. A write costs less: 2 to 4 more in a function a loop
+calls, 24 on 75 in a loop of the write alone, 18 of them the write's, for
+exits of 8,300.
 
 An exit asked that teaches nothing, in a code compiled after the function's
 first, is counted (`RegNativeStats`' `ElementsUnlearned`).
 `TestJITOddKeySeldom`, `TestJITOddKeyOften`, `TestJITOddKeySites`,
-`TestJITOddKeyUnlearnedCounted`, `TestJITOddReadAnswers`.
+`TestJITOddKeyUnlearnedCounted`, `TestJITOddReadAnswers`,
+`TestJITOddWriteAnswers`, `TestJITOddWriteSeen`.
 
 An element write's byte (`set_index`, `set_index_imm`: bytecode's
 `ElemWriteLattice`) holds the element type of the typed arrays it stored

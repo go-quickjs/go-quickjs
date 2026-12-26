@@ -19,7 +19,7 @@ var oddKeyForms = map[string]string{
 	"loop": `
 		function site(n, per) {
 			"use strict"; var s = 0, j = 0;
-			for (var i = 0; i < n; i++) { var k = i & 7; if (++j === per) { j = 0; k = odd[i & 7] } ACCESS; REST }
+			for (var i = 0; i < n; i++) { var k = i & 7; if (++j === per) { j = 0; k = odd[i % odd.length] } ACCESS; REST }
 			return s | 0;
 		}
 		function go(n, per) { return site(n, per) }`,
@@ -27,7 +27,7 @@ var oddKeyForms = map[string]string{
 		function site(k, i) { "use strict"; var s = i; ACCESS; REST return s | 0 }
 		function go(n, per) {
 			var t = 0, j = 0;
-			for (var i = 0; i < n; i++) { var k = i & 7; if (++j === per) { j = 0; k = odd[i & 7] } t = (t + site(k, i)) | 0 }
+			for (var i = 0; i < n; i++) { var k = i & 7; if (++j === per) { j = 0; k = odd[i % odd.length] } t = (t + site(k, i)) | 0 }
 			return t;
 		}`,
 }
@@ -37,14 +37,24 @@ var oddKeyForms = map[string]string{
 var oddKeySites = map[string]struct {
 	op             bytecode.ROp
 	access, before string
+	// few says that the site's cache may hold its odd keys, whose stores
+	// native code then makes itself: it need not learn them, nor leave.
+	few bool
 }{
-	// A sparse Array's elements, of any kind and of numbers.
-	"read": {bytecode.RGetIndex, `var v = a[k]; if (v === undefined) s = s + 1 | 0`, `
+	// Reads of a sparse Array's elements, of any kind and of numbers.
+	"read": {op: bytecode.RGetIndex, access: `var v = a[k]; if (v === undefined) s = s + 1 | 0`, before: `
 		var a = [{}, {}, {}, {}, {}, {}, {}, {}], odd = [];
 		for (var i = 0; i < 8; i++) { odd.push(1e8 + 4096 * i); a[odd[i]] = {} }`},
-	"number": {bytecode.RGetIndex, `s = s + a[k] | 0`, `
+	"number": {op: bytecode.RGetIndex, access: `s = s + a[k] | 0`, before: `
 		var a = [1, 2, 3, 4, 5, 6, 7, 8], odd = [];
 		for (var i = 0; i < 8; i++) { odd.push(1e8 + 4096 * i); a[odd[i]] = i }`},
+	// Writes of an Array's properties by more names than a site's cache
+	// holds, half of which it has, and symbols; and by a few.
+	"write": {op: bytecode.RSetIndex, access: `a[k] = i`, before: `
+		var a = [1, 2, 3, 4, 5, 6, 7, 8], odd = [];
+		for (var i = 0; i < 64; i++) { odd.push(i % 8 == 7 ? Symbol('n' + i) : 'n' + i); if (i & 1) a[odd[i]] = i }`},
+	"few": {op: bytecode.RSetIndex, access: `a[k] = i`, before: `
+		var a = [1, 2, 3, 4, 5, 6, 7, 8], odd = ['x', 'y']; a.y = 1`, few: true},
 }
 
 // oddKeyRuntimes are a runtime with the JIT and one without that ran the
@@ -123,7 +133,7 @@ func TestJITOddKeySeldom(t *testing.T) {
 			t.Errorf("a site that met one odd key in a thousand is Go's")
 		}
 		now := r.RegNativeStats()
-		if n := now.HostOps[op.String()] - was.HostOps[op.String()]; n < 38 || n > 42 {
+		if n := now.HostOps[op.String()] - was.HostOps[op.String()]; n > 42 || n < 38 && !oddKeySites[site].few {
 			t.Errorf("%d exits for 40 odd keys: want one each", n)
 		}
 	})
@@ -142,7 +152,7 @@ func TestJITOddKeyOften(t *testing.T) {
 			oddKeyRounds(t, both, op, `go(2000, 0)`, 30, false)
 			src := fmt.Sprintf(`go(5000, %d)`, per)
 			oddKeyRounds(t, both, op, src, 20, true)
-			if !oddKeyLearned(r, "site", op) {
+			if !oddKeyLearned(r, "site", op) && !oddKeySites[site].few {
 				t.Errorf("1 in %d: not learned", per)
 			}
 			for _, again := range []bool{false, true} {
@@ -350,4 +360,91 @@ func TestJITOddReadAnswers(t *testing.T) {
 		{`Object.freeze(sparse); each(sparse)`, `s0,undefined,s2,undefined,undefined,undefined,farther,undefined,undefined,undefined,undefined,undefined,undefined,4000001`},
 		{`learn()`, `2000`},
 	})
+}
+
+// oddWriteSetup writes at one site of Arrays, by indices and by names. all
+// writes 41 times and answers the property and what the Array's own keys
+// are then, or what a write threw.
+const oddWriteSetup = `
+	var a = [0, 1, 2, 3], sym = Symbol('s'), names = ['x', 'y', sym, 'constructor'], Arr = Array;
+	function put(a, k, v) { "use strict"; a[k] = v }
+	function learn() { var b = [0, 1, 2, 3]; for (var i = 0; i < 4000; i++) put(b, i & 1 ? names[i >> 1 & 3] : i >> 1 & 3, i); return show(b) }
+	function show(a) { return Reflect.ownKeys(a).map(k => String(k) + '=' + String(a[k])).join() + ';' + a.length }
+	function all(a, k, v) { try { for (var j = 0; j < 41; j++) put(a, k, v) } catch (e) { return j + ' ' + e.constructor.name + ';' + show(a) } return String(a[k]) + ';' + show(a) }
+	class Sub extends Array { set named(v) { calls++; self = self && this === want; this.kept = v } get fixed() { return 'f' } }
+	var calls = 0, self = true, want;`
+
+// The properties an Array is given by names, at a site learned as one Go
+// stores for: its length, an index a string spells and one past what an
+// index's atom carries go where they do from a store in the interpreter, a
+// setter of the prototypes is called with the Array, and what is not to be
+// written throws, whenever the prototypes were given it (Node's answers).
+func TestJITOddWriteAnswers(t *testing.T) {
+	t.Parallel()
+	oddKeyAnswers(t, oddWriteSetup, `learn()`, "put", bytecode.RSetIndex, [][2]string{
+		{`learn()`, `0=3992,1=3994,2=3996,3=3998,length=4,x=3993,y=3995,constructor=3999,Symbol(s)=3997;4`},
+		{`all([1, 2, 3], 'length', 1)`, `1;0=1,length=1;1`},
+		{`all([1], 'length', 5)`, `5;0=1,length=5;5`},
+		{`all([1], 'length', -1)`, `0 RangeError;0=1,length=1;1`},
+		{`all([1, 2], '1', 'i')`, `i;0=1,1=i,length=2;2`},
+		{`all([1, 2], '3', 'i')`, `i;0=1,1=2,3=i,length=4;4`},
+		{`all([1], '01', 'i')`, `i;0=1,length=1,01=i;1`},
+		{`all([1], '-1', 'i')`, `i;0=1,length=1,-1=i;1`},
+		{`all([1], '1.5', 'i')`, `i;0=1,length=1,1.5=i;1`},
+		{`all([1], '4294967294', 'i')`, `i;0=1,4294967294=i,length=4294967295;4294967295`},
+		{`all([1], '4294967295', 'i')`, `i;0=1,length=1,4294967295=i;1`},
+		{`all([1], '2147483648', 'i')`, `i;0=1,2147483648=i,length=2147483649;2147483649`},
+		{`all([1], sym, 'i')`, `i;0=1,length=1,Symbol(s)=i;1`},
+		{`all([1], 'push', 'i')`, `i;0=1,length=1,push=i;1`},
+		{`all([1], 'n', 7)`, `7;0=1,length=1,n=7;1`},
+		{`all(Object.freeze([1]), 'x', 'i')`, `0 TypeError;0=1,length=1;1`},
+		{`all(Object.freeze(Object.assign([1], { x: 2 })), 'x', 'i')`, `0 TypeError;0=1,length=1,x=2;1`},
+		{`all(Object.preventExtensions([1]), 'x', 'i')`, `0 TypeError;0=1,length=1;1`},
+		{`all(Object.preventExtensions(Object.assign([1], { x: 2 })), 'x', 'i')`, `i;0=1,length=1,x=i;1`},
+		{`all(Object.defineProperty([1], 'x', { value: 2, writable: false, configurable: true }), 'x', 'i')`, `0 TypeError;0=1,length=1,x=2;1`},
+		{`all(Object.defineProperty([1], 'x', { get() { return 9 }, set(v) { calls++ }, enumerable: true }), 'x', 'i') + calls`, `9;0=1,length=1,x=9;141`},
+		{`calls = 0; want = new Sub(); [all(want, 'named', 'v'), calls, self].join()`, `undefined;length=0,kept=v;0,41,true`},
+		{`all(new Sub(), 'fixed', 'v')`, `0 TypeError;length=0;0`},
+		{`all(new Sub(), 'plain', 'v')`, `v;length=0,plain=v;0`},
+		{`Object.defineProperty(Object.prototype, 'late', { set(v) { calls++; self = self && this === want }, get() { return 'l' }, configurable: true });
+		  calls = 0; want = [1]; [all(want, 'late', 'v'), calls, self].join()`, `l;0=1,length=1;1,41,true`},
+		{`Object.defineProperty(Array.prototype, 'late', { value: 'ro', writable: false, configurable: true }); all([1], 'late', 'v')`, `0 TypeError;0=1,length=1;1`},
+		{`Object.defineProperty(Array.prototype, sym, { value: 'ro', writable: false, configurable: true }); all([1], sym, 'v')`, `0 TypeError;0=1,length=1;1`},
+		{`delete Array.prototype.late; delete Array.prototype[sym]; delete Object.prototype.late; all([1], 'late', 'v') + all([1], sym, 'v')`,
+			`v;0=1,length=1,late=v;1v;0=1,length=1,Symbol(s)=v;1`},
+		{`all(Object.setPrototypeOf([1], null), '__proto__', 'v')`, `v;0=1,length=1,__proto__=v;1`},
+		{`var p = [1]; put(p, '__proto__', Sub.prototype); [p instanceof Sub, show(p)].join()`, `true,0=1,length=1;1`},
+		{`all(Object.setPrototypeOf([1], new Proxy({}, { set(t, k, v, r) { calls++; return Reflect.defineProperty(r, k, { value: 'trap', writable: true, configurable: true, enumerable: true }) } })), 'x', 'v')`,
+			`v;0=1,length=1,x=v;1`},
+		{`calls + ':' + learn()`, `42:0=3992,1=3994,2=3996,3=3998,length=4,x=3993,y=3995,constructor=3999,Symbol(s)=3997;4`},
+	})
+}
+
+// A name stored by Go from native code is seen by what the same code does
+// next with the Array: an iterator and a constructor of its own, by a
+// for...of, a spread and a map (Node's answers).
+func TestJITOddWriteSeen(t *testing.T) {
+	t.Parallel()
+	oddKeyAnswers(t, `
+		class Sub extends Array {}
+		var twice = function () { var a = this, i = 0; return { next() { return i < 2 ? { value: 'it' + i++, done: false } : { value: undefined, done: true } } } };
+		function use(a, k, v) {
+			"use strict"; var s = 0;
+			for (var i = 0; i < 4; i++) s += a[i];
+			a[k] = v;
+			for (var x of a) s += x;
+			s += [...a].length + ':' + (a.map(y => y) instanceof Sub) + ':' + a.length;
+			for (var i = 0; i < 4; i++) s += a[i];
+			return s;
+		}
+		function learn() { var s = ''; for (var i = 0; i < 1000; i++) s = use([1, 2, 3, 4], i & 1 ? 'x' + (i & 63) : i >> 1 & 3, 5); return s }
+		function all(k, v) { var s = use([1, 2, 3, 4], k, v); for (var j = 0; j < 40; j++) if (use([1, 2, 3, 4], k, v) !== s) return 'differs'; return s }`,
+		`learn()`, "use", bytecode.RSetIndex, [][2]string{
+			{`learn()`, `204:false:41234`},
+			{`all('x', 1)`, `204:false:41234`},
+			{`all(Symbol.iterator, twice)`, `10it0it12:false:41234`},
+			{`all('constructor', { [Symbol.species]: Sub })`, `204:true:41234`},
+			{`all('length', 2)`, `132:false:212undefinedundefined`},
+			{`all('1', 7)`, `254:false:41734`},
+		})
 }
