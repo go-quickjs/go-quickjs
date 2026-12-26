@@ -798,6 +798,15 @@ own stress and warm-up. Under `QJS_JIT_STRESS` a test called `own` fails if
 one of its runtimes still has a part of that stress; another in
 `internal/cmd/testslow` holds that CI's native execution lane runs each.
 
+`-budget S` keeps the tests from growing unseen: a run that passed fails
+where a test took over three times its seconds in the file and 15 more, one
+that is not in the file over 30, or all of them together over S seconds of
+CPU, each limit in the file's seconds, whatever the machine. It names the
+tests. Have the test find what it finds in less or, where the time is worth
+it, write its new seconds on its line in the file, a line for a new test, or
+raise the lane's budget in `.github/workflows/ci.yml`, and say why in the
+commit.
+
 ### The variables tests read
 
 A test that needs what the repository does not hold, or that takes too long

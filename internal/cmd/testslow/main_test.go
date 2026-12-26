@@ -58,6 +58,33 @@ func TestRelayAndSlowest(t *testing.T) {
 	}
 }
 
+// A test's whole time is its own or its subtests' together, where that is
+// more, as it is where they are parallel; a subtest is of the test that ran
+// it, whatever slashes its name has.
+func TestRelayWhole(t *testing.T) {
+	t.Parallel()
+	in := strings.Join([]string{
+		`{"Action":"run","Package":"p","Test":"TestA"}`,
+		`{"Action":"run","Package":"p","Test":"TestA/x"}`,
+		`{"Action":"run","Package":"p","Test":"TestA/x/1"}`,
+		`{"Action":"run","Package":"p","Test":"TestA/x/2"}`,
+		`{"Action":"run","Package":"p","Test":"TestA/y/1"}`,
+		`{"Action":"run","Package":"p","Test":"TestB"}`,
+		`{"Action":"run","Package":"p","Test":"TestB/x"}`,
+		`{"Action":"pass","Package":"p","Test":"TestA/x/1","Elapsed":4}`,
+		`{"Action":"pass","Package":"p","Test":"TestA/x/2","Elapsed":5}`,
+		`{"Action":"pass","Package":"p","Test":"TestA/x","Elapsed":0}`,
+		`{"Action":"pass","Package":"p","Test":"TestA/y/1","Elapsed":2}`,
+		`{"Action":"pass","Package":"p","Test":"TestA","Elapsed":1}`,
+		`{"Action":"pass","Package":"p","Test":"TestB/x","Elapsed":2}`,
+		`{"Action":"pass","Package":"p","Test":"TestB","Elapsed":3}`,
+	}, "\n")
+	results, err := relay(strings.NewReader(in), new(strings.Builder), false, false)
+	if err != nil || len(results) != 2 || results[0].whole != 11 || results[0].elapsed != 1 || results[1].whole != 3 {
+		t.Errorf("%+v, %v; want 11 s of TestA and 3 of TestB", results, err)
+	}
+}
+
 // Without -v, a test's output is written only where it fails, or where it
 // never ends, after the rest, as go test without -v writes it; a package's
 // always.

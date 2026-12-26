@@ -443,30 +443,32 @@ jobs:
           set -m -o pipefail
           testslow="$RUNNER_TEMP/testslow"
           go build -o "$testslow" ./internal/cmd/testslow
-          # vm TITLE ARGS...: the VM's tests, in processes, without those of
-          # the source and the toolchain, which the Test and the stress jobs
-          # run on Linux.
+          # vm BUDGET TITLE ARGS...: the VM's tests, in processes, without
+          # those of the source and the toolchain, which the Test and the
+          # stress jobs run on Linux. BUDGET is the CPU seconds they may take,
+          # of the times' file's: about a quarter more than they took when it
+          # was set, on whichever runner took most (testslow's -budget).
           vm() {
-            local title=$1
-            shift
-            "$testslow" -each -procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt -without source -title "$title (${{ matrix.os }})" -- go test -json -count=1 -timeout=25m ./internal/vm "$@"
+            local budget=$1 title=$2
+            shift 2
+            "$testslow" -each -procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt -without source -budget "$budget" -title "$title (${{ matrix.os }})" -- go test -json -count=1 -timeout=25m ./internal/vm "$@"
           }
           execution() {
             go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit &&
               go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native &&
               go test -tags quickjs_jit -count=1 -timeout=10m . -run 'JIT|Native' &&
-              vm "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native'
+              vm 3400 "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native'
           }
           cross_checks() {
             local run='JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates'
             go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/jit/... -run "$run" &&
-              vm "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+              vm 3400 "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           checkptr() {
             local run='JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart'
             local checked=(-tags quickjs_jit -gcflags=all=-d=checkptr=2 -gcflags=math=-d=checkptr=0)
             go test "${checked[@]}" -count=1 -timeout=15m ./internal/jit/... ./internal/regexp . -run "$run" -skip TestValidateAgreesWithParse &&
-              vm "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+              vm 2500 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           failed=0 pid=
           trap 'trap "" INT TERM; [ -z "$pid" ] || kill -INT -- "-$pid"; sleep 3; exit 1' INT TERM

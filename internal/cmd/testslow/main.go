@@ -65,6 +65,11 @@
 // has a GOMAXPROCS of all the machine's CPUs, not its share: a runtime's code
 // then runs beside other runtimes, and beside a compile's and the collector's
 // workers, as in go test's one process.
+//
+// With -budget S the run fails, too, where the tests have grown: one past
+// three times its seconds in the times' file, one not in the file past half a
+// minute, or all together past S seconds of CPU (budget.go). The message names
+// each, with the number to put in its place where the growth is worth it.
 package main
 
 import (
@@ -102,6 +107,9 @@ const unended = "not ended"
 type result struct {
 	pkg, test, action string
 	elapsed           float64
+	// whole is elapsed or, where they come to more, its subtests' seconds:
+	// a test's own seconds count none of its parallel subtests'.
+	whole float64
 }
 
 func main() {
@@ -116,8 +124,9 @@ func main() {
 	without := flag.String("without", "", "with -procs, leave out the times' file's tests of the source, those with settings of their own, or both: source,own")
 	memory := flag.Float64("memory", 0, "with -procs, the GB of memory the processes share: a memory limit for each, half of it a big test's")
 	beside := flag.Bool("together", false, "with -procs, run the tests that call t.Parallel in one process, beside the others' processes, and give each process every CPU, as go test does")
+	budget := flag.Float64("budget", 0, "with -procs and -times, the CPU seconds the tests may take together, of the machine the times are of; a test far over its own time fails then too")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-plan]] [-procs N [-without KINDS] [-memory GB] [-together]] [-times FILE] -- go test -json ...")
+		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-plan]] [-procs N [-without KINDS] [-memory GB] [-together] [-budget S]] [-times FILE] -- go test -json ...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -140,7 +149,7 @@ func main() {
 		if *procs < 0 {
 			*procs = runtime.NumCPU()
 		}
-		code, err := runTests(args, *procs, procsOptions{which: *which, times: *times, plan: *plan, without: *without, memory: uint64(*memory * (1 << 30)), beside: *beside}, r, os.Stdout, &stopped)
+		code, err := runTests(args, *procs, procsOptions{which: *which, times: *times, plan: *plan, without: *without, memory: uint64(*memory * (1 << 30)), beside: *beside, budget: *budget}, r, os.Stdout, &stopped)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "testslow:", err)
 			code = max(code, 1)
@@ -253,6 +262,9 @@ func run(cmd *exec.Cmd, want []string, r report, stdout io.Writer) (int, error) 
 func relay(r io.Reader, w io.Writer, verbose, each bool) ([]result, error) {
 	var results []result
 	held := map[[2]string]*strings.Builder{}
+	// below has each test that has begun and not ended, and the seconds of
+	// its subtests, all of which end before it.
+	below := map[[2]string]float64{}
 	var order [][2]string
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<16), 1<<26)
@@ -273,6 +285,8 @@ func relay(r io.Reader, w io.Writer, verbose, each bool) ([]result, error) {
 		}
 		k := [2]string{e.Package, e.Test}
 		switch e.Action {
+		case "run":
+			below[k] = 0
 		case "output", "build-output":
 			if verbose || e.Test == "" {
 				bw.WriteString(e.Output)
@@ -292,11 +306,21 @@ func relay(r io.Reader, w io.Writer, verbose, each bool) ([]result, error) {
 				}
 				delete(held, k)
 			}
+			whole := max(e.Elapsed, below[k])
+			delete(below, k)
+			// The test it is of: a subtest's own name may have a slash.
+			for of := e.Test; strings.Contains(of, "/"); {
+				of = of[:strings.LastIndexByte(of, '/')]
+				if s, ok := below[[2]string{e.Package, of}]; ok {
+					below[[2]string{e.Package, of}] = s + whole
+					break
+				}
+			}
 			if e.Test != "" && !strings.Contains(e.Test, "/") {
 				if each && !verbose && e.Action != "fail" {
 					fmt.Fprintf(bw, "--- %s: %s (%.2fs)\n", strings.ToUpper(e.Action), e.Test, e.Elapsed)
 				}
-				results = append(results, result{pkg: e.Package, test: e.Test, action: e.Action, elapsed: e.Elapsed})
+				results = append(results, result{pkg: e.Package, test: e.Test, action: e.Action, elapsed: e.Elapsed, whole: whole})
 			}
 		}
 	}

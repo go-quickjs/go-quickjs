@@ -328,7 +328,7 @@ func TestOwnTestsRunInTheExecutionLane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?m)^ *vm "native execution, the VM's" (.*) -run '([^']*)'\r?$`).FindStringSubmatch(string(ci))
+	m := regexp.MustCompile(`(?m)^ *vm \d+ "native execution, the VM's" (.*) -run '([^']*)'\r?$`).FindStringSubmatch(string(ci))
 	if m == nil || strings.Contains(m[1], "own") || strings.Contains(m[1], "short") || strings.Contains(m[1], "skip") {
 		t.Fatalf("ci.yml has no command of the execution lane that runs all of -run's tests: %q", m)
 	}

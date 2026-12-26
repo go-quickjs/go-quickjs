@@ -358,10 +358,11 @@ type binary struct {
 	path, dir string // the binary, and the package's directory, where it runs
 	pkg       string // the package's import path
 	test2json string
-	stopped   *atomic.Bool    // the command is interrupted
-	memory    uint64          // what the processes share, 0 where nothing says
-	each      bool            // -each: a line for what each test of its own process took
-	parallel  map[string]bool // -together: the tests that run in parallel, in one process
+	stopped   *atomic.Bool       // the command is interrupted
+	memory    uint64             // what the processes share, 0 where nothing says
+	each      bool               // -each: a line for what each test of its own process took
+	spent     map[string]float64 // the CPU seconds of each test that had a process of its own
+	parallel  map[string]bool    // -together: the tests that run in parallel, in one process
 }
 
 // limit is the memory limit, GOMEMLIMIT, of a process of kind beside
@@ -388,7 +389,7 @@ func buildTests(g goTest, tmp string, stopped *atomic.Bool) (*binary, error) {
 	if runtime.GOOS == "windows" {
 		exe = ".exe"
 	}
-	b := &binary{g: g, path: filepath.Join(tmp, "p.test"+exe), test2json: filepath.Join(tmp, "test2json"+exe), stopped: stopped}
+	b := &binary{g: g, path: filepath.Join(tmp, "p.test"+exe), test2json: filepath.Join(tmp, "test2json"+exe), stopped: stopped, spent: map[string]float64{}}
 	command := func(args ...string) *exec.Cmd {
 		cmd := exec.Command(g.goCmd[0], append(slices.Clone(g.goCmd[1:]), args...)...)
 		cmd.Stderr = os.Stderr
@@ -545,6 +546,9 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 			return
 		}
 		u.add(ps)
+		if len(t.names) == 1 {
+			b.spent[t.names[0]] = (ps.UserTime() + ps.SystemTime()).Seconds()
+		}
 		if b.each && (len(t.names) == 1 || t.kind == together) {
 			peak := ""
 			if m, ok := peakRSS(ps); ok {
@@ -606,12 +610,13 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // procsOptions is what the flags beside -procs ask for.
 type procsOptions struct {
-	which   string // -shard
-	times   string // -times
-	plan    bool   // -plan
-	without string // -without
-	memory  uint64 // -memory, in bytes
-	beside  bool   // -together
+	which   string  // -shard
+	times   string  // -times
+	plan    bool    // -plan
+	without string  // -without
+	memory  uint64  // -memory, in bytes
+	beside  bool    // -together
+	budget  float64 // -budget, in CPU seconds
 }
 
 // runTests is run for a go test command args run in procs processes, or of
@@ -693,13 +698,20 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 	err = errors.Join(rerr, <-done)
 	r.wall, r.cpu, r.procs = time.Since(start), u.cpu, procs
 	verdict := "ok  "
-	missing := notRun(names, results)
-	if code != 0 || err != nil || missing != nil {
+	wrong := notRun(names, results)
+	if o.budget != 0 && code == 0 && err == nil && wrong == nil {
+		wrong = overBudget(times, b.spent, b.parallel, results, u.cpu.Seconds(), o.budget, o.times)
+	}
+	if code != 0 || err != nil || wrong != nil {
 		verdict = "FAIL"
 	}
 	fmt.Fprintf(stdout, "%s\t%s\t%.3fs, %.0fs of CPU\n", verdict, b.pkg, r.wall.Seconds(), u.cpu.Seconds())
+	if o.budget != 0 {
+		machine := speed(times, b.spent)
+		fmt.Fprintf(stdout, "%.0f s of CPU of the %.0f of -budget, in the seconds of %s, for one of which this run takes %.2f\n", u.cpu.Seconds()/machine, o.budget, o.times, machine)
+	}
 	if e := r.write(results, u.peak); e != nil {
 		err = errors.Join(err, e)
 	}
-	return code, errors.Join(err, missing)
+	return code, errors.Join(err, wrong)
 }
