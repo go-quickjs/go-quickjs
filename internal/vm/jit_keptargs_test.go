@@ -338,7 +338,7 @@ const keptArgsChild = "QJS_TEST_KEPT_ARGS_CHILD"
 // tier.
 func TestJITKeptArgumentsKinds(t *testing.T) {
 	t.Parallel()
-	sets := map[string]func(*testing.T, *Runtime){
+	sets := map[string]func(*testing.T, func() *Runtime){
 		"after": keptArgsAfter,
 		"loops": keptArgsLoops,
 		"kinds": keptArgsKinds,
@@ -356,13 +356,14 @@ func TestJITKeptArgumentsKinds(t *testing.T) {
 		case "stress":
 			stress = jitStressConfig{threshold: true, budget: 3, deopt: 7}
 		}
-		r := newTestRuntime(t, c)
-		defer r.Close()
-		if c.JIT {
-			r.jitStress = stress
-			r.SetJITBackground(mode == "background")
-		}
-		sets[set](t, r)
+		sets[set](t, func() *Runtime {
+			r := newTestRuntime(t, c)
+			if c.JIT {
+				r.jitStress = stress
+				r.SetJITBackground(mode == "background")
+			}
+			return r
+		})
 		return
 	}
 	for _, mode := range []string{"handlers", "table", "baseline", "foreground", "background", "stress"} {
@@ -394,7 +395,9 @@ func keptArgsAnswer(t *testing.T, r *Runtime, src, want string) {
 
 // keptArgsAfter has a string's parameter written once the loop that gave
 // the object away is left.
-func keptArgsAfter(t *testing.T, r *Runtime) {
+func keptArgsAfter(t *testing.T, newRuntime func() *Runtime) {
+	r := newRuntime()
+	defer r.Close()
 	keptArgsAnswer(t, r, `
 	var held = [], sw
 	function show() {}
@@ -412,7 +415,9 @@ func keptArgsAfter(t *testing.T, r *Runtime) {
 
 // keptArgsLoops has a parameter written in the loop that reads it, its
 // object given to a getter before the loop.
-func keptArgsLoops(t *testing.T, r *Runtime) {
+func keptArgsLoops(t *testing.T, newRuntime func() *Runtime) {
+	r := newRuntime()
+	defer r.Close()
 	keptArgsAnswer(t, r, `
 	var kept = []
 	Object.defineProperty(Object.prototype, 'leak', { configurable: true, get: function () { kept = this; return 0 } })
@@ -460,17 +465,23 @@ func keptArgsKind(passed, written, read string) string {
 }
 
 // keptArgsKinds runs keptArgsKind for a value of each kind passed, written
-// and read in each way.
-func keptArgsKinds(t *testing.T, r *Runtime) {
-	keptArgsAnswer(t, r, keptArgsKindsSrc, "")
+// and read in each way. Each value passed has a runtime of its own: the
+// tests' runtimes hold their clocks, so that no code grows old, and one that
+// ran all 968 programs compiled at the first call filled the JIT's budget
+// with code none of which may go, and looked through all of it for room at
+// each function after.
+func keptArgsKinds(t *testing.T, newRuntime func() *Runtime) {
 	values := []string{`"5"`, `"q"`, "1", "2.5", "true", "null", "undefined", "{}", "valued", "[1, 2, 3]", "9n"}
 	reads := []string{"a", "typeof a === \"bigint\" ? 0 : +a", "typeof a === \"bigint\" ? 0 : a + 1", "a + \"x\"", "a == null ? 0 : a.length", "a ? 1 : 2", "a === W", "typeof a"}
 	for _, passed := range values {
+		r := newRuntime()
+		keptArgsAnswer(t, r, keptArgsKindsSrc, "")
 		for _, written := range values {
 			for _, read := range reads {
 				keptArgsAnswer(t, r, keptArgsKind(passed, written, read), "")
 			}
 		}
+		r.Close()
 	}
 }
 
