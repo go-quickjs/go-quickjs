@@ -10,6 +10,12 @@ func TestJITOperandOrder(t *testing.T) {
 	jitScriptAnswers(t, "operand_order", "operandOrder()")
 }
 
+// scriptsJITMemory is the JIT's limit in jitScriptAnswers' runtimes: more than
+// the code of any of the scripts takes, 260 MB of binding_copies'. At the
+// default, with the clocks held, a script's first functions fill the limit with
+// code that stays young, and most of the others run in no code of their own.
+const scriptsJITMemory = 512 << 20
+
 // jitScriptAnswers is scriptAnswers in the baseline tier and in the
 // optimizing tier, compiling at the first call, the latter also with its
 // code left part way and entered again.
@@ -25,7 +31,7 @@ func jitScriptAnswers(t *testing.T, name, call string) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := Config{JIT: true}
+			cfg := Config{JIT: true, JITMemoryLimit: scriptsJITMemory}
 			if c.baseline {
 				// Baseline code runs on the native handlers, which a
 				// verifying build and QJS_NONATIVE leave off.
@@ -65,14 +71,6 @@ func TestJITClassOrder(t *testing.T) {
 }
 
 // TestJITBindingCopies is TestBindingCopies in the JIT's tiers.
-//
-// Its deopt run fills the JIT's budget with code that stays young (the
-// test's clocks are held), and then takes one of two forms by a small
-// difference in what it keeps. If a look at the cache once finds too
-// little to reclaim, every later one is refused at the floor, and the run
-// is quick. Otherwise each new function's state takes the room of the
-// last one made, and each look lists all the cache holds to find it: four
-// times as long. Its time says which form it took, not what a change did.
 func TestJITBindingCopies(t *testing.T) {
 	t.Parallel()
 	jitScriptAnswers(t, "binding_copies", "bindingCopies()")
