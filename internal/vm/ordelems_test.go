@@ -282,13 +282,20 @@ func TestParseDigitKeysRoom(t *testing.T) {
 			t.Fatal(err)
 		}
 		again := compileForTest(t, "parse(s)")
-		var a, b runtime.MemStats
-		runtime.ReadMemStats(&a)
-		if _, err := r.Run(again); err != nil {
-			t.Fatal(err)
+		// The fewer of two: the bytes are the process's, and a thread the Go
+		// runtime starts meanwhile takes thousands.
+		for k := range 2 {
+			var a, b runtime.MemStats
+			runtime.ReadMemStats(&a)
+			if _, err := r.Run(again); err != nil {
+				t.Fatal(err)
+			}
+			runtime.ReadMemStats(&b)
+			if n := b.TotalAlloc - a.TotalAlloc; k == 0 || n < bytes {
+				bytes = n
+			}
 		}
-		runtime.ReadMemStats(&b)
-		return uint32(globalObject(r, "last").valc), b.TotalAlloc - a.TotalAlloc
+		return uint32(globalObject(r, "last").valc), bytes
 	}
 	for n := 1; n <= 5; n++ {
 		room, bytes := measure("plain", n)

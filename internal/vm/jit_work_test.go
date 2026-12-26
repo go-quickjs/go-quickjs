@@ -85,9 +85,26 @@ func TestJITCompileWork(t *testing.T) {
 		jitWorkOf(t, it, put)
 	}
 	plain, why := jitWorkPlainBuild()
+	// fewest measures the bytes of an item again and keeps the fewest. They
+	// are the process's: a thread the Go runtime starts meanwhile adds its
+	// own, 5,320 of Go 1.27's, to the phase it falls in. The compile
+	// allocates the same each time, so the fewest are its own.
+	fewest := func(it jitWorkItem) {
+		jitWorkOf(t, it, func(item, what string, n int64) {
+			if k := item + " " + what; strings.HasSuffix(k, " bytes") && n < got[k] {
+				t.Logf("%s: %d, and %d measured again", k, got[k], n)
+				got[k] = n
+			}
+		})
+	}
 	if os.Getenv(jitWorkUpdate) == "update" {
 		if !plain {
 			t.Fatalf("the record is written in the plain build, not one %s", why)
+		}
+		for range 2 {
+			for _, it := range corpus {
+				fewest(it)
+			}
 		}
 		var b strings.Builder
 		b.WriteString("# The compile work of TestJITCompileWork's corpus, written by\n")
@@ -106,23 +123,14 @@ func TestJITCompileWork(t *testing.T) {
 	}
 	// more reports whether g bytes are too many for the w recorded.
 	more := func(g, w int64) bool { return float64(g) > 1.25*float64(w)+4096 }
-	// The bytes are the process's: a thread the Go runtime starts meanwhile
-	// adds its own, 5,320 of Go 1.27's, to the phase it falls in. The compile
-	// allocates the same each time, so an item with too many is measured
-	// again, and the fewest are its own.
+	// An item with too many is measured again.
 	for range 3 {
 		for _, it := range corpus {
-			again := false
 			for k, w := range want {
-				again = again || plain && strings.HasPrefix(k, it.name+" ") && strings.HasSuffix(k, " bytes") && more(got[k], w)
-			}
-			if again {
-				jitWorkOf(t, it, func(item, what string, n int64) {
-					if k := item + " " + what; strings.HasSuffix(k, " bytes") && n < got[k] {
-						t.Logf("%s: %d, and %d measured again", k, got[k], n)
-						got[k] = n
-					}
-				})
+				if plain && strings.HasPrefix(k, it.name+" ") && strings.HasSuffix(k, " bytes") && more(got[k], w) {
+					fewest(it)
+					break
+				}
 			}
 		}
 	}
