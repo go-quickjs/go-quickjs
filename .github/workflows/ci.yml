@@ -29,12 +29,12 @@ concurrency:
 # same Go and runner, not a job of its own -- the formatting, vet, the loop
 # hoists and the fuzzing one job, the race detector with the portability
 # builds, the 386 spec scripts with the newest Go's tests, the WebAssembly
-# spec with the JIT's test262 -- and the run is 31 jobs, the eleven past
+# spec with the JIT's test262 -- and the run is 33 jobs, the thirteen past
 # 20 starting when the first end, after some 8 minutes. The job that took
 # longest, the native boundary's, is three a runner, its lanes (below)
 # each a job of its own, but two on arm64 Linux; macOS has all five of its
 # jobs then. The VM's tests under the JIT's stress are two jobs a runner,
-# but on macOS.
+# but on macOS, and two of the three CPU variants two jobs each.
 jobs:
   # Format, vet, the loop-invariant pointer sums and the JIT's differential
   # fuzzing: the newest Go's checks of the module, about 15 minutes in all.
@@ -651,9 +651,13 @@ jobs:
   # golang.org/x/sys/cpu reads, given to the test binaries alone (-exec
   # env): the runtime warns of cpu.jscvt, a feature it does not know, in
   # every process GODEBUG reaches. Each a job of its own, of the short
-  # tests, some 12 to 15 minutes, beside the run's longer jobs.
+  # tests, beside the run's longer jobs; but padded jumps and no AVX are
+  # two each, whose internal/vm took 1,408 to 1,458 seconds of go test's 25
+  # minutes in one: the VM's short tests in two shards (testslow -shard,
+  # dealt out by the stress lane's times), the other packages' with the
+  # second.
   cpu-variants:
-    name: CPU variants (${{ matrix.variant }})
+    name: CPU variants (${{ matrix.variant }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -662,14 +666,26 @@ jobs:
         include:
           - os: ubuntu-latest
             variant: padded jumps
+            shard: 1/2
             padjcc: "1"
             godebug: ""
-            packages: ./internal/vm ./internal/jit/...
+          - os: ubuntu-latest
+            variant: padded jumps
+            shard: 2/2
+            padjcc: "1"
+            godebug: ""
+            others: ./internal/jit/...
           - os: ubuntu-latest
             variant: no AVX, SSE4.1 or SSE4.2
+            shard: 1/2
             padjcc: ""
             godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off
-            packages: ./internal/vm ./internal/jit/... ./wasm/...
+          - os: ubuntu-latest
+            variant: no AVX, SSE4.1 or SSE4.2
+            shard: 2/2
+            padjcc: ""
+            godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off
+            others: ./internal/jit/... ./wasm/...
           - os: ubuntu-24.04-arm
             variant: no FJCVTZS
             padjcc: ""
@@ -690,11 +706,22 @@ jobs:
           cache: true
 
       - name: Test the short tests
+        if: ${{ !matrix.shard }}
         shell: bash
         run: go run ./internal/cmd/testslow -title "short tests, ${{ matrix.variant }}" -- go test -json -exec "env GODEBUG=${{ matrix.godebug }}" -tags quickjs_jit -short -count=1 -timeout 25m ${{ matrix.packages }}
 
+      - name: Test the VM's short tests, a shard of them
+        if: ${{ matrix.shard }}
+        shell: bash
+        run: go run ./internal/cmd/testslow -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "short tests, ${{ matrix.variant }}, the VM's ${{ matrix.shard }}" -- go test -json -exec "env GODEBUG=${{ matrix.godebug }}" -tags quickjs_jit -short -count=1 -timeout 25m ./internal/vm
+
+      - name: Test the other packages' short tests
+        if: ${{ matrix.others }}
+        shell: bash
+        run: go run ./internal/cmd/testslow -title "short tests, ${{ matrix.variant }}, the other packages" -- go test -json -exec "env GODEBUG=${{ matrix.godebug }}" -tags quickjs_jit -short -count=1 -timeout 25m ${{ matrix.others }}
+
       - name: Check padded encodings
-        if: matrix.padjcc == '1'
+        if: matrix.padjcc == '1' && matrix.shard != '1/2'
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
 
