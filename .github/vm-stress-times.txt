@@ -9,7 +9,7 @@
 # internal/vm's jit_ownstress_test.go holds it to. A test that is not here
 # runs all the same.
 # The times need no upkeep but where the shards' jobs no longer take about as
-# long.
+# long, or a run names a test as over its time (testslow's -budget).
 TestJITCompileLinear 111 big own
 TestJITTailGiveKeepsOperands 92 own
 TestJITArgumentsOutRandom 79 own
@@ -41,6 +41,7 @@ TestJITRegRealmsWithinTheBudgetClocked 27
 TestIntendedInlining 26 source
 TestJITBreakingUses 26
 TestJITRegStressAgrees 26 own
+TestJITCallStatesBigInts 26 big own
 TestJITKeptArgumentsKinds 25
 TestJITMeterCountsNativeValues 25 own
 TestJITBindingCopies 24
@@ -126,7 +127,6 @@ TestJITSpillMore 6 own
 TestStringCutsUnderALimit 6
 TestBridgeStackClosureHeldTail 5
 TestJITBigLeaf 5
-TestJITCallStatesBigInts 5 own
 TestJITContextFrameKinds 5
 TestJITDeepTailCalls 5 own
 TestJITDepthLimitContextsGivenBack 5
