@@ -545,7 +545,10 @@ go run ./internal/cmd/compilediff native /tmp/base.jsonl /tmp/change.jsonl
 
 The same code means the change alters nothing a program does with the
 JIT. It says nothing of what the compile keeps alive, of the compile's
-own time, or of compiling in the background.
+own time, or of compiling in the background. Nor does it say anything of
+what the held clocks stop: no code is parked or taken back, none is let go
+of for its age, and no look empties the caches of functions that idle. A
+change to one of these can differ in none of a `-jitheld` run's compiles.
 
 ## jitdiff
 
