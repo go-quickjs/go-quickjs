@@ -152,8 +152,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # TestNoFusedArithmetic compiles the module for darwin/arm64 and reads
+      # the listing, the same from any system: an eighth of this step's work,
+      # which arm64 Linux does with go.mod's Go, the shortest of these jobs,
+      # and the next job with the newest.
       - name: Run tests
-        run: go test -count=1 ./...
+        run: go test -count=1 ${{ matrix.os != 'ubuntu-24.04-arm' && '-skip TestNoFusedArithmetic' || '' }} ./...
 
       # The VM's tests with the JIT made to compile on the first call and
       # in the background, each compile installed at the third check after
@@ -197,7 +201,7 @@ jobs:
           *) procs="$procs -without source,own" ;;
           esac
           go run ./internal/cmd/testslow $procs -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm
-          go test -tags quickjs_jit -count=1 -timeout 25m .
+          go test -tags quickjs_jit -count=1 -timeout 25m -skip TestNoFusedArithmetic .
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
