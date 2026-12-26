@@ -287,12 +287,24 @@ func TestJITDepthLimitInlined(t *testing.T) {
 					// levels below it still fits; a second time, over what
 					// the first taught, at the lower limit alone.
 					const from = 24
-					before, rounds := r.jit.resumedLevels, 2
+					// At the higher limit, there for the contexts past the first
+					// chunk, a run is two ways of leaving in place of the five: 1,
+					// which has a level go on with one frame left, and one of the
+					// others, all four of which the runs with and those without the
+					// background take between them.
+					before, rounds, hows := r.jit.resumedLevels, 2, []int{0, 1, 2, 3, 4}
 					if limit > 100 {
-						rounds = 1
+						other := 0
+						if strings.Contains(t.Name(), "/marking") {
+							other++
+						}
+						if strings.Contains(t.Name(), "/nonative") {
+							other += 2
+						}
+						rounds, hows = 1, []int{1, []int{0, 2, 3, 4}[other]}
 					}
 					for round := range rounds {
-						for _, how := range []int{0, 1, 2, 3, 4} {
+						for _, how := range hows {
 							jitLimitRun(t, want, r, fmt.Sprintf("all(%d, %d, 1, %d)", n-from, n+1, how))
 							if round == 0 {
 								jitLimitRun(t, want, r, fmt.Sprintf("all(1, 30, 3, %d)", how))
