@@ -39,6 +39,10 @@ var astAging struct {
 	cycle  uint32
 	groups []agingGroup
 	start  sync.Once
+	// sentinel is the aging's garbage of the next collection. It reads nil
+	// from the collection until the aging it begins has queued its groups
+	// to be frozen and has made another (AwaitFreezing).
+	sentinel weak.Pointer[agingSentinel]
 }
 
 type agingGroup struct {
@@ -64,10 +68,14 @@ func AgeASTs(g *ASTGroup) {
 type agingSentinel struct{ _ *int }
 
 func newAgingSentinel() {
-	runtime.SetFinalizer(&agingSentinel{}, func(*agingSentinel) {
+	s := &agingSentinel{}
+	runtime.SetFinalizer(s, func(*agingSentinel) {
 		ageASTs()
 		newAgingSentinel()
 	})
+	astAging.mu.Lock()
+	astAging.sentinel = weak.Make(s)
+	astAging.mu.Unlock()
 }
 
 // ageASTs counts a cycle, and lets go of the ASTs of the groups whose age it

@@ -291,9 +291,9 @@ const serialUnreviewed = "testdata/serial_unreviewed.txt"
 // tests of serialUnreviewed are left out, and a test listed there that
 // runs in parallel or says why not, or is no more, fails too, so that the
 // list goes as the tests are reviewed. A test that calls t.Parallel and
-// forces collections fails, listed or not: runtime.GC or
-// debug.FreeOSMemory called in it, or in a helper of its package's tests
-// it calls -- a function the helper makes included, such as a host
+// forces collections fails, listed or not: runtime.GC, debug.FreeOSMemory
+// or regcomp.AwaitFreezing called in it, or in a helper of its package's
+// tests it calls -- a function the helper makes included, such as a host
 // function its script calls as collect() or gc() (collectionForcers).
 // Each such collection is a cycle over the whole process's heap, which
 // beside the parallel tests holds them all up: hundreds a run, from a
@@ -542,9 +542,10 @@ func collectionForcers(files []guardFile) map[string]string {
 	return forcers
 }
 
-// forcesCollections says how body forces collections -- runtime.GC or
-// debug.FreeOSMemory called anywhere in it, the functions it makes
-// included, or one of forcers called -- or "" where it does not.
+// forcesCollections says how body forces collections -- runtime.GC,
+// debug.FreeOSMemory or regcomp.AwaitFreezing called anywhere in it, the
+// functions it makes included, or one of forcers called -- or "" where it
+// does not.
 func forcesCollections(body *ast.BlockStmt, forcers map[string]string) string {
 	how := ""
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -554,12 +555,16 @@ func forcesCollections(body *ast.BlockStmt, forcers map[string]string) string {
 		}
 		switch f := c.Fun.(type) {
 		case *ast.SelectorExpr:
-			if isIdent(f.X, "runtime") && f.Sel.Name == "GC" || isIdent(f.X, "debug") && f.Sel.Name == "FreeOSMemory" {
+			if isIdent(f.X, "runtime") && f.Sel.Name == "GC" || isIdent(f.X, "debug") && f.Sel.Name == "FreeOSMemory" ||
+				isIdent(f.X, "regcomp") && f.Sel.Name == "AwaitFreezing" {
 				how = f.X.(*ast.Ident).Name + "." + f.Sel.Name
 			}
 		case *ast.Ident:
 			if via, ok := forcers[f.Name]; ok {
 				how = via + " through " + f.Name
+			} else if f.Name == "AwaitFreezing" {
+				// regcomp's own tests'.
+				how = f.Name
 			}
 		}
 		return how == ""

@@ -62,6 +62,13 @@ func (q *freezeQueue) add(groups []weak.Pointer[ASTGroup]) {
 	}
 }
 
+// idle reports whether q holds nothing and has no worker.
+func (q *freezeQueue) idle() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.running && q.queue == nil
+}
+
 // next is the first compile queued, or false, the worker then done.
 func (q *freezeQueue) next() (weak.Pointer[ASTGroup], bool) {
 	q.mu.Lock()
@@ -165,6 +172,25 @@ func FreezeNow(f *bytecode.Function) {
 	freezes.work.Lock()
 	defer freezes.work.Unlock()
 	freezeNow(f)
+}
+
+// AwaitFreezing, the tests', runs the collector and waits until the aging
+// has seen the collection and the freezing worker has finished what it was
+// given: a test that then counts the process's allocations, the collector
+// held, counts none of the worker's.
+func AwaitFreezing() {
+	// The aging's sentinel is there before the collection, which ages.
+	astAging.start.Do(newAgingSentinel)
+	runtime.GC()
+	for {
+		astAging.mu.Lock()
+		aged := astAging.sentinel.Value() != nil
+		astAging.mu.Unlock()
+		if aged && freezes.idle() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // freezeNow is FreezeNow, the queue's work held.

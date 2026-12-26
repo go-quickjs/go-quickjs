@@ -195,14 +195,18 @@ func (z *freezer) body(f *bytecode.Function, x *later) (at uint32, ok bool) {
 		}
 		bodies = append(bodies, body)
 	}
-	hold := f.Reg.Hold
-	if z.wait {
-		hold = f.Reg.HoldWaiting
-	}
-	ok = hold(&x.body, func() {
+	// Two calls, not one of a method chosen above: own, given to a function
+	// the compiler does not know, would be made on the heap, and with it
+	// what it writes and buf, for each function frozen.
+	own := func() {
 		at = z.own(f, x, bodies, heads, upvalues)
 		x.group = nil
-	})
+	}
+	if z.wait {
+		ok = f.Reg.HoldWaiting(&x.body, own)
+	} else {
+		ok = f.Reg.Hold(&x.body, own)
+	}
 	return at, ok
 }
 

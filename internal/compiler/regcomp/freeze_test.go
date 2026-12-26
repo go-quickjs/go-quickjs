@@ -46,12 +46,6 @@ func waitForTest(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-func (q *freezeQueue) idleForTest() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return !q.running && q.queue == nil
-}
-
 // The queue's one goroutine freezes what is queued, blocks at a time, and
 // ends when there is no more; the functions a frozen one makes go with it.
 func TestFreezeQueueFreezesAndEnds(t *testing.T) {
@@ -60,7 +54,7 @@ func TestFreezeQueueFreezesAndEnds(t *testing.T) {
 	for range 2 {
 		main, g := frozenProgramForTest(3000)
 		q.add([]weak.Pointer[ASTGroup]{weak.Make(g)})
-		waitForTest(t, "the queue empty and its goroutine done", q.idleForTest)
+		waitForTest(t, "the queue empty and its goroutine done", q.idle)
 		for i, c := range main.Constants {
 			if !c.Fn.Frozen() {
 				t.Fatalf("function %d is not frozen", i)
@@ -99,7 +93,7 @@ func TestFreezeQueueHoldsNoProgram(t *testing.T) {
 		waitForTest(t, "collected while it was queued", func() bool { runtime.GC(); return p.Value() == nil })
 	}
 	q.run()
-	if !q.idleForTest() {
+	if !q.idle() {
 		t.Error("the queue is not empty once its goroutine is done")
 	}
 	if !live.Constants[0].Fn.Frozen() {
@@ -161,4 +155,33 @@ func TestFreezeNowWaitsForTheLock(t *testing.T) {
 		}
 	}
 	runtime.KeepAlive(g)
+}
+
+// A block's allocations do not grow with the functions frozen in it: a
+// program of 400 functions, each making another (frozenProgramForTest),
+// makes about as many as one of 200, not one or more a function more.
+func TestFreezeAllocatesNothingAFunction(t *testing.T) {
+	// Serial: counts allocations.
+	AwaitFreezing()
+	block := func(n int) uint64 {
+		least := uint64(1<<64 - 1)
+		for range 3 {
+			main, g := frozenProgramForTest(n)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			more := g.freeze(1 << 30)
+			runtime.ReadMemStats(&after)
+			if more || !main.Constants[n-1].Fn.Pool()[0].Fn.Frozen() {
+				t.Fatalf("%d functions: not frozen in one block", n)
+			}
+			least = min(least, after.Mallocs-before.Mallocs)
+			runtime.KeepAlive(main)
+		}
+		return least
+	}
+	n200, n400 := block(200), block(400)
+	t.Logf("a block of 200 functions: %d allocations; of 400: %d", n200, n400)
+	if n400 > n200+20 {
+		t.Errorf("a block of 400 functions makes %d allocations, of 200 %d", n400, n200)
+	}
 }
