@@ -2631,6 +2631,20 @@ func (r *Runtime) checkCompactSlots(c *regCode, rpc, at int, kept [][2]uint64) {
 	}
 }
 
+// checkWholeSlots panics, in a build with the tag quickjs_verify, if a
+// register of the frame at wb, of e's code c, does not hold the bits it
+// held, kept, before Go ran the instruction at register pc rpc on the frame
+// for native code (jitRegWhole). A captured one of the run's own frame (own)
+// is the binding itself, which the instruction, or what it calls, may
+// assign.
+func (r *Runtime) checkWholeSlots(c *regCode, e *jitRegEntry, rpc, wb int, own bool, kept [][2]uint64) {
+	for i, b := range slotBits(r.stack[wb : wb+len(kept)]) {
+		if b != kept[i] && !(own && e.p.IsCaptured(i)) {
+			panic(fmt.Sprintf("vm: %v at %d left register %d of its frame written", regAt(c.code, rpc).Op(), rpc, i))
+		}
+	}
+}
+
 // checkCompactCells panics if a cell of one of the VM's frames is open on a
 // slot from from up to end, those past the parameters of a compact frame
 // (jitLevelCompact): native code keeps its own values there, and an exit
@@ -6014,14 +6028,24 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// turn had been the one the frame held when native code entered.
 		r.jitRegReopenCells(f, e, win, ctx, true)
 	}
-	// The registers it reads, up to four, and the one it writes.
-	var regs [5]int
-	var saved [5]Value
+	if verifyWindows && !compact {
+		kept = slotBits(r.stack[win : win+e.p.Regs])
+	}
+	// The registers it reads, up to four, the one it writes, and the one
+	// the handler in force is given what it throws in.
+	var regs [6]int
+	var saved [6]Value
 	n := 0
-	for i := 0; i <= argc; i++ {
+	for i := 0; i <= argc+1; i++ {
 		reg := dest
-		if i < argc {
+		switch {
+		case i < argc:
 			reg = ops[i]
+		case i > argc:
+			if h == nil {
+				continue
+			}
+			reg = int(h.Reg)
 		}
 		if reg < 0 || compact || own && e.p.IsCaptured(reg) || slices.Contains(regs[:n], reg) {
 			continue
@@ -6063,9 +6087,23 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, f)
 	}
-	var v Value
+	var v, thrown Value
 	if dest >= 0 {
 		v = r.stack[win+dest]
+	}
+	if h != nil {
+		thrown = r.stack[win+int(h.Reg)]
+	}
+	// The registers as the code found them, whether it goes on or leaves:
+	// it reads the pointer word of a value it was entered with in the
+	// register that held it, for a copy of the value too, and so do an
+	// exit's records and what the handler's continuation writes. What the
+	// instruction wrote goes on in v and thrown.
+	for i := range n {
+		r.stack[win+regs[i]] = saved[i]
+	}
+	if verifyWindows && !compact {
+		r.checkWholeSlots(c, e, rpc, win, own, kept)
 	}
 	done := false
 	if w := regAt(c.code, rpc); step && err == nil && next != after && next == rpc+1+int(w.SC()) {
@@ -6077,13 +6115,9 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		// not for != and a negated one (the branch's When).
 		v, done = Bool((next == target) == in.When), next == target
 	}
-	if err == nil && h != nil && next == int(h.To) && !done && r.jitRegCaughtValue(ctx, run, idx, rpc, r.stack[win+int(h.Reg)]) {
+	if err == nil && h != nil && next == int(h.To) && !done && r.jitRegCaughtValue(ctx, run, idx, rpc, thrown) {
 		// Caught by the frame's handler, which native code goes on at
-		// (jitRegCaughtValue): the frame's registers as the code found
-		// them, which its continuation writes.
-		for i := range n {
-			r.stack[win+regs[i]] = saved[i]
-		}
+		// (jitRegCaughtValue).
 		return false
 	}
 	if err != nil || next != after && !done || r.stopped != nil || e.invalid || run.leave {
@@ -6094,7 +6128,7 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		switch {
 		case err != nil:
 		case h != nil && next == int(h.To):
-			p.reg, p.v = int(h.Reg), r.stack[win+int(h.Reg)]
+			p.reg, p.v = int(h.Reg), thrown
 		case done, branch:
 			// The loop's end, or a branch's target or the instruction
 			// after it, nothing written.
@@ -6104,9 +6138,6 @@ func (r *Runtime) jitRegWhole(ctx *abi.Context, idx int, run *jitRegRun, rpc int
 		s.regPending = p
 		s.wholeLeft++
 		return false
-	}
-	for i := range n {
-		r.stack[win+regs[i]] = saved[i]
 	}
 	*jitGoKept(ctx) = v
 	return true

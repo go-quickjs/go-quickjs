@@ -6081,7 +6081,13 @@ it has no code of (`jitRegWhole`): the registers it reads are given the
 values the code passed, its result, the register it writes, goes to the
 call's keep cell, and what it wrote in the frame is put back -- the code
 keeps values in the frame's registers as it found them -- but a captured
-register of the run's own frame, where its cell holds it. In code whose
+register of the run's own frame, where its cell holds it. It is put back
+before anything decides whether the code goes on, goes to the handler of
+what the instruction threw, or leaves: an exit's records, too, read a
+value's pointer word in the register the code was entered with it in, for
+a copy in another register, and the register given the exception is put
+back with the rest (`checkWholeSlots` compares every register of the
+frame in the `quickjs_verify` build). In code whose
 captured registers are in cells of their own, those cells are opened on
 the window's registers first, each holding what it holds
 (`jitRegReopenCells`), as Go has them before it runs the frame at an
