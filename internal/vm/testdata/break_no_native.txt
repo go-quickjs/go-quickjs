@@ -61,6 +61,7 @@ TestJITLearningCancelsWarmUpWithheld: what the interpreter records and when it a
 TestJITLearningCrossingCounted: what the interpreter records and when it asks for a compile, before any
 TestJITLearningPastCases: what the interpreter records and when it asks for a compile, before any
 TestJITLearningPureMethodRead: what the interpreter records and when it asks for a compile, before any
+TestJITLoopCallbackOwnNameMade: skips: the stress throws away the code it looks at
 TestJITLowerRegAnInstructionAPC: builds code, snapshots or lowerings and looks at them, running none
 TestJITMegamorphicCacheFills: what the interpreter records and when it asks for a compile, before any
 TestJITNoteCrash: compiles that are dropped, refused, crash or wait, so none is entered

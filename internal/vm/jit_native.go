@@ -1380,6 +1380,9 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 		// it replaces left as it was for a snapshot that holds it
 		// (ssaHostsLeft).
 		life.ssaHostsLeft = sh.hostsLeft
+		if f.CallbackSeen && life.jitLearned != nil {
+			life.callbackSeen = true
+		}
 	}
 	// The pools' roots and prototypes escape analysis took, which the
 	// objects it does not make are made with at an exit.

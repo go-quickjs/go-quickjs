@@ -419,6 +419,16 @@ func checkShadows(f *Func) {
 	}
 }
 
+// checkUnmade panics where optimized code reads the template of a closure
+// it does not make (Func's Unmade and Called), which is no value of the
+// program's: only frame states may name it, from which Go makes the
+// closure (unmadeUse).
+func checkUnmade(f *Func) {
+	if v := f.unmadeUse(f.unmade); v != nil {
+		panic(fmt.Sprintf("ssa: %v reads a closure the code does not make", v))
+	}
+}
+
 // checkOperands panics where a call that reads its operands after script it
 // runs (ReadsAfterScript) has one whose object that script may drop: read
 // from a cell the call may write, or held by an object that is, and not

@@ -4002,7 +4002,16 @@ caller's own slots, in place, and a frame state names its template where the
 closure would be, which Go makes the closure from at an exit, as V8's
 deoptimizer materializes an object -- register code's, `closure_w` writing
 the call's first argument just before it (`jitRegFeedback`'s
-`madeCallback`). An exit inside the callback has Go make
+`madeCallback`). A callback whose code reads its own function object -- a
+named function expression's name, its `arguments`' callee
+(`MadeCallback`'s `Seen`, which is the bytecode's `FrameCallee`) -- is
+inlined as well, and made where the code makes it, once a call of the
+method: its name, its frames and an exit all have that one object. The
+template is no value of the program's, so nothing but a frame state may read
+it: a build whose SSA has any other use of one (`callbackSeen`) is thrown
+away and the function built again with every loop's callback made, as every
+compile of it after is told to (`Func`'s `CallbackSeen`). An exit
+inside the callback has Go make
 its frame past the loop's, finish it and go on with the loop after its
 index; one that leaves too often has the callback called natively again.
 Where every closure the code makes is such a callback, a native call's frame
@@ -5614,7 +5623,8 @@ fields native code reads, and the JIT's tests run under `-d=checkptr=2` and
   (`ReadsAfterScript`), so that they are kept in keep cells where script may
   write their cells; so are those of a kind of call nothing is said of. The
   build tagged `quickjs_verify` fails a compile where one is not
-  (`checkOperands`), and `TestJITCallsKeepOperands` and
+  (`checkOperands`), one whose optimized code reads the template of a
+  closure it does not make (`checkUnmade`), and `TestJITCallsKeepOperands` and
   `TestJITCompareKeepsOperands` ask the objects themselves.
 - A reference read from an object's cell keeps its pointer word there, so
   the object must stay reachable while the reference is used: it is the

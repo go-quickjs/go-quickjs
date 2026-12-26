@@ -24,7 +24,11 @@ type jitLearned struct {
 	// write of a site makes the list anew (jitPolySiteAt). Of the
 	// runtime's goroutine alone, as the list is. In the padding after reg.
 	polyTaken bool
-	regLink   *jitLink
+	// callbackSeen says a compile found a loop's callback seen that it had
+	// left unmade (ssa.Func's CallbackSeen): the compiles after it are told
+	// each is (ssa.MadeCallback's Seen). In that padding too.
+	callbackSeen bool
+	regLink      *jitLink
 	// failed and failedEntries are the sites, by slot IR PC, and the
 	// entries, by PC, whose speculation failed in the code (jitRegDeoptSeen).
 	// failed is sorted, inserted into by jitHintInsert and searched by

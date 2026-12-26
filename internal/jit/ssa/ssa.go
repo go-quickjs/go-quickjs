@@ -1546,6 +1546,14 @@ type Func struct {
 	// only calls, all of whose calls it inlines and which it does not make
 	// (calledClosures).
 	Callbacks, Unmade, Virtuals, Called int
+	// CallbackSeen says a build before this one left a loop's callback
+	// unmade that its own SSA then showed is seen, which the feedback had
+	// not said (MadeCallback's Seen): this one makes every such callback,
+	// and a feedback that says so from now on has the function built once.
+	CallbackSeen bool
+	// unmade are the cells of the templates of the closures it does not
+	// make, Unmade's and Called's.
+	unmade []uintptr
 	// InlinedAt are the function's own calls the code inlines the callee
 	// of that its feedback named (Feedback's Inline), by PC: not those it
 	// asked the feedback of and then did not inline -- past inlining's

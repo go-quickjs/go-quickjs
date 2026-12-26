@@ -176,12 +176,16 @@ type ForEachSite struct {
 // an object escape analysis removed; Closure is the template's own address,
 // the inlined frame's closure an exit names (InlineState's Closure); and
 // Captures are what the closure would capture, in order: index<<1|1 the
-// maker's local, index<<1 the maker's own captured binding.
+// maker's local, index<<1 the maker's own captured binding. Seen says the
+// function's code reads its own function object -- a named function
+// expression's name -- so that the closure is made though every call of it
+// is inlined.
 type MadeCallback struct {
 	PC       int
 	Template uintptr
 	Closure  uintptr
 	Captures []int32
+	Seen     bool
 }
 
 // ForEachFeedback is Feedback that knows the forEach, or another of the
@@ -258,10 +262,11 @@ type forEachPlan struct {
 	site       ForEachSite
 	base, keep int
 	// inline is the callback inlined in the loop (ForEachSite's Inline),
-	// if planning inlined it, and made says the caller's code never makes
-	// it (ForEachSite's Made).
-	inline *frame
-	made   bool
+	// if planning inlined it, made says it is the closure the caller's code
+	// makes just before the call (ForEachSite's Made), and unmade that the
+	// code never makes it.
+	inline       *frame
+	made, unmade bool
 }
 
 // forEachAt is the forEach, or another loop, the method call at pc of the
@@ -300,10 +305,14 @@ func (b *builder) forEachAt(pc int) (ForEachSite, bool) {
 // call's as it is -- not a sloppy function's, which would coerce it --
 // and one that returns natively, the loop going on after it. Where the
 // root's code makes the callback just before the call (ForEachSite's
-// Made, madeAt), the closure is not made: the inlined code reads and
-// assigns what it captured as the root's own slots (InlineSite's
-// Captured), and an exit's frame names its template where it would be,
-// for Go to make it there. It reports whether it planned it so.
+// Made, madeAt), the inlined code reads and assigns what it captured as
+// the root's own slots (InlineSite's Captured), and the closure is not
+// made: an exit's frame names its template where it would be, for Go to
+// make it there. One whose code reads its own function object is made
+// where it was (MadeCallback's Seen), the object its frames, its name and
+// an exit all have; so is every one in a build made again because its SSA
+// showed one seen (callbackSeen). It reports whether it planned the
+// callback inlined.
 func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) bool {
 	if fp.site.Inline == nil || fp.site.Inline.Program == nil || b.cur.nest >= b.depth {
 		return false
@@ -367,13 +376,16 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 		return false
 	}
 	fp.inline, fp.made = fr, made != nil
+	fp.unmade = made != nil && !made.Seen && !b.makeCallbacks
 	b.f.Callbacks++
-	if made != nil {
+	if fp.unmade {
 		b.f.Unmade++
 		if b.made == nil {
 			b.made = map[int]uintptr{}
 		}
 		b.made[made.PC] = made.Template
+		b.callbacks = append(b.callbacks, made.Template)
+		b.f.unmade = append(b.f.unmade, made.Template)
 	}
 	return true
 }
@@ -385,7 +397,8 @@ func (b *builder) planCallback(pc int, fp *forEachPlan, total *inlineBudget) boo
 // one -- are copies that neither read nor write that slot, which nothing
 // jumps into, nor a handler catches at, nor an entry enters: what the
 // slot holds there is the closure, never read but by the call, and dead
-// after it. Only an exit's frame state names it then.
+// after it. Only an exit's frame state names it then, and the closure's
+// own code (MadeCallback's Seen).
 func (b *builder) madeAt(pc int, made *MadeCallback) bool {
 	p := b.p
 	pc0 := made.PC
@@ -475,8 +488,8 @@ func (b *builder) forEachCall(blk *Block, pc int, fp forEachPlan) {
 	same.Const = ir.Value{Bits: uint64(fp.site.Fn)}
 	switch fr := fp.inline; {
 	case fr != nil && fp.made:
-		// A closure the code would have made just before (ForEachSite's
-		// Made): a function, and the one inlined.
+		// The closure of the instruction just before (ForEachSite's Made),
+		// made or not: a function, and the one inlined.
 	case fr != nil:
 		// The closure inlined, which a function is: any other, Go's call.
 		is := at(blk, call, OpSameObject, None, at(blk, call, OpObjectOf, Ptr, cb))
@@ -4354,7 +4367,12 @@ func build(w *Workspace, p *ir.Program, fb Feedback, at int) (f *Func, err error
 	}
 	var n buildTally
 	f, err = buildChosen(w, p, fb, at, &n)
+	if err == errCallbackSeen {
+		n.makeCallbacks = true
+		f, err = buildChosen(w, p, fb, at, &n)
+	}
 	if err == nil {
+		f.CallbackSeen = n.makeCallbacks
 		f.Discarded, f.DiscardedValues = n.builds-1, n.values-f.NumValues()
 		askVirtualRoots(f, fb)
 	}
@@ -4403,7 +4421,13 @@ func buildChosen(w *Workspace, p *ir.Program, fb Feedback, at int, n *buildTally
 
 // buildTally counts the builds a compile asked for (buildCalls), one
 // refused among them, and the values they made.
-type buildTally struct{ builds, values int }
+//
+// makeCallbacks has them make every closure given to a loop, once one left
+// unmade was seen (errCallbackSeen).
+type buildTally struct {
+	builds, values int
+	makeCallbacks  bool
+}
 
 // calledPlan is what a first build found to inline of the closures the
 // root makes and only calls (calledClosures): calls, by the PC of each of
@@ -4459,7 +4483,7 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 		b = new(builder)
 	}
 	sc := f.scr()
-	*b = builder{p: p, fb: fb, f: f, nslots: p.Locals + p.StackSize, depth: InlineDepth(),
+	*b = builder{p: p, fb: fb, f: f, makeCallbacks: n.makeCallbacks, nslots: p.Locals + p.StackSize, depth: InlineDepth(),
 		named: sc.named[:0], inlineAsked: sc.inlineAsked[:0], inlineFailed: sc.inlineFailed[:0], entryPCs: sc.entryPCs[:0], heapKills: sc.heapKills[:0]}
 	stopped := false
 	defer func() {
@@ -4500,6 +4524,12 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 	b.translate()
 	if b.atomicErr != nil {
 		return nil, calledPlan{}, false, b.atomicErr
+	}
+	if b.callbackSeen() {
+		if verifyLiveness {
+			panic("ssa: a loop's callback not made is seen, which its code does not say")
+		}
+		return nil, calledPlan{}, false, errCallbackSeen
 	}
 	b.roomAtStart()
 	f.slotCount = b.nslots
@@ -4860,6 +4890,11 @@ func makesClosure(p *ir.Program) bool {
 }
 
 type builder struct {
+	// callbacks are the cells of the templates of the loops' callbacks
+	// planning left unmade (planCallback), and makeCallbacks has it leave
+	// none (buildTally).
+	callbacks     []uintptr
+	makeCallbacks bool
 	// peels are the loops planned peeled (peel), and peelIn, peelFirst and
 	// dropped, by block ID, their own blocks, their copies' first blocks
 	// and the blocks of copies dropped (decidePeel); peelPos,
@@ -7199,6 +7234,7 @@ func (b *builder) unmakeCalled() {
 			b.made = map[int]uintptr{}
 		}
 		b.made[pc0] = made.Template
+		b.f.unmade = append(b.f.unmade, made.Template)
 		b.f.Called++
 	}
 }
@@ -7350,6 +7386,73 @@ func (b *builder) unmadeAlone() error {
 		for _, fr := range closes {
 			if fr.callee == nil || fr.callee.ID >= len(set) || set[fr.callee.ID] != stamp && made[fr.callee.ID] != stamp {
 				return errUnmadeSeen
+			}
+		}
+	}
+	return nil
+}
+
+// errCallbackSeen is a build's refusal of a loop's callback it left unmade
+// (planCallback) that its own SSA shows is seen (callbackSeen): the
+// function is built again with every loop's callback made (buildChosen).
+var errCallbackSeen = errors.New("ssa: a loop's callback not made is seen")
+
+// callbackSeen reports whether anything in the SSA reads the value of a
+// loop's callback planning left unmade (planCallback): its template, which
+// is no value of the program's and may be where the closure would be only
+// in frame states, which Go makes the closure from. MadeCallback's Seen
+// says so of the callback's code before the build; this is what the build
+// came to, whatever read it.
+func (b *builder) callbackSeen() bool {
+	return b.f.unmadeUse(b.callbacks) != nil
+}
+
+// unmadeUse is a value that reads one of templates -- closures' the code
+// does not make, by their cells' addresses -- or a phi that may be one, or
+// the block's control that is; nil where none does. Phis hand it on, and
+// a frame state may name it, and the check that a binding is initialized
+// may read it, which looks for the dead zone's marker alone; anything else
+// is a use of the closure: a store, a call's operand, a comparison, a
+// guard, a return.
+func (f *Func) unmadeUse(templates []uintptr) *Value {
+	if len(templates) == 0 {
+		return nil
+	}
+	may, any := f.bools(f.nextID), false
+	var phis []*Value
+	for _, blk := range f.Blocks {
+		for _, v := range blk.Values {
+			switch {
+			case v.Op == OpPhi:
+				phis = append(phis, v)
+			case v.Op == OpLoadCell && len(v.Args) == 1 && v.Args[0].Op == OpConstCell && slices.Contains(templates, uintptr(v.Args[0].Const.Bits)):
+				may[v.ID], any = true, true
+			}
+		}
+	}
+	if !any {
+		return nil
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, v := range phis {
+			if !may[v.ID] && slices.ContainsFunc(v.Args, func(a *Value) bool { return a != nil && may[a.ID] }) {
+				may[v.ID], changed = true, true
+			}
+		}
+	}
+	for _, blk := range f.Blocks {
+		if blk.Control != nil && may[blk.Control.ID] {
+			return blk.Control
+		}
+		for _, v := range blk.Values {
+			if v.Op == OpPhi || v.Op == OpCheckInit {
+				continue
+			}
+			for _, a := range v.Args {
+				if a != nil && may[a.ID] {
+					return v
+				}
 			}
 		}
 	}
@@ -10503,7 +10606,7 @@ func (b *builder) plan() error {
 						// inlined, or not at all: the call is Go's.
 						b.nslots, b.f.Keeps, b.f.Loops, b.f.LoopsEnd = nslots, keeps, loops, loopsEnd
 					} else {
-						if planned && fp.made {
+						if planned && fp.unmade {
 							// The closure is not made: nothing exits there,
 							// for Go to go on after.
 							entries[fp.site.Made.PC+1] = false

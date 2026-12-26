@@ -172,7 +172,7 @@ func jitAgreesForTestWith(t *testing.T, c jitStressConfig, setup string, rounds 
 const collectingStack = 1 << 14
 
 // jitAgreesForTestIn is jitAgreesForTestWith with both runtimes made with
-// cfg's stack size (collectingStack, say). On a stack of its own size, a
+// cfg's stack size (collectingStack, say) and NodeQuirks. On a stack of its own size, a
 // round that runs out of stack fails the test.
 func jitAgreesForTestIn(t *testing.T, cfg Config, c jitStressConfig, setup string, rounds ...string) *Runtime {
 	t.Helper()
@@ -183,9 +183,9 @@ func jitAgreesForTestIn(t *testing.T, cfg Config, c jitStressConfig, setup strin
 // runtimes before setup runs in them.
 func jitAgreesForTestMade(t *testing.T, cfg Config, c jitStressConfig, made func(*Runtime), setup string, rounds ...string) *Runtime {
 	t.Helper()
-	want := newTestRuntime(t, Config{StackSize: cfg.StackSize})
+	want := newTestRuntime(t, Config{StackSize: cfg.StackSize, NodeQuirks: cfg.NodeQuirks})
 	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
-	r := jitRuntimeForTest(t, Config{JIT: true, StackSize: cfg.StackSize})
+	r := jitRuntimeForTest(t, Config{JIT: true, StackSize: cfg.StackSize, NodeQuirks: cfg.NodeQuirks})
 	r.jitStress = c
 	for _, rt := range []*Runtime{want, r} {
 		made(rt)

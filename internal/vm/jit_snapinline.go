@@ -749,7 +749,9 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 		fe := ssa.ForEachSite{Fn: uintptr(unsafe.Pointer(obj)), Kind: kind, Proto: proto, Callback: site}
 		if in, ok := q.callbackInline(src, i, x, cb, cbObj, site, argc); ok {
 			fe.Inline = &in
-			fe.Made = q.madeCallback(pc, cb)
+			if fe.Made = q.madeCallback(pc, cb); fe.Made != nil && l.callbackSeen {
+				fe.Made.Seen = true
+			}
 		}
 		return fe, true
 	}
@@ -849,7 +851,7 @@ func (q *jitCallCtx) madeCallback(pc int, cl *closure) *ssa.MadeCallback {
 		}
 		kp.inlined = append(kp.inlined, t)
 		kp.made = append(kp.made, t)
-		return &ssa.MadeCallback{PC: at, Template: uintptr(unsafe.Pointer(c)), Closure: uintptr(unsafe.Pointer(t)), Captures: caps}
+		return &ssa.MadeCallback{PC: at, Template: uintptr(unsafe.Pointer(c)), Closure: uintptr(unsafe.Pointer(t)), Captures: caps, Seen: jitFrameCallee(t.fn)}
 	}
 	return nil
 }
