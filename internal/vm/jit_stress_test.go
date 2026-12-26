@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -74,6 +75,10 @@ function evens(n) { var s = 0; for (var i = 0; i < n; i++) s += even(40 + (i & 7
 				regStressForTest(rts[0], sc)
 				if c.calls == nil {
 					for _, round := range regCalledRounds(c.src) {
+						// The rounds call a function 3,000 times to have it
+						// compiled at the default counts, which the first
+						// call does here.
+						round = strings.Replace(round, "i < 3000;", "i < 300;", 1)
 						prog := regBigCompile(t, round)
 						var got [2]string
 						for k, r := range rts {
