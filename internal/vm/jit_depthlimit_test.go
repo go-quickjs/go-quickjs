@@ -299,6 +299,15 @@ func TestJITDepthLimitInlined(t *testing.T) {
 							}
 						}
 					}
+					// In the background a busy worker may have had none of the
+					// code ready yet that such levels run: more rounds, each
+					// after the compiles asked for so far are in.
+					for more := 0; bg && more < 20 && r.jitTest.breaks == nil && (high == 0 || r.jit.resumedLevels == before); more++ {
+						jitWaitDrainForTest(r)
+						for _, how := range []int{0, 1, 2, 3, 4} {
+							jitLimitRun(t, want, r, fmt.Sprintf("all(1, 30, 3, %d)", how))
+						}
+					}
 					jitContextsWhole(t, r)
 					// The frames' limit is what ends each recursion here, not
 					// the stack's slots.
