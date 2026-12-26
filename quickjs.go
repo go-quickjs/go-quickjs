@@ -161,10 +161,11 @@ type config struct {
 // Runtimes made with WithDebugger run their code in the interpreter.
 // This is independent of WithoutCodeGeneration.
 //
-// On Windows a memory fault inside native code, which only a bug in the
-// engine causes, ends the process: it cannot be returned as ErrInternal
-// there. Run untrusted code on Windows without the JIT, or in a process of
-// its own.
+// A memory fault inside native code, which only a bug in the engine causes,
+// is returned as ErrInternal only where the address is near zero, and on
+// Windows not even there: any other ends the process. Run untrusted code in
+// a process of its own, or without the JIT, where such a bug is less likely,
+// not impossible.
 //
 // The JIT compiles in the background by default, where GOMAXPROCS is more
 // than 1, the Runtime running on meanwhile, so which code runs, and how
@@ -771,11 +772,12 @@ var ErrForeignValue = errors.New("quickjs: a value of another runtime cannot be 
 // returns to the script after recovering a panic of its own call into the
 // runtime: the panic goes on from its return.
 //
-// On Windows this does not hold for the code the JIT makes (WithJIT): a memory
-// fault inside it ends the process and cannot be returned as an error, since
-// Go recovers a fault there only in the program's own code. A host that runs
-// untrusted code on Windows should run it without the JIT, or in a process of
-// its own.
+// This does not hold for every memory fault inside the code the JIT makes
+// (WithJIT). Go makes a panic, which can be returned as an error, only of a
+// fault at an address near zero, and on Windows only in the program's own
+// code, which the JIT's is not: any other fault ends the process. A host that
+// runs untrusted code should run it in a process of its own, or without the
+// JIT, where such a bug is less likely, not impossible.
 //
 // Seeing one is always a bug worth reporting.
 var ErrInternal = errors.New("quickjs: internal error")

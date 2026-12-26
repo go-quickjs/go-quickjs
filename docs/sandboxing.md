@@ -155,11 +155,13 @@ runaway recursion. A panic anywhere inside the engine is caught at
 the `Eval` boundary and returned as `ErrInternal`: a host running untrusted code
 must not be taken down by the code it is sandboxing.
 
-On Windows this does not hold for the JIT's code. A memory fault inside it, which
-only a bug in the engine causes, ends the process there and cannot be returned
-as `ErrInternal`: Go recovers a fault on Windows only in the program's own code.
-The JIT is off unless the runtime is made `WithJIT`. On Windows, run untrusted
-code without it, or in a process of its own.
+This does not hold for every memory fault inside the JIT's code, which only a bug
+in the engine causes. Such a fault is returned as `ErrInternal` only where the
+address is near zero, since Go makes a panic of no other, and on Windows not at
+all: Go recovers a fault there only in the program's own code. Any other ends the
+process. Run untrusted code in a process of its own, or without the JIT, which is
+off unless the runtime is made `WithJIT`. Without the JIT such a bug is less
+likely, not impossible: only a process of its own keeps it from the host.
 
 Wall-clock bounds come from a `context.Context`, which the interpreter polls as
 it executes, so an infinite loop is interrupted rather than hanging the process:

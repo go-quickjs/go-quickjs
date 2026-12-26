@@ -48,12 +48,13 @@
 //
 //	at add (wasm://wasm/8c1f3e2a:wasm-function[1]:0x3a)
 //
-// A bug in the engine itself is none of these: it panics. On Windows a memory
-// fault inside the native code the compiler makes (NewRuntimeConfigCompiler)
-// ends the process instead, and no recover sees it, since Go recovers a fault
-// there only in the program's own code. A host that runs untrusted modules on
-// Windows should run them with NewRuntimeConfigInterpreter, or in a process
-// of its own.
+// A bug in the engine itself is none of these: it panics. A memory fault
+// inside the native code the compiler makes (NewRuntimeConfigCompiler) is a
+// panic only where the address is near zero, and on Windows not even there:
+// any other ends the process, and no recover sees it. A host that runs
+// untrusted modules should run them in a process of its own, or with
+// NewRuntimeConfigInterpreter, where such a bug is less likely, not
+// impossible.
 //
 // # Memory
 //
