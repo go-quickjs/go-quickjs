@@ -7611,7 +7611,10 @@ compiled next makes a native call there. None counts that left at a site
 of the callee's -- a property's read or write whose site is not
 megamorphic, a construction whose pool ran out (`jitRegLeftAtSite`) --
 nor one of code to be compiled again, nor one whose operation threw, which the callee
-called natively leaves native code for just the same.
+called natively leaves native code for just the same. A call in tail
+position that Go gave the frame to its callee for (`errRegRestart`), or
+gave it up for (`errTailCall`), as it does deep in the stack, is no
+throw: it counts.
 Past `jitInlineExits` such exits the compile again is due at once
 (`jitRegInlineDue`, the entry's `reoptNow`), not after the learned
 budget, since there is no feedback to settle: the code leaves native code

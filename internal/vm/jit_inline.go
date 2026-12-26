@@ -44,8 +44,9 @@ type jitRegInlineLevel struct {
 	// slot's. Nil where that is no function of the closure cl.
 	callee, known *Object
 	// threw marks the innermost level whose operation Go made at its host
-	// exit threw (jitRegInlineLeft), callMiss the one whose call met a
-	// function the code's checks of it do not have.
+	// exit threw (jitRegInlineLeft; a call in tail position that gave up its
+	// frame, or gave it to its callee, did not), callMiss the one whose call
+	// met a function the code's checks of it do not have.
 	threw, callMiss bool
 }
 
@@ -600,7 +601,9 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		// of the callee filled.
 		learned = !before && l.polyReopt || len(l.failed) != failed || seen.elem || str || called || widened
 		if err != nil {
-			x.threw = true
+			// A call in tail position that gave its frame to its callee, or
+			// gave it up, is no throw: it counts as any other exit does.
+			x.threw = err != errRegRestart && err != errTailCall
 			return Undefined, err, learned
 		}
 		if r.stopped != nil {
