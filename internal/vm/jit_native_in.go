@@ -580,13 +580,17 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	r.stackTop = baseTop
 	err := s.err
 	s.err = nil
-	if err == errRegRestart && kind == regFrameEnter {
-		u := uint(r.frameDepth)
-		nf = &r.frames[u/frameBlockSize][u%frameBlockSize]
-	}
-	v, err = r.jitGoesOn(n, nf, kind, baseTop, v, err)
 	if err != nil {
-		v = Undefined
+		if err == errRegRestart || err == errTailCall {
+			if err == errRegRestart && kind == regFrameEnter {
+				u := uint(r.frameDepth)
+				nf = &r.frames[u/frameBlockSize][u%frameBlockSize]
+			}
+			v, err = r.jitGoesOn(n, nf, kind, baseTop, v, err)
+		}
+		if err != nil {
+			v = Undefined
+		}
 	}
 	js := r.jit
 	js.jitInEnds++
@@ -673,33 +677,11 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	inline := lv.GoState != 0 && (*abi.GoCallState)(nativePtr(&lv.GoState)).Inline != 0
 	// The native comparison's or operator's call of an operand's valueOf
 	// (jitCompare): it goes on in Go with its answer, on the level's frame.
-	staged := jitCmpStaged(ctx, v)
-	var cmp *jitInCompare
-	var icmp *jitInlineOperated
-	var crun *jitRegRun
-	// left is what the call's exit finishes it with where the level has no
-	// frame for the rest of it to run on.
-	var left jitGoPending
-	if staged.set && err == nil && !r.jitInFramed(lv, idx == root || nest.f != nil, inline) {
-		left = r.jitCompareLeft(lv, jitGoCallStateOf(lv), staged)
-	} else if staged.set {
-		// Keep the run across the comparison, which can call script.
-		// Ordinary returns need neither this copy nor the result.
-		saved := *run
-		crun = &saved
-		if idx != root && nest.f == nil {
-			// The level's frame not made (jitRegNestedBegin), of the code
-			// its context names: an operand's method threw, and nothing
-			// more runs.
-			saved = jitRegRun{c: r.jitCtxClosure(lv).reg, e: e}
-		}
-		if inline {
-			result := r.jitOperateInlined(lv, idx, saved, staged, err)
-			icmp = &result
-		} else {
-			result := r.jitInCompared(lv, saved, idx, staged, err)
-			cmp = &result
-		}
+	// Most calls are none, and such an end asks this and no more: what one
+	// needs stands in jitInStagedMade and jitInStagedDone.
+	staged := ctx.Ins().InCmpStage != 0
+	if staged {
+		r.jitInStagedMade(ctx, lv, run, nest, e, idx, inline, v, err)
 	}
 	if nest != nil && nest.f != nil {
 		r.jitRegNestedEnd(nest, nest.root)
@@ -720,16 +702,8 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	rpc := int(lv.ExitPC)
 	ok := false
 	switch {
-	case left.set:
-		js.regPending = left
-	case icmp != nil:
-		ok = r.jitInlineOperatedDone(lv, idx, crun, *icmp)
-	case staged.set:
-		if cmp.operate {
-			ok = r.jitRegOperatorDone(lv, idx, *crun, rpc, cmp.w, cmp.v, cmp.err)
-		} else {
-			ok = r.jitRegCompareDone(lv, idx, *crun, rpc, cmp.w, cmp.a, cmp.b, cmp.res, cmp.err)
-		}
+	case staged:
+		ok = r.jitInStagedDone(lv, idx, rpc, inline)
 	case err != nil && !inline && r.jitRegCaught(lv, run, idx, rpc, err):
 	case err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx):
 		js.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, inline: inline, step: true, due: r.jitLeftForDue(run, err)}
@@ -773,6 +747,67 @@ func (r *Runtime) jitInEnd(s *regState, n *nativeCtx, nf *frame, kind uint8, _ i
 	lc.LevelAt, lc.Ins().LevelArg = resume, uintptr(unsafe.Pointer(ctx))
 	n.enterAt = jitLevelEnterAddr()
 	return Undefined, false
+}
+
+// jitInStaged is what jitInStagedMade made of a comparison or an operator
+// an operand's method was called for, until jitInStagedDone ends it: what
+// was made of it, on what run, or, left set, what the call's exit finishes
+// it with where the level has no frame for the rest of it to run on. No
+// script runs between the two.
+type jitInStaged struct {
+	made jitInlineOperated
+	run  jitRegRun
+	left jitGoPending
+}
+
+// jitInStagedMade goes on with the native comparison or operator (jitCompare)
+// of the level at idx, whose call of an operand's method jitInEnd ends with v
+// or err: on the level's frame, or, where it has none, at the call's exit.
+// It keeps the answer for jitInStagedDone (jitState's inStaged), since the
+// frames made for the call end in between.
+func (r *Runtime) jitInStagedMade(ctx, lv *abi.Context, run *jitRegRun, nest *jitNestedCall, e *jitRegEntry, idx int, inline bool, v Value, err error) {
+	p := jitCmpStaged(ctx, v)
+	x := &r.jit.inStaged
+	if err == nil && !r.jitInFramed(lv, nest == nil || nest.f != nil, inline) {
+		x.left = r.jitCompareLeft(lv, jitGoCallStateOf(lv), p)
+		return
+	}
+	// The run kept across the comparison, which can call script.
+	x.left.set = false
+	saved := *run
+	if nest != nil && nest.f == nil {
+		// The level's frame not made (jitRegNestedBegin), of the code its
+		// context names: an operand's method threw, and nothing more runs.
+		saved = jitRegRun{c: r.jitCtxClosure(lv).reg, e: e}
+	}
+	if inline {
+		x.made = r.jitOperateInlined(lv, idx, saved, p, err)
+	} else {
+		x.made.jitInCompare = r.jitInCompared(lv, &saved, idx, p, err)
+	}
+	x.run = saved
+}
+
+// jitInStagedDone ends the call of the level at idx, at register pc rpc, that
+// jitInStagedMade went on with, and reports whether the level goes on past it
+// with its answer.
+func (r *Runtime) jitInStagedDone(lv *abi.Context, idx, rpc int, inline bool) bool {
+	x := &r.jit.inStaged
+	if x.left.set {
+		r.jit.regPending, x.left = x.left, jitGoPending{}
+		return false
+	}
+	made, ok := &x.made, false
+	switch {
+	case inline:
+		ok = r.jitInlineOperatedDone(lv, idx, &x.run, *made)
+	case made.operate:
+		ok = r.jitRegOperatorDone(lv, idx, x.run, rpc, made.w, made.v, made.err)
+	default:
+		ok = r.jitRegCompareDone(lv, idx, x.run, rpc, made.w, made.a, made.b, made.res, made.err)
+	}
+	x.made, x.run = jitInlineOperated{}, jitRegRun{}
+	return ok
 }
 
 // jitInFramed reports whether Go has the frame a comparison or an operator
@@ -918,6 +953,9 @@ func (r *Runtime) jitInEndClosed(n *nativeCtx) (Value, bool) {
 // its register instruction, its answer or what it threw; or of an operator
 // (operate), whose answer is a value, v.
 type jitInCompare struct {
+	// Nothing compares two, nor two jitInlineOperated, which embeds it:
+	// no equality function made for either (layouteq.txt).
+	_            [0]func()
 	a, b, v      Value
 	w            bytecode.RInstr
 	res, operate bool
@@ -930,7 +968,7 @@ type jitInCompare struct {
 // answered, p, or threw, err: the rest of it made on the frame, as Go
 // makes one (jitCompareOps, jitOperate), which jitInEnd ends
 // (jitRegCompareDone, jitRegOperatorDone).
-func (r *Runtime) jitInCompared(ctx *abi.Context, run jitRegRun, idx int, p jitCmpResume, err error) jitInCompare {
+func (r *Runtime) jitInCompared(ctx *abi.Context, run *jitRegRun, idx int, p jitCmpResume, err error) jitInCompare {
 	s := r.jit
 	rpc := int(jitGoCallStateOf(ctx).PC)
 	word := jitGoCallStateOf(ctx).Op

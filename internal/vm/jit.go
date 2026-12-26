@@ -2634,6 +2634,11 @@ type jitState struct {
 	// Last, so that no field native code reads moves.
 	noEntryRefusals uint64
 
+	// inStaged is what Go made of a comparison or an operator at the end of
+	// its call of an operand's method, for the time the call's frames end
+	// (jitInStagedMade, jitInStagedDone).
+	inStaged jitInStaged
+
 	// codePaused says that the last exit was at a call of a function the
 	// code knows by its code whose template had none yet (jitCodeWanting),
 	// set as Go goes on after the call and taken by what counts the exit
