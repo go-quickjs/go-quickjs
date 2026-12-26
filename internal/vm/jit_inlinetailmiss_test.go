@@ -61,13 +61,13 @@ func TestJITInlinedTailCallPastItsFunctions(t *testing.T) {
 					jitMarkingForTest(t)
 				}
 				var exits [2]uint64
-				background := false
+				background, breaks := false, false
 				for k, ret := range []string{"let v; return v =", "return"} {
 					want, r := newTestRuntime(t, Config{}), newTestRuntime(t, Config{JIT: true})
 					defer want.Close()
 					defer r.Close()
 					r.SetJITWarmUp(1, 1)
-					background = r.jitStress.background
+					background, breaks = r.jitStress.background, r.jitTest.breaks != nil
 					for _, rt := range []*Runtime{want, r} {
 						if _, err := rt.Run(compileForTest(t, strings.ReplaceAll(inlineTailMissSetup, "$R", ret))); err != nil {
 							t.Fatal(err)
@@ -97,8 +97,9 @@ func TestJITInlinedTailCallPastItsFunctions(t *testing.T) {
 					}
 				}
 				// With compiles in the background the code that leaves runs on
-				// until the next is installed, for longer or shorter.
-				if exits[1] > exits[0] && !background {
+				// until the next is installed, for longer or shorter; under the
+				// break stress it leaves where the stress breaks it.
+				if exits[1] > exits[0] && !background && !breaks {
 					t.Errorf("left native code %d times in tail position, %d not", exits[1], exits[0])
 				}
 				t.Logf("left native code %d times in tail position, %d not", exits[1], exits[0])
