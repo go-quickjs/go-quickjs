@@ -116,7 +116,12 @@ func jitLeafOwnRoom(own *BigInt, n uintptr) *BigInt {
 	return own
 }
 
-// jitBigLeafMake is jitBigLeaf's operator, of the call st describes.
+// jitBigLeafMake is jitBigLeaf's operator, of the call st describes. Division
+// and long products are functions of their own (jitLeafDivide,
+// jitLeafMulLong): with them in it, the function is near two pages of 4 KB
+// long, and the lines a loop runs lie at the same offsets of both, where they
+// compete for the processor's decoded instructions. Time bigint256_arith
+// before changing what is in it (bigStoppable).
 func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 	r := (*Runtime)(ctx.Host)
 	if r == nil || r.meter != nil || r.jit == nil || st.Keep == abi.NoKeep || len(st.Args) != 0 {
@@ -183,25 +188,12 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 	var n, length uintptr
 	var neg bool
 	if div || mod {
-		// By bignum.DivMod, as bigOp divides, but for a division by zero,
-		// which throws: the quotient truncated, the remainder the
-		// dividend's sign, in a block of its own length (bigOfKept) given
-		// back, the value before's, or a new one.
 		if ly == 0 || lx >= bignum.Long && r.bigStoppable() {
-			// A long quotient the host can stop, which throws: Go's
-			// call, bigOp's.
+			// By zero, which throws, or a long quotient the host can
+			// stop, which throws too: Go's call, bigOp's.
 			return 0
 		}
-		xs, ys := unsafe.Slice((*uint)(x), lx), unsafe.Slice((*uint)(y), ly)
-		var mag []uint
-		if div {
-			mag, _ = bignum.DivMod(r.bigRoom(bignum.QuoRoom(len(xs), len(ys))), nil, xs, ys)
-			neg = an != bn
-		} else {
-			_, mag = bignum.DivMod(nil, r.bigRoom(len(ys)), xs, ys)
-			neg = an
-		}
-		v, blk = jitLeafPlace(ctx, op, a, b, r, f, neg, mag)
+		v, blk = jitLeafDivide(ctx, op, r, x, lx, y, ly, an, an != bn, div)
 		goto made
 	}
 	if mul {
@@ -230,32 +222,9 @@ func jitBigLeafMake(ctx *abi.Context, st *abi.GoCallState) uintptr {
 		}
 		z := unsafe.Add(unsafe.Pointer(blk), bigWordSize)
 		length, neg = n, an != bn
-		switch {
-		case ly >= jitLeafKaratsuba:
-			// By bignum's Mul or Sqr, as bigOp multiplies: Karatsuba's.
-			zs, xs := unsafe.Slice((*uint)(z), n), unsafe.Slice((*uint)(x), lx)
-			if a.sameBits(b) {
-				zs = bignum.Sqr(zs, xs)
-			} else {
-				zs = bignum.Mul(zs, xs, unsafe.Slice((*uint)(y), ly))
-			}
-			length = uintptr(len(zs))
-		case ly > 2 && lx > jitBigLeafMul:
-			// A row a word of y, by bignum's kernels, as its schoolbook
-			// multiplies.
-			zs, xs := unsafe.Slice((*uint)(z), n), unsafe.Slice((*uint)(x), lx)
-			ys := unsafe.Slice((*uint)(y), ly)
-			zs[lx] = bignum.MulRow(zs[:lx], xs, ys[0])
-			clear(zs[lx+1:])
-			for j := 1; j < len(ys); j++ {
-				if d := ys[j]; d != 0 {
-					zs[int(lx)+j] = bignum.MulAddRow(zs[j:j+int(lx)], xs, d)
-				}
-			}
-			if zs[n-1] == 0 {
-				length--
-			}
-		default:
+		if ly > 2 && lx > jitBigLeafMul {
+			length = jitLeafMulLong(z, x, lx, y, ly, a.sameBits(b))
+		} else {
 			if lx == 2 && ly == 2 {
 				bigMulPair((*[4]uint)(z), (*[2]uint)(x), (*[2]uint)(y))
 			} else {
@@ -413,6 +382,59 @@ func jitLeafPair(ctx *abi.Context, st *abi.GoCallState, sub, mul bool) uintptr {
 	ctx.GoOp, ctx.GoKeep, ctx.GoState, ctx.GoStatus = st.Op, st.Keep, 0, 0
 	r.jit.bigLeafs++
 	return ctx.GoResume
+}
+
+// jitLeafDivide is, for jitBigLeafMake, the quotient (div) or the remainder of
+// two BigInts of x's lx words and y's ly, at least one, and the block it is in,
+// nil where its value holds it. It divides by bignum.DivMod, as bigOp does: the
+// quotient, truncated, has the sign neg, the remainder the dividend's, xneg, in
+// a block of its own length (bigOfKept) given back, the value before's, or a
+// new one. A function of its own, as jitLeafMulLong is, for the size of
+// jitBigLeafMake (there).
+//
+//go:noinline
+func jitLeafDivide(ctx *abi.Context, op uint64, r *Runtime, x unsafe.Pointer, lx uintptr, y unsafe.Pointer, ly uintptr, xneg, neg, div bool) (Value, *BigInt) {
+	xs, ys := unsafe.Slice((*uint)(x), lx), unsafe.Slice((*uint)(y), ly)
+	var mag []uint
+	if div {
+		mag, _ = bignum.DivMod(r.bigRoom(bignum.QuoRoom(len(xs), len(ys))), nil, xs, ys)
+	} else {
+		_, mag = bignum.DivMod(nil, r.bigRoom(len(ys)), xs, ys)
+		neg = xneg
+	}
+	a, b := *(*Value)(unsafe.Pointer(&ctx.GoArgs[0])), *(*Value)(unsafe.Pointer(&ctx.GoArgs[1]))
+	return jitLeafPlace(ctx, op, a, b, r, r.bigFree, neg, mag)
+}
+
+// jitLeafMulLong writes, for jitBigLeafMake, x*y to z's lx+ly words, of
+// operands past those jitLeafMul multiplies, lx at least ly, and returns the
+// product's length. same says that they are one BigInt.
+//
+//go:noinline
+func jitLeafMulLong(z, x unsafe.Pointer, lx uintptr, y unsafe.Pointer, ly uintptr, same bool) uintptr {
+	n := lx + ly
+	zs, xs, ys := unsafe.Slice((*uint)(z), n), unsafe.Slice((*uint)(x), lx), unsafe.Slice((*uint)(y), ly)
+	if ly >= jitLeafKaratsuba {
+		// By bignum's Mul or Sqr, as bigOp multiplies: Karatsuba's.
+		if same {
+			zs = bignum.Sqr(zs, xs)
+		} else {
+			zs = bignum.Mul(zs, xs, ys)
+		}
+		return uintptr(len(zs))
+	}
+	// A row a word of y, by bignum's kernels, as its schoolbook multiplies.
+	zs[lx] = bignum.MulRow(zs[:lx], xs, ys[0])
+	clear(zs[lx+1:])
+	for j := 1; j < len(ys); j++ {
+		if d := ys[j]; d != 0 {
+			zs[int(lx)+j] = bignum.MulAddRow(zs[j:j+int(lx)], xs, d)
+		}
+	}
+	if zs[n-1] == 0 {
+		n--
+	}
+	return n
 }
 
 // jitLeafPairOf is the sign and the words of v, a BigInt of two at most.
