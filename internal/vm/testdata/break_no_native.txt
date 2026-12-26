@@ -93,6 +93,7 @@ TestJITSnapshotAnswersAsAsked: builds code, snapshots or lowerings and looks at 
 TestJITSnapshotBoundedGather: builds code, snapshots or lowerings and looks at them, running none
 TestJITSnapshotBuildsTheSame: builds code, snapshots or lowerings and looks at them, running none
 TestJITSnapshotCalleeWalk: builds code, snapshots or lowerings and looks at them, running none
+TestJITSnapshotComparisonFinds: builds code, snapshots or lowerings and looks at them, running none
 TestJITSnapshotCompileWide: builds code, snapshots or lowerings and looks at them, running none
 TestJITSnapshotConstructionSeed: builds code, snapshots or lowerings and looks at them, running none
 TestJITSnapshotDerivesFromItsCopy: builds code, snapshots or lowerings and looks at them, running none
