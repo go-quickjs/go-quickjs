@@ -2,7 +2,7 @@
 
 package vm
 
-// layoutPadIN is the layout lock's pad IN, after init.go, before instanceof.go: instanceof, the Intl bindings and the iteration of a for-of (iterate.go), past New, which is longer with the JIT built in.
+// layoutPadIN is the layout lock's pad IN, after init.go, before instanceof.go: instanceof and the Intl bindings, past New, which is longer with the JIT built in.
 // It is never called: see internal/cmd/layoutpad.
 //
 //go:noinline

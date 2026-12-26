@@ -11,7 +11,7 @@ func (r *Runtime) layoutPadMO() {
 	layoutPadMO[struct{}]()
 }
 
-// layoutPadO is the layout lock's pad O, after vm_leaf_pure.go, before vm_object.go: what follows the literal constructors, newErrorObject first, vm_property.go and vm_shape.go.
+// layoutPadO is the layout lock's pad O, after vm_leaf_pure_at.go, before vm_object.go: what follows the literal constructors, newErrorObject first, vm_property.go and vm_shape.go.
 // It is never called: see internal/cmd/layoutpad.
 //
 //go:noinline

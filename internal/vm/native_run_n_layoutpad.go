@@ -2,7 +2,7 @@
 
 package vm
 
-// layoutPadCN is the layout lock's pad CN, after native_run_builtin.go, before native_run_new.go: the native dispatcher's constructions and applies, nativeNew first, nativeApply, past what the JIT's hooks add to native_run_builtin.go.
+// layoutPadCN is the layout lock's pad CN, after native_run_builtin.go, before native_run_new.go: the native dispatcher's constructions, nativeNew first, nativeSuper, past what the JIT's hooks add to native_run_builtin.go.
 // It is never called: see internal/cmd/layoutpad.
 //
 //go:noinline

@@ -765,6 +765,9 @@ func init() {
 		if layoutPadNIN >= 0 {
 			layoutPadIN()
 		}
+		if layoutPadNIT >= 0 {
+			layoutPadIT()
+		}
 		if layoutPadNL >= 0 {
 			layoutPadL()
 		}
@@ -816,6 +819,9 @@ func init() {
 		if layoutPadNCN >= 0 {
 			layoutPadCN()
 		}
+		if layoutPadNAY >= 0 {
+			layoutPadAY()
+		}
 		if layoutPadNP >= 0 {
 			layoutPadP()
 		}
@@ -837,6 +843,9 @@ func init() {
 		if layoutPadNY >= 0 {
 			layoutPadY()
 		}
+		if layoutPadNCS >= 0 {
+			layoutPadCS()
+		}
 		if layoutPadNV >= 0 {
 			layoutPadV()
 		}
@@ -851,6 +860,9 @@ func init() {
 		}
 		if layoutPadNVA >= 0 {
 			layoutPadVA()
+		}
+		if layoutPadNPC >= 0 {
+			layoutPadPC()
 		}
 		if layoutPadNO >= 0 {
 			layoutPadO()

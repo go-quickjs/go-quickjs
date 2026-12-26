@@ -79,6 +79,9 @@ const (
 	layoutPadNIN  = -1
 	layoutPadNGIN = -1
 	layoutPadNMIN = -1
+	layoutPadNIT  = -1
+	layoutPadNGIT = -1
+	layoutPadNMIT = -1
 	layoutPadNL   = -1
 	layoutPadNGL  = -1
 	layoutPadNML  = -1
@@ -127,6 +130,9 @@ const (
 	layoutPadNCN  = -1
 	layoutPadNGCN = -1
 	layoutPadNMCN = -1
+	layoutPadNAY  = -1
+	layoutPadNGAY = -1
+	layoutPadNMAY = -1
 	layoutPadNP   = -1
 	layoutPadNGP  = -1
 	layoutPadNMP  = -1
@@ -148,6 +154,9 @@ const (
 	layoutPadNY   = -1
 	layoutPadNGY  = -1
 	layoutPadNMY  = -1
+	layoutPadNCS  = -1
+	layoutPadNGCS = -1
+	layoutPadNMCS = -1
 	layoutPadNV   = -1
 	layoutPadNGV  = -1
 	layoutPadNMV  = -1
@@ -160,6 +169,9 @@ const (
 	layoutPadNVA  = -1
 	layoutPadNGVA = -1
 	layoutPadNMVA = -1
+	layoutPadNPC  = -1
+	layoutPadNGPC = -1
+	layoutPadNMPC = -1
 	layoutPadNO   = -1
 	layoutPadNGO  = -1
 	layoutPadNMO  = -1
