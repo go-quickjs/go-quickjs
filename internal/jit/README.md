@@ -9158,16 +9158,19 @@ found, stack trace, run entered and patch -- that the records name each
 level (jitTestConfig's walkCheck): by the records alone, as production
 reads them, and in the view checks' lane (QJS_TEST_VIEWCHECKS) as the
 contexts do too (TestJITWalkMatchesContexts): the innermost run's levels
-whole at an exit, a run entered, a throw, a trace, a patch and an
-unwinding's start; the one level an unwinding makes a frame of or ends,
-and the top level at a call of Go and while the native loop unwinds,
-alone. An outer run's levels were checked as it ran, and native code
-changes them again only once it runs again; by the records alone, a
-stack trace and a patch, which read every run's levels, check every
-run's, a trace once for all the put-off calls it makes frames of. A call
-of Go changes lower levels only on a path that ends in an exit, an
-unwinding or a trace, which checks them whole first, so every level is
-checked before Go uses it, and the check's work grows with an
+whole at a trace and a patch; at an exit, a run entered, a throw and an
+unwinding's start its top 256 and those below that no such check has found
+as they are now, and the whole walk at a run's first of each and at one in
+16 (jitWalkMarks), so that a recursion which exits at each level is checked
+in work that grows with its depth (TestJITWalkCheckLinearInExits); the one
+level an unwinding makes a frame of or ends, and the top level at a call of
+Go and while the native loop unwinds, alone. An outer run's levels were
+checked as it ran, and native code changes them again only once it runs
+again; by the records alone, a stack trace and a patch, which read every
+run's levels, check every run's, a trace once for all the put-off calls it
+makes frames of. A call of Go changes lower levels only on a path that ends
+in an exit, an unwinding or a trace, which checks them first, so every level
+is checked before Go uses it, and the check's work grows with an
 unwinding's depth, not with its square (TestJITWalkCheckLinearInUnwinding),
 nor with the number of runs a recursion through the interpreter stacks.
 Go's scans of every level (the VM's jitScanLevels: the functions native

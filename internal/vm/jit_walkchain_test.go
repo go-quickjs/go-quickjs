@@ -35,7 +35,7 @@ func jitChainCheck(r *Runtime, root int, chain []jitChainLevel) error {
 		// A call of Go a native callee made from the run's context, with
 		// no view of any level (jitRegGoCallFromRun): the contexts name
 		// none of them, the records alone do, which the walk's check
-		// holds (jitWalkCheckRun) and TestJITViewlessCalls the answers of.
+		// holds (jitWalkCheckRunN) and TestJITViewlessCalls the answers of.
 		return nil
 	}
 	want := r.jitRegChainCtx(root)

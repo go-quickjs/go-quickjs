@@ -49,19 +49,23 @@ func (a *jitWalkStats) add(b jitWalkStats) {
 //
 // It checks the innermost run's levels and those past them: an outer run's
 // were checked as it ran, and native code changes them again only once it
-// runs again. The package's tests' hook (walkCheck) runs it whole where Go
-// reads the levels -- an exit, a run entered, a throw taken, a stack trace,
-// a patch, an unwinding's start -- and checks one level alone where an
-// unwinding makes a frame of or ends each level in turn (jitState's
-// walkLevel, jitWalkCheckAt), and the top level alone at a call of Go and
-// while the native loop unwinds (jitWalkCheckTop). Every level is so
-// checked before Go uses it: a call of Go changes the levels below the top
-// only on a path that ends in an exit, an unwinding or a stack trace, each
-// of which checks the whole walk first; and an unwinding checks the whole
-// walk at its start, then each level as it reads it. Checked whole at each
-// level, an unwinding as deep as the VM allows had done work in the square
-// of its depth (TestJITWalkCheckLinearInUnwinding).
-func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
+// runs again. The package's tests' hook (walkCheck) runs it whole where a
+// stack trace or a patch reads the levels; where an exit, a run entered, a
+// throw taken or an unwinding's start does, down to the levels it found
+// before (jitWalkMarks); and checks one level alone where an unwinding
+// makes a frame of or ends each level in turn (jitState's walkLevel,
+// jitWalkCheckAt), and the top level alone at a call of Go and while the
+// native loop unwinds (jitWalkCheckTop). Every level is so checked before
+// Go uses it: a call of Go changes the levels below the top only on a path
+// that ends in an exit, an unwinding or a stack trace, each of which checks
+// the walk first; and an unwinding checks each level as it reads it.
+// Checked whole at each level, an unwinding as deep as the VM allows had
+// done work in the square of its depth (TestJITWalkCheckLinearInUnwinding).
+func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) { return jitWalkCheckPast(r, nil) }
+
+// jitWalkCheckPast is jitWalkCheck, of each run's levels past those marks
+// says were checked before (jitWalkMarks), if it is not nil.
+func jitWalkCheckPast(r *Runtime, marks *jitWalkMarks) (n jitWalkStats, err error) {
 	s := r.jit
 	if s == nil {
 		return n, nil
@@ -92,7 +96,7 @@ func jitWalkCheck(r *Runtime) (n jitWalkStats, err error) {
 	// only the top's and its caller's of (jitTopViews), and none of while
 	// native code runs.
 	for i := root; i < end; i++ {
-		if err := jitWalkCheckRun(r, i, &n); err != nil {
+		if err := jitWalkCheckRunN(r, i, &n, len(r.stack), 0, marks); err != nil {
 			return n, err
 		}
 	}
@@ -112,7 +116,7 @@ func jitWalkRoot(s *jitState) int {
 	return 0
 }
 
-// jitWalkCheckRun checks the levels of the native calls past the run in
+// jitWalkCheckRunN checks the levels of the native calls past the run in
 // context i, if it is a run, by their frame records alone, from its top
 // -- its top view's, or the level whose words its context holds -- down to
 // its own: each one's caller the code its record's continuation lies in,
@@ -123,15 +127,12 @@ func jitWalkRoot(s *jitState) int {
 // call makes, a resumption's two (abi.GenFrames), and one level, its low bit clear, saying a generator is among
 // the levels (abi.DepthGens) where one is; and the view Go has of it, where
 // it has one, the level's window, operands' first and code.
-func jitWalkCheckRun(r *Runtime, i int, n *jitWalkStats) error {
-	return jitWalkCheckRunN(r, i, n, len(r.stack), 0)
-}
-
-// jitWalkCheckRunN is jitWalkCheckRun of the top limit levels of the run's
-// native calls, each visit counted (jitTestConfig's walkVisits): where level
-// is not 0 (jitState's walkLevel), from the level in context level-1 down,
-// if Go has a view of it.
-func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int) error {
+//
+// It checks the top limit levels, each visit counted (jitTestConfig's
+// walkVisits): where level is not 0 (jitState's walkLevel), from the level
+// in context level-1 down, if Go has a view of it; and down to one marks
+// says was checked before, if it is not nil (jitWalkMarks).
+func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int, marks *jitWalkMarks) error {
 	s := r.jit
 	run := s.ssaCtxs[i]
 	if run.ViewOf != 0 || run.Native == 0 && (jitLevelOf(run).Live() != 0 || i >= len(s.regRuns) || s.regRuns[i].f == nil) {
@@ -232,23 +233,27 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int) erro
 		next++
 		return fn
 	}
+	marked := marks.of(r, i)
 	for step := range limit {
 		curCtx := (*abi.Context)(nil)
 		if step == 0 {
 			curCtx = topCtx
 		}
 		if l.window == root || l.e == nil || l.e.code == nil {
-			return nil
+			break
 		}
 		r.jitTest.walkVisits++
 		at, in := r.jitScanRecordAt(l)
 		if !in {
-			return nil
+			break
+		}
+		if step >= jitWalkTopLevels && marked.seen(r, at, l) {
+			break
 		}
 		w, ok := r.jitRegWalk(at)
 		if !ok {
 			n.apart++
-			return nil
+			break
 		}
 		fn := fnOf(l.e)
 		name := "?"
@@ -346,6 +351,7 @@ func jitWalkCheckRunN(r *Runtime, i int, n *jitWalkStats, limit, level int) erro
 		}
 		l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
 	}
+	marked.end()
 	return nil
 }
 
@@ -397,7 +403,7 @@ func jitWalkCheckBridged(r *Runtime, i int, cl *closure) error {
 
 // jitWalkCheckAt is jitWalkCheck's check of the level in context i, if it
 // holds one: what an unwinding checks of each level it makes a frame of,
-// or ends, the whole walk once at its start (jitState's walkLevel).
+// or ends, the walk once at its start (jitState's walkLevel).
 func jitWalkCheckAt(r *Runtime, i int, n *jitWalkStats) error {
 	s := r.jit
 	c := s.ssaCtxs[i]
@@ -608,8 +614,9 @@ var jitViewChecksLane = os.Getenv("QJS_TEST_VIEWCHECKS") == "1"
 // each run among them walked -- the check had made the package's tests
 // with the JIT a fifth longer, and some tests forty times as long.
 //
-// level is walkLevel's (jitWalkCheckRunN).
-func jitWalkCheckRecords(r *Runtime, limit, level int, all bool) (n jitWalkStats, err error) {
+// level is walkLevel's, and marks says what was checked before
+// (jitWalkCheckRunN).
+func jitWalkCheckRecords(r *Runtime, limit, level int, all bool, marks *jitWalkMarks) (n jitWalkStats, err error) {
 	s := r.jit
 	if s == nil {
 		return n, nil
@@ -623,7 +630,7 @@ func jitWalkCheckRecords(r *Runtime, limit, level int, all bool) (n jitWalkStats
 		if s.regRuns[i].f == nil {
 			continue
 		}
-		if err := jitWalkCheckRunN(r, i, &n, limit, level); err != nil {
+		if err := jitWalkCheckRunN(r, i, &n, limit, level, marks); err != nil {
 			return n, err
 		}
 	}
@@ -801,6 +808,168 @@ func (t *jitWalkTraced) seen(r *Runtime) bool {
 	return false
 }
 
+// jitWalkTopLevels is how many of a run's levels, from its top down, the
+// walk's check reads at every exit, throw taken, run entered and
+// unwinding's start; those below, once as it first finds them and at one in
+// jitWalkEvery of the checks (jitWalkMarks).
+const (
+	jitWalkTopLevels = 256
+	jitWalkEvery     = 16
+)
+
+// jitWalkMarks says which levels of native calls the walk's check found as
+// they are now at an exit, a throw taken, a run entered or an unwinding's
+// start before, so that a recursion with an exit at each of its thousands
+// of levels, or an unwinding of the top one, costs it no work in the square
+// of its depth. A level below the run's top is as it was when it was on
+// top: its frame record and its header's core are written by its own
+// call's entry and its own code, which runs only on top, and by an
+// unwinding, which checks each level before it reads it (jitState's
+// walkLevel). So each check reads the run's top jitWalkTopLevels levels and
+// those below down to the first that has the words a check before found
+// there: a level native code called and left between two checks is read by
+// the first check that finds it, however deep. Every jitWalkEvery-th check
+// of a run at each point (jitWalkExit, ...) reads the whole walk all the
+// same, for native code that wrote where it should not, and so does a run's
+// first at each.
+//
+// Two write a lower level's words, or what its record is read by, besides:
+// a patch of the returns into a code let go of (jitLazyFrames), which
+// writes the records of any level and is followed by a check of every
+// level of every run; and the taking over of a level the handlers' bridge
+// entered (jitBridgeTake), which marks the depth word of the run's own
+// level: its run is a new one, read whole at its first check (jitWalkRun).
+//
+// A run's end has no check of its own: none of its levels is left then, and
+// what native code did to one before has the check at the last exit.
+type jitWalkMarks struct {
+	mu    sync.Mutex
+	r     *Runtime
+	point int
+	runs  []jitWalkRun
+}
+
+// jitWalkRun is a run's levels the check found (jitWalkMarks): the entry
+// of its code, its window and how often Go took the code's levels over, by
+// which a run is told from another in its context before; the levels below
+// the top ones, the lowest first; and how many checks it had at each
+// point. Of the check under way, whole says it reads every level,
+// found are the levels it read past the top ones, the highest first, and
+// met says it ended at one found before.
+type jitWalkRun struct {
+	e          *jitRegEntry
+	wb         int
+	takes      uint64
+	marks      []jitWalkMark
+	checks     [jitWalkPoints]int
+	whole, met bool
+	found      []jitWalkMark
+}
+
+// jitWalkMark is what the check found of a level: its window's index, its
+// code's entry, and the words of its frame record and its header's core.
+type jitWalkMark struct {
+	at    int
+	e     *jitRegEntry
+	words [6]uint64
+}
+
+// jitWalkBounded reports whether the check at point reads a run's levels
+// down to those it found before alone (jitWalkMarks).
+func jitWalkBounded(point int) bool {
+	return point == jitWalkExit || point == jitWalkThrow || point == jitWalkEnter || point == jitWalkLevel
+}
+
+// begin readies m for a check at point of r's levels, and reports whether
+// it may be used: not where a check of another runtime of the same tests'
+// configuration uses it. The caller unlocks it.
+func (m *jitWalkMarks) begin(r *Runtime, point int) bool {
+	if !m.mu.TryLock() {
+		return false
+	}
+	if m.r != r {
+		m.r, m.runs = r, nil
+	}
+	m.point = point
+	if point == jitWalkEnter {
+		// The contexts from the top up are free, or a run about to begin's.
+		m.runs = m.runs[:min(len(m.runs), r.jit.ctxTop)]
+	}
+	return true
+}
+
+// of is the run in context i's, for a check of its levels, or nil: every
+// level is read.
+func (m *jitWalkMarks) of(r *Runtime, i int) *jitWalkRun {
+	s := r.jit
+	if m == nil || i >= len(s.regRuns) || s.regRuns[i].e == nil {
+		return nil
+	}
+	for len(m.runs) <= i {
+		m.runs = append(m.runs, jitWalkRun{})
+	}
+	run, now := &m.runs[i], &s.regRuns[i]
+	takes := uint64(0)
+	if now.e.life != nil {
+		takes = now.e.life.takes
+	}
+	if run.e != now.e || run.wb != now.wb || run.takes != takes {
+		*run = jitWalkRun{e: now.e, wb: now.wb, takes: takes, marks: run.marks[:0], found: run.found}
+	}
+	run.whole = run.checks[m.point]%jitWalkEvery == 0
+	run.checks[m.point]++
+	run.met, run.found = false, run.found[:0]
+	return run
+}
+
+// seen reports whether the check under way ends at l, a level past the top
+// ones, its window at at: found there before, as it is.
+func (run *jitWalkRun) seen(r *Runtime, at int, l jitScanLevel) bool {
+	if run == nil {
+		return false
+	}
+	m := jitWalkMark{at: at, e: l.e}
+	word := func(k, at int) {
+		if at >= 0 && at < len(r.stack) {
+			p := &r.stack[at]
+			m.words[k], m.words[k+1] = jitSlotWord(p), uint64(uintptr(p.ref))
+		}
+	}
+	word(0, at-2)
+	word(2, at-1)
+	if si, ok := r.jitStackIndex(l.region); ok {
+		word(4, si+l.e.frameEnd()-3)
+	}
+	n := len(run.marks)
+	for n != 0 && run.marks[n-1].at > at {
+		n--
+	}
+	if n != 0 && run.marks[n-1].at == at {
+		if !run.whole && run.marks[n-1] == m {
+			run.marks, run.met = run.marks[:n], true
+			return true
+		}
+		n--
+	}
+	run.marks, run.found = run.marks[:n], append(run.found, m)
+	return false
+}
+
+// end notes the levels a check that found nothing wrong read.
+func (run *jitWalkRun) end() {
+	if run == nil {
+		return
+	}
+	if !run.met {
+		// Read to the run's own level: what is left is of levels that
+		// ended.
+		run.marks = run.marks[:0]
+	}
+	for _, m := range slices.Backward(run.found) {
+		run.marks = append(run.marks, m)
+	}
+}
+
 // The package's tests' runtimes check the walk wherever Go reads the
 // levels of native calls (jitTestConfig's walkCheck): by the frame records
 // alone, with no view made for it, as production runs; in the view checks'
@@ -811,8 +980,9 @@ func init() {
 		if !jitViewChecksLane {
 			c.jit.noForcedViews = true
 			// The trace this config's runtimes last checked every run's
-			// levels at (jitWalkTraced).
+			// levels at (jitWalkTraced), and the levels its checks found.
 			var traced jitWalkTraced
+			var marks jitWalkMarks
 			c.jit.walkCheck = func(r *Runtime, at int) {
 				// But for a level of an unwinding (walkLevel), where no
 				// native code runs until the next run begun or call of Go
@@ -836,12 +1006,13 @@ func init() {
 						panic("vm: " + err.Error())
 					}
 				}
-				// As the contexts' check: the whole walk at an exit, a run
-				// entered, a throw, a trace, a patch and an unwinding's
-				// start; the top level alone at a call of Go and while an
-				// unwinding goes on, and at each level it makes a frame of
-				// or ends, the whole walk checked at its start -- so that
-				// an unwinding's checks grow with its depth, not its square
+				// As the contexts' check: the walk, past the levels found
+				// before (jitWalkMarks), at an exit, a run entered, a throw
+				// and an unwinding's start, and whole at a trace and a
+				// patch; the top level alone at a call of Go and while an
+				// unwinding goes on, and each level it makes a frame of or
+				// ends -- so that an unwinding's checks grow with its
+				// depth, not its square
 				// (TestJITWalkCheckLinearInUnwinding). Of the innermost run
 				// and past it, but at a trace and a patch, which read every
 				// run's levels: of every run.
@@ -855,12 +1026,21 @@ func init() {
 				if at == jitWalkTrace && traced.seen(r) {
 					return
 				}
-				if _, err := jitWalkCheckRecords(r, limit, level, at == jitWalkTrace || at == jitWalkPatch); err != nil {
+				var past *jitWalkMarks
+				if level == 0 && len(r.jit.unwinds) == 0 && jitWalkBounded(at) && marks.begin(r, at) {
+					past = &marks
+				}
+				_, err := jitWalkCheckRecords(r, limit, level, at == jitWalkTrace || at == jitWalkPatch, past)
+				if past != nil {
+					marks.mu.Unlock()
+				}
+				if err != nil {
 					panic("vm: the frame records name no levels as they are: " + err.Error())
 				}
 			}
 			return
 		}
+		var marks jitWalkMarks
 		c.jit.walkCheck = func(r *Runtime, at int) {
 			if r.jit.walkLevel == 0 {
 				if err := jitRunsNotViews(r); err != nil {
@@ -893,10 +1073,13 @@ func init() {
 				err = jitWalkCheckTop(r, &n)
 			} else if k != 0 {
 				// A level an unwinding makes a frame of or ends: its own,
-				// the whole walk checked at the unwinding's start.
+				// the walk checked at the unwinding's start.
 				r.jit.walkLevel = 0
 				var n jitWalkStats
 				err = jitWalkCheckAt(r, k-1, &n)
+			} else if jitWalkBounded(at) && marks.begin(r, at) {
+				_, err = jitWalkCheckPast(r, &marks)
+				marks.mu.Unlock()
 			} else {
 				_, err = jitWalkCheck(r)
 			}
@@ -916,7 +1099,7 @@ func init() {
 // (jitRegWalk) to the contexts, Go's views of the levels where it has them,
 // and the records to themselves -- each level's window at its caller's
 // frame's end, its depth word one frame and one level on
-// (jitWalkCheckRun) -- at every point Go reads the levels of native calls
+// (jitWalkCheckRunN) -- at every point Go reads the levels of native calls
 // (jitTestConfig's walkCheck): programs whose native calls
 // are deep where Go is called from native code, where a level exits, where
 // a throw is taken below the level that threw, where a stack trace reads
@@ -1217,7 +1400,7 @@ function run() { var s = 0; for (var i = 0; i < 300; i++) s += a(20); return s }
 
 // TestJITWalkCheckLinearInUnwinding holds the walk's check (walkCheck) to
 // work that grows with an unwinding's depth, not with its square: an
-// unwinding checks the whole walk once, at its start, and each level it
+// unwinding checks the walk once, at its start, and each level it
 // makes a frame of or ends alone (jitState's walkLevel). Checked whole at
 // each level, a recursion as deep as the VM allows, unwound level by level
 // at its bottom (regEntryRoomSrc's bottom), took hours under qemu.
@@ -1256,5 +1439,137 @@ func TestJITWalkCheckLinearInUnwinding(t *testing.T) {
 	// check had made it four times.
 	if v1 == 0 || v2 > 3*v1 {
 		t.Errorf("the walk's check visited %d contexts 1200 frames deep and %d 2400 deep", v1, v2)
+	}
+}
+
+// walkExitsSrc's down takes a throw of Go's at every level, as many deep as
+// it is asked, below levels of over, which take none.
+const walkExitsSrc = `
+function down(n) { if (n === 0) return 0; try { JSON.parse('{') } catch (e) {} return down(n - 1) + 1 }
+function over(n, m) { return n === 0 ? down(m) : over(n - 1, m) + 1 }
+function drive(n) { for (var i = 0; i < 300; i++) over(10, 10); return over(n, n) }
+`
+
+// TestJITWalkCheckLinearInExits holds the walk's check to work that grows
+// with a recursion's depth, not with its square, where Go reads the levels
+// at each of them (jitWalkMarks), a throw taken there as an exit.
+func TestJITWalkCheckLinearInExits(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	if jitViewChecksLane {
+		t.Skip("the view checks read every context at each exit")
+	}
+	read := 0
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		walk := jc.walkCheck
+		jc.walkCheck = func(r *Runtime, at int) {
+			if at != jitWalkThrow {
+				walk(r, at)
+				return
+			}
+			// But for the contexts jitRunsNotViews passes, which are
+			// a word's look each.
+			v0 := r.jitTest.walkVisits
+			if err := jitRunsNotViews(r); err != nil {
+				t.Error(err)
+			}
+			v1 := r.jitTest.walkVisits
+			walk(r, at)
+			read += r.jitTest.walkVisits - v1 - (v1 - v0)
+		}
+	})
+	visits := func(n int) int {
+		rts := regNativeRuntimes(t, walkExitsSrc)
+		r := rts[0]
+		r.jitStress = jitStressConfig{}
+		r.SetJITWarmUp(1, 1)
+		regDeepCall(t, rts, "drive", Float(10))
+		read = 0
+		regDeepCall(t, rts, "drive", Float(float64(n)))
+		return read
+	}
+	v1, v2 := visits(500), visits(1000)
+	t.Logf("levels visited %d and %d", v1, v2)
+	if v1 < 500*jitWalkTopLevels || v2 > 3*v1 {
+		t.Errorf("the walk's check visited %d levels where %d took a throw, and %d where %d did", v1, 500, v2, 1000)
+	}
+}
+
+// TestJITWalkCheckFindsBelow has the walk's check find a depth word wrong
+// far below a run's top (jitWalkMarks): one of a level it has read, by the
+// check of the whole walk due within jitWalkEvery throws, and one of a
+// level it has not, called with no throw taken in it, at the first.
+func TestJITWalkCheckFindsBelow(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first=%v", first), func(t *testing.T) {
+			t.Parallel()
+			var marks jitWalkMarks
+			armed, broken, checks, found := false, false, 0, 0
+			jitTestSwitch(t, func(jc *jitTestConfig) {
+				walk := jc.walkCheck
+				jc.walkCheck = func(r *Runtime, at int) {
+					if !armed || broken || at != jitWalkThrow {
+						walk(r, at)
+						return
+					}
+					n := 0
+					var word *uint64
+					r.jitScanLevels(func(l jitScanLevel) bool {
+						if n++; n == jitWalkTopLevels+200 && l.e != nil && !l.root {
+							if si, ok := r.jitStackIndex(l.region); ok {
+								word = jitStackHeaderAt(r, si, l.e.code.Frame(), abi.LevelDepth)
+							}
+						}
+						return true
+					})
+					if word == nil {
+						return
+					}
+					check := func() error {
+						if !marks.begin(r, at) {
+							t.Fatal("the marks are in use")
+						}
+						defer marks.mu.Unlock()
+						_, err := jitWalkCheckRecords(r, len(r.stack), 0, false, &marks)
+						return err
+					}
+					if !first && checks == 0 {
+						if err := check(); err != nil {
+							t.Errorf("before the break: %v", err)
+						}
+					}
+					was := *word
+					*word += 2 << abi.DepthShift
+					broken = true
+					for checks = 1; checks <= jitWalkEvery; checks++ {
+						if check() != nil {
+							found = checks
+							break
+						}
+					}
+					*word = was
+				}
+			})
+			rts := regNativeRuntimes(t, walkExitsSrc)
+			rts[0].jitStress = jitStressConfig{}
+			rts[0].SetJITWarmUp(1, 1)
+			regDeepCall(t, rts, "drive", Float(10))
+			armed = true
+			regDeepCall(t, rts, "drive", Float(500))
+			switch {
+			case !broken:
+				t.Fatal("no level so deep was met")
+			case found == 0:
+				t.Errorf("%d checks found no difference", checks-1)
+			case first && found != 1 || !first && found != jitWalkEvery:
+				t.Errorf("found at check %d", found)
+			}
+		})
 	}
 }
