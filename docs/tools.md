@@ -785,6 +785,13 @@ smaller share would start the collector though the test holds it off. A
 process that fails is followed by the command that repeats it. The package
 comment has the rest.
 
+`-without source,own` leaves out the tests a run's switches change nothing
+in, which another run has: those of the kind `source`, of the source and the
+toolchain, and those whose line ends in `own`, whose runtimes each set their
+own stress and warm-up. Under `QJS_JIT_STRESS` a test called `own` fails if
+one of its runtimes still has a part of that stress; another in
+`internal/cmd/testslow` holds that CI's native execution lane runs each.
+
 ### The variables tests read
 
 A test that needs what the repository does not hold, or that takes too long

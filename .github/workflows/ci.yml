@@ -174,6 +174,14 @@ jobs:
       # fourth P put the workers, the collector's and the parallel tests'
       # runtimes beside JIT code in more orders than two do, and go test ./...
       # above, which has them all, runs no JIT code.
+      #
+      # The tests whose runtimes each have settings of their own (the times'
+      # file's "own") do here what they do in the native execution lane, which
+      # has them on every system: they are left out (testslow's -without) but
+      # on amd64 Linux, where jit_ownstress_test.go fails for one that is
+      # called so and is reached by the stress. Those of the source and the
+      # toolchain run on Linux, amd64 and arm64, here with go.mod's Go and
+      # under the stress with the newest.
       - name: Run the VM's tests, compiling in the background
         shell: bash
         env:
@@ -182,7 +190,11 @@ jobs:
           QJS_JIT_STRESS: threshold,budget=3,deopt=7,background=3
         run: |
           procs="-procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt"
-          if [ "$RUNNER_OS-$RUNNER_ARCH" = Linux-X64 ]; then procs=; fi
+          case $RUNNER_OS-$RUNNER_ARCH in
+          Linux-X64) procs= ;;
+          Linux-*) procs="$procs -without own" ;;
+          *) procs="$procs -without source,own" ;;
+          esac
           go run ./internal/cmd/testslow $procs -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm
           go test -tags quickjs_jit -count=1 -timeout 25m .
 
@@ -397,11 +409,13 @@ jobs:
           set -m -o pipefail
           testslow="$RUNNER_TEMP/testslow"
           go build -o "$testslow" ./internal/cmd/testslow
-          # vm TITLE ARGS...: the VM's tests, in processes.
+          # vm TITLE ARGS...: the VM's tests, in processes, without those of
+          # the source and the toolchain, which the Test and the stress jobs
+          # run on Linux.
           vm() {
             local title=$1
             shift
-            "$testslow" -each -procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt -title "$title (${{ matrix.os }})" -- go test -json -count=1 -timeout=25m ./internal/vm "$@"
+            "$testslow" -each -procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt -without source -title "$title (${{ matrix.os }})" -- go test -json -count=1 -timeout=25m ./internal/vm "$@"
           }
           execution() {
             go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit &&
@@ -527,7 +541,7 @@ jobs:
           stress="QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7"
           vm=()
           if [ "$RUNNER_OS" = macOS ]; then
-            vm=("the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -procs -1 -memory 6 -times .github/vm-stress-times.txt -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm")
+            vm=("the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -procs -1 -memory 6 -times .github/vm-stress-times.txt -without source,own -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm")
           fi
           bash .github/lanes.sh ${vm[@]+"${vm[@]}"} \
             "test262 under stress, then the spec scripts" "
@@ -600,7 +614,9 @@ jobs:
       # test. On Linux, amd64 and arm64, they check the entry words of all
       # the cached code at each of the cache's looks (QJS_TEST_WORDCHECKS);
       # every other run of these tests, here and in the other jobs, at one
-      # look in 16: these jobs are the only ones that look always.
+      # look in 16: these jobs are the only ones that look always. On Linux
+      # alone, too, they run the tests of the source and those with settings
+      # of their own, which the background lane says of.
       - name: Run the shard's tests
         shell: bash
         env:
@@ -609,8 +625,9 @@ jobs:
           QJS_TEST_VIEWCHECKS: "1"
           QJS_TEST_BROKENCHECKS: "1"
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then export QJS_TEST_WORDCHECKS=1; fi
-          go run ./internal/cmd/testslow -procs -1 -memory 14 -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "the VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm
+          without="-without source,own"
+          if [ "$RUNNER_OS" = Linux ]; then export QJS_TEST_WORDCHECKS=1; without=; fi
+          go run ./internal/cmd/testslow -procs -1 -memory 14 $without -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "the VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})" -- go test -json -tags quickjs_jit -count=1 -timeout 25m ./internal/vm
 
   # Code the runners' CPUs would not choose, on runners that would: the
   # JIT's jumps padded off 32-byte boundaries as on Intel cores with the

@@ -180,23 +180,38 @@ const (
 	alone = "alone"
 	// source is a test of the source and of what the toolchain makes of it --
 	// the generated files, what is inlined, where the code lies -- which no
-	// switch of a run changes: a run with -switched leaves these out.
+	// switch of a run changes.
 	source = "source"
+	// own, beside a kind or alone, is a test whose runtimes each have
+	// settings of their own, which a run's stress (QJS_JIT_STRESS) does not
+	// reach: it does there what it does in a run without.
+	own = "own"
 )
 
-// withoutSource is names without the source tests of times, and how many
-// these were.
-func withoutSource(names []string, times []timed) (rest []string, left int) {
-	of := map[string]bool{}
+// without is names without the tests of times of the kinds, source and own
+// ones, comma-separated, and how many these were.
+func without(names []string, times []timed, kinds string) (rest []string, left int, err error) {
+	var sources, owns bool
+	for _, k := range strings.Split(kinds, ",") {
+		switch k {
+		case source:
+			sources = true
+		case own:
+			owns = true
+		default:
+			return nil, 0, fmt.Errorf("-without %q: it takes source and own", kinds)
+		}
+	}
+	out := map[string]bool{}
 	for _, t := range times {
-		of[t.name] = t.kind == source
+		out[t.name] = sources && t.kind == source || owns && t.own
 	}
 	for _, name := range names {
-		if !of[name] {
+		if !out[name] {
 			rest = append(rest, name)
 		}
 	}
-	return rest, len(names) - len(rest)
+	return rest, len(names) - len(rest), nil
 }
 
 // plan is names in batches, in the order they are begun in, for procs
@@ -522,11 +537,11 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // procsOptions is what the flags beside -procs ask for.
 type procsOptions struct {
-	which    string // -shard
-	times    string // -times
-	plan     bool   // -plan
-	switched bool   // -switched
-	memory   uint64 // -memory, in bytes
+	which   string // -shard
+	times   string // -times
+	plan    bool   // -plan
+	without string // -without
+	memory  uint64 // -memory, in bytes
 }
 
 // runTests is run for a go test command args run in procs processes, or of
@@ -562,8 +577,10 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 		return 0, err
 	}
 	left := 0
-	if o.switched {
-		names, left = withoutSource(names, times)
+	if o.without != "" {
+		if names, left, err = without(names, times, o.without); err != nil {
+			return 0, err
+		}
 	}
 	if o.which != "" {
 		k, n, err := parseShard(o.which)
@@ -580,7 +597,7 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 	built := time.Since(start)
 	fmt.Fprintf(stdout, "%d of the %d tests of %s in %d processes at once, built in %.0fs\n", len(names), listed, b.pkg, procs, built.Seconds())
 	if left != 0 {
-		fmt.Fprintf(stdout, "%d tests of the source are left to the runs without -switched\n", left)
+		fmt.Fprintf(stdout, "%d tests are left to the runs without -without %s\n", left, o.without)
 	}
 	if o.plan {
 		return 0, nil

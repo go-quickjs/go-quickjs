@@ -52,10 +52,13 @@
 // reads time against a deadline or sets GOMAXPROCS, which run one after
 // another once every other test has ended (TestClockTestsRunAlone fails for
 // one internal/vm has and the file does not); "source", one of the source and
-// the toolchain, which -switched leaves out. -memory gives the processes a
-// memory limit each, their shares of so many GB. The run fails unless every
-// test the binary lists, and -run and -skip pick, has ended; a process that
-// fails is followed by the command that repeats it.
+// the toolchain. A line ends in "own", with a kind or without, for a test that
+// makes every runtime with settings of its own, which a run's QJS_JIT_STRESS
+// does not reach. -without leaves the tests of these two out of a run whose
+// switches change nothing in them, where another run has them. -memory gives
+// the processes a memory limit each, their shares of so many GB. The run fails
+// unless every test the binary lists, and -run, -skip and -without leave, has
+// ended; a process that fails is followed by the command that repeats it.
 package main
 
 import (
@@ -104,10 +107,10 @@ func main() {
 	times := flag.String("times", "", "with -shard, a file of the longest tests and their seconds")
 	plan := flag.Bool("plan", false, "with -shard, say what each shard has and run nothing")
 	procs := flag.Int("procs", 0, "run the package's tests in this many processes at once, their binary built once; -1 for one a CPU")
-	switched := flag.Bool("switched", false, "with -procs, leave out the tests of the source alone (the times' file's source), which no switch of the run changes")
+	without := flag.String("without", "", "with -procs, leave out the times' file's tests of the source, those with settings of their own, or both: source,own")
 	memory := flag.Float64("memory", 0, "with -procs, the GB of memory the processes share: a memory limit for each, half of it a big test's")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-plan]] [-procs N [-switched] [-memory GB]] [-times FILE] -- go test -json ...")
+		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-plan]] [-procs N [-without KINDS] [-memory GB]] [-times FILE] -- go test -json ...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -130,7 +133,7 @@ func main() {
 		if *procs < 0 {
 			*procs = runtime.NumCPU()
 		}
-		code, err := runTests(args, *procs, procsOptions{which: *which, times: *times, plan: *plan, switched: *switched, memory: uint64(*memory * (1 << 30))}, r, os.Stdout, &stopped)
+		code, err := runTests(args, *procs, procsOptions{which: *which, times: *times, plan: *plan, without: *without, memory: uint64(*memory * (1 << 30))}, r, os.Stdout, &stopped)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "testslow:", err)
 			code = max(code, 1)

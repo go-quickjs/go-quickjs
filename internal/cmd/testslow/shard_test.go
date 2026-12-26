@@ -21,7 +21,7 @@ func TestPlanShards(t *testing.T) {
 	for i := range len(lastName) {
 		names = append(names, "TestEnds"+lastName[i:i+1])
 	}
-	times := []timed{{"TestSlow", 3, ""}, {"TestSlowest", 9, ""}, {"TestGone", 100, ""}, {"TestSlower", 5, ""}, {"TestSlow2", 3, ""}}
+	times := []timed{{name: "TestSlow", seconds: 3}, {name: "TestSlowest", seconds: 9}, {name: "TestGone", seconds: 100}, {name: "TestSlower", seconds: 5}, {name: "TestSlow2", seconds: 3}}
 	for n := 1; n <= 9; n++ {
 		shards, gone := planShards(names, times, n)
 		in, err := split(names, shards)
@@ -121,7 +121,7 @@ func TestTimesAreTests(t *testing.T) {
 func TestReadTimes(t *testing.T) {
 	t.Parallel()
 	got, err := readTimes(strings.NewReader("# a comment\r\n\r\nTestA 2.5\r\nFuzzB 1\n"))
-	if err != nil || !slices.Equal(got, []timed{{"TestA", 2.5, ""}, {"FuzzB", 1, ""}}) {
+	if err != nil || !slices.Equal(got, []timed{{name: "TestA", seconds: 2.5}, {name: "FuzzB", seconds: 1}}) {
 		t.Errorf("%v, %v", got, err)
 	}
 	for in, want := range map[string]string{
@@ -131,6 +131,8 @@ func TestReadTimes(t *testing.T) {
 		"BenchmarkA 1":     `line 1: "BenchmarkA" is no test's name`,
 		"TestA|B 1":        `line 1: "TestA|B" is no test's name`,
 		"TestA 1\nTestA 2": `line 2: TestA is there twice`,
+		"TestA 1 x":        `line 1: "x" is no kind of test, or a second`,
+		"TestA 1 big big":  `line 1: "big" is no kind of test, or a second`,
 	} {
 		if _, err := readTimes(strings.NewReader(in)); fmt.Sprint(err) != want {
 			t.Errorf("%q: %v, want %s", in, err, want)

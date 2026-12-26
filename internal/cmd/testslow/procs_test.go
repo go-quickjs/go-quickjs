@@ -39,7 +39,7 @@ func TestParseGoTest(t *testing.T) {
 // other has ended.
 func TestPlanAndQueue(t *testing.T) {
 	t.Parallel()
-	times := []timed{{"TestSlow", 3, ""}, {"TestBig", 1, big}, {"TestClock", 2, alone}, {"TestSlower", 9, ""}, {"TestHuge", 2, big}, {"TestGone", 5, ""}}
+	times := []timed{{name: "TestSlow", seconds: 3}, {name: "TestBig", seconds: 1, kind: big}, {name: "TestClock", seconds: 2, kind: alone}, {name: "TestSlower", seconds: 9}, {name: "TestHuge", seconds: 2, kind: big}, {name: "TestGone", seconds: 5}}
 	names := []string{"TestSlow", "TestBig", "TestClock", "TestSlower", "TestHuge"}
 	for i := range 100 {
 		names = append(names, fmt.Sprintf("Test%d", i))
@@ -271,10 +271,54 @@ func TestClockTestsRunAlone(t *testing.T) {
 	}
 }
 
-func TestWithoutSource(t *testing.T) {
+// -without leaves the kinds it names out, and no kind it does not know.
+func TestWithout(t *testing.T) {
 	t.Parallel()
-	rest, left := withoutSource([]string{"TestA", "TestGenerated", "TestB"}, []timed{{"TestGenerated", 3, source}, {"TestB", 1, big}, {"TestGone", 1, source}})
-	if !slices.Equal(rest, []string{"TestA", "TestB"}) || left != 1 {
-		t.Errorf("%v and %d left out", rest, left)
+	names := []string{"TestA", "TestGenerated", "TestB", "TestOwn", "TestOwnBig"}
+	times := []timed{{name: "TestGenerated", seconds: 3, kind: source}, {name: "TestB", seconds: 1, kind: big}, {name: "TestGone", seconds: 1, kind: source},
+		{name: "TestOwn", seconds: 1, own: true}, {name: "TestOwnBig", seconds: 1, kind: big, own: true}}
+	for kinds, want := range map[string][]string{
+		"source":     {"TestA", "TestB", "TestOwn", "TestOwnBig"},
+		"own":        {"TestA", "TestGenerated", "TestB"},
+		"source,own": {"TestA", "TestB"},
+	} {
+		if rest, left, err := without(names, times, kinds); !slices.Equal(rest, want) || left != len(names)-len(want) || err != nil {
+			t.Errorf("-without %s: %v and %d left out, %v", kinds, rest, left, err)
+		}
+	}
+	if _, _, err := without(names, times, "big"); err == nil {
+		t.Error("-without big: no error")
+	}
+}
+
+// Every test the lanes under the stress may leave out as one with settings of
+// its own runs in the execution lane, which has every system: whole, not
+// -short.
+func TestOwnTestsRunInTheExecutionLane(t *testing.T) {
+	t.Parallel()
+	ci, err := os.ReadFile("../../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^ *vm "native execution, the VM's" (.*) -run '([^']*)'\r?$`).FindStringSubmatch(string(ci))
+	if m == nil || strings.Contains(m[1], "own") || strings.Contains(m[1], "short") || strings.Contains(m[1], "skip") {
+		t.Fatalf("ci.yml has no command of the execution lane that runs all of -run's tests: %q", m)
+	}
+	run := regexp.MustCompile(m[2])
+	times, err := readTimesFile("../../../.github/vm-stress-times.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owns := 0
+	for _, x := range times {
+		if x.own {
+			owns++
+			if !run.MatchString(x.name) {
+				t.Errorf("%s is \"own\" in .github/vm-stress-times.txt, and the execution lane's -run '%s' does not pick it", x.name, m[2])
+			}
+		}
+	}
+	if owns == 0 {
+		t.Error("no test is \"own\"")
 	}
 }

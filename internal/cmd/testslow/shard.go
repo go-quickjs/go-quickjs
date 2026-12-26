@@ -23,11 +23,13 @@ type shard struct {
 }
 
 // timed is a test of the times' file: how many seconds of a run's it takes,
-// and its kind -- big, alone or source -- where the file has one.
+// its kind -- big, alone or source -- where the file has one, and whether it
+// is one with settings of its own (own).
 type timed struct {
 	name    string
 	seconds float64
 	kind    string
+	own     bool
 }
 
 // lastName is every character but a test's name's last can be, of the
@@ -159,7 +161,8 @@ func readTimesFile(path string) ([]timed, error) {
 }
 
 // readTimes reads a times' file: a test's name, its seconds and, of one that
-// has one, its kind a line, but for empty lines and those that begin with #.
+// has one, its kind and "own" a line, but for empty lines and those that begin
+// with #.
 func readTimes(r io.Reader) ([]timed, error) {
 	var times []timed
 	seen := map[string]bool{}
@@ -169,14 +172,18 @@ func readTimes(r io.Reader) ([]timed, error) {
 		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
-		kind := ""
-		if len(f) == 3 {
-			if kind = f[2]; kind != big && kind != alone && kind != source {
-				return nil, fmt.Errorf("line %d: %q is no kind of test", line, kind)
+		var t timed
+		for _, word := range f[min(2, len(f)):] {
+			switch {
+			case word == own && !t.own:
+				t.own = true
+			case (word == big || word == alone || word == source) && t.kind == "":
+				t.kind = word
+			default:
+				return nil, fmt.Errorf("line %d: %q is no kind of test, or a second", line, word)
 			}
-			f = f[:2]
 		}
-		if len(f) != 2 {
+		if len(f) < 2 {
 			return nil, fmt.Errorf("line %d: %q is not a test's name and its seconds", line, sc.Text())
 		}
 		s, err := strconv.ParseFloat(f[1], 64)
@@ -190,7 +197,8 @@ func readTimes(r io.Reader) ([]timed, error) {
 			return nil, fmt.Errorf("line %d: %s is there twice", line, f[0])
 		}
 		seen[f[0]] = true
-		times = append(times, timed{f[0], s, kind})
+		t.name, t.seconds = f[0], s
+		times = append(times, t)
 	}
 	return times, sc.Err()
 }
