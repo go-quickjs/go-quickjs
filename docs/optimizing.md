@@ -722,10 +722,10 @@ days, each found by timing (`testConfig`, `strAppend` 64 bytes;
 `[64]primAbsentEntry`, `strAppend` and `strAppendOp` 128 bytes and
 `upvalue_string_append` 12.6% slower; regcomp's `tjump`, `wtf8.Scan` and
 the code after it up to regexp's pad 64 bytes). `internal/vm/layouteq.txt`
-lists each configuration's, and a regeneration and `TestLayoutLock` fail
-on one it does not list, naming where it is laid out and the functions
-whose code calls it (none: a map's key or an interface's comparison
-needs it). Make the type need none -- no padding hole, or a
+lists each configuration's, and a regeneration and
+`TestNoNewEqualityFunctions` fail on one it does not list, naming where it
+is laid out and the functions whose code calls it (none: a map's key or an
+interface's comparison needs it). New pads do not mend it. Make the type need none -- no padding hole, or a
 non-comparable `_ [0]func()` field where nothing should compare it --
 or, where the new one is meant, record the lists with
 `go run ./internal/cmd/layoutpad -eq`, beside `-pages`, and say so in

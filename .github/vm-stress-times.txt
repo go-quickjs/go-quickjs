@@ -202,6 +202,7 @@ TestJITRunWatchSaysWhere 1 alone
 TestJITRunWithinSaysWhy 1 alone
 TestJITTailGivesBridged 1 own
 TestLayoutLock 1 source
+TestNoNewEqualityFunctions 1 source
 TestProgramRerunsLetGo 1 alone
 TestRegExpRoutinesGenerated 1 source
 TestRegTypedLoopIsSmall 1 source

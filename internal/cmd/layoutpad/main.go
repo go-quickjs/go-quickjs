@@ -105,11 +105,11 @@
 // builds too. A lever without an anchor in a configuration is left out of
 // its builds, and a generic pad no configuration anchors is not written.
 // The targets are one toolchain's: the tool refuses another (-check exits 3,
-// which TestLayoutLock takes as a skip), and other platforms build no pads
-// (layoutpad_other.go).
+// which internal/vm's tests of the lock take as a skip), and other platforms
+// build no pads (layoutpad_other.go).
 //
 //	go run ./internal/cmd/layoutpad             # pad every configuration to its targets
-//	go run ./internal/cmd/layoutpad -check      # this machine's configurations: exit 1 on drift
+//	go run ./internal/cmd/layoutpad -check      # this machine's configurations: exit 1 on drift, 4 on a new equality function (eq.go), 5 on both
 //	go run ./internal/cmd/layoutpad -show       # where each pad and anchor is, and what follows each pad
 //	go run ./internal/cmd/layoutpad -record     # set the targets to the tree's present layout
 //	go run ./internal/cmd/layoutpad -pages      # pad, and record the anchors' pages as they are
@@ -476,7 +476,7 @@ type targets struct {
 }
 
 func main() {
-	check := flag.Bool("check", false, "build this machine's configurations and report anchors away from their targets; exit 1 if any is")
+	check := flag.Bool("check", false, "build this machine's configurations and report anchors away from their targets and equality functions not recorded; exit 1 for an anchor, 4 for a function, 5 for both")
 	show := flag.Bool("show", false, "print each pad, the symbol after it and each anchor, for this machine's configurations")
 	record := flag.Bool("record", false, "set every configuration's targets to where its anchors are in the tree as it is")
 	only := flag.String("config", "", "only the configurations named, comma-separated, as GOOS/GOARCH/KIND, KIND plain, jit, wasm or jit+wasm")
@@ -607,8 +607,8 @@ func main() {
 		if eqFailed {
 			fmt.Println(eqAdvice)
 		}
-		if drift || paged || eqFailed {
-			os.Exit(1)
+		if code := checkExit(drift || paged, eqFailed); code != 0 {
+			os.Exit(code)
 		}
 	case *show:
 		if *all {

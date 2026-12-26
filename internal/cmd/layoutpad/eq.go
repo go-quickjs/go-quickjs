@@ -32,8 +32,8 @@ const eqHeader = `# The compiler-generated equality functions (type:.eq.*) in a 
 # internal/cmd/v8bench, for each configuration of layoutlock.txt. A new
 # one is laid out among the code of the package that first needs it and
 # moves every function after it up to the next pad: internal/cmd/layoutpad
-# (go generate ./internal/vm) and TestLayoutLock fail on one this file
-# does not list, naming the functions that call it. Make the type it
+# (go generate ./internal/vm) and TestNoNewEqualityFunctions fail on one
+# this file does not list, naming the functions that call it. Make the type it
 # compares not need one -- no padding hole, or a non-comparable field
 # (_ [0]func()) where nothing should compare it -- or, where it is meant,
 # record the list with go run ./internal/cmd/layoutpad -eq.
@@ -160,6 +160,21 @@ func eqCheck(c *config, syms *symtab, l eqLists) ([]string, bool) {
 const eqAdvice = "layoutpad: a new compiler-generated equality function moves the code after it up to the next pad: " +
 	"make the type it compares need none (no padding hole, or a non-comparable _ [0]func() field where nothing should compare it), " +
 	"or, where it is meant, record the list with go run ./internal/cmd/layoutpad -eq (" + eqRel + ")"
+
+// checkExit is -check's exit status: 1 where an anchor is off its target or
+// its page, 4 where an equality function is new, their sum where both are.
+// internal/vm's TestLayoutLock reads the one and TestNoNewEqualityFunctions
+// the other, since what mends the first, new pads, leaves the second.
+func checkExit(moved, eqNew bool) int {
+	code := 0
+	if moved {
+		code |= 1
+	}
+	if eqNew {
+		code |= 4
+	}
+	return code
+}
 
 // symBefore names the text symbol before addr that is no equality or hash
 // function the compiler made: where the new one is laid out.

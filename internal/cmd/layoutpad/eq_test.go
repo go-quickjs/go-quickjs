@@ -64,6 +64,20 @@ func TestEqCheck(t *testing.T) {
 	}
 }
 
+// -check's exit status keeps an anchor off its target apart from a new
+// equality function, as internal/vm's two tests of the lock read it.
+func TestCheckExit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		moved, eqNew bool
+		want         int
+	}{{false, false, 0}, {true, false, 1}, {false, true, 4}, {true, true, 5}} {
+		if got := checkExit(tc.moved, tc.eqNew); got != tc.want {
+			t.Errorf("checkExit(%v, %v) = %d, want %d", tc.moved, tc.eqNew, got, tc.want)
+		}
+	}
+}
+
 // A new anchor is read as fresh, written back as new until recorded, and
 // then with its target and address.
 func TestFreshAnchor(t *testing.T) {

@@ -2,8 +2,8 @@
 # internal/cmd/v8bench, for each configuration of layoutlock.txt. A new
 # one is laid out among the code of the package that first needs it and
 # moves every function after it up to the next pad: internal/cmd/layoutpad
-# (go generate ./internal/vm) and TestLayoutLock fail on one this file
-# does not list, naming the functions that call it. Make the type it
+# (go generate ./internal/vm) and TestNoNewEqualityFunctions fail on one
+# this file does not list, naming the functions that call it. Make the type it
 # compares not need one -- no padding hole, or a non-comparable field
 # (_ [0]func()) where nothing should compare it -- or, where it is meant,
 # record the list with go run ./internal/cmd/layoutpad -eq.
