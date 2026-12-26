@@ -74,11 +74,13 @@ func (e *ExitError) Is(target error) bool {
 type ClockResolution uint32
 
 // Walltime returns the current time as seconds since the Unix epoch, with a
-// fraction in nanoseconds.
+// fraction in nanoseconds. It must never call back into the module that reads
+// it or its runtime.
 type Walltime func() (sec int64, nsec int32)
 
 // Nanotime returns nanoseconds since an arbitrary point, to measure elapsed
-// time with. It never decreases.
+// time with. It never decreases, and must never call back into the module that
+// reads it or its runtime.
 type Nanotime func() int64
 
 // Nanosleep sleeps for at least ns nanoseconds, or until ctx, the context

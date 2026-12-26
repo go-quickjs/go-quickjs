@@ -185,6 +185,13 @@ environment are empty, stdin reads EOF and stdout and stderr discard, the
 clocks are fakes that advance a millisecond each reading, sleeping returns at
 once, and randomness is a fixed sequence.
 
+**A clock or a random source must never call back into the module.** What a
+host gives `WithWalltime`, `WithNanotime` and `WithRandSource` is host code
+that answers with a time or bytes and does nothing else: no call of the
+module's functions, no change of its memory but the bytes asked for, nothing
+else of its runtime. It is read in the middle of a call the module makes, and
+nothing is promised about code run from it.
+
 A program's `proc_exit` closes its module and ends the call with a
 `*sys.ExitError` of its code, which `InstantiateModule` returns, or no error
 for code zero. Closing a module closes the files it opened.

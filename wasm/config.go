@@ -361,6 +361,11 @@ type ModuleConfig interface {
 
 	// WithWalltime sets the wall clock. The default is a fake that starts
 	// at 2022-01-01T00:00:00Z and advances a millisecond each reading.
+	//
+	// walltime is host code that answers with a time and does nothing else:
+	// it must never call back into the module or its runtime. It is read in
+	// the middle of a call the module makes, and nothing is promised about
+	// code run from it.
 	WithWalltime(walltime sys.Walltime, resolution sys.ClockResolution) ModuleConfig
 
 	// WithSysWalltime sets the wall clock to the system's, time.Now, at a
@@ -368,7 +373,9 @@ type ModuleConfig interface {
 	WithSysWalltime() ModuleConfig
 
 	// WithNanotime sets the monotonic clock. The default is a fake that
-	// starts at zero and advances a millisecond each reading.
+	// starts at zero and advances a millisecond each reading. nanotime, as
+	// WithWalltime's clock, must never call back into the module or its
+	// runtime.
 	WithNanotime(nanotime sys.Nanotime, resolution sys.ClockResolution) ModuleConfig
 
 	// WithSysNanotime sets the monotonic clock to the system's, at a
@@ -396,6 +403,11 @@ type ModuleConfig interface {
 	// WithRandSource sets the source of random bytes. The default is a
 	// fixed, deterministic sequence; crypto/rand.Reader is the system's. It
 	// is not closed with the module.
+	//
+	// source is host code that answers with bytes and does nothing else: it
+	// must never call back into the module or its runtime. It is read in the
+	// middle of a call the module makes, into the module's own memory, and
+	// nothing is promised about code run from it.
 	WithRandSource(source io.Reader) ModuleConfig
 }
 
