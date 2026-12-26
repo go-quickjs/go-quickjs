@@ -8539,7 +8539,9 @@ cache knows a function by its key, not its templates, so a template's code
 `cached`): the template's next call, or its native callers' next call of Go,
 finds code let go of and has its closures have none (`jitRegLetGoOf`), the
 runs it had counted kept (`jitRegInvoked`), and the native callers' call
-compiles it for them again (`jitRegNativeCalleeN`). A callee let go of
+compiles it for them again (`jitRegNativeCalleeN`) -- a call in tail
+position they left to Go for the stack's depth too (`jitRegTailAsks`),
+whatever verdict on Go's entries (`entrySlow`) the code had. A callee let go of
 had warmed up: one too long to inline is not taken for one warming up
 (below) and is compiled for its native callers at their next call of
 Go.

@@ -367,16 +367,20 @@ func (r *Runtime) jitRegLifeIfAny(cl *closure) *jitEntry {
 // jitRegTailAsks reports whether a call of Go asks for cl's compile for
 // its native callers. A call in tail position Go made for the stack's depth
 // (jitState's tailSeen), not for want of its callee's code, asks only for a
-// function that has no code yet and was not refused: one whose code came
+// function that has no code and was not refused: one whose code came
 // back invalid, or one compiled, it asks nothing of -- each such call had
 // counted toward compiling it again, Babel's visitQueue, invalidated, asked
-// 13,445 times a run. Any other call of Go asks.
+// 13,445 times a run. Code the cache has let go of is none, though the
+// template names it still (jitRegLetGoOf): a function called so alone,
+// judged slow at Go's entries, which Go's calls decline before they see it
+// let go of, had each such call leave native code for as long as the
+// verdict's wait. Any other call of Go asks.
 func (r *Runtime) jitRegTailAsks(cl *closure) bool {
 	if r.jit == nil || !r.jit.tailSeen {
 		return true
 	}
 	cc := cl.closureCode
-	return cc != nil && cc.jitReg == nil && !cc.jitRegRefused
+	return cc != nil && !cc.jitRegRefused && (cc.jitReg == nil || r.jitRegLetGoOf(cl, cc.jitReg))
 }
 
 // jitRegNativeCallee compiles cl's function's register code c for the
