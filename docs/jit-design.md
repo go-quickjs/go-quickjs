@@ -5480,8 +5480,8 @@ the bridge's own cost, below).
     four shapes it met before it gave up, goes once its function no longer
     runs: a look once each of the collector's cycles empties the caches of
     the functions that did not run since the look before
-    (`internal/vm/realm_idle.go`; with the JIT once their code has been
-    flushed). 200 library functions that each served one request in 200
+    (`internal/vm/realm_idle.go`; with the JIT looks are a minute or more
+    apart, and a function's code is flushed first). 200 library functions that each served one request in 200
     and then stopped held 804 requests without the JIT and some 960 with
     it, and hold none; 200 that each serve every request hold 4 and 8
     while they run (docs/known-issues.md, KI-107). *To open it

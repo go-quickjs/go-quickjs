@@ -22,7 +22,8 @@ import "weak"
 // finds its code as its first call did (regOf), which notes it again
 // (idleNote). The JIT reads a template's code to learn from it and to
 // compile it, and the tiers count each run toward their budgets: there a
-// look compares those counts (jitIdleLook).
+// look compares those counts, and comes idleAge or longer after the last
+// (jitIdleLook).
 
 // idleKeep is what the runtime keeps to tell which templates' functions
 // ran since the last look.

@@ -2,12 +2,51 @@
 
 package vm
 
-import "weak"
+import (
+	"math"
+	"runtime/metrics"
+	"time"
+	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+)
+
+// idleAge is the least time between two looks with the JIT, by the runtime's
+// own clock (jitIdleClock): a function that runs once in every idleAge runs
+// between any two, and one that no longer runs is let go of one to two
+// idleAges after its last run.
+//
+// What a function learned at its sites decides what it is compiled for. A
+// program that does one kind of work after another, a second of each, comes
+// back to a function only when all the others are done, some ten seconds and
+// many of the collector's cycles later, its code flushed. Let go of
+// meanwhile, what the function learned is learned anew in each round: it is
+// compiled for the little it has met since, and its code is left, and
+// compiled again, for the rest. Cycles do not tell the two apart: a program
+// that allocates much has ten in a second, one that allocates little none in
+// a minute.
+//
+// The minute is this engine's own. V8 lets go of a function's bytecode, and
+// with it of its feedback, once it has not run for 180 seconds, added up at
+// the major collections (bytecode_old_time). There the feedback holds
+// layouts weakly, and what stays for so long is small. Here a site's cache
+// holds the layouts it met, and through them whole requests of a server's,
+// for as long as it is kept: a third of the time is the compromise between
+// that and the compiles. Where memory is short it is not kept so long
+// (jitMemoryShort, jitLimitLook).
+//
+// Without the JIT a look comes at each cycle: a site fills its cache again
+// at the next access that misses.
+const idleAge = time.Minute
 
 // jitIdleKeep is the JIT's part of idleKeep: the templates with property
 // sites that have run, and what each's counts were at the last look.
 type jitIdleKeep struct {
 	seen []jitIdleSeen
+	// next is when the next look may be, by the runtime's clock
+	// (jitIdleClock), and memory the samples jitMemoryShort reads.
+	next   time.Duration
+	memory []metrics.Sample
 }
 
 // jitIdleSeen is a template and what the last look found of it.
@@ -61,12 +100,20 @@ func (cc *closureCode) jitRanFrameless() { cc.jitRan = true }
 // Emptied then, one that runs once at a time would find them empty at every
 // call its compile was due at.
 //
-// No look while the cache's clocks are held (seesCollections).
+// No look while the cache's clocks are held (seesCollections), nor within
+// idleAge of the last, unless memory is short (jitMemoryShort). The clock is
+// read once a cycle of the collector's: what a look lets go of only a later
+// cycle frees.
 func (r *Runtime) jitIdleLook(k *idleKeep) {
 	s := r.jit
-	if s != nil && !s.seesCollections() || s == nil && jitClocksHeld.Load() {
+	if r.jitIdleHeld() {
 		return
 	}
+	now := r.jitIdleClock()
+	if now < k.next && !r.jitMemoryShort(k) {
+		return
+	}
+	k.next = now + idleAge
 	live, idle := k.seen[:0], false
 	for _, x := range k.seen {
 		cc := x.cc.Value()
@@ -88,9 +135,105 @@ func (r *Runtime) jitIdleLook(k *idleKeep) {
 	}
 	clear(k.seen[len(live):])
 	k.seen = live
-	if !idle {
-		return
+	if idle {
+		s.idleEmpty(live)
 	}
+}
+
+// jitIdleHeld reports whether there is no look: the cache's clocks are held.
+func (r *Runtime) jitIdleHeld() bool {
+	if s := r.jit; s != nil {
+		return !s.seesCollections()
+	}
+	return jitClocksHeld.Load()
+}
+
+// jitIdleClock is the looks' clock: the time, or, where a test set the
+// cache's clocks, that of the flush's ticks (jitTestConfig's flushNow and
+// clocks).
+func (r *Runtime) jitIdleClock() time.Duration {
+	t := &r.jitTest
+	if f := t.flushNow; f != nil {
+		return time.Duration(f()) * jitEpochTime
+	}
+	if c := t.clocks; c != nil && r.jit != nil {
+		if tick, ok := c(r.jit); ok {
+			return time.Duration(tick) * jitEpochTime
+		}
+	}
+	return spanclock.Now()
+}
+
+// jitMemoryShort reports whether more than a quarter of the runtime's own
+// memory limit (Config.MemoryLimit) is used, as last measured and charged
+// since, or more than half of the process's (GOMEMLIMIT,
+// debug.SetMemoryLimit), as the collector's last cycle found alive. A look
+// then comes at each cycle.
+//
+// Of the runtime's own, because its measures, each a walk of its heap, come
+// the sooner the less of the limit is left: were what idle functions hold let
+// grow up to the limit, a script that needs a tenth of it would have its heap
+// walked as often as one that needs nearly all. A quarter, because each
+// measure also walks what they hold: let grow to half of the limit, it took
+// such a script 2 to 8% more instructions, to a quarter none. Of the
+// process's, because from half of it on the collector, at Go's default pace,
+// runs the sooner.
+func (r *Runtime) jitMemoryShort(k *idleKeep) bool {
+	if m := r.meter; m != nil && m.live > m.limit/4 {
+		return true
+	}
+	if k.memory == nil {
+		k.memory = []metrics.Sample{{Name: "/gc/gomemlimit:bytes"}, {Name: "/gc/heap/live:bytes"}}
+	}
+	metrics.Read(k.memory)
+	limit, live := k.memory[0].Value, k.memory[1].Value
+	return limit.Kind() == metrics.KindUint64 && live.Kind() == metrics.KindUint64 &&
+		limit.Uint64() < math.MaxInt64 && live.Uint64() > limit.Uint64()/2
+}
+
+// jitLimitLook is a look, whatever the last one's age, where the runtime's
+// own memory limit (Config.MemoryLimit) is about to stop the script: what the
+// functions' sites hold is counted against it, and a script that fits without
+// may not fail for it. Every function without code is let go of, idle or not,
+// but those that run now, which go on with what they learned: the frames say
+// which, in every tier (frameAt makes those native code has put off). It
+// reports whether it let go of any.
+//
+// It comes in the middle of a turn. A level that waits for a call may find
+// its sites emptied when it goes on, as it may find them changed by any call:
+// its function may run again meanwhile, fill a site, have it give up or
+// forget its entry (polyReread), and be compiled. So nothing keeps what it
+// read of a site across a call, and an emptied one is only fed again
+// (TestJITIdleLimitWaitingLevels). Code of either tier keeps its own copies,
+// a compile in the background its snapshot, and what the JIT learned of a
+// function compiled or run by code let go of stays (regLifeSpare).
+func (r *Runtime) jitLimitLook() bool {
+	m := r.weakMaps
+	if m == nil || !r.jitCounting() || r.jitIdleHeld() && r.jitStress.looks == 0 {
+		return false
+	}
+	running := map[*closureCode]bool{}
+	for d := range r.frameDepth {
+		if cl := r.frameAt(d).cl; cl != nil {
+			running[cl.closureCode] = true
+		}
+	}
+	any := false
+	seen := m.idle.seen
+	for i := range seen {
+		x := &seen[i]
+		if cc := x.cc.Value(); cc != nil && !(x.forgotten && !cc.jitRan && x.runs == jitRunsOf(cc)) {
+			x.idle = !cc.jitHasCode() && !running[cc]
+			any = any || x.idle
+		}
+	}
+	return any && r.jit.idleEmpty(seen)
+}
+
+// idleEmpty empties the caches of the functions of live that a look found
+// idle, and forgets what the JIT learned of them. It reports whether one held
+// anything.
+func (s *jitState) idleEmpty(live []jitIdleSeen) (any bool) {
 	// What the JIT learned of a function is of all its templates (its key),
 	// of which a host's program makes one each time it is run: forgotten
 	// only once none of them runs. The templates of a program's runs before
@@ -118,6 +261,7 @@ func (r *Runtime) jitIdleLook(k *idleKeep) {
 		if cc := x.cc.Value(); cc != nil && !inlined[cc] {
 			held := cc.sitesHeld()
 			if cc.sitesForget() {
+				any = true
 				// As an entry forgotten is (siteLearned).
 				cc.jitLearned++
 				cc.jitFedWas = uint8(min(held, 255))
@@ -130,6 +274,7 @@ func (r *Runtime) jitIdleLook(k *idleKeep) {
 			}
 		}
 	}
+	return any
 }
 
 // idleForget has what the JIT keeps of cc's function, which has no code,

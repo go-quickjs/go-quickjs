@@ -466,13 +466,9 @@ func init() {
 		if m == nil || n <= 0 {
 			return true
 		}
-		if m.live+n > m.limit {
-			// What was counted may since have been let go of.
-			m.allocsAt = m.allocated()
-			m.live = max(0, m.walk(r)-m.baseline)
-			if m.live+n > m.limit {
-				return false
-			}
+		// What was counted may since have been let go of.
+		if m.live+n > m.limit && !r.measure(n, Undefined, 0) {
+			return false
 		}
 		m.live += n
 		return true

@@ -102,14 +102,33 @@ func (r *Runtime) checkMemory() error {
 // measureMemory measures the heap, reporting ErrMemoryLimit if it and need
 // more bytes would be over the limit.
 func (r *Runtime) measureMemory(need int64) error {
-	m := r.meter
-	m.allocsAt = m.allocated()
-	m.live = max(0, m.walk(r)-m.baseline)
-	if m.live+need > m.limit {
+	if !r.measure(need, Undefined, 0) {
 		return r.stop(ErrMemoryLimit)
 	}
-	m.live += need
+	r.meter.live += need
 	return nil
+}
+
+// measure measures the heap, and v, all of which holds held bytes, with it
+// where the walk does not reach v, and reports whether need more bytes fit
+// under the limit. Where they do not, the JIT lets go of what it keeps of
+// functions that may not run again (jitLimitLook), which the walk counted,
+// and the heap is measured anew.
+func (r *Runtime) measure(need int64, v Value, held int64) bool {
+	m := r.meter
+	for looked := !jitBuilt; ; looked = true {
+		m.allocsAt = m.allocated()
+		m.live = max(0, m.walk(r)-m.baseline)
+		if held != 0 && !m.reached(v) {
+			m.live += held
+		}
+		if m.live+need <= m.limit {
+			return true
+		}
+		if looked || !r.jitLimitLook() {
+			return false
+		}
+	}
 }
 
 // What is charged.
@@ -286,12 +305,7 @@ func (r *Runtime) chargeValue(v Value, n, held int64) error {
 		m.live += n
 		return nil
 	}
-	m.allocsAt = m.allocated()
-	m.live = max(0, m.walk(r)-m.baseline)
-	if !m.reached(v) {
-		m.live += held
-	}
-	if m.live > m.limit {
+	if !r.measure(0, v, held) {
 		return r.stop(ErrMemoryLimit)
 	}
 	return nil

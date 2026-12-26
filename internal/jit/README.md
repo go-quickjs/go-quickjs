@@ -701,7 +701,41 @@ function's code, and one that ran inlined in its callers' code, which learns
 of its sites too, has none of its own. It is kept by the function's key, for
 all its templates, of which a host's program makes one each time it is run:
 it is forgotten once none of them runs or is inlined. The rule is the
-interpreter's: a function that ran between two looks keeps its caches.
+interpreter's: a function that ran between two looks keeps its caches. But
+where the interpreter looks at each of the collector's cycles, the JIT's looks
+are a minute or more apart (`idleAge`): a program that does one kind of work
+after another comes back to a function after many cycles, its code flushed,
+and what the function learned decides what it is compiled for. Were that let go
+of meanwhile, each round's code would be left, and compiled again, for the
+layouts of the round before (`TestJITIdleLookWaits`,
+`TestJITIdleRoundsKeepLearned`).
+
+The minute is this engine's own. V8 lets go of a function's bytecode, and of
+its feedback with it, once the function has not run for 180 seconds, added up
+at the major collections (`bytecode_old_time`); its feedback holds layouts
+weakly, so that what stays so long is small. Here a site's cache holds the
+layouts it met, and through them what their prototypes' methods captured: a
+function that no longer runs holds the requests it served last for one to two
+minutes. It is time and not a number of cycles, which come ten in a second
+where a program allocates much and none in a minute where it allocates
+little. The clock is each runtime's own (`jitIdleClock`), read once a cycle
+as a turn ends, and a look walks that runtime's templates alone.
+
+Where memory is short what is held is not kept so long. A runtime whose own
+limit (`Config.MemoryLimit`) is about to stop its script first empties the
+caches of every function that has no code and is not running, whatever the
+last look's age, and measures again (`jitLimitLook`): the measure counts what
+the caches hold, and a script that fits without it is not to fail for it
+(`TestJITIdleLimitLetsGo`, `TestJITIdleLimitKeepsRunning`,
+`TestJITIdleLimitWaitingLevels`). Where more than a quarter of that limit is
+used, or half of the process's (`GOMEMLIMIT`, `debug.SetMemoryLimit`), looks
+come at each cycle, as the interpreter's do (`jitMemoryShort`,
+`TestJITIdleShortMemoryLooks`): the less of its limit a runtime has left, the
+sooner its heap is measured again, and what idle functions hold is neither to
+bring that on nor to be walked each time. The JIT's own budget needs no look: what it counts of a
+function without code `makeRoom` may take whole.
+`QJS_JIT_STRESS=looks=N` empties, at a poll every N counts, what the measure
+at the limit would.
 
 A function's count toward its compile is of all its runs, those before its
 caches were emptied too; its feedback is of the runs since (`idleRefeed`).

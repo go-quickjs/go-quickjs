@@ -655,6 +655,10 @@ func (r *Runtime) jitBreakPolled() {
 		}
 		b.visit(r, jitBreakPoll)
 	}
+	if n := r.jitStress.looks; n != 0 {
+		r.interruptCounter = min(r.interruptCounter, int(n))
+		r.jitLimitLook()
+	}
 }
 
 func (r *Runtime) jitBreakMarked() {

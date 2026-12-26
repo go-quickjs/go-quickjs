@@ -3,22 +3,37 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"testing"
+	"time"
 	"weak"
 )
 
 // idleClocks has r's JIT see the collections and its flush find, each time
-// each is called, an age gone by since its last look.
+// each is called, an age gone by since its last look, and so the looks at
+// the idle functions (idleAge).
 func idleClocks(t *testing.T, r *Runtime) (each func()) {
+	pass := testClocks(t, r)
+	return func() { pass(idleAge) }
+}
+
+// testClocks has r's clocks go by only as pass says. A look that r took by the
+// time before them, as one without its JIT's state yet does, puts none off.
+func testClocks(t *testing.T, r *Runtime) (pass func(time.Duration)) {
+	t.Helper()
 	tick := uint64(1)
 	jitRunClocksForTest(t, r)
 	r.jitTest.flushNow = func() uint64 { return tick }
 	r.jitTest.epochNow = func() uint64 { return tick }
-	return func() { tick += jitFlushAge }
+	if m := r.weakMaps; m != nil {
+		m.idle.next = 0
+	}
+	return func(d time.Duration) { tick += uint64(d / jitEpochTime) }
 }
 
 // TestJITIdleFunctionsLetGo is TestIdleFunctionsLetGo with the JIT, whose
@@ -57,6 +72,245 @@ func TestJITIdleBusyFunctionsKeep(t *testing.T) {
 				t.Error("no code was compiled and flushed")
 			}
 		})
+	}
+}
+
+// A function that ran since the last look keeps its caches for idleAge,
+// however many of the collector's cycles and turns end meanwhile, and loses
+// them at the second look after its run.
+func TestJITIdleLookWaits(t *testing.T) {
+	// Serial: collections, forced, between its turns.
+	r := newTestRuntime(t, Config{JIT: true})
+	defer r.Close()
+	jitDefaultsForTest(r)
+	pass := testClocks(t, r)
+	run := func(src string) {
+		t.Helper()
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// n turns, a cycle before each, in d.
+	turns := func(n int, d time.Duration) {
+		t.Helper()
+		for range n {
+			pass(d / time.Duration(n))
+			collectCycle()
+			run("0")
+		}
+	}
+	run(`var o = {a: 1, b: 2};
+		function f(o) { return o.a + o.b }`)
+	turns(1, idleAge)
+	run("f(o); f(o)")
+	want := siteEntries(r, "f")
+	if want == 0 {
+		t.Fatal("f's sites hold nothing")
+	}
+	var gone time.Duration
+	for _, c := range []struct {
+		after time.Duration
+		want  int
+	}{
+		{0, want},
+		{idleAge - time.Second, want},
+		// The first look after its run finds that it ran.
+		{idleAge, want},
+		{2*idleAge - time.Second, want},
+		{2 * idleAge, 0},
+	} {
+		turns(5, c.after-gone)
+		gone = c.after
+		if got := siteEntries(r, "f"); got != c.want {
+			t.Errorf("%v after a look and f's run its sites hold %d entries, want %d", c.after, got, c.want)
+		}
+	}
+}
+
+// A program that does one kind of work after another comes back to a function
+// after many of the collector's cycles, its code flushed: compiled again, the
+// function's code takes the layouts its sites met before, those they meet
+// late in each round too, and is not left for them.
+func TestJITIdleRoundsKeepLearned(t *testing.T) {
+	// Serial: collections, forced, between its rounds.
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+	defer r.Close()
+	// It counts the times the code was left for a layout, which the stress
+	// adds to.
+	r.jitStress = jitStressConfig{}
+	jitDefaultsForTest(r)
+	r.SetJITBackground(false)
+	pass := testClocks(t, r)
+	run := func(src string) {
+		t.Helper()
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`var often = {a: 1, b: 2}, late = {b: 1, c: 1, a: 2};
+		function f(o) { let s = o.a; s += o.b; return s }
+		function round() { let s = 0; for (let i = 0; i < 6000; i++) s += f(i < 5000 ? often : late); return s }`)
+	var left []uint64
+	for range 4 {
+		run("round()")
+		left = append(left, r.jit.shapeDeopts)
+		for range 10 {
+			pass(time.Second)
+			collectCycle()
+			run("0")
+		}
+	}
+	if r.jit.flushed == 0 {
+		t.Fatal("no code was compiled and flushed: the test does not reach it")
+	}
+	if left[0] == 0 {
+		t.Fatal("the first round's code was not left for the late layout: the test does not reach it")
+	}
+	if left[3] != left[0] {
+		t.Errorf("the code was left for a layout %d times in the first round and %d in the three after, want none", left[0], left[3]-left[0])
+	}
+}
+
+// idleKeeping has r's f, called for one object each of n classes whose
+// methods hold size bytes, keep what its sites do of the last.
+func idleKeeping(t *testing.T, r *Runtime, size int) (run func(string) error) {
+	t.Helper()
+	run = func(src string) error {
+		t.Helper()
+		_, err := r.Run(compileForTest(t, src))
+		return err
+	}
+	if err := run(fmt.Sprintf(`
+		function f(o) { return o.m() + o.a }
+		function serve() {
+			const data = new Uint8Array(%d);
+			class C { constructor() { this.a = 1 } m() { return data.length } }
+			return f(new C)
+		}
+		for (let i = 0; i < 4; i++) serve(); 0`, size)); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// A script that fits its runtime's memory limit without what the sites of
+// functions keep that no longer run is not stopped for that, though no look
+// is due: the measure that finds the limit passed has them let go of
+// (jitLimitLook), and so does each after it. What the script itself holds
+// past the limit stops it as ever.
+func TestJITIdleLimitLetsGo(t *testing.T) {
+	// Serial: collections, forced, between its turns.
+	const limit, size = 32 << 20, 6 << 20
+	r := newTestRuntime(t, Config{JIT: true, MemoryLimit: limit})
+	defer r.Close()
+	jitDefaultsForTest(r)
+	testClocks(t, r)
+	run := idleKeeping(t, r, size)
+	if siteEntries(r, "f") == 0 {
+		t.Fatal("f's sites hold nothing: the test does not reach it")
+	}
+	for i := range 3 {
+		// Within one turn, a buffer that fits only without what f keeps, and
+		// f's sites filled again.
+		if err := run(fmt.Sprintf("{ const b = new Uint8Array(%d); b[0] = 1 }", limit-size)); err != nil {
+			t.Fatalf("time %d: %v", i, err)
+		}
+		if n := siteEntries(r, "f"); n != 0 {
+			t.Fatalf("time %d: f's sites hold %d entries", i, n)
+		}
+		if err := run("for (let i = 0; i < 4; i++) serve(); 0"); err != nil {
+			t.Fatalf("time %d: %v", i, err)
+		}
+	}
+	// In one turn, where no look comes between: what was emptied and filled
+	// again is let go of each time. The last call's buffer stays with the
+	// call caches till the turn ends.
+	if err := run(fmt.Sprintf(`
+		function big() { const b = new Uint8Array(%d); b[0] = 1 }
+		for (let i = 0; i < 3; i++) { big(); for (let j = 0; j < 4; j++) serve() }
+		big()`, limit-2*size)); err != nil {
+		t.Fatalf("filled and emptied within a turn: %v", err)
+	}
+	if err := run(fmt.Sprintf("var held = new Uint8Array(%d); new Uint8Array(%d)", limit/2, limit/2)); !errors.Is(err, ErrMemoryLimit) {
+		t.Errorf("two buffers of half the limit gave %v, want ErrMemoryLimit", err)
+	}
+}
+
+// What a running function's sites hold stays where the limit has the others'
+// let go of, and the function goes on with it.
+func TestJITIdleLimitKeepsRunning(t *testing.T) {
+	// Serial: collections, forced, between its turns.
+	const limit = 16 << 20
+	r := newTestRuntime(t, Config{JIT: true, MemoryLimit: limit})
+	defer r.Close()
+	jitDefaultsForTest(r)
+	testClocks(t, r)
+	var inside []int
+	r.global.setOwnRaw(r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.jitLimitLook()
+		inside = append(inside, siteEntries(r, "f"), siteEntries(r, "g"))
+		return Undefined, nil
+	})), propDefault)
+	v, err := r.Run(compileForTest(t, `
+		var o = {a: 1, b: 2};
+		function g(o) { return o.a + o.b }
+		function f(o) { let s = o.a + o.b + g(o); look(); return s + o.a + o.b }
+		f(o)`))
+	if err != nil || v.Number() != 9 {
+		t.Fatalf("f(o) = %v, %v, want 9", v, err)
+	}
+	if want := []int{2, 0}; !slices.Equal(inside, want) {
+		t.Errorf("f, running, and g hold %v entries after the look, want %v", inside, want)
+	}
+}
+
+// Where more than half of the process's memory limit is alive, or of the
+// runtime's own used, a look comes at each of the collector's cycles, however
+// short the last is ago.
+func TestJITIdleShortMemoryLooks(t *testing.T) {
+	// Serial: the process's memory limit.
+	was := debug.SetMemoryLimit(-1)
+	defer debug.SetMemoryLimit(was)
+	for _, c := range []struct {
+		name string
+		own  int64
+		// process is the process's limit in halves of what is alive, 0 for
+		// one far off.
+		process int64
+		short   bool
+	}{
+		{"no limit near", 0, 0, false},
+		{"the process's", 0, 3, true},
+		{"its own, far", 128 << 20, 0, false},
+		{"its own", 7 << 20, 0, true},
+	} {
+		r := newTestRuntime(t, Config{JIT: true, MemoryLimit: c.own})
+		defer r.Close()
+		jitDefaultsForTest(r)
+		pass := testClocks(t, r)
+		run := idleKeeping(t, r, 1<<20)
+		collectCycle()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		limit := int64(8*m.Sys + 1<<30)
+		if c.process != 0 {
+			limit = int64(m.HeapAlloc) * c.process / 2
+		}
+		debug.SetMemoryLimit(limit)
+		for range 6 {
+			pass(time.Second)
+			collectCycle()
+			if err := run("0"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		debug.SetMemoryLimit(was)
+		if got := siteEntries(r, "f"); (got == 0) != c.short {
+			t.Errorf("%s: f's sites hold %d entries six seconds after its last run", c.name, got)
+		}
 	}
 }
 
@@ -407,6 +661,8 @@ func TestJITIdleManyFunctions(t *testing.T) {
 	}
 	look := func() (alive int) {
 		tick += jitFlushAge / 4
+		// An idleAge gone by too.
+		r.weakMapRegistry().idle.next = 0
 		for e := gcEpoch.Load(); gcEpoch.Load() == e; {
 			runtime.GC()
 			runtime.Gosched()
@@ -433,6 +689,161 @@ func TestJITIdleManyFunctions(t *testing.T) {
 	for look() != 0 {
 		if after++; after == 50 {
 			t.Fatalf("%d requests alive %d looks after the last", len(refs), after)
+		}
+	}
+}
+
+// A look in the middle of a turn, as a script is about to pass its memory
+// limit (jitLimitLook), spares the functions that wait in the calls it was
+// made from, whichever tier runs them, and lets go of the others: chains of
+// waiting levels -- plain calls, one inlined in its caller's code, a
+// generator's step, a host function that runs a script -- each of which goes
+// on at sites it had passed before the look. Emptied all the same, as a call
+// a level waits for may change its sites, the sites are only fed again.
+func TestJITIdleLimitWaitingLevels(t *testing.T) {
+	t.Parallel()
+	const src = `
+		var p = {a: 1, b: 2, c: 3}, q = {b: 2, c: 3, a: 1}, looking = false, sum = 0;
+		function idle(o) { return o.a + o.c }
+		function end(o) { let s = o.a; if (looking) script("mid(q)"); s += o.b * 10 + o.a; return s }
+		function mid(o) { let s = o.b; if (looking) look(); s += o.c * 10 + o.b; return s }
+		function* steps(o) { let s = o.c; s += end(o); yield s + o.a * 100 + o.c; yield o.b }
+		function low(o) { let s = o.a; for (const v of steps(o)) s += v + o.b; return s + o.c * 1000 + o.a }
+		function top(o) { let s = o.b + low(o); return s + o.a * 10000 + o.b }
+		function looked() { looking = true; const v = top(p) * 7 + top(q); looking = false; return v }
+		function warm(n) { for (let i = 0; i < n; i++) sum += idle(p) + top(p) + top(q) + mid(q) }`
+	names := []string{"top", "low", "steps", "end", "mid"}
+	for _, m := range []struct {
+		name  string
+		cfg   Config
+		runs  int
+		tiers func(*jitTestConfig)
+		// has reports whether a function's code is of the mode's tier.
+		has func(r *Runtime, cc *closureCode) bool
+	}{
+		{"handlers", Config{JIT: true}.withNative(true), 2, nil, func(_ *Runtime, cc *closureCode) bool { return !cc.jitHasCode() }},
+		{"table", Config{JIT: true}.withNative(false), 2, nil, func(_ *Runtime, cc *closureCode) bool { return !cc.jitHasCode() }},
+		{"baseline", Config{JIT: true}.withNative(true), 1500, func(jc *jitTestConfig) { jc.baselineTier, jc.baselineOnly = true, true },
+			func(_ *Runtime, cc *closureCode) bool { return cc.jitBL != nil || cc.jitBLTyped != nil }},
+		{"optimized", Config{JIT: true}.withNative(true), 3000, nil,
+			func(r *Runtime, cc *closureCode) bool {
+				return cc.jitReg != nil && cc.jitReg.code != nil || r.jit.inlinedTemplates()[cc]
+			}},
+	} {
+		for _, empty := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/emptied=%v", m.name, empty), func(t *testing.T) {
+				t.Parallel()
+				if m.name == "optimized" && !jitSSABackend {
+					t.Skip("no SSA backend on this architecture")
+				}
+				if m.tiers != nil {
+					jitTestSwitch(t, m.tiers)
+				}
+				r := newTestRuntime(t, m.cfg)
+				defer r.Close()
+				jitDefaultsForTest(r)
+				r.SetJITBackground(false)
+				testClocks(t, r)
+				looks, coded, inlined := 0, 0, 0
+				host := func(name string, f func(r *Runtime, args []Value) (Value, error)) {
+					r.global.setOwnRaw(r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(r *Runtime, _ Value, args []Value) (Value, error) {
+						return f(r, args)
+					})), propDefault)
+				}
+				held := func() (n []int) {
+					for _, name := range names {
+						n = append(n, siteEntries(r, name))
+					}
+					return n
+				}
+				host("script", func(r *Runtime, args []Value) (Value, error) {
+					return r.Run(compileForTest(t, args[0].String().Go()))
+				})
+				host("look", func(r *Runtime, _ []Value) (Value, error) {
+					looks++
+					for _, name := range names {
+						cc := globalObject(r, name).fn().closure.closureCode
+						if m.has(r, cc) {
+							coded++
+						}
+						if r.jit.inlinedTemplates()[cc] {
+							inlined++
+						}
+					}
+					was := held()
+					// Code compiled feeds no emptied site again.
+					if slices.Contains(was, 0) && (!empty || looks == 1) {
+						t.Errorf("the levels' sites hold %v entries before the look: the test does not reach it", was)
+					}
+					r.jitLimitLook()
+					if got := held(); !slices.Equal(got, was) {
+						t.Errorf("the waiting levels' sites hold %v entries after the look, %v before", got, was)
+					}
+					idle := globalObject(r, "idle").fn().closure.closureCode
+					if n := siteEntries(r, "idle"); n != 0 && !idle.jitHasCode() && !r.jit.inlinedTemplates()[idle] {
+						t.Errorf("the sites of a function that does not run hold %d entries after the look", n)
+					}
+					if empty {
+						for _, name := range names {
+							globalObject(r, name).fn().closure.closureCode.sitesForget()
+						}
+					}
+					return Undefined, nil
+				})
+				run := func(src string) float64 {
+					t.Helper()
+					v, err := r.Run(compileForTest(t, src))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return v.Number()
+				}
+				run(src)
+				want := run("top(p) * 7 + top(q)")
+				run(fmt.Sprintf("warm(%d)", m.runs))
+				for range 3 {
+					if got := run("looked()"); got != want {
+						t.Errorf("with looks under it the chain gave %v, want %v", got, want)
+					}
+				}
+				if got := run("top(p) * 7 + top(q)"); got != want {
+					t.Errorf("after the looks the chain gave %v, want %v", got, want)
+				}
+				if m.name == "optimized" && inlined == 0 {
+					t.Error("no level is inlined in its caller's code: the test does not reach it")
+				}
+				if looks != 6 || coded < looks*3 {
+					t.Errorf("%d looks, %d levels of the mode's tier: want 6 looks, with three levels at least each", looks, coded)
+				}
+			})
+		}
+	}
+}
+
+// QJS_JIT_STRESS's looks=N lets go of the functions without code that do not
+// run at a poll every N counts, in the middle of a turn, the clocks held too.
+func TestJITIdleStressLooks(t *testing.T) {
+	t.Parallel()
+	for _, looks := range []uint16{0, 8} {
+		r := newTestRuntime(t, Config{JIT: true})
+		defer r.Close()
+		jitDefaultsForTest(r)
+		r.jitStress = parseJITStress(fmt.Sprintf("looks=%d", looks))
+		held := -1
+		r.global.setOwnRaw(r.atoms.intern("held"), Obj(r.newNativeFunc("held", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			held = siteEntries(r, "f")
+			return Undefined, nil
+		})), propDefault)
+		if _, err := r.Run(compileForTest(t, fmt.Sprintf(`
+			function f(o) { return o.a }
+			f({a: 1}); f({a: 2});
+			let n = 0;
+			for (let i = 0; i < %d; i++) n += i;
+			held(); n`, 2*interruptCheckInterval))); err != nil {
+			t.Fatal(err)
+		}
+		if (held == 0) != (looks != 0) {
+			t.Errorf("looks=%d: f's site holds %d entries once a loop has polled", looks, held)
 		}
 	}
 }

@@ -35,6 +35,9 @@ type jitCodeFields struct{}
 // jitIdleKeep is nothing without the JIT, whose hooks jitBuilt compiles out.
 type jitIdleKeep struct{}
 
+// jitLimitLook lets go of nothing: a look without the JIT comes at each cycle.
+func (*Runtime) jitLimitLook() bool { return false }
+
 func (*idleKeep) jitNote(*closureCode) {}
 func (*Runtime) jitIdleLook(*idleKeep) {}
 func (*closureCode) jitRanFrameless()  {}

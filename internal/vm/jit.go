@@ -640,6 +640,10 @@ func (c *jitTestConfig) jitStubWorks() { c.stubWork = c.goCallWork != nil || c.b
 //	           go of the code still parked then, so that code is unparked,
 //	           or let go of for an object that died or for going unused,
 //	           at the first use after every host's call
+//	looks=N    let go of what the JIT keeps of the functions that have no
+//	           code and do not run, at a poll every N of the interrupt's
+//	           counts, as a script about to pass its memory limit has it
+//	           (jitLimitLook)
 //	break=N    break the code of levels waiting in native code, at about
 //	           every Nth place script may run above them, as what the code
 //	           depends on breaks it, and check that they leave where their
@@ -672,6 +676,8 @@ type jitStressConfig struct {
 	park bool
 	// takeBack is QJS_JIT_STRESS's takeback.
 	takeBack bool
+	// looks is QJS_JIT_STRESS's looks' N.
+	looks uint16
 }
 
 var jitStressDefault = parseJITStress(os.Getenv("QJS_JIT_STRESS"))
@@ -708,6 +714,8 @@ func parseJITStress(spec string) jitStressConfig {
 			c.park = true
 		case "takeback":
 			c.takeBack = true
+		case "looks":
+			c.looks = uint16(n)
 		}
 	}
 	return c

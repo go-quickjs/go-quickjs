@@ -924,18 +924,28 @@ Paths are relative to this repository; `go-intl:` paths are in
   finished requests without the JIT and up to 6 with it, the same however
   many functions every request calls. A function that no longer runs lets go
   of them once the collector has ended two cycles with a turn's end after
-  each. With the JIT its code goes first, at the second of the flush's looks
-  after its last run, which come as turns end, a second or more apart: two
-  seconds after it at most, where turns go on ending, and its caches at the
-  first turn's end past the next of the collector's cycles. No count bounds
+  each. With the JIT its code goes first, a second or two after its last
+  run, and its caches at the second look after that run, looks coming as
+  turns end, past a cycle of the collector's, a minute or more apart
+  (`idleAge`): one to two minutes after the run, where turns go on ending
+  and the collector runs, at once where the runtime's memory limit would
+  stop its script, and at each cycle where more than a quarter of that
+  limit is used, or half of the process's. No count bounds
   how many are held till then: each function holds the four or five it
   served last. V8's feedback holds its layouts weakly and so keeps none. What
   stays longer:
   - in a runtime that sits still, or whose turn does not end, all that the
     functions which ran last hold, for as long as it does, however often
     the collector runs: nothing looks but as a turn ends. A server idle for
-    an hour keeps them the hour, and lets go as above once turns end again,
-    from its next request on;
+    an hour keeps them the hour, with the JIT those of its last minute or
+    two of requests, and lets go as above once turns end again, from its next
+    request on;
+  - at the runtime's memory limit, what the functions that have code or run
+    hold, which only their own next requests replace. It is counted, so that
+    a script that fits without it is stopped with `ErrMemoryLimit`: one that
+    holds 24 MB of a limit of 32, whose four functions are each given one
+    object of a new class a turn that holds 512 KB, is stopped after three
+    turns (v0.49.3 too);
   - what typed register code's sites hold (`regTyped`);
   - in a host that only calls functions (`Value.Call`) and never runs a
     script or drains the jobs, all of it and what its last call left in the
