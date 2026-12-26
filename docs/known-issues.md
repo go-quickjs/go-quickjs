@@ -2117,3 +2117,26 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Note:** give the subclass a method or a getter of another name, or
   define `length` on the object itself.
 - **Status:** open.
+
+### KI-114 A script's memory measures more with the JIT on
+- **Where:** `internal/vm/memory.go`, `generic`. The walk that measures a
+  runtime's heap for `WithMemoryLimit` means to leave out what the JIT
+  keeps, and stops at its state and at its code's entries. From the code of
+  each closure it still reaches the description of the function's baseline
+  code, and the counts and operand kinds recorded for the JIT; and from the
+  runtime, the objects native code has ready for an object literal
+  (`siteSamples`). Some small functions also have a register code record
+  only with the JIT on.
+- **Effect:** the same script measures more in a runtime with the JIT, so
+  one near its limit may fail with `ErrMemoryLimit` a little sooner than
+  without it. A program of 600 small functions measures 222,049 bytes more
+  after each has run once, and 422,449 more once all are compiled, some 370
+  and 700 bytes a function; before anything runs the difference is 49 bytes.
+  Native code itself is not counted. v0.48.0 to v0.49.3 leave out the same
+  and no more, by their source; they were not measured, nor was the version
+  it began with sought.
+- **Expected:** the same measure with the JIT on and off.
+- **Note:** give a runtime with the JIT some room in its limit: a kilobyte
+  for each function the script runs, by the figures above, and more for
+  large ones, whose records grow with their code.
+- **Status:** open.

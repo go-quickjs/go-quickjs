@@ -54,13 +54,16 @@ runtime with a limit makes a cut a little more slowly:
 - One process heap serves every runtime in it, so a limit is per runtime,
   not per process.
 
-The optional JIT (`WithJIT`) holds memory of its own -- its machine code
-and all that describes it -- which the script's limit never counts, so a
-script fails with `ErrMemoryLimit` the same with the JIT on and off.
-`WithJITMemoryLimit` bounds it: 64 MiB by default, or an eighth of the
-memory limit when one is set; the runtime's WebAssembly code has a budget
-of that size of its own (docs/wasm.md, Memory limits). When it is full, the JIT drops the code that
-has gone longest unused, once it is old; while all of it is in use, a
+The optional JIT (`WithJIT`) holds memory of its own, its machine code
+above all, which the script's limit does not count. It does count some of
+what the runtime keeps beside each function it runs with the JIT on: 370 to
+700 bytes a function in a program of 600 small ones. So a script near its
+limit may fail with `ErrMemoryLimit` a little sooner with the JIT on; for
+one that runs WebAssembly see docs/wasm.md, Memory limits.
+`WithJITMemoryLimit` bounds the JIT's memory: 64 MiB by default, or an
+eighth of the memory limit when one is set; the runtime's WebAssembly code
+has a budget of that size of its own. When it is full, the JIT drops the
+code that has gone longest unused, once it is old; while all of it is in use, a
 function newly hot runs in the interpreter. A lower limit makes the JIT
 slower for programs with many hot functions: 600 of them, which hold 4.5 MB,
 took 2 times as long under 2 MB and 2.5 times under 1 MB, against 2.9 times

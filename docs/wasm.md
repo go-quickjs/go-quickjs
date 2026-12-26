@@ -566,8 +566,18 @@ the API, a count walks only the modules of its own goroutine's calls, and
 counts each other module by what it held when a count last walked it.
 
 The JIT's memory -- the modules' native code and what describes it -- is
-never counted by those limits, so a program fails with `ErrMemoryLimit` the
-same with the JIT on and off. `RuntimeConfig.WithJITMemoryLimit(bytes)`
+never counted by those limits. The interpreter's register code is, under
+`quickjs.WithMemoryLimit` alone. So under `RuntimeConfig.WithMemoryLimit`,
+which counts no code, a program meets the limit by the same memories, tables
+and GC objects with the JIT on and off, as nearly as GC objects are counted.
+Under `quickjs.WithMemoryLimit` it may not: a function native code runs from
+its first call is compiled to no register code, and only its record is
+counted, so a script whose modules' register code would pass the limit is
+stopped with `ErrMemoryLimit` in the interpreter and may run to its end with
+the JIT on. A function the interpreter runs in a runtime with the JIT -- one
+the JIT refuses, or whose native code finds no room in the JIT's own limit --
+is compiled to register code, which is counted.
+`RuntimeConfig.WithJITMemoryLimit(bytes)`
 bounds it for the modules of a runtime of `NewRuntimeConfigCompiler`:
 `wasm.DefaultJITMemoryLimit`, 64 MiB, by default, which holds every function
 of a 3,028-function Go program compiled by both tiers (23 MB by the

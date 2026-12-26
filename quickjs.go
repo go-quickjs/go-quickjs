@@ -151,11 +151,13 @@ type config struct {
 // match over a kind of subject. It requires a build with the quickjs_jit tag
 // on linux/amd64, windows/amd64, darwin/arm64 or linux/arm64.
 // Unsupported builds, denied executable memory, and unsupported functions
-// run in the interpreter. Native code is owned by this Runtime;
-// what the JIT holds is bounded by WithJITMemoryLimit, never by
-// WithMemoryLimit, so a script fails with ErrMemoryLimit the same with the
-// JIT on and off. Eligible functions may promote after repeated calls or
-// sustained looping; native execution and speedup are not guaranteed.
+// run in the interpreter. Native code is owned by this Runtime and bounded
+// by WithJITMemoryLimit; WithMemoryLimit does not count it, but counts some
+// of what the Runtime keeps beside each function it runs with the JIT on, so
+// a script near that limit may fail with ErrMemoryLimit a little sooner than
+// with the JIT off (docs/sandboxing.md; for WebAssembly, docs/wasm.md).
+// Eligible functions may promote after repeated calls or sustained looping;
+// native execution and speedup are not guaranteed.
 // Runtimes made with WithDebugger run their code in the interpreter.
 // This is independent of WithoutCodeGeneration.
 //
@@ -249,8 +251,8 @@ func WithJITBackground(on bool) Option {
 // WithJITMemoryLimit bounds the memory the JIT (WithJIT) holds for the
 // Runtime: its machine code and all that describes it, what it has learned
 // of the functions it compiled, the programs it lowered and the contexts
-// its code runs in. It is apart from WithMemoryLimit, which never counts
-// the JIT's memory. Zero or less keeps the default: 64 MiB, or an eighth of
+// its code runs in. It is apart from WithMemoryLimit, which counts no
+// native code. Zero or less keeps the default: 64 MiB, or an eighth of
 // WithMemoryLimit when that is set. It does nothing in a build without the
 // JIT, or a runtime without WithJIT.
 //
