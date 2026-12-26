@@ -15,45 +15,50 @@ import (
 
 // jitParkPoolKind is a function g whose objects native code makes from a
 // pool of g's state, and bad, an expression true where a, one of them, is
-// not what g makes: g(3) in each.
+// not what g makes: g(3) in each. made says that g without a loop has no
+// code of its own: its native callers make it, every call of it inlined.
 type jitParkPoolKind struct {
 	name, g, bad string
+	made         bool
 }
 
 // jitParkPoolKinds are g's of every kind of pool: new Array's arrays, of a
 // length and of none; object, array and constant-array literals; RegExp
 // and closure literals and the cells a closure captures; a construction's
-// objects, Object.create's, a rest parameter's arrays, arguments objects,
-// generators and the results of their next.
+// objects, Object.create's, a rest parameter's arrays, unmapped arguments
+// objects (g's default parameter has its own so), generators and the
+// results of their next. A mapped arguments object, which aliases its
+// function's parameters, is no pool's: a function whose mapped object gets
+// out, as g's would, has no code (the lowering's "arguments object").
 var jitParkPoolKinds = []jitParkPoolKind{
 	{"new Array(n)", `function g(n) { var a = new Array(n); a[0] = 1; return a }`,
-		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 3 || a[0] !== 1 || 1 in a`},
+		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 3 || a[0] !== 1 || 1 in a`, false},
 	{"new Array()", `function g(n) { var a = new Array(); a.push(1); a.push(n); a.pop(); return a }`,
-		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 1 || a[0] !== 1`},
+		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 1 || a[0] !== 1`, false},
 	{"object literal", `function g(n) { return {x: n, y: 2} }`,
-		`Object.getPrototypeOf(a) !== Object.prototype || a.x !== 3 || a.y !== 2 || Object.keys(a).join() !== "x,y"`},
+		`Object.getPrototypeOf(a) !== Object.prototype || a.x !== 3 || a.y !== 2 || Object.keys(a).join() !== "x,y"`, true},
 	{"array literal", `function g(n) { return [n, 2] }`,
-		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 2 || a[0] !== 3 || a[1] !== 2`},
+		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 2 || a[0] !== 3 || a[1] !== 2`, true},
 	{"constant array literal", `function g(n) { return [1, 2, 3] }`,
-		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 3 || a[0] !== 1 || a[2] !== 3`},
+		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 3 || a[0] !== 1 || a[2] !== 3`, true},
 	{"regexp literal", `function g(n) { return /ab+c/g }`,
-		`Object.getPrototypeOf(a) !== RegExp.prototype || a.source !== "ab+c" || a.flags !== "g" || a.lastIndex !== 0`},
+		`Object.getPrototypeOf(a) !== RegExp.prototype || a.source !== "ab+c" || a.flags !== "g" || a.lastIndex !== 0`, true},
 	{"closure", `function g(n) { return function q() { return n } }`,
-		`typeof a !== "function" || Object.getPrototypeOf(a) !== Function.prototype || a() !== 3`},
+		`typeof a !== "function" || Object.getPrototypeOf(a) !== Function.prototype || a() !== 3`, false},
 	{"cells", `function g(n) { var c = n; var get = () => c; c++; return get }`,
-		`typeof a !== "function" || a() !== 4`},
+		`typeof a !== "function" || a() !== 4`, false},
 	{"construction", `function P(n) { this.v = n } function g(n) { return new P(n) }`,
-		`Object.getPrototypeOf(a) !== P.prototype || a.v !== 3 || Object.keys(a).join() !== "v"`},
+		`Object.getPrototypeOf(a) !== P.prototype || a.v !== 3 || Object.keys(a).join() !== "v"`, false},
 	{"Object.create", `var PR = {z: 1}; function g(n) { return Object.create(PR) }`,
-		`Object.getPrototypeOf(a) !== PR || a.z !== 1 || Object.keys(a).length !== 0`},
+		`Object.getPrototypeOf(a) !== PR || a.z !== 1 || Object.keys(a).length !== 0`, false},
 	{"rest parameter", `function g(...r) { return r }`,
-		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 1 || a[0] !== 3`},
-	{"arguments", `function g(n) { return arguments }`,
-		`Object.prototype.toString.call(a) !== "[object Arguments]" || a.length !== 1 || a[0] !== 3`},
+		`!Array.isArray(a) || Object.getPrototypeOf(a) !== Array.prototype || a.length !== 1 || a[0] !== 3`, false},
+	{"arguments", `function g(n = 0) { return arguments }`,
+		`Object.prototype.toString.call(a) !== "[object Arguments]" || a.length !== 1 || a[0] !== 3`, false},
 	{"generator", `function* G(n) { yield n } function g(n) { return G(n) }`,
-		`Object.getPrototypeOf(a) !== G.prototype || a.next().value !== 3`},
+		`Object.getPrototypeOf(a) !== G.prototype || a.next().value !== 3`, false},
 	{"generator result", `function* G(n) { yield n } function g(n) { return G(n).next() }`,
-		`Object.getPrototypeOf(a) !== Object.prototype || a.value !== 3 || a.done !== false || Object.keys(a).join() !== "value,done"`},
+		`Object.getPrototypeOf(a) !== Object.prototype || a.value !== 3 || a.done !== false || Object.keys(a).join() !== "value,done"`, false},
 }
 
 // jitParkPoolSource is kind's g with f, which inlines it, and h, which
@@ -95,8 +100,9 @@ type jitParkPoolOrder struct {
 // park f's while g's does; compile again the one parked, or the other,
 // while it is parked, its old code parked still, and put it back after;
 // park both, f put back first; and let go of all that is parked. Those
-// that park or compile g's code are of a g that has code: a g native
-// callers make as a leaf has none, its state f's code reads alone.
+// that park or compile g's code (onG) are of a g that has code: a g its
+// native callers make (jitParkPoolKind's made) has none, its state f's code
+// reads alone.
 var jitParkPoolOrders = []jitParkPoolOrder{
 	{"park g, run", []string{"park g", "run"}},
 	{"park f, run", []string{"park f", "run"}},
@@ -109,6 +115,17 @@ var jitParkPoolOrders = []jitParkPoolOrder{
 	{"park all, run f first", []string{"park all", "run f", "run"}},
 	{"park g, park f, unpark g, run", []string{"park g", "park f", "unpark g", "run"}},
 	{"park f, park g, let go, run", []string{"park f", "park g", "let go", "run"}},
+}
+
+// onG reports whether o parks or compiles g's code, which a g its native
+// callers make has none of.
+func (o jitParkPoolOrder) onG() bool {
+	for _, step := range o.steps {
+		if step == "park g" || step == "compile g" || step == "park all" {
+			return true
+		}
+	}
+	return false
 }
 
 // jitParkPoolsHeld reports a pool parked that code the cache keeps takes,
@@ -144,9 +161,11 @@ func jitParkPoolsHeld(s *jitState) error {
 // pool, makes what the interpreter makes: no pool is parked while code the
 // cache keeps takes it, none is filled while parked (parkedRefills), and
 // no code is put in the cache taking one (poolsTakenParked). g with code
-// of its own and as a leaf; native and with the Go table, the collector
-// idle and marking, compiled on the spot and, natively, in the background
-// (-short: natively, the collector idle). Each case's runtime, clocks and
+// of its own (framed) and without a loop, where a few kinds of g have
+// none, their native callers making them (made), and no order parks or
+// compiles g's; native and with the Go table, the collector idle and
+// marking, compiled on the spot and, natively, in the background (-short:
+// natively, the collector idle). Each case's runtime, clocks and
 // switches are its own, and the cases run in parallel: one after another
 // they were the package's longest serial test, 48 seconds of a native
 // lane's 213 on four CPUs.
@@ -167,6 +186,9 @@ func TestJITParkedPoolsOfInlinedCallees(t *testing.T) {
 		for _, framed := range []bool{false, true} {
 			for _, k := range jitParkPoolKinds {
 				for _, o := range jitParkPoolOrders {
+					if k.made && !framed && o.onG() {
+						continue
+					}
 					name := fmt.Sprintf("native=%v/marking=%v/background=%v/framed=%v/%s/%s", m.native, m.marking, m.bg, framed, k.name, o.name)
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
@@ -233,12 +255,10 @@ func jitParkPoolsCheck(t *testing.T, native, bg, framed bool, k jitParkPoolKind,
 	if e := s.regCache[keys["f"]]; e == nil || e.code == nil {
 		t.Fatal("f not compiled")
 	}
-	if e := s.regCache[keys["g"]]; e == nil || e.code == nil {
-		for _, step := range o.steps {
-			if step == "park g" || step == "compile g" || step == "park all" {
-				t.Skip("g has no code of its own")
-			}
-		}
+	// g has code of its own, but for a kind its native callers make
+	// unframed.
+	if e := s.regCache[keys["g"]]; (e != nil && e.code != nil) != (framed || !k.made) {
+		t.Fatalf("g has code of its own: %v, want %v", e != nil && e.code != nil, framed || !k.made)
 	}
 	parked := map[string]*jitRegEntry{}
 	var held error
