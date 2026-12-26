@@ -482,6 +482,17 @@ jobs:
           done
           exit $failed
 
+      # For a few runs, until it has said: the lanes keep 3.5 of a Windows
+      # runner's 4 CPUs busy and 3.8 of a Linux one's. Whose the rest is, by
+      # the seconds of CPU each program has had since the machine began.
+      - name: Show which programs took the CPU
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $up = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalSeconds
+          "{0:n0} seconds since the machine began, {1} CPUs" -f $up, [Environment]::ProcessorCount
+          Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 Name, Id, @{n = "CPU seconds"; e = { [math]::Round($_.CPU) } } | Format-Table | Out-String
+
       # Both emitters' code, for every target, against golang.org/x/arch's
       # disassemblers: a module of its own, so go-quickjs never depends on it.
       - name: Check encodings
