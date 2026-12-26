@@ -1440,7 +1440,9 @@ each operand's position):
 - `valueOf` (`jitCmpValueOf`): a chain's cell says the object finds no
   `Symbol.toPrimitive`, and a site's cache where it finds `valueOf`;
 - `Symbol.toPrimitive` (`jitCmpToPrimitive`): called with the operator's
-  hint, its one argument;
+  hint, its one argument. Not under `WithNodeQuirks`, where `f.arguments`
+  reads the hint, which nothing would tell of a method the routine calls: Go
+  calls it, and keeps the hint;
 - `toString` (`jitCmpToString`): no `Symbol.toPrimitive`, and `valueOf` the
   realm's `Object.prototype.valueOf`, which answers the object;
 - a Date whose two methods are the realm's own, under the number hint

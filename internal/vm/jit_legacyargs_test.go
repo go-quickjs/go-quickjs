@@ -2,7 +2,10 @@
 
 package vm
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestJITLegacyArgumentsParameterState(t *testing.T) {
 	t.Parallel()
@@ -48,5 +51,34 @@ func TestJITLegacyArgumentsParameterState(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestJITLegacyArgumentsOfConversions is TestLegacyArgumentsOfConversions
+// for compiled operators and comparisons, which convert an operand by
+// valueOf and toString natively still.
+func TestJITLegacyArgumentsOfConversions(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, s := range []struct {
+		name string
+		c    jitStressConfig
+	}{{"default", jitStressConfig{}}, {"threshold", jitStressConfig{threshold: true}}, {"budget", jitStressConfig{threshold: true, budget: 3, deopt: 7}}} {
+		t.Run(s.name, func(t *testing.T) {
+			t.Parallel()
+			for _, c := range legacyHintForms {
+				r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: true})
+				r.jitStress = s.c
+				if got := legacyHintForTest(t, r, c.src, 3000); got != c.want {
+					t.Errorf("%s: %s: %s, want %s", c.name, c.src, got, c.want)
+				}
+				// A form of valueOf or toString alone is the routine's.
+				if _, calls, _ := r.JITCompareCounts(); c.want == "0:undefined" && !strings.Contains(c.src, "hinted") && s.name == "default" && r.jitInOn() && calls == 0 {
+					t.Errorf("%s: %s: the native routine called no method", c.name, c.src)
+				}
+			}
+		})
 	}
 }

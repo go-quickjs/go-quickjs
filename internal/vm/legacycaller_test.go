@@ -1,6 +1,9 @@
 package vm
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // TestCallerMadeWhenAsked pins what a sloppy function's own caller costs in
 // standards mode: nothing until caller itself is asked about or the
@@ -47,5 +50,57 @@ func TestCallerMadeWhenAsked(t *testing.T) {
 	ga, ha := gc.getterSetter(), hc.getterSetter()
 	if ga.getter != ha.getter || ga.setter != ha.setter || ga.getter == nil || ga.setter == nil {
 		t.Errorf("the realm's functions do not share caller's getter and setter")
+	}
+}
+
+// legacyHintForms are operators and comparisons that convert an object by a
+// sloppy function, with what its f.arguments is there under WithNodeQuirks:
+// the hint Symbol.toPrimitive is given, and nothing for valueOf and
+// toString.
+var legacyHintForms = []struct{ name, src, want string }{
+	{"hintAdd", "hinted + 1", "1:default"},
+	{"hintLess", "hinted < 1 ? 1 : 2", "1:number"},
+	{"hintNegate", "-hinted", "1:number"},
+	{"hintEqual", "hinted == 1 ? 1 : 2", "1:default"},
+	{"hintLessValue", "hinted < 1", "1:number"},
+	{"hintLoop", "(() => { for (var i = 0; i < hinted; i++); })()", "1:number"},
+	{"hintSecond", "2 - hinted", "1:number"},
+	{"hintInherited", "heir + 1", "1:default"},
+	{"valueAdd", "valued + 1", "0:undefined"},
+	{"valueLess", "valued < 1 ? 1 : 2", "0:undefined"},
+	{"valueNegate", "-valued", "0:undefined"},
+	{"textAdd", "texted + 1", "0:undefined"},
+	{"textLess", "texted < 1 ? 1 : 2", "0:undefined"},
+	{"textNegate", "-texted", "0:undefined"},
+	{"valueThenHint", "valued - hinted", "1:number"},
+	{"hintThenValue", "hinted - valued", "0:undefined"},
+}
+
+// legacyHintForTest runs the form src of legacyHintForms runs times in r and
+// gives the answers it had, in the order they came, each once: one alone
+// where the form's compiled code answers as the interpreter does.
+func legacyHintForTest(t *testing.T, r *Runtime, src string, runs int) string {
+	t.Helper()
+	v, err := r.Run(compileForTest(t, fmt.Sprintf(`
+		var last, seen = []
+		function method(h) { last = method.arguments.length + ':' + method.arguments[0]; return 1 }
+		var hinted = { [Symbol.toPrimitive]: method }, heir = Object.create(hinted), valued = { valueOf: method }, texted = { toString: method }
+		function form() { return %s }
+		for (var i = 0; i < %d; i++) { last = ''; form(); if (seen.indexOf(last) < 0) seen.push(last) }
+		seen.join()`, src, runs)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.String().Go()
+}
+
+// TestLegacyArgumentsOfConversions holds f.arguments of a function an
+// operator converts its operand by to legacyHintForms.
+func TestLegacyArgumentsOfConversions(t *testing.T) {
+	t.Parallel()
+	for _, c := range legacyHintForms {
+		if got := legacyHintForTest(t, newTestRuntime(t, Config{NodeQuirks: true}), c.src, 3); got != c.want {
+			t.Errorf("%s: %s: %s, want %s", c.name, c.src, got, c.want)
+		}
 	}
 }

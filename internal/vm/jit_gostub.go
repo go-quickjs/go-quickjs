@@ -1342,6 +1342,15 @@ func (r *Runtime) jitCmpLearnOperand(c *jitCmpCache, p *jitCmpOperand, op byteco
 			}
 			return
 		}
+		if r.nodeQuirks {
+			// f.arguments of the method is told by its caller's
+			// instruction, an operator, which gives valueOf and toString
+			// nothing and says nothing of this one's hint: Go calls it, and
+			// keeps the hint. The entry that found it goes: the other ways
+			// take it to say there is none.
+			p.sym, p.way = propCache{}, jitCmpValueOf
+			return
+		}
 	default:
 		return
 	}
