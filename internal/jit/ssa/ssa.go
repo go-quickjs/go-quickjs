@@ -906,14 +906,16 @@ const ToInt32Exact = 1
 // never one and an OpObjectOf that exits.
 const ObjectOfTry = 1
 
-// LengthOfObject and LengthOfFunction, bits of an OpLength's Index, say what
-// its site has met beside arrays and strings (ArgumentsSite): ordinary
-// objects, whose length is their property in the shapes of its cases, which
-// are arguments objects' without it; and functions, whose length they answer
-// themselves or have as the first property of their table.
+// LengthOfObject, LengthOfFunction and LengthOfArguments, bits of an
+// OpLength's Index, say what its site has met beside arrays and strings
+// (ArgumentsSite): ordinary objects, whose length is their property in the
+// shapes of its cases; functions, whose length they answer themselves or
+// have as the first property of their table; and arguments objects, whose
+// length is their property in the shapes of its cases too.
 const (
 	LengthOfObject = 1 << iota
 	LengthOfFunction
+	LengthOfArguments
 )
 
 // ArrayOfArguments, an OpArrayOf's Index, has it take an unmapped arguments

@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"slices"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -489,7 +490,7 @@ func (r *Runtime) jitRegApplyMet(f *frame, c *regCode, rpc int, o *Object) {
 // receivers' kinds: an element read whose receiver has been an unmapped
 // arguments object's, by an index it has an element at
 // (jitRegArgsElemSeen), and a length read whose receiver has been an
-// arguments object of the realm's layout (jitRegArgsLengthSeen), are
+// arguments object of the realm's layout (jitRegLengthSeen), are
 // marked jitArgsRead in their function's typedReads, which no other read's
 // PC is, so that TypedRead and TypedBigRead take it for none, and what
 // keeps and carries typedReads keeps and carries it too. Native code reads
@@ -542,13 +543,21 @@ func jitRegArgsElemSeen(l *jitEntry, rpc int, o, k Value) bool {
 	return true
 }
 
-// jitRegArgsLengthSeen learns, at a deoptimization of register code at
-// register pc rpc of c, whose frame's window at wb holds the state at the
-// instruction's start, a get_length whose receiver was an arguments object
-// of a shape the realm's arguments objects have (jitArgumentsLengths) --
-// as one of an arguments object's (jitArgsRead), not generic -- where it
-// is not marked so already. It reports whether it learned it.
-func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
+// jitRegLengthSeen learns, at a deoptimization of e's code at register pc
+// rpc of c, e's register code or a callee's inlined in it, whose frame's
+// window at wb holds the state at the instruction's start, what the
+// receiver of a get_length was, where native code reads its length, and
+// reports whether the next compile reads what this one did not; the site is
+// generic otherwise. Each kind of receiver is learned by itself, whatever
+// else the site has met or its function's state has forgotten: an arguments
+// object of the realm's layouts by its mark (jitArgsRead), a function by
+// its (jitFuncLength), and a plain object whose own length is a number by
+// its shape alone, a case of the site's (jitPolySite), up to four. No mark
+// says that a site has cases: they go with its function's code
+// (regForgotten), the marks stay, and a mark left without them would have
+// the next compile made for what the site never met, and the plain object
+// it fails at taken for one it knows.
+func (r *Runtime) jitRegLengthSeen(l *jitEntry, c *regCode, e *jitRegEntry, wb, rpc int) bool {
 	if rpc < 0 || rpc >= len(c.rc.Code) {
 		return false
 	}
@@ -560,39 +569,33 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 	if !o.IsObject() {
 		return false
 	}
-	pc := int32(rpc) | jitArgsRead
 	obj := o.Object()
-	if obj.class == ClassFunction {
-		fn := int32(rpc) | jitFuncLength
-		if !jitFuncLengthReadable(obj) || jitHintHas(l.typedReads, fn, &l.hintSteps) {
-			return false
-		}
-		jitHintInsert(&l.typedReads, fn, &l.hintSteps)
-		return true
-	}
-	if obj.class == ClassArguments {
-		if jitHintHas(l.typedReads, pc, &l.hintSteps) {
-			return false
-		}
-		shape := obj.shape
-		known := false
-		for _, t := range r.argsLayouts {
-			known = known || t != nil && t == shape && jitArgsLengthAt(shape) >= 0
-		}
-		if !known {
+	switch obj.class {
+	case ClassFunction:
+		pc := int32(rpc) | jitFuncLength
+		if !jitFuncLengthReadable(obj) || jitHintHas(l.typedReads, pc, &l.hintSteps) {
 			return false
 		}
 		jitHintInsert(&l.typedReads, pc, &l.hintSteps)
 		return true
-	}
-	if obj.class == ClassObject {
-		// If already marked for ClassArguments (no poly site at rpc), fall back
-		// to generic rather than mixing arguments and ClassObject shapes.
-		hasArg := jitHintHas(l.typedReads, pc, &l.hintSteps)
-		existing := jitPolyAt(l.poly, rpc)
-		if hasArg && (existing == nil || len(existing.cases) == 0) {
+	case ClassArguments:
+		if !slices.Contains(r.argsLayouts[:], obj.shape) || jitArgsLengthAt(obj.shape) < 0 {
 			return false
 		}
+		pc := int32(rpc) | jitArgsRead
+		if jitHintHas(l.typedReads, pc, &l.hintSteps) {
+			// Marked already, for the realm's other layout where the realm
+			// had made no object of this one yet: code not compiled for it
+			// is compiled again, for both. What the whole code keeps
+			// answers for the site: this code was compiled after the mark
+			// (jitRegDeoptLearn's siteStale), so that its site has every
+			// layout the realm had then, and of one made since no site of
+			// the code keeps the shape, which no object had.
+			return e.keep != nil && !slices.Contains(e.keep.shapes, obj.shape)
+		}
+		jitHintInsert(&l.typedReads, pc, &l.hintSteps)
+		return true
+	case ClassObject:
 		sh := obj.cacheShape()
 		if sh == nil {
 			return false
@@ -609,14 +612,12 @@ func (r *Runtime) jitRegArgsLengthSeen(l *jitEntry, c *regCode, wb, rpc int) boo
 				return false
 			}
 		}
-		if len(p.cases) >= 4 {
+		if len(p.cases) >= len(ssa.ArgumentsSite{}.Objects) {
 			return false
 		}
 		remember(sh)
+		p.length = true
 		p.cases = append(p.cases, propCache{shape: sh, idx: idx})
-		if !hasArg {
-			jitHintInsert(&l.typedReads, pc, &l.hintSteps)
-		}
 		return true
 	}
 	return false
@@ -669,38 +670,42 @@ func (f *jitRegFeedback) ArgumentsRead(pc int) (ssa.ArgumentsSite, bool) {
 }
 
 // argumentsAt is ArgumentsRead's answer of the register code: whether the
-// element read or write or the get_length at register pc rpc is marked as
-// an arguments object's (jitArgsRead), and, a length's, the shapes of the
-// realm's arguments objects, unmapped and mapped, that have it where the
-// first has (jitArgsLengthAt), kept with the code.
+// element read or write at register pc rpc is marked as an arguments
+// object's (jitArgsRead); or what the get_length there has met beside
+// arrays and strings (jitRegLengthSeen): the shapes of the realm's
+// arguments objects, unmapped and mapped, that have it as their first
+// property (jitArgsLengthAt), where it is marked so, those of the plain
+// objects of its cases, and whether it is marked as a function's. The
+// shapes are kept with the code.
 func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 	l := f.fb.e
 	if l == nil {
 		return ssa.ArgumentsSite{}, false
 	}
 	length := f.rc.Code[rpc].Op() == bytecode.RGetLength
-	var site ssa.ArgumentsSite
-	site.Function = length && jitHintHas(l.typedReads, int32(rpc)|jitFuncLength, &l.hintSteps)
-	if !jitHintHas(l.typedReads, int32(rpc)|jitArgsRead, &l.hintSteps) {
-		return site, site.Function
-	}
+	args := jitHintHas(l.typedReads, int32(rpc)|jitArgsRead, &l.hintSteps)
 	if !length {
-		return ssa.ArgumentsSite{}, true
+		return ssa.ArgumentsSite{}, args
 	}
+	var site ssa.ArgumentsSite
+	site.Function = jitHintHas(l.typedReads, int32(rpc)|jitFuncLength, &l.hintSteps)
+	met := site.Function
 	k := f.fb.keep()
-	if p := jitPolyAt(l.poly, rpc); p != nil && len(p.cases) != 0 {
+	if p := jitPolyAt(l.poly, rpc); p != nil {
 		for i, cs := range p.cases {
-			if i >= len(site.Shapes) || cs.shape == nil {
+			if i >= len(site.Objects) || cs.shape == nil {
 				break
 			}
 			k.shapes = append(k.shapes, cs.shape)
-			site.Shapes[i] = uintptr(unsafe.Pointer(cs.shape))
+			site.Objects[i] = uintptr(unsafe.Pointer(cs.shape))
 			site.Indices[i] = cs.idx
+			met = true
 		}
-		site.Object = true
-		return site, site.Function || site.Shapes != [4]uintptr{}
 	}
 	for i, t := range f.fb.r.argsLayouts {
+		if !args {
+			break
+		}
 		if t == nil || jitArgsLengthAt(t) < 0 {
 			continue
 		}
@@ -709,6 +714,7 @@ func (f *jitRegFeedback) argumentsAt(rpc int) (ssa.ArgumentsSite, bool) {
 		// changed in place.
 		k.shapes = append(k.shapes, t)
 		site.Shapes[i] = uintptr(unsafe.Pointer(t))
+		met = true
 	}
-	return site, site.Function || site.Shapes != [4]uintptr{}
+	return site, met
 }

@@ -1806,20 +1806,23 @@ type ElementFeedback interface {
 // (ir.ArrayLength), as V8's keyed loads and stores and its loads of length
 // follow what their feedback met: native code reads such an element by
 // its cell, as an Array's (ArrayOfArguments), and stores over one that is
-// there, and reads such a length, an own data property, at Index of the
-// shapes Shapes names -- the realm's arguments objects', unmapped and
-// mapped, 0 where it has none -- leaving to Go for any other.
+// there, and reads a length of what ArgumentsSite names, leaving to Go for
+// any other.
 type ArgumentsFeedback interface {
 	ArgumentsRead(pc int) (ArgumentsSite, bool)
 }
 
-// ArgumentsSite is an ArgumentsFeedback's answer for a length's read: the
-// shapes of arguments objects whose own length is their property at Index.
+// ArgumentsSite is an ArgumentsFeedback's answer for a length's read: what
+// it has met beside arrays and strings, each kind by itself.
 type ArgumentsSite struct {
-	Shapes  [4]uintptr
+	// Shapes are those of the realm's arguments objects, unmapped and
+	// mapped, whose own length, a data property, is their first, 0 where
+	// the site has met no arguments object or the realm has none so.
+	Shapes [2]uintptr
+	// Objects are the shapes of the plain objects the site has met whose
+	// own length is a data property, at Indices, 0 past them.
+	Objects [4]uintptr
 	Indices [4]int32
-	Index   int32
-	Object  bool
 	// Function says the site has met functions, whose length native code
 	// reads too (LengthOfFunction).
 	Function bool
@@ -13194,17 +13197,17 @@ func (b *builder) instruction(blk *Block, pc int) {
 			// An arguments object's or plain object's own length property in
 			// the shapes the site met (ArgumentsFeedback): each had been a
 			// call of Go.
-			for i, s := range site.Shapes {
+			for i, s := range site.Objects {
 				if s != 0 {
-					idx := site.Index
-					if site.Object {
-						idx = site.Indices[i]
-					}
-					b.f.cache(n).Cases = append(b.f.cache(n).Cases, PropertyCase{Shape: s, Index: idx})
+					b.f.cache(n).Cases = append(b.f.cache(n).Cases, PropertyCase{Shape: s, Index: site.Indices[i]})
+					n.Index |= LengthOfObject
 				}
 			}
-			if site.Object {
-				n.Index = LengthOfObject
+			for _, s := range site.Shapes {
+				if s != 0 {
+					b.f.cache(n).Cases = append(b.f.cache(n).Cases, PropertyCase{Shape: s})
+					n.Index |= LengthOfArguments
+				}
 			}
 			if site.Function {
 				n.Index |= LengthOfFunction

@@ -11,9 +11,10 @@ import (
 // ArgumentsRead's answers in a snapshot, asked by register pc on the
 // runtime's goroutine (gatherArguments) and put at the program's PCs
 // lowered of each (bindArguments): a length's answer names the realm's
-// arguments objects' shapes, which the code keeps, and is asked of the
-// register code, at the reads and writes its function marked
-// (jitArgsRead).
+// arguments objects' shapes and the plain objects' it met, which the code
+// keeps, and is asked of the register code, at the reads and writes its
+// function marked (jitArgsRead, jitFuncLength) and the lengths it has cases
+// of (jitRegLengthSeen).
 
 // jitArgumentsData is a snapshot's ArgumentsRead answers, by register pc.
 type jitArgumentsData struct {
@@ -28,14 +29,23 @@ func init() {
 }
 
 // gatherArguments asks fb ArgumentsRead's answer at each register pc its
-// function marked as an arguments object's read, for s, as the asking at
-// its PCs does: the effects taken back, kept with the answer.
+// function marked as an arguments object's access or a function's length,
+// and at each length read it has a plain object's case of, for s, as the
+// asking at its PCs does: the effects taken back, kept with the answer.
 func gatherArguments(s *jitSnapshot, fb *jitRegFeedback) {
 	d := &s.d.args
 	*d = jitArgumentsData{}
 	l := fb.fb.e
 	if l == nil {
 		return
+	}
+	ask := func(rpc int) {
+		before := s.begin(fb.fb)
+		r0, r1 := fb.argumentsAt(rpc)
+		eff := s.end(fb.fb, before)
+		if r1 || eff != 0 {
+			d.asked = append(d.asked, jitPropAsked[jitSnapAnsArgumentsRead]{rpc: int32(rpc), eff: eff, ok: r1, v: jitSnapAnsArgumentsRead{r0: r0, r1: r1}})
+		}
 	}
 	for _, x := range l.typedReads {
 		rpc := int(x &^ (jitArgsRead | jitFuncLength))
@@ -45,11 +55,14 @@ func gatherArguments(s *jitSnapshot, fb *jitRegFeedback) {
 			// once.
 			continue
 		}
-		before := s.begin(fb.fb)
-		r0, r1 := fb.argumentsAt(rpc)
-		eff := s.end(fb.fb, before)
-		if r1 || eff != 0 {
-			d.asked = append(d.asked, jitPropAsked[jitSnapAnsArgumentsRead]{rpc: int32(rpc), eff: eff, ok: r1, v: jitSnapAnsArgumentsRead{r0: r0, r1: r1}})
+		ask(rpc)
+	}
+	for i := range l.poly {
+		p := &l.poly[i]
+		if rpc := int(p.pc); len(p.cases) != 0 && rpc < len(fb.rc.Code) && fb.rc.Code[rpc].Op() == bytecode.RGetLength &&
+			!jitHintHas(l.typedReads, int32(rpc)|jitArgsRead, &l.hintSteps) && !jitHintHas(l.typedReads, int32(rpc)|jitFuncLength, &l.hintSteps) {
+			// Not asked at a mark of its, above.
+			ask(rpc)
 		}
 	}
 }

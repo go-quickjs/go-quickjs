@@ -1868,8 +1868,11 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	if r.jit.siteStale {
 		// Code compiled no later than the site's last deoptimization
 		// (jitRegSiteDeopted): what it met, that taught already. A
-		// property site's is a shape's deoptimization all the same.
+		// property site's is a shape's deoptimization all the same. A
+		// length's cases may have been let go of since (deoptsKept):
+		// learned again here, not at another deoptimization.
 		r.jit.siteStale = false
+		r.jitRegLengthSeen(r.jitRegLearnedFor(f, e), c, e, wb, rpc)
 		_, ok := r.jitRegPropOp(f, c, wb, rpc)
 		if !ok {
 			_, ok = r.jitRegInstanceOp(f, c, wb, rpc)
@@ -1906,9 +1909,9 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 		r.regFilled(f.cl, learns)
 		return
 	}
-	if r.jitRegArgsLengthSeen(l, c, wb, rpc) {
-		// An arguments object's length, read natively from here, not
-		// generic (jitArgsRead).
+	if r.jitRegLengthSeen(l, c, e, wb, rpc) {
+		// An arguments object's length, a plain object's or a function's,
+		// read natively from here, not generic.
 		return
 	}
 	if generic {
@@ -2012,7 +2015,7 @@ func (r *Runtime) jitRegSiteDeopted(f *frame, c *regCode, e *jitRegEntry, wb, rp
 			l.siteDeopts = append(l.siteDeopts, jitSiteDeopt{at: at})
 			d = &l.siteDeopts[len(l.siteDeopts)-1]
 		}
-		stale = d.n != 0 && e.serial <= d.mark
+		stale = (d.n != 0 || d.mark != 0) && e.serial <= d.mark
 	}
 	r.jit.siteStale = stale
 	if kind == jitSiteGuard && !stale {

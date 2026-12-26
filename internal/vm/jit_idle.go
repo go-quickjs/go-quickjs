@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -641,12 +642,36 @@ func (s *jitState) regPoolsLetGo() {
 // A site's count of deoptimizations (siteDeopts) and its mark as one at the
 // top of its ladder (topSites) are kept together: with the count alone, the
 // site was compiled again for the shape it met next, and failed past its
-// bound in the code made so.
+// bound in the code made so. A length's site has its count begun again as
+// its cases go (deoptsKept).
 func regForgotten(o *jitLearned) *jitLearned {
 	return &jitLearned{reg: o.reg, regLink: o.regLink,
-		failed: o.failed, failedEntries: o.failedEntries, siteDeopts: o.siteDeopts, bigints: o.bigints, bigwide: o.bigwide, resumed: o.resumed,
+		failed: o.failed, failedEntries: o.failedEntries, siteDeopts: o.deoptsKept(), bigints: o.bigints, bigwide: o.bigwide, resumed: o.resumed,
 		typedReads: o.typedReads, stringReads: o.stringReads, keyedReads: o.keyedReads, keyedWrites: o.keyedWrites,
 		regHints: o.regHints, poly: o.topSites()}
+}
+
+// deoptsKept are o's counts of deoptimizations, those of the lengths' sites
+// whose cases go (jitPolySite's length) begun again, but one at its bound.
+// A property's cases are its cache's too, which stays; a length has no
+// cache, and learns a plain object again by failing at it: counted on, a
+// site met by one shape alone reached its bound once its function's code
+// had been let go of jitSiteDeopts times, generic from then on. The mark of
+// the count's last growth stays: other functions' code with this one
+// inlined, compiled before the site learned a kind whose own mark is kept,
+// may yet fail there (jitRegDeoptLearn's siteStale).
+func (o *jitLearned) deoptsKept() []jitSiteDeopt {
+	kept, copied := o.siteDeopts, false
+	for i, d := range o.siteDeopts {
+		if p := jitPolyAt(o.poly, int(d.at)); p == nil || !p.length || d.n >= jitSiteDeopts {
+			continue
+		}
+		if !copied {
+			kept, copied = slices.Clone(o.siteDeopts), true
+		}
+		kept[i].n = 0
+	}
+	return kept
 }
 
 // topSites are o's property sites at the top of their ladder, which

@@ -2311,7 +2311,7 @@ func (c *a64Compiler) runCold(i int) {
 			c.functionLength(it.l1, it.l2, guard)
 		}
 		c.a.CmpImm(a64B, int64(c.enc.ClassTypedArray), false)
-		if v.Index&ssa.LengthOfObject == 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
+		if v.Index&ssa.LengthOfArguments != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
 			// Or an arguments object's, as amd64's.
 			args := c.a.NewLabel()
 			c.a.BCond(arm64.NE, args)

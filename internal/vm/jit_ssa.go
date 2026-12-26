@@ -297,6 +297,9 @@ type jitPolySite struct {
 	// branch of its own (ssa.PropertySite's Primitives), rather than at an
 	// exit.
 	prim bool
+	// length marks a get_length's site, its cases the plain objects whose
+	// own length it reads (jitRegLengthSeen).
+	length bool
 }
 
 // jitMissed is a shape a property site deoptimized for, serial the last

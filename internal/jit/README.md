@@ -6523,7 +6523,12 @@ learn their receivers (`jitArgsRead`, `ssa.ArgumentsFeedback`): an element
 read that met an unmapped one reads it by its cell, as an Array's
 (`ssa.ArrayOfArguments`), and a `get_length` that met one of the shapes
 the realm's arguments objects have reads its own length from its table
-there, a number (`mir`'s `argumentsLength`); a mapped object's element,
+there, a number (`mir`'s `argumentsLength`). A `get_length` learns each kind
+of receiver by itself (`jitRegLengthSeen`): an arguments object as a mark
+(`jitArgsRead`), a function as another (`jitFuncLength`), up to four plain
+objects' shapes as the site's cases, which no mark speaks for, so that a
+site is read natively for all it met and one that lost its cases, let go of
+with its function's code, learns them again. A mapped object's element,
 which is its function's parameter, Go reads from native code, by the
 parameter's cell (`jitKeyedRead`), at a site learned as one of any
 receiver's (`keyedReads`), where an unmapped one's are Go's too; an index
@@ -7803,7 +7808,10 @@ there once the function's code is let go of, for its age or for room, or
 parked: the count and the site's mark are both kept (`regForgotten`). With
 both let go of, each flush would allow the site its eight deoptimizations
 again; kept, a site that has come to meet one shape alone reads it through
-the megamorphic cache. A deoptimization at a site already at its top, of
+the megamorphic cache. A length's site has no such cache: its count below
+the bound begins again as its cases go (`deoptsKept`), which it can only
+learn by deoptimizing, so that the bound counts what fails while the cases
+stand. A deoptimization at a site already at its top, of
 code compiled since it got there, widens nothing and counts in `topDeopts`,
 which `-jitreport` prints and jitdiff flags at the first; the tier trace
 marks it (`JITTierEvent`'s `Top`). None should be: the package's tests'

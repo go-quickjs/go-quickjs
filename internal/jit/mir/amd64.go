@@ -2138,7 +2138,7 @@ func (c *compiler) runCold(i int) {
 			c.functionLength(it.l1, it.l2, guard)
 		}
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.ClassTypedArray), false)
-		if v.Index&ssa.LengthOfObject == 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
+		if v.Index&ssa.LengthOfArguments != 0 && v.IC != nil && len(v.IC.Cases) != 0 && c.enc.ClassArguments != 0 {
 			// Or an arguments object's, where the site has met one
 			// (ssa.ArgumentsFeedback): its own data property in the shapes
 			// of its cases, a number.
