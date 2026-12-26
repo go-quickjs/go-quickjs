@@ -3824,7 +3824,7 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	// what tells a run at idx from none (f).
 	run, at := &s.regRuns[idx], r.edgeClock()
 	run.f, run.c, run.e = f, c, e
-	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch, run.on = wb, uintptr(unsafe.Pointer(&r.stack[wb])), osr, at, -1, at, at
+	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch = wb, uintptr(unsafe.Pointer(&r.stack[wb])), osr, at, -1, at
 	run.leave, run.gives, run.given = false, gives && resume == 0, false
 	run.own, run.root, run.ipc = 0, 0, ipc
 	s.regPending = jitGoPending{}
@@ -3854,14 +3854,13 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	edges := r.edgeClock()
 	// The run calls of Go from its native callees' code are of
 	// (jitRegRootOf), until it leaves.
-	runAt, inNC, bridged := s.regRunAt, s.inNC, s.bridged
-	s.regRunAt = idx + 1
+	before, inNC, bridged := r.jitRunBegin(idx, edges), s.inNC, s.bridged
 	// No native loop's native context for the level's calls by the
 	// handlers (jitIn) until the loop that enters the stretch names its
 	// own (nativeLevelGoOn): Go's loop runs it else. No level the bridge
 	// entered above the run's: those below it are the runs' before it.
 	s.inNC, s.bridged = 0, 0
-	return jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, runAt: runAt, bridged: bridged, inNC: inNC, osr: osr}, true
+	return jitStretch{f: f, c: c, e: e, ctx: ctx, idx: idx, top: top, wb: wb, ipc: ipc, edges: edges, saved: saved, raised: raised, before: before, bridged: bridged, inNC: inNC, osr: osr}, true
 }
 
 // jitStretch is a stretch of native code a level runs, from its entry to
@@ -3871,11 +3870,12 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 // stack's top as it found it and as it raised it, the run calls of Go
 // were of before, and whether it was begun at a loop's header.
 type jitStretch struct {
-	f                                              *frame
-	c                                              *regCode
-	e                                              *jitRegEntry
-	ctx                                            *abi.Context
-	idx, top, wb, ipc, edges, saved, raised, runAt int
+	f                                       *frame
+	c                                       *regCode
+	e                                       *jitRegEntry
+	ctx                                     *abi.Context
+	idx, top, wb, ipc, edges, saved, raised int
+	before                                  jitRunMark
 	// bridged is the count of the levels the bridge entered that Go has
 	// not taken over (jitState's bridged) before the stretch, which counts
 	// its own from none, and its end puts back.
@@ -3907,7 +3907,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	s := r.jit
 	f, c, e, ctx := st.f, st.c, st.e, st.ctx
 	idx, top, wb, ipc, edges := st.idx, st.top, st.wb, st.ipc, st.edges
-	saved, raised, runAt, osr := st.saved, st.raised, st.runAt, st.osr
+	saved, raised, osr := st.saved, st.raised, st.osr
 	// No loop's native context for the levels' calls by the handlers while
 	// Go finishes the stretch: the code it goes on in natively here
 	// (Resume) is Go's entry, not the loop's. Put back as it ends.
@@ -4051,7 +4051,8 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 	}
 	clear(s.regGiveHeld)
 	s.regGiveHeld = s.regGiveHeld[:0]
-	s.regRunAt, s.inNC, s.bridged = runAt, st.inNC, st.bridged
+	r.jitRunSet(st.before)
+	s.inNC, s.bridged = st.inNC, st.bridged
 	if r.stackTop == raised {
 		r.stackTopBack(saved)
 	}
@@ -4389,20 +4390,50 @@ func (r *Runtime) jitRegRunDid(e *jitRegEntry, run *jitRegRun, rpc int) {
 
 // jitRegRunOn notes that the native code of the run in context idx goes on
 // after Go ran for it: what its next call of Go is judged against starts
-// here, since what Go ran the interpreter would run alike. own says its own
-// code goes on, from a call of Go at register pc rpc, rather than a native
-// callee's.
-func (r *Runtime) jitRegRunOn(idx int, own bool, rpc int) {
-	s := r.jit
-	if uint(idx) >= uint(len(s.regRuns)) {
-		return
+// here, since what Go ran the interpreter would run alike. The run is the
+// one calls of Go are of (jitState's regRunAt). loop says the run was begun
+// at a loop's header and its own code goes on, from a call of Go at
+// register pc rpc, rather than a native callee's.
+func (r *Runtime) jitRegRunOn(idx int, loop bool, rpc int) {
+	if verifyWindows && idx+1 != r.jit.regRunAt {
+		panic("vm: native code goes on in a run other than the one calls of Go are of")
 	}
-	run := &s.regRuns[idx]
-	run.on = r.edgeClock()
-	if own && run.osr {
-		run.edges, run.rpc = run.on, rpc
+	r.jitRunOn()
+	if loop {
+		run := &r.jit.regRuns[idx]
+		run.edges, run.rpc = r.edgeOn, rpc
 	}
 }
+
+// jitRunMark is the run calls of Go from native callees' code are of, one
+// past its context (jitState's regRunAt), 0 for none, and the clock of back
+// edges when native code of its last went on (Runtime's edgeOn): as its
+// stretch began, or from a call of Go of any of its levels, or where a
+// native callee Go finished had returned to, or at the entry of the
+// function its frame was given to. A call of Go of a native callee's counts
+// its work from that clock (jitRegCalleeProfit). The two are one state: a
+// stretch sets both as it begins (jitRunBegin) and puts both back as it
+// ends (jitRunSet), whatever ended it. A panic that unwinds a stretch puts
+// neither back, as nothing else of the runtime's, which runs no more script
+// (Unwound). Nothing else writes regRunAt, and edgeOn but jitRunOn
+// (TestJITRunMarkWrites).
+type jitRunMark struct{ at, on int }
+
+// jitRunBegin has calls of Go be of the run in context idx, whose native
+// code goes on at on of the clock, and returns what jitRunSet puts back as
+// its stretch ends.
+func (r *Runtime) jitRunBegin(idx, on int) (before jitRunMark) {
+	before = jitRunMark{at: r.jit.regRunAt, on: r.edgeOn}
+	r.jitRunSet(jitRunMark{at: idx + 1, on: on})
+	return before
+}
+
+// jitRunSet has calls of Go be of m's run, its native code gone on at m's
+// clock.
+func (r *Runtime) jitRunSet(m jitRunMark) { r.jit.regRunAt, r.edgeOn = m.at, m.on }
+
+// jitRunOn notes that native code of the run calls of Go are of goes on now.
+func (r *Runtime) jitRunOn() { r.edgeOn = r.edgeClock() }
 
 // jitRegLoopCallsNatively excludes setup calls before the loop. Leaving a
 // frame also gives up its native work after the loop, so later calls count.
@@ -4449,7 +4480,7 @@ type jitRegGoMark struct {
 // pc rpc as a native callee, and every jitSSAProbe such calls decides
 // whether its native code pays: each costs what an exit and an entry would
 // (jitSSAMinWork), against the work done since the run's native code last
-// went on from Go (jitRegRun's on) -- the back edges since, at e's loops'
+// went on from Go (Runtime's edgeOn) -- the back edges since, at e's loops'
 // mean length, and the distance from the last call, at a later pc in the
 // same stretch -- beyond what its native callers' calls (its link's in)
 // would cost through Go, the callee declined: jitDeclinedNum /
@@ -4483,10 +4514,8 @@ func (r *Runtime) jitRegCalleeProfitOf(e *jitRegEntry, rpc int, learned bool) {
 	}
 	st := &life.ssaStats
 	m := &s.regGoMark
-	if at := s.regRunAt - 1; uint(at) < uint(len(s.regRuns)) {
-		if back := s.regRuns[at].on - r.edgeClock(); back > 0 {
-			st.calleeWork += uint64(back) * uint64(e.loopMean)
-		}
+	if back := r.edgeOn - r.edgeClock(); s.regRunAt > 0 && back > 0 {
+		st.calleeWork += uint64(back) * uint64(e.loopMean)
 	}
 	if m.e == e && m.stretch == s.entries && rpc > m.rpc {
 		st.calleeWork += uint64(max(e.workAt(e.ipc(rpc))-e.workAt(e.ipc(m.rpc)), 0))
@@ -4680,12 +4709,6 @@ type jitRegRun struct {
 	// counts the work of (jitRegStretchWork), and a call of Go during it
 	// the work so far (jitRegRunWork).
 	stretch int
-	// on is the clock when the run's native code last went on: as its
-	// stretch began, or from a call of Go of any of its levels, or where a
-	// native callee Go finished had returned to (jitRegRunOn). A call of
-	// Go of a native callee's counts its work from it
-	// (jitRegCalleeProfit).
-	on int
 	// own counts the levels of the call's own that run e's code, which
 	// leaving unwinds (jitRegCompileDueNow): none for the run's own, and,
 	// -1, counted when asked for a call of Go from a native callee's code
@@ -4744,7 +4767,7 @@ func (r *Runtime) jitRegGoCall(ctx *abi.Context, idx int) bool {
 		// interpreter from then on.
 		run.e.life.ssaStats.runGoCalls--
 	}
-	r.jitRegRunOn(idx, true, rpc)
+	r.jitRegRunOn(idx, r.jit.regRuns[idx].osr, rpc)
 	return ok
 }
 
@@ -7438,8 +7461,9 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	}
 	e.runs++
 	wb := run.wb
-	edges := r.edgeClock()
-	*run = jitRegRun{f: f, c: rc, e: e, by: by, wb: wb, win: uintptr(unsafe.Pointer(&r.stack[wb])), edges: edges, rpc: -1, stretch: edges, on: edges, gives: true, given: true}
+	r.jitRunOn()
+	edges := r.edgeOn
+	*run = jitRegRun{f: f, c: rc, e: e, by: by, wb: wb, win: uintptr(unsafe.Pointer(&r.stack[wb])), edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
 	// No calls by the handlers on the loop's top frame for the rest of
 	// the stretch (jitIn), which named it for the code given away from
 	// (jitInNCFor): the next stretch names it for the callee's.

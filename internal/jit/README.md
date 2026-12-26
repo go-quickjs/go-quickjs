@@ -2171,7 +2171,8 @@ are kept by it, each at the mean length of the function's loops:
   start to its end, what ran beneath it included. A stretch begun beneath
   another holds its part and the outer one holds it too, once each;
 - a native callee's before each of its calls of Go (`calleeWork`): the fall
-  since the run's native code last went on from Go (`jitRegRun`'s `on`) --
+  since the run's native code last went on from Go (`Runtime`'s `edgeOn`,
+  set and put back with the run calls of Go are of, `jitRunMark`) --
   the stretch's start, the last call of Go any of its levels made, or a
   native callee Go finished. What Go ran there is no work of the code's.
   Edges other native levels of the run took since count, as a native call

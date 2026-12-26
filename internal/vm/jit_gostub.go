@@ -721,10 +721,15 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcD
 	r.jitBindThis(f, ctx)
 	life := e.life
 	learned := life != nil && life.reopt && r.jitRegGoLearned(e, c, ctx, rpc)
-	judged := run.osr && life != nil && !learned
-	run.leave = judged && r.jitRegRunGoProfit(e, run, rpc)
-	if run.osr && life != nil && !judged {
-		r.jitRegRunDid(e, run, rpc)
+	// Only a run begun at a loop's header is judged at its calls: run.leave
+	// is false in any other.
+	loop, judged := run.osr, false
+	if loop {
+		judged = life != nil && !learned
+		run.leave = judged && r.jitRegRunGoProfit(e, run, rpc)
+		if life != nil && !judged {
+			r.jitRegRunDid(e, run, rpc)
+		}
 	}
 	if life != nil && !learned {
 		life.ssaStats.goCall(run.own)
@@ -745,12 +750,14 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o *Object, fd *funcD
 	r.reuseQuiet++
 	ok := r.jitRegBuiltinMade(ctx, idx, &at, f.cl, rpc, w, method, o, fd)
 	r.reuseQuiet--
-	if judged {
-		if !ok && ctx.GoStatus == abi.GoCaught {
-			// As jitRegGoCall: a throw the frame's handler takes is no call
-			// of Go the run's work is judged against.
-			life.ssaStats.runGoCalls--
-		}
+	if !loop {
+		r.jitRegRunOn(idx, false, rpc)
+		return ok
+	}
+	if judged && !ok && ctx.GoStatus == abi.GoCaught {
+		// As jitRegGoCall: a throw the frame's handler takes is no call of
+		// Go the run's work is judged against.
+		life.ssaStats.runGoCalls--
 	}
 	r.jitRegRunOn(idx, true, rpc)
 	return ok

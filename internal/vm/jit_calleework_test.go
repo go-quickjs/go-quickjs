@@ -45,6 +45,7 @@ function given(s) { "use strict"; var v = calls(o); return (v + s) | 0 }
 function deep(k, n) { with ({}) { if (k === 0) return gives(n) } var v = deep(k - 1, n); return v }
 function tail(c, n) { with ({}) {} var s = 0; for (var j = 0; j < c; j++) s = (s + deep(40, n)) | 0; return s }
 
+function applied(c, n) { var s = 0; for (var j = 0; j < c; j++) s = (s + Reflect.apply(spin, undefined, [n]) + Object.keys(o).length) | 0; return s }
 function loop(c, n) { var s = 0; for (var j = 0; j < c; j++) s = (s + spin(n) + Object.keys(o).length) | 0; return s }
 `
 
@@ -126,6 +127,75 @@ func TestJITCalleeWorkSinceLastCrossing(t *testing.T) {
 	}
 }
 
+// TestJITCalleeWorkPastHandledStretch checks that a stretch of another
+// run's native code leaves the clock a native callee's work is counted from
+// as it found it (jitRunMark): entry's code has the handlers run handled
+// for it (jitIn), whose turns count as the run's, and handled then calls
+// inner, whose code makes a call of Go in a stretch of its own -- entered
+// by Go for Reflect.apply, or by the bridge and taken over -- or quiet,
+// whose code makes none, which Go enters with no native loop, before calls
+// makes the next call of Go of entry's run. A clock left at that stretch's
+// would credit calls what ran after it alone.
+func TestJITCalleeWorkPastHandledStretch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, call string }{
+		{"go", "Reflect.apply(inner, undefined, [o])"}, {"unlooped", "Reflect.apply(quiet, undefined, [o])"}, {"bridge", "inner(o)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			regBothMarkingParallel(t, func(t *testing.T) {
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.noInline = func(fn *bytecode.Function) bool { return true }
+				})
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				defer r.Close()
+				jitDefaultsForTest(r)
+				r.SetJITWarmUp(1, 1)
+				if _, err := r.Run(compileForTest(t, calleeWorkSrc+`
+function inner(x) { var s = 0; for (var i = 0; i < 4; i++) s += x.b; return s + Object.keys(x).length }
+function quiet(x) { var s = 0; for (var i = 0; i < 4; i++) s += x.b; return s }
+function handled(n) { with ({}) {} var s = 0; for (var i = 0; i < n; i++) s = (s + i) | 0; return s + `+tc.call+` }
+function entry(c, n) { var s = 0; for (var j = 0; j < c; j++) s = (s + handled(n) + calls(o)) | 0; return s }`)); err != nil {
+					t.Fatal(err)
+				}
+				const c = 400
+				run := func(n int) (calls, work uint64, mean int) {
+					e := jitGlobalClosureForTest(r, "calls").closureCode.jitReg
+					var before jitSSAStats
+					if e != nil {
+						before = e.life.ssaStats
+					}
+					fn, _ := r.GetProp(Obj(r.Global()), r.Intern("entry"))
+					if _, err := r.Call(fn, Undefined, []Value{Float(c), Float(float64(n))}); err != nil {
+						t.Fatal(err)
+					}
+					e = jitGlobalClosureForTest(r, "calls").closureCode.jitReg
+					if e == nil {
+						return 0, 0, 0
+					}
+					after := e.life.ssaStats
+					return after.calleeGoCalls - before.calleeGoCalls, after.calleeWork - before.calleeWork, int(e.loopMean)
+				}
+				for range 6 {
+					run(10)
+				}
+				fewCalls, few, _ := run(10)
+				manyCalls, many, mean := run(1000)
+				t.Logf("%d calls of Go, work %d with 10 turns; %d, %d with 1000; a turn's length %d", fewCalls, few, manyCalls, many, mean)
+				if fewCalls < c/2 || manyCalls != fewCalls {
+					t.Fatalf("calls made %d and %d calls of Go as a native callee, want most of %d, as many", fewCalls, manyCalls, c)
+				}
+				if tc.name == "unlooped" && r.JITLoopUnneeded() < c {
+					t.Errorf("Go entered %d runs with no native loop, want quiet's %d a call", r.JITLoopUnneeded(), c)
+				}
+				if want := manyCalls * 990 * uint64(mean); many-few != want {
+					t.Errorf("credited %d more for 990 more turns before each of %d calls of Go, want %d", many-few, manyCalls, want)
+				}
+			})
+		})
+	}
+}
+
 // TestJITCalleeWorkPastCalleeGoFinished has leaves compiled for numbers each
 // given a string once, which sends it to Go to finish -- a hundred thousand
 // turns of spin's -- before its native caller's code goes on (jitResumed)
@@ -175,22 +245,35 @@ func TestJITCalleeWorkPastCalleeGoFinished(t *testing.T) {
 // the run did since its code last went on from a call of Go, one judged or
 // not. loop's call of spin, which Go makes for good where the handlers are
 // the Go table's, is not judged, being a function's; the turns it ran were
-// counted as loop's at the next call that is.
+// counted as loop's at the next call that is. applied's turns are run by a
+// built-in it calls (jitCallBuiltin).
 func TestJITRunWorkSinceLastCrossing(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		entry  string
+		native bool
+	}{{"loop", false}, {"applied", false}, {"applied", true}} {
+		t.Run(fmt.Sprintf("%s/native=%v", tc.entry, tc.native), func(t *testing.T) {
+			t.Parallel()
+			jitRunWorkSinceLastCrossing(t, tc.entry, tc.native)
+		})
+	}
+}
+
+func jitRunWorkSinceLastCrossing(t *testing.T, entry string, native bool) {
 	regBothMarkingParallel(t, func(t *testing.T) {
 		run := func(n int) (calls, work uint64) {
-			r := newTestRuntime(t, Config{JIT: true}.withNative(false))
+			r := newTestRuntime(t, Config{JIT: true}.withNative(native))
 			defer r.Close()
 			jitDefaultsForTest(r)
 			if _, err := r.Run(compileForTest(t, calleeWorkSrc)); err != nil {
 				t.Fatal(err)
 			}
-			fn, _ := r.GetProp(Obj(r.Global()), r.Intern("loop"))
+			fn, _ := r.GetProp(Obj(r.Global()), r.Intern(entry))
 			if _, err := r.Call(fn, Undefined, []Value{Float(20000), Float(float64(n))}); err != nil {
 				t.Fatal(err)
 			}
-			st := &jitNativeForTest(t, r, "loop").ssaStats
+			st := &jitNativeForTest(t, r, entry).ssaStats
 			return st.runGoCalls, st.runWork
 		}
 		fewCalls, few := run(1)

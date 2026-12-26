@@ -169,10 +169,14 @@ type Runtime struct {
 	// native code's work is counted by (edgeClock), which falls by one a
 	// back edge whatever tier runs it and never otherwise.
 	edgeCredit int
+	// edgeOn is the clock (edgeClock) when native code of the run calls of
+	// Go are of (jitState's regRunAt) last went on (jitRunOn): that run's
+	// alone, set and put back with regRunAt (jitRunMark).
+	edgeOn int
 	// The rest of the room of the realm's argsLayouts, matchLayout and
 	// iterResultShape, which were the runtime's, so that no field the
 	// interpreter reads moves.
-	_ [3]uintptr
+	_ [2]uintptr
 	// comma is ",", join's separator when it is given none.
 	comma *String
 	// splitBuf is where split collects its pieces before the array is made

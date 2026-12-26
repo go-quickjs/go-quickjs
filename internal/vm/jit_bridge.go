@@ -691,7 +691,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	}
 	run := &s.regRuns[idx]
 	run.f, run.c, run.e = f, rc, e
-	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch, run.on = top.wb, uintptr(unsafe.Pointer(&r.stack[top.wb])), false, edges, -1, edges, edges
+	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch = top.wb, uintptr(unsafe.Pointer(&r.stack[top.wb])), false, edges, -1, edges
 	run.leave, run.gives, run.given = false, true, false
 	run.own, run.root, run.ipc = 0, 0, 0
 	if idx >= len(s.regBridge) {
@@ -708,7 +708,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	if end := own.si + e.frameEnd(); own.si >= 0 && end > saved && end <= len(r.stack) {
 		r.stackTop, r.stackHigh, raised = end, max(r.stackHigh, end), end
 	}
-	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, runAt: s.regRunAt, bridged: s.bridged, inNC: s.inNC, nc: n}
+	s.regBridge[idx] = jitStretch{f: f, c: rc, e: e, ctx: c, idx: idx, top: idx, wb: top.wb, edges: edges, saved: saved, raised: raised, before: r.jitRunBegin(idx, edges), bridged: s.bridged, inNC: s.inNC, nc: n}
 	// The level's own window and operands' first, as a run's entry notes
 	// them (jitViewOwn): what views of the levels above it made later put
 	// back in its context (jitTopViews), not those of whatever run had the
@@ -717,7 +717,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	// after the take wrote into its context as its own.
 	vr := s.jitViewRunOf(idx)
 	vr.own, vr.locals, vr.stack = own.si >= 0, top.wb, own.si
-	s.regRunAt, s.bridged = idx+1, 0
+	s.bridged = 0
 	// The level's calls by the handlers made on this loop's native context
 	// (jitIn), its frame the loop's top frame.
 	s.inNC = jitInNCFor(n, f, rc)

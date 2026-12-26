@@ -156,6 +156,12 @@ var intendedInliningJIT = []string{
 	// called instead, it made each call of a callback judged slow a tenth
 	// dearer (map, forEach, reduce).
 	"(*Runtime).jitRegDeclines",
+	// The run calls of Go are of and the clock its code went on at, set at
+	// each stretch and each call of Go (jitRunMark): a store or two each.
+	"(*Runtime).jitRunBegin",
+	"(*Runtime).jitRunSet",
+	"(*Runtime).jitRunOn",
+	"(*Runtime).jitRegRunOn",
 }
 
 // intendedOnStack is what the JIT's calls of Go keep on the goroutine's

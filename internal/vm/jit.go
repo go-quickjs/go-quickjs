@@ -2036,7 +2036,7 @@ type jitState struct {
 	// native code runs now (jitRegStretch), 0 where none does or a stack
 	// form's run is the innermost: the run a call of Go from a native
 	// callee's code is of (jitRegRootOf), known without a walk down its
-	// levels.
+	// levels. Set with the clock its code went on at (jitRunMark).
 	regRunAt int
 	// bridged counts the levels the handlers entered by their code's call
 	// entry (the bridge) that run natively, not taken by Go: each call of
@@ -2657,6 +2657,10 @@ type jitState struct {
 	// its call of an operand's method, for the time the call's frames end
 	// (jitInStagedMade, jitInStagedDone).
 	inStaged jitInStaged
+	// inStagedRoom keeps the fields after it where they are, inStaged's run
+	// a word shorter than it was; named, since a blank field would give the
+	// type an equality function of its own.
+	inStagedRoom uintptr
 
 	// codePaused says that the last exit was at a call of a function the
 	// code knows by its code whose template had none yet (jitCodeWanting),
@@ -3453,7 +3457,8 @@ func (r *Runtime) leaveJIT() {
 		closeLeft(open)
 	}
 	r.jitLazyTop, s.lazy, s.calleeOpen = 0, nil, nil
-	s.ctxTop, s.regRunAt, s.bridged = 0, 0, 0
+	s.ctxTop, s.bridged = 0, 0
+	r.jitRunSet(jitRunMark{})
 	s.goRuns, s.goPinned = nil, nil
 	unused := func(e *jitRegEntry) {
 		e.runs, e.busy, e.levels, e.pins = 0, 0, 0, 0
