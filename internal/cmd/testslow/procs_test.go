@@ -44,7 +44,7 @@ func TestPlanAndQueue(t *testing.T) {
 	for i := range 100 {
 		names = append(names, fmt.Sprintf("Test%d", i))
 	}
-	batches, last := plan(names, times, 4)
+	batches, last := plan(names, times, nil, 4)
 	if !slices.Equal(last.names, []string{"TestClock"}) {
 		t.Errorf("at the end %v", last.names)
 	}
@@ -182,6 +182,34 @@ func TestProcsRunEveryTestOnce(t *testing.T) {
 	args = append(args, "-run", "Long|Clock", "-skip", "Longer")
 	if ran, _, errs := procsRun(t, args, ""); len(ran) != 2 || ran["TestLong"] != 1 || ran["TestClock"] != 1 || len(errs) != 0 {
 		t.Errorf("-run: %v, %v", ran, errs)
+	}
+}
+
+// With -together the parallel tests are one process's, each once, with all the
+// CPUs; a big one that is parallel stays a process of its own, and a test
+// parallel in a subtest alone is no parallel one.
+func TestProcsTogether(t *testing.T) {
+	t.Parallel()
+	args := procsModule(t, "")
+	times := filepath.Join(t.TempDir(), "times.txt")
+	if err := os.WriteFile(times, []byte("Test7 5 big\nTest9 4\nTestLong 9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	r := report{n: 1, each: true, path: filepath.Join(t.TempDir(), "summary")}
+	if code, err := runTests(args, 3, procsOptions{times: times, memory: 1 << 32, beside: true}, r, &out, new(atomic.Bool)); code != 0 || err != nil {
+		t.Fatalf("%d, %v:\n%s", code, err, out.String())
+	}
+	if n := strings.Count(out.String(), "\n--- "); n != 47 {
+		t.Errorf("%d tests ran, not 47", n)
+	}
+	for _, want := range []string{"the 39 parallel tests, in ", "\nTest7: ", "\nTestLong: "} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "\nTest9: ") {
+		t.Error("Test9 had a process of its own")
 	}
 }
 

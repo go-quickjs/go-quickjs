@@ -169,19 +169,20 @@ jobs:
       # processes as the runner has CPUs (-procs), since most are serial for
       # what is the process's, and gives each a GOMAXPROCS of 2: a forced
       # collection stops and wakes as many threads, which wait for CPUs the
-      # other processes hold. This step alone, on amd64 Linux, is one process
-      # with all the runner's CPUs: compiling in the background, a third and a
-      # fourth P put the workers, the collector's and the parallel tests'
-      # runtimes beside JIT code in more orders than two do, and go test ./...
-      # above, which has them all, runs no JIT code.
+      # other processes hold. This step alone, on amd64 Linux, gives each
+      # process all the runner's CPUs and has the parallel tests in one
+      # (-together): compiling in the background, a third and a fourth P put
+      # the workers, the collector's and the parallel tests' runtimes beside
+      # JIT code in more orders than two do, and the step above, which has
+      # them all, runs no JIT code.
       #
       # The tests whose runtimes each have settings of their own (the times'
       # file's "own") do here what they do in the native execution lane, which
-      # has them on every system: they are left out (testslow's -without) but
-      # on amd64 Linux, where jit_ownstress_test.go fails for one that is
-      # called so and is reached by the stress. Those of the source and the
-      # toolchain run on Linux, amd64 and arm64, here with go.mod's Go and
-      # under the stress with the newest.
+      # has them on every system: they are left out (testslow's -without).
+      # jit_ownstress_test.go, in the stress's jobs on Linux, fails for one
+      # that is called so and is reached by the stress, this step's background
+      # with it. Those of the source and the toolchain run on Linux, amd64 and
+      # arm64, here with go.mod's Go and under the stress with the newest.
       - name: Run the VM's tests, compiling in the background
         shell: bash
         env:
@@ -191,7 +192,7 @@ jobs:
         run: |
           procs="-procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt"
           case $RUNNER_OS-$RUNNER_ARCH in
-          Linux-X64) procs= ;;
+          Linux-X64) procs="$procs -together -without own" ;;
           Linux-*) procs="$procs -without own" ;;
           *) procs="$procs -without source,own" ;;
           esac

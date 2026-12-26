@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"os/exec"
@@ -186,7 +189,47 @@ const (
 	// settings of their own, which a run's stress (QJS_JIT_STRESS) does not
 	// reach: it does there what it does in a run without.
 	own = "own"
+	// together is no word of the file but the kind of the batch of the
+	// parallel tests under -together.
+	together = "together"
 )
+
+// parallelTests is the tests in dir's files that call t.Parallel in their own
+// body, not in a subtest's. One that calls it through a helper, which has it
+// wait for its turn at the memory, is not among them.
+func parallelTests(dir string) (map[string]bool, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		return nil, err
+	}
+	in := map[string]bool{}
+	for _, path := range files {
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue // a newer Go's file: its tests are as serial ones here
+		}
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Recv != nil || fd.Body == nil || !strings.HasPrefix(fd.Name.Name, "Test") {
+				continue
+			}
+			for _, s := range fd.Body.List {
+				x, _ := s.(*ast.ExprStmt)
+				if x == nil {
+					continue
+				}
+				c, _ := x.X.(*ast.CallExpr)
+				if c == nil || len(c.Args) != 0 {
+					continue
+				}
+				if f, ok := c.Fun.(*ast.SelectorExpr); ok && f.Sel.Name == "Parallel" {
+					in[fd.Name.Name] = true
+				}
+			}
+		}
+	}
+	return in, nil
+}
 
 // without is names without the tests of times of the kinds, source and own
 // ones, comma-separated, and how many these were.
@@ -218,15 +261,19 @@ func without(names []string, times []timed, kinds string) (rest []string, left i
 // processes at once, and the tests to run once all of these have ended. A
 // test of times is a batch of its own, the big ones first, then the longest
 // first; the others, each short, are together in batches as many as keep the
-// processes busy to the end.
-func plan(names []string, times []timed, procs int) (batches []batch, last batch) {
+// processes busy to the end. Those of parallel, but for the big and the alone,
+// are one batch, the first of all, however long each takes.
+func plan(names []string, times []timed, parallel map[string]bool, procs int) (batches []batch, last batch) {
 	of := map[string]timed{}
 	for _, t := range times {
 		of[t.name] = t
 	}
 	var rest []string
+	beside := batch{kind: together}
 	for _, name := range names {
 		switch t, ok := of[name]; {
+		case parallel[name] && t.kind != big && t.kind != alone:
+			beside.names = append(beside.names, name)
 		case !ok:
 			rest = append(rest, name)
 		case t.kind == alone:
@@ -254,6 +301,9 @@ func plan(names []string, times []timed, procs int) (batches []batch, last batch
 	n := max(1, len(rest)/(8*procs))
 	for c := range slices.Chunk(rest, n) {
 		batches = append(batches, batch{names: c})
+	}
+	if len(beside.names) != 0 {
+		batches = slices.Insert(batches, 0, beside)
 	}
 	return batches, last
 }
@@ -308,19 +358,25 @@ type binary struct {
 	path, dir string // the binary, and the package's directory, where it runs
 	pkg       string // the package's import path
 	test2json string
-	stopped   *atomic.Bool // the command is interrupted
-	memory    uint64       // what the processes share, 0 where nothing says
-	each      bool         // -each: a line for what each test of its own process took
+	stopped   *atomic.Bool    // the command is interrupted
+	memory    uint64          // what the processes share, 0 where nothing says
+	each      bool            // -each: a line for what each test of its own process took
+	parallel  map[string]bool // -together: the tests that run in parallel, in one process
 }
 
 // limit is the memory limit, GOMEMLIMIT, of a process of kind beside
 // procs-1 others: half of what they share for a big one, which is the only
-// one, and as much of the other half for each of the rest. It is 0 where they
-// have none to share.
+// one, and as much of the other half for each of the rest, but that the
+// parallel tests' process, of many at once, has half of that half. It is 0
+// where they have none to share.
 func (b *binary) limit(kind string, procs int) uint64 {
 	switch {
 	case kind == big, procs == 1:
 		return b.memory / 2
+	case kind == together:
+		return b.memory / 4
+	case b.parallel != nil && procs > 2:
+		return b.memory / 4 / uint64(procs-2)
 	}
 	return b.memory / 2 / uint64(procs-1)
 }
@@ -469,7 +525,7 @@ func (b *binary) run(t batch, s share, w io.Writer) (ps *os.ProcessState, err er
 // that fails.
 func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer) (code int, u usage, err error) {
 	u.peak = -1
-	batches, last := plan(names, times, procs)
+	batches, last := plan(names, times, b.parallel, procs)
 	q := &queue{batches: batches}
 	q.cond = sync.NewCond(&q.mu)
 	var mu sync.Mutex
@@ -480,6 +536,7 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 	})
 	do := func(t batch, s share) {
 		s.memory = b.limit(t.kind, procs)
+		began := time.Now()
 		ps, e := b.run(t, s, locked)
 		mu.Lock()
 		defer mu.Unlock()
@@ -488,12 +545,16 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 			return
 		}
 		u.add(ps)
-		if b.each && len(t.names) == 1 {
+		if b.each && (len(t.names) == 1 || t.kind == together) {
 			peak := ""
 			if m, ok := peakRSS(ps); ok {
 				peak = fmt.Sprintf(", %d MB", m>>20)
 			}
-			fmt.Fprintf(w, "%s: %.1f s of CPU%s\n", t.names[0], (ps.UserTime() + ps.SystemTime()).Seconds(), peak)
+			what := t.names[0]
+			if t.kind == together {
+				what = fmt.Sprintf("the %d parallel tests, in %.0f s", len(t.names), time.Since(began).Seconds())
+			}
+			fmt.Fprintf(w, "%s: %.1f s of CPU%s\n", what, (ps.UserTime() + ps.SystemTime()).Seconds(), peak)
 		}
 		if ps.ExitCode() != 0 {
 			code = 1
@@ -504,7 +565,8 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 	// their own are what they are parallel for, and the processes beside it
 	// have the CPUs. GOMAXPROCS is as many: a collection stops and wakes as
 	// many threads, which with every CPU taken wait for each other, and the
-	// tests that force thousands took ten times as long at one a CPU.
+	// tests that force thousands took ten times as long at one a CPU. Under
+	// -together, the run that is to have code beside more, it is all the CPUs.
 	n := max(2, runtime.NumCPU()/procs)
 	var wg sync.WaitGroup
 	for range procs {
@@ -516,7 +578,14 @@ func (b *binary) runProcs(names []string, times []timed, procs int, w io.Writer)
 				if !ok {
 					return
 				}
-				do(t, share{parallel: n, cpus: n})
+				s := share{parallel: n, cpus: n}
+				if b.parallel != nil {
+					s.cpus = runtime.NumCPU()
+				}
+				if t.kind == together {
+					s.parallel = runtime.NumCPU()
+				}
+				do(t, s)
 				q.ended(t)
 				if b.stopped.Load() {
 					q.end()
@@ -542,6 +611,7 @@ type procsOptions struct {
 	plan    bool   // -plan
 	without string // -without
 	memory  uint64 // -memory, in bytes
+	beside  bool   // -together
 }
 
 // runTests is run for a go test command args run in procs processes, or of
@@ -568,6 +638,11 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 		return 0, err
 	}
 	b.memory, b.each = o.memory, r.each
+	if o.beside {
+		if b.parallel, err = parallelTests(b.dir); err != nil {
+			return 0, err
+		}
+	}
 	names, err := b.list()
 	if err != nil {
 		return 0, err

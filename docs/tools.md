@@ -785,6 +785,12 @@ smaller share would start the collector though the test holds it off. A
 process that fails is followed by the command that repeats it. The package
 comment has the rest.
 
+`-together` has the tests that call `t.Parallel` in one process, as many at
+once as `go test` runs, and gives every process all the CPUs. CI runs the
+tests that compile in the background so on amd64 Linux: code runs there
+beside other runtimes, compiles and the collector on every CPU, as in one
+process.
+
 `-without source,own` leaves out the tests a run's switches change nothing
 in, which another run has: those of the kind `source`, of the source and the
 toolchain, and those whose line ends in `own`, whose runtimes each set their
