@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -10,50 +11,88 @@ import (
 )
 
 // Code judged not to pay on its first stretches (entrySlow) -- here
-// invocations that do nothing -- is entered by Go again after
-// jitNativeRetry calls the interpreter made of it, and judged by what it
-// does from then on (jitRegRetrySlow): a loop that runs long stays native.
-// Judged once, for good, it had stayed in the interpreter.
+// invocations that do almost nothing -- is entered by Go again after
+// jitNativeRetry calls the interpreter made of it, the bridge's made in
+// place among them, and judged by what it does from then on
+// (jitRegRetrySlow); with loops that run long it stays entered, retried or
+// compiled again, which judges it afresh. Judged once, for good, it had
+// stayed in the interpreter. f is compiled once its budget,
+// jitInvocationsForCompile invocations, is spent, and judged at every
+// jitSSAProbe-th stretch after. With the Go table each call is an entry of
+// Go's, a stretch; the native handlers' bridge enters the code itself, at
+// no round trip's cost, and f's stretches there are the levels Go takes
+// over (jitBridgeTake), at its call of a host's function each time -- a
+// body that never leaves native code has none.
 func TestJITSlowCodeJudgedAgain(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	r := newTestRuntime(t, Config{JIT: true})
-	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
-	if r.jitCallThreshold <= 1 {
-		t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
-	}
-	const setup = `
-		var o = { k: 1 }
-		function f(n) { let s = o.k; for (let i = 0; i < n; i++) s = (s * 3 + i) | 0; return s }`
-	if _, err := r.Run(compileForTest(t, setup)); err != nil {
-		t.Fatal(err)
-	}
-	cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
-	if _, err := r.Run(compileForTest(t, `for (let k = 0; k < 400; k++) f(0)`)); err != nil {
-		t.Fatal(err)
-	}
-	// Its register code's state that outlives its compiles (regLearned).
-	e := jitHintForTest(r, cl)
-	if e == nil || !jitEntryCodeForTest(r, e) || !e.entrySlow {
-		t.Skipf("f was not judged slow on its empty invocations: %+v", e)
-	}
-	v, err := r.Run(compileForTest(t, `let t = 0; for (let k = 0; k < 3000; k++) t = (t + f(200)) | 0; t`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := newTestRuntime(t, Config{})
-	t.Cleanup(func() { w.Close(); w.ReleaseClosed() })
-	if _, err := w.Run(compileForTest(t, setup)); err != nil {
-		t.Fatal(err)
-	}
-	wv, _ := w.Run(compileForTest(t, `let t = 0; for (let k = 0; k < 3000; k++) t = (t + f(200)) | 0; t`))
-	if v.Number() != wv.Number() {
-		t.Fatalf("= %v, interpreter %v", v, wv)
-	}
-	if e = jitHintForTest(r, cl); e == nil || e.entrySlow || e.slowBackoff == 0 {
-		t.Errorf("f, its loops long now, was not entered again: %+v", e)
+	for _, c := range []struct {
+		name   string
+		native bool
+		body   string
+	}{
+		{"Go table", false, ""},
+		{"bridge", true, "s = (s + nop()) | 0;"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			setup := `
+				var o = { k: 1 }
+				function f(n) { let s = o.k; ` + c.body + ` for (let i = 0; i < n; i++) s = (s * 3 + i) | 0; return s }`
+			const long = `let t = 0; for (let k = 0; k < 3000; k++) t = (t + f(200)) | 0; t`
+			made := func(cfg Config) *Runtime {
+				r := newTestRuntime(t, cfg)
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+				r.global.setOwnRaw(r.atoms.intern("nop"), Obj(r.newNativeFunc("nop", 0, func(*Runtime, Value, []Value) (Value, error) {
+					return Int(1), nil
+				})), propDefault)
+				if _, err := r.Run(compileForTest(t, setup)); err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			r := made(Config{JIT: true}.withNative(c.native))
+			if r.jitCallThreshold <= 1 {
+				t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
+			}
+			cl := r.global.getOwn(r.atoms.intern("f")).value().Object().fn().closure
+			short := fmt.Sprintf(`for (let k = 0; k < %d; k++) f(0)`, jitInvocationsForCompile+2*jitSSAProbe)
+			if _, err := r.Run(compileForTest(t, short)); err != nil {
+				t.Fatal(err)
+			}
+			// Its register code's state that outlives its compiles (regLearned).
+			e := jitHintForTest(r, cl)
+			if e == nil || !jitEntryCodeForTest(r, e) || !e.entrySlow {
+				t.Fatalf("f was not judged slow on its short invocations: %+v", e)
+			}
+			// Declined, then retried: the declines counted where they are
+			// made, by Go or by the bridge in place.
+			probe := compileForTest(t, fmt.Sprintf(`for (let k = 0; k < %d; k++) f(0)`, jitSSAProbe))
+			for range 2 * jitNativeRetry / jitSSAProbe {
+				if e = jitHintForTest(r, cl); e == nil || e.slowBackoff != 0 {
+					break
+				}
+				if _, err := r.Run(probe); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if e == nil || e.slowBackoff == 0 {
+				t.Fatalf("f not retried after its declined calls: %+v", e)
+			}
+			v, err := r.Run(compileForTest(t, long))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wv, err := made(Config{}).Run(compileForTest(t, long))
+			if err != nil || v.Number() != wv.Number() {
+				t.Fatalf("= %v, interpreter %v, %v", v, wv, err)
+			}
+			if e = jitHintForTest(r, cl); e == nil || e.entrySlow {
+				t.Errorf("f, its loops long now, was not entered again: %+v", e)
+			}
+		})
 	}
 }
 
