@@ -440,6 +440,11 @@ func (c *Compiler) iterNext(pc int, w bytecode.RInstr) bool {
 func (c *Compiler) cmpUpval(pc int, w bytecode.RInstr, cond bcond) bool {
 	a := &c.a
 	c.room(1)
+	// The block's slots written back before the upvalue is read: a pointer
+	// word's clearing while the collector marks keeps the registers the
+	// cache holds alone (barrierRoutine), and X1, the upvalue's, is none.
+	// A miss then has nothing to write back.
+	c.flush()
 	miss := c.miss(pc, w)
 	if c.goCompareOK(w) {
 		// What is no number Go's comparison's (compare.go).
@@ -451,7 +456,6 @@ func (c *Compiler) cmpUpval(pc int, w bytecode.RInstr, cond bcond) bool {
 	a.Op(Cmp, R9, R10, true)
 	a.Jcc(CondAE, miss)
 	a.MovQToX(1, R9)
-	c.flush()
 	a.SSEOp(UcomiSD, 1, xa)
 	c.jump(pc, w, pc+1+int(w.SC()), cond)
 	c.cache.reset()

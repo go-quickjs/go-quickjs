@@ -669,7 +669,8 @@ runtime's modes and the JIT's switches are fixed when it is made, from
 `jitTestConfig`). In internal/vm's tests every runtime is made by
 `newTestRuntime(t, cfg)`, which gives it what `cfg` says
 (`cfg.withNative(on)`, `cfg.withTyped(on)`) over what the test has set for
-the rest of it: `nativeForTest`, `typedForTest`, `nativeMarking`,
+the rest of it: `nativeForTest`, `typedForTest`, `nativeMarking` (whose
+stores fill the registers the write barrier may lose with junk first),
 `nativeCounting`, and `jitTestSwitch` for the JIT's -- `jitMarkingForTest`,
 the clobber routines, the hooks (`goCallWork`, `ssaOptimized`,
 `noInline`, `codeHook`, ...), mir's options and the cache's clocks. A

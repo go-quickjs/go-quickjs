@@ -510,6 +510,9 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	if t := r.test; t != nil && t.marking != nil {
 		ctx.wb = uintptr(unsafe.Pointer(t.marking))
 	}
+	if t := r.test; t != nil && t.storeRef != 0 {
+		ctx.storeRef = t.storeRef
+	}
 	ctx.typeofs = uintptr(unsafe.Pointer(&r.typeofStrs[0]))
 	ctx.typedEpoch = uintptr(unsafe.Pointer(&r.typedEpoch))
 	ctx.goTable = uintptr(unsafe.Pointer(&nativeExitTable[0]))

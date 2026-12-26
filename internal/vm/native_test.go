@@ -137,14 +137,18 @@ func nativeCountsOf(t testing.TB) *nativeCounters {
 
 // nativeMarking has the native contexts of the runtimes the test makes
 // from here on store as while the collector marks, or as the collector
-// says.
+// says. Marking, a store fills every register it may lose with junk first
+// (nativeStoreRefClobber): a handler or baseline code that reads one after
+// it goes wrong at once, not only where the write barrier's work had a use
+// for the register.
 func nativeMarking(t testing.TB, on bool) {
-	m := (*uint8)(unsafe.Pointer(&nativeWB.enabled))
+	m, store := (*uint8)(unsafe.Pointer(&nativeWB.enabled)), uintptr(0)
 	if on {
 		m = new(uint8)
 		*m = 1
+		store = nativeStoreRefClobberAddr()
 	}
-	setTestSwitch(t, func(s *testConfig) { s.marking = m })
+	setTestSwitch(t, func(s *testConfig) { s.marking, s.storeRef = m, store })
 }
 
 // nativeExitOps is the exits to Go so far of t's runtimes, by operation.

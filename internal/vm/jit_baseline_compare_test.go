@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -131,4 +132,55 @@ func TestBaselineCompareUpvalBigInts(t *testing.T) {
 	}
 	out.join(";")`
 	baselineSameMarking(t, src)
+}
+
+// TestBaselineCompareUpvalWritesBack compares numbers with an upvalue where
+// the block holds numbers just made in registers whose frame slots held
+// objects: the write-back before the branch clears their pointer words, by
+// the collector's barrier while it marks, which loses every register but
+// the block's own (nativeMarking's stores fill them with junk). The number
+// compared, another number of the block, and both, by every relational
+// operator, in a branch and as a loop's condition: the interpreter's
+// answers, idle and marking.
+func TestBaselineCompareUpvalWritesBack(t *testing.T) {
+	t.Parallel()
+	baselineTierForTest(t)
+	src := `
+	function make(u) {
+		return [
+			function (o, n) { var x = o, s = x.k; x = n + 1; if (x < u) return s; return s + 1 },
+			function (o, n) { var x = o, s = x.k; x = n + 1; if (x <= u) return s; return s + 1 },
+			function (o, n) { var x = o, s = x.k; x = n + 1; if (x > u) return s; return s + 1 },
+			function (o, n) { var x = o, s = x.k; x = n + 1; if (x >= u) return s; return s + 1 },
+			function (o, n) { var x = o, s = x.k; x = n * 2; if (n < u) return x; return x + s },
+			function (o, n) { var x = o, y = o, s = x.k + y.k; x = n + 1; y = n - 1; if (y >= u) return s + x; return s - x },
+			function (o, n) { var x = o, s = x.k, c = 0; for (x = n; x < u; x++) c++; return s + c },
+			function (o, n) { var x = o, s = x.k, c = 0; for (x = n; x <= u; x++) c++; return s + c },
+			function (o, n) { var x = o, s = x.k, c = 0; for (x = n; x >= u; x--) c++; return s + c }
+		];
+	}
+	var fs = make(5), out = [];
+	for (var w = 0; w < 400; w++) {
+		var r = "";
+		for (var i = 0; i < fs.length; i++) r += fs[i]({k: 100}, w % 11) + ",";
+		out.push(r);
+	}
+	out.join(";")`
+	var mu sync.Mutex
+	made := map[bytecode.ROp]bool{}
+	setTestSwitch(t, func(c *testConfig) {
+		c.jit.blInputs = func(in blInput) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, w := range in.t.Code {
+				made[w.Op()] = true
+			}
+		}
+	})
+	baselineSameMarking(t, src)
+	for _, op := range []bytecode.ROp{bytecode.RJLtU, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU} {
+		if !made[op] {
+			t.Errorf("no baseline code of %s made", op)
+		}
+	}
 }

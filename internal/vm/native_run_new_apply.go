@@ -449,6 +449,13 @@ func nativeStoreRef()
 
 func nativeStoreRefAddr() uintptr
 
+// nativeStoreRefClobber is nativeStoreRef, every register it may lose given
+// junk first, which a test gives native contexts (testConfig's storeRef) to
+// see that handlers and baseline code save what they keep across a store.
+func nativeStoreRefClobber()
+
+func nativeStoreRefClobberAddr() uintptr
+
 // nativeStoreRefGo is the store, with the write barrier.
 //
 //go:nosplit

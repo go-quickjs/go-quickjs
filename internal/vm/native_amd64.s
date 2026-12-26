@@ -55,6 +55,40 @@ TEXT ·nativeStoreRefAddr(SB), NOSPLIT, $0-8
 	MOVQ AX, ret+0(FP)
 	RET
 
+// nativeStoreRefClobber is nativeStoreRef with junk first in every register
+// but its arguments' and the context's.
+TEXT ·nativeStoreRefClobber(SB), NOSPLIT|NOFRAME, $0-0
+	MOVQ $0x7ff5a5a5a5a5a5a5, BX
+	MOVQ BX, DX
+	MOVQ BX, SI
+	MOVQ BX, R8
+	MOVQ BX, R9
+	MOVQ BX, R10
+	MOVQ BX, R12
+	MOVQ BX, R13
+	MOVQ BX, R15
+	MOVQ BX, X0
+	MOVQ BX, X1
+	MOVQ BX, X2
+	MOVQ BX, X3
+	MOVQ BX, X4
+	MOVQ BX, X5
+	MOVQ BX, X6
+	MOVQ BX, X7
+	MOVQ BX, X8
+	MOVQ BX, X9
+	MOVQ BX, X10
+	MOVQ BX, X11
+	MOVQ BX, X12
+	MOVQ BX, X13
+	MOVQ BX, X14
+	JMP ·nativeStoreRef(SB)
+
+TEXT ·nativeStoreRefClobberAddr(SB), NOSPLIT, $0-8
+	LEAQ ·nativeStoreRefClobber(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
 TEXT ·nativeHandlersAddr(SB), NOSPLIT, $0-8
 	LEAQ ·regNativeHandlers(SB), AX
 	MOVQ AX, ret+0(FP)

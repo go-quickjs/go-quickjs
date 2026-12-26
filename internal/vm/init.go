@@ -83,6 +83,10 @@ type testConfig struct {
 	// the collector's, so that native code stores as it does while the
 	// collector marks, or not.
 	marking *uint8
+	// storeRef, if not 0, is the routine the runtime's native contexts
+	// store pointers through while the collector marks, in place of
+	// nativeStoreRef: nativeStoreRefClobber.
+	storeRef uintptr
 	// exits, if set, is the Go functions the runtime's native code's exits
 	// call, in place of nativeExitTable.
 	exits *[256]regHandler

@@ -56,6 +56,70 @@ TEXT ·nativeStoreRefAddr(SB), NOSPLIT, $0-8
 	MOVD R0, ret+0(FP)
 	RET
 
+// nativeStoreRefClobber is nativeStoreRef with junk first in every register
+// but its arguments', the context's and those the code never touches.
+TEXT ·nativeStoreRefClobber(SB), NOSPLIT|NOFRAME, $0-0
+	MOVD $0x7ff5a5a5a5a5a5a5, R2
+	MOVD R2, R3
+	MOVD R2, R4
+	MOVD R2, R5
+	MOVD R2, R6
+	MOVD R2, R7
+	MOVD R2, R8
+	MOVD R2, R9
+	MOVD R2, R10
+	MOVD R2, R11
+	MOVD R2, R12
+	MOVD R2, R13
+	MOVD R2, R14
+	MOVD R2, R15
+	MOVD R2, R17
+	MOVD R2, R19
+	MOVD R2, R20
+	MOVD R2, R21
+	MOVD R2, R22
+	MOVD R2, R23
+	MOVD R2, R24
+	MOVD R2, R26
+	FMOVD R2, F0
+	FMOVD R2, F1
+	FMOVD R2, F2
+	FMOVD R2, F3
+	FMOVD R2, F4
+	FMOVD R2, F5
+	FMOVD R2, F6
+	FMOVD R2, F7
+	FMOVD R2, F8
+	FMOVD R2, F9
+	FMOVD R2, F10
+	FMOVD R2, F11
+	FMOVD R2, F12
+	FMOVD R2, F13
+	FMOVD R2, F14
+	FMOVD R2, F15
+	FMOVD R2, F16
+	FMOVD R2, F17
+	FMOVD R2, F18
+	FMOVD R2, F19
+	FMOVD R2, F20
+	FMOVD R2, F21
+	FMOVD R2, F22
+	FMOVD R2, F23
+	FMOVD R2, F24
+	FMOVD R2, F25
+	FMOVD R2, F26
+	FMOVD R2, F27
+	FMOVD R2, F28
+	FMOVD R2, F29
+	FMOVD R2, F30
+	FMOVD R2, F31
+	JMP ·nativeStoreRef(SB)
+
+TEXT ·nativeStoreRefClobberAddr(SB), NOSPLIT, $0-8
+	MOVD $·nativeStoreRefClobber(SB), R0
+	MOVD R0, ret+0(FP)
+	RET
+
 TEXT ·nativeHandlersAddr(SB), NOSPLIT, $0-8
 	MOVD $·regNativeHandlers(SB), R0
 	MOVD R0, ret+0(FP)
