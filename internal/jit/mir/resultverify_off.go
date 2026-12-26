@@ -9,3 +9,7 @@ const verifyResults = false
 // verifyDescribed is set by the quickjs_verify build tag
 // (resultverify_on.go).
 const verifyDescribed = false
+
+// verifyStored is set by the quickjs_verify build tag
+// (resultverify_on.go).
+const verifyStored = false

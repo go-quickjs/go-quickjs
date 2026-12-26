@@ -5503,7 +5503,18 @@ walked by `n = n.next`), is read no more; the shadow phis are what
 `shadowMerges` made, read only as sources, so the word means the same to
 every use. A rewired value whose register cannot be written, with a source
 outside the frame's registers, the VM's stack and the context, writes
-nothing at all. What the header's state does not name but is live at the
+nothing at all. A parameter the code writes to its slot where it assigns
+it (`WithNodeQuirks`; `HomeParams`) is pinned: its register has the
+header's value already, and made that value's source it would change, at
+the next assignment, what a copy of the value reads. It keeps its mark,
+so where such a parameter's value comes from an object's cell -- `p =
+p.next`, not a call's result, whose keep cell is the context's -- a poll
+writes no register at all, and an object another register held at the
+entry stays for as long as the loop runs natively so. A `quickjs_verify`
+build marks the registers the code's own stores write, and Go panics
+where a poll would make one a source. A captured local is in no plan:
+the slots an exit writes leave it out, its value being in a cell of its
+own. What the header's state does not name but is live at the
 poll -- a value made before the loop, held in a register of the
 allocation, an object's address or a cell read from it -- the compile
 follows back to what holds its objects: a frame register it reads

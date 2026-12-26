@@ -43,7 +43,12 @@ type rehomePlan struct {
 // it is read from is pinned, never written; so is a register whose value
 // from entry the state names in another register, number or reference,
 // since a state that names it in its own register again takes the slot
-// as unchanged. One that cannot be followed
+// as unchanged. A register the code writes itself, where it assigns the
+// parameter it is (ssa.Func's Homed), is pinned too: it holds the
+// header's value already, and as that value's source it would change
+// under each copy of the value at the next assignment. Its mark to be
+// rewired stays, by which Go asks whether the value's source is where the
+// collector keeps it (rehomeChecked). One that cannot be followed
 // -- a phi the state does not name, whose value at run time may be any
 // turn's -- leaves the header with no plan. Typed code's raw slots, an
 // inlined callee's frame and a generator's are left to the exits.
@@ -116,6 +121,7 @@ func (c *core) findRehomes(live blockSets, iv []interval) {
 				pinned = append(pinned, int32(v.Aux))
 			}
 		}
+		pinned = append(pinned, f.Homed...)
 		// Every other value live at the poll: the header's phis, and what
 		// is live into it -- a value made in the loop is live into its
 		// header only as a phi's argument, so these are made before it.
@@ -415,8 +421,31 @@ func (c *core) pollState(h *ssa.Block, localsReg, stackReg uint8) *abi.GoCallSta
 			marks[i] |= abi.RehomePinned
 		}
 	}
+	if verifyStored {
+		for _, i := range c.storedSlots() {
+			for k := range slots {
+				if slots[k].Slot == i {
+					marks[k] |= abi.RehomeStored
+				}
+			}
+		}
+	}
 	st.Rehome = &abi.Rehome{Desc: d, Slots: slots, Marks: marks, Keeps: uint32(plan.keeps), LiveKeeps: plan.live}
 	return st
+}
+
+// storedSlots is the slots of the frame that the code writes where it
+// assigns them, found of its stores rather than of what findRehomes goes by
+// (ssa.Func's Homed), for the quickjs_verify build's check.
+func (c *core) storedSlots() (slots []int32) {
+	for _, b := range c.order {
+		for _, v := range b.Values {
+			if (v.Op == ssa.OpPropWrite || v.Op == ssa.OpCellNumStore) && v.Args[0].Op == ssa.OpLocalCell {
+				slots = append(slots, int32(v.Args[0].Index))
+			}
+		}
+	}
+	return sortedSlots(slots)
 }
 
 // collectRehomeSlots appends to out the slots under node off of f's Tree

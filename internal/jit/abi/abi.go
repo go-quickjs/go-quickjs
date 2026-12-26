@@ -1449,7 +1449,8 @@ const JITInAny = ^uintptr(0)
 // object's, which may be collected now -- is read no more; and whether
 // Go leaves the register as it is (RehomePinned), a value live at the
 // poll and named by no register of the state reading its reference, or
-// the object it reads through, from there.
+// the object it reads through, from there, or the code writing the
+// register where the loop assigns it, which no value's source may be.
 //
 // Keeps is how many keep cells the frame has whose references Go may
 // empty at the poll, all of the code's, or 0; LiveKeeps are those of them,
@@ -1471,6 +1472,9 @@ type Rehome struct {
 const (
 	RehomeRewire uint8 = 1 << iota
 	RehomePinned
+	// RehomeStored marks, in a quickjs_verify build alone, a register the
+	// code writes, for Go to check that it makes it no value's source.
+	RehomeStored
 )
 
 // GoCallArg is a GoCallState's operand, the i'th, laid out for Go to read

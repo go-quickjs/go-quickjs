@@ -1678,6 +1678,11 @@ type Func struct {
 	// code (GoCall) -- none it makes natively, nor a call it makes or
 	// inlines.
 	HostsLeft []int
+	// Homed are the frame slots of the parameters whose assignments the
+	// code writes to the frame as it makes them (ir.Program's HomeParams),
+	// in order: no value's reference may be read from one past an
+	// assignment.
+	Homed []int32
 	// UnfedGuards are the PCs of the function's own property sites that
 	// knew nothing to make their operation with (unfed), or are reads of
 	// no shape that search the receiver's table (PropertySite's Scan),

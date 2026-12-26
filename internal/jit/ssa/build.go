@@ -4465,6 +4465,11 @@ func buildCalls(w *Workspace, p *ir.Program, fb Feedback, plan *calledPlan, at i
 		f.KeyAtoms, f.IntStrings = kf.KeyAtoms()
 	}
 	f.written = f.bools(p.Locals + p.StackSize)
+	for k, homed := range p.HomeParams {
+		if homed {
+			f.Homed = f.appendInt32(f.Homed, int32(p.ParamBase+k))
+		}
+	}
 	if p.Cells && p.Assigned != nil {
 		f.assignedCells = f.bools(cellIndex(p, p.UpvalueBase))
 		k := 0

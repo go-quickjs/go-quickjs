@@ -13,3 +13,9 @@ const verifyResults = true
 // one FrameDescribed has, as what the code leaves unmade is made for those
 // calls alone (ssa's shownValues and inlineCallState).
 const verifyDescribed = true
+
+// verifyStored is set by the quickjs_verify build tag: a poll's state
+// marks the frame's registers that the code writes (pollState), as the
+// code's own stores have them, and Go panics where it would make one a
+// value's source (jit.Rehome).
+const verifyStored = true

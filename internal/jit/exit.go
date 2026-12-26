@@ -744,12 +744,12 @@ type rehomeEntry struct {
 // but its LiveKeeps), those no slot of the state takes its reference from
 // now -- a loop-carried result not made yet names, through its shadow phi,
 // a cell another keep was given before, which still holds what that keep
-// put there -- with Go's write barrier, and returns how many it emptied.
-// Without the state's description, none.
-func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) {
+// put there -- with Go's write barrier. Without the state's description,
+// none.
+func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) {
 	d := h.Desc
 	if int(h.Keeps) <= len(h.LiveKeeps) || d == nil || d.InlineN != 0 {
-		return 0
+		return
 	}
 	f := exitFrame{ctx: ctx, d: d.Frame, enc: d.Frame.Enc, locals: ctx.Locals, stack: ctx.Stack, snap: true}
 	srcs := s.keepSources[:0]
@@ -774,9 +774,7 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 			continue
 		}
 		*cell = abi.Slot{}
-		emptied++
 	}
-	return emptied
 }
 
 // Rehome brings ctx's frame up to date at a poll of a loop's back edge
@@ -786,7 +784,8 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 // value of, unless that is the slot's own -- unchanged since the code was
 // entered -- or another of the state's values reads its reference from
 // the slot, or the slot is pinned (h's Marks): a value live there reads
-// through it, or another register holds its value from entry. For a register marked to be rewired, whose value's
+// through it, another register holds its value from entry, or the code
+// writes it where the loop assigns it. For a register marked to be rewired, whose value's
 // source is known only at run time, the code's word for the source -- in
 // a register its call saved, or a spill slot -- is made the register's
 // own address once the register is written, so that the cell it came from,
@@ -795,7 +794,7 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 // stack nor a cell of the context, nothing is written at all. It empties
 // the keep cells the compile found no value live at the poll reads
 // (emptyKeeps) first, whatever else it writes. It returns how many
-// registers and cells it wrote.
+// registers it wrote.
 //
 // Native code keeps a reference in the slot that held it when the code was
 // entered and writes the frame only at its exits: a loop that reassigns a
@@ -804,7 +803,7 @@ func (s *ExitScratch) emptyKeeps(ctx *abi.Context, h *abi.Rehome) (emptied int) 
 // stores and their write barrier; what native code reads after it --
 // each reference through its source -- is the same value it read before.
 func (s *ExitScratch) Rehome(ctx *abi.Context, h *abi.Rehome) (written int) {
-	written += s.emptyKeeps(ctx, h)
+	s.emptyKeeps(ctx, h)
 	d := h.Desc
 	if d == nil || d.InlineN != 0 || d.Frame.Kinds != nil || len(h.Marks) != len(h.Slots) {
 		return 0
@@ -846,6 +845,9 @@ func (s *ExitScratch) Rehome(ctx *abi.Context, h *abi.Rehome) (written int) {
 					f.write(x.win, x.num, x.ref)
 				}
 				if x.shadow.Kind != abi.ExitNone {
+					if x.mark&abi.RehomeStored != 0 {
+						panic("jit: a poll makes a register the code writes a value's source")
+					}
 					w := uint64(uintptr(x.at))
 					if x.shadow.Kind == abi.ExitReg {
 						*f.reg(x.shadow.N) = w
