@@ -29,11 +29,11 @@ concurrency:
 # same Go and runner, not a job of its own -- the formatting, vet, the loop
 # hoists and the fuzzing one job, the race detector with the portability
 # builds, the 386 spec scripts with the newest Go's tests, the WebAssembly
-# spec with the JIT's test262 -- and the run is 28 jobs, the eight past
+# spec with the JIT's test262 -- and the run is 31 jobs, the eleven past
 # 20 starting when the first end, after some 8 minutes. The job that took
-# longest, the native boundary's, is two but on arm64 Linux, its lanes
-# (below) each a job of its own, and three on macOS, which has all five of
-# its jobs then. The VM's tests under the JIT's stress are two jobs a runner,
+# longest, the native boundary's, is three a runner, its lanes (below)
+# each a job of its own, but two on arm64 Linux; macOS has all five of its
+# jobs then. The VM's tests under the JIT's stress are two jobs a runner,
 # but on macOS.
 jobs:
   # Format, vet, the loop-invariant pointer sums and the JIT's differential
@@ -292,11 +292,11 @@ jobs:
           go test -tags quickjs_wasm -race -count=1 -timeout 15m ./wasm/wasmjs
           go test -tags 'quickjs_jit quickjs_wasm' -race -count=1 -timeout 15m ./wasm/wasmjs
 
-  # On arm64 Linux both lanes (below) run in one job; on amd64 Linux, Windows
-  # and macOS, whose jobs took the longest, each lane is a job of its own:
-  # "native" the native execution lane, the cross-checks, vet and the
-  # encodings, "checkptr" native pointer lifetimes. On macOS "native" is two,
-  # "execution" and "cross-checks".
+  # Each lane (below) is a job of its own: "execution" native execution,
+  # vet and the encodings, "cross-checks" the compiler's cross-checks,
+  # "checkptr" native pointer lifetimes. On arm64 Linux the first and the
+  # last are one job, "execution+checkptr", beside each other, about as
+  # long as checkptr alone.
   native-boundary:
     name: Native boundary (${{ matrix.os }}, ${{ matrix.lanes }})
     runs-on: ${{ matrix.os }}
@@ -305,10 +305,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, lanes: native }
+          - { os: ubuntu-latest, lanes: execution }
+          - { os: ubuntu-latest, lanes: cross-checks }
           - { os: ubuntu-latest, lanes: checkptr }
-          - { os: ubuntu-24.04-arm, lanes: both }
-          - { os: windows-latest, lanes: native }
+          - { os: ubuntu-24.04-arm, lanes: execution+checkptr }
+          - { os: ubuntu-24.04-arm, lanes: cross-checks }
+          - { os: windows-latest, lanes: execution }
+          - { os: windows-latest, lanes: cross-checks }
           - { os: windows-latest, lanes: checkptr }
           - { os: macos-15, lanes: execution }
           - { os: macos-15, lanes: cross-checks }
@@ -345,12 +348,10 @@ jobs:
 
       # Native execution; the compiler's cross-checks -- liveness against
       # its reference, the origins and stores' checks it keeps against
-      # those made afresh -- and native pointer lifetimes, in two lanes at
-      # once, or but for arm64 Linux one lane a job (the matrix's lanes):
-      # native pointer lifetimes (checkptr), the longest, beside
-      # native execution and then the cross-checks, about as long
-      # together. The vm package's tests run mostly one at a time -- its
-      # heavy tests are serial -- so that one command used little more
+      # those made afresh -- and native pointer lifetimes, one lane a job
+      # (the matrix's lanes) but on arm64 Linux, where checkptr runs beside
+      # native execution. The vm package's tests run mostly one at a time --
+      # its heavy tests are serial -- so that one command used little more
       # than one of the runner's CPUs, and the three one after another had
       # taken slow runners past the job's 30 minutes. The amd64 runners
       # are now the slowest: on Windows' EPYC 7763 and on Linux the native
@@ -372,10 +373,14 @@ jobs:
       # and 1,485 seconds: one lane a job there since. The native lane's two
       # vm commands, one after the other, grew with the tests from 1,515
       # seconds to 2,999 and then past the job's 60 minutes, so that each is
-      # a job there.) A lane stops at its first failing command, as bash -e
-      # had the step stop. Its output is shown as it comes, each line after
-      # the lane's name, a test's end a line (testslow's -each), so that a
-      # job cut short shows how far it came. Cancelled at the job's limit,
+      # a job there. On amd64 Linux and Windows the two then took 1,430 and
+      # 1,860 seconds, the job 59 of its 60 minutes, and on arm64 Linux,
+      # beside checkptr's 2,052, 1,601 and 1,523, the job 56: each a job
+      # there too, arm64's native execution beside checkptr still.) A lane
+      # stops at its first failing command, as bash -e had the step stop.
+      # Its output is shown as it comes, each line after the lane's name, a
+      # test's end a line (testslow's -each), so that a job cut short shows
+      # how far it came. Cancelled at the job's limit,
       # the step interrupts its lanes, and testslow then names the tests that
       # had not ended. The checkptr lane leaves out the vm
       # tests whose cost is not native code's pointers -- the native
@@ -394,8 +399,8 @@ jobs:
       - name: Exercise native execution, cross-check the compiler and native pointer lifetimes
         shell: bash
         run: |
-          # LANES: both, native, execution, cross-checks or checkptr, the
-          # matrix's. Each lane is a job of the shell's (set -m), with a
+          # LANES: execution, cross-checks, checkptr or execution+checkptr,
+          # the matrix's. Each lane is a job of the shell's (set -m), with a
           # process group to interrupt.
           set -m -o pipefail
           testslow="$RUNNER_TEMP/testslow"
@@ -412,11 +417,10 @@ jobs:
             "$testslow" -each -title "native pointer lifetimes (${{ matrix.os }})" -- go test -json -tags quickjs_jit -gcflags=all=-d=checkptr=2 -count=1 -timeout=${{ matrix.os == 'macos-15' && '50m' || '40m' }} ./internal/jit/... ./internal/regexp ./internal/vm . -run 'JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart' -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           case "$LANES" in
-            native) native="execution cross_checks" lifetimes= ;;
             execution) native=execution lifetimes= ;;
             cross-checks) native=cross_checks lifetimes= ;;
             checkptr) native= lifetimes=checkptr ;;
-            both) native="execution cross_checks" lifetimes=checkptr ;;
+            execution+checkptr) native=execution lifetimes=checkptr ;;
             *) echo "no lanes $LANES"; exit 1 ;;
           esac
           # A lane's exit is its commands' (pipefail). What shows their
