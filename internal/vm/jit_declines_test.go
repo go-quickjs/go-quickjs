@@ -2,7 +2,10 @@
 
 package vm
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // retryAfterForTest has Go enter l's code, judged slow, again after
 // jitNativeRetry<<backoff calls declined from now on, as a retry leaves it
@@ -341,4 +344,54 @@ function watched(n, g) { with ({}) {} each = g; fill(n).sort(f); each = null }
 			t.Errorf("of %d calls %d counted in the state let go of and %d in the new one", made, got, fresh.slowCalls)
 		}
 	})
+}
+
+// TestJITDeclinedCallInstallsLoopCode has a call of a function judged slow,
+// which has no code as the call begins, install code compiled in the
+// background for a frame's loop alone (jitRegEntry's frameOnly) at the
+// budget's check the call makes: not the function's code, it answers no
+// call, and the call is the interpreter's. The verdict was read of the code
+// just installed and the call counted on the entry read before, nil: an
+// internal error.
+func TestJITDeclinedCallInstallsLoopCode(t *testing.T) {
+	t.Parallel()
+	r := jitBackgroundRuntime(t)
+	jitDefaultsForTest(r)
+	// Installed at no check till the test says at which.
+	r.jitStress = jitStressConfig{background: true, checks: math.MaxUint16}
+	if _, err := r.Run(compileForTest(t, `function sum(n) { var s = 0; for (var i = 0; i < n; i++) s += i; return s }`)); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(n float64) {
+		t.Helper()
+		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("sum"))
+		v, err := r.Call(fn, Undefined, []Value{Float(n)})
+		if err != nil || v.Number() != n*(n-1)/2 {
+			t.Fatalf("sum(%v) = %v, %v", n, v.Number(), err)
+		}
+	}
+	cl := jitGlobalClosureForTest(r, "sum")
+	cc := cl.closureCode
+	for n := 1000.0; r.jitRegFrameOnlyJob(cl) == nil; n *= 2 {
+		if n > 1e7 || cc.jitReg != nil {
+			t.Fatalf("no compile for a frame's loop alone (%s)", jitBackgroundStateForTest(r, cl))
+		}
+		sum(n)
+	}
+	j := r.jitRegFrameOnlyJob(cl)
+	l := r.jitRegLifeOf(cl)
+	l.entrySlow, l.reopt = true, false
+	l.retryAfterForTest(0)
+	slow := l.slowCalls
+	// The call's second check, past the one jitRegEnter begins with, which
+	// reads the function's code again after it.
+	r.jitStress.checks = uint16(j.checks + 2)
+	sum(10)
+	if e := cc.jitReg; e == nil || e != j.e || !e.frameOnly || e.code == nil || j.checks != int(r.jitStress.checks) {
+		t.Fatalf("the call installed the loop's code: %v, at check %d, want %d", e != nil && e == j.e, j.checks, r.jitStress.checks)
+	}
+	if !l.entrySlow || l.slowCalls != slow {
+		t.Errorf("after the call: judged slow %v, %d calls counted, want true and 0", l.entrySlow, l.slowCalls-slow)
+	}
+	sum(20)
 }

@@ -2387,11 +2387,14 @@ func (r *Runtime) jitRegEnter(f *frame, cl *closure, c *regCode, base, start int
 			return r.runRegFor(f, c, start)
 		}
 	}
-	if !resume && jitRegSlowEntered(cl) && r.jitRegDeclines(e, 1) {
+	if !resume && e != nil && e.life.entrySlow && !e.life.reopt && r.jitRegDeclines(e, 1) {
 		// Code that does not pay (jitRegStretchWork): the interpreter runs
 		// the call, until it is retried. Not code that learned what to be
 		// compiled again for, which, never entered, would never be compiled
-		// for it (below).
+		// for it (below). Asked of e, not of the function's code as it is
+		// now (jitRegSlowEntered): the check above may have installed code
+		// for a frame's loop alone, judged by the same life, which it does
+		// not answer.
 		return r.runRegFor(f, c, start)
 	}
 	if (e == nil || e.invalid || e.code == nil || !e.cached || !r.jitEnabled) &&
