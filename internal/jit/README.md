@@ -1721,8 +1721,9 @@ call still runs (`jitRegEntry`'s `levels`), that code asked to be compiled
 again. Code for a frame waiting at a loop whose entry escape analysis
 dropped (`jitRegLoopCode`) is compiled in the background
 too, as V8's OSR compiles are concurrent: the job (`osrAt`) is the
-function's (`jitEntry`'s `osrJob`), the frame goes on in the interpreter
-meanwhile, and the install keeps the code as the function's
+function's (`jitEntry`'s `osrJob`), whose state the cache lets go of only
+once the job is installed or dropped (`regLifeSpare`), the frame goes on in
+the interpreter meanwhile, and the install keeps the code as the function's
 (`regKeepOSR`) -- or throws it away where the function deoptimized, its
 code was let go of, or its code was compiled since from more than the job
 learned (`jitRegEntry`'s `learned`), its loops then that code's to learn

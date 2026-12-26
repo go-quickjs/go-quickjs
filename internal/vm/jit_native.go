@@ -1603,13 +1603,13 @@ func regLifeUses(l *jitEntry) uint64 {
 // regLifeSpare reports whether l, the state of the function whose key is
 // key, is one the cache may let go of whole (regVictims, regFlush): its
 // function has no code in the cache -- code's state goes with it
-// (regLetGo) -- none is being compiled for it, and no code let go of
-// still runs it (regRetired).
+// (regLetGo) -- none is being compiled for it or a loop of its (osrJob),
+// and no code let go of still runs it (regRetired).
 func (s *jitState) regLifeSpare(key jitKey, l *jitEntry, called jitCalled) bool {
 	if e := s.regCache[key]; e != nil && (e.code != nil || s.regInUseOf(e, called)) {
 		return false
 	}
-	if l.busy != 0 || s.regPendingJobs[key] != nil {
+	if l.busy != 0 || l.osrJob != nil || s.regPendingJobs[key] != nil {
 		return false
 	}
 	for _, e := range s.regRetired {
@@ -1664,7 +1664,7 @@ func (s *jitState) regUnlink(l *jitLink) {
 			return
 		}
 	}
-	for _, j := range s.regPendingJobs {
+	for _, j := range s.regJobs {
 		if j.holdsLink(l) {
 			return
 		}
