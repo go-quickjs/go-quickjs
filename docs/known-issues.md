@@ -2150,3 +2150,26 @@ Paths are relative to this repository; `go-intl:` paths are in
   for each function the script runs, by the figures above, and more for
   large ones, whose records grow with their code.
 - **Status:** open.
+
+### KI-115 Under a memory limit, what a function is done with counts until it returns
+- **Where:** the registers of the functions under way, all of which
+  `internal/vm/memory.go` counts.
+- **Effect:** a value a function no longer uses -- a variable not read again,
+  an argument of a call that has returned -- can stay in memory until the
+  function uses its register for something else or returns, and counts toward
+  `WithMemoryLimit`. A script whose functions wait for one another, each done
+  with something large, can stop with `ErrMemoryLimit` though what it still
+  needs is below the limit. The memory is really held, without a limit as
+  well: no answer is wrong, and the limit is not passed. The interpreter and
+  the JIT both do it; the JIT can hold more, since the interpreter reuses
+  more of the registers of a call's arguments, so that a script near its
+  limit may meet it with the JIT and not without. In v0.30.0 and after, and
+  not sought before.
+- **Repro:** with a limit of 64 MiB, `function f(n) { const b = new
+  Uint8Array(8 << 20); const k = b.length; return n ? k + f(n - 1) : k }
+  f(20)` stops with `ErrMemoryLimit`. It needs one buffer at a time.
+- **Expected:** the answer, 176160768.
+- **Note:** set a large value's variable to `undefined` once it is done with,
+  or use the value in a function of its own that returns before the next
+  call. With either, the example ends within the limit.
+- **Status:** open.
