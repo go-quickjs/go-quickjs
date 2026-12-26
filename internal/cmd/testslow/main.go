@@ -209,8 +209,12 @@ func (r report) write(results []result, peak int64) error {
 	if r.procs == 0 {
 		return nil
 	}
-	_, err := fmt.Fprintf(w, "%d processes at once took %.0f s, and %.0f s of CPU: %.1f of %d CPUs busy\n\n",
-		r.procs, r.wall.Seconds(), r.cpu.Seconds(), r.cpu.Seconds()/max(r.wall.Seconds(), 0.001), runtime.NumCPU())
+	model := cpuModel()
+	if model != "" {
+		model = " (" + model + ")"
+	}
+	_, err := fmt.Fprintf(w, "%d processes at once took %.0f s, and %.0f s of CPU: %.1f of %d CPUs busy%s\n\n",
+		r.procs, r.wall.Seconds(), r.cpu.Seconds(), r.cpu.Seconds()/max(r.wall.Seconds(), 0.001), runtime.NumCPU(), model)
 	return err
 }
 

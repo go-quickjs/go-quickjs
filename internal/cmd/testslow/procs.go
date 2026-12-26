@@ -676,6 +676,9 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 	}
 	built := time.Since(start)
 	fmt.Fprintf(stdout, "%d of the %d tests of %s in %d processes at once, built in %.0fs\n", len(names), listed, b.pkg, procs, built.Seconds())
+	if model := cpuModel(); model != "" {
+		fmt.Fprintf(stdout, "CPU: %s\n", model)
+	}
 	if left != 0 {
 		fmt.Fprintf(stdout, "%d tests are left to the runs without -without %s\n", left, o.without)
 	}
