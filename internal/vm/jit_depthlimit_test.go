@@ -742,6 +742,12 @@ func TestJITNoViewEndsTheCall(t *testing.T) {
 						return k == key
 					})
 					if failed == 0 {
+						// A way every run asks by (ask, which the run above
+						// holds to) is asked by in this one too; another the
+						// run above met need not be.
+						if slices.Contains(ask, key) && !breaks {
+							t.Fatalf("no context asked for by %s this time", key)
+						}
 						t.Skip("not asked this time")
 					}
 					if p == nil || !strings.Contains(fmt.Sprint(p), "no context for a native level") {
