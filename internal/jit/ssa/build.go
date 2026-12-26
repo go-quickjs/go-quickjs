@@ -5956,7 +5956,8 @@ type frame struct {
 	// callback, of a callee that keeps or hands on its arguments, an
 	// arrow reading its maker's this, a closure the root gives -- and any
 	// frame inlined in one -- or typed code's, whose frames Go makes
-	// otherwise.
+	// otherwise. A closure's not made makes its call in tail position
+	// deep in the stack all the same, left out (leftOutAlone).
 	noCalls bool
 	// freq is how often the frame's call is made for each invocation of
 	// the root, its frequency in its caller times its caller's
@@ -7626,6 +7627,13 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 				// taken for the deep path's -- but where that is the
 				// generic call alone, planned apart (missCalls).
 				child.tailDeep = true
+			} else if in.Tail && in.Window && child.site.TailDeep && fr.unmade() {
+				// Deep, its call would leave native code each time: made
+				// from a frame inlined in a closure not made, whose own
+				// frame, which stays, no call may be made under (noCalls).
+				// Refused, the closure is made, and inlined by what its
+				// call's feedback says (inlineQueued).
+				return refuse("its deep call in tail position not made")
 			}
 		}
 		for _, at := range given {
@@ -7682,6 +7690,40 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 	return fr, true
 }
 
+// unmade reports whether fr is inlined, at any depth, in a closure the
+// root makes and only calls, or gives a callee that calls it (givenSite),
+// and which is not made where every such call is inlined. Not a loop's
+// callback (planCallback, its call a method's), which is inlined so or not
+// at all, and called natively once it left too often (the VM's
+// jitInlineLeft).
+func (fr *frame) unmade() bool {
+	for ; fr != nil; fr = fr.parent {
+		if fr.unmadeItself() {
+			return true
+		}
+	}
+	return false
+}
+
+// unmadeItself reports whether fr is the frame of such a closure (unmade).
+func (fr *frame) unmadeItself() bool { return fr.site.Captured != nil && !fr.site.Method }
+
+// leftOutAlone reports whether a call in tail position may be made from fr
+// with fr left out (frameCallTail) though no other may be made from it
+// (noCalls): fr is the frame of a closure not made (unmadeItself), inlined
+// in a frame calls are made from. A call's state describes the frames it
+// is made under, for Go to make them, and a closure not made has none to
+// make; left out, fr is not among them. The call takes values the frame
+// read already, but for a closure not made, which is made for it
+// (leftOutMakes). noCalls' other reasons hold here too: a function that
+// reads its own closure, one that keeps or hands on its arguments, typed
+// code.
+func (b *builder) leftOutAlone(fr *frame) bool {
+	s := &fr.site
+	return fr.unmadeItself() && !fr.parent.noCalls && s.FunctionCell == 0 && !s.Restart && !s.Forward && !s.Arguments && !s.ReadsArguments &&
+		b.root.p.Kinds == nil && fr.p.Kinds == nil
+}
+
 // frameCall reports whether native code makes the call at pc in fr, an
 // inlined callee being planned, from fr's frame, and if so plans it (fr's
 // calls), its result's keep cell taken now: a built-in native code makes
@@ -7714,7 +7756,7 @@ func (b *builder) frameCall(fr *frame, pc int) bool {
 			return false
 		}
 	}
-	if fn != 0 && (frameless != 0 || in.Tail && !b.tailFrameCall || fr.noCalls) || b.tailFrameCall && fn == 0 {
+	if fn != 0 && (frameless != 0 || in.Tail && !b.tailFrameCall || fr.noCalls && !(b.tailFrameCall && b.leftOutAlone(fr))) || b.tailFrameCall && fn == 0 {
 		return false
 	}
 	if fr.calls == nil {

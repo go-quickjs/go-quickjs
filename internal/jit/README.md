@@ -4243,6 +4243,13 @@ not from its own window's register 0, which the code writes only where the
 callee reads it; where no function of the level's closure is found, the frame
 has none.
 
+A closure not made still makes its call in tail position natively deep in
+the stack, with its frame left out (`leftOutAlone`): the state of a call
+describes for Go the frames the call is made under, and that frame is then
+none of them. A call made deep from a function inlined in the closure is
+not, the closure's own frame staying: once a run has made it there
+(`InlineSite`'s `TailDeep`), the closure is made.
+
 ### Closures and cells
 
 A closure holds its function, captured bindings, shared template
