@@ -124,8 +124,10 @@ const run = (from, to) => {
 			if _, err := r.Run(compileForTest(t, setup+src)); err != nil {
 				t.Fatal(err)
 			}
-			// The first runs, which compile the shapes, need no collections.
-			for _, runs := range []string{"run(0, 99)", "run(100, last)"} {
+			// The first calls, which compile the shapes, need no collections. Of
+			// the two after them the first has arrays with no room; the last,
+			// at which the shape "exit" leaves the code, arrays with room.
+			for _, runs := range []string{"run(0, 101)", "run(102, last)"} {
 				v, err := r.Run(compileForTest(t, runs))
 				if err != nil {
 					t.Fatal(err)
