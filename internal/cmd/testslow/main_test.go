@@ -152,7 +152,7 @@ func TestRunsTheCommand(t *testing.T) {
 	var out strings.Builder
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), testslowChild+"=1")
-	code, err := run(cmd, 10, "child", true, false, &out, path)
+	code, err := run(cmd, nil, 10, "child", true, false, &out, path)
 	if err != nil {
 		t.Fatal(err)
 	}

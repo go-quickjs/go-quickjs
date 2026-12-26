@@ -29,11 +29,12 @@ concurrency:
 # same Go and runner, not a job of its own -- the formatting, vet, the loop
 # hoists and the fuzzing one job, the race detector with the portability
 # builds, the 386 spec scripts with the newest Go's tests, the WebAssembly
-# spec with the JIT's test262 -- and the run is 22 jobs, the two past
+# spec with the JIT's test262 -- and the run is 28 jobs, the eight past
 # 20 starting when the first end, after some 8 minutes. The job that took
 # longest, the native boundary's, is two but on arm64 Linux, its lanes
 # (below) each a job of its own, and three on macOS, which has all five of
-# its jobs then.
+# its jobs then. The VM's tests under the JIT's stress are two jobs a runner,
+# but on macOS.
 jobs:
   # Format, vet, the loop-invariant pointer sums and the JIT's differential
   # fuzzing: the newest Go's checks of the module, about 15 minutes in all.
@@ -461,10 +462,11 @@ jobs:
 
   # test262 with the JIT made to compile on the first call, poll Go every
   # few back edges and finish in the interpreter from wherever it got to
-  # (QJS_JIT_STRESS, internal/vm), the VM's own tests under the same stress,
-  # and the WebAssembly spec and threads suites, interpreted and under the
-  # JIT: one job of the newest Go on each runner. The runner fails a run in
-  # which no test ran native code.
+  # (QJS_JIT_STRESS, internal/vm), and the WebAssembly spec and threads
+  # suites, interpreted and under the JIT: one job of the newest Go on each
+  # runner. The runner fails a run in which no test ran native code. On macOS,
+  # which has no job to spare, the VM's own tests under the same stress are
+  # in it; elsewhere they are the next job's.
   jit-conformance:
     name: JIT test262 under stress, WebAssembly spec (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -521,11 +523,6 @@ jobs:
           go-version: "1.27"
           cache: true
 
-      # Two lanes at once (.github/lanes.sh). One is the VM's own tests
-      # under the stress: those that count native calls, exits and compiles
-      # take the JIT's own thresholds (jitRuntimeForTest,
-      # jitDefaultsForTest), the rest run stressed, and the same tests
-      # compiling in the background run in the Test job. Beside them,
       # test262 under the stress, then the spec scripts, interpreted and
       # with every function compiled at its first call where the wasm JIT
       # runs (amd64 on Linux and Windows, arm64 on macOS and Linux): as by
@@ -538,38 +535,25 @@ jobs:
       # module's native code held to 8 KiB, its code dropped and compiles
       # refused at every turn.
       #
-      # The vm tests keep about one and a half of the runner's four CPUs
-      # busy through most of their run, and test262 and the spec scripts
-      # all four for a few minutes each: together the lanes take about what
-      # the vm tests and test262 took one after the other, and the spec
-      # scripts' job of its own is gone. The namespace's spec tests, whose
-      # JS API scripts take 8 GB, run after the lanes (the next step), never
-      # beside the vm tests, whose heaviest take up to 10 GB, on runners of
-      # 16 GB. macOS's runners, of 3 CPUs and 7 GB, run the lanes one after
-      # the other. The vm tests keep 45 minutes: on macOS they took 1,256 to
-      # 1,661 seconds before the JIT's abandoned code was released.
-      - name: Run test262, the VM's tests and the spec scripts
+      # On macOS the VM's tests under the stress run first, whole
+      # (.github/lanes.sh, one lane after the other on 3 CPUs and 7 GB), as
+      # the next job runs them. They have 45 minutes: they took 1,256 to
+      # 1,661 seconds there before the JIT's abandoned code was released.
+      # The namespace's spec tests, whose JS API scripts take 8 GB, run after
+      # the lanes (the next step), never beside the vm tests, whose heaviest
+      # take up to 10 GB.
+      - name: Run test262 and the spec scripts, on macOS the VM's tests too
         shell: bash
         run: |
           if [ "$RUNNER_OS" = macOS ]; then export LANES_SERIAL=1; fi
           export WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads"
           export TEST262_DIR="$GITHUB_WORKSPACE/test262"
           stress="QUICKJS_REQUIRE_JIT=1 QJS_JIT_STRESS=threshold,budget=3,deopt=7"
-          # The VM's tests here check the walk against the contexts too, a
-          # view of the calling level made at every call of Go
-          # (QJS_TEST_VIEWCHECKS): elsewhere they run calls of Go as
-          # production does, the walk checked by the frame records alone.
-          # Their code also asks, after each call it made, whether what it
-          # depends on has broken meanwhile (QJS_TEST_BROKENCHECKS): a run
-          # that then goes on in it fails its test. On Linux, amd64 and
-          # arm64, they check the entry words of all the cached code at each
-          # of the cache's looks (QJS_TEST_WORDCHECKS); every other run of
-          # these tests, here and in the other jobs, at one look in 16: these
-          # two jobs are the only ones that look always.
-          words=
-          if [ "$RUNNER_OS" = Linux ]; then words="QJS_TEST_WORDCHECKS=1"; fi
-          bash .github/lanes.sh \
-            "the VM's tests under stress" "$stress $words QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm" \
+          vm=()
+          if [ "$RUNNER_OS" = macOS ]; then
+            vm=("the VM's tests under stress" "$stress QJS_TEST_VIEWCHECKS=1 QJS_TEST_BROKENCHECKS=1 go run ./internal/cmd/testslow -title \"the VM's tests under stress (${{ matrix.os }})\" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm")
+          fi
+          bash .github/lanes.sh ${vm[@]+"${vm[@]}"} \
             "test262 under stress, then the spec scripts" "
           $stress go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 35m -v -args -conformance.jit 2>&1 | tee test262.log | grep -E 'test262:|native code ran|FAIL|^ok'
           go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E 'spec:|scripts parsed|FAIL|^ok'
@@ -586,6 +570,71 @@ jobs:
         run: |
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_wasm ./wasm/wasmjs -count=1
           WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" go test -tags quickjs_jit,quickjs_wasm ./wasm/wasmjs -count=1
+
+  # The VM's own tests under test262's stress, but on macOS (the job above):
+  # those that count native calls, exits and compiles take the JIT's own
+  # thresholds (jitRuntimeForTest, jitDefaultsForTest), the rest run
+  # stressed, and the same tests compiling in the background run in the Test
+  # job. Beside test262 in one job they came to its limit of 45 minutes on
+  # Windows' slowest runners, so that they are two jobs, each with half of
+  # the tests' time (testslow's -shard): the tests that take longest dealt
+  # out by .github/vm-stress-times.txt, every other, a new one too, by its
+  # name. Each job lists the tests with the command it runs them by, and
+  # fails unless each is in one shard, and unless its own have all run.
+  vm-stress:
+    name: The VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, ubuntu-24.04-arm]
+        shard: ["1/2", "2/2"]
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      # The machine, as the native boundary's jobs print it: a crash on a
+      # Windows runner here is told from a change's by its CPU.
+      - name: Machine
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Get-CimInstance Win32_Processor
+          "CPU: " + $p.Name + " | " + $p.Caption
+          "OS: " + (Get-CimInstance Win32_OperatingSystem).Version
+
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      # The tests here check the walk against the contexts too, a view of the
+      # calling level made at every call of Go (QJS_TEST_VIEWCHECKS):
+      # elsewhere they run calls of Go as production does, the walk checked
+      # by the frame records alone. Their code also asks, after each call it
+      # made, whether what it depends on has broken meanwhile
+      # (QJS_TEST_BROKENCHECKS): a run that then goes on in it fails its
+      # test. On Linux, amd64 and arm64, they check the entry words of all
+      # the cached code at each of the cache's looks (QJS_TEST_WORDCHECKS);
+      # every other run of these tests, here and in the other jobs, at one
+      # look in 16: these jobs are the only ones that look always.
+      - name: Run the shard's tests
+        shell: bash
+        env:
+          QUICKJS_REQUIRE_JIT: "1"
+          QJS_JIT_STRESS: threshold,budget=3,deopt=7
+          QJS_TEST_VIEWCHECKS: "1"
+          QJS_TEST_BROKENCHECKS: "1"
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export QJS_TEST_WORDCHECKS=1; fi
+          go run ./internal/cmd/testslow -shard ${{ matrix.shard }} -times .github/vm-stress-times.txt -title "the VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm
 
   # Code the runners' CPUs would not choose, on runners that would: the
   # JIT's jumps padded off 32-byte boundaries as on Intel cores with the

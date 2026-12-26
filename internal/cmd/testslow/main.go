@@ -20,6 +20,22 @@
 // command did. An interrupt sent to their process group ends the command,
 // and testslow prints what it had relayed: the tests that had not ended,
 // with their output so far, and the slowest of those that had.
+//
+// With -shard k/n it runs the k-th of n parts of one package's tests, so that
+// jobs of their own share them:
+//
+//	go run ./internal/cmd/testslow -shard 1/2 -times .github/vm-stress-times.txt -- go test -json -tags quickjs_jit ./internal/vm
+//
+// The tests are those the same command lists with -list, in the same
+// environment: its tests, its examples and its fuzz tests, whose seeds a run
+// runs. Those -times names, with the seconds each takes, are dealt out so
+// that the shards take about as long; every other is in the shard its name's
+// last character says, so that a new test is in one without a word of it
+// anywhere. Before the run the command fails unless the flags of the n shards
+// pick every listed test exactly once, and after one that passed unless every
+// test of the shard ran. A name in -times that is no test of the build is said
+// and left out; TestTimesAreTests fails for one that is no test of any. With
+// -plan it says what each shard has, and runs nothing.
 package main
 
 import (
@@ -57,8 +73,11 @@ func main() {
 	title := flag.String("title", "", "the table's heading: the step's command, say")
 	verbose := flag.Bool("v", false, "write every test's output, as go test -v does")
 	each := flag.Bool("each", false, "write a line as each top-level test ends, and everything as it comes: what a job cut short was at")
+	which := flag.String("shard", "", "run one part of the package's tests alone: 1/2 the first of two")
+	times := flag.String("times", "", "with -shard, a file of the longest tests and their seconds")
+	plan := flag.Bool("plan", false, "with -shard, say what each shard has and run nothing")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] -- go test -json ...")
+		fmt.Fprintln(os.Stderr, "usage: testslow [-n N] [-title T] [-v] [-each] [-shard K/N [-times FILE] [-plan]] -- go test -json ...")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -69,7 +88,19 @@ func main() {
 	// Caught, not ignored, which the command would inherit: the interrupt is
 	// the command's to end at, and its output's end testslow's.
 	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
-	code, err := run(exec.Command(flag.Arg(0), flag.Args()[1:]...), *n, *title, *verbose, *each, os.Stdout, os.Getenv("GITHUB_STEP_SUMMARY"))
+	args := flag.Args()
+	var want []string
+	if *which != "" {
+		var err error
+		if args, want, err = pickShard(os.Stdout, args, *which, *times); err != nil {
+			fmt.Fprintln(os.Stderr, "testslow:", err)
+			os.Exit(1)
+		}
+	}
+	if *plan {
+		return
+	}
+	code, err := run(exec.Command(args[0], args[1:]...), want, *n, *title, *verbose, *each, os.Stdout, os.Getenv("GITHUB_STEP_SUMMARY"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "testslow:", err)
 		os.Exit(1)
@@ -80,8 +111,9 @@ func main() {
 // run runs cmd, its output relayed to stdout (relay's verbose and each) and
 // its n slowest tests and peak memory summarised under title, in the file
 // summaryPath, appended to, or on the standard error where it is "". It
-// returns the command's exit code.
-func run(cmd *exec.Cmd, n int, title string, verbose, each bool, stdout io.Writer, summaryPath string) (int, error) {
+// returns the command's exit code, and an error where that is 0 and a test of
+// want did not run.
+func run(cmd *exec.Cmd, want []string, n int, title string, verbose, each bool, stdout io.Writer, summaryPath string) (int, error) {
 	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -118,6 +150,9 @@ func run(cmd *exec.Cmd, n int, title string, verbose, each bool, stdout io.Write
 	}
 	if err := summary(w, title, slowest(results, n), peak); err != nil {
 		return 0, err
+	}
+	if rerr == nil && code == 0 {
+		rerr = notRun(want, results)
 	}
 	return code, rerr
 }
