@@ -741,25 +741,139 @@ type blTypedUse struct {
 // the call under way: the code clears it as it goes on, and each run under
 // the call, which may be a script's -- a getter's, a proxy's trap's, a
 // valueOf's -- has a context of its own.
+//
+// Under a look at all the baseline code (blLookBegin) the second question
+// has the stack and the contexts read once for all that follow
+// (blReadHeld): the stack may be the whole of its limit, and the codes
+// thousands. The first is answered as one alone is, by a read that ends at
+// the first word found.
 func (s *jitState) blOnStack(b *jitBaseline) bool {
-	r := s.rt
-	if b == nil || r == nil || b.code == nil {
+	if b == nil || s.rt == nil || b.code == nil {
 		return false
 	}
 	lo := uint64(b.code.Base())
 	hi := lo + uint64(b.bytes)
-	n := min(max(r.stackHigh, r.stackTop)+bytecode.RFrameRecRegs+1, len(r.stack))
+	h := &s.blHeld
+	if h.under && h.asked && !h.known {
+		s.blReadHeld()
+	}
+	h.asked = h.under
+	if !h.known || lo < h.lo || hi > h.hi {
+		held, words := s.blHolds(lo, hi)
+		h.words += uint64(words)
+		return held
+	}
+	i, _ := slices.BinarySearch(h.addrs, lo)
+	held := i < len(h.addrs) && h.addrs[i] < hi
+	if blHeldCheck != nil {
+		blHeldCheck(s, lo, hi, held)
+	}
+	return held
+}
+
+// blHeldLook is what a look at all the baseline code knows of what is held
+// (blOnStack): under says one is under way, asked that it has asked of a
+// code, known that it has read the stack and the contexts, and addrs are
+// the words found there from lo to hi, the range all the baseline code
+// lies in, sorted, each once. words counts the stack's words ever read for
+// the question.
+type blHeldLook struct {
+	under, asked, known bool
+	lo, hi              uint64
+	addrs               []uint64
+	words               uint64
+}
+
+// blHeldCheck, set in the verifier's build, panics unless held is what a
+// fresh read of the stack and the contexts says of the code from lo to hi.
+var blHeldCheck func(s *jitState, lo, hi uint64, held bool)
+
+// blLookBegin begins a look at all the baseline code, which blLookEnd ends
+// however the look does, given what this answers: false under another
+// look, which ends itself. A look only lets go of code. It runs no script,
+// makes no code and pushes no frame, so that nothing comes to be held
+// between its read of the stack and its last question.
+func (s *jitState) blLookBegin() bool {
+	if s.blHeld.under {
+		return false
+	}
+	s.blHeld.under = true
+	return true
+}
+
+// blLookEnd ends the look own says blLookBegin began, and drops what it
+// read: a question after it is answered by the stack as it is then.
+func (s *jitState) blLookEnd(own bool) {
+	if !own {
+		return
+	}
+	h := &s.blHeld
+	h.under, h.asked, h.known, h.lo, h.hi = false, false, false, 0, 0
+	if h.addrs = h.addrs[:0]; cap(h.addrs) > blHeldKeep {
+		h.addrs = nil
+	}
+}
+
+// blHeldKeep is how many addresses' room a look leaves the next.
+const blHeldKeep = 1024
+
+// blReadHeld reads, for the look under way, the stack in use and the
+// native contexts.
+func (s *jitState) blReadHeld() {
+	r, h := s.rt, &s.blHeld
+	h.lo, h.hi = math.MaxUint64, 0
+	in := func(b *jitBaseline) {
+		if b != nil && b.code != nil {
+			lo := uint64(b.code.Base())
+			h.lo, h.hi = min(h.lo, lo), max(h.hi, lo+uint64(b.bytes))
+		}
+	}
+	for _, u := range s.blCodes {
+		in(u.b)
+	}
+	for _, u := range s.blTypedCodes {
+		in(u.b)
+	}
+	lo, hi, last, addrs := h.lo, h.hi, uint64(0), h.addrs[:0]
+	n := s.blStackWords()
 	for i := range n {
-		if w := math.Float64bits(r.stack[i].num); w >= lo && w < hi {
-			return true
+		// A recursion's records mostly hold one address.
+		if w := math.Float64bits(r.stack[i].num); w >= lo && w < hi && w != last {
+			addrs, last = append(addrs, w), w
 		}
 	}
 	for _, c := range r.nativeCtxs {
 		if w := uint64(c.after); w >= lo && w < hi {
-			return true
+			addrs = append(addrs, w)
 		}
 	}
-	return false
+	slices.Sort(addrs)
+	h.addrs, h.known = slices.Compact(addrs), true
+	h.words += uint64(n)
+}
+
+// blStackWords is how many of the stack's words a read of what is held
+// looks at: those in use this turn, a record's past them.
+func (s *jitState) blStackWords() int {
+	r := s.rt
+	return min(max(r.stackHigh, r.stackTop)+bytecode.RFrameRecRegs+1, len(r.stack))
+}
+
+// blHolds reports whether a word of the stack or a native context's address
+// lies from lo to hi, and how many of the stack's words it read.
+func (s *jitState) blHolds(lo, hi uint64) (held bool, words int) {
+	r, n := s.rt, s.blStackWords()
+	for i := range n {
+		if w := math.Float64bits(r.stack[i].num); w >= lo && w < hi {
+			return true, i + 1
+		}
+	}
+	for _, c := range r.nativeCtxs {
+		if w := uint64(c.after); w >= lo && w < hi {
+			return true, n
+		}
+	}
+	return false, n
 }
 
 // jitBLDrop drops the baseline code u of the function whose register code
@@ -885,6 +999,7 @@ func (u *blUse) blUsed() bool {
 // on in the interpreter, and the template is given code again once it is
 // hot again.
 func (s *jitState) blFlush(tick uint64) {
+	defer s.blLookEnd(s.blLookBegin())
 	for k, u := range s.blCodes {
 		if k.Value() == nil {
 			s.blDropDead(k, u)
@@ -901,6 +1016,20 @@ func (s *jitState) blFlush(tick uint64) {
 	if len(s.blTypedCodes) > 0 {
 		s.blFlushTyped(tick)
 	}
+}
+
+// blRelease gives back, as the state is released (releaseJIT), the baseline
+// code nothing holds.
+func (s *jitState) blRelease() {
+	defer s.blLookEnd(s.blLookBegin())
+	for k, u := range s.blCodes {
+		if k.Value() == nil {
+			s.blDropDead(k, u)
+		} else if !s.blOnStack(u.b) {
+			s.jitBLDrop(k, u)
+		}
+	}
+	s.blReleaseTyped()
 }
 
 // jitBLShare is the baseline tier's bound as a share of the JIT's budget
@@ -937,6 +1066,7 @@ func (s *jitState) blMakeRoom(need int) bool {
 		// Nothing has aged since the last look found no room.
 		return false
 	}
+	defer s.blLookEnd(s.blLookBegin())
 	// The collected templates' code is given back as the look finds it,
 	// the rest sorted only where that is not room enough.
 	v := s.blVictims(s.blVictimBuf[:0], now)

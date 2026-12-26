@@ -2682,6 +2682,9 @@ type jitState struct {
 	// in that build alone (jitResumeDepth).
 	noContextFor func(r *Runtime, k int) bool
 	resumedAt    func(r *Runtime, e *jitRegEntry)
+	// blHeld is what a look at all the baseline code reads of the stack
+	// (blOnStack). Last, as noEntryRefusals.
+	blHeld blHeldLook
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
@@ -3505,14 +3508,7 @@ func (r *Runtime) releaseJIT() bool {
 	// The baseline code, whose chunks are unmapped (or kept as the
 	// process's spares) once no code is left in them: a closed runtime's
 	// had stayed mapped for the process's life.
-	for k, u := range r.jit.blCodes {
-		if k.Value() == nil {
-			r.jit.blDropDead(k, u)
-		} else if !r.jit.blOnStack(u.b) {
-			r.jit.jitBLDrop(k, u)
-		}
-	}
-	r.jit.blReleaseTyped()
+	r.jit.blRelease()
 	// Not while a native run is under way, suspended in a call of Go that
 	// released it: it goes on with the state its contexts and pins are in.
 	// Nor while a run Go drives holds code it let go of (regRetired),

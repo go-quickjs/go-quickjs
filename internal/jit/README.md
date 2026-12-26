@@ -9900,11 +9900,13 @@ drop 1,725 functions' optimized code in Typescript. Its frames go on in
 the interpreter, and the template is given code again once hot again.
 Code a frame record's return address points into -- a call its code
 made whose callee has not returned -- is kept by both (`blOnStack`, a
-look at the number words of the stack in use), as a collector keeps the
-code a frame on the stack runs. So is code that waits for a call of Go
-made with no exit (`nativeBLProp`, `nativeBLCompare`): its context's
-`after` holds the address it goes on at, until the code, gone on with,
-clears it, whatever the call came to
+look at the number words of the stack in use, which the flush, the room
+made and the state's release each read twice at most, for the first code
+they ask of and for all the rest: `blLookBegin`), as a collector keeps the
+code a frame on the stack runs. So is code that waits for a call of Go made
+with no exit (`nativeBLProp`, `nativeBLCompare`): its context's `after`
+holds the address it goes on at, until the code, gone on with, clears it,
+whatever the call came to
 (`TestBaselineHeldAcrossGoCalls`, `TestBaselineHeldAcrossGoThrow`).
 Every way to drop baseline code asks, a collected module's code among
 them (`TestBaselineDeadCodeHeld`).

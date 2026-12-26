@@ -453,7 +453,9 @@ A record's continuation may be an address in a template's baseline code
 while a callee runs. The JIT's flush, the cache's victims when it makes
 room and the memory limit's settle keep code a live record returns into
 (`blOnStack`): Go scans the value stack's number words up to its high
-water for addresses in the code's range, and keeps what one falls in.
+water for addresses in the code's range, and keeps what one falls in. A
+look at all the code reads the stack twice at most, whatever code there
+is (`blLookBegin`).
 Baseline code that waits for a call of Go it makes with no exit -- a
 megamorphic read or write, a comparison, a BigInt operator -- is gone on
 with at an address no record holds: its native context's `after`, which
