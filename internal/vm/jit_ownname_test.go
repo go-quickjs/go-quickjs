@@ -4,6 +4,9 @@ package vm
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -100,12 +103,44 @@ var ownNameUses = []struct{ name, use string }{
 	{"called", "say(own(-1, -1) === id); say(own.call(null, -1, -1) === id); say(Reflect.apply(own, null, [-1, -1]) === id); say(own.bind(null, -1, -1)() === id)"},
 	{"constructed", "say(new own(-1, -1) instanceof own); G = own"},
 	{"extended", "G = Object.getPrototypeOf(class extends own {})"},
-	{"tagged", "say(typeof own`t`)"},
+	{"tagged", "if (x != 't' && p != 't') say(typeof own`t`)"},
 	{"given", "say([-1, -1].map(own).length); G = own"},
 	{"assigned", "own = 5; G = own"},
 	{"caller", "G = own; who(); say(seen === G)"},
 	{"trace", "G = own; say(String(new Error('t').stack).split('\\n')[1].trim().split(' ')[1])"},
 }
+
+// ownNameSetup's times runs f(a, id) n times and says what it returned and
+// put in G, and which values it noted: whose says of a function whether it is
+// that call's own. Such a function returns, of the arguments (-1, -1), the
+// call's id, a multiple of 100, and which of the call's functions it is.
+const ownNameSetup = `
+	var G, seen, box = {}, list = [1], key = 'k', late = [], marks = new WeakMap(), out = {}
+	function say(v) { out[typeof v + ' ' + String(v)] = 1 }
+	function keep(v) { return v }
+	function self() { return this }
+	function who() { seen = who.caller }
+	function each(a, f) { var r; for (var i = 0; i < a.length; i++) r = f(a[i], i); return r }
+	function eachOf(a) { var r; for (var i = 0; i < a.length; i++) r = arguments[1](a[i], i); return r }
+	function whose(v, id) {
+		if (typeof v !== 'function') return Array.isArray(v) || ArrayBuffer.isView(v) ? '[' + Array.from(v, e => whose(e, id)) + ']' : typeof v + ' ' + String(v)
+		var n; try { n = v(-1, -1) } catch (e) { n = e.name }
+		return typeof n !== 'number' ? 'other ' + v.name : n - n % 100 === id ? 'own' + (n % 100 || '') : "another call's"
+	}
+	var turn = 0, warm = [1, 2, 3], cold = [1, 2, 1000]
+	function times(f, n) {
+		var got = {}
+		for (var i = 0; i <= n; i++) {
+			var id = turn += 100, r
+			G = undefined
+			try { r = f(i === n ? cold : warm, id) } catch (e) { r = typeof e === 'function' ? e : e.name + e.message }
+			if (i % 16 === 0 || i === n) got[whose(r, id) + ' ' + whose(G, id)] = 1
+		}
+		var said = Object.keys(out).join()
+		out = {}
+		return Object.keys(got).join(' | ') + ' ; ' + said + ' ; ' + late.every(x => x)
+	}
+`
 
 // TestJITLoopCallbackOwnName holds what a named function expression given
 // to a built-in's loop, made at each call, has by its own name, wherever it
@@ -118,38 +153,11 @@ func TestJITLoopCallbackOwnName(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	const setup = `
-		var G, seen, box = {}, list = [1], key = 'k', late = [], marks = new WeakMap(), out = {}
-		function say(v) { out[typeof v + ' ' + String(v)] = 1 }
-		function keep(v) { return v }
-		function self() { return this }
-		function who() { seen = who.caller }
-		function each(a, f) { var r; for (var i = 0; i < a.length; i++) r = f(a[i], i); return r }
-		function eachOf(a) { var r; for (var i = 0; i < a.length; i++) r = arguments[1](a[i], i); return r }
-		function whose(v, id) {
-			if (typeof v !== 'function') return Array.isArray(v) || ArrayBuffer.isView(v) ? '[' + Array.from(v, e => whose(e, id)) + ']' : typeof v + ' ' + String(v)
-			var n; try { n = v(-1, -1) } catch (e) { n = e.name }
-			return n === id ? 'own' : typeof n === 'number' ? "another call's" : 'other ' + v.name
-		}
-		var turn = 0, warm = [1, 2, 3], cold = [1, 2, 1000]
-		function times(f, n) {
-			var got = {}
-			for (var i = 0; i <= n; i++) {
-				var id = ++turn, r
-				G = undefined
-				try { r = f(i === n ? cold : warm, id) } catch (e) { r = typeof e === 'function' ? e : e.name + e.message }
-				if (i % 16 === 0 || i === n) got[whose(r, id) + ' ' + whose(G, id)] = 1
-			}
-			var said = Object.keys(out).join()
-			out = {}
-			return Object.keys(got).join(' | ') + ' ; ' + said + ' ; ' + late.every(x => x)
-		}
-	`
 	for _, loop := range ownNameLoops {
 		t.Run(loop.name, func(t *testing.T) {
 			t.Parallel()
 			var defs strings.Builder
-			defs.WriteString(setup)
+			defs.WriteString(ownNameSetup)
 			var rounds []string
 			for _, when := range []struct{ name, cond string }{{"cold", "x > 100 || p > 100"}, {"hot", "x > 1"}} {
 				for _, u := range ownNameUses {
@@ -327,5 +335,72 @@ func TestJITLoopCallbackShown(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// ownNameWord is own, the name ownNameUses give the callback, and ownNameId
+// what they compare with, its answer to (-1, -1).
+var ownNameWord, ownNameId = regexp.MustCompile(`\bown\b`), regexp.MustCompile(`\bid\b`)
+
+// ownNameProgram is a program of seed: functions whose loops' callbacks do
+// one to three of ownNameUses with their own names, each on some of their
+// calls, some with a loop in them whose callback does so too, and the rounds
+// that run them.
+func ownNameProgram(seed uint64) (setup string, rounds []string) {
+	r := rand.New(rand.NewPCG(seed, 59))
+	conds := []string{"x > 100 || p > 100", "x > 1", "x === 2", "true", "id % 1700 === 0", "x > 2 && id % 300 === 0"}
+	made := 0
+	var loop func(depth int) string
+	loop = func(depth int) string {
+		made++
+		l, name, id := ownNameLoops[r.IntN(len(ownNameLoops))], fmt.Sprintf("own%d", made), fmt.Sprintf("(id + %d)", made)
+		var b strings.Builder
+		fmt.Fprintf(&b, "function %s(%s) { if (x === -1) return %s; ", name, l.params, id)
+		for range 1 + r.IntN(3) {
+			use := ownNameUses[r.IntN(len(ownNameUses))].use
+			use = ownNameWord.ReplaceAllString(ownNameId.ReplaceAllString(use, id), name)
+			fmt.Fprintf(&b, "if (%s) { %s } ", conds[r.IntN(len(conds))], use)
+		}
+		if depth > 0 && r.IntN(2) == 0 {
+			fmt.Fprintf(&b, "if (%s) { %s } ", conds[r.IntN(len(conds))], loop(depth-1))
+		}
+		fmt.Fprintf(&b, "return %s }", l.ret)
+		return "{ let r, g; r = " + strings.Replace(l.call, "CB", b.String(), 1) + "; res.push(r) }"
+	}
+	var b strings.Builder
+	b.WriteString(ownNameSetup)
+	for i := range 4 {
+		fmt.Fprintf(&b, "function f%d(a, id) { var cap, res = []; ", i)
+		for range 1 + r.IntN(2) {
+			b.WriteString(loop(1) + " ")
+		}
+		b.WriteString("if (cap !== undefined) G = cap; return res }\n")
+		rounds = append(rounds, fmt.Sprintf("'f%d: ' + times(f%d, 60)", i, i), fmt.Sprintf("'f%d: ' + times(f%d, 20)", i, i))
+	}
+	return b.String(), rounds
+}
+
+// TestJITLoopCallbackOwnNameRandom runs generated programs of callbacks that
+// use their own names: every answer is the interpreter's. A failure names
+// its seed; QJS_ESCAPE_FIRST and QJS_ESCAPE_PROGRAMS choose others.
+func TestJITLoopCallbackOwnNameRandom(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	first, programs := escapeSeedsForTest(60)
+	for seed := first; seed < first+programs; seed++ {
+		setup, rounds := ownNameProgram(seed)
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				if t.Failed() {
+					t.Errorf("seed %d:\n%s", seed, setup[len(ownNameSetup):])
+				}
+			}()
+			for _, s := range []jitStressConfig{{threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
+				jitAgreesForTestWith(t, s, setup, rounds...)
+			}
+		})
 	}
 }
