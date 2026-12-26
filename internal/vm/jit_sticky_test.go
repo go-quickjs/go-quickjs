@@ -58,9 +58,13 @@ func TestJITSlowCodeJudgedAgain(t *testing.T) {
 }
 
 // A call left to Go (jitCallDone), decided from what it met at its fourth
-// exit -- a bound function, which native code does not call -- is decided
-// again when the code is compiled again (regCallSites), from what the
-// caches know then: the plain function it calls now, called natively.
+// call of Go -- a host's Go function, which native code calls only through
+// Go -- is decided again when the code is compiled again (regCallSites),
+// from what the caches know then: the plain function it calls now, called
+// natively or inlined. The callee is a host's function because nothing
+// native code may come to call another way is: a script's callee native
+// code does not call in place (a bound function's, a proxy's) is no call
+// of Go to settle once native code makes it a generic call.
 func TestJITCallLeftToGoDecidedAgain(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -71,9 +75,12 @@ func TestJITCallLeftToGoDecidedAgain(t *testing.T) {
 	if r.jitCallThreshold <= 1 {
 		t.Skip("the runtime compiles eagerly (QJS_JIT_STRESS)")
 	}
+	r.global.setOwnRaw(r.atoms.intern("hostAdd"), Obj(r.newNativeFunc("hostAdd", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
+		return Float(args[0].Number() + args[1].Number()), nil
+	})), propDefault)
 	const setup = `
 		function add(a, b) { let s = a; for (let i = 0; i < 2; i++) s = (s + b) | 0; return s }
-		var fn = add.bind(null)
+		var fn = hostAdd
 		var o = { k: 1 }
 		function h(n, j) { let s = 0; for (let i = 0; i < n; i++) { s = fn(s, i) | 0; if (j) s = (s + o.k) | 0 } return s }`
 	if _, err := r.Run(compileForTest(t, setup)); err != nil {
@@ -89,15 +96,19 @@ func TestJITCallLeftToGoDecidedAgain(t *testing.T) {
 	// its call sites by register pc.
 	e := jitHintForTest(r, cl)
 	if e == nil || !jitEntryCodeForTest(r, e) || !slices.Contains(e.callSites, jitCallDone) {
-		t.Skipf("h's call of a bound function was not left to Go: %+v", e)
+		t.Fatalf("h's call of a host's function was not left to Go: %+v", e)
 	}
 	// The plain function from now on, and a count that is a string, a
-	// speculation h is compiled again for.
-	if _, err := r.Run(compileForTest(t, `fn = add; for (let k = 0; k < 12; k++) h('200', 0)`)); err != nil {
-		t.Fatal(err)
+	// speculation h is compiled again for if nothing else has it so.
+	serial := e.ssaSerial
+	if v, err := r.Run(compileForTest(t, `fn = add; for (let k = 0; k < 12; k++) h('200', 0); h(200, 0)`)); err != nil || v.Number() != 39800 {
+		t.Fatalf("= %v, %v, want 39800", v, err)
 	}
 	e = jitHintForTest(r, cl)
-	if e == nil || !slices.ContainsFunc(e.nativeCalls, func(x jitInline) bool { return x.closure() != nil && x.closure().fn.Name == "add" }) &&
+	if e == nil || e.ssaSerial == serial {
+		t.Fatalf("h not compiled again: %+v", e)
+	}
+	if !slices.ContainsFunc(e.nativeCalls, func(x jitInline) bool { return x.closure() != nil && x.closure().fn.Name == "add" }) &&
 		!slices.ContainsFunc(e.inlines, func(x jitInline) bool { return x.closure() != nil && x.closure().fn.Name == "add" }) {
 		t.Errorf("h's call, left to Go, not decided again for add: reopts %d callSites %v nativeCalls %d inlines %d failed %v", e.reopts, e.callSites, len(e.nativeCalls), len(e.inlines), e.failed)
 	}
