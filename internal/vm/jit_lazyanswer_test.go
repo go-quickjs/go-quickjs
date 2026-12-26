@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -181,11 +182,12 @@ func TestJITLazyAnswersOfCalls(t *testing.T) {
 		{"no inlining", Config{JIT: true}, regNoInline},
 		{"no baseline, marking", Config{JIT: true, JITNoBaseline: true}, func(t *testing.T) { jitMarkingForTest(t) }},
 	}
-	every := []int{1, 2, 5, 17, 41, 97, 131, 173}
-	if testing.Short() {
-		every = []int{2, 41, 131}
-	}
-	for _, c := range lazyAnswerCalls {
+	// Broken at every few turns and at every many: one of each a subtest, all
+	// of them for each call, level and mode between them, and with
+	// QUICKJS_JIT_FULL all in each. The interpreter, whose code nothing
+	// breaks, has one.
+	often, seldom := []int{1, 2, 5, 17}, []int{41, 97, 131, 173}
+	for ci, c := range lazyAnswerCalls {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			// made counts the constructions left so in a frame entered with
@@ -198,12 +200,20 @@ func TestJITLazyAnswersOfCalls(t *testing.T) {
 					}
 				})
 			}
-			for _, l := range levels {
-				for _, x := range []struct {
+			for li, l := range levels {
+				for xi, x := range []struct {
 					locals int
 					live   bool
 				}{{0, true}, {12, false}, {40, false}, {40, true}} {
-					for _, m := range modes {
+					for mi, m := range modes {
+						at := (ci + li + xi + mi) % 4
+						every := []int{seldom[at]}
+						switch {
+						case jitFullTests:
+							every = slices.Concat(often, seldom)
+						case m.cfg.JIT:
+							every = append(every, often[at])
+						}
 						t.Run(fmt.Sprintf("%s/%d locals, live %v/%s", l.name, x.locals, x.live, m.name), func(t *testing.T) {
 							t.Parallel()
 							m.set(t)

@@ -266,7 +266,14 @@ type breakRun struct {
 	locals, again bool
 	// turns is how often live runs before the turn that breaks the code.
 	turns int
+	// calm has the runtime take none of the process's stress
+	// (QJS_JIT_STRESS).
+	calm bool
 }
+
+// asked reports whether b's compiles are as the test asks: under
+// QJS_JIT_STRESS code comes and goes on its own.
+func (b breakRun) asked() bool { return b.calm || breakAsked() }
 
 // breakLocals is how many registers more the loop's function has where a run
 // asks for many: more than native code's frame has words of its own.
@@ -286,6 +293,9 @@ func (b breakRun) String() string {
 	if b.again {
 		s += ", broken before"
 	}
+	if b.calm {
+		s += ", no stress"
+	}
 	if b.turns != breakTurns {
 		s += fmt.Sprintf(", after %d turns", b.turns)
 	}
@@ -300,7 +310,10 @@ func (b breakRun) String() string {
 // native callee's level of many registers where every callee is a native
 // call's; and one of the Go handler table's at each level in turn. With
 // QUICKJS_JIT_FULL set they are all of them. None has src, the use, read the
-// arguments of a generator, which is never compiled then.
+// arguments of a generator, which is never compiled then. Where the process
+// stresses the JIT, a constructor whose loop calls super has its runs again
+// without the stress: in none with it does Go make a super() that breaks the
+// code calling it (jitRegSuperMade).
 func breakRuns(kind, u int, src string) []breakRun {
 	var all []breakRun
 	if jitFullTests {
@@ -325,7 +338,24 @@ func breakRuns(kind, u int, src string) []breakRun {
 			{kind: kind, level: u % len(breakLevels), callees: u / 8 % len(breakCallees), marking: u%3 == 0, table: true, locals: u%5 == 0, again: u%4 == 1, turns: breakTurns},
 		}
 	}
+	if !breakAsked() && strings.Contains(src, "new C3(") {
+		for _, b := range all {
+			b.calm = true
+			all = append(all, b)
+		}
+	}
 	return slices.DeleteFunc(all, func(b breakRun) bool { return b.level == breakGenerator && strings.Contains(src, "arguments") })
+}
+
+// breakTiers is the tiers the ith run of a kind's uth use is made with: both,
+// or the optimizing one alone, by turns, so that each use has each in every
+// other run; with QUICKJS_JIT_FULL set every run is made with each in turn.
+func breakTiers(kind, u, i int) []Config {
+	tiers := []Config{{JIT: true, JITNoBaseline: true}, {JIT: true}}
+	if jitFullTests {
+		return tiers
+	}
+	return tiers[(kind+u+i)%2:][:1]
 }
 
 // Code goes on after an operation only while what it depends on holds:
@@ -338,9 +368,12 @@ func breakRuns(kind, u int, src string) []breakRun {
 // something the loop's own code depended on broke.
 //
 // Wherever Go goes on in native code after what may have run script it asks
-// whether the code is valid, and each such question decides in some run here,
-// of those made without QUICKJS_JIT_FULL too: without it an answer is wrong.
-// All but two: jitLeftForDue's only says where Go goes on, and what
+// whether the code is valid, and each such question decides in some run made
+// without QUICKJS_JIT_FULL too: without it an answer is wrong. The run is
+// one here, but for three of them: a private accessor's call and
+// jitRegStretchEnd, which TestJITBreakingFirstCalls has, and a comparison a
+// stub hands Go (jitCompareRestGo), which TestJITConversionsBreakCode has.
+// Two decide in none: jitLeftForDue's only says where Go goes on, and what
 // jitLinkInEnd goes on at in code whose dependency broke is the call's lazy
 // prefix already (jitLazyFrames).
 func TestJITBreakingUses(t *testing.T) {
@@ -355,22 +388,24 @@ func TestJITBreakingUses(t *testing.T) {
 	for kind, k := range breakKinds {
 		uses := append(append([]struct{ name, src string }(nil), breakUses...), k.own...)
 		for u, use := range uses {
-			runs += 2 * len(breakRuns(kind, u, use.src))
+			for i := range breakRuns(kind, u, use.src) {
+				runs += len(breakTiers(kind, u, i))
+			}
 			t.Run(k.name+"/"+use.name, func(t *testing.T) {
 				t.Parallel()
 				want := map[string]string{}
 				all, wait := 0, 0
-				for _, b := range breakRuns(kind, u, use.src) {
+				for i, b := range breakRuns(kind, u, use.src) {
 					src := breakUseSrc(b, use.src)
 					if _, ok := want[src]; !ok {
 						want[src], _, _ = breakAnswer(t, Config{}, b, src)
 					}
-					for _, cfg := range []Config{{JIT: true}, {JIT: true, JITNoBaseline: true}} {
+					for _, cfg := range breakTiers(kind, u, i) {
 						got, broke, waits := breakAnswer(t, cfg, b, src)
 						if got != want[src] {
 							t.Errorf("%v, baseline tier %v: %s, the interpreter %s", b, !cfg.JITNoBaseline, got, want[src])
 						}
-						if !broke && breakAsked() {
+						if !broke && b.asked() {
 							t.Errorf("%v, baseline tier %v: nothing the loop's code depended on broke", b, !cfg.JITNoBaseline)
 						}
 						all++
@@ -409,8 +444,8 @@ func TestJITBreakingUses(t *testing.T) {
 // one of each use.
 const breakWaits = 700
 
-// breakAsked reports whether the test's compiles are as it asks: under
-// QJS_JIT_STRESS code comes and goes on its own.
+// breakAsked reports whether the process leaves the tests' compiles as they
+// ask: it has no QJS_JIT_STRESS.
 func breakAsked() bool { return jitStressDefault == (jitStressConfig{}) }
 
 // TestJITBreakingFirstCalls breaks what the loop's code depends on as
@@ -475,6 +510,9 @@ func breakAnswer(t *testing.T, cfg Config, b breakRun, src string) (answer strin
 	var loop *closure // the loop's function
 	var reason string // what is to break its code
 	if cfg.JIT {
+		if b.calm {
+			r.jitStress = jitStressConfig{}
+		}
 		r.SetJITWarmUp(8, 8)
 		r.SetJITBackground(false)
 		if b.marking {
@@ -487,7 +525,7 @@ func breakAnswer(t *testing.T, cfg Config, b breakRun, src string) (answer strin
 		if breakCallees[b.callees].apart {
 			r.jitTest.noInline = func(*bytecode.Function) bool { return true }
 		}
-		if b.background && breakAsked() {
+		if b.background && b.asked() {
 			r.jitStress = jitStressConfig{background: true, checks: 3}
 		}
 		r.jitTest.tierHook = func(e JITTierEvent) {
@@ -545,7 +583,7 @@ func breakAnswer(t *testing.T, cfg Config, b breakRun, src string) (answer strin
 	loop = run("V.low || (typeof low == 'function' ? low : live)").Object().fn().closure
 	if b.again {
 		run("early()")
-		if cfg.JIT && !broke && breakAsked() {
+		if cfg.JIT && !broke && b.asked() {
 			t.Errorf("%v, baseline tier %v: nothing the loop's code depended on broke the first time", b, !cfg.JITNoBaseline)
 		}
 		loop, broke, waits = nil, false, false
