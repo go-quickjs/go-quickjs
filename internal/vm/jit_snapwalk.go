@@ -477,14 +477,11 @@ func gatherInline(s *jitSnapshot, fb *jitRegFeedback) {
 		if !x.forEach || !x.cb.set() || x.dead() && !x.retirable() {
 			continue
 		}
-		// Each read once, alive: one that dies before the worker reads it
-		// is passed over there (jitForEachOf) -- but for its template
-		// (jitInline's tmpl), the asking's to learn it by its code once its
-		// callback has died (jitLearnedByCode), taken whatever has.
-		cb, cbObj, obj, proto := x.callback(), x.callbackObject(), x.object(), x.typedProto()
-		if cb == nil && !x.byCode && x.tmpl != nil {
-			cb, cbObj = (*closure)(x.tmpl), nil
-		}
+		// Each read once, as the worker's question reads them
+		// (jitForEachOf): alive, held from here (t.target's facts), or by
+		// its code (target).
+		cb, cbObj, _ := x.target()
+		obj, proto := x.object(), x.typedProto()
 		if cb == nil || obj == nil {
 			continue
 		}
@@ -836,7 +833,7 @@ func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, 
 	for _, f := range s.d.inline.loops {
 		l := s.d.calls.tg.learned
 		if f.i < len(l.nativeCalls) {
-			if cb := l.nativeCalls[f.i].callback(); cb != nil && cb.reg != nil {
+			if cb, _, _ := l.nativeCalls[f.i].target(); cb != nil && cb.reg != nil {
 				n := s.prepareNode(r, cb)
 				if w.eager != jitWalkDerived {
 					return nestBuf, direct

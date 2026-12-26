@@ -396,10 +396,10 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			// closure it met alive or not.
 			t.target(s, r, nil, tm, tm.reg, argc)
 		}
-		// Each read once: one that died since it was learned is as never
-		// learned.
-		o, xcl, parent := x.object(), x.closure(), x.parentClass()
-		if o == nil && !x.byCode || xcl == nil && x.cl.set() || parent == nil && x.parent.set() {
+		// Each read once, as the call's question reads them (callTargets).
+		xcl, o, byCode := x.target()
+		parent := x.parentClass()
+		if o == nil && !byCode || xcl == nil && x.cl.set() || parent == nil && x.parent.set() {
 			continue
 		}
 		if x.pool != nil {

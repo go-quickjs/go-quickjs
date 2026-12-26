@@ -4420,7 +4420,10 @@ died -- but for what the JIT learns must not depend on when the collector
 runs: a call keeps, for each function it met, a closure of the template
 that captures nothing (`jitInline`'s `tmpl`), which a call learned by its
 code is compiled from whichever closure of it is alive, and a target of a
-call its code can name that died stays learned by its code (`retirable`).
+call its code can name that died stays learned by its code (`retirable`):
+to a compile that finds it dead before a prune does, too. Every question
+reads an entry once, through `jitInline`'s `target`, whose answer is either
+the closure and its object or the code, never a part of each.
 Let go, the closure a call met next was learned by its object wherever the
 collector had run in between, and AWFY's DeltaBlue ran twice as slow in a
 third of its runs. What died, and a call's learning by its object that one

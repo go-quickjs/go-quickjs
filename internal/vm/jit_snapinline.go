@@ -706,10 +706,12 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 		if x.pc != rpc || !x.forEach || !x.cb.set() {
 			continue
 		}
-		// Each read once: one that died since it was learned is as never
-		// learned.
-		cb, cbObj, obj, typed := x.callback(), x.callbackObject(), x.object(), x.typedProto()
-		if cb == nil || cbObj == nil && x.cbObj.set() && !x.byCode || obj == nil || typed == nil && x.proto.set() {
+		// Each read once: a callback that died since it was learned is
+		// known by its code (target), and a loop whose built-in or typed
+		// arrays' prototype died is as never learned.
+		cb, cbObj, byCode := x.target()
+		obj, typed := x.object(), x.typedProto()
+		if cb == nil || cbObj == nil && x.cbObj.set() && !byCode || obj == nil || typed == nil && x.proto.set() {
 			continue
 		}
 		kind := src.loopKind(obj)
@@ -741,13 +743,13 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 				return ssa.ForEachSite{}, false
 			}
 		}
-		site, ok := q.callSite(pc, cbObj, cb, reg, argc, true, nil, nil, x.byCode, false)
+		site, ok := q.callSite(pc, cbObj, cb, reg, argc, true, nil, nil, byCode, false)
 		if !ok {
 			return ssa.ForEachSite{}, false
 		}
 		k.holders = append(k.holders, obj)
 		fe := ssa.ForEachSite{Fn: uintptr(unsafe.Pointer(obj)), Kind: kind, Proto: proto, Callback: site}
-		if in, ok := q.callbackInline(src, i, x, cb, cbObj, site, argc); ok {
+		if in, ok := q.callbackInline(src, i, x, cb, cbObj, byCode, site, argc); ok {
 			fe.Inline = &in
 			if fe.Made = q.madeCallback(pc, cb); fe.Made != nil && l.callbackSeen {
 				fe.Made.Seen = true
@@ -759,12 +761,12 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 }
 
 // callbackInline is the InlineSite of x's callback, cl, of function object
-// o, read from x by its caller, x the i-th of the
-// learning's native calls, a loop's (ForEach), of src, for native code to
-// inline in the loop, as V8 inlines a forEach's callback, under the rules
-// a register callee's inlining follows (jitRegFeedback's Inline): the one
-// closure the loop has been given, which the loop checks it is given, its
-// window the loop's call's operands -- or, one made anew at each call of
+// o, or known by its code (byCode), as x's one read gave them (target): x
+// the i-th of the learning's native calls, a loop's (ForEach), of src, for
+// native code to inline in the loop, under the rules a register callee's
+// inlining follows (jitRegFeedback's Inline): the one closure the loop has
+// been given, which the loop checks it is given, its window the loop's
+// call's operands -- or, one made anew at each call of
 // its maker (byCode), no object, for the builder to inline where the
 // caller makes it just before the call (madeCallback, ssa's madeAt) -- not
 // an arrow that reads its this, which may come from any frame, nor a
@@ -776,8 +778,7 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 // loop's own entry), called natively since: kept among the call's
 // inlines, its leaving had made the loop's call a native call of the
 // callback, and the loop was built no more.
-func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, cl *closure, o *Object, site ssa.CallSite, argc int) (ssa.InlineSite, bool) {
-	byCode := x.byCode || site.ByCode != 0
+func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, cl *closure, o *Object, byCode bool, site ssa.CallSite, argc int) (ssa.InlineSite, bool) {
 	if site.ArrowThis || cl.fn == q.fn || src.noInlined(cl.fn) ||
 		cl.fn.CoerceThis && cl.fn.UsesThis && cl.fn.Kind != bytecode.KindArrow || src.cbLeft(i, x) {
 		return ssa.InlineSite{}, false

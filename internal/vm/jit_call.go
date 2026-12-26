@@ -550,13 +550,13 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			if (x.pool != nil) != newW || x.forEach || x.active.set() {
 				continue
 			}
-			// Each read once: one that has died since it was learned is
-			// passed over, as one never learned.
-			// One learned by its code is of its template (jitInline's
-			// tmpl), its object any of its closures' or none.
-			cl, o, parent := x.closure(), x.object(), x.parentClass()
-			if cl != nil && (o != nil || x.byCode) && (parent != nil || !x.parent.set()) {
-				q.addTarget(t, pc, argc, method, o, cl, src.reg(cl), x.pool, parent, x.byCode && !x.via, x.via)
+			// Each read once: one learned by its code, or that has died
+			// since it was learned, is of its template (target), its object
+			// none; one that cannot be is passed over, as one never learned.
+			cl, o, byCode := x.target()
+			parent := x.parentClass()
+			if cl != nil && (o != nil || byCode) && (parent != nil || !x.parent.set()) {
+				q.addTarget(t, pc, argc, method, o, cl, src.reg(cl), x.pool, parent, byCode && !x.via, x.via)
 			}
 		}
 	}

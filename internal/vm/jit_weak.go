@@ -50,15 +50,6 @@ func (x *jitInline) object() *Object {
 	return x.obj.get()
 }
 
-// callbackObject is a loop's callback's function object, as object is a
-// call's.
-func (x *jitInline) callbackObject() *Object {
-	if x.byCode && x.forEach && x.tmpl != nil {
-		return nil
-	}
-	return x.cbObj.get()
-}
-
 // closure is x's function's closure: of one learned by its code, the
 // closure it met last where that lives, else its template's (tmpl) --
 // which is there whatever the collector has found dead.
@@ -75,6 +66,50 @@ func (x *jitInline) callback() *closure {
 		return c
 	}
 	return (*closure)(x.tmpl)
+}
+
+// target is what x answers a compile that asks for its function -- a
+// loop's for its callback (forEach) -- as it is at this one read: the
+// closure, its object, and whether the code is to know it by its code
+// (byCode), none of an object then; no closure where x answers nothing.
+// One learned by its object that has died answers by its code from then
+// on, where it may be kept so (retirable), not only once the next prune
+// has marked it (jitLearnedLive): passed over as never learned, it had
+// used up the compile that was asked for it (jitRegReopt), and, marked by
+// a prune since, was taken for known at the calls after, which asked for
+// none -- a loop's built-in was Go's call from then on. One that cannot be
+// kept so is let go of, and the next call Go makes learns it anew.
+//
+// The three are one read's, so that a call known by its code has no object
+// to check, nor one known by its object the code's checks: a question reads
+// x through this once, and hands on what it got. The questions of one
+// compile agree, as nothing they found alive dies before its end: on the
+// runtime's goroutine the code's keep holds the object of a site they made
+// (callSite's holders); a snapshot's gather holds, in its facts
+// (jitTargetsData's facts and regs), the closure and the object it read,
+// and the template's beside them, for as long as the worker derives and
+// builds from it. The template (tmpl) is x's own, which holds it strongly:
+// the list the compile reads, the function's learning or the snapshot's
+// copy of it (jitLearnedCopy), holds x to its end. It holds the function's
+// code, environment and realm, which x held as long before, and no closure
+// the program made.
+func (x *jitInline) target() (cl *closure, o *Object, byCode bool) {
+	c, w := x.cl, x.obj
+	if x.forEach {
+		c, w = x.cb, x.cbObj
+	}
+	cl = c.get()
+	if x.byCode && x.tmpl != nil {
+		if cl == nil {
+			cl = (*closure)(x.tmpl)
+		}
+		return cl, nil, true
+	}
+	o = w.get()
+	if (cl == nil && c.set() || o == nil && w.set()) && x.retirable() {
+		return (*closure)(x.tmpl), nil, true
+	}
+	return cl, o, x.byCode
 }
 func (x *jitInline) typedProto() *Object  { return x.proto.get() }
 func (x *jitInline) parentClass() *Object { return x.parent.get() }
