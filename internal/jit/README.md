@@ -8714,7 +8714,9 @@ the function (`jitRegEnter`, `jitRegHot`), a native caller's call of it,
 which leaves for Go (`jitRegLetGoOf`), a compile asked for it
 (`jitRegForAs`), a caller's compile that reads what it learned
 (`jitRegCalleeOf`) -- unparks it: every weak pointer's `Value`, nil from
-before its object's memory can be reused, is read; all alive, the slots
+before its object's memory can be reused, is read once, the pools' with
+the entry's, into a list that holds what they point to until the last slot
+is written (`jitParked`'s `take` and `put`); all alive, the slots
 are written back, the learned state too with what the copy learned
 meanwhile (`regRemembered`), and the code goes back into the cache with
 its link, no compile made; one dead, the code is let go of as the flush

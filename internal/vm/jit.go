@@ -2613,6 +2613,10 @@ type jitState struct {
 	// buildersFull is the length of builders at which jitAppend next looks
 	// for the frozen ones to let go of, or 0 for its least.
 	buildersFull int
+	// parkedHeld is a test's, called where what parked code held has been
+	// read and not yet written back (jitParked's put). Past the fields the
+	// handlers read.
+	parkedHeld func()
 	// regDue are the retired entries (regRetired) jitRegCloseRetired looks
 	// at next, and regUsed those a walk found used, with the runs under way
 	// then, fewest first; regDueSpare is the room regDue's last look

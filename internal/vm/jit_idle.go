@@ -5,6 +5,7 @@ package vm
 import (
 	"math"
 	"reflect"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -194,8 +195,9 @@ func (s *jitState) parkSpan() time.Duration {
 // a call Go makes of the function, a native caller's call of it, which
 // leaves for Go, a loop's check, a compile asked for it -- unparks it
 // (jitRegUnpark): every weak pointer's Value, which is nil from before
-// its object's memory can be reused, is read; all alive, the slots are
-// written back and the code goes back into the cache, its link set, with
+// its object's memory can be reused, is read once, into a list that holds
+// what they point to (take); all alive, the slots are written back from
+// the list (put) and the code goes back into the cache, its link set, with
 // no compile; any dead, the code is let go of as the flush lets go of
 // code, and the function warms up again. So no comparison against an
 // address an object no longer has is ever made. Code parked a flush age
@@ -484,7 +486,7 @@ func (p *jitParked) once(x unsafe.Pointer) bool {
 // emptied under such code, its source cleared, it had been filled again
 // with objects of no source, plain objects for new Array(n)'s arrays.
 // Every pool the entry meets is the entry's to find dead or put back as
-// it is put back (poolsAlive, restorePools), whoever parked it. The
+// it is put back (take, put), whoever parked it. The
 // source's sample, the last array the pool gave, which only teaches the
 // room of the next filling's (jitFillLiteral), is let go of, not held:
 // its death says nothing of the pool.
@@ -499,7 +501,7 @@ func (p *jitParked) pool(pool *abi.ObjectPool) {
 	}
 	clear(pool.Objects[:min(pool.Count, uint64(len(pool.Objects)))])
 	pool.Count, pool.Proto = 0, nil
-	rp := &jitParked{weaks: p.weaks}
+	rp := &jitParked{s: s, weaks: p.weaks}
 	if src := (*jitPoolSource)(pool.Source); src != nil {
 		src.sample, src.samples = nil, [jitArraySamples]*Object{}
 		rp.walk(jitParkPlans.source, unsafe.Pointer(src))
@@ -511,40 +513,72 @@ func (p *jitParked) pool(pool *abi.ObjectPool) {
 	s.parkedPools[pool] = rp
 }
 
-// poolsAlive reports whether what the parked pools of p hold is alive.
-func (p *jitParked) poolsAlive() bool {
-	for _, pool := range p.pools {
-		if rp := p.s.parkedPools[pool]; rp != nil && !rp.alive() {
-			return false
-		}
-	}
-	return true
-}
-
-// restorePools puts back the pools of p that are parked still, nil for
-// what died.
-func (p *jitParked) restorePools() {
+// take reads every weak pointer of p and of its pools parked still, each
+// once, into a list that holds what they point to, for put to write back,
+// and reports whether all of it is alive. Every Value is a question of its
+// own, which a collection between two answers differently: what one found
+// alive is alive for the next only while something holds it.
+func (p *jitParked) take() (held []unsafe.Pointer, ok bool) {
+	n := len(p.slots)
 	for _, pool := range p.pools {
 		if rp := p.s.parkedPools[pool]; rp != nil {
-			rp.restore()
+			n += len(rp.slots)
+		}
+	}
+	held = make([]unsafe.Pointer, 0, n)
+	if held, ok = p.takeSlots(held); !ok {
+		return nil, false
+	}
+	for _, pool := range p.pools {
+		if rp := p.s.parkedPools[pool]; rp != nil {
+			if held, ok = rp.takeSlots(held); !ok {
+				return nil, false
+			}
+		}
+	}
+	return held, true
+}
+
+// takeSlots is take of p's own slots, appended to held.
+func (p *jitParked) takeSlots(held []unsafe.Pointer) ([]unsafe.Pointer, bool) {
+	for i := range p.slots {
+		x := p.slots[i].w.Value()
+		if x == nil {
+			return held, false
+		}
+		held = append(held, unsafe.Pointer(x))
+	}
+	return held, true
+}
+
+// put writes back what take read, the slots of p and of its pools parked
+// still, whose parking ends. held holds each object until its slot does.
+func (p *jitParked) put(held []unsafe.Pointer) {
+	if h := p.s.parkedHeld; h != nil {
+		h()
+	}
+	at := p.putSlots(held, 0)
+	for _, pool := range p.pools {
+		if rp := p.s.parkedPools[pool]; rp != nil {
+			at = rp.putSlots(held, at)
 			delete(p.s.parkedPools, pool)
 		}
 	}
+	runtime.KeepAlive(held)
 }
 
-// alive reports whether everything p holds weakly is alive still.
-func (p *jitParked) alive() bool {
-	for _, s := range p.slots {
-		if s.w.Value() == nil {
-			return false
-		}
+// putSlots is put of p's own slots, from held's at on, and returns where
+// the next's begin.
+func (p *jitParked) putSlots(held []unsafe.Pointer, at int) int {
+	for i := range p.slots {
+		*p.slots[i].at = held[at+i]
 	}
-	return true
+	return at + len(p.slots)
 }
 
-// restore writes back each slot's pointer that is alive still, nil for one
-// that is not.
-func (p *jitParked) restore() {
+// letGo writes back each slot's pointer that is alive still, nil for one
+// that is not, for code that is closed and runs no more.
+func (p *jitParked) letGo() {
 	for _, s := range p.slots {
 		*s.at = unsafe.Pointer(s.w.Value())
 	}
@@ -554,8 +588,8 @@ func (p *jitParked) restore() {
 // where all its source held lives, cut loose otherwise (jitPoolCutLoose).
 func (s *jitState) poolPutBack(pool *abi.ObjectPool, rp *jitParked) {
 	delete(s.parkedPools, pool)
-	if rp.alive() {
-		rp.restore()
+	if held, ok := rp.take(); ok {
+		rp.put(held)
 	} else {
 		jitPoolCutLoose(pool)
 	}
@@ -889,20 +923,20 @@ func (s *jitState) jitRegUnpark(e *jitRegEntry) bool {
 // regUnpark is jitRegUnpark's work, for e parked.
 func (s *jitState) regUnpark(e *jitRegEntry) bool {
 	p := e.parked
-	if lost := !p.alive() || !p.poolsAlive(); lost || e.life != nil && s.regLearned[e.key] != e.life {
+	held, ok := p.take()
+	if !ok || e.life != nil && s.regLearned[e.key] != e.life {
 		// An object it held died, or its function's state was let go of
 		// meanwhile, a realm's whose functions all went unused. Code that
 		// parking lost so, which held it alive and might have run on, is
 		// compiled again once its function is hot again: what that costs
 		// is parking's too.
-		if lost {
+		if !ok {
 			s.parkCost += e.took
 		}
 		s.regUnparkFailed(e.key, e)
 		return false
 	}
-	p.restore()
-	p.restorePools()
+	p.put(held)
 	key := e.key
 	e.parked = nil
 	delete(s.regParked, key)
@@ -942,13 +976,15 @@ func (s *jitState) regUnparkFailed(key jitKey, e *jitRegEntry) {
 	if s.regParked[key] == e {
 		delete(s.regParked, key)
 	}
-	p.restore()
+	p.letGo()
 	// Its pools are put back only whole: one whose source's objects died
 	// stays parked, for the other entries that share it to find dead.
 	for _, pool := range p.pools {
-		if rp := s.parkedPools[pool]; rp != nil && rp.alive() {
-			rp.restore()
-			delete(s.parkedPools, pool)
+		if rp := s.parkedPools[pool]; rp != nil {
+			if held, ok := rp.take(); ok {
+				rp.put(held)
+				delete(s.parkedPools, pool)
+			}
 		}
 	}
 	s.regHeld -= e.bytes
