@@ -9,7 +9,9 @@ import (
 
 // TestJITArgumentsOutRandom is TestArgumentsOutRandom with the JIT: its
 // code compiled at the default counts of calls and at the first call, on
-// the spot and in the background, and left part way and entered again.
+// the spot and in the background, and left part way and entered again; the
+// last alone, and the default counts for one part, in a process whose own
+// stress compiles at the first call.
 func TestJITArgumentsOutRandom(t *testing.T) {
 	t.Parallel()
 	parts := argsOutPrograms(t)
@@ -27,6 +29,9 @@ func TestJITArgumentsOutRandom(t *testing.T) {
 			{name: "first", stress: jitStressConfig{threshold: true}},
 			{name: "deopt", stress: jitStressConfig{threshold: true, budget: 3, deopt: 7}},
 		} {
+			if jitStressDefault.threshold && c.stress.deopt == 0 && (c.name != "defaults" || i != 7) {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/%d", c.name, i), func(t *testing.T) {
 				t.Parallel()
 				r := jitRuntimeForTest(t, Config{JIT: true})
