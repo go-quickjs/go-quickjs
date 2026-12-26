@@ -32,6 +32,9 @@ import (
 //
 //	TEST262_DIR=/path/to/test262 go test ./conformance -run TestConformance
 //
+// Without a checkout the run is skipped, but fails where a -conformance flag
+// asks for one: go test says "ok" of a skipped test, as of one that passed.
+//
 // Add -v to see the first failures in each area, and -conformance.report to
 // write the full list of failing paths for triage.
 // Unsupported feature tags can be exercised during implementation with, for
@@ -87,16 +90,34 @@ var unsupportedFeatures = map[string]string{
 // unlisted failure and a stale entry both break the build.
 var knownDifferences = map[string]string{}
 
-func TestConformance(t *testing.T) {
-	// Serial: runs the suite on every CPU itself and reports the process's
-	// peak memory and collections (memstat).
+// openSuite opens the checkout TEST262_DIR names. Without one it skips the
+// test, which go test ./... runs too, or fails it where a -conformance flag
+// was given: the flag's user means the suite to run.
+func openSuite(t *testing.T) *conformance.Suite {
+	t.Helper()
 	suite, err := conformance.Open("")
 	if err != nil {
 		t.Fatalf("opening the suite: %v", err)
 	}
 	if suite == nil {
+		var given []string
+		flag.Visit(func(f *flag.Flag) {
+			if strings.HasPrefix(f.Name, "conformance.") {
+				given = append(given, "-"+f.Name)
+			}
+		})
+		if len(given) != 0 {
+			t.Fatalf("no test262 checkout found for %s: set TEST262_DIR", strings.Join(given, ", "))
+		}
 		t.Skip("no test262 checkout found; set TEST262_DIR to run the conformance suite")
 	}
+	return suite
+}
+
+func TestConformance(t *testing.T) {
+	// Serial: runs the suite on every CPU itself and reports the process's
+	// peak memory and collections (memstat).
+	suite := openSuite(t)
 
 	var subdirs []string
 	if *subdirFlag != "" {
@@ -111,6 +132,9 @@ func TestConformance(t *testing.T) {
 	tests, err := suite.Load(subdirs)
 	if err != nil {
 		t.Fatalf("loading tests: %v", err)
+	}
+	if len(tests) == 0 {
+		t.Fatalf("no test under %s of %s", strings.Join(subdirs, ", "), suite.Root)
 	}
 	t.Logf("loaded %d test variants from %s", len(tests), suite.Root)
 	memstat.StartMarked()

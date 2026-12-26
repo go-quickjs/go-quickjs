@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-quickjs/go-quickjs/conformance"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
@@ -26,13 +25,7 @@ type walkEarlyError struct {
 // load still has its early errors reported there.
 func TestEarlyErrorsAreTheParsers(t *testing.T) {
 	t.Parallel()
-	suite, err := conformance.Open("")
-	if err != nil {
-		t.Fatalf("opening the suite: %v", err)
-	}
-	if suite == nil {
-		t.Skip("no test262 checkout found; set TEST262_DIR to run it")
-	}
+	suite := openSuite(t)
 	tests, err := suite.Load([]string{"language", "built-ins", "intl402", "annexB"})
 	if err != nil {
 		t.Fatal(err)
