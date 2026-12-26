@@ -5202,7 +5202,10 @@ func (g *gen) objectAtOnce(n *ast.ObjectLit, dst int) int {
 		for i := range keys {
 			keys[i] = g.nameIdx(strs[i])
 		}
-		if site = g.site16(siteKey{op: bytecode.RNewObjectLit, keys: fmt.Sprint(keys)}); site == 0 {
+		// A copy of keys goes to fmt.Sprint, whose callees the compiler
+		// does not see: keys itself would send keysBuf to the heap for
+		// every literal compiled, its sites shared or not.
+		if site = g.site16(siteKey{op: bytecode.RNewObjectLit, keys: fmt.Sprint(slices.Clone(keys))}); site == 0 {
 			// Its properties defined one by one, by operations without
 			// a site.
 			return -1

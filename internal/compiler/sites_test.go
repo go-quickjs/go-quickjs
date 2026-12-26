@@ -1,10 +1,12 @@
 package compiler
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 )
 
 // siteOf is the cache site instruction pc of rc names, by its 16-bit
@@ -86,5 +88,37 @@ func TestSharedSitesAreOneOperations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An object literal's keys go to the heap only where its function shares
+// sites: compiling a function of 2,000 literals makes about as many
+// allocations as one of 1,000, not one or more a literal more.
+func TestObjectLiteralKeysStayOnTheStack(t *testing.T) {
+	// Serial: counts allocations.
+	compile := func(n int) uint64 {
+		least := uint64(1<<64 - 1)
+		for range 3 {
+			src := "function f(a) { let o;" + strings.Repeat("o = {x: a, y: 1};", n) + " return o }"
+			fn, warm := regFunctions(t, src)["f"], regFunctions(t, src)["f"]
+			// No freezing beside the count, and the compiler's scratch,
+			// which the collection let go of, made again.
+			regcomp.AwaitFreezing()
+			warm.RegCode()
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			rc := fn.RegCode()
+			runtime.ReadMemStats(&after)
+			if rc == nil {
+				t.Fatalf("%d literals: no register code", n)
+			}
+			least = min(least, after.Mallocs-before.Mallocs)
+		}
+		return least
+	}
+	n1000, n2000 := compile(1000), compile(2000)
+	t.Logf("a function of 1,000 literals: %d allocations; of 2,000: %d", n1000, n2000)
+	if n2000 > n1000+100 {
+		t.Errorf("a function of 2,000 literals makes %d allocations, of 1,000 %d", n2000, n1000)
 	}
 }
