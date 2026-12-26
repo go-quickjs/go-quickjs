@@ -188,6 +188,10 @@ type jitTestConfig struct {
 	// Config.JITNoBaseline does: for a test of the optimizing tier's own
 	// counts, whose runtimes the test's helpers make.
 	noBaseline bool
+	// topMoved says the test moves the next free context (ctxTop) itself,
+	// so that the package's tests' check of how many are in use for each
+	// frame asks nothing of the runtime.
+	topMoved bool
 	// blStress is the runtime's QJS_BLSTRESS (baseline.Template's
 	// Stress): 0 for the process's default, -1 for none.
 	blStress int32

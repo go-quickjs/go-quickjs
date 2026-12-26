@@ -55,9 +55,9 @@ func TestJITRunPastContextsMade(t *testing.T) {
 	run := func(at int, src string, want float64) (entered bool, made int) {
 		t.Helper()
 		top, entries, before := s.ctxTop, s.entries, len(s.ssaCtxs)
-		s.ctxTop = at
+		s.ctxTop, r.jitTest.topMoved = at, true
 		v, err := r.Run(compileForTest(t, src))
-		s.ctxTop = top
+		s.ctxTop, r.jitTest.topMoved = top, false
 		if err != nil {
 			t.Fatalf("at context %d, %s: %v", at, src, err)
 		}

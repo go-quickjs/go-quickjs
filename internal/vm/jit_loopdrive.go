@@ -811,6 +811,7 @@ func (r *Runtime) jitUnwindCaller(u *jitUnwind, k int, v Value, err error) (Valu
 	s := r.jit
 	l, f, n := &u.levels[k], u.frames[k], u.n
 	callee := u.calleeOf(k)
+	s.jitUnwindContexts(l, u.ctxTop)
 	nativeSetState(n, uintptr(unsafe.Pointer(&r.stack[l.wb])), f, l.cl, l.c)
 	n.top, n.topOK = nil, 0
 	// The stack's top past its registers, as a return's continuation

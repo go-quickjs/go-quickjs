@@ -4080,9 +4080,9 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 			r.jitGrowContexts()
 		}
 	}
-	// What Go runs to finish a level runs in contexts past every level's:
-	// a level's native code, resumed after its call, finds its spills and
-	// keeps where it left them.
+	// What Go runs to finish a level runs in contexts past that level's own,
+	// which hold nothing once the levels past it have ended
+	// (jitUnwindContexts): past them all for the innermost.
 	ctxTop := s.ctxTop
 	if n != 0 {
 		s.ctxTop = max(ctxTop, levels[n-1].ctx+1)
@@ -4122,6 +4122,27 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 	}
 	u.idx, u.levels, u.frames, u.loopFrames, u.shown, u.shownN, u.ctxTop = idx, levels, frames, loopFrames, shown, shownN, ctxTop
 	return u
+}
+
+// jitUnwindContexts makes the contexts past level l's own free for what Go
+// runs to finish it, the levels past it having ended: each let go of its
+// context as it ended (jitHeaderGone, jitViewEnded), and what its callee
+// answered is in regPending or, where l's code goes on natively, written to
+// the callee's context as the code is entered, with nothing run between.
+// ctxTop is the next free context before the unwinding, past the run's own,
+// which the end of the last level puts back. l's own context stays l's until
+// its caller goes on: past the end of its frame too, for the call in tail
+// position its frame ended in (regTailRest), whose callee is in that frame's
+// place, and for what its result's making throws or runs (jitRegGenDone,
+// jitDerivedResult).
+//
+// So a frame holds two contexts at most: one as a level of the run that
+// called it natively, and one as the frame of a run of its own, begun after
+// Go took it over, of which it has one at a time. With the contexts of
+// levels that have ended kept to the unwinding's end, a run begun meanwhile
+// would run past the contexts of frames that are gone.
+func (s *jitState) jitUnwindContexts(l *jitRegLevel, ctxTop int) {
+	s.ctxTop = max(ctxTop, l.ctx+1)
 }
 
 // jitRegExpandLevel writes the state of the native call level l's code
@@ -4180,6 +4201,7 @@ func (r *Runtime) jitRegUnwindFrom(idx int, top *jitTopAnswer) (_ Value, _ error
 	for k := n - 1; k >= 0; k-- {
 		l, f := &levels[k], frames[k]
 		c := s.ssaCtxs[l.ctx]
+		s.jitUnwindContexts(l, ctxTop)
 		switch {
 		case k == n-1 && top == nil:
 			// Its records first, which the objects its code did not make

@@ -166,7 +166,9 @@ func TestBridgeFallsBack(t *testing.T) {
 		{"frameOnly", func(_ *Runtime, e *jitRegEntry) { e.frameOnly = true }, false},
 		{"jitOff", func(r *Runtime, _ *jitRegEntry) { r.jitEnabled = false }, false},
 		{"parked", func(r *Runtime, _ *jitRegEntry) { r.jit.jitRegPark() }, false},
-		{"noContext", func(r *Runtime, _ *jitRegEntry) { r.jit.ctxTop = len(r.jit.ssaCtxs) - 1 }, false},
+		{"noContext", func(r *Runtime, _ *jitRegEntry) {
+			r.jit.ctxTop, r.jitTest.topMoved = len(r.jit.ssaCtxs)-1, true
+		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

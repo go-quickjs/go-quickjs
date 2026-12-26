@@ -5593,7 +5593,11 @@ shrinks a goroutine's stack: at each of the cache's flush ticks
 VM's `ctxTop`, which every run and call of Go moves past the levels it is
 under, or `Live` -- and past every one native code has entered since the
 last tick, which a frame's `Locals` set at its entry marks and the tick
-clears, are dropped. The collector scans them as Go memory: a chunk made
+clears, are dropped. An unwinding gives back the contexts of its levels as
+they end (`jitUnwindContexts`): what Go runs to finish a level runs in the
+contexts past that level's own, so a frame holds two at most, one as a level
+of the run that called it and one as the frame of a run of its own. The
+collector scans them as Go memory: a chunk made
 while it marks is allocated marked, and every pointer stored into it after
 is stored with the write barrier, Go's or native code's.
 

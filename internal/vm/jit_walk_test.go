@@ -832,6 +832,9 @@ func init() {
 					if err := jitNextNoView(r); err != nil {
 						panic("vm: " + err.Error())
 					}
+					if err := jitTwoContextsAFrame(r); err != nil {
+						panic("vm: " + err.Error())
+					}
 				}
 				// As the contexts' check: the whole walk at an exit, a run
 				// entered, a throw, a trace, a patch and an unwinding's
@@ -871,6 +874,9 @@ func init() {
 			}
 			if at == jitWalkEnter {
 				if err := jitNextNoView(r); err != nil {
+					panic("vm: " + err.Error())
+				}
+				if err := jitTwoContextsAFrame(r); err != nil {
 					panic("vm: " + err.Error())
 				}
 			}
