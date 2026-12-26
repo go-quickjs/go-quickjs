@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
 	"weak"
 
@@ -224,16 +225,18 @@ func TestJITRealmsWithinTheBudget(t *testing.T) {
 }
 
 // jitRealmFlushed has the cache look for code to flush, its clock moved
-// past the last look each time, a turn in the current realm between looks,
-// until it holds no entry of a realm that is not current or a look finds
-// nothing more to drop.
+// past the last look each time, from where it stands, a turn in the
+// current realm between looks, until it holds no entry of a realm that is
+// not current or a look finds nothing more to drop. A second call moves
+// the clock on from the first's last look, as a host's later turns do.
 func jitRealmFlushed(t *testing.T, r *Runtime, setEpoch func(uint64), keep map[weak.Pointer[Realm]]bool) int {
 	t.Helper()
 	cur := r.jitRealmKey()
 	idle := compileForTest(t, `0`)
 	left := 0
+	now := r.jit.flushNow()
 	for i := uint64(1); i <= 8; i++ {
-		setEpoch(1000 + i*jitFlushAge)
+		setEpoch(now + i*jitFlushAge)
 		if _, err := r.Run(idle); err != nil {
 			t.Fatal(err)
 		}
@@ -315,10 +318,47 @@ func TestJITDroppedRealmsLeaveTheCache(t *testing.T) {
 	}
 }
 
+// jitRealmLook is a look of r's cache for code to flush, its clock moved
+// on a flush's age from where it stands, after a turn in the current
+// realm: what a host's next turn and look come to.
+func jitRealmLook(t *testing.T, r *Runtime, setEpoch func(uint64)) func() {
+	idle := compileForTest(t, `0`)
+	return func() {
+		setEpoch(r.jit.flushNow() + jitFlushAge)
+		if _, err := r.Run(idle); err != nil {
+			t.Fatal(err)
+		}
+		r.jitDrain()
+		r.jit.flush()
+	}
+}
+
+// jitRealmCallbacks runs the cleanup callbacks of re's finalization
+// registries, as a turn's DrainJobs runs them once their targets are
+// collected: script of re, whose code the cache then counts as the code it
+// last ran. It says how many it ran.
+func jitRealmCallbacks(t *testing.T, r *Runtime, re *Realm) int {
+	t.Helper()
+	n := 0
+	for reg := range re.finalizing {
+		d := reg.dataOf().(*finalizationData)
+		if _, err := r.call(d.cleanup, Undefined, []Value{Undefined}); err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	return n
+}
+
 // What a realm dropped has run, each program of realmPrograms made hot, is
 // no reason to keep it: what native code made and met -- suspended
 // generators' frames in the contexts, the megamorphic cache's shapes, the
-// closures an entry warming has seen -- is let go of with its entries.
+// closures an entry warming has seen -- is let go of with its entries. A
+// realm's finalization callback that runs after the cache's last look --
+// its target collected before it, the callback run by a turn's
+// DrainJobs -- has the cache keep that realm as the one it last ran code
+// of until its next look, the clock moved on: the collections look so
+// between their rounds, as a host's later turns do.
 func TestJITDroppedRealmsAreCollected(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -331,9 +371,16 @@ func TestJITDroppedRealmsAreCollected(t *testing.T) {
 			r.SetJITWarmUp(8, 8)
 			fn := compileForTest(t, "function hot() { "+p.src+" }\nfor (var i_ = 0; i_ < 20; i_++) hot();")
 			var refs []weak.Pointer[Realm]
+			// The second realm, held from its making to the end of its
+			// callbacks in the finalization case, so that no collection
+			// takes it before them.
+			var held *Realm
 			for range 4 {
 				re := r.NewRealm()
 				refs = append(refs, weak.Make(re))
+				if p.name == "finalization" && len(refs) == 2 {
+					held = re
+				}
 				for range 3 {
 					if _, err := r.RunIn(re, fn); err != nil {
 						t.Fatal(err)
@@ -349,7 +396,20 @@ func TestJITDroppedRealmsAreCollected(t *testing.T) {
 			if n := jitRealmFlushed(t, r, setEpoch, nil); n != 0 {
 				t.Errorf("%d entries of dropped realms left", n)
 			}
-			if n := realmsAlive(r, refs); n != 0 {
+			if p.name != "finalization" {
+				if n := realmsAlive(r, refs); n != 0 {
+					t.Errorf("%d of %d realms alive", n, len(refs))
+				}
+				return
+			}
+			// Its callbacks run after the looks, on purpose, a collection
+			// between them as there may be one.
+			runtime.GC()
+			if n := jitRealmCallbacks(t, r, held); n == 0 {
+				t.Fatal("no finalization callback of the second realm's to run")
+			}
+			held = nil
+			if n := realmsAliveLooking(r, refs, jitRealmLook(t, r, setEpoch)); n != 0 {
 				t.Errorf("%d of %d realms alive", n, len(refs))
 			}
 		})

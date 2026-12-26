@@ -16,12 +16,23 @@ import (
 // at each, had waited for -- not long enough on a loaded Windows runner
 // (TestJITDroppedRealmsAreCollected/finalization).
 func realmsAlive(r *Runtime, refs []weak.Pointer[Realm]) int {
+	return realmsAliveLooking(r, refs, nil)
+}
+
+// realmsAliveLooking is realmsAlive with look, if set, made after each
+// round's turn: a look of the JIT's cache, its clock moved on, for what a
+// callback the turn ran (DrainJobs) left it holding, as a host's next
+// turns have.
+func realmsAliveLooking(r *Runtime, refs []weak.Pointer[Realm], look func()) int {
 	left := len(refs)
 	for i := range 8 {
 		runtime.GC()
 		runtime.GC()
 		time.Sleep(time.Millisecond << i)
 		r.DrainJobs()
+		if look != nil {
+			look()
+		}
 		left = 0
 		for _, w := range refs {
 			if w.Value() != nil {
