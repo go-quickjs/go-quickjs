@@ -2173,3 +2173,24 @@ Paths are relative to this repository; `go-intl:` paths are in
   or use the value in a function of its own that returns before the next
   call. With either, the example ends within the limit.
 - **Status:** open.
+
+### KI-116 A generator kept after its runtime is closed can hold the runtime's value stack
+- **Where:** `internal/vm/reg_generator.go`. A generator that suspends takes a
+  copy of its registers, and a register no longer in use can still hold the
+  record of a call made there before, which points into the runtime's stack of
+  values.
+- **Effect:** a host that keeps a generator after it has closed the runtime
+  can keep the stack's 4 MB too, for as long as it keeps the generator,
+  suspended or finished: a stack a runtime where the runtimes were open at
+  the same time, one for the process where each was closed before the next was
+  made. No answer is wrong, and a host that keeps no generator of a closed
+  runtime holds nothing.
+- **Repro:** in each of several open runtimes, `function f(n, a) { return n
+  ? f(n - 1, a) + 1 : a } function* g() { yield f(20, 1); yield f(20, 1);
+  yield 3 }`, a generator of `g` stepped twice, then a second one, which the
+  host keeps; then close them all. 4.3 MB a runtime stay, where 0.3 MB do
+  with a plain object kept. In v0.49.3 and v0.50.0; v0.38.0 holds 0.3 MB.
+- **Expected:** what a plain object kept holds.
+- **Note:** take the values out of the generator and drop it before, or as,
+  the runtime is closed.
+- **Status:** open.
