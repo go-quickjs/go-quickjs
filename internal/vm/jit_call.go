@@ -995,29 +995,53 @@ func (r *Runtime) jitRegCallSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, 
 }
 
 // jitRegSharedArrow is callee, the function a call of argc arguments
-// called, and its closure, where it is an arrow that shares a derived
-// constructor's this binding (funcExtra's lexThisRef), bound, which native
+// calls, and its closure, where it is an arrow that shares a derived
+// constructor's this binding (funcExtra's lexThisRef), which native
 // callers may call: no site's cache holds one -- what it gives as this is
 // the binding's, not a value the cache keeps (regCallKind) -- and the call
 // path runs it by callDirect, which counts no budget of its. A native call
 // gives it the binding's value, checked bound at each call (mir's
-// arrowBound), so the call learns it from the function it called, as V8's
-// call feedback holds the closure whatever its context; nil for any
-// other.
+// arrowBound), so the call learns it from the function it calls, whatever
+// function the site's cache still holds; nil for any other. One that reads
+// this before the binding is bound is Go's to call, which throws
+// (jitRegTargetFree). A closure not called yet is given its register code
+// here, as its call would give it.
 func (r *Runtime) jitRegSharedArrow(callee Value, argc int) (*Object, *closure) {
 	if !callee.IsObject() {
 		return nil, nil
 	}
 	o := callee.Object()
 	fd := o.fn()
-	if fd == nil || !fd.arrow || fd.closure == nil || fd.extra == nil || fd.extra.lexThisRef == nil || !fd.extra.lexThisRef.init {
+	if fd == nil || !fd.arrow || fd.closure == nil || fd.extra == nil || fd.extra.lexThisRef == nil {
 		return nil, nil
 	}
 	cl := fd.closure
-	if cl.reg == nil || !r.jitRegCallable(o, cl, cl.reg, argc) {
+	if cl.reg == nil && r.regOf(cl) == nil || !r.jitRegCallable(o, cl, cl.reg, argc) {
 		return nil, nil
 	}
 	return o, cl
+}
+
+// jitRegArrowSeen learns called, the function the call at register pc rpc of
+// c calls, which e's code left to Go at a host exit and Go is about to
+// make, where it is an arrow no site's cache holds (jitRegSharedArrow), and
+// reports whether it is one; repeats is jitRegCallRepeats' of it, asked
+// before it is learned. Nothing is where unlearned (jitTestConfig's
+// callUnlearned). Learned after the call from the cache, as any other
+// function is (jitRegCallSeen), the exit took the last function the cache
+// could hold for the one called and, knowing that one, taught nothing: the
+// code left at each such call, and was judged to leave too often.
+func (r *Runtime) jitRegArrowSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, called *Object, unlearned bool) (arrow, repeats bool) {
+	if called == nil || unlearned {
+		return false, false
+	}
+	callee := Obj(called)
+	if o, _ := r.jitRegSharedArrow(callee, int(regAt(c.code, rpc).X())); o == nil {
+		return false, false
+	}
+	repeats = r.jitRegCallRepeats(f, c, e, rpc, callee)
+	r.jitRegCallSeen(f, c, e, rpc, callee)
+	return true, repeats
 }
 
 // jitRegCallKnownTarget answers a call Go made of callee at register pc
@@ -1126,15 +1150,16 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 		if uint(w.C()) >= uint(len(calls)) {
 			return false
 		}
+		if o, cl = r.jitRegSharedArrow(callee, int(w.X())); o != nil {
+			// Not the cache's, which holds the last function it could.
+			break
+		}
 		ce := &calls[w.C()]
 		if callee.IsObject() && ce.callee != callee.Object() && r.jitRegNoTarget(callee) {
 			return false
 		}
 		if !jitRegCallKind(ce) || ce.rc != ce.cl.reg || !r.jitRegCallable(ce.callee, ce.cl, ce.rc, int(w.X())) {
-			if o, cl = r.jitRegSharedArrow(callee, int(w.X())); o == nil {
-				return false
-			}
-			break
+			return false
 		}
 		o, cl = ce.callee, ce.cl
 	case bytecode.RApplyArgs:
@@ -1661,7 +1686,8 @@ func (r *Runtime) jitRegInlinePolyMissed(f *frame, c *regCode, wb, rpc int) bool
 }
 
 // jitRegCallRepeats reports whether the call at register pc rpc of c, which
-// e's code left to Go at a host exit, Go having made it, of callee, calls a
+// e's code left to Go at a host exit, of callee -- Go having made it, or, of
+// an arrow no site's cache holds, about to (jitRegArrowSeen) -- calls a
 // target an earlier exit there taught the function (its native calls) that
 // the code was not compiled for (e's targets), while the code waits to be
 // compiled again for what it learned: an exit that teaches nothing, which

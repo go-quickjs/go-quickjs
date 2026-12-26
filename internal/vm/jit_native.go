@@ -3572,6 +3572,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				// on.
 				r.jitRegReopt(f.cl, e)
 			}
+			arrow, repeats := r.jitRegArrowSeen(f, c, e, exitPC, called, unlearned)
 			next, ran, err = r.regWhole(f, c, wb, exitPC)
 			s.codePaused = wanting
 			if err != nil && mcallee.IsObject() && !e.invalid {
@@ -3600,8 +3601,8 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				if called != nil {
 					callee = Obj(called)
 				}
-				repeats := r.jitRegCallRepeats(f, c, e, exitPC, callee)
-				if !r.jitRegCallSeen(f, c, e, exitPC, callee) && called != nil && !e.invalid && jitRegGenericSeen(r.jitRegLearnedFor(f, e), exitPC, called) {
+				repeats = repeats || !arrow && r.jitRegCallRepeats(f, c, e, exitPC, callee)
+				if !arrow && !r.jitRegCallSeen(f, c, e, exitPC, callee) && called != nil && !e.invalid && jitRegGenericSeen(r.jitRegLearnedFor(f, e), exitPC, called) {
 					r.jitRegReopt(f.cl, e)
 				}
 				if repeats {

@@ -776,7 +776,10 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   as the interpreter makes the operation, and what the cache cannot hold the
   entry notes;
 - the functions a call was seen to call at its calls of Go and at its exits
-  (`jitRegCallSeen`), and the constructions: asked at a call of Go while
+  (`jitRegCallSeen`) -- read from the site's cache, which Go's call filled,
+  but an arrow that shares a derived constructor's this binding, which no
+  cache holds: from the call's own register, at an exit before Go makes the
+  call (`jitRegArrowSeen`) -- and the constructions: asked at a call of Go while
   its site is unsettled (`jitRegCallUnsettled`) -- after `jitCallsToInline`
   calls of built-ins (`jitRegCallSettle`) a site is settled as one Go makes
   (`jitCallDone`), and its calls ask nothing more; a construction's, or a
