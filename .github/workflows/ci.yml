@@ -26,22 +26,26 @@ concurrency:
 # The account runs 20 jobs at once, 5 of them on macOS, and queues the rest:
 # a run of more jobs than that has its last ones start minutes late, the
 # long ones among them. So a check short enough is a step of a job of the
-# same Go and runner, not a job of its own -- the formatting, vet, the loop
-# hoists and the fuzzing one job, the race detector with the portability
-# builds, the 386 spec scripts with the newest Go's tests, the WebAssembly
-# spec with the JIT's test262 -- and the run is 33 jobs, the thirteen past
-# 20 starting when the first end, after some 8 minutes. The job that took
-# longest, the native boundary's, is three a runner, its lanes (below)
-# each a job of its own, but two on arm64 Linux; macOS has all five of its
-# jobs then. The VM's tests under the JIT's stress are two jobs a runner,
-# but on macOS, and two of the three CPU variants two jobs each.
+# same Go and runner, not a job of its own -- vet, the loop hoists and the
+# fuzzing one job, the race detector with the portability builds, the 386
+# spec scripts with the newest Go's tests, the WebAssembly spec with the
+# JIT's test262 -- and the run is 34 jobs, those past 20 starting when the
+# first end, after 5 to 15 minutes, in no order of the file's: one of 34
+# minutes once began after 12. So the shorter jobs, of less than 18 minutes
+# but on macOS, ask for their machines a minute after the long ones, by
+# needing the job of that minute, the formatting; they run whatever it
+# finds. The native boundary, which took longest, is three jobs a runner,
+# its lanes (below) each a job of its own, but two on arm64 Linux; macOS has
+# all five of its jobs then. The VM's tests under the JIT's stress are two
+# jobs a runner, but on macOS, and two of the three CPU variants two jobs
+# each.
 jobs:
-  # Format, vet, the loop-invariant pointer sums and the JIT's differential
-  # fuzzing: the newest Go's checks of the module, about 15 minutes in all.
-  verify:
-    name: Format, vet, loop hoists and fuzzing (Go 1.27)
+  # The formatting, which the shorter jobs need, so that the longer have the
+  # first machines (above): kept to a minute, with no cache to fetch.
+  format:
+    name: Format (Go 1.27)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -53,7 +57,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.27"
-          cache: true
+          cache: false
 
       - name: Check formatting
         shell: bash
@@ -64,6 +68,22 @@ jobs:
             echo "$files"
             exit 1
           fi
+
+  # Vet, the loop-invariant pointer sums and the JIT's differential fuzzing:
+  # the newest Go's checks of the module, about 20 minutes in all.
+  verify:
+    name: Vet, loop hoists and fuzzing (Go 1.27)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
 
       - name: Run go vet
         run: go vet ./...
@@ -211,6 +231,8 @@ jobs:
     # The module builds with the Go go.mod names, which the jobs above test;
     # this one tests what only a newer Go builds as well.
     name: Test (Go 1.27)
+    needs: format # after the long jobs (above)
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -267,6 +289,8 @@ jobs:
   # race detector's steps, which build with go.mod's Go too.
   portability:
     name: Portability builds and race detector
+    needs: format # after the long jobs (above)
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -471,6 +495,8 @@ jobs:
   # in it; elsewhere they are the next job's.
   jit-conformance:
     name: JIT test262 under stress, WebAssembly spec (${{ matrix.os }})
+    needs: format # after the long jobs (above)
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -584,6 +610,8 @@ jobs:
   # fails unless each is in one shard, and unless its own have all run.
   vm-stress:
     name: The VM's tests under stress (${{ matrix.os }}, ${{ matrix.shard }})
+    needs: format # after the long jobs (above)
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -658,6 +686,8 @@ jobs:
   # second.
   cpu-variants:
     name: CPU variants (${{ matrix.variant }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
+    needs: format # after the long jobs (above)
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
