@@ -2683,11 +2683,14 @@ type jitState struct {
 	noContextFor func(r *Runtime, k int) bool
 	resumedAt    func(r *Runtime, e *jitRegEntry)
 	// blHeld is what a look at all the baseline code reads of the stack
-	// (blOnStack). Last, as noEntryRefusals.
+	// (blOnStack). At the end, as noEntryRefusals.
 	blHeld blHeldLook
 	// regCalls is what a look at the register code knows of the native
 	// calls under way (regCalled).
 	regCalls regCallsLook
+	// elemsUnlearned counts RegNativeStats' ElementsUnlearned
+	// (jitRegOddKeySeen); at the end, as noEntryRefusals.
+	elemsUnlearned uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

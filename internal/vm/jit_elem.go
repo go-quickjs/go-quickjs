@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"cmp"
 	"math/bits"
 	"slices"
 	"sync/atomic"
@@ -1167,4 +1168,109 @@ func (st *regState) addPropMark(pc int, w bytecode.RInstr, obj, b Value) error {
 func jitHintsSame(a, b *jitcompile.Hints) bool {
 	return a.KeepParams == b.KeepParams && slices.Equal(a.StringAdds, b.StringAdds) && slices.Equal(a.ElementReads, b.ElementReads) &&
 		slices.Equal(a.StringReads, b.StringReads) && slices.Equal(a.WholeOps, b.WholeOps)
+}
+
+// jitOddExits is how often an element access leaves one code before what
+// it met is learned where that costs the accesses that do not leave more
+// (jitRegOddKeySeen), and jitOddRuns the most times the access may have
+// been made for each exit. An Array's own element read where Go makes the
+// others costs up to 52 instructions more, of 85 a turn in the dearest loop
+// measured (internal/jit/README.md says for what); an exit there costs
+// 10,900, and the read Go makes in its place 460. So learning pays there
+// from one exit in 200, and jitOddRuns is the power of two below: no loop
+// measured loses at it.
+const (
+	jitOddExits = 16
+	jitOddRuns  = 128
+)
+
+// jitOddSite is an element access of a code that has left it with nothing
+// learned (jitRegOddKeySeen): its register pc, its exits since the count
+// began, and what the runs of the function and the runtime's back edges
+// were then (jitRegOddRuns, edgeClock).
+type jitOddSite struct {
+	pc    int32
+	exits uint32
+	runs  uint64
+	edges int
+}
+
+// jitRegOddKeySeen learns the element access at register pc rpc of c, which
+// left e's code on the frame whose window is at wb, where it met what
+// native code's own way does not take and Go makes from native code
+// (jitRegOddLearned), and has often: at the jitOddExits-th exit from this
+// code, if the access was made at most jitOddRuns times for each; and,
+// where that one met nothing to learn, at each jitOddExits+1-th from there,
+// a number few cycles of keys divide. Learned at its first, as what
+// jitRegElemSeen learns is, one odd key would have had Go make every other
+// access there, an array's elements among them. The runs are counted no
+// fewer than they were -- a loop's turns by every back edge the runtime ran
+// meanwhile -- so that a site that seldom leaves is never taken for one
+// that often does; a count that comes to more than that begins again. The
+// count is the code's, and a new code's begins at none. It reports whether
+// it learned anything.
+//
+// An exit so asked with nothing learned, from a code compiled after the
+// function's first and none due for what it learned, is counted
+// (RegNativeStats' ElementsUnlearned).
+func (r *Runtime) jitRegOddKeySeen(f *frame, c *regCode, e *jitRegEntry, wb, rpc int) bool {
+	if _, _, read := r.jitRegElemRead(c, wb, rpc); !read {
+		if _, _, _, write := r.jitRegElemWrite(c, wb, rpc); !write {
+			return false
+		}
+	}
+	i, ok := slices.BinarySearchFunc(e.odd, int32(rpc), func(s jitOddSite, pc int32) int { return cmp.Compare(s.pc, pc) })
+	if !ok {
+		e.odd = slices.Insert(e.odd, i, jitOddSite{pc: int32(rpc)})
+	}
+	s := &e.odd[i]
+	if s.exits++; s.exits > 1 && s.exits%(jitOddExits+1) != jitOddExits {
+		return false
+	}
+	runs, edges := r.jitRegOddRuns(e), r.edgeClock()
+	n := runs - s.runs
+	if regLoopAround(c, rpc) != 0 {
+		n += uint64(s.edges - edges)
+	}
+	if s.exits == 1 || n > uint64(s.exits)*jitOddRuns {
+		s.exits, s.runs, s.edges = 1, runs, edges
+		return false
+	}
+	l := r.jitRegLearnedFor(f, e)
+	if r.jitRegOddLearned(l, c, wb, rpc) {
+		return true
+	}
+	if l.ssaSerial > 1 && !l.reopt {
+		r.jit.elemsUnlearned++
+	}
+	return false
+}
+
+// jitRegOddRuns is how often e's function has run: Go's entries at its
+// start, native callers' calls through its link, the runs the interpreter
+// went on with after its code left, and those that did not enter it.
+func (r *Runtime) jitRegOddRuns(e *jitRegEntry) uint64 {
+	n := e.life.starts + e.life.goOns + e.life.slowCalls
+	if k := r.jit.regLinkFor(e); k != nil {
+		n += k.in
+	}
+	return n
+}
+
+// jitRegOddLearned learns, in l, the element access at register pc rpc of c
+// as one Go makes from native code, where it would make the one there on the
+// frame whose window is at wb: an Array's read by a number that is none of
+// its dense elements -- a sparse array's, a hole's that its prototypes have
+// an index for -- as a read of a property by its name is (KeyedRead). It
+// reports whether it did.
+func (r *Runtime) jitRegOddLearned(l *jitEntry, c *regCode, wb, rpc int) bool {
+	pc, steps := int32(rpc), &l.hintSteps
+	if o, k, ok := r.jitRegElemRead(c, wb, rpc); ok && o.IsObject() && o.Object().class == ClassArray && k.IsNumber() &&
+		!jitHintHas(l.keyedReads, pc, steps) && !jitHintHas(l.typedReads, pc, steps) && !jitHintHas(l.stringReads, pc, steps) {
+		if _, ok := r.jitKeyedRead(o, k); ok {
+			jitHintInsert(&l.keyedReads, pc, steps)
+			return true
+		}
+	}
+	return false
 }

@@ -274,6 +274,10 @@ type jitRegEntry struct {
 	// asked (capturedRegs). Last, so that no
 	// field the native code reads moves.
 	captured, cellAt []int32
+	// odd are the element accesses that have left the code with nothing
+	// learned of what they met, one each, sorted by pc, with how often it
+	// does (jitRegOddKeySeen). Past the fields the handlers read.
+	odd []jitOddSite
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -3526,6 +3530,7 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				r.jitRegReopt(f.cl, e)
 			}
 			seen := r.jitRegHostSeen(f, c, wb, exitPC)
+			seen.elem = seen.elem || r.jitRegOddKeySeen(f, c, e, wb, exitPC)
 			wanting := r.jitCodeWantingAt(e, c, wb, exitPC)
 			r.jitRegPrivateSeen(f, c, e, wb, exitPC)
 			unlearned := r.jitTest.callUnlearned != nil && r.jitTest.callUnlearned()
@@ -6712,6 +6717,11 @@ type RegNativeStats struct {
 	// native code put off (jitLazyNative), and BuiltinFramesMade those of
 	// them made because a frame at or below them was read.
 	BuiltinFramesPutOff, BuiltinFramesMade uint64
+	// ElementsUnlearned counts the exits of element accesses that left a
+	// function's second code, or a later one, often and were asked for
+	// what to learn with nothing learned: what leaves for good
+	// (jitRegOddKeySeen).
+	ElementsUnlearned uint64
 }
 
 // RegNativeStats reports r's counts (RegNativeStats); zero before any.
@@ -6727,7 +6737,8 @@ func (r *Runtime) RegNativeStats() RegNativeStats {
 		Ended: maps.Clone(s.regEnded), PlainWrites: s.plainWrites,
 		InlineRefused: maps.Clone(s.inlineRefused), InlineRefusedIn: maps.Clone(s.inlineRefusedIn),
 		LearnedPrunes: s.learnedPrunes, LearnedPruneSteps: s.learnedPruneSteps,
-		BuiltinFramesPutOff: s.lazyNativeCalls, BuiltinFramesMade: s.lazyNativeMade}
+		BuiltinFramesPutOff: s.lazyNativeCalls, BuiltinFramesMade: s.lazyNativeMade,
+		ElementsUnlearned: s.elemsUnlearned}
 }
 
 // jitRegGoKey is what a call of Go register code made made
