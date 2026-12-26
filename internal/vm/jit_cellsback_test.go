@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 )
 
 // cellsBackSetup's functions capture their locals and parameters only in
@@ -111,11 +112,11 @@ func TestJITCellsBack(t *testing.T) {
 }
 
 // jitRunMallocs is the allocations of a run of prog in r, the collector
-// held off.
+// held off, counted once the freezing worker is done (jitCallbackMallocs).
 func jitRunMallocs(t *testing.T, r *Runtime, prog *bytecode.Function) uint64 {
 	t.Helper()
 	var before, after runtime.MemStats
-	runtime.GC()
+	regcomp.AwaitFreezing()
 	runtime.ReadMemStats(&before)
 	if _, err := r.Run(prog); err != nil {
 		t.Fatal(err)

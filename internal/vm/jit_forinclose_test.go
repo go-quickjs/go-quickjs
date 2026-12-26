@@ -5,6 +5,8 @@ package vm
 import (
 	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 )
 
 // forInCloseSetup leaves for...in loops early every way: a break, a
@@ -58,7 +60,8 @@ func TestJITForInClose(t *testing.T) {
 		e := jitNativeForTest(t, r, "brk")
 		st := e.ssaStats
 		prog := compileForTest(t, "''+brk(1000)")
-		runtime.GC()
+		// The count is the process's: no freezing beside it.
+		regcomp.AwaitFreezing()
 		release := holdCollectorNow(t)
 		var m0, m1 runtime.MemStats
 		runtime.ReadMemStats(&m0)

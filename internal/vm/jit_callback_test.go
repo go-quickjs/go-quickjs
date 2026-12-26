@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 )
 
 // callbackSetup's functions each make a loop of a built-in's call whose
@@ -238,12 +239,14 @@ func TestJITCallbackEnteredByGo(t *testing.T) {
 }
 
 // jitCallbackMallocs is how many allocations src makes in r, a run of it.
+// The count is the process's: it begins once the freezing worker, which a
+// collection's aging may start beside the run, is done (AwaitFreezing).
 func jitCallbackMallocs(t *testing.T, r *Runtime, src string) uint64 {
 	t.Helper()
 	jitCountsTheEngine(t)
 	prog := compileForTest(t, src)
 	var before, after runtime.MemStats
-	runtime.GC()
+	regcomp.AwaitFreezing()
 	runtime.ReadMemStats(&before)
 	if _, err := r.Run(prog); err != nil {
 		t.Fatal(err)
