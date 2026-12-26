@@ -261,10 +261,26 @@ func TestIntendedInlining(t *testing.T) {
 			if tags != "" {
 				args = append(args, "-tags", tags)
 			}
-			cmd := exec.Command(gotool, append(args, ".")...)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
+			build := func(env ...string) []byte {
+				cmd := exec.Command(gotool, append(args, ".")...)
+				cmd.Env = append(os.Environ(), env...)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
+				}
+				return out
+			}
+			out := build()
+			if !can.Match(out) {
+				// The compiler said nothing: a build the cache answers prints
+				// the output it kept, and where that is gone while the
+				// package's archive is there, it prints nothing and succeeds.
+				// Built again in a cache of the test's own, which compiles the
+				// package and all it imports anew, only then.
+				out = build("GOCACHE=" + t.TempDir())
+				if !can.Match(out) {
+					t.Fatalf("go %s printed no \"can inline\" line, in the build cache nor in a cache of its own: the compiler reported nothing", strings.Join(args, " "))
+				}
 			}
 			inlinable := map[string]bool{}
 			for _, m := range can.FindAllStringSubmatch(string(out), -1) {
