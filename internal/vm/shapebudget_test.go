@@ -851,17 +851,21 @@ func TestReflectConstructSharedPrototype(t *testing.T) {
 // arguments) and by the built-in (an array-like): each object starts at the
 // root its prototype keeps (targetRoot). A root made anew at each call would
 // be a shape a call, and no cache would hold its objects' property stores.
+// The array-like is one object the realm keeps: a literal's own layouts, dead
+// with the program that made them, are made anew after a collection, and the
+// count is of every layout made. A collection between the two runs is forced.
 func TestReflectConstructMakesNoRoots(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, args string }{{"handler", "[i]"}, {"built-in", "{length: 1, 0: i}"}} {
+	// Serial: it forces collections.
+	for _, tc := range []struct{ name, args string }{{"handler", "[i]"}, {"built-in", "(L[0] = i, L)"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+			// Serial: it forces collections.
 			r := newTestRuntime(t, Config{})
 			defer r.Close()
 			turns := func(n int) {
 				t.Helper()
 				v, err := r.Run(compileForTest(t, fmt.Sprintf(`
 					globalThis.A ||= function A(x) { this.x = x; this.y = 1; };
+					globalThis.L ||= {length: 1, 0: 0};
 					globalThis.T ||= [0, 1, 2].map(() => {
 						function T() {}
 						T.prototype = Object.create(A.prototype);
@@ -885,6 +889,7 @@ func TestReflectConstructMakesNoRoots(t *testing.T) {
 			}
 			turns(30)
 			before := r.shapes.nums
+			runtime.GC()
 			turns(300)
 			if n := r.shapes.nums - before; n != 0 {
 				t.Errorf("300 constructions made %d layouts, want none", n)
