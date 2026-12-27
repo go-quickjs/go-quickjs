@@ -606,6 +606,19 @@ jobs:
           go test -tags quickjs_jit ./wasm/internal/spectest -run TestJITDifferential -count=1 -v 2>&1 | tee diff.log | grep -E 'modules|FAIL|^ok'
           WASM_JIT=eager WASM_JIT_MEMLIMIT=8192 WASM_JIT_CLOCK=step go test -tags quickjs_jit ./wasm/internal/spectest -run 'TestSpec$|TestJITDifferential' -count=1 -v 2>&1 | tee mem.log | grep -E 'spec:|dropped|modules|FAIL|^ok'"
 
+      # test262 in runtimes made WithNodeQuirks, where 1 test in 370 fails, V8
+      # departing from the standard: each runs in the interpreter and under
+      # the stress, and fails where the two differ. Two minutes' work, which
+      # the systems do alike but for the native code: Linux has both
+      # architectures'.
+      - name: Compare the JIT with the interpreter under Node's quirks
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          QUICKJS_REQUIRE_JIT: "1"
+          QJS_JIT_STRESS: threshold,budget=3,deopt=7
+        run: TEST262_DIR="$GITHUB_WORKSPACE/test262" go test -tags quickjs_jit ./conformance -run TestConformance -count=1 -timeout 20m -v -args -conformance.jit -conformance.nodequirks -conformance.compare -conformance.max-failures=0 2>&1 | tee quirks262.log | grep -E 'test262:|native code ran|interpreter against|DIFFERS|--- FAIL|^FAIL|^ok'; test "${PIPESTATUS[0]}" -eq 0
+
       # The namespace's tests with the spec's JS API scripts, plain and with
       # the JIT.
       - name: Run the WebAssembly namespace's spec tests
