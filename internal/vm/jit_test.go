@@ -2511,8 +2511,10 @@ func TestJITMemoryRefusal(t *testing.T) {
 // a refusal retried every warmup, so a memory-limited runtime walked its whole
 // heap every few calls of each hot function. The meter walks once a megabyte
 // has been allocated in the process, by any goroutine -- another test's,
-// still running, had it walk in one of CI's runs -- so each call starts its
-// count afresh: only what the call does may make it walk.
+// still running, had it walk in two of CI's runs -- so each call starts its
+// count afresh, and a walk in a call during which the process allocated that
+// much is due whoever did: it is not counted, but more than a few are not
+// chance.
 func TestJITNoHeapWalks(t *testing.T) {
 	walks := func(jit bool, limit int64) uint16 {
 		r := jitRuntimeForTest(t, Config{JIT: jit, MemoryLimit: limit})
@@ -2520,17 +2522,26 @@ func TestJITNoHeapWalks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		before := r.meter.epoch
+		var walks, due uint16
 		for i := 0; i < 200; i++ {
-			r.meter.allocsAt = r.meter.allocated()
+			before, at := r.meter.epoch, r.meter.allocated()
+			r.meter.allocsAt = at
 			if got, err := r.Call(v, Undefined, []Value{Int32(10)}); err != nil || got.Number() != 45 {
 				t.Fatalf("sum = %v, %v", got, err)
 			}
+			if n := r.meter.epoch - before; r.meter.allocated()-at < 1<<20 {
+				walks += n
+			} else {
+				due += n
+			}
+		}
+		if due > 10 {
+			t.Errorf("jit=%v, limit %d: the process allocated a megabyte and the heap was walked in %d of 200 calls", jit, limit, due)
 		}
 		if jit && limit > 1<<20 && (r.jit == nil || r.jit.entries == 0) {
 			t.Fatal("the function never ran natively")
 		}
-		return r.meter.epoch - before
+		return walks
 	}
 	// A small limit refuses every attempt; a large one compiles.
 	for _, limit := range []int64{256 << 10, 32 << 20} {
