@@ -144,3 +144,193 @@ func TestJITInlinedTailCallTaken(t *testing.T) {
 		})
 	}
 }
+
+// TestJITInlinedTailCallCodeToCome checks that an exit at a call in tail
+// position, deep in the stack, of a function inlined counts nothing against
+// its inlining while the callee has no code yet (jitRegCodeToCome): the
+// exits end once the callee has code, which the inlined code calls, with
+// the inlining code neither compiled again nor losing the inlining.
+func TestJITInlinedTailCallCodeToCome(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const body = "{ let s = 1; for (let i = 0; i < 3; i++) s += x; return s }, "
+	for _, c := range []struct{ name, fs, site string }{
+		{"functions", strings.Repeat("function(x) "+body, 12), "function site(x) { return fs[x % 12](x); }"},
+		{"methods", strings.Repeat("{ m(x) "+strings.TrimSuffix(body, ", ")+" }, ", 12), "function site(x) { return fs[x % 12].m(x); }"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			setup := `"use strict"; const fs = [` + c.fs + `]; ` + c.site + `
+				function loop(n) { let s = 0; for (let i = 0; i < n; i++) { const v = site(i); s += v; } return s; }
+				function deep(d, n) { const v = d === 0 ? loop(n) : deep(d - 1, n); return v; }`
+			r := newTestRuntime(t, Config{JIT: true})
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+			jitDefaultsForTest(r)
+			r.SetJITBackground(false)
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			loop := jitGlobalClosureForTest(r, "loop")
+			round := func() uint64 {
+				before := r.JITStats().Hosts
+				jitRunRoundsLikeInterpForTest(t, r, setup, "deep(60, 200)")
+				return r.JITStats().Hosts - before
+			}
+			// loop's code once a round ran in it to its end: the first may be
+			// compiled before a run has made site's call deep, and
+			// deoptimizes at it, once, for that.
+			v, ok := jitViewForTest(r, loop)
+			for i, stands := 0, false; !stands; i++ {
+				if i == 20 {
+					t.Fatal("loop has no code that stands")
+				}
+				round()
+				w, wok := jitViewForTest(r, loop)
+				stands = ok && wok && w.code == v.code && !w.reg.invalid
+				v, ok = w, wok
+			}
+			var n, last uint64
+			for range 30 {
+				last = round()
+				n += last
+			}
+			t.Logf("%d exits of loop's code, %d of them in the last round", n, last)
+			if n <= jitInlineExits {
+				t.Errorf("%d exits before the callees had code, want more than %d", n, jitInlineExits)
+			}
+			if last != 0 {
+				t.Errorf("%d exits in 200 calls once the callees have code, want none", last)
+			}
+			if l := r.jit.regLearnedOf(r.jitRegKeyOf(loop)); len(l.notInline) != 0 {
+				t.Errorf("site is not inlined at %v", l.notInline)
+			}
+			if w, ok := jitViewForTest(r, loop); !ok || w.code != v.code {
+				t.Error("loop was compiled again")
+			}
+
+			// Nor do the exits at callees whose code is parked, which each
+			// puts back.
+			n = 0
+			for range 2 * jitInlineExits {
+				r.jit.jitRegPark()
+				n += round()
+			}
+			t.Logf("%d exits over %d parkings", n, 2*jitInlineExits)
+			if n <= jitInlineExits {
+				t.Errorf("%d exits after parkings, want more than %d", n, jitInlineExits)
+			}
+			if l := r.jit.regLearnedOf(r.jitRegKeyOf(loop)); len(l.notInline) != 0 {
+				t.Errorf("site is not inlined at %v after its callees were parked", l.notInline)
+			}
+		})
+	}
+}
+
+// TestJITCodeToCome checks which functions jitRegCodeToCome says will have
+// code, in each state a function without code its callers could call is in:
+// those whose runs bring it, and those nothing brings it to.
+func TestJITCodeToCome(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+	jitDefaultsForTest(r)
+	r.SetJITBackground(false)
+	if _, err := r.Run(compileForTest(t, "function one(x) { let s = 1; for (let i = 0; i < 3; i++) s += x; return s }; one(1)")); err != nil {
+		t.Fatal(err)
+	}
+	cl := jitGlobalClosureForTest(r, "one")
+	r.jitState()
+	check := func(state string, want bool) {
+		t.Helper()
+		if got := r.jitRegCodeToCome(cl); got != want {
+			t.Errorf("%s: %v, want %v", state, got, want)
+		}
+	}
+	check("never compiled", true)
+	if _, err := r.Run(compileForTest(t, "for (let i = 0; i < 5000; i++) one(i)")); err != nil {
+		t.Fatal(err)
+	}
+	v, ok := jitViewForTest(r, cl)
+	if !ok {
+		t.Fatal("one has no code")
+	}
+	check("with code", false)
+	v.e.notNative, v.e.entrySlow = true, true
+	check("with code judged slow, its native callers calling it no more", false)
+	v.e.notNative, v.e.entrySlow = false, false
+	key, cc := r.jitRegKeyOf(cl), cl.closureCode
+	cc.jitReg = nil
+	check("with code another of its templates has", false)
+	r.jit.regCache[key] = &jitRegEntry{key: key, life: v.e, hostOnly: true}
+	check("refused for its host operations", false)
+	r.jit.regCache[key], cc.jitReg = v.reg, v.reg
+
+	v.reg.frameOnly = true
+	check("with code for a frame's loop alone", true)
+	cc.jitReg = nil
+	check("with code for a frame's loop alone another of its templates has", true)
+	v.reg.frameOnly, cc.jitReg = false, v.reg
+
+	v.reg.invalid = true
+	check("invalidated, its template naming the code", false)
+	v.reg.invalid = false
+	r.jitRegInvalidate(cl, v.reg, "test", jitTierSite{nil, -1, -1})
+	if cc.jitReg != nil || !v.reg.invalid {
+		t.Fatal("its code was not invalidated")
+	}
+	check("invalidated", true)
+
+	// A compile that found no room is asked for again once the cache has let
+	// some code go; one no room is enough for never is.
+	v.e.deferred, v.e.generation = true, r.jit.generation
+	check("without room", false)
+	r.jit.generation++
+	check("without room, before the cache let code go", true)
+	v.e.deferred = false
+	r.jitMemoryLimit = 1
+	check("too large for the JIT's memory", false)
+	r.jitMemoryLimit = 0
+
+	if _, err := r.Run(compileForTest(t, "for (let i = 0; i < 5000; i++) one(i)")); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok = jitViewForTest(r, cl); !ok || v.reg.invalid || cc.jitReg != v.reg {
+		t.Fatal("one has no code again")
+	}
+	check("compiled again", false)
+	r.jit.jitRegPark()
+	if v.reg.parked == nil || cc.jitReg != v.reg {
+		t.Fatal("its code was not parked")
+	}
+	v.e.entrySlow, v.e.reopt = false, false
+	check("parked", true)
+	v.e.entrySlow = true
+	check("parked, judged slow", false)
+	v.e.reopt = true
+	check("parked, judged slow, to be compiled again", true)
+	v.e.entrySlow, v.e.reopt = false, false
+	if _, err := r.Run(compileForTest(t, "one(1)")); err != nil {
+		t.Fatal(err)
+	}
+	if v.reg.parked != nil || !v.reg.cached {
+		t.Fatal("a call did not put its code back")
+	}
+	check("put back by a call", false)
+	r.jit.regLetGo(key, v.reg)
+	check("let go of by the cache, its template naming the code", true)
+	v.e.entrySlow = true
+	check("let go of by the cache, judged slow, its template naming the code", false)
+	if !r.jitRegLetGoOf(cl, v.reg) {
+		t.Fatal("its code was not let go of")
+	}
+	check("let go of by the cache, seen by a call", true)
+	if _, err := r.Run(compileForTest(t, "for (let i = 0; i < 5000; i++) one(i)")); err != nil {
+		t.Fatal(err)
+	}
+	check("let go of, judged slow, and run", false)
+}

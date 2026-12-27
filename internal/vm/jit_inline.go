@@ -654,6 +654,10 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 // from then on. So too where the call has met more functions than its code
 // calls by their sites (jitCallTargets) and one of those known is of such
 // flags: the next may be another such, whichever this exit's is.
+//
+// Nor is the exit at a function that has no code yet (jitRegCodeToCome) the
+// inlining's cost: the inlined code calls it natively as soon as it has
+// code, and counted, exits that end so would end the inlining for good.
 func (r *Runtime) jitRegTailTaken(x *jitRegInlineLevel, l *jitEntry) bool {
 	if !jitcompile.GivesFrame(x.cl.fn) {
 		return false
@@ -665,7 +669,8 @@ func (r *Runtime) jitRegTailTaken(x *jitRegInlineLevel, l *jitEntry) bool {
 	}
 	o := r.stack[at].Object()
 	fd := o.fn()
-	if fd == nil || fd.closure == nil || fd.closure.reg == nil || !r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X())) {
+	if fd == nil || fd.closure == nil || fd.closure.reg == nil || fd.closure.closureCode == nil || r.jitRegCodeToCome(fd.closure) ||
+		!r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X())) {
 		return false
 	}
 	n, known, forbids := 0, false, false
@@ -689,6 +694,45 @@ func (r *Runtime) jitRegTailTaken(x *jitRegInlineLevel, l *jitEntry) bool {
 	}
 	flags := r.jitRegLinkFlags(fd.closure, fd.closure.reg)
 	return flags&abi.LinkNoTail == 0 && (flags&abi.LinkCoerce == 0 || w.Op().MethodCall() && r.stack[at+1].IsObject())
+}
+
+// jitRegCodeToCome reports whether cl's function, which has no code its
+// callers could call, will have it once it has run often enough:
+//
+//   - never compiled, or let go of by the cache and seen so by a call, which
+//     cleared the template (jitRegLetGoOf): its returns count its budget down
+//     and send its next call to Go (regTickRet, jitRegCallTier);
+//   - parked, or let go of, its template naming the code still: its next call
+//     is Go's, which puts the code back (jitRegUnpark) or sees that it was
+//     let go of (jitRegEnter);
+//   - invalidated: as one never compiled, on the fresh budget
+//     jitRegInvalidate gave it;
+//   - with code for a frame's loop alone (frameOnly): a call compiles the
+//     function's in its place (jitRegEnter, jitRegHot).
+//
+// A compile thrown away in the background leaves it one of these, its budget
+// begun anew. But nothing brings the code of one the JIT's memory has no
+// room for, until the cache lets some code go (jitEntry's deferred), or ever
+// (jitCompiles); nor of one whose template names code still that is judged
+// slow, parked or let go of, which Go's calls decline before they look
+// (jitRegDeclines), or that is invalid, for another of the function's
+// templates cleared: its returns count nothing. One with code its native
+// callers no longer call (notNative) has code, and one refused for its host
+// operations alone (hostOnly) waits for none. One refused outright is
+// jitRegCallable's to say: this is asked first, at every exit until the
+// callee has code.
+func (r *Runtime) jitRegCodeToCome(cl *closure) bool {
+	switch e := cl.closureCode.jitReg; {
+	case e == nil:
+		// None by this template: another's of the function's, or a refusal.
+		if e = r.jit.regCache[r.jitRegKeyOf(cl)]; e != nil && !e.invalid && !e.frameOnly {
+			return false
+		}
+	case !e.frameOnly && (e.cached || e.life.entrySlow && !e.life.reopt):
+		return false
+	}
+	l := r.jitRegLifeIfAny(cl)
+	return (l == nil || !l.deferred || l.generation != r.jit.generation) && jitCompiles(cl.fn, r.jitBudget())
 }
 
 // calleeCtxOf is the context the callee of the native call the code in

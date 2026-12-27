@@ -7626,6 +7626,13 @@ An exit at a call of one of those counts nothing, nor one at a call of
 more functions than the code knows (`jitCallTargets`) of which one known
 is such. The code that inlines the function makes a generic call there,
 the inlined frame left out, which calls an arrow too once it has code.
+Nor does an exit count at a call of a function that has no code yet, is
+not refused and will have code once it has run often enough
+(`jitRegCodeToCome`): the generic call of the inlining code leaves only
+until then; and code parked is put back by the exit's own call. One the
+JIT's memory has no room for, or whose template names code still that is
+invalid, or parked or let go of and judged slow, is brought none by its
+runs, and the exits at it count.
 Past `jitInlineExits` such exits the compile again is due at once
 (`jitRegInlineDue`, the entry's `reoptNow`), not after the learned
 budget, since there is no feedback to settle: the code leaves native code
