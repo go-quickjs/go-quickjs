@@ -666,10 +666,12 @@ percent on their own could leave it off for every test after them.)
 allocations or exits hold it.
 
 **Modes and switches.** `QJS_NONATIVE`, `QJS_NOTYPED`, `QJS_JIT_STRESS`,
-`QJS_JIT_PADJCC` and the like are the process's defaults, read once. A
-runtime's modes and the JIT's switches are fixed when it is made, from
-`vm.Config`'s unexported `test` (`testConfig`, the JIT's
-`jitTestConfig`). In internal/vm's tests every runtime is made by
+`QJS_JIT_PADJCC` and the like are the process's defaults, read once, as the
+package starts. go test does not see a variable read before its tests start,
+and answers a run under such a switch from its cache with another run's
+result: give the run `-count=1`. A runtime's modes and the JIT's switches are
+fixed when it is made, from `vm.Config`'s unexported `test` (`testConfig`,
+the JIT's `jitTestConfig`). In internal/vm's tests every runtime is made by
 `newTestRuntime(t, cfg)`, which gives it what `cfg` says
 (`cfg.withNative(on)`, `cfg.withTyped(on)`) over what the test has set for
 the rest of it: `nativeForTest`, `typedForTest`, `nativeMarking` (whose
