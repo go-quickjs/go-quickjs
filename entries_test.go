@@ -33,7 +33,7 @@ var runScript = []string{
 	"Runtime.RunJobs", "Runtime.RunJobsContext", "Runtime.RunProgram", "Runtime.RunProgramContext",
 	"Runtime.Serialize",
 	"Runtime.ThrowError", "Runtime.ThrowEvalError", "Runtime.ThrowRangeError", "Runtime.ThrowReferenceError",
-	"Runtime.ThrowSyntaxError", "Runtime.ThrowTypeError", "Runtime.ThrowURIError",
+	"Runtime.ThrowSyntaxError", "Runtime.ThrowTypeError", "Runtime.ThrowURIError", "Runtime.Try",
 	"Value.Await", "Value.Call", "Value.CallContext", "Value.CallWithThis", "Value.CallWithThisContext",
 	"Value.Decode", "Value.Equal", "Value.Float", "Value.Get", "Value.Index", "Value.Int", "Value.Keys",
 	"Value.Len", "Value.New", "Value.Set", "Value.String",
@@ -260,6 +260,11 @@ func (h *entryHost) calls(t *testing.T, name string, m reflect.Value) []func() [
 			ns.Keys()
 			return nil
 		}}
+	case "Runtime.Try":
+		return []func() []reflect.Value{call(reflect.ValueOf(func() error {
+			_, err := h.v.Call()
+			return err
+		}))}
 	case "Runtime.RunJobs", "Runtime.RunJobsContext":
 		h.rt.EnqueueJob(func() { h.v.Call() })
 	}

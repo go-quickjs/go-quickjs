@@ -153,7 +153,10 @@ reviver all walk by recursion: a document may nest 100,000 deep on a 64-bit
 platform and 50,000 on a 32-bit one, and one deeper throws the `RangeError` of
 runaway recursion. A panic anywhere inside the engine is caught at
 the `Eval` boundary and returned as `ErrInternal`: a host running untrusted code
-must not be taken down by the code it is sandboxing.
+must not be taken down by the code it is sandboxing. The direct calls --
+`Value.Call`, `Get`, `String` and their like -- have no such boundary: a panic
+under them reaches the host, unless they are made inside `Runtime.Try`, which
+returns it as `ErrInternal` too.
 
 This does not hold for every memory fault inside the JIT's code, which only a bug
 in the engine causes. Such a fault is returned as `ErrInternal` only where the

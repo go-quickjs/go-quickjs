@@ -254,6 +254,28 @@ sequence, a clock, a module loader -- does not save the script.
 `runtime.Goexit`, which `testing`'s `FailNow` calls, ends a runtime the same
 way.
 
+To have the error from the direct calls too, make them inside `Runtime.Try`,
+one `Try` around as many calls as belong together:
+
+```go
+var body string
+err := rt.Try(func() error {
+	handle, err := rt.Get("handle")
+	if err != nil {
+		return err
+	}
+	out, err := handle.Call(path)
+	if err != nil {
+		return err
+	}
+	body = out.String()
+	return nil
+})
+if errors.Is(err, quickjs.ErrInternal) {
+	rt.Close() // a panic: the runtime runs nothing more
+}
+```
+
 A script compiled from another language -- TypeScript, say -- may name its
 source map with `//# sourceMappingURL=`. A runtime made `WithSourceMaps` writes
 an error's stack in the original source, as Node's `--enable-source-maps` does;

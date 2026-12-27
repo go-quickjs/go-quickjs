@@ -761,7 +761,8 @@ var ErrForeignValue = errors.New("quickjs: a value of another runtime cannot be 
 // panic unwound. A Go function called by script that calls back in sees the
 // panic itself, not ErrInternal. The other calls into the runtime -- a
 // Value's Call, New, Get, Set, String and the like -- have no boundary: the
-// panic reaches their caller with its own value, who may recover it.
+// panic reaches their caller with its own value, who may recover it. Try is a
+// boundary around any of them, and returns the error instead.
 //
 // Whichever call it was, one that ran script and did not end normally closes
 // the runtime as it ends, since the frames it left are not restored: for a
@@ -845,6 +846,42 @@ func hostReturned(rt *vm.Runtime, depth int) {
 	if rt.LeftSince(depth) {
 		vm.HostUnwoundCheck(rt, depth)
 	}
+}
+
+// Try runs fn and returns its error. A panic inside fn, or in anything fn
+// calls, becomes an error wrapping ErrInternal, with the first panic's value
+// and stack, and closes the runtime: throw it away and make a new one. It is
+// for the calls that have no boundary of their own (ErrInternal says which),
+// one Try around as many of them as belong together. Exceptions the script
+// throws are ordinary errors, as they are without Try.
+//
+//   - A panic of your own Go code in fn counts too, even where fn has called
+//     no script: Try cannot tell whose panic it is safe to go on after.
+//   - Inside a Go function that script called, Try does not stop the panic:
+//     that script cannot go on either. The panic passes through to the
+//     outermost Eval or Try, which returns the error.
+//   - runtime.Goexit (testing's t.FailNow and t.Fatal call it) ends the
+//     goroutine, so Try does not return. If script was running, the runtime
+//     is closed.
+//   - On a closed runtime, Try returns ErrClosed and does not run fn.
+//   - fn may close the runtime. Its later calls get ErrClosed, and Try
+//     returns whatever fn returns.
+//   - What Go itself cannot recover still ends the process: a Go stack
+//     overflow, running out of memory, concurrent map writes, os.Exit, a
+//     panic on another goroutine, such as one that fn starts, and a memory
+//     fault, unless its address is near zero, and on Windows any inside the
+//     code the JIT makes (WithJIT).
+//
+// Try sets no time limit: use CallContext for that. Call it on the runtime's
+// own goroutine, and keep no result of a failed fn.
+func (r *Runtime) Try(fn func() error) (err error) {
+	if r.closed {
+		return ErrClosed
+	}
+	// An exit of fn's own is none of the runtime's: only frames left tell.
+	ended := true
+	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth(), &ended)
+	return fn()
 }
 
 // closeBroken closes the runtime once a panic has broken it, whoever
