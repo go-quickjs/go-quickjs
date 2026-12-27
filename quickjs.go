@@ -794,17 +794,22 @@ var ErrInternal = errors.New("quickjs: internal error")
 // panic goes on as it came, and the outermost call makes the error of the
 // first panic's value and stack, which the engine recorded (vm.Unwound).
 //
-// depth is the engine's frame depth as the call began, which it ends at
-// where it ends normally: a goroutine's exit under it (runtime.Goexit,
-// as testing's FailNow does), which no recover sees, leaves the frames
-// deeper, and the runtime is closed as for a panic.
-func (r *Runtime) guard(err *error, nested bool, depth int) {
+// A goroutine's exit under the call (runtime.Goexit, as testing's FailNow
+// does), which no recover sees, closes the runtime as a panic does. It is
+// told by ended, which the call sets as what it runs returns: an exit in a
+// job of the host's, or in a callback made between jobs, leaves no frames.
+// It is told by the frame depth too, which was depth as the call began and
+// is that again where the call ends normally.
+func (r *Runtime) guard(err *error, nested bool, depth int, ended *bool) {
 	p := recover()
 	if p == nil {
-		if r.rt != nil && r.rt.FrameDepth() != depth {
-			vm.HostUnwound(r.rt, "quickjs: the goroutine exited under a call into the runtime")
-			r.closeBroken()
+		if *ended && (r.rt == nil || r.rt.FrameDepth() == depth) {
+			return
 		}
+		if r.rt != nil {
+			vm.HostUnwound(r.rt, "quickjs: the goroutine exited under a call into the runtime")
+		}
+		r.closeBroken()
 		return
 	}
 	if r.rt == nil {
@@ -818,6 +823,15 @@ func (r *Runtime) guard(err *error, nested bool, depth int) {
 	}
 	r.closeBroken()
 	*err = fmt.Errorf("%w: %v\n%s", ErrInternal, u.Value, u.Stack)
+}
+
+// guarded is what run returns, a call that runs code, guarded.
+func (r *Runtime) guarded(run func() (Value, error)) (v Value, err error) {
+	ended := false
+	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth(), &ended)
+	v, err = run()
+	ended = true
+	return v, err
 }
 
 // hostReturned is asked where Go code of the host's returns to the engine in
@@ -886,16 +900,17 @@ func (r *Runtime) EvalFileContext(ctx context.Context, name, src string) (Value,
 // evalInternal evaluates a script of this module's own -- the standard
 // library's, qjs's -- compiled as though the runtime had no debugger, so
 // that one neither lists it nor stops in it.
-func (r *Runtime) evalInternal(name, src string) (result Value, err error) {
+func (r *Runtime) evalInternal(name, src string) (Value, error) {
 	if r.closed {
 		return Value{}, ErrClosed
 	}
-	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
-	fn, err := compileScript(src, name, compileConfig{}, r.nodeQuirks, false)
-	if err != nil {
-		return Value{}, err
-	}
-	return r.runIn(context.Background(), nil, fn)
+	return r.guarded(func() (Value, error) {
+		fn, err := compileScript(src, name, compileConfig{}, r.nodeQuirks, false)
+		if err != nil {
+			return Value{}, err
+		}
+		return r.runIn(context.Background(), nil, fn)
+	})
 }
 
 func init() {
@@ -912,16 +927,17 @@ func init() {
 
 // evalIn runs a script in a realm, or in the runtime's own when re is nil, and
 // then the jobs it queued.
-func (r *Runtime) evalIn(ctx context.Context, re *vm.Realm, name, src string) (result Value, err error) {
+func (r *Runtime) evalIn(ctx context.Context, re *vm.Realm, name, src string) (Value, error) {
 	if r.closed {
 		return Value{}, ErrClosed
 	}
-	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
-	fn, err := r.compile(src, name)
-	if err != nil {
-		return Value{}, err
-	}
-	return r.runIn(ctx, re, fn)
+	return r.guarded(func() (Value, error) {
+		fn, err := r.compile(src, name)
+		if err != nil {
+			return Value{}, err
+		}
+		return r.runIn(ctx, re, fn)
+	})
 }
 
 // runIn runs compiled code in a realm, or in the runtime's own when re is
@@ -1406,14 +1422,18 @@ func (r *Runtime) EvalModule(specifier, source string) (Value, error) {
 //
 // A module can loop forever just as a script can, so a host running untrusted
 // modules needs the same bound EvalContext gives it.
-func (r *Runtime) EvalModuleContext(ctx context.Context, specifier, source string) (v Value, err error) {
+func (r *Runtime) EvalModuleContext(ctx context.Context, specifier, source string) (Value, error) {
 	if r.closed {
 		return Value{}, ErrClosed
 	}
 	if r.rt == nil {
 		return Value{}, ErrClosed
 	}
-	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
+	return r.guarded(func() (Value, error) { return r.evalModule(ctx, specifier, source) })
+}
+
+// evalModule is EvalModuleContext, unguarded.
+func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (Value, error) {
 	_, leave := r.enter(ctx)
 	defer leave()
 

@@ -41,7 +41,7 @@ var callbacks = []callback{
 	}, src: `try { f() } catch { on() }`},
 	{of: "Runtime.Set of a map's key's text", install: func(rt *quickjs.Runtime, cb func()) error {
 		return rt.Set("f", func() any { return map[any]int{hostKey{&cb}: 1} })
-	}, src: `f(); on()`, ends: []string{"recovered"}}, // package fmt makes text of the key's own panic
+	}, src: `f(); on()`, ends: []string{"recovered", "exit"}}, // package fmt makes text of the key's own panic
 	{of: "Runtime.Set of a sequence", install: func(rt *quickjs.Runtime, cb func()) error {
 		return rt.Set("s", iter.Seq[int](func(yield func(int) bool) { cb(); yield(1) }))
 	}, src: `s.next(); on()`},
@@ -283,7 +283,7 @@ func TestCallbackEndsTheScript(t *testing.T) {
 		if c.direct != nil {
 			ways = []string{"the host"}
 		}
-		ends := []string{"recovered", "panic"}
+		ends := []string{"recovered", "panic", "exit"}
 		if c.ends != nil {
 			ends = c.ends
 		}
@@ -303,8 +303,11 @@ func testCallback(t *testing.T, c callback, end, from string) {
 	called := false
 	cb := func() {
 		called = true
-		if end == "panic" {
+		switch end {
+		case "panic":
 			panics.end()
+		case "exit":
+			exits.end()
 		}
 		defer func() { recover() }()
 		inner.Call()

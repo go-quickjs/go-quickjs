@@ -149,11 +149,15 @@ var ErrModuleEvaluating = vm.ErrModuleEvaluating
 // and a module whose evaluation led to the call is ErrModuleEvaluating. An
 // exception the graph throws is the error, as from EvalModule. A Go function
 // the script called may call it, which is what a host's require does.
-func (r *Runtime) RequireModule(specifier, referrer string) (v Value, err error) {
+func (r *Runtime) RequireModule(specifier, referrer string) (Value, error) {
 	if r.closed || r.rt == nil {
 		return Value{}, ErrClosed
 	}
-	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
+	return r.guarded(func() (Value, error) { return r.requireModule(specifier, referrer) })
+}
+
+// requireModule is RequireModule, unguarded.
+func (r *Runtime) requireModule(specifier, referrer string) (Value, error) {
 	_, leave := r.enter(context.Background())
 	defer leave()
 	rt := r.rt
@@ -368,16 +372,21 @@ func (p *Promise) RejectError(err error) {
 // Eval and its relatives do this before returning, so a host only needs it when
 // something outside a call settles a promise -- a timer firing, a request
 // finishing -- and the reactions to it have to run.
-func (r *Runtime) RunJobs() (err error) {
+func (r *Runtime) RunJobs() error {
 	if r.closed {
 		return ErrClosed
 	}
-	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
+	_, err := r.guarded(func() (Value, error) { return Value{}, r.runJobs() })
+	return err
+}
+
+// runJobs is RunJobs, unguarded.
+func (r *Runtime) runJobs() error {
 	// The engine is held here: a job that closes the Runtime lets go of it.
 	rt := r.rt
 	// An interrupt the last call ended with is that call's.
 	rt.ClearStop()
-	err = rt.DrainJobs()
+	err := rt.DrainJobs()
 	if r.closed {
 		// A job closed the Runtime, which stopped the rest; the stack the
 		// jobs ran on is free now.

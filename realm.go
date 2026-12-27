@@ -69,7 +69,7 @@ func (re *Realm) RunProgram(p *Program) (Value, error) {
 // running script -- by a Go function the script called -- it leaves the job
 // queue to that script, and a ctx of its own that ends stops this run alone:
 // it returns an error wrapping ctx's, and the script runs on.
-func (re *Realm) RunProgramContext(ctx context.Context, p *Program) (result Value, err error) {
+func (re *Realm) RunProgramContext(ctx context.Context, p *Program) (Value, error) {
 	r := re.rt
 	if r.closed {
 		return Value{}, ErrClosed
@@ -77,12 +77,13 @@ func (re *Realm) RunProgramContext(ctx context.Context, p *Program) (result Valu
 	if p == nil {
 		return Value{}, errors.New("quickjs: RunProgram of a nil *Program")
 	}
-	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
-	fn, err := p.code(r)
-	if err != nil {
-		return Value{}, err
-	}
-	return r.runCode(ctx, re.realm, fn, !r.debug)
+	return r.guarded(func() (Value, error) {
+		fn, err := p.code(r)
+		if err != nil {
+			return Value{}, err
+		}
+		return r.runCode(ctx, re.realm, fn, !r.debug)
+	})
 }
 
 // Global returns the realm's global object.

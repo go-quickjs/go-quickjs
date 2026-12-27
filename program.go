@@ -142,17 +142,18 @@ func (r *Runtime) RunProgram(p *Program) (Value, error) {
 
 // RunProgramContext is RunProgram with cancellation, as EvalContext is Eval
 // with it.
-func (r *Runtime) RunProgramContext(ctx context.Context, p *Program) (result Value, err error) {
+func (r *Runtime) RunProgramContext(ctx context.Context, p *Program) (Value, error) {
 	if r.closed {
 		return Value{}, ErrClosed
 	}
 	if p == nil {
 		return Value{}, errors.New("quickjs: RunProgram of a nil *Program")
 	}
-	defer r.guard(&err, r.rt.Running(), r.rt.FrameDepth())
-	fn, err := p.code(r)
-	if err != nil {
-		return Value{}, err
-	}
-	return r.runCode(ctx, nil, fn, !r.debug)
+	return r.guarded(func() (Value, error) {
+		fn, err := p.code(r)
+		if err != nil {
+			return Value{}, err
+		}
+		return r.runCode(ctx, nil, fn, !r.debug)
+	})
 }
