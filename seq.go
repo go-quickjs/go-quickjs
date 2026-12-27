@@ -69,7 +69,9 @@ func encodeSeq(rt *vm.Runtime, rv reflect.Value, two bool) (vm.Value, error) {
 	host, _ := rt.Host.(*Runtime)
 
 	next := func() (vm.Value, bool, error) {
+		depth := rt.FrameDepth()
 		kv, ok := pnext()
+		hostReturned(rt, depth)
 		if !ok {
 			return vm.Undefined, false, nil
 		}
@@ -87,7 +89,9 @@ func encodeSeq(rt *vm.Runtime, rv reflect.Value, two bool) (vm.Value, error) {
 		return vm.Obj(rt.NewArray([]vm.Value{k, v})), true, nil
 	}
 	stop := func() {
+		depth := rt.FrameDepth()
 		s.end()
+		hostReturned(rt, depth)
 		if host != nil {
 			delete(host.seqs, s)
 		}

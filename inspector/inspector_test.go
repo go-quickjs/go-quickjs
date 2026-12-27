@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -381,6 +382,53 @@ func TestInspectorSourceURL(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the client did not finish")
+	}
+}
+
+// TestInspectorScriptURLEndsTheScript checks that where the host's ScriptURL
+// recovers a panic of a call it made into the runtime itself, the script the
+// debugger asked it for runs no further: the panic goes on, and the runtime
+// is closed.
+func TestInspectorScriptURLEndsTheScript(t *testing.T) {
+	t.Parallel()
+	rt, _, tg := newTarget(t)
+	armed, called, ranOn := false, false, false
+	rt.Set("arm", func() { armed = true })
+	rt.Set("on", func() { ranOn = true })
+	rt.Set("boom", func() { panic("the host's own panic") })
+	rt.SetModuleLoader(func(s, _ string) (string, string, error) { return "on()", s, nil })
+	inner, err := rt.Eval("(function () { boom() })")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg.opts.ScriptURL = func(name string) string {
+		if armed {
+			called = true
+			defer func() { recover() }()
+			inner.Call()
+		}
+		return name
+	}
+	connected := make(chan struct{})
+	go func() {
+		defer close(connected)
+		c := dial(t, tg.WebSocketURL())
+		c.call("Debugger.enable", nil)
+		c.call("Runtime.runIfWaitingForDebugger", nil)
+	}()
+	if err := tg.WaitForDebugger(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	<-connected
+	_, err = rt.EvalFile("app.js", `arm(); import("m"); 1`)
+	if !called {
+		t.Fatalf("ScriptURL was not called: %v", err)
+	}
+	if !errors.Is(err, quickjs.ErrInternal) || !strings.Contains(err.Error(), "the host's own panic") {
+		t.Errorf("the script returned %v; want ErrInternal naming the panic", err)
+	}
+	if _, err := rt.Eval("1"); err != quickjs.ErrClosed || ranOn {
+		t.Errorf("the runtime after: %v, the script ran on: %v; want ErrClosed, false", err, ranOn)
 	}
 }
 

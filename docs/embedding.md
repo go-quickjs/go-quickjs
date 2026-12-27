@@ -249,8 +249,10 @@ runtime, whose state the panic leaves half done: every later call returns
 value to the outermost call into the runtime, which returns it as `ErrInternal`
 -- `Eval` and the other calls that run code -- or, as a `Value`'s `Call`, `Get`
 or `String`, lets it go on to its caller. Recovering it in between, in a Go
-function the script called, does not save the script. `runtime.Goexit`, which
-`testing`'s `FailNow` calls, ends a runtime the same way.
+function the script called or in other code of yours it waits for -- a
+sequence, a clock, a module loader -- does not save the script.
+`runtime.Goexit`, which `testing`'s `FailNow` calls, ends a runtime the same
+way.
 
 A script compiled from another language -- TypeScript, say -- may name its
 source map with `//# sourceMappingURL=`. A runtime made `WithSourceMaps` writes

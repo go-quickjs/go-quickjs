@@ -169,7 +169,9 @@ func encodeAt(rt *vm.Runtime, rv reflect.Value, depth int) (vm.Value, error) {
 		for iter.Next() {
 			// Keys are stringified, since a JavaScript property key is a
 			// string or a symbol.
+			frames := rt.FrameDepth()
 			key := fmt.Sprint(iter.Key().Interface())
+			hostReturned(rt, frames)
 			val, err := encodeAt(rt, iter.Value(), depth+1)
 			if err != nil {
 				return vm.Undefined, err
@@ -249,6 +251,14 @@ func fieldName(f reflect.StructField) (name string, omitEmpty, skip bool) {
 // failure of its own, and wrapping it would lose which kind it was. Source that
 // failed to compile is a SyntaxError for the same reason.
 func throwGoError(rt *vm.Runtime, err error) error {
+	depth := rt.FrameDepth()
+	thrown := goErrorThrown(rt, err)
+	hostReturned(rt, depth)
+	return thrown
+}
+
+// goErrorThrown is throwGoError, which asks after the error's own methods.
+func goErrorThrown(rt *vm.Runtime, err error) error {
 	// A host function that says the runtime's own context has ended -- or
 	// its worker has been told to stop -- is stopping the script, not
 	// throwing: nothing catches it, as nothing catches a cancelled context
@@ -373,9 +383,7 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 		// its place (vm.HostUnwoundCheck).
 		depth := callRT.FrameDepth()
 		out := fv.Call(in)
-		if callRT.LeftSince(depth) {
-			vm.HostUnwoundCheck(callRT, depth)
-		}
+		hostReturned(callRT, depth)
 
 		// A function that closed its runtime -- as process.exit does -- has
 		// ended the script there: nothing more of it runs, not a catch and

@@ -770,7 +770,10 @@ var ErrForeignValue = errors.New("quickjs: a value of another runtime cannot be 
 // (runtime.Goexit, as testing's FailNow does). A host that recovers the
 // panic finds the runtime closed (ErrClosed). So does a Go function that
 // returns to the script after recovering a panic of its own call into the
-// runtime: the panic goes on from its return.
+// runtime: the panic goes on from its return. It is so for the rest of the
+// host's code that a script waits for: a Go sequence, the clock, the random
+// source, a module loader, what OnImportMeta fills in, a source map's
+// loader, a CloneCodec.
 //
 // This does not hold for every memory fault inside the code the JIT makes
 // (WithJIT). Go makes a panic, which can be returned as an error, only of a
@@ -815,6 +818,19 @@ func (r *Runtime) guard(err *error, nested bool, depth int) {
 	}
 	r.closeBroken()
 	*err = fmt.Errorf("%w: %v\n%s", ErrInternal, u.Value, u.Stack)
+}
+
+// hostReturned is asked where Go code of the host's returns to the engine in
+// the middle of what a script does -- a Go function, a sequence, a clock --
+// with the frame depth the code was called at. A call into the runtime that
+// ended abnormally under the code, its panic recovered by it, left its
+// frames, and the script would go on in them: the panic goes on in the
+// script's place. The tests' hostCode names every way for the host to give
+// the runtime code, and why those that do not ask need not.
+func hostReturned(rt *vm.Runtime, depth int) {
+	if rt.LeftSince(depth) {
+		vm.HostUnwoundCheck(rt, depth)
+	}
 }
 
 // closeBroken closes the runtime once a panic has broken it, whoever
@@ -1138,7 +1154,17 @@ func (r *Runtime) SetClock(fn func() time.Time) {
 	if r.closed {
 		return
 	}
-	r.rt.SetClock(fn)
+	if fn == nil {
+		r.rt.SetClock(nil)
+		return
+	}
+	rt := r.rt
+	rt.SetClock(func() time.Time {
+		depth := rt.FrameDepth()
+		now := fn()
+		hostReturned(rt, depth)
+		return now
+	})
 }
 
 // SetRandomSource installs the source for Math.random across the runtime's
@@ -1149,9 +1175,26 @@ func (r *Runtime) SetClock(fn func() time.Time) {
 // never run script or call into the runtime in any other way. The engine calls
 // it in the middle of a built-in and promises nothing about script run from it.
 func (r *Runtime) SetRandomSource(src rand.Source) {
-	if !r.closed {
-		r.rt.SetRandomSource(src)
+	if r.closed {
+		return
 	}
+	if src != nil {
+		src = &hostSource{src, r.rt}
+	}
+	r.rt.SetRandomSource(src)
+}
+
+// hostSource is a host's random source as the engine draws from it.
+type hostSource struct {
+	src rand.Source
+	rt  *vm.Runtime
+}
+
+func (s *hostSource) Uint64() uint64 {
+	depth := s.rt.FrameDepth()
+	n := s.src.Uint64()
+	hostReturned(s.rt, depth)
+	return n
 }
 
 // SetTimeZone installs the zone that local-time Date methods use. A location

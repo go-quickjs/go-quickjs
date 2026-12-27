@@ -181,7 +181,9 @@ func location(at vm.DebugLocation) map[string]any {
 	return map[string]any{"scriptId": id, "lineNumber": at.Line - 1, "columnNumber": at.Column - 1}
 }
 
-// urlOf is the URL a client is told a script has.
+// urlOf is the URL a client is told a script has. The host's ScriptURL is
+// asked for it in the middle of what the script does, which goes on only if
+// no call into the runtime under it ended abnormally (vm.Unwound).
 func (t *Target) urlOf(s *vm.DebugScript) string {
 	switch {
 	case s == nil || s.Name == "":
@@ -190,7 +192,12 @@ func (t *Target) urlOf(s *vm.DebugScript) string {
 		// A name the code gave itself is told as it is, as V8 tells it.
 		return s.Name
 	}
-	return t.opts.ScriptURL(s.Name)
+	depth := t.vm.FrameDepth()
+	url := t.opts.ScriptURL(s.Name)
+	if t.vm.LeftSince(depth) {
+		vm.HostUnwoundCheck(t.vm, depth)
+	}
+	return url
 }
 
 // scriptInfo is Debugger.scriptParsed's params for a script.

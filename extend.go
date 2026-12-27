@@ -488,7 +488,9 @@ func (r *Runtime) OnImportMeta(fn func(specifier string, meta Value)) {
 	}
 	rt := r.rt
 	r.rt.OnImportMeta(func(specifier string, meta *vm.Object) {
+		depth := rt.FrameDepth()
 		fn(specifier, Value{v: vmObj(meta), rt: rt})
+		hostReturned(rt, depth)
 	})
 }
 

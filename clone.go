@@ -158,16 +158,24 @@ func (r *Runtime) vmCodec(c *CloneCodec) *vm.Codec {
 	if c == nil {
 		return nil
 	}
+	rt := r.rt
 	wrap := func(f func(Value) (any, bool, error)) func(vm.Value) (any, bool, error) {
 		if f == nil {
 			return nil
 		}
-		return func(v vm.Value) (any, bool, error) { return f(Value{v: v, rt: r.rt}) }
+		return func(v vm.Value) (any, bool, error) {
+			depth := rt.FrameDepth()
+			token, ok, err := f(Value{v: v, rt: rt})
+			hostReturned(rt, depth)
+			return token, ok, err
+		}
 	}
 	out := &vm.Codec{Serialize: wrap(c.Serialize), Transfer: wrap(c.Transfer)}
 	if c.Revive != nil {
 		out.Revive = func(token any) (vm.Value, error) {
+			depth := rt.FrameDepth()
 			v, err := c.Revive(token)
+			hostReturned(rt, depth)
 			if err != nil {
 				return vm.Undefined, err
 			}

@@ -38,12 +38,15 @@ func WithSourceMaps(load SourceMapLoader) Option {
 
 // installSourceMaps gives the runtime its loader.
 func (r *Runtime) installSourceMaps(load SourceMapLoader) {
-	r.rt.SetSourceMapLoader(func(script, u string) ([]byte, string, bool) {
+	rt := r.rt
+	rt.SetSourceMapLoader(func(script, u string) ([]byte, string, bool) {
 		if load == nil {
 			data, ok := sourcemap.DataURL(u)
 			return data, sourcemap.URL(script), ok
 		}
+		depth := rt.FrameDepth()
 		data, base, err := load(script, u)
+		hostReturned(rt, depth)
 		return data, base, err == nil
 	})
 }
