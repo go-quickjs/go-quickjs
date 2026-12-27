@@ -21,7 +21,7 @@ func TestJITBadSnapshotAsksAnew(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	c := jitGatherStopCases[1]
-	keepOf := func(t *testing.T, background bool) string {
+	keepOf := func(t *testing.T, background bool) (string, int) {
 		t.Helper()
 		var r *Runtime
 		// The feedbacks the bad snapshots asked, which no code is built
@@ -64,11 +64,24 @@ func TestJITBadSnapshotAsksAnew(t *testing.T) {
 			t.Error("work's code was built from the feedback a bad snapshot asked")
 		}
 		k := e.keep.keep()
-		return fmt.Sprintf("inlined %d, shapes %d, holders %d, cells %d, links %d, pools %d, made %d, linked %d",
-			len(k.inlined), len(k.shapes), len(k.holders), len(k.cells), len(jitLinksOnce(append([]*jitLink(nil), k.links...))), len(k.pools), len(k.made), len(k.linked))
+		return fmt.Sprintf("inlined %d, shapes %d, cells %d, links %d, pools %d, made %d, linked %d",
+			len(k.inlined), len(k.shapes), len(k.cells), len(jitLinksOnce(append([]*jitLink(nil), k.links...))), len(k.pools), len(k.made), len(k.linked)), len(k.holders)
 	}
-	want := keepOf(t, false)
-	if got := keepOf(t, true); got != want {
+	// The holders are compared where no cycle came during the two: the
+	// callbacks each call of work makes are among them, which the feedback
+	// holds weakly and a cycle collects, so that a compile after one keeps
+	// fewer, its code the same.
+	e := gcEpoch.Load()
+	want, wantHolders := keepOf(t, false)
+	got, gotHolders := keepOf(t, true)
+	if got != want {
 		t.Errorf("the code built after a bad snapshot keeps %s; the compile on the spot, %s", got, want)
+	}
+	if gotHolders != wantHolders {
+		if gcEpoch.Load() == e {
+			t.Errorf("the code built after a bad snapshot keeps %d holders; the compile on the spot, %d", gotHolders, wantHolders)
+		} else {
+			t.Logf("holders not compared: a cycle came during the compiles (%d after a bad snapshot, %d on the spot)", gotHolders, wantHolders)
+		}
 	}
 }

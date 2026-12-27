@@ -214,31 +214,50 @@ func TestTurnCachesTaken(t *testing.T) {
 		}
 		return v
 	}
-	run(megaSource)
-	k := &r.weakMaps.turn
-	if k.held != nil || r.shared != nil || r.deep != nil || r.has != &hasNone || r.caches != nil {
-		t.Fatal("caches held between turns")
-	}
-	first := k.away.Value()
+	var k *turnKeep
+	// The tables the script let go of and what the turns after it did with
+	// them, each turn a program of its own: a cycle among them, which the
+	// process's memory limit asks for with the collector held, ends the
+	// tables' taking back (turnCachesTake), and the turns are made again
+	// then.
+	var (
+		first      *turnCaches
+		turns      int
+		wantAll    uint8
+		held, same bool
+		all        float64
+	)
+	nativeStill(t, "the turns after the script", func() {
+		run(megaSource)
+		k = &r.weakMaps.turn
+		if k.held != nil || r.shared != nil || r.deep != nil || r.has != &hasNone || r.caches != nil {
+			t.Fatal("caches held between turns")
+		}
+		if first = k.away.Value(); first == nil || first.realms[0].has == nil {
+			return
+		}
+		for turns = 0; k.want != 0; turns++ {
+			run("0")
+		}
+		r.turnStarts()
+		held = k.held != nil
+		all = run("all()").num
+		wantAll, same = k.want, k.away.Value() == first
+	})
 	if first == nil || first.realms[0].has == nil {
 		t.Fatal("no caches to take back")
-	}
-	turns := 0
-	for ; k.want != 0; turns++ {
-		run("0")
 	}
 	if turns > turnWants {
 		t.Errorf("%d turns took the caches back, want at most %d", turns, turnWants)
 	}
-	r.turnStarts()
-	if k.held != nil {
+	if held {
 		t.Error("a turn took the caches back that no turn asked for")
 	}
-	if got := run("all()").num; got != megaAnswer {
-		t.Errorf("all() = %v, want %v", got, megaAnswer)
+	if all != megaAnswer {
+		t.Errorf("all() = %v, want %v", all, megaAnswer)
 	}
-	if k.want != turnWants || k.away.Value() != first {
-		t.Errorf("after a turn that asked: want %d, the same tables %v; want %d, true", k.want, k.away.Value() == first, turnWants)
+	if wantAll != turnWants || !same {
+		t.Errorf("after a turn that asked: want %d, the same tables %v; want %d, true", wantAll, same, turnWants)
 	}
 	for e := gcEpoch.Load(); gcEpoch.Load() == e; {
 		runtime.GC()

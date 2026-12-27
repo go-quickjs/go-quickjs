@@ -178,8 +178,15 @@ func idleBusyKeep(t *testing.T, r *Runtime, turns int, each func()) {
 			}
 		}
 	}
-	// None runs but the host's: their caches go.
-	hosted, arg := run("hosted"), run("objs[0]")
+	// None runs but the host's: their caches go. hosted and its argument
+	// are read from Go, so that no turn but the host's calls comes after
+	// the last turn(): a cycle before such a turn would have its look find
+	// hosted idle and empty its caches (idleLook).
+	hosted := r.global.getOwn(r.atoms.intern("hosted")).value()
+	arg, err := r.getValueProp(r.global.getOwn(r.atoms.intern("objs")).value(), Atom(atomIndexTag|0))
+	if err != nil || !hosted.IsObject() || !arg.IsObject() {
+		t.Fatal(hosted, arg, err)
+	}
 	for range 4 {
 		look()
 		if v, err := r.Call(hosted, Undefined, []Value{arg}); err != nil || v.num != 1 {

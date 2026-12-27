@@ -402,14 +402,24 @@ func TestJITCollectedFunctionsLetGo(t *testing.T) {
 	setEpoch := jitFlushForTest(t)
 	jitNoFlushForTest(t)
 	holdCollector(t)
-	r := jitRuntimeForTest(t, Config{JIT: true})
-	r.jitCallThreshold, r.jitICThreshold = 8, 8
-	r.jitStress = jitStressConfig{}
-	for i := range 40 {
-		if _, err := r.Run(compileForTest(t, fmt.Sprintf(once, i, i))); err != nil {
-			t.Fatal(err)
+	// The 40 programs' code, each function's gone once its program has
+	// run: a cycle among them, which the process's memory limit asks for
+	// with the collector held, lets go of the code of those it collected
+	// (regDropGone), and they are run again then, in a new runtime.
+	var r *Runtime
+	nativeStill(t, "the 40 programs", func() {
+		if r != nil {
+			r.Close()
 		}
-	}
+		r = jitRuntimeForTest(t, Config{JIT: true})
+		r.jitCallThreshold, r.jitICThreshold = 8, 8
+		r.jitStress = jitStressConfig{}
+		for i := range 40 {
+			if _, err := r.Run(compileForTest(t, fmt.Sprintf(once, i, i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	s := r.jit
 	gone := func() (code, lives, programs int) {
 		for key := range s.regCache {

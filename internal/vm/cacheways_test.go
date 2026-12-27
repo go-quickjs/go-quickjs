@@ -181,27 +181,37 @@ run(50);`)
 		keep = append(keep, make([]byte, 112*(seed*37%61+1)))
 		r := newTestRuntime(t, Config{})
 		changes, reset := deepProbe(t, r)
-		if _, err := r.Run(fn); err != nil {
-			t.Fatal(err)
-		}
-		over := deepOverfull(t, r)
-		reset()
-		if _, err := r.Run(compileForTest(t, `run(100)`)); err != nil {
-			t.Fatal(err)
-		}
-		if n, want := changes(), 100*len(over); n != want {
-			t.Errorf("seed %d: the cache changed after %d of %d objects' additions, want %d: classes %v with an addition in a set of more than %d",
-				seed, n, 24*100, want, over, deepWays)
-		}
-		// And it holds the classes' additions: the cache is where they
-		// were found.
-		held := 0
-		if r.turnCachesBack().deep != nil {
-			for _, e := range r.deep {
-				if k := r.atoms.name(e.key); e.from != nil && (k == "x" || k == "y" || k == "z") {
-					held++
+		// The script fills the cache and the counted run reads it, two
+		// programs: a cycle between them, which the process's memory limit
+		// asks for with the collector held, lets the cache go
+		// (turnCachesTake), and the counted run makes the additions again.
+		// Both are made again then, the script's classes new.
+		var over []int
+		var n, held int
+		nativeStill(t, fmt.Sprintf("seed %d", seed), func() {
+			if _, err := r.Run(fn); err != nil {
+				t.Fatal(err)
+			}
+			over = deepOverfull(t, r)
+			reset()
+			if _, err := r.Run(compileForTest(t, `run(100)`)); err != nil {
+				t.Fatal(err)
+			}
+			n = changes()
+			// And it holds the classes' additions: the cache is where they
+			// were found.
+			held = 0
+			if r.turnCachesBack().deep != nil {
+				for _, e := range r.deep {
+					if k := r.atoms.name(e.key); e.from != nil && (k == "x" || k == "y" || k == "z") {
+						held++
+					}
 				}
 			}
+		})
+		if want := 100 * len(over); n != want {
+			t.Errorf("seed %d: the cache changed after %d of %d objects' additions, want %d: classes %v with an addition in a set of more than %d",
+				seed, n, 24*100, want, over, deepWays)
 		}
 		if held == 0 {
 			t.Errorf("seed %d: the cache holds none of the classes' additions", seed)
@@ -323,20 +333,21 @@ function rds(picks, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; 
 		t.Fatal("no five layouts share a set")
 	}
 	rd := r.global.getOwn(r.atoms.intern("rd")).value().Object().fn().closure
-	var m *megaOwn
-	for i := range rd.ic {
-		if p := rd.ic[i].poly; p != nil && p.mega != nil {
-			m = r.megaOwnBack(p).own
+	// own is rd's table of its own, nil where it has none.
+	own := func() *megaOwn {
+		var m *megaOwn
+		for i := range rd.ic {
+			if p := rd.ic[i].poly; p != nil && p.mega != nil {
+				m = r.megaOwnBack(p).own
+			}
 		}
+		return m
 	}
 	if native {
-		if m != nil {
+		if own() != nil {
 			t.Error("rd's reads of objects' own small tables made it a table of its own: Go's, not the native handlers'")
 		}
 		return
-	}
-	if m == nil {
-		t.Fatal("rd has no table of its own")
 	}
 	picks := jsInts
 	run := func(src string) {
@@ -345,35 +356,59 @@ function rds(picks, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; 
 			t.Fatal(err)
 		}
 	}
-	ways := (*[megaWays]megaEntry)(m[megaSet(objs[five[0]].Object().shape):])
-	run(`rds(` + picks(five[:megaWays]) + `, 2)`)
-	// Read one at a time, so that an entry made again shows in the order
-	// of the set, which four made again in turn would bring back.
-	before := *ways
-	for k := range 4 * megaWays {
-		run(`rds([` + fmt.Sprint(five[k%megaWays]) + `], 1)`)
-		if *ways != before {
-			t.Fatalf("four layouts of one set: an entry made again at read %d: %v, was %v", k, *ways, before)
+	// The set as the reads leave it, each a program of its own: a cycle
+	// among them, which the process's memory limit asks for with the
+	// collector held, has the site let go of its table (megaSite), and the
+	// reads are made again then, in the table the site has after it.
+	var before, again, hundred, fifth [megaWays]megaEntry
+	againAt, noTable := -1, false
+	nativeStill(t, "four layouts of one set and a fifth", func() {
+		// The table is the one the first reads fill, taken after them: a
+		// cycle before them may have had the site let go of the last.
+		run(`rds(` + picks(five[:megaWays]) + `, 2)`)
+		m := own()
+		if noTable = m == nil; noTable {
+			return
 		}
+		ways := (*[megaWays]megaEntry)(m[megaSet(objs[five[0]].Object().shape):])
+		// Read one at a time, so that an entry made again shows in the
+		// order of the set, which four made again in turn would bring
+		// back.
+		before, againAt = *ways, -1
+		for k := range 4 * megaWays {
+			run(`rds([` + fmt.Sprint(five[k%megaWays]) + `], 1)`)
+			if *ways != before {
+				again, againAt = *ways, k
+				return
+			}
+		}
+		run(`rds(` + picks(five[:megaWays]) + `, 100)`)
+		hundred = *ways
+		run(`rds([` + fmt.Sprint(five[megaWays]) + `], 1)`)
+		fifth = *ways
+	})
+	if noTable {
+		t.Fatal("rd has no table of its own")
 	}
-	run(`rds(` + picks(five[:megaWays]) + `, 100)`)
-	if *ways != before {
-		t.Errorf("four layouts of one set: entries made again: %v, was %v", *ways, before)
+	if againAt >= 0 {
+		t.Fatalf("four layouts of one set: an entry made again at read %d: %v, was %v", againAt, again, before)
+	}
+	if hundred != before {
+		t.Errorf("four layouts of one set: entries made again: %v, was %v", hundred, before)
 	}
 	for _, i := range five[:megaWays] {
 		found := false
-		for _, e := range ways {
+		for _, e := range hundred {
 			found = found || e.shape == objs[i].Object().shape
 		}
 		if !found {
 			t.Errorf("objs[%d]'s layout has no entry", i)
 		}
 	}
-	run(`rds([` + fmt.Sprint(five[megaWays]) + `], 1)`)
-	if ways[0].shape != objs[five[megaWays]].Object().shape {
+	if fifth[0].shape != objs[five[megaWays]].Object().shape {
 		t.Error("a fifth layout is not the newest of its set")
 	}
-	for _, e := range ways {
+	for _, e := range fifth {
 		if e.shape == objs[five[0]].Object().shape {
 			t.Error("the oldest layout is still in its set")
 		}
