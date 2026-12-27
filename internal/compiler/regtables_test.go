@@ -35,7 +35,7 @@ func TestRegCodeSharesOnlyUnchangedTables(t *testing.T) {
 	t.Parallel()
 	shared, copied := 0, 0
 	for _, src := range regTablesSources {
-		_, top := compileText(t, src, false, false)
+		_, top := compileText(t, src, false)
 		for _, fn := range functionsOf(top, nil) {
 			names := slices.Clone(fn.Names)
 			consts := slices.Clone(fn.Pool())
@@ -88,7 +88,7 @@ func TestConcurrentCompilesAgree(t *testing.T) {
 		rcs []*bytecode.RegCode
 	}
 	compileAll := func(src string) compiled {
-		_, top := compileText(t, src, false, false)
+		_, top := compileText(t, src, false)
 		var c compiled
 		c.fns = functionsOf(top, nil)
 		for _, fn := range c.fns {

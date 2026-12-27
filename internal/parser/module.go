@@ -211,12 +211,14 @@ func (p *parser) parseExportDecl() ast.Stmt {
 			decl.Decl = &ast.FuncDecl{Fn: p.parseFunction(ast.FuncNormal, false), Start: start}
 		case p.isContextual("async") && p.nextIsKeywordOnSameLine("function"):
 			// An async function declaration binds its name too, which parsing
-			// it as an expression would not.
+			// it as an expression would not. The function's text begins at
+			// `async`.
+			fnStart := p.tok.Pos
 			p.next()
 			p.expectKeyword("function")
 			generator := p.eatPunct("*")
 			decl.Decl = &ast.FuncDecl{
-				Fn:    p.parseFunctionRest(start, ast.FuncNormal, true, generator, false),
+				Fn:    p.parseFunctionRest(fnStart, ast.FuncNormal, true, generator, false),
 				Start: start,
 			}
 		case p.isKeyword("class"):
