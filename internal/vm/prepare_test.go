@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 )
 
 // tablesOf says which tables cl's template has: n for names, k for
@@ -271,9 +272,10 @@ func TestProgramFrozenAsRuntimesRunIt(t *testing.T) {
 		}
 		ready.Wait()
 		// Its second cycle has the functions frozen, block after block. The
-		// runtimes start as the first are, in one round none, in the last
-		// all but a few.
-		runtime.GC()
+		// aging counts a cycle only once the finalizer of the one before has
+		// run, which the first call waits for. The runtimes start as the
+		// first are frozen, in one round none, in the last all but a few.
+		regcomp.AwaitFreezing()
 		runtime.GC()
 		frozen := 0
 		for deadline := time.Now().Add(10 * time.Second); ; runtime.Gosched() {
@@ -346,7 +348,8 @@ func TestFrozenFunctionIsOneToEveryRuntime(t *testing.T) {
 			}
 		}
 	}()
-	runtime.GC()
+	// The second cycle has them frozen, once the aging has seen the first.
+	regcomp.AwaitFreezing()
 	runtime.GC()
 	// A walk that looks into a function as it is frozen thaws it again, so
 	// that a few may not be.
