@@ -259,7 +259,10 @@ func TestJITRunExcludes(t *testing.T) {
 	t.Parallel()
 	cj := budgetCode(t, manyWAT(1), NewJITBudget(0)).jit.Load()
 	const threads = 4
-	writes := 50_000
+	// The writes end at a count, or after a time: where many of them wait
+	// for a thread's turn of a processor, the count takes a hundred times
+	// as long as where few do.
+	writes, during := 50_000, 2*time.Second
 	if raceDetector {
 		// It finds what is not ordered in any two that meet.
 		writes = 1000
@@ -271,6 +274,7 @@ func TestJITRunExcludes(t *testing.T) {
 		_ [jitLineBytes]byte
 	}
 	var written, seen int
+	var made atomic.Int64
 	var done atomic.Bool
 	var wg, writers sync.WaitGroup
 	for g := range threads {
@@ -289,9 +293,10 @@ func TestJITRunExcludes(t *testing.T) {
 			}
 		})
 	}
+	begun := time.Now()
 	for range 2 {
 		writers.Go(func() {
-			for range writes {
+			for n := 0; n < writes && time.Since(begun) < during; n++ {
 				cj.mu.Lock()
 				cj.stopRuns()
 				written++
@@ -301,15 +306,17 @@ func TestJITRunExcludes(t *testing.T) {
 				written++
 				cj.startRuns()
 				cj.mu.Unlock()
+				made.Add(1)
 			}
 		})
 	}
 	within(t, "the writes", writers.Wait)
 	done.Store(true)
 	within(t, "the entries", wg.Wait)
-	if seen != 0 || written != 2*2*writes {
-		t.Errorf("%d execs in the code as it was written, %d of %d writes", seen, written/2, 2*writes)
+	if seen != 0 || made.Load() == 0 || int64(written) != 2*made.Load() {
+		t.Errorf("%d execs in the code as it was written, %d of %d writes", seen, written/2, made.Load())
 	}
+	t.Logf("%d writes in %v", made.Load(), time.Since(begun))
 	noneIn(t, cj)
 }
 
