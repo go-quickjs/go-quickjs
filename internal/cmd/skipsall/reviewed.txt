@@ -1,0 +1,8 @@
+# Tests that skip in every lane that runs them, by design: a line a test,
+# its name, a space and why (internal/cmd/skipsall). The list only shrinks.
+TestJITFunctionNameSemantics/baseline/native=false the baseline tier's code runs beside the native handlers alone: with the Go table there is none to ask
+TestRegCallsRestoredByEachCodesSites/jit=false/twin=true a typed twin's own closure is made by the JIT alone: without it the case has no closure to restore
+TestRegNativeFileMix a tool: it counts the operation mix of the files QJS_NATIVE_FILES names, which no lane sets
+TestRegNativeOpMix a tool: it counts the operation mix of the tests QJS_NATIVE_MIX names, which no lane sets
+TestShapeSweepPause a measurement: it times a sweep of the live layouts QUICKJS_SHAPE_SWEEP_LIVE says, which no lane sets
+TestShapeSweepTimingLong a measurement: it times the sweeps -sweeptiming.list names, which no lane gives

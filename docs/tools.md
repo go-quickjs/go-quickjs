@@ -907,6 +907,25 @@ the spec scripts to run.
 `QUICKJS_TEST_UNWOUND_RELEASE`, `QUICKJS_TRY_CHILD`,
 `QUICKJS_WASM_COST_SIZE` and `QUICKJS_WASM_GCCHECK_CHILD`.
 
+### Tests that skip everywhere: skipsall
+
+A test that skips in every lane passes every lane, so that a case it no
+longer meets goes unseen. `go run ./internal/cmd/skipsall LANE.json...`
+reads a round's lanes' `go test -json` output, a file a lane (a lane's -v
+output becomes that by `go tool test2json < lane.log > lane.json`), and
+prints the tests and subtests that skipped in every lane that ran them,
+each with the lanes and the first skip message. It exits 1 for one that
+`internal/cmd/skipsall/reviewed.txt` does not name: that list holds the
+tests that skip wherever they run by design -- a tool or a measurement a
+variable or a flag asks for, a case a build cannot have -- a line each,
+the name and why, and it only shrinks; an entry that ran in some lane is
+printed as stale. The round's report runs it over every lane, which logs
+its tests one by one; a file in which no test ran -- a lane that prints a
+package's result alone, -v output not made -json -- is refused (exit 2).
+The report's head says how many tests each lane ran, and names those that
+began and never ended, a lane cut short, which count as run in no lane. A
+test is known by its name: test2json gives no package.
+
 ## faultcheck
 
 `go run ./internal/cmd/faultcheck` (from the repository root, on Linux or
