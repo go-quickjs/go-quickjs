@@ -3597,6 +3597,9 @@ func (r *Runtime) jitRegLeft(f *frame, c *regCode, e *jitRegEntry, wb int, ctx *
 				// failed: a callback made anew at each call of its maker,
 				// called by its code from here, as at a call of Go; and a
 				// super()'s parent.
+				if called != nil {
+					callee = Obj(called)
+				}
 				repeats := r.jitRegCallRepeats(f, c, e, exitPC, callee)
 				if !r.jitRegCallSeen(f, c, e, exitPC, callee) && called != nil && !e.invalid && jitRegGenericSeen(r.jitRegLearnedFor(f, e), exitPC, called) {
 					r.jitRegReopt(f.cl, e)

@@ -1061,6 +1061,42 @@ func (r *Runtime) jitRegCallKnownTarget(l *jitEntry, caller *closure, rpc int, c
 	return false
 }
 
+// jitRegNoTarget reports whether callee, which Go has called at a site whose
+// cache holds another function, is an object no native caller ever calls: a
+// built-in, a bound function, or one of jitRegNeverNative's. Such a call
+// teaches the site no function to call: asked of the cache's, one the site
+// called before, each had counted as a call of that one, toward a compile
+// its own calls did not ask for, and searched what the site learned. Any
+// other function's call wrote the cache (regCallSlow), and where a run of
+// the site inside that call wrote it again, the function called there is
+// learned from it.
+func (r *Runtime) jitRegNoTarget(callee Value) bool {
+	if !callee.IsObject() {
+		return false
+	}
+	fd := callee.Object().fn()
+	return fd == nil || fd.native != nil || fd.bound || r.jitRegNeverNative(fd)
+}
+
+// jitRegNeverNative reports whether the function of data fd, nil for a
+// callable object of none, which Go has called, is one native callers never
+// call (jitRegTargetFree) whatever they are compiled for, and neither a
+// built-in nor a bound function: a proxy, another realm's function, a
+// generator or an async function, one with a direct eval or made inside a
+// with, one refused. Not an arrow whose shared this is not bound yet, which
+// they call once it is, nor a class's constructor, whose call throws.
+func (r *Runtime) jitRegNeverNative(fd *funcData) bool {
+	if fd == nil {
+		return true
+	}
+	cl := fd.closure
+	if cl == nil || fd.bound || cl.reg == nil || isClassConstructorKind(cl.fn.Kind) ||
+		fd.extra != nil && fd.extra.lexThisRef != nil && !fd.extra.lexThisRef.init {
+		return false
+	}
+	return !r.jitRegTargetFree(fd, cl, cl.reg)
+}
+
 // jitRegCallSeenOf is jitRegCallSeen, where applied says the call, an
 // apply_args, was through the realm's apply, as its call of Go checked
 // (jitRegForwardMade): its window's registers native code may not have
@@ -1091,6 +1127,9 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 			return false
 		}
 		ce := &calls[w.C()]
+		if callee.IsObject() && ce.callee != callee.Object() && r.jitRegNoTarget(callee) {
+			return false
+		}
 		if !jitRegCallKind(ce) || ce.rc != ce.cl.reg || !r.jitRegCallable(ce.callee, ce.cl, ce.rc, int(w.X())) {
 			if o, cl = r.jitRegSharedArrow(callee, int(w.X())); o == nil {
 				return false
@@ -1622,12 +1661,11 @@ func (r *Runtime) jitRegInlinePolyMissed(f *frame, c *regCode, wb, rpc int) bool
 }
 
 // jitRegCallRepeats reports whether the call at register pc rpc of c, which
-// e's code left to Go at a host exit, Go having made it -- callee the
-// function a construction constructed with -- calls a target an earlier
-// exit there taught the function (its native calls) that the code was not
-// compiled for (e's targets), while the code waits to be compiled again for
-// what it learned: an exit that teaches nothing, which the code would make
-// at every such call until then.
+// e's code left to Go at a host exit, Go having made it, of callee, calls a
+// target an earlier exit there taught the function (its native calls) that
+// the code was not compiled for (e's targets), while the code waits to be
+// compiled again for what it learned: an exit that teaches nothing, which
+// the code would make at every such call until then.
 func (r *Runtime) jitRegCallRepeats(f *frame, c *regCode, e *jitRegEntry, rpc int, callee Value) bool {
 	if e == nil || e.life == nil || e.invalid || e.code == nil || !e.life.reopt || rpc >= len(c.rc.Code) {
 		return false
@@ -1641,10 +1679,21 @@ func (r *Runtime) jitRegCallRepeats(f *frame, c *regCode, e *jitRegEntry, rpc in
 			return false
 		}
 		ce := &calls[w.C()]
-		if !jitRegCallKind(ce) {
-			return false
+		if !callee.IsObject() || ce.callee == callee.Object() {
+			if !jitRegCallKind(ce) {
+				return false
+			}
+			o, cl = ce.callee, ce.cl
+			break
 		}
-		o, cl = ce.callee, ce.cl
+		// The site's cache holds another than the function called, which
+		// writes it only where the call path enters it (regCallSlow): a
+		// proxy's or a bound function's call taken for the function the site
+		// called before had valid code invalidated, as at a repeat of it.
+		o = callee.Object()
+		if fd := o.fn(); fd != nil && !fd.bound {
+			cl = fd.closure
+		}
 	case bytecode.RNewW:
 		if !callee.IsObject() {
 			return false
