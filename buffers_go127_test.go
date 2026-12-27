@@ -8,6 +8,8 @@ import (
 	quickjs "github.com/go-quickjs/go-quickjs"
 )
 
+func init() { notCalled["Runtime.NewTypedArray"] = "NewTypedArray, as a method" }
+
 // TestNewTypedArrayMethod pins the method form Go 1.27 allows: the same typed
 // array as the function's, over the same memory.
 func TestNewTypedArrayMethod(t *testing.T) {
