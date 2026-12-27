@@ -15,7 +15,7 @@ import (
 func TestTablesApartUntilTheFirstCall(t *testing.T) {
 	t.Parallel()
 	const src = `function f(a) { let b = a; return [() => b, function g() { return () => b }] }`
-	_, main := compileText(t, src, false, false)
+	_, main := compileText(t, src, false)
 	f := findNamed(main, "f")
 	if f.Locals != nil || f.Constants != nil {
 		t.Fatalf("before its first call f has %d locals and %d constants of its own, want none", len(f.Locals), len(f.Constants))
@@ -33,7 +33,7 @@ func TestTablesApartUntilTheFirstCall(t *testing.T) {
 	if got := f.Pool(); &got[0] != &consts[0] {
 		t.Error("compiled, f's tables are not the ones it had")
 	}
-	_, debug := compileText(t, src, false, true)
+	_, debug := compileText(t, src, true)
 	if f := findNamed(debug, "f"); f.Locals == nil || f.Constants == nil {
 		t.Error("compiled for a debugger, f has no tables of its own")
 	}
@@ -46,7 +46,7 @@ func TestTablesReadWhileTheFunctionCompiles(t *testing.T) {
 	t.Parallel()
 	const src = `function f(a) { let b = a; return [() => b, function g() { return b }] }`
 	for range 50 {
-		_, main := compileText(t, src, false, false)
+		_, main := compileText(t, src, false)
 		f := findNamed(main, "f")
 		var wg sync.WaitGroup
 		inner := make([]*bytecode.Function, 8)

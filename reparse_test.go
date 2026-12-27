@@ -1,10 +1,12 @@
 package quickjs_test
 
 import (
+	"errors"
 	"runtime"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 )
 
 // A function first called after the collector has run long enough for its
@@ -43,5 +45,46 @@ func TestFunctionsCalledAfterTheirASTsAreLetGo(t *testing.T) {
 	}
 	if _, err := rt.Eval(`function late() { return () => { let x; let x } }`); err == nil {
 		t.Error("a redeclaration in a function not called is not a SyntaxError")
+	}
+}
+
+// The functions `export default` makes are parsed again from their text once
+// their ASTs are let go of, as any function's: an async one's text had begun
+// at `export`, which is the start of no function, and its call failed.
+func TestDefaultExportsCalledAfterTheirASTsAreLetGo(t *testing.T) {
+	// Serial: runs the collector, which ages every compile's ASTs.
+	for _, text := range []string{
+		"function () { return 7 }",
+		"function fn() { return 7 }",
+		"function* fn() { yield 7 }",
+		"async function () { return 7 }",
+		"async function fn() { return 7 }",
+		"async function* () { yield 7 }",
+		"async function* fn() { yield 7 }",
+		"async () => 7",
+	} {
+		rt := quickjs.New()
+		rt.SetModuleLoader(func(spec, referrer string) (string, string, error) {
+			return "export default " + text, spec, nil
+		})
+		rt.Set("age", func() {
+			for range regcomp.ASTAge {
+				regcomp.AwaitFreezing()
+			}
+		})
+		_, err := rt.EvalModule("entry", `
+			import d from "d";
+			const text = d.toString();
+			age();
+			let v = d();
+			if (v.next) v = (await v.next()).value;
+			globalThis.got = (await v) + " " + text;`)
+		got, gotErr := rt.Get("got")
+		if err := errors.Join(err, gotErr); err != nil {
+			t.Errorf("%s: %v", text, err)
+		} else if want := "7 " + text; got.String() != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		rt.Close()
 	}
 }

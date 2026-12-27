@@ -12,21 +12,16 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
-// compileText compiles src, a module where module is true, with its text,
-// which a function whose AST is let go of parses again.
-func compileText(t *testing.T, src string, module, debug bool) (*ast.Program, *bytecode.Function) {
+// compileText compiles src, a script, with its text, which a function whose
+// AST is let go of parses again.
+func compileText(t *testing.T, src string, debug bool) (*ast.Program, *bytecode.Function) {
 	t.Helper()
-	prog, err := parser.Parse(src, parser.Options{Module: module})
+	prog, err := parser.Parse(src, parser.Options{})
 	if err != nil {
 		t.Fatalf("%q: %v", src, err)
 	}
 	opts := Options{Source: "test", Text: src, Debug: debug}
-	var fn *bytecode.Function
-	if module {
-		fn, _, err = CompileModule(prog, opts)
-	} else {
-		fn, err = Compile(prog, opts)
-	}
+	fn, err := Compile(prog, opts)
 	if err != nil {
 		t.Fatalf("%q: %v", src, err)
 	}
@@ -42,6 +37,25 @@ func functionsOf(fn *bytecode.Function, out []*bytecode.Function) []*bytecode.Fu
 		}
 	}
 	return append(out, fn)
+}
+
+// functionsOfText is the functions of src's compile, as functionsOf has them:
+// a module's top-level declarations, which its Init makes, before the rest.
+func functionsOfText(t *testing.T, src string, module bool) []*bytecode.Function {
+	t.Helper()
+	if !module {
+		_, fn := compileText(t, src, false)
+		return functionsOf(fn, nil)
+	}
+	prog, err := parser.Parse(src, parser.Options{Module: true})
+	if err != nil {
+		t.Fatalf("%q: %v", src, err)
+	}
+	fn, info, err := CompileModule(prog, Options{Source: "test", Text: src})
+	if err != nil {
+		t.Fatalf("%q: %v", src, err)
+	}
+	return functionsOf(fn, functionsOf(info.Init, nil))
 }
 
 // sameRegCode reports whether a and b are alike, the functions their
@@ -121,6 +135,14 @@ func TestReparsedFunctionsCompileAlike(t *testing.T) {
 			async function* ag2() { return () => function* () { yield 1 } }`},
 		{src: `function* gen() { const g = (a) => a; function h() { var yield = 3; return yield } yield [g, h] }`},
 		{src: "export async function m() { return () => 1 }\nconst t = await 1;\nexport const k = () => t;\nexport function n() { return (a = 2) => a }", module: true},
+		// What a module exports by default begins after `default`.
+		{src: "export default function (a) { return () => a }", module: true},
+		{src: "export default function* d(a) { yield () => a }", module: true},
+		{src: "export default async function (a) { return await a }", module: true},
+		{src: "export default async function d(a) { return async () => await a }", module: true},
+		{src: "export default async function* (a) { yield await a }", module: true},
+		{src: "export default async function* d(a) { yield* a }", module: true},
+		{src: "export default async (a) => () => a", module: true},
 		// Methods, accessors and constructors, parsed again from their
 		// parameters: a computed key before them, with functions in it,
 		// is the code's around them.
@@ -135,13 +157,11 @@ func TestReparsedFunctionsCompileAlike(t *testing.T) {
 		{src: `class S { static { const f = () => this; function g() { var await = 1; return await } this.r = [f, g] } }`},
 	}
 	for _, tc := range cases {
-		_, a := compileText(t, tc.src, tc.module, false)
-		fa, dropped := functionsOf(a, nil), 0
+		fa, dropped := functionsOfText(t, tc.src, tc.module), 0
 		var fb []*bytecode.Function
 		for try := 0; dropped == 0 && try < 100; try++ {
 			// Again where a collection has let go of them all before.
-			_, b := compileText(t, tc.src, tc.module, false)
-			fb = functionsOf(b, nil)
+			fb = functionsOfText(t, tc.src, tc.module)
 			for _, f := range fb {
 				if f.Reg != nil && f.Reg.DropAST() {
 					dropped++
@@ -176,7 +196,7 @@ func TestFunctionsThatKeepTheirAST(t *testing.T) {
 			keep: []string{"add"}},
 	}
 	for _, tc := range cases {
-		_, main := compileText(t, tc.src, false, tc.debug)
+		_, main := compileText(t, tc.src, tc.debug)
 		for _, f := range functionsOf(main, nil) {
 			for _, name := range tc.keep {
 				if f.Name != name || f == main {
@@ -215,9 +235,9 @@ func TestUncalledFunctionsLetGoOfTheirASTs(t *testing.T) {
 			class C { m() { return "in a method" } f = "in a field"; static { this.s = "in a static block" } }
 			return [C, { o() { return "in an object's method" } }]
 		}`
-	_, fresh := compileText(t, src, false, false)
+	_, fresh := compileText(t, src, false)
 	want := findNamed(fresh, "big").RegCode()
-	prog, main := compileText(t, src, false, false)
+	prog, main := compileText(t, src, false)
 	if findNamed(main, "called").RegCode() == nil {
 		t.Fatal("called: no register code")
 	}
