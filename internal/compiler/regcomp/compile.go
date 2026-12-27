@@ -5603,6 +5603,13 @@ func (g *gen) finish() *bytecode.RegCode {
 	}
 	if nBack > 0 {
 		copy(backLive, g.backLive)
+		if g.nfar > 0 {
+			// The far bindings are the frame's last registers, past every
+			// temporary, and live in each turn: none is past the live ones.
+			for i := 1; i < nBack; i += 2 {
+				backLive[i] = uint32(g.max + 1 + g.nfar)
+			}
+		}
 	}
 	if nLocalReg > 0 {
 		copy(localReg, g.slotReg)
