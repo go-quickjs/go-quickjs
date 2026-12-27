@@ -593,7 +593,8 @@ func TestUnhandledRejectionIsReported(t *testing.T) {
 // name may hold -- a Windows short name's ~ among it -- as node's does
 // (TestURLMatchesNode, TestFileURLIsPathToFileURL).
 func TestImportMetaInTheCommand(t *testing.T) {
-	dir := t.TempDir()
+	// TempDir keeps the form of GOTMPDIR, which on Windows may have slashes.
+	dir := filepath.Clean(t.TempDir())
 	script := filepath.Join(dir, "m.mjs")
 	source := fmt.Sprintf(`import { pathToFileURL } from "node:url";
 const url = import.meta.url;
