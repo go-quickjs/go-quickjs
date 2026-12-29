@@ -1581,6 +1581,20 @@ Paths are relative to this repository; `go-intl:` paths are in
   is 16 bytes on a 64-bit machine, 50 MB for the larger, for each runtime.
 - **Status:** open.
 
+### KI-117 An element another agent adds to a growable SharedArrayBuffer reads undefined at first
+- **Where:** `internal/vm/builtins_typedarray.go`, `getElem` and `setElem`,
+  which take the buffer's extent as this runtime last looked at it.
+- **Effect:** where another agent, a worker or another runtime, grows the
+  buffer, a typed array over it that follows its length gives `undefined`
+  for a new element, and drops a write to one, until the script has read the
+  array's `length` once. In the interpreter and with the JIT alike.
+- **Repro:** `const a = new Int32Array(new SharedArrayBuffer(16, {
+  maxByteLength: 24 }))`; a worker grows the buffer to 24 bytes and stores 5
+  in the new elements; `a[4]` is `undefined`.
+- **Expected:** 5, as in Node.
+- **Note:** read the array's `length` once after a growth is announced.
+- **Status:** open.
+
 ## P3: small divergences
 
 ### KI-56 Intl details
