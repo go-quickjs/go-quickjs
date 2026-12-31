@@ -802,7 +802,7 @@ func (s *jitSnapshot) gatherNodes(fb *jitRegFeedback) {
 func (s *jitSnapshot) discover(r *Runtime, q *jitWalkQueue, parentFreq float64, parentKnown bool, parentLoops int32, nestBuf []int32, direct []*jitSnapshot) ([]int32, []*jitSnapshot) {
 	ctx := *s.callCtx()
 	ctx.p = nil
-	src := jitInlineSnap{s: s, gather: true}
+	src := &jitInlineSnap{s: s, gather: true}
 	w := s.root.walk
 	rc := s.rc
 	calls := 0
@@ -1214,7 +1214,7 @@ func deriveInline(s *jitSnapshot) {
 		return
 	}
 	q := s.callCtx()
-	src := jitInlineSnap{s: s}
+	src := &jitInlineSnap{s: s}
 	sink := s.sinkOf()
 	a := &s.a
 	for pc, op := range s.ops {

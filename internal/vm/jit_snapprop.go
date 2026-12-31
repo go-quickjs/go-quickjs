@@ -712,12 +712,15 @@ func deriveProperty(s *jitSnapshot) {
 		return
 	}
 	sink := s.sinkOf()
+	// All PCs read the same copy. Pass one pointer through jitPropSrc
+	// instead of boxing its two pointers at every property.
+	src := &jitPropDataSrc{d, s.root.jitSnapRoot}
 	for pc, op := range s.ops {
 		if jitSnapAsks[op]&(1<<snapProperty) == 0 {
 			continue
 		}
 		before := s.begin(sink)
-		site, ok := jitPropertyOf(&d.code, pc, jitPropDataSrc{d, s.root.jitSnapRoot}, sink)
+		site, ok := jitPropertyOf(&d.code, pc, src, sink)
 		eff := s.endDerived(sink, before)
 		if h := s.d.asked; h != nil {
 			h(s, snapProperty, int64(pc), ok, []any{site, ok})

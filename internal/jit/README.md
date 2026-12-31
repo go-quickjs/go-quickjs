@@ -1557,7 +1557,10 @@ the asked ones are. A derivation reads only the copy and what does not
 change once made -- the register code, the closure's names, the fields of a
 shape a cache remembered or of a shared one -- writes nothing of the
 runtime's, and is the feedback's own: the feedback on the spot derives from
-the live caches as the worker does from their copy. `Property` is derived so
+the live caches as the worker does from their copy. The property and
+inlining walks pass one source per walk through the feedback interface.
+Only a test listening for the answers boxes them for the listener.
+`Property` is derived so
 (`jit_snapprop.go`): its gather copies the closure's caches whole, each
 one's earlier entries with it, and what the code learned of its sites,
 makes the caches the feedback makes of its own -- a `regexp_lit`'s, a
