@@ -8365,8 +8365,11 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 	if len(c.callSlab) == cap(c.callSlab) {
 		c.callSlab = make([]abi.CallState, 0, max(min(2*cap(c.callSlab), 32), 4))
 	}
-	c.callSlab = append(c.callSlab, abi.CallState{PC: uint32(s.PC), Depth: uint32(s.Depth), Site: int32(s.Site), RecordSlot: c.recordAt(), Frame: c.exitLayout()})
+	// Each slot in a new slab is taken once and is already zeroed.
+	c.callSlab = c.callSlab[:len(c.callSlab)+1]
 	st := &c.callSlab[len(c.callSlab)-1]
+	st.PC, st.Depth, st.Site = uint32(s.PC), uint32(s.Depth), int32(s.Site)
+	st.RecordSlot, st.Frame = c.recordAt(), c.exitLayout()
 	cs := c.cs
 	rg, ok := c.decidedRecords(v)
 	if !ok {
@@ -8747,7 +8750,9 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 	c.goLeft--
 	c.goSlab = c.goSlab[:len(c.goSlab)+1]
 	st := &c.goSlab[len(c.goSlab)-1]
-	*st = abi.GoCallState{Op: op, Keep: c.keepSlot(keep), Enc: c.encoding(), Frame: c.exitLayout()}
+	// As in callState, the slab gives us a fresh zeroed slot.
+	st.Op, st.Keep = op, c.keepSlot(keep)
+	st.Enc, st.Frame = c.encoding(), c.exitLayout()
 	if v != nil && (ssa.GoOp(op&0xff) == ssa.GoCall || ssa.GoOp(op&0xff) == ssa.GoHost ||
 		ssa.GoOp(op&0xff) == ssa.GoHas && op>>abi.GoOpIndexShift == ssa.HasPrivate) {
 		// A call's, an instruction's Go makes on the frame (GoHost), or a
