@@ -104,12 +104,6 @@ type compiler struct {
 	// callSkip is, for a call of a function made from an inlined frame,
 	// how deep the frame is inlined (callSkipOf), and 0 otherwise.
 	callSkip int
-	// frameCalls are the states of the calls made from inlined frames
-	// whose call of Go (amd64ColdCallGo) writes them, and their records,
-	// in frameRecs, before it calls Go: Go makes the call's frames of them
-	// (the VM's jitGoFrameCall).
-	frameCalls []frameCall
-	frameRecs  []callRecord
 	// allocDone, where not 0, is where `new Array(n)`'s construction goes
 	// on once Go has made its array, a length past what a pool's arrays
 	// have room for (lengthGuards).
@@ -4122,9 +4116,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	c.a.Store(regCtx, abi.OffCallState, scratchA)
 	if c.callSkip != 0 && (goColdUsed || c.checks()) {
 		// Its call of Go writes the state too (frameCallOut).
-		at := len(c.frameRecs)
-		c.frameRecs = append(c.frameRecs, recs...)
-		c.frameCalls = append(c.frameCalls, frameCall{v: v, st: st, lo: at, hi: len(c.frameRecs), late: !goColdUsed})
+		c.cs.frameCalls = append(c.cs.frameCalls, frameCall{v: v, st: st, recs: recs, late: !goColdUsed})
 	}
 	args, this := sp-site.Argc, calleeSlot-1
 	if site.Via != 0 {
@@ -18932,11 +18924,12 @@ func (c *compiler) storeSaves(v *ssa.Value) {
 }
 
 // frameCall is a call made from inlined frames whose call of Go writes its
-// state (frameCallOut): the state, and its records, frameRecs[lo:hi].
+// state (frameCallOut): the state and the records callState took
+// from callScratch.out, which stand until the end of emission.
 type frameCall struct {
-	v      *ssa.Value
-	st     *abi.CallState
-	lo, hi int
+	v    *ssa.Value
+	st   *abi.CallState
+	recs []callRecord
 	// late says that every way to the call of Go leaves the native one past
 	// where it has written all of it: noted for checkWays alone.
 	late bool
@@ -18952,14 +18945,14 @@ type frameCall struct {
 // saves, which the state reads in their slots, it stores first: most ways to
 // the call of Go leave the native one before it has.
 func (c *compiler) frameCallOut(v *ssa.Value) {
-	for _, fc := range c.frameCalls {
+	for _, fc := range c.cs.frameCalls {
 		if fc.v == v {
 			c.goFrames = fc.st
 			if fc.late {
 				return
 			}
 			c.storeSaves(v)
-			c.callRecords(v, c.frameRecs[fc.lo:fc.hi])
+			c.callRecords(v, fc.recs)
 			c.movImm(scratchA, uint64(uintptr(unsafe.Pointer(fc.st))))
 			c.a.Store(regCtx, abi.OffCallState, scratchA)
 			return

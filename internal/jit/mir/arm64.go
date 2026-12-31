@@ -81,10 +81,6 @@ type a64Compiler struct {
 	callTop   arm64.Label
 	callSkip  int
 	allocDone arm64.Label
-	// frameCalls and frameRecs are amd64's: the calls made from inlined
-	// frames whose call of Go writes their state (frameCallOut).
-	frameCalls []frameCall
-	frameRecs  []callRecord
 	// genDone is amd64's: where a generator a loop's step resumed natively
 	// goes once it finishes (genFinish).
 	genDone     arm64.Label
@@ -6515,9 +6511,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	c.a.Store(a64Ctx, abi.OffCallState, a64A)
 	if c.callSkip != 0 && (goColdUsed || c.checks()) {
 		// As amd64's: its call of Go writes the state too.
-		at := len(c.frameRecs)
-		c.frameRecs = append(c.frameRecs, recs...)
-		c.frameCalls = append(c.frameCalls, frameCall{v: v, st: st, lo: at, hi: len(c.frameRecs), late: !goColdUsed})
+		c.cs.frameCalls = append(c.cs.frameCalls, frameCall{v: v, st: st, recs: recs, late: !goColdUsed})
 	}
 	args, this := sp-site.Argc, calleeSlot-1
 	if site.Via != 0 {
@@ -16343,14 +16337,14 @@ func (c *a64Compiler) storeSaves(v *ssa.Value) {
 // frameCallOut is amd64's: a call made from inlined frames stores its saves
 // and writes its state's records and address before its call of Go.
 func (c *a64Compiler) frameCallOut(v *ssa.Value) {
-	for _, fc := range c.frameCalls {
+	for _, fc := range c.cs.frameCalls {
 		if fc.v == v {
 			c.goFrames = fc.st
 			if fc.late {
 				return
 			}
 			c.storeSaves(v)
-			c.callRecords(v, c.frameRecs[fc.lo:fc.hi])
+			c.callRecords(v, fc.recs)
 			c.movImm(a64A, uint64(uintptr(unsafe.Pointer(fc.st))))
 			c.a.Store(a64Ctx, abi.OffCallState, a64A)
 			return

@@ -204,6 +204,9 @@ type Workspace struct {
 // records of one call as callState sorts them, and all of them so far
 // (core's finishCalls).
 type callScratch struct {
+	// Calls made from inlined frames whose fallback writes their
+	// state and records again before calling Go (frameCallOut).
+	frameCalls                 []frameCall
 	refs, rest, out            []callRecord
 	refRecs, restRecs, records []abi.CallRecord
 	goArgs                     []abi.GoCallArg
@@ -262,7 +265,7 @@ func (w *Workspace) Bytes() int {
 	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.regEdges.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
 		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + w.keepIvs.Bytes() + capBytes(w.rangesBuf) + int(unsafe.Sizeof(w.holeSegs)) + w.live.Bytes()
-	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees) + capBytes(w.calls.ranges)
+	n += capBytes(w.calls.frameCalls) + capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees) + capBytes(w.calls.ranges)
 	n += capBytes(w.sched.moves) + capBytes(w.sched.steps) + capBytes(w.sched.readers) + capBytes(w.sched.writers) + capBytes(w.sched.reading) + capBytes(w.sched.ahead) + capBytes(w.sched.behind) + capBytes(w.xuses) + capBytes(w.states) + capBytes(w.kv) + capBytes(w.gpool)
 	n += w.amd64.a.Bytes() + capBytes(w.amd64.labels) + capBytes(w.amd64.stubFor) + capBytes(w.amd64.cold) + capBytes(w.amd64.coldItems) + capBytes(w.amd64.pool) + capBytes(w.amd64.poolTab)
 	n += w.arm64.a.Bytes() + capBytes(w.arm64.code) + capBytes(w.arm64.labels) + capBytes(w.arm64.stubFor) + capBytes(w.arm64.cold) + capBytes(w.arm64.coldItems)
@@ -328,6 +331,8 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.goCallsBuf = w.goCallsBuf[:0]
 	clear(w.callsBuf[:cap(w.callsBuf)])
 	w.callsBuf = w.callsBuf[:0]
+	clear(w.calls.frameCalls[:cap(w.calls.frameCalls)])
+	w.calls.frameCalls = w.calls.frameCalls[:0]
 	w.callShare.release()
 	w.calls.maps.release()
 	if c := w.core.told; cap(c) > cap(w.toldBuf) {

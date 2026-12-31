@@ -5405,7 +5405,10 @@ registers to counts as not stored to from where the call begins
 neither the native one nor the call of Go in its stead, which names the slots
 too where the call is made from an inlined frame (`frameCallOut`); the code
 writes such a word there again, and Go panics that is to make a frame of it
-(`jitCheckRecorded`). A raw integer of 64 bits, whose word could read as a
+(`jitCheckRecorded`). The two paths read the same slice of records
+in `callScratch.out`, kept until the last fallback has been emitted.
+Rewinding the workspace drops the references to those frames.
+A raw integer of 64 bits, whose word could read as a
 reference, is spilled as two halves in two slots
 (`exitFrame.spill64`); a number's word reads as a number
 (`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`). A slot
