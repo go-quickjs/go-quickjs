@@ -433,9 +433,9 @@ func (c *jitSnapComparison) compare(root *jitSnapshot) {
 				// learning's: alike by what it holds.
 				gv, wv = jitSnapPoolShape(gv.(uintptr), own, kept), jitSnapPoolShape(wv.(uintptr), want.own, want.kept)
 			}
-			// An inline site's: its callee by what it is of, its cells by
+			// Compare a site's callee by what it is of and its cells by
 			// what they hold.
-			gv, wv = jitSnapInlineNormal(gv, own, kept), jitSnapInlineNormal(wv, want.own, want.kept)
+			gv, wv = jitSnapResultNormal(gv, own, kept), jitSnapResultNormal(wv, want.own, want.kept)
 			if !reflect.DeepEqual(gv, wv) {
 				c.differ(q, "result %d: derived %+v, asked %+v", i, gv, wv)
 			}
@@ -732,14 +732,15 @@ func TestJITSnapshotDeriveStages(t *testing.T) {
 	}
 }
 
-// jitSnapInlineNormal is v, a result of a method's, with what an inline
+// jitSnapResultNormal is v, a result of a method's, with what an inline
 // site -- each of several (InlineTargets) -- holds that a derivation makes
 // otherwise than the feedback alike: its callee's feedback by what the site
 // answers of it, the closure it is of and, left to the build
 // (jitLateCallee), its forwarding frame and whether it is of the site's
 // program, not by who makes it, a snapshot or the feedback; and the cells
-// it names by what they hold, of the effects own and kept.
-func jitSnapInlineNormal(v any, own, kept jitSnapLists) any {
+// it names by what they hold, of the effects own and kept. A protected
+// method's cell is likewise made anew at each asking.
+func jitSnapResultNormal(v any, own, kept jitSnapLists) any {
 	cell := func(p uintptr) any {
 		if p == 0 {
 			return nil
@@ -800,6 +801,13 @@ func jitSnapInlineNormal(v any, own, kept jitSnapLists) any {
 		}{c, t}
 	}
 	switch x := v.(type) {
+	case ssa.PropertySite:
+		method := cell(x.MethodCell)
+		x.MethodCell = 0
+		return struct {
+			Site   ssa.PropertySite
+			Method any
+		}{x, method}
 	case ssa.InlineSite:
 		return site(x)
 	case []ssa.InlineSite:

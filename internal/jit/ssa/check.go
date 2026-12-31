@@ -601,6 +601,9 @@ func heldBy(cell *Value) string {
 			return "the closure inlined, which the code holds"
 		}
 	case OpPropCell:
+		if cell.MethodCell() != 0 {
+			return "the code, which holds the protected method"
+		}
 		if len(cell.Args) == 0 {
 			return "the VM, whose binding's or global object it is"
 		}

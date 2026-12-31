@@ -2413,6 +2413,9 @@ func fixedPropertyWrite(v *ssa.Value) bool {
 // makes and the displacement a load can take itself. Only a single
 // case with no fallback has one displacement on every path.
 func (c *core) holderSlot(v *ssa.Value) (index, disp int32) {
+	if v.MethodCell() != 0 {
+		return 0, 0
+	}
 	if len(v.Cases()) == 0 && !v.Megamorphic() && (c.pairedCell(v) || v.Op == ssa.OpPropRead) {
 		return 0, int32(v.Index) * c.enc.ValueSize
 	}

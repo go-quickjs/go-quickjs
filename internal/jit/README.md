@@ -8528,10 +8528,12 @@ needs no identity check (`methodIs`), but the call and its exits can
 still use the word. For a paired load into a register the guard checks
 the receiver as usual, then the load makes the protected method's tagged
 word directly. It needs neither the prototype's table nor a load from
-that table. A return that reads the slot itself keeps its address.
-Where a keep saves the word for an exit,
-`OpKept` names that same method and can take the word's register at
-its last use. The store into the keep cell remains.
+that table. A single-case read can take as its source a copy in the
+code's feedback (`MethodCell`). Like a constant's cell, the copy keeps
+the method reachable even if a call changes the prototype and breaks
+the chain. A return can read that cell directly. The load then needs
+no per-frame keep or receiver to hold its source. A method without
+such a copy still takes a keep where a call could overwrite it.
 
 The cell is invalidated before any object on its chain changes its layout or
 its prototype (`protoChanged`: `shapeAdded`, `layoutChanged` -- a delete,

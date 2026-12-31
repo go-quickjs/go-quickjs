@@ -352,3 +352,40 @@ func TestJITHolderMethodTables(t *testing.T) {
 		})
 	}
 }
+
+// The old method has no other slot once the argument overwrites it.
+// The call under way must see the old word even if it leaves native code.
+func TestJITHolderMethodArgument(t *testing.T) {
+	t.Parallel()
+	for _, marking := range []bool{false, true} {
+		name := "idle"
+		if marking {
+			name = "marking"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, holderMethodPrototype+`
+				function E() { this.x = 3 }
+				for (var j = 0; j < 9; ++j) E.prototype["extra" + j] = initial
+				E.prototype.method = function (x) { return this.x + x }
+				var e = new E()
+				function arg(change) {
+					if (change) E.prototype.method = function (x) { return 10 + x }
+					return 2
+				}
+				function work(n, at) {
+					var sum = 0
+					for (var i = 0; i < n; ++i) sum += e.method(arg(i === at))
+					return sum
+				}
+			`)
+			both.agree(t, "work(2000, -1)", "work(2000, -1)")
+			jitNativeForTest(t, both.jit, "work")
+			jitCallForTest(t, both.jit, "work(6, 2)", 51)
+			jitCallForTest(t, both.jit, "work(6, -1)", 72)
+		})
+	}
+}

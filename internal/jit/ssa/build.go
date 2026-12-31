@@ -4249,12 +4249,13 @@ type GlobalSite struct {
 // inline caches keep up to four: Cases are those, each with its own
 // holders and index, which the read checks after Shape's.
 type PropertySite struct {
-	Key     uint32
-	Method  uint32 // a protected method of the last holder (HolderChain.Method)
-	Shape   uintptr
-	Index   int32
-	Table   uint32 // last holder's property table (HolderChain.Table)
-	Holders [2]Holder
+	Key        uint32
+	Method     uint32  // a protected method of the last holder (HolderChain.Method)
+	MethodCell uintptr // its copy (HolderChain.MethodCell)
+	Shape      uintptr
+	Index      int32
+	Table      uint32 // last holder's property table (HolderChain.Table)
+	Holders    [2]Holder
 	// More are the holders past Holders', for a chain deeper than the
 	// VM's caches hold: a method a class two levels below the one that
 	// has it inherits, as DeltaBlue's constraints' addConstraint.
@@ -4426,6 +4427,19 @@ type HolderChain struct {
 	// Method is the object the last holder's slot contains while the
 	// first holder's Cell is valid, or zero where only the layout is known.
 	Method uint32
+	// MethodCell is the address of a copy the code holds even after
+	// an overwrite breaks the dependency, or zero for no copy.
+	MethodCell uintptr
+}
+
+// MethodCell is the immutable source of a protected method read. A
+// receiver with other cases can select a different source at run time.
+func (v *Value) MethodCell() uintptr {
+	if v.Op == OpPropCell && v.IC != nil && v.IC.Holders != nil && v.IC.Holders.MethodCell != 0 &&
+		v.IC.Holders.Holders[0].Cell != 0 && readsHolders(v) {
+		return v.IC.Holders.MethodCell
+	}
+	return 0
 }
 
 // List is the chain, object by object: Holders' up to the first of none,
@@ -10581,7 +10595,7 @@ func (b *builder) instanceOfOp(blk *Block, pc int, k InstanceOfSite, gd *guarder
 		cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
 		var holders *HolderChain
 		if site.Holders[0].Object != 0 {
-			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table, Method: site.Method})
+			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table, Method: site.Method, MethodCell: site.MethodCell})
 		}
 		f.setProperty(cell, holders, site.Cases, nil, nil)
 		v := f.newValue(blk, OpLoadCell, Tagged, cell)
@@ -13790,7 +13804,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// one.
 		var holders *HolderChain
 		if site.Holders[0].Object != 0 && site.Shape != 0 && in.Op != ir.PropertyWrite {
-			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table, Method: site.Method})
+			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table, Method: site.Method, MethodCell: site.MethodCell})
 		} else if site.Holders[0].Object != 0 {
 			site.Shape = 0
 		}

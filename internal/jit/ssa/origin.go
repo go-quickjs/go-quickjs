@@ -697,6 +697,9 @@ func (a *aliases) search(s *Value) {
 func (a *aliases) leaf(sum *aliasSum, x *Value) {
 	switch x.Op {
 	case OpPropCell, OpHolderCell, OpGlobalCell, OpLexCell, OpBindingCell, OpStringProp:
+		if x.MethodCell() != 0 {
+			return
+		}
 		sum.any, sum.prop = true, true
 		sum.keys = append(sum.keys, x.Key)
 	case OpElemCell:
@@ -776,6 +779,9 @@ func localKey(slot int) uint32 { return ^uint32(2) - uint32(slot) }
 func (a *aliases) may(key uint32, s *Value) bool {
 	switch s.Op {
 	case OpPropCell, OpHolderCell, OpGlobalCell, OpLexCell, OpBindingCell, OpStringProp:
+		if s.MethodCell() != 0 {
+			return false
+		}
 		return key == anyKey || s.Key == key
 	case OpElemCell:
 		// No property store writes an element; a call's callee may, or
@@ -820,6 +826,9 @@ func (a *aliases) may(key uint32, s *Value) bool {
 func (a *aliases) mayTable(s *Value) bool {
 	switch s.Op {
 	case OpPropCell, OpHolderCell, OpGlobalCell, OpLexCell, OpBindingCell, OpStringProp:
+		if s.MethodCell() != 0 {
+			return false
+		}
 		return true
 	case OpElemCell, OpUpvalueCell, OpLocalCell, OpCallCell, OpBigCell,
 		OpStringMethod, OpStringChar, OpCodeChar, OpCodeCharOr, OpTypeofCell, OpSubstringChar, OpStringAtOr, OpConstSource, OpConstCell, OpCursorCell:
@@ -932,6 +941,9 @@ func (a *aliases) mayClosedCell(call, s *Value) bool {
 func (cell *Value) Holder() *Value {
 	switch cell.Op {
 	case OpElemCell, OpPropCell:
+		if cell.MethodCell() != 0 {
+			return nil
+		}
 		if len(cell.Args) == 0 {
 			// A property of a binding's or a global's object, which the
 			// VM keeps.
