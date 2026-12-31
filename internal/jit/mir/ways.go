@@ -331,8 +331,12 @@ func (c *core) checkWays() {
 			case wayGo:
 				for _, x := range calls[w.jumps[e.at].label] {
 					x := &w.calls[x]
-					c.eachSlot(x, func(s int, what string) {
+					c.eachSlot(x, func(s int, rec *abi.CallRecord) {
 						if !has(s) {
+							what := "the map"
+							if rec != nil {
+								what = fmt.Sprintf("the record of register %d", rec.Slot)
+							}
 							panic(&AllocationError{fmt.Sprintf("%s of the call at %#x names spill slot %d, which nothing has stored to%s", what, e.pos, s, w.wayTo(bs, es, i, bs[i].from+k, int32(s)))})
 						}
 					})
@@ -343,12 +347,12 @@ func (c *core) checkWays() {
 }
 
 // eachSlot calls fn with each spill slot that x's map names and that a record
-// of its state is read from.
-func (c *core) eachSlot(x *wayCall, fn func(s int, what string)) {
+// of its state is read from. A nil record names the map itself.
+func (c *core) eachSlot(x *wayCall, fn func(s int, rec *abi.CallRecord)) {
 	if m := *x.live; m != nil {
 		for s := range c.spills {
 			if m.SpillLive(s) {
-				fn(s, "the map")
+				fn(s, nil)
 			}
 		}
 	}
@@ -357,7 +361,7 @@ func (c *core) eachSlot(x *wayCall, fn func(s int, what string)) {
 	}
 	record := func(r *abi.CallRecord) {
 		if k := r.Num.Kind; (k == abi.ExitSpill || k == abi.ExitObjectSpill) && int(r.Num.N) < c.spills {
-			fn(int(r.Num.N), fmt.Sprintf("the record of register %d", r.Slot))
+			fn(int(r.Num.N), r)
 		}
 	}
 	for i := range x.call.Records {
