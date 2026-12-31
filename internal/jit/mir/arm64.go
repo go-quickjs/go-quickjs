@@ -12797,6 +12797,11 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 		first = *v.Holders()
 	}
 	if v.Known {
+		if first.Table != 0 && c.chainDep(first.Holders[0]) {
+			c.movImm(a64A, uint64(first.Table)+uint64(index))
+			c.refToPtr(a64A, a64A)
+			return
+		}
 		// As amd64's: the receiver and each holder known to be of the
 		// shapes the read names, the last holder's table.
 		var last ssa.Holder
@@ -12845,7 +12850,7 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 	c.refToPtr(a64D, p)
 	c.a.LoadU32(a64B, a64D, c.enc.HeaderAux32)
 	for i := 0; i <= len(cases); i++ {
-		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More}
+		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table}
 		if i > 0 {
 			k = cases[i-1]
 		}
@@ -12884,6 +12889,10 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 					c.a.AddImm(a64A, a64A, int64(k.Index*c.enc.ValueSize), true)
 				}
 			}
+		} else if !wide && k.Table != 0 && c.chainDep(k.Holders[0]) {
+			// A Ref counts eight-byte slots, as does the property index.
+			c.movImm(a64A, uint64(k.Table)+uint64(k.Index))
+			c.refToPtr(a64A, a64A)
 		} else {
 			if !wide && c.chainDep(k.Holders[0]) {
 				c.movImm(a64A, uint64(chainLast(k.Holders, k.More).Object))

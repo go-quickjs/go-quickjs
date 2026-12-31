@@ -4252,6 +4252,7 @@ type PropertySite struct {
 	Key     uint32
 	Shape   uintptr
 	Index   int32
+	Table   uint32 // last holder's property table (HolderChain.Table)
 	Holders [2]Holder
 	// More are the holders past Holders', for a chain deeper than the
 	// VM's caches hold: a method a class two levels below the one that
@@ -4407,6 +4408,7 @@ func (a *PropertyAdd) ChainInto(buf []Holder) []Holder {
 type PropertyCase struct {
 	Shape   uintptr
 	Index   int32
+	Table   uint32 // last holder's property table (HolderChain.Table)
 	Holders [2]Holder
 	// More are the holders past Holders' (PropertySite's More).
 	More []Holder
@@ -4417,6 +4419,9 @@ type PropertyCase struct {
 type HolderChain struct {
 	Holders [2]Holder
 	More    []Holder
+	// Table is the Ref of the last holder's values, or zero. It is
+	// usable only with a dependency on the first holder's Cell.
+	Table uint32
 }
 
 // List is the chain, object by object: Holders' up to the first of none,
@@ -10572,7 +10577,7 @@ func (b *builder) instanceOfOp(blk *Block, pc int, k InstanceOfSite, gd *guarder
 		cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
 		var holders *HolderChain
 		if site.Holders[0].Object != 0 {
-			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More})
+			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table})
 		}
 		f.setProperty(cell, holders, site.Cases, nil, nil)
 		v := f.newValue(blk, OpLoadCell, Tagged, cell)
@@ -13781,7 +13786,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// one.
 		var holders *HolderChain
 		if site.Holders[0].Object != 0 && site.Shape != 0 && in.Op != ir.PropertyWrite {
-			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More})
+			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table})
 		} else if site.Holders[0].Object != 0 {
 			site.Shape = 0
 		}

@@ -232,7 +232,7 @@ func (b *builder) accessorOp(blk *Block, pc int, in ir.Instruction, a *AccessorS
 	object := b.guardOf(blk, state, OpObjectOf, Ptr, ir.HostExit, recv)
 	var holders *HolderChain
 	if site.Holders[0].Object != 0 {
-		holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More})
+		holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table})
 	}
 	cell := b.guardOf(blk, state, OpPropCell, Source, ir.HostExit, object)
 	cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key

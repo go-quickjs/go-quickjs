@@ -474,14 +474,15 @@ func jitInsideShapes(site *ssa.PropertySite, src jitPropSrc) {
 // holder up (ssa.Holder's Cell), where src has one (chainCell) and every
 // holder on the chain has the layout the site is compiled for once it was
 // taken: the code then takes the chain as it is, comparing none of its
-// layouts, and depends on the cell, which the runtime invalidates before
-// any of them changes, as V8's code depends on stable prototype chains
+// layouts. A read also takes the last holder's table. The code depends
+// on the cell, which the runtime invalidates if a layout changes or a
+// table moves, as V8's code depends on stable prototype chains
 // (DependOnStablePrototypeChains). A chain through absentHolder, which is
 // no prototype, has none. fb keeps each cell. A megamorphic site, whose
 // code compares the layouts to search where they changed, takes none.
 func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 	as := func(x uintptr) Object { return Object(x) }
-	chain := func(h *[2]ssa.Holder, more []ssa.Holder) {
+	chain := func(h *[2]ssa.Holder, more []ssa.Holder, table *uint32) {
 		if h[0].Object == 0 || h[0].Cell != 0 {
 			return
 		}
@@ -493,12 +494,17 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 		if c == nil {
 			return
 		}
+		var last jitProtoLayout
 		same := func(x ssa.Holder) bool {
 			if x.Object == 0 {
 				return true
 			}
 			o := as(x.Object)
-			return o != absentHolder && uintptr(unsafe.Pointer(src.protoNow(o))) == x.Shape
+			if o == absentHolder {
+				return false
+			}
+			last = src.protoNow(o)
+			return uintptr(unsafe.Pointer(last.shape)) == x.Shape
 		}
 		if !same(h[0]) || !same(h[1]) {
 			return
@@ -511,17 +517,21 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 		k := fb.keep()
 		k.chainCells = append(k.chainCells, c)
 		h[0].Cell = uintptr(unsafe.Pointer(c))
+		if table != nil {
+			*table = last.table
+		}
 	}
-	chain(&site.Holders, site.More)
+	chain(&site.Holders, site.More, &site.Table)
 	for i := range site.Cases {
-		chain(&site.Cases[i].Holders, site.Cases[i].More)
+		c := &site.Cases[i]
+		chain(&c.Holders, c.More, &c.Table)
 	}
 	if site.Add != nil && !site.Add.Define {
-		chain(&site.Add.Protos, site.Add.More)
+		chain(&site.Add.Protos, site.Add.More, nil)
 	}
 	for _, a := range site.Adds {
 		if a != nil && !a.Define {
-			chain(&a.Protos, a.More)
+			chain(&a.Protos, a.More, nil)
 		}
 	}
 }

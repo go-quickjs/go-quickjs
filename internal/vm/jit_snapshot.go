@@ -82,10 +82,10 @@ type jitSnapRoot struct {
 	callees map[jitSnapCallee]*jitSnapshot
 	// chains and protoNow are the validity cells of the prototype chains
 	// the property data's gathers took, by the prototype each starts from
-	// (nil where none is kept), and the layout each prototype on them had
+	// (nil where none is kept), and each prototype's layout and table
 	// (jitPropData's gatherChains, jitPropDataSrc).
 	chains   map[Object]*protoCell
-	protoNow map[Object]*shape
+	protoNow map[Object]jitProtoLayout
 	// inside is whether each layout the gathers met keeps its objects'
 	// values in them (gatherInside).
 	inside map[*shape]bool

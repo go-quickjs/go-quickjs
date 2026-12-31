@@ -908,6 +908,9 @@ func (r *Runtime) reserveTable(o Object, n int) {
 	if int(r.objValc(o)) >= n {
 		return
 	}
+	// A reservation can move a prototype's table without changing its
+	// layout. Break the chains whose code takes the table's address.
+	r.objShape(o).protoChanged()
 	if r.objFlags(o)&objInlineProps != 0 {
 		if s := r.objShape(o); s != nil {
 			s.noteGrowth(n)

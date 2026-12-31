@@ -14093,9 +14093,7 @@ func (c *compiler) protoChain(chain []ssa.Holder, guard guardTo, null bool) {
 // Its result is the displacement of the slot from scratchA.
 func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 	if v.Holders() != nil || len(v.Cases()) != 0 {
-		index, disp := c.holderSlot(v)
-		c.holder(v, index, guard)
-		return disp
+		return c.holder(v, guard)
 	}
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
@@ -14720,18 +14718,20 @@ func (c *compiler) newTarget(v *ssa.Value) {
 // scratchA, the address of its 8-byte Value; and, for a read that met
 // objects of several shapes, as V8's polymorphic inline caches do, for
 // whichever of them the receiver's is (ssa.PropertyCase). Any other shape
-// fails.
-func (c *compiler) holder(v *ssa.Value, index int32, guard guardTo) {
+// fails. The result is the displacement the load takes from scratchA.
+func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
+	index, disp := c.holderSlot(v)
 	var first ssa.HolderChain
 	if v.Holders() != nil {
 		first = *v.Holders()
 	}
 	if v.Known {
-		// The receiver and each holder known to be of the shapes the read
-		// names (ssa.Value's Known), which it compares none of: the last
-		// holder's table.
-		c.knownHolder(index, &first)
-		return
+		// No layout to compare. Taking the table itself still needs
+		// the cell, as a reservation can move it at the same layout.
+		if first.Table != 0 && !c.chainDep(first.Holders[0]) {
+			first.Table = 0
+		}
+		return c.holderAddress(v, chainLast(first.Holders, first.More), first.Table, index, disp)
 	}
 	rest := v.Cases()
 	ncases := 1 + len(rest)
@@ -14758,7 +14758,7 @@ func (c *compiler) holder(v *ssa.Value, index int32, guard guardTo) {
 	c.addrInto(v.Args[0], scratchC)
 	c.a.LoadU32(scratchA, scratchC, c.enc.HeaderAux32)
 	for i := range ncases {
-		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More}
+		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table}
 		if i > 0 {
 			k = rest[i-1]
 		}
@@ -14796,11 +14796,10 @@ func (c *compiler) holder(v *ssa.Value, index int32, guard guardTo) {
 					c.a.OpImm(amd64.Add, scratchA, k.Index*c.enc.ValueSize, true)
 				}
 			}
+		} else if !wide && c.chainDep(k.Holders[0]) {
+			disp = c.holderAddress(v, chainLast(k.Holders, k.More), k.Table, k.Index, disp)
 		} else {
-			if !wide && c.chainDep(k.Holders[0]) {
-				c.objectConst(scratchA, uint64(chainLast(k.Holders, k.More).Object))
-			}
-			for j := 0; j < len(k.Holders)+len(k.More) && (wide || k.Holders[0].Cell == 0); j++ {
+			for j := 0; j < len(k.Holders)+len(k.More); j++ {
 				var h ssa.Holder
 				if j < len(k.Holders) {
 					h = k.Holders[j]
@@ -14835,25 +14834,32 @@ func (c *compiler) holder(v *ssa.Value, index int32, guard guardTo) {
 		}
 	}
 	c.a.Bind(done)
+	return disp
 }
 
-// knownHolder is holder's for a read whose receiver and holders are known
-// to be of the shapes it names: the address of the property's value in
-// the last holder's table, into scratchA.
-func (c *compiler) knownHolder(index int32, h *ssa.HolderChain) {
-	var last ssa.Holder
-	for i := 0; ; i++ {
-		x, ok := h.At(i)
-		if !ok {
-			break
-		}
-		last = x
-	}
+// holderAddress addresses a slot from its holder, the object the code
+// keeps. A table can move before the install rejects a stale compile, so
+// even then the only heap address in the code is the holder's. Where one
+// load takes the displacement, include the distance to the table in it.
+func (c *compiler) holderAddress(v *ssa.Value, last ssa.Holder, table uint32, index, disp int32) int32 {
 	c.objectConst(scratchA, uint64(last.Object))
+	if table != 0 {
+		at := (int64(table) - int64(last.Object) + int64(index)) * 8
+		if len(v.Cases()) == 0 && (c.pairedCell(v) || v.Op == ssa.OpPropRead) {
+			at += int64(disp)
+			if int64(int32(at)) == at {
+				return int32(at)
+			}
+		} else if int64(int32(at)) == at {
+			c.a.OpImm(amd64.Add, scratchA, int32(at), true)
+			return disp
+		}
+	}
 	c.heapObjPropsPtr(scratchA, scratchA)
 	if index != 0 {
 		c.a.OpImm(amd64.Add, scratchA, index*c.enc.ValueSize, true)
 	}
+	return disp
 }
 
 // remainder is JavaScript's % of two integers, by integer division: both

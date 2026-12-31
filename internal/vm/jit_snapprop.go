@@ -53,10 +53,10 @@ type jitPropSrc interface {
 	ctx() jitPropCtx
 	// protoCell is the validity cell of the prototype chain from p up
 	// (chainCell), valid, or nil where none is kept; protoNow is p's
-	// layout once it was taken -- the heap's, or what the gather found --
-	// nil for a p the source does not know (jitChainCells).
+	// layout and table once it was taken, live or gathered,
+	// zero for a p the source does not know (jitChainCells).
 	protoCell(p Object) *protoCell
-	protoNow(p Object) *shape
+	protoNow(p Object) jitProtoLayout
 	// inside reports whether every object of s has its values in its own
 	// allocation (valuesInside), as the heap was as it was asked.
 	inside(s *shape) bool
@@ -159,7 +159,18 @@ func (r *Runtime) jitStableCell(p Object) *protoCell {
 	return nil
 }
 
-func (l jitPropLive) protoNow(p Object) *shape { return l.r.objShape(p) }
+// jitProtoLayout pairs a prototype's layout with the Ref of its first
+// property slot. Only code depending on the chain's cell may take that
+// Ref as a constant. The holder keeps the table alive while it is valid.
+type jitProtoLayout struct {
+	shape *shape
+	table uint32
+}
+
+func (l jitPropLive) protoNow(p Object) jitProtoLayout {
+	h := l.r.head(p)
+	return jitProtoLayout{l.r.headShape(h), uint32(h.Vals)}
+}
 
 func (l jitPropLive) inside(s *shape) bool { return s.valuesInside() }
 
@@ -295,7 +306,7 @@ func (d *jitPropData) keep(s *shape) *shape { return s }
 // derive asks them of the snapshot's root (jitPropDataSrc).
 func (d *jitPropData) protoCell(Object) *protoCell { return nil }
 
-func (d *jitPropData) protoNow(Object) *shape { return nil }
+func (d *jitPropData) protoNow(Object) jitProtoLayout { return jitProtoLayout{} }
 
 func (d *jitPropData) inside(*shape) bool { return false }
 
@@ -310,7 +321,7 @@ type jitPropDataSrc struct {
 
 func (d jitPropDataSrc) protoCell(p Object) *protoCell { return d.root.chains[p] }
 
-func (d jitPropDataSrc) protoNow(p Object) *shape { return d.root.protoNow[p] }
+func (d jitPropDataSrc) protoNow(p Object) jitProtoLayout { return d.root.protoNow[p] }
 
 func (d jitPropDataSrc) inside(s *shape) bool { return d.root.inside[s] }
 
@@ -494,7 +505,7 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 
 // gatherChains takes, for the worker's jitChainCells, the validity cell of
 // the chain from each prototype the copied caches' and the learned sites'
-// chains start from (jitStableCell), and the layout each prototype on them
+// chains start from (jitStableCell), and the layout and table each prototype
 // has, as jitPropLive answers them on the goroutine, into root, which
 // holds them for every node of the snapshot. A prototype it does not note
 // has no cell, and its chain's layouts are compared.
@@ -546,7 +557,7 @@ func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
 		return
 	}
 	if root.chains == nil {
-		root.chains, root.protoNow = map[Object]*protoCell{}, map[Object]*shape{}
+		root.chains, root.protoNow = map[Object]*protoCell{}, map[Object]jitProtoLayout{}
 	}
 	for _, p := range firsts {
 		if _, ok := root.chains[p]; !ok {
@@ -554,7 +565,7 @@ func (d *jitPropData) gatherChains(root *jitSnapRoot, r *Runtime) {
 		}
 	}
 	for _, p := range all {
-		root.protoNow[p] = r.objShape(p)
+		root.protoNow[p] = jitPropLive{r: r}.protoNow(p)
 	}
 }
 

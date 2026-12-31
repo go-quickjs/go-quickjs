@@ -2055,7 +2055,7 @@ func caseOf(v *Value, i int) PropertyCase {
 	if i == 0 {
 		c := PropertyCase{Shape: uintptr(v.Const.Bits), Index: int32(v.Index)}
 		if h := v.Holders(); h != nil {
-			c.Holders, c.More = h.Holders, h.More
+			c.Holders, c.More, c.Table = h.Holders, h.More, h.Table
 		}
 		return c
 	}
@@ -2204,7 +2204,7 @@ func (k *factScratch) casesRead(v *Value) {
 			} else {
 				v.IC.Cases = nil
 				if i != 0 {
-					v.IC.Holders = k.f.holderChain(HolderChain{Holders: c.Holders, More: c.More})
+					v.IC.Holders = k.f.holderChain(HolderChain{Holders: c.Holders, More: c.More, Table: c.Table})
 				}
 				k.holderRead(v)
 			}

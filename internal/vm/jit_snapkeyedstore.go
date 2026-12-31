@@ -132,9 +132,9 @@ func (k jitKeyedSrc) ctx() jitPropCtx                                       { re
 
 // protoCell and protoNow know no chain: a keyed store's chains are
 // compared (jitChainCells).
-func (k jitKeyedSrc) protoCell(Object) *protoCell { return nil }
-func (k jitKeyedSrc) protoNow(Object) *shape      { return nil }
-func (k jitKeyedSrc) inside(*shape) bool          { return false }
+func (k jitKeyedSrc) protoCell(Object) *protoCell    { return nil }
+func (k jitKeyedSrc) protoNow(Object) jitProtoLayout { return jitProtoLayout{} }
+func (k jitKeyedSrc) inside(*shape) bool             { return false }
 
 func (k jitKeyedSrc) slotKey(sh *shape, i int32) Atom {
 	if k.site != nil {
