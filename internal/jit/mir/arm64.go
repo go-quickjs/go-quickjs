@@ -1027,10 +1027,7 @@ func (c *a64Compiler) materialize(v *ssa.Value, dst arm64.Reg) {
 			c.jsToInt32(v, dst, false)
 			return
 		}
-		c.toInt32(v)
-		if dst != a64A {
-			c.a.MovRR(dst, a64A)
-		}
+		c.toInt32(v, dst)
 	case ssa.OpBoxObject:
 		r := c.gpr(v.Args[1], dst)
 		c.a.AndImm(dst, r, 0xFFFFFFFF, true)
@@ -15844,8 +15841,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.setG(v, d)
 			break
 		}
-		c.toInt32(v)
-		c.setG(v, a64A)
+		d := c.gdst(v)
+		c.toInt32(v, d)
+		c.setG(v, d)
 	case ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32:
 		x, k := arg(0), arg(1)
 		if x.Op == ssa.OpConstI32 && k.Op != ssa.OpConstI32 {
@@ -15938,8 +15936,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.ClzW(d, c.gpr(arg(0), a64A))
 		c.setG(v, d)
 	case ssa.OpI32ToF64:
-		c.a.Scvtf(a64F0, c.gpr(arg(0), a64A), false)
-		c.setF(v, a64F0)
+		d := c.fdst(v)
+		c.a.Scvtf(d, c.gpr(arg(0), a64A), false)
+		c.setF(v, d)
 	case ssa.OpBoolToI32, ssa.OpBoolToF64:
 		// As amd64's: 1 or 0.
 		c.a.CmpImm(c.gpr(arg(0), a64A), 0, false)
@@ -16043,25 +16042,25 @@ func (c *a64Compiler) truth(v *ssa.Value, guard a64Guard, to *a64Target) {
 // for NaN, as ToUint32 does; it saturates past that, to 2**63-1 or -2**63,
 // which a cold path redoes from the exponent and significand, as amd64's
 // does.
-func (c *a64Compiler) toInt32(v *ssa.Value) {
+func (c *a64Compiler) toInt32(v *ssa.Value, dst arm64.Reg) {
 	xv := v.Args[0]
 	if v.Aux == ssa.ToInt32Exact {
 		// As amd64's: an int32's number, truncated.
 		c.a.Fcvtzs(a64A, c.fpr(xv, a64F0))
-		c.a.MovRR32(a64A, a64A)
+		c.a.MovRR32(dst, a64A)
 		return
 	}
 	slow, back := c.a.NewLabel(), c.a.NewLabel()
 	x := c.fpr(xv, a64F0)
 	c.a.Fcvtzs(a64A, x)
-	c.movImm(a64B, math.MaxInt64)
-	c.a.Cmp(a64A, a64B, true)
-	c.a.BCond(arm64.EQ, slow)
-	c.movImm(a64B, 1<<63)
-	c.a.Cmp(a64A, a64B, true)
-	c.a.BCond(arm64.EQ, slow)
+	// FCVTZS saturates. Only the two endpoints wrap into the two
+	// smallest signed integers on adding one, so subtracting two
+	// overflows for exactly those results.
+	c.a.AddImm(a64B, a64A, 1, true)
+	c.a.CmpImm(a64B, 2, true)
+	c.a.BCond(arm64.VS, slow)
 	c.a.Bind(back)
-	c.a.MovRR32(a64A, a64A)
+	c.a.MovRR32(dst, a64A)
 	c.addCold(a64Cold{kind: a64ColdToInt32, l0: slow, l1: back, v: xv})
 }
 

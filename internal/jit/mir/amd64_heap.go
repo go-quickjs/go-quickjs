@@ -1401,6 +1401,14 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 		} else {
 			disp = c.property(v, guard)
 		}
+		// Store the integer's double straight from the FP register.
+		if noRef && !c.enc.CheckRefs && c.isLazy(x) {
+			if n := i32Boxed(x); n != nil {
+				c.intToF64(xScratch0, c.gpr(n, scratchC), false)
+				c.a.StoreSD(scratchA, disp, xScratch0)
+				break
+			}
+		}
 		w := loadVal()
 		if noRef {
 			c.a.Store(scratchA, disp, w)

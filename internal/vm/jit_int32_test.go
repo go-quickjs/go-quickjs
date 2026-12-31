@@ -375,3 +375,29 @@ func TestJITLazyInt32AcrossHole(t *testing.T) {
 	jitNativeForTest(t, r, "g")
 	jitNativeForTest(t, r, "h")
 }
+
+// A property store can take the double straight from the integer, even
+// when a later exit needs the boxed result of the assignment.
+func TestJITIntegerFieldStore(t *testing.T) {
+	t.Parallel()
+	both := jitBothForTest(t, `
+		var obj = {state: 0}
+		function run(o, x) {
+			for (var i = 0; i < 100; ++i) {
+				o.state = x
+				var y = o.state = (o.state | 4) & ~2
+			}
+			return y + o.state
+		}
+		for (var i = 0; i < 100; ++i) run(obj, i)
+	`)
+	jitNativeForTest(t, both.jit, "run")
+	for _, x := range []string{"-0", "-7.75", "2147483648", "4294967295", "NaN", "Infinity", "-Infinity",
+		"2**63-1024", "-(2**63)+1024", "2**63", "-(2**63)", "2**63+2048", "-(2**63)-2048", "2**85"} {
+		both.agree(t, "run(obj, "+x+")")
+	}
+	both.script(t, `Object.defineProperty(obj, "state", {
+		get() { return this.value }, set(x) { this.value = x + 1 }
+	})`)
+	both.agree(t, "run(obj, 8)")
+}

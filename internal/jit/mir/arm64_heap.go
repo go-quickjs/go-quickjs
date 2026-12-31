@@ -1162,6 +1162,14 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			c.a.AddImm(a64B, a64A, int64(disp), true)
 			c.a.Store(a64B, 0, w)
 		}
+		// Store the integer's double straight from the FP register.
+		if noRef && !c.enc.CheckRefs && c.isLazy(x) && disp >= 0 && disp <= 32760 && disp%8 == 0 {
+			if n := i32Boxed(x); n != nil {
+				c.a.Scvtf(a64F1, c.gpr(n, a64C), false)
+				c.a.StoreF(a64A, disp, a64F1)
+				break
+			}
+		}
 		w := loadVal()
 		if noRef {
 			storeAt(w)

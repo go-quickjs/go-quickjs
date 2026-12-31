@@ -1431,10 +1431,7 @@ func (c *compiler) spillStoreSD(slot int, src amd64.XReg) {
 func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 	switch v.Op {
 	case ssa.OpToInt32:
-		c.toInt32(v)
-		if dst != scratchA {
-			c.a.MovRR(dst, scratchA)
-		}
+		c.toInt32(v, dst)
 	case ssa.OpBoxObject:
 		c.ptrToRef(dst, c.addr(v.Args[1], dst))
 		c.a.OpMem(amd64.Or, dst, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
@@ -18052,8 +18049,9 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.OpImm(amd64.Xor, scratchA, 1, false)
 		c.setG(v, scratchA)
 	case ssa.OpToInt32:
-		c.toInt32(v)
-		c.setG(v, scratchA)
+		d := c.gdst(v)
+		c.toInt32(v, d)
+		c.setG(v, d)
 	case ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpAddI32, ssa.OpSubI32:
 		// A constant operand is the instruction's immediate: the first,
 		// of an operation but a difference, swapped to the second. Operate
@@ -18219,8 +18217,9 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.Op(amd64.Sub, scratchA, scratchB, false)
 		c.setG(v, scratchA)
 	case ssa.OpI32ToF64:
-		c.intToF64(xScratch0, c.gpr(arg(0), scratchA), false)
-		c.setX(v, xScratch0)
+		d := c.xdst(v)
+		c.intToF64(d, c.gpr(arg(0), scratchA), false)
+		c.setX(v, d)
 	case ssa.OpBoolToI32, ssa.OpBoolToF64:
 		// Any word but 0 is true (boxBool): 1 or 0.
 		b := c.gpr(arg(0), scratchA)
@@ -18523,21 +18522,22 @@ func (c *compiler) truth(v *ssa.Value, guard guardTo, to *target) {
 // toInt32 is ToUint32's bits: CVTTSD2SI covers |x| < 2^63; beyond, and for
 // NaN and the infinities, a cold path works from the exponent and
 // significand.
-func (c *compiler) toInt32(v *ssa.Value) {
+func (c *compiler) toInt32(v *ssa.Value, dst amd64.Reg) {
 	xv := v.Args[0]
 	if v.Aux == ssa.ToInt32Exact {
 		// An int32's number (ssa.ToInt32Exact): truncated.
 		c.a.Cvttsd2si(scratchA, c.xmm(xv, xScratch0))
-		c.a.MovRR32(scratchA, scratchA)
+		c.a.MovRR32(dst, scratchA)
 		return
 	}
 	slow, back := c.a.NewLabel(), c.a.NewLabel()
 	x := c.xmm(xv, xScratch0)
 	c.a.Cvttsd2si(scratchA, x)
-	c.cmpWord(scratchA, 1<<63)
-	c.a.Jcc(amd64.CondE, slow)
+	// Subtracting one overflows only for CVTTSD2SI's indefinite result.
+	c.a.OpImm(amd64.Cmp, scratchA, 1, true)
+	c.a.Jcc(amd64.CondO, slow)
 	c.a.Bind(back)
-	c.a.MovRR32(scratchA, scratchA)
+	c.a.MovRR32(dst, scratchA)
 	c.addCold(amd64Cold{kind: amd64ColdToInt32, l0: slow, l1: back, v: xv})
 }
 

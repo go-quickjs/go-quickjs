@@ -2115,6 +2115,12 @@ func (c *core) findLazy() error {
 					// for the call that compares it with a rope.
 					continue
 				}
+				if a.Op == ssa.OpBoxF64 && v.Op == ssa.OpPropWrite && !v.Global && !v.Upvalue &&
+					v.Add() == nil && len(v.Adds()) == 0 && a == v.Args[1] && i32Boxed(a) != nil {
+					// A plain property store can make the double from the
+					// integer at the store, as an exit does.
+					continue
+				}
 				flags[id] |= fbit
 				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && (v.Block == a.Block || kept && chain[b.ID] == int32(a.Block.ID)+1)) {
 					// But its unboxing in its entry block, or in the
