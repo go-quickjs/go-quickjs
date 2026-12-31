@@ -5030,7 +5030,9 @@ We Fast Yet were level with the padding off (+0.2, +0.8 and +0.1%).
 For a read of a receiver's own property at a monomorphic site, the shape
 guard leaves the object, or its property table, in a scratch register, and
 the load that follows reads the value's word at the slot's displacement
-from it (`pairedCell`). An array's element is read by the check that it is
+from it (`pairedCell`). At a polymorphic site each case leaves the
+address of its own slot in that register for the same load, with no
+common displacement. An array's element is read by the check that it is
 no hole, which leaves its word to the load (`elemWord`); a primitive's
 method, found on a prototype, as a property is. No such cell's
 address is made: the value is its word once read, and nothing goes back to
@@ -8497,7 +8499,10 @@ chains through that prototype before the store, and further writes need
 no such notice. A background snapshot copies the protected slots and
 keeps their objects alive. A single-case load with the expected object
 needs no identity check (`methodIs`), but the call and its exits can
-still use the loaded word.
+still use the loaded word. Where a keep saves the word for an exit,
+`OpKept` names that same method and can take the word's register at
+its last use. The store into the keep cell remains.
+
 The cell is invalidated before any object on its chain changes its layout or
 its prototype (`protoChanged`: `shapeAdded`, `layoutChanged` -- a delete,
 an attribute or an accessor defined, an insertion -- `objSetProto`,

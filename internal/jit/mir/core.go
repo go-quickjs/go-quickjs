@@ -2355,14 +2355,14 @@ func markStateUses(nd *ssa.SlotNode, height, base int, seen []bool, uses []int32
 	}
 }
 
-// pairedPropertyLoad is a guarded property of one shape followed by the load that
+// pairedPropertyLoad is a guarded property followed by the load that
 // takes its cell as operand and shadow. Nothing else takes the address.
 func pairedPropertyLoad(values []*ssa.Value, uses []int32) bool {
 	if len(values) < 2 {
 		return false
 	}
 	cell, load := values[0], values[1]
-	return cell.Const.Bits != 0 && !cell.Tries() && !cell.Megamorphic() && len(cell.Cases()) == 0 &&
+	return cell.Const.Bits != 0 && !cell.Tries() && !cell.Megamorphic() &&
 		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 1
 }
 
@@ -2387,6 +2387,11 @@ func (c *core) pairedCell(cell *ssa.Value) bool {
 // Keep the load for the call's operands and exits, which may need it even
 // after a write.
 func (c *core) methodIs(load *ssa.Value, object uint64) bool {
+	if load.Op == ssa.OpKept {
+		// The keep changes where an exit finds the word, not which
+		// method the property load read.
+		load = load.Args[1]
+	}
 	if load.Op != ssa.OpLoadCell {
 		return false
 	}
@@ -6545,6 +6550,9 @@ func untyped(v *ssa.Value) bool { return v.Known || argumentsOf(v.Args[0]) }
 // arm64 instruction can overwrite either source, even for a quotient.
 func (c *core) reusableOperands(v *ssa.Value) []*ssa.Value {
 	switch v.Op {
+	case ssa.OpKept:
+		// The word has already been stored in the keep cell.
+		return v.Args[1:]
 	case ssa.OpAddI32, ssa.OpSubI32,
 		ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32,
 		ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32,

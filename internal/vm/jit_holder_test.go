@@ -278,3 +278,42 @@ func TestJITHolderMethodActive(t *testing.T) {
 		}
 	`, []chainCellsMut{{name: "method", mut: "C.prototype.method = function () { return 7 }; "}})
 }
+
+// Only one receiver gets its method from the protected prototype. The
+// other has its own slot at a different offset. Each path must keep the
+// selected word through the argument call, even if it replaces the method.
+func TestJITHolderMethodCases(t *testing.T) {
+	t.Parallel()
+	for _, marking := range []bool{false, true} {
+		name := "idle"
+		if marking {
+			name = "marking"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, holderMethodPrototype+`
+				var own = {a: 0, b: 1, c: 2, method: initial}
+				function replace(o, change) {
+					if (change) o.method = function () { return 7 }
+				}
+				function work(n, at) {
+					var sum = 0
+					for (var i = 0; i < n; ++i) {
+						var o = (i & 1) ? own : obj
+						sum += o.method(replace((i & 1) ? own : C.prototype, i === at))
+					}
+					return sum
+				}
+			`)
+			both.agree(t, "work(2000, -1)", "work(2000, -1)")
+			jitNativeForTest(t, both.jit, "work")
+			// The call in progress still returns 2. The next call on
+			// the same receiver sees the replacement.
+			jitCallForTest(t, both.jit, "work(6, 1)", 22)
+			jitCallForTest(t, both.jit, "work(6, 0)", 37)
+		})
+	}
+}
