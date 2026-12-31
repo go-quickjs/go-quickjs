@@ -5030,7 +5030,9 @@ We Fast Yet were level with the padding off (+0.2, +0.8 and +0.1%).
 A write to one known shape uses the slot's displacement for the store
 and its index for the engine heap's barrier (`fixedPropertyWrite`).
 Extra operands keep cells live across the write. They do not change the
-slot.
+slot. A keep cell among them participates in assigning the frame's
+keep slots, but the store never reads its address. Unless another use
+needs the address, the keep writes the word without forming a pointer.
 
 Where only the very next read of an own property needs an object's
 address, its tag guard leaves the address in the shape guard's scratch

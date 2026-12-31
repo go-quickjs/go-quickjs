@@ -406,6 +406,11 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 				if v.Op == ssa.OpJoinCheck && ai >= 1 && ai%2 == 1 && isKeepCell(a) {
 					continue
 				}
+				if v.Op == ssa.OpPropWrite && ai >= 2 && isKeepCell(a) {
+					// The write keeps the slot live but reads only its
+					// receiver and the word to store.
+					continue
+				}
 				uses = append(uses, use{v: a, pos: pa, again: again})
 				if a.Op == ssa.OpBoxF64 || a.Op == ssa.OpBoxBool {
 					uses = append(uses, use{v: a.Args[0], pos: pa, again: again})

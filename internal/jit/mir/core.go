@@ -4082,7 +4082,10 @@ func (c *core) allocate() error {
 						c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), a.Shadow)
 					}
 				}
-				if isJoinCheck && ai&1 == 1 && isKeepCell(a) {
+				// A property store's trailing cells keep their sources
+				// live (srcUses above). Like a join's keep cell, they
+				// need no register for the address of a fixed slot.
+				if (isJoinCheck && ai&1 == 1 || v.Op == ssa.OpPropWrite && ai >= 2) && isKeepCell(a) {
 					continue
 				}
 				use(a, pa)
