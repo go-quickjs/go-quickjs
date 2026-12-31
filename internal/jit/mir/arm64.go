@@ -6308,10 +6308,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			want = t.Via
 		}
 		if monoTagCmp {
-			w := c.gpr(callee, a64A)
-			c.movImm(a64B, c.enc.TagObject|uint64(uint32(want)))
-			c.a.Cmp(w, a64B, true)
-			c.a.BCond(arm64.NE, next)
+			if !c.methodIs(callee, uint64(want)) {
+				w := c.gpr(callee, a64A)
+				c.movImm(a64B, c.enc.TagObject|uint64(uint32(want)))
+				c.a.Cmp(w, a64B, true)
+				c.a.BCond(arm64.NE, next)
+			}
 		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
 		} else {
@@ -6363,7 +6365,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 		// No code native callers may call is met at the call itself, as
 		// amd64's (ErrNoCallEntry).
-		if t.Coerce {
+		if t.Coerce && (t.Via != 0 || t.Forward || !methodReceiver(callee, v.Args[0])) {
 			recv := v.Args[0]
 			if t.Via != 0 || t.Forward {
 				recv = v.Args[forwardThis(t)]

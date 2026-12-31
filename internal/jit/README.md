@@ -7079,6 +7079,11 @@ its arguments -- and a `G` that coerces its receiver given an object
 alone, Go making the call of a primitive, undefined or null, which it
 coerces as Function.prototype.call does. Such a site had been a call of
 Go at every call: Web Tooling's acorn made 155,000 a run, lebab 229,000.
+For an ordinary method call the property read may already have
+checked the same receiver was an object (`methodReceiver`). Such a
+receiver needs no check for coercion. A call comparing the whole
+tagged word to one target can also omit that comparison if the
+protected property gave it exactly that method (`methodIs`).
 A construction (`new_w`) of a base constructor -- a plain
 function, or a class's constructor with no field to initialize -- is made so
 too, with the constructions its code learned: its receiver taken from a pool

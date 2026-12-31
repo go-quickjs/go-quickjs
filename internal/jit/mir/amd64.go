@@ -3877,9 +3877,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			want = t.Via
 		}
 		if monoTagCmp {
-			w := c.gpr(callee, scratchA)
-			c.cmpWord(w, c.enc.TagObject|uint64(uint32(want)))
-			c.a.Jcc(amd64.CondNE, next)
+			if !c.methodIs(callee, uint64(want)) {
+				w := c.gpr(callee, scratchA)
+				c.cmpWord(w, c.enc.TagObject|uint64(uint32(want)))
+				c.a.Jcc(amd64.CondNE, next)
+			}
 		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
 		} else {
@@ -3935,7 +3937,7 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		// No code native callers may call (abi.Context's nativeEntry 0) is
 		// met at the call itself (below): Go's call where the call may call
 		// Go, and none compiled where it may not (ErrNoCallEntry).
-		if t.Coerce {
+		if t.Coerce && (t.Via != 0 || t.Forward || !methodReceiver(callee, v.Args[0])) {
 			// A receiver that is not an object is coerced, which Go does:
 			// the method call's, or the first argument of a call through
 			// Function.prototype.call, or a forwarding call's receiver.

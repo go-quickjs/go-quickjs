@@ -2428,6 +2428,27 @@ func (c *core) pairedCell(cell *ssa.Value) bool {
 	return cell != nil && (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpStringProp) && c.isLazy(cell)
 }
 
+// methodReceiver reports whether the property read that gave the
+// call its callee already checked the receiver was an object. A
+// tentative check may instead have left the read to a fallback.
+func methodReceiver(load, recv *ssa.Value) bool {
+	if load == nil {
+		return false
+	}
+	if load.Op == ssa.OpKept {
+		load = load.Args[1]
+	}
+	if load.Op != ssa.OpLoadCell {
+		return false
+	}
+	cell := load.Args[0]
+	if cell.Op != ssa.OpPropCell || len(cell.Args) == 0 || cell.Tries() {
+		return false
+	}
+	obj := cell.Args[0]
+	return obj.Op == ssa.OpObjectOf && obj.Index == 0 && obj.Args[0] == recv
+}
+
 // methodIs reports a load of exactly the object the call expects. A
 // write to the protected slot breaks the chain as a layout change does.
 // Keep the word for the call's operands and exits, which may need it even
