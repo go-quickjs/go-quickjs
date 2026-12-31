@@ -2047,6 +2047,9 @@ const (
 // is reads (knownObject).
 const wordKnown byte = 1 << 3
 
+// methodWord marks a paired load whose chain guarantees the entire word.
+const methodWord byte = 1 << 4
+
 // otherSlot marks an entry load that cannot use its own slot as its spill.
 const otherSlot byte = 1 << 5
 
@@ -2193,6 +2196,11 @@ func (c *core) findLazy() error {
 						len(tail) == 3 && tail[2].Op == ssa.OpCheckInit && tail[2].Args[0] == b.Control && uses[b.Control.ID] == 2
 				}
 				c.lazy[v.ID] = true
+				if !returning && len(v.Cases()) == 0 && c.enc.TagObject != 0 {
+					if h := v.Holders(); h != nil && h.Method != 0 && c.chainDep(h.Holders[0]) {
+						flags[v.ID] |= methodWord
+					}
+				}
 				if returning {
 					c.lazy[b.Control.ID] = true
 					if len(tail) == 3 {
@@ -2391,7 +2399,7 @@ func (c *core) pairedCell(cell *ssa.Value) bool {
 
 // methodIs reports a load of exactly the object the call expects. A
 // write to the protected slot breaks the chain as a layout change does.
-// Keep the load for the call's operands and exits, which may need it even
+// Keep the word for the call's operands and exits, which may need it even
 // after a write.
 func (c *core) methodIs(load *ssa.Value, object uint64) bool {
 	if load.Op == ssa.OpKept {

@@ -12823,6 +12823,10 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 		first = *v.Holders()
 	}
 	if v.Known {
+		if c.useFlags[v.ID]&methodWord != 0 {
+			return
+		}
+
 		if first.Table != 0 && c.chainDep(first.Holders[0]) {
 			c.movImm(a64A, uint64(first.Table)+uint64(index))
 			c.refToPtr(a64A, a64A)
@@ -12905,6 +12909,10 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 				c.a.Cmp(a64B, a64C, false)
 				c.a.BCond(arm64.NE, next)
 			}
+		}
+
+		if c.useFlags[v.ID]&methodWord != 0 {
+			return
 		}
 		if k.Holders[0].Object == 0 {
 			if c.insideDep(k.Shape) {
@@ -15650,7 +15658,11 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpLoadCell:
 		d := c.gdst(v)
 		if cell := arg(0); c.pairedCell(cell) {
-			c.a.Load(d, a64A, c.pairAt+c.enc.NumOffset)
+			if c.useFlags[cell.ID]&methodWord != 0 {
+				c.movImm(d, c.enc.TagObject|uint64(cell.Holders().Method))
+			} else {
+				c.a.Load(d, a64A, c.pairAt+c.enc.NumOffset)
+			}
 			c.setG(v, d)
 			break
 		} else if c.elemWord(cell) {

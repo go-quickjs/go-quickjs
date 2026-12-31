@@ -14746,6 +14746,10 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 		first = *v.Holders()
 	}
 	if v.Known {
+		if c.useFlags[v.ID]&methodWord != 0 {
+			return 0
+		}
+
 		// No layout to compare. Taking the table itself still needs
 		// the cell, as a reservation can move it at the same layout.
 		if first.Table != 0 && !c.chainDep(first.Holders[0]) {
@@ -14805,6 +14809,10 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 			} else {
 				c.a.Jcc(amd64.CondNE, next)
 			}
+		}
+
+		if c.useFlags[v.ID]&methodWord != 0 {
+			return 0
 		}
 		if k.Holders[0].Object == 0 {
 			c.a.MovRR(scratchA, scratchC)
@@ -17848,7 +17856,11 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpLoadCell:
 		d := c.gdst(v)
 		if cell := arg(0); c.pairedCell(cell) {
-			c.a.Load(d, scratchA, c.pairAt+c.enc.NumOffset)
+			if c.useFlags[cell.ID]&methodWord != 0 {
+				c.movImm(d, c.enc.TagObject|uint64(cell.Holders().Method))
+			} else {
+				c.a.Load(d, scratchA, c.pairAt+c.enc.NumOffset)
+			}
 			c.setG(v, d)
 			break
 		} else if c.elemWord(cell) {

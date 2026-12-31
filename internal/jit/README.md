@@ -8504,7 +8504,11 @@ chains through that prototype before the store, and further writes need
 no such notice. A background snapshot copies the protected slots and
 keeps their objects alive. A single-case load with the expected object
 needs no identity check (`methodIs`), but the call and its exits can
-still use the loaded word. Where a keep saves the word for an exit,
+still use the word. For a paired load into a register the guard checks
+the receiver as usual, then the load makes the protected method's tagged
+word directly. It needs neither the prototype's table nor a load from
+that table. A return that reads the slot itself keeps its address.
+Where a keep saves the word for an exit,
 `OpKept` names that same method and can take the word's register at
 its last use. The store into the keep cell remains.
 
