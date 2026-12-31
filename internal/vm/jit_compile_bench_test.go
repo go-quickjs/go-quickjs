@@ -53,6 +53,9 @@ work(128)`)); err != nil {
 	}
 	j := jitRegJobForTest(b, r, jitGlobalClosureForTest(r, "work"))
 	defer jit.PutWorkspace(j.w)
+	// As in jitWorkOf, measure the production compiler without the
+	// test runtime's allocation, budget and spill checks.
+	j.opts.CheckAllocations, j.opts.CheckBudgets, j.opts.PoisonSpills = false, false, false
 	b.Run("snapshot", func(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {
@@ -66,7 +69,16 @@ work(128)`)); err != nil {
 	b.Run("worker", func(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {
-			j.snap.s.uses = j.snap.s.uses[:0]
+			// A worker derives its answers once. Replaying a snapshot
+			// again skips that work and keeps adding shapes to its
+			// feedback. Charge gathering to the snapshot benchmark.
+			b.StopTimer()
+			j.rf = r.jitRegFeedbackFor(j.cl, j.p)
+			j.snap = jitRegSnapshotOf(j.rf, j.p)
+			if j.snap.s.bad {
+				b.Fatal("invalid snapshot")
+			}
+			b.StartTimer()
 			j.workRecovering()
 			if j.err != nil || j.buildErr != nil || j.missed || j.mc == nil {
 				b.Fatalf("worker: compile %v, build %v, missed %v", j.err, j.buildErr, j.missed)
