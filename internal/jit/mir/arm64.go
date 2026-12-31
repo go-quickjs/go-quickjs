@@ -3765,7 +3765,7 @@ func (c *a64Compiler) test(v *ssa.Value, t a64Target) {
 		c.jumpIfZero(t, c.gpr(arg(0), a64B), true)
 	case ssa.OpObjectIs:
 		c.movImm(a64B, v.Const.Bits)
-		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
+		c.a.Cmp(c.gpr(arg(0), a64A), a64B, arg(0).Type != ssa.Tagged)
 		c.jumpIf(t, arm64.EQ)
 	case ssa.OpTailShallow:
 		c.tailLevel(v)
@@ -15481,7 +15481,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.setG(v, a64A)
 	case ssa.OpObjectIs:
 		c.movImm(a64B, v.Const.Bits)
-		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
+		c.a.Cmp(c.gpr(arg(0), a64A), a64B, arg(0).Type != ssa.Tagged)
 		c.a.Cset(a64A, arm64.EQ)
 		c.setG(v, a64A)
 	case ssa.OpTailShallow:

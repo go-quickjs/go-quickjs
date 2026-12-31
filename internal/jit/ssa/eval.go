@@ -930,7 +930,11 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 				}
 				o.Props[i] = x
 			case OpObjectIs:
-				vals[v.ID] = val{b: heap.Address != nil && heap.Address(a.p) == uintptr(v.Const.Bits)}
+				obj := a.p
+				if v.Args[0].Type == Tagged {
+					obj = int(a.t.Bits)
+				}
+				vals[v.ID] = val{b: heap.Address != nil && heap.Address(obj) == uintptr(v.Const.Bits)}
 			case OpTailShallow:
 				// The evaluator's stack is shallow.
 				vals[v.ID] = val{b: true}

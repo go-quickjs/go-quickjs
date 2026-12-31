@@ -5062,7 +5062,11 @@ An array's element is read by the check that it is
 no hole, which leaves its word to the load (`elemWord`); a primitive's
 method, found on a prototype, as a property is. No such cell's
 address is made: the value is its word once read, and nothing goes back to
-the cell for it. Which object a value is, a callee's check most often, is one
+the cell for it. For polymorphic inlining the object guard checks the tag once.
+The branches on each callee (`OpObjectIs`) can then compare the low
+32 bits of the same word, without making an address on amd64 or
+masking the tag off on arm64.
+Which object a value is, a callee's check most often, is one
 comparison of its word with the object's (`knownObject`): the tag is not
 looked at, nor an address made, where nothing else reads that. The shape check and the check of the word keep their
 respective exits. A return of such a property loads the word into the

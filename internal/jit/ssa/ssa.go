@@ -514,7 +514,9 @@ const (
 	// OpObjectIs is whether an object is the one at Const.Bits, an address
 	// the VM keeps alive: which of a polymorphic call's inlined callees the
 	// call calls (inlinePoly), the branch on it to that callee's frame.
-	OpObjectIs // ptr -> bool
+	// A tagged operand is the word already checked by the dominating
+	// OpObjectOf. Its reference alone decides the comparison.
+	OpObjectIs // ptr or guarded tagged -> bool
 	// OpTailShallow is whether a call in tail position made in an inlined
 	// frame is made where the stack is shallow (abi.Bounds' TailLevel), as
 	// OpTailRoom's Index counts it: the branch to the callee inlined at

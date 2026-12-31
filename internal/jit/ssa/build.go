@@ -7141,6 +7141,11 @@ func (b *builder) calleeIs(blk *Block, object *Value, site *InlineSite) *Value {
 		b.f.cache(is).Calls = b.f.oneSite(site.codeCheck())
 		return is
 	}
+	// The guard remains for a non-object exit. Its word already has
+	// the reference in its low half, even where no use needs a pointer.
+	if object.Op == OpObjectOf && object.Index == 0 {
+		object = object.Args[0]
+	}
 	is := b.f.newValue(blk, OpObjectIs, Bool, object)
 	is.Const = ir.Value{Bits: uint64(site.Callee)}
 	return is

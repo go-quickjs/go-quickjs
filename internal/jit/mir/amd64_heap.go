@@ -122,6 +122,11 @@ func (c *compiler) objectConst(dst amd64.Reg, ref uint64) {
 // cmpObject compares the object v with the one a compile knows by its Ref.
 // It uses scratchA.
 func (c *compiler) cmpObject(v *ssa.Value, ref uint64) {
+	if v.Type == ssa.Tagged {
+		// The dispatch's object guard has checked the tag.
+		c.a.OpImm(amd64.Cmp, c.gpr(v, scratchA), int32(ref), false)
+		return
+	}
 	p := c.addr(v, scratchA)
 	if c.enc.CageBase == 0 {
 		c.ptrToRef(scratchA, p)
