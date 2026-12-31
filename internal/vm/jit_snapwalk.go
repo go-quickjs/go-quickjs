@@ -1228,7 +1228,9 @@ func deriveInline(s *jitSnapshot) {
 			case snapCalledClosure:
 				r0, r1, r2 := jitCalledClosureOf(q, pc, src)
 				eff := s.endDerived(sink, before)
-				s.heard(m, at, r2, r0, r1, r2)
+				if h := s.d.asked; h != nil {
+					h(s, m, at, r2, []any{r0, r1, r2})
+				}
 				if r2 || eff != 0 {
 					a.CalledClosure.reserve(s, m)
 					a.CalledClosure.put(at, eff, r2, jitSnapAnsCalledClosure{r0: r0, r1: r1, r2: r2})
@@ -1236,7 +1238,9 @@ func deriveInline(s *jitSnapshot) {
 			case snapInline:
 				r0, r1 := jitInlineOf(q, pc, src)
 				eff := s.endDerived(sink, before)
-				s.heard(m, at, r1, r0, r1)
+				if h := s.d.asked; h != nil {
+					h(s, m, at, r1, []any{r0, r1})
+				}
 				if r1 || eff != 0 {
 					a.Inline.reserve(s, m)
 					a.Inline.put(at, eff, r1, jitSnapAnsInline{r0: r0, r1: r1})
@@ -1244,7 +1248,9 @@ func deriveInline(s *jitSnapshot) {
 			case snapInlineTargets:
 				r0 := jitInlineTargetsOf(q, pc, src, nil)
 				eff := s.endDerived(sink, before)
-				s.heard(m, at, r0 != nil, r0)
+				if h := s.d.asked; h != nil {
+					h(s, m, at, r0 != nil, []any{r0})
+				}
 				if r0 != nil || eff != 0 {
 					a.InlineTargets.reserve(s, m)
 					a.InlineTargets.put(at, eff, r0 != nil, jitSnapAnsInlineTargets{r0: r0})
@@ -1252,7 +1258,9 @@ func deriveInline(s *jitSnapshot) {
 			case snapForEach:
 				r0, r1 := jitForEachOf(q, pc, src)
 				eff := s.endDerived(sink, before)
-				s.heard(m, at, r1, r0, r1)
+				if h := s.d.asked; h != nil {
+					h(s, m, at, r1, []any{r0, r1})
+				}
 				if r1 || eff != 0 {
 					a.ForEach.reserve(s, m)
 					a.ForEach.put(at, eff, r1, jitSnapAnsForEach{r0: r0, r1: r1})

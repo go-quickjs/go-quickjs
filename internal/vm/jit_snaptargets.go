@@ -934,7 +934,9 @@ func jitTargetsDerive(s *jitSnapshot) {
 			r0 := q.nativeCalls(pc)
 			eff := s.endDerived(sink, before)
 			ok := len(r0) != 0
-			s.heard(snapNativeCalls, at, ok, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapNativeCalls, at, ok, []any{r0})
+			}
 			if ok || eff != 0 {
 				a.NativeCalls.reserve(s, snapNativeCalls)
 				a.NativeCalls.put(at, eff, ok, jitSnapAnsNativeCalls{r0: r0})
@@ -945,7 +947,9 @@ func jitTargetsDerive(s *jitSnapshot) {
 			before := s.begin(sink)
 			r0, r1, r2 := q.viaLeaf(pc)
 			eff := s.endDerived(sink, before)
-			s.heard(snapViaLeaf, at, r2, r0, r1, r2)
+			if h := s.d.asked; h != nil {
+				h(s, snapViaLeaf, at, r2, []any{r0, r1, r2})
+			}
 			if r2 || eff != 0 {
 				a.ViaLeaf.reserve(s, snapViaLeaf)
 				a.ViaLeaf.put(at, eff, r2, jitSnapAnsViaLeaf{r0: r0, r1: r1, r2: r2})
@@ -961,7 +965,9 @@ func jitTargetsDerive(s *jitSnapshot) {
 		if pc < 0 || pc >= n {
 			return
 		}
-		s.heard(m, pc, true, true)
+		if h := s.d.asked; h != nil {
+			h(s, m, pc, true, []any{true})
+		}
 		if m == snapResumed {
 			a.Resumed.put(pc, 0, true, jitSnapAnsResumed{r0: true})
 		} else {

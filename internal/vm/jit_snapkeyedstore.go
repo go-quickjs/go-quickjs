@@ -217,7 +217,9 @@ func deriveKeyedStore(s *jitSnapshot) {
 		before := s.begin(sink)
 		site, ok := jitKeyedStoreOf(&code, pc, src, sink)
 		eff := s.endDerived(sink, before)
-		s.heard(snapKeyedStore, int64(pc), ok, site, ok)
+		if h := s.d.asked; h != nil {
+			h(s, snapKeyedStore, int64(pc), ok, []any{site, ok})
+		}
 		if ok || eff != 0 {
 			s.a.KeyedStore.reserve(s, snapKeyedStore)
 			s.a.KeyedStore.put(int64(pc), eff, ok, jitSnapAnsKeyedStore{r0: site, r1: ok})

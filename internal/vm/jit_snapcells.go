@@ -61,7 +61,9 @@ func deriveCells(s *jitSnapshot) {
 	if d.pool != had {
 		d.made = d.pool
 	}
-	s.heard(snapCellsPool, 0, true, r0, r1, r2)
+	if h := s.d.asked; h != nil {
+		h(s, snapCellsPool, 0, true, []any{r0, r1, r2})
+	}
 	s.a.CellsPool.put(0, eff, true, jitSnapAnsCellsPool{r0: r0, r1: r1, r2: r2})
 }
 

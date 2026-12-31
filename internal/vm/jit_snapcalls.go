@@ -221,7 +221,9 @@ func jitCallsDerive(s *jitSnapshot) {
 		at := int64(pc)
 		if asks&(1<<snapCharCode) != 0 {
 			r0 := d.charCode(pc)
-			s.heard(snapCharCode, at, r0, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapCharCode, at, r0, []any{r0})
+			}
 			if r0 {
 				a.CharCode.reserve(s, snapCharCode)
 				a.CharCode.put(at, 0, true, jitSnapAnsCharCode{r0: r0})
@@ -229,7 +231,9 @@ func jitCallsDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapSubstring) != 0 {
 			r0, r1, r2 := d.substring(pc)
-			s.heard(snapSubstring, at, r2, r0, r1, r2)
+			if h := s.d.asked; h != nil {
+				h(s, snapSubstring, at, r2, []any{r0, r1, r2})
+			}
 			if r2 {
 				a.Substring.reserve(s, snapSubstring)
 				a.Substring.put(at, 0, true, jitSnapAnsSubstring{r0: r0, r1: r1, r2: r2})
@@ -237,7 +241,9 @@ func jitCallsDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapFromCharCode) != 0 {
 			r0, r1 := d.fromCharCode(pc)
-			s.heard(snapFromCharCode, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapFromCharCode, at, r1, []any{r0, r1})
+			}
 			if r1 {
 				a.FromCharCode.reserve(s, snapFromCharCode)
 				a.FromCharCode.put(at, 0, true, jitSnapAnsFromCharCode{r0: r0, r1: r1})
@@ -247,7 +253,9 @@ func jitCallsDerive(s *jitSnapshot) {
 			before := s.begin(sink)
 			r0, r1 := d.intrinsic(pc, sink.keep())
 			eff := s.endDerived(sink, before)
-			s.heard(snapIntrinsic, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapIntrinsic, at, r1, []any{r0, r1})
+			}
 			if r1 || eff != 0 {
 				a.Intrinsic.reserve(s, snapIntrinsic)
 				a.Intrinsic.put(at, eff, r1, jitSnapAnsIntrinsic{r0: r0, r1: r1})
@@ -257,7 +265,9 @@ func jitCallsDerive(s *jitSnapshot) {
 			before := s.begin(sink)
 			r0, r1, r2 := d.indexOf(pc, sink.keep())
 			eff := s.endDerived(sink, before)
-			s.heard(snapIndexOf, at, r2, r0, r1, r2)
+			if h := s.d.asked; h != nil {
+				h(s, snapIndexOf, at, r2, []any{r0, r1, r2})
+			}
 			if r2 || eff != 0 {
 				a.IndexOf.reserve(s, snapIndexOf)
 				a.IndexOf.put(at, eff, r2, jitSnapAnsIndexOf{r0: r0, r1: r1, r2: r2})
@@ -267,7 +277,9 @@ func jitCallsDerive(s *jitSnapshot) {
 			before := s.begin(sink)
 			r0, r1 := d.parseInt(pc, nd, sink.keep())
 			eff := s.endDerived(sink, before)
-			s.heard(snapParseInt, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapParseInt, at, r1, []any{r0, r1})
+			}
 			if r1 || eff != 0 {
 				a.ParseInt.reserve(s, snapParseInt)
 				a.ParseInt.put(at, eff, r1, jitSnapAnsParseInt{r0: r0, r1: r1})
@@ -277,7 +289,9 @@ func jitCallsDerive(s *jitSnapshot) {
 			before := s.begin(sink)
 			r0, r1 := d.bigString(pc, sink.keep())
 			eff := s.endDerived(sink, before)
-			s.heard(snapBigString, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapBigString, at, r1, []any{r0, r1})
+			}
 			if r1 || eff != 0 {
 				a.BigString.reserve(s, snapBigString)
 				a.BigString.put(at, eff, r1, jitSnapAnsBigString{r0: r0, r1: r1})

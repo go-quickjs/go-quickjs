@@ -156,7 +156,9 @@ func bindGlobal(s *jitSnapshot) {
 		if asks&(1<<snapGlobal) != 0 && jitGlobalOp(op) {
 			if a := jitRpcAskedOf(d.globals, int(s.p.Origin[pc])); a != nil {
 				a.bound = true
-				s.heard(snapGlobal, int64(pc), a.ok, a.v.r0, a.v.r1)
+				if h := s.d.asked; h != nil {
+					h(s, snapGlobal, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+				}
 				s.a.Global.reserve(s, snapGlobal)
 				s.a.Global.put(int64(pc), a.eff, a.ok, a.v)
 			}
@@ -164,7 +166,9 @@ func bindGlobal(s *jitSnapshot) {
 		if asks&(1<<snapGenSteps) != 0 {
 			if a := jitRpcAskedOf(d.steps, int(s.p.Origin[pc])); a != nil {
 				a.bound = true
-				s.heard(snapGenSteps, int64(pc), a.ok, a.v.r0)
+				if h := s.d.asked; h != nil {
+					h(s, snapGenSteps, int64(pc), a.ok, []any{a.v.r0})
+				}
 				s.a.GenSteps.reserve(s, snapGenSteps)
 				s.a.GenSteps.put(int64(pc), a.eff, a.ok, a.v)
 			}
@@ -258,7 +262,9 @@ func deriveClosure(s *jitSnapshot) {
 			}
 			return nil, false
 		})
-		s.heard(snapClosure, int64(pc), r1, r0, r1)
+		if h := s.d.asked; h != nil {
+			h(s, snapClosure, int64(pc), r1, []any{r0, r1})
+		}
 		if r1 || eff != 0 {
 			s.a.Closure.reserve(s, snapClosure)
 			s.a.Closure.put(int64(pc), eff, r1, jitSnapAnsClosure{r0: r0, r1: r1})

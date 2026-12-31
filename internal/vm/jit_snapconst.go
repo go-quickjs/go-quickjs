@@ -263,7 +263,9 @@ func deriveConst(s *jitSnapshot) {
 			before := s.begin(sink)
 			r0, r1, r2 := jitStringCellOf(&c, pc, sink.keep())
 			eff := s.endDerived(sink, before)
-			s.heard(snapStringCell, int64(pc), r2, r0, r1, r2)
+			if h := s.d.asked; h != nil {
+				h(s, snapStringCell, int64(pc), r2, []any{r0, r1, r2})
+			}
 			if r2 || eff != 0 {
 				s.a.StringCell.reserve(s, snapStringCell)
 				s.a.StringCell.put(int64(pc), eff, r2, jitSnapAnsStringCell{r0: r0, r1: r1, r2: r2})
@@ -271,7 +273,9 @@ func deriveConst(s *jitSnapshot) {
 		}
 		if asks&(1<<snapStringContent) != 0 {
 			r0, r1 := jitStringContentOf(&c, pc)
-			s.heard(snapStringContent, int64(pc), r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapStringContent, int64(pc), r1, []any{r0, r1})
+			}
 			if r1 {
 				s.a.StringContent.reserve(s, snapStringContent)
 				s.a.StringContent.put(int64(pc), 0, r1, jitSnapAnsStringContent{r0: r0, r1: r1})
@@ -281,7 +285,9 @@ func deriveConst(s *jitSnapshot) {
 			before := s.begin(sink)
 			r0, r1, r2, r3 := jitBigIntCellOf(&c, pc, sink.keep())
 			eff := s.endDerived(sink, before)
-			s.heard(snapBigIntCell, int64(pc), r3, r0, r1, r2, r3)
+			if h := s.d.asked; h != nil {
+				h(s, snapBigIntCell, int64(pc), r3, []any{r0, r1, r2, r3})
+			}
 			if r3 || eff != 0 {
 				s.a.BigIntCell.reserve(s, snapBigIntCell)
 				s.a.BigIntCell.put(int64(pc), eff, r3, jitSnapAnsBigIntCell{r0: r0, r1: r1, r2: r2, r3: r3})
@@ -289,7 +295,9 @@ func deriveConst(s *jitSnapshot) {
 		}
 		if asks&(1<<snapRawMath) != 0 {
 			r0, r1 := jitRawMathOf(s.rc, s.p, pc)
-			s.heard(snapRawMath, int64(pc), r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapRawMath, int64(pc), r1, []any{r0, r1})
+			}
 			if r1 {
 				s.a.RawMath.reserve(s, snapRawMath)
 				s.a.RawMath.put(int64(pc), 0, r1, jitSnapAnsRawMath{r0: r0, r1: r1})
@@ -301,7 +309,9 @@ func deriveConst(s *jitSnapshot) {
 			if k, ok := jitUpvalueReadAt(s.p, pc); ok && k < len(d.upvalues) && d.upvalues[k] != 0 {
 				r0, r1 = d.upvalues[k]-1, true
 			}
-			s.heard(snapUpvalueTyped, int64(pc), r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapUpvalueTyped, int64(pc), r1, []any{r0, r1})
+			}
 			if r1 {
 				s.a.UpvalueTyped.reserve(s, snapUpvalueTyped)
 				s.a.UpvalueTyped.put(int64(pc), 0, r1, jitSnapAnsUpvalueTyped{r0: r0, r1: r1})

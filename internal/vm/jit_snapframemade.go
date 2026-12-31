@@ -67,11 +67,15 @@ func bindFrameMade(s *jitSnapshot) {
 		}
 		if a == nil {
 			// None, as the asking at the PC answered.
-			s.heard(snapFrameMade, int64(pc), false, ssa.FrameMadeSite{}, false)
+			if h := s.d.asked; h != nil {
+				h(s, snapFrameMade, int64(pc), false, []any{ssa.FrameMadeSite{}, false})
+			}
 			continue
 		}
 		a.bound = true
-		s.heard(snapFrameMade, int64(pc), a.ok, a.v.r0, a.v.r1)
+		if h := s.d.asked; h != nil {
+			h(s, snapFrameMade, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+		}
 		s.a.FrameMade.reserve(s, snapFrameMade)
 		s.a.FrameMade.put(int64(pc), a.eff, a.ok, a.v)
 	}

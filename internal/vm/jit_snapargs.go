@@ -88,11 +88,15 @@ func bindArguments(s *jitSnapshot) {
 		}
 		if a == nil {
 			// None, as the asking at the PC answered.
-			s.heard(snapArgumentsRead, int64(pc), false, ssa.ArgumentsSite{}, false)
+			if h := s.d.asked; h != nil {
+				h(s, snapArgumentsRead, int64(pc), false, []any{ssa.ArgumentsSite{}, false})
+			}
 			continue
 		}
 		a.bound = true
-		s.heard(snapArgumentsRead, int64(pc), a.ok, a.v.r0, a.v.r1)
+		if h := s.d.asked; h != nil {
+			h(s, snapArgumentsRead, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+		}
 		s.a.ArgumentsRead.reserve(s, snapArgumentsRead)
 		s.a.ArgumentsRead.put(int64(pc), a.eff, a.ok, a.v)
 	}

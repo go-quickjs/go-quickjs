@@ -157,11 +157,15 @@ func bindLiteralAt(s *jitSnapshot, d *jitLiteralData, pc int, op ir.Op, rpc int3
 		}
 	}
 	if a == nil {
-		s.heard(snapLiteral, int64(pc), false, ssa.LiteralSite{}, false)
+		if h := s.d.asked; h != nil {
+			h(s, snapLiteral, int64(pc), false, []any{ssa.LiteralSite{}, false})
+		}
 		return
 	}
 	a.bound = true
-	s.heard(snapLiteral, int64(pc), a.ok, a.v.r0, a.v.r1)
+	if h := s.d.asked; h != nil {
+		h(s, snapLiteral, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+	}
 	s.a.Literal.reserve(s, snapLiteral)
 	s.a.Literal.put(int64(pc), a.eff, a.ok, a.v)
 }
@@ -187,11 +191,15 @@ func bindDefineAt(s *jitSnapshot, d *jitLiteralData, pc int, op ir.Op, rpc int32
 		}
 	}
 	if a == nil {
-		s.heard(snapDefine, int64(pc), false, (*ssa.PropertyAdd)(nil), false)
+		if h := s.d.asked; h != nil {
+			h(s, snapDefine, int64(pc), false, []any{(*ssa.PropertyAdd)(nil), false})
+		}
 		return
 	}
 	a.bound = true
-	s.heard(snapDefine, int64(pc), a.ok, a.v.r0, a.v.r1)
+	if h := s.d.asked; h != nil {
+		h(s, snapDefine, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+	}
 	s.a.Define.reserve(s, snapDefine)
 	s.a.Define.put(int64(pc), a.eff, a.ok, a.v)
 }

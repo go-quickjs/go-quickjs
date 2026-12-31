@@ -71,11 +71,15 @@ func bindInstanceOf(s *jitSnapshot) {
 		}
 		if a == nil {
 			// None, as the asking at the PC answered.
-			s.heard(snapInstanceOf, int64(pc), false, ssa.InstanceOfSite{}, false)
+			if h := s.d.asked; h != nil {
+				h(s, snapInstanceOf, int64(pc), false, []any{ssa.InstanceOfSite{}, false})
+			}
 			continue
 		}
 		a.bound = true
-		s.heard(snapInstanceOf, int64(pc), a.ok, a.v.r0, a.v.r1)
+		if h := s.d.asked; h != nil {
+			h(s, snapInstanceOf, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+		}
 		s.a.InstanceOf.reserve(s, snapInstanceOf)
 		s.a.InstanceOf.put(int64(pc), a.eff, a.ok, a.v)
 	}

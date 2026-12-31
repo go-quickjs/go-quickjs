@@ -306,7 +306,9 @@ func deriveLeaf(s *jitSnapshot) {
 		before := s.begin(sink)
 		r0, r1 := jitLeafOf(&src, pc, sink.keep())
 		eff := s.endDerived(sink, before)
-		s.heard(snapLeaf, int64(pc), r1, r0, r1)
+		if h := s.d.asked; h != nil {
+			h(s, snapLeaf, int64(pc), r1, []any{r0, r1})
+		}
 		if r1 || eff != 0 {
 			s.a.Leaf.reserve(s, snapLeaf)
 			s.a.Leaf.put(int64(pc), eff, r1, jitSnapAnsLeaf{r0: r0, r1: r1})
@@ -325,10 +327,14 @@ func deriveLeaf(s *jitSnapshot) {
 				}
 			}
 		}
-		s.heard(snapCreatePool, int64(pc), true, pool)
+		if h := s.d.asked; h != nil {
+			h(s, snapCreatePool, int64(pc), true, []any{pool})
+		}
 		s.a.CreatePool.put(int64(pc), peff, true, jitSnapAnsCreatePool{r0: pool})
 		reuse := jitExecReuseOf(d.reg, d.own, s.p, d.execFn, pc, r0)
-		s.heard(snapExecReuse, int64(pc), true, reuse)
+		if h := s.d.asked; h != nil {
+			h(s, snapExecReuse, int64(pc), true, []any{reuse})
+		}
 		s.a.ExecReuse.put(int64(pc), 0, true, jitSnapAnsExecReuse{r0: reuse})
 	}
 }

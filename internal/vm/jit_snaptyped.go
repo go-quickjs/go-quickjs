@@ -89,11 +89,15 @@ func bindTypedKind(s *jitSnapshot) {
 		if a == nil {
 			// Asked at no register pc: the gather's ops missed it.
 			d.missed++
-			s.heard(snapTypedKind, int64(pc), false, ssa.TypedSite{}, false)
+			if h := s.d.asked; h != nil {
+				h(s, snapTypedKind, int64(pc), false, []any{ssa.TypedSite{}, false})
+			}
 			continue
 		}
 		a.bound = true
-		s.heard(snapTypedKind, int64(pc), a.ok, a.v.r0, a.v.r1)
+		if h := s.d.asked; h != nil {
+			h(s, snapTypedKind, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+		}
 		s.a.TypedKind.reserve(s, snapTypedKind)
 		s.a.TypedKind.put(int64(pc), a.eff, a.ok, a.v)
 	}

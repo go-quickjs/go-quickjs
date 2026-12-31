@@ -719,7 +719,9 @@ func deriveProperty(s *jitSnapshot) {
 		before := s.begin(sink)
 		site, ok := jitPropertyOf(&d.code, pc, jitPropDataSrc{d, s.root.jitSnapRoot}, sink)
 		eff := s.endDerived(sink, before)
-		s.heard(snapProperty, int64(pc), ok, site, ok)
+		if h := s.d.asked; h != nil {
+			h(s, snapProperty, int64(pc), ok, []any{site, ok})
+		}
 		if ok || eff != 0 {
 			s.a.Property.reserve(s, snapProperty)
 			s.a.Property.put(int64(pc), eff, ok, jitSnapAnsProperty{r0: site, r1: ok})
@@ -907,7 +909,9 @@ func bindPropertyAsked(s *jitSnapshot) {
 			for i := range d.accessors {
 				if a := &d.accessors[i]; int(a.rpc) == rpc && a.write == write && a.keyed == keyed {
 					a.bound = true
-					s.heard(snapAccessor, int64(pc), a.ok, a.v.r0, a.v.r1)
+					if h := s.d.asked; h != nil {
+						h(s, snapAccessor, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+					}
 					s.a.Accessor.reserve(s, snapAccessor)
 					s.a.Accessor.put(int64(pc), a.eff, a.ok, a.v)
 				}
@@ -917,7 +921,9 @@ func bindPropertyAsked(s *jitSnapshot) {
 			for i := range d.strings {
 				if a := &d.strings[i]; int(a.rpc) == rpc {
 					a.bound = true
-					s.heard(snapStringProperty, int64(pc), a.ok, a.v.r0, a.v.r1)
+					if h := s.d.asked; h != nil {
+						h(s, snapStringProperty, int64(pc), a.ok, []any{a.v.r0, a.v.r1})
+					}
 					s.a.StringProperty.reserve(s, snapStringProperty)
 					s.a.StringProperty.put(int64(pc), a.eff, a.ok, a.v)
 				}

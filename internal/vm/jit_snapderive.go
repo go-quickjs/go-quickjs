@@ -60,8 +60,8 @@ type jitSnapData struct {
 	node, ran, dropped, decided bool
 	// asked is the runtime's test hook of the questions a snapshot asks
 	// (jitTestConfig's snapAsked), which a derivation calls as an asker
-	// does (heard): the gather's copy of it, of a runtime's fixed
-	// configuration.
+	// does. Test it before boxing the results so a worker with no hook
+	// allocates nothing to report its answers.
 	asked func(s *jitSnapshot, m jitSnapMethod, arg int64, answered bool, results []any)
 	// prop is the property sites' (jit_snapprop.go).
 	prop jitPropData
@@ -396,14 +396,6 @@ func (s *jitSnapshot) finish() {
 func (s *jitSnapshot) ready() {
 	if !s.root.d.derived {
 		s.root.derive()
-	}
-}
-
-// heard calls the runtime's test hook of the questions asked, where set,
-// with a derived answer, as the asker calls it with the feedback's.
-func (s *jitSnapshot) heard(m jitSnapMethod, arg int64, answered bool, results ...any) {
-	if h := s.d.asked; h != nil {
-		h(s, m, arg, answered, results)
 	}
 }
 

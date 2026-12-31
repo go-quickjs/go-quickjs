@@ -249,13 +249,19 @@ func jitNativeDerive(s *jitSnapshot) {
 	// The questions of no argument, of the code alone.
 	{
 		r0, r1 := d.bigIntSole()
-		s.heard(snapBigIntSole, 0, true, r0, r1)
+		if h := s.d.asked; h != nil {
+			h(s, snapBigIntSole, 0, true, []any{r0, r1})
+		}
 		a.BigIntSole.put(0, 0, true, jitSnapAnsBigIntSole{r0: r0, r1: r1})
 		p0 := d.pureBody()
-		s.heard(snapPureBody, 0, true, p0)
+		if h := s.d.asked; h != nil {
+			h(s, snapPureBody, 0, true, []any{p0})
+		}
 		a.PureBody.put(0, 0, true, jitSnapAnsPureBody{r0: p0})
 		g0 := d.goCalls()
-		s.heard(snapGoCalls, 0, true, g0)
+		if h := s.d.asked; h != nil {
+			h(s, snapGoCalls, 0, true, []any{g0})
+		}
 		a.GoCalls.put(0, 0, true, jitSnapAnsGoCalls{r0: g0})
 	}
 	for pc, op := range s.ops {
@@ -266,7 +272,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		at := int64(pc)
 		if asks&(1<<snapGeneric) != 0 {
 			r0 := d.generic(pc)
-			s.heard(snapGeneric, at, r0, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapGeneric, at, r0, []any{r0})
+			}
 			if r0 {
 				a.Generic.reserve(s, snapGeneric)
 				a.Generic.put(at, 0, true, jitSnapAnsGeneric{r0: r0})
@@ -274,7 +282,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapBigInt) != 0 {
 			r0 := d.bigInt(pc)
-			s.heard(snapBigInt, at, r0, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapBigInt, at, r0, []any{r0})
+			}
 			if r0 {
 				a.BigInt.reserve(s, snapBigInt)
 				a.BigInt.put(at, 0, true, jitSnapAnsBigInt{r0: r0})
@@ -282,7 +292,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapBigIntWide) != 0 {
 			r0 := d.bigIntWide(pc)
-			s.heard(snapBigIntWide, at, r0, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapBigIntWide, at, r0, []any{r0})
+			}
 			if r0 {
 				a.BigIntWide.reserve(s, snapBigIntWide)
 				a.BigIntWide.put(at, 0, true, jitSnapAnsBigIntWide{r0: r0})
@@ -290,7 +302,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapBigIntFailed) != 0 {
 			r0 := d.bigIntFailed(pc)
-			s.heard(snapBigIntFailed, at, r0, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapBigIntFailed, at, r0, []any{r0})
+			}
 			if r0 {
 				a.BigIntFailed.reserve(s, snapBigIntFailed)
 				a.BigIntFailed.put(at, 0, true, jitSnapAnsBigIntFailed{r0: r0})
@@ -298,7 +312,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapStringRead) != 0 {
 			r0 := d.stringRead(pc)
-			s.heard(snapStringRead, at, r0, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapStringRead, at, r0, []any{r0})
+			}
 			if r0 {
 				a.StringRead.reserve(s, snapStringRead)
 				a.StringRead.put(at, 0, true, jitSnapAnsStringRead{r0: r0})
@@ -306,7 +322,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapTypedRead) != 0 {
 			r0, r1 := d.typedReadSite(pc)
-			s.heard(snapTypedRead, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapTypedRead, at, r1, []any{r0, r1})
+			}
 			if r1 {
 				a.TypedRead.reserve(s, snapTypedRead)
 				a.TypedRead.put(at, 0, true, jitSnapAnsTypedRead{r0: r0, r1: r1})
@@ -314,7 +332,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapTypedBigRead) != 0 {
 			r0, r1 := d.typedBigRead(pc)
-			s.heard(snapTypedBigRead, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapTypedBigRead, at, r1, []any{r0, r1})
+			}
 			if r1 {
 				a.TypedBigRead.reserve(s, snapTypedBigRead)
 				a.TypedBigRead.put(at, 0, true, jitSnapAnsTypedBigRead{r0: r0, r1: r1})
@@ -322,7 +342,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapKeyedRead) != 0 {
 			r0 := d.keyedRead(pc)
-			s.heard(snapKeyedRead, at, r0, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapKeyedRead, at, r0, []any{r0})
+			}
 			if r0 {
 				a.KeyedRead.reserve(s, snapKeyedRead)
 				a.KeyedRead.put(at, 0, true, jitSnapAnsKeyedRead{r0: r0})
@@ -330,7 +352,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapKeyedWrite) != 0 {
 			r0, r1 := d.keyedWriteSite(pc)
-			s.heard(snapKeyedWrite, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapKeyedWrite, at, r1, []any{r0, r1})
+			}
 			if r1 {
 				a.KeyedWrite.reserve(s, snapKeyedWrite)
 				a.KeyedWrite.put(at, 0, true, jitSnapAnsKeyedWrite{r0: r0, r1: r1})
@@ -338,7 +362,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapCallShape) != 0 {
 			r0, r1, r2 := d.callShape(pc)
-			s.heard(snapCallShape, at, r2, r0, r1, r2)
+			if h := s.d.asked; h != nil {
+				h(s, snapCallShape, at, r2, []any{r0, r1, r2})
+			}
 			if r2 {
 				a.CallShape.reserve(s, snapCallShape)
 				a.CallShape.put(at, 0, true, jitSnapAnsCallShape{r0: r0, r1: r1, r2: r2})
@@ -346,7 +372,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapFrequency) != 0 {
 			r0, r1 := d.frequency(pc)
-			s.heard(snapFrequency, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapFrequency, at, r1, []any{r0, r1})
+			}
 			if r1 {
 				a.Frequency.reserve(s, snapFrequency)
 				a.Frequency.put(at, 0, true, jitSnapAnsFrequency{r0: r0, r1: r1})
@@ -354,7 +382,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapOperands) != 0 {
 			r0, r1, _ := d.operands(pc)
-			s.heard(snapOperands, at, r1, r0, r1)
+			if h := s.d.asked; h != nil {
+				h(s, snapOperands, at, r1, []any{r0, r1})
+			}
 			if r1 {
 				a.Operands.reserve(s, snapOperands)
 				a.Operands.put(at, 0, true, jitSnapAnsOperands{r0: r0, r1: r1})
@@ -362,7 +392,9 @@ func jitNativeDerive(s *jitSnapshot) {
 		}
 		if asks&(1<<snapInlineExit) != 0 {
 			r0 := d.inlineExit(pc)
-			s.heard(snapInlineExit, at, r0, r0)
+			if h := s.d.asked; h != nil {
+				h(s, snapInlineExit, at, r0, []any{r0})
+			}
 			if r0 {
 				a.InlineExit.reserve(s, snapInlineExit)
 				a.InlineExit.put(at, 0, true, jitSnapAnsInlineExit{r0: r0})
