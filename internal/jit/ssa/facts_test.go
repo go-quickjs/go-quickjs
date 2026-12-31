@@ -1,6 +1,9 @@
 package ssa
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // link makes an edge from a to b; one to a block no later than a is a back
 // edge, b a loop's header.
@@ -779,6 +782,11 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 		c.run(nil)
 		if load.Op != OpBoxF64 || load.Args[0] != first || load.Shadow != nil {
 			t.Fatalf("read is %v of %v with shadow %v, want the first number boxed", load.Op, load.Args, load.Shadow)
+		}
+		c.blocks[1].Control = load
+		removeDead(c.f)
+		if slices.Contains(c.blocks[1].Values, cell) || !slices.Contains(c.blocks[0].Values, first) {
+			t.Fatal("the earlier read alone should check the shape")
 		}
 	})
 

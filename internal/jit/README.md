@@ -3265,6 +3265,8 @@ value read before, or the one a store stored (`OpPropRead`, `OpLoadCell`
 of an `OpPropCell` or an `OpElemCell`, `OpElemRead`, `OpLength`), and a
 cell found again is the one found before. A tagged load where a number
 is known is the box of that number, with no cell to keep across stores.
+Where a prior guard checked the shape, a property's unused cell and the
+frame state of its guard die with the load.
 An unbox takes the number itself, as does a comparison with another
 number (`numberEqualities`). A store kills its cell's class,
 the cells of its shape at its index on every object, two names of one

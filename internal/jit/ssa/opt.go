@@ -2134,6 +2134,11 @@ func removeDead(f *Func) bool {
 			// not the number is used, as the interpreter's does: both
 			// take from the one cache, in the same order.
 			if keptLive[v.Op] && !live[v.ID] {
+				// A cell of a shape already checked is just an address.
+				// Forwarding its load may have left nothing to read it.
+				if v.Op == OpPropCell && v.Known && checksShape(v) {
+					continue
+				}
 				live[v.ID] = true
 				work = append(work, v)
 			}
