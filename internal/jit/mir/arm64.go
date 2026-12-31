@@ -5468,8 +5468,9 @@ func (c *a64Compiler) clearWords(base arm64.Reg, off, n int32) {
 // Its result is the displacement of the slot from A.
 func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 	if v.Holders() != nil || len(v.Cases()) != 0 {
-		c.holder(v, guard)
-		return 0
+		index, disp := c.holderSlot(v)
+		c.holder(v, index, guard)
+		return disp
 	}
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
@@ -12787,7 +12788,7 @@ func (c *a64Compiler) newTarget(v *ssa.Value) {
 // holder finds the property a read whose receiver's shape it knows names,
 // for whichever of the shapes it met the receiver's is, into A, as amd64's
 // does.
-func (c *a64Compiler) holder(v *ssa.Value, guard a64Guard) {
+func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 	var first ssa.HolderChain
 	if v.Holders() != nil {
 		first = *v.Holders()
@@ -12806,7 +12807,9 @@ func (c *a64Compiler) holder(v *ssa.Value, guard a64Guard) {
 		c.movImm(a64A, uint64(last.Object))
 		c.refToPtr(a64A, a64A)
 		c.heapObjPropsPtr(a64A, a64A)
-		c.a.AddImm(a64A, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
+		if index != 0 {
+			c.a.AddImm(a64A, a64A, int64(index*c.enc.ValueSize), true)
+		}
 		return
 	}
 	cases := v.Cases()
@@ -12839,7 +12842,7 @@ func (c *a64Compiler) holder(v *ssa.Value, guard a64Guard) {
 	c.refToPtr(a64D, p)
 	c.a.LoadU32(a64B, a64D, c.enc.HeaderAux32)
 	for i := 0; i <= len(cases); i++ {
-		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: int32(v.Index), Holders: first.Holders, More: first.More}
+		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More}
 		if i > 0 {
 			k = cases[i-1]
 		}

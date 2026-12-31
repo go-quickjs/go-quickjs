@@ -2178,7 +2178,7 @@ func (c *core) findLazy() error {
 				}
 			case ssa.OpPropCell:
 				tail := b.Values[i:]
-				if !ownPropertyLoad(tail, uses) {
+				if !pairedPropertyLoad(tail, uses) {
 					break
 				}
 				returning := false
@@ -2349,15 +2349,25 @@ func markStateUses(nd *ssa.SlotNode, height, base int, seen []bool, uses []int32
 	}
 }
 
-// ownPropertyLoad is a guarded own property followed by the load that
+// pairedPropertyLoad is a guarded property of one shape followed by the load that
 // takes its cell as operand and shadow. Nothing else takes the address.
-func ownPropertyLoad(values []*ssa.Value, uses []int32) bool {
+func pairedPropertyLoad(values []*ssa.Value, uses []int32) bool {
 	if len(values) < 2 {
 		return false
 	}
 	cell, load := values[0], values[1]
-	return cell.Const.Bits != 0 && !cell.Tries() && !cell.Megamorphic() && cell.Holders() == nil && len(cell.Cases()) == 0 &&
+	return cell.Const.Bits != 0 && !cell.Tries() && !cell.Megamorphic() && len(cell.Cases()) == 0 &&
 		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 1
+}
+
+// holderSlot splits the first case's index between the address holder
+// makes and the displacement a load can take itself. Only a single
+// case with no fallback has one displacement on every path.
+func (c *core) holderSlot(v *ssa.Value) (index, disp int32) {
+	if len(v.Cases()) == 0 && !v.Megamorphic() && (c.pairedCell(v) || v.Op == ssa.OpPropRead) {
+		return 0, int32(v.Index) * c.enc.ValueSize
+	}
+	return int32(v.Index), 0
 }
 
 // pairedCell reports whether a property's guard leaves its cell to the load

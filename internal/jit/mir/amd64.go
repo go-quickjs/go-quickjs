@@ -14093,8 +14093,9 @@ func (c *compiler) protoChain(chain []ssa.Holder, guard guardTo, null bool) {
 // Its result is the displacement of the slot from scratchA.
 func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 	if v.Holders() != nil || len(v.Cases()) != 0 {
-		c.holder(v, guard)
-		return 0
+		index, disp := c.holderSlot(v)
+		c.holder(v, index, guard)
+		return disp
 	}
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
@@ -14720,7 +14721,7 @@ func (c *compiler) newTarget(v *ssa.Value) {
 // objects of several shapes, as V8's polymorphic inline caches do, for
 // whichever of them the receiver's is (ssa.PropertyCase). Any other shape
 // fails.
-func (c *compiler) holder(v *ssa.Value, guard guardTo) {
+func (c *compiler) holder(v *ssa.Value, index int32, guard guardTo) {
 	var first ssa.HolderChain
 	if v.Holders() != nil {
 		first = *v.Holders()
@@ -14729,7 +14730,7 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 		// The receiver and each holder known to be of the shapes the read
 		// names (ssa.Value's Known), which it compares none of: the last
 		// holder's table.
-		c.knownHolder(v, &first)
+		c.knownHolder(index, &first)
 		return
 	}
 	rest := v.Cases()
@@ -14757,7 +14758,7 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 	c.addrInto(v.Args[0], scratchC)
 	c.a.LoadU32(scratchA, scratchC, c.enc.HeaderAux32)
 	for i := range ncases {
-		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: int32(v.Index), Holders: first.Holders, More: first.More}
+		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More}
 		if i > 0 {
 			k = rest[i-1]
 		}
@@ -14839,7 +14840,7 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) {
 // knownHolder is holder's for a read whose receiver and holders are known
 // to be of the shapes it names: the address of the property's value in
 // the last holder's table, into scratchA.
-func (c *compiler) knownHolder(v *ssa.Value, h *ssa.HolderChain) {
+func (c *compiler) knownHolder(index int32, h *ssa.HolderChain) {
 	var last ssa.Holder
 	for i := 0; ; i++ {
 		x, ok := h.At(i)
@@ -14850,8 +14851,8 @@ func (c *compiler) knownHolder(v *ssa.Value, h *ssa.HolderChain) {
 	}
 	c.objectConst(scratchA, uint64(last.Object))
 	c.heapObjPropsPtr(scratchA, scratchA)
-	if v.Index != 0 {
-		c.a.OpImm(amd64.Add, scratchA, int32(v.Index)*c.enc.ValueSize, true)
+	if index != 0 {
+		c.a.OpImm(amd64.Add, scratchA, index*c.enc.ValueSize, true)
 	}
 }
 

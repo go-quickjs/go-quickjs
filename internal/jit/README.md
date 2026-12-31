@@ -3304,8 +3304,8 @@ shape after it, as before, and the values of its other properties it
 knew of the shape it adds from, which the addition leaves where they
 were, and the value it stored at the new place (`propWriteAdded`): a
 constructor's `this.a = a; this.b = this.a + 1` reads nothing back. A
-load of a place whose number the walk knows records it (`numLoads`), so
-that the value's unboxing (`OpUnboxF64`, `OpNumberF64`) is that number.
+tagged load of a place whose number the walk knows becomes the box of
+that number. Unboxing it gives the original number directly.
 A megamorphic or scanning read with no branch for Go (`readsMega`, not
 `Try`) is, where one of the same object and key dominates it and no write
 of a property, no change of a shape and no call is between, the value
@@ -8468,7 +8468,11 @@ on the goroutine, or by a snapshot's gather), every holder on it having
 the layout the site is compiled for once it was taken, the first holder
 carries it (`ssa.Holder`'s `Cell`, `jitChainCells`); mir compares none of
 the chain's layouts (`chainDep`) and records the cell (`Code.Cells`), and
-the install lists the code on it, or refuses it where it is invalid. The
+the install lists the code on it, or refuses it where it is invalid.
+For a single case the load can take the slot displacement itself, as for
+an own property. A cell used by the next load alone needs no register.
+The dependency covers the layout. A write can replace a method without
+changing it, so the code still reads the slot and checks the target. The
 cell is invalidated before any object on its chain changes its layout or
 its prototype (`protoChanged`: `shapeAdded`, `layoutChanged` -- a delete,
 an attribute or an accessor defined, an insertion -- `objSetProto`,

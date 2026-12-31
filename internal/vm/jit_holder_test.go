@@ -70,3 +70,45 @@ func TestJITHolderKept(t *testing.T) {
 		t.Error("no call of Go")
 	}
 }
+
+// A chain's validity cell guards the slot, whose contents can change
+// without breaking the cell. Both an inherited method and a value read
+// for a return must see a replacement at the same nonzero offset.
+func TestJITHolderLoad(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		name := "idle"
+		if marking {
+			name = "marking"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, `
+				class Parent { first() { return -1 } method() { return 2 } }
+				class Child extends Parent {}
+				Parent.prototype.value = "old"
+				const obj = new Child()
+				function read(o) { return o.value }
+				function call(o) { return o.method() }
+				function run(n) {
+					let s = 0
+					for (let i = 0; i < n; i++) s += call(obj)
+					return read(obj) + s
+				}`)
+			both.agree(t, "run(2000)", "run(2000)")
+			both.script(t, `
+				Parent.prototype.method = function () { return 7 }
+				Parent.prototype.value = "new"`)
+			both.agree(t, "run(2000)", "run(2000)")
+			both.script(t, `Object.defineProperty(Parent.prototype, "value", {get() { return "getter" }})`)
+			both.agree(t, "run(2000)")
+			jitNativeForTest(t, both.jit, "run")
+		})
+	}
+}
