@@ -6818,7 +6818,9 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 	const calleeCtx, locals, tmp, top, high2 = arm64.Reg(3), arm64.Reg(5), arm64.Reg(6), arm64.Reg(7), arm64.Reg(8)
 	if cs.win {
 		c.verifyNoNewTarget(top)
-		c.callFrame(locals, tmp)
+		if !windowReady(t) {
+			c.callFrame(locals, tmp)
+		}
 		if t.Forward {
 			c.windowForward(t, locals, calleeCtx)
 		} else {
@@ -7174,12 +7176,27 @@ func (c *a64Compiler) callFrame(locals, tmp arm64.Reg) {
 	c.a.AddLsl(locals, tmp, locals, c.valueShift())
 }
 
+// savePair reports two consecutive single-word register saves in reach
+// of STP and LDP. The two slots keep their own safepoint descriptions.
+func (c *a64Compiler) savePair(s []saved) bool {
+	return len(s) >= 2 && s[0].frame == 0 && !s[0].wide && !s[0].float &&
+		s[1].frame == 0 && !s[1].wide && !s[1].float && s[0].reg != s[1].reg &&
+		s[1].slot == s[0].slot+1 && c.enc.ValueSize == 8 && uint32(c.spillDisp(s[0].slot)) <= 504
+}
+
 // restoreSaves is amd64's.
 func (c *a64Compiler) restoreSaves(v *ssa.Value) { c.restoreSavesOf(v, true) }
 
 // restoreSavesOf is amd64's.
 func (c *a64Compiler) restoreSavesOf(v *ssa.Value, refused bool) {
-	for _, sv := range c.savesOf(v) {
+	for saves := c.savesOf(v); len(saves) != 0; saves = saves[1:] {
+		sv := saves[0]
+		if c.savePair(saves) && (refused || !sv.cold && !saves[1].cold) {
+			c.loadsSlots(sv.slot, 2)
+			c.a.LoadPair(arm64.Reg(sv.reg), arm64.Reg(saves[1].reg), a64Stack, c.spillDisp(sv.slot))
+			saves = saves[1:]
+			continue
+		}
 		if sv.cold && !refused {
 			continue
 		}
@@ -16250,7 +16267,14 @@ func (c *a64Compiler) frameRecord(w, ret, call, win arm64.Reg) {
 // storeSaves is amd64's: what native call v saves of its registers, stored to
 // its slots.
 func (c *a64Compiler) storeSaves(v *ssa.Value) {
-	for _, sv := range c.savesOf(v) {
+	for saves := c.savesOf(v); len(saves) != 0; saves = saves[1:] {
+		sv := saves[0]
+		if c.savePair(saves) {
+			c.a.StorePair(a64Stack, c.spillDisp(sv.slot), arm64.Reg(sv.reg), arm64.Reg(saves[1].reg))
+			c.storedSlots(sv.slot, 2)
+			saves = saves[1:]
+			continue
+		}
 		switch {
 		case sv.frame != 0:
 		case sv.float:

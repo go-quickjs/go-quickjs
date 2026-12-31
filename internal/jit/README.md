@@ -7420,7 +7420,10 @@ which the plain call's written over it had lost. The levels and frames of a
 call of Go are on stacks of the JIT's state (`regNestLevels`,
 `regLazyLevels`), each call's past those of the calls under way below it.
 Both backends make such a call natively, the same way (`mir`'s `call`,
-`windowSetup`).
+`windowSetup`). A method whose operands already fill the window needs no
+second computation of its address (`windowReady`). On arm64 adjacent saves
+of general registers in reach of STP and LDP share an instruction, each
+slot still described separately at the safepoint.
 
 A callee that leaves native code on more than one in `jitUnwindShare` of
 its native callers' calls is compiled again while it learns, up to

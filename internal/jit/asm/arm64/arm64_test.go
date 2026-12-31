@@ -436,3 +436,13 @@ func TestRefusesShift(t *testing.T) {
 		}()
 	}
 }
+
+func TestLoadPair(t *testing.T) {
+	t.Parallel()
+	var a Asm
+	a.LoadPair(1, 2, 3, -512)
+	a.LoadPair(4, 5, 6, 504)
+	if len(a.buf) != 2 || a.buf[0] != 0xa9600861 || a.buf[1] != 0xa95f94c4 {
+		t.Fatalf("LDP at the two offset limits: %#x", a.buf)
+	}
+}

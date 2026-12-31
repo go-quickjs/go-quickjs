@@ -4491,7 +4491,9 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 	const calleeCtx, locals, tmp, top, high2 = amd64.R8, amd64.R10, amd64.RBX, amd64.R12, amd64.R13
 	if cs.win {
 		c.verifyNoNewTarget(tmp)
-		c.callFrame(locals, cs.frameInX)
+		if !windowReady(t) {
+			c.callFrame(locals, cs.frameInX)
+		}
 		if t.Forward {
 			c.windowForward(t, locals, calleeCtx)
 		} else {
@@ -11921,6 +11923,14 @@ func (c *compiler) windowLeftRaise(n int32) {
 	c.a.Jcc(amd64.CondBE, kept)
 	c.a.Store(scratchB, 0, scratchA)
 	c.a.Bind(kept)
+}
+
+// windowReady reports whether the operands already fill the callee's
+// window. A method has its receiver, and with every parameter supplied
+// and no arguments to copy, setup needs no address of the window.
+func windowReady(t *ssa.CallSite) bool {
+	return t.Method && !t.ArrowThis && !t.Forward && !t.FrameArgs && t.Pool == 0 && !t.Super &&
+		2+windowArgc(t) >= min(t.Params, t.LocalCount)
 }
 
 // windowArgc is how many arguments register code's native call of t
