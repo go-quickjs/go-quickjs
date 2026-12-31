@@ -768,6 +768,35 @@ func TestKnownFactsLoadElimination(t *testing.T) {
 		c.run(map[*Value]*Value{c.use(0, rx): x, c.use(0, ry): y})
 	})
 
+	t.Run("a tagged read of a known number needs no cell", func(t *testing.T) {
+		t.Parallel()
+		c := newLoadsCase(t, 2, [2]int{0, 1})
+		o := c.obj(0)
+		first := c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		cell := c.prop(1, OpPropCell, Source, o, shape1, 0)
+		load := c.f.newValue(c.blocks[1], OpLoadCell, Tagged, cell)
+		load.Shadow = cell
+		c.run(nil)
+		if load.Op != OpBoxF64 || load.Args[0] != first || load.Shadow != nil {
+			t.Fatalf("read is %v of %v with shadow %v, want the first number boxed", load.Op, load.Args, load.Shadow)
+		}
+	})
+
+	t.Run("an alias can replace the number", func(t *testing.T) {
+		t.Parallel()
+		c := newLoadsCase(t, 1)
+		o := c.obj(0)
+		c.prop(0, OpPropRead, Float64, o, shape1, 0)
+		c.prop(0, OpPropWrite, None, c.obj(0), shape1, 0, c.f.newValue(c.blocks[0], OpConst, Tagged))
+		cell := c.prop(0, OpPropCell, Source, o, shape1, 0)
+		load := c.f.newValue(c.blocks[0], OpLoadCell, Tagged, cell)
+		load.Shadow = cell
+		c.run(nil)
+		if load.Op != OpLoadCell || load.Shadow != cell {
+			t.Fatal("a tagged read past a possible write used the old number")
+		}
+	})
+
 	t.Run("cross-rep OpPropRead forwards to OpUnboxF64 of OpLoadCell", func(t *testing.T) {
 		t.Parallel()
 		c := newLoadsCase(t, 1)

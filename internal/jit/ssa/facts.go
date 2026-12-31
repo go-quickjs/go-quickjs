@@ -409,16 +409,13 @@ type factScratch struct {
 	// loaded slots are the values it was entered with, or nil.
 	start *Block
 	// placeOf is, by the ID of a cell (OpPropCell, OpElemCell), one past
-	// its place; numLoads records the sparse OpLoadCell values whose place
-	// held a known Float64 at the load (for OpUnboxF64/OpNumberF64);
-	// subst, by value ID, the value found again that replaces
+	// its place. subst, by value ID, is the value found again that replaces
 	// it. hasSubst says the walk has replaced a value so far: until it
 	// has, nothing can name a replacement, and block and value look for
 	// none. hasKill is, by block ID, whether the block has an operation
 	// that kills what the code knows (killing), whose kills knownFacts
 	// gathers of those blocks alone; set for every block at its start.
 	placeOf  []int32
-	numLoads []numLoad
 	subst    []*Value
 	hasSubst bool
 	hasKill  []bool
@@ -1121,21 +1118,6 @@ func writesElements(v *Value) bool {
 	return false
 }
 
-// numLoad pairs an OpLoadCell value ID with the Float64 known at its place.
-type numLoad struct {
-	id int
-	v  *Value
-}
-
-func (k *factScratch) findNumLoad(id int) *Value {
-	for i := len(k.numLoads) - 1; i >= 0; i-- {
-		if k.numLoads[i].id == id {
-			return k.numLoads[i].v
-		}
-	}
-	return nil
-}
-
 // addedPrefix is a slot's known values captured before a single-transition
 // property-adding write (From -> Next) so they can be forwarded to Next.
 type addedPrefix struct {
@@ -1250,7 +1232,7 @@ func (k *factScratch) bytes() int {
 		capBytes(k.numbers) + capBytes(k.info) + capBytes(k.own) + capBytes(k.region) + capBytes(k.ownAt) + capBytes(k.regionAt) +
 		capBytes(k.visit) + capBytes(k.meets) + capBytes(k.entered) + capBytes(k.groupHead) + capBytes(k.groups) + capBytes(k.entries) +
 		capBytes(k.seen) + capBytes(k.seenAt) + capBytes(k.cands) + capBytes(k.walk) + capBytes(k.hasKill) + capBytes(k.polyOps) +
-		capBytes(k.numLoads) + k.loops.bytes() + k.classes.bytes() + k.places.bytes() + capBytes(k.numbered)
+		k.loops.bytes() + k.classes.bytes() + k.places.bytes() + capBytes(k.numbered)
 }
 
 // knownFacts marks the property operations whose object's shape is known
@@ -1371,7 +1353,6 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// its rounds are done with.
 	k.placeOf = idTable(sc.last, f.nextID)
 	sc.last = k.placeOf
-	k.numLoads = k.numLoads[:0]
 	k.subst = idTable(sc.subst, f.nextID)
 	sc.subst = k.subst
 	k.hasSubst = false
@@ -1434,8 +1415,6 @@ func knownFacts(f *Func, dom *domTree) bool {
 	// What points into the compile goes, as the workspace outlives it.
 	k.slotSeen, k.f = nil, nil
 	clear(k.subst)
-	clear(k.numLoads)
-	k.numLoads = k.numLoads[:0]
 	clear(k.vals)
 	clear(k.cells)
 	clear(k.tagged)
@@ -1816,13 +1795,6 @@ func (k *factScratch) value(v *Value) {
 			k.counts.Kinds++
 			return
 		}
-		if len(k.numLoads) != 0 {
-			if num := k.findNumLoad(v.Args[0].ID); num != nil {
-				k.subst[v.ID] = k.find(num)
-				k.counts.Loads++
-				return
-			}
-		}
 	}
 	if numbered(v.Op) {
 		k.number(v)
@@ -1846,7 +1818,12 @@ func (k *factScratch) value(v *Value) {
 				return
 			}
 			if x := k.numbers[p]; k.holds(p, x) {
-				k.numLoads = append(k.numLoads, numLoad{id: v.ID, v: x.v})
+				// The load is a number even where its use expects a tagged
+				// value. Give it the box of the number we already have.
+				// It needs no cell as a shadow, and numberEqualities can
+				// compare it without the box.
+				v.Op, v.Args[0], v.Shadow = OpBoxF64, x.v, nil
+				k.counts.Loads++
 			}
 			k.setIn(factTagged, p, k.at(v))
 		}

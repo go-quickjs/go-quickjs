@@ -3260,7 +3260,10 @@ operand -- the cell found there and the value there: a read of a place
 whose object's shape is known, nothing since that may write it, is the
 value read before, or the one a store stored (`OpPropRead`, `OpLoadCell`
 of an `OpPropCell` or an `OpElemCell`, `OpElemRead`, `OpLength`), and a
-cell found again is the one found before. A store kills its cell's class,
+cell found again is the one found before. A tagged load where a number
+is known is the box of that number, with no cell to keep across stores.
+An unbox takes the number itself, as does a comparison with another
+number (`numberEqualities`). A store kills its cell's class,
 the cells of its shape at its index on every object, two names of one
 object having one shape; a store by a key (megamorphic, scanning) or to a
 global binding kills every property's cell and every length. An element
