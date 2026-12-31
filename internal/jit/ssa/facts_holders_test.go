@@ -89,6 +89,31 @@ func TestFactsHolders(t *testing.T) {
 			t.Errorf("a holder read whose holder no read checked checks nothing")
 		}
 	})
+	t.Run("a protected table", func(t *testing.T) {
+		for _, tc := range []struct{ dep, table, call bool }{
+			{true, true, false}, {true, false, false}, {false, true, false}, {true, true, true},
+		} {
+			c := newLoadsCase(t, 1)
+			o := c.obj(0)
+			c.prop(0, OpPropRead, Float64, o, shape1, 0)
+			if tc.call {
+				c.call(0, GoCall)
+			}
+			cell, _ := read(c, 0, o)
+			if tc.dep {
+				cell.IC.Holders.Holders[0].Cell = 0x9000
+			}
+			if tc.table {
+				cell.IC.Holders.Table = 0xa000
+			}
+			want := tc.dep && tc.table && !tc.call
+			c.want[cell] = want
+			c.run(nil)
+			if cell.Known != want {
+				t.Errorf("%+v: Known = %v, want %v", tc, cell.Known, want)
+			}
+		}
+	})
 	t.Run("across a merge", func(t *testing.T) {
 		// 0 -> 1, 2 -> 3: a call in one arm.
 		c := newLoadsCase(t, 4, [2]int{0, 1}, [2]int{0, 2}, [2]int{1, 3}, [2]int{2, 3})

@@ -3332,7 +3332,10 @@ its address as it knows an object's by its value, and its cell, a place
 of the holder's address and the cell's class: a read whose object and
 holders are all known checks nothing (`Known`, the last holder's table
 read at its index), or is the cell found before, and its value the one
-read there before. A holder's shape is killed as any shape is -- a
+read there before. With the receiver shape alone known, a read can
+still omit the check where it takes a dependency on the chain and
+uses the protected table. This gives no earlier value to reuse.
+A holder's shape is killed as any shape is -- a
 transition from it, a megamorphic write, a call -- and its cell's value
 by a write of the cell's class: a write to the prototype's property,
 through any value of the prototype's shape, the shape being the

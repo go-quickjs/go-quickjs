@@ -2342,7 +2342,8 @@ func (k *factScratch) holderPlace(x Holder) int32 {
 func (k *factScratch) holderRead(v *Value) {
 	obj, shape := root(v.Args[0]).ID, v.Const.Bits
 	h := v.Holders()
-	known := k.shapeOf(obj) == shape
+	receiverKnown := k.shapeOf(obj) == shape
+	known := receiverKnown
 	var last Holder
 	for i := 0; ; i++ {
 		x, ok := h.At(i)
@@ -2362,7 +2363,7 @@ func (k *factScratch) holderRead(v *Value) {
 		// Checked here: the object, each holder, and the place as found
 		// now.
 		k.counts.HolderChecks++
-		if k.shapeOf(obj) != shape {
+		if !receiverKnown {
 			k.set(obj, k.found(shape))
 		}
 		for i := 0; ; i++ {
@@ -2377,6 +2378,10 @@ func (k *factScratch) holderRead(v *Value) {
 		k.setIn(factTagged, p, placeFact{})
 		k.setIn(factNumbers, p, placeFact{})
 	}
+	// A protected table needs only the receiver's check. Leave the
+	// lookup above intact: only a read we emit takes the dependency,
+	// so it cannot justify reusing an earlier value here.
+	checked := known || receiverKnown && h.Table != 0 && h.Holders[0].Cell != 0
 	switch v.Op {
 	case OpPropCell:
 		if x := k.cells[p]; known && x.v != nil && k.shapeHeld(x) {
@@ -2384,7 +2389,7 @@ func (k *factScratch) holderRead(v *Value) {
 			k.counts.Cells++
 			return
 		}
-		v.Known = known
+		v.Known = checked
 		o := k.found(uint64(last.Shape))
 		k.setCell(p, fact{v: v, shape: uint64(last.Shape), cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
 		k.placeOf[v.ID] = p + 1
@@ -2401,7 +2406,7 @@ func (k *factScratch) holderRead(v *Value) {
 				return
 			}
 		}
-		v.Known = known
+		v.Known = checked
 		k.setIn(factNumbers, p, k.at(v))
 	}
 }
