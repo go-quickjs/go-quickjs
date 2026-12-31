@@ -5027,6 +5027,11 @@ the loops whose jumps had come onto the boundaries 5 to 19% faster
 slower (`forward_array`, `regexp_match_g`); the V8 suite, Octane and Are
 We Fast Yet were level with the padding off (+0.2, +0.8 and +0.1%).
 
+A write to one known shape uses the slot's displacement for the store
+and its index for the engine heap's barrier (`fixedPropertyWrite`).
+Extra operands keep cells live across the write. They do not change the
+slot.
+
 For a read of a receiver's own property at a monomorphic site, the shape
 guard leaves the object, or its property table, in a scratch register, and
 the load that follows reads the value's word at the slot's displacement
@@ -9792,6 +9797,13 @@ one, asks what Go's own stores ask (`internal/heap/barrier.go`):
   (`heapElemBarrier`, `heapPropBarrier`); a smaller one is remembered whole;
 - of many slots written at once -- an array literal's, a rest's, a copy's --
   the same, once for them all (`heapElemRangeBarrier`).
+
+For a fixed slot inside the object the code tests the owner's
+`FlagLogged` first. Only an unlogged owner takes the out-of-line
+test of the stored word's tag. Both that test and the routine that
+remembers the owner return straight to the instruction after the
+barrier. A separate property store may be carded and needs its own
+check even when the owner is logged.
 
 The slow paths are two routines each code shares, which save the registers
 the code allocates and call the VM's Go through the context

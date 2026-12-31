@@ -311,6 +311,7 @@ const (
 	amd64ColdElemWriteArray
 	amd64ColdElemWriteTyped
 	amd64ColdElemStoreTyped
+	amd64ColdInlineBarrier
 	amd64ColdElemStoreBarrier
 	amd64ColdElemStoreSlow
 	amd64ColdStoreCellEnd
@@ -1901,6 +1902,18 @@ func (c *compiler) runCold(i int) {
 		c.a.Jcc(amd64.CondAE, it.l2)
 		c.a.MovQToX(xScratch2, tw)
 		c.typedWrite(it.v, it.l1, it.l2, again, true, false)
+	case amd64ColdInlineBarrier:
+		// The owner in scratchA was not logged. Only a reference
+		// stored in it needs the collector told of the owner.
+		c.a.Bind(it.l0)
+		c.a.MovRR(scratchB, it.r)
+		// Sign-extend the prefix so the comparison with 0xfff9
+		// takes a small immediate on both machines.
+		c.a.ShiftImm(amd64.Sar, scratchB, 48, true)
+		c.a.OpImm(amd64.Cmp, scratchB, int32(int16(c.enc.HeapRefPrefix)), false)
+		c.a.Jcc(amd64.CondNE, it.l1)
+		c.ptrToRef(scratchC, scratchA)
+		c.heapRememberObjTo(it.l1)
 	case amd64ColdElemStoreBarrier:
 		// The store of a reference whose elements' store the collector may
 		// have to be told of, the element's address in scratchA.
@@ -14140,7 +14153,7 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 				}
 			}
 		}
-		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v)
+		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite) || c.pairedCell(v)
 		if c.insideDep(uintptr(v.Const.Bits)) {
 			// In the object, past ObjectHeader (ObjectRoom), whose shape says so.
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize

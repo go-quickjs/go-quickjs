@@ -140,3 +140,49 @@ func TestJITCallFeedIsTold(t *testing.T) {
 		t.Errorf("not told of: %q", l)
 	}
 }
+
+// The old value of head stays live across the write. Its keep cell is
+// another operand of the store, whose barrier must still tell of the new
+// reference at head's slot, in the object or in its property table.
+func TestJITStoreOverKeptProperty(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{1, 40, 700} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("slot%d/marking=%v", size, marking), func(t *testing.T) {
+				t.Parallel()
+				r := jitRuntimeForTest(t, Config{JIT: true, test: &testConfig{
+					heapChecks: &heap.Checks{Remembered: 1}, jit: jitTestConfig{noBaseline: true},
+				}})
+				if marking {
+					jitMarkingForTest(t)
+				}
+				jitCallForTest(t, r, fmt.Sprintf(`
+					var o = {};
+					for (let i = 0; i < %d; i++) o["p" + i] = i;
+					o.head = {number: 0};
+					function step(v, n) {
+						let sum = 0;
+						for (let i = 0; i < n; i++) {
+							let old = o.head;
+							o.head = v;
+							sum += old.number;
+						}
+						return sum;
+					}
+					step({number: 1}, 2000)`, size), 1999)
+				jitCallForTest(t, r, "step({number: 2}, 2000)", 3999)
+				entries := jitNativeForTest(t, r, "step").ssaStats.entries
+				r.heap.CollectMinor()
+				jitCallForTest(t, r, "step({number: 3}, 2)", 5)
+				if jitNativeForTest(t, r, "step").ssaStats.entries == entries {
+					t.Fatal("the store after collection did not run in native code")
+				}
+				if lost := r.heap.Unremembered(); len(lost) != 0 {
+					t.Fatalf("unremembered store: %q", lost)
+				}
+				r.heap.CollectMinor()
+				jitCallForTest(t, r, "o.head.number", 3)
+			})
+		}
+	}
+}

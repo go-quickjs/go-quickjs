@@ -2366,6 +2366,13 @@ func pairedPropertyLoad(values []*ssa.Value, uses []int32) bool {
 		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 1
 }
 
+// fixedPropertyWrite reports whether the store and its barrier know the
+// slot. Operands after the receiver and value are live cells a store
+// may overwrite. They say nothing about the receiver's shape.
+func fixedPropertyWrite(v *ssa.Value) bool {
+	return v.Const.Bits != 0 && v.Holders() == nil && len(v.Cases()) == 0 && !v.Megamorphic()
+}
+
 // holderSlot splits the first case's index between the address holder
 // makes and the displacement a load can take itself. Only a single
 // case with no fallback has one displacement on every path.
