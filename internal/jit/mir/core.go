@@ -4215,8 +4215,9 @@ func (c *core) allocate() error {
 	}
 	// By start, then value ID: a counting sort over the positions, the
 	// intervals counted as they were made, taken in ID order.
-	for p := 1; p <= count; p++ {
-		first[p] += first[p-1]
+	for p, sum := 1, 0; p < len(first); p++ {
+		sum += first[p]
+		first[p] = sum
 	}
 	all := c.intervalRefs(nv)[:n]
 	for i := range iv {
