@@ -339,6 +339,7 @@ const (
 	amd64ColdPropNone
 	amd64ColdPropPrim
 	amd64ColdBranchEdge
+	amd64ColdNullish
 	amd64ColdMegaProbe
 	amd64ColdLinkTo
 	amd64ColdWindowLeft
@@ -2526,6 +2527,13 @@ func (c *compiler) runCold(i int) {
 		c.a.Op(amd64.Test, scratchA, scratchA, true)
 		c.a.Jcc(amd64.CondE, it.l2)
 		c.a.Jmp(it.l1)
+	case amd64ColdNullish:
+		c.a.Bind(it.l0)
+		c.cmpWord(it.r, c.enc.Null)
+		c.a.Jcc(amd64.CondE, it.l1)
+		c.cmpWord(it.r, c.enc.Undefined)
+		c.a.Jcc(amd64.CondE, it.l1)
+		c.a.Jmp(it.l2)
 	case amd64ColdBranchEdge:
 		c.a.Bind(it.l0)
 		// Only what the edge appends is its (setBudget).
@@ -18331,12 +18339,21 @@ func (c *compiler) looseNullish(v *ssa.Value, to *target) {
 	a := v.Args[0]
 	t := c.tests(to, false)
 	w := c.gpr(a, scratchB)
-	for _, word := range []uint64{c.enc.Null, c.enc.Undefined} {
-		c.cmpWord(w, word)
-		c.a.Jcc(amd64.CondE, t.yes)
+	if to != nil && loopNullish(v) {
+		// The object path still tests [[IsHTMLDDA]]. Only primitives
+		// need the comparisons with null and undefined.
+		primitive := c.a.NewLabel()
+		c.heapCmpTag(w, scratchA, c.enc.TagObject)
+		c.a.Jcc(amd64.CondNE, primitive)
+		c.addCold(amd64Cold{kind: amd64ColdNullish, r: w, l0: primitive, l1: t.yes, l2: t.no})
+	} else {
+		for _, word := range []uint64{c.enc.Null, c.enc.Undefined} {
+			c.cmpWord(w, word)
+			c.a.Jcc(amd64.CondE, t.yes)
+		}
+		c.heapCmpTag(w, scratchA, c.enc.TagObject)
+		c.a.Jcc(amd64.CondNE, t.no)
 	}
-	c.heapCmpTag(w, scratchA, c.enc.TagObject)
-	c.a.Jcc(amd64.CondNE, t.no)
 	c.valueToPtr(scratchC, w)
 	c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
 	c.jumpIf(t, amd64.CondNE)

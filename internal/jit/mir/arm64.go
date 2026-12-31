@@ -251,6 +251,7 @@ const (
 	a64ColdPropNone
 	a64ColdPropPrim
 	a64ColdBranchEdge
+	a64ColdNullish
 	a64ColdMegaProbe
 	a64ColdStoreByFlag
 	a64ColdLinkTo
@@ -2469,6 +2470,15 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Bind(back)
 		c.a.Cbz(a64A, it.l2, true)
 		c.a.B(it.l1)
+	case a64ColdNullish:
+		c.a.Bind(it.l0)
+		c.movImm(a64A, c.enc.Null)
+		c.a.Cmp(it.r, a64A, true)
+		c.a.BCond(arm64.EQ, it.l1)
+		c.movImm(a64A, c.enc.Undefined)
+		c.a.Cmp(it.r, a64A, true)
+		c.a.BCond(arm64.EQ, it.l1)
+		c.a.B(it.l2)
 	case a64ColdBranchEdge:
 		c.a.Bind(it.l0)
 		c.budgetCold = len(c.cold)
@@ -3833,13 +3843,22 @@ func (c *a64Compiler) looseNullish(v *ssa.Value, to *a64Target) {
 	a := v.Args[0]
 	t := c.tests(to, false)
 	w := c.gpr(a, a64B)
-	for _, word := range []uint64{c.enc.Null, c.enc.Undefined} {
-		c.movImm(a64A, word)
-		c.a.Cmp(w, a64A, true)
-		c.a.BCond(arm64.EQ, t.yes)
+	if to != nil && loopNullish(v) {
+		// The object path still tests [[IsHTMLDDA]]. Only primitives
+		// need the comparisons with null and undefined.
+		primitive := c.a.NewLabel()
+		c.heapCmpTag(w, a64A, c.enc.TagObject)
+		c.a.BCond(arm64.NE, primitive)
+		c.addCold(a64Cold{kind: a64ColdNullish, r: w, l0: primitive, l1: t.yes, l2: t.no})
+	} else {
+		for _, word := range []uint64{c.enc.Null, c.enc.Undefined} {
+			c.movImm(a64A, word)
+			c.a.Cmp(w, a64A, true)
+			c.a.BCond(arm64.EQ, t.yes)
+		}
+		c.heapCmpTag(w, a64A, c.enc.TagObject)
+		c.a.BCond(arm64.NE, t.no)
 	}
-	c.heapCmpTag(w, a64A, c.enc.TagObject)
-	c.a.BCond(arm64.NE, t.no)
 	c.refToPtr(a64C, w)
 	c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
 	c.a.TstImm(a64A, uint64(c.enc.FlagHTMLDDA), false)

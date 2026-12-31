@@ -1539,3 +1539,32 @@ func TestJITInlinePropertyPrefix(t *testing.T) {
 	r.heap.CollectMinor()
 	run("holder.value.n")
 }
+
+// A loose null test at the back edge sees an object, an object that
+// compares equal to null and primitives on either side of the test.
+func TestJITLoopNullish(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r, run := jitTierRuntimeWithForTest(t, 8, `
+		const node = {}, more = [node, node, null]
+		function walk(a) {
+			let i = 0
+			do { i++ } while (a[i] != null)
+			return i
+		}`, func(rt *Runtime) {
+		dda := rt.NewObject()
+		rt.MarkHTMLDDA(dda)
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("dda"), Obj(dda), propDefault)
+	})
+	r.SetJITBackground(false)
+	for range 24 {
+		run("walk(more)")
+	}
+	if e := jitRegOfForTest(r, jitGlobalClosure(r, "walk")); e == nil || e.code == nil || e.frameOnly {
+		t.Fatal("walk has no native code for entry")
+	}
+	run(`[walk([0, node, dda, null]), walk([0, undefined, null]),
+		walk([0, false, 0, "", null]), walk(more)].join()`)
+}

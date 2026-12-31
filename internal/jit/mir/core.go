@@ -2507,6 +2507,15 @@ func frameKept(op ssa.Op) bool {
 	return false
 }
 
+// loopNullish reports a test of a loaded or merged word whose non-null
+// arm leads into a loop. A traversal normally follows an object on
+// every iteration but the last. Test its tag before the two constants.
+func loopNullish(v *ssa.Value) bool {
+	b := v.Block
+	return b.Kind == ssa.BlockIf && b.Control == v && b.Succs[1].LoopHeader &&
+		(v.Args[0].Op == ssa.OpLoadCell || v.Args[0].Op == ssa.OpPhi)
+}
+
 // fusable reports whether a boolean operation can be computed by a branch
 // as its test, as a compare and a conditional jump (each backend's test),
 // and whether it is pure: it reads nothing but its operands, in their

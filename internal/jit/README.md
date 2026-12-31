@@ -4562,6 +4562,11 @@ reads the slot at a join and both incoming blocks end by writing
 that slot on the same receiver and shape, a second phi supplies the
 test directly from the two stored words. Both stores remain.
 
+A loose null test of a load or phi that continues a loop on the
+non-null arm checks the object tag first. Objects still test the
+`[[IsHTMLDDA]]` flag. The comparisons with null and undefined
+are on the primitive path, out of line on both architectures.
+
 A loop can carry a captured number in a double phi. Its first numeric
 read must be on the straight-line path from its header, and both
 incoming edges must have stored a boxed double into the same binding.
