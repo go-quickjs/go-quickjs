@@ -2053,6 +2053,9 @@ const methodWord byte = 1 << 4
 // otherSlot marks an entry load that cannot use its own slot as its spill.
 const otherSlot byte = 1 << 5
 
+// directReceiver leaves the address in scratch A for the next property guard.
+const directReceiver byte = 1 << 6
+
 // findLazy marks values that need no location of their own.
 //
 // Count ordinary uses exactly. Each test below asks whether a particular
@@ -2213,6 +2216,11 @@ func (c *core) findLazy() error {
 					if is := b.Values[i+1]; is.Op == ssa.OpSameObject && is.Index == 0 && is.Args[0] == v && is.State == v.State && is.Aux == v.Aux {
 						c.lazy[v.ID] = true
 						flags[v.ID] |= wordKnown
+					} else if (is.Op == ssa.OpPropRead || is.Op == ssa.OpPropCell) &&
+						is.Args[0] == v && is.Const.Bits != 0 && !is.Tries() && !is.Megamorphic() &&
+						is.Holders() == nil && len(is.Cases()) == 0 {
+						c.lazy[v.ID] = true
+						flags[v.ID] |= directReceiver
 					}
 				}
 			case ssa.OpStringProp:

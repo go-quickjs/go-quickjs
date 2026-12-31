@@ -5496,8 +5496,10 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 	if v.Const.Bits != 0 {
 		// As amd64's: the shape the site knows inline, unless an earlier
 		// operation checked it (ssa.Value's Known); any other out of line.
-		p := c.gpr(v.Args[0], a64A)
-		c.refToPtr(a64A, p)
+		if c.useFlags[v.Args[0].ID]&directReceiver == 0 {
+			p := c.gpr(v.Args[0], a64A)
+			c.refToPtr(a64A, p)
+		}
 		if !v.Known {
 			scan := c.a.NewLabel()
 			c.a.LoadU32(a64B, a64A, c.enc.HeaderAux32)
@@ -15179,6 +15181,16 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.movImm(a64C, 0)
 			c.a.Bind(done)
 			c.setG(v, a64C)
+			break
+		}
+		if c.useFlags[v.ID]&directReceiver != 0 {
+			w := c.gpr(v.Args[0], a64A)
+			if !v.Known {
+				c.heapCmpTag(w, a64B, c.enc.TagObject)
+				c.guardFor(v).jump(arm64.NE)
+			}
+			// UXTW takes the reference straight from the tagged word.
+			c.refToPtr(a64A, w)
 			break
 		}
 		if c.unread(v) {

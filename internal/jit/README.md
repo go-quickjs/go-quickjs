@@ -5032,6 +5032,12 @@ and its index for the engine heap's barrier (`fixedPropertyWrite`).
 Extra operands keep cells live across the write. They do not change the
 slot.
 
+Where only the very next read of an own property needs an object's
+address, its tag guard leaves the address in the shape guard's scratch
+register. On arm64 the addition to the cage base takes the low 32 bits
+of the tagged word itself. On amd64 the address needs no move from an
+allocated register. Neither guard loses its exit.
+
 For a read of a receiver's own property at a monomorphic site, the shape
 guard leaves the object, or its property table, in a scratch register, and
 the load that follows reads the value's word at the slot's displacement

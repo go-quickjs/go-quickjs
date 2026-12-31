@@ -14119,7 +14119,9 @@ func (c *compiler) property(v *ssa.Value, guard guardTo) int32 {
 	if v.Const.Bits != 0 {
 		// Compute objPtr once into scratchA and reuse it for both the shape
 		// guard and slot addressing.
-		c.addrInto(v.Args[0], scratchA)
+		if c.useFlags[v.Args[0].ID]&directReceiver == 0 {
+			c.addrInto(v.Args[0], scratchA)
+		}
 		// The shape the site knows, inline, unless an earlier operation
 		// checked it (ssa.Value's Known); any other, out of line.
 		if !v.Known {
@@ -17374,6 +17376,10 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.movImm(scratchC, 0)
 			c.a.Bind(done)
 			c.setG(v, scratchC)
+			break
+		}
+		if c.useFlags[v.ID]&directReceiver != 0 {
+			c.objectOf(v, int(scratchA), true, c.guardFor(v))
 			break
 		}
 		c.setObjectOf(v, c.guardFor(v))
