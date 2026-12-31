@@ -8487,9 +8487,17 @@ address in the code even if a move makes a pending compile stale. Where
 the displacement does not fit, amd64 loads the table through the holder.
 Growing the table for an addition breaks the cell with the change of
 layout, as does compacting it. A reservation can move the table at the
-same layout, so `reserveTable` breaks the cell itself. A write can still
-replace a method in place, so the code reads the slot and checks the
-target.
+same layout, so `reserveTable` breaks the cell itself. A write can still replace a method in
+place. The code checks the target unless the chain also protects that
+method. An ordinary prototype of functions gets this protection when a cache
+first takes its unique layout (`armMethods`), with no
+cached writes to it and too many slots for a native write scan. As on
+RegExp.prototype, the first overwrite goes through Go. It breaks the
+chains through that prototype before the store, and further writes need
+no such notice. A background snapshot copies the protected slots and
+keeps their objects alive. A single-case load with the expected object
+needs no identity check (`methodIs`), but the call and its exits can
+still use the loaded word.
 The cell is invalidated before any object on its chain changes its layout or
 its prototype (`protoChanged`: `shapeAdded`, `layoutChanged` -- a delete,
 an attribute or an accessor defined, an insertion -- `objSetProto`,

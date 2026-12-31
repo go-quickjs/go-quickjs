@@ -4566,6 +4566,9 @@ func (j *jitRegJob) collectRefs() {
 			for o, p := range sn.protoNow {
 				addObj(o)
 				addShape(p.shape)
+				for _, v := range p.methods {
+					addVal(v)
+				}
 			}
 			for sh := range sn.inside {
 				addShape(sh)

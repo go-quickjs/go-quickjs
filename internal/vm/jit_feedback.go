@@ -495,6 +495,7 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 			return
 		}
 		var last jitProtoLayout
+		var holder Object
 		same := func(x ssa.Holder) bool {
 			if x.Object == 0 {
 				return true
@@ -503,7 +504,7 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 			if o == absentHolder {
 				return false
 			}
-			last = src.protoNow(o)
+			last, holder = src.protoNow(o), o
 			return uintptr(unsafe.Pointer(last.shape)) == x.Shape
 		}
 		if !same(h[0]) || !same(h[1]) {
@@ -519,6 +520,9 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 		h[0].Cell = uintptr(unsafe.Pointer(c))
 		if table != nil {
 			*table = last.table
+			if table == &site.Table {
+				site.Method = uint32(src.protoMethod(holder, site.Index))
+			}
 		}
 	}
 	chain(&site.Holders, site.More, &site.Table)

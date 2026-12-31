@@ -254,10 +254,13 @@ func (r *Runtime) jitBreaksCode(o Object) bool {
 // invalidates the cell of the chain from o and of every chain through it
 // (protoChanged), and gives a watched prototype an index (shapeAdded) --
 // where it would (jitBreaksCode). A write of a property o has changes no
-// layout, and breaks the code that took a global object's to be constant
-// (globalCells).
+// layout, but may end a global binding's constancy (globalCells) or the
+// protection of a prototype's methods (armMethods).
 func (r *Runtime) jitWriteBreaks(o Object, key Atom) bool {
 	if r.objFindOwn(o, key) >= 0 {
+		if s := r.objShape(o); s != nil && s.pristine && r.chainHasCode(o) {
+			return true
+		}
 		g := r.globalCellsOf(o)
 		return g != nil && g.hasCode(key)
 	}

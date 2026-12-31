@@ -17374,6 +17374,9 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		if o := arg(0); c.knownObject(o) {
+			if c.methodIs(o.Args[0], v.Const.Bits) {
+				break
+			}
 			c.cmpWord(c.gpr(o.Args[0], scratchA), c.enc.TagObject|v.Const.Bits)
 		} else {
 			c.cmpObject(o, v.Const.Bits)

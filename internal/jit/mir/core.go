@@ -2382,6 +2382,22 @@ func (c *core) pairedCell(cell *ssa.Value) bool {
 	return cell != nil && (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpStringProp) && c.isLazy(cell)
 }
 
+// methodIs reports a load of exactly the object the call expects. A
+// write to the protected slot breaks the chain as a layout change does.
+// Keep the load for the call's operands and exits, which may need it even
+// after a write.
+func (c *core) methodIs(load *ssa.Value, object uint64) bool {
+	if load.Op != ssa.OpLoadCell {
+		return false
+	}
+	cell := load.Args[0]
+	if cell.Op != ssa.OpPropCell || cell.Tries() || cell.Megamorphic() || len(cell.Cases()) != 0 {
+		return false
+	}
+	h := cell.Holders()
+	return h != nil && h.Method != 0 && uint64(h.Method) == object && c.chainDep(h.Holders[0])
+}
+
 // knownObject reports whether v is an object's guard with no code of its own:
 // the guard that follows it, of which object it is (OpSameObject), compares
 // the value's whole word, its tag with the rest, and nothing else reads the

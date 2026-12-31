@@ -15330,6 +15330,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		if o := arg(0); c.knownObject(o) {
+			if c.methodIs(o.Args[0], v.Const.Bits) {
+				break
+			}
 			c.movImm(a64B, c.enc.TagObject|v.Const.Bits)
 			c.a.Cmp(c.gpr(o.Args[0], a64A), a64B, true)
 		} else {

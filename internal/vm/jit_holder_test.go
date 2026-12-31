@@ -182,3 +182,99 @@ func TestJITBackgroundHolderTable(t *testing.T) {
 	}
 	jitCallForTest(t, r, "Parent.prototype.method = function () { return 7 }; work(obj, 100)", 700)
 }
+
+// A prototype of methods, large enough that a write cannot go through
+// compiled code's scan. The first instance gives it a layout of its own.
+const holderMethodPrototype = `
+	function C() { this.x = 1 }
+	var initial = function () { return 2 }
+	C.prototype.method = initial
+	C.prototype.extra0 = initial
+	C.prototype.extra1 = initial
+	C.prototype.extra2 = initial
+	C.prototype.extra3 = initial
+	C.prototype.extra4 = initial
+	C.prototype.extra5 = initial
+	C.prototype.extra6 = initial
+	C.prototype.extra7 = initial
+	C.prototype.extra8 = initial
+	function create() { return new C() }
+	var obj = create()
+`
+
+const holderMethodSetup = holderMethodPrototype + `
+	function work(o, n) {
+		var sum = 0
+		for (var i = 0; i < n; ++i) sum += o.method()
+		return sum
+	}
+`
+
+func TestJITHolderMethod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, write string }{
+		{"named", "C.prototype.method = next"},
+		{"keyed", "C.prototype[key] = next"},
+		{"define", "Object.defineProperty(C.prototype, key, {value: next})"},
+		{"reflect", "Reflect.set(C.prototype, key, next)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			both := jitBothForTest(t, holderMethodSetup)
+			r := both.jit
+			both.agree(t, "work(obj, 2000)", "work(obj, 2000)")
+			v, err := r.Run(compileForTest(t, "C.prototype"))
+			if err != nil || !v.IsObject() || !r.objShape(v.Object()).pristine {
+				t.Fatalf("method table not protected: %v, %v", v, err)
+			}
+			e := jitRegEntryForTest(r, "work")
+			if e == nil || e.code == nil || e.invalid || len(e.code.Cells()) == 0 {
+				t.Fatal("work has no code depending on the method's chain")
+			}
+			both.script(t, "var key = 'method', next = function () { return 7 }; "+tc.write)
+			if !e.invalid || r.objShape(v.Object()).pristine {
+				t.Fatal("overwrite left the old method protected")
+			}
+			jitCallForTest(t, r, "work(obj, 2000)", 14000)
+			both.agree(t, "work(obj, 2000)", "(obj.method = function () { return 9 }, work(obj, 2000))")
+		})
+	}
+}
+
+// A worker that took the previous method must not install its code even
+// though overwriting the method changed neither the table nor the layout.
+func TestJITBackgroundHolderMethod(t *testing.T) {
+	t.Parallel()
+	r := jitBackgroundForTest(t, 0)
+	r.jitState().unavailable = true
+	v, err := r.Run(compileForTest(t, holderMethodSetup+"work(obj, 100); C.prototype"))
+	if err != nil || !v.IsObject() || !r.objShape(v.Object()).pristine {
+		t.Fatalf("method table not protected: %v, %v", v, err)
+	}
+	r.jitState().unavailable = false
+	j := jitRegJobForTest(t, r, jitGlobalClosureForTest(r, "work"))
+	jitCallForTest(t, r, "C.prototype.method = function () { return 7 }; 1", 1)
+	refused := r.jit.depRefused
+	r.jitRegSubmit(j)
+	if r.jit.depRefused != refused+1 || !j.e.invalid {
+		t.Fatal("compiled code for the old method was not refused")
+	}
+	jitCallForTest(t, r, "work(obj, 100)", 700)
+}
+
+// A write in the running code or one of its callees must leave the code
+// before the next method call, including while the collector marks.
+func TestJITHolderMethodActive(t *testing.T) {
+	t.Parallel()
+	testChainCells(t, holderMethodPrototype+`
+		function brk(i, at) { if (i === at) { MUT } }
+		function work(n, at) {
+			var s = 0
+			for (var i = 0; i < n; ++i) {
+				WAY
+				s += obj.method()
+			}
+			return s
+		}
+	`, []chainCellsMut{{name: "method", mut: "C.prototype.method = function () { return 7 }; "}})
+}

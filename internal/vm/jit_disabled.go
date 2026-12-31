@@ -497,3 +497,5 @@ type randomCell struct{}
 
 // jitRandomSourced has no code to invalidate without the JIT.
 func jitRandomSourced(*mathRandom) {}
+
+func (*Runtime) armMethods(Object) {}

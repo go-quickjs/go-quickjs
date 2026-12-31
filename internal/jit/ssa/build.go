@@ -4250,6 +4250,7 @@ type GlobalSite struct {
 // holders and index, which the read checks after Shape's.
 type PropertySite struct {
 	Key     uint32
+	Method  uint32 // a protected method of the last holder (HolderChain.Method)
 	Shape   uintptr
 	Index   int32
 	Table   uint32 // last holder's property table (HolderChain.Table)
@@ -4422,6 +4423,9 @@ type HolderChain struct {
 	// Table is the Ref of the last holder's values, or zero. It is
 	// usable only with a dependency on the first holder's Cell.
 	Table uint32
+	// Method is the object the last holder's slot contains while the
+	// first holder's Cell is valid, or zero where only the layout is known.
+	Method uint32
 }
 
 // List is the chain, object by object: Holders' up to the first of none,
@@ -10577,7 +10581,7 @@ func (b *builder) instanceOfOp(blk *Block, pc int, k InstanceOfSite, gd *guarder
 		cell.Const, cell.Index, cell.Key = ir.Value{Bits: uint64(site.Shape)}, int(site.Index), site.Key
 		var holders *HolderChain
 		if site.Holders[0].Object != 0 {
-			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table})
+			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table, Method: site.Method})
 		}
 		f.setProperty(cell, holders, site.Cases, nil, nil)
 		v := f.newValue(blk, OpLoadCell, Tagged, cell)
@@ -13786,7 +13790,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// one.
 		var holders *HolderChain
 		if site.Holders[0].Object != 0 && site.Shape != 0 && in.Op != ir.PropertyWrite {
-			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table})
+			holders = b.f.holderChain(HolderChain{Holders: site.Holders, More: site.More, Table: site.Table, Method: site.Method})
 		} else if site.Holders[0].Object != 0 {
 			site.Shape = 0
 		}

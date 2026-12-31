@@ -134,7 +134,10 @@ func (k jitKeyedSrc) ctx() jitPropCtx                                       { re
 // compared (jitChainCells).
 func (k jitKeyedSrc) protoCell(Object) *protoCell    { return nil }
 func (k jitKeyedSrc) protoNow(Object) jitProtoLayout { return jitProtoLayout{} }
-func (k jitKeyedSrc) inside(*shape) bool             { return false }
+
+func (k jitKeyedSrc) protoMethod(Object, int32) Object { return 0 }
+
+func (k jitKeyedSrc) inside(*shape) bool { return false }
 
 func (k jitKeyedSrc) slotKey(sh *shape, i int32) Atom {
 	if k.site != nil {

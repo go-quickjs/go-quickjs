@@ -113,7 +113,8 @@ type shape struct {
 	// checks against the table; the object makes an index of its own when it
 	// adds a key.
 	borrowed bool
-	// pristine says, on the layout of RegExp.prototype or of RegExp, that
+	// pristine also protects a fresh prototype of methods (armMethods).
+	// On the layout of RegExp.prototype or of RegExp it says that
 	// no property of the object has been written or defined since the
 	// realm built it (armPristine): what the RegExp methods' fast paths
 	// ask of it (propsIntact) is then so without comparing a property, as
@@ -1177,7 +1178,10 @@ func (r *Runtime) written(o Object, i int32, v Value) {
 //go:noinline
 func (r *Runtime) writtenSlow(o Object, i int32, v Value) {
 	s := r.objShape(o)
-	s.pristine = false
+	if s.pristine {
+		s.protoChanged()
+		s.pristine = false
+	}
 	if s.side != nil && s.side.globals != nil {
 		r.globalWritten(o, i, v)
 	}
@@ -1192,7 +1196,10 @@ func (r *Runtime) redefined(o Object, i int32) {
 //go:noinline
 func (r *Runtime) redefinedSlow(o Object, i int32) {
 	s := r.objShape(o)
-	s.pristine = false
+	if s.pristine {
+		s.protoChanged()
+		s.pristine = false
+	}
 	if s.side != nil && s.side.globals != nil {
 		r.globalRedefined(o, i)
 	}
@@ -2849,6 +2856,9 @@ func (r *Runtime) ensureProtoShape(o Object) *shape {
 	s := r.headShape(h)
 	if s != nil {
 		if !s.loose {
+			if jitBuilt && !s.seen() && s.unique && s.n > pristineMinProps && r.jitOn() {
+				r.armMethods(o)
+			}
 			return s
 		}
 		if shapeClass(headClass(h)) && !r.shapes.building {
