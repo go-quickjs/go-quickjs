@@ -1580,6 +1580,15 @@ func (c *a64Compiler) cellsBack() {
 	c.a.Bind(skip)
 }
 
+// countBudget decrements the shared poll budget and leaves the flags
+// for the branch, as amd64's DEC does. The store preserves them.
+func (c *a64Compiler) countBudget() {
+	c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
+	c.a.Load(a64A, a64B, 0)
+	c.a.SubsImm(a64A, a64A, 1, true)
+	c.a.Store(a64B, 0, a64A)
+}
+
 // budgetStore and budgetLoad are amd64's. Each uses B.
 func (c *a64Compiler) budgetStore(r arm64.Reg) {
 	c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
@@ -2011,8 +2020,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.CmpImm(r, -1, true)
 		c.a.BCond(arm64.NE, exhausted)
 		c.budgetLoad(r)
-		c.a.AddImm(r, r, -1, true)
-		c.a.CmpImm(r, 0, true)
+		c.a.SubsImm(r, r, 1, true)
 		c.a.BCond(arm64.GT, it.l1)
 		c.a.Bind(exhausted)
 		c.edgeSpare(func(poll arm64.Label) {
@@ -3463,8 +3471,7 @@ func (c *a64Compiler) edge(from, to, next *ssa.Block) {
 		// As amd64's: round a budget loop, its register counted.
 		r := arm64.Reg(c.budgetReg(to_))
 		poll := c.a.NewLabel()
-		c.a.AddImm(r, r, -1, true)
-		c.a.CmpImm(r, 0, true)
+		c.a.SubsImm(r, r, 1, true)
 		if last {
 			header := c.labels[to.ID]
 			c.a.BCond(arm64.GT, header)
@@ -3478,11 +3485,7 @@ func (c *a64Compiler) edge(from, to, next *ssa.Block) {
 		c.addCold(a64Cold{kind: a64ColdEdgePollBudget, l0: poll, l1: turned, r: r, b: to})
 	} else if to.LoopHeader && to.Backedge[idx] {
 		poll := c.a.NewLabel()
-		c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
-		c.a.Load(a64A, a64B, 0)
-		c.a.AddImm(a64A, a64A, -1, true)
-		c.a.Store(a64B, 0, a64A)
-		c.a.CmpImm(a64A, 0, true)
+		c.countBudget()
 		if last {
 			header := c.labels[to.ID]
 			c.a.BCond(arm64.GT, header)
@@ -3725,6 +3728,15 @@ func (c *a64Compiler) test(v *ssa.Value, t a64Target) {
 			c.jumpIf(t, arm64.EQ)
 			break
 		}
+		if y := arg(1); y.Op == ssa.OpConstI32 && uint32(y.Const.Bits) == 0 {
+			if op := ir.Operator(v.Aux &^ ssa.CmpUnsigned); op == ir.Eq || op == ir.Ne {
+				if op == ir.Ne {
+					t = t.not()
+				}
+				c.jumpIfZero(t, c.gpr(arg(0), a64A), false)
+				break
+			}
+		}
 		c.jumpIf(t, c.cmpI32(v))
 	case ssa.OpStrictNullish:
 		w := c.gpr(arg(0), a64B)
@@ -3825,8 +3837,7 @@ func (c *a64Compiler) looseNullish(v *ssa.Value, to *a64Target) {
 	c.a.BCond(arm64.NE, t.no)
 	c.refToPtr(a64C, w)
 	c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
-	c.movImm(a64B, uint64(c.enc.FlagHTMLDDA))
-	c.a.Tst(a64A, a64B, false)
+	c.a.TstImm(a64A, uint64(c.enc.FlagHTMLDDA), false)
 	c.jumpIf(t, arm64.NE)
 	c.setBool(v, to, t, 1)
 }
@@ -11846,11 +11857,7 @@ func (c *a64Compiler) tailDeep(v *ssa.Value, guard a64Guard, shallow arm64.Label
 	}
 	if v.Key&ssa.TailPolled == 0 {
 		poll, polled := c.a.NewLabel(), c.a.NewLabel()
-		c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
-		c.a.Load(a64A, a64B, 0)
-		c.a.AddImm(a64A, a64A, -1, true)
-		c.a.Store(a64B, 0, a64A)
-		c.a.CmpImm(a64A, 0, true)
+		c.countBudget()
 		c.a.BCond(arm64.LE, poll)
 		c.addCold(a64Cold{kind: a64ColdTailPoll, v: v, l0: poll, l1: polled})
 		c.a.Bind(polled)
@@ -12501,11 +12508,7 @@ func (c *a64Compiler) awaitReady(v *ssa.Value, guard a64Guard) {
 // amd64's.
 func (c *a64Compiler) entryPoll(v *ssa.Value) {
 	poll, polled := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
-	c.a.Load(a64A, a64B, 0)
-	c.a.AddImm(a64A, a64A, -1, true)
-	c.a.Store(a64B, 0, a64A)
-	c.a.CmpImm(a64A, 0, true)
+	c.countBudget()
 	c.a.BCond(arm64.LE, poll)
 	c.addCold(a64Cold{kind: a64ColdEntryPoll, l0: poll, l1: polled, v: v})
 	c.a.Bind(polled)
@@ -13692,8 +13695,7 @@ func (c *a64Compiler) typeofCell(v *ssa.Value) {
 	c.a.Bind(object)
 	c.refToPtr(a64C, w)
 	c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
-	c.movImm(a64B, uint64(c.enc.FlagHTMLDDA))
-	c.a.Tst(a64A, a64B, false)
+	c.a.TstImm(a64A, uint64(c.enc.FlagHTMLDDA), false)
 	c.a.BCond(arm64.NE, at[ssa.TypeofUndefined])
 	c.a.LoadU8(a64A, a64C, c.enc.ObjectClass)
 	c.a.CmpImm(a64A, int64(c.enc.ClassFunction), false)
