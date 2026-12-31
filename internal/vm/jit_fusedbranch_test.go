@@ -45,6 +45,9 @@ func TestJITFusedBranches(t *testing.T) {
 			if(typeof x==='number')k|=1;if(typeof x!=='number')k|=2;if(typeof x==='string')k|=4;if(typeof x!=='string')k|=8;
 			if(typeof x==='boolean')k|=16;if(typeof x!=='boolean')k|=32;if(typeof x==='undefined')k|=64;if(typeof x!=='undefined')k|=128;
 			if(typeof x==='function')k|=256;if(typeof x!=='function')k|=512;if(!(typeof x==='number'))k|=1024;out+=k+','}return out}
+		function masks(xs){let out='';for(let i=0;i<xs.length;i++){
+			const x=xs[i];let k=0;if((x&4)!=0)k|=1;if((x&0x80000000)===0)k|=2;
+			if(!(x&0x12345678))k|=4;const a=x&255;if(a!==0)k+=a;out+=k+','}return out}
 		function truthy(xs){let out='';for(let i=0;i<xs.length;i++){const x=xs[i];let k=0;
 			if(x)k|=1;if(!x)k|=2;if(!!x)k|=4;while(x&&k<64)k+=8;out+=k+','}return out}
 		function inst(xs){let out='';for(let i=0;i<xs.length;i++){const x=xs[i];let k=0;
@@ -72,6 +75,7 @@ func TestJITFusedBranches(t *testing.T) {
 		`eq(np[0],np[1])`, `eq(vp[0],vp[1])`, `eq(vp[0],vp[1])`, `eq(np[0],np[1])`,
 		`nul(vals)`, `nul(vals)`, `nul(nums)`,
 		`types(vals)`, `types(vals)`, `types(nums)`,
+		`masks(nums)`, `masks([0,4,252,-1,0x80000000,4294967300,2**70,NaN,Infinity])`, `masks(nums)`,
 		`truthy(vals)`, `truthy(nums)`, `truthy(vals)`, `truthy(bigs)`,
 		`inst(vals)`, `inst(vals)`, `inst(nums)`,
 		`big(bp[0],bp[1])`, `big(bp[0],bp[1])`, `big(bp[0],bp[1])`,
@@ -119,7 +123,7 @@ func TestJITFusedBranches(t *testing.T) {
 				}
 			}
 		}
-		names := []string{"rel", "eq", "nul", "types", "truthy", "inst", "big", "kept", "shorter", "defaults", "joins", "dies", "chars"}
+		names := []string{"rel", "eq", "nul", "types", "truthy", "inst", "big", "kept", "shorter", "defaults", "joins", "dies", "chars", "masks"}
 		if r == learned {
 			// What its loops' work makes hot enough at the thresholds.
 			names = []string{"rel", "eq", "truthy", "inst", "big", "kept", "shorter", "joins"}

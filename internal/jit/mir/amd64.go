@@ -12921,6 +12921,14 @@ func (c *compiler) test(v *ssa.Value, t target) {
 		c.a.Op(amd64.Cmp, c.gpr(arg(0), scratchA), c.gpr(arg(1), scratchB), true)
 		c.jumpIf(t, bigCmpCond(ir.Operator(v.Aux), arg(0).Type == ssa.Uint64))
 	case ssa.OpCmpI32:
+		if x := arg(0); c.isFused(x) {
+			c.a.TestImm32(c.gpr(x.Args[0], scratchA), uint32(x.Args[1].Const.Bits))
+			if ir.Operator(v.Aux&^ssa.CmpUnsigned) == ir.Ne {
+				t = t.not()
+			}
+			c.jumpIf(t, amd64.CondE)
+			break
+		}
 		c.jumpIf(t, c.cmpI32(v))
 	case ssa.OpStrictNullish:
 		w := c.gpr(arg(0), scratchB)

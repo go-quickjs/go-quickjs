@@ -2028,6 +2028,25 @@ func (a *Asm) LockIncMem(base Reg, disp int32) {
 	a.IncMem(base, disp)
 }
 
+// TestImm32 sets the flags for the low 32 bits of r AND mask. For a
+// byte mask TEST of the low byte gives the same zero flag, the only
+// flag a comparison for equality needs.
+func (a *Asm) TestImm32(r Reg, mask uint32) {
+	n := len(a.buf)
+	if mask <= 0xff {
+		a.rex(false, 0, byte(r), r >= 4)
+		a.emit(0xf6)
+		a.modrmRR(0, byte(r))
+		a.emit(byte(mask))
+	} else {
+		a.rex(false, 0, byte(r), false)
+		a.emit(0xf7)
+		a.modrmRR(0, byte(r))
+		a.imm32(int32(mask))
+	}
+	a.noteFuse(n)
+}
+
 // DecMem decrements the 64-bit integer at [base + disp], setting the flags.
 func (a *Asm) DecMem(base Reg, disp int32) {
 	n := len(a.buf)

@@ -3408,7 +3408,11 @@ numbered, each use having its own, but are one operand where their bits
 are; and a comparison its block's branch tests is left to the branch,
 which jumps on its own compare's flags (mir's fused tests), as Maglev's
 branch on an int32 or a float64 comparison compares the comparison's
-operands itself (`maglev-graph-builder.cc` 15911-15920).
+operands itself (`maglev-graph-builder.cc` 15911-15920). A branch
+testing `(x & mask) == 0` or its negation, with a constant mask and
+no other use of the bits, reads x itself at the branch (`TEST` on
+amd64, `TST` on arm64). A frame state that needs the result keeps the
+AND, even if it names the result only through a box.
 
 **Kinds known.** The walk also knows of each value the kinds it may
 still be -- a number, a string, a boolean, undefined, null, a symbol, a

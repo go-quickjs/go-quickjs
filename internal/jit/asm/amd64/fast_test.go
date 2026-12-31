@@ -297,3 +297,24 @@ func TestFusedStubsBound(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskImmediate(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		reg  Reg
+		mask uint32
+		want []byte
+	}{
+		{0, 4, []byte{0xf6, 0xc0, 4}},
+		{5, 128, []byte{0x40, 0xf6, 0xc5, 128}},
+		{12, 255, []byte{0x41, 0xf6, 0xc4, 255}},
+		{3, 256, []byte{0xf7, 0xc3, 0, 1, 0, 0}},
+		{15, 1 << 31, []byte{0x41, 0xf7, 0xc7, 0, 0, 0, 128}},
+	} {
+		var a Asm
+		a.TestImm32(c.reg, c.mask)
+		if !bytes.Equal(a.buf, c.want) {
+			t.Errorf("r%d & %#x: % x, want % x", c.reg, c.mask, a.buf, c.want)
+		}
+	}
+}

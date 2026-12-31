@@ -2240,6 +2240,11 @@ func (c *core) findLazy() error {
 					if x := v.Args[0]; x.Op == ssa.OpI32ToF64 {
 						if uses[x.ID]--; uses[x.ID] == 0 {
 							c.lazy[x.ID] = true
+							// An unused box won't materialize the int32
+							// either. A frame state counts as a use.
+							if uses[v.ID] == 0 && x.Args[0].Op == ssa.OpAndI32 && x.Uses == 1 {
+								uses[x.Args[0].ID]--
+							}
 						}
 					}
 				}
@@ -2435,6 +2440,20 @@ func (c *core) findFused(uses []int32) {
 				break
 			}
 			c.fused[v.ID], c.lazy[v.ID] = true, true
+			if v.Op == ssa.OpCmpI32 {
+				// (x & mask) == 0 or != 0. The test reads x at the
+				// branch, and no other use needs the masked result.
+				x, y := v.Args[0], v.Args[1]
+				op := ir.Operator(v.Aux &^ ssa.CmpUnsigned)
+				if (op == ir.Eq || op == ir.Ne) && y.Op == ssa.OpConstI32 && uint32(y.Const.Bits) == 0 &&
+					x.Op == ssa.OpAndI32 && x.Block == b && uses[x.ID] == 1 && x.Shadow == nil && x.Args[1].Op == ssa.OpConstI32 {
+					c.fused[x.ID], c.lazy[x.ID] = true, true
+					if a := x.Args[0]; a.Op == ssa.OpToInt32 {
+						// No longer a scratch conversion at the AND.
+						uses[a.ID]++
+					}
+				}
+			}
 			if v.Op != ssa.OpNot {
 				break
 			}
