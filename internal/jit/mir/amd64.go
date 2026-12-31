@@ -14827,7 +14827,11 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 				}
 			}
 		} else if !wide && c.chainDep(k.Holders[0]) {
-			disp = c.holderAddress(v, chainLast(k.Holders, k.More), k.Table, k.Index, disp)
+			if c.useFlags[v.ID]&indexedTable != 0 {
+				c.movImm(scratchA, uint64(k.Table)+uint64(k.Index))
+			} else {
+				disp = c.holderAddress(v, chainLast(k.Holders, k.More), k.Table, k.Index, disp)
+			}
 		} else {
 			for j := 0; j < len(k.Holders)+len(k.More); j++ {
 				var h ssa.Holder
@@ -17864,6 +17868,9 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		if cell := arg(0); c.pairedCell(cell) {
 			if c.useFlags[cell.ID]&methodWord != 0 {
 				c.movImm(d, c.enc.TagObject|uint64(cell.Holders().Method))
+			} else if c.useFlags[cell.ID]&indexedTable != 0 {
+				c.a.Load(scratchB, regCtx, abi.OffCageBase)
+				c.a.LoadIdx(d, scratchB, scratchA, 8, 0)
 			} else {
 				c.a.Load(d, scratchA, c.pairAt+c.enc.NumOffset)
 			}

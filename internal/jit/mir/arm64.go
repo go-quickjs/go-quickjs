@@ -12928,7 +12928,9 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 		} else if !wide && k.Table != 0 && c.chainDep(k.Holders[0]) {
 			// A Ref counts eight-byte slots, as does the property index.
 			c.movImm(a64A, uint64(k.Table)+uint64(k.Index))
-			c.refToPtr(a64A, a64A)
+			if c.useFlags[v.ID]&indexedTable == 0 {
+				c.refToPtr(a64A, a64A)
+			}
 		} else {
 			if !wide && c.chainDep(k.Holders[0]) {
 				c.movImm(a64A, uint64(chainLast(k.Holders, k.More).Object))
@@ -15672,6 +15674,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		if cell := arg(0); c.pairedCell(cell) {
 			if c.useFlags[cell.ID]&methodWord != 0 {
 				c.movImm(d, c.enc.TagObject|uint64(cell.Holders().Method))
+			} else if c.useFlags[cell.ID]&indexedTable != 0 {
+				c.a.LoadIdx(d, a64Cage, a64A, true)
 			} else {
 				c.a.Load(d, a64A, c.pairAt+c.enc.NumOffset)
 			}

@@ -5043,7 +5043,10 @@ guard leaves the object, or its property table, in a scratch register, and
 the load that follows reads the value's word at the slot's displacement
 from it (`pairedCell`). At a polymorphic site each case leaves the
 address of its own slot in that register for the same load, with no
-common displacement. An array's element is read by the check that it is
+common displacement. Where every case has a protected prototype table,
+each selects the slot's Ref instead. The load indexes the cage by that
+Ref on both architectures, leaving no table address in the code.
+An array's element is read by the check that it is
 no hole, which leaves its word to the load (`elemWord`); a primitive's
 method, found on a prototype, as a property is. No such cell's
 address is made: the value is its word once read, and nothing goes back to

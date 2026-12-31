@@ -2056,6 +2056,9 @@ const otherSlot byte = 1 << 5
 // directReceiver leaves the address in scratch A for the next property guard.
 const directReceiver byte = 1 << 6
 
+// indexedTable marks a paired load whose cases all select a slot by Ref.
+const indexedTable byte = 1 << 7
+
 // findLazy marks values that need no location of their own.
 //
 // Count ordinary uses exactly. Each test below asks whether a particular
@@ -2199,6 +2202,9 @@ func (c *core) findLazy() error {
 						len(tail) == 3 && tail[2].Op == ssa.OpCheckInit && tail[2].Args[0] == b.Control && uses[b.Control.ID] == 2
 				}
 				c.lazy[v.ID] = true
+				if !returning && len(v.Cases()) != 0 && !v.Known && c.enc.NumOffset == 0 && tableCases(v) {
+					flags[v.ID] |= indexedTable
+				}
 				if !returning && len(v.Cases()) == 0 && c.enc.TagObject != 0 {
 					if h := v.Holders(); h != nil && h.Method != 0 && c.chainDep(h.Holders[0]) {
 						flags[v.ID] |= methodWord
@@ -2380,6 +2386,20 @@ func pairedPropertyLoad(values []*ssa.Value, uses []int32) bool {
 	cell, load := values[0], values[1]
 	return cell.Const.Bits != 0 && !cell.Tries() && !cell.Megamorphic() &&
 		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 1
+}
+
+// tableCases reports whether every case has a protected table. Each
+// arm still takes its own chain dependency when it emits the slot Ref.
+func tableCases(v *ssa.Value) bool {
+	if h := v.Holders(); h == nil || h.Table == 0 || h.Holders[0].Cell == 0 {
+		return false
+	}
+	for _, k := range v.Cases() {
+		if k.Table == 0 || k.Holders[0].Cell == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // fixedPropertyWrite reports whether the store and its barrier know the

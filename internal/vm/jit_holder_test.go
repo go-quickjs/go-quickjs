@@ -317,3 +317,38 @@ func TestJITHolderMethodCases(t *testing.T) {
 		})
 	}
 }
+
+// Both cases have a prototype table, with the method at different
+// offsets. Each chain must protect the slot its case selected.
+func TestJITHolderMethodTables(t *testing.T) {
+	t.Parallel()
+	for _, marking := range []bool{false, true} {
+		name := "idle"
+		if marking {
+			name = "marking"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			both := jitBothForTest(t, holderMethodPrototype+`
+				function D() { this.y = 1 }
+				for (var i = 0; i < 9; ++i) D.prototype["extra" + i] = initial
+				D.prototype.method = function () { return 5 }
+				var other = new D()
+				function work(n) {
+					var sum = 0
+					for (var i = 0; i < n; ++i)
+						sum += ((i & 1) ? other : obj).method()
+					return sum
+				}
+			`)
+			both.agree(t, "work(2000)", "work(2000)")
+			jitNativeForTest(t, both.jit, "work")
+			jitCallForTest(t, both.jit, "work(6)", 21)
+			jitCallForTest(t, both.jit, "D.prototype.method = function () { return 7 }; work(6)", 27)
+			jitCallForTest(t, both.jit, "C.prototype.method = function () { return 4 }; work(6)", 33)
+		})
+	}
+}
