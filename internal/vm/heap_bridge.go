@@ -276,10 +276,11 @@ func (r *Runtime) armGoGCCanary() {
 // run since the last poll, and makes the collection the engine's heap has
 // asked for, if any: for its own size, for what Go's cycle found it may keep
 // on Go's heap (AfterGoCycle), by a Runtime.GC call made inside a NoGC section,
-// or because the script before used up its room (heap.Heap.Spent). Safe to call
-// at any turn boundary with noGC == 0.
+// or because the script before used up its room (heap.Heap.Spent). It collects
+// only where a collection may be made (mayCollect): a function of the engine's
+// may wait below though no frame does.
 func (r *Runtime) PollGoGC() {
-	if r == nil || r.heap == nil || r.heapClosed || r.heap.NoGC() != 0 {
+	if r == nil || r.heap == nil || r.heapClosed || !r.mayCollect() {
 		return
 	}
 	if r.heap.Spent() {

@@ -31,7 +31,7 @@ func Live(rt any) int64 {
 	g := VM(rt).EnterEntry(true, nil)
 	defer g.Exit()
 	h := VM(rt).Heap()
-	h.CollectAll() // first: what it frees lets go of memory of Go's
+	VM(rt).GC() // first: what it frees lets go of memory of Go's
 	runtime.GC()
 	runtime.GC()
 	var m runtime.MemStats

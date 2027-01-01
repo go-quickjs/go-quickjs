@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -485,7 +486,84 @@ func TestHostCallCollectsWithoutTheScan(t *testing.T) {
 	}
 }
 
+// TestPollCollectsWhereACollectionMayBeMade: a poll makes the collection that is due, also
+// of a heap that is spent, but where no collection reads the goroutine's stack none while a
+// function is under way that may hold a reference in a variable.
+func TestPollCollectsWhereACollectionMayBeMade(t *testing.T) {
+	t.Parallel()
+	for _, noScan := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stack read=%t", !noScan), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{MaxCageBytes: 16 << 20}, test: &testConfig{
+				noStackScan: noScan, heapSteps: &heap.StepMode{}, heapChecks: &heap.Checks{Poison: true},
+			}})
+			spend := func() {
+				for !r.heap.Spent() {
+					r.NewString(strings.Repeat("s", 1000))
+				}
+			}
+			var due, spent int
+			hold := r.NewFunction("hold", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				s := r.NewString("held by a variable alone")
+				r.heap.RequestMajorGC()
+				due = pollCollects(r)
+				spend()
+				spent = pollCollects(r)
+				if noScan && due+spent != 0 {
+					return Undefined, nil // s is gone
+				}
+				return Str(s), nil
+			})
+			if err := r.SetProp(Obj(r.Global()), r.Intern("hold"), hold); err != nil {
+				t.Fatal(err)
+			}
+			got, err := hostRun(t, r, "hold()")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != "held by a variable alone" {
+				t.Errorf("got %q, want what the function held", got)
+			}
+			want := 1
+			if noScan {
+				want = 0
+			}
+			if due != want || spent != want {
+				t.Errorf("under a function that holds something: %d collections where one was due and %d where the heap was spent, want %d of each", due, spent, want)
+			}
+			r.GC()
+			due = pollAsHost(r, r.heap.RequestMajorGC)
+			spent = pollAsHost(r, spend)
+			if due != 1 || spent != 1 || r.heap.Spent() {
+				t.Errorf("under nothing: %d collections where one was due and %d where the heap was spent, want one of each", due, spent)
+			}
+		})
+	}
+}
+
+// pollCollects is how many collections a poll makes.
+func pollCollects(r *Runtime) int {
+	before := r.heap.MemoryStats().MajorGCs
+	r.PollGoGC()
+	return int(r.heap.MemoryStats().MajorGCs - before)
+}
+
 // Entries as the public API makes them, each a function with a name (enteredBy).
+
+// pollAsHost is how many collections a poll makes in an entry of the host's, in which asks
+// is called first and nothing of the engine's is under way but the entry and the poll.
+func pollAsHost(r *Runtime, asks func()) int {
+	var g EntryGuard
+	r.EnterGuard(true, &g, nil)
+	defer g.Exit()
+	asks()
+	before := r.heap.MemoryStats().MajorGCs
+	r.PollGoGC()
+	n := r.heap.MemoryStats().MajorGCs - before
+	g.Complete()
+	return int(n)
+}
+
 func makeAsHost(r *Runtime) {
 	var g EntryGuard
 	r.EnterGuard(true, &g, nil)

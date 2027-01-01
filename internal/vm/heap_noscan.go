@@ -323,6 +323,7 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.(*Runtime).spaceSpent":       true,
 	"/internal/vm.(*Runtime).mayCollect":       true,
 	"/internal/vm.(*Runtime).GC":               true,
+	"/internal/vm.(*Runtime).PollGoGC":         true,
 }
 
 // listHoldsNothing lists a function that is a variable's value, which has a
