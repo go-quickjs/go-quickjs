@@ -238,7 +238,7 @@ compiled differently, never refused.
   sites an instruction's `Aux` holds, of 32 bits, are numbered after those
   of 16. Where even the distinct keys are more than 16 bits number, the
   operations past them have no site: a named read or write is a keyed one
-  with the name a constant (`getNamed`, `setNamed`), a literal is made of
+  with the name a constant (`getNamed`, `setProp`), a literal is made of
   its parts, and a global's or a private member's access has site 0, which
   remembers nothing the handlers read.
 - **Names past 65,535.** Only cold operations and miss paths read a name,

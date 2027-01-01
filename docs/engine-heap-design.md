@@ -1636,6 +1636,10 @@ script. What waits for one holds what it needs as it does for a script's:
 | the source maps' loader | the error whose stack is asked for | | the goroutine's stack |
 | WebAssembly's imports, streaming and modules | the arguments | what an instance refers to | the argument stack; the bridge's own roots |
 
+`internal/cmd/rootcheck` follows the calls from each of these to the host's code and
+back (`hostCode`), and `TestCallbacksMayMakeValues` has each callback of the public API
+make values, all that is dead overwritten at each one's end.
+
 ### Calls that hold nothing
 
 A program may be one call of a host's function that waits for as long as the program
@@ -1684,10 +1688,6 @@ not in `holdsNothing` (`Runtime.WhoHolds`). `TestWhatWaitsBelow` has what is fou
 each way to a host's function, `TestCollectionFromElsewhereKeepsWhatWaits` collects
 during the wait in each tier, and `TestWorkWhileTheProgramWaits` holds the heap of such
 a program to its size.
-
-`internal/cmd/rootcheck` follows the calls from each of these to the host's code and
-back (`hostCode`), and `TestCallbacksMayMakeValues` has each callback of the public API
-make values, all that is dead overwritten at each one's end.
 
 ### The goroutine's stack
 
@@ -1774,8 +1774,9 @@ the scan: such code holds the value itself too, or a handle, or copies.
 - **One goroutine.** The stack read is that of the goroutine that collects. An
   entry from another one while a frame or an entry waits -- a host function that hands the
   runtime to a goroutine and waits, `iter.Pull` -- raises `noGC` until it is
-  back, since Go may move the waiting one's stack or make it smaller
-  (`Runtime.enterGoroutine`, `TestStackScanOneGoroutine`).
+  back, unless the calls that wait are
+  [known to hold nothing](#calls-that-hold-nothing), since Go may move the waiting
+  one's stack or make it smaller (`Runtime.enterGoroutine`, `TestStackScanOneGoroutine`).
 - **Chance.** An object may outlive its last use for as long as a frame is
   there with a word that looks like it: a number or an address that would be
   one of a reference's forms, also inside the object, or what an earlier call
@@ -2334,7 +2335,7 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
 
 **What that comes to**, in the peak of the Web Tooling Benchmark without the
 JIT, marked in steps, five runs of each tool in a process of four CPUs on
-linux/amd64, against the engine at `6bca8126b`, whose objects were Go's. Each
+linux/amd64, against the engine as it was with its objects on Go's heap. Each
 tool alone peaks 10 to 27% lower; only all 18 in turn, in one runtime, peak 2 to
 6% higher, by the blocks kept empty for the next round of allocation:
 
@@ -2479,7 +2480,10 @@ called: two to two and a half minutes after the last call, as Go's collector run
 it has not for two minutes. After that there is no timer until the next call
 (`TestIdleAfterLittle`). A look at a runtime that is called more often finds a flag set
 and takes 2 µs; the collection, with 200 MB alive, 70 ms of another goroutine's, in
-steps of two. Closing the runtime stops its timer.
+steps of two. Closing the runtime stops its timer. A look is asked for by number: one
+asked for late, by who found what the host had dropped while a call or another look ended,
+takes the place of no newer one, and none is set once the runtime is closed
+(`lookAfter`, `TestIdleLateLookReplacesNone`).
 
 `CollectIdle` marks [in steps](#marking-in-steps), whether or not scripts' collections
 do, of about two milliseconds each; a small heap, whose whole collection is no longer
@@ -2703,7 +2707,7 @@ times each turn of a small request's work beside records that live; on a Ryzen 9
 | 50 MB, with the JIT | 3 us | 23.9 ms | 1.8 ms | 0.9 ms |
 | 200 MB, with the JIT | 3 us | 121.5 ms | 5.2 ms | 0.6 ms |
 
-The last column is of the engine at `6bca8126b`, whose objects were Go's: its collector
+The last column is of the engine with its objects on Go's heap, whose collector
 marks on other CPUs, which were free here, and took about three times as much of their
 time as the script ran (four with the JIT), whose middle turn was 9 to 11 us (7 to 8).
 
@@ -3469,7 +3473,7 @@ longer drives. Some things go by its cycles all the same, and package
   What it costs a host that drops 400 arrays of 4 MB, 1.6 GB in all, in ms of wall time
   and of CPU, the middle of 12 runs on 8 CPUs of a machine in use and of 15 runs beside
   three busy threads on 3 CPUs; and the most that is in use, of 100 runs beside those
-  threads. On Go's heap are all the engine's objects at 28c9c49a0, before there was this one.
+  threads. "On Go's heap" is the engine with all its objects there, before there was this one.
 
   | | 8 CPUs: before | now | on Go's heap | 3 busy CPUs: before | now | on Go's heap | in use: before | now |
   |---|---|---|---|---|---|---|---|---|

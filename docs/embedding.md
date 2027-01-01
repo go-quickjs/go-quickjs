@@ -804,6 +804,16 @@ runtime at once: it panics where it finds that out. Runtimes share nothing unles
 a host shares it: a `SharedArrayBuffer`, or a message, which `stdlib`'s workers
 post.
 
+The same holds for a function given to `EnqueueJob` and for one that is posted. What
+the other goroutines' calls drop is collected as they run, if the function that waits
+was called by the script itself, was posted, or was given to `EnqueueJob`. It stays in
+memory until that function has returned where the engine's own code may have a value at
+hand meanwhile: where the function was called from a callback of `forEach` or another
+built-in, a constructor, a getter, `toString` or `valueOf`, a generator or
+`new Promise(fn)`, or through `call` or a bound function; where it is itself what
+`then` or `setTimeout` was given; and, with the JIT, where optimized code called it. A
+function that waits for long is best called by none of these.
+
 A test of the host's may make and use runtimes in a `testing/synctest` bubble if
 they are without the JIT. One with the JIT (`WithJIT`) is not supported there for
 now.

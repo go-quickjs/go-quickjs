@@ -277,7 +277,7 @@ of which may call `super()` meanwhile: `nativeSuper` takes it. For a frame
 whose binding has no object, `nativeSuper` makes one, as above. Compiled
 code's `super()` hands its parent the frame's instance, so such a frame is
 not entered or gone on with in compiled code before `super()` has bound its
-this (`jitRegUnmade`).
+this (`jitRegThisBound`).
 
 
 ## What a returned call leaves
@@ -765,7 +765,7 @@ of Go where nothing of Go's per-call policy applies, as V8's
 interpreter's Call builtin jumps to a function's optimized code. The
 handler asks the feedback dispatcher's check (`bridgeCheck`, through
 the context's word `bridge`; a context made with the JIT off has
-`bridgeNo` there, an answer of no):
+`nativeBridgeNo` there, an answer of no):
 
 - the code's entry word (`jitRegEntry.bridgeWord`): its call entry
   where its state lets the bridge enter it, 0 where not. The state is
@@ -1088,8 +1088,8 @@ code, entered at its entry word (`closureCode`'s `jitBLEntry`) with the
 baseline table the context's, as the owned variant's calls enter it, or
 the feedback dispatcher's handlers where its template has none
 (nativegen's `jitEnter`). The table is set at each call: left as a
-return's dispatch made it (`blCaller`), it had been the calling level's
-template's tier, whatever the callee's. Baseline code's returns are the
+return's dispatch made it (`blCallerAMD64`, `blCallerARM64`), it had been
+the calling level's template's tier, whatever the callee's. Baseline code's returns are the
 feedback dispatcher's handlers, and count the callee's runs toward its
 compile alike (`TestBaselineReturnsCountRuns`). Anything
 it refuses goes to Go as the call of Go it was, with nothing written

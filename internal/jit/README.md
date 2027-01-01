@@ -7144,9 +7144,8 @@ keeps the function its construction gave it in its level's header, 0 for none
 frames Go makes of the level read the same word. A
 construction and a `super()` of such a callee (`ssa.CallSite`'s `NewTarget`)
 write it to the context (`abi.Context`'s `NewTarget`), and the callee's entry
-takes it from there and leaves none (`derivedEntry`), as does the exit of a
-call no code runs (`enterExit`): the context's word is 0 at every other time,
-so that a call, of whatever kind of site, writes nothing and its callee finds
+takes it from there and leaves none (`derivedEntry`): the context's word is 0
+at every other time, so that a call, of whatever kind of site, writes nothing and its callee finds
 undefined. The `quickjs_verify` build traps at a call or a call in tail
 position that finds another (`verifyNoNewTarget`). Go fills the header of
 code it enters from its frame (`jitRegHeaderFor`). Inlined, a callee's is what
@@ -8454,7 +8453,7 @@ the chain's layouts (`chainDep`) and records the cell (`Code.Cells`), and
 the install lists the code on it, or refuses it where it is invalid. The
 cell is invalidated before any object on its chain changes its layout or
 its prototype (`protoChanged`: `shapeAdded`, `layoutChanged` -- a delete,
-an attribute or an accessor defined, an insertion -- `setProto`,
+an attribute or an accessor defined, an insertion -- `objSetProto`,
 polyproto's), which breaks its code (`cellBroken`): each object on a
 chain with a cell is registered with the one above it (`protoInfo`'s
 `up` and `users`), so that a change finds every chain through the
@@ -8503,9 +8502,9 @@ the code depends on the protector (`Code.NoElements`) in place of checking
 both prototypes' layouts and elements at each. The two prototypes are
 marked while it holds (`objElemsWatched`), and the protector is on their
 layouts' side, which goes with a layout's new identity. Whatever gives
-either an element (`setElem`, the holes of `setArrayLength`), sparse
-elements (`markSparse`), an index in its table (`shapeAdded`) or a new
-prototype (`setProto`) breaks it first; the paths that append without
+either an element (`setElem`, the holes of `objSetArrayLen`), sparse
+elements (`objMarkSparse`), an index in its table (`shapeAdded`) or a new
+prototype (`objSetProto`) breaks it first; the paths that append without
 asking (`appendElem`, `createIndexed`) refuse a marked object and leave the
 store to `setElem`, and every other fast path that adds elements takes only
 an array of the realm's prototype, which neither prototype is, or one it
@@ -9120,10 +9119,9 @@ it handed out, and a closure everything it captured, so kept with a
 function whose bytecode outlives them they would keep a finished program's
 heap alive, for every later collection to mark again. A closed entry
 drops what its code read by address and the targets it was compiled for
-(`regClose`); a run's end clears its contexts' records up to what any
-code's native calls write (`callRefs`, which every compile raises) and,
-with no native code running, the stand-in frame of a callee's call of Go
-(`calleeFrame`). The
+(`regClose`); a run's end clears its contexts' records up to the first
+context that no call ran in and, with no native code running, the stand-in
+frame of a callee's call of Go (`calleeFrame`). The
 cache knows a function by its key, not its templates, so a template's code
 (`jitReg`) is code only while the cache holds it (`jitRegEntry`'s
 `cached`): the template's next call, or its native callers' next call of Go,
@@ -10819,7 +10817,8 @@ instructions on them (`ir`'s raw.go), a compare-and-branch an `ir.Branch`
 whose `Raw` names the compare (`RawBrI`, `RawBrU`, `RawBrF`). A
 function table's element is the table's read at the masked index; a heap
 access a `RawLoad` or `RawStore` of its element type, and a module
-variable a `RawCellGet` or `RawCellSet` of its cell. Only what has no
+variable a `RawCellGetI` or `RawCellGetF`, or a `RawCellSetI` or
+`RawCellSetF`, of its cell. Only what has no
 lowering is refused, by the operation's name, and the function runs in the
 typed interpreter.
 

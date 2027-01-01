@@ -1501,7 +1501,9 @@ Paths are relative to this repository; `go-intl:` paths are in
   in the new elements; `a[4]` is `undefined`.
 - **Expected:** 5, as in Node.
 - **Note:** read the array's `length` once after a growth is announced.
-- **Status:** open.
+- **Status:** fixed. Where a view follows its buffer's length, `getElem` and
+  `setElem` look at the shared memory's own length, and make the view's copy of
+  it again where that is short (`TestSharedBufferGrownElsewhere`).
 
 ## P3: small divergences
 
@@ -1839,18 +1841,16 @@ Paths are relative to this repository; `go-intl:` paths are in
   was made with -- one of a `{}` site's first two, before the site has
   learned its room, or one larger than its site settled on -- moves its
   properties to a table of their own, and the slots in the object's own
-  allocation stay there, unused. The meter counts the table but cannot see
-  the dead room, since the object doesn't record how much room it was made
+  allocation stay there, unused. The meter counted the table but could not see
+  the dead room, since the object did not record how much room it was made
   with.
-- **Effect:** such objects of 5 to 16 properties are counted at 0.75 to
-  0.84 of their live heap. Larger objects are counted closer to their heap
+- **Effect:** such objects of 5 to 16 properties were counted at 0.75 to
+  0.84 of their live heap. Larger objects were counted closer to their heap
   (0.96 at 20 properties, after the meter's count of a property table was
   corrected). A `{}` site learns its objects' room (`literalkeys.go`), so
   objects that outgrow theirs are rare.
-- **Status:** open. Counting the room needs it recorded on the object, for
-  example in a byte of `Object`'s padding. That touches the object's
-  layout, its equality functions, the inliner's costs and the layout lock,
-  so it is an item of its own.
+- **Status:** fixed. An object's header says how many properties it was made
+  with room for (`InlineCap`), and it is counted at its whole allocation.
 
 ### KI-101 A failed write of lastIndex leaves the legacy statics as they were
 - **Where:** `internal/vm/builtins_regexp.go`, `regexpMatch`: exec of a
@@ -2023,50 +2023,44 @@ Paths are relative to this repository; `go-intl:` paths are in
   validity cell says.
 
 ### KI-114 A script's memory measures more with the JIT on
-- **Where:** `internal/vm/memory.go`, `generic`. The walk that measures a
-  runtime's heap for `WithMemoryLimit` means to leave out what the JIT
-  keeps, and stops at its state and at its code's entries. From the code of
-  each closure it still reaches the description of the function's baseline
-  code, and the counts and operand kinds recorded for the JIT; and from the
-  runtime, the objects native code has ready for an object literal
-  (`siteSamples`). Some small functions also have a register code record
-  only with the JIT on.
-- **Effect:** the same script measures more in a runtime with the JIT, so
-  one near its limit may fail with `ErrMemoryLimit` a little sooner than
-  without it. A program of 600 small functions measures 222,049 bytes more
+- **Where:** `internal/vm/memory.go`. The walk that measures a runtime's heap
+  for `WithMemoryLimit` meant to leave out what the JIT keeps, and stopped at
+  its state and at its code's entries. From the code of each closure it still
+  reached the description of the function's baseline code, and the counts and
+  operand kinds recorded for the JIT; and from the runtime, the objects native
+  code has ready for an object literal (`siteSamples`).
+- **Effect:** the same script measured more in a runtime with the JIT, so
+  one near its limit could fail with `ErrMemoryLimit` a little sooner than
+  without it. A program of 600 small functions measured 222,049 bytes more
   after each has run once, and 422,449 more once all are compiled, some 370
-  and 700 bytes a function; before anything runs the difference is 49 bytes.
-  Native code itself is not counted. v0.48.0 to v0.49.3 leave out the same
+  and 700 bytes a function; before anything ran the difference was 49 bytes.
+  Native code itself was not counted. v0.48.0 to v0.49.3 leave out the same
   and no more, by their source; they were not measured, nor was the version
   it began with sought.
 - **Expected:** the same measure with the JIT on and off.
-- **Note:** give a runtime with the JIT some room in its limit: a kilobyte
-  for each function the script runs, by the figures above, and more for
-  large ones, whose records grow with their code.
-- **Status:** open.
+- **Status:** fixed. What the engine keeps to run a script faster is left out in
+  every tier (`keptForSpeed`, `typesForSpeed`), and a script measures the same
+  with the JIT on and off (`TestMemoryMeasureIsTheScripts`).
 
 ### KI-115 Under a memory limit, what a function is done with counts until it returns
 - **Where:** the registers of the functions under way, all of which
-  `internal/vm/memory.go` counts.
-- **Effect:** a value a function no longer uses -- a variable not read again,
-  an argument of a call that has returned -- can stay in memory until the
-  function uses its register for something else or returns, and counts toward
-  `WithMemoryLimit`. A script whose functions wait for one another, each done
-  with something large, can stop with `ErrMemoryLimit` though what it still
-  needs is below the limit. The memory is really held, without a limit as
-  well: no answer is wrong, and the limit is not passed. The interpreter and
-  the JIT both do it; the JIT can hold more, since the interpreter reuses
-  more of the registers of a call's arguments, so that a script near its
-  limit may meet it with the JIT and not without. In v0.30.0 and after, and
-  not sought before.
+  `internal/vm/memory.go` counted.
+- **Effect:** a value a function no longer used -- a variable not read again,
+  an argument of a call that has returned -- counted toward `WithMemoryLimit`
+  until the function used its register for something else or returned. A script
+  whose functions wait for one another, each done with something large, could
+  stop with `ErrMemoryLimit` though what it still needed was below the limit,
+  with the JIT sooner than without. In v0.30.0 and after, and not sought
+  before.
 - **Repro:** with a limit of 64 MiB, `function f(n) { const b = new
   Uint8Array(8 << 20); const k = b.length; return n ? k + f(n - 1) : k }
-  f(20)` stops with `ErrMemoryLimit`. It needs one buffer at a time.
+  f(20)` stopped with `ErrMemoryLimit`. It needs one buffer at a time.
 - **Expected:** the answer, 176160768.
-- **Note:** set a large value's variable to `undefined` once it is done with,
-  or use the value in a function of its own that returns before the next
-  call. With either, the example ends within the limit.
-- **Status:** open.
+- **Status:** fixed. Before a script is stopped at its limit, what the functions
+  under way, and the suspended ones, cannot read again is let go of
+  (`internal/vm/memory_frames.go`, `TestMemoryLimitDeadRegisters`). In a
+  runtime without a limit such a value still stays until its register is used
+  again or the function returns.
 
 ### KI-116 A generator kept after its runtime is closed can hold the runtime's value stack
 - **Where:** `internal/vm/reg_generator.go`. A generator that suspends takes a
@@ -2120,4 +2114,4 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Expected:** the namespace is described with its module as it was, as the
   other values that a look could change are. `DebugProperties` promises to run
   none of a script's code.
-- **Status:** open; the same at d0a94013f.
+- **Status:** open.
