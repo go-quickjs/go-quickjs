@@ -29,6 +29,7 @@ class M {
 	g(w) { TAIL }
 	f(o) { BODY }
 }
+PROTOTYPES
 var m1 = new M(new P(1, 2), new P(4, 8)), m2 = new M(new P(3, 1), new P(9, 9));
 function run(n) { var s = 0; for (var i = 0; i < n; i++) s += m1.f(m2) + i % 3; return s; }`
 
@@ -61,10 +62,16 @@ func TestJITTailDeepKeepsShallowPlan(t *testing.T) {
 		calls, writes, keeps, joins, cut, checks int
 		compiled                                 bool
 	}
-	count := func(t *testing.T, tail, body string) (sh shape) {
+	count := func(t *testing.T, tail, body string, mutable bool) (sh shape) {
+		start := false // the code being compiled is entered at f's start
 		jitTestSwitch(t, func(jc *jitTestConfig) {
 			jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
 				if fn.Name != "f" {
+					return
+				}
+				// Code entered in f's loop, which a stress has compiled too,
+				// reads p again after each call and has nothing to check.
+				if start = f.Entries[0].PC == 0; !start {
 					return
 				}
 				sh = shape{}
@@ -95,7 +102,7 @@ func TestJITTailDeepKeepsShallowPlan(t *testing.T) {
 				}
 			}
 			jc.codeHook = func(f JITFunction, text []byte, code *mir.Code) {
-				if f.Name == "f" {
+				if f.Name == "f" && start {
 					sh.compiled = true
 				}
 			}
@@ -104,7 +111,13 @@ func TestJITTailDeepKeepsShallowPlan(t *testing.T) {
 		t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 		r.SetJITWarmUp(1, 1)
 		r.SetJITBackground(false)
-		src := strings.Replace(strings.Replace(tailDeepSrc, "TAIL", tail, 1), "BODY", body, 1)
+		var prototypes string
+		if mutable {
+			// A protected copy of the method survives the deep call.
+			// Keep a mutable slot to exercise the check at the join.
+			prototypes = "M.prototype.version = P.prototype.version = 1;"
+		}
+		src := strings.NewReplacer("TAIL", tail, "BODY", body, "PROTOTYPES", prototypes).Replace(tailDeepSrc)
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
 			t.Fatal(err)
 		}
@@ -129,6 +142,7 @@ func TestJITTailDeepKeepsShallowPlan(t *testing.T) {
 		{"object", "this.a.h(this.b)", objects, true, false},
 		{"phi", "this.a.k(this.b)", objects, true, false},
 		{"primitive", "this.a.n(this.b)", "return this.g() + o.g();", false, true},
+		{"protected", "this.a.n(this.b)", "return this.g() + o.g();", false, false},
 		{"operand", "w.dot(w)", "var w = this.a.h(this.b); return this.g(w) + 0.5;", true, false},
 		{"kept", "this.a.n(this.b)", "var s = 0, p = o.a; for (var i = 0; i < 4; i++) s += this.g() + p.x; return s;", false, true},
 	} {
@@ -137,20 +151,23 @@ func TestJITTailDeepKeepsShallowPlan(t *testing.T) {
 			var tail, not shape
 			t.Run("tail", func(t *testing.T) {
 				// Serial: the test reads what it counts once both have returned.
-				tail = count(t, "return "+c.call+";", c.body)
+				tail = count(t, "return "+c.call+";", c.body, c.name == "primitive")
 			})
 			t.Run("not", func(t *testing.T) {
 				// Serial: the test reads what it counts once both have returned.
-				not = count(t, "var r = "+c.call+"; return r;", c.body)
+				not = count(t, "var r = "+c.call+"; return r;", c.body, c.name == "primitive")
 			})
 			if !tail.compiled || !not.compiled {
-				t.Fatalf("f compiled: in tail position %v, not %v", tail.compiled, not.compiled)
+				t.Fatalf("f compiled from its start: in tail position %v, not %v", tail.compiled, not.compiled)
 			}
 			if tail.calls != not.calls || tail.writes != not.writes || tail.keeps != not.keeps {
 				t.Errorf("f's code past the deep side: %d calls, %d property writes and %d keeps with g's call in tail position, %d, %d and %d with it not", tail.calls, tail.writes, tail.keeps, not.calls, not.writes, not.keeps)
 			}
 			if c.cut && (tail.cut == 0 || tail.joins != 0) || !c.cut && (tail.joins == 0 || tail.cut != 0) {
 				t.Errorf("deep paths: %d cut and %d going on at their joins, want them all %s", tail.cut, tail.joins, map[bool]string{true: "cut", false: "joined"}[c.cut])
+			}
+			if c.name == "protected" && tail.checks != 0 {
+				t.Errorf("deep paths checked a protected method %d times", tail.checks)
 			}
 			if c.checked && tail.checks == 0 {
 				t.Errorf("deep paths joined with no check of what their calls would have kept")
