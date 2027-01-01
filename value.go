@@ -151,10 +151,12 @@ func (v Value) gone() bool { return v.released() || v.rt != nil && v.rt.HeapClos
 // released reports whether v or a copy of it was released (Release).
 func (v Value) released() bool { return v.root != nil && v.root.Released() }
 
-// Release releases the host root held for v so the runtime's collector can
-// reclaim the underlying JavaScript value without waiting for Go's garbage
-// collector. It is safe and idempotent to call on primitives, the zero Value,
-// a closed runtime's value, or copies of the same Value.
+// Release says that the host is done with v, so that the runtime's next
+// collection can free what v alone kept, without waiting for Go's collector to
+// find v dropped. It is never needed: a Value the host just drops is let go of
+// too, only later. A second Release, of v or a copy of it, does nothing, nor does
+// that of a number, a boolean, undefined or null, of the zero Value, or of a
+// closed runtime's value.
 //
 // A released value and its copies name nothing any more. Their methods answer
 // as those of a closed runtime's values do -- with ErrClosed, or with what a

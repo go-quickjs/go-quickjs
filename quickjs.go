@@ -1015,8 +1015,7 @@ func hostReturned(rt *vm.Runtime, depth int) {
 //   - What Go itself cannot recover still ends the process: a Go stack
 //     overflow, running out of memory, concurrent map writes, os.Exit, a
 //     panic on another goroutine, such as one that fn starts, and a memory
-//     fault, unless its address is near zero, and on Windows any inside the
-//     code the JIT makes (WithJIT).
+//     fault, unless its address is near zero.
 //
 // Try sets no time limit: use CallContext for that. Call it on the runtime's
 // own goroutine, and keep no result of a failed fn.

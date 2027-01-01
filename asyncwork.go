@@ -54,10 +54,9 @@ func (r *Runtime) StartAsyncWork() *AsyncWork {
 // Post hands fn to the runtime, from any goroutine: fn is called exactly once,
 // as AsyncWork describes.
 //
-// Not inlined: its closures are known by their names (vm's holdsNothing).
-//
 //go:noinline
 func (w *AsyncWork) Post(fn func(err error)) {
+	// Not inlined: its closures are known by their names (vm's holdsNothing).
 	if w.w == nil {
 		fn(ErrClosed)
 		return

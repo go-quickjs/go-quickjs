@@ -20,10 +20,9 @@ import (
 // what it throws and the global object it falls back to are its realm's. An
 // array from another realm is not an instance of this realm's Array, as in a
 // browser an array from another frame is not.
-//
-// The engine's realm lives as long as root is reachable, so every method that
-// uses it keeps its Realm alive until it is done (TestRealmMethodsKeepRealm).
 type Realm struct {
+	// The engine's realm lives as long as root is reachable, so every method that
+	// uses it keeps its Realm alive until it is done (TestRealmMethodsKeepRealm).
 	rt    *Runtime
 	realm *vm.Realm
 	root  *heap.RootCell
