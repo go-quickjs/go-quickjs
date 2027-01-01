@@ -28,17 +28,15 @@ func armEmitWith(g *armGen) (*block, error) {
 	}
 
 	labels := map[bytecode.ROp]Label{}
-	var order []bytecode.ROp
+	// The handlers' bodies, which are emitted once all are known, in
+	// handlerOps' order: so any may go to another's label.
+	bodies := map[bytecode.ROp]func(){}
 	h := func(op bytecode.ROp, body func()) {
 		if !v.has(op) {
 			return
 		}
-		g.op = op
-		l := a.NewLabel()
-		a.Bind(l)
-		labels[op] = l
-		order = append(order, op)
-		body()
+		labels[op] = a.NewLabel()
+		bodies[op] = body
 	}
 
 	var far []bytecode.ROp
@@ -1603,13 +1601,23 @@ func armEmitWith(g *armGen) (*block, error) {
 		g.storeRegA(r9)
 	})
 
+	order, err := inOrder("arm64", bodies)
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range order {
+		g.op = op
+		a.Bind(labels[op])
+		bodies[op]()
+	}
+
 	if v.has(bytecode.RYield) {
 		a.Bind(mapStep)
 		g.mapStep()
 	}
 
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("arm64: handler jumped to before it was emitted: %v", missing)
+		return nil, fmt.Errorf("arm64: handler jumped to that there is none of: %v", missing)
 	}
 
 	if v == plain {
@@ -1653,6 +1661,10 @@ func armEmitWith(g *armGen) (*block, error) {
 	drainLate()
 	for i := 0; i < len(g.megaIdx); i++ {
 		g.megaIdx[i]()
+	}
+	drainLate()
+	for i := 0; i < len(g.last); i++ {
+		g.last[i]()
 	}
 	drainLate()
 

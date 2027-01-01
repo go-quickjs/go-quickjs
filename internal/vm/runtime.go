@@ -383,7 +383,7 @@ type Runtime struct {
 	// next (regEnter): a frame's handlers are given its state.
 	regFree *regState
 	// ofLast is the last cursor over an array made, which the next takes
-	// once its loop or pattern has closed it (arrCursor), and
+	// once its loop or pattern has released it (arrCursor), and
 	// clearReturnedFrames lets go.
 	ofLast *iterObject
 	// dictKeys is the keys of the last dictionary a for...in walked, by
@@ -462,6 +462,15 @@ type Runtime struct {
 	// shapeTable maps RecordShape IDs to *shape; placed before jitFields so
 	// native handlers read it at the same offset with and without quickjs_jit.
 	shapeTable []*shape
+	// cursorIs is the bits of the cursor that the native handlers stepped
+	// last and cursorAt the address of its iterState, noCursor and 0 where
+	// there is none: a loop's next step finds its state by comparing the
+	// register with cursorIs, where following it takes three loads, each
+	// waiting for the one before (nativegen's cursorState). Neither keeps the
+	// cursor: a register that has it does. A collection, after which another
+	// object may have its place, forgets both (sweepWeakCollections).
+	cursorIs uint64
+	cursorAt uintptr
 	// jitFields is the optional native tier's state, empty in builds
 	// without it. It comes after everything the interpreter reads, so that
 	// a build with the tier moves none of their offsets, and before the last
@@ -598,6 +607,9 @@ type runtimeTail struct {
 	// overdueAt is what had been allocated as overdue was last told, and
 	// overduePiece the most between two times of those since a collection.
 	overdueAt, overduePiece uint64
+	// cursorTurn, in a heap that poisons, is 1 or 2, by turns: whether
+	// cursorGone writes over the next released cursor. It is 0 in any other.
+	cursorTurn uint8
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

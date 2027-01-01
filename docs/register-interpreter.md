@@ -1491,12 +1491,29 @@ name while the object keeps its layout. A cursor whose keys hold no record's ind
 walks them before `layoutEnd`, asking only the layout; a record's keys
 are told apart past it, out of line.
 
+The native handlers know the cursor they stepped last by its bits, and have the
+address of its state beside them (`Runtime.cursorIs`, `cursorAt`; nativegen's
+`cursorState`). Followed from the register the state is three loads away, each
+waiting for the one before, and what a step reads waits for all of them; a
+processor whose window holds little more than a turn of the loop then runs the
+turns one after another. Compared, it is one load that waits for nothing. Loops
+in one another take the word from each other at each change of loop, which costs
+such a step the compare and two stores. The words keep nothing alive, and a
+collection, which alone frees an object, forgets them before it does.
+
 Cursors are reused rather than made at each loop. A for-in cursor needs no
 closing, but a loop left early marks it done all the same, so that the next
 loop takes it (`newForInObject`); an array's cursor that `iter_close` or
 `iter_close_throw` closes -- a pattern's end, a for-of left by a break --
 is released (`iterState.released`) and the next cursor over an array takes
-it (`arrCursor`). A pattern's rest element over an array whose rest is all
+it (`arrCursor`); so is one whose loop's step, `iter_next`, finds the
+array's end, so that a loop in a loop makes one cursor and not one a turn.
+`iter_next` alone says so, and not a pattern's step past the end: after it
+the loop's code is left for where a break goes, and it is outside the range of
+the loop's handler, which would close the cursor; a pattern's next step reads
+its cursor again. A heap that poisons writes over every other released cursor
+as the next loop starts or a collection comes, and an instruction that reads
+one then panics (`cursorGone`). A pattern's rest element over an array whose rest is all
 in its dense storage is copied at once (`regIterRest`).
 
 A for-of loop's body is in the ranges of the cursor's own handler, which
@@ -2044,8 +2061,12 @@ out so that what changes moves as little of the rest as it can.
   `init` replaces their table entries; `reg_tables.go`, which sorts after
   every such file, then makes the native exit table from the whole
   tables.
-- **The native block is laid out in `handlerOps`' order,** and what came
-  later goes last, so that it moves no handler before it. A path an early
+- **The native block is laid out in `handlerOps`' order:** the handlers
+  programs spend their time in first, by use, so that a loop's lie near one
+  another (docs/optimizing.md, "The order of the native handlers"), then the
+  others, what came later last, so that it moves no handler before it. The
+  emitters lay the bodies out once they know them all (`inOrder`), so the
+  source's order is by topic and any handler may go to another's label. A path an early
   handler takes rarely -- `get_index` by a key string, a tail call past
   `tailCallDepth`, a generator's step, a for-in's step -- is laid after the
   last handler, reached by a jump (amd64's `nativeGen.late`): laid in

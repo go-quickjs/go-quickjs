@@ -2,6 +2,7 @@ package nativegen
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
@@ -26,18 +27,15 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	}
 
 	labels := map[bytecode.ROp]Label{}
-	var order []bytecode.ROp
+	// The handlers' bodies, which are emitted once all are known, in
+	// handlerOps' order: so any may go to another's label.
+	bodies := map[bytecode.ROp]func(){}
 	h := func(op bytecode.ROp, body func()) {
 		if !v.has(op) {
 			return
 		}
-		g.op = op
-		a.Align(16)
-		l := a.NewLabel()
-		a.Bind(l)
-		labels[op] = l
-		order = append(order, op)
-		body()
+		labels[op] = a.NewLabel()
+		bodies[op] = body
 	}
 
 	var far []bytecode.ROp
@@ -647,6 +645,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 			g.keyIndex()
 			a.MovRR(R8, RCX)
 			a.Jmp(have)
+			a.Align(64)
 			a.Bind(typed)
 			a.MovRR(RCX, R8)
 			g.typedRead(RSI, RCX, &big)
@@ -665,6 +664,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		checkNotHole(R9)
 		g.storeRegA(R9)
 		g.late = append(g.late, func() {
+			a.Align(64)
 			a.Bind(typed)
 			a.MovRR(RCX, R8)
 			g.typedRead(RSI, RCX, &big)
@@ -802,6 +802,11 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Bind(done)
 		g.next()
 		g.late = append(g.late, func() {
+			// 12 bytes into a line: there the kinds' stores, which are jumped
+			// over one after another, lie across the fewest lines.
+			a.Align(64)
+			a.Nop(8)
+			a.Nop(4)
 			a.Bind(typed)
 			a.MovRR(RCX, R8)
 			g.decC(RDX)
@@ -1716,13 +1721,44 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		g.storeRegA(R9)
 	})
 
+	order, err := inOrder("amd64", bodies)
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range order {
+		g.op = op
+		if slices.Contains(usedOps, op) {
+			a.Align(64)
+		} else {
+			a.Align(16)
+		}
+		if v == plain {
+			for range 8 * linesBefore[op] {
+				a.Nop(8)
+			}
+		}
+		a.Bind(labels[op])
+		bodies[op]()
+	}
+	if v == plain {
+		// A line of padding, which nothing runs into: what comes after the
+		// handlers then lies as far from them as when its loops' sets of the
+		// op cache were counted, though iter_close and iter_step have since
+		// become shorter by a line (docs/optimizing.md, "The order of the
+		// native handlers"). It is no alignment: a few bytes more would cut
+		// that code into other lines.
+		for range 8 {
+			a.Nop(8)
+		}
+	}
+
 	if v.has(bytecode.RYield) {
 		a.Bind(mapStep)
 		g.mapStep()
 	}
 
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("amd64: handler jumped to before it was emitted: %v", missing)
+		return nil, fmt.Errorf("amd64: handler jumped to that there is none of: %v", missing)
 	}
 
 	if v == plain {
@@ -1767,6 +1803,10 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 	drainLate()
 	for i := 0; i < len(g.megaIdx); i++ {
 		g.megaIdx[i]()
+	}
+	drainLate()
+	for i := 0; i < len(g.last); i++ {
+		g.last[i]()
 	}
 	drainLate()
 

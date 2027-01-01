@@ -756,6 +756,11 @@ func main() {
 			}
 			fmt.Println("layoutpad: recorded the equality functions in", eqRel)
 		}
+		if moved, err := handlersMoved(); err != nil {
+			fatal(err)
+		} else if moved != "" {
+			fmt.Println("layoutpad:", moved)
+		}
 		if paged {
 			fmt.Println(pageAdvice)
 		}

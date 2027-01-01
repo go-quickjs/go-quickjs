@@ -472,6 +472,8 @@ go test ./internal/cmd/rootcheck                               # all of them, he
   too, so that what a reference no root held leads to is no object: the read
   panics, in `StringFlatView` and the collector's `visit`, or gives a wrong
   answer at once.
+  Of the cursors that a loop or a pattern has released for the next to take, every
+  other is overwritten too, and a later read of one panics (`cursorGone`).
 - **`QJS_HEAP_VERIFY=1`**: walks every root and live object after every GC to
   verify every `Ref` points to a valid, live, marked object on a marked line.
 - **`QJS_GC_STEPS=small`**: marks in steps at their own pace, in small heaps too

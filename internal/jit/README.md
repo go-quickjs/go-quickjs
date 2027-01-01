@@ -6203,7 +6203,8 @@ defined, a class's field initializer given and a function named after its
 key, of the closure's names -- and a for...in's cursor, a for...of's cursor
 of an array -- the interpreter's last, where its loop or pattern closed it
 (`arrCursor`), which native code's close gives back as `iter_close` does
-(`mir`'s `iterRelease`) -- a loop's step over an array where it reads its
+(`mir`'s `iterRelease`) and the loop's last step, Go's, as `iter_next` does
+(`jitStepPlain`) -- a loop's step over an array where it reads its
 dense storage or is done, and a destructuring's rest of an array all in its
 dense storage (`ssa.CallSite`'s `ForIn`, `ForOf`, `Step`, `abi.GoCallRest`:
 `jitGoCallPlain`'s `jitForInPlain`, `jitForOfPlain`, `jitStepPlain`,

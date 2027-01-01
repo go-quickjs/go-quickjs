@@ -502,6 +502,9 @@ func (r *Runtime) regIterNext(f *frame, c *regCode, k *regKept, regs *[1 << 16]V
 	}
 	f.pc = uint32(pc) + 1
 	v, more, err = r.iterNext(cur)
+	if !more && err == nil {
+		r.loopEnded(cur)
+	}
 stepped:
 	if err != nil {
 		return err

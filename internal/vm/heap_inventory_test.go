@@ -35,6 +35,7 @@ var vmRawPointerFields = map[string]string{
 	"memoryMeter.seen":    "scoped: cycle-detection address set during memory measurement",
 	"Realm.templateCache": "swept: tagged-template site cache keyed by bytecode identity",
 	"Runtime._":           "none: cache-line alignment padding",
+	"Runtime.cursorAt":    "none: a loop cursor's state, which the cursor keeps; forgotten at each collection (sweepWeakCollections)",
 	"Runtime.dateRoom":    "none: scratch space for date formatting",
 	// Register & typed code descriptors
 	"regCode.code":        "none: immutable bytecode slice base pointer",

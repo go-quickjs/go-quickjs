@@ -507,6 +507,16 @@ register backend's refusals by reason.
 in two builds, instruction by instruction, the native handlers' block
 included; its package comment gives its use.
 
+`opcache`, in internal/jit/verify's module, counts the entries of AMD Zen
+2's op cache that each micro-benchmark's loop takes without the JIT, and
+names the loops with more in one set than it holds (docs/optimizing.md, "The
+order of the native handlers", says when and how to run it). It reads what a
+loop runs from the processor's record of taken branches; any processor that
+has one will do, since only the code's addresses count, and those may be a
+Windows build's (`-at`). Checked against the counters of a Ryzen 5 3600, it
+tells the loops that are decoded again and again from those that are not,
+but not how much one loses.
+
 ## rootcheck
 
 `internal/cmd/rootcheck` finds references package vm's Go code holds in

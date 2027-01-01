@@ -55,10 +55,11 @@ type iterState struct {
 	delegation bool
 
 	done bool
-	// released marks an array's cursor whose loop or pattern has closed
-	// it (iter_close), which reads it no more: the next cursor over an
-	// array takes it (arrCursor). It follows done, where native code's
-	// close writes it (abi.IterReleased).
+	// released marks an array's cursor that its loop or pattern reads no
+	// more, for it has closed it (iter_close) or the loop's step has found
+	// the array's end (iter_next): the next cursor over an array takes it
+	// (arrCursor). It follows done, where native code's close writes it
+	// (abi.IterReleased).
 	released bool
 
 	// mapStep is the state of iter, a Map's or Set's iterator of keys or
@@ -129,6 +130,10 @@ func (r *Runtime) newIterObject(st iterState) Value {
 	return Obj(io.obj)
 }
 
+// noCursor is Runtime.cursorIs of no cursor: an object's bits with the
+// reference that no object has, which no register holds.
+const noCursor = uint64(heap.TagObject)
+
 type iterObject struct {
 	obj Object
 	st  iterState
@@ -198,11 +203,28 @@ func (st *iterState) forInOf() *forInState {
 	return &(*forInObject)(unsafe.Add(unsafe.Pointer(st), -int(unsafe.Offsetof(forInObject{}.st)))).in
 }
 
+// cursorAny is the state of the cursor v, read or not after its release, for
+// who counts memory: nil if v is none.
+func (r *Runtime) cursorAny(v Value) *iterState {
+	if h := r.head(v.Object()); headClass(h) == ClassCursor {
+		switch d := r.refs.Payload(h).(type) {
+		case *iterObject:
+			return &d.st
+		case *forInObject:
+			return &d.st
+		}
+	}
+	return nil
+}
+
 func (r *Runtime) cursorOf(v Value) *iterState {
 	if v.IsObject() {
 		if h := r.head(v.Object()); headClass(h) == ClassCursor {
 			switch d := r.refs.Payload(h).(type) {
 			case *iterObject:
+				if d.st.idx == goneCursor {
+					panic("vm: a cursor is read after its loop or pattern gave it back")
+				}
 				return &d.st
 			case *forInObject:
 				return &d.st

@@ -18,16 +18,39 @@ func (g *nativeGen) exoticData(dst, objPtr Reg, fail Label) {
 	a.Load(dst, dst, offESData+8)
 }
 
-// cursorState validates that R[off] is a ClassCursor Object and loads its
-// *iterState into dst, exiting otherwise. Clobbers RCX, R8, R9; preserves RAX.
+// cursorState loads the *iterState of the ClassCursor Object in R[off] into
+// dst, exiting where it holds none. Clobbers RCX, R8, R9; preserves RAX.
+//
+// The cursor stepped last is known by its bits (Runtime.cursorIs). Followed
+// from the register -- its reference, the object, its external record, the
+// payload -- the state is three loads away, each waiting for the one before,
+// and all that a step reads waits for them: a processor whose window holds
+// little more than one turn of a loop then runs the turns one after another.
+// Compared, it is one load from the runtime, which waits for nothing, and the
+// compare is a branch that is predicted.
 func (g *nativeGen) cursorState(dst, offReg Reg) {
 	a := g.a
-	g.object(dst, R8, offReg, R9)
-	a.LoadU8(RCX, dst, offHdrKind)
-	a.OpImm(Cmp, RCX, int32(ClassCursor), false)
-	a.Jcc(CondNE, g.exit)
-	g.exoticData(RCX, dst, g.exit)
-	a.Lea(dst, RCX, off("iterObject.st"))
+	is, at := rtRel(off("Runtime.cursorIs")), rtRel(off("Runtime.cursorAt"))
+	another, found := a.NewLabel(), a.NewLabel()
+	a.LoadIdx(R9, R12, offReg, 1, 0)
+	a.Load(RCX, RDI, ncRT)
+	a.CmpMem(R9, RCX, is, true)
+	a.Jcc(CondNE, another)
+	a.Load(dst, RCX, at)
+	a.Bind(found)
+	g.last = append(g.last, func() {
+		a.Bind(another)
+		g.objectFromVal(dst, R8, R9, g.exit)
+		a.LoadU8(RCX, dst, offHdrKind)
+		a.OpImm(Cmp, RCX, int32(ClassCursor), false)
+		a.Jcc(CondNE, g.exit)
+		g.exoticData(RCX, dst, g.exit)
+		a.Lea(dst, RCX, off("iterObject.st"))
+		a.Load(RCX, RDI, ncRT)
+		a.Store(RCX, is, R9)
+		a.Store(RCX, at, dst)
+		a.Jmp(found)
+	})
 }
 
 // iterNext is iter_next: a for-of's step over a dense array by the intrinsic
@@ -48,7 +71,8 @@ func (g *nativeGen) iterNext(genStep Label) {
 	g.refToPtr(R8, R8, RDX)
 	a.Load(RCX, RSI, off("iterState.idx"))
 	// Past the end of an array of no sparse elements, its length:
-	// the cursor done and the loop left, as iterNext leaves it.
+	// the cursor done and released, and the loop left, as regIterNext
+	// leaves it.
 	a.LoadU16(RDX, R8, offHdrAux16)
 	a.OpImm(And, RDX, int32(objHasExt|objHasSparseElements), false)
 	a.OpImm(Cmp, RDX, int32(objHasExt), false)
@@ -66,6 +90,7 @@ func (g *nativeGen) iterNext(genStep Label) {
 	a.Bind(end)
 	a.MovImm(RCX, 1)
 	a.Store8(RSI, off("iterState.done"), RCX)
+	a.Store8(RSI, off("iterState.released"), RCX)
 	g.immSC(RCX)
 	g.taken(RCX)
 }

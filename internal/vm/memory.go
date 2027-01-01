@@ -982,7 +982,7 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 			m.values = append(m.values, reflect.ValueOf(g))
 		}
 	case ClassCursor:
-		st := r.cursorOf(Obj(o))
+		st := r.cursorAny(Obj(o))
 		if st == nil {
 			return
 		}

@@ -438,7 +438,9 @@ func (r *Runtime) jitStepPlain(ctx *abi.Context) bool {
 	var v Value
 	switch i, els := st.idx, r.objElems(st.arr); {
 	case i >= int(r.objArrayLength(st.arr)):
-		st.done = true
+		// A loop's, a pattern's step being Go's by its own kind of call
+		// (abi.GoCallFill): released, as iter_next's handler releases it.
+		st.done, st.released = true, true
 		v = uninitialized
 	case i < len(els) && !isHole(els[i]):
 		st.idx++

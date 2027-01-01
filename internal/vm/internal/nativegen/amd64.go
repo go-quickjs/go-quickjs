@@ -31,7 +31,11 @@ type nativeGen struct {
 	final     []func()
 	mega      []func()
 	megaIdx   []func()
-	exits     []Label
+	// last is what is laid after all the other code: a path that came later,
+	// which there moves none of what a loop's sets of the op cache were
+	// counted with.
+	last  []func()
+	exits []Label
 
 	owned, jitting, bridging, inPlace, linking bool
 	callCount                                  int32

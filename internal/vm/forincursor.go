@@ -85,9 +85,19 @@ func forInLeave[_ any](r *Runtime) {
 	}
 }
 
+// arrCursor is startForOf's cursor over o, an array iterated by the
+// intrinsic iterator: the last one made (Runtime.ofLast), where its loop or
+// pattern has released it (iterState.released), or a new one, kept.
+//
+// It is released by what is the last of its loop or pattern to read it: the
+// loop's step that finds the array's end (loopEnded), and iter_close and
+// iter_close_throw, by which a break and a throw leave a loop and every pattern
+// ends. No script reaches a cursor, so that the register it was made in is its one
+// reader, and a loop or a pattern entered again makes its own.
+//
 //go:noinline
 func arrCursor[_ any](r *Runtime, o Object) Value {
-	if io := r.ofLast; io != nil && io.st.released {
+	if io := r.ofLast; io != nil && io.st.released && (r.cursorTurn == 0 || !r.cursorGone()) {
 		io.st = iterState{arr: o}
 		r.heap.ObjectBarrier(heap.Ref(io.obj))
 		return Obj(io.obj)
@@ -97,6 +107,43 @@ func arrCursor[_ any](r *Runtime, o Object) Value {
 	io.obj = co
 	r.ofLast = io
 	return Obj(co)
+}
+
+// loopEnded releases the cursor of a loop whose step has found its end, where
+// it is over an array: the loop reads it no more. iter_next is that step and no
+// other instruction's: it lies outside the range of the loop's handler, which
+// would close the cursor, and jumps past the loop's code, to where a break
+// that has closed it goes on. A pattern's steps go on past the end
+// (iter_step), and a yield*'s are iter_resume's.
+//
+//go:noinline
+func (r *Runtime) loopEnded(cursor Value) {
+	if st := r.cursorOf(cursor); st != nil && st.arr != 0 {
+		st.released = true
+	}
+}
+
+// goneCursor is the place (iterState.idx) of a cursor that cursorGone has
+// written over.
+const goneCursor = -1
+
+// cursorGone is for the runs that look for a cursor read after it was released,
+// which finds another loop's place in it: in a heap that poisons it writes over
+// the last cursor over an array, if released, and lets it go, so that the
+// instruction that reads it panics (cursorOf) -- a native handler and compiled
+// code leave to Go one that is neither done nor over an array -- and reports
+// that it did. It does so of every other cursor, so that those runs take
+// cursors again too, and before each collection, which a stress makes at
+// every safepoint (sweepWeakCollections).
+//
+//go:noinline
+func (r *Runtime) cursorGone() bool {
+	if r.cursorTurn = 3 - r.cursorTurn; r.cursorTurn == 2 {
+		return false
+	}
+	r.ofLast.st = iterState{idx: goneCursor}
+	r.ofLast = nil
+	return true
 }
 
 // forInChain is a prototype chain a for...in found no enumerable key on,

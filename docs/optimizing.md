@@ -195,9 +195,12 @@ about the code, the rest about where it and its data are.
   cases to move: its Go handlers are functions laid out one after
   another, and the native handlers a block in `handlerOps`' order. The
   placements move the block whole, after the closures, and do not vary
-  the layout inside it; a handler added moves those after it in its file
-  or the block, which is why new ones are appended
-  (docs/register-interpreter.md, "Code layout").
+  the layout inside it; a handler added, or one that grows, moves those
+  after it in its file or the block, which is why new ones are appended
+  (docs/register-interpreter.md, "Code layout"). A loop of few handlers that
+  is slower on Zen 2 at both placements, with level instructions, may have
+  more of them in one set of the op cache than it holds: count it with
+  `opcache` ("The order of the native handlers").
 - **Native code's layout inside a function.** Moving a whole native
   function by lines changes little; moving code within its lines, or
   changing distances inside it, does. The JIT's placements move code by
@@ -575,8 +578,8 @@ is a function of its own, so an edit to one moves no other's code but
 those after it in its file; there is no switch whose cases a lock would
 hold, and so no golden file of case offsets and no lever inside the
 loop. The native handlers' block is anchored by H (above); inside it the
-handlers are laid out in `handlerOps`' order, new handlers last, and
-arm64's block is not tuned at all.
+handlers are laid out in `handlerOps`' order, those used most first and new
+handlers last (below), and arm64's block is not tuned beyond that.
 
 The pads are never called and their variables never read: one init calls
 them behind a variable that is never true, which keeps the linker from
@@ -758,12 +761,48 @@ accepted as placement on that proof, without the dead code: the distance
 that suits one test costs another (Are We Fast Yet's List was 4.9% slower
 13 pages further away).
 
-When a change lands, run `go generate ./internal/vm`. A change that adds
-hot code where no lever reaches it should add a position or an anchor
+When a change lands, run `go generate ./internal/vm`. If it says that the
+native handlers have moved since their loops were last counted, count them
+again before the next release, with the pads made ("The order of the native
+handlers"). A change that adds hot code where no lever reaches it should add
+a position or an anchor
 (`layoutlock.txt`), its target recorded at the base it is compared with.
 What the lock leaves free, with the measurement of the lock against the
 layout it pinned, is in `docs/performance-plan.md` ("Measurement and
 tooling").
+
+### The order of the native handlers
+
+Zen 2's op cache has 64 sets of 8 entries, and the address's bits 6 to 11
+say which set a line of code is in. An entry is of one line and at most 8
+instructions, and a line that is jumped into at two places has entries for
+both. So a loop of a dozen handlers that lie anywhere in a block of 100 KB
+can have nine entries in one set though the cache is a tenth full, and is
+then decoded again on every turn. A change that made some handlers shorter
+did that to one micro-benchmark: 21 % more time with level instructions on a
+Ryzen 5 3600, all of it gone with one stretch of code moved by 64 bytes.
+
+So `handlerOps` names first the operations programs spend their time in, by
+their share of the native handlers' instructions, in which Web Tooling
+counts half and the V8 suite, Octane and Are We Fast Yet a sixth each:
+handlers that run together then lie within a few KB. That makes such a set
+rarer; it does not rule it out. `opcache` (docs/tools.md) counts the sets of
+the micro-benchmarks' loops, and `internal/vm/opcache.txt` keeps the last
+count with a sum of where the handlers began, by which `layoutpad` knows
+that they have moved. Before a release, and after a change to the handlers
+that is compared with a build before it:
+
+```sh
+go build -o /tmp/v8bench ./internal/cmd/v8bench
+GOOS=windows go build -o /tmp/v8bench.exe ./internal/cmd/v8bench
+(cd internal/jit/verify && go run ./cmd/opcache -native -record -jitter 1000 -at /tmp/v8bench.exe /tmp/v8bench)
+```
+
+It needs Linux, `perf` and a processor that records its taken branches,
+which CI's machines do not give. Its `-jitter` says how likely the next
+change is to overfill a set; its `-pads`, which nops would empty the ones
+there are, worth putting in only for code that is final. nativegen's
+`linesBefore` has those in use.
 
 ## Builds and the machine
 
