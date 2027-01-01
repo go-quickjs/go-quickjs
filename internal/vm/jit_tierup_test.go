@@ -1509,6 +1509,43 @@ func TestJITOSRRequestNextLoop(t *testing.T) {
 	run("pair(4)")
 }
 
+// The test at each end of a traversal can check the receiver's
+// tag for the first property in the loop. A primitive that passes
+// the null test must still reach its property, on either edge.
+func TestJITLoopReceiver(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitMarkingForTest(t)
+	r, run := jitTierRuntimeWithForTest(t, 8, `
+		const last = {next: null}, first = {next: last}
+		function walk(o) {
+			let x = o.first
+			while (x != null) {
+				const next = x.next
+				if (next === null) x = null
+				else x = next
+			}
+			return typeof x
+		}
+		function check(first) { return walk({first}) }
+	`, func(rt *Runtime) {
+		dda := rt.NewObject()
+		rt.MarkHTMLDDA(dda)
+		rt.objSetOwnRaw(rt.global, rt.atoms.intern("dda"), Obj(dda), propDefault)
+	})
+	r.SetJITBackground(false)
+	for range 32 {
+		run("check(first)")
+	}
+	if e := jitRegOfForTest(r, jitGlobalClosure(r, "walk")); e == nil || e.code == nil || e.frameOnly {
+		t.Fatal("walk has no native entry")
+	}
+	run(`[check(dda), check({next: dda}), check(null), check(undefined),
+		check({next: 0}), check(false), check("str"), check(first)].join()`)
+}
+
 // A store inside an old object must remember a young reference even
 // after the same code has stored non-references with nearby tag bits.
 func TestJITInlinePropertyPrefix(t *testing.T) {

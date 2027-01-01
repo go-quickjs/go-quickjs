@@ -3851,7 +3851,11 @@ func (c *a64Compiler) looseNullish(v *ssa.Value, to *a64Target) {
 		primitive := c.a.NewLabel()
 		c.heapCmpTag(w, a64A, c.enc.TagObject)
 		c.a.BCond(arm64.NE, primitive)
-		c.addCold(a64Cold{kind: a64ColdNullish, r: w, l0: primitive, l1: t.yes, l2: t.no})
+		other := t.no
+		if c.useFlags[v.ID]&loopObject != 0 {
+			other = c.stubLabel(v.State, exitKind(v.Aux))
+		}
+		c.addCold(a64Cold{kind: a64ColdNullish, r: w, l0: primitive, l1: t.yes, l2: other})
 	} else {
 		for _, word := range []uint64{c.enc.Null, c.enc.Undefined} {
 			c.movImm(a64A, word)
@@ -4273,7 +4277,7 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 
 func (c *a64Compiler) objectOf(v *ssa.Value, dst arm64.Reg, guard a64Guard) bool {
 	w := c.gpr(v.Args[0], a64A)
-	if v.Known {
+	if v.Known || c.useFlags[v.ID]&loopObject != 0 {
 		c.a.AndImm(dst, w, 0xFFFFFFFF, true)
 		return true
 	}
@@ -15212,7 +15216,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		}
 		if c.useFlags[v.ID]&directReceiver != 0 {
 			w := c.gpr(v.Args[0], a64A)
-			if !v.Known {
+			if !v.Known && c.useFlags[v.ID]&loopObject == 0 {
 				c.heapCmpTag(w, a64B, c.enc.TagObject)
 				c.guardFor(v).jump(arm64.NE)
 			}
@@ -15221,7 +15225,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			break
 		}
 		if c.unread(v) {
-			if !v.Known {
+			if !v.Known && c.useFlags[v.ID]&loopObject == 0 {
 				c.heapCmpTag(c.gpr(v.Args[0], a64A), a64B, c.enc.TagObject)
 				c.guardFor(v).jump(arm64.NE)
 			}

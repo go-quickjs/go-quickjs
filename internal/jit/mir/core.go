@@ -2064,6 +2064,10 @@ const directReceiver byte = 1 << 6
 // indexedTable marks a paired load whose cases all select a slot by Ref.
 const indexedTable byte = 1 << 7
 
+// loopObject marks the two null tests that prove a loop receiver
+// is an object, and the guard they subsume. Neither uses otherSlot.
+const loopObject = otherSlot
+
 // findLazy marks values that need no location of their own.
 //
 // Count ordinary uses exactly. Each test below asks whether a particular
@@ -2573,6 +2577,9 @@ func (c *core) findFused(uses []int32) {
 				break
 			}
 			c.fused[v.ID], c.lazy[v.ID] = true, true
+			if v.Op == ssa.OpLooseNullish && loopNullish(v) {
+				c.loopReceiver(b.Succs[1])
+			}
 			if v.Op == ssa.OpCmpI32 {
 				// (x & mask) == 0 or != 0. The test reads x at the
 				// branch, and no other use needs the masked result.
@@ -2592,6 +2599,43 @@ func (c *core) findFused(uses []int32) {
 			}
 			v = v.Args[0]
 		}
+	}
+}
+
+// loopReceiver recognizes a traversal whose entry and back edge
+// both test the word the header takes as its receiver. A non-null
+// primitive would fail the first object guard. Leave at the test
+// instead, before moving the word into the phi.
+func (c *core) loopReceiver(h *ssa.Block) {
+	if len(h.Preds) != 2 {
+		return
+	}
+	for _, p := range h.Preds {
+		v := p.Control
+		if v == nil || v.Block != p || v.Op != ssa.OpLooseNullish || !c.isFused(v) ||
+			!loopNullish(v) || v.State == nil || p.Succs[1] != h || p.Succs[0] == h {
+			return
+		}
+	}
+	for _, v := range h.Values {
+		switch v.Op {
+		case ssa.OpPhi, ssa.OpKeep, ssa.OpKept:
+			continue
+		case ssa.OpObjectOf:
+			x := v.Args[0]
+			if x.Op == ssa.OpKept {
+				x = x.Args[1]
+			}
+			if v.Index != 0 || v.Known || c.knownObject(v) || x.Op != ssa.OpPhi || x.Block != h ||
+				x.Args[0] != h.Preds[0].Control.Args[0] || x.Args[1] != h.Preds[1].Control.Args[0] {
+				return
+			}
+			c.useFlags[v.ID] |= loopObject
+			for _, p := range h.Preds {
+				c.useFlags[p.Control.ID] |= loopObject
+			}
+		}
+		return
 	}
 }
 

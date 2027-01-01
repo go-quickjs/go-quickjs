@@ -13327,7 +13327,7 @@ func (c *compiler) objectOf(v *ssa.Value, into int, address bool, guard guardTo)
 	} else {
 		w = c.gpr(a, scratchA)
 	}
-	if !v.Known {
+	if !v.Known && c.useFlags[v.ID]&loopObject == 0 {
 		c.heapCmpTag(w, scratchB, c.enc.TagObject)
 		guard.jump(amd64.CondNE)
 	}
@@ -18355,7 +18355,11 @@ func (c *compiler) looseNullish(v *ssa.Value, to *target) {
 		primitive := c.a.NewLabel()
 		c.heapCmpTag(w, scratchA, c.enc.TagObject)
 		c.a.Jcc(amd64.CondNE, primitive)
-		c.addCold(amd64Cold{kind: amd64ColdNullish, r: w, l0: primitive, l1: t.yes, l2: t.no})
+		other := t.no
+		if c.useFlags[v.ID]&loopObject != 0 {
+			other = c.stubLabel(v.State, exitKind(v.Aux))
+		}
+		c.addCold(amd64Cold{kind: amd64ColdNullish, r: w, l0: primitive, l1: t.yes, l2: other})
 	} else {
 		for _, word := range []uint64{c.enc.Null, c.enc.Undefined} {
 			c.cmpWord(w, word)

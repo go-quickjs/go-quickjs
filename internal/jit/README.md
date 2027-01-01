@@ -4566,6 +4566,12 @@ A loose null test of a load or phi that continues a loop on the
 non-null arm checks the object tag first. Objects still test the
 `[[IsHTMLDDA]]` flag. The comparisons with null and undefined
 are on the primitive path, out of line on both architectures.
+When both the entry and the back edge make that test of the
+word they give a phi, and the loop first guards that word as
+an object, the tests do the guard's work. A primitive other
+than null or undefined leaves at its test's frame state, before
+the edge moves. A keep can change the word's source without
+changing which word the guard sees.
 
 A loop can carry a captured number in a double phi. Its first numeric
 read must be on the straight-line path from its header, and both
