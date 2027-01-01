@@ -19,7 +19,8 @@ import "slices"
 // needs the loop's state at its instruction, and so do reads of memory,
 // boxes (sinkLoopBoxes sinks them), constants other than up to two nonzero
 // doubles per innermost loop, and cells (rematerializeUpvalues
-// reads them again near each use): the guards and reads of the loop's
+// reads them again near each use), but those a loop's every turn uses
+// (hoistCells): the guards and reads of the loop's
 // invariants leave it by the peeled iteration's (peel.go), but a loop's
 // cursor's guard, which goes onto the edges into the loop (entryGuards). A value moved
 // changes no state: it is the same value, defined earlier, and every state
@@ -194,6 +195,9 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 		if size[l] == 1 {
 			constants = loopConstantRoom(f.Blocks[lf.header[l]])
 		}
+		if size[l] == 1 {
+			hoistCells(f, dom, f.Blocks[lf.header[l]], target, blocks[start[l]:start[l+1]])
+		}
 		var hoistedConsts [2]*Value
 		nHoisted := 0
 		// What moves to target, where the loop around this one has it,
@@ -260,6 +264,69 @@ func licm(f *Func, dom *domTree, lf *loopForest) {
 	}
 	if subst != nil {
 		rewriteChain(f, subst, true)
+	}
+}
+
+// loopCells is how many captured bindings' cells hoistCells finds before an
+// innermost loop, each held in a general register through it.
+const loopCells = 2
+
+// hoistCells finds the cells of captured bindings (OpUpvalueCell) that an
+// innermost loop of no call uses at every turn once, before it, in target,
+// the block that dominates its header. A cell is found by three loads, each
+// of what the one before read -- the frame's list of cells, the cell, where
+// its value is now -- and stays where it is until a call: a scope's end is
+// one (GoClose), which closes a cell, and so is what makes one. So a cell
+// the loop uses is there before it. The three stood before the store in
+// every turn of a loop that sums into a captured variable, whose value the
+// loop holds in a register: the processor learns where such a store goes
+// only at their end, later than the loads of the next turn, which may have
+// to wait for it.
+//
+// The loop is entered on one edge alone, from target: on another, past
+// target, a call may have moved the cell.
+func hoistCells(f *Func, dom *domTree, h, target *Block, blocks []*Block) {
+	entries := 0
+	for k, p := range h.Preds {
+		if !backEdge(dom, h, k) {
+			entries++
+			if p != target {
+				return
+			}
+		}
+	}
+	if entries != 1 {
+		return
+	}
+	room := loopCells
+	for _, b := range blocks {
+		if room == 0 {
+			return
+		}
+		every := true
+		for k, p := range h.Preds {
+			if backEdge(dom, h, k) && !dom.dominates(b, p) {
+				every = false
+				break
+			}
+		}
+		f.LicmSteps += len(h.Preds)
+		if !every {
+			continue
+		}
+		keep := b.Values[:0]
+		f.LicmSteps += len(b.Values)
+		for _, v := range b.Values {
+			if v.Op == OpUpvalueCell && len(v.Args) == 0 && room > 0 {
+				room--
+				v.Block = target
+				target.Values = f.appendValue(target.Values, v)
+				f.Hoisted++
+				continue
+			}
+			keep = append(keep, v)
+		}
+		b.Values = keep
 	}
 }
 

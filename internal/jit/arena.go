@@ -305,9 +305,10 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 }
 
 // placeApart copies each of list into the arena, as place does, on pages
-// that hold no code placed before them: a batch's first code starts at a
-// page boundary past everything placed in the chunk code is packed into, or
-// in a new chunk, and the batch's later codes follow it; code longer than a
+// that hold no code placed before them: a batch's first code starts in the
+// first page past everything placed in the chunk code is packed into, or in a
+// new chunk, as far into it as apartPad says, and the batch's later codes
+// follow it; code longer than a
 // chunk has one of its own, as place gives it. Where code is written in a
 // thread's window (writeWindows), which leaves every page executable for the
 // other threads, the batch starts right after the code before it. Code of
@@ -478,17 +479,39 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 	return out, nil
 }
 
+// apartStagger is how many cache lines further into its page a batch placed
+// apart begins than the batch before it.
+//
+// A processor's caches of instructions choose a set by an address's place in a
+// page of 4 KiB: 64 sets, one for each cache line. Code compiled in the
+// background is mostly a batch for each function, and with each at its page's
+// beginning, the functions a loop calls have their first lines, which every call
+// runs, in the same few sets. 27 is odd, so that 64 batches begin at 64
+// different lines, and it is near 64 divided by the golden ratio's square, which
+// spreads any few that follow each other over the page: five begin 10 lines or
+// more from one another. One line further each time would set each batch beside
+// the next, over which it lies in all sets but one.
+const apartStagger = 27
+
 // apartPad is the offset past its page boundary that placeApart begins a
 // batch at, of n bytes first, with room bytes from that boundary to its
-// chunk's end: 0, or under LayoutSeed's draw of under 4 KiB, as place
-// varies where a chunk's code begins, so that a benchmark's placements
-// move the code compiled in the background as they move the rest: drawn
-// once for each batch (batches).
+// chunk's end: apartStagger's, and under LayoutSeed a draw's of under 4 KiB
+// more, as place varies where a chunk's code begins, so that a benchmark's
+// placements move the code compiled in the background as they move the rest:
+// drawn once for each batch (batches). It is 0 where the batch would not fit
+// else.
 func (a *Arena) apartPad(n, room int) int {
-	if a.seed == 0 || a.reuse {
+	if a.reuse {
 		return 0
 	}
-	pad := int(a.layoutDraw(3, a.batches)%layoutChunkSpan) / codeAlign * codeAlign
+	lines := uint64(0)
+	if !writeWindows { // else a batch follows the code before it
+		lines = a.batches * apartStagger
+	}
+	if a.seed != 0 {
+		lines += a.layoutDraw(3, a.batches) % layoutChunkSpan / codeAlign
+	}
+	pad := int(lines * codeAlign % layoutChunkSpan)
 	if pad+n > room {
 		return 0
 	}

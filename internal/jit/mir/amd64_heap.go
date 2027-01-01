@@ -1283,14 +1283,15 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 	noRef := c.plainStore(x)
 	switch {
 	case v.Upvalue:
-		if r := c.gpr(v.Args[0], scratchA); r != scratchA {
-			c.a.MovRR(scratchA, r)
-		}
+		r := c.gpr(v.Args[0], scratchA)
 		w := loadVal()
-		c.a.Store(scratchA, 0, w)
+		c.a.Store(r, 0, w)
 		if noRef {
 			c.checkPlain(x, w)
 		} else {
+			if r != scratchA {
+				c.a.MovRR(scratchA, r)
+			}
 			// If writing a heap Ref to a closed upvalue cell (slot outside heapStack),
 			// run the StickyImmix object barrier on the enclosing CellHeader.
 			done, barrier := c.a.NewLabel(), c.a.NewLabel()
@@ -1314,9 +1315,10 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 			c.a.Bind(done)
 		}
 	case v.Global:
-		if r := c.gpr(v.Args[0], scratchA); r != scratchA {
-			c.a.MovRR(scratchA, r)
-		}
+		// Through the register the cell's address is in, which its loads go
+		// through too: a processor that hands a load the word of a store just
+		// before it knows the two by their register and displacement.
+		r := c.gpr(v.Args[0], scratchA)
 		cell := v.Args[0]
 		if cell.Op == ssa.OpGlobalCell && cell.Epoch != 0 {
 			// Writable while the count the cell's guard checked is the
@@ -1327,7 +1329,7 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 				c.a.MovQToX(xScratch2, scratchB)
 			}
 			w := loadVal()
-			c.a.Store(scratchA, 0, w)
+			c.a.Store(r, 0, w)
 			if noRef {
 				c.checkPlain(x, w)
 			} else {
@@ -1359,7 +1361,7 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 		c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.PropWritable), false)
 		guard.jump(amd64.CondNE)
 		w := loadVal()
-		c.a.Store(scratchA, 0, w)
+		c.a.Store(r, 0, w)
 		if noRef {
 			c.checkPlain(x, w)
 		} else {

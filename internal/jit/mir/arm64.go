@@ -8822,6 +8822,15 @@ func (c *a64Compiler) iterStep(v *ssa.Value, slow arm64.Label) {
 		if p := c.gpr(v.Args[1], a64D); p != a64D {
 			c.a.MovRR(a64D, p)
 		}
+	} else if forInCursor(x, c.enc) {
+		// A for...in's own, whose step is made in the code's way.
+		done := c.a.NewLabel()
+		c.forInState(a64D, c.gpr(x, a64A), a64GuardLabel(c, slow))
+		c.a.LoadU8(a64C, a64D, c.enc.IterDone)
+		c.a.Cbnz(a64C, slow, false)
+		c.forInStep(v, slow, slow, done, true)
+		c.a.Bind(done)
+		return
 	} else if v.Calls()[0].Cursor {
 		// A cursor, which a guard found (cursorOf): its Ref in B
 		// still where the guard's code ended right before, as amd64's.
@@ -8855,7 +8864,7 @@ func (c *a64Compiler) iterStep(v *ssa.Value, slow arm64.Label) {
 				if gens || nexts != ([2]uintptr{}) {
 					notForIn = c.a.NewLabel()
 				}
-				c.forInStep(v, notForIn, slow, done)
+				c.forInStep(v, notForIn, slow, done, false)
 				if notForIn == slow {
 					return
 				}
@@ -8897,26 +8906,47 @@ func (c *a64Compiler) iterStep(v *ssa.Value, slow arm64.Label) {
 	c.a.Store(a64D, c.enc.IterIdx, a64C)
 }
 
+// forInState is amd64's: dst the state of cursor w, one a for...in's start in
+// the same code made. It uses B and C, and dst, which is not C or w.
+func (c *a64Compiler) forInState(dst, w arm64.Reg, fail a64Guard) {
+	own, found := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(dst, a64Ctx, abi.OffHost)
+	c.a.Load(dst, dst, c.enc.HostForInLast)
+	c.a.Cbz(dst, own, true)
+	c.a.LoadU32(a64C, dst, 0) // its Object, forInObject's first field
+	c.a.Cmp(a64C, w, false)
+	c.a.BCond(arm64.NE, own)
+	c.a.AddImm(dst, dst, int64(c.enc.IterState), true)
+	c.a.Bind(found)
+	c.addColdFunc(func() {
+		c.a.Bind(own)
+		c.a.AndImm(a64B, w, 0xFFFFFFFF, true)
+		c.objectPart(dst, a64B, a64C, c.enc.ClassCursor, c.enc.IterState, fail)
+		c.a.B(found)
+	})
+}
+
 // forInStep is amd64's: a for...in's step over the keys of its object's
 // layout, over an array's indices (forInIndex) or over an ordinary
 // object's record's indices before its names, the cursor's state in D,
-// or on to notForIn for another cursor. It uses A, B, C and D, and F0.
-func (c *a64Compiler) forInStep(v *ssa.Value, notForIn, slow, done arm64.Label) {
+// or on to notForIn for another cursor. With inline the cursor is a
+// for...in's (forInState), and the code runs into a layout's key's step,
+// done to be bound right after it. It uses A, B, C and D, and F0.
+func (c *a64Compiler) forInStep(v *ssa.Value, notForIn, slow, done arm64.Label, inline bool) {
 	fail := a64GuardLabel(c, slow)
 	in := c.enc.ForInState
-	c.a.LoadU8(a64C, a64D, c.enc.IterForIn)
-	c.a.Cbz(a64C, notForIn, false)
+	if !inline {
+		c.a.LoadU8(a64C, a64D, c.enc.IterForIn)
+		c.a.Cbz(a64C, notForIn, false)
+	}
 	// An array's indices, walked first.
 	c.a.Load(a64A, a64D, c.enc.IterIdx)
 	c.a.Load(a64C, a64D, in+c.enc.ForInIndexKeys)
 	c.a.Cmp(a64A, a64C, true)
 	indices := slow
-	if forInIndices(c.f) {
+	byIndex := forInIndices(c.f)
+	if byIndex {
 		indices = c.a.NewLabel()
-		defer func() {
-			c.a.Bind(indices)
-			c.forInIndex(v, slow, done)
-		}()
 	}
 	c.a.BCond(arm64.LT, indices)
 	// Before layoutEnd, where no key is a record's index, the object of the
@@ -8944,7 +8974,26 @@ func (c *a64Compiler) forInStep(v *ssa.Value, notForIn, slow, done arm64.Label) 
 	c.a.Store(c.kvr(), keep, a64B)
 	c.a.AddImm(a64A, a64A, 1, true)
 	c.a.Store(a64D, c.enc.IterIdx, a64A)
+	rest := func() {
+		c.forInStepRest(v, end, other, key, slow, done, inShape)
+		if byIndex {
+			c.a.Bind(indices)
+			c.forInIndex(v, slow, done)
+		}
+	}
+	if inline {
+		c.addColdFunc(rest)
+		return
+	}
 	c.a.B(done)
+	rest()
+}
+
+// forInStepRest is amd64's: a for...in's walk's end, at end, and past the
+// names walked alone, at other, a record's keys, handed out at key.
+func (c *a64Compiler) forInStepRest(v *ssa.Value, end, other, key, slow, done arm64.Label, inShape func()) {
+	fail := a64GuardLabel(c, slow)
+	in, keep := c.enc.ForInState, c.keepDisp(v.Index)
 	// Done: the cursor marked so, the answer the uninitialized value.
 	c.a.Bind(end)
 	c.movImm(a64A, 1)
@@ -9212,7 +9261,7 @@ func (c *a64Compiler) recordWord(val, t arm64.Reg, other arm64.Label) {
 // *shape is in C are none, or a chain the realm found no enumerable key on,
 // each with no elements. It uses A, B and C.
 func (c *a64Compiler) forInProtos(slow arm64.Label) {
-	protos, walk := c.a.NewLabel(), c.a.NewLabel()
+	protos, chain, walk := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.LoadU32(a64A, a64C, c.enc.ShapeProto)
 	c.a.Cbz(a64A, protos, false)
 	c.a.Load(a64B, a64Ctx, abi.OffHost)
@@ -9225,10 +9274,24 @@ func (c *a64Compiler) forInProtos(slow arm64.Label) {
 		c.a.BCond(arm64.NE, next)
 		c.a.Load(a64C, a64B, at+c.enc.ChainCell)
 		c.a.LoadU8(a64C, a64C, c.enc.CellValid)
-		c.a.Cbnz(a64C, walk, false)
+		c.a.Cbz(a64C, next, false)
+		c.a.AddImm(a64B, a64B, int64(at), true)
+		c.a.B(chain)
 		c.a.Bind(next)
 	}
 	c.a.B(slow)
+	// The chain's own word of what is above its first object, as amd64's.
+	c.a.Bind(chain)
+	c.refToPtr(a64A, a64A)
+	c.forInPlain(a64A, slow)
+	c.a.LoadU32(a64A, a64B, c.enc.ChainProto+4)
+	c.a.Cbz(a64A, protos, false)
+	c.a.LoadU32(a64C, a64B, c.enc.ChainProto)
+	c.a.Cmp(a64A, a64C, false)
+	c.a.BCond(arm64.EQ, walk)
+	c.refToPtr(a64A, a64A)
+	c.forInPlain(a64A, slow)
+	c.a.B(protos)
 	c.a.Bind(walk)
 	c.refToPtr(a64B, a64A)
 	c.forInPlain(a64B, slow)
@@ -13453,13 +13516,17 @@ func (c *a64Compiler) forInDone(v *ssa.Value) {
 		w = c.gpr(x, a64A)
 	}
 	done := c.a.NewLabel()
-	c.heapCmpTag(w, a64B, c.enc.TagObject)
-	c.a.BCond(arm64.NE, done)
-	c.a.AndImm(a64B, w, 0xFFFFFFFF, true)
-	c.a.Cbz(a64B, done, true)
-	c.objectPart(a64B, a64B, a64C, c.enc.ClassCursor, c.enc.IterState, a64GuardLabel(c, done))
-	c.a.LoadU8(a64C, a64B, c.enc.IterForIn)
-	c.a.Cbz(a64C, done, false)
+	if forInCursor(x, c.enc) {
+		c.forInState(a64B, w, a64GuardLabel(c, done))
+	} else {
+		c.heapCmpTag(w, a64B, c.enc.TagObject)
+		c.a.BCond(arm64.NE, done)
+		c.a.AndImm(a64B, w, 0xFFFFFFFF, true)
+		c.a.Cbz(a64B, done, true)
+		c.objectPart(a64B, a64B, a64C, c.enc.ClassCursor, c.enc.IterState, a64GuardLabel(c, done))
+		c.a.LoadU8(a64C, a64B, c.enc.IterForIn)
+		c.a.Cbz(a64C, done, false)
+	}
 	c.movImm(a64A, 1)
 	c.a.Store8(a64B, c.enc.IterDone, a64A)
 	c.a.Bind(done)
@@ -14377,6 +14444,9 @@ func (c *a64Compiler) cursorOf(v *ssa.Value, guard a64Guard) {
 		return
 	}
 	x := v.Args[0]
+	if forInCursor(x, c.enc) {
+		return // as amd64's
+	}
 	w := c.gpr(x, a64A)
 	c.heapCmpTag(w, a64C, c.enc.TagObject)
 	guard.jump(arm64.NE)

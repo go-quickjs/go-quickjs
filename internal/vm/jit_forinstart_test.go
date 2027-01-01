@@ -229,3 +229,93 @@ func TestJITForInRecordReplaced(t *testing.T) {
 		t.Error("the loops ran in the interpreter")
 	}
 }
+
+// forInChainsSetup's loops start over objects of prototype chains of one to
+// four prototypes, two chains a time as the realm keeps two, and each
+// prototype in turn gains an element, which no validity cell sees, and loses
+// it: a loop's start looks at every prototype's elements, those above the
+// first by the chain's own word of them where there is at most one
+// (forInChain). between's cursor is not the runtime's last any more when its
+// steps and its end run: loops inside, of other objects, made or took
+// another, and a collection has the runtime let go of the last.
+const forInChainsSetup = `
+function keys(x) { let s = ''; for (const k in x) s += k; return s }
+function first(x) { for (const k in x) return k; return '-' }
+function chain(n) {
+	const protos = [Object.prototype]
+	for (let i = 1; i < n; i++) protos.unshift(Object.create(protos[0]))
+	const o = Object.create(protos[0]); o.a = 1; o.b = 2
+	return { o, protos }
+}
+const chains = [chain(1), chain(2), chain(3), chain(4)]
+function grown() {
+	const out = []
+	for (const { o, protos } of chains) {
+		for (let i = 0; i < 20; i++) keys(o)
+		for (const p of protos) {
+			p[3] = 'e'; out.push(keys(o) + first(o)); delete p[3]; out.push(keys(o) + first(o))
+		}
+	}
+	return out.join()
+}
+function between(x, y, n) {
+	let s = 0
+	for (let i = 0; i < n; i++) {
+		for (const k in x) {
+			for (const l in y) { s += k.length + l.length; if (i & 1) break }
+			if (i % 50 === 9) collect()
+			if (i % 3 === 0) break
+		}
+	}
+	return s
+}
+function all() { return grown() + ' ' + between({ a: 1, b: 2, c: 3 }, { dd: 1, ee: 2 }, 60) }
+`
+
+func TestJITForInChains(t *testing.T) {
+	// Serial: the write-barrier flag (jitMarkingForTest).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			var rounds []string
+			for range 20 {
+				rounds = append(rounds, "all()")
+			}
+			r := jitAgreesForTestMade(t, Config{}, jitStressConfig{}, func(r *Runtime) {
+				r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
+					func(r *Runtime, _ Value, _ []Value) (Value, error) {
+						r.heap.RequestMajorGC()
+						return Undefined, nil
+					})), propDefault)
+			}, forInChainsSetup, rounds...)
+			for _, fn := range []string{"keys", "between"} {
+				if jitNativeUsesForTest(r, fn) == 0 {
+					t.Errorf("%s ran no native code", fn)
+				}
+			}
+			// The element's key, 3, after the object's own two, wherever on
+			// the chain it was, and gone with it.
+			var want []string
+			for n := 1; n <= 4; n++ {
+				for range n {
+					want = append(want, "ab3a", "aba")
+				}
+			}
+			v, err := r.Run(compileForTest(t, "grown()"))
+			if err != nil || r.strGo(v.String()) != strings.Join(want, ",") {
+				t.Fatalf("grown() = %v, %v; want %s", v, err, strings.Join(want, ","))
+			}
+			// Of 60 turns 20 end at x's first key and 40 walk its three, and
+			// half of each kind end y's walk at its first of two: 3 a step.
+			if v, err := r.Run(compileForTest(t, "between({ a: 1, b: 2, c: 3 }, { dd: 1, ee: 2 }, 60)")); err != nil || v.Number() != 630 {
+				t.Fatalf("between = %v, %v; want 630", v, err)
+			}
+		})
+	}
+}

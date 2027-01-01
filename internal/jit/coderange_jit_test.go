@@ -517,6 +517,9 @@ func TestArenaApartRollback(t *testing.T) {
 		want := first.Base() + 128
 		if !writeWindows {
 			want = uintptr(alignUp(int(want), os.Getpagesize()))
+			if !reuse {
+				want += 2 * apartStagger * codeAlign // the second batch, the failed one counted
+			}
 		}
 		if got := again[0].Base(); got != want {
 			t.Fatalf("reuse %v: the next batch at %#x, want %#x", reuse, got, want)

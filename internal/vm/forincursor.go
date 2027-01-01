@@ -147,9 +147,16 @@ func (r *Runtime) cursorGone() bool {
 }
 
 // forInChain is a prototype chain a for...in found no enumerable key on,
-// by its first object, while its validity cell is valid.
+// by its first object, while its validity cell is valid. above is the
+// prototype above that one, 0 where there is none, or proto again where the
+// chain goes on past it: it is what it was while the cell is valid, so that
+// a loop's start, which looks at each prototype's elements, finds a chain of
+// one or two without a layout, each by its number in the table of layouts,
+// three loads each waiting for the one before.
+// Native code finds it right after proto (abi.Encoding's ChainProto).
 type forInChain struct {
 	proto Object
+	above Object
 	cell  *protoCell
 }
 
@@ -187,7 +194,11 @@ func protosNoEnum[_ any](r *Runtime, p Object) bool {
 	}
 	if cell := r.chainCell(p); cell != nil {
 		re.forInChains[1] = re.forInChains[0]
-		re.forInChains[0] = forInChain{proto: p, cell: cell}
+		above := r.objProto(p)
+		if above != 0 && r.objProto(above) != 0 {
+			above = p
+		}
+		re.forInChains[0] = forInChain{proto: p, above: above, cell: cell}
 	}
 	return true
 }

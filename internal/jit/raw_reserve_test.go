@@ -149,3 +149,54 @@ func TestReserveApartCancel(t *testing.T) {
 	}
 	keep.Close()
 }
+
+// Batches placed apart one after another, copied or made in a reservation, begin
+// at different cache lines of a page of 4 KiB: 64 of them at 64, and each at
+// least 10 lines from the four before it and the four after.
+func TestBatchesBeginApart(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	if writeWindows {
+		t.Skip("a batch follows the code before it")
+	}
+	a := NewArena()
+	var lines []int
+	for i := range 64 {
+		code := storeCode(uint32(i), 30)
+		if i%2 == 0 {
+			c, err := PlaceRawApart(a, code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c[0].Close()
+			lines = append(lines, int(c[0].Base()%layoutChunkSpan)/codeAlign)
+			continue
+		}
+		r, err := a.ReserveApart(len(code) + 2*codeAlign)
+		if err != nil || !r.Start() {
+			t.Fatalf("batch %d: %v", i, err)
+		}
+		at := len(r.B)
+		r.B = append(r.B, code...)
+		c, err := r.Place([][]byte{r.B[at:]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c[0].Close()
+		lines = append(lines, int(c[0].Base()%layoutChunkSpan)/codeAlign)
+	}
+	at := map[int]int{}
+	for i, l := range lines[1:] { // the first lies where the arena begins
+		if j, ok := at[l]; ok {
+			t.Errorf("batches %d and %d both begin at line %d", j, i+1, l)
+		}
+		at[l] = i + 1
+		for j := max(1, i-3); j <= i; j++ {
+			if d := (l - lines[j] + 64) % 64; min(d, 64-d) < 10 {
+				t.Errorf("batches %d and %d begin at lines %d and %d", j, i+1, lines[j], l)
+			}
+		}
+	}
+}

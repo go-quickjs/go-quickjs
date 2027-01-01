@@ -9608,6 +9608,19 @@ func forInStarts(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
 		enc.HostForInLast != 0 && enc.SideForIn != 0
 }
 
+// forInCursor reports whether x is the cursor a for...in's start in the same
+// code made (forInStarts), which is nearly always the runtime's last, at
+// HostForInLast: a step and the loop's end find its state there, where the
+// cursor's object is reached by its number, its header, its record outside
+// the heap and that one's payload, each load waiting for the one before.
+func forInCursor(x *ssa.Value, enc abi.Encoding) bool {
+	if x.Op == ssa.OpKept {
+		x = x.Args[1] // the call, whose cell the kept value is
+	}
+	calls := x.Calls()
+	return len(calls) == 1 && forInStarts(calls[0], len(x.Args), enc)
+}
+
 // restMakes reports whether a call of Go of argc operands, of site, is an
 // object pattern's rest native code makes where it can (restMake): where
 // the encoding says where the VM keeps a layout's, of a source and no more

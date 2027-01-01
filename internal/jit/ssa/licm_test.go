@@ -2,6 +2,7 @@ package ssa
 
 import (
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
@@ -198,5 +199,64 @@ func TestLICMDoubleConstants(t *testing.T) {
 		if !step || !bound {
 			t.Errorf("peeled %v: step outside loop %v, bound outside loop %v\n%s", peeled, step, bound, f)
 		}
+	}
+}
+
+// TestHoistCells is a loop, blocks 1 to 4, that uses captured bindings'
+// cells: which of them are found before it, in block 0.
+func TestHoistCells(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		// at is the blocks of the loop's cells, of a binding each, and call
+		// a block that calls op, or 0.
+		at   []int
+		call int
+		op   GoOp
+		// edges is what the graph has besides the loop: 0 enters it at 1,
+		// which leaves it for 5 or goes on to 2, which goes on to 4 by way
+		// of 3 or not, and 4 goes back.
+		edges [][2]int
+		want  int
+	}{
+		{name: "after the exit's test, at every turn", at: []int{2}, want: 1},
+		{name: "in the header", at: []int{1}, want: 1},
+		{name: "at some turns", at: []int{3}},
+		{name: "more than are kept", at: []int{1, 2, 4}, want: loopCells},
+		{name: "a call", at: []int{2}, call: 4, op: GoCall},
+		{name: "a scope's end", at: []int{2}, call: 3, op: GoClose},
+		{name: "a second way in", at: []int{2}, edges: [][2]int{{0, 6}, {6, 1}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			fc := newFactsCase(t, 7, append([][2]int{{0, 1}, {1, 2}, {2, 3}, {2, 4}, {3, 4}, {4, 1}, {1, 5}}, c.edges...)...)
+			var cells []*Value
+			for i, at := range c.at {
+				v := fc.f.newValue(fc.blocks[at], OpUpvalueCell, Source)
+				v.Index = i
+				cells = append(cells, v)
+			}
+			if c.call != 0 {
+				fc.call(c.call, c.op)
+			}
+			dom := dominators(fc.f)
+			var loops loopForest
+			loops.build(fc.f, dom)
+			licm(fc.f, dom, &loops)
+			moved := 0
+			for i, v := range cells {
+				if v.Block == fc.blocks[0] {
+					moved++
+				} else if v.Block != fc.blocks[c.at[i]] {
+					t.Errorf("cell %d is in block %d", i, v.Block.ID)
+				}
+				if !slices.Contains(v.Block.Values, v) {
+					t.Errorf("cell %d is not among its block's values", i)
+				}
+			}
+			if moved != c.want || fc.f.Hoisted != c.want {
+				t.Errorf("%d cells found before the loop, %d values moved; want %d", moved, fc.f.Hoisted, c.want)
+			}
+		})
 	}
 }

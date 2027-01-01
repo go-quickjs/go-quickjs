@@ -76,6 +76,8 @@ var intendedInlining = []string{
 	"(*Runtime).regLiteralKeyedRoot",
 	// String keeping and prototype lookup.
 	"(*Runtime).kept",
+	// A callback's or a condition's boolean.
+	"(*Runtime).Truthy",
 	"(*Runtime).ownText",
 	// An ASCII subject's piece, cut where a replace writes it.
 	"(*subject).slice",

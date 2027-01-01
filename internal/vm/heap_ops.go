@@ -206,8 +206,17 @@ func (r *Runtime) SameValue(a, b Value) bool {
 	return a.SameValue(b)
 }
 
-// Truthy reports ToBoolean(v) in r (nil-safe for primitive values).
+// Truthy reports ToBoolean(v) in r (nil-safe for primitive values). A
+// boolean, which is what a comparison and most callbacks give, is answered in
+// the caller (TestIntendedInlining).
 func (r *Runtime) Truthy(v Value) bool {
+	if v == True || v == False {
+		return v == True
+	}
+	return r.truthyOther(v)
+}
+
+func (r *Runtime) truthyOther(v Value) bool {
 	if v.IsObject() {
 		if r == nil || r.heap == nil || r.heapClosed {
 			return true

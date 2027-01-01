@@ -7366,6 +7366,16 @@ func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 		if p := c.gpr(v.Args[1], scratchB); p != scratchB {
 			c.a.MovRR(scratchB, p)
 		}
+	} else if forInCursor(x, c.enc) {
+		// A for...in's own, whose step is made in the code's way.
+		done := c.a.NewLabel()
+		c.forInState(c.gpr(x, scratchA), guardLabel(c, slow))
+		c.a.CmpMem8(scratchB, c.enc.IterDone, 0)
+		c.a.Jcc(amd64.CondNE, slow)
+		c.a.Load(scratchA, scratchB, c.enc.IterIdx)
+		c.forInStep(v, slow, slow, done, true)
+		c.a.Bind(done)
+		return
 	} else if v.Calls()[0].Cursor {
 		// A cursor, which a guard found (cursorOf): its Go *iterObject in
 		// scratchB still where the guard's code ended right before, in
@@ -7399,7 +7409,7 @@ func (c *compiler) iterStep(v *ssa.Value, slow amd64.Label) {
 				if nexts != ([2]uintptr{}) || gens {
 					notForIn = c.a.NewLabel()
 				}
-				c.forInStep(v, notForIn, slow, done)
+				c.forInStep(v, notForIn, slow, done, false)
 				if notForIn == slow {
 					return
 				}
@@ -7454,6 +7464,26 @@ func (c *compiler) exoticState(w amd64.Reg, cls uint8, off int32, fail guardTo) 
 	}
 }
 
+// forInState has scratchB be the state of cursor w, one a for...in's start
+// in the same code made (forInCursor): the runtime's last cursor's where w is
+// that one, and out of line w's own (exoticState). It uses scratchC.
+func (c *compiler) forInState(w amd64.Reg, fail guardTo) {
+	own, found := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Load(scratchB, regCtx, abi.OffHost)
+	c.a.Load(scratchB, scratchB, c.enc.HostForInLast)
+	c.a.Op(amd64.Test, scratchB, scratchB, true)
+	c.a.Jcc(amd64.CondE, own)
+	c.a.CmpMem(w, scratchB, 0, false) // its Object, forInObject's first field
+	c.a.Jcc(amd64.CondNE, own)
+	c.a.Lea(scratchB, scratchB, c.enc.IterState)
+	c.a.Bind(found)
+	c.addColdFunc(func() {
+		c.a.Bind(own)
+		c.exoticState(w, c.enc.ClassCursor, c.enc.IterState, fail)
+		c.a.Jmp(found)
+	})
+}
+
 // forInStep is iterStep's step of a for...in's cursor, its state in
 // scratchB and xScratch2 and its index in scratchA, or on to notForIn for any other cursor, as
 // iterNext steps it. Past its last key the cursor is done, and the answer
@@ -7471,21 +7501,23 @@ func (c *compiler) exoticState(w amd64.Reg, cls uint8, off int32, fail guardTo) 
 // to the context, the walk's index and the done byte to the cursor, an
 // int and a byte, and an index's string to the VM's table of key strings,
 // by its reference, with no barrier. It uses every scratch register, and
-// xScratch0 and xScratch1.
-func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
+// xScratch0 and xScratch1. With inline the cursor is a for...in's
+// (forInState), a layout's key's step is what the code runs into, done to be
+// bound right after it, and the rest is laid out of line; any other jumps to
+// done.
+func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label, inline bool) {
 	fail := guardLabel(c, slow)
 	in := c.enc.ForInState
-	c.a.TestMem8(scratchB, c.enc.IterForIn, 0xff)
-	c.a.Jcc(amd64.CondE, notForIn)
+	if !inline {
+		c.a.TestMem8(scratchB, c.enc.IterForIn, 0xff)
+		c.a.Jcc(amd64.CondE, notForIn)
+	}
 	// An array's indices, walked first.
 	c.a.CmpMem(scratchA, scratchB, in+c.enc.ForInIndexKeys, true)
 	indices := slow
-	if forInIndices(c.f) {
+	byIndex := forInIndices(c.f)
+	if byIndex {
 		indices = c.a.NewLabel()
-		defer func() {
-			c.a.Bind(indices)
-			c.forInIndex(v, slow, done)
-		}()
 	}
 	c.a.Jcc(amd64.CondL, indices)
 	// Before layoutEnd, where no key is a record's index, the object of the
@@ -7511,7 +7543,27 @@ func (c *compiler) forInStep(v *ssa.Value, notForIn, slow, done amd64.Label) {
 	c.a.Store(c.kvr(), keep, scratchC)
 	c.a.OpImm(amd64.Add, scratchA, 1, true)
 	c.a.Store(scratchB, c.enc.IterIdx, scratchA)
+	rest := func() {
+		c.forInStepRest(v, end, other, key, slow, done, inShape)
+		if byIndex {
+			c.a.Bind(indices)
+			c.forInIndex(v, slow, done)
+		}
+	}
+	if inline {
+		c.addColdFunc(rest)
+		return
+	}
 	c.a.Jmp(done)
+	rest()
+}
+
+// forInStepRest is what forInStep has out of the way of a layout's key: the
+// walk's end, at end, and past the names walked alone, at other, a record's
+// keys, handed out at key.
+func (c *compiler) forInStepRest(v *ssa.Value, end, other, key, slow, done amd64.Label, inShape func()) {
+	fail := guardLabel(c, slow)
+	in, keep := c.enc.ForInState, c.keepDisp(v.Index)
 	// Done: the cursor marked so, the answer the uninitialized value.
 	c.a.Bind(end)
 	c.a.MovImm(scratchA, 1)
@@ -7815,7 +7867,7 @@ func (c *compiler) recordWord(val, t amd64.Reg, other amd64.Label) {
 // on, each with no elements, as forInStart asks. It uses every scratch
 // register.
 func (c *compiler) forInProtos(slow amd64.Label) {
-	protos, walk := c.a.NewLabel(), c.a.NewLabel()
+	protos, chain, walk := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.a.LoadU32(scratchA, scratchC, c.enc.ShapeProto)
 	c.a.Op(amd64.Test, scratchA, scratchA, false)
 	c.a.Jcc(amd64.CondE, protos)
@@ -7829,10 +7881,27 @@ func (c *compiler) forInProtos(slow amd64.Label) {
 		c.a.Jcc(amd64.CondNE, next)
 		c.a.Load(scratchC, scratchB, at+c.enc.ChainCell)
 		c.a.CmpMem8(scratchC, c.enc.CellValid, 0)
-		c.a.Jcc(amd64.CondNE, walk)
+		c.a.Lea(scratchB, scratchB, at) // the flags are the compare's
+		c.a.Jcc(amd64.CondNE, chain)
+		if i == 0 {
+			c.a.Lea(scratchB, scratchB, -at)
+		}
 		c.a.Bind(next)
 	}
 	c.a.Jmp(slow)
+	// The chain's own word of what is above its first object: nothing, one
+	// more, or, the first again, a longer chain, whose layouts say.
+	c.a.Bind(chain)
+	c.refToPtr(scratchA, refA)
+	c.forInPlain(scratchA, slow)
+	c.a.LoadU32(scratchA, scratchB, c.enc.ChainProto+4)
+	c.a.Op(amd64.Test, scratchA, scratchA, false)
+	c.a.Jcc(amd64.CondE, protos)
+	c.a.CmpMem(scratchA, scratchB, c.enc.ChainProto, false)
+	c.a.Jcc(amd64.CondE, walk)
+	c.refToPtr(scratchA, refA)
+	c.forInPlain(scratchA, slow)
+	c.a.Jmp(protos)
 	c.a.Bind(walk)
 	c.refToPtr(scratchB, refA)
 	c.forInPlain(scratchB, slow)
@@ -15483,9 +15552,13 @@ func (c *compiler) forInDone(v *ssa.Value) {
 		w = c.gpr(x, scratchA)
 	}
 	done := c.a.NewLabel()
-	c.exoticState(w, c.enc.ClassCursor, c.enc.IterState, guardLabel(c, done))
-	c.a.CmpMem8(scratchB, c.enc.IterForIn, 0)
-	c.a.Jcc(amd64.CondE, done)
+	if forInCursor(x, c.enc) {
+		c.forInState(w, guardLabel(c, done))
+	} else {
+		c.exoticState(w, c.enc.ClassCursor, c.enc.IterState, guardLabel(c, done))
+		c.a.CmpMem8(scratchB, c.enc.IterForIn, 0)
+		c.a.Jcc(amd64.CondE, done)
+	}
 	c.a.MovImm(scratchA, 1)
 	c.a.Store8(scratchB, c.enc.IterDone, scratchA)
 	c.a.Bind(done)
@@ -16513,6 +16586,9 @@ func (c *compiler) cursorOf(v *ssa.Value, guard guardTo) {
 		return
 	}
 	x := v.Args[0]
+	if forInCursor(x, c.enc) {
+		return // one always, whose step finds its state itself (forInState)
+	}
 	w := c.gpr(x, scratchA)
 	c.heapCmpTag(w, scratchC, c.enc.TagObject)
 	guard.jump(amd64.CondNE)

@@ -2600,10 +2600,12 @@ type Encoding struct {
 	// for a key the walk has. A prototype chain a loop found no
 	// enumerable key on is one of the realm's (HostRealm, the runtime's
 	// pointer to it, abi.Context's Host the runtime) ForInChains entries,
-	// ChainSize bytes each: the chain's first object at ChainProto and its
-	// validity cell at ChainCell, valid while its byte at CellValid is not
-	// 0. The runtime's last for...in cursor, which the next loop takes once
-	// it is done, is at HostForInLast (0 where native code makes none).
+	// ChainSize bytes each: the chain's first object at ChainProto, the
+	// one above it right after that, 0 where there is none and the first
+	// again where the chain goes on past it, and its validity cell at
+	// ChainCell, valid while its byte at CellValid is not 0. The runtime's
+	// last for...in cursor, which the next loop takes once it is done, is at
+	// HostForInLast (0 where native code makes none).
 	// An ordinary object with a record of its index keys of one word, of a
 	// shared layout, has its keys where the runtime keeps the last such
 	// keys a loop asked for (the VM's dictKeys, at HostDictKeys): the

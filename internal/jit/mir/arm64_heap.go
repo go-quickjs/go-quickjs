@@ -1062,14 +1062,15 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 	noRef := c.plainStore(x)
 	switch {
 	case v.Upvalue:
-		if r := c.gpr(v.Args[0], a64A); r != a64A {
-			c.a.MovRR(a64A, r)
-		}
+		r := c.gpr(v.Args[0], a64A)
 		w := loadVal()
-		c.a.Store(a64A, 0, w)
+		c.a.Store(r, 0, w)
 		if noRef {
 			c.checkPlain(x, w)
 		} else {
+			if r != a64A {
+				c.a.MovRR(a64A, r)
+			}
 			// If writing a heap Ref to a closed upvalue cell (slot outside heapStack),
 			// run the StickyImmix object barrier on the enclosing CellHeader.
 			done, barrier := c.a.NewLabel(), c.a.NewLabel()
@@ -1093,14 +1094,15 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			c.a.Bind(done)
 		}
 	case v.Global:
-		if r := c.gpr(v.Args[0], a64A); r != a64A {
-			c.a.MovRR(a64A, r)
-		}
+		// Through the register the cell's address is in, which its loads go
+		// through too: a processor that hands a load the word of a store just
+		// before it knows the two by their register and displacement.
+		r := c.gpr(v.Args[0], a64A)
 		cell := v.Args[0]
 		if cell.Op == ssa.OpGlobalCell && cell.Epoch != 0 {
 			// Writable, as amd64's says.
 			w := loadVal()
-			c.a.Store(a64A, 0, w)
+			c.a.Store(r, 0, w)
 			if noRef {
 				c.checkPlain(x, w)
 			} else {
@@ -1130,7 +1132,7 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 		c.a.CmpImm(a64B, int64(c.enc.PropWritable), false)
 		guard.jump(arm64.NE)
 		w := loadVal()
-		c.a.Store(a64A, 0, w)
+		c.a.Store(r, 0, w)
 		if noRef {
 			c.checkPlain(x, w)
 		} else {
