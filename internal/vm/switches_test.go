@@ -52,7 +52,7 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 		r.heap.SetFreshBlocks(e.freshBlocks.Load())
 	}
 	releaseAtEnd(tb, r) // first, so that it runs after what else looks at r
-	checkNoFullTree(tb, r)
+	checkLayoutTree(tb, r)
 	checkApartHeap(tb, r)
 	for _, made := range testRuntimeMade {
 		made(tb, r)
@@ -137,27 +137,77 @@ func checkApartHeap(tb testing.TB, r *Runtime) {
 	})
 }
 
-// checkNoFullTree fails tb, as it ends, where r gave an object a layout of
-// its own because its tree was full (ShapeStats' Full): every object a
-// runtime makes after that has one, and no cache keeps up with them, which
-// no answer shows and every benchmark pays for. The tree has filled four
-// times, each found long after by a benchmark: prototypes made and
-// dropped, a literal's shapes on every run of fresh code, a Program's run
-// again, and Web Tooling's tools one after another. A test that fills the
-// tree on purpose says so (fillTreeForTest). The check holds the tree's
-// counts alone, not the runtime.
-func checkNoFullTree(tb testing.TB, r *Runtime) {
-	st := r.shapes.stats
+// checkLayoutTree fails tb, as it ends, where r's tree of layouts is not what its
+// layouts make it (layoutTreeFaults). ShapeStats and the benchmarks' reports go by
+// its count, and which object has a layout of its own by what each layout counts.
+// It leaves the heaps alone that checkApartHeap does.
+func checkLayoutTree(tb testing.TB, r *Runtime) {
+	w := weak.Make(r)
 	tb.Cleanup(func() {
-		if _, ok := treesFilledForTest.Load(st); !ok && st.Full != 0 {
-			tb.Errorf("%d objects given a layout of their own by a full tree (%v)", st.Full, *st)
+		if r := w.Value(); r != nil && !tb.Failed() && r.shapes != nil && r.stack != nil && !r.heapClosed && !r.heap.Broken() {
+			if bad := layoutTreeFaults(r); bad != "" {
+				tb.Error(bad)
+			}
 		}
 	})
 }
 
-// treesFilledForTest is the trees' counts (shapeTree.stats) of the
-// runtimes a test filled on purpose (fillTreeForTest).
-var treesFilledForTest sync.Map
+// layoutTreeFaults says where the count of r's shared layouts (shapeTree.count)
+// is not that of the layouts registered in its table -- one counted twice, not
+// counted out as a collection found it dead, or counted out for a layout of one
+// object, which is in no count -- where a layout's transitions lead to one that is
+// dead or not to one that lives, and where what it counts of those that something
+// remembers (keptOut) is not what there is. One that crowdLayouts has filled
+// counts what it was given.
+func layoutTreeFaults(r *Runtime) string {
+	if n := countLayoutsForTest(r); n != r.shapes.count {
+		return fmt.Sprintf("the tree counts %d layouts, its table has %d", r.shapes.count, n)
+	}
+	kept := map[*shape]int{}
+	for _, s := range r.shapeTable {
+		if s == nil || s.tree != r.shapes || s.unique {
+			continue
+		}
+		if s.next != nil && (s.next.recordDead || s.moreAt(s.nextEdge().word()) != nil) {
+			return fmt.Sprintf("the first transition of a layout of %d keys leads to a dead one %v, or is among the rest", s.n, s.next.recordDead)
+		}
+		for _, c := range s.more {
+			if c.recordDead && len(r.shapes.gone) == 0 || c.parent != s {
+				return fmt.Sprintf("a transition of a layout of %d keys leads to a layout that is dead %v, or grown from another %v", s.n, c.recordDead, c.parent != s)
+			}
+		}
+		if s.side != nil && s.side.rec != nil && s.side.rec != s.more[recordEdge.word()] {
+			return fmt.Sprintf("a layout of %d keys names a child by the key of a record that is not among its transitions, dead %v", s.n, s.side.rec.recordDead)
+		}
+		p := s.parent
+		if p == nil {
+			continue
+		}
+		if s.marks&(shapeSeen|shapeProgram) != 0 {
+			kept[p]++
+		}
+		if p.recordDead || p.transitionTo(shapeEdge{s.key, s.flags}) != s {
+			return fmt.Sprintf("a layout of %d keys is not found from its parent, which is dead %v", s.n, p.recordDead)
+		}
+	}
+	for _, s := range r.shapeTable {
+		if s != nil && s.tree == r.shapes && !s.unique && int(s.keptOut) != kept[s] && s.keptOut < maxShapeFanout {
+			return fmt.Sprintf("a layout of %d keys counts %d transitions that something remembers, and has %d", s.n, s.keptOut, kept[s])
+		}
+	}
+	return ""
+}
+
+// countLayoutsForTest is how many shared layouts r's table has.
+func countLayoutsForTest(r *Runtime) int {
+	n := 0
+	for id, s := range r.shapeTable {
+		if s != nil && s.recordID == uint32(id) && s.tree == r.shapes && !s.unique {
+			n++
+		}
+	}
+	return n
+}
 
 // testRuntimesOf is the runtimes tb has made so far: not those of the
 // tests it is a subtest of, which subtests run in parallel would each

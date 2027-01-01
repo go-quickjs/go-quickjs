@@ -267,10 +267,6 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 	r.SetEvaluator(captureEvaluator)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	r.SetClock(func() time.Time { now = now.Add(time.Millisecond); return now })
-	// No sweep of the shape tree in the run: an object literal compiled after
-	// one may be left unplanned, at which a build ends, and the loops past it
-	// would not be judged.
-	r.shapes.sweepAt = maxShapes
 	for _, s := range scripts {
 		if _, err := r.Run(jitPeelScriptForTest(t, s[0], s[1])); err != nil {
 			t.Fatalf("%s: %v", s[0], err)
@@ -408,9 +404,9 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 	}
 	t.Logf("%s: the %d functions with loops, by name in their order: %08x", corpus, judged, names.Sum32())
 	t.Logf("%d functions, %d loops peelable, %d with a guard of an invariant, %d whose peeling takes a guard out, %d differ", judged, loops, guarded, removing, len(differ))
-	// A loop the build does not come to is compared with nothing: said, as
-	// nine loops went unseen so, after object literals a sweep of the shape
-	// tree in the run had left unplanned, at which a build ends.
+	// A loop the build does not come to is compared with nothing: said, for a
+	// build ends at an object literal that is not planned, and what is past it
+	// goes unseen.
 	t.Logf("%d loops not built, so not judged: %s", len(unbuilt), strings.Join(unbuilt, ", "))
 	if loops == 0 {
 		if strings.Contains(corpus, "/") {

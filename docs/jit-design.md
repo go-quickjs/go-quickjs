@@ -1392,20 +1392,6 @@ What the work found that the architecture above does not yet place.
   JIT 551-561 to 427), peak RSS 891-935 to 673-693 MB. On a Ryzen 5 3600,
   four placements, the first runs of 78acd1742 against d150b23aa were
   typescript +9.1% (this cost and the next item's), terser +4.3%.
-- **The first shape sweep's weak pointers.** Open, an optimization. A
-  process's first sweep of the shape tree (sweepShapes, at firstSweep's
-  49,152 shapes) makes a weak pointer for every transition it keeps, and
-  weak.Make's locks and span specials are most of its cost: about 80 M
-  instructions in Web Tooling, 4% of typescript's first run. Since
-  644d43cdd (a prototype's change gives a shared layout the shared layout
-  of the new prototype) buble's objects grow the tree, and the sweep moved
-  from uglify-js's first run to typescript's: typescript +79.5 M
-  instructions with the collector off, uglify-js -79.3 M, no other tool
-  over 2 M but buble's own gain. A placement of a one-time cost, by count
-  and by moving it back: with firstSweep at 51,200 typescript counts
-  2.1267e9 against the base's 2.128e9, and uglify-js takes the sweep
-  again. One sweep a process at both. Cheaper weak transitions would take
-  it off whichever run it lands in.
 - **Web Tooling's jshint, first run, without the JIT.** Open,
   unexplained. 5.3% slower at four placements on a Ryzen 5 3600 at
   78acd1742 against d150b23aa (521.7 to 549.5 ms), with its run's
@@ -5244,8 +5230,7 @@ the bridge's own cost, below).
     with the JIT and 33,007 without; with every cache emptied, 22,455
     and 19,213, and the live heap 454 MB instead of 474 and 326 instead
     of 334. The caches hold 19,658 shapes in some 141,000 entries, the
-    code nothing past what they do. A process sweeps the tree once, with
-    41,000 to 43,000 shapes alive, in 5 to 23 ms. The program's own
+    code nothing past what they do. The program's own
     shapes are most of the rest, and what the caches cost is small.
     *What did grow:* the realm's caches for the sites that have given up
     their own, and the JIT's megamorphic cache while its runtime is idle.
@@ -6299,14 +6284,9 @@ Neither waits for the other.
   placements -5 to +4% and +1.8% on average on a Ryzen 9 9950X3D2 and -2.4%
   over four on a Ryzen 5 3600, its instructions and allocations those of
   before and its hardware
-  counters the same as the base's at two of them, within 3%. `forward_call0`:
-  docs/known-issues.md, KI-66.
+  counters the same as the base's at two of them, within 3%.
 - *Open: one-object layouts* (`json_parse_new_layout`,
-  `json_stringify_new_layout`): +5 to 12% over the same code with a
-  layout's transitions bounded at 64, by instruction counts, after the
-  sweep's drops took the weak pointer each such layout had: the shape held
-  until a sweep and its parent's `more` entry. The two ways are in
-  docs/known-issues.md, KI-66.
+  `json_stringify_new_layout`): docs/known-issues.md, KI-66.
 - *Open: `regexp_replace` with the JIT*, 16% slower on a Ryzen 5 3600. The
   round rewrote the code it runs: a global literal is now replaced in the
   string's own bytes, and captures and matches are collected in batches. Its

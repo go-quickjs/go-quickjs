@@ -28,8 +28,7 @@ func (p *jsonParser) parseObject() (Value, error) {
 	ctx := p.ctx
 	slot := &p.hints[ctx>>(32-jsonHintBits)]
 	hint := *slot
-	if hint != nil && (hint.recordDead || hint.marks&shapeDropped != 0) {
-		// A layout a sweep dropped: no object is given it again.
+	if hint != nil && hint.recordDead {
 		hint, *slot = nil, nil
 	}
 	cur := root
@@ -110,8 +109,6 @@ func (p *jsonParser) parseObject() (Value, error) {
 			}
 			if s != *slot {
 				*slot = s
-			} else {
-				s.marks |= shapeTaken
 			}
 			return Obj(p.objectPair(s, mark)), nil
 		default:
@@ -128,7 +125,6 @@ func (p *jsonParser) parseObject() (Value, error) {
 func (p *jsonParser) nextShape(s *shape, key string) *shape {
 	atoms := p.rt.atoms
 	if s.next != nil && s.nextFlags == propDefault && atoms.isName(s.nextKey, key) {
-		s.next.marks |= shapeTaken
 		return s.next
 	}
 	at := &p.st.keys[jsonKeyHash(key)]
@@ -139,15 +135,14 @@ func (p *jsonParser) nextShape(s *shape, key string) *shape {
 		}
 	}
 	e := shapeEdge{a, propDefault}
-	if s.next != nil {
-		if s.nextEdge() == e {
-			s.next.marks |= shapeTaken
-			return s.next
+	if s.next != nil && s.nextEdge() == e {
+		return s.next
+	}
+	if c := s.moreAt(e.word()); c != nil {
+		if s.next == nil {
+			s.takeAgain(c, e)
 		}
-		if c := s.more[e.word()]; c != nil {
-			c.marks |= shapeTaken
-			return c
-		}
+		return c
 	}
 	// No transition: s may have the key. A table long enough to want an
 	// index is asked by the object, which has one.

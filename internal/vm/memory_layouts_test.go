@@ -41,19 +41,24 @@ func TestMemoryLimitCountsLayouts(t *testing.T) {
 }
 
 // TestMemoryMeterCountsLayoutsByTheirObjects: the count of what a script holds
-// is the same before the tree of layouts is swept and after, has no layout of
-// an object that is gone, and has one that objects share once.
+// is the same before a major collection finds layouts dead and after, has no
+// layout of an object that is gone, and has one that objects share once.
 func TestMemoryMeterCountsLayoutsByTheirObjects(t *testing.T) {
 	t.Parallel()
 	for _, c := range layoutPrograms {
 		r := newTestRuntime(t, Config{MemoryLimit: 1 << 40})
-		if _, err := r.Run(compileForTest(t, `var keep = []; for (let i = 0; i < 500; i++) { `+c.build+` }`)); err != nil {
+		if _, err := r.Run(compileForTest(t, `var keep = []; for (let i = 0; i < 500; i++) { `+c.build+`; const gone = {}; gone["gone" + i] = i }`)); err != nil {
 			t.Fatal(err)
 		}
-		before := r.meter.walk(r)
-		sweepShapes[struct{}](r.shapes)
-		if after := r.meter.walk(r); after != before {
-			t.Errorf("%s: %d bytes counted, and %d once the layouts are swept", c.name, before, after)
+		r.meter.walk(r)
+		before := len(r.meter.seenLayouts.refs())
+		r.heap.CollectMajor()
+		if made := r.shapes.stats.Made; r.shapes.count > made-400 {
+			t.Fatalf("%s: %d layouts of %d are left by a collection; want those of 500 objects gone", c.name, r.shapes.count, made)
+		}
+		r.meter.walk(r)
+		if after := len(r.meter.seenLayouts.refs()); after != before {
+			t.Errorf("%s: %d layouts counted, and %d after a major collection", c.name, before, after)
 		}
 	}
 

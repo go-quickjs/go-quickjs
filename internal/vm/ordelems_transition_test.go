@@ -52,20 +52,27 @@ func TestRecordTransitionPastTheFirst(t *testing.T) {
 				countErrorf(t, "JSON.parse's object has its record apart")
 			}
 			ms := check("{} given an index", made[0].Object(), made[1].Object())
-			sweepShapes[struct{}](r.shapes)
-			for _, s := range []*shape{ps, ms} {
-				if root := s.parent; root.side != nil && root.side.rec != nil {
-					t.Errorf("a sweep left a root's record transition kept")
+			// Of no object, the record's layouts are taken out of their roots,
+			// which live, and made anew for the next.
+			proots, mroots := ps.parent, ms.parent
+			if _, err := r.Run(compileForTest(t, `parsed = made = 0`)); err != nil {
+				t.Fatal(err)
+			}
+			r.turnCachesAway()
+			r.heap.CollectMajor()
+			for _, root := range []*shape{proots, mroots} {
+				if !root.recordDead && root.recordChild() != nil {
+					countErrorf(t, "a collection left a root its record transition")
 				}
 			}
 			if _, err := r.Run(compileForTest(t, `
 				JSON.parse('{"x":2}'); var again = {}; again.x = 1;
-				parsed.push(JSON.parse('{"4":1}')); made.push(indexed(7))`)); err != nil {
+				parsed = [JSON.parse('{"3":1}'), JSON.parse('{"4":1}')]; made = [indexed(1), indexed(7)]`)); err != nil {
 				t.Fatal(err)
 			}
 			parsed, made = r.objElems(globalObject(r, "parsed")), r.objElems(globalObject(r, "made"))
-			check("JSON.parse after a sweep", parsed[0].Object(), parsed[2].Object())
-			check("{} given an index after a sweep", made[0].Object(), made[2].Object())
+			check("JSON.parse after a collection", parsed[0].Object(), parsed[1].Object())
+			check("{} given an index after a collection", made[0].Object(), made[1].Object())
 		})
 	}
 }

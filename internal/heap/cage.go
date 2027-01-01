@@ -76,6 +76,9 @@ type ReserveHooks struct {
 	// MaxCageBytes overrides the target 64-bit cage size (or 32-bit soft cap)
 	// for fast deterministic exhaustion tests without changing package globals.
 	MaxCageBytes uint64
+	// MaxRecords, where not 0, is in place of the last number a table of records
+	// gives (lastRecord).
+	MaxRecords uint32
 }
 
 func (h *ReserveHooks) reserve(size uint64) ([]byte, error) {

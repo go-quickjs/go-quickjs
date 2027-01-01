@@ -154,7 +154,7 @@ String(t)`
 // megamorphic step (baseline.Layout's MegaEntry, by the miss's way,
 // megaTails) and answer as the interpreter does: at sites that give up
 // after their compile, by the step's fills and then the realm's shared
-// cache, and -- the shape tree full, as other programs leave it, every
+// cache, and -- the objects' first layout leading to as many as it may, every
 // object's layout its own -- at sites whose one entry is the dictionary
 // objects', which the code reads and writes itself. Once the sites have
 // filled, 60 rounds of 96 objects leave native code a few times, with the
@@ -169,18 +169,21 @@ func TestBaselineMissEntersMegaStep(t *testing.T) {
 	setTestSwitch(t, func(c *testConfig) { c.jit.blCount = true })
 	want := nativeRunSrc(t, baselineMegaStepSrc+`
 ; String(t) + "/" + more(60)`, false)
+	proto, rest, _ := strings.Cut(baselineMegaStepSrc, "\nvar mixed")
 	for _, full := range []bool{false, true} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("full=%v/marking=%v", full, marking), func(t *testing.T) {
 				nativeCounting(t)
 				nativeMarking(t, marking)
-				fn := compileForTest(t, baselineMegaStepSrc)
 				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 				defer r.Close()
-				if full {
-					fillTreeForTest(t, r)
+				if _, err := r.Run(compileForTest(t, proto+"\nObject.create(Proto); Object.create(Proto)")); err != nil {
+					t.Fatal(err)
 				}
-				v, err := r.Run(fn)
+				if full {
+					crowdLayouts(r)
+				}
+				v, err := r.Run(compileForTest(t, "var mixed"+rest))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -197,7 +200,7 @@ func TestBaselineMissEntersMegaStep(t *testing.T) {
 				}
 				if full {
 					if o := r.objElems(globalObject(r, "many"))[0].Object(); !r.dictObject(o) {
-						t.Fatal("an object past the cap is no dictionary object")
+						t.Fatal("an object made anew is no dictionary object")
 					}
 				}
 				if n, _, _, _, _ := r.jitBLStats(); n == 0 {
@@ -232,7 +235,7 @@ var Proto = Object.create(Base);
 Proto.m = function () { return this.x + 1 };
 Proto.z = 2;
 // fresh gives each a key of its own first, so that its layout is new:
-// past the tree's room, its own.
+// past the most a layout may lead to, its own.
 function point(i, fresh) { var o = Object.create(Proto); if (fresh) o["n" + i] = i; o.x = i; o.y = -i; return o }
 // Half of them with more properties than a table is scanned for.
 function wide(i, fresh) { var o = point(i, fresh); for (var k = 0; k < 12; k++) o["f" + k] = k; return o }
@@ -285,26 +288,32 @@ func TestBaselineDictEntryRead(t *testing.T) {
 				nativeMarking(t, marking)
 				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 				defer r.Close()
-				if !early {
-					fillTreeForTest(t, r)
+				proto, rest, _ := strings.Cut(baselineDictSrc, "\nfunction loop")
+				rest = "function loop" + rest
+				if _, err := r.Run(compileForTest(t, proto)); err != nil {
+					t.Fatal(err)
 				}
-				if _, err := r.Run(compileForTest(t, baselineDictSrc)); err != nil {
+				if !early {
+					crowdLayouts(r)
+					rest += "objs = make(true)"
+				}
+				if _, err := r.Run(compileForTest(t, rest)); err != nil {
 					t.Fatal(err)
 				}
 				if early {
-					// The code compiled on objects of shared layouts, then
-					// the tree full and the objects made anew.
+					// The code compiled on objects of shared layouts, then the
+					// objects made anew with a key none of them has.
 					call(t, r, "loop", Float(40))
 					if n, _, _, _, _ := r.jitBLStats(); n == 0 {
-						t.Fatal("no baseline code made before the tree was full")
+						t.Fatal("no baseline code made on the first objects")
 					}
-					fillTreeForTest(t, r)
+					crowdLayouts(r)
 					if _, err := r.Run(compileForTest(t, "objs = make(true)")); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if o := r.objElems(globalObject(r, "objs"))[1].Object(); !r.dictObject(o) {
-					t.Fatal("an object past the cap is no dictionary object")
+					t.Fatal("an object made anew is no dictionary object")
 				}
 				first := keepValue(t, r, call(t, r, "loop", Float(4)))
 				misses, mega := r.jit.blMisses, r.jit.blMegaMisses

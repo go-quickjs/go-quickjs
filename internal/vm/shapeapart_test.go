@@ -133,9 +133,9 @@ func TestApartLayoutsMarked(t *testing.T) {
 			inside := 0
 			for i := range 400 {
 				if i%25 == 24 {
-					// What no cache keeps the tree drops, and an object of
-					// it moves to another layout as a cache next meets it.
-					sweepShapes[struct{}](r.shapes)
+					// What nothing keeps goes, and its keys' layout is made
+					// again for the next object of them.
+					r.heap.CollectMajor()
 				}
 				var src string
 				if n := rnd.IntN(1000); rnd.IntN(5) < 2 || len(log) == 0 {
@@ -203,14 +203,12 @@ func TestApartLayoutKinds(t *testing.T) {
 }
 
 // Objects apart that come to a layout no object has marked: along a
-// transition a cache kept from one with room to spare, from a second
-// constructor's root to the first's layouts, and off a layout a sweep
-// dropped to the one made of its keys since.
+// transition a cache kept from one with room to spare, and from a second
+// constructor's root to the first's layouts.
 func TestApartLayoutsReached(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name, before, after string
-		sweep               bool
 	}{
 		{name: "a cached transition outgrows the room", after: "p0",
 			before: `function P() { this.a = 1 } function b(o) { o.b = 1 }
@@ -222,24 +220,12 @@ func TestApartLayoutsReached(t *testing.T) {
 		{name: "a second constructor's root", after: "wide",
 			before: `function A() { this.x = 1 } function B(n) { this.x = 1; if (n) for (let i = 0; i < 90; i++) this["k" + i] = i }
 				B.prototype = A.prototype; var a = new A; new B(1); for (let i = 0; i < 7; i++) new B; var wide = new B(0)`},
-		{name: "off a dropped layout", sweep: true, after: "o",
-			before: `var warm = JSON.parse('{"warm":1}'); var o = JSON.parse('{"q1":1}');
-				for (const k of ["uniq", "more", "yet", "last"]) Object.defineProperty(o, k, { value: 1, writable: true, enumerable: true, configurable: true })`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, Config{})
 			if _, err := r.Run(compileForTest(t, tt.before)); err != nil {
 				t.Fatal(err)
-			}
-			if tt.sweep {
-				sweepShapes[struct{}](r.shapes)
-				if s := r.objShape(globalObject(r, tt.after)); s.marks&shapeDropped == 0 {
-					t.Fatal("the sweep kept the layout")
-				}
-				if _, err := r.Run(compileForTest(t, `JSON.parse('{"q1":1,"uniq":2,"more":3,"yet":4,"last":5}'); o.q1`)); err != nil {
-					t.Fatal(err)
-				}
 			}
 			o := globalObject(r, tt.after)
 			if r.objFlags(o)&objInlineProps != 0 || r.objShape(o).unique {

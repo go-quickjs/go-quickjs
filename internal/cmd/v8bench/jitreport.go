@@ -573,13 +573,13 @@ func (r runtimeOf) Report(name string) {
 		st.Parkings-was.Parkings, st.Parked-was.Parked, st.Unparked-was.Unparked)
 	fmt.Printf("  jit: %d comparisons and operators left to Go found no frame, %d of them past an operand's method\n",
 		st.Unframed[0]-was.Unframed[0]+st.Unframed[1]-was.Unframed[1], st.Unframed[1]-was.Unframed[1])
-	// What the tree of object layouts did over the benchmark: an object
-	// given a layout of its own because the tree was full is a cliff
-	// every later object falls off too, which jitdiff flags.
-	sh := v.ShapeStats()
+	// What the tree of object layouts did over the benchmark, and what it has
+	// kept: a program that keeps many more than it did is one that grows, which
+	// jitdiff flags.
+	sh := v.LiveShapes()
 	ws := jitReport.shapes
-	fmt.Printf("  shapes: %d objects given a layout of their own by a full tree; by their own: %d too deep, %d past a fanout, %d dictionaries; %d sweeps, %d live at the last, %d at most\n",
-		sh.Full-ws.Full, sh.Depth-ws.Depth, sh.Fanout-ws.Fanout, sh.Dictionary-ws.Dictionary, sh.Sweeps-ws.Sweeps, sh.Live, sh.High)
+	fmt.Printf("  shapes: objects given a layout of their own: %d too deep, %d past a fanout, %d dictionaries; %d layouts made, %d held at most; %d live, of %d KiB\n",
+		sh.Depth-ws.Depth, sh.Fanout-ws.Fanout, sh.Dictionary-ws.Dictionary, sh.Made-ws.Made, sh.High, sh.Live, sh.LiveBytes>>10)
 	// The layouts that came to have objects with their values apart, by
 	// why, and what code relied on for the others: a layout relied on that
 	// broke is code compiled again (jitdiff totals both a suite).

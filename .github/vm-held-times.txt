@@ -485,7 +485,7 @@ TestJITCompileLinear 1
 TestJITCompileWork 1
 TestJITLongCode 1
 TestJITLongCodeCompilesARM64 1
-TestJITPoolObjectsTreeFull 1
+TestJITPoolObjectsPastTheFanout 1
 TestJITRunWatchSaysWhere 1
 TestJITRunWithinSaysWhy 1
 TestJITSameWorkWhileMarking 1
@@ -501,7 +501,7 @@ TestRegNativeLinked 1
 TestRegNativePlainSameWithJIT 1
 TestRegTypedLoopIsSmall 1
 TestShapeBudgetRealms 1
-TestShapeSweepPause 1
+TestShapeCollectionPause 1
 TestSnapshotGenerated 1
 TestStringCutsUnderALimit 1
 TestStringRoutinesGenerated 1

@@ -150,6 +150,9 @@ const (
 func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize int, hooks *heap.ReserveHooks, jit bool) error {
 	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns, Steps: steps}
 	cfg.Records[heap.RecordShape] = realmShapes
+	if r.test != nil {
+		cfg.GoDropped = r.test.goDropped
+	}
 	if n := heapHeld.Load(); n != 0 {
 		cfg.MinorTrigger, cfg.MajorMinBytes = n, n
 	}

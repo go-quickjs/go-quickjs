@@ -72,6 +72,9 @@ func (h *Heap) RegisterRecord(table RecordTable, rec Record) uint32 {
 		id = t.freeHead
 		t.freeHead = t.slots[id].mark
 	} else {
+		if uint(len(t.slots)) > h.recordsFrom {
+			h.recordsShort(t)
+		}
 		id = uint32(len(t.slots))
 		t.slots = append(t.slots, recordSlot{})
 	}
@@ -83,6 +86,46 @@ func (h *Heap) RegisterRecord(table RecordTable, rec Record) uint32 {
 	t.live++
 	h.touchedRecords = append(h.touchedRecords, recordRef{table: table, id: id})
 	return id
+}
+
+// lastRecord is the last number a table of records gives: what a Value has room
+// for beside the table's own (RecordValue).
+const lastRecord = 1<<29 - 1
+
+// recordReserve is how many of its numbers a table of records gives only once a
+// major collection is asked for, which has the numbers of the dead given again.
+const recordReserve = 4096
+
+// recordsShort is told that t gives one of its last numbers. As the space of the
+// objects does (spaceSpent), they end the script at a safepoint, where a
+// collection frees no more than there are left, and one past the last there is
+// none: OnExhausted is told, and no number is given twice.
+//
+//go:noinline
+func (h *Heap) recordsShort(t *recordTableState) {
+	if uint(len(t.slots)) > h.recordsFrom+recordReserve {
+		h.exhausted = true
+		if h.OnExhausted != nil {
+			h.OnExhausted()
+		}
+		panic(ErrMemoryLimit)
+	}
+	if !h.cage.spent {
+		h.cage.spent = true
+		h.RequestMajorGC()
+		h.setDue()
+	}
+}
+
+// recordsScarce reports whether a table of records has fewer than twice
+// recordReserve numbers left to give, those of the dead among them.
+func (h *Heap) recordsScarce() bool {
+	for i := range h.records {
+		if uint(h.records[i].live)+recordReserve > h.recordsFrom {
+			return true
+		}
+	}
+	return false
 }
 
 // RecordGrew counts n more bytes of Go's that a record keeps -- its own and

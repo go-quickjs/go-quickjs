@@ -34,8 +34,8 @@ import "github.com/go-quickjs/go-quickjs/internal/bytecode"
 //     go of a realm none of whose entries has run for a second of the
 //     program's time (jit_realm.go).
 //   - The shape tree's count: what a realm's prototypes and its literals' roots
-//     grew is out of it at the tree's next sweep after they are collected
-//     (sweepShapes).
+//     grew is out of it as the major collection that finds it dead ends
+//     (shapeRecord.KillRecord).
 
 // realmNames is room for every intrinsic prototype a realm names.
 const realmNames = 128
@@ -89,8 +89,7 @@ func (r *Runtime) initRealm() {
 	r.funcSlab, r.building = nil, false
 	r.shapes.building = false
 	// The layout the realm's arrays start from, which the sites and pools of empty
-	// arrays keep: every realm has one, whatever its tree holds (realmLayout), so
-	// that an array never starts with a layout of its own.
+	// arrays keep: every realm has one.
 	r.rootFor(ClassArray, r.proto.array)
 	// RegExp.prototype and RegExp as the RegExp methods' fast paths want
 	// them, until a script changes them.

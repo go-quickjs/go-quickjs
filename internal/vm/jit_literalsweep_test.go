@@ -7,18 +7,11 @@ import (
 	"testing"
 )
 
-// A literal's fields are planned along the transitions its objects took
-// before, those a sweep of the shape tree made weak among them
-// (takenTransition). After a sweep an interpreted site goes on making its
-// objects with the layout it kept, taking no transition again, so code
-// compiled after the sweep had found none of its literal's fields, and left
-// native code at each object it made until Go, defining a field there, had
-// taken the field's transition again and the code was compiled anew: here
-// 162 exits, in a run of Web Tooling's prepack 894. mk's and mk2's literals
-// share their first key; each object of theirs is made natively from their
-// functions' first compiles, after the sweep. Each answer is the
-// interpreter's.
-func TestJITLiteralFieldsAfterSweep(t *testing.T) {
+// A literal's fields are planned along the transitions its objects took before,
+// which a major collection leaves where an object of them lives: code first
+// compiled after one makes each object of mk's and mk2's literals, which share
+// their first key, natively. Each answer is the interpreter's.
+func TestJITLiteralFieldsAfterCollection(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -30,7 +23,7 @@ func TestJITLiteralFieldsAfterSweep(t *testing.T) {
 	want := newTestRuntime(t, Config{})
 	r := jitRuntimeForTest(t, Config{JIT: true})
 	// The literals' sites made their objects in the interpreter, before
-	// the sweep; their functions are compiled after it, at their first
+	// the collection; their functions are compiled after it, at their first
 	// call.
 	r.jitCallThreshold, r.jitICThreshold = math.MaxUint16, math.MaxUint16
 	for _, rt := range []*Runtime{want, r} {
@@ -38,7 +31,7 @@ func TestJITLiteralFieldsAfterSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sweepShapes[struct{}](r.shapes)
+	r.heap.CollectMajor()
 	r.jitCallThreshold, r.jitICThreshold = 1, 1
 	hosts := func() uint64 { return r.RegNativeStats().HostOps["new_object_lit"] }
 	for i := range 6 {

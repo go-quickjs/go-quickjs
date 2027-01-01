@@ -373,8 +373,8 @@ func cellBroken[_ any](d *jitDeps) {
 // grown from it, one key each, that such code depends on or that lead to
 // one it does: an object apart at a layout is apart at each it goes on to,
 // so that marking a layout breaks what depends on any past it, found
-// without a walk of the tree, whose transitions a sweep may hold weakly.
-// The list is weak, so that no layout lives by it.
+// without a walk of the tree. The list is weak, so that no layout lives by
+// it.
 type insideDeps struct {
 	deps   jitDeps
 	relied bool
@@ -460,11 +460,7 @@ func (r *Runtime) jitAddApart(o Object, e shapeEdge) bool {
 		// Of a layout of its own, or the property goes to the room o has.
 		return false
 	}
-	if s.marks&shapeDropped != 0 {
-		// It comes to a layout grown from another than s (canonicalShape).
-		return true
-	}
-	if c := s.peek(e); c != nil {
+	if c := s.transitionTo(e); c != nil {
 		return jitApartBreaks(c)
 	}
 	if s.parent == nil && s.rootClass == ctorRootClass && s.proto != 0 {
@@ -493,27 +489,6 @@ func (r *Runtime) jitGrowBreaks(o Object, n int) bool {
 		return false
 	}
 	return jitApartBreaks(s)
-}
-
-// peek is the shape of s's transition by e, held or weak, or nil, holding
-// no weak one again (transitionTo).
-func (s *shape) peek(e shapeEdge) *shape {
-	if s.next != nil {
-		if s.nextEdge() == e {
-			return s.next
-		}
-		if c := s.more[e.word()]; c != nil {
-			return c
-		}
-	}
-	if s.tree != nil {
-		if w, ok := s.tree.weakEdges[shapeEdgeKey{uintptr(unsafe.Pointer(s)), e.word()}]; ok {
-			if c := w.Value(); c != nil && !c.recordDead {
-				return c
-			}
-		}
-	}
-	return nil
 }
 
 // JITInsideCounts is what compiled code relied on objects' values being in

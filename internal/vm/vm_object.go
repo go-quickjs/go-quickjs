@@ -991,7 +991,7 @@ func (r *Runtime) outgrowProps(o Object) {
 		return
 	}
 	n := int(r.objValn(o)) + 1
-	for c := s.firstTransition(); c != nil && n < limit; c = c.firstTransition() {
+	for c := s.next; c != nil && n < limit; c = c.next {
 		n = int(c.n)
 	}
 	root.growRoom(n)

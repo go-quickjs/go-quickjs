@@ -1422,7 +1422,6 @@ func (r *Runtime) regCtorEntered(o Object, fd *funcData) (cl *closure, rc *regCo
 // nothing (remember). at is the template whose cache e is, nil for none.
 func (r *Runtime) regCtorThis(at *closureCode, e *regCallCache, fd *funcData) Object {
 	o := e.callee
-	r.objUndrop(o)
 	var p Value
 	if s := r.objShape(o); s != nil && s == e.protoShape {
 		p = r.objVals(o)[e.protoIdx]

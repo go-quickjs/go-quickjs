@@ -641,7 +641,6 @@ func (r *Runtime) runJobIn(j *job) {
 		r.asyncCtx = j.prevCtx
 	}()
 	j.call(r)
-	settleSites[struct{}](r)
 }
 
 // DrainJobs runs queued microtasks until none remain.

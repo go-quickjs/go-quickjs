@@ -111,8 +111,9 @@ const clearCalls = `function away() { for (var i = 0; i < 20; i++) { (function (
 
 // A layout whose first transition's shape a collection found dead keeps the
 // others: the next object given one of their keys has the layout those that
-// live have. The oldest of them is the first from then on, which the room an
-// outgrown object's next ones are given follows (outgrowProps). It had been
+// live have. The first of them taken again is the first from then on
+// (takeAgain), which the room an outgrown object's next ones are given
+// follows (outgrowProps). It had been
 // found by no lookup, and the object was given a twin of it.
 func TestFirstTransitionDies(t *testing.T) {
 	t.Parallel()
@@ -131,10 +132,10 @@ func TestFirstTransitionDies(t *testing.T) {
 		}
 	}
 	p := s[0].parent
-	if p.next != s[0] || p.firstTransition() != s[0] {
-		t.Errorf("the first transition is %p, want %p, the oldest that lived", p.next, s[0])
+	if p.next != s[0] || p.more[shapeEdge{s[0].key, s[0].flags}.word()] != nil {
+		t.Errorf("the first transition is %p, want %p, the first taken since, and no other of its key", p.next, s[0])
 	}
-	if got := p.transitions(); got != 4 {
+	if got := 1 + len(p.more); p.next == nil || got != 4 {
 		t.Errorf("%d transitions out of the root, want 4", got)
 	}
 }
@@ -194,8 +195,8 @@ func TestFirstTransitionDiesBeforeARecords(t *testing.T) {
 	if s[0] != s[1] || s[0] != s[2] {
 		t.Errorf("objects of two index keys have layouts %p, %p and, after a collection, %p", s[0], s[1], s[2])
 	}
-	if p := s[0].parent; p.next != s[0] || p.nextEdge() != recordEdge || p.recordChild() != s[0] {
-		t.Errorf("the root's first transition is %p by %v, by a record %p; want %p by %v", p.next, p.nextEdge(), p.recordChild(), s[0], recordEdge)
+	if p := s[0].parent; p.next != nil && (p.next != s[0] || p.nextEdge() != recordEdge) || p.recordChild() != s[0] {
+		t.Errorf("the root's first transition is %p by %v, by a record %p; want none or %p by %v", p.next, p.nextEdge(), p.recordChild(), s[0], recordEdge)
 	}
 }
 

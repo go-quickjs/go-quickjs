@@ -300,7 +300,7 @@ TestJITKeyedStubs 1
 TestJITLongCode 1
 TestJITLongCodeCompilesARM64 1
 TestJITMeterLimitAtPoll 1
-TestJITPoolObjectsTreeFull 1
+TestJITPoolObjectsPastTheFanout 1
 TestJITPushKeepsElementsRead 1
 TestJITRegGoOnJudgedAsRun 1
 TestJITRegSpreads 1
@@ -322,7 +322,7 @@ TestRegNativeLinked 1
 TestRegNativePlainSameWithJIT 1
 TestRegTypedLoopIsSmall 1
 TestShapeBudgetRealms 1
-TestShapeSweepPause 1
+TestShapeCollectionPause 1
 TestSnapshotGenerated 1
 TestStrAppend 1
 TestStringCutsUnderALimit 1

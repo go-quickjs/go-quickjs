@@ -57,9 +57,9 @@ import (
 // one but the templates kept while it runs.
 //
 // The roots are kept for as long as the program is. What grows from them is
-// held by the objects of its layouts, and by the roots' transitions until a
-// sweep makes them weak (sweepShapes), so that what keys a program makes up
-// for its objects at each run go with the objects. The roots had been let go
+// held by the objects of its layouts, and not by the roots' transitions, so
+// that what keys a program makes up for its objects at each run go with the
+// objects. The roots had been let go
 // once 16,384 shapes had grown from them, and the program started again
 // with new ones, while the code compiled before went on with the old.
 

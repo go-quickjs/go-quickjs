@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -69,13 +70,13 @@ func TestJITObjectPoolIndependentLifetimes(t *testing.T) {
 	}
 }
 
-// jitFullTreeSrc builds, in functions the JIT compiles, objects of
+// jitPooledSrc builds, in functions the JIT compiles, objects of
 // constructors -- one that hands its arguments on to an initializer, as
 // Box2D's classes do -- and of a literal given properties after it is
 // made, all made from pools, and keeps some of each; then says each kept
 // object's keys and classes, which a pool that gave its objects one layout
 // of their own had mixed up: each object's keys added to the others'.
-const jitFullTreeSrc = `
+const jitPooledSrc = `
 function P(x, y) { this.x = x; this.y = y; }
 function F() { F.init.apply(this, arguments); }
 F.init = function (a) { this.a = a; this.b = a + 1; this.c = new P(a, -a); };
@@ -97,15 +98,12 @@ for (var j = 0; j < kept.length; j++) {
 bad + " " + out.join(" ")
 `
 
-// With the tree of shapes full, an object a pool holds starts from a
-// layout of its own, as each the interpreter makes does (newOrdinary): a
-// pool had given all of its objects the one unique root it was refilled
-// with, so that each object built natively added its keys to the others'
-// table -- a constructor's field lost or another's in its place, a slot
-// read past an object's values. Each object answers as the interpreter's,
-// natively built, under every stress setting, with the collector idle and
-// while it marks.
-func TestJITPoolObjectsTreeFull(t *testing.T) {
+// Where the layouts of the objects native code builds lead to as many as they
+// may, a key given one after has it leave them for a layout of its own, and
+// each object keeps its keys apart from the others of its pool. Each answers as
+// the interpreter's, natively built, under every stress setting, with the
+// collector idle and while it marks.
+func TestJITPoolObjectsPastTheFanout(t *testing.T) {
 	// Serial: each run reads time against a deadline (jitRunWithin).
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -117,8 +115,12 @@ func TestJITPoolObjectsTreeFull(t *testing.T) {
 		defer r.Close()
 		r.jitCallThreshold, r.jitICThreshold = 1, 1
 		r.jitStress = c
-		fillTreeForTest(t, r)
-		got, _ := jitRunWithin(t, r, jitFullTreeSrc, jitTestWindow)
+		defs, rest, _ := strings.Cut(jitPooledSrc, "\nvar kept")
+		if _, err := r.Run(compileForTest(t, defs+"\nfor (var i = 0; i < 4; i++) { new P(1, 2); new F(3); lit(4) }")); err != nil {
+			t.Fatal(err)
+		}
+		crowdLayouts(r)
+		got, _ := jitRunWithin(t, r, "var kept"+rest, jitTestWindow)
 		return got, r.JITStats()
 	}
 	if got, _ := run(t, false, jitStressConfig{}); got != want {

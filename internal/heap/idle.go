@@ -32,10 +32,11 @@ func (h *Heap) SinceGivenBack() uint64 {
 }
 
 // IdleWorth reports whether CollectIdle is worth it: also where the host has dropped
-// values, each of which may have kept most of what is in use, and where a cycle of Go's
-// has passed the heap by (AfterGoCycle).
+// values, each of which may have kept most of what is in use, where a cycle of Go's has
+// passed the heap by (AfterGoCycle), and where much that has died is named on Go's heap
+// still (HeldStill).
 func (h *Heap) IdleWorth() bool {
-	return !h.closed && !h.ended && (h.SinceGivenBack() >= max(idleLeast, h.inUse()/8) || h.passedBy || h.DroppedWaits() && h.inUse() >= idleLeast)
+	return !h.closed && !h.ended && (h.SinceGivenBack() >= max(idleLeast, h.inUse()/8) || h.passedBy || h.lateRecords.held >= idleLeast || h.DroppedWaits() && h.inUse() >= idleLeast)
 }
 
 // noteMade is where what has been allocated is counted: past idleAt the heap wants
@@ -59,8 +60,11 @@ func (h *Heap) IdleWanted() bool {
 // WantIdle has IdleWanted report now, whatever was allocated.
 func (h *Heap) WantIdle() { h.idleWanted = true }
 
-// IdleSoon reports whether the heap has allocated enough for that.
-func (h *Heap) IdleSoon() bool { return h.passedBy || h.SinceGivenBack() >= idleLeast }
+// IdleSoon reports whether the heap has allocated enough for that, was passed by, or has
+// as much named still that has died.
+func (h *Heap) IdleSoon() bool {
+	return h.passedBy || h.SinceGivenBack() >= idleLeast || h.lateRecords.held >= idleLeast
+}
 
 // CalledSince reports whether a call of the host's has begun since it was last
 // asked.

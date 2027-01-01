@@ -18,15 +18,8 @@ import (
 // handlers they leave to fill them alike. Where the build has no native
 // handlers both runs are the Go table's.
 //
-// The collector is held off for both runs: the layout tree's sweeps
-// (sweepShapes) count the layouts whose weak transitions a collection has
-// not cleared, and sweep again only once one has run, so where collections
-// land decides whether dict_past_cap_inline's objects, made once the tree
-// is full, find room in it -- shared layouts, a site of one entry -- or are
-// given layouts of their own. A run beside other test processes, as CI's
-// native boundary runs it under checkptr, had one run's collections land
-// before that test and the other's not. The engine heap's major collections,
-// which the records of what the program makes bring on, are held off too:
+// The collector is held off for both runs, and the engine heap's major
+// collections with it, which the records of what the program makes bring on:
 // they clear the caches of what has died, and the two runs, which allocate a
 // few hundred bytes apart, had one land five layouts apart. So are its minor
 // ones, which empty a site whose objects died young and leave one whose

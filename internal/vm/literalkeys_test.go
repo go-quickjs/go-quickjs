@@ -99,9 +99,7 @@ func TestLiteralKeysByRealm(t *testing.T) {
 // code holds the roots of {d, e} and {f} until a run assigns f anew, and the
 // site takes its root as the literal first runs, at f's call. A collection
 // that ends between the two lets the roots go, and that run makes them, and
-// the layouts from them, again: five shapes more, counted until a sweep
-// counts the tree anew (sweepShapes). Under the suite's load one did land
-// there, now and then.
+// the layouts from them, again.
 func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 	// Serial: holds the collector (holdCollectorNow), and forces
 	// collections (a script's collect()).
@@ -116,8 +114,8 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 	newRun := func() (*Runtime, func(int, bool)) {
 		r := newTestRuntime(t, Config{})
 		r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
-			func(*Runtime, Value, []Value) (Value, error) {
-				runtime.GC()
+			func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				r.heap.CollectMajor()
 				return Undefined, nil
 			})), propDefault)
 		return r, func(i int, collect bool) {
@@ -125,7 +123,6 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, src(i, collect))); err != nil {
 				t.Fatal(err)
 			}
-			settleSites[struct{}](r)
 		}
 	}
 
@@ -133,18 +130,17 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 	r, run := newRun()
 	defer r.Close()
 	run(0, false)
-	count := r.shapes.count
+	count, made := r.shapes.count, r.shapes.stats.Made
 	for i := 1; i <= 500; i++ {
 		run(i, false)
 		if r.shapes.count != count {
 			countFatalf(t, "run %d: the tree counts %d shapes, %d after the first", i, r.shapes.count, count)
 		}
 	}
-	sweepShapes[struct{}](r.shapes)
-	live := r.shapes.count
+	live := liveShapes(r)
 
 	// A collection inside every seventh run, where it lets the roots go:
-	// what the runs made again is no longer counted after a sweep, which
+	// what the runs made again is no longer counted after a collection, which
 	// finds what the first run's runtime does.
 	r2, run2 := newRun()
 	defer r2.Close()
@@ -152,12 +148,11 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 	for i := 1; i <= 500; i++ {
 		run2(i, i%7 == 0)
 	}
-	if r2.shapes.count == live {
-		countFatalf(t, "collections inside the runs made no shape again: %d", r2.shapes.count)
+	if n := r2.shapes.stats.Made; n == made {
+		countFatalf(t, "collections inside the runs made no shape again: %d", n)
 	}
-	sweepShapes[struct{}](r2.shapes)
-	if r2.shapes.count != live {
-		t.Fatalf("after a sweep the tree counts %d live shapes, a run without collections %d", r2.shapes.count, live)
+	if n := liveShapes(r2); n != live {
+		t.Fatalf("the tree counts %d live shapes, a run without collections %d", n, live)
 	}
 }
 
@@ -259,22 +254,6 @@ func TestLiteralKeysMadeUp(t *testing.T) {
 	}
 	if s := shapeOfNew(t, r, `({after: 1, all: 2})`); s == nil || s.unique || s.n != 2 {
 		t.Errorf("a literal after them has no shared layout: %+v", s)
-	}
-}
-
-// With no room in the tree a literal does as it did: its objects are in no
-// layout of a root, and are right.
-func TestLiteralKeysTreeFull(t *testing.T) {
-	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	defer r.Close()
-	fillTreeForTest(t, r)
-	v, err := r.Run(compileForTest(t, `var o = {new1: 1, new2: 2}; o.new1 + o.new2`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v.Number() != 3 {
-		t.Errorf("got %v, want 3", v)
 	}
 }
 
@@ -473,18 +452,16 @@ func TestLiteralOfManyKeysHasOneLayout(t *testing.T) {
 	}
 }
 
-// A literal's site that has made its objects is no new site after a sweep
-// of the tree, which makes every transition weak and clears its root's
-// first (shape.untaken): each object an interpreted site made after a sweep
-// had asked the realm again for the root it had. A site that has made none
-// is new, and takes the realm's root as it first runs.
-func TestLiteralSiteKeyedAfterSweep(t *testing.T) {
+// A literal's site keeps its root after a major collection that finds the
+// layouts its objects had dead: its next object grows from the same one. A
+// site that has made none takes the realm's root as it first runs.
+func TestLiteralSiteKeyedAfterCollection(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
 	defer r.Close()
 	if _, err := r.Run(compileForTest(t, `function mk(x) { return {a: x, b: 2} }
 		function later(x) { return {c: x, d: 2} }
-		var kept = mk(1)`)); err != nil {
+		mk(1); 0`)); err != nil {
 		t.Fatal(err)
 	}
 	site := func(name string) *propCache {
@@ -506,21 +483,19 @@ func TestLiteralSiteKeyedAfterSweep(t *testing.T) {
 	if root == nil || root == noShape || root.untaken() {
 		t.Fatalf("mk's site has not made its object along a root: %+v", root)
 	}
-	sweepShapes[struct{}](r.shapes)
-	if root.next != nil {
-		t.Fatalf("the sweep left the root's first transition strong")
-	}
-	if root.untaken() {
-		t.Error("after a sweep, the root of a site that made objects is untaken")
+	r.turnCachesAway()
+	r.heap.CollectMajor()
+	if !root.untaken() || root.recordDead {
+		t.Fatalf("after a collection the site's root is dead (%v), or has a transition still", root.recordDead)
 	}
 	if _, err := r.Run(compileForTest(t, `mk(2).a + later(3).c`)); err != nil {
 		t.Fatal(err)
 	}
 	if ic.shape != root {
-		t.Errorf("mk's site has another root after the sweep")
+		t.Errorf("mk's site has another root after the collection")
 	}
 	if s := site("later").shape; s == nil || s == noShape || s.untaken() {
-		t.Errorf("a site first run after the sweep has not made its object along a root: %+v", s)
+		t.Errorf("a site first run after the collection has not made its object along a root: %+v", s)
 	}
 }
 

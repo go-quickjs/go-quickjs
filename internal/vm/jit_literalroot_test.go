@@ -16,11 +16,10 @@ function lit(n) { var state = {stop: false}; var k = 0; do { k++; if (k >= n) st
 
 // TestJITLiteralRootMovedIsPlannedAnew: a function's object literal is
 // kept with its pool across its compiles (jitEntry's literals), and its
-// site keeps its root while its code lives, though a sweep of the shape
-// tree makes the root's first transition weak: the interpreter's next
-// object starts from the same root, and the code compiled again plans the
-// literal from it, its field's definition along the transition the sweep
-// made weak, and runs natively. Where the realm made its roots for
+// site keeps its root while its code lives, though a major collection may
+// find the layout its objects had dead: the interpreter's next object starts
+// from the same root, and the code compiled again plans the literal from it
+// and runs natively. Where the realm made its roots for
 // literals' keys anew past a budget, the site's moved, and code planned
 // from the root kept left at the literal at every call -- babylon's
 // parseSubscripts, 49,261 host exits at new_object_lit and 10,863 runs
@@ -67,14 +66,11 @@ func TestJITLiteralRootMovedIsPlannedAnew(t *testing.T) {
 		if old == nil || old == noShape || old.next == nil {
 			t.Fatalf("lit's literal has no root with its transition (%p): the test's premise", old)
 		}
-		sweepShapes[struct{}](r.shapes)
-		if old.next != nil {
-			t.Fatal("the sweep left the literal's root its transition: the test's premise")
-		}
+		r.heap.CollectMajor()
 		r.jitRegInvalidate(cl, e, "test", jitTierSite{cl, -1, -1})
 		call(1)
 		if ic.shape != old {
-			t.Fatalf("after the sweep the interpreter's object started from root %p, its site's was %p", ic.shape, old)
+			t.Fatalf("after the collection the interpreter's object started from root %p, its site's was %p", ic.shape, old)
 		}
 		e = compiled(e)
 		for _, l := range e.life.literals {

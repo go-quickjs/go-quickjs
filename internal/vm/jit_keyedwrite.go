@@ -263,8 +263,8 @@ func (r *Runtime) jitGoAddProp(ctx *abi.Context) bool {
 	if s == nil || s.unique || s.loose || edge.key.IsIndex() {
 		return false
 	}
-	next := s.peek(edge)
-	if next == nil || uintptr(unsafe.Pointer(next)) != uintptr(ctx.GoArgs[2].Num) || s.marks&shapeDropped != 0 || r.jitBreaksCode(o) || jitApartBreaks(next) {
+	next := s.transitionTo(edge)
+	if next == nil || uintptr(unsafe.Pointer(next)) != uintptr(ctx.GoArgs[2].Num) || r.jitBreaksCode(o) || jitApartBreaks(next) {
 		return false
 	}
 	if verifyShapes {

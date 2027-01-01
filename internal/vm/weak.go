@@ -76,8 +76,12 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 	if r.conversions != nil {
 		*r.conversions = conversions{}
 	}
+	tables := uint64(0)
 	if isMajor {
-		r.layoutTables.recount(r.heap)
+		tables = r.layoutTables.recount(r.heap)
+	}
+	if r.shapes != nil && len(r.shapes.gone) != 0 {
+		r.shapes.letGoSome(r.heap, tables)
 	}
 	if r.heap.Checked() && (isMajor || r.checksAll()) {
 		r.verifyShared()
@@ -294,12 +298,7 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 		r.sweepConsts(isLive)
 	}
 	if isMajor && r.shapes != nil {
-		if !r.looked.edges {
-			r.shapes.sweepWeakEdges()
-		}
-		if r.shapes.swept != nil && r.shapes.stats.Sweeps > 0 {
-			r.shapes.swept.Store(true)
-		}
+		r.shapes.swept(r)
 	}
 	if isMajor {
 		r.looked = tablesLook{}

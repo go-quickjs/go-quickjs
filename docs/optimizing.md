@@ -242,11 +242,8 @@ about the code, the rest about where it and its data are.
   different speeds, diff the rodata symbols' starts.
 - **A degraded base.** A test faster on the base in a full run than when
   run alone hints at a cache or budget filling up on the base and
-  switching it into a cheaper, worse mode. The 32-byte objects' base had
-  its shape tree fill during `class_factory` in a full micro run, after
-  which it made no layouts for constructors; the change, which gives
-  collected prototypes' shapes back (`17b21643`), never filled it, and
-  looked slower there for being right.
+  switching it into a cheaper, worse mode; the change that never fills it
+  then looks slower there for being right.
 
 ## Proving a cause
 
@@ -428,8 +425,7 @@ What each lever cannot move:
   `spreadShaped` in the round the lock was made for), and the generics
   package-level variables' initializers or other types' methods meet first
   are groups no lever reaches (shape budgets' `setRoot` and `firstRoot`,
-  `newPolyObject`, the constructors' `chargeShape`). CZ,
-  whose pad is among the generics' closures, which come first, moves
+  `newPolyObject`). CZ, whose pad is among the generics' closures, which come first, moves
   every generic after it, and holds them against the native handlers'
   block before them, whose growth had moved them: the fused branches'
   handlers grew it 967 bytes, moved the growth of an array 960, and made

@@ -280,14 +280,8 @@ func (r *Runtime) startForIn(v Value) (Value, error) {
 		}
 	}
 	st.obj = o
-	// The object's layout is read below: one a sweep dropped is taken back
-	// first. A primitive's wrapper is new, of a layout the realm keeps.
 	h := r.head(o)
 	s := r.headShape(h)
-	if s != nil && s.marks&shapeDropped != 0 {
-		r.undropSlow(o)
-		s = r.headShape(h)
-	}
 	flags, cls := headFlags(h), headClass(h)
 
 	// The walk ends at the last object up the chain that could add a key.

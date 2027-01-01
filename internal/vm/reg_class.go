@@ -172,7 +172,6 @@ func (r *Runtime) regDefineClassField(cl *closure, c *propCache, key Atom, this,
 // -- an own property only where its attributes are the define's, and none
 // of a private field, which is added once.
 func (r *Runtime) siteDefine(c *propCache, o Object, k Atom, v Value, private bool) error {
-	r.objUndrop(o)
 	if keyedStore(r, c, o, k, v, nil) {
 		return nil
 	}
@@ -579,7 +578,6 @@ func (r *Runtime) privateAccessorFn(o Object, i int32, write bool) Object {
 // o's shape: an entry marked an accessor's, which no fast path takes for
 // a value's, and the function for the JIT's code (jitNoteOwnAccessor).
 func (r *Runtime) notePrivateAccessor(c *propCache, o Object, i int32, write bool) {
-	r.undrop(o)
 	if c.fills >= maxCacheFills || r.cacheShape(o) == nil {
 		return
 	}

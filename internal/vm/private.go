@@ -146,7 +146,6 @@ func (r *Runtime) installPrivateMethods(this Value, list Value) error {
 		return nil
 	}
 	o := this.Object()
-	r.objUndrop(o)
 	for i := range m.entries {
 		e := &m.entries[i]
 		if r.objFlags(o)&objPolyProto == 0 && r.deepStore(o, e.key, e.value) {

@@ -422,7 +422,6 @@ func TestJITAddRoomRefuses(t *testing.T) {
 		{"an index", false, func(c *call) { c.key = c.r.Intern("7") }},
 		{"a layout of its own", false, func(c *call) { c.r.objLayoutChanged(c.o) }},
 		{"watched", false, func(c *call) { c.r.objAddFlags(c.o, objElemsWatched) }},
-		{"dropped", false, func(c *call) { c.r.objShape(c.o).marks |= shapeDropped }},
 		{"code relies on the layout", false, func(c *call) {
 			e := new(jitRegEntry)
 			d := c.r.insideOf(c.next)

@@ -50,12 +50,10 @@ type filledCaches struct {
 }
 
 // tablesLook is the look ahead at the tables whose entries a major collection lets
-// go of one by one. Programs of a few megabytes have some 13,000 string constants
-// and 25,000 weak transitions of layouts.
+// go of one by one. Programs of a few megabytes have some 13,000 string constants.
 type tablesLook struct {
-	done  bool // it has been at the runtime's tables
-	edges bool // it has been at the layouts' transitions
-	jit   bool // it is at what the JIT has
+	done bool // it has been at the runtime's tables
+	jit  bool // it is at what the JIT has
 	// consts are those of the string constants that the mark had not reached,
 	// which the last step asks again, with made, those made since.
 	consts, made []string
@@ -66,13 +64,6 @@ type tablesLook struct {
 func (r *Runtime) lookPart(v *heap.Visitor, first bool) (more bool) {
 	switch l := &r.looked; {
 	case first:
-	case !l.edges:
-		// Whoever takes one asks whether its layout is alive, so that those that
-		// die in the last step may stay until the next look.
-		if l.edges = true; r.shapes != nil {
-			r.shapes.sweepWeakEdges()
-		}
-		return true
 	default:
 		first, l.jit = !l.jit, true
 		return r.jitLookPart(v, first)
@@ -108,15 +99,6 @@ func (r *Runtime) sweepConsts(isLive func(heap.Ref) bool) {
 			if !isLive(heap.Ref(s)) {
 				panic(fmt.Sprintf("vm: the constant %q died, and nobody told the last step of it (tablesLook)", k))
 			}
-		}
-	}
-}
-
-// sweepWeakEdges lets go of the weak transitions to layouts that are gone.
-func (t *shapeTree) sweepWeakEdges() {
-	for k, w := range t.weakEdges {
-		if s := w.Value(); s == nil || s.recordDead {
-			delete(t.weakEdges, k)
 		}
 	}
 }

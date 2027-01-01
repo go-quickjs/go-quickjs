@@ -3,7 +3,6 @@ package vm
 import (
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -105,14 +104,6 @@ function look(kind, make) {
 	return b.String()
 }
 
-// noRoomForTest has r's tree without room for another shape, whatever its sweeps find.
-func noRoomForTest(r *Runtime) {
-	t := r.shapes
-	t.held = maxShapes
-	t.count, t.settled, t.swept = t.count+maxShapes, t.settled+maxShapes, new(atomic.Bool)
-	treesFilledForTest.Store(t.stats, true)
-}
-
 // layoutTiers are the ways to run a program, those of the JIT appended where it is
 // built: how a runtime is configured, and what is set of it once it is made.
 var layoutTiers = []layoutTier{
@@ -159,7 +150,6 @@ func TestKeptLayoutsAreShared(t *testing.T) {
 					if tier.set != nil {
 						tier.set(r)
 					}
-					noRoomForTest(r)
 					re := r.Realm
 					if other {
 						re = r.NewRealm()
@@ -173,9 +163,6 @@ func TestKeptLayoutsAreShared(t *testing.T) {
 					}
 					st := r.heap.MemoryStats()
 					t.Logf("%d minor and %d major collections, %+v", st.MinorGCs, st.MajorGCs, r.heap.Steps())
-					if r.shapes.count < maxShapes {
-						t.Errorf("the tree has room: %d shapes", r.shapes.count)
-					}
 				})
 			}
 		}
@@ -184,7 +171,7 @@ func TestKeptLayoutsAreShared(t *testing.T) {
 
 // The layout a realm's arrays start from, which its sites and pools keep, stays the
 // same one for as long as the realm lives, whatever becomes of Array.prototype, over
-// sweeps and collections.
+// collections.
 func TestArraysStartFromOneLayout(t *testing.T) {
 	t.Parallel()
 	changes := []string{
@@ -203,84 +190,78 @@ func TestArraysStartFromOneLayout(t *testing.T) {
 		"Object.preventExtensions(Array.prototype)", "Object.seal(Array.prototype)", "Object.freeze(Array.prototype)",
 	}
 	for _, tier := range layoutTiers {
-		for _, room := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/room %v", tier.name, room), func(t *testing.T) {
-				t.Parallel()
-				r := newTestRuntime(t, tier.cfg)
-				if tier.set != nil {
-					tier.set(r)
-				}
-				r.SetEvaluator(captureEvaluator)
-				if !room {
-					noRoomForTest(r)
-				}
-				re := r.NewRealm()
-				held := r.NewRealmRoot(re)
-				defer r.ReleaseHostRoot(held)
-				start := func() *shape {
-					ps := r.objShape(re.proto.array)
-					for i := 0; ; i++ {
-						if s := rootAt[struct{}](ps, i); s == nil || s.rootClass == ClassArray {
-							return s
-						}
+		t.Run(tier.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, tier.cfg)
+			if tier.set != nil {
+				tier.set(r)
+			}
+			r.SetEvaluator(captureEvaluator)
+			re := r.NewRealm()
+			held := r.NewRealmRoot(re)
+			defer r.ReleaseHostRoot(held)
+			start := func() *shape {
+				ps := r.objShape(re.proto.array)
+				for i := 0; ; i++ {
+					if s := rootAt[struct{}](ps, i); s == nil || s.rootClass == ClassArray {
+						return s
 					}
 				}
-				was := start()
-				if was == nil || sharedLayout(was) == nil {
-					t.Fatalf("the realm's arrays start from %+v", was)
+			}
+			was := start()
+			if was == nil || sharedLayout(was) == nil {
+				t.Fatalf("the realm's arrays start from %+v", was)
+			}
+			number := was.recordID
+			for _, change := range changes {
+				v, err := r.RunIn(re, compileForTest(t, change+"; function made() { return [] } made(); made()"))
+				if err != nil {
+					t.Errorf("%s: %v", change, err)
+					continue
 				}
-				number := was.recordID
-				for _, change := range changes {
-					v, err := r.RunIn(re, compileForTest(t, change+"; function made() { return [] } made(); made()"))
-					if err != nil {
-						t.Errorf("%s: %v", change, err)
-						continue
-					}
-					if s := r.objShape(v.Object()); s != was {
-						t.Errorf("%s: an array starts from the layout %d and not %d", change, s.recordID, number)
-					}
-					sweepShapes[struct{}](r.shapes)
-					r.heap.CollectMajor()
-					if s := start(); s != was || s.recordID != number || s.recordDead {
-						t.Errorf("%s: the realm's arrays start from another layout", change)
-					}
+				if s := r.objShape(v.Object()); s != was {
+					t.Errorf("%s: an array starts from the layout %d and not %d", change, s.recordID, number)
 				}
-			})
-		}
+				r.heap.CollectMajor()
+				if s := start(); s != was || s.recordID != number || s.recordDead {
+					t.Errorf("%s: the realm's arrays start from another layout", change)
+				}
+			}
+		})
 	}
 }
 
 // A realm's layout for its arrays is counted as the tree's others are, and goes out
-// of the count with its realm, in a tree with room and in one without.
+// of the count with its realm.
 func TestArraysLayoutGoesWithItsRealm(t *testing.T) {
 	// Serial: forces collections (liveShapes).
-	for _, room := range []bool{true, false} {
-		t.Run(fmt.Sprintf("room %v", room), func(t *testing.T) {
-			// Serial: forces collections (liveShapes).
-			r := newTestRuntime(t, Config{})
-			if !room {
-				noRoomForTest(r)
+	r := newTestRuntime(t, Config{})
+	const realms = 60
+	fn := compileForTest(t, "function made() { return [] } made(); made().length")
+	make := func(n int) (held []*heap.RootCell) {
+		for range n {
+			re := r.NewRealm()
+			held = append(held, r.NewRealmRoot(re))
+			if _, err := r.RunIn(re, fn); err != nil {
+				t.Fatal(err)
 			}
-			const realms = 60
-			fn := compileForTest(t, "function made() { return [] } made(); made().length")
-			make := func(n int) {
-				for range n {
-					if _, err := r.RunIn(r.NewRealm(), fn); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			make(3)
-			before := liveShapes(r)
-			start := r.shapes.count
-			make(realms)
-			if made := r.shapes.count - start; made < realms {
-				t.Errorf("%d realms counted %d layouts", realms, made)
-			}
-			if after := liveShapes(r); after > before+sweepSlack {
-				t.Errorf("%d realms made and dropped left %d layouts, from %d", realms, after-before, before)
-			}
-		})
+		}
+		return held
+	}
+	drop := func(held []*heap.RootCell) {
+		for _, c := range held {
+			r.ReleaseHostRoot(c)
+		}
+	}
+	drop(make(3))
+	before := liveShapes(r)
+	held := make(realms)
+	if made := liveShapes(r) - before; made < realms {
+		t.Errorf("%d realms counted %d layouts", realms, made)
+	}
+	drop(held)
+	if after := liveShapes(r); after > before+sweepSlack {
+		t.Errorf("%d realms made and dropped left %d layouts, from %d", realms, after-before, before)
 	}
 }
 

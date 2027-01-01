@@ -89,7 +89,6 @@ func (r *Runtime) giveRecord(o Object, ref heap.Ref) {
 	v := elemsRecordValue(ref)
 	if s := r.objShape(o); s != nil && !s.unique && !s.loose && s.recordChild() != nil {
 		next := s.recordChild()
-		next.marks |= shapeTaken
 		r.appendTransition(o, v, next)
 	} else {
 		r.objAppendProp(o, Property{key: atomElemsSlot, flags: propPrivate, value: v})
@@ -794,8 +793,6 @@ func (p *jsonParser) parseObjectFrom(cur *shape, mark int, ctx uint32, key strin
 			p.pos++
 			if slot := &p.hints[ctx>>(32-jsonHintBits)]; cur != *slot {
 				*slot = cur
-			} else {
-				cur.marks |= shapeTaken
 			}
 			if len(p.indices) == imark {
 				return Obj(p.objectPair(cur, mark)), nil

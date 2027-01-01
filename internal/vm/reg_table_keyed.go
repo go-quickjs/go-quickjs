@@ -184,7 +184,6 @@ func (r *Runtime) keyedCacheable(o Object, k Atom) bool {
 // added along a shared transition. A define passes no prototype, so the
 // entry has none to check.
 func (r *Runtime) keyedDefine(c *propCache, o Object, k Atom, v Value) error {
-	r.objUndrop(o)
 	if keyedStore(r, c, o, k, v, nil) {
 		return nil
 	}

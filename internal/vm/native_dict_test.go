@@ -4,14 +4,14 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
-// nativeDictSrc reads and writes objects whose layouts are their own: past
-// the shape tree's room every new layout is one (maxShapes), as a
-// long-lived runtime's reach after enough programs have run. A site meeting
+// nativeDictSrc reads and writes objects whose layouts are their own, where the
+// layout they start from leads to as many as it may (maxShapeFanout). A site meeting
 // such objects remembers them all by one entry (dictShape), which the
 // native handlers answer as vm's dictRead does: an own property found in
 // the object's table, a method the entry found on its prototype, a write
@@ -42,15 +42,15 @@ function loop(n) {
 }
 `
 
-// TestNativeDictObjectsPastTheCap checks that a runtime past the shape
-// tree's room reads and writes the objects made after it natively: their
+// TestNativeDictObjectsPastTheFanout checks that objects past the most layouts
+// one may lead to are read and written natively: their
 // layouts are their own, and the sites meeting them, which keep an entry
 // for all of them, had left every read and write to Go -- Web Tooling's
 // esprima after four other tools in one runtime, 2.5 times as slow. Each
 // operation leaves at most a few times, as its site fills, and the answers
 // are a runtime's of room's, native and with the Go table, the collector
 // idle and marking.
-func TestNativeDictObjectsPastTheCap(t *testing.T) {
+func TestNativeDictObjectsPastTheFanout(t *testing.T) {
 	// Serial: counts native exits (nativeCounting), which holds the
 	// collector off.
 	if !regNativeBuilt {
@@ -59,16 +59,19 @@ func TestNativeDictObjectsPastTheCap(t *testing.T) {
 	run := func(t *testing.T, full bool) (string, [256]int64) {
 		r := newTestRuntime(t, Config{}.withNative(true))
 		defer r.Close()
-		if full {
-			// The tree full, as another program's shapes leave it.
-			fillTreeForTest(t, r)
+		proto, rest, _ := strings.Cut(nativeDictSrc, "\nfunction point")
+		if _, err := r.Run(compileForTest(t, proto+"Object.create(PointProto); Object.create(PointProto)")); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := r.Run(compileForTest(t, nativeDictSrc)); err != nil {
+		if full {
+			crowdLayouts(r)
+		}
+		if _, err := r.Run(compileForTest(t, "function point"+rest)); err != nil {
 			t.Fatal(err)
 		}
 		if full {
 			if o := r.objElems(globalObject(r, "objs"))[0].Object(); !r.dictObject(o) {
-				t.Fatal("a point past the cap is no dictionary object")
+				t.Fatal("a point past the fanout is no dictionary object")
 			}
 		}
 		fn, _ := r.GetProp(Obj(r.Global()), r.Intern("loop"))

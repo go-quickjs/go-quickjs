@@ -670,10 +670,6 @@ func (r *Runtime) objNoIndexKeys(o Object) bool {
 	return r.noIndexKeys(o)
 }
 
-func (r *Runtime) objUndrop(o Object) {
-	r.undrop(o)
-}
-
 func (r *Runtime) objCacheShape(o Object) *shape {
 	return r.cacheShape(o)
 }

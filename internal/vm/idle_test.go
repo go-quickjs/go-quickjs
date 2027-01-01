@@ -146,6 +146,47 @@ func TestIdleCollectedOnce(t *testing.T) {
 	})
 }
 
+// Layouts that have died and are among their parent's transitions still, as a mark in
+// steps leaves them where many others live, go with the first look at a runtime that is
+// left alone, which comes as soon as after a call that allocated much.
+func TestIdleTakesDeadLayouts(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{test: &testConfig{
+		heapChecks: &heap.Checks{Poison: true}, // a minor collection at each safepoint would let them go before the look
+		heapSteps:  &heap.StepMode{On: true, Small: true},
+	}})
+	noGoCycles(t, r) // the major collection of one lets all go at once
+	c := newIdleTestClock(r)
+	c.run(t, r, fmt.Sprintf(`
+		var others = [], all = []
+		for (var i = 0; i < %d; i++) others.push({['o' + i]: 1})
+		function made() { return {root: 1} }
+		var kept = made()
+		for (var i = 0; i < %d; i++) { var o = made(); o['k' + i] = 1; all.push(o) }
+		o = 0`, letGoAtOnce, 4*letGoAtOnce))
+	c.alone(t)
+	c.run(t, r, `all = 0`)
+	r.turnCachesAway()
+	for i := 0; len(r.shapes.gone) == 0; i++ { // one opens a mark, the next ends it, and a first ends one that was open
+		if i == 6 {
+			t.Fatalf("no mark finds the layouts dead: %+v", r.heap.Steps())
+		}
+		r.heap.RequestMark()
+		c.run(t, r, `0`)
+	}
+	if n := len(r.shapes.gone); n < 2*letGoAtOnce {
+		t.Fatalf("the mark leaves %d layouts to go, want most", n)
+	}
+	if got := c.asked(); len(got) == 0 || got[len(got)-1] != idleAfter {
+		t.Errorf("asked for looks after %v, want the last after %v", got, idleAfter)
+	}
+	c.pass()
+	if n := len(r.shapes.gone); n != 0 {
+		t.Errorf("the first look leaves %d layouts to go", n)
+	}
+	c.alone(t)
+}
+
 // alone has the looks be made that a runtime left alone asks for, until it asks for
 // none, and returns when each was to come.
 func (c *idleTestClock) alone(t *testing.T) (waits []time.Duration) {

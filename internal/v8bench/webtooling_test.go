@@ -117,14 +117,17 @@ func TestWebtoolingUnpack(t *testing.T) {
 // each copy of a literal had taken it to 1.7 and past.
 const webtoolingShapesOver = 4
 
+// webtoolingLayouts bounds the layouts that live after any of the Web Tooling
+// tools, all run in one runtime (vm.ShapeStats' Live): what the most of them
+// hold is their own programs'.
+const webtoolingLayouts = 1 << 15
+
 // The suite runs to its end, every benchmark once, without and with the
 // JIT, in a directory internal/cmd/v8bench/webtooling built cli.js into,
-// and in one runtime, as the fixed mode runs it: no object is given a
-// layout of its own for the runtime's tree of layouts being full
-// (vm.ShapeStats), as every object after esprima's first had been once the
-// tools before it had filled it; and the shapes the tree holds are close
-// to the layouts that differ by prototype and named keys
-// (webtoolingShapesOver).
+// and in one runtime, as the fixed mode runs it: the shapes the tree holds are
+// close to the layouts that differ by prototype and named keys
+// (webtoolingShapesOver), and those that live do not grow from tool to tool
+// (webtoolingLayouts).
 func TestWebtoolingRuns(t *testing.T) {
 	t.Parallel()
 	dir := os.Getenv("V8BENCH_WEBTOOLING_DIR")
@@ -165,8 +168,8 @@ func TestWebtoolingRuns(t *testing.T) {
 			if _, err := rt.Eval(webtoolingScript(name, 1, true)); err != nil {
 				t.Errorf("%s (options %d): %v", name, len(opts), err)
 			}
-			if st := hostaccess.VM(rt).ShapeStats(); st.Full != 0 {
-				t.Errorf("%s (options %d): %d objects given a layout of their own by a full tree so far (%v)", name, len(opts), st.Full, st)
+			if st := hostaccess.VM(rt).LiveShapes(); st.Live > webtoolingLayouts {
+				t.Errorf("%s (options %d): %d layouts live, want %d at most (%v)", name, len(opts), st.Live, webtoolingLayouts, st)
 			}
 			held, layouts := hostaccess.VM(rt).ShapeModel()
 			t.Logf("%s (options %d): the tree holds %d shapes of %d layouts by prototype and named keys", name, len(opts), held, layouts)

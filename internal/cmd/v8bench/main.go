@@ -279,11 +279,12 @@ func (r runtimeOf) RunShared(other v8bench.Runtime, name, src string) error {
 func (r runtimeOf) HeapReport() string { return hostaccess.VM(r.rt).HeapReport() }
 
 // ShapeReport is what the runtime's tree of object layouts did over the
-// run (vm.ShapeStats).
+// run, and what of it is alive (vm.ShapeStats).
 func (r runtimeOf) ShapeReport() string {
 	v := hostaccess.VM(r.rt)
+	stats := v.LiveShapes()
 	held, layouts := v.ShapeModel()
-	return fmt.Sprintf("%v; held %d of %d layouts by prototype and named keys", v.ShapeStats(), held, layouts)
+	return fmt.Sprintf("%v; held %d of %d layouts by prototype and named keys", stats, held, layouts)
 }
 
 func (r runtimeOf) EvalString(src string) (string, error) {

@@ -156,9 +156,6 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 					}
 				}
 			}
-			if s.side.rec != nil {
-				_ = s.side.rec.dead(isRecordLive)
-			}
 			if s.side.spread != nil {
 				sp := s.side.spread
 				for i := range sp.from {
@@ -172,9 +169,6 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 		}
 		if s.next != nil {
 			_ = s.next.dead(isRecordLive)
-		}
-		for _, c := range s.more {
-			_ = c.dead(isRecordLive)
 		}
 		return
 	}
@@ -202,7 +196,7 @@ func (s *shape) sweepRecordWeak(r *Runtime, isMajor bool, isLive func(heap.Ref) 
 	if s.side != nil && s.side.programs != nil {
 		sweepKept[struct{}](s.side.programs, isRecordLive)
 	}
-	s.dropDeadTransitions(isRecordLive)
+	s.dropDeadNext(isRecordLive)
 	if s.side != nil && s.side.spread != nil {
 		sp := s.side.spread
 		for i := range sp.from {
@@ -230,15 +224,10 @@ func (s *shape) dead(isRecordLive func(heap.RecordTable, uint32) bool) bool {
 	return s != nil && (s.recordDead || s.recordID != 0) && !isRecordLive(heap.RecordShape, s.recordID)
 }
 
-// dropDeadTransitions lets go of the transitions out of s, held as its first
-// (next) or past it (more), whose shapes a major collection found dead.
-//
-// What looks for a transition looks past the first only where there is one,
-// so where the first is dead the oldest of those that live, by the number its
-// tree gave it, becomes the first: of the layouts that still are, the one
-// objects of s first took, which outgrowProps follows. Left past none, the
-// others were not found, and the next object to take one of their keys was
-// given a twin of a layout that lived.
+// dropDeadNext lets go of the first transition out of s where a major collection
+// found its shape dead. That may be another's child (ctorChild), so that s asks;
+// the others out of s are taken out as they die (letGo). One of those is the first
+// from when it is next taken (takeAgain).
 //
 // The dead first's keys, and those of what grew from it, were in the room past
 // s's in one array, and in one index (extendKeys, child). No layout reads that
@@ -246,40 +235,36 @@ func (s *shape) dead(isRecordLive func(heap.RecordTable, uint32) bool) bool {
 // loose or a unique layout has a copy. But an object that left such a layout by
 // a delete or a change of an attribute reads the index still (borrowed), where
 // a key's place is overwritten by the next shape to give that key another. So s
-// is lent (shapeLent), as a sweep of the tree leaves it: no later child extends
-// either in place, the one moved up having its own of both.
-func (s *shape) dropDeadTransitions(isRecordLive func(heap.RecordTable, uint32) bool) {
-	dead := func(c *shape) bool { return c.dead(isRecordLive) }
-	var oldest *shape
-	for k, c := range s.more {
-		if dead(c) {
-			delete(s.more, k)
-		} else if oldest == nil || c.num < oldest.num {
-			oldest = c
-		}
-	}
-	if s.side != nil && s.side.rec != nil && dead(s.side.rec) {
-		s.side.rec = nil
-	}
-	if s.next == nil || !dead(s.next) {
-		return
-	}
-	s.next = nil
-	s.marks |= shapeLent
-	if oldest != nil {
-		e := shapeEdge{oldest.key, oldest.flags}
-		delete(s.more, e.word())
-		s.setNext(oldest, e)
+// is lent (shapeLent): no later child extends either in place.
+func (s *shape) dropDeadNext(isRecordLive func(heap.RecordTable, uint32) bool) {
+	if s.next != nil && s.next.dead(isRecordLive) {
+		s.next = nil
+		s.marks |= shapeLent
 	}
 }
+
+// stays reports whether s, which has had a number, lives, or outlives the collection
+// that is sweeping, whether or not that has come to it yet. A layout that has died asks it
+// of its parent as its number is taken, and again as it is taken out of the parent's
+// transitions, after that sweep or a later one (letGoSome).
+func (s *shape) stays(h *heap.Heap) bool { return h.IsRecordLive(heap.RecordShape, s.recordID) }
 
 func (s *shape) killRecord(r *Runtime) {
 	id := s.recordID
 	s.recordDead = true
 	atomic.StoreUint32(&s.recordID, 0)
 	s.proto = 0
-	if !s.loose && !s.unique && s.parent != nil {
-		s.marks |= shapeDropped
+	if !s.unique && s.tree != nil {
+		s.tree.count--
+		if p := s.parent; p != nil && (p.more != nil || p.keptOut != 0) && p.stays(r.heap) {
+			if s.marks&(shapeSeen|shapeProgram) != 0 && p.keptOut > 0 {
+				p.keptOut--
+			}
+			if p.more != nil {
+				s.tree.gone = append(s.tree.gone, s)
+				s.tree.goneNew++
+			}
+		}
 	}
 	if int(id) < len(r.shapeTable) {
 		r.shapeTable[id] = nil
@@ -306,11 +291,13 @@ func (r *Runtime) layoutGrew(n uint64) {
 }
 
 // recount ends a major collection's count, which the sweep of the layouts has
-// made.
-func (t *layoutTables) recount(h *heap.Heap) {
+// made, and gives the bytes of those that died.
+func (t *layoutTables) recount(h *heap.Heap) uint64 {
 	h.RecordLet(t.counted)
 	h.RecordKept(t.live)
+	died := t.counted - min(t.counted, t.live)
 	t.counted, t.live = t.live, 0
+	return died
 }
 
 // tableBytes is what s's tables take: not those it has of another layout,
@@ -1561,6 +1548,11 @@ func (r *Runtime) shapeNumbered(s *shape, rec heap.Record) uint32 {
 		r.jitShapeTableGrew()
 	}
 	r.shapeTable[id] = s
+	if t := s.tree; t != nil && !s.unique {
+		t.count++
+		t.stats.Made++
+		t.stats.High = max(t.stats.High, t.count)
+	}
 	r.heap.RecordGrew(shapeBytes)
 	return id
 }

@@ -196,3 +196,51 @@ func TestHeapCommitRefused(t *testing.T) {
 		}
 	}
 }
+
+// A table of layouts that has given its last number but those kept back ends the
+// script at a safepoint, as the end of the heap's space does; one whose layouts
+// die goes on for as long as it likes, their numbers given again; and one that
+// comes to no safepoint is ended at the very last, no number given twice.
+func TestRecordNumbersEndTheScript(t *testing.T) {
+	t.Parallel()
+	const most = 30000
+	for _, c := range []struct {
+		name, src string
+		ends      bool
+		closes    bool // with no safepoint before the last number
+	}{
+		{"kept", `const a = []; for (let i = 0; i < 1e5; i++) a.push({["k" + i]: i}); return a.length`, true, false},
+		{"kept under a built-in", `const a = []; [1].forEach(() => { for (let i = 0; i < 1e5; i++) a.push({["k" + i]: i}) }); return a.length`, true, false},
+		{"made by a built-in", `return JSON.parse("[" + Array.from({length: 1e5}, (_, i) => '{"k' + i + '":1}').join() + "]").length`, true, true},
+		{"dropped", `let n = 0; for (let i = 0; i < 1e5; i++) { const o = {["k" + i]: i}; n += o["k" + i] === i } return n`, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{MaxRecords: most}})
+			v, err := entryRun(t, r, "(function () { try { "+c.src+" } catch (e) { return 'caught ' + e } })()")
+			if !c.ends {
+				if err != nil || v != Int(1e5) {
+					t.Fatalf("got %v, %v; want 100000", v, err)
+				}
+				if r.shapes.stats.Made < 1e5 {
+					t.Fatalf("%d layouts were made, want 100000", r.shapes.stats.Made)
+				}
+				return
+			}
+			if !errors.Is(err, ErrMemoryLimit) {
+				t.Fatalf("got %v, %v; want %v", v, err, ErrMemoryLimit)
+			}
+			if r.AbnormalClosed() != c.closes {
+				t.Fatalf("the runtime was closed %v, want %v", r.AbnormalClosed(), c.closes)
+			}
+			if c.closes {
+				return
+			}
+			r.ClearStop()
+			v, err = entryRun(t, r, `(() => { const a = []; for (let i = 0; i < 5000; i++) a.push({["j" + i]: i}); return a.length })()`)
+			if err != nil || v != Int(5000) {
+				t.Fatalf("the next script: %v, %v; want 5000", v, err)
+			}
+		})
+	}
+}

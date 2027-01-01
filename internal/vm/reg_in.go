@@ -125,7 +125,6 @@ func init() {
 		return false, false
 	}
 	hasNote = func(r *Runtime, key Value, o Object, has bool) {
-		r.objUndrop(o)
 		// An object with no properties is given its class's first layout,
 		// as a read's cache gives it (fillPropCache).
 		sh := r.ensureShape(o)

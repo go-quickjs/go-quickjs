@@ -1,7 +1,5 @@
 package vm
 
-import "unsafe"
-
 // protoTransition gives o, of shared layout s, the shared layout of
 // prototype p with s's keys, attributes and positions, and reports whether
 // it did: the one reached from the root of o's class and p (rootFor) by
@@ -47,7 +45,7 @@ func (r *Runtime) protoTransition(o Object, s *shape, p Object) bool {
 	if c == nil {
 		return false
 	}
-	if verifyShapes || shapeCheck {
+	if verifyShapes {
 		checkProtoTransition[struct{}](s, p, root, c)
 	}
 	h.Aux32 = r.layoutNumber(c)
@@ -67,9 +65,9 @@ func (r *Runtime) protoTransition(o Object, s *shape, p Object) bool {
 // checkProtoTransition panics unless c, the layout protoTransition gave an
 // object of layout s for prototype p, is shared, of prototype p, has s's
 // keys with s's attributes at s's positions, and is the layout the tree
-// holds from root by those keys: each layout on the way the transition
-// its parent holds, or holds weakly, by its key -- what an object built
-// on p with those keys reaches.
+// holds from root by those keys: each layout on the way the transition its
+// parent has by its key -- what an object built on p with those keys
+// reaches.
 //
 //go:noinline
 func checkProtoTransition[_ any](s *shape, p Object, root, c *shape) {
@@ -85,10 +83,10 @@ func checkProtoTransition[_ any](s *shape, p Object, root, c *shape) {
 	for i := s.n - 1; i >= 0; i-- {
 		e := shapeEdge(s.keys[i])
 		q := a.parent
-		if q == nil || a.n != i+1 || (shapeEdge{a.key, a.flags}) != e || a.marks&shapeDropped != 0 {
+		if q == nil || a.n != i+1 || (shapeEdge{a.key, a.flags}) != e || a.recordDead {
 			panic("vm: a prototype's transition left the path of its keys")
 		}
-		if !holdsTransition[struct{}](q, e, a) {
+		if q.transitionTo(e) != a {
 			panic("vm: a prototype's transition is not the tree's layout for its keys")
 		}
 		a = q
@@ -96,21 +94,4 @@ func checkProtoTransition[_ any](s *shape, p Object, root, c *shape) {
 	if a != root {
 		panic("vm: a prototype's transition grew from another root")
 	}
-}
-
-// holdsTransition reports whether s's transition by e, held or weak, is c,
-// without holding a weak one again (weakChild).
-func holdsTransition[_ any](s *shape, e shapeEdge, c *shape) bool {
-	if s.next != nil && s.nextEdge() == e {
-		return s.next == c
-	}
-	if s.more[e.word()] == c {
-		return true
-	}
-	if t := s.tree; t != nil {
-		if w, ok := t.weakEdges[shapeEdgeKey{uintptr(unsafe.Pointer(s)), e.word()}]; ok {
-			return w.Value() == c && !c.recordDead
-		}
-	}
-	return false
 }

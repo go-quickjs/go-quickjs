@@ -53,3 +53,46 @@ func (h *Heap) giveBackLate() bool {
 	h.late.on = left < ChunkSize // or there is no more
 	return gave
 }
+
+// The dead records of a last step are found at once too, and what names them in
+// Go's memory is the runtime's to go through: a million layouts that die together
+// are a million transitions out of the layouts they grew from. The runtime leaves
+// that to the minor collections as well, where it may (LetsGoLate), and Go's pace is
+// told of the bytes once nothing names them: a cycle asked for before marks them.
+type lateRecords struct {
+	stroke bool   // a major collection at a stroke is under way
+	held   uint64 // bytes that RecordFreed took back and Go's memory names still
+	added  uint64 // of those, what the collection under way added
+	free   uint64 // what nothing names any more, not told yet
+}
+
+// LetsGoLate reports, as a collection goes through the runtime's weak tables,
+// whether it may leave some of what it goes through to the next: not a major one at a
+// stroke, which stands still for its marking already and may be a turn's last, nor
+// where memory is short, or the heap is to be made small.
+func (h *Heap) LetsGoLate() bool {
+	return !h.lateRecords.stroke && !h.nearLimit && !h.givingBack && !h.cage.spent && !h.steps.idle
+}
+
+// HeldStill tells that n of the bytes this collection has freed on Go's heap are
+// named there until HeldNoMore. A runtime that is left alone then is collected as one
+// that has allocated much is (IdleSoon, IdleWorth): no collection of a script's comes.
+func (h *Heap) HeldStill(n uint64) {
+	h.lateRecords.held += n
+	h.lateRecords.added += n
+	h.idleWanted = true // once this call is over
+}
+
+// HeldNoMore tells that nothing names what HeldStill said.
+func (h *Heap) HeldNoMore() {
+	h.lateRecords.free += h.lateRecords.held
+	h.lateRecords.held = 0
+}
+
+// tellLate tells Go's pace of what nothing names any more since the last collection.
+func (h *Heap) tellLate() {
+	if n := h.lateRecords.free; n != 0 {
+		h.lateRecords.free = 0
+		h.tellGo(n)
+	}
+}

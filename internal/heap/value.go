@@ -75,9 +75,10 @@ const (
 	RecordCode
 )
 
-// RecordValue boxes a (table, id) record number (3 bits table, 29 bits id).
+// RecordValue boxes a (table, id) record number (3 bits table, 29 bits id, of
+// which no table gives more: lastRecord).
 func RecordValue(table RecordTable, id uint32) Value {
-	return Value(TagRecordNumber | uint64(table&7)<<29 | uint64(id&((1<<29)-1)))
+	return Value(TagRecordNumber | uint64(table&7)<<29 | uint64(id&lastRecord))
 }
 
 // RefValue boxes a heap Ref with one of the Tag* heap reference tags.
@@ -148,5 +149,5 @@ func (v Value) ShortBigInt() int64 {
 
 func (v Value) Record() (RecordTable, uint32) {
 	low := uint32(v)
-	return RecordTable(low >> 29), low & ((1 << 29) - 1)
+	return RecordTable(low >> 29), low & lastRecord
 }

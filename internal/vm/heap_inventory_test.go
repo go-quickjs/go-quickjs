@@ -29,7 +29,6 @@ var vmRawPointerFields = map[string]string{
 	"typedArrayData.data": "payload: Go slice backing address, refreshed on typedEpoch",
 	// Strings & memos
 	// Shapes, realms, caches & memory meter
-	"shapeEdgeKey.from":   "record: parent shape record number",
 	"shapeTree._":         "none: cache-line alignment padding",
 	"jsonState.metOn":     "scoped: cycle-detection address set within JSON.stringify",
 	"addrBits.page":       "scoped: cycle-detection address set during memory measurement, a page's number",

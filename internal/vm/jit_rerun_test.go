@@ -80,12 +80,12 @@ func TestJITShapeReruns(t *testing.T) {
 	})
 }
 
-// Code compiled for layouts runs on across a sweep of the tree and a
-// collection, the collector idle and marking: the shapes it compares are
-// held by the code, not by the transitions the sweep made weak, and objects
-// built after the sweep take the same layouts again (weakChild), so that no
-// guard of the code fails for them and nothing is compiled again.
-func TestJITShapeSweep(t *testing.T) {
+// Code compiled for layouts runs on across major collections, the collector
+// idle and marking: the layouts it compares are held by the code, not by the
+// transitions to them, and objects built after a collection take the same
+// ones again, so that no guard of the code fails for them and nothing is
+// compiled again.
+func TestJITLayoutsOutliveTheirObjects(t *testing.T) {
 	// Serial: forces collections (runtime.GC), each a cycle over the
 	// whole process's heap, which beside the parallel tests scans
 	// theirs too and stalls them.
@@ -117,14 +117,11 @@ func TestJITShapeSweep(t *testing.T) {
 		}
 		for _, r := range rts {
 			liveShapes(r)
-			if len(r.shapes.weakEdges) == 0 {
-				t.Fatal("the sweep made no transition weak")
-			}
 		}
 		loop()
 		after := r.JITStats()
 		if after.Guards != before.Guards || after.Compiled != before.Compiled {
-			t.Errorf("after the sweep: guards failed %d -> %d, compiled %d -> %d", before.Guards, after.Guards, before.Compiled, after.Compiled)
+			t.Errorf("after the collections: guards failed %d -> %d, compiled %d -> %d", before.Guards, after.Guards, before.Compiled, after.Compiled)
 		}
 	})
 }

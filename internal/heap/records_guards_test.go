@@ -393,3 +393,14 @@ func TestHeapInitReservationFailure(t *testing.T) {
 		t.Fatalf("New with failing OS reservation: got %v, want %v", err, errInjected)
 	}
 }
+
+// The last number a table gives is one that a Value has room for beside the
+// table's own.
+func TestLastRecordNumberInAValue(t *testing.T) {
+	t.Parallel()
+	for table := range RecordTable(numRecordTables) {
+		if at, id := RecordValue(table, lastRecord).Record(); at != table || id != lastRecord {
+			t.Errorf("number %d of table %d came back as %d of %d", uint32(lastRecord), table, id, at)
+		}
+	}
+}

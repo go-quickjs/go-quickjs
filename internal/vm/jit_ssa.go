@@ -724,7 +724,6 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	}
 	// A loose layout of o's own, which nothing remembers, only says here that
 	// the site met it.
-	r.objUndrop(o)
 	remember(r.objCacheShape(o))
 	osh = r.objShape(o)
 	p.missed = append(p.missed, jitMissed{osh, max(serial, r.jit.regSerial)})
@@ -5966,7 +5965,7 @@ func (r *Runtime) jitConstructLayout(o Object) (proto Object, root *shape, props
 func (r *Runtime) jitFillObjectPool(pool *abi.ObjectPool, proto Object, root *shape, n int) {
 	// The layout says the prototype: a constructor's or a literal's root,
 	// or, where there is none, the class's for proto. Where the class's is
-	// a layout of its own -- the tree full, or the realm being made -- it is
+	// a layout of its own -- in a realm being made -- it is
 	// its one object's, which changes it in place as it is given properties
 	// (shapeAdded), and each object is given one, as newOrdinary gives each
 	// it makes (jitPoolRoot): shared, each object's properties had been

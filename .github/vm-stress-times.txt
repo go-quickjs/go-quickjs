@@ -246,7 +246,7 @@ TestGCYieldWithTheCollector 1 alone
 TestHotCodeIsPlain 1 source
 TestJITArraySearches 1 own
 TestJITClosedArena 1 alone
-TestJITPoolObjectsTreeFull 1 alone
+TestJITPoolObjectsPastTheFanout 1 alone
 TestJITRunWatchSaysWhere 1 alone
 TestJITRunWithinSaysWhy 1 alone
 TestJITTailGivesBridged 1 own
@@ -256,7 +256,7 @@ TestProgramRerunsLetGo 1 alone
 TestRegExpRoutinesGenerated 1 source
 TestRegTypedLoopIsSmall 1 source
 TestShapeBudgetRealms 1 alone
-TestShapeSweepPause 1 alone
+TestShapeCollectionPause 1 alone
 TestSnapshotGenerated 1 source
 TestStrAppend 1 big
 TestStringRoutinesGenerated 1 source

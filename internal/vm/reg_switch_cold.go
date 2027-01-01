@@ -132,8 +132,7 @@ func (r *Runtime) regNewObjectLit(cl *closure, c *regCode, k *regKept, regs *[1 
 		if next := r.objTransition(o, name, propDefault); next != nil {
 			r.objAppendTransition(o, vals[i], next)
 		} else {
-			// No transition where the shape tree is full: the long way,
-			// which for a fresh extensible object of distinct keys
+			// No transition past the fanout: the long way, which for a fresh extensible object of distinct keys
 			// cannot fail.
 			along = false
 			_ = r.defineOwnProp(o, name, vals[i], propDefault)
@@ -397,9 +396,8 @@ func (r *Runtime) regLiteralKeyedRoot(c *regCode, pc int, ic *propCache) {
 }
 
 func (r *Runtime) regLiteralKeyedRootSlow(c *regCode, pc int, ic *propCache, s *shape) {
-	if s.weakOut != 0 {
-		// Its first transition made weak by a sweep, not untaken.
-		return
+	if !s.untaken() {
+		return // its first transition has died
 	}
 	if hs := c.rc.ObjKeysHash; pc < len(c.rc.Aux) && int(c.rc.Aux[pc]) < len(hs) && (s == noShape || s.proto == r.proto.object) {
 		if h := hs[c.rc.Aux[pc]]; h != 0 {

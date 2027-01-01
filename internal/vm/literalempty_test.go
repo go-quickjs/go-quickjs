@@ -44,7 +44,6 @@ func TestEmptyLiteralsShareAcrossCode(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, namespaceSrc(0, keys))); err != nil {
 				t.Fatal(err)
 			}
-			settleSites[struct{}](r)
 			count := r.shapes.count
 			first := r.objShape(globalObject(r, "g0"))
 			if first == nil || first.unique || first.loose || first.n != keys {
@@ -55,7 +54,6 @@ func TestEmptyLiteralsShareAcrossCode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			settleSites[struct{}](r)
 			if r.shapes.count != count {
 				t.Errorf("after %d namespaces the tree counts %d shapes, %d after the first", runs, r.shapes.count, count)
 			}
@@ -93,13 +91,11 @@ func TestFreshRunsOfTwoLiteralsStayBounded(t *testing.T) {
 		if _, err := r.Run(compileForTest(t, src(0))); err != nil {
 			t.Fatal(err)
 		}
-		settleSites[struct{}](r)
 		count := r.shapes.count
 		for i := 1; i < runs; i++ {
 			if _, err := r.Run(compileForTest(t, src(i))); err != nil {
 				t.Fatal(err)
 			}
-			settleSites[struct{}](r)
 			if r.shapes.count != count {
 				t.Fatalf("run %d: the tree counts %d shapes, %d after the first", i, r.shapes.count, count)
 			}
@@ -110,11 +106,9 @@ func TestFreshRunsOfTwoLiteralsStayBounded(t *testing.T) {
 		defer r.Close()
 		fn := compileForTest(t, src(7))
 		runProgramForTest(t, r, fn)
-		settleSites[struct{}](r)
 		count := r.shapes.count
 		for i := 1; i < runs; i++ {
 			runProgramForTest(t, r, fn)
-			settleSites[struct{}](r)
 			if r.shapes.count != count {
 				t.Fatalf("run %d: the tree counts %d shapes, %d after the first", i, r.shapes.count, count)
 			}

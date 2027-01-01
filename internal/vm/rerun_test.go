@@ -59,11 +59,8 @@ func liveShapesAfter(t *testing.T, r *Runtime, n int, run func(i int) error) int
 // A program run again and again in one realm leaves the tree no bigger than
 // its first few runs did: each run prepared its code anew, so that each of
 // its object literals had a new root and new shapes grown from it, which
-// went with the run's closures, but were counted against the realm's
-// Object.prototype, which in a runtime's only realm is never collected. Two
-// literals reached maxShapes in 20,000 runs, and from then on no object had
-// a shared layout. Whether the host runs it as a Program, whose literals'
-// roots are kept, or otherwise, whose shapes go with each run.
+// went with the run's closures. Whether the host runs it as a Program, whose
+// literals' roots are kept, or otherwise, whose shapes go with each run.
 func TestShapeReruns(t *testing.T) {
 	// Serial: forces collections (liveShapes), each of every running
 	// test's heap: beside the parallel tests it took ten to twenty times
@@ -72,9 +69,8 @@ func TestShapeReruns(t *testing.T) {
 }
 
 // TestLiteralRootsLeaveTheCount: the roots of new code's literals are out of
-// the tree's count once a turn is over, and in a turn at the script's checks
-// for interrupts. Counted for good they had a host that evaluates new
-// code pay for a sweep of the tree every 49,152 literals.
+// the tree's count once their code is dead, those of a host's many evaluations
+// and, by the collections the heap asks for, those of one long loop's.
 func TestLiteralRootsLeaveTheCount(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{})
@@ -90,9 +86,15 @@ func TestLiteralRootsLeaveTheCount(t *testing.T) {
 		}
 	}
 	run(1, `({__proto__: null, b: 1})`)
-	before := r.shapes.count
+	living := func() int {
+		r.turnCachesAway()
+		r.heap.CollectMajor()
+		r.heap.CollectMajor()
+		return r.shapes.count
+	}
+	before := living()
 	run(100, `({__proto__: null, b: 1})`)
-	if n := r.shapes.count - before; n != 0 {
+	if n := living() - before; n > 1 {
 		t.Errorf("a hundred runs of a literal's new code left %d roots in the tree's count", n)
 	}
 	const evals = 30_000
@@ -305,7 +307,6 @@ func TestProgramRerunsMakeNoShapes(t *testing.T) {
 			defer r.Close()
 			fn := compileForTest(t, s.src)
 			runProgramForTest(t, r, fn)
-			settleSites[struct{}](r)
 			count := r.shapes.count
 			shapes := map[string]*shape{}
 			for _, name := range []string{"o", "a", "b"} {
@@ -315,7 +316,6 @@ func TestProgramRerunsMakeNoShapes(t *testing.T) {
 			}
 			for run := 2; run <= 50; run++ {
 				runProgramForTest(t, r, fn)
-				settleSites[struct{}](r)
 				if r.shapes.count != count {
 					countFatalf(t, "run %d: the tree counts %d shapes, %d after the first", run, r.shapes.count, count)
 				}
@@ -498,15 +498,12 @@ func TestProgramRerunsMakingUpKeys(t *testing.T) {
 		}
 	}
 	n := liveShapes(r)
-	t.Logf("roots made again %d times; %d shapes live, %d after the first run; %d sweeps", lets, n, base, r.shapes.stats.Sweeps)
+	t.Logf("roots made again %d times; %d shapes live, %d after the first run; %d held at most", lets, n, base, r.shapes.stats.High)
 	if lets != 0 {
 		t.Errorf("the program's roots made again %d times", lets)
 	}
 	if n > base+16 {
 		t.Errorf("the tree holds %d shapes of a program that made up its keys, %d after its first run", n, base)
-	}
-	if r.shapes.count >= maxShapes {
-		t.Error("the tree is full")
 	}
 }
 

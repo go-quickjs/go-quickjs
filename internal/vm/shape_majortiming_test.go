@@ -1,21 +1,19 @@
 package vm
 
-// The sweep-timing differential test: a script run with no sweep and with
-// a sweep every few shapes the tree makes, the collector held in both, must
-// give the same results and the same partition of its objects by the
-// layouts the tree holds for their keys (canonicalShape), and each read
-// site must meet the layouts it met with no sweep but for what a sweep may
-// change: a layout a sweep dropped made again between its first object and
-// a later one, an object of a dropped layout read once before a cache moves
-// it (undrop). The classifier below names each differing site's kind; a
-// site that goes back to a layout it had left, or meets layouts of other
-// keys, fails.
+// The collection-timing differential test: a script run with no major
+// collection and with one every few layouts made, Go's collector held in both,
+// must give the same results and the same partition of its objects by their
+// layouts, and each read site must meet the layouts it met with none but for
+// what a collection may change: a layout found dead made again between its
+// first object and a later one. The classifier below names each differing
+// site's kind; a site that goes back to a layout it had left, or meets layouts
+// of other keys, fails.
 //
 // The suite runs a fast form over scripts of its own. The long form runs
 // test262's object tests, the micro rows or Web Tooling's tools:
 //
-//	go test ./internal/vm -run '^TestShapeSweepTimingLong$' -timeout 20h -args \
-//	    -sweeptiming.kind=test262 -sweeptiming.list=FILE -sweeptiming.root=DIR
+//	go test ./internal/vm -run '^TestShapeCollectionTimingLong$' -timeout 20h -args \
+//	    -majortiming.kind=test262 -majortiming.list=FILE -majortiming.root=DIR
 
 import (
 	"bufio"
@@ -30,58 +28,62 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
 )
 
 var (
-	sweepTimingKind    = flag.String("sweeptiming.kind", "", "the long form's inputs: test262, micro or wt")
-	sweepTimingList    = flag.String("sweeptiming.list", "", "the long form's list: test262 files, micro rows or Web Tooling tools, one a line")
-	sweepTimingRoot    = flag.String("sweeptiming.root", "", "test262's checkout, for its harness")
-	sweepTimingPrelude = flag.String("sweeptiming.prelude", "", "the micro suite's or Web Tooling's script, run before each item")
-	sweepTimingN       = flag.String("sweeptiming.n", "20", "a micro row's argument")
-	sweepTimingEvery   = flag.Int("sweeptiming.every", 1, "the shapes the tree makes between two sweeps")
-	sweepTimingSites   = flag.Bool("sweeptiming.sites", false, "print each differing read site")
+	majorTimingKind    = flag.String("majortiming.kind", "", "the long form's inputs: test262, micro or wt")
+	majorTimingList    = flag.String("majortiming.list", "", "the long form's list: test262 files, micro rows or Web Tooling tools, one a line")
+	majorTimingRoot    = flag.String("majortiming.root", "", "test262's checkout, for its harness")
+	majorTimingPrelude = flag.String("majortiming.prelude", "", "the micro suite's or Web Tooling's script, run before each item")
+	majorTimingN       = flag.String("majortiming.n", "20", "a micro row's argument")
+	majorTimingEvery   = flag.Int("majortiming.every", 1, "the layouts made between two major collections")
+	majorTimingSites   = flag.Bool("majortiming.sites", false, "print each differing read site")
 )
 
-// sweepSites is what each read site met: per site (its function's ordinal
+// readSites is what each read site met: per site (its function's ordinal
 // by first read and its cache's index), the layouts of the objects it read,
 // each as its text and the ordinal of its shape among the shapes of that
 // text met anywhere; kept as a hash of the sequence of texts and, per text,
 // the sequence of ordinals (consecutive repeats once, 16 at most), and the
 // first 256 entries for display.
-type sweepSites struct {
+type readSites struct {
 	at     *atomTable
 	fns    map[*bytecode.Function]int
 	protos map[Object]int
-	class  map[*shape]sweepClass
+	class  map[*shape]timedClass
 	ofText map[string]int
 	order  [][2]int
 	shown  map[[2]int][]string
 	hash   map[[2]int]uint64
 	last   map[[2]int]string
-	ords   map[sweepSiteText][]int
+	ords   map[readSiteText][]int
 	texts  map[[2]int][]string
+	// A major collection runs every every layouts made, from past the last of
+	// them; majors counts them.
+	every, from, majors int
 }
 
-type sweepClass struct {
+type timedClass struct {
 	d, txt string
 	k      int
 }
 
-type sweepSiteText struct {
+type readSiteText struct {
 	site [2]int
 	txt  string
 }
 
-func newSweepSites(at *atomTable) *sweepSites {
-	return &sweepSites{at: at, fns: map[*bytecode.Function]int{}, protos: map[Object]int{}, class: map[*shape]sweepClass{},
+func newReadSites(at *atomTable) *readSites {
+	return &readSites{at: at, fns: map[*bytecode.Function]int{}, protos: map[Object]int{}, class: map[*shape]timedClass{},
 		ofText: map[string]int{}, shown: map[[2]int][]string{}, hash: map[[2]int]uint64{}, last: map[[2]int]string{},
-		ords: map[sweepSiteText][]int{}, texts: map[[2]int][]string{}}
+		ords: map[readSiteText][]int{}, texts: map[[2]int][]string{}}
 }
 
 // layoutText is s's layout as text: its prototype's ordinal, its keys and
 // their flags.
-func (z *sweepSites) layoutText(s *shape) string {
+func (z *readSites) layoutText(s *shape) string {
 	p, ok := z.protos[s.proto]
 	if !ok {
 		p = len(z.protos)
@@ -96,20 +98,20 @@ func (z *sweepSites) layoutText(s *shape) string {
 	return b.String()
 }
 
-func (z *sweepSites) note(r *Runtime, fn *bytecode.Function, ic int, o Object) {
+func (z *readSites) note(r *Runtime, fn *bytecode.Function, ic int, o Object) {
 	s := r.objShape(o)
 	c, ok := z.class[s]
 	if !ok {
 		switch {
 		case s == nil:
-			c = sweepClass{d: "nil", txt: "nil"}
+			c = timedClass{d: "nil", txt: "nil"}
 		case s.unique || s.loose:
-			c = sweepClass{d: "own", txt: "own"}
+			c = timedClass{d: "own", txt: "own"}
 		default:
 			txt := z.layoutText(s)
 			k := z.ofText[txt]
 			z.ofText[txt] = k + 1
-			c = sweepClass{d: fmt.Sprintf("%s#%d", txt, k), txt: txt, k: k}
+			c = timedClass{d: fmt.Sprintf("%s#%d", txt, k), txt: txt, k: k}
 		}
 		z.class[s] = c
 	}
@@ -134,7 +136,7 @@ func (z *sweepSites) note(r *Runtime, fn *bytecode.Function, ic int, o Object) {
 		}
 		z.hash[key] = h*0x9e3779b97f4a7c15 + 1
 	}
-	st := sweepSiteText{key, c.txt}
+	st := readSiteText{key, c.txt}
 	seq2, ok := z.ords[st]
 	if !ok {
 		z.texts[key] = append(z.texts[key], c.txt)
@@ -144,23 +146,23 @@ func (z *sweepSites) note(r *Runtime, fn *bytecode.Function, ic int, o Object) {
 	}
 }
 
-// sweepSiteKind is the kind of a site whose reads differ between a, with
-// no sweep, and b, with sweeps:
+// readSiteKind is the kind of a site whose reads differ between a, with
+// no collection, and b, with some:
 //   - "same": no difference;
 //   - "twin-only": per text, one layout, not the first of its text met
 //     anywhere: no read more missed;
 //   - "one-episode": per text, a second layout met in one run (p q, q p,
 //     p q p);
 //   - "episodes": per text, layouts met each in one run, never gone back
-//     to but for one: each a remake after a sweep;
+//     to but for one: each a remake after a collection;
 //   - "capped": as far as seen one of the kinds above, the run's sequence
 //     at its 16;
 //   - "alternating": two layouts of a text each met in more than one run;
 //   - "other": the texts met differ;
 //   - "n-multi": a itself met two layouts of a text, and b differs.
 //
-// The first five are what sweeps may change.
-func sweepSiteKind(a, b *sweepSites, site [2]int) string {
+// The first five are what collections may change.
+func readSiteKind(a, b *readSites, site [2]int) string {
 	if a.hash[site] != b.hash[site] {
 		return "other"
 	}
@@ -172,13 +174,13 @@ func sweepSiteKind(a, b *sweepSites, site [2]int) string {
 		}
 	}
 	for _, txt := range a.texts[site] {
-		st := sweepSiteText{site, txt}
+		st := readSiteText{site, txt}
 		no, so := a.ords[st], b.ords[st]
 		if slices.Equal(no, so) {
 			continue
 		}
 		if len(no) == 1 {
-			up(sweepRunsKind(so, len(so) == 16))
+			up(timedRunsKind(so, len(so) == 16))
 			continue
 		}
 		// Layouts of one text a itself met apart (from roots of their own):
@@ -202,17 +204,17 @@ func sweepSiteKind(a, b *sweepSites, site [2]int) string {
 				}
 			}
 			if !slices.Equal(seq, []int{n}) {
-				up(sweepRunsKind(seq, len(so) == 16))
+				up(timedRunsKind(seq, len(so) == 16))
 			}
 		}
 	}
 	return worst
 }
 
-// sweepRunsKind is the kind of the layouts b met in place of one a met, in
+// timedRunsKind is the kind of the layouts b met in place of one a met, in
 // order, consecutive repeats once: capped where the sequence is at its
 // hook's 16.
-func sweepRunsKind(so []int, capped bool) string {
+func timedRunsKind(so []int, capped bool) string {
 	runs := map[int]int{}
 	for _, k := range so {
 		runs[k]++
@@ -236,8 +238,8 @@ func sweepRunsKind(so []int, capped bool) string {
 	return "episodes"
 }
 
-// sweepAdmitted reports whether kind is one sweeps may make.
-func sweepAdmitted(kind string) bool {
+// timedAdmitted reports whether kind is one collections may make.
+func timedAdmitted(kind string) bool {
 	switch kind {
 	case "same", "twin-only", "one-episode", "episodes", "capped":
 		return true
@@ -245,28 +247,51 @@ func sweepAdmitted(kind string) bool {
 	return false
 }
 
-// sweepOutcome is what a run gave: its results, the partition of the
-// objects reachable from its global by the layout the tree holds for their
-// keys, each object's index of the first of its layout, and its reads.
-type sweepOutcome struct {
+// timedOutcome is what a run gave: its results, the partition of the
+// objects reachable from its global by layout, each object's index of the first of its layout, and its reads.
+type timedOutcome struct {
 	result string
 	part   []int
 	desc   []string
 	own    string
-	sites  *sweepSites
+	sites  *readSites
 	stats  ShapeStats
 }
 
-// sweepWatchReads makes the Go handler table note each property read's
-// object in the runtime's sites, for the test's while; the table is the
-// process's.
-func sweepWatchReads(t *testing.T, sites func(*Runtime) *sweepSites) {
+// collect has a major collection run before the instruction at pc, where as many
+// layouts have been made since the last as the run asks for.
+func (z *readSites) collect(st *regState, pc int) {
+	if made := st.r.shapes.stats.Made; z.every != 0 && made-z.from >= z.every {
+		z.from = made
+		z.majors++
+		st.kept.pc = pc + 1
+		st.f.pc = uint32(pc) + 1
+		st.r.heap.CollectMajor()
+	}
+}
+
+// watchReads makes the Go handler table note each property read's
+// object in the runtime's sites and run their collections, for the test's
+// while; the table is the process's.
+func watchReads(t *testing.T, sites func(*Runtime) *readSites) {
 	orig := regTable
-	for _, op := range []bytecode.ROp{bytecode.RGetProp, bytecode.RGetMethod} {
-		h := orig[op]
+	for op, h := range orig {
+		if h == nil {
+			continue
+		}
+		if op := bytecode.ROp(op); op != bytecode.RGetProp && op != bytecode.RGetMethod {
+			regTable[op] = func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+				if z := sites(st.r); z != nil {
+					z.collect(st, pc)
+				}
+				return h(regs, w, pc, st)
+			}
+			continue
+		}
 		regTable[op] = func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 			if o := regs[w.B()]; o.IsObject() {
 				if z := sites(st.r); z != nil {
+					z.collect(st, pc)
 					z.note(st.r, st.cl.fn, int(w.C()), o.Object())
 				}
 			}
@@ -276,21 +301,17 @@ func sweepWatchReads(t *testing.T, sites func(*Runtime) *sweepSites) {
 	t.Cleanup(func() { regTable = orig })
 }
 
-// sweepRun runs src and then after in a runtime of its own on the Go
-// handler table, sweeping every every shapes the tree makes or, at 0,
-// never.
-func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, every int) sweepOutcome {
-	r := newTestRuntime(t, Config{}.withNative(false))
+// timedRun runs src and then after in a runtime of its own on the Go
+// handler table, with a major collection every every layouts made or, at 0,
+// none.
+func timedRun(t *testing.T, live map[*Runtime]*readSites, src, after string, every int) timedOutcome {
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true}, heapSteps: &heap.StepMode{}}}.withNative(false))
 	defer r.Close()
+	r.heap.SetMajorMinBytes(1 << 30) // none is due by growth
 	r.seedRandom(42)
 	r.SetEvaluator(captureEvaluator)
-	if every == 0 {
-		r.shapes.sweepAt = maxShapes
-	} else {
-		r.shapes.sweepEvery = every
-		r.shapes.sweepAt = r.shapes.count + every
-	}
-	z := newSweepSites(r.atoms)
+	z := newReadSites(r.atoms)
+	z.every, z.from = every, r.shapes.stats.Made
 	live[r] = z
 	defer delete(live, r)
 	run := func(s string) string {
@@ -298,7 +319,7 @@ func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, ev
 		if err != nil {
 			return "parse: " + err.Error()
 		}
-		fn, err := compiler.Compile(prog, compiler.Options{Source: "sweeptiming", Text: s})
+		fn, err := compiler.Compile(prog, compiler.Options{Source: "majortiming", Text: s})
 		if err != nil {
 			return "compile: " + err.Error()
 		}
@@ -315,17 +336,15 @@ func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, ev
 		}
 		return fmt.Sprintf("value: undefined %v", v.IsUndefined())
 	}
-	var out sweepOutcome
+	var out timedOutcome
 	out.result = run(src)
 	if after != "" {
 		out.result += " | " + run(after)
 	}
 	delete(live, r)
 	out.sites = z
-	// No sweep while the walk asks for the tree's layouts.
-	r.shapes.sweepEvery, r.shapes.sweepAt = 0, maxShapes
 	first := map[*shape]int{}
-	texts := newSweepSites(r.atoms)
+	texts := newReadSites(r.atoms)
 	seen := map[Object]bool{}
 	var own strings.Builder
 	var walk func(o Object)
@@ -335,9 +354,6 @@ func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, ev
 		}
 		seen[o] = true
 		s := r.objShape(o)
-		if s != nil && !s.unique && !s.loose {
-			s = canonicalShape[struct{}](s)
-		}
 		id := -1
 		switch {
 		case s == nil:
@@ -354,7 +370,7 @@ func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, ev
 		}
 		out.part = append(out.part, id)
 		if s != nil {
-			out.desc = append(out.desc, fmt.Sprintf("%s raw %p dropped %v", texts.layoutText(s), r.objShape(o), r.objShape(o).marks&shapeDropped != 0))
+			out.desc = append(out.desc, fmt.Sprintf("%s at %p", texts.layoutText(s), s))
 		} else {
 			out.desc = append(out.desc, "-")
 		}
@@ -379,10 +395,10 @@ func sweepRun(t *testing.T, live map[*Runtime]*sweepSites, src, after string, ev
 	return out
 }
 
-// sweepCompare is what differs between a, with no sweep, and b, with
-// sweeps, beyond what sweeps may change, and the kinds of the read sites
+// timedCompare is what differs between a, with no collection, and b, with
+// some, beyond what collections may change, and the kinds of the read sites
 // that differ.
-func sweepCompare(t *testing.T, name string, a, b sweepOutcome) (bad []string, kinds map[string]int) {
+func timedCompare(t *testing.T, name string, a, b timedOutcome) (bad []string, kinds map[string]int) {
 	if a.result != b.result {
 		bad = append(bad, fmt.Sprintf("result %.200q against %.200q", a.result, b.result))
 	}
@@ -396,20 +412,20 @@ func sweepCompare(t *testing.T, name string, a, b sweepOutcome) (bad []string, k
 		}
 		d := fmt.Sprintf("partitions differ (%d and %d objects), first at %d", len(a.part), len(b.part), i)
 		if i < len(a.part) && i < len(b.part) {
-			d += fmt.Sprintf(": no sweep %d %s, sweeps %d %s", a.part[i], a.desc[i], b.part[i], b.desc[i])
+			d += fmt.Sprintf(": no collection %d %s, collections %d %s", a.part[i], a.desc[i], b.part[i], b.desc[i])
 		}
 		bad = append(bad, d)
 	}
 	kinds = map[string]int{}
 	for _, k := range a.sites.order {
-		kind := sweepSiteKind(a.sites, b.sites, k)
+		kind := readSiteKind(a.sites, b.sites, k)
 		if kind == "same" {
 			continue
 		}
 		kinds[kind]++
-		if !sweepAdmitted(kind) {
-			bad = append(bad, fmt.Sprintf("read site %v: %s: no sweep %.300v; sweeps %.300v", k, kind, a.sites.shown[k], b.sites.shown[k]))
-		} else if *sweepTimingSites {
+		if !timedAdmitted(kind) {
+			bad = append(bad, fmt.Sprintf("read site %v: %s: no collection %.300v; collections %.300v", k, kind, a.sites.shown[k], b.sites.shown[k]))
+		} else if *majorTimingSites {
 			t.Logf("%s: read site %v %s", name, k, kind)
 		}
 	}
@@ -419,9 +435,9 @@ func sweepCompare(t *testing.T, name string, a, b sweepOutcome) (bad []string, k
 	return bad, kinds
 }
 
-// sweepTimingScripts are the fast form's: the ways a layout is made and
+// majorTimingScripts are the fast form's: the ways a layout is made and
 // kept.
-var sweepTimingScripts = map[string]string{
+var majorTimingScripts = map[string]string{
 	"parse": `var out = []
 		for (var i = 0; i < 400; i++) out.push(JSON.parse('{"a":1,"k' + i % 37 + '":2,"x' + i + '":3}'))
 		var s = 0; for (var i = 0; i < out.length; i++) s += out[i].a + out[i]["k" + i % 37]
@@ -502,47 +518,47 @@ var sweepTimingScripts = map[string]string{
 		String(s)`,
 }
 
-// The fast form: each script with no sweep and with a sweep at every shape
+// The fast form: each script with no collection and with one at every layout
 // made, then every third.
-func TestShapeSweepTiming(t *testing.T) {
+func TestShapeCollectionTiming(t *testing.T) {
 	// Serial: wraps the Go handler table runReg indexes (regTable).
 	holdCollector(t)
-	live := map[*Runtime]*sweepSites{}
-	sweepWatchReads(t, func(r *Runtime) *sweepSites { return live[r] })
+	live := map[*Runtime]*readSites{}
+	watchReads(t, func(r *Runtime) *readSites { return live[r] })
 	names := slices.Sorted(func(yield func(string) bool) {
-		for k := range sweepTimingScripts {
+		for k := range majorTimingScripts {
 			if !yield(k) {
 				return
 			}
 		}
 	})
 	for _, name := range names {
-		src := sweepTimingScripts[name]
-		a := sweepRun(t, live, src, "", 0)
+		src := majorTimingScripts[name]
+		a := timedRun(t, live, src, "", 0)
 		for _, every := range []int{1, 3} {
-			b := sweepRun(t, live, src, "", every)
-			if b.stats.Sweeps == 0 {
-				t.Errorf("%s, a sweep every %d: no sweep", name, every)
+			b := timedRun(t, live, src, "", every)
+			if b.sites.majors == 0 {
+				t.Errorf("%s, a collection every %d: none", name, every)
 			}
-			bad, kinds := sweepCompare(t, name, a, b)
+			bad, kinds := timedCompare(t, name, a, b)
 			for _, d := range bad {
-				t.Errorf("%s, a sweep every %d: %s", name, every, d)
+				t.Errorf("%s, a collection every %d: %s", name, every, d)
 			}
-			t.Logf("%s, a sweep every %d: %s; read sites differing %v", name, every, a.result, kinds)
+			t.Logf("%s, a collection every %d: %s; read sites differing %v", name, every, a.result, kinds)
 		}
 	}
 }
 
 var (
-	sweepIncludes     = regexp.MustCompile(`(?s)includes:\s*\[([^\]]*)\]`)
-	sweepIncludesList = regexp.MustCompile(`(?m)includes:\s*\n((?:\s+-\s*\S+\n)+)`)
-	sweepFlagsSkipped = regexp.MustCompile(`flags:.*\b(module|async|raw|CanBlockIsTrue|CanBlockIsFalse)\b`)
-	sweepFlagsStrict  = regexp.MustCompile(`flags:.*\bonlyStrict\b`)
+	timedIncludes     = regexp.MustCompile(`(?s)includes:\s*\[([^\]]*)\]`)
+	timedIncludesList = regexp.MustCompile(`(?m)includes:\s*\n((?:\s+-\s*\S+\n)+)`)
+	timedFlagsSkipped = regexp.MustCompile(`flags:.*\b(module|async|raw|CanBlockIsTrue|CanBlockIsFalse)\b`)
+	timedFlagsStrict  = regexp.MustCompile(`flags:.*\bonlyStrict\b`)
 )
 
-// sweepTest262 is a test262 test with its harness, or "" for one the long
+// timedTest262 is a test262 test with its harness, or "" for one the long
 // form skips: a module, an async test, one that needs the host ($262).
-func sweepTest262(root, file string) string {
+func timedTest262(root, file string) string {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return ""
@@ -554,17 +570,17 @@ func sweepTest262(root, file string) string {
 			meta = src[i : i+j]
 		}
 	}
-	if sweepFlagsSkipped.MatchString(meta) || strings.Contains(src, "$262") {
+	if timedFlagsSkipped.MatchString(meta) || strings.Contains(src, "$262") {
 		return ""
 	}
 	var inc []string
-	if m := sweepIncludes.FindStringSubmatch(meta); m != nil {
+	if m := timedIncludes.FindStringSubmatch(meta); m != nil {
 		for _, s := range strings.Split(m[1], ",") {
 			if s = strings.TrimSpace(s); s != "" {
 				inc = append(inc, s)
 			}
 		}
-	} else if m := sweepIncludesList.FindStringSubmatch(meta); m != nil {
+	} else if m := timedIncludesList.FindStringSubmatch(meta); m != nil {
 		for _, l := range strings.Split(m[1], "\n") {
 			if l = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "-")); l != "" {
 				inc = append(inc, l)
@@ -572,7 +588,7 @@ func sweepTest262(root, file string) string {
 		}
 	}
 	var sb strings.Builder
-	if sweepFlagsStrict.MatchString(meta) {
+	if timedFlagsStrict.MatchString(meta) {
 		sb.WriteString("\"use strict\";\n")
 	}
 	for _, h := range append([]string{"assert.js", "sta.js"}, inc...) {
@@ -588,22 +604,22 @@ func sweepTest262(root, file string) string {
 }
 
 // The long form, over the inputs its flags name.
-func TestShapeSweepTimingLong(t *testing.T) {
+func TestShapeCollectionTimingLong(t *testing.T) {
 	// Serial: wraps the Go handler table runReg indexes (regTable).
-	if *sweepTimingList == "" {
-		t.Skip("no -sweeptiming.list")
+	if *majorTimingList == "" {
+		t.Skip("no -majortiming.list")
 	}
 	holdCollector(t)
-	live := map[*Runtime]*sweepSites{}
-	sweepWatchReads(t, func(r *Runtime) *sweepSites { return live[r] })
-	f, err := os.Open(*sweepTimingList)
+	live := map[*Runtime]*readSites{}
+	watchReads(t, func(r *Runtime) *readSites { return live[r] })
+	f, err := os.Open(*majorTimingList)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
 	var prelude string
-	if *sweepTimingPrelude != "" {
-		b, err := os.ReadFile(*sweepTimingPrelude)
+	if *majorTimingPrelude != "" {
+		b, err := os.ReadFile(*majorTimingPrelude)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -611,7 +627,7 @@ func TestShapeSweepTimingLong(t *testing.T) {
 	}
 	run, skipped, differ, failed := 0, 0, 0, 0
 	total := map[string]int{}
-	var sweeps ShapeStats
+	majors := 0
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		item := strings.TrimSpace(sc.Text())
@@ -619,31 +635,26 @@ func TestShapeSweepTimingLong(t *testing.T) {
 			continue
 		}
 		var src, after string
-		switch *sweepTimingKind {
+		switch *majorTimingKind {
 		case "test262":
-			src = sweepTest262(*sweepTimingRoot, item)
+			src = timedTest262(*majorTimingRoot, item)
 		case "micro":
-			src, after = prelude, fmt.Sprintf("var __r = %s(%s); typeof __r === 'object' && __r !== null && typeof __r.then === 'function' ? 'promise' : String(__r)", item, *sweepTimingN)
+			src, after = prelude, fmt.Sprintf("var __r = %s(%s); typeof __r === 'object' && __r !== null && typeof __r.then === 'function' ? 'promise' : String(__r)", item, *majorTimingN)
 		case "wt":
 			src = prelude
 			after = fmt.Sprintf("var __b = Array.prototype.find.call(__webtoolingSuite, function (b) { return b.name === %q }); var __o = ''; try { for (var __i = 0; __i < 2; __i++) __b.fn(); __o = 'OK' } catch (e) { __o = 'ERR: ' + e } __o", item)
 		default:
-			t.Fatalf("-sweeptiming.kind %q", *sweepTimingKind)
+			t.Fatalf("-majortiming.kind %q", *majorTimingKind)
 		}
 		if src == "" {
 			skipped++
 			continue
 		}
 		run++
-		a := sweepRun(t, live, src, after, 0)
-		b := sweepRun(t, live, src, after, *sweepTimingEvery)
-		s := &sweeps
-		s.Sweeps += b.stats.Sweeps
-		s.Dropped += b.stats.Dropped
-		s.Revived += b.stats.Revived
-		s.Migrated += b.stats.Migrated
-		s.Remade += b.stats.Remade
-		bad, kinds := sweepCompare(t, item, a, b)
+		a := timedRun(t, live, src, after, 0)
+		b := timedRun(t, live, src, after, *majorTimingEvery)
+		majors += b.sites.majors
+		bad, kinds := timedCompare(t, item, a, b)
 		for k, n := range kinds {
 			total[k] += n
 		}
@@ -654,10 +665,10 @@ func TestShapeSweepTimingLong(t *testing.T) {
 			failed++
 			t.Errorf("%s: %s", item, strings.Join(bad, "; "))
 		}
-		if *sweepTimingKind != "test262" || len(kinds) != 0 {
-			t.Logf("%s: %.100s; read sites %d, differing %v; sweeps: %v", item, a.result, len(a.sites.order), kinds, b.stats)
+		if *majorTimingKind != "test262" || len(kinds) != 0 {
+			t.Logf("%s: %.100s; read sites %d, differing %v; %v", item, a.result, len(a.sites.order), kinds, b.stats)
 		}
 	}
-	t.Logf("SUMMARY %s, a sweep every %d: %d run, %d skipped, %d with differing read sites, %d failed; differing read sites %v; %d sweeps, %d dropped, %d revived, %d migrated, %d remade",
-		*sweepTimingKind, *sweepTimingEvery, run, skipped, differ, failed, total, sweeps.Sweeps, sweeps.Dropped, sweeps.Revived, sweeps.Migrated, sweeps.Remade)
+	t.Logf("SUMMARY %s, a collection every %d: %d run, %d skipped, %d with differing read sites, %d failed; differing read sites %v; %d collections",
+		*majorTimingKind, *majorTimingEvery, run, skipped, differ, failed, total, majors)
 }

@@ -1823,6 +1823,7 @@ func (h *Heap) collectMinor() {
 	h.hostRoots.payloads = h.externs.goBytes
 	h.noteGrown()
 	h.maybeScheduleBackgroundGoGC()
+	h.tellLate()
 
 	if h.cfg.VerifyHeap {
 		Ran.VerifyHeap.Add(1)
@@ -1867,13 +1868,23 @@ func (h *Heap) collectMinor() {
 // What the minor collections between the opening of a mark in steps and its end let go
 // of is not told: it is of young objects, most of it made since Go's last cycle, so
 // that Go's goal does not have it.
+//
+// Nor is what Go's memory names still (HeldStill), before it is let go of.
 func (h *Heap) tellFreed(was uint64) {
-	if freed := was - min(was, h.onGo()); freed == 0 {
-		return
-	} else if h.cfg.GoDropped != nil {
-		h.cfg.GoDropped(freed)
+	freed := was - min(was, h.onGo())
+	freed -= min(freed, h.lateRecords.added)
+	h.lateRecords.added = 0
+	if freed != 0 {
+		h.tellGo(freed)
+	}
+}
+
+// tellGo tells Go's pace that n bytes on its heap have died.
+func (h *Heap) tellGo(n uint64) {
+	if h.cfg.GoDropped != nil {
+		h.cfg.GoDropped(n)
 	} else {
-		h.goPace.Dropped(freed)
+		h.goPace.Dropped(n)
 	}
 }
 
@@ -2179,11 +2190,13 @@ func (h *Heap) collectMajor() {
 	// Weak clearing after fixed point.
 	h.clearDeadEphemerons(h.ephemerons, false, h.isLiveMajor)
 	h.steps.settled = nil
+	h.lateRecords.stroke = !inSteps
 	h.sweepRecordsMajor()
 	h.sweepTracedRefsMajor()
 	for _, fn := range h.weakSweepers {
 		fn(true, h.isLiveMajor)
 	}
+	h.lateRecords.stroke = false
 	if h.TraceWeak != nil {
 		h.TraceWeak(true, h.isLiveMajor)
 	}
@@ -2316,7 +2329,7 @@ func (h *Heap) collectMajor() {
 		// The reserve is whole again where twice of it is free: a script
 		// at the edge would else collect at every safepoint and go on.
 		free := h.cage.free()
-		h.cage.spent = free < h.cage.reserve ||
+		h.cage.spent = free < h.cage.reserve || h.recordsScarce() ||
 			free+(uint64(len(h.freeBlocks)+h.unmadeBlocks())+h.cage.fences.waiting())*BlockSize < 2*h.cage.reserve
 	}
 	behind := uint64(0)
@@ -2366,6 +2379,7 @@ func (h *Heap) collectMajor() {
 	h.maybeScheduleBackgroundGoGC()
 	if !h.givingBack { // else giveBack tells it
 		h.tellFreed(wasOnGo)
+		h.tellLate()
 	}
 
 	if h.cfg.VerifyHeap {

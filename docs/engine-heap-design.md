@@ -356,6 +356,12 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   runtime is closed, since its invariants may not hold, and the process goes on
   (`TestHeapCommitRefused`). A heap without the VM's hook returns the error;
   existing objects are unharmed (`TestHeapCageExhaustion`).
+- **A table of [records](#records) has given its last number,** which a `Value`
+  has 29 bits for. Its last 4,096 are a reserve like the cage's, opened, closed
+  and spent in the same way (`Heap.recordsShort`): a script that keeps as many
+  layouts is stopped at a safepoint with `ErrMemoryLimit`, one that comes to
+  none before the very last ends its runtime, and no number is given to two
+  records (`TestRecordNumbersEndTheScript`).
 - **An allocation of a size the script chose** (`reserveMemory`,
   `reserveElems`) that the cage cannot hold stops the script before it is made.
 - **On 32-bit** there is no cage, but the chunks and large objects a runtime
@@ -2740,11 +2746,9 @@ what was told of since (`TestLastStepPassesByTheJITs`), and asks of all that cam
 a key since whether its function and its realm live (`unitMade`). Code parked or put back
 after the look has it go over everything (`lookAgain`).
 
-Two tables of the runtime's are looked at in the same way (`lookPart`): of the
+A table of the runtime's is looked at in the same way (`lookPart`): of the
 string constants the last step asks those the mark had not reached, and those made
-since (`TestLookAheadAtConstants`). The weak transitions to layouts that are gone are
-taken out at the look alone. Whoever follows one asks whether its layout is alive,
-so that one whose layout dies in the last step may stay until the next.
+since (`TestLookAheadAtConstants`).
 
 What makes one that is clean unclean again:
 
@@ -3348,16 +3352,35 @@ as it may Go's.
   users is weak. Filling the for-in keys of a shape that only old objects have
   touches the shape, which no object's `logged` bit would show
   (`TestHeapShapeSideYoung`). A major collection marks the shapes that live
-  objects, live caches and live code name, and drops the others.
+  objects, live caches and live code name, and drops the others: each goes out
+  of its parent's count of those that something remembers and out of the tree's, and
+  then out of its parent's transitions. Until a collection finds it dead a transition
+  leads to it, and an object that takes it has it live on: a mark that is open is told
+  by the object's barrier. Once it is dead who follows a transition passes it by
+  (`shape.moreAt`), so that they need not all be taken out at once (`letGoSome`). Of
+  very many, where few live, they are: a shape most of whose transitions lead to dead
+  ones has them made anew of those that live (`keepLiving`). Where more than 8,192
+  live, the last step of a mark leaves them to the minor collections after it, 8,192
+  each. Go's pace is told of their bytes when the last has gone: a cycle asked for
+  before would mark them (`HeldStill`, [lateback.go](../internal/heap/lateback.go),
+  `TestGoIsToldOnceNothingNamesIt`). A runtime that is left alone before that is
+  collected at the first look (`TestIdleTakesDeadLayouts`). The first
+  transition out of a shape is a field that native code reads (`shape.next`),
+  and is cleared as the parent is swept (`dropDeadNext`): the next one to be
+  asked for is moved there (`takeAgain`). The keys of a shape, and their index, are
+  shared with the first shape grown from it, which has one more. An object that
+  left such a shape by a delete may read its index still, after the shape has gone,
+  so that the next shape grown from the parent takes copies (`shapeLent`,
+  `TestShapeDropLendsTheParent`).
 - **A layout is kept for other objects only if objects share it.** Most layouts are
   shared: objects made alike have one, and an addition gives an object another. A layout
   can also be one object's own (`shape.unique`), as a prototype's is. What keeps a
   layout, or its number, for objects made later -- a site, a pool, the realm for its
   RegExps -- asks `sharedLayout` first, and where that gives none keeps nothing: each
   object then asks for its own (`rootFor`), and objects that would be made many at once
-  are made one at a time. The layout that a realm's arrays start from is always shared:
-  `initRealm` makes it, whatever the tree holds (`realmLayout`), one a realm, counted as
-  the others are and gone with its realm. `rootcheck -layouts`
+  are made one at a time. The layout that a realm's arrays start from is shared:
+  `initRealm` makes it, one a realm, counted as the others are and gone with its
+  realm. `rootcheck -layouts`
   ([tools](tools.md#rootcheck)) finds a place that keeps a layout and does not ask.
   Where it takes a field's word for it, and where native code writes the field, a heap
   that [checks itself](#checking-the-collector) asks each of its layouts (`askShared`).

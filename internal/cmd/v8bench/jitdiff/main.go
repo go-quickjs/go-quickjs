@@ -446,7 +446,14 @@ const unnamedLevels = "native calls' contexts that named no code"
 
 // shapeCounters are the counts of objects given a layout of their own that
 // -jitreport's shapes line gives, by why (vm.ShapeStats).
-var shapeCounters = []string{"layouts of their own: full tree", "layouts of their own: too deep", "layouts of their own: past a fanout", "layouts of their own: dictionaries"}
+var shapeCounters = []string{"layouts of their own: too deep", "layouts of their own: past a fanout", "layouts of their own: dictionaries"}
+
+// liveShapes and liveShapeKiB are the layouts that live at a benchmark's end, and
+// what they take, with those of one object (vm's LiveShapes).
+const (
+	liveShapes   = "layouts that live"
+	liveShapeKiB = "KiB of layouts that live"
+)
 
 // insideCounters are the counts of the layouts compiled code relied on for
 // their objects' values being inside them, and of its properties' cases
@@ -502,7 +509,7 @@ var (
 	reUnloop    = regexp.MustCompile(`^  jit: runs Go entered with no loop: (\d+)`)
 	reUnwound   = regexp.MustCompile(`^  jit: levels Go unwound run as frames of the native loop: (\d+) finished, (\d+) resumed`)
 	reTopDeopts = regexp.MustCompile(`^  jit: (\d+) deoptimizations at sites past their bound`)
-	reShapes    = regexp.MustCompile(`^  shapes: (\d+) objects given a layout of their own by a full tree; by their own: (\d+) too deep, (\d+) past a fanout, (\d+) dictionaries`)
+	reShapes    = regexp.MustCompile(`^  shapes: .*: (\d+) too deep, (\d+) past a fanout, (\d+) dictionaries(?:.*; (\d+) live, of (\d+) KiB$)?`)
 	reInside    = regexp.MustCompile(`^  jit: (\d+) layouts relied on for values inside their objects, (\d+) of them broken; (\d+) cases of properties compiled without the values' pointer, (\d+) with it`)
 	reJudged    = regexp.MustCompile(`^  jit: code judged slow: (\d+) times by its stretches, (\d+) by its native callers`)
 	reUnnamed   = regexp.MustCompile(`^  jit: native calls' contexts read that named no code of theirs: (\d+)(?:; compiles refused a call whose callee may have no call entry: (\d+))?`)
@@ -598,6 +605,8 @@ func parseFile(b bench, path string) *report {
 			for j, k := range shapeCounters {
 				r.counters[k] += num(m[j+1])
 			}
+			r.counters[liveShapes] = max(r.counters[liveShapes], num(m[4]))
+			r.counters[liveShapeKiB] = max(r.counters[liveShapeKiB], num(m[5]))
 			continue
 		}
 		if m := reInside.FindStringSubmatch(l); m != nil {
@@ -1079,7 +1088,10 @@ func flags(b bench, base, tip *report) []flagRow {
 	// 17% more instructions).
 	for _, c := range []string{"finished in the interpreter", "calls of Go from native callees", "exits to Go", "guard failures", "learned entries pruned",
 		"calls of Go of a learned callee",
-		"levels found", "levels made for a read", "built-ins' frames made for a read", retiredMost} {
+		"levels found", "levels made for a read", "built-ins' frames made for a read", retiredMost, liveShapes, liveShapeKiB} {
+		if base.counters[c] == 0 && (c == liveShapes || c == liveShapeKiB) {
+			continue // of a build that does not say
+		}
 		if grew(base.counters[c], tip.counters[c]) {
 			add("total", c, strconv.FormatUint(base.counters[c], 10), fmt.Sprintf("%d (%s)", tip.counters[c], ratio(base.counters[c], tip.counters[c])))
 		}
@@ -1090,8 +1102,7 @@ func flags(b bench, base, tip *report) []flagRow {
 		add("deopts", topDeopts, strconv.FormatUint(base.counters[topDeopts], 10), strconv.FormatUint(tip.counters[topDeopts], 10))
 	}
 	// Objects given a layout of their own: any more of them than the base
-	// had, for the tree being full above all, which every object the
-	// runtime makes after it falls to.
+	// had.
 	for _, c := range shapeCounters {
 		if tip.counters[c] > base.counters[c] {
 			add("shapes", c, strconv.FormatUint(base.counters[c], 10), strconv.FormatUint(tip.counters[c], 10))

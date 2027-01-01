@@ -39,16 +39,15 @@ import (
 // then leave by transitions. A root of each site's own had grown a chain
 // for each site's objects: Octane's CodeLoad, which evaluates a library
 // anew some thousands of times and keeps each copy's namespace, {} given
-// some fifty keys, had a chain of fifty for each copy kept, until the
-// tree was full and every object made after it was of a layout of its
-// own. The root's room is fixed, as that map's is (V8's
+// some fifty keys, had a chain of fifty for each copy kept. The root's
+// room is fixed, as that map's is (V8's
 // kInitialGlobalObjectUnusedPropertiesCount): learned on the root, one {}
 // grown to a table of hundreds of keys had sized every {} of the realm.
 // The room a site's objects are made with is the site's own, learned from
-// its own objects (emptySiteMake). It is not the root new Object() and Object.create take
-// (rootFor), which their prototype's layout keeps for as long as the
-// realm, with every transition out of it: V8 shares the two, whose
-// transitions are weak.
+// its own objects (emptySiteMake). It is not the root new Object() and
+// Object.create take (rootFor), which their prototype's layout keeps for
+// as long as the realm, with every transition out of it: V8 shares the
+// two, whose transitions are weak.
 //
 // A literal with a spread, an accessor, a computed key or __proto__, which
 // says no list of keys, has a root of its own, as before.
@@ -57,14 +56,13 @@ import (
 // cache, a Program's sites, an object of a layout grown from it -- and the
 // realm's table holds it weakly, so that code a host evaluates once, with
 // keys of its own, leaves no root behind when it and its objects have gone.
-// What
-// grows from a root is held by the objects of its layouts, and by its
-// transitions until a sweep makes them weak (sweepShapes): what keys a
-// program makes up for a literal's objects goes with them. A root is never
-// let go while it lives. The realm had started again with new roots once
-// 16,384 shapes had grown from them, while the code made before went on with
-// the old: a second chain for each literal that code shared, 12,100 of the
-// 49,400 shapes Web Tooling's tools held after loading.
+// What grows from a root is held by the objects of its layouts, and not by
+// its transitions: what keys a program makes up for a literal's objects
+// goes with them. A root is never let go while it lives. The realm had
+// started again with new roots once 16,384 shapes had grown from them,
+// while the code made before went on with the old: a second chain for each
+// literal that code shared, 12,100 of the 49,400 shapes Web Tooling's tools
+// held after loading.
 
 // noKeysHash is the hash of no keys (bytecode.HashLiteralKeys), {}'s, which
 // keysOf says for a new_object.
@@ -491,9 +489,6 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 		})
 		l.at = max(literalRootsAt, 2*len(l.byKeys))
 	}
-	if !takeShape[struct{}](t, 0) {
-		return nil
-	}
 	root := &shape{tree: t, num: t.nextNum(), proto: p}
 	if keys == noKeysHash {
 		root.rootClass, root.slack = emptyRootClass, emptyLiteralRoom
@@ -515,8 +510,8 @@ const literalMapCacheSize = 128
 // compiler's diagnostic messages, 988 keys; a list of a browser's globals;
 // an HTML entity table in each tool that has one -- had held 7,800 shapes of
 // Web Tooling's 49,400 after loading, in 22 literals. The layout grows from
-// no root: its parent is nil, its keys its own, and a transition out of it
-// makes it a root the tree's sweeps walk from (noteRoot), as any root.
+// no root: its parent is nil, its keys its own, and what grows from it
+// starts from it, as from any root.
 //
 //go:noinline
 func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, keys []uint32, vals []Value) Object {
@@ -527,7 +522,7 @@ func literalLayout[_ any](r *Runtime, cl *closure, ic *propCache, root *shape, k
 		ks[i] = propKey{cl.names[key], propDefault}
 	}
 	s := &shape{tree: t, num: t.nextNum(), proto: proto, n: int32(n), keys: ks, key: ks[n-1].key, flags: propDefault}
-	chargeShape[struct{}](t, proto)
+	r.objAddFlags(proto, objProtoMet)
 	o := r.newShapedLiteral(s, ClassObject, n)
 	r.heap.ObjSetValn(heap.Ref(o), uint32(n))
 	for i, v := range vals {

@@ -162,6 +162,7 @@ type Heap struct {
 
 	// Record tables (shapes, templates, realms, modules, compiled code).
 	records           [numRecordTables]recordTableState
+	recordsFrom       uint // the numbers of a table past it are its last (recordsShort)
 	touchedRecords    []recordRef
 	deadRecords       []recordRef // sweepRecordsMajor's, empty between two
 	recordWorklist    []recordRef
@@ -193,6 +194,7 @@ type Heap struct {
 	losWarm            uint64        // what a major collection found worth keeping committed (warmLOS)
 	losBefore          uint64        // what was allocated of them before the last major collection
 	late               lateBack      // what the last step of a mark left to the minor collections after it to give back
+	lateRecords        lateRecords   // what the dead records of that step still have on Go's heap
 	losWarmAt          uint64        // totalAllocated then
 	lastMajorLiveBytes uint64
 	occupiedLineBytes  uint64
@@ -338,6 +340,10 @@ func New(cfg Config) (*Heap, error) {
 	}
 	for i := range h.records {
 		h.records[i] = newRecordTableState(cfg.Records[i])
+	}
+	h.recordsFrom = lastRecord - recordReserve
+	if cfg.Hooks != nil && cfg.Hooks.MaxRecords != 0 {
+		h.recordsFrom = uint(cfg.Hooks.MaxRecords) - recordReserve
 	}
 	// NoLayout's, which is in use by no record and given to none.
 	h.records[RecordShape].slots = append(h.records[RecordShape].slots, recordSlot{})

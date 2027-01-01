@@ -1,6 +1,9 @@
 package heap
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // sideRecord is a record that keeps n bytes of Go's besides.
 type sideRecord struct {
@@ -61,6 +64,70 @@ func TestFreedIsTold(t *testing.T) {
 		}
 		if h.CollectMajor(); len(told) != 1 {
 			t.Errorf("%s: one that frees nothing tells %d", tc.name, told[1:])
+		}
+	}
+}
+
+// Of what a mark in steps finds dead on Go's heap, what Go's memory names still is
+// told once nothing does (HeldStill): a cycle asked for before would mark it. A major
+// collection at a stroke leaves the runtime nothing to name.
+func TestGoIsToldOnceNothingNamesIt(t *testing.T) {
+	t.Parallel()
+	const kept, held = 20 << 20, 15 << 20
+	for _, steps := range []bool{false, true} {
+		var told []uint64
+		h, err := New(Config{GoDropped: func(n uint64) { told = append(told, n) }, Steps: StepMode{On: steps, Small: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		var late []bool
+		parts := 0 // of what is held, after the major collection's
+		h.RegisterWeakSweeper(func(isMajor bool, _ func(Ref) bool) {
+			switch {
+			case isMajor:
+				if late = append(late, h.LetsGoLate()); len(late) == 2 && h.LetsGoLate() {
+					h.HeldStill(held)
+					parts = 3
+				}
+			case parts > 0:
+				if parts--; parts == 0 {
+					h.HeldNoMore()
+				}
+			}
+		})
+		h.CollectMajor()
+		h.RegisterRecord(RecordShape, &sideRecord{h, kept})
+		h.RecordKept(kept)
+		told = nil
+		if !steps {
+			h.CollectMajor()
+		} else if h.minorOnly(); !h.steps.on {
+			t.Fatal("no mark is open")
+		}
+		for i := 0; h.steps.on; i++ {
+			if i == 100 {
+				t.Fatal("the mark does not end")
+			}
+			h.CollectMinor()
+		}
+		want := []uint64{kept}
+		if steps {
+			want = []uint64{kept - held}
+		}
+		if !slices.Equal(told, want) || !slices.Equal(late, []bool{false, steps}) {
+			t.Errorf("in steps %v: %d are told at the end, want %d; may be late %v", steps, told, want, late)
+		}
+		if soon, worth := h.IdleSoon(), h.IdleWorth(); soon != steps || worth != steps || steps && !h.IdleWanted() {
+			t.Errorf("in steps %v: a heap that was left alone now is to be collected soon %v, and it is worth it %v", steps, soon, worth)
+		}
+		for i := 1; i <= 4; i++ {
+			if h.CollectMinor(); steps && i == 3 {
+				want = append(want, held)
+			}
+			if !slices.Equal(told, want) {
+				t.Errorf("in steps %v: %d are told after %d minor collections, want %d", steps, told, i, want)
+			}
 		}
 	}
 }

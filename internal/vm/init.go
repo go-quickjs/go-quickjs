@@ -136,6 +136,9 @@ type testConfig struct {
 	// heapSteps, if set, says how the heap's major collections mark in steps,
 	// in place of the process's heapSteps.
 	heapSteps *heap.StepMode
+	// goDropped, if set, stands for the pace of Go's collector (heap.Config's
+	// GoDropped).
+	goDropped func(n uint64)
 	// releasing, if set, is called as the runtime releases its JIT, before
 	// its compiles in the background are let go.
 	releasing func(*Runtime)
@@ -191,7 +194,7 @@ func New(cfg Config) *Runtime {
 	r := &Runtime{
 		cursorIs: noCursor,
 		atoms:    newAtomTable(),
-		shapes:   &shapeTree{sweepAt: firstSweep, stats: new(ShapeStats)},
+		shapes:   &shapeTree{stats: new(ShapeStats)},
 		// The frames are allocated in blocks as the depth grows. None of the
 		// blocks ever moves, which is what lets the interpreter hold a *frame
 		// across nested calls; what bounds recursion is the depth limit

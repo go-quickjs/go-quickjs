@@ -1413,7 +1413,7 @@ failure named; without it each run takes one of the clock. It is set by hand.
 `QUICKJS_JIT_CORPUS_RUNS`, `QUICKJS_JIT_CORPUS_OUT` and
 `QUICKJS_JIT_CORPUS_WANT` (`TestJITRegCompileCorpus`'s benchmarks, runs and
 files of hashes), `QUICKJS_JIT_PEEL_HOT`, `QUICKJS_BLDIFF_LIST`,
-`QUICKJS_SHAPE_SWEEP_LIVE`, `KEYED_STORE_DUMP`, and the operation mixes'
+`QUICKJS_LAYOUTS`, `KEYED_STORE_DUMP`, and the operation mixes'
 `QJS_NATIVE_MIX`, `QJS_NATIVE_FILES` and `QJS_NATIVE_EXPR`; of
 internal/jit, `QUICKJS_STOREREF_RAW`. Of the WebAssembly engine:
 `WASM_COMPILE_COST`, `WASM_COMPILE_N` and `WASM_COMPILE_HASHES`;

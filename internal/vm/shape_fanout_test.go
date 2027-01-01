@@ -2,15 +2,13 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
 )
 
 // A layout keeps a transition for each key its objects have gone on with,
 // a root's as any other's, and counts those to layouts something keeps --
 // a cache, code, a program -- against maxShapeFanout: past them an object's
-// next layout is its own. A layout no cache keeps is not counted, before or
-// after a sweep, which drops it while its objects alone hold it. A layout
+// next layout is its own. A layout no cache keeps is not counted. A layout
 // of one key had kept 64 past it, and every transition had counted.
 func TestShapeFanout(t *testing.T) {
 	t.Parallel()
@@ -51,13 +49,8 @@ func TestShapeFanout(t *testing.T) {
 }
 
 // A layout's transitions to layouts something keeps are counted against
-// maxShapeFanout while those layouts live, a sweep's weak ones among them,
-// and not once they are collected: the sweep had made every transition weak
-// and counted none, so that each sweep let a layout have maxShapeFanout
-// more, and which objects had layouts of their own was the sweeps' timing.
-// A layout only its objects hold is dropped by the sweep and counted at no
-// time; an object of it found again by a cache moves to the layout the tree
-// holds for its keys, which the next object of those keys has.
+// maxShapeFanout while those layouts live, and not once a major collection has
+// found them dead (letGo).
 func TestShapeFanoutCountsWhatLives(t *testing.T) {
 	// Serial: forces collections (runtime.GC, liveShapes), each of every
 	// running test's heap.
@@ -71,42 +64,31 @@ func TestShapeFanoutCountsWhatLives(t *testing.T) {
 		}
 		return v.Object()
 	}
-	kept := make([]Object, 0, maxShapeFanout)
-	for i := range maxShapeFanout {
-		o := parsed(fmt.Sprintf(`{"lead":1,"kept%d":2}`, i))
-		if r.objShape(o).unique {
+	run := func(src string) {
+		t.Helper()
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(fmt.Sprintf(`var kept = []; for (var i = 0; i < %d; i++) kept.push(JSON.parse('{"lead":1,"kept' + i + '":2}'))`, maxShapeFanout))
+	for i, v := range r.objElems(globalObject(r, "kept")) {
+		if r.objShape(v.Object()).unique {
 			t.Fatalf("object %d has a layout of its own", i)
 		}
-		r.rememberObj(o)
-		kept = append(kept, o)
+		r.rememberObj(v.Object())
 	}
-	// One no cache keeps, which the sweep drops: its layout counts nowhere,
-	// and its keys' next object has the layout the tree makes again.
-	lone := parsed(`{"solo":1,"lone":2}`)
-	sweepShapes[struct{}](r.shapes)
-	if r.objShape(lone).marks&shapeDropped == 0 {
-		t.Errorf("a layout no cache keeps, which no second object took, kept by the sweep")
-	}
-	again := parsed(`{"solo":1,"lone":3}`)
-	if r.objShape(again).unique || r.objShape(again) == r.objShape(lone) || canonicalShape[struct{}](r.objShape(lone)) != r.objShape(again) {
-		t.Errorf("the next object of a dropped layout's keys: layout %p, unique %v; the dropped one's %p, holding %p",
-			r.objShape(again), r.objShape(again).unique, r.objShape(lone), canonicalShape[struct{}](r.objShape(lone)))
-	}
-	if r.rememberObj(lone); r.objShape(lone) != r.objShape(again) {
-		t.Errorf("an object of a dropped layout kept by a cache: layout %p, want %p", r.objShape(lone), r.objShape(again))
-	}
+	r.heap.CollectMajor()
 	if o := parsed(`{"lead":1,"past":2}`); !r.objShape(o).unique {
-		t.Errorf("a transition past %d that live, weak after a sweep, has a shared layout", maxShapeFanout)
+		t.Errorf("a transition past %d that live has a shared layout", maxShapeFanout)
 	}
-	// Each one an object of them takes again is counted as it was.
-	if o := parsed(`{"lead":1,"kept7":3}`); r.objShape(o) != r.objShape(kept[7]) {
-		t.Errorf("an object of a layout a sweep made weak has another")
+	// One an object of them takes again is counted once.
+	if o := parsed(`{"lead":1,"kept7":3}`); r.objShape(o) != r.objShape(r.objElems(globalObject(r, "kept"))[7].Object()) {
+		t.Errorf("an object of a layout that lived through a collection has another")
 	}
 	if o := parsed(`{"lead":1,"past2":2}`); !r.objShape(o).unique {
-		t.Errorf("a transition past %d, one taken again since the sweep, has a shared layout", maxShapeFanout)
+		t.Errorf("a transition past %d, one taken again since the collection, has a shared layout", maxShapeFanout)
 	}
-	runtime.KeepAlive(kept)
-	kept = nil
+	run(`kept = 0`)
 	liveShapes(r)
 	// What still lives of them -- the layouts JSON.parse keeps as its
 	// guesses -- a few.

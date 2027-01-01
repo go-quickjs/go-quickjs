@@ -47,7 +47,6 @@ func setMathFns[_ any](re *Realm, pow, atan2, hypot Object) {
 //
 //go:noinline
 func turnLeftovers[_ any](r *Runtime) {
-	settleSites[struct{}](r)
 	clear(r.joining[len(r.joining):cap(r.joining)])
 	if r.frameDepth == 0 {
 		clear(r.tailArgs)

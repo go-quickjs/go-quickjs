@@ -499,34 +499,32 @@ Paths are relative to this repository; `go-intl:` paths are in
     it ran, and a host making realms at a thousand a second keeps a second's
     worth.
 
-### KI-66 Running one program again and again fills the shape tree
-- **Where:** `internal/vm/vm_shape.go` (`siteRoot`, `shape.child`) and
-  `internal/vm/shapebudget.go`.
-- **Effect:** each run of a compiled program prepares its code anew
-  (`prepare`), so each object literal has a new root and new shapes grown from
-  it. Those are garbage once the run's closures are, but the tree's count keeps
-  them, against the realm's `Object.prototype`, which in a runtime's only realm
-  is never collected and so never gives them back. A script of two literals,
-  run in one realm, reached 40,004 shapes at 10,000 runs and the 65,536 of
-  `maxShapes` by 20,000. From then on no object is given a shared layout: each
-  has a layout of its own, which no cache can remember, whatever it runs. A host
-  that runs one `Program` for each request in one realm gets there, and so does
-  one that calls `Eval` for each, with new bytecode each time; a realm for each
-  request does not, its `Object.prototype` giving its shapes back (KI-65).
-- **Status:** the growth is fixed; what the fixes cost is not, and the
-  regressions marked open below are to be fixed. A literal's root and the
-  shapes grown from it hold one another, and are garbage together, so they are the tree's to count, not
-  their prototype's: a sweep counts what lives anew (`sweepShapes`), and a
-  root is out of the count once the code that made it stops running
-  (`settleSites`): there is one for each literal of the code that lives, which is no growth
-  the count is there to stop. So the two-literal script holds 32 shapes at
-  2,000 runs, where it held 12,000, and at any number after. On top of that a
-  `Program` makes no shape for a run after its first: a realm keeps a root for
-  each of its literals, as the layout of its `Object.prototype` keeps the roots
-  of other objects made on it, and each run's caches start from them
+### KI-66 What object layouts cost a program that makes many
+- **Where:** `internal/vm/vm_shape.go` (`siteRoot`, `shape.child`),
+  `internal/vm/shapebudget.go`, `internal/vm/literalkeys.go` and
+  `internal/vm/rerun.go`.
+- **Effect:** a program that gives its objects keys of its own making has a
+  layout for each set of them: some 200 bytes for each, and time to make it and
+  to find it dead. Code made anew -- `Eval` for each request, a `Program` run
+  again -- has caches of its own to fill.
+- **Status:** nothing bounds how many layouts there are but what lives. The
+  tree of layouts holds none of them: what keeps one is its objects, the caches
+  that remember it for as long as they do, the code compiled for it and the
+  layouts grown from it. The major collection that finds one dead takes it out
+  of the count, and it or the collections after it, a part at each, out of its
+  parent (`letGoSome`, `TestShapesReclaimed`, `TestShapeDropManyAtOnce`,
+  `TestShapeTreeHeldToWhatLives`, `TestJITLayoutsOutliveTheirObjects`), and
+  every test of `internal/vm` ends with the tree compared with the layouts
+  there are (`checkLayoutTree`). Their bytes bring a collection on, and are
+  held to a memory limit, as an object's are (`TestMemoryLimitCountsLayouts`).
+  A layout has at most `maxShapeFanout`, 1,536, transitions to layouts that a
+  cache, code or a program remembers, those that live alone counted
+  (`TestShapeFanoutCountsWhatLives`).
+  A `Program` makes no shape for a run after its first: a realm keeps a root
+  for each of its literals, as the layout of its `Object.prototype` keeps the
+  roots of other objects made on it, and each run's caches start from them
   (`rerun.go`), so that a run's objects have the layouts the last run's had
-  and code compiled in one run holds for the next. The two-literal script's
-  allocations fall from 17 to 7 a run. `TestShapeReruns`,
+  and code compiled in one run holds for the next. `TestShapeReruns`,
   `TestShapeRerunsAlternating`, `TestShapeFreshCodeRuns`,
   `TestShapeAfterReruns`, `TestProgramRerunsMakeNoShapes`,
   `TestProgramRerunsLetGo` and `TestJITProgramRerunsKeepLayouts` pin it. A
@@ -534,109 +532,30 @@ Paths are relative to this repository; `go-intl:` paths are in
   for those keys, and new code makes none of its shapes
   (`literalkeys.go`), each root held for as long as code or an object has
   it (`TestFreshCodeMakesNoLiteralShapes`, `TestLiteralKeysMadeUp`). So does `{}`,
-  whose root is the realm's for no keys, of a fixed room of four, as V8's
-  empty literals are made of the Object function's initial map: objects built
+  whose root is the realm's for no keys, of a fixed room of four: objects built
   alike from `{}` at any site of any code share their layouts
   (`TestEmptyLiteralsShareAcrossCode`, `TestLiteralLayoutsShareAcrossSites`,
   `TestFreshRunsOfTwoLiteralsStayBounded`, `TestEmptyLiteralRoomIsFixed`,
   `TestJITEmptyLiteralsShareAcrossSites`). The room a `{}` site's objects are
   made with is the site's, learned from its own objects and kept in its cache
-  entry, as V8 keeps a literal's AllocationSite in its feedback vector, the
-  map shared (`TestEmptySiteLearnsItsRoom`, `TestJITEmptySitePoolLearns`,
+  entry (`TestEmptySiteLearnsItsRoom`, `TestJITEmptySitePoolLearns`,
   `TestEmptySiteProgramRerun`). What remains:
-  - Shapes are taken back by a sweep of the tree (`sweepShapes`), which counts
-    what lives and needs a collection to have run since the last. Until one
-    has, the tree grows on, its count bounded only by `maxShapes`, 4,194,304
-    shapes, a guard against a runaway, and only a tree past half of that asks
-    for a major collection itself (`TestLayoutsAskForNoMark`); no object is
-    given a layout of its own for the tree's count short of it. New code's literals that name their
-    keys, and `{}`, make none. The tree learns of a collection from a cleanup the collector
-    runs (`runtime.AddCleanup`); it had asked a weak pointer, and Go's
-    `weak.Pointer.Value` keeps what it gives alive through a cycle it is
-    called in while the collector marks, so that a full tree, asking at
-    every object it made, kept its mark alive through every cycle and was
-    never swept again.
-  - A sweep is a pause, and only a program whose tree passes 49,152 shapes
-    (`firstSweep`) has one; the next is due at twice what the last found
-    alive, so that a sweep's cost over the shapes made since is constant.
-    On a Ryzen 5 3600 the first, which makes every transition weak, took 19
-    to 27 ms for 49,152 shapes; while a program goes on making layouts and
-    dropping them, a sweep of 5 to 18 ms followed every 20,000 to 25,000 new
-    shapes (`TestShapesReclaimed`). On a Threadripper PRO 9985WX a tree of
-    1,082,403 shapes alive took 324 ms at its first sweep and 150 to 173 ms
-    at each after, some 0.15 us a shape (`TestShapeSweepPause`).
   - A realm's roots for literals' keys, and a `Program`'s, stay for as long
-    as code or an object has them, and are never made anew while they live;
-    what grew from them goes at a sweep once no object, cache or code holds
-    it.
+    as code or an object has them, and are never made anew while they live.
   - Objects that live, of literals of new code that say no list of keys -- a
     spread, an accessor, a computed key, `__proto__` -- hold their sites'
-    roots and what grew from them. `{}` had too, until it took the realm's
-    root: Octane's CodeLoad, which evaluates a library anew some thousands of
-    times and keeps each copy's namespace object, a `{}` given 51 keys, had
-    filled the tree with 1,128 copies of one chain, and every object made
-    after it in the runtime had a layout of its own, which no cache
-    remembers, so that Box2D and Typescript ran slower after it than alone.
-    With the JIT, the objects a native construction's pool held then shared
-    one such layout, each adding its keys to the others' table, until each
-    was given its own (`jitPoolRoot`, `TestJITPoolObjectsTreeFull`).
-  - Layouts that no longer live go: the tree's transitions are V8-like, weak
-    once a sweep has walked them (`shapebudget.go`). A sweep, first at
-    49,152 shapes and then at twice what lived at the last, makes every
-    transition it walks weak, an entry of the tree's `weakEdges` by the
-    shape it leaves and its edge, and counts what it finds; a transition
-    followed again holds its shape again. V8's
-    transitions are weak always, the collector clearing a transition to a
-    map nothing else reaches (`src/objects/transitions.h:67-74`;
-    `MarkCompactCollector::ClearPotentialSimpleMapTransition` and
-    `ClearFullMapTransitions`, `src/heap/mark-compact.cc:3527`, `:3841`),
-    and a map's transitions are bounded only by `kMaxNumberOfTransitions`
-    (`transitions.h:150`), 1,536, as a layout's are here (`maxShapeFanout`),
-    counting those to layouts something keeps that live, a sweep's weak ones
-    among them. A layout past
-    its root had been bounded at 64, and each sweep had begun its count
-    again, so that which objects had layouts of their own was the sweeps'
-    timing (`TestShapeFanoutCountsWhatLives`). A sweep drops, with no weak
-    pointer, the transitions to layouts nothing keeps -- no cache, code or
-    program, no second object -- and an object of a dropped layout moves to
-    the layout the tree holds for its keys when something would keep it, as
-    V8 migrates an object off a deprecated map: a layout only its objects
-    hold costs no weak pointer, and its identity is its keys', not its
-    pointer (`TestShapeDropMovesBeforeKeeping`, `TestShapeSweepTiming`, which
-    runs programs with sweeps and without and compares their layouts and
-    what each read met). Here transitions are strong
-    until a sweep: a Go weak
-    pointer costs some 0.3 us to make and 7 ns to follow, and
-    `shape.next`, which native handlers and the JIT read directly, stays a
-    pointer. Before, a sequence of programs, each with layouts of its own
-    under roots that live long -- a prototype's, which its layout keeps
-    with every transition out of it -- filled the tree for good: the Web
-    Tooling Benchmark's acorn, Babel, babel-minify and babylon left it
-    full for esprima, every object of which had a layout of its own
-    (`TestShapesReclaimed`, `TestShapeSweepKeepsIdentity`,
-    `TestShapeSiteRootAfterFull`, `TestJITShapeSweep`).
-  - Open, a regression to be fixed: what a one-object layout costs. The
+    roots and what grew from them.
+  - A major collection that finds very many layouts dead at once takes their
+    records away in its last step, in one piece: a million of them, of one key
+    each, make a stop of 62 to 71 ms on a Threadripper PRO 9985WX. What is left
+    in their parents' transitions goes a part at each minor collection after it
+    (`shapeTree.letGoSome`, `TestShapeDropManyAtOnce`).
+  - Open, a cost to be brought down: a layout for one object. The
     micro-benchmarks `json_parse_new_layout` and `json_stringify_new_layout`
-    give each object a key no other has, and so a shape in the tree, where a
-    layout bounded at 64 transitions had given it a layout of its own. They
-    had taken about twice as long (+72% and +114% with the JIT, +65% and +94%
-    without, on a Ryzen 5 3600), most of it the weak pointer each such shape
-    was given at a sweep and its marking. With the sweep's drops, against the
-    same code with the bound at 64, collector on: `json_parse_new_layout`
-    +11.5% in its second call and +6.7% in its first (instructions counted
-    under qemu), `json_stringify_new_layout` +4.8% over both (sampled by
-    instructions), where the weak pointers had made them +78% and +21%. What
-    is left is the shape held strongly until a sweep, which every collection
-    marks (most of parse's), and its entry in its parent's `more` map, made
-    and looked up (most of stringify's). Two ways remain: a lower
-    first sweep (the tree's floor of 49,152), at the cost of sweeps for
-    programs of few layouts, or no entry in `more` for a layout one object
-    took, made one only when a second does.
-  - `forward_call0` with the JIT, level alone at eight places of the JIT's
-    code, takes 4 to 12% longer in its first pass after
-    `json_parse_new_layout` and `json_stringify_new_layout` in the same
-    process, the collector off as well: the sweep's layouts above, kept
-    (a live heap of 62 MB against 43).
+    give each object a key no other has. Twenty turns take 57.5 G instructions
+    and 17 to 21 G cycles, and 64.8 G and 18 G, on the same machine at one
+    processor without the JIT: the layout is made, entered among its parent's
+    transitions (`shape.more`), counted, and found dead.
   - An ordinary object's plain index keys are in a record of its own, not
     in its layout (`ordelems.go`), V8-like, as an array's elements are:
     kept as names, they had made a table of character codes or a map of
